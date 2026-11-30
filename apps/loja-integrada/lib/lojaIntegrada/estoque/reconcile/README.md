@@ -605,25 +605,32 @@ a commit whole past its 10 MiB request limit, or past its 1 MiB limit on any ONE
 before every checkpoint, each document counted by Firestore's storage formula (its name, its
 fields and the fixed 32 bytes), in run order:
 
-- **One document**: none may pass 900 000 bytes (`MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`), the
-  bound the root's own schema already sets for the root, 148 576 bytes under the 1 MiB limit. The
+- **One document**: none may pass 900 000 bytes (`MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`) as
+  Firestore will STORE it, the bound the root's own schema already sets for the root, 148 576
+  bytes under the 1 MiB limit. A bucket is written whole; a root `update` keeps every field it
+  does not name — `enviadosPreco`, and until the conta's end the store read's cursor and the
+  previous run's end — so the root is measured as its write plus those fields as the slice read
+  them (`bytesDaRaizPendente`), and the margin is a margin, never room for a field left out. The
   store-id partition does not bound a bucket — a skewed id set fills one — so a priced conta with
   ANY pending price document past it loses its bucket writes for that slice and its price arm for
   the run — `armaFalhou` and `documentoExcedido` counted, ONE ERROR `documento-preco-excedido` with
   the document (`raiz` or the bucket id), its bytes and the bound. When that document is the ROOT,
   it is CUT to what the run needs to know the conta is abandoned — its run, its tabelas and its
-  counters; the samples and the store read's lists emptied — and still written, the same `update`
-  under the slice's own read of it (a cut root that still cannot fit, which only a hand-edited
-  counter map could make, is not written at all). The margin covers what a root `update` keeps
-  without writing it: the store read's cursor and `enviadosPreco`, which no build writes yet.
+  counters (and the conta's end, when set); the samples and the store read's lists emptied — and
+  still written, the same `update` under the slice's own read of it (a cut root that still cannot
+  fit — kept fields near the bound on their own, or a hand-edited counter map — is not written at
+  all).
 - **One commit**: the price documents of one commit are held to 4 MiB
   (`MAX_BYTES_PRECO_LOTE_RECONCILE_LI`): a priced conta whose writes would pass it loses its bucket
   writes for that slice and its price arm for the run — `armaFalhou` and `loteExcedido` counted,
   ONE ERROR `lote-preco-excedido` — and its root still writes.
 
-A conta already abandoned is dropped again silently: ONE ERROR per conta per run. Both bounds are
-decided at the checkpoint, after the slice's units ran, so a price end that ran earlier in the same
-slice keeps what it decided. The stock share of the commit is what it was before the price arm.
+A conta already abandoned is dropped again silently: ONE ERROR per conta per run — logged again
+only by a retry of a checkpoint whose last batch failed, since the `armaFalhou` that silences it
+rides that batch. Both bounds are decided at the checkpoint, after the slice's units ran, so when
+the conta's price end ran earlier in the same slice, the aviso it raised or resolved stands; its
+`ultimoReconcilePreco`, still pending, carries the counters of the drop. The stock share of the
+commit is what it was before the price arm.
 The bytes of the largest commit, and of the largest bucket and root, are among the staging
 measurements.
 
@@ -648,9 +655,11 @@ rewrite and set again by the parents phase, which prices only the entries still 
 nothing is counted twice and no target is skipped. ⚠️ What a landed bucket already records is not
 NEW to the retry, so three diagnostic counters can come out LOWER than a run with no failure, never
 higher: `duplicados` (a duplicate formed against an entry of an earlier page) and `paisLidos` /
-`paisAusentes` (a parent whose children's targets all landed is not read again). Every entry,
-target, sample and other counter comes out as a run with no failure gives it, the ERP unchanged in
-between (`despachoReconcile.lotes.preco.test.ts`).
+`paisAusentes` (a parent whose children's targets all landed is not read again). ⚠️ Nor is a
+bucket that went ahead PENDING at the retry's checkpoint unless the retry touches it, so the byte
+bounds above can abandon another set of contas than a run with no failure — one more or one fewer,
+either way. Short of those, every entry, target, sample and other counter comes out as a run with
+no failure gives it, the ERP unchanged in between (`despachoReconcile.lotes.preco.test.ts`).
 
 ### Persistence (root `CLAUDE.md` rule 7)
 

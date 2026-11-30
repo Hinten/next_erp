@@ -1056,15 +1056,16 @@ touching price code. The price function, the fold and the aviso tipos are `@delf
   the slice's ONE batch (create when absent, else update under the slice's own read); no
   transaction, no new index. Every ERP slice rewrites each priced conta's WHOLE price snapshot in
   that batch, so a commit's price documents are held to 4 MiB of Firestore's 10 MiB request limit,
-  and each one to 900 000 bytes of its 1 MiB document limit (a conta past either loses its price
+  and each one, AS STORED (a root's measure adds the fields its `update` keeps, `enviadosPreco`
+  among them), to 900 000 bytes of its 1 MiB document limit (a conta past either loses its price
   arm for the night, ONE ERROR `lote-preco-excedido` or `documento-preco-excedido`, an oversized
   root cut to its run, tabelas and counters; the stock writes keep their commit). ⚠️ The price
   counters, samples and `paisConcluido` live in each conta's ROOT, so a checkpoint past 400 writes
-  sends only BUCKETS ahead and every price root rides its LAST batch with the run document's
-  cursor (`lotesDoCheckpointLi`): a retry after that batch failed counts no page twice and skips
-  no target (only `duplicados`, `paisLidos` and `paisAusentes` can come out lower). With the price
-  valve unset the batches are the stock-only ones. `estrutura.test.ts` walks its modules with the
-  trigger's rules.
+  sends, of the price documents, only BUCKETS ahead and every price root rides its LAST batch with
+  the run document's cursor (`lotesDoCheckpointLi`): a retry after that batch failed counts no
+  page twice and skips no target (only `duplicados`, `paisLidos` and `paisAusentes` can come out
+  lower, and which contas a byte bound drops can differ). With the price valve unset the batches
+  are the stock-only ones. `estrutura.test.ts` walks its modules with the trigger's rules.
 
 ## Notification pipeline (step 3)
 

@@ -584,9 +584,12 @@ seeded produtos and no token saved:
   is written; a self-parent root (legacy data) with more than 50 may enqueue 50 with no WARNING.
 - The nightly's price arm (section 17): after a checkpoint split over more than one batch whose last
   batch failed, the retry can count `duplicados`, `paisLidos` and `paisAusentes` LOWER than a run
-  with no failure, never higher; every entry, target and other counter comes out the same
+  with no failure, never higher, and its byte bounds can drop another set of contas (one more or
+  one fewer: a bucket that landed is no longer pending), each such drop logging its ERROR again;
+  short of those, every entry, target and other counter comes out the same
   (`../estoque/reconcile/README.md`, "The checkpoint's batches"). A conta a byte bound drops at a
-  checkpoint keeps what its price end decided earlier in that same slice.
+  checkpoint keeps the aviso its price end raised or resolved earlier in that same slice; that
+  end's `ultimoReconcilePreco` counts the drop.
 - ⚠️ Until the nightly's store read and queue phase ship (later PRs of step 13; its ERP side alone,
   section 17, enqueues nothing), nothing re-covers a missed event — a task dropped after three
   429/5xx attempts, a period with the valve off, the cases above — except the produto's next event.
@@ -642,8 +645,9 @@ A bucket holds about one in 32 of the conta's linked entries, at about 90 bytes 
 bytes of carry while the walk runs; the root holds counters and samples. Both are among the staging
 measurements (section 14), and so is the commit they ride: Firestore refuses a commit past 10 MiB
 whole, on every retry, and refuses one past 1 MiB on any document it writes, so the price
-documents of one commit are held to 4 MiB together and to 900 000 bytes each
-(`../estoque/reconcile/README.md`, "The commit's bytes") — a conta past either loses its price
+documents of one commit are held to 4 MiB together and to 900 000 bytes each as stored (the
+root with the fields its `update` keeps; `../estoque/reconcile/README.md`, "The commit's
+bytes") — a conta past either loses its price
 arm for the night with ONE ERROR (`lote-preco-excedido`, `documento-preco-excedido`), and the
 stock writes keep their commit. When a checkpoint needs more than one batch, every price root
 rides the last one, with the run document's cursor ("The checkpoint's batches"), so a retry

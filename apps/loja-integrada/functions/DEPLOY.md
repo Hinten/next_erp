@@ -439,8 +439,9 @@ operator needs:
     price arm that night and the stock flow is untouched. It needs a code fix if it
     repeats;
   - `documento-preco-excedido` or `lote-preco-excedido` (ONE ERROR per conta and
-    run): that conta's price state does not fit a commit — one price document past
-    900 000 bytes (the line names it, `raiz` or a bucket id, with its bytes), or the
+    run; a retried checkpoint whose last batch failed logs it again): that conta's
+    price state does not fit a commit — one price document past 900 000 bytes as
+    stored (the line names it, `raiz` or a bucket id, with its bytes), or the
     conta's price documents past a commit's 4 MiB price share — so it gets no price
     arm that night and the stock flow is untouched. It repeats every night until
     the conta's data shrinks or the bound changes: record the line and raise it;
