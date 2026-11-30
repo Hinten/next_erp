@@ -119,6 +119,43 @@ Only a counted row pays for more reads:
 
 That is 5 + F reads per row, F being the number of children.
 
+**Projected walk (scan audit #41).** The key walk fetches only the four fields
+the count reads (`paiId`, `ehKit`, `ehKitVirtual`, `componentesKit`), and the
+children query fetches keys only. Before, every page carried 300 whole produtos —
+`precos` maps, descriptions, media refs — to test four fields. The output is
+identical, because an absent field reads `undefined` either way. The certain
+saving is wire bytes and client deserialisation. For an assumed 20k–80k produtos
+at 3–8 KiB, that is roughly 60–640 MB down to a few tens of MB, and about
+20 s–2.5 min less wall-clock. Whether Enterprise also bills fewer read units is
+**unmeasured**: the key index does not cover those fields, so every entity row is
+still fetched. In money the difference is under a cent either way.
+
+**The per-row `limit(1)` probes have no measured plan (scan audit #42).** "5 + F
+reads" counts documents RETURNED. It is not a proven scan bound. Each probe is an
+unfiltered COLLECTION-scope query on `produtos/<id>/<sub>`. No index declares that
+shape, and the repo has no measured Enterprise plan for any per-parent
+subcollection query. For `produtoMercadoLivre`, the COLLECTION-scope `[id]` /
+`[contaOuterRef]` indexes may bound it to the parent, since measured
+COLLECTION-scope plans print a `partition:` line. For `variacaoMercadoLivre`,
+`prodshopee` and `variashopee` there is no COLLECTION-scope index at all, so the
+plan is unknown. It could be a parent-bounded scan, or an id-wide scan with a
+residual parent filter.
+
+- **Best case** (bounded): R × (5 + F) cheap reads, about R × (1 + F) × 40 ms of
+  sequential latency. For example, R = 200 and F = 3 give about 30 s.
+- **Worst case** (each probe scans its whole collection id): for collections of
+  10k–30k docs with R = 200 and F = 3, that is about 10–30M docs scanned, about
+  $0.05–$0.15, and about 2–6 min of added wall time. It reaches tens of minutes
+  only if R reaches the low thousands.
+
+Before the window, Lucas explains one probe per collection id on staging. Use one
+parent that has docs and one that has none, so an early hit cannot hide a scan.
+The verdict needs rows scanned bounded by the parent's own docs. If a probe scans
+id-wide, the least invasive fix leaves this script unchanged: add a
+migration-only COLLECTION-scope `__name__ ASC` index for that id, then re-explain.
+The same measurement also settles the runtime readers that use this shape
+(`apps/shopee` `componentesKit.ts`, `descobertaEstoque.ts`).
+
 ## Code
 
 `src/2026-10-kit-virtual-contagem/`: `audit.ts` (the walk, no write path),
