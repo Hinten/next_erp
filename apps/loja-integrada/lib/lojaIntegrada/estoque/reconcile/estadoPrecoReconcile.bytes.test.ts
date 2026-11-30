@@ -1,7 +1,9 @@
 /**
- * `estadoPrecoReconcile.ts`'s byte measure (master plan step 13, PR 13-f1) against Firestore's
- * storage formula (https://firebase.google.com/docs/firestore/storage-size), every expected size
- * computed BY HAND from it: a document is its name (each path segment UTF-8 + 1, plus 16), its
+ * `estadoPrecoReconcile.ts`'s byte measure (master plan step 13, PR 13-f1; the formula itself is
+ * `bytesFirestoreLi.ts`, the reconcile's one measure, pinned on its own by
+ * `bytesFirestoreLi.test.ts`) against Firestore's storage formula
+ * (https://firebase.google.com/docs/firestore/storage-size), every expected size computed BY HAND
+ * from it: a document is its name (each path segment UTF-8 + 1, plus 16), its
  * fields (each name UTF-8 + 1, and its value) and 32 more; a MAP value is sized the same way with
  * no name — its fields plus its OWN 32, at every depth — and an array is the sum of its values,
  * nothing of its own. Then the price documents measured by hand, and the one-document bound
@@ -15,14 +17,13 @@ import { type EntradaSnapshotPrecoLi, FLAG_ENTRADA_PRECO_LI } from '@delfrance/s
 
 import { FakeDb, asDb } from '../../testing/fakeDb';
 import { RUN_A } from '../../testing/reconcileEstoqueLi';
+import { bytesArmazenadosLi, bytesDosCamposLi } from './bytesFirestoreLi';
 import {
   DOCUMENTO_RAIZ_PRECO_LI,
   type DocumentoPendentePrecoLi,
   type EstadoContaPrecoLi,
   MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
-  bytesArmazenadosLi,
   bytesDaEscritaPrecoLi,
-  bytesDosCamposLi,
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
   conterDocumentosPrecoLi,

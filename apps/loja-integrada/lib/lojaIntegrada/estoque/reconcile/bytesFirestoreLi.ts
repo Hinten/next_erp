@@ -1,7 +1,9 @@
 /**
  * Firestore's storage formula (https://firebase.google.com/docs/firestore/storage-size) — the ONE
- * measure the daily reconcile sizes what it stores with, so a byte budget bounds what Firestore
- * will count against its 1 MiB document limit, never a shorter figure. Pure: no clock, no I/O.
+ * measure the daily reconcile sizes what it stores with (the stock candidate list,
+ * `candidatosReconcile.ts`, and the price documents, `estadoPrecoReconcile.ts`), so a byte budget
+ * bounds what Firestore will count against its 1 MiB document limit, never a shorter figure. Pure:
+ * no clock, no I/O.
  *
  * A document is its name (each path segment UTF-8 + 1, plus 16), its fields (each name UTF-8 + 1,
  * and its value) and 32 additional bytes. A MAP value is sized "the same way as" a document, with
@@ -57,10 +59,12 @@ export function bytesArmazenadosLi(valor: unknown): number {
  * their 32 once each, where they are sized.
  */
 export function bytesDosCamposLi(campos: object): number {
-  return Object.entries(campos).reduce<number>(
-    (s, [nome, v]) => s + bytesUtf8(nome) + 1 + bytesArmazenadosLi(v),
-    0,
-  );
+  return Object.entries(campos).reduce<number>((s, [nome, v]) => s + bytesDoCampoLi(nome, v), 0);
+}
+
+/** One field: its name (UTF-8 + 1) and its value ({@link bytesArmazenadosLi}). */
+export function bytesDoCampoLi(nome: string, valor: unknown): number {
+  return bytesUtf8(nome) + 1 + bytesArmazenadosLi(valor);
 }
 
 /**
