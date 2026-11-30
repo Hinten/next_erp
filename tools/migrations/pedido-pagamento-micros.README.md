@@ -137,9 +137,53 @@ is stored.
 2. `pedidos/{id}/pagamento/{pagId}` — the five fields, per pagamento doc.
 3. `metodo_pgto/{id}` — `dataCadastro`.
 
-The Admin SDK does not cascade: page `db.collection('pedidos')`
-(`startAfter`, ~300/page) and, per pedido, read `.collection('pagamento')`.
-Batch writes ≤ 500 ops/commit.
+The Admin SDK does not cascade. The script runs four key walks, each paged by
+document id (`orderBy(documentId())`, `startAfter`, 300/page) on a declared
+`__name__ ASC` index (`key-walks.json`, `firestore.indexes.json`):
+
+| Walk                            | Scope              | Index                                |
+| ------------------------------- | ------------------ | ------------------------------------ |
+| `pedidos`                       | `COLLECTION`       | `pedidos (__name__ ASC)`             |
+| `collectionGroup('pagamento')`  | `COLLECTION_GROUP` | `pagamento (__name__ ASC)` — **new** |
+| `collectionGroup('pagamentos')` | `COLLECTION_GROUP` | `pagamentos (__name__ ASC)` (#1895)  |
+| `metodo_pgto`                   | `COLLECTION`       | `metodo_pgto (__name__ ASC)`         |
+
+**Why collection groups, not a read per pedido.** The walk used to read
+`pedidos/{id}/pagamento` and `pedidos/{id}/pagamentos` once per pedido: two
+sequential round trips per pedido over the whole corpus, paid or not —
+roughly 1–11 h of operator time per pass at 100k–400k pedidos and 20–50 ms per
+round trip. Neither per-parent read had a declared index either, and whether
+Enterprise bounds a where-less subcollection read to one parent's key range is
+**unmeasured**; if it does not, each read scans the whole group (P × M). The
+group walks cost one page round trip per 300 pagamentos and one read per
+document, independent of the pedido count.
+
+**The scope is unchanged.** A group reaches every `pagamento(s)` collection in
+the database, so `predicate.ts` (`classificarPagamento`) keeps exactly what the
+per-pedido walk reached: a root `pedidos/{id}/<nome>/{pagId}` whose pedido the
+pedidos walk saw. Two kinds of document are counted on stdout and **never
+converted**, because the old walk never reached them either:
+
+- an **orphan** — a pagamento whose pedido document no longer exists (the Admin
+  SDK's delete does not cascade), or was created after the pedidos walk passed
+  (a new-app write, already µs);
+- one **outside `pedidos/{id}`** — another parent, or a nested `…/pedidos/{id}`.
+
+What did change is the **log order**: the JSONL log lists every pedido first,
+then every `pagamento`, then every `pagamentos`, then `metodo_pgto`, instead of
+each pedido followed by its own pagamentos. The write per document is the same
+blind batched `update()` (≤ 400 ops/commit) as before — the same rule-7 tier:
+the transform is idempotent by magnitude and a re-run converges.
+
+**Indexes before an Enterprise run.** The `pagamento` (singular) group index
+is new and must be deployed (and READY) on the target project before the
+script runs there; without it every page of that walk scans the whole group.
+That includes the `--report-only` rehearsal on **staging** (Enterprise) in the
+#1208 Phase 0 step. On the legacy **Standard** project a filterless
+collection-group query ordered by `__name__` runs on the built-in key index, so
+the Phase 0 report there needs no deploy. All four indexes are migration-only and on the post-cutover deletion list
+(#1896) — an `--apply` run scheduled after the cutover needs them still
+present, so it runs before #1896, or #1896 waits for it.
 
 ## Runner contract (`tools/migrations/README.md`)
 
@@ -158,9 +202,13 @@ This is implemented by the `@delfrance/migrations` package:
   refuses if the service account names a different project.
 - `src/2026-06-pedido-pagamento-micros/transform.ts` — the **pure** per-doc
   transforms (`transformPedido` / `transformPagamento` / `transformMetodoPgto`)
-  reusing `coerceToMicros`; `migrate.ts` — the Firestore walk + CLI entry.
+  reusing `coerceToMicros`; `predicate.ts` — the **pure** scope of the
+  pagamento group walks (`classificarPagamento`); `migrate.ts` — the Firestore
+  walks + CLI entry.
 - `transform.test.ts` feeds the output back in to assert the no-op (idempotency)
-  and covers every legacy shape; `runner.test.ts` covers the arg contract.
+  and covers every legacy shape; `predicate.test.ts` pins the group-walk scope
+  with its near-misses (another parent, a nested `pedidos`, the other name, an
+  orphan); `runner.test.ts` covers the arg contract.
 
 ## How to run
 
