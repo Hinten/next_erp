@@ -13,8 +13,14 @@ import { credentialDocuments, fieldsToScrub, parseScrubArgs } from './transform'
  * and `throwaway-credentials-scrub.README.md`. Run it after the seed import and
  * before deploying anything to that project.
  *
- * Cost: one collection-group scan per credential subcollection id (a handful of
- * small groups) and one scan of `integracao`, plus one delete per credential.
+ * Cost: one collection-group scan per credential subcollection id and one scan
+ * of `integracao`, plus one delete per credential.
+ *
+ * ⚠️ Plain deletes through a BulkWriter, never `recursiveDelete`. On Enterprise
+ * `recursiveDelete(doc)` finds descendants with an all-descendants query that
+ * has no index to seek, so EACH call scanned the whole database (measured on the
+ * first rehearsal, 2026-11-30: ~20 s per document, billed as data scanned, over
+ * 132k documents). Credential token docs carry no subcollections of their own.
  */
 async function main(): Promise<void> {
   const args = parseScrubArgs(process.argv.slice(2));
@@ -35,16 +41,28 @@ async function main(): Promise<void> {
   const log = createWriteStream(logPath, { flags: 'a' });
 
   let documents = 0;
+  const failures: string[] = [];
+  const writer = args.apply ? db.bulkWriter() : null;
   for (const id of credentialCollectionIds()) {
     // Keys only: the scan needs the paths, never the secrets themselves.
     const snap = await db.collectionGroup(id).select().get();
-    for (const path of credentialDocuments(snap.docs.map((d) => d.ref.path))) {
+    const paths = credentialDocuments(snap.docs.map((d) => d.ref.path));
+    // Not awaited one by one: the BulkWriter batches, parallelises and retries.
+    const pending: Promise<unknown>[] = [];
+    for (const path of paths) {
       documents += 1;
       log.write(`${JSON.stringify({ kind: args.apply ? 'deleted' : 'would-delete', path })}\n`);
-      // recursiveDelete: a credential document's own subcollections go with it.
-      if (args.apply) await db.recursiveDelete(db.doc(path));
+      if (writer) pending.push(writer.delete(db.doc(path)));
+    }
+    if (writer) {
+      const outcomes = await Promise.allSettled(pending);
+      outcomes.forEach((o, i) => {
+        if (o.status === 'rejected') failures.push(paths[i] ?? '?');
+      });
+      console.log(`${id}: ${paths.length} processed`);
     }
   }
+  if (writer) await writer.close();
 
   let fields = 0;
   const integracoes = await db.collection('integracao').get();
@@ -67,6 +85,12 @@ async function main(): Promise<void> {
   );
   if (!args.apply) console.log('Nothing was written. Re-run with --apply.');
   console.log(`log: ${logPath}`);
+  if (failures.length > 0) {
+    console.error(
+      `${failures.length} delete(s) failed after retries, e.g. ${failures[0]}. Re-run.`,
+    );
+    process.exitCode = 1;
+  }
 }
 
 if (isMainModule(import.meta.url)) {
