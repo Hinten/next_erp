@@ -2,8 +2,8 @@
  * `estadoPrecoReconcile.ts` (master plan step 13, PR 13-f1): the per-conta price state of one
  * slice — which contas are priced, the replace at load and its carry (`anteriores`), the entry
  * precedence, what the state writes back, the commit's price share and one document's bound in
- * bytes, and a bucket written again by a retry. Against `testing/fakeDb.ts`; invented ids and
- * prices.
+ * bytes (the root measured as stored), a bucket written again by a retry, and the conta's end
+ * counting what is counted after it. Against `testing/fakeDb.ts`; invented ids and prices.
  */
 import { describe, expect, it } from 'vitest';
 import { type EntradaSnapshotPrecoLi, FLAG_ENTRADA_PRECO_LI } from '@delfrance/schemas';
@@ -647,5 +647,149 @@ describe('a bucket written again by a retry is the same bucket', () => {
     expect(retry.aplicar('71', v('pb'))).toBe(false);
     expect(retry.entrada('71')).toEqual({ p: 'pa', f: 'dup' });
     expect(retry.contador('duplicados')).toBe(0);
+  });
+});
+
+describe('the ROOT as Firestore will STORE it, and the end that counts what follows it', () => {
+  /** Invented memory rows: what a later build's queue phase would keep on the root. */
+  const ENVIADOS = Array.from({ length: 200 }, (_, k) => ({
+    i: String(5000 + k),
+    h: `${String(k + 1)}:1111:999:1`,
+    n: 1,
+  }));
+  const ULTIMO_ANTERIOR = {
+    execucaoId: RUN_B,
+    iniciadoEmMs: 1,
+    concluidoEmMs: 2,
+    tabelas: TABELAS,
+    contadores: Object.fromEntries(
+      Array.from({ length: 40 }, (_, k) => [`contadorAnterior${String(k)}`, k]),
+    ),
+  };
+  const CURSOR_ANTERIOR = { execucaoId: RUN_B, balde: 32, apos: null, lote: 100, iniciadoEmMs: 1 };
+  const FIM = {
+    execucaoId: RUN_A,
+    iniciadoEmMs: 10,
+    concluidoEmMs: 20,
+    tabelas: TABELAS,
+    contadores: { validos: 1 },
+  };
+
+  /** C1's root of THIS run beside the fields its `update` never names, loaded without buckets. */
+  async function raizComGuardados(): Promise<EstadoContaPrecoLi> {
+    const db = new FakeDb();
+    semear(db, 'C1', RUN_A);
+    const semente = db.ler(raiz('C1'));
+    db.seed(raiz('C1'), {
+      ...semente,
+      enviadosPreco: ENVIADOS,
+      ultimoReconcilePreco: ULTIMO_ANTERIOR,
+      reconcilePreco: CURSOR_ANTERIOR,
+    });
+    const e = (await carregar(db, ['C1'], 'nenhum')).get('C1');
+    if (e === undefined) throw new Error('C1 não carregada');
+    return e;
+  }
+
+  it('⚠️ the fields the `update` keeps count — the memory, the previous end and the cursor: ONE byte under that size contains the conta (the root cut, still written with them); exactly at it, nothing changes', async () => {
+    const c1 = await raizComGuardados();
+    c1.contar('validos');
+    c1.amostrar('retido', [`p-${'x'.repeat(1000)}`]);
+    const w = c1.escritasDaRaiz()[0];
+    if (w === undefined) throw new Error('sem escrita da raiz');
+    const guardados = bytesArmazenadosLi({
+      enviadosPreco: ENVIADOS,
+      ultimoReconcilePreco: ULTIMO_ANTERIOR,
+      reconcilePreco: CURSOR_ANTERIOR,
+    });
+    // The kept fields outweigh the write itself: a measure of the write alone would miss most.
+    expect(guardados).toBeGreaterThan(bytesDaEscritaPrecoLi(w));
+    const armazenada = bytesDaEscritaPrecoLi(w) + guardados;
+    expect(c1.bytesDaRaizPendente()).toBe(armazenada);
+    expect(c1.maiorDocumentoPendente()).toEqual({
+      documento: DOCUMENTO_RAIZ_PRECO_LI,
+      bytes: armazenada,
+    });
+
+    const vistos: DocumentoPendentePrecoLi[] = [];
+    const excedido = (e: EstadoContaPrecoLi, doc: DocumentoPendentePrecoLi): void => {
+      vistos.push(doc);
+      e.contar('armaFalhou');
+    };
+    conterDocumentosPrecoLi([c1], armazenada, excedido);
+    expect(vistos).toEqual([]);
+    expect(c1.escritasDaRaiz()).toEqual([w]);
+
+    conterDocumentosPrecoLi([c1], armazenada - 1, excedido);
+    expect(vistos).toEqual([{ documento: DOCUMENTO_RAIZ_PRECO_LI, bytes: armazenada }]);
+    // Cut (the sample emptied), written, and held to the bound WITH the fields it keeps.
+    expect(dadosEm(c1, raiz('C1'))).toEqual({
+      execucaoPreco: {
+        execucaoId: RUN_A,
+        tabelas: TABELAS,
+        amostras: {},
+        contadores: { validos: 1, armaFalhou: 1 },
+        candidatos: [],
+        mantidos: [],
+      },
+    });
+    const cortada = c1.bytesDaRaizPendente();
+    expect(cortada).not.toBeNull();
+    expect(cortada).toBeLessThanOrEqual(armazenada - 1);
+  });
+
+  it('NEAR-MISS: a field the write NAMES is counted once, as written — at the conta’s end the previous end and the cursor are replaced, and only the memory is kept', async () => {
+    const c1 = await raizComGuardados();
+    c1.encerrar(FIM);
+    const w = c1.escritasDaRaiz()[0];
+    if (w === undefined || w.tipo !== 'gravar') throw new Error('sem escrita da raiz');
+    expect(Object.keys(w.dados).sort()).toEqual([
+      'execucaoPreco',
+      'reconcilePreco',
+      'ultimoReconcilePreco',
+    ]);
+    expect(c1.bytesDaRaizPendente()).toBe(
+      bytesDaEscritaPrecoLi(w) + bytesArmazenadosLi({ enviadosPreco: ENVIADOS }),
+    );
+  });
+
+  it('a root with no field beyond the write measures as the write; nothing pending measures `null`', async () => {
+    const db = new FakeDb();
+    semear(db, 'C1', RUN_A);
+    const c1 = await estadoDeC1(db);
+    expect(c1.bytesDaRaizPendente()).toBeNull();
+    c1.contar('validos');
+    const w = c1.escritasDaRaiz()[0];
+    if (w === undefined) throw new Error('sem escrita da raiz');
+    expect(c1.bytesDaRaizPendente()).toBe(bytesDaEscritaPrecoLi(w));
+  });
+
+  it('⚠️ once the conta’s end is set, a counter counted after it (a byte bound at the checkpoint) is in its `ultimoReconcilePreco` too — the root’s two counter maps agree; NEAR-MISS: counting before the end sets no end', async () => {
+    const db = new FakeDb();
+    semear(db, 'C1', RUN_A);
+    const c1 = await estadoDeC1(db);
+    c1.contar('validos');
+    expect(dadosEm(c1, raiz('C1'))).not.toHaveProperty('ultimoReconcilePreco');
+
+    c1.encerrar(FIM);
+    c1.contar('armaFalhou');
+    c1.contar('documentoExcedido');
+    const dados = dadosEm(c1, raiz('C1'));
+    const contadores = { validos: 1, armaFalhou: 1, documentoExcedido: 1 };
+    expect(dados).toMatchObject({
+      execucaoPreco: { contadores },
+      ultimoReconcilePreco: { ...FIM, contadores },
+      reconcilePreco: null,
+    });
+
+    // The root cut keeps the end, with those counters.
+    c1.amostrar('retido', [`p-${'x'.repeat(1000)}`]);
+    const inteira = c1.bytesDaRaizPendente();
+    if (inteira === null) throw new Error('sem escrita da raiz');
+    c1.conterRaizPendente(inteira - 1);
+    expect(dadosEm(c1, raiz('C1'))).toMatchObject({
+      execucaoPreco: { amostras: {}, contadores },
+      ultimoReconcilePreco: { ...FIM, contadores },
+    });
   });
 });

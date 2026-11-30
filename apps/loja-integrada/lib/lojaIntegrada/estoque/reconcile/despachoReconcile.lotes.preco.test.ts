@@ -10,7 +10,9 @@
  *    run with no failure leaves them: nothing counted twice, no target skipped, the carry once.
  *  - ONE document's bound (`estadoPrecoReconcile.ts`, "The commit's bytes"): exactly the largest
  *    price document fits and nothing changes; one byte under contains that conta alone (ONE ERROR
- *    `documento-preco-excedido`, counted), and the stock side is the run's without the bound.
+ *    `documento-preco-excedido`, counted — in the conta's `ultimoReconcilePreco` too when its end
+ *    ran in that slice), and the stock side is the run's without the bound. The root is held as
+ *    STORED: a field its `update` keeps (`enviadosPreco`) counts.
  *
  * Invented ids and prices. No call to the store: the global `fetch` throws in every test.
  */
@@ -494,6 +496,31 @@ function escritasDePreco(r: Rodada): { readonly caminho: string; readonly bytes:
     }));
 }
 
+/**
+ * The size of `conta`'s price root as STORED after each write the run made to it, by the storage
+ * formula: replayed over `semente` (what was seeded there), a `create` the whole payload and an
+ * `update` its top-level fields over what was stored — the price writes are whole fields.
+ */
+function raizesArmazenadas(r: Rodada, conta: string, semente: DocData): number[] {
+  const caminho = raizDe(conta);
+  let guardado: DocData = semente;
+  const tamanhos: number[] = [];
+  for (const e of r.m.fake.escritas) {
+    if (e.caminho !== caminho || e.dados === null) continue;
+    if (e.verbo !== 'create' && e.verbo !== 'update') throw new Error(`verbo ${e.verbo} na raiz`);
+    guardado = e.verbo === 'create' ? e.dados : { ...guardado, ...e.dados };
+    tamanhos.push(
+      bytesDaEscritaPrecoLi({
+        tipo: 'gravar',
+        ref: { path: caminho } as unknown as DocumentReference,
+        dados: guardado,
+        versao: null,
+      }),
+    );
+  }
+  return tamanhos;
+}
+
 /** The stock side of a run (the MIRROR suite's): results, run counters less the price arm's, writes, enqueues. */
 function ladoEstoque(r: Rodada) {
   const run = r.m.fake.ler(CAMINHO_RUN_RECONCILE_LI);
@@ -599,7 +626,65 @@ describe('ONE price document’s bound, through the dispatch — the stock side 
       expect([contaId, documento]).toEqual([CONTA_PRECO_A, 'raiz']);
       const raiz = acima.m.fake.ler(raizDe(CONTA_PRECO_A));
       expect(raiz?.execucaoPreco).toMatchObject({ amostras: {}, candidatos: [], mantidos: [] });
-      expect(raiz?.ultimoReconcilePreco).toMatchObject({ execucaoId: RUN_A });
+      // The bound held at the checkpoint of the slice whose price end ran: that end records it too.
+      const contadores = (raiz?.execucaoPreco as { readonly contadores: Record<string, number> })
+        .contadores;
+      expect(contadores).toMatchObject({ armaFalhou: 1, documentoExcedido: 1 });
+      expect(raiz?.ultimoReconcilePreco).toMatchObject({ execucaoId: RUN_A, contadores });
+    },
+  );
+  it(
+    '⚠️ the ROOT is held as Firestore will STORE it: a stored `enviadosPreco`, which every `update` keeps, counts toward the bound — the writes alone stay under it',
+    { timeout: 60_000 },
+    async () => {
+      const longo = `longo-${'x'.repeat(1200)}`;
+      // Invented memory rows, as a later build's queue phase would keep them on the root.
+      const enviadosPreco = Array.from({ length: 2000 }, (_, k) => ({
+        i: String(70_000 + k),
+        h: `${String(k + 1)}:1111:999:1`,
+        n: 1,
+      }));
+      const semente: DocData = {
+        execucaoPreco: {
+          execucaoId: RUN_B,
+          tabelas: { normal: TABELA_NORMAL_A, promocional: null },
+          amostras: {},
+          contadores: {},
+          candidatos: [],
+          mantidos: [],
+        },
+        enviadosPreco,
+      };
+      const semear = (m: MundoReconcilePrecoLi): void => {
+        seedProduto(m.fake, longo, {});
+        seedLinkFilho(m.fake, longo, 'l1', CONTA_PRECO_A, 1040);
+        m.fake.seed(raizDe(CONTA_PRECO_A), structuredClone(semente));
+      };
+      const base = await rodar(semear);
+      expect(errosDeDocumento(base)).toEqual([]);
+      const maior = Math.max(...raizesArmazenadas(base, CONTA_PRECO_A, semente));
+      // Every price write measured alone fits even one byte under the stored root's size.
+      expect(Math.max(...escritasDePreco(base).map((p) => p.bytes))).toBeLessThan(maior - 1);
+
+      const noLimite = await rodar(semear, { orcamentoBytesDocumentoPreco: maior });
+      expect(errosDeDocumento(noLimite)).toEqual([]);
+      expect(todasAsEscritas(noLimite)).toEqual(todasAsEscritas(base));
+
+      const acima = await rodar(semear, { orcamentoBytesDocumentoPreco: maior - 1 });
+      expect(
+        errosDeDocumento(acima).map((l) => [l.meta.contaId, l.meta.documento, l.meta.bytes]),
+      ).toEqual([[CONTA_PRECO_A, 'raiz', maior]]);
+      // The root cut and written, kept fields and all, under the bound; the memory never written.
+      expect(Math.max(...raizesArmazenadas(acima, CONTA_PRECO_A, semente))).toBeLessThanOrEqual(
+        maior - 1,
+      );
+      const raiz = acima.m.fake.ler(raizDe(CONTA_PRECO_A));
+      expect(raiz?.enviadosPreco).toEqual(enviadosPreco);
+      expect(raiz?.execucaoPreco).toMatchObject({
+        amostras: {},
+        contadores: { armaFalhou: 1, documentoExcedido: 1 },
+      });
+      expect(ladoEstoque(acima)).toEqual(ladoEstoque(base));
     },
   );
   it(
