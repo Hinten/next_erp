@@ -5,10 +5,12 @@ import {
   ACAO_IMPORTACAO_LI,
   ALVO_IMPORTACAO_LI,
   CAMINHO_DO_COMPLETAR_LI,
+  CATEGORIAS_IMPORTACAO_LI,
   CAUDA_DESPACHO_IMPORTACAO_LI_MS,
   DESFECHO_FOTOS_DO_PRODUTO_LI,
   ETAPA_REVISAO_FISCAL_LI,
   FASE_IMPORTACAO_LI,
+  FOTOS_IMPORTACAO_LI,
   LIMITE_PAGINA_PRODUTOS_LI,
   MAX_IMAGENS_PRODUTO_LI,
   MAX_PAUSAS_429_LI,
@@ -26,6 +28,8 @@ import {
   TIPO_TAREFA_LI,
   VINCULO_CATEGORIA_IMPORTACAO_LI,
   ALL_DOMAINS,
+  bytesArmazenadosFirestore,
+  bytesDoDocumentoFirestore,
   caminhoDoCompletarLiSchema,
   cursorFotosLiSchema,
   cursorRevisaoFiscalLiSchema,
@@ -372,123 +376,134 @@ describe('the job field a family’s complete step spans units through', () => {
   });
 });
 
-/** UTF-8 bytes of a string. */
-function bytes(s: string): number {
-  return new TextEncoder().encode(s).length;
-}
-
-/**
- * Firestore's documented storage size of a value: a string is its UTF-8 bytes + 1, a number 8, a
- * boolean or `null` 1, an array the sum of its values, a map the sum of its keys (bytes + 1) and
- * values.
- */
-function tamanhoFirestore(v: unknown): number {
-  if (typeof v === 'string') return bytes(v) + 1;
-  if (typeof v === 'number') return 8;
-  if (typeof v === 'boolean' || v === null) return 1;
-  if (Array.isArray(v)) {
-    return (v as unknown[]).reduce<number>((s, e) => s + tamanhoFirestore(e), 0);
-  }
-  if (typeof v === 'object') {
-    return Object.entries(v as Record<string, unknown>).reduce(
-      (s, [k, e]) => s + bytes(k) + 1 + tamanhoFirestore(e),
-      0,
-    );
-  }
-  throw new TypeError(`tamanhoFirestore: ${typeof v}`);
-}
+/** Firestore's document limit, 1 MiB. */
+const LIMITE_DOCUMENTO = 1024 * 1024;
 
 describe('a job document stays under the 1 MiB limit with a family at its ceilings', () => {
-  // The ceilings: a root and the store's 50 variations; 50 pictures each (the reader's own cap);
-  // every picture refused with the longest motivo; ten-digit store ids; 20-character ERP ids.
-  const VARIACOES = 50;
-  const PRODUTOS = VARIACOES + 1;
+  // Every size below is Firestore's own (`bytesDoDocumentoFirestore`, `bytesArmazenadosFirestore`):
+  // each map inside the document — every pendência, every target, every refused picture — its
+  // fields plus its own 32 bytes. The ceilings: a root and the store's 50 variations (its help
+  // centre's figure: NOTHING in this repo enforces it, #2253); 50 pictures each (the reader's own
+  // cap); every picture refused with the longest motivo; ten-digit store ids; 20-character ERP ids.
+  const VARIACOES_DA_LOJA = 50;
+  /** The fewest variations that take the job below past the limit (pinned at the end). */
+  const VARIACOES_ALEM_DO_LIMITE = 66;
   const ID_ERP = 'p'.repeat(20);
   const liIdDe = (i: number): number | null => (i === 0 ? null : 2_000_000_000 + i);
-  const feitos = Array.from({ length: PRODUTOS }, (_, i) => ({
-    produtoId: ID_ERP,
-    liId: liIdDe(i),
-    desfecho: DESFECHO_FOTOS_DO_PRODUTO_LI.nenhumaAceita,
-    fotos: 0,
-  }));
-  const recusadas = Array.from({ length: PRODUTOS * MAX_IMAGENS_PRODUTO_LI }, (_, i) => ({
-    liId: liIdDe(i % PRODUTOS),
-    imagemId: 3_000_000_000 + i,
-    motivo: MOTIVO_FOTO_RECUSADA_LI.caminhoInvalido,
-  }));
-  /** At most six pendências per produto out of the preparation, each with two references. */
-  const pendencias = Array.from({ length: PRODUTOS * 6 }, (_, i) => ({
-    codigo: PENDENCIA_IMPORTACAO_LI.filhoDeOutraFamilia,
-    liId: liIdDe(i % PRODUTOS),
-    referencias: [ID_ERP, ID_ERP],
-  }));
-  const base = {
-    raizLiId: 2_000_000_000,
-    caminho: CAMINHO_DO_COMPLETAR_LI.existente,
-    erpRaizId: ID_ERP,
-    categoria: { erpId: ID_ERP, criadaPelaImportacao: true },
-    criacaoAplicada: true,
-    completado: true,
-    campos: Array.from({ length: 20 }, (_, i) => `campoDoProdutoNumero${String(i)}`),
-    pendencias,
-    categoriasCriadas: Array.from(
-      { length: PROFUNDIDADE_MAX_CATEGORIA_LI },
-      (_, i) => 4_000_000_000 + i,
-    ),
-    criados: PRODUTOS,
-    completados: PRODUTOS,
-    vinculados: PRODUTOS,
-    sumidos: Array.from({ length: PRODUTOS }, () => ID_ERP),
-    alvos: Array.from({ length: PRODUTOS }, (_, i) => ({ produtoId: ID_ERP, liId: liIdDe(i) })),
-  };
-  const sobCursor = progressoDaFamiliaLiSchema.parse({
-    ...base,
-    fotos: {
+
+  /** One family's progress at its ceilings: under way (its cursor) and at its closing. */
+  function familiaNoTeto(variacoes: number) {
+    const produtos = variacoes + 1;
+    const feitos = Array.from({ length: produtos }, (_, i) => ({
       produtoId: ID_ERP,
-      proxima: MAX_IMAGENS_PRODUTO_LI - 1,
-      reduzida: true,
-      enviadas: Array.from({ length: MAX_IMAGENS_PRODUTO_LI }, (_, i) => ({
-        imagemId: 3_000_000_000 + i,
-        hash: 'a'.repeat(128),
-      })),
-      feitos,
-      recusadas,
-    },
-    resultadoFotos: null,
-  });
-  const noFechamento = progressoDaFamiliaLiSchema.parse({
-    ...base,
-    fotos: null,
-    resultadoFotos: {
-      produtos: feitos,
-      gravadas: 0,
-      pendencias: recusadas.map((r) => ({
-        codigo: PENDENCIA_IMPORTACAO_LI.fotoRecusada,
-        liId: r.liId,
-        referencias: [String(r.imagemId), r.motivo],
-      })),
-    },
+      liId: liIdDe(i),
+      desfecho: DESFECHO_FOTOS_DO_PRODUTO_LI.nenhumaAceita,
+      fotos: 0,
+    }));
+    const recusadas = Array.from({ length: produtos * MAX_IMAGENS_PRODUTO_LI }, (_, i) => ({
+      liId: liIdDe(i % produtos),
+      imagemId: 3_000_000_000 + i,
+      motivo: MOTIVO_FOTO_RECUSADA_LI.caminhoInvalido,
+    }));
+    /** At most six pendências per produto out of the preparation, each with two references. */
+    const pendencias = Array.from({ length: produtos * 6 }, (_, i) => ({
+      codigo: PENDENCIA_IMPORTACAO_LI.filhoDeOutraFamilia,
+      liId: liIdDe(i % produtos),
+      referencias: [ID_ERP, ID_ERP],
+    }));
+    const base = {
+      raizLiId: 2_000_000_000,
+      caminho: CAMINHO_DO_COMPLETAR_LI.existente,
+      erpRaizId: ID_ERP,
+      categoria: { erpId: ID_ERP, criadaPelaImportacao: true },
+      criacaoAplicada: true,
+      completado: true,
+      campos: Array.from({ length: 20 }, (_, i) => `campoDoProdutoNumero${String(i)}`),
+      pendencias,
+      categoriasCriadas: Array.from(
+        { length: PROFUNDIDADE_MAX_CATEGORIA_LI },
+        (_, i) => 4_000_000_000 + i,
+      ),
+      criados: produtos,
+      completados: produtos,
+      vinculados: produtos,
+      sumidos: Array.from({ length: produtos }, () => ID_ERP),
+      alvos: Array.from({ length: produtos }, (_, i) => ({ produtoId: ID_ERP, liId: liIdDe(i) })),
+    };
+    const sobCursor = progressoDaFamiliaLiSchema.parse({
+      ...base,
+      fotos: {
+        produtoId: ID_ERP,
+        proxima: MAX_IMAGENS_PRODUTO_LI - 1,
+        reduzida: true,
+        enviadas: Array.from({ length: MAX_IMAGENS_PRODUTO_LI }, (_, i) => ({
+          imagemId: 3_000_000_000 + i,
+          hash: 'a'.repeat(128),
+        })),
+        feitos,
+        recusadas,
+      },
+      resultadoFotos: null,
+    });
+    const noFechamento = progressoDaFamiliaLiSchema.parse({
+      ...base,
+      fotos: null,
+      resultadoFotos: {
+        produtos: feitos,
+        gravadas: 0,
+        pendencias: recusadas.map((r) => ({
+          codigo: PENDENCIA_IMPORTACAO_LI.fotoRecusada,
+          liId: r.liId,
+          referencias: [String(r.imagemId), r.motivo],
+        })),
+      },
+    });
+    return { sobCursor, noFechamento };
+  }
+
+  const { sobCursor, noFechamento } = familiaNoTeto(VARIACOES_DA_LOJA);
+
+  it('the progress alone: under a third of the limit while the pictures run and at the closing', () => {
+    // A progress is a MAP value inside the job: its fields and its own 32.
+    expect(bytesArmazenadosFirestore(sobCursor)).toBeLessThan(LIMITE_DOCUMENTO / 3);
+    expect(bytesArmazenadosFirestore(noFechamento)).toBeLessThan(LIMITE_DOCUMENTO / 3);
   });
 
-  it('the progress alone: under 256 KiB while the pictures run and at the closing', () => {
-    expect(tamanhoFirestore(sobCursor)).toBeLessThan(256 * 1024);
-    expect(tamanhoFirestore(noFechamento)).toBeLessThan(256 * 1024);
-  });
-
-  /** The job at every other ceiling, with `nome` as the store's category and brand names. */
-  function jobNoTeto(nome: string, progressoDaFamilia: ProgressoDaFamiliaLi) {
+  /**
+   * An `aplicar` job completing with photos — the only job that ever holds a progress — at every
+   * other ceiling, with `nome` as the store's category and brand names. `aprendizadosSimulados`
+   * stays EMPTY: only a Simular fills it (below), and a Simular never holds a progress.
+   */
+  function jobNoTeto(
+    nome: string,
+    progressoDaFamilia: ProgressoDaFamiliaLi,
+    variacoes = VARIACOES_DA_LOJA,
+  ) {
     return importacaoLojaIntegradaSchema.parse({
       ...JOB_MINIMO,
+      ...tetosComuns(nome),
+      modo: MODO_IMPORTACAO_LI.aplicar,
+      acao: ACAO_IMPORTACAO_LI.completar,
+      categorias: CATEGORIAS_IMPORTACAO_LI.criarEVincular,
+      fotos: FOTOS_IMPORTACAO_LI.soSemFotos,
+      familias: {
+        cursorPaiId: 2_000_000_000,
+        filhosLidos: Array.from({ length: variacoes + 1 }, (_, i) => 2_000_000_000 + i),
+      },
+      aprendizadosSimulados: [],
+      progressoDaFamilia,
+    });
+  }
+
+  /** The fields every job carries at its ceilings, whatever its mode. */
+  function tetosComuns(nome: string) {
+    return {
       iniciadoPor: ID_ERP,
       atualizadoEmMs: AGORA_MS,
       alvo: ALVO_IMPORTACAO_LI.selecionados,
       selecionados: Array.from({ length: MAX_SELECIONADOS_LI }, (_, i) => 2_000_000_000 + i),
       simulacaoId: ID_ERP,
       fase: FASE_IMPORTACAO_LI.familias,
-      familias: {
-        cursorPaiId: 2_000_000_000,
-        filhosLidos: Array.from({ length: PRODUTOS }, (_, i) => 2_000_000_000 + i),
-      },
       aprendizado: {
         cursorEvidenciaId: '2000000000_2000000000',
         conflitos: Array.from({ length: 50 }, () => '2000000000_2000000000'),
@@ -505,48 +520,68 @@ describe('a job document stays under the 1 MiB limit with a family at its ceilin
         nome,
         ativo: true,
       })),
+    };
+  }
+
+  /** The job document as Firestore stores it: its name, its fields and its 32, once. */
+  const bytesDoJob = (job: object): number =>
+    bytesDoDocumentoFirestore(`${importacaoLojaIntegradaMeta.collectionPath}/${ID_ERP}`, job);
+
+  it('the whole job, at the closing beside every other ceiling: under the limit by 64 KiB', () => {
+    const job = jobNoTeto('ã'.repeat(255), noFechamento);
+    expect(job.progressoDaFamilia).toEqual(noFechamento);
+    expect(job.aprendizadosSimulados).toEqual([]);
+    expect(bytesDoJob(job)).toBeLessThan(LIMITE_DOCUMENTO - 64 * 1024);
+  });
+
+  it('the same job under way, its cursor instead of the result: smaller still', () => {
+    const emCurso = bytesDoJob(jobNoTeto('ã'.repeat(255), sobCursor));
+    const noFim = bytesDoJob(jobNoTeto('ã'.repeat(255), noFechamento));
+    expect(emCurso).toBeLessThan(noFim);
+  });
+
+  it('with 30-character names, the realistic ceiling: under half the limit', () => {
+    expect(bytesDoJob(jobNoTeto('ã'.repeat(30), noFechamento))).toBeLessThan(LIMITE_DOCUMENTO / 2);
+  });
+
+  it('⚠️ the schema refuses a cursor beside the result: that shape would pass the limit', () => {
+    // What the refusal buys: with the cursor kept beside the result, the worst case grows by the
+    // whole cursor, past Firestore's limit. The document is assembled by hand, because the job's
+    // own field reads this progress as none.
+    const ambos = { ...noFechamento, fotos: sobCursor.fotos };
+    expect(progressoDaFamiliaLiSchema.safeParse(ambos).success).toBe(false);
+    const job = { ...jobNoTeto('ã'.repeat(255), noFechamento), progressoDaFamilia: ambos };
+    expect(bytesDoJob(job)).toBeGreaterThan(LIMITE_DOCUMENTO);
+  });
+
+  it(`⚠️ NOTHING caps the variations: ${String(VARIACOES_ALEM_DO_LIMITE - 1)} fit, ${String(VARIACOES_ALEM_DO_LIMITE)} pass the limit (#2253)`, () => {
+    // Firestore would refuse that family's checkpoint, and every later full import stops at the
+    // same family. When a guard lands (#2253), this pin moves with it.
+    const noTeto = (variacoes: number) =>
+      bytesDoJob(jobNoTeto('ã'.repeat(255), familiaNoTeto(variacoes).noFechamento, variacoes));
+    expect(noTeto(VARIACOES_ALEM_DO_LIMITE - 1)).toBeLessThan(LIMITE_DOCUMENTO);
+    expect(noTeto(VARIACOES_ALEM_DO_LIMITE)).toBeGreaterThan(LIMITE_DOCUMENTO);
+  });
+
+  it('a Simular job at its own ceilings — 500 learnings, never a progress: under 3/4 of the limit', () => {
+    const job = importacaoLojaIntegradaSchema.parse({
+      ...JOB_MINIMO,
+      ...tetosComuns('ã'.repeat(255)),
+      modo: MODO_IMPORTACAO_LI.simular,
+      familias: {
+        cursorPaiId: 2_000_000_000,
+        filhosLidos: Array.from({ length: VARIACOES_DA_LOJA + 1 }, (_, i) => 2_000_000_000 + i),
+      },
       aprendizadosSimulados: Array.from({ length: 500 }, () => ({
         grupoId: ID_ERP,
         gradeId: 2_000_000_000,
         opcaoId: 2_000_000_000,
         varianteId: ID_ERP,
       })),
-      progressoDaFamilia,
+      progressoDaFamilia: null,
     });
-  }
-
-  /** Document size = name + fields + 32. */
-  const tamanhoDoDoc = (job: unknown): number =>
-    bytes(`${importacaoLojaIntegradaMeta.collectionPath}/${ID_ERP}`) +
-    1 +
-    16 +
-    tamanhoFirestore(job) +
-    32;
-
-  it('the whole job, at the closing beside every other ceiling: under 900 KiB', () => {
-    const job = jobNoTeto('ã'.repeat(255), noFechamento);
-    expect(job.progressoDaFamilia).toEqual(noFechamento);
-    expect(tamanhoDoDoc(job)).toBeLessThan(900 * 1024);
-  });
-
-  it('the same job under way, its cursor instead of the result: smaller still', () => {
-    const emCurso = tamanhoDoDoc(jobNoTeto('ã'.repeat(255), sobCursor));
-    const noFim = tamanhoDoDoc(jobNoTeto('ã'.repeat(255), noFechamento));
-    expect(emCurso).toBeLessThan(noFim);
-  });
-
-  it('with 30-character names, the realistic ceiling: under half the limit', () => {
-    expect(tamanhoDoDoc(jobNoTeto('ã'.repeat(30), noFechamento))).toBeLessThan(512 * 1024);
-  });
-
-  it('⚠️ the schema refuses a cursor beside the result: that shape would leave almost no margin', () => {
-    // What the refusal buys: with the cursor kept beside the result, the worst case grows by the
-    // whole cursor, past the 900 KiB this contract allows. The document is assembled by hand,
-    // because the job's own field reads this progress as none.
-    const ambos = { ...noFechamento, fotos: sobCursor.fotos };
-    expect(progressoDaFamiliaLiSchema.safeParse(ambos).success).toBe(false);
-    const job = { ...jobNoTeto('ã'.repeat(255), noFechamento), progressoDaFamilia: ambos };
-    expect(tamanhoDoDoc(job)).toBeGreaterThan(900 * 1024);
+    expect(job.aprendizadosSimulados).toHaveLength(500);
+    expect(bytesDoJob(job)).toBeLessThan((LIMITE_DOCUMENTO * 3) / 4);
   });
 });
 

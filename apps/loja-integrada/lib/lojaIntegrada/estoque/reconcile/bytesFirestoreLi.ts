@@ -5,52 +5,40 @@
  * bounds what Firestore will count against its 1 MiB document limit, never a shorter figure. Pure:
  * no clock, no I/O.
  *
- * A document is its name (each path segment UTF-8 + 1, plus 16), its fields (each name UTF-8 + 1,
- * and its value) and 32 additional bytes. A MAP value is sized "the same way as" a document, with
- * no name: its fields plus its OWN 32 — so every map inside a document carries 32 more, at any
- * depth, inside a map or inside an array. An array is the sum of its values and nothing of its
- * own. Leaving a map's 32 out undercounts a list of small maps by more than half of what it stores
- * (`candidatosReconcile.ts`).
+ * The formula itself is `@delfrance/schemas`' (`shared/bytesFirestore.ts`), where the import job's
+ * size pins measure with it too: a document is its name, its fields and 32 bytes; a MAP value its
+ * fields plus its OWN 32, at every depth; an array the sum of its values. This module adds only
+ * the Admin SDK's stored types that are NOT maps — a timestamp 8, a geo point 16, a reference its
+ * document name — so a field read back from Firestore (`snap.data()`) is never walked as if it
+ * were a map (a reference's client is circular: walked, it never ends).
  */
 import { DocumentReference, GeoPoint, Timestamp } from 'firebase-admin/firestore';
+import {
+  type MedidaDoSdkFirestore,
+  bytesArmazenadosFirestore,
+  bytesDoCampoFirestore,
+  bytesDoDocumentoFirestore,
+  bytesDoNomeFirestore,
+  bytesDosCamposFirestore,
+} from '@delfrance/schemas';
 
-/**
- * The fixed 32 bytes of the formula: a document's, and — the formula sizing a map value as it
- * sizes a document — every map value's, at any depth. An array adds none.
- */
-const BYTES_ADICIONAIS_FIRESTORE_LI = 32;
-
-/** UTF-8 bytes of a string. */
-function bytesUtf8(texto: string): number {
-  return new TextEncoder().encode(texto).length;
-}
-
-/** A document name's size (a reference's too): each path segment UTF-8 + 1, plus 16. */
-function bytesDoNomeLi(caminho: string): number {
-  return caminho.split('/').reduce((s, segmento) => s + bytesUtf8(segmento) + 1, 16);
-}
+/** The Admin SDK's stored types that are not maps; `undefined` for every other value. */
+const medirTipoDoAdminLi: MedidaDoSdkFirestore = (valor) => {
+  if (valor instanceof Timestamp) return 8;
+  if (valor instanceof GeoPoint) return 16;
+  if (valor instanceof DocumentReference) return bytesDoNomeFirestore(valor.path);
+  return undefined;
+};
 
 /**
  * A stored value's size: `null` and a boolean 1 byte, a number 8, a string its UTF-8 bytes + 1, a
  * timestamp 8, a geo point 16, bytes their length, a reference its document name, an array the
  * sum of its values and nothing of its own, and a MAP its fields ({@link bytesDosCamposLi}) plus
  * its own 32 — so a map inside a map or an array carries its 32 too, at every depth. `undefined`
- * is never stored (0). The other types are measured so a stored field read back from Firestore is
- * never walked as if it were a map.
+ * is never stored (0).
  */
 export function bytesArmazenadosLi(valor: unknown): number {
-  if (valor === null || typeof valor === 'boolean') return 1;
-  if (typeof valor === 'number' || typeof valor === 'bigint') return 8;
-  if (typeof valor === 'string') return bytesUtf8(valor) + 1;
-  if (valor instanceof Timestamp) return 8;
-  if (valor instanceof GeoPoint) return 16;
-  if (valor instanceof Uint8Array) return valor.byteLength;
-  if (valor instanceof DocumentReference) return bytesDoNomeLi(valor.path);
-  if (Array.isArray(valor)) {
-    return (valor as readonly unknown[]).reduce<number>((s, v) => s + bytesArmazenadosLi(v), 0);
-  }
-  if (typeof valor === 'object') return bytesDosCamposLi(valor) + BYTES_ADICIONAIS_FIRESTORE_LI;
-  return 0;
+  return bytesArmazenadosFirestore(valor, medirTipoDoAdminLi);
 }
 
 /**
@@ -59,12 +47,12 @@ export function bytesArmazenadosLi(valor: unknown): number {
  * their 32 once each, where they are sized.
  */
 export function bytesDosCamposLi(campos: object): number {
-  return Object.entries(campos).reduce<number>((s, [nome, v]) => s + bytesDoCampoLi(nome, v), 0);
+  return bytesDosCamposFirestore(campos, medirTipoDoAdminLi);
 }
 
 /** One field: its name (UTF-8 + 1) and its value ({@link bytesArmazenadosLi}). */
 export function bytesDoCampoLi(nome: string, valor: unknown): number {
-  return bytesUtf8(nome) + 1 + bytesArmazenadosLi(valor);
+  return bytesDoCampoFirestore(nome, valor, medirTipoDoAdminLi);
 }
 
 /**
@@ -72,5 +60,5 @@ export function bytesDoCampoLi(nome: string, valor: unknown): number {
  * its own 32, counted ONCE.
  */
 export function bytesDoDocumentoLi(caminho: string, campos: object): number {
-  return bytesDoNomeLi(caminho) + BYTES_ADICIONAIS_FIRESTORE_LI + bytesDosCamposLi(campos);
+  return bytesDoDocumentoFirestore(caminho, campos, medirTipoDoAdminLi);
 }

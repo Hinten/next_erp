@@ -26,7 +26,7 @@ notes are in [`functions/DEPLOY.md`](../../../../functions/DEPLOY.md) ("The dail
 | `mapaKitsReconcile.ts`       | The kits map writer (headers, shards, the sweep of another run's).                                                               |
 | `faseLi.ts`                  | The store phase, one unit at a time: the list walk, the lookups, the confirmations.                                              |
 | `candidatosReconcile.ts`     | The run's candidate list and its byte budget.                                                                                    |
-| `bytesFirestoreLi.ts`        | Firestore's storage formula: the ONE byte measure of what the reconcile stores (every map its own 32).                           |
+| `bytesFirestoreLi.ts`        | Firestore's storage formula (`@delfrance/schemas`' `shared/bytesFirestore.ts`) plus the Admin SDK's types: the ONE byte measure. |
 | `filaReconcile.ts`           | The queue phase and the safety gate.                                                                                             |
 | `fimReconcile.ts`            | The end: avisos and `ultimoReconcile`.                                                                                           |
 | `contasReconcile.ts`         | The uncached re-read of the run's contas, and the release's depósito revision.                                                   |

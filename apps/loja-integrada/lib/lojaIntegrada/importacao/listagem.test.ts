@@ -20,6 +20,7 @@ import {
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import { bytesDoDocumentoLi } from '../estoque/reconcile/bytesFirestoreLi';
 import type { ChamadaCatalogoLi, RespostaCatalogoLi } from '../testing/catalogoLi';
 import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
 import { AGORA_MS, gravadorDeLog, seedConta, seedCredencial } from '../testing/fixtures';
@@ -378,31 +379,6 @@ describe('never relying on the order — the closing count', () => {
 /*                                  Doc size                                   */
 /* -------------------------------------------------------------------------- */
 
-/** UTF-8 bytes of a string. */
-function bytes(s: string): number {
-  return new TextEncoder().encode(s).length;
-}
-
-/**
- * Firestore's documented storage size of a value: a string is its UTF-8 bytes + 1, a number 8, a
- * boolean or `null` 1, an array the sum of its values, a map the sum of its keys (bytes + 1) and
- * values.
- */
-function tamanhoFirestore(v: unknown): number {
-  if (typeof v === 'string') return bytes(v) + 1;
-  if (typeof v === 'number') return 8;
-  if (typeof v === 'boolean' || v === null) return 1;
-  if (Array.isArray(v))
-    return (v as unknown[]).reduce<number>((s, e) => s + tamanhoFirestore(e), 0);
-  if (typeof v === 'object') {
-    return Object.entries(v as Record<string, unknown>).reduce(
-      (s, [k, e]) => s + bytes(k) + 1 + tamanhoFirestore(e),
-      0,
-    );
-  }
-  throw new TypeError(`tamanhoFirestore: ${typeof v}`);
-}
-
 /** A text of `n` characters, each 2 UTF-8 bytes (an accented letter). */
 function texto(n: number): string {
   return 'ã'.repeat(n);
@@ -435,9 +411,11 @@ describe('a page stays far under the 1 MiB document limit', () => {
 
     const caminho = `${caminhoJobLi(JOB)}/paginas/listagem-000000000`;
     const pagina = db.ler(caminho);
+    expect(pagina).toBeDefined();
     expect(paginaGravada(LISTAGEM, 0).linhas).toHaveLength(LIMITE_PAGINA_PRODUTOS_LI);
-    // Document size = name + fields + 32. Under HALF the limit: the margin is the point.
-    const tamanho = bytes(caminho) + 1 + 16 + tamanhoFirestore(pagina) + 32;
-    expect(tamanho).toBeLessThan(512 * 1024);
+    // Firestore's own size (`bytesDoDocumentoLi`): the name, the fields — every row a MAP carrying
+    // its own 32 bytes, and every map inside a row too — and the document's 32, once. Under HALF
+    // the limit: the margin is the point.
+    expect(bytesDoDocumentoLi(caminho, pagina ?? {})).toBeLessThan(512 * 1024);
   });
 });
