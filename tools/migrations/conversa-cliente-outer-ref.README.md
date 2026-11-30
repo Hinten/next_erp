@@ -122,3 +122,24 @@ re-scans the whole collection (#1895 measured 1,665 index rows read per page of
 could not narrow the `chat` scan either: the documents needing a change are the
 ones where a field is **missing**, and Firestore cannot query for the absence of
 a field.
+
+Both walks are **projected** to the fields the pass reads: `clientes` to
+`userCliente`, `chat` to `origem`, `clienteOuterRef` and `usarioOuterRef`. A
+conversa carries `mensagensId` / `mensagensIdMap`, which grow with the thread,
+so whole-document pages can be far larger than the three scalars the decision
+needs. The projection does not change which index serves the walk. Read units are
+the same or lower (not measured); the certain saving is transfer and decode time
+per page. `migrate.test.ts` pins that every field the decision reads is in the
+projection — a missing `clienteOuterRef` would read as "not yet normalized" and
+turn `ja-normalizado` into an overwrite.
+
+**Wall time inside the freeze is the writes, not the reads.** Each `resolvido`
+conversa is one guarded update (`lastUpdateTime` precondition — rule 7 tier 1),
+which cannot be batched without letting one stale document fail the rest. They
+run **16 at a time per page** (`BatchWriter.updateGuardedMany`), not one round
+trip after another: about R × 20–50 ms / 16 instead of R × 20–50 ms, where R is
+the `resolvido` count `--report-only` prints. 16 is deliberate — the walk writes
+key-adjacent documents on a freshly imported database, and 16 × ≈30 ms is about
+Firestore's 500 writes/s ramp-up starting point. The JSONL is written per page in
+document order after that page's writes settle; if a write faults, every write
+that landed is logged first, then the run aborts (re-run it — it is idempotent).

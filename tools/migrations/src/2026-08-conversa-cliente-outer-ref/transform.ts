@@ -55,11 +55,18 @@ export function clienteOuterRefFor(clienteId: string): string {
   return `documents/${COLECAO_CLIENTES}/${clienteId}`;
 }
 
+/**
+ * The `clientes` fields the uid index reads — and therefore the projection of
+ * the `clientes` walk (`migrate.ts`). {@link ClienteRow} is DERIVED from this
+ * list, so a field the index starts reading has to be added here first, and the
+ * walk fetches it by construction.
+ */
+export const CAMPOS_CLIENTE = ['userCliente'] as const;
+
 /** One `clientes` row, reduced to what the mapping needs. */
-export interface ClienteRow {
-  readonly id: string;
-  readonly userCliente: unknown;
-}
+export type ClienteRow = { readonly id: string } & {
+  readonly [K in (typeof CAMPOS_CLIENTE)[number]]: unknown;
+};
 
 /**
  * uid → the cliente doc ids claiming it.
@@ -108,11 +115,18 @@ export type ConversaClienteRefVerdict =
   /** Two or more clientes claim it. Left untouched — a human decides. */
   | { kind: 'ambiguo'; usuarioId: string; clienteIds: readonly string[] };
 
+/**
+ * The `chat` fields {@link planConversaClienteRef} reads — the decision's half
+ * of the `chat` walk's projection (`migrate.ts` adds `origem`, which it reads
+ * itself). {@link ConversaRow} is DERIVED from this list for the same reason as
+ * {@link CAMPOS_CLIENTE}: a field the decision reads but the walk did not fetch
+ * would arrive `undefined`, and an absent `clienteOuterRef` reads as "not yet
+ * normalized" — the projection would turn `ja-normalizado` into an overwrite.
+ */
+export const CAMPOS_CONVERSA = ['clienteOuterRef', 'usarioOuterRef'] as const;
+
 /** A conversa doc, reduced to the two fields this pass reads. */
-export interface ConversaRow {
-  readonly clienteOuterRef: unknown;
-  readonly usarioOuterRef: unknown;
-}
+export type ConversaRow = { readonly [K in (typeof CAMPOS_CONVERSA)[number]]: unknown };
 
 /**
  * Decide what to do with one conversa.
