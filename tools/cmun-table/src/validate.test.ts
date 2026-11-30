@@ -43,6 +43,7 @@ describe('validateDump', () => {
         cMun: '3550308',
         nomeMunicipio: 'SAO PAULO',
         estado: 'SP',
+        origem: null,
       },
       {
         cepInicial: 2_000_000,
@@ -50,6 +51,7 @@ describe('validateDump', () => {
         cMun: '3304557',
         nomeMunicipio: 'RIO DE JANEIRO',
         estado: 'RJ',
+        origem: null,
       },
     ]);
     expect(result.codeCount).toBe(2);
@@ -148,6 +150,23 @@ describe('validateDump', () => {
 
       expect(err).toThrow(/linha 2:/);
       expect(err).not.toThrow(/linha 0:/);
+    });
+  });
+
+  describe('origem', () => {
+    it('is null on a legacy row, which carries none (absent or null)', () => {
+      expect(validateDump([row()], OPTS).ranges[0]!.origem).toBeNull();
+      expect(validateDump([row({ origem: null })], OPTS).ranges[0]!.origem).toBeNull();
+    });
+
+    it.each(['tabelao', 'viacep'] as const)('keeps a known origem %s', (origem) => {
+      expect(validateDump([row({ origem })], OPTS).ranges[0]!.origem).toBe(origem);
+    });
+
+    it.each(['VIACEP', 'manual', 1, ''])('rejects an unknown origem %j as fatal', (origem) => {
+      // No fold: the import would otherwise overwrite it with its default and
+      // lose the provenance `origem` exists to keep.
+      expect(() => validateDump([row({ origem })], OPTS)).toThrow(/origem desconhecida/);
     });
   });
 
