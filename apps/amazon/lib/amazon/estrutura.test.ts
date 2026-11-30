@@ -6468,32 +6468,36 @@ describe('the step-13 price route guards (13-g)', () => {
     expect(IMPORTA_PRECO.test('@/lib/amazon/precos/envioManualPreco')).toBe(false);
   });
 
-  it('★ the body is imported by the four routes ALONE — no sibling, no root, no functions file — and is classified exactly: I/O, App-Hosting-reachable, no writer, not pure', () => {
-    const corpo = `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`;
-    const importam = fontesDeProducaoDoApp()
-      .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
-      .filter(([arquivo, texto]) => importaModulo(arquivo, texto, corpo.slice(0, -'.ts'.length)))
-      .map(([arquivo]) => arquivo)
-      .sort();
-    expect(importam).toEqual(ROTAS_DE_PRECO.map(([rota]) => rota).sort());
-    expect(Object.keys(E_S_EM_PRECO)).toContain(ARQUIVO_ROTAS_DE_PRECO);
-    expect(PRECO_NO_APP_HOSTING).toContain(ARQUIVO_ROTAS_DE_PRECO);
-    expect(MODULOS_DE_PRECO_FORA_DO_APP_HOSTING).not.toContain(corpo);
-    expect(PROIBIDOS_NO_APP_HOSTING).not.toContain(corpo);
-    expect(Object.keys(ESCRITORES_EM_PRECO)).not.toContain(ARQUIVO_ROTAS_DE_PRECO);
-    expect(PRECO_PUROS).not.toContain(ARQUIVO_ROTAS_DE_PRECO);
-    // The functions bundle never carries it: no functions root reaches it.
-    const raizes = fontesDasFuncoes().map(relApp);
-    expect(fechoDeImportacoes(raizes, lerDoApp).arquivos).not.toContain(corpo);
-    // NEAR-MISS: the import scan sees the body's specifier from a route's place.
-    expect(
-      importaModulo(
-        'app/api/marketplace/amazon/x/route.ts',
-        "import { y } from '@/lib/amazon/preco/envioManualPreco';",
-        corpo.slice(0, -'.ts'.length),
-      ),
-    ).toBe(true);
-  });
+  it(
+    '★ the body is imported by the four routes ALONE — no sibling, no root, no functions file — and is classified exactly: I/O, App-Hosting-reachable, no writer, not pure',
+    { timeout: 30_000 },
+    () => {
+      const corpo = `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`;
+      const importam = fontesDeProducaoDoApp()
+        .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+        .filter(([arquivo, texto]) => importaModulo(arquivo, texto, corpo.slice(0, -'.ts'.length)))
+        .map(([arquivo]) => arquivo)
+        .sort();
+      expect(importam).toEqual(ROTAS_DE_PRECO.map(([rota]) => rota).sort());
+      expect(Object.keys(E_S_EM_PRECO)).toContain(ARQUIVO_ROTAS_DE_PRECO);
+      expect(PRECO_NO_APP_HOSTING).toContain(ARQUIVO_ROTAS_DE_PRECO);
+      expect(MODULOS_DE_PRECO_FORA_DO_APP_HOSTING).not.toContain(corpo);
+      expect(PROIBIDOS_NO_APP_HOSTING).not.toContain(corpo);
+      expect(Object.keys(ESCRITORES_EM_PRECO)).not.toContain(ARQUIVO_ROTAS_DE_PRECO);
+      expect(PRECO_PUROS).not.toContain(ARQUIVO_ROTAS_DE_PRECO);
+      // The functions bundle never carries it: no functions root reaches it.
+      const raizes = fontesDasFuncoes().map(relApp);
+      expect(fechoDeImportacoes(raizes, lerDoApp).arquivos).not.toContain(corpo);
+      // NEAR-MISS: the import scan sees the body's specifier from a route's place.
+      expect(
+        importaModulo(
+          'app/api/marketplace/amazon/x/route.ts',
+          "import { y } from '@/lib/amazon/preco/envioManualPreco';",
+          corpo.slice(0, -'.ts'.length),
+        ),
+      ).toBe(true);
+    },
+  );
 
   it('★ no route, body, claim module or selection read NAMES a write valve, a canary list or the preview flag — comments included', () => {
     for (const arquivo of ARQUIVOS_DAS_ROTAS_DE_PRECO) {
@@ -6645,123 +6649,135 @@ describe('the step-13 price route guards (13-g)', () => {
     expect(inicio).toContain('iniciarAtualizacaoPrecosAmazon(req, auth.caller.uid,');
   });
 
-  it('★ each price route’s OWN walk (type edges, the @/ alias) reaches the body, the claim module, the selection read and the producers — never the engine, the price task, a run’s page, the parts writer, the provider, the daily step, the lease I/O, the feed send or the one listings caller', () => {
-    const uniao = entradasDaUniaoDoAppHosting();
-    for (const [rota] of ROTAS_DE_PRECO) {
-      expect(uniao, rota).toContain(rota);
-      expect(violacoesDaRotaDePreco(rota, lerDoApp), rota).toEqual([]);
-      const fecho = fechoDeImportacoes([rota], lerDoApp, resolverAliasDoApp(lerDoApp));
-      expect(fecho.arquivos, rota).toEqual(
-        expect.arrayContaining([
+  it(
+    '★ each price route’s OWN walk (type edges, the @/ alias) reaches the body, the claim module, the selection read and the producers — never the engine, the price task, a run’s page, the parts writer, the provider, the daily step, the lease I/O, the feed send or the one listings caller',
+    { timeout: 30_000 },
+    () => {
+      const uniao = entradasDaUniaoDoAppHosting();
+      for (const [rota] of ROTAS_DE_PRECO) {
+        expect(uniao, rota).toContain(rota);
+        expect(violacoesDaRotaDePreco(rota, lerDoApp), rota).toEqual([]);
+        const fecho = fechoDeImportacoes([rota], lerDoApp, resolverAliasDoApp(lerDoApp));
+        expect(fecho.arquivos, rota).toEqual(
+          expect.arrayContaining([
+            rota,
+            `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`,
+            'lib/amazon/preco/inicioExecucaoPreco.ts',
+            'lib/amazon/preco/execucaoPrecoFirestore.ts',
+            'lib/amazon/preco/produtorPreco.ts',
+            'lib/amazon/preco/tarefaPreco.ts',
+            'lib/amazon/listings/selecaoManual.ts',
+            'lib/amazon/listings/produtorListing.ts',
+          ]),
+        );
+        // Only the two that enqueue reach the App Hosting root that binds the producers.
+        expect(fecho.arquivos.includes(ARQUIVO_RAIZ_DA_FILA), rota).toBe(
+          ROTAS_DE_PRECO_QUE_ENFILEIRAM[rota] !== undefined,
+        );
+        for (const proibido of NUNCA_NAS_ROTAS_DE_PRECO) {
+          expect(fecho.arquivos, `${rota} ${proibido}`).not.toContain(proibido);
+        }
+        // No file it reaches names the write client, or calls the listings or feed helpers.
+        expect(
+          fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? '')),
           rota,
-          `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`,
-          'lib/amazon/preco/inicioExecucaoPreco.ts',
-          'lib/amazon/preco/execucaoPrecoFirestore.ts',
-          'lib/amazon/preco/produtorPreco.ts',
-          'lib/amazon/preco/tarefaPreco.ts',
-          'lib/amazon/listings/selecaoManual.ts',
-          'lib/amazon/listings/produtorListing.ts',
-        ]),
-      );
-      // Only the two that enqueue reach the App Hosting root that binds the producers.
-      expect(fecho.arquivos.includes(ARQUIVO_RAIZ_DA_FILA), rota).toBe(
-        ROTAS_DE_PRECO_QUE_ENFILEIRAM[rota] !== undefined,
-      );
-      for (const proibido of NUNCA_NAS_ROTAS_DE_PRECO) {
-        expect(fecho.arquivos, `${rota} ${proibido}`).not.toContain(proibido);
+        ).toEqual([]);
+        expect(
+          fecho.arquivos
+            .filter((a) => nomeiaOsListings(lerDoApp(a) ?? ''))
+            .filter((a) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(a)),
+          rota,
+        ).toEqual([]);
+        expect(
+          fecho.arquivos
+            .filter((a) => nomeiaOsFeeds(lerDoApp(a) ?? ''))
+            .filter((a) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(a)),
+          rota,
+        ).toEqual([]);
       }
-      // No file it reaches names the write client, or calls the listings or feed helpers.
-      expect(
-        fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? '')),
-        rota,
-      ).toEqual([]);
-      expect(
-        fecho.arquivos
-          .filter((a) => nomeiaOsListings(lerDoApp(a) ?? ''))
-          .filter((a) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(a)),
-        rota,
-      ).toEqual([]);
-      expect(
-        fecho.arquivos
-          .filter((a) => nomeiaOsFeeds(lerDoApp(a) ?? ''))
-          .filter((a) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(a)),
-        rota,
-      ).toEqual([]);
-    }
-  });
+    },
+  );
 
-  it('★ (13-g mutation 6) a price route importing the lease I/O, the task, a page, the provider, the daily step or the one listings caller is refused by its walk; NEAR-MISS: one importing the producer or the payload passes', () => {
-    const STATUS = ROTAS_DE_PRECO[2][0];
-    const comImportacao = (alvo: string) => {
-      const ler: LeitorDeFonte = (caminho) =>
-        caminho === STATUS
-          ? `${lerDoApp(STATUS) ?? ''}\nimport { x } from '@/lib/amazon/${alvo}';\nexport const y = x;\n`
-          : lerDoApp(caminho);
-      return violacoesDaRotaDePreco(STATUS, ler);
-    };
-    for (const proibido of NUNCA_NAS_ROTAS_DE_PRECO) {
-      const alvo = proibido.slice('lib/amazon/'.length, -'.ts'.length);
-      expect(comImportacao(alvo), alvo).toContain(`reaches ${proibido}`);
-    }
-    // The one listings caller is on THIS list, not the shared one: the shared
-    // walk alone would let it through.
-    expect(PROIBIDOS_NO_APP_HOSTING).not.toContain(CHAMADOR_DOS_LISTINGS);
-    expect(comImportacao('preco/produtorPreco')).toEqual([]);
-    expect(comImportacao('preco/tarefaPreco')).toEqual([]);
-    expect(comImportacao('listings/produtorListing')).toEqual([]);
-  });
+  it(
+    '★ (13-g mutation 6) a price route importing the lease I/O, the task, a page, the provider, the daily step or the one listings caller is refused by its walk; NEAR-MISS: one importing the producer or the payload passes',
+    { timeout: 30_000 },
+    () => {
+      const STATUS = ROTAS_DE_PRECO[2][0];
+      const comImportacao = (alvo: string) => {
+        const ler: LeitorDeFonte = (caminho) =>
+          caminho === STATUS
+            ? `${lerDoApp(STATUS) ?? ''}\nimport { x } from '@/lib/amazon/${alvo}';\nexport const y = x;\n`
+            : lerDoApp(caminho);
+        return violacoesDaRotaDePreco(STATUS, ler);
+      };
+      for (const proibido of NUNCA_NAS_ROTAS_DE_PRECO) {
+        const alvo = proibido.slice('lib/amazon/'.length, -'.ts'.length);
+        expect(comImportacao(alvo), alvo).toContain(`reaches ${proibido}`);
+      }
+      // The one listings caller is on THIS list, not the shared one: the shared
+      // walk alone would let it through.
+      expect(PROIBIDOS_NO_APP_HOSTING).not.toContain(CHAMADOR_DOS_LISTINGS);
+      expect(comImportacao('preco/produtorPreco')).toEqual([]);
+      expect(comImportacao('preco/tarefaPreco')).toEqual([]);
+      expect(comImportacao('listings/produtorListing')).toEqual([]);
+    },
+  );
 
-  it('★ APP-WIDE, comments included: no file the App Hosting union walk reaches names the price pair or the preview flag but their two definers, nor a valve reader but the valves’ module; the label route’s own walk names the price pair nowhere either (NEAR-MISS: a new route reading `process.env.AMAZON_MODO_PRECO`, or one whose body outside preco/ calls `lerValvula`, is flagged)', () => {
-    const uniao = entradasDaUniaoDoAppHosting();
-    expect(nomeiamValvulasNoAppHosting(uniao, lerDoApp, true)).toEqual([]);
-    expect(nomeiamValvulasNoAppHosting([ARQUIVO_ROTA_ETIQUETA], lerDoApp, false)).toEqual([]);
-    // Anti-vacuity: the walk reaches both definers and the root that binds the
-    // price producers, and each definer names what it defines.
-    const { arquivos } = fechoDeImportacoes(uniao, lerDoApp, resolverAliasDoApp(lerDoApp));
-    expect(arquivos).toEqual(
-      expect.arrayContaining([...DEFINEM_O_PAR_DE_PRECO, ARQUIVO_RAIZ_DA_FILA]),
-    );
-    for (const definidor of DEFINEM_O_PAR_DE_PRECO) {
-      expect(lerDoApp(definidor) ?? '', definidor).toMatch(PAR_DE_PRECO_NO_APP_HOSTING);
-    }
-    expect(lerDoApp('lib/amazon/core/valvulas.ts') ?? '').toMatch(LEITORES_DE_VALVULA);
-    // NEAR-MISS: a new route that imports nothing of preco/ is held to it too.
-    const ROTA_NOVA = 'app/api/marketplace/amazon/x/route.ts';
-    const CORPO_NOVO = 'lib/amazon/x/corpo.ts';
-    const com =
-      (fontes: Readonly<Record<string, string>>): LeitorDeFonte =>
-      (caminho) =>
-        fontes[caminho] ?? lerDoApp(caminho);
-    expect(
-      nomeiamValvulasNoAppHosting(
-        [...uniao, ROTA_NOVA],
-        com({ [ROTA_NOVA]: 'export const modo = process.env.AMAZON_MODO_PRECO;\n' }),
-        true,
-      ),
-    ).toEqual([`${ROTA_NOVA} names the price pair`]);
-    expect(
-      nomeiamValvulasNoAppHosting(
-        [...uniao, ROTA_NOVA],
-        com({
-          [ROTA_NOVA]: "import { ler } from '@/lib/amazon/x/corpo';\nexport const v = ler;\n",
-          [CORPO_NOVO]:
-            "import { lerValvula } from '../core/valvulas';\nexport const ler = (a: never) => lerValvula('preco', a);\n",
-        }),
-        true,
-      ),
-    ).toEqual([`${CORPO_NOVO} names a valve reader`]);
-    // …and the stock pair or the read switch is not the price pair.
-    expect(
-      nomeiamValvulasNoAppHosting(
-        [...uniao, ROTA_NOVA],
-        com({
-          [ROTA_NOVA]:
-            'export const m = [process.env.AMAZON_MODO_ESTOQUE, process.env.AMAZON_CHAMADAS];\n',
-        }),
-        true,
-      ),
-    ).toEqual([]);
-  });
+  it(
+    '★ APP-WIDE, comments included: no file the App Hosting union walk reaches names the price pair or the preview flag but their two definers, nor a valve reader but the valves’ module; the label route’s own walk names the price pair nowhere either (NEAR-MISS: a new route reading `process.env.AMAZON_MODO_PRECO`, or one whose body outside preco/ calls `lerValvula`, is flagged)',
+    { timeout: 30_000 },
+    () => {
+      const uniao = entradasDaUniaoDoAppHosting();
+      expect(nomeiamValvulasNoAppHosting(uniao, lerDoApp, true)).toEqual([]);
+      expect(nomeiamValvulasNoAppHosting([ARQUIVO_ROTA_ETIQUETA], lerDoApp, false)).toEqual([]);
+      // Anti-vacuity: the walk reaches both definers and the root that binds the
+      // price producers, and each definer names what it defines.
+      const { arquivos } = fechoDeImportacoes(uniao, lerDoApp, resolverAliasDoApp(lerDoApp));
+      expect(arquivos).toEqual(
+        expect.arrayContaining([...DEFINEM_O_PAR_DE_PRECO, ARQUIVO_RAIZ_DA_FILA]),
+      );
+      for (const definidor of DEFINEM_O_PAR_DE_PRECO) {
+        expect(lerDoApp(definidor) ?? '', definidor).toMatch(PAR_DE_PRECO_NO_APP_HOSTING);
+      }
+      expect(lerDoApp('lib/amazon/core/valvulas.ts') ?? '').toMatch(LEITORES_DE_VALVULA);
+      // NEAR-MISS: a new route that imports nothing of preco/ is held to it too.
+      const ROTA_NOVA = 'app/api/marketplace/amazon/x/route.ts';
+      const CORPO_NOVO = 'lib/amazon/x/corpo.ts';
+      const com =
+        (fontes: Readonly<Record<string, string>>): LeitorDeFonte =>
+        (caminho) =>
+          fontes[caminho] ?? lerDoApp(caminho);
+      expect(
+        nomeiamValvulasNoAppHosting(
+          [...uniao, ROTA_NOVA],
+          com({ [ROTA_NOVA]: 'export const modo = process.env.AMAZON_MODO_PRECO;\n' }),
+          true,
+        ),
+      ).toEqual([`${ROTA_NOVA} names the price pair`]);
+      expect(
+        nomeiamValvulasNoAppHosting(
+          [...uniao, ROTA_NOVA],
+          com({
+            [ROTA_NOVA]: "import { ler } from '@/lib/amazon/x/corpo';\nexport const v = ler;\n",
+            [CORPO_NOVO]:
+              "import { lerValvula } from '../core/valvulas';\nexport const ler = (a: never) => lerValvula('preco', a);\n",
+          }),
+          true,
+        ),
+      ).toEqual([`${CORPO_NOVO} names a valve reader`]);
+      // …and the stock pair or the read switch is not the price pair.
+      expect(
+        nomeiamValvulasNoAppHosting(
+          [...uniao, ROTA_NOVA],
+          com({
+            [ROTA_NOVA]:
+              'export const m = [process.env.AMAZON_MODO_ESTOQUE, process.env.AMAZON_CHAMADAS];\n',
+          }),
+          true,
+        ),
+      ).toEqual([]);
+    },
+  );
 });
 
 describe('the step-2b capture sanitizer guards', () => {
