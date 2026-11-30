@@ -55,7 +55,13 @@ async function main(): Promise<void> {
       if (writer) pending.push(writer.delete(db.doc(path)));
     }
     if (writer) {
-      const outcomes = await Promise.allSettled(pending);
+      // flush() BEFORE awaiting the writes: a BulkWriter sends a batch only when
+      // it fills, so the last partial batch's promises settle only on flush().
+      // Awaiting them first deadlocks, and Node exits 13 (unsettled top-level
+      // await) with that batch never sent.
+      const settled = Promise.allSettled(pending);
+      await writer.flush();
+      const outcomes = await settled;
       outcomes.forEach((o, i) => {
         if (o.status === 'rejected') failures.push(paths[i] ?? '?');
       });
