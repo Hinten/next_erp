@@ -103,17 +103,15 @@ describe('ReferenciaPorItemSection (#330)', () => {
     expect(screen.getByText('Chave inválida (formato ou dígito verificador)')).toBeTruthy();
   });
 
-  it('warns — without blocking — what SEFAZ would refuse, e.g. a missing nItem (1048)', () => {
+  it('warns — without blocking — what the emission would refuse, e.g. a missing nItem (policy, no SEFAZ code)', () => {
     render(
       <Host
         itens={[linha('a', 'Camiseta', { dfeReferenciado: { chaveAcesso: CHAVE, nItem: null } })]}
       />,
     );
-    expect(screen.getByText('A SEFAZ recusaria esta nota assim')).toBeTruthy();
+    expect(screen.getByText('A emissão da NF-e recusaria esta nota assim')).toBeTruthy();
     expect(
-      screen.getByText(
-        'Item 1: Informe o número do item da nota referenciada (nItem). (SEFAZ 1048)',
-      ),
+      screen.getByText('Item 1: Informe o número do item da nota referenciada (nItem).'),
     ).toBeTruthy();
   });
 
@@ -202,9 +200,7 @@ describe('ReferenciaPorItemSection (#330)', () => {
     expect(screen.getByText(/3\. Camiseta G/)).toBeTruthy();
     // The rule warning names the same number as the row label…
     expect(
-      screen.getByText(
-        'Item 3: Informe o número do item da nota referenciada (nItem). (SEFAZ 1048)',
-      ),
+      screen.getByText('Item 3: Informe o número do item da nota referenciada (nItem).'),
     ).toBeTruthy();
     // …and editing "item 2" writes onto B₁ (form index 2), not onto A₂.
     fireEvent.change(chaveDoItem(2), { target: { value: CHAVE } });

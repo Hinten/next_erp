@@ -99,7 +99,17 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
     );
   });
 
-  it('1048 — nItem missing; 1–990 accepted, 0 and 991 refused', () => {
+  it('nItem missing blocks as POLICY (VC03-20 / 1048 is "implementação futura" since NT 2025.002 v1.53); 1–990 accepted, 0 and 991 refused', () => {
+    const [semNItem] = violacoesDoDocumento({
+      ...BASE,
+      itens: [{ nItem: 1, dfeReferenciado: ref(CHAVE_A, null) }],
+    });
+    expect(semNItem).toEqual({
+      regra: REGRA_DOCUMENTO.refItemSemNItem,
+      cStat: null,
+      severidade: SEVERIDADE_VIOLACAO.bloqueia,
+      nItem: 1,
+    });
     expect(regras({ itens: [{ nItem: 1, dfeReferenciado: ref(CHAVE_A, null) }] })).toEqual([
       REGRA_DOCUMENTO.refItemSemNItem,
     ]);
@@ -206,16 +216,18 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
 });
 
 /**
- * VC02-14 (cStat 321) — every one of these verdicts is a SEFAZ-SP homologação
- * answer measured on 2026-10-07 (#1683, run 37629331453), not a reading of the
- * NT: NFref alone → 321 with AND without the RTC; item references without the
- * RTC → 100; one line of two referenced → 321 `[nItem: 2]`.
+ * VC02-14 (cStat 321). Measured at SEFAZ-SP homologação, not read: on
+ * 2026-10-07 (#1683, run 37629331453, NT v1.51) NFref alone → 321 with AND
+ * without the RTC, item references without the RTC → 100, one line of two
+ * referenced → 321 `[nItem: 2]`; since 2026-11-16 (NT v1.53, #2256) NFref alone
+ * → 100. So NFref alone is refused by OUR policy (no cStat) and only a devolução
+ * referencing nothing carries SEFAZ's 321.
  */
 describe('violacoesDoDocumento — devolução references per item (VC02-14)', () => {
   const DEVOLUCAO = { finNFe: 4, tpNF: '0' as const };
 
   it.each([true, false])(
-    'NFref alone is refused as ONE document-level 321, whatever the RTC (emitRtc=%s)',
+    'NFref alone is refused as ONE document-level POLICY verdict, whatever the RTC — SEFAZ accepts it since v1.53 (emitRtc=%s)',
     (emitRtc) => {
       const v = violacoesDoDocumento({
         ...BASE,
@@ -229,20 +241,36 @@ describe('violacoesDoDocumento — devolução references per item (VC02-14)', (
       });
       expect(v).toEqual([
         {
-          regra: REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem,
-          cStat: '321',
+          regra: REGRA_DOCUMENTO.devolucaoSoReferenciaNoCabecalho,
+          cStat: null,
           severidade: SEVERIDADE_VIOLACAO.bloqueia,
           nItem: null,
         },
       ]);
       expect(bloqueiaEmissao(v)).toBe(true);
+      expect(descreverViolacaoDocumento(v[0]!)).toBe(
+        'Na devolução, este sistema referencia cada item ao item da nota de origem (aba Fiscal → Referência por item), e não só a chave da nota.',
+      );
     },
   );
 
-  it('a devolução with no reference at all is refused the same way', () => {
-    expect(regras({ ...DEVOLUCAO, itens: [{ nItem: 1, dfeReferenciado: null }] })).toEqual([
-      REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem,
+  it('NEAR-MISS: a devolução with no reference at all is SEFAZ’s 321 — not the policy verdict', () => {
+    const v = violacoesDoDocumento({
+      ...BASE,
+      ...DEVOLUCAO,
+      itens: [{ nItem: 1, dfeReferenciado: null }],
+    });
+    expect(v).toEqual([
+      {
+        regra: REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem,
+        cStat: '321',
+        severidade: SEVERIDADE_VIOLACAO.bloqueia,
+        nItem: null,
+      },
     ]);
+    expect(descreverViolacaoDocumento(v[0]!)).toBe(
+      'Na devolução, cada item deve referenciar o item da nota de origem (aba Fiscal → Referência por item). (SEFAZ 321)',
+    );
   });
 
   it('every item referenced is clean — and WITHOUT the Reforma Tributária too (SEFAZ answered 100)', () => {
@@ -302,12 +330,25 @@ describe('violacoesDoDocumento — devolução references per item (VC02-14)', (
 
 describe('descreverViolacaoDocumento', () => {
   it('names the item and the SEFAZ code when there is one', () => {
+    const v = violacoesDoDocumento({
+      ...BASE,
+      itens: [
+        { nItem: 2, dfeReferenciado: ref(CHAVE_A, 4) },
+        { nItem: 3, dfeReferenciado: ref(CHAVE_A, 4) },
+      ],
+    });
+    expect(v.map(descreverViolacaoDocumento)).toEqual([
+      'Item 3: O mesmo item de nota referenciada aparece em mais de um item. (SEFAZ 1072)',
+    ]);
+  });
+
+  it('names the item without a code on a policy rule (nItem missing)', () => {
     const [v] = violacoesDoDocumento({
       ...BASE,
       itens: [{ nItem: 3, dfeReferenciado: ref(CHAVE_A, null) }],
     });
     expect(descreverViolacaoDocumento(v!)).toBe(
-      'Item 3: Informe o número do item da nota referenciada (nItem). (SEFAZ 1048)',
+      'Item 3: Informe o número do item da nota referenciada (nItem).',
     );
   });
 
