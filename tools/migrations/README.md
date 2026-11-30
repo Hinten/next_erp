@@ -15,10 +15,9 @@ carry a runbook beside this file — `telefone-e164.README.md`,
 ordering and the verification for that one job. This file is only the contract
 they share.
 
-⚠️ Two do not, and neither satisfies point 5 below as written:
-`2026-08-ml-lastmarketplaceupdate` has no runbook, no pure module and no test,
-and `2026-08-ml-precos-ghost-keys` has no runbook. They are the exceptions, not
-the pattern.
+⚠️ One does not, and does not satisfy point 5 below as written:
+`2026-08-ml-precos-ghost-keys` has no runbook. It is the exception, not the
+pattern.
 
 One undated folder sits beside them: `src/intFreteAdocao/`, the `int_frete`
 adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
@@ -39,9 +38,25 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
    production.
 3. **Dry-run by default; `--apply` writes.** `--report-only` classifies and
    counts stored shapes without writing at all, and cannot be combined with
-   `--apply`.
+   `--apply`. It is a **per-script opt-in**: a script passes
+   `runMigration(name, run, argv, { reportOnly: true })` only when its body
+   branches on `ctx.reportOnly`, or when it is a read-only audit (for which the
+   label is honest by construction). Every other script **refuses** the flag
+   with a `MigrationArgError` before any credential is read — it used to run an
+   ordinary dry-run under a `mode=REPORT-ONLY` label instead.
 4. **Every intended change and skip is logged to a timestamped `.jsonl` in
-   `out/`** (gitignored), suffixed `-dryrun` when nothing was written.
+   `out/`** (gitignored), suffixed `-dryrun` when nothing was written. By default the
+   log records INTENT: a `change` line is written when the write is queued on
+   the shared `BatchWriter`, not when it commits. Scripts that write through
+   `updateGuardedMany`, `emPiscinaOrdenada` or their own transactions log a
+   `change` only once that write settled, and count it with
+   `BatchWriter.registrarCommitExterno` when it bypassed the shared writer. A run that throws — in the body or in the final flush —
+   ends its log with
+   `{"kind":"aborted","committedWrites":N,"loggedChanges":C,"loggedSkips":S}`,
+   prints an `ABORTED` line instead of `done`, does **not** flush the pending
+   batch, and rethrows the original error. `committedWrites` counts documents
+   written, `loggedChanges` counts field changes: different units. The run is
+   idempotent (point 1), so the answer to an abort is to re-run it.
 5. **The decision lives in a pure module with unit tests beside it** —
    `transform.ts` for a write, `predicate.ts` for an audit. `migrate.ts` does
    the Firestore I/O and nothing else, so the part that can be wrong is the part
@@ -51,7 +66,10 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 
 `src/runner.ts` is the shared harness — `parseArgs`, `runMigration`,
 `BatchWriter`, `ChangeSink`, `isMainModule` — and `src/admin.ts` builds the
-project-bound Firestore handle. Copy the shape of
+project-bound Firestore handle. A script ends with
+`if (isMainModule(import.meta.url)) { … }`, never an `argv[1].endsWith(…)` test
+or a `file://` template; a source scan in `src/runner.test.ts` fails on either.
+Copy the shape of
 `src/2026-08-telefone-e164/` (`migrate.ts` + `transform.ts` +
 `transform.test.ts`), add a `migrate:<name>` script to `package.json`, and write
 the runbook as `<name>.README.md` here.
@@ -60,6 +78,36 @@ the runbook as `<name>.README.md` here.
 pnpm --filter @delfrance/migrations migrate:<name> --project <staging-id>
 pnpm --filter @delfrance/migrations migrate:<name> --project <staging-id> --apply
 ```
+
+### Concurrency
+
+These scripts run inside the cutover freeze, where every minute is downtime, so
+a strictly sequential loop of one round trip per document (≈20–50 ms each) is a
+cost, not a style. `src/runner.ts` has three primitives for it — use them rather
+than hand-rolling a pool:
+
+- `emPiscinaOrdenada(items, limite, fn)` — at most `limite` in flight, results
+  in INPUT order, no new item after the first failure, every started item
+  waited for, and it never rejects because an item did. Log `resultados` in
+  input order, THEN rethrow `primeiraFalha.reason`, so the JSONL records exactly
+  what settled.
+- `BatchWriter.updateGuardedMany(items, limite = 16)` — `updateGuarded` (rule 7
+  tier 1, per document) over many DISTINCT documents through that pool. A lost
+  precondition is a `false` verdict, not a failure.
+- `BatchWriter.commitAtomic(build)` — one unit's writes in a batch of its own
+  (0..500 ops, refused otherwise), for per-unit atomicity under concurrency.
+  Never mix it with the shared buffered batch for the same documents.
+
+Keep `limite` modest (≈16): the target is a freshly imported database walked in
+key order, so adjacent writes land on one unsplit range (Firestore's 500/50/5
+ramp-up guidance). Concurrency is safe only across disjoint write sets, or for
+writes that guard themselves; and a pass whose writes fire triggers moves its
+bottleneck to the functions fleet.
+
+⚠️ **With a `BulkWriter`, never await a write's promise before `flush()` or
+`close()`.** A partial batch is only sent on flush, so that await never resolves
+and Node exits 13 with the run half-done. The shape is
+`const settled = Promise.allSettled(pending); await writer.close(); const outcomes = await settled;`.
 
 ### Walking a whole collection: declare its key index
 
@@ -88,8 +136,9 @@ So a key walk needs exactly one index, and it must be declared:
    when a key-only index has no listed reader.
 3. After the index deploy, prove the planner uses it:
    `node --env-file=../../.env.local scripts/check-key-walks.mjs --project <id>`
-   (exit 1 = a page that scans, 2 = an empty collection it couldn't plan,
-   0 = every probed walk seeks). A row with `parent` is not probed: the checker
+   (exit 1 = a page that scans, or a usage error such as an unknown flag or an
+   `--only` naming no collection in `key-walks.json`; 2 = an empty collection it
+   couldn't plan; 0 = every probed walk seeks). A row with `parent` is not probed: the checker
    builds a root `collection(<collection>)`, which plans nothing for a per-parent
    subcollection walk. It prints that row as `NOT PROBED`, counts it toward no
    exit code, and its index is confirmed **READY** in the project's index list

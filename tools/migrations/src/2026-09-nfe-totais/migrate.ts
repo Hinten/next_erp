@@ -203,8 +203,10 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration('nfe-totais', run).catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
+  runMigration('nfe-totais', run, process.argv.slice(2), { reportOnly: true }).catch(
+    (err: unknown) => {
+      console.error(err);
+      process.exitCode = 1;
+    },
+  );
 }
