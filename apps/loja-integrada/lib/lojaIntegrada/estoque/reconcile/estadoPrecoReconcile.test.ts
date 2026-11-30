@@ -1,8 +1,9 @@
 /**
  * `estadoPrecoReconcile.ts` (master plan step 13, PR 13-f1): the per-conta price state of one
  * slice — which contas are priced, the replace at load and its carry (`anteriores`), the entry
- * precedence, what the state writes back, and the commit's price share in bytes. Against
- * `testing/fakeDb.ts`; invented ids and prices.
+ * precedence, what the state writes back, the commit's price share and one document's bound in
+ * bytes, and a bucket written again by a retry. Against `testing/fakeDb.ts`; invented ids and
+ * prices.
  */
 import { describe, expect, it } from 'vitest';
 import { type EntradaSnapshotPrecoLi, FLAG_ENTRADA_PRECO_LI } from '@delfrance/schemas';
@@ -11,11 +12,15 @@ import { FakeDb, asDb } from '../../testing/fakeDb';
 import { RUN_A, RUN_B } from '../../testing/reconcileEstoqueLi';
 import { dbRastreadoLi } from '../../testing/reconcilePrecoLi';
 import {
+  DOCUMENTO_RAIZ_PRECO_LI,
+  type DocumentoPendentePrecoLi,
   type EstadoContaPrecoLi,
+  MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
   bytesArmazenadosLi,
   bytesDaEscritaPrecoLi,
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
+  conterDocumentosPrecoLi,
   mesclarEntradaPrecoLi,
 } from './estadoPrecoReconcile';
 
@@ -459,5 +464,188 @@ describe('the commit’s bytes — Firestore’s storage formula, and the price 
     // C2 kept its root only: the 32 buckets are no longer written this slice.
     expect(c2.escritas().map((x) => x.ref.path)).toEqual([raiz('C2')]);
     expect(c1.escritas()).toHaveLength(33);
+  });
+});
+
+describe('ONE document’s bound — conterDocumentosPrecoLi (Firestore’s 1 MiB per document)', () => {
+  it('900 000 bytes: the root schema’s own bound, 148 576 under the 1 MiB document limit', () => {
+    expect(MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI).toBe(900_000);
+    expect(1_048_576 - MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI).toBe(148_576);
+  });
+
+  /** C1 with ONE bucket (`'09'`: 1001, 1033 and 1065) larger than every other document, C2 with one entry. */
+  async function duasContas(): Promise<{
+    readonly c1: EstadoContaPrecoLi;
+    readonly c2: EstadoContaPrecoLi;
+  }> {
+    const db = new FakeDb();
+    semear(db, 'C1', RUN_A);
+    semear(db, 'C2', RUN_A);
+    const estados = await carregar(db, ['C1', 'C2']);
+    const c1 = estados.get('C1');
+    const c2 = estados.get('C2');
+    if (c1 === undefined || c2 === undefined) throw new Error('contas não carregadas');
+    for (const id of ['1001', '1033', '1065']) c1.aplicar(id, v(`p${id}`, { n: 1111, pr: 999 }));
+    c2.aplicar('2001', v('p2001', { n: 2222 }));
+    return { c1, c2 };
+  }
+
+  it('the LARGEST pending document by the storage formula: a bucket by its id, the root as `raiz`', async () => {
+    const { c1 } = await duasContas();
+    const w = c1.escritas().find((x) => x.ref.path === balde('C1', '09'));
+    if (w === undefined) throw new Error('sem escrita do balde 09');
+    expect(c1.maiorDocumentoPendente()).toEqual({
+      documento: '09',
+      bytes: bytesDaEscritaPrecoLi(w),
+    });
+    // The root is pending only once something changed it; a long sample makes it the largest.
+    c1.amostrar('retido', [`p-${'x'.repeat(1400)}`]);
+    const raizW = c1.escritasDaRaiz()[0];
+    if (raizW === undefined) throw new Error('sem escrita da raiz');
+    expect(c1.maiorDocumentoPendente()).toEqual({
+      documento: DOCUMENTO_RAIZ_PRECO_LI,
+      bytes: bytesDaEscritaPrecoLi(raizW),
+    });
+  });
+
+  it('EXACTLY the bound fits; ONE byte under contains that conta alone: its buckets dropped, handed over with its largest document, its root still written', async () => {
+    const { c1, c2 } = await duasContas();
+    const maior = c1.maiorDocumentoPendente();
+    if (maior === null) throw new Error('nada pendente');
+    const vistos: [string, DocumentoPendentePrecoLi][] = [];
+    const excedido = (e: EstadoContaPrecoLi, doc: DocumentoPendentePrecoLi): void => {
+      vistos.push([e.conta.contaId, doc]);
+      e.contar('armaFalhou');
+    };
+    conterDocumentosPrecoLi([c2, c1], maior.bytes, excedido);
+    expect(vistos).toEqual([]);
+    expect(c1.escritas()).toHaveLength(32);
+    conterDocumentosPrecoLi([c2, c1], maior.bytes - 1, excedido);
+    expect(vistos).toEqual([['C1', maior]]);
+    // C1: the root alone (the counter the caller added), no bucket; C2 untouched.
+    expect(c1.escritas().map((x) => x.ref.path)).toEqual([raiz('C1')]);
+    expect(dadosEm(c1, raiz('C1'))).toMatchObject({
+      execucaoPreco: { contadores: { armaFalhou: 1 } },
+    });
+    expect(c2.escritas()).toHaveLength(32);
+  });
+
+  it('in RUN order, whatever order the states come in', async () => {
+    const { c1, c2 } = await duasContas();
+    const vistos: string[] = [];
+    conterDocumentosPrecoLi([c2, c1], 10, (e) => vistos.push(e.conta.contaId));
+    expect(vistos).toEqual(['C1', 'C2']);
+  });
+
+  it('⚠️ the ROOT past the bound is cut to the run, its tabelas and its counters (the samples emptied) and still written; NEAR-MISS: a root exactly at the bound is written whole', async () => {
+    const { c1 } = await duasContas();
+    c1.contar('validos', 3);
+    c1.amostrar(
+      'retido',
+      Array.from({ length: 40 }, (_, i) => `p${String(i)}-${'x'.repeat(1000)}`),
+    );
+    const raizW = c1.escritasDaRaiz()[0];
+    if (raizW === undefined) throw new Error('sem escrita da raiz');
+    const bytesRaiz = bytesDaEscritaPrecoLi(raizW);
+    expect(c1.maiorDocumentoPendente()).toEqual({
+      documento: DOCUMENTO_RAIZ_PRECO_LI,
+      bytes: bytesRaiz,
+    });
+
+    const intacta = c1.escritasDaRaiz();
+    conterDocumentosPrecoLi([c1], bytesRaiz, () => undefined);
+    expect(c1.escritasDaRaiz()).toEqual(intacta);
+    expect(c1.escritasDosBaldes()).toHaveLength(32);
+
+    const vistos: DocumentoPendentePrecoLi[] = [];
+    conterDocumentosPrecoLi([c1], bytesRaiz - 1, (e, doc) => {
+      vistos.push(doc);
+      e.contar('armaFalhou');
+    });
+    expect(vistos).toEqual([{ documento: DOCUMENTO_RAIZ_PRECO_LI, bytes: bytesRaiz }]);
+    expect(c1.escritasDosBaldes()).toEqual([]);
+    const cortada = c1.escritasDaRaiz()[0];
+    if (cortada === undefined || cortada.tipo !== 'gravar' || raizW.tipo !== 'gravar') {
+      throw new Error('a raiz não é gravada');
+    }
+    expect(bytesDaEscritaPrecoLi(cortada)).toBeLessThanOrEqual(bytesRaiz - 1);
+    // Tier 1: the same update, under the slice's own read of the root.
+    expect(cortada.versao).toEqual(raizW.versao);
+    expect(cortada.dados).toEqual({
+      execucaoPreco: {
+        execucaoId: RUN_A,
+        tabelas: TABELAS,
+        amostras: {},
+        contadores: { validos: 3, armaFalhou: 1 },
+        candidatos: [],
+        mantidos: [],
+      },
+    });
+  });
+
+  it('a root that cannot fit even cut is not written at all: the conta never fails the commit', async () => {
+    const { c1 } = await duasContas();
+    c1.contar('validos');
+    conterDocumentosPrecoLi([c1], 10, () => undefined);
+    expect(c1.escritas()).toEqual([]);
+  });
+});
+
+describe('a bucket written again by a retry is the same bucket', () => {
+  /**
+   * The previous run's bucket `'07'`: 7 priced and deferred (its carry), 39 priced and never
+   * re-written this run (its carry stays in `anteriores`).
+   */
+  function semearAnterior(db: FakeDb): void {
+    semear(db, 'C1', RUN_A, {
+      '07': {
+        execucaoId: RUN_B,
+        e: {
+          '7': v('p7', { a: { c: 1111, q: null }, t: true }),
+          '39': v('p39', { a: { c: 2222, q: 999 } }),
+        },
+      },
+    });
+  }
+
+  it('a page applied again over THIS run’s landed bucket gives the same bucket, the carry taken ONCE; its parents unit sets the same target again', async () => {
+    const db = new FakeDb();
+    semearAnterior(db);
+    // The first attempt: the page, then the parents unit; the bucket's batch LANDS, the root's not.
+    const primeira = await estadoDeC1(db);
+    primeira.aplicar('7', v('p7', { n: 3333 }));
+    const doPasseio = dadosEm(primeira, balde('C1', '07'));
+    primeira.definirAlvo('7', { c: 3333, q: null });
+    const pousado = dadosEm(primeira, balde('C1', '07'));
+    if (pousado === undefined || doPasseio === undefined) throw new Error('balde não escrito');
+    expect(pousado.e).toEqual({
+      '7': v('p7', { n: 3333, a: { c: 3333, q: null }, ap: { c: 1111, q: null }, tp: true }),
+    });
+    expect(pousado.anteriores).toEqual({ '39': { ap: { c: 2222, q: 999 } } });
+    db.seed(balde('C1', '07'), { ...pousado });
+
+    // The retry reads it back as this run's and walks the same page again.
+    const retry = await estadoDeC1(db);
+    expect(retry.aplicar('7', v('p7', { n: 3333 }))).toBe(false);
+    expect(dadosEm(retry, balde('C1', '07'))).toEqual(doPasseio);
+    retry.definirAlvo('7', { c: 3333, q: null });
+    expect(dadosEm(retry, balde('C1', '07'))).toEqual(pousado);
+    expect(retry.contador('duplicados')).toBe(0);
+  });
+
+  it('a duplicate the landed bucket already holds is not NEW to the retry (`duplicados` lower, never higher); the entry is the same', async () => {
+    const db = new FakeDb();
+    semearAnterior(db);
+    const primeira = await estadoDeC1(db);
+    primeira.aplicar('71', v('pa'));
+    expect(primeira.aplicar('71', v('pb'))).toBe(true);
+    const pousado = dadosEm(primeira, balde('C1', '07'));
+    if (pousado === undefined) throw new Error('balde não escrito');
+    db.seed(balde('C1', '07'), { ...pousado });
+    // The retry walks again only the page of `pb` (the page of `pa` landed under an earlier cursor).
+    const retry = await estadoDeC1(db);
+    expect(retry.aplicar('71', v('pb'))).toBe(false);
+    expect(retry.entrada('71')).toEqual({ p: 'pa', f: 'dup' });
+    expect(retry.contador('duplicados')).toBe(0);
   });
 });
