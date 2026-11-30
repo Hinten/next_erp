@@ -34,12 +34,12 @@
  * ICMS, PIS or COFINS on a nota de crédito/débito). A third emits tpNFDebito=05
  * (transferência de crédito na sucessão): cClassTrib 800001 (CST 800) with the
  * `gTransfCred` adjustment group and no `gIBSCBS` — the empirical check of how
- * #330 part 3 read the NT. Same posture as the first: advisory on PR/push,
- * fatal on `workflow_dispatch`.
+ * #330 part 3 read the NT. Same posture as the first: advisory on PRs, fatal on
+ * main/master pushes and `workflow_dispatch`.
  *
  * **Devolução (#1683)** — a 2-line origin saída, then two devoluções that
- * reference it: by NFref alone with the RTC OFF (pinned at 321 — VC02-14 does
- * not skip non-RTC notas) and per item with the RTC on (100).
+ * reference it: by NFref alone with the RTC OFF (100 since NT 2025.002 v1.53 —
+ * it was 321 under v1.40–v1.52) and per item with the RTC on (100).
  *
  * **serie lane**: this test runs on **serie=4** (`SEFAZ_HOM_RTC_SERIE`) — full
  * lane registry in `../helpers/homologacao-seed.ts`. SEFAZ keys persistence on
@@ -234,18 +234,28 @@ describeOrSkip('SEFAZ-SP homologação — Reforma Tributária (IBS/CBS/IS) emis
 });
 
 /**
- * Devolução references (NT 2025.002 v1.51 VC02-14, cStat 321, #1683) — pinned
- * from what a one-time probe measured on 2026-10-07 (run 37629331453): NFref
- * alone draws 321 WITH OR WITHOUT the Reforma Tributária, and item references
- * are authorized (100). The RTC-OFF item-reference shape — the one this ERP
- * emits for a filial without the RTC — runs end to end, FATAL, in
- * `apps/nfe`'s orchestrator suite; these pin the two edges around it.
+ * Devolução references (NT 2025.002 VC02-14, cStat 321, #1683).
  *
- * Every devolução here is interstate (RJ destinatário, CFOP 2202): 1.202 sits
- * on the old B25-70 exemption list, so an NFref-only devolução carrying it
- * could pass for the wrong reason, and the 321 pin would stop meaning anything.
+ * v1.40–v1.52 made the item reference (`det/DFeReferenciado`) the ONLY one: a
+ * one-time probe on 2026-10-07 (run 37629331453) measured NFref alone drawing
+ * 321 with or without the Reforma Tributária, which is why this ERP references
+ * per item on every devolução. v1.53 (Portal NF-e, 30/10/2026; homologação by
+ * 09/11, produção 16/11/2026) relaxed it: the chave goes in the header (refNFe,
+ * one occurrence — B25-40, 255) OR per item, never both (1010, VC02-05), and 321
+ * is left for a devolução carrying neither. SEFAZ-SP homologação switched
+ * between 2026-11-10 (run 42866654495: 321) and 2026-11-16 (run 43880761258:
+ * 100). The ERP keeps its stricter per-item rule — a policy now, not a SEFAZ
+ * verdict.
+ *
+ * The RTC-OFF item-reference shape — the one this ERP emits for a filial
+ * without the RTC — runs end to end, FATAL, in `apps/nfe`'s orchestrator suite;
+ * these pin the two edges around it.
+ *
+ * Every devolução here is interstate (RJ destinatário, CFOP 2202), the shape
+ * the 2026-10-07 probe measured; VC02-14's only CFOP exception is now 5.921 /
+ * 6.921 (vasilhame), so neither case can pass on an exemption.
  */
-describeOrSkip('SEFAZ-SP homologação — devolução references per item (VC02-14, #1683)', () => {
+describeOrSkip('SEFAZ-SP homologação — devolução references (VC02-14, #1683)', () => {
   let nNF = 0;
   let chaveOrigem: string | undefined;
 
@@ -303,16 +313,17 @@ describeOrSkip('SEFAZ-SP homologação — devolução references per item (VC02
     chaveOrigem = chave;
   }, 180_000);
 
-  it('refuses a devolução referencing by NFref alone even WITHOUT the Reforma Tributária (cStat=321)', async () => {
+  it('authorizes a devolução referencing its origin by NFref alone, WITHOUT the Reforma Tributária (cStat=100, NT 2025.002 v1.53)', async () => {
     expect(chaveOrigem, 'the origin saída was not authorized').toBeDefined();
     const { cStat, xMotivo } = await emitir(devolucao(false, 'nota'), 'devolucao-nfref');
-    // If this turns 100, SEFAZ relaxed VC02-14 for non-RTC notas: the ERP's
-    // unconditional rule (`violacoesDaReferenciaDaDevolucao`) is then stricter
-    // than SEFAZ — still safe, but worth re-reading the NT.
+    // If this turns 321 again, SEFAZ is back to v1.40–v1.52's item-only rule.
+    // The ERP still complies — it references per item on every devolução
+    // (`violacoesDaReferenciaDaDevolucao`) — so nothing it emits breaks, but
+    // re-read the NT before relaxing that rule or its operator text.
     expect(
       cStat,
-      `SEFAZ no longer refuses an NFref-only devolução — ${descreverSefaz('devolucao-nfref protNFe', { cStat, xMotivo })}`,
-    ).toBe('321');
+      `SEFAZ refuses an NFref-only devolução again (the item-only rule before NT 2025.002 v1.53) — ${descreverSefaz('devolucao-nfref protNFe', { cStat, xMotivo })}`,
+    ).toBe('100');
   }, 180_000);
 
   it('authorizes a devolução referencing the origin per item, with the Reforma Tributária (cStat=100)', async () => {

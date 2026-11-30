@@ -307,23 +307,29 @@ pré-voo do `apps/nfe` recusa antes de consumir número:
 | 1010 | VC02-05 | `NFref` (por nota) E referência por item juntos |
 | 1042 | VC02-07 | referência por item em nota de crédito (exceto `tpNFCredito` 06) |
 | 1038 | VC02-10 | falta referência por item em `tpNFDebito` 03/04 ou `tpNFCredito` 06 |
-| 321 | VC02-14 | devolução sem referência **por item** — e **proíbe `refNFe`** na devolução (v1.51: produção **05/10/2026**; a lista de CFOPs de exceção da v1.40 **saiu**). **Medido (#1683)**: vale COM e SEM a Reforma Tributária, e é julgada **por item** (`[nItem: N]`) |
-| 1072 | VC02-20 | mesma chave + nItem em dois itens |
+| 321 | VC02-14 | **v1.53** (30/10/2026; homologação até 09/11, produção **16/11/2026**): devolução **sem referência nenhuma** — nem `refNFe` no cabeçalho, nem `DFeReferenciado` no item. As duas juntas são 1010 (VC02-05). Exceção: CFOP 5.921/6.921. ⚠️ v1.40–v1.52 exigiam SÓ por item e **proibiam `refNFe`** — foi o que o #1683 mediu (321 COM e SEM a Reforma Tributária, julgada por item `[nItem: N]`); a SEFAZ-SP homologação passou a aceitar `NFref` sozinho entre 10/11 e 16/11/2026 |
+| 255 | B25-40 | **v1.53**: devolução com **mais de um** `NFref` (produção 16/11/2026) |
+| 1072 | VC02-20 | mesma chave + nItem em dois itens (v1.53: sem `nItem`, compara só a chave — implementação futura) |
 | 1130 | VC02-30 | mais de uma chave referenciada (exceto `tpNFDebito` 03, `tpNFDebito` 07 — v1.51 — e devolução) |
 | 1193 | VC02-40 | devolução: emitentes diferentes entre os itens (aviso — NFA) |
 | 1194 | VC02-50 | devolução de saída: emitente referenciado ≠ destinatário (aviso — NFA) |
 | 1039 | VC03-10 | `nItem` informado em `tpNFDebito` 03 |
-| 1048 | VC03-20 | `nItem` ausente (exceto `tpNFDebito` 03) |
+| 1048 | VC03-20 | `nItem` ausente (exceto `tpNFDebito` 03) — **v1.53: implementação futura**, `nItem` é opcional |
 
 Política deste repo: referência por item só com a Reforma Tributária ligada na
 filial (`emitirReformaTributaria`), como todo o resto da NT 2025.002 — **exceto
 na devolução** (finNFe 4), onde ela é OBRIGATÓRIA em todo item, com ou sem a
-Reforma Tributária.
+Reforma Tributária. ⚠️ Desde a **v1.53** isso é **política nossa, não veredito
+da SEFAZ**: a SEFAZ voltou a aceitar `NFref` sozinho na devolução, e `nItem`
+ficou opcional (VC03-20 virou implementação futura). O pré-voo
+(`violacoesDaReferenciaDaDevolucao`, `refItemSemNItem`) continua mais estrito
+que a SEFAZ — seguro, mas o texto "não é mais aceita" e o cStat 321/1048
+atribuídos a esses bloqueios ficaram desatualizados.
 
 ⭐ **Devolução — o que a SEFAZ-SP homologação respondeu (#1683, run
-37629331453, 2026-10-07)**, devoluções de entrada interestaduais (CFOP 2202 —
-NUNCA 1202 numa sonda: o 1.202 está na lista de exceção da antiga B25-70 e
-passaria pelo motivo errado):
+37629331453, 2026-10-07 — sob a v1.51)**, devoluções de entrada interestaduais
+(CFOP 2202 — NUNCA 1202 numa sonda: o 1.202 estava na lista de exceção da antiga
+B25-70 e passaria pelo motivo errado):
 
 | Forma | RTC | cStat |
 |---|---|---|
@@ -333,9 +339,15 @@ passaria pelo motivo errado):
 | só `DFeReferenciado` | ligada | 100 |
 | 2 itens, só o 1º referenciado | ligada | 321 `[nItem: 2]` — julgada por item |
 
-⚠️ Em produção, em 07/10/2026, o app legado (sem `DFeReferenciado`) ainda tinha
-devoluções só com `NFref` autorizadas: a produção da SEFAZ-SP estava atrás da
-homologação. Não conte com isso.
+⭐ **Sob a v1.53** (o canário `rtc.homologacao.test.ts`, 1 nota de origem): só
+`NFref` com a RTC desligada → **100**. Último 321 em 10/11/2026 17:40Z (run
+42866654495), primeiro 100 em 16/11/2026 14:01Z (run 43880761258) — a SEFAZ-SP
+implantou na homologação depois do "até 09/11" (a NT avisa que a data varia por
+UF). As demais linhas da tabela acima NÃO foram re-medidas.
+
+Em produção, em 07/10/2026, o app legado (sem `DFeReferenciado`) ainda tinha
+devoluções só com `NFref` autorizadas — e com a v1.53 elas seguem válidas,
+desde que com **um único** `NFref` (B25-40, 255, a partir de 16/11/2026).
 
 **Como o repo cumpre**: `nItem` é uma POSIÇÃO fixada na emissão (este app numera
 por `naOrdemDoPedido`; o legado, por uma ordenação instável, com `cProd = sku ??

@@ -61,7 +61,8 @@ on:
   # live suite lives in nfe-epec-scheduled.yml's `svc-live` job instead,
   # alongside the monthly EPEC live test, as one alerting workflow
   # (issue #146). On this PR/push path the SVC suite stays advisory and
-  # is fatal only on workflow_dispatch.
+  # is fatal only on workflow_dispatch. The RTC suite has no scheduled run:
+  # it is advisory on PRs and fatal on main/master pushes and dispatch.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
@@ -571,19 +572,24 @@ jobs:
           # against real SEFAZ-SP HOM + staging Firestore fixtures.
           pnpm --filter @delfrance/nfe-app test orchestrator.homologacao
 
-      - name: Live Reforma Tributária (IBS/CBS/IS) suite (advisory on PRs, fatal on dispatch)
-        # RTC (NT 2025.002) emission carrying the IBS/CBS item + total groups
-        # on a CRT=1 NF-e. The cClassTrib/CST codes are best-guess placeholders
-        # (the Anexo III tables aren't vendored), so a first-run SEFAZ rejection
-        # (1020/1023/1024/1026/...) is expected until the codes are confirmed —
-        # the test logs the exact cStat+xMotivo so the rejection names what to
-        # refine. Posture: ADVISORY on pull_request/push (continue-on-error →
-        # warning), FATAL on workflow_dispatch (deliberate validation runs).
-        # This workflow has no `schedule:` trigger of its own, so the only
-        # FATAL case is workflow_dispatch.
+      - name: Live Reforma Tributária (IBS/CBS/IS) suite (advisory on PRs, fatal on main and dispatch)
+        # RTC (NT 2025.002) emissions — the IBS/CBS item + total groups on a CRT=1
+        # NF-e, the notas de débito 05/06, and the devolução reference canaries
+        # (VC02-14, #1683). The codes are rows of the vendored Anexo III table
+        # (#333), so a rejection is no longer "expected": it is SEFAZ changing a
+        # rule under us, and the test logs the exact cStat+xMotivo.
+        # Posture: ADVISORY on pull_request (continue-on-error → warning; a
+        # SEFAZ-side rule change must not block an unrelated NF-e PR), FATAL on
+        # main/master pushes and workflow_dispatch. Fatal on main is what gives a
+        # red an audience: the run fails and main-red-alert.yml opens its
+        # `main-red` issue. While this was advisory on push too, the VC02-14 canary
+        # went red on every main run from 2026-11-16 to 2026-11-25 with the step
+        # reporting success, until a manual dispatch surfaced it. Only
+        # pull_request, main/master pushes and dispatch reach this job (a
+        # `codex/**` push runs the offline lane only).
         # Library-level — no Firestore; reuses the vendored SP HOM chain. #313.
         id: rtc-live
-        continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           NFE_CERT_BASE64:   ${{ secrets.NFE_CERT_BASE64 }}
           NFE_CERT_PASSWORD: ${{ secrets.NFE_CERT_PASSWORD }}
@@ -682,26 +688,30 @@ jobs:
       - name: Surface advisory RTC failure
         if: steps.rtc-live.outcome == 'failure'
         run: |
-          echo "::warning::RTC (Reforma Tributária) live suite failed — ADVISORY on PR/push runs. Expected while the IBS/CBS cClassTrib/CST codes are best-guess (Anexo III not vendored). Check the step log for the SEFAZ cStat+xMotivo, refine the codes in test/helpers/homologacao-fixture.ts (impostoCsosn102ComRtc), then re-run via workflow_dispatch (fatal there) to confirm. #313."
+          echo "::warning::RTC (Reforma Tributária) live suite failed — ADVISORY on PR runs only (fatal on main/master pushes and workflow_dispatch). Not expected: the codes come from the vendored Anexo III (#333). Check the step log for the SEFAZ cStat+xMotivo — a rejection there usually means SEFAZ changed a rule (read the latest NT 2025.002 changelog), not that this PR broke something. Re-run via workflow_dispatch (fatal there) to confirm."
 
       - name: Record advisory step outcomes
         id: advisory
-        # The two steps above are `continue-on-error` on PR/push, so a failure
+        # The two steps above are `continue-on-error` on some events (RTC on
+        # pull_request, SVC on everything but workflow_dispatch), so a failure
         # there leaves this job GREEN by design and can never red the gate. That
         # is the intended posture — but it must not be INVISIBLE in the one check
         # a human pins. Promote the outcomes to a job output the gate can quote.
         #
-        # Derived from `steps.*.outcome`, deliberately NOT from the jobs API's
-        # per-step conclusion: how that API reports a continue-on-error step is
-        # not something a gate should depend on.
+        # ADVISORY = `outcome` failure that `continue-on-error` turned into a
+        # `conclusion` of success. A fatal failure (conclusion failure) already
+        # reds the job and the gate, so it is not listed here as advisory.
+        # Derived from the `steps.*` context, deliberately NOT from the jobs
+        # API's per-step conclusion: how that API reports a continue-on-error
+        # step is not something a gate should depend on.
         if: always()
         env:
-          RTC: ${{ steps.rtc-live.outcome }}
-          SVC: ${{ steps.svc-live.outcome }}
+          RTC: ${{ steps.rtc-live.outcome }}/${{ steps.rtc-live.conclusion }}
+          SVC: ${{ steps.svc-live.outcome }}/${{ steps.svc-live.conclusion }}
         run: |
           failed=""
-          if [ "${RTC:-}" = "failure" ]; then failed="$failed RTC (Reforma Tributaria);"; fi
-          if [ "${SVC:-}" = "failure" ]; then failed="$failed SVC contingency;"; fi
+          if [ "${RTC:-}" = "failure/success" ]; then failed="$failed RTC (Reforma Tributaria);"; fi
+          if [ "${SVC:-}" = "failure/success" ]; then failed="$failed SVC contingency;"; fi
           echo "failed=${failed# }" >> "$GITHUB_OUTPUT"
 
       - name: Save SEFAZ chains to cache (last-known-good)
@@ -1099,7 +1109,7 @@ jobs:
           # (5) Advisory outcomes never red the gate — that is the designed PR
           #     posture — but they must not be invisible in it either.
           if [ -n "${ADVISORY_LIVE:-}" ]; then
-            note "**Advisory (non-fatal on PR/push) step failures inside the live suite:** $ADVISORY_LIVE Re-run via \`workflow_dispatch\`, where they are FATAL, to confirm."
+            note "**Advisory (non-fatal on this event) step failures inside the live suite:** $ADVISORY_LIVE Re-run via \`workflow_dispatch\`, where they are FATAL, to confirm."
             echo "::warning title=$LANE::advisory step failure(s) in nfe-live: $ADVISORY_LIVE"
           fi
 
