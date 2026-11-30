@@ -323,8 +323,9 @@ Reforma Tributária. ⚠️ Desde a **v1.53** isso é **política nossa, não ve
 da SEFAZ**: a SEFAZ voltou a aceitar `NFref` sozinho na devolução, e `nItem`
 ficou opcional (VC03-20 virou implementação futura). O pré-voo
 (`violacoesDaReferenciaDaDevolucao`, `refItemSemNItem`) continua mais estrito
-que a SEFAZ — seguro, mas o texto "não é mais aceita" e o cStat 321/1048
-atribuídos a esses bloqueios ficaram desatualizados.
+que a SEFAZ, por política — e por isso esses bloqueios saem SEM cStat: `NFref`
+sozinho é `devolucaoSoReferenciaNoCabecalho`, `nItem` ausente é
+`refItemSemNItem`. Só a devolução sem referência nenhuma carrega o 321.
 
 ⭐ **Devolução — o que a SEFAZ-SP homologação respondeu (#1683, run
 37629331453, 2026-10-07 — sob a v1.51)**, devoluções de entrada interestaduais

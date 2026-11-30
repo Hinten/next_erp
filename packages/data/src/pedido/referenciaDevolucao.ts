@@ -45,7 +45,9 @@ import type { PedidoDevolucaoDataPort } from './port';
  * A line that cannot be placed keeps the chave with `nItem: null`, never a
  * guessed number: SEFAZ does not check that a referenced `nItem` exists in the
  * referenced nota, so a wrong one would be authorized silently, while a null
- * one is refused at the emission pre-flight (1048) with the item named.
+ * one is refused at the emission pre-flight (`refItemSemNItem`) with the item
+ * named — this ERP's policy since NT 2025.002 v1.53 made VC03-20 (1048)
+ * "implementação futura".
  */
 
 /** One approved NF-e of an origin pedido, as the matcher reads it. */

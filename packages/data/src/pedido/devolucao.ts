@@ -116,8 +116,9 @@ export async function resolveDevolucaoOperacao(
 
 /**
  * A devolução references its origin NF-e per item (`det/DFeReferenciado`),
- * never per nota: VC02-14 (cStat 321) demands the item reference, and VC02-05
- * (1010) refuses a nota carrying both, so the builders below set each item's
+ * never per nota: the item reference is this ERP's rule (#1683 — SEFAZ's own
+ * VC02-14 demanded it until NT 2025.002 v1.53 re-admitted the header one), and
+ * VC02-05 (1010) refuses a nota carrying both, so the builders below set each item's
  * `dfeReferenciado` and leave `chNFeReferenciadas` null. The matching itself —
  * which origin line each item returns — is `referenciaDevolucao.ts`.
  *

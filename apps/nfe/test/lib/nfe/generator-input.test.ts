@@ -1275,9 +1275,9 @@ describe('assertNotaBuildable — the document rules (#330)', () => {
       ),
     );
     expect(msg).toContain('(SEFAZ 1010)');
-    expect(msg).toContain(
-      'Item 1: Informe o número do item da nota referenciada (nItem). (SEFAZ 1048)',
-    );
+    // A policy rule since NT 2025.002 v1.53 made nItem optional: blocks, no SEFAZ code.
+    expect(msg).toContain('Item 1: Informe o número do item da nota referenciada (nItem).');
+    expect(msg).not.toContain('SEFAZ 1048');
   });
 
   it('a nota with no item reference is untouched by the rules (NFref alone is fine)', () => {
@@ -1305,25 +1305,38 @@ describe('assertNotaBuildable — the document rules (#330)', () => {
 });
 
 /**
- * The devolução's mandatory item references (VC02-14, cStat 321, #1683) reach
- * the emission pre-flight — refused before a número is consumed, with or
- * without the Reforma Tributária, exactly as SEFAZ-SP homologação answered.
+ * The devolução's item references (#1683) reach the emission pre-flight —
+ * refused before a número is consumed, with or without the Reforma Tributária.
+ * NFref alone is refused by THIS ERP's policy (SEFAZ accepts it since NT
+ * 2025.002 v1.53, so no SEFAZ code); a devolução referencing nothing is SEFAZ's
+ * 321 (VC02-14).
  */
 describe('assertNotaBuildable — devolução references per item (VC02-14, #1683)', () => {
   const CHAVE = '35260514200166000187550010000000071000000011';
   const DEVOLUCAO = { ...OP, cfop: '1202', cfopInterestadual: '2202', tipo: 0, finNFe: 4 };
 
-  it.each([true, false])('refuses a devolução referencing by NFref alone (emitRtc=%s)', (rtc) => {
-    expect(
-      orchestratorMessage(() =>
-        assertNotaBuildable(
-          bundleWith(DEVOLUCAO, { chNFeReferenciadas: [CHAVE] }),
-          [item({})],
-          rtc,
+  it.each([true, false])(
+    'refuses a devolução referencing by NFref alone, as policy (emitRtc=%s)',
+    (rtc) => {
+      expect(
+        orchestratorMessage(() =>
+          assertNotaBuildable(
+            bundleWith(DEVOLUCAO, { chNFeReferenciadas: [CHAVE] }),
+            [item({})],
+            rtc,
+          ),
         ),
-      ),
+      ).toBe(
+        "pedido 'PED-TEST': Na devolução, este sistema referencia cada item ao item da nota de origem (aba Fiscal → Referência por item), e não só a chave da nota.",
+      );
+    },
+  );
+
+  it('refuses a devolução referencing nothing with SEFAZ’s 321', () => {
+    expect(
+      orchestratorMessage(() => assertNotaBuildable(bundleWith(DEVOLUCAO), [item({})], false)),
     ).toBe(
-      "pedido 'PED-TEST': Na devolução, cada item deve referenciar o item da nota de origem (aba Fiscal → Referência por item). A referência só pela chave da nota não é mais aceita. (SEFAZ 321)",
+      "pedido 'PED-TEST': Na devolução, cada item deve referenciar o item da nota de origem (aba Fiscal → Referência por item). (SEFAZ 321)",
     );
   });
 

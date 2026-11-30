@@ -34,8 +34,10 @@ export interface EmitirEntradaPromptArgs {
   /**
    * Items saved without a complete reference to their origin NF-e line
    * (`referenciasPendentes`, #1683). On a DEVOLUÇÃO (finNFe 4) any of them
-   * means SEFAZ refuses the NF-e (VC02-14, 321), so the prompt is replaced by
-   * a warning pointing at the Fiscal tab. Ignored for any other finalidade.
+   * means the emission pre-flight refuses the NF-e — SEFAZ's 321 (VC02-14) for
+   * an item with no reference, this ERP's policy for one without its `nItem` —
+   * so the prompt is replaced by a warning pointing at the Fiscal tab. Ignored
+   * for any other finalidade.
    */
   referenciasPendentes?: number;
 }
@@ -102,7 +104,7 @@ export function useEmitirEntradaPrompt(): UseEmitirEntradaPromptResult {
         autoClose: 10_000,
         message:
           `${pendentes} ${pendentes === 1 ? 'item está' : 'itens estão'} sem a referência ao item ` +
-          'da NF-e de origem — a SEFAZ recusaria a NF-e desta devolução. Complete na aba Fiscal ' +
+          'da NF-e de origem — a NF-e desta devolução não seria emitida. Complete na aba Fiscal ' +
           '("Preencher a partir das NF-e de origem") e emita por lá.',
       });
       return;

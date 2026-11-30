@@ -59,8 +59,13 @@ export interface ReferenciaPorItemSectionProps {
  * not on this screen, so that one policy is stated, not evaluated, here — the
  * emission refuses it with its own message.
  *
- * On a DEVOLUÇÃO every item must carry its reference (VC02-14, cStat 321,
- * #1683), with or without the Reforma Tributária. The devolução seeds fill
+ * The alert's lines are what the pre-flight refuses: a SEFAZ code ends a line
+ * only when SEFAZ itself would refuse it — the rest is this ERP's policy.
+ *
+ * On a DEVOLUÇÃO every item must carry its reference (#1683), with or without
+ * the Reforma Tributária — SEFAZ's 321 (VC02-14) when nothing is referenced,
+ * this ERP's policy when the nota references its origin by the note-level
+ * chave alone, which SEFAZ accepts since NT 2025.002 v1.53. The devolução seeds fill
  * them from the origin's authorized XML; "Preencher a partir das NF-e de
  * origem" re-runs that same matching (`preencherReferenciasPendentes`) over the
  * origins in `saidasRelacionadas` for whatever is still incomplete — an edited
@@ -170,8 +175,8 @@ export function ReferenciaPorItemSection({
         }
       });
       // A devolução saved before #1683 still carries the note-level chaves:
-      // beside item references they are rule 1010's refusal, and VC02-14
-      // forbids them on a devolução anyway — so they go with the fill.
+      // beside item references they are rule 1010's refusal, and this ERP
+      // references a devolução per item only — so they go with the fill.
       const notaLevel = (chNFeReferenciadas ?? []).filter((c): c is string => !!c);
       const algumaReferencia = linhas.some(
         ({ item }, i) => (novas[i] ?? item.dfeReferenciado) != null,
@@ -313,7 +318,7 @@ export function ReferenciaPorItemSection({
         </Text>
       )}
       {violacoes.length > 0 && (
-        <Alert color="yellow" variant="light" title="A SEFAZ recusaria esta nota assim">
+        <Alert color="yellow" variant="light" title="A emissão da NF-e recusaria esta nota assim">
           <Stack gap={2}>
             {violacoes.map((v, k) => (
               <Text key={k} size="sm">
