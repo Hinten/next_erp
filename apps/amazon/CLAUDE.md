@@ -78,8 +78,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   followed) NEVER reaches the step-5 importer or its seam, `@delfrance/core/cep` or a ViaCEP
   client, the write ENGINE (`core/escrita.ts`), `node:crypto`, anything under `agendamento/`, nor
   `PROIBIDOS_NO_APP_HOSTING` (the feed, stock, listings and price wiring). Reachable on purpose
-  are only their producers and payloads, the shared manual selection, the price run's claim
-  (never its page) and the routes' own bodies, each listed there.
+  are only their producers and payloads, the shared manual selection, the price run's claim and
+  its one write (never its page) and the routes' own bodies, each pinned in `estrutura.test.ts`.
 - ⚠️ **The label route is the ONE App Hosting entry allowed to reach the engine** (step 15;
   `ARQUIVO_ROTA_ETIQUETA` in `estrutura.test.ts`), because the label must be in the request's
   answer. It has its OWN walk and its OWN list (`PROIBIDOS_NA_ROTA_ETIQUETA`: not the seam, the
@@ -147,8 +147,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   skipped lane loses only the emulator suites (a suite without a lane runs nowhere); a new
   `*.tasks.test.ts` or `*.firestore.test.ts` joins the same job with no workflow edit. Editing the workflow →
   the `ci-lanes` skill; `ci-lane-gates.test.js` pins its emulator command, switch and regions.
-- The workflow's header holds the job's command, what the round trip proves and what the lane
-  CANNOT prove: Cloud Scheduler firing, `scheduleDelaySeconds`, `rateLimits`/`retryConfig`
+- The workflow's job step and `env:` block hold the command and its env; its header holds what
+  the round trip proves and what the lane CANNOT prove: Cloud Scheduler firing, `scheduleDelaySeconds`, `rateLimits`/`retryConfig`
   (pinned offline in `functions/src/index.test.ts`), index declarations, rules, the relay, or a
   trigger's `database` binding. Run it locally the same way (JDK 21, the job's env), through
   `firebase.amazon.tasks.json` — ONE DOT from `firebase.amazon.deploy.json`, the only one that
@@ -165,19 +165,21 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   codebase). `vitest.tasks.config.ts` holds the FOUR sharing rules every suite follows (unique
   conta ids; INCOMPLETE contas, so the conta trigger only reads; a trigger suite awaits its
   trigger's last write; a ready sale `nfev4` only under a pedido whose stored evidence says NOT
-  Delivery by Amazon). Every suite's `beforeEach` wipes what it reads (one shared emulator, files
+  Delivery by Amazon; the conta-trigger suite seeds complete contas, and
+  `functions/src/onNfeAprovadaAmazon.tasks.test.ts` is the one exception to the last rule).
+  Every suite's `beforeEach` wipes what it reads (one shared emulator, files
   run serially); a drop is proved by a LATER sentinel row, never by polling for an absence, and
   an absence only after a positive read.
 
 ## Backstop poll (step 4)
 
 - `pollAmazonOrders` (`functions/src/pollPedidos.ts`) binds the deps ONCE per tick; the body is
-  `lib/amazon/pedidos/pollPedidos.ts`, whose header holds the gates, the poll document's fields
-  and the outcome table. `index.test.ts` pins tick budget 240 s < timeout 300 s < lease 360 s <
+  `lib/amazon/pedidos/pollPedidos.ts`, whose header holds the gates and the outcome table; the
+  poll document's fields are `packages/schemas/src/pollPedidosAmazon.ts`'s. `index.test.ts` pins tick budget 240 s < timeout 300 s < lease 360 s <
   the 900-s interval READ off the cron.
 - Two gates in the code, in order, each with ZERO Firestore operations: no importer in the seam,
-  then the read switch not exactly `on`. Since step 5 the first is permanently OPEN, so no poll
-  document, and no bootstrap anchor, can exist before W5. The gate code stays (an emptied seam
+  then the read switch not exactly `on`. Since step 5 the first is permanently OPEN, so the read
+  switch is the only gate left: no poll document, and no bootstrap anchor, can exist before W5. The gate code stays (an emptied seam
   closes the poll again).
 - Units: `cursorMs` is ms (Amazon's `lastUpdatedTime`), a `vistos` stamp µs read straight from
   Amazon's ISO text: never compare the two without converting.
@@ -191,7 +193,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   resolved by the next clean run, and closed by the expiry sweep's orphan pass once the conta
   is gone (clocked by the conta list's read time; a deactivated conta's row is a residue).
 - **Re-bootstrap (W7) is by a person**, by the steps in `functions/DEPLOY.md` ("Re-bootstrapping
-  a conta's poll"): a manual lease first. Never "check no lease is held, then delete": a run
+  a conta's poll"): a changed H redeployed FIRST, then a manual lease (`execucaoId` first). Never
+  "check no lease is held, then delete": a run
   already holding it re-derives its OLD cursor back over a cursorless doc. Changing
   `AMAZON_POLL_LOOKBACK_H` after a conta's first LEASE (whatever that run's outcome) does nothing
   for it.
@@ -396,8 +399,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   its piece (the payload, the decisions, the run, the producer, the entries E1/E2, the task
   A0–A9, the label body). `easyShipAmazon.ts` is the ONE module naming the token mint and the
   bulk, and never returns, logs or stores the token. Only the bulk's OWN HTTP answer can raise a
-  scheduling refusal, never a mint's or an LWA exchange's (`executarAgendamento.ts` tags every
-  failure with its PHASE). Entry tasks are NAMED per OBSERVATION, never per pedido. Nothing under
+  scheduling refusal, never a mint's or an LWA exchange's (`easyShipAmazon.ts`'s
+  `ehFalhaHttpDoBulkEasyShip`; `executarAgendamento.ts` tags each failure's read or write PHASE). Entry tasks are NAMED per OBSERVATION, never per pedido. Nothing under
   `agendamento/` makes a Firestore WRITE call (`estrutura.test.ts`): the avisos go through
   `avisos/avisos.ts`. ⚠️ The order import's deps name the producer only through a LOCAL
   structural port in `notificacoes/notificacao.ts` (`ProdutorAgendamentoAmazon`): that module
@@ -555,8 +558,10 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   `decidirAlvo`.
 - Order inside a write flow: `lerValvula` FIRST (its two names read once, a snapshot for the
   run), `registrarValvulaAmazon` second (`evento: 'valvula'`), then `decidirLote` per batch and
-  `decidirAlvo` per member. Every TASK reads its pair FIRST on every dispatch, before any read
-  (`off` reads nothing). An enqueue-only surface never reads a pair (the NF-e re-drive, the
+  `decidirAlvo` per member. Every TASK reads its pair FIRST on every dispatch, before any read.
+  Under `off` the stock, price, scheduling and feed tasks read nothing; the NF-e task reads on to
+  P6 and raises `envio-nao-ligado` there, and its verification never consults the valve (a flip
+  never ends a chain that submitted). An enqueue-only surface never reads a pair (the NF-e re-drive, the
   scheduling entries, the manual stock push, the price routes): no App Hosting code reads the
   stock or price pair or the preview flag (`estrutura.test.ts`). The label route alone reads one
   (the scheduling pair, once per print, after the read switch and before any Firestore read); the
