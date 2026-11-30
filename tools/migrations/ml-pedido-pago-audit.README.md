@@ -25,6 +25,23 @@ one line per flagged pedido, plus a per-`kind` count on stdout.
 Run it **twice**: once on production before the fix merges (the baseline), and
 again after the deploy has soaked. `never-covered` must not have grown.
 
+### Comparing runs
+
+Both runs must use the **same ML matcher**. A pedido is ML when the shared
+conta-ref reader `contaIdFromRef` (`@delfrance/schemas`) reads its
+`integracaoPedidoOuterRef` as a top-level Mercado Livre `integracao` doc
+(`detectarPedidoMl` in `predicate.ts`). Earlier versions of this script matched
+only the two exact spellings `documents/integracao/<id>` and `integracao/<id>`,
+so a ref with a leading or trailing slash (or doubled slashes) was silently not
+ML. No such value is known on this field — the schema accepts only the canonical
+form and every writer stores it — but nothing had ever counted.
+
+Each run therefore prints a second stdout line, the number of ML pedidos at
+`pago` matched **only** through that tolerance (`grafia tolerada`), and each
+JSONL row carries `refGrafiaExata`. When the count is **0**, a baseline taken
+with the old matcher is comparable. When it is not, re-take the baseline with
+this version before reading "`never-covered` did not grow".
+
 Staging first, to confirm the walk works. Credentials come from
 `FIREBASE_SERVICE_ACCOUNT` / `FIREBASE_SERVICE_ACCOUNT_PATH` (the script loads
 `.env.local`) or `--service-account <path>`. `--project` is required and never
@@ -75,9 +92,22 @@ one-off read-only report.
 Only pedidos that pass the two cheap in-memory filters (`estado === 'pago'` and
 an ML `integracaoPedidoOuterRef`) pay for the subcollection reads.
 
+The walk is **projected** to the five fields the decision reads
+(`CAMPOS_DO_PEDIDO` in `predicate.ts`: `estado`, `integracaoPedidoOuterRef`,
+`valorCobrado`, `lastMarketplaceUpdate`, `ultimaModificacao`), so a pedido's
+`itens` / `freteInicial` maps never cross the wire. The gain is **transfer and
+run time**. Money is cents either way: a read is billed at least one unit per
+document; the legacy Standard project (where the baseline runs) bills per
+document whatever its size; and whether Enterprise bills the projected or the
+stored size above the first 4 KiB has **not been measured**. `predicate.test.ts`
+pins the list against every field the decision reads, both ways — a field
+missing from it would read `undefined` silently and turn a flagged row into
+"covered".
+
 ## Related
 
 - `tools/migrations/pedido-pagamento-micros.README.md` — the datetime backfill,
   and its `--report-only` pre-flight.
 - `src/2026-08-ml-lastmarketplaceupdate/backfill.ts` — the mandatory
-  `lastMarketplaceUpdate` correction, run **after** the #791 functions deploy.
+  `lastMarketplaceUpdate` correction; its run order in the cutover window is in
+  [`ml-lastmarketplaceupdate.README.md`](ml-lastmarketplaceupdate.README.md).

@@ -11,7 +11,7 @@ import type {
 } from '@delfrance/data/admin/frete';
 import { VINCULO_INT_FRETE_CONTA } from '@delfrance/schemas';
 
-import { ChangeSink, type BatchWriter, type MigrationContext } from '../runner';
+import { ChangeSink, BatchWriter, type MigrationContext } from '../runner';
 import { NOME_DA_PASSAGEM, run } from './backfill';
 import {
   adocaoAmazon,
@@ -800,7 +800,7 @@ function contexto(
       apply,
       reportOnly,
       sink: new ChangeSink(stream as unknown as WriteStream),
-      writer: {} as BatchWriter,
+      writer: new BatchWriter({} as never, true),
       args: { projectId: 'demo-erp', apply, reportOnly, targets: [] },
     },
   };

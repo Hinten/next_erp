@@ -575,8 +575,9 @@ pnpm --filter @delfrance/mercado-livre-app backfill:int-frete --project <NEW>
 
 The backfill drives the trigger's own `reconciliarIntFreteDaConta` with only
 the account ID. It re-reads account and freight state inside a transaction;
-event timestamps and captured pagination fields cannot overwrite a newer
-account state. Dry-run uses fresh read-only snapshots and the same pure planner,
+event timestamps and enumeration snapshots (refs only, no fields) cannot
+overwrite a newer account state. Every ML account is enumerated, including an
+imported one with no `nome` key, which surfaces as `incompleto` [nome]. Dry-run uses fresh read-only snapshots and the same pure planner,
 including the deterministic-path fallback, so its preview is advisory under
 concurrent changes.
 

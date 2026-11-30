@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MigrationArgError, type MigrationContext } from '../runner';
-import { run } from './audit';
+import {
+  CAMPOS_BALANCO,
+  CAMPOS_ESTOQUE,
+  CAMPOS_PEDIDO_RESERVA,
+  CAMPOS_PRODUTO_CENSO,
+  CONCORRENCIA_ESTOQUE,
+  JANELA_ESTOQUE,
+  run,
+} from './audit';
 
 /**
  * The walk, driven against a fake Firestore.
@@ -27,32 +35,132 @@ interface Registro {
   to: unknown;
 }
 
+/** Instrumentation a test can hand the fake. Every field is optional. */
+interface Observacao {
+  /**
+   * `false` makes `select()` a no-op that returns FULL documents — the
+   * unprojected baseline the equivalence test compares against. Default: the
+   * fake really projects, like Firestore.
+   */
+  projetar?: boolean;
+  /** collection kind (last path segment) → the field list `select()` received. */
+  selecoes?: Map<string, readonly string[]>;
+  /** collection kind → every top-level key the script touched on `data()`. */
+  acessos?: Map<string, Set<string>>;
+  /** Awaited inside every `estoques` `get()` — delay it, or throw to fail it. */
+  aoLerEstoque?: (path: string) => Promise<void>;
+  /** In-flight `estoques` reads, now and at their peak. */
+  emVoo?: { atual: number; max: number };
+}
+
+/**
+ * What a Firestore `select()` hands back: only the listed paths, a dotted one
+ * rebuilt as a nested object, and an ABSENT source field stays absent (a stored
+ * `null` stays `null`). Deliberately strict, so a field the script reads but
+ * forgot to select shows up here as a failing test instead of a silent
+ * `undefined` on the real corpus.
+ */
+function projetar(data: Record<string, unknown>, campos: readonly string[]) {
+  const out: Record<string, unknown> = {};
+  for (const campo of campos) {
+    const partes = campo.split('.');
+    let origem: unknown = data;
+    let existe = true;
+    for (const parte of partes) {
+      if (typeof origem === 'object' && origem !== null && Object.hasOwn(origem, parte)) {
+        origem = (origem as Record<string, unknown>)[parte];
+      } else {
+        existe = false;
+        break;
+      }
+    }
+    if (!existe) continue;
+    let destino = out;
+    for (const parte of partes.slice(0, -1)) {
+      destino[parte] ??= {};
+      destino = destino[parte] as Record<string, unknown>;
+    }
+    destino[partes[partes.length - 1]!] = origem;
+  }
+  return out;
+}
+
 /**
  * Enough of the Admin SDK surface for `pagesByDocId` and the direct
  * subcollection `get()`. Every requested collection path is recorded, which is
  * what makes the "no estoque read for an existing family" promise testable —
  * a cost guarantee is invisible to an assertion about output.
  */
-function fakeDb(cols: Record<string, FakeDoc[]>, lidas: string[]) {
-  const snapshot = (docs: FakeDoc[]) => ({
-    empty: docs.length === 0,
-    size: docs.length,
-    docs: docs.map((d) => ({ id: d.id, data: () => d.data })),
-  });
+function fakeDb(cols: Record<string, FakeDoc[]>, lidas: string[], obs: Observacao = {}) {
+  const gravando = (tipo: string, data: Record<string, unknown>) => {
+    const acessos = obs.acessos;
+    if (!acessos) return data;
+    const anotar = (chave: string | symbol) => {
+      if (typeof chave !== 'string') return;
+      const set = acessos.get(tipo) ?? new Set<string>();
+      set.add(chave);
+      acessos.set(tipo, set);
+    };
+    // `get` covers `data.x`, `getOwnPropertyDescriptor` covers `Object.hasOwn`.
+    return new Proxy(data, {
+      get: (alvo, chave, receptor) => {
+        anotar(chave);
+        return Reflect.get(alvo, chave, receptor) as unknown;
+      },
+      has: (alvo, chave) => {
+        anotar(chave);
+        return Reflect.has(alvo, chave);
+      },
+      getOwnPropertyDescriptor: (alvo, chave) => {
+        anotar(chave);
+        return Reflect.getOwnPropertyDescriptor(alvo, chave);
+      },
+    });
+  };
 
-  const collection = (path: string) => {
-    lidas.push(path);
+  const consulta = (path: string, campos: readonly string[] | null) => {
+    const tipo = path.split('/').at(-1)!;
     const docs = cols[path] ?? [];
+    const ler = (d: FakeDoc) =>
+      gravando(tipo, campos && obs.projetar !== false ? projetar(d.data, campos) : d.data);
+    const snapshot = (lote: FakeDoc[]) => ({
+      empty: lote.length === 0,
+      size: lote.length,
+      docs: lote.map((d) => ({ id: d.id, data: () => ler(d) })),
+    });
+
     const q: Record<string, unknown> = {
+      select: (...lista: string[]) => {
+        obs.selecoes?.set(tipo, lista);
+        return consulta(path, lista);
+      },
       orderBy: () => q,
       limit: () => q,
       // Small fixtures never fill a page, so paging stops after the first get.
       // Returning an empty page keeps that an implementation detail rather than
       // a trap if PAGE_SIZE ever drops.
       startAfter: () => ({ ...q, get: async () => snapshot([]) }),
-      get: async () => snapshot(docs),
+      get: async () => {
+        if (tipo !== 'estoques') return snapshot(docs);
+        const emVoo = obs.emVoo;
+        if (emVoo) {
+          emVoo.atual += 1;
+          emVoo.max = Math.max(emVoo.max, emVoo.atual);
+        }
+        try {
+          await obs.aoLerEstoque?.(path);
+        } finally {
+          if (emVoo) emVoo.atual -= 1;
+        }
+        return snapshot(docs);
+      },
     };
     return q;
+  };
+
+  const collection = (path: string) => {
+    lidas.push(path);
+    return consulta(path, null);
   };
 
   return { collection } as unknown as MigrationContext['db'];
@@ -64,11 +172,12 @@ function ctx(over: {
   apply?: boolean;
   lidas?: string[];
   registros?: Registro[];
+  obs?: Observacao;
 }): MigrationContext {
   const lidas = over.lidas ?? [];
   const registros = over.registros ?? [];
   return {
-    db: fakeDb(over.cols ?? {}, lidas),
+    db: fakeDb(over.cols ?? {}, lidas, over.obs),
     apply: over.apply ?? false,
     reportOnly: false,
     sink: {
@@ -487,5 +596,262 @@ describe('produto-sem-variacoes census — kit exposure', () => {
     const contexto = ctx({ cols: { produtos: [produto('a')] } });
     await run(contexto);
     expect(linhaQueContem('nenhum produto é componente de kit')).not.toBe('');
+  });
+});
+
+/**
+ * #31 — every walk is a `.select()` projection. The fake above really projects,
+ * so a field the script reads but did not select comes back ABSENT here, exactly
+ * as it would on Firestore. These pin the two ways that can go wrong silently.
+ */
+describe('produto-sem-variacoes census — the projections', () => {
+  const pesado = { fotos: ['a.jpg', 'b.jpg'], precos: { varejo: 10 }, anexos: [{ x: 1 }] };
+  const { ultimaModificacao: _semStamp, ...semStampBase } = produto('semStamp').data;
+
+  /** A corpus that drives EVERY field each reader can touch, plus heavy extras. */
+  const rico: Record<string, FakeDoc[]> = {
+    produtos: [
+      produto('simples', { sku: 'S1', ehKit: false, publicado: true, ...pesado }),
+      // ⚠️ ABSENT vs stored null: only the first is the #1213 finding.
+      { id: 'semStamp', data: { ...semStampBase, ...pesado } },
+      produto('stampNulo', { ultimaModificacao: null }),
+      produto('familia'),
+      produto('filho-1', { paiId: 'familia' }),
+      produto('orfao-1', { paiId: 'pai-que-sumiu' }),
+      produto('kit-1', { ehKit: true, componentesKitKeys: ['simples'], publicado: false }),
+    ],
+    'produtos/simples/estoques': [
+      {
+        ...estoque('simples', 'dep-1', 20),
+        data: { ...estoque('simples', 'dep-1', 20).data, historico: [1, 2] },
+      },
+    ],
+    'produtos/familia/estoques': [estoque('familia', 'dep-1', 7)],
+    'produtos/semStamp/estoques': [estoque('semStamp', 'dep-2', 0)],
+    pedidos: [
+      {
+        id: 'ped-snapshot',
+        data: {
+          estoqueAplicado: { reservado: { simples: 3 }, baixado: { simples: 9 } },
+          cliente: { nome: 'x' },
+        },
+      },
+      {
+        id: 'ped-legado',
+        data: {
+          dataIndisponivelEstoque: 1_700_000_000_000_000,
+          dataRemocaoEstoque: null,
+          itens: { semStamp: [{ quantidade: 1 }] },
+          endereco: { cep: '1' },
+        },
+      },
+      {
+        // `estoqueAplicado` without `reservado` ⇒ the legacy marker answers.
+        id: 'ped-sem-reservado',
+        data: {
+          estoqueAplicado: { baixado: {} },
+          dataIndisponivelEstoque: 1_700_000_000_000_000,
+          dataRemocaoEstoque: null,
+          itens: { stampNulo: [{ quantidade: 1 }] },
+        },
+      },
+      { id: 'ped-vazio', data: { estoqueAplicado: { reservado: {} } } },
+    ],
+    balanco: [
+      { id: 'bal-1', data: { estado: null, depositoOuterRef: 'depositos/dep-1', itens: { a: 1 } } },
+      { id: 'bal-2', data: { estado: 'finalizado', depositoOuterRef: 'depositos/dep-2' } },
+    ],
+  };
+  const todos = ['pedidos', 'balancos', 'residuais'];
+  const topo = (campos: readonly string[]) => new Set(campos.map((c) => c.split('.')[0]!));
+
+  it('passes each walk its closed field list', async () => {
+    const selecoes = new Map<string, readonly string[]>();
+    await run(ctx({ cols: rico, targets: todos, obs: { selecoes } }));
+    expect(selecoes.get('produtos')).toEqual(CAMPOS_PRODUTO_CENSO);
+    expect(selecoes.get('pedidos')).toEqual(CAMPOS_PEDIDO_RESERVA);
+    expect(selecoes.get('balanco')).toEqual(CAMPOS_BALANCO);
+    expect(selecoes.get('estoques')).toEqual(CAMPOS_ESTOQUE);
+  });
+
+  // ⚠️ The sync pin. Run UNPROJECTED (full documents, heavy extras included) and
+  // record every top-level key the script touches: each must be in its walk's
+  // list, or the real, projected run reads it as absent. Equality, not subset —
+  // a listed field nothing reads is dead weight on the wire and a sign the list
+  // and the readers have drifted.
+  it('selects exactly the top-level fields the readers touch', async () => {
+    const acessos = new Map<string, Set<string>>();
+    await run(ctx({ cols: rico, targets: todos, obs: { projetar: false, acessos } }));
+    expect(acessos.get('produtos')).toEqual(topo(CAMPOS_PRODUTO_CENSO));
+    expect(acessos.get('pedidos')).toEqual(topo(CAMPOS_PEDIDO_RESERVA));
+    expect(acessos.get('balanco')).toEqual(topo(CAMPOS_BALANCO));
+    expect(acessos.get('estoques')).toEqual(topo(CAMPOS_ESTOQUE));
+  });
+
+  it('produces the same JSONL and the same stdout projected and unprojected', async () => {
+    const cheio: Registro[] = [];
+    await run(ctx({ cols: rico, targets: todos, registros: cheio, obs: { projetar: false } }));
+    const logCheio = [...linhas];
+    linhas.length = 0;
+
+    const projetado: Registro[] = [];
+    await run(ctx({ cols: rico, targets: todos, registros: projetado }));
+
+    expect(projetado).toEqual(cheio);
+    expect(linhas).toEqual(logCheio);
+    // Not vacuous: the corpus really reaches both reservation sources.
+    expect(linhaQueContem('via o marcador legado')).toContain(
+      '1 via estoqueAplicado, 2 via o marcador legado',
+    );
+  });
+
+  it('still tells an ABSENT ultimaModificacao from a stored null through the projection', async () => {
+    const registros: Registro[] = [];
+    await run(ctx({ cols: rico, registros }));
+    const linha = (id: string) =>
+      registros.find((r) => r.path === `produtos/${id}`)?.to as Record<string, unknown>;
+    expect(linha('semStamp').semUltimaModificacao).toBe(true);
+    // The near-miss that must stay distinct.
+    expect(linha('stampNulo').semUltimaModificacao).toBe(false);
+    expect(linha('simples').semUltimaModificacao).toBe(false);
+  });
+
+  // `estoqueAplicado.reservado` is a DOTTED projection. A snapshot lacking the
+  // leaf must still fall through to the legacy marker; an empty leaf must stay a
+  // measured zero (`does not let the legacy marker override…` above).
+  it('falls back to the legacy marker when estoqueAplicado has no reservado', async () => {
+    const registros: Registro[] = [];
+    await run(ctx({ cols: rico, registros, targets: ['pedidos'] }));
+    const linha = registros.find((r) => r.path === 'produtos/stampNulo')?.to as Record<
+      string,
+      unknown
+    >;
+    expect(linha.nPedidosAbertosQueReservam).toBe(1);
+  });
+});
+
+/**
+ * #29 — the estoque reads are prefetched `CONCORRENCIA_ESTOQUE` at a time, per
+ * window of `JANELA_ESTOQUE` produtos, and then processed SERIALLY in corpus
+ * order. The output must be byte-for-byte what the old one-await-per-produto
+ * loop produced, whatever order the reads come back in.
+ */
+describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `r${String(i).padStart(4, '0')}`);
+
+  /** `n` childless roots, each holding `i + 1` units — every one gets a JSONL row. */
+  const raizes = (n: number, extra: FakeDoc[] = []): Record<string, FakeDoc[]> => {
+    const cols: Record<string, FakeDoc[]> = {
+      produtos: [...ids(n).map((id) => produto(id)), ...extra],
+    };
+    ids(n).forEach((id, i) => {
+      cols[`produtos/${id}/estoques`] = [estoque(id, 'dep-1', i + 1)];
+    });
+    return cols;
+  };
+  const espera = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const indiceDe = (path: string) => Number(/r(\d{4})/.exec(path)![1]);
+
+  it('logs in CORPUS order and keeps every total when reads resolve in REVERSE', async () => {
+    const n = 40;
+    // Two kits each naming r0005 and r0030 twice: a fan-out TIE, which the serial
+    // loop broke in favour of the first in corpus order.
+    const kits = [
+      produto('kit-a', { ehKit: true, componentesKitKeys: ['r0005', 'r0030'] }),
+      produto('kit-b', { ehKit: true, componentesKitKeys: ['r0005', 'r0030'] }),
+    ];
+    const cols = raizes(n, kits);
+
+    const emOrdem: Registro[] = [];
+    await run(ctx({ cols, registros: emOrdem }));
+    const logEmOrdem = [...linhas];
+    linhas.length = 0;
+
+    const invertido: Registro[] = [];
+    const resolvidos: string[] = [];
+    await run(
+      ctx({
+        cols,
+        registros: invertido,
+        obs: {
+          // The LAST root resolves first.
+          aoLerEstoque: async (path) => {
+            await espera(path.includes('kit-') ? 0 : (n - indiceDe(path)) * 2);
+            resolvidos.push(path);
+          },
+        },
+      }),
+    );
+
+    // Not vacuous: the reads really did come back out of order.
+    expect(resolvidos[0]).not.toBe('produtos/r0000/estoques');
+    expect(resolvidos.indexOf('produtos/r0039/estoques')).toBeLessThan(
+      resolvidos.indexOf('produtos/r0000/estoques'),
+    );
+
+    expect(invertido.map((r) => r.path)).toEqual([
+      ...ids(n).map((id) => `produtos/${id}`),
+      'produtos/kit-a',
+      'produtos/kit-b',
+    ]);
+    expect(invertido).toEqual(emOrdem);
+    expect(linhas).toEqual(logEmOrdem);
+    // Σ (i + 1) for i in 0..39.
+    expect(linhaQueContem('MOVERIA para o filho único')).toContain(': 820');
+    expect(linhaQueContem('pior fan-out')).toContain('r0005');
+  });
+
+  it(`keeps at most ${CONCORRENCIA_ESTOQUE} reads in flight — and more than one`, async () => {
+    const emVoo = { atual: 0, max: 0 };
+    await run(
+      ctx({
+        cols: raizes(CONCORRENCIA_ESTOQUE + 8),
+        obs: { emVoo, aoLerEstoque: () => espera(2) },
+      }),
+    );
+    // Both directions: the bound holds, AND the reads really overlap.
+    expect(emVoo.max).toBe(CONCORRENCIA_ESTOQUE);
+    expect(emVoo.atual).toBe(0);
+  });
+
+  it('stays ordered and complete across a window boundary', async () => {
+    const n = JANELA_ESTOQUE + 5;
+    const lidas: string[] = [];
+    const registros: Registro[] = [];
+    const emVoo = { atual: 0, max: 0 };
+    await run(ctx({ cols: raizes(n), lidas, registros, obs: { emVoo } }));
+
+    expect(registros.map((r) => r.path)).toEqual(ids(n).map((id) => `produtos/${id}`));
+    // Each subcollection read exactly once — no window re-reads or skips one.
+    const estoquesLidos = lidas.filter((p) => p.endsWith('/estoques'));
+    expect(estoquesLidos).toHaveLength(n);
+    expect(new Set(estoquesLidos).size).toBe(n);
+    expect(emVoo.max).toBeLessThanOrEqual(CONCORRENCIA_ESTOQUE);
+  });
+
+  class ErroDeLeitura extends Error {}
+
+  // ⚠️ A failed read stops the run at THAT produto, in corpus order: the rows
+  // before it are logged (the prefix the serial loop left), none after it.
+  it('on a failed read, logs exactly the corpus-order prefix and rethrows that error', async () => {
+    const registros: Registro[] = [];
+    const falha = new ErroDeLeitura('estoques indisponível');
+    await expect(
+      run(
+        ctx({
+          cols: raizes(10),
+          registros,
+          obs: {
+            aoLerEstoque: async (path) => {
+              // r0006 fails FIRST, while the earlier roots are still in flight —
+              // completion order and corpus order disagree on purpose.
+              if (path === 'produtos/r0006/estoques') throw falha;
+              await espera(5);
+            },
+          },
+        }),
+      ),
+    ).rejects.toBe(falha);
+    expect(registros.map((r) => r.path)).toEqual(ids(6).map((id) => `produtos/${id}`));
   });
 });

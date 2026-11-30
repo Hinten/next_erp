@@ -3,6 +3,7 @@ import {
   FieldValue,
   type Query,
   type QueryDocumentSnapshot,
+  type Timestamp,
 } from 'firebase-admin/firestore';
 
 import {
@@ -13,6 +14,7 @@ import {
 } from '@delfrance/schemas';
 
 import {
+  emPiscinaOrdenada,
   isMainModule,
   MigrationArgError,
   type MigrationContext,
@@ -26,6 +28,7 @@ import {
   type MotivoPular,
   type MotivoSemPonteiro,
   type PlanoDeConversao,
+  type PlanoDePonteiro,
 } from './transform';
 
 /**
@@ -44,14 +47,40 @@ import {
  * A produto's writes move stock: the parent's row is decremented and the child's
  * is incremented by the same number. Split them across two commits and a crash in
  * between either destroys units or duplicates them, permanently and silently. So
- * `writer.flush()` runs after EVERY produto rather than every 400 ops — one commit
- * RPC per converted produto is the price of the unit being all-or-nothing, and for
- * a one-shot run over a bounded corpus that is not a price worth negotiating.
+ * each conversion is committed by `writer.commitAtomic` in a `WriteBatch` OF ITS
+ * OWN — one commit RPC per converted produto is the price of the unit being
+ * all-or-nothing, and for a one-shot run over a bounded corpus that is not a price
+ * worth negotiating.
  *
- * ⚠️ `BatchWriter` still auto-flushes at its own cap. A produto holding more than
- * ~200 depósitos would therefore straddle a commit; no such produto exists in this
- * corpus (the census reports `nDepositos`), and if one ever did the fix is a bigger
- * per-produto batch, never a smaller unit of atomicity.
+ * ⚠️ Never the shared buffered batch (`writer.set`/`update`/`flush`). Phase 1 runs
+ * several roots at once (`--concorrencia`), and interleaved ops in one shared
+ * batch would let one produto's flush commit another's half-built stock move.
+ * A produto needing more than 500 ops (≈249 depósitos with units) now fails LOUDLY
+ * with `AtomicBatchSizeError` instead of straddling two commits; the census
+ * reports `nDepositos`, and no such produto is expected. If one ever exists, the
+ * fix is never a smaller unit of atomicity.
+ *
+ * ## Concurrency, and why rule 7 is unchanged by it
+ *
+ * Phase 1 processes up to `--concorrencia` roots at once (default
+ * {@link CONCORRENCIA_PADRAO}). The write sets of two roots are disjoint — the
+ * child id is `sha256(parentId)`, estoque rows live under their own parent, and
+ * `componentesKit` is only rewritten in phase 2, which stays sequential after
+ * phase 1 has fully settled. So the tiers stay what they were: tier 0 for the
+ * conversion (increment/minimum/maximum + a deterministic child id), tier 1 for
+ * the pointer stamp and — now — for the kit rewrite (see `reescreverKit`).
+ *
+ * ⚠️ The JSONL is written in INPUT (key) order per block of
+ * {@link BLOCO_DE_RAIZES} roots, after the block settles — never in completion
+ * order — and a failure rethrows only after every in-flight sibling settled and
+ * the block's intents were logged.
+ *
+ * ⚠️ Concurrency raises the TRIGGER burst rate: every conversion fires
+ * `onProdutoChanged`, `onProdutoMediaChanged`, the Loja Integrada price/stock
+ * triggers and the estoque triggers per moved row. The sequential loop was an
+ * implicit rate limiter; the flag is now the explicit one. Pick it from the
+ * rehearsal's measured function backlog — the script finishing early does not end
+ * the freeze while the functions fleet is still draining.
  *
  * ## ⚠️ This is a FULL `produtos` walk, twice
  *
@@ -66,6 +95,67 @@ import {
  */
 
 const PAGE_SIZE = 300;
+
+/**
+ * Roots in flight at once in phase 1 when `--concorrencia` is not passed.
+ *
+ * ⚠️ Deliberately modest. Each conversion fans out into several trigger
+ * invocations, and the database is freshly IMPORTED, so key-adjacent writes land
+ * on one tablet until Firestore splits it (its 500/50/5 ramp guidance). 8 × ~4
+ * round trips is already ~30× the old sequential rate. Measure before raising it.
+ */
+export const CONCORRENCIA_PADRAO = 8;
+/** A ceiling, so a typo (`--concorrencia 800`) cannot stampede the triggers. */
+const CONCORRENCIA_MAXIMA = 64;
+
+/**
+ * Phase 1 hands the pool this many roots at a time, then logs their outcomes in
+ * key order before starting the next block. Bounds the plans held in memory and
+ * keeps the JSONL deterministic; the tail of each block costs at most one root's
+ * latency.
+ */
+const BLOCO_DE_RAIZES = 500;
+
+/* -------------------------------------------------------------------------- */
+/*                         This script's own CLI flag                         */
+/* -------------------------------------------------------------------------- */
+
+function lerConcorrencia(bruto: string | undefined): number {
+  if (bruto === undefined || bruto.startsWith('--')) {
+    throw new MigrationArgError('--concorrencia requires a value.');
+  }
+  const n = /^\d+$/.test(bruto) ? Number(bruto) : Number.NaN;
+  if (!Number.isInteger(n) || n < 1 || n > CONCORRENCIA_MAXIMA) {
+    throw new MigrationArgError(
+      `--concorrencia must be an integer between 1 and ${CONCORRENCIA_MAXIMA}, got "${bruto}".`,
+    );
+  }
+  return n;
+}
+
+/**
+ * Strip `--concorrencia <n>` (phase 1's root concurrency) and hand the rest to
+ * the shared contract, which still rejects every flag it does not know.
+ */
+export function parseArgsDaConversao(argv: readonly string[]): {
+  concorrencia: number;
+  resto: string[];
+} {
+  const resto: string[] = [];
+  let concorrencia = CONCORRENCIA_PADRAO;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === '--concorrencia') {
+      concorrencia = lerConcorrencia(argv[i + 1]);
+      i += 1;
+    } else if (arg.startsWith('--concorrencia=')) {
+      concorrencia = lerConcorrencia(arg.slice('--concorrencia='.length));
+    } else {
+      resto.push(arg);
+    }
+  }
+  return { concorrencia, resto };
+}
 
 /**
  * Page any collection by document id — stable cursor, bounded memory. Rides the
@@ -94,9 +184,22 @@ async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot[
 interface KitDoCorpus {
   produtoId: string;
   componentesKit: Record<string, unknown> | null;
+  /**
+   * The version the map was read at — phase 2's tier-1 precondition. A projected
+   * query snapshot still carries it (the Document proto always has
+   * `update_time`). `null` for a sole member THIS run minted: it was never read,
+   * so `reescreverKit` reads it once before writing.
+   */
+  updateTime: Timestamp | null;
 }
 
 interface Corpus {
+  /**
+   * Every produto the pass-1 walk read — roots, children, kits, once each.
+   * `docsScanned`. ⚠️ Not `raizes + kits`: a root kit sits in both, and a child
+   * with no composition sits in neither.
+   */
+  lidos: number;
   /** Root produtos (no `paiId`), in key order: `[id, doc]`. */
   raizes: Array<[string, Record<string, unknown>]>;
   /**
@@ -172,6 +275,7 @@ const texto = (v: unknown): string | null => (typeof v === 'string' && v !== '' 
  */
 async function lerCorpus(ctx: MigrationContext): Promise<Corpus> {
   const out: Corpus = {
+    lidos: 0,
     raizes: [],
     filhosPorPai: new Map(),
     kits: [],
@@ -181,6 +285,7 @@ async function lerCorpus(ctx: MigrationContext): Promise<Corpus> {
     ctx.db.collection('produtos').select(...CAMPOS_DO_PRODUTO),
   )) {
     for (const doc of docs) {
+      out.lidos += 1;
       const data = doc.data() as Record<string, unknown>;
 
       // Every produto that carries a composition, whichever half of a family it is.
@@ -189,6 +294,7 @@ async function lerCorpus(ctx: MigrationContext): Promise<Corpus> {
         out.kits.push({
           produtoId: doc.id,
           componentesKit: componentes as Record<string, unknown>,
+          updateTime: doc.updateTime,
         });
       }
 
@@ -288,8 +394,10 @@ async function temVinculoMercadoLivre(ctx: MigrationContext, produtoId: string):
 /* -------------------------------------------------------------------------- */
 
 /**
- * Apply one conversion. Every write lands in the caller's batch; the caller
- * flushes immediately after, which is what makes the produto atomic.
+ * Apply one conversion: every write in ONE `WriteBatch` of its own
+ * (`writer.commitAtomic`), which is what makes the produto atomic — and what lets
+ * several produtos convert at once without one's commit carrying another's
+ * half-built move. A no-op in dry-run.
  *
  * ⚠️ The child's estoque row is a MERGE-SET carrying `FieldValue.increment`, not a
  * plain set. A re-run after an *entrada* was booked on the parent has real units
@@ -311,40 +419,43 @@ async function aplicarConversao(
 ): Promise<void> {
   const { writer, db } = ctx;
 
-  await writer.set(db.doc(`produtos/${plano.childId}`), {
-    ...plano.childDoc,
-    timestamp: agora,
-    // ⚠️ Load-bearing: `produtoMeta.defaultQuery` sorts on `ultimaModificacao`, and
-    // a document missing the sort key is invisible to `orderBy` (#159/#861). A
-    // sole member nobody can list is a produto whose stock nobody can find.
-    ultimaModificacao: agora,
-  });
+  // ⛔ Per PRODUTO, in a batch of its own. See the module header.
+  await writer.commitAtomic((lote) => {
+    lote.set(db.doc(`produtos/${plano.childId}`), {
+      ...plano.childDoc,
+      timestamp: agora,
+      // ⚠️ Load-bearing: `produtoMeta.defaultQuery` sorts on `ultimaModificacao`, and
+      // a document missing the sort key is invisible to `orderBy` (#159/#861). A
+      // sole member nobody can list is a produto whose stock nobody can find.
+      ultimaModificacao: agora,
+    });
 
-  await writer.update(db.doc(`produtos/${produtoId}`), {
-    ...plano.parentPatch,
-    ultimaModificacao: FieldValue.maximum(agora),
-  });
-
-  for (const mov of plano.movimentos) {
-    await writer.set(
-      db.doc(`produtos/${plano.childId}/estoques/${mov.docIdNoFilho}`),
-      {
-        parentId: plano.childId,
-        depositoOuterRef: toOuterRef(`depositos/${mov.depositoId}`),
-        quantidade: FieldValue.increment(mov.quantidade),
-        dataCriacao: FieldValue.minimum(agora),
-        ultimaModificacao: FieldValue.maximum(agora),
-      },
-      { merge: true },
-    );
-    await writer.update(db.doc(`produtos/${produtoId}/estoques/${mov.docIdNoPai}`), {
-      quantidade: FieldValue.increment(-mov.quantidade),
+    lote.update(db.doc(`produtos/${produtoId}`), {
+      ...plano.parentPatch,
       ultimaModificacao: FieldValue.maximum(agora),
     });
-  }
 
-  // ⛔ Per PRODUTO, not per 400 ops. See the module header.
-  await writer.flush();
+    for (const mov of plano.movimentos) {
+      lote.set(
+        db.doc(`produtos/${plano.childId}/estoques/${mov.docIdNoFilho}`),
+        {
+          parentId: plano.childId,
+          depositoOuterRef: toOuterRef(`depositos/${mov.depositoId}`),
+          quantidade: FieldValue.increment(mov.quantidade),
+          dataCriacao: FieldValue.minimum(agora),
+          ultimaModificacao: FieldValue.maximum(agora),
+        },
+        { merge: true },
+      );
+      lote.update(db.doc(`produtos/${produtoId}/estoques/${mov.docIdNoPai}`), {
+        quantidade: FieldValue.increment(-mov.quantidade),
+        ultimaModificacao: FieldValue.maximum(agora),
+      });
+    }
+    // The child, the parent, and two rows per movement — the count
+    // `commitAtomic` validates against the 500-op cap before committing.
+    return 2 + 2 * plano.movimentos.length;
+  });
 }
 
 /** What the pointer stamp actually did, once the I/O is folded in. */
@@ -376,21 +487,47 @@ type ResultadoPonteiro =
  *
  * Bounded at one retry: a second concurrent writer in the same instant is not
  * worth a loop, and the pointer self-heals on the produto's next save.
+ *
+ * ## ⛔ The residue decision comes BEFORE the stamp
+ *
+ * The stamp fires `onProdutoChanged.reapontarKitsQueReferenciam`, which repoints
+ * every kit naming this parent at the child with no stock check. So a kit-named
+ * family whose parent still holds available units gets no pointer at all
+ * (`planejarPonteiro`'s `residuo-disponivel-no-pai`). The parent's estoque is read
+ * only when the planner asks (`provar-residuo`): a stamp is due AND some kit names
+ * the produto — bounded by the kit-component set, not the corpus. The retry reuses
+ * that one read: estoque rows do not move on the quiet database this runs on, and
+ * the retry exists for the CHILD query, which no precondition covers.
  */
 async function estamparPonteiro(
   ctx: MigrationContext,
   produtoId: string,
   ponteiroConhecido: string | null,
+  nomeadoPorKit: boolean,
   agora: number,
+  disponivelLido: number | null = null,
   tentativas = 1,
 ): Promise<ResultadoPonteiro> {
   const filhos = await filhosAgora(ctx, produtoId, 2);
-  const plano = planejarPonteiro({
-    produtoId,
-    filhoUnicoIdArmazenado: ponteiroConhecido,
-    filhos: filhos.map((id) => ({ id })),
-  });
+  let disponivelNoPai = disponivelLido;
+  const planejar = (): PlanoDePonteiro =>
+    planejarPonteiro({
+      produtoId,
+      filhoUnicoIdArmazenado: ponteiroConhecido,
+      filhos: filhos.map((id) => ({ id })),
+      nomeadoPorKit,
+      disponivelNoPai,
+    });
+  let plano = planejar();
+  if (plano.tipo === 'provar-residuo') {
+    disponivelNoPai = (await lerEstoques(ctx, produtoId)).moveriaTotal;
+    plano = planejar();
+  }
   if (plano.tipo === 'nada') return plano;
+  if (plano.tipo === 'provar-residuo') {
+    // Unreachable: the planner asks only while `disponivelNoPai` is null.
+    throw new Error(`planejarPonteiro asked for ${produtoId}'s estoque after it was read`);
+  }
 
   const ref = ctx.db.doc(`produtos/${produtoId}`);
   const snap = await ref.get();
@@ -414,7 +551,9 @@ async function estamparPonteiro(
       ctx,
       produtoId,
       armazenadoAgora as string | null,
+      nomeadoPorKit,
       agora,
+      disponivelNoPai,
       tentativas - 1,
     );
   }
@@ -429,23 +568,107 @@ async function estamparPonteiro(
  * disagree with its map is a state `onProdutoDeleted` and the mirror both go out
  * of their way to make impossible.
  *
- * ⚠️ Ordinary batching here, unlike the conversion's one-commit-per-produto. The
- * conversion MOVES STOCK — its parent decrement and child increment must not be
- * separable — while this rewrites two fields of a single document, which one
- * `update` already makes atomic.
+ * ## Rule 7 — tier 1, and the concurrent writer is one this run CREATES
+ *
+ * The map is derived from pass 1's snapshot, minutes old by now, and the same two
+ * fields have a live second writer during the run: every pointer move phase 1
+ * makes (a conversion, or a stamp on an existing family) fires
+ * `onProdutoChanged.reapontarKitsQueReferenciam`, which rewrites the kits naming
+ * that parent with its own tier-1 update. A blind batched `update` from the
+ * snapshot would put back whatever the snapshot held over the trigger's write.
+ *
+ * So the write carries the version the map was READ at (`updateTime` from the
+ * pass-1 projection) and a lost precondition re-reads the kit and RE-DERIVES the
+ * map with the same resolver — never re-sends the stale one. The usual outcome of
+ * that re-derivation is `ja-convergiu`: the trigger already computed the same
+ * fixpoint, and nothing is written. One retry; a second loss is reported as
+ * `kit-conflito` (re-run `--target kits`), mirroring `estamparPonteiro`.
+ *
+ * A sole member THIS run minted was never read (`updateTime === null`), so it is
+ * read once first. The read is the full document (`ref.get()`), paid only for
+ * minted kits and lost races.
+ *
+ * Dry-run: no writes and no triggers, so there is nothing to race — it answers
+ * `escrito` with zero RPCs, as `updateGuarded` alone already would.
+ *
+ * ⚠️ One RPC per rewritten kit instead of one per 400: a per-document verdict
+ * cannot ride a `WriteBatch`, which fails all of its documents together.
  */
+type ResultadoKit =
+  | { tipo: 'escrito'; de: string[]; plano: ReturnType<typeof reapontarComponentesKit> }
+  /** The fresh map already resolves to itself — the trigger got there first. */
+  | { tipo: 'ja-convergiu' }
+  /** Lost the precondition twice, or the kit vanished. Reported, never silent. */
+  | { tipo: 'conflito' };
+
+async function lerKitFresco(
+  ctx: MigrationContext,
+  produtoId: string,
+): Promise<{ componentesKit: Record<string, unknown> | null; updateTime: Timestamp } | null> {
+  const snap = await ctx.db.doc(`produtos/${produtoId}`).get();
+  if (!snap.exists || !snap.updateTime) return null;
+  const mapa = (snap.data() ?? {}).componentesKit;
+  return {
+    componentesKit:
+      mapa != null && typeof mapa === 'object' ? (mapa as Record<string, unknown>) : null,
+    updateTime: snap.updateTime,
+  };
+}
+
 async function reescreverKit(
   ctx: MigrationContext,
   produtoId: string,
-  componentesKit: ComponentesKit | null,
-  componentesKitKeys: string[] | null,
+  componentesKit: Record<string, unknown> | null,
+  updateTime: Timestamp | null,
+  resolver: (id: string) => string,
   agora: number,
-): Promise<void> {
-  await ctx.writer.update(ctx.db.doc(`produtos/${produtoId}`), {
-    componentesKit,
-    componentesKitKeys,
-    ultimaModificacao: FieldValue.maximum(agora),
-  });
+  tentativas = 1,
+): Promise<ResultadoKit> {
+  const plano = reapontarComponentesKit(componentesKit as ComponentesKit | null, resolver);
+  if (!plano.mudou) return { tipo: 'ja-convergiu' };
+  const de = Object.keys(componentesKit ?? {}).sort();
+  if (!ctx.apply) return { tipo: 'escrito', de, plano };
+
+  if (updateTime === null) {
+    // Minted by this run: read its version once. Not a retry — `tentativas` stays.
+    const fresco = await lerKitFresco(ctx, produtoId);
+    if (fresco === null) return { tipo: 'conflito' };
+    return reescreverKit(
+      ctx,
+      produtoId,
+      fresco.componentesKit,
+      fresco.updateTime,
+      resolver,
+      agora,
+      tentativas,
+    );
+  }
+
+  // ⚠️ Both fields in ONE update — see the docblock above.
+  const ok = await ctx.writer.updateGuarded(
+    ctx.db.doc(`produtos/${produtoId}`),
+    {
+      componentesKit: plano.componentesKit,
+      componentesKitKeys: plano.componentesKitKeys,
+      ultimaModificacao: FieldValue.maximum(agora),
+    },
+    updateTime,
+  );
+  if (ok) return { tipo: 'escrito', de, plano };
+  if (tentativas <= 0) return { tipo: 'conflito' };
+
+  // ⚠️ The whole derivation from the FRESH map, never the stale one re-sent.
+  const fresco = await lerKitFresco(ctx, produtoId);
+  if (fresco === null) return { tipo: 'conflito' };
+  return reescreverKit(
+    ctx,
+    produtoId,
+    fresco.componentesKit,
+    fresco.updateTime,
+    resolver,
+    agora,
+    tentativas - 1,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -485,19 +708,124 @@ function log(message: string): void {
   console.log(message);
 }
 
-async function run(ctx: MigrationContext): Promise<MigrationSummary> {
+/**
+ * What phase 1 decided for one root — handed back to the run so it can log and
+ * count in KEY order once the block settles, whatever order the roots finished in.
+ */
+type RegistroRaiz =
+  | { tipo: 'ponteiro'; produtoId: string; resultado: ResultadoPonteiro }
+  | { tipo: 'pular'; produtoId: string; motivo: MotivoPular }
+  | {
+      tipo: 'converter';
+      produtoId: string;
+      produto: Record<string, unknown>;
+      plano: Extract<PlanoDeConversao, { tipo: 'converter' }>;
+      estoque: ResumoEstoque;
+    };
+
+/**
+ * Phase 1 for ONE root: reads, decision, and its own write(s). Safe to run
+ * concurrently with other roots — see the module header for why the write sets
+ * are disjoint. `anotar` records the decision BEFORE the conversion's commit, so a
+ * commit that fails still leaves its intent in the JSONL, as the sequential loop
+ * did.
+ */
+async function processarRaiz(
+  ctx: MigrationContext,
+  produtoId: string,
+  produto: Record<string, unknown>,
+  temFilhosNoCorpus: boolean,
+  ponteiroArmazenado: string | null,
+  nomeadoPorKit: boolean,
+  agora: number,
+  anotar: (registro: RegistroRaiz) => void,
+): Promise<void> {
+  // ⚠️ NOT a blind skip any more. Nothing else ever backfills `filhoUnicoId`
+  // on a family that already exists — its four writers all fire on a WRITE and
+  // `apps/functions` only reads it — so a family publish created before #1398
+  // would otherwise keep a null pointer for ever, resolve to the parent whose
+  // stock publish already moved, and read 0 in every kit naming it.
+  if (temFilhosNoCorpus) {
+    const resultado = await estamparPonteiro(
+      ctx,
+      produtoId,
+      ponteiroArmazenado,
+      nomeadoPorKit,
+      agora,
+    );
+    anotar({ tipo: 'ponteiro', produtoId, resultado });
+    return;
+  }
+
+  // Three INDEPENDENT reads of equal freshness — nothing feeds another before
+  // `planejarConversao` — so they go out together. A rejection here leaves only
+  // sibling READS in flight; no write has started for this root.
+  const [noMercadoLivre, estoque, filhos] = await Promise.all([
+    temVinculoMercadoLivre(ctx, produtoId),
+    lerEstoques(ctx, produtoId),
+    // ⚠️ Re-read, not the pass-1 snapshot. See `filhosAgora`.
+    filhosAgora(ctx, produtoId, 1),
+  ]);
+  const plano = planejarConversao({
+    produtoId,
+    produto,
+    temFilhos: filhos.length > 0,
+    temVinculoMercadoLivre: noMercadoLivre,
+    estoque,
+  });
+
+  if (plano.tipo === 'pular') {
+    anotar({ tipo: 'pular', produtoId, motivo: plano.motivo });
+    return;
+  }
+  anotar({ tipo: 'converter', produtoId, produto, plano, estoque });
+  await aplicarConversao(ctx, produtoId, plano, agora);
+}
+
+/** Phase 1's root concurrency is the only knob; everything else is the contract. */
+export interface OpcoesDaConversao {
+  concorrencia: number;
+}
+
+export function criarRun(
+  opcoes: OpcoesDaConversao,
+): (ctx: MigrationContext) => Promise<MigrationSummary> {
+  return (ctx) => executar(ctx, opcoes);
+}
+
+async function executar(
+  ctx: MigrationContext,
+  opcoes: OpcoesDaConversao,
+): Promise<MigrationSummary> {
   // ONE clock for the whole run, so every document this pass writes carries the
   // same stamp and the batch is orderable against neighbouring runs. Also what
   // makes a re-run's `FieldValue.maximum` a no-op rather than a churn write.
   const agora = Date.now();
   const alvos = resolverAlvos(ctx.args.targets);
-  log(`[produto-sem-variacoes] fases: ${alvos.join(', ')}; stamp ${agora}`);
+  log(
+    `[produto-sem-variacoes] fases: ${alvos.join(', ')}; stamp ${agora}; ` +
+      `concorrência ${opcoes.concorrencia}`,
+  );
 
   const corpus = await lerCorpus(ctx);
   log(
-    `[produto-sem-variacoes] ${corpus.raizes.length} raiz(es); ` +
+    `[produto-sem-variacoes] ${corpus.lidos} produto(s) lido(s); ${corpus.raizes.length} raiz(es); ` +
       `${corpus.filhosPorPai.size} já são família; ${corpus.kits.length} produto(s) com composição`,
   );
+
+  /**
+   * Every produto some kit's map names — phase 1's residue decision and phase 2's
+   * guard both read it.
+   *
+   * ⚠️ Built from `corpus.kits` alone, BEFORE phase 1, and that is complete: the
+   * only kits phase 1 adds are the sole members it mints, and `montarMembroUnico`
+   * copies the parent's map verbatim — a parent already in `corpus.kits` — so they
+   * name no produto this set lacks.
+   */
+  const nomeadosPorKit = new Set<string>();
+  for (const kit of corpus.kits) {
+    for (const chave of Object.keys(kit.componentesKit ?? {})) nomeadosPorKit.add(chave);
+  }
 
   /* ---------------------------------------------------------------------- */
   /*        The sellable unit of every produto — phase 2's whole input       */
@@ -560,88 +888,100 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   /** Produtos this run CONVERTED — the only ones whose parent it emptied itself. */
   const convertidosAgora = new Set<string>();
 
-  if (alvos.includes('conversao')) {
-    for (const [produtoId, produto] of corpus.raizes) {
-      const temFilhos = (corpus.filhosPorPai.get(produtoId) ?? []).length > 0;
-
-      // ⚠️ NOT a blind skip any more. Nothing else ever backfills `filhoUnicoId`
-      // on a family that already exists — its four writers all fire on a WRITE and
-      // `apps/functions` only reads it — so a family publish created before #1398
-      // would otherwise keep a null pointer for ever, resolve to the parent whose
-      // stock publish already moved, and read 0 in every kit naming it.
-      if (temFilhos) {
-        const resultado = await estamparPonteiro(
-          ctx,
-          produtoId,
-          corpus.ponteiroArmazenado.get(produtoId) ?? null,
-          agora,
-        );
-        if (resultado.tipo === 'estampado') {
-          estampados += 1;
-          unidades.set(produtoId, resultado.filhoUnicoId);
-          ctx.sink.change(
-            `produtos/${produtoId}`,
-            'filhoUnicoId',
-            resultado.substituiu,
-            resultado.filhoUnicoId,
-          );
-        } else if (resultado.tipo === 'conflito') {
-          conflitosDePonteiro += 1;
-          ctx.sink.skip(`produtos/${produtoId}`, 'filhoUnicoId', null, 'ponteiro-conflito');
-        } else {
-          semPonteiro.set(resultado.motivo, (semPonteiro.get(resultado.motivo) ?? 0) + 1);
-          // ⚠️ The FRESH read outranks the seed. Pass 1 ran minutes ago; if a
-          // sibling has appeared since, this produto is a family of many and must
-          // resolve to ITSELF — a script cannot choose which variation a kit means.
-          if (resultado.motivo !== 'ja-correto') unidades.delete(produtoId);
-          ctx.sink.skip(`produtos/${produtoId}`, 'filhoUnicoId', null, resultado.motivo);
-        }
-        continue;
-      }
-
-      const noMercadoLivre = await temVinculoMercadoLivre(ctx, produtoId);
-      const estoque = await lerEstoques(ctx, produtoId);
-      const plano = planejarConversao({
-        produtoId,
-        produto,
-        // ⚠️ Re-read, not the pass-1 snapshot. See `filhosAgora`.
-        temFilhos: (await filhosAgora(ctx, produtoId, 1)).length > 0,
-        temVinculoMercadoLivre: noMercadoLivre,
-        estoque,
-      });
-
-      if (plano.tipo === 'pular') {
-        pulados.set(plano.motivo, (pulados.get(plano.motivo) ?? 0) + 1);
-        ctx.sink.skip(`produtos/${produtoId}`, 'filhoUnicoId', null, plano.motivo);
-        continue;
-      }
-
-      convertidos += 1;
-      unidadesMovidas += plano.movimentos.reduce((acc, m) => acc + m.quantidade, 0);
-      unidadesQueFicamNoPai += plano.ficaNoPai;
-      linhasSemDeposito += estoque.nDepositosIrreconheciveis;
-      unidadesPresas += plano.presasSemDeposito;
-      unidades.set(produtoId, plano.childId);
-      convertidosAgora.add(produtoId);
-      const mapaDoPai = produto.componentesKit;
-      if (mapaDoPai != null && typeof mapaDoPai === 'object') {
-        kitsMintados.push({
-          produtoId: plano.childId,
-          componentesKit: mapaDoPai as Record<string, unknown>,
-        });
-      }
-
-      ctx.sink.change(`produtos/${produtoId}`, 'filhoUnicoId', null, plano.childId);
-      for (const mov of plano.movimentos) {
+  /**
+   * Log and count one root's decision. Runs in KEY order after its block
+   * settles, on the single JS thread, so the counters and maps need no care.
+   */
+  const registrar = (registro: RegistroRaiz): void => {
+    const { produtoId } = registro;
+    if (registro.tipo === 'ponteiro') {
+      const { resultado } = registro;
+      if (resultado.tipo === 'estampado') {
+        estampados += 1;
+        unidades.set(produtoId, resultado.filhoUnicoId);
         ctx.sink.change(
-          `produtos/${produtoId}/estoques/${mov.docIdNoPai}`,
-          'quantidade',
-          `-${mov.quantidade}`,
-          `produtos/${plano.childId}/estoques/${mov.docIdNoFilho}`,
+          `produtos/${produtoId}`,
+          'filhoUnicoId',
+          resultado.substituiu,
+          resultado.filhoUnicoId,
         );
+      } else if (resultado.tipo === 'conflito') {
+        conflitosDePonteiro += 1;
+        ctx.sink.skip(`produtos/${produtoId}`, 'filhoUnicoId', null, 'ponteiro-conflito');
+      } else {
+        semPonteiro.set(resultado.motivo, (semPonteiro.get(resultado.motivo) ?? 0) + 1);
+        // ⚠️ The FRESH read outranks the seed. Pass 1 ran minutes ago; if a
+        // sibling has appeared since, this produto is a family of many and must
+        // resolve to ITSELF — a script cannot choose which variation a kit means.
+        // `residuo-disponivel-no-pai` lands here too: its kits stay on the parent
+        // that holds the units, and phase 2 must not repoint them either.
+        if (resultado.motivo !== 'ja-correto') unidades.delete(produtoId);
+        ctx.sink.skip(`produtos/${produtoId}`, 'filhoUnicoId', null, resultado.motivo);
       }
+      return;
+    }
+    if (registro.tipo === 'pular') {
+      pulados.set(registro.motivo, (pulados.get(registro.motivo) ?? 0) + 1);
+      ctx.sink.skip(`produtos/${produtoId}`, 'filhoUnicoId', null, registro.motivo);
+      return;
+    }
 
-      await aplicarConversao(ctx, produtoId, plano, agora);
+    const { plano, estoque, produto } = registro;
+    convertidos += 1;
+    unidadesMovidas += plano.movimentos.reduce((acc, m) => acc + m.quantidade, 0);
+    unidadesQueFicamNoPai += plano.ficaNoPai;
+    linhasSemDeposito += estoque.nDepositosIrreconheciveis;
+    unidadesPresas += plano.presasSemDeposito;
+    unidades.set(produtoId, plano.childId);
+    convertidosAgora.add(produtoId);
+    const mapaDoPai = produto.componentesKit;
+    if (mapaDoPai != null && typeof mapaDoPai === 'object') {
+      kitsMintados.push({
+        produtoId: plano.childId,
+        componentesKit: mapaDoPai as Record<string, unknown>,
+        updateTime: null,
+      });
+    }
+
+    ctx.sink.change(`produtos/${produtoId}`, 'filhoUnicoId', null, plano.childId);
+    for (const mov of plano.movimentos) {
+      ctx.sink.change(
+        `produtos/${produtoId}/estoques/${mov.docIdNoPai}`,
+        'quantidade',
+        `-${mov.quantidade}`,
+        `produtos/${plano.childId}/estoques/${mov.docIdNoFilho}`,
+      );
+    }
+  };
+
+  if (alvos.includes('conversao')) {
+    for (let inicio = 0; inicio < corpus.raizes.length; inicio += BLOCO_DE_RAIZES) {
+      const bloco = corpus.raizes.slice(inicio, inicio + BLOCO_DE_RAIZES);
+      const registros: Array<RegistroRaiz | undefined> = Array.from(
+        { length: bloco.length },
+        () => undefined,
+      );
+      const { primeiraFalha } = await emPiscinaOrdenada(
+        bloco,
+        opcoes.concorrencia,
+        ([produtoId, produto], indice) =>
+          processarRaiz(
+            ctx,
+            produtoId,
+            produto,
+            (corpus.filhosPorPai.get(produtoId) ?? []).length > 0,
+            corpus.ponteiroArmazenado.get(produtoId) ?? null,
+            nomeadosPorKit.has(produtoId),
+            agora,
+            (registro) => {
+              registros[indice] = registro;
+            },
+          ),
+      );
+      // KEY order, after every started root settled — including on failure, so
+      // the JSONL records each intent whose commit was already on the wire.
+      for (const registro of registros) if (registro !== undefined) registrar(registro);
+      if (primeiraFalha !== undefined) throw primeiraFalha.reason;
     }
   }
 
@@ -650,6 +990,8 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   /* ---------------------------------------------------------------------- */
 
   let kitsReescritos = 0;
+  let kitsJaConvergidos = 0;
+  let kitsEmConflito = 0;
   let componentesFamiliaDeMuitos = 0;
   let colisoesSomadas = 0;
   let colisoesRecusadas = 0;
@@ -677,13 +1019,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
      * before its kits move: the parent must hold no available units. A converted
      * produto needs no read — the conversion just emptied it.
      *
+     * ⚠️ Phase 1 already took this decision for every family whose pointer it
+     * would have MOVED (`residuo-disponivel-no-pai`, before the stamp that fires
+     * `onProdutoChanged`), and dropped those from `unidades`. What still reaches
+     * this loop is the families phase 1 wrote nothing for — `ja-correto`, stamped
+     * earlier by VariationManager, publish or the importer — and every family
+     * under `--target kits` alone.
+     *
      * ⚠️ The read is paid only for a produto some kit actually names, which is
      * what keeps this `O(kit components)` rather than `O(corpus)`.
      */
-    const nomeadosPorKit = new Set<string>();
-    for (const kit of [...corpus.kits, ...kitsMintados]) {
-      for (const chave of Object.keys(kit.componentesKit ?? {})) nomeadosPorKit.add(chave);
-    }
     for (const produtoId of [...unidades.keys()]) {
       if (convertidosAgora.has(produtoId) || !nomeadosPorKit.has(produtoId)) continue;
       const noPai = await lerEstoques(ctx, produtoId);
@@ -718,25 +1063,34 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       }
       if (!plano.mudou) continue;
 
-      kitsReescritos += 1;
-      // ⚠️ The WHOLE resulting map, not just the moved key. A summed collision is
-      // the one part of this that can silently lose data, so it has to be readable
-      // out of the log rather than inferred from a key list.
-      ctx.sink.change(
-        `produtos/${kit.produtoId}`,
-        'componentesKit',
-        Object.keys(kit.componentesKit ?? {}).sort(),
-        plano.componentesKit,
-      );
-      await reescreverKit(
+      // ⛔ Sequential, after phase 1 settled. Tier 1 per kit — see `reescreverKit`.
+      const resultado = await reescreverKit(
         ctx,
         kit.produtoId,
-        plano.componentesKit,
-        plano.componentesKitKeys,
+        kit.componentesKit,
+        kit.updateTime,
+        resolver,
         agora,
       );
+      if (resultado.tipo === 'escrito') {
+        kitsReescritos += 1;
+        // ⚠️ The WHOLE resulting map, not just the moved key. A summed collision is
+        // the one part of this that can silently lose data, so it has to be readable
+        // out of the log rather than inferred from a key list.
+        ctx.sink.change(
+          `produtos/${kit.produtoId}`,
+          'componentesKit',
+          resultado.de,
+          resultado.plano.componentesKit,
+        );
+      } else if (resultado.tipo === 'ja-convergiu') {
+        kitsJaConvergidos += 1;
+        ctx.sink.skip(`produtos/${kit.produtoId}`, 'componentesKit', null, 'kit-ja-reapontado');
+      } else {
+        kitsEmConflito += 1;
+        ctx.sink.skip(`produtos/${kit.produtoId}`, 'componentesKit', null, 'kit-conflito');
+      }
     }
-    await ctx.writer.flush();
   }
 
   /* ---------------------------------------------------------------------- */
@@ -757,6 +1111,15 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       log(
         `[produto-sem-variacoes] ⚠️ ${conflitosDePonteiro} ponteiro(s) NÃO estampados — o produto ` +
           `mudou durante a escrita. Rode de novo: nada foi sobrescrito`,
+      );
+    }
+    const porResiduo = semPonteiro.get('residuo-disponivel-no-pai') ?? 0;
+    if (porResiduo > 0) {
+      log(
+        `[produto-sem-variacoes] ⚠️ ${porResiduo} família(s) que já existiam NÃO receberam ` +
+          `filhoUnicoId: um kit as nomeia e o pai ainda guarda unidades DISPONÍVEIS — o ponteiro ` +
+          `dispararia o reaponte dos kits (onProdutoChanged) para um filho sem estoque. Mova o ` +
+          `resíduo (aba Estoque do produto) e rode de novo`,
       );
     }
     if (linhasSemDeposito > 0) {
@@ -782,6 +1145,18 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 
   if (alvos.includes('kits')) {
     log(`[produto-sem-variacoes] composições reapontadas: ${kitsReescritos}`);
+    if (kitsJaConvergidos > 0) {
+      log(
+        `[produto-sem-variacoes] composições que o gatilho onProdutoChanged já tinha reapontado ` +
+          `(nada escrito): ${kitsJaConvergidos}`,
+      );
+    }
+    if (kitsEmConflito > 0) {
+      log(
+        `[produto-sem-variacoes] ⚠️ ${kitsEmConflito} composição(ões) NÃO reescritas — o kit mudou ` +
+          `duas vezes durante a escrita. Nada foi sobrescrito; rode de novo com --target kits`,
+      );
+    }
     log(`[produto-sem-variacoes] componentes que colidiram e foram SOMADOS: ${colisoesSomadas}`);
     if (colisoesRecusadas > 0) {
       log(
@@ -825,13 +1200,23 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   }
 
   return {
-    docsScanned: corpus.raizes.length + corpus.kits.length,
+    // Produtos the pass-1 walk read — the census's `corpus.produtos.length`. The
+    // per-candidate reads of pass 2 (estoques, ML links, child re-checks) are not
+    // in it.
+    docsScanned: corpus.lidos,
+    // ⚠️ OPERATIONS, not distinct documents: conversions + pointer stamps + kit
+    // rewrites. One conversion writes the parent, the child and its estoque rows
+    // and counts 1; a converted parent whose own map is rewritten counts twice.
     docsChanged: convertidos + estampados + kitsReescritos,
   };
 }
 
+/** The run at the default concurrency — what the tests and an importer get. */
+const run = criarRun({ concorrencia: CONCORRENCIA_PADRAO });
+
 if (isMainModule(import.meta.url)) {
-  await runMigration('produto-sem-variacoes', run);
+  const { concorrencia, resto } = parseArgsDaConversao(process.argv.slice(2));
+  await runMigration('produto-sem-variacoes', criarRun({ concorrencia }), resto);
 }
 
 export { run };

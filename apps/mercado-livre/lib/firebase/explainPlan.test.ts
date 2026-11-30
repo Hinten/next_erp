@@ -76,7 +76,13 @@ import {
   VARIAVEL_RESOLVIDO_RE,
   classicoServeAvisosAbertos,
   classicoServeVarredura,
+  explainClassico,
+  explainProxy,
+  imprimirContadores,
   indiceDeChaveRe,
+  indiceRe,
+  isGrpcCodedError,
+  verificarIndices,
   indicesUsados,
   julgarPaginaPorChave,
   contadorDeLeitura,
@@ -1166,5 +1172,323 @@ describe('julgarPaginaPorChave — a page walked by document key (#1874), on rea
     expect(indicesUsados(parseAccessNodes(PAGINA_COM_INDICE_DE_CHAVE))).toEqual([
       '/arquivos (__key__ ASC)',
     ]);
+  });
+});
+
+/* ------------------- the index-gate runner (I/O by injection) ------------------ */
+
+/** A gRPC-coded server error, shaped like the SDK's `GoogleError` (numeric `code`). */
+function erroGrpc(code: number, message: string): Error & { code: number } {
+  return Object.assign(new Error(message), { code });
+}
+const RECUSA_ENTERPRISE = erroGrpc(
+  3,
+  '3 INVALID_ARGUMENT: Explain options are not supported in RunQuery API for Enterprise edition',
+);
+
+/** A console that records instead of printing. */
+function saidaGravada() {
+  const linhas: string[] = [];
+  const grava = (...args: unknown[]) => {
+    linhas.push(args.map(String).join(' '));
+  };
+  return { saida: { log: grava, warn: grava, error: grava }, linhas };
+}
+
+type Metricas = { planSummary?: { indexesUsed?: unknown[] }; executionStats?: object | null };
+
+/** A classic query whose `explain` answers `resposta` (an Error rejects). */
+function consulta(resposta: Error | Metricas = RECUSA_ENTERPRISE) {
+  const chamadas = { explain: 0 };
+  return {
+    chamadas,
+    explain: () => {
+      chamadas.explain += 1;
+      return resposta instanceof Error
+        ? Promise.reject(resposta)
+        : Promise.resolve({ metrics: resposta });
+    },
+  };
+}
+type Consulta = ReturnType<typeof consulta>;
+
+/** A db whose proxy answers per query: the plan text (none ⇒ 0 rows, no plan). */
+function dbFalso(planos: Map<Consulta, string>) {
+  const executadas: Consulta[] = [];
+  const db = {
+    pipeline: () => ({
+      createFrom: (q: { explain: unknown }) => ({
+        execute: () => {
+          const c = q as Consulta;
+          executadas.push(c);
+          const texto = planos.get(c) ?? '';
+          return Promise.resolve({
+            explainStats: { text: texto },
+            results: texto === '' ? [] : [{}],
+          });
+        },
+      }),
+    }),
+  };
+  return { db, executadas };
+}
+
+describe('isGrpcCodedError — a server status, never a script bug', () => {
+  it('an Error carrying a numeric gRPC status 1-16 is one', () => {
+    for (const code of [1, 3, 9, 16]) {
+      expect(isGrpcCodedError(erroGrpc(code, 'x')), `${code}`).toBe(true);
+    }
+  });
+  it('near-misses: OK (0), out of range, non-integer, string codes, a TypeError, a bare object', () => {
+    for (const err of [
+      erroGrpc(0, 'OK is not an error status'),
+      erroGrpc(17, 'out of range'),
+      erroGrpc(3.5, 'not an integer'),
+      Object.assign(new Error('FirebaseError-style'), { code: 'permission-denied' }),
+      Object.assign(new Error('a numeric STRING'), { code: '3' }),
+      new TypeError("Cannot read properties of undefined (reading 'map')"),
+      { code: 3, message: 'not an Error instance' },
+      null,
+    ]) {
+      expect(isGrpcCodedError(err), JSON.stringify(err)).toBe(false);
+    }
+  });
+});
+
+describe('indiceRe — how an expected index prints in a proxy plan', () => {
+  it('COLLECTION scope: the exact fields, an optional trailing key in either direction, any parent path', () => {
+    const re = indiceRe('COLLECTION', 'historicoEstoque', ['timestamp DESC']);
+    for (const sim of [
+      '/historicoEstoque (timestamp DESC)',
+      '/historicoEstoque (timestamp DESC, __key__ DESC)',
+      '/historicoEstoque (timestamp DESC, __name__ ASC)',
+      '/produtos/p1/estoques/e1/historicoEstoque (timestamp DESC)',
+    ]) {
+      expect(re.test(sim), sim).toBe(true);
+    }
+    for (const nao of [
+      '**/historicoEstoque (timestamp DESC)', // the GROUP entry is another index
+      '/historicoEstoque (timestamp ASC)',
+      '/historicoEstoque (timestamp DESC, parentId ASC)', // a longer composite
+      '/historicoEstoqueX (timestamp DESC)',
+      '/xhistoricoEstoque (timestamp DESC)',
+      '/historicoEstoque (pedidoOuterRef ASC, timestamp DESC)',
+    ]) {
+      expect(re.test(nao), nao).toBe(false);
+    }
+  });
+
+  it('COLLECTION_GROUP scope: the `**` prefix only', () => {
+    const re = indiceRe('COLLECTION_GROUP', 'historicoEstoque', [
+      'pedidoOuterRef ASC',
+      'timestamp DESC',
+    ]);
+    expect(re.test('**/historicoEstoque (pedidoOuterRef ASC, timestamp DESC)@[id = x]')).toBe(true);
+    expect(re.test('/historicoEstoque (pedidoOuterRef ASC, timestamp DESC)')).toBe(false);
+    expect(re.test('**/historicoEstoque (pedidoOuterRef ASC)')).toBe(false);
+    expect(re.test('**/historicoEstoque (timestamp DESC, pedidoOuterRef ASC)')).toBe(false);
+  });
+
+  it('prefixo: any composite LED by the fields — and nothing that merely contains them', () => {
+    const re = indiceRe('COLLECTION', 'produtos', ['paiId ASC'], { prefixo: true });
+    for (const sim of [
+      '/produtos (paiId ASC)',
+      '/produtos (paiId ASC, nome ASC)',
+      '/produtos (paiId ASC, integracoesComProduto ASC, __key__ ASC)',
+      '/produtos (paiId ASC, ultimaModificacao DESC)',
+    ]) {
+      expect(re.test(sim), sim).toBe(true);
+    }
+    for (const nao of [
+      '/produtos (sku ASC, paiId ASC)', // contains paiId, not led by it
+      '/produtos (paiId DESC)',
+      '/produtos (paiIdX ASC)',
+      '/produtos (__key__ ASC)',
+      '**/produtos (paiId ASC, nome ASC)',
+    ]) {
+      expect(re.test(nao), nao).toBe(false);
+    }
+  });
+});
+
+describe('explainClassico — only the Enterprise refusal falls through', () => {
+  it('returns the metrics where classic explain is accepted', async () => {
+    const metrics = { planSummary: { indexesUsed: [{}] } };
+    await expect(explainClassico(consulta(metrics))).resolves.toBe(metrics);
+  });
+  it('returns null on the exact refusal (code 3 + the RunQuery message)', async () => {
+    await expect(explainClassico(consulta(RECUSA_ENTERPRISE))).resolves.toBeNull();
+  });
+  it('rethrows every near-miss: another code, code 3 with another message, a non-gRPC error', async () => {
+    for (const err of [
+      erroGrpc(9, '9 FAILED_PRECONDITION: The query requires an index'),
+      erroGrpc(3, '3 INVALID_ARGUMENT: Cursor position is outside the range of ordered fields'),
+      Object.assign(new Error(RECUSA_ENTERPRISE.message), { code: '3' }),
+      new TypeError('consulta.explain is not a function'),
+    ]) {
+      await expect(explainClassico(consulta(err)), err.message).rejects.toBe(err);
+    }
+  });
+});
+
+describe('explainProxy / imprimirContadores', () => {
+  it('a 0-row proxy has NO plan; a real one returns its text and prints its counters', async () => {
+    const vazia = consulta();
+    const cheia = consulta();
+    const { db } = dbFalso(new Map([[cheia, AVISOS_ABERTOS]]));
+    const { saida, linhas } = saidaGravada();
+    expect((await explainProxy(db, 'vazia', vazia, saida)).plano).toBeNull();
+    const r = await explainProxy(db, 'cheia', cheia, saida);
+    expect(r.plano).toBe(AVISOS_ABERTOS);
+    expect(r.linhas).toHaveLength(1);
+    expect(imprimirContadores(AVISOS_ABERTOS, saida)['results returned']).toBe(7);
+    expect(linhas.some((l) => l.includes('results returned: 7'))).toBe(true);
+  });
+});
+
+describe('verificarIndices — classic where accepted, else the proxy, never a pass without a plan', () => {
+  const AVISOS = indiceRe('COLLECTION', 'avisos', ['resolvidoEm ASC']);
+
+  it('a refused classic explain falls through to the proxy, which PASSES on the expected index', async () => {
+    const q = consulta();
+    const { db, executadas } = dbFalso(new Map([[q, AVISOS_ABERTOS]]));
+    const { saida } = saidaGravada();
+    const v = await verificarIndices(
+      db,
+      'avisos',
+      { consulta: q, esperados: [AVISOS], minIndexesClassico: 1 },
+      saida,
+    );
+    expect(v).toEqual({ estado: 'pass', falhas: [], via: 'proxy', rotulo: 'shipped predicate' });
+    expect(q.chamadas.explain).toBe(1);
+    expect(executadas).toEqual([q]);
+  });
+
+  it('0 rows on every form is UNVERIFIED — never a pass, never a fail', async () => {
+    const q = consulta();
+    const largo = consulta();
+    const { db, executadas } = dbFalso(new Map());
+    const { saida } = saidaGravada();
+    const v = await verificarIndices(
+      db,
+      'avisos',
+      {
+        consulta: q,
+        alternativas: [{ rotulo: 'widened', query: largo }],
+        esperados: [AVISOS],
+        minIndexesClassico: 1,
+      },
+      saida,
+    );
+    expect(v).toEqual({ estado: 'nao-verificado', falhas: [], via: null, rotulo: null });
+    expect(executadas).toEqual([q, largo]);
+  });
+
+  it('a WIDENED form is judged only when the shipped one had no plan — and only until one has', async () => {
+    const q = consulta();
+    const largo = consulta();
+    const nuncaExecutada = consulta();
+    const { db, executadas } = dbFalso(new Map([[largo, AVISOS_ABERTOS]]));
+    const { saida } = saidaGravada();
+    const v = await verificarIndices(
+      db,
+      'avisos',
+      {
+        consulta: q,
+        alternativas: [
+          { rotulo: 'widened', query: largo },
+          { rotulo: 'never reached', query: nuncaExecutada },
+        ],
+        esperados: [AVISOS],
+        minIndexesClassico: 1,
+      },
+      saida,
+    );
+    expect(v.estado).toBe('pass');
+    expect(v.rotulo).toBe('widened');
+    expect(executadas).toEqual([q, largo]);
+
+    // Near-miss: when the shipped form HAS a plan, no alternative runs at all.
+    const comPlano = consulta();
+    const outro = dbFalso(new Map([[comPlano, AVISOS_ABERTOS]]));
+    await verificarIndices(
+      outro.db,
+      'avisos',
+      {
+        consulta: comPlano,
+        alternativas: [{ rotulo: 'widened', query: largo }],
+        esperados: [AVISOS],
+        minIndexesClassico: 1,
+      },
+      saida,
+    );
+    expect(outro.executadas).toEqual([comPlano]);
+  });
+
+  it('FAILS when the plan rides another index than the expected one', async () => {
+    const q = consulta();
+    const { db } = dbFalso(new Map([[q, AVISOS_ABERTOS]]));
+    const { saida, linhas } = saidaGravada();
+    const v = await verificarIndices(
+      db,
+      'avisos',
+      {
+        consulta: q,
+        esperados: [indiceRe('COLLECTION', 'avisos', ['resolvidoEm ASC', 'criadoEm DESC'])],
+        minIndexesClassico: 1,
+      },
+      saida,
+    );
+    expect(v.estado).toBe('fail');
+    expect(v.via).toBe('proxy');
+    expect(v.falhas).toHaveLength(1);
+    expect(v.falhas[0]).toMatch(/no access node rides/);
+    expect(linhas.some((l) => l.startsWith('FAIL  '))).toBe(true);
+  });
+
+  it('FAILS an identifier-less TableScan even when no index is expected', async () => {
+    const q = consulta();
+    const { db } = dbFalso(new Map([[q, PAGINA_TABLESCAN_DE_GRUPO]]));
+    const { saida } = saidaGravada();
+    const v = await verificarIndices(
+      db,
+      'enderecos',
+      { consulta: q, esperados: [], minIndexesClassico: 1 },
+      saida,
+    );
+    expect(v.estado).toBe('fail');
+    expect(v.falhas.some((f) => /identifier-less TableScan/.test(f))).toBe(true);
+  });
+
+  it('where classic explain is ACCEPTED, judges its indexesUsed count and never runs the proxy', async () => {
+    const servida = consulta({ planSummary: { indexesUsed: [{ properties: '(x ASC)' }] } });
+    const semIndice = consulta({ planSummary: { indexesUsed: [] } });
+    const { db, executadas } = dbFalso(new Map());
+    const { saida } = saidaGravada();
+    const ok = await verificarIndices(
+      db,
+      'c',
+      { consulta: servida, esperados: [AVISOS], minIndexesClassico: 1 },
+      saida,
+    );
+    expect(ok).toMatchObject({ estado: 'pass', via: 'classico' });
+    const ruim = await verificarIndices(
+      db,
+      'c',
+      { consulta: semIndice, esperados: [AVISOS], minIndexesClassico: 1 },
+      saida,
+    );
+    expect(ruim).toMatchObject({ estado: 'fail', via: 'classico' });
+    expect(executadas).toEqual([]);
+  });
+
+  it('a classic error that is not the refusal propagates — it is never judged as UNVERIFIED', async () => {
+    const q = consulta(erroGrpc(9, '9 FAILED_PRECONDITION: The query requires an index'));
+    const { db, executadas } = dbFalso(new Map());
+    const { saida } = saidaGravada();
+    await expect(
+      verificarIndices(db, 'c', { consulta: q, esperados: [AVISOS], minIndexesClassico: 1 }, saida),
+    ).rejects.toMatchObject({ code: 9 });
+    expect(executadas).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import type { WriteStream } from 'node:fs';
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type BatchWriter, ChangeSink, type MigrationContext } from '../runner';
+import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
 import {
   executarTokenoautLegado,
   NOME_DA_PASSAGEM,
@@ -355,8 +355,10 @@ function contexto(
       apply,
       reportOnly,
       sink: new ChangeSink(stream as unknown as WriteStream),
-      // The runner's writer has no delete, and this pass never touches it.
-      writer: {} as BatchWriter,
+      // The runner's writer has no delete: the pass deletes through its own batches
+      // and only reports them to it (registrarCommitExterno), so the `done` line and
+      // an `aborted` record count what landed. `{} as never`: any queued write throws.
+      writer: new BatchWriter({} as never, true),
       args: { projectId: 'demo-erp', apply, reportOnly, targets: [] },
     },
   };
@@ -474,6 +476,7 @@ describe(`migrate.ts — ${NOME_DA_PASSAGEM}`, () => {
     const resumo = await executarTokenoautLegado(ctx, { tamanhoDaPagina: 2 });
 
     expect(resumo).toEqual({ docsScanned: TOKENOAUT.length, docsChanged: TOKENOAUT.length });
+    expect(ctx.writer.committed).toBe(TOKENOAUT.length);
     for (const caminho of TOKENOAUT) expect(docs.has(caminho)).toBe(false);
     expect(registro.ops.map((o) => o.caminho).sort()).toEqual(TOKENOAUT);
     expect(linhas.map((l) => l.path).sort()).toEqual(TOKENOAUT);

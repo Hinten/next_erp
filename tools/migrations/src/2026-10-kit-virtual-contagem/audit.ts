@@ -1,9 +1,4 @@
-import {
-  FieldPath,
-  type CollectionReference,
-  type Query,
-  type QueryDocumentSnapshot,
-} from 'firebase-admin/firestore';
+import { FieldPath, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import {
   MigrationArgError,
   type MigrationContext,
@@ -58,6 +53,19 @@ import {
  * the shape the app already runs (`resolveProduto.ts`, `receitaKitShopee.ts`) on
  * the declared `produtos (paiId, …)` composites. Only a counted row pays for any
  * of it; every other produto costs its share of the key-order scan.
+ *
+ * ## Projected reads (scan audit #41)
+ *
+ * The walk asks for `CAMPOS_DO_PRODUTO` only, not the whole produto: every page
+ * used to carry the full `precos` maps, descriptions and media refs of 300
+ * produtos to test four fields. The projection changes neither the access path
+ * (the order is still the key alone, so `startAfter(lastSnapshot)` and the key
+ * index work as before) nor the output — an absent field reads `undefined` with
+ * or without it. What it saves is wire bytes and client deserialisation; whether
+ * Enterprise also bills fewer read units is UNMEASURED, because the key index
+ * does not cover the four fields and every entity row is still fetched. The
+ * children query is projected to the key alone (`select()`): `lerFilhos` reads
+ * nothing but `doc.id`.
  */
 
 const PAGE_SIZE = 300;
@@ -65,11 +73,32 @@ const PAGE_SIZE = 300;
 /** The runner's log name — the JSONL lands at `out/<stamp>-kit-virtual-contagem-dryrun.jsonl`. */
 export const NOME_DA_CONTAGEM = 'kit-virtual-contagem';
 
-/** Page a collection by document id — a stable cursor with bounded memory. */
-async function* pagesByDocId(coll: CollectionReference): AsyncGenerator<QueryDocumentSnapshot[]> {
+/**
+ * The ONLY `produtos` fields the walk fetches — everything `ProdutoContado`
+ * carries besides the id, which every snapshot has.
+ *
+ * ⚠️ A CLOSED list. A field the predicate starts reading that is missing here
+ * does not fail: it silently arrives as `undefined` — drop `ehKitVirtual` and
+ * the count is empty; drop `componentesKit` and every `temComponentes` reads
+ * `false`. `audit.test.ts` pins the list against `ProdutoContado`'s keys (type
+ * AND value) and drives the walk through a fake that really projects, so the row
+ * tests fail when a needed field is left out.
+ */
+export const CAMPOS_DO_PRODUTO = [
+  'paiId',
+  'ehKit',
+  'ehKitVirtual',
+  'componentesKit',
+] as const satisfies readonly Exclude<keyof ProdutoContado, 'id'>[];
+
+/**
+ * Page a query by document id — a stable cursor with bounded memory. `base` may
+ * carry a `select(...)`: the order is the key alone either way.
+ */
+async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot[]> {
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
-    let q: Query = coll.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
+    let q: Query = base.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
     if (cursor) q = q.startAfter(cursor);
     const snap = await q.get();
     if (snap.empty) return;
@@ -101,7 +130,9 @@ async function lerVinculosDoProduto(
 
 /** Every child of `produtoId`, each with its own `variacaoMercadoLivre` probe. */
 async function lerFilhos(ctx: MigrationContext, produtoId: string): Promise<FilhoContado[]> {
-  const snap = await ctx.db.collection('produtos').where('paiId', '==', produtoId).get();
+  // `select()` — the key only: nothing below reads a child's fields. Same
+  // `paiId` equality, so the same declared `produtos (paiId, …)` composites.
+  const snap = await ctx.db.collection('produtos').where('paiId', '==', produtoId).select().get();
   const filhos: FilhoContado[] = [];
   // One probe per child, in order: a family holds at most a handful (a Shopee kit
   // takes ≤ 9), so there is nothing to gain from fanning out.
@@ -137,7 +168,9 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   const linhas: LinhaDaContagem[] = [];
   let docsScanned = 0;
 
-  for await (const docs of pagesByDocId(ctx.db.collection('produtos'))) {
+  for await (const docs of pagesByDocId(
+    ctx.db.collection('produtos').select(...CAMPOS_DO_PRODUTO),
+  )) {
     for (const doc of docs) {
       docsScanned += 1;
       const produto = lerProduto(doc);
@@ -194,7 +227,7 @@ function log(message: string): void {
 }
 
 if (isMainModule(import.meta.url)) {
-  await runMigration(NOME_DA_CONTAGEM, run);
+  await runMigration(NOME_DA_CONTAGEM, run, process.argv.slice(2), { reportOnly: true });
 }
 
 export { run };

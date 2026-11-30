@@ -3,6 +3,7 @@ import {
   MigrationArgError,
   type MigrationContext,
   type MigrationSummary,
+  emPiscinaOrdenada,
   isMainModule,
   runMigration,
 } from '../runner';
@@ -96,6 +97,69 @@ import {
 
 const PAGE_SIZE = 300;
 
+/**
+ * How many `estoques` subcollection reads are in flight at once. Each is one
+ * collection-scoped `get()` under ONE parent — index-free and bounded to that
+ * parent's few rows — so the cost was never data scanned but wall-clock: one
+ * awaited round trip per root produto, in series. The authoritative census
+ * re-runs after `--apply`, inside the freeze, where that series is downtime.
+ * 32 because these are reads only (no write ramp to respect) and it keeps the
+ * client's channel pool unremarkable.
+ */
+export const CONCORRENCIA_ESTOQUE = 32;
+
+/**
+ * How many produtos one prefetch window covers. The reads for a window all
+ * settle before its rows are classified and logged IN CORPUS ORDER, so the
+ * JSONL, every counter and the kit max-fan-out tie-break (first `>` wins) are
+ * exactly what the serial loop produced. A window, rather than one pool over
+ * the whole catalogue, keeps at most this many `ResumoEstoque`s alive at once;
+ * the cost is one drain of the pool per window (≈ one round trip per 1024).
+ */
+export const JANELA_ESTOQUE = 1024;
+
+/*
+ * ⚠️ The closed projection lists. Each walk below reads only these fields, and
+ * under a `.select()` anything NOT listed comes back ABSENT — which is not a
+ * neutral default here: an absent `ultimaModificacao` IS a finding (#1213), so a
+ * field read in `lerProduto`/`predicate.ts` and forgotten here would report
+ * "sem ultimaModificacao" on every produto, or turn into a silent `undefined`
+ * elsewhere. Add the field here in the SAME change that starts reading it.
+ * `audit.test.ts` runs against a fake that really projects, pins that every
+ * top-level field a reader touches is listed, and pins that a projected run
+ * equals an unprojected one on a corpus exercising every field.
+ *
+ * Why project at all: `produtos` carries media/anexo arrays, `precos` and
+ * marketplace denorms, and `migrate.ts` already projects the same walk for that
+ * reason. `pedidos` must still ship the whole `itens` map (its KEYS are the
+ * answer, and Firestore cannot project keys), so that saving is partial.
+ */
+
+/** Read by `lerProduto` and by `lerCorpus` (`paiId`, `componentesKitKeys`). */
+export const CAMPOS_PRODUTO_CENSO = [
+  'nome',
+  'sku',
+  'paiId',
+  'ehKit',
+  'publicado',
+  'ultimaModificacao',
+  'componentesKitKeys',
+] as const;
+
+/** Read by `contarReservasAbertas`, `reservaLegadaAberta` and `produtosDosItens`. */
+export const CAMPOS_PEDIDO_RESERVA = [
+  'estoqueAplicado.reservado',
+  'dataIndisponivelEstoque',
+  'dataRemocaoEstoque',
+  'itens',
+] as const;
+
+/** Read by `lerDepositosEmBalanco`. */
+export const CAMPOS_BALANCO = ['estado', 'depositoOuterRef'] as const;
+
+/** Read by `lerEstoques` — exactly `EstoqueBruto` minus the doc id. */
+export const CAMPOS_ESTOQUE = ['depositoOuterRef', 'quantidade', 'quantidadeReservada'] as const;
+
 /** Above this, the in-memory buffer is worth a word in the output. */
 const AVISO_BUFFER = 200_000;
 
@@ -167,7 +231,9 @@ async function lerCorpus(ctx: MigrationContext): Promise<Corpus> {
     referenciasDeKit: new Map(),
   };
 
-  for await (const docs of pagesByDocId(ctx.db.collection('produtos'))) {
+  for await (const docs of pagesByDocId(
+    ctx.db.collection('produtos').select(...CAMPOS_PRODUTO_CENSO),
+  )) {
     for (const doc of docs) {
       const data = doc.data() as Record<string, unknown>;
       corpus.ids.add(doc.id);
@@ -263,7 +329,12 @@ async function contarReservasAbertas(ctx: MigrationContext): Promise<ReservasAbe
     porProduto.set(produtoId, (porProduto.get(produtoId) ?? 0) + 1);
   };
 
-  for await (const docs of pagesByDocId(ctx.db.collection('pedidos'))) {
+  // ⚠️ Under the projection a pedido whose `estoqueAplicado` has no `reservado`
+  // comes back with no usable `reservado` either way (key absent, or `{}`), so it
+  // still falls through to the legacy marker exactly as an unprojected read did.
+  for await (const docs of pagesByDocId(
+    ctx.db.collection('pedidos').select(...CAMPOS_PEDIDO_RESERVA),
+  )) {
     for (const doc of docs) {
       pedidosLidos += 1;
       const data = doc.data() as Record<string, unknown>;
@@ -309,7 +380,7 @@ async function contarReservasAbertas(ctx: MigrationContext): Promise<ReservasAbe
 async function lerDepositosEmBalanco(ctx: MigrationContext): Promise<Set<string>> {
   const depositos = new Set<string>();
 
-  for await (const docs of pagesByDocId(ctx.db.collection('balanco'))) {
+  for await (const docs of pagesByDocId(ctx.db.collection('balanco').select(...CAMPOS_BALANCO))) {
     for (const doc of docs) {
       const data = doc.data() as Record<string, unknown>;
       if (data.estado != null) continue;
@@ -326,7 +397,10 @@ async function lerDepositosEmBalanco(ctx: MigrationContext): Promise<Set<string>
 /* -------------------------------------------------------------------------- */
 
 async function lerEstoques(ctx: MigrationContext, produtoId: string): Promise<ResumoEstoque> {
-  const snap = await ctx.db.collection(`produtos/${produtoId}/estoques`).get();
+  const snap = await ctx.db
+    .collection(`produtos/${produtoId}/estoques`)
+    .select(...CAMPOS_ESTOQUE)
+    .get();
   const brutos: EstoqueBruto[] = snap.docs.map((d) => {
     const data = d.data() as Record<string, unknown>;
     return {
@@ -415,15 +489,22 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
    */
   const kits = { refsParaConverter: 0, maxPorProduto: 0, produtoMaisReferenciado: '' };
 
-  for (const produto of corpus.produtos) {
-    const paiId = typeof produto.paiId === 'string' && produto.paiId !== '' ? produto.paiId : null;
-    const ehRaiz = paiId == null;
-    const temFilhos = corpus.paisComFilhos.has(produto.id);
+  const paiIdDe = (produto: ProdutoBruto): string | null =>
+    typeof produto.paiId === 'string' && produto.paiId !== '' ? produto.paiId : null;
+  // Only a root produto pays for the estoque read — and a root that already
+  // has children only under `--target residuais`. It depends on the corpus and
+  // the flags alone, so it is known before any read is issued.
+  const precisaEstoque = (produto: ProdutoBruto): boolean =>
+    paiIdDe(produto) == null && (!corpus.paisComFilhos.has(produto.id) || lerResiduais);
 
-    // Only a root produto pays for the estoque read — and a root that already
-    // has children only under `--target residuais`.
-    const precisaEstoque = ehRaiz && (!temFilhos || lerResiduais);
-    const resumo = precisaEstoque ? await lerEstoques(ctx, produto.id) : null;
+  /**
+   * Classify, count and log ONE produto. Runs strictly in corpus order — the
+   * prefetch below changes only WHEN `resumo` was read, never the order in which
+   * rows reach the JSONL or the accumulators.
+   */
+  const processar = (produto: ProdutoBruto, resumo: ResumoEstoque | null): void => {
+    const paiId = paiIdDe(produto);
+    const temFilhos = corpus.paisComFilhos.has(produto.id);
 
     const veredito = classificarProduto({
       paiId,
@@ -448,7 +529,7 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     const ehResiduoDeFamilia = veredito === 'ja-familia' && resumo?.temEstoque === true;
 
     const relatar = VEREDITOS_RELATADOS.has(veredito) || (ehResiduoDeFamilia && lerResiduais);
-    if (!relatar) continue;
+    if (!relatar) return;
 
     if (resumo) {
       const alvo = ehResiduoDeFamilia ? null : conversao;
@@ -484,6 +565,36 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
           : null,
       }),
     );
+  };
+
+  // Bounded, order-preserving prefetch: per window, the estoque reads run
+  // `CONCORRENCIA_ESTOQUE` at a time; then the window is processed serially in
+  // corpus order. Read-only, so there is no write race to tier (rule 7 n/a).
+  for (let inicio = 0; inicio < corpus.produtos.length; inicio += JANELA_ESTOQUE) {
+    const janela = corpus.produtos.slice(inicio, inicio + JANELA_ESTOQUE);
+    const aLer = janela.filter(precisaEstoque);
+    const { resultados, primeiraFalha } = await emPiscinaOrdenada(
+      aLer,
+      CONCORRENCIA_ESTOQUE,
+      (produto) => lerEstoques(ctx, produto.id),
+    );
+
+    let proximoLido = 0;
+    for (const produto of janela) {
+      let resumo: ResumoEstoque | null = null;
+      if (precisaEstoque(produto)) {
+        const lido = resultados[proximoLido];
+        proximoLido += 1;
+        // A read that failed (or never started because another one had failed)
+        // stops the run HERE: every produto before it in corpus order has been
+        // logged — the same prefix the serial loop left — and nothing after it.
+        // No catch (rule 6): the pool only recorded the rejection, and it is
+        // rethrown unchanged.
+        if (lido?.status !== 'fulfilled') throw primeiraFalha?.reason;
+        resumo = lido.value;
+      }
+      processar(produto, resumo);
+    }
   }
 
   log(
@@ -564,7 +675,7 @@ function log(message: string): void {
 }
 
 if (isMainModule(import.meta.url)) {
-  await runMigration('produto-sem-variacoes', run);
+  await runMigration('produto-sem-variacoes', run, process.argv.slice(2), { reportOnly: true });
 }
 
 export { run };

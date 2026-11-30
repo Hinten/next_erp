@@ -18,11 +18,13 @@ import {
 } from '@delfrance/data/admin/produtos';
 
 import {
+  emPiscinaOrdenada,
   isMainModule,
   type MigrationContext,
   type MigrationSummary,
   runMigration,
 } from '../runner';
+import { leituraDeOutrosCanais, linhaDeOutrosCanaisPulados, parseArgsDoCenso } from './opcoes';
 import {
   CLASSE,
   censar,
@@ -70,11 +72,14 @@ import {
  *    to `integracoesComProduto` + `paiId`.
  * 4. For each produto that exists, its OWN `produtoMercadoLivre`,
  *    `variacaoMercadoLivre` and `prodshopee` links: three unfiltered, unordered,
- *    unpaged reads through the `@delfrance/data/admin/collections` handles, so
- *    no index is involved. A pool of {@link CONCORRENCIA} produtos at a time.
- *    ⚠️ Whether Enterprise plans such a read over the produto's own docs only,
- *    or over the whole group, is not measured yet; the runbook makes that
- *    measurement a precondition of the production run.
+ *    unpaged reads through the `@delfrance/data/admin/collections` handles. A
+ *    pool of {@link CONCORRENCIA} produtos at a time. ⚠️ Whether Enterprise plans
+ *    such a read over the produto's own docs only, or over the whole group, is
+ *    not measured yet; the runbook makes that measurement a precondition of the
+ *    production run. It feeds the report-only `ml-*` / `shopee-*` classes only,
+ *    so it is OPTIONAL (`opcoes.ts`): `--apply` never reads it, and
+ *    `--sem-outros-canais` skips it on a dry run or `--report-only`. A run that
+ *    skips it prints `OUTROS-CANAIS ml/shopee: NAO-AVALIADO`, never a zero.
  *
  * ## The write path (`--apply`)
  *
@@ -91,17 +96,23 @@ import {
  * - A `false` from the core (the link stopped counting, or the produto is gone)
  *   is a `divergente` row, never a change. A re-run classifies it afresh.
  * - Anything the core rethrows aborts the run. It is idempotent: run it again.
+ *   Before it aborts, every add already started settles, no new one starts (not
+ *   even the next conta of a produto in flight), every settled add is logged in
+ *   plan order (`aplicado`, `divergente`, or `falhou` for one that threw: it may
+ *   or may not have committed, and the next dry run says which), and a partial
+ *   `ABORTADO adicionados=…` line is printed.
  * - Produtos run {@link CONCORRENCIA} at a time; one produto's contas run in
  *   sequence, so no attempt contends with its own sibling.
  * - Mercado Livre and Shopee findings never reach it, and neither does
  *   `li-campo-invalido` (a union over a non-array overwrites it; a person fixes
  *   the field and re-runs).
  *
- * ## `0 writes` is expected
+ * ## The runner's `writes` figure
  *
- * The core writes on its own, outside the runner's `BatchWriter`, so the
- * runner's closing `… 0 writes` figure is 0 BY DESIGN. This script counts its
- * own adds (`adicionados=`) and says so; the JSONL is the record.
+ * The core writes on its own, outside the runner's `BatchWriter`. Each add that
+ * committed is reported to it (`registrarCommitExterno`), so the runner's closing
+ * `… N writes` figure and an `aborted` record's `committedWrites` equal
+ * `adicionados=`. The JSONL is the record.
  *
  * ## Refusals (exit 1, in every mode, before any row or write)
  *
@@ -175,34 +186,6 @@ function log(message: string): void {
   console.log(message);
 }
 
-/**
- * Run `fn` over `itens`, at most `limite` at a time. The first rejection rejects the whole
- * call, and no further item starts after it.
- */
-async function emPiscina<T>(
-  itens: readonly T[],
-  limite: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  let proximo = 0;
-  let falhou = false;
-  async function trabalhador(): Promise<void> {
-    while (!falhou && proximo < itens.length) {
-      const item = itens[proximo]!;
-      proximo += 1;
-      let concluiu = false;
-      try {
-        await fn(item);
-        concluiu = true;
-      } finally {
-        // No handler: a rejection propagates as is, and stops the others taking new items.
-        if (!concluiu) falhou = true;
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limite, itens.length) }, () => trabalhador()));
-}
-
 /* -------------------------------------------------------------------------- */
 /*                                   Reads                                     */
 /* -------------------------------------------------------------------------- */
@@ -257,7 +240,7 @@ async function lerProdutos(
   return produtos;
 }
 
-/** One produto's own Mercado Livre and Shopee links. Unfiltered: no index involved. */
+/** One produto's own Mercado Livre and Shopee links. Unfiltered; the plan is unmeasured (above). */
 async function lerOutrosCanais(
   ctx: MigrationContext,
   produtoId: string,
@@ -336,6 +319,9 @@ function recusar(resultado: ResultadoDoCenso, motivo: MotivoDeRecusa): never {
 /*                                 The apply                                   */
 /* -------------------------------------------------------------------------- */
 
+/** How one add of the plan ended. `falhou`: the core threw, so it may or may not have committed. */
+type Desfecho = 'aplicado' | 'divergente' | 'falhou';
+
 async function aplicar(
   ctx: MigrationContext,
   deps: DependenciasDoCenso,
@@ -347,31 +333,76 @@ async function aplicar(
     if (contas) contas.push(contaId);
     else porProduto.set(produtoId, [contaId]);
   }
+  const entradas = [...porProduto.entries()];
+  /** Per produto (input order): each add that STARTED, and how it ended. */
+  const desfechos: Array<Array<{ contaId: string; desfecho: Desfecho }>> = entradas.map(() => []);
+  // Set by the first add that throws: no worker starts another add after it, not even the next
+  // conta of a produto already in flight. The pool itself stops handing out new produtos.
+  let parar = false;
+
+  const { primeiraFalha } = await emPiscinaOrdenada(
+    entradas,
+    CONCORRENCIA,
+    async ([produtoId, contas], indice) => {
+      for (const contaId of contas) {
+        if (parar) return;
+        let concluiu = false;
+        try {
+          // Through the deps object at call time — never a function taken from it at bind time.
+          const ok = await deps.adicionarContaSeViva(
+            ctx.db,
+            produtoId,
+            contaId,
+            deps.sobrevivemVinculosDoProdutoLi(ctx.db, produtoId, contaId),
+            deps.sentinelas,
+          );
+          desfechos[indice]!.push({ contaId, desfecho: ok ? 'aplicado' : 'divergente' });
+          concluiu = true;
+        } finally {
+          // No handler: the rejection reaches the pool as is; this only records it and stops.
+          if (!concluiu) {
+            parar = true;
+            desfechos[indice]!.push({ contaId, desfecho: 'falhou' });
+          }
+        }
+      }
+    },
+  );
+
+  // Every started add has settled. Log them in plan order, then rethrow the first fault.
   let adicionados = 0;
   let divergentes = 0;
+  let falharam = 0;
   const produtosAlterados = new Set<string>();
-
-  await emPiscina([...porProduto.entries()], CONCORRENCIA, async ([produtoId, contas]) => {
+  entradas.forEach(([produtoId], indice) => {
     const caminho = `produtos/${produtoId}`;
-    for (const contaId of contas) {
-      // Through the deps object at call time — never a function taken from it at bind time.
-      const ok = await deps.adicionarContaSeViva(
-        ctx.db,
-        produtoId,
-        contaId,
-        deps.sobrevivemVinculosDoProdutoLi(ctx.db, produtoId, contaId),
-        deps.sentinelas,
-      );
-      if (ok) {
+    for (const { contaId, desfecho } of desfechos[indice]!) {
+      if (desfecho === 'aplicado') {
         adicionados += 1;
+        // The guarded add committed in its own transaction, outside the shared writer.
+        ctx.writer.registrarCommitExterno(1);
         produtosAlterados.add(produtoId);
         ctx.sink.change(caminho, 'aplicado', null, contaId);
-      } else {
+      } else if (desfecho === 'divergente') {
         divergentes += 1;
         ctx.sink.skip(caminho, 'integracoesComProduto', contaId, 'divergente');
+      } else {
+        falharam += 1;
+        ctx.sink.skip(caminho, 'integracoesComProduto', contaId, 'falhou');
       }
     }
   });
+
+  if (primeiraFalha !== undefined) {
+    const naoTentados = plano.length - adicionados - divergentes - falharam;
+    log(
+      `[${NOME_DO_CENSO}] ABORTADO adicionados=${adicionados} divergentes=${divergentes} ` +
+        `falharam=${falharam} nao-tentados=${naoTentados}. Cada add iniciado terminou e tem sua ` +
+        'linha no JSONL ("falhou" pode ou não ter gravado). É idempotente: rode o dry-run e ' +
+        'depois o --apply de novo.',
+    );
+    throw primeiraFalha.reason;
+  }
   return { adicionados, divergentes, produtos: produtosAlterados.size };
 }
 
@@ -379,9 +410,16 @@ async function aplicar(
 /*                                 The body                                    */
 /* -------------------------------------------------------------------------- */
 
-/** The migration body, bound to its `--apply` dependencies. */
+/** The census's own options, parsed off the command line by `parseArgsDoCenso` (`opcoes.ts`). */
+export interface OpcoesDoCenso {
+  /** `--sem-outros-canais`: skip read 4 on a dry run or `--report-only`. */
+  readonly semOutrosCanais: boolean;
+}
+
+/** The migration body, bound to its `--apply` dependencies and the census's own options. */
 export function criarCenso(
   deps: DependenciasDoCenso = DEPENDENCIAS_DO_CENSO,
+  opcoes: OpcoesDoCenso = { semOutrosCanais: false },
 ): (ctx: MigrationContext) => Promise<MigrationSummary> {
   return async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     /* -- 1. Contas ---------------------------------------------------------- */
@@ -409,18 +447,30 @@ export function criarCenso(
       recusar(semOutrosCanais, semOutrosCanais.gate.recusa);
     }
 
-    /* -- 4. Their own other-channel links ----------------------------------- */
-    const existentes = [...produtos.entries()].filter(([, p]) => p.existe).map(([id]) => id);
+    /* -- 4. Their own other-channel links (report-only classes; optional) ---- */
     const outrosCanais = new Map<string, VinculosDeOutrosCanais>();
     let outrosLidos = 0;
-    await emPiscina(existentes, CONCORRENCIA, async (produtoId) => {
-      const outros = await lerOutrosCanais(ctx, produtoId);
-      outrosCanais.set(produtoId, outros);
-      outrosLidos +=
-        outros.produtoMercadoLivre.length +
-        outros.variacaoMercadoLivre.length +
-        outros.prodshopee.length;
+    const leitura4 = leituraDeOutrosCanais({
+      apply: ctx.apply,
+      semOutrosCanais: opcoes.semOutrosCanais,
     });
+    if (leitura4.ler) {
+      const existentes = [...produtos.entries()].filter(([, p]) => p.existe).map(([id]) => id);
+      const { resultados, primeiraFalha } = await emPiscinaOrdenada(
+        existentes,
+        CONCORRENCIA,
+        (produtoId) => lerOutrosCanais(ctx, produtoId),
+      );
+      if (primeiraFalha !== undefined) throw primeiraFalha.reason;
+      resultados.forEach((r, i) => {
+        if (r?.status !== 'fulfilled') return;
+        outrosCanais.set(existentes[i]!, r.value);
+        outrosLidos +=
+          r.value.produtoMercadoLivre.length +
+          r.value.variacaoMercadoLivre.length +
+          r.value.prodshopee.length;
+      });
+    }
 
     const resultado = censar({ contas, vinculosLi, produtos, outrosCanais });
     const docsScanned = contas.length + vinculosLi.length + produtos.size + outrosLidos;
@@ -431,6 +481,7 @@ export function criarCenso(
 
     if (!ctx.reportOnly) for (const achado of resultado.achados) gravar(ctx, achado);
     logarResumo(resultado);
+    if (!leitura4.ler) log(linhaDeOutrosCanaisPulados(leitura4.motivo));
     const produtosNoPlano = new Set(resultado.plano.map((a) => a.produtoId)).size;
 
     if (!ctx.apply) {
@@ -446,10 +497,7 @@ export function criarCenso(
       `[${NOME_DO_CENSO}] adicionados=${aplicado.adicionados} divergentes=${aplicado.divergentes} ` +
         '(grep "divergente" no JSONL: o vínculo deixou de contar, ou o produto sumiu).',
     );
-    log(
-      `[${NOME_DO_CENSO}] o "0 writes" abaixo é esperado: o núcleo escreve na própria ` +
-        'leitura guardada, fora do BatchWriter. Rode o dry-run de novo: o GATE li deve ler 0 0.',
-    );
+    log(`[${NOME_DO_CENSO}] Rode o dry-run de novo: o GATE li deve ler 0 0.`);
     return { docsScanned, docsChanged: aplicado.produtos };
   };
 }
@@ -457,5 +505,9 @@ export function criarCenso(
 export const run = criarCenso();
 
 if (isMainModule(import.meta.url)) {
-  await runMigration(NOME_DO_CENSO, run);
+  // The census's own flag comes off first: the shared parser refuses any flag it does not know.
+  const { semOutrosCanais, resto } = parseArgsDoCenso(process.argv.slice(2));
+  await runMigration(NOME_DO_CENSO, criarCenso(DEPENDENCIAS_DO_CENSO, { semOutrosCanais }), resto, {
+    reportOnly: true,
+  });
 }

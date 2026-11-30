@@ -1,6 +1,6 @@
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
-import { ghostFieldPath, planGhostKeys } from './transform';
+import { ghostFieldPath, PLAN_FIELDS, planGhostKeys, planGhostKeysForDoc } from './transform';
 
 describe('planGhostKeys', () => {
   it('removes the legacy full-path key and leaves the bare-id one alone', () => {
@@ -106,5 +106,66 @@ describe('the update the migration issues', () => {
     expect(field).toBeInstanceOf(FieldPath);
     expect((field as FieldPath).toString()).toBe('precos.`listaDePrecos/L1`');
     expect(value).toStrictEqual(FieldValue.delete());
+  });
+});
+
+/** Every key `fn` touches on `data` (`get`, `in`, enumeration). */
+function keysRead(data: Record<string, unknown>, fn: (d: Record<string, unknown>) => unknown) {
+  const read = new Set<string>();
+  const proxy = new Proxy(data, {
+    get(target, key, receiver) {
+      read.add(String(key));
+      return Reflect.get(target, key, receiver) as unknown;
+    },
+    has(target, key) {
+      read.add(String(key));
+      return Reflect.has(target, key);
+    },
+    ownKeys(target) {
+      read.add('<enumerated every key>');
+      return Reflect.ownKeys(target);
+    },
+  });
+  fn(proxy);
+  return [...read];
+}
+
+/** What a Firestore `.select(...fields)` snapshot holds: present keys only. */
+function project(data: Record<string, unknown>, fields: readonly string[]) {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) if (f in data) out[f] = data[f];
+  return out;
+}
+
+describe('PLAN_FIELDS — the walk projection is the plan input', () => {
+  const doc = {
+    nome: 'big',
+    fotos: ['a', 'b'],
+    integracoesComProduto: ['ml'],
+    precos: { L1: { valor: 1 }, 'listaDePrecos/L1': { valor: 2 } },
+  };
+
+  it('the doc plan reads nothing outside PLAN_FIELDS', () => {
+    const read = keysRead(doc, planGhostKeysForDoc);
+    expect(read.length).toBeGreaterThan(0); // the recorder is live, not vacuous
+    for (const key of read) expect(PLAN_FIELDS as readonly string[]).toContain(key);
+  });
+
+  it('a doc reduced to PLAN_FIELDS plans exactly as the full doc', () => {
+    expect(planGhostKeysForDoc(project(doc, PLAN_FIELDS))).toEqual(planGhostKeysForDoc(doc));
+    expect(planGhostKeysForDoc(doc).deletes).toEqual(['listaDePrecos/L1']);
+  });
+
+  it('near-miss: a projection WITHOUT precos silently plans nothing', () => {
+    // The failure the coupling test exists to catch: the ghosts would survive
+    // a run that reports success.
+    expect(planGhostKeysForDoc(project(doc, ['nome']))).toEqual({ deletes: [] });
+  });
+
+  it('planGhostKeysForDoc is planGhostKeys over data.precos', () => {
+    expect(planGhostKeysForDoc({ precos: { 'a/b': 1, c: 2 } })).toEqual(
+      planGhostKeys({ 'a/b': 1, c: 2 }),
+    );
+    expect(planGhostKeysForDoc({})).toEqual({ deletes: [] });
   });
 });

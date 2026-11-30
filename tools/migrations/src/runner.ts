@@ -31,12 +31,14 @@ import { migrationDb } from './admin';
  * the maintainer's own machine is a no-op. `pathToFileURL` builds the URL the
  * same way the loader does, on every platform.
  *
- * ⚠️ Nor a `process.argv[1].endsWith('migrate.ts')` test, which four scripts
- * here used to carry. It is Windows-safe but identity-blind: **every** module in
- * this package is named `migrate.ts`, so it answers "is the entrypoint called
- * migrate.ts", not "is the entrypoint me". Nothing imports one migration from
- * another today — that is the only reason it worked, and it is not a property
- * anyone would think to preserve.
+ * ⚠️ Nor a `process.argv[1].endsWith('migrate.ts')` test. It is Windows-safe but
+ * identity-blind: **every** module in this package is named `migrate.ts`, so it
+ * answers "is the entrypoint called migrate.ts", not "is the entrypoint me".
+ * Nothing imports one migration from another today — that is the only reason it
+ * worked, and it is not a property anyone would think to preserve.
+ *
+ * Both banned shapes, and a `runMigration(` caller without this guard, fail the
+ * source scan in `runner.test.ts` ("entrypoint guard"): nothing else would.
  */
 export function isMainModule(importMetaUrl: string): boolean {
   const entry = process.argv[1];
@@ -59,6 +61,9 @@ export interface MigrationArgs {
    * dry-run: it answers "what shapes are actually in this corpus?" — which is
    * the question a change log cannot, because it only shows what the transform
    * already knows how to handle.
+   *
+   * Per-script OPT-IN: `runMigration` refuses the flag unless the script passes
+   * `{ reportOnly: true }` (see {@link MigrationOptions}).
    */
   reportOnly: boolean;
   /** Optional explicit service-account file (else env). */
@@ -179,6 +184,106 @@ function isFailedPrecondition(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 9;
 }
 
+/* -------------------------------------------------------------------------- */
+/*                              Bounded concurrency                           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * What {@link emPiscinaOrdenada} hands back. `resultados[i]` belongs to
+ * `items[i]` — INPUT order, whatever order the work finished in — and is
+ * `undefined` for an item that never started because an earlier one had
+ * already failed. `primeiraFalha` is the first rejection to SETTLE (completion
+ * order, not input order), or `undefined` when every started item fulfilled.
+ */
+export interface ResultadoPiscina<R> {
+  resultados: Array<PromiseSettledResult<R> | undefined>;
+  primeiraFalha: { reason: unknown } | undefined;
+}
+
+/**
+ * Run `fn` over `items` with at most `limite` in flight, and report every
+ * outcome in INPUT order.
+ *
+ * The contract a migration's audit trail rests on:
+ *  - after the first rejection, no NEW item starts (its slot stays `undefined`);
+ *  - every item that DID start is waited for, so a write already on the wire
+ *    has settled — and can be logged — before the caller gives up;
+ *  - it never rejects because an item did. The caller logs `resultados` in
+ *    input order, THEN rethrows `primeiraFalha.reason`. Nothing is swallowed:
+ *    the rejection handler below only records, and handing the reason back is
+ *    the whole point (root `CLAUDE.md` rule 6 — there is no `catch` here).
+ *
+ * Its only own rejection is a programming error: a `limite` that is not an
+ * integer ≥ 1, refused before anything starts.
+ *
+ * ⚠️ Concurrency is a property of the CALLER's write set, not of this helper:
+ * it is safe only when the items touch disjoint documents, or each write is
+ * self-guarded (tier 1 `lastUpdateTime`, tier 0 increments). Keep `limite`
+ * modest (≈16) on a freshly imported database whose key-ordered ranges have
+ * not been split yet — Firestore's 500/50/5 ramp guidance.
+ */
+export async function emPiscinaOrdenada<T, R>(
+  items: readonly T[],
+  limite: number,
+  fn: (item: T, indice: number) => Promise<R>,
+): Promise<ResultadoPiscina<R>> {
+  if (!Number.isInteger(limite) || limite < 1) {
+    throw new RangeError(`emPiscinaOrdenada: limite must be an integer >= 1, got ${limite}.`);
+  }
+  const resultados: Array<PromiseSettledResult<R> | undefined> = Array.from(
+    { length: items.length },
+    () => undefined,
+  );
+  let primeiraFalha: { reason: unknown } | undefined;
+  let proximo = 0;
+
+  async function trabalhador(): Promise<void> {
+    while (primeiraFalha === undefined && proximo < items.length) {
+      const indice = proximo;
+      proximo += 1;
+      const item = items[indice] as T;
+      // `Promise.resolve().then(...)` turns a SYNCHRONOUS throw from `fn` into a
+      // rejection too, so it is recorded like any other instead of escaping.
+      resultados[indice] = await Promise.resolve()
+        .then(() => fn(item, indice))
+        .then(
+          (value): PromiseSettledResult<R> => ({ status: 'fulfilled', value }),
+          (reason: unknown): PromiseSettledResult<R> => {
+            // Record, never swallow: the caller rethrows `primeiraFalha.reason`.
+            primeiraFalha ??= { reason };
+            return { status: 'rejected', reason };
+          },
+        );
+    }
+  }
+
+  // The workers cannot reject (both settlement paths above fulfil), so this
+  // waits for every started item and nothing else.
+  await Promise.all(Array.from({ length: Math.min(limite, items.length) }, () => trabalhador()));
+  return { resultados, primeiraFalha };
+}
+
+/** One item for {@link BatchWriter.updateGuardedMany}. */
+export interface UpdateGuardado {
+  ref: DocumentReference;
+  data: Record<string, unknown>;
+  lastUpdateTime: Timestamp;
+}
+
+/** `commitAtomic`'s builder reported an op count no single `WriteBatch` can carry. */
+export class AtomicBatchSizeError extends Error {
+  constructor(readonly ops: number) {
+    super(
+      `commitAtomic: the builder reported ${ops} op(s); one atomic batch carries 0..500 ` +
+        '(Firestore caps a WriteBatch at 500). Split the unit, or it was never atomic.',
+    );
+    this.name = 'AtomicBatchSizeError';
+  }
+}
+
+/** Firestore's hard cap on writes in one `WriteBatch`. */
+const MAX_OPS_POR_LOTE = 500;
+
 /**
  * Accumulates `update()`s and commits them in batches of `maxOps` (Firestore
  * caps a batch at 500). A no-op in dry-run mode. Call `flush()` at the end.
@@ -278,6 +383,70 @@ export class BatchWriter {
   }
 
   /**
+   * {@link BatchWriter.updateGuarded} over many documents, at most `limite` RPCs
+   * in flight, verdicts in INPUT order (via {@link emPiscinaOrdenada}).
+   *
+   * Rule 7 is unchanged: still **tier 1 per document** — each item carries its
+   * own `lastUpdateTime`, a lost race is a `fulfilled` `false`, and a fault is a
+   * `rejected` entry plus `primeiraFalha`. The concurrency is only ACROSS
+   * distinct documents; two items for the same `ref` would race each other,
+   * and the second precondition would fail by construction — do not do that.
+   *
+   * After a real fault no further item starts, every started one settles, and
+   * the caller logs `resultados` in input order BEFORE rethrowing
+   * `primeiraFalha.reason` — so the JSONL records exactly what landed.
+   *
+   * Keep `limite` modest. These run on a freshly IMPORTED database, walking
+   * keys in order: lexicographically adjacent writes land on one tablet until
+   * Firestore splits it (its 500/50/5 ramp guidance). 16 at ≈30 ms each is
+   * ≈500 writes/s.
+   *
+   * Dry-run: every item is `fulfilled` `true` with zero RPCs, as
+   * `updateGuarded` alone already is.
+   */
+  async updateGuardedMany(
+    itens: readonly UpdateGuardado[],
+    limite = 16,
+  ): Promise<ResultadoPiscina<boolean>> {
+    return emPiscinaOrdenada(itens, limite, (item) =>
+      this.updateGuarded(item.ref, item.data, item.lastUpdateTime),
+    );
+  }
+
+  /**
+   * Commit ONE unit's writes atomically in a batch of its own, apart from the
+   * shared buffered batch. For per-unit atomic writes run under concurrency
+   * (e.g. one produto's parent decrement + child increment), where the shared
+   * batch would interleave units and one unit's flush would commit another's
+   * half-built move.
+   *
+   * `build` adds the ops to the fresh batch and returns HOW MANY it added. That
+   * count is validated (0..500 — more would not be one atomic batch; Firestore
+   * rejects >500) BEFORE the commit and throws {@link AtomicBatchSizeError}
+   * otherwise, so an oversized unit fails loudly instead of silently splitting.
+   * The batch is committed even when the count is 0, so a builder that
+   * under-reports can never drop writes; it only skews `committed`.
+   *
+   * ⚠️ Never mix it with the shared batch ({@link BatchWriter.update} / `set` /
+   * `updateFields`) for the SAME documents: the two commit independently, in no
+   * particular order relative to each other.
+   *
+   * Dry-run: a no-op that returns 0 WITHOUT calling `build` — the caller logs
+   * its intent to the sink itself, exactly as with the other methods.
+   */
+  async commitAtomic(build: (batch: WriteBatch) => number): Promise<number> {
+    if (!this.apply) return 0;
+    const batch = this.db.batch();
+    const ops = build(batch);
+    if (!Number.isInteger(ops) || ops < 0 || ops > MAX_OPS_POR_LOTE) {
+      throw new AtomicBatchSizeError(ops);
+    }
+    await batch.commit();
+    this.committed += ops;
+    return ops;
+  }
+
+  /**
    * `update()` addressed by explicit {@link FieldPath}s instead of an object of
    * dotted string keys — the ONLY way to touch a field whose name contains a
    * character the dotted-string form forbids.
@@ -306,6 +475,21 @@ export class BatchWriter {
     this.batch.update(ref, field, value, ...more);
     this.ops += 1;
     if (this.ops >= this.maxOps) await this.flush();
+  }
+
+  /**
+   * Count documents a script wrote OUTSIDE this writer — its own transaction, a
+   * raw `db.batch()`, a shared core helper — so the runner's `done` line and the
+   * `aborted` record report what actually landed. Without it a script that writes
+   * only through its own transactions aborts with `committedWrites: 0` after
+   * thousands of writes, and the operator in the freeze window reads the marker
+   * as "nothing landed". Call it only AFTER the external write committed.
+   */
+  registrarCommitExterno(documentos = 1): void {
+    if (!Number.isInteger(documentos) || documentos < 0) {
+      throw new RangeError(`registrarCommitExterno: ${documentos} is not a document count`);
+    }
+    this.committed += documentos;
   }
 
   async flush(): Promise<void> {
@@ -338,6 +522,18 @@ function log(message: string): void {
   console.log(message);
 }
 
+/** Per-script options for {@link runMigration}. */
+export interface MigrationOptions {
+  /**
+   * The body implements `--report-only` — it branches on `ctx.reportOnly` to
+   * produce a census instead of a change log — or it is a read-only audit,
+   * for which the label is honest by construction. Without this the runner
+   * REFUSES the flag rather than run an ordinary dry-run under a
+   * `mode=REPORT-ONLY` label.
+   */
+  reportOnly?: boolean;
+}
+
 /**
  * Set up the admin connection + a timestamped `out/` log, run the migration
  * body, flush pending writes, and print a summary. Dry-run unless `--apply`.
@@ -348,13 +544,28 @@ function log(message: string): void {
  * own strips them first and passes the rest here, so the shared contract
  * (`--project` required, unknown flags rejected) still parses what remains and
  * the `out/` naming stays the same for every script.
+ *
+ * `--report-only` is a per-script OPT-IN (`opcoes.reportOnly`): a body that
+ * does not declare it gets a `MigrationArgError` before any credential is read
+ * or any handle built.
+ *
+ * If the body or the final flush throws, the JSONL ends with an
+ * `{"kind":"aborted",…}` record carrying how many document writes had
+ * committed, an ABORTED line is printed, the stream is always closed, and the
+ * ORIGINAL error propagates unchanged (a `finally`, no `catch` — rule 6). The
+ * pending buffered batch is deliberately NOT flushed on error. The `done` line
+ * prints only on success.
  */
 export async function runMigration(
   name: string,
   body: (ctx: MigrationContext) => Promise<MigrationSummary>,
   argv: readonly string[] = process.argv.slice(2),
+  opcoes: MigrationOptions = {},
 ): Promise<void> {
   const args = parseArgs(argv);
+  if (args.reportOnly && opcoes.reportOnly !== true) {
+    throw new MigrationArgError(`${name} does not implement --report-only; run a dry-run instead`);
+  }
   const db = migrationDb(args.projectId, args.serviceAccountPath);
 
   const outDir = resolve(process.cwd(), 'out');
@@ -369,16 +580,41 @@ export async function runMigration(
   const mode = args.apply ? 'APPLY' : args.reportOnly ? 'REPORT-ONLY' : 'DRY-RUN';
   log(`[${name}] project=${args.projectId} mode=${mode} → ${logPath}`);
 
-  const summary = await body({
-    db,
-    apply: args.apply,
-    reportOnly: args.reportOnly,
-    sink,
-    writer,
-    args,
-  });
-  await writer.flush();
-  await new Promise<void>((res) => stream.end(res));
+  let concluida = false;
+  let summary: MigrationSummary;
+  try {
+    summary = await body({
+      db,
+      apply: args.apply,
+      reportOnly: args.reportOnly,
+      sink,
+      writer,
+      args,
+    });
+    await writer.flush();
+    concluida = true;
+  } finally {
+    if (!concluida) {
+      // `committedWrites` counts DOCUMENT writes that landed; `loggedChanges`
+      // counts FIELD changes the sink recorded as intended. Different units —
+      // never subtract one from the other.
+      stream.write(
+        `${JSON.stringify({
+          kind: 'aborted',
+          committedWrites: writer.committed,
+          loggedChanges: sink.changes,
+          loggedSkips: sink.skips,
+        })}\n`,
+      );
+      log(
+        `[${name}] ABORTED: ${writer.committed} document writes committed before the error. ` +
+          `The out/ log has ${sink.changes} field changes and ${sink.skips} skips; a script that ` +
+          'logs at queue time may list changes past that point that were never applied. The ' +
+          'run is idempotent: re-run it.',
+      );
+    }
+    await new Promise<void>((res) => stream.end(res));
+  }
 
   log(
     `[${name}] done: scanned ${summary.docsScanned} docs, ${summary.docsChanged} with changes ` +

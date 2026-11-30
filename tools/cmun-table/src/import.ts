@@ -1,14 +1,27 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ORIGEM_CMUN, cmunDocId, cmunSchema } from '@delfrance/schemas';
+import { cmunDocId } from '@delfrance/schemas';
 import { migrationDb, parseArgs } from '@delfrance/migrations';
+import {
+  type DocAlvo,
+  IdsEstrangeirosError,
+  formatIdsEstrangeiros,
+  idsEstrangeiros,
+  recusarApply,
+} from './foreignIds';
+import { ALLOW_FOREIGN_IDS_FLAG, extractImportArgs } from './importArgs';
+import { docDaFaixa } from './importDoc';
+import { pagesByDocId } from './pages';
 import { type CmunDumpRow, formatGapReport, validateDump } from './validate';
 
 /**
  * Import a `CMUN` dump into a target project's `CMUN` collection.
  *
- *   pnpm --filter @delfrance/cmun-table import --project <id>          # dry-run
- *   pnpm --filter @delfrance/cmun-table import --project <id> --apply  # write
+ *   pnpm --filter @delfrance/cmun-table run import --project <id>          # dry-run
+ *   pnpm --filter @delfrance/cmun-table run import --project <id> --apply  # write
+ *
+ * `run` is required: bare `import` is pnpm's built-in lockfile importer, which
+ * pnpm resolves before this package's `import` script.
  *
  * **Production almost certainly does not need this.** The legacy Flutter app
  * already writes `CMUN` there, and this port deliberately reuses that exact
@@ -17,7 +30,12 @@ import { type CmunDumpRow, formatGapReport, validateDump } from './validate';
  *
  * Idempotent: the doc id is derived from `cepInicial` (`cmunDocId`), so a
  * re-run overwrites rather than duplicates. The legacy seeder used Firestore
- * auto-ids and duplicated every row on a second run.
+ * auto-ids and duplicated every row on a second run — and that is also why the
+ * import is idempotent only over a target keyed the same way. A read-only
+ * pre-flight (`src/foreignIds.ts`) walks the target's `CMUN` in BOTH modes and
+ * `--apply` refuses a target holding rows under any other id, unless
+ * `--allow-foreign-ids` says the duplication is intended. ⚠️ So the dry-run opens
+ * the target too, and needs the same credentials as `--apply`.
  *
  * Credentials follow the migrations contract (`tools/migrations/src/admin.ts`):
  * service account only, `--project` REQUIRED and never inferred.
@@ -26,33 +44,9 @@ import { type CmunDumpRow, formatGapReport, validateDump } from './validate';
 /** Firestore caps a batch at 500 writes; leave headroom like the migrations do. */
 const BATCH_SIZE = 400;
 
-const IN_FLAG = '--in';
-
 function log(message: string): void {
   // eslint-disable-next-line no-console
   console.log(message);
-}
-
-/** `parseArgs` rejects unknown flags, so pull `--in` out before delegating. */
-function extractIn(argv: readonly string[]): { input: string | null; rest: string[] } {
-  const rest: string[] = [];
-  let input: string | null = null;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
-    if (arg === IN_FLAG) {
-      const value = argv[i + 1];
-      if (value === undefined || value.startsWith('--'))
-        throw new Error(`${IN_FLAG} requires a value.`);
-      input = value;
-      i += 1;
-    } else if (arg.startsWith(`${IN_FLAG}=`)) {
-      input = arg.slice(IN_FLAG.length + 1);
-    } else {
-      rest.push(arg);
-    }
-  }
-  return { input, rest };
 }
 
 /** Newest `data/cmun-export-*.jsonl`, so the happy path takes no arguments. */
@@ -89,7 +83,7 @@ export function parseJsonl(raw: string): CmunDumpRow[] {
 }
 
 async function main(): Promise<void> {
-  const { input, rest } = extractIn(process.argv.slice(2));
+  const { input, allowForeignIds, rest } = extractImportArgs(process.argv.slice(2));
   const args = parseArgs(rest);
   const dumpPath = input ? resolve(process.cwd(), input) : newestDump();
 
@@ -97,7 +91,7 @@ async function main(): Promise<void> {
   log(`[cmun-import] ${dumpPath} → ${rows.length} linha(s)`);
 
   // Same gatekeeper as before: a corrupt dump must fail loudly here, not become
-  // wrong <cMun> values on signed NF-e later.
+  // wrong <cMun> values on signed NF-e later. Offline — before the target opens.
   const result = validateDump(rows);
   for (const warning of result.warnings) log(`[cmun-import] aviso: ${warning}`);
   log('');
@@ -109,28 +103,42 @@ async function main(): Promise<void> {
       `${result.ranges.length} faixas, ${result.codeCount} municípios`,
   );
 
+  // Pre-flight, READ-ONLY, in both modes: is the target keyed the way the import
+  // writes? One key walk (~11 pages on the declared CMUN(__name__ ASC) index),
+  // projected to `cepInicial` so each page carries keys plus one integer.
+  const db = migrationDb(args.projectId, args.serviceAccountPath);
+  let noAlvo = 0;
+  const estrangeiros: DocAlvo[] = [];
+  for await (const docs of pagesByDocId(db.collection('CMUN').select('cepInicial'))) {
+    noAlvo += docs.length;
+    estrangeiros.push(
+      ...idsEstrangeiros(docs.map((doc) => ({ id: doc.id, cepInicial: doc.get('cepInicial') }))),
+    );
+  }
+  log(`[cmun-import] alvo: ${noAlvo} doc(s) em CMUN, ${estrangeiros.length} fora de cmunDocId`);
+  if (estrangeiros.length > 0) {
+    log(`[cmun-import] ${formatIdsEstrangeiros(estrangeiros)}`);
+  }
+
+  if (recusarApply(estrangeiros.length, { apply: args.apply, allowForeignIds })) {
+    throw new IdsEstrangeirosError(args.projectId, estrangeiros);
+  }
+
   if (!args.apply) {
+    if (estrangeiros.length > 0 && !allowForeignIds) {
+      log(`[cmun-import] ⚠️ --apply será recusado sem ${ALLOW_FOREIGN_IDS_FLAG}.`);
+    }
     log('[cmun-import] DRY-RUN — nenhuma escrita. Reexecute com --apply para gravar.');
     return;
   }
 
-  const db = migrationDb(args.projectId, args.serviceAccountPath);
   const now = Date.now();
   let written = 0;
   let batch = db.batch();
   let pending = 0;
 
   for (const range of result.ranges) {
-    const data = cmunSchema.parse({
-      cepInicial: range.cepInicial,
-      cepFinal: range.cepFinal,
-      cMun: String(range.cMun).padStart(7, '0'),
-      nomeMunicipio: range.nomeMunicipio,
-      estado: range.estado,
-      origem: ORIGEM_CMUN.tabelao,
-      timestamp: now,
-      ultimaModificacao: now,
-    });
+    const data = docDaFaixa(range, now);
 
     // `set` (not `create`): the import is a seed that must be safely re-runnable
     // over an existing collection.

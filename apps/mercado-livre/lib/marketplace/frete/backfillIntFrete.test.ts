@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
 import { INTEGRACAO_TIPO, INTEGRACAO_FRETE } from '@delfrance/schemas';
+import { integracaoCollection } from '@delfrance/data/admin/collections';
 
 import { backfillIntFrete, preverIntFreteDaConta, type ContaEnumerada } from './backfillIntFrete';
 
@@ -19,16 +20,26 @@ interface FakeSnapshot {
 interface FakeQuery {
   where(field: string, op: string, value: unknown): FakeQuery;
   orderBy(field: string): FakeQuery;
+  select(...fields: string[]): FakeQuery;
   limit(n: number): FakeQuery;
   startAfter(doc: FakeSnapshot): FakeQuery;
   get(): Promise<{ docs: FakeSnapshot[]; empty: boolean; size: number }>;
 }
 
-/** Sequential Firestore adapter: preview cannot write, and apply uses the real shared reconciler. */
+/**
+ * Sequential Firestore adapter: preview cannot write, and apply uses the real shared reconciler.
+ * Its `orderBy` drops a document whose ordered field is ABSENT, as Firestore does; that is what
+ * makes the nome-less enumeration test below able to fail.
+ */
 class FakeDb {
   readonly cols = new Map<string, Map<string, DocData>>();
   readonly writes: string[] = [];
-  readonly queries: Array<{ clauses: Array<[string, unknown]>; order?: string }> = [];
+  readonly queries: Array<{
+    path: string;
+    clauses: Array<[string, unknown]>;
+    order?: string;
+    select?: readonly string[];
+  }> = [];
   readonly readTimeMs = 1_780_000_000_000;
 
   private col(path: string): Map<string, DocData> {
@@ -60,19 +71,22 @@ class FakeDb {
     order?: string,
     limit = Infinity,
     cursor?: FakeSnapshot,
+    select?: readonly string[],
   ): FakeQuery {
     return {
       where: (field: string, _op: string, value: unknown) =>
-        this.query(path, [...clauses, [field, value]], order, limit, cursor),
-      orderBy: (field: string) => this.query(path, clauses, field, limit, cursor),
-      limit: (n: number) => this.query(path, clauses, order, n, cursor),
-      startAfter: (doc: FakeSnapshot) => this.query(path, clauses, order, limit, doc),
+        this.query(path, [...clauses, [field, value]], order, limit, cursor, select),
+      orderBy: (field: string) => this.query(path, clauses, field, limit, cursor, select),
+      select: (...fields: string[]) => this.query(path, clauses, order, limit, cursor, fields),
+      limit: (n: number) => this.query(path, clauses, order, n, cursor, select),
+      startAfter: (doc: FakeSnapshot) => this.query(path, clauses, order, limit, doc, select),
       get: async () => {
-        this.queries.push({ clauses, order });
+        this.queries.push({ path, clauses, order, ...(select == null ? {} : { select }) });
         let rows = [...this.col(path).entries()].filter(([, data]) =>
           clauses.every(([field, value]) => data[field] === value),
         );
         if (order != null) {
+          rows = rows.filter(([, data]) => order in data);
           rows.sort(([idA, a], [idB, b]) => {
             const valueA = String(a[order]);
             const valueB = String(b[order]);
@@ -274,22 +288,70 @@ describe('Mercado Livre freight backfill — current account state (#1888)', () 
     expect(db.writes).toEqual([]);
   });
 
-  it('keeps the indexed tipo + nome pagination over multiple pages', async () => {
+  it('enumerates every ML account in one unordered refs-only read, nome-less ones included (#60)', async () => {
     const db = new FakeDb();
     for (let i = 0; i < 201; i += 1) {
       db.seed('integracao', 'account-' + i, conta({ nome: String(i).padStart(3, '0') }));
     }
+    const semNome = conta();
+    delete semNome.nome;
+    db.seed('integracao', 'legacy-sem-nome', semNome);
     db.seed('integracao', 'other-channel', conta({ tipo: INTEGRACAO_TIPO.shopee }));
-    expect(await backfillIntFrete(asDb(db), { apply: true })).toEqual({
-      contas: 201,
-      totals: { criado: 201 },
-    });
-    const enumerations = db.queries.filter((q) => q.order != null);
+    const vistos = new Map<string, unknown>();
+    expect(
+      await backfillIntFrete(asDb(db), {
+        apply: true,
+        onConta: (id, disposicao) => vistos.set(id, disposicao),
+      }),
+    ).toEqual({ contas: 202, totals: { criado: 201, incompleto: 1 } });
+    expect(vistos.get('legacy-sem-nome')).toEqual({ action: 'incompleto', faltando: ['nome'] });
+    expect(vistos.has('other-channel')).toBe(false);
+    const enumerations = db.queries.filter((q) => q.path === 'integracao');
     expect(enumerations).toEqual([
-      { clauses: [['tipo', INTEGRACAO_TIPO.mercadoLivre]], order: 'nome' },
-      { clauses: [['tipo', INTEGRACAO_TIPO.mercadoLivre]], order: 'nome' },
+      { path: 'integracao', clauses: [['tipo', INTEGRACAO_TIPO.mercadoLivre]], select: [] },
     ]);
     expect(db.writes).toHaveLength(201);
+    expect(db.stored('int_frete', 'mercadoLivre-legacy-sem-nome')).toBeUndefined();
     expect(db.stored('int_frete', 'mercadoLivre-other-channel')).toBeUndefined();
+  });
+
+  it('a nome-less account with an existing int_frete is reconciled on ativo while its stored nome survives', async () => {
+    const db = new FakeDb();
+    const semNome = conta({ ativo: false });
+    delete semNome.nome;
+    db.seed('integracao', CONTA_ID, semNome);
+    db.seed('int_frete', 'legacy-id', frete({ nome: 'Imported name', ativo: true }));
+    const vistos = new Map<string, unknown>();
+    expect(
+      await backfillIntFrete(asDb(db), {
+        apply: true,
+        onConta: (id, disposicao) => vistos.set(id, disposicao),
+      }),
+    ).toEqual({ contas: 1, totals: { atualizado: 1 } });
+    expect(vistos.get(CONTA_ID)).toEqual({
+      action: 'atualizado',
+      intFreteId: 'legacy-id',
+      campos: ['ativo'],
+    });
+    expect(db.writes).toEqual(['int_frete/legacy-id']);
+    expect(db.stored('int_frete', 'legacy-id')).toMatchObject({
+      nome: 'Imported name',
+      ativo: false,
+      prazoExtra: 4,
+    });
+  });
+
+  it('the FakeDb ordered query still drops a key-absent field, so the enumeration test can fail', async () => {
+    const db = new FakeDb();
+    const semNome = conta();
+    delete semNome.nome;
+    db.seed('integracao', 'legacy-sem-nome', semNome);
+    db.seed('integracao', 'nome-nulo', conta({ nome: null }));
+    const ordered = await integracaoCollection
+      .ref(asDb(db), {})
+      .where('tipo', '==', INTEGRACAO_TIPO.mercadoLivre)
+      .orderBy('nome')
+      .get();
+    expect(ordered.docs.map((d) => d.id)).toEqual(['nome-nulo']);
   });
 });

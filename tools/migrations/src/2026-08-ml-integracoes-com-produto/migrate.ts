@@ -6,9 +6,15 @@ import {
 } from 'firebase-admin/firestore';
 import { INTEGRACAO_TIPO, linkHasLiveListing, variacaoLinkHasListing } from '@delfrance/schemas';
 
-import { type MigrationContext, type MigrationSummary, runMigration } from '../runner';
+import {
+  isMainModule,
+  type MigrationContext,
+  type MigrationSummary,
+  runMigration,
+} from '../runner';
 import {
   contaIdFromRef,
+  contaRefEfetivaDaVariacao,
   normalizarCaminho,
   planContaOuterRefBackfill,
   planIntegracoesComProduto,
@@ -163,10 +169,14 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
         ctx.sink.skip(doc.ref.path, 'contaOuterRef', null, 'link-pai-ausente');
       }
 
-      // Membership: the child's own field once backfilled, else the parent's.
+      // Membership: the child's own field when it holds one, else the parent's —
+      // the same presence test the backfill above uses, so a row it backfills
+      // counts under the conta it writes (`contaRefEfetivaDaVariacao`).
       // `estado` is deliberately NOT consulted here — same asymmetry the child
       // trigger documents.
-      const contaId = contaIdFromRef(raw.contaOuterRef ?? novoRef ?? pai?.contaRef ?? null);
+      const contaId = contaIdFromRef(
+        contaRefEfetivaDaVariacao(raw.contaOuterRef, pai?.contaRef ?? null),
+      );
       const produtoId = produtoIdDoCaminho(doc.ref.path);
       if (contaId && contasMl.has(contaId) && variacaoLinkHasListing(raw) && produtoId) {
         adicionar(derivadas, produtoId, contaId);
@@ -174,6 +184,15 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     }
   }
   log(`[ml-integracoes] ${backfilled} contaOuterRef backfilled em variacaoMercadoLivre`);
+
+  // Commit the step-3 backfill BEFORE step 4 reads a single produto, so no
+  // contaOuterRef write sits buffered across the step boundary: every
+  // onVariacaoMercadoLivreLinkChanged it fires (an arrayUnion of the very conta
+  // `derivadas` already holds) is in flight before the produtos scan starts,
+  // and a later re-derivation from the links reads post-backfill rows. A no-op
+  // in dry-run. It does NOT make step 4 race-safe against live link writers —
+  // see the runbook's "Running it against live traffic".
+  await ctx.writer.flush();
 
   /* -- 4. Reconcile every produto ------------------------------------------ */
   // Driven by a full paged scan of `produtos` rather than a per-conta
@@ -193,6 +212,11 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       if (plano == null) continue;
       ctx.sink.change(doc.ref.path, 'integracoesComProduto', plano.from, plano.to);
       docsChanged += 1;
+      // ⚠️ Rule 7, UNGUARDED: a blind whole-array overwrite derived from link
+      // snapshots taken in steps 2-3 and buffered up to 400 ops. Safe inside the
+      // cutover window (no live link writer but this script's own backfill,
+      // whose trigger adds only the conta `derivadas` holds); NOT race-safe in a
+      // post-cutover repair run — the runbook names the residual race.
       await ctx.writer.update(doc.ref, { integracoesComProduto: plano.to });
     }
   }
@@ -200,11 +224,7 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   return { docsScanned, docsChanged };
 }
 
-const isDirectInvocation =
-  process.argv[1]?.endsWith('migrate.ts') === true ||
-  process.argv[1]?.endsWith('migrate.js') === true;
-
-if (isDirectInvocation) {
+if (isMainModule(import.meta.url)) {
   runMigration('ml-integracoes-com-produto', run).catch((err: unknown) => {
     console.error(err);
     process.exitCode = 1;

@@ -36,28 +36,59 @@ pnpm --filter @delfrance/cmun-table dump --project <prod-project-id>
 Read-only. Service account only, `--project` required and never inferred, and
 the service account's own project must match it. Writes
 `data/cmun-export-<date>.jsonl` sorted by `cepInicial`, so a future re-export
-diffs line-wise instead of as one opaque blob.
+diffs line-wise instead of as one opaque blob. `--out <path>` writes elsewhere;
+the closing log then prints the import command with the matching `--in`.
 
-⚠️ The dump pages `CMUN` by document key. On a Firestore **Enterprise** project
+The state column has **two** spellings in the collection, and the dump reads
+both: legacy `TabelaoCmun` rows store **`uf`**, every row this repo writes (the
+import below, and the NF-e resolver's ViaCEP write-back) stores **`estado`**.
+Nothing renames one into the other, so a post-cutover production holds both and
+a staging seeded by the import holds only `estado`. The JSONL key stays `uf`, so
+a legacy row's line is unchanged. A row's `origem` (`viacep` / `tabelao`) is
+carried when it has one. The dump **refuses to write the file** (`CmunDumpError`,
+listing the doc ids) when a row has no string state in either column, or has
+both and they disagree — a backup that silently dropped a column would only fail
+at import time. The mapping lives in `src/dumpLine.ts`.
+
+⚠️ The dump (and the import's pre-flight below) pages `CMUN` by document key. On a Firestore **Enterprise** project
 (production after the cutover, staging, any fresh environment), that rides the
 declared key index `CMUN(__name__ ASC)` in `firestore.indexes.json`. Enterprise
 has no implicit one, and without it every page of 1,000 re-reads the whole
 collection (#1874, #1895). Deploy the indexes before dumping from an Enterprise
-project. `src/dump.indexes.test.ts` keeps the walk and the index paired. The
+project. `src/dump.indexes.test.ts` keeps both walks and the index paired. The
 legacy Standard project needs nothing: there, key order is native.
 
 ## 2. Import into a target project
 
 ```bash
-pnpm --filter @delfrance/cmun-table import --project <id>          # dry-run
-pnpm --filter @delfrance/cmun-table import --project <id> --apply  # write
+pnpm --filter @delfrance/cmun-table run import --project <id>          # dry-run
+pnpm --filter @delfrance/cmun-table run import --project <id> --apply  # write
 ```
 
-Validates first, prints the gap report, then writes in batches of 400.
+Spell it `run import`: bare `pnpm … import` is pnpm's built-in lockfile
+importer, which pnpm resolves before this package's `import` script.
+
+Validates the dump first (offline), prints the gap report, runs a read-only
+pre-flight over the target, then writes in batches of 400.
 **Idempotent**: the doc id is the zero-padded `cepInicial`, so a re-run
 overwrites rather than duplicates — unlike the legacy seeder
 (`.old/lib/clientes/etc.dart`), which used auto-ids and duplicated every row on
 a second run.
+
+That idempotence holds only over a target whose rows are keyed the same way.
+Over a target already holding the legacy auto-id corpus (production after the
+cutover, a project restored from a raw export) `--apply` would write an exact
+second copy of every faixa. So **both modes** walk the target's `CMUN` once
+(projected to `cepInicial`, ~11 pages on the key index above) and report every
+doc whose id is not `cmunDocId(cepInicial)`; `--apply` then **refuses**
+(`IdsEstrangeirosError`) unless you pass `--allow-foreign-ids`. Deletion is
+deliberately not offered — on production those rows ARE the legacy corpus.
+
+⚠️ **The dry-run now opens the target project**, so it needs the same service
+account as `--apply`. It still writes nothing.
+
+The written `origem` is the dumped row's own (`viacep` survives a round trip);
+rows without one — every legacy row — are written as `tabelao`, as before.
 
 ## What the validator enforces
 
@@ -73,6 +104,7 @@ everything wrong with an export:
 | No overlapping faixas                   | The resolver's query assumes disjoint ascending faixas; overlaps make its result undefined.                                                                                         |
 | Distinct códigos in `[5_000, 5_600]`    | **The real truncation guard** — Brazil has 5.570 municípios, a hard known number.                                                                                                   |
 | Faixa count in `[5_570, 25_000]`        | Deliberately loose: faixas-per-município varies wildly, and a guard that cries wolf on a good export just gets disabled.                                                            |
+| `origem` absent, null, or a known value | An unknown provenance would be overwritten by the import's `tabelao` default, losing the distinction `origem` exists to keep.                                                       |
 
 Non-fatal warnings: exterior rows dropped (`uf: 'EX'` / `cMun: '9999999'` —
 they describe no lookupable faixa), and municípios spelled differently across

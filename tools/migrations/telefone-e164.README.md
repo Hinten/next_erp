@@ -59,13 +59,14 @@ provider tolerance.
 
 ## What the transform decides
 
-| stored value                                    | verdict                                                                          |
-| ----------------------------------------------- | -------------------------------------------------------------------------------- |
-| absent / `''` / not a string                    | skip `empty` (not logged — most docs in a collection group have no phone at all) |
-| contains `*` (provider-redacted)                | skip `masked` — normalizing would invent digits                                  |
-| already canonical                               | skip `already-normalized` ⇒ **idempotent**                                       |
-| 10/11 digits, or punctuated                     | **change** → `55…`                                                               |
-| still fails `isValidTelefone` after normalizing | skip `invalid`                                                                   |
+| stored value                                       | verdict                                                                          |
+| -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| absent / `''` / not a string                       | skip `empty` (not logged — most docs in a collection group have no phone at all) |
+| contains `*` (provider-redacted)                   | skip `masked` — normalizing would invent digits                                  |
+| already canonical                                  | skip `already-normalized` ⇒ **idempotent**                                       |
+| 10/11 digits, or punctuated                        | **change** → `55…`                                                               |
+| still fails `isValidTelefone` after normalizing    | skip `invalid`                                                                   |
+| `+` and 10/11 digits, on any target but `clientes` | skip `ambiguous-international`, `+` kept — **review by hand**                    |
 
 The `invalid` skip is deliberate: writing such a value would store something
 `clienteSchema.telefone`'s refine rejects, making the record unsavable from the
@@ -83,6 +84,18 @@ the `+`. A bare 10/11-digit number with no context remains ambiguous and follows
 the historical BR assumption; audit/review these before applying. This flag is
 not proof that the person owns a WhatsApp number.
 
+**The other targets (`endereco`, `filial`, `intFrete`, `cheque`) have no field
+that can carry that context.** Stripping the `+` from `+1 415 555 2671` there
+would leave `14155552671`, byte-for-byte a raw legacy BR number, and the next
+pass (a partial-run recovery, a re-apply, or any later normalize-on-write) would
+store `5514155552671`. So a `+`-prefixed value with 10/11 digits on those
+targets is skipped as `ambiguous-international` and keeps its `+`. Expect zero
+to a handful, mostly enderecos of foreign clientes; an operator reviews them
+from the `out/` log. A `+` value with 12+ digits (`+44 20 7946 0958`) carries an
+unambiguous country code and is normalized as before. Every decision lives in
+`planTelefoneParaAlvo` (`transform.ts`), whose tests check that a second pass
+over the first pass's output never changes anything, for every target.
+
 ## Running it
 
 Dry-run by default; `--project` is required and never inferred. Every intended
@@ -99,8 +112,9 @@ Then read the log, confirm the change/skip counts, and only then:
 pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id> --apply
 ```
 
-Re-run the dry form afterwards — a clean second pass (all `already-normalized`)
-is the idempotence check.
+Re-run the dry form afterwards — a clean second pass (all `already-normalized`,
+plus the same `ambiguous-international` skips as the first pass, which are
+expected and never written) is the idempotence check.
 
 ```bash
 pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <id> --target clientes,cheque
@@ -135,3 +149,17 @@ all 6,342 `enderecos` docs read on every page of 300). A full run still reads
 every document once, billed by data scanned. Acceptable for a one-shot manual
 run — which is exactly why this is a script an operator invokes and not
 something scheduled.
+
+Each page is read with a **projection**: the phone field, plus `tipo` and
+`telefoneGerenciado` for `clientes` (the fields the decision reads). It trims
+what comes back over the wire; it does not change the index used, and whether
+it lowers billed read units on Enterprise has not been measured.
+`scripts/check-key-walks.mjs` keeps probing the projection-less shape.
+
+Writes are one guarded `update(patch, { lastUpdateTime })` per document (rule 7
+tier 1: a document changed since the read is a logged skip, never overwritten),
+**up to 16 in flight per page** rather than one at a time. The `out/` log is
+written after each page settles, in document order, so it has the same lines in
+the same order as a sequential run. On an unexpected error no new write starts,
+the ones already sent settle and are logged, and the run aborts with that
+error; re-running is safe.

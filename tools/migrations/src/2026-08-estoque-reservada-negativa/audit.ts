@@ -3,11 +3,13 @@ import {
   type CollectionReference,
   type Query,
   type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase-admin/firestore';
 import {
   MigrationArgError,
   type MigrationContext,
   type MigrationSummary,
+  emPiscinaOrdenada,
   isMainModule,
   runMigration,
 } from '../runner';
@@ -63,9 +65,27 @@ import { auditarReservaNegativa, type HistoricoResumo, type ReservaNegativaRow }
  * Enterprise never REFUSES either shape — a walk whose key index is missing
  * silently re-scans its collection on every page instead. The flag exists so the
  * fallback is a runtime choice rather than a code edit mid-incident.
+ *
+ * The fallback's per-produto read is one unfiltered, unpaged `get()` of ONE
+ * parent's subcollection — not a key walk, so it has no `key-walks.json` row and
+ * no index to declare. The ML staging explain evidence (`bulkEstoquePlan.ts`,
+ * `check-stock-indexes.mjs`, gate run 2) shows a predicate-less per-parent read
+ * compiling to a partition-bounded scan of that parent only; that is an analogy
+ * from pipeline `subcollection()` probes, UNMEASURED for this classic
+ * `CollectionReference.get()`. Its real cost is round trips, one per produto, so
+ * each page's reads run {@link LEITURAS_EM_PARALELO} at a time and are yielded
+ * back in produto order — the report's rows and their order are the same as a
+ * sequential walk's.
  */
 
 const PAGE_SIZE = 300;
+
+/**
+ * Per-produto `estoques` reads in flight at once in the `--target produtos`
+ * fallback. Reads only — no write set to keep disjoint — and modest enough for
+ * a freshly imported database's unsplit key ranges (the runner's ≈16 guidance).
+ */
+export const LEITURAS_EM_PARALELO = 16;
 
 /** Page any collection/collection-group by document id — stable cursor, bounded memory. */
 async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot[]> {
@@ -118,11 +138,33 @@ async function* todosOsEstoques(ctx: MigrationContext): AsyncGenerator<QueryDocu
   // `produtos(__name__ ASC)` (#1895) instead of the collection-group one.
   const produtos = ctx.db.collection('produtos') as CollectionReference;
   for await (const docs of pagesByDocId(produtos)) {
-    for (const produto of docs) {
-      const estoques = await produto.ref.collection('estoques').get();
-      if (!estoques.empty) yield estoques.docs;
-    }
+    yield* estoquesDaPagina(docs);
   }
+}
+
+/**
+ * One page of produtos → each one's `estoques`, read with bounded concurrency
+ * and yielded in PRODUTO order, so the JSONL is row-for-row what a sequential
+ * walk would write.
+ *
+ * On a failed read it yields the contiguous fulfilled prefix — exactly the
+ * produtos a sequential walk would have reported before reaching the failure —
+ * and then rethrows the pool's first rejection unchanged (rule 6: no `catch`;
+ * the pool records, this rethrows). A later produto whose read happened to
+ * finish is NOT reported, because the sequential walk never got to it.
+ */
+async function* estoquesDaPagina(
+  produtos: readonly QueryDocumentSnapshot[],
+): AsyncGenerator<QueryDocumentSnapshot[]> {
+  const { resultados, primeiraFalha } = await emPiscinaOrdenada<
+    QueryDocumentSnapshot,
+    QuerySnapshot
+  >(produtos, LEITURAS_EM_PARALELO, (produto) => produto.ref.collection('estoques').get());
+  for (const resultado of resultados) {
+    if (resultado?.status !== 'fulfilled') break;
+    if (!resultado.value.empty) yield resultado.value.docs;
+  }
+  if (primeiraFalha !== undefined) throw primeiraFalha.reason;
 }
 
 async function run(ctx: MigrationContext): Promise<MigrationSummary> {
@@ -198,7 +240,9 @@ function registrar(ctx: MigrationContext, row: ReservaNegativaRow): void {
 }
 
 if (isMainModule(import.meta.url)) {
-  await runMigration('estoque-reservada-negativa', run);
+  await runMigration('estoque-reservada-negativa', run, process.argv.slice(2), {
+    reportOnly: true,
+  });
 }
 
 export { run };
