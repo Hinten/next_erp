@@ -65,3 +65,98 @@ export function planUltimaModificacao(
   const to = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : fallbackMs;
   return { action: 'change', from: null, to };
 }
+
+/**
+ * The ONLY fields {@link planUltimaModificacao} reads — and therefore the walk's
+ * `.select()` projection in `migrate.ts`.
+ *
+ * ⚠️ The list is closed and must stay in step with the transform. A field the
+ * transform reads but the projection omits is silently ABSENT on the projected
+ * snapshot, and here absence is the write trigger: dropping `ultimaModificacao`
+ * from this list would turn every `present` skip into a WRITE that overwrites a
+ * real stamp. `transform.test.ts` records every key the plan touches (a `Proxy`
+ * over `get` and `has`) and fails if one falls outside this list.
+ *
+ * Why a projection at all: the walk reads every produto to inspect two scalars,
+ * and a produto carries media, `precos`, kit and integration maps. A projected
+ * snapshot keeps an absent key absent and a stored `null` present, and still
+ * returns a doc that has neither field — so the plan decides exactly as on the
+ * full document. It also still carries `updateTime` (the Document proto always
+ * has one), which is what the tier-1 precondition in `migrate.ts` needs.
+ */
+export const PLAN_FIELDS = ['ultimaModificacao', 'timestamp'] as const;
+
+/** What became of one guarded backfill write. Every value reaches the `out/` log. */
+export const WRITE_VERDICT = {
+  /** The write landed (or, in dry-run, would land). Logged as a `change`. */
+  landed: 'landed',
+  /**
+   * The `lastUpdateTime` precondition did not hold (gRPC FAILED_PRECONDITION):
+   * the produto was written — or deleted — after the walk read it. The other
+   * writer wins; the next run re-reads it, and if that writer stamped the key
+   * the plan says `present`.
+   */
+  changedSinceRead: 'changed-since-read',
+  /** The produto no longer exists (gRPC NOT_FOUND). Nothing to backfill. */
+  deleted: 'deleted',
+} as const satisfies Record<string, string>;
+
+export type WriteVerdict = (typeof WRITE_VERDICT)[keyof typeof WRITE_VERDICT];
+
+/** gRPC status NOT_FOUND. */
+export const GRPC_NOT_FOUND = 5;
+
+/**
+ * True for a gRPC NOT_FOUND — the one fault `migrate.ts` turns into a logged
+ * skip instead of an abort. A NUMERIC code check (root `CLAUDE.md` rule 6):
+ * every other error, a string `'5'` included, is rethrown by the caller.
+ */
+export function isNotFound(err: unknown): boolean {
+  return (
+    typeof err === 'object' && err !== null && (err as { code?: unknown }).code === GRPC_NOT_FOUND
+  );
+}
+
+/** One backfill write the walk decided on, in the order the walk read it. */
+export interface PendingWrite {
+  readonly path: string;
+  readonly to: number;
+}
+
+/** One `out/` log record, ready for `ChangeSink.change` / `ChangeSink.skip`. */
+export type LogRow =
+  | { readonly kind: 'change'; readonly path: string; readonly from: null; readonly to: number }
+  | {
+      readonly kind: 'skip';
+      readonly path: string;
+      /** The value the run did NOT write. */
+      readonly value: number;
+      readonly reason: Exclude<WriteVerdict, 'landed'>;
+    };
+
+/**
+ * Turn a page's guarded-write outcomes into log rows, in INPUT order.
+ *
+ * The log claims only what happened: a `change` row exists only for a write
+ * that landed, a lost precondition or a deleted produto is a `skip` with its
+ * reason, and an item that FAILED (rejected) or never STARTED (`undefined`,
+ * because an earlier item had already failed) gets no row at all — the caller
+ * rethrows the fault and the runner's `aborted` record covers the rest. The run
+ * is idempotent, so a re-run picks those produtos up again.
+ */
+export function logRowsInInputOrder(
+  pending: readonly PendingWrite[],
+  resultados: ReadonlyArray<PromiseSettledResult<WriteVerdict> | undefined>,
+): LogRow[] {
+  const rows: LogRow[] = [];
+  pending.forEach((write, i) => {
+    const r = resultados[i];
+    if (r === undefined || r.status === 'rejected') return;
+    if (r.value === WRITE_VERDICT.landed) {
+      rows.push({ kind: 'change', path: write.path, from: null, to: write.to });
+    } else {
+      rows.push({ kind: 'skip', path: write.path, value: write.to, reason: r.value });
+    }
+  });
+  return rows;
+}

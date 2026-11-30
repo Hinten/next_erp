@@ -75,14 +75,48 @@ be read and inspected. On Enterprise that is billed by data scanned — which is
 why this is a one-shot manual run rather than anything scheduled.
 
 Paging is by document id (`orderBy(FieldPath.documentId())` + `startAfter`), a
-stable cursor with bounded memory, 300 docs per page.
+stable cursor with bounded memory, 300 docs per page, riding the declared key
+index `produtos (__name__ ASC)`.
+
+The walk is **projected** to the two fields the transform reads —
+`.select('ultimaModificacao', 'timestamp')`, the `PLAN_FIELDS` constant next to
+the transform. Same index, same page count; what shrinks is the transfer,
+decode and memory per page, which is freeze time. A projected snapshot keeps an
+absent key absent and a stored `null` present, so the plan decides exactly as on
+the full document. ⚠️ The list must stay in step with the transform: an omitted
+`ultimaModificacao` would read as absent and **write over a real stamp**.
+`transform.test.ts` fails if the plan reads a field outside `PLAN_FIELDS`.
+Whether the projection also lowers Enterprise billed read units is not measured.
+
+## Concurrency — what happens if another writer gets there first
+
+Each write is `update({ ultimaModificacao }, { lastUpdateTime })`, with the
+`updateTime` of the snapshot the decision came from: root `CLAUDE.md` rule 7
+**tier 1**. Up to 16 run in flight per page, then the page's log rows are written
+in input order.
+
+| outcome                                            | log row                             | effect                 |
+| -------------------------------------------------- | ----------------------------------- | ---------------------- |
+| write landed                                       | `change`                            | key backfilled         |
+| produto written or deleted after the read (code 9) | `skip`, reason `changed-since-read` | the other writer wins  |
+| produto gone (code 5)                              | `skip`, reason `deleted`            | nothing to backfill    |
+| any other error                                    | none for that produto               | the run stops (exit 1) |
+
+So the JSONL only claims writes that landed. Inside the window no second writer
+should exist, so skips are expected only on a staging rehearsal or a run after
+go-live. A skipped produto is simply re-read by the next run: if the other writer
+stamped the key, the plan says `present`. After an abort, re-run — the pass is
+idempotent.
 
 ## Verifying
 
-1. Dry-run and read the summary line: `<n> missing the key, <m> already had it`.
+1. Dry-run and read the summary line: `<n> missing the key, <m> already had it`
+   (the dry-run issues no write, so its third count, `changed or deleted since
+read`, is always 0).
 2. `--apply`, then **re-run the dry-run**. A converged collection reports
    `0 missing the key` — that second pass is the idempotence check, not a
-   formality.
+   formality. A non-zero `changed or deleted since read` on the apply run means
+   another writer was live; the re-run settles those produtos.
 3. In the app: `/produtos` should show the same row count as an unsorted
    `produtos` count, and variation children should still be hidden by
    `paiId == null` (that is the base filter, not this field).
