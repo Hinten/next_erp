@@ -18,6 +18,7 @@ import {
   MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
   bytesArmazenadosLi,
   bytesDaEscritaPrecoLi,
+  bytesDosCamposLi,
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
   conterDocumentosPrecoLi,
@@ -415,7 +416,7 @@ describe('counters, samples, targets and the write back', () => {
 });
 
 describe('the commit’s bytes — Firestore’s storage formula, and the price share of one commit', () => {
-  it('bytesArmazenadosLi: null and a boolean 1, a number 8, a string UTF-8 + 1, an array its elements, a map its keys and values', () => {
+  it('bytesArmazenadosLi: null and a boolean 1, a number 8, a string UTF-8 + 1, an array its elements, a map its keys and values PLUS its own 32', () => {
     expect(bytesArmazenadosLi(null)).toBe(1);
     expect(bytesArmazenadosLi(true)).toBe(1);
     expect(bytesArmazenadosLi(1111)).toBe(8);
@@ -424,20 +425,30 @@ describe('the commit’s bytes — Firestore’s storage formula, and the price 
     // Multi-byte text counts its UTF-8 bytes, never its length.
     expect(bytesArmazenadosLi('é')).toBe(3);
     expect(bytesArmazenadosLi([1, 'a'])).toBe(10);
-    expect(bytesArmazenadosLi({ p: 'p7', f: 'v', n: 2222 })).toBe(2 + 3 + 2 + 2 + 2 + 8);
-    expect(bytesArmazenadosLi({ a: { c: 1, q: null } })).toBe(2 + 2 + 8 + 2 + 1);
+    expect(bytesArmazenadosLi({ p: 'p7', f: 'v', n: 2222 })).toBe(2 + 3 + 2 + 2 + 2 + 8 + 32);
+    expect(bytesArmazenadosLi({ a: { c: 1, q: null } })).toBe(2 + (2 + 8 + 2 + 1 + 32) + 32);
     expect(bytesArmazenadosLi(undefined)).toBe(0);
   });
 
-  it('bytesDaEscritaPrecoLi: the whole document — its name (each segment + 1, plus 16), the fixed 32 and its fields', async () => {
+  it('bytesDaEscritaPrecoLi: the whole document — its name (each segment + 1, plus 16), the fixed 32 ONCE and its fields, each map inside with its own 32 (by hand: 344)', async () => {
     const db = new FakeDb();
     semear(db, 'C1', RUN_A);
     const e = await estadoDeC1(db);
     e.contar('validos');
     const w = e.escritas().find((x) => x.ref.path === raiz('C1'));
     if (w === undefined || w.tipo === 'apagar') throw new Error('sem escrita da raiz');
-    const nome = 'sincPrecoLojaIntegrada'.length + 1 + 'C1'.length + 1 + 16;
-    expect(bytesDaEscritaPrecoLi(w)).toBe(nome + 32 + bytesArmazenadosLi(w.dados));
+    // The name: 'sincPrecoLojaIntegrada' 23, 'C1' 3, plus 16.
+    const nome = 23 + 3 + 16;
+    // `execucaoPreco` (14) and its map: `execucaoId` 11 + RUN_A (26 + 1); `tabelas` 8 + the map
+    // { `normal` 7 + 'tab-n' 6, `promocional` 12 + null 1, + 32 }; `amostras` 9 + {} 32;
+    // `contadores` 11 + { `validos` 8 + 8, + 32 }; `candidatos` 11 + [] 0; `mantidos` 9 + [] 0;
+    // and the map's own 32.
+    const execucaoPreco =
+      14 + (11 + 27 + (8 + (13 + 13 + 32)) + (9 + 32) + (11 + (16 + 32)) + 11 + 9 + 32);
+    expect(RUN_A).toHaveLength(26);
+    expect(execucaoPreco).toBe(270);
+    expect(bytesDaEscritaPrecoLi(w)).toBe(nome + execucaoPreco + 32);
+    expect(bytesDaEscritaPrecoLi(w)).toBe(344);
   });
 
   it('conterBytesDoLotePrecoLi: in run order, EXACTLY the budget fits; one byte under drops the conta that passes it, whose root still counts', async () => {
@@ -697,7 +708,7 @@ describe('the ROOT as Firestore will STORE it, and the end that counts what foll
     c1.amostrar('retido', [`p-${'x'.repeat(1000)}`]);
     const w = c1.escritasDaRaiz()[0];
     if (w === undefined) throw new Error('sem escrita da raiz');
-    const guardados = bytesArmazenadosLi({
+    const guardados = bytesDosCamposLi({
       enviadosPreco: ENVIADOS,
       ultimoReconcilePreco: ULTIMO_ANTERIOR,
       reconcilePreco: CURSOR_ANTERIOR,
@@ -749,7 +760,7 @@ describe('the ROOT as Firestore will STORE it, and the end that counts what foll
       'ultimoReconcilePreco',
     ]);
     expect(c1.bytesDaRaizPendente()).toBe(
-      bytesDaEscritaPrecoLi(w) + bytesArmazenadosLi({ enviadosPreco: ENVIADOS }),
+      bytesDaEscritaPrecoLi(w) + bytesDosCamposLi({ enviadosPreco: ENVIADOS }),
     );
   });
 
