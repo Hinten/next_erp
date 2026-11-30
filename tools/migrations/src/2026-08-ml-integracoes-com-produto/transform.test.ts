@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   asStringArray,
   contaIdFromRef,
+  contaRefEfetivaDaVariacao,
   normalizarCaminho,
   planContaOuterRefBackfill,
   planIntegracoesComProduto,
@@ -115,6 +116,52 @@ describe('planContaOuterRefBackfill', () => {
 
   it('skips an unparseable parent ref instead of writing junk', () => {
     expect(planContaOuterRefBackfill(undefined, 'integracao')).toBeNull();
+  });
+});
+
+describe('contaRefEfetivaDaVariacao', () => {
+  const PAI_A = `integracao/${ML_A}`;
+  const conta = (armazenado: unknown, pai: string | null) =>
+    contaIdFromRef(contaRefEfetivaDaVariacao(armazenado, pai));
+
+  it('falls back to the parent for every "absent" stored shape — the same conta a stored canonical ref names', () => {
+    const daPropria = conta(`documents/integracao/${ML_A}`, null);
+    expect(daPropria).toBe(ML_A);
+    for (const ausente of [undefined, null, '', 42, true, { path: 'x' }]) {
+      expect(conta(ausente, PAI_A)).toBe(daPropria);
+    }
+  });
+
+  it('near-miss: a NON-EMPTY unparseable child string is kept, never replaced by the parent', () => {
+    expect(contaRefEfetivaDaVariacao('produtos/X', PAI_A)).toBe('produtos/X');
+    expect(conta('produtos/X', PAI_A)).toBeNull();
+    expect(conta('integracao', PAI_A)).toBeNull();
+  });
+
+  it("near-miss: the child's own conta wins over a different parent conta", () => {
+    expect(conta(`integracao/${ML_B}`, PAI_A)).toBe(ML_B);
+  });
+
+  it('resolves to no conta when neither the child nor the parent names one', () => {
+    expect(contaRefEfetivaDaVariacao(undefined, null)).toBeNull();
+    expect(contaRefEfetivaDaVariacao('', null)).toBeNull();
+  });
+
+  it('whenever the backfill fires, membership resolves to the conta it writes', () => {
+    const pais = [PAI_A, `documents/integracao/${ML_B}`, 'integracao', null];
+    for (const armazenado of [undefined, null, '', 42, `integracao/${ML_A}`, 'produtos/X']) {
+      for (const pai of pais) {
+        const novoRef = planContaOuterRefBackfill(armazenado, pai);
+        if (novoRef == null) continue;
+        expect(conta(armazenado, pai)).toBe(contaIdFromRef(novoRef));
+      }
+    }
+    // Not vacuous: the `''` row is exactly the one the old `raw ?? pai` chain
+    // got wrong — it backfills ML_A yet resolved to no conta.
+    const antiga = (armazenado: unknown, pai: string | null) => contaIdFromRef(armazenado ?? pai);
+    expect(planContaOuterRefBackfill('', PAI_A)).toBe(`documents/integracao/${ML_A}`);
+    expect(antiga('', PAI_A)).toBeNull();
+    expect(conta('', PAI_A)).toBe(ML_A);
   });
 });
 

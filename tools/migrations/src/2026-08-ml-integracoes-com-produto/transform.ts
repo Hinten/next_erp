@@ -107,6 +107,33 @@ export function planContaOuterRefBackfill(
 }
 
 /**
+ * The conta ref a `variacaoMercadoLivre` link counts under for MEMBERSHIP — the
+ * child's own `contaOuterRef` when it holds a non-empty string, else the parent
+ * link's.
+ *
+ * The presence test is the SAME one {@link planContaOuterRefBackfill} uses to
+ * decide that the field is missing, so whatever the backfill writes, membership
+ * already resolves to that conta in the same run. It is also the test
+ * `resolverContaRefDaVariacao` (apps/mercado-livre, the trigger side) applies
+ * before its parent-link fallback — `transform.test.ts` pins the stored shapes
+ * on which the two must agree, since `apps/*` cannot be imported from here.
+ *
+ * ⚠️ Not `raw ?? contaRefDoPai`: `??` stops at `''` and at any non-nullish
+ * non-string, both of which resolve to no conta, so the script would backfill
+ * conta C and in the same run plan to REMOVE C from the child produto (#17 of
+ * the scan audit). And not "fall back whenever the child's value fails to
+ * parse" either: a NON-EMPTY unparseable string is kept as-is (→ no conta), as
+ * the trigger does; falling back there would add a conta the trigger's survivor
+ * scan does not count.
+ */
+export function contaRefEfetivaDaVariacao(
+  armazenado: unknown,
+  contaRefDoPai: string | null,
+): string | null {
+  return typeof armazenado === 'string' && armazenado.length > 0 ? armazenado : contaRefDoPai;
+}
+
+/**
  * Strip a leading `documents/` so a stored outer-ref and a live
  * `snapshot.ref.path` can be compared as the same key.
  */
