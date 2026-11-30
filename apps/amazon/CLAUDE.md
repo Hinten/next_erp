@@ -559,9 +559,12 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
 - Order inside a write flow: `lerValvula` FIRST (its two names read once, a snapshot for the
   run), `registrarValvulaAmazon` second (`evento: 'valvula'`), then `decidirLote` per batch and
   `decidirAlvo` per member. Every TASK reads its pair FIRST on every dispatch, before any read.
-  Under `off` the stock, price, scheduling and feed tasks read nothing; the NF-e task reads on to
-  P6 and raises `envio-nao-ligado` there, and its verification never consults the valve (a flip
-  never ends a chain that submitted). An enqueue-only surface never reads a pair (the NF-e re-drive, the
+  Under `off` the stock, price and scheduling tasks and the feed send (`feed-enviar`) read
+  nothing. A feed already submitted still finishes: the core's result, uncertain-wait and
+  recovery handlers (`feeds/{resultadoFeed,incertoFeed,recuperarFeed}.ts`) read no write valve,
+  so a flip never strands a submitted feed or its lease; never add a valve check there (only a
+  provider's own re-send step reads one, e.g. stock's recovery delta). The NF-e task reads on to P6 and raises `envio-nao-ligado` there, and its
+  verification never consults the valve (a flip never ends a chain that submitted). An enqueue-only surface never reads a pair (the NF-e re-drive, the
   scheduling entries, the manual stock push, the price routes): no App Hosting code reads the
   stock or price pair or the preview flag (`estrutura.test.ts`). The label route alone reads one
   (the scheduling pair, once per print, after the read switch and before any Firestore read); the
