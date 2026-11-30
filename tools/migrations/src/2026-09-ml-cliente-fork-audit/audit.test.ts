@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { MigrationArgError, type MigrationContext } from '../runner';
-import { run } from './audit';
+import { CAMPOS_DO_CLIENTE, CAMPOS_DO_MIRROR, CAMPOS_DO_PEDIDO, run } from './audit';
 
 /**
  * ⚠️ This suite exists because an audit script is written once and RUN once,
@@ -36,14 +36,79 @@ function ref(path: string): FakeRef {
   };
 }
 
-function snap(path: string, dados: Dados | undefined) {
+function ehMapa(v: unknown): v is Dados {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * A dotted field read, as `DocumentSnapshot.get` does it: `undefined` as soon as
+ * a segment is missing or its parent is not a map.
+ */
+function lerCampo(dados: Dados | undefined, campo: string): unknown {
+  let atual: unknown = dados;
+  for (const seg of campo.split('.')) {
+    if (!ehMapa(atual)) return undefined;
+    atual = atual[seg];
+  }
+  return atual;
+}
+
+/**
+ * What a `select(...)` / `fieldMask` hands back: ONLY the listed (dotted)
+ * fields, nested the way Firestore nests them — `select('buyer.id')` yields
+ * `{ buyer: { id } }`. A listed field that is absent stays absent. `null` means
+ * "no projection" and returns the whole document.
+ */
+function projetar(dados: Dados, campos: readonly string[] | null): Dados {
+  if (campos == null) return dados;
+  const saida: Dados = {};
+  for (const campo of campos) {
+    const valor = lerCampo(dados, campo);
+    if (valor === undefined) continue;
+    const segs = campo.split('.');
+    let alvo = saida;
+    for (const seg of segs.slice(0, -1)) {
+      if (!ehMapa(alvo[seg])) alvo[seg] = {};
+      alvo = alvo[seg] as Dados;
+    }
+    alvo[segs[segs.length - 1]!] = valor;
+  }
+  return saida;
+}
+
+function snap(path: string, bruto: Dados | undefined, campos: readonly string[] | null) {
+  // A projected snapshot of an EXISTING document still exists, even when none of
+  // the listed fields is on it; a missing document stays missing.
+  const dados = bruto === undefined ? undefined : projetar(bruto, campos);
   return {
     id: ref(path).id,
     ref: ref(path),
     exists: dados !== undefined,
     data: () => dados,
-    get: (campo: string) => dados?.[campo],
+    get: (campo: string) => lerCampo(dados, campo),
   };
+}
+
+/** One read the script issued, and the projection it asked for. */
+interface Leitura {
+  readonly via: 'query' | 'getAll';
+  /** The collection (group) id, or `pedidos` for a `getAll`. */
+  readonly alvo: string;
+  /** `null` = the script asked for whole documents. */
+  readonly campos: readonly string[] | null;
+}
+
+interface FakeOpcoes {
+  /**
+   * `false` turns projection OFF — every read returns whole documents. The
+   * baseline the projected run is compared against.
+   */
+  readonly projetar?: boolean;
+  /**
+   * Rewrites the projection the SCRIPT asked for before it is applied — the
+   * near-miss hook: drop one field and prove the verdict changes.
+   */
+  readonly alterarProjecao?: (campos: readonly string[]) => readonly string[];
 }
 
 class FakeDb {
@@ -51,16 +116,31 @@ class FakeDb {
   readonly docs = new Map<string, Dados>();
   /** Every `.get()` issued, so a page-boundary regression is visible. */
   queries = 0;
+  /** Every read with the projection the script REQUESTED (before any rewrite). */
+  readonly leituras: Leitura[] = [];
+
+  constructor(private readonly opcoes: FakeOpcoes = {}) {}
 
   seed(path: string, dados: Dados): void {
     this.docs.set(path, dados);
   }
 
-  private query(filtrar: (path: string) => boolean) {
+  /** The projection actually applied, after the options had their say. */
+  private aplicada(pedida: readonly string[] | null): readonly string[] | null {
+    if (pedida == null || this.opcoes.projetar === false) return null;
+    return this.opcoes.alterarProjecao ? this.opcoes.alterarProjecao(pedida) : pedida;
+  }
+
+  private query(alvo: string, filtrar: (path: string) => boolean) {
     const self = this;
     let limite: number | null = null;
     let depois: string | null = null;
+    let campos: readonly string[] | null = null;
     const q = {
+      select: (...fs: string[]) => {
+        campos = fs;
+        return q;
+      },
       orderBy: () => q,
       limit: (n: number) => {
         limite = n;
@@ -72,10 +152,12 @@ class FakeDb {
       },
       get: async () => {
         self.queries += 1;
+        self.leituras.push({ via: 'query', alvo, campos });
+        const aplicada = self.aplicada(campos);
         let paths = [...self.docs.keys()].filter(filtrar).sort();
         if (depois != null) paths = paths.filter((p) => p > depois!);
         if (limite != null) paths = paths.slice(0, limite);
-        const docs = paths.map((p) => snap(p, self.docs.get(p)));
+        const docs = paths.map((p) => snap(p, self.docs.get(p), aplicada));
         return { empty: docs.length === 0, size: docs.length, docs };
       },
     };
@@ -84,7 +166,7 @@ class FakeDb {
 
   collection(nome: string) {
     // Top-level collection: exactly two path segments, first one matching.
-    return this.query((p) => {
+    return this.query(nome, (p) => {
       const s = p.split('/');
       return s.length === 2 && s[0] === nome;
     });
@@ -92,7 +174,7 @@ class FakeDb {
 
   collectionGroup(nome: string) {
     // Any depth, as long as the collection segment (second-to-last) matches.
-    return this.query((p) => {
+    return this.query(nome, (p) => {
       const s = p.split('/');
       return s.length >= 2 && s[s.length - 2] === nome;
     });
@@ -102,9 +184,20 @@ class FakeDb {
     return ref(path);
   }
 
-  async getAll(...refs: FakeRef[]) {
+  /**
+   * `getAll(...refs, readOptions?)`, as the Admin SDK takes it: a trailing plain
+   * object without a `path` is the `ReadOptions`, never a ref.
+   */
+  async getAll(...args: (FakeRef | { fieldMask?: string[] })[]) {
     this.queries += 1;
-    return refs.map((r) => snap(r.path, this.docs.get(r.path)));
+    const ultimo = args[args.length - 1];
+    const temOpcoes = ultimo !== undefined && !('path' in ultimo);
+    const refs = (temOpcoes ? args.slice(0, -1) : args) as FakeRef[];
+    const campos = temOpcoes ? ((ultimo as { fieldMask?: string[] }).fieldMask ?? null) : null;
+    const alvos = new Set(refs.map((r) => r.parent.id));
+    this.leituras.push({ via: 'getAll', alvo: [...alvos].join(','), campos });
+    const aplicada = this.aplicada(campos);
+    return refs.map((r) => snap(r.path, this.docs.get(r.path), aplicada));
   }
 }
 
@@ -343,5 +436,203 @@ describe('ml-cliente-fork audit — the walk', () => {
     expect(resumo.docsScanned).toBe(1);
     expect(linhas).toHaveLength(1);
     expect(linhas[0]?.kind).toBe('ok');
+  });
+});
+
+/* ------------------------------- projections ------------------------------- */
+
+/**
+ * Bulk that a projection must drop: what makes an `orderML` mirror and a pedido
+ * multi-KiB in production. Seeded on every fixture below so a broken projection
+ * is visible as data, not only as a verdict.
+ */
+const PESO_MIRROR = {
+  order_items: [{ item: { id: 'MLB1', title: 'x' }, quantity: 2 }],
+  payments: [{ id: 1, total_paid_amount: 10 }],
+  shipping: { id: 42 },
+};
+const PESO_PEDIDO = { itens: { a: { qtd: 1 } }, historicoEstadoPedido: [{ data: 1 }] };
+
+/**
+ * Every verdict the walk can reach, plus the read-shape edge cases (legacy bare
+ * outerRef, padded stored id, a pack, a non-map `buyer`). The projected run must
+ * reproduce the whole-document run row for row.
+ */
+function seedTodosOsKinds(fake: FakeDb): void {
+  const pedido = (id: string, outerRef: string | null) =>
+    fake.seed(`pedidos/${id}`, { clientePedidoOuterRef: outerRef, ...PESO_PEDIDO });
+  const mirror = (pedidoId: string, n: number, buyer: unknown) =>
+    fake.seed(`pedidos/${pedidoId}/orderML/${n}`, { buyer, ...PESO_MIRROR });
+  const cliente = (id: string, idMl: unknown) =>
+    fake.seed(`clientes/${id}`, { idMercadoLivre: idMl, nome: 'n', telefone: '+55' });
+
+  // ok
+  cliente('cli-ok', String(BUYER));
+  pedido('ped-ok', 'documents/clientes/cli-ok');
+  mirror('ped-ok', 1, { id: BUYER, nickname: 'NICK' });
+  // ok via the legacy bare outerRef
+  cliente('cli-legado', '444');
+  pedido('ped-legado', 'clientes/cli-legado');
+  mirror('ped-legado', 1, { id: 444 });
+  // ok as a pack: three mirrors, one buyer
+  cliente('cli-pack', '555');
+  pedido('ped-pack', 'documents/clientes/cli-pack');
+  for (const n of [1, 2, 3]) mirror('ped-pack', n, { id: 555 });
+  // fork, onto a PADDED stored owner
+  cliente('cli-padded', '  666  ');
+  cliente('cli-vazio', null);
+  pedido('ped-fork', 'documents/clientes/cli-vazio');
+  mirror('ped-fork', 1, { id: 666 });
+  // dono-duplicado
+  cliente('cli-dup-a', '777');
+  cliente('cli-dup-b', '777');
+  pedido('ped-dup', 'documents/clientes/cli-dup-a');
+  mirror('ped-dup', 1, { id: 777 });
+  // nao-carimbado
+  pedido('ped-novo', 'documents/clientes/cli-vazio');
+  mirror('ped-novo', 1, { id: 888 });
+  // cliente-com-outro-id
+  cliente('cli-outro', '999');
+  pedido('ped-outro', 'documents/clientes/cli-outro');
+  mirror('ped-outro', 1, { id: 1000 });
+  // pedido-ausente: orphan mirror, no parent
+  mirror('ped-orfao', 1, { id: BUYER });
+  // pedido-sem-cliente
+  pedido('ped-sem-cli', null);
+  mirror('ped-sem-cli', 1, { id: BUYER });
+  // cliente-ausente
+  pedido('ped-cli-sumiu', 'documents/clientes/cli-apagado');
+  mirror('ped-cli-sumiu', 1, { id: BUYER });
+  // sem-buyer-id: absent, null, and a non-map `buyer`
+  pedido('ped-sem-buyer', 'documents/clientes/cli-ok');
+  mirror('ped-sem-buyer', 1, {});
+  pedido('ped-buyer-null', 'documents/clientes/cli-ok');
+  mirror('ped-buyer-null', 1, null);
+  pedido('ped-buyer-str', 'documents/clientes/cli-ok');
+  mirror('ped-buyer-str', 1, 'abc');
+  // buyer-id-inseguro
+  pedido('ped-inseguro', 'documents/clientes/cli-ok');
+  mirror('ped-inseguro', 1, { id: 2 ** 53 + 2 });
+  // buyers-divergentes
+  pedido('ped-diverge', 'documents/clientes/cli-ok');
+  mirror('ped-diverge', 1, { id: BUYER });
+  mirror('ped-diverge', 2, { id: 123 });
+}
+
+async function rodar(opcoes: FakeOpcoes) {
+  const fake = new FakeDb(opcoes);
+  seedTodosOsKinds(fake);
+  const { ctx: c, linhas } = ctx(fake);
+  const resumo = await run(c);
+  return { fake, linhas, resumo, porPath: new Map(linhas.map((l) => [l.path, l])) };
+}
+
+describe('ml-cliente-fork audit — projections', () => {
+  it('asks for exactly one field per document, on EVERY read', async () => {
+    // The lists are pinned literally: a list that grows back to whole documents
+    // (or silently loses its field) is what this test catches; a field the loop
+    // reads without its list is what the near-misses below catch.
+    expect([...CAMPOS_DO_CLIENTE]).toEqual(['idMercadoLivre']);
+    expect([...CAMPOS_DO_MIRROR]).toEqual(['buyer.id']);
+    expect([...CAMPOS_DO_PEDIDO]).toEqual(['clientePedidoOuterRef']);
+
+    const { fake } = await rodar({});
+    const porAlvo = (alvo: string) => fake.leituras.filter((l) => l.alvo === alvo);
+    expect(porAlvo('clientes').length).toBeGreaterThan(0);
+    expect(porAlvo('orderML').length).toBeGreaterThan(0);
+    expect(porAlvo('pedidos').length).toBeGreaterThan(0);
+    // No read of any other shape, and none unprojected.
+    expect(fake.leituras).toHaveLength(
+      porAlvo('clientes').length + porAlvo('orderML').length + porAlvo('pedidos').length,
+    );
+    for (const l of porAlvo('clientes')) {
+      expect(l).toMatchObject({ via: 'query', campos: ['idMercadoLivre'] });
+    }
+    for (const l of porAlvo('orderML')) {
+      expect(l).toMatchObject({ via: 'query', campos: ['buyer.id'] });
+    }
+    for (const l of porAlvo('pedidos')) {
+      expect(l).toMatchObject({ via: 'getAll', campos: ['clientePedidoOuterRef'] });
+    }
+  });
+
+  it('the fake really projects: the bulk is gone, the one field is nested', async () => {
+    // Without this the equivalence test below would pass against a fake that
+    // ignores `select`, proving nothing.
+    const fake = new FakeDb();
+    seedTodosOsKinds(fake);
+    const espelhos = await fake.collectionGroup('orderML').select('buyer.id').get();
+    const ok = espelhos.docs.find((d) => d.ref.path === 'pedidos/ped-ok/orderML/1');
+    expect(ok?.data()).toEqual({ buyer: { id: BUYER } });
+    // A sibling of the projected leaf is dropped too, not only the top-level bulk.
+    expect(ok?.get('buyer.nickname')).toBeUndefined();
+
+    const [pedidoOk, orfao] = await fake.getAll(
+      fake.doc('pedidos/ped-ok'),
+      fake.doc('pedidos/ped-orfao'),
+      { fieldMask: ['clientePedidoOuterRef'] },
+    );
+    expect(pedidoOk?.data()).toEqual({ clientePedidoOuterRef: 'documents/clientes/cli-ok' });
+    // A field mask does not resurrect a deleted pedido.
+    expect(orfao?.exists).toBe(false);
+  });
+
+  it('the projection changes NO verdict: every kind, row for row', async () => {
+    const inteiro = await rodar({ projetar: false });
+    const projetado = await rodar({});
+
+    expect(projetado.linhas).toEqual(inteiro.linhas);
+    expect(projetado.resumo).toEqual(inteiro.resumo);
+
+    // Not vacuous: the fixture reaches every verdict the predicate has.
+    expect(new Set(projetado.linhas.map((l) => l.kind))).toEqual(
+      new Set([
+        'ok',
+        'fork',
+        'dono-duplicado',
+        'nao-carimbado',
+        'cliente-com-outro-id',
+        'pedido-ausente',
+        'pedido-sem-cliente',
+        'cliente-ausente',
+        'sem-buyer-id',
+        'buyer-id-inseguro',
+        'buyers-divergentes',
+      ]),
+    );
+    const k = (p: string) => projetado.porPath.get(`pedidos/${p}`)?.kind;
+    expect(k('ped-legado')).toBe('ok');
+    expect(k('ped-pack')).toBe('ok');
+    expect(k('ped-fork')).toBe('fork');
+    expect(projetado.porPath.get('pedidos/ped-fork')?.extra).toMatchObject({
+      donos: ['cli-padded'],
+    });
+    expect(k('ped-orfao')).toBe('pedido-ausente');
+    expect(k('ped-buyer-str')).toBe('sem-buyer-id');
+  });
+
+  it('NEAR-MISS: a mirror projection without `buyer.id` reads every buyer as absent', async () => {
+    const { porPath } = await rodar({
+      alterarProjecao: (cs) => cs.map((c) => (c === 'buyer.id' ? 'buyer.nickname' : c)),
+    });
+    expect(porPath.get('pedidos/ped-ok')?.kind).toBe('sem-buyer-id');
+    expect(porPath.get('pedidos/ped-fork')?.kind).toBe('sem-buyer-id');
+  });
+
+  it('NEAR-MISS: a clientes projection without `idMercadoLivre` hides every owner', async () => {
+    const { porPath } = await rodar({
+      alterarProjecao: (cs) => cs.filter((c) => c !== 'idMercadoLivre'),
+    });
+    expect(porPath.get('pedidos/ped-ok')?.kind).toBe('nao-carimbado');
+    expect(porPath.get('pedidos/ped-dup')?.kind).toBe('nao-carimbado');
+  });
+
+  it('NEAR-MISS: a pedido mask without `clientePedidoOuterRef` unlinks every pedido', async () => {
+    const { porPath } = await rodar({
+      alterarProjecao: (cs) => cs.filter((c) => c !== 'clientePedidoOuterRef'),
+    });
+    expect(porPath.get('pedidos/ped-ok')?.kind).toBe('pedido-sem-cliente');
+    // ...while a deleted pedido is still told apart: `exists` is not a field.
+    expect(porPath.get('pedidos/ped-orfao')?.kind).toBe('pedido-ausente');
   });
 });
