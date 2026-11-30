@@ -40,37 +40,54 @@ const CORES = [
 const fakePath = (grupoId: string, varianteId: string): string =>
   `documents/grupoDeVariacoes/${grupoId}/variacoes/${varianteId}`;
 
-export async function seedDevVariacoes(): Promise<{ children: number }> {
-  // grupoDeVariacoes datetimes are millisecondsSinceEpoch INT (#484/#486). The
-  // produto `timestamp`/`ultimaModificacao` ISO writes below are UNMODELED
-  // legacy-wire fields — `produtoSchema` doesn't declare them, so they're
-  // soft-stripped on read; dev-seed color only, not a wire contract.
-  const nowMs = Date.now();
-  const now = new Date().toISOString();
-  const batch = db().batch();
-  const grupos = db().collection('grupoDeVariacoes');
-  const produtos = db().collection('produtos');
+export interface DevVariacoesWrites {
+  grupos: { id: string; data: Record<string, unknown> }[];
+  produtos: { id: string; data: Record<string, unknown> }[];
+}
 
-  batch.set(grupos.doc(TAMANHOS_ID), {
-    nome: 'Tamanhos Dev',
-    codigo: 'tamanhos',
-    ordem: 1,
-    tipo: 1,
-    permiteFotos: false,
-    variacoesIds: TAMANHOS.map((v) => v.id),
-    variacoes: TAMANHOS.map((v) => ({ ...v, timestamp: nowMs })),
-    timestamp: nowMs,
-  });
-  batch.set(grupos.doc(CORES_ID), {
-    nome: 'Cores Dev',
-    codigo: 'cores',
-    ordem: 2,
-    tipo: 2,
-    permiteFotos: true,
-    variacoesIds: CORES.map((v) => v.id),
-    variacoes: CORES.map((v) => ({ ...v, timestamp: nowMs })),
-    timestamp: nowMs,
-  });
+/**
+ * Pure builder for every doc this seed writes. `nowMs` is the ONE clock read;
+ * every datetime below is that ms-epoch INT.
+ *
+ * ⚠️ produto `timestamp`/`ultimaModificacao` are `millisSinceEpoch` in
+ * `produtoSchema` (ms INT, like grupoDeVariacoes #484/#486). They used to be
+ * written here as ISO strings under a comment calling them undeclared — stale
+ * since the datetime standardisation. The tolerant reader coerced the string, so
+ * nothing failed, but Firestore orders by TYPE first (numbers < strings): under
+ * `orderBy('ultimaModificacao','desc')` every string-stamped seed doc outranked
+ * every real produto, pinning `Camiseta Dev` atop /produtos and freezing the
+ * TableView update monitor (`orderBy desc limit 1` over all produtos) on a seed
+ * doc, blind to real edits. A numeric range filter never matched them either.
+ */
+export function buildDevVariacoesWrites(nowMs: number): DevVariacoesWrites {
+  const grupos = [
+    {
+      id: TAMANHOS_ID,
+      data: {
+        nome: 'Tamanhos Dev',
+        codigo: 'tamanhos',
+        ordem: 1,
+        tipo: 1,
+        permiteFotos: false,
+        variacoesIds: TAMANHOS.map((v) => v.id),
+        variacoes: TAMANHOS.map((v) => ({ ...v, timestamp: nowMs })),
+        timestamp: nowMs,
+      },
+    },
+    {
+      id: CORES_ID,
+      data: {
+        nome: 'Cores Dev',
+        codigo: 'cores',
+        ordem: 2,
+        tipo: 2,
+        permiteFotos: true,
+        variacoesIds: CORES.map((v) => v.id),
+        variacoes: CORES.map((v) => ({ ...v, timestamp: nowMs })),
+        timestamp: nowMs,
+      },
+    },
+  ];
 
   const parentNome = 'Camiseta Dev';
   const parentSku = 'CAMDEV';
@@ -103,39 +120,55 @@ export async function seedDevVariacoes(): Promise<{ children: number }> {
     videos: null,
     anexos: null,
     fotosArquivosIds: [],
-    ultimaModificacao: now,
-    timestamp: now,
+    ultimaModificacao: nowMs,
+    timestamp: nowMs,
   };
 
-  batch.set(produtos.doc(PARENT_ID), {
-    ...produtoBase,
-    nome: parentNome,
-    sku: parentSku,
-    paiId: null,
-    ordem: null,
-    grupoDeVariacoesUid: [TAMANHOS_ID, CORES_ID],
-    variacoesUid: allUids,
-  });
+  const produtos: DevVariacoesWrites['produtos'] = [
+    {
+      id: PARENT_ID,
+      data: {
+        ...produtoBase,
+        nome: parentNome,
+        sku: parentSku,
+        paiId: null,
+        ordem: null,
+        grupoDeVariacoesUid: [TAMANHOS_ID, CORES_ID],
+        variacoesUid: allUids,
+      },
+    },
+  ];
 
   // 6 children — Cartesian (Tamanhos × Cores), group-major order.
   let ordem = 0;
   for (const tam of TAMANHOS) {
     for (const cor of CORES) {
-      batch.set(produtos.doc(`dev-camiseta-${tam.id}-${cor.id}`), {
-        ...produtoBase,
-        nome: `${parentNome} ${tam.nome} ${cor.nome}`,
-        sku: `${parentSku}${tam.codigo}${cor.codigo}`,
-        paiId: PARENT_ID,
-        ordem,
-        grupoDeVariacoesUid: null,
-        variacoesUid: [fakePath(TAMANHOS_ID, tam.id), fakePath(CORES_ID, cor.id)],
+      produtos.push({
+        id: `dev-camiseta-${tam.id}-${cor.id}`,
+        data: {
+          ...produtoBase,
+          nome: `${parentNome} ${tam.nome} ${cor.nome}`,
+          sku: `${parentSku}${tam.codigo}${cor.codigo}`,
+          paiId: PARENT_ID,
+          ordem,
+          grupoDeVariacoesUid: null,
+          variacoesUid: [fakePath(TAMANHOS_ID, tam.id), fakePath(CORES_ID, cor.id)],
+        },
       });
       ordem += 1;
     }
   }
 
+  return { grupos, produtos };
+}
+
+export async function seedDevVariacoes(): Promise<{ children: number }> {
+  const { grupos, produtos } = buildDevVariacoesWrites(Date.now());
+  const batch = db().batch();
+  for (const g of grupos) batch.set(db().collection('grupoDeVariacoes').doc(g.id), g.data);
+  for (const p of produtos) batch.set(db().collection('produtos').doc(p.id), p.data);
   await batch.commit();
-  return { children: ordem };
+  return { children: produtos.length - 1 };
 }
 
 export async function cleanupDevVariacoes(): Promise<{ deleted: number }> {

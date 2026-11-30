@@ -1,5 +1,5 @@
-import { deleteDocumentSubtree } from '@delfrance/data/admin';
 import { db } from './admin';
+import { deleteSubtreesOrThrow } from './subtree-cleanup';
 import { DEV_INTEGRACAO_ID } from './seed-filiais-dev';
 import { DEV_OPERACAO_ID } from './seed-operacoes-dev';
 import { DEV_ENDERECO_ID } from './seed-enderecos-dev';
@@ -526,30 +526,40 @@ export async function seedDevPedidos(): Promise<{ created: number }> {
 }
 
 export async function cleanupDevPedidos(): Promise<{ deleted: number }> {
-  let deleted = 0;
-  const writer = db().bulkWriter();
-  try {
-    for (const id of devPedidoIds()) {
-      // Delete the pedido and its ENTIRE subtree. Firestore doesn't cascade
-      // subcollections when the parent doc is deleted, and the pedido schema
-      // declares six (`itens`, `pagamentos`, `historicoEstadoPedido`,
-      // `incidentes`, `frete`, `nfev4`) plus a `nfev4/{nfeId}/cartacorrecao`
-      // grandchild — a hardcoded list orphaned everything not in it (#257).
-      // `deleteDocumentSubtree` asks `listCollections()` rather than a name
-      // list, so new subcollections are covered automatically AND it avoids
-      // `recursiveDelete`'s kindless descendant scan, which Firestore
-      // Enterprise cannot index (#728). Mirrors `cascadeProdutoDeletion` in
-      // apps/functions/src/produtos/onProdutoDeleted.ts.
-      await deleteDocumentSubtree(db(), db().collection('pedidos').doc(id), { writer });
-      deleted += 1;
-    }
-    // The cliente can own an `enderecos` subcollection (the endereço fiscal
-    // stamped on withCliente pedidos) — the same walk sweeps it too.
-    await deleteDocumentSubtree(db(), db().collection('clientes').doc(CLIENTE_ID), { writer });
-  } finally {
-    await writer.close();
-  }
-  return { deleted };
+  const ids = devPedidoIds();
+  // Delete each pedido and its ENTIRE subtree. Firestore doesn't cascade
+  // subcollections when the parent doc is deleted, and the pedido schema
+  // declares six (`itens`, `pagamentos`, `historicoEstadoPedido`,
+  // `incidentes`, `frete`, `nfev4`) plus a `nfev4/{nfeId}/cartacorrecao`
+  // grandchild — a hardcoded list orphaned everything not in it (#257).
+  // `deleteDocumentSubtree` asks `listCollections()` rather than a name
+  // list, so new subcollections are covered automatically AND it avoids
+  // `recursiveDelete`'s kindless descendant scan, which Firestore
+  // Enterprise cannot index (#728). Mirrors `cascadeProdutoDeletion` in
+  // apps/functions/src/produtos/onProdutoDeleted.ts.
+  //
+  // The cliente can own an `enderecos` subcollection (the endereço fiscal
+  // stamped on withCliente pedidos) — the same walk sweeps it too.
+  //
+  // `deleteSubtreesOrThrow` reads every report AFTER the shared writer
+  // flushes and throws on any failed delete, so `--clean` can no longer log
+  // "removed N" and exit 0 over a subtree that is still there.
+  //
+  // ⚠️ Expected residual, by design: ONE `historicoDeModificacoes`
+  // kind:'delete' tombstone per pedido survives each clean. `onPedidoChanged`
+  // writes it AFTER the parent delete commits — i.e. after this walk — and
+  // pedidos deliberately have no delete cascade (the tombstone IS the audit
+  // record). Trigger latency is unbounded, so no timed second pass can
+  // guarantee it; the next seed re-creates the pedido on top of it.
+  await deleteSubtreesOrThrow(
+    db(),
+    [
+      ...ids.map((id) => db().collection('pedidos').doc(id)),
+      db().collection('clientes').doc(CLIENTE_ID),
+    ],
+    'seed-pedidos-dev',
+  );
+  return { deleted: ids.length };
 }
 
 const isDirectInvocation =

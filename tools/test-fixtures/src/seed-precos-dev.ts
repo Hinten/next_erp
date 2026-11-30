@@ -103,11 +103,13 @@ export async function seedDevPrecos(): Promise<{ produtosPatched: number }> {
       [VAREJO_ID]: { valor: 25 },
       [INATIVA_ID]: { valor: 19.9 },
     };
-    batch.update(parent.ref, { custo: 10, precos });
+    // Re-stamp `ultimaModificacao` (ms INT, as ObjectView's saveRecord does) so
+    // the TableView update monitor sees the price patch.
+    batch.update(parent.ref, { custo: 10, precos, ultimaModificacao: now });
     produtosPatched += 1;
     const children = await db().collection('produtos').where('paiId', '==', PARENT_ID).get();
     children.docs.forEach((d) => {
-      batch.update(d.ref, { custo: 10, precos });
+      batch.update(d.ref, { custo: 10, precos, ultimaModificacao: now });
       produtosPatched += 1;
     });
   }
@@ -125,9 +127,13 @@ export async function cleanupDevPrecos(): Promise<{ deleted: number }> {
   }
   const parent = await db().collection('produtos').doc(PARENT_ID).get();
   if (parent.exists) {
-    batch.update(parent.ref, { custo: null, precos: null });
+    // produto `ultimaModificacao` is ms since epoch — re-stamped like the seed.
+    const now = Date.now();
+    batch.update(parent.ref, { custo: null, precos: null, ultimaModificacao: now });
     const children = await db().collection('produtos').where('paiId', '==', PARENT_ID).get();
-    children.docs.forEach((d) => batch.update(d.ref, { custo: null, precos: null }));
+    children.docs.forEach((d) =>
+      batch.update(d.ref, { custo: null, precos: null, ultimaModificacao: now }),
+    );
   }
   await batch.commit();
   return { deleted };
