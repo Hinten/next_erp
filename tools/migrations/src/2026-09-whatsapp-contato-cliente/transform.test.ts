@@ -4,6 +4,8 @@ import {
   fingerprint,
   fingerprintStreamed,
   hash,
+  maxOf,
+  minOf,
   stableJson,
   stableJsonParts,
   phoneIdentityId,
@@ -347,15 +349,28 @@ describe('WhatsApp migration plan', () => {
       '02d645ccbd5a14f1977d1b800ecd68305ecb37f1d5d72d5eb13829e317aa1218',
     );
   });
-  it('a single endpoint with 200k inbound messages has no spread-argument ceiling', () => {
-    const messages = Array.from({ length: 200_000 }, (_, i) =>
-      doc(`chat/a/mensagem/m${String(i).padStart(6, '0')}`, mensagem({ timestamp: T + i })),
+  // The ceiling lives in the fold, so it is pinned on the fold: a 500k-element
+  // array (past Math.max(...xs)'s ~120k spread limit) costs milliseconds here,
+  // where a 200k-document plan took >60 s on the CI runner.
+  it('maxOf / minOf have no spread-argument ceiling', () => {
+    const xs = Array.from({ length: 500_000 }, (_, i) => T + ((i * 7919) % 500_000));
+    expect(maxOf(xs)).toBe(T + 499_999);
+    expect(minOf(xs)).toBe(T);
+    // Near-miss: NaN still propagates, exactly as it did through the spread.
+    expect(maxOf([1, Number.NaN, 3])).toBeNaN();
+  });
+  it('ultimaMensagemEm is the max over all of an endpoint’s inbound messages', () => {
+    const messages = Array.from({ length: 2_000 }, (_, i) =>
+      doc(
+        `chat/a/mensagem/m${String(i).padStart(6, '0')}`,
+        mensagem({ timestamp: T + ((i * 7) % 2_000) }),
+      ),
     );
     const result = plan([doc('chat/a', conversa()), ...messages]);
     expect(written(result, 'chat/a')?.whatsappDestino).toMatchObject({
-      ultimaMensagemEm: T + 199_999,
+      ultimaMensagemEm: T + 1_999,
     });
-  }, 60_000);
+  });
 
   it('keeps sources and before as fingerprints of exactly the inventoried data', () => {
     const chatA = conversa();

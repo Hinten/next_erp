@@ -152,8 +152,8 @@ const ms = (value: unknown): number | null => coerceToMillis(value);
  * past ~120k on Node 22; a fold has no such ceiling. NaN still propagates, as
  * it did through the spread. Callers guard the empty case.
  */
-const maxOf = (xs: readonly number[]): number => xs.reduce((a, b) => Math.max(a, b));
-const minOf = (xs: readonly number[]): number => xs.reduce((a, b) => Math.min(a, b));
+export const maxOf = (xs: readonly number[]): number => xs.reduce((a, b) => Math.max(a, b));
+export const minOf = (xs: readonly number[]): number => xs.reduce((a, b) => Math.min(a, b));
 
 /** `chat/<id>/…` with at least one more segment → `<id>`; anything else → null. */
 function chatIdOfDescendant(path: string): string | null {
