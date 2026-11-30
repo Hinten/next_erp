@@ -53,15 +53,19 @@
  *    closure (the stock producer's root seen as a leaf) reaches no context loader, park, pacer,
  *    write engine or send run, names no client, calls no `fetch`, and loads the package only
  *    where an allow-list says why;
+ *  - the price TRIGGER (step 13, PR 13-e) calls nothing outside the ERP either: walked with the
+ *    stock trigger's rules, the PRICE producer's root a leaf, its closure reaches no context
+ *    loader, park, pacer, write engine or send run — the price send run banned on top — names no
+ *    client, calls no `fetch`, and loads the package only through the same allow-list;
  *  - the two operator STOCK routes (`ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI`: the manual push
  *    `POST …/enviar-estoque` and the reconcile `POST …/conta/[id]/estoque/reconciliar`, step 12,
  *    PR 12-h) only enqueue: walked with the stock trigger's rules — the App Hosting producer root
  *    `lib/firebase/filasLi.ts` WALKED, not a leaf — plus a ban on every credential module and
  *    `core/contas.ts`, so they read no credential either;
- *  - the app's `getFunctions(` callers are exactly its four composition roots, and each binds only
+ *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock and reads queues, never the writes queue (the
  *    one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
- *    keeps it off);
+ *    keeps it off), and the price root (step 13) the price queue alone;
  *  - the write chokepoint (the write engine's requirement 9, step 7), matched by FULL path in
  *    non-test source: only `core/contextoEscrita.ts` builds a write client; only
  *    `core/escrita.ts` names a package write operation or a write-client method; the write
@@ -569,6 +573,27 @@ const RAIZ_DO_PRODUTOR_DE_ESTOQUE = 'functions/src/agendadorEstoque.ts';
 const RAIZ_DO_PRODUTOR_DE_LEITURA = 'functions/src/agendador.ts';
 
 /**
+ * The PRICE trigger (step 13, PR 13-e): it calls nothing outside the ERP, and may reach nothing a
+ * call needs. Walked with the stock trigger's rules, the PRICE producer's root a leaf, and the
+ * price SEND RUN banned on top (its closure holds the write context, the pacer and the engine).
+ */
+const CAMINHO_DO_GATILHO_DE_PRECO = [
+  'functions/src/onPrecoLojaIntegrada.ts',
+  'lib/lojaIntegrada/preco/gatilhoPreco.ts',
+] as const;
+
+/**
+ * The price queue's producer ROOT (`functions/src/agendadorPreco.ts`), a LEAF of that walk for the
+ * stock root's reason: it binds the Admin SDK's task queue through the reads root's region and
+ * valve readers, so walking into it would put every reads-queue module in the trigger's closure.
+ * What it may do is pinned where it lives (`functions/src/agendadorPreco.test.ts`).
+ */
+const RAIZ_DO_PRODUTOR_DE_PRECO = 'functions/src/agendadorPreco.ts';
+
+/** What the price trigger's closure may additionally never reach: the price send run. */
+const MODULOS_FORA_DO_GATILHO_DE_PRECO = ['lib/lojaIntegrada/preco/processarPreco.ts'];
+
+/**
  * The reconcile's NIGHTLY START and its DEPÓSITO-CHANGE arm (step 12, PR 12-g), and the conta
  * trigger that carries the arm: each enqueues ONE reads-queue task and reads nothing, so none may
  * reach what a Loja Integrada call needs — walked with the stock trigger's rules, both producer
@@ -732,7 +757,7 @@ const ARQUIVO_DO_MOTOR = 'lib/lojaIntegrada/core/escrita.ts';
 const DONOS_DA_ESCRITA: readonly { readonly nome: RegExp; readonly donos: readonly string[] }[] = [
   { nome: /\bcriarClienteEscritaLi\b/, donos: [MODULO_DO_CONTEXTO_DE_ESCRITA] },
   {
-    nome: /\b(?:atualizarObjetoEnvioLi|alterarSituacaoPedidoLi|atualizarEstoqueProdutoLi|lerAntesDeEscreverLi|enviarEscritaLi)\b/,
+    nome: /\b(?:atualizarObjetoEnvioLi|alterarSituacaoPedidoLi|atualizarEstoqueProdutoLi|atualizarPrecoProdutoLi|lerAntesDeEscreverLi|enviarEscritaLi)\b/,
     donos: [ARQUIVO_DO_MOTOR],
   },
   { nome: /\bLiEscritaClient\b/, donos: [MODULO_DO_CONTEXTO_DE_ESCRITA, ARQUIVO_DO_MOTOR] },
@@ -1283,6 +1308,59 @@ describe('lib/lojaIntegrada layout', () => {
   );
 
   it(
+    'the price trigger (step 13, PR 13-e) calls NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch, and the package loaded only for constants',
+    { timeout: 30_000 },
+    () => {
+      const folhas = [RAIZ_DO_PRODUTOR_DE_PRECO, RAIZ_DO_PRODUTOR_DE_ESTOQUE];
+      for (const entrada of CAMINHO_DO_GATILHO_DE_PRECO) {
+        expect(lerDoApp(entrada), entrada).not.toBeNull();
+      }
+      expect(lerDoApp(RAIZ_DO_PRODUTOR_DE_PRECO)).not.toBeNull();
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          CAMINHO_DO_GATILHO_DE_PRECO,
+          lerDoApp,
+          folhas,
+          MODULOS_FORA_DO_GATILHO_DE_PRECO,
+        ),
+      ).toEqual([]);
+      // Anti-vacuity: the walk entered the relevance gate, the conta map and its enumeration, the
+      // tabela fold, the valve, the index constant's module and the producer, and saw its root.
+      const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
+      const fecho = fechoDeImportacoes(CAMINHO_DO_GATILHO_DE_PRECO, ler, resolverAliasDoApp(ler));
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          ...CAMINHO_DO_GATILHO_DE_PRECO,
+          'lib/lojaIntegrada/preco/relevanciaPrecoLi.ts',
+          'lib/lojaIntegrada/preco/mapaTabelasLi.ts',
+          'lib/lojaIntegrada/preco/tabelasLi.ts',
+          'lib/lojaIntegrada/preco/agendadorPreco.ts',
+          'lib/lojaIntegrada/core/contas.ts',
+          'lib/lojaIntegrada/core/valvulas.ts',
+          'lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts',
+          RAIZ_DO_PRODUTOR_DE_PRECO,
+        ]),
+      );
+      // The one package load is the allow-listed one, and it is real.
+      expect(
+        fecho.arquivos.filter((arquivo) =>
+          especificadores(ler(arquivo) ?? '').includes('@delfrance/integrations-loja-integrada'),
+        ),
+      ).toEqual(CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE);
+      // The rules bite: walked by them, the price send run fails on what it reaches — and the ban
+      // on top is what names it.
+      const doEnvio = violacoesDoGatilhoDeEstoque(
+        ['lib/lojaIntegrada/preco/processarPreco.ts'],
+        lerDoApp,
+        folhas,
+        MODULOS_FORA_DO_GATILHO_DE_PRECO,
+      );
+      expect(doEnvio.length).toBeGreaterThan(0);
+      expect(doEnvio).toContain('reaches lib/lojaIntegrada/preco/processarPreco.ts');
+    },
+  );
+
+  it(
     'the reconcile’s nightly start and depósito-change arm (step 12, PR 12-g) call NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch',
     { timeout: 30_000 },
     () => {
@@ -1416,7 +1494,7 @@ describe('lib/lojaIntegrada layout', () => {
   });
 
   it(
-    'the app’s getFunctions( callers are exactly its FOUR composition roots, and each binds only its own queues — the App Hosting root the stock and reads queues, never the writes queue',
+    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock and reads queues, never the writes queue',
     { timeout: 30_000 },
     () => {
       const chamaGetFunctions = (texto: string) =>
@@ -1428,6 +1506,7 @@ describe('lib/lojaIntegrada layout', () => {
           'functions/src/agendador.ts',
           'functions/src/agendadorEscrita.ts',
           'functions/src/agendadorEstoque.ts',
+          'functions/src/agendadorPreco.ts',
           RAIZ_DO_APP_HOSTING,
         ].sort(),
       );
@@ -1454,6 +1533,7 @@ describe('lib/lojaIntegrada layout', () => {
           'lib/lojaIntegrada/notificacoes/agendador.ts',
           'FILA_LEITURA_LI',
         ),
+        FILA_PRECO_LI: valorDaFila('lib/lojaIntegrada/preco/agendadorPreco.ts', 'FILA_PRECO_LI'),
       };
       const filasDe = (codigo: string): string[] =>
         [
@@ -1473,6 +1553,7 @@ describe('lib/lojaIntegrada layout', () => {
         'functions/src/agendador.ts': ['FILA_LEITURA_LI'],
         'functions/src/agendadorEscrita.ts': ['FILA_ESCRITA_LI'],
         'functions/src/agendadorEstoque.ts': ['FILA_ESTOQUE_LI'],
+        'functions/src/agendadorPreco.ts': ['FILA_PRECO_LI'],
         [RAIZ_DO_APP_HOSTING]: ['FILA_ESTOQUE_LI', 'FILA_LEITURA_LI'],
       });
       // ⚠️ The App Hosting SA holds enqueue rights on the WRITES queue anyway (`TASKS_INVOKER_SA`
@@ -1957,6 +2038,12 @@ describe('the guards, on synthetic source', () => {
       "import { atualizarEstoqueProdutoLi } from '@delfrance/integrations-loja-integrada';\n" +
         'await atualizarEstoqueProdutoLi(c, 1001, 5);',
     ],
+    [
+      'a caller of the price write operation',
+      OUTRO,
+      "import { atualizarPrecoProdutoLi } from '@delfrance/integrations-loja-integrada';\n" +
+        'await atualizarPrecoProdutoLi(c, 1001, corpo);',
+    ],
     ['a method reference', OUTRO, 'const ler = contexto.escrita.lerAntesDeEscreverLi;'],
     ['a destructured method', OUTRO, 'const { enviarEscritaLi } = contexto.escrita;'],
     [
@@ -2017,6 +2104,7 @@ describe('the guards, on synthetic source', () => {
         "await atualizarObjetoEnvioLi(c, 801, 'X');\n" +
           "await alterarSituacaoPedidoLi(c, 1, 'pedido_enviado');\n" +
           'await atualizarEstoqueProdutoLi(c, 1001, 5);\n' +
+          'await atualizarPrecoProdutoLi(c, 1001, corpo);\n' +
           'await contexto.escrita.lerAntesDeEscreverLi(p);\n' +
           'type C = LiEscritaClient;',
       ),
