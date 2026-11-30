@@ -438,6 +438,12 @@ operator needs:
     or a document off its schema in the price arm, contained — that conta gets no
     price arm that night and the stock flow is untouched. It needs a code fix if it
     repeats;
+  - `documento-preco-excedido` or `lote-preco-excedido` (ONE ERROR per conta and
+    run): that conta's price state does not fit a commit — one price document past
+    900 000 bytes (the line names it, `raiz` or a bucket id, with its bytes), or the
+    conta's price documents past a commit's 4 MiB price share — so it gets no price
+    arm that night and the stock flow is untouched. It repeats every night until
+    the conta's data shrinks or the bound changes: record the line and raise it;
   - `arma-parada` (ONE WARNING): a valve or a setting changed during the run, and
     that flow was dropped from it.
 

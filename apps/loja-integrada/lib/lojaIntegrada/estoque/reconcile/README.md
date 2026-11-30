@@ -158,8 +158,11 @@ own. At most 400 writes a batch. When the precondition is lost:
    parents phase `pais-preco` after the stock queue phase, and its end runs each conta's stock end
    and price end as one pair (section 14).
 6. ONE end-of-slice checkpoint: the run document (`seq + 1`, the lease extended by 1 h, or
-   released at `fim`) and every per-conta document the slice changed, in ONE batch; then the NAMED
-   continuation `(execucaoId, seq + 1)`, 2 s later — 60 s after a 429 PAUSE of the store phase.
+   released at `fim`) and every per-conta document the slice changed, in ONE batch — past 400
+   per-conta writes, the front of them in earlier batches that only extend the lease, the run
+   document's patch in the last one (with the price arm, every price root too: section 14, "The
+   checkpoint's batches"); then the NAMED continuation `(execucaoId, seq + 1)`, 2 s later — 60 s
+   after a 429 PAUSE of the store phase.
    The release bumps `seq` too, so a late duplicate of a run's last slice is refused.
 
 **The budget.** A slice rides the reads queue beside order intake and the product import, so it is
@@ -494,7 +497,9 @@ snapshot.
 
 The price counters and samples live in the conta's ROOT (`execucaoPreco.contadores`, `.amostras`),
 never in the run document: the stock `ultimoReconcile` never picks one up, and the run document
-keeps the stock's byte budget. `snapshot/paisErp` is reserved: nothing reads or writes it.
+keeps the stock's byte budget. So the root is progress, as the run document's cursor is: it lands
+with the run document's patch or not at all ("The checkpoint's batches" below). `snapshot/paisErp`
+is reserved: nothing reads or writes it.
 
 ### The walk arm (`paginaErpReconcile.ts`, `armaPrecoErp.ts`)
 
@@ -595,19 +600,64 @@ the price roots and makes one uncached contas `getAll` per slice. No new index (
 ### The commit's bytes
 
 That rewrite rides the SAME commit as the stock writes and the run document, and Firestore refuses
-a commit past its 10 MiB request limit whole — on every retry, until the last attempt releases the
-run, stock included. So the price documents of one commit are held to 4 MiB
-(`MAX_BYTES_PRECO_LOTE_RECONCILE_LI`), each counted by Firestore's storage formula: in run order, a
-priced conta whose writes would pass it loses its bucket writes for that slice and its price arm
-for the run — `armaFalhou` and `loteExcedido` counted, ONE ERROR `lote-preco-excedido` — and its
-root still writes. The stock share of the commit is what it was before the price arm. The bytes of
-the largest commit are among the staging measurements.
+a commit whole past its 10 MiB request limit, or past its 1 MiB limit on any ONE document it writes
+— on every retry, until the last attempt releases the run, stock included. So two bounds hold
+before every checkpoint, each document counted by Firestore's storage formula (its name, its
+fields and the fixed 32 bytes), in run order:
+
+- **One document**: none may pass 900 000 bytes (`MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`), the
+  bound the root's own schema already sets for the root, 148 576 bytes under the 1 MiB limit. The
+  store-id partition does not bound a bucket — a skewed id set fills one — so a priced conta with
+  ANY pending price document past it loses its bucket writes for that slice and its price arm for
+  the run — `armaFalhou` and `documentoExcedido` counted, ONE ERROR `documento-preco-excedido` with
+  the document (`raiz` or the bucket id), its bytes and the bound. When that document is the ROOT,
+  it is CUT to what the run needs to know the conta is abandoned — its run, its tabelas and its
+  counters; the samples and the store read's lists emptied — and still written, the same `update`
+  under the slice's own read of it (a cut root that still cannot fit, which only a hand-edited
+  counter map could make, is not written at all). The margin covers what a root `update` keeps
+  without writing it: the store read's cursor and `enviadosPreco`, which no build writes yet.
+- **One commit**: the price documents of one commit are held to 4 MiB
+  (`MAX_BYTES_PRECO_LOTE_RECONCILE_LI`): a priced conta whose writes would pass it loses its bucket
+  writes for that slice and its price arm for the run — `armaFalhou` and `loteExcedido` counted,
+  ONE ERROR `lote-preco-excedido` — and its root still writes.
+
+A conta already abandoned is dropped again silently: ONE ERROR per conta per run. Both bounds are
+decided at the checkpoint, after the slice's units ran, so a price end that ran earlier in the same
+slice keeps what it decided. The stock share of the commit is what it was before the price arm.
+The bytes of the largest commit, and of the largest bucket and root, are among the staging
+measurements.
+
+### The checkpoint's batches
+
+A checkpoint — the end of a slice, or the progress checkpoint before a rethrow — carries at most
+400 per-conta writes beside the run document. Past that, the front of them goes first, in batches
+that only extend the lease, and the run document's patch (its cursor, phase and counters) rides the
+LAST one, so a retry after that last batch failed resumes from the stored cursor and writes again
+what had gone ahead. The price arm keeps its counters, samples and `paisConcluido` in each conta's
+ROOT, so every price root rides that LAST batch with the patch — the price progress lands with the
+cursor or not at all — and only the price buckets may go ahead (`lotesDoCheckpointLi`). With the
+price valve unset there is no price write, and the batches are the stock-only ones. The last batch
+holds at most 400 per-conta writes and the run document — one root per priced conta, so a run with
+more than 400 priced contas fails loud (a `RangeError`) rather than split the roots — and its price
+documents are among the slice's, held to the commit's 4 MiB.
+
+A bucket that went ahead is read back by the retry as this run's, and redone the same: a page
+walked again gives each entry as it did, the carry already taken back re-taken from the entry
+itself (never this run's own target fed back as the previous one), a target cleared with the
+rewrite and set again by the parents phase, which prices only the entries still without one. So
+nothing is counted twice and no target is skipped. ⚠️ What a landed bucket already records is not
+NEW to the retry, so three diagnostic counters can come out LOWER than a run with no failure, never
+higher: `duplicados` (a duplicate formed against an entry of an earlier page) and `paisLidos` /
+`paisAusentes` (a parent whose children's targets all landed is not read again). Every entry,
+target, sample and other counter comes out as a run with no failure gives it, the ERP unchanged in
+between (`despachoReconcile.lotes.preco.test.ts`).
 
 ### Persistence (root `CLAUDE.md` rule 7)
 
-Every price write is tier 1 and rides the slice's ONE batch under the run document's
-`lastUpdateTime`: a price root or bucket `create`d when absent, else `update`d under the slice's
-own read of it. The run document's price fields and counters ride the same patch. No transaction.
+Every price write is tier 1 and rides the slice's checkpoint under the run document's
+`lastUpdateTime` — a root always in its LAST batch, with the patch: a price root or bucket
+`create`d when absent, else `update`d under the slice's own read of it. The run document's price
+fields and counters ride the same patch. No transaction.
 ⚠️ PR 13-f1's is the first build to store a non-null `fasePreco`, which an older take never resets:
 before rolling the functions codebase back past it, clear that field (`functions/DEPLOY.md`, the
 rollback item).

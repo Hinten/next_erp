@@ -469,6 +469,8 @@ dedup, or the declared indexes (the emulator auto-creates every one; `gatilhoPre
 | the nightly with the price valve unset (or `off`, or unrecognised) is the stock-only reconcile, byte for byte  | `../estoque/reconcile/reconcileEstoque.golden.test.ts`                      |
 | a fault in the nightly's price arm leaves every stock write, enqueue, aviso and counter unchanged              | `../estoque/reconcile/reconcilePreco.espelho.test.ts`                       |
 | the both-valve gate, at zero reads; the arms a run carries and drops; the end pair never split                 | `armasReconcile.test.ts`, `despachoReconcile.preco.test.ts` (reconcile)     |
+| a split checkpoint: every price root in its last batch, a retry counts nothing twice and skips no target       | `despachoReconcile.lotes.preco.test.ts`, `estadoPrecoReconcile.test.ts`     |
+| one price document's bound: exactly at it fits, one byte over contains the conta, the stock side unchanged     | `despachoReconcile.lotes.preco.test.ts`, `estadoPrecoReconcile.test.ts`     |
 | the nightly's price arm calls nothing outside the ERP, and rides the reconcile's task path                     | `estrutura.test.ts`                                                         |
 
 ## 13. Deploy, IAM, indexes (listed, owner-run)
@@ -520,14 +522,15 @@ seeded produtos and no token saved:
     its 100 s;
   - the six ERP read-path counters of the run's end line equal the previous stock-only night's;
   - the largest bucket and the price root in bytes, at a recorded entry count, extrapolated
-    linearly (the documents' 1 MiB limit);
+    linearly against the bound of one price document (900 000 bytes, under the 1 MiB limit; no
+    `documento-preco-excedido` ERROR expected);
   - the largest end-of-slice commit in bytes — its stock and its price documents apart — at a
     recorded entry count, extrapolated linearly against Firestore's 10 MiB request limit and the
     price share of one commit (4 MiB; no `lote-preco-excedido` ERROR expected);
   - the write units per KiB for a bucket and for the root;
   - `[loja-integrada/preco] reconcile alvos da conta calculados` once per priced conta,
-    `sincPrecoLojaIntegrada/{conta}.ultimoReconcilePreco` naming the run, and neither an
-    `arma-preco-falhou` nor a `lote-preco-excedido` ERROR.
+    `sincPrecoLojaIntegrada/{conta}.ultimoReconcilePreco` naming the run, and no
+    `arma-preco-falhou`, `documento-preco-excedido` or `lote-preco-excedido` ERROR.
 
 ## 15. Window items
 
@@ -579,6 +582,11 @@ seeded produtos and no token saved:
   section 15).
 - More than 50 linked children of one root in one conta: the first 50 are enqueued and ONE WARNING
   is written; a self-parent root (legacy data) with more than 50 may enqueue 50 with no WARNING.
+- The nightly's price arm (section 17): after a checkpoint split over more than one batch whose last
+  batch failed, the retry can count `duplicados`, `paisLidos` and `paisAusentes` LOWER than a run
+  with no failure, never higher; every entry, target and other counter comes out the same
+  (`../estoque/reconcile/README.md`, "The checkpoint's batches"). A conta a byte bound drops at a
+  checkpoint keeps what its price end decided earlier in that same slice.
 - ⚠️ Until the nightly's store read and queue phase ship (later PRs of step 13; its ERP side alone,
   section 17, enqueues nothing), nothing re-covers a missed event — a task dropped after three
   429/5xx attempts, a period with the valve off, the cases above — except the produto's next event.
@@ -633,9 +641,13 @@ No store call, no enqueue, no new index, rule, TTL, function, queue or schedule.
 A bucket holds about one in 32 of the conta's linked entries, at about 90 bytes each plus about 40
 bytes of carry while the walk runs; the root holds counters and samples. Both are among the staging
 measurements (section 14), and so is the commit they ride: Firestore refuses a commit past 10 MiB
-whole, on every retry, so the price documents of one commit are held to 4 MiB
-(`../estoque/reconcile/README.md`, "The commit's bytes") — a conta past it loses its price arm for
-the night with ONE ERROR `lote-preco-excedido`, and the stock writes keep their commit.
+whole, on every retry, and refuses one past 1 MiB on any document it writes, so the price
+documents of one commit are held to 4 MiB together and to 900 000 bytes each
+(`../estoque/reconcile/README.md`, "The commit's bytes") — a conta past either loses its price
+arm for the night with ONE ERROR (`lote-preco-excedido`, `documento-preco-excedido`), and the
+stock writes keep their commit. When a checkpoint needs more than one batch, every price root
+rides the last one, with the run document's cursor ("The checkpoint's batches"), so a retry
+never counts a page twice nor skips a target.
 
 ### Environment
 
