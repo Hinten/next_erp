@@ -1850,6 +1850,12 @@ export {
   type SituacaoAnuncioForaDaSincronizacao,
 } from './aviso';
 export * from './shared/inicio';
+
+// Firestore's storage formula (the 1 MiB document limit's own measure): the stock reconcile's byte
+// budgets (`apps/loja-integrada`, which adds the Admin SDK's value types) and the import job's size
+// pins in this package's tests. Pure. Not a collection, so no `registry.ts` entry; a star export
+// for the fold-inventory's raw-text reason above.
+export * from './shared/bytesFirestore';
 export {
   mercadoLivreRastreioResultSchema,
   type MercadoLivreRastreioResult,
