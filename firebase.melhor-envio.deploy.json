@@ -5,7 +5,7 @@
     {
       "source": ".deploy/melhor-envio-functions",
       "codebase": "melhor-envio",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs melhor-envio",
         "node apps/melhor-envio/functions/scripts/prepare-deploy.mjs"

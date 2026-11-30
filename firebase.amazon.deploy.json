@@ -5,7 +5,7 @@
     {
       "source": ".deploy/amazon-functions",
       "codebase": "amazon",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs amazon",
         "node apps/amazon/functions/scripts/prepare-deploy.mjs"

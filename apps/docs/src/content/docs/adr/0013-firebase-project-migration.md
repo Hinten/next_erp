@@ -107,7 +107,9 @@ This is an **open decision**, tracked in issue #1115, and it blocks Phase 0 step
 Nothing below is a choice already made — it is the groundwork so the choice can be
 made quickly and once. The location of a Firestore database cannot be changed after
 creation, and an App Hosting backend's region is fixed when the backend is created,
-so this is one of the few items in this ADR with no second attempt.
+so this is one of the few items in this ADR with no second attempt. (The backend's
+Node runtime is also chosen at creation, but that one can be changed later; see
+Phase 3 step 2.)
 
 ⚠️ **Nothing in the codebase may pre-empt it.** No `build.mjs` default, `.env*`
 example, `apphosting.yaml` or workflow moves to a candidate region before #1115 is
@@ -324,6 +326,17 @@ The order is load-bearing.
    are inlined by Next at build time, so this is a rebuild, not an env swap.
    `turbo.json`'s `globalEnv` lists them and should bust the cache; confirm it
    did rather than assuming.
+   ⚠️ **Create each backend on `nodejs24`**:
+   `firebase apphosting:backends:create … --runtime nodejs24`, or pick Node.js
+   24 in the console. Never the versionless `nodejs` ("Not specified"): it
+   switches off automatic base image updates and leaves the Node version to
+   whatever the buildpack resolves. `apphosting.yaml` has no runtime field, so
+   this line is the only place the repo records it, and `.nvmrc`, every
+   `setup-node` step and every functions `runtime` say the same major
+   (`packages/config-eslint/rules/node-runtime-unified.test.js` checks all of
+   them, this line included). Unlike the region, the runtime can be changed
+   later in the backend's Settings tab. The functions in step 1 need nothing
+   extra: each `firebase.<codebase>.deploy.json` already says `nodejs24`.
 3. **Storage CORS.** `cors.json` carries localhost origins only today.
 4. **Re-register webhook and OAuth URLs** with each provider — or repoint DNS, if
    Phase 0 step 7 landed.

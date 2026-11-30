@@ -5,7 +5,7 @@
     {
       "source": "apps/functions",
       "codebase": "storage",
-      "runtime": "nodejs20",
+      "runtime": "nodejs24",
       "ignore": [
         "node_modules",
         ".turbo",

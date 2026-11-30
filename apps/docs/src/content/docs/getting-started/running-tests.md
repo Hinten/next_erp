@@ -10,7 +10,8 @@ Firebase credentials.
 
 ## Prerequisites
 
-- Node 22 (matches CI; the repo's hard minimum is 22).
+- Node 24 (matches CI and `.nvmrc`; `engines.node` is `>=24`, so pnpm refuses to
+  install on an older Node).
 - pnpm 11.2.2 — provided via Corepack: `corepack enable`. Corepack takes the
   version from `packageManager` in the root `package.json`, so never pin one
   yourself; `engines.pnpm` pins the same version for the App Hosting buildpack,
