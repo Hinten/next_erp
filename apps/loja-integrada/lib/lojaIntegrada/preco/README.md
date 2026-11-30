@@ -642,17 +642,16 @@ run (stock `off`) pays the walk itself: one key query per page and its price-mas
 No store call, no enqueue, no new index, rule, TTL, function, queue or schedule.
 
 A bucket holds about one in 32 of the conta's linked entries, at about 150 bytes each as Firestore
-stores them (an entry and its target are maps, and every map carries 32 bytes of its own) plus
-about 100 bytes of carry while the walk runs; the root holds counters and samples. Both are among the staging
-measurements (section 14), and so is the commit they ride: Firestore refuses a commit past 10 MiB
-whole, on every retry, and refuses one past 1 MiB on any document it writes, so the price
-documents of one commit are held to 4 MiB together and to 900 000 bytes each as stored (the
-root with the fields its `update` keeps; `../estoque/reconcile/README.md`, "The commit's
-bytes") — a conta past either loses its price
-arm for the night with ONE ERROR (`lote-preco-excedido`, `documento-preco-excedido`), and the
-stock writes keep their commit. When a checkpoint needs more than one batch, every price root
-rides the last one, with the run document's cursor ("The checkpoint's batches"), so a retry
-never counts a page twice nor skips a target.
+stores them (an entry and its target are maps, and every map carries 32 bytes of its own) plus about
+100 bytes of carry while the walk runs; the root holds counters and samples. Both are among the
+staging measurements (section 14), and so is the commit they ride: Firestore refuses a commit past
+10 MiB whole, on every retry, and refuses one past 1 MiB on any document it writes, so the price
+documents of one commit are held to 4 MiB together and to 900 000 bytes each as stored (the root
+with the fields its `update` keeps; `../estoque/reconcile/README.md`, "The commit's bytes") — a
+conta past either loses its price arm for the night with ONE ERROR (`lote-preco-excedido`,
+`documento-preco-excedido`), and the stock writes keep their commit. When a checkpoint needs more
+than one batch, every price root rides the last one, with the run document's cursor ("The
+checkpoint's batches"), so a retry never counts a page twice nor skips a target.
 
 ### Environment
 
