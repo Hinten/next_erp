@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 import {
   fingerprint,
+  fingerprintStreamed,
   hash,
+  stableJson,
+  stableJsonParts,
   phoneIdentityId,
   planWhatsappMigration,
   providerMessageId,
@@ -44,6 +47,20 @@ const plan = (docs: SourceDocument[], decisions?: MigrationDecisions) =>
   planWhatsappMigration('p', [...base, ...docs], decisions);
 const written = (result: ReturnType<typeof plan>, path: string) =>
   result.writes.find((w) => w.path === path)?.after;
+/**
+ * The plan's DECISIONS, independent of how sources/before are represented:
+ * what is written, deleted, refused and remapped. The pins below were recorded
+ * from the quadratic implementation (before finding #38) and its v1 plan shape
+ * (before #36); both changes must leave this byte-identical.
+ */
+const decisionsOf = (result: ReturnType<typeof plan>) =>
+  fingerprint({
+    writes: result.writes.map((w) => ({ path: w.path, after: w.after })),
+    deletes: result.deletes,
+    conflicts: result.conflicts,
+    pending: result.pending,
+    paths: result.paths,
+  });
 
 describe('WhatsApp migration plan', () => {
   it('rejects missing, unproven or different-channel integration types without migrating their chats', () => {
@@ -261,6 +278,123 @@ describe('WhatsApp migration plan', () => {
       doc('chat/a/mensagem/p', mensagem({ estadoEnvio: 2 })),
     ]);
     expect(result.conflicts[0]?.reason).toContain('Envio pendente');
+  });
+
+  it('linear-time grouping keeps the global inventory order, near-miss chat ids apart', () => {
+    const interleaved = planWhatsappMigration('p', [
+      ...base,
+      doc('chat/b', conversa()),
+      doc('chat/a', conversa()),
+      doc('chat/ab', conversa(A, { clienteOuterRef: 'documents/clientes/other' })),
+      doc('clientes/other', { nome: 'Outro' }),
+      doc('chat/b/legacy/x', { value: 2 }),
+      doc('chat/a/mensagem/m1', mensagem({ mid: 'wa.1' })),
+      doc('chat/b/legacy/y', { value: 20 }),
+      doc('chat/a/legacy/x', { value: 1 }),
+      doc('chat/ab/legacy/x', { value: 99 }),
+      doc('chat/b/mensagem/m2', mensagem({ mid: 'wa.2', timestamp: T + 5 })),
+      doc('chat/a/legacy/y', { value: 10 }),
+      doc('chat/b/mensagem/m2/reacoes/r1/deep/d1', { emoji: 'x' }),
+      doc('chat/b/mensagem/m2/reacoes/r1', { emoji: 'y' }),
+    ]);
+    expect(decisionsOf(interleaved)).toBe(
+      '9371aa0461bf54d454754a53bec494f3b8f829185fbc65ceea9c194b438a88e2',
+    );
+    // Near miss: chat/ab is a different conversa (another cliente) and its
+    // `legacy/x` never joins chat/a's group, even though 'chat/ab' starts with 'chat/a'.
+    expect(interleaved.paths['chat/ab/legacy/x']).toBe('chat/ab/legacy/x');
+    expect(interleaved.paths['chat/b/legacy/x']).toBe('chat/a/legacy/x');
+    // Two-level unknown subcollection under a moved message follows the message.
+    const m2 = providerMessageId('conta', 'wa.2');
+    expect(interleaved.paths['chat/b/mensagem/m2/reacoes/r1/deep/d1']).toBe(
+      `chat/a/mensagem/${m2}/reacoes/r1/deep/d1`,
+    );
+    expect(written(interleaved, `chat/a/mensagem/${m2}/reacoes/r1/deep/d1`)).toEqual({
+      emoji: 'x',
+    });
+
+    // Interleaved so that per-conversa concatenation (a's docs, then b's) would
+    // report y before x; the global input order reports x first.
+    const crossed = plan([
+      doc('chat/a', conversa()),
+      doc('chat/b', conversa()),
+      doc('chat/a/legacy/x', { value: 1 }),
+      doc('chat/b/legacy/y', { value: 20 }),
+      doc('chat/b/legacy/x', { value: 2 }),
+      doc('chat/a/legacy/y', { value: 10 }),
+    ]);
+    expect(crossed.conflicts.map((c) => c.path)).toEqual(['chat/a/legacy/x', 'chat/a/legacy/y']);
+    expect(decisionsOf(crossed)).toBe(
+      'fa6becc564577732a4f4bc67a10b33553d63451266b2d743484cdb29d6abe711',
+    );
+  });
+  it('indexes legacy userCliente claimants once, keeping clientes order and near misses apart', () => {
+    const result = planWhatsappMigration('p', [
+      doc('integracao/conta', { tipo: INTEGRACAO_TIPO.whatsapp }),
+      doc('clientes/y', { userCliente: 'documents/usuarios/u' }),
+      doc('clientes/x', { userCliente: 'usuarios/u' }),
+      doc('clientes/w', { userCliente: 'user/u' }),
+      doc('clientes/v', { userCliente: 'usuarios/u2' }),
+      doc('chat/a', conversa(A, { clienteOuterRef: null, usarioOuterRef: 'usuarios/u' })),
+      doc('chat/b', conversa(A, { clienteOuterRef: null, usarioOuterRef: 'usuarios/u2' })),
+    ]);
+    // 'u2' is a near miss of 'u': it resolves alone to clientes/v, never joins the claim on u.
+    expect(result.pending).toEqual([
+      { path: 'chat/a', reason: 'Vínculo legado ambíguo: clientes/y, clientes/x, clientes/w' },
+    ]);
+    expect(written(result, 'chat/b')?.clienteOuterRef).toBe('documents/clientes/v');
+    expect(decisionsOf(result)).toBe(
+      '02d645ccbd5a14f1977d1b800ecd68305ecb37f1d5d72d5eb13829e317aa1218',
+    );
+  });
+  it('a single endpoint with 200k inbound messages has no spread-argument ceiling', () => {
+    const messages = Array.from({ length: 200_000 }, (_, i) =>
+      doc(`chat/a/mensagem/m${String(i).padStart(6, '0')}`, mensagem({ timestamp: T + i })),
+    );
+    const result = plan([doc('chat/a', conversa()), ...messages]);
+    expect(written(result, 'chat/a')?.whatsappDestino).toMatchObject({
+      ultimaMensagemEm: T + 199_999,
+    });
+  }, 60_000);
+
+  it('keeps sources and before as fingerprints of exactly the inventoried data', () => {
+    const chatA = conversa();
+    const docs = [doc('chat/a', chatA), doc('chat/a/mensagem/x', mensagem({ mid: 'wa.x' }))];
+    const result = plan(docs);
+    expect(result.version).toBe(2);
+    expect(result.sources).toEqual(
+      [...base, ...docs].map((d) => ({ path: d.path, fingerprint: fingerprint(d.data) })),
+    );
+    const rewrite = result.writes.find((w) => w.path === 'chat/a')!;
+    expect(rewrite.before).toBe(fingerprint(chatA));
+    // Near miss: '01' vs '1' must hash apart, or a drifted source would pass.
+    expect(fingerprint({ ...chatA, nome: '01' })).not.toBe(fingerprint({ ...chatA, nome: '1' }));
+    const create = result.writes.find((w) => w.path.startsWith('whatsappMensagens/'))!;
+    expect(create.before).toBeNull();
+  });
+  it('the streamed fingerprint equals fingerprint() at every split depth', () => {
+    const tricky = {
+      z: [1, -0.5, 1e21, 'ü€😀', '"quoted"\\', null, true, { b: [], a: {} }],
+      a: { $whatsappMigrationValue: 'escaped-map', entries: [['$whatsappMigrationValue', 'x']] },
+      n: { $whatsappMigrationValue: 'number', value: 'NaN' },
+      empty: [],
+      nested: { deep: { deeper: [{ k: 'v' }] } },
+    };
+    const realPlan = plan([
+      doc('chat/a', conversa()),
+      doc('chat/z', conversa(B)),
+      doc('chat/z/mensagem/m', mensagem({ mid: 'wa.m' })),
+    ]);
+    for (const value of [tricky, realPlan, [], {}, 'x', 1, null]) {
+      for (const depth of [0, 1, 2, 3, 6]) {
+        expect([...stableJsonParts(value, depth)].join('')).toBe(stableJson(value));
+        expect(fingerprintStreamed(value, depth)).toBe(fingerprint(value));
+      }
+    }
+    // Near miss: one character apart, different digest.
+    expect(fingerprintStreamed({ ...tricky, empty: [0] })).not.toBe(fingerprint(tricky));
+    // An unencodable value is refused by the streamed form as well.
+    expect(() => [...stableJsonParts({ a: [undefined] })]).toThrow('não codificado');
   });
 
   it('a fresh inventory after migration is a no-op and preserves per-phone history', () => {

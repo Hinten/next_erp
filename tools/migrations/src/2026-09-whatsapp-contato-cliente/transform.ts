@@ -39,15 +39,29 @@ export interface MigrationDecisions {
   identidades?: Record<string, { ativa: boolean; sucessoraId: string | null }>;
   telefones?: Record<string, { principal?: string; historicos?: string[] }>;
 }
+/**
+ * An inventoried document as the manifest keeps it: its path and the
+ * fingerprint of its encoded data (finding #36). Every consumer only ever
+ * compared a source through `fingerprint(...)`, so the hash decides exactly
+ * what the full data did, without carrying the whole corpus into the manifest.
+ */
+export interface SourceFingerprint {
+  path: string;
+  fingerprint: string;
+}
 export interface PlannedWrite {
   path: string;
-  before: Raw | null;
+  /** Fingerprint of the stored document this write replaces; null = create. */
+  before: string | null;
+  /** Full data: the only part of the plan that is ever written. */
   after: Raw;
 }
+/** v2: sources and `before` are fingerprints, and the manifest is JSONL (#36). */
+export const PLAN_VERSION = 2;
 export interface WhatsappMigrationPlan {
-  version: 1;
+  version: typeof PLAN_VERSION;
   projectId: string;
-  sources: SourceDocument[];
+  sources: SourceFingerprint[];
   writes: PlannedWrite[];
   deletes: string[];
   conflicts: MigrationConflict[];
@@ -84,6 +98,45 @@ export function hash(value: string): string {
 export function fingerprint(value: unknown): string {
   return hash(stableJson(value));
 }
+
+/**
+ * `stableJson(value)` emitted in pieces: containers are split down to `depth`
+ * levels, and anything below is one `stableJson` string. Joined, the pieces are
+ * byte-identical to `stableJson(value)`; they only split at structural
+ * boundaries, never inside a string, so hashing them in sequence equals hashing
+ * the whole. A whole-plan `stableJson` is one JS string and caps at V8's
+ * 536,870,888 characters; this never builds it (finding #36).
+ */
+export function* stableJsonParts(value: unknown, depth = 2): Generator<string> {
+  if (depth <= 0 || value === null || typeof value !== 'object') {
+    yield stableJson(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    yield '[';
+    for (let i = 0; i < value.length; i++) {
+      if (i) yield ',';
+      yield* stableJsonParts(value[i], depth - 1);
+    }
+    yield ']';
+    return;
+  }
+  const keys = Object.keys(value).sort();
+  yield '{';
+  for (let i = 0; i < keys.length; i++) {
+    if (i) yield ',';
+    yield `${JSON.stringify(keys[i])}:`;
+    yield* stableJsonParts((value as Raw)[keys[i]!], depth - 1);
+  }
+  yield '}';
+}
+
+/** Equal to `fingerprint(value)`, without ever holding `stableJson(value)` whole. */
+export function fingerprintStreamed(value: unknown, depth = 2): string {
+  const digest = createHash('sha256');
+  for (const part of stableJsonParts(value, depth)) digest.update(part, 'utf8');
+  return digest.digest('hex');
+}
 export const registryId = (integracaoId: string, clienteId: string): string =>
   hash(JSON.stringify([integracaoId, clienteId]));
 export const phoneIdentityId = (integracaoId: string, telefone: string): string =>
@@ -94,6 +147,36 @@ export const providerMessageId = (integracaoId: string, mid: string): string =>
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value !== '' ? value : null;
 const ms = (value: unknown): number | null => coerceToMillis(value);
+/**
+ * `Math.max(...xs)` spreads one call argument per element and throws RangeError
+ * past ~120k on Node 22; a fold has no such ceiling. NaN still propagates, as
+ * it did through the spread. Callers guard the empty case.
+ */
+const maxOf = (xs: readonly number[]): number => xs.reduce((a, b) => Math.max(a, b));
+const minOf = (xs: readonly number[]): number => xs.reduce((a, b) => Math.min(a, b));
+
+/** `chat/<id>/…` with at least one more segment → `<id>`; anything else → null. */
+function chatIdOfDescendant(path: string): string | null {
+  if (!path.startsWith('chat/')) return null;
+  const end = path.indexOf('/', 5);
+  return end > 5 ? path.slice(5, end) : null;
+}
+
+/**
+ * Longest proper ancestor of `path` that `paths` already maps, walking the
+ * path upward one document at a time — the same answer as filtering every key
+ * of `paths` by `startsWith(key + '/')` and keeping the longest, without
+ * rebuilding that key list once per descendant (finding #38).
+ */
+function nearestMappedAncestor(path: string, paths: Readonly<Record<string, string>>): string {
+  let end = path.lastIndexOf('/');
+  while (end > 0) {
+    const prefix = path.slice(0, end);
+    if (Object.hasOwn(paths, prefix)) return prefix;
+    end = path.lastIndexOf('/', end - 1);
+  }
+  throw new WhatsappMigrationError(`Descendente sem conversa mapeada: ${path}`);
+}
 
 export function refId(value: unknown, collections: readonly string[]): string | null {
   if (typeof value !== 'string') return null;
@@ -220,6 +303,31 @@ export function planWhatsappMigration(
   const chats = documents.filter(
     (d) => /^chat\/[^/]+$/.test(d.path) && d.data.origem === ORIGEM_CONVERSA.whatsapp,
   );
+  // Built once, in input order: a group's descendants are the union of its
+  // conversas' buckets re-sorted by input index, so they keep the exact global
+  // order a per-group filter over `documents` produced (finding #38).
+  const descendantsByChat = new Map<string, number[]>();
+  documents.forEach((d, index) => {
+    const chatId = chatIdOfDescendant(d.path);
+    if (chatId === null) return;
+    const bucket = descendantsByChat.get(chatId);
+    if (bucket) bucket.push(index);
+    else descendantsByChat.set(chatId, [index]);
+  });
+  let claimsByUsuario: Map<string, SourceDocument[]> | null = null;
+  const claimantsOf = (usuarioId: string): SourceDocument[] => {
+    if (!claimsByUsuario) {
+      claimsByUsuario = new Map();
+      for (const c of clientes) {
+        const id = refId(c.data.userCliente, ['usuarios', 'user']);
+        if (id === null) continue;
+        const list = claimsByUsuario.get(id);
+        if (list) list.push(c);
+        else claimsByUsuario.set(id, [c]);
+      }
+    }
+    return claimsByUsuario.get(usuarioId) ?? [];
+  };
   for (const [clienteId, choice] of Object.entries(decisions.telefones ?? {})) {
     const path = `clientes/${clienteId}`;
     const before = existing.get(path);
@@ -278,10 +386,7 @@ export function planWhatsappMigration(
     }
     if (clienteId == null) {
       const usuarioId = refId(conversa.data.usarioOuterRef, ['usuarios', 'user']);
-      const claims =
-        usuarioId == null
-          ? []
-          : clientes.filter((c) => refId(c.data.userCliente, ['usuarios', 'user']) === usuarioId);
+      const claims = usuarioId == null ? [] : claimantsOf(usuarioId);
       if (claims.length === 1) clienteId = claims[0]!.path.split('/')[1]!;
       else {
         pending.push({
@@ -376,16 +481,17 @@ export function planWhatsappMigration(
       const values = group.conversas
         .map((c) => ms(c.data[f]))
         .filter((v): v is number => v !== null);
-      if (values.length)
-        root[f] = f === 'data_cadastro' ? Math.min(...values) : Math.max(...values);
+      if (values.length) root[f] = f === 'data_cadastro' ? minOf(values) : maxOf(values);
     }
     root.clienteOuterRef = `documents/clientes/${group.clienteId}`;
     root.integracaoOuterRef = `documents/integracao/${group.integracaoId}`;
 
-    const groupDocuments = documents.filter((d) =>
-      group.conversas.some((c) => d.path.startsWith(`${c.path}/`)),
-    );
+    const groupDocuments = group.conversas
+      .flatMap((c) => descendantsByChat.get(c.path.split('/')[1]!) ?? [])
+      .sort((a, b) => a - b)
+      .map((index) => documents[index]!);
     const messages = groupDocuments.filter((d) => /^chat\/[^/]+\/mensagem\/[^/]+$/.test(d.path));
+    const messageSet = new Set(messages);
     const used = new Map<string, SourceDocument>();
     for (const message of messages.sort((a, b) => a.path.localeCompare(b.path, 'en'))) {
       const mid = text(message.data.mid);
@@ -485,10 +591,8 @@ export function planWhatsappMigration(
     if (ids.length) root.mensagensId = [...new Set(ids)];
     if (Object.keys(idMap).length) root.mensagensIdMap = idMap;
     // Copy arbitrary descendants, including subcollections beneath mensagem.
-    for (const doc of groupDocuments.filter((d) => !messages.includes(d))) {
-      const ancestor = Object.keys(paths)
-        .filter((p) => doc.path.startsWith(`${p}/`))
-        .sort((a, b) => b.length - a.length)[0]!;
+    for (const doc of groupDocuments.filter((d) => !messageSet.has(d))) {
+      const ancestor = nearestMappedAncestor(doc.path, paths);
       const dest = `${paths[ancestor]}${doc.path.slice(ancestor.length)}`;
       paths[doc.path] = dest;
       if (doc.path !== dest) del.add(doc.path);
@@ -578,10 +682,10 @@ export function planWhatsappMigration(
         valor: phone,
         identidadeId: phoneIdentityId(group.integracaoId, phone),
         revision,
-        ultimaMensagemEm: incomingTimes.length ? Math.max(...incomingTimes) : null,
-        ultimaIdentificacaoEm: identifiedTimes.length ? Math.max(...identifiedTimes) : null,
+        ultimaMensagemEm: incomingTimes.length ? maxOf(incomingTimes) : null,
+        ultimaIdentificacaoEm: identifiedTimes.length ? maxOf(identifiedTimes) : null,
       };
-      root.prazo_resposta = incomingTimes.length ? Math.max(...incomingTimes) + 86400000 : null;
+      root.prazo_resposta = incomingTimes.length ? maxOf(incomingTimes) + 86400000 : null;
     }
     targets.set(canonical.path, root);
     targets.set(`whatsappConversas/${key}`, {
@@ -589,10 +693,17 @@ export function planWhatsappMigration(
       clienteId: group.clienteId,
       conversaId: canonicalId,
     });
+    const messagesByChat = new Map<string, SourceDocument[]>();
+    for (const m of messages) {
+      const chatId = m.path.split('/')[1]!;
+      const list = messagesByChat.get(chatId);
+      if (list) list.push(m);
+      else messagesByChat.set(chatId, [m]);
+    }
     for (const c of group.conversas) {
       const oldChatId = c.path.split('/')[1]!;
-      const movedMessages = messages.filter(
-        (m) => m.path.startsWith(`${c.path}/`) && paths[m.path] !== m.path,
+      const movedMessages = (messagesByChat.get(oldChatId) ?? []).filter(
+        (m) => paths[m.path] !== m.path,
       );
       if (c.path !== canonical.path || movedMessages.length) {
         targets.set(`whatsappConversaAliases/${oldChatId}`, {
@@ -652,14 +763,14 @@ export function planWhatsappMigration(
       if (before && path.startsWith('whatsapp') && !equal(before, after)) {
         conflicts.push({ path, reason: 'Registro WhatsApp já existe com valor diferente' });
       }
-      return [{ path, before, after }];
+      return [{ path, before: before ? fingerprint(before) : null, after }];
     });
   // A target path can also be a source path after a rename collision. Never delete it.
   for (const path of targets.keys()) del.delete(path);
   return {
-    version: 1,
+    version: PLAN_VERSION,
     projectId,
-    sources: [...documents],
+    sources: documents.map((d) => ({ path: d.path, fingerprint: fingerprint(d.data) })),
     writes,
     deletes: [...del].sort(),
     conflicts,
