@@ -36,8 +36,15 @@
  * query cannot filter by parent. So it is necessarily three phases, and phases 2
  * and 3 are a key read and a `limit(1)` prefix query per candidate rather than
  * anything that scans.
+ *
+ * Per page they are batched, not awaited one by one: phase 2 is ONE `getAll` over
+ * the page's distinct produto ids (`fieldMask: ['paiId']` — the only field the
+ * verdict reads), phase 3 one child probe per distinct ROOT produto under a pool
+ * of {@link PROBES_EM_PARALELO}. One produto can carry links from several ML
+ * accounts, hence the dedup. Verdicts are still assembled in page order, so the
+ * counts and the `--listar` lines are what the sequential version printed.
  */
-import type { Firestore } from 'firebase-admin/firestore';
+import type { DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
 import { FieldPath } from 'firebase-admin/firestore';
 
 import {
@@ -49,6 +56,9 @@ import { getAdminFirestore } from '../lib/firebase/admin';
 
 /** Candidates per page — bounded so one page is never a large read. */
 const PAGE = 300;
+
+/** Child probes in flight at once — modest, read-only, index-served. */
+const PROBES_EM_PARALELO = 16;
 
 /**
  * The index phase 1 rides. Printed rather than assumed: on Enterprise a missing
@@ -118,30 +128,86 @@ interface Achado {
   veredito: Veredito;
 }
 
-async function classificar(
-  db: Firestore,
-  produtoId: string,
-  linkDocId: string,
-  linkId: string,
-): Promise<Achado> {
-  const produtoSnap = await produtoCollection.docRef(db, {}, produtoId).get();
-  const base = { produtoId, linkDocId, linkId };
-  if (!produtoSnap.exists) return { ...base, veredito: 'produto-ausente' };
-
-  const paiId = (produtoSnap.data() ?? {}).paiId ?? null;
-  if (paiId != null) return { ...base, veredito: 'filho' };
-
-  // `limit(1)`: the question is "any child at all", never how many. Rides the
-  // declared `produtos(paiId ASC, nome ASC)` index by prefix.
-  const filhos = await produtoCollection.ref(db, {}).where('paiId', '==', produtoId).limit(1).get();
-  if (!filhos.empty) return { ...base, veredito: 'ja-familia' };
-
+/**
+ * The verdict for one candidate, from what phases 2 and 3 found. Pure: `temFilho`
+ * is only consulted for an existing ROOT produto, which is the only kind phase 3
+ * probes.
+ */
+function vereditoDe(produto: DocumentSnapshot, temFilho: boolean, linkId: string): Veredito {
+  if (!produto.exists) return 'produto-ausente';
+  const paiId = (produto.data() ?? {}).paiId ?? null;
+  if (paiId != null) return 'filho';
+  if (temFilho) return 'ja-familia';
   // Zero children AND a family id on the link is the trap #1087 describes: publish
   // refuses it, and no amount of re-importing repairs it on its own.
-  if (linkId !== '' && isFamilyId(linkId)) {
-    return { ...base, veredito: 'familia-sem-filhos' };
+  if (linkId !== '' && isFamilyId(linkId)) return 'familia-sem-filhos';
+  return 'antiga';
+}
+
+/**
+ * `fn` over `items`, at most `limite` in flight, results in INPUT order. The first
+ * rejection stops new items from starting and propagates (no catch — rule 6); the
+ * script is read-only, so an in-flight read left behind costs nothing.
+ */
+async function emPiscina<T, R>(
+  items: readonly T[],
+  limite: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let proximo = 0;
+  let falhou = false;
+  async function trabalhador(): Promise<void> {
+    while (!falhou && proximo < items.length) {
+      const i = proximo;
+      proximo += 1;
+      let ok = false;
+      try {
+        out[i] = await fn(items[i]!);
+        ok = true;
+      } finally {
+        if (!ok) falhou = true;
+      }
+    }
   }
-  return { ...base, veredito: 'antiga' };
+  await Promise.all(Array.from({ length: Math.min(limite, items.length) }, trabalhador));
+  return out;
+}
+
+interface Candidato {
+  produtoId: string;
+  linkDocId: string;
+  linkId: string;
+}
+
+/** Phases 2 and 3 for one page of candidates, verdicts in the page's order. */
+async function classificarPagina(
+  db: Firestore,
+  candidatos: readonly Candidato[],
+): Promise<Achado[]> {
+  if (candidatos.length === 0) return [];
+  const ids = [...new Set(candidatos.map((c) => c.produtoId))];
+  const snaps = await db.getAll(...ids.map((id) => produtoCollection.docRef(db, {}, id)), {
+    fieldMask: ['paiId'],
+  });
+  const produtos = new Map(ids.map((id, i) => [id, snaps[i]!] as const));
+
+  const raizes = ids.filter((id) => {
+    const snap = produtos.get(id)!;
+    return snap.exists && ((snap.data() ?? {}).paiId ?? null) == null;
+  });
+  // `limit(1)`: the question is "any child at all", never how many. Rides the
+  // declared `produtos(paiId ASC, nome ASC)` index by prefix.
+  const temFilho = await emPiscina(raizes, PROBES_EM_PARALELO, async (id) => {
+    const filhos = await produtoCollection.ref(db, {}).where('paiId', '==', id).limit(1).get();
+    return !filhos.empty;
+  });
+  const comFilho = new Map(raizes.map((id, i) => [id, temFilho[i]!] as const));
+
+  return candidatos.map((c) => ({
+    ...c,
+    veredito: vereditoDe(produtos.get(c.produtoId)!, comFilho.get(c.produtoId) ?? false, c.linkId),
+  }));
 }
 
 async function main(): Promise<void> {
@@ -178,15 +244,19 @@ async function main(): Promise<void> {
     const page = await q.get();
     if (page.empty) break;
 
+    const daPagina: Candidato[] = [];
     for (const d of page.docs) {
       candidatos += 1;
       const produtoId = d.ref.parent?.parent?.id;
       if (produtoId == null) continue;
       const raw = d.data() as Record<string, unknown>;
-      achados.push(
-        await classificar(db, produtoId, d.id, typeof raw.id === 'string' ? raw.id : ''),
-      );
+      daPagina.push({
+        produtoId,
+        linkDocId: d.id,
+        linkId: typeof raw.id === 'string' ? raw.id : '',
+      });
     }
+    achados.push(...(await classificarPagina(db, daPagina)));
 
     if (page.size < PAGE) break;
     cursor = page.docs[page.docs.length - 1]!.ref.path;
