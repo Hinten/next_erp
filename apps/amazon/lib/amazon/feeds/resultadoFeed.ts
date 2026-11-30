@@ -1183,8 +1183,9 @@ export interface ResultadoAdocaoFeedAmazon {
 
 /**
  * The DAILY BACKSTOP of one (fluxo, conta)'s feed chain — the daily stock
- * reconcile's scheduler runs it before every Start; step 13 adds the same call
- * for price. A poll chain advances its record on EVERY rung, so a chain is dead
+ * reconcile's scheduler runs it before every Start, and since step 13 the
+ * daily price step (`preco/backstopPreco.ts`) makes the same call for price.
+ * A poll chain advances its record on EVERY rung, so a chain is dead
  * only when the record stopped moving:
  *
  *  1. ONE lease read: a lease that does not name a submitted feed (`enviado`,

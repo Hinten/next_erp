@@ -57,6 +57,7 @@ import {
   REGRA_VINCULO_PRECO_AMAZON,
   type ResultadoTarefaPrecoAmazon,
   instanteDoRegistroPrevio,
+  lerTabelasDaContaPrecoAmazon,
   processarPrecoSkuAmazon,
   severidadeDoDespachoPrecoAmazon,
   soValidacaoDoDespachoPrecoAmazon,
@@ -1132,6 +1133,32 @@ describe('★ P7 — the gate, the body, the consent', () => {
     precosErp(cedo, 40);
     await cedo.rodar(tarefa({ baixarPreco: true, solicitadoEmMs: AGORA_MS - 59 * MINUTO_MS }));
     expect(cedo.patches).toHaveLength(1);
+  });
+
+  it('★ consent is judged at the PLAN’s clock, read after the live GET, never the dispatch start: requested 59 min 30 s before the dispatch, the plan at 60 min + 1 ms ⇒ no PATCH, reducao-sem-consentimento; NEAR-MISS: the plan at exactly 60 min ⇒ PATCH', async () => {
+    // Inside the window at the dispatch's start: only the clock after the GET lapses it.
+    const solicitadoEmMs = AGORA_MS - 60 * MINUTO_MS + 30_000;
+    const tarde = cenario();
+    precosErp(tarde, 40);
+    tarde.depoisDoGet = () => {
+      tarde.relogio = solicitadoEmMs + 60 * MINUTO_MS + 1;
+    };
+    const r = await tarde.rodar(tarefa({ baixarPreco: true, solicitadoEmMs }));
+    expect(r).toMatchObject({
+      acao: 'encerrado',
+      motivo: 'reducao-sem-consentimento',
+      direcao: 'desce',
+    });
+    expect(tarde.chamadas).toEqual(['GET']);
+    expect(tarde.patches).toEqual([]);
+
+    const noLimite = cenario();
+    precosErp(noLimite, 40);
+    noLimite.depoisDoGet = () => {
+      noLimite.relogio = solicitadoEmMs + 60 * MINUTO_MS;
+    };
+    await noLimite.rodar(tarefa({ baixarPreco: true, solicitadoEmMs }));
+    expect(noLimite.patches.map((p) => p.oferta.base)).toEqual([40]);
   });
 
   it('only the floor going down needs no consent (our_price unchanged)', async () => {
@@ -2279,5 +2306,96 @@ describe('★ the preview flag of ONE dispatch, as the jobs root binds it', () =
       soValidacaoDoDespachoPrecoAmazon({ AMAZON_PRECO_SO_VALIDACAO: '' }, log.logger, registro),
     ).toBe(false);
     expect(log.linhas).toEqual([]);
+  });
+});
+
+describe('★ lerTabelasDaContaPrecoAmazon — the ONE two-ref tabela read (the task, a run’s page, the price feed provider)', () => {
+  const CONTA_LIDA = caminhoConta(CONTA);
+
+  /** A fresh fake holding the conta with `refs` (the tabela fields it stores). */
+  function contaCom(refs: Readonly<Record<string, string | null>>): FakeDb {
+    const fake = new FakeDb();
+    fake.seed(CONTA_LIDA, {
+      tipo: INTEGRACAO_TIPO.amazon,
+      nome: 'Conta preço',
+      ativo: true,
+      padrao: false,
+      selling_partner_id: SPID_A,
+      ...refs,
+    });
+    return fake;
+  }
+
+  it('★ ONE getAll of ONE ref, masked to the two tabela refs IN ORDER, nothing else: both ids (either ref form) and the read’s clock', async () => {
+    const fake = contaCom({
+      tabelaNormalOuterRef: `documents/listaDePrecos/${NORMAL}`,
+      tabelaPromocionalOuterRef: `listaDePrecos/${PROMO}`,
+    });
+    const lida = await lerTabelasDaContaPrecoAmazon(asDb(fake), CONTA);
+    expect(lida.tabelas).toEqual({ normalId: NORMAL, promocionalId: PROMO });
+    expect(lida.relogio).not.toBeNull();
+    expect(CAMPOS_CONTA_PRECO_AMAZON).toEqual([
+      'tabelaNormalOuterRef',
+      'tabelaPromocionalOuterRef',
+    ]);
+    expect(fake.leiturasDetalhadas).toEqual([
+      { caminho: CONTA_LIDA, via: 'getAll', chamada: 1, mascara: [...CAMPOS_CONTA_PRECO_AMAZON] },
+    ]);
+    expect(fake.contagem).toEqual({ leituras: 1, chamadasGetAll: 1, consultas: 0, escritas: 0 });
+  });
+
+  it('★ its clock is the READ’s time, never the conta’s own commit stamp (NEAR-MISS: a commit elsewhere after the conta’s moves the read time past that stamp)', async () => {
+    const instante = (t: { readonly seconds: number; readonly nanoseconds: number } | null) =>
+      t === null ? null : [t.seconds, t.nanoseconds];
+    const fake = contaCom({ tabelaNormalOuterRef: `documents/listaDePrecos/${NORMAL}` });
+    const daConta = fake.carimboDe(CONTA_LIDA) ?? null;
+    expect(daConta).not.toBeNull();
+    // Another document committed after the conta: a later read is stamped past it.
+    const depois = fake.seed('outra/doc-1', { campo: 1 });
+    const lida = await lerTabelasDaContaPrecoAmazon(asDb(fake), CONTA);
+    expect(instante(lida.relogio)).toEqual(instante(depois));
+    expect(instante(lida.relogio)).not.toEqual(instante(daConta));
+  });
+
+  it('NEAR-MISS: a conta storing ONLY the promotional ref ⇒ normal null, promotional kept (the refs never cross)', async () => {
+    const fake = contaCom({ tabelaPromocionalOuterRef: `documents/listaDePrecos/${PROMO}` });
+    const lida = await lerTabelasDaContaPrecoAmazon(asDb(fake), CONTA);
+    expect(lida.tabelas).toEqual({ normalId: null, promocionalId: PROMO });
+    expect(fake.contagem).toEqual({ leituras: 1, chamadasGetAll: 1, consultas: 0, escritas: 0 });
+  });
+
+  it('an absent conta ⇒ both null, still exactly ONE masked getAll', async () => {
+    const fake = new FakeDb();
+    const lida = await lerTabelasDaContaPrecoAmazon(asDb(fake), CONTA);
+    expect(lida.tabelas).toEqual({ normalId: null, promocionalId: null });
+    expect(fake.leiturasDetalhadas).toEqual([
+      { caminho: CONTA_LIDA, via: 'getAll', chamada: 1, mascara: [...CAMPOS_CONTA_PRECO_AMAZON] },
+    ]);
+  });
+
+  it('a failed read PROPAGATES unchanged: no catch, nothing written', async () => {
+    const fake = contaCom({ tabelaNormalOuterRef: `documents/listaDePrecos/${NORMAL}` });
+    const erro = grpc(14, 'UNAVAILABLE');
+    fake.falharLeitura(CONTA_LIDA, erro);
+    await expect(lerTabelasDaContaPrecoAmazon(asDb(fake), CONTA)).rejects.toBe(erro);
+    expect(fake.contagem).toEqual({ leituras: 1, chamadasGetAll: 1, consultas: 0, escritas: 0 });
+  });
+
+  it('★ the task reads it ONCE per dispatch: one getAll holding the conta ALONE, the two refs in order', async () => {
+    const c = cenario();
+    await c.rodar();
+    const daConta = c.fake.leiturasDetalhadas.filter(
+      (l) => l.caminho === CONTA_LIDA && (l.mascara ?? []).includes('tabelaNormalOuterRef'),
+    );
+    expect(daConta).toEqual([
+      {
+        caminho: CONTA_LIDA,
+        via: 'getAll',
+        chamada: expect.any(Number),
+        mascara: [...CAMPOS_CONTA_PRECO_AMAZON],
+      },
+    ]);
+    const chamada = daConta[0]?.chamada;
+    expect(c.fake.leiturasDetalhadas.filter((l) => l.chamada === chamada)).toHaveLength(1);
   });
 });

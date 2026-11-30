@@ -30,8 +30,8 @@
  *     stored plan when one exists); a page behind ⇒ page `proximaPagina`
  *     re-enqueued under ITS name, stop; equal ⇒ on;
  *  4. the conta's tabelas, off ONE raw by-id read of the conta masked to the
- *     two refs (`tabelasDePrecoDaContaAmazon`): no normal tabela ⇒ the run
- *     closed `falhou` (`sem-tabela-normal`);
+ *     two refs (the task's reader, `lerTabelasDaContaPrecoAmazon`; its clock
+ *     unused): no normal tabela ⇒ the run closed `falhou` (`sem-tabela-normal`);
  *  5. the walk page, its grouping and the smallest-path dedupe
  *     (`listings/varreduraVinculos.ts`, 300 link docs), at the price masks;
  *  6. the batched link reader (`listings/avaliacaoLoteVinculos.ts`) with the
@@ -109,13 +109,15 @@
  *
  * ONE `evento: 'preco'` line per dispatch (`fase: 'execucao'`, `etapa:
  * 'pagina'`): counts, closed codes, ids, the page's and the run's decrease
- * samples, the timing and the lowest `x-amzn-RateLimit-Limit` the page saw.
+ * samples (each as many WHOLE entries as one campo holds uncut, measured after
+ * the sink's mask, and the count left out: `core/log.ts`'s
+ * `entradasInteirasNoCampoAmazon`), the timing and the lowest
+ * `x-amzn-RateLimit-Limit` the page saw.
  *
  * ⚠️ D11: nothing here reaches Amazon unless the context does (the read switch
  * first), and no write leaves for Amazon here.
  */
 import type { Firestore } from 'firebase-admin/firestore';
-import { integracaoCollection } from '@delfrance/data/admin/collections';
 import { AmazonThrottleError } from '@delfrance/integrations-amazon-sp-api';
 import {
   DECISAO_EXECUCAO_PRECO_AMAZON,
@@ -132,7 +134,6 @@ import {
   type TabelasDePrecoAmazon,
   type TimestampLike,
   fontesPrecoDaUnidadeAmazon,
-  tabelasDePrecoDaContaAmazon,
 } from '@delfrance/schemas';
 
 import {
@@ -146,6 +147,7 @@ import {
   type CamposLogAmazon,
   type LoggerAmazon,
   type SeveridadeAmazon,
+  entradasInteirasNoCampoAmazon,
   registrarEventoAmazon,
 } from '../core/log';
 import {
@@ -213,9 +215,9 @@ import {
   resumirPaginaPrecoAmazon,
 } from './paginaPreco';
 import {
-  CAMPOS_CONTA_PRECO_AMAZON,
   type CarregadorDeContextoPrecoAmazon,
   REGRA_VINCULO_PRECO_AMAZON,
+  lerTabelasDaContaPrecoAmazon,
 } from './processarPreco';
 import type { ProdutorPrecoAmazon } from './produtorPreco';
 import {
@@ -356,8 +358,13 @@ export interface ContagemPaginaPrecoAmazon {
   readonly problemasDePreco: number;
   /** Every other count by its motivo, `motivo:n` joined with `,`; `null` when none. */
   readonly recusas: string | null;
-  /** The page's largest decreases, `sku:antes>depois` joined with `,`; `null` when none. */
+  /**
+   * The page's largest decreases, `sku:antes>depois` joined with `,`: as many
+   * WHOLE entries as one campo holds uncut; `null` when none.
+   */
   readonly amostra: string | null;
+  /** The page's sample entries left out of `amostra`. */
+  readonly amostraOmitidas: number;
   readonly buscas: number;
   readonly gets: number;
 }
@@ -393,8 +400,17 @@ export interface ResultadoPaginaPrecoAmazon {
   readonly decide: DecisaoPaginaPrecoAmazon | null;
   /** Avisos synced: `<motivo>:<acao>` joined with `,`. */
   readonly avisos: string | null;
-  /** The run's decrease sample at Decide, joined with `,`. */
+  /**
+   * The run's decrease sample at Decide, joined with `,`: as many WHOLE
+   * entries as one campo holds uncut.
+   */
   readonly amostraExecucao: string | null;
+  /**
+   * The run's sample entries left out of `amostraExecucao`; `null` when this
+   * dispatch's Decide did not reach its close (none ran, or it lost the run at
+   * its plan write).
+   */
+  readonly amostraExecucaoOmitidas: number | null;
   /** The lowest `x-amzn-RateLimit-Limit` this page's live read saw; `null` when none. */
   readonly limiteTaxa: number | null;
   /** The preview flag shaped the valve. */
@@ -456,6 +472,7 @@ function resultado(
     decide: null,
     avisos: null,
     amostraExecucao: null,
+    amostraExecucaoOmitidas: null,
     limiteTaxa: null,
     ...extra,
     previa: e.previa,
@@ -531,6 +548,7 @@ function registrarPagina(
     problemasDePreco: p?.problemasDePreco ?? null,
     recusas: p?.recusas ?? null,
     amostra: p?.amostra ?? null,
+    amostraOmitidas: p?.amostraOmitidas ?? null,
     buscas: p?.buscas ?? null,
     gets: p?.gets ?? null,
     limiteTaxa: r.limiteTaxa,
@@ -545,6 +563,7 @@ function registrarPagina(
     lotesJaEnfileirados: d?.lotesJaEnfileirados ?? null,
     lotesEncerrados: d?.lotesEncerrados ?? null,
     amostraExecucao: r.amostraExecucao,
+    amostraExecucaoOmitidas: r.amostraExecucaoOmitidas,
     avisos: r.avisos,
     previa: r.previa,
     veredito: r.veredito,
@@ -650,14 +669,6 @@ async function fecharPagina(
   );
 }
 
-/** The conta RAW, ONE by-id read masked to the two tabela refs, never cached (module header, step 4). */
-async function lerTabelas(db: Firestore, contaId: string): Promise<TabelasDePrecoAmazon> {
-  const [snap] = await db.getAll(integracaoCollection.docRef(db, {}, contaId), {
-    fieldMask: [...CAMPOS_CONTA_PRECO_AMAZON],
-  });
-  return tabelasDePrecoDaContaAmazon(snap?.exists === true ? snap.data() : null);
-}
-
 /* -------------------------------------------------------------------------- */
 /*                                  the page                                  */
 /* -------------------------------------------------------------------------- */
@@ -752,8 +763,8 @@ async function executarPagina(
     return resultado(e, ACAO_PAGINA_PRECO_AMAZON.adiantada);
   }
 
-  // ---- 4: the conta's tabelas, RAW. ----
-  const tabelas = await lerTabelas(db, t.contaId);
+  // ---- 4: the conta's tabelas, RAW (the task's reader; never its clock). ----
+  const { tabelas } = await lerTabelasDaContaPrecoAmazon(db, t.contaId);
   if (tabelas.normalId === null) {
     return fecharPagina(
       e,
@@ -1000,6 +1011,7 @@ function contagemDaPagina(
   },
 ): ContagemPaginaPrecoAmazon {
   const c = resumo.contagens;
+  const amostra = entradasInteirasNoCampoAmazon(resumo.amostra);
   return {
     vinculos: o.vinculos,
     avaliados: o.avaliados,
@@ -1023,7 +1035,8 @@ function contagemDaPagina(
     naoConfirmados: c.naoConfirmados,
     problemasDePreco: c.problemasDePreco,
     recusas: juntarContagens(o.porChave),
-    amostra: juntar(resumo.amostra),
+    amostra: amostra.texto,
+    amostraOmitidas: amostra.omitidas,
     buscas: o.leitura?.chamadas.buscas ?? 0,
     gets: o.leitura?.chamadas.gets ?? 0,
   };
@@ -1332,7 +1345,7 @@ async function decidir(
 
   // 5. `concluida`, LAST.
   const decide: DecisaoPaginaPrecoAmazon = { decisao, planoGuardado, ...lotes, ...envio };
-  const amostraExecucao = juntar(estado.amostraReducoes);
+  const amostra = entradasInteirasNoCampoAmazon(estado.amostraReducoes);
   const fechado = await atualizar(e, atual, donoDoDecide(t), () => ({
     fase: FASE_EXECUCAO_PRECO_AMAZON.concluida,
     progressoEmMs: deps.agora(),
@@ -1340,6 +1353,13 @@ async function decidir(
   return resultado(
     e,
     fechado === null ? ACAO_PAGINA_PRECO_AMAZON.vezPerdida : ACAO_PAGINA_PRECO_AMAZON.concluida,
-    { ...extra, motivo, decide, avisos: juntar(avisos), amostraExecucao },
+    {
+      ...extra,
+      motivo,
+      decide,
+      avisos: juntar(avisos),
+      amostraExecucao: amostra.texto,
+      amostraExecucaoOmitidas: amostra.omitidas,
+    },
   );
 }

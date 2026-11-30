@@ -721,7 +721,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
 ## Listings (shared, step 13)
 
 - `lib/amazon/listings/` holds each rule the stock and price flows share ONCE, parameterised by
-  the flow (`fluxoListing.ts`, a light closed set equal to the valves' batch flows); the stock
+  the flow (`fluxoListing.ts`, a light closed set equal to the valves' batch flows; the shared
+  figures sit in `constantesListing.ts`, which imports nothing); the stock
   modules keep their names as thin BINDINGS, so their suites stay unedited. PR 13-b: the link
   verdict `vinculoListing.ts` (refusals 1–4 for every flow, 5 stock's; each flow reads its own
   outcome field), the listing gate `gateListing.ts` (`nao-listado`, `pai`, `asin-divergente`;
@@ -964,7 +965,7 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
 - The stock sync (step 12) lives in `lib/amazon/estoque/`. PR 12-d shipped its PURE half (by
   value it imports only its siblings, the shared quantity core, the schemas, the SP-API
   package, `zod`, of `@delfrance/data` only `sha256Hex` and `contaRefForms`, and since step
-  13 the PURE shared modules `listings/{fluxoListing,vinculoListing,gateListing,sondasVinculos,envioListing}.ts`,
+  13 the PURE shared modules `listings/{fluxoListing,vinculoListing,gateListing,sondasVinculos,envioListing,constantesListing}.ts`,
   held to the same allow-list — `estrutura.test.ts`; both `@delfrance/data` barrels load Admin modules transitively, and no
   pure module calls one, nor imports the I/O half — see "Stock (step 12)"):
   `opcoesEstoque.ts` (the core's

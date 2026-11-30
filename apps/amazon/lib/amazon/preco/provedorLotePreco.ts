@@ -47,8 +47,10 @@
  * `productType`. The dry-run `diff` carries counts and closed codes
  * (`parteAusente` and `repetidos` included), and `amostraDesce`: the largest
  * `our_price` decreases sent, `sku:antes>depois`, as many WHOLE entries as
- * fit one log campo (`MAX_CAMPO_TEXTO_BYTES`), the rest counted in
- * `amostraDesceOmitidas`. This module compares no price: `planoPreco.ts` does.
+ * the sink writes uncut (masked first, then measured in UTF-8 bytes against
+ * `MAX_CAMPO_TEXTO_BYTES`: `core/log.ts`'s `entradasInteirasNoCampoAmazon`), the
+ * rest counted in `amostraDesceOmitidas`. This module compares no price:
+ * `planoPreco.ts` does.
  *
  * ## `gravarResultado`
  *
@@ -122,7 +124,6 @@
 import type { DocumentSnapshot, Firestore, Timestamp } from 'firebase-admin/firestore';
 import {
   feedAmazonCollection,
-  integracaoCollection,
   produtoAmazonLinkCollection,
 } from '@delfrance/data/admin/collections';
 import { contaRefForms } from '@delfrance/data/admin/produtos';
@@ -146,14 +147,12 @@ import {
   RESULTADO_ENVIO_ESTOQUE_AMAZON,
   TIPO_FAIXA_PRECO_AMAZON,
   TIPO_LOTE_FEED_AMAZON,
-  type TabelasDePrecoAmazon,
   type TimestampLike,
   VIA_ENVIO_ESTOQUE_AMAZON,
   envioPrecoAmazonSchema,
   faixaDePrecoAmazon,
   fontesPrecoDaUnidadeAmazon,
   idRegistroFeedAmazon,
-  tabelasDePrecoDaContaAmazon,
 } from '@delfrance/schemas';
 
 import {
@@ -163,8 +162,8 @@ import {
 import {
   type CamposLogAmazon,
   type LoggerAmazon,
-  MAX_CAMPO_TEXTO_BYTES,
   type SeveridadeAmazon,
+  entradasInteirasNoCampoAmazon,
   registrarEventoAmazon,
 } from '../core/log';
 import { FLUXO_AMAZON, type ValvulaAmazon } from '../core/valvulas';
@@ -228,10 +227,10 @@ import {
   decidirMembroLotePrecoAmazon,
 } from './planoPreco';
 import {
-  CAMPOS_CONTA_PRECO_AMAZON,
   CAMPO_DO_ENVIO_PRECO_AMAZON,
   FUTURO_TOLERADO_ENVIO_PRECO_AMAZON_MS,
   REGRA_VINCULO_PRECO_AMAZON,
+  lerTabelasDaContaPrecoAmazon,
 } from './processarPreco';
 import {
   ORIGEM_TAREFA_PRECO_AMAZON,
@@ -403,14 +402,6 @@ function blocosDe(entrada: TarefaEnviarFeedAmazon) {
     throw new TypeError('provedorLotePreco.ts: um lote de preço é sempre um lote de blocos');
   }
   return lote;
-}
-
-/** The conta's tabelas, off ONE raw read masked to the two refs, never cached. */
-async function lerTabelasDaConta(db: Firestore, contaId: string): Promise<TabelasDePrecoAmazon> {
-  const [snap] = await db.getAll(integracaoCollection.docRef(db, {}, contaId), {
-    fieldMask: [...CAMPOS_CONTA_PRECO_AMAZON],
-  });
-  return tabelasDePrecoDaContaAmazon(snap?.exists === true ? snap.data() : null);
 }
 
 /** Raise `feed-preco-falhou`, clocked by `relogio` (a Firestore read this dispatch took). */
@@ -651,27 +642,6 @@ function envioGuardado(
   return REGRA_VINCULO_PRECO_AMAZON.lerEnvio(bruto);
 }
 
-/**
- * The decrease sample as ONE log campo (module header, `montar`): its entries
- * in order, as many WHOLE ones as fit the sink's cap once joined, and how many
- * were left out — so the sink never cuts an entry in the middle.
- */
-function amostraNoCampo(amostra: readonly string[]): {
-  readonly texto: string | null;
-  readonly omitidas: number;
-} {
-  const codificador = new TextEncoder();
-  let texto: string | null = null;
-  let cabem = 0;
-  for (const entrada of amostra) {
-    const junto: string = texto === null ? entrada : `${texto},${entrada}`;
-    if (codificador.encode(junto).byteLength > MAX_CAMPO_TEXTO_BYTES) break;
-    texto = junto;
-    cabem += 1;
-  }
-  return { texto, omitidas: amostra.length - cabem };
-}
-
 /** The batch's build at SEND time (module header). */
 async function montar(
   ctx: ContextoLoteAmazon,
@@ -709,9 +679,9 @@ async function montar(
   const prazoMs = dados.inicioMs + ORCAMENTO_MONTAGEM_LOTE_MS;
   const venceu = () => ctx.agora() >= prazoMs;
 
-  // 1. The conta's tabelas, RAW.
+  // 1. The conta's tabelas, RAW (the task's reader; never its clock).
   if (venceu()) return ABORTO_LENTO;
-  const tabelas = await lerTabelasDaConta(ctx.db, contaId);
+  const { tabelas } = await lerTabelasDaContaPrecoAmazon(ctx.db, contaId);
   const normalId = tabelas.normalId;
   if (normalId === null) {
     for (const _membro of membrosDoLote) cair(MOTIVO_PRECO_AMAZON.contaSemTabelaNormal);
@@ -795,7 +765,7 @@ async function montar(
       patches: [patchOfertaAmazon(faixa.faixa)],
     });
   }
-  const amostra = amostraNoCampo(amostraReducoesPrecoAmazon(reducoes));
+  const amostra = entradasInteirasNoCampoAmazon(amostraReducoesPrecoAmazon(reducoes));
   return {
     mensagens,
     snapshotEmMs,

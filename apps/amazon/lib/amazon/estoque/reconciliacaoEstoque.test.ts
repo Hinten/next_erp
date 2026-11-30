@@ -56,6 +56,7 @@ import {
   nomeRetomadaReconciliacao,
   tarefaEnviarFeedAmazonSchema,
 } from '../feeds/tarefaLote';
+import { LIMITE_VINCULOS_AMAZON } from '../pedidos/vinculoProdutoAmazon';
 import { FakeDb, asDb, increment } from '../testing/fakeDb';
 import { falhaDeTarefaJaExistente } from '../testing/falhaDeEnfileiramento';
 import {
@@ -101,6 +102,7 @@ import {
   retomarReconciliacaoEstoqueAmazon,
   solicitarReconciliacaoEstoqueAmazon,
 } from './reconciliacaoEstoque';
+import { CAMPOS_LEITURA_VINCULOS_ESTOQUE_AMAZON } from './resolverEstoque';
 import type { TarefaEstoqueAmazon } from './tarefaEstoque';
 
 const CONTA = 'conta-amz-reconciliacao';
@@ -1949,6 +1951,89 @@ describe('★ the dedupe and the counters across pages', () => {
     expect(paginas).toHaveLength(2);
     expect(m.run()?.contagens.porChave['produto-ausente']).toBe(320);
     expect(m.run()?.contagens.recusadosEmDivergencia).toBe(2);
+  });
+});
+
+describe('★ one reconcile page queries each SKU’s link docs ONCE: the evaluator reuses the dedupe’s read', () => {
+  type Consulta = FakeDb['consultas'][number];
+  /**
+   * A `prodAmazon` group query filtered by SKU: a link read (a walk query
+   * filters by conta only).
+   */
+  const doSku = (q: Consulta) =>
+    q.colecao === 'prodAmazon' && q.grupo === true && q.filtros.some(([c]) => c === 'sku');
+  const skuDe = (q: Consulta) => q.filtros.find(([c]) => c === 'sku')?.[1];
+
+  it('★ three SKUs on one page ⇒ exactly three sku-filtered link queries, one per SKU, at the stock projection: the evaluator runs none of its own', async () => {
+    const m = mundo();
+    const skus = varios(m, 3, 'SKU-UMA-VEZ');
+    await m.iniciar();
+    const antes = m.fake.consultas.length;
+    const [r] = await m.drenar(1);
+    const lidas = m.fake.consultas.slice(antes).filter(doSku);
+    // Queries inside one slice run together: compared sorted.
+    expect(lidas.map(skuDe).sort()).toEqual([...skus].sort());
+    for (const q of lidas) {
+      expect(q.selecao).toEqual([...CAMPOS_LEITURA_VINCULOS_ESTOQUE_AMAZON]);
+      expect(q.limite).toBe(LIMITE_VINCULOS_AMAZON);
+    }
+    // Anti-vacuity: the three WERE evaluated, read on Amazon and counted.
+    expect(r?.pagina?.avaliados).toBe(3);
+    expect(
+      m.chamadas
+        .filter((c) => c.tipo === 'busca')
+        .flatMap((c) => c.skus)
+        .sort(),
+    ).toEqual([...skus].sort());
+    expect(m.run()?.contagens).toMatchObject({ skusAvaliados: 3, enviaveis: 3 });
+  });
+
+  it('NEAR-MISS: a SKU whose link docs straddle two pages is queried once on EACH page (each page’s own dedupe), evaluated on the first only — never twice on one page', async () => {
+    const m = mundo();
+    for (let i = 0; i < 299; i += 1)
+      fantasma(m, `f${String(i).padStart(4, '0')}`, `SKU-F-${String(i)}`);
+    sku(m, 'SKU-DUP', { produtoId: 'p-dup', linkId: 'l1' });
+    m.fake.seed('produtos/p-dup/prodAmazon/l2', {
+      contaAmazonOuterRef: REF_CONTA,
+      sku: 'SKU-DUP',
+      productDataJson: { pesado: 'x'.repeat(32) },
+    });
+    await m.iniciar();
+    const porPagina: unknown[][] = [];
+    const avaliados: unknown[] = [];
+    for (let p = 0; p < 2; p += 1) {
+      const antes = m.fake.consultas.length;
+      const [r] = await m.drenar(1);
+      porPagina.push(m.fake.consultas.slice(antes).filter(doSku).map(skuDe));
+      avaliados.push(r?.pagina?.avaliados);
+    }
+    expect(porPagina.map((p) => p.length)).toEqual([PAGINA_VARREDURA_ESTOQUE_AMAZON, 1]);
+    expect(porPagina[1]).toEqual(['SKU-DUP']);
+    expect(porPagina[0]?.filter((s) => s === 'SKU-DUP')).toHaveLength(1);
+    for (const p of porPagina) expect(new Set(p).size).toBe(p.length);
+    expect(avaliados).toEqual([PAGINA_VARREDURA_ESTOQUE_AMAZON, 0]);
+  });
+
+  it('★ every page reuses it, not only the first: a SKU alone on page 1 (300 ghost links fill page 0) is queried ONCE there, and evaluated', async () => {
+    const m = mundo();
+    for (let i = 0; i < PAGINA_VARREDURA_ESTOQUE_AMAZON; i += 1)
+      fantasma(m, `f${String(i).padStart(4, '0')}`, `SKU-F-${String(i)}`);
+    sku(m, 'SKU-PAGINA-1');
+    await m.iniciar();
+    const porPagina: unknown[][] = [];
+    const avaliados: unknown[] = [];
+    for (let p = 0; p < 2; p += 1) {
+      const antes = m.fake.consultas.length;
+      const [r] = await m.drenar(1);
+      porPagina.push(m.fake.consultas.slice(antes).filter(doSku).map(skuDe));
+      avaliados.push(r?.pagina?.avaliados);
+    }
+    expect(porPagina[1]).toEqual(['SKU-PAGINA-1']);
+    expect(avaliados).toEqual([PAGINA_VARREDURA_ESTOQUE_AMAZON, 1]);
+    // Anti-vacuity: page 1's SKU was read on Amazon.
+    expect(m.chamadas.filter((c) => c.tipo === 'busca').flatMap((c) => c.skus)).toContain(
+      'SKU-PAGINA-1',
+    );
   });
 });
 

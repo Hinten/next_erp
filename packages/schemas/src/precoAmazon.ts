@@ -4,6 +4,7 @@ import {
   CAMINHO_VINCULO_ESTOQUE_AMAZON_REGEX,
   CHAVE_CONTAGEM_ESTOQUE_AMAZON_REGEX,
   LIMIAR_FEED_ESTOQUE_AMAZON,
+  MAX_ITENS_DIVERGENCIA_ESTOQUE_AMAZON,
   MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON,
   envioEstoqueManualAmazonSchema,
   erroEnvioEstoqueManualAmazonSchema,
@@ -112,8 +113,11 @@ export const LIMIAR_FEED_PRECO_AMAZON = LIMIAR_FEED_ESTOQUE_AMAZON;
  */
 export const MAX_PRODUTOS_ENVIO_PRECO_MANUAL_AMAZON = MAX_PRODUTOS_ENVIO_ESTOQUE_MANUAL_AMAZON;
 
-/** The most SKUs one part holds: one walk page reads at most this many link docs. */
-export const MAX_ITENS_DIVERGENCIA_PRECO_AMAZON = 300;
+/**
+ * The most SKUs one part holds: one walk page reads at most this many link
+ * docs. Defined AS the stock block's size, so the two move together.
+ */
+export const MAX_ITENS_DIVERGENCIA_PRECO_AMAZON = MAX_ITENS_DIVERGENCIA_ESTOQUE_AMAZON;
 
 /**
  * The most parts one run may write (≈ 300,000 sendable SKUs). A page that
