@@ -641,8 +641,9 @@ slice, and under `on` at most one aviso read per conta (a write only when it mov
 run (stock `off`) pays the walk itself: one key query per page and its price-masked produto reads.
 No store call, no enqueue, no new index, rule, TTL, function, queue or schedule.
 
-A bucket holds about one in 32 of the conta's linked entries, at about 90 bytes each plus about 40
-bytes of carry while the walk runs; the root holds counters and samples. Both are among the staging
+A bucket holds about one in 32 of the conta's linked entries, at about 150 bytes each as Firestore
+stores them (an entry and its target are maps, and every map carries 32 bytes of its own) plus
+about 100 bytes of carry while the walk runs; the root holds counters and samples. Both are among the staging
 measurements (section 14), and so is the commit they ride: Firestore refuses a commit past 10 MiB
 whole, on every retry, and refuses one past 1 MiB on any document it writes, so the price
 documents of one commit are held to 4 MiB together and to 900 000 bytes each as stored (the

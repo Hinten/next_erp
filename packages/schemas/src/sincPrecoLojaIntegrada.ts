@@ -118,19 +118,23 @@ import {
  * ## Size
  *
  * The root carries three lists that grow with the conta's valid children: `candidatos`,
- * `execucaoPreco.mantidos` and `enviadosPreco`. In Firestore's sizing a candidate takes
- * 19 + |i| + |p| + |h| bytes and a memory row (`mantidos` alike) 16 + |i| + |h|, about 60 and 45
+ * `execucaoPreco.mantidos` and `enviadosPreco`. In Firestore's sizing — which gives every map
+ * value, a row of a list included, 32 bytes of its own, as it gives a document — a candidate takes
+ * 51 + |i| + |p| + |h| bytes and a memory row (`mantidos` alike) 48 + |i| + |h|, about 92 and 77
  * at the measured id widths with a key of about 20 characters. `candidatos` and `mantidos` never
- * share an id, and the memory holds one row per id, so the three together take about 105 bytes
- * per valid child at most: about 0.73 MB of the 1 MiB document limit at the larger store's 6,946
- * linked children, on the rare night when every child differs beside a full memory (a re-point
- * right after a bootstrap). So the store read caps the stored candidates by BYTES, counting the
- * memory and `mantidos` already on the root (never a fixed candidate budget like the stock run's,
- * which leaves the memory out), so that the root stays under 900 000 bytes; a row dropped by the
- * cap is counted and found again the next night, as the stock run does with its own.
+ * share an id, and the memory holds one row per id, so the three together take about 169 bytes
+ * per valid child at most: about 1.17 MB at the larger store's 6,946 linked children — PAST the
+ * 1 MiB document limit — on the rare night when every child differs beside a full memory (a
+ * re-point right after a bootstrap). So the store read caps the stored candidates by BYTES,
+ * counting the memory and `mantidos` already on the root (never a fixed candidate budget like the
+ * stock run's, which leaves the memory out), so that the root stays under 900 000 bytes; a row
+ * dropped by the cap is counted and found again the next night, as the stock run does with its
+ * own.
  *
- * A bucket holds its share of the conta's entries (one in 32), about 90 bytes each, plus about 40
- * bytes per carried `anteriores` row while the key walk runs; the parents unit's end clears them.
+ * A bucket holds its share of the conta's entries (one in 32), about 150 bytes each (an entry and
+ * its target are maps, each with its own 32; about 210 with a carried `ap`), plus about 100 bytes
+ * per carried `anteriores` row (a map holding the map `ap`) while the key walk runs; the parents
+ * unit's end clears them.
  *
  * ## Writers (root `CLAUDE.md` rule 7)
  *
@@ -400,7 +404,8 @@ export const alvoSnapshotPrecoLiSchema = z.union([
 export type AlvoSnapshotPrecoLi = z.infer<typeof alvoSnapshotPrecoLiSchema>;
 
 /**
- * One snapshot entry, kept short on purpose (keys of one to three letters: about 90 bytes):
+ * One snapshot entry, kept short on purpose (keys of one to three letters: about 150 bytes as
+ * stored, the entry and its target each a map with Firestore's own 32):
  *
  *  - `p`: the ERP produto the link sits under (always set);
  *  - `f`: {@link flagEntradaPrecoLiSchema};

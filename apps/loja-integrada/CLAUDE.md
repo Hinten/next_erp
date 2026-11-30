@@ -1056,8 +1056,9 @@ touching price code. The price function, the fold and the aviso tipos are `@delf
   the slice's ONE batch (create when absent, else update under the slice's own read); no
   transaction, no new index. Every ERP slice rewrites each priced conta's WHOLE price snapshot in
   that batch, so a commit's price documents are held to 4 MiB of Firestore's 10 MiB request limit,
-  and each one, AS STORED (a root's measure adds the fields its `update` keeps, `enviadosPreco`
-  among them), to 900 000 bytes of its 1 MiB document limit (a conta past either loses its price
+  and each one, AS STORED (by Firestore's storage formula, every map inside with its own 32 bytes;
+  a root's measure adds the fields its `update` keeps, `enviadosPreco` among them), to 900 000
+  bytes of its 1 MiB document limit (a conta past either loses its price
   arm for the night, ONE ERROR `lote-preco-excedido` or `documento-preco-excedido`, an oversized
   root cut to its run, tabelas and counters; the stock writes keep their commit). ⚠️ The price
   counters, samples and `paisConcluido` live in each conta's ROOT, so a checkpoint past 400 writes

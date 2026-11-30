@@ -603,7 +603,9 @@ That rewrite rides the SAME commit as the stock writes and the run document, and
 a commit whole past its 10 MiB request limit, or past its 1 MiB limit on any ONE document it writes
 — on every retry, until the last attempt releases the run, stock included. So two bounds hold
 before every checkpoint, each document counted by Firestore's storage formula (its name, its
-fields and the fixed 32 bytes), in run order:
+fields and the fixed 32 bytes — and, the formula sizing a map value as it sizes a document, 32
+more for every map inside it at any depth: each bucket entry, each target and carry, each memory
+row), in run order:
 
 - **One document**: none may pass 900 000 bytes (`MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`) as
   Firestore will STORE it, the bound the root's own schema already sets for the root, 148 576
