@@ -7,13 +7,18 @@ import { FieldPath, Filter, getFirestore } from 'firebase-admin/firestore';
 // The Enterprise plan-text readers live in ONE module, shared with the Mercado
 // Livre stock gate and its staging suite (the #1369 rule — two copies of a parser
 // drift toward plausible while disagreeing). Plain `.mjs`, so bare node imports it.
+// The classic-then-proxy runner (`explainClassico`, `explainProxy`,
+// `verificarIndices`, `indiceRe`) lives there too, shared with
+// check-estoque-indexes.mjs.
 import {
-  RECUSA_EXPLAIN_ENTERPRISE_RE,
-  contadoresDoCabecalho,
+  explainClassico,
+  explainProxy,
+  imprimirContadores,
+  indiceRe,
   indicesUsados,
   julgarPaginaPorChave,
   parseAccessNodes,
-  scansSemIdentificador,
+  verificarIndices,
 } from '../../mercado-livre/lib/firebase/explainPlan.mjs';
 
 // Live diagnostic: prove every query `reconcileArquivoOrphans` runs is
@@ -106,127 +111,15 @@ function fail(msg) {
   console.error(`FAIL  ${msg}`);
 }
 
-// A server-side rejection carries a numeric gRPC status (1-16); anything else is
-// a bug in this script and rethrows.
-function isGrpcCodedError(err) {
-  if (!(err instanceof Error)) return false;
-  const code = /** @type {{ code?: unknown }} */ (err).code;
-  return typeof code === 'number' && Number.isInteger(code) && code >= 1 && code <= 16;
-}
-
 /**
- * Classic explain-analyze, or `null` when Enterprise refuses it — the refusal
- * says something about the API, nothing about the index. Any other gRPC error
- * rethrows: on a Standard database a missing composite is `9 FAILED_PRECONDITION`.
+ * One section through the shared runner (`verificarIndices`, explainPlan.mjs):
+ * classic explain where accepted, else the proxy judged against `esperados`,
+ * WIDENED `alternativas` tried while a form returns no plan.
  */
-async function explainClassico(query) {
-  try {
-    const { metrics } = await query.explain({ analyze: true });
-    return metrics;
-  } catch (err) {
-    if (!isGrpcCodedError(err)) throw err;
-    if (err.code === 3 && RECUSA_EXPLAIN_ENTERPRISE_RE.test(err.message)) return null;
-    throw err;
-  }
-}
-
-/**
- * One PROXY explain-analyze: the plan text (`null` when the execution returned
- * none — a 0-row proxy carries none), the rows, and the wall-clock time.
- */
-async function explainProxy(label, query) {
-  const t0 = Date.now();
-  const snap = await db
-    .pipeline()
-    .createFrom(query)
-    .execute({ explainOptions: { mode: 'analyze', outputFormat: 'text' } });
-  const ms = Date.now() - t0;
-  const plano = snap.explainStats?.text ?? '';
-  console.log(`rows returned: ${snap.results.length} in ${ms} ms (${label})`);
-  if (plano.trim() !== '') {
-    console.log(`\n----- FULL PLAN (PROXY — pipeline translation, ${label}) -----\n`);
-    console.log(plano);
-  }
-  return { plano: plano.trim() === '' ? null : plano, linhas: snap.results, ms };
-}
-
-function imprimirContadores(plano) {
-  const c = contadoresDoCabecalho(plano);
-  console.log(
-    `  results returned: ${c['results returned'] ?? '?'}  index rows scanned: ${
-      c['index row scanned'] ?? '?'
-    }  entity rows scanned: ${c['entity row scanned'] ?? '?'}  read units: ${
-      c['read units'] ?? '?'
-    }`,
-  );
-  return c;
-}
-
-/**
- * How an index prints in the plan: `/<coll> (f ASC, …)` for COLLECTION scope,
- * `**\/<coll> (…)` for COLLECTION_GROUP, optionally followed by the key field the
- * dialect may append (`__name__` prints as `__key__`).
- */
-function indiceRe(escopo, colecao, campos) {
-  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-  const prefixo = escopo === 'COLLECTION_GROUP' ? '\\*\\*\\/' : '\\/';
-  return new RegExp(
-    `^${prefixo}${esc(colecao)} \\(${campos.map(esc).join(', ')}(?:, __(?:key|name)__ ASC)?\\)`,
-  );
-}
-
-/**
- * Explain one sweep query and judge it rides `esperados` (one RegExp per index
- * that must appear among the plan's access nodes) with no identifier-less scan
- * of the root partition. `alternativas` are WIDENED forms over the same index,
- * tried in order only while the previous one returned no plan.
- */
-async function verificar(label, { consulta, alternativas = [], esperados, minIndexesClassico }) {
-  console.log(`\n=== ${label} ===`);
-  const metrics = await explainClassico(consulta);
-  if (metrics != null) {
-    const usados = metrics.planSummary?.indexesUsed ?? [];
-    const stats = metrics.executionStats ?? {};
-    console.log('indexesUsed:', JSON.stringify(usados, null, 2));
-    console.log(
-      `resultsReturned: ${stats.resultsReturned}  readOperations: ${stats.readOperations}`,
-    );
-    if (usados.length < minIndexesClassico) {
-      fail(
-        `${label}: expected ≥ ${minIndexesClassico} index(es), the classic plan used ${usados.length}`,
-      );
-    } else console.log(`PASS  ${label} (classic plan)`);
-    return;
-  }
-  console.log('NOTE  classic explain refused by Enterprise — explaining the PROXY');
-  for (const { rotulo, query } of [
-    { rotulo: 'shipped predicate', query: consulta },
-    ...alternativas,
-  ]) {
-    const { plano } = await explainProxy(rotulo, query);
-    if (plano == null) {
-      console.log(`  (no plan: 0 rows for the ${rotulo})`);
-      continue;
-    }
-    imprimirContadores(plano);
-    const nos = parseAccessNodes(plano);
-    const usados = indicesUsados(nos);
-    console.log(`  indexes ridden: ${usados.length === 0 ? '(none)' : usados.join(' | ')}`);
-    let ok = true;
-    for (const n of scansSemIdentificador(nos).cheios) {
-      ok = false;
-      fail(`${label}: an identifier-less ${n.type} (plan line ${n.line}) — a full scan`);
-    }
-    for (const re of esperados) {
-      if (usados.some((u) => re.test(u))) continue;
-      ok = false;
-      fail(`${label}: no access node rides ${re} — not READY, or the planner chose another path`);
-    }
-    if (ok) console.log(`PASS  ${label} (proxy, ${rotulo})`);
-    return;
-  }
-  naoVerificadas.push(label);
-  console.warn(`UNVERIFIED  ${label}: every form returned 0 rows, so no plan to judge`);
+async function verificar(label, secao) {
+  const veredicto = await verificarIndices(db, label, secao, console);
+  falhas.push(...veredicto.falhas);
+  if (veredicto.estado === 'nao-verificado') naoVerificadas.push(label);
 }
 
 /* ------------------------------ 1. phantom sweep ----------------------------- */
@@ -378,7 +271,7 @@ const pagina = (lastKey) => {
  * 48h tick for 100 rows.
  */
 function julgarPagina(label, plano) {
-  imprimirContadores(plano);
+  imprimirContadores(plano, console);
   const usados = indicesUsados(parseAccessNodes(plano));
   console.log(
     `  indexes ridden: ${usados.length === 0 ? '(none — identifier-less scan)' : usados.join(' | ')}`,
@@ -404,7 +297,7 @@ console.log(
     console.log('NOTE  classic explain refused by Enterprise — explaining the PROXY');
     const total = (await db.collection('arquivos').count().get()).data().count;
     console.log(`arquivos in this database: ${total}`);
-    const p1 = await explainProxy('page 1 (no cursor)', pagina(null));
+    const p1 = await explainProxy(db, 'page 1 (no cursor)', pagina(null), console);
     if (p1.plano == null) {
       naoVerificadas.push('round-robin page');
       console.warn('UNVERIFIED  round-robin page: arquivos is empty, so no plan to judge');
@@ -412,7 +305,12 @@ console.log(
       julgarPagina('round-robin page 1', p1.plano);
       const ultimo = p1.linhas[p1.linhas.length - 1]?.ref?.id ?? null;
       if (p1.linhas.length === BATCH_LIMIT && ultimo != null) {
-        const p2 = await explainProxy('page 2 (startAfter page 1’s last key)', pagina(ultimo));
+        const p2 = await explainProxy(
+          db,
+          'page 2 (startAfter page 1’s last key)',
+          pagina(ultimo),
+          console,
+        );
         if (p2.plano == null) console.log('  (no plan: page 2 is empty — the cursor would wrap)');
         else julgarPagina('round-robin page 2 (cursor)', p2.plano);
       } else {

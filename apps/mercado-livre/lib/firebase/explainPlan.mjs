@@ -13,16 +13,23 @@
  *    automated suite `ci-mercado-livre.yml` runs against staging on every
  *    in-scope PR, which asserts every verdict a PASS on the audit's own pages;
  *  - `apps/functions/scripts/check-sweep-indexes.mjs` (#1874), the arquivo
- *    sweeps' manual gate, and
+ *    sweeps' manual gate,
+ *  - `apps/functions/scripts/check-estoque-indexes.mjs` (#407/#408), the
+ *    estoque-domain indexes' manual gate,
+ *  - `apps/functions/scripts/check-text-search-index.mjs`, the text-index spike
+ *    (`isGrpcCodedError` only), and
  *  - `tools/migrations/scripts/check-key-walks.mjs` (#1895), the migrations'
- *    key-index gate — both by RELATIVE path, importing only generic readers and
- *    `julgarPaginaPorChave` (`parseAccessNodes`, `scansSemIdentificador`,
- *    `contadoresDoCabecalho`, `indicesUsados`, `RECUSA_EXPLAIN_ENTERPRISE_RE`),
- *    so renaming or moving one of those breaks scripts no lane runs.
+ *    key-index gate — all by RELATIVE path, importing only generic readers,
+ *    `julgarPaginaPorChave` and the gate runner at the bottom of this file
+ *    (`parseAccessNodes`, `scansSemIdentificador`, `contadoresDoCabecalho`,
+ *    `indicesUsados`, `RECUSA_EXPLAIN_ENTERPRISE_RE`, `isGrpcCodedError`,
+ *    `indiceRe`, `explainClassico`, `explainProxy`, `verificarIndices`), so
+ *    renaming or moving one of those breaks scripts no lane runs.
  * Plain `.mjs` + JSDoc (`@ts-check`, so `tsc` still checks it through the
  * importing test) because the script runs under bare `node`, which cannot import
- * TypeScript. Nothing here touches Firestore: every function takes the plan TEXT
- * and is unit-tested offline in `explainPlan.test.ts`.
+ * TypeScript. Nothing here IMPORTS Firestore: every reader takes the plan TEXT,
+ * and the gate runner takes its query and database as arguments, so all of it
+ * is unit-tested offline in `explainPlan.test.ts`.
  *
  * ---- Why a PIPELINE plan at all. Enterprise refuses classic explain — `3
  * INVALID_ARGUMENT: Explain options are not supported in RunQuery API for
@@ -1336,4 +1343,272 @@ export function classicoServeAvisosAbertos(usados) {
         /^\(resolvidoEm ASC, __name__ ASC\)$/.test(String(u.properties ?? '')),
     )
   );
+}
+
+/* ----------------- the index-gate runner (I/O by injection) ----------------- */
+//
+// ⚠️ The ONE section of this module that is not a pure reader of plan text. It
+// still imports nothing from Firebase: every function takes the query (and, for
+// the proxy, the database) as an ARGUMENT, so `explainPlan.test.ts` drives it
+// with fakes offline. It used to be a private copy inside
+// `apps/functions/scripts/check-sweep-indexes.mjs`; `check-estoque-indexes.mjs`
+// needed the same classic-then-proxy runner, and a second copy is the drift the
+// #1369 rule exists to stop.
+
+/**
+ * Where a script writes its report — `console` in every caller, a recorder in
+ * the tests.
+ *
+ * @typedef {object} Saida
+ * @property {(...args: unknown[]) => void} log
+ * @property {(...args: unknown[]) => void} warn
+ * @property {(...args: unknown[]) => void} error
+ */
+
+/**
+ * What a classic explain-analyze returns, as far as the gate reads it.
+ *
+ * @typedef {object} MetricasClassicas
+ * @property {{ indexesUsed?: readonly unknown[] } | null} [planSummary]
+ * @property {{ resultsReturned?: unknown, readOperations?: unknown } | null} [executionStats]
+ */
+
+/**
+ * A classic Admin SDK query, as far as the gate uses it.
+ *
+ * @typedef {object} ConsultaExplicavel
+ * @property {(opcoes: { analyze: boolean }) => Promise<{ metrics: MetricasClassicas }>} explain
+ */
+
+/**
+ * The proxy execution's answer, as far as the gate reads it.
+ *
+ * @typedef {object} ExecucaoDoProxy
+ * @property {{ text?: string } | null} [explainStats]
+ * @property {readonly unknown[]} results
+ */
+
+/**
+ * The slice of an Admin SDK `Firestore` the proxy needs: `createFrom` the
+ * classic query, executed with explain-analyze in text form.
+ *
+ * @typedef {object} DbComPipeline
+ * @property {() => { createFrom: (consulta: ConsultaExplicavel) => {
+ *   execute: (opcoes: { explainOptions: { mode: 'analyze', outputFormat: 'text' } }) =>
+ *     Promise<ExecucaoDoProxy>
+ * } }} pipeline
+ */
+
+/**
+ * A server-side rejection carries a numeric gRPC status (1-16); anything else —
+ * a TypeError in the caller, a client-side validation error from the SDK — is a
+ * bug and must rethrow (root CLAUDE.md rule 6). The `instanceof Error` is only a
+ * precondition; the numeric code is the test.
+ *
+ * @param {unknown} err
+ * @returns {err is Error & { code: number }}
+ */
+export function isGrpcCodedError(err) {
+  if (!(err instanceof Error)) return false;
+  const code = /** @type {{ code?: unknown }} */ (err).code;
+  return typeof code === 'number' && Number.isInteger(code) && code >= 1 && code <= 16;
+}
+
+/**
+ * How an index prints in a plan: `/<coll> (f ASC, …)` for COLLECTION scope,
+ * `**\/<coll> (…)` for COLLECTION_GROUP, optionally followed by the key field the
+ * dialect may append (`__name__` prints as `__key__`; either direction, since an
+ * implicit key follows the last field's).
+ *
+ * A COLLECTION-scope entry is defined by collection ID and serves that
+ * collection at any depth, so a parent path before `/<coll>` is accepted —
+ * whether the dialect prints one for a subcollection was never captured. The
+ * `**` of a COLLECTION_GROUP entry is never accepted for COLLECTION scope, nor
+ * the reverse: the scope is part of what is judged.
+ *
+ * `prefixo: true` accepts any entry whose LEADING fields are `campos` — for an
+ * equality the planner may serve from several declared composites (the
+ * produtos ones led by `paiId ASC`).
+ *
+ * @param {'COLLECTION' | 'COLLECTION_GROUP'} escopo
+ * @param {string} colecao
+ * @param {readonly string[]} campos e.g. `['timestamp DESC']`
+ * @param {{ prefixo?: boolean }} [opcoes]
+ * @returns {RegExp}
+ */
+export function indiceRe(escopo, colecao, campos, { prefixo = false } = {}) {
+  /** @param {string} t */
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const caminho = escopo === 'COLLECTION_GROUP' ? '\\*\\*\\/' : '(?:\\/[^\\s/*()]+)*\\/';
+  const cauda = prefixo ? '(?:, [^)]*)?' : '(?:, __(?:key|name)__ (?:ASC|DESC))?';
+  return new RegExp(`^${caminho}${esc(colecao)} \\(${campos.map(esc).join(', ')}${cauda}\\)`);
+}
+
+/**
+ * Classic explain-analyze, or `null` when Enterprise refuses it
+ * ({@link RECUSA_EXPLAIN_ENTERPRISE_RE}) — the refusal says something about the
+ * API, nothing about the index. Any other gRPC error rethrows (on a Standard
+ * database a missing composite is `9 FAILED_PRECONDITION`), and so does
+ * anything that is not a gRPC error at all.
+ *
+ * @param {ConsultaExplicavel} consulta
+ * @returns {Promise<MetricasClassicas | null>}
+ */
+export async function explainClassico(consulta) {
+  try {
+    const { metrics } = await consulta.explain({ analyze: true });
+    return metrics;
+  } catch (err) {
+    if (!isGrpcCodedError(err)) throw err;
+    if (err.code === 3 && RECUSA_EXPLAIN_ENTERPRISE_RE.test(err.message)) return null;
+    throw err;
+  }
+}
+
+/**
+ * One PROXY explain-analyze — `db.pipeline().createFrom(<query>)`, the SDK's own
+ * pipeline translation — returning its plan text (`null` when the execution
+ * returned none: a 0-row proxy carries no plan, `@google-cloud/firestore`
+ * 8.6.0), its rows and its wall-clock time. ⚠️ Pass the query WITHOUT its
+ * `select()` (the module header says why); projection does not change the
+ * access path.
+ *
+ * @param {DbComPipeline} db
+ * @param {string} rotulo
+ * @param {ConsultaExplicavel} consulta
+ * @param {Saida} saida
+ * @returns {Promise<{ plano: string | null, linhas: readonly unknown[], ms: number }>}
+ */
+export async function explainProxy(db, rotulo, consulta, saida) {
+  const t0 = Date.now();
+  const snap = await db
+    .pipeline()
+    .createFrom(consulta)
+    .execute({ explainOptions: { mode: 'analyze', outputFormat: 'text' } });
+  const ms = Date.now() - t0;
+  const plano = snap.explainStats?.text ?? '';
+  saida.log(`rows returned: ${snap.results.length} in ${ms} ms (${rotulo})`);
+  if (plano.trim() === '') return { plano: null, linhas: snap.results, ms };
+  saida.log(`\n----- FULL PLAN (PROXY — pipeline translation, ${rotulo}) -----\n`);
+  saida.log(plano);
+  return { plano, linhas: snap.results, ms };
+}
+
+/**
+ * Print a plan's header counters ({@link contadoresDoCabecalho}) on one line.
+ *
+ * @param {string} plano
+ * @param {Saida} saida
+ * @returns {Record<string, number>}
+ */
+export function imprimirContadores(plano, saida) {
+  const c = contadoresDoCabecalho(plano);
+  saida.log(
+    `  results returned: ${c['results returned'] ?? '?'}  index rows scanned: ${
+      c['index row scanned'] ?? '?'
+    }  entity rows scanned: ${c['entity row scanned'] ?? '?'}  read units: ${
+      c['read units'] ?? '?'
+    }`,
+  );
+  return c;
+}
+
+/**
+ * One gate section.
+ *
+ * @typedef {object} SecaoDeIndice
+ * @property {ConsultaExplicavel} consulta The shape production runs (with a
+ *   probe value where it takes one), WITHOUT `select()`.
+ * @property {ReadonlyArray<{ rotulo: string, query: ConsultaExplicavel }>} [alternativas]
+ *   WIDENED forms over the SAME index, tried in order only while every earlier
+ *   form returned no plan (0 rows).
+ * @property {readonly RegExp[]} esperados One {@link indiceRe} per index that must
+ *   appear among the proxy plan's access nodes.
+ * @property {number} minIndexesClassico Where classic explain is accepted (a
+ *   Standard database): the fewest `indexesUsed` that count as served.
+ */
+
+/**
+ * One section's verdict: `pass`, `fail` (every reason, each already printed as
+ * `FAIL  …`), or `nao-verificado` — every form returned 0 rows, so there was no
+ * plan to judge. ⚠️ `nao-verificado` is never a pass.
+ *
+ * @typedef {object} VeredictoDeSecao
+ * @property {'pass' | 'fail' | 'nao-verificado'} estado
+ * @property {string[]} falhas
+ * @property {'classico' | 'proxy' | null} via
+ * @property {string | null} rotulo The form whose plan was judged.
+ */
+
+/**
+ * Explain one query and judge it: classic explain where the database accepts
+ * it; on Enterprise's refusal the proxy, which must ride every `esperados` with
+ * no identifier-less scan of the root partition ({@link scansSemIdentificador}).
+ * A proxy PASS proves the index is READY and serves the predicate — not the
+ * classic query's own plan (module header).
+ *
+ * @param {DbComPipeline} db
+ * @param {string} label
+ * @param {SecaoDeIndice} secao
+ * @param {Saida} saida
+ * @returns {Promise<VeredictoDeSecao>}
+ */
+export async function verificarIndices(db, label, secao, saida) {
+  const { consulta, alternativas = [], esperados, minIndexesClassico } = secao;
+  /** @type {string[]} */
+  const falhas = [];
+  /** @param {string} msg */
+  const falhar = (msg) => {
+    falhas.push(msg);
+    saida.error(`FAIL  ${msg}`);
+  };
+  saida.log(`\n=== ${label} ===`);
+  const metrics = await explainClassico(consulta);
+  if (metrics != null) {
+    const usados = metrics.planSummary?.indexesUsed ?? [];
+    const stats = metrics.executionStats ?? {};
+    saida.log('indexesUsed:', JSON.stringify(usados, null, 2));
+    saida.log(
+      `resultsReturned: ${String(stats.resultsReturned)}  readOperations: ${String(
+        stats.readOperations,
+      )}`,
+    );
+    if (usados.length < minIndexesClassico) {
+      falhar(
+        `${label}: expected ≥ ${minIndexesClassico} index(es), the classic plan used ${usados.length}`,
+      );
+    } else saida.log(`PASS  ${label} (classic plan)`);
+    return {
+      estado: falhas.length > 0 ? 'fail' : 'pass',
+      falhas,
+      via: 'classico',
+      rotulo: 'shipped predicate',
+    };
+  }
+  saida.log('NOTE  classic explain refused by Enterprise — explaining the PROXY');
+  for (const { rotulo, query } of [
+    { rotulo: 'shipped predicate', query: consulta },
+    ...alternativas,
+  ]) {
+    const { plano } = await explainProxy(db, rotulo, query, saida);
+    if (plano == null) {
+      saida.log(`  (no plan: 0 rows for the ${rotulo})`);
+      continue;
+    }
+    imprimirContadores(plano, saida);
+    const nos = parseAccessNodes(plano);
+    const usados = indicesUsados(nos);
+    saida.log(`  indexes ridden: ${usados.length === 0 ? '(none)' : usados.join(' | ')}`);
+    for (const n of scansSemIdentificador(nos).cheios) {
+      falhar(`${label}: an identifier-less ${n.type} (plan line ${n.line}) — a full scan`);
+    }
+    for (const re of esperados) {
+      if (usados.some((u) => re.test(u))) continue;
+      falhar(`${label}: no access node rides ${re} — not READY, or the planner chose another path`);
+    }
+    if (falhas.length === 0) saida.log(`PASS  ${label} (proxy, ${rotulo})`);
+    return { estado: falhas.length > 0 ? 'fail' : 'pass', falhas, via: 'proxy', rotulo };
+  }
+  saida.warn(`UNVERIFIED  ${label}: every form returned 0 rows, so no plan to judge`);
+  return { estado: 'nao-verificado', falhas, via: null, rotulo: null };
 }

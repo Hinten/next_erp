@@ -3,10 +3,18 @@ import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import * as pipelines from '@google-cloud/firestore/pipelines';
 
+// The gRPC-coded test the sibling gates share (explainPlan.mjs, the #1369 rule).
+import { isGrpcCodedError } from '../../mercado-livre/lib/firebase/explainPlan.mjs';
+
 // SPIKE — is a Firestore Enterprise TEXT INDEX worth adopting for the /produtos
 // search box? Sibling of check-estoque-indexes.mjs, but a MEASUREMENT, not a
-// gate: it answers its questions with numbers instead of assumptions, and
-// deliberately exits 0 whatever it finds.
+// gate: it answers its questions with numbers instead of assumptions. Its
+// FINDINGS never fail the run — a probe the server refuses (a gRPC-coded error:
+// a missing index, an Enterprise refusal) is reported and the remaining probes
+// still run, and the exit code stays 0. Only a CRASH fails it: a bug in this
+// script or a client-side SDK error is not a finding, so it is not caught, and
+// the run exits non-zero with a stack trace (everything printed before it still
+// stands).
 //
 //   Q1 COST — the premise to disprove. The current nome search is a prefix
 //      RANGE (nome >= term && nome <= term+\uf8ff) riding produtos(paiId, nome),
@@ -244,21 +252,14 @@ async function descobrirAmostra() {
 // The measurement primitives.
 // ---------------------------------------------------------------------------
 
-/**
- * Read a message off an unknown throw WITHOUT pretending to narrow it.
- *
- * ⚠️ This catch reports and continues on purpose — one probe failing (a missing
- * or still-building index, which is the most informative outcome here) must not
- * stop the remaining probes. It does not HANDLE the error, so narrowing on a
- * class would be theatre; `delfrance/no-error-as-sole-instanceof` is right that
- * `instanceof Error` proves nothing.
- */
-function mensagemDoErro(err) {
-  if (typeof err === 'object' && err !== null && 'message' in err) {
-    return String(err.message);
-  }
-  return String(err);
-}
+// ⚠️ The probe catches below report and continue on purpose — one probe the
+// SERVER refuses (a missing index, an Enterprise refusal: the most informative
+// outcome here) must not stop the remaining probes. They are narrowed to
+// gRPC-coded errors (`isGrpcCodedError`, a numeric status 1-16, shared from
+// explainPlan.mjs with the sibling gates): a TypeError in this script or a
+// client-side SDK validation error carries no such code, is not a finding, and
+// rethrows (root CLAUDE.md rule 6). A still-building text index never reaches
+// them — it answers with no results, not an error.
 
 /** `executionTime` is a Timestamp-like object; String() on it prints [object Object]. */
 function formatarInstante(v) {
@@ -271,17 +272,13 @@ async function explicarPipeline(rotulo, pipeline) {
   let snap;
   try {
     snap = await pipeline.execute({ explainOptions: { mode: 'analyze' } });
-    // Diagnostic boundary: a probe failing (a missing or still-building text
-    // index) is this script's most informative outcome, and rethrowing would
-    // abort every probe after it. This reports and continues rather than
-    // handling, so there is no class to narrow on -- see mensagemDoErro.
-    // eslint-disable-next-line no-restricted-syntax -- see the note above
   } catch (err) {
-    // A missing/still-building text index is the expected failure here, and it
-    // is the single most useful thing this script can report. Surface the raw
+    if (!isGrpcCodedError(err)) throw err;
+    // A server refusal (a missing index, say) is the expected failure here, and
+    // one of the most useful things this script can report. Surface the raw
     // message rather than a verdict — the wording is what tells them apart.
     console.log(`\n--- [pipeline] ${rotulo}`);
-    console.error('  ❌ execute failed:', mensagemDoErro(err));
+    console.error('  ❌ execute failed:', err.message);
     return null;
   }
   const n = snap.results.length;
@@ -317,18 +314,21 @@ async function explicarPipeline(rotulo, pipeline) {
  * `analyze` run costs more and prints a plan nobody reads here.
  */
 async function idsDaBusca(rotulo, pipeline) {
+  let snap;
   try {
-    const snap = await pipeline.execute();
-    const ids = snap.results.map((r) => r.ref?.id ?? r.id ?? '(no id)');
-    console.log(`  ${rotulo} -> ${ids.length} result(s)`);
-    return ids;
-    // Diagnostic boundary, same contract as explicarPipeline: report and keep
-    // going, so one failing probe does not take the rest of Q4 with it.
-    // eslint-disable-next-line no-restricted-syntax -- see the note above
+    snap = await pipeline.execute();
   } catch (err) {
-    console.error(`  ${rotulo} -> ❌ execute failed:`, mensagemDoErro(err));
+    // Same contract as explicarPipeline: a server refusal is reported and Q4
+    // keeps going; anything else is a bug and rethrows. Only the execute is
+    // guarded — a slip in the result mapping below must crash, not read as
+    // "execute failed".
+    if (!isGrpcCodedError(err)) throw err;
+    console.error(`  ${rotulo} -> ❌ execute failed:`, err.message);
     return null;
   }
+  const ids = snap.results.map((r) => r.ref?.id ?? r.id ?? '(no id)');
+  console.log(`  ${rotulo} -> ${ids.length} result(s)`);
+  return ids;
 }
 
 /**
@@ -484,8 +484,8 @@ function buscaTextoComProfundidade(dsl, profundidade) {
  *   3 INVALID_ARGUMENT: Explain options are not supported in RunQuery API for
  *   Enterprise edition. Please use the ExecutePipeline API instead.
  *
- * so `query.explain({ analyze: true })` — the shape every sibling check-*.mjs
- * script uses, and the one this file used first — cannot measure anything here.
+ * so `query.explain({ analyze: true })` — the shape the sibling check-*.mjs
+ * scripts try first, and the one this file used first — cannot measure anything here.
  * It is also the RIGHT comparison: TableView runs the Pipelines path in
  * production and only falls back to a classic Query when the SDK lacks
  * pipelines, so measuring the prefix range as a pipeline is closer to what
@@ -839,17 +839,12 @@ async function main() {
   console.log('⚠️ If Q1/Q2 do not justify adopting text search, REVERT the index');
   console.log('   entry — it is not staging-scoped and would otherwise be built');
   console.log('   and maintained in production with no reader.');
-  console.log('This script is a measurement, not a gate — it always exits 0.');
+  console.log('Findings never fail this run (it exits 0); only a crash does.');
 }
 
-// A measurement, not a gate: a probe that throws must still print WHY and let
-// the process end cleanly, rather than dying as an uncaught exception and
-// taking the remaining questions with it. That is exactly how the Enterprise
-// "explain not supported in RunQuery" refusal first surfaced.
-try {
-  await main();
-  // eslint-disable-next-line no-restricted-syntax -- top-level diagnostic boundary; see above
-} catch (err) {
-  console.error('\n❌ the run stopped early:', mensagemDoErro(err));
-  console.error('   Everything printed above still stands.');
-}
+// No top-level catch (root CLAUDE.md rule 6). A server refusal is already
+// reported per probe above and never reaches here; what does is a bug in this
+// script or a client-side SDK error, which must end the run NON-ZERO with its
+// stack trace — an uncaught rejection under top-level await does exactly that,
+// and everything printed before it still stands.
+await main();

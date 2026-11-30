@@ -30,9 +30,15 @@ import { getFirestore } from 'firebase-admin/firestore';
 //
 // ⚠️ COST. This Enterprise edition auto-creates NO index and bills DATA SCANNED,
 // and `arquivos(resizeState)` is NOT declared in firestore.indexes.json — so the
-// pending query below scans the collection. Every read here is therefore
-// `limit()`-bounded, and PRODUTO_SAMPLE is a sample, not a census. Raise it
-// deliberately.
+// pending query below SCANS the whole arquivos collection on every run. Its
+// `limit()` bounds the RESULTS, not the data scanned: it stops the scan early
+// only once PENDING_SAMPLE matches are found, and in the normal case (a backlog
+// below the cap) every run reads all of arquivos. Its `select()` trims what comes
+// back over the wire, not what is billed. The produto sample is index-backed
+// (implicit key order over the declared `produtos(__name__ ASC)`), projected to
+// the two fields read, and its arquivo lookups are point reads batched into at
+// most two `getAll` round trips. PRODUTO_SAMPLE is a sample, not a census —
+// raise it deliberately.
 
 const projectId = process.env.FIREBASE_PROJECT_ID ?? 'veste-france-debug';
 const databaseId = process.env.FIREBASE_DATABASE_ID ?? 'default';
@@ -64,6 +70,7 @@ const pendentes = await db
   .collection('arquivos')
   .where('resizeState', '==', 'pending')
   .limit(PENDING_SAMPLE)
+  .select('criadoEm')
   .get();
 
 let maisAntigo = null;
@@ -95,7 +102,10 @@ if (pendentes.size === PENDING_SAMPLE) {
 /* 2. What the /produtos list actually resolves                               */
 /* ------------------------------------------------------------------------- */
 
-const produtos = await db.collection('produtos').limit(PRODUTO_SAMPLE).get();
+// Projected to the two fields read below. `fotos[0]` cannot be projected on its
+// own, so the whole `fotos` array still comes back — the saving is every OTHER
+// produto field (videos, anexos, price maps, …).
+const produtos = await db.collection('produtos').select('fotos', 'sku').limit(PRODUTO_SAMPLE).get();
 
 const contagem = {
   semFoto: 0,
@@ -117,6 +127,21 @@ const idDaRef = (ref) => {
   return last && last.length > 0 ? last : null;
 };
 
+/**
+ * Point-read arquivo docs by id in ONE `getAll` round trip (instead of one awaited
+ * `get()` each), field-masked to what the caller reads. Duplicate ids are read
+ * once. Returns id → snapshot.
+ */
+async function lerArquivos(ids, campos) {
+  const unicos = [...new Set(ids)];
+  if (unicos.length === 0) return new Map();
+  const refs = unicos.map((id) => db.collection('arquivos').doc(id));
+  const snaps = await db.getAll(...refs, { fieldMask: campos });
+  return new Map(snaps.map((snap) => [snap.id, snap]));
+}
+
+// Pass 1 — classify every produto from its cover foto, in sample order.
+const fotos = [];
 for (const produtoDoc of produtos.docs) {
   const foto = produtoDoc.get('fotos')?.[0];
   if (!foto) {
@@ -129,15 +154,32 @@ for (const produtoDoc of produtos.docs) {
     contagem.legacyNullRef += 1;
     continue;
   }
+  fotos.push({ produtoDoc, derivadoId, originalId });
+}
 
-  const derivadoSnap = await db.collection('arquivos').doc(derivadoId).get();
-  if (derivadoSnap.exists && derivadoSnap.get('url')) {
-    contagem.derivativeRefResolves += 1;
-    continue;
-  }
+// Pass 2 — every named derivative in one round trip; then the ORIGINALS, only of
+// the produtos whose derivative dangles (as before: an original behind a
+// resolving derivative is never read), in a second one. Never merged into one
+// call — that would read originals this diagnostic has no use for.
+const derivados = await lerArquivos(
+  fotos.map((f) => f.derivadoId),
+  ['url'],
+);
+const pendurados = fotos.filter(({ derivadoId }) => {
+  const snap = derivados.get(derivadoId);
+  return !(snap?.exists && snap.get('url'));
+});
+const originais = await lerArquivos(
+  pendurados.flatMap((f) => (f.originalId ? [f.originalId] : [])),
+  ['url', 'resizeState', 'filepath', 'filename'],
+);
 
+// Pass 3 — the counts and the first five exemplos, in the same produto order
+// the per-produto loop used, so the report is unchanged.
+contagem.derivativeRefResolves = fotos.length - pendurados.length;
+for (const { produtoDoc, derivadoId, originalId } of pendurados) {
   contagem.derivativeRefDangling += 1;
-  const originalSnap = originalId ? await db.collection('arquivos').doc(originalId).get() : null;
+  const originalSnap = originalId ? (originais.get(originalId) ?? null) : null;
   const originalOk = originalSnap?.exists && originalSnap.get('url');
   if (!originalOk) contagem.originalAlsoMissing += 1;
   if (exemplos.length < 5) {
