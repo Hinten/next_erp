@@ -1,8 +1,9 @@
 /**
  * A price run's page and its decision step (step 13, PR 13-c), pure: how ONE
  * page classifies its SKUs, what it writes as its part, and what the run's
- * decision step (Decide) does with the parts. The page's reads and writes come
- * in a later PR; every price comparison here goes through `planoPreco.ts`.
+ * decision step (Decide) does with the parts. The page's reads and writes are
+ * `execucaoPreco.ts`'s (PR 13-e); every price comparison here goes through
+ * `planoPreco.ts`.
  *
  * ## One SKU of a page ({@link classificarSkuPrecoAmazon})
  *

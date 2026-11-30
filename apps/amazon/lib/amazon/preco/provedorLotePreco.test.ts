@@ -43,6 +43,7 @@ import {
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { type ContextoAmazon, loadAmazonContext } from '../core/contexto';
 import { camposSeguros } from '../core/log';
+import { mascararTexto } from '../core/redacao';
 import { CANARIO_ENV_AMAZON, VALVULA_ENV_AMAZON, lerValvula } from '../core/valvulas';
 import { type FilaLotesAmazon, criarAgendadorLotesAmazon } from '../feeds/agendadorLotes';
 import type { RaizLoteAmazon } from '../feeds/destinosLote';
@@ -65,6 +66,7 @@ import {
   tarefaEnviarFeedAmazonSchema,
 } from '../feeds/tarefaLote';
 import { FLUXO_LISTING_AMAZON } from '../listings/fluxoListing';
+import { gerarCpf } from '../testing/documentos';
 import { FakeDb, asDb, grpc, increment } from '../testing/fakeDb';
 import { falhaDeTarefaJaExistente } from '../testing/falhaDeEnfileiramento';
 import {
@@ -878,6 +880,33 @@ describe('★ montar: the faixa, the links and our own later sends re-read at SE
     }
   });
 
+  it('★ the conta’s tabelas: the task’s ONE reader, once per build — one getAll holding the conta ALONE, the two refs in order (NEAR-MISS: membros never reads the conta)', async () => {
+    const m = mundo();
+    semearRun(m);
+    await semearParte(m, 0, [membro('SKU-A'), membro('SKU-B')]);
+    erp(m, 'SKU-A');
+    erp(m, 'SKU-B');
+    const t = lote();
+    const r = await membrosDe(m, t);
+    const daConta = () =>
+      m.fake.leiturasDetalhadas.filter((l) => l.caminho === caminhoConta(CONTA));
+    expect(daConta()).toEqual([]);
+    const antes = m.fake.leiturasDetalhadas.length;
+    mensagensDe(await m.provedor.montar(m.ctx(), t, r.skus, r.dados));
+    expect(daConta()).toEqual([
+      {
+        caminho: caminhoConta(CONTA),
+        via: 'getAll',
+        chamada: expect.any(Number),
+        mascara: ['tabelaNormalOuterRef', 'tabelaPromocionalOuterRef'],
+      },
+    ]);
+    const chamada = daConta()[0]?.chamada;
+    expect(
+      m.fake.leiturasDetalhadas.slice(antes).filter((l) => l.chamada === chamada),
+    ).toHaveLength(1);
+  });
+
   it('★ masks: the conta to its two refs, each link to the SKU, the conta and the price outcome, each unit to the price masks (nested precos)', async () => {
     const m = mundo();
     semearRun(m);
@@ -953,6 +982,32 @@ describe('★ montar: the faixa, the links and our own later sends re-read at SE
     const s = await membrosDe(n, lote());
     n.relogio += ORCAMENTO_MONTAGEM_LOTE_MS - 1;
     expect(mensagensDe(await n.provedor.montar(n.ctx(), lote(), s.skus, s.dados))).toHaveLength(1);
+  });
+
+  it('★ a build already past its budget reads NOTHING: the budget is asked before the conta’s tabelas (NEAR-MISS: a millisecond inside it, the conta is read once)', async () => {
+    const m = mundo();
+    semearRun(m);
+    await semearParte(m, 0, [membro('SKU-A')]);
+    erp(m, 'SKU-A');
+    const r = await membrosDe(m, lote());
+    m.relogio += ORCAMENTO_MONTAGEM_LOTE_MS;
+    const antes = m.fake.leiturasDetalhadas.length;
+    expect(await m.provedor.montar(m.ctx(), lote(), r.skus, r.dados)).toMatchObject({
+      abortado: 'snapshot-lento',
+    });
+    expect(m.fake.leiturasDetalhadas.slice(antes)).toEqual([]);
+
+    const n = mundo();
+    semearRun(n);
+    await semearParte(n, 0, [membro('SKU-A')]);
+    erp(n, 'SKU-A');
+    const s = await membrosDe(n, lote());
+    n.relogio += ORCAMENTO_MONTAGEM_LOTE_MS - 1;
+    const antesN = n.fake.leiturasDetalhadas.length;
+    await n.provedor.montar(n.ctx(), lote(), s.skus, s.dados);
+    expect(
+      n.fake.leiturasDetalhadas.slice(antesN).filter((l) => l.caminho === caminhoConta(CONTA)),
+    ).toHaveLength(1);
   });
 
   it('★ the budget passing DURING the link reads ⇒ snapshot-lento before the units are read, nothing built (NEAR-MISS: the same reads a millisecond inside it build)', async () => {
@@ -2336,6 +2391,44 @@ describe('★ montar and gravarResultado: the bounds and the boundaries', () => 
       expect(diff.amostraDesceOmitidas, skuLongo).toBe(19 - cabem);
       // The long entry (39 bytes) does not fit after the 237; SKU-Z's 12 would, and never joins.
       expect(amostra.at(-1), skuLongo).toBe(cabem === 17 ? 'SKU-00:100>98' : 'SKU-Y:100>98.5');
+    }
+  });
+
+  it('★ the sample is measured AFTER the sink’s mask: a CPF-shaped SKU last in order (raw join 256 bytes, masked 259) is left out and counted (NEAR-MISS: a wrong check digit is not masked, and fits)', async () => {
+    const cpf = gerarCpf('123456789');
+    const digitoErrado = `${cpf.slice(0, 10)}${String((Number(cpf.slice(10)) + 1) % 10)}`;
+    expect(mascararTexto(digitoErrado, { digitos: true }).texto).toBe(digitoErrado);
+    expect(mascararTexto(cpf, { digitos: true }).texto).not.toBe(cpf);
+    for (const [skuUltimo, cabem] of [
+      [cpf, 17],
+      [digitoErrado, 18],
+    ] as const) {
+      const m = mundo();
+      semearRun(m, { baixarPreco: true });
+      // 17 entries of 13 bytes (237 with their commas), the largest decreases (2 … 18).
+      const curtos = Array.from({ length: 17 }, (_v, i) =>
+        membro(`SKU-${String(i).padStart(2, '0')}`, { oferta: oferta(100), faixa: faixa(1) }),
+      );
+      await semearParte(m, 0, [
+        ...curtos,
+        membro(skuUltimo, { oferta: oferta(100), faixa: faixa(1) }),
+      ]);
+      for (const [i, item] of curtos.entries()) erp(m, item.sku, { normal: 98 - i });
+      // The SMALLEST decrease, so it comes last: `<sku>:100>99`, 18 bytes.
+      erp(m, skuUltimo, { normal: 99 });
+      const diff = diffDe((await montarTudo(m, lote())).montagem);
+      const amostra = String(diff.amostraDesce);
+      expect(amostra.split(','), skuUltimo).toHaveLength(cabem);
+      expect(diff.amostraDesceOmitidas, skuUltimo).toBe(18 - cabem);
+      expect(camposSeguros(diff).amostraDesce, skuUltimo).toBe(
+        mascararTexto(amostra, { digitos: true }).texto,
+      );
+      // Anti-vacuity: the raw join of all 18 is exactly one campo, by RAW bytes.
+      const todas = [
+        ...curtos.map((c, i) => `${c.sku}:100>${String(98 - i)}`),
+        `${skuUltimo}:100>99`,
+      ];
+      expect(new TextEncoder().encode(todas.join(',')).byteLength).toBe(256);
     }
   });
 

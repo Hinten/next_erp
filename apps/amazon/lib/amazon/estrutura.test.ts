@@ -4010,6 +4010,7 @@ const TIPOS_PERMITIDOS_EM_ESTOQUE = ['../pedidos/vinculoProdutoAmazon', '../core
  * the listing gate, the partition helpers and the outcome watermark. Each is
  * held to the pure half's own allow-list (the 13-b listings guards), so a pure
  * stock module stays Firestore-free through them.
+ * The flows' shared figures (`constantesListing.ts`, which imports nothing) are one more.
  */
 const LISTINGS_PUROS = [
   '../listings/fluxoListing',
@@ -4017,6 +4018,7 @@ const LISTINGS_PUROS = [
   '../listings/gateListing',
   '../listings/sondasVinculos',
   '../listings/envioListing',
+  '../listings/constantesListing',
 ];
 
 /**
@@ -4033,6 +4035,7 @@ const LISTINGS_PUROS = [
  * - `familiaEstoqueFirestore.ts` — the family read: the estoque and produto
  *   handles, the shared quantity core's component rule (the core's own answer to
  *   "which components"), the schemas' canonical estoque id.
+ *   Its `getAll` bound is the listings reads' one (`listings/constantesListing.ts`).
  * - `envioEstoqueFirestore.ts` — the outcome write-back: since step 13 (PR
  *   13-b) the stock binding of the shared write-back
  *   (`listings/envioListingFirestore.ts`: the masked read, the ONE precondition
@@ -4117,6 +4120,7 @@ const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
     '../pedidos/vinculoProdutoAmazon',
   ],
   'estoque/familiaEstoqueFirestore.ts': [
+    '../listings/constantesListing',
     '@delfrance/data/admin/collections',
     '@delfrance/data/admin/estoque',
     '@delfrance/schemas',
@@ -4684,6 +4688,7 @@ describe('the step-12 patch path guards (12-e1)', () => {
   it('★ listings/ is Next-free, reads no process environment, never imports the @/ alias, and reaches nothing of estoque/', () => {
     expect(listings.map(rel).sort()).toEqual([
       'listings/avaliacaoLoteVinculos.ts',
+      'listings/constantesListing.ts',
       'listings/envioListing.ts',
       'listings/envioListingFirestore.ts',
       'listings/escritaListing.ts',
@@ -5575,14 +5580,16 @@ const PRECO_PUROS = [
  *   region's class, the task SDK's classes, the logger, the flow names, the
  *   jobs queue's valve class, delay cap and payload version, and the shared
  *   producer core.
- * - (PR 13-e) `execucaoPreco.ts` — a run's page and Decide: the conta handle (a
- *   masked by-id read), the schemas, the SP-API package (the 429's class), the
- *   aviso raiser, the logger, the valves, the payload version, the shared
+ * - (PR 13-e) `execucaoPreco.ts` — a run's page and Decide: the schemas, the
+ *   SP-API package (the 429's class), the aviso raiser, the logger, the
+ *   valves, the payload version, the shared
  *   listings wiring (the walk, the link reader, the live read, the one listings
- *   caller's datasets, the masks, the flow names) and the read-failure ladder.
- * - (PR 13-f) `provedorLotePreco.ts` — the price feed provider: the conta,
- *   link-doc and feed-record handles (masked by-id reads), the conta's ref
- *   forms, the schemas (the faixa, the tabela parse, the outcome, the ledger's
+ *   caller's datasets, the masks, the flow names) and the read-failure ladder;
+ *   the conta's tabelas through the task's reader (a sibling import).
+ * - (PR 13-f) `provedorLotePreco.ts` — the price feed provider: the link-doc
+ *   and feed-record handles (masked by-id reads; the conta's tabelas through
+ *   the task's reader), the conta's ref
+ *   forms, the schemas (the faixa, the outcome, the ledger's
  *   vocabulary), the SP-API package (the offer merge, the report's dataset),
  *   the aviso raiser, the logger, the valves, the preview flag's reader, the
  *   feed core's seam constants, its report bound and its payload version, and
@@ -5640,7 +5647,6 @@ const E_S_EM_PRECO: Readonly<Record<string, readonly string[]>> = {
     '../listings/resolverVinculo',
     '../listings/varreduraVinculos',
     '../pedidos/falhaLeituraAmazon',
-    '@delfrance/data/admin/collections',
     '@delfrance/integrations-amazon-sp-api',
     '@delfrance/schemas',
   ],
@@ -6059,7 +6065,7 @@ describe('the step-13 price core guards (13-c)', () => {
     ).toEqual([]);
   });
 
-  it('★ (13-d) the App Hosting list holds EVERY I/O module of preco/ but the producer — derived from E_S_EM_PRECO, never from itself', () => {
+  it('★ (13-d) the App Hosting list holds EVERY I/O module of preco/ but PRECO_NO_APP_HOSTING (the producer, the run’s claim module and its one write, the routes’ body) — derived from E_S_EM_PRECO, never from itself', () => {
     expect(Object.keys(E_S_EM_PRECO)).toEqual(expect.arrayContaining(PRECO_NO_APP_HOSTING));
     const esperado = Object.keys(E_S_EM_PRECO)
       .filter((arquivo) => !PRECO_NO_APP_HOSTING.includes(arquivo))
@@ -6207,7 +6213,7 @@ describe('the step-13 price core guards (13-c)', () => {
     }
   });
 
-  it('★ (13-e) every non-writer I/O module of preco/ names each collection handle it imports ONLY to build a by-id ref it reads: the page the conta’s, the claim the price lease’s', () => {
+  it('★ (13-e) every non-writer I/O module of preco/ names each collection handle it imports ONLY to build a by-id ref it reads: the routes’ body and the task the conta’s, the claim the price lease’s', () => {
     const naoEscritores = Object.keys(E_S_EM_PRECO).filter((a) => !(a in ESCRITORES_EM_PRECO));
     expect([...naoEscritores].sort()).toEqual([
       'preco/backstopPreco.ts',
@@ -6231,14 +6237,9 @@ describe('the step-13 price core guards (13-c)', () => {
     }
     expect(handles).toEqual({
       'preco/envioManualPreco.ts': ['integracaoCollection'],
-      'preco/execucaoPreco.ts': ['integracaoCollection'],
       'preco/inicioExecucaoPreco.ts': ['vezFeedAmazonCollection'],
       'preco/processarPreco.ts': [...HANDLES_LIDOS_EM_PRECO].sort(),
-      'preco/provedorLotePreco.ts': [
-        'feedAmazonCollection',
-        'integracaoCollection',
-        'produtoAmazonLinkCollection',
-      ],
+      'preco/provedorLotePreco.ts': ['feedAmazonCollection', 'produtoAmazonLinkCollection'],
     });
     // NEAR-MISS: the page naming the run or the parts handle at all would show
     // here (its run writes go through the run's one write, its part through the
@@ -6252,6 +6253,64 @@ describe('the step-13 price core guards (13-c)', () => {
       ),
     ).toContain('precoAmazonCollection');
   });
+
+  it(
+    '★ the task’s two-ref tabela read has ONE copy under preco/: only it and the routes’ body (their own read) parse the tabelas, only the task names its mask, and the page and the provider take `tabelas` alone (never the read’s clock)',
+    { timeout: 30_000 },
+    () => {
+      const codigoDe = (p: string) => semComentarios(readFileSync(p, 'utf8'));
+      const chamadasDe = (codigo: string, re: RegExp) => codigo.match(re)?.length ?? 0;
+      const PARSE = /\btabelasDePrecoDaContaAmazon\s*\(/g;
+      const MASCARA = /\bCAMPOS_CONTA_PRECO_AMAZON\b/g;
+      const LEITOR = /\blerTabelasDaContaPrecoAmazon\s*\(/g;
+      const SO_TABELAS = /\bconst \{ tabelas \} = await lerTabelasDaContaPrecoAmazon\(/g;
+      const quem = (re: RegExp) =>
+        preco
+          .filter((p) => chamadasDe(codigoDe(p), re) > 0)
+          .map(rel)
+          .sort();
+      expect(quem(PARSE)).toEqual(['preco/envioManualPreco.ts', 'preco/processarPreco.ts']);
+      expect(chamadasDe(codigoDe(join(RAIZ_LIB, 'preco', 'processarPreco.ts')), PARSE)).toBe(1);
+      expect(quem(MASCARA)).toEqual(['preco/processarPreco.ts']);
+      expect(quem(LEITOR)).toEqual([
+        'preco/execucaoPreco.ts',
+        'preco/processarPreco.ts',
+        'preco/provedorLotePreco.ts',
+      ]);
+      for (const arquivo of ['execucaoPreco.ts', 'provedorLotePreco.ts']) {
+        const codigo = codigoDe(join(RAIZ_LIB, 'preco', arquivo));
+        expect(chamadasDe(codigo, LEITOR), arquivo).toBe(1);
+        expect(chamadasDe(codigo, SO_TABELAS), arquivo).toBe(1);
+      }
+      // NEAR-MISSES: an import line is not a call, a commented call is gone
+      // once the comments are, the routes' own mask is another name, and the
+      // task's whole-result binding is not the page's and provider's form.
+      expect(
+        chamadasDe("import { tabelasDePrecoDaContaAmazon } from '@delfrance/schemas';\n", PARSE),
+      ).toBe(0);
+      expect(chamadasDe(semComentarios('// tabelasDePrecoDaContaAmazon(raw)\nx();\n'), PARSE)).toBe(
+        0,
+      );
+      expect(chamadasDe('const t = tabelasDePrecoDaContaAmazon(raw);', PARSE)).toBe(1);
+      expect(chamadasDe('CAMPOS_CONTA_ROTA_PRECO_AMAZON', MASCARA)).toBe(0);
+      expect(
+        chamadasDe(
+          semComentarios(
+            'async function f() { const conta = await lerTabelasDaContaPrecoAmazon(db, id); }',
+          ),
+          SO_TABELAS,
+        ),
+      ).toBe(0);
+      expect(
+        chamadasDe(
+          semComentarios(
+            'async function f() { const { tabelas } = await lerTabelasDaContaPrecoAmazon(db, id); }',
+          ),
+          SO_TABELAS,
+        ),
+      ).toBe(1);
+    },
+  );
 
   it('★ (13-e) a run’s page writes ONLY through the run’s one write, the parts writer and the price aviso raiser — never an aviso writer of its own', () => {
     const codigo = semComentarios(lerDoApp('lib/amazon/preco/execucaoPreco.ts') ?? '');

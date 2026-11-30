@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { CAMINHO_LISTINGS, MARKETPLACE_ID_BR } from '@delfrance/integrations-amazon-sp-api';
 import {
+  AMOSTRA_REDUCAO_PRECO_AMAZON_REGEX,
   type ExecucaoPrecoAmazon,
   FASE_EXECUCAO_PRECO_AMAZON,
   type FaixaPrecoAmazon,
@@ -32,6 +33,7 @@ import {
   MAX_PARTES_EXECUCAO_PRECO_AMAZON,
   MOTIVO_CONTA_AMAZON,
   ORIGEM_LOTE_FEED_AMAZON_REGEX,
+  RETENCAO_DIVERGENCIA_PRECO_AMAZON_DIAS,
   TIPO_OFERTA_PRECO_AMAZON,
   idDivergenciaPrecoAmazon,
 } from '@delfrance/schemas';
@@ -39,6 +41,8 @@ import {
 import { chaveContaPrecisaAtencao, relogioDoDocumentoUs } from '../avisos/avisos';
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { loadAmazonContext } from '../core/contexto';
+import { MAX_CAMPO_TEXTO_BYTES, camposSeguros } from '../core/log';
+import { mascararTexto } from '../core/redacao';
 import {
   AmazonLotesTarefasDesligadasError,
   type FilaLotesAmazon,
@@ -52,6 +56,7 @@ import {
   nomeEnvioFeed,
   tarefaEnviarFeedAmazonSchema,
 } from '../feeds/tarefaLote';
+import { gerarCpf } from '../testing/documentos';
 import { FakeDb, asDb, grpc, increment } from '../testing/fakeDb';
 import { falhaDeTarefaJaExistente } from '../testing/falhaDeEnfileiramento';
 import {
@@ -85,6 +90,7 @@ import {
   criarProdutorExecucaoPrecoAmazon,
   iniciarExecucaoPrecoAmazon,
 } from './inicioExecucaoPreco';
+import { CAMPOS_CONTA_PRECO_AMAZON } from './processarPreco';
 import { type FilaPrecoAmazon, criarProdutorPrecoAmazon } from './produtorPreco';
 import {
   type TarefaPaginaPrecoAmazon,
@@ -730,6 +736,57 @@ describe('★ step 0', () => {
     expect(m.run()?.fase).toBe('concluida');
   });
 
+  it('★ a retried LAST page (its own run update already set decidindo and moved proximaPagina past it) goes STRAIGHT to Decide — no page re-enqueued; so does a page further behind, page 0 (NEAR-MISS: the same page behind a paginando run heals by name)', async () => {
+    const m = mundo();
+    const t = await semearDecidindo(m, [['SKU-A', 'SKU-B']]);
+    expect(m.run()?.proximaPagina).toBe(9);
+    const r = await m.pagina({ ...t, pagina: 8 });
+    expect(r.acao).toBe(ACAO_PAGINA_PRECO_AMAZON.concluida);
+    expect(r.decide).toMatchObject({ decisao: 'tarefas', tarefas: 2 });
+    expect(m.paginas).toEqual([]);
+    expect(m.paginasRecusadas).toEqual([]);
+    expect(m.tarefas).toHaveLength(2);
+    expect(m.run()?.fase).toBe('concluida');
+
+    // Any page behind a decidindo run, not only the last: page 0, nine behind.
+    const z = mundo();
+    const v = await semearDecidindo(z, [['SKU-A', 'SKU-B']]);
+    const zero = await z.pagina({ ...v, pagina: 0 });
+    expect(zero.acao).toBe(ACAO_PAGINA_PRECO_AMAZON.concluida);
+    expect(zero.decide).toMatchObject({ decisao: 'tarefas', tarefas: 2 });
+    expect(z.paginas).toEqual([]);
+    expect(z.tarefas).toHaveLength(2);
+
+    const n = mundo();
+    const u = await semearDecidindo(n, [['SKU-A']]);
+    n.fake.seed(RUN, { ...n.fake.ler(RUN), fase: 'paginando' });
+    const cura = await n.pagina({ ...u, pagina: 8 });
+    expect(cura.acao).toBe(ACAO_PAGINA_PRECO_AMAZON.adiantada);
+    expect(cura.decide).toBeNull();
+    expect(n.paginas.map((p) => [p.tarefa.pagina, p.nome])).toEqual([
+      [9, nomePaginaPrecoAmazon(CONTA, EXEC_SEMEADA, 9)],
+    ]);
+    expect(n.tarefas).toEqual([]);
+  });
+
+  it('★ a retried Decide carrying out a STORED plan stamps every task’s solicitadoEmMs with THIS dispatch’s clock, never the earlier plan write’s progressoEmMs (NEAR-MISS: the stored stamp is 21 min older)', async () => {
+    const m = mundo();
+    const t = await semearDecidindo(m, [['SKU-G-1'], ['SKU-G-2']], { baixarPreco: true });
+    m.fake.seed(RUN, { ...m.fake.ler(RUN), decisao: 'tarefas' });
+    const gravado = m.run()?.progressoEmMs;
+    expect(gravado).toBe(AGORA_MS - MIN_MS);
+    m.relogio = AGORA_MS + 20 * MIN_MS;
+    const r = await m.pagina(t);
+    expect(r.decide).toMatchObject({ decisao: 'tarefas', planoGuardado: true, tarefas: 2 });
+    expect(
+      m.tarefas.map((x) => [x.tarefa.sku, x.tarefa.solicitadoEmMs, x.tarefa.baixarPreco]),
+    ).toEqual([
+      ['SKU-G-1', AGORA_MS + 20 * MIN_MS, true],
+      ['SKU-G-2', AGORA_MS + 20 * MIN_MS, true],
+    ]);
+    for (const x of m.tarefas) expect(x.tarefa.solicitadoEmMs).not.toBe(gravado);
+  });
+
   it('NEAR-MISS: a stored plan is carried out under the valve as it stands — never re-planned', async () => {
     const m = mundo();
     const t = await semearDecidindo(m, [['SKU-A', 'SKU-B']]);
@@ -932,6 +989,37 @@ describe('★ dense parts', () => {
       nivel: 'warn',
       meta: expect.objectContaining({ motivo: 'feed-necessario', decisao: 'lotes', lotes: 1 }),
     });
+  });
+});
+
+describe('★ the part’s TTL clock', () => {
+  it('★ a part’s retention runs from the clock of the PAGE that writes it: page 1, dispatched 20 min after the claim, stamps expiraEm from its own instant (NEAR-MISS: never the claim’s clock, never the run’s stored progress stamp, never 0)', async () => {
+    const m = mundo();
+    for (let i = 0; i < 300; i += 1)
+      fantasma(m, `f${String(i).padStart(4, '0')}`, `SKU-F-${String(i)}`);
+    sku(m, 'SKU-TTL-1');
+    await m.iniciar();
+    expect(m.run()?.iniciadaEmMs).toBe(AGORA_MS);
+    m.relogio = AGORA_MS + 10 * MIN_MS;
+    const [primeira] = await m.drenar(1);
+    expect(primeira?.parte).toBeNull();
+    const progressoGravado = m.run()?.progressoEmMs;
+    expect(progressoGravado).toBe(AGORA_MS + 10 * MIN_MS);
+    const daPagina = AGORA_MS + 20 * MIN_MS;
+    m.relogio = daPagina;
+    const [segunda] = await m.drenar(1);
+    expect(segunda?.parte).toBe(0);
+    // The page's live read and its part write share ONE instant here (the
+    // clock never moved inside the dispatch), so nothing below tells them apart.
+    expect(m.relogio).toBe(daPagina);
+    const expiraEm = m.fake.ler(parteDe('exec-preco-1', 0))?.expiraEm;
+    expect(expiraEm).toBeInstanceOf(Date);
+    const ms = (expiraEm as Date).getTime();
+    const retencaoMs = RETENCAO_DIVERGENCIA_PRECO_AMAZON_DIAS * DIA_MS;
+    expect(ms).toBe(daPagina + retencaoMs);
+    expect(ms).not.toBe(AGORA_MS + retencaoMs);
+    expect(ms).not.toBe((progressoGravado ?? 0) + retencaoMs);
+    expect(ms).not.toBe(retencaoMs);
   });
 });
 
@@ -1745,6 +1833,55 @@ describe('★ cost: one page’s operation count', () => {
   });
 });
 
+describe('★ the conta’s tabelas: the task’s ONE reader, once per page', () => {
+  it('★ each page dispatch reads the conta’s TABELAS once: one getAll holding the conta ALONE, masked to the task’s two refs in order (two pages ⇒ two reads)', async () => {
+    const m = mundo();
+    for (let i = 0; i < 300; i += 1)
+      fantasma(m, `f${String(i).padStart(4, '0')}`, `SKU-F-${String(i)}`);
+    sku(m, 'SKU-CONTA-1');
+    await m.iniciar();
+    const antes = m.fake.leiturasDetalhadas.length;
+    const paginas = await m.drenar();
+    expect(paginas).toHaveLength(2);
+    const lidas = m.fake.leiturasDetalhadas.slice(antes);
+    // The context's own conta read is a `get` (its loader's); the tabelas are the getAll ones.
+    const daConta = lidas.filter((l) => l.caminho === caminhoConta(CONTA) && l.via === 'getAll');
+    expect(daConta).toEqual([
+      {
+        caminho: caminhoConta(CONTA),
+        via: 'getAll',
+        chamada: expect.any(Number),
+        mascara: [...CAMPOS_CONTA_PRECO_AMAZON],
+      },
+      {
+        caminho: caminhoConta(CONTA),
+        via: 'getAll',
+        chamada: expect.any(Number),
+        mascara: [...CAMPOS_CONTA_PRECO_AMAZON],
+      },
+    ]);
+    expect(CAMPOS_CONTA_PRECO_AMAZON).toEqual([
+      'tabelaNormalOuterRef',
+      'tabelaPromocionalOuterRef',
+    ]);
+    for (const { chamada } of daConta) {
+      expect(lidas.filter((l) => l.chamada === chamada)).toHaveLength(1);
+    }
+  });
+
+  it('NEAR-MISS: a page the valve stops (`off`) reads nothing, the conta included', async () => {
+    const m = mundo();
+    sku(m, 'SKU-CONTA-OFF');
+    await m.iniciar();
+    m.ambiente.AMAZON_MODO_PRECO = 'off';
+    const antes = m.fake.leiturasDetalhadas.length;
+    await m.drenar();
+    expect(
+      m.fake.leiturasDetalhadas.slice(antes).filter((l) => l.caminho === caminhoConta(CONTA)),
+    ).toEqual([]);
+  });
+});
+
 describe('the page line', () => {
   it('★ ONE line per dispatch: counts by motivo, sobe/desce, the page’s sample, timing, and the LOWEST rate of its searches and GETs', async () => {
     const m = mundo();
@@ -1781,6 +1918,157 @@ describe('the page line', () => {
     expect(typeof linhas[0]?.meta?.duracaoMs).toBe('number');
     // Never an issue text or a price list: closed codes, counts, ids and the sample only.
     expect(JSON.stringify(linhas)).not.toContain('texto da Amazon');
+  });
+
+  it('★ the page’s and the run’s decrease samples are WHOLE entries the sink writes uncut, the rest counted: 20 entries of 26 bytes ⇒ 9 kept (242 bytes), 11 omitted', async () => {
+    const m = mundo();
+    varios(m, 20, 'SKU-DESCE-LONGO', { normal: 45 });
+    await rodar(m, { baixarPreco: true });
+    const linhas = m.linhasPagina();
+    expect(linhas).toHaveLength(1);
+    const meta = linhas[0]?.meta ?? {};
+    const nove = Array.from(
+      { length: 9 },
+      (_v, i) => `SKU-DESCE-LONGO-${String(i + 1).padStart(4, '0')}:50>45`,
+    ).join(',');
+    expect(meta).toMatchObject({
+      amostra: nove,
+      amostraOmitidas: 11,
+      amostraExecucao: nove,
+      amostraExecucaoOmitidas: 11,
+    });
+    expect(Buffer.byteLength(nove, 'utf8')).toBe(242);
+    // Through the sink, both campos are unchanged: no entry cut in the middle.
+    expect(camposSeguros(meta).amostra).toBe(meta.amostra);
+    expect(camposSeguros(meta).amostraExecucao).toBe(meta.amostraExecucao);
+    // Anti-vacuity: the whole sample, joined, is more than one campo holds.
+    const todas = m.run()?.amostraReducoes ?? [];
+    expect(todas).toHaveLength(20);
+    expect(Buffer.byteLength(todas.join(','), 'utf8')).toBeGreaterThan(MAX_CAMPO_TEXTO_BYTES);
+    for (const entrada of nove.split(',')) {
+      expect(entrada).toMatch(AMOSTRA_REDUCAO_PRECO_AMAZON_REGEX);
+      expect(todas).toContain(entrada);
+    }
+  });
+
+  it('★ both samples are measured AFTER the sink’s mask: a CPF-shaped SKU last in order (raw join 256 bytes, masked 259) is left out of each and counted (NEAR-MISS: a wrong check digit is not masked, and fits)', async () => {
+    const cpf = gerarCpf('123456789');
+    const digitoErrado = `${cpf.slice(0, 10)}${String((Number(cpf.slice(10)) + 1) % 10)}`;
+    expect(mascararTexto(digitoErrado, { digitos: true }).texto).toBe(digitoErrado);
+    expect(mascararTexto(cpf, { digitos: true }).texto).not.toBe(cpf);
+    const alta = { base: 100, minimo: 100, maximo: 100 };
+    for (const [ultimo, omitidas] of [
+      [cpf, 1],
+      [digitoErrado, 0],
+    ] as const) {
+      const m = mundo();
+      // 17 entries of 13 bytes (237 with their commas), the largest decreases (2 … 18).
+      for (let i = 0; i < 17; i += 1) {
+        sku(m, `SKU-${String(i).padStart(2, '0')}`, { normal: 98 - i, amazon: alta });
+      }
+      // The SMALLEST decrease, so it comes last: `<sku>:100>99`, 18 bytes.
+      sku(m, ultimo, { normal: 99, amazon: alta });
+      await rodar(m, { baixarPreco: true });
+      const linhas = m.linhasPagina();
+      expect(linhas, ultimo).toHaveLength(1);
+      const meta = linhas[0]?.meta ?? {};
+      // Anti-vacuity: all 18 are in the run's sample, and their RAW join is exactly one campo.
+      const todas = m.run()?.amostraReducoes ?? [];
+      expect(todas, ultimo).toHaveLength(18);
+      expect(todas.at(-1), ultimo).toBe(`${ultimo}:100>99`);
+      expect(Buffer.byteLength(todas.join(','), 'utf8'), ultimo).toBe(MAX_CAMPO_TEXTO_BYTES);
+      const mantidas = todas.slice(0, todas.length - omitidas).join(',');
+      expect(meta, ultimo).toMatchObject({
+        amostra: mantidas,
+        amostraOmitidas: omitidas,
+        amostraExecucao: mantidas,
+        amostraExecucaoOmitidas: omitidas,
+      });
+      // Through the sink: masked as any campo, never cut.
+      const escrito = mascararTexto(mantidas, { digitos: true }).texto;
+      expect(camposSeguros(meta).amostra, ultimo).toBe(escrito);
+      expect(camposSeguros(meta).amostraExecucao, ultimo).toBe(escrito);
+    }
+  });
+
+  it('★ a Decide that reaches its close logs the run’s omitted count even when that close loses the run (vez-perdida) (NEAR-MISS: a Decide that loses at its plan write never reached the close ⇒ null)', async () => {
+    const m = mundo();
+    const t = await semearDecidindo(m, [['SKU-Z-1']]);
+    m.fake.seed(RUN, { ...m.fake.ler(RUN), amostraReducoes: ['SKU-Z-1:50>45'] });
+    // The plan write is the first; the cancel lands before the close's.
+    m.fake.antesDaProximaEscrita(RUN, () => {
+      m.fake.antesDaProximaEscrita(RUN, () => {
+        m.fake.seed(RUN, { ...m.fake.ler(RUN), fase: 'cancelada' });
+      });
+    });
+    const r = await m.pagina(t);
+    expect(r.acao).toBe(ACAO_PAGINA_PRECO_AMAZON.vezPerdida);
+    expect(m.run()?.fase).toBe('cancelada');
+    expect(r.decide).not.toBeNull();
+    expect(r).toMatchObject({ amostraExecucao: 'SKU-Z-1:50>45', amostraExecucaoOmitidas: 0 });
+    expect(m.linhasPagina().at(-1)?.meta).toMatchObject({
+      acao: 'vez-perdida',
+      amostraExecucao: 'SKU-Z-1:50>45',
+      amostraExecucaoOmitidas: 0,
+    });
+
+    const n = mundo();
+    const u = await semearDecidindo(n, [['SKU-Z-2']]);
+    n.fake.seed(RUN, { ...n.fake.ler(RUN), amostraReducoes: ['SKU-Z-2:50>45'] });
+    n.fake.antesDaProximaEscrita(RUN, () => {
+      n.fake.seed(RUN, { ...n.fake.ler(RUN), execucaoId: 'exec-preco-outra' });
+    });
+    const s = await n.pagina(u);
+    expect(s.acao).toBe(ACAO_PAGINA_PRECO_AMAZON.vezPerdida);
+    expect(s).toMatchObject({ decide: null, amostraExecucao: null, amostraExecucaoOmitidas: null });
+    expect(n.linhasPagina().at(-1)?.meta).toMatchObject({
+      acao: 'vez-perdida',
+      amostraExecucaoOmitidas: null,
+    });
+  });
+
+  it('NEAR-MISS: a short sample is whole (0 omitted); a page that ran no Decide logs the run’s count as null, never 0', async () => {
+    const m = mundo();
+    sku(m, 'SKU-CURTA', { normal: 45 });
+    await rodar(m, { baixarPreco: true });
+    expect(m.linhasPagina()[0]?.meta).toMatchObject({
+      amostra: 'SKU-CURTA:50>45',
+      amostraOmitidas: 0,
+      amostraExecucao: 'SKU-CURTA:50>45',
+      amostraExecucaoOmitidas: 0,
+    });
+
+    const n = mundo();
+    for (let i = 0; i < 300; i += 1)
+      fantasma(n, `f${String(i).padStart(4, '0')}`, `SKU-F-${String(i)}`);
+    sku(n, 'SKU-DUAS-PAGINAS', { normal: 45 });
+    await rodar(n, { baixarPreco: true });
+    const [primeira, segunda] = n.linhasPagina();
+    expect(primeira?.meta).toMatchObject({
+      acao: 'pagina-concluida',
+      amostra: null,
+      amostraOmitidas: 0,
+      amostraExecucao: null,
+      amostraExecucaoOmitidas: null,
+    });
+    expect(segunda?.meta).toMatchObject({
+      amostraExecucao: 'SKU-DUAS-PAGINAS:50>45',
+      amostraExecucaoOmitidas: 0,
+    });
+  });
+
+  it('a context the switch refuses walks nothing: no page count, so the sample count is null too', async () => {
+    const m = mundo();
+    sku(m, 'SKU-SEM-CONTAGEM');
+    await m.iniciar();
+    m.ambiente.AMAZON_CHAMADAS = 'off';
+    await m.drenar();
+    expect(m.linhasPagina()[0]?.meta).toMatchObject({
+      acao: 'contexto-recusado',
+      amostra: null,
+      amostraOmitidas: null,
+      amostraExecucaoOmitidas: null,
+    });
   });
 
   it('NEAR-MISS: no answer carried the rate ⇒ limiteTaxa null, never 0', async () => {
@@ -1823,6 +2111,7 @@ describe('the page line', () => {
       decide: null,
       avisos: null,
       amostraExecucao: null,
+      amostraExecucaoOmitidas: null,
       limiteTaxa: null,
       previa: false,
       veredito: null,

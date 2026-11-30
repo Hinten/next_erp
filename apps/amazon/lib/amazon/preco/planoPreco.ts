@@ -115,6 +115,7 @@ import {
   mesmoPrecoEmReais,
 } from '@delfrance/schemas';
 
+import { JANELA_VISIBILIDADE_LISTING_AMAZON_MS } from '../listings/constantesListing';
 import {
   CLASSE_ISSUE_PRECO_AMAZON,
   classeDaIssuePrecoAmazon,
@@ -122,8 +123,8 @@ import {
   listaDeIssuesAmazon,
 } from './issuesPreco';
 
-/** Amazon's documented lag before a backend update shows (15 min). */
-export const JANELA_VISIBILIDADE_PRECO_AMAZON_MS = 900_000;
+/** Amazon's documented lag before a backend update shows (15 min): the listings flows' figure. */
+export const JANELA_VISIBILIDADE_PRECO_AMAZON_MS = JANELA_VISIBILIDADE_LISTING_AMAZON_MS;
 
 /** How long a task's consent to lower prices lasts after its request (60 min). */
 export const JANELA_CONSENTIMENTO_PRECO_AMAZON_MS = 3_600_000;

@@ -572,6 +572,30 @@ describe('enviarPrecoManualAmazon — 200, ONE named price task per sendable SKU
     expect(linhasPreco().at(-1)).toMatchObject({ resultado: 'enfileirado' });
   });
 
+  it('★ ONE SKU whose name the queue already holds: the repeated request still logs `enfileirado` (enqueued 0 + held 1 is on the queue); NEAR-MISS: the same SKU with the queue valve closed puts nothing there ⇒ `nada-enfileirado`', async () => {
+    familiaCom(1);
+    ok(await enviar(corpoDe('p1')));
+    const corpo = ok(await enviar(corpoDe('p1')));
+    expect(corpo.listings.map((l) => l.resultado)).toEqual(['enviado']);
+    expect(filaPreco.enfileiradas).toHaveLength(1);
+    expect(linhasPreco().at(-1)).toMatchObject({
+      resultado: 'enfileirado',
+      enfileirados: 0,
+      jaEnfileirados: 1,
+      naoTentados: 0,
+    });
+
+    const fechada = ok(await enviar(corpoDe('p1'), { filaDesligada: true }));
+    expect(fechada.listings.map((l) => l.resultado)).toEqual(['nao-tentado']);
+    expect(filaPreco.enfileiradas).toHaveLength(1);
+    expect(linhasPreco().at(-1)).toMatchObject({
+      resultado: 'nada-enfileirado',
+      enfileirados: 0,
+      jaEnfileirados: 0,
+      naoTentados: 1,
+    });
+  });
+
   it('★ a SKU two selected anchors share is ONE task and counted ONCE by the switch, while each anchor answers its own row for it, the anchors in REQUEST order (NEAR-MISS: 20 SKUs shared by both ⇒ 200 and 20 tasks, never 400)', async () => {
     semearConta();
     produto('zeta');
