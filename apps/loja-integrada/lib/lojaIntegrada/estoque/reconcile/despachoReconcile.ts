@@ -62,21 +62,39 @@
  *     the conta's price state included — is checkpointed and rethrown, and on the queue's last
  *     attempt contained the same way. A price failure never releases the lease. (The ERP phase's
  *     price-state load belongs to the walk's own reads, as the stock state's does: its failure is
- *     the walk's.) A commit's price documents are held to a byte share
- *     (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta past it loses its price arm for
- *     the run (ONE ERROR `lote-preco-excedido`), never the stock writes their commit. With the
- *     price valve unset, everything here is the stock-only reconcile, read for read and write for
- *     write.
+ *     the walk's.) A price document is held to a byte bound, and so are a commit's price documents
+ *     together (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta past either loses its
+ *     price arm for the run (ONE ERROR `documento-preco-excedido` or `lote-preco-excedido`), never
+ *     the stock writes their commit. With the price valve unset, everything here is the stock-only
+ *     reconcile, read for read and write for write.
  *  6. ONE end-of-slice checkpoint: the run document (`seq + 1`, the lease extended, or released at
- *     `fim`) and every per-conta document the slice changed, in ONE batch; then the NAMED
- *     continuation `(execucaoId, seq + 1)`, 2 s later — 60 s after a 429 PAUSE of the store
- *     phase. The slice that releases first LISTS the contas once more (`fimReconcile.ts`, "At the
- *     release"; the queue phase may have recorded a change too) and stores what it found in the
- *     release patch's counters; AFTER the release lands, when a depósito change asks for it, ONE
- *     new full run is enqueued at once (`estoque-reconcile-redeposito-<µs>`, seq 0) — after, so
- *     its first slice never meets this run's lease. Its failure is ONE line, never a rethrow (the
- *     run is already released); a release that landed behind an error is repaired by the retry's
- *     `revisao`. A run released on the queue's last attempt asks for what its counter holds too.
+ *     `fim`) and every per-conta document the slice changed, in ONE batch (or more: "The
+ *     checkpoint's batches"); then the NAMED continuation `(execucaoId, seq + 1)`, 2 s later — 60 s
+ *     after a 429 PAUSE of the store phase. The slice that releases first LISTS the contas once
+ *     more (`fimReconcile.ts`, "At the release"; the queue phase may have recorded a change too)
+ *     and stores what it found in the release patch's counters; AFTER the release lands, when a
+ *     depósito change asks for it, ONE new full run is enqueued at once
+ *     (`estoque-reconcile-redeposito-<µs>`, seq 0) — after, so its first slice never meets this
+ *     run's lease. Its failure is ONE line, never a rethrow (the run is already released); a
+ *     release that landed behind an error is repaired by the retry's `revisao`. A run released on
+ *     the queue's last attempt asks for what its counter holds too.
+ *
+ * ## The checkpoint's batches
+ *
+ * A checkpoint — the end-of-slice one, or the progress checkpoint before a rethrow — whose
+ * per-conta writes exceed one batch (`MAX_ESCRITAS_LOTE_RECONCILE_LI`) sends the front of them
+ * first, each batch extending only the lease; the run document's patch, with the walk's cursor and
+ * the phase, rides the LAST one ({@link lotesDoCheckpointLi}). A retry after that last batch failed
+ * resumes from the stored cursor and writes again what rode an earlier batch. The stock writes keep
+ * the order they had before the price arm (the stock counters live in the run document). The price
+ * arm keeps its counters, samples and `paisConcluido` in each conta's ROOT, so every price root
+ * rides the LAST batch, beside the patch — the price progress lands with the cursor or not at all —
+ * and only the price BUCKETS may go ahead, which a retry writes again as the same buckets
+ * (`estadoPrecoReconcile.ts`, "A bucket written again by a retry is the same bucket"). With the
+ * price valve unset there is no price write, and the batches are the stock-only ones. The last
+ * batch carries at most `MAX_ESCRITAS_LOTE_RECONCILE_LI` per-conta writes beside the patch (one
+ * root per priced conta), and its price documents are among the slice's, held to the commit's
+ * price share.
  *
  * ## Failures (root rule 6) — each narrowed to its class
  *
@@ -171,9 +189,11 @@ import { tabelasDobradasLi } from './contasPrecoReconcile';
 import {
   type BaldesDoCarregamentoPrecoLi,
   type EstadoContaPrecoLi,
+  MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
   MAX_BYTES_PRECO_LOTE_RECONCILE_LI,
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
+  conterDocumentosPrecoLi,
 } from './estadoPrecoReconcile';
 import {
   type EscritaSincLi,
@@ -227,11 +247,17 @@ const TAG = '[loja-integrada/estoque] reconcile';
 /** The price arm's lines (step 13): its own prefix, so a review filters the two flows apart. */
 const TAG_PRECO = '[loja-integrada/preco] reconcile';
 
-/** The motivo of a priced conta whose writes do not fit a commit's price share (`fontesDoLote`). */
+/** The motivo of a priced conta whose writes do not fit a commit's price share (`escritasDoLote`). */
 export const MOTIVO_LOTE_PRECO_EXCEDIDO_LI = 'lote-preco-excedido';
 
 /** The conta counter of that drop, beside `armaFalhou`. */
 export const CONTADOR_LOTE_PRECO_EXCEDIDO_LI = 'loteExcedido';
+
+/** The motivo of a priced conta with ONE pending document past the per-document bound. */
+export const MOTIVO_DOCUMENTO_PRECO_EXCEDIDO_LI = 'documento-preco-excedido';
+
+/** The conta counter of that drop, beside `armaFalhou`. */
+export const CONTADOR_DOCUMENTO_PRECO_EXCEDIDO_LI = 'documentoExcedido';
 
 /** Takes of the lease lost to a concurrent writer before {@link LiReconcileEstoqueConcorrenteError}. */
 const MAX_TENTATIVAS_ASSUMIR_LI = 3;
@@ -273,6 +299,11 @@ export interface DepsReconcileEstoqueLi {
    * `MAX_BYTES_PRECO_LOTE_RECONCILE_LI`); a test shrinks it.
    */
   readonly orcamentoBytesPrecoLote?: number;
+  /**
+   * Step 13: the bytes ONE price document may hold (default
+   * `MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`); a test shrinks it.
+   */
+  readonly orcamentoBytesDocumentoPreco?: number;
   /** Test seams, forwarded to the store phase's context as-is. */
   readonly fetch?: typeof globalThis.fetch;
   readonly escrever?: EscritorLogLi;
@@ -790,6 +821,42 @@ interface EstadoQueGravaLi {
   gravado(versoes: ReadonlyMap<string, Timestamp | null>): void;
 }
 
+/**
+ * The per-conta writes of one checkpoint (module header, step 6, "The checkpoint's batches"):
+ * `divisiveis` may ride an earlier batch, `finais` ride the LAST one with the run document's patch.
+ */
+export interface EscritasDoCheckpointLi {
+  readonly divisiveis: readonly EscritaSincLi[];
+  readonly finais: readonly EscritaSincLi[];
+}
+
+/**
+ * The batches of one checkpoint (module header, step 6, "The checkpoint's batches"). Pure. While
+ * the writes left exceed one batch ({@link MAX_ESCRITAS_LOTE_RECONCILE_LI}), the FRONT of
+ * `divisiveis` goes ahead, at most that many at a time; the LAST batch is what `divisiveis` has
+ * left, then EVERY one of `finais`, so it never carries more than that bound either — beside the
+ * run document's patch, 401 writes at most. With no `finais` these are exactly the stock-only
+ * batches. More `finais` than one batch holds — over 400 priced contas, whose take alone would be
+ * one batch of over 400 price roots — is a `RangeError`: loud, never a silent split.
+ */
+export function lotesDoCheckpointLi(escritas: EscritasDoCheckpointLi): {
+  readonly antes: readonly (readonly EscritaSincLi[])[];
+  readonly ultimo: readonly EscritaSincLi[];
+} {
+  if (escritas.finais.length > MAX_ESCRITAS_LOTE_RECONCILE_LI) {
+    throw new RangeError('reconcile: raízes de preço demais para o último lote');
+  }
+  const resto = [...escritas.divisiveis];
+  const antes: EscritaSincLi[][] = [];
+  while (
+    resto.length > 0 &&
+    resto.length + escritas.finais.length > MAX_ESCRITAS_LOTE_RECONCILE_LI
+  ) {
+    antes.push(resto.splice(0, MAX_ESCRITAS_LOTE_RECONCILE_LI));
+  }
+  return { antes, ultimo: [...resto, ...escritas.finais] };
+}
+
 /** Steps 5 and 6 of the module header. */
 async function executarSliceLi(
   db: Firestore,
@@ -999,12 +1066,33 @@ async function executarSliceLi(
   /** Every per-conta state the slice holds: what its batches write. */
   const fontes = (): EstadoQueGravaLi[] => [...estados.values(), ...estadosPreco.values()];
   /**
-   * The states a commit is about to write, the price share held to its byte budget first
-   * (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta whose price writes do not fit loses
-   * its bucket writes and its price arm for the run — ONE ERROR, counted `armaFalhou` — and the
-   * stock writes ride the commit as they would without the price arm.
+   * What a checkpoint is about to write (module header, step 6), the price documents held to their
+   * two byte bounds first (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta with ONE
+   * document past the per-document bound, then a conta whose price writes do not fit the commit's
+   * price share, loses its bucket writes and its price arm for the run — ONE ERROR each, counted
+   * `armaFalhou` — and the stock writes ride the commit as they would without the price arm. Split
+   * for the batches: the stock writes, the price BUCKETS, then `doFim` may go ahead; every price
+   * ROOT rides the last batch.
    */
-  const fontesDoLote = (): EstadoQueGravaLi[] => {
+  const escritasDoLote = (doFim: readonly EscritaSincLi[] = []): EscritasDoCheckpointLi => {
+    const maximoDocumento =
+      deps.orcamentoBytesDocumentoPreco ?? MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI;
+    conterDocumentosPrecoLi(estadosPreco.values(), maximoDocumento, (e, maior) => {
+      if (e.contador(CONTADOR_ARMA_FALHOU_LI) > 0) return;
+      e.contar(CONTADOR_ARMA_FALHOU_LI);
+      e.contar(CONTADOR_DOCUMENTO_PRECO_EXCEDIDO_LI);
+      deps.logger.error(
+        `${TAG_PRECO} documento de preço grande demais — a conta fica sem preço nesta execução`,
+        {
+          ...ids,
+          contaId: e.conta.contaId,
+          motivo: MOTIVO_DOCUMENTO_PRECO_EXCEDIDO_LI,
+          documento: maior.documento,
+          bytes: maior.bytes,
+          limite: maximoDocumento,
+        },
+      );
+    });
     conterBytesDoLotePrecoLi(
       estadosPreco.values(),
       deps.orcamentoBytesPrecoLote ?? MAX_BYTES_PRECO_LOTE_RECONCILE_LI,
@@ -1019,7 +1107,15 @@ async function executarSliceLi(
         );
       },
     );
-    return fontes();
+    const precos = [...estadosPreco.values()];
+    return {
+      divisiveis: [
+        ...[...estados.values()].flatMap((e) => e.escritas()),
+        ...precos.flatMap((e) => e.escritasDosBaldes()),
+        ...doFim,
+      ],
+      finais: precos.flatMap((e) => e.escritasDaRaiz()),
+    };
   };
   /** After the stock arm's phases (or in their place): the price arm, or the end. */
   const depoisDoEstoque = (): void => {
@@ -1079,7 +1175,8 @@ async function executarSliceLi(
         db,
         estado,
         progresso(),
-        fontesDoLote(),
+        escritasDoLote(),
+        fontes(),
         deps.agoraMs,
       );
       if (parado) return 'parado';
@@ -1191,7 +1288,8 @@ async function executarSliceLi(
             db,
             estado,
             progresso(),
-            fontesDoLote(),
+            escritasDoLote(),
+            fontes(),
             deps.agoraMs,
           );
           if (parado) return { kind: 'parado' };
@@ -1229,7 +1327,8 @@ async function executarSliceLi(
             db,
             estado,
             progresso(),
-            fontesDoLote(),
+            escritasDoLote(),
+            fontes(),
             deps.agoraMs,
           );
           if (parado) return { kind: 'parado' };
@@ -1312,10 +1411,10 @@ async function executarSliceLi(
     registrarMaximo(CONTADOR_DEPOSITO_MUDOU_LI, await fimDoSlice().revisaoDeDeposito());
   }
 
-  // 6. The end-of-slice checkpoint: per-conta documents first when they exceed one batch.
-  const escritas = [...fontesDoLote().flatMap((e) => e.escritas()), ...escritasDoFim];
-  while (escritas.length > MAX_ESCRITAS_LOTE_RECONCILE_LI) {
-    const parte = escritas.splice(0, MAX_ESCRITAS_LOTE_RECONCILE_LI);
+  // 6. The end-of-slice checkpoint (module header, "The checkpoint's batches"): per-conta
+  // documents first when they exceed one batch — never a price root, which rides the last one.
+  const { antes, ultimo } = lotesDoCheckpointLi(escritasDoLote(escritasDoFim));
+  for (const parte of antes) {
     const r = await gravarLoteReconcileLi(
       db,
       estado,
@@ -1334,7 +1433,7 @@ async function executarSliceLi(
   };
   rastro.patchDoFim = patchDoFim;
   rastro.atrasoDoFim = atraso;
-  const r = await gravarLoteReconcileLi(db, estado, patchDoFim, escritas);
+  const r = await gravarLoteReconcileLi(db, estado, patchDoFim, ultimo);
   if (r.tipo === 'parar') return { kind: 'parado' };
 
   if (final) {
@@ -1348,22 +1447,23 @@ async function executarSliceLi(
 /**
  * The progress checkpoint of a store-phase failure a retry may change (module header,
  * "Failures"): the run document at the SAME `seq` and every per-conta document the slice changed
- * (the price states too, step 13). `true` when the lease is no longer this slice's (it stops). A
- * failure of this write itself — Firestore's, or another dispatch of the slice — is left to the
- * retry: the caller rethrows the ORIGINAL error, and the retry resumes from the last checkpoint
- * that landed.
+ * (the price states too, step 13), in the end-of-slice checkpoint's batches — every price root in
+ * the LAST one, with the run document's patch (module header, "The checkpoint's batches"). `true`
+ * when the lease is no longer this slice's (it stops). A failure of this write itself —
+ * Firestore's, or another dispatch of the slice — is left to the retry: the caller rethrows the
+ * ORIGINAL error, and the retry resumes from the last checkpoint that landed.
  */
 async function gravarProgressoAntesDaFalhaLi(
   db: Firestore,
   estado: EstadoEscritaReconcileLi,
   patch: Readonly<Record<string, unknown>>,
+  escritas: EscritasDoCheckpointLi,
   estados: readonly EstadoQueGravaLi[],
   agoraMs: () => number,
 ): Promise<boolean> {
-  const escritas = estados.flatMap((e) => e.escritas());
   try {
-    while (escritas.length > MAX_ESCRITAS_LOTE_RECONCILE_LI) {
-      const parte = escritas.splice(0, MAX_ESCRITAS_LOTE_RECONCILE_LI);
+    const { antes, ultimo } = lotesDoCheckpointLi(escritas);
+    for (const parte of antes) {
       const r = await gravarLoteReconcileLi(
         db,
         estado,
@@ -1377,7 +1477,7 @@ async function gravarProgressoAntesDaFalhaLi(
       db,
       estado,
       { ...patch, emExecucaoAteMs: proximoLease(estado, agoraMs()) },
-      escritas,
+      ultimo,
     );
     return r.tipo === 'parar';
   } catch (err) {

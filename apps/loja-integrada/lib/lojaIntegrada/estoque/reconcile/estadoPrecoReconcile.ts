@@ -41,19 +41,48 @@
  *
  * In the conta's own root (`execucaoPreco.contadores`, `.amostras`), never in the run document:
  * the stock's `ultimoReconcile` never picks one up, and the run document's byte budget stays the
- * stock's.
+ * stock's. So the root is progress, as the run document's cursor is: it rides a checkpoint's LAST
+ * batch, with the run document's patch, and only the buckets may ride an earlier one
+ * ({@link EstadoContaPrecoLi.escritasDaRaiz}; `despachoReconcile.ts`, "The checkpoint's
+ * batches").
+ *
+ * ## A bucket written again by a retry is the same bucket
+ *
+ * A bucket that landed in an earlier batch of a checkpoint whose last batch failed is read back by
+ * the retry as THIS run's, and the retry redoes the slice from the stored cursor over it. A page it
+ * walks again gives each entry as it did: the same produto wins again
+ * ({@link mesclarEntradaPrecoLi}), and a carry already taken back is re-taken from the entry
+ * itself — the id's key left `anteriores` with the first apply, and the entry of the same produto
+ * keeps the `ap` / `tp` it took — never from the bucket's own entries as if they were a previous
+ * run's; a target it held is cleared with the rewrite and the parents unit sets it again. A
+ * parents unit it redoes prices only the entries still without a target. What a landed bucket
+ * already records is not NEW to the retry: a duplicate formed against an entry of an earlier page
+ * is not counted `duplicados` again, and a parent whose children's targets all landed is not read
+ * again (`paisLidos`, `paisAusentes`) — those three can come out LOWER than a run with no failure,
+ * never higher; every entry, target, sample and other counter comes out as a run with no failure
+ * gives it, the ERP unchanged in between.
  *
  * ## The commit's bytes
  *
  * A walk page spreads its store ids over all 32 buckets, and a bucket is written WHOLE, so every
  * ERP slice rewrites each priced conta's whole price snapshot — in the same commit as the stock
- * writes and the run document, which Firestore refuses whole past its 10 MiB request limit (and on
- * every retry, until the last attempt releases the run, stock included). So the price documents of
- * one commit are held to {@link MAX_BYTES_PRECO_LOTE_RECONCILE_LI}, each counted by Firestore's
- * storage formula ({@link bytesDaEscritaPrecoLi}): in run order, a conta whose writes would pass it
- * loses its bucket writes for the slice and its price arm for the run
- * ({@link conterBytesDoLotePrecoLi}; the caller counts and logs it), and its root still writes. The
- * stock share of the commit is what it was before the price arm.
+ * writes and the run document, which Firestore refuses whole past its 10 MiB request limit, or
+ * past its 1 MiB limit on any ONE document it writes (and on every retry, until the last attempt
+ * releases the run, stock included). So two bounds hold before a commit, each document counted by
+ * Firestore's storage formula ({@link bytesDaEscritaPrecoLi}), in run order:
+ *
+ *  - ONE document: none may pass {@link MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI}. The store-id
+ *    partition does not bound a bucket (a skewed id set fills one), so a conta with any pending
+ *    document past it loses its bucket writes for the slice and its price arm for the run
+ *    ({@link conterDocumentosPrecoLi}; the caller counts and logs it). When the ROOT is that
+ *    document it is cut to what the run needs to know the conta is abandoned
+ *    ({@link EstadoContaPrecoLi.conterRaizPendente}), so the root still writes;
+ *  - the commit: the price documents of one commit are held to
+ *    {@link MAX_BYTES_PRECO_LOTE_RECONCILE_LI}: a conta whose writes would pass it loses its bucket
+ *    writes for the slice and its price arm for the run ({@link conterBytesDoLotePrecoLi}; the
+ *    caller counts and logs it), and its root still writes.
+ *
+ * The stock share of the commit is what it was before the price arm.
  *
  * Next-free, `db` a parameter, every access through a `@delfrance/data/admin/collections` handle.
  * ⚠️ Never name the Admin SDK's multi-document read-and-write call here (`estrutura.test.ts`).
@@ -138,6 +167,17 @@ interface RaizPrecoLi extends DocLidoPrecoLi {
   execucaoPreco: ExecucaoContaPrecoLi;
   /** The run's end for this conta (`fimPrecoReconcile.ts`), written only once set. */
   ultimoReconcilePreco: UltimoReconcilePrecoLi | null;
+}
+
+/** How a pending document is named in a line: the root, or its bucket's id (`'00'`..`'31'`). */
+export const DOCUMENTO_RAIZ_PRECO_LI = 'raiz';
+
+/** One pending price document and its size (module header, "The commit's bytes"). */
+export interface DocumentoPendentePrecoLi {
+  /** {@link DOCUMENTO_RAIZ_PRECO_LI}, or the bucket id. */
+  readonly documento: string;
+  /** Its size by Firestore's storage formula ({@link bytesDaEscritaPrecoLi}). */
+  readonly bytes: number;
 }
 
 /** Sorted by key, as a stored map is written (a stable document). */
@@ -295,11 +335,15 @@ export class EstadoContaPrecoLi {
     this.raiz.sujo = true;
   }
 
-  /** The writes of every document changed in memory, each WHOLE and parsed (module header). */
-  escritas(): EscritaSincLi[] {
-    const saida: EscritaSincLi[] = [];
-    if (this.raiz.sujo) {
-      saida.push({
+  /**
+   * The ROOT's pending write (none when unchanged), WHOLE and parsed. It holds the conta's price
+   * counters and `paisConcluido`, so it rides a checkpoint's LAST batch, with the run document's
+   * patch (`despachoReconcile.ts`, "The checkpoint's batches").
+   */
+  escritasDaRaiz(): EscritaSincLi[] {
+    if (!this.raiz.sujo) return [];
+    return [
+      {
         tipo: 'gravar',
         ref: this.raiz.ref,
         versao: this.raiz.versao,
@@ -309,23 +353,33 @@ export class EstadoContaPrecoLi {
             ? {}
             : { ultimoReconcilePreco: this.raiz.ultimoReconcilePreco, reconcilePreco: null }),
         }),
-      });
-    }
-    for (const balde of this.baldes.values()) {
-      if (!balde.sujo) continue;
-      saida.push({
-        tipo: 'gravar',
-        ref: balde.ref,
-        versao: balde.versao,
-        // `anteriores` ALWAYS, an emptied one as `{}`: an `update` keeps a field it omits.
-        dados: snapshotPrecoLiSchema.parse({
-          execucaoId: this.execucaoId,
-          e: ordenado(balde.e),
-          anteriores: ordenado(balde.anteriores),
-        }),
-      });
-    }
-    return saida;
+      },
+    ];
+  }
+
+  /** One bucket's write, WHOLE and parsed. */
+  private escritaDoBalde(balde: BaldePrecoLi): EscritaSincLi {
+    return {
+      tipo: 'gravar',
+      ref: balde.ref,
+      versao: balde.versao,
+      // `anteriores` ALWAYS, an emptied one as `{}`: an `update` keeps a field it omits.
+      dados: snapshotPrecoLiSchema.parse({
+        execucaoId: this.execucaoId,
+        e: ordenado(balde.e),
+        anteriores: ordenado(balde.anteriores),
+      }),
+    };
+  }
+
+  /** The pending BUCKET writes, in bucket order, each WHOLE and parsed. */
+  escritasDosBaldes(): EscritaSincLi[] {
+    return [...this.baldes.values()].filter((b) => b.sujo).map((b) => this.escritaDoBalde(b));
+  }
+
+  /** The writes of every document changed in memory: the root's, then the buckets' (module header). */
+  escritas(): EscritaSincLi[] {
+    return [...this.escritasDaRaiz(), ...this.escritasDosBaldes()];
   }
 
   /** The bytes this conta's pending writes add to a commit (module header, "The commit's bytes"). */
@@ -334,11 +388,53 @@ export class EstadoContaPrecoLi {
   }
 
   /**
+   * The LARGEST pending document by Firestore's storage formula — `'raiz'` or its bucket id — or
+   * `null` with nothing pending. On a tie, the first: the root, then the buckets in order.
+   */
+  maiorDocumentoPendente(): DocumentoPendentePrecoLi | null {
+    let maior: DocumentoPendentePrecoLi | null = null;
+    for (const w of this.escritasDaRaiz()) {
+      maior = { documento: DOCUMENTO_RAIZ_PRECO_LI, bytes: bytesDaEscritaPrecoLi(w) };
+    }
+    for (const [id, balde] of this.baldes) {
+      if (!balde.sujo) continue;
+      const bytes = bytesDaEscritaPrecoLi(this.escritaDoBalde(balde));
+      if (maior === null || bytes > maior.bytes) maior = { documento: id, bytes };
+    }
+    return maior;
+  }
+
+  /**
    * Drops every pending BUCKET write of this slice (module header, "The commit's bytes"): the
    * stored buckets stay as the last commit left them; the root still writes.
    */
   descartarBaldesPendentes(): void {
     for (const balde of this.baldes.values()) balde.sujo = false;
+  }
+
+  /**
+   * Holds the root's pending write to `maximo` bytes (module header, "The commit's bytes"). Past
+   * it, `execucaoPreco` is cut to what the run needs to know the conta is abandoned — its run, its
+   * tabelas and its counters, `armaFalhou` among them — and its samples and the store read's lists
+   * are emptied (the counter names are fixed in code, each id at most 1 500 bytes, so that root is
+   * a few KB). Still past it, the root write is dropped too, so the conta never fails the commit.
+   * The cut is the same whole-field `update` under the slice's own read of the root (tier 1).
+   */
+  conterRaizPendente(maximo: number): void {
+    const bytes = (): number =>
+      this.escritasDaRaiz().reduce((soma, w) => soma + bytesDaEscritaPrecoLi(w), 0);
+    if (bytes() <= maximo) return;
+    const { execucaoId, tabelas, contadores } = this.raiz.execucaoPreco;
+    this.raiz.execucaoPreco = execucaoContaPrecoLiSchema.parse({
+      execucaoId,
+      tabelas,
+      contadores,
+      amostras: {},
+      candidatos: [],
+      mantidos: [],
+    });
+    if (bytes() <= maximo) return;
+    this.raiz.sujo = false;
   }
 
   /** After the batch landed: each written document's new stamp, and nothing left to write. */
@@ -358,6 +454,17 @@ export class EstadoContaPrecoLi {
  * share they had before the price arm.
  */
 export const MAX_BYTES_PRECO_LOTE_RECONCILE_LI = 4 * 1024 * 1024;
+
+/**
+ * The most bytes ONE price document a slice writes may hold (module header, "The commit's
+ * bytes"): the bound the root's own schema already sets for it (`sincPrecoLojaIntegrada.ts`,
+ * "Size"), held by every price document — 148 576 bytes under Firestore's 1 MiB (1 048 576)
+ * document limit. It is counted by the formula Firestore applies (the name, the fields, the fixed
+ * 32), so the margin covers only what the write does not carry: a root `update` keeps the fields
+ * it does not name, the store read's cursor `reconcilePreco` (a few hundred bytes) and
+ * `enviadosPreco`, which no build writes yet.
+ */
+export const MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI = 900_000;
 
 /** UTF-8 bytes of a string. */
 function bytesUtf8(texto: string): number {
@@ -414,6 +521,26 @@ export function conterBytesDoLotePrecoLi(
     }
     descartar(e, bytes);
     total += e.bytesPendentes();
+  }
+}
+
+/**
+ * ONE document's bound (module header, "The commit's bytes"): in run order, every conta with a
+ * pending document past `maximo` loses its bucket writes (`descartarBaldesPendentes`), is handed
+ * to `excedido` with its LARGEST document (the caller counts and logs it on the root), and then
+ * has its root held to `maximo` (`conterRaizPendente`). Exactly `maximo` fits. Reads nothing.
+ */
+export function conterDocumentosPrecoLi(
+  estados: Iterable<EstadoContaPrecoLi>,
+  maximo: number,
+  excedido: (estado: EstadoContaPrecoLi, maior: DocumentoPendentePrecoLi) => void,
+): void {
+  for (const e of [...estados].sort((a, b) => a.conta.idx - b.conta.idx)) {
+    const maior = e.maiorDocumentoPendente();
+    if (maior === null || maior.bytes <= maximo) continue;
+    e.descartarBaldesPendentes();
+    excedido(e, maior);
+    e.conterRaizPendente(maximo);
   }
 }
 
