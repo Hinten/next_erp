@@ -156,11 +156,13 @@ stripped. Every stamp is in MILLISECONDS and says so (`…Ms`).
   has `vistos`, the aviso `amostras` — at most 200 ids per reason — and the kits map writer's
   cursor `mapa`).
 - **`snapshot/{'00'..'31'}`**: one entry per store product id the ERP side knows, bucketed by the
-  id modulo 32 (about 50 bytes an entry, so no document approaches 1 MiB). An entry is `p` (the ERP
-  child; `null` exactly for `x`), `s` (S, floored and clamped at 0 only — the cap is applied at diff
-  and send time, never stored; present exactly for `v`), `f` (the flag), `k` (a kit), and on a valid
-  kit `q`/`e` (each constraining component's quantity in the kit, and the record id it resolved to
-  at the depósito). Flags: `v` valid, `r` held (never had an ERP stock record at ANY depósito),
+  id modulo 32 (about 80 bytes a plain entry — it is a map, so Firestore counts its own 32 bytes
+  too; a kit's composition adds two more maps — so a bucket nears 1 MiB only past some 13 000
+  entries, about 400 000 store products in one conta). An entry is `p` (the ERP child; `null`
+  exactly for `x`), `s` (S, floored and clamped at 0 only — the cap is applied at diff and send
+  time, never stored; present exactly for `v`), `f` (the flag), `k` (a kit), and on a valid kit
+  `q`/`e` (each constraining component's quantity in the kit, and the record id it resolved to at
+  the depósito). Flags: `v` valid, `r` held (never had an ERP stock record at ANY depósito),
   `par` parity (`enviarEstoque === false`), `amb` ambiguous (two counting child links, or two
   non-canonical records at the depósito), `dup` (one store id linked from two ERP produtos), `ns`
   (a shape the step does not send), `x` (a store row no link names, cached so the lookup is not

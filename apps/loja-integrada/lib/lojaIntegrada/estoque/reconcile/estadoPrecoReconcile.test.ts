@@ -11,14 +11,13 @@ import { type EntradaSnapshotPrecoLi, FLAG_ENTRADA_PRECO_LI } from '@delfrance/s
 import { FakeDb, asDb } from '../../testing/fakeDb';
 import { RUN_A, RUN_B } from '../../testing/reconcileEstoqueLi';
 import { dbRastreadoLi } from '../../testing/reconcilePrecoLi';
+import { bytesArmazenadosLi, bytesDosCamposLi } from './bytesFirestoreLi';
 import {
   DOCUMENTO_RAIZ_PRECO_LI,
   type DocumentoPendentePrecoLi,
   type EstadoContaPrecoLi,
   MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
-  bytesArmazenadosLi,
   bytesDaEscritaPrecoLi,
-  bytesDosCamposLi,
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
   conterDocumentosPrecoLi,
