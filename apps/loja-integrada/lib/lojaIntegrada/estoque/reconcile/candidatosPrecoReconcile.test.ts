@@ -259,6 +259,19 @@ describe('proximoLotePrecoLi — the batch over the buckets', () => {
     expect(r.passados.baldesDeOutraExecucao).toEqual(['01']);
   });
 
+  it('⚠️ a bucket of another run is never asked even when its view carries entries', () => {
+    const mapa = baldesDe({ '1024': valida('a', { c: 1111, q: null }) });
+    mapa.set('01', {
+      id: '01',
+      desteRun: false,
+      e: new Map([['1025', valida('velho', { c: 2222, q: null })]]),
+    });
+    const r = lote(mapa, cursor());
+    expect(ids(r.perguntas)).toEqual(['1024']);
+    expect(r.passados.baldesDeOutraExecucao).toEqual([]);
+    expect(lote(mapa, cursor({ apos: '1024' })).passados.baldesDeOutraExecucao).toEqual(['01']);
+  });
+
   it('a missing bucket asks for a load: at most a window of consecutive missing buckets, from the first', () => {
     const mapa = baldesDe({ '1024': valida('a', { c: 1111, q: null }) });
     for (const id of ['01', '02', '03', '04', '05', '06']) mapa.delete(id);

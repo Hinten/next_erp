@@ -258,6 +258,39 @@ describe('no reader bound (every harness built before this phase)', () => {
       expect(m.log.linhas.filter((l) => l.nivel === 'error')).toEqual([]);
     },
   );
+
+  it(
+    '⚠️ a run met INSIDE li-preco by a slice with no reader, late in its budget: the warning still comes FIRST — no budget check before it — and the run moves to its end',
+    { timeout: 30_000 },
+    async () => {
+      const { m, loja } = mundo(PRECO_DRY);
+      // With the reader bound, until a slice hands off inside the store read.
+      const extra = { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) };
+      let seq = 0;
+      let dentro = false;
+      for (let n = 0; n < 80 && !dentro; n += 1) {
+        const r = await despacharReconcileEstoqueLi(
+          m.db,
+          tarefa(seq),
+          m.deps({ inicioMs: m.relogio.agora, ...extra }),
+        );
+        if (r.kind !== 'continua') break;
+        seq = r.seq;
+        dentro = r.fasePreco === FASE_RECONCILE_PRECO_LI.liPreco;
+        m.relogio.agora += m.entreFatiasMs;
+      }
+      expect(dentro).toBe(true);
+      // The next slice has no reader, and began 60 s ago: no unit fits any more.
+      const r = await despacharReconcileEstoqueLi(
+        m.db,
+        tarefa(seq),
+        m.deps({ inicioMs: m.relogio.agora - 60_000 }),
+      );
+      expect(r).toMatchObject({ kind: 'continua', fase: 'fim' });
+      expect(r.kind === 'continua' ? r.fasePreco : undefined).toBeUndefined();
+      expect(m.log.linhas.filter((l) => l.meta.motivo === 'leitor-ausente')).toHaveLength(1);
+    },
+  );
 });
 
 /* -------------------------------------------------------------------------- */
