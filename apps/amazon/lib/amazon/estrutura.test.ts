@@ -162,7 +162,8 @@
  *    only READS the conta; a conta's depósito has ONE parse, in
  *    `estoque/familiaEstoque.ts`; and no production module of `estoque/`
  *    names the produto's `integracoesComProduto` (a SKU is found through the
- *    link partition, never through that denormalised list);
+ *    link partition, never through that denormalised list; since step 9b the
+ *    pin covers the whole app, below);
  *  - (step 12, PR 12-f) the daily reconcile (`estoque/reconciliacaoEstoque.ts`)
  *    and its drift blocks (`estoque/divergenciasFirestore.ts`) join that I/O
  *    half, its write rosters and the App Hosting forbidden list; the jobs root
@@ -199,8 +200,9 @@
  *    forbidden list {@link MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING} is derived
  *    from the I/O roster (the manual selection read and the producer core stay
  *    reachable, and the manual push guards scan the read as part of that
- *    push), and the union walk reaches none of it; and the `publicado` and
- *    `integracoesComProduto` guards of `estoque/` scan `listings/` too.
+ *    push), and the union walk reaches none of it; and the `publicado` guard
+ *    of `estoque/` scans `listings/` too (the `integracoesComProduto` one, since
+ *    step 9b, the whole app).
  *  - (step 13, PRs 13-c, 13-d) `preco/` reaches nothing of `estoque/`, and every
  *    production module of it is PURE ({@link PRECO_PUROS}, held to its own
  *    allow-list) or I/O ({@link E_S_EM_PRECO}, each loading EXACTLY its listed
@@ -239,6 +241,15 @@
  *    the body, the claim module and the producers, never the engine, the
  *    price task, a run's page, the parts writer, the provider, the daily
  *    step, the lease I/O or the one listings caller.
+ *  - (step 9b) no production file of the WHOLE app names the produto's
+ *    `integracoesComProduto` but the anchor binding
+ *    ({@link BINDING_DA_ANCORA}), which names it exactly once (comments
+ *    stripped): no backend reads that denormalised list, and a step that needs
+ *    it elsewhere revisits the pin in its own plan. The anchor trigger's import
+ *    closure, with the binding, is pinned file by file against its OWN
+ *    forbidden list ({@link PROIBIDOS_NO_GATILHO_ANCORA}: the conta trigger's,
+ *    plus every flow folder, the write engine and the task-SDK helpers), and
+ *    the binding sits on the App Hosting forbidden list.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
@@ -1192,6 +1203,12 @@ const resolverAliasDoApp =
 const MOTOR_DE_ESCRITA = 'lib/amazon/core/escrita.ts';
 
 /**
+ * The anchor binding (step 9b): the app's ONE binding of the shared `integracoesComProduto`
+ * core, and the ONE production module of the app that names that produto field.
+ */
+const BINDING_DA_ANCORA = 'lib/amazon/ancora/integracoesComProdutoAmazon.ts';
+
+/**
  * What the App Hosting union walk may never reach: the importer and the seam that
  * holds it (5-e); since the NF-e re-drive route joined the bundle (step 14, PR
  * 14-d), the write ENGINE, because a route that can reach it can build a write
@@ -1207,7 +1224,9 @@ const MOTOR_DE_ESCRITA = 'lib/amazon/core/escrita.ts';
  * since the tick (PR 12-e2) holds the tick, its window reads and the recovery
  * delta too; and since step 13 (PR 13-b) the shared listings wiring
  * ({@link MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING}), and (PR 13-d) the price
- * wiring ({@link MODULOS_DE_PRECO_FORA_DO_APP_HOSTING}).
+ * wiring ({@link MODULOS_DE_PRECO_FORA_DO_APP_HOSTING}); and since step 9b the
+ * anchor binding ({@link BINDING_DA_ANCORA}): no route may become a second
+ * writer of the produto's anchor, and the binding imports `FieldValue`.
  */
 const PROIBIDOS_NO_APP_HOSTING = [
   SEAM_DO_IMPORTADOR,
@@ -1221,6 +1240,7 @@ const PROIBIDOS_NO_APP_HOSTING = [
   ...MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING,
   ...MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING,
   ...MODULOS_DE_PRECO_FORA_DO_APP_HOSTING,
+  BINDING_DA_ANCORA,
 ];
 
 /**
@@ -1484,6 +1504,31 @@ const MODULOS_LEVES_DA_NFE = [
 
 /** The ONE `pedidos/` module the NF-e trigger may reach: the importer's digest. */
 const ORDER_IDS_DA_NFE = 'lib/amazon/pedidos/orderIds.ts';
+
+/* --------------------- step 9b: the anchor trigger, D11 by construction --------------------- */
+
+/** The anchor trigger and the app's one binding of the anchor core, relative to the APP root. */
+const ENTRADAS_DO_GATILHO_ANCORA = [
+  'functions/src/onProdutoAmazonLinkChanged.ts',
+  BINDING_DA_ANCORA,
+];
+
+/**
+ * The app files (relative to the APP root) the anchor trigger's closure may never reach —
+ * designed for THIS trigger, which runs on EVERY `prodAmazon` write of the project once the
+ * stock and price flows send: everything the conta trigger's list refuses (the conta context
+ * and every module that reads a conta, a credential, the park, a valve or the environment; the
+ * intake, the poll and the conta flows; the App Hosting roots; the other functions roots and
+ * `options.ts`), plus EVERY flow folder — `estoque/`, `listings/`, `preco/`, `feeds/`, `nfe/`,
+ * `agendamento/`, `avisos/`, `frete/` — and the write engine and the task-SDK helpers. The
+ * flow folders are exactly the tempting edges: the binding restates `listings/`' parent grammar
+ * rather than importing it, and only its SUITE imports `listings/`.
+ */
+const PROIBIDOS_NO_GATILHO_ANCORA = [
+  ...PROIBIDOS_NO_GATILHO,
+  /^lib\/amazon\/(?:estoque|listings|preco|feeds|nfe|agendamento|avisos|frete)\//,
+  /^lib\/amazon\/core\/(?:escrita|filaTarefas)\.ts$/,
+];
 
 /* --------------------- step 15 (PR 15-b): the Easy Ship scheduling --------------------- */
 
@@ -2797,9 +2842,10 @@ describe('the step-20 conta trigger guards (D11 by construction)', () => {
     );
   });
 
-  it('no package edge the walks leave unwalked depends on the SP-API package (both triggers)', () => {
+  it('no package edge the walks leave unwalked depends on the SP-API package (all three triggers)', () => {
     // `core` too since step 14 (PR 14-c): the NF-e trigger reaches its region,
-    // datetime, wire and documents subpaths.
+    // datetime, wire and documents subpaths. (Step 9b's anchor trigger reaches
+    // `@delfrance/data/admin/{produtos,collections}`, covered by `data`.)
     for (const pacote of ['schemas', 'data', 'core']) {
       const manifesto = z
         .object({
@@ -2997,6 +3043,99 @@ const PROIBIDOS_NO_REENVIO_NFE =
  */
 const ESCRITA_NO_REENVIO_NFE =
   /\.\s*(?:set|update|create|delete|batch|merge|mergeIfExists)\s*\(|\b(?:pedidoCollection|nfev4Collection)\s*\.\s*add\s*\(|\b(?:escreverAviso|resolverAviso|avisarNfeAmazon|resolverNfeAmazon|carimbarFreteNfeAmazon)\b/g;
+
+describe('the step-9b anchor trigger guards (D11 by construction)', () => {
+  // An import walk from two entries, plus every reached file parsed: CI headroom, not a budget.
+  it(
+    '★ the anchor trigger’s import closure reaches no context, conta read, credential, park, valve, env reader, flow folder, write engine or task-SDK helper — transitively, type edges walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(ENTRADAS_DO_GATILHO_ANCORA, lerDoApp);
+      expect(violacoesD11(fecho, lerDoApp, PROIBIDOS_NO_GATILHO_ANCORA)).toEqual([]);
+      // EXACT, both lists: anti-vacuity AND a review gate. The trigger runs on EVERY
+      // `prodAmazon` write of the project, so a new edge out of it, the binding or the logger
+      // reds this test until a reviewer reads it.
+      expect(fecho.arquivos).toEqual([
+        'functions/src/lib/admin.ts',
+        'functions/src/onProdutoAmazonLinkChanged.ts',
+        'lib/amazon/ancora/integracoesComProdutoAmazon.ts',
+        'lib/amazon/core/formatoDaRef.ts',
+        'lib/amazon/core/idConta.ts',
+        'lib/amazon/core/log.ts',
+        'lib/amazon/core/redacao.ts',
+      ]);
+      // `@delfrance/schemas`, `@delfrance/data` and `@delfrance/core` do not depend on the SP-API
+      // package (their manifests, pinned above), so those package edges are not walked.
+      expect(fecho.externos).toEqual(
+        [
+          'firebase-functions/v2/firestore',
+          'firebase-admin/app',
+          'firebase-admin/firestore',
+          '@delfrance/schemas',
+          '@delfrance/data/admin/collections',
+          '@delfrance/data/admin/produtos',
+          'zod',
+          '@delfrance/core/documents',
+          '@delfrance/core/wire',
+          // TYPE-only, from `core/log.ts` — accepted by the value check above.
+          PACOTE_SP_API,
+        ].sort(),
+      );
+      // Anti-vacuity of the type-aware half: the logger really does import the package, and
+      // only its types.
+      const log = lerDoApp('lib/amazon/core/log.ts') ?? '';
+      expect(especificadores(log)).toContain(PACOTE_SP_API);
+      expect(importacoesDeValor(log)).not.toContain(PACOTE_SP_API);
+    },
+  );
+
+  it(
+    '★ the list is the anchor trigger’s OWN: the real closure passes it, and the binding’s suite — which imports listings/ — fails it while passing the conta trigger’s',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(ENTRADAS_DO_GATILHO_ANCORA, lerDoApp);
+      expect(violacoesD11(fecho, lerDoApp, PROIBIDOS_NO_GATILHO_ANCORA)).toEqual([]);
+      // Anti-vacuity of the flow-folder clause: the binding's SUITE really reaches `listings/`
+      // (the parity pins), which the conta trigger's list accepts and this one refuses.
+      const suite = fechoDeImportacoes(
+        ['lib/amazon/ancora/integracoesComProdutoAmazon.test.ts'],
+        lerDoApp,
+      );
+      expect(suite.arquivos).toEqual(
+        expect.arrayContaining(['lib/amazon/listings/sondasVinculos.ts']),
+      );
+      const alcanca = (proibidos: readonly RegExp[]) =>
+        violacoesD11(suite, lerDoApp, proibidos).filter((v) => v.startsWith('reaches '));
+      expect(alcanca(PROIBIDOS_NO_GATILHO_ANCORA)).toEqual(
+        expect.arrayContaining(['reaches lib/amazon/listings/sondasVinculos.ts']),
+      );
+      expect(alcanca(PROIBIDOS_NO_GATILHO).filter((v) => v.includes('/listings/'))).toEqual([]);
+    },
+  );
+
+  it('the trigger and the binding name no batch, no other logger and no console', () => {
+    for (const arquivo of ENTRADAS_DO_GATILHO_ANCORA) {
+      const codigo = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(codigo, arquivo).not.toMatch(/\.batch\s*\(/);
+      expect(codigo, arquivo).not.toMatch(/from\s+["']firebase-functions\/v2["']/);
+      expect(codigo, arquivo).not.toMatch(/\bconsole\s*\./);
+    }
+    // Anti-vacuity: both files were read.
+    expect(semComentarios(lerDoApp(ENTRADAS_DO_GATILHO_ANCORA[0] ?? '') ?? '')).toMatch(
+      /\bonDocumentWritten\s*\(/,
+    );
+    expect(semComentarios(lerDoApp(BINDING_DA_ANCORA) ?? '')).toMatch(/\bremoverContaSeOrfa\s*\(/);
+  });
+
+  it('the binding is on the App Hosting forbidden list: no route may become a second anchor writer', () => {
+    expect(PROIBIDOS_NO_APP_HOSTING).toContain(BINDING_DA_ANCORA);
+    // …and the union walk's own check refuses it, ONE hop past an entry.
+    const fecho = { arquivos: ['app/x/route.ts', BINDING_DA_ANCORA], externos: [] };
+    expect(violacoesDoAppHosting(fecho)).toEqual([`reaches ${BINDING_DA_ANCORA}`]);
+    // Anti-vacuity: the binding exists where the list names it.
+    expect(lerDoApp(BINDING_DA_ANCORA)).not.toBeNull();
+  });
+});
 
 describe('the step-14 NF-e re-drive route guards (14-d)', () => {
   it('★ neither the route nor its body names the write valve, the transition predicate, the named enqueue or any way to reach Amazon', () => {
@@ -5238,24 +5377,58 @@ describe('the step-12 tick guards (12-e2)', () => {
     }
   });
 
-  it('★ no production module of estoque/ or listings/ (since step 13 the stock link readers and the manual selection live there) names the produto’s integracoesComProduto: a SKU is found through the link partition, never through that denormalised list', () => {
-    const listings = arquivosTs(join(RAIZ_LIB, 'listings')).filter((p) => !ehTeste(p));
-    expect(
-      [...estoque, ...listings].filter((p) => /\bintegracoesComProduto\b/.test(codigo(p))).map(rel),
-    ).toEqual([]);
-    // Anti-vacuity: the field is real (the produto schema declares it), and the
-    // window reader and the shared manual selection do list a link partition
-    // through its handle.
-    const produto = readFileSync(
-      join(RAIZ_REPO, 'packages', 'schemas', 'src', 'produto', 'collection', 'produto.ts'),
-      'utf8',
-    );
-    expect(semComentarios(produto)).toMatch(/\bintegracoesComProduto\s*:/);
-    const descoberta = codigo(join(RAIZ_LIB, 'estoque', 'descobertaFirestore.ts'));
-    expect(descoberta).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
-    const selecao = codigo(join(RAIZ_LIB, 'listings', 'selecaoManual.ts'));
-    expect(selecao).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
-  });
+  // An app-wide walk: CI headroom, not a budget. (Widened in step 9b from `estoque/` and
+  // `listings/` to the whole app; the raw-text prefilter parses only the files that hold the
+  // name.)
+  it(
+    '★ only the anchor binding names the produto’s integracoesComProduto, exactly once, across every production file of the app (since step 13 the stock link readers and the manual selection live in listings/): a SKU is found through the link partition, never through that denormalised list',
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDeTodoOApp();
+      const candidatos = fontes.filter((p) =>
+        readFileSync(p, 'utf8').includes('integracoesComProduto'),
+      );
+      const nomeiam = candidatos
+        .filter((p) => /\bintegracoesComProduto\b/.test(codigo(p)))
+        .map(relApp)
+        .sort();
+      expect(
+        nomeiam,
+        'only the anchor binding names the produto’s anchor; a step that needs it elsewhere ' +
+          'revisits this pin in its own plan',
+      ).toEqual([BINDING_DA_ANCORA]);
+      // Exactly ONCE in the binding's code: its `CAMPO_ANCORA`, the field's one spelling.
+      const binding = codigo(join(RAIZ_APP, BINDING_DA_ANCORA));
+      expect(binding.match(/\bintegracoesComProduto\b/g)).toHaveLength(1);
+      expect(binding).toMatch(
+        /\bconst\s+CAMPO_ANCORA\s*=\s*["']integracoesComProduto["']\s+as\s+const\b/,
+      );
+      // Anti-vacuity of the scan: it read the App Hosting files outside `lib/amazon`, the
+      // functions codebase and the scripts; and the prefilter kept the binding and the
+      // trigger, whose import specifier holds the name as a PREFIX only.
+      expect(fontes.map(relApp)).toEqual(
+        expect.arrayContaining([
+          ...FORA_DE_LIB_AMAZON,
+          'functions/src/index.ts',
+          'scripts/sanitizar.ts',
+        ]),
+      );
+      expect(candidatos.map(relApp)).toEqual(
+        expect.arrayContaining([BINDING_DA_ANCORA, 'functions/src/onProdutoAmazonLinkChanged.ts']),
+      );
+      // Anti-vacuity: the field is real (the produto schema declares it), and the window reader
+      // and the shared manual selection do list a link partition through its handle.
+      const produto = readFileSync(
+        join(RAIZ_REPO, 'packages', 'schemas', 'src', 'produto', 'collection', 'produto.ts'),
+        'utf8',
+      );
+      expect(semComentarios(produto)).toMatch(/\bintegracoesComProduto\s*:/);
+      const descoberta = codigo(join(RAIZ_LIB, 'estoque', 'descobertaFirestore.ts'));
+      expect(descoberta).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
+      const selecao = codigo(join(RAIZ_LIB, 'listings', 'selecaoManual.ts'));
+      expect(selecao).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
+    },
+  );
 
   // An app-wide parse (8.2 s on a CI runner, #2157): CI headroom, not a budget.
   it(
@@ -8009,4 +8182,75 @@ describe('the guards, on synthetic source', () => {
     expect(viaTarefa(`import type { CredencialSpApi } from '${PACOTE_SP_API}';`)).toEqual([]);
     expect(viaTarefa("import { makePedidoIdAmazon } from '../pedidos/orderIds';")).toEqual([]);
   });
+
+  /* ------------------- step 9b: the anchor trigger's D11 guard ------------------- */
+
+  const GATILHO_ANCORA = 'functions/src/onProdutoAmazonLinkChanged.ts';
+  /** The relative specifier the anchor binding would write for an app-root path. */
+  const especDoBindingPara = (alvo: string): string => {
+    const relativo = posix.relative(posix.dirname(BINDING_DA_ANCORA), alvo.replace(/\.ts$/, ''));
+    return relativo.startsWith('.') ? relativo : `./${relativo}`;
+  };
+  /** The anchor trigger's closure on synthetic source, under the list it is checked against. */
+  const d11Ancora = (
+    arquivos: Readonly<Record<string, string>>,
+    proibidos: readonly RegExp[],
+  ): string[] => {
+    const ler = leitor(arquivos);
+    return violacoesD11(fechoDeImportacoes([GATILHO_ANCORA], ler), ler, proibidos);
+  };
+  /** The trigger importing the binding, and the binding importing `alvo` (ONE hop past it). */
+  const viaBinding = (alvo: string): Record<string, string> => ({
+    [GATILHO_ANCORA]: "import { x } from '../../lib/amazon/ancora/integracoesComProdutoAmazon';",
+    [BINDING_DA_ANCORA]: `import { y } from '${especDoBindingPara(alvo)}';\nexport const x = y;`,
+    [alvo]: 'export const y = 1;',
+  });
+
+  it(
+    '★ the anchor list is the trigger’s OWN: a flow module, the write engine or the task-SDK helpers ONE hop past the binding fail it, and each passes the conta trigger’s list',
+    { timeout: 30_000 },
+    () => {
+      for (const alvo of [
+        'lib/amazon/listings/sondasVinculos.ts',
+        'lib/amazon/listings/selecaoManual.ts',
+        'lib/amazon/estoque/familiaEstoque.ts',
+        'lib/amazon/preco/planoPreco.ts',
+        'lib/amazon/feeds/tarefaLote.ts',
+        'lib/amazon/nfe/tarefaNfe.ts',
+        'lib/amazon/agendamento/tarefaAgendamento.ts',
+        'lib/amazon/avisos/avisos.ts',
+        'lib/amazon/frete/intFrete.ts',
+        'lib/amazon/core/escrita.ts',
+        'lib/amazon/core/filaTarefas.ts',
+      ]) {
+        expect(d11Ancora(viaBinding(alvo), PROIBIDOS_NO_GATILHO_ANCORA), alvo).toEqual([
+          `reaches ${alvo}`,
+        ]);
+        expect(d11Ancora(viaBinding(alvo), PROIBIDOS_NO_GATILHO), alvo).toEqual([]);
+      }
+      // And the conta trigger's own refusals carry over: the context, ONE hop past the binding.
+      const contexto = 'lib/amazon/core/contexto.ts';
+      expect(d11Ancora(viaBinding(contexto), PROIBIDOS_NO_GATILHO_ANCORA)).toEqual([
+        `reaches ${contexto}`,
+      ]);
+    },
+  );
+
+  it(
+    'NEAR-MISS: the anchor D11 guard lets the binding reach the logger’s closure and look-alike names',
+    { timeout: 30_000 },
+    () => {
+      for (const alvo of [
+        'lib/amazon/core/log.ts',
+        'lib/amazon/core/idConta.ts',
+        'lib/amazon/core/formatoDaRef.ts',
+        'lib/amazon/core/redacao.ts',
+        'lib/amazon/estoqueX.ts',
+        'lib/amazon/core/escritaX.ts',
+        'lib/amazon/core/filaTarefasX.ts',
+      ]) {
+        expect(d11Ancora(viaBinding(alvo), PROIBIDOS_NO_GATILHO_ANCORA), alvo).toEqual([]);
+      }
+    },
+  );
 });

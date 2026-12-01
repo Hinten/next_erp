@@ -172,9 +172,10 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   (the step-4 backstop poll, `src/pollPedidos.ts`), `sweepAmazonStock` (the step-12 stock
   tick, `src/sweepEstoque.ts`, NO secret), `reconcileAmazonStock` (the step-12 daily stock
   reconcile, `src/reconciliacaoEstoque.ts`, NO secret), `onIntegracaoAmazonChanged` (the step-20
-  conta trigger, NO secret) and `onNfeAprovadaAmazon` (the step-14 NF-e trigger, NO secret).
+  conta trigger, NO secret), `onNfeAprovadaAmazon` (the step-14 NF-e trigger, NO secret) and
+  `onProdutoAmazonLinkChanged` (the step-9b anchor, NO secret).
   `index.test.ts` pins every option off `__endpoint`, in three families (schedules, queues,
-  Firestore triggers), each exhaustive: FIVE queues (`FILAS`) and TWO triggers (`GATILHOS`,
+  Firestore triggers), each exhaustive: FIVE queues (`FILAS`) and THREE triggers (`GATILHOS`,
   each pinned to database `default`, `retry: true`, no secret, and a path row derived from
   its collection HANDLE — `nfev4Collection.resolvePath` anchored at
   `pedidos/{pedidoId}/nfev4` for the NF-e one).
@@ -342,8 +343,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   the two are not interchangeable (a test shows each closure fails the other's list).
 - Emulator suites: the trigger fires on EVERY suite's `integracao` writes. A suite that seeds a
   COMPLETE Amazon conta (filial + `dataCadastro` + `nome`) becomes a trigger suite and must
-  await the trigger's last write (`vitest.tasks.config.ts` has the four rules; the fourth is
-  the NF-e trigger's).
+  await the trigger's last write (`vitest.tasks.config.ts` has five rules; the fourth is
+  the NF-e trigger's, the fifth the anchor's).
 
 ## NF-e upload (step 14)
 
@@ -713,7 +714,7 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   touch only its sync document (no other module of `estoque/` names that handle; the aviso goes
   through the avisos seam) and that it only reads the conta; that every production READ of a
   `depositoOuterRef` is the ONE parse's sole argument (an object-literal key is not a read); and
-  that no module of `estoque/` or `listings/` names the produto's `integracoesComProduto`: a SKU is found
+  that no production module but the anchor binding names the produto's `integracoesComProduto`: a SKU is found
   through the link partition. Since PR 12-f, across the app, the run and request handles are
   named by the reconcile alone and the drift handle by `divergenciasFirestore.ts` alone (a
   `set`, read back by id, never queried).
@@ -795,6 +796,14 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   SENDABLE SKUs, `baixarPreco` + `solicitadoEmMs` on each task. The run routes only map the
   claim's, status's and cancel's answers (a re-kick keeps the run's STORED flags and caller);
   the last two skip the tabela rule.
+
+## Anchor (step 9b)
+
+- `functions/src/onProdutoAmazonLinkChanged.ts` keeps `produtos.integracoesComProduto` via
+  `lib/amazon/ancora/integracoesComProdutoAmazon.ts`, the shared core's one binding: a
+  `prodAmazon` doc counts when `contaDoLinkAmazon` reads its conta and its `sku` is non-empty;
+  a root also lists its children's contas. Decided from the payload before `getDb()`;
+  `evento: 'ancora'`, no link id.
 
 ## Layout
 

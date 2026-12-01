@@ -681,6 +681,8 @@ Amazon cancels orders whose payment fails. `ORDER_CHANGE` (`OrderStatusChange` t
 ### Step 9 + 9b: Listing link (read-only) + the anchor trigger — PRE
 
 > **⏸ Discussion first (D18).** Before this step's Phase-3 plan, Lucas walks through the known problems of the legacy listing flows and we decide how to handle them. The bullets below are the starting point for that conversation, not a decision.
+>
+> *(Amended 2026-11-30: 9b went ahead alone, ahead of D18, with defaults that are safe without the listings discussion; step 9's link job and W11 still wait.)*
 
 - **Gate:** `importarAnuncio: 'sim'`. **Trigger:** HTTP + a Cloud Task job; 9b is a Firestore trigger. **Docs:** D:report-type-values-inventory; M:listingsItems_2021-08-01.json; M:reports_2021-06-30.json.
 - **Link job** (`importacoesAmazon/{jobId}`, the ML mass-import job shape: a durable checkpoint, a self-re-enqueuing chain, capped failure detail):
@@ -691,7 +693,7 @@ Amazon cancels orders whose payment fails. `ORDER_CHANGE` (`OrderStatusChange` t
   5. Write the `prodAmazon` link doc (`produtoAmazonLinkSchema`; new docs get a deterministic id from `(contaId, sku)`). Parent relationships are recorded.
 - **Scale (~20,000 SKUs, D8):** the report is the only full enumeration (`searchListingsItems` stops at 1,000 results). Detail reads (`getListingsItem`, 5 rps) are made only for SKUs not already linked, and the migrated corpus already links most of the catalogue. A full first pass would be ≈ 20,000 reads ≈ 67 min, so the job is resumable and paced, and interleaves with order intake.
 - **Single-SKU link:** the operator types a SKU (a listing created in Seller Central after the cutover) → `getListingsItem` → confirm → link.
-- **9b `onProdutoAmazonLinkChanged`:** maintains `produtos.integracoesComProduto` from link docs, like the existing ML and Shopee link triggers.
+- **9b `onProdutoAmazonLinkChanged`:** maintains `produtos.integracoesComProduto` from link docs, like the existing ML and Shopee link triggers. *(Amended 2026-11-30, built: a link counts when its conta ref reads as a conta and its `sku` is a non-empty string, no status field read; a root stands for its family, so a child's link also lists its conta on the root, and a root keeps it while any family member holds a counting link (≤ 50 children read, "keep" past that); the add is tier 0 (`arrayUnion`), the remove tier 1 inside the shared core's guarded write; decided from the payload before any read, so the step-12/13 write-backs cost nothing.)*
 - **Firestore:** `prodAmazon` (collection-group index `(contaAmazonOuterRef ASC, sku ASC)`), `importacoesAmazon` + `(integracaoId, status)`; both rulesets regenerated for the job collection.
 - **Rule 7:** link writes are operator-driven `create()` on a deterministic id (ALREADY_EXISTS ⇒ already linked); job cancellation versus finalisation is a classified transaction (ML precedent).
 - **Verification:** report parsing by header (capture C5), family grouping, a near-miss on the link key (same SKU, other conta).
@@ -951,10 +953,12 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 5. **Steps 3 + 4** (receiver, pipeline, backstop, CI lane).
 6. **Step 20.**
 7. **Steps 5 + 6 + 7** (captures C1 first). *(Amended 2026-10-27: built and merged without the captures; the capture-dependent defaults are validated later, tracked on #1923; see step 5's amendment.)*
-8. **⏸ The listings discussion (D18)**, then **steps 9 + 9b + 21-link** (order items need links).
+8. **⏸ The listings discussion (D18)**, then **steps 9 + 9b + 21-link** (order items need links). *(Amended 2026-11-30: 9b built ahead of D18.)*
 9. **Step 14 → step 15 + 21-etiqueta.** *(Amended: no capture gates a merge (the 2026-10-27 precedent), and this item runs before item 8 (Lucas, 2026-11-04).)*
 10. **Step 12a** (feed infrastructure), then **step 12 + 21-estoque.** *(Amended: runs before item 8 and does not depend on 9b (Lucas, 2026-11-10); 21-estoque rides `integracoesComProduto`, so it waits for 9b.)*
+    *(Amended 2026-11-30, step 9b: the first per-produto push from `/produtos` against the window's data also waits for W11's missing-anchor census.)*
 11. **Step 13 + 21-preço** (the bulk path reuses 12a). *(Amended: runs before item 8 and does not depend on 9b (Lucas, 2026-11-10); 21-preço waits for 9b.)*
+    *(Amended 2026-11-30, step 9b: the first per-produto push from `/produtos` against the window's data also waits for W11's missing-anchor census.)*
 12. **Step 22** (capture C6).
 13. **The window** (§5).
 
@@ -1015,7 +1019,7 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
    - **Phase:** 4.
    - **Action:** per flow (estoque, preço, NF-e, agendamento): `dry-run` → canary → `on` → `*`. The first full stock push (≈ 20,000 SKUs) is the first daily reconcile under `*` (its drift as block feeds of ≤ 15,000 messages each, so two, unless the systemic zero guard stops the send), first as a dry-run (each feed document diffed against the reconcile walk's live read, never the listings report) and only then submitted, once the canary list is `*`.
    - **Verify:** the run-start log line, then the dry-run diffs, then clean read-backs; for the first feed, its processing report (errors per SKU) and the post-feed catch-up count.
-   - **Price** *(amended in step 13)*: only after 21-preço's `apps/web` is deployed (its conta button and per-produto dialog are the price routes' only client), each flag or valve change being a functions redeploy: (1) `dry-run` + `*` and a conta run: its page lines, its decision line (the mass-decrease stop included) and every batch's dry-run line; (2) the preview flag `AMAZON_PRECO_SO_VALIDACAO=1` with `on` and a canary LIST of 2–3 SKUs, never `*`: preview tasks only, nothing persisted, the first canary previewed with its live `productType` (previewing it with the `PRODUCT` fallback as well is a one-line code change and a functions redeploy: decide before the window whether to run it); (3) the flag removed, then real canary pushes, each checked by its 15-minute read-back line and the live offer; (4) `*` and the first full run with `baixarPreco: false`, so no decrease goes out unreviewed. Its batch 0 is the first price feed, the first test of a feed message's `productType`: once the status route shows it submitted (`feedEmCurso.estado` `enviado`), cancel the run, which stands every later batch down (batch 1 can otherwise take the lease as soon as batch 0's report frees it), then read batch 0's outcome where the refusals land: its result line, its record `feedsAmazon/{contaId}_{feedId}` (`resultado.invalidas`, `resultado.erros`), the members' `envioPrecoAmazon` (`recusado`) and the conta aviso `preco-recusado-pela-amazon`. The status route shows only each batch's end, and a DONE report is `concluido` however many of its messages were refused. A new run (diff-based) then sends the rest.
+   - **Price** *(amended in step 13)*: only after 21-preço's `apps/web` is deployed (its conta button and per-produto dialog are the price routes' only client), each flag or valve change being a functions redeploy: (1) `dry-run` + `*` and a conta run: its page lines, its decision line (the mass-decrease stop included) and every batch's dry-run line; (2) the preview flag `AMAZON_PRECO_SO_VALIDACAO=1` with `on` and a canary LIST of 2–3 SKUs, never `*`: preview tasks only, nothing persisted, the first canary previewed with its live `productType` (previewing it with the `PRODUCT` fallback as well is a one-line code change and a functions redeploy: decide before the window whether to run it); (3) the flag removed, then real canary pushes, each checked by its 15-minute read-back line and the live offer; (4) `*` and the first full run with `baixarPreco: false`, so no decrease goes out unreviewed. Its batch 0 is the first price feed, the first test of a feed message's `productType`: once the status route shows it submitted (`feedEmCurso.estado` `enviado`), cancel the run, which stands every later batch down (batch 1 can otherwise take the lease as soon as batch 0's report frees it), then read batch 0's outcome where the refusals land: its result line, its record `feedsAmazon/{contaId}_{feedId}` (`resultado.invalidas`, `resultado.erros`), the members' `envioPrecoAmazon` (`recusado`) and the conta aviso `preco-recusado-pela-amazon`. The status route shows only each batch's end, and a DONE report is `concluido` however many of its messages were refused. A new run (diff-based) then sends the rest. *(Amended 2026-11-30, step 9b: its per-produto canaries wait for W11's missing-anchor census; the conta-level run does not ride the anchor.)*
    - **Why:** there must be no dual writer to Amazon.
 9. **W9: deploy in order.**
    - **Phase:** 0/3.
@@ -1028,6 +1032,7 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
     - **Phase:** 4.
     - **Action:** a read-only census of `prodAmazon` (by field, since doc ids are mixed): missing anchors, duplicates, children carrying the parent's ASIN or SKU. It produces an operator repair list.
     - **Why:** an import fires no triggers.
+    - *(2026-11-30, step 9b: the missing-anchor half of this census also gates the first per-produto Amazon push from `/produtos` (21-estoque, 21-preço); whether and how it repairs follows D18.)*
 12. **W12: `int_frete` adoption pass** (step-20 script).
     - **Phase:** 2, before the functions deploy.
     - **Order:** after the import; after `int_frete (tipo, contaAmazonContaFreteAmazonOuterRef, ativo, dataCadastro DESC)` is READY (W9's index phase); before `functions:amazon`, which waits for this item's clean second dry run.
