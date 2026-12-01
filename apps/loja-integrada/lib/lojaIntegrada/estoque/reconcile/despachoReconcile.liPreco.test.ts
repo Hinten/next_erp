@@ -16,6 +16,7 @@ import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import { lerPrecosPorIdLi } from '@delfrance/integrations-loja-integrada';
 import {
   type EnviadoPrecoLi,
+  FASE_RECONCILE_ESTOQUE_LI,
   FASE_RECONCILE_PRECO_LI,
   TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
   entradaSnapshotPrecoLiSchema,
@@ -134,11 +135,14 @@ interface Cadeia {
   readonly erro: unknown;
   /** The `seq` of the last slice run. */
   readonly seq: number;
+  /** What the LAST slice run wrote. */
+  readonly escritas: readonly EscritaFake[];
 }
 
 /**
- * Slices from `seq` until one does not hand off (or one throws): each with the world's clock,
- * `extra` deps and `db` (the world's traced one by default).
+ * Slices from `seq` until one does not hand off, one throws, or `ate` says so: each with the
+ * world's clock (begun `atrasoInicioMs` before it: a slice met late in its budget), `extra` deps
+ * and `db` (the world's traced one by default).
  */
 async function cadeia(
   m: MundoReconcilePrecoLi,
@@ -147,23 +151,29 @@ async function cadeia(
     readonly seq?: number;
     readonly primeira?: Readonly<Record<string, unknown>>;
     readonly db?: Firestore;
+    readonly atrasoInicioMs?: number;
+    readonly ate?: (r: ResultadoReconcileLi) => boolean;
   } = {},
 ): Promise<Cadeia> {
   const resultados: ResultadoReconcileLi[] = [];
   let seq = o.seq ?? 0;
   for (let n = 0; n < 80; n += 1) {
+    const inicio = m.fake.escritas.length;
     // A slice that throws stops the chain: its error is the result (never a catch clause).
     const r = await despacharReconcileEstoqueLi(
       o.db ?? m.db,
       tarefa(seq, n === 0 ? (o.primeira ?? {}) : {}),
-      m.deps({ inicioMs: m.relogio.agora, ...o.extra }),
+      m.deps({ inicioMs: m.relogio.agora - (o.atrasoInicioMs ?? 0), ...o.extra }),
     ).then(
       (resultado) => ({ resultado, erro: null }),
       (err: unknown) => ({ resultado: null, erro: err }),
     );
-    if (r.resultado === null) return { resultados, erro: r.erro, seq };
+    const escritas = m.fake.escritas.slice(inicio);
+    if (r.resultado === null) return { resultados, erro: r.erro, seq, escritas };
     resultados.push(r.resultado);
-    if (r.resultado.kind !== 'continua') return { resultados, erro: null, seq };
+    if (r.resultado.kind !== 'continua' || o.ate?.(r.resultado) === true) {
+      return { resultados, erro: null, seq, escritas };
+    }
     seq = r.resultado.seq;
     m.relogio.agora += m.entreFatiasMs;
   }
@@ -330,8 +340,18 @@ describe('the store read, the reader bound', () => {
         });
         expect(m.fake.ler(raiz)?.reconcilePreco).toBeNull();
       }
-      // The store read wrote no bucket: every bucket write predates the first by-id request.
       expect(m.log.linhas.filter((l) => l.nivel === 'error')).toEqual([]);
+      // The store read wrote no bucket: the price buckets' writes are exactly those of the same
+      // world with no reader bound.
+      const semLeitor = mundo(PRECO_DRY);
+      expect((await cadeia(semLeitor.m)).erro).toBeNull();
+      const baldes = (x: MundoReconcilePrecoLi) =>
+        x.fake.escritas
+          .filter((e) => e.caminho.startsWith('sincPrecoLojaIntegrada/'))
+          .filter((e) => e.caminho.includes('/snapshot/'))
+          .map((e) => linhaEstavelLi({ verbo: e.verbo, caminho: e.caminho, dados: e.dados }));
+      expect(baldes(m).length).toBeGreaterThan(0);
+      expect(baldes(m)).toEqual(baldes(semLeitor.m));
     },
   );
 
@@ -378,10 +398,10 @@ describe('the store read, the reader bound', () => {
       expect(r.erro).toMatchObject({ name: 'LiHttpError', status: 500 });
       const run = m.fake.ler(CAMINHO_RUN_RECONCILE_LI);
       expect(run).toMatchObject({ seq: r.seq, fase: 'fila', fasePreco: 'li-preco' });
-      const ultima = m.fake.escritas.at(-1);
+      const doRun = m.fake.escritas.filter((e) => e.caminho === CAMINHO_RUN_RECONCILE_LI).at(-1);
       const daRaiz = m.fake.escritas.filter((e) => e.caminho === RAIZ_A).at(-1);
       expect(daRaiz?.lote).toBeDefined();
-      expect(daRaiz?.lote).toBe(ultima?.lote);
+      expect(daRaiz?.lote).toBe(doRun?.lote);
       expect(m.fake.ler(RAIZ_A)?.reconcilePreco).toMatchObject({ balde: 0, apos: null, lote: 100 });
 
       // The retry (attempt 1) at the same seq asks the same batch, answered.
@@ -406,6 +426,31 @@ describe('the store read, the reader bound', () => {
         [C.metadesDeLote]: 1,
         [C.leituraCompleta]: 1,
       });
+    },
+  );
+});
+
+describe('the store read’s budget', () => {
+  it(
+    'counts from the SLICE’s start: every slice met 49 s into its budget (reads and calls free) still fits an ERP or parents unit (20 s), never a by-id call (22 s) — it hands off inside li-preco with NO call',
+    { timeout: 30_000 },
+    async () => {
+      const { m, loja } = mundo(SO_PRECO, { passos: { porLeituraMs: 0, porChamadaMs: 0 } });
+      const r = await cadeia(m, {
+        extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) },
+        atrasoInicioMs: 49_000,
+        ate: (x) =>
+          x.kind === 'continua' &&
+          (x.fasePreco === FASE_RECONCILE_PRECO_LI.liPreco ||
+            x.fase === FASE_RECONCILE_ESTOQUE_LI.fim),
+      });
+      expect(r.erro).toBeNull();
+      expect(r.resultados.at(-1)).toMatchObject({
+        kind: 'continua',
+        fase: 'fila',
+        fasePreco: 'li-preco',
+      });
+      expect(loja.requisicoes).toEqual([]);
     },
   );
 });
@@ -539,6 +584,17 @@ describe('a fault in the store read never moves the stock flow', () => {
         seq: r0.seq,
         fasePreco: 'li-preco',
       });
+      // The FAILING slice checkpoints before it rethrows: its own run-document write, and the
+      // conta's root (its new cursor) in that same last batch.
+      const doRun = r0.escritas.filter((e) => e.caminho === CAMINHO_RUN_RECONCILE_LI);
+      const daRaiz = r0.escritas.filter((e) => e.caminho === RAIZ_A);
+      expect(doRun).toHaveLength(1);
+      expect(doRun[0]?.dados).toMatchObject({ fasePreco: 'li-preco' });
+      expect(daRaiz.at(-1)?.lote).toBeDefined();
+      expect(daRaiz.at(-1)?.lote).toBe(doRun[0]?.lote);
+      expect(daRaiz.at(-1)?.dados).toMatchObject({
+        reconcilePreco: { execucaoId: RUN_A, balde: 0, apos: null },
+      });
     },
   );
 });
@@ -566,6 +622,21 @@ describe('lowerings', () => {
       expect(contadoresDe(m, RAIZ_B)).toMatchObject({ [C.naoBaixados]: 1 });
       const candidatosB = (m.fake.ler(RAIZ_B)?.execucaoPreco as DocData | undefined)?.candidatos;
       expect(candidatosB).toEqual([]);
+    },
+  );
+
+  it(
+    '⚠️ NEAR-MISS: the run’s request for conta A WITHOUT permitirBaixar: A’s lowering is refused, never a candidate',
+    { timeout: 30_000 },
+    async () => {
+      const { m, loja } = mundo(SO_PRECO, { linhas: ACIMA });
+      await cadeia(m, {
+        primeira: { precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: false } },
+        extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) },
+      });
+      expect(contadoresDe(m, RAIZ_A)).toMatchObject({ [C.naoBaixados]: 1, [C.leituraCompleta]: 1 });
+      const candidatosA = (m.fake.ler(RAIZ_A)?.execucaoPreco as DocData | undefined)?.candidatos;
+      expect((candidatosA as { i: string }[] | undefined)?.map((c) => c.i)).not.toContain('1001');
     },
   );
 

@@ -452,9 +452,9 @@ describe.skipIf(!EMULATED || !TASKS)(
         expect(chamadas.linhas.some((l) => l.campos.evento === 'chamada-bloqueada')).toBe(false);
 
         // The read spans slices, and between two of them the SERVER holds this run's cursor at
-        // the last id ANSWERED so far (a paused batch moves nothing, its size neither); every later
-        // request asks only ids after it.
-        const posicao = (id: number) => ORDEM_ESPERADA.indexOf(id);
+        // the last id ANSWERED so far (a paused batch moves nothing, its size neither). The slices
+        // after the answered call read that cursor and re-ask nothing: the two requests above are
+        // the store's whole traffic.
         const dentro = fatias.filter(
           (f) =>
             f.resultado.kind === 'continua' &&
@@ -477,10 +477,6 @@ describe.skipIf(!EMULATED || !TASKS)(
                   apos: String(ultimo),
                 }),
           });
-          const depois = respondidos().slice(respondidos(f.requisicoesAte).length);
-          for (const id of depois) {
-            expect(posicao(id)).toBeGreaterThan(ultimo === undefined ? -1 : posicao(ultimo));
-          }
           if (ultimo !== undefined) comCursorAposUmaChamada += 1;
         }
         expect(comCursorAposUmaChamada).toBeGreaterThan(0);

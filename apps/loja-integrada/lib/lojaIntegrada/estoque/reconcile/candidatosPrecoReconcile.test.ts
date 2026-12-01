@@ -391,6 +391,24 @@ describe('classificarLotePrecoLi — reflected, refused or a candidate', () => {
     );
   });
 
+  it('an EVALUATED id keeps no memory row: a reflected id and a refused lowering each drop theirs', () => {
+    const memoria = memoriaDe({ i: '1001', h: '1111:0:2222:0', n: 3 });
+    const refletido = classificar(
+      [pergunta('1001', 1111, null)],
+      umaLinha('1001', '11.1100', null),
+      { memoria },
+    );
+    expect(contador(refletido, C.refletidos)).toBe(1);
+    expect(refletido.mantidos).toEqual([]);
+    const recusado = classificar(
+      [pergunta('1001', 4999, null)],
+      umaLinha('1001', '50.0000', null),
+      { memoria },
+    );
+    expect(contador(recusado, C.naoBaixados)).toBe(1);
+    expect(recusado.mantidos).toEqual([]);
+  });
+
   it('a refused lowering is sampled by its ERP produto and counted avaliados', () => {
     const r = classificar([pergunta('1001', 4999, null)], umaLinha('1001', '50.0000', null));
     expect(r.naoBaixados).toEqual(['prod-1001']);
@@ -651,6 +669,16 @@ describe('ListaCandidatosPrecoLi — the byte cap', () => {
     expect(l.lista()).toEqual({ candidatos: [c1], mantidos: [] });
   });
 
+  it('⚠️ NEAR-MISS: kept rows landing EXACTLY at the bound fit — applied, the call’s candidate dropped for them', () => {
+    const m = mem('1002');
+    const l = new ListaCandidatosPrecoLi({ candidatos: [], mantidos: [], limite: 1_000 });
+    expect(l.aplicar(1_000 - bytes(m), { mantidos: [m], candidatos: [cand('1003', 9)] })).toEqual({
+      tipo: 'aplicado',
+      descartados: 1,
+    });
+    expect(l.lista()).toEqual({ candidatos: [], mantidos: [m] });
+  });
+
   it('never an id in both lists, and one row per id', () => {
     const l = new ListaCandidatosPrecoLi({ candidatos: [], mantidos: [] });
     l.aplicar(0, { mantidos: [], candidatos: [cand('1001', 1)] });
@@ -702,6 +730,12 @@ describe('the anomaly bound', () => {
     expect(limiteLeituraSuspeitaPrecoLi(2_500)).toBe(50);
     expect(limiteLeituraSuspeitaPrecoLi(2_550)).toBe(51);
     expect(limiteLeituraSuspeitaPrecoLi(4_000)).toBe(80);
+  });
+
+  it('the 2 % share is rounded DOWN: 2 549 asked ⇒ 50 (50.98), 2 551 ⇒ 51 (51.02), 2 599 ⇒ 51 (51.98)', () => {
+    expect(limiteLeituraSuspeitaPrecoLi(2_549)).toBe(50);
+    expect(limiteLeituraSuspeitaPrecoLi(2_551)).toBe(51);
+    expect(limiteLeituraSuspeitaPrecoLi(2_599)).toBe(51);
   });
 });
 

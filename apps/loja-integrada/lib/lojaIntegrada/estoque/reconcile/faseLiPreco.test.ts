@@ -22,8 +22,9 @@ import {
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../../core/contaCache';
+import { LiEstacionamentoEmConflitoError } from '../../core/erros';
 import { CHAMADAS_ENV_LI } from '../../core/valvulas';
-import { FakeDb, type DocData, increment } from '../../testing/fakeDb';
+import { FakeDb, type DocData, grpc, increment } from '../../testing/fakeDb';
 import { TOKEN_B, caminhoCredencial, gravadorDeLog, seedCredencial } from '../../testing/fixtures';
 import {
   type LojaPrecoReconcileLi,
@@ -372,6 +373,40 @@ describe('the context FIRST', () => {
     }
   });
 
+  it('the context comes BEFORE the cursor: the switch off, or a parked conta, stores no cursor — the root’s write never names one', async () => {
+    const desligada = montar(cenario({ entradas: alvos([1024]) }), lojaPrecoReconcileLi(), {
+      ambiente: { [CHAMADAS_ENV_LI]: 'off' },
+    });
+    expect(await desligada.correr()).toEqual([{ tipo: 'conta-encerrada' }]);
+    expect(desligada.cursor()).toBeNull();
+    expect(Object.hasOwn(desligada.raiz(), 'reconcilePreco')).toBe(false);
+
+    const parada = montar(
+      cenario({
+        entradas: alvos([1024]),
+        credencial: {
+          reconexaoPendente: { desdeMs: AGORA_RECONCILE_MS, status: 401, refCredencial: 'a.1' },
+        },
+      }),
+      lojaPrecoReconcileLi(),
+    );
+    expect(await parada.correr()).toEqual([{ tipo: 'conta-encerrada' }]);
+    expect(parada.n('contaParada')).toBe(1);
+    expect(parada.cursor()).toBeNull();
+    expect(Object.hasOwn(parada.raiz(), 'reconcilePreco')).toBe(false);
+  });
+
+  it('the context is loaded ONCE per conta per slice: one credential read for the load, then one per request', async () => {
+    const ids = faixa(6000, 150);
+    const fake = cenario({ entradas: alvos(ids) });
+    const loja = lojaCom(ids);
+    const m = montar(fake, loja);
+    await m.correr();
+    expect(m.n(C.leituraCompleta)).toBe(1);
+    expect(loja.requisicoes).toHaveLength(2);
+    expect(fake.leituras.filter((c) => c === CREDENCIAL)).toHaveLength(1 + 2);
+  });
+
   it('no budget for one call: the slice ends before the context is loaded', async () => {
     const fake = cenario({ entradas: alvos([1024]) });
     const loja = lojaPrecoReconcileLi();
@@ -528,6 +563,26 @@ describe('the buckets', () => {
     ]);
   });
 
+  it('what ONE call passes is counted one per entry and one per bucket: two entries with no target, two buckets of another run', async () => {
+    // Bucket 00 in order: 1024 (asked), 1056 and 1088 (no target), 1120 (asked).
+    const semAlvo = cenario({
+      entradas: { '1024': v('a'), '1056': v('b', null), '1088': v('c', null), '1120': v('d') },
+    });
+    const loja = lojaCom([1024, 1120]);
+    const m = montar(semAlvo, loja);
+    await m.correr();
+    expect(loja.pedidos()).toEqual([[1024, 1120]]);
+    expect(m.n(C.semAlvo)).toBe(2);
+
+    // 1024 in bucket 00, 1027 in bucket 03; buckets 01 and 02 are another run's.
+    const outros = cenario({ entradas: { '1024': v('a'), '1027': v('d') }, outros: ['01', '02'] });
+    const loja2 = lojaCom([1024, 1027]);
+    const m2 = montar(outros, loja2);
+    await m2.correr();
+    expect(loja2.pedidos()).toEqual([[1024, 1027]]);
+    expect(m2.n(C.baldesDeOutraExecucao)).toBe(2);
+  });
+
   it('⚠️ an entry passed by a call that FAILED is counted only when the cursor settles past it — once', async () => {
     // Bucket 00 in order: 1024 (asked), 1056 (no target), 2048 (always refused).
     const fake = cenario({ entradas: { '1024': v('a'), '1056': v('b', null), '2048': v('c') } });
@@ -600,6 +655,25 @@ describe('one answered call', () => {
         .map((c) => [c.i, c.d]),
     ).toEqual([['1026', -112]]);
     expect(m.n(C.naoBaixados)).toBe(0);
+  });
+
+  it('the entry’s previous target rides the question: a refused lowering the ERP itself made (the previous target above) is counted baixadosNoErp', async () => {
+    const fake = cenario({
+      entradas: { '1026': v('desce', { c: 999, q: null }, { ap: { c: 1500, q: null } }) },
+    });
+    const m = montar(fake, lojaCom([1026]));
+    await m.correr();
+    expect(m.n(C.naoBaixados)).toBe(1);
+    expect(m.n(C.baixadosNoErp)).toBe(1);
+  });
+
+  it('an answer whose only anomaly is a REPEATED id: ONE WARNING `ids-nao-lidos`', async () => {
+    const loja = lojaPrecoReconcileLi();
+    loja.porId.set(1024, 'repetido');
+    const m = montar(cenario({ entradas: alvos([1024]) }), loja);
+    await m.correr();
+    expect(m.n(C.repetidos)).toBe(1);
+    expect(m.linhas('warn')).toEqual(['ids-nao-lidos']);
   });
 
   it('ids that do not read: kept with their memory rows, counted, ONE grouped WARNING per call — and one for an answer naming what was not asked', async () => {
@@ -700,6 +774,23 @@ describe('a batch the store refuses: halving', () => {
     expect(pedidos[depois + 1]?.length).toBe(Math.min(100, ordem.length - 11));
   });
 
+  it('a lone failing id that is the LAST one asked: its memory row still reaches the ROOT, with no answered call after it', async () => {
+    const linha = { i: '6032', h: '7:0:7:0', n: 2 };
+    // 6000 and 6032 share bucket 16, in that order; 6032 always refused.
+    const fake = cenario({ entradas: alvos([6000, 6032]), raiz: { enviadosPreco: [linha] } });
+    const loja = lojaCom([6000, 6032]);
+    loja.falharCom.set(6032, 404);
+    const m = montar(fake, loja);
+    await m.correr();
+    expect(loja.pedidos()).toEqual([[6000, 6032], [6000], [6032]]);
+    expect(m.n(C.idsPulados)).toBe(1);
+    expect(m.n(C.leituraCompleta)).toBe(1);
+    expect(m.e().mantidosPreco()).toEqual([linha]);
+    expect((m.raiz().execucaoPreco as { mantidos?: unknown } | undefined)?.mantidos).toEqual([
+      linha,
+    ]);
+  });
+
   it('a SECOND lone failing id ENDS the read there: ONE ERROR, not finished, that id NOT settled', async () => {
     const ids = faixa(6000, 40);
     const ordem = naOrdem(ids);
@@ -740,6 +831,17 @@ describe('a batch the store refuses: halving', () => {
       expect(m.cursor()).toEqual(cursor());
       expect(m.n(C.metadesDeLote)).toBe(0);
       expect(m.n(C.pedidos)).toBe(0);
+
+      // The attempt BEFORE the last is not the last: still `falha`, never a halving.
+      expect(TASK_MAX_ATTEMPTS).toBeGreaterThanOrEqual(3);
+      const penultima = lojaPrecoReconcileLi();
+      penultima.proximas.push(falha);
+      const mp = montar(cenario({ entradas: alvos(ids) }), penultima, {
+        tentativa: TASK_MAX_ATTEMPTS - 2,
+      });
+      expect((await mp.fase.unidade(CONTA_DA_FASE)).tipo).toBe('falha');
+      expect(mp.cursor()).toEqual(cursor());
+      expect(mp.n(C.metadesDeLote)).toBe(0);
 
       const loja2 = lojaPrecoReconcileLi();
       loja2.proximas.push(falha);
@@ -787,6 +889,18 @@ describe('the store’s refusals of the conta', () => {
     expect(m.n(C.pausas429)).toBe(1);
     expect(m.cursor()).toEqual(cursor({ lote: 25 }));
     expect(m.n(C.pedidos)).toBe(0);
+
+    // One pause BEFORE the limit still pauses, and reaches it.
+    const quase = cenario({
+      entradas: alvos(faixa(6000, 10)),
+      contadores: { pausas429: MAX_PAUSAS_429_LI - 1 },
+    });
+    const lojaQuase = lojaPrecoReconcileLi();
+    lojaQuase.proximas.push(429);
+    const mq = montar(quase, lojaQuase);
+    expect(await mq.correr()).toEqual([{ tipo: 'pausa' }]);
+    expect(mq.n(C.pausas429)).toBe(MAX_PAUSAS_429_LI);
+    expect(mq.n(C.limiteDeChamadas)).toBe(0);
 
     const cheio = cenario({
       entradas: alvos(faixa(6000, 10)),
@@ -841,10 +955,53 @@ describe('the store’s refusals of the conta', () => {
     expect(a.fake.ler(CREDENCIAL)?.reconexaoPendente ?? null).toBeNull();
     expect(a.m.n('contaParada')).toBe(0);
 
+    // The attempt before the last is not the last: retried again, the read not ended.
+    const penultima = montarComTroca(TASK_MAX_ATTEMPTS - 2);
+    expect((await penultima.m.fase.unidade(CONTA_DA_FASE)).tipo).toBe('falha');
+    expect(penultima.m.n(C.tentativasEsgotadas)).toBe(0);
+    expect(penultima.m.linhas('error')).toEqual([]);
+
     const b = montarComTroca(TASK_MAX_ATTEMPTS - 1);
     expect(await b.m.fase.unidade(CONTA_DA_FASE)).toEqual({ tipo: 'conta-encerrada' });
     expect(b.m.n(C.tentativasEsgotadas)).toBe(1);
     expect(b.m.linhas('error')).toEqual(['tentativas-esgotadas']);
+  });
+
+  it('the park failing on its own (Firestore unavailable) is retried: `falha` with that error before the last attempt; on the last, the read ends', async () => {
+    const montarComFalha = (tentativa: number) => {
+      const fake = cenario({ entradas: alvos(faixa(6000, 10)) });
+      fake.falharEscrita(CREDENCIAL, grpc(14, 'indisponível (inventado)'));
+      const loja = lojaPrecoReconcileLi();
+      loja.proximas.push(401);
+      return { fake, m: montar(fake, loja, { tentativa }) };
+    };
+    const a = montarComFalha(0);
+    expect(await a.m.fase.unidade(CONTA_DA_FASE)).toMatchObject({
+      tipo: 'falha',
+      erro: { code: 14 },
+    });
+    expect(a.fake.ler(CREDENCIAL)?.reconexaoPendente ?? null).toBeNull();
+    expect(a.m.n('contaParada')).toBe(0);
+
+    const b = montarComFalha(TASK_MAX_ATTEMPTS - 1);
+    expect(await b.m.fase.unidade(CONTA_DA_FASE)).toEqual({ tipo: 'conta-encerrada' });
+    expect(b.m.n(C.tentativasEsgotadas)).toBe(1);
+    expect(b.m.n(C.leituraCompleta)).toBe(0);
+    expect(b.m.linhas('error')).toEqual(['tentativas-esgotadas']);
+  });
+
+  it('a park contention thrown by the call is retried, and ends the read on the last attempt (defensive, through an injected reader: the shipped reader never throws it)', async () => {
+    const conflito = () => Promise.reject(new LiEstacionamentoEmConflitoError(CONTA, 3));
+    const a = montar(cenario({ entradas: alvos([1024]) }), lojaPrecoReconcileLi(), {
+      leitor: conflito,
+    });
+    expect((await a.fase.unidade(CONTA_DA_FASE)).tipo).toBe('falha');
+    const b = montar(cenario({ entradas: alvos([1024]) }), lojaPrecoReconcileLi(), {
+      leitor: conflito,
+      tentativa: TASK_MAX_ATTEMPTS - 1,
+    });
+    expect(await b.fase.unidade(CONTA_DA_FASE)).toEqual({ tipo: 'conta-encerrada' });
+    expect(b.n(C.tentativasEsgotadas)).toBe(1);
   });
 
   it('another flow parks the conta mid-read: the next request is refused at the credential, the read ended', async () => {
@@ -897,6 +1054,59 @@ describe('the finished read', () => {
     ]);
   });
 
+  it('the bound counts not-found AND unanswered ids: 25 + 25 sit at it (no ERROR); 25 + 26 pass it (ONE ERROR)', async () => {
+    const mistura = async (semResposta: number) => {
+      const ids = faixa(7000, 25 + semResposta);
+      const loja = lojaPrecoReconcileLi();
+      for (const id of ids.slice(25)) loja.porId.set(id, 'sem-resposta');
+      const m = montar(cenario({ entradas: alvos(ids) }), loja);
+      await m.correr();
+      return m;
+    };
+    const naBorda = await mistura(25);
+    expect([naBorda.n(C.naoEncontrados), naBorda.n(C.semResposta)]).toEqual([25, 25]);
+    expect(naBorda.n(C.leituraSuspeita)).toBe(0);
+    expect(naBorda.linhas('error')).toEqual([]);
+
+    const acima = await mistura(26);
+    expect(acima.n(C.leituraSuspeita)).toBe(1);
+    expect(acima.log.linhas.filter((l) => l.nivel === 'error').map((l) => l.meta)).toEqual([
+      expect.objectContaining({
+        motivo: 'leitura-suspeita',
+        naoEncontrados: 25,
+        semResposta: 26,
+        limite: 50,
+      }),
+    ]);
+  });
+
+  it('⚠️ NEAR-MISS: an UNREADABLE id does not count toward the bound — 50 not found and one unreadable stay at it', async () => {
+    const loja = lojaPrecoReconcileLi();
+    loja.porId.set(7050, 'ilegivel');
+    const m = montar(cenario({ entradas: alvos(faixa(7000, 51)) }), loja);
+    await m.correr();
+    expect(m.n(C.naoEncontrados)).toBe(50);
+    expect(m.n(C.ilegiveis)).toBe(1);
+    expect(m.n(C.leituraSuspeita)).toBe(0);
+    expect(m.linhas('error')).toEqual([]);
+  });
+
+  it(
+    'the bound is 2 % of the ids ASKED, not of the ids evaluated: 2 600 asked and 51 not found sit under it (52)',
+    // 26 calls through the real client: generous on a slow runner.
+    { timeout: 60_000 },
+    async () => {
+      const ids = faixa(8000, 2_600);
+      const loja = lojaCom(ids.slice(51));
+      const m = montar(cenario({ entradas: alvos(ids) }), loja);
+      await m.correr();
+      expect(m.n(C.pedidos)).toBe(2_600);
+      expect(m.n(C.naoEncontrados)).toBe(51);
+      expect(m.n(C.leituraSuspeita)).toBe(0);
+      expect(m.linhas('error')).toEqual([]);
+    },
+  );
+
   it('a root that cannot hold the kept rows: ONE ERROR `raiz-preco-cheia`, the batch NOT settled, the read not finished', async () => {
     const fake = cenario({ entradas: alvos(faixa(6000, 5)) });
     const m = montar(fake, lojaPrecoReconcileLi(), { limite: 10 });
@@ -906,6 +1116,44 @@ describe('the finished read', () => {
     expect(m.n(C.pedidos)).toBe(0);
     expect(m.cursor()).toEqual(cursor());
     expect(m.linhas('error')).toEqual(['raiz-preco-cheia']);
+  });
+
+  it('a call the root cannot hold settles NOTHING: the entry with no target before it is neither counted nor logged', async () => {
+    // Bucket 00: 1024 has no target, 1056 is askable.
+    const fake = cenario({ entradas: { '1024': v('a', null), '1056': v('b') } });
+    const m = montar(fake, lojaPrecoReconcileLi(), { limite: 10 });
+    expect(await m.correr()).toEqual([{ tipo: 'conta-encerrada' }]);
+    expect(m.n(C.raizCheia)).toBe(1);
+    expect(m.n(C.semAlvo)).toBe(0);
+    expect(m.linhas('error')).toEqual(['raiz-preco-cheia']);
+  });
+
+  it('a candidate the cap drops is logged `descartado: true`, the one it keeps `false`', async () => {
+    const entradas = {
+      '1025': v('a'.repeat(400), { c: 2222, q: null }),
+      '1057': v('b'.repeat(400), { c: 3333, q: null }),
+    };
+    const sonda = montar(cenario({ entradas }), lojaCom([1025, 1057]));
+    const base = (await sonda.estadoDe())?.bytesDaRaizSemListasPreco() ?? 0;
+    // One ~470-byte candidate fits beside the cursor and a counter; two do not.
+    const m = montar(cenario({ entradas }), lojaCom([1025, 1057]), { limite: base + 300 + 470 });
+    await m.correr();
+    expect(m.n(C.candidatos)).toBe(2);
+    expect(m.n(C.candidatosDescartados)).toBe(1);
+    expect(
+      m
+        .e()
+        .candidatosPreco()
+        .map((c) => c.i),
+    ).toEqual(['1057']);
+    expect(
+      m.log.linhas
+        .filter((l) => l.msg.includes('diferença de preço'))
+        .map((l) => [l.meta.idLi, l.meta.descartado]),
+    ).toEqual([
+      ['1025', true],
+      ['1057', false],
+    ]);
   });
 
   it('an unreadable memory is read as empty: ONE WARNING per run', async () => {

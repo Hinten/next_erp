@@ -19,11 +19,6 @@ describe('depsDeReconcileEstoqueLi', () => {
     expect(deps.lerPrecosPorIdLi).toBe(lerPrecosPorIdLi);
   });
 
-  it('⚠️ NEAR-MISS: a function of the same shape is not the package reader', () => {
-    const copia: typeof lerPrecosPorIdLi = (...args) => lerPrecosPorIdLi(...args);
-    expect(copia).not.toBe(deps.lerPrecosPorIdLi);
-  });
-
   it('hands the registro through as given (the binding did not move the slice fields)', () => {
     expect(deps.tentativa).toBe(0);
     expect(deps.idTarefa).toBeNull();

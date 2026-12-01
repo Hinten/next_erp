@@ -301,6 +301,20 @@ describe('the read-only buckets', () => {
     expect(caminhos).not.toContain(balde('C1', '09'));
   });
 
+  it('an entry stored in a bucket its id does not belong to is NOT read from that bucket (else the cursor would jump to the id’s own bucket)', async () => {
+    expect(baldeDe('1001')).toBe('09');
+    expect(baldeDe('1002')).toBe('10');
+    const fake = new FakeDb();
+    fake.seed(balde('C1', '09'), {
+      execucaoId: RUN_A,
+      e: { '1001': v('p1'), '1002': v('p2') },
+      anteriores: {},
+    });
+    const { db } = dbRastreadoLi(fake);
+    const lidos = await lerBaldesPrecoLi(db, 'C1', RUN_A, ['09']);
+    expect([...(lidos.get('09')?.e.keys() ?? [])]).toEqual(['1001']);
+  });
+
   it('an empty list reads nothing', async () => {
     const fake = new FakeDb();
     const { db, getAlls } = dbRastreadoLi(fake);
