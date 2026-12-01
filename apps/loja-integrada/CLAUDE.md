@@ -24,11 +24,11 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
   (`lib/lojaIntegrada/preco/`) and its queue `filaPrecoLojaIntegrada` in the functions codebase,
   with the producer root its one `deriva` follow-up enqueues through. PR 13-e: the price
   TRIGGER `functions/src/onPrecoLojaIntegrada.ts` on every ERP produto write, the queue's first
-  producer (its work `preco/gatilhoPreco.ts`, `relevanciaPrecoLi.ts`, `mapaTabelasLi.ts`). PR
-  13-f1: the NIGHTLY reconcile's price arm, its ERP side, folded into the stock reconcile
+  producer (its work `preco/gatilhoPreco.ts`, `relevanciaPrecoLi.ts`, `mapaTabelasLi.ts`). PRs
+  13-f1 and 13-f2: the NIGHTLY reconcile's price arm, folded into the stock reconcile
   (`lib/lojaIntegrada/estoque/reconcile/`: the both-valve gate, the walk's price arm, the parents
-  phase, the price end). The nightly's store read by id and its queue phase, the tabela re-point
-  arm and the operator's routes come in later PRs of step 13 ("Price sync" below).
+  phase, the by-id store read `li-preco`, the price end). Its queue phase, the tabela re-point arm
+  and the operator's routes come in later PRs of step 13 ("Price sync" below).
 - Step 10 (the catalogue reads): four `GET`s in the conta route family (below), the core
   `lib/lojaIntegrada/catalogo/catalogo.ts` and its caches `catalogo/cache.ts`. The web's
   variation linker reads the grades; categories and brands wait for step 11's product tab.
@@ -973,12 +973,12 @@ Read it before touching stock code. What must never break:
 ## Price sync (step 13)
 
 What exists today — the send run and its queue (PR 13-d), the price TRIGGER, the queue's first
-producer (PR 13-e), and the nightly reconcile's price arm on its ERP side (PR 13-f1, folded into
-the stock reconcile: `estoque/reconcile/README.md`, section 14) — with their costs, failures, env,
-the emulator lane and the deploy items is `lib/lojaIntegrada/preco/README.md`. Read it before
-touching price code. The price function, the fold and the aviso tipos are `@delfrance/schemas`'
-(PR 13-a); the wire and the builder the package's (PR 13-b); the two write kinds the engine's (PR
-13-c). What must never break:
+producer (PR 13-e), and the nightly reconcile's price arm up to its by-id store read (PRs 13-f1 and
+13-f2, folded into the stock reconcile: `estoque/reconcile/README.md`, sections 14 and 15) — with
+their costs, failures, env, the emulator lane and the deploy items is
+`lib/lojaIntegrada/preco/README.md`. Read it before touching price code. The price function, the
+fold and the aviso tipos are `@delfrance/schemas`' (PR 13-a); the wire and the builder the
+package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never break:
 
 - ⚠️ **Ids only.** A `preco` task is a strict ids-only payload
   (`packages/schemas/src/tarefaPrecoLojaIntegrada.ts`): a price in it is refused, and the target
@@ -1041,32 +1041,28 @@ touching price code. The price function, the fold and the aviso tipos are `@delf
   deploy that opens operations (`preco/README.md`, "Environment and valves"). Since PR 13-f1 it
   also makes EVERY nightly reconcile carry the price arm's ERP side, and starts the nightly even
   with the stock valve unset ("Stock sync", the both-valve gate).
-- ⚠️ **The nightly's price arm, ERP side (PR 13-f1), calls nothing and enqueues nothing.** One
-  walk for both flows: each page's produtos read ONCE (the stock mask widened by the three price
-  fields — never the custo; a price-only read without stock), a PURE arm per priced conta
-  (`estoque/reconcile/armaPrecoErp.ts`) contained per (page, conta) by a narrow catch
-  (`TypeError`, `RangeError`, `ZodError`; a Firestore failure is never contained), the stock
-  state complete before it runs. The run's contas stay the stock list; a conta naming a normal
-  tabela at the take is priced, its tabelas FOLDED and fixed for the run in
-  `sincPrecoLojaIntegrada/{conta}`. Price counters and samples live in that root, never in the
-  run document. Each parent is read ONCE per conta per run (`pais-preco`, ≤ 300 a masked
-  `getAll`, no `snapshot/paisErp` state), every target is `precoAlvoLi` itself, and the price end
-  writes `ultimoReconcilePreco` with the RUN's tabelas and `lojaIntegradaPrecoSemErp` only under
-  `on`. A conta's stock and price ends never split across slices. Every price write is tier 1 in
-  the slice's ONE batch (create when absent, else update under the slice's own read); no
-  transaction, no new index. Every ERP slice rewrites each priced conta's WHOLE price snapshot in
-  that batch, so a commit's price documents are held to 4 MiB of Firestore's 10 MiB request limit,
-  and each one, AS STORED (by Firestore's storage formula, every map inside with its own 32
-  bytes; a root's measure adds the fields its `update` keeps, `enviadosPreco` among them),
-  to 900 000 bytes of its 1 MiB document limit (a conta past either loses its price arm for
-  the night, ONE ERROR `lote-preco-excedido` or `documento-preco-excedido`, an oversized root
-  cut to its run, tabelas and counters; the stock writes keep their commit). ⚠️ The price
-  counters, samples and `paisConcluido` live in each conta's ROOT, so a checkpoint past 400 writes
-  sends, of the price documents, only BUCKETS ahead and every price root rides its LAST batch with
-  the run document's cursor (`lotesDoCheckpointLi`): a retry after that batch failed counts no
-  page twice and skips no target (only `duplicados`, `paisLidos` and `paisAusentes` can come out
-  lower, and which contas a byte bound drops can differ). With the price valve unset the batches
-  are the stock-only ones. `estrutura.test.ts` walks its modules with the trigger's rules.
+- ⚠️ **The nightly's price arm (PRs 13-f1, 13-f2) enqueues nothing.** One walk for both flows:
+  each page's produtos read ONCE (the stock mask widened by the three price fields — never the
+  custo), a PURE arm per priced conta (`armaPrecoErp.ts`) contained per (page, conta) by a narrow
+  catch (`TypeError`, `RangeError`, `ZodError`; a Firestore failure never). The run's contas stay
+  the stock list; one naming a normal tabela at the take is priced, its tabelas FOLDED and fixed
+  in `sincPrecoLojaIntegrada/{conta}`, whose ROOT holds its counters and samples (never the run
+  document). Each parent is read ONCE per conta per run (`pais-preco`); every target is
+  `precoAlvoLi` itself. ⚠️ `li-preco` (`faseLiPreco.ts`) asks the store BY ID only (`set/{ids}`,
+  never the price list), through the context loader only, with the reader the functions binding
+  injects (`deps.lerPrecosPorIdLi`; absent ⇒ no read, ONE WARNING); a failing batch HALVES, a lone
+  failing id is skipped (ONE ERROR) and a second ends the conta's read; a not-found, unanswered or
+  unreadable id is counted and kept, never a candidate; the candidates are capped by BYTES so the
+  root stays under 900 000 bytes AS STORED. The price end writes `ultimoReconcilePreco` (the RUN's
+  tabelas) and, only under `on`, `lojaIntegradaPrecoSemErp` and — only after a FINISHED by-id read
+  — `lojaIntegradaPrecoNaoBaixado`; a conta's stock and price ends never split across slices.
+  Every price write is tier 1 in the slice's ONE batch (no transaction, no new index); every price
+  ROOT rides a checkpoint's LAST batch with the run's cursor (`lotesDoCheckpointLi`); a commit's
+  price documents are held to 4 MiB and each, AS STORED, to 900 000 bytes (a conta past either
+  loses its price arm for the night, ONE ERROR `lote-preco-excedido` or
+  `documento-preco-excedido`). Detail: `estoque/reconcile/README.md`, sections 14 and 15.
+  `estrutura.test.ts` walks the ERP-side modules with the trigger's rules, `faseLiPreco.ts` with
+  the store phase's.
 
 ## Notification pipeline (step 3)
 
@@ -1335,13 +1331,14 @@ firebase.loja-integrada.tasks.json --only firestore,functions,tasks` (ports 8085
   family query and the enqueues through the real price producer root.
 - Since step 13 (PR 13-f1) the daily reconcile carries the PRICE arm, and at the lane's `dry-run`
   price valve every DISPATCHED reconcile run (the stock suite's depósito-arm case) prices each of
-  its contas that names a normal tabela. `estoque/reconcile/reconcilePreco.tasks.test.ts` drives it
-  IN PROCESS (the valves as PARAMETERS, the hand-offs recorded, a Proxy recording each `getAll`'s
-  field mask and the fields the server answered): a price-only run (the walk through the price
-  mask, every bucket and the price root on the server, the parents' one masked read, the targets,
-  `ultimoReconcilePreco`, no stock document) and a run carrying both arms (the union mask). Its
-  conta has a depósito AND a normal tabela, created by a create and deleted at its teardown (so the
-  stock suite's exact `run.contas` holds); it wipes the run document and the price slot
+  its contas that names a normal tabela, with no store read (the switch is off).
+  `estoque/reconcile/reconcilePreco.tasks.test.ts` drives it IN PROCESS (the valves as PARAMETERS,
+  the hand-offs recorded, a Proxy recording each `getAll`'s field mask and the fields the server
+  answered): a price-only run and a run carrying both arms; `reconcilePrecoLeitura.tasks.test.ts`
+  (PR 13-f2) adds the by-id store read through the REAL context loader (the switch `on` as a
+  parameter, a seeded credential, a scripted `deps.fetch` answering exact `set/` paths). Each
+  conta has a depósito AND a normal tabela, created by a create and deleted at its teardown (so
+  the stock suite's exact `run.contas` holds); each wipes the run document and
   `reconcileEstoqueLojaIntegrada/slot-preco` before and after each case and deletes its price
   documents first (`vitest.tasks.config.ts`, the seventh rule set).
 - The lane cannot prove: Cloud Scheduler firing (`onSchedule` is ignored),

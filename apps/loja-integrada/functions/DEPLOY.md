@@ -453,6 +453,36 @@ operator needs:
   missing parent) is the review; the `lojaIntegradaPrecoSemErp` aviso is written
   only under `on`.
 
+- **The price store read** (step 13, PR 13-f2; the same README, section 15):
+  after the parents phase the run reads each priced conta's linked children's
+  prices from the store BY ID (`set/{ids}`, at most 100 a call), through the
+  context loader — so only with the read switch `on`. Reads only: it enqueues
+  nothing and writes only the conta's price root (its cursor, candidates and
+  counters). The reader is bound in `src/depsReconcileEstoque.ts`: nothing to
+  set (a build without it logs ONE WARNING `leitor-ausente` per run and reads
+  nothing). With the switch off, as everywhere until the window, each priced
+  conta's read stops at the switch — one `chamada-bloqueada` line each. Lines
+  worth an alert, ERROR, prefixed `[loja-integrada/preco] reconcile`:
+  - `id-recusado`: one id the store refuses even alone, skipped for the night
+    (the line names it, with the class and the status);
+  - `leitura-interrompida`: a SECOND such id, which ends that conta's read for
+    the night — it repeats every night until the id is fixed;
+  - `leitura-suspeita`: more not-found and unanswered ids than `max(50, 2 %)` of
+    the ids asked — check the conta's links before the price valve reaches `on`;
+  - `entrada-sem-alvo`, `balde-de-outra-execucao`: an entry the read could not
+    ask (a coding bug, or a run's state left behind) — raise it;
+  - `raiz-preco-cheia`: the conta's price root cannot hold the read's lists;
+  - `recusa-da-loja`: the package refused to build the request;
+  - `tentativas-esgotadas` and `arma-preco-falhou` with `fase: 'li-preco'`.
+
+  WARNINGs worth reading: `ids-nao-lidos`, `respostas-fora-do-pedido`,
+  `leitor-ausente`, `limite de chamadas` and `conta indisponível`. Under
+  `dry-run`, ONE INFO `diferença de preço na loja` per candidate (the id, the
+  produto and the difference in centavos) is the review, and the refused
+  lowerings are ONE INFO `achado de preço da conta (sem aviso)` per conta; the
+  `lojaIntegradaPrecoNaoBaixado` aviso is written only under `on`, and only for a
+  conta whose read finished.
+
 - **A crashed chain** holds the lease (`reconcileEstoqueLojaIntegrada/atual`,
   `emExecucaoAteMs`) for at most an hour past its last write; the next run takes it
   then (a run started more than 48 h ago is abandoned at once, with ONE WARNING).
@@ -649,7 +679,9 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # plan §5 item 1, root CLAUDE.md rule 8) made by a person after the legacy app is
 # OFF, and it must be set ALIKE here and in the App Hosting console of
 # apps/loja-integrada, whose credential routes read it too (and, since PR
-# 12-h, the manual stock push, which refuses with it off).
+# 12-h, the manual stock push, which refuses with it off). Since PR 13-f2 it
+# also starts the nightly reconcile's by-id price reads whenever the price valve
+# is set (reads only: nothing is sent under `dry-run`).
 # LOJA_INTEGRADA_CHAMADAS=on
 
 # The region of the four queues (reads, writes, stock and price: one region,

@@ -7,15 +7,16 @@ engine (`../core/escrita.ts`), with the full price, the promotion (or the config
 store's own custo and `sob_consulta` echoed back from the deciding read.
 
 This file covers what exists today: the SEND RUN and its QUEUE (PR 13-d), the price TRIGGER on an
-ERP produto write, the queue's first producer (PR 13-e), and the ERP side of the NIGHTLY reconcile's
-price arm (PR 13-f1, section 17), folded into the stock reconcile. The price function, the fold and
-the aviso tipos are `@delfrance/schemas`' (PR 13-a); the wire and the body builder are the
-package's (PR 13-b); the engine's two price kinds and the produto detail's restore projection are
-PR 13-c's. Not built yet, each landing in a later PR of step 13: the nightly's by-id STORE read and
-its queue phase (what re-covers what an event missed), the tabela re-point arm, the operator's
-routes ("Enviar preços", "Atualizar preços") and the web. Until then a price task is enqueued only
-by the trigger and by the send run's own `deriva` follow-up: the nightly's ERP side reads the ERP
-and writes its own price state, and enqueues nothing.
+ERP produto write, the queue's first producer (PR 13-e), and the NIGHTLY reconcile's price arm up to
+its by-id store read — its ERP side (PR 13-f1, section 17) and the store read `li-preco` (PR 13-f2,
+section 18) — folded into the stock reconcile. The price function, the fold and the aviso tipos are
+`@delfrance/schemas`' (PR 13-a); the wire and the body builder are the package's (PR 13-b); the
+engine's two price kinds and the produto detail's restore projection are PR 13-c's. Not built yet,
+each landing in a later PR of step 13: the nightly's queue phase (what re-covers what an event
+missed), the tabela re-point arm, the operator's routes ("Enviar preços", "Atualizar preços") and
+the web. Until then a price task is enqueued only by the trigger and by the send run's own `deriva`
+follow-up: the nightly reads the ERP and — once the read switch is on — the store by id, writes its
+own price state, and enqueues nothing.
 
 It ships INERT. The price valve `LOJA_INTEGRADA_MODO_PRECO`, its canary list and the read switch
 `LOJA_INTEGRADA_CHAMADAS` are unset today, so every produto write returns at the trigger's
@@ -347,6 +348,17 @@ records which. Each task the trigger enqueues then costs one send run (the table
 read switch is off it stops at its write context (a child: 6/0/0); at `dry-run` with the switch on
 it makes one deciding GET (6/2/1) and sends nothing.
 
+### The nightly's by-id store read (PR 13-f2)
+
+| Per priced conta and night                               | Firestore reads                                                                   | Writes                        | Store calls                                                 |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------- |
+| the read switch `on`, `A` askable entries                | one credential read per call and per slice, the buckets read-only (≤ 32 per call) | one root write per slice      | `⌈A/100⌉` + the halvings and transient retries (section 18) |
+| the read switch off (every environment until the window) | the shared root load only                                                         | one root write (the counters) | 0                                                           |
+| no reader bound                                          | 0                                                                                 | 0                             | 0                                                           |
+
+Nothing is enqueued in any mode. The detail is section 18 and `../estoque/reconcile/README.md`,
+section 15.
+
 ## 9. Failures and the last attempt
 
 The stock run's table, mirrored function by function (the stock module stays untouched):
@@ -428,6 +440,15 @@ that records each `getAll`'s field mask and the fields the server answered with,
 the price root on the server, the end; and a run carrying both arms, whose walk reads each produto
 once through the union mask (section 17). Its conta has a depósito AND a normal tabela, so it keeps
 a rule set of its own (`vitest.tasks.config.ts`): seeded by a create, deleted at the teardown.
+
+`../estoque/reconcile/reconcilePrecoLeitura.tasks.test.ts` (PR 13-f2) drives the nightly's by-id
+STORE read the same way, with the read switch `on` as a PARAMETER only (the lane's environment keeps
+it off, so a dispatched run still stops at the switch): the REAL context loader reads the conta and
+its seeded credential from the server, the package's own reader asks an invented scripted store
+(`deps.fetch`) at the exact `set/` path only, and the global `fetch` is watched. It pins a 429
+pause, the cursor stored between slices, each id answered once in bucket then numeric order, no
+bucket's `updateTime` moved by the read, and the end's counters and candidate (section 18). It keeps
+the same rule set; its conta also holds a credential, deleted with the conta.
 
 **What fires on every suite's writes.** Since PR 13-e the deployed PRICE trigger fires on every
 suite's `produtos/*` writes (the anchor's own array writes included). Its relevance gate stops a
@@ -531,6 +552,10 @@ seeded produtos and no token saved:
   - `[loja-integrada/preco] reconcile alvos da conta calculados` once per priced conta,
     `sincPrecoLojaIntegrada/{conta}.ultimoReconcilePreco` naming the run, and no
     `arma-preco-falhou`, `documento-preco-excedido` or `lote-preco-excedido` ERROR.
+- the nightly's by-id store read (PR 13-f2, section 18): staging keeps the read switch off, so there
+  each priced conta's read stops at the switch — one `chamada-bloqueada` line and one root write
+  per priced conta, zero store calls and zero credential reads, `leituraCompleta` absent. The read
+  itself is first observed in the window's Day-0 run (section 15).
 
 ## 15. Window items
 
@@ -550,8 +575,19 @@ seeded produtos and no token saved:
   valves `off`. The clear forma must read (unset, or exactly `zero` / `igual-cheio`) before any
   price-carrying nightly, or every run drops its price arm with ONE ERROR `forma-promo-invalida`;
 - a Firestore import fires no trigger: the migrated prices reach a store only through a send run
-  (the nightly's store read and queue phase and "Atualizar preços", later PRs of step 13), and the
-  trigger covers the ERP price edits after the switch-over;
+  (the nightly's queue phase and "Atualizar preços", later PRs of step 13), and the trigger covers
+  the ERP price edits after the switch-over;
+- **Day 0: a price `dry-run` nightly with the read switch `on`** (PR 13-f2, section 18), per
+  priced conta. Read `sincPrecoLojaIntegrada/{conta}.ultimoReconcilePreco.contadores` and the run's
+  `[loja-integrada/preco] reconcile` lines: `chamadasPreco`, `pedidos`, `avaliados`, `refletidos`,
+  `candidatos`, `candidatosDescartados`, `naoBaixados`, `baixadosNoErp`, `naoEncontrados`,
+  `semResposta`, `ilegiveis`, `repetidos`, `naoPedidos`, `idsPulados`, `metadesDeLote`,
+  `leituraCompleta`, `leituraSuspeita`, and a sample of the `diferença de preço na loja` lines.
+  Pass: `leituraCompleta: 1` for every priced conta, not-found plus unanswered near zero (no
+  `leitura-suspeita` ERROR) and no `id-recusado` ERROR. Otherwise stop before the price valve
+  reaches `on`: a persistent id is named in its ERROR line. Record the root's size and each
+  slice's write units (the dominant cost term). Until the window, staging's nightly ends `li-preco`
+  at the switch (section 14);
 - at `dry-run` with the read switch on, a whole-catalogue reprice is one deciding GET per linked
   child on the price queue (reads only, one at a time, for hours on a large catalogue): keep it in
   mind before a bulk change of prices in the window;
@@ -590,9 +626,16 @@ seeded produtos and no token saved:
   (`../estoque/reconcile/README.md`, "The checkpoint's batches"). A conta a byte bound drops at a
   checkpoint keeps the aviso its price end raised or resolved earlier in that same slice; that
   end's `ultimoReconcilePreco` counts the drop.
-- ⚠️ Until the nightly's store read and queue phase ship (later PRs of step 13; its ERP side alone,
-  section 17, enqueues nothing), nothing re-covers a missed event — a task dropped after three
-  429/5xx attempts, a period with the valve off, the cases above — except the produto's next event.
+- The nightly's by-id store read (section 18): two ids the store keeps refusing stop that conta's
+  read at the same point every night (each named in its ERROR line; their event sends are
+  unaffected); a path-level refusal halves down to two innocent ids, named, the status in their
+  lines showing the cause; candidates past the root's byte cap are dropped, counted and found again
+  the next night — and once the queue phase exists, such a row's memory is not kept, so its
+  non-convergence count restarts.
+- ⚠️ Until the nightly's queue phase ships (a later PR of step 13; the nightly's ERP side and its
+  store read, sections 17 and 18, enqueue nothing), nothing re-covers a missed event — a task
+  dropped after three 429/5xx attempts, a period with the valve off, the cases above — except the
+  produto's next event.
 
 ## 17. The nightly reconcile's price arm: its ERP side (PR 13-f1)
 
@@ -624,8 +667,8 @@ state, the walk arm, the parents phase, the end, containment, persistence — is
   one, a missing parent) only under the price valve exactly `on` and live for the conta; at
   `dry-run`, ONE INFO line per conta instead.
 
-Nothing here calls the store or enqueues a send: the by-id store read, the candidates and the
-queue phase come in the next PRs of step 13.
+Nothing here calls the store or enqueues a send: the by-id store read and its candidates are
+section 18, and the queue phase comes in a later PR of step 13.
 
 ### Costs
 
@@ -665,3 +708,55 @@ chain takes BOTH valves `off` (`functions/DEPLOY.md`).
 `../estoque/reconcile/reconcilePreco.tasks.test.ts` (section 11) drives a price-only run and a run
 carrying both arms IN PROCESS on the real emulators. It cannot prove the indexes (none is new), the
 schedule, named-task dedup or a store call (none on this side).
+
+## 18. The nightly's by-id store read (PR 13-f2)
+
+After the parents phase, the same nightly run reads each priced conta's linked children's prices
+from the store BY ID — `li-preco`, `../estoque/reconcile/faseLiPreco.ts`; the design in depth is
+[`../estoque/reconcile/README.md`](../estoque/reconcile/README.md), section 15. In short:
+
+- **What it asks.** Every valid snapshot entry with a target, bucket by bucket in numeric order,
+  at most 100 ids per `GET /v1/produto_preco/set/{ids}` call (the exact no-slash form, never the
+  price list), through the context loader only — the read switch is its first act — with the
+  package's own reader, which the functions codebase binds (`functions/src/depsReconcileEstoque.ts`,
+  pinned by identity). A held entry, a store parent and the other non-askable flags are never
+  asked. A cursor in the conta's root lets the read span slices.
+- **What it decides.** Each answered id is reflected, a refused lowering (the nightly never lowers:
+  a lower full price, a lower positive promotion or a lower effective price; a clear always
+  passes), or a CANDIDATE with its buyer-price difference `d` in integer centavos — all through the
+  shared price rules (`precoRefletidoLi`, `decidirBaixaPrecoLi`, `efetivoPrecoLi`). A not-found,
+  unanswered, unreadable or repeated id is counted and its memory row kept — never a candidate.
+  The candidates and kept rows live in the conta's ROOT, capped by BYTES under its 900 000-byte
+  bound (the lowest-ordered candidate dropped first, counted).
+- **What it writes.** The conta's root only (the cursor, the lists, the counters, the
+  refused-lowering sample), tier 1 in the slice's last batch with the run document's cursor. No
+  bucket, no enqueue, no aviso of its own: the price end decides `lojaIntegradaPrecoNaoBaixado`
+  only for a conta whose read FINISHED, and only under the price valve exactly `on`.
+- **Failures.** A 429 pauses the slice (60 s); a 401/403 parks the conta like every reader; a
+  refusal of the batch halves it, a lone refused id is skipped with ONE ERROR, a second ends the
+  conta's read; a transient failure is retried by the queue and halves only on its last attempt;
+  more not-found and unanswered ids than `max(50, 2 %)` of the ids asked is ONE ERROR
+  `leitura-suspeita` that blocks nothing. The ERROR lines worth an alert are listed in
+  `functions/DEPLOY.md`.
+
+### Costs
+
+Per priced conta and night, with `A` askable entries: `⌈A/100⌉` store calls plus the halvings (at
+most 21 per persistently refused id, two at most) and the transient retries; one credential read
+per call; the buckets read-only, at most 32 per call when the slice does not hold them; ONE root
+write per slice, at the size of its `execucaoPreco` — the dominant write-unit term, to record on
+Day 0 (section 15). The pacer keeps it at most 30 calls a minute. With the read switch off (every
+environment until the window): per priced conta the shared root load, one `chamada-bloqueada` line
+and one root write; zero store calls and zero credential reads. No new index (point reads and
+`getAll`s by id), rule, TTL, function, queue or schedule.
+
+### Environment
+
+No new variable. The read switch `LOJA_INTEGRADA_CHAMADAS` gates the read: with it exactly `on` and
+the price valve not `off`, every nightly reads by id — reads only; at `dry-run` nothing is sent and
+no aviso is written. The reader binding needs nothing set: a build without it reads nothing, with
+ONE WARNING `leitor-ausente` per run.
+
+### The emulator lane
+
+`../estoque/reconcile/reconcilePrecoLeitura.tasks.test.ts` (section 11).
