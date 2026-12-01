@@ -14,7 +14,10 @@
  *    carries that credential (the by-id reader is the package's own, as the functions codebase
  *    binds it);
  *  - the read's cursor is STORED in the conta's price root between two slices, and the next slice
- *    resumes after it — each id asked once across the run, in bucket order, then numeric order;
+ *    resumes after it — each id ANSWERED once across the run, in bucket order, then numeric order;
+ *  - the store's first answer is a 429: the slice PAUSES (its hand-off 60 s later), the stored
+ *    cursor and batch size do not move, and the next slice asks the same batch — so the answered
+ *    call always runs in a slice that starts inside the read, whichever slice made the first one;
  *  - the store read writes NO bucket: every bucket's `updateTime` is unchanged by every slice that
  *    starts inside the read, down to the end;
  *  - the end, from the server: the read's counters in `ultimoReconcilePreco`, the one candidate in
@@ -61,6 +64,10 @@ import { getAdminFirestore } from '@/lib/firebase/admin';
 
 import { chavePrecoNaoBaixadoLi, chavePrecoSemErpLi } from '../../avisos/avisos';
 import { CHAMADAS_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../../core/valvulas';
+import {
+  ATRASO_CONTINUACAO_IMPORTACAO_LI_S,
+  ATRASO_PAUSA_429_IMPORTACAO_LI_S,
+} from '../../importacao/agendadorImportacao';
 import { aguardarAncoraLi, comConta, semConta } from '../../testing/ancoraLi';
 import { TOKEN_A, caminhoCredencial, credencialDoc, gravadorDeLog } from '../../testing/fixtures';
 import { lojaPrecoReconcileLi } from '../../testing/lojaPrecoReconcileLi';
@@ -288,7 +295,7 @@ describe.skipIf(!EMULATED || !TASKS)(
     });
 
     it(
-      'price dry-run with the read switch ON as a parameter: the real context and by-id reader, the cursor stored between slices, each id asked once, no bucket written, the counters and the candidate at the end',
+      'price dry-run with the read switch ON as a parameter: the real context and by-id reader, a 429 pause, the cursor stored between slices, each id answered once, no bucket written, the counters and the candidate at the end',
       { timeout: 240_000 },
       async () => {
         // The emulator process must see the switch OFF; only this process passes it ON.
@@ -325,12 +332,24 @@ describe.skipIf(!EMULATED || !TASKS)(
         });
         loja.porId.set(ID_NAO_ENCONTRADO, 'nao-encontrado');
         loja.porId.set(ID_SEM_RESPOSTA, 'sem-resposta');
-        // The credential each request carried (read by the context loader from the server).
+        // The FIRST call is throttled: the read pauses, and the answered call comes in a later slice.
+        loja.proximas.push(429);
+        // The credential each request carried (read by the context loader from the server), and
+        // each answer's status, in request order.
         const autorizacoes: (string | null)[] = [];
-        const fetchDaLoja: typeof globalThis.fetch = (entrada, init) => {
+        const status: number[] = [];
+        const fetchDaLoja: typeof globalThis.fetch = async (entrada, init) => {
           autorizacoes.push(new Headers(init?.headers).get('authorization'));
-          return loja.fetch(entrada, init);
+          const resposta = await loja.fetch(entrada, init);
+          status.push(resposta.status);
+          return resposta;
         };
+        /** The ids of the ANSWERED requests among the first `ate`, in order. */
+        const respondidos = (ate = loja.requisicoes.length): number[] =>
+          loja
+            .pedidos()
+            .slice(0, ate)
+            .flatMap((ids, i) => (status[i] === 200 ? ids : []));
 
         const relogio = { agora: AGORA_RECONCILE_MS };
         let leuBaldes = false;
@@ -403,11 +422,25 @@ describe.skipIf(!EMULATED || !TASKS)(
           emExecucaoAteMs: 0,
         });
 
-        // ONLY exact by-id paths, each asked once across the run, in bucket then numeric order —
-        // never the held child, never the store parent.
+        // ONLY exact by-id paths, in bucket then numeric order — never the held child, never the
+        // store parent: the throttled batch, then the SAME batch again, answered; each id answered
+        // once across the run.
         expect(loja.recusadas()).toBe(0);
         expect(loja.requisicoes.every((q) => q.metodo === 'GET' && q.consulta === '')).toBe(true);
-        expect(loja.pedidos().flat()).toEqual(ORDEM_ESPERADA);
+        expect(loja.pedidos()).toEqual([ORDEM_ESPERADA, ORDEM_ESPERADA]);
+        expect(status).toEqual([429, 200]);
+        expect(respondidos()).toEqual(ORDEM_ESPERADA);
+        // The pause: the slice that met the 429 handed off 60 s later, every other one 2 s later.
+        const iPausa = fatias.findIndex((f) => f.requisicoesAte === 1);
+        expect(fatias[iPausa]?.resultado).toMatchObject({
+          kind: 'continua',
+          fasePreco: FASE_RECONCILE_PRECO_LI.liPreco,
+        });
+        expect(entregas.enfileirados.map((e) => e.atrasoS)).toEqual(
+          entregas.enfileirados.map((_, i) =>
+            i === iPausa ? ATRASO_PAUSA_429_IMPORTACAO_LI_S : ATRASO_CONTINUACAO_IMPORTACAO_LI_S,
+          ),
+        );
         // The REAL context read the conta and the credential on the server: every request carried
         // the seeded credential, and the call lines are the store read's.
         expect(autorizacoes).toEqual(loja.requisicoes.map(() => `Basic ${TOKEN_A}`));
@@ -419,7 +452,8 @@ describe.skipIf(!EMULATED || !TASKS)(
         expect(chamadas.linhas.some((l) => l.campos.evento === 'chamada-bloqueada')).toBe(false);
 
         // The read spans slices, and between two of them the SERVER holds this run's cursor at
-        // the last id asked so far; every later request asks only ids after it.
+        // the last id ANSWERED so far (a paused batch moves nothing, its size neither); every later
+        // request asks only ids after it.
         const posicao = (id: number) => ORDEM_ESPERADA.indexOf(id);
         const dentro = fatias.filter(
           (f) =>
@@ -429,8 +463,7 @@ describe.skipIf(!EMULATED || !TASKS)(
         expect(dentro.length).toBeGreaterThan(0);
         let comCursorAposUmaChamada = 0;
         for (const f of dentro) {
-          const pedidosAte = loja.pedidos().slice(0, f.requisicoesAte).flat();
-          const ultimo = pedidosAte.at(-1);
+          const ultimo = respondidos(f.requisicoesAte).at(-1);
           // A slice whose budget ended before the read's first unit stored no cursor yet.
           if (ultimo === undefined && f.cursor === null) continue;
           expect(f.cursor).toMatchObject({
@@ -444,7 +477,7 @@ describe.skipIf(!EMULATED || !TASKS)(
                   apos: String(ultimo),
                 }),
           });
-          const depois = loja.pedidos().slice(f.requisicoesAte).flat();
+          const depois = respondidos().slice(respondidos(f.requisicoesAte).length);
           for (const id of depois) {
             expect(posicao(id)).toBeGreaterThan(ultimo === undefined ? -1 : posicao(ultimo));
           }
@@ -463,7 +496,10 @@ describe.skipIf(!EMULATED || !TASKS)(
             : [];
         });
         expect(comecamNaLeitura.length).toBeGreaterThan(0);
-        // Anti-vacuity: at least one of them READ buckets from the server (the read-only loads).
+        // Anti-vacuity: the answered call ran in one of them (it follows the pause), and one of
+        // them READ buckets from the server (the read-only loads).
+        expect(comecamNaLeitura.some(({ f }) => f.requisicoesAte === 2)).toBe(true);
+        expect(fatias.findIndex((f) => f.requisicoesAte === 2)).toBeGreaterThan(iPausa);
         expect(comecamNaLeitura.some(({ f }) => f.leuBaldes)).toBe(true);
         for (const { antes, f } of comecamNaLeitura) expect(f.carimbos).toEqual(antes.carimbos);
         const primeira = comecamNaLeitura[0];
@@ -495,6 +531,7 @@ describe.skipIf(!EMULATED || !TASKS)(
           [C.naoEncontrados]: 1,
           [C.semResposta]: 1,
           [C.chamadasPreco]: loja.requisicoes.length,
+          [C.pausas429]: 1,
         });
         for (const nome of [
           C.baixadosNoErp,
