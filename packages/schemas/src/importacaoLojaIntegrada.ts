@@ -919,18 +919,22 @@ const resultadoFotosDoProgressoSchema = z.object({
  * One family's complete step between its units: what the preparation decided, the photo targets,
  * the photo cursor and, once every picture is decided, the photos' result. `fotos` goes back to
  * `null` the moment `resultadoFotos` is set, and the schema refuses a progress holding both: nothing
- * reads the cursor after that, and keeping it would add about 150 KB to the worst case.
+ * reads the cursor after that, and keeping it would add about 234 KB to the worst case.
  *
  * Worst case (a root and 50 variations, the store's cap, each with 50 pictures, every picture
- * refused): about 185 KB while the pictures run, about 230 KB once the result replaces the cursor.
- * Beside a job at its other ceilings (500 categories and 500 brands with 255-character accented
- * names, 1,000 selected ids) the document stays near 855 KB; with 30-character names, near 405 KB.
- * Kept beside the result, the cursor would take that document to about 1 MB, some 45 KB from
- * Firestore's limit. Pinned in `importacaoLojaIntegrada.test.ts`.
+ * refused), sized by Firestore's storage formula (`shared/bytesFirestore.ts`: every pendência,
+ * target and refused picture is a MAP carrying its own 32 bytes): about 279 KB while the pictures
+ * run, about 321 KB once the result replaces the cursor. Beside an `aplicar` job at its other
+ * ceilings (500 categories and 500 brands with 255-character accented names, 1,000 selected ids)
+ * the document stays near 950 KB, about 98 KB under Firestore's 1 MiB limit; with 30-character
+ * names, near 500 KB. Only a Simular fills `aprendizadosSimulados`, and a Simular never holds a
+ * progress. Kept beside the result, the cursor would take that document to about 1.18 MB, past the
+ * limit. Pinned in `importacaoLojaIntegrada.test.ts`.
  *
  * ⚠️ These figures hold at the store's cap, and nothing in this repo enforces that cap: `filhos` is
- * read with no ceiling. Each variation past it adds about 4.4 KB, so with every other ceiling hit
- * the document passes 1 MiB near 94 variations, and Firestore would then refuse its checkpoint.
+ * read with no ceiling (#2253). Each variation past it adds about 6.3 KB, so with every other
+ * ceiling hit the document passes 1 MiB at 66 variations, and Firestore would then refuse its
+ * checkpoint.
  */
 export const progressoDaFamiliaLiSchema = z
   .object({

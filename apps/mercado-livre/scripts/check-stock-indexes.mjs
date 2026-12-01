@@ -457,8 +457,8 @@ if (!integracaoId || !depositoId) {
 const SEED_PREFIX = 'checkstock-' + Date.now();
 
 // Spike-(a) anchor: env override first; the seed (below) pins it to the
-// seeded anchor when active; otherwise the bounded kit-search before the
-// spike section fills it.
+// seeded anchor when active; otherwise the kit search before the spike section
+// fills it — an UNINDEXED produtos scan (see there), which both of those skip.
 let spikeAnchorId = process.env.CHECK_SPIKE_ANCHOR_ID ?? null;
 
 // Seed when FORCED (CHECK_SEED=1) or when the discovery sampling ran and
@@ -928,8 +928,16 @@ try {
   // Spike (a) is only conclusive on a family whose CHILDREN carry kit keys the
   // anchor does not — otherwise both bindings produce identical output. Find a
   // produto that is itself a kit AND a variation child; its `paiId` is such an
-  // anchor. Bounded read (10 docs). Skipped when CHECK_SPIKE_ANCHOR_ID was
-  // given or the seed already pinned the seeded anchor (which IS such a family).
+  // anchor.
+  // ⚠️ UNINDEXED on Enterprise: no declared produtos index carries `ehKit`, so
+  // this scans produtos in key order with `ehKit == true` as a residual filter.
+  // `limit(10)` caps the rows RETURNED, not the data scanned: the scan runs until
+  // the 10th kit, and with fewer kits (or kits late in key order) it reads ALL of
+  // produtos. It runs at most once per run, only when CHECK_SPIKE_ANCHOR_ID is
+  // unset and the seed did not pin an anchor — pass CHECK_SPIKE_ANCHOR_ID, or
+  // CHECK_SEED=1, to skip it entirely. Only a kit with a string `paiId`
+  // qualifies, so 10 ROOT kits yield no anchor and fall through to the NOTE below.
+  // Deliberately no `ehKit` index for a diagnostic.
   if (!spikeAnchorId) {
     const kitSnap = await db.collection('produtos').where('ehKit', '==', true).limit(10).get();
     for (const doc of kitSnap.docs) {

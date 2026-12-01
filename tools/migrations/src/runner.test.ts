@@ -1,6 +1,24 @@
-import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
-import { BatchWriter, MigrationArgError, isMainModule, parseArgs, runMigration } from './runner';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { migrationDb } from './admin';
+import {
+  AtomicBatchSizeError,
+  BatchWriter,
+  MigrationArgError,
+  type MigrationContext,
+  emPiscinaOrdenada,
+  isMainModule,
+  parseArgs,
+  runMigration,
+} from './runner';
+
+// `runMigration` builds its Firestore handle through `migrationDb`; no test here
+// may ever reach a real credential or project.
+vi.mock('./admin', () => ({ migrationDb: vi.fn() }));
+const migrationDbMock = vi.mocked(migrationDb);
 
 describe('isMainModule', () => {
   const argvOriginal = process.argv[1];
@@ -293,5 +311,514 @@ describe('BatchWriter.set — minting documents', () => {
     await w.flush();
 
     expect(b.commits()).toBe(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                              Bounded concurrency                           */
+/* -------------------------------------------------------------------------- */
+
+function adiado<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Let every queued microtask and one macrotask run. */
+const drenar = () => new Promise<void>((res) => setTimeout(res, 0));
+
+describe('emPiscinaOrdenada — bounded, input-ordered, never fail-fast', () => {
+  it('reports results in INPUT order when completion order is shuffled', async () => {
+    const itens = [0, 1, 2, 3, 4];
+    const gates = itens.map(() => adiado<string>());
+    const p = emPiscinaOrdenada(itens, itens.length, (_item, i) => gates[i]!.promise);
+
+    await drenar();
+    // Finish in the order 3, 0, 4, 1, 2 — nothing like the input order.
+    for (const i of [3, 0, 4, 1, 2]) {
+      gates[i]!.resolve(`v${i}`);
+      await drenar();
+    }
+    const { resultados, primeiraFalha } = await p;
+
+    expect(resultados).toEqual(itens.map((i) => ({ status: 'fulfilled', value: `v${i}` })));
+    expect(primeiraFalha).toBeUndefined();
+  });
+
+  it('never has more than `limite` items in flight — and does reach it', async () => {
+    let emVoo = 0;
+    let pico = 0;
+    const itens = Array.from({ length: 20 }, (_, i) => i);
+    const { resultados } = await emPiscinaOrdenada(itens, 3, async (i) => {
+      emVoo += 1;
+      pico = Math.max(pico, emVoo);
+      await new Promise((res) => setTimeout(res, (i * 7) % 5));
+      emVoo -= 1;
+      return i;
+    });
+
+    // `toBe(3)`, not `<= 3`: a pool that ran everything serially would pass the bound
+    // and still be the sequential loop this helper exists to replace.
+    expect(pico).toBe(3);
+    expect(resultados.map((r) => r?.status)).toEqual(itens.map(() => 'fulfilled'));
+  });
+
+  it('starts NO new item after a rejection, yet waits for the ones already started', async () => {
+    const erro = new Error('UNAVAILABLE');
+    const iniciados: number[] = [];
+    const lento = adiado<string>();
+    const p = emPiscinaOrdenada([0, 1, 2, 3, 4], 2, (i) => {
+      iniciados.push(i);
+      if (i === 0) return lento.promise;
+      if (i === 1) return Promise.reject(erro);
+      return Promise.resolve(`v${i}`);
+    });
+
+    let assentou = false;
+    void p.then(() => {
+      assentou = true;
+    });
+    await drenar();
+    // Item 0 is still on the wire: the pool must NOT have returned yet.
+    expect(assentou).toBe(false);
+    expect(iniciados).toEqual([0, 1]);
+
+    lento.resolve('v0');
+    const { resultados, primeiraFalha } = await p;
+
+    // The worker that carried item 0 saw the failure and took nothing new.
+    expect(iniciados).toEqual([0, 1]);
+    expect(resultados).toEqual([
+      { status: 'fulfilled', value: 'v0' },
+      { status: 'rejected', reason: erro },
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(primeiraFalha).toEqual({ reason: erro });
+  });
+
+  it('records a SYNCHRONOUS throw from fn as a rejection instead of escaping', async () => {
+    const erro = new Error('sync');
+    const { resultados, primeiraFalha } = await emPiscinaOrdenada([0], 1, () => {
+      throw erro;
+    });
+    expect(resultados).toEqual([{ status: 'rejected', reason: erro }]);
+    expect(primeiraFalha?.reason).toBe(erro);
+  });
+
+  it('refuses a limite that is not an integer >= 1, before anything starts', async () => {
+    const fn = vi.fn(async () => 1);
+    for (const limite of [0, -1, 1.5, Number.NaN]) {
+      await expect(emPiscinaOrdenada([1, 2], limite, fn)).rejects.toThrow(RangeError);
+    }
+    expect(fn).not.toHaveBeenCalled();
+    // The boundary itself is valid.
+    await expect(emPiscinaOrdenada([1, 2], 1, fn)).resolves.toMatchObject({
+      primeiraFalha: undefined,
+    });
+  });
+
+  it('handles an empty input', async () => {
+    await expect(emPiscinaOrdenada([], 4, async () => 1)).resolves.toEqual({
+      resultados: [],
+      primeiraFalha: undefined,
+    });
+  });
+});
+
+describe('BatchWriter.updateGuardedMany — tier 1 per document, concurrent across documents', () => {
+  type Call = { data: unknown; precondition: unknown };
+  const TS1 = { seconds: 1 } as unknown as Parameters<BatchWriter['updateGuarded']>[2];
+  const TS2 = { seconds: 2 } as unknown as Parameters<BatchWriter['updateGuarded']>[2];
+
+  function ref(erro?: unknown) {
+    const calls: Call[] = [];
+    return {
+      calls,
+      update: async (data: unknown, precondition: unknown) => {
+        calls.push({ data, precondition });
+        if (erro !== undefined) throw erro;
+      },
+    } as unknown as Parameters<BatchWriter['updateGuarded']>[0] & { calls: Call[] };
+  }
+
+  it('dry-run: every verdict is true and NO RPC is issued', async () => {
+    const w = new BatchWriter({} as never, false);
+    const refs = [ref(), ref()];
+    const { resultados, primeiraFalha } = await w.updateGuardedMany(
+      refs.map((r) => ({ ref: r, data: { a: 1 }, lastUpdateTime: TS1 })),
+    );
+    expect(resultados).toEqual([
+      { status: 'fulfilled', value: true },
+      { status: 'fulfilled', value: true },
+    ]);
+    expect(primeiraFalha).toBeUndefined();
+    expect(refs.flatMap((r) => r.calls)).toEqual([]);
+    expect(w.committed).toBe(0);
+  });
+
+  it('sends EACH item its own precondition; a code-9 loss is `false` and aborts nothing', async () => {
+    const w = new BatchWriter({} as never, true);
+    const perdeu = Object.assign(new Error('failed precondition'), { code: 9 });
+    const refs = [ref(), ref(perdeu), ref()];
+    const { resultados, primeiraFalha } = await w.updateGuardedMany([
+      { ref: refs[0]!, data: { a: 0 }, lastUpdateTime: TS1 },
+      { ref: refs[1]!, data: { a: 1 }, lastUpdateTime: TS2 },
+      { ref: refs[2]!, data: { a: 2 }, lastUpdateTime: TS1 },
+    ]);
+
+    expect(resultados.map((r) => (r?.status === 'fulfilled' ? r.value : r))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    expect(primeiraFalha).toBeUndefined();
+    expect(refs[1]!.calls).toEqual([{ data: { a: 1 }, precondition: { lastUpdateTime: TS2 } }]);
+    expect(refs[2]!.calls).toHaveLength(1); // the loss did not stop the pool
+    expect(w.committed).toBe(2);
+  });
+
+  it('surfaces a non-9 fault in primeiraFalha and starts nothing after it', async () => {
+    const w = new BatchWriter({} as never, true);
+    const falha = Object.assign(new Error('permission denied'), { code: 7 });
+    const refs = [ref(), ref(falha), ref()];
+    const { resultados, primeiraFalha } = await w.updateGuardedMany(
+      refs.map((r) => ({ ref: r, data: { a: 1 }, lastUpdateTime: TS1 })),
+      1,
+    );
+
+    expect(primeiraFalha?.reason).toBe(falha);
+    expect(resultados[0]).toEqual({ status: 'fulfilled', value: true });
+    expect(resultados[1]).toEqual({ status: 'rejected', reason: falha });
+    expect(resultados[2]).toBeUndefined();
+    expect(refs[2]!.calls).toEqual([]);
+  });
+});
+
+describe('BatchWriter.registrarCommitExterno — writes made outside the shared writer', () => {
+  it('adds to committed, defaults to one document, and rejects a non-count', () => {
+    const writer = new BatchWriter({} as never, true);
+    writer.registrarCommitExterno();
+    writer.registrarCommitExterno(299);
+    writer.registrarCommitExterno(0);
+    expect(writer.committed).toBe(300);
+    expect(() => writer.registrarCommitExterno(-1)).toThrow(RangeError);
+    expect(() => writer.registrarCommitExterno(1.5)).toThrow(RangeError);
+    expect(writer.committed).toBe(300);
+  });
+});
+
+describe('BatchWriter.commitAtomic — one unit, one batch of its own', () => {
+  function fakeDb() {
+    const lotes: Array<{ ops: unknown[]; commits: number }> = [];
+    const batch = vi.fn(() => {
+      const lote = { ops: [] as unknown[], commits: 0 };
+      lotes.push(lote);
+      return {
+        update: (...a: unknown[]) => lote.ops.push(['update', ...a]),
+        set: (...a: unknown[]) => lote.ops.push(['set', ...a]),
+        commit: async () => {
+          lote.commits += 1;
+        },
+      };
+    });
+    return { db: { batch } as never, batchSpy: batch, lotes };
+  }
+
+  it('dry-run: returns 0 without calling build or opening a batch', async () => {
+    const f = fakeDb();
+    const w = new BatchWriter(f.db, false);
+    const build = vi.fn(() => 2);
+    await expect(w.commitAtomic(build)).resolves.toBe(0);
+    expect(build).not.toHaveBeenCalled();
+    expect(f.batchSpy).not.toHaveBeenCalled();
+    expect(w.committed).toBe(0);
+  });
+
+  it('commits a FRESH batch, apart from the shared buffered one, and counts it', async () => {
+    const f = fakeDb();
+    const w = new BatchWriter(f.db, true);
+    await w.update({} as never, { compartilhado: true }); // buffered in the shared batch
+
+    const n = await w.commitAtomic((b) => {
+      b.update({} as never, { pai: -1 });
+      b.set({} as never, { filho: 1 }, { merge: true });
+      return 2;
+    });
+
+    expect(n).toBe(2);
+    expect(w.committed).toBe(2);
+    expect(f.lotes).toHaveLength(2);
+    // The shared batch is still uncommitted; only the unit's own batch landed.
+    expect(f.lotes[0]!.commits).toBe(0);
+    expect(f.lotes[1]!.commits).toBe(1);
+    expect(f.lotes[1]!.ops).toHaveLength(2);
+
+    await w.flush();
+    expect(w.committed).toBe(3);
+  });
+
+  it('accepts exactly 500 ops and refuses 501 or a negative count, without committing', async () => {
+    const f = fakeDb();
+    const w = new BatchWriter(f.db, true);
+    await expect(w.commitAtomic(() => 500)).resolves.toBe(500);
+
+    await expect(w.commitAtomic(() => 501)).rejects.toThrow(AtomicBatchSizeError);
+    await expect(w.commitAtomic(() => -1)).rejects.toThrow(AtomicBatchSizeError);
+    expect(f.lotes.map((l) => l.commits)).toEqual([1, 0, 0]);
+    expect(w.committed).toBe(500);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                    runMigration — report-only opt-in, abort                */
+/* -------------------------------------------------------------------------- */
+
+describe('runMigration — --report-only is a per-script opt-in, and an abort is recorded', () => {
+  let dir: string;
+  let logs: string[];
+
+  function fakeDb(commit: () => Promise<void> = async () => undefined) {
+    const commits = vi.fn(commit);
+    const db = {
+      batch: () => ({ update: () => undefined, set: () => undefined, commit: commits }),
+    };
+    migrationDbMock.mockReturnValue(db as never);
+    return { commits };
+  }
+
+  function linhasDoJsonl(): Array<Record<string, unknown>> {
+    const arquivos = readdirSync(join(dir, 'out'));
+    expect(arquivos).toHaveLength(1);
+    return readFileSync(join(dir, 'out', arquivos[0]!), 'utf8')
+      .split('\n')
+      .filter((l) => l !== '')
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'runner-test-'));
+    logs = [];
+    migrationDbMock.mockReset();
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => {
+      logs.push(String(m));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('REFUSES --report-only for a body that did not opt in, before any handle is built', async () => {
+    const body = vi.fn(async () => ({ docsScanned: 0, docsChanged: 0 }));
+    const p = runMigration('x', body, ['--project', 'p', '--report-only']);
+    await expect(p).rejects.toThrow(MigrationArgError);
+    await expect(p).rejects.toThrow('x does not implement --report-only; run a dry-run instead');
+    expect(migrationDbMock).not.toHaveBeenCalled();
+    expect(body).not.toHaveBeenCalled();
+  });
+
+  it('passes reportOnly=true to a body that opted in', async () => {
+    fakeDb();
+    let visto: Pick<MigrationContext, 'apply' | 'reportOnly'> | undefined;
+    await runMigration(
+      'x',
+      async (ctx) => {
+        visto = { apply: ctx.apply, reportOnly: ctx.reportOnly };
+        return { docsScanned: 3, docsChanged: 0 };
+      },
+      ['--project', 'p', '--report-only'],
+      { reportOnly: true },
+    );
+    expect(visto).toEqual({ apply: false, reportOnly: true });
+    expect(logs.some((l) => l.includes('mode=REPORT-ONLY'))).toBe(true);
+  });
+
+  it('leaves a plain dry-run of a non-opted body unchanged', async () => {
+    fakeDb();
+    let visto: Pick<MigrationContext, 'apply' | 'reportOnly'> | undefined;
+    await runMigration(
+      'x',
+      async (ctx) => {
+        visto = { apply: ctx.apply, reportOnly: ctx.reportOnly };
+        ctx.sink.change('a/1', 'f', 1, 2);
+        return { docsScanned: 1, docsChanged: 1 };
+      },
+      ['--project', 'p'],
+    );
+    expect(visto).toEqual({ apply: false, reportOnly: false });
+    expect(linhasDoJsonl()).toEqual([{ kind: 'change', path: 'a/1', field: 'f', from: 1, to: 2 }]);
+    expect(logs.some((l) => l.includes('] done:'))).toBe(true);
+  });
+
+  it('on a body error: no flush, an `aborted` record, the stream closed, the SAME error out', async () => {
+    const { commits } = fakeDb();
+    const erro = new Error('the body failed');
+    const p = runMigration(
+      'x',
+      async (ctx) => {
+        ctx.sink.change('a/1', 'f', 1, 2);
+        await ctx.writer.update({} as never, { f: 2 });
+        ctx.sink.change('a/2', 'f', 1, 2);
+        await ctx.writer.update({} as never, { f: 2 });
+        throw erro;
+      },
+      ['--project', 'p', '--apply'],
+    );
+
+    await expect(p).rejects.toBe(erro);
+    // The two buffered updates were deliberately NOT committed.
+    expect(commits).not.toHaveBeenCalled();
+    const linhas = linhasDoJsonl();
+    expect(linhas).toHaveLength(3); // both intent lines survive, then the marker
+    expect(linhas.at(-1)).toEqual({
+      kind: 'aborted',
+      committedWrites: 0,
+      loggedChanges: 2,
+      loggedSkips: 0,
+    });
+    expect(logs.some((l) => l.includes('] ABORTED:'))).toBe(true);
+    expect(logs.some((l) => l.includes('] done:'))).toBe(false);
+  });
+
+  it('counts the writes that DID commit before the abort', async () => {
+    fakeDb();
+    const erro = new Error('after one batch');
+    await expect(
+      runMigration(
+        'x',
+        async (ctx) => {
+          // 400 = the runner's batch size: the 400th update flushes one full batch.
+          for (let i = 0; i < 400; i += 1) await ctx.writer.update({} as never, { i });
+          await ctx.writer.update({} as never, { i: 400 }); // buffered, never sent
+          throw erro;
+        },
+        ['--project', 'p', '--apply'],
+      ),
+    ).rejects.toBe(erro);
+    expect(linhasDoJsonl().at(-1)).toMatchObject({ kind: 'aborted', committedWrites: 400 });
+  });
+
+  it('records the abort when the FINAL flush is what fails', async () => {
+    const erro = Object.assign(new Error('deadline'), { code: 4 });
+    fakeDb(() => Promise.reject(erro));
+    await expect(
+      runMigration(
+        'x',
+        async (ctx) => {
+          await ctx.writer.update({} as never, { f: 1 });
+          return { docsScanned: 1, docsChanged: 1 };
+        },
+        ['--project', 'p', '--apply'],
+      ),
+    ).rejects.toBe(erro);
+    expect(linhasDoJsonl().at(-1)).toMatchObject({ kind: 'aborted', committedWrites: 0 });
+    expect(logs.some((l) => l.includes('] done:'))).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                Entrypoint guard — a source scan of this package            */
+/* -------------------------------------------------------------------------- */
+
+/** The non-comment lines of a TS source: line comments and JSDoc/block lines dropped. */
+function linhasDeCodigo(texto: string): string[] {
+  return texto.split('\n').filter((linha) => {
+    const t = linha.trim();
+    return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'));
+  });
+}
+
+/** The identity-blind / Windows-broken entrypoint guards `isMainModule` replaced. */
+const FORMAS_PROIBIDAS = [
+  'argv[1]?.endsWith(',
+  'argv[1].endsWith(',
+  '`file://' + '${process.argv[1]}',
+];
+
+function formasProibidasEm(texto: string): string[] {
+  const codigo = linhasDeCodigo(texto).join('\n');
+  return FORMAS_PROIBIDAS.filter((forma) => codigo.includes(forma));
+}
+
+const GUARDA = 'isMainModule(import.meta.url)';
+
+describe('entrypoint guard — the scanner itself', () => {
+  it('flags a banned shape in CODE but not one a comment warns about', () => {
+    expect(formasProibidasEm("const ok = process.argv[1]?.endsWith('migrate.ts');")).toEqual([
+      'argv[1]?.endsWith(',
+    ]);
+    const template = 'if (import.meta.url === `file://' + '${process.argv[1]}`) run();';
+    expect(formasProibidasEm(template)).toEqual([FORMAS_PROIBIDAS[2]]);
+    // Near-miss: the SAME shapes inside the comments that explain why they are banned.
+    expect(
+      formasProibidasEm(
+        "// never an `argv[1].endsWith('migrate.ts')` test\n" +
+          '/**\n * never a `file://' +
+          '${process.argv[1]}` template\n */\nconst x = 1;',
+      ),
+    ).toEqual([]);
+  });
+
+  it('does not count a commented-out guard as the guard', () => {
+    expect(linhasDeCodigo(`// if (${GUARDA}) {}`).join('\n')).not.toContain(GUARDA);
+    expect(linhasDeCodigo(`if (${GUARDA}) {}`).join('\n')).toContain(GUARDA);
+  });
+});
+
+describe('entrypoint guard — every script in this package', () => {
+  const srcDir = fileURLToPath(new URL('.', import.meta.url));
+  const pacote = JSON.parse(readFileSync(join(srcDir, '..', 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  const fontes = readdirSync(srcDir, { recursive: true, encoding: 'utf8' })
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+    .map((f) => ({
+      rel: f.split(sep).join('/'),
+      codigo: linhasDeCodigo(readFileSync(join(srcDir, f), 'utf8')).join('\n'),
+    }));
+  /** `src/`-relative paths a package.json script runs with `tsx` — the entrypoints. */
+  const entrypoints = new Set(
+    Object.values(pacote.scripts).flatMap((s) =>
+      [...s.matchAll(/tsx src\/(\S+\.ts)/g)].map((m) => m[1]!),
+    ),
+  );
+
+  it('finds the sources it scans (a scan of nothing passes everything)', () => {
+    expect(fontes.length).toBeGreaterThan(20);
+    expect(entrypoints.size).toBeGreaterThan(20);
+    expect(fontes.some((f) => f.rel === 'runner.ts')).toBe(true);
+  });
+
+  it('carries none of the banned guard shapes', () => {
+    const achados = fontes
+      .map((f) => ({ arquivo: f.rel, formas: formasProibidasEm(f.codigo) }))
+      .filter((a) => a.formas.length > 0);
+    expect(achados).toEqual([]);
+  });
+
+  it('guards every runMigration( caller with isMainModule, unless it is imported-only', () => {
+    const semGuarda = fontes
+      .filter((f) => f.rel !== 'runner.ts' && /\brunMigration\(/.test(f.codigo))
+      .filter((f) => !f.codigo.includes(GUARDA))
+      // Imported-only: no package.json script runs it, so it is never an entrypoint.
+      .filter((f) => entrypoints.has(f.rel))
+      .map((f) => f.rel);
+    expect(semGuarda).toEqual([]);
+  });
+
+  it('every package.json entrypoint exists and carries the guard', () => {
+    const porCaminho = new Map(fontes.map((f) => [f.rel, f.codigo]));
+    const problemas = [...entrypoints]
+      .filter((e) => !(porCaminho.get(e) ?? '').includes(GUARDA))
+      .sort();
+    expect(problemas).toEqual([]);
   });
 });

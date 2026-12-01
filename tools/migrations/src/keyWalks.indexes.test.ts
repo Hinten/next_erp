@@ -59,7 +59,8 @@ const PERMANENTES: ReadonlyArray<{ collection: string; scope: Escopo; leitor: st
   {
     collection: 'CMUN',
     scope: 'COLLECTION',
-    leitor: 'tools/cmun-table dump — re-export/seed of the CEP table, after the cutover too (#785)',
+    leitor:
+      'tools/cmun-table dump + import pre-flight (select cepInicial) — re-export/seed of the CEP table, after the cutover too (#785)',
   },
   {
     collection: 'produtolojaintegrada',

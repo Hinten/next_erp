@@ -50,7 +50,7 @@ NFe
 | Z | `infAdic` — `infCpl`, `infAdFisco`, `obsCont`, `procRef` |
 | ZA–ZD | comércio exterior / compras / cana / responsável técnico |
 | ZX | `infNFeSupl` — qrCode + urlChave (NFC-e; ZX01 ampliado pela NT 2015.002) |
-| **UB** | **`IBSCBS` — tributos IBS/CBS e Imposto Seletivo (NT 2025.002 — RTC)**. Vide `rtc-ibs-cbs-is.md`. Mandatório em produção desde 03/08/2026 para CRT=3. |
+| **UB** | **`IBSCBS` — tributos IBS/CBS e Imposto Seletivo (NT 2025.002 — RTC)**. Vide `rtc-ibs-cbs-is.md`. Exigido por RV (UB12-10) só em homologação (CRT=3, desde 01/07/2026); em produção a RV é implementação futura, mas a lei já o exige. |
 | **BB** | **`gCompraGov` — Compras Governamentais (NT 2025.002)**. Renomeado: era "antecipação de pagamento", que migrou para Grupo BC. |
 | **BC** | **`gPagAntecipado` — Notas de antecipação de pagamento (NT 2025.002)** |
 | **W03** | **Totais IBS/CBS/IS — Grupo W03 (NT 2025.002)**. Substitui parcialmente o cálculo do `vNF`. Vide `rtc-ibs-cbs-is.md`. |

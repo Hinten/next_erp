@@ -26,6 +26,7 @@ notes are in [`functions/DEPLOY.md`](../../../../functions/DEPLOY.md) ("The dail
 | `mapaKitsReconcile.ts`       | The kits map writer (headers, shards, the sweep of another run's).                                                               |
 | `faseLi.ts`                  | The store phase, one unit at a time: the list walk, the lookups, the confirmations.                                              |
 | `candidatosReconcile.ts`     | The run's candidate list and its byte budget.                                                                                    |
+| `bytesFirestoreLi.ts`        | Firestore's storage formula (`@delfrance/schemas`' `shared/bytesFirestore.ts`) plus the Admin SDK's types: the ONE byte measure. |
 | `filaReconcile.ts`           | The queue phase and the safety gate.                                                                                             |
 | `fimReconcile.ts`            | The end: avisos and `ultimoReconcile`.                                                                                           |
 | `contasReconcile.ts`         | The uncached re-read of the run's contas, and the release's depósito revision.                                                   |
@@ -270,10 +271,20 @@ walks the task path):
 ## 7. The candidates (`candidatosReconcile.ts`)
 
 The rows to send live in the run document under a 600 000-byte budget
-(`MAX_BYTES_CANDIDATOS_RECONCILE_LI`), one per conta and store id, each about 30 bytes: `c` (the
-conta's index), `i` (the store id), `p` (the ERP produto), `d` (the store's effective quantity
-minus S; positive is over-advertising). When full, the lowest `d` goes first. The send run
-re-derives everything; `d` only orders.
+(`MAX_BYTES_CANDIDATOS_RECONCILE_LI`), one per conta and store id: `c` (the conta's index), `i`
+(the store id), `p` (the ERP produto), `d` (the store's effective quantity minus S; positive is
+over-advertising). When full, the lowest `d` goes first. The send run re-derives everything; `d`
+only orders.
+
+The budget is counted by Firestore's own storage formula (`bytesFirestoreLi.ts`, the one measure
+the reconcile sizes what it stores with): each candidate is a MAP, sized as a document is — its
+four fields plus its own 32 bytes — so it takes 58 bytes plus its two ids' UTF-8 bytes, and the
+array adds nothing of its own. That is 10 000 candidates at the shortest ids, about 7 700 where the
+two ids take 20 bytes together, and it leaves 448 576 bytes of the 1 MiB document for everything
+else, counted once (the name, the document's own 32, `contadores`, the walk cursor…).
+`candidatosReconcile.test.ts` re-derives that margin by hand at a rest far past any run's. ⚠️ A
+measure without the maps' 32 lets more than twice as many short-id candidates through, past
+1 MiB: the run document's write then fails on every retry and the nightly stalls.
 
 ## 8. The safety gate and the queue phase (`fila`, `filaReconcile.ts`)
 
@@ -602,10 +613,10 @@ the price roots and makes one uncached contas `getAll` per slice. No new index (
 That rewrite rides the SAME commit as the stock writes and the run document, and Firestore refuses
 a commit whole past its 10 MiB request limit, or past its 1 MiB limit on any ONE document it writes
 — on every retry, until the last attempt releases the run, stock included. So two bounds hold
-before every checkpoint, each document counted by Firestore's storage formula (its name, its
-fields and the fixed 32 bytes — and, the formula sizing a map value as it sizes a document, 32
-more for every map inside it at any depth: each bucket entry, each target and carry, each memory
-row), in run order:
+before every checkpoint, each document counted by Firestore's storage formula
+(`bytesFirestoreLi.ts`, the measure the stock candidates use too: its name, its fields and the
+fixed 32 bytes — and, the formula sizing a map value as it sizes a document, 32 more for every map
+inside it at any depth: each bucket entry, each target and carry, each memory row), in run order:
 
 - **One document**: none may pass 900 000 bytes (`MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`) as
   Firestore will STORE it, the bound the root's own schema already sets for the root, 148 576

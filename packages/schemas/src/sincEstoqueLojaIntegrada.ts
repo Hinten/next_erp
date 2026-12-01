@@ -25,8 +25,8 @@ import { millisSinceEpoch } from './shared/datetime';
  *    (`ultimoReconcile`);
  *  - `snapshot/{'00'..'31'}`: {@link snapshotEstoqueLiSchema} — one entry per store product id
  *    the ERP side knows, bucketed by {@link baldeSnapshotEstoqueLi} (the id modulo 32), so no
- *    document approaches the 1 MiB limit at the measured catalogue sizes (about 50 bytes an
- *    entry);
+ *    document approaches the 1 MiB limit at the measured catalogue sizes (about 80 bytes a
+ *    plain entry, a map's own 32 included: some 13 000 entries to a bucket's 1 MiB);
  *  - `snapshot/pais`: {@link paisSnapshotEstoqueLiSchema} — the store ids of the parent
  *    products, whose stock rows are never sent (only a child's row is);
  *  - `kits/{componenteProdutoId}`: {@link kitsComponenteEstoqueLiSchema} — for one ERP component,
@@ -305,7 +305,9 @@ export const FLAG_ENTRADA_ESTOQUE_LI = {
 } as const satisfies Record<string, FlagEntradaEstoqueLi>;
 
 /**
- * One snapshot entry, kept short on purpose (keys of one or two letters: about 50 bytes):
+ * One snapshot entry, kept short on purpose (keys of one or two letters: about 80 bytes for a
+ * plain `v` entry at a nine-digit store id and a 20-character produto — 10 for its key, its
+ * fields, and the 32 Firestore adds to every map; a kit's `q` and `e` are two maps more):
  *
  *  - `p`: the ERP produto (the CHILD) the link sits under; `null` exactly when `f` is `x`;
  *  - `s`: S, the ERP sellable quantity at the conta's depósito, floored and clamped at 0 only —

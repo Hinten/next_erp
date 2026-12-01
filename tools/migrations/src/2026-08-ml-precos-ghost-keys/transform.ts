@@ -62,3 +62,24 @@ export function planGhostKeys(precos: unknown): GhostKeyPlan {
 export function ghostFieldPath(key: string): FieldPath {
   return new FieldPath('precos', key);
 }
+
+/**
+ * The ONLY field {@link planGhostKeysForDoc} reads — and therefore the walk's
+ * `.select()` projection in `migrate.ts`.
+ *
+ * ⚠️ Closed list, kept in step with the plan: a field the plan reads but the
+ * projection omits is silently absent on the projected snapshot (here: an empty
+ * plan, so the ghosts would quietly survive the run). `transform.test.ts`
+ * records every key the plan touches and fails if one falls outside this list.
+ *
+ * Selecting `precos` returns the WHOLE map, `/`-keys included, so the projected
+ * walk finds exactly the ghosts the full-document walk did — it just stops
+ * transferring each produto's media, kit and integration fields to look at one
+ * map.
+ */
+export const PLAN_FIELDS = ['precos'] as const;
+
+/** {@link planGhostKeys} over a (projected) produto document. */
+export function planGhostKeysForDoc(data: Record<string, unknown>): GhostKeyPlan {
+  return planGhostKeys(data.precos);
+}

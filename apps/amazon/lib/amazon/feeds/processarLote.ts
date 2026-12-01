@@ -24,11 +24,12 @@
  * **P0** — the payload goes through the queue's whole strict union,
  * {@link tarefaFilaLotesAmazonSchema}: the feed core's tasks and the reconcile
  * page (`./tarefaLote`) plus the price task and the price page
- * (`preco/tarefaPreco.ts`, a pure contract), joined HERE because the price payload takes the queue's version
- * from `./tarefaLote`, which therefore cannot import it back without a cycle.
- * An unknown `tipo`, or a known one whose fields fail their grammar, is ONE ERROR line and NO throw — the same bytes would fail the same
- * way on every retry, and the line names the `tipo` (when it is one it knows)
- * and the top-level FIELDS Zod blamed, never a value.
+ * (`preco/tarefaPreco.ts`, a pure contract), joined HERE because the price
+ * payload takes the queue's version from `./tarefaLote`, which therefore cannot
+ * import it back without a cycle. An unknown `tipo`, or a known one whose
+ * fields fail their grammar, is ONE ERROR line and NO throw — the same bytes
+ * would fail the same way on every retry, and the line names the `tipo` (when
+ * it is one it knows) and the top-level FIELDS Zod blamed, never a value.
  *
  * The provider comes from the BOUND seam (`deps.provedores`: the jobs root
  * binds `./destinosLote`'s factories ONCE per process, and hands the same

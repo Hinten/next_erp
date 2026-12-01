@@ -614,13 +614,52 @@ export function registrarEventoAmazon(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * A string as the sink MASKS it: the regex layer, with the check-digit pass
+ * unless it is a call line's excerpt (`trecho`), which already ran it per leaf
+ * (an exempt id must survive it).
+ */
+function mascaradoNoSink(valor: string, trecho: boolean): string {
+  return mascararTexto(valor, { digitos: !trecho }).texto;
+}
+
+/**
  * A string as the sink writes it: masked FIRST, cut second. Only a call line's
  * excerpt (`trecho`) keeps its own cap and skips the check-digit pass, which
  * already ran per leaf (an exempt id must survive it).
  */
 function textoSeguro(valor: string, trecho: boolean): string {
-  const mascarado = mascararTexto(valor, { digitos: !trecho }).texto;
+  const mascarado = mascaradoNoSink(valor, trecho);
   return cortarUtf8(mascarado, trecho ? MAX_TRECHO_CORPO_BYTES : MAX_CAMPO_TEXTO_BYTES).texto;
+}
+
+/** A list as ONE campo ({@link entradasInteirasNoCampoAmazon}): what is kept, what is counted. */
+export interface ListaNoCampoAmazon {
+  /** The entries kept, joined with `,`; `null` when none is. */
+  readonly texto: string | null;
+  /** How many entries were left out. */
+  readonly omitidas: number;
+}
+
+/**
+ * A list as ONE log campo that the sink writes UNCUT: its entries in order, as
+ * many WHOLE ones as fit once joined with `,` — measured exactly as the sink
+ * measures a campo, AFTER its mask (a mask moves an entry's length either way:
+ * a CPF or a CEP shape grows into its label, an e-mail or a punctuated CNPJ
+ * shrinks), in UTF-8 bytes against {@link MAX_CAMPO_TEXTO_BYTES} —
+ * and how many were left out. A PREFIX: the first entry that does not fit ends
+ * it, even when a shorter one after it would. The text kept is the RAW join;
+ * the sink masks it as it masks any campo. Total: no throw, no catch.
+ */
+export function entradasInteirasNoCampoAmazon(entradas: readonly string[]): ListaNoCampoAmazon {
+  let texto: string | null = null;
+  let cabem = 0;
+  for (const entrada of entradas) {
+    const junto: string = texto === null ? entrada : `${texto},${entrada}`;
+    if (cortarUtf8(mascaradoNoSink(junto, false), MAX_CAMPO_TEXTO_BYTES).truncado) break;
+    texto = junto;
+    cabem += 1;
+  }
+  return { texto, omitidas: entradas.length - cabem };
 }
 
 function campoSeguro(valor: unknown, trecho: boolean): CampoLogAmazon {

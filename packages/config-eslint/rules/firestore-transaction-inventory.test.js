@@ -185,6 +185,8 @@ const INVENTARIO = {
     '`:191` re-reads the grupo inside and merges the variações onto the tx-fresh document, so a Flutter session’s already-loaded array cannot win.',
   'packages/data/src/admin/oauthState/store.ts':
     '`:99` redeems the single-use OAuth nonce: every branch is re-derived from the `tx.get` snapshot, so two callbacks racing one nonce contend on OCC and the loser is REJECTED — the intended outcome here.',
+  'tools/migrations/src/2026-08-ml-lastmarketplaceupdate/backfill.ts':
+    'A — `regravarEmTransacao` re-decides every outside verdict from its own reads only: `tx.getAll` of the pedido (fieldMask `lastMarketplaceUpdate`) and `tx.get` of that pedido’s `orderML` document-key range, filtered to direct children. The pure `decidir` (transform.ts) makes the decision, so nothing captured outside reaches the write; the outside walk only picks candidates. A live ML import that advances a mirror without touching the pedido conflicts on the mirror read and the retry re-derives — which is why a `lastUpdateTime` precondition on the pedido alone would NOT hold. Both clocks compare in µs (mirror ms ×1000). The JSONL is written from the RETURNED verdict after the pool settles, never inside the callback.',
   'apps/whatsapp/lib/whatsapp/outbound.ts':
     'B/C — claim rereads message updateTime, canonical destination revision, active identity tuple, cliente snapshot and fresh integration/portfolio against the loaded Graph context. Re-anchor uses create precondition and atomically writes wamid mapping. Failure before claim compares message+chat updateTime; failure after claim requires the UUID that owns the sending attempt, so it cannot overwrite a newer attempt or recreate the re-anchored document.',
 

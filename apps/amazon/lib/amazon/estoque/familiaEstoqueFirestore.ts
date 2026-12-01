@@ -60,6 +60,7 @@ import { componentesNaoResolvidos, type MembroDaFamilia } from '@delfrance/data/
 import { estoqueCollection, produtoCollection } from '@delfrance/data/admin/collections';
 import { makeEstoqueUid, naoDocId } from '@delfrance/schemas';
 
+import { MAX_REFS_GETALL_LISTING_AMAZON } from '../listings/constantesListing';
 import {
   CAMPOS_LINHA_ESTOQUE_AMAZON,
   CAMPOS_UNIDADE_ESTOQUE_AMAZON,
@@ -70,8 +71,8 @@ import {
   membroParaEstoqueAmazon,
 } from './familiaEstoque';
 
-/** The most refs one `getAll` carries (module header, reads 1 and 3). */
-export const MAX_REFS_GETALL_ESTOQUE_AMAZON = 300;
+/** The most refs one `getAll` carries (module header, reads 1 and 3): the listings reads' bound. */
+export const MAX_REFS_GETALL_ESTOQUE_AMAZON = MAX_REFS_GETALL_LISTING_AMAZON;
 
 /** The most partition listings in flight at once (module header, read 4). */
 export const LARGURA_PARTICOES_ESTOQUE_AMAZON = 16;

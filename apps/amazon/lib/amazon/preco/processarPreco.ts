@@ -1348,7 +1348,7 @@ async function lerVezPreco(db: Firestore, contaId: string): Promise<VezLidaPreco
 }
 
 /** The conta's tabelas as P3 reads them, and the read's clock. */
-interface ContaLidaPrecoAmazon {
+export interface ContaLidaPrecoAmazon {
   readonly tabelas: TabelasDePrecoAmazon;
   readonly relogio: Timestamp | null;
 }
@@ -1356,8 +1356,13 @@ interface ContaLidaPrecoAmazon {
 /**
  * The conta RAW, ONE by-id read masked to {@link CAMPOS_CONTA_PRECO_AMAZON},
  * never cached (module header, P3); its `readTime` clocks the faixa aviso.
+ * The ONE copy of this read: a run's page (`execucaoPreco.ts`, step 4) and the
+ * price feed provider (`provedorLotePreco.ts`, `montar`) take `tabelas` only.
  */
-async function lerTabelasDaConta(db: Firestore, contaId: string): Promise<ContaLidaPrecoAmazon> {
+export async function lerTabelasDaContaPrecoAmazon(
+  db: Firestore,
+  contaId: string,
+): Promise<ContaLidaPrecoAmazon> {
   const [snap] = await db.getAll(integracaoCollection.docRef(db, {}, contaId), {
     fieldMask: [...CAMPOS_CONTA_PRECO_AMAZON],
   });
@@ -1667,7 +1672,7 @@ async function executar(
     // The loader refuses an unconnected conta; kept total.
     return encerrar(e, MOTIVO_PRECO_AMAZON.contaIndisponivel);
   }
-  const conta = await lerTabelasDaConta(deps.db, t.contaId);
+  const conta = await lerTabelasDaContaPrecoAmazon(deps.db, t.contaId);
   const { normalId, promocionalId } = conta.tabelas;
   if (normalId === null) return encerrar(e, MOTIVO_PRECO_AMAZON.contaSemTabelaNormal);
 

@@ -71,10 +71,10 @@
  * writes and the run document, which Firestore refuses whole past its 10 MiB request limit, or
  * past its 1 MiB limit on any ONE document it writes (and on every retry, until the last attempt
  * releases the run, stock included). So two bounds hold before a commit, each document counted by
- * Firestore's storage formula ({@link bytesDaEscritaPrecoLi}) — which sizes a MAP value as it sizes
- * a document, its own 32 bytes included, so every map in a document carries 32 more at any depth: a
- * bucket's every entry, and every target and carry in one ({@link bytesArmazenadosLi}) — in run
- * order:
+ * Firestore's storage formula ({@link bytesDaEscritaPrecoLi}, through `bytesFirestoreLi.ts`, the
+ * reconcile's one measure) — which sizes a MAP value as it sizes a document, its own 32 bytes
+ * included, so every map in a document carries 32 more at any depth: a bucket's every entry, and
+ * every target and carry in one — in run order:
  *
  *  - ONE document: none may pass {@link MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI} as it will be
  *    STORED — a bucket is written whole; the root's `update` keeps the fields it does not name, so
@@ -96,11 +96,10 @@
  * Next-free, `db` a parameter, every access through a `@delfrance/data/admin/collections` handle.
  * ⚠️ Never name the Admin SDK's multi-document read-and-write call here (`estrutura.test.ts`).
  */
-import {
+import type {
   DocumentReference,
-  type DocumentSnapshot,
-  type Firestore,
-  GeoPoint,
+  DocumentSnapshot,
+  Firestore,
   Timestamp,
 } from 'firebase-admin/firestore';
 import {
@@ -125,6 +124,7 @@ import {
   ultimoReconcilePrecoLiSchema,
 } from '@delfrance/schemas';
 
+import { bytesDoCampoLi, bytesDoDocumentoLi } from './bytesFirestoreLi';
 import type { EscritaSincLi } from './execucaoReconcile';
 import { IDS_BALDES_SNAPSHOT_LI } from './snapshotReconcile';
 
@@ -509,71 +509,12 @@ export const MAX_BYTES_PRECO_LOTE_RECONCILE_LI = 4 * 1024 * 1024;
 export const MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI = 900_000;
 
 /**
- * The fixed 32 bytes of Firestore's storage formula
- * (https://firebase.google.com/docs/firestore/storage-size): a document's, and — the formula sizing
- * a map value as it sizes a document — every map value's, at any depth. An array adds none.
- */
-const BYTES_ADICIONAIS_FIRESTORE_LI = 32;
-
-/** UTF-8 bytes of a string. */
-function bytesUtf8(texto: string): number {
-  return new TextEncoder().encode(texto).length;
-}
-
-/** A document name's size (a reference's too): each path segment UTF-8 + 1, plus 16. */
-function bytesDoNomeLi(caminho: string): number {
-  return caminho.split('/').reduce((s, segmento) => s + bytesUtf8(segmento) + 1, 16);
-}
-
-/**
- * A stored value's size by Firestore's storage formula: `null` and a boolean 1 byte, a number 8, a
- * string its UTF-8 bytes + 1, a timestamp 8, a geo point 16, bytes their length, a reference its
- * document name ({@link bytesDoNomeLi}), an array the sum of its values and nothing of its own,
- * and a MAP its fields ({@link bytesDosCamposLi}) plus its own 32 — so a map inside a map or an
- * array carries its 32 too, at every depth. `undefined` is never stored (0). The price documents
- * hold plain data only; the other types are measured so a stored field the slice keeps
- * (`guardados`) is never walked as if it were a map.
- */
-export function bytesArmazenadosLi(valor: unknown): number {
-  if (valor === null || typeof valor === 'boolean') return 1;
-  if (typeof valor === 'number' || typeof valor === 'bigint') return 8;
-  if (typeof valor === 'string') return bytesUtf8(valor) + 1;
-  if (valor instanceof Timestamp) return 8;
-  if (valor instanceof GeoPoint) return 16;
-  if (valor instanceof Uint8Array) return valor.byteLength;
-  if (valor instanceof DocumentReference) return bytesDoNomeLi(valor.path);
-  if (Array.isArray(valor)) {
-    return (valor as readonly unknown[]).reduce<number>((s, v) => s + bytesArmazenadosLi(v), 0);
-  }
-  if (typeof valor === 'object') return bytesDosCamposLi(valor) + BYTES_ADICIONAIS_FIRESTORE_LI;
-  return 0;
-}
-
-/**
- * The fields of a map or of a document, WITHOUT its own 32: each name (UTF-8 + 1) and its value
- * ({@link bytesArmazenadosLi}, so a map value carries its own 32). The document and the map add
- * their 32 once each, where they are sized.
- */
-export function bytesDosCamposLi(campos: object): number {
-  return Object.entries(campos).reduce<number>((s, [nome, v]) => s + bytesDoCampoLi(nome, v), 0);
-}
-
-/** One field: its name (UTF-8 + 1) and its value. */
-function bytesDoCampoLi(nome: string, valor: unknown): number {
-  return bytesUtf8(nome) + 1 + bytesArmazenadosLi(valor);
-}
-
-/**
- * The bytes one write adds to a commit: the whole document it writes — its name
- * ({@link bytesDoNomeLi}), its fields ({@link bytesDosCamposLi}) and its own 32, counted ONCE —
- * since every price document is written whole.
+ * The bytes one write adds to a commit: the whole document it writes, by the reconcile's one
+ * measure (`bytesFirestoreLi.ts`) — its name, its fields (every map inside with its own 32) and its
+ * own 32, counted ONCE — since every price document is written whole; a delete carries no fields.
  */
 export function bytesDaEscritaPrecoLi(w: EscritaSincLi): number {
-  return (
-    bytesDoNomeLi(w.ref.path) +
-    BYTES_ADICIONAIS_FIRESTORE_LI +
-    (w.tipo === 'apagar' ? 0 : bytesDosCamposLi(w.dados))
-  );
+  return bytesDoDocumentoLi(w.ref.path, w.tipo === 'apagar' ? {} : w.dados);
 }
 
 /**

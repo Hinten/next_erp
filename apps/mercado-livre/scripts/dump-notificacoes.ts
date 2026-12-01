@@ -20,11 +20,24 @@
  *
  * ⚠️ `--project` is REQUIRED and never inferred.
  *
- * ⚠️ **Cost.** Firestore Enterprise bills DATA SCANNED. The `--status` filter
- * rides the declared `(status, processedAt)` index and `--userId` the
- * `(status, user_id)` one — the same two the sweep and the re-drive use. An
- * unfiltered call is a bounded scan of a failures-only collection, which is
- * small by construction; `--limit` bounds it anyway.
+ * ⚠️ **Cost.** Firestore Enterprise bills DATA SCANNED, and `--limit` caps the
+ * rows RETURNED, not the data scanned. The two declared indexes both LEAD with
+ * `status` — `(status, processedAt)` and `(status, user_id)`, the same two the
+ * sweep and the re-drive use — so:
+ *   - `--status` alone rides the `status` prefix;
+ *   - `--status --userId` rides `(status, user_id)`;
+ *   - `--userId` WITHOUT `--status` has no index: it scans the collection until
+ *     `--limit` matches, or to its end (the script warns);
+ *   - `--topic` is a server-side predicate no index carries: with `--status` it
+ *     post-filters the status prefix, alone it scans the collection.
+ * Every one is a one-off manual read of a failures-only collection, never run in
+ * the cutover window. After the cutover it also holds the imported legacy error
+ * docs and terminal `parked` ones (no TTL), so it is not small forever.
+ *
+ * The count, the "nada aqui" verdict and the two ❌ detectors below all see only
+ * the documents the query returned. `--topic` is a `where`, not an in-memory
+ * filter, so the cap counts the filtered population: a cap hit is reported, and
+ * "nada aqui" is printed only when the query really exhausted its scope.
  */
 import { notificacaoMercadoLivreCollection } from '@delfrance/data/admin/collections';
 import type { Query } from 'firebase-admin/firestore';
@@ -152,13 +165,15 @@ async function main(): Promise<void> {
   let query: Query = notificacaoMercadoLivreCollection.ref(db, {});
   if (status != null) query = query.where('status', '==', status);
   if (userId != null) query = query.where('user_id', '==', Number(userId));
+  // `topic` is a server-side `where`, never an in-memory filter over the first
+  // `limit` docs: filtered after `limit()`, a topic sitting beyond the cap read as
+  // "0 documento(s)" plus the "resultado BOM" verdict. No index carries `topic`;
+  // see the header for what that scans.
+  if (topic != null) query = query.where('topic', '==', topic);
   const snap = await query.limit(limit).get();
+  const limiteAtingido = snap.size === limit;
 
-  const docs = snap.docs
-    .map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }))
-    // `topic` is filtered in code on purpose: adding it to the query would need
-    // a third composite index for a diagnostic that reads a small collection.
-    .filter((d) => topic == null || d.data.topic === topic);
+  const docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown> }));
 
   const filtros = [
     status ? `status=${status}` : null,
@@ -168,7 +183,19 @@ async function main(): Promise<void> {
     .filter(Boolean)
     .join(' ');
   log(`[dump:notificacoes] project=${projectId} ${filtros}`.trimEnd());
-  log(`  ${docs.length} documento(s)${snap.size === limit ? ` (limite ${limit} atingido)` : ''}`);
+  if (userId != null && status == null) {
+    log(
+      '  ⚠️ --userId sem --status: nenhum índice declarado começa por user_id, então ' +
+        'esta leitura varre a coleção. Passe --status para usar (status, user_id).',
+    );
+  }
+  log(`  ${docs.length} documento(s)${limiteAtingido ? ` (limite ${limit} atingido)` : ''}`);
+  if (limiteAtingido) {
+    log(
+      `  ⚠️ Limite atingido — pode haver mais; aumente --limit. O resumo e os ` +
+        `detectores ❌ abaixo viram só estes ${limit}, em ordem indefinida.`,
+    );
+  }
 
   if (json) {
     log(JSON.stringify(docs, null, 2));
@@ -200,6 +227,8 @@ async function main(): Promise<void> {
     }
   }
 
+  // `docs` is the unfiltered query result, so 0 docs means the query exhausted its
+  // scope (`limit` >= 1): the verdict below cannot follow a cap hit.
   if (docs.length === 0) {
     log('');
     log('  Nada aqui. Numa coleção só-de-falhas isso é o resultado BOM —');

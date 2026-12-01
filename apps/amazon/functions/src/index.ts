@@ -186,7 +186,9 @@ export { processAmazonEasyShipSchedule } from './filaAgendamento';
  * The jobs queue (step 12a, PR 12-c): the `JSON_LISTINGS_FEED` core's four
  * tasks and (PR 12-f) the stock reconcile's pages, one at a time, behind the
  * read switch, each fluxo's valve and its canary; the stock fluxo has its
- * provider since PR 12-f, the price one none yet.
+ * provider since PR 12-f, the price one since step 13 (PR 13-f). Since step 13
+ * it also carries the price task (`preco-sku`, PR 13-d) and a price run's pages
+ * (`preco-pagina`, PR 13-e).
  */
 export { processAmazonListingsJob } from './filaLotes';
 

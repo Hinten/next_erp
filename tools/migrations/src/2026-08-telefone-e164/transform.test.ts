@@ -1,6 +1,15 @@
+import { TIPO_CLIENTE } from '@delfrance/schemas';
 import { describe, expect, it } from 'vitest';
-import { buildUpdate, planTelefone, readNested, SKIP_REASON } from './transform';
-import { resolveTargets, UnknownTargetError } from './migrate';
+import {
+  buildUpdate,
+  planTelefone,
+  planTelefoneParaAlvo,
+  readNested,
+  SKIP_REASON,
+  type TelefoneAlvo,
+  type TelefonePlanoAlvo,
+} from './transform';
+import { resolveTargets, TARGETS, UnknownTargetError } from './migrate';
 
 describe('planTelefone', () => {
   it('normalizes a raw 10/11-digit BR number — the Flutter shape', () => {
@@ -86,6 +95,186 @@ describe('planTelefone', () => {
     for (const value of [null, undefined, '', '   ', 11999998888, {}, []]) {
       expect(planTelefone(value)).toMatchObject({ action: 'skip', reason: SKIP_REASON.empty });
     }
+  });
+});
+
+/** Write `to` at a (possibly nested) path, copying every map on the way. */
+function comValor(
+  data: Readonly<Record<string, unknown>>,
+  path: readonly string[],
+  to: unknown,
+): Record<string, unknown> {
+  const [cabeca, ...resto] = path as [string, ...string[]];
+  if (resto.length === 0) return { ...data, [cabeca]: to };
+  const filho = data[cabeca];
+  const mapa =
+    filho !== null && typeof filho === 'object' ? (filho as Record<string, unknown>) : {};
+  return { ...data, [cabeca]: comValor(mapa, resto, to) };
+}
+
+/** Apply a `change` the way `update()` would: the phone leaf plus the extra fields. */
+function aplicar(
+  data: Readonly<Record<string, unknown>>,
+  path: readonly string[],
+  plan: Extract<TelefonePlanoAlvo, { action: 'change' }>,
+): Record<string, unknown> {
+  return { ...comValor(data, path, plan.to), ...plan.extra };
+}
+
+const CAMPO: Record<TelefoneAlvo, readonly string[]> = Object.fromEntries(
+  TARGETS.map((t) => [t.name, t.field]),
+) as Record<TelefoneAlvo, readonly string[]>;
+const ALVOS = TARGETS.map((t) => t.name);
+
+/** The corpus shapes the fixed-point property runs over. */
+const FIXTURES = [
+  '+1 415 555 2671',
+  '+1 (212) 555-0100',
+  '11999998888',
+  '(11) 99999-8888',
+  '+55 11 99999-8888',
+  '+44 20 7946 0958',
+  '441632960961',
+  '5511999998888',
+  '14155552671',
+  '1133334444',
+];
+
+/** The context a cliente may carry; meaningless (and ignored) on every other target. */
+const CONTEXTOS: ReadonlyArray<Record<string, unknown>> = [
+  {},
+  { tipo: TIPO_CLIENTE.pessoaFisica },
+  { tipo: TIPO_CLIENTE.estrangeiro },
+  { telefoneGerenciado: true },
+  { telefoneGerenciado: false },
+];
+
+/**
+ * Run a plan, apply it, and plan the RESULT again — the second pass the
+ * idempotence claim promises is free. Returns the second verdict, or `null`
+ * when the first pass already wrote nothing.
+ */
+function segundoPasso(
+  plano: (data: Record<string, unknown>, stored: unknown) => TelefonePlanoAlvo,
+  path: readonly string[],
+  inicial: Record<string, unknown>,
+): TelefonePlanoAlvo | null {
+  const primeiro = plano(inicial, readNested(inicial, path));
+  if (primeiro.action !== 'change') return null;
+  const depois = aplicar(inicial, path, primeiro);
+  return plano(depois, readNested(depois, path));
+}
+
+describe('planTelefoneParaAlvo', () => {
+  it('clientes keeps the #1084 rule — explicit +, Estrangeiro or telefoneGerenciado', () => {
+    expect(planTelefoneParaAlvo('clientes', {}, '+1 415 555 2671')).toEqual({
+      action: 'change',
+      from: '+1 415 555 2671',
+      to: '14155552671',
+      extra: { telefoneGerenciado: true },
+    });
+    expect(
+      planTelefoneParaAlvo('clientes', { tipo: TIPO_CLIENTE.estrangeiro }, '14155552671'),
+    ).toMatchObject({ action: 'skip', reason: SKIP_REASON.alreadyNormalized });
+    expect(
+      planTelefoneParaAlvo('clientes', { telefoneGerenciado: true }, '14155552671'),
+    ).toMatchObject({ action: 'skip', reason: SKIP_REASON.alreadyNormalized });
+    // Near-miss: the same digits with NO context take the historical BR assumption,
+    // and a BR change writes no marker.
+    expect(planTelefoneParaAlvo('clientes', {}, '14155552671')).toEqual({
+      action: 'change',
+      from: '14155552671',
+      to: '5514155552671',
+      extra: {},
+    });
+    expect(
+      planTelefoneParaAlvo('clientes', { tipo: TIPO_CLIENTE.pessoaFisica }, '11999998888'),
+    ).toEqual({ action: 'change', from: '11999998888', to: '5511999998888', extra: {} });
+  });
+
+  it('a short +foreign number on a context-free target is SKIPPED with its + intact', () => {
+    for (const alvo of ['endereco', 'filial', 'intFrete', 'cheque'] as const) {
+      expect(planTelefoneParaAlvo(alvo, {}, '+1 415 555 2671')).toEqual({
+        action: 'skip',
+        reason: SKIP_REASON.ambiguousInternational,
+        value: '+1 415 555 2671',
+      });
+      // Near-miss: the raw legacy BR shape on the same target is still a change.
+      expect(planTelefoneParaAlvo(alvo, {}, '11999998888')).toEqual({
+        action: 'change',
+        from: '11999998888',
+        to: '5511999998888',
+        extra: {},
+      });
+    }
+  });
+
+  it('the ambiguity is exactly 10/11 digits behind a + — the boundaries stay distinct', () => {
+    // 10 digits behind a `+`: ambiguous.
+    expect(planTelefoneParaAlvo('endereco', {}, '+1 212 555 010')).toMatchObject({
+      reason: SKIP_REASON.ambiguousInternational,
+    });
+    // 12+ digits behind a `+`: the country code is unambiguous, normalize it.
+    expect(planTelefoneParaAlvo('endereco', {}, '+44 20 7946 0958')).toMatchObject({
+      action: 'change',
+      to: '442079460958',
+    });
+    expect(planTelefoneParaAlvo('endereco', {}, '+55 11 99999-8888')).toMatchObject({
+      action: 'change',
+      to: '5511999998888',
+    });
+    // 9 digits behind a `+`: too short to be any phone — invalid, as before.
+    expect(planTelefoneParaAlvo('endereco', {}, '+1 212 555 01')).toMatchObject({
+      reason: SKIP_REASON.invalid,
+    });
+    // A masked value keeps its own, more specific reason.
+    expect(planTelefoneParaAlvo('endereco', {}, '+1 415 *** 2671')).toMatchObject({
+      reason: SKIP_REASON.masked,
+    });
+  });
+
+  it('non-clientes targets read NO context from the document', () => {
+    // `CAMPOS_DE_CONTEXTO` lists nothing for them; this is what makes that true.
+    for (const data of CONTEXTOS) {
+      expect(planTelefoneParaAlvo('endereco', data, '14155552671')).toMatchObject({
+        to: '5514155552671',
+      });
+      expect(planTelefoneParaAlvo('endereco', data, '+1 415 555 2671')).toMatchObject({
+        reason: SKIP_REASON.ambiguousInternational,
+      });
+    }
+  });
+
+  it('FIXED POINT for every target: a second pass over its own output never changes anything', () => {
+    const falhas: string[] = [];
+    for (const alvo of ALVOS) {
+      for (const contexto of CONTEXTOS) {
+        for (const telefone of FIXTURES) {
+          const inicial = comValor(contexto, CAMPO[alvo], telefone);
+          const segundo = segundoPasso(
+            (data, stored) => planTelefoneParaAlvo(alvo, data, stored),
+            CAMPO[alvo],
+            inicial,
+          );
+          if (segundo?.action === 'change') {
+            falhas.push(`${alvo} ${JSON.stringify(contexto)} ${telefone} → ${segundo.to}`);
+          }
+        }
+      }
+    }
+    expect(falhas).toEqual([]);
+  });
+
+  it('the fixed-point harness catches the old context-free rule (it is not vacuous)', () => {
+    // The pre-fix decision for endereco/filial/intFrete/cheque: planTelefone with
+    // no context. Pass 1 strips the `+`, pass 2 prefixes 55 — the bug.
+    const regraAntiga = (_data: Record<string, unknown>, stored: unknown): TelefonePlanoAlvo => {
+      const plan = planTelefone(stored, { internacional: false });
+      return plan.action === 'change' ? { ...plan, extra: {} } : plan;
+    };
+    expect(
+      segundoPasso(regraAntiga, CAMPO.endereco, comValor({}, CAMPO.endereco, '+1 415 555 2671')),
+    ).toEqual({ action: 'change', from: '14155552671', to: '5514155552671', extra: {} });
   });
 });
 

@@ -3,9 +3,18 @@
  * "find a client by address" search can be exercised manually.
  *
  * Docs are written to the real `clientes` collection (and the
- * `clientes/{id}/enderecos` subcollection the search scans). Every seeded
- * cliente carries `observacoesInternas = SEED_MARKER` so `--clean` (and a
- * human scanning the table) can tell demo data apart from real records.
+ * `clientes/{id}/enderecos` subcollection the search scans) under
+ * DETERMINISTIC ids — `seedClienteId(cpf_cnpj)` and `seedEnderecoId(index)` —
+ * so re-seeding overwrites instead of adding six more clientes per run, and
+ * `--clean` finds them BY KEY. Every seeded cliente still carries
+ * `observacoesInternas = SEED_MARKER` so a human scanning the table can tell
+ * demo data apart from real records.
+ *
+ * ⚠️ `--clean` used to find them with `where('observacoesInternas','==',…)`.
+ * No index serves that equality on `clientes`, so on Firestore Enterprise it
+ * silently full-scanned the whole collection to find six docs. Do NOT add a
+ * `clientes(observacoesInternas)` index to bring it back: every production
+ * cliente write would pay for it to serve a dev script.
  *
  * Usage:
  *   FIREBASE_SERVICE_ACCOUNT='<service-account-json>' \
@@ -18,12 +27,23 @@
 import { db } from './admin';
 
 /**
- * Written to `observacoesInternas` on every seeded cliente. `--clean` queries
- * on it to remove exactly the demo data this script created.
+ * Written to `observacoesInternas` on every seeded cliente, for human eyes
+ * only. `--clean` does NOT query on it (see the module docblock) — it deletes
+ * by the deterministic ids below.
  */
 export const SEED_MARKER = 'seed:clientes-com-enderecos';
 
-interface SeedEndereco {
+/** Doc id of a seeded cliente — a pure function of its (unique) CPF/CNPJ. */
+export function seedClienteId(cpfCnpj: string): string {
+  return `seed-clientes-${cpfCnpj}`;
+}
+
+/** Doc id of a seeded cliente's endereço — its position in the sample. */
+export function seedEnderecoId(index: number): string {
+  return `seed-${index}`;
+}
+
+export interface SeedEndereco {
   logradouro: string;
   numero: string;
   bairro: string;
@@ -33,7 +53,7 @@ interface SeedEndereco {
   complemento?: string;
 }
 
-interface SeedCliente {
+export interface SeedCliente {
   nome: string;
   /** '0' = Pessoa Física, '1' = Pessoa Jurídica. */
   tipo: '0' | '1';
@@ -46,7 +66,7 @@ interface SeedCliente {
  * Fixed sample — addresses span several cities/streets so the search has
  * obvious things to match (e.g. search "Paulista", "Copacabana", "Curitiba").
  */
-const SAMPLE_CLIENTES: SeedCliente[] = [
+export const SAMPLE_CLIENTES: readonly SeedCliente[] = [
   {
     nome: 'Padaria Pão Quente',
     tipo: '1',
@@ -170,6 +190,7 @@ export interface SeedClientesResult {
 /**
  * Write the `SAMPLE_CLIENTES` to the `clientes` collection, each cliente plus
  * its endereços committed together in one batch. Returns how many docs landed.
+ * Idempotent: fixed ids, plain `set()` overwrites.
  */
 export async function seedClientesComEnderecos(): Promise<SeedClientesResult> {
   const firestore = db();
@@ -180,7 +201,7 @@ export async function seedClientesComEnderecos(): Promise<SeedClientesResult> {
 
   for (const sample of SAMPLE_CLIENTES) {
     const batch = firestore.batch();
-    const clienteRef = clientesCol.doc();
+    const clienteRef = clientesCol.doc(seedClienteId(sample.cpf_cnpj));
     batch.set(clienteRef, {
       tipo: sample.tipo,
       nome: sample.nome,
@@ -198,8 +219,8 @@ export async function seedClientesComEnderecos(): Promise<SeedClientesResult> {
       ultimaModificacao: now,
       userCliente: null,
     });
-    for (const endereco of sample.enderecos) {
-      batch.set(clienteRef.collection('enderecos').doc(), {
+    for (const [index, endereco] of sample.enderecos.entries()) {
+      batch.set(clienteRef.collection('enderecos').doc(seedEnderecoId(index)), {
         idExterno: null,
         logradouro: endereco.logradouro,
         numero: endereco.numero,
@@ -228,19 +249,29 @@ export async function seedClientesComEnderecos(): Promise<SeedClientesResult> {
 }
 
 /**
- * Delete every cliente this script seeded (matched by `SEED_MARKER`) together
- * with its `enderecos` subdocs — Firestore does not cascade.
+ * Delete every cliente this script seeded together with its `enderecos`
+ * subdocs — Firestore does not cascade.
+ *
+ * Found BY KEY: one `getAll` over the six deterministic refs, then a read of
+ * each existing parent's own `enderecos` subcollection (bounded to that
+ * parent — every endereço under it goes, including one a human added through
+ * the UI). Cost is constant in the size of `clientes`; nothing is scanned.
+ *
+ * Clientes seeded BEFORE the ids became deterministic (random
+ * `clientes.doc()` ids) are not found here. Staging is disposable: re-seed it,
+ * or remove those once by hand.
  */
 export async function cleanupClientesComEnderecos(): Promise<SeedClientesResult> {
   const firestore = db();
-  const snap = await firestore
-    .collection('clientes')
-    .where('observacoesInternas', '==', SEED_MARKER)
-    .get();
+  const refs = SAMPLE_CLIENTES.map((sample) =>
+    firestore.collection('clientes').doc(seedClienteId(sample.cpf_cnpj)),
+  );
+  const snaps = await firestore.getAll(...refs);
 
   let clientes = 0;
   let enderecos = 0;
-  for (const clienteDoc of snap.docs) {
+  for (const clienteDoc of snaps) {
+    if (!clienteDoc.exists) continue;
     const enderecoSnap = await clienteDoc.ref.collection('enderecos').get();
     const batch = firestore.batch();
     for (const enderecoDoc of enderecoSnap.docs) {

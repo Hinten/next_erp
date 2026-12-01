@@ -246,6 +246,7 @@ async function caminharPorChave(
       const lote = ctx.db.batch();
       for (const doc of pagina.docs) lote.delete(doc.ref);
       await lote.commit();
+      ctx.writer.registrarCommitExterno(pagina.size);
     }
     for (const doc of pagina.docs) ctx.sink.change(doc.ref.path, ROTULO_DO_REGISTRO, from, to);
     vistos += pagina.size;
@@ -295,8 +296,10 @@ export function run(ctx: MigrationContext): Promise<MigrationSummary> {
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration(NOME_DA_PASSAGEM, run).catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
+  runMigration(NOME_DA_PASSAGEM, run, process.argv.slice(2), { reportOnly: true }).catch(
+    (err: unknown) => {
+      console.error(err);
+      process.exitCode = 1;
+    },
+  );
 }

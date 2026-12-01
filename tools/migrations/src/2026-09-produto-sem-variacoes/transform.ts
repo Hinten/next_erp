@@ -205,10 +205,23 @@ export type MotivoSemPonteiro =
   /** ⛔ A produto whose only child is ITSELF. Corrupt, and reported. */
   | 'filho-e-o-proprio-pai'
   /** Already correct — the common case on a re-run. */
-  | 'ja-correto';
+  | 'ja-correto'
+  /**
+   * ⛔ A stamp WOULD be due, but some kit names this produto and its parent
+   * still holds AVAILABLE units. See {@link planejarPonteiro} — the pointer move
+   * itself is what repoints those kits, through `onProdutoChanged`.
+   */
+  | 'residuo-disponivel-no-pai';
 
 export type PlanoDePonteiro =
   | { tipo: 'nada'; motivo: MotivoSemPonteiro }
+  /**
+   * A stamp would be due, the produto is named by a kit, and the parent's
+   * estoque has not been read yet: read it and plan again with
+   * `disponivelNoPai`. Asked for only here, so the read stays bounded by the
+   * kit-component set rather than by the corpus.
+   */
+  | { tipo: 'provar-residuo' }
   | {
       tipo: 'estampar';
       filhoUnicoId: string;
@@ -237,16 +250,47 @@ export type PlanoDePonteiro =
  * for two invariants. What keeps those units visible meanwhile is the reader's
  * family fallback, not this function.
  *
+ * ## ⛔ ...which is why a kit-named family with a residue gets NO pointer
+ *
+ * The stamp is not inert. A run inside the cutover window fires triggers, and
+ * `onProdutoChanged.reapontarKitsQueReferenciam` answers a pointer move
+ * (null/wrong → child) by repointing every kit that names the parent at the
+ * child, with no stock check — its docblock assumes the parent's stock has just
+ * moved, which holds for the conversion and for publish's `'adotar'` arm but NOT
+ * for this arm, which moves nothing. On a family whose parent still holds
+ * AVAILABLE units that turns a working kit into a broken one: `bulkEstoquePlan`
+ * joins `estoques.parentId equalAny componentesKitKeys`, so the child's missing
+ * row scores 0 and the sweep pushes 0 to ML, and `calcularAlteracoesEstoque`
+ * keys the sale on the raw map key, booking `0 − qty` on the child.
+ *
+ * Phase 2's own residue guard cannot undo that: it only stops the SCRIPT's
+ * rewrite, and runs after the trigger already did the damage. So the decision is
+ * taken here, before the write that would fire it — and a dry run, which fires
+ * nothing, now reports exactly what `--apply` will do.
+ *
+ * Scoped to produtos some kit names: a residue with no kit pointing at it harms
+ * nothing through the trigger, and the pointer is still worth having (the
+ * reader's family fallback keeps the parent's units visible meanwhile).
+ *
+ * ⚠️ AVAILABLE units (`moveriaTotal`), never "any stock": a parent holding only a
+ * RESERVED remainder already satisfies #1398's invariant, matching phase 2's
+ * guard and the runbook.
+ *
  * @param filhos the LIVE child set, re-read rather than taken from pass 1's
  *   snapshot. Pass 1 runs minutes before this and a variation created in the
  *   window would make it say "one child" for a family of two — stamping a pointer
  *   at one arbitrary variation, which is the exact drift `filhoUnicoId` exists to
  *   avoid. Two entries are enough: the answer is only ever "exactly one or not".
+ * @param nomeadoPorKit some produto's `componentesKit` names this one.
+ * @param disponivelNoPai the parent's `moveriaTotal`, or `null` when it has not
+ *   been read — the planner then answers `provar-residuo` instead of guessing.
  */
 export function planejarPonteiro(args: {
   produtoId: string;
   filhoUnicoIdArmazenado: string | null | undefined;
   filhos: readonly { id: string }[];
+  nomeadoPorKit: boolean;
+  disponivelNoPai: number | null;
 }): PlanoDePonteiro {
   if (args.filhos.length === 0) return { tipo: 'nada', motivo: 'sem-filhos' };
   const derivado = derivarFilhoUnico(args.filhos);
@@ -258,6 +302,12 @@ export function planejarPonteiro(args: {
 
   const armazenado = args.filhoUnicoIdArmazenado ?? null;
   if (armazenado === derivado) return { tipo: 'nada', motivo: 'ja-correto' };
+  // ⛔ Only once a stamp is really due — `ja-correto` moves no pointer, fires
+  // nothing, and must not pay an estoque read. See the docblock.
+  if (args.nomeadoPorKit) {
+    if (args.disponivelNoPai === null) return { tipo: 'provar-residuo' };
+    if (args.disponivelNoPai > 0) return { tipo: 'nada', motivo: 'residuo-disponivel-no-pai' };
+  }
   // A stored pointer that disagrees with the live child set is DRIFT, and the
   // live set wins: `derivarFilhoUnico` is the only producer of this value.
   return { tipo: 'estampar', filhoUnicoId: derivado, substituiu: armazenado };
@@ -276,9 +326,9 @@ export function planejarPonteiro(args: {
  * delta is ever stored.
  *
  * ⛔ **What that does NOT buy, though the first version of this comment claimed
- * it did.** `migrate.ts` skips an already-converted produto as `ja-tem-filho`
- * BEFORE it reads any estoque row, so a second run never reaches this function
- * for that produto at all. Units booked on the parent AFTER the conversion are
+ * it did.** After a conversion the produto has a child, so a second run sends
+ * it down `migrate.ts`'s family (pointer) arm and logs `ja-correto` BEFORE any
+ * estoque row is read: it never reaches this function for that produto at all. Units booked on the parent AFTER the conversion are
  * therefore not swept up by re-running — they stay on a parent whose pointer now
  * routes every availability read to the child, which makes them invisible.
  *

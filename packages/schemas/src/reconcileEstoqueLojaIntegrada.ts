@@ -287,9 +287,10 @@ export const walkReconcileEstoqueLiSchema = z.object({
 export type WalkReconcileEstoqueLi = z.infer<typeof walkReconcileEstoqueLiSchema>;
 
 /**
- * One row to send, kept short (about 30 bytes): `c`, the conta's index in `contas`; `i`, the
- * store product id; `p`, the ERP produto; `d`, the store's effective quantity minus S — positive
- * is over-advertising, which goes first. The send run re-derives everything; `d` only orders.
+ * One row to send, kept short (58 bytes plus its two ids' UTF-8 bytes: Firestore sizes it as a
+ * MAP, its four fields plus its own 32): `c`, the conta's index in `contas`; `i`, the store
+ * product id; `p`, the ERP produto; `d`, the store's effective quantity minus S — positive is
+ * over-advertising, which goes first. The send run re-derives everything; `d` only orders.
  */
 export const candidatoReconcileEstoqueLiSchema = z.object({
   c: z.number().int().nonnegative(),

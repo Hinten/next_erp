@@ -48,7 +48,7 @@ export const NOME_DA_PASSAGEM = 'amazon-int-frete';
 const run = executarAdocao(adocaoAmazon, { nome: NOME_DA_PASSAGEM });
 
 if (isMainModule(import.meta.url)) {
-  await runMigration(NOME_DA_PASSAGEM, run);
+  await runMigration(NOME_DA_PASSAGEM, run, process.argv.slice(2), { reportOnly: true });
 }
 
 export { run };

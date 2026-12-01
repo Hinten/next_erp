@@ -14,7 +14,8 @@
  *
  * The list lives in ONE document, which the kit fan-out also reads whole for its slot, and a
  * Firestore document stops at 1 MiB. So the list is held to {@link MAX_BYTES_CANDIDATOS_RECONCILE_LI},
- * counted by Firestore's own storage formula ({@link bytesDoCandidatoLi}). A list at the budget
+ * counted by Firestore's own storage formula ({@link bytesDoCandidatoLi}): every candidate is a MAP,
+ * which the formula sizes as it sizes a document, its own 32 bytes included. A list at the budget
  * drops its LAST member in the queue's own order (`compararCandidatosEstoqueLi`: `d` descending,
  * then conta, store id, produto) — the most UNDER-advertising row — and a newcomer that would be
  * that last member is the one dropped. So an over-advertising row is never displaced by an
@@ -24,25 +25,26 @@
 import type { CandidatoReconcileEstoqueLi } from '@delfrance/schemas';
 
 import { compararCandidatosEstoqueLi } from '../planoEstoqueLi';
+import { bytesArmazenadosLi } from './bytesFirestoreLi';
 
 /**
- * The most bytes the stored list may take: 600 000, so the run document stays far from 1 MiB even
- * with the longest ids a document may carry (about 13 000 candidates at the measured id widths).
+ * The most bytes the stored list may take — the `candidatos` VALUE as Firestore stores it, every
+ * candidate's own 32 included (an array adds nothing of its own): 600 000, so it holds 10 000
+ * candidates at the shortest ids and about 7 700 where the two ids take 20 bytes together. That
+ * leaves 448 576 bytes of the 1 MiB (1 048 576) document for everything else, counted ONCE: the
+ * document's name (52) and its own 32, the field's name (11) and every other field of the run —
+ * whose largest, `contadores`, grows by one counter per conta and name (a name at most 64
+ * characters, so 73 bytes). `candidatosReconcile.test.ts` re-derives the margin.
  */
 export const MAX_BYTES_CANDIDATOS_RECONCILE_LI = 600_000;
 
-/** UTF-8 bytes of a string. */
-function bytesUtf8(texto: string): number {
-  return new TextEncoder().encode(texto).length;
-}
-
 /**
- * One candidate's size in a Firestore document: a map of four fields, each its name (one letter +
- * 1 byte) and its value — an integer 8 bytes, a string its UTF-8 bytes + 1. So
- * `4 × 2 + 8 + 8 + (|i| + 1) + (|p| + 1)` = 26 + |i| + |p|.
+ * One candidate's size in the stored list (`bytesFirestoreLi.ts`): a MAP of four fields, each its
+ * name (one letter + 1 byte) and its value — an integer 8 bytes, a string its UTF-8 bytes + 1 —
+ * plus the map's own 32. So `4 × 2 + 8 + 8 + (|i| + 1) + (|p| + 1) + 32` = 58 + |i| + |p|.
  */
 export function bytesDoCandidatoLi(c: CandidatoReconcileEstoqueLi): number {
-  return 26 + bytesUtf8(c.i) + bytesUtf8(c.p);
+  return bytesArmazenadosLi(c);
 }
 
 /** What {@link ListaCandidatosReconcileLi.adicionar} did. */
@@ -61,8 +63,10 @@ export class ListaCandidatosReconcileLi {
   private descartes = 0;
 
   /**
-   * `iniciais`: the stored list, as the slice read it (it was held to the budget when written).
-   * `orcamentoBytes`: the budget (a test shrinks it).
+   * `iniciais`: the stored list, as the slice read it (it was held to the budget when written; a
+   * list an older build wrote under a measure without the maps' 32 may read over it, and the next
+   * {@link adicionar} trims it, each drop counted). `orcamentoBytes`: the budget (a test shrinks
+   * it).
    */
   constructor(
     iniciais: readonly CandidatoReconcileEstoqueLi[],

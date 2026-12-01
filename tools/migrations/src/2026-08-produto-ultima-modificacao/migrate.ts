@@ -5,12 +5,21 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
 import {
+  emPiscinaOrdenada,
   isMainModule,
   type MigrationContext,
   type MigrationSummary,
   runMigration,
 } from '../runner';
-import { planUltimaModificacao } from './transform';
+import {
+  isNotFound,
+  logRowsInInputOrder,
+  PLAN_FIELDS,
+  planUltimaModificacao,
+  WRITE_VERDICT,
+  type PendingWrite,
+  type WriteVerdict,
+} from './transform';
 
 /**
  * Backfill: give every `produtos/{id}` an `ultimaModificacao` key, so none is
@@ -28,9 +37,37 @@ import { planUltimaModificacao } from './transform';
  * by data scanned, which is precisely why this is a one-shot manual run inside
  * the cutover window rather than anything scheduled. See root `CLAUDE.md`
  * rule 8 / ADR 0013.
+ *
+ * ---- Reads: projected to {@link PLAN_FIELDS}. The walk inspects two scalars
+ * per produto, so it fetches only those (plus the name and `updateTime` every
+ * snapshot carries) instead of whole produtos with their media, `precos` and
+ * integration maps. Same key index, same page count — what shrinks is the
+ * transfer, decode and memory per page, which is freeze time.
+ *
+ * ---- Writes: root `CLAUDE.md` rule 7 **tier 1**. The patch is DERIVED from a
+ * read ("the key is absent"), so each write carries `lastUpdateTime` = the
+ * snapshot's `updateTime`: a produto stamped by another writer after the walk
+ * read it fails the precondition instead of being overwritten with its older
+ * creation `timestamp`. That loser is logged as a `skip`
+ * (`changed-since-read`), and so is a produto deleted in between (`deleted`)
+ * — neither aborts the pass. It replaced a blind 400-op `WriteBatch`, which
+ * overwrote such a stamp, failed all 400 ops on one deleted produto, and had
+ * already logged a `change` for each of them before the commit.
+ *
+ * Each page's writes run through a bounded pool ({@link WRITE_CONCURRENCY} in
+ * flight); the log rows are written in INPUT order after the pool settles, and
+ * only a write that landed gets a `change` row. Dry-run issues no RPC and logs
+ * every planned write as a `change`.
  */
 
 const PAGE_SIZE = 300;
+
+/**
+ * Guarded writes in flight per page. Modest on purpose: this runs on a freshly
+ * imported database, walking keys in order, so adjacent writes land on one
+ * tablet until Firestore splits it (its 500/50/5 ramp guidance).
+ */
+const WRITE_CONCURRENCY = 16;
 
 /** Page by document id — a stable cursor with bounded memory. */
 async function* pagesByDocId(
@@ -53,7 +90,8 @@ function log(message: string): void {
   console.log(message);
 }
 
-async function run(ctx: MigrationContext): Promise<MigrationSummary> {
+/** Exported for `migrate.test.ts`; the entrypoint guard below keeps imports inert. */
+export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   // One clock for the whole run, so produtos that fall back to it stay
   // mutually ordered by their `timestamp` tiebreak rather than by scan order.
   const fallbackMs = Date.now();
@@ -62,11 +100,17 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   let docsScanned = 0;
   let docsChanged = 0;
   let alreadyPresent = 0;
+  let lostToOtherWriter = 0;
 
   // The top-level collection only. Variation CHILDREN live in `produtos` too
   // (they carry `paiId != null`), so they are covered by the same walk — and
   // they need it: `VariationManager` is one of the writers that dropped the key.
-  for await (const docs of pagesByDocId(ctx.db.collection('produtos'))) {
+  //
+  // ⚠️ The projection IS the transform's input: `PLAN_FIELDS` lives next to
+  // `planUltimaModificacao` and its test fails if the plan reads anything else.
+  // An omitted `ultimaModificacao` would read as absent and WRITE over a stamp.
+  for await (const docs of pagesByDocId(ctx.db.collection('produtos').select(...PLAN_FIELDS))) {
+    const pending: Array<PendingWrite & { doc: QueryDocumentSnapshot }> = [];
     for (const doc of docs) {
       docsScanned += 1;
       const plan = planUltimaModificacao(doc.data() as Record<string, unknown>, fallbackMs);
@@ -76,15 +120,44 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
         alreadyPresent += 1;
         continue;
       }
-      ctx.sink.change(doc.ref.path, 'ultimaModificacao', plan.from, plan.to);
-      docsChanged += 1;
-      await ctx.writer.update(doc.ref, { ultimaModificacao: plan.to });
+      pending.push({ doc, path: doc.ref.path, to: plan.to });
     }
+    if (pending.length === 0) continue;
+
+    const { resultados, primeiraFalha } = await emPiscinaOrdenada(
+      pending,
+      WRITE_CONCURRENCY,
+      (item): Promise<WriteVerdict> =>
+        ctx.writer
+          .updateGuarded(item.doc.ref, { ultimaModificacao: item.to }, item.doc.updateTime)
+          .then(
+            (landed) => (landed ? WRITE_VERDICT.landed : WRITE_VERDICT.changedSinceRead),
+            (err: unknown) => {
+              // Rule 6: a numeric gRPC code check, everything else rethrown.
+              if (isNotFound(err)) return WRITE_VERDICT.deleted;
+              throw err;
+            },
+          ),
+    );
+
+    // Log in INPUT order once every started write has settled, THEN rethrow —
+    // so the JSONL holds exactly the writes that landed before the fault.
+    for (const row of logRowsInInputOrder(pending, resultados)) {
+      if (row.kind === 'change') {
+        ctx.sink.change(row.path, 'ultimaModificacao', row.from, row.to);
+        docsChanged += 1;
+      } else {
+        ctx.sink.skip(row.path, 'ultimaModificacao', row.value, row.reason);
+        lostToOtherWriter += 1;
+      }
+    }
+    if (primeiraFalha !== undefined) throw primeiraFalha.reason;
   }
 
   log(
     `[produto-ultima-modificacao] ${docsChanged} missing the key, ` +
-      `${alreadyPresent} already had it (skipped)`,
+      `${alreadyPresent} already had it (skipped), ` +
+      `${lostToOtherWriter} changed or deleted since read (skipped, logged)`,
   );
   return { docsScanned, docsChanged };
 }

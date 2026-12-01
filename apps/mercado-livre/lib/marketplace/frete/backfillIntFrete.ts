@@ -3,7 +3,7 @@
  * apply reconciles current transactional state, and preview reads fresh snapshots.
  * A preview is advisory when accounts or freight configuration change concurrently.
  */
-import type { Firestore, Query, QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import type { Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { INTEGRACAO_TIPO, VINCULO_INT_FRETE_CONTA } from '@delfrance/schemas';
 import { intFreteCollection, integracaoCollection } from '@delfrance/data/admin/collections';
 import type { DisposicaoIntFrete, PlanoIntFrete } from '@delfrance/data/admin/frete';
@@ -13,8 +13,6 @@ import {
   planejarIntFreteDaConta,
   reconciliarIntFreteDaConta,
 } from './intFreteSync';
-
-const PAGE_SIZE = 200;
 
 export interface ContaEnumerada {
   readonly id: string;
@@ -31,24 +29,28 @@ export interface OpcoesBackfillIntFrete {
 }
 
 /**
- * Page by the existing `integracao(tipo, nome)` index. A `__name__` ordering
- * would need a new index; Enterprise would otherwise silently full-scan.
+ * Enumerate EVERY ML account id in one unordered, refs-only read (#60).
+ *
+ * No `orderBy` on purpose: Firestore drops a document whose ordered field is
+ * ABSENT, and this pass runs on the imported legacy corpus (rule 8), where the
+ * write-side `nome: z.string().min(1)` proves nothing. The former
+ * `orderBy('nome')` pages silently skipped a nome-less conta, so it never reached
+ * the `incompleto` list Phase 2b tells the operator to inspect, and a legacy
+ * int_frete it already had was never reconciled.
+ *
+ * Cost (rule 1): a bare `tipo` equality may not be served by the sparse
+ * `(tipo, …)` composites, so the worst case is a scan of the top-level
+ * `integracao` config collection, tens of documents, once per run. `select()`
+ * returns refs only; the reconciler re-reads each account anyway. ML accounts are
+ * tens at most, so there is no paging.
  */
-async function* pagesDeContas(db: Firestore): AsyncGenerator<QueryDocumentSnapshot[]> {
-  let cursor: QueryDocumentSnapshot | undefined;
-  for (;;) {
-    let q: Query = integracaoCollection
-      .ref(db, {})
-      .where('tipo', '==', INTEGRACAO_TIPO.mercadoLivre)
-      .orderBy('nome')
-      .limit(PAGE_SIZE);
-    if (cursor) q = q.startAfter(cursor);
-    const snap = await q.get();
-    if (snap.empty) return;
-    yield snap.docs;
-    if (snap.size < PAGE_SIZE) return;
-    cursor = snap.docs[snap.docs.length - 1];
-  }
+async function* contasMercadoLivre(db: Firestore): AsyncGenerator<QueryDocumentSnapshot[]> {
+  const snap = await integracaoCollection
+    .ref(db, {})
+    .where('tipo', '==', INTEGRACAO_TIPO.mercadoLivre)
+    .select()
+    .get();
+  if (!snap.empty) yield snap.docs;
 }
 
 /** Read-only twin of the reconciler's lookup and pure decision, with no active filter. */
@@ -90,13 +92,13 @@ function disposicaoDoPlano(plano: PlanoIntFrete): DisposicaoIntFrete {
 }
 
 /**
- * Process each encountered ID once, even if a rename moves it across page boundaries.
+ * Process each encountered ID once, even if an injected enumeration repeats it.
  * Page snapshots never supply mirrored fields or a clock to either execution mode.
  */
 export async function backfillIntFrete(
   db: Firestore,
   opts: OpcoesBackfillIntFrete,
-  pages: AsyncIterable<readonly ContaEnumerada[]> = pagesDeContas(db),
+  pages: AsyncIterable<readonly ContaEnumerada[]> = contasMercadoLivre(db),
 ): Promise<ResultadoBackfillIntFrete> {
   const vistos = new Set<string>();
   const totals: ResultadoBackfillIntFrete['totals'] = {};

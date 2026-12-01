@@ -26,6 +26,7 @@ import {
   type OpcoesObservadorAmazon,
   camposSeguros,
   criarObservadorAmazon,
+  entradasInteirasNoCampoAmazon,
   linhaDaChamada,
   registrarEventoAmazon,
   severidadeDaChamada,
@@ -760,6 +761,121 @@ describe('the sink (LOGGER_STDOUT_AMAZON)', () => {
       LOGGER_STDOUT_AMAZON.warn('m', { erro: 'falha para andré@example.com e joão@example.org' });
     });
     expect(l?.erro).toBe('falha para <redacted:email> e <redacted:email>');
+  });
+});
+
+describe('★ entradasInteirasNoCampoAmazon — a list as ONE campo the sink writes UNCUT', () => {
+  /** 15 bytes each, nothing any mask layer matches. */
+  const entrada = (n: number) => `SKU-${String(n).padStart(2, '0')}:100>90.5`;
+  /** 15 entries of 15 bytes: 239 bytes once joined. */
+  const QUINZE = Array.from({ length: 15 }, (_v, i) => entrada(i + 1));
+  const sink = (texto: string | null) => camposSeguros({ c: texto }).c;
+
+  it('★ BOUNDARY: a join of EXACTLY 256 bytes is kept whole and written uncut (NEAR-MISS: one byte more leaves the last entry out)', () => {
+    expect(bytesUtf8(QUINZE.join(','))).toBe(239);
+    const cabe = [...QUINZE, 'SKU-16:100>90.55'];
+    const r = entradasInteirasNoCampoAmazon(cabe);
+    expect(r).toEqual({ texto: cabe.join(','), omitidas: 0 });
+    expect(bytesUtf8(String(r.texto))).toBe(MAX_CAMPO_TEXTO_BYTES);
+    expect(sink(r.texto)).toBe(r.texto);
+
+    const passa = [...QUINZE, 'SKU-16:100>90.555'];
+    expect(bytesUtf8(passa.join(','))).toBe(MAX_CAMPO_TEXTO_BYTES + 1);
+    expect(entradasInteirasNoCampoAmazon(passa)).toEqual({ texto: QUINZE.join(','), omitidas: 1 });
+    // Anti-vacuity: the sink alone would cut that join inside its last entry.
+    expect(sink(passa.join(','))).toBe(passa.join(',').slice(0, -1));
+  });
+
+  it('★ measured AFTER the sink’s mask: a CPF-shaped entry whose RAW join is 256 bytes masks to 259, so it is left out (NEAR-MISS: a wrong check digit is not masked, and fits)', () => {
+    const doCpf = `${CPF}:10>9`;
+    const lista = [...QUINZE, doCpf];
+    expect(bytesUtf8(lista.join(','))).toBe(MAX_CAMPO_TEXTO_BYTES);
+    expect(bytesUtf8(mascararTexto(lista.join(','), { digitos: true }).texto)).toBe(259);
+    // Anti-vacuity: the raw join, through the sink, ends inside the masked entry.
+    expect(String(sink(lista.join(','))).endsWith('<redacted:cpf>:1')).toBe(true);
+    expect(entradasInteirasNoCampoAmazon(lista)).toEqual({
+      texto: QUINZE.join(','),
+      omitidas: 1,
+    });
+
+    const digitoErrado = `${CPF.slice(0, 10)}${String((Number(CPF.slice(10)) + 1) % 10)}`;
+    const quase = [...QUINZE, `${digitoErrado}:10>9`];
+    expect(mascararTexto(digitoErrado, { digitos: true }).texto).toBe(digitoErrado);
+    const r = entradasInteirasNoCampoAmazon(quase);
+    expect(r).toEqual({ texto: quase.join(','), omitidas: 0 });
+    expect(sink(r.texto)).toBe(r.texto);
+  });
+
+  it('★ a masked entry that fits is kept, its text RAW, and the sink writes it masked but whole', () => {
+    const lista = [`${CPF}:10>9`, 'SKU-A:2>1'];
+    const r = entradasInteirasNoCampoAmazon(lista);
+    expect(r).toEqual({ texto: lista.join(','), omitidas: 0 });
+    expect(sink(r.texto)).toBe('<redacted:cpf>:10>9,SKU-A:2>1');
+    expect(sink(r.texto)).toBe(mascararTexto(String(r.texto), { digitos: true }).texto);
+  });
+
+  it.each([
+    ['-', 1],
+    ['_', 0],
+  ] as const)(
+    '★ a CEP-shaped entry (the always-on layer, +5 bytes) is measured masked: five digits, %j, three digits ⇒ %i left out (NEAR-MISS: `_` is not a CEP shape)',
+    (separador, omitidas) => {
+      // Synthetic, built at run time: five digits, the separator, three digits.
+      const ultima = `${['12345', '678'].join(separador)}:10>9.5`;
+      expect(mascararTexto(ultima, { digitos: false }).texto === ultima).toBe(omitidas === 0);
+      const lista = [...QUINZE, ultima];
+      expect(bytesUtf8(lista.join(','))).toBe(MAX_CAMPO_TEXTO_BYTES);
+      const r = entradasInteirasNoCampoAmazon(lista);
+      expect(r.omitidas).toBe(omitidas);
+      expect(r.texto).toBe((omitidas === 0 ? lista : QUINZE).join(','));
+      expect(bytesUtf8(String(sink(r.texto)))).toBeLessThanOrEqual(MAX_CAMPO_TEXTO_BYTES);
+      expect(sink(r.texto)).toBe(mascararTexto(String(r.texto), { digitos: true }).texto);
+    },
+  );
+
+  it.each([
+    ['.', 0],
+    ['_', 1],
+  ] as const)(
+    '★ the mask can SHRINK an entry: a punctuated CNPJ shape (letters, built at run time) whose RAW join is 258 bytes masks to 255 and is kept — root separator %j ⇒ %i left out (NEAR-MISS: `_` is no CNPJ shape, so the raw 258 bytes are measured and do not fit)',
+    (separador, omitidas) => {
+      // Synthetic: letters where the digits go, the two check digits numeric.
+      const forma = `${['AB', 'CDE', 'FGH'].join(separador)}/IJKL-12`;
+      expect(mascararTexto(forma, { digitos: true }).texto === forma).toBe(omitidas === 1);
+      const lista = [...QUINZE.slice(0, 14), 'SKU-X:10>9', `${forma}:10>9`];
+      expect(bytesUtf8(lista.join(','))).toBe(MAX_CAMPO_TEXTO_BYTES + 2);
+      const r = entradasInteirasNoCampoAmazon(lista);
+      expect(r).toEqual({
+        texto: (omitidas === 0 ? lista : lista.slice(0, -1)).join(','),
+        omitidas,
+      });
+      expect(bytesUtf8(String(sink(r.texto)))).toBeLessThanOrEqual(MAX_CAMPO_TEXTO_BYTES);
+      expect(sink(r.texto)).toBe(mascararTexto(String(r.texto), { digitos: true }).texto);
+    },
+  );
+
+  it('★ a PREFIX: an entry too long to fit ends the list even when a shorter one after it would fit (NEAR-MISS: the short one in its place is kept)', () => {
+    const longa = '~'.repeat(40);
+    expect(entradasInteirasNoCampoAmazon([...QUINZE, longa, 'S:1>0'])).toEqual({
+      texto: QUINZE.join(','),
+      omitidas: 2,
+    });
+    expect(entradasInteirasNoCampoAmazon([...QUINZE, 'S:1>0'])).toEqual({
+      texto: [...QUINZE, 'S:1>0'].join(','),
+      omitidas: 0,
+    });
+  });
+
+  it('the edges: [] ⇒ null and 0; ONE entry of 256 bytes fits, of 257 is left out (null and 1)', () => {
+    expect(entradasInteirasNoCampoAmazon([])).toEqual({ texto: null, omitidas: 0 });
+    expect(entradasInteirasNoCampoAmazon(['~'.repeat(256)])).toEqual({
+      texto: '~'.repeat(256),
+      omitidas: 0,
+    });
+    expect(entradasInteirasNoCampoAmazon(['~'.repeat(257)])).toEqual({ texto: null, omitidas: 1 });
+    // In UTF-8 BYTES, as the sink cuts: 128 two-byte letters fit, 129 do not.
+    expect(entradasInteirasNoCampoAmazon(['Ç'.repeat(128)]).omitidas).toBe(0);
+    expect(entradasInteirasNoCampoAmazon(['Ç'.repeat(129)]).omitidas).toBe(1);
   });
 });
 

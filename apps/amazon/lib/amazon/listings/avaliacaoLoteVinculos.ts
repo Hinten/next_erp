@@ -84,6 +84,7 @@ import {
   mascaraDosDonosAmazon,
   resolucaoPorUnidadesAmazon,
 } from '../pedidos/vinculoProdutoAmazon';
+import { MAX_REFS_GETALL_LISTING_AMAZON } from './constantesListing';
 import {
   type CampoListingAmazon,
   type CamposVinculoListingAmazon,
@@ -113,8 +114,8 @@ import {
 /** Link queries and children seeks in flight at once. */
 export const LARGURA_CONSULTAS_VINCULOS_AMAZON = 16;
 
-/** The most refs one `getAll` of this module names. */
-export const MAX_REFS_GETALL_VINCULOS_AMAZON = 300;
+/** The most refs one `getAll` of this module names: the listings reads' one bound. */
+export const MAX_REFS_GETALL_VINCULOS_AMAZON = MAX_REFS_GETALL_LISTING_AMAZON;
 
 /** The stage a deadline stopped before (module header, "The deadline"). */
 export const ETAPA_AVALIACAO_VINCULOS_AMAZON = {
