@@ -1061,7 +1061,8 @@ async function executarSliceLi(
    * The price state of the conta at `idx`, the store read's and the end's ONE shared load: every
    * remaining root in ONE `getAll` per slice. ⚠️ `carregarPreco` keeps the FIRST mode a slice
    * loaded a conta with: a conta loaded `'nenhum'` here has no buckets in memory for the rest of
-   * the slice — the queue phase (PR 13-f3), which needs them, must upgrade it to `'todos'`.
+   * the slice — the queue phase (a later PR of step 13), which needs them, must upgrade it to
+   * `'todos'`.
    */
   const estadoPrecoDe = async (idx: number): Promise<EstadoContaPrecoLi | null> => {
     await carregarPreco(contasDoRun.slice(idx), 'nenhum');

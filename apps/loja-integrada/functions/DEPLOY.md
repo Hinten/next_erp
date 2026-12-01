@@ -458,9 +458,10 @@ operator needs:
   prices from the store BY ID (`set/{ids}`, at most 100 a call), through the
   context loader — so only with the read switch `on`. Reads only: it enqueues
   nothing and writes only the conta's price root (its cursor, candidates and
-  counters). The reader is bound in `src/depsReconcileEstoque.ts`: nothing to
-  set (a build without it logs ONE WARNING `leitor-ausente` per run and reads
-  nothing). With the switch off, as everywhere until the window, each priced
+  counters) — except that a 401 or 403 on the by-id read parks the conta like
+  every reader (the credential's park and its reconexão aviso). The reader is
+  bound in `src/depsReconcileEstoque.ts`: nothing to set (a build without it
+  logs ONE WARNING `leitor-ausente` per run and reads nothing). With the switch off, as everywhere until the window, each priced
   conta's read stops at the switch — one `chamada-bloqueada` line each. Lines
   worth an alert, ERROR, prefixed `[loja-integrada/preco] reconcile`:
   - `id-recusado`: one id the store refuses even alone, skipped for the night
@@ -681,7 +682,7 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # apps/loja-integrada, whose credential routes read it too (and, since PR
 # 12-h, the manual stock push, which refuses with it off). Since PR 13-f2 it
 # also starts the nightly reconcile's by-id price reads whenever the price valve
-# is set (reads only: nothing is sent under `dry-run`).
+# is set (no store write under `dry-run`; a 401/403 still parks the conta).
 # LOJA_INTEGRADA_CHAMADAS=on
 
 # The region of the four queues (reads, writes, stock and price: one region,
