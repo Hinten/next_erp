@@ -32,8 +32,10 @@ import type { PedidoDevolucaoDataPort } from './port';
  * the line; when the price matches none of them (the operator edited it) or
  * several, LINE ORDER decides — the k-th returned line of a product claims the
  * k-th still-unclaimed line of it (Lucas, 2026-10-07). Each origin line is
- * claimed at most once, which is also what keeps VC02-20 (1072: the same chave
- * and `nItem` twice) from ever firing on a seeded devolução.
+ * claimed at most once, which is also what keeps the pre-flight's
+ * `refItemDuplicada` (the same chave and `nItem` twice — SEFAZ's VC02-20, 1072,
+ * "implementação futura" since NT 2025.002 v1.53) from ever firing on a seeded
+ * devolução.
  *
  * ⚠️ TWO passes, never one: every item whose price matches a free line of its
  * product claims it FIRST, and only then do the rest take the free lines in line

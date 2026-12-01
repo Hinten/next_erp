@@ -204,8 +204,9 @@ transitória" e fazem retry, gerando 656.
 
 ## 8. RTC (NT 2025.002) — armadilhas novas
 
-A partir de 03/08/2026 (CRT=3) a NF-e sem Grupo UB no item ou sem
-Grupo W03 nos totais → `cStat=1115`. Específicas:
+Em homologação, desde 01/07/2026 (CRT=3), a NF-e sem Grupo UB no item →
+`cStat=1115` (UB12-10; em produção a RV é implementação futura, v1.51+).
+Específicas:
 
 | Erro | Sintoma | Correção |
 |---|---|---|

@@ -167,15 +167,16 @@ A obrigatoriedade dos campos IBS/CBS é faseada por ambiente:
 |---|---|---|
 | Out/2025–Jun/2026 | IBS/CBS facultativos. Se preenchidos, RVs aplicadas. | IBS/CBS facultativos; sem valor jurídico até 01/01/2026; com valor jurídico depois. |
 | **01/07/2026** | **IBS/CBS obrigatórios** em todos os emitentes CRT=3. RV UB12-10 entra em vigor. | Ainda facultativos. |
-| **03/08/2026** | Obrigatórios desde 01/07. | **IBS/CBS obrigatórios** (CRT=3). RV UB12-10 em produção. |
-| **04/01/2027** | Obrigatoriedade estende-se a CRT=1/2/4 e Tributação Monofásica de Combustíveis. | Mesma data. |
+| **Depois** | Obrigatórios desde 01/07. | RV UB12-10 = **implementação futura** (v1.51 riscou o 03/08/2026; v1.53 manteve): não recusa a falta, mas a lei já exige os campos. |
+| **CRT=1/2/4, monofásica** | NT futura (tributação a partir de 2027; a v1.51 riscou o 04/01/2027). | Idem. |
 
 Implicação para os testes em homologação:
 
 - **Antes de 01/07/2026** os fixtures podem omitir o Grupo UB sem rejeição.
 - **A partir de 01/07/2026** os fixtures precisam emitir Grupo UB + W03,
   ou usar uma cClassTrib que dispense (raras), ou ser de devolução
-  referenciando NF-e pré-2026.
+  referenciando NF-e anterior a 2027 (v1.51 trocou 2026 por 2027; v1.53: a
+  chave no cabeçalho ou no item).
 - O ambiente de homologação **antecipa em 1 mês** o que vai para
   produção, então é seguro usá-lo para validar prontidão antes da
   data-limite de produção.
