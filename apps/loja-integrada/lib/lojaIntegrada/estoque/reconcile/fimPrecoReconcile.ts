@@ -28,6 +28,11 @@
  * | Aviso | Count | Params | Decidable when |
  * | --- | --- | --- | --- |
  * | `lojaIntegradaPrecoSemErp` | `retidos` | `loja`, `produtos`, `ilegiveis`, `semPai`, `amostra` | the parents phase finished the conta (`paisConcluido`) |
+ * | `lojaIntegradaPrecoNaoBaixado` | `naoBaixados` | `loja`, `produtos`, `baixadosNoErp`, `amostra` | the by-id store read FINISHED (`leituraCompleta`, `faseLiPreco.ts`) |
+ *
+ * A store read that did not finish — the read switch off, the conta parked or refused, a second
+ * lone id refused, a full root, the 429 limit, the queue's last attempt, no reader bound — leaves
+ * its row untouched: a partial read never raises or resolves the refused-lowering aviso.
  *
  * Not live for the conta ⇒ no aviso read or written: ONE INFO line per decidable non-zero row
  * instead — its count, its sample (ids only) and why the conta is unavailable, if it is — which is
@@ -55,6 +60,7 @@ import {
   indisponibilidadePrecoLi,
   reverContasPrecoLi,
 } from './contasPrecoReconcile';
+import { CONTADOR_LEITURA_PRECO_LI } from './candidatosPrecoReconcile';
 import type { EstadoContaPrecoLi } from './estadoPrecoReconcile';
 import { MOTIVO_RESOLUCAO_RECONCILE_LI } from './fimReconcile';
 import { CONTADOR_ARMA_FALHOU_LI } from './paginaErpReconcile';
@@ -93,7 +99,9 @@ export interface ArgsFimPrecoReconcileLi {
 
 /** One row the price end decides for a conta. */
 export interface CasoDoFimPrecoLi {
-  readonly tipo: typeof TIPO_AVISO.lojaIntegradaPrecoSemErp;
+  readonly tipo:
+    | typeof TIPO_AVISO.lojaIntegradaPrecoSemErp
+    | typeof TIPO_AVISO.lojaIntegradaPrecoNaoBaixado;
   readonly produtos: number;
   readonly params: Readonly<Record<string, number>>;
   readonly amostra: string[];
@@ -111,6 +119,14 @@ export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFi
         semPai: estado.contador('retidosSemPai'),
       },
       amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.retido),
+    });
+  }
+  if (estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0) {
+    casos.push({
+      tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
+      produtos: estado.contador(CONTADOR_LEITURA_PRECO_LI.naoBaixados),
+      params: { baixadosNoErp: estado.contador(CONTADOR_LEITURA_PRECO_LI.baixadosNoErp) },
+      amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.naoBaixado),
     });
   }
   return casos;

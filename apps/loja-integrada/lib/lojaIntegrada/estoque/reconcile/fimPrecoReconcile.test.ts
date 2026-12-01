@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 
-import { chavePrecoSemErpLi } from '../../avisos/avisos';
+import { chavePrecoNaoBaixadoLi, chavePrecoSemErpLi } from '../../avisos/avisos';
 import { CANARIO_ENV_LI, FLUXO_LI, VALVULA_ENV_LI, lerValvula } from '../../core/valvulas';
 import { FakeDb, asDb, increment } from '../../testing/fakeDb';
 import {
@@ -24,7 +24,7 @@ import {
   tabelasDobradasLi,
 } from './contasPrecoReconcile';
 import { carregarEstadosPrecoLi } from './estadoPrecoReconcile';
-import { FimPrecoReconcileLi } from './fimPrecoReconcile';
+import { FimPrecoReconcileLi, casosDoFimPrecoLi } from './fimPrecoReconcile';
 
 const TABELAS_DO_RUN = { normal: 'tab-n', promocional: 'tab-p' };
 const RAIZ = 'sincPrecoLojaIntegrada/C1';
@@ -356,5 +356,117 @@ describe('contasPrecoReconcile — the fold and the re-read', () => {
         conta,
       ).toHaveLength(1);
     }
+  });
+});
+
+describe('the refused-lowering aviso (PR 13-f2): decided only by a FINISHED store read', () => {
+  const NAO_BAIXADO = `avisos/${chavePrecoNaoBaixadoLi('C1')}`;
+  const LIDA = { leituraCompleta: 1, leituraEncerrada: 1, naoBaixados: 2, baixadosNoErp: 1 };
+
+  it('casosDoFimPrecoLi: a finished read adds the row (params exact); without one, only the parents row', async () => {
+    const db = new FakeDb();
+    semearRaiz(db, { ...RETIDOS, ...LIDA }, { 'nao-baixado': ['p9', 'p8'], retido: ['p1'] });
+    const [estado] = (
+      await carregarEstadosPrecoLi(asDb(db), RUN_A, [{ idx: 0, contaId: 'C1' }], {
+        baldes: 'nenhum',
+      })
+    ).values();
+    expect(estado === undefined ? [] : casosDoFimPrecoLi(estado)).toEqual([
+      {
+        tipo: 'lojaIntegradaPrecoSemErp',
+        produtos: 3,
+        params: { ilegiveis: 1, semPai: 1 },
+        amostra: ['p1'],
+      },
+      {
+        tipo: 'lojaIntegradaPrecoNaoBaixado',
+        produtos: 2,
+        params: { baixadosNoErp: 1 },
+        amostra: ['p8', 'p9'],
+      },
+    ]);
+    const semLeitura = new FakeDb();
+    semearRaiz(semLeitura, { ...RETIDOS, leituraEncerrada: 1, naoBaixados: 2 });
+    const [outro] = (
+      await carregarEstadosPrecoLi(asDb(semLeitura), RUN_A, [{ idx: 0, contaId: 'C1' }], {
+        baldes: 'nenhum',
+      })
+    ).values();
+    expect((outro === undefined ? [] : casosDoFimPrecoLi(outro)).map((c) => c.tipo)).toEqual([
+      'lojaIntegradaPrecoSemErp',
+    ]);
+  });
+
+  it('RAISED under `on` and live after a finished read: produtos, baixadosNoErp, the sorted sample; clocked by the run’s start', async () => {
+    const db = new FakeDb();
+    semearConta(db);
+    semearRaiz(db, LIDA, { 'nao-baixado': ['p9', 'p8'] });
+    await fim(db);
+    expect(db.ler(NAO_BAIXADO)).toMatchObject({
+      tipo: 'lojaIntegradaPrecoNaoBaixado',
+      severidade: 'atencao',
+      params: { loja: 'Loja A', produtos: 2, baixadosNoErp: 1, amostra: 'p8, p9' },
+      relogioEvento: INICIO_RUN_RECONCILE_MS * 1000,
+    });
+  });
+
+  it('RESOLVED by a later finished read counting none — only an OPEN row', async () => {
+    const db = new FakeDb();
+    semearConta(db);
+    semearRaiz(db, LIDA, { 'nao-baixado': ['p9'] });
+    await fim(db);
+    semearRaiz(db, { leituraCompleta: 1, leituraEncerrada: 1, naoBaixados: 0 });
+    await fim(db, LIGADO, 86_400_000);
+    expect(db.ler(NAO_BAIXADO)?.resolvidoEm).not.toBeNull();
+    const nenhum = new FakeDb();
+    semearConta(nenhum);
+    semearRaiz(nenhum, { leituraCompleta: 1, leituraEncerrada: 1 });
+    await fim(nenhum);
+    expect(nenhum.escritasEm(NAO_BAIXADO)).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: a read that did NOT finish (ended, interrupted, the switch off) leaves an open row UNTOUCHED, even with lowerings counted', async () => {
+    const casos: readonly Record<string, number>[] = [
+      { leituraEncerrada: 1, leituraInterrompida: 1, naoBaixados: 0 },
+      { leituraEncerrada: 1, chamadasDesligadas: 1 },
+      { leituraEncerrada: 1, raizCheia: 1, naoBaixados: 4 },
+    ];
+    for (const contadores of casos) {
+      const db = new FakeDb();
+      semearConta(db);
+      semearRaiz(db, contadores, { 'nao-baixado': ['p1'] });
+      db.seed(NAO_BAIXADO, {
+        tipo: 'lojaIntegradaPrecoNaoBaixado',
+        conta: 'C1',
+        resolvidoEm: null,
+      });
+      const { log, escritas } = await fim(db);
+      expect(db.escritasEm(NAO_BAIXADO), JSON.stringify(contadores)).toEqual([]);
+      expect(log.linhas).toEqual([]);
+      expect(escritas).toHaveLength(1);
+    }
+  });
+
+  it('not live (dry-run): ONE INFO for a non-zero row, none for zero — nothing written', async () => {
+    const seco = { [VALVULA_ENV_LI.preco]: 'dry-run', [CANARIO_ENV_LI.preco]: '*' };
+    const db = new FakeDb();
+    semearConta(db);
+    semearRaiz(db, LIDA, { 'nao-baixado': ['p9', 'p8'] });
+    const { log } = await fim(db, seco);
+    expect(db.ler(NAO_BAIXADO)).toBeUndefined();
+    expect(
+      log.linhas.map((l) => [l.msg, l.meta.tipo, l.meta.produtos, l.meta.baixadosNoErp]),
+    ).toEqual([
+      [
+        '[loja-integrada/preco] reconcile achado de preço da conta (sem aviso)',
+        'lojaIntegradaPrecoNaoBaixado',
+        2,
+        1,
+      ],
+    ]);
+    const zero = new FakeDb();
+    semearConta(zero);
+    semearRaiz(zero, { leituraCompleta: 1, leituraEncerrada: 1, naoBaixados: 0 });
+    expect((await fim(zero, seco)).log.linhas).toEqual([]);
   });
 });
