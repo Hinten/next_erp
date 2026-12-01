@@ -93,6 +93,29 @@
  * conta's price end ran in the same slice is counted in its `ultimoReconcilePreco` too
  * ({@link EstadoContaPrecoLi.contar}); the aviso that end raised or resolved stands.
  *
+ * ## The store read's state (PR 13-f2)
+ *
+ * The by-id store read (`faseLiPreco.ts`) keeps everything it decides in the ROOT, beside the
+ * counters, so it rides the same last batch as the run document's cursor:
+ *
+ *  - the CURSOR `reconcilePreco` ({@link EstadoContaPrecoLi.cursorPreco}): as the slice read it
+ *    (one off its schema reads as none: the read starts over), or as this slice set it. The root's
+ *    write names it only once this slice set it and the conta's end has not run, so a root the
+ *    store read never touched writes exactly what it wrote before; the end clears it (`null`);
+ *  - the LISTS `execucaoPreco.candidatos` and `.mantidos`
+ *    ({@link EstadoContaPrecoLi.definirListasPreco}), held to their byte bound by the store read
+ *    itself against {@link EstadoContaPrecoLi.bytesDaRaizSemListasPreco} — the root as it will be
+ *    stored with both lists empty, so the stored root is that plus every row, exactly;
+ *  - the non-convergence MEMORY `enviadosPreco`, as the slice read it and never written here
+ *    ({@link EstadoContaPrecoLi.memoriaPreco}: first row per id; a field off its schema reads as
+ *    unreadable, which the store read treats as empty).
+ *
+ * The store read writes NO bucket. It reads them through {@link lerBaldesPrecoLi} (one `getAll`,
+ * nothing marked to write — never the load below, which REPLACES a bucket of another run) or,
+ * when this slice already holds the conta's 32 buckets because an earlier phase loaded them,
+ * through {@link EstadoContaPrecoLi.baldeDeLeituraPreco} — FIRST, since those hold targets the
+ * stored buckets do not have yet.
+ *
  * Next-free, `db` a parameter, every access through a `@delfrance/data/admin/collections` handle.
  * ⚠️ Never name the Admin SDK's multi-document read-and-write call here (`estrutura.test.ts`).
  */
@@ -109,17 +132,23 @@ import {
 import {
   type AlvoSnapshotPrecoLi,
   type AnteriorPrecoLi,
+  type CandidatoPrecoLi,
   type EntradaSnapshotPrecoLi,
+  type EnviadoPrecoLi,
   type ExecucaoContaPrecoLi,
   FLAG_ENTRADA_PRECO_LI,
   MAX_AMOSTRA_AVISO_PRECO_LI,
   type MotivoAmostraPrecoLi,
+  type ReconcileContaPrecoLi,
   type TabelasPrecoLi,
   type UltimoReconcilePrecoLi,
   alvoSnapshotPrecoLiSchema,
   baldeSnapshotEstoqueLi,
+  candidatoPrecoLiSchema,
   entradaSnapshotPrecoLiSchema,
+  enviadoPrecoLiSchema,
   execucaoContaPrecoLiSchema,
+  reconcileContaPrecoLiSchema,
   snapshotPrecoLiSchema,
   ultimoReconcilePrecoLiSchema,
 } from '@delfrance/schemas';
@@ -183,6 +212,26 @@ interface RaizPrecoLi extends DocLidoPrecoLi {
    * that does not name the field keeps of it (module header, "The commit's bytes").
    */
   readonly guardados: ReadonlyMap<string, number>;
+  /**
+   * The store read's cursor (module header, "The store read's state"): as the slice read it
+   * (`null` when absent or off its schema), or as this slice set it.
+   */
+  reconcilePreco: ReconcileContaPrecoLi | null;
+  /** Whether THIS slice set the cursor: only then does the root's write name it. */
+  cursorSujo: boolean;
+  /** The non-convergence memory as the slice read it, first row per id; `'ilegivel'` off its schema. */
+  readonly memoria: ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel';
+}
+
+/**
+ * One snapshot bucket as the store read sees it (module header, "The store read's state"): its id
+ * (`'00'`..`'31'`), whether it is THIS run's, and its entries (none for a bucket of another run,
+ * one off its schema or one absent). Read-only: nothing here is ever written back.
+ */
+export interface BaldeLeituraPrecoLi {
+  readonly id: string;
+  readonly desteRun: boolean;
+  readonly e: ReadonlyMap<string, EntradaSnapshotPrecoLi>;
 }
 
 /** How a pending document is named in a line: the root, or its bucket's id (`'00'`..`'31'`). */
@@ -363,6 +412,19 @@ export class EstadoContaPrecoLi {
     return w === null ? [] : [w];
   }
 
+  /**
+   * The root's fields as its write names them, for a given `execucaoPreco`: the end's two fields
+   * once it ran, else the store read's cursor only when this slice set it (module header, "The
+   * store read's state").
+   */
+  private dadosDaRaiz(execucaoPreco: ExecucaoContaPrecoLi): Record<string, unknown> {
+    const { ultimoReconcilePreco, reconcilePreco, cursorSujo } = this.raiz;
+    let resto: Record<string, unknown> = {};
+    if (ultimoReconcilePreco !== null) resto = { ultimoReconcilePreco, reconcilePreco: null };
+    else if (cursorSujo) resto = { reconcilePreco };
+    return sincPrecoLojaIntegradaCollection.parseMerge({ execucaoPreco, ...resto });
+  }
+
   /** The root's pending write, or `null` when unchanged. */
   private escritaDaRaiz(): Extract<EscritaSincLi, { tipo: 'gravar' }> | null {
     if (!this.raiz.sujo) return null;
@@ -370,12 +432,7 @@ export class EstadoContaPrecoLi {
       tipo: 'gravar',
       ref: this.raiz.ref,
       versao: this.raiz.versao,
-      dados: sincPrecoLojaIntegradaCollection.parseMerge({
-        execucaoPreco: this.raiz.execucaoPreco,
-        ...(this.raiz.ultimoReconcilePreco === null
-          ? {}
-          : { ultimoReconcilePreco: this.raiz.ultimoReconcilePreco, reconcilePreco: null }),
-      }),
+      dados: this.dadosDaRaiz(this.raiz.execucaoPreco),
     };
   }
 
@@ -414,6 +471,81 @@ export class EstadoContaPrecoLi {
   /** The pending BUCKET writes, in bucket order, each WHOLE and parsed. */
   escritasDosBaldes(): EscritaSincLi[] {
     return [...this.baldes.values()].filter((b) => b.sujo).map((b) => this.escritaDoBalde(b));
+  }
+
+  /* ------------------------- the store read's state ------------------------ */
+
+  /** The store read's cursor (module header, "The store read's state"), or `null`. */
+  cursorPreco(): ReconcileContaPrecoLi | null {
+    return this.raiz.reconcilePreco;
+  }
+
+  /**
+   * Sets the store read's cursor, parsed (a `ZodError` for one off its schema): the root's write
+   * names it from now on, until the conta's end clears it.
+   */
+  definirCursorPreco(cursor: ReconcileContaPrecoLi): void {
+    this.raiz.reconcilePreco = reconcileContaPrecoLiSchema.parse(cursor);
+    this.raiz.cursorSujo = true;
+    this.raiz.sujo = true;
+  }
+
+  /** This run's price candidates so far (`execucaoPreco.candidatos`). */
+  candidatosPreco(): readonly CandidatoPrecoLi[] {
+    return this.raiz.execucaoPreco.candidatos;
+  }
+
+  /** This run's kept memory rows so far (`execucaoPreco.mantidos`). */
+  mantidosPreco(): readonly EnviadoPrecoLi[] {
+    return this.raiz.execucaoPreco.mantidos;
+  }
+
+  /**
+   * Replaces both lists, each row parsed (a `ZodError` for one off its schema). Their rules — one
+   * row per id, never an id in both, the byte bound — are the store read's
+   * (`candidatosPrecoReconcile.ts`).
+   */
+  definirListasPreco(listas: {
+    readonly candidatos: readonly CandidatoPrecoLi[];
+    readonly mantidos: readonly EnviadoPrecoLi[];
+  }): void {
+    this.raiz.execucaoPreco = {
+      ...this.raiz.execucaoPreco,
+      candidatos: candidatoPrecoLiSchema.array().parse(listas.candidatos),
+      mantidos: enviadoPrecoLiSchema.array().parse(listas.mantidos),
+    };
+    this.raiz.sujo = true;
+  }
+
+  /** The non-convergence memory as the slice read it (module header), or `'ilegivel'`. */
+  memoriaPreco(): ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel' {
+    return this.raiz.memoria;
+  }
+
+  /**
+   * The bucket `id` this slice holds in memory, as a read-only view (module header, "The store
+   * read's state"), or `undefined` when the slice did not load the buckets. Always this run's: the
+   * load replaced any other.
+   */
+  baldeDeLeituraPreco(id: string): BaldeLeituraPrecoLi | undefined {
+    const balde = this.baldes.get(id);
+    return balde === undefined ? undefined : { id, desteRun: true, e: balde.e };
+  }
+
+  /**
+   * The ROOT as Firestore will STORE it once its pending write lands with BOTH store-read lists
+   * empty (module header, "The store read's state") — whether anything is pending yet or not — by
+   * the storage formula: the write's fields, plus every other field the slice read on the root. An
+   * array stores as the sum of its values, so the root as stored is this plus every row of
+   * `candidatos` and `mantidos`, exactly ({@link bytesDaRaizPendente}).
+   */
+  bytesDaRaizSemListasPreco(): number {
+    const dados = this.dadosDaRaiz({ ...this.raiz.execucaoPreco, candidatos: [], mantidos: [] });
+    let bytes = bytesDoDocumentoLi(this.raiz.ref.path, dados);
+    for (const [campo, guardado] of this.raiz.guardados) {
+      if (!Object.hasOwn(dados, campo)) bytes += guardado;
+    }
+    return bytes;
   }
 
   /** The writes of every document changed in memory: the root's, then the buckets' (module header). */
@@ -560,6 +692,59 @@ export function conterDocumentosPrecoLi(
   }
 }
 
+/**
+ * The store read's buckets `ids` of `contaId` (module header, "The store read's state"), in ONE
+ * `getAll`, READ-ONLY: a bucket of THIS run with its entries; any other — another run's, one off
+ * its schema, one absent — with `desteRun: false` and no entry. Nothing is marked to write, and an
+ * empty `ids` reads nothing.
+ */
+export async function lerBaldesPrecoLi(
+  db: Firestore,
+  contaId: string,
+  execucaoId: string,
+  ids: readonly string[],
+): Promise<Map<string, BaldeLeituraPrecoLi>> {
+  const saida = new Map<string, BaldeLeituraPrecoLi>();
+  if (ids.length === 0) return saida;
+  const snaps = await db.getAll(
+    ...ids.map((id) => snapshotPrecoLiCollection.docRef(db, { integracaoId: contaId }, id)),
+  );
+  ids.forEach((id, n) => {
+    const snap = snaps[n];
+    if (snap === undefined) throw new TypeError('reconcile: getAll sem um balde de preço');
+    const lido = snapshotPrecoLiSchema.safeParse(snap.exists ? snap.data() : undefined);
+    const e = new Map<string, EntradaSnapshotPrecoLi>();
+    const desteRun = lido.success && lido.data.execucaoId === execucaoId;
+    if (lido.success && desteRun) {
+      for (const [idLi, entrada] of Object.entries(lido.data.e)) {
+        if (baldeSnapshotEstoqueLi(idLi) === id) e.set(idLi, entrada);
+      }
+    }
+    saida.set(id, { id, desteRun, e });
+  });
+  return saida;
+}
+
+/** The root's stored cursor, or `null` when absent or off its schema (module header). */
+function cursorLido(bruto: Readonly<Record<string, unknown>>): ReconcileContaPrecoLi | null {
+  const lido = reconcileContaPrecoLiSchema
+    .nullable()
+    .safeParse(Object.hasOwn(bruto, 'reconcilePreco') ? bruto.reconcilePreco : null);
+  return lido.success ? lido.data : null;
+}
+
+/** The root's stored memory, first row per id, or `'ilegivel'` off its schema (module header). */
+function memoriaLida(
+  bruto: Readonly<Record<string, unknown>>,
+): ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel' {
+  const valor = Object.hasOwn(bruto, 'enviadosPreco') ? bruto.enviadosPreco : undefined;
+  const lido = enviadoPrecoLiSchema.array().safeParse(valor ?? []);
+  if (!lido.success) return 'ilegivel';
+  const memoria = new Map<string, EnviadoPrecoLi>();
+  for (const linha of lido.data) if (!memoria.has(linha.i)) memoria.set(linha.i, linha);
+  return memoria;
+}
+
 /** Whether the buckets are loaded with the roots (`todos`) or not (`nenhum`). */
 export type BaldesDoCarregamentoPrecoLi = 'todos' | 'nenhum';
 
@@ -695,6 +880,9 @@ export async function carregarEstadosPrecoLi(
           guardados: new Map(
             Object.entries(bruto).map(([campo, valor]) => [campo, bytesDoCampoLi(campo, valor)]),
           ),
+          reconcilePreco: cursorLido(bruto),
+          cursorSujo: false,
+          memoria: memoriaLida(bruto),
         },
         baldes: porConta.get(conta.contaId) ?? new Map(),
       }),
