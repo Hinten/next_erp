@@ -21,7 +21,9 @@
  * ## One unit
  *
  *  1. The conta's root (the slice's shared load): not priced by this run, its price arm already
- *     failed, or its read already ended ⇒ the next conta, with no context and no line.
+ *     failed, its parents phase not concluded (no `paisConcluido`: a failure contained on the
+ *     queue's last attempt left targets missing, so no read of it could finish), or its read
+ *     already ended ⇒ the next conta, with no context and no line.
  *  2. The budget: one call's worst case (`orcamentoPrecoReconcile.ts`), else the slice ends.
  *  3. The context FIRST (above); a refusal ends the conta's read (counted under the stock store
  *     phase's names, one WARNING — none for the switch, whose line the context wrote).
@@ -135,6 +137,7 @@ import {
   cabeLeituraPrecoReconcileLi,
 } from './orcamentoPrecoReconcile';
 import { CONTADOR_ARMA_FALHOU_LI, classeDaFalhaLi } from './paginaErpReconcile';
+import { CONTADOR_PAIS_CONCLUIDO_LI } from './paisPrecoReconcile';
 
 const TAG = '[loja-integrada/preco] reconcile';
 
@@ -226,6 +229,7 @@ export class FaseLiPrecoReconcileLi {
     if (
       estado === null ||
       estado.contador(CONTADOR_ARMA_FALHOU_LI) > 0 ||
+      estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) === 0 ||
       estado.contador(C.leituraEncerrada) > 0
     ) {
       return { tipo: 'conta-encerrada' };

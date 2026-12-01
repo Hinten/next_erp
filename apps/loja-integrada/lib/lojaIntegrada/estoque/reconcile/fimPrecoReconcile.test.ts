@@ -361,7 +361,15 @@ describe('contasPrecoReconcile — the fold and the re-read', () => {
 
 describe('the refused-lowering aviso (PR 13-f2): decided only by a FINISHED store read', () => {
   const NAO_BAIXADO = `avisos/${chavePrecoNaoBaixadoLi('C1')}`;
-  const LIDA = { leituraCompleta: 1, leituraEncerrada: 1, naoBaixados: 2, baixadosNoErp: 1 };
+  // A finished read follows a concluded parents phase: the end decides the row only after both.
+  const LIDA = {
+    paisConcluido: 1,
+    leituraCompleta: 1,
+    leituraEncerrada: 1,
+    naoBaixados: 2,
+    baixadosNoErp: 1,
+  };
+  const LIDA_SEM_RECUSA = { paisConcluido: 1, leituraCompleta: 1, leituraEncerrada: 1 };
 
   it('casosDoFimPrecoLi: a finished read adds the row (params exact); without one, only the parents row', async () => {
     const db = new FakeDb();
@@ -415,21 +423,59 @@ describe('the refused-lowering aviso (PR 13-f2): decided only by a FINISHED stor
     semearConta(db);
     semearRaiz(db, LIDA, { 'nao-baixado': ['p9'] });
     await fim(db);
-    semearRaiz(db, { leituraCompleta: 1, leituraEncerrada: 1, naoBaixados: 0 });
+    semearRaiz(db, { ...LIDA_SEM_RECUSA, naoBaixados: 0 });
     await fim(db, LIGADO, 86_400_000);
     expect(db.ler(NAO_BAIXADO)?.resolvidoEm).not.toBeNull();
     const nenhum = new FakeDb();
     semearConta(nenhum);
-    semearRaiz(nenhum, { leituraCompleta: 1, leituraEncerrada: 1 });
+    semearRaiz(nenhum, LIDA_SEM_RECUSA);
     await fim(nenhum);
     expect(nenhum.escritasEm(NAO_BAIXADO)).toEqual([]);
   });
 
+  it('⚠️ a finished read over a conta whose parents phase never concluded it (no `paisConcluido`) decides NO row: an OPEN aviso neither read nor written — ⚠️ NEAR-MISS with it, the same zero count resolves the row', async () => {
+    const aberto = async (paisConcluido: boolean) => {
+      const db = new FakeDb();
+      semearConta(db);
+      semearRaiz(db, LIDA, { 'nao-baixado': ['p9'] });
+      await fim(db);
+      expect(db.ler(NAO_BAIXADO)?.resolvidoEm).toBeNull();
+      const lida = paisConcluido ? LIDA_SEM_RECUSA : { leituraCompleta: 1, leituraEncerrada: 1 };
+      semearRaiz(db, { ...lida, naoBaixados: 0 });
+      const lidas = db.leituras.length;
+      const escritas = db.escritasEm(NAO_BAIXADO).length;
+      const estado = (
+        await carregarEstadosPrecoLi(asDb(db), RUN_A, [{ idx: 0, contaId: 'C1' }], {
+          baldes: 'nenhum',
+        })
+      ).get('C1');
+      await fim(db, LIGADO, 86_400_000);
+      return {
+        casos: estado === undefined ? null : casosDoFimPrecoLi(estado).map((c) => c.tipo),
+        lido: db.leituras.slice(lidas).includes(NAO_BAIXADO),
+        escrito: db.escritasEm(NAO_BAIXADO).length > escritas,
+        resolvido: db.ler(NAO_BAIXADO)?.resolvidoEm != null,
+      };
+    };
+    expect(await aberto(false)).toEqual({
+      casos: [],
+      lido: false,
+      escrito: false,
+      resolvido: false,
+    });
+    expect(await aberto(true)).toEqual({
+      casos: ['lojaIntegradaPrecoSemErp', 'lojaIntegradaPrecoNaoBaixado'],
+      lido: true,
+      escrito: true,
+      resolvido: true,
+    });
+  });
+
   it('⚠️ NEAR-MISS: a read that did NOT finish (ended, interrupted, the switch off) leaves an open row UNTOUCHED, even with lowerings counted', async () => {
     const casos: readonly Record<string, number>[] = [
-      { leituraEncerrada: 1, leituraInterrompida: 1, naoBaixados: 0 },
-      { leituraEncerrada: 1, chamadasDesligadas: 1 },
-      { leituraEncerrada: 1, raizCheia: 1, naoBaixados: 4 },
+      { paisConcluido: 1, leituraEncerrada: 1, leituraInterrompida: 1, naoBaixados: 0 },
+      { paisConcluido: 1, leituraEncerrada: 1, chamadasDesligadas: 1 },
+      { paisConcluido: 1, leituraEncerrada: 1, raizCheia: 1, naoBaixados: 4 },
     ];
     for (const contadores of casos) {
       const db = new FakeDb();
@@ -466,7 +512,7 @@ describe('the refused-lowering aviso (PR 13-f2): decided only by a FINISHED stor
     ]);
     const zero = new FakeDb();
     semearConta(zero);
-    semearRaiz(zero, { leituraCompleta: 1, leituraEncerrada: 1, naoBaixados: 0 });
+    semearRaiz(zero, { ...LIDA_SEM_RECUSA, naoBaixados: 0 });
     expect((await fim(zero, seco)).log.linhas).toEqual([]);
   });
 });

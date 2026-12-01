@@ -28,11 +28,13 @@
  * | Aviso | Count | Params | Decidable when |
  * | --- | --- | --- | --- |
  * | `lojaIntegradaPrecoSemErp` | `retidos` | `loja`, `produtos`, `ilegiveis`, `semPai`, `amostra` | the parents phase finished the conta (`paisConcluido`) |
- * | `lojaIntegradaPrecoNaoBaixado` | `naoBaixados` | `loja`, `produtos`, `baixadosNoErp`, `amostra` | the by-id store read FINISHED (`leituraCompleta`, `faseLiPreco.ts`) |
+ * | `lojaIntegradaPrecoNaoBaixado` | `naoBaixados` | `loja`, `produtos`, `baixadosNoErp`, `amostra` | the parents phase AND the by-id store read both finished (`paisConcluido`, `leituraCompleta`, `faseLiPreco.ts`) |
  *
  * A store read that did not finish — the read switch off, the conta parked or refused, a second
  * lone id refused, a full root, the 429 limit, the queue's last attempt, no reader bound — leaves
- * its row untouched: a partial read never raises or resolves the refused-lowering aviso.
+ * its row untouched: a partial read never raises or resolves the refused-lowering aviso. Nor does
+ * a read over targets the parents phase never completed (no `paisConcluido`): the store read never
+ * starts for such a conta, and this end does not trust a finished read without it either.
  *
  * Not live for the conta ⇒ no aviso read or written: ONE INFO line per decidable non-zero row
  * instead — its count, its sample (ids only) and why the conta is unavailable, if it is — which is
@@ -110,7 +112,8 @@ export interface CasoDoFimPrecoLi {
 /** The rows a conta's counters can decide (module header's table). Pure. */
 export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFimPrecoLi[] {
   const casos: CasoDoFimPrecoLi[] = [];
-  if (estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) > 0) {
+  const paisConcluido = estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) > 0;
+  if (paisConcluido) {
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoSemErp,
       produtos: estado.contador('retidos'),
@@ -121,7 +124,8 @@ export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFi
       amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.retido),
     });
   }
-  if (estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0) {
+  // The refused lowerings compare the store with the parents phase's targets: both must be whole.
+  if (paisConcluido && estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0) {
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
       produtos: estado.contador(CONTADOR_LEITURA_PRECO_LI.naoBaixados),

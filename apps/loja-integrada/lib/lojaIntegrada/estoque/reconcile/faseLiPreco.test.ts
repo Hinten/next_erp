@@ -93,13 +93,18 @@ interface OpcoesCenario {
   readonly entradas?: Readonly<Record<string, EntradaSnapshotPrecoLi>>;
   readonly raiz?: Readonly<DocData>;
   readonly contadores?: Readonly<Record<string, number>>;
+  /** `false`: the parents phase never concluded the conta (no `paisConcluido` in its root). */
+  readonly paisConcluido?: false;
   /** Buckets written by ANOTHER run. */
   readonly outros?: readonly string[];
   /** The credential's fields, or `false` for none at all. */
   readonly credencial?: Readonly<DocData> | false;
 }
 
-/** One priced conta at `li-preco`: its conta, credential, price root and 32 buckets. */
+/**
+ * One priced conta at `li-preco`, as the parents phase leaves it (`paisConcluido`): its conta,
+ * credential, price root and 32 buckets.
+ */
 function cenario(o: OpcoesCenario = {}): FakeDb {
   __resetAllReadCaches();
   const db = new FakeDb();
@@ -110,7 +115,10 @@ function cenario(o: OpcoesCenario = {}): FakeDb {
       execucaoId: RUN_A,
       tabelas: TABELAS,
       amostras: {},
-      contadores: { ...(o.contadores ?? {}) },
+      contadores: {
+        ...(o.paisConcluido === false ? {} : { paisConcluido: 1 }),
+        ...(o.contadores ?? {}),
+      },
       candidatos: [],
       mantidos: [],
     },
@@ -247,6 +255,7 @@ describe('the context FIRST', () => {
     expect(m.sink.linhas.map((l) => l.campos.evento)).toEqual(['chamada-bloqueada']);
     expect(m.log.linhas).toEqual([]);
     expect(m.e().raiz.execucaoPreco.contadores).toEqual({
+      paisConcluido: 1,
       chamadasDesligadas: 1,
       leituraEncerrada: 1,
     });
@@ -290,6 +299,32 @@ describe('the context FIRST', () => {
     expect(await m.correr()).toEqual([{ tipo: 'conta-encerrada' }]);
     expect(fake.leituras).toEqual([RAIZ]);
     expect(m.sink.linhas).toEqual([]);
+  });
+
+  it('⚠️ a conta whose parents phase never concluded it (no `paisConcluido`: a failure contained on the last attempt left targets missing): NO context, no call, no read past the root, never a finished read — ⚠️ NEAR-MISS concluded, the same buckets are read to the end', async () => {
+    // 1024 has its target; 1056, in the same bucket, has none.
+    const entradas = { '1024': v('a'), '1056': v('b', null) };
+    for (const chave of ['on', 'off']) {
+      const fake = cenario({ entradas, paisConcluido: false });
+      const loja = lojaCom([1024]);
+      const m = montar(fake, loja, { ambiente: { [CHAMADAS_ENV_LI]: chave } });
+      await m.estadoDe();
+      const lidas = fake.leituras.length;
+      expect(await m.correr(), chave).toEqual([{ tipo: 'conta-encerrada' }]);
+      expect(fake.leituras.slice(lidas), chave).toEqual([]);
+      expect(m.sink.linhas, chave).toEqual([]);
+      expect(m.log.linhas, chave).toEqual([]);
+      expect(loja.requisicoes, chave).toEqual([]);
+      expect(m.n(C.leituraCompleta), chave).toBe(0);
+      expect(m.cursor(), chave).toBeNull();
+    }
+    const fake = cenario({ entradas });
+    const loja = lojaCom([1024]);
+    const m = montar(fake, loja);
+    expect(await m.correr()).toEqual([{ tipo: 'unidade' }, { tipo: 'conta-encerrada' }]);
+    expect(loja.pedidos()).toEqual([[1024]]);
+    expect(m.n(C.semAlvo)).toBe(1);
+    expect(m.n(C.leituraCompleta)).toBe(1);
   });
 
   it('a parked, an inactive, a gone conta and a missing or corrupt credential: the stock names, ONE WARNING each, no call', async () => {

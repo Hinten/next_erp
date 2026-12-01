@@ -622,6 +622,47 @@ describe('lowerings', () => {
       expect(contadoresDe(m, RAIZ_A)[C.leituraCompleta]).toBeUndefined();
     },
   );
+
+  it(
+    '⚠️ a conta whose PARENTS phase failed on the queue’s last attempt (a Firestore failure, contained) is never read: no request for its ids, its targets incomplete, an OPEN refused-lowering aviso neither read nor written — the other conta is read whole',
+    { timeout: 30_000 },
+    async () => {
+      const { m, loja } = mundo(PRECO_ON, { linhas: ACIMA });
+      const chave = `avisos/${chavePrecoNaoBaixadoLi(CONTA_PRECO_A)}`;
+      m.fake.seed(chave, {
+        tipo: 'lojaIntegradaPrecoNaoBaixado',
+        conta: CONTA_PRECO_A,
+        resolvidoEm: null,
+      });
+      // Only the parents phase reads this parent (it has no link): its one masked read fails.
+      m.fake.falharLeitura('produtos/pai-b', grpc(14, 'indisponível (inventado)'));
+      const r = await cadeia(m, {
+        extra: {
+          lerPrecosPorIdLi,
+          fetch: fetchComposto(m, loja),
+          tentativa: TASK_MAX_ATTEMPTS - 1,
+        },
+      });
+      expect(r.erro).toBeNull();
+      expect(r.resultados.at(-1)).toEqual({ kind: 'encerrado' });
+      expect(
+        m.log.linhas
+          .filter((l) => l.nivel === 'error')
+          .map((l) => [l.meta.motivo, l.meta.fase, l.meta.contaId]),
+      ).toEqual([['tentativas-esgotadas', 'pais-preco', CONTA_PRECO_A]]);
+      expect(loja.pedidos()).toEqual([IDS_B]);
+      const a = contadoresDe(m, RAIZ_A);
+      expect(a).toMatchObject({ tentativasEsgotadas: 1 });
+      expect([a.paisConcluido, a[C.leituraCompleta], a[C.pedidos]]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(m.fake.leituras.includes(chave)).toBe(false);
+      expect(m.fake.escritasEm(chave)).toEqual([]);
+      expect(contadoresDe(m, RAIZ_B)).toMatchObject({ paisConcluido: 1, [C.leituraCompleta]: 1 });
+    },
+  );
 });
 
 /* -------------------------------------------------------------------------- */

@@ -550,7 +550,8 @@ and raises or resolves no price aviso (its end still writes `ultimoReconcilePrec
 phase and the price end follow the same rule per conta; a failure a retry may change — the load
 of the conta's price state included — is checkpointed at the same `seq` and rethrown, and on the
 queue's last attempt contained the same way (`tentativas-esgotadas`; a conta whose state never
-loaded has nothing to count it on, and its end decides no aviso). ⚠️ A price failure never
+loaded has nothing to count it on, and its end decides no aviso; a conta whose parents phase ended
+that way has no `paisConcluido`, so its store read never starts). ⚠️ A price failure never
 releases the lease: the stock end and the release always run. The one read outside that rule is
 the ERP phase's price-state load, which belongs to the walk's own reads as the stock state's does:
 its Firestore failure is the walk's. The arm's returned counters are validated with its entries,
@@ -596,7 +597,8 @@ slices. The price end:
   which is what a dry-run review reads;
 - since PR 13-f2, the aviso `lojaIntegradaPrecoNaoBaixado` (count `naoBaixados`; params
   `produtos`, `baixadosNoErp`, `amostra`) under the same gate, clock and INFO rule, decidable only
-  for a conta whose by-id store read FINISHED (`leituraCompleta`, section 15): a read that stopped
+  for a conta whose parents phase AND by-id store read both FINISHED (`paisConcluido` and
+  `leituraCompleta`, section 15): a read that stopped
   anywhere — the switch off, the conta parked or refused, interrupted, the root full, the 429
   limit, the last attempt, no reader bound — leaves the row untouched.
 
@@ -734,8 +736,10 @@ decision that needs a finished read is taken.
 
 1. The conta's root, from the slice's shared root load (the one the price end uses, `'nenhum'`: no
    bucket; a conta the slice already loaded with its buckets keeps them). Not priced by this run,
-   its price arm already failed (`armaFalhou`) or its read already over (`leituraEncerrada`) ⇒ the
-   next conta, with no context and no line.
+   its price arm already failed (`armaFalhou`), its parents phase not concluded (no
+   `paisConcluido`: a failure contained on the queue's last attempt left targets missing, so no
+   read of it could finish) or its read already over (`leituraEncerrada`) ⇒ the next conta, with
+   no context and no line.
 2. The budget: one call's worst case (`chamadaPreco`, below), else the slice ends.
 3. The context FIRST, once per conta per slice: its first act is the read switch — off (every
    environment until the window) ⇒ its ONE `chamada-bloqueada` line, `chamadasDesligadas`, the
