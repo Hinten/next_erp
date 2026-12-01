@@ -247,12 +247,12 @@ export class FaseLiPrecoReconcileLi {
     const { perguntas, passados } = lote;
     if (perguntas.length === 0) return this.concluir(conta, estado, cursor, passados);
 
+    // ONE call, with the context's client and nothing else (module header).
+    const { lerPrecosPorIdLi } = this.args.deps;
+    const ids = perguntas.map((p) => p.idLi);
     let dados: LeituraSetPrecoLi;
     try {
-      const resposta = await this.args.deps.lerPrecosPorIdLi(
-        contexto.cliente,
-        perguntas.map((p) => p.idLi),
-      );
+      const resposta = await lerPrecosPorIdLi(contexto.cliente, ids);
       dados = resposta.dados;
     } catch (err) {
       const passo = await this.tratarFalha(conta, estado, contexto, err, {
