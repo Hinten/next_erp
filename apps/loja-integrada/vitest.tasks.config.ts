@@ -180,6 +180,11 @@ import { defineConfig } from 'vitest/config';
 //     at a time and the conta is gone at its teardown, which keeps the stock suite's exact
 //     `run.contas` assertion true. So a suite that seeds a conta with a depósito and a normal tabela
 //     deletes it before it ends, like any conta with a depósito.
+// Since PR 13-f2 the same rule set is kept by
+// `lib/lojaIntegrada/estoque/reconcile/reconcilePrecoLeitura.tasks.test.ts`, the price arm's by-id
+// STORE read driven IN PROCESS: the read switch `on` as a PARAMETER only, the package's own reader
+// bound, a scripted store as `deps.fetch` (the dispatched runs of this lane still stop at the
+// switch); its conta also holds a credential, deleted with the conta.
 //
 // Each file's `beforeEach` deletes what it reads, because the files
 // share one emulator and run one at a time (`fileParallelism: false`).
