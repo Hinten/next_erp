@@ -103,6 +103,11 @@ export const LOTE_MAXIMO_PRECO_LI = MAX_IDS_SET_PRECO_LI;
 /** How many consecutive buckets one read-only load fetches. */
 export const JANELA_BALDES_LEITURA_PRECO_LI = 4;
 
+/** The most bucket loads one batch can need: every bucket, a window at a time. */
+export const CARGAS_DE_BALDES_POR_LOTE_PRECO_LI = Math.ceil(
+  BALDES_SNAPSHOT_ESTOQUE_LI / JANELA_BALDES_LEITURA_PRECO_LI,
+);
+
 /** The anomaly bound's floor (module header). */
 export const MINIMO_LEITURA_SUSPEITA_PRECO_LI = 50;
 
@@ -198,6 +203,11 @@ export function cursorDoRunPrecoLi(
 /** Whether the cursor says the read is done (past the last bucket). */
 export function leituraTerminadaPrecoLi(c: ReconcileContaPrecoLi): boolean {
   return c.balde >= BALDES_SNAPSHOT_ESTOQUE_LI;
+}
+
+/** The cursor of a FINISHED read: past the last bucket, nothing of it settled. */
+export function cursorConcluidoPrecoLi(c: ReconcileContaPrecoLi): ReconcileContaPrecoLi {
+  return { ...c, balde: BALDES_SNAPSHOT_ESTOQUE_LI, apos: null };
 }
 
 /* -------------------------------------------------------------------------- */
