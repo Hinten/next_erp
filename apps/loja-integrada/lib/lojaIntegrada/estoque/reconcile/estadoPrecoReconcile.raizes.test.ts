@@ -101,7 +101,7 @@ describe('cabeRaizNoLotePrecoLi — the roots’ hand-off', () => {
 
   it('at the DEFAULT bounds, a store-read unit fits beside three pending roots each near the per-document bound — ⚠️ NEAR-MISS beside a fourth it hands off', async () => {
     const db = new FakeDb();
-    const grandes = ['G1', 'G2', 'G3', 'G4'];
+    const grandes = ['GR1', 'GR2', 'GR3', 'GR4'];
     for (const conta of grandes) semearRaizGrande(db, conta, 800);
     semear(db, 'C5');
     const estados = await carregar(db, [...grandes, 'C5']);
