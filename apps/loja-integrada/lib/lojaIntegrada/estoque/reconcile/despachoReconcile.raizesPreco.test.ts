@@ -11,9 +11,10 @@
  *    every commit's price documents within it, the run ended, every conta's read and end done,
  *    nothing abandoned, and every root as the same run leaves it in one slice at the default share;
  *  - the boundary of both checks with its near-miss — exactly the share fits, one byte under hands
- *    off: in `li-preco` before the second conta's read, and in `fim` in the two-conta GOLDEN world
- *    carrying both arms (`testing/reconcilePrecoLi.ts`, imported, never edited), where the conta
- *    handed off keeps its stock and price ends together in the next slice;
+ *    off: in `li-preco` before the second conta's context, and in `fim` in the two-conta GOLDEN
+ *    world carrying both arms (`testing/reconcilePrecoLi.ts`, imported, never edited), where the
+ *    conta handed off keeps its stock and price ends together in the next slice and every document
+ *    and stock enqueue comes out as the one-slice run leaves it, but for the two end stamps;
  *  - a share no second root fits beside the first, and one no root fits at all: every slice still
  *    ends ONE unit (no livelock).
  *
@@ -435,6 +436,9 @@ describe('the boundary: exactly the share fits, one byte under hands off', () =>
       ]);
       expect(fatiaAcima?.pedidos.filter((id) => idsDaSegunda.includes(id))).toEqual([]);
       expect(fatiaAcima?.escritas.filter((e) => e.caminho === raizDe('conta-2'))).toEqual([]);
+      // Weighed BEFORE its context (module header of `faseLiPreco.ts`, step 2 before step 3): of
+      // the second conta, the slice read only its root — no conta, no credential, no bucket.
+      expect(acima.fake.leituras.filter((p) => p.includes('conta-2'))).toEqual([raizDe('conta-2')]);
       expect(acima.fake.ler(CAMINHO_RUN_RECONCILE_LI)).toMatchObject({
         fasePreco: 'li-preco',
         idxConta: 1,
@@ -525,13 +529,40 @@ describe('the boundary: exactly the share fits, one byte under hands off', () =>
       expect(loteQueGravou(depois, RAIZ_B, 'ultimoReconcilePreco')).toBe(estoqueB);
       // The hand-off is the byte check's: the slice that ran it still had its time.
       expect(acima.m.log.linhas.filter((l) => l.nivel !== 'info')).toEqual([]);
-      for (const f of fatiasAcima) {
-        expect(bytesDePreco(ultimoLote(f.escritas))).toBeLessThanOrEqual(exato - 1);
-      }
+      // The second conta's end was weighed against exactly what rode the first slice's commit:
+      // its price writes but that conta's own root are the one-slice run's `pendentes`, and the
+      // next slice writes that root alone.
+      expect(bytesDePreco(ultimoLote(antes.escritas).filter((e) => e.caminho !== RAIZ_B))).toBe(
+        pendentes,
+      );
+      expect(depois.escritas.filter((e) => ehDePreco(e.caminho)).map((e) => e.caminho)).toEqual([
+        RAIZ_B,
+      ]);
       const leituraB = acima.m.fake.ler(RAIZ_B)?.ultimoReconcilePreco as DocData | undefined;
       expect(
         (leituraB?.contadores as Record<string, number> | undefined)?.[C.leituraCompleta],
       ).toBe(1);
+      // The hand-off moves no outcome: the first conta's documents as the one-slice run leaves
+      // them, the second's too but for its two end stamps — the next slice's clock, one
+      // continuation later — and the same stock enqueues across the slices.
+      for (const caminho of [RAIZ_A, ESTOQUE_A]) {
+        expect(acima.m.fake.ler(caminho), caminho).toEqual(base.m.fake.ler(caminho));
+      }
+      for (const [caminho, campo] of [
+        [RAIZ_B, 'ultimoReconcilePreco'],
+        [ESTOQUE_B, 'ultimoReconcile'],
+      ] as const) {
+        const doBase = base.m.fake.ler(caminho) ?? {};
+        const fim = doBase[campo] as DocData | undefined;
+        if (fim === undefined) throw new Error(`${caminho} sem ${campo}`);
+        expect(acima.m.fake.ler(caminho), caminho).toEqual({
+          ...doBase,
+          [campo]: { ...fim, concluidoEmMs: Number(fim.concluidoEmMs) + acima.m.entreFatiasMs },
+        });
+      }
+      expect(fatiasAcima.flatMap((f) => f.filaEstoque)).toEqual(
+        fatiasBase.flatMap((f) => f.filaEstoque),
+      );
     },
   );
 });

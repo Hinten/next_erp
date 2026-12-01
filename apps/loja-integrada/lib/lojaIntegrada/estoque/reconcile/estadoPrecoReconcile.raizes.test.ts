@@ -72,9 +72,65 @@ function estado(estados: ReadonlyMap<string, EstadoContaPrecoLi>, conta: string)
 const LEITURA = { leitura: true, maximoDocumento: MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI };
 const FIM = { leitura: false, maximoDocumento: MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI };
 
+/**
+ * A price root of THIS run for `conta`, pending, whose candidates list holds `linhas` rows of a
+ * long invented produto id each — a root that grew with the store towards the per-document bound.
+ */
+function semearRaizGrande(db: FakeDb, conta: string, linhas: number): void {
+  db.seed(raiz(conta), {
+    execucaoPreco: {
+      execucaoId: RUN_A,
+      tabelas: TABELAS,
+      amostras: {},
+      contadores: {},
+      candidatos: Array.from({ length: linhas }, (_, k) => ({
+        i: String(1001 + k),
+        p: `${conta}-${String(k).padStart(4, '0')}-${'x'.repeat(1_000)}`,
+        d: 1,
+        h: '1111:0:1:0',
+      })),
+      mantidos: [],
+    },
+  });
+}
+
 describe('cabeRaizNoLotePrecoLi — the roots’ hand-off', () => {
-  it('the bounds it weighs by: one root’s worst case is the per-document bound, and a lone root fits the default share', () => {
+  it('the bounds it weighs by: the per-document bound sits under the commit’s price share', () => {
     expect(MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI).toBeLessThan(MAX_BYTES_PRECO_LOTE_RECONCILE_LI);
+  });
+
+  it('at the DEFAULT bounds, a store-read unit fits beside three pending roots each near the per-document bound — ⚠️ NEAR-MISS beside a fourth it hands off', async () => {
+    const db = new FakeDb();
+    const grandes = ['G1', 'G2', 'G3', 'G4'];
+    for (const conta of grandes) semearRaizGrande(db, conta, 800);
+    semear(db, 'C5');
+    const estados = await carregar(db, [...grandes, 'C5']);
+    const padrao = {
+      leitura: true,
+      maximoDocumento: MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
+      orcamento: MAX_BYTES_PRECO_LOTE_RECONCILE_LI,
+    };
+    // The world under test: each pending root near its bound, never past it.
+    const bytes = grandes.map((conta) => {
+      estado(estados, conta).contar('validos');
+      return estado(estados, conta).bytesPendentes();
+    });
+    for (const b of bytes) {
+      expect(b).toBeLessThanOrEqual(MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI);
+      expect(b).toBeGreaterThan(MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI * 0.9);
+    }
+    const [b1 = 0, b2 = 0, b3 = 0] = bytes;
+    // Only three pending: the fourth root loaded, unchanged.
+    const soTres = await carregar(db, [...grandes, 'C5']);
+    for (const conta of grandes.slice(0, 3)) estado(soTres, conta).contar('validos');
+    expect(cabeRaizNoLotePrecoLi(soTres.values(), 'C5', padrao)).toEqual({
+      cabe: true,
+      pendentes: b1 + b2 + b3,
+    });
+    expect(cabeRaizNoLotePrecoLi(estados.values(), 'C5', padrao)).toEqual({
+      cabe: false,
+      pendentes: bytes.reduce((a, b) => a + b, 0),
+    });
   });
 
   it('NOTHING pending ⇒ the unit runs whatever the bounds (the progress rule) — ⚠️ NEAR-MISS one pending write and a zero share hands off', async () => {
