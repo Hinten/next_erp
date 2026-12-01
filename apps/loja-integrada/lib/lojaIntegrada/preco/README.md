@@ -585,8 +585,10 @@ seeded produtos and no token saved:
   `leituraCompleta`, `leituraSuspeita`, and a sample of the `diferença de preço na loja` lines.
   Pass: `leituraCompleta: 1` for every priced conta, not-found plus unanswered near zero (no
   `leitura-suspeita` ERROR) and no `id-recusado` ERROR. Otherwise stop before the price valve
-  reaches `on`: a persistent id is named in its ERROR line. Record the root's size and each
-  slice's write units (the dominant cost term). Until the window, staging's nightly ends `li-preco`
+  reaches `on`: a persistent id is named in its ERROR line. Record the root's size, each
+  slice's write units (the dominant cost term) and the largest end-of-slice commit's price bytes,
+  with the slices `li-preco` and `fim` took (no `lote-preco-excedido` ERROR expected: the roots are
+  held to the share by the hand-off, section 18). Until the window, staging's nightly ends `li-preco`
   at the switch (section 14);
 - at `dry-run` with the read switch on, a whole-catalogue reprice is one deciding GET per linked
   child on the price queue (reads only, one at a time, for hours on a large catalogue): keep it in
@@ -692,9 +694,11 @@ staging measurements (section 14), and so is the commit they ride: Firestore ref
 documents of one commit are held to 4 MiB together and to 900 000 bytes each as stored (the root
 with the fields its `update` keeps; `../estoque/reconcile/README.md`, "The commit's bytes") — a
 conta past either loses its price arm for the night with ONE ERROR (`lote-preco-excedido`,
-`documento-preco-excedido`), and the stock writes keep their commit. When a checkpoint needs more
-than one batch, every price root rides the last one, with the run document's cursor ("The
-checkpoint's batches"), so a retry never counts a page twice nor skips a target.
+`documento-preco-excedido`), and the stock writes keep their commit. That commit bound drops
+buckets only; the roots, which the by-id read makes grow, are held to the 4 MiB by a hand-off before
+the unit that would write one (section 18). When a checkpoint needs more than one batch, every price
+root rides the last one, with the run document's cursor ("The checkpoint's batches"), so a retry
+never counts a page twice nor skips a target.
 
 ### Environment
 
@@ -732,6 +736,13 @@ from the store BY ID — `li-preco`, `../estoque/reconcile/faseLiPreco.ts`; the 
   refused-lowering sample), tier 1 in the slice's last batch with the run document's cursor. No
   bucket, no enqueue, no aviso of its own: the price end decides `lojaIntegradaPrecoNaoBaixado`
   only for a conta whose read FINISHED, and only under the price valve exactly `on`.
+- **The commit's bytes.** A root it fills can grow to the per-document bound, and the conta's end
+  rewrites it whole, while every root rides one batch and the checkpoint can drop only buckets. So
+  the read, before a conta's first unit in a slice, and the end, before a conta's two ends, END the
+  slice (the continuation 2 s later, as for the time budget) when that root at the per-document
+  bound, beside what is already pending, could pass the commit's 4 MiB price share — a slice with
+  nothing pending always runs its first unit. No root is dropped and, at the defaults, no conta is
+  abandoned for it (`../estoque/reconcile/README.md`, "The commit's bytes").
 - **Failures.** A 429 pauses the slice (60 s); a 401/403 parks the conta like every reader; a
   refusal of the batch halves it, a lone refused id is skipped with ONE ERROR, a second ends the
   conta's read; a transient failure is retried by the queue and halves only on its last attempt;

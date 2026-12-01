@@ -24,7 +24,11 @@
  *     failed, its parents phase not concluded (no `paisConcluido`: a failure contained on the
  *     queue's last attempt left targets missing, so no read of it could finish), or its read
  *     already ended ⇒ the next conta, with no context and no line.
- *  2. The budget: one call's worst case (`orcamentoPrecoReconcile.ts`), else the slice ends.
+ *  2. The budget: one call's worst case (`orcamentoPrecoReconcile.ts`), else the slice ends; and,
+ *     on the conta's FIRST unit of the slice, the commit's price share — the slice's own check
+ *     (`raizCabeNoLote`; `estadoPrecoReconcile.ts`, "The commit's bytes") — else the slice ends as
+ *     for the time. Once admitted, a conta is not weighed again in that slice: until the read moves
+ *     past it, only its own root changes.
  *  3. The context FIRST (above); a refusal ends the conta's read (counted under the stock store
  *     phase's names, one WARNING — none for the switch, whose line the context wrote).
  *  4. The memory as read (unreadable ⇒ read as empty, one WARNING per conta per run); the cursor —
@@ -162,7 +166,10 @@ export type PassoFaseLiPrecoLi =
   | { readonly tipo: 'unidade' }
   /** This conta's read is over for the slice — ended, finished, or nothing to read: the next. */
   | { readonly tipo: 'conta-encerrada' }
-  /** The next unit does not fit the slice's budget: the slice ends. */
+  /**
+   * The next unit does not fit the slice's budget — its time, or the commit's price share (module
+   * header, "One unit", step 2): the slice ends.
+   */
   | { readonly tipo: 'sem-orcamento' }
   /** A 429: the slice ends, and the next one comes 60 s later. */
   | { readonly tipo: 'pausa' }
@@ -184,6 +191,12 @@ export interface ArgsFaseLiPrecoReconcileLi {
   readonly estadoDe: (idx: number) => Promise<EstadoContaPrecoLi | null>;
   /** The lists' byte bound (default the module's); a test shrinks it. */
   readonly limiteBytesListas?: number;
+  /**
+   * Whether a store-read unit on `contaId` still fits the slice's commit beside what it already
+   * holds pending (module header, "One unit", step 2); asked once per conta per slice. Absent ⇒
+   * always: a test of the phase alone (the slice always binds it).
+   */
+  readonly raizCabeNoLote?: (contaId: string) => boolean;
 }
 
 /** One conta of the run, as the store read reaches it. */
@@ -203,6 +216,8 @@ export class FaseLiPrecoReconcileLi {
   private readonly contextos = new Map<string, ContextoLojaIntegrada>();
   private readonly listas = new Map<string, ListaCandidatosPrecoLi>();
   private readonly baldesLidos = new Map<string, Map<string, BaldeLeituraPrecoLi>>();
+  /** The contas whose root this slice's commit already admitted (module header, step 2). */
+  private readonly admitidas = new Set<string>();
 
   constructor(args: ArgsFaseLiPrecoReconcileLi) {
     this.args = args;
@@ -236,6 +251,10 @@ export class FaseLiPrecoReconcileLi {
     }
     if (!this.cabe([UNIDADE_LEITURA_PRECO_RECONCILE_LI.chamadaPreco])) {
       return { tipo: 'sem-orcamento' };
+    }
+    if (!this.admitidas.has(conta.contaId)) {
+      if (this.args.raizCabeNoLote?.(conta.contaId) === false) return { tipo: 'sem-orcamento' };
+      this.admitidas.add(conta.contaId);
     }
     // FIRST the context: the switch off reads nothing more and calls nothing.
     const contexto = await this.contexto(conta, estado);

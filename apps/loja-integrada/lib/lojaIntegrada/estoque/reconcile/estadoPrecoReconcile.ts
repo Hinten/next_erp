@@ -87,7 +87,23 @@
  *  - the commit: the price documents of one commit are held to
  *    {@link MAX_BYTES_PRECO_LOTE_RECONCILE_LI}: a conta whose writes would pass it loses its bucket
  *    writes for the slice and its price arm for the run ({@link conterBytesDoLotePrecoLi}; the
- *    caller counts and logs it), and its root still writes.
+ *    caller counts and logs it), and its root still writes. A conta with nothing pending is never
+ *    handed over: it adds nothing, and handing it over would mark its root to be written.
+ *
+ * That bound can drop BUCKETS only: a root is the conta's progress, and is always written. Until
+ * the store read, a root holds its tabelas, counters and samples — what PR 13-f1 committed, one
+ * per priced conta, in every slice. The store read's LISTS (below) make a root grow with the
+ * store, up to the per-document bound, and the conta's end rewrites it whole, lists and all; so
+ * the two phases that write a listed root hold the roots to the share themselves. `li-preco`
+ * before the store read's first unit on a conta in a slice, and `fim` before each conta's end
+ * (checked with its time, so its two ends never split), hand the slice off — the end-of-slice
+ * checkpoint and the continuation, as for the time budget — when the bytes already pending, with
+ * that conta's root at its worst case, could pass the share ({@link cabeRaizNoLotePrecoLi}). The
+ * worst case is the per-document bound: once the first bound ran, no root write passes it (a write
+ * never holds more than the root as stored, and a root past the bound is cut, or not written). A
+ * unit with nothing else pending always runs, so every slice ends at least one such unit — at the
+ * defaults a lone root always fits, 900 000 bytes under 4 MiB — and a commit in which no
+ * store-read list rides is left as PR 13-f1 committed it.
  *
  * The stock share of the commit is what it was before the price arm. A bound applied after the
  * conta's price end ran in the same slice is counted in its `ultimoReconcilePreco` too
@@ -558,6 +574,17 @@ export class EstadoContaPrecoLi {
     return this.escritas().reduce((soma, w) => soma + bytesDaEscritaPrecoLi(w), 0);
   }
 
+  /** The bytes this conta's pending BUCKET writes add to a commit, its root left out. */
+  bytesDosBaldesPendentes(): number {
+    return this.escritasDosBaldes().reduce((soma, w) => soma + bytesDaEscritaPrecoLi(w), 0);
+  }
+
+  /** Whether either store-read list holds a row (module header, "The store read's state"). */
+  temListasPreco(): boolean {
+    const { candidatos, mantidos } = this.raiz.execucaoPreco;
+    return candidatos.length + mantidos.length > 0;
+  }
+
   /**
    * The LARGEST pending document by Firestore's storage formula, as it will be STORED — `'raiz'`
    * ({@link bytesDaRaizPendente}) or its bucket id (a bucket is written whole) — or `null` with
@@ -623,7 +650,9 @@ export class EstadoContaPrecoLi {
 /**
  * The most bytes the price documents may add to ONE commit (module header, "The commit's bytes"):
  * 4 MiB of Firestore's 10 MiB request limit, so the stock writes and the run document keep the
- * share they had before the price arm.
+ * share they had before the price arm. The checkpoint holds the buckets to it
+ * ({@link conterBytesDoLotePrecoLi}), the phases that write a listed root the roots
+ * ({@link cabeRaizNoLotePrecoLi}).
  */
 export const MAX_BYTES_PRECO_LOTE_RECONCILE_LI = 4 * 1024 * 1024;
 
@@ -650,10 +679,13 @@ export function bytesDaEscritaPrecoLi(w: EscritaSincLi): number {
 }
 
 /**
- * The commit's price share (module header, "The commit's bytes"): in run order, every conta whose
- * pending writes would take the running total past `orcamento` is handed to `descartar` (which
- * drops its bucket writes); what it still writes counts toward the total. Exactly `orcamento`
- * fits. Reads nothing.
+ * The commit's price share, as the checkpoint holds it (module header, "The commit's bytes"): in
+ * run order, every conta whose pending writes would take the running total past `orcamento` is
+ * handed to `descartar` (which drops its bucket writes); what it still writes — its root — counts
+ * toward the total. Exactly `orcamento` fits. A conta with NOTHING pending is never handed over,
+ * whatever the total: it adds no byte, and the caller's count would mark its root to be written.
+ * The roots themselves are held by the phases' hand-off ({@link cabeRaizNoLotePrecoLi}). Reads
+ * nothing.
  */
 export function conterBytesDoLotePrecoLi(
   estados: Iterable<EstadoContaPrecoLi>,
@@ -663,13 +695,76 @@ export function conterBytesDoLotePrecoLi(
   let total = 0;
   for (const e of [...estados].sort((a, b) => a.conta.idx - b.conta.idx)) {
     const bytes = e.bytesPendentes();
-    if (total + bytes <= orcamento) {
+    if (bytes === 0 || total + bytes <= orcamento) {
       total += bytes;
       continue;
     }
     descartar(e, bytes);
     total += e.bytesPendentes();
   }
+}
+
+/** What {@link cabeRaizNoLotePrecoLi} weighs a unit against. */
+export interface LimitesDaRaizNoLotePrecoLi {
+  /** The commit's price share ({@link MAX_BYTES_PRECO_LOTE_RECONCILE_LI}, or the slice's override). */
+  readonly orcamento: number;
+  /**
+   * The unit's root at its worst case: the per-document bound
+   * ({@link MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI}, or the slice's override), which no root write
+   * passes once {@link conterDocumentosPrecoLi} ran.
+   */
+  readonly maximoDocumento: number;
+  /**
+   * Whether the unit is a store-read unit, whose call may always add rows to the conta's lists; the
+   * conta's END only rewrites the lists its root already holds.
+   */
+  readonly leitura: boolean;
+}
+
+/** What {@link cabeRaizNoLotePrecoLi} decided. */
+export interface RaizNoLotePrecoLi {
+  readonly cabe: boolean;
+  /** The bytes already pending beside the unit's root (the function's own measure). */
+  readonly pendentes: number;
+}
+
+/**
+ * Whether ONE more unit that writes conta `contaId`'s ROOT — a store-read unit, or the conta's end
+ * — still fits this slice's commit (module header, "The commit's bytes"). `pendentes` is every
+ * pending price write of the OTHER contas plus `contaId`'s own pending buckets, by the measure
+ * {@link conterBytesDoLotePrecoLi} sums; `contaId`'s root is left out, since it counts at its worst
+ * case, `maximoDocumento`. It fits when:
+ *
+ *  - nothing is pending (`pendentes` 0): the unit's root would be the commit's only price
+ *    document — the progress rule, whatever the bounds;
+ *  - no store-read list rides the commit: not a store-read unit, `contaId` loaded with both lists
+ *    empty, and no other PENDING root holding a list — the commit as PR 13-f1 made it;
+ *  - or `pendentes + maximoDocumento <= orcamento`: exactly the share fits.
+ *
+ * A conta absent from `estados` — not loaded in this slice — may hold any list. Reads nothing.
+ */
+export function cabeRaizNoLotePrecoLi(
+  estados: Iterable<EstadoContaPrecoLi>,
+  contaId: string,
+  limites: LimitesDaRaizNoLotePrecoLi,
+): RaizNoLotePrecoLi {
+  let pendentes = 0;
+  let comLista = limites.leitura;
+  let carregada = false;
+  for (const e of estados) {
+    if (e.conta.contaId === contaId) {
+      carregada = true;
+      pendentes += e.bytesDosBaldesPendentes();
+      if (e.temListasPreco()) comLista = true;
+      continue;
+    }
+    pendentes += e.bytesPendentes();
+    if (e.raiz.sujo && e.temListasPreco()) comLista = true;
+  }
+  if (!carregada) comLista = true;
+  const cabe =
+    pendentes === 0 || !comLista || pendentes + limites.maximoDocumento <= limites.orcamento;
+  return { cabe, pendentes };
 }
 
 /**

@@ -649,7 +649,27 @@ inside it at any depth: each bucket entry, each target and carry, each memory ro
 - **One commit**: the price documents of one commit are held to 4 MiB
   (`MAX_BYTES_PRECO_LOTE_RECONCILE_LI`): a priced conta whose writes would pass it loses its bucket
   writes for that slice and its price arm for the run — `armaFalhou` and `loteExcedido` counted,
-  ONE ERROR `lote-preco-excedido` — and its root still writes.
+  ONE ERROR `lote-preco-excedido` — and its root still writes. A conta with NOTHING pending is never
+  handed over, whatever the total: it adds no byte, and the count would mark its root to be written.
+
+That second bound can drop only BUCKETS: a root is the conta's progress and always writes. Until
+the store read (section 15) a root holds its tabelas, counters and samples — one per priced conta in
+every slice, as PR 13-f1 committed them. The store read's lists make a root grow with the store, up
+to the per-document bound, and the conta's end rewrites it whole, lists and all, so the two phases
+that write a listed root hold the roots to the share themselves (`cabeRaizNoLotePrecoLi`): `li-preco`
+before a conta's first store-read unit in a slice, and `fim` before each conta's end — checked with
+its time, before the stock end, so a conta's two ends never split — END the slice (the end-of-slice
+checkpoint and the 2 s continuation, as for the time budget; nothing logged or counted) when the
+bytes already pending — every other conta's price writes and this conta's own buckets — plus this
+conta's root at its worst case would pass the share. The worst case is the per-document bound: once
+the first bound ran, no root write passes it (a write never holds more than the root as stored, and
+a root past the bound is cut or not written). Exactly the share fits. A unit with nothing else
+pending always runs, so every slice ends at least one such unit; at the defaults a lone root always
+fits (900 000 bytes under 4 MiB), and the slice after a hand-off starts with nothing pending. Not
+weighed: a conta the run does not price (it writes nothing), and a conta's end when no store-read
+list rides the commit — its own root loaded with both lists empty, and no other pending root holding
+one — which is the commit PR 13-f1 made. A conta not loaded in the slice may hold any list, so its
+end is weighed. `despachoReconcile.raizesPreco.test.ts` pins it through the real dispatch.
 
 A conta already abandoned is dropped again silently: ONE ERROR per conta per run — logged again
 only by a retry of a checkpoint whose last batch failed, since the `armaFalhou` that silences it
@@ -671,8 +691,9 @@ ROOT, so every price root rides that LAST batch with the patch — the price pro
 cursor or not at all — and only the price buckets may go ahead (`lotesDoCheckpointLi`). With the
 price valve unset there is no price write, and the batches are the stock-only ones. The last batch
 holds at most 400 per-conta writes and the run document — one root per priced conta, so a run with
-more than 400 priced contas fails loud (a `RangeError`) rather than split the roots — and its price
-documents are among the slice's, held to the commit's 4 MiB.
+more than 400 priced contas fails loud (a `RangeError`) rather than split the roots — and the
+commit's price documents are held to its 4 MiB: the buckets by the checkpoint's bound, the roots,
+which all ride this batch, by the hand-off above, decided before their units ran.
 
 A bucket that went ahead is read back by the retry as this run's, and redone the same: a page
 walked again gives each entry as it did, the carry already taken back re-taken from the entry
@@ -740,7 +761,11 @@ decision that needs a finished read is taken.
    `paisConcluido`: a failure contained on the queue's last attempt left targets missing, so no
    read of it could finish) or its read already over (`leituraEncerrada`) ⇒ the next conta, with
    no context and no line.
-2. The budget: one call's worst case (`chamadaPreco`, below), else the slice ends.
+2. The budget: one call's worst case (`chamadaPreco`, below), else the slice ends; and on the
+   conta's FIRST unit of the slice, the commit's price share — the slice's roots' hand-off (section
+   14, "The commit's bytes"), a store-read unit always weighed since its call may add rows — else
+   the slice ends the same way, before the context. Admitted once, a conta is not weighed again in
+   that slice: until the read moves past it, only its own root changes.
 3. The context FIRST, once per conta per slice: its first act is the read switch — off (every
    environment until the window) ⇒ its ONE `chamada-bloqueada` line, `chamadasDesligadas`, the
    conta's read over, zero Firestore reads past the root and zero calls. A refusal of the conta
@@ -945,3 +970,13 @@ zero ERROR lines, the lease released. It keeps the price arm's isolation rules
   (pinned by `depsReconcileEstoque.test.ts`).
 - The slice's shared root load keeps the FIRST mode it loaded a conta with; the queue phase will need
   a conta's buckets after this read loaded it without them, so it must add that upgrade.
+- The roots' hand-off (section 14) weighs the next root at the per-document bound, never at its
+  size: a slice can end fewer contas than the share would hold — one more slice, never a lost write.
+  It re-measures every pending price write once per conta per slice: CPU only, no read, growing with
+  the square of the contas one slice ends.
+- A commit with no store-read list in it is not weighed: its roots — tabelas, counters and samples,
+  each bounded by its schema — ride as PR 13-f1 committed them, one per priced conta, with no sum
+  bound of their own. Nor is `pais-preco` weighed: a slice whose parents units fill several contas'
+  buckets past the share still abandons the later contas at the checkpoint, as in PR 13-f1.
+- A lone root past the share — possible only with a share under one document, never at the
+  defaults — still runs (progress) and the checkpoint's bound then abandons that conta's price arm.

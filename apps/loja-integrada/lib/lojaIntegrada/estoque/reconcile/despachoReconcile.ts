@@ -67,10 +67,15 @@
  *     attempt contained the same way. A price failure never releases the lease. (The ERP phase's
  *     price-state load belongs to the walk's own reads, as the stock state's does: its failure is
  *     the walk's.) A price document is held to a byte bound, and so are a commit's price documents
- *     together (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta past either loses its
- *     price arm for the run (ONE ERROR `documento-preco-excedido` or `lote-preco-excedido`), never
- *     the stock writes their commit. With the price valve unset, everything here is the stock-only
- *     reconcile, read for read and write for write.
+ *     together (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta past either at the
+ *     checkpoint loses its price arm for the run (ONE ERROR `documento-preco-excedido` or
+ *     `lote-preco-excedido`), never the stock writes their commit. The checkpoint can drop only
+ *     buckets, so the two phases that write a listed root hold the roots to the share: `li-preco`
+ *     before a conta's first store-read unit in the slice, and `fim` before a conta's two ends,
+ *     hand the slice off when that root, at the per-document bound, could take the commit past its
+ *     price share — as for the time budget, nothing logged; a unit with nothing else pending always
+ *     runs. With the price valve unset, everything here is the stock-only reconcile, read for read
+ *     and write for write.
  *  6. ONE end-of-slice checkpoint: the run document (`seq + 1`, the lease extended, or released at
  *     `fim`) and every per-conta document the slice changed, in ONE batch (or more: "The
  *     checkpoint's batches"); then the NAMED continuation `(execucaoId, seq + 1)`, 2 s later — 60 s
@@ -97,8 +102,9 @@
  * (`estadoPrecoReconcile.ts`, "A bucket written again by a retry is the same bucket"). With the
  * price valve unset there is no price write, and the batches are the stock-only ones. The last
  * batch carries at most `MAX_ESCRITAS_LOTE_RECONCILE_LI` per-conta writes beside the patch (one
- * root per priced conta), and its price documents are among the slice's, held to the commit's
- * price share.
+ * root per priced conta), and the commit's price documents are held to its price share: the
+ * buckets by the checkpoint's bound, the roots — which no bound may drop, and which all ride this
+ * batch — by the hand-off above, decided before their units ran.
  *
  * ## Failures (root rule 6) — each narrowed to its class
  *
@@ -202,6 +208,7 @@ import {
   type EstadoContaPrecoLi,
   MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
   MAX_BYTES_PRECO_LOTE_RECONCILE_LI,
+  cabeRaizNoLotePrecoLi,
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
   conterDocumentosPrecoLi,
@@ -313,7 +320,8 @@ export interface DepsReconcileEstoqueLi {
   readonly orcamentoBytesPrecoLote?: number;
   /**
    * Step 13: the bytes ONE price document may hold (default
-   * `MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`); a test shrinks it.
+   * `MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI`) — and so a root's worst case in the roots' hand-off;
+   * a test shrinks it.
    */
   readonly orcamentoBytesDocumentoPreco?: number;
   /** Test seams, forwarded to the store phase's context as-is. */
@@ -995,6 +1003,24 @@ async function executarSliceLi(
   }
   const contasPreco = () =>
     [...estadosPreco.values()].map((e) => e.conta).sort((a, b) => a.idx - b.idx);
+  // The commit's price share and one price document's bound (`estadoPrecoReconcile.ts`, "The
+  // commit's bytes"): the checkpoint's two bounds and the roots' hand-off weigh by the same two.
+  const orcamentoLote = deps.orcamentoBytesPrecoLote ?? MAX_BYTES_PRECO_LOTE_RECONCILE_LI;
+  const maximoDocumento =
+    deps.orcamentoBytesDocumentoPreco ?? MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI;
+  /**
+   * The roots' hand-off (`estadoPrecoReconcile.ts`, "The commit's bytes"): whether one more unit
+   * writing `contaId`'s root — a store-read unit (`leitura`), or the conta's end — fits this slice's
+   * commit beside what the slice holds pending. A conta the slice asked for and found not priced by
+   * this run writes no price document. Nothing is logged or counted, as for the time budget.
+   */
+  const raizCabeNoLote = (contaId: string, leitura: boolean): boolean =>
+    (pedidasPreco.has(contaId) && !estadosPreco.has(contaId)) ||
+    cabeRaizNoLotePrecoLi(estadosPreco.values(), contaId, {
+      orcamento: orcamentoLote,
+      maximoDocumento,
+      leitura,
+    }).cabe;
 
   // The store phase, built when the slice reaches it.
   let faseLi: FaseLiReconcileLi | null = null;
@@ -1101,6 +1127,7 @@ async function executarSliceLi(
         return pedido !== null && pedido.contaId === contaId && pedido.permitirBaixar;
       },
       estadoDe: estadoPrecoDe,
+      raizCabeNoLote: (contaId) => raizCabeNoLote(contaId, true),
     });
     return faseLiPreco;
   };
@@ -1121,13 +1148,12 @@ async function executarSliceLi(
    * two byte bounds first (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta with ONE
    * document past the per-document bound, then a conta whose price writes do not fit the commit's
    * price share, loses its bucket writes and its price arm for the run — ONE ERROR each, counted
-   * `armaFalhou` — and the stock writes ride the commit as they would without the price arm. Split
-   * for the batches: the stock writes, the price BUCKETS, then `doFim` may go ahead; every price
-   * ROOT rides the last batch.
+   * `armaFalhou` — and the stock writes ride the commit as they would without the price arm. The
+   * second bound drops buckets only; the roots were held to the share before their units ran
+   * (`raizCabeNoLote`). Split for the batches: the stock writes, the price BUCKETS, then `doFim`
+   * may go ahead; every price ROOT rides the last batch.
    */
   const escritasDoLote = (doFim: readonly EscritaSincLi[] = []): EscritasDoCheckpointLi => {
-    const maximoDocumento =
-      deps.orcamentoBytesDocumentoPreco ?? MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI;
     conterDocumentosPrecoLi(estadosPreco.values(), maximoDocumento, (e, maior) => {
       if (e.contador(CONTADOR_ARMA_FALHOU_LI) > 0) return;
       e.contar(CONTADOR_ARMA_FALHOU_LI);
@@ -1144,20 +1170,16 @@ async function executarSliceLi(
         },
       );
     });
-    conterBytesDoLotePrecoLi(
-      estadosPreco.values(),
-      deps.orcamentoBytesPrecoLote ?? MAX_BYTES_PRECO_LOTE_RECONCILE_LI,
-      (e, bytes) => {
-        e.descartarBaldesPendentes();
-        if (e.contador(CONTADOR_ARMA_FALHOU_LI) > 0) return;
-        e.contar(CONTADOR_ARMA_FALHOU_LI);
-        e.contar(CONTADOR_LOTE_PRECO_EXCEDIDO_LI);
-        deps.logger.error(
-          `${TAG_PRECO} estado de preço grande demais para o lote — a conta fica sem preço nesta execução`,
-          { ...ids, contaId: e.conta.contaId, motivo: MOTIVO_LOTE_PRECO_EXCEDIDO_LI, bytes },
-        );
-      },
-    );
+    conterBytesDoLotePrecoLi(estadosPreco.values(), orcamentoLote, (e, bytes) => {
+      e.descartarBaldesPendentes();
+      if (e.contador(CONTADOR_ARMA_FALHOU_LI) > 0) return;
+      e.contar(CONTADOR_ARMA_FALHOU_LI);
+      e.contar(CONTADOR_LOTE_PRECO_EXCEDIDO_LI);
+      deps.logger.error(
+        `${TAG_PRECO} estado de preço grande demais para o lote — a conta fica sem preço nesta execução`,
+        { ...ids, contaId: e.conta.contaId, motivo: MOTIVO_LOTE_PRECO_EXCEDIDO_LI, bytes },
+      );
+    });
     const precos = [...estadosPreco.values()];
     return {
       divisiveis: [
@@ -1491,8 +1513,10 @@ async function executarSliceLi(
       continue;
     }
     if (idxConta < run.contas.length) {
-      // A conta's two ends never split across slices: both fit, or the slice hands off first.
+      // A conta's two ends never split across slices: both fit — in time, and the price end's root
+      // in the commit's price share — or the slice hands off first, before the stock end.
       if (comPreco && !orcamentoPreco.cabe(UNIDADE_PRECO_RECONCILE_LI.fimComPreco)) break;
+      if (comPreco && !raizCabeNoLote(run.contas[idxConta] ?? '', false)) break;
       if (comEstoque) {
         const passo = await fimDoSlice().unidade(idxConta);
         if (passo.tipo === 'sem-orcamento') break;
