@@ -570,6 +570,40 @@ describe('registrarEventoAmazon', () => {
     expect(linhas.map((l) => l.meta?.evento)).toEqual(Array.from({ length: 11 }, () => INVALIDO));
   });
 
+  it('step 9b adds `ancora`: written as given, with its `conta` envelope', () => {
+    const { logger, linhas } = loggerEspiao();
+    registrarEventoAmazon(
+      logger,
+      'ancora',
+      'WARNING',
+      '[amazon] onProdutoAmazonLinkChanged',
+      { acao: 'add', alvo: 'proprio', produtoId: 'produto-1', escrito: false },
+      { conta: CONTA },
+    );
+    expect(linhas).toEqual([
+      {
+        nivel: 'warn',
+        mensagem: '[amazon] onProdutoAmazonLinkChanged',
+        meta: {
+          acao: 'add',
+          alvo: 'proprio',
+          produtoId: 'produto-1',
+          escrito: false,
+          evento: 'ancora',
+          conta: CONTA,
+        },
+      },
+    ]);
+  });
+
+  it('step 9b: near-misses of `ancora` are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    for (const evento of ['ancoras', 'Ancora', 'âncora', 'anchor', 'ancora ', 'vinculo']) {
+      registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
+    }
+    expect(linhas.map((l) => l.meta?.evento)).toEqual(Array.from({ length: 6 }, () => INVALIDO));
+  });
+
   it('an evento outside the closed set is <invalido> (near-misses of the step-3, step-4, step-5, step-14, step-15 and step-20 names)', () => {
     const { logger, linhas } = loggerEspiao();
     registrarEventoAmazon(logger, 'tarefas' as never, 'INFO', 'm', {});

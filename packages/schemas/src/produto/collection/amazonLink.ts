@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
 import { faixaPrecoAmazonSchema } from '../../precoAmazon';
-import { outerRefSchema } from '../../shared/outerRef';
+import { contaIdFromRef, outerRefSchema } from '../../shared/outerRef';
 import { millisSinceEpoch } from '../../shared/datetime';
 
 /**
@@ -277,6 +277,85 @@ export type ProdutoAmazonLink = z.infer<typeof produtoAmazonLinkSchema>;
  * build here rather than leaving the index pointing at a field no doc has.
  */
 export const CAMPOS_INDICE_VINCULO_AMAZON = [
+  'contaAmazonOuterRef',
+  'sku',
+] as const satisfies ReadonlyArray<keyof typeof produtoAmazonLinkSchema.shape>;
+
+/* -------------------------------------------------------------------------- */
+/*        The integracoesComProduto anchor's readers (Amazon step 9b)          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The two pure readers the `integracoesComProduto` anchor decides with (Amazon
+ * step 9b): the trigger's payload plan and its survivor reads
+ * (`apps/amazon/lib/amazon/ancora/integracoesComProdutoAmazon.ts`) read this
+ * one copy, always as a pair. They live beside the schema because a pure
+ * reader of a stored link is a schema rule, and any later caller that cannot
+ * import an app needs the identical answer.
+ *
+ * Counts = the backends' own reach (`skusDaConta`): no status field gates a
+ * send (`vinculoListing.ts`), and status fields move on write-backs, so
+ * reading one would put every write-back on a read path. The conta reader
+ * folds more ref forms than the backends' exact pair; that is over-inclusion,
+ * the visible direction. The doc id is never read.
+ */
+
+/**
+ * The integração doc id a stored `prodAmazon` link belongs to, or `null`: the
+ * anchor's CONTA reader, `contaIdFromRef` over `contaAmazonOuterRef` and no
+ * other field.
+ *
+ * ⚠️ **The FIELD is the decision.** Mercado Livre's `contaOuterRef` and the
+ * `int_frete` back-ref `contaAmazonContaFreteAmazonOuterRef` are one
+ * identifier away and compile. Read here, either answers `null` for every
+ * Amazon link, so both sides of the anchor plan's comparison are `null`, the
+ * zero-cost fast path swallows every write and the trigger does nothing,
+ * silently.
+ *
+ * Total and non-throwing over a raw document, because `contaIdFromRef` is.
+ *
+ * Equal (⇒ `'C1'`): `'documents/integracao/C1'` ≡ `'integracao/C1'`. Equal as
+ * over-inclusion (the backends' exact pair refuses them): a leading, trailing
+ * or doubled slash, and a nested `'produtos/P/integracao/C1'`. Distinct:
+ * `'documents/integracao/c1'` ⇒ `'c1'` and `'documents/Integracao/C1'` ⇒
+ * `null` (no case fold); `'integracao/C1 '` ⇒ `'C1 '` and a leading space ⇒
+ * `null` (no trim); another collection's ref, a bare id, `''`, `null`, a
+ * number and a doc carrying ONLY another channel's conta field ⇒ `null`. The
+ * fold scope is `contaIdFromRef`'s exactly, which the suite pins.
+ */
+export function contaDoLinkAmazon(link: Record<string, unknown>): string | null {
+  return contaIdFromRef(link.contaAmazonOuterRef);
+}
+
+/**
+ * The anchor's COUNTS predicate: does this stored link keep its conta in the
+ * produto's `integracoesComProduto`? Yes when it is a plain object whose `sku`
+ * is a non-empty string, which is exactly the SKU test of `skusDaConta` (a
+ * `sku` of one space reaches the backends, so it counts here). No status field
+ * is read: `asin`, `listingStatus`, `submitStatus`, `issues`,
+ * `marketplaceIds` and the step-12/13 outcomes move no membership. The conta
+ * is not read either: {@link contaDoLinkAmazon} reads it from the same doc.
+ *
+ * Total and non-throwing: anything that is not a plain object counts nothing.
+ *
+ * Equal (counts): `{ sku: 'X' }`, the same with `asin: null`, with every
+ * status field null or empty, with `submitStatus: 'INVALID'`, and
+ * `{ sku: ' ' }`. Distinct (does not count): `{ sku: '' }`, no `sku`,
+ * `{ sku: null }`, `{ sku: 123 }`, `{ sku: ['X'] }`.
+ */
+export function vinculoAmazonConta(link: unknown): boolean {
+  if (typeof link !== 'object' || link === null || Array.isArray(link)) return false;
+  const sku = (link as Record<string, unknown>).sku;
+  return typeof sku === 'string' && sku !== '';
+}
+
+/**
+ * The fields the two readers above read, and nothing else: the projection of
+ * the anchor's survivor reads, so a link partition listed through
+ * `.select(...)` decides exactly as the whole doc would. Typed against the
+ * schema's own keys.
+ */
+export const CAMPOS_VINCULO_ANCORA_AMAZON = [
   'contaAmazonOuterRef',
   'sku',
 ] as const satisfies ReadonlyArray<keyof typeof produtoAmazonLinkSchema.shape>;

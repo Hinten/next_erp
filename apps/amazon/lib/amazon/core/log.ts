@@ -119,7 +119,9 @@ export interface LoggerAmazon {
  * of each fluxo — and, for stock, the per-SKU write's dry-run line too — and
  * `feed`, a feed line that names no fluxo yet, such as a wake-up for a feed no
  * record knows; message and byte counts, ids and closed codes only, never a
- * SKU list, an issue message or a document URL).
+ * SKU list, an issue message or a document URL) or the anchor trigger (step 9b:
+ * one line per arm and produto written — ids, closed tokens and booleans only,
+ * never a link id, a SKU, an ASIN or a name).
  */
 export type EventoAmazon =
   | 'chamada'
@@ -135,7 +137,8 @@ export type EventoAmazon =
   | 'agendamento'
   | 'estoque'
   | 'preco'
-  | 'feed';
+  | 'feed'
+  | 'ancora';
 
 /** What a NON-call line is about: `chamada` is written by the observer alone. */
 export type EventoAvulsoAmazon = Exclude<EventoAmazon, 'chamada'>;
@@ -155,6 +158,7 @@ const EVENTOS_AVULSOS: Readonly<Record<EventoAvulsoAmazon, true>> = {
   estoque: true,
   preco: true,
   feed: true,
+  ancora: true,
 };
 
 /** The body excerpt's cap, in UTF-8 bytes, applied AFTER the regex layer. */

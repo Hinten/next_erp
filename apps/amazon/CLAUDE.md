@@ -161,12 +161,13 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   literal and an injected, scripted `fetch` that refuses anything else. Nothing in the lane
   enqueues onto the scheduling, jobs or stock queues, and the dispatched NF-e task stops at P6
   (`AMAZON_MODO_NFE` unset).
-- ⚠️ Both Firestore triggers fire on EVERY suite's writes (the functions emulator loads the whole
-  codebase). `vitest.tasks.config.ts` holds the FOUR sharing rules every suite follows (unique
-  conta ids; INCOMPLETE contas, so the conta trigger only reads; a trigger suite awaits its
-  trigger's last write; a ready sale `nfev4` only under a pedido whose stored evidence says NOT
-  Delivery by Amazon; the conta-trigger suite seeds complete contas, and
-  `functions/src/onNfeAprovadaAmazon.tasks.test.ts` is the one exception to the last rule).
+- ⚠️ All three Firestore triggers fire on EVERY suite's writes (the functions emulator loads the
+  whole codebase). `vitest.tasks.config.ts` holds the FIVE sharing rules every suite follows
+  (unique conta ids; INCOMPLETE contas, so the conta trigger only reads; a trigger suite awaits
+  its trigger's last write; a ready sale `nfev4` only under a pedido whose stored evidence says
+  NOT Delivery by Amazon; a suite asserting on a produto doc first awaits the anchor's write;
+  the conta-trigger suite seeds complete contas, and
+  `functions/src/onNfeAprovadaAmazon.tasks.test.ts` is the one exception to the fourth rule).
   Every suite's `beforeEach` wipes what it reads (one shared emulator, files
   run serially); a drop is proved by a LATER sentinel row, never by polling for an absence, and
   an absence only after a positive read.
@@ -228,8 +229,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   the two are not interchangeable (a test shows each closure fails the other's list).
 - Emulator suites: the trigger fires on EVERY suite's `integracao` writes. A suite that seeds a
   COMPLETE Amazon conta (filial + `dataCadastro` + `nome`) becomes a trigger suite and must
-  await the trigger's last write (`vitest.tasks.config.ts` has the four rules; the fourth is
-  the NF-e trigger's).
+  await the trigger's last write (`vitest.tasks.config.ts` has five rules; the fourth is
+  the NF-e trigger's, the fifth the anchor's).
 
 ## NF-e upload (step 14)
 
@@ -312,7 +313,7 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
   a Firestore WRITE call (`ESCRITORES_EM_ESTOQUE`; the write-back's is the shared one it binds),
   and the production importers of `estoque/` are exactly `IMPORTADORES_DE_ESTOQUE`. It also pins
   that every production READ of a `depositoOuterRef` is the ONE parse's sole argument (an
-  object-literal key is not a read); that no module of `estoque/` or `listings/` names the
+  object-literal key is not a read); that no production module but the anchor binding names the
   produto's `integracoesComProduto` (a SKU is found through the link partition); and that the run
   and request handles are named by the reconcile alone and the drift handle by
   `divergenciasFirestore.ts` alone (a `set`, read back by id, never queried).
@@ -357,6 +358,14 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
 - The routes are enqueue-only and VALVE-BLIND: none of them, the body, the claim module or the
   selection read names a valve, a canary or the preview flag, comments included
   (`estrutura.test.ts`).
+
+## Anchor (step 9b)
+
+- `functions/src/onProdutoAmazonLinkChanged.ts` keeps `produtos.integracoesComProduto` via
+  `lib/amazon/ancora/integracoesComProdutoAmazon.ts`, the shared core's one binding: a
+  `prodAmazon` doc counts when `contaDoLinkAmazon` reads its conta and its `sku` is non-empty;
+  a root also lists its children's contas. Decided from the payload before `getDb()`;
+  `evento: 'ancora'`, no link id.
 
 ## Layout
 
@@ -648,6 +657,8 @@ last two have no caller in `apps/web` yet (their providers come after step 9b).
 | Price run doc, parts and enqueues (step 13) | 1; the page's overwrite; 0 / unnamed | the run's ONE write (`preco/execucaoPrecoFirestore.ts`): `create`, or `update(…, { lastUpdateTime })` on the read it decided from, ≤ 3 attempts, each re-checking run, page and phase; the claim and the cancel (the run routes'), each page update, Decide's plan and `concluida` and the `falhou`/`truncada` close go through it, never a `set`. A part: `set` by id BEFORE its page's update (both writers: `ESCRITORES_EM_PRECO`). NAMED: a page by (conta, run, page), the re-kick by the stall, Decide's tasks by (origem, conta, run, SKU), its batches (PR 13-f) by (conta, run, `k`) after their ledger, each `desfecho` written ONCE, current run only; UNNAMED: the 429 pause |
 | Price-task enqueues and avisos (step 13) | 0 / unnamed; seam | NAMED by (origem, conta, reference, SKU), the check by Amazon's `submissionId`; UNNAMED the 429 pause and the wait behind a price feed. The conta avisos through `sincronizarAvisoContaListingsAmazon` (the price set), clocked by the raiser's Firestore read |
 | Manual stock and price pushes (PRs 12-g, 13-g) | 0 | NO Firestore write: ONE NAMED task per SKU (a patch task, a `preco-sku`; `origem: 'manual'`, named by the request's own reference and the SKU), so a retried batch of the same request dedupes; a re-send is a new reference, so new names, and the duplicates are harmless (each task recomputes the current value) |
+| Anchor add (step 9b) | 0 | the core's `adicionarConta` (`arrayUnion`) on the holder, then a child's root; a holder with no document ⇒ nothing written |
+| Anchor remove (step 9b) | 1 | the core's ONE guarded transaction; its closure reads the anchor, then the conta's `tipo`, then the partition (a root: its family, ≤ 50 children, more ⇒ keep) |
 
 This app adds **ONE** multi-document atomic-write site: the order import's batch
 (`pedidos/escritaPedido.ts`), each write under its own precondition. It opens **no** transaction

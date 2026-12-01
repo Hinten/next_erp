@@ -26,7 +26,14 @@ import { defineAdminCollection } from '../defineAdminCollection';
  * and is billed by data scanned (root `CLAUDE.md` rule 1); DEPLOYING the index is
  * migration-window work, and agents never run it.
  *
- * Step 5 only READS link docs; nothing in this repository writes one yet.
+ * Steps 5, 12 and 13 READ link docs. The one code writer is the step-12/13
+ * outcome write-back (`apps/amazon/lib/amazon/listings/envioListingFirestore.ts`:
+ * `envioEstoqueAmazon` / `envioPrecoAmazon`, under a `lastUpdateTime`
+ * precondition). Since step 9b the anchor trigger
+ * (`apps/amazon/functions/src/onProdutoAmazonLinkChanged.ts`) reads every
+ * write's payload and, inside its guarded remove, lists the produto's
+ * partition (projected, unfiltered) and, for a root, each child's partition
+ * too (≤ 50 children).
  */
 export const produtoAmazonLinkCollection = defineAdminCollection({
   path: 'produtos/{produtoId}/prodAmazon',
