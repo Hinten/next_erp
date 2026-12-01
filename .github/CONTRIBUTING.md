@@ -6,7 +6,7 @@ Thanks for considering a contribution. This monorepo is in active development; e
 
 Prerequisites:
 
-- Node 22+
+- Node 24 (the major in `.nvmrc`)
 - pnpm — run `corepack enable` once and the right version is fetched for you.
   It is pinned by `packageManager` in `package.json` (the single source of
   truth), so there is no need to install pnpm globally.
