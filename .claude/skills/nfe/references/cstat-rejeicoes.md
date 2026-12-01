@@ -265,7 +265,8 @@ mais rigoroso" em `sincrono-vs-assincrono.md`.
 ### NT 2025.002 (Reforma Tributária, v1.51 jul/2026)
 
 cStats novos têm 4 dígitos. Os mais "afiados" (rejeição instantânea quando
-RTC entra em vigor — 03/08/2026 para CRT=3):
+RTC entra em vigor — a UB12-10 recusa em homologação desde 01/07/2026 para
+CRT=3; em produção ela segue "implementação futura", v1.53):
 
 | cStat | Mensagem | RV |
 |---|---|---|
