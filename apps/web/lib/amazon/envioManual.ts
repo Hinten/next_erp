@@ -1,8 +1,9 @@
 /**
  * What the Amazon `/produtos` push providers share — the manual stock push
- * (`lib/marketplace/estoque/providers/amazon.ts`, master plan step 12) and,
- * next, the manual price push, whose route answers the stock push's very
- * envelope (`envioPrecoManualAmazonSchema` IS `envioEstoqueManualAmazonSchema`).
+ * (`lib/marketplace/estoque/providers/amazon.ts`, master plan step 12) and the
+ * manual price push (`lib/marketplace/preco/providers/amazon.ts`, step 13),
+ * whose route answers the stock push's very envelope
+ * (`envioPrecoManualAmazonSchema` IS `envioEstoqueManualAmazonSchema`).
  *
  * Both routes call one conta with the whole selection and only ENQUEUE: one
  * task per SKU, named after the request's own reference. So both fail the same
@@ -25,7 +26,8 @@
  *    - a code of the flow's table ⇒ that outcome, with the BACKEND's sentence
  *      (it says nothing was queued and, for the limit, names the counts);
  *    - the read switch's reused `AMAZON_CHAMADAS_DESLIGADAS` ⇒ `nao-tentado`,
- *      with the ROUTE's sentence ("…nada foi enfileirado."). ⚠️ Never
+ *      with the ROUTE's sentence (the stock route's ends "…nada foi
+ *      enfileirado."; the price route's says only that the calls are off). ⚠️ Never
  *      {@link mensagemErroAmazon} here: that is the conta panel's sentence;
  *    - `verifyCaller`'s coded families (`auth/…`, `app/…`) ⇒ `falha`, with
  *      {@link mensagemErroAmazon}'s session / deploy copy;

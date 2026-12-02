@@ -71,10 +71,11 @@ Once a channel is registered here, the produtos table's one click sends that
 produto's price to it alongside every other registered channel — which is what
 the legacy did and what #804 asks to restore.
 
-⚠️ `incluirNaoPublicados` is a Mercado Livre rung. Shopee's provider ignores it
-(pinned both ways in its test): its route has no such rung, and refusing to price
-a live listing because the ERP hides the produto is the direction #1072 / #1087
-removed. The dialog's checkbox says which channel it governs.
+⚠️ `incluirNaoPublicados` is a Mercado Livre rung. Shopee's and Amazon's
+providers ignore it (pinned both ways in their tests): their routes have no such
+rung, and refusing to price a live listing because the ERP hides the produto is
+the direction #1072 / #1087 removed. The dialog's checkbox says which channel it
+governs.
 
 ## The caps row is what decides, not the provider file (#1430)
 
@@ -103,3 +104,42 @@ rule 8).
 for **every** tipo. If a channel legitimately lands in the middle — backend
 shipped, this screen not wired yet — say so there with a named exception; do not
 delete the assertion.
+
+## Amazon (master plan step 13)
+
+`providers/amazon.ts` is registered rows-first, so it is **unreachable** until
+the channel's own step-22 caps flip: the caps answer `canal-nao-implementado`
+first, and `registriesAlinhadas.test.ts` pins (preco, Amazon) as one of its
+named exceptions. Once reachable:
+
+- **It queues, it does not send.** The route enqueues one price task per SKU of
+  the conta, and each task computes the price when it runs, reads Amazon's live
+  offer and patches only a difference. So the route's `enviado` is
+  `enfileirado` here, never `enviado`, and **`preco` / `precoAnterior` are
+  always `null`**: the route answers no price, and any number here would be a
+  guess. Rows name the family ANCHOR, one per SKU. The request and the answer
+  live in `@delfrance/schemas` (`precoAmazon.ts`; the answer IS the stock push's
+  envelope), imported by the route AND the client.
+- **ONE request with the whole selection, never sliced.** The `/produtos` cap
+  stays at or below the route's produto cap (`limitesSelecaoAmazon.test.ts`,
+  next to the produtos actions, keeps it there). The route's other bound — more
+  than `LIMIAR_FEED_PRECO_AMAZON` (30) sendable SKUs — refuses the request
+  WHOLE with nothing queued: above it the prices belong to the conta's own run,
+  which sends only what differs. That refusal is `nao-tentado` rows carrying the
+  backend's own sentence; slicing would send exactly the per-SKU tasks the
+  bound exists to prevent.
+- **`baixarPreco` is always sent**, `true` or `false`, as the dialog left it;
+  `incluirNaoPublicados` never is (the route's body is strict).
+- **No retry, and no "repeat is safe" copy.** The route names its tasks per
+  REQUEST, so a second request queues every SKU again. An outcome nobody can
+  confirm (a 2xx this build cannot read, a codeless 5xx other than 501, the
+  client's 60-s deadline, the network) is `falha` with a suffix that says so and
+  points to the conta's own price update for a full correction. Unlike stock,
+  there is no automatic price sync to lean on, so the suffix never claims one.
+- The read switch's 503 is `nao-tentado` with the ROUTE's sentence, not the
+  conta panel's. The failure ladder and the row mapping are the stock push's
+  (`lib/amazon/envioManual.ts`), parameterised by this flow's code table and
+  suffix.
+- **The conta-level run** (`POST …/atualizar-precos`, its status and its
+  cancel) is NOT this flow: it lives on the conta's own page
+  (`/canais/amazon/[id]`), which starts it, follows it and cancels it.
