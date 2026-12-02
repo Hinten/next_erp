@@ -149,6 +149,26 @@ async function avancar(ms: number): Promise<void> {
   });
 }
 
+/** A status answer the test releases by hand, so a read can be held in flight. */
+function adiado(): {
+  readonly promessa: Promise<ResumoExecucaoPrecoAmazon | null>;
+  readonly resolver: (r: ResumoExecucaoPrecoAmazon | null) => void;
+} {
+  let resolver: (r: ResumoExecucaoPrecoAmazon | null) => void = () => {};
+  const promessa = new Promise<ResumoExecucaoPrecoAmazon | null>((r) => {
+    resolver = r;
+  });
+  return { promessa, resolver };
+}
+
+/** The signal the status call number `n` (0-based) was given. */
+function sinalDaLeitura(
+  status: { mock: { calls: Parameters<AmazonClient['statusAtualizacaoPrecos']>[] } },
+  n: number,
+): AbortSignal | undefined {
+  return status.mock.calls[n]?.[0].signal;
+}
+
 const DESLIGADA = () =>
   new AmazonBackendError(
     'As chamadas à Amazon estão desligadas neste backend (até a migração, ou por configuração).',
@@ -484,6 +504,91 @@ describe('the start', () => {
       baixarPreco: false,
       confirmarReducaoEmMassa: false,
     });
+  });
+
+  it('⭐ a start made while the FIRST read is in flight re-reads with a NEW request and follows the run', async () => {
+    // TanStack's `refetch` hands back an in-flight read when the query has no
+    // data yet; that read left BEFORE the click, so its "no run" must not win.
+    const primeira = adiado();
+    const status = vi.fn<AmazonClient['statusAtualizacaoPrecos']>();
+    status.mockReturnValueOnce(primeira.promessa).mockResolvedValue(VIVA);
+    renderSecao(
+      amazonClientFalso({
+        statusAtualizacaoPrecos: status,
+        atualizarPrecos: async () => ({ execucaoId: VIVA.execucaoId, retomada: false }),
+      }),
+    );
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+
+    const dialogo = await abrirInicio();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Iniciar atualização' }));
+
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    // The read from before the click was abandoned, request and all.
+    expect(sinalDaLeitura(status, 0)?.aborted).toBe(true);
+    expect(sinalDaLeitura(status, 1)?.aborted).toBe(false);
+    expect(await screen.findByLabelText(ACOMPANHANDO)).not.toBeNull();
+
+    // Its late "no run" changes nothing: the run stays on the card, followed.
+    await act(async () => {
+      primeira.resolver(null);
+      await primeira.promessa;
+    });
+    expect(
+      screen.queryByText('Nenhuma atualização de preços registrada para esta conta.'),
+    ).toBeNull();
+    expect(screen.queryByLabelText(ACOMPANHANDO)).not.toBeNull();
+  });
+
+  it('⭐ the same holds for a read RE-TRIED after a failure, which has no data either', async () => {
+    const retentativa = adiado();
+    const status = vi.fn<AmazonClient['statusAtualizacaoPrecos']>();
+    status
+      .mockRejectedValueOnce(new AmazonBackendError('Falhou.', 503, null))
+      .mockReturnValueOnce(retentativa.promessa)
+      .mockResolvedValue(VIVA);
+    renderSecao(
+      amazonClientFalso({
+        statusAtualizacaoPrecos: status,
+        atualizarPrecos: async () => ({ execucaoId: VIVA.execucaoId, retomada: false }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Tentar novamente' }));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+
+    const dialogo = await abrirInicio();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Iniciar atualização' }));
+
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(3));
+    expect(sinalDaLeitura(status, 1)?.aborted).toBe(true);
+    expect(await screen.findByLabelText(ACOMPANHANDO)).not.toBeNull();
+    await act(async () => {
+      retentativa.resolver(null);
+      await retentativa.promessa;
+    });
+    expect(screen.queryByLabelText(ACOMPANHANDO)).not.toBeNull();
+  });
+
+  it('⚠️ NEAR MISS — with NO read in flight, the start re-reads exactly once and aborts nothing', async () => {
+    const status = vi.fn<AmazonClient['statusAtualizacaoPrecos']>(async () => null);
+    renderSecao(
+      amazonClientFalso({
+        statusAtualizacaoPrecos: status,
+        atualizarPrecos: async () => ({ execucaoId: 'exec-falsa', retomada: false }),
+      }),
+    );
+    await screen.findByText('Nenhuma atualização de preços registrada para esta conta.');
+
+    const dialogo = await abrirInicio();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Iniciar atualização' }));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(sinalDaLeitura(status, 0)?.aborted).toBe(false);
+    expect(sinalDaLeitura(status, 1)?.aborted).toBe(false);
   });
 
   it('⭐ a 409 run-in-progress attaches: re-read, the one-shot notice, NO error card', async () => {

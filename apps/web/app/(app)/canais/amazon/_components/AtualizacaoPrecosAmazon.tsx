@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Badge,
@@ -89,9 +89,9 @@ import { queryRetry } from '@/lib/query/queryRetry';
  *   stop: its sample and counts, then a confirm, then a NEW start with
  *   `{ baixarPreco: true, confirmarReducaoEmMassa: true }`.
  *
- * Every call re-reads the status afterwards, whatever it answered: the status is
- * what says whether a run was claimed, attached to, closed as failed or
- * cancelled.
+ * Every call re-reads the status afterwards, whatever it answered, with a NEW
+ * request (a read already in flight left before the call): the status is what
+ * says whether a run was claimed, attached to, closed as failed or cancelled.
  *
  * ⚠️ No caps gate: the conta run does not depend on the channel's `/produtos`
  * rollout. No history, export, browser storage or ledger either — the status
@@ -158,8 +158,10 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
   // `parada`; `null` outside that window.
   const [retomadaAteMs, setRetomadaAteMs] = useState<number | null>(null);
 
+  const queryClient = useQueryClient();
+  const chaveStatus = ['amazon', 'atualizacao-precos', integracaoId] as const;
   const status = useQuery({
-    queryKey: ['amazon', 'atualizacao-precos', integracaoId],
+    queryKey: chaveStatus,
     queryFn: ({ signal }) => {
       if (!client) throw new Error('not ready');
       return client.statusAtualizacaoPrecos({ integracaoId, signal });
@@ -186,8 +188,17 @@ function SecaoAtualizacaoPrecos({ integracaoId }: { integracaoId: string }) {
   const ocupado = iniciando || cancelando;
 
   function reler(): void {
-    // `refetch` never rejects (the observer keeps the failure in `error`).
-    void status.refetch();
+    // ⚠️ A NEW read, never the one already in flight. `refetch` cancels an
+    // in-flight read only when the query already HAS data; with none (the first
+    // read, or one re-tried after a failure) it hands back the read that left
+    // BEFORE the click, and a `null` or an ended run from it would switch the
+    // polling off over the run the start just claimed. Cancelling first (which
+    // aborts that read's request) makes `refetch` send a fresh one. Neither call
+    // rejects: `cancelQueries` swallows, and the observer keeps a failure in
+    // `error`.
+    void queryClient
+      .cancelQueries({ queryKey: chaveStatus, exact: true })
+      .then(() => status.refetch());
   }
 
   async function iniciar(opcoes: {
