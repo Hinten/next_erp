@@ -139,6 +139,7 @@
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
     },
+    { "script": "2026-12-arquivo-url-bucket", "collection": "arquivos", "scope": "COLLECTION" },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
     {
       "script": "2026-12-token-historico-legado",
@@ -175,6 +176,11 @@
       "collection": "tokenDuravelmp",
       "scope": "COLLECTION",
       "parent": "metodo_pgto"
+    },
+    {
+      "script": "2026-12-shopee-integracoes-com-produto",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
     },
     { "script": "2026-12-cce-cartacorrecao", "collection": "cce", "scope": "COLLECTION_GROUP" }
   ]

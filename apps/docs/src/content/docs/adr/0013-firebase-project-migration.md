@@ -292,12 +292,21 @@ region at deploy time.
    these per project, so without them every existing password stops working.
    UIDs are preserved, which is not optional — Firestore documents and the
    permission claims both key off them. Re-mint custom claims afterwards.
-4. **Rewrite the stored download URLs.** A one-time `tools/migrations` script,
-   following that package's contract. Download URLs bake the bucket name in:
-   `firebaseDownloadUrl()` in `packages/schemas/src/storage/storagePaths.ts`
-   builds `https://firebasestorage.googleapis.com/v0/b/<bucket>/o/…`, and the
-   result is persisted — `arquivos.url`, and `conversa`'s `anexo_url`,
-   `image_url`, `video_url`, `thumbnail_url`.
+4. **Rewrite the stored download URLs.** It runs after step 2's final transfer
+   pass, and **before** `storage.rules` is published:
+   `migrate:arquivo-url-bucket --bucket <project>.firebasestorage.app`
+   (runbook `tools/migrations/arquivo-url-bucket.README.md`).
+   - **What it rewrites.** Each `arquivos.url` becomes
+     `firebaseDownloadUrl(bucket, object, token)`, the shape every upload in this
+     app stores.
+   - **The legacy URL needs more than a bucket swap.** It never carried a token:
+     the Flutter upload helper dropped `&token=`, and legacy rendered through
+     `getDownloadURL()` instead. So the token comes from the object's
+     `firebaseStorageDownloadTokens` metadata. About 22% of the objects have none
+     (the server-written `resize*px` derivatives), and the script mints one for each.
+   - **Measured on the 2026-11 rehearsal copy,** no other persisted field holds a
+     Storage URL. `mensagem.anexo_url` and both `urlAvatar` fields were empty, and
+     the `referral.*_url` fields are Meta ad URLs.
    ⚠️ The new project's default bucket is `<project>.firebasestorage.app`, **not**
    `<project>.appspot.com` — so the `.appspot.com` fallback still sitting at the
    BOTTOM of `resolveStorageBucketName()` names a bucket that does not exist here.
