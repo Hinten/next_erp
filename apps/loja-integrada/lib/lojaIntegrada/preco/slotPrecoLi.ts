@@ -12,8 +12,8 @@
  * (at most three attempts, then `LiSlotEstoqueEmConflitoError`), a write that landed and lost only
  * its reply recognised. Its floor, its 29-day schedule limit and its 12 h horizon cut are the stock
  * slot's constants. Its ONLY writer today is the reconcile's price queue phase
- * (`estoque/reconcile/filaPrecoReconcile.ts`: the nightly and the "Atualizar preços" runs), one
- * reservation per batch. Event sends (the trigger, a `deriva` follow-up) are never slotted.
+ * (`estoque/reconcile/filaPrecoReconcile.ts`: the nightly runs, and the "Atualizar preços" ones once
+ * their route lands), one reservation per batch. Event sends (the trigger, a `deriva` follow-up) are never slotted.
  *
  * ## The interval
  *

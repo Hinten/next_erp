@@ -25,8 +25,9 @@
  *    may NOT lower never swallows one that may (they are two tasks); a `deriva` follow-up never
  *    collides with the event that caused it. The digest keeps the id inside
  *    `[A-Za-z0-9_-]{1,500}` whatever the ids hold.
- *  - **A bulk producer** (the nightly reconcile's queue phase, for its own runs and an
- *    "Atualizar preços" one) names every send by its RUN's window and passes a not-before bound,
+ *  - **A bulk producer** (the nightly reconcile's queue phase, for its own runs and, once its
+ *    route lands, an "Atualizar preços" one) names every send by its RUN's window and passes a
+ *    not-before bound,
  *    exactly as the stock reconcile does
  *    ({@link OpcoesEnvioPrecoLi}); the stock producer's header carries that proof.
  *

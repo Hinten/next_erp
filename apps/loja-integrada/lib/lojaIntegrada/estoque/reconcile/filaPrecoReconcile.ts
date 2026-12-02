@@ -12,7 +12,8 @@
  *
  * At the run's first conta the phase works on (one it does not skip, below), before anything of
  * that conta. Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored instant in the
- * future means a bulk drain is under way (an "Atualizar preços" run, or the last night's tail), so
+ * future means a bulk drain is under way (the last night's tail, or — once its route lands — an
+ * "Atualizar preços" run), so
  * NO nightly price is enqueued this run for any conta but the run's own requested one (run counter
  * `drenagemPreco`, ONE INFO). Then the slice HANDS OFF (`passagem`): the end-of-slice checkpoint
  * stores the decision before this run reserves anything, so a retry after a lost later checkpoint
@@ -103,9 +104,11 @@
  * A send already enqueued re-meets its name on a retry, but a lost checkpoint re-reserves instants
  * for what the stored list still holds: latency on the price slot, never load (the stock queue
  * phase's residual). A run abandoned mid-queue leaves the old memory rows of the candidates it had
- * not reached; a drain or `dry-run` night restarts its candidates' counts. A candidate the store
- * read's byte cap dropped keeps no memory row (the schema's contract, literally), so its count
- * restarts.
+ * not reached; a drain or `dry-run` night restarts its candidates' counts — and so does a same-day
+ * RE-RUN that meets the nightly's own sends still ahead on the price slot (it drains, so it drops
+ * the rows of the candidates the nightly just sent: `memoriaPrecoReconcile.ts`, "Residuals"). A
+ * candidate the store read's byte cap dropped keeps no memory row (the schema's contract,
+ * literally), so its count restarts.
  *
  * Every line carries ids and counts only. ⚠️ Never name the Admin SDK's multi-document
  * read-and-write call here — not even in a comment (`estrutura.test.ts`).

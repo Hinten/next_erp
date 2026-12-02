@@ -15,8 +15,8 @@ import { getAdminApp } from './lib/admin';
  * step 13, PR 13-d): today the price trigger (`./onPrecoLojaIntegrada`, PR 13-e), the send
  * run's one `deriva` follow-up and the nightly reconcile's price queue phase (`fila-preco`, PR
  * 13-f3, bound by `./depsReconcileEstoque`) enqueue through it, all as the functions runtime SA —
- * "Atualizar preços" included, which only starts one full reconcile run and enqueues no send
- * itself. Only the manual price
+ * and, once its route lands (a later PR of step 13), "Atualizar preços", which only starts one full
+ * reconcile run and enqueues no send itself. Only the manual price
  * push will enqueue from App Hosting, through that backend's own root. What a rejection means, the window, the task name and the schedule are the pure module's
  * (`lib/lojaIntegrada/preco/agendadorPreco.ts`); this file only binds the Admin SDK's task queue,
  * mapping the producer's `agendarParaMs` onto the SDK's `scheduleTime`.

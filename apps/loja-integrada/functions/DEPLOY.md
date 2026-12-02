@@ -497,7 +497,8 @@ operator needs:
     (only `proximoSlotMs`, 8 s per send, advance-only, beside the stock slot,
     which price never writes); each night reads it once, and an instant in the
     future there is a bulk drain — ONE INFO `drenagem-em-curso`, and that night
-    enqueues no price for any conta but an "Atualizar preços" one. ⚠️ Never delete
+    enqueues no price for any conta but the run's requested one ("Atualizar
+    preços", whose route is a later PR of step 13). ⚠️ Never delete
     `slot-preco` while sends are queued: it is the drain's only signal;
   - a nightly conta's sends reach at most 12 h ahead (the rest wait a night), and
     one batch reserves at most 100 sends.
@@ -506,11 +507,17 @@ operator needs:
   - `divergência em massa` (`divergencia-em-massa`): more than `max(50, 10 %)` of
     the conta's evaluated ids differ in the store, so nothing of it is sent and,
     under `on`, the Parado aviso of that motivo is raised. EXPECTED on the first
-    `on` night for a conta whose store differs widely ("Atualizar preços" is then
-    the bootstrap); a signal after that. Decided at `dry-run` too, so the Day-0
-    review forecasts it;
+    `on` night for a conta whose store differs widely ("Atualizar preços", whose
+    route is a later PR of step 13, is then the bootstrap); a signal after that.
+    Decided at `dry-run` too, so the Day-0 review forecasts it;
   - `slot-preco-esgotado`: the price slot is past the 29-day schedule limit,
     nothing of the conta enqueued;
+  - `fila-preco-recusada`: the price queue refused a conta's send the way only a
+    broken deploy does (its `classe` and `codigo`: `functions/not-found` when no
+    `filaPrecoLojaIntegrada` serves `FUNCTIONS_REGION`,
+    `functions/permission-denied` when grant 1 is missing): the conta's rest is
+    dropped for the night, the stock flow and the lease untouched. Fix the
+    deploy; the next `on` night re-covers the conta;
   - `tentativas-esgotadas` and `arma-preco-falhou` with `fase: 'fila-preco'`.
 
   WARNINGs worth reading: `conta mudou durante a execução` (a conta gone,
@@ -986,9 +993,10 @@ already in place for the functions runtime SA.
 **The price queue (master-plan step 13) needs the same three, for its own
 queue.** `filaPrecoLojaIntegrada` is enqueued today by the price trigger
 `onPrecoLojaIntegrada` (PR 13-e) and by the price send run's own `deriva`
-follow-up and, since PR 13-f3, by the nightly reconcile's price queue phase —
-"Atualizar preços" included, which only starts one full reconcile run whose
-queue phase enqueues the sends —, all running as the functions runtime SA; the
+follow-up and, since PR 13-f3, by the nightly reconcile's price queue phase,
+all running as the functions runtime SA — and, once its route lands (a later PR
+of step 13), "Atualizar preços", which only starts one full reconcile run whose
+queue phase enqueues the sends under that same SA; the
 operator's manual price push (a later PR) will enqueue as the App Hosting
 runtime SA. Run grant 1 with the
 queue `filaPrecoLojaIntegrada` and grant 3 with the service

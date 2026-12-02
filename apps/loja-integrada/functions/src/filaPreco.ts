@@ -136,7 +136,8 @@ async function despachar(
  * Its enqueuers: today the price trigger `onPrecoLojaIntegrada` (PR 13-e), the send run ITSELF —
  * its one `deriva` follow-up after a read-back saw a drift — and the nightly reconcile's price
  * queue phase (PR 13-f3: one named `reconcile` or `atualizacao` send per candidate at its reserved
- * `slot-preco` instant; "Atualizar preços" only starts one such full reconcile run), all through
+ * `slot-preco` instant; "Atualizar preços", once its route lands, only starts one such full
+ * reconcile run), all through
  * `./agendadorPreco`, under the functions runtime SA. A later PR of step 13 adds the manual price
  * push `POST …/enviar-precos` (the App Hosting runtime SA) — an identity the one codebase-wide
  * `TASKS_INVOKER_SA` list already names.

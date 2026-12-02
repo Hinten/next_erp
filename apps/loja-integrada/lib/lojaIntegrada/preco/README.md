@@ -368,8 +368,9 @@ The store read enqueues nothing in any mode. The detail is section 18 and
 | -------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------- | -------- |
 | `dry-run`, per priced conta with a candidate | its 32 buckets once (none for a conta with no candidate)                   | the root (shared); a bucket per newly deferred row        | 0        |
 | `on`, the run start                          | ONE masked `slot-preco` read, and one extra slice                          | —                                                         | 0        |
-| `on`, per batch of at most 100 sends         | ONE masked slot read (up to 3 under contention); the contas once per slice | ONE `slot-preco` write (up to 3); the root once per slice | ≤ 100    |
+| `on`, per batch of at most 100 sends         | ONE masked slot read (up to 4 under contention); the contas once per slice | ONE `slot-preco` write (up to 3); the root once per slice | ≤ 100    |
 | `on`, an idle night (no candidate)           | the one slot read                                                          | 0                                                         | 0        |
+| `on` + live, per conta the phase decided     | the end's two Parado aviso reads (even to resolve)                         | one per Parado row that moves                             | 0        |
 
 Each send then costs one bulk send run (the `escrito-lote` row above, or a skip). The queue phase
 itself makes no store call.
@@ -702,7 +703,11 @@ seeded produtos and no token saved:
   or `dry-run` night restarts its candidates' counts; a trashed linked child keeps its price row,
   so it can be a candidate — its send run skips on `removido`, and it is held `nao-converge` on the
   third night (a Parado row) until its key changes; a conta re-pointed at other tabelas during the
-  run sends nothing that night.
+  run sends nothing that night. ⚠️ A same-day RE-RUN that meets the nightly's sends still ahead on
+  `slot-preco` (the depósito re-run, a depósito-arm run, "Atualizar preços" once its route lands)
+  drains and drops the memory rows of the candidates the nightly just sent, so the next nightly
+  counts them `n: 1` again and nothing is held while such re-runs recur (the schema's contract read
+  literally; an open point for the owner, `../estoque/reconcile/README.md`, section 16).
 - ⚠️ Under any price valve but exactly `on` (the decided `dry-run` included), nothing re-covers a
   missed event — a task dropped after three 429/5xx attempts, a period with the valve off, the cases
   above — except the produto's next event: only the `on` nightly's queue phase does (section 19).
@@ -880,7 +885,10 @@ After the store read, the same nightly run turns each priced conta's candidates 
 - **Failures.** A transient failure (Firestore, Cloud Tasks, the slot's contention) is retried by
   the queue and contained on its last attempt (`tentativas-esgotadas`); a coding bug is contained
   per conta (`arma-preco-falhou`, `fase: 'fila-preco'`); the sweep-only valve closed drops the rest
-  of a conta's list with ONE WARNING. A fault here never moves the stock flow.
+  of a conta's list with ONE WARNING; the queue refusing a send the way only a broken deploy does
+  (`functions/not-found`, `permission-denied`…) drops it with ONE ERROR `fila-preco-recusada`, on
+  every attempt, the slice never seeing it. A fault here never moves the stock flow, and never
+  releases the lease.
 
 ### Costs
 

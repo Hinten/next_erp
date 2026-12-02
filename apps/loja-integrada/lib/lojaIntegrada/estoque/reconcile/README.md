@@ -614,11 +614,11 @@ slices. The price end:
 
 ### Budget and cost
 
-| Unit          | What                                                                                          | Worst case                    |
-| ------------- | --------------------------------------------------------------------------------------------- | ----------------------------- |
-| `paisPreco`   | one parents unit: ONE masked `getAll` of at most 300 parents, the targets computed in memory  | 20 s, nominal                 |
-| `fimPreco`    | one conta's price end: its aviso (one read, a write when it moves) and `ultimoReconcilePreco` | 20 s, nominal                 |
-| `fimComPreco` | one conta's WHOLE end with price carried: the stock end unit and the price end unit           | the stock `fim` + 20 s = 40 s |
+| Unit          | What                                                                                                        | Worst case                    |
+| ------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `paisPreco`   | one parents unit: ONE masked `getAll` of at most 300 parents, the targets computed in memory                | 20 s, nominal                 |
+| `fimPreco`    | one conta's price end: up to four avisos (one read each, a write when one moves) and `ultimoReconcilePreco` | 20 s, nominal                 |
+| `fimComPreco` | one conta's WHOLE end with price carried: the stock end unit and the price end unit                         | the stock `fim` + 20 s = 40 s |
 
 With price carried (C run contas, Cp priced): an ERP slice reads the C price roots and the 32·Cp
 buckets once (two `getAll`s), no extra produto document (the same `getAll`, three more masked
@@ -1017,9 +1017,9 @@ NOTHING: no `slot-preco` read or write, no enqueue, no conta re-read.
 
 At the run's first conta the phase works on (one it does not skip, below), counted in the run
 counter `filaPrecoIniciada`. Under exactly `on`: ONE read of `slot-preco` masked to `proximoSlotMs`;
-a stored instant in the future means a bulk drain is under way (an "Atualizar preços" run, or an
-earlier night's tail), so NO nightly price is enqueued this run for any conta but the run's own
-requested one — the run counter `drenagemPreco` and ONE INFO `drenagem-em-curso` with the horizon.
+a stored instant in the future means a bulk drain is under way (an earlier run's tail — a night's,
+or a same-day re-run's — or, once its route lands, an "Atualizar preços" run), so NO nightly price
+is enqueued this run for any conta but the run's own requested one — the run counter `drenagemPreco` and ONE INFO `drenagem-em-curso` with the horizon.
 Then the slice ENDS, one extra slice per `on` night: the end-of-slice checkpoint stores the decision
 before this run reserves anything, so a retry after a lost later checkpoint never reads this run's
 own reservation as a drain. That read failing on the queue's LAST attempt fails CLOSED:
@@ -1041,7 +1041,9 @@ the time budget admit the unit (below):
    (`ultimoReconcilePreco`) priced with the SAME tabelas. The trigger's send for tonight's move is
    then likely queued already, so the candidate is deferred ONE night: `t: true` on its entry (its
    bucket written), out of the list. Never deferred: a new link (no `ap`), a re-pointed conta, a
-   conta with no previous end, the run's requested conta.
+   conta with no previous end, the run's requested conta. The set is decided BEFORE anything is
+   marked, and the buckets its flags will mark are weighed with the conta's root in the roots'
+   hand-off ("The commit's bytes", below).
 3. **Held as non-converging** (`naoConvergePrecoLi`): the memory holds the candidate's key `h`
    with `n` at least 2 — enqueued on each of the last two runs and still different. Held: out of
    the list, its memory row kept, sampled `nao-converge`. Disjoint from transit: a moved target
@@ -1110,7 +1112,14 @@ tabelaPromocionalId}` — `reconcile` with `baixar: false`, or for the requested
   answered already-exists is this run's own earlier enqueue (a retried slice re-meets its sends by
   name). Enqueued ⇒ `enfileirados`, out of the list, its memory row counted; a `ZodError` ⇒
   `recusadosFila`, its row dropped; the sweep-only valve closed ⇒ ONE WARNING, the rest
-  `naoEnfileirados`; a transient Cloud Tasks failure ⇒ the batch finishes, then the failure (below);
+  `naoEnfileirados`; the queue refusing a send the way only a broken deploy does — the SDK's own
+  class (`FirebaseFunctionsError`, `FirebaseAppError`) that the producer neither named transient
+  nor read as already-exists: `functions/not-found` (no queue in the region),
+  `permission-denied`, `invalid-argument`, a credential the SDK could not resolve ⇒ the round
+  finishes, its enqueued rows counted, ONE ERROR `fila-preco-recusada` with the class and the code
+  only (never the SDK's message, which quotes the answer's body), the rest `naoEnfileirados` and
+  out of the memory; a transient Cloud Tasks failure ⇒ the batch finishes, then the failure
+  (below);
 - the list empty ⇒ ONE INFO `fila de preço da conta concluída` with the conta's counts.
 
 ### The price slot (`slot-preco`)
@@ -1144,9 +1153,14 @@ the queue's LAST attempt. On it, the conta's rest is counted `naoEnfileirados` a
 `tentativasEsgotadas`, its rows leave the memory, ONE ERROR `tentativas-esgotadas`, and the run goes
 on. A `TypeError`, `RangeError` or `ZodError` the phase rethrows meets the slice's price failure
 rule: contained per conta (`armaFalhou`, ONE ERROR `arma-preco-falhou` with `fase: 'fila-preco'`);
-its end still writes `ultimoReconcilePreco` and decides no aviso. A price failure never releases the
+its end still writes `ultimoReconcilePreco` and decides no aviso. A broken deploy's refusal is the
+conta's, contained in its batch on EVERY attempt (above): it never reaches the slice, which would
+otherwise rethrow it with no checkpoint and, on the queue's last attempt, release the run before
+the stock end. A root's missing region (`MissingRegionError`) is rethrown: the slice's own
+hand-off resolves the same region and fails the same way. A price failure never releases the
 lease, and never moves a stock write, enqueue, aviso or counter
-(`despachoReconcile.filaPreco.espelho.test.ts`, the queue phase's mirror).
+(`despachoReconcile.filaPreco.espelho.test.ts`, the queue phase's mirror, the deploy refusal on
+the last attempt included).
 
 ### The commit's bytes
 
@@ -1166,9 +1180,16 @@ the memory is rewritten — up to the per-document bound. So every queue unit, s
 weighed by `cabeRaizNoLotePrecoLi` with `memoria` before it runs (section 14, "The commit's
 bytes"): it ends the slice when the price bytes already pending plus that root at the
 per-document bound would pass the 4 MiB share, and a unit with nothing else pending always runs —
-progress, no livelock. At the defaults at most four list-bearing roots ride one commit. The `t`
-flags dirty only the buckets that hold a deferred row; they ride the checkpoint's bucket bound as
-every bucket write does.
+progress, no livelock. At the defaults a commit holds at most four roots AT the per-document
+bound; smaller list-bearing roots ride in larger numbers, the 4 MiB share holding either way.
+
+A conta START also writes buckets: the `t` flags dirty each bucket holding a deferred row, written
+whole. So the start decides its transit set BEFORE marking anything, measures the buckets those
+flags will mark as they will be written (`bytesDoTransitoPreco`; a bucket already pending counts
+once), and adds them to the pending bytes in the same check (`baldesDaUnidade`): two starts on a
+night many targets moved hand off instead of passing the share together, where the checkpoint's
+bucket bound would drop the second conta's arm (`lote-preco-excedido`). With nothing else pending
+the start still runs, whatever its buckets weigh — the progress rule.
 
 ### Persistence (root `CLAUDE.md` rule 7)
 
@@ -1198,11 +1219,13 @@ With `D` sends in a night, a conta `c` having at least one candidate:
 | the run start, `dry-run`     | 0                                                                                   | — (the run counter rides the slice's patch)                               | 0        |
 | the run start, `on`          | 1 masked `slot-preco` read, plus one extra slice                                    | —                                                                         | 0        |
 | a conta start                | 32 bucket reads for `c` (0 with no candidate); under `on` the contas once per slice | the root (shared with the slice's other units); a bucket per deferred row | 0        |
-| a batch (`on`)               | 1 masked slot read (up to 3 under contention) and the contas once per slice         | 1 slot write (up to 3); the root once per slice                           | ≤ 100    |
+| a batch (`on`)               | 1 masked slot read (up to 4 under contention) and the contas once per slice         | 1 slot write (up to 3); the root once per slice                           | ≤ 100    |
 | an idle night (no candidate) | 0 bucket reads; under `on` the one slot read                                        | 0 slot writes                                                             | 0        |
+| the end's two Parado rows    | under `on` + live, per conta the queue phase decided: one aviso read each           | one per row that moves (raised, or an open one resolved)                  | 0        |
 
-So a night adds about `Σ 32·K_c` reads (`K_c` = 1 for a conta with a candidate) and `⌈D/100⌉` slot
-reads and writes, and enqueues `D`. A nightly conta sends at most `max(50, ⌊avaliados/10⌋)` (the
+So a night adds about `Σ 32·K_c` reads (`K_c` = 1 for a conta with a candidate), `⌈D/100⌉` slot
+reads and writes, and, under `on`, two aviso reads per decided conta (the Parado rows, read even to
+resolve: only an open row is resolved), and enqueues `D`. A nightly conta sends at most `max(50, ⌊avaliados/10⌋)` (the
 gate) and all nightly sends of a night at most 12 h / 8 s = 5 400 (the horizon on the shared slot);
 the requested conta is bounded by the 29-day limit only. Each send then costs one send run on the
 price queue — its deciding GET and its PUT, spaced 8 s by the slot. The queue phase itself makes no
@@ -1217,8 +1240,8 @@ that the Cloud Tasks emulator accepts, named by the run's window and scheduled 8
 `slot-preco` holding only `proximoSlotMs` (read twice: no 9 re-read), leaves `atual.proximoSlotMs`
 absent and stores the memory with `n: 1`; a second run an hour later UPDATES the slot from its new
 floor and stores `n: 2`; and a run two minutes after another, while its sends still hold the slot
-ahead, logs one drain INFO, enqueues nothing, leaves the slot's `updateTime` as it was and decides
-no Parado row. It keeps the price arm's isolation rules (`vitest.tasks.config.ts`). It cannot prove
+ahead, logs one drain INFO, enqueues nothing, leaves the slot's `updateTime` as it was and leaves
+an open Parado row as it was (the first run, with no drain, resolves one). It keeps the price arm's isolation rules (`vitest.tasks.config.ts`). It cannot prove
 named-task dedup, that the queue honours `scheduleTime`, or a store call.
 
 ### Residuals
@@ -1230,6 +1253,15 @@ named-task dedup, that the queue honours `scheduleTime`, or a store call.
   rows of the candidates it had not reached: the next run counts from them as if it had not existed.
 - A drain or `dry-run` night restarts its candidates' counts (no send that night, so the runs are
   not consecutive), and so does a candidate the byte cap drops.
+- ⚠️ A drained run is not only a night's. A same-day RE-RUN meets the nightly's own sends still
+  ahead on `slot-preco` — the depósito re-run the release enqueues at once, a depósito-arm run,
+  an "Atualizar preços" run once its route lands — and drains. The nightly DID send, and its sent
+  candidates are candidates again (the store has not changed yet), yet the re-run holds none
+  pending, so it drops their memory rows: the next nightly counts `n: 1` again although it is
+  consecutive with the one that sent, and a key is never held as non-converging while such
+  re-runs recur. That is the schema's contract read literally. An open point for the owner:
+  keep a drained run's candidates' rows unchanged, as the held rows are kept — an amendment of
+  the `enviadosPreco` contract's text in `sincPrecoLojaIntegrada.ts`, no schema change.
 - A trashed linked child keeps its price row, so it can be a candidate: its send run skips on
   `removido`, and it is held `nao-converge` on the third night (a Parado row) until its key changes.
 - The run counter `tabelaMudouEmUs` is recorded and not consumed yet: a conta re-pointed at other
