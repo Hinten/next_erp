@@ -33,3 +33,11 @@ export {
   type ResultadoAliquota,
   type SemAliquota,
 } from './aliquota';
+export {
+  REGRA_RBT12,
+  regraDaRbt12,
+  resolverInicioAtividade,
+  type DecisaoRbt12,
+  type JanelaDeReceita,
+  type RegraRbt12,
+} from './inicioAtividade';
