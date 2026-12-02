@@ -1,5 +1,5 @@
 {
-  "$comment": "Every collection a tools/migrations script walks page by page with orderBy(FieldPath.documentId()) (#1895). Firestore Enterprise has NO implicit document-key index: without a declared `__name__ ASC` index each page scans the whole collection (#1874 measured 313 index rows per page of 100), so a walk costs N²/page instead of N. Each (collection, scope) here has exactly one `__name__ ASC` entry in firestore.indexes.json; src/keyWalks.indexes.test.ts pins the pairing both ways and that every key-walking script is listed. scripts/check-key-walks.mjs proves on a live project that each walk rides its index, except a row with `parent`: that is a per-parent SUBCOLLECTION walk (`<parent>/{id}/<collection>`, COLLECTION scope), which the checker's root `collection(<collection>)` probe cannot plan, so it lists the row as NOT PROBED and its index is confirmed READY instead (amazon-tokenoaut-legado.README.md). These indexes are MIGRATION-ONLY: delete them after the cutover (#1896), except produtolojaintegrada (COLLECTION_GROUP), which is PERMANENT: the Loja Integrada daily stock reconcile walks every link doc by key on it every night (apps/loja-integrada, estoque/reconcile/caminhadaVinculos.ts, step 12), and the anchor census re-runs on it too (li-integracoes-com-produto.README.md). src/keyWalks.indexes.test.ts lists it among the permanent ones.",
+  "$comment": "Every collection a tools/migrations script walks page by page with orderBy(FieldPath.documentId()) (#1895). Firestore Enterprise has NO implicit document-key index: without a declared `__name__ ASC` index each page scans the whole collection (#1874 measured 313 index rows per page of 100), so a walk costs N²/page instead of N. Each (collection, scope) here has exactly one `__name__ ASC` entry in firestore.indexes.json; src/keyWalks.indexes.test.ts pins the pairing both ways and that every key-walking script is listed. scripts/check-key-walks.mjs proves on a live project that each walk rides its index, except a row with `parent`: that is a per-parent SUBCOLLECTION walk (`<parent>/{id}/<collection>`, COLLECTION scope), which the checker's root `collection(<collection>)` probe cannot plan, so it lists the row as NOT PROBED and its index is confirmed READY instead (amazon-tokenoaut-legado.README.md). These indexes are MIGRATION-ONLY: delete them after the cutover (#1896), except produtolojaintegrada (COLLECTION_GROUP), which is PERMANENT: the Loja Integrada daily stock reconcile walks every link doc by key on it every night (apps/loja-integrada, estoque/reconcile/caminhadaVinculos.ts, step 12), and the anchor census re-runs on it too (li-integracoes-com-produto.README.md). src/keyWalks.indexes.test.ts lists it among the permanent ones. ⚠️ The six token-history subcollection indexes (tokenDuravel, token6h, tokenMagalu, actokshopee, token6hmp, tokenDuravelmp) serve 2026-12-token-historico-legado (#2248), which runs AFTER the cutover: #1896 deletes them only once that run is done (token-historico-legado.README.md).",
   "walks": [
     { "script": "2026-06-pedido-pagamento-micros", "collection": "pedidos", "scope": "COLLECTION" },
     {
@@ -140,6 +140,42 @@
       "scope": "COLLECTION_GROUP"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "tokenDuravel",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "token6h",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "tokenMagalu",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "actokshopee",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "token6hmp",
+      "scope": "COLLECTION",
+      "parent": "metodo_pgto"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "tokenDuravelmp",
+      "scope": "COLLECTION",
+      "parent": "metodo_pgto"
+    },
     {
       "script": "2026-12-historico-preco-custo-legado",
       "collection": "historicoDePrecos",

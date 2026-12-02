@@ -245,6 +245,7 @@ export function buildHomologacaoFixture(opts: HomologacaoFixtureOpts): Generator
       ie: opts.ie,
       iest: null,
       isuf: null,
+      inicioAtividade: null,
       imun: null,
       ultimaModificacao: null,
       sede: {
