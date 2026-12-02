@@ -470,7 +470,7 @@ async function enviarReservaCce(
         `cStat ${envio.cStat} — ${envio.xMotivo}` +
         (reenvio
           ? ` (reenvio: o envio anterior pode ter sido registrado, então a sequência ` +
-            `${String(reserva.nSeqEvento)} fica reservada)`
+            `${String(reserva.nSeqEvento)} continua ocupada)`
           : ''),
     },
     esperado,
@@ -823,7 +823,7 @@ export async function reconcileCartaCorrecaoVinculo(
         `cStat ${cStat} — ${xMotivo}` +
         (cce.nProt
           ? ` (reenvio de uma carta registrada com cStat 136, protocolo ${cce.nProt}: ` +
-            `a sequência ${String(cce.nSeqEvento)} fica reservada)`
+            `a sequência ${String(cce.nSeqEvento)} continua ocupada)`
           : ''),
       xml_retorno: rawResponse,
       proximaConsultaEm: null,

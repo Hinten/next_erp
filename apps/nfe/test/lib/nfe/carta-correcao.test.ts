@@ -971,7 +971,7 @@ describe('reconcileCartaCorrecaoVinculo (#81 CC-e 136 re-check)', () => {
       estado: error,
       cStat: '656',
       nProt: '135200000055555',
-      error: expect.stringMatching(/a sequência 1 fica reservada/),
+      error: expect.stringMatching(/a sequência 1 continua ocupada/),
     });
 
     vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('135', 2) as never);

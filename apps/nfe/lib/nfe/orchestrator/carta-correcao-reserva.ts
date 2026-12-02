@@ -306,7 +306,7 @@ export function decidirReservaCce(
 export function erroEnviosEsgotados(nSeqEvento: number, envios: number): string {
   return (
     `Envio da carta de correção nº ${String(nSeqEvento)} não confirmado pela SEFAZ após ` +
-    `${String(envios)} tentativa(s). A sequência fica reservada: ela pode ter sido registrada.`
+    `${String(envios)} tentativa(s). A sequência continua ocupada: ela pode ter sido registrada.`
   );
 }
 
