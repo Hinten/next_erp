@@ -293,7 +293,7 @@ describe('ordenarKits', () => {
   it('puts an inner kit before the kit that lists it, whatever the key order', () => {
     const externo = kit('a-externo', { 'z-interno': 1 });
     const interno = kit('z-interno', { c1: 1 });
-    expect(ordenarKits([externo, interno]).ordem.map((k) => k.id)).toEqual([
+    expect(ordenarKits([externo, interno], {}).ordem.map((k) => k.id)).toEqual([
       'z-interno',
       'a-externo',
     ]);
@@ -301,7 +301,7 @@ describe('ordenarKits', () => {
 
   it('keeps input order for independent kits', () => {
     const kits = ['b', 'a', 'c'].map((id) => kit(id, { c1: 1 }));
-    expect(ordenarKits(kits).ordem.map((k) => k.id)).toEqual(['b', 'a', 'c']);
+    expect(ordenarKits(kits, {}).ordem.map((k) => k.id)).toEqual(['b', 'a', 'c']);
   });
 
   it('blocks a 2-cycle, a self-reference and whatever depends on them — and nothing else', () => {
@@ -312,9 +312,37 @@ describe('ordenarKits', () => {
       kit('depende', { a: 1, c1: 1 }),
       kit('livre', { c1: 1 }),
     ];
-    const { ordem, bloqueados } = ordenarKits(kits);
+    const { ordem, bloqueados } = ordenarKits(kits, {});
     expect(ordem.map((k) => k.id)).toEqual(['livre']);
     expect(bloqueados.map((k) => k.id)).toEqual(['a', 'b', 'eu', 'depende']);
+  });
+
+  describe('a component whose PARENT is a kit of the set', () => {
+    // Kit `a` lists variation `v`; `v` has no weight of its own and its parent
+    // `z` is a kit being backfilled. `a` reads `z` without listing it.
+    const pai = kit('z', { c1: 2 }); // imported: nothing stored
+    const leitor = kit('a', { v: 1 });
+    const mapaCom = (v: ProdutoMedidas) => ({ c1: camiseta, v, z: pai.medidas, a: leitor.medidas });
+
+    it('plans the parent kit first — the dependency the components alone do not show', () => {
+      const mapa = mapaCom(medidas({ paiId: 'z' }));
+      const { ordem } = ordenarKits([leitor, pai], mapa);
+      expect(ordem.map((k) => k.id)).toEqual(['z', 'a']);
+      const [, segundo] = planejarTodos(ordem, mapa);
+      // z's NEW weight (2 × 1 kg), not its stale stored null → the 0.3 kg fallback.
+      expect(calcular(segundo!.plano).patch.pesoBrutoKg).toBe(2);
+    });
+
+    it('near miss: a variation with its own weight and box adds no edge', () => {
+      const { ordem } = ordenarKits([leitor, pai], mapaCom({ ...camiseta, paiId: 'z' }));
+      expect(ordem.map((k) => k.id)).toEqual(['a', 'z']);
+    });
+
+    it('blocks a kit that leans on ITSELF through a component’s parent', () => {
+      const eu = kit('eu', { filho: 1 });
+      const { bloqueados } = ordenarKits([eu], { filho: medidas({ paiId: 'eu' }), eu: eu.medidas });
+      expect(bloqueados.map((k) => k.id)).toEqual(['eu']);
+    });
   });
 });
 
@@ -322,7 +350,7 @@ describe('planejarTodos', () => {
   it('lets an outer kit read its inner kit’s NEW values, not the stale stored ones', () => {
     const interno = kit('z-interno', { c1: 2 }); // imported: nothing stored
     const externo = kit('a-externo', { 'z-interno': 1, c1: 1 });
-    const { ordem } = ordenarKits([externo, interno]);
+    const { ordem } = ordenarKits([externo, interno], {});
     const mapa = { c1: camiseta, 'z-interno': interno.medidas, 'a-externo': externo.medidas };
     const [primeiro, segundo] = planejarTodos(ordem, mapa);
     expect(primeiro!.kit.id).toBe('z-interno');
@@ -335,10 +363,13 @@ describe('planejarTodos', () => {
       kit('a-externo', { 'z-interno': 1, c1: 1 }),
       kit('m', { c1: 2, sumiu: 1 }),
       kit('n', { semCaixa: 1 }),
+      kit('b-por-pai', { variacao: 1 }), // reads y-pai-kit through `variacao.paiId`
+      kit('y-pai-kit', { c1: 3 }),
       kit('z-interno', { c1: 2 }),
     ];
     const componentes: Record<string, ProdutoMedidas | null> = {
       c1: camiseta,
+      variacao: medidas({ paiId: 'y-pai-kit' }),
       sumiu: null,
       semCaixa: medidas({ pesoBrutoKg: 0.2, pesoLiquidoKg: 0.1 }),
     };
@@ -347,7 +378,7 @@ describe('planejarTodos', () => {
       ...Object.fromEntries(ks.map((k) => [k.id, k.medidas])),
     });
 
-    const primeira = planejarTodos(ordenarKits(kits).ordem, mapaDe(kits));
+    const primeira = planejarTodos(ordenarKits(kits, mapaDe(kits)).ordem, mapaDe(kits));
     expect(primeira.some(({ plano }) => Object.keys(calcular(plano).patch).length > 0)).toBe(true);
 
     const aplicados = primeira.map(({ kit: k, plano }) =>
@@ -357,7 +388,10 @@ describe('planejarTodos', () => {
         { ...k.medidas, ...calcular(plano).patch },
       ),
     );
-    const segunda = planejarTodos(ordenarKits(aplicados).ordem, mapaDe(aplicados));
+    const segunda = planejarTodos(
+      ordenarKits(aplicados, mapaDe(aplicados)).ordem,
+      mapaDe(aplicados),
+    );
     for (const { kit: k, plano } of segunda) {
       expect(calcular(plano).patch, k.id).toEqual({});
     }

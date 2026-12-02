@@ -153,11 +153,8 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   }
   log(`${tag} ${docsScanned} produtos walked, ${kits.length} kits with components`);
 
-  // ---- Phase 2: order, read the components once, plan.
-  const { ordem, bloqueados } = ordenarKits(kits.map((k) => k.kit));
+  // ---- Phase 2: read the components once, order, plan.
   const porId = new Map(kits.map((k) => [k.kit.id, k]));
-  for (const kit of bloqueados) registrar(ctx, porId.get(kit.id)!.ref.path, [linhaDeBloqueio(kit)]);
-
   const mapa: Record<string, ProdutoMedidas | null> = Object.fromEntries(
     kits.map((k) => [k.kit.id, k.kit.medidas]),
   );
@@ -168,6 +165,14 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   const todos = kits.flatMap((k) => Object.keys(k.kit.componentes));
   leituras += await carregarMedidas(ctx.db, idsPaisParaResolver(todos, mapa), mapa);
   log(`${tag} ${componentes.length} distinct components, ${leituras} component/parent reads`);
+
+  // The order needs BOTH waves: a kit depends on a kit of the set that it lists
+  // and on one a component falls back to as its parent (`dependenciasDoKit`).
+  const { ordem, bloqueados } = ordenarKits(
+    kits.map((k) => k.kit),
+    mapa,
+  );
+  for (const kit of bloqueados) registrar(ctx, porId.get(kit.id)!.ref.path, [linhaDeBloqueio(kit)]);
 
   const planos = planejarTodos(ordem, mapa);
   const pendentes: Array<KitNoBanco & { patch: Partial<Record<CampoDimensoesKit, number>> }> = [];

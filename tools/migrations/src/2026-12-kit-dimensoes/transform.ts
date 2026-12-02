@@ -6,6 +6,7 @@ import {
   dimensoesDoKit,
   lerValoresRollup,
   patchDimensoes,
+  precisaDoPaiNoRollup,
   projetarMedidas,
   type CampoDimensoesKit,
   type ComponentesKit,
@@ -99,30 +100,72 @@ export function lerKit(id: string, data: Record<string, unknown>): LeituraKit {
 }
 
 /**
- * Order the kit set so a kit is computed AFTER every kit it lists as a
- * component.
+ * The kits of the set whose values {@link dimensoesDoKit} reads when it plans
+ * `kit` — so they must be planned first.
+ *
+ * Two kinds, because the derivation reads two kinds of entry from the medidas
+ * map: every component, AND the parent of a component that leans on it
+ * (`precisaDoPaiNoRollup` — both fallbacks read `medidas[component.paiId]`, one
+ * level). The second is easy to miss: a kit listing variation `v` whose parent
+ * `z` is itself a kit being backfilled reads `z`'s values without listing `z`,
+ * and ordering on components alone plans it against `z`'s STALE stored ones.
+ *
+ * ⚠️ For a component that is itself a kit of the set, "leans on its parent" is
+ * judged on its STORED values, the same rule the second read wave uses. Its
+ * patch only ever fills fields in (never a `null`), so this can add an edge the
+ * planned values would not need — never miss one. The cost of the excess is a
+ * kit wrongly reported on a cycle, logged for a human; the cost of a missing
+ * edge is a wrong weight written silently.
+ */
+export function dependenciasDoKit(
+  kit: KitLido,
+  doConjunto: ReadonlySet<string>,
+  medidas: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
+): string[] {
+  const deps = new Set<string>();
+  for (const id of Object.keys(kit.componentes)) {
+    if (doConjunto.has(id)) deps.add(id);
+    const m = medidas[id];
+    if (m?.paiId && doConjunto.has(m.paiId) && precisaDoPaiNoRollup(m)) deps.add(m.paiId);
+  }
+  return [...deps];
+}
+
+/**
+ * Order the kit set so a kit is computed AFTER every kit whose values it reads
+ * ({@link dependenciasDoKit}: its kit components, and the kit parents its
+ * components fall back to).
  *
  * #239 forbids a kit-of-kit and the editor enforces it, but the migrated corpus
- * can still hold one (legacy `getPesoBrutoKg` was recursive). The trigger
- * converges those through its nested cascade; a one-shot walk in key order
- * would instead read an inner kit's STALE stored values and leave the outer kit
- * wrong — failing the staging "second pass reports zero changes" check. So the
- * inner kit is computed first and its new values are what the outer one reads.
+ * can still hold one (legacy `getPesoBrutoKg` was recursive), and a kit can be a
+ * variation family's root. The trigger converges those through its nested
+ * cascade; a one-shot walk in key order would instead read the other kit's
+ * STALE stored values and leave this one wrong — failing the staging "second
+ * pass reports zero changes" check. So the kit read is computed first and its
+ * new values are what the reader sees.
+ *
+ * `medidas` must already hold both read waves (the components and the parents
+ * they lean on) plus every kit's stored values — the edges come from it, so the
+ * order is computed AFTER the reads.
  *
  * Kahn's algorithm, ties broken by input order (stable runs, stable logs).
  * `bloqueados` are the kits that sit on a cycle — self-reference included — or
  * depend on one: their values are never derivable, so they are logged and
  * left alone.
  */
-export function ordenarKits(kits: readonly KitLido[]): {
+export function ordenarKits(
+  kits: readonly KitLido[],
+  medidas: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
+): {
   ordem: KitLido[];
   bloqueados: KitLido[];
 } {
   const porId = new Map(kits.map((k) => [k.id, k]));
+  const doConjunto = new Set(porId.keys());
   const pendentesDe = new Map<string, number>();
   const dependentes = new Map<string, string[]>();
   for (const kit of kits) {
-    const internos = Object.keys(kit.componentes).filter((id) => porId.has(id));
+    const internos = dependenciasDoKit(kit, doConjunto, medidas);
     pendentesDe.set(kit.id, internos.length);
     for (const interno of internos) {
       const lista = dependentes.get(interno) ?? [];
@@ -184,10 +227,11 @@ export type PlanoKit =
  *
  * `memo` is keyed by `chaveComposicao`, exactly as the trigger keys its page:
  * ADR 0014 measured ~2 000 kits sharing the same two components, so the run
- * computes each distinct composition once. That is only sound because a
- * component's medidas never change once a kit using it has been planned —
- * {@link ordenarKits} guarantees it for the one case where they do (a nested
- * kit gets its new values before any kit listing it is planned).
+ * computes each distinct composition once. That is only sound because no
+ * value the derivation reads changes once a kit using it has been planned —
+ * {@link ordenarKits} guarantees it for the one case where they do (a kit of
+ * the set gets its new values before any kit reading them — as a component or
+ * as a component's parent — is planned).
  */
 export function planejarKit(
   kit: KitLido,

@@ -52,10 +52,11 @@ time a component is edited.
   (0.3 kg bruto / 0.25 kg líquido, `models.dart:1505`/`:1535`). This is exactly
   what the trigger and the legacy getter do. The kit is still written, and the
   missing ids are logged.
-- **Nested kits** (a kit listing another kit; #239 forbids it, but the corpus may
-  hold some) are computed inner-first. The outer kit reads the inner kit's NEW
-  values, so one pass converges. A kit on a cycle, or depending on one, is skipped
-  and logged.
+- **Kits that read another kit** are computed after it. A kit can read another
+  kit in two ways: by listing it (a nested kit, which #239 forbids but the corpus
+  may hold), or because a listed variation has no weight or box of its own and
+  its **parent** is a kit. The reader sees the other kit's NEW values, so one pass
+  converges. A kit on a cycle, or depending on one, is skipped and logged.
 
 ## How it reads (Enterprise bills data scanned)
 
@@ -129,7 +130,7 @@ aborts the run; a re-run picks them up.
 | `sem-caixa-derivavel`        | no component has three dimensions, so the box was not written. Someone has to measure the kit. |
 | `kit-sem-componentes`        | `ehKit` with no components. Nothing was derived, so freight still uses 1 kg per unit.          |
 | `componentesKit-invalido`    | the component map does not parse. The kit was not computed.                                    |
-| `kit-aninhado-em-ciclo`      | the kit is on, or depends on, a kit cycle. It was not computed.                                |
+| `kit-aninhado-em-ciclo`      | the kit is on, or depends on, a kit cycle (listed or via a parent). It was not computed.       |
 | `componentes-nao-carregados` | backstop: a component was never read. The kit was not computed. Investigate.                   |
 | `changed-since-read`         | another writer won the race. Re-run.                                                           |
 | `deleted`                    | the kit was deleted after the walk.                                                            |
