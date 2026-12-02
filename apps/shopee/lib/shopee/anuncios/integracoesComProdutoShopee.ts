@@ -31,8 +31,12 @@
  *    A throw inside the trigger's zero-read fast path would ride the Eventarc
  *    `retry: true` redelivery for ever. `contaIdFromRef` is non-throwing by
  *    construction for the same reason.
- * 3. The survivor scan, and it is an INDEX decision — see
- *    {@link sobrevivemAnunciosDoProduto}.
+ * 3. The survivor scan, and it is an INDEX decision. Like point 1 it moved out
+ *    of this app (`sobreviventesShopee.ts` in `@delfrance/data/admin/produtos`,
+ *    where the index argument now lives) because the `tools/migrations` anchor
+ *    census (#1910) adds through the core's read-derived add and must read the
+ *    survivors exactly as the trigger's remove does. It is re-exported here and
+ *    still bound HERE, by {@link removerContaShopeeSeOrfa}.
  * 4. The `FieldValue` sentinels, supplied at this app boundary because
  *    `packages/data/src/admin/**` may only `import type` from `firebase-admin`
  *    (`adminBundleSafety.test.ts`) — the same seam `escreverAviso`'s
@@ -48,8 +52,7 @@
  *
  * ⚠️ **Narrow subpaths only.** This module sits in the Cloud Functions
  * ENTRYPOINT graph (`functions/src/onProdutoShopeeLinkChanged.ts`), so it
- * imports `@delfrance/data/admin/collections` and
- * `@delfrance/data/admin/produtos` and never the `@delfrance/data/admin`
+ * imports `@delfrance/data/admin/produtos` and never the `@delfrance/data/admin`
  * barrel, which would drag the whole admin surface — notifications, cache,
  * pipelines, reconcile — in behind two predicates.
  *
@@ -58,11 +61,11 @@
  * folder.
  */
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
-import { produtoShopeeLinkCollection } from '@delfrance/data/admin/collections';
 import {
   adicionarConta as adicionarContaCore,
   planLinkChange,
   removerContaSeOrfa as removerContaSeOrfaCore,
+  sobrevivemAnunciosDoProduto,
   type SentinelasDeArray,
 } from '@delfrance/data/admin/produtos';
 import { contaDoLinkShopee } from '@delfrance/schemas';
@@ -71,6 +74,9 @@ import { anuncioShopeeVivo } from './statusAnuncio';
 
 /** The anchor's conta reader — the ONE copy, in `@delfrance/schemas` (the header's point 1). */
 export { contaDoLinkShopee };
+
+/** The survivor read — the ONE copy, in `@delfrance/data/admin/produtos` (the header's point 3). */
+export { sobrevivemAnunciosDoProduto };
 
 /**
  * The array sentinels the promoted writers cannot import for themselves. See
@@ -113,40 +119,6 @@ export function planejarMudancaDeLinkShopee(
 /* --------------------------------------------------------------------------
  * IO
  * ------------------------------------------------------------------------ */
-
-/**
- * Does this produto still hold a `prodshopee` link that COUNTS for this conta?
- * The reader the guarded removal evaluates inside its own read set.
- *
- * ⚠️ **The scan is UNFILTERED, and that is the index decision.**
- * `firestore.indexes.json` declares a `prodshopee` COLLECTION_GROUP composite
- * `(item_id, contaProdutoShopeeOuterRef)` and NO `prodshopee` COLLECTION index
- * on the conta ref — so a `where('contaProdutoShopeeOuterRef', 'in', …)` here
- * would be an undeclared predicate, and on Firestore Enterprise an undeclared
- * predicate does not throw: it silently full-scans, billed by data SCANNED
- * (root `CLAUDE.md` rule 1). A produto carries a handful of `prodshopee`
- * documents — one per conta per listing — so reading them all and filtering in
- * code needs NO index at all. That is `sobrevivemVariacoesDoProduto`'s own
- * argument on the Mercado Livre side, verbatim. **Step 11 declares no new
- * index, and #1532's list is unchanged.**
- *
- * ⚠️ The verdict comes from the `tx.get` result and from nothing captured
- * before the write opened: an OCC retry re-runs this callback but re-applies
- * any outer closure verbatim, and losing here is the silent-outage direction.
- */
-export function sobrevivemAnunciosDoProduto(
-  db: Firestore,
-  produtoId: string,
-  integracaoId: string,
-): (tx: FirebaseFirestore.Transaction) => Promise<boolean> {
-  return async (tx) => {
-    const snap = await tx.get(produtoShopeeLinkCollection.ref(db, { produtoId }));
-    return snap.docs.some((d) => {
-      const data = (d.data() ?? {}) as Record<string, unknown>;
-      return contaDoLinkShopee(data) === integracaoId && anuncioShopeeVivo(data);
-    });
-  };
-}
 
 /**
  * Add a conta to the produto's array — the promoted tier-0 write, bound to this
