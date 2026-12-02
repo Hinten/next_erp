@@ -18,6 +18,7 @@
  * Its dry-run calls nothing: it lists the targets.
  */
 import type { Firestore } from 'firebase-admin/firestore';
+import { produtoCollection } from '@delfrance/data/admin/collections';
 import { MercadoLivreError } from '@delfrance/integrations-mercado-livre';
 
 import {
@@ -61,6 +62,55 @@ export interface DepsDoReenvio {
   esperar?: (ms: number) => Promise<void>;
   /** Pause before re-reading a mismatched quantity. */
   esperaMs?: number;
+  /** `paiId` of each produto id; injectable for tests. Defaults to one batched Firestore read. */
+  paiDe?: (db: Firestore, produtoIds: string[]) => Promise<Map<string, string | null>>;
+}
+
+/** The stored `paiId` of each produto (null for a root or a missing produto). */
+export async function lerPaiDosProdutos(
+  db: Firestore,
+  produtoIds: string[],
+): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>();
+  if (produtoIds.length === 0) return out;
+  const snaps = await db.getAll(...produtoIds.map((id) => produtoCollection.docRef(db, {}, id)));
+  snaps.forEach((snap, i) => {
+    const paiId = (snap.data() as Raw | undefined)?.paiId;
+    out.set(produtoIds[i]!, typeof paiId === 'string' && paiId !== '' ? paiId : null);
+  });
+  return out;
+}
+
+/**
+ * Which pushed anchor each listing result belongs to.
+ *
+ * ⚠️ A result does NOT always carry its anchor's id. `buildSendTasks` records
+ * MEMBER-level skips (`sem-link`, `sem-item-id`, `membro-com-falha-estoque`,
+ * …) under the variation CHILD's `produtoId`, while every sent task carries
+ * the anchor's — so matching on the anchor alone silently dropped a skipped
+ * member, and a family with one member sent and one skipped read `confirmado`
+ * (and `--somente-falhas` never retried it). A result on an anchor maps
+ * directly; any other is attributed through the child's stored `paiId`, in one
+ * batched read. A result that still names no pushed anchor is returned
+ * unattributed, for the caller to report rather than drop.
+ */
+export async function atribuirAosAlvos<T extends { produtoId: string }>(
+  db: Firestore,
+  lote: readonly AlvoDeReenvio[],
+  resultados: readonly T[],
+  paiDe: NonNullable<DepsDoReenvio['paiDe']>,
+): Promise<{ porAlvo: Map<AlvoDeReenvio, T[]>; semAlvo: T[] }> {
+  const porAncora = new Map(lote.map((a) => [a.produtoId, a]));
+  const porAlvo = new Map<AlvoDeReenvio, T[]>(lote.map((a) => [a, []]));
+  const pendentes = resultados.filter((r) => !porAncora.has(r.produtoId));
+  const pais = await paiDe(db, [...new Set(pendentes.map((r) => r.produtoId))]);
+  const semAlvo: T[] = [];
+  for (const r of resultados) {
+    const alvo = porAncora.get(r.produtoId) ?? porAncora.get(pais.get(r.produtoId) ?? '');
+    if (alvo) porAlvo.get(alvo)!.push(r);
+    else semAlvo.push(r);
+  }
+  return { porAlvo, semAlvo };
 }
 
 export type ResumoReenvio = Record<ResultadoDoAlvo, number>;
@@ -145,6 +195,7 @@ export async function executarReenvio(
   const reverificar = deps.reverificar ?? reverificarAnuncio;
   const esperar = deps.esperar ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const esperaMs = deps.esperaMs ?? 5_000;
+  const paiDe = deps.paiDe ?? lerPaiDosProdutos;
   const resumo: ResumoReenvio = {
     confirmado: 0,
     'divergente-provedor': 0,
@@ -256,8 +307,12 @@ export async function executarReenvio(
           esperar,
           esperaMs,
         });
+        const { porAlvo, semAlvo } = await atribuirAosAlvos(deps.db, lote, verificacoes, paiDe);
+        for (const v of semAlvo) {
+          deps.evidencia.escrever({ kind: 'anuncio-sem-alvo', integracaoId, ...v });
+        }
         for (const alvo of lote) {
-          const doAlvo = verificacoes.filter((v) => v.produtoId === alvo.produtoId);
+          const doAlvo = porAlvo.get(alvo) ?? [];
           const semEnvio = resposta.produtosSemEnvio.find((p) => p.produtoId === alvo.produtoId);
           registrar(alvo, semEnvio ? 'falhou' : resultadoDoAlvo(doAlvo), {
             ...(semEnvio ? { motivo: semEnvio.motivo, erro: semEnvio.mensagem } : {}),

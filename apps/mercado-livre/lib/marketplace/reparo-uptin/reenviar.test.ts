@@ -258,6 +258,7 @@ describe('executarReenvio', () => {
       reverificar: reverificar as never,
       esperar: async () => {},
       esperaMs: 0,
+      paiDe: async () => new Map(),
       ...extra,
     };
     return { d, evidencia, enviar, reverificar, api };
@@ -334,6 +335,69 @@ describe('executarReenvio', () => {
       resultado: 'falhou',
       motivo: 'produto-nao-encontrado',
     });
+  });
+
+  it('a member skipped under its CHILD id makes the anchor fail, never confirmed', async () => {
+    // buildSendTasks records member-level skips under the variation child's
+    // produtoId while sent tasks carry the anchor's: one member sent and one
+    // skipped is a family that did NOT get its stock.
+    const paiDe = vi.fn(async (_db: unknown, ids: string[]) => {
+      expect(ids).toEqual(['a-filho']);
+      return new Map([['a-filho', 'a']]);
+    });
+    const { d, evidencia, enviar } = deps(true, { paiDe });
+    enviar.mockImplementationOnce(async () => ({
+      canal: 'mercado-livre' as const,
+      integracaoId: 'conta',
+      contaNome: null,
+      solicitados: 1,
+      familias: 1,
+      resumo: { enviados: 1, pulados: 1, falhas: 0, naoTentados: 0 },
+      listings: [
+        listing('a', 'MLB-a', 3),
+        {
+          ...listing('a-filho', 'MLB-membro', 0),
+          outcome: 'pulado',
+          motivo: 'sem-link',
+          quantidade: null,
+        },
+      ],
+      produtosSemEnvio: [],
+      pausadoAte: null,
+    }));
+    await executarReenvio(d, [alvo('a')]);
+    const linha = evidencia.de('alvo')[0]!;
+    expect(linha).toMatchObject({ produtoId: 'a', resultado: 'falhou' });
+    expect((linha.anuncios as unknown[]).length).toBe(2);
+    expect(alvosComFalha(evidencia.linhas).map((x) => x.produtoId)).toEqual(['a']);
+  });
+
+  it('reports a result it cannot attribute to any pushed anchor instead of dropping it', async () => {
+    const { d, evidencia, enviar } = deps(true);
+    enviar.mockImplementationOnce(async () => ({
+      canal: 'mercado-livre' as const,
+      integracaoId: 'conta',
+      contaNome: null,
+      solicitados: 1,
+      familias: 1,
+      resumo: { enviados: 1, pulados: 1, falhas: 0, naoTentados: 0 },
+      listings: [
+        listing('a', 'MLB-a', 3),
+        {
+          ...listing('orfao', 'MLB-x', 0),
+          outcome: 'pulado',
+          motivo: 'sem-link',
+          quantidade: null,
+        },
+      ],
+      produtosSemEnvio: [],
+      pausadoAte: null,
+    }));
+    await executarReenvio(d, [alvo('a')]);
+    expect(evidencia.de('anuncio-sem-alvo')).toEqual([
+      expect.objectContaining({ produtoId: 'orfao', resultado: 'nao-enviado' }),
+    ]);
+    expect(evidencia.de('alvo')[0]).toMatchObject({ resultado: 'confirmado' });
   });
 
   it('a 429 mid-run records every unfinished target as a retry', async () => {
