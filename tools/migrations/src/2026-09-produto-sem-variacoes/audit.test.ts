@@ -769,6 +769,15 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
 
     const invertido: Registro[] = [];
     const resolvidos: string[] = [];
+    // ⚠️ The one ordering the non-vacuity check below relies on — r0039 back
+    // before r0000 — is a GATE, not a timer race. r0039 cannot even start until
+    // one of the first CONCORRENCIA_ESTOQUE reads frees a slot, so with timers
+    // alone a CPU-starved runner fires every expired timer at once, r0000's
+    // among them, before r0039 is scheduled: it failed `CI test` on main and on
+    // every branch that way. r0000 holds one slot of 32, so the gate cannot
+    // deadlock. The timers still shuffle everything else.
+    let liberarR0000!: () => void;
+    const r0039Resolvido = new Promise<void>((r) => (liberarR0000 = r));
     await run(
       ctx({
         cols,
@@ -776,8 +785,10 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
         obs: {
           // The LAST root resolves first.
           aoLerEstoque: async (path) => {
-            await espera(path.includes('kit-') ? 0 : (n - indiceDe(path)) * 2);
+            if (path === 'produtos/r0000/estoques') await r0039Resolvido;
+            else await espera(path.includes('kit-') ? 0 : (n - indiceDe(path)) * 2);
             resolvidos.push(path);
+            if (path === 'produtos/r0039/estoques') liberarR0000();
           },
         },
       }),
