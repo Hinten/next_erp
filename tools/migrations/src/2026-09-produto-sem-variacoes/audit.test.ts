@@ -784,8 +784,13 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
     );
 
     // Not vacuous: the reads really did come back out of order.
+    // ⚠️ Compare two reads from the FIRST pool batch (r0000..r0029 start at
+    // once, whatever the kits' place in the corpus): their timers are armed
+    // before any fires, so they resolve in deadline order even when a loaded
+    // runner stalls the loop. r0039 starts only once a slot frees, so its timer
+    // is armed late — a stall past r0000's 80 ms let r0000 win (CI, PR #2272).
     expect(resolvidos[0]).not.toBe('produtos/r0000/estoques');
-    expect(resolvidos.indexOf('produtos/r0039/estoques')).toBeLessThan(
+    expect(resolvidos.indexOf('produtos/r0029/estoques')).toBeLessThan(
       resolvidos.indexOf('produtos/r0000/estoques'),
     );
 
