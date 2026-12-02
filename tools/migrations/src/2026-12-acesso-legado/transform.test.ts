@@ -176,6 +176,27 @@ describe('traduzirUsuario', () => {
     expect(t.diretas).toBeNull();
   });
 
+  it('keeps the diagnostics of direct grants that translate to nothing (no cargo made)', () => {
+    const t = traduzirUsuario(
+      { nome: 'X', colaborador: true, permissoes_base: ['zz__write', 'w1__read', 'p8__bogus'] },
+      existentes,
+      null,
+    );
+    expect(t.diretas).toBeNull();
+    expect(t.doc.cargos).toEqual([]);
+    expect(t.traducaoDiretas.desconhecidos).toEqual(['zz']);
+    expect(t.traducaoDiretas.semDominio).toEqual(['w1']);
+    expect(t.traducaoDiretas.invalidas).toEqual(['p8__bogus']);
+  });
+
+  it('a clean direct-grant set carries the cargo and empty diagnostics', () => {
+    const t = traduzirUsuario({ nome: 'X', permissoes_base: ['p8__read'] }, existentes, null);
+    expect(t.diretas).not.toBeNull();
+    expect(t.traducaoDiretas).toEqual(t.diretas!.traducao);
+    expect(t.traducaoDiretas.desconhecidos).toEqual([]);
+    expect(t.traducaoDiretas.invalidas).toEqual([]);
+  });
+
   it('keeps a sem-auth contact identifiable by externalId', () => {
     const t = traduzirUsuario({ nome: 'Cliente', externalId: 'abc123' }, existentes, null);
     expect(t.doc.externalId).toBe('abc123');

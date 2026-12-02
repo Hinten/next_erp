@@ -137,12 +137,14 @@ export async function runAcessoLegado(
 
     for (const ref of diretasRefs) {
       const doc = novasDiretas.get(ref.id)!;
-      const origem = traduzidos.find((x) => x.t.diretas?.id === ref.id)!;
-      logTraducao(sink, ref.path, origem.t.diretas!.traducao);
       if (ja.has(ref.path)) sink.skip(ref.path, '*', null, 'ja-existe');
       else await criar(ref, doc);
     }
     for (const { ref, t } of traduzidos) {
+      // Logged per USER, and whether or not a cargo was synthesized: a user
+      // whose direct grants all fail to translate gets no cargo, and these
+      // lines are then the only trace of what they lost.
+      logTraducao(sink, ref.path, t.traducaoDiretas);
       for (const id of t.cargosAusentes) sink.skip(ref.path, 'cargos', id, 'cargo-ausente');
       if (t.camposDescartados > 0) {
         sink.skip(

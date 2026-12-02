@@ -199,6 +199,13 @@ export interface UsuarioTraduzido {
   /** Listed cargo ids with no legacy `cargo` document (deleted cargos) — dropped. */
   cargosAusentes: string[];
   diretas: ReturnType<typeof cargoDeGrantsDiretos>;
+  /**
+   * The translation of the user's direct grants, ALWAYS present — also when
+   * nothing in them translated and `diretas` is therefore `null`. A user whose
+   * direct grants are all unknown, unmapped or malformed loses every one of
+   * them, and these diagnostics are the only record of that.
+   */
+  traducaoDiretas: Traducao;
   camposDescartados: number;
 }
 
@@ -231,7 +238,8 @@ export function traduzirUsuario(
     if (cargosExistentes.has(id)) cargos.push(id);
     else cargosAusentes.push(id);
   }
-  const diretas = cargoDeGrantsDiretos(listaDeStrings(legacy.permissoes_base));
+  const grantsDiretos = listaDeStrings(legacy.permissoes_base);
+  const diretas = cargoDeGrantsDiretos(grantsDiretos);
   if (diretas) cargos.push(diretas.id);
 
   const nome =
@@ -254,6 +262,7 @@ export function traduzirUsuario(
     doc,
     cargosAusentes,
     diretas,
+    traducaoDiretas: diretas?.traducao ?? traduzirGrants(grantsDiretos),
     camposDescartados: listaDeStrings(legacy.permissoes_fields).length,
   };
 }
