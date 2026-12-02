@@ -10,7 +10,9 @@
  *    default share;
  *  - a share that holds one root, and one that holds none: the run still ends (no livelock);
  *  - the end after the queue phase: a conta's end weighed beside another root whose memory the
- *    queue start rewrote — exactly the share fits, one byte under hands off before that end.
+ *    queue start rewrote — exactly the share fits, one byte under hands off before that end;
+ *  - two queue starts whose in-transit flags mark every bucket: the second start hands off, so
+ *    no conta loses its arm to the commit's bound.
  *
  * The clock is frozen, so every hand-off here is the byte check's. The global `fetch` throws.
  * Invented ids and keys only.
@@ -25,6 +27,7 @@ import { type AmbienteLi, CANARIO_ENV_LI, VALVULA_ENV_LI } from '../../core/valv
 import { type EscritaFake, FakeDb, asDb, increment } from '../../testing/fakeDb';
 import {
   type ContaNaFilaPrecoSemeada,
+  entradaValidaPrecoLi,
   filaPrecoGravadora,
   raizPrecoLi,
   semearNaFilaPrecoLi,
@@ -33,6 +36,7 @@ import {
   AGORA_RECONCILE_MS,
   CAMINHO_RUN_RECONCILE_LI,
   RUN_A,
+  RUN_B,
   agendadorGravador,
   filaEstoqueGravadora,
   loggerGravador,
@@ -352,6 +356,83 @@ describe('the end after the queue phase weighs a rewritten memory', () => {
       ).toEqual([raizPrecoLi('conta-2')]);
       for (const conta of ['conta-1', 'conta-2']) {
         expect(acima.ler(raizPrecoLi(conta))).toEqual(base.ler(raizPrecoLi(conta)));
+      }
+    },
+  );
+});
+
+describe('a queue start weighs the buckets its in-transit flags will mark', () => {
+  /**
+   * Two contas with 64 candidates each, two per bucket (long produto ids, so the buckets are the
+   * bulk), priced the night before with the same tabelas; with `transito`, every entry's target
+   * moved since (`a` ≠ `ap`), so each start flags all 64 and marks its 32 buckets to be written.
+   */
+  function semearTransito(transito: boolean): FakeDb {
+    const fake = new FakeDb();
+    const contas = [0, 1].map((c): ContaNaFilaPrecoSemeada => {
+      const contaId = `conta-${String(c + 1)}`;
+      const candidatos = Array.from({ length: 64 }, (_, k) => {
+        const i = String(10_000 * (c + 1) + 1_000 + 224 * Math.floor(k / 32) + (k % 32));
+        return {
+          i,
+          p: `c${String(c)}-${String(k).padStart(3, '0')}-${'y'.repeat(300)}`,
+          d: 10,
+          h: H,
+        };
+      });
+      return {
+        contaId,
+        contadores: { avaliados: 100_000 },
+        candidatos,
+        entradas: Object.fromEntries(
+          candidatos.map((x) => [
+            x.i,
+            entradaValidaPrecoLi(x.p, {
+              a: { c: 2222, q: null },
+              ap: transito ? { c: 1111, q: null } : { c: 2222, q: null },
+            }),
+          ]),
+        ),
+        fimAnterior: {
+          execucaoId: RUN_B,
+          iniciadoEmMs: 1,
+          concluidoEmMs: 2,
+          tabelas: { normal: `tab-${contaId}`, promocional: null },
+          contadores: {},
+        },
+      };
+    });
+    semearNaFilaPrecoLi(fake, { contas });
+    return fake;
+  }
+
+  const LIMITES = { orcamentoBytesPrecoLote: 50_000, orcamentoBytesDocumentoPreco: 10_000 };
+
+  it(
+    'two starts whose flags together would pass the share: the second hands off, no arm abandoned, every commit within the share — ⚠️ NEAR-MISS with no target moved, one slice',
+    { timeout: 30_000 },
+    async () => {
+      const w = semearTransito(true);
+      const log = loggerGravador();
+      const { fatias } = await cadeia(w, DRY, LIMITES, log);
+      expect(fatias.at(-1)?.resultado).toEqual({ kind: 'encerrado' });
+      expect(fatias.length).toBeGreaterThan(1);
+      for (const f of fatias) {
+        for (const lote of porLote(f.escritas)) {
+          expect(bytesDePreco(lote)).toBeLessThanOrEqual(LIMITES.orcamentoBytesPrecoLote);
+        }
+      }
+      expect(log.linhas.filter((l) => l.nivel !== 'info')).toEqual([]);
+      for (const conta of ['conta-1', 'conta-2']) {
+        expect(contadoresDe(w, conta)).toMatchObject({ filaIniciada: 1, emTransito: 64 });
+        expect(contadoresDe(w, conta).armaFalhou).toBeUndefined();
+      }
+
+      const parado = semearTransito(false);
+      const r = await cadeia(parado, DRY, LIMITES);
+      expect(fases(r.fatias.map((f) => f.resultado))).toEqual(['encerrado']);
+      for (const conta of ['conta-1', 'conta-2']) {
+        expect(contadoresDe(parado, conta).emTransito).toBeUndefined();
       }
     },
   );

@@ -32,7 +32,10 @@
  *     previous run (`a` ≠ `ap`), the previous run did not defer it (`tp`), and the previous run
  *     priced with the SAME tabelas (a re-point is no transit) — the send of a target that moved
  *     tonight is likely already queued by the trigger, so it is deferred ONE night: `t: true` on its
- *     entry, out of the list. A new link (no `ap`) and the run's requested conta are never deferred;
+ *     entry, out of the list. A new link (no `ap`) and the run's requested conta are never deferred.
+ *     The set is decided BEFORE anything is marked, and the buckets its flags will mark are weighed
+ *     with the conta's root in the roots' hand-off (`sem-orcamento` when they could pass the
+ *     commit's price share beside what is already pending; nothing pending, the start runs);
  *  3. per candidate, HELD as non-converging (`memoriaPrecoReconcile.ts`): its key enqueued on each
  *     of the last two runs — out of the list, its memory row kept, sampled `nao-converge`. The two
  *     are disjoint: a target that moved changes the key;
@@ -292,8 +295,11 @@ export interface ArgsFilaPrecoReconcileLi {
   readonly pedido: PrecoSolicitadoTarefaReconcileLi | null;
   /** The conta's price state, the slice's shared load; `null` = not priced by this run. */
   readonly estadoDe: (idx: number) => Promise<EstadoContaPrecoLi | null>;
-  /** Whether a queue unit writing `contaId`'s root still fits the commit's price share. */
-  readonly raizCabeNoLote: (contaId: string) => boolean;
+  /**
+   * Whether a queue unit writing `contaId`'s root — and, for a start, `baldesDaUnidade` bytes of
+   * the buckets its in-transit flags will mark — still fits the commit's price share.
+   */
+  readonly raizCabeNoLote: (contaId: string, baldesDaUnidade?: number) => boolean;
   /** Whether a queue unit still fits the slice's time budget (from the SLICE's start). */
   readonly cabe: (unidade: UnidadeFilaPrecoReconcileLi) => boolean;
   /** Adds to a RUN counter (the run document). */
@@ -403,7 +409,18 @@ export class FilaPrecoReconcileLi {
         if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoInicio)) {
           return { tipo: 'sem-orcamento' };
         }
-        return await this.iniciarConta(conta, estado);
+        // 1-2. The buckets, then the transit set decided with nothing marked: the buckets its
+        // flags will mark are weighed with the root before the start runs (module header).
+        const lista = estado.candidatosPreco();
+        if (lista.length > 0) {
+          await completarBaldesPrecoLi(this.args.db, estado, this.args.execucaoId);
+        }
+        const emTransito = this.emTransito(conta, estado, lista);
+        const baldes = estado.bytesDoTransitoPreco(emTransito);
+        if (baldes > 0 && !this.args.raizCabeNoLote(conta.contaId, baldes)) {
+          return { tipo: 'sem-orcamento' };
+        }
+        return await this.iniciarConta(conta, estado, new Set(emTransito));
       }
       if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoLote)) {
         return { tipo: 'sem-orcamento' };
@@ -489,34 +506,51 @@ export class FilaPrecoReconcileLi {
     return motivo;
   }
 
-  /** The conta's start (module header, "The conta start"). */
-  private async iniciarConta(
+  /**
+   * The ids of `lista` the conta's start defers IN TRANSIT (module header, step 2), nothing marked:
+   * the buckets must be loaded for any candidate.
+   */
+  private emTransito(
     conta: ContaDaFilaPrecoLi,
     estado: EstadoContaPrecoLi,
-  ): Promise<PassoFilaPrecoLi> {
-    const { db, deps, execucaoId, valvula } = this.args;
-    const lista = estado.candidatosPreco();
-    // 1. The buckets, when the conta has a candidate and the slice loaded it without them.
-    if (lista.length > 0) await completarBaldesPrecoLi(db, estado, execucaoId);
-    const lida = estado.memoriaPreco();
-    const memoria: ReadonlyMap<string, EnviadoPrecoLi> = lida === 'ilegivel' ? new Map() : lida;
+    lista: readonly CandidatoPrecoLi[],
+  ): string[] {
     const solicitado = this.solicitado(conta);
     const tabelasAnteriores = estado.fimAnteriorPreco()?.tabelas ?? null;
-
-    // 2-3. In transit, then held as non-converging.
-    const ficam: CandidatoPrecoLi[] = [];
-    const retidos: CandidatoPrecoLi[] = [];
-    let emTransito = 0;
-    for (const c of lista) {
-      if (
+    return lista
+      .filter((c) =>
         emTransitoPrecoLi({
           entrada: estado.entrada(c.i),
           candidato: c,
           tabelasDoRun: estado.conta.tabelas,
           tabelasAnteriores,
           solicitado,
-        })
-      ) {
+        }),
+      )
+      .map((c) => c.i);
+  }
+
+  /**
+   * The conta's start (module header, "The conta start"), its buckets loaded and its in-transit
+   * ids (`transito`) decided by {@link unidade}.
+   */
+  private async iniciarConta(
+    conta: ContaDaFilaPrecoLi,
+    estado: EstadoContaPrecoLi,
+    transito: ReadonlySet<string>,
+  ): Promise<PassoFilaPrecoLi> {
+    const { deps, execucaoId, valvula } = this.args;
+    const lista = estado.candidatosPreco();
+    const lida = estado.memoriaPreco();
+    const memoria: ReadonlyMap<string, EnviadoPrecoLi> = lida === 'ilegivel' ? new Map() : lida;
+    const solicitado = this.solicitado(conta);
+
+    // 2-3. In transit (flagged now), then held as non-converging.
+    const ficam: CandidatoPrecoLi[] = [];
+    const retidos: CandidatoPrecoLi[] = [];
+    let emTransito = 0;
+    for (const c of lista) {
+      if (transito.has(c.i)) {
         estado.marcarEmTransitoPreco(c.i);
         emTransito += 1;
         continue;

@@ -1032,13 +1032,19 @@ async function executarSliceLi(
    * pending. A conta the slice asked for and found not priced by this run writes no price document.
    * Nothing is logged or counted, as for the time budget.
    */
-  const raizCabeNoLote = (contaId: string, leitura: boolean, memoria = false): boolean =>
+  const raizCabeNoLote = (
+    contaId: string,
+    leitura: boolean,
+    memoria = false,
+    baldesDaUnidade = 0,
+  ): boolean =>
     (pedidasPreco.has(contaId) && !estadosPreco.has(contaId)) ||
     cabeRaizNoLotePrecoLi(estadosPreco.values(), contaId, {
       orcamento: orcamentoLote,
       maximoDocumento,
       leitura,
       memoria,
+      baldesDaUnidade,
     }).cabe;
 
   // The store phase, built when the slice reaches it.
@@ -1162,8 +1168,10 @@ async function executarSliceLi(
       valvula: armas.preco.valvula,
       pedido: precoSolicitadoDoRunLi(run),
       estadoDe: estadoPrecoDe,
-      // A queue unit may rewrite the conta's memory: weighed as list-bearing when it holds one.
-      raizCabeNoLote: (contaId) => raizCabeNoLote(contaId, false, true),
+      // A queue unit may rewrite the conta's memory: weighed as list-bearing when it holds one;
+      // a start adds the buckets its in-transit flags will mark.
+      raizCabeNoLote: (contaId, baldesDaUnidade) =>
+        raizCabeNoLote(contaId, false, true, baldesDaUnidade),
       cabe: (unidade) => cabeFilaPrecoReconcileLi(deps.agoraMs, deps.inicioMs, unidade),
       contarRun: contar,
       contadorRun: (nome) => contadores[nome] ?? 0,

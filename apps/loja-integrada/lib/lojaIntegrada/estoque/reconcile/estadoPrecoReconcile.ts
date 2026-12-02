@@ -100,7 +100,10 @@
  * `memoria`), and `fim` before each conta's end (checked with its time, so its two ends never
  * split), hand the slice off — the end-of-slice checkpoint and the continuation, as for the time
  * budget — when the bytes already pending, with that conta's root at its worst case, could pass
- * the share ({@link cabeRaizNoLotePrecoLi}). The worst case is the per-document bound: once the
+ * the share ({@link cabeRaizNoLotePrecoLi}). A queue START also weighs the buckets its own
+ * in-transit flags will mark ({@link EstadoContaPrecoLi.bytesDoTransitoPreco}, decided before
+ * anything is marked), so two starts never pass the share together on a night many targets moved.
+ * The worst case is the per-document bound: once the
  * first bound ran, no root write passes it (a write never holds more than the root as stored, and
  * a root past the bound is cut, or not written). A unit with nothing else pending always runs, so
  * every slice ends at least one such unit — at the defaults a lone root always fits, 900 000 bytes
@@ -145,7 +148,9 @@
  *    ({@link EstadoContaPrecoLi.temListasPreco}), and the per-document bound drops it before the
  *    root write itself ({@link EstadoContaPrecoLi.conterRaizPendente}: the stored memory stands);
  *  - the IN-TRANSIT flag ({@link EstadoContaPrecoLi.marcarEmTransitoPreco}): `t: true` on a
- *    deferred `v` entry, its bucket marked to be written — never for an entry already flagged;
+ *    deferred `v` entry, its bucket marked to be written — never for an entry already flagged —
+ *    and what those markings would add to the commit, measured before any is made
+ *    ({@link EstadoContaPrecoLi.bytesDoTransitoPreco});
  *  - the buckets of a conta the slice loaded WITHOUT them, loaded in place
  *    ({@link completarBaldesPrecoLi}): the slice keeps ONE state per conta, so the upgrade from
  *    `'nenhum'` to `'todos'` reads the 32 buckets into that state, by the `'todos'` loader's own
@@ -651,6 +656,35 @@ export class EstadoContaPrecoLi {
   }
 
   /**
+   * The bytes {@link marcarEmTransitoPreco} on each of `ids` WOULD add to a commit, nothing
+   * changed (module header, "The queue phase's state"): every bucket not yet marked to be written
+   * in which one of them is not flagged yet, measured whole as it would be written with its flags
+   * set ({@link bytesDaEscritaPrecoLi}); a bucket already marked is already in
+   * {@link bytesDosBaldesPendentes}. A `RangeError` where the marking would throw one.
+   */
+  bytesDoTransitoPreco(ids: Iterable<string>): number {
+    const porBalde = new Map<BaldePrecoLi, Map<string, EntradaSnapshotPrecoLi>>();
+    for (const idLi of ids) {
+      const balde = this.balde(idLi);
+      const atual = balde.e.get(idLi);
+      if (atual?.f !== FLAG_ENTRADA_PRECO_LI.valido) {
+        throw new RangeError(
+          'estado de preço do reconcile: trânsito numa entrada que não é válida',
+        );
+      }
+      if (balde.sujo || atual.t === true) continue;
+      const e = porBalde.get(balde) ?? new Map(balde.e);
+      e.set(idLi, { ...atual, t: true });
+      porBalde.set(balde, e);
+    }
+    let bytes = 0;
+    for (const [balde, e] of porBalde) {
+      bytes += bytesDaEscritaPrecoLi(this.escritaDoBalde({ ...balde, e }));
+    }
+    return bytes;
+  }
+
+  /**
    * The bucket `id` this slice holds in memory, as a read-only view (module header, "The store
    * read's state"), or `undefined` when the slice did not load the buckets. Always this run's: the
    * load replaced any other.
@@ -861,6 +895,12 @@ export interface LimitesDaRaizNoLotePrecoLi {
    * holds a row then counts as list-bearing, whatever its lists hold.
    */
   readonly memoria?: boolean;
+  /**
+   * The BUCKET writes the unit itself will add, by the same measure (the queue start's in-transit
+   * flags, {@link EstadoContaPrecoLi.bytesDoTransitoPreco}; default 0): weighed beside the
+   * pending bytes, never against the progress rule — with nothing else pending the unit still runs.
+   */
+  readonly baldesDaUnidade?: number;
 }
 
 /** What {@link cabeRaizNoLotePrecoLi} decided. */
@@ -883,7 +923,7 @@ export interface RaizNoLotePrecoLi {
  *    no rewritten memory holding a row — nor, for a unit that may rewrite it (`memoria`), any
  *    memory holding one — and no other PENDING root holding a list or a rewritten memory — the
  *    commit as PR 13-f1 made it;
- *  - or `pendentes + maximoDocumento <= orcamento`: exactly the share fits.
+ *  - or `pendentes + baldesDaUnidade + maximoDocumento <= orcamento`: exactly the share fits.
  *
  * A conta absent from `estados` — not loaded in this slice — may hold any list. Reads nothing.
  */
@@ -906,8 +946,11 @@ export function cabeRaizNoLotePrecoLi(
     if (e.raiz.sujo && e.temListasPreco()) comLista = true;
   }
   if (!carregada) comLista = true;
+  const daUnidade = limites.baldesDaUnidade ?? 0;
   const cabe =
-    pendentes === 0 || !comLista || pendentes + limites.maximoDocumento <= limites.orcamento;
+    pendentes === 0 ||
+    !comLista ||
+    pendentes + daUnidade + limites.maximoDocumento <= limites.orcamento;
   return { cabe, pendentes };
 }
 
