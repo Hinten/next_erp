@@ -13,6 +13,18 @@
  *
  * A separate table, so the stock table's `satisfies` (and its pinned rows) never move. The
  * nominal rows are budgets, not measurements, as the stock ones are.
+ *
+ * ## The store read's units (PR 13-f2)
+ *
+ * The by-id price read (`faseLiPreco.ts`) has a table of its own, so the one above stays as pinned:
+ *
+ * | Unit | Worst case |
+ * | --- | --- |
+ * | `chamadaPreco` — ONE by-id call of the store read (at most `MAX_IDS_SET_PRECO_LI` ids) | the stock `chamada` row, the SAME constant: pacer 2 s + read deadline 20 s = 22 s |
+ * | `baldesPreco` — the read-only snapshot buckets one batch needs before its call (at most 32 documents, in `getAll`s of at most 4) | 20 s, nominal |
+ *
+ * A unit that only calls checks `[chamadaPreco]` (22 s); one that must load buckets first checks
+ * both (42 s), summed ({@link cabeLeituraPrecoReconcileLi}).
  */
 import { cabeNoOrcamentoMsLi } from '../../importacao/orcamento';
 import { PIOR_CASO_UNIDADE_RECONCILE_LI_MS } from './orcamentoReconcile';
@@ -59,4 +71,40 @@ export function abrirOrcamentoPrecoReconcileLi(
       );
     },
   };
+}
+
+/** A unit of the store read (module header, "The store read's units"). */
+export type UnidadeLeituraPrecoReconcileLi = 'chamadaPreco' | 'baldesPreco';
+
+/** Named members of {@link UnidadeLeituraPrecoReconcileLi}. */
+export const UNIDADE_LEITURA_PRECO_RECONCILE_LI = {
+  chamadaPreco: 'chamadaPreco',
+  baldesPreco: 'baldesPreco',
+} as const satisfies Record<string, UnidadeLeituraPrecoReconcileLi>;
+
+/** Each store-read unit's WORST case, in ms (module header, "The store read's units"). */
+export const PIOR_CASO_LEITURA_PRECO_RECONCILE_LI_MS = {
+  // The SAME row as the stock store phase's call: one paced read of the store.
+  chamadaPreco: PIOR_CASO_UNIDADE_RECONCILE_LI_MS.chamada,
+  baldesPreco: 20_000,
+} as const satisfies Record<UnidadeLeituraPrecoReconcileLi, number>;
+
+/**
+ * Whether ALL of `unidades` — their worst cases summed — still fit the slice that started at
+ * `inicioMs` (the shared rule, `cabeNoOrcamentoMsLi`). Reads `agoraMs` once. Throws `TypeError`
+ * for a unit with no row.
+ */
+export function cabeLeituraPrecoReconcileLi(
+  agoraMs: () => number,
+  inicioMs: number,
+  unidades: readonly UnidadeLeituraPrecoReconcileLi[],
+): boolean {
+  let pior = 0;
+  for (const unidade of unidades) {
+    if (!Object.hasOwn(PIOR_CASO_LEITURA_PRECO_RECONCILE_LI_MS, unidade)) {
+      throw new TypeError(`orcamentoPrecoReconcile: unidade sem pior caso (${String(unidade)})`);
+    }
+    pior += PIOR_CASO_LEITURA_PRECO_RECONCILE_LI_MS[unidade];
+  }
+  return cabeNoOrcamentoMsLi(agoraMs() - inicioMs, pior);
 }
