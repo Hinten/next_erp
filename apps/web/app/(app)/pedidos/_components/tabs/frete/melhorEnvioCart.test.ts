@@ -87,6 +87,7 @@ const FILIAL: Filial = {
   ie: '111222333',
   iest: null,
   isuf: null,
+  inicioAtividade: null,
   imun: null,
   sede: ORIGIN,
   ultimaModificacao: null,

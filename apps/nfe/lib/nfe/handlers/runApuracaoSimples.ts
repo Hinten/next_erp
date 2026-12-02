@@ -14,6 +14,17 @@
  * todas as filiais irmãs. Sendo ele o escritor único dos campos calculados,
  * irmãs não têm como divergir.
  *
+ * ## Empresa em início de atividade: outra janela, outra conta (#1562)
+ *
+ * Nos 12 primeiros meses de atividade a RBT12 é PROPORCIONAL (CGSN 140 art.
+ * 24): o próprio mês × 12 no 1º, a média dos meses anteriores × 12 do 2º ao
+ * 12º. Qual regra vale é decidido por raiz, a partir de `filial.inicioAtividade`
+ * (`resolverInicioAtividade` + `regraDaRbt12`, em `@delfrance/schemas`), e a
+ * regra traz a SUA janela: a proporcional lê o próprio mês, ou
+ * `[mês de início, competência)` — nunca os 12 meses, para que receita de antes
+ * da data não infle a média. Uma raiz sem data, ou cujas filiais discordam da
+ * data, fica na regra geral — o comportamento de antes do #1562.
+ *
  * ## Não roda no emulador
  *
  * O agregado é Pipelines API, que o emulador (Standard edition) não executa —
@@ -21,7 +32,7 @@
  * `fetchReceita` é injetado: os testes passam um stub e exercitam a decisão,
  * que é a parte que pode estar errada.
  */
-import { normalizeDocumento } from '@delfrance/core/documents';
+import { raizCnpj } from '@delfrance/core/documents';
 
 import type { Firestore } from 'firebase-admin/firestore';
 
@@ -36,15 +47,21 @@ import {
 } from '@delfrance/data/admin/collections';
 import {
   APURACAO_ESTADO,
+  REGRA_RBT12,
   SIMPLES_NACIONAL_CONFIG_DOC_ID,
   aliquotaEfetiva,
   competenciaAnterior,
   competenciaDe,
   janelaRbt12,
+  rbt12Proporcional,
+  regraDaRbt12,
+  resolverInicioAtividade,
   sinalDe,
   type AnexoSimplesWire,
   type ApuracaoEstado,
+  type DecisaoRbt12,
   type FinNFeOperacao,
+  type JanelaDeReceita,
 } from '@delfrance/schemas';
 
 /** Uma linha do agregado: um grupo `(filialId, tpNF, finNFe)` já somado. */
@@ -107,6 +124,8 @@ export interface ApuracaoPorFilial {
   readonly aliquotaEfetiva: number | null;
   readonly faixa: number | null;
   readonly promovida: boolean;
+  /** A RBT12 veio da regra proporcional (CGSN 140 art. 24). */
+  readonly proporcional: boolean;
 }
 
 export interface ResultadoApuracao {
@@ -117,29 +136,16 @@ export interface ResultadoApuracao {
   readonly incompletas: number;
   readonly aguardandoAutorizacao: number;
   readonly foraDoRegime: number;
+  /** Filiais apuradas pela regra proporcional — empresa nos 12 primeiros meses. */
+  readonly proporcionais: number;
+  /**
+   * Raízes de CNPJ cujas filiais informam datas de início de atividade
+   * DIFERENTES. Foram apuradas pela regra geral (não há como escolher sem
+   * chutar), e o cadastro precisa ser corrigido — ver `resolverInicioAtividade`.
+   */
+  readonly inicioAtividadeDivergente: readonly string[];
   readonly erros: readonly { readonly filialId: string; readonly error: string }[];
   readonly porFilial: readonly ApuracaoPorFilial[];
-}
-
-/**
- * A raiz do CNPJ — os 8 primeiros caracteres, que identificam a EMPRESA.
- * `null` quando o campo não tem 14 caracteres, caso em que a filial é apurada
- * sozinha em vez de entrar num grupo errado.
- *
- * ⚠️ Normaliza pontuação SEM remover letras. Um `replace(/\D/g, '')` aqui
- * devolvia `null` para um CNPJ alfanumérico (RFB IN 2.229/2024), e o chamador
- * cai num `filial:<id>` — então cada filial era apurada SOZINHA em vez de
- * agrupada pela raiz, produzindo um RBT12 errado. Sem erro, sem sinal em CI:
- * só um número de Simples Nacional incorreto.
- */
-export function raizCnpj(cnpj: string | null | undefined): string | null {
-  if (typeof cnpj !== 'string') return null;
-  const normalizado = normalizeDocumento(cnpj);
-  // ⚠️ Shape, not just length. A bare `length === 14` would accept
-  // `abcdefghijklmn` and hand back a fabricated root; the CNPJ format is twelve
-  // [0-9A-Z] followed by two NUMERIC check digits, in both the legacy and the
-  // alfa form, so this refuses garbage while accepting either.
-  return /^[0-9A-Z]{12}[0-9]{2}$/.test(normalizado) ? normalizado.slice(0, 8) : null;
 }
 
 /** Uma filial com o que a apuração precisa dela. */
@@ -148,6 +154,8 @@ interface FilialParaApuracao {
   readonly raiz: string;
   readonly anexo: AnexoSimplesWire;
   readonly recalculoAutomatico: boolean;
+  /** `filial.inicioAtividade` — `YYYY-MM-DD` ou `null`. */
+  readonly inicioAtividade: string | null;
 }
 
 /**
@@ -240,6 +248,71 @@ export function notasNaoContabilizadas(args: {
   return semDono + janela.notasIndeterminadas + fora;
 }
 
+/** A decisão de RBT12 de uma raiz de CNPJ, antes de ler receita nenhuma. */
+export interface DecisaoDaRaiz {
+  readonly decisao: DecisaoRbt12;
+  /** A data de início da EMPRESA, dobrada das filiais; `null` sem data ou divergente. */
+  readonly inicioAtividade: string | null;
+  /** As filiais da raiz informam datas diferentes — ver `resolverInicioAtividade`. */
+  readonly divergente: boolean;
+}
+
+/**
+ * Qual regra de RBT12 vale para uma raiz numa competência. Pura.
+ *
+ * O dado é da filial, a regra é da empresa: as datas das filiais da raiz são
+ * dobradas numa só por `resolverInicioAtividade`, e só então `regraDaRbt12`
+ * decide regra e janela. `null` apenas para competência malformada — o runner
+ * já a recusou antes de chegar aqui.
+ */
+export function decidirRaiz(args: {
+  readonly competencia: string;
+  readonly inicios: readonly (string | null)[];
+}): DecisaoDaRaiz | null {
+  const { inicio, divergente } = resolverInicioAtividade(args.inicios);
+  const decisao = regraDaRbt12({ competencia: args.competencia, inicioAtividade: inicio });
+  if (decisao === null) return null;
+  return { decisao, inicioAtividade: inicio, divergente };
+}
+
+/** A chave de uma janela — duas raízes com a mesma janela partilham UMA leitura. */
+export function chaveDaJanela(janela: JanelaDeReceita): string {
+  return `${janela.inicioMs}:${janela.fimMs}`;
+}
+
+/**
+ * A RBT12 de uma raiz a partir dos grupos que o agregado devolveu para a
+ * janela da SUA regra. Pura.
+ *
+ * Regra geral: a receita líquida da janela, como sempre foi. Proporcional: a
+ * mesma receita líquida é a BASE de `rbt12Proporcional` — o próprio mês no 1º
+ * mês de atividade, os `k − 1` anteriores do 2º ao 12º. Os contadores de notas
+ * descrevem a janela que foi lida, qualquer que seja a regra.
+ */
+export function apurarRaiz(args: {
+  readonly decisao: DecisaoRbt12;
+  /** Os grupos da janela da regra, já filtrados às filiais da raiz. */
+  readonly grupos: readonly GrupoReceita[];
+}): {
+  readonly rbt12: number;
+  readonly notasContadas: number;
+  readonly notasNeutras: number;
+  readonly proporcional: boolean;
+} {
+  const { decisao, grupos } = args;
+  const dobrado = dobrarGrupos(grupos);
+  const proporcional = decisao.regra === REGRA_RBT12.proporcional;
+  const rbt12 = proporcional
+    ? rbt12Proporcional({ mesDeAtividade: decisao.mesDeAtividade, receitaDaBase: dobrado.receita })
+    : dobrado.receita;
+  return {
+    rbt12,
+    notasContadas: dobrado.notasContadas,
+    notasNeutras: dobrado.notasNeutras,
+    proporcional,
+  };
+}
+
 /**
  * Decide o estado de uma apuração. Pura, porque é a regra que não pode errar.
  *
@@ -310,6 +383,7 @@ async function carregarFiliais(
       raiz,
       anexo: cfg.anexo,
       recalculoAutomatico: cfg.recalculoAutomatico,
+      inicioAtividade: filial.inicioAtividade,
     });
     porRaiz.set(raiz, lista);
   }
@@ -333,6 +407,9 @@ async function gravarApuracao(args: {
   readonly notasNeutras: number;
   readonly notasContadas: number;
   readonly filiaisConsolidadas: readonly string[];
+  /** O que o runner DECIDIU — nunca uma constante (ver `apuracaoSimplesSchema`). */
+  readonly proporcional: boolean;
+  readonly inicioAtividade: string | null;
   readonly nowMs: number;
 }): Promise<ApuracaoPorFilial> {
   const { fs, filial, competencia, rbt12, nowMs } = args;
@@ -373,6 +450,8 @@ async function gravarApuracao(args: {
         notasNeutras: args.notasNeutras,
         filiaisConsolidadas: [...args.filiaisConsolidadas],
         calculadoEm: nowMs,
+        proporcional: args.proporcional,
+        inicioAtividade: args.inicioAtividade,
       }),
     );
 
@@ -407,26 +486,30 @@ async function gravarApuracao(args: {
     aliquotaEfetiva: calculo.ok ? calculo.aliquotaEfetiva : null,
     faixa: calculo.ok ? calculo.faixa.faixa : null,
     promovida: decidido.promovida,
+    proporcional: args.proporcional,
   };
 }
 
 /**
  * Roda a apuração de uma competência para todas as filiais configuradas.
  *
- * ⚠️ **Uma leitura da janela para o run inteiro, não uma por empresa.** O
+ * ⚠️ **Uma leitura por JANELA, para o run inteiro — nunca uma por empresa.** O
  * agregado não filtra por filial (ver o cabeçalho de `fetchReceitaSimples.ts`):
  * ele devolve a janela agrupada por `filialId`, e a atribuição é feita AQUI,
  * que é o único lugar que sabe quais filiais estão configuradas. Foi o que
  * fechou o buraco: com o filtro dentro do `where`, toda nota que ele derrubava
  * — sem `filialId`, ou de filial sem configuração — saía da RBT12 sem ser
  * contada em lugar nenhum, e a alíquota era promovida sobre uma receita menor
- * que a real.
+ * que a real. Desde o #1562 pode haver mais de uma janela (a de uma empresa em
+ * início de atividade), e cada uma é lida uma vez e partilhada por toda raiz
+ * cuja regra a pede.
  */
 export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoApuracao> {
   const { fs, nowMs, fetchReceita, fetchTotalJanela } = args;
   const competencia = args.competencia ?? competenciaAnterior(competenciaDe(nowMs))!;
-  const janela = janelaRbt12(competencia);
-  if (janela === null) {
+  // Valida a competência antes de qualquer leitura; as janelas de fato vêm da
+  // regra de cada raiz (`decidirRaiz`).
+  if (janelaRbt12(competencia) === null) {
     throw new Error(`[apuracao-simples] competência inválida: ${competencia}`);
   }
 
@@ -434,26 +517,56 @@ export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoA
   const porFilial: ApuracaoPorFilial[] = [];
   const erros: { filialId: string; error: string }[] = [];
 
-  const escopo = { inicioMs: janela.inicioMs, fimMs: janela.fimMs };
-  const janelaRec = await fetchReceita(fs, escopo);
-  const totalNaJanela = await fetchTotalJanela(fs, escopo);
-
   // Toda filial que este run vai apurar. Um grupo cuja filial não esteja aqui é
   // receita que nenhuma RBT12 vai receber — e isso precisa bloquear, não sumir.
   const configuradas = new Set<string>();
   for (const filiais of porRaiz.values()) for (const f of filiais) configuradas.add(f.id);
 
-  const naoContabilizadas = notasNaoContabilizadas({
-    janela: janelaRec,
-    totalNaJanela,
-    configuradas,
-  });
+  // A regra de cada raiz — decidida ANTES de ler receita, porque é ela que diz
+  // qual janela ler.
+  const decisoes = new Map<string, DecisaoDaRaiz>();
+  const inicioAtividadeDivergente: string[] = [];
+  for (const [raiz, filiais] of porRaiz) {
+    const d = decidirRaiz({ competencia, inicios: filiais.map((f) => f.inicioAtividade) });
+    // Inalcançável: a competência já passou por `janelaRbt12` acima.
+    if (d === null) throw new Error(`[apuracao-simples] competência inválida: ${competencia}`);
+    decisoes.set(raiz, d);
+    if (d.divergente) inicioAtividadeDivergente.push(raiz);
+  }
+
+  // Uma leitura por JANELA DISTINTA, não por raiz. Quase sempre há uma só — a
+  // dos 12 meses; uma empresa em início de atividade acrescenta a dela.
+  //
+  // ⚠️ O controle de completude é da janela LIDA: uma nota sem dono conta
+  // contra toda raiz que leu aquela janela, como antes contava contra todas.
+  // A janela proporcional dos meses 2–12 está contida na dos 12 meses, e a do
+  // 1º mês (o próprio mês) não — por isso cada janela tem o seu controle, e
+  // nenhuma raiz herda o de uma janela que não leu.
+  const leituras = new Map<
+    string,
+    { readonly receita: ReceitaDaJanela; readonly naoContabilizadas: number }
+  >();
+  for (const { decisao } of decisoes.values()) {
+    const chave = chaveDaJanela(decisao.janela);
+    if (leituras.has(chave)) continue;
+    const escopo = { inicioMs: decisao.janela.inicioMs, fimMs: decisao.janela.fimMs };
+    const receita = await fetchReceita(fs, escopo);
+    const totalNaJanela = await fetchTotalJanela(fs, escopo);
+    leituras.set(chave, {
+      receita,
+      naoContabilizadas: notasNaoContabilizadas({ janela: receita, totalNaJanela, configuradas }),
+    });
+  }
 
   for (const [raiz, filiais] of porRaiz) {
     const filialIds = filiais.map((f) => f.id);
     try {
-      const meus = janelaRec.grupos.filter((g) => filialIds.includes(g.filialId));
-      const dobrado = dobrarGrupos(meus);
+      const decidida = decisoes.get(raiz)!;
+      const leitura = leituras.get(chaveDaJanela(decidida.decisao.janela))!;
+      const apurado = apurarRaiz({
+        decisao: decidida.decisao,
+        grupos: leitura.receita.grupos.filter((g) => filialIds.includes(g.filialId)),
+      });
 
       for (const filial of filiais) {
         porFilial.push(
@@ -461,11 +574,13 @@ export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoA
             fs,
             filial,
             competencia,
-            rbt12: dobrado.receita,
-            notasIlegiveis: janelaRec.notasIlegiveis + naoContabilizadas,
-            notasNeutras: dobrado.notasNeutras,
-            notasContadas: dobrado.notasContadas,
+            rbt12: apurado.rbt12,
+            notasIlegiveis: leitura.receita.notasIlegiveis + leitura.naoContabilizadas,
+            notasNeutras: apurado.notasNeutras,
+            notasContadas: apurado.notasContadas,
             filiaisConsolidadas: filialIds,
+            proporcional: apurado.proporcional,
+            inicioAtividade: decidida.inicioAtividade,
             nowMs,
           }),
         );
@@ -473,8 +588,8 @@ export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoA
     } catch (e) {
       // Por-empresa, nunca fatal: uma raiz que falhe a ESCRITA não pode impedir
       // as outras de apurar — é a convenção das varreduras deste repositório
-      // (falha por unidade se coleta e reporta; nunca se engole). A leitura da
-      // janela é uma só e fica fora daqui: se ela falha, não há o que apurar.
+      // (falha por unidade se coleta e reporta; nunca se engole). As leituras
+      // das janelas ficam fora daqui: se uma falha, não há o que apurar.
       //
       // `safeErrorShape` em vez de um `instanceof Error` solto: ele já extrai
       // name/message/code sem prometer um narrowing que não faz, e é o que o
@@ -496,6 +611,8 @@ export async function runApuracaoSimples(args: ApuracaoArgs): Promise<ResultadoA
       (r) => r.estado === APURACAO_ESTADO.aguardandoAutorizacao,
     ).length,
     foraDoRegime: porFilial.filter((r) => r.estado === APURACAO_ESTADO.foraDoRegime).length,
+    proporcionais: porFilial.filter((r) => r.proporcional).length,
+    inicioAtividadeDivergente,
     erros,
     porFilial,
   };
