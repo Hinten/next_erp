@@ -25,6 +25,7 @@ function input(
         enviarPrecos == null ? null : ({ enviarPrecos } as unknown as MercadoLivreClient),
       shopee: null,
       lojaIntegrada: null,
+      amazon: null,
     },
     ...over,
   };

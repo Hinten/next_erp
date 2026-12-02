@@ -15,7 +15,7 @@ import { warmRoutes } from './helpers/warmup';
 
 /**
  * End-to-end coverage for `/produtos/recalcular-precos` (#544 bulk price
- * recalculation). The automatic `historicoDePrecos` recording and parent→children
+ * recalculation). The automatic `historicoDeModificacoes` recording and parent→children
  * propagation (owned by the `onProdutoPrecoCustoChanged` trigger) are NOT
  * asserted here — the trigger IS deployed on staging, but its effects land
  * asynchronously against a catalog this suite doesn't control, so they are

@@ -10,12 +10,12 @@ source of truth — the Firestore rules generator walks it, the data layer resol
 collection paths from it, and this page is drawn from it. If a diagram here ever
 disagrees with `packages/schemas`, **the schema wins** — update the diagram.
 
-There are **55 registered collection domains** (48 named + the 7 marketplace-link
+There are **63 registered collection domains** (56 named + the 7 marketplace-link
 produto subcollections spread in via `PRODUTO_SUBCOLLECTION_DOMAINS`). This page
 groups them into seven functional areas, each with its own ER diagram, preceded
 by a high-level map.
 
-Four of those 48 are **legacy-grant only** — legacy Mercado Livre collections the
+Four of those 56 are **legacy-grant only** — legacy Mercado Livre collections the
 new app reaches solely through the Admin SDK, registered so the generated ruleset
 does not strip access the legacy Flutter client holds on its own project. ⚠️ Since
 there is no dual run (root `CLAUDE.md` rule 8), that grant buys nothing here and is
@@ -205,9 +205,6 @@ erDiagram
   produtos ||--o{ estoques : "sub: estoques"
   estoques }o--|| depositos : "depositoOuterRef"
   estoques ||--o{ historicoEstoque : "sub: historicoEstoque"
-  produtos ||--o{ historicoDePrecos : "sub"
-  historicoDePrecos }o--|| listaDePrecos : "listaDePrecoHistoricoOuterRef"
-  produtos ||--o{ historicoDeCusto : "sub"
   produtos ||--|| extraData : "sub: extraData (singleton)"
   produtos ||--o{ imposto_produto : "sub: imposto"
 
@@ -533,8 +530,6 @@ subcollection, and its key outgoing references. Subcollection paths use
 | produtoLojaIntegrada | `produtos/{produtoId}/produtolojaintegrada` | sub | pass-through |
 | estoqueProduto | `produtos/{produtoId}/estoques` | sub | `depositoOuterRef` → depositos |
 | historicoEstoque | `produtos/{produtoId}/estoques/{estoqueId}/historicoEstoque` | sub | `pedidoOuterRef`, `usuarioOuterRef` |
-| historicoPreco | `produtos/{produtoId}/historicoDePrecos` | sub | `listaDePrecoHistoricoOuterRef` → listaDePrecos |
-| historicoCusto | `produtos/{produtoId}/historicoDeCusto` | sub | — |
 | produtoExtraData | `produtos/{produtoId}/extraData` | sub | — |
 | impostoProduto | `produtos/{produtoId}/imposto` | sub | `impostoOpercaoOuterRef` → operacao |
 | categoria | `categorias` | top | `categoriaPaiOuterRef` → categorias (self) |
