@@ -88,3 +88,36 @@ describe('ObjectView extraDirty', () => {
     expect(guardSpy).not.toHaveBeenCalledWith(true);
   });
 });
+
+// `parseSoftRead` hands back the RAW doc when it fails the schema, so a field
+// the doc never stored gets no Zod default and the form seeds it from
+// `buildEmptyDefaults`. A legacy Flutter produto has no
+// `propagatePriceToChildren` (`.default(true)`, read as `true` by every server
+// reader); the editor used to seed it `false` and show price propagation OFF.
+describe('ObjectView — a boolean the stored doc lacks', () => {
+  const legacySchema = z.object({
+    propaga: z.boolean().default(true).describe('Propagar'),
+    usado: z.boolean().default(false).describe('Usado'),
+  });
+
+  it('seeds it from its declared default and leaves the form pristine', () => {
+    docState.current = { data: { id: 'LEGADO', data: {} }, loading: false, error: undefined };
+    const { getByRole } = render(
+      <MantineTestProvider>
+        <ObjectView
+          schema={legacySchema}
+          collection={fakeCollection() as never}
+          db={{} as never}
+          currentUserUid="u1"
+          recordId="LEGADO"
+        />
+      </MantineTestProvider>,
+    );
+    expect((getByRole('switch', { name: 'Propagar' }) as HTMLInputElement).checked).toBe(true);
+    // NEAR-MISS: a `.default(false)` field the doc also lacks stays off.
+    expect((getByRole('switch', { name: 'Usado' }) as HTMLInputElement).checked).toBe(false);
+    // Seeding from the default must not read as an operator edit.
+    expect(guardSpy).toHaveBeenCalledWith(false);
+    expect(guardSpy).not.toHaveBeenCalledWith(true);
+  });
+});
