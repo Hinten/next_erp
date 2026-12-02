@@ -16,7 +16,7 @@ admit. This page is the mechanical diff behind that cutover decision (issue #783
 longer do": there is no dual run, and the legacy app is off once the cutover lands
 (root `CLAUDE.md` rule 8).
 
-**69 of 149** legacy match blocks have no counterpart in the
+**71 of 149** legacy match blocks have no counterpart in the
 generated ruleset.
 
 > The **Flutter client usage** column is a heuristic: it maps each legacy block to the
@@ -58,12 +58,13 @@ generated ruleset.
 | `metodo_pgto/*/tokenDuravelmp` | collection | `po` | read, create, update, delete | `TokenDuravelMercadoPago` — `lib/pagamento_integracoes/mercadoPago/pages/tokenInicial.dart` |
 | `notificacoesMercadoPago` | collection | `mp` | read, create, update, delete | `NotificacoesMercadoPagoRaw` — **backend only** |
 | `pedidos/*/checkin` | collection | `pi` | read, create, update, delete | `CheckinFretePedido` — `lib/despacho/pages/checkin.dart` |
-| `pedidos/*/linkPgtoMercadoPago` | collection | `mx` | read, create, update, delete | `LinkPagamentoMercadoPago` — `lib/pagamento/models.dart`, `lib/pedido/pages/pagamento.dart` |
 | `pedidos/*/nfev4/*/cancelamento` | collection | `can` | read, create, update, delete | `CancelamentoNFeMsg` — `lib/nfe/pages/cancelamentoNFe.dart`, `lib/pedido_nfe/models.dart` |
 | `pedidos/*/nfev4/*/cce` | collection | `cce` | read, create, update, delete | `CartaDeCorrecao` — `lib/nfe/pages/cartaCorrecao.dart`, `lib/pedido_nfe/models.dart` |
 | `pedidos/*/pagamentos/*/histpgto` | collection | `ph` | read, create, update, delete | `HistoricoPagamentoPedido` — `lib/pagamento/historicoPagamentoWidget.dart` |
 | `pedidos/*/pedshopee` | collection | `S5` | read, create, update, delete | `PedidoShopee` — **backend only** |
 | `produtos/*/fotos` | collection | `15` | read, create, update, delete | `Foto` — `lib/produtos/models.dart`, `lib/relatorios/pages/relatorioProdutosMaisVendidos.dart`, `lib/storage/providers/fotos.dart` |
+| `produtos/*/historicoDeCusto` | collection | `12` | read, create, update, delete | `HistoricoCusto` — **backend only** |
+| `produtos/*/historicoDePrecos` | collection | `1hp` | read, create, update, delete | `HistoricoPreco` — `lib/produtos/pages/produtoCadastro.dart` |
 | `publicacao` | collection | `wa4` | read, create, update, delete | `Publicacao` — `lib/chat/menu_lateral.dart`, `lib/chat/providers/conversaProvider.dart` |
 | `publicacao/*/comentarios` | collection | `wa5` | read, create, update, delete | `Comentario` — `lib/chat/conversa.dart`, `lib/chat/menu_lateral.dart`, `lib/chat/providers/conversaProvider.dart` +2 more |
 | `user` | collection | `u2` | read, create, update, delete | `Usuario` — `lib/chat/basico/conversa_popup_menu.dart`, `lib/chat/conversa.dart`, `lib/chat/menu_lateral.dart` +15 more |
@@ -78,10 +79,11 @@ generated ruleset.
 | `epec` | collection group | `ep1` | read | `EpecMsg` — **backend only** |
 | `fotos` | collection group | `15` | read | `Foto` — `lib/produtos/models.dart`, `lib/relatorios/pages/relatorioProdutosMaisVendidos.dart`, `lib/storage/providers/fotos.dart` |
 | `grupPriv` | collection group | `g2` | read | `GrupoEconomcioPrivateData` — **backend only** |
+| `historicoDeCusto` | collection group | `12` | read | `HistoricoCusto` — **backend only** |
+| `historicoDePrecos` | collection group | `1hp` | read | `HistoricoPreco` — `lib/produtos/pages/produtoCadastro.dart` |
 | `histpgto` | collection group | `ph` | read | `HistoricoPagamentoPedido` — `lib/pagamento/historicoPagamentoWidget.dart` |
 | `int_frete` | collection group | `F0` | read | _model not found_ |
 | `integracao` | collection group | `i0` | read | _model not found_ |
-| `linkPgtoMercadoPago` | collection group | `mx` | read | `LinkPagamentoMercadoPago` — `lib/pagamento/models.dart`, `lib/pedido/pages/pagamento.dart` |
 | `logo` | collection group | — | read | — |
 | `metodo_pgto` | collection group | `p0` | read | _model not found_ |
 | `movimento` | collection group | `be23` | read | `MovimentoBalancoEstoque` — `lib/produtos/models.dart`, `lib/produtos/pages/balancoEstoque.dart` |
@@ -136,6 +138,7 @@ generated ruleset.
 | `pedidos/*/historicoEstadoPedido` | collection | `p9` | read, create, update, delete | `HistoricoEstadosPedido` — `lib/despacho/pages/checkin.dart`, `lib/despacho/pages/checkout.dart`, `lib/pedido/pages/pedidoCadastro.dart` +1 more |
 | `pedidos/*/historicoFtIni` | collection | `pf` | read, create, update, delete | `HistoricoAlteracaoFreteInicial` — `lib/despacho/pages/checkin.dart`, `lib/despacho/pages/checkout.dart`, `lib/pedido/pages/pedidoTableView.dart` |
 | `pedidos/*/incidentes` | collection | `p4` | read, create, update, delete | `Incidente` — `lib/despacho/pages/checkin.dart`, `lib/despacho/pages/checkout.dart`, `lib/despacho/pages/emitirOuImprimirFrete.dart` +7 more |
+| `pedidos/*/linkPgtoMercadoPago` | collection | `mx` | read, create, update, delete | `LinkPagamentoMercadoPago` — `lib/pagamento/models.dart`, `lib/pedido/pages/pagamento.dart` |
 | `pedidos/*/nfev4` | collection | `pn0` | read, create, update, delete | `NotaFiscalEletronica` — `lib/despacho/pages/checkout.dart`, `lib/nfe/actions.dart`, `lib/nfe/importarNfeFromXml.dart` +8 more |
 | `pedidos/*/orderML` | collection | `ma` | read, create, update, delete | `OrderML` — `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/pedido/pages/pedidoTableView.dart` |
 | `pedidos/*/pagamentos` | collection | `p7` | read, create, update, delete | `Pagamento` — `lib/menuLateral/homeMenu.dart`, `lib/pagamento/historicoPagamentoWidget.dart`, `lib/pagamento_integracoes/seletorDeIntegracaoPagamento.dart` +5 more |
@@ -143,8 +146,6 @@ generated ruleset.
 | `produtos/*/estoques` | collection | `18` | read, create, update, delete | `Estoque` — `lib/canaisDeVenda/amazon/pages/importarProdutos.dart`, `lib/canaisDeVenda/mercadoLivre/pages/importacaoProdutoML.dart`, `lib/canaisDeVenda/mercadoLivre/providers/importacao.dart` +13 more |
 | `produtos/*/estoques/*/historicoEstoque` | collection | `1h` | read, create, update, delete | `HistoricoEstoque` — `lib/produtos/pages/balancoEstoque.dart`, `lib/produtos/pages/entradaEstoque.dart` |
 | `produtos/*/extraData` | collection | `1P` | read, create, update, delete | `ProdutoExtraData` — `lib/canaisDeVenda/amazon/pages/importarProdutos.dart`, `lib/produtos/models.dart`, `lib/produtos/pages/produtoCadastro.dart` +1 more |
-| `produtos/*/historicoDeCusto` | collection | `12` | read, create, update, delete | `HistoricoCusto` — **backend only** |
-| `produtos/*/historicoDePrecos` | collection | `1hp` | read, create, update, delete | `HistoricoPreco` — `lib/produtos/pages/produtoCadastro.dart` |
 | `produtos/*/imposto` | collection | `1p` | read, create, update, delete | `Imposto` — `lib/canaisDeVenda/mercadoLivre/exportarProdutos.dart`, `lib/despacho/pages/checkout.dart`, `lib/produtos/models.dart` +1 more |
 | `produtos/*/prodAmazon` | collection | `J4` | read, create, update, delete | `ProdutoAmazon` — `lib/canaisDeVenda/amazon/models.dart`, `lib/canaisDeVenda/amazon/pages/importarProdutos.dart`, `lib/canaisDeVenda/amazon/pages/produtoCadastroAmazon.dart` +4 more |
 | `produtos/*/prodshopee` | collection | `S3` | read, create, update, delete | `ProdutoShopee` — `lib/canaisDeVenda/shopee/models.dart`, `lib/canaisDeVenda/shopee/pages/produtoCadastro.dart`, `lib/canaisDeVenda/shopee/routes.dart` +2 more |
@@ -161,14 +162,13 @@ generated ruleset.
 | `enviNfe` | collection group | `nf1` | read | `EnviNFeMsg` — **backend only** |
 | `estoques` | collection group | `18` | read | `Estoque` — `lib/canaisDeVenda/amazon/pages/importarProdutos.dart`, `lib/canaisDeVenda/mercadoLivre/pages/importacaoProdutoML.dart`, `lib/canaisDeVenda/mercadoLivre/providers/importacao.dart` +13 more |
 | `extraData` | collection group | `1P` | read | `ProdutoExtraData` — `lib/canaisDeVenda/amazon/pages/importarProdutos.dart`, `lib/produtos/models.dart`, `lib/produtos/pages/produtoCadastro.dart` +1 more |
-| `historicoDeCusto` | collection group | `12` | read | `HistoricoCusto` — **backend only** |
-| `historicoDePrecos` | collection group | `1hp` | read | `HistoricoPreco` — `lib/produtos/pages/produtoCadastro.dart` |
 | `historicoEstadoPedido` | collection group | `p9` | read | `HistoricoEstadosPedido` — `lib/despacho/pages/checkin.dart`, `lib/despacho/pages/checkout.dart`, `lib/pedido/pages/pedidoCadastro.dart` +1 more |
 | `historicoEstoque` | collection group | `1h` | read | `HistoricoEstoque` — `lib/produtos/pages/balancoEstoque.dart`, `lib/produtos/pages/entradaEstoque.dart` |
 | `historicoFtIni` | collection group | `pf` | read | `HistoricoAlteracaoFreteInicial` — `lib/despacho/pages/checkin.dart`, `lib/despacho/pages/checkout.dart`, `lib/pedido/pages/pedidoTableView.dart` |
 | `imposto` | collection group | `1pc` | read | `ImpostoCategoria` — **backend only** |
 | `incidentes` | collection group | `p4` | read | `Incidente` — `lib/despacho/pages/checkin.dart`, `lib/despacho/pages/checkout.dart`, `lib/despacho/pages/emitirOuImprimirFrete.dart` +7 more |
 | `inutilizacao` | collection group | `inu` | read | `InutNumeracao` — `lib/nfe/models.dart`, `lib/nfe/pages/inutNFe.dart` |
+| `linkPgtoMercadoPago` | collection group | `mx` | read | `LinkPagamentoMercadoPago` — `lib/pagamento/models.dart`, `lib/pedido/pages/pagamento.dart` |
 | `mensagem` | collection group | `a1` | read, create | `Mensagem` — `lib/canaisDeVenda/atualizarPreco.dart`, `lib/chat/basico/conversa_popup_menu.dart`, `lib/chat/basico/mensagem.dart` +10 more |
 | `nfev4` | collection group | `pn0` | read | `NotaFiscalEletronica` — `lib/despacho/pages/checkout.dart`, `lib/nfe/actions.dart`, `lib/nfe/importarNfeFromXml.dart` +8 more |
 | `orderML` | collection group | `ma` | read | `OrderML` — `lib/canaisDeVenda/mercadoLivre/models.dart`, `lib/pedido/pages/pedidoTableView.dart` |

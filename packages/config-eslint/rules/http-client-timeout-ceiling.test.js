@@ -95,6 +95,13 @@ const LEASES = [
     constante: 'ENVIO_EM_CURSO_MS',
     backend: 'apps/nfe',
   },
+  // #1676: an `aguardandoEnvio` CC-e reservation younger than this belongs to a
+  // live request; a takeover sends the same sequence again.
+  {
+    arquivo: 'apps/nfe/lib/nfe/orchestrator/carta-correcao-reserva.ts',
+    constante: 'CCE_RESERVA_ORFA_MS',
+    backend: 'apps/nfe',
+  },
 ];
 
 /**

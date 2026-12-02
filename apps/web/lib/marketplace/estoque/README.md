@@ -57,9 +57,9 @@ progress dialog or the produtos page, and the produto ML tab only for its one
    the per-listing extras are the channel's own (Shopee's `variacoes` is a
    per-model ARRAY where Mercado Livre's is a count), and its provider maps
    them. Each channel owns its envelope schema in `lib/<canal>/wire.ts` —
-   except Loja Integrada, whose request and answer live in `@delfrance/schemas`
-   (`estoqueManualLojaIntegrada.ts`), imported by the route AND the client, so
-   there is one definition, not two. Nothing
+   except Loja Integrada and Amazon, whose request and answer live in
+   `@delfrance/schemas` (`estoqueManualLojaIntegrada.ts`, `estoqueAmazon.ts`),
+   imported by the route AND the client, so there is one definition, not two. Nothing
    in that envelope is Mercado-Livre-specific by design (`anuncioId`, not
    `itemId`).
 2. **`providers/<canal>.ts`** exporting a `StockPushProvider`:
@@ -114,8 +114,8 @@ delete the assertion.
 `providers/lojaIntegrada.ts` has its `PROVIDERS` row ahead of the channel's caps
 flip (step 22), so it is **unreachable** until then: the caps answer
 `canal-nao-implementado` first, and `registriesAlinhadas.test.ts` pins that one
-(action, tipo) pair as its named exception. Three things differ from the other
-two channels:
+(action, tipo) pair as one of its named exceptions. Three things differ from
+Mercado Livre and Shopee:
 
 - **It queues, it does not send.** A queued child is `enfileirado`, never
   `enviado`; the channel's send run decides later.
@@ -129,3 +129,33 @@ two channels:
   whether that slice DID queue or only may have. An id an earlier slice already
   answered (a child its selected parent reached) is neither sent again nor
   marked: it keeps its one row.
+
+## Amazon (master plan step 12)
+
+`providers/amazon.ts` is registered rows-first too, so it is **unreachable**
+until the channel's own step-22 caps flip: `registriesAlinhadas.test.ts` pins
+(estoque, Amazon) as another named exception. Once reachable:
+
+- **It queues, it does not send.** The route enqueues one task per SKU of the
+  conta, and each task reads Amazon's live quantity and writes only a
+  difference. So the route's `enviado` is `enfileirado` here, never `enviado`.
+  Rows name the family ANCHOR, one per SKU.
+- **ONE request with the whole selection, never sliced.** The `/produtos` cap
+  equals the route's produto cap (`limitesSelecaoAmazon.test.ts`, next to the
+  produtos actions, keeps it there). The route's other bound — more than
+  `LIMIAR_FEED_ESTOQUE_AMAZON` (30) SKUs — refuses the request WHOLE with
+  nothing queued, because above it the stock belongs to the automatic sync.
+  That refusal is `nao-tentado` rows carrying the backend's own sentence, which
+  names the counts; slicing would send exactly the per-SKU patches the bound
+  exists to prevent.
+- **No retry, and no "repeat is safe" copy.** The route names its tasks per
+  REQUEST, so a second request queues every SKU again. An outcome nobody can
+  confirm (a 2xx this build cannot read, a codeless 5xx other than 501, the
+  client's 60-s deadline, the network) is `falha` with a suffix that says so
+  and points to the automatic sync and the daily reconciliation. Nothing else
+  in such a row invites a re-send either: a codeless 5xx gets its own status
+  sentence, without the conta panel's "Tente novamente em instantes.".
+- The read switch's 503 is `nao-tentado` with the ROUTE's sentence, not the
+  conta panel's; no `reenviarComErro` is sent (the route's body is strict).
+- The failure ladder and the row mapping live in `lib/amazon/envioManual.ts`,
+  shared with the price push.
