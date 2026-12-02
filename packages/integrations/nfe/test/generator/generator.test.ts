@@ -40,6 +40,7 @@ const FILIAL: Filial = {
   ie: '111111111111',
   iest: null,
   isuf: null,
+  inicioAtividade: null,
   imun: null,
   ultimaModificacao: null,
   sede: {

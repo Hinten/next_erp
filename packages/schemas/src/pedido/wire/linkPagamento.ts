@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { somarDiasCivis } from '@delfrance/core/datetime';
 import { roundReais } from '@delfrance/core/money';
 import {
   MODO_LINK_PAGAMENTO,
@@ -9,6 +8,7 @@ import {
   tipoPagamentoMpSchema,
 } from '../collection/linkPgtoMercadoPago';
 import { estadoPedidoSchema } from '../collection/pedido';
+import { dataCivilSchema } from '../../shared/datetime';
 import { LIMITES_LINK_PAGAMENTO, motivoRecusaLinkSchema } from '../pureLogic/linkPagamento';
 
 /*
@@ -94,12 +94,6 @@ export const valorLinkPagamentoSchema = z
  * digits, hyphen and underscore), so any id that passes here can be sent as one.
  */
 export const pedidoIdLinkSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-
-/** A civil date `YYYY-MM-DD` that exists on the calendar (`2026-02-30` does not). */
-const dataCivilSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .refine((data) => somarDiasCivis(data, 0) !== null, 'data inválida');
 
 /* -------------------------------------------------------------------------- */
 /*                                   criar                                     */

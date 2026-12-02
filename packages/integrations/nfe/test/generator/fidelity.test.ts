@@ -70,6 +70,7 @@ const SENT_FILIAL: Filial = {
   ie: SENT_IE_EMIT,
   iest: null,
   isuf: null,
+  inicioAtividade: null,
   imun: null,
   ultimaModificacao: null,
   sede: {
