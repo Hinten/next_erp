@@ -16,29 +16,32 @@ const XCORRECAO_MIN = 15;
 const XCORRECAO_MAX = 1000;
 
 /**
- * `CartaDeCorrecao` — one persisted Carta de Correção Eletrônica round-trip
- * (CC-e, `RecepcaoEvento` `tpEvento=110110`). Subcollection of the NF-e
+ * `CartaDeCorrecao` — one Carta de Correção Eletrônica attempt (CC-e,
+ * `RecepcaoEvento` `tpEvento=110110`). Subcollection of the NF-e
  * (`pedidos/{pedidoId}/nfev4/{nfeId}/cartacorrecao`) so a single NF-e can carry
- * **many** corrections, each with its own `nSeqEvento`. **Append-only**: every
- * CC-e attempt writes a new doc (registrada or rejeitada), never mutated
- * afterwards — the operator can always retrieve old corrections (audit,
- * reprint), mirroring the old Flutter `CartaDeCorrecao` model
- * (`.old/packages/pedido_nfe/lib/src/models.dart:406`) and its
- * `CartaCorrecaoTableView` list.
+ * **many** corrections, each with its own `nSeqEvento`. Every attempt is its own
+ * doc (registrada or rejeitada), so the operator can always retrieve old
+ * corrections (audit, reprint), mirroring the old Flutter `CartaDeCorrecao`
+ * model (`.old/packages/pedido_nfe/lib/src/models.dart:406`).
  *
- * `estado` reuses `EstadoEnviNFeMsg` (Flutter parity): `concluido` ('3') when
- * SEFAZ registrou e vinculou (cStat 135), `error` ('e') otherwise. `cStat` /
- * `xMotivo` / `nProt` are extracted up-front for cheap list rendering.
+ * A record is a **sequence reservation** (#1676): created `aguardandoEnvio`
+ * ('1') in a transaction BEFORE the send, under the deterministic id
+ * `cce-NN-k`, then moved to its outcome — `concluido` ('3', cStat 135, or a
+ * 573 that a consSit proved is this text), `aguardandoVinculo` ('v', 136,
+ * awaiting its re-check) or `error` ('e'). The next `nSeqEvento` is the
+ * highest sequence any record may hold at SEFAZ, plus one — never a count
+ * (`apps/nfe/lib/nfe/orchestrator/carta-correcao-reserva.ts`).
  *
  * Field-name note: we keep the SEFAZ wire name `xCorrecao` (not the old Flutter
- * `justificativa`) — this collection has no legacy corpus behind it, so
- * unlike the ported models it carries no stored wire shape to
- * satisfy during the migration window.
+ * `justificativa`). ⚠️ This collection DOES have a legacy corpus, under another
+ * name: Flutter stored every CC-e at `…/nfev4/{nfeId}/cce`, which the cutover
+ * imports into this collection (#1681) as `concluido` / `error` records with
+ * their real `nSeqEvento`, under their legacy (auto) ids.
  */
 export const cartaCorrecaoSchema = z.object({
   /** Correction text sent as `<xCorrecao>` — SEFAZ requires 15–1000 chars. */
   xCorrecao: z.string().min(XCORRECAO_MIN).max(XCORRECAO_MAX),
-  /** Event sequence number (1, 2, 3, …). Increments per accepted CC-e. */
+  /** Event sequence number (1–20), reserved before the send; may skip a held one. */
   nSeqEvento: z.number().int().min(1),
 
   /** Signed `<evento>` sent to SEFAZ. */
@@ -64,6 +67,25 @@ export const cartaCorrecaoSchema = z.object({
   proximaConsultaEm: microsSinceEpoch().nullable().default(null),
   /** Re-send attempts for a pending CC-e; `null` on terminal records. #81. */
   retries: z.number().int().nullable().default(null),
+
+  /**
+   * Sends of an `aguardandoEnvio` reservation: 1 at creation, +1 on every
+   * takeover of an orphaned one (#1676). Kept on the outcome for audit; `null`
+   * on records written before reservations existed.
+   */
+  envios: z.number().int().min(1).nullable().default(null),
+  /**
+   * The highest CC-e `nSeqEvento` a consSit showed SEFAZ holding for this NF-e,
+   * read when a send was refused 573 (#1676). The next reservation starts above
+   * it, so a carta the ERP does not know about is never collided with twice.
+   */
+  nSeqEventoSefazMax: z.number().int().min(1).nullable().default(null),
+  /**
+   * The registered `<procEventoNFe>` read back from a consSit — the proof of a
+   * carta whose own send reply was a 573 (#1676). Signed SEFAZ bytes, never
+   * re-serialized; the CC-e PDF prefers it over `xml_retorno`.
+   */
+  xml_proc_evento: z.string().min(1).nullable().default(null),
 
   estado: estadoEnviNFeMsgSchema.default(ESTADO_ENVI_NFE_MSG.iniciado),
   timestamp: millisSinceEpoch().nullable().default(null),

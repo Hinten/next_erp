@@ -2,21 +2,28 @@
  * `POST /api/nfe/carta-correcao` — register a carta de correção eletrônica
  * (CC-e) for an authorized NF-e (RecepcaoEvento, tpEvento=110110).
  *
- * Computes the next `nSeqEvento`, sends the CC-e evento, and persists a durable
- * `cartacorrecao` record. A CC-e can be issued many times per NF-e (each a new
- * sequence).
+ * Reserves the next `nSeqEvento` in a transaction BEFORE the send (#1676), sends
+ * the CC-e evento, and writes the outcome onto that `cartacorrecao` record. A
+ * CC-e can be issued many times per NF-e (each a new sequence); a resend can
+ * never register a second carta, because it lands on the same reservation.
  *
  * Returns:
  *   200 { …, cStat:'135', accepted:true, pending:false } — registrada e vinculada
  *   200 { …, cStat:'136', accepted:false, pending:true } — registrada, aguardando
  *        vínculo: an async re-send was enqueued (the client shows "em processamento"),
  *        the re-check resolves it to 135 or, past the cap, to error (#81)
+ *   200 { …, reused:true } — nothing new was registered: the latest carta already
+ *        holds this text, or a 573 was proved (consSit) to be this carta
  *   400  bad body / orchestrator precondition (missing chave, etc.)
  *   401  no/invalid token
  *   403  insufficient perm
  *   404  pedido / NF-e not found
- *   422  SEFAZ rejected the CC-e (any other cStat), or the NF-e isn't aprovada
- *   500  signer / transport error
+ *   409  { code:'CCE_EM_ANDAMENTO', nSeqEvento } — a carta of this NF-e is still
+ *        being sent (or its 573 verified); nothing was sent
+ *   422  SEFAZ rejected the CC-e (any other cStat), or the NF-e isn't aprovada;
+ *        { cStat:'573', code:'CCE_SEQUENCIA_OCUPADA', nSeqEventoSefazMax } — SEFAZ
+ *        holds that sequence for a carta the ERP does not know
+ *   500  signer / transport error (the reservation stays in flight)
  */
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -29,6 +36,8 @@ import { safeLog } from '@/lib/nfe/log';
 import {
   cartaCorrecaoService,
   NFeCartaCorrecaoError,
+  NFeCceEmAndamentoError,
+  NFeCceSequenciaOcupadaError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
 } from '@/lib/nfe/orchestrator';
@@ -99,6 +108,24 @@ export async function POST(req: Request): Promise<NextResponse> {
   } catch (e) {
     if (e instanceof NFePedidoNotFoundError) {
       return authError(404, { error: e.message });
+    }
+    // Both before their parent's arm below.
+    if (e instanceof NFeCceEmAndamentoError) {
+      return authError(409, {
+        error: e.message,
+        code: 'CCE_EM_ANDAMENTO',
+        nSeqEvento: e.nSeqEvento,
+      });
+    }
+    if (e instanceof NFeCceSequenciaOcupadaError) {
+      return authError(422, {
+        error: e.message,
+        cStat: e.cStat,
+        xMotivo: e.xMotivo,
+        code: 'CCE_SEQUENCIA_OCUPADA',
+        nSeqEvento: e.nSeqEvento,
+        nSeqEventoSefazMax: e.nSeqEventoSefazMax,
+      });
     }
     if (e instanceof NFeCartaCorrecaoError) {
       // Surface the SEFAZ cStat + xMotivo (when present) so the client can show

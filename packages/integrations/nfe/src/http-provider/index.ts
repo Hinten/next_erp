@@ -42,6 +42,8 @@ export {
   isRetryableNFeHttpError,
   NFeBadRequestError,
   NFeBlockedError,
+  NFeCartaCorrecaoEmAndamentoError,
+  NFeCartaCorrecaoSequenciaOcupadaError,
   NFeCertificateError,
   NFeDanfeUnavailableError,
   NFeHttpError,

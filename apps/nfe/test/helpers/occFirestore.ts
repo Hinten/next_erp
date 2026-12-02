@@ -9,6 +9,15 @@
  * (what the collection handles' `docRef` builds), a snapshot with `updateTime`
  * (bumped on every committed write), and `runTransaction` — whose `tx.set` takes
  * the Admin `{ merge: true }` option the engine's own `set` does not model.
+ *
+ * The CC-e reservation (#1676) adds: `collection(p)` is also readable in a
+ * transaction (a query snapshot of its direct children — the engine versions it
+ * as a collection, so any write inside it conflicts a reader), and `tx.create` /
+ * `tx.update` throw the way the Admin SDK does at commit — gRPC 6 on a create
+ * over an existing doc, gRPC 5 on an update of an absent one. Without those two
+ * throws the deterministic-id race and the guarded outcome writes would be
+ * vacuous. `porFora(path, dados)` writes a doc behind the engine's back (no
+ * version bump), to force an ALREADY_EXISTS a version check would not see.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -30,6 +39,22 @@ export interface RefFake {
   }>;
 }
 
+/** A collection ref: `doc(id)`, and a query snapshot of its direct children. */
+export interface ColecaoFake {
+  readonly path: string;
+  doc(id: string): RefFake;
+  get(): Promise<{
+    docs: Array<{ id: string; ref: RefFake; exists: true; data(): Dados }>;
+    size: number;
+    empty: boolean;
+  }>;
+}
+
+/** An Admin-SDK-shaped gRPC failure (`code` is what `isAlreadyExists` / `isNotFound` read). */
+function erroGrpc(code: number, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
 export class FirestoreOcc {
   private readonly docs = new Map<string, Dados>();
   private readonly versoes = new Map<string, number>();
@@ -46,10 +71,29 @@ export class FirestoreOcc {
       this.docs.set(path, { ...(atual ?? {}), ...structuredClone(patch) });
     } else if (kind === 'set') {
       this.docs.set(path, structuredClone(data));
+    } else if (kind === 'create') {
+      if (atual !== undefined) throw erroGrpc(6, `ALREADY_EXISTS: ${path}`);
+      this.docs.set(path, structuredClone(data));
+    } else if (kind === 'update') {
+      if (atual === undefined) throw erroGrpc(5, `NOT_FOUND: ${path}`);
+      this.docs.set(path, { ...atual, ...structuredClone(data) });
     } else {
-      throw new Error(`FirestoreOcc: a ${kind} write is not modelled — the claims only set`);
+      throw new Error(`FirestoreOcc: a ${kind} write is not modelled`);
     }
     this.versoes.set(path, (this.versoes.get(path) ?? 0) + 1);
+  }
+
+  /** Write a doc behind the engine's back — no engine version bump (forces ALREADY_EXISTS). */
+  porFora(path: string, dados: Dados): void {
+    this.docs.set(path, structuredClone(dados));
+  }
+
+  /** The direct children of a collection path, as committed. */
+  filhos(colPath: string): Array<{ path: string; id: string; dados: Dados }> {
+    const prefixo = `${colPath}/`;
+    return [...this.docs.entries()]
+      .filter(([p]) => p.startsWith(prefixo) && !p.slice(prefixo.length).includes('/'))
+      .map(([p, d]) => ({ path: p, id: p.slice(prefixo.length), dados: structuredClone(d) }));
   }
 
   /** Seed a document as already committed. */
@@ -82,8 +126,20 @@ export class FirestoreOcc {
     };
   }
 
-  collection(colPath: string): { doc(id: string): RefFake } {
-    return { doc: (id: string) => this.ref(`${colPath}/${id}`) };
+  collection(colPath: string): ColecaoFake {
+    return {
+      path: colPath,
+      doc: (id: string) => this.ref(`${colPath}/${id}`),
+      get: () => {
+        const docs = this.filhos(colPath).map(({ path, id, dados }) => ({
+          id,
+          ref: this.ref(path),
+          exists: true,
+          data: () => structuredClone(dados),
+        }));
+        return Promise.resolve({ docs, size: docs.length, empty: docs.length === 0 });
+      },
+    };
   }
 
   runTransaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
@@ -93,6 +149,8 @@ export class FirestoreOcc {
         getAll: tx.getAll,
         set: (ref: RefFake, data: Dados, opts?: { merge?: boolean }) =>
           tx.set(ref, opts?.merge === true ? { ...data, [MESCLAR]: true } : data),
+        create: (ref: RefFake, data: Dados) => tx.create(ref, data),
+        update: (ref: RefFake, data: Dados) => tx.update(ref, data),
       }),
     );
   }
