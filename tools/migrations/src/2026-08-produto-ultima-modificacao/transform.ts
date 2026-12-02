@@ -16,6 +16,16 @@
  * FUTURE write; this script repairs the rows already on disk. Known producers:
  * `VariationManager`'s variation children, every e2e/fixture seeder, and every
  * Mercado Livre import before PR #861 (2026-08-06).
+ *
+ * ## Clientes too (#2265)
+ *
+ * `/clientes` sorts by the same key, and the legacy Flutter `Cliente` model
+ * never had it — so EVERY cliente the legacy app wrote arrives without it, and
+ * the import fires no trigger to stamp one. The plan is the same decision on
+ * the same two keys: cliente `timestamp` is ms on both sides (Flutter's
+ * `maybeDateTimeToJson`, and `millisSinceEpoch()` in `clienteSchema`), so it
+ * backfills with no conversion. Run over `clientes` by
+ * `src/2026-12-cliente-ultima-modificacao/migrate.ts`.
  */
 
 /** Why a produto was left alone. Each non-`present` reason reaches the `out/` log. */
@@ -50,8 +60,8 @@ export type UltimaModificacaoPlan =
  * The backfilled value prefers the produto's own `timestamp` (creation), so the
  * repaired rows keep their real relative order instead of collapsing into one
  * indistinguishable block at the migration instant. `timestamp` is millis on
- * produto (`millisSinceEpoch`), the same unit as `ultimaModificacao` — no
- * conversion, and no cross-unit cohort split. Anything non-finite (absent,
+ * produto and cliente alike (`millisSinceEpoch`), the same unit as
+ * `ultimaModificacao` — no conversion, and no cross-unit cohort split. Anything non-finite (absent,
  * null, a legacy ISO string that never got normalized on disk) falls back.
  */
 export function planUltimaModificacao(

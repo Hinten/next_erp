@@ -526,7 +526,20 @@ const MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE = [
   'lib/lojaIntegrada/estoque/reconcile/contasPrecoReconcile.ts',
   'lib/lojaIntegrada/estoque/reconcile/fimPrecoReconcile.ts',
   'lib/lojaIntegrada/estoque/reconcile/orcamentoPrecoReconcile.ts',
+  // PR 13-f2: everything the store read DECIDES (pure; the price end reads its counter names
+  // from here, so the end never reaches the module that calls).
+  'lib/lojaIntegrada/estoque/reconcile/candidatosPrecoReconcile.ts',
 ] as const;
+
+/**
+ * The reconcile's PRICE STORE READ (step 13, PR 13-f2, `li-preco`): the one price module that calls
+ * Loja Integrada, by id, through the context loader only — walked with the read routes' rules, as
+ * the stock store phase is.
+ */
+const FASE_LI_PRECO_DO_RECONCILE = 'lib/lojaIntegrada/estoque/reconcile/faseLiPreco.ts';
+
+/** The slice's runtime binding, where production hands the store read its by-id reader. */
+const DEPS_DA_TAREFA_DO_RECONCILE = 'functions/src/depsReconcileEstoque.ts';
 
 /**
  * The shared time-budget arithmetic (`importacao/orcamento.ts`: the import's, the stock reconcile's
@@ -1375,6 +1388,72 @@ describe('lib/lojaIntegrada layout', () => {
       expect(
         violacoesDoGatilhoDeEstoque([FASE_LI_DO_RECONCILE], lerDoApp, folhas).length,
       ).toBeGreaterThan(0);
+    },
+  );
+
+  it(
+    'the reconcile’s price store read (step 13, PR 13-f2) reaches Loja Integrada only through the context loader, by id: in the slice’s closure, no fetch, no client of its own, one context load, the by-id reader called with the context’s client, no other reader and no price fold of its own',
+    { timeout: 30_000 },
+    () => {
+      expect(lerDoApp(FASE_LI_PRECO_DO_RECONCILE)).not.toBeNull();
+      // Reached from the task path: a module the slice stopped reaching would prove nothing here.
+      const ler: LeitorDeFonte = (c) => {
+        const texto = lerDoApp(c);
+        return texto === null ? null : semImportacoesDeTipo(texto);
+      };
+      const daTarefa = fechoDeImportacoes(
+        CAMINHO_DA_TAREFA_DO_RECONCILE,
+        ler,
+        resolverAliasDoApp(ler),
+      );
+      expect(daTarefa.arquivos).toContain(FASE_LI_PRECO_DO_RECONCILE);
+      // Walked with the read routes' rules: through the context loader only.
+      expect(violacoesDaRotaDeLeitura([FASE_LI_PRECO_DO_RECONCILE], lerDoApp)).toEqual([]);
+      const doLeitor = fechoDeImportacoes(
+        [FASE_LI_PRECO_DO_RECONCILE],
+        ler,
+        resolverAliasDoApp(ler),
+      );
+      expect(doLeitor.arquivos).toEqual(
+        expect.arrayContaining([
+          CONSTRUTOR_DO_CLIENTE,
+          'lib/lojaIntegrada/core/falhaDeLeituraLi.ts',
+          'lib/lojaIntegrada/estoque/reconcile/candidatosPrecoReconcile.ts',
+        ]),
+      );
+      // RAW text, comments included: ONE context load, the ONE by-id read on its client, no other
+      // package reader, and none of the shared price folds (those are the pure module's, which
+      // carries the fold inventory's row).
+      const texto = lerDoApp(FASE_LI_PRECO_DO_RECONCILE) ?? '';
+      expect(texto.split('loadLojaIntegradaContext(')).toHaveLength(2);
+      expect(texto.split('lerPrecosPorIdLi(')).toHaveLength(2);
+      expect(texto).toContain('lerPrecosPorIdLi(contexto.cliente');
+      expect(texto).not.toMatch(
+        /\b(lerPagina\w*|buscar\w*Li|listar\w*Li|paginarLi|executarLi|atualizar\w*Li|alterarSituacaoPedidoLi)\b/,
+      );
+      expect(texto).not.toMatch(/produto_preco\?/);
+      expect(texto).not.toMatch(
+        /\b(precoRefletidoLi|efetivoPrecoLi|valorPrecoLi|mesmoPrecoLi|promocionalLimpo\w*Li)\b/,
+      );
+      // The reader the slice is handed: production binds the package's own (the identity is
+      // `functions/src/depsReconcileEstoque.test.ts`'s; here, that the bundle's text binds it).
+      expect(lerDoApp(DEPS_DA_TAREFA_DO_RECONCILE) ?? '').toMatch(/\blerPrecosPorIdLi\b/);
+      // Anti-vacuity: walked with the stock trigger's rules, the store read fails on the context
+      // loader it reaches.
+      const folhas = [
+        RAIZ_DO_PRODUTOR_DE_ESTOQUE,
+        RAIZ_DO_PRODUTOR_DE_LEITURA,
+        RAIZ_DO_PRODUTOR_DE_PRECO,
+        ORCAMENTO_DA_IMPORTACAO,
+      ];
+      const pelasRegrasDoGatilho = violacoesDoGatilhoDeEstoque(
+        [FASE_LI_PRECO_DO_RECONCILE],
+        lerDoApp,
+        folhas,
+      );
+      expect(pelasRegrasDoGatilho).toContain(
+        `${FASE_LI_PRECO_DO_RECONCILE} names a Loja Integrada client or context`,
+      );
     },
   );
 
