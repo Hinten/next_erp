@@ -20,7 +20,8 @@ export interface CustoFieldProps {
 
 /**
  * The `custo` field of the Preço e custo tab: a BRL-masked input with its cost
- * history button right beside it (`historicoDeCusto`, read-only). Rendered via
+ * history button right beside it (the `historicoDeModificacoes` entries that
+ * changed `custo`, read-only). Rendered via
  * the field's `renderInput` so it can reach the page's `db`/`produtoId`.
  */
 export function CustoField({

@@ -4,6 +4,7 @@ import {
   formatCPF,
   formatCpfCnpj,
   normalizeDocumento,
+  raizCnpj,
   validateCNPJ,
   validateCPF,
   validateCpfCnpj,
@@ -202,4 +203,33 @@ describe('formatCpfCnpj', () => {
     // Untouched, punctuation and all — never the normalised form.
     expect(formatCpfCnpj('(11) 3322-4455')).toBe('(11) 3322-4455');
   });
+});
+
+describe('raizCnpj — the company, not the establishment', () => {
+  it('takes the first eight characters', () => {
+    expect(raizCnpj('12345678000199')).toBe('12345678');
+  });
+
+  it('strips punctuation first', () => {
+    expect(raizCnpj('12.345.678/0001-99')).toBe('12345678');
+  });
+
+  it('keeps the letters of an alphanumeric CNPJ', () => {
+    expect(raizCnpj(VALID_CNPJ_ALPHA)).toBe('12ABC345');
+    expect(raizCnpj(VALID_CNPJ_ALPHA_FORMATTED)).toBe('12ABC345');
+  });
+
+  it('matriz and filial of the same company share a root', () => {
+    // This is the whole point: they must land in ONE RBT12.
+    expect(raizCnpj('12345678000199')).toBe(raizCnpj('12.345.678/0002-70'));
+  });
+
+  it('different companies do NOT share a root', () => {
+    expect(raizCnpj('12345678000199')).not.toBe(raizCnpj('99999999000199'));
+  });
+
+  it.each([['123'], [''], ['abcdefghijklmn'], ['12ABC34501DEXY'], [null], [undefined]])(
+    'refuses %s rather than guessing a root',
+    (v) => expect(raizCnpj(v as string | null | undefined)).toBeNull(),
+  );
 });
