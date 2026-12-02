@@ -750,7 +750,48 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
     return cols;
   };
   const espera = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  const indiceDe = (path: string) => Number(/r(\d{4})/.exec(path)![1]);
+
+  /**
+   * Settles the estoque reads in a FIXED out-of-order sequence, with no clock.
+   * Every read parks until the pool is saturated — every read that can still be
+   * in flight is parked — and then the one LATEST in `corpus` order is released.
+   * The newest read therefore always finishes first, and the first one last.
+   *
+   * ⚠️ Not staggered `setTimeout`s (#2266). Those made the order a function of
+   * the runner's load: with 42 reads over 32 slots, `r0039` cannot start until
+   * eight reads settle, so one event-loop stall of ~50 ms let all 32 first
+   * timers fall due together, fire as one burst, and settle `r0000` before
+   * `r0039` had even started — `main` red on an unchanged suite.
+   */
+  const liberarDoFimParaOInicio = (corpus: readonly string[]) => {
+    const parados: Array<{ ordem: number; soltar: () => void }> = [];
+    let soltos = 0;
+    const soltarSeSaturado = () => {
+      while (
+        parados.length > 0 &&
+        parados.length === Math.min(CONCORRENCIA_ESTOQUE, corpus.length - soltos)
+      ) {
+        parados.sort((a, b) => a.ordem - b.ordem);
+        soltos += 1;
+        // Resolve on a fresh microtask: a read released from inside its OWN
+        // arrival is not awaited yet, so resolving it inline would queue its
+        // continuation AFTER every read released later in this same sweep.
+        queueMicrotask(parados.pop()!.soltar);
+      }
+    };
+    return (path: string) =>
+      new Promise<void>((soltar, recusar) => {
+        const ordem = corpus.indexOf(path);
+        // An unexpected read would leave the pool short of saturation forever:
+        // fail it loudly instead of hanging until the test times out.
+        if (ordem < 0) {
+          recusar(new RangeError(`estoque read outside the corpus: ${path}`));
+          return;
+        }
+        parados.push({ ordem, soltar });
+        soltarSeSaturado();
+      });
+  };
 
   it('logs in CORPUS order and keeps every total when reads resolve in REVERSE', async () => {
     const n = 40;
@@ -763,9 +804,16 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
     const cols = raizes(n, kits);
 
     const emOrdem: Registro[] = [];
-    await run(ctx({ cols, registros: emOrdem }));
+    const lidas: string[] = [];
+    await run(ctx({ cols, registros: emOrdem, lidas }));
     const logEmOrdem = [...linhas];
     linhas.length = 0;
+
+    // The scheduler needs the exact read set: pin it, so a drift fails here
+    // instead of leaving the pool unsaturated.
+    const corpus = lidas.filter((p) => p.endsWith('/estoques'));
+    expect(corpus).toEqual([...ids(n), 'kit-a', 'kit-b'].map((id) => `produtos/${id}/estoques`));
+    const soltar = liberarDoFimParaOInicio(corpus);
 
     const invertido: Registro[] = [];
     const resolvidos: string[] = [];
@@ -774,23 +822,21 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
         cols,
         registros: invertido,
         obs: {
-          // The LAST root resolves first.
           aoLerEstoque: async (path) => {
-            await espera(path.includes('kit-') ? 0 : (n - indiceDe(path)) * 2);
+            await soltar(path);
             resolvidos.push(path);
           },
         },
       }),
     );
 
-    // Not vacuous: the reads really did come back out of order.
-    // ⚠️ Compare two reads from the FIRST pool batch (r0000..r0029 start at
-    // once, whatever the kits' place in the corpus): their timers are armed
-    // before any fires, so they resolve in deadline order even when a loaded
-    // runner stalls the loop. r0039 starts only once a slot frees, so its timer
-    // is armed late — a stall past r0000's 80 ms let r0000 win (CI, PR #2272).
+    // Not vacuous: the reads really did come back out of order — every one of
+    // them, `r0000` last, and `r0039` (which only starts once a slot frees)
+    // ahead of it.
+    expect(resolvidos).toHaveLength(corpus.length);
     expect(resolvidos[0]).not.toBe('produtos/r0000/estoques');
-    expect(resolvidos.indexOf('produtos/r0029/estoques')).toBeLessThan(
+    expect(resolvidos.at(-1)).toBe('produtos/r0000/estoques');
+    expect(resolvidos.indexOf('produtos/r0039/estoques')).toBeLessThan(
       resolvidos.indexOf('produtos/r0000/estoques'),
     );
 
