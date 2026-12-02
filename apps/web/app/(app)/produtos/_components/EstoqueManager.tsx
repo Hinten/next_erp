@@ -8,6 +8,7 @@ import {
   Box,
   Divider,
   Group,
+  Loader,
   Stack,
   Text,
   TextInput,
@@ -151,7 +152,7 @@ function useEstoquesDoProduto(db: Firestore, produtoId: string | null) {
     for (const d of snap.data ?? []) map.set(d.id, d.data);
     return map;
   }, [snap.data]);
-  return { byId, loaded: snap.data !== undefined, error: snap.error };
+  return { byId, loaded: snap.data !== undefined, loading: snap.loading, error: snap.error };
 }
 
 export interface EstoqueManagerProps {
@@ -319,7 +320,7 @@ export function EstoqueManager({ produtoId, db, disabled }: EstoqueManagerProps)
         zebra={index % 2 === 1}
         highlight={highlight}
         dimmed={filtering && !highlight}
-        estoquesById={ehPai ? paiEstoques.byId : undefined}
+        estoques={ehPai ? paiEstoques : undefined}
         paiComVariacoes={ehPai && temVariacoes}
       />
     );
@@ -370,8 +371,8 @@ interface SectionProps {
   zebra: boolean;
   highlight: boolean;
   dimmed: boolean;
-  /** Pre-loaded estoques (the parent's, already read once by the manager). */
-  estoquesById?: ReadonlyMap<string, EstoqueProduto>;
+  /** The parent's stock subscription, owned by the manager. */
+  estoques?: ReturnType<typeof useEstoquesDoProduto>;
   /** Suffixes the header with `(produto pai)` so a revealed parent reads as one. */
   paiComVariacoes?: boolean;
 }
@@ -385,28 +386,12 @@ function EstoqueProdutoSection({
   zebra,
   highlight,
   dimmed,
-  estoquesById,
+  estoques,
   paiComVariacoes,
 }: SectionProps) {
-  // Skipped entirely when the caller already holds this produto's estoques —
-  // `useEstoquesDoProduto` above is the same query, and one listener is enough.
-  const externo = estoquesById !== undefined;
-  const estoquesQuery = useMemo(
-    () =>
-      externo
-        ? null
-        : buildQuery(estoqueProdutoCollection.ref(db, { produtoId: produto.id }), [
-            limit(ESTOQUE_LIMIT),
-          ]),
-    [db, produto.id, externo],
-  );
-  const estoquesSnap = useSnapshot(estoquesQuery);
-  const ownById = useMemo(() => {
-    const map = new Map<string, EstoqueProduto>();
-    for (const d of estoquesSnap.data ?? []) map.set(d.id, d.data);
-    return map;
-  }, [estoquesSnap.data]);
-  const byId = estoquesById ?? ownById;
+  const estoquesProprios = useEstoquesDoProduto(db, estoques ? null : produto.id);
+  const { byId, loading, error } = estoques ?? estoquesProprios;
+  const estadoEstoque = error ? 'error' : loading ? 'loading' : 'ready';
 
   // Kit sections also read each `limitarEstoque` component's estoques so the
   // Disponível cell can append the computed kit availability (Flutter
@@ -487,6 +472,11 @@ function EstoqueProdutoSection({
           Não corresponde ao filtro.
         </Text>
       )}
+      {error && (
+        <Text c="red" size="sm" mb={6} role="alert">
+          Falha ao carregar estoque: {error.message}
+        </Text>
+      )}
       <Stack gap={4}>
         {depositos.map((dep) => {
           const est = byId.get(makeEstoqueUid(produto.id, dep.id));
@@ -498,6 +488,7 @@ function EstoqueProdutoSection({
               produtoLabel={label}
               deposito={dep}
               estoque={est}
+              estadoEstoque={estadoEstoque}
               kit={kit}
               disabled={disabled}
             />
@@ -522,6 +513,7 @@ interface RowProps {
   produtoLabel: string;
   deposito: DepositoRow;
   estoque: EstoqueProduto | undefined;
+  estadoEstoque: 'loading' | 'error' | 'ready';
   kit: KitInfo | null;
   disabled?: boolean;
 }
@@ -533,6 +525,7 @@ function EstoqueDepositoRow({
   produtoLabel,
   deposito,
   estoque,
+  estadoEstoque,
   kit,
   disabled,
 }: RowProps) {
@@ -541,6 +534,8 @@ function EstoqueDepositoRow({
   const reservada = estoque?.quantidadeReservada ?? 0;
   const loc = estoque?.localizacao ?? '';
   const hasExisting = estoque !== undefined;
+  const estoquePronto = estadoEstoque === 'ready';
+  const placeholder = estadoEstoque === 'error' ? '—' : null;
   // Re-mount the uncontrolled input when the persisted localização changes.
   const inputKey = `${deposito.id}:${loc}`;
   const ariaSuffix = `${produtoId} ${deposito.nome}`;
@@ -579,34 +574,47 @@ function EstoqueDepositoRow({
         defaultValue={loc}
         onBlur={handleBlur}
         maxLength={50}
-        disabled={disabled}
+        disabled={disabled || !estoquePronto}
         size="xs"
         style={{ flex: '3 1 160px', minWidth: 0 }}
       />
       <Text size="sm" ta="right" style={{ flex: '1 1 48px' }}>
-        {fmt(quantidade)}
+        {estoquePronto ? fmt(quantidade) : placeholder}
       </Text>
       <Text size="sm" ta="right" style={{ flex: '1 1 48px' }}>
-        {fmt(reservada)}
+        {estoquePronto ? fmt(reservada) : placeholder}
       </Text>
-      <DisponivelCell
-        ownDisponivel={estoqueDisponivel({ quantidade, quantidadeReservada: reservada })}
-        kit={kit}
-        depositoId={deposito.id}
-        ariaSuffix={ariaSuffix}
-      />
+      <Text
+        size="sm"
+        ta="right"
+        style={{ flex: '1 1 48px' }}
+        aria-label={`Disponível ${ariaSuffix}`}
+      >
+        {estadoEstoque === 'loading' && (
+          <Loader size="xs" role="status" aria-label="Carregando estoque" />
+        )}
+        {estoquePronto ? (
+          <DisponivelValue
+            ownDisponivel={estoqueDisponivel({ quantidade, quantidadeReservada: reservada })}
+            kit={kit}
+            depositoId={deposito.id}
+          />
+        ) : (
+          placeholder
+        )}
+      </Text>
       <Tooltip label="Editar estoque">
         <ActionIcon
           variant="subtle"
           aria-label={`Editar estoque ${ariaSuffix}`}
           onClick={() => setModalOpen(true)}
-          disabled={disabled}
+          disabled={disabled || !estoquePronto}
         >
           <IconPencil size={16} />
         </ActionIcon>
       </Tooltip>
       <EstoqueMovimentacaoModal
-        opened={modalOpen}
+        opened={modalOpen && estoquePronto}
         onClose={() => setModalOpen(false)}
         db={db}
         produtoId={produtoId}
@@ -621,11 +629,10 @@ function EstoqueDepositoRow({
   );
 }
 
-interface DisponivelCellProps {
+interface DisponivelValueProps {
   ownDisponivel: number;
   kit: KitInfo | null;
   depositoId: string;
-  ariaSuffix: string;
 }
 
 /**
@@ -634,7 +641,7 @@ interface DisponivelCellProps {
  * cell (`produtoCadastro.dart:1870-1897`, `(...)` while loading, `(Erro)` on
  * failure). Renders even when the kit's own estoque doc is missing (own = 0).
  */
-function DisponivelCell({ ownDisponivel, kit, depositoId, ariaSuffix }: DisponivelCellProps) {
+function DisponivelValue({ ownDisponivel, kit, depositoId }: DisponivelValueProps) {
   let kitSuffix = '';
   if (kit) {
     if (kit.state === 'loading') kitSuffix = ' (...)';
@@ -654,10 +661,5 @@ function DisponivelCell({ ownDisponivel, kit, depositoId, ariaSuffix }: Disponiv
       kitSuffix = ` (${fmt(total)})`;
     }
   }
-  return (
-    <Text size="sm" ta="right" style={{ flex: '1 1 48px' }} aria-label={`Disponível ${ariaSuffix}`}>
-      {fmt(ownDisponivel)}
-      {kitSuffix}
-    </Text>
-  );
+  return `${fmt(ownDisponivel)}${kitSuffix}`;
 }

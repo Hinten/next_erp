@@ -61,7 +61,9 @@
  *   OUTSIDE the transaction would not be a guard at all. Since #1519 the
  *   survivors reader is a caller-supplied closure (ML's two collection-bound
  *   ones, Shopee's unfiltered `prodshopee` scan, Loja Integrada's unfiltered
- *   `produtolojaintegrada` read), so the class is unchanged:
+ *   `produtolojaintegrada` read, and Amazon's remove-only closure: an anchor
+ *   pre-check, the conta's `tipo`, then its unfiltered `prodAmazon` read,
+ *   family-wide for a root), so the class is unchanged:
  *   the verdict still comes from the callback's own `tx.get`.
  * - The READ-derived add ({@link adicionarContaSeViva}, #1200 — the monthly ML
  *   link audit that heals a produto whose array lost the conta, and the Loja

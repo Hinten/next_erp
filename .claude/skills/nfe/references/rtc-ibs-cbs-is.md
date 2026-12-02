@@ -23,15 +23,18 @@ Three new taxes enter the NF-e layout 4.00 at the item level and totals:
 | **Jul/2025** | Campos IBS/CBS facultativos em homologação; em produção **erro de schema se enviados**. |
 | **Out/2025** | Facultativos em ambos; **sem valor jurídico**. |
 | **01/01/2026** | **Valor jurídico** quando preenchidos. Ainda facultativos por RV. |
-| **01/07/2026** | **Obrigatórios em homologação** (RV UB12-10 começa a rejeitar ausência). |
-| **03/08/2026** | **Obrigatórios em produção** (RV UB12-10). Esta é a data-limite real. |
+| **01/07/2026** | **Obrigatórios em homologação** (RV UB12-10 rejeita a ausência, `cStat=1115`, em NF-e com `dhEmi` ≥ 01/07/2026 de emitente CRT=3). |
+| **Produção** | **RV UB12-10 = "implementação futura"** desde a v1.51 (jul/2026), mantido na v1.53: o preenchimento "não será exigido por regra de validação, porém permanece obrigatório conforme a legislação vigente" — com valor jurídico desde 01/01/2026, e as RVs aplicadas a quem preenche. A data de produção 03/08/2026 (v1.40) foi riscada na v1.51. |
 | **2027+** | Alíquotas reduzidas (pIBSUF/pIBSMun de 0,1% → 0,05% para 2027-2028); referência publicada para anos posteriores. |
-| **04/01/2027** | Obrigatoriedade estende-se a CRT=1 (Simples), CRT=2 (Simples-Excesso), CRT=4 (MEI) e Tributação Monofásica de Combustíveis — quando NT futura publicar as regras. |
+| **CRT=1/2/4 e monofásica** | Orientações em **NT futura** (a tributação desses contribuintes começa em 2027, art. 348 da LC 214/25). A data 04/01/2027 que a v1.40 dava à UB12-10 para CRT=1/2/4 foi riscada na v1.51. |
 
-**Until 03/08/2026 the skill should default to NOT emitting RTC groups in
-production** unless the implementing project has explicitly opted in. After
-03/08/2026 (CRT=3) the groups become mandatory and an NF-e without them is
-rejected by RV UB12-10 (`cStat=1115`).
+**Produção não recusa a falta do IBS/CBS por RV** (UB12-10 é implementação
+futura), mas a lei já o exige do CRT=3; a homologação recusa (1115) desde
+01/07/2026. Neste repo a RTC é ligada por filial (`emitirReformaTributaria`).
+Exceções da UB12-10: devolução (finNFe 4) ou complementar (finNFe 2) que
+referencia NF-e emitida **antes de 2027** — a v1.53 acrescenta que, na
+devolução, a chave pode estar no cabeçalho (`NFref`) ou no item
+(`DFeReferenciado`) —; e combustível da tabela monofásica (`cProdANP`).
 
 ## XML groups — item level (Grupo UB)
 
@@ -155,7 +158,8 @@ as the CST-000 entry — see `references/sources/nt/2025/cClassTrib-CST-tables-S
 (An earlier run with the non-existent `000000` returned **cStat=1023**
 "Classificação Tributária inexistente".) **Simples Nacional** uses the general
 codes — there is **no Simples-specific cClassTrib**, and the IBS/CBS fields são
-**facultativos para CRT=1 até 04/01/2027**. The live homologação test (#313)
+**facultativos para CRT=1** (UB12-10 só cobra o CRT=3; o CRT=1/2/4 terá NT
+futura, a tributação dele começa em 2027). The live homologação test (#313)
 validates the full NF-e end-to-end.
 
 Other cClassTrib examples (special cases — descriptions from the vendored SVRS
@@ -307,23 +311,45 @@ pré-voo do `apps/nfe` recusa antes de consumir número:
 | 1010 | VC02-05 | `NFref` (por nota) E referência por item juntos |
 | 1042 | VC02-07 | referência por item em nota de crédito (exceto `tpNFCredito` 06) |
 | 1038 | VC02-10 | falta referência por item em `tpNFDebito` 03/04 ou `tpNFCredito` 06 |
-| 321 | VC02-14 | devolução sem referência **por item** — e **proíbe `refNFe`** na devolução (v1.51: produção **05/10/2026**; a lista de CFOPs de exceção da v1.40 **saiu**). **Medido (#1683)**: vale COM e SEM a Reforma Tributária, e é julgada **por item** (`[nItem: N]`) |
-| 1072 | VC02-20 | mesma chave + nItem em dois itens |
-| 1130 | VC02-30 | mais de uma chave referenciada (exceto `tpNFDebito` 03, `tpNFDebito` 07 — v1.51 — e devolução) |
-| 1193 | VC02-40 | devolução: emitentes diferentes entre os itens (aviso — NFA) |
-| 1194 | VC02-50 | devolução de saída: emitente referenciado ≠ destinatário (aviso — NFA) |
+| 321 | VC02-14 | **v1.53** (30/10/2026; homologação até 09/11, produção **16/11/2026**): devolução **sem referência nenhuma** — nem `refNFe` no cabeçalho, nem `DFeReferenciado` no item. As duas juntas são 1010 (VC02-05). Exceção: CFOP 5.921/6.921. ⚠️ v1.40–v1.52 exigiam SÓ por item e **proibiam `refNFe`** — foi o que o #1683 mediu (321 COM e SEM a Reforma Tributária, julgada por item `[nItem: N]`); a SEFAZ-SP homologação passou a aceitar `NFref` sozinho entre 10/11 e 16/11/2026 |
+| 255 | B25-40 | **v1.53**: devolução com **mais de um** `NFref` (produção 16/11/2026) |
+| 1072 | VC02-20 | mesma chave + nItem em dois itens (sem `nItem`, só a chave) — **v1.53: a regra inteira virou implementação futura**; o pré-voo segue bloqueando, como política (`refItemDuplicada`, sem cStat) |
+| 1130 | VC02-30 | mais de uma chave referenciada (exceto `tpNFDebito` 03, `tpNFDebito` 07 — v1.51 — e devolução). v1.53 só explicitou a condição "se item possui DFe referenciado" |
+| 1193 | VC02-40 | devolução: emitentes diferentes entre os itens — **v1.53: "CNPJ Base ou CPF"** (a raiz de 8 caracteres; antes, o CNPJ inteiro). Aviso — NFA |
+| 1194 | VC02-50 | devolução de saída **referenciando nota de saída** (v1.53): emitente referenciado ≠ destinatário, por **CNPJ Base ou CPF**. Aviso — NFA, e a chave não diz se a referenciada é de saída |
 | 1039 | VC03-10 | `nItem` informado em `tpNFDebito` 03 |
-| 1048 | VC03-20 | `nItem` ausente (exceto `tpNFDebito` 03) |
+| 1048 | VC03-20 | `nItem` ausente (exceto `tpNFDebito` 03) — **v1.53: implementação futura**, `nItem` é opcional |
 
 Política deste repo: referência por item só com a Reforma Tributária ligada na
 filial (`emitirReformaTributaria`), como todo o resto da NT 2025.002 — **exceto
 na devolução** (finNFe 4), onde ela é OBRIGATÓRIA em todo item, com ou sem a
-Reforma Tributária.
+Reforma Tributária. ⚠️ Desde a **v1.53** isso é **política nossa, não veredito
+da SEFAZ**: a SEFAZ voltou a aceitar `NFref` sozinho na devolução, e `nItem`
+ficou opcional (VC03-20 virou implementação futura). O pré-voo
+(`violacoesDaReferenciaDaDevolucao`, `refItemSemNItem`) continua mais estrito
+que a SEFAZ, por política — e por isso esses bloqueios saem SEM cStat: `NFref`
+sozinho é `devolucaoSoReferenciaNoCabecalho`, `nItem` ausente é
+`refItemSemNItem`, a mesma chave + `nItem` repetida é `refItemDuplicada`. Só a
+devolução sem referência nenhuma carrega o 321.
+
+"CNPJ Base ou CPF" no pré-voo (`emitenteDaChave`): CNPJ pelos 8 primeiros
+caracteres, CPF inteiro. O campo de 14 da chave não diz qual dos dois carrega —
+a **série** diz (NT 2018.001: 910–969 = emitente CPF, com três zeros à
+esquerda), então um CPF nunca casa com a raiz de CNPJ que o campo preenchido
+aparenta.
+
+**3BA02-50/54/58/64/68** (545 / 546 / 566 / 567 / 581 — valor total, ICMS, FCP,
+ICMS UF destino e FCP UF destino da devolução acima da soma das NF-e
+referenciadas, NT 2022.005): a **v1.53** as reescreveu na NT 2025.002 com a
+condição "se informado documento fiscal referenciado **no cabeçalho**
+(`refNFe`)". Como este repo referencia toda devolução por item, nenhuma delas
+se aplica às nossas devoluções; o pré-voo não as replica (são regras de banco
+de dados da SEFAZ).
 
 ⭐ **Devolução — o que a SEFAZ-SP homologação respondeu (#1683, run
-37629331453, 2026-10-07)**, devoluções de entrada interestaduais (CFOP 2202 —
-NUNCA 1202 numa sonda: o 1.202 está na lista de exceção da antiga B25-70 e
-passaria pelo motivo errado):
+37629331453, 2026-10-07 — sob a v1.51)**, devoluções de entrada interestaduais
+(CFOP 2202 — NUNCA 1202 numa sonda: o 1.202 estava na lista de exceção da antiga
+B25-70 e passaria pelo motivo errado):
 
 | Forma | RTC | cStat |
 |---|---|---|
@@ -333,9 +359,15 @@ passaria pelo motivo errado):
 | só `DFeReferenciado` | ligada | 100 |
 | 2 itens, só o 1º referenciado | ligada | 321 `[nItem: 2]` — julgada por item |
 
-⚠️ Em produção, em 07/10/2026, o app legado (sem `DFeReferenciado`) ainda tinha
-devoluções só com `NFref` autorizadas: a produção da SEFAZ-SP estava atrás da
-homologação. Não conte com isso.
+⭐ **Sob a v1.53** (o canário `rtc.homologacao.test.ts`, 1 nota de origem): só
+`NFref` com a RTC desligada → **100**. Último 321 em 10/11/2026 17:40Z (run
+42866654495), primeiro 100 em 16/11/2026 14:01Z (run 43880761258) — a SEFAZ-SP
+implantou na homologação depois do "até 09/11" (a NT avisa que a data varia por
+UF). As demais linhas da tabela acima NÃO foram re-medidas.
+
+Em produção, em 07/10/2026, o app legado (sem `DFeReferenciado`) ainda tinha
+devoluções só com `NFref` autorizadas — e com a v1.53 elas seguem válidas,
+desde que com **um único** `NFref` (B25-40, 255, a partir de 16/11/2026).
 
 **Como o repo cumpre**: `nItem` é uma POSIÇÃO fixada na emissão (este app numera
 por `naOrdemDoPedido`; o legado, por uma ordenação instável, com `cProd = sku ??
@@ -495,7 +527,7 @@ Categorização por área. Lista completa no PDF (~150 RVs novas).
 
 | RV | cStat | Quando rejeita |
 |---|---|---|
-| `UB12-10` | 1115 | **IBS/CBS não informado** (obrigatório CRT=3 desde 03/08/2026; CRT=1/2/4 desde 04/01/2027). Exceções: NF-e devolução/complementar referenciando NF-e pré-2026; combustíveis na tabela monofásica. |
+| `UB12-10` | 1115 | **IBS/CBS não informado** — homologação: CRT=3 com `dhEmi` ≥ 01/07/2026; produção: **implementação futura** (v1.51+; CRT=1/2/4 em NT futura). Exceções: NF-e devolução/complementar referenciando NF-e anterior a **2027** (v1.53: na devolução, chave no cabeçalho ou no item); combustíveis na tabela monofásica. |
 | `UB13-10` | 1020 | CST IBS/CBS inexistente |
 | `UB13-20` | 1021 | gIBSCBS informado quando CST não permite |
 | `UB13-30` | 1022 | gIBSCBS ausente quando CST exige |
@@ -584,9 +616,11 @@ falha contra o pacote anterior (verificado):
   débito 06 (PIS/COFINS em 2026 e IPI **permitidos**, não exigidos — o débito
   06 continua só IBS/CBS); VC02-30 isenta o débito 07; VC02-14 (devolução)
   passou a exigir referência **por item**, sem a lista de CFOPs de exceção, e
-  vai à produção em **05/10/2026** — com ou sem a Reforma Tributária, como a
-  homologação confirmou (#1683, ver "Referência por item" acima). Crédito 02 e
-  05 seguem recusados pelos mesmos motivos da v1.40.
+  iria à produção em **05/10/2026** — com ou sem a Reforma Tributária, como a
+  homologação confirmou (#1683). ⚠️ A v1.52 adiou para 03/11 e a **v1.53
+  desfez**: cabeçalho OU item (ver "Referência por item" acima). Crédito 02 e
+  05 seguem recusados pelos mesmos motivos da v1.40. A v1.51 também riscou a
+  produção da UB12-10 (03/08/2026 → implementação futura).
 
 ## Anexos do NT 2025.002
 

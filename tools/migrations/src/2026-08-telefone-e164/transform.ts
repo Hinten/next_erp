@@ -15,6 +15,7 @@ import {
   normalizeTelefone,
   normalizeTelefoneInternacional,
 } from '@delfrance/core/phone';
+import { TIPO_CLIENTE } from '@delfrance/schemas';
 
 /**
  * Why a stored value was left alone.
@@ -38,6 +39,15 @@ export const SKIP_REASON = {
    * unsavable from the web form — strictly worse than leaving it alone.
    */
   invalid: 'invalid',
+  /**
+   * A `+`-prefixed foreign number of 10/11 digits (`+1 415 555 2671`) on a
+   * target with NO field that could carry the international context —
+   * everything but `clientes`. Normalizing it strips the `+`, and the result
+   * (`14155552671`) is byte-for-byte a raw legacy BR number, so the next pass
+   * (or any later normalize-on-write) would prefix it with `55`. Left alone
+   * with its `+`, logged, for an operator to review by hand.
+   */
+  ambiguousInternational: 'ambiguous-international',
 } as const satisfies Record<string, string>;
 
 export type SkipReason = (typeof SKIP_REASON)[keyof typeof SKIP_REASON];
@@ -80,6 +90,86 @@ export function planTelefone(
     return { action: 'skip', reason: SKIP_REASON.alreadyNormalized, value: stored };
   }
   return { action: 'change', from: stored, to: normalized };
+}
+
+/** The `--target` names; `migrate.ts` maps each one to its collection group and field. */
+export type TelefoneAlvo = 'clientes' | 'endereco' | 'filial' | 'intFrete' | 'cheque';
+
+/**
+ * The document fields, BESIDES the phone itself, that {@link planTelefoneParaAlvo}
+ * reads for each target. `migrate.ts` projects every page onto
+ * `[phone field, ...CAMPOS_DE_CONTEXTO[alvo]]`, so a field read here but missing
+ * from this table would arrive `undefined` and silently change the verdict —
+ * for `clientes`, a foreign number would be prefixed with `55`.
+ * `migrate.test.ts` pins the projection against the full document.
+ */
+export const CAMPOS_DE_CONTEXTO = {
+  clientes: ['tipo', 'telefoneGerenciado'],
+  endereco: [],
+  filial: [],
+  intFrete: [],
+  cheque: [],
+} as const satisfies Record<TelefoneAlvo, readonly string[]>;
+
+/** What one document gets: the plan, plus any extra fields a change writes. */
+export type TelefonePlanoAlvo =
+  | {
+      readonly action: 'change';
+      readonly from: string;
+      readonly to: string;
+      /** Written in the SAME guarded update as the phone. */
+      readonly extra: Readonly<Record<string, unknown>>;
+    }
+  | { readonly action: 'skip'; readonly reason: SkipReason; readonly value: unknown };
+
+/** `+` followed by a number whose digits alone look like a raw 10/11-digit BR phone. */
+function ehInternacionalAmbiguo(stored: string): boolean {
+  if (!stored.trimStart().startsWith('+') || stored.includes('*')) return false;
+  const digitos = stored.replace(/\D/g, '').length;
+  return digitos === 10 || digitos === 11;
+}
+
+/**
+ * Decide one document's telefone for a given target. `data` is the (possibly
+ * projected) document, `stored` the phone read out of it.
+ *
+ *  - `clientes` can carry the international context, so it keeps the #1084
+ *    rule: an explicit `+`, `tipo == Estrangeiro` or `telefoneGerenciado ==
+ *    true` selects the international normalizer, and a change made under it
+ *    also writes `telefoneGerenciado: true` — the marker a second pass reads
+ *    once the `+` is gone.
+ *  - every other target has no such field. A `+`-prefixed 10/11-digit number
+ *    there is skipped as `ambiguous-international` and keeps its `+`: removing
+ *    it would leave a value indistinguishable from a raw BR number, which the
+ *    next pass rewrites to `55…`. Everything else follows the BR assumption of
+ *    {@link planTelefone}, including a `+` number of 12+ digits
+ *    (`+44 20 7946 0958` → `442079460958`, already a fixed point).
+ *
+ * **Fixed point** for every target: applying a `change` (phone + `extra`) and
+ * planning the result again is never another `change` — `transform.test.ts`
+ * checks it over the corpus shapes.
+ */
+export function planTelefoneParaAlvo(
+  alvo: TelefoneAlvo,
+  data: Readonly<Record<string, unknown>>,
+  stored: unknown,
+): TelefonePlanoAlvo {
+  if (alvo === 'clientes') {
+    const explicitInternational = typeof stored === 'string' && stored.trimStart().startsWith('+');
+    const internacional =
+      data.tipo === TIPO_CLIENTE.estrangeiro ||
+      data.telefoneGerenciado === true ||
+      explicitInternational;
+    const plan = planTelefone(stored, { internacional });
+    if (plan.action === 'skip') return plan;
+    return { ...plan, extra: internacional ? { telefoneGerenciado: true } : {} };
+  }
+  if (typeof stored === 'string' && ehInternacionalAmbiguo(stored)) {
+    return { action: 'skip', reason: SKIP_REASON.ambiguousInternational, value: stored };
+  }
+  const plan = planTelefone(stored, { internacional: false });
+  if (plan.action === 'skip') return plan;
+  return { ...plan, extra: {} };
 }
 
 /**

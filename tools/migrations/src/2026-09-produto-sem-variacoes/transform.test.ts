@@ -272,11 +272,19 @@ describe('unidadesPresasSemDeposito', () => {
  * reads 0 — #1398's opening symptom.
  */
 describe('planejarPonteiro', () => {
-  const planejar = (filhos: string[], armazenado: string | null = null) =>
+  const planejar = (
+    filhos: string[],
+    armazenado: string | null = null,
+    residuo: { nomeadoPorKit: boolean; disponivelNoPai: number | null } = {
+      nomeadoPorKit: false,
+      disponivelNoPai: null,
+    },
+  ) =>
     planejarPonteiro({
       produtoId: PRODUTO,
       filhoUnicoIdArmazenado: armazenado,
       filhos: filhos.map((id) => ({ id })),
+      ...residuo,
     });
 
   it('stamps the pointer on a family of one that has none', () => {
@@ -322,5 +330,105 @@ describe('planejarPonteiro', () => {
    */
   it('refuses a produto whose only child is itself', () => {
     expect(planejar([PRODUTO])).toEqual({ tipo: 'nada', motivo: 'filho-e-o-proprio-pai' });
+  });
+});
+
+/**
+ * ⛔ The residue decision, taken BEFORE the stamp (#28 of the scan audit).
+ *
+ * A pointer move fires `onProdutoChanged.reapontarKitsQueReferenciam`, which
+ * repoints every kit naming the parent at the child with no stock check. On a
+ * family whose parent still holds AVAILABLE units, that breaks a working kit —
+ * and phase 2's guard runs too late to stop it. So the planner refuses the stamp
+ * itself, and a dry run reports what `--apply` will actually do.
+ */
+describe('planejarPonteiro — a kit-named family whose parent still holds units', () => {
+  const planejar = (
+    over: {
+      filhos?: string[];
+      armazenado?: string | null;
+      nomeadoPorKit?: boolean;
+      disponivelNoPai?: number | null;
+    } = {},
+  ) =>
+    planejarPonteiro({
+      produtoId: PRODUTO,
+      filhoUnicoIdArmazenado: over.armazenado ?? null,
+      filhos: (over.filhos ?? ['unico']).map((id) => ({ id })),
+      nomeadoPorKit: over.nomeadoPorKit ?? true,
+      disponivelNoPai: over.disponivelNoPai === undefined ? 5 : over.disponivelNoPai,
+    });
+
+  it('stamps nothing on exactly-one-child + named by a kit + available units', () => {
+    expect(planejar()).toEqual({ tipo: 'nada', motivo: 'residuo-disponivel-no-pai' });
+  });
+
+  // ...and it refuses a WRONG stored pointer too: replacing it is a pointer move,
+  // and a move is what fires the trigger.
+  it('refuses to replace a drifted pointer on the same family', () => {
+    expect(planejar({ armazenado: 'fantasma' })).toEqual({
+      tipo: 'nada',
+      motivo: 'residuo-disponivel-no-pai',
+    });
+  });
+
+  // The near-misses that bound it, one input at a time.
+  it('stamps the same family once the parent holds no available units', () => {
+    expect(planejar({ disponivelNoPai: 0 })).toEqual({
+      tipo: 'estampar',
+      filhoUnicoId: 'unico',
+      substituiu: null,
+    });
+  });
+
+  it('stamps a family with a residue that NO kit names — the trigger has nothing to repoint', () => {
+    expect(planejar({ nomeadoPorKit: false })).toEqual({
+      tipo: 'estampar',
+      filhoUnicoId: 'unico',
+      substituiu: null,
+    });
+  });
+
+  /**
+   * ⚠️ AVAILABLE, not "any stock". A parent holding only a RESERVED remainder
+   * has `moveriaTotal` 0 — the census's own arithmetic, so this pins the planner
+   * to the quantity rather than to a raw `quantidade`.
+   */
+  it('stamps when the parent holds only RESERVED units', () => {
+    const soReservado = resumirEstoques(PRODUTO, [
+      linha({ quantidade: 3, quantidadeReservada: 3 }),
+    ]);
+    expect(soReservado.moveriaTotal).toBe(0);
+    expect(planejar({ disponivelNoPai: soReservado.moveriaTotal })).toMatchObject({
+      tipo: 'estampar',
+    });
+  });
+
+  it('asks for the estoque read rather than guessing when it has not been read', () => {
+    expect(planejar({ disponivelNoPai: null })).toEqual({ tipo: 'provar-residuo' });
+  });
+
+  // ⚠️ The read is paid only when a stamp is really due. `ja-correto` moves no
+  // pointer and fires nothing — and it is the common case on a re-run.
+  it('leaves an already-correct family alone without asking for a read', () => {
+    expect(planejar({ armazenado: 'unico', disponivelNoPai: null })).toEqual({
+      tipo: 'nada',
+      motivo: 'ja-correto',
+    });
+    expect(planejar({ armazenado: 'unico', disponivelNoPai: 9 })).toEqual({
+      tipo: 'nada',
+      motivo: 'ja-correto',
+    });
+  });
+
+  it('never asks for a read on a family of many or a childless one', () => {
+    expect(planejar({ filhos: ['a', 'b'], disponivelNoPai: null })).toEqual({
+      tipo: 'nada',
+      motivo: 'muitos-filhos',
+    });
+    expect(planejar({ filhos: [], disponivelNoPai: null })).toEqual({
+      tipo: 'nada',
+      motivo: 'sem-filhos',
+    });
   });
 });

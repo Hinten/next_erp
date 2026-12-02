@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 
+import { loadAmazonContext } from '../../lib/amazon/core/contexto';
 import { LOGGER_STDOUT_AMAZON } from '../../lib/amazon/core/log';
 import { type AmbienteAmazon, LWA_CLIENT_SECRET_ENV } from '../../lib/amazon/env';
 import { processarPaginaReconciliacaoEstoqueAmazon } from '../../lib/amazon/estoque/reconciliacaoEstoque';
@@ -15,13 +16,22 @@ import {
 import type { RegistroLoteAmazon } from '../../lib/amazon/feeds/incertoFeed';
 import {
   type DepsProcessarLoteAmazon,
+  type ProcessadorPaginaPrecoAmazon,
   type ProcessadorPaginaReconciliacaoAmazon,
+  type ProcessadorTarefaPrecoSkuAmazon,
   processarLoteAmazon,
 } from '../../lib/amazon/feeds/processarLote';
 import { sanitizarFalhaDaTarefaAmazon } from '../../lib/amazon/notificacoes/notificacao';
+import { paginaPrecoAmazon } from '../../lib/amazon/preco/execucaoPreco';
+import {
+  processarPrecoSkuAmazon,
+  soValidacaoDoDespachoPrecoAmazon,
+} from '../../lib/amazon/preco/processarPreco';
 import {
   criarAgendadorLotesAmazonDoAmbiente,
   criarProdutorEstoqueAmazonDoAmbiente,
+  criarProdutorExecucaoPrecoAmazonDoAmbiente,
+  criarProdutorPrecoAmazonDoAmbiente,
 } from './agendadorEstoque';
 import { getDb } from './lib/admin';
 import { tasksInvokerOptions } from './tasksInvoker';
@@ -71,16 +81,19 @@ export function ambienteDoProcessoAmazon(): AmbienteAmazon {
 
 /**
  * What a provider factory of the seam receives (`RaizLoteAmazon`): the stock
- * root's TWO producers, as thunks — the jobs queue's (a recovery's
- * `feed-enviar`, a reconcile hand-off) and the stock queue's (one patch task
- * per SKU handed to the per-SKU path); neither is built here, a provider
- * builds one only when it enqueues — plus the real sleep of a build's pacing,
- * the aviso counter, a fresh run id for a reconcile a provider requests, and
- * the environment (a thunk too) a provider's recovery reads the valve from.
+ * root's producers, as thunks — the jobs queue's (a recovery's `feed-enviar`,
+ * a reconcile hand-off), the stock queue's (one patch task per SKU handed to
+ * the per-SKU path) and, since step 13 (PR 13-f), the price task's onto the
+ * jobs queue's path (a price batch's canary members, one `preco-sku` task
+ * each); none is built here, a provider builds one only when it enqueues —
+ * plus the real sleep of a build's pacing, the aviso counter, a fresh run id
+ * for a reconcile a provider requests, and the environment (a thunk too) a
+ * provider's recovery reads the valve from.
  */
 export const RAIZ_DOS_LOTES_AMAZON: RaizLoteAmazon = {
   agendadorLotes: criarAgendadorLotesAmazonDoAmbiente,
   produtorEstoque: criarProdutorEstoqueAmazonDoAmbiente,
+  produtorPreco: criarProdutorPrecoAmazonDoAmbiente,
   esperar: esperarMs,
   increment: incrementoAmazon,
   gerarExecucaoId: novoExecucaoIdAmazon,
@@ -91,7 +104,7 @@ export const RAIZ_DOS_LOTES_AMAZON: RaizLoteAmazon = {
  * The seam table BOUND, ONCE per process (`lib/amazon/feeds/destinosLote.ts`):
  * each non-null factory called exactly once with {@link RAIZ_DOS_LOTES_AMAZON},
  * at module load, and every dispatch reads these same rows. The stock row is
- * filled (PR 12-f); the price row stays `null` until step 13.
+ * filled since PR 12-f, the price row since step 13 (PR 13-f).
  */
 export const PROVEDORES_DOS_LOTES_AMAZON: ProvedoresLoteAmazon = vincularDestinosLoteAmazon(
   RAIZ_DOS_LOTES_AMAZON,
@@ -119,6 +132,56 @@ export const PAGINA_RECONCILIACAO_AMAZON: ProcessadorPaginaReconciliacaoAmazon =
   });
 
 /**
+ * The price task (step 13, PR 13-d), BOUND: ONE `preco-sku` dispatch of THIS
+ * queue, the dispatch's own deps handed through, plus what only the task
+ * needs — the context loader, the price producer from the stock root (a
+ * THUNK, onto this queue's own path: a task that enqueues nothing builds
+ * none) and the preview flag, read from the dispatch's own environment
+ * (`soValidacaoDoDespachoPrecoAmazon`: exactly `1`, else off with a WARNING
+ * when set). Price rides this function: no new queue, root or grant.
+ */
+export const TAREFA_PRECO_SKU_AMAZON: ProcessadorTarefaPrecoSkuAmazon = (db, tarefa, deps) =>
+  processarPrecoSkuAmazon(tarefa, {
+    db,
+    ambiente: deps.ambiente,
+    agora: deps.agora,
+    logger: deps.logger,
+    increment: deps.increment,
+    carregarContexto: loadAmazonContext,
+    produtor: criarProdutorPrecoAmazonDoAmbiente,
+    soValidacao: soValidacaoDoDespachoPrecoAmazon(deps.ambiente, deps.logger, deps.registro),
+    registro: deps.registro,
+    fetch: deps.fetch,
+    gerarCorrelationId: deps.gerarCorrelationId,
+  });
+
+/**
+ * A price run's page (step 13, PR 13-e), BOUND: ONE `preco-pagina` dispatch of
+ * THIS queue, the dispatch's own deps handed through, plus what only the page
+ * needs — the context loader, the page producer and the price task's producer
+ * from the stock root (THUNKS, onto this queue's own path), (PR 13-f) the
+ * dispatch's own jobs producer for the block batches Decide names, the preview
+ * flag read from the dispatch's own environment (the price task's one reader),
+ * and a real sleep for the live read's pacing. No new queue, root or grant.
+ */
+export const PAGINA_PRECO_AMAZON: ProcessadorPaginaPrecoAmazon = (db, tarefa, deps) =>
+  paginaPrecoAmazon(db, tarefa, {
+    ambiente: deps.ambiente,
+    agora: deps.agora,
+    logger: deps.logger,
+    increment: deps.increment,
+    registro: deps.registro,
+    fetch: deps.fetch,
+    gerarCorrelationId: deps.gerarCorrelationId,
+    carregarContexto: loadAmazonContext,
+    produtorPaginas: criarProdutorExecucaoPrecoAmazonDoAmbiente,
+    produtorPreco: criarProdutorPrecoAmazonDoAmbiente,
+    agendadorLotes: deps.agendador,
+    soValidacao: soValidacaoDoDespachoPrecoAmazon(deps.ambiente, deps.logger, deps.registro),
+    esperar: esperarMs,
+  });
+
+/**
  * The dependencies of ONE jobs-queue dispatch, bound to the runtime — the one
  * place this codebase binds them:
  *
@@ -131,7 +194,7 @@ export const PAGINA_RECONCILIACAO_AMAZON: ProcessadorPaginaReconciliacaoAmazon =
  *   when one is due.
  * - `provedores`: the seam's rows, BOUND once per process
  *   ({@link PROVEDORES_DOS_LOTES_AMAZON}): the stock row since PR 12-f, the
- *   price row empty until step 13.
+ *   price row since step 13 (PR 13-f).
  * - `fetch`: the global one, read at CALL time, handed to the context, the
  *   write client and both document transfers alike (the package never defaults
  *   it).
@@ -140,6 +203,10 @@ export const PAGINA_RECONCILIACAO_AMAZON: ProcessadorPaginaReconciliacaoAmazon =
  *   `console.*`.
  * - `paginaReconciliacao`: the stock reconcile's page, BOUND
  *   ({@link PAGINA_RECONCILIACAO_AMAZON}).
+ * - `tarefaPrecoSku` (step 13, PR 13-d): the price task, BOUND
+ *   ({@link TAREFA_PRECO_SKU_AMAZON}).
+ * - `paginaPreco` (step 13, PR 13-e): a price run's page, BOUND
+ *   ({@link PAGINA_PRECO_AMAZON}).
  */
 export function depsDosLotesAmazon(registro: RegistroLoteAmazon): DepsProcessarLoteAmazon {
   return {
@@ -152,6 +219,8 @@ export function depsDosLotesAmazon(registro: RegistroLoteAmazon): DepsProcessarL
     registro,
     fetch: (input, init) => globalThis.fetch(input, init),
     paginaReconciliacao: PAGINA_RECONCILIACAO_AMAZON,
+    tarefaPrecoSku: TAREFA_PRECO_SKU_AMAZON,
+    paginaPreco: PAGINA_PRECO_AMAZON,
   };
 }
 
@@ -164,8 +233,14 @@ export function depsDosLotesAmazon(registro: RegistroLoteAmazon): DepsProcessarL
  * `lib/amazon/feeds/processarLote.ts`, which dispatches on the payload's
  * `tipo`. Its producers: the handlers' own enqueues (through `./agendadorEstoque`,
  * the functions runtime SA), the seam's providers (through the same root: the
- * stock row since PR 12-f) and the push receiver's `FEED_PROCESSING_FINISHED`
- * wake-up (through `lib/firebase/filaLeitura.ts`, the App Hosting runtime SA).
+ * stock row since PR 12-f, the price row since step 13, PR 13-f) and the push
+ * receiver's `FEED_PROCESSING_FINISHED` wake-up (through
+ * `lib/firebase/filaLeitura.ts`, the App Hosting runtime SA).
+ * Since step 13 (PR 13-d) it also carries the PRICE task (`preco-sku`, one
+ * SKU's offer, {@link TAREFA_PRECO_SKU_AMAZON}), whose own check, wait and
+ * pause come back through the stock root, (PR 13-e) a price run's pages
+ * (`preco-pagina`, {@link PAGINA_PRECO_AMAZON}) and (PR 13-f) the price
+ * feed's batches: price has no queue of its own.
  *
  * ⚠️ The export name IS the deployed function AND queue name, and it must equal
  * `FILA_LOTES_AMAZON` — the producers target that string. `index.ts` asserts
@@ -203,8 +278,9 @@ export function depsDosLotesAmazon(registro: RegistroLoteAmazon): DepsProcessarL
  *
  * D11: nothing calls Amazon before the window — the context loader refuses
  * unless `AMAZON_CHAMADAS` is exactly `on`, a submission also needs the fluxo's
- * valve `on` and the canary list exactly `*`; the stock provider reaches Amazon
- * only through that same context.
+ * valve `on` and the canary list exactly `*` (for price, the preview flag
+ * unset too: the price provider's effective valve reads `on` + `*` under it as
+ * `dry-run`); the providers reach Amazon only through that same context.
  */
 // ⚠️ No type argument on the call: `tasks-invoker-inventory.test.js` discovers
 // task functions by the call text, and the untyped call keeps `req.data` at

@@ -8,9 +8,10 @@ broader freight domain lives in `apps/melhor-envio` and
   including the tolerant matcher for a bare `integracao/<id>` back-reference.
   The trigger and backfill use the same current-state reconciler (#1888);
   order import uses its lookup.
-- `backfillIntFrete.ts` enumerates account IDs with the existing
-  `integracao(tipo, nome)` index, deduplicates IDs across pages, and reconciles
-  each account once. Its dry-run re-reads the account, performs the same
+- `backfillIntFrete.ts` enumerates every ML account ID in one unordered,
+  refs-only `where('tipo', '==', mercadoLivre).select()` read — no `orderBy`,
+  because an ordered query drops an imported conta whose `nome` key is absent —
+  deduplicates IDs, and reconciles each account once. Its dry-run re-reads the account, performs the same
   canonical/tolerant lookup and deterministic-path fallback, then invokes the
   shared pure planner. A preview is advisory under concurrent changes.
 

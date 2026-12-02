@@ -5,7 +5,7 @@
     {
       "source": ".deploy/mercado-livre-functions",
       "codebase": "mercado-livre",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs mercado-livre",
         "node apps/mercado-livre/functions/scripts/prepare-deploy.mjs"

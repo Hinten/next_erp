@@ -15,7 +15,7 @@ Multi-app Turborepo monorepo split by **persona/runtime**, not by ERP domain:
 | `apps/integrations/` | External systems (webhooks, OAuth callbacks)     | SSR API-only    | Firebase App Hosting |
 | `apps/docs/`         | Contributors / users                             | Astro Starlight | external (TBD)       |
 
-Heavy webhook work is dispatched from `apps/integrations` to **Cloud Functions** (Node 22 + the existing Python functions).
+Heavy webhook work is dispatched from `apps/integrations` to **Cloud Functions** (Node 24 + the existing Python functions).
 
 Shared code lives under `packages/`:
 

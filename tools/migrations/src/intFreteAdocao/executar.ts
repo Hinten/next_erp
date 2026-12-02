@@ -41,10 +41,11 @@ import {
  * reports `duplicados`, a non-canonical back-ref or a doc it shares with another conta
  * (`plano.ts`). Run the dry run first and read its JSONL.
  *
- * ## `writes 0` is expected
+ * ## The runner's `writes` figure
  *
- * The core writes in its own transactions, never through the runner's `BatchWriter`, so the
- * runner's closing `… 0 writes` figure is 0 BY DESIGN. `docsChanged` (the applied
+ * The core writes in its own transactions, never through the runner's `BatchWriter`; each
+ * reconciliation's changed docs are reported to it (`registrarCommitExterno`), so the runner's
+ * closing `… N writes` figure and an `aborted` record count what landed. `docsChanged` (the applied
  * `criado` / `atualizado` / `desativado` dispositions) and the JSONL are the record.
  *
  * ## Cost
@@ -152,6 +153,8 @@ export function executarAdocao(
       // Through the binding object at call time — never a function taken from it at bind time.
       const disposicao = await adocao.sync.reconciliarIntFreteDaConta(ctx.db, id);
       disposicoes.push(disposicao);
+      // The reconciliation committed in its own transaction, outside the shared writer.
+      ctx.writer.registrarCommitExterno(contarDocsAlterados([disposicao]));
       const linha = linhaPorId.get(id);
       const path = `integracao/${id}`;
       ctx.sink.change(path, 'aplicado', linha?.rotulo ?? null, disposicao);

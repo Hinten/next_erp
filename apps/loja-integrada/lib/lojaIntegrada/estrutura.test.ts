@@ -53,15 +53,25 @@
  *    closure (the stock producer's root seen as a leaf) reaches no context loader, park, pacer,
  *    write engine or send run, names no client, calls no `fetch`, and loads the package only
  *    where an allow-list says why;
+ *  - the price TRIGGER (step 13, PR 13-e) calls nothing outside the ERP either: walked with the
+ *    stock trigger's rules, the PRICE producer's root a leaf, its closure reaches no context
+ *    loader, park, pacer, write engine or send run — the price send run banned on top — names no
+ *    client, calls no `fetch`, and loads the package only through the same allow-list;
+ *  - the daily reconcile's price arm, ERP side (step 13, PR 13-f1), is reached from the stock
+ *    reconcile's task path and calls nothing outside the ERP: each of its modules is in that path's
+ *    closure, and their own closure, walked with the stock trigger's rules (the producer roots
+ *    leaves, the price send run banned on top), reaches no context loader, park, pacer, write
+ *    engine or send run, names no client and calls no `fetch` — and no module of it so much as
+ *    names one, comments included;
  *  - the two operator STOCK routes (`ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI`: the manual push
  *    `POST …/enviar-estoque` and the reconcile `POST …/conta/[id]/estoque/reconciliar`, step 12,
  *    PR 12-h) only enqueue: walked with the stock trigger's rules — the App Hosting producer root
  *    `lib/firebase/filasLi.ts` WALKED, not a leaf — plus a ban on every credential module and
  *    `core/contas.ts`, so they read no credential either;
- *  - the app's `getFunctions(` callers are exactly its four composition roots, and each binds only
+ *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock and reads queues, never the writes queue (the
  *    one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
- *    keeps it off);
+ *    keeps it off), and the price root (step 13) the price queue alone;
  *  - the write chokepoint (the write engine's requirement 9, step 7), matched by FULL path in
  *    non-test source: only `core/contextoEscrita.ts` builds a write client; only
  *    `core/escrita.ts` names a package write operation or a write-client method; the write
@@ -499,6 +509,48 @@ const CAMINHO_DA_TAREFA_DO_RECONCILE = [
 /** The reconcile's store phase: the one module of that path that calls Loja Integrada. */
 const FASE_LI_DO_RECONCILE = 'lib/lojaIntegrada/estoque/reconcile/faseLi.ts';
 
+/**
+ * The daily reconcile's PRICE ARM, ERP side (step 13, PR 13-f1), each module reached from the
+ * slice: the both-valve gate, the price state, the pure walk arm and its page reader, the parents
+ * phase, the uncached conta re-read with the folded tabelas, the price end and the price units'
+ * budget. None calls Loja Integrada, so each is walked with the stock trigger's rules (no context,
+ * park, pacer, write engine or send run, no client named, no `fetch`) and must ALSO be in the
+ * task path's closure — a module the slice stopped reaching would leave these rows proving nothing.
+ */
+const MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE = [
+  'lib/lojaIntegrada/estoque/reconcile/armasReconcile.ts',
+  'lib/lojaIntegrada/estoque/reconcile/estadoPrecoReconcile.ts',
+  'lib/lojaIntegrada/estoque/reconcile/armaPrecoErp.ts',
+  'lib/lojaIntegrada/estoque/reconcile/paginaErpReconcile.ts',
+  'lib/lojaIntegrada/estoque/reconcile/paisPrecoReconcile.ts',
+  'lib/lojaIntegrada/estoque/reconcile/contasPrecoReconcile.ts',
+  'lib/lojaIntegrada/estoque/reconcile/fimPrecoReconcile.ts',
+  'lib/lojaIntegrada/estoque/reconcile/orcamentoPrecoReconcile.ts',
+  // PR 13-f2: everything the store read DECIDES (pure; the price end reads its counter names
+  // from here, so the end never reaches the module that calls).
+  'lib/lojaIntegrada/estoque/reconcile/candidatosPrecoReconcile.ts',
+] as const;
+
+/**
+ * The reconcile's PRICE STORE READ (step 13, PR 13-f2, `li-preco`): the one price module that calls
+ * Loja Integrada, by id, through the context loader only — walked with the read routes' rules, as
+ * the stock store phase is.
+ */
+const FASE_LI_PRECO_DO_RECONCILE = 'lib/lojaIntegrada/estoque/reconcile/faseLiPreco.ts';
+
+/** The slice's runtime binding, where production hands the store read its by-id reader. */
+const DEPS_DA_TAREFA_DO_RECONCILE = 'functions/src/depsReconcileEstoque.ts';
+
+/**
+ * The shared time-budget arithmetic (`importacao/orcamento.ts`: the import's, the stock reconcile's
+ * and the price arm's one rule), a LEAF of the price arm's walk: it reads the package's two request
+ * deadlines and the pacer's interval as CONSTANTS to size a unit's worst case, so walking into it
+ * would put the package and the pacer module in a closure that calls neither. Its own text is still
+ * scanned (no `fetch`, no client, no context loader named); what it computes is pinned where it
+ * lives (`importacao/orcamento.test.ts`, `prazos.test.ts`).
+ */
+const ORCAMENTO_DA_IMPORTACAO = 'lib/lojaIntegrada/importacao/orcamento.ts';
+
 /** The complete step's photos (step 9, PR 9-d): the dispatch's ONE path to the CDN. */
 const MODULO_DAS_FOTOS = 'lib/lojaIntegrada/importacao/fotos.ts';
 
@@ -567,6 +619,27 @@ const RAIZ_DO_PRODUTOR_DE_ESTOQUE = 'functions/src/agendadorEstoque.ts';
  * walking into it would put the whole reads queue in a closure that enqueues one task.
  */
 const RAIZ_DO_PRODUTOR_DE_LEITURA = 'functions/src/agendador.ts';
+
+/**
+ * The PRICE trigger (step 13, PR 13-e): it calls nothing outside the ERP, and may reach nothing a
+ * call needs. Walked with the stock trigger's rules, the PRICE producer's root a leaf, and the
+ * price SEND RUN banned on top (its closure holds the write context, the pacer and the engine).
+ */
+const CAMINHO_DO_GATILHO_DE_PRECO = [
+  'functions/src/onPrecoLojaIntegrada.ts',
+  'lib/lojaIntegrada/preco/gatilhoPreco.ts',
+] as const;
+
+/**
+ * The price queue's producer ROOT (`functions/src/agendadorPreco.ts`), a LEAF of that walk for the
+ * stock root's reason: it binds the Admin SDK's task queue through the reads root's region and
+ * valve readers, so walking into it would put every reads-queue module in the trigger's closure.
+ * What it may do is pinned where it lives (`functions/src/agendadorPreco.test.ts`).
+ */
+const RAIZ_DO_PRODUTOR_DE_PRECO = 'functions/src/agendadorPreco.ts';
+
+/** What the price trigger's closure may additionally never reach: the price send run. */
+const MODULOS_FORA_DO_GATILHO_DE_PRECO = ['lib/lojaIntegrada/preco/processarPreco.ts'];
 
 /**
  * The reconcile's NIGHTLY START and its DEPÓSITO-CHANGE arm (step 12, PR 12-g), and the conta
@@ -1249,6 +1322,142 @@ describe('lib/lojaIntegrada layout', () => {
   );
 
   it(
+    'the reconcile’s price arm, ERP side (step 13, PR 13-f1), rides the stock task path and calls NOTHING outside the ERP: every module in the slice’s closure, none reaching a context, park, pacer, write engine or send run, naming a client or a context loader, or calling fetch',
+    { timeout: 30_000 },
+    () => {
+      for (const modulo of MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE) {
+        expect(lerDoApp(modulo), modulo).not.toBeNull();
+      }
+      // Each one is reached from the task path (walked as the read routes are walked above).
+      const ler: LeitorDeFonte = (c) => {
+        const texto = lerDoApp(c);
+        return texto === null ? null : semImportacoesDeTipo(texto);
+      };
+      const daTarefa = fechoDeImportacoes(
+        CAMINHO_DA_TAREFA_DO_RECONCILE,
+        ler,
+        resolverAliasDoApp(ler),
+      );
+      expect(daTarefa.arquivos).toEqual(
+        expect.arrayContaining([...MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE]),
+      );
+      // Their own closure, walked with the stock trigger's rules plus the price send run's ban:
+      // the producer roots leaves, as for the triggers, and so is the shared budget arithmetic
+      // (below).
+      const folhas = [
+        RAIZ_DO_PRODUTOR_DE_ESTOQUE,
+        RAIZ_DO_PRODUTOR_DE_LEITURA,
+        RAIZ_DO_PRODUTOR_DE_PRECO,
+        ORCAMENTO_DA_IMPORTACAO,
+      ];
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE,
+          lerDoApp,
+          folhas,
+          MODULOS_FORA_DO_GATILHO_DE_PRECO,
+        ),
+      ).toEqual([]);
+      // RAW text, comments included: none names the context loader, a client or `fetch` at all.
+      for (const modulo of MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE) {
+        const texto = lerDoApp(modulo) ?? '';
+        expect(texto, modulo).not.toMatch(NOMES_DE_CHAMADA_DO_GATILHO_DE_ESTOQUE);
+        expect(texto, modulo).not.toMatch(/\bfetch\b/);
+      }
+      // Anti-vacuity: the walk entered the stock walk's page evaluator and readers, the shared
+      // link reader, the clear's forma and the avisos; and the rules bite — walked by them, the
+      // reconcile's store phase fails on the context loader it reaches.
+      const doBraco = fechoDeImportacoes(
+        MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE,
+        leitorDoGatilhoDeEstoque(lerDoApp, folhas),
+        resolverAliasDoApp(leitorDoGatilhoDeEstoque(lerDoApp, folhas)),
+      );
+      expect(doBraco.arquivos).toEqual(
+        expect.arrayContaining([
+          ORCAMENTO_DA_IMPORTACAO,
+          'lib/lojaIntegrada/estoque/reconcile/faseErp.ts',
+          'lib/lojaIntegrada/estoque/leituraEstoqueErp.ts',
+          'lib/lojaIntegrada/preco/leituraPrecoErp.ts',
+          'lib/lojaIntegrada/preco/configPrecoLi.ts',
+          'lib/lojaIntegrada/preco/tabelasLi.ts',
+          'lib/lojaIntegrada/core/valvulas.ts',
+          'lib/lojaIntegrada/avisos/avisos.ts',
+          ...CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE,
+        ]),
+      );
+      expect(
+        violacoesDoGatilhoDeEstoque([FASE_LI_DO_RECONCILE], lerDoApp, folhas).length,
+      ).toBeGreaterThan(0);
+    },
+  );
+
+  it(
+    'the reconcile’s price store read (step 13, PR 13-f2) reaches Loja Integrada only through the context loader, by id: in the slice’s closure, no fetch, no client of its own, one context load, the by-id reader called with the context’s client, no other reader and no price fold of its own',
+    { timeout: 30_000 },
+    () => {
+      expect(lerDoApp(FASE_LI_PRECO_DO_RECONCILE)).not.toBeNull();
+      // Reached from the task path: a module the slice stopped reaching would prove nothing here.
+      const ler: LeitorDeFonte = (c) => {
+        const texto = lerDoApp(c);
+        return texto === null ? null : semImportacoesDeTipo(texto);
+      };
+      const daTarefa = fechoDeImportacoes(
+        CAMINHO_DA_TAREFA_DO_RECONCILE,
+        ler,
+        resolverAliasDoApp(ler),
+      );
+      expect(daTarefa.arquivos).toContain(FASE_LI_PRECO_DO_RECONCILE);
+      // Walked with the read routes' rules: through the context loader only.
+      expect(violacoesDaRotaDeLeitura([FASE_LI_PRECO_DO_RECONCILE], lerDoApp)).toEqual([]);
+      const doLeitor = fechoDeImportacoes(
+        [FASE_LI_PRECO_DO_RECONCILE],
+        ler,
+        resolverAliasDoApp(ler),
+      );
+      expect(doLeitor.arquivos).toEqual(
+        expect.arrayContaining([
+          CONSTRUTOR_DO_CLIENTE,
+          'lib/lojaIntegrada/core/falhaDeLeituraLi.ts',
+          'lib/lojaIntegrada/estoque/reconcile/candidatosPrecoReconcile.ts',
+        ]),
+      );
+      // RAW text, comments included: ONE context load, the ONE by-id read on its client, no other
+      // package reader, and none of the shared price folds (those are the pure module's, which
+      // carries the fold inventory's row).
+      const texto = lerDoApp(FASE_LI_PRECO_DO_RECONCILE) ?? '';
+      expect(texto.split('loadLojaIntegradaContext(')).toHaveLength(2);
+      expect(texto.split('lerPrecosPorIdLi(')).toHaveLength(2);
+      expect(texto).toContain('lerPrecosPorIdLi(contexto.cliente');
+      expect(texto).not.toMatch(
+        /\b(lerPagina\w*|buscar\w*Li|listar\w*Li|paginarLi|executarLi|atualizar\w*Li|alterarSituacaoPedidoLi)\b/,
+      );
+      expect(texto).not.toMatch(/produto_preco\?/);
+      expect(texto).not.toMatch(
+        /\b(precoRefletidoLi|efetivoPrecoLi|valorPrecoLi|mesmoPrecoLi|promocionalLimpo\w*Li)\b/,
+      );
+      // The reader the slice is handed: production binds the package's own (the identity is
+      // `functions/src/depsReconcileEstoque.test.ts`'s; here, that the bundle's text binds it).
+      expect(lerDoApp(DEPS_DA_TAREFA_DO_RECONCILE) ?? '').toMatch(/\blerPrecosPorIdLi\b/);
+      // Anti-vacuity: walked with the stock trigger's rules, the store read fails on the context
+      // loader it reaches.
+      const folhas = [
+        RAIZ_DO_PRODUTOR_DE_ESTOQUE,
+        RAIZ_DO_PRODUTOR_DE_LEITURA,
+        RAIZ_DO_PRODUTOR_DE_PRECO,
+        ORCAMENTO_DA_IMPORTACAO,
+      ];
+      const pelasRegrasDoGatilho = violacoesDoGatilhoDeEstoque(
+        [FASE_LI_PRECO_DO_RECONCILE],
+        lerDoApp,
+        folhas,
+      );
+      expect(pelasRegrasDoGatilho).toContain(
+        `${FASE_LI_PRECO_DO_RECONCILE} names a Loja Integrada client or context`,
+      );
+    },
+  );
+
+  it(
     'the stock trigger and the kit fan-out (step 12) call NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch, and the package loaded only for constants',
     { timeout: 30_000 },
     () => {
@@ -1279,6 +1488,59 @@ describe('lib/lojaIntegrada layout', () => {
         violacoesDoGatilhoDeEstoque(['lib/lojaIntegrada/estoque/processarEstoque.ts'], lerDoApp)
           .length,
       ).toBeGreaterThan(0);
+    },
+  );
+
+  it(
+    'the price trigger (step 13, PR 13-e) calls NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch, and the package loaded only for constants',
+    { timeout: 30_000 },
+    () => {
+      const folhas = [RAIZ_DO_PRODUTOR_DE_PRECO, RAIZ_DO_PRODUTOR_DE_ESTOQUE];
+      for (const entrada of CAMINHO_DO_GATILHO_DE_PRECO) {
+        expect(lerDoApp(entrada), entrada).not.toBeNull();
+      }
+      expect(lerDoApp(RAIZ_DO_PRODUTOR_DE_PRECO)).not.toBeNull();
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          CAMINHO_DO_GATILHO_DE_PRECO,
+          lerDoApp,
+          folhas,
+          MODULOS_FORA_DO_GATILHO_DE_PRECO,
+        ),
+      ).toEqual([]);
+      // Anti-vacuity: the walk entered the relevance gate, the conta map and its enumeration, the
+      // tabela fold, the valve, the index constant's module and the producer, and saw its root.
+      const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
+      const fecho = fechoDeImportacoes(CAMINHO_DO_GATILHO_DE_PRECO, ler, resolverAliasDoApp(ler));
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          ...CAMINHO_DO_GATILHO_DE_PRECO,
+          'lib/lojaIntegrada/preco/relevanciaPrecoLi.ts',
+          'lib/lojaIntegrada/preco/mapaTabelasLi.ts',
+          'lib/lojaIntegrada/preco/tabelasLi.ts',
+          'lib/lojaIntegrada/preco/agendadorPreco.ts',
+          'lib/lojaIntegrada/core/contas.ts',
+          'lib/lojaIntegrada/core/valvulas.ts',
+          'lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts',
+          RAIZ_DO_PRODUTOR_DE_PRECO,
+        ]),
+      );
+      // The one package load is the allow-listed one, and it is real.
+      expect(
+        fecho.arquivos.filter((arquivo) =>
+          especificadores(ler(arquivo) ?? '').includes('@delfrance/integrations-loja-integrada'),
+        ),
+      ).toEqual(CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE);
+      // The rules bite: walked by them, the price send run fails on what it reaches — and the ban
+      // on top is what names it.
+      const doEnvio = violacoesDoGatilhoDeEstoque(
+        ['lib/lojaIntegrada/preco/processarPreco.ts'],
+        lerDoApp,
+        folhas,
+        MODULOS_FORA_DO_GATILHO_DE_PRECO,
+      );
+      expect(doEnvio.length).toBeGreaterThan(0);
+      expect(doEnvio).toContain('reaches lib/lojaIntegrada/preco/processarPreco.ts');
     },
   );
 
@@ -1416,7 +1678,7 @@ describe('lib/lojaIntegrada layout', () => {
   });
 
   it(
-    'the app’s getFunctions( callers are exactly its FOUR composition roots, and each binds only its own queues — the App Hosting root the stock and reads queues, never the writes queue',
+    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock and reads queues, never the writes queue',
     { timeout: 30_000 },
     () => {
       const chamaGetFunctions = (texto: string) =>
@@ -1428,6 +1690,7 @@ describe('lib/lojaIntegrada layout', () => {
           'functions/src/agendador.ts',
           'functions/src/agendadorEscrita.ts',
           'functions/src/agendadorEstoque.ts',
+          'functions/src/agendadorPreco.ts',
           RAIZ_DO_APP_HOSTING,
         ].sort(),
       );
@@ -1454,6 +1717,7 @@ describe('lib/lojaIntegrada layout', () => {
           'lib/lojaIntegrada/notificacoes/agendador.ts',
           'FILA_LEITURA_LI',
         ),
+        FILA_PRECO_LI: valorDaFila('lib/lojaIntegrada/preco/agendadorPreco.ts', 'FILA_PRECO_LI'),
       };
       const filasDe = (codigo: string): string[] =>
         [
@@ -1473,6 +1737,7 @@ describe('lib/lojaIntegrada layout', () => {
         'functions/src/agendador.ts': ['FILA_LEITURA_LI'],
         'functions/src/agendadorEscrita.ts': ['FILA_ESCRITA_LI'],
         'functions/src/agendadorEstoque.ts': ['FILA_ESTOQUE_LI'],
+        'functions/src/agendadorPreco.ts': ['FILA_PRECO_LI'],
         [RAIZ_DO_APP_HOSTING]: ['FILA_ESTOQUE_LI', 'FILA_LEITURA_LI'],
       });
       // ⚠️ The App Hosting SA holds enqueue rights on the WRITES queue anyway (`TASKS_INVOKER_SA`

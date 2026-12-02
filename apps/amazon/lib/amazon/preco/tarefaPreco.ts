@@ -1,9 +1,11 @@
 /**
  * The price push's jobs-queue CONTRACT (step 13, PR 13-c), pure: the payload of
  * one per-SKU price task (`preco-sku`) and of one page of a price run
- * (`preco-pagina`), and every NAME they are enqueued under. The handlers and
- * the producers come in later PRs; the payloads join the jobs queue's union
- * then.
+ * (`preco-pagina`), and every NAME they are enqueued under. The handlers are
+ * `processarPreco.ts` (PR 13-d) and `execucaoPreco.ts` (PR 13-e), the
+ * producers `produtorPreco.ts` and `inicioExecucaoPreco.ts`; the payloads are
+ * in the jobs queue's whole union, `tarefaFilaLotesAmazonSchema`
+ * (`feeds/processarLote.ts`).
  *
  * ## `preco-sku`: identities only, NEVER a price
  *
@@ -56,13 +58,17 @@ import {
 import { z } from 'zod';
 
 import { VERSAO_TAREFA_LOTE_AMAZON } from '../feeds/tarefaLote';
+import {
+  MAX_UNIDADES_SKU_TAREFA_LISTING_AMAZON,
+  REFERENCIA_SUBMISSAO_LISTING_AMAZON_REGEX,
+} from '../listings/constantesListing';
 import { CODIGO_ISSUE_AMAZON_REGEX, MAX_CODIGOS_ANTES_PRECO_AMAZON } from './issuesPreco';
 
-/** The most UTF-16 code units a payload's SKU holds: 40 code points of two units each. */
-export const MAX_UNIDADES_SKU_TAREFA_PRECO = 80;
+/** The most UTF-16 code units a payload's SKU holds: the listings flows' one bound. */
+export const MAX_UNIDADES_SKU_TAREFA_PRECO = MAX_UNIDADES_SKU_TAREFA_LISTING_AMAZON;
 
-/** Amazon's `submissionId`: visible ASCII without `:`, so it can never shift a name's field. */
-export const REFERENCIA_SUBMISSAO_PRECO_REGEX = /^[\x21-\x39\x3B-\x7E]{1,128}$/;
+/** Amazon's `submissionId`: visible ASCII without `:` (the listings flows' one grammar). */
+export const REFERENCIA_SUBMISSAO_PRECO_REGEX = REFERENCIA_SUBMISSAO_LISTING_AMAZON_REGEX;
 
 /** The two task kinds of the price push on the jobs queue. */
 export const TIPO_TAREFA_PRECO_AMAZON = {

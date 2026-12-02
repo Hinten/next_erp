@@ -26,11 +26,13 @@ import {
   reprocessarAdiadasLi,
   reprocessarNotificacoesLi,
 } from '../../lib/lojaIntegrada/notificacoes/notificacao';
+import { FILA_PRECO_LI } from '../../lib/lojaIntegrada/preco/agendadorPreco';
 import { FILA_ESCRITA_LI } from '../../lib/lojaIntegrada/rastreio/notificacaoEscrita';
 import { depsDeLeituraLi } from './depsLeitura';
 import * as filaEscrita from './filaEscrita';
 import * as filaEstoque from './filaEstoque';
 import * as filaLeitura from './filaLeitura';
+import * as filaPreco from './filaPreco';
 import { getDb } from './lib/admin';
 
 /**
@@ -52,8 +54,8 @@ import { getDb } from './lib/admin';
  *
  * Master plan step 7 adds the status write-back: the WRITES queue
  * (`filaEscritaLojaIntegrada`, ./filaEscrita) — one dispatch at a time, one
- * instance, every write of the channel but stock (step 12 has its own queue,
- * below) and its own sweep — its producer, the
+ * instance, every write of the channel but stock and price (steps 12 and 13
+ * have their own queues, below) and its own sweep — its producer, the
  * freight-history trigger (`onHistoricoFreteLojaIntegrada`,
  * ./onHistoricoFreteLojaIntegrada), and the 30-minute timer that enqueues the
  * in-queue sweep (`varrerEscritasLojaIntegrada`, ./varrerEscritas). Until the
@@ -89,12 +91,29 @@ import { getDb } from './lib/admin';
  * schedule (`reconciliarEstoqueLojaIntegrada`, ./reconciliarEstoque) that reads
  * nothing and enqueues the run's first slice onto the READS queue, which runs
  * each slice (`tipo: estoque-reconcile`) — one chain for every conta — and
- * enqueues the next one by name. With the stock valve `off` the schedule
+ * enqueues the next one by name. With BOTH the stock and the price valve `off`
+ * (since PR 13-f1 the run carries the price arm's ERP side too) the schedule
  * enqueues nothing; it never reads the read switch (with it off, the run's ERP
  * phase still runs and its store phase stops at the switch). The conta trigger
  * gains its depósito-change arm (an UPDATE re-pointing a Loja Integrada conta's
  * depósito enqueues ONE full run at once, zero reads), and the run's queue phase
  * enqueues its sends onto the STOCK queue at their reserved global-slot instants.
+ *
+ * Master plan step 13 (PR 13-d) adds the PRICE queue (`filaPrecoLojaIntegrada`,
+ * ./filaPreco): one price send run of one produto per task, options identical to
+ * the stock queue's, a queue of its own so a whole-catalogue reprice never holds
+ * the status write-back or a stock send behind it. Its producers today are the
+ * price trigger (below) and the run's own `deriva` follow-up, both through
+ * ./agendadorPreco; the nightly reconcile and the operator's routes come in later
+ * PRs of step 13. Until the window the price valve is unset, so every run returns
+ * before any read.
+ *
+ * Master plan step 13 (PR 13-e) adds the price TRIGGER, `onPrecoLojaIntegrada`
+ * (./onPrecoLojaIntegrada), on every ERP produto write: zero reads for a write
+ * that moves no tabela entry, propagation flag or parent, or with the price valve
+ * off; then the cached map of the contas' price tabelas, and at most ONE masked
+ * parent read for a child or ONE family query per concerned conta for a root. It
+ * enqueues named price tasks, writes nothing and makes no Loja Integrada call.
  *
  * Every export below is a Cloud Function name, and the names are unique across
  * codebases (`functions-export-names.test.js`): keep the exports explicit and
@@ -136,12 +155,21 @@ if (!(FILA_ESTOQUE_LI in filaEstoque)) {
   );
 }
 
+// And for the PRICE queue: every price producer enqueues against `FILA_PRECO_LI`.
+if (!(FILA_PRECO_LI in filaPreco)) {
+  throw new Error(
+    '[loja-integrada] function-name drift: functions/src/filaPreco.ts must export a ' +
+      `handler named '${FILA_PRECO_LI}' (the enqueue target). ` +
+      'Rename the export and the FILA_PRECO_LI constant together.',
+  );
+}
+
 /** The ONE reads queue (rate-limited to one dispatch at a time, retry with backoff). */
 export { filaLeituraLojaIntegrada } from './filaLeitura';
 
 /**
  * The writes queue (master plan step 7): one dispatch at a time on one
- * instance, every write to Loja Integrada but stock, and its own sweep
+ * instance, every write to Loja Integrada but stock and price, and its own sweep
  * (./filaEscrita).
  */
 export { filaEscritaLojaIntegrada } from './filaEscrita';
@@ -151,6 +179,12 @@ export { filaEscritaLojaIntegrada } from './filaEscrita';
  * time on one instance, beside the writes queue (./filaEstoque).
  */
 export { filaEstoqueLojaIntegrada } from './filaEstoque';
+
+/**
+ * The price queue (master plan step 13): one price send run per task, one dispatch
+ * at a time on one instance, beside the stock queue (./filaPreco).
+ */
+export { filaPrecoLojaIntegrada } from './filaPreco';
 
 /**
  * The status write-back trigger: a freight history row of an imported Loja
@@ -194,6 +228,12 @@ export { onImportacaoLojaIntegradaCriada } from './onImportacaoLojaIntegradaCria
  * ./onEstoqueLojaIntegrada).
  */
 export { onEstoqueLojaIntegrada } from './onEstoqueLojaIntegrada';
+
+/**
+ * The price trigger: an ERP produto write ⇒ the named price send tasks it may
+ * need, on the price queue (master plan step 13, ./onPrecoLojaIntegrada).
+ */
+export { onPrecoLojaIntegrada } from './onPrecoLojaIntegrada';
 
 /**
  * Documents examined per lane on each tick of the reprocess sweep. NOT exported:

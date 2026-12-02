@@ -5,7 +5,7 @@ export {
   SEED_MARKER,
   type SeedClientesResult,
 } from './seed-clientes';
-export { runTeardown, cleanupE2EDocs } from './teardown';
+export { runTeardown } from './teardown';
 export { grantAllPerms, ALL_PERMS, type GrantAllPermsResult } from './grant-all-perms';
 export { ensureTestUser } from './users';
 export {

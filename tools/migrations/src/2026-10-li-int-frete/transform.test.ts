@@ -21,7 +21,7 @@ import {
   type ParadasDoPlano,
   type PlanoDaPassagem,
 } from '../intFreteAdocao/plano';
-import { ChangeSink, type BatchWriter, type MigrationContext } from '../runner';
+import { ChangeSink, BatchWriter, type MigrationContext } from '../runner';
 import { run } from './backfill';
 import { adocaoLojaIntegrada, auditarMapa, syncLojaIntegrada } from './transform';
 
@@ -749,7 +749,7 @@ function contexto(
       apply,
       reportOnly,
       sink: new ChangeSink(stream as unknown as WriteStream),
-      writer: {} as BatchWriter,
+      writer: new BatchWriter({} as never, true),
       args: { projectId: 'demo-erp', apply, reportOnly, targets: [] },
     },
   };

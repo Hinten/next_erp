@@ -15,7 +15,8 @@ import { defineAdminCollection } from '../defineAdminCollection';
  * from a fresh read, and only that page advances it. Always read by id, so it
  * needs no index.
  *
- * Declared ahead of its writers: nothing writes here yet.
+ * Its one writer is the Amazon app's run module,
+ * `apps/amazon/lib/amazon/preco/execucaoPrecoFirestore.ts`.
  *
  * Admin-only / default-deny (the schema is not in `ALL_DOMAINS` and has no
  * Meta), so there is no client access and no generated rules block.

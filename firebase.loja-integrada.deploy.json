@@ -5,7 +5,7 @@
     {
       "source": ".deploy/loja-integrada-functions",
       "codebase": "loja-integrada",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs loja-integrada",
         "node apps/loja-integrada/functions/scripts/prepare-deploy.mjs"

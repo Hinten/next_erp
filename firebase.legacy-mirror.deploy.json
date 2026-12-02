@@ -5,7 +5,7 @@
     {
       "source": ".deploy/legacy-mirror-functions",
       "codebase": "legacy-mirror",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs legacy-mirror",
         "node apps/legacy-mirror/functions/scripts/prepare-deploy.mjs"

@@ -78,10 +78,10 @@ re-readable source).
 - **`cStat` agora é 3-4 dígitos** (NT 2025.002 §5.1). Os códigos novos da
   RTC ocupam a faixa de 4 dígitos. Regex de parsing precisa aceitar ambos
   os tamanhos. `nProt` foi para 15 ou 17 dígitos (NFC-e em algumas UFs).
-- **RTC (IBS/CBS/IS) é obrigatório em produção desde 03/08/2026** para
-  CRT=3 (Regime Normal). Sem `Grupo UB` no item nem `Grupo W03` no total
-  → cStat 1115. Vide `references/rtc-ibs-cbs-is.md` para a estrutura
-  completa e o cronograma para outros CRTs.
+- **RTC (IBS/CBS/IS): a homologação recusa a falta (cStat 1115, RV UB12-10)**
+  para CRT=3 desde 01/07/2026; **em produção a RV é "implementação futura"**
+  (v1.51+), embora a lei já exija os campos. Vide
+  `references/rtc-ibs-cbs-is.md` para a estrutura completa e o cronograma.
 - **SEFAZ perde NF-e** em falhas de comunicação e frequentemente retorna
   **duplicidade** (204 / 539 / 218 / 205 / 635). Não são fatais — significam
   "consulte a NF-e que você já mandou". Recovery é obrigatório, não opcional.

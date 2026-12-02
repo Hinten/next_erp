@@ -3,6 +3,8 @@
 import { useEffect, useMemo } from 'react';
 import {
   Fieldset,
+  Group,
+  Loader,
   NumberInput,
   Select,
   Stack,
@@ -129,15 +131,22 @@ export function ExtraDataManager({
     value,
   ]);
 
-  disabled =
-    disabled ||
-    Boolean(documents && produtoId && docRef && documents.getBaseline(docRef.path) === undefined);
   if (snap.error)
     return (
       <Text c="red" size="sm">
         Falha ao carregar descrição: {snap.error.message}
       </Text>
     );
+  if (documents && docRef && documents.getBaseline(docRef.path) === undefined)
+    return (
+      <Group justify="center" py="md" role="status">
+        <Loader size="sm" aria-hidden="true" />
+        <Text c="dimmed" size="sm">
+          Carregando descrição…
+        </Text>
+      </Group>
+    );
+
   const v = value ?? EMPTY_EXTRA_DATA;
   const gmd = v.googleMerchantData ?? EMPTY_GOOGLE_MERCHANT;
   const tree = (errorTree ?? {}) as ExtraDataErrorTree;

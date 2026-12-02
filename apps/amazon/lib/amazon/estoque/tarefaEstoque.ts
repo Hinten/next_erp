@@ -60,13 +60,17 @@ import {
 } from '@delfrance/schemas';
 import { z } from 'zod';
 
+import {
+  MAX_UNIDADES_SKU_TAREFA_LISTING_AMAZON,
+  REFERENCIA_SUBMISSAO_LISTING_AMAZON_REGEX,
+} from '../listings/constantesListing';
 import { partesDoCommit } from './descobertaEstoque';
 
 /** The payload version. */
 export const VERSAO_TAREFA_ESTOQUE_AMAZON = 1;
 
-/** The most UTF-16 code units a payload's SKU holds: 40 code points of two units each. */
-export const MAX_UNIDADES_SKU_TAREFA_ESTOQUE = 80;
+/** The most UTF-16 code units a payload's SKU holds: the listings flows' one bound. */
+export const MAX_UNIDADES_SKU_TAREFA_ESTOQUE = MAX_UNIDADES_SKU_TAREFA_LISTING_AMAZON;
 
 /** Who produced a stock task (module header). */
 export const origemTarefaEstoqueAmazonSchema = z.enum([
@@ -90,8 +94,8 @@ export const ORIGEM_TAREFA_ESTOQUE_AMAZON = {
 /** An observation, rendered: `<seconds>.<nanoseconds>`, the nanoseconds as nine digits. */
 export const REFERENCIA_OBSERVACAO_REGEX = /^[0-9]{1,16}\.[0-9]{9}$/;
 
-/** Amazon's `submissionId`: visible ASCII without `:`, so it can never shift a name's field. */
-export const REFERENCIA_SUBMISSAO_REGEX = /^[\x21-\x39\x3B-\x7E]{1,128}$/;
+/** Amazon's `submissionId`: visible ASCII without `:` (the listings flows' one grammar). */
+export const REFERENCIA_SUBMISSAO_REGEX = REFERENCIA_SUBMISSAO_LISTING_AMAZON_REGEX;
 
 /** The grammar of each origem's `referencia` (module header). */
 const REFERENCIA_DA_ORIGEM: Readonly<Record<OrigemTarefaEstoqueAmazon, RegExp>> = {

@@ -1,6 +1,12 @@
 import { coerceToMicros } from '@delfrance/core/datetime';
 import { roundReais } from '@delfrance/core/money';
-import { ESTADO_PEDIDO, STATUS_PAGAMENTO } from '@delfrance/schemas';
+import {
+  ESTADO_PEDIDO,
+  INTEGRACAO_TIPO,
+  STATUS_PAGAMENTO,
+  contaIdFromRef,
+  toDocPathOrNull,
+} from '@delfrance/schemas';
 
 /**
  * Pure classification for the #791 audit: which Mercado Livre pedidos sit at
@@ -11,6 +17,85 @@ import { ESTADO_PEDIDO, STATUS_PAGAMENTO } from '@delfrance/schemas';
  * `roundReais` / `STATUS_PAGAMENTO` are imported rather than re-implemented so
  * there is ONE definition of "approved", "microseconds" and "cents".
  */
+
+/**
+ * The ONLY pedido fields this audit reads — the projection `audit.ts` hands to
+ * `select(...)` on the key walk, so a pedido's `itens` / `freteInicial` maps are
+ * never transferred.
+ *
+ * ⚠️ It must list every field {@link candidatoAuditoria} and
+ * {@link auditPedidoPago} read. A field missing here reads `undefined` on the
+ * projected snapshot, SILENTLY: a missing `valorCobrado` turns every flagged row
+ * into "covered" (`null`), a missing `integracaoPedidoOuterRef` makes no pedido
+ * ML. `predicate.test.ts` records the keys both functions read and pins the set
+ * against this list, both ways.
+ */
+export const CAMPOS_DO_PEDIDO = [
+  'estado',
+  'integracaoPedidoOuterRef',
+  'valorCobrado',
+  'lastMarketplaceUpdate',
+  'ultimaModificacao',
+] as const;
+
+/** Is this `integracao` doc a Mercado Livre conta? Exact `tipo`, as stored. */
+export function ehContaMl(integracao: Record<string, unknown>): boolean {
+  return integracao.tipo === INTEGRACAO_TIPO.mercadoLivre;
+}
+
+/**
+ * How a pedido's `integracaoPedidoOuterRef` was matched to a Mercado Livre conta.
+ *
+ * `grafiaExata` is `true` when the stored string is one of the two spellings the
+ * audit's earlier exact matcher accepted (`documents/integracao/<id>` or the bare
+ * `integracao/<id>`), `false` when only the shared reader's tolerance matched it
+ * (a leading or trailing slash, doubled slashes). A run that counts any
+ * `false` is NOT comparable with a baseline taken by the old matcher — see the
+ * README's "Comparing runs".
+ */
+export interface DeteccaoMl {
+  contaId: string;
+  grafiaExata: boolean;
+}
+
+/**
+ * Which ML conta a pedido's `integracaoPedidoOuterRef` names, or `null` when it
+ * names none of `idsMl`.
+ *
+ * The conta is read through `contaIdFromRef` (`@delfrance/schemas`), THE reader
+ * of a stored conta ref, so this audit and the apps agree on which spellings
+ * name a conta. One narrowing on top of it: the ref must be the TOP-LEVEL
+ * `integracao/<id>` doc. `contaIdFromRef` reads the last collection/id pair, so
+ * on its own a nested `clientes/x/integracao/C1` would read as conta `C1`; that
+ * path is not the ML integracao doc, and the exact matcher this replaced never
+ * accepted it either.
+ *
+ * Equal (⇒ `C1`): `documents/integracao/C1` ≡ `integracao/C1` ≡
+ * `/documents/integracao/C1` ≡ `documents/integracao/C1/`.
+ * Distinct (⇒ `null`): another conta (`C2`, or a non-ML `C1`-lookalike), another
+ * case (`c1`), another collection, a nested path, a bare id, `''`, a non-string.
+ */
+export function detectarPedidoMl(ref: unknown, idsMl: ReadonlySet<string>): DeteccaoMl | null {
+  const contaId = contaIdFromRef(ref);
+  if (contaId === null || !idsMl.has(contaId)) return null;
+  if (toDocPathOrNull(ref) !== `integracao/${contaId}`) return null;
+  return {
+    contaId,
+    grafiaExata: ref === `documents/integracao/${contaId}` || ref === `integracao/${contaId}`,
+  };
+}
+
+/**
+ * The cheap in-memory filters, before any subcollection read: the pedido is at
+ * `pago` AND its ref names an ML conta. `null` otherwise — the walk skips it.
+ */
+export function candidatoAuditoria(
+  pedido: Record<string, unknown>,
+  idsMl: ReadonlySet<string>,
+): DeteccaoMl | null {
+  if (pedido.estado !== ESTADO_PEDIDO.pago) return null;
+  return detectarPedidoMl(pedido.integracaoPedidoOuterRef, idsMl);
+}
 
 /**
  * Why a pedido at `pago` is not covered by its approved payments.

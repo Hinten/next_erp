@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "//": "NOT a pnpm workspace package. This manifest is copied into the deploy artifact without a lockfile, so both Firebase SDKs stay exact and aligned with the workspace catalog.",
   "dependencies": {

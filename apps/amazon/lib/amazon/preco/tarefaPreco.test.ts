@@ -128,6 +128,12 @@ describe('★ preco-sku: identities only, never a price', () => {
     expect(REFERENCIA_SUBMISSAO_PRECO_REGEX.flags).toBe(REFERENCIA_SUBMISSAO_REGEX.flags);
   });
 
+  it('★ the submission grammar is the SAME object as the stock task’s, one shared figure (NEAR-MISS: a same-source copy is another object)', () => {
+    expect(REFERENCIA_SUBMISSAO_PRECO_REGEX).toBe(REFERENCIA_SUBMISSAO_REGEX);
+    expect(new RegExp(REFERENCIA_SUBMISSAO_REGEX)).not.toBe(REFERENCIA_SUBMISSAO_REGEX);
+    expect(new RegExp(REFERENCIA_SUBMISSAO_REGEX).source).toBe(REFERENCIA_SUBMISSAO_REGEX.source);
+  });
+
   it('a jobs-queue payload: the queue’s version, and a tipo no other jobs task uses', () => {
     expect(ok(manual({ v: 2 as unknown as 1 }))).toBe(false);
     expect(Object.values(TIPO_TAREFA_LOTE_AMAZON)).not.toContain(TIPO_TAREFA_PRECO_AMAZON.sku);

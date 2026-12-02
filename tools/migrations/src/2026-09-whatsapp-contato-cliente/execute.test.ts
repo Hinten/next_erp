@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
-import { executePlan, verifyPlan, type MigrationStore } from './execute';
+import {
+  deleteLevels,
+  executePlan,
+  validatePlan,
+  verifyPlan,
+  type MigrationStore,
+} from './execute';
 import { parseWhatsappArgs } from './migrate';
 import { planWhatsappMigration, type Raw, type SourceDocument } from './transform';
 
@@ -20,43 +26,68 @@ const docs: SourceDocument[] = [
   { path: 'chat/z/unknown/x/nested/y', data: { untouched: { a: [1, '01'] } } },
 ];
 
-function fixture() {
+function fixture(seed: readonly SourceDocument[] = docs) {
   const database = new Map(
-    docs.map((d) => [d.path, { data: structuredClone(d.data), version: 1 }]),
+    seed.map((d) => [d.path, { data: structuredClone(d.data), version: 1 }]),
   );
   let operations = 0;
   let failAt: number | null = null;
+  let readManyCalls = 0;
+  let onReadMany: ((call: number) => void) | null = null;
   const operationsLog: string[] = [];
+  /** start/end of every mutation, to observe what the pool overlapped. */
+  const timeline: string[] = [];
   const beforeMutation = (path: string) => {
     operations += 1;
     if (operations === failAt) throw new Error('simulated crash');
     operationsLog.push(path);
   };
+  // A real await between start and end, so concurrent mutations interleave.
+  const mutate = async (label: string, body: () => void) => {
+    beforeMutation(label);
+    timeline.push(`start:${label}`);
+    await new Promise((r) => setTimeout(r, 0));
+    body();
+    timeline.push(`end:${label}`);
+  };
   const store: MigrationStore = {
     read: async (path) => database.get(path) ?? null,
-    create: async (path, data) => {
-      beforeMutation(`create:${path}`);
-      if (database.has(path)) throw new Error('already exists');
-      database.set(path, { data, version: 1 });
+    readMany: async (paths) => {
+      readManyCalls += 1;
+      onReadMany?.(readManyCalls);
+      return paths.map((p) => database.get(p) ?? null);
     },
-    replace: async (path, data, version) => {
-      beforeMutation(`replace:${path}`);
-      if (database.get(path)?.version !== version) throw new Error('precondition');
-      database.set(path, { data, version: Number(version) + 1 });
-    },
-    remove: async (path, version) => {
-      beforeMutation(`remove:${path}`);
-      if (database.get(path)?.version !== version) throw new Error('precondition');
-      database.delete(path);
-    },
-    descendantPaths: async (root) => [...database.keys()].filter((p) => p.startsWith(`${root}/`)),
+    create: (path, data) =>
+      mutate(`create:${path}`, () => {
+        if (database.has(path)) throw new Error('already exists');
+        database.set(path, { data, version: 1 });
+      }),
+    replace: (path, data, version) =>
+      mutate(`replace:${path}`, () => {
+        if (database.get(path)?.version !== version) throw new Error('precondition');
+        database.set(path, { data, version: Number(version) + 1 });
+      }),
+    remove: (path, version) =>
+      mutate(`remove:${path}`, () => {
+        if (database.get(path)?.version !== version) throw new Error('precondition');
+        database.delete(path);
+      }),
+    // The walker itself is pinned in walk.test.ts; this fake answers its contract.
+    unknownDescendants: async (roots, known) =>
+      [...database.keys()]
+        .filter((p) => roots.some((r) => p.startsWith(`${r}/`)) && !known.has(p))
+        .sort(),
   };
   return {
     store,
     database,
     operationsLog,
+    timeline,
     failAt: (n: number | null) => {
       failAt = n;
+    },
+    onReadMany: (fn: ((call: number) => void) | null) => {
+      onReadMany = fn;
     },
   };
 }
@@ -75,18 +106,80 @@ describe('migration execution', () => {
     expect(f.operationsLog.at(-1)).toBe('remove:chat/z');
     expect(await executePlan(f.store, plan, options)).toEqual({ writes: 0, deletes: 0 });
   });
-  it('survives a crash after every operation without duplicating history', async () => {
+  it.each([1, 16])(
+    'survives a crash after every operation without duplicating history (pool %i)',
+    async (concurrency) => {
+      const plan = planWhatsappMigration('p', docs);
+      const count = plan.writes.length + plan.deletes.length;
+      for (let failure = 1; failure <= count; failure++) {
+        const f = fixture();
+        f.failAt(failure);
+        await expect(executePlan(f.store, plan, { ...options, concurrency })).rejects.toThrow(
+          'simulated crash',
+        );
+        f.failAt(null);
+        await executePlan(f.store, plan, { ...options, concurrency });
+        await verifyPlan(f.store, plan, true);
+        expect([...f.database.keys()].filter((p) => /^chat\/a\/mensagem\//.test(p))).toHaveLength(
+          1,
+        );
+      }
+    },
+  );
+  it('logs exactly the writes that landed, in plan order, before rethrowing a crash', async () => {
     const plan = planWhatsappMigration('p', docs);
-    const count = plan.writes.length + plan.deletes.length;
-    for (let failure = 1; failure <= count; failure++) {
-      const f = fixture();
-      f.failAt(failure);
-      await expect(executePlan(f.store, plan, options)).rejects.toThrow('simulated crash');
-      f.failAt(null);
-      await executePlan(f.store, plan, options);
-      await verifyPlan(f.store, plan, true);
-      expect([...f.database.keys()].filter((p) => /^chat\/a\/mensagem\//.test(p))).toHaveLength(1);
+    const f = fixture();
+    f.failAt(2);
+    const logged: string[] = [];
+    await expect(
+      executePlan(f.store, plan, {
+        ...options,
+        concurrency: 1,
+        log: (r) => logged.push(`${r.kind}:${r.path}`),
+      }),
+    ).rejects.toThrow('simulated crash');
+    // Pool of one: the first write landed, the second crashed, nothing after it started.
+    expect(logged).toEqual([`write:${plan.writes[0]!.path}`]);
+    expect(f.operationsLog).toHaveLength(1);
+  });
+  it('a conflict found after preflight stops the pass before any write lands', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    const target = plan.writes.at(-1)!;
+    // readMany #1 sources, #2 write targets (preflight); #3 is the write loop.
+    f.onReadMany((call) => {
+      if (call === 3) f.database.set(target.path, { data: { raced: true }, version: 9 });
+    });
+    await expect(executePlan(f.store, plan, { ...options, concurrency: 16 })).rejects.toThrow(
+      `Conflito durante aplicação: ${target.path}`,
+    );
+    expect(f.operationsLog).toEqual([]);
+  });
+  it('every delete of a deeper level settles before any shallower delete starts', async () => {
+    const seed: SourceDocument[] = [
+      ...docs,
+      ...['m1', 'm2', 'm3'].map((id) => ({
+        path: `chat/z/mensagem/${id}`,
+        data: { estadoEnvio: 3, tipo: 'c', conteudo: id },
+      })),
+      { path: 'chat/z/unknown/x/nested/w', data: { n: 1 } },
+    ];
+    const plan = planWhatsappMigration('p', seed);
+    expect(plan.conflicts).toEqual([]);
+    const f = fixture(seed);
+    await executePlan(f.store, plan, { ...options, concurrency: 16 });
+    const removes = f.timeline.filter((e) => e.includes(':remove:'));
+    const depth = (e: string) => e.split(':remove:')[1]!.split('/').length;
+    for (const [i, event] of removes.entries()) {
+      if (!event.startsWith('start:')) continue;
+      // Nothing deeper may still be running (or start later) once a shallower one starts.
+      const deeperAfter = removes.slice(i + 1).filter((e) => depth(e) > depth(event));
+      expect(deeperAfter, event).toEqual([]);
     }
+    // And within a level the pool really overlapped (more than one start before an end).
+    const firstEnd = removes.findIndex((e) => e.startsWith('end:'));
+    expect(firstEnd).toBeGreaterThan(1);
+    expect(deleteLevels(plan.deletes).map((l) => l[0]!.split('/').length)).toEqual([6, 4, 2]);
   });
   it('dry-run never mutates and finalize is separate', async () => {
     const f = fixture();
@@ -97,6 +190,29 @@ describe('migration execution', () => {
     expect(f.database.has('chat/z')).toBe(true);
     await executePlan(f.store, plan, options);
     expect(f.database.has('chat/z')).toBe(false);
+  });
+  it('names the FIRST drifted source in plan order, whatever the batch returned', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    // Plan order puts clientes/c before chat/z; a sorted or completion-ordered
+    // report would name chat/z.
+    f.database.set('chat/z', { data: { edit: 'operator' }, version: 2 });
+    f.database.set('clientes/c', { data: { edit: 'operator' }, version: 2 });
+    await expect(executePlan(f.store, plan, options)).rejects.toThrow(
+      'Documento mudou desde o inventário: clientes/c',
+    );
+    expect(f.operationsLog).toEqual([]);
+  });
+  it('refuses a new descendant under a missing parent, and names the first one sorted', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    // chat/z/unknown/x is a missing parent; a new child beneath it is still found.
+    f.database.set('chat/z/unknown/x/other/b', { data: {}, version: 1 });
+    f.database.set('chat/z/unknown/x/other/a', { data: {}, version: 1 });
+    await expect(executePlan(f.store, plan, options)).rejects.toThrow(
+      'Novo documento fora do inventário: chat/z/unknown/x/other/a',
+    );
+    expect(f.operationsLog).toEqual([]);
   });
   it('refuses drift and new descendants before the first write', async () => {
     const plan = planWhatsappMigration('p', docs);
@@ -126,21 +242,13 @@ describe('migration execution', () => {
   });
   it('allows pending in dry-run but blocks apply, finalization and verification', async () => {
     const f = fixture();
-    const plan = planWhatsappMigration('p', [
-      ...docs,
-      {
-        path: 'chat/unknown',
-        data: {
-          origem: 'whatsapp',
-          integracaoOuterRef: 'integracao/i',
-          sender_id: '5511888888888_5511999997777',
-        },
-      },
-    ]);
-    f.database.set('chat/unknown', {
-      data: plan.sources.find((d) => d.path === 'chat/unknown')!.data,
-      version: 1,
-    });
+    const unlinked: Raw = {
+      origem: 'whatsapp',
+      integracaoOuterRef: 'integracao/i',
+      sender_id: '5511888888888_5511999997777',
+    };
+    const plan = planWhatsappMigration('p', [...docs, { path: 'chat/unknown', data: unlinked }]);
+    f.database.set('chat/unknown', { data: structuredClone(unlinked), version: 1 });
     expect(plan.pending).toHaveLength(1);
     await executePlan(f.store, plan, { ...options, apply: false });
     await expect(executePlan(f.store, plan, { ...options, finalize: false })).rejects.toThrow(
@@ -149,6 +257,48 @@ describe('migration execution', () => {
     await expect(executePlan(f.store, plan, options)).rejects.toThrow('pendências legadas');
     await expect(verifyPlan(f.store, plan)).rejects.toThrow('pendências legadas');
     expect(f.operationsLog).toEqual([]);
+  });
+});
+
+describe('verification of origins (finding #40)', () => {
+  it('only the finalized verification sees origins an interrupted finalize left behind', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    expect(plan.deletes.length).toBeGreaterThan(1);
+    // Crash on the second delete: the copy is complete, some origins remain.
+    f.failAt(plan.writes.length + 2);
+    await expect(executePlan(f.store, plan, { ...options, concurrency: 1 })).rejects.toThrow(
+      'simulated crash',
+    );
+    await verifyPlan(f.store, plan);
+    await expect(verifyPlan(f.store, plan, true)).rejects.toThrow('Origem ainda existe');
+  });
+  it('finalize compares origins by fingerprint and refuses one changed after the copy', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    await executePlan(f.store, plan, { ...options, finalize: false });
+    // A one-character edit to a still-existing origin, between copy and finalize.
+    const origin = f.database.get('chat/z/unknown/x/nested/y')!;
+    f.database.set('chat/z/unknown/x/nested/y', {
+      data: { untouched: { a: [1, '1'] } },
+      version: origin.version + 1,
+    });
+    await expect(executePlan(f.store, plan, options)).rejects.toThrow(
+      'Documento mudou desde o inventário: chat/z/unknown/x/nested/y',
+    );
+    expect(f.operationsLog.some((p) => p.startsWith('remove:'))).toBe(false);
+  });
+  it('a version-1 plan (full source data) is refused', () => {
+    const plan = planWhatsappMigration('p', docs);
+    expect(() => validatePlan({ ...plan, version: 1 } as unknown as typeof plan, 'p')).toThrow(
+      'outra versão',
+    );
+  });
+  it('validatePlan refuses a delete outside the inventory, and a near-miss path', () => {
+    const plan = planWhatsappMigration('p', docs);
+    expect(() => validatePlan({ ...plan, deletes: ['chat/zz'] }, 'p')).toThrow('Exclusão');
+    expect(() => validatePlan({ ...plan, deletes: ['chat/z/mensagem'] }, 'p')).toThrow('Exclusão');
+    expect(() => validatePlan(plan, 'p')).not.toThrow();
   });
 });
 
@@ -178,5 +328,22 @@ describe('CLI guardrails', () => {
       finalize: true,
       writersStopped: true,
     });
+    expect(
+      parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--verify', '--finalize']),
+    ).toMatchObject({ verify: true, finalize: true, apply: false });
+    expect(() => parseWhatsappArgs(['--project', 'p', '--verify', '--finalize'])).toThrow(
+      '--manifest',
+    );
+    expect(() =>
+      parseWhatsappArgs([
+        '--project',
+        'p',
+        '--manifest',
+        'm',
+        '--verify',
+        '--apply',
+        '--writers-stopped',
+      ]),
+    ).toThrow('separate');
   });
 });

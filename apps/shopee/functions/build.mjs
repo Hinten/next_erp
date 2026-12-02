@@ -56,7 +56,7 @@ export async function bundle(outfile) {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: 'node20',
+    target: 'node24',
     outfile,
     // @google-cloud/firestore stays EXTERNAL (never bundled): the stock sync
     // (lib/shopee/estoque/, step 12) imports pipeline builders from

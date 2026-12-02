@@ -21,6 +21,7 @@ import {
   TIPO_TAREFA_LOTE_AMAZON,
   type TarefaLoteAmazon,
   tarefaLoteAmazonSchema,
+  tipoTarefaLoteAmazonSchema,
 } from './tarefaLote';
 
 const espioes = vi.hoisted(() => ({
@@ -36,6 +37,11 @@ vi.mock('./incertoFeed', () => ({ processarIncertoFeedAmazon: espioes.incerto })
 vi.mock('./recuperarFeed', () => ({ processarRecuperacaoFeedAmazon: espioes.recuperar }));
 
 const { processarLoteAmazon, RECUSA_DO_LOTE } = await import('./processarLote');
+const {
+  TIPO_TAREFA_FILA_LOTES_AMAZON,
+  tarefaFilaLotesAmazonSchema,
+  tipoTarefaFilaLotesAmazonSchema,
+} = await import('./processarLote');
 
 const CONTA = 'conta-amz-despacho';
 const FEED = '50001234567';
@@ -325,5 +331,199 @@ describe('the routing on tipo, with the provider read from the BOUND seam rows',
     const erro = new Error('do handler');
     espioes.recuperar.mockRejectedValueOnce(erro);
     await expect(m.rodar(PAYLOADS['feed-recuperar'])).rejects.toBe(erro);
+  });
+});
+
+describe('the price task on the jobs queue (step 13, PR 13-d)', () => {
+  /** A valid `preco-sku` payload: identities only. */
+  const PRECO_SKU = {
+    v: 1,
+    tipo: 'preco-sku',
+    contaId: CONTA,
+    sku: 'SKU-PRECO-DESPACHO',
+    origem: 'manual',
+    referencia: 'req-despacho-1',
+    parte: null,
+    baixarPreco: false,
+    solicitadoEmMs: AGORA_MS,
+    codigosAntes: [],
+  } as const;
+
+  /** The world above with the price task bound (or not) by the jobs root. */
+  function comPreco(vinculado: boolean) {
+    const m = mundo();
+    const tarefaPreco = vi.fn(() => Promise.resolve({ acao: 'espiado-preco' }));
+    const deps = vinculado ? { ...m.deps, tarefaPrecoSku: tarefaPreco } : m.deps;
+    return {
+      ...m,
+      tarefaPreco,
+      deps,
+      rodar: (d: unknown) => processarLoteAmazon(asDb(m.fake), d, deps),
+    };
+  }
+
+  it('★ preco-sku ⇒ the BOUND price task, with this dispatch’s db, the parsed payload and deps whole; no feed handler', async () => {
+    const m = comPreco(true);
+    const r = await m.rodar(PRECO_SKU);
+    expect(r).toEqual({ tipo: 'preco-sku', r: { acao: 'espiado-preco' } });
+    expect(m.tarefaPreco).toHaveBeenCalledTimes(1);
+    const [db, t, deps] = m.tarefaPreco.mock.calls[0] as unknown as [unknown, unknown, unknown];
+    expect(db).toBe(asDb(m.fake));
+    expect(t).toEqual(PRECO_SKU);
+    expect(deps).toBe(m.deps);
+    for (const espiao of Object.values(espioes)) expect(espiao).not.toHaveBeenCalled();
+    expect(m.log.linhas).toEqual([]);
+  });
+
+  it('★ NEAR-MISS: a dispatcher built WITHOUT the price task refuses it with ONE ERROR line (sem-processador), no throw, nothing read', async () => {
+    const m = comPreco(false);
+    const r = await m.rodar(PRECO_SKU);
+    expect(r).toEqual({ tipo: null, recusa: RECUSA_DO_LOTE.semProcessador });
+    expect(m.log.linhas).toEqual([
+      expect.objectContaining({
+        nivel: 'error',
+        meta: expect.objectContaining({ recusa: 'sem-processador', tipo: 'preco-sku', campos: '' }),
+      }),
+    ]);
+    expect(m.fake.operacoes).toBe(0);
+    expect(m.tarefaPreco).not.toHaveBeenCalled();
+  });
+
+  it('★ a price payload carrying a price (or any unknown key) ⇒ payload-invalido naming the tipo and the field, the task never called', async () => {
+    const m = comPreco(true);
+    const r = await m.rodar({ ...PRECO_SKU, preco: 99.9 });
+    expect(r).toEqual({ tipo: null, recusa: RECUSA_DO_LOTE.payloadInvalido });
+    expect(m.log.linhas.at(-1)).toMatchObject({
+      nivel: 'error',
+      meta: { recusa: 'payload-invalido', tipo: 'preco-sku' },
+    });
+    expect(JSON.stringify(m.log.linhas)).not.toContain('99.9');
+    expect(m.tarefaPreco).not.toHaveBeenCalled();
+  });
+
+  it('NEAR-MISS: an unknown tipo still ends with its ONE ERROR line (tipo-desconhecido), the price task bound or not', async () => {
+    for (const vinculado of [true, false]) {
+      const m = comPreco(vinculado);
+      const r = await m.rodar({ ...PRECO_SKU, tipo: 'preco-outro' });
+      expect(r).toEqual({ tipo: null, recusa: RECUSA_DO_LOTE.tipoDesconhecido });
+      expect(m.log.linhas).toHaveLength(1);
+      expect(m.log.linhas[0]).toMatchObject({ nivel: 'error', meta: { tipo: null } });
+      expect(m.tarefaPreco).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a price task’s throw is the queue’s retry: rethrown as it came', async () => {
+    const m = comPreco(true);
+    const erro = new Error('da tarefa de preço');
+    m.tarefaPreco.mockRejectedValueOnce(erro);
+    await expect(m.rodar(PRECO_SKU)).rejects.toBe(erro);
+  });
+
+  it('the queue’s union is the feed core’s plus the price task, and the feed core’s own union is unchanged', () => {
+    expect([...tipoTarefaFilaLotesAmazonSchema.options].sort()).toEqual(
+      [...Object.values(TIPO_TAREFA_LOTE_AMAZON), 'preco-sku', 'preco-pagina'].sort(),
+    );
+    expect(TIPO_TAREFA_FILA_LOTES_AMAZON.precoSku).toBe('preco-sku');
+    expect(tarefaFilaLotesAmazonSchema.parse(PRECO_SKU).tipo).toBe('preco-sku');
+    expect(tarefaLoteAmazonSchema.safeParse(PRECO_SKU).success).toBe(false);
+    for (const payload of Object.values(PAYLOADS)) {
+      expect(tarefaFilaLotesAmazonSchema.parse(payload)).toEqual(
+        tarefaLoteAmazonSchema.parse(payload),
+      );
+    }
+  });
+});
+
+describe('a price run’s page on the jobs queue (step 13, PR 13-e)', () => {
+  /** A valid `preco-pagina` payload: one page of one run. */
+  const PRECO_PAGINA = {
+    v: 1,
+    tipo: 'preco-pagina',
+    contaId: CONTA,
+    execucaoId: EXEC,
+    pagina: 4,
+  } as const;
+
+  /** The world above with the price page bound (or not) by the jobs root. */
+  function comPagina(vinculada: boolean) {
+    const m = mundo();
+    const paginaPreco = vi.fn(() => Promise.resolve({ acao: 'espiada-pagina' }));
+    const tarefaPreco = vi.fn(() => Promise.resolve({ acao: 'espiado-preco' }));
+    const deps = vinculada
+      ? { ...m.deps, paginaPreco, tarefaPrecoSku: tarefaPreco }
+      : { ...m.deps, tarefaPrecoSku: tarefaPreco };
+    return {
+      ...m,
+      paginaPreco,
+      tarefaPreco,
+      deps,
+      rodar: (d: unknown) => processarLoteAmazon(asDb(m.fake), d, deps),
+    };
+  }
+
+  it('★ preco-pagina ⇒ the BOUND page, with this dispatch’s db, the parsed payload and deps whole; neither the price task nor a feed handler', async () => {
+    const m = comPagina(true);
+    const r = await m.rodar(PRECO_PAGINA);
+    expect(r).toEqual({ tipo: 'preco-pagina', r: { acao: 'espiada-pagina' } });
+    expect(m.paginaPreco).toHaveBeenCalledTimes(1);
+    const [db, t, deps] = m.paginaPreco.mock.calls[0] as unknown as [unknown, unknown, unknown];
+    expect(db).toBe(asDb(m.fake));
+    expect(t).toEqual(PRECO_PAGINA);
+    expect(deps).toBe(m.deps);
+    expect(m.tarefaPreco).not.toHaveBeenCalled();
+    for (const espiao of Object.values(espioes)) expect(espiao).not.toHaveBeenCalled();
+    expect(m.log.linhas).toEqual([]);
+  });
+
+  it('★ NEAR-MISS: a dispatcher built WITHOUT the page refuses it with the price task’s ONE ERROR shape (sem-processador), no throw, nothing read', async () => {
+    const m = comPagina(false);
+    const r = await m.rodar(PRECO_PAGINA);
+    expect(r).toEqual({ tipo: null, recusa: RECUSA_DO_LOTE.semProcessador });
+    expect(m.log.linhas).toEqual([
+      expect.objectContaining({
+        nivel: 'error',
+        meta: expect.objectContaining({
+          recusa: 'sem-processador',
+          tipo: 'preco-pagina',
+          campos: '',
+        }),
+      }),
+    ]);
+    expect(m.fake.operacoes).toBe(0);
+    expect(m.paginaPreco).not.toHaveBeenCalled();
+    expect(m.tarefaPreco).not.toHaveBeenCalled();
+  });
+
+  it('★ the page payload is STRICT: an unknown key ⇒ payload-invalido naming the tipo and the field, the page never called', async () => {
+    const m = comPagina(true);
+    const r = await m.rodar({ ...PRECO_PAGINA, baixarPreco: true });
+    expect(r).toEqual({ tipo: null, recusa: RECUSA_DO_LOTE.payloadInvalido });
+    expect(m.log.linhas.at(-1)).toMatchObject({
+      nivel: 'error',
+      meta: { recusa: 'payload-invalido', tipo: 'preco-pagina' },
+    });
+    expect(m.paginaPreco).not.toHaveBeenCalled();
+  });
+
+  it('NEAR-MISS: the stock reconcile’s page payload, the same fields under its own tipo, still reaches the stock page, never the price one', async () => {
+    const m = comPagina(true);
+    await m.rodar({ ...PRECO_PAGINA, tipo: 'reconciliacao' });
+    expect(espioes.reconciliacao).toHaveBeenCalledTimes(1);
+    expect(m.paginaPreco).not.toHaveBeenCalled();
+  });
+
+  it('a page’s throw is the queue’s retry: rethrown as it came', async () => {
+    const m = comPagina(true);
+    const erro = new Error('da página de preço');
+    m.paginaPreco.mockRejectedValueOnce(erro);
+    await expect(m.rodar(PRECO_PAGINA)).rejects.toBe(erro);
+  });
+
+  it('the queue’s union holds the page; the feed core’s own union does not', () => {
+    expect(TIPO_TAREFA_FILA_LOTES_AMAZON.precoPagina).toBe('preco-pagina');
+    expect(tipoTarefaFilaLotesAmazonSchema.options).toContain('preco-pagina');
+    expect(tarefaFilaLotesAmazonSchema.parse(PRECO_PAGINA)).toEqual(PRECO_PAGINA);
+    expect(tarefaLoteAmazonSchema.safeParse(PRECO_PAGINA).success).toBe(false);
+    expect(tipoTarefaLoteAmazonSchema.options).not.toContain('preco-pagina');
   });
 });

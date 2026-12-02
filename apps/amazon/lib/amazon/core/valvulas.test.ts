@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { AmbienteAmazon } from '../env';
+import { PRECO_SO_VALIDACAO_ENV, lerPrecoSoValidacaoAmazon } from '../env';
 import { loggerEspiao } from '../testing/fixtures';
 import {
   CANARIO_ENV_AMAZON,
@@ -902,6 +903,23 @@ describe('the names: one valve and one list per flow, documented where the opera
     },
   );
 
+  it('★ (step 13, PR 13-d) the price preview flag sits BESIDE them: a BLANK line right after the last canary list in .env.example, a comment row in apphosting.yaml, commented in DEPLOY.md, never an env: row', () => {
+    const nome = PRECO_SO_VALIDACAO_ENV;
+    // Not a valve: `env.ts` reads it, so it is pinned here by its own name.
+    expect(NOMES).not.toContain(nome);
+    expect(nome).toMatch(/^AMAZON_[A-Z_]+$/);
+    expect(nome).not.toMatch(/(SECRET|PASSWORD|_TOKEN|PRIVATE_KEY|CERT_BASE64|ENC_KEY)$/);
+    expect(ENV_EXAMPLE.filter((l) => l.startsWith(`${nome}=`))).toEqual([`${nome}=`]);
+    expect(ENV_EXAMPLE[ENV_EXAMPLE.indexOf(`${CANARIO_ENV_AMAZON.agendamento}=`) + 1]).toBe(
+      `${nome}=`,
+    );
+    expect(APPHOSTING.some((l) => new RegExp(`^#\\s+${nome}\\b`).test(l))).toBe(true);
+    expect(APPHOSTING.some((l) => !l.trimStart().startsWith('#') && l.includes(nome))).toBe(false);
+    // The functions surface, where it is read: commented out, never live.
+    const deploy = linhasDe('../../../functions/DEPLOY.md');
+    expect(deploy.filter((l) => l.includes(`${nome}=`))).toEqual([`# ${nome}=1`]);
+  });
+
   it('apphosting.yaml declares none of them outside a comment — a baked `off` could override the console', () => {
     for (const nome of NOMES) {
       expect(
@@ -916,5 +934,72 @@ describe('the names: one valve and one list per flow, documented where the opera
     expect(FLUXOS).toEqual(['estoque', 'preco', 'nfe', 'agendamento']);
     expect(Object.values(MODO_AMAZON)).toEqual(['off', 'dry-run', 'on']);
     expect(CANARIO_TODOS).toBe('*');
+  });
+
+  it('★ the offline vitest config pins the switch, every valve, every canary list and the preview flag to "" (≡ unset for every reader), so a developer’s shell never reaches a test; a test’s own stub wins', () => {
+    const PINADOS = [...NOMES, PRECO_SO_VALIDACAO_ENV];
+    expect(new Set(PINADOS).size).toBe(10);
+    // Without the pin CI's shell has none of them (undefined), and a later flow
+    // added to the two maps reds here until it is pinned too.
+    for (const nome of PINADOS) expect(process.env[nome], nome).toBe('');
+    vi.stubEnv(VALVULA_ENV_AMAZON.preco, 'dry-run');
+    expect(process.env[VALVULA_ENV_AMAZON.preco]).toBe('dry-run');
+    vi.unstubAllEnvs();
+    expect(process.env[VALVULA_ENV_AMAZON.preco]).toBe('');
+  });
+
+  it('★ "" reads as UNSET in every reader (NEAR-MISS: "off" does not — a malformed canary list, an ignored flag, a switch logged as `off`)', () => {
+    expect(lerModo('')).toEqual(lerModo(undefined));
+    for (const tipo of new Set(Object.values(TIPO_DE_ALVO))) {
+      expect(lerCanario('', tipo), tipo).toEqual(lerCanario(undefined, tipo));
+    }
+    expect(lerPrecoSoValidacaoAmazon({ [PRECO_SO_VALIDACAO_ENV]: '' })).toEqual(
+      lerPrecoSoValidacaoAmazon({}),
+    );
+    expect(classificarValorDeChamadas('')).toBe(classificarValorDeChamadas(undefined));
+
+    const lista = lerCanario('off', TIPO_DE_ALVO.estoque);
+    expect(lista.tipo).toBe('lista');
+    expect(lista).toMatchObject({ malformadas: [1] });
+    expect(lerPrecoSoValidacaoAmazon({ [PRECO_SO_VALIDACAO_ENV]: 'off' }).leitura).toBe('ignorado');
+    expect(classificarValorDeChamadas('off')).toBe('off');
+    expect(classificarValorDeChamadas('off')).not.toBe(classificarValorDeChamadas(undefined));
+  });
+
+  it('NEAR-MISS: the emulator config pins NONE of them: there the setup and the functions emulator must see the real shell', () => {
+    const tasks = linhasDe('../../../vitest.tasks.config.ts').join('\n');
+    const env = /\benv:\s*\{([^}]*)\}/.exec(tasks)?.[1]?.trim();
+    expect(env).toBe("TZ: 'UTC'");
+    for (const nome of [...NOMES, PRECO_SO_VALIDACAO_ENV]) {
+      expect(tasks.includes(nome), nome).toBe(false);
+    }
+    // Anti-vacuity: the offline config's block does name them.
+    const offline = linhasDe('../../../vitest.config.ts').join('\n');
+    const envOffline = /\benv:\s*\{([^}]*)\}/.exec(offline)?.[1] ?? '';
+    for (const nome of [...NOMES, PRECO_SO_VALIDACAO_ENV]) {
+      expect(envOffline, nome).toContain(`${nome}: ''`);
+    }
+  });
+
+  it('NEAR-MISS: the emulator SETUP writes none of them either (its read-switch refusal reads the real shell): it sets only the Admin SDK’s project and database, never a computed name', () => {
+    const PINADOS = [...NOMES, PRECO_SO_VALIDACAO_ENV];
+    /** Every `process.env` name a code text assigns; a computed one is `<computado>`. */
+    const escritos = (codigo: string) =>
+      [...codigo.matchAll(/\bprocess\.env(?:\.(\w+)|\[[^\]]*\])\s*(?:\?\?|\|\||&&)?=(?!=)/g)].map(
+        (m) => m[1] ?? '<computado>',
+      );
+    const setup = linhasDe('../../../vitest.tasks.setup.ts')
+      .map((l) => l.replace(/^\s*(?:\/\/|\/\*\*?|\*\/?).*$/, ''))
+      .join('\n');
+    const nomes = escritos(setup);
+    expect([...nomes].sort()).toEqual(
+      expect.arrayContaining(['FIREBASE_DATABASE_ID', 'FIREBASE_PROJECT_ID']),
+    );
+    for (const nome of nomes) expect([...PINADOS, '<computado>'], nome).not.toContain(nome);
+    expect(setup).not.toMatch(/\bdelete\s+process\.env|Object\.assign\(\s*process\.env|stubEnv/);
+    // The scan's own edges: a computed assignment and `??=` are writes, a comparison is not.
+    expect(escritos("process.env[CHAVE] = '';")).toEqual(['<computado>']);
+    expect(escritos("process.env.AMAZON_CHAMADAS ??= '';")).toEqual(['AMAZON_CHAMADAS']);
+    expect(escritos("if (process.env.AMAZON_CHAMADAS === 'on') x();")).toEqual([]);
   });
 });

@@ -68,6 +68,13 @@ import {
  * full-scans and bills data scanned, so a "narrower" filtered query here would
  * be more expensive, not less. Do not "optimize" this into a `where`.
  *
+ * ## Projections: one field per document, and the lists are CLOSED
+ *
+ * Every read is projected to the one field the classification needs — see
+ * `CAMPOS_DO_CLIENTE`, `CAMPOS_DO_MIRROR` and `CAMPOS_DO_PEDIDO` below. An
+ * `orderML` doc is the whole ML order mirror (items, payments, shipping…) and a
+ * pedido carries its items map and histories, and none of that is read here.
+ *
  * ## Memory
  *
  * Two maps are held for the whole run: every cliente's `idMercadoLivre`, and one
@@ -79,6 +86,33 @@ import {
 const PAGE_SIZE = 300;
 /** Documents per `getAll` — Firestore accepts more, this keeps a request small. */
 const GET_ALL_CHUNK = 200;
+
+/**
+ * ⚠️ The three projections. Each list is CLOSED: a field the loop below reads
+ * but this list omits comes back as `undefined` — silently, with no error — and
+ * every row degrades to a plausible wrong verdict (`nao-carimbado`,
+ * `sem-buyer-id`, `pedido-sem-cliente`). Change a read, change its list; the
+ * suite pins each one with a near-miss that drops it.
+ *
+ * The gain is network transfer, deserialisation and wall-clock time inside the
+ * window. Whether a projection also lowers Enterprise read-unit billing is NOT
+ * measured — this repo's own scripts disagree about it (`2026-09-nfe-totais`
+ * says no) — so nothing here claims a billing saving.
+ *
+ * `doc.id`, `ref.path`, `ref.parent` and `snap.exists` are not fields: a
+ * projection leaves all four intact, including `exists: false` from `getAll`
+ * on a deleted pedido (the `pedido-ausente` verdict).
+ */
+/** `clientes`: only the ML id the reverse index is built from. */
+const CAMPOS_DO_CLIENTE = ['idMercadoLivre'] as const;
+/**
+ * `orderML`: only the buyer id. A dotted projection returns `buyer` as `{ id }`,
+ * and the read below uses the same path, so the two cannot drift.
+ */
+const CAMPO_BUYER_ID = 'buyer.id';
+const CAMPOS_DO_MIRROR = [CAMPO_BUYER_ID] as const;
+/** `pedidos` (via `getAll`): only the cliente link. */
+const CAMPOS_DO_PEDIDO = ['clientePedidoOuterRef'] as const;
 
 /** Page any query by document id — a stable cursor with bounded memory. */
 async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot[]> {
@@ -113,7 +147,9 @@ async function indexarClientes(ctx: MigrationContext): Promise<IndiceClientes> {
   const donosPorIdMl = new Map<string, string[]>();
   let n = 0;
 
-  for await (const docs of pagesByDocId(ctx.db.collection('clientes'))) {
+  for await (const docs of pagesByDocId(
+    ctx.db.collection('clientes').select(...CAMPOS_DO_CLIENTE),
+  )) {
     for (const doc of docs) {
       n += 1;
       // `identityValue`, not a raw read: `clienteSchema` permits `''` and a
@@ -148,17 +184,21 @@ async function indexarBuyerIds(ctx: MigrationContext): Promise<Map<string, unkno
   const porPedido = new Map<string, unknown[]>();
   let mirrors = 0;
 
-  for await (const docs of pagesByDocId(ctx.db.collectionGroup('orderML'))) {
+  for await (const docs of pagesByDocId(
+    ctx.db.collectionGroup('orderML').select(...CAMPOS_DO_MIRROR),
+  )) {
     for (const doc of docs) {
       mirrors += 1;
       const pedidoRef = doc.ref.parent.parent;
       // A collection group reaches every `orderML` anywhere; only the ones under
       // `pedidos` are this audit's subject.
       if (pedidoRef == null || pedidoRef.parent.id !== 'pedidos') continue;
-      const buyer = doc.get('buyer') as { id?: unknown } | null | undefined;
+      // A dotted `get` yields `undefined` when `buyer` is absent, null or not a
+      // map — the same `null` the former `doc.get('buyer')?.id` produced.
+      const buyerId: unknown = doc.get(CAMPO_BUYER_ID) ?? null;
       const lista = porPedido.get(pedidoRef.path);
-      if (lista) lista.push(buyer?.id ?? null);
-      else porPedido.set(pedidoRef.path, [buyer?.id ?? null]);
+      if (lista) lista.push(buyerId);
+      else porPedido.set(pedidoRef.path, [buyerId]);
     }
   }
 
@@ -191,7 +231,7 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   for (let i = 0; i < caminhos.length; i += GET_ALL_CHUNK) {
     const fatia = caminhos.slice(i, i + GET_ALL_CHUNK);
     const refs = fatia.map((p) => ctx.db.doc(p) as DocumentReference);
-    const snaps = await ctx.db.getAll(...refs);
+    const snaps = await ctx.db.getAll(...refs, { fieldMask: [...CAMPOS_DO_PEDIDO] });
 
     for (const snap of snaps) {
       docsScanned += 1;
@@ -278,7 +318,7 @@ function registrar(ctx: MigrationContext, row: ForkAuditRow): void {
 }
 
 if (isMainModule(import.meta.url)) {
-  await runMigration('ml-cliente-fork-audit', run);
+  await runMigration('ml-cliente-fork-audit', run, process.argv.slice(2), { reportOnly: true });
 }
 
-export { run };
+export { CAMPOS_DO_CLIENTE, CAMPOS_DO_MIRROR, CAMPOS_DO_PEDIDO, run };

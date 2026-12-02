@@ -84,6 +84,17 @@ NF-e write valve `AMAZON_MODO_NFE` (exactly `on`) and its canary list
 UNSET until W8 (below); `dry-run` reads Amazon's invoice status and logs what it
 WOULD send, never sending it.
 
+⚠️ **The anchor trigger stands outside the switch too** (master-plan step 9b).
+`onProdutoAmazonLinkChanged` makes no Amazon call, so the read switch does not
+gate it: deployed into a project, it fires on EVERY
+`produtos/{produtoId}/prodAmazon/{linkId}` write of that project — thousands a
+day once the stock and price flows send, each of their outcome write-backs
+returning before any read. On a create or delete of a counting link (a conta ref
+and a non-empty `sku`), a conta re-pointed or a `sku` filled or emptied, it
+writes that project's `produtos.integracoesComProduto`: on the link's produto
+and, for a variation child, on its root. It does NOT recompute the migrated
+arrays (an import fires no trigger): that is the window's anchor census (W11).
+
 ⚠️ **The Easy Ship scheduling queue has its own switch too** (master-plan step 15).
 `processAmazonEasyShipSchedule` books a Delivery-by-Amazon order's pickup — ONE
 `createScheduledPackageBulk`, after minting a Restricted Data Token — once Amazon
@@ -100,8 +111,9 @@ stay UNSET until W8. See "Easy Ship scheduling (step 15)" below.
 PR 12-c). `processAmazonListingsJob` sends a feed, polls its result, waits out a
 lost `createFeed` answer and runs the recoveries. Since step 12 (PR 12-f) its
 provider seam (`lib/amazon/feeds/destinosLote.ts`) holds the STOCK provider
-(`lib/amazon/estoque/provedorLoteEstoque.ts`); the price row stays `null` until
-step 13, so a price send ends `sem-provedor`. Any send ends at its fluxo's write
+(`lib/amazon/estoque/provedorLoteEstoque.ts`), and since step 13 (PR 13-f) the
+PRICE provider (`lib/amazon/preco/provedorLotePreco.ts`: the block batches a
+price run names). Any send ends at its fluxo's write
 valve first (`valvula-desligada` while the valve is unset), before any Firestore
 read. Every submission
 needs the read switch, the fluxo's write valve exactly `on` AND its canary list
@@ -112,6 +124,21 @@ first page, the feed backstop's adoption rung) enqueue onto it too, through the
 same stock root. Its one other producer is the App Hosting push receiver: a
 `FEED_PROCESSING_FINISHED` of THIS application's own `JSON_LISTINGS_FEED` becomes
 ONE named wake-up of the result handler (below).
+
+⚠️ **Price tasks ride this same handler** (master-plan step 13, PR 13-d): a
+`preco-sku` task sends ONE SKU's offer (`lib/amazon/preco/processarPreco.ts`),
+computed when it runs. No new function, no new queue and no new grant: its own
+producer (`src/agendadorEstoque.ts`) enqueues onto `processAmazonListingsJob`'s
+path. It reads the price valve `AMAZON_MODO_PRECO` FIRST (`off` ⇒ ZERO
+Firestore reads); a PATCH also needs the read switch and a hit of
+`AMAZON_CANARIO_PRECO`, and the preview flag below makes it a validation only.
+Since PR 13-e it also walks a price run's pages (`preco-pagina`), and since PR
+13-f the run's decision step names the run's block batches (`feed-enviar`, fluxo
+`preco`), sent like a stock feed and also behind the preview flag below. Since
+PR 13-g the apps/amazon App Hosting price routes enqueue onto it too (a manual
+push's `preco-sku` tasks, a price run's page 0), so this codebase deploys BEFORE
+that rollout (W9): an older handler drops a kind it does not know with one ERROR
+line, behind the route's own 200 or 202.
 
 ⚠️ **The stock queue has its own switch too** (master-plan step 12, PR 12-e1).
 `processAmazonStockPatch` sends ONE `patchListingsItem` of a SKU's available
@@ -139,8 +166,8 @@ stay UNSET until the window ramps the write valves, as for the other flows.
   declare it as `secrets:`, and **a declared secret that is missing fails the WHOLE
   deploy**, every function of the codebase included.
   `sweepAmazonExpirations`, (step 12) `sweepAmazonStock` and `reconcileAmazonStock`,
-  `onIntegracaoAmazonChanged` and `onNfeAprovadaAmazon` declare none: none of them calls
-  Amazon.
+  `onIntegracaoAmazonChanged`, `onNfeAprovadaAmazon` and (step 9b)
+  `onProdutoAmazonLinkChanged` declare none: none of them calls Amazon.
 - **Region match: `FUNCTIONS_REGION` equals `AMAZON_TASKS_REGION`.** Each queue
   (`filaLeituraAmazon`, since step 14 `processAmazonNfeUpload`, since step 15
   `processAmazonEasyShipSchedule`, since step 12a `processAmazonListingsJob`, and
@@ -168,9 +195,11 @@ stay UNSET until the window ramps the write valves, as for the other flows.
   `FUNCTIONS_REGION` this deploy exports; the preflight prints that reminder.
 - **The database is the NAMED `default`**, never the `(default)` sentinel, which
   fails every operation with `5 NOT_FOUND`. The conta trigger
-  `onIntegracaoAmazonChanged` listens on `integracao/{integracaoId}` and the NF-e
-  trigger `onNfeAprovadaAmazon` on `pedidos/{pedidoId}/nfev4/{nfeId}`, both in
-  that database: a trigger bound to `(default)` deploys fine and never fires, and
+  `onIntegracaoAmazonChanged` listens on `integracao/{integracaoId}`, the NF-e
+  trigger `onNfeAprovadaAmazon` on `pedidos/{pedidoId}/nfev4/{nfeId}` and the
+  anchor trigger `onProdutoAmazonLinkChanged` on
+  `produtos/{produtoId}/prodAmazon/{linkId}`, all three in that database: a
+  trigger bound to `(default)` deploys fine and never fires, and
   only `src/index.test.ts`'s offline pin guards it (the emulator serves any
   database).
   `build.mjs` inlines `FIREBASE_DATABASE_ID` (unset or blank → `default`) and the
@@ -260,6 +289,13 @@ stay UNSET until the window ramps the write valves, as for the other flows.
   grants can only be made once the deploy has created the queue, and with
   `TASKS_INVOKER_SA` set the deploy makes two of them itself; the act-as grant is
   always manual.
+- **(step 9b) The anchor trigger adds no API, secret, IAM grant, queue or index.**
+  Its remove lists the produto's `prodAmazon` partition, unfiltered and projected
+  (the listing the stock tick's staging measurement above already covers); a
+  root's remove also reads that root's children (keys only, ≤ 51) on the
+  `produtos (paiId ASC, nome ASC)` composite the manual stock and price routes
+  already need, and then each child's partition the same way. Firestore event
+  delivery is already a prerequisite of this codebase's two other triggers.
 
 ## Deploy
 
@@ -375,6 +411,14 @@ are local builds; neither deploys anything.
   (`gcloud scheduler jobs run <the job of reconcileAmazonStock> --location=<region>`): there is
   no force-all feed; a run already live just keeps going. Needs the `prodAmazon` walk index and
   the drift TTL above. Enqueues as the functions runtime SA, through `src/agendadorEstoque.ts`.
+  Since step 13 (PR 13-f) the same job then runs the DAILY PRICE step
+  (`lib/amazon/preco/backstopPreco.ts`) whatever the stock step's outcome (the first failure
+  rethrown after both): per active conta, the price feed's daily backstop — adoption only,
+  never a price run's re-kick and never a send. Its own gates, the read switch and then
+  `AMAZON_MODO_PRECO` (`off` while unset), are SILENT: zero reads and no line. Else one conta
+  query and, per active conta, at most one lease read, one record read (and create) and one
+  adoption rung, and ONE line per conta; then one summary line. When both steps fail, the
+  stock failure is rethrown and the price one leaves ONE ERROR line (its class only).
 - **`onIntegracaoAmazonChanged`** — `onDocumentWritten` (Firestore) on
   `integracao/{integracaoId}`, master-plan step 20: the codebase's FIRST Firestore trigger,
   and the FOURTH on that path (Mercado Livre, Shopee, Loja Integrada; plus `apps/functions`'
@@ -390,6 +434,27 @@ are local builds; neither deploys anything.
   field names, never a value. `database` **`default`**, `retry: true`, **no secrets**, no
   `invoker`, no Amazon call, no per-function `region:`. ⚠️ Outside both INERT switches
   (above).
+- **`onProdutoAmazonLinkChanged`** — `onDocumentWritten` (Firestore) on
+  `produtos/{produtoId}/prodAmazon/{linkId}`, master-plan step 9b: the codebase's THIRD
+  Firestore trigger. Keeps the Amazon half of `produtos.integracoesComProduto` (bare conta
+  ids) in step with the link docs, through the shared core `@delfrance/data/admin/produtos`
+  and the app's one binding (`lib/amazon/ancora/integracoesComProdutoAmazon.ts`). A link
+  COUNTS when its `contaAmazonOuterRef` reads as a conta and its `sku` is a non-empty string;
+  no status field is read. The decision comes from the payload alone: every write that moves
+  no membership (every stock and price outcome write-back, a status field, the conta ref
+  rewritten between its equal forms) costs ZERO reads and ZERO writes. Otherwise ONE masked
+  read of the produto (`paiId`): no document ⇒ nothing written; else the ADDS first, tier 0
+  (`arrayUnion` on the produto, then on a variation child's root), then the CHECKS, tier 1,
+  each inside the core's guarded write: the produto's anchor read masked (not holding the
+  conta ⇒ keep), the conta's `tipo` read masked (another channel's conta ⇒ keep: this
+  trigger never strips another channel's entry), then the produto's `prodAmazon` partition
+  — for a ROOT its whole family, ≤ 50 children, "keep" past that bound. It writes ONLY
+  that one array key, never a link doc, a conta or another produto field. One
+  `evento: 'ancora'` line per arm and produto written (`acao`, `alvo`, `produtoId`, the
+  outcome, the conta), never a link id, a SKU, an ASIN or a name; WARNING exactly for an add that wrote
+  nothing (a link written before its produto document is never anchored). `database`
+  **`default`**, `retry: true`, **no secrets**, no `invoker`, no Amazon call, no
+  per-function `region:`. ⚠️ Outside the read switch (above).
 
 - **`processAmazonNfeUpload`** — `onTaskDispatched` (Cloud Tasks queue), master-plan step
   14: the NF-e upload of a Delivery-by-Amazon order, one dispatch per step of an upload
@@ -450,9 +515,14 @@ maxDispatchesPerSecond: 1 }` — concurrency 1 orders this queue's avisos and
   `src/index.test.ts`); `secrets: AMAZON_LWA_CLIENT_SECRET`. Enqueued by ITSELF
   through `src/agendadorEstoque.ts` (the functions runtime SA: the poll rungs,
   the uncertain wait, the recoveries, a turned-away batch's wait) and by the App
-  Hosting push receiver's `FEED_PROCESSING_FINISHED` wake-up (the App Hosting
-  runtime SA). Writes `feedsAmazon` (the record) and `feedsAmazonEmCurso` (the
-  lease), both Admin-only, plus avisos through the shared seam.
+  Hosting push receiver's `FEED_PROCESSING_FINISHED` wake-up and, since PR 13-g,
+  its price routes (a manual push's `preco-sku` tasks, a price run's page 0; the
+  App Hosting runtime SA). Writes `feedsAmazon` (the record) and `feedsAmazonEmCurso` (the
+  lease), both Admin-only, plus avisos through the shared seam. Since step 13
+  (PR 13-d) it also dispatches `preco-sku`, the price task (P0–P11: the price
+  valve first, ONE live read, at most ONE offer PATCH after a write-ahead
+  `incerto` record, the outcome `envioPrecoAmazon` on the link docs, ONE check
+  900 s later), whose own enqueues come back through `src/agendadorEstoque.ts`.
 - **`processAmazonStockPatch`** — `onTaskDispatched` (Cloud Tasks queue),
   master-plan step 12 (PR 12-e1): ONE SKU of one conta per task, identities
   only (`lib/amazon/estoque/processarEstoque.ts`, P0–P10): the stock valve read
@@ -682,7 +752,8 @@ below stays COMMENTED OUT until the window:**
 # ~3-minute status lag most likely submits the NF-e again — wait ~5 minutes, or
 # for the aviso to change. This copy stops THIS codebase's producers (the
 # trigger, the task's re-enqueues); the App Hosting copy stops only that
-# backend's (the receiver, the re-drive, since step 12 the manual stock push).
+# backend's (the receiver, the re-drive, since step 12 the manual stock push,
+# since step 13 the price routes).
 # ⚠️ Since step 15 it ALSO stops every
 # Easy Ship scheduling enqueue of this codebase (the acceptance entry, the
 # import entry, the scheduling task's own re-enqueues), with NO sweep behind it:
@@ -694,7 +765,9 @@ below stays COMMENTED OUT until the window:**
 # so a feed's chain ends where the valve refused it; in App Hosting the push
 # receiver's `FEED_PROCESSING_FINISHED` wake-up (one WARNING
 # `feed-nao-enfileirado`, 200, nothing persisted: the feed's own poll chain still
-# reads it). ⚠️ Since step 12 it ALSO stops every stock-queue enqueue of this
+# reads it) and, since step 13, the price routes' enqueues (the manual price
+# push answers its listings `nao-tentado`; a price run's start answers 503
+# `fila-desligada`, nothing claimed). ⚠️ Since step 12 it ALSO stops every stock-queue enqueue of this
 # codebase (the stock task's read-back and its 429 pause), with NO sweep behind
 # it: the task names each loss in its WARNING dispatch line, and a refused pause
 # falls back to the queue's own retry (one attempt spent). The stock tick's
@@ -738,7 +811,13 @@ below stays COMMENTED OUT until the window:**
 # daily reconcile and the stock feed's recoveries enqueue the stock ones. Since
 # step 12 the stock pair is ALSO read by `processAmazonStockPatch` on every
 # dispatch, FIRST (the valve line; `off` reads nothing else), its canary keyed
-# `<contaId>:<sku>`; a feed still needs the list exactly `*`. The stock VALVE
+# `<contaId>:<sku>`; a feed still needs the list exactly `*`. Since step 13 the
+# price pair is ALSO read by `processAmazonListingsJob`'s price task
+# (`preco-sku`) on every dispatch, FIRST (`off` reads nothing else), its canary
+# keyed `<contaId>:<sku>`; since PR 13-f the price VALVE `AMAZON_MODO_PRECO` also
+# gates the daily price step of `reconcileAmazonStock` before any read (`off`
+# reads nothing and logs nothing; `dry-run` or `on` adopts a stuck price feed),
+# and the preview flag below reaches a price feed's own send. The stock VALVE
 # also gates the five-minute stock tick `sweepAmazonStock` (PR 12-e2), the
 # daily reconcile `reconcileAmazonStock` and each stock feed recovery (PR 12-f),
 # before any read: `off` (and so unset or unrecognised) reads nothing; `dry-run`
@@ -758,6 +837,17 @@ below stays COMMENTED OUT until the window:**
 # AMAZON_CANARIO_PRECO=
 # AMAZON_CANARIO_NFE=
 # AMAZON_CANARIO_AGENDAMENTO=
+# The price task's VALIDATION-PREVIEW flag (step 13; FUNCTIONS ONLY: App Hosting
+# never reads it). Exactly `1` turns every price PATCH into a
+# `VALIDATION_PREVIEW`: Amazon validates it and persists nothing, and the task
+# writes no outcome and enqueues no check. With `on` + `*` it reads `dry-run`
+# (ERROR `validacao-com-todos`: a feed has no preview), so set it ONLY with a
+# canary LIST, never with `*`. Anything else is off — the PATCH is then REAL —
+# and a set value other than `1` (`true`, `0`, spaces) writes one WARNING per
+# price task, page and batch dispatch: check a task's or page's dispatch line
+# `previa` (a batch's WARNING is its own `feed-valvula` line). Set only in the
+# migration window, and REMOVED (a redeploy) once the preview is read.
+# AMAZON_PRECO_SO_VALIDACAO=1
 ```
 
 ⚠️ The scheduled functions are deployed either way — a variable only decides
@@ -849,7 +939,10 @@ And the same two onto `processAmazonListingsJob` (step 12a), each needing
   `src/agendadorEstoque.ts`;
 - the **App Hosting runtime service account** — the push receiver
   (`POST /api/webhooks/amazon`), whose `FEED_PROCESSING_FINISHED` wake-up is its
-  SECOND producer (through `lib/firebase/filaLeitura.ts`, beside the reads one).
+  SECOND producer (through `lib/firebase/filaLeitura.ts`, beside the reads one),
+  and since PR 13-g the price routes (`POST /api/marketplace/amazon/enviar-precos`:
+  one named `preco-sku` task per SKU; `POST /api/marketplace/amazon/atualizar-precos`:
+  a price run's page 0 or a stalled run's re-kick), through the same root.
 
 And the same two onto `processAmazonStockPatch` (step 12):
 
@@ -916,7 +1009,9 @@ gcloud tasks queues add-iam-policy-binding filaLeituraAmazon \
 # `enfileiramento-falhou` with its cursor kept; the manual stock push route
 # answers 500 after one ERROR line naming the SDK class and code, the error
 # sanitized of the answered body - only a selection that passes every check of
-# the route reaches that enqueue).
+# the route reaches that enqueue; the manual price push route answers the same
+# way, and a price run's start closes that run `falhou` and answers 503
+# `enfileiramento-incerto`).
 gcloud iam service-accounts add-iam-policy-binding <enqueuing-sa> \
   --project=<project-id> \
   --member="serviceAccount:<enqueuing-sa>" \
@@ -1147,3 +1242,21 @@ flipped:
    line, and `sincronizacaoEstoqueAmazon` holds no document: the gate reads and
    writes nothing in Firestore. The collection-group index
    `estoques (depositoOuterRef, ultimaModificacao, __name__)` is READY.
+10. (step 9b) The anchor trigger is bound to the NAMED database:
+
+    ```bash
+    gcloud eventarc triggers list --location=<FUNCTIONS_REGION> --project <project-id>
+    # expect a trigger for onprodutoamazonlinkchanged,
+    # event type google.cloud.firestore.document.v1.written,
+    # filtered to database 'default' + the produtos/*/prodAmazon/* document path
+    ```
+
+    That listing is the whole check in PRODUCTION: a hand-written link there would
+    be a real produto's anchor. On STAGING only, with the operator's OK: under a
+    throwaway produto, create a `prodAmazon` doc with
+    `contaAmazonOuterRef: documents/integracao/<a made-up id with no document>` and
+    a `sku`; the made-up id appears in that produto's `integracoesComProduto`, with
+    ONE INFO `[amazon] onProdutoAmazonLinkChanged` line `acao: add`. Delete the doc:
+    the id leaves (`acao: check`, `removido: true`). Then delete the throwaway
+    produto. ⚠️ Deploy this codebase to staging BEFORE creating the links a staging
+    verification uses: a link written before the deploy never fires again.

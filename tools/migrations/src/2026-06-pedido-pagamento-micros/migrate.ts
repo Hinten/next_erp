@@ -21,6 +21,7 @@ import {
   transformPedido,
   type DocTransform,
 } from './transform';
+import { classificarPagamento } from './predicate';
 import { emptyStats, formatReport, record as recordShape, type ShapeStats } from './shapeReport';
 
 /**
@@ -57,8 +58,10 @@ async function applyTransform(
   return changed;
 }
 
-/** Page a collection by document id — a stable cursor with bounded memory. */
-async function* pagesByDocId(coll: CollectionReference): AsyncGenerator<QueryDocumentSnapshot[]> {
+/** Page a collection or a collection group by document id — a stable cursor with bounded memory. */
+async function* pagesByDocId(
+  coll: CollectionReference | Query,
+): AsyncGenerator<QueryDocumentSnapshot[]> {
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
     let q: Query = coll.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
@@ -71,6 +74,51 @@ async function* pagesByDocId(coll: CollectionReference): AsyncGenerator<QueryDoc
   }
 }
 
+/**
+ * BOTH pagamento subcollections. Legacy Flutter wrote the SINGULAR `pagamento`;
+ * this app writes the PLURAL `pagamentos` (`pagamentoMeta.collectionPath`).
+ * Walking only one silently skips every document written by the other — and a
+ * clean report would then be read as "pagamento datetimes are canonical" when
+ * half of them were never looked at.
+ */
+const NOMES_PAGAMENTO = ['pagamento', 'pagamentos'] as const;
+
+/**
+ * Every pagamento of one name that the old per-pedido walk would have reached,
+ * as ONE collection-group key walk instead of a subcollection read per pedido.
+ *
+ * The per-pedido shape cost 2 sequential round trips per pedido over the whole
+ * corpus — issued for every pedido, paid or not — and neither per-parent read
+ * had a declared index behind it on Enterprise. Each group walk rides its
+ * declared COLLECTION_GROUP `__name__ ASC` index (`key-walks.json`), so the
+ * cost is one page round trip per 300 pagamentos, independent of the pedido
+ * count. The group reaches the whole database, so {@link classificarPagamento}
+ * re-imposes the old scope exactly: a root `pedidos/{id}/<nome>/{pagId}` under a
+ * pedido the pedidos walk saw. Orphans and other parents are counted and
+ * printed, never converted — the old walk never reached them.
+ */
+async function* pagamentosDePedidos(
+  ctx: MigrationContext,
+  nome: (typeof NOMES_PAGAMENTO)[number],
+  pedidosVistos: ReadonlySet<string>,
+): AsyncGenerator<QueryDocumentSnapshot> {
+  let orfaos = 0;
+  let fora = 0;
+  for await (const docs of pagesByDocId(ctx.db.collectionGroup(nome))) {
+    for (const doc of docs) {
+      const escopo = classificarPagamento(doc.ref.path, nome, pedidosVistos);
+      if (escopo === 'pedido') yield doc;
+      else if (escopo === 'orfao') orfaos += 1;
+      else fora += 1;
+    }
+  }
+  // eslint-disable-next-line no-console
+  console.log(
+    `[pedido-pagamento-micros] ${nome}: ${orfaos} under a pedido id the pedidos walk did not ` +
+      `see (orphan — left as-is), ${fora} outside pedidos/{id} (not this backfill's) — not converted`,
+  );
+}
+
 /** `--report-only`: classify every datetime field, write nothing, print a table. */
 async function runReport(ctx: MigrationContext): Promise<MigrationSummary> {
   const porCampo = new Map<string, ShapeStats>();
@@ -80,10 +128,12 @@ async function runReport(ctx: MigrationContext): Promise<MigrationSummary> {
     recordShape(s, valor);
   };
   let docsScanned = 0;
+  const pedidosVistos = new Set<string>();
 
   for await (const docs of pagesByDocId(ctx.db.collection('pedidos'))) {
     for (const doc of docs) {
       docsScanned += 1;
+      pedidosVistos.add(doc.id);
       const data = doc.data() as Record<string, unknown>;
       for (const f of PEDIDO_FIELDS) anota(`pedido.${f}`, data[f]);
 
@@ -92,25 +142,24 @@ async function runReport(ctx: MigrationContext): Promise<MigrationSummary> {
         const bloco = frete as Record<string, unknown>;
         for (const f of FRETE_FIELDS) anota(`pedido.freteInicial.${f}`, bloco[f]);
       }
+    }
+  }
 
-      for (const nome of ['pagamento', 'pagamentos'] as const) {
-        const pagSnap = await doc.ref.collection(nome).get();
-        for (const pag of pagSnap.docs) {
-          docsScanned += 1;
-          const pagData = pag.data() as Record<string, unknown>;
-          for (const f of PAGAMENTO_FIELDS) anota(`${nome}.${f}`, pagData[f]);
+  for (const nome of NOMES_PAGAMENTO) {
+    for await (const pag of pagamentosDePedidos(ctx, nome, pedidosVistos)) {
+      docsScanned += 1;
+      const pagData = pag.data() as Record<string, unknown>;
+      for (const f of PAGAMENTO_FIELDS) anota(`${nome}.${f}`, pagData[f]);
 
-          // Report-only: the backfill never converts `cheque.bomPara`. Legacy could
-          // not persist a non-null one (its save cast the form's int `as String`
-          // and threw), so anything counted here was written out of band — and an
-          // offset-less ISO value would read 3h early. The CHECK line says which.
-          // `reportOnly`: a refused value here must not STOP the backfill it is not
-          // part of.
-          const cheque = pagData.cheque;
-          if (cheque != null && typeof cheque === 'object') {
-            anota(`${nome}.cheque.bomPara`, (cheque as Record<string, unknown>).bomPara, true);
-          }
-        }
+      // Report-only: the backfill never converts `cheque.bomPara`. Legacy could
+      // not persist a non-null one (its save cast the form's int `as String`
+      // and threw), so anything counted here was written out of band — and an
+      // offset-less ISO value would read 3h early. The CHECK line says which.
+      // `reportOnly`: a refused value here must not STOP the backfill it is not
+      // part of.
+      const cheque = pagData.cheque;
+      if (cheque != null && typeof cheque === 'object') {
+        anota(`${nome}.cheque.bomPara`, (cheque as Record<string, unknown>).bomPara, true);
       }
     }
   }
@@ -132,29 +181,30 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 
   let docsScanned = 0;
   let docsChanged = 0;
+  // The ids the pedidos walk saw — the scope of the pagamento group walks
+  // below (one short string per pedido; ~tens of MB at production size).
+  const pedidosVistos = new Set<string>();
 
-  // pedidos (top-level + embedded frete/itens) and each one's pagamento
-  // subcollection. The Admin SDK doesn't cascade, so paginate by document id.
+  // pedidos (top-level + embedded frete/itens). The Admin SDK doesn't cascade,
+  // so paginate by document id.
   for await (const docs of pagesByDocId(ctx.db.collection('pedidos'))) {
     for (const doc of docs) {
       docsScanned += 1;
+      pedidosVistos.add(doc.id);
       const data = doc.data() as Record<string, unknown>;
       if (await applyTransform(ctx, doc.ref, data, transformPedido)) docsChanged += 1;
+    }
+  }
 
-      // BOTH pagamento subcollections. Legacy Flutter wrote the SINGULAR
-      // `pagamento`; this app writes the PLURAL `pagamentos`
-      // (`pagamentoMeta.collectionPath`). Walking only one silently skips every
-      // document written by the other — and a clean report would then be read as
-      // "pagamento datetimes are canonical" when half of them were never looked
-      // at. Both are small per-pedido subcollections, so a single get each is fine.
-      for (const nome of ['pagamento', 'pagamentos'] as const) {
-        const pagSnap = await doc.ref.collection(nome).get();
-        for (const pag of pagSnap.docs) {
-          docsScanned += 1;
-          const pagData = pag.data() as Record<string, unknown>;
-          if (await applyTransform(ctx, pag.ref, pagData, transformPagamento)) docsChanged += 1;
-        }
-      }
+  // Each pedido's pagamento / pagamentos documents, as two collection-group
+  // key walks scoped back to pedidos/{id} (see pagamentosDePedidos). The write
+  // per document is the same blind batched update as before; only the log
+  // order changes — pagamentos now follow ALL pedidos instead of each one.
+  for (const nome of NOMES_PAGAMENTO) {
+    for await (const pag of pagamentosDePedidos(ctx, nome, pedidosVistos)) {
+      docsScanned += 1;
+      const pagData = pag.data() as Record<string, unknown>;
+      if (await applyTransform(ctx, pag.ref, pagData, transformPagamento)) docsChanged += 1;
     }
   }
 
@@ -172,8 +222,10 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration('pedido-pagamento-micros', run).catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
+  runMigration('pedido-pagamento-micros', run, process.argv.slice(2), { reportOnly: true }).catch(
+    (err: unknown) => {
+      console.error(err);
+      process.exitCode = 1;
+    },
+  );
 }

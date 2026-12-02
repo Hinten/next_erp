@@ -16,8 +16,8 @@ import { defineAdminCollection } from '../defineAdminCollection';
  *
  * ⚠️ Every part carries `expiraEm` (a real `Date`, required by the schema); the
  * TTL policy on the `divergenciasPrecoAmazon` group is a `TTL_POLICIES` row
- * plus its `fieldOverrides` entry in `firestore.indexes.json`. Declared ahead
- * of its writer: nothing writes here yet.
+ * plus its `fieldOverrides` entry in `firestore.indexes.json`. Its one writer
+ * is the Amazon app's parts module, `apps/amazon/lib/amazon/preco/divergenciasPrecoFirestore.ts`.
  *
  * Same admin-only / default-deny posture as the parent run.
  */

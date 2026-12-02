@@ -5,7 +5,7 @@
     {
       "source": ".deploy/whatsapp-functions",
       "codebase": "whatsapp",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs whatsapp",
         "node apps/whatsapp/functions/scripts/prepare-deploy.mjs"

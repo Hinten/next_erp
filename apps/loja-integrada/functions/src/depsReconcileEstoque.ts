@@ -1,6 +1,8 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 
+import { lerPrecosPorIdLi } from '@delfrance/integrations-loja-integrada';
+
 import type { DepsReconcileEstoqueLi } from '../../lib/lojaIntegrada/estoque/reconcile/despachoReconcile';
 import { criarAgendadorReconcileEstoqueLiDoAmbiente } from './agendador';
 import { criarAgendadorEstoqueLiDoAmbiente } from './agendadorEstoque';
@@ -12,8 +14,8 @@ import { criarAgendadorEstoqueLiDoAmbiente } from './agendadorEstoque';
  * and the producer.
  *
  * - `ambiente`: the process environment, passed whole and LIVE: the stock valve, the cap, the store
- *   list's page size and — by the store phase's context loader, as its first act — the read switch
- *   are read from it. `lib/` never names the process environment (`estrutura.test.ts`).
+ *   list's page size, the price valve and the clear's forma (PR 13-f1, `armasReconcile.ts`) and — by
+ *   the store phase's context loader, as its first act — the read switch are read from it. `lib/` never names the process environment (`estrutura.test.ts`).
  * - `agoraMs`: the one clock, in ms — the slice's budget (measured from `inicioMs`), the lease and
  *   every stamp of the run.
  * - `inicioMs`: when THIS slice began, stamped by the queue's handler as its FIRST statement.
@@ -29,6 +31,10 @@ import { criarAgendadorEstoqueLiDoAmbiente } from './agendadorEstoque';
  * - `logger`: the slice's one sink (`firebase-functions/v2`), ids and counts only.
  * - `tentativa`, `idTarefa`: the Cloud Tasks attempt (0-based) and the task id, for the last-attempt
  *   rule and the store calls' lines.
+ * - `lerPrecosPorIdLi`: the by-id price read of the nightly's `li-preco` (step 13, PR 13-f2) — the
+ *   package's own function; the store is reached only through the client the context loader
+ *   builds. Absent, the slice would read no price from the store (ONE WARNING per run), so
+ *   `depsReconcileEstoque.test.ts` pins it by identity.
  *
  * No `fetch` seam: the package's client uses the runtime's own.
  */
@@ -51,5 +57,6 @@ export function depsDeReconcileEstoqueLi(registro: {
     agendador: criarAgendadorReconcileEstoqueLiDoAmbiente,
     agendadorEstoque: criarAgendadorEstoqueLiDoAmbiente,
     logger,
+    lerPrecosPorIdLi,
   };
 }

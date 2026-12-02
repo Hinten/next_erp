@@ -21,6 +21,7 @@ import {
   criarCenso,
   type DependenciasDoCenso,
 } from './migrate';
+import { linhaDeOutrosCanaisPulados } from './opcoes';
 import { CLASSE, censar, produtosDosVinculosLi, type VinculoLido } from './transform';
 
 /**
@@ -198,11 +199,22 @@ interface Linha {
   readonly b: unknown;
 }
 
-/** A `writer` that fails the test on ANY access: the census never writes through it. */
+/**
+ * A `writer` that fails the test on any access but one: the census never writes
+ * through it. Its guarded adds commit in their own transactions and are only
+ * COUNTED on it (`registrarCommitExterno`), so the runner's `done` line and an
+ * `aborted` record report what landed; `registrados` holds that count.
+ */
+let registrados = 0;
 const writerProibido = new Proxy(
   {},
   {
     get(_alvo, prop) {
+      if (prop === 'registrarCommitExterno') {
+        return (n = 1) => {
+          registrados += n;
+        };
+      }
       throw new Error(`o censo tocou o writer (${String(prop)})`);
     },
   },
@@ -537,14 +549,88 @@ describe('dry run and --report-only', () => {
     expect(saida.join('\n')).toContain('GATE li: ausente=2 campo-invalido=1');
   });
 
-  it('log hygiene: contas by id only; no name or SKU reaches a row or a log line', async () => {
-    const { ctx, linhas } = contexto(mundo(), { apply: true });
+  it.each([[{}], [{ apply: true }]])(
+    'log hygiene: contas by id only; no name or SKU reaches a row or a log line (%j)',
+    async (modo) => {
+      const { ctx, linhas } = contexto(mundo(), modo);
+      await criarCenso(nucleoEspiao().deps)(ctx);
+      const tudo = JSON.stringify(linhas) + saida.join('\n');
+      expect(tudo).not.toContain('NOME-SECRETO');
+      expect(tudo).not.toContain('SKU-SECRETO');
+      expect(saida.join('\n')).toContain('li conta=A vinculos-que-contam=4');
+      expect(saida.join('\n')).toContain('li conta=B vinculos-que-contam=1');
+    },
+  );
+});
+
+describe('read 4 is optional: never under --apply, skipped on request', () => {
+  const leiturasPorProduto = (m: MundoFake) =>
+    m.leituras.filter((l) => l.tipo === 'colecao' && l.caminho.startsWith('produtos/'));
+  const ehOutroCanal = (l: Linha) => /^(ml|shopee)-/.test(String(l.b));
+
+  it('--apply queries none of the three subcollections, and says the cross-check was not read', async () => {
+    const m = mundo();
+    const { ctx, linhas } = contexto(m, { apply: true });
     await criarCenso(nucleoEspiao().deps)(ctx);
-    const tudo = JSON.stringify(linhas) + saida.join('\n');
-    expect(tudo).not.toContain('NOME-SECRETO');
-    expect(tudo).not.toContain('SKU-SECRETO');
-    expect(saida.join('\n')).toContain('li conta=A vinculos-que-contam=4');
-    expect(saida.join('\n')).toContain('li conta=B vinculos-que-contam=1');
+    expect(leiturasPorProduto(m)).toEqual([]);
+    expect(linhas.filter(ehOutroCanal)).toEqual([]);
+    expect(saida).toContain(linhaDeOutrosCanaisPulados('apply'));
+  });
+
+  it.each([[{}], [{ reportOnly: true }]])(
+    '--sem-outros-canais skips it on a dry run or --report-only (%j)',
+    async (modo) => {
+      const m = mundo();
+      await criarCenso(nucleoEspiao().deps, { semOutrosCanais: true })(contexto(m, modo).ctx);
+      expect(leiturasPorProduto(m)).toEqual([]);
+      expect(saida).toContain(linhaDeOutrosCanaisPulados('sem-outros-canais'));
+      // The gate is still judged and printed.
+      expect(saida.join('\n')).toContain('GATE li: ausente=2 campo-invalido=1');
+    },
+  );
+
+  it('⚠️ NEAR-MISS: without the flag a dry run reads it and prints no NAO-AVALIADO line', async () => {
+    const m = mundo();
+    await criarCenso(nucleoEspiao().deps)(contexto(m).ctx);
+    expect(leiturasPorProduto(m)).toHaveLength(6 * 3);
+    expect(saida.some((l) => l.startsWith('OUTROS-CANAIS'))).toBe(false);
+  });
+
+  it('skipping it changes no li-* row, no gate and no plan; only the ml-*/shopee-* rows go', async () => {
+    const lido = contexto(mundo());
+    const pulado = contexto(mundo());
+    const resumoLido = await criarCenso(nucleoEspiao().deps)(lido.ctx);
+    const textoLido = saida.splice(0).join('\n');
+    const resumoPulado = await criarCenso(nucleoEspiao().deps, { semOutrosCanais: true })(
+      pulado.ctx,
+    );
+    const textoPulado = saida.join('\n');
+
+    // Not vacuous: the read run really has other-channel rows to lose.
+    expect(lido.linhas.filter(ehOutroCanal).length).toBeGreaterThan(0);
+    expect(pulado.linhas.filter(ehOutroCanal)).toEqual([]);
+    expect(pulado.linhas).toEqual(lido.linhas.filter((l) => !ehOutroCanal(l)));
+    expect(resumoPulado.docsChanged).toBe(resumoLido.docsChanged);
+    const gate = (t: string) => t.split('\n').filter((l) => l.startsWith('GATE li:'));
+    expect(gate(textoPulado)).toEqual(gate(textoLido));
+    expect(gate(textoLido)).toHaveLength(1);
+  });
+
+  it('--apply adds the same pairs whether or not the dry run before it read the other channels', async () => {
+    const { deps, chamadas } = nucleoEspiao();
+    await criarCenso(deps, { semOutrosCanais: false })(contexto(mundo(), { apply: true }).ctx);
+    const comFlag = nucleoEspiao();
+    await criarCenso(comFlag.deps, { semOutrosCanais: true })(
+      contexto(mundo(), { apply: true }).ctx,
+    );
+    expect(chamadas.map((c) => [c.produtoId, c.contaId])).toEqual([
+      ['p1', 'A'],
+      ['p2', 'B'],
+    ]);
+    expect(comFlag.chamadas.map((c) => [c.produtoId, c.contaId])).toEqual([
+      ['p1', 'A'],
+      ['p2', 'B'],
+    ]);
   });
 });
 
@@ -553,6 +639,7 @@ describe('--apply', () => {
     const m = mundo();
     const { deps, chamadas, sobreviventes } = nucleoEspiao();
     const { ctx, linhas } = contexto(m, { apply: true });
+    const registradosAntes = registrados;
     const resumo = await criarCenso(deps)(ctx);
 
     expect(chamadas.map((c) => [c.produtoId, c.contaId]).sort()).toEqual([
@@ -577,7 +664,8 @@ describe('--apply', () => {
     expect(resumo.docsChanged).toBe(2);
     const texto = saida.join('\n');
     expect(texto).toContain('adicionados=2 divergentes=0');
-    expect(texto).toContain('o "0 writes" abaixo é esperado');
+    expect(texto).toContain('o GATE li deve ler 0 0');
+    expect(registrados - registradosAntes).toBe(2);
   });
 
   it('a core false is a divergente row, never a change', async () => {
@@ -608,7 +696,14 @@ describe('--apply', () => {
         throw erro;
       },
     };
-    await expect(criarCenso(deps)(contexto(mundo(), { apply: true }).ctx)).rejects.toBe(erro);
+    const { ctx, linhas } = contexto(mundo(), { apply: true });
+    await expect(criarCenso(deps)(ctx)).rejects.toBe(erro);
+    // Both gaps' produtos started in the first round; both threw, both have their row.
+    expect(linhas.filter((l) => l.b === 'falhou').map((l) => l.path)).toEqual([
+      'produtos/p1',
+      'produtos/p2',
+    ]);
+    expect(linhas.some((l) => l.field === 'aplicado')).toBe(false);
   });
 
   it("one produto's contas run in sequence, never at once, and every one of them runs", async () => {
@@ -654,7 +749,13 @@ describe('--apply', () => {
     return m;
   }
 
-  it('at most CONCORRENCIA produtos at once, in the per-produto reads and in the adds', async () => {
+  it('at most CONCORRENCIA produtos at once in the per-produto reads (dry run)', async () => {
+    const m = mundoDeLacunas(CONCORRENCIA * 2 + 3);
+    await criarCenso(nucleoEspiao().deps)(contexto(m).ctx);
+    expect(m.picoDeProdutosLidos).toBe(CONCORRENCIA);
+  });
+
+  it('at most CONCORRENCIA produtos at once in the adds', async () => {
     const m = mundoDeLacunas(CONCORRENCIA * 2 + 3);
     let emVoo = 0;
     let pico = 0;
@@ -669,11 +770,16 @@ describe('--apply', () => {
       },
     };
     await criarCenso(deps)(contexto(m, { apply: true }).ctx);
-    expect(m.picoDeProdutosLidos).toBe(CONCORRENCIA);
     expect(pico).toBe(CONCORRENCIA);
   });
 
-  it('once an add rejects, no further add starts', async () => {
+  /** Resolve once `cond()` holds, yielding to timers in between. */
+  async function ate(cond: () => boolean): Promise<void> {
+    for (let i = 0; i < 1000 && !cond(); i += 1) await new Promise((r) => setTimeout(r, 0));
+    expect(cond()).toBe(true);
+  }
+
+  it('once an add rejects: no further add starts, every started one settles and is logged, then it rethrows', async () => {
     const m = mundoDeLacunas(CONCORRENCIA * 2 + 3);
     const erro = new Error('UNAVAILABLE');
     let rejeitou = false;
@@ -694,15 +800,110 @@ describe('--apply', () => {
           throw erro;
         }
         await portao;
+        // p01 is declined: a settled `false` is logged too.
+        return produtoId !== 'p01';
+      },
+    };
+    const { ctx, linhas } = contexto(m, { apply: true });
+    let desfecho: unknown = 'pendente';
+    const promessa = criarCenso(deps)(ctx);
+    void promessa.then(
+      () => (desfecho = 'resolveu'),
+      () => (desfecho = 'rejeitou'),
+    );
+    await ate(() => rejeitou);
+    await new Promise((r) => setTimeout(r, 0));
+    // The in-flight adds have not settled: the run waits for them instead of dying under them.
+    expect(desfecho).toBe('pendente');
+    expect(linhas.filter((l) => l.field === 'aplicado')).toEqual([]);
+
+    liberar();
+    await expect(promessa).rejects.toBe(erro);
+    expect(antes).toHaveLength(CONCORRENCIA);
+    expect(depois).toEqual([]);
+
+    // One row per started add, in PLAN order: the failure, the decline, the six that committed.
+    expect(linhas.slice(-CONCORRENCIA).map((l) => [l.path, l.field, l.b])).toEqual([
+      ['produtos/p00', 'integracoesComProduto', 'falhou'],
+      ['produtos/p01', 'integracoesComProduto', 'divergente'],
+      ...antes.slice(2).map((p) => [`produtos/${p}`, 'aplicado', 'A']),
+    ]);
+    expect(antes.slice(2)).toEqual(['p02', 'p03', 'p04', 'p05', 'p06', 'p07']);
+    const naoTentados = CONCORRENCIA * 2 + 3 - CONCORRENCIA;
+    expect(saida.join('\n')).toContain(
+      `ABORTADO adicionados=${CONCORRENCIA - 2} divergentes=1 falharam=1 nao-tentados=${naoTentados}.`,
+    );
+    // The normal closing line is not printed for an aborted run.
+    expect(saida.join('\n')).not.toMatch(/\] adicionados=/);
+  });
+
+  it("once an add rejects, a produto in flight does not start its NEXT conta's add", async () => {
+    // `a` holds two gaps (A, B), `b` one (A); both produtos start in the first round.
+    const m = new MundoFake()
+      .seed('integracao/A', { tipo: 3 })
+      .seed('integracao/B', { tipo: 3 })
+      .seed('produtos/a', {})
+      .seed('produtos/a/produtolojaintegrada/1', { contaLojaIntegrada: 'integracao/A', id: 1 })
+      .seed('produtos/a/produtolojaintegrada/2', { contaLojaIntegrada: 'integracao/B', id: 2 })
+      .seed('produtos/b', {})
+      .seed('produtos/b/produtolojaintegrada/3', { contaLojaIntegrada: 'integracao/A', id: 3 });
+    const erro = new Error('DEADLINE_EXCEEDED');
+    const chamadas: Array<readonly [string, string]> = [];
+    let rejeitou = false;
+    let liberar!: () => void;
+    const portao = new Promise<void>((r) => {
+      liberar = r;
+    });
+    const deps: DependenciasDoCenso = {
+      ...nucleoEspiao().deps,
+      adicionarContaSeViva: async (_db, produtoId, contaId) => {
+        chamadas.push([produtoId, contaId]);
+        if (produtoId === 'b') {
+          await Promise.resolve();
+          rejeitou = true;
+          throw erro;
+        }
+        await portao;
         return true;
       },
     };
-    await expect(criarCenso(deps)(contexto(m, { apply: true }).ctx)).rejects.toBe(erro);
-    // Let the adds still in flight finish, and every worker look for another item.
+    const { ctx, linhas } = contexto(m, { apply: true });
+    const promessa = criarCenso(deps)(ctx);
+    void promessa.then(
+      () => undefined,
+      () => undefined,
+    );
+    await ate(() => rejeitou);
     liberar();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(antes).toHaveLength(CONCORRENCIA);
-    expect(depois).toEqual([]);
+    await expect(promessa).rejects.toBe(erro);
+
+    expect(chamadas).toEqual([
+      ['a', 'A'],
+      ['b', 'A'],
+    ]);
+    expect(linhas.slice(-2).map((l) => [l.path, l.field, l.b])).toEqual([
+      ['produtos/a', 'aplicado', 'A'],
+      ['produtos/b', 'integracoesComProduto', 'falhou'],
+    ]);
+    expect(saida.join('\n')).toContain(
+      'ABORTADO adicionados=1 divergentes=0 falharam=1 nao-tentados=1.',
+    );
+  });
+
+  it('⚠️ NEAR-MISS: with no failure, the same produto DOES run its next conta', async () => {
+    const m = new MundoFake()
+      .seed('integracao/A', { tipo: 3 })
+      .seed('integracao/B', { tipo: 3 })
+      .seed('produtos/a', {})
+      .seed('produtos/a/produtolojaintegrada/1', { contaLojaIntegrada: 'integracao/A', id: 1 })
+      .seed('produtos/a/produtolojaintegrada/2', { contaLojaIntegrada: 'integracao/B', id: 2 });
+    const { deps, chamadas } = nucleoEspiao();
+    await criarCenso(deps)(contexto(m, { apply: true }).ctx);
+    expect(chamadas.map((c) => [c.produtoId, c.contaId])).toEqual([
+      ['a', 'A'],
+      ['a', 'B'],
+    ]);
+    expect(saida.join('\n')).not.toContain('ABORTADO');
   });
 });
 

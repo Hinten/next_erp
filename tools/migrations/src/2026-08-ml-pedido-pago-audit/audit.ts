@@ -1,9 +1,4 @@
-import {
-  FieldPath,
-  type CollectionReference,
-  type Query,
-  type QueryDocumentSnapshot,
-} from 'firebase-admin/firestore';
+import { FieldPath, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import {
   MigrationArgError,
   type MigrationContext,
@@ -11,7 +6,14 @@ import {
   isMainModule,
   runMigration,
 } from '../runner';
-import { auditPedidoPago, type PagamentoResumo, type PagoAuditRow } from './predicate';
+import {
+  CAMPOS_DO_PEDIDO,
+  auditPedidoPago,
+  candidatoAuditoria,
+  ehContaMl,
+  type PagamentoResumo,
+  type PagoAuditRow,
+} from './predicate';
 
 /**
  * AUDIT (read-only): Mercado Livre pedidos sitting at `pago` whose APPROVED-only
@@ -45,6 +47,22 @@ import { auditPedidoPago, type PagamentoResumo, type PagoAuditRow } from './pred
  * `__name__`), i.e. an index deploy and a build wait, for a one-off read-only
  * report. Do not "optimize" this.
  *
+ * The walk is PROJECTED to `CAMPOS_DO_PEDIDO` (`predicate.ts`, pinned by its
+ * test against every field the decision reads), so a pedido's `itens` /
+ * `freteInicial` maps never cross the wire. That cuts transfer and run time; a
+ * read is still billed at least one unit per pedido, and whether Enterprise
+ * bills the projected or the stored size above that was never measured.
+ *
+ * ## ML detection goes through the shared conta-ref reader
+ *
+ * A pedido is ML when `contaIdFromRef` (`@delfrance/schemas`) reads its
+ * `integracaoPedidoOuterRef` as a top-level ML `integracao` doc
+ * (`detectarPedidoMl`). Until the scan audit this was an exact match over two
+ * spellings, so a ref with a leading or trailing slash was silently not ML. No
+ * such value is known on this field (the schema and every writer are
+ * canonical), but a baseline taken with the OLD matcher is only comparable when
+ * this run's `grafia tolerada` count is 0 — otherwise re-take the baseline.
+ *
  * ## Both pagamento paths
  *
  * This app writes `pedidos/{id}/pagamentos` (plural); legacy Flutter wrote
@@ -56,14 +74,14 @@ import { auditPedidoPago, type PagamentoResumo, type PagoAuditRow } from './pred
 
 const PAGE_SIZE = 300;
 
-/** `integracao.tipo` for Mercado Livre — see `packages/schemas` `INTEGRACAO_TIPO`. */
-const INTEGRACAO_TIPO_MERCADO_LIVRE = 1;
-
-/** Page a collection by document id — a stable cursor with bounded memory. */
-async function* pagesByDocId(coll: CollectionReference): AsyncGenerator<QueryDocumentSnapshot[]> {
+/**
+ * Page a (projected) collection by document id — a stable cursor with bounded
+ * memory. A projected snapshot still carries its key, so `startAfter` works.
+ */
+async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot[]> {
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
-    let q: Query = coll.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
+    let q: Query = base.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
     if (cursor) q = q.startAfter(cursor);
     const snap = await q.get();
     if (snap.empty) return;
@@ -74,22 +92,17 @@ async function* pagesByDocId(coll: CollectionReference): AsyncGenerator<QueryDoc
 }
 
 /**
- * Every outer-ref that points at a Mercado Livre `integracao`. Read ONCE (there
- * are a handful of accounts), then matched per pedido with a string compare —
- * so identifying ML pedidos costs nothing per document.
- *
- * Both the canonical `documents/integracao/<id>` form and the bare
- * `integracao/<id>` one are accepted: the legacy corpus contains both.
+ * The doc ids of every Mercado Livre `integracao`. Read ONCE (there are a
+ * handful of accounts), then matched per pedido in memory by
+ * `detectarPedidoMl` — so identifying ML pedidos costs nothing per document.
  */
-async function mlIntegracaoRefs(ctx: MigrationContext): Promise<Set<string>> {
+async function mlIntegracaoIds(ctx: MigrationContext): Promise<Set<string>> {
   const snap = await ctx.db.collection('integracao').get();
-  const refs = new Set<string>();
+  const ids = new Set<string>();
   for (const doc of snap.docs) {
-    if (doc.get('tipo') !== INTEGRACAO_TIPO_MERCADO_LIVRE) continue;
-    refs.add(`documents/integracao/${doc.id}`);
-    refs.add(`integracao/${doc.id}`);
+    if (ehContaMl(doc.data())) ids.add(doc.id);
   }
-  return refs;
+  return ids;
 }
 
 function resumosFrom(
@@ -126,21 +139,22 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     );
   }
 
-  const refsMl = await mlIntegracaoRefs(ctx);
+  const idsMl = await mlIntegracaoIds(ctx);
   const porKind = new Map<string, number>();
   let docsScanned = 0;
   let docsChanged = 0;
+  let grafiaTolerada = 0;
 
-  for await (const docs of pagesByDocId(ctx.db.collection('pedidos'))) {
+  for await (const docs of pagesByDocId(ctx.db.collection('pedidos').select(...CAMPOS_DO_PEDIDO))) {
     for (const doc of docs) {
       docsScanned += 1;
       const data = doc.data() as Record<string, unknown>;
 
       // Cheap filters first: `estado` and ML-ness cost nothing, and only a hit
       // pays for the two subcollection reads below.
-      if (data.estado !== 'pago') continue;
-      const integracao = data.integracaoPedidoOuterRef;
-      if (typeof integracao !== 'string' || !refsMl.has(integracao)) continue;
+      const deteccao = candidatoAuditoria(data, idsMl);
+      if (deteccao === null) continue;
+      if (!deteccao.grafiaExata) grafiaTolerada += 1;
 
       const pagamentos = await lerPagamentos(doc);
       const row = auditPedidoPago(doc.ref.path, data, pagamentos);
@@ -154,7 +168,7 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 
       docsChanged += 1;
       porKind.set(row.kind, (porKind.get(row.kind) ?? 0) + 1);
-      registrar(ctx, row, orderIds);
+      registrar(ctx, row, orderIds, deteccao.grafiaExata);
     }
   }
 
@@ -164,6 +178,14 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       [...porKind.entries()].map(([k, n]) => `${k}=${n}`).join(', ') || 'nenhum'
     }`,
   );
+  // eslint-disable-next-line no-console
+  console.log(
+    `[ml-pedido-pago-audit] pedidos ML em pago com grafia tolerada da ref (fora das duas ` +
+      `grafias exatas do matcher anterior): ${grafiaTolerada}` +
+      (grafiaTolerada > 0
+        ? ' — NÃO comparável com uma linha de base do matcher anterior; refaça a linha de base.'
+        : ''),
+  );
   return { docsScanned, docsChanged };
 }
 
@@ -172,7 +194,12 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
  * counters and log format are already wired to it — `from`/`to` carry the
  * shortfall rather than an intended write, and this script can never write.
  */
-function registrar(ctx: MigrationContext, row: PagoAuditRow, orderIds: readonly string[]): void {
+function registrar(
+  ctx: MigrationContext,
+  row: PagoAuditRow,
+  orderIds: readonly string[],
+  grafiaExata: boolean,
+): void {
   ctx.sink.change(row.pedidoPath, row.kind, `aprovado=${row.somaAprovada}`, {
     valorCobrado: row.valorCobrado,
     somaAprovada: row.somaAprovada,
@@ -183,11 +210,14 @@ function registrar(ctx: MigrationContext, row: PagoAuditRow, orderIds: readonly 
     ultimaModificacao: row.ultimaModificacao,
     lastMarketplaceUpdate: row.lastMarketplaceUpdate,
     pagamentos: row.pagamentos,
+    // `false` = matched only through the shared reader's tolerance (see the
+    // module doc): a row the earlier exact matcher would have skipped.
+    refGrafiaExata: grafiaExata,
   });
 }
 
 if (isMainModule(import.meta.url)) {
-  await runMigration('ml-pedido-pago-audit', run);
+  await runMigration('ml-pedido-pago-audit', run, process.argv.slice(2), { reportOnly: true });
 }
 
 export { run };

@@ -183,6 +183,13 @@ because readers tolerate the bare form (`aplicarBalanco.ts:228-233`).
 ⚠️ A full key-order walk of `produtos`, plus one `estoques` subcollection read per
 candidate. Firestore **Enterprise** bills data scanned.
 
+Every census walk is a `.select()` projection of the few fields the census reads
+(`CAMPOS_PRODUTO_CENSO`, `CAMPOS_PEDIDO_RESERVA`, `CAMPOS_BALANCO`, `CAMPOS_ESTOQUE`
+in `audit.ts`). `pedidos` still ships its whole `itens` map, because its keys are the
+answer. The per-candidate `estoques` reads run 32 at a time (`CONCORRENCIA_ESTOQUE`),
+in windows of 1024 produtos; each window is then classified and logged in corpus
+order, so the JSONL and every total are identical to a serial run.
+
 The key index is the only index this needs, and no filter index should be added.
 Every walk is `orderBy(documentId())` with the tests done in memory, riding the
 **declared** key indexes `produtos(__name__ ASC)`, `pedidos(__name__ ASC)` and
@@ -238,6 +245,38 @@ Dry-run is the default and writes a JSONL to `out/` suffixed `-dryrun`. `--proje
 is required and is matched against the service account, so a run cannot land on
 the wrong database by omission.
 
+## `--concorrencia <n>` — phase 1's roots in flight (default 8)
+
+```bash
+pnpm --filter @delfrance/migrations migrate:produto-sem-variacoes --project <id> --apply --concorrencia 8
+```
+
+Phase 1 processes up to `n` roots at once (integer, 1–64; anything else is
+refused). A childless root's three reads — the ML link, its estoques, the fresh
+child re-check — go out together, and its conversion commits in a `WriteBatch` of
+its own, so one produto's stock move is never split across, or mixed into,
+another's commit. Phase 2 stays sequential and starts only after phase 1 settled.
+
+- **Rule 7 is unchanged.** The write sets of two roots are disjoint (the child id
+  is `sha256(parentId)`, estoque rows live under their own parent, kit maps are
+  phase 2's), so the tiers are what they were: tier 0 for the conversion, tier 1
+  for the pointer stamp.
+- **The JSONL stays in key order.** Roots run in blocks of 500 and each block's
+  lines are written in key order once the block settles. On a failure, every
+  in-flight sibling settles first, the block's intents are logged, and only then
+  does the run rethrow.
+- ⚠️ **Concurrency raises the TRIGGER burst rate.** Every conversion fires
+  `onProdutoChanged`, `onProdutoMediaChanged`, the Loja Integrada
+  `onPrecoLojaIntegrada`/`onEstoqueLojaIntegrada` and the estoque triggers per
+  moved row. The old sequential loop was an implicit rate limiter; the flag is now
+  the explicit one. **Pick it from the rehearsal's measured function backlog** —
+  the script finishing early does not end the freeze while the functions fleet is
+  still draining. The database is also freshly imported, so key-adjacent writes
+  share a tablet until Firestore splits it (its 500/50/5 ramp guidance).
+- A produto needing more than 500 writes (≈249 depósitos with units) fails
+  **loudly** (`AtomicBatchSizeError`) instead of straddling two commits. The
+  census's `nDepositos` says whether one exists; none is expected.
+
 ## Two phases, and the ordering is the risky part
 
 ```bash
@@ -280,17 +319,48 @@ without this arm it survives its own migration untouched.
 
 The rules, all reported:
 
-| outcome                 | meaning                                                                            |
-| ----------------------- | ---------------------------------------------------------------------------------- |
-| stamped                 | exactly one live child, and the stored pointer was absent or wrong.                |
-| `ja-correto`            | already right. The common case on a re-run, and it costs no write.                 |
-| `muitos-filhos`         | more than one child — there is no single sellable unit, so no script may pick one. |
-| `sem-filhos`            | the fresh re-read found none after all (the opening walk was stale).               |
-| `filho-e-o-proprio-pai` | ⛔ corrupt: the only child names this produto as its own parent.                   |
-| `ponteiro-conflito`     | the produto changed mid-write, twice. Nothing was overwritten — **re-run**.        |
+| outcome                     | meaning                                                                                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| stamped                     | exactly one live child, and the stored pointer was absent or wrong.                                        |
+| `ja-correto`                | already right. The common case on a re-run, and it costs no write.                                         |
+| `muitos-filhos`             | more than one child — there is no single sellable unit, so no script may pick one.                         |
+| `sem-filhos`                | the fresh re-read found none after all (the opening walk was stale).                                       |
+| `filho-e-o-proprio-pai`     | ⛔ corrupt: the only child names this produto as its own parent.                                           |
+| `residuo-disponivel-no-pai` | ⛔ a stamp was due, but some kit names this produto and its parent still holds AVAILABLE units. See below. |
+| `ponteiro-conflito`         | the produto changed mid-write, twice. Nothing was overwritten — **re-run**.                                |
 
 ⚠️ **It moves no stock.** Units already sitting on such a parent stay there; that
 is the `--target residuais` follow-up the census sizes, unchanged.
+
+### ⛔ ...so a stamp can repoint kits it must not — and does not any more
+
+The stamp is not inert. Under `--apply` it fires
+`onProdutoChanged.reapontarKitsQueReferenciam`, which answers a pointer move
+(null/wrong → child) by repointing **every kit that names the parent** (up to 200)
+at the child, with **no stock check**: its docblock assumes the parent's stock has
+just moved, which holds for the conversion and for publish's `'adotar'` arm but
+not for this arm. On a family whose parent still holds available units, that is
+exactly the broken kit phase 2's residue guard exists to prevent — and phase 2 runs
+too late to stop it, and only ever stopped the script's _own_ rewrite.
+
+So the decision is taken **before** the stamp (`planejarPonteiro`): when a stamp is
+due and some kit names the produto, the parent's estoque is read, and available
+units (`moveriaTotal > 0`) mean **no pointer at all** — reported as
+`residuo-disponivel-no-pai`, with a stdout warning. No pointer move, no trigger
+fan-out, and the dry run now reports what `--apply` will do (a dry run fires no
+triggers, so before this it showed the skip while `--apply` did the opposite).
+
+- A reserved-only remainder still stamps — available, not "any stock".
+- A residue no kit names still stamps — the trigger has nothing to repoint, and
+  the read is not paid.
+- `ja-correto` families pay no read here; phase 2's guard still covers them.
+- Once the residue is moved (the produto's Estoque tab), a re-run stamps the
+  pointer and the trigger repoints the kits correctly. Size the affected set
+  before the window with the census's `--target residuais` and `kits` lines.
+
+**What this changes in what is written:** those families no longer get
+`filhoUnicoId` in this run (they used to, followed by a trigger repoint of their
+kits). Everything else is written exactly as before.
 
 ⚠️ **Cost.** One extra `where('paiId','==',id).limit(2)` per produto that already
 has children, plus one parent read for each one that actually needs the write.
@@ -330,6 +400,11 @@ set, not the corpus — and a converted produto needs none, because the conversi
 just emptied it. A family that fails the proof is left alone and **reported**: move
 its residual from the produto's Estoque tab, then re-run `--target kits`.
 
+Phase 1 already took this decision for every family whose pointer it would have
+_moved_ (above). This guard still matters for the families phase 1 wrote nothing
+for — pointer already correct, stamped earlier by `VariationManager`, publish or
+the importer — and for every family under `--target kits` alone.
+
 ⚠️ The proof is on **available** units, not on "any stock at all". A parent
 holding only a RESERVED remainder already satisfies the invariant
 (_"no **available** stock on the parent"_), and guarding on any stock would freeze
@@ -338,6 +413,29 @@ exactly the families the conversion is designed to leave holding a reserve.
 Per produto carrying a composition — a root, a sole member, or a kit-variation
 child, all of which own one — `componentesKit` and `componentesKitKeys` are
 rewritten **together**, in one `update`.
+
+⚠️ **Each rewrite is rule-7 tier 1, because this run creates its own concurrent
+writer.** Every pointer move phase 1 makes fires `onProdutoChanged`, which
+rewrites the kits naming that parent with its own guarded update — while phase 2
+holds a map read minutes earlier. So the rewrite carries the version the opening
+walk read the kit at (`lastUpdateTime`; a projected snapshot still carries it).
+A lost precondition re-reads the kit and **re-derives** the map with the same
+resolver — never re-sends the stale one — and retries once:
+
+| outcome             | meaning                                                                                  |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| rewritten           | the guarded update landed.                                                               |
+| `kit-ja-reapontado` | the fresh map already resolves — the trigger got there first. Nothing written. Expected. |
+| `kit-conflito`      | lost twice, or the kit vanished. Nothing overwritten — **re-run `--target kits`**.       |
+
+A sole member this run minted was never read, so it is read once before its
+guarded write. Cost: sequential, one RPC per rewritten kit plus a read per lost
+race or minted kit, instead of one per 400. ⚠️ In the real run **most rewritten
+kits lose their first precondition**: phase 1's own conversion or stamp of a
+root kit moves its `updateTime`, and so does the trigger's repoint of any kit
+naming a converted component. Budget 2–3 RPCs per kit (failed update + get, plus
+an update unless it ends `kit-ja-reapontado`): at 20–50 ms each, ~2–5 min for
+~2,000 kits.
 
 ⚠️ **Two components can fold onto one id** — a kit listing a family-of-one parent
 _and_ its own sole member, which the picker shows with identical nome and SKU and
@@ -378,7 +476,9 @@ size both with `--target pedidos` and `--target residuais` **before** the window
 
 ## What it writes, per produto
 
-One **atomic batch**, flushed per produto rather than per 400 ops:
+One **atomic batch of its own** (`writer.commitAtomic`), never the shared
+buffered batch — under `--concorrencia` a shared batch would let one produto's
+commit carry another's half-built move:
 
 1. `produtos/<childId>` — the sole member, built by the SAME `montarMembroUnico`
    the ERP uses when a produto is born a family, plus `ultimaModificacao` (the
@@ -445,12 +545,18 @@ residual it cannot recover is exactly what a pre-window run accumulates.
    produtos you expect to have ML links.
 2. `--apply`.
 3. **Run it again, unchanged.** A clean second pass must convert **0** and move
-   **0 units** — every produto reporting `ja-tem-filho`. That pass is the
-   idempotence check, not a formality.
+   **0 units** — every produto the apply run converted is a family now, so it
+   reaches the pointer arm and reports `ja-correto` (one `limit(2)` read each).
+   That pass is the idempotence check, not a formality.
 4. Re-run the census: `simples-com-estoque` must be 0 apart from the produtos
    skipped for an ML link.
 5. Spot-check one produto in `/produtos`: it shows one variation row, and its
    available stock reads the same number it did before the run.
+
+The closing `scanned N docs` is the number of produtos the opening walk read —
+the census's own produto count. `N with changes` counts **operations**
+(conversions + pointer stamps + kit rewrites), not distinct documents: one
+conversion writes the parent, the child and its estoque rows and counts 1.
 
 ⚠️ **The reserved remainder is left behind on purpose.** A reservation is keyed on
 the produto the pedido _line_ names — the parent — so moving it would make the

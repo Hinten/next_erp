@@ -184,10 +184,17 @@ describe('extraData baseline seeding', () => {
   }
   it('does not seed from cache or pending writes, then freezes the displayed server version', async () => {
     const documents = createTransactionDocuments();
-    h.target.current.data = { id: 'singleton', data: { descricao: 'Cached' } };
+    h.target.current.loading = true;
     const view = render(tree(documents));
-    expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
+    expect(screen.queryByLabelText('Descrição')).toBeNull();
+
+    h.target.current.loading = false;
+    h.target.current.data = { id: 'singleton', data: { descricao: 'Cached' } };
+    view.rerender(tree(documents));
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
     expect(documents.getBaseline(path)).toBeUndefined();
+
     h.target.current = {
       data: { id: 'singleton', data: { descricao: 'Server' } },
       loading: false,
@@ -197,18 +204,42 @@ describe('extraData baseline seeding', () => {
     await act(async () => {
       view.rerender(tree(documents));
     });
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
     expect(documents.getBaseline(path)).toBeUndefined();
     h.target.current.hasPendingWrites = false;
     await act(async () => {
       view.rerender(tree(documents));
     });
+    expect(screen.queryByRole('status')).toBeNull();
     expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Server');
     fireEvent.change(screen.getByLabelText('Descrição'), { target: { value: 'Local' } });
+
+    h.target.current.loading = true;
+    view.rerender(tree(documents));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Local');
+
+    h.target.current.loading = false;
     h.target.current.data = { id: 'singleton', data: { descricao: 'Remote' } };
     await act(async () => {
       view.rerender(tree(documents));
     });
     expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Local');
     expect(documents.getBaseline(path)).toEqual({ descricao: 'Server' });
+  });
+
+  it('shows an editable blank description after the server confirms the document is absent', () => {
+    const documents = createTransactionDocuments();
+    const view = render(tree(documents));
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
+
+    h.target.current.fromCache = false;
+    view.rerender(tree(documents));
+
+    const description = screen.getByLabelText<HTMLTextAreaElement>('Descrição');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(description.value).toBe('');
+    expect(description.disabled).toBe(false);
+    expect(documents.getBaseline(path)).toBeNull();
   });
 });

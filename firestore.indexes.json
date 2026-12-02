@@ -1677,26 +1677,6 @@
       ]
     },
     {
-      "collectionGroup": "user",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "__name__",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "usuarios",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "__name__",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "whatsappConversas",
       "queryScope": "COLLECTION",
       "fields": [
@@ -1798,6 +1778,16 @@
     },
     {
       "collectionGroup": "orderML",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "pagamento",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
         {
