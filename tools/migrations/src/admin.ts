@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type App, type ServiceAccount, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { type Auth, getAuth } from 'firebase-admin/auth';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 
 /** Dedicated app name so migrations never reuse a stray default app. */
@@ -60,6 +61,21 @@ function loadServiceAccount(serviceAccountPath?: string): ServiceAccount {
  * `FIREBASE_DATABASE_ID` (default `'default'`), matching the rest of the repo.
  */
 export function migrationDb(projectId: string, serviceAccountPath?: string): Firestore {
+  const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || 'default';
+  return getFirestore(migrationApp(projectId, serviceAccountPath), databaseId);
+}
+
+/**
+ * Firebase Auth handle for a migration that reads or writes Auth accounts
+ * (#173's claims re-mint). Same named app and the same `--project` vs
+ * service-account check as {@link migrationDb}, so the two handles a script
+ * holds can never point at different projects.
+ */
+export function migrationAuth(projectId: string, serviceAccountPath?: string): Auth {
+  return getAuth(migrationApp(projectId, serviceAccountPath));
+}
+
+function migrationApp(projectId: string, serviceAccountPath?: string): App {
   const credentials = loadServiceAccount(serviceAccountPath);
   if (credentials.projectId && credentials.projectId !== projectId) {
     throw new Error(
@@ -70,9 +86,14 @@ export function migrationDb(projectId: string, serviceAccountPath?: string): Fir
   // Select OUR named app, never `getApps()[0]` — a stray default app
   // (possibly another project) must not be reused, which would defeat the
   // explicit `--project` guard.
-  const app: App =
-    getApps().find((a) => a.name === MIGRATIONS_APP_NAME) ??
-    initializeApp({ credential: cert(credentials), projectId }, MIGRATIONS_APP_NAME);
-  const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || 'default';
-  return getFirestore(app, databaseId);
+  const existing = getApps().find((a) => a.name === MIGRATIONS_APP_NAME);
+  if (existing) {
+    if (existing.options.projectId !== projectId) {
+      throw new Error(
+        `The migrations app is already bound to "${existing.options.projectId}", not "${projectId}".`,
+      );
+    }
+    return existing;
+  }
+  return initializeApp({ credential: cert(credentials), projectId }, MIGRATIONS_APP_NAME);
 }

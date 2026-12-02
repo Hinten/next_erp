@@ -1677,6 +1677,16 @@
       ]
     },
     {
+      "collectionGroup": "user",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "whatsappConversas",
       "queryScope": "COLLECTION",
       "fields": [
