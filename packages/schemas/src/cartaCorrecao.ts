@@ -19,21 +19,29 @@ const XCORRECAO_MAX = 1000;
  * `CartaDeCorrecao` — one persisted Carta de Correção Eletrônica round-trip
  * (CC-e, `RecepcaoEvento` `tpEvento=110110`). Subcollection of the NF-e
  * (`pedidos/{pedidoId}/nfev4/{nfeId}/cartacorrecao`) so a single NF-e can carry
- * **many** corrections, each with its own `nSeqEvento`. **Append-only**: every
- * CC-e attempt writes a new doc (registrada or rejeitada), never mutated
- * afterwards — the operator can always retrieve old corrections (audit,
- * reprint), mirroring the old Flutter `CartaDeCorrecao` model
+ * **many** corrections, each with its own `nSeqEvento`. Every CC-e attempt
+ * writes a new doc (registrada or rejeitada); only a pending one
+ * (`aguardandoVinculo`) is updated in place, by the cStat-136 re-check. The
+ * operator can always retrieve old corrections (audit, reprint), mirroring the
+ * old Flutter `CartaDeCorrecao` model
  * (`.old/packages/pedido_nfe/lib/src/models.dart:406`) and its
  * `CartaCorrecaoTableView` list.
  *
  * `estado` reuses `EstadoEnviNFeMsg` (Flutter parity): `concluido` ('3') when
- * SEFAZ registrou e vinculou (cStat 135), `error` ('e') otherwise. `cStat` /
- * `xMotivo` / `nProt` are extracted up-front for cheap list rendering.
+ * SEFAZ registered the event (cStat 135), `aguardandoVinculo` ('v') for a 136
+ * awaiting its re-check, `error` ('e') otherwise. ⚠️ The next `nSeqEvento` is a
+ * COUNT of the `concluido` + `aguardandoVinculo` records, so `estado` decides
+ * the sequence. `cStat` / `xMotivo` / `nProt` are extracted up-front for cheap
+ * list rendering.
  *
  * Field-name note: we keep the SEFAZ wire name `xCorrecao` (not the old Flutter
- * `justificativa`) — this collection has no legacy corpus behind it, so
- * unlike the ported models it carries no stored wire shape to
- * satisfy during the migration window.
+ * `justificativa`). ⚠️ This collection DOES have a legacy corpus, under another
+ * name: Flutter stored every CC-e at `…/nfev4/{nfeId}/cce`, with the operator's
+ * text in `justificativa` and no stored `nSeqEvento` / `nProt`. Nothing here
+ * reads `cce`; the cutover imports it into this collection with
+ * `tools/migrations/src/2026-12-cce-cartacorrecao` (#1681), keeping each
+ * legacy doc id and taking `xCorrecao` from the signed event — the text SEFAZ
+ * registered.
  */
 export const cartaCorrecaoSchema = z.object({
   /** Correction text sent as `<xCorrecao>` — SEFAZ requires 15–1000 chars. */

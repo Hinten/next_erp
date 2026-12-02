@@ -1707,6 +1707,16 @@
       ]
     },
     {
+      "collectionGroup": "cce",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "clientes",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
