@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   ml: { canal: 'mercado-livre' },
   shopee: { canal: 'shopee' },
   li: { canal: 'loja-integrada' },
+  amazon: { canal: 'amazon' },
   db: { firestore: 'falso' },
   estoque: vi.fn(),
   preco: vi.fn(),
@@ -41,6 +42,10 @@ vi.mock('@/lib/shopee/client', async (importOriginal) => ({
 vi.mock('@/lib/loja-integrada/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/loja-integrada/client')>()),
   useLojaIntegradaClient: () => h.li,
+}));
+vi.mock('@/lib/amazon/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/amazon/client')>()),
+  useAmazonClient: () => h.amazon,
 }));
 vi.mock('@/lib/marketplace/estoque/enviarEstoqueRun', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/marketplace/estoque/enviarEstoqueRun')>()),
@@ -81,7 +86,7 @@ describe('the /produtos push dialogs hand the run every channel client', () => {
       <PausarAnunciosDialog key="s" opened alvos={ALVOS} onClose={() => undefined} />,
     ],
   ] as const)(
-    '%s: deps carry the Mercado Livre, Shopee AND Loja Integrada clients — never a null',
+    '%s: deps carry the Mercado Livre, Shopee, Loja Integrada AND Amazon clients — never a null',
     async (botao, run: ReturnType<typeof vi.fn>, dialogo: ReactElement) => {
       run.mockReset();
       run.mockResolvedValue({ rows: [], cancelado: false });
@@ -95,6 +100,7 @@ describe('the /produtos push dialogs hand the run every channel client', () => {
         mercadoLivre: h.ml,
         shopee: h.shopee,
         lojaIntegrada: h.li,
+        amazon: h.amazon,
       });
       expect((runDeps as { db: unknown }).db).toBe(h.db);
     },

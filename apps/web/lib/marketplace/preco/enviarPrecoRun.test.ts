@@ -39,7 +39,7 @@ function run(
     { baixarPreco: false, incluirNaoPublicados: true, ...opcoes },
     {
       db,
-      deps: { mercadoLivre: null, shopee: null, lojaIntegrada: null },
+      deps: { mercadoLivre: null, shopee: null, lojaIntegrada: null, amazon: null },
       lerIntegracoes: lerIntegracoes as never,
     },
     vi.fn(),

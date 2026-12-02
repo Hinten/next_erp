@@ -29,6 +29,7 @@ function input(
       mercadoLivre: null,
       shopee: enviarPrecos === null ? null : shopeeClientFalso({ enviarPrecos }),
       lojaIntegrada: null,
+      amazon: null,
     },
     ...over,
   };
