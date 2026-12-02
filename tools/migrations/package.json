@@ -19,6 +19,7 @@
     "migrate:cliente-ultima-modificacao": "dotenv -e ../../.env.local -- tsx src/2026-12-cliente-ultima-modificacao/migrate.ts",
     "migrate:conversa-cliente-outer-ref": "dotenv -e ../../.env.local -- tsx src/2026-08-conversa-cliente-outer-ref/migrate.ts",
     "migrate:deposito-outer-ref": "dotenv -e ../../.env.local -- tsx src/2026-08-deposito-outer-ref/migrate.ts",
+    "migrate:filial-inicio-atividade": "dotenv -e ../../.env.local -- tsx src/2026-12-filial-inicio-atividade/migrate.ts",
     "migrate:historico-estoque-v2": "dotenv -e ../../.env.local -- tsx src/2026-08-historico-estoque-v2/migrate.ts",
     "migrate:li-int-frete": "dotenv -e ../../.env.local -- tsx src/2026-10-li-int-frete/backfill.ts",
     "migrate:li-integracoes-com-produto": "dotenv -e ../../.env.local -- tsx src/2026-11-li-integracoes-com-produto/migrate.ts",
@@ -34,6 +35,7 @@
     "migrate:shopee-int-frete": "dotenv -e ../../.env.local -- tsx src/2026-10-shopee-int-frete/backfill.ts",
     "migrate:shopee-integracoes-com-produto": "dotenv -e ../../.env.local -- tsx src/2026-12-shopee-integracoes-com-produto/migrate.ts",
     "migrate:telefone-e164": "dotenv -e ../../.env.local -- tsx src/2026-08-telefone-e164/migrate.ts",
+    "migrate:token-historico-legado": "dotenv -e ../../.env.local -- tsx src/2026-12-token-historico-legado/migrate.ts",
     "migrate:whatsapp-contato-cliente": "tsx src/2026-09-whatsapp-contato-cliente/migrate.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

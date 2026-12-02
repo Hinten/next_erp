@@ -701,6 +701,15 @@ export const tokenDuravelMeta: CollectionMetadata = {
 
 export const tokenDuravel = { schema: tokenDuravelSchema, meta: tokenDuravelMeta };
 
+/**
+ * The fixed document id under which THIS app writes its `tokenDuravel`
+ * credential. The legacy Flutter app appended auto-ids instead, so a stable id
+ * never collides with them. Readers never key by id: they take the newest token
+ * by `expires_in` across both lineages. The Mercado Livre token store writes it
+ * and the post-cutover history prune (`tools/migrations`, #2248) always keeps it.
+ */
+export const TOKEN_DURAVEL_DOC_ID_ATUAL = 'current';
+
 /* -------------------------------------------------------------------------- */
 /*                  CredenciaisWhatsapp (subcollection)                       */
 /* -------------------------------------------------------------------------- */

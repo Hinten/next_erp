@@ -135,3 +135,32 @@ export const brDocumentProvider: DocumentProvider = {
   formatIndividual: formatCPF,
   formatBusiness: formatCNPJ,
 };
+
+/**
+ * The CNPJ root — the first 8 characters, which identify the COMPANY (the legal
+ * entity) rather than the establishment. `null` when the value is not a
+ * CNPJ-shaped 14 characters, so the caller decides what an unreadable CNPJ
+ * means instead of receiving a fabricated root.
+ *
+ * Shared by the Simples Nacional apuração (`apps/nfe`), which sums RBT12 per
+ * root, and the `filial-inicio-atividade` migration (`tools/migrations`), which
+ * stamps the company's start-of-activity date per root (#1562). One function,
+ * so the two can never group filiais differently.
+ *
+ * ⚠️ Normalizes punctuation WITHOUT removing letters. A `replace(/\D/g, '')`
+ * here returned `null` for an alphanumeric CNPJ (RFB IN 2.229/2024), and the
+ * apuração then fell back to apurar each filial ALONE instead of grouped by
+ * root — a wrong RBT12, with no error and no CI signal.
+ *
+ * ⚠️ Shape, not just length. A bare `length === 14` would accept
+ * `abcdefghijklmn` and hand back a fabricated root; the CNPJ format is twelve
+ * [0-9A-Z] followed by two NUMERIC check digits, in both the legacy and the
+ * alfa form, so this refuses garbage while accepting either. No checksum: a
+ * stored filial may carry a value the checksum would reject (see
+ * `refineFilialCnpj`), and its root is still the company it names.
+ */
+export function raizCnpj(cnpj: string | null | undefined): string | null {
+  if (typeof cnpj !== 'string') return null;
+  const normalizado = normalizeDocumento(cnpj);
+  return /^[0-9A-Z]{12}[0-9]{2}$/.test(normalizado) ? normalizado.slice(0, 8) : null;
+}
