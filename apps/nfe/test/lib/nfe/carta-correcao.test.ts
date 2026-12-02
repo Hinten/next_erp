@@ -378,6 +378,28 @@ describe('cartaCorrecaoService — the reservation (#1676)', () => {
     ]);
   });
 
+  it('a 136 whose write lost (the record is already concluido) enqueues NO re-check and reports the live carta', async () => {
+    const db = novoDb();
+    vi.mocked(cartaCorrecaoNFe).mockImplementation(async () => {
+      // A concurrent run registered this reservation while ours was in flight.
+      const vivo = db.dados(`${COL}/cce-01-0`)!;
+      db.semear(`${COL}/cce-01-0`, {
+        ...vivo,
+        estado: concluido,
+        cStat: '135',
+        nProt: '135200000099999',
+      });
+      return cceResult('136', 1) as never;
+    });
+    const { scheduler, cce } = recordingScheduler();
+
+    const result = await servico(db, XCORRECAO, scheduler);
+
+    expect(cce).toHaveLength(0);
+    expect(result).toMatchObject({ accepted: true, reused: true, nProt: '135200000099999' });
+    expect(db.dados(`${COL}/cce-01-0`)).toMatchObject({ estado: concluido, cStat: '135' });
+  });
+
   it('a SEFAZ rejection → error + 422; the number is free again, so the retry reuses it as cce-01-1', async () => {
     const db = novoDb();
     vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('240', 1) as never);
