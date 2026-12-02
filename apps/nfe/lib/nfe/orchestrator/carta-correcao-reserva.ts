@@ -48,7 +48,11 @@ import {
   ESTADO_ENVI_NFE_MSG,
   ESTADO_NFE,
   type EstadoEnviNFeMsg,
+  NSEQ_EVENTO_CCE_MAX,
   type NotaFiscalEletronica,
+  ocupaSequencia,
+  proximaSequenciaCce,
+  sequenciaCce,
 } from '@delfrance/schemas';
 
 import { NFeCartaCorrecaoError, NFeOrchestratorError, NFePedidoNotFoundError } from './errors';
@@ -64,12 +68,6 @@ export const CCE_RESERVA_ORFA_MS = 600_000;
 
 /** Sends (and consSit re-checks) of one reservation before it is closed as `error`. */
 export const MAX_ENVIOS_CCE = 5;
-
-/** MOC 7.0 Tabela 5-40, rule GA03 (cStat 594): a CC-e `nSeqEvento` is 1–20. */
-export const NSEQ_EVENTO_CCE_MAX = 20;
-
-/** cStats that prove SEFAZ holds the event's sequence: registered (135/136) or duplicate (573). */
-const CSTAT_OCUPA_SEQUENCIA: ReadonlySet<string> = new Set(['135', '136', '573']);
 
 const { aguardandoEnvio, aguardandoVinculo, concluido, error } = ESTADO_ENVI_NFE_MSG;
 
@@ -96,68 +94,9 @@ export interface ReservaCce {
 /*                               Pure decisions                               */
 /* -------------------------------------------------------------------------- */
 
-/**
- * May SEFAZ hold this record's sequence? Every record does unless SEFAZ said
- * it did not: one in flight or registered, a duplicate (573), and one with NO
- * verdict at all — a send that died, a takeover that ran out of attempts, a
- * legacy CC-e whose reply Flutter never stored — since that event may well be
- * registered. Only a SEFAZ rejection of the record's ONLY send frees the
- * number. Two kinds of rejection say nothing about an earlier send, so they
- * keep it held:
- * - the record carries an `nProt` — SEFAZ registered it once (a 136 the
- *   re-check later saw rejected: a 656 or a paused service on the re-send);
- * - it was sent more than once (`envios > 1`) — a takeover only follows a send
- *   with no verdict, which may have registered it before the re-send was
- *   refused (656, 108/109, a changed certificate).
- *
- * ⚠️ A failure BEFORE the send (XSD, signature, produção guard) is closed with
- * no cStat too, so it also holds its number: it cannot be told apart from a
- * send that died, and a skipped number is legal (GA03 has no "último + 1").
- */
-export function ocupaSequencia(
-  r: Pick<CartaCorrecao, 'estado' | 'cStat'> & Partial<Pick<CartaCorrecao, 'nProt' | 'envios'>>,
-): boolean {
-  if (r.estado === concluido || r.estado === aguardandoVinculo || r.estado === aguardandoEnvio) {
-    return true;
-  }
-  if (r.nProt != null && r.nProt !== '') return true;
-  if (typeof r.envios === 'number' && r.envios > 1) return true;
-  if (r.cStat == null || r.cStat === '') return true;
-  return CSTAT_OCUPA_SEQUENCIA.has(r.cStat);
-}
-
 /** Registered at SEFAZ — linked (`concluido`) or awaiting its link (`aguardandoVinculo`). */
 export function cceRegistrada(r: Pick<CartaCorrecao, 'estado'>): boolean {
   return r.estado === concluido || r.estado === aguardandoVinculo;
-}
-
-/** A stored `nSeqEvento`, or null when a malformed record carries none. */
-function sequenciaDe(r: Pick<CartaCorrecao, 'nSeqEvento'>): number | null {
-  const n: unknown = r.nSeqEvento;
-  return typeof n === 'number' && Number.isInteger(n) && n >= 1 ? n : null;
-}
-
-/**
- * The next sequence: the highest one any record may hold
- * ({@link ocupaSequencia}) or any consSit showed SEFAZ holding
- * (`nSeqEventoSefazMax`), plus one. A MAX, never a count: the imported legacy
- * corpus has gaps (a CC-e the import could not read is not there), and a count
- * of a gappy set lands on a held number.
- */
-export function proximaSequenciaCce(
-  registros: ReadonlyArray<
-    Pick<CartaCorrecao, 'estado' | 'cStat' | 'nSeqEvento' | 'nSeqEventoSefazMax'> &
-      Partial<Pick<CartaCorrecao, 'nProt' | 'envios'>>
-  >,
-): number {
-  let max = 0;
-  for (const r of registros) {
-    const n = sequenciaDe(r);
-    if (n !== null && ocupaSequencia(r)) max = Math.max(max, n);
-    const sefaz: unknown = r.nSeqEventoSefazMax;
-    if (typeof sefaz === 'number' && Number.isInteger(sefaz)) max = Math.max(max, sefaz);
-  }
-  return max + 1;
 }
 
 /** The deterministic id of attempt `k` at sequence `nSeqEvento`. */
@@ -248,7 +187,7 @@ export function decidirReservaCce(
 ): DecisaoReservaCce {
   const emVoo = registros
     .filter((r) => r.estado === aguardandoEnvio)
-    .sort((a, b) => (sequenciaDe(b) ?? 0) - (sequenciaDe(a) ?? 0));
+    .sort((a, b) => (sequenciaCce(b) ?? 0) - (sequenciaCce(a) ?? 0));
 
   let esgotada: RegistroCce | null = null;
   for (const r of emVoo) {
@@ -272,9 +211,9 @@ export function decidirReservaCce(
   if (esgotada === null) {
     let ultima: RegistroCce | null = null;
     for (const r of registros) {
-      const n = sequenciaDe(r);
+      const n = sequenciaCce(r);
       if (n === null || !ocupaSequencia(r)) continue;
-      const atual = ultima === null ? 0 : (sequenciaDe(ultima) ?? 0);
+      const atual = ultima === null ? 0 : (sequenciaCce(ultima) ?? 0);
       // On a tie (a 573 attempt recorded at a number a registered carta holds)
       // the registered one is what SEFAZ has.
       const desempata =
@@ -286,7 +225,7 @@ export function decidirReservaCce(
       cceRegistrada(ultima) &&
       ultima.xCorrecao === xCorrecao &&
       // Nothing known above it (a consSit's `nSeqEventoSefazMax` included).
-      sequenciaDe(ultima) === nSeqEvento - 1 &&
+      sequenciaCce(ultima) === nSeqEvento - 1 &&
       // Reserved by this code — not an imported legacy record.
       typeof ultima.envios === 'number'
     ) {

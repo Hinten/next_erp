@@ -30,13 +30,17 @@ const XCORRECAO_MAX = 1000;
  * 573 that a consSit proved is this text), `aguardandoVinculo` ('v', 136,
  * awaiting its re-check) or `error` ('e'). The next `nSeqEvento` is the
  * highest sequence any record may hold at SEFAZ, plus one — never a count
- * (`apps/nfe/lib/nfe/orchestrator/carta-correcao-reserva.ts`).
+ * (`proximaSequenciaCce`, `./cartaCorrecaoSequencia.ts`, shared by the
+ * reservation in `apps/nfe` and the #1681 import's audit).
  *
  * Field-name note: we keep the SEFAZ wire name `xCorrecao` (not the old Flutter
  * `justificativa`). ⚠️ This collection DOES have a legacy corpus, under another
- * name: Flutter stored every CC-e at `…/nfev4/{nfeId}/cce`, which the cutover
- * imports into this collection (#1681) as `concluido` / `error` records with
- * their real `nSeqEvento`, under their legacy (auto) ids.
+ * name: Flutter stored every CC-e at `…/nfev4/{nfeId}/cce`, with the operator's
+ * text in `justificativa` and no stored `nSeqEvento` / `nProt`. The cutover
+ * imports it into this collection with
+ * `tools/migrations/src/2026-12-cce-cartacorrecao` (#1681) as `concluido` /
+ * `error` records with their real `nSeqEvento`, under their legacy (auto) ids,
+ * taking `xCorrecao` from the signed event — the text SEFAZ registered.
  */
 export const cartaCorrecaoSchema = z.object({
   /** Correction text sent as `<xCorrecao>` — SEFAZ requires 15–1000 chars. */
