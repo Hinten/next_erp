@@ -25,6 +25,18 @@
  *
  * A unit that only calls checks `[chamadaPreco]` (22 s); one that must load buckets first checks
  * both (42 s), summed ({@link cabeLeituraPrecoReconcileLi}).
+ *
+ * ## The queue phase's units (PR 13-f3)
+ *
+ * The price queue phase (`filaPrecoReconcile.ts`) has a third table, so the two above stay as
+ * pinned:
+ *
+ * | Unit | Worst case |
+ * | --- | --- |
+ * | `filaPrecoInicio` — the run start or one conta's start: Firestore only (the 32 buckets, the contas read again, the price slot's masked read) | 20 s, nominal |
+ * | `filaPrecoLote` — one batch: ONE reservation on the price slot and at most 100 named enqueues | the stock queue batch's row, the SAME constant: 30 s |
+ *
+ * ({@link cabeFilaPrecoReconcileLi}).
  */
 import { cabeNoOrcamentoMsLi } from '../../importacao/orcamento';
 import { PIOR_CASO_UNIDADE_RECONCILE_LI_MS } from './orcamentoReconcile';
@@ -107,4 +119,35 @@ export function cabeLeituraPrecoReconcileLi(
     pior += PIOR_CASO_LEITURA_PRECO_RECONCILE_LI_MS[unidade];
   }
   return cabeNoOrcamentoMsLi(agoraMs() - inicioMs, pior);
+}
+
+/** A unit of the price queue phase (module header, "The queue phase's units"). */
+export type UnidadeFilaPrecoReconcileLi = 'filaPrecoInicio' | 'filaPrecoLote';
+
+/** Named members of {@link UnidadeFilaPrecoReconcileLi}. */
+export const UNIDADE_FILA_PRECO_RECONCILE_LI = {
+  filaPrecoInicio: 'filaPrecoInicio',
+  filaPrecoLote: 'filaPrecoLote',
+} as const satisfies Record<string, UnidadeFilaPrecoReconcileLi>;
+
+/** Each queue unit's WORST case, in ms (module header, "The queue phase's units"). */
+export const PIOR_CASO_FILA_PRECO_RECONCILE_LI_MS = {
+  filaPrecoInicio: 20_000,
+  // The SAME row as the stock queue phase's batch: one reservation and at most 100 enqueues.
+  filaPrecoLote: PIOR_CASO_UNIDADE_RECONCILE_LI_MS.lote,
+} as const satisfies Record<UnidadeFilaPrecoReconcileLi, number>;
+
+/**
+ * Whether queue unit `unidade` still fits the slice that started at `inicioMs` (the shared rule,
+ * `cabeNoOrcamentoMsLi`). Reads `agoraMs` once. Throws `TypeError` for a unit with no row.
+ */
+export function cabeFilaPrecoReconcileLi(
+  agoraMs: () => number,
+  inicioMs: number,
+  unidade: UnidadeFilaPrecoReconcileLi,
+): boolean {
+  if (!Object.hasOwn(PIOR_CASO_FILA_PRECO_RECONCILE_LI_MS, unidade)) {
+    throw new TypeError(`orcamentoPrecoReconcile: unidade sem pior caso (${String(unidade)})`);
+  }
+  return cabeNoOrcamentoMsLi(agoraMs() - inicioMs, PIOR_CASO_FILA_PRECO_RECONCILE_LI_MS[unidade]);
 }
