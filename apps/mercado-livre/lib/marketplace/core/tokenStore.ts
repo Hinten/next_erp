@@ -30,7 +30,7 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { tokenDuravelCollection } from '@delfrance/data/admin/collections';
-import type { TokenDuravel } from '@delfrance/schemas';
+import { TOKEN_DURAVEL_DOC_ID_ATUAL, type TokenDuravel } from '@delfrance/schemas';
 import {
   MercadoLivreHttpError,
   type MercadoLivreOAuthConfig,
@@ -42,9 +42,10 @@ import {
 /**
  * Fixed doc id for THIS app's `tokenDuravel` writes. Flutter uses auto-ids, so a
  * stable id never collides; reads never key by id (they sort by `expires_in`),
- * so co-existing lineages are fine.
+ * so co-existing lineages are fine. Shared through `@delfrance/schemas` because
+ * the post-cutover history prune (#2248) must always keep this document.
  */
-const CURRENT_DOC_ID = 'current';
+const CURRENT_DOC_ID = TOKEN_DURAVEL_DOC_ID_ATUAL;
 
 /** Refresh a token this close to (or past) its expiry, never mid-flight. */
 export const REFRESH_SKEW_MS = 60_000;
