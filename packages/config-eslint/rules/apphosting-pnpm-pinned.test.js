@@ -112,7 +112,7 @@ const FIX = [
   'Fix: keep BOTH root fields on the same exact version, in the same commit:',
   '',
   '  "packageManager": "pnpm@<X.Y.Z>",',
-  '  "engines": { "node": ">=22", "pnpm": "<X.Y.Z>" }',
+  '  "engines": { "node": ">=24", "pnpm": "<X.Y.Z>" }',
   '',
   'Then run `pnpm install` and commit the lockfile if it moved.',
   '',
@@ -205,10 +205,11 @@ describe('the root manifest pins pnpm to one exact version', () => {
   it('keeps engines.node a RANGE', () => {
     // Guards the tidy-up this change invites: "make it consistent" → pin node
     // exactly too. Do not. pnpm fails an install outright when the running
-    // version does not satisfy `engines`, and contributors run assorted 22/24
-    // patch releases; App Hosting itself ran 24.19.0 on the build above while
-    // `.nvmrc` and every CI lane say 22. `pnpm` is safe to pin ONLY because
-    // `packageManager` already forces that exact version through corepack.
+    // version does not satisfy `engines`, and contributors run assorted patch
+    // releases of the major `.nvmrc` names. `node-runtime-unified.test.js` pins
+    // the range to `>=<that major>`; this test only keeps it a range. `pnpm` is
+    // safe to pin ONLY because `packageManager` already forces that exact version
+    // through corepack.
     const spec = manifest(ROOT).engines?.node;
     expect(spec, 'The root `engines.node` field is gone.').toBeDefined();
     expect(
@@ -218,8 +219,8 @@ describe('the root manifest pins pnpm to one exact version', () => {
         '',
         'pnpm errors out of a local install when the running Node does not satisfy',
         '`engines`, so an exact pin breaks every contributor on a different patch',
-        'release for no gain: the App Hosting runtime version comes from',
-        '`GOOGLE_RUNTIME_VERSION`, not from this field.',
+        "release for no gain: App Hosting's Node version comes from the backend's",
+        'runtime setting (ADR 0013, Phase 3 step 2), not from this field.',
       ].join('\n'),
     ).toBe(false);
   });
@@ -258,8 +259,9 @@ describe('the root manifest pins pnpm to one exact version', () => {
         '',
         ...offenders.map((o) => `  - ${o}`),
         '',
-        'Note `engines.node` is deliberately allowed here: the five backend',
-        'manifests that carry it state a runtime floor, not a tool version.',
+        'Note `engines.node` is deliberately allowed here: the nine functions',
+        'manifests that carry it state a runtime floor, not a tool version',
+        '(node-runtime-unified.test.js keeps that floor equal to .nvmrc).',
       ].join('\n'),
     ).toEqual([]);
   });

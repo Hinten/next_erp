@@ -185,7 +185,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup pnpm via corepack
         run: |
@@ -275,7 +275,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       # The Firebase Emulator Suite (firestore + storage) runs on the JVM.
       # firebase-tools >= 15 requires JDK 21+.

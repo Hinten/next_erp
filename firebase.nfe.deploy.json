@@ -5,7 +5,7 @@
     {
       "source": ".deploy/nfe-functions",
       "codebase": "nfe",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs nfe",
         "node apps/nfe/functions/scripts/prepare-deploy.mjs"

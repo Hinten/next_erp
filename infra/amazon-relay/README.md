@@ -43,7 +43,7 @@ offline test can prove. The W2b drills settle each one before W5.
 - **The relay's region** (L4). The CLI deploys to the region of the owner's
   `AWS_REGION` or AWS profile: the synthesized stack names none (its
   environment is `aws://unknown-account/unknown-region`).
-- Node 22 and `pnpm install` from the repository root.
+- Node 24 (the major in `.nvmrc`) and `pnpm install` from the repository root.
 
 ### 2. Create the relay secret
 

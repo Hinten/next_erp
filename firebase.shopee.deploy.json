@@ -5,7 +5,7 @@
     {
       "source": ".deploy/shopee-functions",
       "codebase": "shopee",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs shopee",
         "node apps/shopee/functions/scripts/prepare-deploy.mjs"

@@ -5,8 +5,8 @@ description: Get the monorepo running on your machine.
 
 ## Prerequisites
 
-- Node 22+
-- pnpm 9+
+- Node 24 (the major in `.nvmrc`; `engines.node` is `>=24`, so pnpm refuses an older Node)
+- pnpm 11, through Corepack (`corepack enable`)
 - A Firebase project (your own — the maintainers' staging project is reserved for CI)
 
 ## Install

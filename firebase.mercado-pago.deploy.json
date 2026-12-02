@@ -5,7 +5,7 @@
     {
       "source": ".deploy/mercado-pago-functions",
       "codebase": "mercado-pago",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs mercado-pago",
         "node apps/mercado-pago/functions/scripts/prepare-deploy.mjs"
