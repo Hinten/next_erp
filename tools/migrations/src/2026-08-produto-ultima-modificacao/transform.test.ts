@@ -76,6 +76,49 @@ describe('planUltimaModificacao', () => {
   });
 });
 
+describe('planUltimaModificacao on legacy cliente shapes (#2265)', () => {
+  // The Flutter `Cliente` model has no `ultimaModificacao` field at all, and
+  // writes `timestamp` as ms — the same unit as the key, so no conversion.
+  it('an ABSENT key is written from the cliente timestamp', () => {
+    expect(
+      planUltimaModificacao(
+        { nome: 'Maria', cpf_cnpj: '1', timestamp: 1_600_000_000_000 },
+        FALLBACK,
+      ),
+    ).toEqual({ action: 'change', from: null, to: 1_600_000_000_000 });
+  });
+
+  it('near-miss: a PRESENT null and a present number are left alone', () => {
+    expect(
+      planUltimaModificacao({ nome: 'Maria', ultimaModificacao: null, timestamp: 1 }, FALLBACK),
+    ).toEqual({
+      action: 'skip',
+      reason: SKIP_REASON.present,
+      value: null,
+    });
+    expect(
+      planUltimaModificacao({ nome: 'Maria', ultimaModificacao: 1_650_000_000_000 }, FALLBACK),
+    ).toEqual({
+      action: 'skip',
+      reason: SKIP_REASON.present,
+      value: 1_650_000_000_000,
+    });
+  });
+
+  it.each([
+    ['an ISO string', '2026-01-01T00:00:00.000Z'],
+    ['NaN', Number.NaN],
+    ['null', null],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ])('a non-finite timestamp (%s) takes the run-clock fallback', (_label, timestamp) => {
+    expect(planUltimaModificacao({ nome: 'Maria', timestamp }, FALLBACK)).toEqual({
+      action: 'change',
+      from: null,
+      to: FALLBACK,
+    });
+  });
+});
+
 /**
  * Every key `fn` touches on `data` — `get`, `in` (`has`) and enumeration — so a
  * test can assert the plan's whole input. Enumeration is recorded as a sentinel

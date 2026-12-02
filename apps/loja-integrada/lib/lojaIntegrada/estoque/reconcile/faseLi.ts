@@ -225,8 +225,14 @@ const CONTADOR_DA_FLAG: Readonly<Record<FlagEntradaEstoqueLi, string>> = {
   x: 'linhasSemVinculo',
 };
 
-/** The read failures a parking 401/403 decides with: a 403 parks like a 401 (module header). */
-const POLITICA_DE_FALHA_RECONCILE_LI: PoliticaDeFalhaLi = { ausente: null, proibido: 'estacionar' };
+/**
+ * The read failures a parking 401/403 decides with: a 403 parks like a 401 (module header). The
+ * price store read (`faseLiPreco.ts`, step 13) parks under the same policy, this one copy.
+ */
+export const POLITICA_DE_FALHA_RECONCILE_LI: PoliticaDeFalhaLi = {
+  ausente: null,
+  proibido: 'estacionar',
+};
 
 /** What the store phase needs — the slice's deps, as bound once by the functions codebase. */
 export interface DepsFaseLiReconcileLi {
@@ -314,9 +320,10 @@ function retentavelNaFaseLi(err: unknown): boolean {
 
 /**
  * The counter a refusal of the conta is skipped under, or `null` when it is not a refusal that
- * skips (the park's contention and a credential replaced meanwhile are retried).
+ * skips (the park's contention and a credential replaced meanwhile are retried). The price store
+ * read (`faseLiPreco.ts`, step 13) skips under the same names, this one copy.
  */
-function motivoDoPuloLi(err: LiAppError): string | null {
+export function motivoDoPuloLi(err: LiAppError): string | null {
   if (err instanceof LiChamadasDesligadasError) return 'chamadasDesligadas';
   if (err instanceof LiContaNaoEncontradaError) return 'contaAusente';
   if (err instanceof LiContaInativaError) return 'contaInativa';

@@ -71,6 +71,11 @@
       "collection": "produtos",
       "scope": "COLLECTION"
     },
+    {
+      "script": "2026-08-produto-ultima-modificacao",
+      "collection": "clientes",
+      "scope": "COLLECTION"
+    },
     { "script": "2026-08-telefone-e164", "collection": "clientes", "scope": "COLLECTION_GROUP" },
     { "script": "2026-08-telefone-e164", "collection": "enderecos", "scope": "COLLECTION_GROUP" },
     { "script": "2026-08-telefone-e164", "collection": "filiais", "scope": "COLLECTION_GROUP" },
@@ -133,6 +138,7 @@
       "script": "2026-11-li-estoque-contagens",
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
-    }
+    },
+    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" }
   ]
 }

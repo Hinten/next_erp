@@ -26,6 +26,13 @@ import {
  * hidden by the `/produtos` default sort. Idempotent, dry-run by default.
  * Runbook: `tools/migrations/produto-ultima-modificacao.README.md`.
  *
+ * The same walk serves `clientes` (#2265) through
+ * {@link runUltimaModificacao}: the thin entrypoint
+ * `src/2026-12-cliente-ultima-modificacao/migrate.ts` runs it there, runbook
+ * `tools/migrations/cliente-ultima-modificacao.README.md`. Everything below that
+ * says "produto" holds for a cliente too — the plan reads the same two keys,
+ * both in ms, and the write is the same guarded single-key update.
+ *
  *   pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao \
  *     --project <id>                    # dry-run: count + log what would change
  *   pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao \
@@ -90,12 +97,41 @@ function log(message: string): void {
   console.log(message);
 }
 
-/** Exported for `migrate.test.ts`; the entrypoint guard below keeps imports inert. */
-export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
-  // One clock for the whole run, so produtos that fall back to it stay
-  // mutually ordered by their `timestamp` tiebreak rather than by scan order.
+/**
+ * The root collections whose list sorts by `ultimaModificacao desc` and whose
+ * legacy rows arrive without the key: `produtos` (#1213) and `clientes`
+ * (#2265 — the Flutter `Cliente` model never had the field). Each has its
+ * `__name__ ASC` key index, listed in `key-walks.json`.
+ */
+export const COLECOES_ULTIMA_MODIFICACAO = ['produtos', 'clientes'] as const;
+
+export type ColecaoUltimaModificacao = (typeof COLECOES_ULTIMA_MODIFICACAO)[number];
+
+/**
+ * The migration body for one collection. Exported for `migrate.test.ts` and the
+ * cliente entrypoint; the entrypoint guard below keeps imports inert.
+ */
+export function runUltimaModificacao(
+  colecao: ColecaoUltimaModificacao,
+): (ctx: MigrationContext) => Promise<MigrationSummary> {
+  return (ctx) => walk(ctx, colecao);
+}
+
+/** The produto body — the historical export, kept for its test and entrypoint. */
+export const run = runUltimaModificacao('produtos');
+
+async function walk(
+  ctx: MigrationContext,
+  colecao: ColecaoUltimaModificacao,
+): Promise<MigrationSummary> {
+  const tag = `[${colecao === 'produtos' ? 'produto' : 'cliente'}-ultima-modificacao]`;
+  // One clock for the whole run, so docs that fall back to it stay mutually
+  // ordered by their `timestamp` tiebreak rather than by scan order. For
+  // clientes this was a review decision (#2265): the run clock, as produtos,
+  // rather than a fixed old epoch — the rows are rare (the Flutter constructor
+  // defaults `timestamp` to now), and an epoch would render as a 1970 date.
   const fallbackMs = Date.now();
-  log(`[produto-ultima-modificacao] full walk of produtos; fallback stamp ${fallbackMs}`);
+  log(`${tag} full walk of ${colecao}; fallback stamp ${fallbackMs}`);
 
   let docsScanned = 0;
   let docsChanged = 0;
@@ -105,11 +141,13 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   // The top-level collection only. Variation CHILDREN live in `produtos` too
   // (they carry `paiId != null`), so they are covered by the same walk — and
   // they need it: `VariationManager` is one of the writers that dropped the key.
+  // `clientes` keeps its `enderecos` in a subcollection, which no list sorts by
+  // this key, so the root walk is the whole job there too.
   //
   // ⚠️ The projection IS the transform's input: `PLAN_FIELDS` lives next to
   // `planUltimaModificacao` and its test fails if the plan reads anything else.
   // An omitted `ultimaModificacao` would read as absent and WRITE over a stamp.
-  for await (const docs of pagesByDocId(ctx.db.collection('produtos').select(...PLAN_FIELDS))) {
+  for await (const docs of pagesByDocId(ctx.db.collection(colecao).select(...PLAN_FIELDS))) {
     const pending: Array<PendingWrite & { doc: QueryDocumentSnapshot }> = [];
     for (const doc of docs) {
       docsScanned += 1;
@@ -155,7 +193,7 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   }
 
   log(
-    `[produto-ultima-modificacao] ${docsChanged} missing the key, ` +
+    `${tag} ${docsChanged} missing the key, ` +
       `${alreadyPresent} already had it (skipped), ` +
       `${lostToOtherWriter} changed or deleted since read (skipped, logged)`,
   );
