@@ -542,14 +542,11 @@ describe.skipIf(!EMULATED || !TASKS)(
         ]) {
           expect(contadores[nome] ?? 0, nome).toBe(0);
         }
-        expect(raiz?.execucaoPreco?.candidatos).toEqual([
-          {
-            i: String(ID_CANDIDATO),
-            p: FILHOS.find((f) => f.idLi === ID_CANDIDATO)?.produtoId,
-            d: 3333 - 3000,
-            h: expect.any(String) as unknown,
-          },
-        ]);
+        // The one candidate (its line below) was consumed by the dry-run queue start (PR 13-f3):
+        // nothing to enqueue, the list emptied — and no bucket written, no slot touched (above,
+        // below).
+        expect(contadores).toMatchObject({ filaIniciada: 1 });
+        expect(raiz?.execucaoPreco?.candidatos).toEqual([]);
         expect(raiz?.execucaoPreco?.amostras?.[MOTIVO_AMOSTRA_PRECO_LI.naoBaixado]).toEqual([
           FILHOS.find((f) => f.idLi === ID_NAO_BAIXADO)?.produtoId,
         ]);

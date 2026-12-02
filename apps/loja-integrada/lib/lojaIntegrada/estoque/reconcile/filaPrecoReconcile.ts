@@ -10,7 +10,8 @@
  *
  * ## The run start, once per run (run counter `filaPrecoIniciada`)
  *
- * Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored instant in the
+ * At the run's first conta the phase works on (one it does not skip, below), before anything of
+ * that conta. Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored instant in the
  * future means a bulk drain is under way (an "Atualizar preços" run, or the last night's tail), so
  * NO nightly price is enqueued this run for any conta but the run's own requested one (run counter
  * `drenagemPreco`, ONE INFO). Then the slice HANDS OFF (`passagem`): the end-of-slice checkpoint
@@ -342,13 +343,6 @@ export class FilaPrecoReconcileLi {
 
   /** ONE unit of the queue phase (module header). */
   async unidade(conta: ContaDaFilaPrecoLi): Promise<PassoFilaPrecoLi> {
-    if (this.args.contadorRun(CONTADOR_FILA_PRECO_INICIADA_LI) === 0) {
-      if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoInicio)) {
-        return { tipo: 'sem-orcamento' };
-      }
-      const passo = await this.iniciarRun();
-      if (passo !== null) return passo;
-    }
     let estado: EstadoContaPrecoLi | null = null;
     try {
       estado = await this.args.estadoDe(conta.idx);
@@ -361,6 +355,14 @@ export class FilaPrecoReconcileLi {
       }
       const iniciada = estado.contador(C.filaIniciada) > 0;
       if (iniciada && estado.candidatosPreco().length === 0) return { tipo: 'conta-encerrada' };
+      // The run start, at the run's first conta the phase works on (module header).
+      if (this.args.contadorRun(CONTADOR_FILA_PRECO_INICIADA_LI) === 0) {
+        if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoInicio)) {
+          return { tipo: 'sem-orcamento' };
+        }
+        const passo = await this.iniciarRun();
+        if (passo !== null) return passo;
+      }
       // The commit's price share: a start or a batch may rewrite the memory (module header).
       if (!this.args.raizCabeNoLote(conta.contaId)) return { tipo: 'sem-orcamento' };
       if (!iniciada) {

@@ -27,7 +27,7 @@ import type { DocumentReference } from 'firebase-admin/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { lerPrecosPorIdLi } from '@delfrance/integrations-loja-integrada';
-import { TIPO_TAREFA_RECONCILE_ESTOQUE_LI } from '@delfrance/schemas';
+import { type EnviadoPrecoLi, TIPO_TAREFA_RECONCILE_ESTOQUE_LI } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../../core/contaCache';
 import { type AmbienteLi, CHAMADAS_ENV_LI, VALVULA_ENV_LI } from '../../core/valvulas';
@@ -290,6 +290,7 @@ function cadaContaLidaEEncerrada(w: MundoSemeado): void {
       leituraCompleta: contadores[C.leituraCompleta],
       pedidos: contadores[C.pedidos],
       candidatos: execucao?.candidatos.length,
+      filaIniciada: contadores.filaIniciada,
       cursor: raiz.reconcilePreco,
     };
   });
@@ -300,7 +301,9 @@ function cadaContaLidaEEncerrada(w: MundoSemeado): void {
       execucaoId: RUN_A,
       leituraCompleta: 1,
       pedidos: FILHOS,
-      candidatos: FILHOS,
+      // The dry-run queue start (PR 13-f3) empties the list: nothing to enqueue.
+      candidatos: 0,
+      filaIniciada: 1,
       cursor: null,
     })),
   );
@@ -327,11 +330,12 @@ describe('six priced contas whose roots, in ONE commit, would pass the share', (
       );
 
       // The world under test: each root under the per-document bound, all of them past the share.
+      // Its largest write is the one carrying the lists (PR 13-f3: the dry-run queue start then
+      // empties them, so the end writes a small root).
       const ultimaDaRaiz = w.contas.map((conta) => {
         const ws = fatias.flatMap((f) => f.escritas).filter((e) => e.caminho === raizDe(conta));
-        const ultima = ws.at(-1);
-        if (ultima === undefined) throw new Error(`${conta} sem escrita`);
-        return bytesDe(ultima);
+        if (ws.length === 0) throw new Error(`${conta} sem escrita`);
+        return Math.max(...ws.map(bytesDe));
       });
       expect(Math.max(...ultimaDaRaiz)).toBeLessThan(MAXIMO_DOCUMENTO_SEIS);
       expect(ultimaDaRaiz.reduce((a, b) => a + b, 0)).toBeGreaterThan(ORCAMENTO_SEIS);
@@ -353,12 +357,12 @@ describe('six priced contas whose roots, in ONE commit, would pass the share', (
       for (const conta of w.contas) {
         expect(raizFinal(w, conta).contadores.armaFalhou).toBeUndefined();
       }
-      // The read: three contas, then the last three, whose slice meets the first end with nothing
-      // of it loaded; then the ends, three by three.
+      // The read: three contas, then the last three and the queue starts (PR 13-f3) the share
+      // admits beside them; then the other queue starts and every end at once — the dry-run queue
+      // start emptied each list, so no end root carries one.
       expect(fases(fatias.map((f) => f.resultado))).toEqual([
         'fila/li-preco',
-        'fim',
-        'fim',
+        'fila/fila-preco',
         'encerrado',
       ]);
       cadaContaLidaEEncerrada(w);
@@ -446,13 +450,22 @@ describe('the boundary: exactly the share fits, one byte under hands off', () =>
     },
   );
 
-  /** The two-conta GOLDEN world carrying both arms, its store under-priced for every child. */
-  function mundoDourado(): { readonly m: MundoReconcilePrecoLi; readonly extra: object } {
+  /**
+   * The two-conta GOLDEN world carrying both arms, its store under-priced for every child — and,
+   * when given, each price root holding `memoria` before the run (the take keeps it).
+   */
+  function mundoDourado(memoria?: ReadonlyMap<string, readonly EnviadoPrecoLi[]>): {
+    readonly m: MundoReconcilePrecoLi;
+    readonly extra: object;
+  } {
     __resetAllReadCaches();
     const m = mundoReconcilePrecoLi({
       ambiente: PRECO_DRY,
       passos: { porLeituraMs: 0, porChamadaMs: 0 },
     });
+    for (const [conta, linhas] of memoria ?? []) {
+      m.fake.seed(raizDe(conta), { enviadosPreco: [...linhas] });
+    }
     const loja = lojaPrecoReconcileLi({
       linhas: [1001, 1002, 1003, 1004, 1007, 2001].map(
         (id) => [id, linhaPrecoLi(id, { cheio: '0.0100' })] as const,
@@ -490,7 +503,24 @@ describe('the boundary: exactly the share fits, one byte under hands off', () =>
     '`fim`, both arms carried: the bytes pending at the second conta’s end plus the per-document bound end both contas in ONE slice — ⚠️ NEAR-MISS one byte under hands off BEFORE its stock end: its stock and price ends land together in the next slice',
     { timeout: 30_000 },
     async () => {
-      const base = mundoDourado();
+      // PR 13-f3: the dry-run queue start empties each list before the end, so what rides an end
+      // commit is a REWRITTEN memory: each conta's stored memory holds one row its candidate's key
+      // keeps (held, n 2) and one the rewrite drops — learnt from a first run of the same world.
+      const sonda = mundoDourado();
+      await encadearReconcilePrecoLi(sonda.m, { extra: sonda.extra });
+      const memoria = new Map<string, EnviadoPrecoLi[]>();
+      for (const conta of [CONTA_PRECO_A, CONTA_PRECO_B]) {
+        const linha = sonda.m.log.linhas.find(
+          (l) => l.msg.endsWith('diferença de preço na loja') && l.meta.contaId === conta,
+        );
+        if (linha === undefined) throw new Error(`${conta} sem candidato`);
+        const h = String(linha.meta.h);
+        memoria.set(conta, [
+          { i: String(linha.meta.idLi), h, n: 2 },
+          { i: '9999', h, n: 1 },
+        ]);
+      }
+      const base = mundoDourado(memoria);
       const fatiasBase = await encadearReconcilePrecoLi(base.m, { extra: base.extra });
       expect(fatiasBase.map((f) => f.resultado)).toEqual([{ kind: 'encerrado' }]);
       const [unica] = fatiasBase;
@@ -503,7 +533,7 @@ describe('the boundary: exactly the share fits, one byte under hands off', () =>
       const exato = pendentes + MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI;
       expect(exato).toBeLessThan(MAX_BYTES_PRECO_LOTE_RECONCILE_LI);
 
-      const noLimite = mundoDourado();
+      const noLimite = mundoDourado(memoria);
       const fatiasNoLimite = await encadearReconcilePrecoLi(noLimite.m, {
         extra: { ...noLimite.extra, orcamentoBytesPrecoLote: exato },
       });
@@ -512,7 +542,7 @@ describe('the boundary: exactly the share fits, one byte under hands off', () =>
         expect(noLimite.m.fake.ler(caminho), caminho).toEqual(base.m.fake.ler(caminho));
       }
 
-      const acima = mundoDourado();
+      const acima = mundoDourado(memoria);
       const fatiasAcima = await encadearReconcilePrecoLi(acima.m, {
         extra: { ...acima.extra, orcamentoBytesPrecoLote: exato - 1 },
       });
@@ -596,12 +626,17 @@ describe('an end commit in which no store-read list rides', () => {
         log,
       );
       // The store read always weighs (a call may add rows): the third conta's read waits for its
-      // own slice, and the slice it ends in meets the first end with nothing of it loaded. Then
-      // every end at once.
-      expect(fases(fatias.map((f) => f.resultado))).toEqual(['fila/li-preco', 'fim', 'encerrado']);
+      // own slice. The queue phase (PR 13-f3) then loads every remaining root, list-less, so the
+      // ends meet no unloaded conta: the queue starts and every end in that same slice.
+      expect(fases(fatias.map((f) => f.resultado))).toEqual(['fila/li-preco', 'encerrado']);
       const ultima = fatias.at(-1);
+      // Sorted: the batch holds the roots in the order the slice loaded them (the third conta's
+      // read first, then the queue phase's load of the others).
       expect(
-        ultima?.escritas.filter((e) => ehRaizDePreco(e.caminho)).map((e) => e.caminho),
+        ultima?.escritas
+          .filter((e) => ehRaizDePreco(e.caminho))
+          .map((e) => e.caminho)
+          .sort(),
       ).toEqual([raizDe('conta-1'), raizDe('conta-3')]);
       for (const conta of ['conta-1', 'conta-3']) {
         const { execucao, ultimo, contadores } = raizFinal(w, conta);
@@ -638,19 +673,42 @@ describe('no livelock: the first root of a slice always proceeds', () => {
       const w = semearNaLeitura(4);
       const log = loggerGravador();
       const fatias = await cadeia(w, { orcamentoBytesPrecoLote: orcamento }, log);
-      expect(fases(fatias.map((f) => f.resultado))).toEqual([
-        'fila/li-preco',
-        'fila/li-preco',
-        'fila/li-preco',
-        'fim',
-        'fim',
-        'fim',
-        'fim',
-        'encerrado',
-      ]);
-      expect(
-        fatias.map((f) => f.escritas.filter((e) => ehRaizDePreco(e.caminho)).map((e) => e.caminho)),
-      ).toEqual([...w.contas, ...w.contas].map((conta) => [raizDe(conta)]));
+      const raizesPorFatia = fatias.map((f) =>
+        f.escritas.filter((e) => ehRaizDePreco(e.caminho)).map((e) => e.caminho),
+      );
+      if (errosPorConta === 0) {
+        // PR 13-f3: each queue start (which may rewrite the memory) is weighed like a read, one
+        // root a slice; the dry-run start empties the list, so the ends then fit together — but
+        // the first end meets the other roots unloaded and hands off once.
+        expect(fases(fatias.map((f) => f.resultado))).toEqual([
+          'fila/li-preco',
+          'fila/li-preco',
+          'fila/li-preco',
+          'fila/fila-preco',
+          'fila/fila-preco',
+          'fila/fila-preco',
+          'fila/fila-preco',
+          'fim',
+          'encerrado',
+        ]);
+        expect(raizesPorFatia).toEqual([
+          ...[...w.contas, ...w.contas].map((conta) => [raizDe(conta)]),
+          w.contas.map(raizDe),
+        ]);
+      } else {
+        // Every conta's arm abandoned at its read's checkpoint: the queue phase skips them all.
+        expect(fases(fatias.map((f) => f.resultado))).toEqual([
+          'fila/li-preco',
+          'fila/li-preco',
+          'fila/li-preco',
+          'fim',
+          'fim',
+          'fim',
+          'fim',
+          'encerrado',
+        ]);
+        expect(raizesPorFatia).toEqual([...w.contas, ...w.contas].map((conta) => [raizDe(conta)]));
+      }
       for (const conta of w.contas) {
         const { contadores } = raizFinal(w, conta);
         expect([contadores[C.leituraCompleta], contadores.armaFalhou]).toEqual([

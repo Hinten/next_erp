@@ -31,6 +31,7 @@ import {
   VALVULA_ENV_LI,
 } from '../../core/valvulas';
 import { type DocData, type EscritaFake, grpc } from '../../testing/fakeDb';
+import { filaPrecoGravadora } from '../../testing/filaPrecoReconcileLi';
 import {
   lojaPrecoReconcileLi,
   type LojaPrecoReconcileLi,
@@ -318,7 +319,16 @@ describe('the store read, the reader bound', () => {
       expect(r.erro).toBeNull();
       expect(r.resultados.at(-1)).toEqual({ kind: 'encerrado' });
       const colapsadas = fases(r.resultados).filter((f, n, todas) => n === 0 || todas[n - 1] !== f);
-      const ORDEM = ['erp', 'li', 'fila', 'fila/pais-preco', 'fila/li-preco', 'fim', 'encerrado'];
+      const ORDEM = [
+        'erp',
+        'li',
+        'fila',
+        'fila/pais-preco',
+        'fila/li-preco',
+        'fila/fila-preco',
+        'fim',
+        'encerrado',
+      ];
       expect(colapsadas).toEqual(ORDEM.filter((f) => colapsadas.includes(f)));
       expect(colapsadas).toContain('fila/li-preco');
       const cortada = r.resultados.find(
@@ -616,8 +626,12 @@ describe('lowerings', () => {
         primeira: { precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: true } },
         extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) },
       });
-      const candidatosA = (m.fake.ler(RAIZ_A)?.execucaoPreco as DocData | undefined)?.candidatos;
-      expect((candidatosA as { i: string }[] | undefined)?.map((c) => c.i)).toContain('1001');
+      // The dry-run queue start (PR 13-f3) empties the stored list: the candidate is its line.
+      const candidatosA = m.log.linhas
+        .filter((l) => l.msg.endsWith('diferença de preço na loja'))
+        .filter((l) => l.meta.contaId === CONTA_PRECO_A)
+        .map((l) => l.meta.idLi);
+      expect(candidatosA).toContain('1001');
       expect(contadoresDe(m, RAIZ_A)[C.naoBaixados]).toBeUndefined();
       expect(contadoresDe(m, RAIZ_B)).toMatchObject({ [C.naoBaixados]: 1 });
       const candidatosB = (m.fake.ler(RAIZ_B)?.execucaoPreco as DocData | undefined)?.candidatos;
@@ -645,7 +659,11 @@ describe('lowerings', () => {
     { timeout: 30_000 },
     async () => {
       const { m, loja } = mundo(PRECO_ON, { linhas: ACIMA });
-      await cadeia(m, { extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) } });
+      // Under `on` the queue phase (PR 13-f3) sends: the price producer bound, as in production.
+      const agendadorPreco = () => filaPrecoGravadora().agendador;
+      await cadeia(m, {
+        extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja), agendadorPreco },
+      });
       expect(m.fake.ler(`avisos/${chavePrecoNaoBaixadoLi(CONTA_PRECO_A)}`)).toMatchObject({
         tipo: 'lojaIntegradaPrecoNaoBaixado',
         params: { produtos: 1, baixadosNoErp: 0, amostra: 'fa-1' },

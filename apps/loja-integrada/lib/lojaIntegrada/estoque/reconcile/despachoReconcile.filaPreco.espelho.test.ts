@@ -1,0 +1,224 @@
+/**
+ * MIRROR-2 (master plan step 13, PR 13-f3): a fault in the price QUEUE phase never moves the stock
+ * flow. The GOLDEN world (`testing/reconcilePrecoLi.ts`, imported, never edited) carrying both
+ * arms — stock `on`, price `on` with canary `*`, the by-id reader bound and the invented store
+ * answering it — runs once clean and once with ONE fault injected in `fila-preco`, for the first
+ * conta only:
+ *
+ *  - a `TypeError`, then a `RangeError`, thrown by the price producer for that conta's sends: no
+ *    rejection the producer names, so the batch rethrows it and the slice contains it
+ *    (`armaFalhou`, ONE ERROR `arma-preco-falhou` with `fase: 'fila-preco'`);
+ *  - a gRPC failure of the price slot's masked read on the queue's LAST attempt: the conta's rest
+ *    counted `naoEnfileirados` (ONE ERROR `tentativas-esgotadas`).
+ *
+ * The stock side — every `sincEstoqueLojaIntegrada/**` write, every stock enqueue, every aviso
+ * that is not a price one, and the run counters but the price arm's — equals the clean run's; the
+ * faulted conta's end still writes its `ultimoReconcilePreco` and no `lojaIntegradaPrecoParado`
+ * row; the other conta is queued; the lease is released. Invented ids and prices only; the global
+ * `fetch` throws.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
+import { lerPrecosPorIdLi } from '@delfrance/integrations-loja-integrada';
+import {
+  FASE_RECONCILE_PRECO_LI,
+  TIPO_AVISO,
+  TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
+  chaveDeAviso,
+} from '@delfrance/schemas';
+
+import { __setRelogioDoCacheParaTestes } from '../../core/contaCache';
+import { type AmbienteLi, CANARIO_ENV_LI, VALVULA_ENV_LI } from '../../core/valvulas';
+import type { AgendadorPrecoLi } from '../../preco/agendadorPreco';
+import { type EscritaFake, grpc } from '../../testing/fakeDb';
+import { filaPrecoGravadora } from '../../testing/filaPrecoReconcileLi';
+import { lojaPrecoReconcileLi } from '../../testing/lojaPrecoReconcileLi';
+import { linhaPrecoLi } from '../../testing/precoLi';
+import {
+  AGORA_RECONCILE_MS,
+  CAMINHO_RUN_RECONCILE_LI,
+  RUN_A,
+} from '../../testing/reconcileEstoqueLi';
+import {
+  AMBIENTE_ESTOQUE_LIGADO_LI,
+  CONTA_PRECO_A,
+  CONTA_PRECO_B,
+  type MundoReconcilePrecoLi,
+  linhaEstavelLi,
+  mundoReconcilePrecoLi,
+} from '../../testing/reconcilePrecoLi';
+import { CONTADORES_DE_PRECO_DO_RUN_LI } from './armasReconcile';
+import {
+  type DepsReconcileEstoqueLi,
+  type ResultadoReconcileLi,
+  despacharReconcileEstoqueLi,
+} from './despachoReconcile';
+
+beforeEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes(() => AGORA_RECONCILE_MS);
+  vi.stubGlobal('fetch', () => {
+    throw new Error(
+      'despachoReconcile.filaPreco.espelho.test: o fetch global não pode ser chamado',
+    );
+  });
+});
+afterEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes();
+  vi.unstubAllGlobals();
+});
+
+const AMBIENTE: AmbienteLi = {
+  ...AMBIENTE_ESTOQUE_LIGADO_LI,
+  [VALVULA_ENV_LI.preco]: 'on',
+  [CANARIO_ENV_LI.preco]: '*',
+};
+/** The MIRROR suite's clock model: reads cost no time, a store call 9 s. */
+const PASSOS = { porLeituraMs: 0, porChamadaMs: 9_000 } as const;
+const SLOT_PRECO = 'reconcileEstoqueLojaIntegrada/slot-preco';
+const RAIZ_A = `sincPrecoLojaIntegrada/${CONTA_PRECO_A}`;
+const IDS = [1001, 1002, 1003, 1004, 1007, 2001];
+
+/** Every price aviso key the run can write, for both contas: set aside from the stock side. */
+const CHAVES_DE_PRECO = new Set(
+  [CONTA_PRECO_A, CONTA_PRECO_B].flatMap((conta) => [
+    chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoSemErp, conta }),
+    chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado, conta }),
+    chaveDeAviso({
+      tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+      conta,
+      entidade: 'divergencia-em-massa',
+    }),
+    chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoParado, conta, entidade: 'nao-converge' }),
+  ]),
+);
+
+type Falha = 'TypeError' | 'RangeError' | 'grpc-ultima';
+
+/** One run of the world to its end, with `falha` injected for the first conta (none: clean). */
+async function rodar(falha: Falha | null) {
+  __resetAllReadCaches();
+  const m = mundoReconcilePrecoLi({ ambiente: AMBIENTE, passos: PASSOS });
+  const loja = lojaPrecoReconcileLi({
+    linhas: IDS.map((id) => [id, linhaPrecoLi(id, { cheio: '0.0100' })] as const),
+  });
+  const preco = filaPrecoGravadora();
+  const agendadorPreco = (): AgendadorPrecoLi => ({
+    enfileirar: (tarefa, opcoes) => {
+      if (tarefa.contaId === CONTA_PRECO_A && falha === 'TypeError') {
+        throw new TypeError('falha injetada');
+      }
+      if (tarefa.contaId === CONTA_PRECO_A && falha === 'RangeError') {
+        throw new RangeError('falha injetada');
+      }
+      return preco.agendador.enfileirar(tarefa, opcoes);
+    },
+  });
+  const extra: Partial<DepsReconcileEstoqueLi> = {
+    lerPrecosPorIdLi,
+    agendadorPreco,
+    fetch: (entrada, init) => {
+      const texto =
+        typeof entrada === 'string' ? entrada : entrada instanceof URL ? entrada.href : entrada.url;
+      return new URL(texto).pathname.startsWith('/v1/produto_preco')
+        ? loja.fetch(entrada, init)
+        : m.plataforma.fetch(entrada, init);
+    },
+    // Every slice on the queue's LAST attempt, clean run included (it meets no failure).
+    tentativa: TASK_MAX_ATTEMPTS - 1,
+  };
+  const resultados: ResultadoReconcileLi[] = [];
+  let seq = 0;
+  let injetada = false;
+  for (let n = 0; n < 80; n += 1) {
+    const r = await despacharReconcileEstoqueLi(
+      m.db,
+      { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId: RUN_A, seq },
+      m.deps({ inicioMs: m.relogio.agora, ...extra }),
+    );
+    resultados.push(r);
+    if (r.kind !== 'continua') break;
+    // Right after the run start's hand-off, the NEXT read of the price slot fails: the first
+    // conta's reservation.
+    if (falha === 'grpc-ultima' && !injetada && r.fasePreco === FASE_RECONCILE_PRECO_LI.filaPreco) {
+      m.fake.falharProximaLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE'));
+      injetada = true;
+    }
+    seq = r.seq;
+    m.relogio.agora += m.entreFatiasMs;
+  }
+  return { m, preco, resultados };
+}
+
+/** The stock side of a run (module header). */
+function ladoEstoque(m: MundoReconcilePrecoLi, resultados: readonly ResultadoReconcileLi[]) {
+  const run = m.fake.ler(CAMINHO_RUN_RECONCILE_LI);
+  const contadores = { ...((run?.contadores ?? {}) as Record<string, number>) };
+  for (const nome of CONTADORES_DE_PRECO_DO_RUN_LI) delete contadores[nome];
+  const sem = (e: EscritaFake) =>
+    linhaEstavelLi({ verbo: e.verbo, caminho: e.caminho, dados: e.dados });
+  return {
+    resultados,
+    contadores,
+    escritasEstoque: m.fake.escritas
+      .filter((e) => e.caminho.startsWith('sincEstoqueLojaIntegrada/'))
+      .map(sem),
+    avisos: m.fake.escritas
+      .filter((e) => e.caminho.startsWith('avisos/') && !CHAVES_DE_PRECO.has(e.caminho.slice(7)))
+      .map(sem),
+    enfileiradas: m.estoque.enviadas.map((t) => linhaEstavelLi(t)),
+  };
+}
+
+const contadoresDe = (m: MundoReconcilePrecoLi, raiz: string): Record<string, number> =>
+  ((m.fake.ler(raiz)?.ultimoReconcilePreco as { contadores?: Record<string, number> } | undefined)
+    ?.contadores ?? {}) as Record<string, number>;
+
+describe('a fault in the price queue phase never moves the stock flow', () => {
+  it.each([
+    ['TypeError', 'arma-preco-falhou'],
+    ['RangeError', 'arma-preco-falhou'],
+    ['grpc-ultima', 'tentativas-esgotadas'],
+  ] as const)(
+    '%s for the first conta: the stock side EQUAL to the clean run’s; that conta ONE ERROR (%s), its end written, no Parado row; the other conta queued; the lease released',
+    { timeout: 60_000 },
+    async (falha, motivo) => {
+      const limpo = await rodar(null);
+      expect(limpo.resultados.at(-1)).toEqual({ kind: 'encerrado' });
+      expect(limpo.preco.enviadas).toHaveLength(IDS.length);
+
+      const { m, preco, resultados } = await rodar(falha);
+      expect(resultados.at(-1)).toEqual({ kind: 'encerrado' });
+      expect(ladoEstoque(m, resultados)).toEqual(ladoEstoque(limpo.m, limpo.resultados));
+
+      const erros = m.log.linhas.filter((l) => l.nivel === 'error');
+      expect(erros.map((l) => [l.meta.motivo, l.meta.contaId])).toEqual([[motivo, CONTA_PRECO_A]]);
+      if (motivo === 'arma-preco-falhou') {
+        expect(erros[0]?.meta).toMatchObject({ fase: 'fila-preco', classe: falha });
+        expect(contadoresDe(m, RAIZ_A)).toMatchObject({ armaFalhou: 1 });
+      } else {
+        expect(contadoresDe(m, RAIZ_A)).toMatchObject({
+          tentativasEsgotadas: 1,
+          naoEnfileirados: 5,
+        });
+      }
+      // Its end still written; no Parado row for it.
+      expect(
+        (m.fake.ler(RAIZ_A)?.ultimoReconcilePreco as { execucaoId?: string })?.execucaoId,
+      ).toBe(RUN_A);
+      for (const entidade of ['divergencia-em-massa', 'nao-converge']) {
+        const chave = chaveDeAviso({
+          tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+          conta: CONTA_PRECO_A,
+          entidade,
+        });
+        expect(m.fake.ler(`avisos/${chave}`)).toBeUndefined();
+      }
+      // The other conta queued normally; nothing of the faulted one went out.
+      expect(preco.enviadas.map((e) => e.tarefa.contaId)).toEqual([CONTA_PRECO_B]);
+      expect(m.fake.ler(CAMINHO_RUN_RECONCILE_LI)).toMatchObject({ emExecucaoAteMs: 0 });
+    },
+  );
+});
