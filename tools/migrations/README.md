@@ -7,9 +7,10 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Twenty-nine dated subfolders live under `src/` today — twenty-four that write
-(`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
-`audit.ts`) and five read-only audits (`audit.ts` alone). One of the writers,
+Each dated subfolder under `src/` either writes (`migrate.ts`, or `backfill.ts`;
+`2026-09-produto-sem-variacoes` also carries an `audit.ts`) or is a read-only
+audit (`audit.ts` alone). No count is kept here: every PR that adds a folder
+used to edit the same number, so concurrent PRs conflicted on it. One of the writers,
 `2026-12-legacy-mirror-replay`, is the only script here that talks to TWO
 projects (it reads legacy and writes the new one, through `projectBoundDb`), and
 another, `2026-12-throwaway-credentials-scrub`, may only ever run against a
@@ -102,6 +103,15 @@ than hand-rolling a pool:
 - `BatchWriter.commitAtomic(build)` — one unit's writes in a batch of its own
   (0..500 ops, refused otherwise), for per-unit atomicity under concurrency.
   Never mix it with the shared buffered batch for the same documents.
+
+- `aplicarAdicoesNaAncora` (`src/ancora/aplicarAdicoes.ts`) — the `--apply` leg
+  of an `integracoesComProduto` anchor census: one guarded, read-derived add per
+  planned (produto, conta), bound by the census to the core's
+  `adicionarContaSeViva` and its channel's survivor read. It carries the abort
+  contract both runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so a third census reuses it rather than copying it
+  ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
 
 Keep `limite` modest (≈16): the target is a freshly imported database walked in
 key order, so adjacent writes land on one unsplit range (Firestore's 500/50/5
