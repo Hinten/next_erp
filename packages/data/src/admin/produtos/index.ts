@@ -11,10 +11,11 @@
  * the denorm array, the two write tiers and the payload-only plan are
  * channel-neutral, while the link subcollections and survivor queries that feed
  * them are not. Each channel binds the plan with its own conta-ref reader.
- * One channel's survivor read lives here anyway: Loja Integrada's
- * (`sobrevivemVinculosDoProdutoLi`, `sobreviventesLi.ts`), because a second
- * caller, a `tools/migrations` script, needs the identical read and cannot
- * import an app. It still enters the guarded writes as a closure.
+ * Two channels' survivor reads live here anyway: Loja Integrada's
+ * (`sobrevivemVinculosDoProdutoLi`, `sobreviventesLi.ts`) and Shopee's
+ * (`sobrevivemAnunciosDoProduto`, `sobreviventesShopee.ts`), because a second
+ * caller of each, a `tools/migrations` anchor census, needs the identical read
+ * and cannot import an app. Each still enters the guarded writes as a closure.
  *
  * And the Loja Integrada product import's create-time SKU probe
  * (`sondarSkusLi`, master plan step 9): it reads Firestore AND folds a SKU, so
@@ -41,4 +42,5 @@ export {
 } from './integracoesComProduto';
 export { marcarProdutoPublicado, type DesfechoMarcarPublicado } from './marcarPublicado';
 export { sobrevivemVinculosDoProdutoLi } from './sobreviventesLi';
+export { sobrevivemAnunciosDoProduto } from './sobreviventesShopee';
 export { MAX_VALORES_IN_SONDA_SKU_LI, sondarSkusLi, type SondaSkuLi } from './sondaSkuLi';
