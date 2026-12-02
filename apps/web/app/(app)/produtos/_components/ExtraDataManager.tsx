@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo } from 'react';
+import { useFormContext } from 'react-hook-form';
 import {
   Fieldset,
   Group,
@@ -99,6 +100,7 @@ export function ExtraDataManager({
   );
   const snap = useDocSnapshot(docRef);
   const documents = useObjectViewTransactionDocuments();
+  const resetField = useFormContext()?.resetField;
 
   // Seed once from server truth; subsequent snapshots cannot rebase pending
   // edits or undo a reload/restore. Absence stays null until an operator edits.
@@ -118,7 +120,9 @@ export function ExtraDataManager({
     if (value != null) return;
     const initial = snap.data ? produtoExtraDataSchema.parse(snap.data.data) : null;
     documents?.seedFormField('extraData', initial);
-    if (initial) onChange(initial);
+    // Set the saved data as this field's default so loading keeps the form pristine.
+    if (resetField) resetField('extraData', { defaultValue: initial });
+    else if (initial) onChange(initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     produtoId,
