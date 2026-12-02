@@ -17,7 +17,7 @@ import { warmRoutes } from './helpers/warmup';
  * writes the produtos the user explicitly selects — no whole-catalog scan —
  * so it lives in the plain `crud-cadastros` project (no `dependencies` dance)
  * as long as every selection is made through the "Buscar" filter scoped to
- * this suite's own run-prefixed produtos. `historicoDePrecos`/parent→children
+ * this suite's own run-prefixed produtos. `historicoDeModificacoes`/parent→children
  * propagation (the `onProdutoPrecoCustoChanged` trigger) are NOT asserted
  * here — the trigger IS deployed on staging, but its effects land
  * asynchronously and this suite proves only the parent `precos` write + the

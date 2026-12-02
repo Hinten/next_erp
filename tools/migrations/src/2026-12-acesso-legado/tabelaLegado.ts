@@ -43,7 +43,7 @@ export const LEGACY_PERM_CODES: readonly LegacyPermCode[] = [
     code: '12',
     legacyPath: 'produtos/*/historicoDeCusto',
     domain: 'produto',
-    registeredPath: 'produtos/{produtoId}/historicoDeCusto',
+    nota: 'schema retired in #649; the history now lives in `produtos/{id}/historicoDeModificacoes`, gated by the produto domain',
   },
   { code: '13', legacyPath: 'categorias', domain: 'categoria', registeredPath: 'categorias' },
   { code: '14', legacyPath: 'produtos', domain: 'produto', registeredPath: 'produtos' },
@@ -70,7 +70,7 @@ export const LEGACY_PERM_CODES: readonly LegacyPermCode[] = [
     code: '1hp',
     legacyPath: 'produtos/*/historicoDePrecos',
     domain: 'produto',
-    registeredPath: 'produtos/{produtoId}/historicoDePrecos',
+    nota: 'schema retired in #649; the history now lives in `produtos/{id}/historicoDeModificacoes`, gated by the produto domain',
   },
   {
     code: '1p',

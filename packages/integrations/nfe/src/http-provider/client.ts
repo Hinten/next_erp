@@ -26,6 +26,8 @@ import {
   NFeAuthError,
   NFeBadRequestError,
   NFeBlockedError,
+  NFeCartaCorrecaoEmAndamentoError,
+  NFeCartaCorrecaoSequenciaOcupadaError,
   NFeCertificateError,
   NFeDanfeUnavailableError,
   type NFeHttpError,
@@ -307,6 +309,12 @@ export const nfeCartaCorrecaoResultSchema = z.object({
    * with `accepted`). The route still returns 200; the re-check resolves it. #81.
    */
   pending: z.boolean(),
+  /**
+   * `true` when the request registered nothing new (#1676): the latest carta
+   * already holds this text, or a 573 was proved to be this carta. Defaults to
+   * `false` for a server that predates it.
+   */
+  reused: z.boolean().default(false),
   /** The persisted `cartacorrecao` record id. */
   cceId: z.string(),
 });
@@ -583,6 +591,20 @@ function errorFromResponse(
   // rejection with an unknown cStat.
   if (bodyCode === 'INUTILIZACAO_NAO_SE_APLICA') {
     return new NFeInutilizacaoNaoSeAplicaError(message, status, body);
+  }
+
+  // CC-e (#1676), both BEFORE the status branches: the 409 would read as the
+  // emit block (`NFeBlockedError`), and the 422 as a bare SEFAZ rejection with
+  // no explanation.
+  if (bodyCode === 'CCE_EM_ANDAMENTO') {
+    return new NFeCartaCorrecaoEmAndamentoError(message, body);
+  }
+  if (bodyCode === 'CCE_SEQUENCIA_OCUPADA') {
+    const xMotivo =
+      body !== null && typeof body === 'object' && 'xMotivo' in body
+        ? String((body as { xMotivo: unknown }).xMotivo)
+        : message;
+    return new NFeCartaCorrecaoSequenciaOcupadaError(message, xMotivo, body);
   }
 
   if (status === 400) return new NFeBadRequestError(message, body);

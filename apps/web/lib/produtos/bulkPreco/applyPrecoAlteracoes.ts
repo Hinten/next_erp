@@ -52,10 +52,10 @@ async function defaultFetchFresh(
 }
 
 /**
- * Write ONLY the parent produto's `precos` map. History (`historicoDePrecos`)
- * and parent→children propagation are owned server-side by the
- * `onProdutoPrecoCustoChanged` Cloud Function trigger — this never touches
- * either.
+ * Write ONLY the parent produto's `precos` map. History
+ * (`historicoDeModificacoes`) and parent→children propagation are owned
+ * server-side by the `onProdutoChanged` Cloud Function trigger (deployed under
+ * the legacy name `onProdutoPrecoCustoChanged`) — this never touches either.
  *
  * Uses the collection handle's `docRef` + Firestore's `updateDoc`, not the
  * handle's `merge()`: `merge()` writes via `setDoc(..., { merge: true })`,
