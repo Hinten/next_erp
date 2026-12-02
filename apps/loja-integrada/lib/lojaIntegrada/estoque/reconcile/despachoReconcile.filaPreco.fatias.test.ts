@@ -257,7 +257,7 @@ describe("the RUN's window names every send (the slice binds the run's start)", 
 
 describe('a transient failure inside the queue phase', () => {
   it(
-    'the slice stores what it completed BEFORE rethrowing: the sent rows leave the stored list and count in the stored memory',
+    'the slice stores what it completed BEFORE rethrowing: the sent rows leave the stored list and count in the stored memory; the retry at the same seq sends only the failed row',
     { timeout: 30_000 },
     async () => {
       const fake = new FakeDb();
@@ -275,8 +275,10 @@ describe('a transient failure inside the queue phase', () => {
           },
         ],
       });
+      let falhando = true;
       const preco = filaPrecoGravadora({
-        falhar: (t) => (t.produtoId === 'p-1002' ? falhaDoFunctions('unknown-error') : null),
+        falhar: (t) =>
+          falhando && t.produtoId === 'p-1002' ? falhaDoFunctions('unknown-error') : null,
       });
       const fatia = (seq: number) =>
         despacharReconcileEstoqueLi(
@@ -302,6 +304,18 @@ describe('a transient failure inside the queue phase', () => {
         seq: passagem.seq,
         fasePreco: 'fila-preco',
       });
+
+      // The queue's retry of that slice, the failure gone: only the failed row is enqueued.
+      falhando = false;
+      const tentativasAntes = preco.tentativas.length;
+      const retentativa = await fatia(passagem.seq);
+      expect(retentativa.kind).not.toBe('parado');
+      expect(preco.tentativas.length - tentativasAntes).toBe(1);
+      expect(preco.enviadas.map((e) => e.tarefa.produtoId).sort()).toEqual([
+        'p-1001',
+        'p-1002',
+        'p-1003',
+      ]);
     },
   );
 });
