@@ -124,6 +124,11 @@ function planejarItem(
         valor: atual,
         motivo: `produtoUid do item difere da chave "${chave}" — nenhum dos dois alterado`,
       });
+      // Left exactly as stored, path form included: folding it would hand the
+      // stock sync (which reads `produtoUid`) a usable reference to a produto
+      // other than the one NF-e resolves from the key — the very disagreement
+      // this skip reserves for a human.
+      return { valor: item, mudou: false };
     }
     if (dobrado === atual) return { valor: item, mudou: false };
     contagem.produtoUidNormalizados += 1;

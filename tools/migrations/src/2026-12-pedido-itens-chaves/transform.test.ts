@@ -106,6 +106,20 @@ describe('planejarPedido — itens', () => {
     ]);
   });
 
+  // Near-miss of the fold above: a PATH-shaped produtoUid that names ANOTHER
+  // produto is a disagreement, not a shape to normalise — folding it to 'B'
+  // would make it the reference the stock sync uses while NF-e reads 'A'.
+  it('does not fold a path-shaped produtoUid that disagrees with its key', () => {
+    const plano = planejarPedido({
+      itens: { 'produtos/A': [linha(1, { produtoUid: 'produtos/B' })] },
+    });
+    expect(plano.patch.itens).toEqual({ A: [linha(1, { produtoUid: 'produtos/B' })] });
+    expect(plano.contagem.produtoUidNormalizados).toBe(0);
+    expect(plano.avisos).toEqual([
+      expect.objectContaining({ campo: 'itens.produtos/A.0.produtoUid', valor: 'produtos/B' }),
+    ]);
+  });
+
   it('leaves a foreign-collection key alone, unfilled, and reports it', () => {
     const plano = planejarPedido({ itens: { 'clientes/Z': [linha(1)] } });
     expect(plano.patch).toEqual({});
