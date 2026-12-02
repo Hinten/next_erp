@@ -139,6 +139,16 @@
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" }
+    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-historico-preco-custo-legado",
+      "collection": "historicoDePrecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-historico-preco-custo-legado",
+      "collection": "historicoDeCusto",
+      "scope": "COLLECTION_GROUP"
+    }
   ]
 }
