@@ -23,8 +23,12 @@
  *   - cert management (`uploadCertificado`, `deleteCertificado`) → full
  *     transient set (upload overwrites the same cert; delete is idempotent).
  *   - **`emitir`, `emitirLote`, `cartaCorrecao` and `inutilizar` → pre-send 503
- *     only.** None is safe to re-send: `cartaCorrecao` increments
- *     `nSeqEvento`; a re-sent `inutilizar` of an already-homologada range
+ *     only.** None is a free re-send. `cartaCorrecao` reserves its
+ *     `nSeqEvento` before the send (#1676), so a re-POST can no longer register
+ *     a second carta — it gets 409 `CCE_EM_ANDAMENTO` while the first is in
+ *     flight, `reused` once it is registered — but an orphaned reservation's
+ *     takeover is still a SEFAZ request, so it stays the operator's click; a
+ *     re-sent `inutilizar` of an already-homologada range
  *     returns cStat 563, which `inutilizar.ts` surfaces as a rejection (unlike
  *     `cancelar`'s 573); and an emit re-POST is a no-op only for a pedido
  *     that is bloqueada, in flight on a receipt (`nRec`), or still being sent
@@ -108,6 +112,7 @@ export function withNFeRetry(client: NFeHttpClient): NFeHttpClient {
       retryTransient(() => client.cancelar(pedidoId, nfeId, xJust)),
     // Not idempotent on a re-send (563 duplicidade) — retry only the pre-send 503.
     inutilizar: (args) => retryAsync(() => client.inutilizar(args), { isRetryable: isPreSendOnly }),
+    // Reserved before the send (#1676), yet a takeover is a SEFAZ request — pre-send 503 only.
     cartaCorrecao: (pedidoId, nfeId, xCorrecao) =>
       retryAsync(() => client.cartaCorrecao(pedidoId, nfeId, xCorrecao), {
         isRetryable: isPreSendOnly,

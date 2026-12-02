@@ -16,6 +16,8 @@ import { Alert, Button, Group, Paper, Stack, Text, Textarea } from '@mantine/cor
 import { IconCircleCheck, IconClockHour4 } from '@tabler/icons-react';
 import { z } from 'zod';
 import {
+  NFeCartaCorrecaoEmAndamentoError,
+  NFeCartaCorrecaoSequenciaOcupadaError,
   NFeHttpError,
   NFeNetworkError,
   NFeTimeoutError,
@@ -75,6 +77,28 @@ export function CartaCorrecaoForm({ pedidoId, nfeId }: { pedidoId: string; nfeId
           title: 'Tempo esgotado',
           message: err.message,
           color: 'yellow',
+        });
+        return;
+      }
+      // #1676: a carta of this NF-e is still being sent (or its 573 verified) —
+      // the server sent NOTHING. Yellow, not red: its outcome lands on the
+      // in-flight record in the list below, and the form keeps the text.
+      if (err instanceof NFeCartaCorrecaoEmAndamentoError) {
+        showCopyableNotification({
+          title: 'Carta de correção em processamento',
+          message: err.message,
+          color: 'yellow',
+        });
+        return;
+      }
+      // #1676: SEFAZ holds that sequence for a carta the ERP does not know.
+      // Before the NFeRejectedError arm (its parent), whose `cStat — xMotivo`
+      // would hide the explanation: a new carta REPLACES that one.
+      if (err instanceof NFeCartaCorrecaoSequenciaOcupadaError) {
+        showCopyableNotification({
+          title: 'Sequência já usada na SEFAZ',
+          message: err.message,
+          color: 'red',
         });
         return;
       }
@@ -151,11 +175,20 @@ export function CartaCorrecaoForm({ pedidoId, nfeId }: { pedidoId: string; nfeId
               <Group gap="xs" mb="xs">
                 <IconCircleCheck size={20} color="var(--mantine-color-teal-7)" />
                 <Text fw={600} c="teal">
-                  Carta de correção registrada (cStat {result.cStat})
+                  {result.reused
+                    ? `Carta de correção já registrada (cStat ${result.cStat})`
+                    : `Carta de correção registrada (cStat ${result.cStat})`}
                 </Text>
               </Group>
               <Stack gap={2}>
                 <Text size="sm">Sequência do evento: nº {result.nSeqEvento}</Text>
+                {result.reused && (
+                  // #1676: this request registered nothing new — the latest carta
+                  // already holds this text, or a lost reply was recovered from SEFAZ.
+                  <Text size="sm" c="dimmed">
+                    A SEFAZ já tinha esta correção registrada; nenhum novo evento foi enviado.
+                  </Text>
+                )}
                 {result.nProt && (
                   <Text size="sm">
                     Protocolo:{' '}

@@ -7,8 +7,6 @@ import {
   produtoExtraData,
   estoqueProduto,
   historicoEstoque,
-  historicoPreco,
-  historicoCusto,
   historicoModificacao,
   PRODUTO_SUBCOLLECTION_DOMAINS,
 } from './produto';
@@ -130,8 +128,6 @@ export const ALL_DOMAINS: ReadonlyArray<DomainSchema<z.ZodTypeAny>> = [
   impostoProduto,
   impostoCategoria,
   regraImposto,
-  historicoPreco,
-  historicoCusto,
   historicoModificacao,
   produtoExtraData,
   estoqueProduto,

@@ -122,3 +122,43 @@ export class NFeCartaCorrecaoError extends Error {
     this.name = 'NFeCartaCorrecaoError';
   }
 }
+
+/**
+ * A CC-e reservation of this NF-e is still being sent (`aguardandoEnvio`,
+ * #1676): either a send is in flight, or SEFAZ answered 573 and the ERP could
+ * not yet read which carta it holds. Nothing was sent by THIS request. A new
+ * carta replaces the previous one (MOC 7.0 §5.10), so a second text is refused
+ * until the first is resolved — the operator must see it first. Route → 409
+ * `CCE_EM_ANDAMENTO`.
+ */
+export class NFeCceEmAndamentoError extends NFeCartaCorrecaoError {
+  constructor(
+    message: string,
+    /** The sequence the in-flight reservation holds. */
+    public readonly nSeqEvento: number,
+  ) {
+    super(message);
+    this.name = 'NFeCceEmAndamentoError';
+  }
+}
+
+/**
+ * SEFAZ answered 573 (duplicidade de evento, MOC 7.0 rule 3P15-10) for a
+ * sequence the ERP reserved, and the carta SEFAZ holds there is NOT this text —
+ * or could not be read on a first send. The reservation is closed as `error`,
+ * keeping the sequence and the highest one SEFAZ showed, so the next attempt
+ * starts above it. Route → 422 `CCE_SEQUENCIA_OCUPADA`.
+ */
+export class NFeCceSequenciaOcupadaError extends NFeCartaCorrecaoError {
+  constructor(
+    message: string,
+    xMotivo: string,
+    /** The sequence SEFAZ refused. */
+    public readonly nSeqEvento: number,
+    /** The highest CC-e sequence SEFAZ is known to hold (≥ `nSeqEvento`). */
+    public readonly nSeqEventoSefazMax: number,
+  ) {
+    super(message, '573', xMotivo);
+    this.name = 'NFeCceSequenciaOcupadaError';
+  }
+}
