@@ -4,8 +4,12 @@ import { type App, type ServiceAccount, cert, getApps, initializeApp } from 'fir
 import { type Auth, getAuth } from 'firebase-admin/auth';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 
-/** Dedicated app name so migrations never reuse a stray default app. */
-const MIGRATIONS_APP_NAME = 'migrations';
+/**
+ * Dedicated app name so migrations never reuse a stray default app. Exported for
+ * a script that needs another service on the SAME project-checked app — e.g.
+ * `getStorage(getApp(MIGRATIONS_APP_NAME))` after `migrationDb` ran.
+ */
+export const MIGRATIONS_APP_NAME = 'migrations';
 
 type RawServiceAccount = ServiceAccount & {
   project_id?: string;
