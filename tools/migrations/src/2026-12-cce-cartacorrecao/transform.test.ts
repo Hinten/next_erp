@@ -55,7 +55,7 @@ describe('converterCce — the verdict comes from the reply', () => {
     const c = ok(converterCce(legado(), CRIADO));
     expect(c.papel).toBe('conta');
     expect(c.avisos).toEqual([]);
-    expect(c.registro).toEqual({
+    const conhecidos = {
       xCorrecao: TEXTO,
       nSeqEvento: 1,
       xml_enviado: envEvento(),
@@ -70,7 +70,34 @@ describe('converterCce — the verdict comes from the reply', () => {
       estado: ESTADO_ENVI_NFE_MSG.concluido,
       timestamp: TS,
       ultima_modificacao: TS,
-    } satisfies CartaCorrecao);
+    } satisfies Partial<CartaCorrecao>;
+    expect(c.registro).toMatchObject(conhecidos);
+  });
+
+  it('every schema field this pass does not derive is null on the record', () => {
+    // A field added to `cartaCorrecaoSchema` later (the #1676 reservation adds
+    // `envios`, `nSeqEventoSefazMax`, `xml_proc_evento`) must land as `null` on
+    // an imported record — "written before that field existed" — never as a
+    // value this pass invented. Walked from the schema, so a new field is
+    // covered without editing this test.
+    const c = ok(converterCce(legado(), CRIADO));
+    const derivados = new Set([
+      'xCorrecao',
+      'nSeqEvento',
+      'xml_enviado',
+      'xml_retorno',
+      'cStat',
+      'xMotivo',
+      'nProt',
+      'estado',
+      'timestamp',
+      'ultima_modificacao',
+    ]);
+    const registro = c.registro as Record<string, unknown>;
+    for (const k of Object.keys(cartaCorrecaoSchema.shape)) {
+      if (!derivados.has(k)) expect(registro[k], k).toBeNull();
+    }
+    expect(Object.keys(registro).sort()).toEqual(Object.keys(cartaCorrecaoSchema.shape).sort());
   });
 
   it('reads the sequence from the event, never from a count: nSeqEvento 7 stays 7', () => {
