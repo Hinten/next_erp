@@ -556,7 +556,12 @@ describe.skipIf(!EMULATED || !TASKS)(
           log.linhas.filter((l) => l.msg.includes(trecho) && l.meta.contaId === CONTA);
         expect(da('leitura de preços da conta concluída')).toHaveLength(1);
         expect(da('diferença de preço na loja').map((l) => l.meta)).toEqual([
-          expect.objectContaining({ idLi: String(ID_CANDIDATO), d: 3333 - 3000 }),
+          expect.objectContaining({
+            idLi: String(ID_CANDIDATO),
+            produtoId: FILHOS.find((f) => f.idLi === ID_CANDIDATO)?.produtoId,
+            d: 3333 - 3000,
+            h: expect.any(String) as unknown,
+          }),
         ]);
         expect(da('ids não lidos na resposta').map((l) => l.meta)).toEqual([
           expect.objectContaining({

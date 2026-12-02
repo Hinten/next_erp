@@ -956,20 +956,31 @@ describe('failures', () => {
     expect(passos.map((p) => p.tipo)).toEqual(['conta-encerrada']);
   });
 
-  it('a resume at batch 2 re-meets batch 1 by NAME only: no send doubled', async () => {
+  it('a replay after a lost checkpoint re-reserves LATER instants on the advanced slot, yet re-meets every send by NAME: none doubled', async () => {
     const m = await mundo({
       contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
     });
     await rodar(m);
     expect(m.fila.enviadas).toHaveLength(150);
-    // The same run's list replayed (a lost checkpoint): every name is met again, nothing new.
+    const primeiraPassada = m.fake.escritasEm(SLOT_PRECO).map((e) => e.dados?.proximoSlotMs);
+    expect(primeiraPassada).toHaveLength(2);
+    // The same fake: the root as last stored (its whole list, no queue start), the slot as this
+    // run's batches left it, the run start already stored (as its own hand-off keeps it).
     const again = await mundo({
-      contas: [conta({ candidatos: candidatos(150), contadores: { avaliados: 2_000 } })],
+      contas: [conta()],
+      fake: m.fake,
       fila: m.fila,
+      contadoresRun: { [CONTADOR_FILA_PRECO_INICIADA_LI]: 1 },
     });
     await rodar(again);
     expect(m.fila.enviadas).toHaveLength(150);
     expect(m.fila.tentativas).toHaveLength(300);
+    // Two more reservations, each past the first passada's last instant: other instants, the
+    // same names (the run's window).
+    const todas = m.fake.escritasEm(SLOT_PRECO).map((e) => Number(e.dados?.proximoSlotMs));
+    expect(todas).toHaveLength(4);
+    expect(todas[2]).toBeGreaterThan(Number(primeiraPassada[1]));
+    expect(new Set(m.fila.tentativas.slice(150))).toEqual(new Set(m.fila.tentativas.slice(0, 150)));
   });
 
   it('a conta not priced, whose arm failed, or whose parents phase did not conclude: skipped, no line, no write', async () => {

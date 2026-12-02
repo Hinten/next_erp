@@ -24,7 +24,8 @@
  *    price slot ahead (the slot's floor is three minutes past the clock): ONE INFO
  *    `drenagem-em-curso`, nothing enqueued, `slot-preco` read once and its `updateTime` unchanged,
  *    `drenagem: 1` in the root, the memory emptied (a night with no send restarts the counts) and
- *    no `lojaIntegradaPrecoParado` decided.
+ *    no `lojaIntegradaPrecoParado` decided: an OPEN divergence row, which run 1 (no drain)
+ *    resolves, seeded open again before run 2 stays as it was, its `updateTime` unchanged.
  *
  * Isolation (`vitest.tasks.config.ts`, the price arm's rule set): conta, depósito, tabela and produto
  * ids no other suite seeds; the conta CREATED with no filial, its credential beside it; every
@@ -138,6 +139,24 @@ const CHAVES_DOS_AVISOS: readonly string[] = [
     chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoParado, conta: CONTA, entidade: motivo }),
   ),
 ];
+
+/** The conta's `divergencia-em-massa` Parado row, and an OPEN one of an earlier run. */
+const CHAVE_PARADO_DIVERGENCIA = chaveDeAviso({
+  tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+  conta: CONTA,
+  entidade: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+});
+const PARADO_ABERTO = {
+  tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+  conta: CONTA,
+  params: {
+    loja: 'Loja fila de preço CI',
+    motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+    produtos: 9,
+  },
+  relogioEvento: 1,
+  resolvidoEm: null,
+};
 
 function db(): Firestore {
   return getAdminFirestore();
@@ -513,7 +532,7 @@ describe.skipIf(!EMULATED || !TASKS)(
     );
 
     it(
-      'the drain: run 2 two minutes after run 1, while run 1’s sends still hold slot-preco ahead — ONE INFO, nothing enqueued, the slot untouched, the memory emptied, no Parado decided',
+      'the drain: run 2 two minutes after run 1, while run 1’s sends still hold slot-preco ahead — ONE INFO, nothing enqueued, the slot untouched, the memory emptied, an open Parado row left as it was (run 1 resolved one)',
       // Two whole runs on the real emulators; CI runners are several times slower.
       { timeout: 240_000 },
       async () => {
@@ -521,11 +540,20 @@ describe.skipIf(!EMULATED || !TASKS)(
         expect(process.env[VALVULA_ENV_LI.preco]).not.toBe('on');
         await semearMundo();
 
+        // An OPEN divergence row of an earlier run: run 1, no drain, decides it (its gate did not
+        // trip) and resolves it.
+        const parado = db().collection('avisos').doc(CHAVE_PARADO_DIVERGENCIA);
+        await parado.set(PARADO_ABERTO);
+
         // A day after case A's clock, so no send here shares a name with one of case A's.
         const t1 = AGORA_RECONCILE_MS + 86_400_000;
         const run1 = await rodar('estoque-reconcile-ci-preco-fila-b1', t1);
         await runEncerrado(run1, 'estoque-reconcile-ci-preco-fila-b1');
         enviosDoRun(run1, t1, pisoDoSlotEstoqueLi(t1));
+        expect((await parado.get()).data()?.resolvidoEm).not.toBeNull();
+        // Open again before run 2.
+        await parado.set(PARADO_ABERTO);
+        const paradoAntes = await carimbos(parado.path);
         const armazenado = pisoDoSlotEstoqueLi(t1) + 3 * INTERVALO_SLOT_PRECO_LOTE_LI_MS;
         const antes = await carimbos(SLOT_PRECO_PATH);
         expect(antes).not.toBeNull();
@@ -563,8 +591,11 @@ describe.skipIf(!EMULATED || !TASKS)(
         const raiz2 = await raiz();
         expect(raiz2?.execucaoPreco?.candidatos).toEqual([]);
         expect(raiz2?.enviadosPreco).toEqual([]);
-        // No Parado decided for a drained conta (nor any other aviso), zero ERROR lines.
-        for (const chave of CHAVES_DOS_AVISOS) {
+        // No Parado decided for a drained conta: the open row untouched; no other aviso written;
+        // zero ERROR lines.
+        expect((await parado.get()).data()).toEqual(PARADO_ABERTO);
+        expect(await carimbos(parado.path)).toEqual(paradoAntes);
+        for (const chave of CHAVES_DOS_AVISOS.filter((c) => c !== CHAVE_PARADO_DIVERGENCIA)) {
           expect((await db().collection('avisos').doc(chave).get()).exists, chave).toBe(false);
         }
         for (const r of [run1, run2]) {

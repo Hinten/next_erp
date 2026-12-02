@@ -315,7 +315,7 @@ const MAXIMO_DOCUMENTO_SEIS = 12_000;
 
 describe('six priced contas whose roots, in ONE commit, would pass the share', () => {
   it(
-    'every commit’s price documents within the share; the read and the end each span slices; every conta read whole and ended, nothing abandoned — and every root as the run leaves it in ONE slice at the default share',
+    'every commit’s price documents within the share; the read and the queue starts span slices, the ends land together; every conta read whole and ended, nothing abandoned — and every root as the run leaves it in ONE slice at the default share',
     { timeout: 30_000 },
     async () => {
       const w = semearNaLeitura(6);
@@ -667,7 +667,7 @@ describe('no livelock: the first root of a slice always proceeds', () => {
     // arm (its ONE ERROR), as it did before the hand-off; the run still moves.
     ['a share smaller than any one root', 1, 1],
   ] as const)(
-    '%s: every slice ends ONE unit — one price root per commit — and the run ends, every conta read and ended',
+    '%s: one price root per commit while the read and the queue phase run — and the run ends, every conta read and ended',
     { timeout: 30_000 },
     async (_caso, orcamento, errosPorConta) => {
       const w = semearNaLeitura(4);

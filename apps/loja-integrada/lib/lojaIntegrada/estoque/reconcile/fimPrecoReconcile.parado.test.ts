@@ -57,15 +57,17 @@ function semear(
   });
 }
 
-/** An OPEN Parado row of an earlier run. */
+/** An OPEN Parado row of an earlier run, as seeded. */
+const ABERTO = {
+  tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+  conta: 'C1',
+  params: { loja: 'Loja A', produtos: 9 },
+  relogioEvento: 1,
+  resolvidoEm: null,
+};
+
 function semearAberto(db: FakeDb, caminho: string): void {
-  db.seed(caminho, {
-    tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
-    conta: 'C1',
-    params: { loja: 'Loja A', produtos: 9 },
-    relogioEvento: 1,
-    resolvidoEm: null,
-  });
+  db.seed(caminho, ABERTO);
 }
 
 async function fim(db: FakeDb, ambiente: Record<string, string> = LIGADO) {
@@ -132,14 +134,15 @@ describe('the Parado rows — never decided, never written', () => {
     ['no queue start for the conta', { paisConcluido: 1, leituraCompleta: 1 }],
     ['a drained conta', { ...DECIDIVEL, drenagem: 1 }],
     ['no parents phase', { leituraCompleta: 1, filaIniciada: 1 }],
-  ])('%s ⇒ not decided: an open row stays OPEN, no line', async (_n, base) => {
+  ])('%s ⇒ not decided: an open row stays as it was, byte for byte, no line', async (_n, base) => {
     const db = new FakeDb();
     semear(db, { ...base, bloqueadoDivergencia: 0, naoConverge: 3 });
     semearAberto(db, DIVERGENCIA);
     semearAberto(db, NAO_CONVERGE);
     const log = await fim(db);
-    expect(db.ler(DIVERGENCIA)?.resolvidoEm).toBeNull();
-    expect(db.ler(NAO_CONVERGE)?.resolvidoEm).toBeNull();
+    // Neither resolved (the divergence's 0) nor raised again (the 3 non-converging rows).
+    expect(db.ler(DIVERGENCIA)).toEqual(ABERTO);
+    expect(db.ler(NAO_CONVERGE)).toEqual(ABERTO);
     expect(log.linhas.filter((l) => l.meta.tipo === 'lojaIntegradaPrecoParado')).toEqual([]);
   });
 

@@ -195,6 +195,8 @@ describe('the root never grows by more than the queue counters — a property', 
     // Heavy for a CI runner (5–10× slower than a laptop): 200 worlds of up to 300 rows each.
     { timeout: 60_000 },
     async () => {
+      // What the draws reached: a sweep whose every unit went unmeasured would prove nothing.
+      const visto = { medidas: 0, envios: 0, transito: 0, portao: 0, naoConverge: 0 };
       for (let semente = 1; semente <= 200; semente += 1) {
         const r = gerador(semente);
         const ids = Array.from({ length: inteiro(r, 0, 300) }, (_, k) => String(1001 + k * 3));
@@ -253,17 +255,31 @@ describe('the root never grows by more than the queue counters — a property', 
         const f = await fase(fake, r() < 0.5 ? ON : DRY, fila);
         await f.rodar((e) => {
           const depois = e.bytesDaRaizPendente();
-          if (depois !== null)
+          if (depois !== null) {
+            visto.medidas += 1;
             expect(depois).toBeLessThanOrEqual(antes + BYTES_DOS_CONTADORES_DA_FILA);
+          }
         });
+        visto.envios += fila.enviadas.length;
+        if (f.estado.contador(CONTADOR_FILA_PRECO_LI.emTransito) > 0) visto.transito += 1;
+        if (f.estado.contador(CONTADOR_FILA_PRECO_LI.bloqueadoDivergencia) > 0) visto.portao += 1;
+        if (f.estado.contador(CONTADOR_FILA_PRECO_LI.naoConverge) > 0) visto.naoConverge += 1;
       }
+      expect(visto.medidas).toBeGreaterThan(200);
+      expect(visto.envios).toBeGreaterThan(1_000);
+      expect(visto.transito).toBeGreaterThan(10);
+      expect(visto.portao).toBeGreaterThan(10);
+      expect(visto.naoConverge).toBeGreaterThan(10);
     },
   );
 });
 
 describe('a root at the lists’ cap, through the queue phase and the end', () => {
-  /** A root whose lists fill the cap beside a large stored memory (what the store read leaves). */
-  async function raizNoLimite(): Promise<FakeDb> {
+  /**
+   * A root whose lists fill the cap beside a large stored memory (what the store read leaves), and
+   * how many candidates the cap kept.
+   */
+  async function raizNoLimite(): Promise<{ readonly fake: FakeDb; readonly candidatos: number }> {
     const fake = new FakeDb();
     const ids = Array.from({ length: 4_000 }, (_, k) => String(1_001 + k));
     const memoria = ids.map((i) => ({ i, h: '1111:0:2222:0', n: 1 }));
@@ -302,7 +318,7 @@ describe('a root at the lists’ cap, through the queue phase and the end', () =
         e: { ...(atual.e as Record<string, unknown>), [c.i]: entradaValidaPrecoLi(c.p) },
       });
     }
-    return fake;
+    return { fake, candidatos: candidatos.length };
   }
 
   it.each([
@@ -313,16 +329,24 @@ describe('a root at the lists’ cap, through the queue phase and the end', () =
     // Heavy for a CI runner: thousands of rows through every batch.
     { timeout: 60_000 },
     async (_n, ambiente) => {
-      const fake = await raizNoLimite();
+      const { fake, candidatos } = await raizNoLimite();
       const antes = armazenada(fake);
       expect(antes).toBeGreaterThan(LIMITE_BYTES_LISTAS_PRECO_LI - 2_000);
       expect(antes).toBeLessThanOrEqual(LIMITE_BYTES_LISTAS_PRECO_LI);
-      const f = await fase(fake, ambiente);
+      expect(candidatos).toBeGreaterThan(1_000);
+      const fila = filaPrecoGravadora();
+      const f = await fase(fake, ambiente, fila);
+      let medidas = 0;
       await f.rodar((e) => {
-        expect(e.bytesDaRaizPendente() ?? 0).toBeLessThanOrEqual(
-          MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI,
-        );
+        const bytes = e.bytesDaRaizPendente();
+        // Every unit leaves the root to be written: the start, and each batch's counters.
+        expect(bytes).not.toBeNull();
+        medidas += 1;
+        expect(bytes ?? 0).toBeLessThanOrEqual(MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI);
       });
+      expect(medidas).toBeGreaterThan(0);
+      // Under `on` the whole capped list went out; under `dry-run` nothing did.
+      expect(fila.enviadas).toHaveLength(ambiente === ON ? candidatos : 0);
       f.estado.encerrar({
         execucaoId: RUN_A,
         iniciadoEmMs: INICIO_RUN_RECONCILE_MS,
