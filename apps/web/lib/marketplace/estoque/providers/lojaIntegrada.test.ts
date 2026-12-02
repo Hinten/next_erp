@@ -83,7 +83,7 @@ function input(
     produtoIds: ['pai-1'],
     nomePorProdutoId: new Map([['pai-1', 'Camiseta']]),
     reenviarComErro: false,
-    deps: { mercadoLivre: null, shopee: null, lojaIntegrada: client },
+    deps: { mercadoLivre: null, shopee: null, lojaIntegrada: client, amazon: null },
     ...over,
   };
 }

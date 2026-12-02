@@ -35,9 +35,11 @@ extracted and pinned through `motivoDaCapacidade`.
 ## Rows before the flip
 
 A channel may register its providers before its caps row says `implementado`
-(Shopee did, step 21 → step 22, #1529 → #1530). The drift test then needs a named,
-one-member exception that pins the middle state exactly, so the flip reds it and
-deletes it — see `registriesAlinhadas.test.ts`. Never delete the assertion instead.
+(Shopee did, step 21 → step 22, #1529 → #1530). The drift test then needs a named
+exception per rows-first (action, tipo) pair, each pinning its middle state
+exactly, so a channel's flip reds its own pair — see `registriesAlinhadas.test.ts`.
+Each flip removes ONLY its own pair (from the list and from both pins); the list
+and its tests go only with the last pair. Never delete the assertion instead.
 
 ## What replaced what
 

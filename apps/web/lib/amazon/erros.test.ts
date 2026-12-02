@@ -9,6 +9,7 @@ import {
   AmazonBackendError,
   AmazonRedeError,
   AmazonRespostaInvalidaError,
+  AmazonTempoEsgotadoError,
   MENSAGEM_ETIQUETA_AMAZON_AGUARDE,
   MENSAGEM_MOTIVO_ETIQUETA_AMAZON_DESCONHECIDO,
   MENSAGENS_CODIGO_ERRO_AMAZON,
@@ -16,6 +17,7 @@ import {
   MENSAGENS_MOTIVO_ETIQUETA_AMAZON,
   ehCodigoErroAmazon,
   ehCodigoErroEtiquetaAmazon,
+  ehCodigoVerifyCallerAmazon,
   mensagemErroAmazon,
   mensagemErroEtiquetaAmazon,
   mensagemHttpAmazon,
@@ -117,6 +119,21 @@ describe("verifyCaller's codes", () => {
   it('⚠️ near miss: a code that merely CONTAINS "auth/" is not a Firebase Auth code', () => {
     expect(mensagemErroAmazon(erro(400, 'AMAZON_X_auth/y'))).toBe(MENSAGEM_DO_BACKEND);
   });
+
+  it('ehCodigoVerifyCallerAmazon: both coded families, by PREFIX', () => {
+    expect(ehCodigoVerifyCallerAmazon('auth/id-token-expired')).toBe(true);
+    expect(ehCodigoVerifyCallerAmazon('auth/um-codigo-novo-do-firebase')).toBe(true);
+    expect(ehCodigoVerifyCallerAmazon('app/invalid-credential')).toBe(true);
+  });
+
+  it('ehCodigoVerifyCallerAmazon NEAR MISS: a route code, a code merely CONTAINING the prefix, a bare prefix word, null', () => {
+    expect(ehCodigoVerifyCallerAmazon(CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS)).toBe(false);
+    expect(ehCodigoVerifyCallerAmazon('AMAZON_X_auth/y')).toBe(false);
+    expect(ehCodigoVerifyCallerAmazon('AMAZON_X_app/y')).toBe(false);
+    expect(ehCodigoVerifyCallerAmazon('auth')).toBe(false);
+    expect(ehCodigoVerifyCallerAmazon('application/json')).toBe(false);
+    expect(ehCodigoVerifyCallerAmazon(null)).toBe(false);
+  });
 });
 
 describe('codes and bodies this build does not know', () => {
@@ -193,6 +210,23 @@ describe('the classes', () => {
     expect(err.message).not.toContain('10.0.0.1');
     expect(err.cause).toBe(causa);
     expect(err).not.toBeInstanceOf(AmazonBackendError);
+  });
+
+  it('AmazonTempoEsgotadoError IS an AmazonRedeError (a network catch still catches it), with its OWN fixed message', () => {
+    const causa = new DOMException('signal is aborted without reason', 'AbortError');
+    const err = new AmazonTempoEsgotadoError(causa);
+    expect(err).toBeInstanceOf(AmazonRedeError);
+    expect(err).not.toBeInstanceOf(AmazonBackendError);
+    expect(err.name).toBe('AmazonTempoEsgotadoError');
+    expect(err.message).toBe('O backend da Amazon não respondeu a tempo.');
+    expect(err.message).not.toContain('aborted');
+    expect(err.cause).toBe(causa);
+  });
+
+  it('NEAR MISS: a plain AmazonRedeError is not a timeout, and keeps the network sentence', () => {
+    const err = new AmazonRedeError(new TypeError('Failed to fetch'));
+    expect(err).not.toBeInstanceOf(AmazonTempoEsgotadoError);
+    expect(err.message).not.toBe(new AmazonTempoEsgotadoError().message);
   });
 
   it('`motivo` is null unless given, and carried verbatim when it is (a plain string)', () => {
