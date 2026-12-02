@@ -19,7 +19,9 @@ import type { PushDeps, PushIntegracao, PushOutcome, PushRowBase } from '../push
 /**
  * How one listing ended up. The Mercado Livre and Shopee backends answer four of
  * these (`PushEstoqueOutcome` in apps/mercado-livre); Loja Integrada's QUEUES the
- * send and answers `enfileirado` instead of `enviado` (step 12).
+ * send and answers `enfileirado` instead of `enviado` (step 12). Amazon's queues
+ * too, but its route says `enviado` for a queued task, and its provider maps
+ * that to `enfileirado` (step 12).
  */
 export type StockPushOutcome = PushOutcome;
 
@@ -51,10 +53,11 @@ export type StockPushDeps = PushDeps;
 export interface StockPushInput {
   integracao: StockPushIntegracao;
   /**
-   * Family anchors or variation children. The Mercado Livre and Shopee backends
-   * resolve a child one `paiId` hop to its anchor, and their rows name the
-   * ANCHOR; Loja Integrada's goes the other way — an anchor is expanded to its
-   * children, and its rows name each CHILD (each one is its own listing there).
+   * Family anchors or variation children. The Mercado Livre, Shopee and Amazon
+   * backends resolve a child one `paiId` hop to its anchor, and their rows name
+   * the ANCHOR (Amazon's, one row per SKU of the conta); Loja Integrada's goes
+   * the other way — an anchor is expanded to its children, and its rows name
+   * each CHILD (each one is its own listing there).
    */
   produtoIds: readonly string[];
   /** Names for the report, so a skip row can still say which produto it was. */

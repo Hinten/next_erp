@@ -247,7 +247,7 @@ describe('PushProgressDialog — cancellation', () => {
         reenviarComErro,
         {
           db: {} as Firestore,
-          deps: { mercadoLivre, shopee: null, lojaIntegrada: null },
+          deps: { mercadoLivre, shopee: null, lojaIntegrada: null, amazon: null },
           lerIntegracoes: async () =>
             new Map([['c1', { nome: 'Loja ML', tipo: INTEGRACAO_TIPO.mercadoLivre, ativo: true }]]),
           signal,
