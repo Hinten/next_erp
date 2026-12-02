@@ -146,6 +146,8 @@
       "scope": "COLLECTION"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-drop-embeddings", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-drop-embeddings", "collection": "clientes", "scope": "COLLECTION" },
     {
       "script": "2026-12-token-historico-legado",
       "collection": "tokenDuravel",
