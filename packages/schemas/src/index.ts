@@ -414,6 +414,7 @@ export {
   tokenDuravel,
   tokenDuravelSchema,
   tokenDuravelMeta,
+  TOKEN_DURAVEL_DOC_ID_ATUAL,
   // `credenciaisWhatsapp` mirrors `credenciaisIntegracao`: admin-only,
   // default-deny WhatsApp permanent-token store — not a DomainSchema, not in
   // ALL_DOMAINS; only its schema/meta/type are public.
