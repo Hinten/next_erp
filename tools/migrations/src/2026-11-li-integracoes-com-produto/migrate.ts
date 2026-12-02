@@ -17,6 +17,7 @@ import {
   type SentinelasDeArray,
 } from '@delfrance/data/admin/produtos';
 
+import { aplicarAdicoesNaAncora } from '../ancora/aplicarAdicoes';
 import {
   emPiscinaOrdenada,
   isMainModule,
@@ -319,91 +320,30 @@ function recusar(resultado: ResultadoDoCenso, motivo: MotivoDeRecusa): never {
 /*                                 The apply                                   */
 /* -------------------------------------------------------------------------- */
 
-/** How one add of the plan ended. `falhou`: the core threw, so it may or may not have committed. */
-type Desfecho = 'aplicado' | 'divergente' | 'falhou';
-
-async function aplicar(
+/**
+ * The plan's guarded adds, through the shared apply leg (`../ancora/aplicarAdicoes.ts`, which
+ * carries the abort contract), each bound to the Loja Integrada survivor read.
+ */
+function aplicar(
   ctx: MigrationContext,
   deps: DependenciasDoCenso,
   plano: readonly Adicao[],
 ): Promise<{ adicionados: number; divergentes: number; produtos: number }> {
-  const porProduto = new Map<string, string[]>();
-  for (const { produtoId, contaId } of plano) {
-    const contas = porProduto.get(produtoId);
-    if (contas) contas.push(contaId);
-    else porProduto.set(produtoId, [contaId]);
-  }
-  const entradas = [...porProduto.entries()];
-  /** Per produto (input order): each add that STARTED, and how it ended. */
-  const desfechos: Array<Array<{ contaId: string; desfecho: Desfecho }>> = entradas.map(() => []);
-  // Set by the first add that throws: no worker starts another add after it, not even the next
-  // conta of a produto already in flight. The pool itself stops handing out new produtos.
-  let parar = false;
-
-  const { primeiraFalha } = await emPiscinaOrdenada(
-    entradas,
+  return aplicarAdicoesNaAncora(
+    ctx,
+    NOME_DO_CENSO,
+    plano,
+    // Through the deps object at call time — never a function taken from it at bind time.
+    (produtoId, contaId) =>
+      deps.adicionarContaSeViva(
+        ctx.db,
+        produtoId,
+        contaId,
+        deps.sobrevivemVinculosDoProdutoLi(ctx.db, produtoId, contaId),
+        deps.sentinelas,
+      ),
     CONCORRENCIA,
-    async ([produtoId, contas], indice) => {
-      for (const contaId of contas) {
-        if (parar) return;
-        let concluiu = false;
-        try {
-          // Through the deps object at call time — never a function taken from it at bind time.
-          const ok = await deps.adicionarContaSeViva(
-            ctx.db,
-            produtoId,
-            contaId,
-            deps.sobrevivemVinculosDoProdutoLi(ctx.db, produtoId, contaId),
-            deps.sentinelas,
-          );
-          desfechos[indice]!.push({ contaId, desfecho: ok ? 'aplicado' : 'divergente' });
-          concluiu = true;
-        } finally {
-          // No handler: the rejection reaches the pool as is; this only records it and stops.
-          if (!concluiu) {
-            parar = true;
-            desfechos[indice]!.push({ contaId, desfecho: 'falhou' });
-          }
-        }
-      }
-    },
   );
-
-  // Every started add has settled. Log them in plan order, then rethrow the first fault.
-  let adicionados = 0;
-  let divergentes = 0;
-  let falharam = 0;
-  const produtosAlterados = new Set<string>();
-  entradas.forEach(([produtoId], indice) => {
-    const caminho = `produtos/${produtoId}`;
-    for (const { contaId, desfecho } of desfechos[indice]!) {
-      if (desfecho === 'aplicado') {
-        adicionados += 1;
-        // The guarded add committed in its own transaction, outside the shared writer.
-        ctx.writer.registrarCommitExterno(1);
-        produtosAlterados.add(produtoId);
-        ctx.sink.change(caminho, 'aplicado', null, contaId);
-      } else if (desfecho === 'divergente') {
-        divergentes += 1;
-        ctx.sink.skip(caminho, 'integracoesComProduto', contaId, 'divergente');
-      } else {
-        falharam += 1;
-        ctx.sink.skip(caminho, 'integracoesComProduto', contaId, 'falhou');
-      }
-    }
-  });
-
-  if (primeiraFalha !== undefined) {
-    const naoTentados = plano.length - adicionados - divergentes - falharam;
-    log(
-      `[${NOME_DO_CENSO}] ABORTADO adicionados=${adicionados} divergentes=${divergentes} ` +
-        `falharam=${falharam} nao-tentados=${naoTentados}. Cada add iniciado terminou e tem sua ` +
-        'linha no JSONL ("falhou" pode ou não ter gravado). É idempotente: rode o dry-run e ' +
-        'depois o --apply de novo.',
-    );
-    throw primeiraFalha.reason;
-  }
-  return { adicionados, divergentes, produtos: produtosAlterados.size };
 }
 
 /* -------------------------------------------------------------------------- */
