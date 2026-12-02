@@ -88,7 +88,11 @@ interface Snap {
  * estoque's `ref.collection('historicoEstoque').get()` (always empty here, which
  * is the `sem-historico` kind). It has NO write method at all.
  */
-function fakeDb(produtos: FakeProduto[], medidas: Medidas): MigrationContext['db'] {
+function fakeDb(
+  produtos: FakeProduto[],
+  medidas: Medidas,
+  soltarLeitura?: (produtoId: string) => Promise<void>,
+): MigrationContext['db'] {
   const estoqueSnap = (produtoId: string, e: FakeEstoque) => ({
     id: e.id,
     ref: {
@@ -112,7 +116,7 @@ function fakeDb(produtos: FakeProduto[], medidas: Medidas): MigrationContext['db
             medidas.emVoo += 1;
             medidas.maxEmVoo = Math.max(medidas.maxEmVoo, medidas.emVoo);
             try {
-              await esperar(p.atraso ?? 0);
+              await (soltarLeitura ? soltarLeitura(p.id) : esperar(p.atraso ?? 0));
               if (p.falha) throw p.falha;
               medidas.concluidas.push(p.id);
               const docs = [...p.estoques]
@@ -159,11 +163,12 @@ function fakeDb(produtos: FakeProduto[], medidas: Medidas): MigrationContext['db
 function ctxWalk(
   produtos: FakeProduto[],
   targets: string[],
+  soltarLeitura?: (produtoId: string) => Promise<void>,
 ): { c: MigrationContext; registros: Registro[]; medidas: Medidas } {
   const registros: Registro[] = [];
   const medidas: Medidas = { emVoo: 0, maxEmVoo: 0, concluidas: [] };
   const c: MigrationContext = {
-    db: fakeDb(produtos, medidas),
+    db: fakeDb(produtos, medidas, soltarLeitura),
     apply: false,
     reportOnly: false,
     sink: {
@@ -226,11 +231,53 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * Settles the `estoques` reads in a FIXED out-of-order sequence, with no clock: every read parks
+ * until the pool is saturated (every read that can still be in flight is parked), and then the one
+ * LATEST in `corpus` order is released. The first produto therefore always finishes last.
+ *
+ * ⚠️ Not staggered `setTimeout`s: those made the order a function of the runner's load, and one
+ * event-loop stall let the first produto's timer fall due with the rest and settle first — `CI test`
+ * red on an unchanged suite (2026-12-02). The same fix as #2273 (`produto-sem-variacoes`, #2266).
+ */
+function liberarDoFimParaOInicio(corpus: readonly string[]): (produtoId: string) => Promise<void> {
+  const parados: Array<{ ordem: number; soltar: () => void }> = [];
+  let soltos = 0;
+  const soltarSeSaturado = () => {
+    while (
+      parados.length > 0 &&
+      parados.length === Math.min(LEITURAS_EM_PARALELO, corpus.length - soltos)
+    ) {
+      parados.sort((a, b) => a.ordem - b.ordem);
+      soltos += 1;
+      // Resolve on a fresh microtask: a read released from inside its OWN arrival is not awaited
+      // yet, so resolving it inline would queue its continuation AFTER every later release.
+      queueMicrotask(parados.pop()!.soltar);
+    }
+  };
+  return (produtoId) =>
+    new Promise<void>((soltar, recusar) => {
+      const ordem = corpus.indexOf(produtoId);
+      // An unexpected read would leave the pool short of saturation forever: fail it loudly
+      // instead of hanging until the test times out.
+      if (ordem < 0) {
+        recusar(new RangeError(`estoques read outside the corpus: ${produtoId}`));
+        return;
+      }
+      parados.push({ ordem, soltar });
+      soltarSeSaturado();
+    });
+}
+
 describe('estoque-reservada-negativa — the --target produtos fallback (finding #16)', () => {
   it('reports the SAME rows in the SAME order as the default collection-group walk', async () => {
     const produtos = catalogo(40);
     const padrao = ctxWalk(produtos, []);
-    const fallback = ctxWalk(produtos, ['produtos']);
+    const fallback = ctxWalk(
+      produtos,
+      ['produtos'],
+      liberarDoFimParaOInicio(produtos.map((p) => p.id)),
+    );
 
     const resumoPadrao = await run(padrao.c);
     const resumoFallback = await run(fallback.c);
@@ -241,8 +288,14 @@ describe('estoque-reservada-negativa — the --target produtos fallback (finding
     expect(padrao.registros.some((r) => r.path.endsWith('est-dep2'))).toBe(false);
     expect(fallback.registros).toEqual(padrao.registros);
     expect(resumoFallback).toEqual(resumoPadrao);
-    // Produto order, even though the reads COMPLETED out of order.
+    // Produto order, even though the reads COMPLETED out of order — every one of them, the first
+    // produto last, and the last one (which only starts once a slot frees) ahead of it.
+    expect(fallback.medidas.concluidas).toHaveLength(produtos.length);
     expect(fallback.medidas.concluidas[0]).not.toBe(id(0));
+    expect(fallback.medidas.concluidas.at(-1)).toBe(id(0));
+    expect(fallback.medidas.concluidas.indexOf(id(39))).toBeLessThan(
+      fallback.medidas.concluidas.indexOf(id(0)),
+    );
     const paths = fallback.registros.map((r) => r.path);
     expect(paths).toEqual([...paths].sort());
   });
