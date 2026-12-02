@@ -495,8 +495,9 @@ operator needs:
   nothing, and never reads or writes `slot-preco`. Under `on` + canary:
   - the run's first reservation CREATES `reconcileEstoqueLojaIntegrada/slot-preco`
     (only `proximoSlotMs`, 8 s per send, advance-only, beside the stock slot,
-    which price never writes); each night reads it once, and an instant in the
-    future there is a bulk drain — ONE INFO `drenagem-em-curso`, and that night
+    which price never writes); each night reads it once for the drain (and once
+    per batch's reservation), and an instant in the future there is a bulk
+    drain — ONE INFO `drenagem-em-curso`, and that night
     enqueues no price for any conta but the run's requested one ("Atualizar
     preços", whose route is a later PR of step 13). ⚠️ Never delete
     `slot-preco` while sends are queued: it is the drain's only signal;
@@ -509,15 +510,20 @@ operator needs:
     under `on`, the Parado aviso of that motivo is raised. EXPECTED on the first
     `on` night for a conta whose store differs widely ("Atualizar preços", whose
     route is a later PR of step 13, is then the bootstrap); a signal after that.
-    Decided at `dry-run` too, so the Day-0 review forecasts it;
+    Decided at `dry-run` too, so the Day-0 review forecasts it. A drain night
+    never logs it: a conta skipped by the drain is not weighed, and its Parado
+    rows stay as they were;
   - `slot-preco-esgotado`: the price slot is past the 29-day schedule limit,
     nothing of the conta enqueued;
-  - `fila-preco-recusada`: the price queue refused a conta's send the way only a
-    broken deploy does (its `classe` and `codigo`: `functions/not-found` when no
-    `filaPrecoLojaIntegrada` serves `FUNCTIONS_REGION`,
-    `functions/permission-denied` when grant 1 is missing): the conta's rest is
-    dropped for the night, the stock flow and the lease untouched. Fix the
-    deploy; the next `on` night re-covers the conta;
+  - `fila-preco-recusada`: Cloud Tasks refused a conta's send the way only a
+    broken deploy does (`classe` `FirebaseFunctionsError` and its `codigo`:
+    `functions/not-found` when no `filaPrecoLojaIntegrada` serves
+    `FUNCTIONS_REGION`, `functions/permission-denied` when grant 1 is missing):
+    the conta's rest is dropped for the night, the stock flow and the lease
+    untouched. Fix the deploy; the next `on` night re-covers the conta. An Admin
+    SDK app failure (`FirebaseAppError`, such as `app/invalid-credential` when the
+    access token could not be refreshed) is not this line: it is retried, and on
+    the queue's last attempt it shows as `tentativas-esgotadas`;
   - `tentativas-esgotadas` and `arma-preco-falhou` with `fase: 'fila-preco'`.
 
   WARNINGs worth reading: `conta mudou durante a execução` (a conta gone,

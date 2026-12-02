@@ -366,7 +366,7 @@ The store read enqueues nothing in any mode. The detail is section 18 and
 
 | Per night                                    | Firestore reads                                                            | Writes                                                    | Enqueues |
 | -------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------- | -------- |
-| `dry-run`, per priced conta with a candidate | its 32 buckets once (none for a conta with no candidate)                   | the root (shared); a bucket per newly deferred row        | 0        |
+| `dry-run`, per priced conta with a candidate | its 32 buckets once (none for a conta with no candidate)                   | the root (shared); ≤ 1 bucket write per deferred row      | 0        |
 | `on`, the run start                          | ONE masked `slot-preco` read, and one extra slice                          | —                                                         | 0        |
 | `on`, per batch of at most 100 sends         | ONE masked slot read (up to 4 under contention); the contas once per slice | ONE `slot-preco` write (up to 3); the root once per slice | ≤ 100    |
 | `on`, an idle night (no candidate)           | the one slot read                                                          | 0                                                         | 0        |
@@ -524,6 +524,10 @@ dedup, or the declared indexes (the emulator auto-creates every one; `gatilhoPre
 | a queue-phase fault leaves every stock write, enqueue, aviso and counter unchanged                             | `despachoReconcile.filaPreco.espelho.test.ts` (reconcile)                   |
 | the roots through the queue phase: the 4 MiB share held, no livelock                                           | `despachoReconcile.filaPreco.raizes.test.ts` (reconcile)                    |
 | a queue start or batch never grows the root; the per-document reserve still holds                              | `filaPrecoReconcile.bytes.test.ts` (reconcile)                              |
+| a drain decided before the gate: a drained conta is never weighed and its Parado rows never move               | `filaPrecoReconcile.drenagemPortao.test.ts` (reconcile)                     |
+| an Admin SDK app failure on an enqueue is retried, never read as a broken deploy                               | `filaPrecoReconcile.falhaDoApp.test.ts` (reconcile)                         |
+| a lone start defers only the transit buckets that fit, the others sent like any row                            | `filaPrecoReconcile.transito.test.ts` (reconcile)                           |
+| a lone start's transit flags never make the checkpoint abandon its conta                                       | `despachoReconcile.filaPreco.transito.test.ts` (reconcile)                  |
 | production binds the price producer root for the queue phase                                                   | `functions/src/depsReconcileEstoque.test.ts`, `estrutura.test.ts`           |
 
 ## 13. Deploy, IAM, indexes (listed, owner-run)
@@ -635,9 +639,11 @@ seeded produtos and no token saved:
   every positive ERP promotion as a NEW one — a lowering, refused without "permitir baixar preços"
   and listed in `lojaIntegradaPrecoNaoBaixado`. Then watch the Parado and NaoBaixado rows and the
   price queue draining;
-- the queue phase's alerts: `slot-preco-esgotado`, `tentativas-esgotadas` and `arma-preco-falhou`
-  with `fase: 'fila-preco'` (ERROR); `divergencia-em-massa` is expected on the first `on` night and
-  a signal after it;
+- the queue phase's alerts: `slot-preco-esgotado`, `fila-preco-recusada` (a broken deploy: the
+  line's `classe` and `codigo`; fix the deploy, and the next `on` night re-covers the conta),
+  `tentativas-esgotadas` and `arma-preco-falhou` with `fase: 'fila-preco'` (ERROR);
+  `divergencia-em-massa` is expected on the first `on` night and a signal after it (a drain night
+  never logs it: a drained conta is not weighed);
 - **Day 0: a price `dry-run` nightly with the read switch `on`** (PR 13-f2, section 18), per
   priced conta. Read `sincPrecoLojaIntegrada/{conta}.ultimoReconcilePreco.contadores` and the run's
   `[loja-integrada/preco] reconcile` lines: `chamadasPreco`, `pedidos`, `avaliados`, `refletidos`,
@@ -702,7 +708,8 @@ seeded produtos and no token saved:
   old memory rows of the candidates it had not reached, and the next run counts from them; a drain
   or `dry-run` night restarts its candidates' counts; a trashed linked child keeps its price row,
   so it can be a candidate — its send run skips on `removido`, and it is held `nao-converge` on the
-  third night (a Parado row) until its key changes; a conta re-pointed at other tabelas during the
+  third consecutive `on` run (a Parado row; a same-day run that does not drain counts, so it can be
+  the second night) until its key changes; a conta re-pointed at other tabelas during the
   run sends nothing that night. ⚠️ A same-day RE-RUN that meets the nightly's sends still ahead on
   `slot-preco` (the depósito re-run, a depósito-arm run, "Atualizar preços" once its route lands)
   drains and drops the memory rows of the candidates the nightly just sent, so the next nightly
@@ -867,14 +874,18 @@ After the store read, the same nightly run turns each priced conta's candidates 
 - **The drain.** Under `on`, once per run, ONE masked read of `slot-preco`: an instant in the
   future means a bulk drain is under way, and the night enqueues no price for any conta but the
   requested one (ONE INFO `drenagem-em-curso`). The slice then ends, so the decision is stored
-  before the run reserves anything.
+  before the run reserves anything. A drained conta is decided BEFORE the mass gate: never weighed,
+  so no gate ERROR and its Parado rows stay as they were.
 - **The horizon.** A nightly conta's sends reach at most 12 h ahead; the rest wait for the next
   night. The requested conta's reach the slot's 29-day limit.
-- **The mass gate**, every conta but the requested one, in every valve mode: the rows left plus the
-  candidates the store read's byte cap dropped, against the ids evaluated — more than `max(50,
-10 %)` and nothing of the conta is sent (ONE ERROR, the Parado row `divergencia-em-massa`).
+- **The mass gate**, every conta but the requested one and a drained one, in every valve mode: the
+  rows left plus the candidates the store read's byte cap dropped, against the ids evaluated — more
+  than `max(50, 10 %)` and nothing of the conta is sent (ONE ERROR, the Parado row
+  `divergencia-em-massa`).
 - **Transit and non-convergence.** A candidate whose ERP target moved since the previous run, with
-  the same tabelas, is deferred one night (its trigger send is likely queued); a candidate whose key
+  the same tabelas, is deferred one night (its trigger send is likely queued) — unless its bucket's
+  flag would not fit the commit even with nothing else pending: a lone start defers only the buckets
+  that fit, and the rest are sent like any row (`emTransitoNaoAdiados`); a candidate whose key
   was enqueued on each of the last two runs is held (`nao-converge`). The memory `enviadosPreco` is
   rewritten by the schema's contract: the rows of candidates enqueued or held, the kept rows, and
   the rows past an unfinished read's cursor — a candidate the byte cap dropped keeps none.
@@ -882,19 +893,22 @@ After the store read, the same nightly run turns each priced conta's candidates 
   `nao-converge`): decided at the price end only after a FINISHED read, with the queue phase
   started for the conta and no drain skipping it, and only under the price valve exactly `on`, live
   for the conta; otherwise ONE INFO line per non-zero row, or nothing.
-- **Failures.** A transient failure (Firestore, Cloud Tasks, the slot's contention) is retried by
-  the queue and contained on its last attempt (`tentativas-esgotadas`); a coding bug is contained
-  per conta (`arma-preco-falhou`, `fase: 'fila-preco'`); the sweep-only valve closed drops the rest
-  of a conta's list with ONE WARNING; the queue refusing a send the way only a broken deploy does
-  (`functions/not-found`, `permission-denied`…) drops it with ONE ERROR `fila-preco-recusada`, on
-  every attempt, the slice never seeing it. A fault here never moves the stock flow, and never
+- **Failures.** A transient failure (Firestore, Cloud Tasks, an Admin SDK app failure such as a
+  token refresh the credential could not make — `app/invalid-credential` — the slot's contention)
+  is retried by the queue and contained on its last attempt (`tentativas-esgotadas`); a coding bug
+  is contained per conta (`arma-preco-falhou`, `fase: 'fila-preco'`); the sweep-only valve closed
+  drops the rest of a conta's list with ONE WARNING; Cloud Tasks refusing a send the way only a
+  broken deploy does (`FirebaseFunctionsError`: `functions/not-found`, `permission-denied`…) drops
+  it with ONE ERROR `fila-preco-recusada`, on every attempt, the slice never seeing it. A fault here never moves the stock flow, and never
   releases the lease.
 
 ### Costs
 
 Section 8, "The nightly's queue phase". Per night: about 32 bucket reads per conta with a
-candidate, `⌈D/100⌉` slot reads and writes for `D` sends, one more slice and one slot read for the
-run start under `on`; an idle night reads no bucket and, under `on`, the one slot read. Every send
+candidate, `Σ_c ⌈D_c/100⌉` slot reads and writes for `D_c` sends of conta `c` (one reservation per
+batch of a conta's own list), one more slice and one slot read for the run start under `on`, and
+under `on` the run's contas once per slice that runs a queue unit; an idle night reads no bucket
+and, under `on`, the one slot read. Every send
 then costs one bulk send run on the price queue: the deciding GET and the PUT, 8 s apart on the
 slot.
 
