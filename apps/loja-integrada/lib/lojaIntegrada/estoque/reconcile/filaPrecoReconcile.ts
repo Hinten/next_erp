@@ -69,8 +69,14 @@
  * `permitirBaixar` — with the tabelas the run fixed. An answered already-exists is this run's own
  * earlier enqueue (a retried slice re-meets its sends by name). What was enqueued leaves the list
  * and its memory row counts one more run on the same key; a strict-parse refusal (`ZodError`)
- * leaves it uncounted; the closed sweep-only valve ⇒ ONE WARNING, the rest dropped; a transient
- * failure lets the batch finish, then the slice checkpoints and rethrows it.
+ * leaves it uncounted; the closed sweep-only valve ⇒ ONE WARNING, the rest dropped; the queue
+ * REFUSING a send the way only a broken deploy does — the SDK's own class
+ * (`FirebaseFunctionsError`, `FirebaseAppError`) that the producer neither named transient nor
+ * read as already-exists: a queue missing in its region, a permission, an argument, a credential
+ * the SDK could not resolve — ⇒ ONE ERROR `fila-preco-recusada` (its class and code, never the
+ * SDK's message, which quotes the answer's body), the conta's rest dropped and counted
+ * `naoEnfileirados`, the round's enqueued rows kept as enqueued; a transient failure lets the batch
+ * finish, then the slice checkpoints and rethrows it.
  *
  * ## The run's requested conta (`precoSolicitado`)
  *
@@ -82,8 +88,12 @@
  * A failure a retry may change — Firestore's (gRPC), a transient Cloud Tasks one, the slot's
  * contention — is the slice's `falha` (checkpoint, then the ORIGINAL error rethrown) before the
  * queue's LAST attempt; on it, the conta's rest is counted `naoEnfileirados` and
- * `tentativasEsgotadas` (ONE ERROR) and its rows leave the memory. Anything else is rethrown: the
- * slice's price failure rule contains a coding bug (`armaFalhou`).
+ * `tentativasEsgotadas` (ONE ERROR) and its rows leave the memory. A refusal of a broken deploy is
+ * the conta's, contained inside its batch ("One batch"), on every attempt: it never reaches the
+ * slice, so it never releases the lease nor skips a stock end. Anything else is rethrown: the
+ * slice's price failure rule contains a coding bug (`armaFalhou`). A root's missing region
+ * (`MissingRegionError`) is rethrown too: the slice's own hand-off resolves the same region and
+ * would fail the same way, so containing it here would save nothing.
  *
  * ## Residuals
  *
@@ -97,7 +107,9 @@
  * Every line carries ids and counts only. ⚠️ Never name the Admin SDK's multi-document
  * read-and-write call here — not even in a comment (`estrutura.test.ts`).
  */
+import { FirebaseAppError } from 'firebase-admin/app';
 import type { Firestore } from 'firebase-admin/firestore';
+import { FirebaseFunctionsError } from 'firebase-admin/functions';
 import { ZodError } from 'zod';
 import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
@@ -200,6 +212,8 @@ export const MOTIVO_FILA_PRECO_LI = {
   slotPrecoEsgotado: 'slot-preco-esgotado',
   tentativasEsgotadas: 'tentativas-esgotadas',
   valvula: 'valvula',
+  /** The queue refused a send the way only a broken deploy does (module header, "One batch"). */
+  filaPrecoRecusada: 'fila-preco-recusada',
 } as const;
 
 const C = CONTADOR_FILA_PRECO_LI;
@@ -316,6 +330,26 @@ function retentavelNaFilaPrecoLi(err: unknown): boolean {
     err instanceof LiTarefasTransitoriasError ||
     err instanceof LiSlotEstoqueEmConflitoError
   );
+}
+
+/** A send the queue refused the way only a broken deploy does: its SDK class and code. */
+interface RecusaDaFilaPrecoLi {
+  readonly classe: 'FirebaseFunctionsError' | 'FirebaseAppError';
+  readonly codigo: string;
+}
+
+/**
+ * The queue's refusal of a broken deploy (module header, "One batch"), or `null`: the Admin SDK's
+ * own class, which reaches this phase only untouched by the producer — every transient code it
+ * names `LiTarefasTransitoriasError`, an answered already-exists it reads as success. Its class
+ * and code only: the SDK's message quotes the answer's body.
+ */
+function recusaDaFilaPrecoLi(err: unknown): RecusaDaFilaPrecoLi | null {
+  if (err instanceof FirebaseFunctionsError) {
+    return { classe: 'FirebaseFunctionsError', codigo: err.code };
+  }
+  if (err instanceof FirebaseAppError) return { classe: 'FirebaseAppError', codigo: err.code };
+  return null;
 }
 
 /** The price queue phase of ONE slice (module header). */
@@ -688,6 +722,7 @@ export class FilaPrecoReconcileLi {
     const recusados: CandidatoPrecoLi[] = [];
     let transitoria: LiTarefasTransitoriasError | null = null;
     let desligadas = false;
+    let recusa: RecusaDaFilaPrecoLi | null = null;
     let outra: { readonly erro: unknown } | null = null;
     for (let i = 0; i < enviar.length; i += CONCORRENCIA_ENFILEIRAMENTO_LOTE_ESTOQUE_LI) {
       const rodada = enviar.slice(i, i + CONCORRENCIA_ENFILEIRAMENTO_LOTE_ESTOQUE_LI);
@@ -712,18 +747,22 @@ export class FilaPrecoReconcileLi {
           continue;
         }
         const erro: unknown = d.reason;
+        const daFila = recusaDaFilaPrecoLi(erro);
         if (erro instanceof LiTarefasDesligadasError) desligadas = true;
         else if (erro instanceof ZodError) recusados.push(c);
         else if (erro instanceof LiTarefasTransitoriasError) transitoria ??= erro;
+        else if (daFila !== null) recusa ??= daFila;
         else outra ??= { erro };
       }
-      if (desligadas || outra !== null) break;
+      if (desligadas || recusa !== null || outra !== null) break;
     }
 
     // 6. What left the list: its memory and the counts.
     const sairam = new Set<string>([...enfileirados, ...recusados, ...adiados].map((c) => c.i));
     const resto = lista.filter((c) => !sairam.has(c.i));
-    const largados = desligadas ? resto : [];
+    // The closed valve and a broken deploy end the conta: its rest is dropped, never retried.
+    const parar = desligadas || recusa !== null;
+    const largados = parar ? resto : [];
     estado.contar(C.enfileirados, enfileirados.length);
     estado.contar(C.recusadosFila, recusados.length);
     estado.contar(C.adiadosHorizonte, adiados.length);
@@ -737,7 +776,7 @@ export class FilaPrecoReconcileLi {
         }),
       );
     }
-    estado.definirListasPreco({ candidatos: desligadas ? [] : resto, mantidos: [] });
+    estado.definirListasPreco({ candidatos: parar ? [] : resto, mantidos: [] });
     if (adiados.length > 0) {
       deps.logger.info(`${TAG} fila de preço no horizonte — o resto fica para a próxima execução`, {
         ...this.ids(conta),
@@ -750,6 +789,19 @@ export class FilaPrecoReconcileLi {
         ...this.ids(conta),
         naoEnfileirados: largados.length,
       });
+      return { tipo: 'conta-encerrada' };
+    }
+    if (recusa !== null) {
+      deps.logger.error(
+        `${TAG} fila de preço recusou o envio — o resto da conta não é enfileirado`,
+        {
+          ...this.ids(conta),
+          motivo: MOTIVO_FILA_PRECO_LI.filaPrecoRecusada,
+          classe: recusa.classe,
+          codigo: recusa.codigo,
+          naoEnfileirados: largados.length,
+        },
+      );
       return { tipo: 'conta-encerrada' };
     }
     if (outra !== null) throw outra.erro;

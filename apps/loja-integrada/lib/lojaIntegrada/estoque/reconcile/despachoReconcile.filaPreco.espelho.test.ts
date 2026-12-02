@@ -9,13 +9,20 @@
  *    rejection the producer names, so the batch rethrows it and the slice contains it
  *    (`armaFalhou`, ONE ERROR `arma-preco-falhou` with `fase: 'fila-preco'`);
  *  - a gRPC failure of the price slot's masked read on the queue's LAST attempt: the conta's rest
- *    counted `naoEnfileirados` (ONE ERROR `tentativas-esgotadas`).
+ *    counted `naoEnfileirados` (ONE ERROR `tentativas-esgotadas`);
+ *  - the REAL producer over a queue that refuses that conta's sends the way only a broken deploy
+ *    does (`functions/not-found`, 404), every slice on the queue's LAST attempt: the batch contains
+ *    it — the conta's rest counted `naoEnfileirados`, ONE ERROR `fila-preco-recusada` — and the
+ *    slice never sees it.
  *
  * The stock side — every `sincEstoqueLojaIntegrada/**` write, every stock enqueue, every aviso
  * that is not a price one, and the run counters but the price arm's — equals the clean run's; the
- * faulted conta's end still writes its `ultimoReconcilePreco` and no `lojaIntegradaPrecoParado`
- * row; the other conta is queued; the lease is released. Invented ids and prices only; the global
- * `fetch` throws.
+ * faulted conta's end still writes its `ultimoReconcilePreco`; the other conta is queued; the
+ * lease is released only by the run's own end (`encerrado`). The faulted conta holds an OPEN
+ * `lojaIntegradaPrecoParado` row (`divergencia-em-massa`) from an earlier run: a contained fault
+ * (`armaFalhou`) decides no aviso, so that row stays byte for byte as it was; after the other two
+ * faults the conta's queue start ran and its gate did not trip, so the end resolves it, as the
+ * clean run does. Invented ids and prices only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -31,6 +38,7 @@ import {
 import { __setRelogioDoCacheParaTestes } from '../../core/contaCache';
 import { type AmbienteLi, CANARIO_ENV_LI, VALVULA_ENV_LI } from '../../core/valvulas';
 import type { AgendadorPrecoLi } from '../../preco/agendadorPreco';
+import { falhaDoFunctions } from '../../testing/falhaDeEnfileiramento';
 import { type EscritaFake, grpc } from '../../testing/fakeDb';
 import { filaPrecoGravadora } from '../../testing/filaPrecoReconcileLi';
 import { lojaPrecoReconcileLi } from '../../testing/lojaPrecoReconcileLi';
@@ -95,16 +103,37 @@ const CHAVES_DE_PRECO = new Set(
   ]),
 );
 
-type Falha = 'TypeError' | 'RangeError' | 'grpc-ultima';
+type Falha = 'TypeError' | 'RangeError' | 'grpc-ultima' | 'recusa';
+
+/** The faulted conta's OPEN Parado row of an earlier run (`divergencia-em-massa`). */
+const PARADO_A = `avisos/${chaveDeAviso({
+  tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+  conta: CONTA_PRECO_A,
+  entidade: 'divergencia-em-massa',
+})}`;
+const PARADO_ABERTO = {
+  tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+  conta: CONTA_PRECO_A,
+  params: { loja: 'Loja A', motivo: 'divergencia-em-massa', produtos: 9 },
+  relogioEvento: 1,
+  resolvidoEm: null,
+};
 
 /** One run of the world to its end, with `falha` injected for the first conta (none: clean). */
 async function rodar(falha: Falha | null) {
   __resetAllReadCaches();
   const m = mundoReconcilePrecoLi({ ambiente: AMBIENTE, passos: PASSOS });
+  m.fake.seed(PARADO_A, PARADO_ABERTO);
   const loja = lojaPrecoReconcileLi({
     linhas: IDS.map((id) => [id, linhaPrecoLi(id, { cheio: '0.0100' })] as const),
   });
-  const preco = filaPrecoGravadora();
+  const preco = filaPrecoGravadora(
+    falha === 'recusa'
+      ? {
+          falhar: (t) => (t.contaId === CONTA_PRECO_A ? falhaDoFunctions('not-found', 404) : null),
+        }
+      : {},
+  );
   const agendadorPreco = (): AgendadorPrecoLi => ({
     enfileirar: (tarefa, opcoes) => {
       if (tarefa.contaId === CONTA_PRECO_A && falha === 'TypeError') {
@@ -181,13 +210,16 @@ describe('a fault in the price queue phase never moves the stock flow', () => {
     ['TypeError', 'arma-preco-falhou'],
     ['RangeError', 'arma-preco-falhou'],
     ['grpc-ultima', 'tentativas-esgotadas'],
+    ['recusa', 'fila-preco-recusada'],
   ] as const)(
-    '%s for the first conta: the stock side EQUAL to the clean run’s; that conta ONE ERROR (%s), its end written, no Parado row; the other conta queued; the lease released',
+    '%s for the first conta: the stock side EQUAL to the clean run’s; that conta ONE ERROR (%s), its end written; the other conta queued; the lease released only at the run’s end',
     { timeout: 60_000 },
     async (falha, motivo) => {
       const limpo = await rodar(null);
       expect(limpo.resultados.at(-1)).toEqual({ kind: 'encerrado' });
       expect(limpo.preco.enviadas).toHaveLength(IDS.length);
+      // The clean run decides the Parado rows: the open one is resolved.
+      expect(limpo.m.fake.ler(PARADO_A)?.resolvidoEm).not.toBeNull();
 
       const { m, preco, resultados } = await rodar(falha);
       expect(resultados.at(-1)).toEqual({ kind: 'encerrado' });
@@ -198,27 +230,39 @@ describe('a fault in the price queue phase never moves the stock flow', () => {
       if (motivo === 'arma-preco-falhou') {
         expect(erros[0]?.meta).toMatchObject({ fase: 'fila-preco', classe: falha });
         expect(contadoresDe(m, RAIZ_A)).toMatchObject({ armaFalhou: 1 });
+        // A contained fault decides no aviso: the open row stays as it was.
+        expect(m.fake.ler(PARADO_A)).toEqual(PARADO_ABERTO);
       } else {
-        expect(contadoresDe(m, RAIZ_A)).toMatchObject({
-          tentativasEsgotadas: 1,
-          naoEnfileirados: 5,
-        });
+        expect(contadoresDe(m, RAIZ_A)).toMatchObject({ filaIniciada: 1, naoEnfileirados: 5 });
+        expect(contadoresDe(m, RAIZ_A).armaFalhou).toBeUndefined();
+        if (motivo === 'tentativas-esgotadas') {
+          expect(contadoresDe(m, RAIZ_A)).toMatchObject({ tentativasEsgotadas: 1 });
+        } else {
+          // Class and code only, never the SDK's message.
+          expect(erros[0]?.meta).toMatchObject({
+            classe: 'FirebaseFunctionsError',
+            codigo: 'functions/not-found',
+          });
+          expect(contadoresDe(m, RAIZ_A).tentativasEsgotadas).toBeUndefined();
+        }
+        // The queue start ran and its gate did not trip: the end resolves the open row.
+        expect(m.fake.ler(PARADO_A)?.resolvidoEm).not.toBeNull();
       }
-      // Its end still written; no Parado row for it.
+      // Its end still written; never a nao-converge row (nothing held).
       expect(
         (m.fake.ler(RAIZ_A)?.ultimoReconcilePreco as { execucaoId?: string })?.execucaoId,
       ).toBe(RUN_A);
-      for (const entidade of ['divergencia-em-massa', 'nao-converge']) {
-        const chave = chaveDeAviso({
-          tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
-          conta: CONTA_PRECO_A,
-          entidade,
-        });
-        expect(m.fake.ler(`avisos/${chave}`)).toBeUndefined();
-      }
+      const naoConverge = chaveDeAviso({
+        tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+        conta: CONTA_PRECO_A,
+        entidade: 'nao-converge',
+      });
+      expect(m.fake.ler(`avisos/${naoConverge}`)).toBeUndefined();
       // The other conta queued normally; nothing of the faulted one went out.
       expect(preco.enviadas.map((e) => e.tarefa.contaId)).toEqual([CONTA_PRECO_B]);
+      // Released by the run's own end, never by a failure's release.
       expect(m.fake.ler(CAMINHO_RUN_RECONCILE_LI)).toMatchObject({ emExecucaoAteMs: 0 });
+      expect(m.log.linhas.filter((l) => l.meta.motivo === 'falha-nao-retentavel')).toEqual([]);
     },
   );
 });
