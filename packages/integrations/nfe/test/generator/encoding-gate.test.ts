@@ -80,6 +80,7 @@ const FILIAL: Filial = {
   ie: '111111111111',
   iest: null,
   isuf: null,
+  inicioAtividade: null,
   imun: null,
   sede: { ...ENDERECO, logradouro: 'Rua Direita', numero: '100', bairro: 'Centro' },
   ultimaModificacao: null,

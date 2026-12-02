@@ -78,34 +78,39 @@ export function impostoDaReceita(receita: number, aliquota: number): number {
  * - **13º em diante**: a regra geral (soma dos 12 anteriores) — que este
  *   helper não cobre, porque aí não há proporcionalização a fazer.
  *
- * `receitasAnteriores` são os meses já fechados, do mais antigo ao mais
- * recente, sem o mês corrente. `receitaDoMes` é o mês de apuração.
+ * Recebe a receita JÁ SOMADA da janela-base, não mês a mês, porque é o que o
+ * agregado do Firestore devolve (ver `runApuracaoSimples`): a média de `n`
+ * meses é a soma deles dividida por `n`, e o resultado é o mesmo. Qual janela
+ * é a base — o próprio mês no 1º, `[mês de início, competência)` do 2º ao 12º
+ * — quem decide é `regraDaRbt12` (`inicioAtividade.ts`), nunca o chamador.
  *
- * ⚠️ **SEM CHAMADOR EM PRODUÇÃO, e a razão é falta de DADO, não de código.**
- * Aplicar a regra exige saber que a empresa está nos 12 primeiros meses, e
- * `filialSchema` não tem data de início de atividade — nenhum campo do
- * cadastro diz isso. Deduzir de "meses com receita < 12" não serve: é
- * indistinguível de uma empresa antiga que passou meses sem vender, e o erro
- * tem direção — tratar a antiga como nova inflaciona a RBT12 (média × 12 > soma
- * bruta) e pode SUBIR a faixa; o contrário desce. Nenhum dos dois é chute
- * aceitável numa apuração fiscal.
+ * ⚠️ A base dos meses 2–12 começa no MÊS DE INÍCIO, não 12 meses antes: os
+ * meses sem atividade não existem para a média. Contá-los como zero (somar a
+ * janela de 12 e dividir por `mesDeAtividade − 1` com receita anterior ao
+ * início dentro dela) inflaria a média por uma receita que a data diz não
+ * existir.
  *
- * O efeito hoje: uma empresa em início de atividade recebe a soma bruta dos
- * meses que existirem, que é MENOR que a proporcional — RBT12 subestimada,
- * faixa possivelmente menor. Fica registrado aqui, e não numa flag no
- * documento: o campo `proporcional` foi REMOVIDO da `apuracaoSimplesSchema` no
- * #1546 justamente por ser gravado como `false` constante, isto é, uma
- * afirmação que o runner não tinha como fazer. Um campo escrito como constante
- * é o mesmo defeito de um campo que nada escreve, menos a visibilidade (#1151).
+ * ⚠️ **Só com a DATA de início, nunca por heurística.** Deduzir "empresa nova"
+ * de "meses com receita < 12" é indistinguível de uma empresa antiga que passou
+ * meses sem vender, e o erro tem direção — tratar a antiga como nova troca a
+ * soma bruta por média × 12 e pode SUBIR a faixa; o contrário desce. Por isso a
+ * regra exige `filial.inicioAtividade` (#1562) e, sem ela, a regra geral vale.
+ *
+ * Arredondada em reais: é dinheiro, como a RBT12 da regra geral.
  */
 export function rbt12Proporcional(args: {
-  readonly receitasAnteriores: readonly number[];
-  readonly receitaDoMes: number;
+  /** 1 a 12 — o mês de atividade da competência apurada. */
+  readonly mesDeAtividade: number;
+  /** A receita somada da janela-base que `regraDaRbt12` (`inicioAtividade.ts`) devolveu. */
+  readonly receitaDaBase: number;
 }): number {
-  const { receitasAnteriores, receitaDoMes } = args;
-  if (receitasAnteriores.length === 0) return receitaDoMes * 12;
-  const soma = receitasAnteriores.reduce((a, b) => a + b, 0);
-  return (soma / receitasAnteriores.length) * 12;
+  const { mesDeAtividade, receitaDaBase } = args;
+  if (!Number.isInteger(mesDeAtividade) || mesDeAtividade < 1 || mesDeAtividade > 12) {
+    throw new RangeError(`rbt12Proporcional: mês de atividade fora de 1..12: ${mesDeAtividade}`);
+  }
+  // 1º mês: a base é o próprio mês, um mês. Do 2º ao 12º: os k − 1 anteriores.
+  const meses = Math.max(mesDeAtividade - 1, 1);
+  return roundReais((receitaDaBase * 12) / meses);
 }
 
 /**
