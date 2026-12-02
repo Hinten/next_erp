@@ -28,6 +28,7 @@ function input(
       mercadoLivre: null,
       shopee: definirStatusAnuncios === null ? null : shopeeClientFalso({ definirStatusAnuncios }),
       lojaIntegrada: null,
+      amazon: null,
     },
     ...over,
   };

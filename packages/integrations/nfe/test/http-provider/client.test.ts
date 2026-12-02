@@ -11,6 +11,8 @@ import {
   NFeAuthError,
   NFeBadRequestError,
   NFeBlockedError,
+  NFeCartaCorrecaoEmAndamentoError,
+  NFeCartaCorrecaoSequenciaOcupadaError,
   NFeCertificateError,
   NFeDanfeUnavailableError,
   NFeInutilizacaoAbortedError,
@@ -610,6 +612,118 @@ describe('createNFeHttpClient — danfe', () => {
     await expect(
       makeClient(fetch as never).danfe('PED-1', 's1', 'simplificado'),
     ).rejects.toBeInstanceOf(NFeNetworkError);
+  });
+});
+
+describe('createNFeHttpClient — cartaCorrecao (#1676)', () => {
+  const TEXTO = 'Correcao do peso bruto informado no campo de transporte da nota';
+  const OK = {
+    pedidoId: 'PED-1',
+    nfeId: 's1',
+    nSeqEvento: 2,
+    cStat: '135',
+    xMotivo: 'Evento registrado e vinculado a NF-e',
+    nProt: '135260000000002',
+    accepted: true,
+    pending: false,
+    cceId: 'cce-02-0',
+  };
+
+  it('passes `reused` through, and reads its absence (an older server) as false', async () => {
+    const reusado = await makeClient(
+      mockFetch({ status: 200, body: { ...OK, reused: true } }),
+    ).cartaCorrecao('PED-1', 's1', TEXTO);
+    expect(reusado.reused).toBe(true);
+    const antigo = await makeClient(mockFetch({ status: 200, body: OK })).cartaCorrecao(
+      'PED-1',
+      's1',
+      TEXTO,
+    );
+    expect(antigo.reused).toBe(false);
+  });
+
+  it('409 + CCE_EM_ANDAMENTO → NFeCartaCorrecaoEmAndamentoError (never the emit block), not retryable', async () => {
+    const err = await makeClient(
+      mockFetch({
+        status: 409,
+        body: {
+          error: 'Carta de correção nº 3 em envio à SEFAZ.',
+          code: 'CCE_EM_ANDAMENTO',
+          nSeqEvento: 3,
+        },
+      }),
+    )
+      .cartaCorrecao('PED-1', 's1', TEXTO)
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(NFeCartaCorrecaoEmAndamentoError);
+    expect(err).not.toBeInstanceOf(NFeBlockedError);
+    expect(err).toMatchObject({
+      status: 409,
+      nSeqEvento: 3,
+      message: 'Carta de correção nº 3 em envio à SEFAZ.',
+    });
+    expect(isRetryableNFeHttpError(err)).toBe(false);
+  });
+
+  it('NEAR-MISS: a 409 WITHOUT the code is still the emit block', async () => {
+    const err = await makeClient(mockFetch({ status: 409, body: { error: 'bloqueada' } }))
+      .cartaCorrecao('PED-1', 's1', TEXTO)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NFeBlockedError);
+    expect(err).not.toBeInstanceOf(NFeCartaCorrecaoEmAndamentoError);
+  });
+
+  it('422 + CCE_SEQUENCIA_OCUPADA → a 573 rejection whose message is the explanation', async () => {
+    const explicacao = 'A SEFAZ já tem uma carta de correção na sequência 1 com outro texto.';
+    const err = await makeClient(
+      mockFetch({
+        status: 422,
+        body: {
+          error: explicacao,
+          cStat: '573',
+          xMotivo: 'Rejeicao: Duplicidade de Evento',
+          code: 'CCE_SEQUENCIA_OCUPADA',
+          nSeqEvento: 1,
+          nSeqEventoSefazMax: 3,
+        },
+      }),
+    )
+      .cartaCorrecao('PED-1', 's1', TEXTO)
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(NFeCartaCorrecaoSequenciaOcupadaError);
+    expect(err).toBeInstanceOf(NFeRejectedError);
+    expect(err).toMatchObject({
+      cStat: '573',
+      xMotivo: 'Rejeicao: Duplicidade de Evento',
+      nSeqEventoSefazMax: 3,
+      message: explicacao,
+      status: 422,
+    });
+    expect(isRetryableNFeHttpError(err)).toBe(false);
+  });
+
+  it('NEAR-MISS: a plain 422 (another rejection) stays a bare NFeRejectedError', async () => {
+    const err = await makeClient(
+      mockFetch({ status: 422, body: { error: 'rejeitada', cStat: '240', xMotivo: 'Irregular' } }),
+    )
+      .cartaCorrecao('PED-1', 's1', TEXTO)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NFeRejectedError);
+    expect(err).not.toBeInstanceOf(NFeCartaCorrecaoSequenciaOcupadaError);
+  });
+
+  it('a body without the numbers leaves them null rather than guessing', async () => {
+    const err = await makeClient(
+      mockFetch({
+        status: 409,
+        body: { error: 'em envio', code: 'CCE_EM_ANDAMENTO', nSeqEvento: '3' },
+      }),
+    )
+      .cartaCorrecao('PED-1', 's1', TEXTO)
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ nSeqEvento: null });
   });
 });
 

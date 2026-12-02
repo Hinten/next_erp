@@ -20,6 +20,9 @@ interface ErrorBody {
   /** SEFAZ status code + reason, when the failure is a fiscal rejection. */
   readonly cStat?: string;
   readonly xMotivo?: string;
+  /** CC-e (#1676): the sequence in flight / refused, and the highest one SEFAZ showed. */
+  readonly nSeqEvento?: number;
+  readonly nSeqEventoSefazMax?: number;
 }
 
 export function authError(status: number, body: ErrorBody): NextResponse {

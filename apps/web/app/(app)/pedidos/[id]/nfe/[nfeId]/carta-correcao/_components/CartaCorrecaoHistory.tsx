@@ -98,6 +98,15 @@ export function CartaCorrecaoHistory({ pedidoId, nfeId }: { pedidoId: string; nf
             </Badge>
           );
         }
+        // #1676: the sequence is reserved and the send (or its 573 check) is
+        // still in progress — its outcome lands on this same row.
+        if (m.estado === ESTADO_ENVI_NFE_MSG.aguardandoEnvio) {
+          return (
+            <Badge color="blue" variant="light">
+              em envio{suffix}
+            </Badge>
+          );
+        }
         return (
           <Badge color="red" variant="light">
             erro{suffix}

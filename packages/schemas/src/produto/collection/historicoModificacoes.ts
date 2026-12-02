@@ -23,10 +23,11 @@ const PERM_PRODUTO_DELETE = 1n << 10n;
  * EXCLUSIVELY by the `onProdutoChanged` trigger family (Admin SDK,
  * `apps/functions`).
  *
- * This supersedes the per-field `historicoDePrecos`/`historicoDeCusto`
- * subcollections (`./historicos.ts`) for produto writes made through this app:
- * those two stay registered (the migrated corpus holds rows in them), but the
- * Next trigger no longer writes them.
+ * This supersedes the legacy per-field `historicoDePrecos`/`historicoDeCusto`
+ * subcollections. Nothing in this repo reads or writes those, and their
+ * schemas are no longer registered (#649), so the generated rulesets deny every
+ * client access. Imported legacy rows are converted into entries here by the
+ * one-time `tools/migrations` script `2026-12-historico-preco-custo-legado`.
  *
  * The pedido-rooted twin is
  * `../../pedido/collection/historicoModificacoes.ts`; the two metas are pinned
