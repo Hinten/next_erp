@@ -139,6 +139,11 @@
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
     },
+    {
+      "script": "2026-12-integracao-nome-audit",
+      "collection": "integracao",
+      "scope": "COLLECTION"
+    },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" }
   ]
 }
