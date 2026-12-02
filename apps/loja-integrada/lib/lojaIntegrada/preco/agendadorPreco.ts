@@ -1,9 +1,11 @@
 /**
  * The price-queue PRODUCER, pure (master plan step 13, PR 13-d): what an enqueue onto
  * `filaPrecoLojaIntegrada` means, with the transport handed in, and how a price task is NAMED and
- * SCHEDULED. Today its callers are the price trigger (`preco/gatilhoPreco.ts`, PR 13-e) and the
- * send run's ONE `deriva` follow-up (`preco/processarPreco.ts`); the nightly reconcile, the manual
- * push and "Atualizar preços" (later PRs of step 13) enqueue through it too.
+ * SCHEDULED. Today its callers are the price trigger (`preco/gatilhoPreco.ts`, PR 13-e), the send
+ * run's ONE `deriva` follow-up (`preco/processarPreco.ts`) and the nightly reconcile's price queue
+ * phase (`estoque/reconcile/filaPrecoReconcile.ts`, PR 13-f3: bulk `reconcile` and `atualizacao`
+ * sends named by the RUN's window, each with a not-before bound at its `slot-preco` instant); the
+ * manual push (a later PR of step 13) enqueues through it too.
  *
  * The queue itself is bound by a composition root, never here — the functions codebase's
  * (`functions/src/agendadorPreco.ts`), which resolves the region-qualified queue path and reads the
@@ -23,8 +25,9 @@
  *    may NOT lower never swallows one that may (they are two tasks); a `deriva` follow-up never
  *    collides with the event that caused it. The digest keeps the id inside
  *    `[A-Za-z0-9_-]{1,500}` whatever the ids hold.
- *  - **A bulk producer** (the nightly, "Atualizar preços": later PRs) names every send by its
- *    RUN's window and passes a not-before bound, exactly as the stock reconcile does
+ *  - **A bulk producer** (the nightly reconcile's queue phase, for its own runs and an
+ *    "Atualizar preços" one) names every send by its RUN's window and passes a not-before bound,
+ *    exactly as the stock reconcile does
  *    ({@link OpcoesEnvioPrecoLi}); the stock producer's header carries that proof.
  *
  * ## The payload is PARSED before it leaves
