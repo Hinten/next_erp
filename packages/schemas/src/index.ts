@@ -1424,6 +1424,12 @@ export {
   cartaCorrecaoMeta,
   type CartaCorrecao,
 } from './cartaCorrecao';
+export {
+  NSEQ_EVENTO_CCE_MAX,
+  ocupaSequencia,
+  proximaSequenciaCce,
+  sequenciaCce,
+} from './cartaCorrecaoSequencia';
 
 export {
   impostoProduto,

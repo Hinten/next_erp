@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { cartaCorrecaoSchema, ESTADO_ENVI_NFE_MSG, type CartaCorrecao } from '@delfrance/schemas';
+import {
+  cartaCorrecaoSchema,
+  ESTADO_ENVI_NFE_MSG,
+  ocupaSequencia,
+  type CartaCorrecao,
+} from '@delfrance/schemas';
 
 import {
   auditarSequencias,
@@ -53,7 +58,7 @@ describe('classificarCaminho', () => {
 describe('converterCce — the verdict comes from the reply', () => {
   it('135: concluido, counted, sequence and protocol read from the XML', () => {
     const c = ok(converterCce(legado(), CRIADO));
-    expect(c.papel).toBe('conta');
+    expect(c.papel).toBe('registrada');
     expect(c.avisos).toEqual([]);
     const conhecidos = {
       xCorrecao: TEXTO,
@@ -126,7 +131,7 @@ describe('converterCce — the verdict comes from the reply', () => {
         CRIADO,
       ),
     );
-    expect(c.papel).toBe('conta');
+    expect(c.papel).toBe('registrada');
     expect(c.registro.estado).toBe(ESTADO_ENVI_NFE_MSG.concluido);
     expect(c.registro.cStat).toBe('136');
     // The decision, not a divergence from Flutter.
@@ -140,7 +145,7 @@ describe('converterCce — the verdict comes from the reply', () => {
     }
   });
 
-  it('near miss — 573 is a rejection: error, not counted', () => {
+  it('near miss — 573 is not a registration: error, but SEFAZ holds the number (ocupada)', () => {
     const c = ok(
       converterCce(
         legado({
@@ -153,7 +158,7 @@ describe('converterCce — the verdict comes from the reply', () => {
         CRIADO,
       ),
     );
-    expect(c.papel).toBe('rejeitada');
+    expect(c.papel).toBe('ocupada');
     expect(c.registro.estado).toBe(ESTADO_ENVI_NFE_MSG.error);
     expect(c.registro.cStat).toBe('573');
     expect(c.registro.nProt).toBeNull();
@@ -171,13 +176,13 @@ describe('converterCce — the verdict comes from the reply', () => {
         CRIADO,
       ),
     );
-    expect(c.papel).toBe('rejeitada');
+    expect(c.papel).toBe('livre');
     expect(c.registro.estado).toBe(ESTADO_ENVI_NFE_MSG.error);
     expect(c.registro.cStat).toBe('215');
     expect(c.registro.xMotivo).toBe('Falha no schema XML');
   });
 
-  it('more than one retEvento: error, uncertain, legacy error kept', () => {
+  it('more than one retEvento: error with NO cStat (the lote 128 is no verdict), so it holds', () => {
     const c = ok(
       converterCce(
         legado({
@@ -188,10 +193,11 @@ describe('converterCce — the verdict comes from the reply', () => {
         CRIADO,
       ),
     );
-    expect(c.papel).toBe('incerta');
+    expect(c.papel).toBe('ocupada');
     expect(c.registro.estado).toBe(ESTADO_ENVI_NFE_MSG.error);
     expect(c.registro.error).toBe('Numero de carta de correções acima do esperado');
-    expect(c.registro.cStat).toBe('128');
+    expect(c.registro.cStat).toBeNull();
+    expect(c.registro.xMotivo).toBe('Lote de Evento Processado');
   });
 
   it('no reply (the send threw): error, uncertain, stored cStat and error kept', () => {
@@ -207,7 +213,7 @@ describe('converterCce — the verdict comes from the reply', () => {
         CRIADO,
       ),
     );
-    expect(c.papel).toBe('incerta');
+    expect(c.papel).toBe('ocupada');
     expect(c.registro).toMatchObject({
       estado: ESTADO_ENVI_NFE_MSG.error,
       nSeqEvento: 1,
@@ -223,6 +229,47 @@ describe('converterCce — the verdict comes from the reply', () => {
     expect(c.registro.cStat).toBe('999');
     expect(c.registro.xml_retorno).toBeNull();
   });
+
+  it('a rejection that still carries an nProt holds its number (ocupada), as the app reads it', () => {
+    const c = ok(
+      converterCce(legado({ xml_retorno: retEnvEvento([retEvento({ cStat: '494' })]) }), CRIADO),
+    );
+    expect(c.registro.estado).toBe(ESTADO_ENVI_NFE_MSG.error);
+    expect(c.registro.nProt).toBe('135240000012345');
+    expect(c.papel).toBe('ocupada');
+  });
+
+  it('near miss — the same rejection without an nProt frees it (livre)', () => {
+    const c = ok(
+      converterCce(
+        legado({ xml_retorno: retEnvEvento([retEvento({ cStat: '494', nProt: null })]) }),
+        CRIADO,
+      ),
+    );
+    expect(c.papel).toBe('livre');
+  });
+
+  it('papel is never decided here: it is the app rule applied to the written record', () => {
+    const casos = [
+      legado(),
+      legado({ xml_retorno: retEnvEvento([retEvento({ cStat: '136' })]) }),
+      legado({ xml_retorno: retEnvEvento([retEvento({ cStat: '573', nProt: null })]) }),
+      legado({ xml_retorno: retEnvEvento([retEvento({ cStat: '494', nProt: null })]) }),
+      legado({ xml_retorno: retEnvEvento([], { cStat: '215', xMotivo: 'Falha' }) }),
+      legado({ xml_retorno: retEnvEvento([retEvento(), retEvento({ nSeq: 2 })]) }),
+      legado({ xml_retorno: null, cStat: null }),
+    ];
+    for (const dados of casos) {
+      const c = ok(converterCce(dados, CRIADO));
+      const esperado =
+        c.registro.estado === ESTADO_ENVI_NFE_MSG.concluido
+          ? 'registrada'
+          : ocupaSequencia(c.registro)
+            ? 'ocupada'
+            : 'livre';
+      expect(c.papel).toBe(esperado);
+    }
+  });
 });
 
 describe('converterCce — refusals are named, never guessed', () => {
@@ -233,15 +280,49 @@ describe('converterCce — refusals are named, never guessed', () => {
     expect(converterCce(legado(over), CRIADO)).toMatchObject({ ok: false, motivo: 'sem-xml' });
   });
 
-  it('remembers that Flutter counted a refused record', () => {
+  it('a never-sent document holds nothing — unless Flutter recorded it as registered', () => {
     expect(converterCce(legado({ xml_enviado: null }), CRIADO)).toEqual({
       ok: false,
       motivo: 'sem-xml',
-      registradaNoLegado: true,
+      nSeqEvento: null,
+      podeOcupar: true,
     });
     expect(
-      converterCce(legado({ estado: ESTADO_ENVI_NFE_MSG.error, xml_enviado: null }), CRIADO),
-    ).toEqual({ ok: false, motivo: 'sem-xml', registradaNoLegado: false });
+      converterCce(
+        legado({ estado: ESTADO_ENVI_NFE_MSG.iniciado, xml_enviado: null, cStat: null }),
+        CRIADO,
+      ),
+    ).toEqual({ ok: false, motivo: 'sem-xml', nSeqEvento: null, podeOcupar: false });
+  });
+
+  it('a refused document that was built keeps its sequence and may hold it', () => {
+    // An unreadable reply on a sent event: the number is known, and nothing
+    // Flutter stored proves a rejection (no cStat), so it may be SEFAZ's.
+    expect(
+      converterCce(
+        legado({
+          estado: ESTADO_ENVI_NFE_MSG.error,
+          cStat: null,
+          xml_enviado: envEvento({ nSeq: 4 }),
+          xml_retorno: '<html>502</html>',
+        }),
+        CRIADO,
+      ),
+    ).toEqual({ ok: false, motivo: 'ilegivel', nSeqEvento: 4, podeOcupar: true });
+  });
+
+  it('near miss — a refused document Flutter stored as a rejection does not hold it', () => {
+    expect(
+      converterCce(
+        legado({
+          estado: ESTADO_ENVI_NFE_MSG.error,
+          cStat: '494',
+          xml_enviado: envEvento({ nSeq: 4 }),
+          xml_retorno: '<html>502</html>',
+        }),
+        CRIADO,
+      ),
+    ).toEqual({ ok: false, motivo: 'ilegivel', nSeqEvento: 4, podeOcupar: false });
   });
 
   it.each([
@@ -281,7 +362,7 @@ describe('converterCce — refusals are named, never guessed', () => {
       legado({ xml_retorno: retEnvEvento([retEvento({ nSeq: null, chNFe: null })]) }),
       CRIADO,
     );
-    expect(c).toMatchObject({ ok: true, papel: 'conta' });
+    expect(c).toMatchObject({ ok: true, papel: 'registrada' });
   });
 });
 
@@ -379,7 +460,7 @@ describe('converterCce — timestamps and warnings', () => {
     const c = ok(
       converterCce(legado({ xml_retorno: retEnvEvento([retEvento({ tpAmb: '2' })]) }), CRIADO),
     );
-    expect(c.papel).toBe('conta');
+    expect(c.papel).toBe('registrada');
     expect(c.avisos).toContain('homologacao');
   });
 
@@ -443,59 +524,85 @@ describe('planejarEscrita — convergence', () => {
   });
 });
 
-describe('auditarSequencias — where the next CC-e collides', () => {
+describe('auditarSequencias — where the next CC-e may not go through', () => {
   const nfe = 'pedidos/P1/nfev4/s1';
-  const e = (nSeqEvento: number | null, papel: EntradaAuditoria['papel'], n = nfe) => ({
+  const registro = (nSeqEvento: number, campos: Partial<CartaCorrecao> = {}) => {
+    const base = ok(converterCce(legado(), CRIADO)).registro;
+    return { ...base, nSeqEvento, ...campos };
+  };
+  const importada = (r: CartaCorrecao, n = nfe): EntradaAuditoria => ({
     nfe: n,
+    tipo: 'importada',
+    registro: r,
+  });
+  const recusada = (nSeqEvento: number | null, podeOcupar = true, n = nfe): EntradaAuditoria => ({
+    nfe: n,
+    tipo: 'recusada',
     nSeqEvento,
-    papel,
+    podeOcupar,
   });
 
-  it('1..k counted: nothing to report', () => {
-    expect(auditarSequencias([e(1, 'conta'), e(2, 'conta'), e(3, 'rejeitada')])).toEqual([]);
+  it('1..k registered: nothing to report', () => {
+    expect(auditarSequencias([importada(registro(1)), importada(registro(2))])).toEqual([]);
   });
 
-  it('only rejections: nothing to report (the next send is 1)', () => {
-    expect(auditarSequencias([e(1, 'rejeitada'), e(1, 'rejeitada')])).toEqual([]);
+  it('a gap is harmless now: {1, 3} sends 4 (the app takes the max), nothing to report', () => {
+    expect(auditarSequencias([importada(registro(1)), importada(registro(3))])).toEqual([]);
   });
 
-  it('{1,3}: lacuna — the next send is 3, which SEFAZ already holds', () => {
-    expect(auditarSequencias([e(1, 'conta'), e(3, 'conta')])).toEqual([
-      { nfe, proxima: 3, registradas: [1, 3], incertas: [], motivos: ['lacuna'] },
+  it('a refused CC-e that may hold a number at or above the next one: invisivel', () => {
+    expect(auditarSequencias([importada(registro(1)), recusada(2)])).toEqual([
+      { nfe, proxima: 2, invisiveis: [2], motivos: ['invisivel'] },
     ]);
   });
 
-  it('{2}: lacuna', () => {
-    expect(auditarSequencias([e(2, 'conta')])).toMatchObject([{ proxima: 2, motivos: ['lacuna'] }]);
-  });
-
-  it('{1,1}: duplicado, and no lacuna', () => {
-    expect(auditarSequencias([e(1, 'conta'), e(1, 'conta')])).toMatchObject([
-      { proxima: 3, motivos: ['duplicado'] },
+  it('a refused CC-e with an unreadable sequence: invisivel, listed as null', () => {
+    expect(auditarSequencias([importada(registro(1)), recusada(null)])).toMatchObject([
+      { proxima: 2, invisiveis: [null], motivos: ['invisivel'] },
     ]);
   });
 
-  it('an uncertain send at the next sequence: incerto-acima', () => {
-    expect(auditarSequencias([e(1, 'conta'), e(2, 'incerta')])).toMatchObject([
-      { proxima: 2, incertas: [2], motivos: ['incerto-acima'] },
+  it('near miss — a refused CC-e BELOW the next sequence is covered by the max', () => {
+    expect(auditarSequencias([importada(registro(3)), recusada(2)])).toEqual([]);
+  });
+
+  it('near miss — a refused CC-e that cannot hold a number is not flagged', () => {
+    expect(auditarSequencias([importada(registro(1)), recusada(5, false)])).toEqual([]);
+  });
+
+  it('the next sequence is the app rule: an error record with no verdict holds its number', () => {
+    const semVeredito = registro(4, {
+      estado: ESTADO_ENVI_NFE_MSG.error,
+      cStat: null,
+      nProt: null,
+    });
+    expect(
+      auditarSequencias([importada(registro(1)), importada(semVeredito), recusada(4)]),
+    ).toEqual([]);
+    expect(
+      auditarSequencias([importada(registro(1)), importada(semVeredito), recusada(5)]),
+    ).toEqual([{ nfe, proxima: 5, invisiveis: [5], motivos: ['invisivel'] }]);
+  });
+
+  it('past 20: esgotada', () => {
+    expect(auditarSequencias([importada(registro(20))])).toMatchObject([
+      { proxima: 21, motivos: ['esgotada'] },
     ]);
   });
 
-  it('near miss — an uncertain send BELOW the next sequence is not flagged', () => {
-    expect(auditarSequencias([e(1, 'incerta'), e(1, 'conta'), e(2, 'conta')])).toEqual([]);
-  });
-
-  it('a counted CC-e that was refused: bloqueante', () => {
-    expect(auditarSequencias([e(1, 'conta'), e(null, 'perdida')])).toMatchObject([
-      { proxima: 2, motivos: ['bloqueante'] },
-    ]);
+  it('near miss — exactly 20 still has room', () => {
+    expect(auditarSequencias([importada(registro(19))])).toEqual([]);
   });
 
   it('NF-es never mix, and the result is sorted by NF-e', () => {
     const b = 'pedidos/P2/nfev4/s1';
     const a = 'pedidos/P0/nfev4/s1';
     expect(
-      auditarSequencias([e(2, 'conta', b), e(1, 'conta', nfe), e(3, 'conta', a)]).map((r) => r.nfe),
+      auditarSequencias([
+        recusada(1, true, b),
+        importada(registro(1)),
+        recusada(null, true, a),
+      ]).map((r) => r.nfe),
     ).toEqual([a, b]);
   });
 });

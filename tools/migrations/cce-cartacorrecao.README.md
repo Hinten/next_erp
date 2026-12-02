@@ -19,12 +19,13 @@ text in `xCorrecao` (`packages/schemas/src/cartaCorrecao.ts`). Nothing reads
 `cce`. Without this pass, after the cutover:
 
 - the CC-e history of every legacy NF-e is invisible (audit, reprint);
-- the next CC-e on such an NF-e is **rejected by SEFAZ, every time**. The new
-  app sends `count(estado ∈ {concluido, aguardandoVinculo}) + 1`
-  (`apps/nfe/lib/nfe/orchestrator/carta-correcao.ts`). With no records that is
-  1, which SEFAZ already holds, so the answer is cStat 573. A 573 is stored as
-  `error`, which is not counted, so each retry sends the same sequence and gets
-  the same 573. Until #1676 lands there is no recovery path.
+- the next CC-e on such an NF-e lands on a sequence SEFAZ already holds. The
+  app sends the highest sequence any of its records may hold, plus one
+  (`proximaSequenciaCce` in `@delfrance/schemas`, #1676). With no records that
+  is 1, which SEFAZ holds, so the answer is cStat 573. Since #1676 the app
+  recovers from it with a consSit and answers 422 `CCE_SEQUENCIA_OCUPADA`
+  naming SEFAZ's max — but every legacy NF-e would cost a rejected event, a
+  consSit and an operator round-trip, and its history would still be empty.
 
 ## What it changes
 
@@ -32,33 +33,39 @@ For each `pedidos/{p}/nfev4/{n}/cce/{id}`, it writes
 `pedidos/{p}/nfev4/{n}/cartacorrecao/{id}`, with the **same doc id**, as one
 whole-document `set`.
 
-| Written field                            | From                                                                                 |
-| ---------------------------------------- | ------------------------------------------------------------------------------------ |
-| `nSeqEvento`                             | `<nSeqEvento>` of the signed event in `xml_enviado`                                  |
-| `xCorrecao`                              | `<xCorrecao>` of that event — the **registered** text (see below)                    |
-| `cStat`, `xMotivo`, `nProt`              | the single `<retEvento>` in `xml_retorno`; else the lote's; else the stored fields   |
-| `estado`                                 | from the reply, **never** from the legacy `estado` (table below)                     |
-| `xml_enviado`, `xml_retorno`             | verbatim (`''` → `null`)                                                             |
-| `error`                                  | the legacy `error`, or `null`                                                        |
-| `timestamp`, `ultima_modificacao`        | the legacy `timestamp` (an int in ms); if missing, the source document's create time |
-| `tpEmis`, `proximaConsultaEm`, `retries` | `null`                                                                               |
+| Written field                                        | From                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `nSeqEvento`                                         | `<nSeqEvento>` of the signed event in `xml_enviado`                                  |
+| `xCorrecao`                                          | `<xCorrecao>` of that event — the **registered** text (see below)                    |
+| `cStat`, `xMotivo`, `nProt`                          | the single `<retEvento>` in `xml_retorno`; else the lote's; else the stored fields   |
+| `estado`                                             | from the reply, **never** from the legacy `estado` (table below)                     |
+| `xml_enviado`, `xml_retorno`                         | verbatim (`''` → `null`)                                                             |
+| `error`                                              | the legacy `error`, or `null`                                                        |
+| `timestamp`, `ultima_modificacao`                    | the legacy `timestamp` (an int in ms); if missing, the source document's create time |
+| every other field (`tpEmis`, `retries`, `envios`, …) | `null` — "written before that field existed"                                         |
 
-| `xml_retorno` says                      | `estado` written | counted by the new app? |
-| --------------------------------------- | ---------------- | ----------------------- |
-| one `retEvento`, cStat **135**          | `concluido`      | yes                     |
-| one `retEvento`, cStat **136**          | `concluido`      | yes                     |
-| one `retEvento`, any other cStat (573…) | `error`          | no                      |
-| no `retEvento` (lote-level rejection)   | `error`          | no                      |
-| more than one `retEvento`               | `error`          | no — flagged uncertain  |
-| nothing (the send threw)                | `error`          | no — flagged uncertain  |
+| `xml_retorno` says                    | `estado` written | `cStat` written     | SEFAZ may hold its number?                  |
+| ------------------------------------- | ---------------- | ------------------- | ------------------------------------------- |
+| one `retEvento`, cStat **135**        | `concluido`      | `135`               | yes (`registrada`)                          |
+| one `retEvento`, cStat **136**        | `concluido`      | `136`               | yes (`registrada`)                          |
+| one `retEvento`, cStat **573**        | `error`          | `573`               | yes (`ocupada`)                             |
+| one `retEvento`, any other cStat      | `error`          | the event's         | no (`livre`) — unless it carries an `nProt` |
+| no `retEvento` (lote-level rejection) | `error`          | the lote's          | no (`livre`)                                |
+| more than one `retEvento`             | `error`          | `null` (no verdict) | yes (`ocupada`)                             |
+| nothing (the send threw)              | `error`          | as stored (`null`)  | yes (`ocupada`)                             |
+
+The last column is **not decided by this script**: it is the app's own
+`ocupaSequencia` (`@delfrance/schemas`) applied to the written record, so the
+script's summary and the app agree by construction. A multi-event reply gets
+no `cStat` on purpose: the lote's 128 is not a verdict on our event, and stored
+as one it would read as a rejection that frees the number.
 
 Two of these are **decisions (Lucas, 2026-12-02)**, not parity with Flutter:
 
 - **A 136 is written `concluido`.** Flutter stored it as `error`, but SEFAZ did
-  register the event, so its sequence is spent. Written as `error`, the count
-  stays short and the next CC-e collides. The port's own state for a 136,
-  `aguardandoVinculo`, is **never** written: the NF-e sweep takes every such
-  record and **re-sends it to SEFAZ**. `cStat` stays `'136'`.
+  register the event. The port's own state for a 136, `aguardandoVinculo`, is
+  **never** written: the NF-e sweep takes every such record and **re-sends it
+  to SEFAZ**. `cStat` stays `'136'`.
 - **`xCorrecao` is the registered text**, not `justificativa`. Flutter sent a
   sanitized copy (accents stripped, restricted characters removed), and that
   copy is what SEFAZ holds and what the new app also stores on a fresh send.
@@ -86,20 +93,24 @@ Records that **are** written can carry a warning, as a `skip` line with
 
 ### The sequence audit
 
-After the walk, every NF-e whose next CC-e will collide is a `skip` line with
-`field: "nSeqEvento"` on the NF-e path. Its `value` is
-`{ proxima, registradas, incertas }` and its `reason` is one or more of:
+After the walk, it computes each NF-e's next sequence exactly as the app will
+— `proximaSequenciaCce` over the imported records, a max, so a gap or a
+duplicate in the legacy corpus is harmless. Every NF-e whose next CC-e may not
+go through cleanly is a `skip` line with `field: "nSeqEvento"` on the NF-e
+path. Its `value` is `{ proxima, invisiveis }` and its `reason` is one or both
+of:
 
-- `lacuna`: a registered sequence is missing below the highest one (e.g. `{1, 3}`:
-  the next send is 3);
-- `duplicado`: two registered records share a sequence;
-- `incerto-acima`: a send whose outcome is unknown sits at or above the next
-  sequence, so SEFAZ may already hold it;
-- `bloqueante`: a CC-e Flutter recorded as registered was refused above.
+- `invisivel`: a CC-e this pass **refused** may still hold a sequence at or
+  above `proxima` (or one it could not read, listed as `null`). The app never
+  sees it, so its first CC-e on that NF-e may answer 573 — which the app then
+  resolves with one consSit (#1676). A refused document "may hold" unless it
+  was never sent (`sem-xml`, not recorded as registered) or Flutter stored a
+  rejection for it.
+- `esgotada`: `proxima` is past 20, SEFAZ's limit (GA03). The app refuses any
+  new CC-e on that NF-e.
 
 The audit **reports only**. Who really holds a sequence is a question for SEFAZ
-(a consSit), not for this data. Until #1676 lands, each NF-e listed answers its
-next CC-e with 573.
+(a consSit), not for this data.
 
 The legacy `cce` documents are **left in place**. Nothing reads them after this
 pass, and an NF-e delete removes them with the rest of its subtree.
@@ -114,7 +125,7 @@ CC-e from the new app.**
   authoritative run is the one inside the window; the script is idempotent, so
   rehearsals are safe.
 - **Not after operators are in.** A CC-e sent on a legacy NF-e before this pass
-  counts 0 records, sends sequence 1, and gets 573.
+  sees no records, sends sequence 1, and gets 573.
 - **The functions deploy does not constrain it.** No trigger listens to writes on
   `cartacorrecao`, and the sweep only reads `aguardandoVinculo` records, which
   this pass never writes.
@@ -156,8 +167,9 @@ carries two XMLs), plus one `getAll` of the targets per page. Writes are batched
    The history lists it with "nº seq", the protocol, and the registered text, and
    "Baixar PDF" prints it.
 4. Read every audit line before `--apply` in production:
-   `jq 'select(.field=="nSeqEvento")' out/<file>.jsonl`. Each one is an NF-e
-   whose next CC-e is rejected until #1676 lands. Read the refusals too:
+   `jq 'select(.field=="nSeqEvento")' out/<file>.jsonl`. An `invisivel` NF-e
+   may answer its next CC-e with one 573 (recovered by a consSit); an
+   `esgotada` one cannot take another CC-e. Read the refusals too:
    `jq 'select(.kind=="skip" and .field=="cce")' out/<file>.jsonl`.
 
 ## Rollback

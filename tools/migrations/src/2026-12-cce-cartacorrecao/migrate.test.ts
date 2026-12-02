@@ -135,13 +135,27 @@ function corpus(): Fonte[] {
       path: `${A}/cce/a3`,
       data: legado({ estado: ESTADO_ENVI_NFE_MSG.iniciado, xml_enviado: null }),
     },
-    // B holds sequence 1 only as a lost reply, so its registered 2 leaves a gap.
-    { path: `${B}/cce/b1`, data: legado({ estado: 'e', xml_retorno: null, error: 'timeout' }) },
+    // B: sequence 1 is a lost reply (imported, holds), 2 is registered, so the
+    // app sends 3 — but sequence 3 is a sent CC-e whose reply this pass cannot
+    // read (refused), which SEFAZ may hold: B is flagged `invisivel`.
+    {
+      path: `${B}/cce/b1`,
+      data: legado({ estado: 'e', cStat: null, xml_retorno: null, error: 'timeout' }),
+    },
     {
       path: `${B}/cce/b2`,
       data: legado({
         xml_enviado: envEvento({ nSeq: 2 }),
         xml_retorno: retEnvEvento([retEvento({ nSeq: 2 })]),
+      }),
+    },
+    {
+      path: `${B}/cce/b3`,
+      data: legado({
+        estado: 'e',
+        cStat: null,
+        xml_enviado: envEvento({ nSeq: 3 }),
+        xml_retorno: '<html>502 Bad Gateway</html>',
       }),
     },
     { path: 'clientes/C1/cce/x', data: legado() },
@@ -181,7 +195,7 @@ describe('cce-cartacorrecao run()', () => {
       estado: ESTADO_ENVI_NFE_MSG.error,
       nSeqEvento: 1,
     });
-    expect(resumo).toEqual({ docsScanned: 6, docsChanged: 4 });
+    expect(resumo).toEqual({ docsScanned: 7, docsChanged: 4 });
   });
 
   it('names every refusal, the out-of-scope path, and the NF-e whose next CC-e collides', async () => {
@@ -196,8 +210,8 @@ describe('cce-cartacorrecao run()', () => {
         expect.objectContaining({
           path: B,
           field: 'nSeqEvento',
-          value: { proxima: 2, registradas: [2], incertas: [1] },
-          reason: 'lacuna',
+          value: { proxima: 3, invisiveis: [3] },
+          reason: 'invisivel',
         }),
       ]),
     );
@@ -205,7 +219,7 @@ describe('cce-cartacorrecao run()', () => {
     expect(skips(lines).some((l) => l.path === A)).toBe(false);
   });
 
-  it('a CC-e Flutter counted but this pass refuses flags its NF-e as bloqueante', async () => {
+  it('a CC-e Flutter counted but this pass cannot read flags its NF-e as invisivel', async () => {
     const f = fakeDb([
       { path: `${A}/cce/a1`, data: legado() },
       { path: `${A}/cce/a2`, data: legado({ xml_enviado: '<lixo/>' }) },
@@ -215,7 +229,12 @@ describe('cce-cartacorrecao run()', () => {
     expect(skips(lines)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ path: `${A}/cce/a2`, reason: 'ilegivel' }),
-        expect.objectContaining({ path: A, field: 'nSeqEvento', reason: 'bloqueante' }),
+        expect.objectContaining({
+          path: A,
+          field: 'nSeqEvento',
+          value: { proxima: 2, invisiveis: [null] },
+          reason: 'invisivel',
+        }),
       ]),
     );
   });
@@ -280,9 +299,9 @@ describe('cce-cartacorrecao run()', () => {
     expect(f.getAlls).toBe(0);
     expect(f.commits).toBe(0);
     expect(changes(lines)).toEqual([]);
-    expect(resumo).toEqual({ docsScanned: 6, docsChanged: 0 });
+    expect(resumo).toEqual({ docsScanned: 7, docsChanged: 0 });
     expect(skips(lines).map((l) => l.reason)).toEqual(
-      expect.arrayContaining(['sem-xml', 'fora-do-escopo', 'lacuna']),
+      expect.arrayContaining(['sem-xml', 'fora-do-escopo', 'invisivel']),
     );
   });
 });

@@ -9,26 +9,35 @@
  * the cutover, and the next CC-e on such an NF-e is rejected by SEFAZ.
  *
  * ⚠️ **What the new app derives from these records.** The next sequence is
- * `count(estado ∈ {concluido, aguardandoVinculo}) + 1`
- * (`apps/nfe/lib/nfe/orchestrator/carta-correcao.ts`) — a COUNT, never a max.
- * So `estado` here is not cosmetic: a registered CC-e written as anything but
- * `concluido` leaves the count one short and the next send collides (cStat 573).
- * And `aguardandoVinculo` is never written: the sweep picks up every such
- * record and RE-SENDS it to SEFAZ (`runProcessarPendentes.ts`).
+ * the highest one any record may hold at SEFAZ, plus one —
+ * `proximaSequenciaCce` over `ocupaSequencia` (`@delfrance/schemas`, #1676),
+ * which read a record's `estado`, `cStat`, `nProt` and `envios`. So those
+ * fields are not cosmetic: a record must say "SEFAZ may hold my number"
+ * exactly when it may, or the next send lands on a held number (cStat 573).
+ * This pass uses the SAME functions, so the role it reports for a record and
+ * the audit's next sequence are what the app will compute. And
+ * `aguardandoVinculo` is never written: the sweep picks up every such record
+ * and RE-SENDS it to SEFAZ (`runProcessarPendentes.ts`).
  *
  * The registration outcome is read from the XML, never from the legacy
- * `estado` — Flutter stored a 136 (registered, not yet linked) as `error`, so
- * its `estado` undercounts exactly the case that matters. The legacy `estado`
- * only raises warnings.
+ * `estado` — Flutter stored a 136 (registered, not yet linked) as `error`.
+ * The legacy `estado` only raises warnings, and weighs a refused document.
  */
 import { NFeXmlError, parse, TP_EVENTO_CCE } from '@delfrance/integrations-nfe';
-import { cartaCorrecaoSchema, ESTADO_ENVI_NFE_MSG, type CartaCorrecao } from '@delfrance/schemas';
+import {
+  cartaCorrecaoSchema,
+  ESTADO_ENVI_NFE_MSG,
+  NSEQ_EVENTO_CCE_MAX,
+  ocupaSequencia,
+  proximaSequenciaCce,
+  type CartaCorrecao,
+} from '@delfrance/schemas';
 
 /** The legacy subcollection, and the one the port reads. */
 export const COLECAO_LEGADA = 'cce';
 export const COLECAO_NOVA = 'cartacorrecao';
 
-/** SEFAZ answers that register the event and consume its `nSeqEvento`. */
+/** SEFAZ answers that REGISTER the event — written `concluido`. */
 const CSTAT_REGISTRADO = new Set(['135', '136']);
 
 /* -------------------------------------------------------------------------- */
@@ -202,12 +211,14 @@ export type Aviso =
   | 'timestamp-ausente';
 
 /**
- * What the record contributes to the new app's sequence count:
- * - `conta`     written `concluido`, so it is counted;
- * - `rejeitada` written `error` after a SEFAZ reply that did not register it;
- * - `incerta`   written `error` with NO usable reply — SEFAZ may hold the sequence.
+ * What the written record means for the app's next sequence — derived from
+ * the record by the app's own rule (`ocupaSequencia`), never decided here:
+ * - `registrada` written `concluido`: registered, holds its number;
+ * - `ocupada`    written `error`, but SEFAZ may hold its number — no verdict
+ *                (the send threw), a 573, or an `nProt`;
+ * - `livre`      written `error` after a SEFAZ rejection that frees its number.
  */
-export type Papel = 'conta' | 'rejeitada' | 'incerta';
+export type Papel = 'registrada' | 'ocupada' | 'livre';
 
 export type Conversao =
   | {
@@ -219,8 +230,15 @@ export type Conversao =
   | {
       readonly ok: false;
       readonly motivo: MotivoRecusa;
-      /** Flutter called it `concluido`: a refusal here is a counted CC-e gone missing. */
-      readonly registradaNoLegado: boolean;
+      /** The event's sequence, when the signed XML was readable. */
+      readonly nSeqEvento: number | null;
+      /**
+       * Whether SEFAZ may hold that sequence even though the app will never
+       * see this CC-e — judged from what Flutter stored, by the same
+       * `ocupaSequencia`. A never-sent document (`sem-xml`) holds nothing
+       * unless Flutter recorded it as registered.
+       */
+      readonly podeOcupar: boolean;
     };
 
 /** A non-empty string, or null. `''` is not a value in any of these fields. */
@@ -268,81 +286,100 @@ function msDoLegado(v: unknown): number | null {
  *
  * The verdict, from the reply — never from the legacy `estado`:
  *
- * | reply                                   | estado    | papel       |
- * |-----------------------------------------|-----------|-------------|
- * | one `retEvento`, cStat 135 or 136       | concluido | `conta`     |
- * | one `retEvento`, any other cStat (573…) | error     | `rejeitada` |
- * | `retEnvEvento` with no `retEvento`      | error     | `rejeitada` |
- * | more than one `retEvento`               | error     | `incerta`   |
- * | no `xml_retorno` (exception mid-send)   | error     | `incerta`   |
+ * | reply                                   | estado    | cStat written       | papel        |
+ * |-----------------------------------------|-----------|---------------------|--------------|
+ * | one `retEvento`, cStat 135 or 136       | concluido | the event's         | `registrada` |
+ * | one `retEvento`, cStat 573              | error     | `'573'`             | `ocupada`    |
+ * | one `retEvento`, any other cStat        | error     | the event's         | `livre` (1)  |
+ * | `retEnvEvento` with no `retEvento`      | error     | the lote's          | `livre`      |
+ * | more than one `retEvento`               | error     | `null` (no verdict) | `ocupada`    |
+ * | no `xml_retorno` (exception mid-send)   | error     | as stored (`null`)  | `ocupada`    |
+ *
+ * (1) `ocupada` if the reply still carries an `nProt`. The `papel` column is
+ * not decided here: it is `ocupaSequencia` applied to the written record.
  *
  * ⚠️ **136 → concluido is a decision (Lucas, 2026-12-02), not parity.** Flutter
- * stored it as `error`, but SEFAZ registered the event, so its sequence is
- * spent: written as `error` the count stays short and the next CC-e on the NF-e
- * collides. `aguardandoVinculo` — the port's own state for a 136 — is never
- * written, because the sweep would re-send every one of them to SEFAZ. The
- * port's re-check of a 136 ends in `concluido` anyway (a 573 on re-send is
- * treated as registered), so this writes where that path would land, minus the
+ * stored it as `error`, but SEFAZ registered the event. `aguardandoVinculo` —
+ * the port's own state for a 136 — is never written, because the sweep would
+ * re-send every one of them to SEFAZ; the port's re-check of a 136 ends in
+ * `concluido` anyway, so this writes where that path would land, minus the
  * SEFAZ round-trip. `cStat` stays `'136'`, so the record still says which it was.
+ *
+ * ⚠️ **More than one `retEvento` is written with NO cStat.** The lote's cStat
+ * (128, "lote processado") is not a verdict on our event, and stored as the
+ * record's cStat it would read as a rejection that frees the number. With no
+ * verdict the record holds it, which is the truth: one of those events may be
+ * ours.
  */
 export function converterCce(dados: Record<string, unknown>, criadoEmMs: number | null): Conversao {
   const registradaNoLegado = dados.estado === ESTADO_ENVI_NFE_MSG.concluido;
-  const recusa = (motivo: MotivoRecusa): Conversao => ({ ok: false, motivo, registradaNoLegado });
+  const cStatGuardado = codigo(dados.cStat);
+  // A refused document that was at least built may hold its number unless
+  // what Flutter stored proves a rejection — the app's own rule, on the
+  // legacy fields. A never-built one holds nothing unless Flutter said it
+  // registered (it cannot have).
+  const podeOcuparLegado =
+    registradaNoLegado ||
+    ocupaSequencia({ estado: dados.estado as CartaCorrecao['estado'], cStat: cStatGuardado });
+  const recusa = (motivo: MotivoRecusa, nSeqEvento: number | null): Conversao => ({
+    ok: false,
+    motivo,
+    nSeqEvento,
+    podeOcupar: motivo === 'sem-xml' ? registradaNoLegado : podeOcuparLegado,
+  });
 
   const xmlEnviado = texto(dados.xml_enviado);
-  if (xmlEnviado === null) return recusa('sem-xml');
+  if (xmlEnviado === null) return recusa('sem-xml', null);
   const enviado = lerEnviado(xmlEnviado);
-  if (enviado === null) return recusa('ilegivel');
-  if (enviado.tpEvento !== TP_EVENTO_CCE) return recusa('nao-cce');
+  if (enviado === null) return recusa('ilegivel', null);
+  if (enviado.tpEvento !== TP_EVENTO_CCE) return recusa('nao-cce', enviado.nSeqEvento);
 
   const avisos: Aviso[] = [];
-  const cStatGuardado = codigo(dados.cStat);
   const xMotivoGuardado = texto(dados.xMotivo);
   const xmlRetorno = texto(dados.xml_retorno);
 
   let cStat: string | null;
   let xMotivo: string | null;
   let nProt: string | null = null;
-  let papel: Papel;
+  let registrada = false;
 
   if (xmlRetorno === null) {
     // The send threw after the XML was built: SEFAZ may or may not have
-    // registered it. Kept as an error record; the audit weighs it.
+    // registered it. An error record with no verdict — it holds its number.
     cStat = cStatGuardado;
     xMotivo = xMotivoGuardado;
-    papel = 'incerta';
   } else {
     const retorno = lerRetorno(xmlRetorno);
-    if (retorno === null) return recusa('ilegivel');
+    if (retorno === null) return recusa('ilegivel', enviado.nSeqEvento);
     const unico = retorno.eventos.length === 1 ? retorno.eventos[0] : undefined;
     if (unico === undefined) {
-      cStat = retorno.cStat ?? cStatGuardado;
+      // Zero events = a lote-level rejection: the lote's cStat IS the verdict.
+      // More than one never happens for a one-event lote; if it did, one of
+      // them may be ours, so there is no verdict (see the second ⚠️ above).
+      cStat = retorno.eventos.length === 0 ? (retorno.cStat ?? cStatGuardado) : null;
       xMotivo = retorno.xMotivo ?? xMotivoGuardado;
-      // Zero events = a lote-level rejection. More than one never happens for
-      // a one-event lote; if it did, one of them may be ours — not provable.
-      papel = retorno.eventos.length === 0 ? 'rejeitada' : 'incerta';
     } else {
       if (unico.nSeqEvento !== undefined && Number(unico.nSeqEvento) !== enviado.nSeqEvento) {
-        return recusa('retorno-divergente');
+        return recusa('retorno-divergente', enviado.nSeqEvento);
       }
       if (unico.chNFe !== undefined && enviado.chNFe !== null && unico.chNFe !== enviado.chNFe) {
-        return recusa('retorno-divergente');
+        return recusa('retorno-divergente', enviado.nSeqEvento);
       }
       cStat = unico.cStat ?? cStatGuardado;
       xMotivo = unico.xMotivo ?? xMotivoGuardado;
       nProt = texto(unico.nProt);
-      papel = cStat !== null && CSTAT_REGISTRADO.has(cStat) ? 'conta' : 'rejeitada';
-      if (papel === 'conta') {
+      registrada = cStat !== null && CSTAT_REGISTRADO.has(cStat);
+      if (registrada) {
         if (unico.tpAmb === '2' || enviado.tpAmb === '2') avisos.push('homologacao');
         if (nProt === null) avisos.push('sem-nprot');
       }
     }
   }
 
-  const estado = papel === 'conta' ? ESTADO_ENVI_NFE_MSG.concluido : ESTADO_ENVI_NFE_MSG.error;
+  const estado = registrada ? ESTADO_ENVI_NFE_MSG.concluido : ESTADO_ENVI_NFE_MSG.error;
   // Flutter wrote `concluido` iff the reply said 135 — so that is the
   // comparison; a 136 written `concluido` here is the decision, not a divergence.
-  if (registradaNoLegado !== (papel === 'conta' && cStat === '135')) {
+  if (registradaNoLegado !== (registrada && cStat === '135')) {
     avisos.push('estado-legado-divergente');
   }
 
@@ -354,7 +391,7 @@ export function converterCce(dados: Record<string, unknown>, criadoEmMs: number 
     xCorrecao = justificativa;
     avisos.push('xcorrecao-do-justificativa');
   } else {
-    return recusa('xcorrecao-invalido');
+    return recusa('xcorrecao-invalido', enviado.nSeqEvento);
   }
 
   let timestamp = msDoLegado(dados.timestamp);
@@ -381,8 +418,15 @@ export function converterCce(dados: Record<string, unknown>, criadoEmMs: number 
     timestamp,
     ultima_modificacao: timestamp,
   });
-  if (!lido.success) return recusa('fora-do-schema');
-  return { ok: true, registro: lido.data, papel, avisos };
+  if (!lido.success) return recusa('fora-do-schema', enviado.nSeqEvento);
+  const registro = lido.data;
+  const papel: Papel =
+    registro.estado === ESTADO_ENVI_NFE_MSG.concluido
+      ? 'registrada'
+      : ocupaSequencia(registro)
+        ? 'ocupada'
+        : 'livre';
+  return { ok: true, registro, papel, avisos };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -424,40 +468,45 @@ export function planejarEscrita(armazenado: unknown, calculado: CartaCorrecao): 
 /*                               Sequence audit                               */
 /* -------------------------------------------------------------------------- */
 
-/** One legacy CC-e, as the audit sees it. `perdida` = refused, but Flutter counted it. */
-export interface EntradaAuditoria {
-  readonly nfe: string;
-  readonly nSeqEvento: number | null;
-  readonly papel: Papel | 'perdida';
-}
+/** One legacy CC-e, as the audit sees it: imported as a record, or refused. */
+export type EntradaAuditoria =
+  | { readonly nfe: string; readonly tipo: 'importada'; readonly registro: CartaCorrecao }
+  | {
+      readonly nfe: string;
+      readonly tipo: 'recusada';
+      readonly nSeqEvento: number | null;
+      readonly podeOcupar: boolean;
+    };
 
 export type MotivoAuditoria =
-  /** A registered sequence is missing below the highest one. */
-  | 'lacuna'
-  /** Two counted records share a sequence. */
-  | 'duplicado'
-  /** An uncertain send sits at or above the next sequence — it may be SEFAZ's already. */
-  | 'incerto-acima'
-  /** A CC-e Flutter counted was refused here, so the count is short by it. */
-  | 'bloqueante';
+  /**
+   * A refused CC-e may hold a sequence at or above the next one (or one this
+   * pass could not read): the app cannot see it, so its first send on this
+   * NF-e may answer 573 — which the app resolves with one consSit (#1676).
+   */
+  | 'invisivel'
+  /** The next sequence is past SEFAZ's 20 (GA03): the app refuses any new CC-e here. */
+  | 'esgotada';
 
 export interface ResultadoAuditoria {
   readonly nfe: string;
-  /** What the new app will send next: counted records + 1. */
+  /** What the app will send next: `proximaSequenciaCce` over the imported records. */
   readonly proxima: number;
-  readonly registradas: readonly number[];
-  readonly incertas: readonly number[];
+  /** The sequences of the refused CC-es behind `invisivel`; `null` = unreadable. */
+  readonly invisiveis: readonly (number | null)[];
   readonly motivos: readonly MotivoAuditoria[];
 }
 
 /**
- * The NF-es whose next CC-e will collide with a sequence SEFAZ already holds.
+ * The NF-es whose next CC-e may not go through cleanly.
  *
- * The new app sends `count + 1`, which is right only when the counted
- * sequences are exactly 1..count. Each NF-e that breaks that is returned with
- * why; an NF-e that is fine is not. This REPORTS — it never fixes: the true
- * holder of a sequence is a question for SEFAZ (consSit), not for this data.
- * Until #1676 lands, every NF-e listed here answers its next CC-e with 573.
+ * The app sends `proximaSequenciaCce` over its records — a max over every
+ * record that may hold its number, so a gap or a duplicate in the imported
+ * corpus is harmless. What it cannot account for is a CC-e it never sees: one
+ * this pass refused that may still hold a sequence at SEFAZ. Each NF-e with
+ * one of those at or above the next sequence (or with an unreadable one) is
+ * returned, and so is one whose next sequence is past 20. This REPORTS — it
+ * never fixes: who holds a sequence is a question for SEFAZ (consSit).
  */
 export function auditarSequencias(entradas: readonly EntradaAuditoria[]): ResultadoAuditoria[] {
   const porNfe = new Map<string, EntradaAuditoria[]>();
@@ -469,29 +518,23 @@ export function auditarSequencias(entradas: readonly EntradaAuditoria[]): Result
 
   const resultado: ResultadoAuditoria[] = [];
   for (const [nfe, lista] of porNfe) {
-    const seqs = (papel: EntradaAuditoria['papel']) =>
-      lista
-        .filter((e) => e.papel === papel && e.nSeqEvento !== null)
-        .map((e) => e.nSeqEvento as number)
-        .sort((a, b) => a - b);
-    const registradas = seqs('conta');
-    const incertas = seqs('incerta');
-    const proxima = registradas.length + 1;
-    const distintas = new Set(registradas);
+    const registros: CartaCorrecao[] = [];
+    const recusadas: Array<Extract<EntradaAuditoria, { tipo: 'recusada' }>> = [];
+    for (const e of lista) {
+      if (e.tipo === 'importada') registros.push(e.registro);
+      else recusadas.push(e);
+    }
+    const proxima = proximaSequenciaCce(registros);
+    const invisiveis = recusadas
+      .filter((e) => e.podeOcupar && (e.nSeqEvento === null || e.nSeqEvento >= proxima))
+      .map((e) => e.nSeqEvento)
+      .sort((a, b) => (a ?? Number.POSITIVE_INFINITY) - (b ?? Number.POSITIVE_INFINITY));
 
     const motivos: MotivoAuditoria[] = [];
-    const maior = registradas[registradas.length - 1] ?? 0;
-    for (let k = 1; k <= maior; k += 1) {
-      if (!distintas.has(k)) {
-        motivos.push('lacuna');
-        break;
-      }
-    }
-    if (distintas.size < registradas.length) motivos.push('duplicado');
-    if (incertas.some((s) => s >= proxima)) motivos.push('incerto-acima');
-    if (lista.some((e) => e.papel === 'perdida')) motivos.push('bloqueante');
+    if (invisiveis.length > 0) motivos.push('invisivel');
+    if (proxima > NSEQ_EVENTO_CCE_MAX) motivos.push('esgotada');
 
-    if (motivos.length > 0) resultado.push({ nfe, proxima, registradas, incertas, motivos });
+    if (motivos.length > 0) resultado.push({ nfe, proxima, invisiveis, motivos });
   }
   return resultado.sort((a, b) => (a.nfe < b.nfe ? -1 : a.nfe > b.nfe ? 1 : 0));
 }

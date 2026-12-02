@@ -30,7 +30,8 @@ const XCORRECAO_MAX = 1000;
  * 573 that a consSit proved is this text), `aguardandoVinculo` ('v', 136,
  * awaiting its re-check) or `error` ('e'). The next `nSeqEvento` is the
  * highest sequence any record may hold at SEFAZ, plus one — never a count
- * (`apps/nfe/lib/nfe/orchestrator/carta-correcao-reserva.ts`).
+ * (`proximaSequenciaCce`, `./cartaCorrecaoSequencia.ts`, shared by the
+ * reservation in `apps/nfe` and the #1681 import's audit).
  *
  * Field-name note: we keep the SEFAZ wire name `xCorrecao` (not the old Flutter
  * `justificativa`). ⚠️ This collection DOES have a legacy corpus, under another

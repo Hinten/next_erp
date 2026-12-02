@@ -109,17 +109,16 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       if (!conversao.ok) {
         conta(veredito, conversao.motivo);
         ctx.sink.skip(doc.ref.path, 'cce', null, conversao.motivo);
-        if (conversao.registradaNoLegado) {
-          auditoria.push({ nfe: caminho.nfe, nSeqEvento: null, papel: 'perdida' });
-        }
+        auditoria.push({
+          nfe: caminho.nfe,
+          tipo: 'recusada',
+          nSeqEvento: conversao.nSeqEvento,
+          podeOcupar: conversao.podeOcupar,
+        });
         continue;
       }
 
-      auditoria.push({
-        nfe: caminho.nfe,
-        nSeqEvento: conversao.registro.nSeqEvento,
-        papel: conversao.papel,
-      });
+      auditoria.push({ nfe: caminho.nfe, tipo: 'importada', registro: conversao.registro });
       conta(veredito, `convertida (${conversao.papel})`);
       for (const aviso of conversao.avisos) {
         conta(avisos, aviso);
@@ -159,7 +158,7 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     ctx.sink.skip(
       r.nfe,
       'nSeqEvento',
-      { proxima: r.proxima, registradas: r.registradas, incertas: r.incertas },
+      { proxima: r.proxima, invisiveis: r.invisiveis },
       r.motivos.join(','),
     );
   }
@@ -173,13 +172,14 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     ].join('\n'),
   );
   if (sinalizadas.length > 0) {
-    // ⚠️ Not housekeeping: the new app sends `count + 1`, and on each of these
-    // NF-es that sequence is (or may be) SEFAZ's already. Until #1676 lands, the
-    // next CC-e on each one is rejected with 573 — every retry the same.
+    // ⚠️ Read these before --apply. `invisivel`: a CC-e this pass refused may
+    // hold the sequence the app will send next — its first CC-e there may answer
+    // 573, which the app resolves with one consSit (#1676). `esgotada`: the NF-e
+    // is past SEFAZ's 20 CC-es, and the app refuses any new one.
     log(
       [
-        `[cce-cartacorrecao] ⚠️ ${sinalizadas.length} NF-e whose next CC-e will collide ` +
-          '(cStat 573). Named in the JSONL (field "nSeqEvento"):',
+        `[cce-cartacorrecao] ⚠️ ${sinalizadas.length} NF-e whose next CC-e may not go ` +
+          'through cleanly. Named in the JSONL (field "nSeqEvento"):',
         ...linhas(porMotivo),
       ].join('\n'),
     );
