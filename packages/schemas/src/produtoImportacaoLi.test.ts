@@ -552,23 +552,29 @@ describe('skusParecidosNaLojaLi — the store-side near duplicates', () => {
     expect(decidir([linha('ß'), linha('SS')])).toEqual(['SS', 'ß']);
   });
 
-  it('on ASCII the fold is exact: two rows collide only when non-empty, trimmed and case-folded they are equal', () => {
-    const alfabeto = ['a', 'A', 'b', ' ', '-'];
-    const curtos = alfabeto.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
-    const skus = curtos.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
-    const dobrado = (s: string): string => s.trim().toLowerCase();
-    const unicos = [...new Set(skus)];
-    expect(unicos.length).toBeGreaterThan(100);
-    for (const a of unicos) {
-      for (const b of unicos) {
-        if (a === b) continue;
-        const colidem = skusParecidosNaLojaLi([linha(a), linha(b)]).size > 0;
-        expect(colidem, JSON.stringify([a, b])).toBe(
-          dobrado(a) !== '' && dobrado(a) === dobrado(b),
-        );
+  // ~155 distinct SKUs checked pairwise (~24,000 calls): ~0.4 s locally, past the 5 s default on the
+  // GitHub `CI test` runner (run 46916521323). The input and the assertion stay whole; only the budget grows.
+  it(
+    'on ASCII the fold is exact: two rows collide only when non-empty, trimmed and case-folded they are equal',
+    { timeout: 30_000 },
+    () => {
+      const alfabeto = ['a', 'A', 'b', ' ', '-'];
+      const curtos = alfabeto.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
+      const skus = curtos.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
+      const dobrado = (s: string): string => s.trim().toLowerCase();
+      const unicos = [...new Set(skus)];
+      expect(unicos.length).toBeGreaterThan(100);
+      for (const a of unicos) {
+        for (const b of unicos) {
+          if (a === b) continue;
+          const colidem = skusParecidosNaLojaLi([linha(a), linha(b)]).size > 0;
+          expect(colidem, JSON.stringify([a, b])).toBe(
+            dobrado(a) !== '' && dobrado(a) === dobrado(b),
+          );
+        }
       }
-    }
-  });
+    },
+  );
 
   it('only the rows that collide are returned, whatever else the snapshot holds', () => {
     expect(decidir([linha('A'), linha('a'), linha('b'), simples('C')])).toEqual(['A', 'a']);
