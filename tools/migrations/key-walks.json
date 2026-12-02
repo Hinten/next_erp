@@ -176,6 +176,11 @@
       "scope": "COLLECTION",
       "parent": "metodo_pgto"
     },
+    {
+      "script": "2026-12-shopee-integracoes-com-produto",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    },
     { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" }
   ]
 }
