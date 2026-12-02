@@ -267,11 +267,12 @@ export interface GeneratorInput {
    * some notas de crédito so SEFAZ links them to the original. Sourced from
    * `pedido.chNFeReferenciadas`; omit/empty for a standalone NF-e.
    *
-   * ⚠️ NOT for a devolução (finNFe=4) any more: NT 2025.002 VC02-14 (cStat 321)
-   * demands its reference PER ITEM ({@link GeneratorItem.dfeReferenciado}) and
-   * VC02-05 (1010) refuses both together — measured at SEFAZ-SP homologação with
-   * and without the Reforma Tributária (#1683). The generator does not police
-   * that; the caller's document rules do.
+   * ⚠️ NOT for a devolução (finNFe=4) in this ERP: it references a devolução PER
+   * ITEM ({@link GeneratorItem.dfeReferenciado}, #1683), and VC02-05 (1010)
+   * refuses both together. NT 2025.002 v1.40–v1.52 (VC02-14, 321) forbade the
+   * header reference on a devolução; v1.53 accepts it again, so per item is now
+   * the ERP's policy. The generator does not police that; the caller's document
+   * rules do.
    */
   readonly chNFeReferenciadas?: readonly string[];
   /**

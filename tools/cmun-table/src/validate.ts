@@ -1,3 +1,4 @@
+import { type OrigemCmun, origemCmunSchema } from '@delfrance/schemas';
 import { IBGE_UF_CODES } from './deps';
 
 /**
@@ -14,6 +15,13 @@ export interface CMunFaixa {
   readonly nomeMunicipio: string;
   /** UF sigla. Named `estado` to match `cmunSchema`, not the dump's `uf`. */
   readonly estado: string;
+  /**
+   * The row's provenance when the dump carried one (`viacep` for a faixa the
+   * resolver learned and wrote back), `null` for a legacy row, which has none.
+   * The import writes `origem ?? tabelao`, so a round trip never relabels a
+   * ViaCEP-learned single-CEP faixa as authoritative.
+   */
+  readonly origem: OrigemCmun | null;
 }
 
 /**
@@ -26,13 +34,18 @@ export interface CMunFaixa {
  * table is imported and a wrong `<cMun>` is on a signed NF-e.
  */
 
-/** A row exactly as the legacy `TabelaoCmun` model stored it. */
+/**
+ * One JSONL line of the dump. `uf` is the legacy `TabelaoCmun` wire name; the
+ * dump fills it from `estado` on rows this repo wrote (`src/dumpLine.ts`).
+ * `origem` is present only on rows that had one.
+ */
 export interface CmunDumpRow {
   readonly cepInicial?: unknown;
   readonly cepFinal?: unknown;
   readonly cMun?: unknown;
   readonly nomeMunicipio?: unknown;
   readonly uf?: unknown;
+  readonly origem?: unknown;
 }
 
 export class CmunDumpError extends Error {
@@ -143,6 +156,16 @@ function parseRow(raw: CmunDumpRow, index: number, issues: string[]): ParsedRow 
     issues.push(`linha ${index + 1}: uf desconhecida ${JSON.stringify(raw.uf)}`);
   }
 
+  // Absent/null = a legacy row (the import stamps it `tabelao`). Anything else
+  // must be a known provenance: an unknown one would otherwise be written over
+  // by the import's default and the distinction `origem` exists for is lost.
+  let origem: OrigemCmun | null = null;
+  if (raw.origem !== undefined && raw.origem !== null) {
+    const parsedOrigem = origemCmunSchema.safeParse(raw.origem);
+    if (parsedOrigem.success) origem = parsedOrigem.data;
+    else issues.push(`linha ${index + 1}: origem desconhecida ${JSON.stringify(raw.origem)}`);
+  }
+
   if (issues.length > before) return null;
 
   const cMun = cMunRaw as string;
@@ -177,6 +200,7 @@ function parseRow(raw: CmunDumpRow, index: number, issues: string[]): ParsedRow 
     cMun,
     nomeMunicipio: typeof raw.nomeMunicipio === 'string' ? raw.nomeMunicipio : '',
     estado: uf,
+    origem,
     sourceIndex: index,
   };
 }

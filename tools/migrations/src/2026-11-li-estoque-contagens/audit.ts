@@ -572,5 +572,6 @@ if (isMainModule(import.meta.url)) {
     NOME_DA_CONTAGEM,
     criarContagem({ dias, agoraMs: () => Date.now(), gravarResumo: gravarResumoEmOut }),
     resto,
+    { reportOnly: true },
   );
 }

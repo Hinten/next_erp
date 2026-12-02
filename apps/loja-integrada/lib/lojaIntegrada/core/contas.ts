@@ -1,12 +1,15 @@
 /**
- * The UNCACHED conta reads: the single conta a route gates a write on, the ONE
+ * The UNCACHED conta reads: the single conta a route gates a write on (read in
+ * `./leituraDaConta`, a credential-free leaf, and re-exported here), the ONE
  * enumeration of Loja Integrada contas, and the wrong-store guard built on it.
  *
  * ⚠️ Every read here decides a write, so none of them may come from
- * `contaCache.ts`. ONE caller caches the enumeration in its own module: the
- * stock trigger's depósito map (`estoque/depositosLi.ts`, 15 min), whose answer
- * decides only whether to ENQUEUE a send run — the run reads the conta again
- * itself before it writes anything. Every other caller reads it here, uncached.
+ * `contaCache.ts`. TWO callers cache the enumeration, each in its own module:
+ * the stock trigger's depósito map (`estoque/depositosLi.ts`) and the price
+ * trigger's tabela map (`preco/mapaTabelasLi.ts`), each for 15 min, whose
+ * answers decide only whether to ENQUEUE a send run — the run reads the conta
+ * again itself before it writes anything. Every other caller reads it here,
+ * uncached.
  *
  * ⚠️ **The enumeration's clauses are load-bearing.** `where('tipo', '==', 3)
  * .orderBy('nome')` is exactly the declared `integracao (tipo ASC, nome ASC)`
@@ -30,12 +33,14 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { integracaoCollection } from '@delfrance/data/admin/collections';
-import { INTEGRACAO_TIPO, type Integracao, depositoDaContaLi } from '@delfrance/schemas';
+import { INTEGRACAO_TIPO, depositoDaContaLi } from '@delfrance/schemas';
 
 import { relogioDoDocumentoUs } from '../avisos/avisos';
+import { tabelasDaContaLi } from '../preco/tabelasLi';
 import { fingerprintDoToken } from './credencial';
 import { lerCredencial } from './credentialStore';
 import { LiCredencialInvalidaError } from './erros';
+import { lerContaLojaIntegrada } from './leituraDaConta';
 
 /**
  * Is this value unusable as a conta (document) id? Empty, or carrying a `/`
@@ -55,22 +60,10 @@ export function naoEhIdDeConta(id: unknown): boolean {
 }
 
 /**
- * The conta document, read uncached, when it exists AND is a Loja Integrada
- * conta; `null` otherwise (the routes answer both with one 404). `ativo` is not
- * checked: a parked or inactive conta must stay fixable.
+ * The single-conta read, uncached (`./leituraDaConta`, a module of its own so a
+ * route that must not reach the credential modules can read the conta too).
  */
-export async function lerContaLojaIntegrada(
-  db: Firestore,
-  integracaoId: string,
-): Promise<Integracao | null> {
-  const snap = await integracaoCollection.docRef(db, {}, integracaoId).get();
-  if (!snap.exists) return null;
-  const conta = integracaoCollection.parseRead(
-    snap.data(),
-    integracaoCollection.docPath({}, integracaoId),
-  );
-  return conta.tipo === INTEGRACAO_TIPO.lojaIntegrada ? conta : null;
-}
+export { lerContaLojaIntegrada };
 
 /** One Loja Integrada conta, reduced to what a sweep or a guard needs. */
 export interface ContaLojaIntegradaResumo {
@@ -88,6 +81,14 @@ export interface ContaLojaIntegradaResumo {
    * sync reads the conta's records at.
    */
   readonly depositoId: string | null;
+  /**
+   * The conta's NORMAL price tabela as a BARE `listaDePrecos` document id
+   * (`tabelasDaContaLi`: either stored form of `tabelaNormalOuterRef`), or `null`
+   * when it names none — what the price sync prices the conta at.
+   */
+  readonly tabelaNormalId: string | null;
+  /** The PROMOTIONAL one, AS STORED (it may equal the normal one), or `null`. */
+  readonly tabelaPromocionalId: string | null;
 }
 
 /** The enumeration, and WHEN it was read. */
@@ -117,11 +118,14 @@ export async function listarContasLojaIntegrada(db: Firestore): Promise<ContasLo
     .get();
   const contas = snap.docs.map((doc) => {
     const data = doc.data() as Record<string, unknown>;
+    const tabelas = tabelasDaContaLi(data);
     return {
       integracaoId: doc.id,
       nome: typeof data.nome === 'string' ? data.nome : '',
       ativo: data.ativo !== false,
       depositoId: depositoDaContaLi(data),
+      tabelaNormalId: tabelas.normal,
+      tabelaPromocionalId: tabelas.promocional,
     };
   });
   return { contas, leituraUs: relogioDoDocumentoUs(snap.readTime) };

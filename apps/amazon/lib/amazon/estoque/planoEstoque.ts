@@ -66,6 +66,7 @@ import {
 } from '@delfrance/schemas';
 
 import type { PlanoEscritaAmazon } from '../core/escrita';
+import { JANELA_VISIBILIDADE_LISTING_AMAZON_MS } from '../listings/constantesListing';
 import type { VeredictoListingEstoqueAmazon } from './gateListing';
 import {
   MOTIVO_ESTOQUE_AMAZON,
@@ -74,11 +75,10 @@ import {
 } from './motivosEstoque';
 
 /**
- * Amazon's DOCUMENTED visibility lag for a backend update, 15 minutes (the
- * typical `getListingsItem` lag is shorter, 1 to 5 minutes; the rules use the
- * documented bound, not the typical one).
+ * Amazon's DOCUMENTED visibility lag for a backend update, 15 minutes: the
+ * listings flows' one figure (`listings/constantesListing.ts`), bound here.
  */
-export const JANELA_VISIBILIDADE_MS = 900_000;
+export const JANELA_VISIBILIDADE_MS = JANELA_VISIBILIDADE_LISTING_AMAZON_MS;
 
 /* ---------------------------------- tokens ---------------------------------- */
 

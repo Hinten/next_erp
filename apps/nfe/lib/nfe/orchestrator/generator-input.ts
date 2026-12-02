@@ -497,8 +497,9 @@ export function buildGeneratorInput(
   // Note-level referenced NF-es (complementar, nota de crédito…) → ide.NFref[].refNFe.
   // The pedido stores chaves in `chNFeReferenciadas` (CHAVE_NFE_REGEX-validated on the
   // FiscalTab); buildIde re-validates each and throws on a malformed one. ⚠️ NOT a
-  // devolução's: since VC02-14 it references per item (`det/DFeReferenciado`, #1683),
-  // and the document rules above refuse an NFref-only devolução before this runs.
+  // devolução's: this ERP references it per item (`det/DFeReferenciado`, #1683), and
+  // the document rules above refuse an NFref-only devolução before this runs — as
+  // policy, since NT 2025.002 v1.53 lets SEFAZ accept the header reference again.
   const chNFeReferenciadas = chNFeReferenciadasDe(bundle);
 
   const transpOpts = buildTranspFromFrete(bundle.frete);

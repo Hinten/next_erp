@@ -19,12 +19,28 @@ import {
 import { dvChaveAcesso } from '../chaveAcesso';
 import { TP_NF_CREDITO, TP_NF_DEBITO, type TpNFDebito } from '../operacao';
 
+/** Same 43 leading characters, recomputed check digit. */
+const comDv = (c43: string) => `${c43}${dvChaveAcesso(c43)}`;
+
 /** Emitente CNPJ 14200166000187. */
 const CHAVE_A = '35260514200166000187550010000000071000000011';
 /** Same emitente, another nota. */
 const CHAVE_B = '35200714200166000187550010000000071000000018';
-/** Emitente = the CPF 123.456.789-09. */
-const CHAVE_CPF = '35260500012345678909550010000000091000000093';
+/**
+ * Emitente = the CPF 123.456.789-09, left-padded to 14 — in série 920, as NT
+ * 2018.001 requires of a CPF emitente (séries 910–969).
+ */
+const CHAVE_CPF = comDv('35260500012345678909' + '55' + '920' + '000000009' + '1' + '00000009');
+/** Another CPF (123.450.000-07): its padded field shares CHAVE_CPF's first 8 characters. */
+const CHAVE_CPF_VIZINHO = comDv(
+  '35260500012345000007' + '55' + '920' + '000000010' + '1' + '00000010',
+);
+/** Another filial of CHAVE_A's company: CNPJ 14.200.166/0002-47, same root. */
+const CHAVE_FILIAL = comDv('35260514200166000247' + '55' + '001' + '000000011' + '1' + '00000011');
+/** Another company: CNPJ 11.222.333/0001-81. */
+const CHAVE_OUTRA_EMPRESA = comDv(
+  '35260511222333000181' + '55' + '001' + '000000012' + '1' + '00000012',
+);
 
 const BASE: EntradaRegrasDocumento = {
   emitRtc: true,
@@ -99,7 +115,17 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
     );
   });
 
-  it('1048 — nItem missing; 1–990 accepted, 0 and 991 refused', () => {
+  it('nItem missing blocks as POLICY (VC03-20 / 1048 is "implementação futura" since NT 2025.002 v1.53); 1–990 accepted, 0 and 991 refused', () => {
+    const [semNItem] = violacoesDoDocumento({
+      ...BASE,
+      itens: [{ nItem: 1, dfeReferenciado: ref(CHAVE_A, null) }],
+    });
+    expect(semNItem).toEqual({
+      regra: REGRA_DOCUMENTO.refItemSemNItem,
+      cStat: null,
+      severidade: SEVERIDADE_VIOLACAO.bloqueia,
+      nItem: 1,
+    });
     expect(regras({ itens: [{ nItem: 1, dfeReferenciado: ref(CHAVE_A, null) }] })).toEqual([
       REGRA_DOCUMENTO.refItemSemNItem,
     ]);
@@ -113,7 +139,7 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
     }
   });
 
-  it('1072 — the same chave + nItem twice; the same chave with another nItem is fine', () => {
+  it('the same chave + nItem twice blocks as POLICY (VC02-20 / 1072 is "implementação futura" since NT 2025.002 v1.53); the same chave with another nItem is fine', () => {
     const dup = violacoesDoDocumento({
       ...BASE,
       itens: [
@@ -122,8 +148,16 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
       ],
     });
     expect(dup).toEqual([
-      expect.objectContaining({ regra: REGRA_DOCUMENTO.refItemDuplicada, nItem: 2, cStat: '1072' }),
+      {
+        regra: REGRA_DOCUMENTO.refItemDuplicada,
+        cStat: null,
+        severidade: SEVERIDADE_VIOLACAO.bloqueia,
+        nItem: 2,
+      },
     ]);
+    expect(descreverViolacaoDocumento(dup[0]!)).toBe(
+      'Item 2: O mesmo item de nota referenciada aparece em mais de um item.',
+    );
     expect(
       regras({
         itens: [
@@ -173,6 +207,81 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
     expect(bloqueiaEmissao(v)).toBe(false);
   });
 
+  /** VC02-40/50 compare "CNPJ Base ou CPF" since NT 2025.002 v1.53 — v1.51 compared the whole CNPJ. */
+  describe('1193 / 1194 compare the CNPJ ROOT, and a CPF whole', () => {
+    const DEVOLUCAO_ENTRADA = { finNFe: 4, tpNF: '0' as const };
+    const DEVOLUCAO_SAIDA = { finNFe: 4, tpNF: '1' as const };
+    const itens = (...chaves: string[]) =>
+      chaves.map((c, i) => ({ nItem: i + 1, dfeReferenciado: ref(c, i + 1) }));
+
+    it('EQUAL pair: two filiais of one company are ONE emitente (1193)', () => {
+      expect(regras({ ...DEVOLUCAO_ENTRADA, itens: itens(CHAVE_A, CHAVE_FILIAL) })).toEqual([]);
+    });
+
+    it('NEAR-MISS: another root is another emitente (1193)', () => {
+      expect(regras({ ...DEVOLUCAO_ENTRADA, itens: itens(CHAVE_A, CHAVE_OUTRA_EMPRESA) })).toEqual([
+        REGRA_DOCUMENTO.devolucaoEmitentesDiferentes,
+      ]);
+    });
+
+    it('NEAR-MISS: two CPFs whose padded fields share the first 8 characters stay distinct (1193)', () => {
+      expect(regras({ ...DEVOLUCAO_ENTRADA, itens: itens(CHAVE_CPF, CHAVE_CPF_VIZINHO) })).toEqual([
+        REGRA_DOCUMENTO.devolucaoEmitentesDiferentes,
+      ]);
+    });
+
+    it('EQUAL pair: the destinatário is another filial of the referenced emitente (1194)', () => {
+      expect(
+        regras({
+          ...DEVOLUCAO_SAIDA,
+          destinatarioDocumento: '14.200.166/0002-47',
+          itens: itens(CHAVE_A),
+        }),
+      ).toEqual([]);
+    });
+
+    it('NEAR-MISS: a destinatário of another root (1194)', () => {
+      expect(
+        regras({
+          ...DEVOLUCAO_SAIDA,
+          destinatarioDocumento: '11.222.333/0001-81',
+          itens: itens(CHAVE_A),
+        }),
+      ).toEqual([REGRA_DOCUMENTO.devolucaoEmitenteNaoEhDestinatario]);
+    });
+
+    it('NEAR-MISS: a CPF emitente is never matched by the CNPJ root its padded field starts with (1194)', () => {
+      // CHAVE_CPF's field is 00012345678909; 00.012.345/0001-65 has the root 00012345.
+      expect(
+        regras({
+          ...DEVOLUCAO_SAIDA,
+          destinatarioDocumento: '00.012.345/0001-65',
+          itens: itens(CHAVE_CPF),
+        }),
+      ).toEqual([REGRA_DOCUMENTO.devolucaoEmitenteNaoEhDestinatario]);
+    });
+
+    it('a destinatário document that is neither a CPF nor a CNPJ is unknown: 1194 stays silent', () => {
+      expect(
+        regras({ ...DEVOLUCAO_SAIDA, destinatarioDocumento: '123', itens: itens(CHAVE_A) }),
+      ).toEqual([]);
+    });
+
+    it('the texts name the root and, for 1194, the nota de saída', () => {
+      const v = violacoesDoDocumento({
+        ...BASE,
+        ...DEVOLUCAO_SAIDA,
+        destinatarioDocumento: '11.222.333/0001-81',
+        itens: itens(CHAVE_A, CHAVE_CPF),
+      });
+      expect(v.map(descreverViolacaoDocumento)).toEqual([
+        'Na devolução, todas as notas referenciadas devem ser do mesmo emitente (mesma raiz de CNPJ, ou o mesmo CPF). (SEFAZ 1193)',
+        'Na devolução de saída, se a nota referenciada for de saída, o emitente dela deve ser o destinatário desta nota (mesma raiz de CNPJ, ou o mesmo CPF). (SEFAZ 1194)',
+      ]);
+      expect(bloqueiaEmissao(v)).toBe(false);
+    });
+  });
+
   it('1194 — devolução de saída: the referenced emitente must be the destinatário (CPF padded)', () => {
     // Destinatário 123.456.789-09 IS the emitente of CHAVE_CPF — punctuation and
     // the chave's zero padding must fold onto the same value.
@@ -206,16 +315,18 @@ describe('violacoesDoDocumento — item references (Grupo VC)', () => {
 });
 
 /**
- * VC02-14 (cStat 321) — every one of these verdicts is a SEFAZ-SP homologação
- * answer measured on 2026-10-07 (#1683, run 37629331453), not a reading of the
- * NT: NFref alone → 321 with AND without the RTC; item references without the
- * RTC → 100; one line of two referenced → 321 `[nItem: 2]`.
+ * VC02-14 (cStat 321). Measured at SEFAZ-SP homologação, not read: on
+ * 2026-10-07 (#1683, run 37629331453, NT v1.51) NFref alone → 321 with AND
+ * without the RTC, item references without the RTC → 100, one line of two
+ * referenced → 321 `[nItem: 2]`; since 2026-11-16 (NT v1.53, #2256) NFref alone
+ * → 100. So NFref alone is refused by OUR policy (no cStat) and only a devolução
+ * referencing nothing carries SEFAZ's 321.
  */
 describe('violacoesDoDocumento — devolução references per item (VC02-14)', () => {
   const DEVOLUCAO = { finNFe: 4, tpNF: '0' as const };
 
   it.each([true, false])(
-    'NFref alone is refused as ONE document-level 321, whatever the RTC (emitRtc=%s)',
+    'NFref alone is refused as ONE document-level POLICY verdict, whatever the RTC — SEFAZ accepts it since v1.53 (emitRtc=%s)',
     (emitRtc) => {
       const v = violacoesDoDocumento({
         ...BASE,
@@ -229,20 +340,36 @@ describe('violacoesDoDocumento — devolução references per item (VC02-14)', (
       });
       expect(v).toEqual([
         {
-          regra: REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem,
-          cStat: '321',
+          regra: REGRA_DOCUMENTO.devolucaoSoReferenciaNoCabecalho,
+          cStat: null,
           severidade: SEVERIDADE_VIOLACAO.bloqueia,
           nItem: null,
         },
       ]);
       expect(bloqueiaEmissao(v)).toBe(true);
+      expect(descreverViolacaoDocumento(v[0]!)).toBe(
+        'Na devolução, este sistema referencia cada item ao item da nota de origem (aba Fiscal → Referência por item), e não só a chave da nota.',
+      );
     },
   );
 
-  it('a devolução with no reference at all is refused the same way', () => {
-    expect(regras({ ...DEVOLUCAO, itens: [{ nItem: 1, dfeReferenciado: null }] })).toEqual([
-      REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem,
+  it('NEAR-MISS: a devolução with no reference at all is SEFAZ’s 321 — not the policy verdict', () => {
+    const v = violacoesDoDocumento({
+      ...BASE,
+      ...DEVOLUCAO,
+      itens: [{ nItem: 1, dfeReferenciado: null }],
+    });
+    expect(v).toEqual([
+      {
+        regra: REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem,
+        cStat: '321',
+        severidade: SEVERIDADE_VIOLACAO.bloqueia,
+        nItem: null,
+      },
     ]);
+    expect(descreverViolacaoDocumento(v[0]!)).toBe(
+      'Na devolução, cada item deve referenciar o item da nota de origem (aba Fiscal → Referência por item). (SEFAZ 321)',
+    );
   });
 
   it('every item referenced is clean — and WITHOUT the Reforma Tributária too (SEFAZ answered 100)', () => {
@@ -302,12 +429,27 @@ describe('violacoesDoDocumento — devolução references per item (VC02-14)', (
 
 describe('descreverViolacaoDocumento', () => {
   it('names the item and the SEFAZ code when there is one', () => {
+    const v = violacoesDoDocumento({
+      ...BASE,
+      finNFe: 4,
+      tpNF: '0',
+      itens: [
+        { nItem: 2, dfeReferenciado: ref(CHAVE_A, 4) },
+        { nItem: 3, dfeReferenciado: null },
+      ],
+    });
+    expect(v.map(descreverViolacaoDocumento)).toEqual([
+      'Item 3: Este item da devolução está sem a referência ao item da nota de origem. (SEFAZ 321)',
+    ]);
+  });
+
+  it('names the item without a code on a policy rule (nItem missing)', () => {
     const [v] = violacoesDoDocumento({
       ...BASE,
       itens: [{ nItem: 3, dfeReferenciado: ref(CHAVE_A, null) }],
     });
     expect(descreverViolacaoDocumento(v!)).toBe(
-      'Item 3: Informe o número do item da nota referenciada (nItem). (SEFAZ 1048)',
+      'Item 3: Informe o número do item da nota referenciada (nItem).',
     );
   });
 
@@ -323,8 +465,6 @@ describe('descreverViolacaoDocumento', () => {
 
 // ── Nota de crédito / débito (finNFe 5/6) ─────────────────────────────────
 
-/** Same 43 leading characters, recomputed check digit. */
-const comDv = (c43: string) => `${c43}${dvChaveAcesso(c43)}`;
 /** CHAVE_A's emitente, but a nota from RJ (cUF 33). */
 const CHAVE_OUTRA_UF = comDv(`33${CHAVE_A.slice(2, 43)}`);
 /** CHAVE_A as an NFC-e (modelo 65). */

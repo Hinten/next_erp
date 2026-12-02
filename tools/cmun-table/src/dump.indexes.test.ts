@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /**
- * The `CMUN` dump pages the whole collection by document key, and on Firestore
- * Enterprise that needs a DECLARED key index: Enterprise creates none, not even
- * on `__name__` (#1874, #1895). Without the entry nothing fails — the dump just
- * re-reads the collection on every page. It reads the legacy Standard project
- * today, but after the cutover production is Enterprise, and any re-export or
- * staging seed walks an Enterprise project. Pinned here, offline, both ways.
+ * This tool pages the whole `CMUN` collection by document key TWICE — the dump
+ * (whole rows) and the import's read-only pre-flight over the target
+ * (`select('cepInicial')`) — and on Firestore Enterprise that needs a DECLARED
+ * key index: Enterprise creates none, not even on `__name__` (#1874, #1895).
+ * Without the entry nothing fails — each walk just re-reads the collection on
+ * every page. The dump reads the legacy Standard project today, but after the
+ * cutover production is Enterprise, and any re-export, staging seed or import
+ * pre-flight walks an Enterprise project. Pinned here, offline, both ways.
  */
 
 interface IndexEntry {
@@ -16,13 +18,27 @@ interface IndexEntry {
   fields: Array<{ fieldPath: string; order?: string; arrayConfig?: string }>;
 }
 
-describe('CMUN dump ↔ its key index', () => {
-  it('the dump still pages CMUN by document key', () => {
-    // If this goes red because the dump stopped walking by key, the index below
-    // has lost its reader: delete it from firestore.indexes.json with this file.
-    const fonte = readFileSync(new URL('./dump.ts', import.meta.url), 'utf8');
-    expect(fonte).toContain('.orderBy(FieldPath.documentId())');
-    expect(fonte).toContain("db.collection('CMUN')");
+function fonte(arquivo: string): string {
+  return readFileSync(new URL(`./${arquivo}`, import.meta.url), 'utf8');
+}
+
+describe('CMUN key walks ↔ their key index', () => {
+  it('the shared walker pages by document key, with no filter of its own', () => {
+    // If this goes red because the walk stopped paging by key, the index below
+    // has lost its readers: delete it from firestore.indexes.json with this file.
+    const pages = fonte('pages.ts');
+    expect(pages).toContain('.orderBy(FieldPath.documentId())');
+    expect(pages).not.toMatch(/\.where\(/);
+  });
+
+  it.each([
+    ['dump.ts', /pagesByDocId\(db\.collection\('CMUN'\)\)/],
+    ['import.ts', /pagesByDocId\(db\.collection\('CMUN'\)\.select\('cepInicial'\)\)/],
+  ])('%s walks the root CMUN collection through it', (arquivo, chamada) => {
+    const texto = fonte(arquivo);
+    expect(texto).toMatch(chamada);
+    // No second, unpinned walk shape beside it.
+    expect(texto).not.toMatch(/\.orderBy\(|\.where\(|collectionGroup\(/);
   });
 
   it('declares CMUN(__name__ ASC) — Enterprise has no implicit key index', () => {

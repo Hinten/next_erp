@@ -165,6 +165,41 @@ describe('buildEmptyDefaults', () => {
     });
   });
 
+  // A legacy produto never stored `propagatePriceToChildren` (`.default(true)`);
+  // when `parseSoftRead` falls back to the raw doc, THIS value fills the gap, so
+  // a hardcoded `false` showed price propagation OFF against the server's `true`.
+  it('a boolean with a declared `.default(true)` defaults to true, wherever the wrapper sits', () => {
+    const schema = z.object({
+      propaga: z.boolean().default(true),
+      ativoOpcional: z.boolean().default(true).optional(),
+    });
+    expect(buildEmptyDefaults(extractFieldsFromSchema(schema))).toEqual({
+      propaga: true,
+      ativoOpcional: true,
+    });
+  });
+
+  it('EQUAL pair: `.default(false)` and a bare boolean both default to false', () => {
+    const schema = z.object({ desligado: z.boolean().default(false), nu: z.boolean() });
+    expect(buildEmptyDefaults(extractFieldsFromSchema(schema))).toEqual({
+      desligado: false,
+      nu: false,
+    });
+  });
+
+  it('NEAR-MISS: a nullable boolean defaulting to null stays null, never coerced to a boolean', () => {
+    const schema = z.object({ talvez: z.boolean().nullable().default(null) });
+    expect(buildEmptyDefaults(extractFieldsFromSchema(schema))).toEqual({ talvez: null });
+  });
+
+  it('records the declared default on the descriptor only when one exists', () => {
+    const [comDefault, semDefault] = extractFieldsFromSchema(
+      z.object({ a: z.boolean().default(true), b: z.boolean() }),
+    );
+    expect(comDefault?.defaultValue).toBe(true);
+    expect(Object.hasOwn(semDefault!, 'defaultValue')).toBe(false);
+  });
+
   it('NEAR-MISS: a required number with no default stays ABSENT (a real validation error at submit)', () => {
     const schema = z.object({ ancora: z.null().default(null), n: z.number() });
     const out = buildEmptyDefaults(extractFieldsFromSchema(schema));

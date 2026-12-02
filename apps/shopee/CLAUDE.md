@@ -3,17 +3,9 @@
 API-only Next.js app for the **Shopee Open Platform** sales channel. One App
 Hosting backend per channel (ADR 0015), so its logs and deploy are isolated.
 Runs on `:3009` in dev. Steps 1–22 (16 deferred) of
-`.master_plans/shopee/shopee-marketplace-integration.md` — **OAuth connect,
-conta status, the access-token refresh, the cached taxonomy reads, the inbound
-push receiver with its Cloud Tasks queue, nested functions codebase, weekly
-authorization-expiry sweep and the step-4 delivery backstops, the
-step-5 order → pedido import, the step-6 pagamentos with their weekly
-escrow settlement sweep, the step-7 shipment tracking that merges a
-per-package observation into the pedido's `freteInicial`, the step-8 weekly
-stuck-reservation sweep that re-drives — and, where it cannot decide, SURFACES —
-a pedido still holding a stock reservation past the horizon, and the step-9
-product import (an anúncio → a produto, one at a time or the whole shop through
-a resumable Cloud Tasks job)**; later steps below.
+`.master_plans/shopee/shopee-marketplace-integration.md`. This file keeps the
+rules a reader must not break; each step's design reference is the README.md
+its section names, and each module's contract is its own header.
 
 ⚠️ **Step 5 is where this app started writing ERP business data** — `pedidos`,
 `clientes`, `enderecos`, `incidentes`, since step 6 the
@@ -29,57 +21,33 @@ a page of the 3-day queue irreversibly.
 
 ## What lives here
 
-- `app/api/marketplace/shopee/oauth/start/route.ts` — authenticated (Bearer ID
-  token → `PERM.integracao.write`); mints the signed `state`, **persists the
-  attempt BEFORE returning the consent URL** (#821), and answers
-  `{ authorizeUrl }`.
+- `app/api/marketplace/shopee/oauth/start/route.ts` — `PERM.integracao.write`;
+  **persists the attempt BEFORE returning the consent URL** (#821).
 - `app/api/oauth/shopee/callback/route.ts` — the OAuth redirect target, **no
-  Bearer** (it is a browser redirect from Shopee) → verify the state → **redeem
-  the attempt** → exchange → persist. ⚠️ **#1034**: verifying the HMAC is not
-  enough — it proves integrity, not freshness-of-use, so a captured `state`
-  would otherwise be replayable for its whole 10-minute window and a replay
-  OVERWRITES the account's credential. `shopeeOauthState.consume` is the anchor
-  that makes it single-use; it runs BEFORE the exchange and fails as `bad_state`.
-- `app/api/marketplace/shopee/conta/route.ts` — `PERM.integracao.read`. Reports
+  Bearer**: verify the state → **redeem the attempt** → exchange → persist.
+  ⚠️ **#1034**: the HMAC proves integrity, not single use, so a captured `state`
+  would overwrite the credential for its whole 10-minute window.
+  `shopeeOauthState.consume` runs BEFORE the exchange and fails as `bad_state`.
+- `app/api/marketplace/shopee/conta/route.ts` — `PERM.integracao.read`; reports
   the **two clocks** separately (see below).
-- `app/api/marketplace/shopee/taxonomia/{categorias,atributos,marcas,limites,limites/kit,variacoes,recomendacao-categoria}/route.ts`
-  — the seven taxonomy reads (+ `categorias/busca`), `PERM.integracao.read`, `integracaoId`-scoped.
-  See **Taxonomy reads** below.
-- `lib/shopee/taxonomia/` — the layer behind those routes: `cache.ts` (seven
-  `createReadCache`s + `taxonomiaCtx`), `categorias.ts` (the tree index and the
-  three-valued leaf gate), `params.ts` (hand-rolled query readers → pt-BR 400s),
-  `dto.ts` (projections; shapes in `@delfrance/schemas`), and one reader per
-  operation (`atributos`, `marcas`, `limites`, `variacoes`, `recomendacao`).
-- `app/api/health/route.ts` — `{ service: 'shopee' }`.
-- `lib/shopee/env.ts` — the one place this app reads its **Shopee**
-  configuration from the environment, and every read there is blank-guarded
-  (`?.trim()` + a length check, never `??`) — the one exception is
-  `shopeeSandbox()`, whose `=== '1'` treats a blank value as production by
-  construction. ⚠️ It is **not** the app's only
-  `process.env` reader: Firebase credentials are read in
-  `lib/firebase/admin.ts` (a verbatim copy of the same singleton the six sibling
-  channel apps carry, `??`-defaulted `FIREBASE_DATABASE_ID` included), the CORS
-  allow-list in `proxy.ts`, the Cloud Tasks region/valve in
-  `lib/shopee/shopeeTasks.ts`, step 12's stock knobs in
-  `lib/shopee/estoque/constantesEstoque.ts`, and the nested `functions/`
-  codebase. The blank-guard rule is enforceable precisely because it is scoped
-  to the Shopee values. ⚠️ `SHOPEE_VARIATIONS_PATH`
-  (optional, **not** a secret) lives here too and is deliberately NOT
-  shape-validated: this module answers "what did the operator type", and the
-  package's `normalizeApiPath` decides whether that is a usable API path —
-  raising `ShopeeConfigError` that NAMES the variable. See **Taxonomy reads**.
+- `app/api/marketplace/shopee/taxonomia/**` + `lib/shopee/taxonomia/` — the
+  `integracaoId`-scoped taxonomy reads; see **Taxonomy reads**.
+  `app/api/health/route.ts` — `{ service: 'shopee' }`.
+- `lib/shopee/env.ts` — the one reader of the **Shopee** env values, and every
+  read is blank-guarded (`?.trim()` + a length check, never `??`);
+  `shopeeSandbox()` is strict `=== '1'`. It is not the app's only `process.env`
+  reader (Firebase credentials, CORS, the Tasks region/valve, the stock knobs
+  and `functions/` read their own), so the rule covers the Shopee values only.
+  `SHOPEE_VARIATIONS_PATH` is deliberately NOT shape-validated here: the
+  package's `normalizeApiPath` raises `ShopeeConfigError` naming it.
 - `lib/shopee/core/{shopee,credentialStore,tokenStore,respond,validationIssues}.ts`
-  — the context loader (cached `integracao` doc, uncached credential,
-  `getAccessToken` / `createShopClient`), the Firestore credential store, the
-  error→HTTP mapper, and the Next-free Zod-path helper. ⚠️ **Step 4 is the
-  functions-bundle consumer `core/shopee.ts` was kept Next-free for**: the
-  order backfill loads a conta context per integração, so the artifact's graph
-  now reaches `core/shopee.ts`, `tokenStore.ts` and `credentialStore.ts` on top
-  of step 3's `core/contaCache.ts`, and both enqueuing sweeps pull
-  `shopeeTasks.ts` → `lib/firebase/admin.ts`. `respond.ts` is still NOT
-  Next-free and stays out of any bundle;
-  `tools/deploy-env/bundle-inlining.test.js` builds the bundle in `CI test`, so
-  the growth is proven offline.
+  — the context loader, the credential store, the error→HTTP mapper and the
+  Zod-path helper. ⚠️ Everything the functions bundle reaches stays
+  **Next-free** — `core/{shopee,tokenStore,credentialStore,contaCache,contas,containment,validationIssues}.ts`,
+  `shopeeTasks.ts` → `lib/firebase/admin.ts`, and folders such as `produtos/`,
+  `nfe/` and `etiqueta/`. Under `lib/shopee/` only `core/respond.ts` and
+  `etiqueta/respostaEtiqueta.ts` import `next/server`, and neither may enter a
+  bundle (`tools/deploy-env/bundle-inlining.test.js` builds it in `CI test`).
 - `lib/shopee/core/tokenStore.ts` — the leased access-token refresh (see **Token
   refresh** below). Its three transactions are inventoried in
   `packages/config-eslint/rules/firestore-transaction-inventory.test.js`, which
@@ -104,15 +72,11 @@ a page of the 3-day queue irreversibly.
   a gRPC status — and a deploy-shaped code (`permission-denied`, `not-found`)
   is rethrown raw. A sweep test fakes those with
   `lib/shopee/testing/falhaDeEnfileiramento.ts`, never with `grpc(14)`.
-- `lib/shopee/core/contaCache.ts` — the two cached integração readers:
-  `readConta` (by integração id, extracted out of `core/shopee.ts`) and
-  `findIntegracaoByShopId`, which turns a push's `shop_id` into a conta, plus
-  step 20's read-free payload twin `shopIdResolvivel`. Token-free — it
-  touches `integracaoCollection` only.
+- `lib/shopee/core/contaCache.ts` — the two cached, token-free integração
+  readers, `readConta` and `findIntegracaoByShopId` (a push's `shop_id` → a
+  conta), plus step 20's read-free payload twin `shopIdResolvivel`.
 - `lib/shopee/core/contas.ts` — `listarContasShopeeAtivas`, the ONE
-  `integracao (tipo, ativo)` enumeration every per-conta sweep walks. Promoted
-  out of `orderBackfill.ts` by step 6, verbatim and with its docblock; the
-  backfill became a caller and its test file is byte-unedited.
+  `integracao (tipo, ativo)` enumeration every per-conta sweep walks.
 - `lib/shopee/core/containment.ts` — `erroContidoPorConta` (+ `isGrpcCodedError`),
   the per-conta error boundary the order backfill and the settlement sweep now
   share. It names the classes and **never** the `ShopeeError` base:
@@ -123,10 +87,11 @@ a page of the 3-day queue irreversibly.
 - `lib/shopee/pedidos/` — the step-5 order import: `importarPedido.ts` (the
   orchestrator), `orderIds.ts` (the deterministic pedido and item ids),
   `orderMapping.ts` + `orderFreteMapping.ts` + `orderStatusMaps.ts` (the pure
-  mappers, the estado ladder and the freight seed), `itens.ts` (prices and
-  quantities), `produtoResolve.ts` (the link → SKU cascade), `comprador.ts` (the
-  buyer-capture adapter), `incidentesProduto.ts` (one incidente per unbound
-  line) and `orderPedidoTx.ts` (the import's ONE transaction — step 6 adds two
+  mappers, the estado ladder and the freight seed), `itens.ts` (the lines),
+  `dinheiroShopee.ts` (the money), `produtoResolve.ts` (the link → SKU
+  cascade), `comprador.ts` (the buyer-capture adapter), `incidentesProduto.ts`
+  (the import's incidentes) and
+  `orderPedidoTx.ts` (the import's ONE transaction — step 6 adds two
   more under this same folder, see the two bullets below). See **Order import**
   below. ⚠️ `importarPedido.ts` is split in two on purpose:
   `prepararImportacaoPedidoShopee` is the READ-ONLY half (the two Shopee calls,
@@ -184,82 +149,31 @@ a page of the 3-day queue irreversibly.
   inventory — which is also why none of those modules may NAME that API, even
   in a comment (the guard greps raw text). See **Stuck-reservation sweep
   (step 8)** below.
-- `lib/shopee/produtos/` — step 9's product import, the FIRST thing this app
-  writes into the catálogo (`produtos`, `grupoDeVariacoes`, `categorias`,
-  `arquivos`, `prodshopee` / `variashopee`). Twenty-two modules in five
-  families: the seam (`itemLido`, `eixos`, `produtoIds`, `errosImportacao`),
-  the pure half (`mapeamento`, `taxonomiaShopeeCore`, `planoImportacao`), the
-  IO half (`resolveProduto`, `links`, `taxonomiaShopee`, `categoriaShopee`,
-  `fotosShopee`, `estoquePrecos`, `variacoesShopee`, `importarAnuncio`), the
-  kit arm (`kitShopee`, `temModelosDosComponentes`) and the job with its
-  surfaces (`importacaoMassa`, `shopeeMassImportTasks`, `corpoImportacao`,
-  `lerAnuncio`, `importarAnuncioCli`). The design is `lib/shopee/produtos/README.md`; the
-  rules are under **Product import (step 9)** below.
-- `app/api/marketplace/shopee/importar/route.ts` and
-  `app/api/marketplace/shopee/importar-todos/{route,status/route,cancelar/route}.ts`
-  — step 9's four routes, the first in this app with a POST body
-  (`PERM.integracao.write` ×3, `.read` on status): `importar` 200 / 422 with the
-  `motivo`; `importar-todos` 202 `{ jobId }`, 409 when one runs, 503 when the
-  Tasks valve is closed — checked BEFORE a job is created.
-- `functions/src/processMassImport.ts` — the SECOND `onTaskDispatched` (one at
-  a time, 300 s, a 3-attempt ladder); enqueued by TWO identities because it
-  re-enqueues itself.
-- `app/api/marketplace/shopee/publicar/route.ts` — step 11's publish
-  (`PERM.integracao.write`): 200 with the summary built BY NAME, 202 when a
-  create's outcome is unknown, 400 for a bad body, 404
-  `SHOPEE_ANUNCIO_NAO_ENCONTRADO`, 409 for a draft; it is the composition root
-  for the clock, the wait and the partner client, because `anuncios/` builds none.
-- `app/api/marketplace/shopee/{rascunho/**,canais,anuncio/**}` — draft, channel and unsent-edit routes (**Publish**).
-- `app/api/marketplace/shopee/enviar-estoque/route.ts` — step 12's manual stock
-  push (`PERM.integracao.write`): **200 even when every listing failed** (a
-  per-listing refusal is DATA), 409 `SHOPEE_CONTA_PAUSADA` before any provider
-  call, 400 `SHOPEE_CONTA_SEM_DEPOSITO`; oversize is refused on the DEDUPED
-  count and never truncated.
-- `functions/src/processPriceSync.ts` — `processShopeePriceSync`, the FOURTH
-  `onTaskDispatched` (after the push, the mass import and step 12's
-  `sendStock.ts`): step 13's `atualizar-precos` job, one dispatch at a time,
-  300 s, 3 attempts, re-enqueued by the job itself.
-- `lib/shopee/nfe/` — step 14's NF-e upload: the vocabulary, the wire readers
-  and the classifier, the decisions, the stamp and the aviso, the fifth
-  queue's scheduler, the handler with its recheck, and the `enviar:nfe` CLI's
-  pure half. See **NF-e upload (step 14)** below.
-- `functions/src/onNfeAprovadaShopee.ts` — the SECOND Firestore trigger, on
-  `pedidos/{pedidoId}/nfev4/{nfeId}`; it enqueues onto
-  `functions/src/processNfeUpload.ts`'s `processShopeeNfeUpload`, the FIFTH
-  `onTaskDispatched` (one dispatch at a time, 120 s, 4 attempts, re-enqueued
-  by itself for the waits and the recheck).
-- `functions/src/onIntegracaoShopeeChanged.ts` — step 20's THIRD Firestore
-  trigger, on `integracao/{integracaoId}`: re-reads the conta INSIDE the
-  transaction and converges its `int_frete` doc (tipo `shopee`) to it through
-  `@delfrance/data/admin/frete` — no event clock, so delivery order cannot
-  matter; ADOPTS the legacy doc by `contaShopeeFreteOuterRef`; deactivates,
-  never deletes; no secrets. A pedido the importer CREATES points at it
-  (2026-11-18). It also re-drives the shop's `sem-conta` pushes once `shop_id`
-  resolves.
-- `app/api/marketplace/shopee/enviar-nfe/route.ts` — the NF-e re-drive,
-  `PERM.pedido.write` (the only Shopee route not on `integracao.*`): strict
-  `{ pedidoId, nfeId? }`, enqueue only, 202; 409 `SHOPEE_NFE_NAO_ELEGIVEL`,
-  404, 503 on the valve; a delay only for a KNOWN `data_autorizacao` — the
-  migrated corpus has one, and since #1743 so does every note `apps/nfe`
-  authorizes (the protocol's `dhRecbto`, stamped with the proc); an unknown one
-  uploads at once and Shopee's case 5 (the #5 re-enqueue) covers it. The
-  ladder is `nfe/reenvioNfe.ts`, shared with the label route.
-- `lib/shopee/etiqueta/` + `app/api/marketplace/shopee/etiqueta/route.ts` —
-  step 15's label flow and route (`PERM.frete.read`; the ship needs
-  `frete.write`). Narrative: `lib/shopee/etiqueta/README.md`.
-- `lib/shopee/pedidos/{arranjoAutomatico,arranjoAutomaticoSweep}.ts` + `lib/shopee/avisos/despachoAutomatico.ts`
-  — step 15b's automatic arrange of a Turbo package, its 5-minute sweep and its
-  two avisos. See **Auto-arrange** under Labels.
-- `lib/shopee/devolucoes/` + `app/api/marketplace/shopee/reclamacao/` — step
-  17's returns. See **Returns**.
-- `lib/shopee/tabelaMedidas/` + `app/api/marketplace/shopee/tabela-medidas/` —
-  step 18's two size-chart reads. See **Size charts**.
-- `lib/shopee/fixtures/` — the redacted wire corpus (`__wire__/`), the
-  `redact.ts` path-suffix denylist, the two-layer `piiScan.ts` (residue +
-  patterns; the redaction's own FIXPOINT is the strong layer) and the typed
-  loaders. **Test-only, imported by no `src` file** — the
-  `lib/shopee/testing/fakeDb.ts` precedent. A body enters the corpus only after
-  `redact`, and a scan finding never carries the value it found.
+- Steps 9–20 — each folder's README is the design and each route's header its
+  status codes; the rules sit in the step's own section below:
+  `lib/shopee/produtos/` + `importar{,-todos/**}` (**Product import**),
+  `anuncios/` + `{publicar,rascunho/**,canais,anuncio/**}` (**Publish**),
+  `estoque/` + `enviar-estoque`, `precos/`, `nfe/` + `enviar-nfe`, `etiqueta/` +
+  `etiqueta`, `pedidos/arranjoAutomatico*` (**Auto-arrange**), `devolucoes/` +
+  `reclamacao/`, `tabelaMedidas/` + `tabela-medidas/`, `kits/`. Every function,
+  trigger and queue has one row in `functions/DEPLOY.md`.
+  - ⚠️ `importar-todos` reads the Tasks valve BEFORE it creates a job (503).
+  - ⚠️ `publicar` is the composition root for the clock, the wait and the
+    partner client, because `anuncios/` builds none.
+  - ⚠️ `enviar-estoque` answers **200 even when every listing failed** (a
+    per-listing refusal is DATA); oversize is refused on the DEDUPED count and
+    never truncated.
+  - Not every route is `integracao.*`: `enviar-nfe` is `PERM.pedido.write`,
+    `etiqueta` is `frete.*` (+ `pedido.write`), and `reclamacao/*` is
+    `incidenteResolucao.*`. The re-drive ladder `nfe/reenvioNfe.ts` is shared
+    with the label route.
+  - `functions/src/onIntegracaoShopeeChanged.ts` (step 20) converges the conta's
+    `int_frete` doc (tipo `shopee`) inside its transaction, ADOPTS the legacy
+    doc, deactivates and never deletes, binds no secret, and re-drives the
+    shop's `sem-conta` pushes once `shop_id` resolves.
+- `lib/shopee/fixtures/` — the redacted wire corpus (`__wire__/README.md`).
+  **Test-only, imported by no `src` file**; a body enters it only after
+  `redact`, and a `piiScan` finding never carries the value it found.
 - `lib/shopee/avisos/autorizacao.ts` — one of the **eight** modules in this app
   that speak **microseconds**; every other signature is milliseconds. Raises
   `shopeeAutorizacaoExpirando` / `shopeeDesautorizado` and resolves both, and
@@ -421,101 +335,36 @@ a page of the 3-day queue irreversibly.
   `vazio` (moved out of `orderPedidoTx.ts` by step 6 so both transactions can
   share them) — patch primitives that compare and test, unit-agnostic, and not
   a conversion.
-- `lib/shopee/conta/expiracaoSweep.ts` — `runShopeeAuthorizationExpirySweep`,
-  driven weekly by the functions codebase and, scoped to named shops, by
-  `push 12`. See **The authorization-expiry sweep** below.
-- `lib/shopee/notificacoes/lostPushSweep.ts` — `runShopeeLostPushSweep`: the
-  2-hourly replay of Shopee's 3-day lost-push queue. Enqueue-then-confirm, one
-  ack per page, never on an empty page. See **Delivery backstops** below.
-- `lib/shopee/notificacoes/orderBackfill.ts` — `runShopeeOrderBackfill`: the
-  15-minute per-conta `get_order_list` walk on a durable cursor, DOUBLY gated
-  (an env flag AND a structural guard that reads the dispatch table).
+- The step-3/4 sweeps — `conta/expiracaoSweep.ts`,
+  `notificacoes/{lostPushSweep,orderBackfill,pushConfigMonitor}.ts` — see **The
+  authorization-expiry sweep** and **Delivery backstops** below.
 - `lib/shopee/notificacoes/notificacaoSintetica.ts` — the ONE builder per
-  synthesized code: `notificacaoSinteticaDePedido` (code 3, six producers),
-  `notificacaoSinteticaDePacote` (code 30, step 15b's sweep) and
-  `notificacaoSinteticaDeDevolucao` (code 29, step 17), plus the UTC-day stamp
-  `carimboDoDiaUtcMs`. Every producer
-  shares them, so the shape and the dedup key agree — the doc id still carries
-  each tick's own clock, so each producer owes its own idempotence.
-- `lib/shopee/notificacoes/pushConfigMonitor.ts` —
-  `runShopeePushConfigMonitor`: the daily `get_app_push_config` reading and the
-  three log-only divergence checks.
-- `lib/shopee/avisos/pushSaude.ts` — the producer for the two push-health
-  avisos, and the second of the **eight** modules in this app that write to the
-  avisos inbox (`autorizacao.ts`, this one, step 8's `reservaTravada.ts`, step
-  11's `anuncios/avisoAnuncio.ts`, step 12's `estoque/avisoEstoque.ts`,
-  step 14's `nfe/avisoNfe.ts`, step 15b's `despachoAutomatico.ts` and step
-  17's `devolucoes/avisoDevolucao.ts`). It
-  holds NO `millisToMicros`: it takes the µs helpers from
-  `avisos/autorizacao.ts`, which stays the one module on the AVISOS path that
-  knows the unit (the three pedido seams above are the others).
-- `lib/shopee/testing/fakeDb.ts` — the shared in-memory Firestore double
-  **126** suites in this app name (124 drive it), and since step 8 it has a
-  suite of its OWN. ⚠️ Re-derive the number, never increment it:
-  `git grep -l "testing/fakeDb" -- "apps/shopee/**/*.test.ts" | wc -l` (the
-  two `*.tasks.test.ts` suites it counts name the double in a docblock only).
-  Step 9 extended the double ADDITIVELY: an
-  `__arrayUnion` sentinel applied on write, **dotted-path** expansion on
-  `update` (the price patch writes `precos.<tabelaId>`), and a real `updateTime`
-  per snapshot plus the `update(patch, { lastUpdateTime })` PRECONDITION that
-  throws `FAILED_PRECONDITION` on a stale stamp — without it the ADR 0011 tier-1
-  taxonomy and price writes could never LOSE in a test. Its sibling
-  `lib/shopee/testing/fakeBucket.ts` (step 9) is the same idea for Cloud Storage
-  (three suites). Test-only, imported by no
-  `src` file (the
-  `apps/web/lib/testing` precedent); ONE copy, because two copies with a
-  comment claiming they agree is the smell the root CLAUDE.md names. Since
-  step 6 it also serves an in-transaction COLLECTION read (the pagamento
-  transaction reads the whole subcollection), so its collection chain carries a
-  `path` and logs that `get` into `opLog` — a test asserting an exact `opLog`
-  over a path that reads a collection sees one more entry than it used to.
-  ⚠️ **Step 8 extended it ADDITIVELY and the extension is load-bearing**: the
-  query builder used to DISCARD the operator and had no `orderBy` at all, so no
-  Shopee test could express a `<` range, an `in`, an ordering or a cursor — a
-  double that answered "matches nothing" while every suite read green. It now
-  honours `==` / `in` / `<` / `<=` / `>` / `>=` / `!=` (and **throws** on any
-  other operator rather than falling back to `===`), sorts on `orderBy`, takes a
-  `startAfter({ id })` document cursor and records the whole query into a SECOND
-  log, `consultasCompletas`. The original `consultas` log is byte-unchanged on
-  purpose: three live suites assert its rows by value, and one of them
-  destructures pairs, so widening it would have made an assertion pass or fail
-  for the wrong reason. The header names those three sites.
+  synthesized code (3, 30 and 29) plus the UTC-day stamp `carimboDoDiaUtcMs`.
+  Every producer shares them, so the shape and the dedup key agree; the doc id
+  still carries each tick's own clock, so each producer owes its own
+  idempotence.
+- `lib/shopee/avisos/pushSaude.ts` — the push-health aviso producer, one of the
+  **eight** avisos-inbox writers. It holds NO `millisToMicros`: it takes the µs
+  helpers from `avisos/autorizacao.ts`, which stays the one module on the AVISOS
+  path that knows the unit (the three pedido seams above are the others).
+- `lib/shopee/testing/fakeDb.ts` (+ `fakeBucket.ts` for Cloud Storage) — the
+  shared in-memory Firestore double, documented in its own header and body.
+  ONE copy, for tests only — its one sanctioned non-test consumer is
+  `scripts/reproduzir-pedido.ts`, pinned by `reproduzirPedidoCli.test.ts`; no
+  `lib/shopee/**` source may import it. ⚠️ Extend it ADDITIVELY:
+  an operator it was not taught **throws** rather than falling back to `===`,
+  and the original `consultas` log stays byte-unchanged because three suites
+  assert its rows by value (`consultasCompletas` is the full-query log).
 - `functions/` — the nested Cloud Functions codebase (a deploy-artifact
   sub-build; see `functions/DEPLOY.md`). Covered by this app's
   typecheck/lint/test tasks. Mirrors `apps/mercado-pago/functions`.
-- `scripts/` — **thirteen** dev-only CLIs, **never run by an agent** (root CLAUDE.md
-  rule 8), with the runbook in `scripts/README.md`: `oauth-url.ts` mints a
-  consent URL without the web UI, `importar-pedido.ts` imports ONE named
-  order through the real step-5 path, `liquidar-pagamentos.ts` (step 6)
-  rehearses the weekly settlement sweep for ONE integração,
-  `rastrear-pedido.ts` (step 7) rehearses the shipment merge for ONE order,
-  `varrer-reservas.ts` (step 8) rehearses the weekly stuck-reservation sweep
-  across every active conta — or one, with `--integracao` — and
-  `importar-anuncio.ts` (step 9) imports ONE named anúncio through the real
-  step-9 path, `publicar-anuncio.ts` (step 11) publishes ONE named produto as a
-  listing, `enviar-estoque.ts` (step 12) pushes the stock of up to 50 named
-  produtos, `enviar-precos.ts` (step 13) their prices and `enviar-nfe.ts`
-  (step 14) the approved NF-e of up to 50 named pedidos, in process, and
-  `etiqueta.ts` (step 15) the label of ONE pedido and `importar-devolucao.ts`
-  (step 17) ONE return; the ten before it **dry-run by default**, `--live` to
-  write, and it is read-only. `reverificar-anuncio.ts` (step 19) re-reads ONE
-  listing and writes the reading — NO dry run. Their pure halves (arg parsing,
-  the redacted summary, the renderer, the error describer) live in
-  `lib/shopee/pedidos/importarPedidoCli.ts`,
-  `lib/shopee/pedidos/liquidarPagamentosCli.ts`,
-  `lib/shopee/pedidos/{rastrearPedidoCli,rastrearPedidoSimulacao}.ts` and
-  `lib/shopee/pedidos/varrerReservasCli.ts`,
-  `lib/shopee/produtos/importarAnuncioCli.ts`,
-  `lib/shopee/anuncios/{publicarAnuncioCli,reverificarAnuncioCli}.ts`,
-  `lib/shopee/estoque/enviarEstoqueCli.ts`,
-  `lib/shopee/precos/enviarPrecoCli.ts`,
-  `lib/shopee/nfe/enviarNfeCli.ts`,
-  `lib/shopee/etiqueta/etiquetaCli.ts` and
-  `lib/shopee/devolucoes/importarDevolucaoCli.ts` (its parser) **because
-  `scripts/` is outside this app's vitest `include`**, so logic written in a
-  script file can never be tested (the `pedidoMoneyAudit.ts` precedent in
-  `apps/mercado-livre`).
-  Script-only, imported by no route and no bundle.
+- `scripts/` — **fifteen** dev-only CLIs; the table, flags and runbook are
+  `scripts/README.md`. **Never run by an agent** (root CLAUDE.md rule 8), except
+  `reproduzir:pedido` on fake captures (offline FakeDb, no network). Their pure
+  halves (args, summaries, renderers, simulations) live in `lib/shopee/**`
+  (`*Cli.ts`, `rastrearPedidoSimulacao.ts`) **because `scripts/` is outside this
+  app's vitest `include`**, and those halves are script-only: imported by no
+  route, no sweep and no bundle.
 
 The platform-neutral Shopee core (signer, hosts, typed clients, wire schemas,
 error taxonomy) lives in `@delfrance/integrations-shopee`. It holds no Firestore
@@ -528,90 +377,31 @@ a switch that pretends to turn on a mechanism the provider does not implement is
 worse than its absence. The signed `state` is consequently the ONLY trust anchor
 on the callback — the legacy Flutter app had none at all.
 
-ℹ️ **Two clocks, never one.** The **authorization** (`expireTime`, 7–365 days) is
-the seller's consent and is read WITHOUT a token via the Public-signed
-`get_shops_by_partner`; the **access token** (`credencial.expiraEm`, ~4 hours) is
-a refreshable detail. The legacy app rendered "Conectado" from the 4-hour one and
-never read the other, so an authorization about to lapse looked identical to a
-healthy conta until the day everything stopped. `conta` therefore answers
-`connected: true` on a stale stored access token — and normally with `loja`
-populated too, because the shop read goes through the token store and renews the
-pair on its way in. `loja` degrades to `null` whenever `get_shop_info`
-could not be read AT ALL: another instance holds the renewal lease, the grant
-itself is dead, or the shop call simply failed (a Shopee error envelope, edge
-HTML under the IP whitelist, a network drop, an unparseable body). ⚠️ So a null
-`loja` does NOT imply a renewal problem — only `credencial.renovacaoFalhou` says
-that, and a dead grant is reported through it rather than as a 4xx, because a 4xx
-would throw away the very clocks this route read WITHOUT a token.
+ℹ️ **Two clocks, never one** (`lib/shopee/conta/status.ts` header): the
+**authorization** (`expireTime`, 7–365 days, read token-free) and the **access
+token** (~4 hours). ⚠️ A null `loja` does NOT imply a renewal problem — only
+`credencial.renovacaoFalhou` says that, and a dead grant is reported through it
+rather than as a 4xx, which would throw away the clocks read without a token.
 
 ## Token refresh (`lib/shopee/core/tokenStore.ts`, step 2)
 
-`getOrRefreshAccessToken` is the ONLY way to obtain an access token. Reach it
-through the context — `ctx.getAccessToken()`, or `ctx.createShopClient()`, which
-hands the package a **function** so a token that lapses mid-batch is renewed
-rather than replayed dead. Never read `access_token` off the document to sign a
-call.
+The design — the expiring lease, its constants, FAQ 144 against the API page,
+the three transactions — is the `tokenStore.ts` header. The rules:
 
-**Fast path first.** One uncached read of `credenciais/current`; if the stored
-token outlives `REFRESH_SKEW_MS` it is returned with zero writes, zero
-transactions and zero provider calls. That is the overwhelmingly common case and
-it must stay free.
-
-**Otherwise: a lease that EXPIRES.** ADR 0011 rejected pessimistic leases for
-general writes and it is right to — the balanço lock is this repo's own example
-of a lock that cannot expire. Token refresh is the one override, for one reason:
-Shopee's refresh token is single-use and rotating, so two instances that both
-spend it do not merely write twice, they can burn the pair. Firestore's OCC
-cannot prevent that on its own, because OCC arbitrates the WRITE while the
-expensive act — `POST /api/v2/auth/access_token/get` — happens between two of
-them. So OCC excludes the two callers that read the same version, and the stored
-lease excludes the caller arriving after one of them committed.
-
-The constants, and the invariant that ties them (a test pins it):
-
-| constant | value | |
-|---|---|---|
-| `REFRESH_POLL_BUDGET_MS` | `3_000` | how long a waiting caller polls before answering 503 |
-| `REFRESH_POLL_INTERVAL_MS` | `250` | between re-reads while it waits |
-| `REFRESH_LEASE_TTL_MS` | `30_000` | before anyone may take the lease over |
-| `REFRESH_SKEW_MS` | `60_000` | a token with less life than this is renewed |
-
-⚠️ **`BUDGET < TTL < SKEW`, and both inequalities are load-bearing.** TTL below
-the skew means a crashed or hung refresher's lease expires while the old token is
-still nominally alive, so the takeover lands inside the window the skew reserved
-instead of after the conta has already stopped working (`shopeeCall` has no
-timeout, so a hung fetch is the crash case by another name). Budget below the TTL
-means a caller that waited out the whole budget and tries once more is still
-refusing to steal a LIVE lease — it answers 503 and lets its caller retry.
-
-The lease is **never renewed**: a lock that renews itself cannot expire, which is
-exactly what made the legacy Flutter `isRefreshing` flag fatal. A corrupt lease
-(a non-string owner, a non-finite expiry) reads as NO lease, so a half-written
-document can never freeze an account.
-
-**FAQ 144 vs the API page.** Shopee's refresh API page says a refresh token "can
-be used once only"; Shopee's own FAQ 144 ("refresh_token Backup Plan") says a
-used one stays valid for four more hours and, re-sent, returns the **same** new
-pair. The two readings disagree and nothing published settles it, so the design
-serves both. The commit guard is the seam: it re-reads the document inside its
-transaction and compares the **stored `refresh_token` against the one we spent**
-— an identity comparison, not a clock, so rule 7's cross-unit trap cannot apply.
-If they differ, a newer pair landed (a re-consent, or another instance) and OURS
-is dropped, the stored token returned. Under FAQ 144 that costs one wasted call;
-under "once only" it is what stops a second write burning a live pair. The
-release path does the mirror image: it adopts a newer stored pair **before** any
-terminal verdict is written, so a `refresh_token_expired` answered about a token
-that has since been replaced cannot disconnect a healthy conta.
-
-⚠️ **The accepted residual is a crash between Shopee's answer and the commit.**
-The pair we were handed is lost, and once the lease TTL elapses the next caller
-re-sends the OLD refresh token: that heals under FAQ 144 and forces a re-consent
-under "once only". Narrowing the window further would mean writing before the
-provider answers, which is a worse trade. When it does happen the operator sees
-`credencial.renovacaoFalhou` on the conta screen and reconnects.
-
-The authorization-expiry sweep watches the OTHER clock (the 7–365-day one) and
-lives in the nested functions codebase — see below.
+- `getOrRefreshAccessToken` is the ONLY way to obtain an access token. Reach it
+  through `ctx.getAccessToken()` or `ctx.createShopClient()` (which hands the
+  package a function, so a token that lapses mid-batch is renewed). Never read
+  `access_token` off the document to sign a call.
+- The fast path (a stored token that outlives `REFRESH_SKEW_MS`) makes zero
+  writes, transactions and provider calls, and must stay free.
+- ⚠️ `REFRESH_POLL_BUDGET_MS < REFRESH_LEASE_TTL_MS < REFRESH_SKEW_MS`, and both
+  inequalities are load-bearing (a test pins them). The lease is **never
+  renewed**, and a corrupt lease reads as no lease.
+- ⚠️ **The accepted residual is a crash between Shopee's answer and the
+  commit** (`shopeeCall` has no timeout, so a hung fetch is the same case): the
+  next caller re-sends the OLD refresh token, which heals under
+  FAQ 144 and forces a re-consent under "once only". The operator sees
+  `credencial.renovacaoFalhou` on the conta screen and reconnects.
 
 ## Inbound push (`app/api/webhooks/shopee/`, `lib/shopee/notificacoes/`, step 3)
 
@@ -850,94 +640,35 @@ Four things that table encodes:
 
 ## Delivery backstops (steps 4 and 8, `functions/` + `lib/shopee/{notificacoes,pedidos}/`)
 
-Four `onSchedule`s in the nested codebase, each covering a different way a push
-never arrives. They are what decision P3 spends the receiver's scale-to-zero
-cold start on. The first three are step 4's and are documented here; the fourth,
-step 8's **`sweepShopeeStuckReservations`**, has its own section below.
+Four `onSchedule`s, each covering a different way a push never arrives:
+`sweepShopeeLostPushes` (every 2 h), `backfillShopeeOrders` (every 15 min, per
+conta), `monitorShopeePushConfig` (daily) and step 8's
+**`sweepShopeeStuckReservations`** — the only one that reaches past three days
+(a SUSPENDED subscription's pushes are never resent, and `UNPAID → PENDING`
+fires none); it has its own section below. Each module's header carries its
+full contract, and `functions/DEPLOY.md` has the schedule table.
 
-⚠️ **The codebase holds more schedules than these four, and only these four are
-backstops.** The weekly authorization-expiry sweep watches a clock (above), and
-step 6's `sweepShopeeEscrowSettlement` reads money that Shopee exposes only once
-the escrow is RELEASED — no push was ever sent for it, so none was ever missed.
-It is documented under **Payments and settlement**, not here; filing it as a
-fifth backstop would make "a way a push never arrives" mean nothing. The honest
-count is **twelve** `onSchedule` triggers — nine in `functions/src/index.ts`
-plus step 12's three stock sweeps in `functions/src/sweepStock.ts` — with
-`index.test.ts` pinning twelve distinct crons. `ci-shopee.yml` says TWELVE too;
-the two must never disagree. ⚠️ Step 15b's `sweepShopeeAutoArrange` is NOT a
-pure backstop: for a late NF-e no push is documented, so it is the primary
-signal (**Auto-arrange**, under Labels). Nor is step 17's `sweepShopeeReturns`:
-code 29 reports four fields, so for the rest it is the signal (**Returns**).
+⚠️ **Twelve `onSchedule` triggers in all** — nine in `functions/src/index.ts`
+plus step 12's three in `functions/src/sweepStock.ts`. `index.test.ts` pins
+twelve, and `ci-shopee.yml`, this file and `DEPLOY.md` each say it in prose;
+they must never disagree. Only the four above are backstops: the expiry sweep
+watches a clock, step 6's escrow settlement reads money no push announces, and
+step 15b's / step 17's sweeps are the primary signal for what they cover.
 
-⚠️ **Step 8's sweep IS a backstop by that same criterion, and it is the only one
-that reaches past three days.** A subscription Shopee SUSPENDS loses every push
-missed while it was disabled — those are never resent at all, not even into the
-lost-push queue the 2-hourly sweep drains — and the `UNPAID → PENDING`
-transition fires NO push whatsoever (`announcement 682` §4 Q1 says so, and the
-replacement it promised has never shipped). Both leave a pedido holding a stock
-reservation with nothing event-driven left to release it, which is exactly the
-"a way a push never arrives" test this list applies. See **Stuck-reservation
-sweep (step 8)** below.
-
-**`sweepShopeeLostPushes` — every 2 h at :20.** Shopee queues a push that
-exhausted its ladder (+5 min / +30 min / +3 h) for **3 days**, "the earliest 100
-lost and not confirmed". Paging is cursor-by-ACKNOWLEDGEMENT: the only way to
-advance is to confirm, so ONE entry we never make durable blocks every later one
-until it expires. Hence the ordering rule — **every entry enqueued, persisted
-`failed` or parked FIRST, then one confirm per page** — and hence "never confirm
-an empty page" (`last_message_id` is documented as the END ENTRY of the current
-call; with no entries there is no end entry, and the watermark's semantics are
-nowhere written down).
-
-- An entry's `data` is a **STRING** holding the whole original envelope, so it
-  is `JSON.parse`d as `unknown` and re-read through the receiver's own
-  `parseNotificationBody`. The list-level `timestamp` is the LOSS clock, never
-  the event clock — an envelope is never synthesized from the list fields.
-- An **unreadable** entry (not JSON, not an object, no integer `code`) becomes a
-  terminal `parked` row and the page IS confirmed: refusing would jam a
-  100-entry page for three days to satisfy one entry nothing can ever handle.
-  Its identity is keyed on `_lostPush.ref` (`<last_message_id>_<index>`),
-  because two bad partner-level entries in the same second would otherwise share
-  one derived id and the second would vanish into a swallowed `create`.
-- In-tick dedup is on **`docIdOf`, not `dedupKeyOf`**: the doc id keeps the
-  carimbo, so two events about one order with different `update_time` stay two
-  jobs. Dropping the carimbo would confirm the second away.
-- ⚠️ **No `*_ENABLED` flag** — a backstop that ships OFF is #778's failure, and
-  this sweep publishes nothing to Shopee. The one valve is
-  `SHOPEE_LOST_PUSH_CONFIRM_DISABLED`, below.
-
-**`backfillShopeeOrders` — every 15 min, per conta, DOUBLY gated.** Pages
-`get_order_list` on `update_time` from a durable per-conta cursor and enqueues
-one **synthetic code-3** per `order_sn`, so the step-5 arms stay the single
-writer. It is the only way to reach `PENDING` / `RETRY_SHIP` /
-`TO_CONFIRM_RECEIVE` / `TO_RETURN` orders (the `order_status` filter cannot list
-them, so the sweep sends no filter at all) and the only documented recovery from
-a suspended subscription.
-
-- The window is `from = cursor − 5 min` (or `now − 24 h` on a cold cursor) and
-  **`to = min(from + 15 d, now)`** — measured from `from`, never from the
-  cursor: `cursor + 15 d` plus the overlap exceeds Shopee's own bound and comes
-  back as `order.order_list_invalid_time`.
-- Paging terminates on **`more === false` only**, never on a row count: the
-  page's own sample returns 10 rows for `page_size=20` with `more: true`.
-- A drained window advances the cursor to `to` (never to `now` — `[to, now]` was
-  not queried); a **truncated** one advances NOTHING and persists a pending
-  triple the next tick replays, because the rows carry no timestamp and a
-  partial advance is inexpressible.
-- The cursor doc (`packages/schemas/src/backfillPedidosShopee.ts`, a bare const
-  outside `ALL_DOMAINS`) is in **milliseconds** and this sweep is its only
-  writer — one `merge` per conta per tick, no transaction.
-
-**`monitorShopeePushConfig` — daily at 05:45.** One Public GET; the table above
-is its whole decision. Three further findings are **log-only**, because no aviso
-tipo covers them: a `callback_url` that differs from `shopeePushCallbackUrl()`
-BYTE FOR BYTE (it is inside the HMAC base string, so a "cosmetic" slash IS the
-defect), our codes 1/2/3/12 appearing in `push_config_off_list`, and a non-empty
-`blocked_shop_id`. ⚠️ `set_app_push_config` is **never** implemented in the
-package — the absence is the enforcement: the config is app-wide with one
-`callback_url`, setting it fires a live test push, and its partial-body
-semantics are undocumented, so a read-modify-write would silently drop every
-code above 13.
+- **Lost pushes.** The queue pages by ACKNOWLEDGEMENT, so **every entry is
+  enqueued, persisted `failed` or parked FIRST, then one confirm per page**, and
+  an empty page is **never** confirmed. An unreadable entry parks and its page
+  is still confirmed. ⚠️ **No `*_ENABLED` flag** — a backstop that ships OFF is
+  #778's failure; the one valve is `SHOPEE_LOST_PUSH_CONFIRM_DISABLED`.
+- **Order backfill.** Enqueues one **synthetic code 3** per `order_sn`, so the
+  step-5 arms stay the single writer. Paging ends on `more === false` only,
+  never on a row count; a truncated window advances NOTHING; the sweep is the
+  sole writer of its millisecond cursor doc.
+- **Push-config monitor.** Its three extra findings are log-only. ⚠️
+  `set_app_push_config` is **never** implemented in the package — the absence is
+  the enforcement: the config is app-wide, setting it fires a live test push,
+  and its partial-body semantics are undocumented, so a read-modify-write would
+  silently drop every code above 13.
 
 ## Order import (`lib/shopee/pedidos/`, step 5)
 
@@ -963,15 +694,14 @@ the escrow's OWN `quantity_purchased` and does not divide the detail's — the t
 committed bodies (`__wire__/get_escrow_detail.qty2-sg.json` and
 `__wire__/get_order_detail.qty2-sg.json`) are what pins the pair.
 
-⚠️ **Shopee has no ORDER-level discount, so the pedido's `descontoTotal` is
-always `0`.** The five escrow discounts are ITEM-level and each rides its line's
-`descontoUnitario`, which `itemSubtotal` already nets out of `precoDeVenda`.
-`derivePedidoFreteTotals` subtracts `descontoTotal` a SECOND time, after the item
-sum, so copying `conferencia.descontoDasLinhas` into it short-changed
-`valorCobrado` by Σ discounts on the operator's first save — the value stored at
-import was right and the recomputed one was not. `pedidos/totais.test.ts` crosses
-the two modules and pins it; the conferência field is named `descontoDasLinhas`
-so the two can never be confused again.
+⚠️ **The money is ONE pure module, `pedidos/dinheiroShopee.ts`** (legacy
+parity — Lucas's decision of 2026-11-24): a line at its `discounted_price`, the
+buyer-side offsets as its `descontoUnitario`; `descontoTotal` only for an
+un-itemized residual, never `descontoDasLinhas` (`itemSubtotal` already nets
+it; `totais.test.ts`); a floor whose excess becomes a "Cupom de desconto
+Shopee" pagamento; the conta's `modalidadeFreteImportacao ?? FOB` seeded once;
+Σ vPag = vNF once the escrow answers (else an update keeps the stored money);
+`tarifas` = the spread. Depth: `pedidos/README.md`.
 
 ⚠️ **A wrong transport guess surfaces as `error_param`, never as `error_sign`.**
 The shop base string is `partner_id + path + timestamp + access_token + shop_id`
@@ -1022,10 +752,9 @@ already released. The importer moves NO stock — `onPedidoEstoqueSync` reacts t
 
 **Zero-fill is Shopee's house style, so `??` on a numeric wire field is a bug.**
 The SG sandbox order carried `actual_shipping_fee: 0` while the buyer had paid
-1.99, plus `edt_to: 0`, `pickup_done_time: 0` and a zero chargeable weight. ONE
-reader — `positivoOuNull` — guards every one of those fields; the legacy's
-`actual ?? estimated` is exactly how a `valorCobrado: 0` reaches every unshipped
-order.
+1.99. Detail numerics go through `positivoOuNull`; the ONE exception is the
+escrow's `buyer_paid_shipping_fee`, verbatim once the escrow answers (a
+free-shipping `0` is real).
 
 **`prazoDespacho`: Shopee's own deadline first, the 14:00 rule as a FALLBACK.**
 `ship_by_date` wins whenever it clears the 2020-01-01 floor (a `0` is the
@@ -1692,206 +1421,62 @@ Depth, registers 270–306 and 330–333: `kits/README.md`.
    rehearse a price push, keyed on the RESOLVED sandbox host, so a
    production host can never reach it.
 
-## Env added by step 3
+## Env
 
-Three, all in the repo-root `.env.example` (one root template set, #730) — none
-of them a secret:
+Every non-secret variable is documented in the repo-root `.env.example` (one
+template set, #730), and the functions-only ones also in `functions/DEPLOY.md`;
+the two secrets are in `.env.secrets.example` (rule 4). The rules:
 
-- **`SHOPEE_PUSH_CALLBACK_URL`** — the EXACT url registered in the Shopee
-  console, used byte for byte inside the HMAC base string. Unset or blank ⇒ the
-  receiver answers 503. One url per app; registering it is #1534.
-- **`SHOPEE_TASKS_REGION`** — must equal the `FUNCTIONS_REGION` inlined into the
-  functions bundle. No default: an unset value THROWS on the first enqueue
-  rather than resolving to `us-central1` and dropping the task behind a 204
-  (#1108). `apphosting.yaml` deliberately has NO row for it — set it in each
-  project's console once that project's functions codebase is deployed. Unset,
-  the enqueue throws and the sweep drains, which is loud and lossless. ⚠️ Never
-  a `value: ''` row: App Hosting rejects the whole manifest
-  (`fah/invalid-apphosting-yaml`) before the build starts.
-- **`SHOPEE_TASKS_DISABLED`** — `'1'` puts the channel in sweep-only mode: the
-  enqueue throws, the receiver persists each push as `failed`, and the 30-minute
-  reprocess sweep drains it. Never a silent drop, and never a 5xx. The lost-push
-  sweep degrades the same way: its enqueue failure is persisted `failed`, which
-  COUNTS as durable, so the page is still confirmed.
-
-## Env added by step 4
-
-Two more, both in the root `.env.example`, neither a secret, and **both read
-only by the nested functions codebase** — their real home is
-`apps/shopee/functions/.env.deploy` (gitignored; see `functions/DEPLOY.md`). A
-value set in `apphosting.yaml` would be read by nothing.
-
-- **`SHOPEE_ORDER_BACKFILL_ENABLED`** — `'1'` and nothing else enables
-  `backfillShopeeOrders`; it SHIPS OFF, and while off the function deploys,
-  ticks, logs one info line naming the variable and reads nothing at all.
-  ⚠️ **Since step 5 it is the ONLY gate.** It used to be the weaker of two — the
-  structural guard refused the sweep while push code 3 parked — and
-  `DISPATCH[3] = 'pedido'` retired that half. Turning this one on is a runtime
-  env change for the migration window (rule 8): the first enabled tick enqueues
-  one task per order in the cursor window, and each of those writes a pedido.
-- **`SHOPEE_LOST_PUSH_CONFIRM_DISABLED`** — `'1'` makes `sweepShopeeLostPushes`
-  read, parse and enqueue as usual but SKIP the confirm. It exists for ONE
-  rehearsal: the sandbox cannot exercise the lost-push APIs at all, so the first
-  call is production, and this proves the whole path without sending an
-  irreversible ack. ⚠️ Opt-in-to-DISABLE, so an unset or blank value can never
-  leave the sweep inert — the opposite polarity to every `*_ENABLED` here. While
-  it is on, the tick stops after page 1: the queue did not advance, so the next
-  read would return the same entries.
-
-## Env added by step 8
-
-Three more, all in the root `.env.example`, none a secret, and — like step 4's
-two — **read only by the nested functions codebase**, so their real home is
-`apps/shopee/functions/.env.deploy` and a value set in `apphosting.yaml` would be
-read by nothing.
-
-- **`SHOPEE_PEDIDO_TRAVADO_SWEEP_ENABLED`** — the master flag for
-  `sweepShopeeStuckReservations`, strict `=== '1'`. It **SHIPS OFF**, and while
-  off the function deploys, ticks, logs one info line naming the variable and
-  reads NOTHING — not Firestore, not Shopee. Turning it on is a runtime env
-  change for the migration window (rule 8), and the intended order is: run the
-  DRY RUN for a few weeks, read `veredictos.ainda-nao-pago` against the
-  `statusPorIdade` cross-tab, and only then flip it.
-- **`SHOPEE_PEDIDO_TRAVADO_DRY_RUN`** — report-only. Queries, gates, READS
-  Shopee and classifies exactly as a live run would, skipping only the two
-  effects. ⚠️ Both flags are read BEFORE the early return, so a disabled tick
-  still reports `dryRun` HONESTLY — the ML sweep reads its dry-run env after its
-  early return, and therefore tells an operator who set the rehearsal flag and
-  forgot the master one that the rehearsal is off.
-- **`SHOPEE_PEDIDO_TRAVADO_MAX_IDADE_D`** — the horizon in whole days; unset or
-  unreadable falls back to 7. ⚠️ The EFFECTIVE age is **7–14 days**, because the
-  schedule is weekly and a pedido that goes stale just after a tick waits for the
-  next one. Nothing may document "7" as a promise.
-
-## Env added by step 15b
-
-- **`SHOPEE_ARRANJO_AUTOMATICO_DISABLED`** — `'1'` and nothing else stops the
-  auto-arrange (a candidate answers `desligado`, zero Shopee calls); unset is
-  ON. Functions-only: home `functions/.env.deploy`, never `apphosting.yaml`.
-- **`SHOPEE_ARRANJO_SWEEP_DISABLED`** — the same for `sweepShopeeAutoArrange`,
-  which also reads nothing while the valve above or `SHOPEE_TASKS_DISABLED` is
-  `'1'`.
-
-## Env added by step 17
-
-- **`SHOPEE_DEVOLUCAO_SWEEP_DISABLED`** — `'1'` and nothing else stops
-  `sweepShopeeReturns`; unset is ON. Functions-only: home
-  `functions/.env.deploy`. ⚠️ ON at the cutover deploy, it imports 15 days of
-  returns and starts blocking `finalizar` (rule 8).
+- `SHOPEE_PUSH_CALLBACK_URL` is the EXACT url registered in the Shopee console,
+  used byte for byte inside the HMAC base string; blank ⇒ the receiver answers
+  503.
+- `SHOPEE_TASKS_REGION` falls back to `FUNCTIONS_REGION` and has no default —
+  both unset THROWS on the first enqueue rather than dropping the task behind a
+  204 (#1108) — and `apphosting.yaml` has NO row for it. ⚠️ Never a `value: ''` row in `apphosting.yaml`: App
+  Hosting rejects the whole manifest before the build starts.
+- `SHOPEE_TASKS_DISABLED='1'` is sweep-only mode: the receiver persists each
+  push `failed` for the reprocess sweep. Never a silent drop, never a 5xx.
+- **Functions-only** variables live in `functions/.env.deploy`; a value set in
+  `apphosting.yaml` is read by nothing.
+  - `SHOPEE_ORDER_BACKFILL_ENABLED` and `SHOPEE_PEDIDO_TRAVADO_SWEEP_ENABLED`
+    (with `_DRY_RUN` and `_MAX_IDADE_D`) **SHIP OFF**; turning either on is
+    migration-window work (root rule 8). ⚠️ The stuck-reservation horizon's
+    EFFECTIVE age is 7–14 days (weekly schedule): nothing may document "7" as a
+    promise.
+  - `SHOPEE_LOST_PUSH_CONFIRM_DISABLED`, `SHOPEE_ARRANJO_AUTOMATICO_DISABLED`,
+    `SHOPEE_ARRANJO_SWEEP_DISABLED` and `SHOPEE_DEVOLUCAO_SWEEP_DISABLED` are
+    opt-in-to-DISABLE (`'1'` and nothing else), so unset is ON. ⚠️ The returns
+    sweep is ON at the cutover deploy: it imports 15 days of returns and starts
+    blocking `finalizar` (rule 8).
 
 ## CI
 
 `ci-shopee.yml` carries exactly ONE suite job, `Shopee Cloud Tasks round trip`,
-behind the unskippable `CI gate (shopee)` — a REQUIRED check on `protect-main`
-since 2026-10-19, so a red round trip blocks the merge. It builds the functions
-artifact and runs `*.tasks.test.ts` and `*.firestore.test.ts` against firestore +
-functions + tasks emulators (`firebase.shopee.tasks.json`, ports 8084/5003/9500).
-The lane's header lists every suite file and what each hop proves; a new file
-with either suffix joins THIS job — no new job, check name or gate-manifest row.
+behind the required `CI gate (shopee)`. It runs `*.tasks.test.ts` and
+`*.firestore.test.ts` against the firestore + functions + tasks emulators, and
+its header lists every suite file and what each hop proves. The rules:
 
-Five **push deliveries** go through the receiver hop: an unknown push code
-(→ `parked`); since step 5 a **code 3**, since step 7 a **code 4**, since
-step 11 a **code 16** and since step 17 a **code 29**, naming a shop that maps
-to no integração (→ `deferred`). Step 9's file is a different
-hop: enqueue → the tasks emulator → the real `processShopeeMassImport` → a
-seeded job stamped `failed`. Step 12's is a THIRD hop: enqueue → the tasks
-emulator → the real `sendShopeeStock` → a seeded LINK document stamped
-`erp:task-excede-limite`, from a 51-model task the chunker cuts. Step 13's is
-a FOURTH: the real `processShopeePriceSync` takes a job whose anchors all skip
-at PLAN time to `completed` (the drain's lazy client is never built), answers
-`noop` once cancelled and fails a wrong-`tipo` conta. All fifteen (steps 14's,
-15b's and 17's, below, included) are chosen for the same reason — each is decided
-with NO Shopee call; fourteen write a document, and the cancelled job's dispatch writes
-NOTHING (a sentinel job behind it proves it ran): the mass-import one seeds an
-`integracao/int-1` of the **WRONG `tipo`**, so `loadShopeeContext` refuses
-before a client exists, and the stamp lands on `retryCount: 0` (a path that had
-reached the network would show a 30 s backoff instead); the stock one refuses at
-rung 1, which sits ABOVE the pause gate, above the context load and above the
-client, so the guarantee there is CALL ORDER and never a mock.
-⚠️ The lane's fetch kill-switch lives in the VITEST process and does **not**
-cover the dispatched function, which runs in the emulator's own process, so a
-code-3 case that reached `importarPedidoShopee` — or a code-4 one that reached
-`rastrearPedidoShopee` — would really leave the runner. Keep the tasks suites on
-paths that need no token, or on a conta that has none.
-
-Step 14's file is a FIFTH hop, and the first that starts at a Firestore WRITE:
-an `nfev4` doc created aprovada with a keyless tpAmb-1 sale proc fires the
-real `onNfeAprovadaShopee` → the real queue → `processShopeeNfeUpload` →
-`xml-invalido` → the aviso plus `freteInicial.estado = error`, `pacotes`
-preserved. No Shopee call, by CALL ORDER: the key check sits above the conta
-gate and the client.
-
-Step 15b's file enqueues a synthetic code 30 for a PRESENT pedido on a conta
-with NO credential: the arm's two dynamic imports resolve and the token read
-throws before any fetch (`deferred`). The hook, after `get_package_detail`, is
-out of reach.
-
-Step 17's file adds two synthetic code 29s (no credential ⇒ `deferred`
-`devolucao:`; no pedido ⇒ `deferred` plus the day-stamped code-3 row) and ONE
-in-process case: `importarDevolucaoShopee` with a stub client against the
-emulator's Firestore, since a dispatched `get_return_detail` would leave the
-runner.
-
-⚠️ **No tasks suite exercises the mass import's burst pause**: the
-scheduler sets `scheduleDelaySeconds` there, the emulator ignores it
-(firebase-tools#8254), and the pause is pinned offline in
-`importacaoMassa.test.ts`. The same holds for step 14's SERPRO wait and
-recheck delay, pinned offline in the `nfe/` suites. ⚠️ The emulator dispatches in FILE order with
-`fileParallelism: false`; each file's `beforeEach` wipe is the ONLY isolation.
-The functions emulator also loads the codebase's three Firestore triggers;
-`vitest.tasks.config.ts`'s header says how a suite seeds around them.
-
-⚠️ The lane's `push: paths:` grew with step 5 (`packages/schemas/src/pedido/**`,
-the cliente/endereço/`intFrete` schemas, `packages/data/src/admin/{clientes,produtos,enderecos}/**`
-and `packages/data/src/pedido/**`) because the importer reaches all of them, and
-again with step 6 by exactly two FILES — `packages/schemas/src/liquidacaoShopee.ts`
-(the settlement cursor) and `packages/schemas/src/bandeiraCartao.ts` (the card
-brand catalogue the `cartao` block folds into). Everything else step 6 added
-lives under `apps/shopee/**` or `packages/schemas/src/pedido/**`, both already
-listed. Step 7 grew it by exactly ONE more file,
-`packages/schemas/src/shared/frete.ts` — the shared freight schema, where the
-per-package diary was promoted to. Step 8 grew it by **nothing**: everything it
-touches is under `apps/shopee/**`, and the two shared paths its avisos reach —
-`packages/schemas/src/aviso.ts` and `packages/data/src/admin/avisos/**` — were
-already listed. **Step 9 grew it by seven entries**, because the product
-importer's graph reaches further than any step before it:
-`packages/storage/**`, `packages/schemas/src/produto/**`,
-`packages/schemas/src/grupoDeVariacoes.ts`, `packages/schemas/src/categoria.ts`,
-`packages/schemas/src/storage/**`, `packages/schemas/src/importacaoShopee.ts`
-and `packages/data/src/admin/hash.ts` (the why of each is a comment beside it
-in the lane). **Step 12 grew it by exactly two** —
-`packages/schemas/src/estoqueShopeeSync.ts` (the sync state doc) and
-`packages/data/src/admin/estoque/**` (the promoted stock core). **Step 13
-grew it by exactly four** — the job schema, the two Mercado Livre schemas it
-reuses and `shared/ttl.ts`. **Step 14 grew it by exactly two** —
-`packages/schemas/src/nfeEnvioCanal.ts` (the shared NF-e predicates) and
-`packages/schemas/src/nfe.ts` (`ESTADO_NFE`, `CHAVE_NFE_REGEX`, the trigger's
-`nfeMeta`). **Step 17 grew it by exactly one** —
-`packages/schemas/src/devolucaoShopee.ts` (`ehReturnSnShopee`); **step 20** by
-`packages/data/src/admin/frete/**`, **step 22** by `packages/data/src/zodParse.ts`,
-**#1911** by five schema files — for a closure of **58** entries today.
-`pull_request:` still has **no** `paths:` and
-never may — the `changes` job derives that closure from the workspace graph.
-
-⚠️ **This lane owns no exclusion, and that is the point.** Unlike
-`ci-mercado-livre`, `ci.yml` still runs every `@delfrance/shopee-app` unit test
-in `CI test` — unfiltered, no `if:`. So a skip here loses the emulator round trip
-and nothing else. Do not add a `ci.yml` filter for this workspace without moving
-the offline job into this lane in the same commit; an exclusion is a promise.
-
-⚠️ **The suites are disjoint BY GLOB, and a test pins it.** `vitest.config.ts`
-excludes `**/*.tasks.test.ts` and `**/*.firestore.test.ts`;
-`vitest.tasks.config.ts` includes both (Loja Integrada's fold: no second emulator
-config, job or check). `packages/config-eslint/rules/vitest-config-partition.test.js`
-reds a file matching no config, or two.
-
-The lane is offline by construction: `vitest.tasks.setup.ts` throws when
-`FIRESTORE_EMULATOR_HOST` or `CLOUD_TASKS_EMULATOR_HOST` is missing under
-`CI`/`REQUIRE_EMULATOR` (a skipped suite exits 0 — vitest counts COLLECTED
-files), and installs a fetch kill-switch on every non-localhost host. That last
-one matters more here than for a channel with no sandbox: Shopee's refresh token
-is single-use and rotating, so one unstubbed refresh burns a real account's
-credential.
+- A new file with either suffix joins THIS job — no new job, check name or
+  gate-manifest row. The globs are disjoint between `vitest.config.ts` and
+  `vitest.tasks.config.ts`, and
+  `packages/config-eslint/rules/vitest-config-partition.test.js` reds a file
+  matching no config, or two.
+- ⚠️ The fetch kill-switch lives in the VITEST process and does **not** cover
+  the dispatched function, which runs in the emulator's own process. Keep the
+  tasks suites on paths that need no token, or on a conta that has none: one
+  unstubbed refresh burns a real account's single-use refresh token.
+- The emulator ignores `scheduleDelaySeconds` (firebase-tools#8254), so delays
+  are pinned offline; it dispatches in FILE order with `fileParallelism: false`,
+  and each file's `beforeEach` wipe is the ONLY isolation.
+- ⚠️ The functions emulator fires the codebase's three Firestore triggers on
+  every suite's writes, and conta ids `int-1`…`int-4` belong to the round trips:
+  read `vitest.tasks.config.ts`'s header before seeding a trigger path or a
+  conta id.
+- ⚠️ **This lane owns no exclusion**: `ci.yml`'s `CI test` still runs every
+  `@delfrance/shopee-app` unit test. Do not add a `ci.yml` filter for this
+  workspace without moving the offline job into this lane in the same commit.
+- `push: paths:` is the closure of what the lane's code reaches (commented in
+  groups in the lane); `pull_request:` has **no** `paths:` and never may.
 
 ## Dev
 
@@ -1918,50 +1503,12 @@ Open the printed URL, log in with the sandbox shop, and the browser lands on
 app, leave the sandbox redirect-URL domain EMPTY (Shopee then validates nothing)
 or register `localhost`.
 
-The other twelve CLIs are, like `oauth:url`, **never run by an agent** (root
-CLAUDE.md rule 8); eleven are **dry-run by default**, `reverificar:anuncio` has
-none — the flags, the expected output and the runbook for each live in
-`scripts/README.md`:
-
-```bash
-pnpm --filter @delfrance/shopee-app importar:pedido --integracao <integracaoId> --order-sn <orderSn>
-pnpm --filter @delfrance/shopee-app liquidar:pagamentos --integracao <integracaoId>
-pnpm --filter @delfrance/shopee-app rastrear:pedido --integracao <integracaoId> --order-sn <orderSn>
-pnpm --filter @delfrance/shopee-app varrer:reservas
-pnpm --filter @delfrance/shopee-app importar:anuncio --integracao <integracaoId> --item <item_id>
-pnpm --filter @delfrance/shopee-app publicar:anuncio --integracao <integracaoId> --produto <produtoId>
-pnpm --filter @delfrance/shopee-app enviar:estoque --integracao <integracaoId> --produto <produtoId>
-pnpm --filter @delfrance/shopee-app enviar:precos --integracao <integracaoId> --produto <produtoId>
-pnpm --filter @delfrance/shopee-app enviar:nfe --pedido <pedidoId>
-pnpm --filter @delfrance/shopee-app baixar:etiqueta --pedido <pedidoId>
-pnpm --filter @delfrance/shopee-app importar:devolucao --integracao <integracaoId> --return-sn <returnSn>
-pnpm --filter @delfrance/shopee-app reverificar:anuncio --integracao <integracaoId> --produto <produtoId> --link <linkDocId>
-```
-
-The first imports ONE named order through the real step-5 path; the second
-(step 6) rehearses the weekly settlement sweep for one conta, printing the exact
-patch a live tick would write; the third (step 7) rehearses the shipment merge
-for one order — the same `get_package_detail` pull and the same pure prediction a
-code-4/30/47 delivery runs, plus what the code-3 backstop would fold from the
-same order; the fourth (step 8) rehearses the weekly stuck-reservation sweep
-across **every** active conta by default, `--integracao <id>` to scope it to one;
-the fifth (step 9) imports ONE named anúncio through the real step-9 path —
-the dry run prints the PLAN, `--live` writes it; the sixth (step 11) plans the
-publication of ONE produto; and the seventh (step 12) plans the stock push for
-up to 50 named produtos, `--produto` repeated, one flag per produto or variação; the eighth
-(step 13) does the same for prices (`--baixar-preco` allows a decrease); and
-the ninth (step 14) uploads the approved NF-e of up to 50 pedidos in process,
-enqueuing nothing — each pedido proves its own conta; the tenth (step 15)
-arranges and downloads ONE pedido's label, never writing the file; the
-eleventh (step 17) prints what ONE return's import would write — no `--live`;
-the twelfth (step 19) re-reads ONE listing and writes the reading.
-The eleven dry runs all CALL Shopee — what they do not do is write, with ONE
-documented exception: `publicar:anuncio` UPLOADS the pictures in both modes,
-because `montarAnuncio` needs real `image_id`s to build a body at all.
-`enviar:estoque`'s dry run calls `get_item_promotion` and nothing else.
-⚠️ Against the **SGD sandbox** `importar:anuncio` plans no price
-(`precoIgnorado: moeda-nao-brl`) — the rule working; `scripts/README.md` §11.5
-lists the expected caveats.
+The other CLIs — each one's flags, expected output and caveats — are in
+`scripts/README.md`, and like `oauth:url` they are **never run by an agent**
+(root CLAUDE.md rule 8; `reproduzir:pedido` only on fake captures). Eleven are
+**dry-run by default**, and every dry run still CALLS Shopee. ⚠️ ONE dry run
+writes to Shopee: `publicar:anuncio` UPLOADS the pictures in both modes, because
+`montarAnuncio` needs real `image_id`s to build a body at all.
 
 ## Deploy
 
@@ -1970,10 +1517,9 @@ Firebase console / Secret Manager. The nested Cloud Functions codebase
 (`functions/`) deploys separately — see **`functions/DEPLOY.md`**, including the
 three IAM roles the receiver needs before it can enqueue. Since step 20 it
 holds **twenty** functions: twelve `onSchedule`s, five queues and three
-Firestore triggers.
-`firebase.shopee.deploy.json` is **inert**: a config file deploys nothing, and
-running it is a manual coordinated human step (root CLAUDE.md rule 8) — the
-production rollout is a migration-window step (#1998).
+Firestore triggers. `firebase.shopee.deploy.json` is **inert**; running it is a
+manual coordinated human step, and the production rollout is a migration-window
+step (root CLAUDE.md rule 8, #1998).
 
 ⚠️ An **ERP System** Shopee app has no console "Authorize" button, so
 `oauth/start` (or the script above) is the only way to reach the consent page,

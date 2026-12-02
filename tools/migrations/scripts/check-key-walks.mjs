@@ -1,5 +1,5 @@
 /* eslint-disable no-console -- CLI script: stdout is the interface */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cert, initializeApp } from 'firebase-admin/app';
@@ -44,6 +44,12 @@ import {
 //
 // Exit code: 1 when any walk FAILS, 2 when none fails but some collection is
 // empty (no rows ⇒ no plan ⇒ unverified), 0 only when every probed walk is proven.
+// 1 also covers a usage error, raised BEFORE any credential is read: an unknown
+// flag (`--plan`, `--only=x`), a flag with no value or one that swallowed the
+// next flag (`--only --plans`), a repeated flag, a bad `--page`, and an `--only`
+// that names no collection in key-walks.json (a typo or the wrong case). Without
+// that last check a mistyped `--only` probed nothing and still printed ✅ with
+// exit 0 — read inside the window as proof for the walk the operator meant.
 //
 // A row with `parent` is a per-parent SUBCOLLECTION walk (`<parent>/{id}/<collection>`,
 // COLLECTION scope). The probe below builds a ROOT `collection(<collection>)`,
@@ -53,25 +59,133 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
-function arg(nome) {
-  const i = process.argv.indexOf(`--${nome}`);
-  return i === -1 ? null : (process.argv[i + 1] ?? null);
+const FLAGS_COM_VALOR = new Set(['project', 'page', 'only']);
+const FLAGS_BOOLEANAS = new Set(['plans']);
+const FLAGS_CONHECIDAS = [...FLAGS_COM_VALOR, ...FLAGS_BOOLEANAS].map((f) => `--${f}`).join(', ');
+
+/**
+ * Parses the CLI arguments (`process.argv.slice(2)`). Pure: returns either the
+ * options or the usage error, never exits. Anything it does not recognise is an
+ * error — a silently ignored flag is how a check reports less than the operator
+ * asked for.
+ *
+ * @param {readonly string[]} argv
+ * @returns {{ erro: string, opcoes: null } | { erro: null, opcoes: { projectId: string, page: number, only: string | null, imprimirPlanos: boolean } }}
+ */
+export function lerArgs(argv) {
+  /** @type {Map<string, string | true>} */
+  const valores = new Map();
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i] ?? '';
+    if (!token.startsWith('--')) {
+      return {
+        erro: `unexpected argument "${token}"; known flags: ${FLAGS_CONHECIDAS}`,
+        opcoes: null,
+      };
+    }
+    const nome = token.slice(2);
+    if (!FLAGS_COM_VALOR.has(nome) && !FLAGS_BOOLEANAS.has(nome)) {
+      const dica = nome.includes('=') ? ' (write `--flag value`, not `--flag=value`)' : '';
+      return {
+        erro: `unknown flag "${token}"${dica}; known flags: ${FLAGS_CONHECIDAS}`,
+        opcoes: null,
+      };
+    }
+    if (valores.has(nome)) return { erro: `${token} given more than once`, opcoes: null };
+    if (FLAGS_BOOLEANAS.has(nome)) {
+      valores.set(nome, true);
+      continue;
+    }
+    const valor = argv[i + 1];
+    if (valor == null || valor.trim() === '' || valor.startsWith('--')) {
+      return {
+        erro: `${token} needs a value (got ${valor == null ? 'nothing' : `"${valor}"`})`,
+        opcoes: null,
+      };
+    }
+    valores.set(nome, valor);
+    i += 1;
+  }
+  const projectId = valores.get('project');
+  if (typeof projectId !== 'string') {
+    return {
+      erro: '--project <id> is required (never inferred from the environment).',
+      opcoes: null,
+    };
+  }
+  const paginaBruta = valores.get('page');
+  const page = Number(typeof paginaBruta === 'string' ? paginaBruta : '300');
+  if (!Number.isInteger(page) || page < 1) {
+    return { erro: `--page must be a positive integer, got ${String(paginaBruta)}`, opcoes: null };
+  }
+  const only = valores.get('only');
+  return {
+    erro: null,
+    opcoes: {
+      projectId,
+      page,
+      only: typeof only === 'string' ? only : null,
+      imprimirPlanos: valores.get('plans') === true,
+    },
+  };
 }
-const projectId = arg('project');
-if (!projectId) {
-  console.error('--project <id> is required (never inferred from the environment).');
-  process.exit(1);
+
+/**
+ * @typedef {{ script: string, collection: string, scope: 'COLLECTION' | 'COLLECTION_GROUP', parent?: string }} Caminhada
+ * @typedef {{ collection: string, scope: Caminhada['scope'], scripts: string[] }} Alvo
+ * @typedef {{ rotulo: string, collection: string, scripts: string[] }} NaoSondada
+ */
+
+/**
+ * Splits key-walks.json into the walks to probe — distinct (collection, scope),
+ * with the scripts that walk each — and the per-parent subcollection walks
+ * (`parent` set), listed but never probed (see the header). `only` filters by the
+ * EXACT collection name, as key-walks.json spells it (case-sensitive).
+ *
+ * @param {readonly Caminhada[]} walks
+ * @param {string | null} only
+ * @returns {{ alvos: Map<string, Alvo>, naoSondadas: Map<string, NaoSondada> }}
+ */
+export function selecionarAlvos(walks, only) {
+  /** @type {Map<string, Alvo>} */
+  const alvos = new Map();
+  /** @type {Map<string, NaoSondada>} */
+  const naoSondadas = new Map();
+  for (const w of walks) {
+    if (only != null && w.collection !== only) continue;
+    if (w.parent != null) {
+      const rotulo = `${w.parent}/{id}/${w.collection}`;
+      const n = naoSondadas.get(rotulo) ?? { rotulo, collection: w.collection, scripts: [] };
+      n.scripts.push(w.script);
+      naoSondadas.set(rotulo, n);
+      continue;
+    }
+    const k = `${w.scope} ${w.collection}`;
+    const alvo = alvos.get(k) ?? { collection: w.collection, scope: w.scope, scripts: [] };
+    alvo.scripts.push(w.script);
+    alvos.set(k, alvo);
+  }
+  return { alvos, naoSondadas };
 }
-const PAGE = Number(arg('page') ?? '300');
-if (!Number.isInteger(PAGE) || PAGE < 1) {
-  console.error(`--page must be a positive integer, got ${arg('page')}`);
-  process.exit(1);
+
+/**
+ * The usage error for an `--only` that selected nothing, or null. A selection of
+ * zero walks probes nothing and would otherwise end in ✅ / exit 0.
+ *
+ * @param {readonly Caminhada[]} walks
+ * @param {string | null} only
+ * @param {{ alvos: Map<string, Alvo>, naoSondadas: Map<string, NaoSondada> }} selecao
+ * @returns {string | null}
+ */
+export function erroDeSelecaoVazia(walks, only, { alvos, naoSondadas }) {
+  if (only == null || alvos.size + naoSondadas.size > 0) return null;
+  const conhecidas = [...new Set(walks.map((w) => w.collection))].sort();
+  return `--only: no walk named "${only}" in key-walks.json (names are case-sensitive); known: ${conhecidas.join(', ')}`;
 }
-const only = arg('only');
-const imprimirPlanos = process.argv.includes('--plans');
-if (process.env.FIRESTORE_EMULATOR_HOST) {
-  console.error('FIRESTORE_EMULATOR_HOST is set — the Standard emulator has no Enterprise plans.');
-  process.exit(1);
+
+/** @returns {Caminhada[]} */
+function lerCaminhadas() {
+  return JSON.parse(readFileSync(new URL('../key-walks.json', import.meta.url), 'utf8')).walks;
 }
 
 function contaDeServico() {
@@ -90,36 +204,6 @@ function contaDeServico() {
   throw new Error('Provide FIREBASE_SERVICE_ACCOUNT_PATH or FIREBASE_SERVICE_ACCOUNT.');
 }
 
-const sa = contaDeServico();
-if (sa.project_id && sa.project_id !== projectId) {
-  console.error(
-    `Service account project "${sa.project_id}" does not match --project "${projectId}" — refusing.`,
-  );
-  process.exit(1);
-}
-const app = initializeApp({ credential: cert(sa), projectId }, 'check-key-walks');
-const db = getFirestore(app, process.env.FIREBASE_DATABASE_ID?.trim() || 'default');
-
-const { walks } = JSON.parse(readFileSync(new URL('../key-walks.json', import.meta.url), 'utf8'));
-/** Distinct (collection, scope), with the scripts that walk it. */
-const alvos = new Map();
-/** Per-parent subcollection walks (`parent` set): listed, never probed (see the header). */
-const naoSondadas = new Map();
-for (const w of walks) {
-  if (only != null && w.collection !== only) continue;
-  if (w.parent != null) {
-    const rotulo = `${w.parent}/{id}/${w.collection}`;
-    const n = naoSondadas.get(rotulo) ?? { rotulo, collection: w.collection, scripts: [] };
-    n.scripts.push(w.script);
-    naoSondadas.set(rotulo, n);
-    continue;
-  }
-  const k = `${w.scope} ${w.collection}`;
-  const alvo = alvos.get(k) ?? { collection: w.collection, scope: w.scope, scripts: [] };
-  alvo.scripts.push(w.script);
-  alvos.set(k, alvo);
-}
-
 /** A server-side rejection carries a numeric gRPC status; anything else is a bug here. */
 function isGrpcCodedError(err) {
   if (!(err instanceof Error)) return false;
@@ -128,7 +212,7 @@ function isGrpcCodedError(err) {
 }
 
 /** The walk's page, as every migration builds it — minus any `select()` (createFrom quirk). */
-function pagina({ collection, scope }, cursor) {
+function pagina(db, PAGE, { collection, scope }, cursor) {
   const base =
     scope === 'COLLECTION_GROUP' ? db.collectionGroup(collection) : db.collection(collection);
   let q = base.orderBy(FieldPath.documentId()).limit(PAGE);
@@ -136,7 +220,7 @@ function pagina({ collection, scope }, cursor) {
   return q;
 }
 
-async function explicar(query) {
+async function explicar(db, query) {
   try {
     const snap = await db
       .pipeline()
@@ -150,83 +234,133 @@ async function explicar(query) {
   }
 }
 
-const falhas = [];
-const vazias = [];
+async function main() {
+  const { erro, opcoes } = lerArgs(process.argv.slice(2));
+  if (erro != null) {
+    console.error(erro);
+    process.exit(1);
+  }
+  const { projectId, page: PAGE, only, imprimirPlanos } = opcoes;
+  if (process.env.FIRESTORE_EMULATOR_HOST) {
+    console.error(
+      'FIRESTORE_EMULATOR_HOST is set — the Standard emulator has no Enterprise plans.',
+    );
+    process.exit(1);
+  }
 
-for (const alvo of alvos.values()) {
-  const rotulo = `${alvo.scope === 'COLLECTION_GROUP' ? 'collectionGroup' : 'collection'}(${alvo.collection})`;
-  const paginas = [{ nome: 'page 1', cursor: null }];
-  for (let i = 0; i < paginas.length; i += 1) {
-    const { nome, cursor } = paginas[i];
-    const { plano, linhas, erro } = await explicar(pagina(alvo, cursor));
-    if (erro != null) {
-      falhas.push(`${rotulo} ${nome}`);
-      console.error(`FAIL  ${rotulo} ${nome}: the proxy was refused — ${erro}`);
-      continue;
-    }
-    if (plano == null) {
-      if (i === 0) {
-        vazias.push(rotulo);
-        console.warn(
-          `EMPTY ${rotulo}: no rows, so no plan — unverified (walked by ${alvo.scripts.join(', ')})`,
-        );
+  // The selection is decided BEFORE any credential is read: a typo'd `--only`
+  // fails here, without touching a project.
+  const walks = lerCaminhadas();
+  const selecao = selecionarAlvos(walks, only);
+  const erroSelecao = erroDeSelecaoVazia(walks, only, selecao);
+  if (erroSelecao != null) {
+    console.error(erroSelecao);
+    process.exit(1);
+  }
+  const { alvos, naoSondadas } = selecao;
+
+  const sa = contaDeServico();
+  if (sa.project_id && sa.project_id !== projectId) {
+    console.error(
+      `Service account project "${sa.project_id}" does not match --project "${projectId}" — refusing.`,
+    );
+    process.exit(1);
+  }
+  const app = initializeApp({ credential: cert(sa), projectId }, 'check-key-walks');
+  const db = getFirestore(app, process.env.FIREBASE_DATABASE_ID?.trim() || 'default');
+
+  const falhas = [];
+  const vazias = [];
+
+  for (const alvo of alvos.values()) {
+    const rotulo = `${alvo.scope === 'COLLECTION_GROUP' ? 'collectionGroup' : 'collection'}(${alvo.collection})`;
+    const paginas = [{ nome: 'page 1', cursor: null }];
+    for (let i = 0; i < paginas.length; i += 1) {
+      const { nome, cursor } = paginas[i];
+      const { plano, linhas, erro } = await explicar(db, pagina(db, PAGE, alvo, cursor));
+      if (erro != null) {
+        falhas.push(`${rotulo} ${nome}`);
+        console.error(`FAIL  ${rotulo} ${nome}: the proxy was refused — ${erro}`);
+        continue;
       }
-      continue;
-    }
-    const c = contadoresDoCabecalho(plano);
-    const v = julgarPaginaPorChave(plano, {
-      escopo: alvo.scope,
-      colecao: alvo.collection,
-      pagina: PAGE,
-    });
-    // Entity rows too: a TableScan (no index at all) prints no index counter, and
-    // its cost is whole DOCUMENTS read — the worst shape this can find.
-    const resumo =
-      `returned ${c['results returned'] ?? '?'}, index rows scanned ${c['index row scanned'] ?? '-'}, ` +
-      `entity rows scanned ${c['entity row scanned'] ?? '-'}, read units ${c['read units'] ?? '?'} — ` +
-      `rides ${indicesUsados(parseAccessNodes(plano)).join(' | ') || '(no index: a table scan)'}`;
-    if (v.motivos.length === 0) {
-      console.log(`PASS  ${rotulo} ${nome}: ${resumo}`);
-      if (imprimirPlanos) console.log(plano);
-    } else {
-      falhas.push(`${rotulo} ${nome}`);
-      console.error(`FAIL  ${rotulo} ${nome}: ${resumo}`);
-      for (const m of v.motivos) console.error(`      [${m.codigo}] ${m.mensagem}`);
-      console.error(plano);
-    }
-    // A full first page means a second one exists: probe the CURSOR too — a
-    // cursor tested per entry instead of seeked is the quadratic walk in disguise.
-    const ultima = linhas[linhas.length - 1]?.ref ?? null;
-    if (i === 0 && linhas.length === PAGE && ultima != null) {
-      paginas.push({ nome: 'page 2 (cursor)', cursor: ultima });
+      if (plano == null) {
+        if (i === 0) {
+          vazias.push(rotulo);
+          console.warn(
+            `EMPTY ${rotulo}: no rows, so no plan — unverified (walked by ${alvo.scripts.join(', ')})`,
+          );
+        }
+        continue;
+      }
+      const c = contadoresDoCabecalho(plano);
+      const v = julgarPaginaPorChave(plano, {
+        escopo: alvo.scope,
+        colecao: alvo.collection,
+        pagina: PAGE,
+      });
+      // Entity rows too: a TableScan (no index at all) prints no index counter, and
+      // its cost is whole DOCUMENTS read — the worst shape this can find.
+      const resumo =
+        `returned ${c['results returned'] ?? '?'}, index rows scanned ${c['index row scanned'] ?? '-'}, ` +
+        `entity rows scanned ${c['entity row scanned'] ?? '-'}, read units ${c['read units'] ?? '?'} — ` +
+        `rides ${indicesUsados(parseAccessNodes(plano)).join(' | ') || '(no index: a table scan)'}`;
+      if (v.motivos.length === 0) {
+        console.log(`PASS  ${rotulo} ${nome}: ${resumo}`);
+        if (imprimirPlanos) console.log(plano);
+      } else {
+        falhas.push(`${rotulo} ${nome}`);
+        console.error(`FAIL  ${rotulo} ${nome}: ${resumo}`);
+        for (const m of v.motivos) console.error(`      [${m.codigo}] ${m.mensagem}`);
+        console.error(plano);
+      }
+      // A full first page means a second one exists: probe the CURSOR too — a
+      // cursor tested per entry instead of seeked is the quadratic walk in disguise.
+      const ultima = linhas[linhas.length - 1]?.ref ?? null;
+      if (i === 0 && linhas.length === PAGE && ultima != null) {
+        paginas.push({ nome: 'page 2 (cursor)', cursor: ultima });
+      }
     }
   }
-}
 
-for (const n of naoSondadas.values()) {
-  console.warn(
-    `NOT PROBED collection(${n.rotulo}): a per-parent subcollection walk; a root ` +
-      `collection(${n.collection}) plans nothing for it. Confirm ${n.collection}(__name__ ASC) ` +
-      `shows READY in the project's index list (walked by ${n.scripts.join(', ')})`,
+  for (const n of naoSondadas.values()) {
+    console.warn(
+      `NOT PROBED collection(${n.rotulo}): a per-parent subcollection walk; a root ` +
+        `collection(${n.collection}) plans nothing for it. Confirm ${n.collection}(__name__ ASC) ` +
+        `shows READY in the project's index list (walked by ${n.scripts.join(', ')})`,
+    );
+  }
+  const semSonda = [...naoSondadas.keys()];
+
+  console.log(
+    `\n${alvos.size} walked collection(s); ${falhas.length} failing page(s); ${vazias.length} empty; ` +
+      `${semSonda.length} per-parent subcollection walk(s) not probed.`,
   );
+  if (falhas.length > 0) {
+    console.error(`❌ ${falhas.join('; ')}`);
+    process.exit(1);
+  }
+  if (vazias.length > 0) {
+    console.warn(`⚠️  no failure, but unverified (empty): ${vazias.join('; ')}`);
+    process.exit(2);
+  }
+  console.log(
+    semSonda.length === 0
+      ? '✅ every migration key walk rides its key index'
+      : `✅ every probed migration key walk rides its key index; confirm READY by hand for: ${semSonda.join('; ')}`,
+  );
+  process.exit(0);
 }
-const semSonda = [...naoSondadas.keys()];
 
-console.log(
-  `\n${alvos.size} walked collection(s); ${falhas.length} failing page(s); ${vazias.length} empty; ` +
-    `${semSonda.length} per-parent subcollection walk(s) not probed.`,
-);
-if (falhas.length > 0) {
-  console.error(`❌ ${falhas.join('; ')}`);
-  process.exit(1);
+/**
+ * True when this file is the process's entry point, so a test can import the
+ * pure helpers above without running a probe. Both sides go through realpath:
+ * node runs the main module from its real path while `argv[1]` keeps the path as
+ * typed, and a mismatch here would turn every run into a silent no-op.
+ */
+function executadoDiretamente() {
+  const entrada = process.argv[1];
+  if (entrada == null || !existsSync(entrada)) return false;
+  return realpathSync(entrada) === realpathSync(fileURLToPath(import.meta.url));
 }
-if (vazias.length > 0) {
-  console.warn(`⚠️  no failure, but unverified (empty): ${vazias.join('; ')}`);
-  process.exit(2);
-}
-console.log(
-  semSonda.length === 0
-    ? '✅ every migration key walk rides its key index'
-    : `✅ every probed migration key walk rides its key index; confirm READY by hand for: ${semSonda.join('; ')}`,
-);
-process.exit(0);
+
+if (executadoDiretamente()) await main();

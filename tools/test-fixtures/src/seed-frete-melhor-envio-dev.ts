@@ -1,4 +1,5 @@
 import { db } from './admin';
+import { deleteSubtreesOrThrow } from './subtree-cleanup';
 
 /**
  * Dev-seed for the Melhor Envio **etiqueta** UI (F5.3) — wires a complete,
@@ -328,26 +329,41 @@ export async function seedFreteMelhorEnvio(): Promise<{ intFreteId: string; crea
 }
 
 export async function cleanupFreteMelhorEnvio(): Promise<{ deleted: number }> {
-  let deleted = 0;
-  for (const id of [FRETE_PEDIDO_READY_ID, FRETE_PEDIDO_BOUGHT_ID]) {
-    await db().collection('pedidos').doc(id).delete();
-    deleted += 1;
-  }
-  // Endereço subcollection doesn't cascade — delete it before the cliente.
-  await db()
-    .collection('clientes')
-    .doc(FRETE_CLIENTE_ID)
-    .collection('enderecos')
-    .doc(FRETE_ENDERECO_ID)
-    .delete();
-  await db().collection('clientes').doc(FRETE_CLIENTE_ID).delete();
+  const pedidoIds = [FRETE_PEDIDO_READY_ID, FRETE_PEDIDO_BOUGHT_ID];
+  // Each pedido goes with its WHOLE subtree, not a bare parent delete: on create
+  // `onPedidoChanged` writes an opening `historicoEstadoPedido` row, an opening
+  // `historicoFtIni` row (these seeds carry `freteInicial`) and a
+  // `historicoDeModificacoes` 'create' row under it. A bare delete orphaned all
+  // three, and the next seed re-created the pedido at the SAME fixed id on top
+  // of every earlier run's trail. The cliente's subtree is its dev endereço.
+  // Same walk as `cleanupDevPedidos` (#257): `listCollections()` + kinded,
+  // parent-bounded pages — no kindless descendant scan.
+  //
+  // ⚠️ Expected residual, by design: ONE `historicoDeModificacoes`
+  // kind:'delete' tombstone per pedido survives each clean. The trigger writes
+  // it AFTER the parent delete commits — after this walk — and pedidos
+  // deliberately have no delete cascade (the tombstone IS the audit record).
+  // Trigger latency is unbounded, so no timed second pass can guarantee it.
+  //
+  // Throws (exit 1) when any queued delete failed; the reports are read only
+  // after the shared writer flushes.
+  await deleteSubtreesOrThrow(
+    db(),
+    [
+      ...pedidoIds.map((id) => db().collection('pedidos').doc(id)),
+      db().collection('clientes').doc(FRETE_CLIENTE_ID),
+    ],
+    'seed-frete-me',
+  );
   // Only remove the integração/filial when THIS seed created them — never an
-  // existing one passed via ME_INT_FRETE_ID.
+  // existing one passed via ME_INT_FRETE_ID. Plain deletes on purpose:
+  // `onIntFreteDeleted` cascades int_frete server-side, and a filial is not
+  // cascaded.
   if (!process.env.ME_INT_FRETE_ID?.trim()) {
     await db().collection('int_frete').doc(FRETE_INT_ID).delete();
     await db().collection('filiais').doc(FRETE_FILIAL_ID).delete();
   }
-  return { deleted };
+  return { deleted: pedidoIds.length };
 }
 
 const isDirectInvocation =

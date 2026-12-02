@@ -79,7 +79,7 @@ import { getDb } from './lib/admin';
  * handlers through its own composition root (./agendadorEstoque); a feed is
  * submitted only behind the read switch, the fluxo's valve and a canary list of
  * exactly `*`, and the seam that names a fluxo's provider holds the stock one
- * since PR 12-f (the price row stays empty until step 13).
+ * since PR 12-f and the price one since step 13 (PR 13-f).
  * Step 12 (PR 12-e1) adds the STOCK queue (`processAmazonStockPatch`,
  * ./filaEstoque), the FIFTH task queue: one SKU's availability PATCH per task,
  * its quantity computed when the task runs, fed by its own read-back and 429
@@ -94,7 +94,10 @@ import { getDb } from './lib/admin';
  * stock feed's daily backstop, then the start of its reconcile run, whose pages
  * the jobs queue carries; the drift leaves as patch tasks or ONE stock feed,
  * and the tick now hands a larger window to a delta feed or to that run. Same
- * root, same gates, no Amazon call of its own and no secret.
+ * root, same gates, no Amazon call of its own and no secret. Step 9b adds the
+ * anchor trigger (`onProdutoAmazonLinkChanged`, ./onProdutoAmazonLinkChanged),
+ * the codebase's THIRD Firestore trigger: `produtos.integracoesComProduto`
+ * follows the `prodAmazon` link docs; no Amazon call, no secret.
  *
  * ⚠️ ONE logger: every line goes through `LOGGER_STDOUT_AMAZON` /
  * `registrarEventoAmazon` (`lib/amazon/core/log.ts`). This file never imports
@@ -186,7 +189,9 @@ export { processAmazonEasyShipSchedule } from './filaAgendamento';
  * The jobs queue (step 12a, PR 12-c): the `JSON_LISTINGS_FEED` core's four
  * tasks and (PR 12-f) the stock reconcile's pages, one at a time, behind the
  * read switch, each fluxo's valve and its canary; the stock fluxo has its
- * provider since PR 12-f, the price one none yet.
+ * provider since PR 12-f, the price one since step 13 (PR 13-f). Since step 13
+ * it also carries the price task (`preco-sku`, PR 13-d) and a price run's pages
+ * (`preco-pagina`, PR 13-e).
  */
 export { processAmazonListingsJob } from './filaLotes';
 
@@ -211,6 +216,10 @@ export { sweepAmazonStock } from './sweepEstoque';
  * The daily stock reconcile (step 12, PR 12-f), 03:44: per conta, the stock
  * feed's daily backstop, then the start of its reconcile run, whose pages run
  * on the jobs queue (./reconciliacaoEstoque). No Amazon call here, no secret.
+ * Since step 13 (PR 13-f) it then runs the daily PRICE step whatever the stock
+ * step's outcome: per conta, the price feed's daily backstop — adoption only,
+ * behind the read switch and the price valve, never a run re-kick or a send.
+ * Its deployed name stays.
  */
 export { reconcileAmazonStock } from './reconciliacaoEstoque';
 
@@ -223,6 +232,15 @@ export { onIntegracaoAmazonChanged } from './onIntegracaoAmazonChanged';
  * one cancelled while the order lives raises an aviso. No Amazon call (D11).
  */
 export { onNfeAprovadaAmazon } from './onNfeAprovadaAmazon';
+
+/**
+ * The anchor trigger (step 9b): `produtos.integracoesComProduto` follows the
+ * `prodAmazon` link docs (the holder and, for a variation child, its root),
+ * through the shared core's one binding. No Amazon call (D11), no secret, so it
+ * stands outside the read switch; a write-back moves no membership and costs
+ * zero reads.
+ */
+export { onProdutoAmazonLinkChanged } from './onProdutoAmazonLinkChanged';
 
 /**
  * Documents examined per lane on each tick of the reprocess sweep. NOT exported:

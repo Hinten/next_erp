@@ -94,6 +94,16 @@ collection-group one. Enterprise never _refuses_ either shape — a walk whose k
 index is missing silently re-scans its collection on every page instead. The flag
 exists so the fallback is a runtime choice rather than a code edit mid-run.
 
+Its cost is round trips, one unfiltered `get()` of `produtos/{id}/estoques` per
+produto, run 16 at a time per page and reported back in produto order, so the
+JSONL is row-for-row what the default walk writes. That per-produto read is not a
+key walk (no `key-walks.json` row, no index to declare). The ML staging explain
+evidence (`bulkEstoquePlan.ts`, `check-stock-indexes.mjs`, gate run 2) shows a
+predicate-less per-parent read compiling to a partition-bounded scan of that one
+parent, but that came from pipeline `subcollection()` probes and is **unmeasured**
+for this classic query. Expect about N_produtos ÷ 16 sequential round trips on top
+of the `produtos` walk, and the same documents read as the default path.
+
 ```bash
 pnpm --filter @delfrance/migrations audit:estoque-reservada-negativa --project <id> --target produtos
 ```

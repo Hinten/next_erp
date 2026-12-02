@@ -14,7 +14,7 @@
  *
  * Coverage (#330):
  *  - Grupo VC — the item-level reference (`det/DFeReferenciado`), including
- *    the devolução's mandatory one (VC02-14, #1683);
+ *    the devolução's (VC02-14, #1683 — per item by this ERP's policy);
  *  - Grupo B — the finalidade crédito/débito (finNFe 5/6) and its tipo
  *    (B25-110/120, B25.1, B25.2), and the `NFref` a nota de crédito needs
  *    (B25-30/40/50/60/65, B25-100);
@@ -30,12 +30,13 @@
  *    our own policy, `cStat: null`);
  *  - `aviso` — SEFAZ may reject it, but this module cannot see everything the
  *    rule depends on (e.g. a Nota Fiscal Avulsa carries the SEFAZ CNPJ in its
- *    chave, the MOC's own exception to 1193/1194), so refusing could turn away
- *    a valid nota. Warn, and let SEFAZ decide.
+ *    chave, the MOC's own exception to 1193/1194; 1194 judges only a referenced
+ *    nota DE SAÍDA, and the chave does not say which), so refusing could turn
+ *    away a valid nota. Warn, and let SEFAZ decide.
  */
 import { normalizeDocumento } from '@delfrance/core/documents';
 
-import { chaveAcessoValida, decomporChaveAcesso } from '../chaveAcesso';
+import { chaveAcessoValida, decomporChaveAcesso, type ChaveAcessoDecomposta } from '../chaveAcesso';
 import { MUNICIPIOS_SUFRAMA_EMITENTE } from './ideRtc';
 import {
   FIN_NFE_OPERACAO,
@@ -64,14 +65,21 @@ export const REGRA_DOCUMENTO = {
   // ── Grupo VC — item-level references ────────────────────────────────────
   /**
    * Policy: item references ride only with the Reforma Tributária on — except on a
-   * devolução, which SEFAZ authorizes without it and requires them on (VC02-14, #1683).
+   * devolução, where SEFAZ authorizes them without it (#1683) and this ERP always
+   * uses them (`devolucaoSoReferenciaNoCabecalho`).
    */
   refItemSemReformaTributaria: 'refItemSemReformaTributaria',
   /** The referenced chave is not a 44-character chave with a valid check digit. */
   refItemChaveInvalida: 'refItemChaveInvalida',
   /** `nItem` outside the XSD's 1–990. */
   refItemNItemInvalido: 'refItemNItemInvalido',
-  /** 1048 (VC03-20) — an item reference without the original item's `nItem`. */
+  /**
+   * Policy — an item reference without the original item's `nItem`. It was SEFAZ's
+   * 1048 (VC03-20) until NT 2025.002 v1.53 made `nItem` optional ("implementação
+   * futura"). Kept blocking: the rule is announced, VC02-20 (announced too)
+   * compares two nItem-less references by chave alone, and the origin's
+   * authorized XML names the line (`referenciarItensDaDevolucao`).
+   */
   refItemSemNItem: 'refItemSemNItem',
   /** 1039 (VC03-10) — débito 03 references whole notas: `nItem` is forbidden. */
   refItemNItemIndevido: 'refItemNItemIndevido',
@@ -83,16 +91,29 @@ export const REGRA_DOCUMENTO = {
   refItemAusente: 'refItemAusente',
   /** 1038 (VC02-10) — débito 03/04 or crédito 06: this item has none while others do (per item: uncertain). */
   refItemAusenteNoItem: 'refItemAusenteNoItem',
-  /** 1072 (VC02-20) — the same chave + nItem referenced twice. */
+  /**
+   * Policy — the same chave + nItem referenced twice. It was SEFAZ's 1072
+   * (VC02-20) until NT 2025.002 v1.53 made that rule "implementação futura".
+   * Kept blocking: one line of the origin is returned by one line, which is
+   * also how `referenciarItensDaDevolucao` claims them.
+   */
   refItemDuplicada: 'refItemDuplicada',
   /** 1130 (VC02-30) — items referencing more than one document. */
   refItemMaisDeUmaChave: 'refItemMaisDeUmaChave',
-  /** 1193 (VC02-40) — devolução: items referencing notas of different emitentes. */
+  /** 1193 (VC02-40) — devolução: items referencing notas of different emitentes (CNPJ root or CPF). */
   devolucaoEmitentesDiferentes: 'devolucaoEmitentesDiferentes',
-  /** 1194 (VC02-50) — devolução de saída: the referenced emitente is not the destinatário. */
+  /**
+   * 1194 (VC02-50) — devolução de saída: the emitente (CNPJ root or CPF) of a
+   * referenced nota de saída is not the destinatário.
+   */
   devolucaoEmitenteNaoEhDestinatario: 'devolucaoEmitenteNaoEhDestinatario',
-  /** 321 (VC02-14) — a devolução referencing NO item (note-level `NFref` alone is refused). */
+  /** 321 (VC02-14) — a devolução referencing nothing: no item reference and no note-level `NFref`. */
   devolucaoSemReferenciaPorItem: 'devolucaoSemReferenciaPorItem',
+  /**
+   * Policy — a devolução referencing its origin by note-level `NFref` alone. SEFAZ
+   * accepts that again since NT 2025.002 v1.53; this ERP references per item.
+   */
+  devolucaoSoReferenciaNoCabecalho: 'devolucaoSoReferenciaNoCabecalho',
   /** 321 (VC02-14) — a devolução item without a reference while others have one. */
   devolucaoItemSemReferencia: 'devolucaoItemSemReferencia',
 
@@ -194,7 +215,7 @@ export const REGRAS_DOCUMENTO = {
     texto: 'O item da nota referenciada deve ser um número de 1 a 990.',
   },
   refItemSemNItem: {
-    cStat: '1048',
+    cStat: null,
     severidade: B,
     texto: 'Informe o número do item da nota referenciada (nItem).',
   },
@@ -226,7 +247,7 @@ export const REGRAS_DOCUMENTO = {
     texto: 'Este item está sem referência (DF-e referenciado) à nota de origem.',
   },
   refItemDuplicada: {
-    cStat: '1072',
+    cStat: null,
     severidade: B,
     texto: 'O mesmo item de nota referenciada aparece em mais de um item.',
   },
@@ -238,19 +259,26 @@ export const REGRAS_DOCUMENTO = {
   devolucaoEmitentesDiferentes: {
     cStat: '1193',
     severidade: SEVERIDADE_VIOLACAO.aviso,
-    texto: 'Na devolução, todas as notas referenciadas devem ser do mesmo emitente.',
+    texto:
+      'Na devolução, todas as notas referenciadas devem ser do mesmo emitente (mesma raiz de CNPJ, ou o mesmo CPF).',
   },
   devolucaoEmitenteNaoEhDestinatario: {
     cStat: '1194',
     severidade: SEVERIDADE_VIOLACAO.aviso,
     texto:
-      'Na devolução de saída, o emitente da nota referenciada deve ser o destinatário desta nota.',
+      'Na devolução de saída, se a nota referenciada for de saída, o emitente dela deve ser o destinatário desta nota (mesma raiz de CNPJ, ou o mesmo CPF).',
   },
   devolucaoSemReferenciaPorItem: {
     cStat: '321',
     severidade: B,
     texto:
-      'Na devolução, cada item deve referenciar o item da nota de origem (aba Fiscal → Referência por item). A referência só pela chave da nota não é mais aceita.',
+      'Na devolução, cada item deve referenciar o item da nota de origem (aba Fiscal → Referência por item).',
+  },
+  devolucaoSoReferenciaNoCabecalho: {
+    cStat: null,
+    severidade: B,
+    texto:
+      'Na devolução, este sistema referencia cada item ao item da nota de origem (aba Fiscal → Referência por item), e não só a chave da nota.',
   },
   devolucaoItemSemReferencia: {
     cStat: '321',
@@ -508,6 +536,29 @@ function documentoNaChave(documento: string | null): string | null {
 }
 
 /**
+ * VC02-40/50 compare "CNPJ Base ou CPF" (NT 2025.002 v1.53; v1.51 compared the
+ * whole "CNPJ/CPF"): a CNPJ by its 8-character root, the company every filial
+ * shares, and a CPF whole. The chave's 14-character field does not say which it
+ * holds; its série does — NT 2018.001: séries 910–969 are a CPF emitente, the
+ * CPF left-padded with three zeros. So a CPF is never folded onto the root its
+ * padded field happens to start with.
+ */
+function emitenteDaChave(p: ChaveAcessoDecomposta): string {
+  const serie = Number(p.serie);
+  return serie >= 910 && serie <= 969
+    ? `cpf:${p.cnpjCpfEmitente.slice(3)}`
+    : `cnpj:${p.cnpjCpfEmitente.slice(0, 8)}`;
+}
+
+/** The destinatário on {@link emitenteDaChave}'s terms; any other length is unknown (silent). */
+function destinatarioComoEmitente(documento: string | null): string | null {
+  const d = normalizeDocumento(documento ?? '');
+  if (d.length === 11) return `cpf:${d}`;
+  if (d.length === 14) return `cnpj:${d.slice(0, 8)}`;
+  return null;
+}
+
+/**
  * Grupo B rules an operação alone decides (B25-110/120, B25.1, B25.2) — what
  * the operação form checks, and the first thing {@link violacoesDoDocumento}
  * checks.
@@ -705,25 +756,36 @@ function violacoesDaNFrefDoCredito(e: EntradaRegrasDocumento): ViolacaoDocumento
 }
 
 /**
- * VC02-14 (cStat 321, NT 2025.002 v1.51, produção 05/10/2026) — a devolução
- * references its origin PER ITEM (`det/DFeReferenciado`); Observação 1 forbids
- * the note-level `refNFe`. With every item referenced and an `NFref` beside
- * them, it is 1010's to refuse (VC02-05), so this needs no third rule.
+ * A devolução references its origin PER ITEM (`det/DFeReferenciado`) — this
+ * ERP's policy, partly SEFAZ's rule. With every item referenced and an `NFref`
+ * beside them, it is 1010's to refuse (VC02-05), so this needs no rule of its own.
  *
- * ⚠️ NOT gated on the Reforma Tributária, and NOT a warning — both MEASURED, not
- * read (#1683, SEFAZ-SP homologação, run 37629331453, 2026-10-07). An NT
- * footnote limits the RTC validations to documents carrying IBS/CBS/IS, yet a
- * devolução WITHOUT them and with `NFref` alone drew 321, and one referencing
- * only line 1 of two drew 321 `[nItem: 2]`. The same run authorized (100) a
- * devolução without the RTC that referenced by item, which is why
- * `refItemSemReformaTributaria` exempts finNFe 4.
+ * VC02-14 (cStat 321) since NT 2025.002 v1.53 (Portal NF-e 30/10/2026, produção
+ * 16/11/2026): the chave goes in the header (`refNFe`, one occurrence — B25-40)
+ * OR per item, and 321 refuses a devolução carrying NEITHER. v1.40–v1.52 forbade
+ * `refNFe` outright, which is what #1683 measured (SEFAZ-SP homologação, run
+ * 37629331453, 2026-10-07: `NFref` alone → 321 with and without the RTC, one line
+ * of two referenced → 321 `[nItem: 2]`); SEFAZ-SP homologação has authorized
+ * `NFref` alone since 2026-11-16 (#2256). So:
+ *  - nothing referenced → 321, SEFAZ's verdict;
+ *  - `NFref` alone → `devolucaoSoReferenciaNoCabecalho`, OUR policy (cStat null):
+ *    SEFAZ would authorize it, this ERP still references per item;
+ *  - some items referenced, others not → 321 per item, as measured.
+ *
+ * ⚠️ NOT gated on the Reforma Tributária, and NOT a warning — the same run
+ * authorized (100) a devolução without the RTC that referenced by item, which
+ * is why `refItemSemReformaTributaria` exempts finNFe 4.
  */
 function violacoesDaReferenciaDaDevolucao(e: EntradaRegrasDocumento): ViolacaoDocumento[] {
   if (e.finNFe !== FIN_NFE_OPERACAO.devolucao) return [];
   const semRef = e.itens.filter((item) => item.dfeReferenciado == null);
   if (semRef.length === 0) return [];
   if (semRef.length === e.itens.length) {
-    return [violacao(REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem, null)];
+    const regra =
+      e.chNFeReferenciadas.length > 0
+        ? REGRA_DOCUMENTO.devolucaoSoReferenciaNoCabecalho
+        : REGRA_DOCUMENTO.devolucaoSemReferenciaPorItem;
+    return [violacao(regra, null)];
   }
   return semRef.map((item) => violacao(REGRA_DOCUMENTO.devolucaoItemSemReferencia, item.nItem));
 }
@@ -753,8 +815,9 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
   }
   if (comRef.length === 0) return out;
 
-  // A devolução is exempt: SEFAZ authorizes its item references without the RTC
-  // and demands them regardless (see `violacoesDaReferenciaDaDevolucao`).
+  // A devolução is exempt: SEFAZ authorizes its item references without the RTC,
+  // and this ERP references every devolução per item (see
+  // `violacoesDaReferenciaDaDevolucao`).
   const devolucao = e.finNFe === FIN_NFE_OPERACAO.devolucao;
   if (!e.emitRtc && !devolucao) {
     out.push(violacao(REGRA_DOCUMENTO.refItemSemReformaTributaria, null));
@@ -782,7 +845,9 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
       out.push(violacao(REGRA_DOCUMENTO.refItemNItemInvalido, item.nItem));
     }
 
-    // VC02-20: "caso nItem não informado, considerar somente a chaveAcesso".
+    // VC02-20's key — "caso nItem não informado, considerar somente a
+    // chaveAcesso" — kept as our policy while SEFAZ's rule is "implementação
+    // futura" (v1.53).
     const chave = `${chaveAcesso}#${nItem ?? ''}`;
     if (vistos.has(chave)) out.push(violacao(REGRA_DOCUMENTO.refItemDuplicada, item.nItem));
     vistos.add(chave);
@@ -795,14 +860,17 @@ function violacoesDaReferenciaPorItem(e: EntradaRegrasDocumento): ViolacaoDocume
     out.push(violacao(REGRA_DOCUMENTO.refItemMaisDeUmaChave, null));
   }
 
+  // VC02-40/50 (v1.53): "CNPJ Base ou CPF" — see `emitenteDaChave`. VC02-50
+  // also asks whether the referenced nota is a saída, which no chave carries:
+  // one more reason it is a warning.
   if (devolucao && chavesValidas.size > 0) {
     const emitentes = new Set(
-      [...chavesValidas].map((c) => decomporChaveAcesso(c)!.cnpjCpfEmitente),
+      [...chavesValidas].map((c) => emitenteDaChave(decomporChaveAcesso(c)!)),
     );
     if (emitentes.size > 1) out.push(violacao(REGRA_DOCUMENTO.devolucaoEmitentesDiferentes, null));
-    const destNaChave = documentoNaChave(e.destinatarioDocumento);
-    if (e.tpNF === '1' && destNaChave != null) {
-      if ([...emitentes].some((em) => em !== destNaChave)) {
+    const destinatario = destinatarioComoEmitente(e.destinatarioDocumento);
+    if (e.tpNF === '1' && destinatario != null) {
+      if ([...emitentes].some((em) => em !== destinatario)) {
         out.push(violacao(REGRA_DOCUMENTO.devolucaoEmitenteNaoEhDestinatario, null));
       }
     }

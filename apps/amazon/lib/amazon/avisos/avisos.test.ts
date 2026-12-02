@@ -9,6 +9,7 @@ import {
   CANAL_AVISO,
   FUSO_FISCAL,
   MOTIVO_CONTA_AMAZON,
+  type MotivoContaAmazon,
   MOTIVO_IMPORTACAO_PARADA_AMAZON,
   MOTIVO_PEDIDO_AMAZON,
   ROTAS_AVISO,
@@ -18,13 +19,18 @@ import {
   motivoContaAmazonSchema,
 } from '@delfrance/schemas';
 
+import { FLUXO_LISTING_AMAZON } from '../listings/fluxoListing';
 import { FakeDb, asDb, increment } from '../testing/fakeDb';
 import { AGORA_MS, DIA_MS, caminhoAviso } from '../testing/fixtures';
 import {
   ACAO_AVISO_CONTA_ESTOQUE_AMAZON,
+  ACAO_AVISO_CONTA_LISTINGS_AMAZON,
   MOTIVOS_CONTA_ESTOQUE_AMAZON,
+  MOTIVOS_CONTA_LISTINGS_AMAZON,
+  MOTIVOS_CONTA_PRECO_AMAZON,
   MOTIVO_AVISO_AMAZON,
   type MotivoContaEstoqueAmazon,
+  type MotivoContaPrecoAmazon,
   SEVERIDADE_MOTIVO_PEDIDO_AMAZON,
   TIPOS_AVISO_AMAZON,
   TIPOS_AVISO_AMAZON_POR_CONTA,
@@ -54,6 +60,7 @@ import {
   resolverSegredoLwaRecusado,
   semearResolucaoDoPedidoAmazon,
   sincronizarAvisoContaEstoqueAmazon,
+  sincronizarAvisoContaListingsAmazon,
   sincronizarAvisoDeReautorizacao,
 } from './avisos';
 
@@ -173,7 +180,7 @@ describe('the keys', () => {
     expect([...chavesContaPrecisaAtencao(ID)].sort()).toEqual(
       motivoContaAmazonSchema.options.map((m) => chaveContaPrecisaAtencao(ID, m)).sort(),
     );
-    expect(chavesContaPrecisaAtencao(ID)).toHaveLength(7);
+    expect(chavesContaPrecisaAtencao(ID)).toHaveLength(11);
     // NEAR-MISS: another conta's keys are other documents.
     expect(chavesContaPrecisaAtencao('conta-2')).not.toContain(
       chaveContaPrecisaAtencao(ID, MOTIVO_CONTA_AMAZON.contaSemOperacao),
@@ -941,7 +948,7 @@ describe('step 12 (12-e1): the stock sync’s per-conta rows — one motivo at a
       relogio,
     });
 
-  it('the five stock motivos, and with the import’s two they are the whole enum', () => {
+  it('the five stock motivos, and with the import’s two and the price four they are the whole enum', () => {
     expect([...MOTIVOS_CONTA_ESTOQUE_AMAZON].sort()).toEqual([
       'estoque-deposito-sem-linhas',
       'estoque-recusado-pela-amazon',
@@ -954,6 +961,10 @@ describe('step 12 (12-e1): the stock sync’s per-conta rows — one motivo at a
         ...MOTIVOS_CONTA_ESTOQUE_AMAZON,
         MOTIVO_CONTA_AMAZON.contaSemOperacao,
         MOTIVO_CONTA_AMAZON.intermediadorDivergente,
+        MOTIVO_CONTA_AMAZON.precoRecusadoPelaAmazon,
+        MOTIVO_CONTA_AMAZON.feedPrecoFalhou,
+        MOTIVO_CONTA_AMAZON.precoFaixaInvertida,
+        MOTIVO_CONTA_AMAZON.precoReducaoEmMassa,
       ].sort(),
     ).toEqual([...motivoContaAmazonSchema.options].sort());
     expect(ACAO_AVISO_CONTA_ESTOQUE_AMAZON).toEqual({ levantar: 'levantar', resolver: 'resolver' });
@@ -1056,5 +1067,267 @@ describe('step 12 (12-e1): the stock sync’s per-conta rows — one motivo at a
     expect(h.resolverAviso).toHaveBeenCalledTimes(1);
     const semente = h.resolverAviso.mock.calls[0]?.[4] as { relogioEvento?: number } | undefined;
     expect(semente?.relogioEvento).toBe(relogioDoDocumentoUs(T1));
+  });
+});
+
+describe('step 13 (13-b): the per-conta rows of each LISTINGS flow — one closed motivo set per flow', () => {
+  const T1 = { seconds: 41, nanoseconds: 1_000 };
+  /** A motivo the price flow owns: what a stock raiser must refuse. */
+  const MOTIVO_DE_PRECO: MotivoContaAmazon = MOTIVO_CONTA_AMAZON.feedPrecoFalhou;
+  const sincronizarFluxo = (
+    alvo: FakeDb,
+    fluxo: (typeof FLUXO_LISTING_AMAZON)[keyof typeof FLUXO_LISTING_AMAZON],
+    motivo: MotivoContaAmazon,
+    acao: 'levantar' | 'resolver',
+  ) =>
+    sincronizarAvisoContaListingsAmazon(asDb(alvo), deps(), {
+      fluxo,
+      integracaoId: ID,
+      // Past the compile-time set on purpose: these cases drive the run-time check.
+      motivo: motivo as never,
+      acao,
+      relogio: T1,
+    });
+
+  it('the per-flow sets: stock owns its five (the very list), price its four; the actions are the stock binding’s', () => {
+    expect(MOTIVOS_CONTA_LISTINGS_AMAZON.estoque).toBe(MOTIVOS_CONTA_ESTOQUE_AMAZON);
+    expect(MOTIVOS_CONTA_LISTINGS_AMAZON.preco).toBe(MOTIVOS_CONTA_PRECO_AMAZON);
+    expect(Object.keys(MOTIVOS_CONTA_LISTINGS_AMAZON).sort()).toEqual(['estoque', 'preco']);
+    expect(ACAO_AVISO_CONTA_ESTOQUE_AMAZON).toBe(ACAO_AVISO_CONTA_LISTINGS_AMAZON);
+  });
+
+  it.each(['levantar', 'resolver'] as const)(
+    '★ the STOCK binding refuses a price motivo (%s ⇒ RangeError), nothing read or written',
+    async (acao) => {
+      await expect(
+        sincronizarAvisoContaEstoqueAmazon(asDb(db), deps(), {
+          integracaoId: ID,
+          motivo: MOTIVO_DE_PRECO as MotivoContaEstoqueAmazon,
+          acao,
+          relogio: T1,
+        }),
+      ).rejects.toBeInstanceOf(RangeError);
+      expect(db.operacoes).toBe(0);
+    },
+  );
+
+  it.each(['levantar', 'resolver'] as const)(
+    '★ fluxo: estoque with a price motivo (%s) throws, nothing read or written',
+    async (acao) => {
+      await expect(
+        sincronizarFluxo(db, FLUXO_LISTING_AMAZON.estoque, MOTIVO_DE_PRECO, acao),
+      ).rejects.toBeInstanceOf(RangeError);
+      expect(db.operacoes).toBe(0);
+    },
+  );
+
+  it.each(MOTIVOS_CONTA_ESTOQUE_AMAZON.map((m) => [m]))(
+    '★ fluxo: preco refuses a stock motivo (%s): it throws, nothing read or written',
+    async (motivo) => {
+      await expect(
+        sincronizarFluxo(db, FLUXO_LISTING_AMAZON.preco, motivo, 'levantar'),
+      ).rejects.toBeInstanceOf(RangeError);
+      expect(db.operacoes).toBe(0);
+    },
+  );
+
+  it.each([[MOTIVO_CONTA_AMAZON.contaSemOperacao], [MOTIVO_CONTA_AMAZON.intermediadorDivergente]])(
+    'NEAR-MISS: the order import’s %s is refused under either flow',
+    async (motivo) => {
+      for (const fluxo of [FLUXO_LISTING_AMAZON.estoque, FLUXO_LISTING_AMAZON.preco]) {
+        await expect(sincronizarFluxo(db, fluxo, motivo, 'levantar')).rejects.toBeInstanceOf(
+          RangeError,
+        );
+      }
+      expect(db.operacoes).toBe(0);
+    },
+  );
+
+  it.each(['levantar', 'resolver'] as const)(
+    '★ NEAR-MISS: fluxo: estoque + feed-estoque-falhou (%s) writes exactly the stock row, byte-equal to the stock binding’s',
+    async (acao) => {
+      const motivo = MOTIVO_CONTA_AMAZON.feedEstoqueFalhou;
+      const pelaBinding = new FakeDb();
+      const r1 = await sincronizarAvisoContaEstoqueAmazon(asDb(pelaBinding), deps(), {
+        integracaoId: ID,
+        motivo,
+        acao,
+        relogio: T1,
+      });
+      const r2 = await sincronizarFluxo(db, FLUXO_LISTING_AMAZON.estoque, motivo, acao);
+      expect(r2).toEqual(r1);
+      expect(r2).toEqual(
+        acao === 'levantar'
+          ? { acao: 'levantado', resultado: 'criado' }
+          : { acao: 'resolvido', fechou: false },
+      );
+      const caminho = caminhoAviso(chaveContaPrecisaAtencao(ID, motivo));
+      // The whole row, as a literal: a raise, or the seeded resolved row.
+      const agoraUs = AGORA_MS * 1000;
+      expect(db.ler(caminho)).toEqual({
+        tipo: TIPO_AVISO.amazonContaPrecisaAtencao,
+        severidade: SEVERIDADE_AVISO.atencao,
+        canal: CANAL_AVISO.amazon,
+        params: { motivo },
+        motivo,
+        destinatarioUid: null,
+        urlInterna: { rota: ROTAS_AVISO.canalAmazon.build(ID), campo: null },
+        urlExterna: null,
+        prazo: null,
+        criadoEm: agoraUs,
+        atualizadoEm: agoraUs,
+        ocorrencias: 1,
+        relogioEvento: relogioDoDocumentoUs(T1),
+        resolvidoEm: acao === 'levantar' ? null : agoraUs,
+        resolucaoMotivo: acao === 'levantar' ? null : MOTIVO_AVISO_AMAZON.condicaoEncerrada,
+      });
+      expect(JSON.stringify(db.ler(caminho))).toBe(JSON.stringify(pelaBinding.ler(caminho)));
+    },
+  );
+
+  it('★ each refusal names its flow’s set, never the motivo', async () => {
+    await expect(
+      sincronizarAvisoContaEstoqueAmazon(asDb(db), deps(), {
+        integracaoId: ID,
+        motivo: MOTIVO_DE_PRECO as MotivoContaEstoqueAmazon,
+        acao: 'levantar',
+        relogio: T1,
+      }),
+    ).rejects.toThrow(new RangeError('avisos.ts: motivo fora dos cinco do estoque'));
+    await expect(
+      sincronizarFluxo(db, FLUXO_LISTING_AMAZON.estoque, MOTIVO_DE_PRECO, 'resolver'),
+    ).rejects.toThrow(new RangeError('avisos.ts: motivo fora dos cinco do estoque'));
+    await expect(
+      sincronizarFluxo(
+        db,
+        FLUXO_LISTING_AMAZON.preco,
+        MOTIVO_CONTA_AMAZON.feedEstoqueFalhou,
+        'levantar',
+      ),
+    ).rejects.toThrow(new RangeError('avisos.ts: motivo fora dos do preço'));
+    expect(db.operacoes).toBe(0);
+  });
+
+  it('the compile-time half: a flow’s raiser takes only that flow’s motivos', () => {
+    const naoCompila = () =>
+      sincronizarAvisoContaListingsAmazon(asDb(db), deps(), {
+        fluxo: FLUXO_LISTING_AMAZON.preco,
+        integracaoId: ID,
+        // @ts-expect-error — a stock motivo is no price one.
+        motivo: MOTIVO_CONTA_AMAZON.feedEstoqueFalhou,
+        acao: 'levantar',
+        relogio: T1,
+      });
+    expect(typeof naoCompila).toBe('function');
+    expect(db.operacoes).toBe(0);
+  });
+});
+
+describe('step 13 (13-d): the price flow’s per-conta rows — its four motivos, and nothing else', () => {
+  const T1 = { seconds: 43, nanoseconds: 3_000 };
+  const T2 = { seconds: 44, nanoseconds: 4_000 };
+
+  it('★ the price set is exactly the four price motivos, disjoint from the stock five and the order import’s two', () => {
+    expect([...MOTIVOS_CONTA_PRECO_AMAZON].sort()).toEqual(
+      [
+        MOTIVO_CONTA_AMAZON.precoRecusadoPelaAmazon,
+        MOTIVO_CONTA_AMAZON.feedPrecoFalhou,
+        MOTIVO_CONTA_AMAZON.precoFaixaInvertida,
+        MOTIVO_CONTA_AMAZON.precoReducaoEmMassa,
+      ].sort(),
+    );
+    const estoque: readonly string[] = MOTIVOS_CONTA_ESTOQUE_AMAZON;
+    for (const motivo of MOTIVOS_CONTA_PRECO_AMAZON) expect(estoque).not.toContain(motivo);
+    // Every motivo of the schema belongs to exactly one set: a flow's, or the order import's.
+    const donos = [
+      ...MOTIVOS_CONTA_ESTOQUE_AMAZON,
+      ...MOTIVOS_CONTA_PRECO_AMAZON,
+      MOTIVO_CONTA_AMAZON.contaSemOperacao,
+      MOTIVO_CONTA_AMAZON.intermediadorDivergente,
+    ];
+    expect([...donos].sort()).toEqual([...motivoContaAmazonSchema.options].sort());
+  });
+
+  it.each(MOTIVOS_CONTA_PRECO_AMAZON.map((m) => [m]))(
+    '★ fluxo: preco raises %s, clocked by its raiser, then a resolve clocked later closes it',
+    async (motivo) => {
+      const levantado = await sincronizarAvisoContaListingsAmazon(asDb(db), deps(), {
+        fluxo: FLUXO_LISTING_AMAZON.preco,
+        integracaoId: ID,
+        motivo,
+        acao: ACAO_AVISO_CONTA_LISTINGS_AMAZON.levantar,
+        relogio: T1,
+      });
+      expect(levantado).toEqual({ acao: 'levantado', resultado: 'criado' });
+      const caminho = caminhoAviso(chaveContaPrecisaAtencao(ID, motivo));
+      expect(db.ler(caminho)).toMatchObject({
+        tipo: TIPO_AVISO.amazonContaPrecisaAtencao,
+        params: { motivo },
+        motivo,
+        relogioEvento: relogioDoDocumentoUs(T1),
+        resolvidoEm: null,
+      });
+      const resolvido = await sincronizarAvisoContaListingsAmazon(asDb(db), deps(), {
+        fluxo: FLUXO_LISTING_AMAZON.preco,
+        integracaoId: ID,
+        motivo,
+        acao: ACAO_AVISO_CONTA_LISTINGS_AMAZON.resolver,
+        relogio: T2,
+      });
+      expect(resolvido).toEqual({ acao: 'resolvido', fechou: true });
+      expect(db.ler(caminho)).toMatchObject({ resolvidoEm: AGORA_MS * 1000 });
+    },
+  );
+
+  it('★ NEAR-MISS: the run-time half refuses a non-price motivo under fluxo: preco (a cast caller), nothing read or written', async () => {
+    for (const motivo of [
+      MOTIVO_CONTA_AMAZON.estoqueRecusadoPelaAmazon,
+      MOTIVO_CONTA_AMAZON.contaSemOperacao,
+    ]) {
+      await expect(
+        sincronizarAvisoContaListingsAmazon(asDb(db), deps(), {
+          fluxo: FLUXO_LISTING_AMAZON.preco,
+          integracaoId: ID,
+          motivo: motivo as MotivoContaPrecoAmazon,
+          acao: ACAO_AVISO_CONTA_LISTINGS_AMAZON.levantar,
+          relogio: T1,
+        }),
+      ).rejects.toThrow(new RangeError('avisos.ts: motivo fora dos do preço'));
+    }
+    expect(db.operacoes).toBe(0);
+  });
+
+  it('the compile-time half: a price motivo type-checks under fluxo: preco, and neither under the stock binding nor as a stock motivo', () => {
+    const compila = () =>
+      sincronizarAvisoContaListingsAmazon(asDb(db), deps(), {
+        fluxo: FLUXO_LISTING_AMAZON.preco,
+        integracaoId: ID,
+        motivo: MOTIVO_CONTA_AMAZON.precoFaixaInvertida,
+        acao: 'levantar',
+        relogio: T1,
+      });
+    const naoCompilaNoEstoque = () =>
+      sincronizarAvisoContaEstoqueAmazon(asDb(db), deps(), {
+        integracaoId: ID,
+        // @ts-expect-error — the stock binding takes the stock five only.
+        motivo: MOTIVO_CONTA_AMAZON.precoFaixaInvertida,
+        acao: 'levantar',
+        relogio: T1,
+      });
+    const naoCompilaComoEstoque = () =>
+      sincronizarAvisoContaListingsAmazon(asDb(db), deps(), {
+        fluxo: FLUXO_LISTING_AMAZON.estoque,
+        integracaoId: ID,
+        // @ts-expect-error — a price motivo is no stock one.
+        motivo: MOTIVO_CONTA_AMAZON.precoRecusadoPelaAmazon,
+        acao: 'levantar',
+        relogio: T1,
+      });
+    expect([compila, naoCompilaNoEstoque, naoCompilaComoEstoque].map((f) => typeof f)).toEqual([
+      'function',
+      'function',
+      'function',
+    ]);
+    expect(db.operacoes).toBe(0);
   });
 });

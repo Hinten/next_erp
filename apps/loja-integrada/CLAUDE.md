@@ -15,18 +15,30 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
 - Step 15 (label routing and the paid re-check): the second route family,
   `pedidos/[pedidoId]/…` (below).
 - Step 7 (the status write-back, in stacked PRs): the write engine and its write context
-  (`core/escrita.ts`, `core/contextoEscrita.ts`; "Write engine" below). No flow runs on it
-  yet, and every write valve is off until the window. Step 12's engine seam (PR 12-d) adds the
-  two stock kinds and the stock detail's restore branch; the stock send run (PR 12-e) is the
-  second flow on it ("Stock send run" below).
+  (`core/escrita.ts`, `core/contextoEscrita.ts`; "Write engine" below). Three flows run on it —
+  the status write-back, since PR 12-e the stock send run ("Stock sync" below) and since PR 13-d
+  the price send run ("Price sync" below) — and every write valve is off until the window.
+  Step 12's engine seam (PR 12-d) adds the two stock kinds and the stock detail's restore branch;
+  step 13's (PR 13-c) the two price kinds and the produto detail's.
+- Step 13 (the price sync, in stacked PRs). PR 13-d: the price SEND RUN
+  (`lib/lojaIntegrada/preco/`) and its queue `filaPrecoLojaIntegrada` in the functions codebase,
+  with the producer root its one `deriva` follow-up enqueues through. PR 13-e: the price
+  TRIGGER `functions/src/onPrecoLojaIntegrada.ts` on every ERP produto write, the queue's first
+  producer (its work `preco/gatilhoPreco.ts`, `relevanciaPrecoLi.ts`, `mapaTabelasLi.ts`). PR
+  13-f1: the NIGHTLY reconcile's price arm, its ERP side, folded into the stock reconcile
+  (`lib/lojaIntegrada/estoque/reconcile/`: the both-valve gate, the walk's price arm, the parents
+  phase, the price end). The nightly's store read by id and its queue phase, the tabela re-point
+  arm and the operator's routes come in later PRs of step 13 ("Price sync" below).
 - Step 10 (the catalogue reads): four `GET`s in the conta route family (below), the core
   `lib/lojaIntegrada/catalogo/catalogo.ts` and its caches `catalogo/cache.ts`. The web's
   variation linker reads the grades; categories and brands wait for step 11's product tab.
 - Step 9 (the product import, in stacked PRs). PR 9-v, the anchor: the Firestore trigger
   `functions/src/onProdutoLojaIntegradaLinkChanged.ts` on
   `produtos/{produtoId}/produtolojaintegrada/{linkId}` keeps `produtos.integracoesComProduto`
-  (the stock and price sweeps' pre-filter) in step with the link docs, through the app's ONE
-  binding of the shared core, `lib/lojaIntegrada/produtos/integracoesComProdutoLi.ts`: the conta
+  (the other channels' sweeps' pre-filter, this app's manual stock push's and, since step 13, its
+  price trigger's; the stock trigger and the reconcile read the links themselves) in step with
+  the link docs, through the app's ONE binding of the shared core,
+  `lib/lojaIntegrada/produtos/integracoesComProdutoLi.ts`: the conta
   from `contaLojaIntegrada` (`contaDoLinkLi`: `contaIdFromRef`, both stored forms), the counts
   predicate `vinculoLiConta` (a store product id, not in the trash; hidden and blocked links
   count), and as the survivor reader an UNFILTERED read of the produto's own links (no index; the
@@ -40,7 +52,7 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
   call here, no inventory row. ⚠️ The add reads nothing, so one handled after its link's close
   (Eventarc gives no order; a retried create can land late) leaves a conta listed with no
   counting link, and nothing here removes it — accepted as the over-inclusive direction (one
-  skipped sweep row); the trigger's docblock says what closing it would cost. One trigger
+  wasted link listing in the manual push); the trigger's docblock says what closing it would cost. One trigger
   serves parents and children (a child's link sits under the ERP child). `database`
   `default`, `retry: true`, no secrets, no Loja Integrada call.
   PR 9-c, the import: the job routes `conta/[id]/importacoes…` (below),
@@ -58,8 +70,8 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
 
 `GET` status (`PERM.integracao.read`); `PUT …/credencial` save, `PUT …/credencial/validade`
 renew the expiry date, `DELETE …/credencial` remove (all `PERM.integracao.write`); the four
-catalogue `GET`s (step 10, "The catalogue reads" below); and the product import's routes (step 9,
-"The product import" below). Every route exports its verb as `export async function
+catalogue `GET`s (step 10, "The catalogue reads" below); the product import's routes (step 9,
+"The product import" below); and `POST …/estoque/reconciliar` (step 12, "Stock sync" below and `estoque/README.md`). Every route exports its verb as `export async function
 GET|POST|PUT|DELETE` (never a re-export: `cors-proxy-covers-routes.test.js` cannot read one), and
 every verb must be listed in the literal `Access-Control-Allow-Methods` in `proxy.ts`. The status and
 credential routes read the conta uncached and require only `tipo === 3`, so a parked or
@@ -578,7 +590,8 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
   with a `.git` entry in it or above it, and refuses to run without the owner's local
   `nomes-proibidos.txt` (store names; never in the repo, never printed).
 - **Catalogue ids are keyed pseudonyms** (`sanitizacao/pseudonimo.ts`): on a `catalogo`
-  2xx pair the sanitizer maps every kept `id` and `*_id`, every id segment of a kept
+  2xx pair the sanitizer maps every kept `id` and `*_id`, the ids a price `set/` answer
+  lists in `not_found` (kept at that answer's root only), every id segment of a kept
   resource URI, of the request path and of `meta.next`/`previous`, and the `produto=`
   query value to `1e11 + HMAC-SHA256(key, "li-fixture-id:" + id)[0..6] mod 9e11`, one
   namespace for every resource, so the relations between rows survive. Twelve digits:
@@ -597,7 +610,8 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
   catalogue resource on a path `ehCatalogo` does not admit. Meta counts, other query
   values (`limit`, `offset`) and the configuration/estrutural classes are untouched. The
   dry run's leaf table shows mapped leaves as `pseudonimizado`; `wireCorpus.test.ts` pins
-  their relations, distinctness and range.
+  their relations, distinctness and range (an id inside a URI held in a list — `variacoes`,
+  `filhos`, `grades`, `categorias` — and a kept `not_found` element included).
 - **Catalogue SKUs are keyed pseudonyms too** (same key, same module): a storefront prints
   a product's SKU on its public page, so a real one is a web search away from the store's
   name. Every kept `sku` on a `catalogo` pair, and every `sku=` value of its request and
@@ -628,6 +642,11 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
   does one added without moving it. The product captures are replayed through the import's
   own reads by `importacao/capturasProdutos.test.ts`, and the stock captures through the
   package's stock reads and the stock plan's decisions by `estoque/capturasEstoque.test.ts`.
+  The owner's read-only price captures are NOT committed (the owner's decision, step 13):
+  `preco/respostasPreco.test.ts` replays INVENTED answers in their shape (`testing/precoLi.ts`:
+  invented ids and prices, no real store data) through the package's by-id price read, the
+  write client's deciding read and the shared price fold, and `wireCorpus.test.ts` fails on
+  any committed `produto_preco` capture.
 - ⚠️ The owner's raw `pedido-enviado` pair duplicates `pedido-boleto` (the same order,
   identical sanitized bytes) and is EXCLUDED from the corpus. It stays in `~/li-capturas`
   until he deletes it, so a sanitizer run without `--so` writes it back: delete that raw
@@ -707,18 +726,29 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
   both getters refuse a different stored ref with ZERO requests (`LiCredencialTrocadaError`,
   transient). The ref carries the save's stamp, so even the same token saved again is
   refused. A park still throws `LiContaParadaError` first.
-- **Four write kinds, two readers** (`TipoEscritaLi`): the order kinds `objeto-envio` and
+- **Six write kinds, three readers** (`TipoEscritaLi`): the order kinds `objeto-envio` and
   `situacao-pedido` read the order detail `GET /v1/pedido/{numero}/`; the stock kinds
   (step 12) `estoque-produto` and `estoque-produto-lote` read one product's stock detail
   `GET /v1/produto_estoque/{produto id}` (no slash, keyed by the PRODUCT id — a stock row's own
   id answers 404, `ausente`) and write its four-leaf body (`campo: 'estoque'`, the package's
-  three fixed leaves plus the quantity, checked before the diff). The base and the read-back are
-  unions discriminated by `leitura`. A kind is sent, or diffed, only under its own flow's valve
-  (`FLUXO_DO_TIPO_ESCRITA_LI`). `estoque-produto` is read back by its own GET;
-  `estoque-produto-lote` declares `leituraDeVolta: 'lista'` and has NO read-back call (the stock
-  list's next walk is its read-back). The history read and the confirming read are the order
-  flow's only. Whether the row read names the product asked for is the flow's to check
-  (`produtoIdDoEstoqueLi`), not the engine's.
+  three fixed leaves plus the quantity, checked before the diff); the price kinds (step 13)
+  `preco-produto` and `preco-produto-lote` read the produto detail
+  `GET /v1/produto/{produto id}/` (the SLASH form, the merge base and the guard; a detail
+  missing one of its nine leaves is the package's `LiSchemaError`, never `ausente`) and write
+  `PUT /v1/produto_preco/{produto id}` from the package's BUILDER INPUTS, never a body
+  (`campo: 'preco'`: the target in integer centavos, the configured clear, and the deciding
+  read's OWN custo and `sob_consulta` — any other is a `TypeError`, with no diff line). The
+  engine builds that body ONCE, before the target decision, so a target no send may carry is
+  the builder's `RangeError` with nothing sent, the run still open and the base unspent. The
+  base and the read-back are unions discriminated by `leitura`. A kind is sent, or diffed, only
+  under its own flow's valve (`FLUXO_DO_TIPO_ESCRITA_LI`). `estoque-produto` and
+  `preco-produto` are read back by their own GET; `estoque-produto-lote` and
+  `preco-produto-lote` declare `leituraDeVolta: 'lista'` and have NO read-back call (the stock
+  list's next walk, and the price sync's next nightly by-id read, are their read-backs). The
+  history read and the confirming read are the order flow's only. Whether the row read names
+  the product asked for is the flow's to check (`produtoIdDoEstoqueLi`), not the engine's, and
+  so is whether a produto detail is one the price flow may price (its `id`, `tipo`, `removido`
+  and `bloqueado` come back as read).
 - **Every write has its own deciding read** (`lerBaseLi(motor, alvo, leitura)`, with the
   reader its kind's `LEITURA_PREVIA_LI` row names: two pacer intervals, the detail read, the
   pin, the restore line). A deciding read decides at most ONE write attempt, a write refuses a
@@ -731,14 +761,21 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
 - **The restore line** (`evento: 'restauracao'`, INFO): the read's token-scrubbed text
   through `corpoDeRestauracaoLi` (`redacao.ts`: the estrutural keep-list walk, NO 2 KB cut;
   `null` for a configuration or webhook path, a non-2xx, a non-JSON body, over 1 MiB or deeper
-  than 256). Of the catalogue paths ONLY the stock detail `/v1/produto_estoque/{id}`, in its
-  exact no-slash form, has a branch: byte-faithful or `null` — all nine leaves of the stock
-  detail present and carried verbatim (the store's reservation included), an unknown extra key
-  kept with a `<redacted>` value; a leaf missing or one the walk would alter ⇒ `null`. Every
-  other catalogue path (the slash form and the stock list included) is `null`. The line's
-  `politica` is its path's (`estrutural`, or `catalogo` for the stock detail). Capped at 200 KB
-  on the EXACT line (`linhaSerializadaLi`, UTF-8, newline excluded): over the cap or `null` ⇒
-  no line and NO write (`sem-restauracao`), never a truncated snapshot.
+  than 256). Of the catalogue paths exactly TWO have a branch, each byte-faithful or `null`. The
+  stock detail `/v1/produto_estoque/{id}`, in its exact no-slash form: all nine leaves of the
+  stock detail present and carried verbatim (the store's reservation included), an unknown extra
+  key kept with a `<redacted>` value. The produto detail `/v1/produto/{id}/`, in its exact SLASH
+  form (step 13): a PROJECTION of the nine leaves a price write decides on (`id`, `tipo`,
+  `ativo`, `bloqueado`, `removido` and the four `preco_*`), in the body's own order, every other
+  key dropped, the four prices verbatim — the store's custo included; only the `fixture` profile
+  fakes it. In both, a leaf missing or one the walk would alter ⇒ `null`. ⚠️ So a store custo
+  the walk cannot carry verbatim (non-decimal text such as `'abc'` or `'1,50'`, a boolean, an
+  object) BLOCKS the price write (`sem-restauracao`), unlike the package's builder, which omits
+  a custo it cannot echo and sends: a masked custo would corrupt the only rollback. Every other
+  catalogue path (the stock slash form, the produto no-slash form and both lists included) is
+  `null`. The line's `politica` is its path's (`estrutural`, or `catalogo` for both details).
+  Capped at 200 KB on the EXACT line (`linhaSerializadaLi`, UTF-8, newline excluded): over the
+  cap or `null` ⇒ no line and NO write (`sem-restauracao`), never a truncated snapshot.
 - **The serialiser.** A structured value reaches a line only through `serializarValorLi`
   (`log.ts`): JSON for a JSON value, a marker (`<ciclo>`, `<bigint>`, `<ausente>`, `<fundo>`
   past depth 32, `<nao-serializavel>`) otherwise, no getter ever called, no `catch`. The
@@ -762,7 +799,16 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
 - **`deepEqual` has ONE home:** `core/igualdadeJsonLi.ts`, a leaf that imports nothing (the
   sanitizer's closure admits it; `estrutura.test.ts` pins that it stays a leaf). It folds key
   order only. `fixtures/piiScan.ts` and the engine call it; a wider fold is named in its
-  caller and gets its own inventory row.
+  caller and gets its own inventory row. The engine's one wider fold is the price kinds': their
+  dry-run `mudou`, their read-back and their PUT echo go through the shared `precoRefletidoLi`
+  (`@delfrance/schemas`: the full price and a positive promotion in the same integer centavos,
+  the clear under the configured forma, so `'11.0000'` is `11` and `'22'` is not 22.22) plus
+  `sob_consulta` EXACTLY, and never the custo (the store's own value echoed back, which no
+  re-send could correct). After a landed price write the engine logs ONE `eco` line at zero
+  calls: `igual` or `sem-eco` at INFO, `deriva` at WARNING; the echo of a 202 (accepted, not
+  yet applied, whatever its body holds), an echo that did not read, or one that lacks its
+  `cheio` or `promocional`, is `sem-eco`, never a drift. It never changes the result
+  (`enviado`) and triggers nothing; for a lote it is the only same-run evidence.
 - **The unit kill-switch.** `vitest.setup.ts` (the unit config's `setupFiles`) makes a
   `fetch` to any non-local host throw; `vitest.setup.test.ts` proves it, against `.invalid`
   hosts only (a real host there would be reached the day the switch broke), and refuses any
@@ -784,9 +830,9 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
   a flat 300 s backoff), `varrerEscritas.ts` (`15,45 * * * *`: it only enqueues the
   varredura, named after its tick), `agendadorEscrita.ts` (the root, through the reads
   root's region and valve readers) and `depsEscrita.ts` (the one binding of a write run's
-  deps; the handler stamps the dispatch start FIRST). The writes queue and the stock queue
-  (step 12, below) are the only two places a write may run, and the writes queue the only
-  place its sweep may.
+  deps; the handler stamps the dispatch start FIRST). The writes queue, the stock queue
+  (step 12, below) and the price queue (step 13, below) are the only three places a write may
+  run, and the writes queue the only place its sweep may.
 - **Paid codigos only.** The first filter is step 15's `veredictoDoCodigoLi`; the matrix
   (`MATRIZ_RASTREIO_LI`) is typed over EVERY codigo, so a new one does not compile until its
   row is decided, and an unknown string is refused (`situacao-desconhecida`). `NUNCA_ESCREVER_LI`
@@ -848,325 +894,179 @@ apps/loja-integrada/lib/lojaIntegrada/testing/especificacaoFolhas.json` (no pair
   index, no re-drive index); doc id = the event digest, task id `rastreio-<evento>`; the
   producer treats an answered `functions/task-already-exists` as success.
 - Tests: `testing/plataformaEscritaLi.ts` is a stateful LI (one order, its history, both
-  order write routes, and the store's stock rows by product id for the engine's stock suite,
-  `core/escritaEstoque.test.ts`); the global `fetch` is stubbed to throw in every suite.
+  order write routes, the store's stock rows by product id for the engine's stock suite,
+  `core/escritaEstoque.test.ts`, and the store's produto details with the price PUT for its
+  price suite, `core/escritaPreco.test.ts` — the detail in its slash form only, invented values
+  only, the storage and the echo scriptable so a test can model a store that coerces what it
+  stores); the global `fetch` is stubbed to throw in every suite.
 
-## Stock send run (step 12, PR 12-e)
+## Stock sync (step 12)
 
-The full stock-sync section (the trigger, the kit fan-out, the reconcile, the manual push)
-lands with the rest of step 12; this is the send run and its queue.
+The whole pipeline — the data, the send run, the trigger and the kits, the daily FULL reconcile,
+the operator routes, costs, env, the emulator lane, deploy and window items — is
+`lib/lojaIntegrada/estoque/README.md` (the reconcile in depth: `estoque/reconcile/README.md`).
+Read it before touching stock code. What must never break:
 
-- **Files.** `estoque/processarEstoque.ts` (ONE run: one child produto of one conta, through
-  the write engine only), `estoque/leituraEstoqueErp.ts` (its ERP reads, `db` a parameter, every
-  query built from the field constants its index-pin test reads), `estoque/agendadorEstoque.ts`
-  (the pure stock-queue producer: window, name, schedule, the strict parse before anything
-  leaves), `estoque/avisosEstoque.ts` (the one aviso). In `functions/src/`: `filaEstoque.ts`
-  (`filaEstoqueLojaIntegrada`), `agendadorEstoque.ts` (the root, through the reads root's region
-  and valve readers) and `depsEscrita.ts`'s `depsDeEstoqueLi` (spreads the writes run's deps, so
-  the two queues cannot disagree on the environment, the clock or the deadline).
-- **The queue** has its OWN function so the status write-back never waits behind a stock pass,
-  with options EQUAL to the writes queue's (`index.test.ts` pins the equality): one dispatch at
-  a time, `concurrency: 1`, `maxInstances: 1`, 3 attempts on a flat 300 s backoff, 300 s timeout
-  (the worst run, `PIOR_EXECUCAO_ESTOQUE_LI_MS`, is 68 s; the PUT starts ≤ 24 s in). It routes the
-  RAW `tipo`: `estoque` runs; `estoque-kits` runs the kit fan-out (PR 12-f, below); anything else
-  `tipo-desconhecido`. ONE info line per dispatch, raw ids only (a fan-out's adds its counts and
-  the reserved horizon); a thrown run writes none.
-- **The payload is ids only** (`tarefaEstoqueLiSchema`, strict): the quantity is derived when
-  the task runs, never carried. Task id `estoque-` + sha256 of
-  `estoque:<origem>:<conta>:<produto>:<d|w>:<janela>`, `janela = ⌊now/60 s⌋` from the clock read
-  RIGHT BEFORE the enqueue, `scheduleTime = (janela + 1)·60 s + 60 s + hash(produto) mod 30 s`
-  — so a name never meets a task that may already have dispatched. An answered
-  `task-already-exists` is success; a transient Cloud Tasks failure is
-  `LiTarefasTransitoriasError`; the closed sweep-only valve `LiTarefasDesligadasError`.
-- **Order of a run, every skip BEFORE the write context:** strict parse, the valve
-  (`iniciarEscritaLi(FLUXO_LI.estoque)`, `off` = zero reads), the cap
-  `LOJA_INTEGRADA_ESTOQUE_MAX` from `ambiente` (unset/blank = none; only a canonical positive
-  integer; anything else refuses every run, zero reads), the conta and its depósito (a reconcile
-  send's `depositoId` must be it: a cached copy naming another is evicted and read once more, and a
-  conta still naming another drops the send, `deposito-mudou` — PR 12-g), the masked
-  produto + its where-less links, the link-only plan (`planoDosVinculosEstoqueLi`: a link skip
-  reads no stock record), the records (a canonical `estoqueId` hint by id only when it IS
-  `makeEstoqueUid(produto, depósito)` at the depósito — never a delete's, whose hint names the
-  record deleted — else the `in` query over both ref forms, limit 3; a kit's bounding
-  components; a constrained kit's own record is not read), the
-  never-had-stock listing only on `consultar-estoques`, the duplicate probe only on `enviar`,
-  then `decidirAlvo` on `<conta>:<store id>` (only an exact `*` widens), the write context, the
-  deciding GET, the row-identity check (`produtoIdDoEstoqueLi`), model A
-  (`decidirEnvioEstoqueLi`), the write.
-- **Costs** (ERP Firestore ops / credential reads / store calls), pinned by
-  `processarEstoque.test.ts`: valve off, bad payload, bad cap 0/0/0; a link skip 3/0/0; a record
-  skip 4/0/0; held 5/0/0; duplicate 6/0/0; read switch off 6/0/0; 404 or a row of another produto
-  6/2/1; reflected 7/2/1 under `on` (the aviso pre-read); dry-run 6/2/1 (one restore line, one
-  diff line); an event, manual, publish or `deriva` PUT 7/4/3 (GET, PUT, read-back); a reconcile
-  or kit PUT (`estoque-produto-lote`) 7/3/2, no read-back. A kit its components bound reads no
-  record of its own but its k bounding components': with the payload's canonical ids ONE
-  `getAll` (k reads), a PUT 6 + k under `on`; without them two group queries per 30 components,
-  then one own-collection query per component whose CANONICAL record is still unread — none
-  found, or only legacy ones (a record with no `parentId`, the canonical one included, is
-  invisible to the join, so a legacy hit never stands for the whole answer: it could hide the
-  record that wins, or a second legacy one that makes it ambiguous). A component with no record at
-  the depósito, or with legacy records only, pays it on EVERY run (k = 2, one unresolved: a PUT
-  9/4/3). **No Firestore write on success**, at most ONE PUT per run.
-- **The drift rule** after a read-back: written leaves read back differently, the store's
-  reservation moved so model A now targets another quantity, or the read-back could not be made
-  (fail open) ⇒ ONE `deriva` follow-up (generation 1) from a generation-0 run; a generation-1
-  run only logs `deriva-sem-seguimento`. The closed valve ⇒ one WARNING and the write stands;
-  any other enqueue rejection (a transient Cloud Tasks failure, a deploy or region
-  misconfiguration, the strict parse) rethrows — a permitted post-write throw, `escrita.ts`
-  requirement 6 (i) — and the retry's fresh GET decides. A read-back refused with 401/403
-  parks the conta and still enqueues the follow-up (it drops at the park unless the token is
-  fixed before it runs).
-- **Errors.** 429 and 5xx THROW (a PUT answered either may have landed: the run closes, the
-  retry re-GETs); another 3xx/4xx on the PUT rethrows until the LAST attempt, then `recusado`,
-  one ERROR and, under `on`, `lojaIntegradaEstoqueRecusado` (per produto, clocked by the
-  dispatch start). 401/403 on a deciding read PARKS the conta and drops; on the PUT the next
-  deciding read confirms (refused ⇒ park; reads fine ⇒ the 4xx rule). A deciding read off its
-  schema (`formato`) drops with one ERROR; the credential pin, the write deadline, network,
-  `LiConfigError` and gRPC rethrow; the context's refusals (the read switch included) drop.
-  Only `lojaIntegradaEstoqueRecusado` is raised or resolved by a run — resolved only when OPEN
-  (one pre-read, so a success writes nothing); duplicado, ambiguous record, held and 404 are
-  WARNING lines whose per-conta avisos are the reconcile's.
-- **Rollback** is a person re-sending the restore line's `quantidade` through the same strict
-  route: only a NON-NEGATIVE quantity under the four fixed leaves — a prior negative quantity,
-  unmanaged row or lead-time setting cannot be restored that way (`functions/DEPLOY.md`).
-- No transaction (no inventory row); `reserva-arithmetic-inventory.test.js` lists the run (it
-  reads the STORE's reservation, only through `alvoEstoqueLi`). No new index: the run reads
-  three declared ones (`leituraEstoqueErp.test.ts` pins each query against
-  `firestore.indexes.json`).
+- ⚠️ **Ids only.** Every stock task (`estoque`, `estoque-kits`, `estoque-reconcile`) is a strict
+  ids-only payload (`packages/schemas/src/tarefaEstoqueLojaIntegrada.ts`); a quantity is refused
+  by test, and S is derived when the task RUNS. A new payload field ships to the consumer (this
+  functions codebase) before any producer sends it.
+- ⚠️ **Model A, one quantity function.** `quantidade = min(S, cap) + max(0, quantidade_reservada)`
+  from the deciding GET right before the PUT (no pacer gap), never `quantidade_disponivel`. S comes
+  only from `estoque/quantidadeEstoqueLi.ts`, the binding of `@delfrance/data/admin/estoque` (never
+  forked). The cap is applied at diff and send time, never stored, never 0. "Reflected" needs all
+  four leaves.
+- ⚠️ **No store write before the cutover.** Only the write engine sends. `LOJA_INTEGRADA_MODO_ESTOQUE`
+  unset ⇒ every trigger event, send run and fan-out returns with zero reads (both operator routes
+  answer 503) — and so do every reconcile slice, the nightly start and the depósito arm when the
+  price valve is unset too (below); only the exact `on` plus a canary entry writes, and the read
+  switch stops every send at its write context. `dry-run` is the one value allowed before the
+  window.
+- ⚠️ **The reconcile's both-valve gate (step 13, PR 13-f1; `estoque/reconcile/armasReconcile.ts`).**
+  One run carries the stock AND the price arm. A reconcile slice, the nightly start and the
+  depósito arm return at zero reads only when BOTH `LOJA_INTEGRADA_MODO_ESTOQUE` and
+  `LOJA_INTEGRADA_MODO_PRECO` are `off`, so stopping a running chain takes both. An arm is active
+  when its valve is not `off` and its setting reads; the arms a run carries are recorded as run
+  counters at the take (`precoNoRun`, `estoqueForaDoRun`, `precoAbandonado`) and can only be
+  DROPPED mid-run. ⚠️ **An unreadable cap skips only the stock arm** (ONE ERROR per run) when the
+  price arm can run, and an unreadable clear forma only the price arm (ONE ERROR
+  `forma-promo-invalida` per slice); with no price arm able to run, an unreadable cap stops the
+  slice exactly as before (`teto-invalido`).
+- ⚠️ **With the price valve unset the reconcile is the stock-only one, byte for byte**: every read
+  path, `getAll` field mask, query, write, enqueue and log line
+  (`estoque/reconcile/reconcileEstoque.golden.test.ts`, its `.snap` files recorded before the price
+  arm existed and never regenerated). A price-arm fault never moves a stock write, enqueue, aviso
+  or counter (`reconcilePreco.espelho.test.ts`), and never releases the lease. Any change to the
+  reconcile is additive and optional: every shipped stock reconcile suite stays as it is.
+- ⚠️ **One send run = at most ONE PUT, and no Firestore write on success.** Every skip comes before
+  the write context (0 credential reads, 0 store calls; costs pinned in `processarEstoque.test.ts`).
+  A read-back that sees a drift enqueues ONE `deriva` (generation 1 never enqueues another).
+- ⚠️ **The trigger's first two gates read nothing** (`estoque/gatilhoEstoque.ts`): the payload's
+  relevance, then the valve; then the cached depósito map. It fires on EVERY ERP stock write,
+  writes NOTHING, calls no store and never reads the produto, the canary or the switch.
+- ⚠️ **Names are the dedup** (`estoque/agendadorEstoque.ts`): a stock-queue task is named by the
+  minute window of a clock read right before its enqueue (a bulk send: its fan-out's or its run's
+  window), a reconcile slice by `(execucaoId, seq)`; an answered already-exists is success; two
+  reconcile runs never start in one minute (`adiar`).
+- ⚠️ **Shards before header.** A kits header is the map's commit point: a component's header and
+  ALL its shards go in ONE batch, written only by the lease holder (`reconcile/mapaKitsReconcile.ts`).
+- ⚠️ **`reconcileEstoqueLojaIntegrada/atual` has two writers, both tier 1.** The lease-holding
+  slice writes everything in ONE batch on its own read's `lastUpdateTime` (per-conta documents
+  ride the same batch); the kit fan-out writes ONLY `proximoSlotMs` (create, or update on its own
+  read, advance-only). **A slice never writes `proximoSlotMs`**; a lost precondition that moved
+  only the slot re-applies the same batch. Never delete the document: it holds the slot.
+- ⚠️ **A reconcile dry-run enqueues nothing** and never touches the slot. The 5 % safety gate
+  (`zeroPorDeposito × 100 > 5 × avaliados`; exactly 5 % passes) is decided in every valve mode.
+- ⚠️ **The operator routes only enqueue** (no store call, no credential read, no write), and a
+  queued row is `enfileirado`, never `enviado`. The push takes at most 30 children PER REQUEST,
+  refused whole above it; the web sends one enqueuing request per conta and run.
+- ⚠️ **Never write the transaction API's call name** anywhere in this app ("Store and writes"):
+  the stock code has no transaction and no inventory row. Nothing under `lib/lojaIntegrada` reads
+  the process environment (the entry point passes `deps.ambiente`), and no trigger lives in `lib/`.
+- ⚠️ **The no-call rosters** (`estrutura.test.ts`): the trigger and the fan-out reach no context
+  loader, park, pacer, write engine or send run; the two operator routes are
+  `ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI` (no credential module, no `core/contas.ts`); the reconcile
+  reaches the store only through the context loader. `prazos.test.ts` lists `ROTAS_DO_ESTOQUE`.
+- **No new index.** Every query is built from the constants its test pins against
+  `firestore.indexes.json`; the group key index `produtolojaintegrada (__name__)` is PERMANENT.
 
-## Stock trigger and kit fan-out (step 12, PR 12-f)
+## Price sync (step 13)
 
-The full stock-sync section lands with the rest of step 12; these are the facts this PR adds.
+What exists today — the send run and its queue (PR 13-d), the price TRIGGER, the queue's first
+producer (PR 13-e), and the nightly reconcile's price arm on its ERP side (PR 13-f1, folded into
+the stock reconcile: `estoque/reconcile/README.md`, section 14) — with their costs, failures, env,
+the emulator lane and the deploy items is `lib/lojaIntegrada/preco/README.md`. Read it before
+touching price code. The price function, the fold and the aviso tipos are `@delfrance/schemas`'
+(PR 13-a); the wire and the builder the package's (PR 13-b); the two write kinds the engine's (PR
+13-c). What must never break:
 
-- **Files.** `estoque/gatilhoEstoque.ts` (the trigger's work, IO injected; bound by
-  `functions/src/onEstoqueLojaIntegrada.ts`), `estoque/depositosLi.ts` (the depósito map),
-  `estoque/mapaKitsLi.ts` (the kits map's read side and the ONE kit send task both kit producers
-  build, `tarefaDoKitLi`), `estoque/configEstoqueLi.ts` (the cap and the eager ceiling, a leaf so
-  the trigger never reaches `processarEstoque.ts`), `estoque/processarKitsEstoque.ts` (the
-  fan-out) and `estoque/slotEstoqueLi.ts` (the global stagger slot).
-- **The trigger** (`onDocumentWritten` on `produtos/{produtoId}/estoques/{estoqueId}`, database
-  `default`, `retry: true`, no secrets, no `region:`) fires on EVERY ERP stock write. Gates in
-  order: the payload's relevance (`relevanciaEventoEstoqueLi`: zero reads, no line); the valve
-  (`off` ⇒ zero reads; an unrecognised value ONE WARNING per instance; `dry-run` and `on` alike);
-  the depósito map; an unreadable cap is reported only now (ONE ERROR, nothing enqueued); the
-  produto's own links (only when the write can move its own quantity) and the kits header of
-  every concerned conta (ONE `getAll`). The cost, pinned by counting in `gatilhoEstoque.test.ts`:
-  an irrelevant event or the valve off 0 reads; a relevant event at a depósito no conta stocks
-  from, only the cached map (one `integracao (tipo, nome)` query per 15 min per instance); at a
-  Loja Integrada depósito, one links listing (when direct) + one header read per concerned conta
-  + the deduplicated siblings only when the eager filter needs them. It writes NOTHING, calls no
-  Loja Integrada endpoint and names no transaction.
-- **The depósito map** caches `listarContasLojaIntegrada` (TTL `READ_CACHE_TTL.config`, an empty
-  map cached too, inactive contas KEPT: the run skips them at one cached read). A record matches
-  only by one of the two EXACT stored forms (`registroNoDepositoLi`, the send run's own `in`
-  equality); the conta's side folds (`depositoDaContaLi`). A write that changes the depósito
-  concerns both sides' contas; two contas on one depósito are both concerned. A conta created or
-  re-pointed is seen within the TTL per instance; a conta RE-POINTED also starts an immediate full
-  reconcile through the conta trigger's depósito-change arm (PR 12-g, "Stock reconcile" below).
-- **The direct task** goes to a conta whose links make the produto one linked CHILD
-  (`vinculoDaContaLi`); parity stays the send run's (the trigger never reads the produto).
-- **Kits.** Header inline and `F` ≤ `LOJA_INTEGRADA_ESTOQUE_KITS_IMEDIATO_MAX` (unset = 30; 0..30;
-  anything else ONE WARNING per event that reaches a header, and it acts as 0) ⇒ EAGER: the
-  zero-cost skip (only with a finite cap) or the siblings read in ONE `getAll` — a sibling named
-  by a legacy id has its CANONICAL path read beside it, and the records read at the depósito are
-  resolved by the shared `estoqueNoDepositoLi` — then `kitsSinalizadosLi` (tie-inclusive,
-  fail-open), one `estoque` task per flagged kit. Otherwise (more kits, or kits in shards) ⇒ ONE
-  `estoque-kits` fan-out exactly when `disparaKitsZeradosLi` fires — on EVERY decrease while the
-  component sits below `qMax`, so the cost is per firing — with the before-side of the CANONICAL
-  record's create (or move in) read as unknown, since it can displace a positive legacy record;
-  the shards are never read by the trigger. The send tasks go first (at most 8 at a time), the
-  fan-outs LAST, so a failed send task never leaves a fan-out for the retry to enqueue again. A
-  fan-out itself can still be enqueued twice, under two window names: contas sharing a round where
-  one fails after another landed, a landed enqueue whose answer was lost, a duplicate Eventarc
-  delivery (nothing is lost; the cost is one more fan-out). The clock is read inside each enqueue
-  helper, after every read.
-- **The fan-out** (`estoque-kits` on the stock queue): payload strict, the valve, the cap (both
-  zero reads), the conta (`lerContaEmCache`), then in parallel the header and the component's own
-  record (canonical by id, else the two-form query; none, ambiguous or unreadable ⇒ available 0,
-  every kit). Shards in ONE `getAll`; a read that does not account for every kit is ONE WARNING
-  and throws `LiMapaKitsEstoqueIncompletoError` before the queue's last attempt (on the last one
-  the kits read go on). It enqueues every kit this component holds at 0
-  (`kitsZeradosPeloComponenteLi`: ⌊available / q⌋ ≤ 0, quantity ascending), each named by the
-  FAN-OUT's own `janela` (`enfileirarTarefaEstoqueLi`'s `janela` option: every task of that window
-  dispatches after the crossing that caused the fan-out, so meeting one loses nothing, and a retry
-  re-meets its own sends) and scheduled at exactly its reserved slot instant (`naoAntesDeMs`, a
-  floor-preserving bound), 20 at a time. Rejections as the producer's contract; a transient failure
-  lets the batch finish, then rethrows once.
-- **The global slot** `reconcileEstoqueLojaIntegrada/atual.proximoSlotMs` — the fan-out's ONLY
-  write, tier 1 by the 12-a schema's contract: `create` when absent, else `update` with its own
-  read's `lastUpdateTime`, advance-only, a 9 or 6 re-read (a re-read finding exactly the value this
-  attempt wrote is a landed write, never a second advance), at most 3 writes, then
-  `LiSlotEstoqueEmConflitoError`. One interval, `INTERVALO_SLOT_ESTOQUE_LOTE_LI_MS` = 17 s (a bulk
-  run plus an event run: their pacer intervals and 1 s per call, pinned against
-  `RITMO_ESCRITA_LI_MS`), the floor `(⌊now / 60 s⌋ + 3) · 60 s + 30 s`. Every reservation queues
-  BEHIND the stored slot — never double-booked, a retried attempt included (its earlier attempt's
-  unused instants are a stated gap: latency, never load). A stored slot more than 12 h ahead is ONE
-  ERROR line (the backlog signal; no setting relieves it today), and a reservation that would end
-  past 29 days (inside Cloud Tasks' 30-day schedule limit) writes and enqueues nothing:
-  `slot-esgotado`, ONE ERROR. Pacing is the only latency control: Cloud Tasks orders no ready tasks.
-- `estrutura.test.ts` walks the trigger and the fan-out (the stock producer's root a leaf): no
-  context loader, park, pacer, write engine or send run reached, no client named, no `fetch`, the
-  package loaded only by `pedidos/vinculoProdutoLi.ts` (constants).
-
-## Stock reconcile (step 12, PR 12-g)
-
-The daily FULL reconcile: one chain of reads-queue slices for every conta — the ERP side (`erp`),
-the store's stock list (`li`), the sends (`fila`), the avisos (`fim`).
-
-- **Files** (`estoque/reconcile/`): `agendamentoReconcile.ts` (the nightly start),
-  `agendadorReconcile.ts` (the reads-queue producer, tasks `li-<execucaoId>-<seq>`),
-  `despachoReconcile.ts` (ONE slice), `execucaoReconcile.ts` (the run document: the decision, the
-  take, every batch), `orcamentoReconcile.ts` (the import's 70 + 30 s budget, one rule:
-  `cabeNoOrcamentoMsLi`), `caminhadaVinculos.ts` (one page of the link walk), `faseErp.ts` (one page
-  evaluated for every conta), `snapshotReconcile.ts` (a slice's per-conta state, the entry
-  precedence), `mapaKitsReconcile.ts` (the kits map writer), `faseLi.ts` (the store phase, one unit
-  at a time), `candidatosReconcile.ts` (the run's candidate list), `filaReconcile.ts` (the queue
-  phase and the safety gate), `fimReconcile.ts` (the end: avisos and `ultimoReconcile`),
-  `contasReconcile.ts` (the uncached re-read of the run's contas), `gatilhoDepositoLi.ts` (the
-  depósito-change arm). In `functions/src/`:
-  `reconciliarEstoque.ts` (`onSchedule('23 4 * * *')`, America/Sao_Paulo, `retryCount: 3`),
-  `depsReconcileEstoque.ts`, the `estoque-reconcile` arm of `filaLeitura.ts` and the producer root in
-  `agendador.ts`.
-- **The nightly start reads NOTHING**: valve `off` ⇒ nothing; else ONE task
-  `estoque-reconcile-<AAAAMMDD>` seq 0 (the SCHEDULE TIME's São Paulo date, so a Scheduler retry
-  collides); a transient enqueue failure rethrows for the Scheduler's retry. The read switch is NOT
-  read (the approved design): with it off the run's ERP side still rebuilds the snapshot and the
-  kits map every night — the stock trigger's eager kit sends and zero-crossing fan-out read that map
-  (no header ⇒ `nenhum`) — and every store phase stops at the switch.
-- **One chain for every conta**, slices on the reads queue: payload, valve, cap (zero reads each),
-  then the run document `reconcileEstoqueLojaIntegrada/atual` decides (`executar` same run + seq with
-  the lease held; `continuacao` one seq behind ⇒ the stored seq re-enqueued at 60 s; a new run only
-  at seq 0: `adiar` when the stored one started in the same minute window — so two runs never share
-  the stock queue's naming window —, `assumir` when free, expired or started > 48 h ago, else
-  `ocupado`). The take lists the active contas with a depósito (one WARNING for an active one without)
-  and fixes each one's depósito in its root `execucao`; with none the run is released at once.
-- **Every write rides the run document's precondition** (one batch; rule 7 tier 1): a slot-only
-  change by the kit fan-out ⇒ the SAME batch re-applied (the slot kept); our own landed batch with a
-  lost reply ⇒ recognised (`guardaOPatchLi`), never re-advanced; the lease gone ⇒ `parado`; another
-  dispatch of the same seq ⇒ `LiReconcileEstoqueConcorrenteError`. A slice NEVER writes
-  `proximoSlotMs`. One end-of-slice checkpoint (`seq + 1`, lease + 1 h) and the named hand-off 2 s
-  later; the release bumps `seq` too, so a late duplicate of a run's last slice is refused.
-- **The ERP phase**: the key walk (`select` + `orderBy(documentId())` + `startAfter('<full path>')`
-  + 300, the permanent CG `produtolojaintegrada (__name__ ASC)`, pinned by
-  `caminhadaVinculos.indexes.test.ts`); the cursor is always the page's last link, a full page's
-  trailing produto completed by its own where-less listing and skipped on the next page; only
-  `produtos/{p}/produtolojaintegrada/{l}` counts. Per page: the links alone (`pai` ⇒ `pais`,
-  `nao-suportado` ⇒ `ns`, `vinculo-ambiguo` ⇒ `amb` per id, nothing read), ONE masked produtos
-  `getAll`, parity ⇒ `par` (no record read), ONE `lerRegistrosNoDepositoLi` per depósito (the send
-  run's reader, generalised: canonical ids by `getAll`, the join, the own-collection query, 20 at a
-  time), the plan, the never-had-stock listing only on `consultar-estoques`. Two produtos on one
-  store id meet in the snapshot ⇒ `dup` (an `x` never counts as a produto). A store kit's entry
-  carries its composition (`q`, `e`), so the kits map is written from the snapshot alone. The
-  RUN's read-path counters (`erpProdutosLidos`, `erpCanonicosAchados`/`Ausentes`, `erpJuncoes`,
-  `erpConsultasProprias`, `erpListagensSemEstoque`; the records reader's `aoContar` sink) say
-  which path each produto took — the end line carries them, for the staging measurement.
-- **The kits map** per conta, bounded and resumable (`execucao.mapa`): components in id order, one
-  batch per unit with each component's header AND shards (the 12-f reader's `completa` holds when
-  it lands), then the sweep of every header and shard of another run (listings projected to
-  `execucaoId`), then one INFO line with the kits-per-component histogram.
-- **The store phase** (`li`), per conta in `contas` order, Loja Integrada ONLY through the context
-  loader (`estrutura.test.ts` walks the task path): the read switch FIRST (off ⇒ one
-  `chamada-bloqueada` line, zero reads, the conta skipped and counted `c<idx>ChamadasDesligadas`,
-  the chain goes on); the conta's refusals skip it the same way (one WARNING). The stock list is
-  read one page per call (`lerPaginaEstoqueLi`), `limit` = `LOJA_INTEGRADA_ESTOQUE_LIMITE_PAGINA`
-  (default 100, clamped to the schema's 100; unreadable ⇒ 100 and ONE WARNING per run), read when a
-  conta's walk starts and kept in its cursor (the root's `reconcile`): a cursor started at or after
-  the run resumes at its offset, any other restarts at 0. Per row: a parent's id ⇒ counted only;
-  otherwise SEEN (`execucao.vistos`) and diffed by the plan's one rule (`diffLinhaEstoqueLi`, the
-  cap applied there): out of step on a `v` entry ⇒ a candidate `{c, i, p, d}` and ONE INFO line
-  (ids and the row's numbers) in every valve mode. A row no entry names ⇒ the page's lookups (their
-  own budget unit; no room ⇒ the page dropped whole and read again):
-  `consultaVinculosDaContaPorIdsLi` (15 ids = 30 values per stored conta form, the builder the send
-  run's duplicate probe uses, on the declared `(contaLojaIntegrada, id)` index), the produtos found
-  evaluated by the ERP phase's evaluator, none ⇒ `x` (the steady state looks nothing up); more
-  counting links found than max(50, 2% of the rows read) ⇒ the conta BLOCKED
-  (`c<idx>BloqueioForaDoSnapshot`), ONE ERROR. An unreadable row is never "no row": with a produto
-  it is seen; without one (or a readable row naming none) the conta's unseen check and `x` sweep are
-  skipped this run. After the walk, each linked entry never seen gets ONE detail GET (≤ 200 per
-  conta; 404 ⇒ `sem-linha-na-loja`, counted and sampled; a row of that product ⇒ diffed), then the
-  unseen `x` entries are dropped. 429 ⇒ a pause (checkpoint, next slice at 60 s; past
-  `MAX_PAUSAS_429_LI` the conta is skipped); 401/403 ⇒ the shared mapper parks the conta, skipped;
-  5xx, the deadline, the network, a malformed envelope, a paging stop, Firestore ⇒ a progress
-  checkpoint at the SAME seq, then the original error rethrown (the retry resumes at the failed
-  page) — on the queue's last attempt that conta is ended instead (one ERROR) and the chain goes
-  on; a DETERMINISTIC refusal of the conta's request (a 404 or another 3xx/4xx on the list, another
-  3xx/4xx on a confirmation's detail GET, a `LiConfigError`) ends that conta on EVERY attempt (one
-  ERROR `recusa-da-loja` naming the `operacao`, counted) — ONE chain serves every conta, so a
-  rethrow would stop every conta after it, every night; a refused detail id is never settled, so
-  `sem-linha-na-loja` stays unresolved (conservative); a coding bug stays loud. The candidates live
-  in the run document under a 600 000-byte budget (one per conta and store id; when full, the
-  lowest `d` goes first).
-- **The safety gate** (once, at the queue phase's start, in EVERY valve mode): a conta whose
-  `zeroPorDeposito × 100 > 5 × avaliados` — more than 5% of its evaluated children have a record
-  elsewhere and none at its depósito, which would push 0 everywhere — gets NONE of its candidates
-  enqueued: ONE ERROR `deposito-sem-registros` and, under `on`, the vinculo aviso of that NEW motivo
-  (count + sample; the web renders it). Exactly 5% passes. Held never-stocked children are not in
-  the numerator. The store phase's anomaly block (`bloqueioForaDoSnapshot`) blocks the same way.
-- **The queue phase** (`fila`): a valve not exactly `on` ⇒ NOTHING enqueued, no slot write, ONE
-  summary INFO line per conta (the per-candidate lines are the store phase's), the list cleared.
-  Under `on`: the contas read again UNCACHED (before each slice too) — a conta gone, inactive or
-  whose depósito moved since the take loses its candidates (ONE WARNING), and one re-pointed at
-  ANOTHER depósito (not left with none) is recorded for the release's re-run; the canary by the send
-  run's own `decidirAlvo`; the list SORTED once, over-advertising first. Then batches of ≤ 100 of
-  ONE kind: ONE reservation of exactly the batch's size on the global slot (`reservarSlotGlobalEstoqueLi`,
-  whose read is now MASKED to `proximoSlotMs`), each `estoque` send (`origem: reconcile`, ids only, a
-  kit's `estoqueIds` from its entry's `e`, and the run's `depositoId` for the conta) named by the RUN's window and scheduled at exactly its
-  instant (`agendadorEstoque.ts`'s header carries the naming proof; the `adiar` rule makes the
-  window unique per run). A batch that does not over-advertise reserves only instants within 12 h
-  (`ateHorizonteMs`, the slot's own horizon constant) and the rest is DEFERRED to the next night
-  (`adiadosHorizonte`); `slot-esgotado` ⇒ ONE ERROR, nothing enqueued. Enqueued (and strictly
-  refused) rows leave the list in the slice's checkpoint; a transient failure checkpoints what
-  landed and rethrows (last attempt: `naoEnfileirados`, then the end); the sweep-only valve closed ⇒
-  ONE WARNING, the list dropped.
-- **The end** (`fim`, one unit per conta): every conta read again with its root. Under `on` and a
-  valve live for the conta (`valvulaLigadaParaContaLi`: `*` or a canary entry of the conta) each
-  row raised on a count or resolved — only when OPEN — on none, clocked by the run's start:
-  `lojaIntegradaEstoqueSemErp` (held), and per motivo `lojaIntegradaEstoqueVinculo` (`ambiguo`,
-  `duplicado`, `ausente`, `estoque-ambiguo`, `deposito-sem-registros`, and `sem-linha-na-loja`, which
-  resolves only after a whole list AND a full confirmation). Otherwise ONE INFO line per non-zero row
-  (count, sample) and no aviso read. `ultimoReconcile` (the conta's counters, prefix off) and the
-  cursor cleared, in the slice's batch (through the loaded state when the slice holds it, so the
-  root is written once). A conta gone gets nothing; an inactive or re-pointed one gets no aviso.
-  Then the release: its slice first LISTS the contas once more — an active conta whose depósito is
-  not the one the run fixed, or an active conta with one that the run did not take (never a conta
-  created during the run and not written since) — and stores what it found in the release patch's
-  counters (`depositoMudouEmUs`, with the queue phase's own record); AFTER the release lands, ONE
-  full run `estoque-reconcile-redeposito-<µs>` is enqueued (a failure is one line, never a
-  rethrow). A release that landed behind an error is repaired by the retry: the same run, one `seq`
-  behind a RELEASED lease ⇒ `revisao` (ask again from the stored counter, nothing else). The reads
-  queue's one-at-a-time dispatch keeps any arm run out of the gap between the listing and the
-  release.
-- **The depósito-change arm** of `onIntegracaoLojaIntegradaChanged`: an UPDATE of a Loja Integrada
-  conta whose folded depósito becomes another one (none → D included) and the valve not `off` ⇒ ONE
-  named first slice (`estoque-reconcile-deposito-<µs of the write>`), zero reads, no read-switch
-  check (that is how the ERP side runs before the window). Never on a create, a spelling change, a
-  removal, an inactive conta. A run holding the lease refuses it; the running chain catches the
-  change itself (above): worst case the rest of that chain plus one full run. A chain released on
-  its last attempt asks only for what its counter holds, one a crash leaves to its lease's expiry
-  asks for nothing, and the change otherwise waits for the next night.
-  Sends already queued are bound to their run's depósito: the send run drops one whose conta names
-  another (`deposito-mudou`), after one read past the conta cache; within that cache's 15 minutes a
-  re-point a warm instance has not seen still sends at the old depósito (every send run's staleness).
-- **Last attempt** (a slice, its take, the `continuacao` repair): a retryable failure (Firestore,
-  Cloud Tasks, the concurrency error) releases the lease with ONE ERROR `tentativas-esgotadas`, or
-  hands off when the run is already one seq ahead (with our delay when the stored document holds
-  OUR end patch; that hand-off or the repair's failing transiently releases), or asks again for the
-  re-run when our release already landed; a take that landed behind its error is released, then
-  rethrown; coding bugs stay loud — rethrown — but release the lease first with ONE ERROR
-  `falha-nao-retentavel` (the class only), so no deterministic failure holds it for an hour. Only a
-  release that LANDED logs its ERROR and asks for the re-run its counter names; another dispatch
-  holding the run ⇒ nothing released, logged or asked. A Firestore failure of the release leaves
-  the lease to expire.
-- **Amendments to the 12-a contracts** (in `packages/schemas`): the root's `execucao`, a kit entry's
-  `q`/`e`, the walk's `concluida`; the write protocol (every per-conta write rides the run
-  document's batch and precondition — a root under its own read, a kits header or shard `set` or
-  deleted with no precondition of its own, the single lease holder's); the `revisao` decision; and
-  the stock send payload's `depositoId`, EXACTLY on `origem: reconcile` (producer and consumer are
-  one codebase, and no reconcile send existed before it). Bare schemas: both rulesets regenerate
-  with a zero diff. The
-  store phase needs no further field: whether a conta's list is complete, the confirmations made
-  and the pauses taken are the run document's per-conta counters (`c<idx>ListaCompleta`, …), which
-  the take resets with the run.
+- ⚠️ **Ids only.** A `preco` task is a strict ids-only payload
+  (`packages/schemas/src/tarefaPrecoLojaIntegrada.ts`): a price in it is refused, and the target
+  is derived when the task RUNS (`precoAlvoLi`), the merge base from a fresh deciding read just
+  before the PUT. A new payload field ships to the consumer (this functions codebase) before any
+  producer sends it.
+- ⚠️ **The ERP custo is never sent.** The ERP reads are masked to what `precoAlvoLi` reads
+  (`paiId`, `precos`, `propagatePriceToChildren`); the body's custo and `sob_consulta` are the
+  deciding read's own, echoed (`null` custo ⇒ the key is omitted; one the builder cannot echo ⇒
+  omitted with ONE WARNING; one the restore line cannot carry ⇒ `sem-restauracao`, no PUT). A
+  non-boolean `sob_consulta` is skipped BEFORE the engine, which would otherwise throw.
+- ⚠️ **One send run = at most ONE PUT, and no Firestore write on success.** Every skip comes
+  before the write context (0 credential reads, 0 store calls; the whole cost table pinned in
+  `processarPreco.test.ts`, child and root). The refusal aviso is read only on an outcome that
+  resolves it, and written only when it is open.
+- ⚠️ **No lowering unless the task may** (`baixar`): a lower full price, a lower positive
+  promotion or a lower effective price is refused (`nao-baixado`), a clear always passes, and an
+  unreadable current price is skipped — all in integer centavos against the deciding read,
+  through `decidirBaixaPrecoLi` and `precoRefletidoLi` only (no money arithmetic here).
+- ⚠️ **The generation cap.** An event-like origin is read back; a drift on generation 0 enqueues
+  ONE `deriva` (generation 1, `baixar` inherited) and generation 1 never enqueues another (one
+  ERROR; under `on` a VERIFIED drift raises `nao-refletido` without resolving first — the aviso
+  clock drops a raise behind a same-run resolve). A bulk origin has no read-back call.
+- ⚠️ **The clear's forma is an env value** (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`, read by the run
+  from `deps.ambiente`): unset or blank = `nulo`, exactly `zero` or `igual-cheio` otherwise, and
+  anything else refuses every run that passes the valve (read AFTER it, so an `off` valve never
+  reports a misspelling). `igual-cheio` is a window-only fallback, never the default.
+- ⚠️ **The queue's options are the stock queue's, exactly** (`functions/src/index.test.ts` pins
+  the equality), its export name IS `FILA_PRECO_LI` (asserted at module load), and its producer
+  root binds that queue alone (`estrutura.test.ts`).
+- ⚠️ **The lane runs the price valve at `dry-run`, never `on`**, and names no price canary
+  (`vitest.tasks.setup.ts` refuses both; `testing/guardaDaLaneDeTarefas.test.ts` reads the job
+  env itself).
+- ⚠️ **The trigger's relevance and valve read nothing** (`preco/relevanciaPrecoLi.ts`, then
+  `LOJA_INTEGRADA_MODO_PRECO`): only the produto's own `precos`, `propagatePriceToChildren` and
+  `paiId` from the payload, each tabela key through the shared fold, so float residue and a key
+  that names no tabela stop at zero reads. The custo and a new counting link are deliberately NOT
+  signals (the ERP custo is never sent; an "only link" import must not become an unreviewed mass
+  price change). It fires on EVERY ERP produto write, writes NOTHING, calls no store, and never
+  reads the produto itself, the canary or the read switch.
+- ⚠️ **The conta map** (`preco/mapaTabelasLi.ts`, cached 15 min per instance, an empty map too):
+  ACTIVE contas that name a normal tabela, intersected with the produto's anchor
+  (`integracoesComProduto`, before ∪ after, exact). A conta with no normal tabela is inert.
+- ⚠️ **A child costs at most ONE masked parent read; a root ONE family query per concerned
+  conta** (`paiId ==` and `array-contains` the conta, projected, `limit 51`, built from the
+  manual stock push's index constant on the declared `produtos (paiId, integracoesComProduto,
+  __name__)`; no new index). The echo rule: a child's price move under a parent that propagates
+  AND whose anchor names the conta enqueues NOTHING (the parent's own event owns the family).
+  `baixar` is true only for an ERP price decision (a concerned tabela, or the flag), false for a
+  parent move, which wins in a write that moves both. The clock is read inside each enqueue,
+  after every read.
+- ⚠️ **The anchor is load-bearing for price.** A counting link whose conta is missing from
+  `integracoesComProduto` makes the trigger skip that produto's price events silently: the
+  window's anchor census is the gate before `on`.
+- ⚠️ **The no-call roster** (`estrutura.test.ts`): the trigger's closure (the price producer's
+  root a leaf) reaches no context loader, park, pacer, write engine or send run — the price send
+  run banned on top — names no client and calls no `fetch`.
+- ⚠️ **`LOJA_INTEGRADA_MODO_PRECO=dry-run`, functions only, is the one value allowed before the
+  window** — decided by the owner (2026-11-27): the staging measurement path, and carried by the
+  deploy that opens operations (`preco/README.md`, "Environment and valves"). Since PR 13-f1 it
+  also makes EVERY nightly reconcile carry the price arm's ERP side, and starts the nightly even
+  with the stock valve unset ("Stock sync", the both-valve gate).
+- ⚠️ **The nightly's price arm, ERP side (PR 13-f1), calls nothing and enqueues nothing.** One
+  walk for both flows: each page's produtos read ONCE (the stock mask widened by the three price
+  fields — never the custo; a price-only read without stock), a PURE arm per priced conta
+  (`estoque/reconcile/armaPrecoErp.ts`) contained per (page, conta) by a narrow catch
+  (`TypeError`, `RangeError`, `ZodError`; a Firestore failure is never contained), the stock
+  state complete before it runs. The run's contas stay the stock list; a conta naming a normal
+  tabela at the take is priced, its tabelas FOLDED and fixed for the run in
+  `sincPrecoLojaIntegrada/{conta}`. Price counters and samples live in that root, never in the
+  run document. Each parent is read ONCE per conta per run (`pais-preco`, ≤ 300 a masked
+  `getAll`, no `snapshot/paisErp` state), every target is `precoAlvoLi` itself, and the price end
+  writes `ultimoReconcilePreco` with the RUN's tabelas and `lojaIntegradaPrecoSemErp` only under
+  `on`. A conta's stock and price ends never split across slices. Every price write is tier 1 in
+  the slice's ONE batch (create when absent, else update under the slice's own read); no
+  transaction, no new index. Every ERP slice rewrites each priced conta's WHOLE price snapshot in
+  that batch, so a commit's price documents are held to 4 MiB of Firestore's 10 MiB request limit,
+  and each one, AS STORED (by Firestore's storage formula, every map inside with its own 32
+  bytes; a root's measure adds the fields its `update` keeps, `enviadosPreco` among them),
+  to 900 000 bytes of its 1 MiB document limit (a conta past either loses its price arm for
+  the night, ONE ERROR `lote-preco-excedido` or `documento-preco-excedido`, an oversized root
+  cut to its run, tabelas and counters; the stock writes keep their commit). ⚠️ The price
+  counters, samples and `paisConcluido` live in each conta's ROOT, so a checkpoint past 400 writes
+  sends, of the price documents, only BUCKETS ahead and every price root rides its LAST batch with
+  the run document's cursor (`lotesDoCheckpointLi`): a retry after that batch failed counts no
+  page twice and skips no target (only `duplicados`, `paisLidos` and `paisAusentes` can come out
+  lower, and which contas a byte bound drops can differ). With the price valve unset the batches
+  are the stock-only ones. `estrutura.test.ts` walks its modules with the trigger's rules.
 
 ## Notification pipeline (step 3)
 
@@ -1210,7 +1110,8 @@ the store's stock list (`li`), the sends (`fila`), the avisos (`fim`).
   failure (REST, STRING codes; `functions/*` only WITH an `httpResponse`) →
   `LiTarefasTransitoriasError`; anything else rethrown untouched. The payload goes ALONE (no
   task id, no `uri`). Each root reads the env and binds the queue (`functions/src/agendador.ts`;
-  App Hosting from step 4). Fake failures with `testing/falhaDeEnfileiramento.ts`.
+  App Hosting since PR 12-h, `lib/firebase/filasLi.ts`). Fake failures with
+  `testing/falhaDeEnfileiramento.ts`.
 - The functions roots bind every read run's deps in ONE place, `functions/src/depsLeitura.ts`
   (env whole, the importer from the seam table per run). `index.ts` exports only triggers:
   any other runtime export there reads as a Cloud Function name.
@@ -1259,7 +1160,7 @@ the store's stock list (`li`), the sends (`fila`), the avisos (`fim`).
   Firestore trigger) runs that binding: `deveReconciliar(before, after)` as a zero-read cost
   filter, then `reconciliarIntFreteDaConta(getDb(), id)` — rule 7 class A inside the core, no
   event clock. Two arms: the freight doc, and (PR 12-g) the depósito-change arm, which enqueues a
-  full stock reconcile ("Stock reconcile" above); logs the id and the action with field names, never `nome` or a
+  full stock reconcile ("Stock sync" above; `estoque/reconcile/README.md`); logs the id and the action with field names, never `nome` or a
   value. `database` is the named `default` (`build.mjs` defines the id; `index.test.ts` pins
   it), `retry: true`, no `region:`, no secrets, no Loja Integrada call.
   `onIntegracaoLojaIntegradaChanged.test.ts` pins every absence offline (mocking only the
@@ -1317,7 +1218,7 @@ the store's stock list (`li`), the sends (`fila`), the avisos (`fim`).
 - A re-import keeps the `externalOptionData` keys Loja Integrada does not own (`agency`).
 - `pedidos/importarPedido.firestore.test.ts` (emulator, CI below) pins the batch.
 
-## CI (steps 3, 5, 7, 9, 12 and 20)
+## CI (steps 3, 5, 7, 9, 12, 13 and 20)
 
 - Two homes, disjoint by filename suffix. `vitest.config.ts` (`pnpm test`, in `CI test`
   of `ci.yml`, unfiltered) EXCLUDES `*.firestore.test.ts` and `*.tasks.test.ts`;
@@ -1334,7 +1235,8 @@ firebase.loja-integrada.tasks.json --only firestore,functions,tasks` (ports 8085
   deploys), then `pnpm test:tasks`. Run it locally the same way (JDK 21) with
   `FUNCTIONS_REGION` = `LOJA_INTEGRADA_TASKS_REGION`, `FIREBASE_PROJECT_ID=demo-erp`,
   `FIREBASE_DATABASE_ID=default`, `REQUIRE_EMULATOR=1`, `LOJA_INTEGRADA_CHAMADAS=off`,
-  `LOJA_INTEGRADA_MODO_RASTREIO=dry-run`, `LOJA_INTEGRADA_MODO_ESTOQUE=dry-run`.
+  `LOJA_INTEGRADA_MODO_RASTREIO=dry-run`, `LOJA_INTEGRADA_MODO_ESTOQUE=dry-run`,
+  `LOJA_INTEGRADA_MODO_PRECO=dry-run`.
   A region mismatch is the silent drop of #1108: the poll times out instead of failing.
   On Windows the Firestore JVM can outlive `emulators:exec` and keep 8085: stop it after.
 - D17 holds in the lane through TWO layers. The job env sets `LOJA_INTEGRADA_CHAMADAS: 'off'`
@@ -1401,43 +1303,56 @@ firebase.loja-integrada.tasks.json --only firestore,functions,tasks` (ports 8085
   identity that the remove is handed the closure that shared read built for its produto and
   conta: `lib/lojaIntegrada/produtos/integracoesComProdutoLi.test.ts`); the emulator case shows only
   that the real guarded write runs and that losing the last counting link removes the conta.
-- Since step 12 (PR 12-e) `lib/lojaIntegrada/estoque/processarEstoque.tasks.test.ts` runs the
-  stock send run IN PROCESS (valve, canary and read switch on as PARAMETERS, a scripted store):
-  the real queries (both depósito ref forms, the any-depósito listing, the collection-group
-  duplicate probe) and the `deriva` follow-up through the real producer root. It keeps the
-  anchor trigger's rules above. The DISPATCHED follow-up passes the stock valve (`dry-run` in the
-  lane since PR 12-f) and stops at its write context (the read switch off): that hop has no
-  Firestore-observable outcome by design.
-- Since PR 12-f the STOCK trigger (`onEstoqueLojaIntegrada`) fires on EVERY suite's
-  `produtos/*/estoques/*` writes, and at the lane's `dry-run` stock valve it may enqueue send runs
-  (which write nothing) and, for a seeded kits header, a fan-out (whose one write is the slot
-  document). So a suite that writes stock records uses produtos no other suite seeds, never moves a
-  record from positive to 0 under a sharded or over-ceiling header nor creates a CANONICAL record
-  below that header's `qMax` (its before-side is unknown, so it fires), deletes its kits map before
-  its records, and wipes `reconcileEstoqueLojaIntegrada/atual` (awaiting the fan-out's write when it
-  caused one). `lib/lojaIntegrada/estoque/gatilhoEstoque.tasks.test.ts` drives the trigger's work IN
-  PROCESS (the deployed trigger's depósito map is a 15-minute cache in the emulator's worker,
-  warmed by whichever suite writes first) through the real producer root, and observes the
-  DISPATCHED fan-out through its slot write, read back raw and checked exactly.
-- Since PR 12-g the RECONCILE shares the lane in two ways. The conta trigger's depósito arm fires on
-  an UPDATE that moves an LI conta's depósito (never on a create: every suite that seeds a conta
-  with a depósito does so by a create), and its dispatched run walks every link and conta in the
-  emulator; and the run document `reconcileEstoqueLojaIntegrada/atual` is the one the kit fan-out
-  writes its slot on. `lib/lojaIntegrada/estoque/reconcile/reconcileEstoque.tasks.test.ts` runs the
-  chain IN PROCESS (the real key walk, joins, snapshot and kits map, the store's list through a
-  scripted fetch with `ambiente` `on` as a PARAMETER, the sends through the real stock producer
-  root, its hand-offs recorded so no deployed dispatch drives the same lease), and observes one
-  DISPATCHED depósito-arm run through the run document. It asserts `run.contas` is exactly its own
-  conta, and wipes the run document before AND after each case; its teardown deletes the conta's
-  sync documents first, then links (anchor awaited), records, produtos, contas, avisos.
+- Since step 12 three stock suites share the lane — `estoque/processarEstoque.tasks.test.ts`,
+  `estoque/gatilhoEstoque.tasks.test.ts` and `estoque/reconcile/reconcileEstoque.tasks.test.ts` —
+  each driving its work IN PROCESS (`ambiente` `on` only as a PARAMETER; a DISPATCHED send run
+  stops at its write context). At the lane's `dry-run` stock valve the STOCK trigger fires on every
+  suite's `produtos/*/estoques/*` writes, and the conta trigger's depósito arm on an UPDATE that
+  moves a Loja Integrada conta's depósito. So a suite that writes stock records or contas follows
+  `lib/lojaIntegrada/estoque/README.md` ("The emulator lane"): produtos and contas no other suite
+  seeds, contas seeded by a create, no positive → 0 move or canonical create below `qMax` under a
+  sharded or over-ceiling kits header, its kits map deleted before its records, and — when it seeds
+  a kits header, moves a depósito or asserts on the run document — the run document
+  `reconcileEstoqueLojaIntegrada/atual` wiped before and after each case (awaiting the slot write a
+  fan-out it caused makes).
+- Since step 13 (PR 13-d) the price suite `preco/processarPreco.tasks.test.ts` shares the lane: one
+  price send run IN PROCESS (`ambiente` `on` only as a PARAMETER) against a scripted store, its
+  real masked reads, the links listing and the collection-group duplicate probe, and its one
+  `deriva` follow-up through the real producer root onto `filaPrecoLojaIntegrada`. The lane's
+  `dry-run` price valve lets that dispatched follow-up run its ERP reads and stop at its write
+  context, writing nothing. It seeds its conta by a create, its own produtos and links (the
+  anchor rules above) and no stock record.
+- Since step 13 (PR 13-e) the PRICE trigger fires on EVERY suite's `produtos/*` writes (the
+  anchor's own array writes included). Its relevance gate stops a create, a delete and an update
+  that moves no price field at zero reads; past it, at the lane's `dry-run`, it may enqueue send
+  runs (which write nothing), and only for a produto whose anchor names an ACTIVE conta with a
+  NORMAL tabela. So a suite that writes produtos seeds them by a CREATE and never updates
+  `precos`, `propagatePriceToChildren` or `paiId` on a produto anchored to a conta with a normal
+  tabela; only the price suites (the two above and, since PR 13-f1, the reconcile's below) seed
+  such a conta, under ids no other suite uses (`vitest.tasks.config.ts`). The trigger's own suite,
+  `preco/gatilhoPreco.tasks.test.ts`, drives its work IN PROCESS (the map's cache reset per case,
+  each event's before and after handed in): the real conta-map query, the masked parent read, the
+  family query and the enqueues through the real price producer root.
+- Since step 13 (PR 13-f1) the daily reconcile carries the PRICE arm, and at the lane's `dry-run`
+  price valve every DISPATCHED reconcile run (the stock suite's depósito-arm case) prices each of
+  its contas that names a normal tabela. `estoque/reconcile/reconcilePreco.tasks.test.ts` drives it
+  IN PROCESS (the valves as PARAMETERS, the hand-offs recorded, a Proxy recording each `getAll`'s
+  field mask and the fields the server answered): a price-only run (the walk through the price
+  mask, every bucket and the price root on the server, the parents' one masked read, the targets,
+  `ultimoReconcilePreco`, no stock document) and a run carrying both arms (the union mask). Its
+  conta has a depósito AND a normal tabela, created by a create and deleted at its teardown (so the
+  stock suite's exact `run.contas` holds); it wipes the run document and the price slot
+  `reconcileEstoqueLojaIntegrada/slot-preco` before and after each case and deletes its price
+  documents first (`vitest.tasks.config.ts`, the seventh rule set).
 - The lane cannot prove: Cloud Scheduler firing (`onSchedule` is ignored),
   `scheduleDelaySeconds` and `scheduleTime` (firebase-tools#8254), index declarations, rules,
   that the emulator honours `maxConcurrentDispatches` or the instance limits, named-task dedup
   (the emulator accepts a named enqueue; a duplicate's answer is not asserted), Eventarc
-  ordering or redelivery, the stock queue's dispatch of a SEND run (above; the fan-out's dispatch
-  is observed), the deployed stock trigger end to end or its gate order and costs (pinned offline,
-  `gatilhoEstoque.test.ts`), or a trigger's `database` binding (pinned offline in
-  `functions/src/index.test.ts`).
+  ordering or redelivery, the stock and price queues' dispatch of a SEND run (above; the
+  fan-out's dispatch is observed), the deployed stock trigger end to end or its gate order and costs (pinned offline,
+  `gatilhoEstoque.test.ts`), the deployed price trigger end to end or its gate order and costs
+  (pinned offline, `gatilhoPreco.test.ts` and `functions/src/onPrecoLojaIntegrada.test.ts`), or a
+  trigger's `database` binding (pinned offline in `functions/src/index.test.ts`).
 
 ## Config
 

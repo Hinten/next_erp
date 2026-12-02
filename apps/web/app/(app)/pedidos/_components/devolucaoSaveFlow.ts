@@ -9,8 +9,9 @@
  *  - dialog 3 (emitir NF-e) is skipped when the devolução operação can't emit
  *    (legacy showed it even when useless) — a warning explains why;
  *  - dialog 3 is also skipped while an item lacks its reference to the origin
- *    NF-e's line (VC02-14, #1683): SEFAZ would refuse that emission with 321,
- *    so the warning sends the operator to the devolução's Fiscal tab instead;
+ *    NF-e's line (#1683): the emission pre-flight would refuse it (SEFAZ's 321,
+ *    VC02-14, for a missing reference; this ERP's policy for a missing
+ *    `nItem`), so the warning sends the operator to the devolução's Fiscal tab;
  *  - declining dialog 1 falls through to the PLAIN create (no devolução),
  *    with the troca incidentes still firing afterwards.
  */

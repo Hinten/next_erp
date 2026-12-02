@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
-import { outerRefSchema } from '../../shared/outerRef';
+import { faixaPrecoAmazonSchema } from '../../precoAmazon';
+import { contaIdFromRef, outerRefSchema } from '../../shared/outerRef';
 import { millisSinceEpoch } from '../../shared/datetime';
 
 /**
@@ -103,64 +104,132 @@ function inteiroSeguro() {
 }
 
 /**
- * The last stock outcome of ONE link doc (Amazon step 12) — a field of its own,
- * apart from the legacy `issues`, so the stock and price flows and their three
- * sources (the patch answer, a feed report, the read-back) never overwrite each
- * other.
+ * The value field of one flow's stored outcome: its name, its schema (never
+ * nullable: the factory adds the `null` a feed stores) and the two pt-BR
+ * coherence messages, so each flow's refusals name its own field.
+ */
+export interface ValorDoEnvioGuardadoListingAmazon<C extends string, V extends z.ZodType> {
+  /** The field's name: what a patch sent (`quantidade`, `oferta`). */
+  readonly campo: C;
+  /** What a patch sent, as stored. */
+  readonly schema: V;
+  /** The refusal of a feed outcome that carries the value. */
+  readonly mensagemNoFeed: string;
+  /** The refusal of a patch outcome without it. */
+  readonly mensagemSemValorNoPatch: string;
+}
+
+/** The fields every flow's stored outcome shares, as its coherence check reads them. */
+interface CamposComunsEnvioGuardadoListingAmazon {
+  readonly via: ViaEnvioEstoqueAmazon;
+  readonly resultado: ResultadoEnvioEstoqueAmazon;
+  readonly submissionId: string | null;
+  readonly feedId: string | null;
+  readonly problemas: readonly unknown[];
+}
+
+/**
+ * THE ONE factory of a listings flow's last outcome on a link doc (Amazon steps
+ * 12 and 13) — a field of its own per flow, apart from the legacy `issues`, so
+ * the stock and price flows and their sources (the patch answer, a feed report,
+ * the read-back) never overwrite each other. Every flow's outcome is:
  *
+ *  - `via` — one `patchListingsItem`, or one `JSON_LISTINGS_FEED`;
  *  - `emMs` — OUR submission instant, in ms (a patch: right before the PATCH; a
  *    feed: right before `createFeed`). It is the field's watermark: a writer
  *    replaces a stored outcome only with a STRICTLY newer `emMs` (equal keeps
  *    the stored), so a feed report arriving hours later never overwrites a
- *    later patch's outcome.
- *  - `quantidade` — the quantity a PATCH carried; `null` for a feed, whose
- *    quantities live only inside its never-stored document.
+ *    later patch's outcome;
+ *  - the flow's VALUE field (`valor.campo`) — what a PATCH carried; `null` for a
+ *    feed, whose values live only inside its never-stored document;
+ *  - `resultado` — what Amazon answered;
  *  - `submissionId` — Amazon's id of a patch submission (null when its answer
  *    carried none, and always for `incerto`); `feedId` — the feed's (a feed
- *    only).
+ *    only);
  *  - `problemas` — Amazon's issues for this SKU, at most
  *    {@link MAX_PROBLEMAS_ENVIO_ESTOQUE_AMAZON}.
  *
- * The coherence between `via`, `resultado` and the ids is checked here, on the
- * nested object, so the link schema itself carries no top-level refinement.
+ * The coherence between `via`, the value, `resultado` and the ids is checked
+ * here, on the nested object, so the link schema itself carries no top-level
+ * refinement. The `via`/`resultado` vocabularies are the stock flow's, shared
+ * by every flow under their first names.
  */
-export const envioEstoqueAmazonSchema = z
-  .object({
-    via: viaEnvioEstoqueAmazonSchema,
-    /** ms — our submission instant: the watermark (above). */
-    emMs: inteiroSeguro(),
-    /** The quantity a patch sent; null for a feed. */
-    quantidade: inteiroSeguro().nullable(),
-    resultado: resultadoEnvioEstoqueAmazonSchema,
-    submissionId: z.string().min(1).nullable().default(null),
-    /** The feed record's own grammar: a feed outcome names a feed the record can name. */
-    feedId: z.string().regex(FEED_ID_REGISTRO_AMAZON_REGEX).nullable().default(null),
-    problemas: z
-      .array(amazonIssueWireSchema)
-      .max(MAX_PROBLEMAS_ENVIO_ESTOQUE_AMAZON)
-      .default(() => []),
-  })
-  .superRefine((envio, ctx) => {
-    const recusar = (path: string, message: string) => {
-      ctx.addIssue({ code: 'custom', path: [path], message });
-    };
-    if (envio.via === VIA_ENVIO_ESTOQUE_AMAZON.feed) {
-      if (envio.quantidade !== null) recusar('quantidade', 'um feed não guarda quantidade');
-      if (envio.feedId === null) recusar('feedId', 'um resultado de feed precisa do feedId');
-      if (envio.submissionId !== null) recusar('submissionId', 'um feed não tem submissionId');
-      if (envio.resultado === RESULTADO_ENVIO_ESTOQUE_AMAZON.incerto) {
-        recusar('resultado', 'só um patch pode ficar incerto');
+export function envioGuardadoListingAmazonSchema<C extends string, V extends z.ZodType>(
+  valor: ValorDoEnvioGuardadoListingAmazon<C, V>,
+) {
+  const campoDoValor = { [valor.campo]: valor.schema.nullable() } as {
+    [K in C]: z.ZodNullable<V>;
+  };
+  return z
+    .object({
+      via: viaEnvioEstoqueAmazonSchema,
+      /** ms — our submission instant: the watermark (above). */
+      emMs: inteiroSeguro(),
+      ...campoDoValor,
+      resultado: resultadoEnvioEstoqueAmazonSchema,
+      submissionId: z.string().min(1).nullable().default(null),
+      /** The feed record's own grammar: a feed outcome names a feed the record can name. */
+      feedId: z.string().regex(FEED_ID_REGISTRO_AMAZON_REGEX).nullable().default(null),
+      problemas: z
+        .array(amazonIssueWireSchema)
+        .max(MAX_PROBLEMAS_ENVIO_ESTOQUE_AMAZON)
+        .default(() => []),
+    })
+    .superRefine((saida, ctx) => {
+      // The output's type is generic in the value field's name, which the
+      // compiler cannot index: the coherence reads the shared fields by name.
+      const envio = saida as unknown as CamposComunsEnvioGuardadoListingAmazon;
+      const recusar = (path: string, message: string) => {
+        ctx.addIssue({ code: 'custom', path: [path], message });
+      };
+      const valorEnviado: unknown = Reflect.get(envio, valor.campo);
+      if (envio.via === VIA_ENVIO_ESTOQUE_AMAZON.feed) {
+        if (valorEnviado !== null) recusar(valor.campo, valor.mensagemNoFeed);
+        if (envio.feedId === null) recusar('feedId', 'um resultado de feed precisa do feedId');
+        if (envio.submissionId !== null) recusar('submissionId', 'um feed não tem submissionId');
+        if (envio.resultado === RESULTADO_ENVIO_ESTOQUE_AMAZON.incerto) {
+          recusar('resultado', 'só um patch pode ficar incerto');
+        }
+        return;
       }
-      return;
-    }
-    if (envio.quantidade === null) recusar('quantidade', 'um patch guarda a quantidade enviada');
-    if (envio.feedId !== null) recusar('feedId', 'um patch não tem feedId');
-    if (envio.resultado === RESULTADO_ENVIO_ESTOQUE_AMAZON.incerto) {
-      if (envio.submissionId !== null) recusar('submissionId', 'um patch incerto não tem resposta');
-      if (envio.problemas.length > 0) recusar('problemas', 'um patch incerto não tem resposta');
-    }
-  });
+      if (valorEnviado === null) recusar(valor.campo, valor.mensagemSemValorNoPatch);
+      if (envio.feedId !== null) recusar('feedId', 'um patch não tem feedId');
+      if (envio.resultado === RESULTADO_ENVIO_ESTOQUE_AMAZON.incerto) {
+        if (envio.submissionId !== null) {
+          recusar('submissionId', 'um patch incerto não tem resposta');
+        }
+        if (envio.problemas.length > 0) recusar('problemas', 'um patch incerto não tem resposta');
+      }
+    });
+}
+
+/**
+ * The last stock outcome of ONE link doc (Amazon step 12), built by
+ * {@link envioGuardadoListingAmazonSchema}: its value is `quantidade`, the
+ * quantity a PATCH carried.
+ */
+export const envioEstoqueAmazonSchema = envioGuardadoListingAmazonSchema({
+  campo: 'quantidade',
+  schema: inteiroSeguro(),
+  mensagemNoFeed: 'um feed não guarda quantidade',
+  mensagemSemValorNoPatch: 'um patch guarda a quantidade enviada',
+});
 export type EnvioEstoqueAmazon = z.infer<typeof envioEstoqueAmazonSchema>;
+
+/**
+ * The last price outcome of ONE link doc (Amazon step 13), built by
+ * {@link envioGuardadoListingAmazonSchema}: its value is `oferta`, the faixa a
+ * PATCH sent (`{ base, minimo, maximo }`, `../../precoAmazon.ts`). An
+ * `incerto` patch is the record a price task writes BEFORE its PATCH, so a
+ * PATCH whose answer is lost still reads as a recent send.
+ */
+export const envioPrecoAmazonSchema = envioGuardadoListingAmazonSchema({
+  campo: 'oferta',
+  schema: faixaPrecoAmazonSchema,
+  mensagemNoFeed: 'um feed não guarda oferta',
+  mensagemSemValorNoPatch: 'um patch guarda a oferta enviada',
+});
+export type EnvioPrecoAmazon = z.infer<typeof envioPrecoAmazonSchema>;
 
 /** `produtos/{id}/prodAmazon/{docId}` — the Amazon listing link doc. */
 export const produtoAmazonLinkSchema = z
@@ -183,6 +252,8 @@ export const produtoAmazonLinkSchema = z
     retrySubmitDate: millisSinceEpoch().nullable().default(null),
     // The last stock outcome (Amazon step 12); null on every link it never reached.
     envioEstoqueAmazon: envioEstoqueAmazonSchema.nullable().default(null),
+    // The last price outcome (Amazon step 13); null on every link it never reached.
+    envioPrecoAmazon: envioPrecoAmazonSchema.nullable().default(null),
   })
   .passthrough();
 export type ProdutoAmazonLink = z.infer<typeof produtoAmazonLinkSchema>;
@@ -206,6 +277,85 @@ export type ProdutoAmazonLink = z.infer<typeof produtoAmazonLinkSchema>;
  * build here rather than leaving the index pointing at a field no doc has.
  */
 export const CAMPOS_INDICE_VINCULO_AMAZON = [
+  'contaAmazonOuterRef',
+  'sku',
+] as const satisfies ReadonlyArray<keyof typeof produtoAmazonLinkSchema.shape>;
+
+/* -------------------------------------------------------------------------- */
+/*        The integracoesComProduto anchor's readers (Amazon step 9b)          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The two pure readers the `integracoesComProduto` anchor decides with (Amazon
+ * step 9b): the trigger's payload plan and its survivor reads
+ * (`apps/amazon/lib/amazon/ancora/integracoesComProdutoAmazon.ts`) read this
+ * one copy, always as a pair. They live beside the schema because a pure
+ * reader of a stored link is a schema rule, and any later caller that cannot
+ * import an app needs the identical answer.
+ *
+ * Counts = the backends' own reach (`skusDaConta`): no status field gates a
+ * send (`vinculoListing.ts`), and status fields move on write-backs, so
+ * reading one would put every write-back on a read path. The conta reader
+ * folds more ref forms than the backends' exact pair; that is over-inclusion,
+ * the visible direction. The doc id is never read.
+ */
+
+/**
+ * The integração doc id a stored `prodAmazon` link belongs to, or `null`: the
+ * anchor's CONTA reader, `contaIdFromRef` over `contaAmazonOuterRef` and no
+ * other field.
+ *
+ * ⚠️ **The FIELD is the decision.** Mercado Livre's `contaOuterRef` and the
+ * `int_frete` back-ref `contaAmazonContaFreteAmazonOuterRef` are one
+ * identifier away and compile. Read here, either answers `null` for every
+ * Amazon link, so both sides of the anchor plan's comparison are `null`, the
+ * zero-cost fast path swallows every write and the trigger does nothing,
+ * silently.
+ *
+ * Total and non-throwing over a raw document, because `contaIdFromRef` is.
+ *
+ * Equal (⇒ `'C1'`): `'documents/integracao/C1'` ≡ `'integracao/C1'`. Equal as
+ * over-inclusion (the backends' exact pair refuses them): a leading, trailing
+ * or doubled slash, and a nested `'produtos/P/integracao/C1'`. Distinct:
+ * `'documents/integracao/c1'` ⇒ `'c1'` and `'documents/Integracao/C1'` ⇒
+ * `null` (no case fold); `'integracao/C1 '` ⇒ `'C1 '` and a leading space ⇒
+ * `null` (no trim); another collection's ref, a bare id, `''`, `null`, a
+ * number and a doc carrying ONLY another channel's conta field ⇒ `null`. The
+ * fold scope is `contaIdFromRef`'s exactly, which the suite pins.
+ */
+export function contaDoLinkAmazon(link: Record<string, unknown>): string | null {
+  return contaIdFromRef(link.contaAmazonOuterRef);
+}
+
+/**
+ * The anchor's COUNTS predicate: does this stored link keep its conta in the
+ * produto's `integracoesComProduto`? Yes when it is a plain object whose `sku`
+ * is a non-empty string, which is exactly the SKU test of `skusDaConta` (a
+ * `sku` of one space reaches the backends, so it counts here). No status field
+ * is read: `asin`, `listingStatus`, `submitStatus`, `issues`,
+ * `marketplaceIds` and the step-12/13 outcomes move no membership. The conta
+ * is not read either: {@link contaDoLinkAmazon} reads it from the same doc.
+ *
+ * Total and non-throwing: anything that is not a plain object counts nothing.
+ *
+ * Equal (counts): `{ sku: 'X' }`, the same with `asin: null`, with every
+ * status field null or empty, with `submitStatus: 'INVALID'`, and
+ * `{ sku: ' ' }`. Distinct (does not count): `{ sku: '' }`, no `sku`,
+ * `{ sku: null }`, `{ sku: 123 }`, `{ sku: ['X'] }`.
+ */
+export function vinculoAmazonConta(link: unknown): boolean {
+  if (typeof link !== 'object' || link === null || Array.isArray(link)) return false;
+  const sku = (link as Record<string, unknown>).sku;
+  return typeof sku === 'string' && sku !== '';
+}
+
+/**
+ * The fields the two readers above read, and nothing else: the projection of
+ * the anchor's survivor reads, so a link partition listed through
+ * `.select(...)` decides exactly as the whole doc would. Typed against the
+ * schema's own keys.
+ */
+export const CAMPOS_VINCULO_ANCORA_AMAZON = [
   'contaAmazonOuterRef',
   'sku',
 ] as const satisfies ReadonlyArray<keyof typeof produtoAmazonLinkSchema.shape>;

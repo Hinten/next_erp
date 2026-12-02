@@ -8,6 +8,16 @@
       "scope": "COLLECTION"
     },
     {
+      "script": "2026-06-pedido-pagamento-micros",
+      "collection": "pagamento",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-06-pedido-pagamento-micros",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
       "script": "2026-08-conversa-cliente-outer-ref",
       "collection": "clientes",
       "scope": "COLLECTION"
@@ -16,11 +26,6 @@
     {
       "script": "2026-08-deposito-outer-ref",
       "collection": "estoques",
-      "scope": "COLLECTION_GROUP"
-    },
-    {
-      "script": "2026-08-deposito-outer-ref",
-      "collection": "historicoEstoque",
       "scope": "COLLECTION_GROUP"
     },
     { "script": "2026-08-deposito-outer-ref", "collection": "integracao", "scope": "COLLECTION" },
@@ -56,14 +61,19 @@
     },
     {
       "script": "2026-08-ml-lastmarketplaceupdate",
-      "collection": "pedidos",
-      "scope": "COLLECTION"
+      "collection": "orderML",
+      "scope": "COLLECTION_GROUP"
     },
     { "script": "2026-08-ml-pedido-pago-audit", "collection": "pedidos", "scope": "COLLECTION" },
     { "script": "2026-08-ml-precos-ghost-keys", "collection": "produtos", "scope": "COLLECTION" },
     {
       "script": "2026-08-produto-ultima-modificacao",
       "collection": "produtos",
+      "scope": "COLLECTION"
+    },
+    {
+      "script": "2026-08-produto-ultima-modificacao",
+      "collection": "clientes",
       "scope": "COLLECTION"
     },
     { "script": "2026-08-telefone-e164", "collection": "clientes", "scope": "COLLECTION_GROUP" },
@@ -91,12 +101,6 @@
       "collection": "integracao",
       "scope": "COLLECTION"
     },
-    {
-      "script": "2026-09-whatsapp-contato-cliente",
-      "collection": "usuarios",
-      "scope": "COLLECTION"
-    },
-    { "script": "2026-09-whatsapp-contato-cliente", "collection": "user", "scope": "COLLECTION" },
     {
       "script": "2026-09-whatsapp-contato-cliente",
       "collection": "whatsappConversas",

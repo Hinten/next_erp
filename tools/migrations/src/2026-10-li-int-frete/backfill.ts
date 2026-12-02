@@ -77,7 +77,7 @@ const run = executarAdocao(adocaoLojaIntegrada, {
 });
 
 if (isMainModule(import.meta.url)) {
-  await runMigration(NOME_DA_PASSAGEM, run);
+  await runMigration(NOME_DA_PASSAGEM, run, process.argv.slice(2), { reportOnly: true });
 }
 
 export { run };

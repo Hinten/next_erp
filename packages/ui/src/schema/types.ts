@@ -45,6 +45,11 @@ export interface FieldDescriptor {
   dateUnit?: 'ms' | 'us';
   /** Collection name for references (parsed from describe JSON). */
   referenceCollection?: string;
+  /**
+   * The value of the field's outermost `.default()`, present only when one is
+   * declared. Read by `buildEmptyDefaults` for booleans.
+   */
+  defaultValue?: unknown;
   /** Original Zod type (unwrapped — not the optional/nullable wrapper). */
   zodType: ZodTypeAny;
 }

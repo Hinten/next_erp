@@ -1,19 +1,39 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { once } from 'node:events';
 import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { finished } from 'node:stream/promises';
 import {
   FieldPath,
   FieldValue,
   Timestamp,
-  type DocumentReference,
+  type DocumentSnapshot,
   type Firestore,
+  type Query,
   type QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
 import { migrationDb } from '../admin';
 import { isMainModule, MigrationArgError, parseArgs, type MigrationArgs } from '../runner';
 import { decodeFirestore, encodeFirestore } from './codec';
-import { executePlan, validatePlan, verifyPlan, type MigrationStore } from './execute';
+import {
+  executePlan,
+  validatePlan,
+  verifyPlan,
+  type MigrationStore,
+  type StoredDocument,
+} from './execute';
+import { ManifestReader, manifestLines } from './manifest';
 import {
   fingerprint,
+  fingerprintStreamed,
   planWhatsappMigration,
   WhatsappMigrationError,
   type MigrationDecisions,
@@ -21,6 +41,13 @@ import {
   type SourceDocument,
   type WhatsappMigrationPlan,
 } from './transform';
+import {
+  camposProjetados,
+  readChunked,
+  unknownDescendantPaths,
+  walkTrees,
+  type TreeIo,
+} from './walk';
 
 interface Options extends MigrationArgs {
   manifest?: string;
@@ -57,7 +84,10 @@ export function parseWhatsappArgs(argv: string[]): Options {
     throw new MigrationArgError('--manifest is required for apply/verify/finalize');
   if (parsed.apply && !writersStopped)
     throw new MigrationArgError('--apply requires --writers-stopped after the operational freeze');
-  if (finalize && !parsed.apply) throw new MigrationArgError('--finalize requires --apply');
+  // `--verify --finalize` is the read-only "every origin is gone" check (finding
+  // #40); without --verify, finalize still only exists as part of an apply.
+  if (finalize && !parsed.apply && !verify)
+    throw new MigrationArgError('--finalize requires --apply (or --verify to check it)');
   if (verify && parsed.apply)
     throw new MigrationArgError('--verify and --apply are separate operations');
   if (manifest && decisions)
@@ -71,60 +101,121 @@ export function parseWhatsappArgs(argv: string[]): Options {
 
 const PAGE_SIZE = 300;
 
-/** listDocuments also finds missing parents carrying legacy orphan subcollections. */
-async function walkDocument(ref: DocumentReference): Promise<SourceDocument[]> {
-  const out: SourceDocument[] = [];
-  const snap = await ref.get();
-  if (snap.exists) out.push({ path: ref.path, data: encodeFirestore(snap.data()) as Raw });
-  for (const collection of await ref.listCollections()) {
-    for (const child of await collection.listDocuments()) out.push(...(await walkDocument(child)));
-  }
-  return out;
-}
+/**
+ * Root collections read in full by key. `usuarios` and `user` are deliberately
+ * absent (finding #39): the transform only parses ids out of the
+ * `usarioOuterRef`/`userCliente` ref STRINGS and never looks either document up,
+ * so walking them only fed a drift check that guarded no decision.
+ */
+const ROOT_COLLECTIONS = [
+  'clientes',
+  'integracao',
+  'whatsappConversas',
+  'whatsappIdentidades',
+  'whatsappMensagens',
+] as const;
+/** Walked document by document, because legacy missing parents carry subtrees. */
+const TREE_COLLECTIONS = ['chat', 'whatsappConversaAliases'] as const;
+
+const encodeSnapshot = (snap: DocumentSnapshot): Raw => encodeFirestore(snap.data() ?? {}) as Raw;
 
 async function readRoot(db: Firestore, name: string): Promise<SourceDocument[]> {
   const out: SourceDocument[] = [];
+  const collection = db.collection(name);
+  const fields = camposProjetados(`${name}/_`);
+  // A projection before the key order keeps the same walk (and its index).
+  const base: Query = fields ? collection.select(...fields) : collection;
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
-    let query = db.collection(name).orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
+    let query = base.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
     if (cursor) query = query.startAfter(cursor);
     const page = await query.get();
-    for (const doc of page.docs)
-      out.push({ path: doc.ref.path, data: encodeFirestore(doc.data()) as Raw });
+    for (const doc of page.docs) out.push({ path: doc.ref.path, data: encodeSnapshot(doc) });
     if (page.size < PAGE_SIZE) return out;
     cursor = page.docs.at(-1);
   }
 }
 
+/**
+ * One getAll for ≤ READ_CHUNK paths, aligned with the input. `integracao` roots
+ * go through a `tipo` field mask (finding #37): `DocumentReference.get()` takes
+ * no mask, getAll does.
+ */
+async function getAllAligned(
+  db: Firestore,
+  paths: readonly string[],
+): Promise<Array<DocumentSnapshot | null>> {
+  const out: Array<DocumentSnapshot | null> = paths.map(() => null);
+  const plain: number[] = [];
+  const masked = new Map<string, number[]>();
+  paths.forEach((path, i) => {
+    const fields = camposProjetados(path);
+    if (!fields) return plain.push(i);
+    const key = fields.join(',');
+    const group = masked.get(key);
+    if (group) group.push(i);
+    else masked.set(key, [i]);
+  });
+  const fill = (indexes: number[], snaps: DocumentSnapshot[]): void => {
+    if (snaps.length !== indexes.length)
+      throw new WhatsappMigrationError('getAll devolveu um número inesperado de documentos');
+    indexes.forEach((index, k) => {
+      const snap = snaps[k]!;
+      if (snap.ref.path !== paths[index])
+        throw new WhatsappMigrationError(`getAll fora de ordem: ${snap.ref.path}`);
+      out[index] = snap;
+    });
+  };
+  if (plain.length) fill(plain, await db.getAll(...plain.map((i) => db.doc(paths[i]!))));
+  for (const indexes of masked.values()) {
+    const fields = camposProjetados(paths[indexes[0]!]!)!;
+    fill(
+      indexes,
+      await db.getAll(...indexes.map((i) => db.doc(paths[i]!)), { fieldMask: [...fields] }),
+    );
+  }
+  return out;
+}
+
+/** Firestore adapter for the pooled walker: no all-descendants query, ever. */
+function firestoreTreeIo(db: Firestore): TreeIo {
+  return {
+    children: async (path) => {
+      const out: string[] = [];
+      const lists = await Promise.all(
+        (await db.doc(path).listCollections()).map((c) => c.listDocuments()),
+      );
+      for (const list of lists) for (const child of list) out.push(child.path);
+      return out;
+    },
+    read: async (paths) =>
+      (await getAllAligned(db, paths)).map((snap) => (snap?.exists ? encodeSnapshot(snap) : null)),
+  };
+}
+
 /** Deliberately restricted roots: never walk integration credential subcollections. */
 export async function inventory(db: Firestore): Promise<SourceDocument[]> {
   const out: SourceDocument[] = [];
-  for (const root of [
-    'clientes',
-    'integracao',
-    'usuarios',
-    'user',
-    'whatsappConversas',
-    'whatsappIdentidades',
-    'whatsappMensagens',
-  ]) {
-    out.push(...(await readRoot(db, root)));
-  }
-  for (const root of ['chat', 'whatsappConversaAliases']) {
-    for (const ref of await db.collection(root).listDocuments())
-      out.push(...(await walkDocument(ref)));
-  }
+  // Loops, never `out.push(...array)`: one call argument per element overflows
+  // the stack past ~10^5 documents.
+  for (const root of ROOT_COLLECTIONS) for (const doc of await readRoot(db, root)) out.push(doc);
+  const treeRoots: string[] = [];
+  for (const root of TREE_COLLECTIONS)
+    for (const ref of await db.collection(root).listDocuments()) treeRoots.push(ref.path);
+  for (const doc of await walkTrees(treeRoots, firestoreTreeIo(db))) out.push(doc);
   return out.sort((a, b) => a.path.localeCompare(b.path, 'en'));
 }
 
 export function firestoreStore(db: Firestore): MigrationStore {
+  const readMany = (paths: readonly string[]): Promise<Array<StoredDocument | null>> =>
+    readChunked(paths, async (chunk) =>
+      (await getAllAligned(db, chunk)).map((snap) =>
+        snap?.exists ? { data: encodeSnapshot(snap), version: snap.updateTime } : null,
+      ),
+    );
   return {
-    read: async (path) => {
-      const snap = await db.doc(path).get();
-      return snap.exists
-        ? { data: encodeFirestore(snap.data()) as Raw, version: snap.updateTime }
-        : null;
-    },
+    read: async (path) => (await readMany([path]))[0] ?? null,
+    readMany,
     create: async (path, data) => {
       await db.doc(path).create(decodeFirestore(data, db) as Raw);
     },
@@ -154,25 +245,42 @@ export function firestoreStore(db: Firestore): MigrationStore {
         throw new WhatsappMigrationError('Precondição updateTime ausente');
       await db.doc(path).delete({ lastUpdateTime: version });
     },
-    descendantPaths: async (root) =>
-      (await walkDocument(db.doc(root))).map((d) => d.path).filter((p) => p !== root),
+    unknownDescendants: (roots, known) => unknownDescendantPaths(roots, known, firestoreTreeIo(db)),
   };
 }
 
-interface ManifestEnvelope {
-  fingerprint: string;
-  plan: WhatsappMigrationPlan;
+/** JSONL, one record per line, never one whole-plan string (finding #36). */
+export async function writeManifest(
+  path: string,
+  plan: WhatsappMigrationPlan,
+  planFingerprint: string,
+): Promise<void> {
+  const stream = createWriteStream(path, { flags: 'wx', encoding: 'utf8' });
+  for (const line of manifestLines(plan, planFingerprint))
+    if (!stream.write(`${line}\n`)) await once(stream, 'drain');
+  stream.end();
+  await finished(stream);
 }
 
-export function readManifest(path: string, projectId: string): WhatsappMigrationPlan {
-  const parsed = JSON.parse(readFileSync(path, 'utf8')) as ManifestEnvelope;
-  if (!parsed.plan || parsed.fingerprint !== fingerprint(parsed.plan)) {
+export async function readManifest(
+  path: string,
+  projectId: string,
+): Promise<{ plan: WhatsappMigrationPlan; fingerprint: string }> {
+  const reader = new ManifestReader();
+  const lines = createInterface({
+    input: createReadStream(path, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  });
+  for await (const line of lines) reader.add(line);
+  const { plan, fingerprint: declared } = reader.finish();
+  const actual = fingerprintStreamed(plan);
+  if (declared !== actual) {
     throw new WhatsappMigrationError(
       'Fingerprint do manifesto não confere; gerar novamente a partir das decisões',
     );
   }
-  validatePlan(parsed.plan, projectId, true);
-  return parsed.plan;
+  validatePlan(plan, projectId, true);
+  return { plan, fingerprint: actual };
 }
 
 /** Never launched by agents against real data. See the cutover runbook. */
@@ -191,32 +299,30 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const decisions = args.decisions
       ? (JSON.parse(readFileSync(resolve(args.decisions), 'utf8')) as MigrationDecisions)
       : {};
-    const docs = await inventory(db);
-    const plan = planWhatsappMigration(args.projectId, docs, decisions);
+    // The inventory is not kept past planning: the plan holds only fingerprints
+    // of its sources, so the full documents can be collected before the manifest.
+    const plan = planWhatsappMigration(args.projectId, await inventory(db), decisions);
     for (const item of plan.pending) log({ kind: 'pending', ...item });
     for (const item of plan.conflicts) log({ kind: 'conflict', ...item });
     for (const item of plan.writes)
       log({
         kind: 'would-write',
         path: item.path,
-        before: fingerprint(item.before),
+        // `before` is already a fingerprint; a create keeps logging hash('null').
+        before: item.before ?? fingerprint(null),
         after: fingerprint(item.after),
       });
     for (const path of plan.deletes) log({ kind: 'would-delete-after-verification', path });
     if (!args.reportOnly) {
-      const manifestPath = resolve(output, `${stamp}-whatsapp-contato-cliente.manifest.json`);
-      writeFileSync(
-        manifestPath,
-        JSON.stringify({ fingerprint: fingerprint(plan), plan }, null, 2),
-        { flag: 'wx' },
-      );
+      const manifestPath = resolve(output, `${stamp}-whatsapp-contato-cliente.manifest.jsonl`);
+      await writeManifest(manifestPath, plan, fingerprintStreamed(plan));
       // eslint-disable-next-line no-console -- operator runbook output
       console.log(`Manifesto: ${manifestPath}`);
     }
     // eslint-disable-next-line no-console -- operator runbook output
     console.log(
       JSON.stringify({
-        scanned: docs.length,
+        scanned: plan.sources.length,
         writes: plan.writes.length,
         deletes: plan.deletes.length,
         pending: plan.pending.length,
@@ -227,17 +333,25 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   const manifestPath = resolve(args.manifest);
-  const plan = readManifest(manifestPath, args.projectId);
+  const { plan, fingerprint: planFingerprint } = await readManifest(manifestPath, args.projectId);
   const store = firestoreStore(db);
   const checkpointPath = `${manifestPath}.checkpoint.json`;
   if (existsSync(checkpointPath)) {
     const checkpoint = JSON.parse(readFileSync(checkpointPath, 'utf8')) as { fingerprint: string };
-    if (checkpoint.fingerprint !== fingerprint(plan))
+    if (checkpoint.fingerprint !== planFingerprint)
       throw new WhatsappMigrationError('Checkpoint de outro manifesto');
   }
   if (args.verify) {
-    await verifyPlan(store, plan);
-    log({ kind: 'verified', path: manifestPath, fingerprint: fingerprint(plan) });
+    // `--finalize` here is operator intent, never inferred from the checkpoint:
+    // an interrupted finalize writes no checkpoint, and that is exactly the
+    // run whose surviving origins this has to catch (finding #40).
+    await verifyPlan(store, plan, args.finalize);
+    log({
+      kind: 'verified',
+      path: manifestPath,
+      fingerprint: planFingerprint,
+      finalized: args.finalize,
+    });
     return;
   }
   const result = await executePlan(store, plan, {
@@ -250,7 +364,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       checkpointPath,
       JSON.stringify(
         {
-          fingerprint: fingerprint(plan),
+          fingerprint: planFingerprint,
           phase: args.finalize ? 'finalized' : 'copied-and-verified',
         },
         null,

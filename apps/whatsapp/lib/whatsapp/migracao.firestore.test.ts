@@ -51,6 +51,7 @@ const T = 1_800_000_000_000;
 const PHONE = '5511999998888';
 const messageId = providerMessageId('migration-i', 'wamid.imported');
 const options = { apply: true, finalize: true, log: (_record: unknown) => {} };
+const ROOT_SENTINEL = 'SYNTHETIC-ROOT-FIELD-NOT-A-CREDENTIAL';
 
 async function clearDocument(document: DocumentReference): Promise<void> {
   for (const children of await document.listCollections()) {
@@ -65,7 +66,15 @@ async function clearFixtures(): Promise<void> {
   }
 }
 async function seedImportedFixture(): Promise<void> {
-  await ref('integracao/migration-i').create({ tipo: 6, nome: 'Fixture integration' });
+  // A legacy root field the inventory must never read (finding #37), e.g. LI's token_id.
+  await ref('integracao/migration-i').create({
+    tipo: 6,
+    nome: 'Fixture integration',
+    token_id: ROOT_SENTINEL,
+  });
+  // Never read: the transform only parses these ids out of ref strings (finding #39).
+  await ref('usuarios/migration-u').create({ nome: 'Operador sintético' });
+  await ref('user/migration-u').create({ nome: 'Usuário sintético' });
   await ref('integracao/migration-i/credenciaisWhatsapp/synthetic').create({
     sentinel: 'SYNTHETIC-NOT-A-CREDENTIAL',
   });
@@ -132,10 +141,19 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     expect(source.some((d) => d.path.includes('credenciaisWhatsapp'))).toBe(false);
     expect(source.some((d) => d.path.startsWith('arquivos/'))).toBe(false);
     expect(JSON.stringify(source)).not.toContain('SYNTHETIC-NOT-A-CREDENTIAL');
+    expect(JSON.stringify(source)).not.toContain(ROOT_SENTINEL);
+    expect(source.find((d) => d.path === 'integracao/migration-i')?.data).toEqual({ tipo: 6 });
+    expect(source.some((d) => /^(usuarios|user)\//.test(d.path))).toBe(false);
     const plan = planWhatsappMigration('demo-erp', source);
     expect(plan.pending).toEqual([]);
     expect(plan.conflicts).toEqual([]);
+    expect(JSON.stringify(plan)).not.toContain(ROOT_SENTINEL);
     const store = firestoreStore(db);
+    // The adapter reads the integracao root through the same projection.
+    expect((await store.read('integracao/migration-i'))?.data).toEqual({ tipo: 6 });
+    // A credential cleanup (li-token-legado) landing between manifest and apply
+    // no longer trips the preflight: the root is compared on `tipo` alone.
+    await ref('integracao/migration-i').update({ token_id: 'rotated-by-another-window-step' });
     const copy = await executePlan(store, plan, { ...options, finalize: false });
     expect(copy.writes).toBeGreaterThan(0);
     expect(copy.deletes).toBe(0);

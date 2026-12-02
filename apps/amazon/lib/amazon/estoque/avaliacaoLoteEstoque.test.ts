@@ -1220,6 +1220,45 @@ describe('the deadline', () => {
     expect(c.chamadas).toEqual([]);
   });
 
+  it('★ reached right after the link queries ⇒ prazo at the shared reader’s OWN stage (donos), passed through with the queries counted: nothing more read or called (NEAR-MISS: one ms later the batch completes)', async () => {
+    /**
+     * From here on the scenario's clock reads 1 ms later once any query ran
+     * (the link queries run first).
+     */
+    const umMsAposAsConsultas = (x: Cenario) => {
+      let base = x.relogio;
+      const desvio = () => (x.fake.consultas.length > 0 ? 1 : 0);
+      Object.defineProperty(x, 'relogio', {
+        configurable: true,
+        enumerable: true,
+        get: () => base + desvio(),
+        set: (v: number) => {
+          base = v - desvio();
+        },
+      });
+    };
+    const c = cenario();
+    const skus = varios(c, 2);
+    umMsAposAsConsultas(c);
+    const r = await c.avaliar(skus, { prazoMs: AGORA_MS + 1 });
+    expect(r).toMatchObject({
+      tipo: 'prazo',
+      etapa: ETAPA_AVALIACAO_ESTOQUE_AMAZON.donos,
+      contagem: { leituras: { consultas: 2, produtos: 0, buscas: 0, gets: 0 } },
+    });
+    expect(c.fake.consultas).toHaveLength(2);
+    expect(c.fake.leituras.filter((p) => p.startsWith('produtos/'))).toEqual([]);
+    expect(c.chamadas).toEqual([]);
+
+    const segue = cenario();
+    varios(segue, 2);
+    umMsAposAsConsultas(segue);
+    expect(await segue.avaliar(skus, { prazoMs: AGORA_MS + 2 })).toMatchObject({
+      tipo: 'completa',
+    });
+    expect(segue.chamadas.map((ch) => ch.tipo)).toEqual(['busca']);
+  });
+
   it('reached while pacing the searches ⇒ prazo before the next search: nothing more is called', async () => {
     const c = cenario();
     const skus = varios(c, 41);

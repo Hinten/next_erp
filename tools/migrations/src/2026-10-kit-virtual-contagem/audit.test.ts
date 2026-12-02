@@ -1,7 +1,8 @@
 import { FieldPath } from 'firebase-admin/firestore';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { MigrationArgError, type MigrationContext } from '../runner';
-import { NOME_DA_CONTAGEM, run } from './audit';
+import { CAMPOS_DO_PRODUTO, NOME_DA_CONTAGEM, run } from './audit';
+import type { ProdutoContado } from './predicate';
 
 /**
  * The walk, driven against a fake Firestore.
@@ -12,7 +13,8 @@ import { NOME_DA_CONTAGEM, run } from './audit';
  * unfiltered `orderBy(documentId())` walk (on the declared key index
  * `produtos(__name__ ASC)`, #1895 — no filter index), that only a counted
  * produto pays for its link reads, and that EVERY child's `variacaoMercadoLivre`
- * is probed — the I/O half of M161.
+ * is probed — the I/O half of M161 — and that the walk is PROJECTED to exactly
+ * the fields the predicate reads (scan audit #41).
  *
  * Importing `audit.ts` is safe under vitest: its entrypoint guard compares
  * `import.meta.url` to `process.argv[1]`, which is the vitest binary here, so
@@ -37,28 +39,54 @@ interface Leitura {
   orderBy: unknown[];
   limit: number | null;
   where: [string, string, unknown] | null;
+  /** The `select(...)` projection, `null` when the query fetched whole documents. */
+  select: readonly string[] | null;
+}
+
+interface OpcoesDoFake {
+  /**
+   * Simulates a projection that LEFT OUT this field: it is stripped even when
+   * selected. Only the "every projected field is load-bearing" test uses it.
+   */
+  omitir?: string;
 }
 
 /**
  * Enough of the Admin SDK surface for the walk: `collection(path)` with
- * `orderBy` / `limit` / `startAfter` / `where(field, '==', value)` / `get()`.
- * Every `get()` is logged with what it asked, and the fake has NO write method at
- * all — a `set`, `update`, `batch` or transaction would throw a TypeError.
+ * `select` / `orderBy` / `limit` / `startAfter` / `where(field, '==', value)` /
+ * `get()`. Every `get()` is logged with what it asked, and the fake has NO write
+ * method at all — a `set`, `update`, `batch` or transaction would throw a
+ * TypeError.
+ *
+ * ⚠️ `select(...)` really PROJECTS: a field outside the projection is absent from
+ * `data()`, as on Firestore. Without that, a field missing from
+ * `CAMPOS_DO_PRODUTO` would still reach the predicate here and every row test
+ * would pass vacuously.
  */
-function fakeDb(cols: Record<string, FakeDoc[]>, leituras: Leitura[]) {
-  const snapshot = (docs: FakeDoc[]) => ({
+function fakeDb(cols: Record<string, FakeDoc[]>, leituras: Leitura[], opcoes: OpcoesDoFake = {}) {
+  const projetar = (data: Record<string, unknown>, campos: readonly string[] | null) => {
+    if (campos === null) return data;
+    const projetado: Record<string, unknown> = {};
+    for (const campo of campos) {
+      if (campo !== opcoes.omitir && campo in data) projetado[campo] = data[campo];
+    }
+    return projetado;
+  };
+
+  const snapshot = (docs: FakeDoc[], campos: readonly string[] | null) => ({
     empty: docs.length === 0,
     size: docs.length,
-    docs: docs.map((d) => ({ id: d.id, data: () => d.data })),
+    docs: docs.map((d) => ({ id: d.id, data: () => projetar(d.data, campos) })),
   });
 
   const consulta = (path: string, estado: Omit<Leitura, 'path'>): Record<string, unknown> => ({
+    select: (...campos: string[]) => consulta(path, { ...estado, select: campos }),
     orderBy: (campo: unknown) => consulta(path, { ...estado, orderBy: [...estado.orderBy, campo] }),
     limit: (n: number) => consulta(path, { ...estado, limit: n }),
     where: (campo: string, op: string, valor: unknown) =>
       consulta(path, { ...estado, where: [campo, op, valor] }),
     // Small fixtures never fill a page, so paging stops after the first get.
-    startAfter: () => ({ get: async () => snapshot([]) }),
+    startAfter: () => ({ get: async () => snapshot([], estado.select) }),
     get: async () => {
       leituras.push({ path, ...estado });
       let docs = cols[path] ?? [];
@@ -68,12 +96,13 @@ function fakeDb(cols: Record<string, FakeDoc[]>, leituras: Leitura[]) {
         docs = docs.filter((d) => d.data[campo] === valor);
       }
       if (estado.limit !== null) docs = docs.slice(0, estado.limit);
-      return snapshot(docs);
+      return snapshot(docs, estado.select);
     },
   });
 
   return {
-    collection: (path: string) => consulta(path, { orderBy: [], limit: null, where: null }),
+    collection: (path: string) =>
+      consulta(path, { orderBy: [], limit: null, where: null, select: null }),
   } as unknown as MigrationContext['db'];
 }
 
@@ -92,11 +121,12 @@ function ctx(over: {
   apply?: boolean;
   leituras?: Leitura[];
   registros?: Registro[];
+  fake?: OpcoesDoFake;
 }): MigrationContext {
   const leituras = over.leituras ?? [];
   const registros = over.registros ?? [];
   return {
-    db: fakeDb(over.cols ?? {}, leituras),
+    db: fakeDb(over.cols ?? {}, leituras, over.fake),
     apply: over.apply ?? false,
     reportOnly: false,
     sink: {
@@ -227,6 +257,8 @@ describe('kit-virtual-contagem — the walk', () => {
     expect(varredura).toHaveLength(1);
     expect(varredura[0]!.orderBy).toEqual([FieldPath.documentId()]);
     expect(varredura[0]!.limit).toBe(300);
+    // Projected (#41): the four fields the predicate reads, never the whole produto.
+    expect(varredura[0]!.select).toEqual(['paiId', 'ehKit', 'ehKitVirtual', 'componentesKit']);
   });
 
   it('every link probe is a limit(1) read; the children query is paiId == <id>', async () => {
@@ -240,6 +272,10 @@ describe('kit-virtual-contagem — the walk', () => {
     // `limit(1)` on the children query would silently drop all but one.
     expect(filhos.length).toBeGreaterThan(0);
     expect(filhos.every((l) => l.limit === null)).toBe(true);
+    // Keys only: `lerFilhos` reads `doc.id` and nothing else.
+    expect(filhos.every((l) => l.select !== null && l.select.length === 0)).toBe(true);
+    // Each link probe only asks "is there a doc" — it never needed a projection.
+    expect(sondas.every((l) => l.select === null)).toBe(true);
     expect(filhos.map((l) => l.where)).toEqual([
       ['paiId', '==', 'familia-up'],
       ['paiId', '==', 'kit-ml'],
@@ -270,4 +306,60 @@ describe('kit-virtual-contagem — the walk', () => {
     expect(saida).toContain('ehKit !== true: 1');
     expect(saida).toContain('somente leitura');
   });
+});
+
+describe("kit-virtual-contagem — the projection is the predicate's whole input (#41)", () => {
+  it('CAMPOS_DO_PRODUTO is exactly ProdutoContado minus the id — type and value', () => {
+    // A closed list: a field added to ProdutoContado and not here would reach the
+    // predicate as `undefined` on Firestore. This line stops compiling instead.
+    expectTypeOf<(typeof CAMPOS_DO_PRODUTO)[number]>().toEqualTypeOf<
+      Exclude<keyof ProdutoContado, 'id'>
+    >();
+    expect([...CAMPOS_DO_PRODUTO].sort()).toEqual(
+      ['componentesKit', 'ehKit', 'ehKitVirtual', 'paiId'].sort(),
+    );
+  });
+
+  it('near-miss: the fake really drops a field outside the projection', async () => {
+    const db = fakeDb({ produtos: [produto('p', { ehKitVirtual: true })] }, []);
+    const snap = await db.collection('produtos').select('ehKitVirtual').get();
+    expect(snap.docs[0]!.data()).toEqual({ ehKitVirtual: true });
+    expect(snap.docs[0]!.data()).not.toHaveProperty('nome');
+  });
+
+  it('a field outside the projection decides nothing: a look-alike flag is not counted', async () => {
+    const registros: Registro[] = [];
+    const summary = await run(
+      ctx({
+        cols: {
+          produtos: [produto('fora', { ehKit: true, kitVirtual: true, ehKitVirtualX: true })],
+        },
+        registros,
+      }),
+    );
+    expect(summary.docsScanned).toBe(1);
+    expect(registros).toEqual([]);
+  });
+
+  // The other half of the pin: on this corpus EVERY projected field changes the
+  // output when it goes missing, so the row tests above would red if one were
+  // dropped from CAMPOS_DO_PRODUTO — not only the constant's own assertion.
+  const corpus: Record<string, FakeDoc[]> = {
+    produtos: [
+      produto('kit', { ehKit: true, ehKitVirtual: true, componentesKit: { c: { quantidade: 1 } } }),
+      produto('membro', { paiId: 'kit', ehKit: true, ehKitVirtual: true }),
+    ],
+  };
+
+  it.each([...CAMPOS_DO_PRODUTO])(
+    'leaving %s out of the projection changes the rows',
+    async (campo) => {
+      const completo: Registro[] = [];
+      await run(ctx({ cols: corpus, registros: completo }));
+      const semCampo: Registro[] = [];
+      await run(ctx({ cols: corpus, registros: semCampo, fake: { omitir: campo } }));
+      expect(completo).toHaveLength(2);
+      expect(semCampo).not.toEqual(completo);
+    },
+  );
 });

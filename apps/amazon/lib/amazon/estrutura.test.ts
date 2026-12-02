@@ -143,11 +143,14 @@
  *    EXACTLY the modules {@link E_S_EM_ESTOQUE} lists, and no pure module
  *    imports it; `estoque/` is imported by exactly
  *    {@link IMPORTADORES_DE_ESTOQUE}; under it only the write-back (its one
- *    precondition update) and, since PR 12-e2, the tick (its lease and its
- *    final write on the sync document) make a Firestore WRITE call;
- *    `listings/listingsAmazon.ts` is the ONE caller of the package's three
- *    listings helpers; the App Hosting union walk reaches none of
- *    {@link MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING}; and the stock root
+ *    precondition update, since step 13 the shared one it binds) and, since
+ *    PR 12-e2, the tick (its lease and its final write on the sync document)
+ *    make a Firestore WRITE call;
+ *    `listings/listingsAmazon.ts` is the ONE caller of the package's listings
+ *    helpers (since step 13, four; every exported function of the package
+ *    module, async or not, is either a listed helper or a listed pure one, so
+ *    a new one reds until classified); the App Hosting union walk reaches
+ *    none of {@link MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING}; and the stock root
  *    (`functions/src/agendadorEstoque.ts`) binds the jobs and the stock queues;
  *  - (step 12, PR 12-e2) the tick (`estoque/sincronizacaoEstoque.ts`), the
  *    movement window's reads (`estoque/descobertaFirestore.ts`) and the
@@ -159,7 +162,8 @@
  *    only READS the conta; a conta's depósito has ONE parse, in
  *    `estoque/familiaEstoque.ts`; and no production module of `estoque/`
  *    names the produto's `integracoesComProduto` (a SKU is found through the
- *    link partition, never through that denormalised list);
+ *    link partition, never through that denormalised list; since step 9b the
+ *    pin covers the whole app, below);
  *  - (step 12, PR 12-f) the daily reconcile (`estoque/reconciliacaoEstoque.ts`)
  *    and its drift blocks (`estoque/divergenciasFirestore.ts`) join that I/O
  *    half, its write rosters and the App Hosting forbidden list; the jobs root
@@ -177,7 +181,75 @@
  *    the importers of `estoque/` and of the stock root; and each reconcile
  *    document has ONE writer: the run's and the request's handles are named by
  *    the reconcile alone (its one tier-1 helper), the drift handle by the block
- *    module alone (an overwrite, read back by id, never queried).
+ *    module alone (an overwrite, read back by id, never queried);
+ *  - (step 12, PR 12-g) the manual push route `POST /api/marketplace/amazon/enviar-estoque`
+ *    and its body (`estoque/envioManualEstoque.ts`, which joins the I/O half
+ *    but NOT the App Hosting forbidden list) sit on the union walk: they reach
+ *    the stock producer and its payload, the App Hosting root binds the stock
+ *    queue behind its one `getFunctions(` call, and neither file names the
+ *    stock valve or its canary, a way to reach Amazon, the quantity or the
+ *    anchor list, or makes a write; the body reads the conta's depósito
+ *    through the ONE parse.
+ *  - (step 13, PR 13-b) the listings flows' shared modules live in `listings/`,
+ *    which reaches nothing of `estoque/`, and every production module of it is
+ *    in exactly one class: PURE ({@link LISTINGS_PUROS}, held to the stock pure
+ *    half's allow-list, which a pure stock module may load), I/O
+ *    ({@link E_S_EM_LISTINGS}, each loading EXACTLY its listed modules as
+ *    values), or the ONE listings caller; only the outcome write-back makes a
+ *    Firestore write ({@link ESCRITORES_EM_LISTINGS}); the App Hosting
+ *    forbidden list {@link MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING} is derived
+ *    from the I/O roster (the manual selection read and the producer core stay
+ *    reachable, and the manual push guards scan the read as part of that
+ *    push), and the union walk reaches none of it; and the `publicado` guard
+ *    of `estoque/` scans `listings/` too (the `integracoesComProduto` one, since
+ *    step 9b, the whole app).
+ *  - (step 13, PRs 13-c, 13-d) `preco/` reaches nothing of `estoque/`, and every
+ *    production module of it is PURE ({@link PRECO_PUROS}, held to its own
+ *    allow-list) or I/O ({@link E_S_EM_PRECO}, each loading EXACTLY its listed
+ *    modules as values) — exactly one; no module of it makes a Firestore write
+ *    call (the task writes through the shared write-back and the aviso
+ *    raiser); every price comparison lives in `preco/planoPreco.ts`; it is
+ *    imported by exactly {@link IMPORTADORES_DE_PRECO}; the write engine's
+ *    single-target entry gains the price task as its fourth caller; and the App
+ *    Hosting forbidden list {@link MODULOS_DE_PRECO_FORA_DO_APP_HOSTING} is
+ *    derived from the I/O roster (the producer stays reachable).
+ *  - (step 13, PR 13-e) the run's I/O joins the I/O roster: only the run's one
+ *    write and the parts writer make a Firestore write call
+ *    ({@link ESCRITORES_EM_PRECO}), and only they name their handles in
+ *    `preco/` besides the task's by-id reads; the claim module and the run's
+ *    one write stay App-Hosting-reachable ({@link PRECO_NO_APP_HOSTING}), and
+ *    the claim's own walk reaches neither the price task, the lease I/O nor
+ *    the one listings caller; and a run's page (`execucaoPreco.ts`) is wiring
+ *    the jobs root binds, off the App Hosting walk, writing through the run's
+ *    one write and the parts writer only.
+ *  - (step 13, PR 13-f) the price feed provider (`provedorLotePreco.ts`, the
+ *    seam's price row) and the daily price step (`backstopPreco.ts`, which the
+ *    daily root imports) join the I/O roster and the App Hosting forbidden
+ *    list; neither makes a Firestore write call of its own nor names a handle
+ *    but for by-id reads. The provider writes only through the run's one write
+ *    (its ledger), the shared write-back and the price aviso raiser; the daily
+ *    step imports no sibling of `preco/` at all (it never reads a run).
+ *  - (step 13, PR 13-g) the four price routes ({@link ROTAS_DE_PRECO}) are
+ *    every route that imports `preco/`, each thin, behind
+ *    `PERM.integracao.write`, calling ONE function of their one body
+ *    (`preco/envioManualPreco.ts`, App-Hosting-reachable, imported by those
+ *    four alone and by no functions root); none of them, their body, the
+ *    run's claim module or the shared selection read names a valve, a canary
+ *    or the preview flag (comments included), a way to reach Amazon, a price
+ *    computation or the task's, the page's, the provider's or the daily step's
+ *    entry; none makes a write of its own; and each route's own walk reaches
+ *    the body, the claim module and the producers, never the engine, the
+ *    price task, a run's page, the parts writer, the provider, the daily
+ *    step, the lease I/O or the one listings caller.
+ *  - (step 9b) no production file of the WHOLE app names the produto's
+ *    `integracoesComProduto` but the anchor binding
+ *    ({@link BINDING_DA_ANCORA}), which names it exactly once (comments
+ *    stripped): no backend reads that denormalised list, and a step that needs
+ *    it elsewhere revisits the pin in its own plan. The anchor trigger's import
+ *    closure, with the binding, is pinned file by file against its OWN
+ *    forbidden list ({@link PROIBIDOS_NO_GATILHO_ANCORA}: the conta trigger's,
+ *    plus every flow folder, the write engine and the task-SDK helpers), and
+ *    the binding sits on the App Hosting forbidden list.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
@@ -645,8 +717,9 @@ function importadoresDoSdkDeTarefas(fontes: readonly (readonly [string, string])
 
 /**
  * The App Hosting composition root of the reads queue (3-c), since step 14 (PR
- * 14-d) of the NF-e queue's re-drive producer, and since step 12a (PR 12-c) of
- * the jobs queue's feed wake-up: one of the app's five `getFunctions(` callers.
+ * 14-d) of the NF-e queue's re-drive producer, since step 12a (PR 12-c) of the
+ * jobs queue's feed wake-up, and since step 12 (PR 12-g) of the stock queue's
+ * manual push: one of the app's five `getFunctions(` callers.
  */
 const ARQUIVO_RAIZ_DA_FILA = 'lib/firebase/filaLeitura.ts';
 
@@ -710,16 +783,18 @@ const ARQUIVO_RAIZ_DO_AGENDADOR_ESTOQUE = 'functions/src/agendadorEstoque.ts';
  * calls: a root that binds another root's queue — the NF-e producer added to
  * the functions codebase's reads-queue root, whose closure the NF-e trigger
  * must never reach — is a different file than this table says. The App
- * Hosting root binds THREE queues (since step 14, PR 14-d: the re-drive route's
+ * Hosting root binds FOUR queues (since step 14, PR 14-d: the re-drive route's
  * NF-e producer; since step 12a, PR 12-c: the receiver's feed wake-up onto the
- * jobs queue), behind its ONE `getFunctions(` call
- * (`lib/firebase/filaLeitura.test.ts` pins the single call); the stock root
- * binds TWO (since step 12, PR 12-e1: the stock queue beside the jobs queue),
- * behind its own one call (`functions/src/agendadorEstoque.test.ts`).
+ * jobs queue; since step 12, PR 12-g: the manual push route's stock producer),
+ * behind its ONE `getFunctions(` call (`lib/firebase/filaLeitura.test.ts` pins
+ * the single call); the stock root binds TWO (since step 12, PR 12-e1: the
+ * stock queue beside the jobs queue), behind its own one call
+ * (`functions/src/agendadorEstoque.test.ts`).
  */
 const FILAS_DE_CADA_RAIZ: Readonly<Record<string, readonly string[]>> = {
   [ARQUIVO_RAIZ_DA_FILA]: [
     'caminhoDaFilaAmazon',
+    'caminhoDaFilaEstoqueAmazon',
     'caminhoDaFilaLotesAmazon',
     'caminhoDaFilaNfeAmazon',
   ],
@@ -1019,7 +1094,9 @@ const MODULOS_DE_FEED_FORA_DO_APP_HOSTING = [
  * concurrency 1 and its own budget) and its three Firestore I/O modules (the
  * masked link read, the family read, the outcome write-back). A route that
  * reaches the task could send a PATCH outside the stock queue; the stock
- * producer and the payload contract stay allowed (a route may ENQUEUE a task).
+ * producer and the payload contract stay allowed (a route may ENQUEUE a task),
+ * and so, since PR 12-g, does the manual push route's body
+ * ({@link ARQUIVO_ENVIO_MANUAL_ESTOQUE}), which reads and enqueues only.
  */
 const MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING = [
   'lib/amazon/estoque/processarEstoque.ts',
@@ -1040,6 +1117,57 @@ const MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING = [
   // and hands batches to both queues.
   'lib/amazon/estoque/provedorLoteEstoque.ts',
 ];
+
+/**
+ * (step 13, PR 13-b) The listings flows' shared WIRING, none of which an App
+ * Hosting entry needs: the per-SKU link reader, the batched link reader, the
+ * walk, the batched live read, the outcome write-back and the task rungs. A
+ * route that reaches them reads a flow's links or Amazon, or writes an outcome,
+ * outside its task or its run. Two stay allowed: the manual selection read
+ * (`listings/selecaoManual.ts`: it only reads, for a route that only enqueues)
+ * and the producer core (`listings/produtorListing.ts`: the stock producer a
+ * route enqueues through binds it). A test derives this list from the I/O
+ * roster {@link E_S_EM_LISTINGS}, so a new I/O module of `listings/` reds until
+ * it is listed here.
+ */
+const MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING = [
+  'lib/amazon/listings/resolverVinculo.ts',
+  'lib/amazon/listings/avaliacaoLoteVinculos.ts',
+  'lib/amazon/listings/varreduraVinculos.ts',
+  'lib/amazon/listings/leituraLoteListings.ts',
+  'lib/amazon/listings/envioListingFirestore.ts',
+  'lib/amazon/listings/escritaListing.ts',
+];
+
+/**
+ * (step 13, PR 13-d) The price flow's WIRING, none of which an App Hosting
+ * entry needs: the price task (its reads, the write engine, the write-back).
+ * The producer (`preco/produtorPreco.ts`) stays allowed: a route enqueues
+ * through it. A test derives this list from the I/O roster {@link E_S_EM_PRECO},
+ * so a new I/O module of `preco/` reds until it is listed here.
+ */
+const MODULOS_DE_PRECO_FORA_DO_APP_HOSTING = [
+  'lib/amazon/preco/processarPreco.ts',
+  // (PR 13-e) The parts writer: a run's pages and Decide write and read parts through it
+  // (the price task reads its own part by id).
+  'lib/amazon/preco/divergenciasPrecoFirestore.ts',
+  // (PR 13-e) A run's page and its decision step: the walk, the live read, Decide.
+  'lib/amazon/preco/execucaoPreco.ts',
+  // (PR 13-f) The price feed provider: a batch's build, its write-back and the run's ledger.
+  'lib/amazon/preco/provedorLotePreco.ts',
+  // (PR 13-f) The daily price step: the conta query and the price feed's adoption.
+  'lib/amazon/preco/backstopPreco.ts',
+];
+
+/** The manual stock push route (step 12, PR 12-g), relative to the APP root: a union-walk entry. */
+const ROTA_ENVIO_MANUAL_ESTOQUE = 'app/api/marketplace/amazon/enviar-estoque/route.ts';
+
+/**
+ * Its body, relative to `lib/amazon`: the ONE I/O module of `estoque/` an App
+ * Hosting entry reaches besides the producer (it reads, and enqueues through
+ * the producer; it never reaches the task, the engine or Amazon).
+ */
+const ARQUIVO_ENVIO_MANUAL_ESTOQUE = 'estoque/envioManualEstoque.ts';
 
 /**
  * The label route (step 15, PR 15-d), relative to the APP root: the ONE App
@@ -1075,6 +1203,12 @@ const resolverAliasDoApp =
 const MOTOR_DE_ESCRITA = 'lib/amazon/core/escrita.ts';
 
 /**
+ * The anchor binding (step 9b): the app's ONE binding of the shared `integracoesComProduto`
+ * core, and the ONE production module of the app that names that produto field.
+ */
+const BINDING_DA_ANCORA = 'lib/amazon/ancora/integracoesComProdutoAmazon.ts';
+
+/**
  * What the App Hosting union walk may never reach: the importer and the seam that
  * holds it (5-e); since the NF-e re-drive route joined the bundle (step 14, PR
  * 14-d), the write ENGINE, because a route that can reach it can build a write
@@ -1088,7 +1222,11 @@ const MOTOR_DE_ESCRITA = 'lib/amazon/core/escrita.ts';
  * outside the jobs queue; and since the stock queue (step 12, PR 12-e1), the
  * stock flow's wiring ({@link MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING}), which
  * since the tick (PR 12-e2) holds the tick, its window reads and the recovery
- * delta too.
+ * delta too; and since step 13 (PR 13-b) the shared listings wiring
+ * ({@link MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING}), and (PR 13-d) the price
+ * wiring ({@link MODULOS_DE_PRECO_FORA_DO_APP_HOSTING}); and since step 9b the
+ * anchor binding ({@link BINDING_DA_ANCORA}): no route may become a second
+ * writer of the produto's anchor, and the binding imports `FieldValue`.
  */
 const PROIBIDOS_NO_APP_HOSTING = [
   SEAM_DO_IMPORTADOR,
@@ -1100,6 +1238,9 @@ const PROIBIDOS_NO_APP_HOSTING = [
   'lib/amazon/agendamento/tarefaAgendamento.ts',
   ...MODULOS_DE_FEED_FORA_DO_APP_HOSTING,
   ...MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING,
+  ...MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING,
+  ...MODULOS_DE_PRECO_FORA_DO_APP_HOSTING,
+  BINDING_DA_ANCORA,
 ];
 
 /**
@@ -1364,17 +1505,43 @@ const MODULOS_LEVES_DA_NFE = [
 /** The ONE `pedidos/` module the NF-e trigger may reach: the importer's digest. */
 const ORDER_IDS_DA_NFE = 'lib/amazon/pedidos/orderIds.ts';
 
+/* --------------------- step 9b: the anchor trigger, D11 by construction --------------------- */
+
+/** The anchor trigger and the app's one binding of the anchor core, relative to the APP root. */
+const ENTRADAS_DO_GATILHO_ANCORA = [
+  'functions/src/onProdutoAmazonLinkChanged.ts',
+  BINDING_DA_ANCORA,
+];
+
+/**
+ * The app files (relative to the APP root) the anchor trigger's closure may never reach —
+ * designed for THIS trigger, which runs on EVERY `prodAmazon` write of the project once the
+ * stock and price flows send: everything the conta trigger's list refuses (the conta context
+ * and every module that reads a conta, a credential, the park, a valve or the environment; the
+ * intake, the poll and the conta flows; the App Hosting roots; the other functions roots and
+ * `options.ts`), plus EVERY flow folder — `estoque/`, `listings/`, `preco/`, `feeds/`, `nfe/`,
+ * `agendamento/`, `avisos/`, `frete/` — and the write engine and the task-SDK helpers. The
+ * flow folders are exactly the tempting edges: the binding restates `listings/`' parent grammar
+ * rather than importing it, and only its SUITE imports `listings/`.
+ */
+const PROIBIDOS_NO_GATILHO_ANCORA = [
+  ...PROIBIDOS_NO_GATILHO,
+  /^lib\/amazon\/(?:estoque|listings|preco|feeds|nfe|agendamento|avisos|frete)\//,
+  /^lib\/amazon\/core\/(?:escrita|filaTarefas)\.ts$/,
+];
+
 /* --------------------- step 15 (PR 15-b): the Easy Ship scheduling --------------------- */
 
 /**
  * The ONLY production callers of the write engine: one per write flow (step-15
  * plan §3 decision 13) — the scheduling run, the stock patch task (step 12, PR
- * 12-e1) and the NF-e task.
+ * 12-e1), the NF-e task and the price task (step 13, PR 13-d).
  */
 const CHAMADORES_DO_MOTOR_DE_ESCRITA = [
   'lib/amazon/agendamento/executarAgendamento.ts',
   'lib/amazon/estoque/processarEstoque.ts',
   'lib/amazon/nfe/processarNfe.ts',
+  'lib/amazon/preco/processarPreco.ts',
 ];
 
 /**
@@ -1389,7 +1556,7 @@ const chamaOMotorDeEscrita = (texto: string) =>
 
 /**
  * The production files that may NAME the write engine at all: its own module
- * (the declaration) and its three callers. The NAME scan fails closed where the
+ * (the declaration) and its four callers. The NAME scan fails closed where the
  * call scan cannot: an aliased import (`executarEscritaAmazon as motor`), a
  * bound reference or a re-export runs the engine under another name, and only
  * the name gives it away.
@@ -1531,23 +1698,57 @@ const ESCRITORES_EM_FEEDS: Readonly<Record<string, number>> = {
 /* --------------------- step 12 (PR 12-e1): the listings wire --------------------- */
 
 /**
- * The ONE module that may call the SP-API package's three listings helpers
- * (`getListingsItem`, `searchListingsItems` and the availability
- * `patchListingsItem`): a second caller would spend the listings operations'
- * small rates outside the stock queue's serial dispatch, and a second PATCH
- * path would sit behind no budget and no ordering guard. Step 13 imports this
- * module for its own bodies.
+ * The ONE module that may call the SP-API package's listings helpers
+ * (`getListingsItem`, `searchListingsItems`, and `patchListingsItem` with the
+ * availability or, since step 13, the offer body): a second caller would spend
+ * the listings operations' small rates outside the queues' serial dispatch, and
+ * a second PATCH path would sit behind no budget and no ordering guard.
  */
 const CHAMADOR_DOS_LISTINGS = 'lib/amazon/listings/listingsAmazon.ts';
+
+/**
+ * The package's listings helpers, by name: each an exported function of
+ * {@link MODULO_DOS_LISTINGS_NO_PACOTE} that calls Amazon. The call scan below
+ * is built from this list. A pin partitions EVERY exported function of the
+ * module, async or not, between this list and {@link PUROS_DOS_LISTINGS}: a
+ * function the package adds reds until it is classified, and one listed as
+ * pure that is async or takes an SP-API client reds too, so a helper never
+ * escapes the single-caller scan by its export form or by dropping `async`.
+ */
+const AJUDANTES_DOS_LISTINGS: readonly string[] = [
+  'lerListingAmazon',
+  'buscarListingsAmazon',
+  'enviarDisponibilidadeAmazon',
+  'enviarOfertaAmazon',
+];
+
+/**
+ * The module's PURE exported functions, by name: they take no SP-API client,
+ * are not async and call nothing (the SKU predicates, the two patch builders,
+ * the offer reader), so any module may import them and the call scan leaves
+ * them out.
+ */
+const PUROS_DOS_LISTINGS: readonly string[] = [
+  'segmentoSkuAmazon',
+  'skuTemCaminhoAmazon',
+  'skuBuscavelAmazon',
+  'patchDisponibilidadeAmazon',
+  'patchOfertaAmazon',
+  'ofertaDoListingAmazon',
+];
+
+/** The package module that declares the listings helpers (repository-relative). */
+const MODULO_DOS_LISTINGS_NO_PACOTE = 'packages/integrations/amazon-sp-api/src/listings.ts';
 
 /**
  * Production files that NAME a listings operation without calling it, each with
  * why: the log and fixture redactor keys its allow-list tables by the operation
  * and its path (its closure is pinned to `zod` and `@delfrance/core/*`, so it
- * cannot reach a client); and the patch task names the PATCH's operation
- * constant ONLY to tell the PATCH's own failure (it may have landed) from an
- * LWA exchange's or the read's, on the error's `operacao` — it calls the
- * helpers through {@link CHAMADOR_DOS_LISTINGS}. Every other mention — the
+ * cannot reach a client); and the listings flows' task rungs name the PATCH's
+ * operation constant ONLY to tell the PATCH's own failure (it may have landed,
+ * or was refused) from an LWA exchange's or the read's, on the error's
+ * `operacao` — the tasks call the helpers through
+ * {@link CHAMADOR_DOS_LISTINGS}. Every other mention — the
  * valves' and the plan's docblocks, the sanitizer's method rows (a bare object
  * key, `getListingsItem: ['GET', 'PATCH']`) — is a comment or no call shape.
  * Tests are exempt by construction (the scan reads no test file): they name the
@@ -1555,19 +1756,176 @@ const CHAMADOR_DOS_LISTINGS = 'lib/amazon/listings/listingsAmazon.ts';
  */
 const NOMEIAM_LISTINGS_SEM_CHAMAR = [
   'lib/amazon/core/redacao.ts',
-  'lib/amazon/estoque/processarEstoque.ts',
+  'lib/amazon/listings/escritaListing.ts',
 ];
 
 /**
- * A listings call site, in comment-free code: any of the three package helpers,
- * the three operation-name constants, the path constant, the three answer
- * schemas, any of the three operation names as a WHOLE string, or a listings
- * path anywhere in a string.
+ * A listings call site, in comment-free code: any of the package helpers
+ * ({@link AJUDANTES_DOS_LISTINGS}), the three operation-name constants, the
+ * path constant, the three answer schemas, any of the three operation names as
+ * a WHOLE string, or a listings path anywhere in a string. The pure builders and
+ * the offer reader call nothing, so they are not in it.
  */
-const CHAMADA_DOS_LISTINGS =
-  /\b(?:lerListingAmazon|buscarListingsAmazon|enviarDisponibilidadeAmazon|OPERACAO_LER_LISTING|OPERACAO_BUSCAR_LISTINGS|OPERACAO_ENVIAR_LISTING|CAMINHO_LISTINGS|listingAmazonSchema|buscaListingsAmazonSchema|envioListingAmazonSchema)\b|['"`](?:getListingsItem|searchListingsItems|patchListingsItem)['"`]|\/listings\/2021-08-01\//;
+const NOMES_DA_CHAMADA_DOS_LISTINGS = [
+  ...AJUDANTES_DOS_LISTINGS,
+  'OPERACAO_LER_LISTING',
+  'OPERACAO_BUSCAR_LISTINGS',
+  'OPERACAO_ENVIAR_LISTING',
+  'CAMINHO_LISTINGS',
+  'listingAmazonSchema',
+  'buscaListingsAmazonSchema',
+  'envioListingAmazonSchema',
+].join('|');
+
+const CHAMADA_DOS_LISTINGS = new RegExp(
+  `\\b(?:${NOMES_DA_CHAMADA_DOS_LISTINGS})\\b|['"\`](?:getListingsItem|searchListingsItems|patchListingsItem)['"\`]|\\/listings\\/2021-08-01\\/`,
+);
 
 const nomeiaOsListings = (texto: string) => CHAMADA_DOS_LISTINGS.test(semComentarios(texto));
+
+/** What the pin reads off one exported function. */
+interface FuncaoExportada {
+  readonly assincrona: boolean;
+  /** Some parameter's declared type names one of the package's SP-API clients. */
+  readonly recebeCliente: boolean;
+}
+
+/** A parameter type naming an SP-API client of the package (the read or the write one). */
+const TIPO_CLIENTE_SP_API = /\bSpApi\w*Client\b/;
+
+/**
+ * A module's top-level exported FUNCTIONS by exported name, async or not, each
+ * with whether it is async and whether it takes an SP-API client: a function
+ * declaration (`export default` as `default`), an exported `const` bound to an
+ * arrow or function expression (through parentheses, `as` and `satisfies`), a
+ * local one of either kind exported by an `export { … }` list or by
+ * `export default <name>`, and an `export default` arrow or function
+ * expression. An overload's signatures and body are one function. A re-export
+ * from another module (`export { a } from`, `export * from` as `*`; type-only
+ * ones aside) maps to `null`: this parse cannot see what it is. A private
+ * function is never here, whatever it does.
+ */
+function funcoesExportadas(texto: string): ReadonlyMap<string, FuncaoExportada | null> {
+  const fonte = ts.createSourceFile('x.ts', texto, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const tem = (no: ts.Node, tipo: ts.SyntaxKind) =>
+    (ts.canHaveModifiers(no) ? (ts.getModifiers(no) ?? []) : []).some((m) => m.kind === tipo);
+  const descrever = (f: ts.SignatureDeclarationBase): FuncaoExportada => ({
+    assincrona: tem(f, ts.SyntaxKind.AsyncKeyword),
+    recebeCliente: f.parameters.some(
+      (p) => p.type !== undefined && TIPO_CLIENTE_SP_API.test(p.type.getText(fonte)),
+    ),
+  });
+  const funcaoDe = (valor: ts.Expression): ts.ArrowFunction | ts.FunctionExpression | null => {
+    let e = valor;
+    while (
+      ts.isParenthesizedExpression(e) ||
+      ts.isAsExpression(e) ||
+      ts.isSatisfiesExpression(e) ||
+      ts.isTypeAssertionExpression(e)
+    ) {
+      e = e.expression;
+    }
+    return ts.isArrowFunction(e) || ts.isFunctionExpression(e) ? e : null;
+  };
+  const juntar = (mapa: Map<string, FuncaoExportada | null>, nome: string, f: FuncaoExportada) => {
+    const antes = mapa.get(nome);
+    mapa.set(
+      nome,
+      antes === undefined || antes === null
+        ? f
+        : {
+            assincrona: antes.assincrona || f.assincrona,
+            recebeCliente: antes.recebeCliente || f.recebeCliente,
+          },
+    );
+  };
+  /** Every top-level function by LOCAL name, exported or not (an export list may name it). */
+  const locais = new Map<string, FuncaoExportada | null>();
+  const exportadas = new Map<string, FuncaoExportada | null>();
+  for (const declaracao of fonte.statements) {
+    const exportada = tem(declaracao, ts.SyntaxKind.ExportKeyword);
+    if (ts.isFunctionDeclaration(declaracao)) {
+      const f = descrever(declaracao);
+      if (declaracao.name !== undefined) juntar(locais, declaracao.name.text, f);
+      if (exportada) {
+        const nome = tem(declaracao, ts.SyntaxKind.DefaultKeyword)
+          ? 'default'
+          : (declaracao.name?.text ?? 'default');
+        juntar(exportadas, nome, f);
+      }
+      continue;
+    }
+    if (!ts.isVariableStatement(declaracao)) continue;
+    for (const variavel of declaracao.declarationList.declarations) {
+      const funcao = variavel.initializer === undefined ? null : funcaoDe(variavel.initializer);
+      if (!ts.isIdentifier(variavel.name) || funcao === null) continue;
+      juntar(locais, variavel.name.text, descrever(funcao));
+      if (exportada) juntar(exportadas, variavel.name.text, descrever(funcao));
+    }
+  }
+  for (const declaracao of fonte.statements) {
+    if (ts.isExportAssignment(declaracao) && declaracao.isExportEquals !== true) {
+      const funcao = funcaoDe(declaracao.expression);
+      const local = ts.isIdentifier(declaracao.expression)
+        ? locais.get(declaracao.expression.text)
+        : undefined;
+      if (funcao !== null) juntar(exportadas, 'default', descrever(funcao));
+      else if (local !== undefined && local !== null) juntar(exportadas, 'default', local);
+      continue;
+    }
+    if (!ts.isExportDeclaration(declaracao) || declaracao.isTypeOnly) continue;
+    const clausula = declaracao.exportClause;
+    if (declaracao.moduleSpecifier !== undefined) {
+      if (clausula === undefined) {
+        exportadas.set('*', null);
+      } else if (ts.isNamespaceExport(clausula)) {
+        exportadas.set(clausula.name.text, null);
+      } else {
+        for (const e of clausula.elements) if (!e.isTypeOnly) exportadas.set(e.name.text, null);
+      }
+      continue;
+    }
+    if (clausula === undefined || !ts.isNamedExports(clausula)) continue;
+    for (const elemento of clausula.elements) {
+      const local = locais.get((elemento.propertyName ?? elemento.name).text);
+      if (!elemento.isTypeOnly && local !== undefined && local !== null) {
+        juntar(exportadas, elemento.name.text, local);
+      }
+    }
+  }
+  return exportadas;
+}
+
+/**
+ * What the single-caller guard gets wrong about a version of the package's
+ * listings module. `faltam`: an exported function it does not cover — a listed
+ * helper ({@link AJUDANTES_DOS_LISTINGS}) the call scan
+ * ({@link CHAMADA_DOS_LISTINGS}) does not match as a call; any other exported
+ * function not listed as pure ({@link PUROS_DOS_LISTINGS}), or listed as pure
+ * but async or taking an SP-API client; a re-export this parse cannot see into.
+ * `sobram`: a listed name the module no longer exports as a function. Both
+ * empty is the pin. The lists and the scan are parameters only so a test can
+ * hand it other ones.
+ */
+function divergenciasDosAjudantes(
+  textoDoModulo: string,
+  ajudantes: readonly string[] = AJUDANTES_DOS_LISTINGS,
+  puros: readonly string[] = PUROS_DOS_LISTINGS,
+  nomeia: (texto: string) => boolean = nomeiaOsListings,
+): { readonly faltam: readonly string[]; readonly sobram: readonly string[] } {
+  const exportadas = funcoesExportadas(textoDoModulo);
+  const faltam = [...exportadas]
+    .filter(([nome, f]) =>
+      ajudantes.includes(nome)
+        ? !nomeia(`await ${nome}(x);`)
+        : f === null || !puros.includes(nome) || f.assincrona || f.recebeCliente,
+    )
+    .map(([nome]) => nome);
+  return {
+    faltam: faltam.sort(),
+    sobram: [...ajudantes, ...puros].filter((nome) => !exportadas.has(nome)).sort(),
+  };
+}
 
 /** The source text of the top-level function `nome` in `texto`, or `null`. */
 function textoDaFuncao(texto: string, nome: string): string | null {
@@ -2484,9 +2842,10 @@ describe('the step-20 conta trigger guards (D11 by construction)', () => {
     );
   });
 
-  it('no package edge the walks leave unwalked depends on the SP-API package (both triggers)', () => {
+  it('no package edge the walks leave unwalked depends on the SP-API package (all three triggers)', () => {
     // `core` too since step 14 (PR 14-c): the NF-e trigger reaches its region,
-    // datetime, wire and documents subpaths.
+    // datetime, wire and documents subpaths. (Step 9b's anchor trigger reaches
+    // `@delfrance/data/admin/{produtos,collections}`, covered by `data`.)
     for (const pacote of ['schemas', 'data', 'core']) {
       const manifesto = z
         .object({
@@ -2582,6 +2941,9 @@ describe('the step-14 NF-e trigger guards (14-c, D11 by construction)', () => {
       'lib/amazon/core/idConta.ts',
       'lib/amazon/core/log.ts',
       'lib/amazon/core/redacao.ts',
+      // (step 13, PR 13-b) the avisos seam names the listings flows' closed
+      // set, a module that imports nothing.
+      'lib/amazon/listings/fluxoListing.ts',
       'lib/amazon/nfe/agendadorNfe.ts',
       'lib/amazon/nfe/avisoNfe.ts',
       'lib/amazon/nfe/gatilhoNfe.ts',
@@ -2682,6 +3044,99 @@ const PROIBIDOS_NO_REENVIO_NFE =
 const ESCRITA_NO_REENVIO_NFE =
   /\.\s*(?:set|update|create|delete|batch|merge|mergeIfExists)\s*\(|\b(?:pedidoCollection|nfev4Collection)\s*\.\s*add\s*\(|\b(?:escreverAviso|resolverAviso|avisarNfeAmazon|resolverNfeAmazon|carimbarFreteNfeAmazon)\b/g;
 
+describe('the step-9b anchor trigger guards (D11 by construction)', () => {
+  // An import walk from two entries, plus every reached file parsed: CI headroom, not a budget.
+  it(
+    '★ the anchor trigger’s import closure reaches no context, conta read, credential, park, valve, env reader, flow folder, write engine or task-SDK helper — transitively, type edges walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(ENTRADAS_DO_GATILHO_ANCORA, lerDoApp);
+      expect(violacoesD11(fecho, lerDoApp, PROIBIDOS_NO_GATILHO_ANCORA)).toEqual([]);
+      // EXACT, both lists: anti-vacuity AND a review gate. The trigger runs on EVERY
+      // `prodAmazon` write of the project, so a new edge out of it, the binding or the logger
+      // reds this test until a reviewer reads it.
+      expect(fecho.arquivos).toEqual([
+        'functions/src/lib/admin.ts',
+        'functions/src/onProdutoAmazonLinkChanged.ts',
+        'lib/amazon/ancora/integracoesComProdutoAmazon.ts',
+        'lib/amazon/core/formatoDaRef.ts',
+        'lib/amazon/core/idConta.ts',
+        'lib/amazon/core/log.ts',
+        'lib/amazon/core/redacao.ts',
+      ]);
+      // `@delfrance/schemas`, `@delfrance/data` and `@delfrance/core` do not depend on the SP-API
+      // package (their manifests, pinned above), so those package edges are not walked.
+      expect(fecho.externos).toEqual(
+        [
+          'firebase-functions/v2/firestore',
+          'firebase-admin/app',
+          'firebase-admin/firestore',
+          '@delfrance/schemas',
+          '@delfrance/data/admin/collections',
+          '@delfrance/data/admin/produtos',
+          'zod',
+          '@delfrance/core/documents',
+          '@delfrance/core/wire',
+          // TYPE-only, from `core/log.ts` — accepted by the value check above.
+          PACOTE_SP_API,
+        ].sort(),
+      );
+      // Anti-vacuity of the type-aware half: the logger really does import the package, and
+      // only its types.
+      const log = lerDoApp('lib/amazon/core/log.ts') ?? '';
+      expect(especificadores(log)).toContain(PACOTE_SP_API);
+      expect(importacoesDeValor(log)).not.toContain(PACOTE_SP_API);
+    },
+  );
+
+  it(
+    '★ the list is the anchor trigger’s OWN: the real closure passes it, and the binding’s suite — which imports listings/ — fails it while passing the conta trigger’s',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(ENTRADAS_DO_GATILHO_ANCORA, lerDoApp);
+      expect(violacoesD11(fecho, lerDoApp, PROIBIDOS_NO_GATILHO_ANCORA)).toEqual([]);
+      // Anti-vacuity of the flow-folder clause: the binding's SUITE really reaches `listings/`
+      // (the parity pins), which the conta trigger's list accepts and this one refuses.
+      const suite = fechoDeImportacoes(
+        ['lib/amazon/ancora/integracoesComProdutoAmazon.test.ts'],
+        lerDoApp,
+      );
+      expect(suite.arquivos).toEqual(
+        expect.arrayContaining(['lib/amazon/listings/sondasVinculos.ts']),
+      );
+      const alcanca = (proibidos: readonly RegExp[]) =>
+        violacoesD11(suite, lerDoApp, proibidos).filter((v) => v.startsWith('reaches '));
+      expect(alcanca(PROIBIDOS_NO_GATILHO_ANCORA)).toEqual(
+        expect.arrayContaining(['reaches lib/amazon/listings/sondasVinculos.ts']),
+      );
+      expect(alcanca(PROIBIDOS_NO_GATILHO).filter((v) => v.includes('/listings/'))).toEqual([]);
+    },
+  );
+
+  it('the trigger and the binding name no batch, no other logger and no console', () => {
+    for (const arquivo of ENTRADAS_DO_GATILHO_ANCORA) {
+      const codigo = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(codigo, arquivo).not.toMatch(/\.batch\s*\(/);
+      expect(codigo, arquivo).not.toMatch(/from\s+["']firebase-functions\/v2["']/);
+      expect(codigo, arquivo).not.toMatch(/\bconsole\s*\./);
+    }
+    // Anti-vacuity: both files were read.
+    expect(semComentarios(lerDoApp(ENTRADAS_DO_GATILHO_ANCORA[0] ?? '') ?? '')).toMatch(
+      /\bonDocumentWritten\s*\(/,
+    );
+    expect(semComentarios(lerDoApp(BINDING_DA_ANCORA) ?? '')).toMatch(/\bremoverContaSeOrfa\s*\(/);
+  });
+
+  it('the binding is on the App Hosting forbidden list: no route may become a second anchor writer', () => {
+    expect(PROIBIDOS_NO_APP_HOSTING).toContain(BINDING_DA_ANCORA);
+    // …and the union walk's own check refuses it, ONE hop past an entry.
+    const fecho = { arquivos: ['app/x/route.ts', BINDING_DA_ANCORA], externos: [] };
+    expect(violacoesDoAppHosting(fecho)).toEqual([`reaches ${BINDING_DA_ANCORA}`]);
+    // Anti-vacuity: the binding exists where the list names it.
+    expect(lerDoApp(BINDING_DA_ANCORA)).not.toBeNull();
+  });
+});
+
 describe('the step-14 NF-e re-drive route guards (14-d)', () => {
   it('★ neither the route nor its body names the write valve, the transition predicate, the named enqueue or any way to reach Amazon', () => {
     for (const arquivo of ARQUIVOS_DO_REENVIO_NFE) {
@@ -2746,6 +3201,105 @@ describe('the step-14 NF-e re-drive route guards (14-d)', () => {
   });
 });
 
+/**
+ * The manual stock push route and its body (step 12, PR 12-g), and since step
+ * 13 (PR 13-b) the shared selection read its body binds (the produtos, the
+ * children seek, the partition listings), relative to the APP root. The body
+ * stays at index 1.
+ */
+const ARQUIVOS_DO_ENVIO_MANUAL_ESTOQUE = [
+  ROTA_ENVIO_MANUAL_ESTOQUE,
+  `lib/amazon/${ARQUIVO_ENVIO_MANUAL_ESTOQUE}`,
+  'lib/amazon/listings/selecaoManual.ts',
+] as const;
+
+/**
+ * What the manual push (route and body) may never NAME in code (comments
+ * aside): the stock write valve, its canary list and every reader of either —
+ * the task is the one source of truth for a write —; every way to reach Amazon
+ * (the context, a client, the write engine's two entries, the listings
+ * helpers, a raw fetch); the quantity (the estoque handle, the family reads,
+ * the core's rule, the plan): the task computes it when it runs; and the
+ * produto's denormalised anchor list (a SKU is found through the link
+ * partition).
+ */
+const PROIBIDOS_NO_ENVIO_MANUAL_ESTOQUE =
+  /\b(?:lerValvula|decidirAlvo|decidirLote|lerModo|lerCanario|VALVULA_ENV_AMAZON|CANARIO_ENV_AMAZON|AMAZON_MODO_ESTOQUE|AMAZON_CANARIO_ESTOQUE|loadAmazonContext|criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|lerListingAmazon|buscarListingsAmazon|enviarDisponibilidadeAmazon|enviarOfertaAmazon|lerListingNaAmazon|buscarListingsNaAmazon|enviarDisponibilidadeNaAmazon|enviarOfertaNaAmazon|listingsAmazon|estoqueCollection|lerFamiliaEstoqueAmazon|lerFamiliasEstoqueAmazon|lerMembrosEstoqueAmazon|quantidadeEstoqueAmazon|quantidadeDoMembroCore|planejarEstoqueAmazon|processarEstoqueAmazon|integracoesComProduto|fetch)\b/g;
+
+describe('the step-12 manual push route guards (12-g)', () => {
+  it('★ neither the route, its body nor its selection read names the stock valve, its canary, any way to reach Amazon, the quantity or the anchor list', () => {
+    for (const arquivo of ARQUIVOS_DO_ENVIO_MANUAL_ESTOQUE) {
+      const codigo = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(codigo, arquivo).not.toBe('');
+      expect(codigo.match(PROIBIDOS_NO_ENVIO_MANUAL_ESTOQUE) ?? [], arquivo).toEqual([]);
+    }
+    // Anti-vacuity: the body DOES read the switch and enqueue, by these names…
+    const corpo = semComentarios(lerDoApp(ARQUIVOS_DO_ENVIO_MANUAL_ESTOQUE[1]) ?? '');
+    expect(corpo).toContain('lerChaveDeChamadasAmazon(');
+    expect(corpo).toContain('.enfileirarLote(');
+    expect(corpo).toContain('tarefaEstoqueAmazonSchema.safeParse(');
+    // …through the shared selection read, which DOES list the partitions
+    // through the link handle (the scan's declared near-miss).
+    expect(corpo).toContain('lerSelecaoManualAmazon(');
+    const selecao = semComentarios(lerDoApp(ARQUIVOS_DO_ENVIO_MANUAL_ESTOQUE[2]) ?? '');
+    expect(selecao).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
+  });
+
+  // (The transaction call is named by no file of the app at all: the guard above.)
+  it('★ neither the route, its body nor its selection read makes a Firestore write or an aviso write', () => {
+    for (const arquivo of ARQUIVOS_DO_ENVIO_MANUAL_ESTOQUE) {
+      const codigo = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? [], arquivo).toEqual([]);
+      expect(codigo, arquivo).not.toMatch(
+        /\b(?:escreverAviso|resolverAviso|sincronizarAvisoContaEstoqueAmazon)\b|\.\s*set\s*\(\s*(?:ref|doc)/,
+      );
+    }
+    expect(Object.keys(ESCRITORES_EM_ESTOQUE)).not.toContain(ARQUIVO_ENVIO_MANUAL_ESTOQUE);
+    expect(Object.keys(ESCRITORES_EM_LISTINGS)).not.toContain(
+      ARQUIVOS_DO_ENVIO_MANUAL_ESTOQUE[2].slice('lib/amazon/'.length),
+    );
+  });
+
+  it('the valve scan flags what it exists for, and nothing alike (near-misses)', () => {
+    for (const [fonte, achado] of [
+      ['const v = lerValvula(FLUXO_AMAZON.estoque, a);', 'lerValvula'],
+      ["a['AMAZON_MODO_ESTOQUE']", 'AMAZON_MODO_ESTOQUE'],
+      ['a.AMAZON_CANARIO_ESTOQUE', 'AMAZON_CANARIO_ESTOQUE'],
+      ['const n = quantidadeEstoqueAmazon(m);', 'quantidadeEstoqueAmazon'],
+      ['estoqueCollection.ref(db, { produtoId })', 'estoqueCollection'],
+      ['await fetch(url)', 'fetch'],
+      // The app's own listings wrappers and their module, not only the package's helpers.
+      ['await lerListingNaAmazon(c, s)', 'lerListingNaAmazon'],
+      ['await buscarListingsNaAmazon(c, s)', 'buscarListingsNaAmazon'],
+      ['await enviarDisponibilidadeNaAmazon(c, s)', 'enviarDisponibilidadeNaAmazon'],
+      ['await enviarOfertaNaAmazon(c, s)', 'enviarOfertaNaAmazon'],
+      ['await enviarOfertaAmazon(c, s)', 'enviarOfertaAmazon'],
+      ["import { x } from '../listings/listingsAmazon';", 'listingsAmazon'],
+    ] as const) {
+      expect(fonte.match(PROIBIDOS_NO_ENVIO_MANUAL_ESTOQUE), fonte).toEqual([achado]);
+    }
+    // NEAR-MISS: the switch reader, the SKU path check, the producer and a
+    // link read are none of those.
+    expect(
+      'lerChaveDeChamadasAmazon(a); skuTemCaminhoAmazon(s); await deps.produtor().enfileirarLote(t); produtoAmazonLinkCollection.ref(db, { produtoId }); const estoqueSku = 1;'.match(
+        PROIBIDOS_NO_ENVIO_MANUAL_ESTOQUE,
+      ),
+    ).toBeNull();
+  });
+
+  it('the route verifies PERM.integracao.write — never a pedido bit — and is thin', () => {
+    const rota = semComentarios(lerDoApp(ROTA_ENVIO_MANUAL_ESTOQUE) ?? '');
+    expect(rota).toContain('verifyCaller(req, PERM.integracao.write)');
+    expect(rota).not.toMatch(/PERM\.pedido/);
+    expect(rota).toContain('enviarEstoqueManualAmazon(');
+    expect(rota).toMatch(/export async function POST\(/);
+    // The body is reached through its ONE importer, the route.
+    expect(IMPORTADORES_DE_ESTOQUE[ROTA_ENVIO_MANUAL_ESTOQUE]).toEqual([
+      'estoque/envioManualEstoque',
+    ]);
+  });
+});
+
 describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
   const agendamento = arquivosTs(join(RAIZ_LIB, 'agendamento')).filter((p) => !ehTeste(p));
 
@@ -2773,7 +3327,7 @@ describe('the step-15 Easy Ship scheduling guards (15-b)', () => {
 
   // An app-wide parse: CI headroom, not a budget.
   it(
-    `★ (2) the write engine is CALLED by exactly three production files, one per write flow, and NAMED by no other: ${CHAMADORES_DO_MOTOR_DE_ESCRITA.join(', ')}`,
+    `★ (2) the write engine is CALLED by exactly four production files, one per write flow, and NAMED by no other: ${CHAMADORES_DO_MOTOR_DE_ESCRITA.join(', ')}`,
     { timeout: 30_000 },
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
@@ -3309,6 +3863,7 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
         'lib/amazon/agendamento/executarAgendamento.ts',
         'lib/amazon/estoque/processarEstoque.ts',
         'lib/amazon/nfe/processarNfe.ts',
+        'lib/amazon/preco/processarPreco.ts',
       ]);
       // Anti-vacuity: the engine declares the entry and does not call it; the
       // scan read the functions codebase and the scripts.
@@ -3589,30 +4144,54 @@ const NOMES_PERMITIDOS_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> =
 const TIPOS_PERMITIDOS_EM_ESTOQUE = ['../pedidos/vinculoProdutoAmazon', '../core/escrita'];
 
 /**
+ * (step 13, PR 13-b) The PURE shared listings modules, which a pure module of
+ * `estoque/` may also load as a value: the flows' closed set, the link verdict,
+ * the listing gate, the partition helpers and the outcome watermark. Each is
+ * held to the pure half's own allow-list (the 13-b listings guards), so a pure
+ * stock module stays Firestore-free through them.
+ * The flows' shared figures (`constantesListing.ts`, which imports nothing) are one more.
+ */
+const LISTINGS_PUROS = [
+  '../listings/fluxoListing',
+  '../listings/vinculoListing',
+  '../listings/gateListing',
+  '../listings/sondasVinculos',
+  '../listings/envioListing',
+  '../listings/constantesListing',
+];
+
+/**
  * The I/O half of `estoque/` (step 12, PR 12-e1): each module with EXACTLY the
  * non-sibling modules it loads AS A VALUE, and why. Every other production file
  * under `estoque/` is PURE ({@link VALORES_PERMITIDOS_EM_ESTOQUE}), and no pure
  * file imports one of these, so the 12-d decisions stay Firestore-free and are
  * proved without a db.
  *
- * - `resolverEstoque.ts` — the verdict's Firestore half: the link and produto
- *   handles (masked reads), the schemas' index-field tuple, and the order
- *   import's OWN query and dono hop (`pedidos/vinculoProdutoAmazon.ts`: one
- *   binding, never a second copy of it).
+ * - `resolverEstoque.ts` — the verdict's Firestore half, since step 13 (PR
+ *   13-b) a binding of the shared reader (`listings/resolverVinculo.ts`, at the
+ *   stock flow of `listings/fluxoListing.ts`), and the order import's dono-mask
+ *   rule (`pedidos/vinculoProdutoAmazon.ts`: one binding, never a second copy).
  * - `familiaEstoqueFirestore.ts` — the family read: the estoque and produto
  *   handles, the shared quantity core's component rule (the core's own answer to
  *   "which components"), the schemas' canonical estoque id.
- * - `envioEstoqueFirestore.ts` — the outcome write-back: the link handle (its
- *   ONE precondition `update`), the gRPC class readers (a lost precondition is
- *   9/5), the schemas, and the app's logger (its one WARNING).
- * - `produtorEstoque.ts` — the stock queue's pure producer: the task-SDK helpers
- *   (`core/filaTarefas.ts` stays the ONE importer of the SDK under `lib/amazon`).
- * - `processarEstoque.ts` — the patch task: the region error class (the
- *   producer's own refusal), the lease handle (ONE masked by-id read), the gRPC
- *   class reader, the SP-API package (error classes, the dataset and operation
+ *   Its `getAll` bound is the listings reads' one (`listings/constantesListing.ts`).
+ * - `envioEstoqueFirestore.ts` — the outcome write-back: since step 13 (PR
+ *   13-b) the stock binding of the shared write-back
+ *   (`listings/envioListingFirestore.ts`: the masked read, the ONE precondition
+ *   `update`, the WARNING), with the flows' closed set and field map (the stock
+ *   flow, its field) and the schemas (the stock outcome's schema).
+ * - `produtorEstoque.ts` — the stock queue's pure producer: the task-SDK
+ *   helpers (the queue path's region grammar; `core/filaTarefas.ts` stays the
+ *   ONE importer of the SDK under `lib/amazon`) and, since step 13 (PR 13-b),
+ *   the shared producer core (`listings/produtorListing.ts`: the one enqueue,
+ *   the delays, the batch).
+ * - `processarEstoque.ts` — the patch task: the lease handle (ONE masked by-id
+ *   read), the SP-API package (error classes, the dataset and operation
  *   constants, the path check), the schemas, the avisos seam, the write engine,
- *   the task-SDK helpers, the logger, the redactor's code grammar, the valves,
- *   the ONE listings caller and the shared read-failure ladder.
+ *   the logger, the redactor's code grammar, the valves, the ONE listings
+ *   caller, the shared read-failure ladder and, since step 13 (PR 13-b), the
+ *   shared task rungs (`listings/escritaListing.ts`: the budget in the
+ *   credential getter, the boundary's classifier, the 429 pause).
  * - `descobertaFirestore.ts` (PR 12-e2) — the movement window's reads: the
  *   estoque, produto and link handles (the group window query, the masked
  *   produto `getAll`, the projected partition listings) and the schemas (the
@@ -3632,22 +4211,23 @@ const TIPOS_PERMITIDOS_EM_ESTOQUE = ['../pedidos/vinculoProdutoAmazon', '../core
  *   feed reference grammars); the window, the producer and the payload are
  *   its siblings'.
  * - `avaliacaoLoteEstoque.ts` (PR 12-f) — the batch evaluator shared by a
- *   reconcile page and a window batch's build: the logger and the valves (one
- *   line per search, the flow), the ONE listings caller (the search and the
- *   single read), the order import's OWN query, dono read and dono count (one
- *   binding, never a second copy of it), the produto handle (the masked unit
- *   `getAll`), the SP-API package (the search size and the SKU checks) and the
- *   schemas (the conta id grammar, the document-id check); the resolver's
- *   other reads, the family read, the verdict and the gate are its siblings'.
+ *   reconcile page and a window batch's build: since step 13 (PR 13-b) the
+ *   shared batched link reader (`listings/avaliacaoLoteVinculos.ts`: reads
+ *   1–4), the shared batched live read (`listings/leituraLoteListings.ts`: read
+ *   6, its searches, GETs and lines) and the flows' closed set (the stock
+ *   flow), the order import's dono-mask rule and the schemas (the conta id
+ *   grammar); the stock masks, the family read, the verdict and the gate are
+ *   its siblings'.
  * - `divergenciasFirestore.ts` (PR 12-f) — the drift blocks: the drift handle
  *   (the page's overwrite and the by-id `getAll`) and the schemas (the block
  *   schema, its id, the TTL helper, the conta id grammar).
  * - `reconciliacaoEstoque.ts` (PR 12-f) — the daily reconcile: the avisos seam
  *   (its four avisos, clocked by the run's first read), the context (the read
  *   switch first), the logger, the valves (the stock valve, the batch and the
- *   member decisions), the conta, run, request and link handles (the raw conta
- *   read, the two documents' tier-1 writes, the walk), the gRPC class readers
- *   (a lost precondition), the conta ref forms (the walk's two `==`), the SP-API
+ *   member decisions), the conta, run and request handles (the raw conta
+ *   read, the two documents' tier-1 writes), the gRPC class readers
+ *   (a lost precondition), since step 13 (PR 13-b) the shared walk and page
+ *   core (`listings/varreduraVinculos.ts`: the walk's two `==`), the SP-API
  *   package (the 429's class), the schemas, the jobs payload contract and its
  *   names, the breaker's bound and the lease phase (one by-id lease read), and
  *   the shared read-failure ladder (a context refusal); and its daily run: the
@@ -3662,37 +4242,45 @@ const TIPOS_PERMITIDOS_EM_ESTOQUE = ['../pedidos/vinculoProdutoAmazon', '../core
  *   the jobs payload contract and its names (a recovery's window `feed-enviar`); the evaluator, the window
  *   reader, the drift blocks, the family read, the write-back, the recovery
  *   delta, the reconcile request and the plan are its siblings'.
+ * - `envioManualEstoque.ts` (PR 12-g) — the manual push route's body, an App
+ *   Hosting entry's: the region error class (its pre-read region check), the
+ *   conta handle (one masked by-id read), since step 13 (PR 13-b) the shared
+ *   manual selection read (`listings/selecaoManual.ts`: the produtos, the
+ *   children seek, the partition listings), the SP-API package (the SKU path
+ *   check alone), the schemas (the codes, the envelopes, the bounds), zod (the
+ *   strict body), the task-SDK helpers (the failures it names), the logger, the
+ *   read switch, the environment's region name and the bounded body read; the
+ *   payload, the producer and the depósito parse are its siblings'.
  */
 const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
   'estoque/resolverEstoque.ts': [
+    '../listings/fluxoListing',
+    '../listings/resolverVinculo',
     '../pedidos/vinculoProdutoAmazon',
-    '@delfrance/data/admin/collections',
-    '@delfrance/schemas',
   ],
   'estoque/familiaEstoqueFirestore.ts': [
+    '../listings/constantesListing',
     '@delfrance/data/admin/collections',
     '@delfrance/data/admin/estoque',
     '@delfrance/schemas',
   ],
   'estoque/envioEstoqueFirestore.ts': [
-    '../core/log',
-    '@delfrance/data/admin/collections',
-    '@delfrance/data/admin/grpcErrors',
+    '../listings/envioListingFirestore',
+    '../listings/fluxoListing',
+    '../listings/vinculoListing',
     '@delfrance/schemas',
   ],
-  'estoque/produtorEstoque.ts': ['../core/filaTarefas'],
+  'estoque/produtorEstoque.ts': ['../core/filaTarefas', '../listings/produtorListing'],
   'estoque/processarEstoque.ts': [
     '../avisos/avisos',
     '../core/escrita',
-    '../core/filaTarefas',
     '../core/log',
     '../core/redacao',
     '../core/valvulas',
+    '../listings/escritaListing',
     '../listings/listingsAmazon',
     '../pedidos/falhaLeituraAmazon',
-    '@delfrance/core/region',
     '@delfrance/data/admin/collections',
-    '@delfrance/data/admin/grpcErrors',
     '@delfrance/integrations-amazon-sp-api',
     '@delfrance/schemas',
   ],
@@ -3711,12 +4299,10 @@ const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
   ],
   'estoque/deltaEstoque.ts': ['../core/log', '../core/valvulas', '@delfrance/schemas'],
   'estoque/avaliacaoLoteEstoque.ts': [
-    '../core/log',
-    '../core/valvulas',
-    '../listings/listingsAmazon',
+    '../listings/avaliacaoLoteVinculos',
+    '../listings/fluxoListing',
+    '../listings/leituraLoteListings',
     '../pedidos/vinculoProdutoAmazon',
-    '@delfrance/data/admin/collections',
-    '@delfrance/integrations-amazon-sp-api',
     '@delfrance/schemas',
   ],
   'estoque/divergenciasFirestore.ts': ['@delfrance/data/admin/collections', '@delfrance/schemas'],
@@ -3733,11 +4319,11 @@ const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
     '../feeds/tarefaLote',
     '../feeds/vezFeed',
     '../feeds/vezFeedFirestore',
+    '../listings/varreduraVinculos',
     '../pedidos/falhaLeituraAmazon',
     '@delfrance/core/region',
     '@delfrance/data/admin/collections',
     '@delfrance/data/admin/grpcErrors',
-    '@delfrance/data/admin/produtos',
     '@delfrance/integrations-amazon-sp-api',
     '@delfrance/schemas',
   ],
@@ -3752,17 +4338,32 @@ const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
     '@delfrance/integrations-amazon-sp-api',
     '@delfrance/schemas',
   ],
+  'estoque/envioManualEstoque.ts': [
+    '../core/filaTarefas',
+    '../core/log',
+    '../core/valvulas',
+    '../env',
+    '../listings/selecaoManual',
+    '../notificacoes/corpo',
+    '@delfrance/core/region',
+    '@delfrance/data/admin/collections',
+    '@delfrance/integrations-amazon-sp-api',
+    '@delfrance/schemas',
+    'zod',
+  ],
 };
 
 /**
  * The ONLY files under `estoque/` that write Firestore, each with its writes
- * and why: the outcome write-back's ONE `update(…, { lastUpdateTime })` on the
- * masked link-doc read it decided from (rule 7 tier 1); and (PR 12-e2) the
- * tick's THREE on its own sync document — the lease's `create`, the expired
- * lease's `update(…, { lastUpdateTime })`, and the final write's
- * `update(…, { lastUpdateTime })` on the lease's commit (rule 7 tier 1). The
- * patch task writes through the write-back and through `avisos/avisos.ts`, the
- * tick's aviso through the latter; the readers and the producer write nothing.
+ * and why: (PR 12-e2) the tick's THREE on its own sync document — the lease's
+ * `create`, the expired lease's `update(…, { lastUpdateTime })`, and the final
+ * write's `update(…, { lastUpdateTime })` on the lease's commit (rule 7 tier
+ * 1). Since step 13 (PR 13-b) the outcome write-back's ONE
+ * `update(…, { lastUpdateTime })` lives in the shared
+ * `listings/envioListingFirestore.ts` ({@link ESCRITORES_EM_LISTINGS}), which
+ * `envioEstoqueFirestore.ts` binds. The patch task writes through the
+ * write-back and through `avisos/avisos.ts`, the tick's aviso through the
+ * latter; the readers and the producer write nothing.
  * (PR 12-f) The drift blocks' ONE overwrite by their page (`set` through the drift
  * handle, by the page that holds the run), and the reconcile's TWO — its ONE
  * write helper's `create` and `update(…, { lastUpdateTime })`, through which
@@ -3771,7 +4372,6 @@ const E_S_EM_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
  */
 const ESCRITORES_EM_ESTOQUE: Readonly<Record<string, number>> = {
   'estoque/divergenciasFirestore.ts': 1,
-  'estoque/envioEstoqueFirestore.ts': 1,
   'estoque/reconciliacaoEstoque.ts': 2,
   'estoque/sincronizacaoEstoque.ts': 3,
 };
@@ -3792,9 +4392,15 @@ const ESCRITORES_EM_ESTOQUE: Readonly<Record<string, number>> = {
  * - `functions/src/filaLotes.ts` (PR 12-f) — the jobs root binds the daily
  *   reconcile's page (the dispatcher itself imports no fluxo's module);
  * - `functions/src/reconciliacaoEstoque.ts` (PR 12-f) — the daily reconcile's
- *   schedule runs its daily run.
+ *   schedule runs its daily run;
+ * - `app/api/marketplace/amazon/enviar-estoque/route.ts` (PR 12-g) — the manual
+ *   push route binds its body;
+ * - `lib/firebase/filaLeitura.ts` (PR 12-g) — the App Hosting root binds the
+ *   stock producer onto its queue for that route (the payload contract by
+ *   type). It sits OUTSIDE `lib/amazon`, so the scan reads `lib/` whole.
  */
 const IMPORTADORES_DE_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
+  'app/api/marketplace/amazon/enviar-estoque/route.ts': ['estoque/envioManualEstoque'],
   'functions/src/agendadorEstoque.ts': ['estoque/produtorEstoque', 'estoque/tarefaEstoque'],
   'functions/src/filaEstoque.ts': ['estoque/processarEstoque'],
   'functions/src/filaLotes.ts': ['estoque/reconciliacaoEstoque'],
@@ -3802,6 +4408,7 @@ const IMPORTADORES_DE_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
   'functions/src/reconciliacaoEstoque.ts': ['estoque/reconciliacaoEstoque'],
   'functions/src/sweepEstoque.ts': ['estoque/sincronizacaoEstoque'],
   'lib/amazon/feeds/destinosLote.ts': ['estoque/produtorEstoque', 'estoque/provedorLoteEstoque'],
+  'lib/firebase/filaLeitura.ts': ['estoque/produtorEstoque', 'estoque/tarefaEstoque'],
 };
 
 /** The names an import declaration of `espec` binds (namespace and default imports read as `*`). */
@@ -3840,6 +4447,7 @@ describe('the step-12 stock core guards (12-d)', () => {
       'estoque/divergenciasFirestore.ts',
       'estoque/envioEstoque.ts',
       'estoque/envioEstoqueFirestore.ts',
+      'estoque/envioManualEstoque.ts',
       'estoque/familiaEstoque.ts',
       'estoque/familiaEstoqueFirestore.ts',
       'estoque/gateListing.ts',
@@ -3883,7 +4491,10 @@ describe('the step-12 stock core guards (12-d)', () => {
       const texto = readFileSync(arquivo, 'utf8');
       const valores = importacoesDeValor(texto).filter((e) => !e.startsWith('./'));
       for (const espec of valores) {
-        expect(VALORES_PERMITIDOS_EM_ESTOQUE, `${rel(arquivo)} → ${espec}`).toContain(espec);
+        expect(
+          [...VALORES_PERMITIDOS_EM_ESTOQUE, ...LISTINGS_PUROS],
+          `${rel(arquivo)} → ${espec}`,
+        ).toContain(espec);
       }
       for (const [espec, permitidos] of Object.entries(NOMES_PERMITIDOS_EM_ESTOQUE)) {
         for (const nome of nomesImportadosDe(texto, espec)) {
@@ -3893,13 +4504,23 @@ describe('the step-12 stock core guards (12-d)', () => {
       const todos = especificadores(texto).filter((e) => !e.startsWith('./'));
       for (const espec of todos) {
         expect(
-          [...VALORES_PERMITIDOS_EM_ESTOQUE, ...TIPOS_PERMITIDOS_EM_ESTOQUE],
+          [...VALORES_PERMITIDOS_EM_ESTOQUE, ...LISTINGS_PUROS, ...TIPOS_PERMITIDOS_EM_ESTOQUE],
           `${rel(arquivo)} → ${espec}`,
         ).toContain(espec);
       }
     }
-    // Anti-vacuity: the verdict does read the resolution's type, and only as a type.
-    const veredicto = readFileSync(join(RAIZ_LIB, 'estoque', 'vinculoEstoque.ts'), 'utf8');
+    // Anti-vacuity: the stock verdict, gate and window planner DO bind the shared
+    // pure modules (step 13, PR 13-b)…
+    for (const [arquivo, compartilhado] of [
+      ['vinculoEstoque.ts', '../listings/vinculoListing'],
+      ['gateListing.ts', '../listings/gateListing'],
+      ['descobertaEstoque.ts', '../listings/sondasVinculos'],
+    ] as const) {
+      const texto = readFileSync(join(RAIZ_LIB, 'estoque', arquivo), 'utf8');
+      expect(importacoesDeValor(texto), arquivo).toContain(compartilhado);
+    }
+    // …the shared verdict does read the resolution's type, and only as a type…
+    const veredicto = readFileSync(join(RAIZ_LIB, 'listings', 'vinculoListing.ts'), 'utf8');
     expect(especificadores(veredicto)).toContain('../pedidos/vinculoProdutoAmazon');
     expect(importacoesDeValor(veredicto)).not.toContain('../pedidos/vinculoProdutoAmazon');
     // …the plan does read the engine's plan type, and only as a type…
@@ -3909,10 +4530,8 @@ describe('the step-12 stock core guards (12-d)', () => {
     // …and each data helper is imported, alone, by the file that needs it.
     const tarefa = readFileSync(join(RAIZ_LIB, 'estoque', 'tarefaEstoque.ts'), 'utf8');
     expect(nomesImportadosDe(tarefa, '@delfrance/data/admin')).toEqual(['sha256Hex']);
-    const descoberta = readFileSync(join(RAIZ_LIB, 'estoque', 'descobertaEstoque.ts'), 'utf8');
-    expect(nomesImportadosDe(descoberta, '@delfrance/data/admin/produtos')).toEqual([
-      'contaRefForms',
-    ]);
+    const sondas = readFileSync(join(RAIZ_LIB, 'listings', 'sondasVinculos.ts'), 'utf8');
+    expect(nomesImportadosDe(sondas, '@delfrance/data/admin/produtos')).toEqual(['contaRefForms']);
   });
 
   it('the named-helper scan reads every binding form (near-misses)', () => {
@@ -3965,9 +4584,13 @@ describe('the step-12 stock core guards (12-d)', () => {
     );
   });
 
-  it('★ (3, 12-e1, 12-e2) estoque/ is WIRED by EXACTLY the stock root, the stock queue, the stock tick’s schedule, the functions index and the seam’s root type — lib, app, functions and scripts', () => {
+  it('★ (3, 12-e1, 12-e2, 12-g) estoque/ is WIRED by EXACTLY the stock root, the stock queue, the stock tick’s schedule, the functions index, the seam’s root type, the manual push route and the App Hosting root — all of lib, app, functions and scripts', () => {
     const fora = [
       ...fontesDoChamadorDeSearchOrders(),
+      // The App Hosting roots outside `lib/amazon` (`lib/firebase`, `lib/auth`).
+      ...arquivosTs(join(RAIZ_APP, 'lib')).filter(
+        (p) => !ehTeste(p) && !relApp(p).startsWith('lib/amazon/'),
+      ),
       ...(existsSync(join(RAIZ_APP, 'proxy.ts')) ? [join(RAIZ_APP, 'proxy.ts')] : []),
     ].filter((p) => !relApp(p).startsWith('lib/amazon/estoque/'));
     const importadores = Object.fromEntries(
@@ -3995,13 +4618,18 @@ describe('the step-12 stock core guards (12-d)', () => {
     expect(importacoesDeValor(seam).filter((e) => IMPORTA_ESTOQUE.test(e))).toEqual([
       '../estoque/provedorLoteEstoque',
     ]);
-    // Anti-vacuity: the scan read the functions codebase and the scripts.
+    // Anti-vacuity: the scan read the functions codebase, the scripts and the
+    // App Hosting root outside `lib/amazon`.
     expect(fora.map(relApp)).toEqual(
-      expect.arrayContaining(['functions/src/index.ts', 'scripts/sanitizar.ts']),
+      expect.arrayContaining([
+        'functions/src/index.ts',
+        'scripts/sanitizar.ts',
+        ARQUIVO_RAIZ_DA_FILA,
+      ]),
     );
   });
 
-  it('★ (5, 12-e1, 12-e2) under estoque/, ONLY the outcome write-back and the tick make a Firestore WRITE call — the write-back’s one precondition update, the tick’s lease and final write', () => {
+  it('★ (5, 12-e1, 12-e2) under estoque/, ONLY the listed modules make a Firestore WRITE call — the tick’s lease and final write; the outcome write-back’s one precondition update is the shared one it binds', () => {
     const escritas = Object.fromEntries(
       estoque
         .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
@@ -4012,9 +4640,13 @@ describe('the step-12 stock core guards (12-d)', () => {
         .filter(([, n]) => n !== 0),
     );
     expect(escritas).toEqual(ESCRITORES_EM_ESTOQUE);
-    // Anti-vacuity: that one write IS the precondition update the scan counts.
+    // Anti-vacuity: the stock write-back writes through the shared one, whose
+    // one write IS the precondition update the scan counts (13-b).
+    const binding = readFileSync(join(RAIZ_LIB, 'estoque', 'envioEstoqueFirestore.ts'), 'utf8');
+    expect(importacoesDeValor(binding)).toContain('../listings/envioListingFirestore');
+    expect(semComentarios(binding)).toMatch(/\bgravarEnvioListingAmazon\(/);
     const escritor = semComentarios(
-      readFileSync(join(RAIZ_LIB, 'estoque', 'envioEstoqueFirestore.ts'), 'utf8'),
+      readFileSync(join(RAIZ_LIB, 'listings', 'envioListingFirestore.ts'), 'utf8'),
     );
     expect(escritor).toMatch(/\.update\(/);
     expect(escritor).toMatch(/lastUpdateTime/);
@@ -4028,8 +4660,12 @@ describe('the step-12 stock core guards (12-d)', () => {
     expect((tick.match(/lastUpdateTime/g) ?? []).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('★ (4) publicado is never a gate: under estoque/ only the family projection names it, and reads it once', () => {
-    const nomeiam = estoque
+  it('★ (4) publicado is never a gate: under estoque/ and listings/ (since step 13 the shared verdict and gate live there) only the family projection names it, and reads it once', () => {
+    const listings = arquivosTs(join(RAIZ_LIB, 'listings')).filter((p) => !ehTeste(p));
+    expect(listings.map(rel)).toEqual(
+      expect.arrayContaining(['listings/vinculoListing.ts', 'listings/gateListing.ts']),
+    );
+    const nomeiam = [...estoque, ...listings]
       .filter((p) => /\bpublicado\b/.test(semComentarios(readFileSync(p, 'utf8'))))
       .map(rel);
     expect(nomeiam).toEqual(['estoque/familiaEstoque.ts']);
@@ -4062,11 +4698,150 @@ describe('the step-12 stock core guards (12-d)', () => {
   });
 });
 
+/**
+ * (step 13, PR 13-b) The ONLY files under `listings/` that write Firestore, each
+ * with its writes: the outcome write-back's ONE `update(…, { lastUpdateTime })`
+ * on the masked link-doc read it decided from (rule 7 tier 1). The shared
+ * verdict, gate, readers, selection, walk and live read only READ.
+ */
+const ESCRITORES_EM_LISTINGS: Readonly<Record<string, number>> = {
+  'listings/envioListingFirestore.ts': 1,
+};
+
+/**
+ * (step 13, PR 13-b) The I/O modules of `listings/` an App Hosting entry may
+ * reach: the manual selection read (read-only, for a route that only enqueues)
+ * and the producer core (it reads nothing; the stock producer the App Hosting
+ * root binds is its binding).
+ */
+const LISTINGS_NO_APP_HOSTING = ['listings/selecaoManual.ts', 'listings/produtorListing.ts'];
+
+/**
+ * (step 13, PR 13-b) The I/O half of `listings/`: each module that is neither
+ * one of {@link LISTINGS_PUROS} nor the ONE listings caller
+ * ({@link CHAMADOR_DOS_LISTINGS}, which the listings-call scans hold), with
+ * EXACTLY the non-sibling modules it loads AS A VALUE, and why. Every
+ * production file of `listings/` is in exactly one of those three classes, so
+ * a new module is either held to the pure allow-list or listed here; and every
+ * module listed here is on the App Hosting forbidden list
+ * ({@link MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING}, derived from this roster)
+ * unless {@link LISTINGS_NO_APP_HOSTING} names it.
+ *
+ * - `avaliacaoLoteVinculos.ts` — the batched link reader: the produto handle
+ *   (the masked `getAll`s), the schemas (the conta id grammar, the
+ *   document-id check) and the order import's OWN query, dono read, hop and
+ *   count (one binding, never a second copy).
+ * - `resolverVinculo.ts` — the per-SKU link reader: the link and produto
+ *   handles (masked reads, the children seek), the SDK's field path (a map
+ *   entry read as one two-segment path), the schemas (the index-field tuple,
+ *   the document-id check) and the order import's own query, dono read, hop
+ *   and count.
+ * - `selecaoManual.ts` — the manual selection read: the produto and link
+ *   handles (masked by-id reads, the children seek, the partition listings);
+ *   since PR 13-g the valves' own target predicate (`skuAlvoAmazon`).
+ * - `varreduraVinculos.ts` — the walk and its page core: the link handle (the
+ *   group query and the cursor's ref), the conta ref forms (the walk's two
+ *   `==`) and the schemas (the index-field tuple, the cursor grammar).
+ * - `leituraLoteListings.ts` — the batched live read: the logger (one line per
+ *   search) and the SP-API package (the search size and the SKU checks); the
+ *   calls go through its sibling, the ONE listings caller.
+ * - `envioListingFirestore.ts` — the outcome write-back: the link handle (its
+ *   ONE precondition `update`), the gRPC class readers (a lost precondition is
+ *   9/5), the schemas (the document-id check) and the logger (its one WARNING).
+ * - `escritaListing.ts` — the task rungs: the gRPC class reader, the region
+ *   error class and the task-SDK helpers (the boundary's named failures), and
+ *   the SP-API package (the PATCH's own failure classes and operation name).
+ * - `produtorListing.ts` — the producer core: the task-SDK helpers (the
+ *   transient naming, the held-name answer).
+ */
+const E_S_EM_LISTINGS: Readonly<Record<string, readonly string[]>> = {
+  'listings/avaliacaoLoteVinculos.ts': [
+    '../pedidos/vinculoProdutoAmazon',
+    '@delfrance/data/admin/collections',
+    '@delfrance/schemas',
+  ],
+  'listings/resolverVinculo.ts': [
+    '../pedidos/vinculoProdutoAmazon',
+    '@delfrance/data/admin/collections',
+    '@delfrance/schemas',
+    'firebase-admin/firestore',
+  ],
+  'listings/selecaoManual.ts': ['../core/valvulas', '@delfrance/data/admin/collections'],
+  'listings/varreduraVinculos.ts': [
+    '@delfrance/data/admin/collections',
+    '@delfrance/data/admin/produtos',
+    '@delfrance/schemas',
+  ],
+  'listings/leituraLoteListings.ts': ['../core/log', '@delfrance/integrations-amazon-sp-api'],
+  'listings/envioListingFirestore.ts': [
+    '../core/log',
+    '@delfrance/data/admin/collections',
+    '@delfrance/data/admin/grpcErrors',
+    '@delfrance/schemas',
+  ],
+  'listings/escritaListing.ts': [
+    '../core/filaTarefas',
+    '@delfrance/core/region',
+    '@delfrance/data/admin/grpcErrors',
+    '@delfrance/integrations-amazon-sp-api',
+  ],
+  'listings/produtorListing.ts': ['../core/filaTarefas'],
+};
+
+/** The PURE shared listings modules, as files under `lib/amazon` (from {@link LISTINGS_PUROS}). */
+const ARQUIVOS_LISTINGS_PUROS = LISTINGS_PUROS.map(
+  (e) => `listings/${e.slice('../listings/'.length)}.ts`,
+);
+
+/**
+ * Why `texto` cannot be a PURE listings module: each module it loads outside
+ * the stock pure half's allow-list (a value import outside
+ * {@link VALORES_PERMITIDOS_EM_ESTOQUE} and the pure siblings, a name of a
+ * listed barrel outside {@link NOMES_PERMITIDOS_EM_ESTOQUE}, any import outside
+ * those and {@link TIPOS_PERMITIDOS_EM_ESTOQUE}). Empty when it can.
+ */
+function foraDoPuroEmListings(texto: string): string[] {
+  const irmaos = LISTINGS_PUROS.map((e) => `./${e.slice('../listings/'.length)}`);
+  const fora: string[] = [];
+  for (const espec of importacoesDeValor(texto)) {
+    if (![...VALORES_PERMITIDOS_EM_ESTOQUE, ...irmaos].includes(espec)) fora.push(espec);
+  }
+  for (const [espec, permitidos] of Object.entries(NOMES_PERMITIDOS_EM_ESTOQUE)) {
+    for (const n of nomesImportadosDe(texto, espec)) {
+      if (!permitidos.includes(n)) fora.push(`${espec} { ${n} }`);
+    }
+  }
+  for (const espec of especificadores(texto)) {
+    if (
+      ![...VALORES_PERMITIDOS_EM_ESTOQUE, ...irmaos, ...TIPOS_PERMITIDOS_EM_ESTOQUE].includes(espec)
+    ) {
+      fora.push(espec);
+    }
+  }
+  return [...new Set(fora)];
+}
+
 describe('the step-12 patch path guards (12-e1)', () => {
   const listings = arquivosTs(join(RAIZ_LIB, 'listings')).filter((p) => !ehTeste(p));
 
   it('★ listings/ is Next-free, reads no process environment, never imports the @/ alias, and reaches nothing of estoque/', () => {
-    expect(listings.map(rel).sort()).toEqual(['listings/listingsAmazon.ts']);
+    expect(listings.map(rel).sort()).toEqual([
+      'listings/avaliacaoLoteVinculos.ts',
+      'listings/constantesListing.ts',
+      'listings/envioListing.ts',
+      'listings/envioListingFirestore.ts',
+      'listings/escritaListing.ts',
+      'listings/fluxoListing.ts',
+      'listings/gateListing.ts',
+      'listings/leituraLoteListings.ts',
+      'listings/listingsAmazon.ts',
+      'listings/produtorListing.ts',
+      'listings/resolverVinculo.ts',
+      'listings/selecaoManual.ts',
+      'listings/sondasVinculos.ts',
+      'listings/varreduraVinculos.ts',
+      'listings/vinculoListing.ts',
+    ]);
     for (const arquivo of listings) {
       const texto = readFileSync(arquivo, 'utf8');
       expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
@@ -4084,9 +4859,190 @@ describe('the step-12 patch path guards (12-e1)', () => {
     }
   });
 
+  it('★ (13-b) the PURE shared modules of listings/ hold the stock pure half’s allow-list (VALORES/NOMES/TIPOS_PERMITIDOS_EM_ESTOQUE) and load, of listings/, only one another', () => {
+    expect(listings.map(rel)).toEqual(expect.arrayContaining(ARQUIVOS_LISTINGS_PUROS));
+    for (const arquivo of ARQUIVOS_LISTINGS_PUROS) {
+      expect(foraDoPuroEmListings(readFileSync(join(RAIZ_LIB, arquivo), 'utf8')), arquivo).toEqual(
+        [],
+      );
+    }
+    // Anti-vacuity: the scan reads value imports — the verdict loads the flows'
+    // set, the partition helpers load the conta ref forms.
+    expect(
+      importacoesDeValor(readFileSync(join(RAIZ_LIB, 'listings', 'vinculoListing.ts'), 'utf8')),
+    ).toContain('./fluxoListing');
+    expect(
+      importacoesDeValor(readFileSync(join(RAIZ_LIB, 'listings', 'sondasVinculos.ts'), 'utf8')),
+    ).toContain('@delfrance/data/admin/produtos');
+  });
+
+  it('the pure-listings scan refuses what it exists for, and nothing alike (near-misses)', () => {
+    for (const [fonte, achado] of [
+      // A Firestore reader of the order import, by value: I/O, never pure.
+      [
+        "import { lerDonosAmazon } from '../pedidos/vinculoProdutoAmazon';",
+        '../pedidos/vinculoProdutoAmazon',
+      ],
+      // An I/O sibling, even by type only.
+      ["import type { CampoListingAmazon } from './resolverVinculo';", './resolverVinculo'],
+      [
+        "import { produtoCollection } from '@delfrance/data/admin/collections';",
+        '@delfrance/data/admin/collections',
+      ],
+      ["import { FieldPath } from 'firebase-admin/firestore';", 'firebase-admin/firestore'],
+      [
+        "import { resolverProdutoPorSku } from '@delfrance/data/admin/produtos';",
+        '@delfrance/data/admin/produtos { resolverProdutoPorSku }',
+      ],
+    ] as const) {
+      expect(foraDoPuroEmListings(fonte), fonte).toContain(achado);
+    }
+    // NEAR-MISS: the schemas, a pure sibling, the order import's resolution as
+    // a TYPE and the conta ref forms are pure.
+    expect(
+      foraDoPuroEmListings(
+        [
+          "import { naoDocId } from '@delfrance/schemas';",
+          "import { FLUXO_LISTING_AMAZON } from './fluxoListing';",
+          "import type { ResolucaoVinculoAmazon } from '../pedidos/vinculoProdutoAmazon';",
+          "import { contaRefForms } from '@delfrance/data/admin/produtos';",
+        ].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('★ (13-b) listings/ is partitioned: every production module is pure, on the I/O roster or the ONE listings caller — exactly one of them — and each I/O module loads EXACTLY its listed modules as values', () => {
+    const chamador = CHAMADOR_DOS_LISTINGS.slice('lib/amazon/'.length);
+    const arquivos = listings.map(rel);
+    const classes = arquivos
+      .map(
+        (arquivo) =>
+          [
+            arquivo,
+            [
+              ARQUIVOS_LISTINGS_PUROS.includes(arquivo),
+              arquivo in E_S_EM_LISTINGS,
+              arquivo === chamador,
+            ].filter(Boolean).length,
+          ] as const,
+      )
+      .filter(([, n]) => n !== 1);
+    expect(classes).toEqual([]);
+    expect(Object.keys(E_S_EM_LISTINGS).filter((a) => !arquivos.includes(a))).toEqual([]);
+    for (const arquivo of listings.filter((p) => rel(p) in E_S_EM_LISTINGS)) {
+      const valores = [
+        ...new Set(
+          importacoesDeValor(readFileSync(arquivo, 'utf8')).filter((e) => !e.startsWith('./')),
+        ),
+      ].sort();
+      expect(valores, rel(arquivo)).toEqual([...(E_S_EM_LISTINGS[rel(arquivo)] ?? [])].sort());
+      // An I/O module could not pass as pure (the roster is no escape from that scan).
+      expect(foraDoPuroEmListings(readFileSync(arquivo, 'utf8')), rel(arquivo)).not.toEqual([]);
+    }
+    // Anti-vacuity: the three classes are all inhabited.
+    expect(arquivos).toContain(chamador);
+    expect(Object.keys(E_S_EM_LISTINGS)).toContain('listings/resolverVinculo.ts');
+  });
+
+  it('★ (13-b) under listings/, ONLY the listed modules make a Firestore WRITE call — the outcome write-back’s one precondition update', () => {
+    const escritas = Object.fromEntries(
+      listings
+        .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
+        .map(
+          ([arquivo, codigo]) =>
+            [arquivo, (codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).length] as const,
+        )
+        .filter(([, n]) => n !== 0),
+    );
+    expect(escritas).toEqual(ESCRITORES_EM_LISTINGS);
+    // Anti-vacuity: that one write IS a precondition update of the flow's field.
+    const escritor = semComentarios(
+      readFileSync(join(RAIZ_LIB, 'listings', 'envioListingFirestore.ts'), 'utf8'),
+    );
+    expect(escritor).toMatch(/\.update\(patch, \{ lastUpdateTime: snap\.updateTime \}\)/);
+    // NEAR-MISS: the scan does see a write in this folder's own handle shape.
+    expect(
+      'await produtoAmazonLinkCollection.docRef(db, { produtoId }, id).update(p);'.match(
+        ESCRITA_FIRESTORE_EM_FEEDS,
+      ),
+    ).not.toBeNull();
+  });
+
+  it('★ (13-b) the App Hosting list holds EVERY I/O module of listings/ but the manual selection read and the producer core — derived from E_S_EM_LISTINGS, never from itself', () => {
+    // E_S_EM_LISTINGS is held to the folder by the partition pin above (a module
+    // missing from it must pass the PURE allow-list, which no I/O module does),
+    // so an entry dropped from the App Hosting list reds HERE, even while no
+    // route reaches it yet. Two stay reachable on purpose: the manual
+    // selection read, which only READS, for a route that only enqueues; and
+    // the producer core, which the stock producer a route enqueues through
+    // binds.
+    expect(Object.keys(E_S_EM_LISTINGS)).toEqual(expect.arrayContaining(LISTINGS_NO_APP_HOSTING));
+    const esperado = Object.keys(E_S_EM_LISTINGS)
+      .filter((arquivo) => !LISTINGS_NO_APP_HOSTING.includes(arquivo))
+      .map((arquivo) => `lib/amazon/${arquivo}`)
+      .sort();
+    expect(esperado).toContain('lib/amazon/listings/resolverVinculo.ts');
+    expect(esperado).toEqual(
+      expect.arrayContaining([
+        'lib/amazon/listings/leituraLoteListings.ts',
+        'lib/amazon/listings/envioListingFirestore.ts',
+        'lib/amazon/listings/escritaListing.ts',
+      ]),
+    );
+    expect([...MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING].sort()).toEqual(esperado);
+    for (const modulo of MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING) {
+      expect(PROIBIDOS_NO_APP_HOSTING, modulo).toContain(modulo);
+    }
+  });
+
+  it('★ (13-b) the App Hosting union walk reaches NOTHING of the shared listings wiring, and the manual selection read and the producer core; the stock functions roots DO reach every one of that wiring', () => {
+    const fecho = fechoDeImportacoes(
+      entradasDaUniaoDoAppHosting(),
+      lerDoApp,
+      resolverAliasDoApp(lerDoApp),
+    );
+    expect(violacoesDoAppHosting(fecho)).toEqual([]);
+    for (const modulo of MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING) {
+      expect(fecho.arquivos, modulo).not.toContain(modulo);
+    }
+    expect(fecho.arquivos).toEqual(
+      expect.arrayContaining(LISTINGS_NO_APP_HOSTING.map((a) => `lib/amazon/${a}`)),
+    );
+    const fila = fechoDeImportacoes(
+      ['functions/src/filaEstoque.ts', 'functions/src/filaLotes.ts'],
+      lerDoApp,
+    );
+    expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING));
+  });
+
+  it('★ (13-b) a route importing any shared listings wiring is refused by the walk; NEAR-MISS: one importing the manual selection read, the producer core or the pure watermark passes', () => {
+    const ROTA = 'app/api/marketplace/amazon/teste-listings/route.ts';
+    const comRota =
+      (alvo: string): LeitorDeFonte =>
+      (caminho) =>
+        caminho === ROTA
+          ? `import { x } from '@/lib/amazon/listings/${alvo}';\nexport const y = x;\n`
+          : lerDoApp(caminho);
+    const caminhar = (alvo: string) => {
+      const ler = comRota(alvo);
+      return violacoesDoAppHosting(fechoDeImportacoes([ROTA], ler, resolverAliasDoApp(ler)));
+    };
+    for (const modulo of MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING) {
+      const alvo = modulo.slice('lib/amazon/listings/'.length, -'.ts'.length);
+      expect(caminhar(alvo), alvo).toContain(`reaches ${modulo}`);
+    }
+    // Anti-vacuity: the loop walked the new wiring too.
+    expect(MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING).toEqual(
+      expect.arrayContaining(['lib/amazon/listings/escritaListing.ts']),
+    );
+    expect(caminhar('selecaoManual')).toEqual([]);
+    expect(caminhar('produtorListing')).toEqual([]);
+    expect(caminhar('envioListing')).toEqual([]);
+  });
+
   // An app-wide parse: CI headroom, not a budget.
   it(
-    `★ the three listings helpers have exactly ONE caller module under lib/amazon, app/, functions/src and scripts/: ${CHAMADOR_DOS_LISTINGS}`,
+    `★ the package’s listings helpers have exactly ONE caller module under lib/amazon, app/, functions/src and scripts/: ${CHAMADOR_DOS_LISTINGS}`,
     { timeout: 30_000 },
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
@@ -4098,32 +5054,159 @@ describe('the step-12 patch path guards (12-e1)', () => {
         CHAMADOR_DOS_LISTINGS,
       ]);
       // Anti-vacuity: the scan sees every exempt mention, by name; the one caller
-      // really calls all three helpers, and the exempt task calls none of them.
+      // really calls every helper, and the exempt task rungs call none of them.
       expect(nomeiam).toEqual(expect.arrayContaining(NOMEIAM_LISTINGS_SEM_CHAMAR));
       const chamador = semComentarios(lerDoApp(CHAMADOR_DOS_LISTINGS) ?? '');
-      for (const ajudante of [
-        'lerListingAmazon',
-        'buscarListingsAmazon',
-        'enviarDisponibilidadeAmazon',
-      ]) {
+      expect(AJUDANTES_DOS_LISTINGS).toHaveLength(4);
+      for (const ajudante of AJUDANTES_DOS_LISTINGS) {
         expect(chamador, ajudante).toMatch(new RegExp(`\\b${ajudante}\\s*\\(`));
       }
-      const tarefa = semComentarios(lerDoApp('lib/amazon/estoque/processarEstoque.ts') ?? '');
-      expect(tarefa).not.toMatch(
-        /\b(?:lerListingAmazon|buscarListingsAmazon|enviarDisponibilidadeAmazon)\b/,
-      );
-      expect(tarefa).toMatch(/\bOPERACAO_ENVIAR_LISTING\b/);
+      const degraus = semComentarios(lerDoApp('lib/amazon/listings/escritaListing.ts') ?? '');
+      expect(degraus).not.toMatch(new RegExp(`\\b(?:${AJUDANTES_DOS_LISTINGS.join('|')})\\b`));
+      expect(degraus).toMatch(/\bOPERACAO_ENVIAR_LISTING\b/);
       expect(fontes.map(relApp)).toEqual(
         expect.arrayContaining(['functions/src/index.ts', 'scripts/sanitizar.ts']),
       );
     },
   );
 
+  it('★ (step 13) every exported function of the package listings module is classified: the helpers EQUAL the async or client-taking ones, and every other one is listed pure', () => {
+    const texto = readFileSync(
+      join(RAIZ_REPO, ...MODULO_DOS_LISTINGS_NO_PACOTE.split('/')),
+      'utf8',
+    );
+    const exportadas = funcoesExportadas(texto);
+    expect([...exportadas.keys()].sort()).toEqual(
+      [...AJUDANTES_DOS_LISTINGS, ...PUROS_DOS_LISTINGS].sort(),
+    );
+    expect(
+      [...exportadas]
+        .filter(([, f]) => f !== null && (f.assincrona || f.recebeCliente))
+        .map(([nome]) => nome)
+        .sort(),
+    ).toEqual([...AJUDANTES_DOS_LISTINGS].sort());
+    expect(AJUDANTES_DOS_LISTINGS.filter((nome) => PUROS_DOS_LISTINGS.includes(nome))).toEqual([]);
+    // Every helper takes a client; no pure export does, and none is async.
+    for (const nome of AJUDANTES_DOS_LISTINGS) {
+      expect(exportadas.get(nome), nome).toMatchObject({ recebeCliente: true });
+    }
+    for (const nome of PUROS_DOS_LISTINGS) {
+      expect(exportadas.get(nome), nome).toStrictEqual({ assincrona: false, recebeCliente: false });
+    }
+    expect(divergenciasDosAjudantes(texto)).toEqual({ faltam: [], sobram: [] });
+    // Anti-vacuity: the module's private PATCH path exists, and is no export.
+    expect(texto).toMatch(/\nasync function enviarPatchListing\(/);
+    expect(exportadas.has('enviarPatchListing')).toBe(false);
+  });
+
+  it('★ the fail-closed pin: a fixture copy of the package module with ONE more exported function reds until it is classified, async or not, in each export form; NEAR-MISS: a private one, a type or a constant does not, nor a pure one once listed pure', () => {
+    const real = readFileSync(join(RAIZ_REPO, ...MODULO_DOS_LISTINGS_NO_PACOTE.split('/')), 'utf8');
+    const com = (extra: string) => `${real}\n${extra}\n`;
+    for (const extra of [
+      'export async function enviarNovoAmazon(): Promise<void> {}',
+      'export const enviarNovoAmazon = async (): Promise<void> => {};',
+      'export const enviarNovoAmazon = async function (): Promise<void> {};',
+      'async function enviarLocal(): Promise<void> {}\nexport { enviarLocal as enviarNovoAmazon };',
+      // Not async: a plain function handing back the client's own promise.
+      'export function enviarNovoAmazon(escritor: SpApiEscritaClient): Promise<unknown> { return escritor.patch({} as never); }',
+      'export const enviarNovoAmazon = (escritor: SpApiEscritaClient) => escritor.patch({} as never);',
+      'export const enviarNovoAmazon = ((e: SpApiEscritaClient) => e.patch({} as never)) as (e: SpApiEscritaClient) => Promise<unknown>;',
+      'function enviarLocal(e: SpApiEscritaClient) { return e.patch({} as never); }\nexport { enviarLocal as enviarNovoAmazon };',
+      'const enviarLocal = (e: SpApiEscritaClient) => e.patch({} as never);\nexport { enviarLocal as enviarNovoAmazon };',
+      // Nothing about it says helper, and it still reds: only the list says pure.
+      'export function enviarNovoAmazon(): Promise<void> { return Promise.resolve(); }',
+      // A re-export from another module cannot be seen into.
+      "export { lerFeedAmazon as enviarNovoAmazon } from './feeds';",
+    ]) {
+      expect(divergenciasDosAjudantes(com(extra)), extra).toEqual({
+        faltam: ['enviarNovoAmazon'],
+        sobram: [],
+      });
+    }
+    expect(divergenciasDosAjudantes(com("export * from './feeds';"))).toEqual({
+      faltam: ['*'],
+      sobram: [],
+    });
+    for (const padrao of [
+      'export default function (e: SpApiEscritaClient) { return e.patch({} as never); }',
+      'export default async () => {};',
+      'function enviarLocal(e: SpApiEscritaClient) { return e.patch({} as never); }\nexport default enviarLocal;',
+    ]) {
+      expect(divergenciasDosAjudantes(com(padrao)), padrao).toEqual({
+        faltam: ['default'],
+        sobram: [],
+      });
+    }
+    // Listed as pure is not enough for a function that is async or takes a client.
+    const comoPuro = [...PUROS_DOS_LISTINGS, 'enviarNovoAmazon'];
+    for (const extra of [
+      'export async function enviarNovoAmazon(): Promise<void> {}',
+      'export function enviarNovoAmazon(escritor: SpApiEscritaClient): Promise<unknown> { return escritor.patch({} as never); }',
+      'export function enviarNovoAmazon(leitor: SpApiLeituraClient): Promise<unknown> { return leitor.get({} as never); }',
+      // An overload's signatures are one function: the client in any of them counts.
+      'export function enviarNovoAmazon(e: SpApiEscritaClient): unknown;\nexport function enviarNovoAmazon(e: unknown): unknown { return e; }',
+    ]) {
+      expect(divergenciasDosAjudantes(com(extra), AJUDANTES_DOS_LISTINGS, comoPuro), extra).toEqual(
+        { faltam: ['enviarNovoAmazon'], sobram: [] },
+      );
+    }
+    // A listed name the module no longer exports, helper or pure, is stale.
+    const semOferta = real.replace(
+      'export async function enviarOfertaAmazon(',
+      'async function enviarOfertaAmazon(',
+    );
+    expect(semOferta).not.toBe(real);
+    expect(divergenciasDosAjudantes(semOferta)).toEqual({
+      faltam: [],
+      sobram: ['enviarOfertaAmazon'],
+    });
+    const semLeitor = real.replace(
+      'export function ofertaDoListingAmazon(',
+      'function ofertaDoListingAmazon(',
+    );
+    expect(semLeitor).not.toBe(real);
+    expect(divergenciasDosAjudantes(semLeitor)).toEqual({
+      faltam: [],
+      sobram: ['ofertaDoListingAmazon'],
+    });
+    // A name the list holds but the call scan misses is a gap too.
+    const scanSemOferta = (texto: string) =>
+      nomeiaOsListings(texto) && !texto.includes('enviarOfertaAmazon');
+    expect(
+      divergenciasDosAjudantes(real, AJUDANTES_DOS_LISTINGS, PUROS_DOS_LISTINGS, scanSemOferta),
+    ).toEqual({ faltam: ['enviarOfertaAmazon'], sobram: [] });
+    for (const quase of [
+      'async function enviarPrivadoAmazon(): Promise<void> {}',
+      'function enviarPrivadoAmazon(e: SpApiEscritaClient) { return e.patch({} as never); }',
+      'export type EnviarNovoAmazon = (e: SpApiEscritaClient) => Promise<unknown>;',
+      'export const MONTAR_NOVO_AMAZON = 1;',
+    ]) {
+      expect(divergenciasDosAjudantes(com(quase)), quase).toEqual({ faltam: [], sobram: [] });
+    }
+    for (const puro of [
+      'export function montarNovoAmazon(): number { return 1; }',
+      'export const montarNovoAmazon = (): number => 1;',
+    ]) {
+      expect(divergenciasDosAjudantes(com(puro)), puro).toEqual({
+        faltam: ['montarNovoAmazon'],
+        sobram: [],
+      });
+      expect(
+        divergenciasDosAjudantes(com(puro), AJUDANTES_DOS_LISTINGS, [
+          ...PUROS_DOS_LISTINGS,
+          'montarNovoAmazon',
+        ]),
+        puro,
+      ).toEqual({ faltam: [], sobram: [] });
+    }
+  });
+
   it('the listings scan finds every call shape, and nothing alike (near-misses)', () => {
     for (const fonte of [
       'await lerListingAmazon(cliente, entrada);',
       'const r = await buscarListingsAmazon(contexto.cliente, entrada);',
       'await enviarDisponibilidadeAmazon(escritor, entrada);',
+      'await enviarOfertaAmazon(escritor, entrada);',
       'cliente.get({ operacao: OPERACAO_LER_LISTING, caminho: c, schema });',
       "escritor.patch({ operacao: 'patchListingsItem', caminho: c, corpo });",
       'const c = `/listings/2021-08-01/items/${sellerId}`;',
@@ -4137,6 +5220,10 @@ describe('the step-12 patch path guards (12-e1)', () => {
       '/** the ONE `patchListingsItem` of a run */ const y = 1;',
       'await lerListingNaAmazon(contexto, entrada);',
       'await enviarDisponibilidadeNaAmazon(escritor, entrada);',
+      'await enviarOfertaNaAmazon(escritor, entrada);',
+      // The package's pure builders and its offer reader call nothing.
+      'const p = patchDisponibilidadeAmazon(3); const q = patchOfertaAmazon(f);',
+      'const o = ofertaDoListingAmazon(listing.attributes, agoraMs);',
       "const metodos = { getListingsItem: ['GET', 'PATCH'] };",
       "const nome = 'getListingsItems';",
       'const l: ListingAmazon = x;',
@@ -4175,18 +5262,73 @@ describe('the step-12 patch path guards (12-e1)', () => {
     );
   });
 
-  it('★ the App Hosting list holds EVERY I/O module of estoque/ but the producer — derived from E_S_EM_ESTOQUE, never from itself', () => {
+  it('★ the App Hosting list holds EVERY I/O module of estoque/ but the producer and the manual push’s body — derived from E_S_EM_ESTOQUE, never from itself', () => {
     // E_S_EM_ESTOQUE is held to the folder by the purity pins above (a module
     // missing from it must pass the PURE allow-list, which no I/O module does),
     // so an entry dropped from the App Hosting list reds HERE, even while no
-    // route reaches it yet. The producer stays reachable on purpose: a route
-    // may ENQUEUE a task (the payload contract is pure).
+    // route reaches it yet. Two stay reachable on purpose: the producer (a
+    // route may ENQUEUE a task; the payload contract is pure) and, since PR
+    // 12-g, the manual push route's own body, which only READS and enqueues
+    // through that producer.
+    const naAppHosting = ['estoque/produtorEstoque.ts', ARQUIVO_ENVIO_MANUAL_ESTOQUE];
     const esperado = Object.keys(E_S_EM_ESTOQUE)
-      .filter((arquivo) => arquivo !== 'estoque/produtorEstoque.ts')
+      .filter((arquivo) => !naAppHosting.includes(arquivo))
       .map((arquivo) => `lib/amazon/${arquivo}`)
       .sort();
     expect(esperado).toContain('lib/amazon/estoque/processarEstoque.ts');
+    expect(Object.keys(E_S_EM_ESTOQUE)).toEqual(expect.arrayContaining(naAppHosting));
     expect([...MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING].sort()).toEqual(esperado);
+  });
+
+  it('★ (12-g) the manual push route reaches the stock PRODUCER, its payload and its own body — never the task, the engine, the tick, the reconcile, the recovery delta or the feed provider; type edges and the @/ alias walked', () => {
+    const fecho = fechoDeImportacoes(
+      [ROTA_ENVIO_MANUAL_ESTOQUE],
+      lerDoApp,
+      resolverAliasDoApp(lerDoApp),
+    );
+    expect(violacoesDoAppHosting(fecho)).toEqual([]);
+    // It is on the union walk, not the label route's own.
+    expect(entradasDaUniaoDoAppHosting()).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
+    // Anti-vacuity: the walk entered the body, the producer, the payload and
+    // the App Hosting root that binds the producer…
+    expect(fecho.arquivos).toEqual(
+      expect.arrayContaining([
+        ROTA_ENVIO_MANUAL_ESTOQUE,
+        `lib/amazon/${ARQUIVO_ENVIO_MANUAL_ESTOQUE}`,
+        'lib/amazon/estoque/produtorEstoque.ts',
+        'lib/amazon/estoque/tarefaEstoque.ts',
+        ARQUIVO_RAIZ_DA_FILA,
+      ]),
+    );
+    // …and reached none of the stock wiring, nor the engine, nor any feed
+    // handler (both already in the shared list, named here so a change to the
+    // list cannot silently drop them for this route).
+    for (const proibido of [
+      'lib/amazon/estoque/processarEstoque.ts',
+      'lib/amazon/estoque/sincronizacaoEstoque.ts',
+      'lib/amazon/estoque/reconciliacaoEstoque.ts',
+      'lib/amazon/estoque/deltaEstoque.ts',
+      'lib/amazon/estoque/provedorLoteEstoque.ts',
+      'lib/amazon/estoque/familiaEstoqueFirestore.ts',
+      'lib/amazon/feeds/enviarFeed.ts',
+      MOTOR_DE_ESCRITA,
+    ]) {
+      expect(PROIBIDOS_NO_APP_HOSTING, proibido).toContain(proibido);
+      expect(fecho.arquivos, proibido).not.toContain(proibido);
+    }
+    // No file it reaches names the SP-API write client, or calls the listings or
+    // feed helpers (the redactor only NAMES their operations, as exempted above).
+    expect(fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? ''))).toEqual([]);
+    expect(
+      fecho.arquivos
+        .filter((a) => nomeiaOsListings(lerDoApp(a) ?? ''))
+        .filter((a) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(a)),
+    ).toEqual([]);
+    expect(
+      fecho.arquivos
+        .filter((a) => nomeiaOsFeeds(lerDoApp(a) ?? ''))
+        .filter((a) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(a)),
+    ).toEqual([]);
   });
 });
 
@@ -4235,18 +5377,58 @@ describe('the step-12 tick guards (12-e2)', () => {
     }
   });
 
-  it('★ no production module of estoque/ names the produto’s integracoesComProduto: a SKU is found through the link partition, never through that denormalised list', () => {
-    expect(estoque.filter((p) => /\bintegracoesComProduto\b/.test(codigo(p))).map(rel)).toEqual([]);
-    // Anti-vacuity: the field is real (the produto schema declares it), and the
-    // window reader does list each probe's link partition through its handle.
-    const produto = readFileSync(
-      join(RAIZ_REPO, 'packages', 'schemas', 'src', 'produto', 'collection', 'produto.ts'),
-      'utf8',
-    );
-    expect(semComentarios(produto)).toMatch(/\bintegracoesComProduto\s*:/);
-    const descoberta = codigo(join(RAIZ_LIB, 'estoque', 'descobertaFirestore.ts'));
-    expect(descoberta).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
-  });
+  // An app-wide walk: CI headroom, not a budget. (Widened in step 9b from `estoque/` and
+  // `listings/` to the whole app; the raw-text prefilter parses only the files that hold the
+  // name.)
+  it(
+    '★ only the anchor binding names the produto’s integracoesComProduto, exactly once, across every production file of the app (since step 13 the stock link readers and the manual selection live in listings/): a SKU is found through the link partition, never through that denormalised list',
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDeTodoOApp();
+      const candidatos = fontes.filter((p) =>
+        readFileSync(p, 'utf8').includes('integracoesComProduto'),
+      );
+      const nomeiam = candidatos
+        .filter((p) => /\bintegracoesComProduto\b/.test(codigo(p)))
+        .map(relApp)
+        .sort();
+      expect(
+        nomeiam,
+        'only the anchor binding names the produto’s anchor; a step that needs it elsewhere ' +
+          'revisits this pin in its own plan',
+      ).toEqual([BINDING_DA_ANCORA]);
+      // Exactly ONCE in the binding's code: its `CAMPO_ANCORA`, the field's one spelling.
+      const binding = codigo(join(RAIZ_APP, BINDING_DA_ANCORA));
+      expect(binding.match(/\bintegracoesComProduto\b/g)).toHaveLength(1);
+      expect(binding).toMatch(
+        /\bconst\s+CAMPO_ANCORA\s*=\s*["']integracoesComProduto["']\s+as\s+const\b/,
+      );
+      // Anti-vacuity of the scan: it read the App Hosting files outside `lib/amazon`, the
+      // functions codebase and the scripts; and the prefilter kept the binding and the
+      // trigger, whose import specifier holds the name as a PREFIX only.
+      expect(fontes.map(relApp)).toEqual(
+        expect.arrayContaining([
+          ...FORA_DE_LIB_AMAZON,
+          'functions/src/index.ts',
+          'scripts/sanitizar.ts',
+        ]),
+      );
+      expect(candidatos.map(relApp)).toEqual(
+        expect.arrayContaining([BINDING_DA_ANCORA, 'functions/src/onProdutoAmazonLinkChanged.ts']),
+      );
+      // Anti-vacuity: the field is real (the produto schema declares it), and the window reader
+      // and the shared manual selection do list a link partition through its handle.
+      const produto = readFileSync(
+        join(RAIZ_REPO, 'packages', 'schemas', 'src', 'produto', 'collection', 'produto.ts'),
+        'utf8',
+      );
+      expect(semComentarios(produto)).toMatch(/\bintegracoesComProduto\s*:/);
+      const descoberta = codigo(join(RAIZ_LIB, 'estoque', 'descobertaFirestore.ts'));
+      expect(descoberta).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
+      const selecao = codigo(join(RAIZ_LIB, 'listings', 'selecaoManual.ts'));
+      expect(selecao).toMatch(/\bprodutoAmazonLinkCollection\s*\.\s*ref\s*\(/);
+    },
+  );
 
   // An app-wide parse (8.2 s on a CI runner, #2157): CI headroom, not a budget.
   it(
@@ -4294,10 +5476,12 @@ describe('the step-12 tick guards (12-e2)', () => {
         if (pelaChamada.length > 0) leem.push(relApp(p));
       }
       // Anti-vacuity: the patch task (P2), the tick (T3), the reconcile (its
-      // claim, its page, its sends), the drift blocks' reader and the stock feed
-      // provider (a send's depósito checks, a recovery's window) all read it so.
+      // claim, its page, its sends), the drift blocks' reader, the stock feed
+      // provider (a send's depósito checks, a recovery's window) and (PR 12-g)
+      // the manual push's conta gate all read it so.
       expect(leem.sort()).toEqual([
         'lib/amazon/estoque/divergenciasFirestore.ts',
+        'lib/amazon/estoque/envioManualEstoque.ts',
         'lib/amazon/estoque/processarEstoque.ts',
         'lib/amazon/estoque/provedorLoteEstoque.ts',
         'lib/amazon/estoque/reconciliacaoEstoque.ts',
@@ -4402,6 +5586,1430 @@ describe('the step-12 reconcile guards (12-f)', () => {
     const criado = 'await divergenciaEstoqueAmazonCollection.docRef(db, p, id).create(b);';
     expect(criado.match(ESCRITA_FIRESTORE_EM_FEEDS)).toEqual(['.create(']);
   });
+});
+
+/* ------------------------- step 13 (PR 13-c): the price core ------------------------- */
+
+/**
+ * (step 13, PR 13-c) What a PURE production file under `preco/`
+ * ({@link PRECO_PUROS}) may load AS A VALUE: its siblings, the schemas, the
+ * SP-API package (constants, the pure builders and the offer reader; no
+ * client), the money helpers (the centavo), `zod` (the payloads), the task
+ * names' digest, the LIGHT valve module, the jobs-queue contract (its version
+ * and the batch caps) and the PURE shared listings modules. No Firestore
+ * handle, no context, no logger, no producer and nothing of `estoque/`. Since
+ * PR 13-d the task and its producer are the I/O half ({@link E_S_EM_PRECO}).
+ */
+const VALORES_PERMITIDOS_EM_PRECO = [
+  '@delfrance/schemas',
+  '@delfrance/integrations-amazon-sp-api',
+  '@delfrance/core/money',
+  'zod',
+  '@delfrance/data/admin',
+  '../core/valvulas',
+  '../feeds/tarefaLote',
+  ...LISTINGS_PUROS,
+];
+
+/** The `@delfrance/data` barrel exports Firestore readers too: only the digest may come from it. */
+const NOMES_PERMITIDOS_EM_PRECO: Readonly<Record<string, readonly string[]>> = {
+  '@delfrance/data/admin': ['sha256Hex'],
+};
+
+/**
+ * The modules a source loads by a CALL or an import-equals — `require(…)`,
+ * `import(…)` (a template or a computed argument included: `<dinamico>`),
+ * `import x = require(…)` — read off the AST. A pure module needs none, and
+ * their bindings cannot be name-checked.
+ */
+function importacoesPorChamada(texto: string): string[] {
+  const fonte = ts.createSourceFile('x.ts', texto, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  const saida: string[] = [];
+  const visitar = (no: ts.Node): void => {
+    if (ts.isImportEqualsDeclaration(no) && ts.isExternalModuleReference(no.moduleReference)) {
+      const alvo = no.moduleReference.expression;
+      saida.push(ts.isStringLiteralLike(alvo) ? alvo.text : '<dinamico>');
+    } else if (
+      ts.isCallExpression(no) &&
+      (no.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(no.expression) && no.expression.text === 'require'))
+    ) {
+      const alvo = no.arguments[0];
+      saida.push(alvo !== undefined && ts.isStringLiteralLike(alvo) ? alvo.text : '<dinamico>');
+    }
+    ts.forEachChild(no, visitar);
+  };
+  visitar(fonte);
+  return saida;
+}
+
+/**
+ * Why `texto` cannot be a module of `preco/`: each import outside the
+ * allow-list (by type too; a value import read off the AST, so a template or
+ * computed `import(…)` and a `require` are seen, a computed one as
+ * `<dinamico>`), any import by a call (even of an allowed module), and a name
+ * of a listed barrel outside its list. Empty when it can.
+ */
+function foraDoPuroEmPreco(texto: string): string[] {
+  const fora: string[] = [];
+  for (const espec of [...importacoesDeValor(texto), ...especificadores(texto)]) {
+    if (!espec.startsWith('./') && !VALORES_PERMITIDOS_EM_PRECO.includes(espec)) fora.push(espec);
+  }
+  for (const espec of importacoesPorChamada(texto)) fora.push(`<chamada> ${espec}`);
+  for (const [espec, permitidos] of Object.entries(NOMES_PERMITIDOS_EM_PRECO)) {
+    for (const n of nomesImportadosDe(texto, espec)) {
+      if (!permitidos.includes(n)) fora.push(`${espec} { ${n} }`);
+    }
+  }
+  return [...new Set(fora)];
+}
+
+/**
+ * A raw comparison of a price field (`.base`, `.minimo`, `.maximo`, and the
+ * plan's reference price `.referencia`) in
+ * comment-free code, on either side of the operator: only `preco/planoPreco.ts`
+ * may compare prices (through the fold and the centavo). A comparison with
+ * `null` or `undefined` is a presence check, not a price comparison; `=>` is
+ * no operator.
+ */
+const COMPARACAO_DE_PRECO =
+  /\.(?:base|minimo|maximo|referencia)\b\)*\s*(?:===|!==|==(?!=)|!=(?!=)|<=|>=|<(?!=)|>(?!=))(?!\s*(?:null|undefined)\b)|(?<!\b(?:null|undefined)\s*)(?:===|!==|==(?!=)|!=(?!=)|<=|>=|[^=<>\s-]\s*<(?!=)|[^=<>\s-]\s*>(?!=))[\s(]*[A-Za-z_$][\w$.?]*\.(?:base|minimo|maximo|referencia)\b/;
+
+/**
+ * (step 13, PR 13-c; PR 13-d) Every production file OUTSIDE `preco/` that
+ * imports it, with what. PR 13-c had none; PR 13-d wires the price task onto
+ * the jobs queue, and nothing else: the dispatcher parses the payload contract
+ * (the queue's whole union), the jobs root binds the task, and the stock root
+ * binds the producer onto the jobs queue's path. PR 13-e adds the run's page
+ * to the jobs root and the page producer to the stock root. PR 13-f fills the
+ * seam's price row (the provider's factory, the price producer's type for the
+ * root) and binds the daily price step into the daily root. PR 13-g adds the
+ * four price routes (their bodies) and the App Hosting root (the price task's
+ * producer and the run's page producer).
+ */
+const IMPORTADORES_DE_PRECO: Readonly<Record<string, readonly string[]>> = {
+  'app/api/marketplace/amazon/atualizar-precos/cancelar/route.ts': [
+    '@/lib/amazon/preco/envioManualPreco',
+  ],
+  'app/api/marketplace/amazon/atualizar-precos/route.ts': ['@/lib/amazon/preco/envioManualPreco'],
+  'app/api/marketplace/amazon/atualizar-precos/status/route.ts': [
+    '@/lib/amazon/preco/envioManualPreco',
+  ],
+  'app/api/marketplace/amazon/enviar-precos/route.ts': ['@/lib/amazon/preco/envioManualPreco'],
+  'functions/src/agendadorEstoque.ts': [
+    '../../lib/amazon/preco/inicioExecucaoPreco',
+    '../../lib/amazon/preco/produtorPreco',
+    '../../lib/amazon/preco/tarefaPreco',
+  ],
+  'functions/src/filaLotes.ts': [
+    '../../lib/amazon/preco/execucaoPreco',
+    '../../lib/amazon/preco/processarPreco',
+  ],
+  'functions/src/reconciliacaoEstoque.ts': ['../../lib/amazon/preco/backstopPreco'],
+  'lib/amazon/feeds/destinosLote.ts': ['../preco/produtorPreco', '../preco/provedorLotePreco'],
+  'lib/amazon/feeds/processarLote.ts': ['../preco/tarefaPreco'],
+  'lib/firebase/filaLeitura.ts': [
+    '../amazon/preco/inicioExecucaoPreco',
+    '../amazon/preco/produtorPreco',
+    '../amazon/preco/tarefaPreco',
+  ],
+};
+
+/** (step 13, PR 13-c) The PURE modules of `preco/`, held to {@link VALORES_PERMITIDOS_EM_PRECO}. */
+const PRECO_PUROS = [
+  'preco/issuesPreco.ts',
+  'preco/modoPreco.ts',
+  'preco/motivosPreco.ts',
+  'preco/paginaPreco.ts',
+  'preco/planoPreco.ts',
+  'preco/tarefaPreco.ts',
+];
+
+/**
+ * (step 13, PR 13-d) The I/O half of `preco/`: each module that is not one of
+ * {@link PRECO_PUROS}, with EXACTLY the non-sibling modules it loads AS A
+ * VALUE, and why. Every production file of `preco/` is in exactly one of the
+ * two, so a new module is either held to the pure allow-list or listed here;
+ * and every module listed here is on the App Hosting forbidden list
+ * ({@link MODULOS_DE_PRECO_FORA_DO_APP_HOSTING}, derived from this roster)
+ * unless {@link PRECO_NO_APP_HOSTING} names it.
+ *
+ * - `processarPreco.ts` — the price task: the run, part, lease and conta
+ *   handles (masked by-id reads), the schemas (the faixa, the tabela parse,
+ *   the outcome), the SP-API package (the offer reader, the error classes),
+ *   the aviso raiser, the write engine, the logger, the redactor's code
+ *   grammar, the valves, the preview flag's reader, the jobs producer's
+ *   classes, the lease classifier, the shared listings wiring (the resolver,
+ *   the verdict, the gate, the watermark's reading, the write-back, the task
+ *   rungs, the one listings caller) and the read-failure ladder.
+ * - `produtorPreco.ts` — the producer: the jobs queue's valve class and delay
+ *   cap, and the shared producer core.
+ * - (PR 13-e) `execucaoPrecoFirestore.ts` — the run's I/O: the run handle, the
+ *   lost-precondition classes, the run schema.
+ * - (PR 13-e) `divergenciasPrecoFirestore.ts` — the parts' I/O: the parts
+ *   handle and the parts schema.
+ * - (PR 13-e) `inicioExecucaoPreco.ts` — the claim, re-kick, cancel and status,
+ *   and the page producer: the lease handle (a masked read), the schemas, the
+ *   region's class, the task SDK's classes, the logger, the flow names, the
+ *   jobs queue's valve class, delay cap and payload version, and the shared
+ *   producer core.
+ * - (PR 13-e) `execucaoPreco.ts` — a run's page and Decide: the schemas, the
+ *   SP-API package (the 429's class), the aviso raiser, the logger, the
+ *   valves, the payload version, the shared
+ *   listings wiring (the walk, the link reader, the live read, the one listings
+ *   caller's datasets, the masks, the flow names) and the read-failure ladder;
+ *   the conta's tabelas through the task's reader (a sibling import).
+ * - (PR 13-f) `provedorLotePreco.ts` — the price feed provider: the link-doc
+ *   and feed-record handles (masked by-id reads; the conta's tabelas through
+ *   the task's reader), the conta's ref
+ *   forms, the schemas (the faixa, the outcome, the ledger's
+ *   vocabulary), the SP-API package (the offer merge, the report's dataset),
+ *   the aviso raiser, the logger, the valves, the preview flag's reader, the
+ *   feed core's seam constants, its report bound and its payload version, and
+ *   the shared listings wiring (the link and unit readers, the write-back, the
+ *   masks, the flow names).
+ * - (PR 13-f) `backstopPreco.ts` — the daily price step: the conta query, the
+ *   logger, the valves, the jobs producer's classes, the feed backstop and the
+ *   lease's parse class, and the shared boundary's classifier.
+ * - (PR 13-g) `envioManualPreco.ts` — the four price routes' bodies: the conta
+ *   handle (a masked by-id read), the schemas, the SP-API package (the path
+ *   check), `zod` (the strict bodies), the region's class, the task SDK's
+ *   classes, the logger, the read switch, the environment's names, the jobs
+ *   queue's path, classes and payload version, the bounded body read, and the
+ *   shared selection read and flow names.
+ */
+const E_S_EM_PRECO: Readonly<Record<string, readonly string[]>> = {
+  'preco/backstopPreco.ts': [
+    '../core/contas',
+    '../core/log',
+    '../core/valvulas',
+    '../feeds/agendadorLotes',
+    '../feeds/resultadoFeed',
+    '../feeds/vezFeedFirestore',
+    '../listings/escritaListing',
+  ],
+  'preco/divergenciasPrecoFirestore.ts': [
+    '@delfrance/data/admin/collections',
+    '@delfrance/schemas',
+  ],
+  'preco/envioManualPreco.ts': [
+    '../core/filaTarefas',
+    '../core/log',
+    '../core/valvulas',
+    '../env',
+    '../feeds/agendadorLotes',
+    '../feeds/tarefaLote',
+    '../listings/fluxoListing',
+    '../listings/selecaoManual',
+    '../notificacoes/corpo',
+    '@delfrance/core/region',
+    '@delfrance/data/admin/collections',
+    '@delfrance/integrations-amazon-sp-api',
+    '@delfrance/schemas',
+    'zod',
+  ],
+  'preco/execucaoPreco.ts': [
+    '../avisos/avisos',
+    '../core/log',
+    '../core/valvulas',
+    '../feeds/tarefaLote',
+    '../listings/avaliacaoLoteVinculos',
+    '../listings/fluxoListing',
+    '../listings/leituraLoteListings',
+    '../listings/listingsAmazon',
+    '../listings/resolverVinculo',
+    '../listings/varreduraVinculos',
+    '../pedidos/falhaLeituraAmazon',
+    '@delfrance/integrations-amazon-sp-api',
+    '@delfrance/schemas',
+  ],
+  'preco/execucaoPrecoFirestore.ts': [
+    '@delfrance/data/admin/collections',
+    '@delfrance/data/admin/grpcErrors',
+    '@delfrance/schemas',
+  ],
+  'preco/inicioExecucaoPreco.ts': [
+    '../core/filaTarefas',
+    '../core/log',
+    '../core/valvulas',
+    '../feeds/agendadorLotes',
+    '../feeds/tarefaLote',
+    '../listings/produtorListing',
+    '@delfrance/core/region',
+    '@delfrance/data/admin/collections',
+    '@delfrance/schemas',
+  ],
+  'preco/processarPreco.ts': [
+    '../avisos/avisos',
+    '../core/escrita',
+    '../core/log',
+    '../core/redacao',
+    '../core/valvulas',
+    '../env',
+    '../feeds/agendadorLotes',
+    '../feeds/vezFeed',
+    '../listings/envioListing',
+    '../listings/envioListingFirestore',
+    '../listings/escritaListing',
+    '../listings/fluxoListing',
+    '../listings/gateListing',
+    '../listings/listingsAmazon',
+    '../listings/resolverVinculo',
+    '../listings/vinculoListing',
+    '../pedidos/falhaLeituraAmazon',
+    '@delfrance/data/admin/collections',
+    '@delfrance/integrations-amazon-sp-api',
+    '@delfrance/schemas',
+  ],
+  'preco/produtorPreco.ts': ['../feeds/agendadorLotes', '../listings/produtorListing'],
+  'preco/provedorLotePreco.ts': [
+    '../avisos/avisos',
+    '../core/log',
+    '../core/valvulas',
+    '../env',
+    '../feeds/provedorLote',
+    '../feeds/relatorioFeed',
+    '../feeds/tarefaLote',
+    '../listings/avaliacaoLoteVinculos',
+    '../listings/envioListing',
+    '../listings/envioListingFirestore',
+    '../listings/fluxoListing',
+    '../listings/resolverVinculo',
+    '../listings/vinculoListing',
+    '@delfrance/data/admin/collections',
+    '@delfrance/data/admin/produtos',
+    '@delfrance/integrations-amazon-sp-api',
+    '@delfrance/schemas',
+  ],
+};
+
+/**
+ * (step 13, PR 13-d) The I/O modules of `preco/` an App Hosting entry may
+ * reach: the producer (it reads nothing; a route enqueues price tasks through
+ * it).
+ * (PR 13-e) The run's claim, re-kick, cancel and status (a route's body: a
+ * masked run read, one tier-1 write, page enqueues), and the run's one write
+ * it goes through.
+ * (PR 13-g) The four price routes' bodies (a masked conta read, the shared
+ * selection read, named enqueues, the claim, status and cancel).
+ */
+const PRECO_NO_APP_HOSTING = [
+  'preco/produtorPreco.ts',
+  'preco/inicioExecucaoPreco.ts',
+  'preco/execucaoPrecoFirestore.ts',
+  'preco/envioManualPreco.ts',
+];
+
+/**
+ * (step 13, PR 13-e) The ONLY files under `preco/` that write Firestore, each
+ * with its write calls: the run's one write (a `create` on no run, an
+ * `update(…, { lastUpdateTime })` on the read it decided from) and the parts
+ * writer (the holding page's full `set` by id). Every other module of `preco/` writes
+ * through these, the shared write-back or the aviso raiser.
+ */
+const ESCRITORES_EM_PRECO: Readonly<Record<string, number>> = {
+  'preco/execucaoPrecoFirestore.ts': 2,
+  'preco/divergenciasPrecoFirestore.ts': 1,
+};
+
+/**
+ * (step 13, PR 13-d) The Firestore collection handles the price task names,
+ * each to build a by-id ref it only READS (a masked `getAll`): its writes go
+ * through the shared write-back and the aviso raiser alone.
+ */
+const HANDLES_LIDOS_EM_PRECO = [
+  'divergenciaPrecoAmazonCollection',
+  'integracaoCollection',
+  'precoAmazonCollection',
+  'vezFeedAmazonCollection',
+];
+
+/**
+ * Each use of a handle that is not `<handle>.docRef(`, in comment-free code:
+ * the import declarations are taken out first, so a handle passed as an
+ * argument, spread, or named in an object literal is a use like any other.
+ */
+function usosDeHandleForaDeRef(codigo: string, handle: string): string[] {
+  const semImportacoes = codigo.replace(/^\s*import\b[^;]*?\bfrom\s*(['"])[^'"]*\1\s*;/gm, '');
+  const usos = [
+    ...semImportacoes.matchAll(new RegExp(`\\b${handle}\\b(?!\\s*\\.\\s*docRef\\s*\\()`, 'g')),
+  ];
+  return usos.map((m) => `${handle}@${String(m.index)}`);
+}
+
+/** A specifier that lands under `lib/amazon/preco/`, by any relative path or the `@/` alias. */
+const IMPORTA_PRECO = /(?:^|\/)amazon\/preco\/|^\.\.?\/(?:\.\.\/)*preco\//;
+
+describe('the step-13 price core guards (13-c)', () => {
+  const preco = arquivosTs(join(RAIZ_LIB, 'preco')).filter((p) => !ehTeste(p));
+
+  it('★ preco/ is Next-free, reads no process environment, never imports the @/ alias, and reaches nothing of estoque/', () => {
+    expect(preco.map(rel).sort()).toEqual([
+      'preco/backstopPreco.ts',
+      'preco/divergenciasPrecoFirestore.ts',
+      'preco/envioManualPreco.ts',
+      'preco/execucaoPreco.ts',
+      'preco/execucaoPrecoFirestore.ts',
+      'preco/inicioExecucaoPreco.ts',
+      'preco/issuesPreco.ts',
+      'preco/modoPreco.ts',
+      'preco/motivosPreco.ts',
+      'preco/paginaPreco.ts',
+      'preco/planoPreco.ts',
+      'preco/processarPreco.ts',
+      'preco/produtorPreco.ts',
+      'preco/provedorLotePreco.ts',
+      'preco/tarefaPreco.ts',
+    ]);
+    for (const arquivo of preco) {
+      const texto = readFileSync(arquivo, 'utf8');
+      expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
+      expect(/from 'next(\/[^']*)?'/.test(texto), rel(arquivo)).toBe(false);
+      const especs = especificadores(texto);
+      expect(
+        especs.filter((e) => e.startsWith('@/') || IMPORTA_ESTOQUE.test(e)),
+        rel(arquivo),
+      ).toEqual([]);
+    }
+  });
+
+  it('★ preco/’s PURE half loads only the allow-list (by type too) and names only the digest from the data barrel; NO module of preco/ but ESCRITORES_EM_PRECO makes a Firestore write call', () => {
+    for (const arquivo of preco) {
+      const texto = readFileSync(arquivo, 'utf8');
+      if (PRECO_PUROS.includes(rel(arquivo))) {
+        expect(foraDoPuroEmPreco(texto), rel(arquivo)).toEqual([]);
+      }
+      if (rel(arquivo) in ESCRITORES_EM_PRECO) continue;
+      expect(semComentarios(texto).match(ESCRITA_FIRESTORE_EM_FEEDS), rel(arquivo)).toBeNull();
+    }
+    // Anti-vacuity: the scan reads real imports — the payloads' digest, the centavo.
+    const lerPreco = (a: string) => readFileSync(join(RAIZ_LIB, 'preco', a), 'utf8');
+    expect(nomesImportadosDe(lerPreco('tarefaPreco.ts'), '@delfrance/data/admin')).toEqual([
+      'sha256Hex',
+    ]);
+    expect(importacoesDeValor(lerPreco('planoPreco.ts'))).toContain('@delfrance/core/money');
+  });
+
+  it('the price scan refuses what it exists for, and nothing alike (near-misses)', () => {
+    for (const [fonte, achado] of [
+      [
+        "import { planejarEstoqueAmazon } from '../estoque/planoEstoque';",
+        '../estoque/planoEstoque',
+      ],
+      [
+        "import { precoAmazonCollection } from '@delfrance/data/admin/collections';",
+        '@delfrance/data/admin/collections',
+      ],
+      // The listings caller and an I/O listings module, even by type only.
+      [
+        "import type { LeituraListingNaAmazon } from '../listings/listingsAmazon';",
+        '../listings/listingsAmazon',
+      ],
+      [
+        "import type { LeituraSkuListingsAmazon } from '../listings/leituraLoteListings';",
+        '../listings/leituraLoteListings',
+      ],
+      ["import { registrarEventoAmazon } from '../core/log';", '../core/log'],
+      [
+        "import { lerVinculos } from '@delfrance/data/admin';",
+        '@delfrance/data/admin { lerVinculos }',
+      ],
+      // A call-form load, which the regex specifiers alone never see.
+      ["const m = require('../estoque/x');", '../estoque/x'],
+      ['const m = await import(`../estoque/x`);', '../estoque/x'],
+      ["import m = require('../core/log');", '../core/log'],
+      ['const m = await import(nome);', '<dinamico>'],
+      // …and one of an ALLOWED module: its bindings cannot be name-checked.
+      [
+        "const { lerVinculos } = await import('@delfrance/data/admin');",
+        '<chamada> @delfrance/data/admin',
+      ],
+      [
+        "const { lerVinculos } = require('@delfrance/data/admin');",
+        '<chamada> @delfrance/data/admin',
+      ],
+    ] as const) {
+      expect(foraDoPuroEmPreco(fonte), fonte).toContain(achado);
+    }
+    expect(
+      foraDoPuroEmPreco(
+        [
+          "import { sha256Hex } from '@delfrance/data/admin';",
+          "import { centavosDeReais } from '@delfrance/core/money';",
+          "import { MODO_AMAZON } from '../core/valvulas';",
+          "import { avaliarGateListingAmazon } from '../listings/gateListing';",
+          "import { planejarPrecoAmazon } from './planoPreco';",
+        ].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('★ every price comparison lives in preco/planoPreco.ts: the ONE file of the app naming the fold, the ONE of preco/ loading the money helpers, and no other module of preco/ compares a price field', () => {
+    const fold = /\bmesmoPrecoEmReais\b/;
+    expect(
+      fontesDoChamadorDeSearchOrders()
+        .filter((p) => fold.test(readFileSync(p, 'utf8')))
+        .map(relApp),
+    ).toEqual(['lib/amazon/preco/planoPreco.ts']);
+    const outros = preco.filter((p) => rel(p) !== 'preco/planoPreco.ts');
+    expect(outros).toHaveLength(14);
+    for (const arquivo of outros) {
+      const texto = readFileSync(arquivo, 'utf8');
+      expect(especificadores(texto), rel(arquivo)).not.toContain('@delfrance/core/money');
+      expect(COMPARACAO_DE_PRECO.exec(semComentarios(texto))?.[0] ?? null, rel(arquivo)).toBeNull();
+    }
+    // Anti-vacuity: the plan compares through the fold and the centavo, and
+    // the other modules do read price fields (they only never compare one).
+    const plano = semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'planoPreco.ts'), 'utf8'));
+    expect(plano).toMatch(/\bmesmoPrecoEmReais\(/);
+    expect(plano).toMatch(/\bcentavosDeReais\(/);
+    expect(semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'paginaPreco.ts'), 'utf8'))).toMatch(
+      /\.faixa\.base\b/,
+    );
+  });
+
+  it('the price-comparison scan sees a raw comparison on either side, and not a presence check, an arrow or a copy (near-misses)', () => {
+    for (const visto of [
+      'if (lida.base === faixa.base) return;',
+      'const q = faixa.base < lida.base / 2;',
+      'return x.minimo >= 10;',
+      'if (5 > oferta.maximo) {}',
+      'const q = faixa.faixa.base * 2 < (lida?.base ?? 0);',
+      'if ((a.base) > 1) {}',
+      'const d = a !== r.item.oferta.base;',
+      'const q = faixa.faixa.base * 2 < (plano.referencia ?? 0);',
+      'if (r.referencia >= r.item.faixa.base) {}',
+    ]) {
+      expect(COMPARACAO_DE_PRECO.test(visto), visto).toBe(true);
+    }
+    for (const fora of [
+      'if (r.item.oferta.base !== null) {}',
+      'if (r.referencia !== null) {}',
+      'quedaExcessivaPrecoAmazon(faixa.faixa.base, plano.referencia)',
+      'if (x.minimo === undefined) {}',
+      'const f = (r) => r.base;',
+      'const item = { base: lida.base, minimo: lida.minimo };',
+      'quedaExcessivaPrecoAmazon(faixa.faixa.base, lida?.base ?? null)',
+      'const p: Pick<X, "base"> = y;',
+    ]) {
+      expect(COMPARACAO_DE_PRECO.test(fora), fora).toBe(false);
+    }
+  });
+
+  it('★ preco/ is imported by exactly IMPORTADORES_DE_PRECO — the dispatcher (the payload), the jobs root (the task), the stock root (the producer) — across all of lib, app, functions and scripts (the price message cap sits beside the block cap)', () => {
+    const fora = [
+      ...fontesDoChamadorDeSearchOrders(),
+      ...arquivosTs(join(RAIZ_APP, 'lib')).filter(
+        (p) => !ehTeste(p) && !relApp(p).startsWith('lib/amazon/'),
+      ),
+      ...(existsSync(join(RAIZ_APP, 'proxy.ts')) ? [join(RAIZ_APP, 'proxy.ts')] : []),
+    ].filter((p) => !relApp(p).startsWith('lib/amazon/preco/'));
+    const importadores = Object.fromEntries(
+      fora
+        .map((p) => {
+          const texto = readFileSync(p, 'utf8');
+          return [relApp(p), [...especificadores(texto), ...importacoesDeValor(texto)]] as const;
+        })
+        .map(
+          ([arquivo, especs]) =>
+            [arquivo, [...new Set(especs.filter((e) => IMPORTA_PRECO.test(e)))]] as const,
+        )
+        .filter(([, nomeados]) => nomeados.length > 0),
+    );
+    expect(importadores).toEqual(IMPORTADORES_DE_PRECO);
+    // Anti-vacuity: the scan read the feed core, the functions codebase and the
+    // App Hosting root outside lib/amazon; and it would see an import of preco/.
+    expect(fora.map(relApp)).toEqual(
+      expect.arrayContaining([
+        'lib/amazon/feeds/tarefaLote.ts',
+        'functions/src/index.ts',
+        'lib/firebase/filaLeitura.ts',
+        'proxy.ts',
+      ]),
+    );
+    expect(IMPORTA_PRECO.test('../preco/planoPreco')).toBe(true);
+    expect(IMPORTA_PRECO.test('@/lib/amazon/preco/tarefaPreco')).toBe(true);
+    expect(IMPORTA_PRECO.test('../../lib/amazon/preco/processarPreco')).toBe(true);
+    expect(IMPORTA_PRECO.test('../precos/x')).toBe(false);
+    // (13-d) The feed core still never imports it: only the dispatcher, for the payload,
+    // and (13-f) the seam table, for the price row.
+    expect(
+      Object.keys(importadores).filter(
+        (a) =>
+          a.startsWith('lib/amazon/feeds/') &&
+          a !== 'lib/amazon/feeds/processarLote.ts' &&
+          a !== 'lib/amazon/feeds/destinosLote.ts',
+      ),
+    ).toEqual([]);
+  });
+
+  it('★ (13-d) preco/ is partitioned: every production module is PURE or on the I/O roster — exactly one — and each I/O module loads EXACTLY its listed modules as values', () => {
+    const arquivos = preco.map(rel);
+    const classes = arquivos
+      .map((a) => [a, [PRECO_PUROS.includes(a), a in E_S_EM_PRECO].filter(Boolean).length] as const)
+      .filter(([, n]) => n !== 1);
+    expect(classes).toEqual([]);
+    expect([...PRECO_PUROS, ...Object.keys(E_S_EM_PRECO)].sort()).toEqual([...arquivos].sort());
+    for (const arquivo of preco.filter((p) => rel(p) in E_S_EM_PRECO)) {
+      const texto = readFileSync(arquivo, 'utf8');
+      const valores = [
+        ...new Set(importacoesDeValor(texto).filter((e) => !e.startsWith('./'))),
+      ].sort();
+      expect(valores, rel(arquivo)).toEqual([...(E_S_EM_PRECO[rel(arquivo)] ?? [])].sort());
+      // NEAR-MISS: an I/O module could not pass as pure (the roster is no escape from that scan).
+      expect(foraDoPuroEmPreco(texto), rel(arquivo)).not.toEqual([]);
+    }
+    // Anti-vacuity: both classes are inhabited, and the task is I/O.
+    expect(PRECO_PUROS).toContain('preco/planoPreco.ts');
+    expect(Object.keys(E_S_EM_PRECO)).toContain('preco/processarPreco.ts');
+  });
+
+  it('★ (13-d) the PURE half of preco/ never reaches its I/O half, by value or by type: a sibling import naming an I/O module is refused', () => {
+    const nomesES = Object.keys(E_S_EM_PRECO).map((a) => `./${a.slice('preco/'.length, -3)}`);
+    const paraES = (texto: string) => [
+      ...new Set(
+        [...importacoesDeValor(texto), ...especificadores(texto)].filter((e) =>
+          nomesES.includes(e),
+        ),
+      ),
+    ];
+    for (const arquivo of preco.filter((p) => PRECO_PUROS.includes(rel(p)))) {
+      expect(paraES(readFileSync(arquivo, 'utf8')), rel(arquivo)).toEqual([]);
+    }
+    // Anti-vacuity: the I/O names are the two modules, and the scan sees both forms.
+    expect([...nomesES].sort()).toEqual([
+      './backstopPreco',
+      './divergenciasPrecoFirestore',
+      './envioManualPreco',
+      './execucaoPreco',
+      './execucaoPrecoFirestore',
+      './inicioExecucaoPreco',
+      './processarPreco',
+      './produtorPreco',
+      './provedorLotePreco',
+    ]);
+    expect(paraES("import { x } from './processarPreco';\n")).toEqual(['./processarPreco']);
+    expect(paraES("import type { P } from './produtorPreco';\n")).toEqual(['./produtorPreco']);
+    // NEAR-MISS: a pure sibling stays allowed.
+    expect(paraES("import { y } from './planoPreco';\n")).toEqual([]);
+  });
+
+  it('★ (13-d) the price task writes Firestore ONLY through the shared write-back and the aviso raiser: every handle it names builds a by-id ref it READS', () => {
+    const fonte = readFileSync(join(RAIZ_LIB, 'preco', 'processarPreco.ts'), 'utf8');
+    const codigo = semComentarios(fonte);
+    expect(codigo).toMatch(/\bgravarEnvioListingAmazon\(/);
+    expect(codigo).toMatch(/\bsincronizarAvisoContaListingsAmazon\(/);
+    expect(codigo).not.toMatch(/\b(?:escreverAviso|resolverAviso)\(/);
+    // The roster IS the handles the task imports: a new one is scanned, never skipped.
+    expect([...nomesImportadosDe(fonte, '@delfrance/data/admin/collections')].sort()).toEqual(
+      [...HANDLES_LIDOS_EM_PRECO].sort(),
+    );
+    // NEAR-MISS: a handle passed on as an argument, or named in an object literal, is a use.
+    for (const uso of [
+      'escrever(precoAmazonCollection, db);',
+      'const x = { precoAmazonCollection };',
+      'f(db, precoAmazonCollection);',
+    ]) {
+      expect(usosDeHandleForaDeRef(uso, 'precoAmazonCollection'), uso).not.toEqual([]);
+    }
+    expect(
+      usosDeHandleForaDeRef(
+        "import {\n  integracaoCollection,\n  precoAmazonCollection,\n} from '@delfrance/data/admin/collections';\n",
+        'precoAmazonCollection',
+      ),
+    ).toEqual([]);
+    for (const handle of HANDLES_LIDOS_EM_PRECO) {
+      expect(codigo, handle).toMatch(new RegExp(`\\b${handle}\\.docRef\\(`));
+      expect(usosDeHandleForaDeRef(codigo, handle), handle).toEqual([]);
+    }
+    // NEAR-MISS: the scans see a write through a handle, and a handle used otherwise.
+    for (const escrita of [
+      'await divergenciaPrecoAmazonCollection.docRef(db, p, id).update(x);',
+      'await precoAmazonCollection.set(db, {}, id, x);',
+      'await ref.set(x);',
+    ]) {
+      expect(escrita.match(ESCRITA_FIRESTORE_EM_FEEDS), escrita).not.toBeNull();
+    }
+    expect(
+      usosDeHandleForaDeRef('precoAmazonCollection.set(db, {}, id, x);', 'precoAmazonCollection'),
+    ).not.toEqual([]);
+    expect(
+      usosDeHandleForaDeRef('precoAmazonCollection.docRef(db, {}, id)', 'precoAmazonCollection'),
+    ).toEqual([]);
+  });
+
+  it('★ (13-d) the App Hosting list holds EVERY I/O module of preco/ but PRECO_NO_APP_HOSTING (the producer, the run’s claim module and its one write, the routes’ body) — derived from E_S_EM_PRECO, never from itself', () => {
+    expect(Object.keys(E_S_EM_PRECO)).toEqual(expect.arrayContaining(PRECO_NO_APP_HOSTING));
+    const esperado = Object.keys(E_S_EM_PRECO)
+      .filter((arquivo) => !PRECO_NO_APP_HOSTING.includes(arquivo))
+      .map((arquivo) => `lib/amazon/${arquivo}`)
+      .sort();
+    expect(esperado).toContain('lib/amazon/preco/processarPreco.ts');
+    expect([...MODULOS_DE_PRECO_FORA_DO_APP_HOSTING].sort()).toEqual(esperado);
+    for (const modulo of MODULOS_DE_PRECO_FORA_DO_APP_HOSTING) {
+      expect(PROIBIDOS_NO_APP_HOSTING, modulo).toContain(modulo);
+    }
+  });
+
+  it('★ (13-d) the App Hosting union walk reaches NOTHING of the price wiring; the jobs root DOES reach it', () => {
+    const fecho = fechoDeImportacoes(
+      entradasDaUniaoDoAppHosting(),
+      lerDoApp,
+      resolverAliasDoApp(lerDoApp),
+    );
+    expect(violacoesDoAppHosting(fecho)).toEqual([]);
+    for (const modulo of MODULOS_DE_PRECO_FORA_DO_APP_HOSTING) {
+      expect(fecho.arquivos, modulo).not.toContain(modulo);
+    }
+    const fila = fechoDeImportacoes(
+      ['functions/src/filaLotes.ts', 'functions/src/reconciliacaoEstoque.ts'],
+      lerDoApp,
+    );
+    expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_PRECO_FORA_DO_APP_HOSTING));
+    // (PR 13-g) The price routes' bodies are App Hosting's alone: the union walk
+    // reaches them, the jobs root never needs to.
+    const DAS_ROTAS = 'preco/envioManualPreco.ts';
+    expect(fecho.arquivos).toContain(`lib/amazon/${DAS_ROTAS}`);
+    expect(fila.arquivos).toEqual(
+      expect.arrayContaining(
+        PRECO_NO_APP_HOSTING.filter((a) => a !== DAS_ROTAS).map((a) => `lib/amazon/${a}`),
+      ),
+    );
+  });
+
+  it('★ (13-d) a route importing the price task is refused by the walk; NEAR-MISS: one importing the producer or the payload passes', () => {
+    const ROTA = 'app/api/marketplace/amazon/teste-preco/route.ts';
+    const caminhar = (alvo: string) => {
+      const ler: LeitorDeFonte = (caminho) =>
+        caminho === ROTA
+          ? `import { x } from '@/lib/amazon/preco/${alvo}';\nexport const y = x;\n`
+          : lerDoApp(caminho);
+      return violacoesDoAppHosting(fechoDeImportacoes([ROTA], ler, resolverAliasDoApp(ler)));
+    };
+    for (const modulo of MODULOS_DE_PRECO_FORA_DO_APP_HOSTING) {
+      const alvo = modulo.slice('lib/amazon/preco/'.length, -'.ts'.length);
+      expect(caminhar(alvo), alvo).toContain(`reaches ${modulo}`);
+    }
+    expect(caminhar('produtorPreco')).toEqual([]);
+    expect(caminhar('tarefaPreco')).toEqual([]);
+  });
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    '★ (13-e) under preco/, ONLY ESCRITORES_EM_PRECO make a Firestore WRITE call, each its own count; across the APP, the run handle is named by the run’s one write and the task’s by-id read alone, the parts handle by the parts writer and the task’s',
+    { timeout: 30_000 },
+    () => {
+      const escritas = Object.fromEntries(
+        preco
+          .map((p) => [rel(p), semComentarios(readFileSync(p, 'utf8'))] as const)
+          .map(
+            ([arquivo, codigo]) =>
+              [arquivo, (codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).length] as const,
+          )
+          .filter(([, n]) => n !== 0),
+      );
+      expect(escritas).toEqual(ESCRITORES_EM_PRECO);
+      // Every production file of the app (lib/, app/, functions/src), not preco/
+      // alone: a route, a feed hook or a root naming a handle reds here too.
+      const producao = fontesDeProducaoDoApp();
+      const nomeiam = (re: RegExp) =>
+        producao
+          .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+          .map(relApp)
+          .sort();
+      expect(nomeiam(/\bprecoAmazonCollection\b/)).toEqual([
+        'lib/amazon/preco/execucaoPrecoFirestore.ts',
+        'lib/amazon/preco/processarPreco.ts',
+      ]);
+      expect(nomeiam(/\bdivergenciaPrecoAmazonCollection\b/)).toEqual([
+        'lib/amazon/preco/divergenciasPrecoFirestore.ts',
+        'lib/amazon/preco/processarPreco.ts',
+      ]);
+      // Anti-vacuity: the run's writes ARE a create and an update on the read's
+      // precondition, and the parts' write IS the handle's full set.
+      const execucao = semComentarios(lerDoApp('lib/amazon/preco/execucaoPrecoFirestore.ts') ?? '');
+      expect(execucao).toMatch(/\.create\(dados\)/);
+      expect(execucao).toMatch(/\.update\(dados, \{ lastUpdateTime: updateTime \}\)/);
+      expect(execucao).not.toMatch(/\b(?:ref|precoAmazonCollection)\s*\.\s*set\(/);
+      const partes = semComentarios(
+        lerDoApp('lib/amazon/preco/divergenciasPrecoFirestore.ts') ?? '',
+      );
+      expect(partes).toMatch(/\bdivergenciaPrecoAmazonCollection\.set\(/);
+      // NEAR-MISS: a write through the run handle anywhere else is seen by the scan.
+      expect(
+        'await precoAmazonCollection.docRef(db, {}, id).update(x);'.match(
+          ESCRITA_FIRESTORE_EM_FEEDS,
+        ),
+      ).not.toBeNull();
+      // Anti-vacuity: the app-wide list reaches beyond lib/ (the roots and the routes).
+      expect(producao.map(relApp)).toContain('functions/src/filaLotes.ts');
+      expect(producao.some((p) => relApp(p).startsWith('app/'))).toBe(true);
+    },
+  );
+
+  it('★ (13-e) the claim module’s own walk reaches neither the price task, a run’s page, the lease I/O, the one listings caller nor the engine; it does reach the run’s one write and the shared producer core', () => {
+    const CLAIM = 'lib/amazon/preco/inicioExecucaoPreco.ts';
+    const fecho = fechoDeImportacoes([CLAIM], lerDoApp, resolverAliasDoApp(lerDoApp));
+    expect(violacoesDoAppHosting(fecho)).toEqual([]);
+    for (const proibido of [
+      'lib/amazon/preco/processarPreco.ts',
+      'lib/amazon/preco/execucaoPreco.ts',
+      'lib/amazon/preco/divergenciasPrecoFirestore.ts',
+      'lib/amazon/feeds/vezFeedFirestore.ts',
+      'lib/amazon/listings/listingsAmazon.ts',
+      MOTOR_DE_ESCRITA,
+    ]) {
+      expect(fecho.arquivos, proibido).not.toContain(proibido);
+    }
+    expect(fecho.arquivos).toEqual(
+      expect.arrayContaining([
+        'lib/amazon/preco/execucaoPrecoFirestore.ts',
+        'lib/amazon/listings/produtorListing.ts',
+      ]),
+    );
+    // NEAR-MISS: the same module importing the lease I/O, the task or the
+    // listings caller is seen by this walk (the first two refused by the App
+    // Hosting list as well).
+    for (const [alvo, arquivo, proibido] of [
+      ['../feeds/vezFeedFirestore', 'lib/amazon/feeds/vezFeedFirestore.ts', true],
+      ['./processarPreco', 'lib/amazon/preco/processarPreco.ts', true],
+      ['./execucaoPreco', 'lib/amazon/preco/execucaoPreco.ts', true],
+      ['../listings/listingsAmazon', 'lib/amazon/listings/listingsAmazon.ts', false],
+    ] as const) {
+      const ler: LeitorDeFonte = (caminho) =>
+        caminho === CLAIM
+          ? `${lerDoApp(CLAIM) ?? ''}\nimport { x } from '${alvo}';\nexport const y = x;\n`
+          : lerDoApp(caminho);
+      const desvio = fechoDeImportacoes([CLAIM], ler, resolverAliasDoApp(ler));
+      expect(desvio.arquivos, alvo).toContain(arquivo);
+      expect(violacoesDoAppHosting(desvio).length > 0, alvo).toBe(proibido);
+    }
+  });
+
+  it('★ (13-e) every non-writer I/O module of preco/ names each collection handle it imports ONLY to build a by-id ref it reads: the routes’ body and the task the conta’s, the claim the price lease’s', () => {
+    const naoEscritores = Object.keys(E_S_EM_PRECO).filter((a) => !(a in ESCRITORES_EM_PRECO));
+    expect([...naoEscritores].sort()).toEqual([
+      'preco/backstopPreco.ts',
+      'preco/envioManualPreco.ts',
+      'preco/execucaoPreco.ts',
+      'preco/inicioExecucaoPreco.ts',
+      'preco/processarPreco.ts',
+      'preco/produtorPreco.ts',
+      'preco/provedorLotePreco.ts',
+    ]);
+    const handles: Record<string, string[]> = {};
+    for (const arquivo of naoEscritores) {
+      const fonte = lerDoApp(`lib/amazon/${arquivo}`) ?? '';
+      const codigo = semComentarios(fonte);
+      const nomes = [...nomesImportadosDe(fonte, '@delfrance/data/admin/collections')].sort();
+      if (nomes.length > 0) handles[arquivo] = nomes;
+      for (const handle of nomes) {
+        expect(codigo, `${arquivo} ${handle}`).toMatch(new RegExp(`\\b${handle}\\.docRef\\(`));
+        expect(usosDeHandleForaDeRef(codigo, handle), `${arquivo} ${handle}`).toEqual([]);
+      }
+    }
+    expect(handles).toEqual({
+      'preco/envioManualPreco.ts': ['integracaoCollection'],
+      'preco/inicioExecucaoPreco.ts': ['vezFeedAmazonCollection'],
+      'preco/processarPreco.ts': [...HANDLES_LIDOS_EM_PRECO].sort(),
+      'preco/provedorLotePreco.ts': ['feedAmazonCollection', 'produtoAmazonLinkCollection'],
+    });
+    // NEAR-MISS: the page naming the run or the parts handle at all would show
+    // here (its run writes go through the run's one write, its part through the
+    // parts writer); and the import scan does see a second handle.
+    const pagina = semComentarios(lerDoApp('lib/amazon/preco/execucaoPreco.ts') ?? '');
+    expect(pagina).not.toMatch(/\b(?:precoAmazonCollection|divergenciaPrecoAmazonCollection)\b/);
+    expect(
+      nomesImportadosDe(
+        "import { integracaoCollection, precoAmazonCollection } from '@delfrance/data/admin/collections';\n",
+        '@delfrance/data/admin/collections',
+      ),
+    ).toContain('precoAmazonCollection');
+  });
+
+  it(
+    '★ the task’s two-ref tabela read has ONE copy under preco/: only it and the routes’ body (their own read) parse the tabelas, only the task names its mask, and the page and the provider take `tabelas` alone (never the read’s clock)',
+    { timeout: 30_000 },
+    () => {
+      const codigoDe = (p: string) => semComentarios(readFileSync(p, 'utf8'));
+      const chamadasDe = (codigo: string, re: RegExp) => codigo.match(re)?.length ?? 0;
+      const PARSE = /\btabelasDePrecoDaContaAmazon\s*\(/g;
+      const MASCARA = /\bCAMPOS_CONTA_PRECO_AMAZON\b/g;
+      const LEITOR = /\blerTabelasDaContaPrecoAmazon\s*\(/g;
+      const SO_TABELAS = /\bconst \{ tabelas \} = await lerTabelasDaContaPrecoAmazon\(/g;
+      const quem = (re: RegExp) =>
+        preco
+          .filter((p) => chamadasDe(codigoDe(p), re) > 0)
+          .map(rel)
+          .sort();
+      expect(quem(PARSE)).toEqual(['preco/envioManualPreco.ts', 'preco/processarPreco.ts']);
+      expect(chamadasDe(codigoDe(join(RAIZ_LIB, 'preco', 'processarPreco.ts')), PARSE)).toBe(1);
+      expect(quem(MASCARA)).toEqual(['preco/processarPreco.ts']);
+      expect(quem(LEITOR)).toEqual([
+        'preco/execucaoPreco.ts',
+        'preco/processarPreco.ts',
+        'preco/provedorLotePreco.ts',
+      ]);
+      for (const arquivo of ['execucaoPreco.ts', 'provedorLotePreco.ts']) {
+        const codigo = codigoDe(join(RAIZ_LIB, 'preco', arquivo));
+        expect(chamadasDe(codigo, LEITOR), arquivo).toBe(1);
+        expect(chamadasDe(codigo, SO_TABELAS), arquivo).toBe(1);
+      }
+      // NEAR-MISSES: an import line is not a call, a commented call is gone
+      // once the comments are, the routes' own mask is another name, and the
+      // task's whole-result binding is not the page's and provider's form.
+      expect(
+        chamadasDe("import { tabelasDePrecoDaContaAmazon } from '@delfrance/schemas';\n", PARSE),
+      ).toBe(0);
+      expect(chamadasDe(semComentarios('// tabelasDePrecoDaContaAmazon(raw)\nx();\n'), PARSE)).toBe(
+        0,
+      );
+      expect(chamadasDe('const t = tabelasDePrecoDaContaAmazon(raw);', PARSE)).toBe(1);
+      expect(chamadasDe('CAMPOS_CONTA_ROTA_PRECO_AMAZON', MASCARA)).toBe(0);
+      expect(
+        chamadasDe(
+          semComentarios(
+            'async function f() { const conta = await lerTabelasDaContaPrecoAmazon(db, id); }',
+          ),
+          SO_TABELAS,
+        ),
+      ).toBe(0);
+      expect(
+        chamadasDe(
+          semComentarios(
+            'async function f() { const { tabelas } = await lerTabelasDaContaPrecoAmazon(db, id); }',
+          ),
+          SO_TABELAS,
+        ),
+      ).toBe(1);
+    },
+  );
+
+  it('★ (13-e) a run’s page writes ONLY through the run’s one write, the parts writer and the price aviso raiser — never an aviso writer of its own', () => {
+    const codigo = semComentarios(lerDoApp('lib/amazon/preco/execucaoPreco.ts') ?? '');
+    const outroEscritorDeAviso =
+      /\b(?:escreverAviso|resolverAviso|sincronizarAvisoContaEstoqueAmazon)\(/;
+    expect(codigo).toMatch(/\bescreverExecucaoPrecoAmazon\(/);
+    expect(codigo).toMatch(/\bgravarParteDivergenciaPrecoAmazon\(/);
+    expect(codigo).toMatch(/\bsincronizarAvisoContaListingsAmazon\(/);
+    expect(codigo).not.toMatch(outroEscritorDeAviso);
+    expect(codigo.match(ESCRITA_FIRESTORE_EM_FEEDS)).toBeNull();
+    // It enqueues through the two price producers and, for a `lotes` plan's
+    // block batches (PR 13-f), the dispatch's own jobs producer reached ONLY
+    // through its `agendadorLotes` dep (bound in `functions/src/filaLotes.ts`,
+    // pinned there by its test); never through a dep named `agendador`, never
+    // the stock queue's producer.
+    expect(codigo).not.toMatch(/\b(?:agendador|produtorEstoque)\b/);
+    expect(codigo).toMatch(/\bprodutorPaginas\(\)\.enfileirarPagina\(/);
+    expect(codigo).toMatch(/\bprodutorPreco\(\)\.enfileirarLote\(/);
+    expect(codigo).toMatch(/\bagendadorLotes\(\)/);
+    // NEAR-MISS: a direct write or a second aviso writer is seen.
+    expect(
+      'await ref.update(x, { lastUpdateTime });'.match(ESCRITA_FIRESTORE_EM_FEEDS),
+    ).not.toBeNull();
+    expect('await escreverAviso(db, plano, deps);').toMatch(outroEscritorDeAviso);
+  });
+
+  it('★ (13-f) the price feed provider writes ONLY through the run’s one write (its ledger), the shared write-back and the price aviso raiser — never the parts writer, a write call of its own or an aviso writer of its own', () => {
+    const codigo = semComentarios(lerDoApp('lib/amazon/preco/provedorLotePreco.ts') ?? '');
+    const proibido =
+      /\b(?:escreverAviso|resolverAviso|sincronizarAvisoContaEstoqueAmazon|gravarParteDivergenciaPrecoAmazon)\b/;
+    expect(codigo).toMatch(/\bescreverExecucaoPrecoAmazon\(/);
+    expect(codigo).toMatch(/\bgravarEnvioListingAmazon\(/);
+    expect(codigo).toMatch(/\bsincronizarAvisoContaListingsAmazon\(/);
+    expect(codigo).not.toMatch(proibido);
+    expect(codigo.match(ESCRITA_FIRESTORE_EM_FEEDS)).toBeNull();
+    // NEAR-MISS: the parts writer and a second aviso writer are seen.
+    expect('await gravarParteDivergenciaPrecoAmazon(db, parte);').toMatch(proibido);
+    expect('await resolverAviso(db, chave, motivo, deps);').toMatch(proibido);
+  });
+
+  it('★ (13-f) the daily price step imports NO sibling of preco/ — by value or by type — so it can never read the run a re-kick needs (NEAR-MISS: a type import of the run module is seen)', () => {
+    const doPasso = (texto: string) =>
+      [...new Set([...importacoesDeValor(texto), ...especificadores(texto)])].filter((e) =>
+        e.startsWith('./'),
+      );
+    const passo = lerDoApp('lib/amazon/preco/backstopPreco.ts') ?? '';
+    expect(doPasso(passo)).toEqual([]);
+    // Anti-vacuity: the step does import, from outside preco/.
+    expect(importacoesDeValor(passo).length).toBeGreaterThan(0);
+    expect(doPasso("import type { L } from './execucaoPrecoFirestore';\n")).toEqual([
+      './execucaoPrecoFirestore',
+    ]);
+    expect(doPasso("import { lerExecucaoPrecoAmazon } from './execucaoPrecoFirestore';\n")).toEqual(
+      ['./execucaoPrecoFirestore'],
+    );
+  });
+});
+
+/**
+ * (step 13, PR 13-g) The four price routes, relative to the APP root, each with
+ * its method and the ONE function of their body it calls: the manual push, and
+ * the conta run's start, status and cancel. Union-walk entries (App Hosting).
+ */
+const ROTAS_DE_PRECO = [
+  ['app/api/marketplace/amazon/enviar-precos/route.ts', 'POST', 'enviarPrecoManualAmazon'],
+  [
+    'app/api/marketplace/amazon/atualizar-precos/route.ts',
+    'POST',
+    'iniciarAtualizacaoPrecosAmazon',
+  ],
+  [
+    'app/api/marketplace/amazon/atualizar-precos/status/route.ts',
+    'GET',
+    'resumoAtualizacaoPrecosAmazon',
+  ],
+  [
+    'app/api/marketplace/amazon/atualizar-precos/cancelar/route.ts',
+    'POST',
+    'cancelarAtualizacaoPrecosAmazon',
+  ],
+] as const;
+
+/** The two price routes that ENQUEUE (the manual push's tasks, a run's page 0), with their producer. */
+const ROTAS_DE_PRECO_QUE_ENFILEIRAM: Readonly<Record<string, string>> = {
+  'app/api/marketplace/amazon/enviar-precos/route.ts': 'produtorDaFilaPrecoAmazon',
+  'app/api/marketplace/amazon/atualizar-precos/route.ts': 'produtorDaExecucaoPrecoAmazon',
+};
+
+/** Their ONE body, relative to `lib/amazon`: on the I/O roster, App-Hosting-reachable. */
+const ARQUIVO_ROTAS_DE_PRECO = 'preco/envioManualPreco.ts';
+
+/**
+ * Every file the price routes' answers are decided in, relative to the APP
+ * root: the four routes, their body, the run's claim, status and cancel the
+ * body calls, and the shared selection read.
+ */
+const ARQUIVOS_DAS_ROTAS_DE_PRECO = [
+  ...ROTAS_DE_PRECO.map(([rota]) => rota),
+  `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`,
+  'lib/amazon/preco/inicioExecucaoPreco.ts',
+  'lib/amazon/listings/selecaoManual.ts',
+];
+
+/**
+ * What no file of {@link ARQUIVOS_DAS_ROTAS_DE_PRECO} may NAME, comments
+ * INCLUDED (a route that names one in prose is one edit from reading it): any
+ * write valve, canary list or the price preview flag, and every reader of
+ * them. The task, the run's pages and the feed's send read them on the
+ * functions surface; the routes are valve-blind.
+ */
+const VALVULAS_NAS_ROTAS_DE_PRECO =
+  /\b(?:lerValvula|decidirAlvo|decidirLote|lerModo|lerCanario|VALVULA_ENV_AMAZON|CANARIO_ENV_AMAZON|AMAZON_MODO_\w+|AMAZON_CANARIO_\w+|AMAZON_PRECO_SO_VALIDACAO|PRECO_SO_VALIDACAO_ENV|valvulaPrecoEfetiva|lerPrecoSoValidacaoAmazon|soValidacaoDoDespachoPrecoAmazon)\b/g;
+
+/**
+ * What the routes, their body and the selection read may never name in CODE
+ * (comments aside): every way to reach Amazon (the context, a client, the
+ * engine's two entries, the package's listings helpers and the app's wrappers,
+ * the feed helpers' module, a raw fetch); a price computed, read or compared
+ * (the faixa, the shared price readers and the fold, the plan, the offer's
+ * builder and reader, the produto's `precos` map — a route PATH's `-precos` is
+ * not it); the entries of the price task, a run's page, the feed provider, the
+ * daily step and the re-kick (only the claim re-kicks); and the produto's
+ * anchor list.
+ */
+const PROIBIDOS_NAS_ROTAS_DE_PRECO =
+  /\b(?:loadAmazonContext|criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|lerListingAmazon|buscarListingsAmazon|enviarDisponibilidadeAmazon|enviarOfertaAmazon|lerListingNaAmazon|lerListingComTaxaNaAmazon|buscarListingsNaAmazon|enviarDisponibilidadeNaAmazon|enviarOfertaNaAmazon|enviarOfertaComTaxaNaAmazon|listingsAmazon|feedsAmazon|vezFeedFirestore|faixaDePrecoAmazon|fontesPrecoDaUnidadeAmazon|precoDoFilhoNaTabela|precoDaTabela|mesmoPrecoEmReais|centavosDeReais|planejarPrecoAmazon|patchOfertaAmazon|ofertaDoListingAmazon|processarPrecoSkuAmazon|paginaPrecoAmazon|criarProvedorLotePrecoAmazon|executarBackstopDiarioPrecoAmazon|retomarExecucaoPrecoAmazon|integracoesComProduto|fetch)\b|(?<![-\w])precos\b/g;
+
+/**
+ * What no price route's OWN walk may reach (type edges and the `@/` alias
+ * walked): the engine, the price task, a run's page, the parts writer, the
+ * feed provider, the daily step, the lease I/O, the feed send and the one
+ * listings caller — the last NOT on the shared App Hosting list (the label
+ * route's run reaches it), so it is pinned here, per route.
+ */
+const NUNCA_NAS_ROTAS_DE_PRECO = [
+  MOTOR_DE_ESCRITA,
+  'lib/amazon/preco/processarPreco.ts',
+  'lib/amazon/preco/execucaoPreco.ts',
+  'lib/amazon/preco/divergenciasPrecoFirestore.ts',
+  'lib/amazon/preco/provedorLotePreco.ts',
+  'lib/amazon/preco/backstopPreco.ts',
+  'lib/amazon/feeds/vezFeedFirestore.ts',
+  'lib/amazon/feeds/enviarFeed.ts',
+  CHAMADOR_DOS_LISTINGS,
+];
+
+/** Why one price route's own walk breaks its rules; empty when it does not. */
+function violacoesDaRotaDePreco(rota: string, ler: LeitorDeFonte): string[] {
+  const fecho = fechoDeImportacoes([rota], ler, resolverAliasDoApp(ler));
+  return [
+    ...violacoesDoAppHosting(fecho),
+    ...NUNCA_NAS_ROTAS_DE_PRECO.filter((proibido) => fecho.arquivos.includes(proibido)).map(
+      (proibido) => `reaches ${proibido}`,
+    ),
+  ];
+}
+
+/**
+ * (PR 13-g) The price pair, the preview flag and their readers: what no App
+ * Hosting file may NAME, comments included, but the two modules that DEFINE
+ * them ({@link DEFINEM_O_PAR_DE_PRECO}). App-wide, so a later route that never
+ * imports `preco/` is held to it too.
+ */
+const PAR_DE_PRECO_NO_APP_HOSTING =
+  /\b(?:AMAZON_MODO_PRECO|AMAZON_CANARIO_PRECO|AMAZON_PRECO_SO_VALIDACAO|PRECO_SO_VALIDACAO_ENV|valvulaPrecoEfetiva|lerPrecoSoValidacaoAmazon|soValidacaoDoDespachoPrecoAmazon)\b/;
+const DEFINEM_O_PAR_DE_PRECO = ['lib/amazon/core/valvulas.ts', 'lib/amazon/env.ts'];
+
+/** Any flow's valve readers: on the union walk, only the valves' own module names them. */
+const LEITORES_DE_VALVULA =
+  /\b(?:lerValvula|decidirAlvo|decidirLote|lerModo|lerCanario|VALVULA_ENV_AMAZON|CANARIO_ENV_AMAZON)\b/;
+
+/**
+ * Which files the walk from `entradas` reaches (type edges and the `@/` alias
+ * walked) name the price pair outside its definers, or, with `leitores`, a
+ * valve reader outside the valves' module; empty when none does.
+ */
+function nomeiamValvulasNoAppHosting(
+  entradas: readonly string[],
+  ler: LeitorDeFonte,
+  leitores: boolean,
+): string[] {
+  const { arquivos } = fechoDeImportacoes(entradas, ler, resolverAliasDoApp(ler));
+  return arquivos.flatMap((arquivo) => {
+    const texto = ler(arquivo) ?? '';
+    return [
+      ...(!DEFINEM_O_PAR_DE_PRECO.includes(arquivo) && PAR_DE_PRECO_NO_APP_HOSTING.test(texto)
+        ? [`${arquivo} names the price pair`]
+        : []),
+      ...(leitores && arquivo !== 'lib/amazon/core/valvulas.ts' && LEITORES_DE_VALVULA.test(texto)
+        ? [`${arquivo} names a valve reader`]
+        : []),
+    ];
+  });
+}
+
+describe('the step-13 price route guards (13-g)', () => {
+  it('★ the four price routes are EVERY route that imports preco/ (a new one reds until it is listed here and held to these guards), and each imports exactly their body', () => {
+    // IMPORTADORES_DE_PRECO is itself DERIVED (its own test scans every file of
+    // the app), so a route importing preco/ lands there first, then reds here.
+    const rotas = ROTAS_DE_PRECO.map(([rota]) => rota);
+    expect(new Set(rotas).size).toBe(4);
+    expect(
+      Object.keys(IMPORTADORES_DE_PRECO)
+        .filter((a) => a.startsWith('app/'))
+        .sort(),
+    ).toEqual([...rotas].sort());
+    for (const rota of rotas) {
+      expect(IMPORTADORES_DE_PRECO[rota], rota).toEqual(['@/lib/amazon/preco/envioManualPreco']);
+      expect(lerDoApp(rota), rota).not.toBeNull();
+    }
+    // NEAR-MISS: that scan sees a route's alias import of preco/, and not a
+    // sibling folder that merely starts the same way.
+    expect(IMPORTA_PRECO.test('@/lib/amazon/preco/envioManualPreco')).toBe(true);
+    expect(IMPORTA_PRECO.test('@/lib/amazon/precos/envioManualPreco')).toBe(false);
+  });
+
+  it(
+    '★ the body is imported by the four routes ALONE — no sibling, no root, no functions file — and is classified exactly: I/O, App-Hosting-reachable, no writer, not pure',
+    { timeout: 30_000 },
+    () => {
+      const corpo = `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`;
+      const importam = fontesDeProducaoDoApp()
+        .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+        .filter(([arquivo, texto]) => importaModulo(arquivo, texto, corpo.slice(0, -'.ts'.length)))
+        .map(([arquivo]) => arquivo)
+        .sort();
+      expect(importam).toEqual(ROTAS_DE_PRECO.map(([rota]) => rota).sort());
+      expect(Object.keys(E_S_EM_PRECO)).toContain(ARQUIVO_ROTAS_DE_PRECO);
+      expect(PRECO_NO_APP_HOSTING).toContain(ARQUIVO_ROTAS_DE_PRECO);
+      expect(MODULOS_DE_PRECO_FORA_DO_APP_HOSTING).not.toContain(corpo);
+      expect(PROIBIDOS_NO_APP_HOSTING).not.toContain(corpo);
+      expect(Object.keys(ESCRITORES_EM_PRECO)).not.toContain(ARQUIVO_ROTAS_DE_PRECO);
+      expect(PRECO_PUROS).not.toContain(ARQUIVO_ROTAS_DE_PRECO);
+      // The functions bundle never carries it: no functions root reaches it.
+      const raizes = fontesDasFuncoes().map(relApp);
+      expect(fechoDeImportacoes(raizes, lerDoApp).arquivos).not.toContain(corpo);
+      // NEAR-MISS: the import scan sees the body's specifier from a route's place.
+      expect(
+        importaModulo(
+          'app/api/marketplace/amazon/x/route.ts',
+          "import { y } from '@/lib/amazon/preco/envioManualPreco';",
+          corpo.slice(0, -'.ts'.length),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it('★ no route, body, claim module or selection read NAMES a write valve, a canary list or the preview flag — comments included', () => {
+    for (const arquivo of ARQUIVOS_DAS_ROTAS_DE_PRECO) {
+      const texto = lerDoApp(arquivo) ?? '';
+      expect(texto, arquivo).not.toBe('');
+      expect(texto.match(VALVULAS_NAS_ROTAS_DE_PRECO) ?? [], arquivo).toEqual([]);
+    }
+    // Anti-vacuity: the body DOES read the read switch, by its own names.
+    const corpo = lerDoApp(`lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`) ?? '';
+    expect(corpo).toContain('lerChaveDeChamadasAmazon(');
+    expect(corpo).toContain('registrarChamadaBloqueadaAmazon(');
+  });
+
+  it('the valve scan flags each name it exists for, in prose too, and nothing alike (near-misses)', () => {
+    for (const [fonte, achado] of [
+      ['const v = lerValvula(FLUXO_AMAZON.preco, a);', 'lerValvula'],
+      ['decidirAlvo(v, contaId, sku)', 'decidirAlvo'],
+      ['decidirLote(v)', 'decidirLote'],
+      ['lerModo(x)', 'lerModo'],
+      ['lerCanario(x, t)', 'lerCanario'],
+      ['a[VALVULA_ENV_AMAZON.preco]', 'VALVULA_ENV_AMAZON'],
+      ['a[CANARIO_ENV_AMAZON.preco]', 'CANARIO_ENV_AMAZON'],
+      ["a['AMAZON_MODO_PRECO']", 'AMAZON_MODO_PRECO'],
+      ['a.AMAZON_CANARIO_PRECO', 'AMAZON_CANARIO_PRECO'],
+      ['// never reads AMAZON_PRECO_SO_VALIDACAO', 'AMAZON_PRECO_SO_VALIDACAO'],
+      ['a[PRECO_SO_VALIDACAO_ENV]', 'PRECO_SO_VALIDACAO_ENV'],
+      ['valvulaPrecoEfetiva(v, f)', 'valvulaPrecoEfetiva'],
+      ['lerPrecoSoValidacaoAmazon(a)', 'lerPrecoSoValidacaoAmazon'],
+      ['soValidacaoDoDespachoPrecoAmazon(a, l)', 'soValidacaoDoDespachoPrecoAmazon'],
+      // Another flow's pair is no less a valve.
+      ["a['AMAZON_MODO_ESTOQUE']", 'AMAZON_MODO_ESTOQUE'],
+    ] as const) {
+      expect(fonte.match(VALVULAS_NAS_ROTAS_DE_PRECO), fonte).toEqual([achado]);
+    }
+    // NEAR-MISS: the read switch, the queue valve and the flow names are none of those.
+    expect(
+      'lerChaveDeChamadasAmazon(a); CHAMADAS_ENV_AMAZON; AMAZON_CHAMADAS; AMAZON_TASKS_DISABLED; FLUXO_AMAZON.preco; deps.filaDesligada; alvoValido(f, s);'.match(
+        VALVULAS_NAS_ROTAS_DE_PRECO,
+      ),
+    ).toBeNull();
+  });
+
+  it('★ neither a route, their body nor the selection read names a way to reach Amazon, a price computation, the task’s, a page’s, the provider’s, the daily step’s or the re-kick’s entry, or the anchor list', () => {
+    const naoDaExecucao = ARQUIVOS_DAS_ROTAS_DE_PRECO.filter(
+      (a) => a !== 'lib/amazon/preco/inicioExecucaoPreco.ts',
+    );
+    expect(naoDaExecucao).toHaveLength(ARQUIVOS_DAS_ROTAS_DE_PRECO.length - 1);
+    for (const arquivo of naoDaExecucao) {
+      const codigo = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(codigo, arquivo).not.toBe('');
+      expect(codigo.match(PROIBIDOS_NAS_ROTAS_DE_PRECO) ?? [], arquivo).toEqual([]);
+    }
+    // Anti-vacuity: the body enqueues through the producer's batch, after its
+    // payload's own parse, and calls the claim, the status and the cancel.
+    const corpo = semComentarios(lerDoApp(`lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`) ?? '');
+    expect(corpo).toContain('.enfileirarLote(');
+    expect(corpo).toContain('tarefaPrecoSkuAmazonSchema.parse(');
+    expect(corpo).toContain('iniciarExecucaoPrecoAmazon(');
+    expect(corpo).toContain('resumoExecucaoPrecoAmazon(');
+    expect(corpo).toContain('cancelarExecucaoPrecoAmazon(');
+    expect(corpo).toContain('lerSelecaoManualAmazon(');
+    expect(corpo).toContain('skuAlvoAmazon(');
+    // The route PATHS are strings of the body, and not the price map.
+    expect(corpo).toContain('atualizar-precos/status');
+  });
+
+  it('the Amazon/price scan flags what it exists for, and nothing alike (near-misses)', () => {
+    for (const [fonte, achado] of [
+      ['await loadAmazonContext(db, id, d)', 'loadAmazonContext'],
+      ['await fetch(url)', 'fetch'],
+      ['await lerListingComTaxaNaAmazon(c, s)', 'lerListingComTaxaNaAmazon'],
+      ['await enviarOfertaNaAmazon(c, s)', 'enviarOfertaNaAmazon'],
+      ["import { x } from '../listings/listingsAmazon';", 'listingsAmazon'],
+      ["import { x } from '../feeds/vezFeedFirestore';", 'vezFeedFirestore'],
+      ['const f = faixaDePrecoAmazon(fontes, tabelas);', 'faixaDePrecoAmazon'],
+      ['mesmoPrecoEmReais(a, b)', 'mesmoPrecoEmReais'],
+      ['const c = centavosDeReais(p);', 'centavosDeReais'],
+      ['patchOfertaAmazon(o, t)', 'patchOfertaAmazon'],
+      ['await processarPrecoSkuAmazon(t, d)', 'processarPrecoSkuAmazon'],
+      ['await retomarExecucaoPrecoAmazon(db, c, d)', 'retomarExecucaoPrecoAmazon'],
+      ['const p = produto.precos;', 'precos'],
+      ["q.select('precos')", 'precos'],
+    ] as const) {
+      expect(fonte.match(PROIBIDOS_NAS_ROTAS_DE_PRECO), fonte).toEqual([achado]);
+    }
+    // NEAR-MISS: a route path, the switch, the claim's own entries, the SKU's
+    // path check and the target grammar are none of those.
+    expect(
+      "const r = 'atualizar-precos/cancelar'; '/api/marketplace/amazon/enviar-precos'; lerChaveDeChamadasAmazon(a); iniciarExecucaoPrecoAmazon(d); skuTemCaminhoAmazon(s); skuAlvoAmazon(f, s); const precosAtualizados = 1;".match(
+        PROIBIDOS_NAS_ROTAS_DE_PRECO,
+      ),
+    ).toBeNull();
+  });
+
+  // (The transaction call is named by no file of the app at all: the guard above.)
+  it('★ neither a route, their body nor the selection read makes a Firestore write, names an aviso writer, the run’s one write, the parts writer or a run or lease handle: the claim and the cancel are the body’s only writes, through the claim module', () => {
+    const outraEscrita =
+      /\b(?:escreverAviso|resolverAviso|sincronizarAvisoConta\w*|escreverExecucaoPrecoAmazon|gravarParteDivergenciaPrecoAmazon|gravarEnvioListingAmazon|precoAmazonCollection|divergenciaPrecoAmazonCollection|vezFeedAmazonCollection)\b/;
+    const semExecucao = ARQUIVOS_DAS_ROTAS_DE_PRECO.filter(
+      (a) => a !== 'lib/amazon/preco/inicioExecucaoPreco.ts',
+    );
+    for (const arquivo of semExecucao) {
+      const codigo = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(codigo.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? [], arquivo).toEqual([]);
+      expect(codigo, arquivo).not.toMatch(outraEscrita);
+      expect(codigo, arquivo).not.toMatch(/\.\s*set\s*\(\s*(?:ref|doc)/);
+    }
+    // The claim module writes only through the run's one write.
+    const claim = semComentarios(lerDoApp('lib/amazon/preco/inicioExecucaoPreco.ts') ?? '');
+    expect(claim.match(ESCRITA_FIRESTORE_EM_FEEDS) ?? []).toEqual([]);
+    expect(claim).toMatch(/\bescreverExecucaoPrecoAmazon\(/);
+    // NEAR-MISS: a direct write and the run's one write by name are seen.
+    expect(
+      'await ref.update(x, { lastUpdateTime });'.match(ESCRITA_FIRESTORE_EM_FEEDS),
+    ).not.toBeNull();
+    expect('await escreverExecucaoPrecoAmazon(db, c, d);').toMatch(outraEscrita);
+    expect('await sincronizarAvisoContaListingsAmazon(db, d, p);').toMatch(outraEscrita);
+  });
+
+  it('★ each route file is THIN: PERM.integracao.write (never a read, pedido or frete bit), its one method, its one body function — and only the two that enqueue bind the jobs queue’s valve, region and their producer', () => {
+    for (const [rota, metodo, funcao] of ROTAS_DE_PRECO) {
+      const codigo = semComentarios(lerDoApp(rota) ?? '');
+      expect(codigo, rota).toContain('verifyCaller(req, PERM.integracao.write)');
+      expect(codigo, rota).not.toMatch(/PERM\.(?:pedido|frete)|PERM\.integracao\.read/);
+      expect(codigo, rota).toMatch(new RegExp(`export async function ${metodo}\\(`));
+      expect(codigo.match(/export async function (?:GET|POST|PUT|PATCH|DELETE)\(/g), rota).toEqual([
+        `export async function ${metodo}(`,
+      ]);
+      expect(codigo.split(`${funcao}(`).length - 1, rota).toBe(1);
+      const produtor = ROTAS_DE_PRECO_QUE_ENFILEIRAM[rota];
+      if (produtor === undefined) {
+        // The status and the cancel enqueue nothing: no producer, no region, no queue valve.
+        expect(codigo, rota).not.toMatch(
+          /\b(?:produtorDa\w+|regiaoDaFila\w+|fila\w*Desligada\w*)\b/,
+        );
+        expect(codigo, rota).not.toContain('@/lib/firebase/filaLeitura');
+      } else {
+        expect(codigo, rota).toContain(`produtor: ${produtor},`);
+        expect(codigo, rota).toContain('filaDesligada: filaLotesDesligadaAmazon(),');
+        expect(codigo, rota).toContain('regiao: regiaoDaFilaLeituraAmazon,');
+        // Never the stock queue's.
+        expect(codigo, rota).not.toMatch(
+          /\b(?:produtorDaFilaEstoqueAmazon|filaEstoqueDesligadaAmazon)\b/,
+        );
+      }
+    }
+    // The run is claimed for THE CALLER.
+    const inicio = semComentarios(lerDoApp(ROTAS_DE_PRECO[1][0]) ?? '');
+    expect(inicio).toContain('iniciarAtualizacaoPrecosAmazon(req, auth.caller.uid,');
+  });
+
+  it(
+    '★ each price route’s OWN walk (type edges, the @/ alias) reaches the body, the claim module, the selection read and the producers — never the engine, the price task, a run’s page, the parts writer, the provider, the daily step, the lease I/O, the feed send or the one listings caller',
+    { timeout: 30_000 },
+    () => {
+      const uniao = entradasDaUniaoDoAppHosting();
+      for (const [rota] of ROTAS_DE_PRECO) {
+        expect(uniao, rota).toContain(rota);
+        expect(violacoesDaRotaDePreco(rota, lerDoApp), rota).toEqual([]);
+        const fecho = fechoDeImportacoes([rota], lerDoApp, resolverAliasDoApp(lerDoApp));
+        expect(fecho.arquivos, rota).toEqual(
+          expect.arrayContaining([
+            rota,
+            `lib/amazon/${ARQUIVO_ROTAS_DE_PRECO}`,
+            'lib/amazon/preco/inicioExecucaoPreco.ts',
+            'lib/amazon/preco/execucaoPrecoFirestore.ts',
+            'lib/amazon/preco/produtorPreco.ts',
+            'lib/amazon/preco/tarefaPreco.ts',
+            'lib/amazon/listings/selecaoManual.ts',
+            'lib/amazon/listings/produtorListing.ts',
+          ]),
+        );
+        // Only the two that enqueue reach the App Hosting root that binds the producers.
+        expect(fecho.arquivos.includes(ARQUIVO_RAIZ_DA_FILA), rota).toBe(
+          ROTAS_DE_PRECO_QUE_ENFILEIRAM[rota] !== undefined,
+        );
+        for (const proibido of NUNCA_NAS_ROTAS_DE_PRECO) {
+          expect(fecho.arquivos, `${rota} ${proibido}`).not.toContain(proibido);
+        }
+        // No file it reaches names the write client, or calls the listings or feed helpers.
+        expect(
+          fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? '')),
+          rota,
+        ).toEqual([]);
+        expect(
+          fecho.arquivos
+            .filter((a) => nomeiaOsListings(lerDoApp(a) ?? ''))
+            .filter((a) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(a)),
+          rota,
+        ).toEqual([]);
+        expect(
+          fecho.arquivos
+            .filter((a) => nomeiaOsFeeds(lerDoApp(a) ?? ''))
+            .filter((a) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(a)),
+          rota,
+        ).toEqual([]);
+      }
+    },
+  );
+
+  it(
+    '★ (13-g mutation 6) a price route importing the lease I/O, the task, a page, the provider, the daily step or the one listings caller is refused by its walk; NEAR-MISS: one importing the producer or the payload passes',
+    { timeout: 30_000 },
+    () => {
+      const STATUS = ROTAS_DE_PRECO[2][0];
+      const comImportacao = (alvo: string) => {
+        const ler: LeitorDeFonte = (caminho) =>
+          caminho === STATUS
+            ? `${lerDoApp(STATUS) ?? ''}\nimport { x } from '@/lib/amazon/${alvo}';\nexport const y = x;\n`
+            : lerDoApp(caminho);
+        return violacoesDaRotaDePreco(STATUS, ler);
+      };
+      for (const proibido of NUNCA_NAS_ROTAS_DE_PRECO) {
+        const alvo = proibido.slice('lib/amazon/'.length, -'.ts'.length);
+        expect(comImportacao(alvo), alvo).toContain(`reaches ${proibido}`);
+      }
+      // The one listings caller is on THIS list, not the shared one: the shared
+      // walk alone would let it through.
+      expect(PROIBIDOS_NO_APP_HOSTING).not.toContain(CHAMADOR_DOS_LISTINGS);
+      expect(comImportacao('preco/produtorPreco')).toEqual([]);
+      expect(comImportacao('preco/tarefaPreco')).toEqual([]);
+      expect(comImportacao('listings/produtorListing')).toEqual([]);
+    },
+  );
+
+  it(
+    '★ APP-WIDE, comments included: no file the App Hosting union walk reaches names the price pair or the preview flag but their two definers, nor a valve reader but the valves’ module; the label route’s own walk names the price pair nowhere either (NEAR-MISS: a new route reading `process.env.AMAZON_MODO_PRECO`, or one whose body outside preco/ calls `lerValvula`, is flagged)',
+    { timeout: 30_000 },
+    () => {
+      const uniao = entradasDaUniaoDoAppHosting();
+      expect(nomeiamValvulasNoAppHosting(uniao, lerDoApp, true)).toEqual([]);
+      expect(nomeiamValvulasNoAppHosting([ARQUIVO_ROTA_ETIQUETA], lerDoApp, false)).toEqual([]);
+      // Anti-vacuity: the walk reaches both definers and the root that binds the
+      // price producers, and each definer names what it defines.
+      const { arquivos } = fechoDeImportacoes(uniao, lerDoApp, resolverAliasDoApp(lerDoApp));
+      expect(arquivos).toEqual(
+        expect.arrayContaining([...DEFINEM_O_PAR_DE_PRECO, ARQUIVO_RAIZ_DA_FILA]),
+      );
+      for (const definidor of DEFINEM_O_PAR_DE_PRECO) {
+        expect(lerDoApp(definidor) ?? '', definidor).toMatch(PAR_DE_PRECO_NO_APP_HOSTING);
+      }
+      expect(lerDoApp('lib/amazon/core/valvulas.ts') ?? '').toMatch(LEITORES_DE_VALVULA);
+      // NEAR-MISS: a new route that imports nothing of preco/ is held to it too.
+      const ROTA_NOVA = 'app/api/marketplace/amazon/x/route.ts';
+      const CORPO_NOVO = 'lib/amazon/x/corpo.ts';
+      const com =
+        (fontes: Readonly<Record<string, string>>): LeitorDeFonte =>
+        (caminho) =>
+          fontes[caminho] ?? lerDoApp(caminho);
+      expect(
+        nomeiamValvulasNoAppHosting(
+          [...uniao, ROTA_NOVA],
+          com({ [ROTA_NOVA]: 'export const modo = process.env.AMAZON_MODO_PRECO;\n' }),
+          true,
+        ),
+      ).toEqual([`${ROTA_NOVA} names the price pair`]);
+      expect(
+        nomeiamValvulasNoAppHosting(
+          [...uniao, ROTA_NOVA],
+          com({
+            [ROTA_NOVA]: "import { ler } from '@/lib/amazon/x/corpo';\nexport const v = ler;\n",
+            [CORPO_NOVO]:
+              "import { lerValvula } from '../core/valvulas';\nexport const ler = (a: never) => lerValvula('preco', a);\n",
+          }),
+          true,
+        ),
+      ).toEqual([`${CORPO_NOVO} names a valve reader`]);
+      // …and the stock pair or the read switch is not the price pair.
+      expect(
+        nomeiamValvulasNoAppHosting(
+          [...uniao, ROTA_NOVA],
+          com({
+            [ROTA_NOVA]:
+              'export const m = [process.env.AMAZON_MODO_ESTOQUE, process.env.AMAZON_CHAMADAS];\n',
+          }),
+          true,
+        ),
+      ).toEqual([]);
+    },
+  );
 });
 
 describe('the step-2b capture sanitizer guards', () => {
@@ -5574,4 +8182,75 @@ describe('the guards, on synthetic source', () => {
     expect(viaTarefa(`import type { CredencialSpApi } from '${PACOTE_SP_API}';`)).toEqual([]);
     expect(viaTarefa("import { makePedidoIdAmazon } from '../pedidos/orderIds';")).toEqual([]);
   });
+
+  /* ------------------- step 9b: the anchor trigger's D11 guard ------------------- */
+
+  const GATILHO_ANCORA = 'functions/src/onProdutoAmazonLinkChanged.ts';
+  /** The relative specifier the anchor binding would write for an app-root path. */
+  const especDoBindingPara = (alvo: string): string => {
+    const relativo = posix.relative(posix.dirname(BINDING_DA_ANCORA), alvo.replace(/\.ts$/, ''));
+    return relativo.startsWith('.') ? relativo : `./${relativo}`;
+  };
+  /** The anchor trigger's closure on synthetic source, under the list it is checked against. */
+  const d11Ancora = (
+    arquivos: Readonly<Record<string, string>>,
+    proibidos: readonly RegExp[],
+  ): string[] => {
+    const ler = leitor(arquivos);
+    return violacoesD11(fechoDeImportacoes([GATILHO_ANCORA], ler), ler, proibidos);
+  };
+  /** The trigger importing the binding, and the binding importing `alvo` (ONE hop past it). */
+  const viaBinding = (alvo: string): Record<string, string> => ({
+    [GATILHO_ANCORA]: "import { x } from '../../lib/amazon/ancora/integracoesComProdutoAmazon';",
+    [BINDING_DA_ANCORA]: `import { y } from '${especDoBindingPara(alvo)}';\nexport const x = y;`,
+    [alvo]: 'export const y = 1;',
+  });
+
+  it(
+    '★ the anchor list is the trigger’s OWN: a flow module, the write engine or the task-SDK helpers ONE hop past the binding fail it, and each passes the conta trigger’s list',
+    { timeout: 30_000 },
+    () => {
+      for (const alvo of [
+        'lib/amazon/listings/sondasVinculos.ts',
+        'lib/amazon/listings/selecaoManual.ts',
+        'lib/amazon/estoque/familiaEstoque.ts',
+        'lib/amazon/preco/planoPreco.ts',
+        'lib/amazon/feeds/tarefaLote.ts',
+        'lib/amazon/nfe/tarefaNfe.ts',
+        'lib/amazon/agendamento/tarefaAgendamento.ts',
+        'lib/amazon/avisos/avisos.ts',
+        'lib/amazon/frete/intFrete.ts',
+        'lib/amazon/core/escrita.ts',
+        'lib/amazon/core/filaTarefas.ts',
+      ]) {
+        expect(d11Ancora(viaBinding(alvo), PROIBIDOS_NO_GATILHO_ANCORA), alvo).toEqual([
+          `reaches ${alvo}`,
+        ]);
+        expect(d11Ancora(viaBinding(alvo), PROIBIDOS_NO_GATILHO), alvo).toEqual([]);
+      }
+      // And the conta trigger's own refusals carry over: the context, ONE hop past the binding.
+      const contexto = 'lib/amazon/core/contexto.ts';
+      expect(d11Ancora(viaBinding(contexto), PROIBIDOS_NO_GATILHO_ANCORA)).toEqual([
+        `reaches ${contexto}`,
+      ]);
+    },
+  );
+
+  it(
+    'NEAR-MISS: the anchor D11 guard lets the binding reach the logger’s closure and look-alike names',
+    { timeout: 30_000 },
+    () => {
+      for (const alvo of [
+        'lib/amazon/core/log.ts',
+        'lib/amazon/core/idConta.ts',
+        'lib/amazon/core/formatoDaRef.ts',
+        'lib/amazon/core/redacao.ts',
+        'lib/amazon/estoqueX.ts',
+        'lib/amazon/core/escritaX.ts',
+        'lib/amazon/core/filaTarefasX.ts',
+      ]) {
+        expect(d11Ancora(viaBinding(alvo), PROIBIDOS_NO_GATILHO_ANCORA), alvo).toEqual([]);
+      }
+    },
+  );
 });

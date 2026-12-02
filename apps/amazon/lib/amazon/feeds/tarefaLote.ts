@@ -91,6 +91,7 @@ import { FEED_ID_AMAZON_REGEX } from '@delfrance/integrations-amazon-sp-api';
 import {
   CONTA_ID_AMAZON_REGEX,
   DESFECHO_FEED_AMAZON,
+  FLUXO_FEED_AMAZON,
   ID_LOTE_FEED_AMAZON_REGEX,
   ORIGEM_LOTE_FEED_AMAZON_REGEX,
   TIPO_LOTE_FEED_AMAZON,
@@ -165,12 +166,14 @@ export const DESFECHO_RECUPERACAO_FEED_AMAZON = {
  * minified UTF-8 bytes — every valid entry with it, and a batch rebuilt the
  * same way the next day is refused again.
  *
- * Derived for the worst document the stock provider can build: 50 full blocks
- * are 15,000 messages (60% of the message cap); each message at most 393 bytes
- * plus its comma — a SKU of 40 code points (`alvoValido`'s bound on a member a
- * submitted feed carries) of 4-byte characters, the longest JSON rendering of
- * a non-negative number (`Number.MAX_VALUE`, 23 characters: the quantity has
- * no ceiling, and the shared core floors it and clamps it at 0), a five-digit
+ * Derived for an upper bound of the worst document the stock provider can
+ * build: 50 full blocks are 15,000 messages (60% of the message cap); each
+ * message at most 393 bytes plus its comma — a SKU of 40 code points
+ * (`alvoValido`'s bound on a member a submitted feed carries) of 4-byte
+ * characters, the longest JSON rendering of a non-negative number
+ * (`Number.MAX_VALUE`, 23 characters: the shared core floors the quantity and
+ * clamps it at 0 but sets no ceiling, and the package's stock builder sends
+ * only a safe integer, which renders shorter), a five-digit
  * `messageId` — and the header with a 64-character seller id of escaped
  * characters: 5,899,099 bytes (62% of the byte cap). The tightest cap is 80
  * blocks (bytes bind first: 81 worst-case blocks exceed 9.5 MB); 50 keeps the
@@ -181,6 +184,22 @@ export const DESFECHO_RECUPERACAO_FEED_AMAZON = {
  * `estoque/provedorLoteEstoque.test.ts`.
  */
 export const MAX_PARTES_LOTE_BLOCOS_FEED_AMAZON = 50;
+
+/**
+ * The most MESSAGES one price block batch carries (step 13, PR 13-c;
+ * provisional): a price batch packs consecutive parts while their items stay
+ * within this AND their count within {@link MAX_PARTES_LOTE_BLOCOS_FEED_AMAZON}.
+ * Derived for the worst price message, larger than the stock one (three
+ * prices, the selectors and the listing's own `productType` of 64
+ * characters): 9,000 worst-case messages and the report header build
+ * 6,236,161 bytes (66% of the package's byte cap). The tightest cap is 13,704
+ * such messages (bytes bind first), so 50 FULL parts (15,000 messages) would
+ * be refused; 9,000 also covers a dry-run document whose SKUs hold up to 400
+ * bytes once JSON-encoded. Pinned through the package's own builder by
+ * `preco/limitesLotePreco.test.ts`. It sits here, beside the block cap, so the
+ * feed core never imports the price modules.
+ */
+export const MAX_MENSAGENS_LOTE_PRECO_AMAZON = 9_000;
 
 /** A block batch (module header): a range of one run's stored input parts. */
 export const loteBlocosFeedAmazonSchema = z
@@ -243,7 +262,12 @@ export type LoteFeedAmazon = z.infer<typeof loteFeedAmazonSchema>;
 
 /* --------------------------------- the payloads ------------------------------- */
 
-/** `feed-enviar` (module header). */
+/**
+ * `feed-enviar` (module header). A PRICE batch is always a block batch (step
+ * 13, PR 13-f): refined on the explicit `fluxo` and `lote.tipo`, never inferred
+ * from another field, because the block schema cannot see the fluxo and a
+ * price window has no producer.
+ */
 export const tarefaEnviarFeedAmazonSchema = z
   .object({
     v: z.literal(VERSAO_TAREFA_LOTE_AMAZON),
@@ -255,7 +279,16 @@ export const tarefaEnviarFeedAmazonSchema = z
     origem: origemLoteSchema(),
     lote: loteFeedAmazonSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((t, ctx) => {
+    if (t.fluxo === FLUXO_FEED_AMAZON.preco && t.lote.tipo !== TIPO_LOTE_FEED_AMAZON.blocos) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'um lote de preço é sempre um lote de blocos',
+        path: ['lote', 'tipo'],
+      });
+    }
+  });
 export type TarefaEnviarFeedAmazon = z.infer<typeof tarefaEnviarFeedAmazonSchema>;
 
 /** `feed-resultado` (module header). */
@@ -346,7 +379,11 @@ export const tarefaPaginaReconciliacaoAmazonSchema = z
   .strict();
 export type TarefaPaginaReconciliacaoAmazon = z.infer<typeof tarefaPaginaReconciliacaoAmazonSchema>;
 
-/** Every jobs-queue payload: the feed core's four tasks and the reconcile page. */
+/**
+ * The feed core's four tasks and the reconcile page. The jobs queue's WHOLE
+ * union, the price task's payload included, is the dispatcher's
+ * (`tarefaFilaLotesAmazonSchema`, `./processarLote`).
+ */
 export const tarefaLoteAmazonSchema = z.discriminatedUnion('tipo', [
   tarefaEnviarFeedAmazonSchema,
   tarefaResultadoFeedAmazonSchema,

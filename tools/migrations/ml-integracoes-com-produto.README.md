@@ -30,8 +30,10 @@ link **write**, which leaves two populations it can never reach on its own:
    nothing derives the array or the new `contaOuterRef` on arrival. This script
    is the only thing that does.
 
-It is idempotent and re-runnable, so it doubles as the standing repair tool if a
-trigger ever loses a removal race.
+It is idempotent and re-runnable, so it doubles as a repair tool if a trigger
+ever loses a removal race — with the caveat in
+[Running it against live traffic](#running-it-against-live-traffic): a run while
+the triggers are live has its own, opposite race.
 
 ## ⚠️ The safety rule
 
@@ -94,6 +96,47 @@ first and every publish/import/cancel in between re-opens the drift.
 
 For the production cutover the authoritative run is the one **inside** the
 window, after the import — nothing recomputes on arrival.
+
+Step 3's `contaOuterRef` backfill is **flushed before step 4 starts**, so no
+backfill write is still buffered when the `produtos` scan begins.
+
+## Running it against live traffic
+
+Step 4's write is a **blind whole-array overwrite** (root `CLAUDE.md` rule 7,
+class B with no guard): `integracoesComProduto` is rewritten from link snapshots
+taken minutes earlier in steps 2-3, through a batch that commits up to 400 ops
+later. Inside the cutover window that is safe — operators are frozen, provider
+webhooks are not yet re-registered (ADR 0013 phase 3), and the only concurrent
+link writer is this script's own step-3 backfill, whose
+`onVariacaoMercadoLivreLinkChanged` adds exactly the conta the script already
+derived.
+
+⚠️ A **post-cutover repair run**, with the ML triggers live and listings being
+published/imported, is **not** race-safe:
+
+- **Lost add.** A produto that gains its **first** live link for conta X after
+  step 2/3 scanned that link area gets X from the trigger's `arrayUnion`; step 4
+  then reads X, finds no link for it in its stale snapshot and **removes it**.
+  Nothing re-fires: a produto write does not run the link triggers.
+- **Overwritten add.** A trigger `arrayUnion` landing between step 4's read of a
+  produto and the batch commit that carries that produto's (otherwise unrelated)
+  plan is overwritten by the stale array.
+- **Re-added cancel.** A link cancelled mid-run gets its conta re-added — the
+  cheap direction: one wasted sweep row per sweep until the next run removes it.
+
+The first two are the silent-outage direction this runbook warns about: the
+produto drops out of both ML sweeps' S1 anchor (stock and price stop syncing for
+that listing) until its next link write, the next run of this script, or the
+monthly link audit (parent anchors only, up to ~1 month). Exposure is bounded by
+the produtos that gain their first link for a conta during the run (minutes) —
+plausibly zero to a handful — but it is not zero.
+
+So, after the cutover: prefer running it in a quiet period, and **always follow
+an `--apply` with a dry-run** — a non-zero second pass is the signature of this
+race (or of drift since), and re-running converges it. The full fix — split the
+plan into an `arrayUnion` of adds and per-id tier-1 removals re-derived inside a
+transaction over the produto's own links (`removerContaSeOrfa` with the ML
+survivor readers promoted out of `apps/mercado-livre`) — is not implemented.
 
 ## Verifying
 

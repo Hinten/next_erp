@@ -5,10 +5,19 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
-import { integracaoCollection, nfev4Collection } from '@delfrance/data/admin/collections';
+import {
+  integracaoCollection,
+  nfev4Collection,
+  produtoAmazonLinkCollection,
+} from '@delfrance/data/admin/collections';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import { PRAZO_AMAZON_MS } from '@delfrance/integrations-amazon-sp-api';
-import { ORIGEM_NOTIFICACAO_AMAZON, TIPO_TAREFA_AMAZON, nfeMeta } from '@delfrance/schemas';
+import {
+  ORIGEM_NOTIFICACAO_AMAZON,
+  TIPO_TAREFA_AMAZON,
+  nfeMeta,
+  produtoAmazon,
+} from '@delfrance/schemas';
 
 import {
   FILA_AGENDAMENTO_AMAZON,
@@ -140,6 +149,7 @@ const {
   filaLeituraAmazon,
   onIntegracaoAmazonChanged,
   onNfeAprovadaAmazon,
+  onProdutoAmazonLinkChanged,
   pollAmazonOrders,
   processAmazonEasyShipSchedule,
   processAmazonListingsJob,
@@ -208,9 +218,14 @@ const FILAS = {
  * fires, with nothing anywhere to say so. Master plan step 20 added the first
  * (`onIntegracaoAmazonChanged`); the `every GATILHO…` tests below walk the MAP,
  * never a named trigger, so the second — step 14's NF-e trigger
- * (`onNfeAprovadaAmazon`, PR 14-c) — landed covered.
+ * (`onNfeAprovadaAmazon`, PR 14-c) — and the third — step 9b's anchor trigger
+ * (`onProdutoAmazonLinkChanged`) — landed covered.
  */
-const GATILHOS = { onIntegracaoAmazonChanged, onNfeAprovadaAmazon } as const;
+const GATILHOS = {
+  onIntegracaoAmazonChanged,
+  onNfeAprovadaAmazon,
+  onProdutoAmazonLinkChanged,
+} as const;
 
 /**
  * The document path each trigger must listen on — derived from the HANDLE,
@@ -230,6 +245,13 @@ const CAMINHOS_DOS_GATILHOS = {
     colecao: nfev4Collection.resolvePath({ pedidoId: '{pedidoId}' }),
     ancora: 'pedidos/{pedidoId}/nfev4',
     folha: '{nfeId}',
+  },
+  // The trigger keeps `${produtoAmazon.meta.collectionPath}/{linkId}`; the row is
+  // derived from the HANDLE the binding's survivor read lists.
+  onProdutoAmazonLinkChanged: {
+    colecao: produtoAmazonLinkCollection.resolvePath({ produtoId: '{produtoId}' }),
+    ancora: 'produtos/{produtoId}/prodAmazon',
+    folha: '{linkId}',
   },
 } as const satisfies Record<
   keyof typeof GATILHOS,
@@ -1181,13 +1203,14 @@ describe('processAmazonListingsJob — the declared options (step 12a, PR 12-c)'
     expect(piorCasoMs).toBe(160_000);
   });
 
-  it('★ the memory pin: 1 GiB, the FIRST in this codebase — every other function keeps the default', () => {
+  it('★ the memory pin: 1 GiB, the FIRST per-function value in this codebase — every other function takes the codebase default, 512 MiB (#2194)', () => {
     expect(endpointOf(processAmazonListingsJob).availableMemoryMb).toBe(1024);
     expect(fonte).toContain("memory: '1GiB',");
     for (const [nome, fn] of Object.entries({ ...AGENDAMENTOS, ...FILAS, ...GATILHOS })) {
       if (nome === 'processAmazonListingsJob') continue;
-      // The SDK records an unset option as its reset marker, never a number.
-      expect(typeof endpointOf(fn).availableMemoryMb, nome).not.toBe('number');
+      // `options.ts`'s `setGlobalOptions({ memory: '512MiB' })` — the stop-gap #2194
+      // measures and brings back down. A per-function value here would be a new pin.
+      expect(endpointOf(fn).availableMemoryMb, nome).toBe(512);
     }
   });
 
@@ -1202,9 +1225,9 @@ describe('processAmazonListingsJob — the declared options (step 12a, PR 12-c)'
     expect(segredosDe(processAmazonListingsJob)).toEqual([SEGREDO_LWA]);
   });
 
-  it('★ binds the seam table itself, ONCE — the stock row filled (PR 12-f), the price row still null', () => {
+  it('★ binds the seam table itself, ONCE — the stock row filled (PR 12-f), the price row filled (PR 13-f)', () => {
     expect(DESTINO_LOTE_AMAZON.estoque).not.toBeNull();
-    expect(DESTINO_LOTE_AMAZON.preco).toBeNull();
+    expect(DESTINO_LOTE_AMAZON.preco).not.toBeNull();
     expect(fonte).toContain(
       'vincularDestinosLoteAmazon( RAIZ_DOS_LOTES_AMAZON, DESTINO_LOTE_AMAZON, );',
     );
@@ -1343,11 +1366,12 @@ describe('the Firestore triggers (GATILHOS)', () => {
 
   it('every GATILHO declares retry: true', () => {
     // At-least-once redelivery for transient Firestore failures; without it the
-    // event is dropped on the first one. Safe for both: the conta reconcile is
-    // state-driven (a redelivery replays the ORIGINAL before/after, and the
-    // reconcile reads neither — it re-reads the conta itself), and the NF-e
-    // trigger's one enqueue is NAMED after the CloudEvent, so a redelivery of
-    // the same event enqueues nothing new.
+    // event is dropped on the first one. Safe for all three: the conta
+    // reconcile is state-driven (a redelivery replays the ORIGINAL
+    // before/after, and the reconcile reads neither — it re-reads the conta
+    // itself), the NF-e trigger's one enqueue is NAMED after the CloudEvent, so
+    // a redelivery of the same event enqueues nothing new, and the anchor's add
+    // is a union while its remove re-derives inside the guarded write.
     for (const [nome, fn] of Object.entries(GATILHOS)) {
       expect(gatilhoDeEvento(fn).retry, nome).toBe(true);
     }
@@ -1406,6 +1430,23 @@ describe('onNfeAprovadaAmazon (step 14, PR 14-c)', () => {
   });
 });
 
+describe('onProdutoAmazonLinkChanged (step 9b)', () => {
+  it('listens on the schema meta’s path — and the meta and the handle agree', () => {
+    // Two sources that must agree, and both are pinned: the trigger reads
+    // `produtoAmazon.meta.collectionPath`, and the binding's survivor read
+    // lists a produto's links through `produtoAmazonLinkCollection`. A trigger
+    // on one path and a survivor read on another would remove a conta whose
+    // links are alive.
+    const doHandle = produtoAmazonLinkCollection.resolvePath({ produtoId: '{produtoId}' });
+    expect(gatilhoDeEvento(onProdutoAmazonLinkChanged).eventFilterPathPatterns?.document).toBe(
+      `${produtoAmazon.meta.collectionPath}/{linkId}`,
+    );
+    expect(produtoAmazon.meta.collectionPath).toBe(doHandle);
+    // ÂNCORA: neither side is `undefined`, and the leaf is the real one.
+    expect(doHandle).toBe('produtos/{produtoId}/prodAmazon');
+  });
+});
+
 /* -------------------------------------------------------------------------- */
 /*                         Across every exported trigger                      */
 /* -------------------------------------------------------------------------- */
@@ -1435,7 +1476,7 @@ describe('every trigger of the codebase', () => {
     ]);
   });
 
-  it('every event-trigger export is in GATILHOS — exactly {onIntegracaoAmazonChanged, onNfeAprovadaAmazon}', () => {
+  it('every event-trigger export is in GATILHOS — exactly {onIntegracaoAmazonChanged, onNfeAprovadaAmazon, onProdutoAmazonLinkChanged}', () => {
     // The third exhaustiveness twin: the two above filter on `scheduleTrigger`
     // and `taskQueueTrigger`, so an `onDocument*` export would otherwise have its
     // `database`, region, secrets and `retry` read by nothing.
@@ -1443,6 +1484,7 @@ describe('every trigger of the codebase', () => {
     expect(exportadosCom('eventTrigger')).toEqual([
       'onIntegracaoAmazonChanged',
       'onNfeAprovadaAmazon',
+      'onProdutoAmazonLinkChanged',
     ]);
   });
 
@@ -1581,7 +1623,7 @@ describe('every trigger of the codebase', () => {
   );
 
   it('binds the LWA secret on the five queues, the reprocess and the poll, and NOTHING else anywhere', () => {
-    // The expiry sweep, the stock tick, the daily stock reconcile and the two
+    // The expiry sweep, the stock tick, the daily stock reconcile and the three
     // Firestore triggers make no Amazon call (D11): a declared secret missing
     // from Secret Manager would fail the whole deploy for a function that
     // never reads it.
@@ -1591,13 +1633,14 @@ describe('every trigger of the codebase', () => {
       'reconcileAmazonStock',
       'onIntegracaoAmazonChanged',
       'onNfeAprovadaAmazon',
+      'onProdutoAmazonLinkChanged',
     ];
     for (const [nome, fn] of Object.entries(TODOS)) {
       const esperado = SEM_SEGREDO.includes(nome) ? [] : [SEGREDO_LWA];
       expect(segredosDe(fn), nome).toEqual(esperado);
     }
     // ÂNCORA: the walk covers all three families.
-    expect(Object.keys(TODOS)).toHaveLength(12);
+    expect(Object.keys(TODOS)).toHaveLength(13);
   });
 
   it('runs in the inlined region (the bare options import, #1108) and caps instances at 10', () => {

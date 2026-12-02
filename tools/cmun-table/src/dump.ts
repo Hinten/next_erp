@@ -1,8 +1,9 @@
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { FieldPath, type Query } from 'firebase-admin/firestore';
 import { migrationDb, parseArgs } from '@delfrance/migrations';
-import type { CmunDumpRow } from './validate';
+import { type CmunDumpLinha, linhaDoDump, proximoPasso } from './dumpLine';
+import { pagesByDocId } from './pages';
+import { CmunDumpError } from './validate';
 
 /**
  * Export the production `CMUN` collection to JSONL.
@@ -21,10 +22,11 @@ import type { CmunDumpRow } from './validate';
  *
  * Output is sorted by `cepInicial` so a future re-export diffs line-wise
  * against the committed dump instead of as one opaque blob.
+ *
+ * Both shapes of the state column are read (`uf` on legacy rows, `estado` on
+ * every row this repo writes) — the mapping and its refusal rule live in
+ * `src/dumpLine.ts`. The file is written only when every line is faithful.
  */
-
-/** Page size for the `__name__` scan. Keeps memory bounded on ~11k docs. */
-const PAGE_SIZE = 1_000;
 
 const OUT_FLAG = '--out';
 
@@ -59,37 +61,6 @@ function log(message: string): void {
   console.log(message);
 }
 
-/**
- * Page the collection by document id.
- *
- * ⚠️ On Firestore Enterprise this rides the DECLARED key index `CMUN(__name__ ASC)`
- * in `firestore.indexes.json` — Enterprise has no implicit document-key ordering.
- * Without it each page walks another index (or the whole table) end to end and
- * sorts in memory: #1874/#1895 measured 313 index rows read per page of 100 on
- * `arquivos` and a full table scan per page on a collection group with no index,
- * so ~11 pages of 1,000 would read the collection ~11 times. (This comment used to
- * say the order "could not be declared even if we wanted to" — #1874 showed
- * Enterprise accepts a `__name__`-only index and seeks the cursor on it.) The
- * dump reads the legacy STANDARD project today, where the order is native, but
- * after the cutover production is Enterprise, and seeding or re-exporting any
- * Enterprise project walks the same way. `src/dump.indexes.test.ts` pins the
- * pairing. Same idiom as `tools/migrations` (`key-walks.json`).
- */
-async function* pagesByDocId(
-  query: Query,
-): AsyncGenerator<FirebaseFirestore.QueryDocumentSnapshot[]> {
-  let cursor: FirebaseFirestore.QueryDocumentSnapshot | undefined;
-  for (;;) {
-    let page = query.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
-    if (cursor) page = page.startAfter(cursor);
-    const snap = await page.get();
-    if (snap.empty) return;
-    yield snap.docs;
-    if (snap.docs.length < PAGE_SIZE) return;
-    cursor = snap.docs[snap.docs.length - 1];
-  }
-}
-
 async function main(): Promise<void> {
   const { out, rest } = extractOut(process.argv.slice(2));
   const args = parseArgs(rest.filter((arg) => arg !== '--apply'));
@@ -103,19 +74,14 @@ async function main(): Promise<void> {
 
   // The legacy collection is literally uppercase `CMUN`
   // (`.old/packages/clientes/lib/src/models.dart:20`), unlike every other
-  // collection in the database.
-  const rows: (CmunDumpRow & { docId: string })[] = [];
+  // collection in the database. The key walk and its index: `src/pages.ts`.
+  const rows: CmunDumpLinha[] = [];
+  const problemas: string[] = [];
   for await (const docs of pagesByDocId(db.collection('CMUN'))) {
     for (const doc of docs) {
-      const data = doc.data() as CmunDumpRow;
-      rows.push({
-        docId: doc.id,
-        cepInicial: data.cepInicial,
-        cepFinal: data.cepFinal,
-        cMun: data.cMun,
-        nomeMunicipio: data.nomeMunicipio,
-        uf: data.uf,
-      });
+      const { linha, problema } = linhaDoDump(doc.id, doc.data());
+      rows.push(linha);
+      if (problema !== null) problemas.push(problema);
     }
     log(`[cmun-dump] ${rows.length} linha(s)…`);
   }
@@ -126,6 +92,11 @@ async function main(): Promise<void> {
         'Confirme o projeto — este dump é a única cópia do dataset.',
     );
   }
+
+  // Refuse BEFORE writing: a file missing a row's state would look like a good
+  // backup and fail only at import time (`uf desconhecida`), possibly long after
+  // the source changed.
+  if (problemas.length > 0) throw new CmunDumpError(problemas);
 
   rows.sort((a, b) => {
     const ai = typeof a.cepInicial === 'number' ? a.cepInicial : Number.MAX_SAFE_INTEGER;
@@ -138,7 +109,7 @@ async function main(): Promise<void> {
   await new Promise<void>((done) => stream.end(done));
 
   log(`[cmun-dump] pronto: ${rows.length} linha(s) em ${outPath}`);
-  log('[cmun-dump] próximo passo: pnpm --filter @delfrance/cmun-table vendor');
+  log(`[cmun-dump] próximo passo: ${proximoPasso(outPath, out !== null)}`);
 }
 
 await main();

@@ -150,6 +150,17 @@ walk table-scanning all 6,342 `enderecos` docs on every page of 300). Those key
 indexes are the only ones this needs; a "narrower" `where` here would cost more,
 not less. Note the figure in the run log; it is acceptable for a one-off.
 
+Every read is **projected** to the one field it needs: `clientes` to
+`idMercadoLivre`, `orderML` to `buyer.id` (`select`), and the pedidos `getAll`
+to `clientePedidoOuterRef` (`fieldMask`). An `orderML` doc is the whole ML order
+mirror and a pedido carries its items and histories, so this is what keeps the
+in-window run from moving and deserialising all of that. The saving is network,
+memory and wall-clock time; whether Enterprise also bills fewer read units for a
+projected scan has **not** been measured, so do not count on it. ⚠️ The three
+lists are closed — a field the script reads but does not project comes back
+`undefined` with no error, so change a read and its list together
+(`audit.test.ts` drops each field in turn and expects the verdict to change).
+
 Two maps are held for the whole run (every cliente's ML id, one entry per ML
 pedido) — a couple of short strings per document. That is what makes the
 per-pedido classification zero-read.

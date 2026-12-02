@@ -1,7 +1,8 @@
 /**
  * One-shot Mercado Livre freight reconciliation (#782, #1888).
  *
- * Enumerate ML account IDs through the existing indexed pagination, then read
+ * Enumerate every ML account ID in one unordered refs-only read (no orderBy, so a
+ * legacy conta with no `nome` key is still visited and reported), then read
  * current account and freight state. Apply uses the same transactional reconciler
  * as onIntegracaoMercadoLivreChanged; page snapshots and event clocks never reach
  * the write. A dry-run uses the same pure planner with fresh read-only snapshots,
