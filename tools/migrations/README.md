@@ -98,6 +98,15 @@ than hand-rolling a pool:
   (0..500 ops, refused otherwise), for per-unit atomicity under concurrency.
   Never mix it with the shared buffered batch for the same documents.
 
+- `aplicarAdicoesNaAncora` (`src/ancora/aplicarAdicoes.ts`) — the `--apply` leg
+  of an `integracoesComProduto` anchor census: one guarded, read-derived add per
+  planned (produto, conta), bound by the census to the core's
+  `adicionarContaSeViva` and its channel's survivor read. It carries the abort
+  contract both runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so a third census reuses it rather than copying it
+  ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
+
 Keep `limite` modest (≈16): the target is a freshly imported database walked in
 key order, so adjacent writes land on one unsplit range (Firestore's 500/50/5
 ramp-up guidance). Concurrency is safe only across disjoint write sets, or for
