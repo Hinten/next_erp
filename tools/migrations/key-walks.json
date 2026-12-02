@@ -133,6 +133,7 @@
       "script": "2026-11-li-estoque-contagens",
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
-    }
+    },
+    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" }
   ]
 }
