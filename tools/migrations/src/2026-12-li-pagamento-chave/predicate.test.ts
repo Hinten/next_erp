@@ -162,6 +162,7 @@ function resumo(
   return {
     docId: `${classe}-doc`,
     classe,
+    chaveDoId: null,
     idArmazenado: null,
     valor: 100,
     status_pagamento: null,
@@ -193,11 +194,41 @@ describe('avaliarPedidoLi — what the first re-import would do', () => {
     }
   });
 
-  it('⚠️ NEAR-MISS: the same operator document beside a canonical one is `ja-coexistem`, not a risk', () => {
-    for (const classe of [semId, idForaDaChave, idInvalido]) {
+  it('⚠️ NEAR-MISS: a `sem-id` or `id-invalido` document beside a canonical one is `ja-coexistem`, not a risk', () => {
+    for (const classe of [semId, idInvalido]) {
       expect(avaliarPedidoLi([resumo(canonico), resumo(classe)]), classe).toBe(
         VEREDITO_PEDIDO_LI.jaCoexistem,
       );
+    }
+  });
+
+  it("`risco-duplicacao`: an off-key id beside a canonical document of ANOTHER id — the importer reads that id's own key", () => {
+    const a = resumirPagamentoLi(chave('1'), { id: '1' }, CONTA);
+    const b = resumirPagamentoLi(AUTO_ID, { id: '2' }, CONTA);
+    expect([a.classe, b.classe]).toEqual([canonico, idForaDaChave]);
+    expect(avaliarPedidoLi([a, b])).toBe(VEREDITO_PEDIDO_LI.riscoDuplicacao);
+  });
+
+  it('⚠️ NEAR-MISS: the same off-key id beside the canonical document of ITS OWN id is `ja-coexistem`', () => {
+    const a = resumirPagamentoLi(chave('2'), { id: '2' }, CONTA);
+    const b = resumirPagamentoLi(AUTO_ID, { id: '2' }, CONTA);
+    expect([a.classe, b.classe]).toEqual([canonico, idForaDaChave]);
+    expect(avaliarPedidoLi([a, b])).toBe(VEREDITO_PEDIDO_LI.jaCoexistem);
+    // One covered and one not is still a risk.
+    const c = resumirPagamentoLi(sha256('outro-auto-id'), { id: '3' }, CONTA);
+    expect(avaliarPedidoLi([a, b, c])).toBe(VEREDITO_PEDIDO_LI.riscoDuplicacao);
+  });
+});
+
+describe('resumirPagamentoLi — the key the importer reads for the stored id', () => {
+  it('is the document id for a canonical document, and that id’s key for an off-key one', () => {
+    expect(resumirPagamentoLi(chave('7'), { id: 7 }, CONTA).chaveDoId).toBe(chave('7'));
+    expect(resumirPagamentoLi(AUTO_ID, { id: '7' }, CONTA).chaveDoId).toBe(chave('7'));
+  });
+
+  it('⚠️ NEAR-MISS: an empty or unusable id has NO key — never the key of a folded id', () => {
+    for (const id of [null, undefined, '', '0', '07', 'null']) {
+      expect(resumirPagamentoLi(CHAVE_NULA, { id }, CONTA).chaveDoId, String(id)).toBeNull();
     }
   });
 });

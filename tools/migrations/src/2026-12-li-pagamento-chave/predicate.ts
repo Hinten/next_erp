@@ -121,6 +121,17 @@ function idVazio(id: unknown): boolean {
 }
 
 /**
+ * The document id the importer reads for a payment of this stored `id` —
+ * `sha256(preimagemPagamentoLi(contaId, id))` — or `null` when the id is empty or no imported
+ * payment can carry it (`'0'`, `'0123'`, the string `'null'`).
+ */
+function chaveDoIdLi(id: unknown, contaId: string): string | null {
+  if (idVazio(id)) return null;
+  const preimagem = preimagemPagamentoLi(contaId, id);
+  return preimagem === null ? null : sha256Hex(preimagem);
+}
+
+/**
  * The class of one stored pagamento of an imported pedido of conta `contaId`.
  *
  * Decided by the KEY, as the importer decides: a stored id whose canonical key IS the document
@@ -139,17 +150,20 @@ export function classificarPagamentoLi(
       ? CLASSE_PAGAMENTO_LI.chaveNulaLegada
       : CLASSE_PAGAMENTO_LI.semId;
   }
-  const preimagem = preimagemPagamentoLi(contaId, id);
-  if (preimagem === null) return CLASSE_PAGAMENTO_LI.idInvalido;
-  return sha256Hex(preimagem) === docId
-    ? CLASSE_PAGAMENTO_LI.canonico
-    : CLASSE_PAGAMENTO_LI.idForaDaChave;
+  const chave = chaveDoIdLi(id, contaId);
+  if (chave === null) return CLASSE_PAGAMENTO_LI.idInvalido;
+  return chave === docId ? CLASSE_PAGAMENTO_LI.canonico : CLASSE_PAGAMENTO_LI.idForaDaChave;
 }
 
 /** One stored pagamento as the report shows it: ids, amounts and codes only, no personal data. */
 export interface ResumoPagamentoLi {
   readonly docId: string;
   readonly classe: ClassePagamentoLi;
+  /**
+   * The key the importer reads for THIS document's stored id ({@link chaveDoIdLi}), or `null`
+   * when the id is empty or unusable. Equal to `docId` exactly for a `canonico` document.
+   */
+  readonly chaveDoId: string | null;
   /** The stored `id` field, verbatim (`null` when absent). */
   readonly idArmazenado: unknown;
   readonly valor: unknown;
@@ -167,6 +181,7 @@ export function resumirPagamentoLi(
   return {
     docId,
     classe: classificarPagamentoLi(docId, dados, contaId),
+    chaveDoId: chaveDoIdLi(dados.id, contaId),
     idArmazenado: dados.id ?? null,
     valor: dados.valor ?? null,
     status_pagamento: dados.status_pagamento ?? null,
@@ -178,16 +193,23 @@ export function resumirPagamentoLi(
 /** What a pedido's pagamentos mean for its first re-import — each verdict names its action. */
 export const VEREDITO_PEDIDO_LI = {
   /**
-   * The re-import would add a twin: a `chave-nula-legada`, or non-canonical documents with NO
-   * canonical one beside them (the platform's payment will be created next to them). This is
-   * the count #1996 check 3(d) asks for. Action: the dedupe write is designed and run BEFORE
-   * the first re-import (step 6).
+   * The re-import would add a twin: a `chave-nula-legada`; an `id-fora-da-chave` whose OWN id's
+   * key holds no document (the importer reads that key for that payment, whatever else the
+   * pedido holds); or non-canonical documents with NO canonical one beside them (the platform's
+   * payment will be created next to them). This is the count #1996 check 3(d) asks for. Action:
+   * the dedupe write is designed and run BEFORE the first re-import (step 6).
    */
   riscoDuplicacao: 'risco-duplicacao',
   /**
-   * Already side by side in the legacy data, not added by the re-import: a canonical document
-   * beside a non-canonical one (a legacy double, or a genuine extra payment). Action: a reviewed
-   * list for the operator.
+   * Side by side in the legacy data, and no twin the census can PROVE the re-import adds: a
+   * canonical document beside a `sem-id` or `id-invalido` one (a legacy double, or a genuine
+   * extra payment), or an `id-fora-da-chave` whose own id's key is already taken. Action: a
+   * reviewed list for the operator.
+   *
+   * ⚠️ Not "safe": an order whose platform payments outnumber its canonical documents, with an
+   * operator's `sem-id` document standing for the missing one, also lands here — only Loja
+   * Integrada knows how many payments the order has. That is why this list is reviewed, and why
+   * `audit.ts` never reports "no write needed" while it is non-empty.
    */
   jaCoexistem: 'ja-coexistem',
   ok: 'ok',
@@ -200,6 +222,19 @@ export function avaliarPedidoLi(pagamentos: readonly ResumoPagamentoLi[]): Vered
   const temCanonico = pagamentos.some((p) => p.classe === CLASSE_PAGAMENTO_LI.canonico);
   const naoCanonicos = pagamentos.filter((p) => p.classe !== CLASSE_PAGAMENTO_LI.canonico);
   if (pagamentos.some((p) => p.classe === CLASSE_PAGAMENTO_LI.chaveNulaLegada)) {
+    return VEREDITO_PEDIDO_LI.riscoDuplicacao;
+  }
+  // A usable id at the wrong key: the importer reads THAT id's own key (`decidirPagamentosLi`,
+  // one read per mapped payment), so only a document already sitting at that exact key covers
+  // it — never a canonical document of ANOTHER id.
+  const chavesOcupadas = new Set(pagamentos.map((p) => p.docId));
+  if (
+    pagamentos.some(
+      (p) =>
+        p.classe === CLASSE_PAGAMENTO_LI.idForaDaChave &&
+        (p.chaveDoId === null || !chavesOcupadas.has(p.chaveDoId)),
+    )
+  ) {
     return VEREDITO_PEDIDO_LI.riscoDuplicacao;
   }
   if (naoCanonicos.length > 0 && !temCanonico) return VEREDITO_PEDIDO_LI.riscoDuplicacao;

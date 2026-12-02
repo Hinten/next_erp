@@ -170,13 +170,20 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   console.log(`[li-pagamento-chave] pagamentos por classe: ${contagem(porClasse)}`);
   // eslint-disable-next-line no-console
   console.log(`[li-pagamento-chave] pedidos por veredito: ${contagem(porVeredito)}`);
+  // `ja-coexistem` is never "safe" (predicate.ts): only an empty review list lets the census say
+  // that no write is needed.
+  const jaCoexistem = porVeredito.get(VEREDITO_PEDIDO_LI.jaCoexistem) ?? 0;
+  const conclusao =
+    riscoAbertos + riscoEncerrados > 0
+      ? ' — desenhar e rodar a escrita de dedupe ANTES da primeira reimportação (#1996 passo 6).'
+      : jaCoexistem > 0
+        ? ` — nenhum gêmeo comprovável offline, mas revisar os ${jaCoexistem} pedidos ` +
+          'ja-coexistem antes da primeira reimportação (#1996 passo 6).'
+        : ' — nenhuma escrita de dedupe necessária.';
   // eslint-disable-next-line no-console
   console.log(
     `[li-pagamento-chave] risco-duplicacao: abertos=${riscoAbertos}, ` +
-      `encerrados (finalizado/cancelado)=${riscoEncerrados}` +
-      (riscoAbertos + riscoEncerrados > 0
-        ? ' — desenhar e rodar a escrita de dedupe ANTES da primeira reimportação (#1996 passo 6).'
-        : ' — nenhuma escrita de dedupe necessária.'),
+      `encerrados (finalizado/cancelado)=${riscoEncerrados}${conclusao}`,
   );
   return { docsScanned, docsChanged };
 }

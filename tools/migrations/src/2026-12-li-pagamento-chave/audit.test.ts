@@ -151,6 +151,13 @@ function corpus(): Doc[] {
   );
   // 9003: only an operator payment — a risk, on a finished pedido.
   docs.push(pedidoLi(9003, 'finalizado'), pagamento(pedidoId(9003), AUTO, null));
+  // 9005: its own canonical payment, plus another payment's usable id at the wrong key — a risk
+  // (the re-import reads 9006's own key, whatever else the pedido holds).
+  docs.push(
+    pedidoLi(9005),
+    pagamento(pedidoId(9005), pagamentoId(9005), '9005'),
+    pagamento(pedidoId(9005), AUTO, '9006'),
+  );
   // A Mercado Livre pedido with an id-less payment: not this census's.
   docs.push(
     { path: 'pedidos/ml-pedido', data: { integracaoPedidoOuterRef: 'documents/integracao/ml1' } },
@@ -202,14 +209,14 @@ describe('li-pagamento-chave run()', () => {
 
     const resumo = await run(ctx);
 
-    const pedidosDocs = 305 + 3 + 2;
+    const pedidosDocs = 305 + 4 + 2;
     // The two nested paths are group members too; the singular is not.
-    const pagamentosDocs = 305 + 1 + 2 + 1 + 1 + 1 + 1 + 2;
-    expect(resumo).toEqual({ docsScanned: pedidosDocs + pagamentosDocs, docsChanged: 3 });
+    const pagamentosDocs = 305 + 1 + 2 + 1 + 2 + 1 + 1 + 1 + 2;
+    expect(resumo).toEqual({ docsScanned: pedidosDocs + pagamentosDocs, docsChanged: 4 });
 
     const porPath = new Map(lines.map((l) => [l.path, l]));
     expect([...porPath.keys()].sort()).toEqual(
-      [9001, 9002, 9003].map((n) => `pedidos/${pedidoId(n)}`).sort(),
+      [9001, 9002, 9003, 9005].map((n) => `pedidos/${pedidoId(n)}`).sort(),
     );
     expect(porPath.get(`pedidos/${pedidoId(9001)}`)).toMatchObject({
       kind: 'change',
@@ -231,22 +238,26 @@ describe('li-pagamento-chave run()', () => {
       porPath.get(`pedidos/${pedidoId(9002)}`)!.to as { pagamentos: Array<{ classe: string }> }
     ).pagamentos.map((p) => p.classe);
     expect(classes9002.sort()).toEqual(['canonico', 'sem-id']);
+    expect(porPath.get(`pedidos/${pedidoId(9005)}`)).toMatchObject({
+      field: 'risco-duplicacao',
+      to: { encerrado: false },
+    });
     expect(porPath.get(`pedidos/${pedidoId(9003)}`)).toMatchObject({
       field: 'risco-duplicacao',
       to: { encerrado: true, pagamentos: [{ docId: AUTO, classe: 'sem-id' }] },
     });
 
     const saida = log.mock.calls.map((c) => String(c[0])).join('\n');
-    expect(saida).toContain('pedidos do importador: 308');
+    expect(saida).toContain('pedidos do importador: 309');
     expect(saida).toContain('fora do importador (não reimportados): 1');
-    expect(saida).toContain('canonico=306');
-    expect(saida).toContain('risco-duplicacao: abertos=1, encerrados (finalizado/cancelado)=1');
+    expect(saida).toContain('canonico=307');
+    expect(saida).toContain('risco-duplicacao: abertos=2, encerrados (finalizado/cancelado)=1');
     log.mockRestore();
   });
 
   it('a corpus with nothing to dedupe says so, with no line', async () => {
     const limpo = fakeDb(
-      corpus().filter((d) => ![9001, 9002, 9003].some((n) => d.path.includes(pedidoId(n)))),
+      corpus().filter((d) => ![9001, 9002, 9003, 9005].some((n) => d.path.includes(pedidoId(n)))),
     );
     const { ctx, lines } = ctxFor(limpo.db);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -255,6 +266,20 @@ describe('li-pagamento-chave run()', () => {
     expect(log.mock.calls.map((c) => String(c[0])).join('\n')).toContain(
       'nenhuma escrita de dedupe necessária',
     );
+    log.mockRestore();
+  });
+
+  it('⚠️ NEAR-MISS: no risk but a `ja-coexistem` pedido never says "no write needed" — it asks for the review', async () => {
+    const soCoexistem = fakeDb(
+      corpus().filter((d) => ![9001, 9003, 9005].some((n) => d.path.includes(pedidoId(n)))),
+    );
+    const { ctx, lines } = ctxFor(soCoexistem.db);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    await expect(run(ctx)).resolves.toMatchObject({ docsChanged: 1 });
+    expect(lines.map((l) => l.field)).toEqual(['ja-coexistem']);
+    const saida = log.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(saida).not.toContain('nenhuma escrita de dedupe necessária');
+    expect(saida).toContain('revisar os 1 pedidos ja-coexistem');
     log.mockRestore();
   });
 

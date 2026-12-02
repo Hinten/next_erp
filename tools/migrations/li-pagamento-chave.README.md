@@ -75,11 +75,22 @@ The key decides, as it does for the importer. A numeric `123` at the key of
 
 **Each pedido gets one verdict:**
 
-| Verdict            | When                                                                        | Action                                                                                                        |
-| ------------------ | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `risco-duplicacao` | A `chave-nula-legada`, or non-canonical documents with **no** canonical one | **This is the 3(d) count.** Design and run the dedupe write before window step 6                              |
-| `ja-coexistem`     | A canonical document beside a non-canonical one                             | Already side by side in the legacy data (a double, or a real extra payment): a reviewed list for the operator |
-| `ok`               | Only canonical documents, or none                                           | Nothing                                                                                                       |
+| Verdict            | When                                                                                                                                        | Action                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `risco-duplicacao` | A `chave-nula-legada`; an `id-fora-da-chave` whose **own** id's key holds no document; or non-canonical documents with **no** canonical one | **This is the 3(d) count.** Design and run the dedupe write before window step 6 |
+| `ja-coexistem`     | A canonical document beside a `sem-id` or `id-invalido` one, or an `id-fora-da-chave` whose own id's key is already taken                   | A reviewed list for the operator, also before window step 6                      |
+| `ok`               | Only canonical documents, or none                                                                                                           | Nothing                                                                          |
+
+**Why an `id-fora-da-chave` is checked against its own key.** The importer reads
+one key per platform payment, each one on its own. A payment with id `2` stored
+at a random key is covered only by a document at the key of `2`. A canonical
+document for payment `1` on the same pedido does not cover it.
+
+**`ja-coexistem` is not "safe".** Take an order with more platform payments than
+canonical documents, where an operator's `sem-id` document stands in for the
+missing one. It lands in `ja-coexistem`, because only Loja Integrada knows how
+many payments the order has. So the list is reviewed before step 6, and the
+census never prints "no write needed" while the list is non-empty.
 
 ## When
 
@@ -133,8 +144,9 @@ Output: `tools/migrations/out/<timestamp>-li-pagamento-chave-dryrun.jsonl`.
 
 ## What to paste back
 
-The four stdout lines. If `risco-duplicacao` is not 0, also paste the JSONL lines
-for that verdict, so the dedupe write can be designed against real shapes.
+The four stdout lines. If `risco-duplicacao` or `ja-coexistem` is not 0, also
+paste the JSONL lines for those verdicts, so the dedupe write and the review can
+be designed against real shapes.
 
 ## ⛔ Agents never run this
 
