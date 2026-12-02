@@ -101,16 +101,27 @@ export interface ReservaCce {
  * it did not: one in flight or registered, a duplicate (573), and one with NO
  * verdict at all — a send that died, a takeover that ran out of attempts, a
  * legacy CC-e whose reply Flutter never stored — since that event may well be
- * registered. Only a SEFAZ rejection (any other cStat) frees the number.
+ * registered. Only a SEFAZ rejection of the record's ONLY send frees the
+ * number. Two kinds of rejection say nothing about an earlier send, so they
+ * keep it held:
+ * - the record carries an `nProt` — SEFAZ registered it once (a 136 the
+ *   re-check later saw rejected: a 656 or a paused service on the re-send);
+ * - it was sent more than once (`envios > 1`) — a takeover only follows a send
+ *   with no verdict, which may have registered it before the re-send was
+ *   refused (656, 108/109, a changed certificate).
  *
  * ⚠️ A failure BEFORE the send (XSD, signature, produção guard) is closed with
  * no cStat too, so it also holds its number: it cannot be told apart from a
  * send that died, and a skipped number is legal (GA03 has no "último + 1").
  */
-export function ocupaSequencia(r: Pick<CartaCorrecao, 'estado' | 'cStat'>): boolean {
+export function ocupaSequencia(
+  r: Pick<CartaCorrecao, 'estado' | 'cStat'> & Partial<Pick<CartaCorrecao, 'nProt' | 'envios'>>,
+): boolean {
   if (r.estado === concluido || r.estado === aguardandoVinculo || r.estado === aguardandoEnvio) {
     return true;
   }
+  if (r.nProt != null && r.nProt !== '') return true;
+  if (typeof r.envios === 'number' && r.envios > 1) return true;
   if (r.cStat == null || r.cStat === '') return true;
   return CSTAT_OCUPA_SEQUENCIA.has(r.cStat);
 }
@@ -135,7 +146,8 @@ function sequenciaDe(r: Pick<CartaCorrecao, 'nSeqEvento'>): number | null {
  */
 export function proximaSequenciaCce(
   registros: ReadonlyArray<
-    Pick<CartaCorrecao, 'estado' | 'cStat' | 'nSeqEvento' | 'nSeqEventoSefazMax'>
+    Pick<CartaCorrecao, 'estado' | 'cStat' | 'nSeqEvento' | 'nSeqEventoSefazMax'> &
+      Partial<Pick<CartaCorrecao, 'nProt' | 'envios'>>
   >,
 ): number {
   let max = 0;
@@ -217,7 +229,12 @@ export type DecisaoReservaCce =
  *    replaces the previous one (MOC 7.0 §5.10), so the first must be resolved
  *    — and seen by the operator — before the second is sent (ADR 0011 tier 3).
  * 2. The latest carta SEFAZ may hold, if registered with this same text, is
- *    the answer: registering identical text again adds nothing.
+ *    the answer: registering identical text again adds nothing. Only when
+ *    NOTHING is known above it — no `nSeqEventoSefazMax` past it, since a carta
+ *    there would be the one in force — and only for a carta this code
+ *    reserved (`envios` set): an imported legacy record may sit below a
+ *    legacy carta the import could not read, which a resend would surface as a
+ *    573 rather than hide behind "already registered".
  * 3. Otherwise the next sequence.
  *
  * `xCorrecao` must already be the sanitized wire text (`sanitizeNFeText`):
@@ -246,6 +263,8 @@ export function decidirReservaCce(
     esgotada = orfa;
   }
 
+  const nSeqEvento = proximaSequenciaCce(registros);
+
   // With no reservation in flight: is the LATEST carta SEFAZ may hold this
   // text, registered? (An unknown-outcome record above it wins: its text may
   // be the one in force.) Skipped when an exhausted orphan of this text is
@@ -262,12 +281,19 @@ export function decidirReservaCce(
         n === atual && cceRegistrada(r) && ultima !== null && !cceRegistrada(ultima);
       if (n > atual || desempata) ultima = r;
     }
-    if (ultima !== null && cceRegistrada(ultima) && ultima.xCorrecao === xCorrecao) {
+    if (
+      ultima !== null &&
+      cceRegistrada(ultima) &&
+      ultima.xCorrecao === xCorrecao &&
+      // Nothing known above it (a consSit's `nSeqEventoSefazMax` included).
+      sequenciaDe(ultima) === nSeqEvento - 1 &&
+      // Reserved by this code — not an imported legacy record.
+      typeof ultima.envios === 'number'
+    ) {
       return { tipo: 'reutilizar', registro: ultima };
     }
   }
 
-  const nSeqEvento = proximaSequenciaCce(registros);
   if (nSeqEvento > NSEQ_EVENTO_CCE_MAX) return { tipo: 'limite', nSeqEvento };
   const k = proximoSufixoCce(
     registros.map((r) => r.id),

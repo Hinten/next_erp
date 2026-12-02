@@ -17,7 +17,8 @@
  * over an existing doc, gRPC 5 on an update of an absent one. Without those two
  * throws the deterministic-id race and the guarded outcome writes would be
  * vacuous. `porFora(path, dados)` writes a doc behind the engine's back (no
- * version bump), to force an ALREADY_EXISTS a version check would not see.
+ * version bump), to force an ALREADY_EXISTS a version check would not see. A
+ * commit whose write throws is rolled back whole, as in Firestore.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -64,7 +65,41 @@ export class FirestoreOcc {
     applyWrite: (kind, path, data) => this.aplicar(kind, path, data),
   });
 
+  /**
+   * Undo steps of the commit being applied. The engine applies a commit's
+   * writes in ONE synchronous loop, so "the writes since the last microtask"
+   * IS the commit: a write that throws undoes the ones before it, and the
+   * commit lands all-or-nothing like Firestore's — otherwise a test could
+   * assert a half-committed state the database cannot produce.
+   */
+  private lote: Array<() => void> | null = null;
+
   private aplicar(kind: OccWriteKind, path: string, data: Dados): void {
+    if (this.lote === null) {
+      const lote: Array<() => void> = [];
+      this.lote = lote;
+      queueMicrotask(() => {
+        if (this.lote === lote) this.lote = null;
+      });
+    }
+    const antes = this.docs.get(path);
+    const versaoAntes = this.versoes.get(path);
+    try {
+      this.aplicarUma(kind, path, data);
+    } catch (err) {
+      for (const desfazer of this.lote.reverse()) desfazer();
+      this.lote = null;
+      throw err;
+    }
+    this.lote.push(() => {
+      if (antes === undefined) this.docs.delete(path);
+      else this.docs.set(path, antes);
+      if (versaoAntes === undefined) this.versoes.delete(path);
+      else this.versoes.set(path, versaoAntes);
+    });
+  }
+
+  private aplicarUma(kind: OccWriteKind, path: string, data: Dados): void {
     const atual = this.docs.get(path);
     if (kind === 'set' && data[MESCLAR] === true) {
       const { [MESCLAR]: _marca, ...patch } = data;

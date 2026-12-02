@@ -88,6 +88,14 @@ describe('ocupaSequencia — which records hold their number at SEFAZ', () => {
       { estado: error, cStat: null },
     ],
     ['an error with an empty cStat', { estado: error, cStat: '' }],
+    [
+      'a RE-SEND refused (656) after a takeover — the first send may have registered it',
+      { estado: error, cStat: '656', envios: 2 },
+    ],
+    [
+      'a re-check refused after its 136 registered it — it kept the nProt',
+      { estado: error, cStat: '656', nProt: '135260000000001' },
+    ],
   ] as const)('%s → holds', (_nome, r) => {
     expect(ocupaSequencia(r)).toBe(true);
   });
@@ -99,6 +107,11 @@ describe('ocupaSequencia — which records hold their number at SEFAZ', () => {
     ['a 4-digit cStat that contains 573', '1573'],
   ])('%s → frees the number', (_nome, cStat) => {
     expect(ocupaSequencia({ estado: error, cStat })).toBe(false);
+  });
+
+  it('NEAR-MISS: a refusal of the ONLY send (envios 1, no nProt, empty nProt) frees the number', () => {
+    expect(ocupaSequencia({ estado: error, cStat: '656', envios: 1, nProt: null })).toBe(false);
+    expect(ocupaSequencia({ estado: error, cStat: '656', envios: null, nProt: '' })).toBe(false);
   });
 });
 
@@ -231,7 +244,7 @@ describe('decidirReservaCce', () => {
   });
 
   it('the latest registered carta with this same text is reused', () => {
-    const ultima = reg('cce-02-0', { nSeqEvento: 2, xCorrecao: TEXTO });
+    const ultima = reg('cce-02-0', { nSeqEvento: 2, xCorrecao: TEXTO, envios: 1 });
     expect(
       decidirReservaCce([reg('a', { nSeqEvento: 1, xCorrecao: OUTRO }), ultima], TEXTO, AGORA),
     ).toEqual({
@@ -241,12 +254,34 @@ describe('decidirReservaCce', () => {
   });
 
   it('a 136 (aguardandoVinculo) is registered too — reused', () => {
-    const pendente = reg('cce-01-0', { estado: aguardandoVinculo, cStat: '136' });
+    const pendente = reg('cce-01-0', { estado: aguardandoVinculo, cStat: '136', envios: 1 });
     expect(decidirReservaCce([pendente], TEXTO, AGORA).tipo).toBe('reutilizar');
   });
 
+  it('NEAR-MISS: an IMPORTED legacy carta (no envios) with this text is not reused — a skipped legacy carta may sit above it', () => {
+    const legado = reg('Xa1legacy', { xCorrecao: TEXTO, envios: null });
+    expect(decidirReservaCce([legado], TEXTO, AGORA)).toMatchObject({
+      tipo: 'reservar',
+      nSeqEvento: 2,
+    });
+  });
+
+  it('NEAR-MISS: not reused when a consSit showed SEFAZ holding a LATER sequence — that carta is in force', () => {
+    const nossa = reg('cce-02-0', {
+      nSeqEvento: 2,
+      xCorrecao: TEXTO,
+      envios: 2,
+      cStat: '135',
+      nSeqEventoSefazMax: 3,
+    });
+    expect(decidirReservaCce([nossa], TEXTO, AGORA)).toMatchObject({
+      tipo: 'reservar',
+      nSeqEvento: 4,
+    });
+  });
+
   it('NEAR-MISS: the same text in another case is another carta', () => {
-    const ultima = reg('cce-01-0', { xCorrecao: TEXTO });
+    const ultima = reg('cce-01-0', { xCorrecao: TEXTO, envios: 1 });
     expect(decidirReservaCce([ultima], TEXTO.toUpperCase(), AGORA)).toMatchObject({
       tipo: 'reservar',
       nSeqEvento: 2,
@@ -278,7 +313,7 @@ describe('decidirReservaCce', () => {
   it('on a tie, the registered carta is what SEFAZ holds — reused', () => {
     const registros = [
       reg('tentativa', { nSeqEvento: 1, xCorrecao: OUTRO, estado: error, cStat: '573' }),
-      reg('legado', { nSeqEvento: 1, xCorrecao: TEXTO }),
+      reg('cce-01-0', { nSeqEvento: 1, xCorrecao: TEXTO, envios: 1 }),
     ];
     expect(decidirReservaCce(registros, TEXTO, AGORA)).toMatchObject({ tipo: 'reutilizar' });
     // …and the order of the docs does not matter.
@@ -475,6 +510,51 @@ describe('reservarSequenciaCce — the transaction', () => {
     });
     expect(db.dados(`${COL}/cce-01-0`)).toMatchObject({ estado: error });
     expect(db.dados(`${COL}/cce-01-0`)?.error).toMatch(/não confirmado pela SEFAZ após 5/);
+  });
+
+  it('…and when that create loses (ALREADY_EXISTS) the close does NOT land either — the commit is all-or-nothing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(AGORA);
+    const db = new FirestoreOcc();
+    db.semear(NFE, nfeAprovada());
+    db.semear(
+      `${COL}/cce-01-0`,
+      dadosDe(
+        reg('cce-01-0', {
+          estado: aguardandoEnvio,
+          envios: MAX_ENVIOS_CCE,
+          ultima_modificacao: AGORA - 11 * 60_000,
+        }),
+      ),
+    );
+    let primeira = true;
+    db.occ.beforeCommit = () => {
+      if (!primeira) return;
+      primeira = false;
+      // A racer reserved cce-02-0 for another text behind the version check.
+      db.porFora(
+        `${COL}/cce-02-0`,
+        dadosDe(
+          reg('cce-02-0', {
+            nSeqEvento: 2,
+            estado: aguardandoEnvio,
+            envios: 1,
+            xCorrecao: OUTRO,
+            ultima_modificacao: AGORA,
+          }),
+        ),
+      );
+    };
+
+    const r = await reservarSequenciaCce(db.comoFirestore(), CTX, ARGS);
+
+    expect(r).toMatchObject({
+      tipo: 'responder',
+      motivo: 'em-andamento',
+      registro: { id: 'cce-02-0' },
+    });
+    // The exhausted orphan was NOT closed by the failed commit.
+    expect(db.dados(`${COL}/cce-01-0`)).toMatchObject({ estado: aguardandoEnvio });
   });
 });
 

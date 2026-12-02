@@ -306,9 +306,15 @@ function respostaDoRegistro(
       r.cStat === CSTAT_CCE_DUPLICIDADE
         ? 'em verificação: a SEFAZ já tem esta sequência, e a confirmação de que é esta carta é feita automaticamente'
         : 'em envio à SEFAZ';
+    // A different text waits behind it. An ORPHAN (its request is over) is
+    // otherwise resolved only by the sweep, which runs in business hours — so
+    // say how to finish it now: resubmitting ITS text takes it over.
     const outra = opts.mesmoTexto
       ? ''
-      : ' Uma nova carta substitui a anterior — aguarde a conclusão desta antes de enviar outra.';
+      : reservaOrfa(r, Date.now())
+        ? ' Ela ficou sem confirmação da SEFAZ: reenvie o texto dela para concluí-la agora, ou aguarde a ' +
+          'verificação automática. Uma nova carta substitui a anterior, então só envie outra depois.'
+        : ' Uma nova carta substitui a anterior — aguarde a conclusão desta antes de enviar outra.';
     throw new NFeCceEmAndamentoError(
       `Carta de correção nº ${String(r.nSeqEvento)} ${fase}; acompanhe na lista abaixo.${outra}`,
       r.nSeqEvento,
@@ -450,14 +456,22 @@ async function enviarReservaCce(
     return resolverDuplicidade(fs, rt, ctx, chave, reserva, envio);
   }
 
-  // Any other cStat: SEFAZ refused it — the number is free again.
+  // Any other cStat: SEFAZ refused THIS send. On a first send the number is
+  // free again; on a re-send it is not — the earlier send may have registered
+  // it, so the record keeps it (`ocupaSequencia`: `envios > 1`).
+  const reenvio = reserva.envios > 1;
   const gravacao = await gravarDesfechoCce(fs, ctx, reserva.cceId, {
     registrado: false,
     patch: {
       ...enviado,
       estado: ESTADO_ENVI_NFE_MSG.error,
       nProt: null,
-      error: `cStat ${envio.cStat} — ${envio.xMotivo}`,
+      error:
+        `cStat ${envio.cStat} — ${envio.xMotivo}` +
+        (reenvio
+          ? ` (reenvio: o envio anterior pode ter sido registrado, então a sequência ` +
+            `${String(reserva.nSeqEvento)} fica reservada)`
+          : ''),
     },
     esperado,
   });
@@ -651,7 +665,9 @@ export interface ReconcileCceResult {
  * registered outcome, every other one a compare-and-set on the estado and
  * `retries` read here — so a task and the sweep re-checking together can no
  * longer write a capped `error` over the other's `concluido`, or both bump the
- * count. A write that loses is reported `already-resolved` (no re-enqueue).
+ * count. The attempt count is the record's, not the payload's. A write that
+ * loses reports the live record: still pending → `pending` at ITS count (the
+ * task keeps its cadence), otherwise `already-resolved` (no re-enqueue).
  */
 export async function reconcileCartaCorrecaoVinculo(
   fs: Firestore,
@@ -737,9 +753,11 @@ export async function reconcileCartaCorrecaoVinculo(
     return { cStat, stillPending: false, disposition: g.gravado ? 'resolved' : 'already-resolved' };
   }
 
-  // Still 136 → re-check again, unless the attempt cap is reached.
+  // Still 136 → re-check again, unless the attempt cap is reached. The count is
+  // the RECORD's (rule 7): a stale or duplicate task delivery carries an older
+  // `attempt`, which would rewind `retries` and stretch the cap.
   if (cStat === CSTAT_CCE_PENDENTE) {
-    const nextAttempt = attempt + 1;
+    const nextAttempt = (typeof cce.retries === 'number' ? cce.retries : attempt) + 1;
     if (nextAttempt >= MAX_RECONCILE_ATTEMPTS) {
       const g = await gravarDesfechoCce(
         fs,
@@ -774,11 +792,25 @@ export async function reconcileCartaCorrecaoVinculo(
           nowMicros() + (nextConsultaDelayMs(nextAttempt) + RECONCILE_SWEEP_GRACE_MS) * 1000,
       }),
     );
-    if (!g.gravado) return { cStat, stillPending: false, disposition: 'already-resolved' };
-    return { cStat, stillPending: true, nextAttempt, disposition: 'pending' };
+    if (g.gravado) return { cStat, stillPending: true, nextAttempt, disposition: 'pending' };
+    // Lost to a concurrent re-check of the same round (the sweep vs the task).
+    // Its count stands; if the carta is still pending, keep this task's cadence
+    // from that count — the sweep never enqueues, so dropping it here would
+    // leave the record to the 30-minute business-hours sweep.
+    if (g.registro?.estado === ESTADO_ENVI_NFE_MSG.aguardandoVinculo) {
+      return {
+        cStat,
+        stillPending: true,
+        nextAttempt: g.registro.retries ?? nextAttempt,
+        disposition: 'pending',
+      };
+    }
+    return { cStat, stillPending: false, disposition: 'already-resolved' };
   }
 
-  // Any other cStat → hard rejection; close the record as error.
+  // Any other cStat → close the record as error. The 136 already registered
+  // the carta, and it keeps its `nProt`, so its number stays held
+  // (`ocupaSequencia`) whatever this re-send was refused for.
   const g = await gravarDesfechoCce(
     fs,
     ctx,
@@ -787,7 +819,12 @@ export async function reconcileCartaCorrecaoVinculo(
       estado: ESTADO_ENVI_NFE_MSG.error,
       cStat,
       xMotivo,
-      error: `cStat ${cStat} — ${xMotivo}`,
+      error:
+        `cStat ${cStat} — ${xMotivo}` +
+        (cce.nProt
+          ? ` (reenvio de uma carta registrada com cStat 136, protocolo ${cce.nProt}: ` +
+            `a sequência ${String(cce.nSeqEvento)} fica reservada)`
+          : ''),
       xml_retorno: rawResponse,
       proximaConsultaEm: null,
       retries: null,

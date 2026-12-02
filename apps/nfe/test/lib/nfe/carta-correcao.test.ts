@@ -294,7 +294,7 @@ describe('cartaCorrecaoService — the reservation (#1676)', () => {
   });
 
   it('the same text after it is registered → NO SEFAZ call, reused:true with the stored nSeq and nProt', async () => {
-    const db = novoDb({ legado: registro({ nSeqEvento: 1 }) });
+    const db = novoDb({ 'cce-01-0': registro({ nSeqEvento: 1, envios: 1 }) });
 
     const result = await servico(db);
 
@@ -304,19 +304,33 @@ describe('cartaCorrecaoService — the reservation (#1676)', () => {
       reused: true,
       nSeqEvento: 1,
       nProt: '135200000011111',
-      cceId: 'legado',
+      cceId: 'cce-01-0',
     });
   });
 
+  it('NEAR-MISS: the same text as an IMPORTED legacy carta is sent again — a skipped legacy carta may sit above it', async () => {
+    const db = novoDb({ Xa1legacy: registro({ nSeqEvento: 1, envios: null }) });
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('135', 2) as never);
+
+    const result = await servico(db);
+
+    expect(sends()[0]![1].nSeqEvento).toBe(2);
+    expect(result).toMatchObject({ reused: false, cceId: 'cce-02-0' });
+  });
+
   it('EQUAL pair: the same correction with accents is the same wire text — reused', async () => {
-    const db = novoDb({ legado: registro({ xCorrecao: 'Correcao do endereco de entrega' }) });
+    const db = novoDb({
+      'cce-01-0': registro({ xCorrecao: 'Correcao do endereco de entrega', envios: 1 }),
+    });
     const result = await servico(db, 'Correção do endereço de entrega');
     expect(sends()).toHaveLength(0);
     expect(result.reused).toBe(true);
   });
 
   it('NEAR-MISS: the same words in another case are another carta — sent at the next sequence', async () => {
-    const db = novoDb({ legado: registro({ xCorrecao: 'Correcao do endereco de entrega' }) });
+    const db = novoDb({
+      'cce-01-0': registro({ xCorrecao: 'Correcao do endereco de entrega', envios: 1 }),
+    });
     vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('135', 2) as never);
     const result = await servico(db, 'CORRECAO DO ENDERECO DE ENTREGA');
     expect(sends()).toHaveLength(1);
@@ -349,8 +363,8 @@ describe('cartaCorrecaoService — the reservation (#1676)', () => {
   it('over the #1681 import: a legacy "incerta" error (no verdict) at 2 holds its number; a legacy rejection at 3 does not', async () => {
     const db = novoDb({
       a: registro({ nSeqEvento: 1, xCorrecao: OUTRO }),
-      b: registro({ nSeqEvento: 2, estado: error, cStat: null, xml_retorno: null }),
-      c: registro({ nSeqEvento: 3, estado: error, cStat: '240' }),
+      b: registro({ nSeqEvento: 2, estado: error, cStat: null, nProt: null, xml_retorno: null }),
+      c: registro({ nSeqEvento: 3, estado: error, cStat: '240', nProt: null }),
     });
     vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('135', 3) as never);
 
@@ -459,6 +473,23 @@ describe('cartaCorrecaoService — the reservation (#1676)', () => {
     expect(sends()).toHaveLength(0);
   });
 
+  it('an ORPHAN blocks another text too, and the 409 says how to finish it (resubmit its own text)', async () => {
+    const db = novoDb({
+      'cce-01-0': registro({
+        estado: aguardandoEnvio,
+        envios: 1,
+        cStat: null,
+        nProt: null,
+        ultima_modificacao: Date.now() - 11 * 60_000,
+      }),
+    });
+    await expect(servico(db, OUTRO)).rejects.toMatchObject({
+      name: 'NFeCceEmAndamentoError',
+      message: expect.stringMatching(/sem confirmação da SEFAZ: reenvie o texto dela/),
+    });
+    expect(sends()).toHaveLength(0);
+  });
+
   it('once orphaned (11 min, ms stamp), a same-text resubmit takes it over at the SAME sequence (envios 2)', async () => {
     const db = novoDb({
       'cce-01-0': registro({
@@ -477,6 +508,45 @@ describe('cartaCorrecaoService — the reservation (#1676)', () => {
     expect(result).toMatchObject({ cceId: 'cce-01-0', accepted: true });
     expect(db.dados(`${COL}/cce-01-0`)).toMatchObject({ estado: concluido, envios: 2 });
     expect(db.filhos(COL)).toHaveLength(1);
+  });
+
+  it('a takeover’s re-send refused (656) says nothing about the first send: closed, number HELD, the next carta takes N + 1', async () => {
+    const db = novoDb({
+      'cce-01-0': registro({
+        estado: aguardandoEnvio,
+        envios: 1,
+        cStat: null,
+        nProt: null,
+        ultima_modificacao: Date.now() - 11 * 60_000,
+      }),
+    });
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('656', 1) as never);
+
+    await expect(servico(db)).rejects.toMatchObject({
+      name: 'NFeCartaCorrecaoError',
+      cStat: '656',
+    });
+    expect(db.dados(`${COL}/cce-01-0`)).toMatchObject({
+      estado: error,
+      cStat: '656',
+      envios: 2,
+      error: expect.stringMatching(/reenvio: o envio anterior pode ter sido registrado/),
+    });
+
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('135', 2) as never);
+    const result = await servico(db, OUTRO);
+    expect(sends()[1]![1].nSeqEvento).toBe(2);
+    expect(result.nSeqEvento).toBe(2);
+  });
+
+  it('NEAR-MISS: the same refusal on a FIRST send frees the number — the retry reuses it', async () => {
+    const db = novoDb();
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('656', 1) as never);
+    await expect(servico(db)).rejects.toMatchObject({ cStat: '656' });
+    expect(db.dados(`${COL}/cce-01-0`)?.error).not.toMatch(/reenvio/);
+
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('135', 1) as never);
+    expect((await servico(db)).nSeqEvento).toBe(1);
   });
 
   it('an XSD failure of OUR request (before the send) closes the reservation and rethrows; its number stays held', async () => {
@@ -855,7 +925,7 @@ describe('reconcileCartaCorrecaoVinculo (#81 CC-e 136 re-check)', () => {
   });
 
   it('136 at the attempt cap → terminal error, no further re-check', async () => {
-    const db = novoDb({ 'cce-1': pendingCce() });
+    const db = novoDb({ 'cce-1': { ...pendingCce(), retries: MAX_RECONCILE_ATTEMPTS - 1 } });
     vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('136', 1) as never);
 
     const res = await reconcile(db, input(MAX_RECONCILE_ATTEMPTS - 1));
@@ -869,11 +939,45 @@ describe('reconcileCartaCorrecaoVinculo (#81 CC-e 136 re-check)', () => {
     });
   });
 
+  it('the count is the RECORD’s, not the task’s: a stale delivery (attempt 0, record at 3) bumps to 4', async () => {
+    const db = novoDb({ 'cce-1': { ...pendingCce(), retries: 3 } });
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('136', 1) as never);
+
+    const res = await reconcile(db, input(0));
+
+    expect(res).toMatchObject({ disposition: 'pending', nextAttempt: 4 });
+    expect(db.dados(CCE)).toMatchObject({ retries: 4 });
+  });
+
+  it('…so a stale delivery cannot stretch the cap: the record at cap − 1 closes whatever the task says', async () => {
+    const db = novoDb({ 'cce-1': { ...pendingCce(), retries: MAX_RECONCILE_ATTEMPTS - 1 } });
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('136', 1) as never);
+    expect((await reconcile(db, input(0))).disposition).toBe('capped');
+  });
+
   it('any other cStat → terminal error (rejected)', async () => {
     const db = novoDb({ 'cce-1': pendingCce() });
     vi.mocked(cartaCorrecaoNFe).mockResolvedValue(cceResult('240', 1) as never);
     expect((await reconcile(db)).disposition).toBe('rejected');
     expect(db.dados(CCE)).toMatchObject({ estado: error });
+  });
+
+  it('a re-send refused (656) after the 136 registered it: closed, but the number stays HELD — the next carta takes 2', async () => {
+    const db = novoDb({ 'cce-1': { ...pendingCce(), nProt: '135200000055555' } });
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('656', 1) as never);
+
+    expect((await reconcile(db)).disposition).toBe('rejected');
+    expect(db.dados(CCE)).toMatchObject({
+      estado: error,
+      cStat: '656',
+      nProt: '135200000055555',
+      error: expect.stringMatching(/a sequência 1 fica reservada/),
+    });
+
+    vi.mocked(cartaCorrecaoNFe).mockResolvedValueOnce(cceResult('135', 2) as never);
+    const result = await servico(db, OUTRO);
+    expect(sends()[1]![1].nSeqEvento).toBe(2);
+    expect(result.nSeqEvento).toBe(2);
   });
 
   it('record already terminal → idempotent no-op (no re-send, no write)', async () => {
@@ -900,7 +1004,7 @@ describe('reconcileCartaCorrecaoVinculo (#81 CC-e 136 re-check)', () => {
     expect(sends()).toHaveLength(0);
   });
 
-  it('a task and the sweep together: the second bump of the SAME round is dropped — no double count, no re-enqueue', async () => {
+  it('a task and the sweep together: the second bump of the SAME round is dropped — no double count — yet the task keeps its cadence at the live count', async () => {
     const db = novoDb({ 'cce-1': pendingCce() });
     vi.mocked(cartaCorrecaoNFe).mockImplementation(async () => {
       // The other re-check bumped the record while this send was in flight.
@@ -911,12 +1015,25 @@ describe('reconcileCartaCorrecaoVinculo (#81 CC-e 136 re-check)', () => {
 
     const res = await reconcile(db, input(0));
 
-    expect(res).toMatchObject({ disposition: 'already-resolved', stillPending: false });
+    expect(res).toMatchObject({ disposition: 'pending', stillPending: true, nextAttempt: 1 });
     expect(db.dados(CCE)).toMatchObject({ retries: 1 });
   });
 
-  it('a capped error never lands over a concluido a concurrent re-check wrote', async () => {
+  it('NEAR-MISS: a lost bump whose record was RESOLVED meanwhile stops — no re-enqueue', async () => {
     const db = novoDb({ 'cce-1': pendingCce() });
+    vi.mocked(cartaCorrecaoNFe).mockImplementation(async () => {
+      const vivo = db.dados(CCE)!;
+      db.semear(CCE, { ...vivo, estado: concluido, cStat: '135' });
+      return cceResult('136', 1) as never;
+    });
+    expect(await reconcile(db, input(0))).toMatchObject({
+      disposition: 'already-resolved',
+      stillPending: false,
+    });
+  });
+
+  it('a capped error never lands over a concluido a concurrent re-check wrote', async () => {
+    const db = novoDb({ 'cce-1': { ...pendingCce(), retries: MAX_RECONCILE_ATTEMPTS - 1 } });
     vi.mocked(cartaCorrecaoNFe).mockImplementation(async () => {
       const vivo = db.dados(CCE)!;
       db.semear(CCE, { ...vivo, estado: concluido, cStat: '135' });

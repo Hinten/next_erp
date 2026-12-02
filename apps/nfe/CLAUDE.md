@@ -543,11 +543,12 @@ nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.
 send: an `aguardandoEnvio` record under the deterministic id `cce-NN-k`
 (racers collide on ALREADY_EXISTS). The next N is the highest sequence any
 record may hold plus one — a max, never a count: a record holds its number
-unless SEFAZ rejected it, an unknown outcome included, since GA03 allows gaps
-(1–20 only) and the imported legacy corpus (#1681) has them. A carta in flight
-answers 409 `CCE_EM_ANDAMENTO` (a new carta replaces the previous one, MOC
-§5.10, so a second text waits); the latest held carta with the same text is
-`reused`, nothing sent. A 573 is read back with ONE consSit
+unless SEFAZ rejected its ONLY send (an unknown outcome, an `nProt`, or
+`envios > 1` all hold), since GA03 allows gaps (1–20 only) and the imported
+legacy corpus (#1681) has them. A carta in flight answers 409
+`CCE_EM_ANDAMENTO` (a new carta replaces the previous one, MOC §5.10, so a
+second text waits); the latest held carta with the same text — reserved here,
+nothing known above it — is `reused`, nothing sent. A 573 is read back with ONE consSit
 (`extrairEventosNFe`): our text at N → `concluido` with SEFAZ's `nProt` +
 `xml_proc_evento`; another text, or unreadable on a FIRST send → `error`
 holding N and `nSeqEventoSefazMax`, 422 `CCE_SEQUENCIA_OCUPADA`; unreadable on
@@ -556,7 +557,10 @@ leaves the reservation; after `CCE_RESERVA_ORFA_MS` (10 min, pinned by the
 ceiling guard) a same-text resubmit or the sweep takes it over at its own N, up
 to `MAX_ENVIOS_CCE`. Every outcome write — the 136 re-check's too — goes through
 `gravarDesfechoCce`: `concluido` is final, a registered outcome overwrites, the
-rest is a compare-and-set on estado/`envios`/`retries`.
+rest is a compare-and-set on estado/`envios`/`retries`. ⚠️ Deploy apps/web no
+later than this app (an older web reads 409 `CCE_EM_ANDAMENTO` as the emit
+block), and `functions:nfe` in the same window (an older sweep never scans
+`aguardandoEnvio`, so an orphan then recovers only by a same-text resubmit).
 
 `POST /api/nfe/processar-pendentes` still exists, but only as a **manual/ops
 trigger** for that same core (`lib/nfe/handlers/runProcessarPendentes.ts`),

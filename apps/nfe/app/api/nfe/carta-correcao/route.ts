@@ -23,7 +23,8 @@
  *   422  SEFAZ rejected the CC-e (any other cStat), or the NF-e isn't aprovada;
  *        { cStat:'573', code:'CCE_SEQUENCIA_OCUPADA', nSeqEventoSefazMax } — SEFAZ
  *        holds that sequence for a carta the ERP does not know
- *   500  signer / transport error (the reservation stays in flight)
+ *   500  transport error (the reservation stays in flight), or a failure before the
+ *        send — XSD of the request, signer, produção guard (the reservation is closed)
  */
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
