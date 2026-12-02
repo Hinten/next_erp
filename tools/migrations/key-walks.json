@@ -139,6 +139,12 @@
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" }
+    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-li-pagamento-chave", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-li-pagamento-chave",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    }
   ]
 }
