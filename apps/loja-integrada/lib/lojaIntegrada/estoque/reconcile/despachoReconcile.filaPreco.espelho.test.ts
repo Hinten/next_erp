@@ -1,9 +1,9 @@
 /**
- * MIRROR-2 (master plan step 13, PR 13-f3): a fault in the price QUEUE phase never moves the stock
- * flow. The GOLDEN world (`testing/reconcilePrecoLi.ts`, imported, never edited) carrying both
- * arms — stock `on`, price `on` with canary `*`, the by-id reader bound and the invented store
- * answering it — runs once clean and once with ONE fault injected in `fila-preco`, for the first
- * conta only:
+ * The price queue phase's mirror (master plan step 13, PR 13-f3; the MIRROR suite's measure): a
+ * fault in the price QUEUE phase never moves the stock flow. The GOLDEN world
+ * (`testing/reconcilePrecoLi.ts`, imported, never edited) carrying both arms — stock `on`, price
+ * `on` with canary `*`, the by-id reader bound and the invented store answering it — runs once
+ * clean and once with ONE fault injected in `fila-preco`, for the first conta only:
  *
  *  - a `TypeError`, then a `RangeError`, thrown by the price producer for that conta's sends: no
  *    rejection the producer names, so the batch rethrows it and the slice contains it
