@@ -13,9 +13,13 @@
  *     anything a concurrent writer changed about WHAT would be created or
  *     deleted (an operator removed a link, publish linked a member, a family
  *     moved) makes it `divergente`, written nowhere, for a re-census;
- *  3. every document it CREATES is read in the transaction first, so a doc that
- *     appears concurrently aborts the attempt instead of being overwritten
- *     (and `create` refuses one that slipped in anyway);
+ *  3. every document it CREATES is already in the transaction's read set — a
+ *     member link sits in its child's `variacaoMercadoLivre` subcollection and
+ *     a family link in the anchor's `produtoMercadoLivre` subcollection, both
+ *     read whole by the assembler, and the receipt is read by path — so a doc
+ *     that appears concurrently aborts the attempt instead of being
+ *     overwritten; `create` is the hard precondition behind that, and refuses
+ *     one that slipped in anyway (`conflito-na-escrita`);
  *  4. provider data is written only into documents this transaction creates —
  *     an existing link never takes a status read outside the window.
  *
@@ -102,9 +106,7 @@ export function opsParaEvidencia(ops: readonly OpReparo[]): unknown[] {
   );
 }
 
-type Desfecho =
-  | { escrito: true; plano: PlanoReparo }
-  | { escrito: false; plano: PlanoReparo; ocupados?: string[] };
+type Desfecho = { escrito: true; plano: PlanoReparo } | { escrito: false; plano: PlanoReparo };
 
 /** Re-plan and, when the reviewed plan still holds, write one unit atomically. */
 async function aplicarUnidade(
@@ -130,12 +132,6 @@ async function aplicarUnidade(
     if (plano.resultado !== 'reparar' || plano.assinatura !== planejada.assinatura) {
       return { escrito: false, plano };
     }
-    const criados = plano.ops.filter((op) => op.op === 'criar');
-    const ocupados = (await leitor.documentos(criados.map((op) => refDoCaminho(db, op.path))))
-      .filter((snap) => snap.exists)
-      .map((snap) => snap.ref.path);
-    if (ocupados.length > 0) return { escrito: false, plano, ocupados };
-
     const excluidos = new Set(plano.ops.filter((op) => op.op === 'excluir').map((op) => op.path));
     const preImagens: DocLido[] = [local.fonte, ...local.variacoesDeOrigem].filter(
       (doc): doc is DocLido => doc != null && excluidos.has(doc.path),
@@ -263,11 +259,9 @@ export async function executarReparo(
         deps.evidencia.escrever({
           ...base,
           resultado: 'divergente',
-          motivo: desfecho.ocupados ? 'documento-criado-concorrentemente' : desfecho.plano.motivo,
+          motivo: desfecho.plano.motivo,
           planoAtual: desfecho.plano.resultado,
-          detalhe: desfecho.ocupados
-            ? { paths: desfecho.ocupados }
-            : (desfecho.plano.detalhe ?? null),
+          detalhe: desfecho.plano.detalhe ?? null,
         });
         continue;
       }

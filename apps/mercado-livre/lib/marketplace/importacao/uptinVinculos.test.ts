@@ -376,6 +376,39 @@ describe('link builders', () => {
     });
   });
 
+  it('an existing member link wins over the old variation link it replaces', () => {
+    // Fields neither the provider nor the identity overwrites: the existing
+    // member's value is the newer truth, the old link's only a fallback.
+    const data = montarVinculoMembroUptin({
+      old: { nota: 'do-antigo', dadosFiscaisEstado: 'erro', soNoAntigo: 1 },
+      existente: { nota: 'do-membro', dadosFiscaisEstado: 'ok' },
+      member,
+      integracaoId: conta,
+      parentPath: 'produtos/base/produtoMercadoLivre/f',
+      produtoId: 'left',
+      moderacoes: undefined,
+    });
+    expect(data).toMatchObject({ nota: 'do-membro', dadosFiscaisEstado: 'ok', soNoAntigo: 1 });
+  });
+
+  it('an existing family link wins over the source link it replaces', () => {
+    const built = montarVinculoFamiliaUptin({
+      raw: { descricao: 'da-origem', crossdocking: 2, soNaOrigem: true },
+      existente: { descricao: 'da-familia', crossdocking: 5 },
+      integracaoId: conta,
+      familyId: '9000',
+      familyName: 'Família',
+      facts: [{ status: 'active' }],
+      dividida: false,
+      now: 5,
+    });
+    expect(built.ok && built.data).toMatchObject({
+      descricao: 'da-familia',
+      crossdocking: 5,
+      soNaOrigem: true,
+    });
+  });
+
   it('a family link folds its members and refuses when the fold cannot conclude', () => {
     const facts = [{ status: 'active' }, { status: 'paused' }];
     const built = montarVinculoFamiliaUptin({

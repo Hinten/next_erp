@@ -127,8 +127,10 @@ inventoried in `firestore-transaction-inventory.test.js`:
   fields updated. It ignores `ultimaModificacao`/`estado`/`status`, which the
   live system moves constantly. Otherwise the unit is `divergente`: written
   nowhere, and re-censused.
-- It reads every document it will create first, so a concurrent create aborts
-  the attempt.
+- Every document it creates is already in its read set (the child's and the
+  anchor's link subcollections are read whole, the receipt by path), so a
+  concurrent create aborts the attempt. `create` is the hard precondition
+  behind that.
 - It writes provider data only into documents it creates. An existing family
   link takes only `uptinSomenteMembros` and `contaOuterRef`.
 - It writes the takeover's receipt `completed: true` in the same transaction.
