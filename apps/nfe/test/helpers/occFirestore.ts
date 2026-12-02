@@ -134,7 +134,7 @@ export class FirestoreOcc {
         const docs = this.filhos(colPath).map(({ path, id, dados }) => ({
           id,
           ref: this.ref(path),
-          exists: true,
+          exists: true as const,
           data: () => structuredClone(dados),
         }));
         return Promise.resolve({ docs, size: docs.length, empty: docs.length === 0 });
