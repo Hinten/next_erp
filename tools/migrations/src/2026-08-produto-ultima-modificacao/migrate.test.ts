@@ -2,7 +2,7 @@ import { FieldPath } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 
 import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
-import { run } from './migrate';
+import { run, runUltimaModificacao } from './migrate';
 import { PLAN_FIELDS } from './transform';
 
 /**
@@ -33,14 +33,14 @@ interface UpdateCall {
 /** A distinct `updateTime` per doc, so a crossed-wire precondition is visible. */
 const updateTimeOf = (id: string) => ({ seconds: 1, nanoseconds: id.length, id });
 
-function fakeDb(corpus: FakeDoc[]) {
+function fakeDb(corpus: FakeDoc[], colecao = 'produtos') {
   const selects: string[][] = [];
   const orderBys: unknown[] = [];
   const updates: UpdateCall[] = [];
   const sorted = [...corpus].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const snapshotOf = (d: FakeDoc, fields: readonly string[] | null) => {
-    const path = `produtos/${d.id}`;
+    const path = `${colecao}/${d.id}`;
     const projected: Record<string, unknown> = {};
     if (fields === null) Object.assign(projected, d.data);
     else for (const f of fields) if (f in d.data) projected[f] = d.data[f];
@@ -85,7 +85,7 @@ function fakeDb(corpus: FakeDoc[]) {
 
   const db = {
     collection: (name: string) => {
-      if (name !== 'produtos') throw new Error(`unexpected collection ${name}`);
+      if (name !== colecao) throw new Error(`unexpected collection ${name}`);
       return query({ fields: null, limit: Number.POSITIVE_INFINITY, after: null });
     },
   };
@@ -234,5 +234,65 @@ describe('produto-ultima-modificacao run()', () => {
     await expect(run(ctx)).resolves.toEqual({ docsScanned: 301, docsChanged: 301 });
     expect(f.updates.map((u) => u.path)).toEqual(corpus.map((d) => `produtos/${d.id}`));
     expect(writer.committed).toBe(301);
+  });
+});
+
+describe('cliente-ultima-modificacao — the same walk over clientes (#2265)', () => {
+  const runClientes = runUltimaModificacao('clientes');
+
+  it('walks clientes (never produtos), projected to exactly PLAN_FIELDS', async () => {
+    // `fakeDb` throws on any other collection name, so a body still hard-wired
+    // to `produtos` rejects here instead of passing over an empty walk.
+    const f = fakeDb([{ id: 'a', data: { ultimaModificacao: 1 } }], 'clientes');
+    await expect(runClientes(ctxFor(f.db, false).ctx)).resolves.toEqual({
+      docsScanned: 1,
+      docsChanged: 0,
+    });
+    expect(f.selects).toEqual([['ultimaModificacao', 'timestamp']]);
+    expect((f.orderBys[0] as FieldPath).isEqual(FieldPath.documentId())).toBe(true);
+  });
+
+  it('near-miss: absent key → written from timestamp; stored null and a number → untouched', async () => {
+    // The legacy Flutter Cliente shape: no `ultimaModificacao` key at all, a ms
+    // `timestamp`, and fields the projection must never fetch.
+    const f = fakeDb(
+      [
+        { id: 'legado', data: { nome: 'Maria', telefone_embedding: [0.1], timestamp: 1_600 } },
+        { id: 'nulo', data: { nome: 'João', ultimaModificacao: null, timestamp: 1_700 } },
+        { id: 'numero', data: { nome: 'Ana', ultimaModificacao: 1_800, timestamp: 1 } },
+      ],
+      'clientes',
+    );
+    const { ctx, lines, writer } = ctxFor(f.db, true);
+
+    await expect(runClientes(ctx)).resolves.toEqual({ docsScanned: 3, docsChanged: 1 });
+    expect(f.updates).toEqual([
+      {
+        path: 'clientes/legado',
+        data: { ultimaModificacao: 1_600 },
+        precondition: { lastUpdateTime: updateTimeOf('legado') },
+      },
+    ]);
+    expect(lines).toEqual([
+      {
+        kind: 'change',
+        path: 'clientes/legado',
+        field: 'ultimaModificacao',
+        from: null,
+        to: 1_600,
+      },
+    ]);
+    expect(writer.committed).toBe(1);
+  });
+
+  it('a key-less cliente with no usable timestamp takes the run clock', async () => {
+    const antes = Date.now();
+    const f = fakeDb([{ id: 'iso', data: { timestamp: '2020-01-01T00:00:00.000Z' } }], 'clientes');
+    const { ctx } = ctxFor(f.db, true);
+
+    await runClientes(ctx);
+    const escrito = (f.updates[0]?.data as { ultimaModificacao: number }).ultimaModificacao;
+    expect(escrito).toBeGreaterThanOrEqual(antes);
+    expect(escrito).toBeLessThanOrEqual(Date.now());
   });
 });
