@@ -2440,7 +2440,10 @@ throw, it silently full-scans and bills the scan, so the honest trade is the
 in-memory filter over a subcollection that holds one document per conta. Step 11
 therefore declares **no index at all** and `firestore.indexes.json` is
 byte-unchanged. Adding a `where` reds three tests, and the reason is that file,
-not style.
+not style. Since #1910 the scan lives in `@delfrance/data/admin/produtos`
+(`sobreviventesShopee.ts`, re-exported by `integracoesComProdutoShopee.ts`), so
+the `tools/migrations` anchor census reads the survivors through the same copy
+the trigger's remove binds; its tests moved with it.
 
 `anuncioShopeeVivo(raw)` — in `@delfrance/schemas`'s `shopeeLinkLeitura.ts`
 since step 21, re-exported here by `statusAnuncio.ts` — is total and
