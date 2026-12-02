@@ -185,6 +185,15 @@ import { defineConfig } from 'vitest/config';
 // STORE read driven IN PROCESS: the read switch `on` as a PARAMETER only, the package's own reader
 // bound, a scripted store as `deps.fetch` (the dispatched runs of this lane still stop at the
 // switch); its conta also holds a credential, deleted with the conta.
+// Since PR 13-f3 the same rule set is kept by
+// `lib/lojaIntegrada/estoque/reconcile/reconcilePrecoFila.tasks.test.ts`, the price arm's QUEUE
+// phase driven IN PROCESS: the price valve `on` with the canary `*` and the read switch `on` as
+// PARAMETERS only, its sends through the REAL price producer root onto `filaPrecoLojaIntegrada`.
+// Those sends dispatch to price send runs that stop at their write context (the lane's switch is
+// off) and write nothing. It creates and updates `slot-preco`, wiped before and after each case.
+// Never re-point a seeded conta's tabela: a later PR's tabela arm of the conta trigger will start
+// a reconcile run on it. The lane's `dry-run` price valve makes every DISPATCHED reconcile run's
+// queue phase enqueue nothing and touch no slot.
 //
 // Each file's `beforeEach` deletes what it reads, because the files
 // share one emulator and run one at a time (`fileParallelism: false`).
