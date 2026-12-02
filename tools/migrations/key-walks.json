@@ -138,6 +138,7 @@
       "script": "2026-11-li-estoque-contagens",
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
-    }
+    },
+    { "script": "2026-12-arquivo-url-bucket", "collection": "arquivos", "scope": "COLLECTION" }
   ]
 }
