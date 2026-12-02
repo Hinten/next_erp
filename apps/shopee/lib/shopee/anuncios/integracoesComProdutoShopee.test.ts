@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FieldValue } from 'firebase-admin/firestore';
+import { sobrevivemAnunciosDoProduto as sobrevivemAnunciosDoProdutoCompartilhado } from '@delfrance/data/admin/produtos';
 import {
   ESTADO_ANUNCIO_SHOPEE,
   contaDoLinkShopee as contaDoLinkShopeeCompartilhado,
@@ -38,22 +39,6 @@ function link(extra: Record<string, unknown> = {}): Record<string, unknown> {
 
 function semearLink(db: FakeDb, id: string, extra: Record<string, unknown> = {}): void {
   db.seed(`produtos/${PRODUTO}/prodshopee/${id}`, link(extra));
-}
-
-/**
- * A read-only `tx`, enough for a survivor closure — which only reads.
- *
- * ⚠️ Deliberately a hand-built double rather than the double's own engine: the
- * wave gate greps this whole folder as RAW TEXT for the multi-document
- * atomic-write API, so naming it here — even to drive a test — would red the
- * guard the folder discipline exists to enforce. The REAL engine is still
- * exercised end to end, through {@link removerContaShopeeSeOrfa}, whose
- * guarded write lives in the promoted core.
- */
-function txLeitura(): FirebaseFirestore.Transaction {
-  return {
-    get: (alvo: { get: () => Promise<unknown> }) => alvo.get(),
-  } as unknown as FirebaseFirestore.Transaction;
 }
 
 /** The last query the double recorded, whole. */
@@ -185,65 +170,13 @@ describe('planejarMudancaDeLinkShopee', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('sobrevivemAnunciosDoProduto', () => {
-  it('um irmão vivo da MESMA conta impede a remoção', async () => {
-    const db = new FakeDb();
-    semearLink(db, 'link-1', { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.removido });
-    semearLink(db, 'link-2');
-
-    await expect(sobrevivemAnunciosDoProduto(asDb(db), PRODUTO, CONTA)(txLeitura())).resolves.toBe(
-      true,
-    );
-  });
-
-  it('⛔ um irmão vivo de OUTRA conta NÃO impede a remoção', async () => {
-    // The conta filter runs in MEMORY (see the next test for why), so this is
-    // the assertion that it runs at all. Without it an unfiltered scan would
-    // answer "still live" for a produto whose only surviving listing belongs to
-    // somebody else, and the array entry would never be dropped.
-    const db = new FakeDb();
-    semearLink(db, 'link-1', { contaProdutoShopeeOuterRef: REF_OUTRA });
-
-    await expect(sobrevivemAnunciosDoProduto(asDb(db), PRODUTO, CONTA)(txLeitura())).resolves.toBe(
-      false,
-    );
-  });
-
-  it('um link REMOVIDO da própria conta não é sobrevivente', async () => {
-    const db = new FakeDb();
-    semearLink(db, 'link-1', { estadoAnuncio: ESTADO_ANUNCIO_SHOPEE.removido });
-
-    await expect(sobrevivemAnunciosDoProduto(asDb(db), PRODUTO, CONTA)(txLeitura())).resolves.toBe(
-      false,
-    );
-  });
-
-  it('uma subcoleção vazia responde false sem inventar sobrevivente nenhum', async () => {
-    const db = new FakeDb();
-
-    await expect(sobrevivemAnunciosDoProduto(asDb(db), PRODUTO, CONTA)(txLeitura())).resolves.toBe(
-      false,
-    );
-  });
-
-  it('lê a subcoleção INTEIRA, sem where', async () => {
-    // ⚠️ THE INDEX DECISION, pinned. `firestore.indexes.json` declares a
-    // `prodshopee` COLLECTION_GROUP composite `(item_id,
-    // contaProdutoShopeeOuterRef)` and NO COLLECTION index on the conta ref, so
-    // a `where` here would be an UNDECLARED predicate — which on Firestore
-    // Enterprise does not throw: it silently full-scans, billed by data
-    // SCANNED. Step 11 declares no new index, so the scan must stay unfiltered
-    // and the conta filter must stay in memory.
-    const db = new FakeDb();
-    semearLink(db, 'link-1');
-    semearLink(db, 'link-2', { contaProdutoShopeeOuterRef: REF_OUTRA });
-
-    await sobrevivemAnunciosDoProduto(asDb(db), PRODUTO, CONTA)(txLeitura());
-
-    const consulta = ultimaConsulta(db);
-    expect(consulta.fonte).toBe(`produtos/${PRODUTO}/prodshopee`);
-    expect(consulta.clausulas).toEqual([]);
-    expect(consulta.ordens).toEqual([]);
-    expect(consulta.limite).toBeNull();
+  it('⛔ reexporta a leitura ÚNICA de @delfrance/data/admin/produtos — nunca uma cópia local', () => {
+    // It moved there (#1910) so the `tools/migrations` anchor census reads the
+    // survivors through the SAME copy the trigger's remove binds. Its equal
+    // pairs, near-misses and the unfiltered-read index pin live with it
+    // (`sobreviventesShopee.test.ts`); a local re-implementation here would
+    // leave that suite green while it drifted, so the export must BE it.
+    expect(sobrevivemAnunciosDoProduto).toBe(sobrevivemAnunciosDoProdutoCompartilhado);
   });
 });
 
