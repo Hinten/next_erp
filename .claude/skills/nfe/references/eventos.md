@@ -41,7 +41,12 @@ The authorized event document is `procEventoNFe` (the signed evento +
 
 - `detEvento` carries `xCorrecao` (the correction text) and `xCondUso` (fixed
   legal text).
-- `nSeqEvento` increments per correction (1, 2, 3, …); the latest supersedes.
+- `nSeqEvento` increments per correction (1, 2, 3, …); the latest supersedes,
+  so a new CC-e must carry EVERY correction to consider (MOC 7.0 §5.10).
+- The only CC-e rule on the number is GA03: 1–20 (cStat 594). There is NO
+  "último + 1" rule for the CC-e (P13-14 is the prorrogação event's), so a gap
+  is legal — which is what lets `apps/nfe` skip a number whose outcome it does
+  not know (#1676).
 - SEFAZ keeps `(chNFe, tpEvento, nSeqEvento)` unique — a resend at a sequence it
   already holds is **573** (MOC 3P15-10), whatever the text. To learn WHAT it
   registered there, read the event back from a consSit:
@@ -49,6 +54,13 @@ The authorized event document is `procEventoNFe` (the signed evento +
   `consultarSituacaoNFeComXml` gives each event's `nSeqEvento`, `xCorrecao`,
   `nProt`, `dhRegEvento` and its signed `procEventoNFe` (standalone, verifiable),
   which `parseCceRetorno` / the DANFE-CC-e accept in place of a `retEnvEvento`.
+  Never treat a CC-e 573 as success the way cancelamento does: it is keyed on
+  the number alone, so an UNREGISTERED correction would be marked registered.
+  `apps/nfe` reserves the number before the send and resolves a 573 through
+  that read-back (`carta-correcao-reserva.ts`, #1676). ⚠️ Unverified live:
+  whether SEFAZ-SP's consSit lists CC-e `procEventoNFe`s with a readable
+  `detEvento`, and whether `retConsSitNFe_v4.00.xsd` (whose `TRetEvento` lacks
+  `cOrgaoAutor`) accepts every reply that carries events.
 - A CC-e **cannot** correct: values/tax variables (base, alíquota, quantities),
   data that changes issuer or recipient, or the emission/exit date. Those
   require cancelamento + reissue.

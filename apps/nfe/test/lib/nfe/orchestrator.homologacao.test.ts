@@ -797,7 +797,11 @@ describeOrSkip('orchestrator — SEFAZ-SP homologação', () => {
   // with cStat 998 "Serviço Desativado" since 2026-10-22 (#2030). The offline
   // orchestrator and library tests still cover the flow for the other UFs.
 
-  it('cartaCorrecaoService — emit a fresh NF-e then register CC-e (135); nSeqEvento increments 1 → 2', async () => {
+  it('cartaCorrecaoService — emit a fresh NF-e then register CC-e (135); nSeqEvento increments 1 → 2; a resend of the latest is reused; a lost reply is recovered from consSit (#1676)', async () => {
+    const TEXTO_CCE1 =
+      'Correcao de dados complementares - teste de homologacao da carta de correcao';
+    const TEXTO_CCE2 =
+      'Segunda correcao - complemento de informacao no campo de observacoes da nota';
     // Throttle so the prior round-trips don't push us into the 656 window.
     await new Promise((r) => setTimeout(r, 1000));
 
@@ -811,13 +815,7 @@ describeOrSkip('orchestrator — SEFAZ-SP homologação', () => {
     // 2. First CC-e → cStat 135 (registrado e vinculado), nSeqEvento 1.
     //    cartaCorrecaoService validates aprovada, computes the sequence,
     //    sends the evento, and persists a concluido cartacorrecao record.
-    const cce1 = await cartaCorrecaoService(
-      fs,
-      rt,
-      PEDCCE,
-      's1',
-      'Correcao de dados complementares - teste de homologacao da carta de correcao',
-    );
+    const cce1 = await cartaCorrecaoService(fs, rt, PEDCCE, 's1', TEXTO_CCE1);
     assertNotConsumoIndevido({ cStat: cce1.cStat, xMotivo: cce1.xMotivo }, 'cce/1');
     expect(cce1.accepted).toBe(true);
     expect(cce1.cStat).toBe('135');
@@ -827,19 +825,75 @@ describeOrSkip('orchestrator — SEFAZ-SP homologação', () => {
     // 3. Second CC-e → nSeqEvento advances to 2 (the fix over Flutter's
     //    always-1 behavior: the sequence only advances past accepted CC-e).
     await new Promise((r) => setTimeout(r, 1000));
-    const cce2 = await cartaCorrecaoService(
-      fs,
-      rt,
-      PEDCCE,
-      's1',
-      'Segunda correcao - complemento de informacao no campo de observacoes da nota',
-    );
+    const cce2 = await cartaCorrecaoService(fs, rt, PEDCCE, 's1', TEXTO_CCE2);
     assertNotConsumoIndevido({ cStat: cce2.cStat, xMotivo: cce2.xMotivo }, 'cce/2');
     expect(cce2.accepted).toBe(true);
     expect(cce2.nSeqEvento).toBe(2);
 
-    // 4. Two concluido records persisted under the NF-e, carrying the
-    //    sequential nSeqEvento (1, 2) — not just a count.
+    // 4. #1676 — resubmitting the LATEST carta's exact text registers nothing:
+    //    the reservation answers from its record, with NO SEFAZ call (the record
+    //    count in step 6 stays 2).
+    const repetida = await cartaCorrecaoService(fs, rt, PEDCCE, 's1', TEXTO_CCE2);
+    expect(repetida).toMatchObject({
+      accepted: true,
+      reused: true,
+      nSeqEvento: 2,
+      cceId: cce2.cceId,
+    });
+
+    // 5. #1676 — a lost reply, recovered from SEFAZ (+2 homologação calls).
+    //    Make cce1 look like a send whose reply never came back: in flight,
+    //    stamped 11 minutes ago, protocol unknown. Resubmitting its text takes
+    //    the orphan over at its OWN sequence; SEFAZ already holds 1, so it
+    //    answers 573, and ONE consSit must show cce1's text at 1 — which turns
+    //    the record concluido with the protocol SEFAZ registered.
+    //    ⚠️ A red HERE is the external fact #1676 could not verify offline:
+    //    SEFAZ-SP's consSit does not list the CC-e procEventoNFe readably, or
+    //    the reply fails `retConsSitNFe_v4.00.xsd` (its TRetEvento has no
+    //    cOrgaoAutor). The ERP then falls back safely — the reservation stays
+    //    in flight and this call throws NFeCceEmAndamentoError "em verificação".
+    await new Promise((r) => setTimeout(r, 1000));
+    const cce1Path = `pedidos/${PEDCCE}/nfev4/s1/cartacorrecao/${cce1.cceId}`;
+    await fs.doc(cce1Path).update({
+      estado: ESTADO_ENVI_NFE_MSG.aguardandoEnvio,
+      envios: 1,
+      cStat: null,
+      xMotivo: null,
+      nProt: null,
+      ultima_modificacao: Date.now() - 11 * 60_000,
+    });
+    const recuperada = await cartaCorrecaoService(fs, rt, PEDCCE, 's1', TEXTO_CCE1);
+    assertNotConsumoIndevido(
+      { cStat: recuperada.cStat, xMotivo: recuperada.xMotivo },
+      'cce/takeover-573',
+    );
+    expect(recuperada).toMatchObject({
+      accepted: true,
+      reused: true,
+      nSeqEvento: 1,
+      cceId: cce1.cceId,
+    });
+    expect(recuperada.nProt).toBe(cce1.nProt);
+    const r1 = (await fs.doc(cce1Path).get()).data() ?? {};
+    expect(r1.estado).toBe(ESTADO_ENVI_NFE_MSG.concluido);
+    expect(r1.envios).toBe(2);
+    // The consSit listed both cartas.
+    expect(r1.nSeqEventoSefazMax).toBe(2);
+    // Booleans on purpose: both XMLs carry the chave — and the emitente CNPJ
+    // inside it — which a failing string matcher would print to a PUBLIC log.
+    const proc: unknown = r1.xml_proc_evento;
+    expect(
+      typeof proc === 'string' &&
+        proc.includes('<procEventoNFe') &&
+        proc.includes(String(cce1.nProt)),
+    ).toBe(true);
+    // The audit keeps the reply that produced the outcome: the 573.
+    const retorno: unknown = r1.xml_retorno;
+    expect(typeof retorno === 'string' && retorno.includes('573')).toBe(true);
+
+    // 6. Still exactly two concluido records under the NF-e, carrying the
+    //    sequential nSeqEvento (1, 2) — not just a count. Neither the resend
+    //    nor the takeover added one.
     const recs = await fs.collection(`pedidos/${PEDCCE}/nfev4/s1/cartacorrecao`).get();
     expect(recs.size).toBe(2);
     const persisted = recs.docs

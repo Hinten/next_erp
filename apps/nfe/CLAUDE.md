@@ -196,7 +196,7 @@ app/
       inutilizar/route.ts          POST — burn an unused número range (sync, cStat 102); 422
                                    INUTILIZACAO_NAO_SE_APLICA for AC/BA/SP from 01/11/2026
                                    (Ajuste SINIEF 40/2026, `inutilizacaoSeAplica`)
-      carta-correcao/route.ts      POST — CC-e evento (tpEvento 110110); 136 → async re-check
+      carta-correcao/route.ts      POST — CC-e evento (tpEvento 110110); sequence reserved first; 136 → async re-check
       carta-correcao/danfe/route.ts GET — CC-e PDF from the persisted procNFe + record
       danfe/route.ts               GET  — DANFE simplificado / retrato / paisagem / zpl2
       consulta-cadastro/route.ts   POST — SEFAZ Consulta Cadastro (advisory, degrades to 200)
@@ -536,6 +536,31 @@ another `s1`/`s4`/`s6`/`s7` slot) are a separate follow-up (#1806), and so is th
 sweep consulting an in-flight EPEC anchor at the home SEFAZ (#1807). Deploy the App
 Hosting backend and `functions:nfe` in the SAME window: an old sweep transmits
 a `'p'` doc without claiming it.
+
+**CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,
+nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.
+`orchestrator/carta-correcao-reserva.ts` reserves it in a transaction BEFORE the
+send: an `aguardandoEnvio` record under the deterministic id `cce-NN-k`
+(racers collide on ALREADY_EXISTS). The next N is the highest sequence any
+record may hold plus one — a max, never a count: a record holds its number
+unless SEFAZ rejected its ONLY send (an unknown outcome, an `nProt`, or
+`envios > 1` all hold), since GA03 allows gaps (1–20 only) and the imported
+legacy corpus (#1681) has them. A carta in flight answers 409
+`CCE_EM_ANDAMENTO` (a new carta replaces the previous one, MOC §5.10, so a
+second text waits); the latest held carta with the same text — reserved here,
+nothing known above it — is `reused`, nothing sent. A 573 is read back with ONE consSit
+(`extrairEventosNFe`): our text at N → `concluido` with SEFAZ's `nProt` +
+`xml_proc_evento`; another text, or unreadable on a FIRST send → `error`
+holding N and `nSeqEventoSefazMax`, 422 `CCE_SEQUENCIA_OCUPADA`; unreadable on
+a takeover → stays in flight, re-read later without resending. A send that dies
+leaves the reservation; after `CCE_RESERVA_ORFA_MS` (10 min, pinned by the
+ceiling guard) a same-text resubmit or the sweep takes it over at its own N, up
+to `MAX_ENVIOS_CCE`. Every outcome write — the 136 re-check's too — goes through
+`gravarDesfechoCce`: `concluido` is final, a registered outcome overwrites, the
+rest is a compare-and-set on estado/`envios`/`retries`. ⚠️ Deploy apps/web no
+later than this app (an older web reads 409 `CCE_EM_ANDAMENTO` as the emit
+block), and `functions:nfe` in the same window (an older sweep never scans
+`aguardandoEnvio`, so an orphan then recovers only by a same-text resubmit).
 
 `POST /api/nfe/processar-pendentes` still exists, but only as a **manual/ops
 trigger** for that same core (`lib/nfe/handlers/runProcessarPendentes.ts`),

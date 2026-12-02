@@ -103,6 +103,50 @@ export class NFeRejectedError extends NFeHttpError {
   }
 }
 
+/** A numeric field of a coded error body, or null. */
+function numeroDoCorpo(body: unknown, campo: string): number | null {
+  if (body === null || typeof body !== 'object' || !(campo in body)) return null;
+  const v: unknown = (body as Record<string, unknown>)[campo];
+  return typeof v === 'number' && Number.isInteger(v) ? v : null;
+}
+
+/**
+ * 409 from `POST /carta-correcao` with `code === 'CCE_EM_ANDAMENTO'` (#1676): a
+ * carta of this NF-e is still being sent to SEFAZ — or its 573 is being
+ * verified — so the server sent NOTHING. Not a failure and not a rejection:
+ * the outcome lands on the in-flight record (the history list shows it). The
+ * message is the route's pt-BR text, ready to show. Never retried — a 409 is
+ * not in `isRetryableNFeHttpError`'s set.
+ */
+export class NFeCartaCorrecaoEmAndamentoError extends NFeHttpError {
+  /** The sequence the in-flight carta holds (null if the body omitted it). */
+  public readonly nSeqEvento: number | null;
+  constructor(message: string, body: unknown) {
+    super(message, 409, body);
+    this.name = 'NFeCartaCorrecaoEmAndamentoError';
+    this.nSeqEvento = numeroDoCorpo(body, 'nSeqEvento');
+  }
+}
+
+/**
+ * 422 from `POST /carta-correcao` with `code === 'CCE_SEQUENCIA_OCUPADA'`
+ * (#1676): SEFAZ answered 573 — it already holds that sequence for a carta the
+ * ERP does not know. A subclass of `NFeRejectedError` (cStat 573), but its
+ * `message` is the route's pt-BR EXPLANATION (a new carta replaces the
+ * previous one, so it must carry every correction), which a caller should show
+ * instead of the bare `cStat — xMotivo`.
+ */
+export class NFeCartaCorrecaoSequenciaOcupadaError extends NFeRejectedError {
+  /** The highest CC-e sequence SEFAZ is known to hold (null if the body omitted it). */
+  public readonly nSeqEventoSefazMax: number | null;
+  constructor(message: string, xMotivo: string, body: unknown) {
+    super('573', xMotivo, body);
+    this.message = message;
+    this.name = 'NFeCartaCorrecaoSequenciaOcupadaError';
+    this.nSeqEventoSefazMax = numeroDoCorpo(body, 'nSeqEventoSefazMax');
+  }
+}
+
 /**
  * 422 from the DANFE artifact endpoint (`GET /api/nfe/danfe`) — the NF-e is
  * **not renderable**: it never reached an authorizable estado
