@@ -332,7 +332,7 @@ describe('product description navigation guard', () => {
           hasPendingWrites: false,
         };
         view.rerender(tree());
-        return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição', exact: true });
+        return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição' });
       },
       cancel: () => fireEvent.click(screen.getByRole('link', { name: 'Cancelar' })),
     };
