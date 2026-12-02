@@ -29,6 +29,13 @@
  * | --- | --- | --- | --- |
  * | `lojaIntegradaPrecoSemErp` | `retidos` | `loja`, `produtos`, `ilegiveis`, `semPai`, `amostra` | the parents phase finished the conta (`paisConcluido`) |
  * | `lojaIntegradaPrecoNaoBaixado` | `naoBaixados` | `loja`, `produtos`, `baixadosNoErp`, `amostra` | the parents phase AND the by-id store read both finished (`paisConcluido`, `leituraCompleta`, `faseLiPreco.ts`) |
+ * | `lojaIntegradaPrecoParado`, `divergencia-em-massa` (PR 13-f3) | `candidatosNoPortao` when the mass gate tripped (`bloqueadoDivergencia`), else 0 | `loja`, `motivo`, `produtos`, `amostra` | a finished read, the queue phase started for the conta (`filaIniciada`, `filaPrecoReconcile.ts`), and no drain skipped it (`drenagem` 0) |
+ * | `lojaIntegradaPrecoParado`, `nao-converge` (PR 13-f3) | `naoConverge` | `loja`, `motivo`, `produtos`, `amostra` | the same |
+ *
+ * The two `lojaIntegradaPrecoParado` rows are one per (conta, motivo): the key's entity and
+ * `params.motivo` are the motivo. A drain night (a bulk price drain under way) leaves both
+ * untouched, so a bootstrap's drain never raises a false divergence; the run's requested conta,
+ * which the gate never trips for, resolves an open divergence row.
  *
  * A store read that did not finish — the read switch off, the conta parked or refused, a second
  * lone id refused, a full root, the 429 limit, the queue's last attempt, no reader bound — leaves
@@ -49,6 +56,8 @@ import { type PlanoAviso, escreverAviso, resolverAviso } from '@delfrance/data/a
 import {
   CANAL_AVISO,
   MOTIVO_AMOSTRA_PRECO_LI,
+  MOTIVO_PRECO_PARADO_LI,
+  type MotivoPrecoParadoLi,
   ROTAS_AVISO,
   SEVERIDADE_AVISO,
   TIPO_AVISO,
@@ -64,6 +73,7 @@ import {
 } from './contasPrecoReconcile';
 import { CONTADOR_LEITURA_PRECO_LI } from './candidatosPrecoReconcile';
 import type { EstadoContaPrecoLi } from './estadoPrecoReconcile';
+import { CONTADOR_FILA_PRECO_LI } from './filaPrecoReconcile';
 import { MOTIVO_RESOLUCAO_RECONCILE_LI } from './fimReconcile';
 import { CONTADOR_ARMA_FALHOU_LI } from './paginaErpReconcile';
 import { CONTADOR_PAIS_CONCLUIDO_LI } from './paisPrecoReconcile';
@@ -103,7 +113,10 @@ export interface ArgsFimPrecoReconcileLi {
 export interface CasoDoFimPrecoLi {
   readonly tipo:
     | typeof TIPO_AVISO.lojaIntegradaPrecoSemErp
-    | typeof TIPO_AVISO.lojaIntegradaPrecoNaoBaixado;
+    | typeof TIPO_AVISO.lojaIntegradaPrecoNaoBaixado
+    | typeof TIPO_AVISO.lojaIntegradaPrecoParado;
+  /** A `lojaIntegradaPrecoParado` row's motivo: its key's entity and `params.motivo`. */
+  readonly motivo?: MotivoPrecoParadoLi;
   readonly produtos: number;
   readonly params: Readonly<Record<string, number>>;
   readonly amostra: string[];
@@ -125,12 +138,37 @@ export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFi
     });
   }
   // The refused lowerings compare the store with the parents phase's targets: both must be whole.
-  if (paisConcluido && estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0) {
+  const leituraCompleta = estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0;
+  if (paisConcluido && leituraCompleta) {
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
       produtos: estado.contador(CONTADOR_LEITURA_PRECO_LI.naoBaixados),
       params: { baixadosNoErp: estado.contador(CONTADOR_LEITURA_PRECO_LI.baixadosNoErp) },
       amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.naoBaixado),
+    });
+  }
+  // Parado: the queue phase decided the conta whole — no drain skipped it (module header).
+  const F = CONTADOR_FILA_PRECO_LI;
+  if (
+    paisConcluido &&
+    leituraCompleta &&
+    estado.contador(F.filaIniciada) > 0 &&
+    estado.contador(F.drenagem) === 0
+  ) {
+    casos.push({
+      tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+      motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+      produtos:
+        estado.contador(F.bloqueadoDivergencia) > 0 ? estado.contador(F.candidatosNoPortao) : 0,
+      params: {},
+      amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa),
+    });
+    casos.push({
+      tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+      motivo: MOTIVO_PRECO_PARADO_LI.naoConverge,
+      produtos: estado.contador(F.naoConverge),
+      params: {},
+      amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.naoConverge),
     });
   }
   return casos;
@@ -178,6 +216,7 @@ export class FimPrecoReconcileLi {
           execucaoId,
           contaId,
           tipo: caso.tipo,
+          ...(caso.motivo === undefined ? {} : { motivo: caso.motivo }),
           produtos: caso.produtos,
           ...caso.params,
           amostra: caso.amostra,
@@ -202,9 +241,10 @@ export class FimPrecoReconcileLi {
     const base: Omit<PlanoAviso, 'relogioEvento'> = {
       tipo: caso.tipo,
       conta: contaId,
+      ...(caso.motivo === undefined ? {} : { entidade: caso.motivo, motivo: caso.motivo }),
       severidade: SEVERIDADE_AVISO.atencao,
       canal: CANAL_AVISO.lojaIntegrada,
-      params: { loja: nome },
+      params: { loja: nome, ...(caso.motivo === undefined ? {} : { motivo: caso.motivo }) },
       urlInterna: { rota: ROTAS_AVISO.canalLojaIntegrada.build(contaId), campo: null },
     };
     const relogioEvento = relogioDoEnvioDeEstoqueUs(this.args.runIniciadoEmMs);
