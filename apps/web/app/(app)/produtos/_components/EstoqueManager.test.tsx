@@ -18,7 +18,7 @@ const h = vi.hoisted(() => ({
       childrenError: undefined as FirestoreError | undefined,
       /** produtoId → estoque docs, or `undefined` for "still loading". */
       estoques: {} as Record<string, { id: string; data: Partial<EstoqueProduto> }[] | undefined>,
-      estoquesError: undefined as FirestoreError | undefined,
+      estoquesErrors: {} as Partial<Record<string, FirestoreError>>,
     },
   },
 }));
@@ -61,8 +61,10 @@ vi.mock('@delfrance/data/hooks', () => ({
         error: undefined,
       };
     }
-    if (s.estoquesError) return { data: undefined, loading: false, error: s.estoquesError };
-    const rows = s.estoques[q.base.produtoId ?? ''];
+    const produtoId = q.base.produtoId ?? '';
+    const error = s.estoquesErrors[produtoId];
+    if (error) return { data: undefined, loading: false, error };
+    const rows = s.estoques[produtoId];
     return { data: rows, loading: rows === undefined, error: undefined };
   },
   useDocSnapshot: () => {
@@ -125,7 +127,7 @@ interface SetupOptions {
   childrenLoading?: boolean;
   childrenError?: FirestoreError;
   estoques?: Record<string, { id: string; data: Partial<EstoqueProduto> }[] | undefined>;
-  estoquesError?: FirestoreError;
+  estoquesErrors?: Partial<Record<string, FirestoreError>>;
 }
 
 function setup(opts: SetupOptions = {}) {
@@ -136,7 +138,7 @@ function setup(opts: SetupOptions = {}) {
     childrenLoading: opts.childrenLoading ?? false,
     childrenError: opts.childrenError,
     estoques: opts.estoques ?? { pai: [] },
-    estoquesError: opts.estoquesError,
+    estoquesErrors: opts.estoquesErrors ?? {},
   };
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<EstoqueManager produtoId="pai" db={db} />, {
@@ -171,6 +173,53 @@ describe('EstoqueManager', () => {
     expect(screen.getByText('CAM - Camiseta Preta')).toBeTruthy();
     expect(alerta()).toBeNull();
     expect(toggle()).toBeNull();
+  });
+
+  it('shows a spinner until the parent stock arrives', () => {
+    const { rerender } = setup({ estoques: { pai: undefined } });
+    const edit = screen.getByRole('button', { name: `Editar estoque pai ${DEP}` });
+    const location = screen.getByRole('textbox', { name: `Localização pai ${DEP}` });
+
+    expect(screen.getByText(DEP)).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Carregando estoque' })).toBeTruthy();
+    expect(screen.queryAllByText('0,00')).toHaveLength(0);
+    expect(edit).toHaveProperty('disabled', true);
+    expect(location).toHaveProperty('disabled', true);
+
+    h.state.current.estoques.pai = [est('pai', 7, 2)];
+    rerender(<EstoqueManager produtoId="pai" db={db} />);
+
+    expect(screen.queryByRole('status', { name: 'Carregando estoque' })).toBeNull();
+    expect(screen.getByText('7,00')).toBeTruthy();
+    expect(screen.getByText('2,00')).toBeTruthy();
+    expect(linhaDoPai()?.textContent).toBe('5,00');
+    expect(edit).toHaveProperty('disabled', false);
+    expect(location).toHaveProperty('disabled', false);
+  });
+
+  it('loads each variation independently and shows zero when no stock record exists', () => {
+    const { rerender } = setup({
+      children: FILHOS,
+      estoques: { pai: [], f1: undefined, f2: [est('f2', 8, 2)] },
+    });
+
+    expect(screen.getByRole('status', { name: 'Carregando estoque' })).toBeTruthy();
+    expect(screen.queryAllByText('0,00')).toHaveLength(0);
+    expect(linhaDaVariacao('f2')?.textContent).toBe('6,00');
+    expect(screen.getByRole('button', { name: `Editar estoque f2 ${DEP}` })).toHaveProperty(
+      'disabled',
+      false,
+    );
+
+    h.state.current.estoques.f1 = [];
+    rerender(<EstoqueManager produtoId="pai" db={db} />);
+
+    expect(screen.queryByRole('status', { name: 'Carregando estoque' })).toBeNull();
+    expect(linhaDaVariacao('f1')?.textContent).toBe('0,00');
+    expect(screen.getByRole('button', { name: `Editar estoque f1 ${DEP}` })).toHaveProperty(
+      'disabled',
+      false,
+    );
   });
 
   it('hides an empty parent behind a toggle when the produto has variations', () => {
@@ -302,13 +351,29 @@ describe('EstoqueManager', () => {
     expect(linhaDaVariacao('f1')).toBeTruthy();
   });
 
-  it('falls back to showing the parent when its estoques fail to load', () => {
+  it('shows the stock read failure in the parent section and disables its controls', () => {
     setup({
       children: FILHOS,
-      estoquesError: { code: 'permission-denied', message: 'nope' } as FirestoreError,
+      estoques: { f1: [est('f1', 8, 2)], f2: [est('f2', 6, 2)] },
+      estoquesErrors: { pai: { code: 'permission-denied', message: 'nope' } as FirestoreError },
     });
 
-    expect(linhaDoPai()).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Falha ao carregar estoque: nope');
+    expect(screen.queryByRole('status', { name: 'Carregando estoque' })).toBeNull();
+    expect(screen.queryAllByText('0,00')).toHaveLength(0);
+    expect(linhaDoPai()?.textContent).toBe('—');
+    expect(screen.getByRole('button', { name: `Editar estoque pai ${DEP}` })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(screen.getByRole('textbox', { name: `Localização pai ${DEP}` })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(screen.getByRole('button', { name: `Editar estoque f1 ${DEP}` })).toHaveProperty(
+      'disabled',
+      false,
+    );
     expect(alerta()).toBeNull();
     expect(toggle()).toBeNull();
   });
