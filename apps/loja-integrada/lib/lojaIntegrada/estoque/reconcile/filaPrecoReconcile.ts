@@ -1,0 +1,791 @@
+/**
+ * The daily reconcile's PRICE QUEUE phase (`fila-preco`; master plan step 13, PR 13-f3): each
+ * priced conta's candidates — what the by-id store read (`faseLiPreco.ts`) left in its root — become
+ * ids-only `preco` send tasks on the price queue, through the real price producer
+ * (`preco/agendadorPreco.ts`) at instants reserved on the price slot (`preco/slotPrecoLi.ts`). One
+ * unit at a time ({@link FilaPrecoReconcileLi.unidade}), per conta in the run's `contas` order; the
+ * slice (`despachoReconcile.ts`) owns the loop, the budget's end and every write. The send run
+ * re-derives everything when the task runs: no price ever rides a task. Next-free, `db` a
+ * parameter, no process environment.
+ *
+ * ## The run start, once per run (run counter `filaPrecoIniciada`)
+ *
+ * Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored instant in the
+ * future means a bulk drain is under way (an "Atualizar preços" run, or the last night's tail), so
+ * NO nightly price is enqueued this run for any conta but the run's own requested one (run counter
+ * `drenagemPreco`, ONE INFO). Then the slice HANDS OFF (`passagem`): the end-of-slice checkpoint
+ * stores the decision before this run reserves anything, so a retry after a lost later checkpoint
+ * never reads this run's own reservation as a drain. A read that fails on the queue's LAST attempt
+ * fails CLOSED (`drenagemPreco`, ONE ERROR). Under any other valve (`dry-run`: an `off` valve drops
+ * the arm) nothing is read and the phase goes on.
+ *
+ * ## The conta start, once per conta (conta counter `filaIniciada`), in EVERY valve mode
+ *
+ * Skipped with no line and no write: a conta not priced by this run, one whose price arm failed,
+ * one whose parents phase did not conclude. Otherwise, in order:
+ *
+ *  1. the buckets, when the slice loaded the conta without them and it has a candidate — the
+ *     `'nenhum'` → `'todos'` upgrade in place (`completarBaldesPrecoLi`, 32 reads; a conta with no
+ *     candidate reads none);
+ *  2. per candidate, IN TRANSIT ({@link emTransitoPrecoLi}): the entry's ERP target moved since the
+ *     previous run (`a` ≠ `ap`), the previous run did not defer it (`tp`), and the previous run
+ *     priced with the SAME tabelas (a re-point is no transit) — the send of a target that moved
+ *     tonight is likely already queued by the trigger, so it is deferred ONE night: `t: true` on its
+ *     entry, out of the list. A new link (no `ap`) and the run's requested conta are never deferred;
+ *  3. per candidate, HELD as non-converging (`memoriaPrecoReconcile.ts`): its key enqueued on each
+ *     of the last two runs — out of the list, its memory row kept, sampled `nao-converge`. The two
+ *     are disjoint: a target that moved changes the key;
+ *  4. the MASS GATE ({@link divergenciaEmMassaPrecoLi}), every conta but the requested one: the
+ *     rows left plus the candidates the store read's byte cap dropped (`candidatosDescartados`)
+ *     against the evaluated ids (`avaliados`) — more than max(50, 10 %) and NOTHING of the conta is
+ *     enqueued: ONE ERROR, sampled `divergencia-em-massa`, the `lojaIntegradaPrecoParado` row at the
+ *     end. Exactly 10 % passes;
+ *  5. only under the valve EXACTLY `on` and an open gate: the drain (above; nothing of the conta),
+ *     then the conta read again uncached (`contasPrecoReconcile.ts`, once per slice): gone, inactive
+ *     or re-pointed at other tabelas ⇒ nothing of it is sent (ONE WARNING per conta per run), and a
+ *     re-point is recorded in the run counter `tabelaMudouEmUs` (nothing consumes it yet); then the
+ *     canary, per target, by the send run's own decision (`decidirAlvo` on `<conta>:<store id>`);
+ *     the rest SORTED by the candidates' one order (the most under-priced store row first);
+ *  6. the MEMORY rewritten by the schema's contract (`memoriaNoInicioDaFilaPrecoLi`), written only
+ *     when it differs from the stored array; the list replaced by the rows to enqueue, `mantidos`
+ *     emptied; ONE INFO summary line.
+ *
+ * So under `dry-run` the start decides and logs everything, flags the deferred rows and rewrites
+ * the memory, and enqueues NOTHING: no slot read or write, no enqueue, no contas re-read.
+ *
+ * ## One batch (exact `on` only)
+ *
+ * The head of the conta's list, at most {@link LOTE_FILA_PRECO_RECONCILE_LI} rows. The valve no
+ * longer exactly `on`, or the conta no longer the run's (the slice's re-read) ⇒ the rest is
+ * dropped. The producer is resolved FIRST (absent ⇒ `TypeError` before any slot operation, which
+ * the slice contains as a coding bug). Then ONE reservation of exactly the batch's size on the
+ * price slot — the nightly's held to {@link HORIZONTE_FILA_PRECO_RECONCILE_LI_MS} ahead (12 h, the
+ * stock slot's horizon; the rows past it, and every later row of the conta, deferred to the next
+ * night, `adiadosHorizonte`), the requested conta's to the schedule limit only; past that limit ⇒
+ * ONE ERROR `slot-preco-esgotado`, nothing enqueued. Then the tasks, 20 at a time, NAMED by the
+ * RUN's own window (`janelaPrecoLi(iniciadoEmMs)`) and scheduled at exactly their instants: `origem`
+ * `reconcile` and `baixar: false` — or, for the run's requested conta, `atualizacao` and its
+ * `permitirBaixar` — with the tabelas the run fixed. An answered already-exists is this run's own
+ * earlier enqueue (a retried slice re-meets its sends by name). What was enqueued leaves the list
+ * and its memory row counts one more run on the same key; a strict-parse refusal (`ZodError`)
+ * leaves it uncounted; the closed sweep-only valve ⇒ ONE WARNING, the rest dropped; a transient
+ * failure lets the batch finish, then the slice checkpoints and rethrows it.
+ *
+ * ## The run's requested conta (`precoSolicitado`)
+ *
+ * For THAT conta only: no transit deferral, no mass gate, no drain, no horizon. The exact `on`, the
+ * canary, the conta's re-read and the non-converging holds still apply.
+ *
+ * ## Failures (root rule 6) — each narrowed to its class
+ *
+ * A failure a retry may change — Firestore's (gRPC), a transient Cloud Tasks one, the slot's
+ * contention — is the slice's `falha` (checkpoint, then the ORIGINAL error rethrown) before the
+ * queue's LAST attempt; on it, the conta's rest is counted `naoEnfileirados` and
+ * `tentativasEsgotadas` (ONE ERROR) and its rows leave the memory. Anything else is rethrown: the
+ * slice's price failure rule contains a coding bug (`armaFalhou`).
+ *
+ * ## Residuals
+ *
+ * A send already enqueued re-meets its name on a retry, but a lost checkpoint re-reserves instants
+ * for what the stored list still holds: latency on the price slot, never load (the stock queue
+ * phase's residual). A run abandoned mid-queue leaves the old memory rows of the candidates it had
+ * not reached; a drain or `dry-run` night restarts its candidates' counts. A candidate the store
+ * read's byte cap dropped keeps no memory row (the schema's contract, literally), so its count
+ * restarts.
+ *
+ * Every line carries ids and counts only. ⚠️ Never name the Admin SDK's multi-document
+ * read-and-write call here — not even in a comment (`estrutura.test.ts`).
+ */
+import type { Firestore } from 'firebase-admin/firestore';
+import { ZodError } from 'zod';
+import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
+import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
+import {
+  type CandidatoPrecoLi,
+  type EntradaSnapshotPrecoLi,
+  type EnviadoPrecoLi,
+  FLAG_ENTRADA_PRECO_LI,
+  MOTIVO_AMOSTRA_PRECO_LI,
+  MOTIVO_PRECO_PARADO_LI,
+  ORIGEM_TAREFA_PRECO_LI,
+  type PrecoSolicitadoTarefaReconcileLi,
+  type TabelasPrecoLi,
+  mesmoAlvoSnapshotLi,
+} from '@delfrance/schemas';
+
+import { agoraUsDe } from '../../avisos/avisos';
+import { MODO_LI, type ValvulaLi, decidirAlvo } from '../../core/valvulas';
+import {
+  type AgendadorPrecoLi,
+  LiTarefasDesligadasError,
+  LiTarefasTransitoriasError,
+  type TarefaPrecoSemJanelaLi,
+  enfileirarTarefaPrecoLi,
+  janelaPrecoLi,
+} from '../../preco/agendadorPreco';
+import { lerSlotPrecoLi, reservarSlotPrecoLi } from '../../preco/slotPrecoLi';
+import { CONCORRENCIA_ENFILEIRAMENTO_LOTE_ESTOQUE_LI } from '../agendadorEstoque';
+import { LiSlotEstoqueEmConflitoError } from '../slotEstoqueLi';
+import {
+  CONTADOR_DRENAGEM_PRECO_LI,
+  CONTADOR_FILA_PRECO_INICIADA_LI,
+  CONTADOR_TABELA_MUDOU_LI,
+} from './armasReconcile';
+import { CONTADOR_LEITURA_PRECO_LI, ordemCandidatoPrecoLi } from './candidatosPrecoReconcile';
+import {
+  type ContaPrecoRevistaLi,
+  type IndisponibilidadePrecoLi,
+  indisponibilidadePrecoLi,
+  mesmasTabelasPrecoLi,
+  reverContasPrecoLi,
+  tabelaQuePedeRevisaoLi,
+} from './contasPrecoReconcile';
+import { type EstadoContaPrecoLi, completarBaldesPrecoLi } from './estadoPrecoReconcile';
+import { HORIZONTE_SUBANUNCIO_RECONCILE_LI_MS, LOTE_FILA_RECONCILE_LI } from './filaReconcile';
+import {
+  memoriaAposLotePrecoLi,
+  memoriaNoInicioDaFilaPrecoLi,
+  naoConvergePrecoLi,
+} from './memoriaPrecoReconcile';
+import {
+  UNIDADE_FILA_PRECO_RECONCILE_LI,
+  type UnidadeFilaPrecoReconcileLi,
+} from './orcamentoPrecoReconcile';
+import { CONTADOR_ARMA_FALHOU_LI } from './paginaErpReconcile';
+import { CONTADOR_PAIS_CONCLUIDO_LI } from './paisPrecoReconcile';
+
+const TAG = '[loja-integrada/preco] reconcile';
+
+/** The mass gate's floor (module header, "The conta start", step 4). */
+export const MINIMO_PORTAO_PRECO_LI = 50;
+
+/** The mass gate's share of the evaluated ids, in percent (module header). */
+export const PERCENTUAL_PORTAO_PRECO_LI = 10;
+
+/** The most sends one batch reserves and enqueues: the stock queue phase's, the SAME constant. */
+export const LOTE_FILA_PRECO_RECONCILE_LI = LOTE_FILA_RECONCILE_LI;
+
+/** How far ahead a NIGHTLY price send may be scheduled: the stock queue phase's, the SAME 12 h. */
+export const HORIZONTE_FILA_PRECO_RECONCILE_LI_MS = HORIZONTE_SUBANUNCIO_RECONCILE_LI_MS;
+
+/** Every counter the queue phase keeps in the conta's ROOT (`execucaoPreco.contadores`). */
+export const CONTADOR_FILA_PRECO_LI = {
+  /** The conta's start ran (module header). */
+  filaIniciada: 'filaIniciada',
+  emTransito: 'emTransito',
+  naoConverge: 'naoConverge',
+  /** The mass gate tripped (0 or 1). */
+  bloqueadoDivergencia: 'bloqueadoDivergencia',
+  /** The rows the gate weighed, when it tripped. */
+  candidatosNoPortao: 'candidatosNoPortao',
+  /** A drain skipped the conta (0 or 1). */
+  drenagem: 'drenagem',
+  adiadosDrenagem: 'adiadosDrenagem',
+  /** The once-per-run guard of the re-read's WARNING. */
+  contaIndisponivel: 'contaIndisponivel',
+  candidatosBloqueados: 'candidatosBloqueados',
+  foraDoCanario: 'foraDoCanario',
+  enfileirados: 'enfileirados',
+  recusadosFila: 'recusadosFila',
+  naoEnfileirados: 'naoEnfileirados',
+  slotEsgotado: 'slotEsgotado',
+  adiadosHorizonte: 'adiadosHorizonte',
+  reservasSlot: 'reservasSlot',
+} as const;
+
+/** Every `motivo` the queue phase's own lines carry (the divergence's is the aviso's). */
+export const MOTIVO_FILA_PRECO_LI = {
+  drenagemEmCurso: 'drenagem-em-curso',
+  slotPrecoEsgotado: 'slot-preco-esgotado',
+  tentativasEsgotadas: 'tentativas-esgotadas',
+  valvula: 'valvula',
+} as const;
+
+const C = CONTADOR_FILA_PRECO_LI;
+const L = CONTADOR_LEITURA_PRECO_LI;
+
+/**
+ * The mass gate (module header, step 4): `restantes > 50` AND `restantes × 100 > 10 × avaliados`.
+ * Pure. Equal (⇒ passes): 50 rows at any count; 100 rows of 1 000 evaluated (exactly 10 %).
+ * Distinct (⇒ trips): 101 of 1 000; 51 of 400 (the floor rules).
+ */
+export function divergenciaEmMassaPrecoLi(c: {
+  readonly restantes: number;
+  readonly avaliados: number;
+}): boolean {
+  return (
+    c.restantes > MINIMO_PORTAO_PRECO_LI &&
+    c.restantes * 100 > PERCENTUAL_PORTAO_PRECO_LI * c.avaliados
+  );
+}
+
+/** The gate's bound as its lines show it: max(50, ⌊avaliados × 10 / 100⌋). Pure. */
+export function limitePortaoPrecoLi(avaliados: number): number {
+  return Math.max(
+    MINIMO_PORTAO_PRECO_LI,
+    Math.floor((avaliados * PERCENTUAL_PORTAO_PRECO_LI) / 100),
+  );
+}
+
+/**
+ * Whether candidate `candidato` is deferred IN TRANSIT (module header, step 2). Pure. Its entry
+ * must be the candidate's own `v` entry, with a target `a` and a carried previous target `ap` that
+ * differ, not deferred by the previous run (`tp`), and the previous run must have priced with the
+ * run's tabelas. Never for the run's requested conta (`solicitado`).
+ */
+export function emTransitoPrecoLi(a: {
+  readonly entrada: EntradaSnapshotPrecoLi | undefined;
+  readonly candidato: CandidatoPrecoLi;
+  readonly tabelasDoRun: TabelasPrecoLi;
+  readonly tabelasAnteriores: TabelasPrecoLi | null;
+  readonly solicitado: boolean;
+}): boolean {
+  const { entrada } = a;
+  if (a.solicitado || a.tabelasAnteriores === null) return false;
+  if (!mesmasTabelasPrecoLi(a.tabelasAnteriores, a.tabelasDoRun)) return false;
+  if (entrada?.f !== FLAG_ENTRADA_PRECO_LI.valido || entrada.p !== a.candidato.p) return false;
+  if (entrada.a == null || entrada.ap == null || entrada.tp === true) return false;
+  return !mesmoAlvoSnapshotLi(entrada.a, entrada.ap);
+}
+
+/** What the queue phase needs of the slice's deps. */
+export interface DepsFilaPrecoReconcileLi {
+  readonly agoraMs: () => number;
+  /** The Cloud Tasks attempt, 0-based (the last-attempt rule). */
+  readonly tentativa: number;
+  readonly logger: {
+    info(msg: string, meta?: Record<string, unknown>): void;
+    warn(msg: string, meta?: Record<string, unknown>): void;
+    error(msg: string, meta?: Record<string, unknown>): void;
+  };
+  /** The PRICE queue's producer root, built only when a send is due; absent ⇒ `TypeError` then. */
+  readonly agendadorPreco?: () => AgendadorPrecoLi;
+}
+
+/** What one slice hands its price queue phase. */
+export interface ArgsFilaPrecoReconcileLi {
+  readonly db: Firestore;
+  readonly deps: DepsFilaPrecoReconcileLi;
+  readonly execucaoId: string;
+  /** MS. When the run began: its window names every send. */
+  readonly runIniciadoEmMs: number;
+  /** The run's contas, in order. */
+  readonly contas: readonly string[];
+  /** The PRICE valve, as the slice read it. */
+  readonly valvula: ValvulaLi;
+  /** The run's own "Atualizar preços" request (`precoSolicitadoDoRunLi`), or `null`. */
+  readonly pedido: PrecoSolicitadoTarefaReconcileLi | null;
+  /** The conta's price state, the slice's shared load; `null` = not priced by this run. */
+  readonly estadoDe: (idx: number) => Promise<EstadoContaPrecoLi | null>;
+  /** Whether a queue unit writing `contaId`'s root still fits the commit's price share. */
+  readonly raizCabeNoLote: (contaId: string) => boolean;
+  /** Whether a queue unit still fits the slice's time budget (from the SLICE's start). */
+  readonly cabe: (unidade: UnidadeFilaPrecoReconcileLi) => boolean;
+  /** Adds to a RUN counter (the run document). */
+  readonly contarRun: (nome: string, n?: number) => void;
+  /** A RUN counter's current value. */
+  readonly contadorRun: (nome: string) => number;
+  /** Sets a RUN counter to `max(stored, n)`. */
+  readonly registrarMaximoRun: (nome: string, n: number) => void;
+}
+
+/** What one {@link FilaPrecoReconcileLi.unidade} call decided. */
+export type PassoFilaPrecoLi =
+  /** One unit ran on the conta: ask again. */
+  | { readonly tipo: 'unidade' }
+  /** Nothing more of this conta in the run: the next. */
+  | { readonly tipo: 'conta-encerrada' }
+  /** The next unit does not fit the slice — its time, or the commit's price share: the slice ends. */
+  | { readonly tipo: 'sem-orcamento' }
+  /** The run start stored its drain decision: the slice ends (module header). */
+  | { readonly tipo: 'passagem' }
+  /** A failure a retry may change: the slice writes what it completed, then rethrows `erro`. */
+  | { readonly tipo: 'falha'; readonly erro: unknown };
+
+/** One conta of the run, as the queue phase reaches it. */
+export interface ContaDaFilaPrecoLi {
+  readonly idx: number;
+  readonly contaId: string;
+}
+
+/** Whether a retry can change this failure (module header, "Failures"). */
+function retentavelNaFilaPrecoLi(err: unknown): boolean {
+  return (
+    isGrpcStatusError(err) ||
+    err instanceof LiTarefasTransitoriasError ||
+    err instanceof LiSlotEstoqueEmConflitoError
+  );
+}
+
+/** The price queue phase of ONE slice (module header). */
+export class FilaPrecoReconcileLi {
+  private readonly args: ArgsFilaPrecoReconcileLi;
+  /** The contas as read again in THIS slice, once (exact `on` only). */
+  private revistas: Map<string, ContaPrecoRevistaLi> | null = null;
+  private agendador: AgendadorPrecoLi | null = null;
+
+  constructor(args: ArgsFilaPrecoReconcileLi) {
+    this.args = args;
+  }
+
+  private ids(conta: ContaDaFilaPrecoLi): Record<string, unknown> {
+    return { execucaoId: this.args.execucaoId, contaId: conta.contaId };
+  }
+
+  private get ligada(): boolean {
+    return this.args.valvula.modo === MODO_LI.on;
+  }
+
+  private solicitado(conta: ContaDaFilaPrecoLi): boolean {
+    return this.args.pedido?.contaId === conta.contaId;
+  }
+
+  /** ONE unit of the queue phase (module header). */
+  async unidade(conta: ContaDaFilaPrecoLi): Promise<PassoFilaPrecoLi> {
+    if (this.args.contadorRun(CONTADOR_FILA_PRECO_INICIADA_LI) === 0) {
+      if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoInicio)) {
+        return { tipo: 'sem-orcamento' };
+      }
+      const passo = await this.iniciarRun();
+      if (passo !== null) return passo;
+    }
+    let estado: EstadoContaPrecoLi | null = null;
+    try {
+      estado = await this.args.estadoDe(conta.idx);
+      if (
+        estado === null ||
+        estado.contador(CONTADOR_ARMA_FALHOU_LI) > 0 ||
+        estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) === 0
+      ) {
+        return { tipo: 'conta-encerrada' };
+      }
+      const iniciada = estado.contador(C.filaIniciada) > 0;
+      if (iniciada && estado.candidatosPreco().length === 0) return { tipo: 'conta-encerrada' };
+      // The commit's price share: a start or a batch may rewrite the memory (module header).
+      if (!this.args.raizCabeNoLote(conta.contaId)) return { tipo: 'sem-orcamento' };
+      if (!iniciada) {
+        if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoInicio)) {
+          return { tipo: 'sem-orcamento' };
+        }
+        return await this.iniciarConta(conta, estado);
+      }
+      if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoLote)) {
+        return { tipo: 'sem-orcamento' };
+      }
+      return await this.lote(conta, estado);
+    } catch (err) {
+      if (!retentavelNaFilaPrecoLi(err)) throw err;
+      if (this.args.deps.tentativa < TASK_MAX_ATTEMPTS - 1) return { tipo: 'falha', erro: err };
+      return this.esgotadas(conta, estado);
+    }
+  }
+
+  /* ------------------------------ the run start ----------------------------- */
+
+  /**
+   * The run start (module header): `null` to go on with the conta (a valve not `on`), else the
+   * hand-off — or the failure of the slot's read.
+   */
+  private async iniciarRun(): Promise<PassoFilaPrecoLi | null> {
+    const { deps, execucaoId } = this.args;
+    if (!this.ligada) {
+      this.args.contarRun(CONTADOR_FILA_PRECO_INICIADA_LI);
+      return null;
+    }
+    let armazenado: number | null;
+    try {
+      armazenado = await lerSlotPrecoLi(this.args.db);
+    } catch (err) {
+      if (!retentavelNaFilaPrecoLi(err)) throw err;
+      if (deps.tentativa < TASK_MAX_ATTEMPTS - 1) return { tipo: 'falha', erro: err };
+      // The last attempt: fail CLOSED — nothing nightly is enqueued this run.
+      this.args.contarRun(CONTADOR_DRENAGEM_PRECO_LI);
+      this.args.contarRun(CONTADOR_FILA_PRECO_INICIADA_LI);
+      deps.logger.error(
+        `${TAG} tentativas esgotadas ao ler o slot de preço — nada de preço enfileirado`,
+        { execucaoId, motivo: MOTIVO_FILA_PRECO_LI.tentativasEsgotadas },
+      );
+      return { tipo: 'passagem' };
+    }
+    const agora = deps.agoraMs();
+    if (armazenado !== null && armazenado > agora) {
+      this.args.contarRun(CONTADOR_DRENAGEM_PRECO_LI);
+      deps.logger.info(`${TAG} drenagem em curso — nada de preço enfileirado`, {
+        execucaoId,
+        motivo: MOTIVO_FILA_PRECO_LI.drenagemEmCurso,
+        horizonteMs: armazenado - agora,
+      });
+    }
+    this.args.contarRun(CONTADOR_FILA_PRECO_INICIADA_LI);
+    return { tipo: 'passagem' };
+  }
+
+  /* ----------------------------- the conta start ---------------------------- */
+
+  /**
+   * The conta re-read in THIS slice (module header, step 5), once per slice: `null` when it is
+   * still the conta the run priced; else why not — ONE WARNING per conta per run, and a re-point
+   * recorded in the run counter.
+   */
+  private async indisponivel(
+    conta: ContaDaFilaPrecoLi,
+    estado: EstadoContaPrecoLi,
+  ): Promise<IndisponibilidadePrecoLi | null> {
+    this.revistas ??= await reverContasPrecoLi(this.args.db, this.args.contas);
+    const revista = this.revistas.get(conta.contaId);
+    const motivo = indisponibilidadePrecoLi(revista, estado.conta.tabelas);
+    if (motivo === null) return null;
+    this.args.registrarMaximoRun(
+      CONTADOR_TABELA_MUDOU_LI,
+      tabelaQuePedeRevisaoLi(
+        revista,
+        estado.conta.tabelas,
+        agoraUsDe({ nowMs: this.args.runIniciadoEmMs }),
+      ),
+    );
+    if (estado.contador(C.contaIndisponivel) === 0) {
+      estado.contar(C.contaIndisponivel);
+      this.args.deps.logger.warn(`${TAG} conta mudou durante a execução — nada dela é enviado`, {
+        ...this.ids(conta),
+        motivo,
+      });
+    }
+    return motivo;
+  }
+
+  /** The conta's start (module header, "The conta start"). */
+  private async iniciarConta(
+    conta: ContaDaFilaPrecoLi,
+    estado: EstadoContaPrecoLi,
+  ): Promise<PassoFilaPrecoLi> {
+    const { db, deps, execucaoId, valvula } = this.args;
+    const lista = estado.candidatosPreco();
+    // 1. The buckets, when the conta has a candidate and the slice loaded it without them.
+    if (lista.length > 0) await completarBaldesPrecoLi(db, estado, execucaoId);
+    const lida = estado.memoriaPreco();
+    const memoria: ReadonlyMap<string, EnviadoPrecoLi> = lida === 'ilegivel' ? new Map() : lida;
+    const solicitado = this.solicitado(conta);
+    const tabelasAnteriores = estado.fimAnteriorPreco()?.tabelas ?? null;
+
+    // 2-3. In transit, then held as non-converging.
+    const ficam: CandidatoPrecoLi[] = [];
+    const retidos: CandidatoPrecoLi[] = [];
+    let emTransito = 0;
+    for (const c of lista) {
+      if (
+        emTransitoPrecoLi({
+          entrada: estado.entrada(c.i),
+          candidato: c,
+          tabelasDoRun: estado.conta.tabelas,
+          tabelasAnteriores,
+          solicitado,
+        })
+      ) {
+        estado.marcarEmTransitoPreco(c.i);
+        emTransito += 1;
+        continue;
+      }
+      if (naoConvergePrecoLi(memoria.get(c.i), c.h)) {
+        retidos.push(c);
+        continue;
+      }
+      ficam.push(c);
+    }
+
+    // 4. The mass gate, every mode, every conta but the requested one.
+    const avaliados = estado.contador(L.avaliados);
+    const descartados = estado.contador(L.candidatosDescartados);
+    const noPortao = ficam.length + descartados;
+    const limite = limitePortaoPrecoLi(avaliados);
+    const bloqueado = !solicitado && divergenciaEmMassaPrecoLi({ restantes: noPortao, avaliados });
+    let bloqueio: string | null = null;
+    if (bloqueado) {
+      bloqueio = MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa;
+      estado.contar(C.bloqueadoDivergencia);
+      estado.contar(C.candidatosNoPortao, noPortao);
+      estado.amostrar(
+        MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa,
+        ficam.map((c) => c.p),
+      );
+      deps.logger.error(`${TAG} divergência em massa — nada desta conta é enfileirado`, {
+        ...this.ids(conta),
+        motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+        candidatos: noPortao,
+        avaliados,
+        limite,
+      });
+    }
+
+    // 5. Exact `on` and an open gate: the drain, the conta re-read, the canary, the order.
+    let enfileiraveis: CandidatoPrecoLi[] = [];
+    let foraDoCanario = 0;
+    if (this.ligada && !bloqueado) {
+      if (this.args.contadorRun(CONTADOR_DRENAGEM_PRECO_LI) > 0 && !solicitado) {
+        bloqueio = MOTIVO_FILA_PRECO_LI.drenagemEmCurso;
+        estado.contar(C.drenagem);
+        estado.contar(C.adiadosDrenagem, ficam.length);
+      } else {
+        const motivo = await this.indisponivel(conta, estado);
+        if (motivo !== null) {
+          bloqueio = motivo;
+          estado.contar(C.candidatosBloqueados, ficam.length);
+        } else {
+          for (const c of ficam) {
+            const alvo = decidirAlvo(valvula, { contaId: conta.contaId, recurso: Number(c.i) });
+            if (alvo.modo === MODO_LI.on) enfileiraveis.push(c);
+            else foraDoCanario += 1;
+          }
+          estado.contar(C.foraDoCanario, foraDoCanario);
+          enfileiraveis = enfileiraveis.sort(ordemCandidatoPrecoLi);
+        }
+      }
+    }
+
+    // 6. The memory (the schema's contract), the list, the counters, the summary line.
+    const cursor = estado.cursorPreco();
+    const memoriaDepois = memoriaNoInicioDaFilaPrecoLi({
+      memoria,
+      mantidos: estado.mantidosPreco(),
+      retidos: retidos.map((c) => c.i),
+      pendentes: enfileiraveis.map((c) => c.i),
+      cursor: cursor !== null && cursor.execucaoId === execucaoId ? cursor : null,
+      leituraCompleta: estado.contador(L.leituraCompleta) > 0,
+    });
+    estado.definirMemoriaPreco(memoriaDepois);
+    estado.definirListasPreco({ candidatos: enfileiraveis, mantidos: [] });
+    estado.contar(C.filaIniciada);
+    estado.contar(C.emTransito, emTransito);
+    estado.contar(C.naoConverge, retidos.length);
+    estado.amostrar(
+      MOTIVO_AMOSTRA_PRECO_LI.naoConverge,
+      retidos.map((c) => c.p),
+    );
+    deps.logger.info(`${TAG} fila de preço da conta`, {
+      ...this.ids(conta),
+      modo: valvula.modo,
+      candidatos: lista.length,
+      emTransito,
+      naoConverge: retidos.length,
+      restantes: ficam.length,
+      descartados,
+      avaliados,
+      limite,
+      bloqueio,
+      foraDoCanario,
+      enfileiraveis: enfileiraveis.length,
+      memoriaAntes: memoria.size,
+      memoriaDepois: memoriaDepois.length,
+    });
+    return enfileiraveis.length === 0 ? { tipo: 'conta-encerrada' } : { tipo: 'unidade' };
+  }
+
+  /* -------------------------------- one batch ------------------------------- */
+
+  /** The producer, resolved once per slice; absent ⇒ `TypeError` (module header, "One batch"). */
+  private produtor(): AgendadorPrecoLi {
+    if (this.agendador !== null) return this.agendador;
+    const raiz = this.args.deps.agendadorPreco;
+    if (raiz === undefined) throw new TypeError('reconcile: produtor de preço ausente');
+    this.agendador = raiz();
+    return this.agendador;
+  }
+
+  /** The conta's rest leaves the list and the memory, counted `nome` (nothing enqueued). */
+  private largar(
+    estado: EstadoContaPrecoLi,
+    resto: readonly CandidatoPrecoLi[],
+    nome: string,
+  ): void {
+    estado.contar(nome, resto.length);
+    if (estado.contador(C.filaIniciada) > 0) {
+      const memoria = estado.memoriaPreco();
+      if (memoria !== 'ilegivel') {
+        estado.definirMemoriaPreco(
+          memoriaAposLotePrecoLi(memoria, { enfileirados: [], sairam: resto.map((c) => c.i) }),
+        );
+      }
+    }
+    estado.definirListasPreco({ candidatos: [], mantidos: [] });
+  }
+
+  /** The task of one candidate: ids only (module header, "One batch"). */
+  private tarefaDe(
+    conta: ContaDaFilaPrecoLi,
+    estado: EstadoContaPrecoLi,
+    c: CandidatoPrecoLi,
+  ): TarefaPrecoSemJanelaLi {
+    const pedido = this.solicitado(conta) ? this.args.pedido : null;
+    return {
+      contaId: conta.contaId,
+      produtoId: c.p,
+      origem:
+        pedido === null ? ORIGEM_TAREFA_PRECO_LI.reconcile : ORIGEM_TAREFA_PRECO_LI.atualizacao,
+      geracao: 0,
+      baixar: pedido === null ? false : pedido.permitirBaixar,
+      tabelaNormalId: estado.conta.tabelas.normal,
+      tabelaPromocionalId: estado.conta.tabelas.promocional,
+    };
+  }
+
+  /** ONE batch (module header, "One batch"). */
+  private async lote(
+    conta: ContaDaFilaPrecoLi,
+    estado: EstadoContaPrecoLi,
+  ): Promise<PassoFilaPrecoLi> {
+    const { db, deps } = this.args;
+    const lista = estado.candidatosPreco();
+    // 1. The valve changed since the start: the rest is not enqueued.
+    if (!this.ligada) {
+      this.largar(estado, lista, C.naoEnfileirados);
+      deps.logger.info(
+        `${TAG} válvula de preço mudou — o resto da fila da conta não é enfileirado`,
+        {
+          ...this.ids(conta),
+          motivo: MOTIVO_FILA_PRECO_LI.valvula,
+          naoEnfileirados: lista.length,
+        },
+      );
+      return { tipo: 'conta-encerrada' };
+    }
+    // 2. The conta, read again in this slice.
+    if ((await this.indisponivel(conta, estado)) !== null) {
+      this.largar(estado, lista, C.candidatosBloqueados);
+      return { tipo: 'conta-encerrada' };
+    }
+    // 3. The producer FIRST: an absent one never reserves a slot.
+    const agendador = this.produtor();
+    const lote = lista.slice(0, LOTE_FILA_PRECO_RECONCILE_LI);
+    const solicitado = this.solicitado(conta);
+    const tarefas = lote.map((c) => this.tarefaDe(conta, estado, c));
+
+    // 4. ONE reservation of exactly the batch's size on the price slot.
+    const reserva = await reservarSlotPrecoLi(db, {
+      quantidade: lote.length,
+      agoraMs: deps.agoraMs,
+      ...(solicitado ? {} : { ateHorizonteMs: HORIZONTE_FILA_PRECO_RECONCILE_LI_MS }),
+    });
+    if (reserva.excedeLimite) {
+      this.largar(estado, lista, C.slotEsgotado);
+      deps.logger.error(`${TAG} slot de preço além do limite de agendamento — nada enfileirado`, {
+        ...this.ids(conta),
+        motivo: MOTIVO_FILA_PRECO_LI.slotPrecoEsgotado,
+        restantes: lista.length,
+        horizonteArmazenadoMs:
+          reserva.armazenadoMs === null ? null : reserva.armazenadoMs - reserva.agoraMs,
+      });
+      return { tipo: 'conta-encerrada' };
+    }
+    if (reserva.escrito) estado.contar(C.reservasSlot);
+    const enviar = lote.slice(0, reserva.inicios.length);
+    // The horizon cut: every row of the conta after the last instant is deferred.
+    const adiados = enviar.length < lote.length ? lista.slice(enviar.length) : [];
+
+    // 5. The enqueues, 20 at a time, named by the RUN's window.
+    const janela = janelaPrecoLi(this.args.runIniciadoEmMs);
+    const enfileirados: CandidatoPrecoLi[] = [];
+    const recusados: CandidatoPrecoLi[] = [];
+    let transitoria: LiTarefasTransitoriasError | null = null;
+    let desligadas = false;
+    let outra: { readonly erro: unknown } | null = null;
+    for (let i = 0; i < enviar.length; i += CONCORRENCIA_ENFILEIRAMENTO_LOTE_ESTOQUE_LI) {
+      const rodada = enviar.slice(i, i + CONCORRENCIA_ENFILEIRAMENTO_LOTE_ESTOQUE_LI);
+      const desfechos = await Promise.allSettled(
+        rodada.map((_, j) => {
+          const tarefa = tarefas[i + j];
+          const inicio = reserva.inicios[i + j];
+          if (tarefa === undefined || inicio === undefined) {
+            throw new TypeError('fila de preço do reconcile: envio sem tarefa ou sem instante');
+          }
+          return enfileirarTarefaPrecoLi(agendador, deps.agoraMs, tarefa, {
+            janela,
+            naoAntesDeMs: inicio,
+          });
+        }),
+      );
+      for (const [j, d] of desfechos.entries()) {
+        const c = rodada[j];
+        if (c === undefined) continue;
+        if (d.status === 'fulfilled') {
+          enfileirados.push(c);
+          continue;
+        }
+        const erro: unknown = d.reason;
+        if (erro instanceof LiTarefasDesligadasError) desligadas = true;
+        else if (erro instanceof ZodError) recusados.push(c);
+        else if (erro instanceof LiTarefasTransitoriasError) transitoria ??= erro;
+        else outra ??= { erro };
+      }
+      if (desligadas || outra !== null) break;
+    }
+
+    // 6. What left the list: its memory and the counts.
+    const sairam = new Set<string>([...enfileirados, ...recusados, ...adiados].map((c) => c.i));
+    const resto = lista.filter((c) => !sairam.has(c.i));
+    const largados = desligadas ? resto : [];
+    estado.contar(C.enfileirados, enfileirados.length);
+    estado.contar(C.recusadosFila, recusados.length);
+    estado.contar(C.adiadosHorizonte, adiados.length);
+    estado.contar(C.naoEnfileirados, largados.length);
+    const memoria = estado.memoriaPreco();
+    if (memoria !== 'ilegivel') {
+      estado.definirMemoriaPreco(
+        memoriaAposLotePrecoLi(memoria, {
+          enfileirados: enfileirados.map((c) => ({ i: c.i, h: c.h })),
+          sairam: [...recusados, ...adiados, ...largados].map((c) => c.i),
+        }),
+      );
+    }
+    estado.definirListasPreco({ candidatos: desligadas ? [] : resto, mantidos: [] });
+    if (adiados.length > 0) {
+      deps.logger.info(`${TAG} fila de preço no horizonte — o resto fica para a próxima execução`, {
+        ...this.ids(conta),
+        adiados: adiados.length,
+        horizonteMs: HORIZONTE_FILA_PRECO_RECONCILE_LI_MS,
+      });
+    }
+    if (desligadas) {
+      deps.logger.warn(`${TAG} tarefas desligadas — o resto da fila de preço não foi enfileirado`, {
+        ...this.ids(conta),
+        naoEnfileirados: largados.length,
+      });
+      return { tipo: 'conta-encerrada' };
+    }
+    if (outra !== null) throw outra.erro;
+    // A transient failure: the rest of the batch went out first; the retry re-meets it by name.
+    if (transitoria !== null) throw transitoria;
+    if (estado.candidatosPreco().length > 0) return { tipo: 'unidade' };
+    deps.logger.info(`${TAG} fila de preço da conta concluída`, {
+      ...this.ids(conta),
+      enfileirados: estado.contador(C.enfileirados),
+      recusadosFila: estado.contador(C.recusadosFila),
+      adiadosHorizonte: estado.contador(C.adiadosHorizonte),
+      slotEsgotado: estado.contador(C.slotEsgotado),
+      naoEnfileirados: estado.contador(C.naoEnfileirados),
+      reservasSlot: estado.contador(C.reservasSlot),
+    });
+    return { tipo: 'conta-encerrada' };
+  }
+
+  /* ------------------------------ the last attempt -------------------------- */
+
+  /** The queue's LAST attempt failed on this conta (module header, "Failures"). */
+  private esgotadas(
+    conta: ContaDaFilaPrecoLi,
+    estado: EstadoContaPrecoLi | null,
+  ): PassoFilaPrecoLi {
+    const resto = estado?.candidatosPreco() ?? [];
+    if (estado !== null) {
+      this.largar(estado, resto, C.naoEnfileirados);
+      estado.contar(L.tentativasEsgotadas);
+    }
+    this.args.deps.logger.error(
+      `${TAG} tentativas esgotadas na fila de preço — o resto não foi enfileirado`,
+      {
+        ...this.ids(conta),
+        motivo: MOTIVO_FILA_PRECO_LI.tentativasEsgotadas,
+        naoEnfileirados: resto.length,
+      },
+    );
+    return { tipo: 'conta-encerrada' };
+  }
+}
