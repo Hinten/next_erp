@@ -30,6 +30,7 @@ export class DocumentRegistry {
 export {
   brDocumentProvider,
   normalizeDocumento,
+  raizCnpj,
   validateCPF,
   validateCNPJ,
   validateCpfCnpj,
