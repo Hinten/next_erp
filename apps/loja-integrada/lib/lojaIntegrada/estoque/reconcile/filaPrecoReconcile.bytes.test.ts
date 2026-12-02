@@ -121,7 +121,7 @@ describe('the reserve under the document bound', () => {
       bytesDoCampoLi('reconcilePreco', cursor);
     const pior = doLeitura + 2 * BYTES_DOS_CONTADORES_DA_FILA;
     expect(NOMES_DA_FILA.every((n) => n.length <= 20)).toBe(true);
-    expect(BYTES_DOS_CONTADORES_DA_FILA).toBeLessThan(400);
+    expect(BYTES_DOS_CONTADORES_DA_FILA).toBeLessThan(450);
     expect(pior).toBeGreaterThan(doLeitura);
     expect(pior).toBeLessThanOrEqual(FOLGA_BYTES_RAIZ_PRECO_LI);
     expect(LIMITE_BYTES_LISTAS_PRECO_LI + pior).toBeLessThan(

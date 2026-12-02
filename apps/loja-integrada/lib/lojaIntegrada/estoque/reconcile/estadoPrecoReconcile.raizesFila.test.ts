@@ -181,14 +181,19 @@ describe('the queue start’s own bucket writes — its in-transit flags, weighe
     expect(e.bytesDosBaldesPendentes()).toBe(previstos);
   });
 
-  it('⚠️ NEAR-MISS: a bucket already marked, or an entry already flagged, adds nothing more', async () => {
+  it('⚠️ NEAR-MISS: a bucket already marked counts only what its new flags add; an entry already flagged adds nothing', async () => {
     const { de } = await comBaldes();
     const e = de('C1');
     e.marcarEmTransitoPreco('1025');
-    // 1057 shares bucket 1 with 1025 (already to be written); 1026 is bucket 2's, unmarked.
-    expect(e.bytesDoTransitoPreco(['1057'])).toBe(0);
+    // 1057 shares bucket 1 with 1025 (already to be written): only its own `t: true`, 3 bytes.
+    const previsto = e.bytesDoTransitoPreco(['1057']);
+    expect(previsto).toBe(3);
     expect(e.bytesDoTransitoPreco(['1025'])).toBe(0);
-    expect(e.bytesDoTransitoPreco(['1026'])).toBeGreaterThan(0);
+    // 1026 is bucket 2's, unmarked: the whole bucket.
+    expect(e.bytesDoTransitoPreco(['1026'])).toBeGreaterThan(3);
+    const antes = e.bytesDosBaldesPendentes();
+    e.marcarEmTransitoPreco('1057');
+    expect(e.bytesDosBaldesPendentes() - antes).toBe(previsto);
   });
 
   it('an entry that is not a valid one ⇒ RangeError, as the marking would', async () => {

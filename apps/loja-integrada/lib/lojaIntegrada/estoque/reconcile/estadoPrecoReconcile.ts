@@ -108,7 +108,9 @@
  * a root past the bound is cut, or not written). A unit with nothing else pending always runs, so
  * every slice ends at least one such unit — at the defaults a lone root always fits, 900 000 bytes
  * under 4 MiB — and a commit in which no list and no rewritten memory rides is left as PR 13-f1
- * committed it.
+ * committed it. A lone queue START is the one such unit that also marks buckets: when its flags
+ * and its root could pass the share even alone, it defers only the buckets that fit
+ * ({@link folgaDoTransitoNoLotePrecoLi}), so the checkpoint never abandons its conta for them.
  *
  * The stock share of the commit is what it was before the price arm. A bound applied after the
  * conta's price end ran in the same slice is counted in its `ultimoReconcilePreco` too
@@ -149,8 +151,9 @@
  *    root write itself ({@link EstadoContaPrecoLi.conterRaizPendente}: the stored memory stands);
  *  - the IN-TRANSIT flag ({@link EstadoContaPrecoLi.marcarEmTransitoPreco}): `t: true` on a
  *    deferred `v` entry, its bucket marked to be written — never for an entry already flagged —
- *    and what those markings would add to the commit, measured before any is made
- *    ({@link EstadoContaPrecoLi.bytesDoTransitoPreco});
+ *    and what those markings would add to the commit, per bucket, measured before any is made (a
+ *    bucket already pending counts only what its new flags add:
+ *    {@link EstadoContaPrecoLi.transitoPorBaldePreco});
  *  - the buckets of a conta the slice loaded WITHOUT them, loaded in place
  *    ({@link completarBaldesPrecoLi}): the slice keeps ONE state per conta, so the upgrade from
  *    `'nenhum'` to `'todos'` reads the 32 buckets into that state, by the `'todos'` loader's own
@@ -302,6 +305,19 @@ export interface DocumentoPendentePrecoLi {
 /** Sorted by key, as a stored map is written (a stable document). */
 function ordenado<T>(m: ReadonlyMap<string, T>): Record<string, T> {
   return Object.fromEntries([...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/**
+ * One bucket's share of a queue start's in-transit flags
+ * ({@link EstadoContaPrecoLi.transitoPorBaldePreco}).
+ */
+export interface TransitoDoBaldePrecoLi {
+  /** The bucket (`'00'`..`'31'`). */
+  readonly balde: string;
+  /** The ids in transit it holds, in the order given. */
+  readonly ids: readonly string[];
+  /** What flagging them adds to a commit: 0 when every one is flagged already. */
+  readonly bytes: number;
 }
 
 /** One conta's price state in memory (module header). */
@@ -656,32 +672,55 @@ export class EstadoContaPrecoLi {
   }
 
   /**
-   * The bytes {@link marcarEmTransitoPreco} on each of `ids` WOULD add to a commit, nothing
-   * changed (module header, "The queue phase's state"): every bucket not yet marked to be written
-   * in which one of them is not flagged yet, measured whole as it would be written with its flags
-   * set ({@link bytesDaEscritaPrecoLi}); a bucket already marked is already in
-   * {@link bytesDosBaldesPendentes}. A `RangeError` where the marking would throw one.
+   * What {@link marcarEmTransitoPreco} on each of `ids` WOULD add to a commit, nothing changed
+   * (module header, "The queue phase's state"), per bucket holding one of them, in bucket order:
+   * the bucket measured whole as it would be written with its flags set
+   * ({@link bytesDaEscritaPrecoLi}), less what it already adds when it is marked to be written
+   * ({@link bytesDosBaldesPendentes}) — so a pending bucket counts only what its new flags add, 3
+   * bytes each (`t: true`) — and 0 when every one of its ids is flagged already. A `RangeError`
+   * where the marking would throw one.
    */
-  bytesDoTransitoPreco(ids: Iterable<string>): number {
-    const porBalde = new Map<BaldePrecoLi, Map<string, EntradaSnapshotPrecoLi>>();
+  transitoPorBaldePreco(ids: Iterable<string>): TransitoDoBaldePrecoLi[] {
+    const porBalde = new Map<
+      string,
+      { balde: BaldePrecoLi; ids: string[]; e: Map<string, EntradaSnapshotPrecoLi> | null }
+    >();
     for (const idLi of ids) {
-      const balde = this.balde(idLi);
+      const id = baldeSnapshotEstoqueLi(idLi);
+      const balde = id === null ? undefined : this.baldes.get(id);
+      if (id === null || balde === undefined) {
+        throw new RangeError('estado de preço do reconcile: balde ausente');
+      }
       const atual = balde.e.get(idLi);
       if (atual?.f !== FLAG_ENTRADA_PRECO_LI.valido) {
         throw new RangeError(
           'estado de preço do reconcile: trânsito numa entrada que não é válida',
         );
       }
-      if (balde.sujo || atual.t === true) continue;
-      const e = porBalde.get(balde) ?? new Map(balde.e);
-      e.set(idLi, { ...atual, t: true });
-      porBalde.set(balde, e);
+      const grupo = porBalde.get(id) ?? { balde, ids: [], e: null };
+      grupo.ids.push(idLi);
+      if (atual.t !== true) {
+        grupo.e ??= new Map(balde.e);
+        grupo.e.set(idLi, { ...atual, t: true });
+      }
+      porBalde.set(id, grupo);
     }
-    let bytes = 0;
-    for (const [balde, e] of porBalde) {
-      bytes += bytesDaEscritaPrecoLi(this.escritaDoBalde({ ...balde, e }));
-    }
-    return bytes;
+    return [...porBalde]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([id, { balde, ids: doBalde, e }]) => ({
+        balde: id,
+        ids: doBalde,
+        bytes:
+          e === null
+            ? 0
+            : bytesDaEscritaPrecoLi(this.escritaDoBalde({ ...balde, e })) -
+              (balde.sujo ? bytesDaEscritaPrecoLi(this.escritaDoBalde(balde)) : 0),
+      }));
+  }
+
+  /** The bytes {@link transitoPorBaldePreco} sums: what flagging every one of `ids` adds. */
+  bytesDoTransitoPreco(ids: Iterable<string>): number {
+    return this.transitoPorBaldePreco(ids).reduce((soma, g) => soma + g.bytes, 0);
   }
 
   /**
@@ -898,7 +937,8 @@ export interface LimitesDaRaizNoLotePrecoLi {
   /**
    * The BUCKET writes the unit itself will add, by the same measure (the queue start's in-transit
    * flags, {@link EstadoContaPrecoLi.bytesDoTransitoPreco}; default 0): weighed beside the
-   * pending bytes, never against the progress rule — with nothing else pending the unit still runs.
+   * pending bytes, never against the progress rule — with nothing else pending the unit still runs,
+   * and defers only the buckets that fit ({@link folgaDoTransitoNoLotePrecoLi}).
    */
   readonly baldesDaUnidade?: number;
 }
@@ -932,6 +972,41 @@ export function cabeRaizNoLotePrecoLi(
   contaId: string,
   limites: LimitesDaRaizNoLotePrecoLi,
 ): RaizNoLotePrecoLi {
+  const { pendentes, comLista } = medirRaizNoLotePrecoLi(estados, contaId, limites);
+  const daUnidade = limites.baldesDaUnidade ?? 0;
+  const cabe =
+    pendentes === 0 ||
+    !comLista ||
+    pendentes + daUnidade + limites.maximoDocumento <= limites.orcamento;
+  return { cabe, pendentes };
+}
+
+/**
+ * The BUCKET bytes a queue START's in-transit flags may still add to this slice's commit with no
+ * progress rule (module header, "The commit's bytes"): `orcamento − maximoDocumento − pendentes`,
+ * by {@link cabeRaizNoLotePrecoLi}'s own measure, when a list rides the commit; `Infinity`
+ * otherwise (its third clause is never weighed then). A start alone whose buckets pass it defers
+ * only the buckets that fit (`filaPrecoReconcile.ts`, `transitoQueCabePrecoLi`), so the
+ * checkpoint's bound ({@link conterBytesDoLotePrecoLi}) never drops its conta's arm for its own
+ * flags. Negative when the share holds less than one root. Reads nothing.
+ */
+export function folgaDoTransitoNoLotePrecoLi(
+  estados: Iterable<EstadoContaPrecoLi>,
+  contaId: string,
+  limites: LimitesDaRaizNoLotePrecoLi,
+): number {
+  const { pendentes, comLista } = medirRaizNoLotePrecoLi(estados, contaId, limites);
+  return comLista
+    ? limites.orcamento - limites.maximoDocumento - pendentes
+    : Number.POSITIVE_INFINITY;
+}
+
+/** What {@link cabeRaizNoLotePrecoLi} measures: the bytes pending, and whether a list rides. */
+function medirRaizNoLotePrecoLi(
+  estados: Iterable<EstadoContaPrecoLi>,
+  contaId: string,
+  limites: LimitesDaRaizNoLotePrecoLi,
+): { readonly pendentes: number; readonly comLista: boolean } {
   let pendentes = 0;
   let comLista = limites.leitura;
   let carregada = false;
@@ -946,12 +1021,7 @@ export function cabeRaizNoLotePrecoLi(
     if (e.raiz.sujo && e.temListasPreco()) comLista = true;
   }
   if (!carregada) comLista = true;
-  const daUnidade = limites.baldesDaUnidade ?? 0;
-  const cabe =
-    pendentes === 0 ||
-    !comLista ||
-    pendentes + daUnidade + limites.maximoDocumento <= limites.orcamento;
-  return { cabe, pendentes };
+  return { pendentes, comLista };
 }
 
 /**

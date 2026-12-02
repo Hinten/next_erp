@@ -33,9 +33,11 @@
  * | `lojaIntegradaPrecoParado`, `nao-converge` (PR 13-f3) | `naoConverge` | `loja`, `motivo`, `produtos`, `amostra` | the same |
  *
  * The two `lojaIntegradaPrecoParado` rows are one per (conta, motivo): the key's entity and
- * `params.motivo` are the motivo. A drain night (a bulk price drain under way) leaves both
- * untouched, so a bootstrap's drain never raises a false divergence; the run's requested conta,
- * which the gate never trips for, resolves an open divergence row.
+ * `params.motivo` are the motivo. On a drain night (a bulk price drain under way, valve exactly
+ * `on`) the queue phase decides the drain BEFORE its gate for every conta but the run's requested
+ * one, so such a conta ends with `drenagem` 1 and no gate weighed, and both its rows stay
+ * untouched: a bootstrap's drain never raises nor reopens a divergence. The run's requested conta,
+ * which the gate never weighs, resolves an open divergence row.
  *
  * A store read that did not finish — the read switch off, the conta parked or refused, a second
  * lone id refused, a full root, the 429 limit, the queue's last attempt, no reader bound — leaves

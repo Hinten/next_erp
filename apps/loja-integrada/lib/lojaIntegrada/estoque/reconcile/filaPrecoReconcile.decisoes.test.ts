@@ -29,7 +29,6 @@ import { INTERVALO_SLOT_PRECO_LOTE_LI_MS } from '../../preco/slotPrecoLi';
 import {
   CORPO_DA_RESPOSTA_DO_TASKS,
   falhaDeConfiguracaoDoFunctions,
-  falhaDoApp,
   falhaDoFunctions,
 } from '../../testing/falhaDeEnfileiramento';
 import { FakeDb, asDb } from '../../testing/fakeDb';
@@ -530,7 +529,6 @@ describe('the queue refusing a send the way only a broken deploy does', () => {
       falhaDeConfiguracaoDoFunctions('projeto'),
       'FirebaseFunctionsError',
     ],
-    ['app/invalid-credential', falhaDoApp('invalid-credential'), 'FirebaseAppError'],
   ] as const)(
     '%s: the conta’s round finishes, the rest dropped (naoEnfileirados), ONE ERROR with class and code only — never a throw, on any attempt',
     async (_n, falha, classe) => {
@@ -559,7 +557,7 @@ describe('the queue refusing a send the way only a broken deploy does', () => {
           codigo: falha.code,
           naoEnfileirados: 6,
         });
-        expect(falha.code).toMatch(/^(functions|app)\//);
+        expect(falha.code).toMatch(/^functions\//);
         expect(JSON.stringify(m.log.linhas)).not.toContain(CORPO_DA_RESPOSTA_DO_TASKS);
       }
     },

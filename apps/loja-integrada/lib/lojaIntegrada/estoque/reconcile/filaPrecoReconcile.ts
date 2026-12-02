@@ -36,21 +36,29 @@
  *     entry, out of the list. A new link (no `ap`) and the run's requested conta are never deferred.
  *     The set is decided BEFORE anything is marked, and the buckets its flags will mark are weighed
  *     with the conta's root in the roots' hand-off (`sem-orcamento` when they could pass the
- *     commit's price share beside what is already pending; nothing pending, the start runs);
+ *     commit's price share beside what is already pending). With nothing pending the start runs;
+ *     when its buckets could pass the share even then (`folgaDoTransito`), only the buckets that
+ *     fit are deferred ({@link transitoQueCabePrecoLi}) and the other ids in transit are not —
+ *     counted `emTransitoNaoAdiados`, kept in the list and, like a deferred one, out of the gate's
+ *     numerator — so the checkpoint's bound never drops the conta's arm for its own flags (at worst
+ *     one more send, whose deciding read finds the price the trigger's send already set);
  *  3. per candidate, HELD as non-converging (`memoriaPrecoReconcile.ts`): its key enqueued on each
  *     of the last two runs — out of the list, its memory row kept, sampled `nao-converge`. The two
  *     are disjoint: a target that moved changes the key;
- *  4. the MASS GATE ({@link divergenciaEmMassaPrecoLi}), every conta but the requested one: the
- *     rows left plus the candidates the store read's byte cap dropped (`candidatosDescartados`)
- *     against the evaluated ids (`avaliados`) — more than max(50, 10 %) and NOTHING of the conta is
- *     enqueued: ONE ERROR, sampled `divergencia-em-massa`, the `lojaIntegradaPrecoParado` row at the
- *     end. Exactly 10 % passes;
- *  5. only under the valve EXACTLY `on` and an open gate: the drain (above; nothing of the conta),
- *     then the conta read again uncached (`contasPrecoReconcile.ts`, once per slice): gone, inactive
- *     or re-pointed at other tabelas ⇒ nothing of it is sent (ONE WARNING per conta per run), and a
- *     re-point is recorded in the run counter `tabelaMudouEmUs` (nothing consumes it yet); then the
- *     canary, per target, by the send run's own decision (`decidirAlvo` on `<conta>:<store id>`);
- *     the rest SORTED by the candidates' one order (the most under-priced store row first);
+ *  4. every conta but the requested one: under the valve EXACTLY `on`, the DRAIN (above) FIRST —
+ *     nothing of the conta (`drenagem`, `adiadosDrenagem`) and no gate: no ERROR, no sample, so its
+ *     end leaves both `lojaIntegradaPrecoParado` rows untouched (its summary line still shows the
+ *     gate's numbers). Otherwise, in every mode, the MASS GATE ({@link divergenciaEmMassaPrecoLi}):
+ *     the rows left (the ids in transit not deferred excepted) plus the candidates the store read's
+ *     byte cap dropped (`candidatosDescartados`) against the evaluated ids (`avaliados`) — more
+ *     than max(50, 10 %) and NOTHING of the conta is enqueued: ONE ERROR, sampled
+ *     `divergencia-em-massa`, the `lojaIntegradaPrecoParado` row at the end. Exactly 10 % passes;
+ *  5. only under the valve EXACTLY `on`, no drain and an open gate: the conta read again uncached
+ *     (`contasPrecoReconcile.ts`, once per slice): gone, inactive or re-pointed at other tabelas ⇒
+ *     nothing of it is sent (ONE WARNING per conta per run), and a re-point is recorded in the run
+ *     counter `tabelaMudouEmUs` (nothing consumes it yet); then the canary, per target, by the send
+ *     run's own decision (`decidirAlvo` on `<conta>:<store id>`); the rest SORTED by the
+ *     candidates' one order (the most under-priced store row first);
  *  6. the MEMORY rewritten by the schema's contract (`memoriaNoInicioDaFilaPrecoLi`), written only
  *     when it differs from the stored array; the list replaced by the rows to enqueue, `mantidos`
  *     emptied; ONE INFO summary line.
@@ -74,13 +82,15 @@
  * earlier enqueue (a retried slice re-meets its sends by name). What was enqueued leaves the list
  * and its memory row counts one more run on the same key; a strict-parse refusal (`ZodError`)
  * leaves it uncounted; the closed sweep-only valve ⇒ ONE WARNING, the rest dropped; the queue
- * REFUSING a send the way only a broken deploy does — the SDK's own class
- * (`FirebaseFunctionsError`, `FirebaseAppError`) that the producer neither named transient nor
- * read as already-exists: a queue missing in its region, a permission, an argument, a credential
- * the SDK could not resolve — ⇒ ONE ERROR `fila-preco-recusada` (its class and code, never the
- * SDK's message, which quotes the answer's body), the conta's rest dropped and counted
- * `naoEnfileirados`, the round's enqueued rows kept as enqueued; a transient failure lets the batch
- * finish, then the slice checkpoints and rethrows it.
+ * REFUSING a send the way only a broken deploy does — the Cloud Tasks client's own class
+ * (`FirebaseFunctionsError`) that the producer neither named transient nor read as
+ * already-exists: a queue missing in its region, a permission, an argument, the SDK's own config
+ * refusal — ⇒ ONE ERROR `fila-preco-recusada` (its class and code, never the SDK's message, which
+ * quotes the answer's body), the conta's rest dropped and counted `naoEnfileirados`, the round's
+ * enqueued rows kept as enqueued. A transient failure — and an Admin SDK app failure the producer
+ * did not name (`FirebaseAppError`: an access token the credential failed to refresh, which the
+ * SDK reports as `app/invalid-credential`, or an answer it could not parse), which a retry may
+ * clear — lets the batch finish, then the slice checkpoints and rethrows it (class and code only).
  *
  * ## The run's requested conta (`precoSolicitado`)
  *
@@ -89,8 +99,9 @@
  *
  * ## Failures (root rule 6) — each narrowed to its class
  *
- * A failure a retry may change — Firestore's (gRPC), a transient Cloud Tasks one, the slot's
- * contention — is the slice's `falha` (checkpoint, then the ORIGINAL error rethrown) before the
+ * A failure a retry may change — Firestore's (gRPC), a transient Cloud Tasks one, an Admin SDK app
+ * failure ("One batch"), the slot's contention — is the slice's `falha` (checkpoint, then the
+ * error rethrown: the ORIGINAL one, or for an app failure its class and code only) before the
  * queue's LAST attempt; on it, the conta's rest is counted `naoEnfileirados` and
  * `tentativasEsgotadas` (ONE ERROR) and its rows leave the memory. A refusal of a broken deploy is
  * the conta's, contained inside its batch ("One batch"), on every attempt: it never reaches the
@@ -159,7 +170,11 @@ import {
   reverContasPrecoLi,
   tabelaQuePedeRevisaoLi,
 } from './contasPrecoReconcile';
-import { type EstadoContaPrecoLi, completarBaldesPrecoLi } from './estadoPrecoReconcile';
+import {
+  type EstadoContaPrecoLi,
+  type TransitoDoBaldePrecoLi,
+  completarBaldesPrecoLi,
+} from './estadoPrecoReconcile';
 import { HORIZONTE_SUBANUNCIO_RECONCILE_LI_MS, LOTE_FILA_RECONCILE_LI } from './filaReconcile';
 import {
   memoriaAposLotePrecoLi,
@@ -192,6 +207,8 @@ export const CONTADOR_FILA_PRECO_LI = {
   /** The conta's start ran (module header). */
   filaIniciada: 'filaIniciada',
   emTransito: 'emTransito',
+  /** The ids in transit a lone start could not defer: its buckets passed the share (step 2). */
+  emTransitoNaoAdiados: 'emTransitoNaoAdiados',
   naoConverge: 'naoConverge',
   /** The mass gate tripped (0 or 1). */
   bloqueadoDivergencia: 'bloqueadoDivergencia',
@@ -221,6 +238,28 @@ export const MOTIVO_FILA_PRECO_LI = {
   /** The queue refused a send the way only a broken deploy does (module header, "One batch"). */
   filaPrecoRecusada: 'fila-preco-recusada',
 } as const;
+
+/**
+ * The in-transit ids a queue START defers when the buckets their flags mark could pass the commit's
+ * price share even with nothing else pending (module header, step 2): each bucket's ids, in bucket
+ * order, when its flags still fit `folga` beside the buckets already taken — a bucket that does not
+ * fit is skipped, a later smaller one may still be taken — and a bucket whose flags add nothing,
+ * always. Pure. Equal (⇒ taken): a bucket that fills `folga` to the byte. Distinct (⇒ skipped):
+ * one byte more.
+ */
+export function transitoQueCabePrecoLi(
+  grupos: readonly TransitoDoBaldePrecoLi[],
+  folga: number,
+): string[] {
+  const ids: string[] = [];
+  let soma = 0;
+  for (const g of grupos) {
+    if (g.bytes > 0 && soma + g.bytes > folga) continue;
+    soma += g.bytes;
+    ids.push(...g.ids);
+  }
+  return ids;
+}
 
 const C = CONTADOR_FILA_PRECO_LI;
 const L = CONTADOR_LEITURA_PRECO_LI;
@@ -303,6 +342,12 @@ export interface ArgsFilaPrecoReconcileLi {
    * the buckets its in-transit flags will mark — still fits the commit's price share.
    */
   readonly raizCabeNoLote: (contaId: string, baldesDaUnidade?: number) => boolean;
+  /**
+   * The bucket bytes a queue START's in-transit flags may add to the commit with no progress rule:
+   * the share less what is pending and `contaId`'s root at its worst case (module header, step 2;
+   * `folgaDoTransitoNoLotePrecoLi`). Absent ⇒ unbounded: every id in transit is deferred.
+   */
+  readonly folgaDoTransito?: (contaId: string) => number;
   /** Whether a queue unit still fits the slice's time budget (from the SLICE's start). */
   readonly cabe: (unidade: UnidadeFilaPrecoReconcileLi) => boolean;
   /** Adds to a RUN counter (the run document). */
@@ -343,21 +388,21 @@ function retentavelNaFilaPrecoLi(err: unknown): boolean {
 
 /** A send the queue refused the way only a broken deploy does: its SDK class and code. */
 interface RecusaDaFilaPrecoLi {
-  readonly classe: 'FirebaseFunctionsError' | 'FirebaseAppError';
+  readonly classe: 'FirebaseFunctionsError';
   readonly codigo: string;
 }
 
 /**
- * The queue's refusal of a broken deploy (module header, "One batch"), or `null`: the Admin SDK's
- * own class, which reaches this phase only untouched by the producer — every transient code it
- * names `LiTarefasTransitoriasError`, an answered already-exists it reads as success. Its class
- * and code only: the SDK's message quotes the answer's body.
+ * The queue's refusal of a broken deploy (module header, "One batch"), or `null`: the Cloud Tasks
+ * client's own class, which reaches this phase only untouched by the producer — every transient
+ * code it names `LiTarefasTransitoriasError`, an answered already-exists it reads as success. Its
+ * class and code only: the SDK's message quotes the answer's body. Never a `FirebaseAppError`: the
+ * SDK reports a failed token refresh as one, which a retry may clear (`lote`).
  */
 function recusaDaFilaPrecoLi(err: unknown): RecusaDaFilaPrecoLi | null {
   if (err instanceof FirebaseFunctionsError) {
     return { classe: 'FirebaseFunctionsError', codigo: err.code };
   }
-  if (err instanceof FirebaseAppError) return { classe: 'FirebaseAppError', codigo: err.code };
   return null;
 }
 
@@ -419,11 +464,21 @@ export class FilaPrecoReconcileLi {
           await completarBaldesPrecoLi(this.args.db, estado, this.args.execucaoId);
         }
         const emTransito = this.emTransito(conta, estado, lista);
-        const baldes = estado.bytesDoTransitoPreco(emTransito);
+        const grupos = estado.transitoPorBaldePreco(emTransito);
+        const baldes = grupos.reduce((soma, g) => soma + g.bytes, 0);
         if (baldes > 0 && !this.args.raizCabeNoLote(conta.contaId, baldes)) {
           return { tipo: 'sem-orcamento' };
         }
-        return await this.iniciarConta(conta, estado, new Set(emTransito));
+        // Nothing else pending, and still past the share: only the buckets that fit (step 2).
+        const folga =
+          baldes > 0
+            ? (this.args.folgaDoTransito?.(conta.contaId) ?? Number.POSITIVE_INFINITY)
+            : Number.POSITIVE_INFINITY;
+        const adiados = baldes > folga ? transitoQueCabePrecoLi(grupos, folga) : emTransito;
+        return await this.iniciarConta(conta, estado, {
+          adiados: new Set(adiados),
+          emTransito: new Set(emTransito),
+        });
       }
       if (!this.args.cabe(UNIDADE_FILA_PRECO_RECONCILE_LI.filaPrecoLote)) {
         return { tipo: 'sem-orcamento' };
@@ -535,12 +590,12 @@ export class FilaPrecoReconcileLi {
 
   /**
    * The conta's start (module header, "The conta start"), its buckets loaded and its in-transit
-   * ids (`transito`) decided by {@link unidade}.
+   * ids decided by {@link unidade}: `emTransito` every one, `adiados` the ones it defers.
    */
   private async iniciarConta(
     conta: ContaDaFilaPrecoLi,
     estado: EstadoContaPrecoLi,
-    transito: ReadonlySet<string>,
+    transito: { readonly adiados: ReadonlySet<string>; readonly emTransito: ReadonlySet<string> },
   ): Promise<PassoFilaPrecoLi> {
     const { deps, execucaoId, valvula } = this.args;
     const lista = estado.candidatosPreco();
@@ -552,8 +607,9 @@ export class FilaPrecoReconcileLi {
     const ficam: CandidatoPrecoLi[] = [];
     const retidos: CandidatoPrecoLi[] = [];
     let emTransito = 0;
+    let naoAdiados = 0;
     for (const c of lista) {
-      if (transito.has(c.i)) {
+      if (transito.adiados.has(c.i)) {
         estado.marcarEmTransitoPreco(c.i);
         emTransito += 1;
         continue;
@@ -562,23 +618,34 @@ export class FilaPrecoReconcileLi {
         retidos.push(c);
         continue;
       }
+      if (transito.emTransito.has(c.i)) naoAdiados += 1;
       ficam.push(c);
     }
 
-    // 4. The mass gate, every mode, every conta but the requested one.
+    // 4. Every conta but the requested one: under exact `on` the drain FIRST (no gate, so no
+    // ERROR and no Parado row moves), else the mass gate, in every mode.
+    const drenada =
+      this.ligada && !solicitado && this.args.contadorRun(CONTADOR_DRENAGEM_PRECO_LI) > 0;
     const avaliados = estado.contador(L.avaliados);
     const descartados = estado.contador(L.candidatosDescartados);
-    const noPortao = ficam.length + descartados;
+    // The ids in transit it could not defer stay out of the numerator, as the deferred ones do.
+    const pesados = ficam.filter((c) => !transito.emTransito.has(c.i));
+    const noPortao = pesados.length + descartados;
     const limite = limitePortaoPrecoLi(avaliados);
-    const bloqueado = !solicitado && divergenciaEmMassaPrecoLi({ restantes: noPortao, avaliados });
+    const bloqueado =
+      !drenada && !solicitado && divergenciaEmMassaPrecoLi({ restantes: noPortao, avaliados });
     let bloqueio: string | null = null;
-    if (bloqueado) {
+    if (drenada) {
+      bloqueio = MOTIVO_FILA_PRECO_LI.drenagemEmCurso;
+      estado.contar(C.drenagem);
+      estado.contar(C.adiadosDrenagem, ficam.length);
+    } else if (bloqueado) {
       bloqueio = MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa;
       estado.contar(C.bloqueadoDivergencia);
       estado.contar(C.candidatosNoPortao, noPortao);
       estado.amostrar(
         MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa,
-        ficam.map((c) => c.p),
+        pesados.map((c) => c.p),
       );
       deps.logger.error(`${TAG} divergência em massa — nada desta conta é enfileirado`, {
         ...this.ids(conta),
@@ -589,28 +656,22 @@ export class FilaPrecoReconcileLi {
       });
     }
 
-    // 5. Exact `on` and an open gate: the drain, the conta re-read, the canary, the order.
+    // 5. Exact `on`, no drain and an open gate: the conta re-read, the canary, the order.
     let enfileiraveis: CandidatoPrecoLi[] = [];
     let foraDoCanario = 0;
-    if (this.ligada && !bloqueado) {
-      if (this.args.contadorRun(CONTADOR_DRENAGEM_PRECO_LI) > 0 && !solicitado) {
-        bloqueio = MOTIVO_FILA_PRECO_LI.drenagemEmCurso;
-        estado.contar(C.drenagem);
-        estado.contar(C.adiadosDrenagem, ficam.length);
+    if (this.ligada && !drenada && !bloqueado) {
+      const motivo = await this.indisponivel(conta, estado);
+      if (motivo !== null) {
+        bloqueio = motivo;
+        estado.contar(C.candidatosBloqueados, ficam.length);
       } else {
-        const motivo = await this.indisponivel(conta, estado);
-        if (motivo !== null) {
-          bloqueio = motivo;
-          estado.contar(C.candidatosBloqueados, ficam.length);
-        } else {
-          for (const c of ficam) {
-            const alvo = decidirAlvo(valvula, { contaId: conta.contaId, recurso: Number(c.i) });
-            if (alvo.modo === MODO_LI.on) enfileiraveis.push(c);
-            else foraDoCanario += 1;
-          }
-          estado.contar(C.foraDoCanario, foraDoCanario);
-          enfileiraveis = enfileiraveis.sort(ordemCandidatoPrecoLi);
+        for (const c of ficam) {
+          const alvo = decidirAlvo(valvula, { contaId: conta.contaId, recurso: Number(c.i) });
+          if (alvo.modo === MODO_LI.on) enfileiraveis.push(c);
+          else foraDoCanario += 1;
         }
+        estado.contar(C.foraDoCanario, foraDoCanario);
+        enfileiraveis = enfileiraveis.sort(ordemCandidatoPrecoLi);
       }
     }
 
@@ -628,6 +689,7 @@ export class FilaPrecoReconcileLi {
     estado.definirListasPreco({ candidatos: enfileiraveis, mantidos: [] });
     estado.contar(C.filaIniciada);
     estado.contar(C.emTransito, emTransito);
+    estado.contar(C.emTransitoNaoAdiados, naoAdiados);
     estado.contar(C.naoConverge, retidos.length);
     estado.amostrar(
       MOTIVO_AMOSTRA_PRECO_LI.naoConverge,
@@ -638,6 +700,7 @@ export class FilaPrecoReconcileLi {
       modo: valvula.modo,
       candidatos: lista.length,
       emTransito,
+      emTransitoNaoAdiados: naoAdiados,
       naoConverge: retidos.length,
       restantes: ficam.length,
       descartados,
@@ -788,7 +851,10 @@ export class FilaPrecoReconcileLi {
         if (erro instanceof LiTarefasDesligadasError) desligadas = true;
         else if (erro instanceof ZodError) recusados.push(c);
         else if (erro instanceof LiTarefasTransitoriasError) transitoria ??= erro;
-        else if (daFila !== null) recusa ??= daFila;
+        // An app failure a retry may clear (a token refresh): transient, class and code only.
+        else if (erro instanceof FirebaseAppError) {
+          transitoria ??= new LiTarefasTransitoriasError('FirebaseAppError', erro.code, null);
+        } else if (daFila !== null) recusa ??= daFila;
         else outra ??= { erro };
       }
       if (desligadas || recusa !== null || outra !== null) break;

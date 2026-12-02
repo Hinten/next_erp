@@ -220,6 +220,7 @@ import {
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
   conterDocumentosPrecoLi,
+  folgaDoTransitoNoLotePrecoLi,
 } from './estadoPrecoReconcile';
 import {
   type EscritaSincLi,
@@ -1172,6 +1173,14 @@ async function executarSliceLi(
       // a start adds the buckets its in-transit flags will mark.
       raizCabeNoLote: (contaId, baldesDaUnidade) =>
         raizCabeNoLote(contaId, false, true, baldesDaUnidade),
+      // A lone start whose flags could pass the share defers only the buckets that fit.
+      folgaDoTransito: (contaId) =>
+        folgaDoTransitoNoLotePrecoLi(estadosPreco.values(), contaId, {
+          orcamento: orcamentoLote,
+          maximoDocumento,
+          leitura: false,
+          memoria: true,
+        }),
       cabe: (unidade) => cabeFilaPrecoReconcileLi(deps.agoraMs, deps.inicioMs, unidade),
       contarRun: contar,
       contadorRun: (nome) => contadores[nome] ?? 0,
