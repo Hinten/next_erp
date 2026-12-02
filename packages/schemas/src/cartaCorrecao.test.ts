@@ -58,6 +58,23 @@ describe('cartaCorrecaoSchema', () => {
     expect(out.nProt).toBe('13526000000012345');
   });
 
+  it('defaults the #1676 reservation fields to null, so a record written before them still parses', () => {
+    const out = cartaCorrecaoSchema.parse({ ...MINIMAL, estado: '3' });
+    expect(out.envios).toBeNull();
+    expect(out.nSeqEventoSefazMax).toBeNull();
+    expect(out.xml_proc_evento).toBeNull();
+  });
+
+  it('accepts an aguardandoEnvio reservation with its send count, and refuses envios 0', () => {
+    const out = cartaCorrecaoSchema.parse({ ...MINIMAL, estado: '1', envios: 2 });
+    expect(out.estado).toBe('1');
+    expect(out.envios).toBe(2);
+    expect(cartaCorrecaoSchema.safeParse({ ...MINIMAL, envios: 0 }).success).toBe(false);
+    expect(cartaCorrecaoSchema.safeParse({ ...MINIMAL, nSeqEventoSefazMax: 0 }).success).toBe(
+      false,
+    );
+  });
+
   it('targets the per-NF-e cartacorrecao subcollection', () => {
     expect(cartaCorrecaoMeta.collectionPath).toBe('pedidos/{pedidoId}/nfev4/{nfeId}/cartacorrecao');
   });
