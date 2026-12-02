@@ -20,7 +20,7 @@ export { RECENCY_SORT } from './types';
 
 export { ALL_DOMAINS } from './registry';
 
-export { millisSinceEpoch, microsSinceEpoch } from './shared/datetime';
+export { dataCivilSchema, millisSinceEpoch, microsSinceEpoch } from './shared/datetime';
 
 // Firestore TTL policies: the one Timestamp-typed field, its retention per
 // writer, and the registry `firestore.indexes.json` must match.
