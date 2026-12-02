@@ -7,26 +7,42 @@
  * button is disabled), and `() => user.getIdToken()` so a refreshed ID token
  * propagates.
  *
- * Three calls, one per route (`apps/amazon/app/api/marketplace/amazon/…`):
+ * Four calls, one per route (`apps/amazon/app/api/marketplace/amazon/…`):
  *
- * | call | route | answer |
- * | --- | --- | --- |
- * | `conta(id)` | `GET …/conta/[id]` | `statusContaAmazonSchema` |
- * | `oauthStart(id)` | `POST …/conta/[id]/oauth/start` | `respostaInicioOAuthAmazonSchema` |
- * | `etiqueta(pedidoId)` | `POST …/etiqueta` (step 15) | the Easy Ship label's ZPL bytes ({@link EtiquetaAmazon}) |
+ * | call | route | answer | deadline |
+ * | --- | --- | --- | --- |
+ * | `conta(id)` | `GET …/conta/[id]` | `statusContaAmazonSchema` | none |
+ * | `oauthStart(id)` | `POST …/conta/[id]/oauth/start` | `respostaInicioOAuthAmazonSchema` | none |
+ * | `etiqueta(pedidoId)` | `POST …/etiqueta` (step 15) | the Easy Ship label's ZPL bytes ({@link EtiquetaAmazon}) | the caller's (the label provider) |
+ * | `enviarEstoque(…)` | `POST …/enviar-estoque` (step 12) | `envioEstoqueManualAmazonSchema` | {@link PRAZO_ENVIO_MANUAL_AMAZON_MS} |
  *
  * Every JSON answer — the 2xx bodies AND the error envelopes — is read against
- * the ONE shared contract in `@delfrance/schemas` (`contaAmazon.ts`), the module
- * the routes build their answers with, through `lerRespostaJson`. Nothing here
- * is cast: a proxy's HTML page on a 2xx is an {@link AmazonRespostaInvalidaError},
- * never a truthy object whose `connected` reads `undefined`. The label's 200 is
- * BYTES, which no schema reaches, so `etiqueta` checks what can still go wrong
- * by hand (its own docblock).
+ * the ONE shared contract in `@delfrance/schemas` (`contaAmazon.ts`,
+ * `estoqueAmazon.ts`), the modules the routes build their answers with, through
+ * `lerRespostaJson`. Nothing here is cast: a proxy's HTML page on a 2xx is an
+ * {@link AmazonRespostaInvalidaError}, never a truthy object whose `connected`
+ * reads `undefined`. The label's 200 is BYTES, which no schema reaches, so
+ * `etiqueta` checks what can still go wrong by hand (its own docblock).
  *
  * The conta calls carry no body: the conta id is the only input, percent-encoded
  * as the one path segment. Starting a consent is a POST because minting the
  * state is a WRITE on the backend, not because anything is sent. The label call
- * sends exactly `{ pedidoId }` (the route's body is strict).
+ * sends exactly `{ pedidoId }` and the stock push exactly
+ * `{ integracaoId, produtoIds }`, each built field by field (both routes' bodies
+ * are strict, so a stray key would be a 400).
+ *
+ * ## The manual stock push
+ *
+ * `enviarEstoque` is the produtos table's "Enviar estoque" for one conta. The
+ * route ENQUEUES one task per SKU and sends nothing itself, so its `enviado`
+ * row means "on the queue". It is the one call bounded HERE: the caller's
+ * signal and {@link PRAZO_ENVIO_MANUAL_AMAZON_MS} are folded into one signal,
+ * and the body is read through the same interruption, so the deadline firing
+ * before the answer OR during its body is an {@link AmazonTempoEsgotadoError}
+ * (a subclass of {@link AmazonRedeError}), while the CALLER's abort comes back
+ * as the abort itself. Its error envelope is `erroEnvioEstoqueManualAmazonSchema`
+ * (the conta envelope plus the limit refusal's `detalhes`), falling back to the
+ * plain conta envelope for a body off it (a `detalhes` this build cannot parse).
  *
  * ## Fail closed: an `https:` page never sends to an `http:` backend
  *
@@ -40,15 +56,20 @@
  * no `NEXT_PUBLIC_*_URL` set, and its stubbed-backend cases must keep working.
  *
  * ⚠️ This client retries NOTHING. A start mints a single-use state, the
- * status read's retry belongs to the operator (the panel's `RetryAlert`), and a
- * label call can be the call that schedules the pickup at Amazon.
+ * status read's retry belongs to the operator (the panel's `RetryAlert`), a
+ * label call can be the call that schedules the pickup at Amazon, and the
+ * stock push names its tasks per REQUEST, so a second request queues every
+ * SKU again: exactly ONE `fetch` per call.
  */
 import { useMemo } from 'react';
 import type { z } from 'zod';
 import {
+  type EnvioEstoqueManualAmazon,
   type RespostaInicioOAuthAmazon,
   type StatusContaAmazon,
+  envioEstoqueManualAmazonSchema,
   erroContaAmazonSchema,
+  erroEnvioEstoqueManualAmazonSchema,
   erroEtiquetaAmazonSchema,
   respostaInicioOAuthAmazonSchema,
   statusContaAmazonSchema,
@@ -61,6 +82,7 @@ import {
   AmazonBackendError,
   AmazonRedeError,
   AmazonRespostaInvalidaError,
+  AmazonTempoEsgotadoError,
   mensagemHttpAmazon,
   mensagemHttpEtiquetaAmazon,
 } from './erros';
@@ -73,6 +95,39 @@ const CONTA_PATH = '/api/marketplace/amazon/conta';
 
 /** The Easy Ship label route (step 15, PR 15-d), under the same proxy matcher. */
 export const ETIQUETA_AMAZON_PATH = '/api/marketplace/amazon/etiqueta';
+
+/**
+ * The manual stock push route (step 12, PR 12-g), under the same proxy matcher:
+ * conta-scoped by its BODY, not its path.
+ */
+export const ENVIO_ESTOQUE_AMAZON_PATH = '/api/marketplace/amazon/enviar-estoque';
+
+/**
+ * How long the manual stock push may take, in ms, from the moment the ID token
+ * is in hand.
+ *
+ * The route calls nothing at Amazon: its worst case is Firestore reads and one
+ * batch of Cloud Tasks enqueues, and it stops STARTING enqueues 40 s after the
+ * request began — a budget it sized against THIS deadline (its own header). So
+ * 60 s covers that plus a cold start and the CORS preflight. ⚠️ Never below
+ * about 45 s: the route's 40-s budget assumes the answer still has room to
+ * arrive. A timeout means the outcome is UNKNOWN — part of the batch may be on
+ * the queue — so it is never retried here.
+ *
+ * A SCALAR on purpose: it is not a `longo` tier (nothing here is
+ * non-idempotent: a re-sent request only re-queues tasks that each recompute).
+ */
+export const PRAZO_ENVIO_MANUAL_AMAZON_MS = 60_000;
+
+/** What `enviarEstoque` sends, and how it can be cancelled. */
+export interface PedidoEnvioEstoqueAmazon {
+  /** The Amazon conta (an `integracao` document id). */
+  readonly integracaoId: string;
+  /** The selected produto document ids (the route answers 1–50 distinct ones). */
+  readonly produtoIds: readonly string[];
+  /** The caller's cancel (the dialog's "Cancelar"). */
+  readonly signal?: AbortSignal;
+}
 
 /**
  * The label's name when the browser cannot read the route's
@@ -98,7 +153,10 @@ export interface EtiquetaAmazon {
   readonly tipo: string;
 }
 
-/** The slice of the backend this app calls — `ConnectionPanel`'s `OAuthContaClient`, plus the label. */
+/**
+ * The slice of the backend this app calls — `ConnectionPanel`'s
+ * `OAuthContaClient`, plus the label and the manual stock push.
+ */
 export interface AmazonClient {
   /** The conta's connection status (`PERM.integracao.read`). Never a token or a seller id. */
   conta(contaId: string): Promise<StatusContaAmazon>;
@@ -116,6 +174,18 @@ export interface AmazonClient {
    * relabelled a network error.
    */
   etiqueta(pedidoId: string, opts?: { readonly signal?: AbortSignal }): Promise<EtiquetaAmazon>;
+  /**
+   * Queue the CURRENT stock of the selected produtos for one conta
+   * (`PERM.integracao.write`): one row per (family anchor, SKU of the conta),
+   * plus the selected ids that produced none. The route only ENQUEUES, so an
+   * `enviado` row means its task is on the queue. Sends exactly
+   * `{ integracaoId, produtoIds }`. Bounded by {@link PRAZO_ENVIO_MANUAL_AMAZON_MS}
+   * (then {@link AmazonTempoEsgotadoError}); once `signal` aborted, the call
+   * rejects with what the transport rejected with (normally the abort itself).
+   * A non-2xx is an {@link AmazonBackendError} carrying the envelope's code and
+   * the backend's own sentence.
+   */
+  enviarEstoque(pedido: PedidoEnvioEstoqueAmazon): Promise<EnvioEstoqueManualAmazon>;
 }
 
 function logarCorpoNaoJson(path: string, status: number, corpo: string): void {
@@ -146,6 +216,70 @@ async function lerCorpo<T>(ler: () => Promise<T>, signal?: AbortSignal): Promise
     return await ler();
   } catch (err) {
     if (signal?.aborted === true) throw err;
+    if (err instanceof TypeError) throw new AmazonRedeError(err);
+    throw err;
+  }
+}
+
+/** Who aborted a BOUNDED call, read when a transport step rejects. */
+interface Interrupcao {
+  /** Our own deadline fired. */
+  readonly estourou: () => boolean;
+  /** The caller's signal aborted (and our deadline had not fired first). */
+  readonly cancelada: () => boolean;
+}
+
+/**
+ * The deadline and the caller's signal folded into ONE signal for `fetch`, plus
+ * who fired it. `encerrar()` must run however the call ends: it clears the timer
+ * and unhooks the caller's signal.
+ */
+function controlarChamada(
+  prazoMs: number,
+  sinal: AbortSignal | undefined,
+): {
+  readonly sinal: AbortSignal;
+  readonly interrupcao: Interrupcao;
+  readonly encerrar: () => void;
+} {
+  const controle = new AbortController();
+  let estourou = false;
+  const repassar = () => controle.abort(sinal?.reason);
+  if (sinal?.aborted === true) repassar();
+  else sinal?.addEventListener('abort', repassar, { once: true });
+  const prazo = setTimeout(() => {
+    estourou = true;
+    controle.abort();
+  }, prazoMs);
+  return {
+    sinal: controle.signal,
+    interrupcao: {
+      estourou: () => estourou,
+      cancelada: () => !estourou && sinal?.aborted === true,
+    },
+    encerrar: () => {
+      clearTimeout(prazo);
+      sinal?.removeEventListener('abort', repassar);
+    },
+  };
+}
+
+/**
+ * Read a BOUNDED call's body, knowing who may have aborted it.
+ *
+ * ⚠️ Not {@link lerCorpo}: an abort rejects the body read too, with the abort
+ * itself (an `AbortError`, not a `TypeError`), and `lerCorpo` knows only the
+ * caller's signal — our deadline firing mid-body would escape as a raw
+ * `AbortError` no ladder recognises. Here it becomes the
+ * {@link AmazonTempoEsgotadoError} the caller narrows on; the caller's own
+ * abort comes back untouched; a socket dropping mid-body is a network error.
+ */
+async function lerCorpoInterrompivel(res: Response, interrupcao: Interrupcao): Promise<string> {
+  try {
+    return await res.text();
+  } catch (err) {
+    if (interrupcao.estourou()) throw new AmazonTempoEsgotadoError(err);
+    if (interrupcao.cancelada()) throw err;
     if (err instanceof TypeError) throw new AmazonRedeError(err);
     throw err;
   }
@@ -187,6 +321,28 @@ function erroHttpEtiqueta(status: number, texto: string): AmazonBackendError {
     logarCorpoNaoJson(ETIQUETA_AMAZON_PATH, status, corpoParaLog(leitura.texto));
   }
   return new AmazonBackendError(mensagemHttpEtiquetaAmazon(status), status, null);
+}
+
+/**
+ * A non-2xx body of the manual stock push, read as ITS envelope
+ * (`erroEnvioEstoqueManualAmazonSchema`: the conta routes' envelope plus the
+ * limit refusal's `detalhes`). The message is the backend's own sentence, which
+ * says that nothing was queued (and, for the limit, names the counts).
+ *
+ * ⚠️ Anything that fails it falls back to {@link erroHttp}, the plain conta
+ * envelope: this app never reads `detalhes`, so a variant this build cannot
+ * parse (a `unidade` a newer backend adds) must not cost the code and the
+ * sentence — the limit refusal would otherwise turn from `nao-tentado` into a
+ * codeless `falha`. A body that is no envelope at all gets the conta routes'
+ * status sentence there, and a non-JSON one is logged there.
+ */
+function erroHttpEnvioManual(path: string, status: number, texto: string): AmazonBackendError {
+  const leitura = lerRespostaJson(texto, erroEnvioEstoqueManualAmazonSchema);
+  if (leitura.ok) {
+    const env = leitura.data;
+    return new AmazonBackendError(env.error, status, env.code, env.issues ?? []);
+  }
+  return erroHttp(path, status, texto);
 }
 
 /** A `Content-Type`'s MIME essence — lower-cased, parameters dropped. */
@@ -305,7 +461,7 @@ function exigirUrlNavegavel(
 }
 
 /**
- * The client for the `apps/amazon` conta routes.
+ * The client for the `apps/amazon` routes this app calls (the header's table).
  *
  * @param baseUrl the backend's origin (a trailing `/` is dropped).
  * @param obterIdToken the operator's Firebase ID token, read per call.
@@ -420,6 +576,54 @@ export function criarClienteAmazon(
     };
   }
 
+  /**
+   * One BOUNDED JSON POST (the manual stock push): ONE `fetch`, never repeated.
+   *
+   * Kept apart from {@link chamar} on purpose: the conta calls send no body and
+   * no signal, and their headers are pinned as they are.
+   *
+   * ⚠️ The deadline starts AFTER the ID token, so a slow session refresh never
+   * eats it — and never turns into a "tempo esgotado". `obterIdToken()` stays
+   * outside every try, as in {@link chamar}.
+   *
+   * Outcomes: our deadline (before the answer or during its body) ⇒
+   * {@link AmazonTempoEsgotadoError}; the caller's abort ⇒ rethrown untouched;
+   * any other transport failure ⇒ {@link AmazonRedeError}; a non-2xx ⇒
+   * {@link erroHttpEnvioManual}; a 2xx off `schema` ⇒
+   * {@link AmazonRespostaInvalidaError}.
+   */
+  async function postarComPrazo<S extends z.ZodType>(
+    path: string,
+    corpo: Readonly<Record<string, unknown>>,
+    schema: S,
+    sinal: AbortSignal | undefined,
+  ): Promise<z.infer<S>> {
+    const idToken = await obterIdToken();
+    const controle = controlarChamada(PRAZO_ENVIO_MANUAL_AMAZON_MS, sinal);
+    const { interrupcao } = controle;
+    try {
+      let res: Response;
+      try {
+        res = await fetchImpl(`${base}${path}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(corpo),
+          signal: controle.sinal,
+        });
+      } catch (err) {
+        if (interrupcao.estourou()) throw new AmazonTempoEsgotadoError(err);
+        if (interrupcao.cancelada()) throw err;
+        // `cause` keeps the transport's own error; the message is fixed.
+        throw new AmazonRedeError(err);
+      }
+      const texto = await lerCorpoInterrompivel(res, interrupcao);
+      if (!res.ok) throw erroHttpEnvioManual(path, res.status, texto);
+      return lerCorpoJson(path, res.status, texto, schema);
+    } finally {
+      controle.encerrar();
+    }
+  }
+
   const caminhoDaConta = (contaId: string) => `${CONTA_PATH}/${encodeURIComponent(contaId)}`;
 
   return {
@@ -431,6 +635,16 @@ export function criarClienteAmazon(
       return exigirUrlNavegavel(path, status, corpo);
     },
     etiqueta,
+    // The body is built FIELD BY FIELD from the two names the strict route
+    // reads: a key the caller's object also carries (a dialog's
+    // `reenviarComErro`) never reaches it.
+    enviarEstoque: ({ integracaoId, produtoIds, signal }) =>
+      postarComPrazo(
+        ENVIO_ESTOQUE_AMAZON_PATH,
+        { integracaoId, produtoIds: [...produtoIds] },
+        envioEstoqueManualAmazonSchema,
+        signal,
+      ),
   };
 }
 

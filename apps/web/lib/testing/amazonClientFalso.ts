@@ -22,6 +22,7 @@ export function amazonClientFalso(metodos: Partial<AmazonClient> = {}): AmazonCl
     conta: naoEsperado('conta'),
     oauthStart: naoEsperado('oauthStart'),
     etiqueta: naoEsperado('etiqueta'),
+    enviarEstoque: naoEsperado('enviarEstoque'),
   };
   return { ...base, ...metodos };
 }

@@ -26,6 +26,7 @@ function input(
           : ({ definirStatusAnuncios } as unknown as MercadoLivreClient),
       shopee: null,
       lojaIntegrada: null,
+      amazon: null,
     },
     ...over,
   };
