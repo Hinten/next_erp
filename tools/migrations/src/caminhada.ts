@@ -162,7 +162,7 @@ export interface EstadoCaminhada {
  *
  * ABORT CONTRACT. The first failure of any kind — a write that rejected (a
  * caller's `escrever` should resolve, not reject, on an expected outcome such as
- * a lost precondition), a read, a `planejar` or `emitir` that threw — stops the
+ * a lost precondition), a read, a `planejar`, `emitir` or `observar` that threw — stops the
  * walk: no read is issued and no page planned after it (a read already in flight
  * completes and its page is dropped), no write starts after it, every write that
  * DID start settles, every page planned so far is logged in order (its unstarted
@@ -202,6 +202,11 @@ export async function caminharComEscritas<P, I, R>(
 
   // The log is one promise chain: page k is logged after page k-1 AND after
   // every started write of page k settled. `logadas[k]` resolves when it was.
+  // ⚠️ Every link must RESOLVE: a rejected link would make the next page skip
+  // waiting for its own writes, and reject `await logadas[k]` / `await cadeia`.
+  // So each step that can throw has its own rejection handler AFTER it — the
+  // observer included, which is why it is not called from inside the
+  // `.then(ok, err)` that handles `emitir`: a throw from `ok` escapes `err`.
   let cadeia: Promise<void> = Promise.resolve();
   const logadas: Array<Promise<void>> = [];
   let paginasEmitidas = 0;
@@ -211,21 +216,28 @@ export async function caminharComEscritas<P, I, R>(
       .then(() => Promise.all(saidas))
       .then((resultados) => pagina.emitir(resultados))
       .then(
-        () => {
-          paginasEmitidas += 1;
-          observar?.({
-            paginasEmitidas,
-            escritasEmAndamento: piscina.emAndamento,
-            escritasAguardando: piscina.aguardando,
-          });
-        },
+        () => true,
         (reason: unknown) => {
           // A page that could not be logged: stop everything new, keep logging
           // the pages after it — their writes landed and deserve their lines.
-          paginasEmitidas += 1;
           piscina.abortar(reason);
+          return false;
         },
-      );
+      )
+      .then((emitida) => {
+        paginasEmitidas += 1;
+        if (!emitida) return;
+        observar?.({
+          paginasEmitidas,
+          escritasEmAndamento: piscina.emAndamento,
+          escritasAguardando: piscina.aguardando,
+        });
+      })
+      // An observer that threw (a progress sink that failed) is a failure like
+      // any other: recorded, never swallowed — the caller rethrows it.
+      .then(undefined, (reason: unknown) => {
+        piscina.abortar(reason);
+      });
     logadas.push(cadeia);
   };
 

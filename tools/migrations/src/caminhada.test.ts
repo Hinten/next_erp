@@ -422,6 +422,79 @@ describe('caminharComEscritas — reads overlap writes, one pool, pages logged i
     expect(f.estado.esgotada).toBe(false);
   });
 
+  // An observer that throws (a progress sink that failed) is a failure like any
+  // other: it stops the walk, and every write that started still settles and is
+  // logged before the walk returns. With 1 open page the walk is awaiting the
+  // failing page's log; with 3 it is not, and the page after it must still wait
+  // for its own writes instead of riding the rejection past them.
+  it.each<[paginasAbertas: number, paginasLogadas: number]>([
+    [1, 1],
+    [3, 3],
+  ])(
+    'an observar that THROWS stops the walk, and every started write settles and is logged (paginasAbertas %i)',
+    async (paginasAbertas, paginasLogadas) => {
+      const agenda = new AgendaVirtual();
+      const erro = new Error('progress sink closed');
+      const f = fonte(agenda, paginasDe(3, 2), { r: 1 });
+      const w = escritor(agenda, 10);
+      const p = planejador();
+      let chamadas = 0;
+      const observar = () => {
+        chamadas += 1;
+        if (chamadas === 1) throw erro;
+      };
+
+      const saida = await agenda.conduzir(
+        caminharComEscritas(
+          f.paginas,
+          p.planejar,
+          w.escrever,
+          { escritasEmVoo: 2, paginasAbertas },
+          observar,
+        ),
+      );
+
+      expect(saida.primeiraFalha).toEqual({ reason: erro });
+      expect(p.logs.map((l) => l.pagina)).toEqual(paginasDe(paginasLogadas, 2));
+      // No write is still in flight when the walk returns…
+      expect(agenda.contar('escrita:')).toBe(0);
+      // …and every write that started is logged as landed, in walk order.
+      const logadasOk = p.logs.flatMap((l) =>
+        l.resultados.flatMap((r, j) => (r?.status === 'fulfilled' ? [l.pagina[j]] : [])),
+      );
+      expect(logadasOk).toEqual(w.iniciadas);
+      expect(f.estado.fechada).toBe(true);
+    },
+  );
+
+  it('an observar that throws on the LAST page still RESOLVES with it, after every page logged', async () => {
+    const agenda = new AgendaVirtual();
+    const erro = new Error('progress sink closed');
+    const f = fonte(agenda, paginasDe(2, 2), { r: 1 });
+    const w = escritor(agenda, 10);
+    const p = planejador();
+    const observar = (estado: { paginasEmitidas: number }) => {
+      if (estado.paginasEmitidas === 2) throw erro;
+    };
+
+    const saida = await agenda.conduzir(
+      caminharComEscritas(
+        f.paginas,
+        p.planejar,
+        w.escrever,
+        { escritasEmVoo: 2, paginasAbertas: 2 },
+        observar,
+      ),
+    );
+
+    expect(saida.primeiraFalha).toEqual({ reason: erro });
+    expect(p.logs.map((l) => l.resultados)).toEqual([
+      [ok(0), ok(1)],
+      [ok(2), ok(3)],
+    ]);
+    expect(f.estado.esgotada).toBe(true);
+  });
+
   it('refuses bad options before reading anything', async () => {
     for (const opcoes of [
       { escritasEmVoo: 0, paginasAbertas: 3 },
