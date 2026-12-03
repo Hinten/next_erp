@@ -29,18 +29,17 @@
  *  - ML/context errors map through `mercadoLivreErrorResponse`.
  */
 import { NextResponse } from 'next/server';
-import { createMercadoLivreApi } from '@delfrance/integrations-mercado-livre';
-import { estoqueMercadoLivreSyncCollection } from '@delfrance/data/admin/collections';
-import { millisToMicros } from '@delfrance/core/datetime';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import {
   MANUAL_PUSH_MAX_PRODUTOS,
   ManualPushGuardError,
-  enviarEstoqueManual,
 } from '@/lib/marketplace/estoque/estoqueManual';
-import { loadMercadoLivreContext } from '@/lib/marketplace/core/mercadoLivre';
+import {
+  abrirContaParaEnvioManual,
+  enviarEstoqueManualNaConta,
+} from '@/lib/marketplace/estoque/estoqueManualConta';
 import { isMercadoLivreError, mercadoLivreErrorResponse } from '@/lib/marketplace/core/respond';
 
 export const dynamic = 'force-dynamic';
@@ -116,48 +115,12 @@ export async function POST(req: Request): Promise<NextResponse> {
   const nowMs = Date.now();
 
   try {
-    const ctx = await loadMercadoLivreContext(db, integracaoId);
-
-    // Pause pre-check. The send handler's own gate is the backstop for a 429
-    // stamped by a concurrent queue task mid-request; checking here first saves
-    // up to 50 pointless calls and gives the operator the real message.
-    const stateSnap = await estoqueMercadoLivreSyncCollection.docRef(db, {}, integracaoId).get();
-    const pausedUntilUs = (stateSnap.data() ?? {}).pausedUntilUs as unknown;
-    if (
-      typeof pausedUntilUs === 'number' &&
-      Number.isFinite(pausedUntilUs) &&
-      pausedUntilUs > millisToMicros(nowMs)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'O Mercado Livre limitou as requisições desta conta. Tente novamente em alguns ' +
-            'minutos.',
-          code: 'ML_CONTA_PAUSADA',
-          pausadoAte: new Date(Math.floor(pausedUntilUs / 1000)).toISOString(),
-        },
-        { status: 409 },
-      );
-    }
-
-    const channelCtx = await ctx.resolveChannelContext(nowMs);
-    const api = createMercadoLivreApi({
-      getAccessToken: channelCtx.getAccessToken,
-      onAccessTokenRejected: channelCtx.invalidateAccessToken,
-    });
-
-    const resposta = await enviarEstoqueManual(
+    const conta = await abrirContaParaEnvioManual(db, integracaoId, nowMs);
+    const resposta = await enviarEstoqueManualNaConta(
       db,
-      { integracaoId, produtoIds, reenviarComErro },
-      {
-        nowMs,
-        conta: ctx.conta,
-        contaNome: typeof ctx.conta.nome === 'string' ? ctx.conta.nome : null,
-        // Memoized: every send in this request reuses the ONE context already
-        // resolved above instead of re-reading the integração + token per task.
-        contextLoader: () => Promise.resolve(ctx),
-        api,
-      },
+      conta,
+      { produtoIds, reenviarComErro },
+      nowMs,
     );
     return NextResponse.json(resposta);
   } catch (err) {

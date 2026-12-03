@@ -162,6 +162,24 @@ describe('isRevertible', () => {
     expect(isRevertible('estoques', 'quantidade', { old: 0, new: 1 }).ok).toBe(false);
   });
 
+  it('⚠️ rejects the converted legacy price/cost rows (#649) — their precos map holds ONE lista', () => {
+    // `tools/migrations/src/2026-12-historico-preco-custo-legado` tags each
+    // converted Flutter-era row with its legacy collection as `subcolecao`.
+    // Restoring `precos` from a one-lista map would erase every other lista's
+    // price, so this gate is what keeps those entries read-only.
+    expect(
+      isRevertible('historicoDePrecos', 'precos', {
+        old: { L1: { valor: 10 } },
+        new: { L1: { valor: 12 } },
+      }).ok,
+    ).toBe(false);
+    expect(isRevertible('historicoDeCusto', 'custo', { old: null, new: 7 }).ok).toBe(false);
+    // The near-miss: the same change on the produto document itself IS revertible.
+    expect(
+      isRevertible(null, 'precos', { old: { L1: { valor: 10 } }, new: { L1: { valor: 12 } } }).ok,
+    ).toBe(true);
+  });
+
   it('rejects when the OLD side is the truncation sentinel', () => {
     const result = isRevertible(null, 'precos', {
       old: { [TRUNCATED_VALUE_KEY]: true, _bytes: 999 },

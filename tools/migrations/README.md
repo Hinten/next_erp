@@ -7,7 +7,7 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Thirty-four dated subfolders live under `src/` today — twenty-eight that write
+Thirty-five dated subfolders live under `src/` today — twenty-nine that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`) and six read-only audits (`audit.ts` alone). Most
 carry a runbook beside this file — `telefone-e164.README.md`,
@@ -24,6 +24,18 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `2026-10-li-int-frete` and `2026-10-amazon-int-frete`, each a thin
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
 (`executar.ts`), so the STOP verdict exists once.
+
+Two one-time Mercado Livre tools follow this contract from OUTSIDE this
+package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
+`reparo:uptin` (#2094, runbook `apps/mercado-livre/lib/marketplace/reparo-uptin/README.md`).
+They need the app's token refresh, its link rules and its in-process stock push,
+none of which this package can import. `reparo:uptin` keeps the whole
+contract: `--project` matched against the service account
+(`getAdminFirestoreDoProjeto` in the app's `lib/firebase/admin.ts`), dry-run by
+default, JSONL evidence in the app's `out/`, and a pure planner with tests.
+⚠️ `backfill:int-frete` predates that helper and only pins
+`FIREBASE_PROJECT_ID`, so a service account of another project with access to
+the target would still pass it.
 
 ## The contract
 

@@ -146,7 +146,12 @@ describe('POST enviar-estoque — conta state', () => {
     });
     const res = await POST(post({ integracaoId: CONTA, produtoIds: ['p1'] }));
     expect(res.status).toBe(409);
-    await expect(res.json()).resolves.toMatchObject({ code: 'ML_CONTA_PAUSADA' });
+    await expect(res.json()).resolves.toEqual({
+      code: 'ML_CONTA_PAUSADA',
+      error:
+        'O Mercado Livre limitou as requisições desta conta. Tente novamente em alguns minutos.',
+      pausadoAte: new Date(Math.floor(futuroUs / 1000)).toISOString(),
+    });
     // The whole point of the pre-check: it saves up to 50 pointless ML calls.
     expect(h.enviarEstoqueManual).not.toHaveBeenCalled();
   });

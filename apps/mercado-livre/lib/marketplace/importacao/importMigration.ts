@@ -24,9 +24,6 @@ import {
   MercadoLivreError,
   MercadoLivreHttpError,
   MercadoLivreReauthRequiredError,
-  skuFromAttributes,
-  skuPaiFromAttributes,
-  UPTIN_DESTINATION_TAG,
   UPTIN_PENDING_TAG,
   UPTIN_SOURCE_TAG,
   type MercadoLivreApi,
@@ -35,8 +32,28 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import { naoDocId, refMatchesIntegracao } from '../core/linkRefs';
-import { foldFamilyCategoria, foldFamilyStatus } from '../anuncios/upFamilyStatus';
 import { consultarModeracoes } from '../anuncios/moderacoes';
+import {
+  agruparPorFamilia,
+  destinoUptinConfirmado,
+  familiaEmOutroAnuncio,
+  fonteDuplicada,
+  idDocFamiliaUptin,
+  indexarVariacoesDeOrigem,
+  mapearVariacoesExatas,
+  membroIncompativel,
+  mensagemUptin,
+  montarReciboUptinConcluido,
+  montarVinculoFamiliaUptin,
+  montarVinculoMembroUptin,
+  ownedLegacy,
+  parseUptinReplacements,
+  produtosConsistentes,
+  UPTIN_ITEM_ID,
+  variationId,
+  vendedorConfere,
+  type RecusaUptin,
+} from './uptinVinculos';
 
 export class UptinError extends Error {
   constructor(
@@ -45,6 +62,11 @@ export class UptinError extends Error {
   ) {
     super(message);
   }
+}
+
+/** A shared-rule refusal (`uptinVinculos.ts`) as this handler's error. */
+function recusar(recusa: RecusaUptin): UptinError {
+  return new UptinError(mensagemUptin(recusa));
 }
 
 export interface UptinMigrationDeps {
@@ -69,7 +91,6 @@ export interface UptinSourceLink {
 
 export type UptinOutcome = 'iniciada' | 'pendente' | 'incerta' | 'liberada' | 'concluida';
 
-const itemIdPattern = /^MLB\d+$/;
 const waiting = ESTADO_PUBLICACAO_ML.aguardandoMigracao;
 export const UPTIN_CHECK_DELAY_SECONDS = 300;
 const CONFIRMATION_GRACE_MS = UPTIN_CHECK_DELAY_SECONDS * 1000;
@@ -110,23 +131,6 @@ function sourceVariations(db: Firestore, path: string) {
     .where('produtoMercadoLivreOuterRef', 'in', [path, toOuterRef(path)]);
 }
 
-function ownedLegacy(
-  raw: Record<string, unknown> | undefined,
-  integracaoId: string,
-  itemId: string,
-) {
-  return (
-    raw?.id === itemId &&
-    raw.isUserProductModel !== true &&
-    refMatchesIntegracao(raw.contaOuterRef, integracaoId)
-  );
-}
-
-function variationId(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
-  return typeof value === 'string' && /^[1-9]\d*$/.test(value) ? value : null;
-}
-
 function exactMapping(
   item: MlItem,
   links: readonly DocumentSnapshot[],
@@ -134,38 +138,17 @@ function exactMapping(
   expectedIds?: readonly string[],
 ): Variation[] {
   const ids = expectedIds ?? (item.variations ?? []).map((row) => variationId(row.id));
-  const byId = new Map<string, Variation[]>();
-  for (const snap of links) {
-    const raw = snap.data();
-    const id = variationId(raw?.id);
-    const produtoId = snap.ref.parent.parent?.id;
-    if (
-      id == null ||
-      !produtoId ||
-      raw?.itemId ||
-      (raw?.contaOuterRef != null && !refMatchesIntegracao(raw.contaOuterRef, integracaoId))
-    )
-      continue;
-    const candidates = byId.get(id) ?? [];
-    candidates.push({ id, produtoId, linkDocId: snap.id });
-    byId.set(id, candidates);
-  }
-  if (ids.length === 0 || new Set(ids).size !== ids.length) {
-    throw new UptinError('O Mercado Livre não informou uma lista válida de variações de origem.');
-  }
-  const mapped = ids.map((id) => {
-    const candidates = id == null ? undefined : byId.get(id);
-    if (candidates?.length !== 1) {
-      throw new UptinError(
-        `Vincule a variação ${id ?? 'sem identificador'} a um único produto no ERP.`,
-      );
-    }
-    return candidates[0]!;
-  });
-  if (new Set(mapped.map((row) => row.produtoId)).size !== mapped.length) {
-    throw new UptinError('Há mais de uma variação do anúncio vinculada ao mesmo produto no ERP.');
-  }
-  return mapped;
+  const byId = indexarVariacoesDeOrigem(
+    links.map((snap) => ({
+      docId: snap.id,
+      produtoId: snap.ref.parent.parent?.id,
+      data: snap.data(),
+    })),
+    integracaoId,
+  );
+  const result = mapearVariacoesExatas(ids, byId);
+  if (!result.ok) throw recusar(result.recusa);
+  return result.mapped;
 }
 
 async function verifyProducts(
@@ -179,14 +162,15 @@ async function verifyProducts(
       produtoCollection.docRef(db, {}, id),
     ),
   );
+  const parent = products[0];
   if (
-    !products[0]?.exists ||
-    products[0].data()?.paiId ||
-    products.slice(1).some((snap) => snap.data()?.paiId !== parentId)
+    !produtosConsistentes(
+      parent && { exists: parent.exists, paiId: parent.data()?.paiId },
+      products.slice(1).map((snap) => snap.data()),
+      parentId,
+    )
   ) {
-    throw new UptinError(
-      'Os produtos vinculados às variações mudaram. Revise os vínculos do anúncio.',
-    );
+    throw recusar({ codigo: 'produtos-mudaram' });
   }
 }
 
@@ -201,20 +185,19 @@ async function verifyUniqueSource(
     produtoMercadoLivreLinkCollection.groupQuery(db).where('id', '==', itemId),
   );
   if (
-    matches.docs.some(
-      (doc) =>
-        doc.ref.path !== path && refMatchesIntegracao(doc.data().contaOuterRef, integracaoId),
+    fonteDuplicada(
+      matches.docs.map((doc) => ({ path: doc.ref.path, contaOuterRef: doc.data().contaOuterRef })),
+      path,
+      integracaoId,
     )
   ) {
-    throw new UptinError(
-      'O anúncio de origem tem mais de um vínculo nesta conta. Revise os vínculos no ERP.',
-    );
+    throw recusar({ codigo: 'origem-duplicada' });
   }
 }
 
 function verifySeller(deps: UptinMigrationDeps, itemId: string, item: MlItem) {
-  if (item.id !== itemId || deps.sellerUserId == null || item.seller_id !== deps.sellerUserId) {
-    throw new UptinError('O anúncio não pertence ao vendedor conectado a esta conta.');
+  if (!vendedorConfere(item, itemId, deps.sellerUserId)) {
+    throw recusar({ codigo: 'vendedor-diferente' });
   }
 }
 
@@ -281,7 +264,7 @@ export async function startUptinMigration(
     return handleUptinMigration(deps, itemId, target, item);
   }
   if (
-    !itemIdPattern.test(itemId) ||
+    !UPTIN_ITEM_ID.test(itemId) ||
     item.family_name != null ||
     item.status === 'closed' ||
     !item.variations?.length
@@ -503,29 +486,10 @@ export async function handleUptinMigration(
     return hasMigrationTag || hasReport ? 'pendente' : 'incerta';
   }
 
-  const replacements = new Map<string, string>();
-  const newIds = new Set<string>();
-  for (const row of report.new_items) {
-    const oldId = variationId(row.variation_id);
-    const newId = row.new_item_id;
-    if (
-      oldId == null ||
-      typeof newId !== 'string' ||
-      !itemIdPattern.test(newId) ||
-      newId === itemId ||
-      replacements.has(oldId) ||
-      newIds.has(newId)
-    ) {
-      throw new UptinError(
-        'O Mercado Livre retornou vínculos de migração incompletos ou duplicados.',
-      );
-    }
-    replacements.set(oldId, newId);
-    newIds.add(newId);
-  }
-  if (!newIds.size) throw new UptinError('O Mercado Livre ainda não informou os novos anúncios.');
-
-  const ids = [...newIds];
+  const parsedReport = parseUptinReplacements(report, itemId);
+  if (!parsedReport.ok) throw recusar(parsedReport.recusa);
+  const { replacements } = parsedReport;
+  const ids = parsedReport.newIds;
   const items = new Map<string, MlItem>();
   for (let offset = 0; offset < ids.length; offset += ML_MULTIGET_MAX_IDS) {
     const batch = ids.slice(offset, offset + ML_MULTIGET_MAX_IDS);
@@ -555,19 +519,8 @@ export async function handleUptinMigration(
         );
       }
       const member = result.data;
-      verifySeller(deps, member.id, member);
-      if (
-        !member.family_name ||
-        !member.user_product_id ||
-        !member.status ||
-        !member.tags?.includes(UPTIN_DESTINATION_TAG) ||
-        member.tags.includes(UPTIN_PENDING_TAG) ||
-        (member.family_id != null && !/^\d+$/.test(String(member.family_id)))
-      ) {
-        throw new UptinError(
-          `O Mercado Livre ainda não confirmou a família do anúncio ${member.id}.`,
-        );
-      }
+      const recusa = destinoUptinConfirmado(member, deps.sellerUserId);
+      if (recusa) throw recusar(recusa);
       items.set(member.id, member);
     }
   }
@@ -638,14 +591,7 @@ export async function handleUptinMigration(
     }
     await verifyProducts(tx, db, target.produtoId, mapped);
 
-    const families = new Map<string, { member: MlItem; row: Variation }[]>();
-    for (const row of mapped) {
-      const member = items.get(replacements.get(row.id)!)!;
-      const familyId = String(member.family_id ?? member.id);
-      const members = families.get(familyId) ?? [];
-      members.push({ member, row });
-      families.set(familyId, members);
-    }
+    const families = agruparPorFamilia(mapped, replacements, items);
     const foundMembers = new Map<string, QueryDocumentSnapshot[]>();
     for (let offset = 0; offset < ids.length; offset += ML_MULTIGET_MAX_IDS) {
       const query = variacaoMercadoLivreLinkCollection
@@ -667,22 +613,25 @@ export async function handleUptinMigration(
       );
       const existing = matches[0];
       if (
-        matches.length > 1 ||
-        (existing &&
-          (existing.ref.parent.parent?.id !== target.produtoId ||
-            existing.data().isUserProductModel !== true))
+        familiaEmOutroAnuncio(
+          matches.map((doc) => ({
+            produtoId: doc.ref.parent.parent?.id,
+            isUserProductModel: doc.data().isUserProductModel,
+          })),
+          target.produtoId,
+        )
       ) {
-        throw new UptinError(`A família ${familyId} já está vinculada a outro anúncio no ERP.`);
+        throw recusar({ codigo: 'familia-em-outro-anuncio', familyId });
       }
       const parent =
         existing?.ref ??
         produtoMercadoLivreLinkCollection.docRef(
           db,
           { produtoId: target.produtoId },
-          `100000000000000000${familyId}`,
+          idDocFamiliaUptin(familyId),
         );
       if (!existing && (await tx.get(parent)).exists)
-        throw new UptinError(`Conflito no vínculo da família ${familyId}.`);
+        throw recusar({ codigo: 'conflito-familia', familyId });
       const allMembers = existing ? (await tx.get(sourceVariations(db, parent.path))).docs : [];
       const existingPaths = new Set(allMembers.map((doc) => doc.ref.path));
       const memberWrites = [];
@@ -690,20 +639,22 @@ export async function handleUptinMigration(
         const matches = foundMembers.get(member.id) ?? [];
         const memberLink = matches[0];
         if (
-          matches.length > 1 ||
-          (memberLink &&
-            (!existingPaths.has(memberLink.ref.path) ||
-              (memberLink.data().contaOuterRef != null &&
-                !refMatchesIntegracao(memberLink.data().contaOuterRef, integracaoId)) ||
-              memberLink.ref.parent.parent?.id !== row.produtoId)) ||
-          allMembers.some(
-            (doc) =>
-              doc.ref.parent.parent?.id === row.produtoId && doc.ref.path !== memberLink?.ref.path,
-          )
+          membroIncompativel({
+            matches: matches.map((doc) => ({
+              path: doc.ref.path,
+              produtoId: doc.ref.parent.parent?.id,
+              contaOuterRef: doc.data().contaOuterRef,
+            })),
+            existingPaths,
+            allMembers: allMembers.map((doc) => ({
+              path: doc.ref.path,
+              produtoId: doc.ref.parent.parent?.id,
+            })),
+            produtoId: row.produtoId,
+            integracaoId,
+          })
         ) {
-          throw new UptinError(
-            `O novo anúncio ${member.id} já possui um vínculo incompatível no ERP.`,
-          );
+          throw recusar({ codigo: 'membro-incompativel', itemId: member.id });
         }
         const memberRef =
           memberLink?.ref ??
@@ -713,80 +664,39 @@ export async function handleUptinMigration(
             idLocalMercadoLivre(parent.id, member.id),
           );
         if (!memberLink && (await tx.get(memberRef)).exists)
-          throw new UptinError(`Conflito no vínculo da variação ${member.id}.`);
+          throw recusar({ codigo: 'conflito-membro', itemId: member.id });
         const old = sourceByPath.get(
           variacaoMercadoLivreLinkCollection.docPath({ produtoId: row.produtoId }, row.linkDocId),
         );
         memberWrites.push({
           ref: memberRef,
-          data: {
-            ...old,
-            ...memberLink?.data(),
-            id: null,
-            itemId: member.id,
-            userProductId: member.user_product_id,
-            contaOuterRef: toOuterRef(`integracao/${integracaoId}`),
-            produtoMercadoLivreOuterRef: toOuterRef(parent.path),
-            produtoVariacaoOuterRef: toOuterRef(`produtos/${row.produtoId}`),
-            sku: skuFromAttributes(member.attributes) ?? old?.sku ?? null,
-            skuPaiAtributo: skuPaiFromAttributes(member.attributes) != null,
-            attributes: member.attribute_combinations ?? old?.attributes ?? null,
-            category_id: member.category_id ?? null,
-            status: member.status ?? null,
-            sub_status: member.sub_status ?? null,
-            moderacoes: moderations.get(member.id) ?? null,
-            estado: null,
-            errors: null,
-            causas: null,
-          },
+          data: montarVinculoMembroUptin({
+            old,
+            existente: memberLink?.data(),
+            member,
+            integracaoId,
+            parentPath: parent.path,
+            produtoId: row.produtoId,
+            moderacoes: moderations.get(member.id),
+          }),
         });
       }
       const updated = new Set(memberWrites.map((write) => write.ref.path));
-      const facts = [
-        ...allMembers.filter((doc) => !updated.has(doc.ref.path)).map((doc) => doc.data()),
-        ...memberWrites.map((write) => write.data),
-      ];
-      const folded = foldFamilyStatus(
-        facts.map((fact) => ({
-          status: fact.status ?? null,
-          subStatus: fact.sub_status ?? null,
-          moderacoes: fact.moderacoes ?? null,
-        })),
-      );
-      const category = foldFamilyCategoria(
-        facts.map((fact) => ({
-          status: fact.status ?? null,
-          subStatus: fact.sub_status ?? null,
-          categoria: fact.category_id ?? null,
-        })),
-      );
-      if (!folded)
-        throw new UptinError(
-          `O Mercado Livre ainda não confirmou o estado da família ${familyId}.`,
-        );
-      destinations.push({
-        parent,
-        memberWrites,
-        data: {
-          ...raw,
-          ...existing?.data(),
-          contaOuterRef: toOuterRef(`integracao/${integracaoId}`),
-          id: familyId,
-          title: members[0]!.member.family_name,
-          category_id: category ?? existing?.data().category_id ?? raw.category_id ?? null,
-          isUserProductModel: true,
-          ...(families.size > 1 ? { uptinSomenteMembros: true } : {}),
-          userProductId: null,
-          precoPublicado: null,
-          estado: estadoFromMlStatus(folded.status, folded.subStatus),
-          status: folded.status,
-          sub_status: folded.subStatus,
-          moderacoes: folded.moderacoes,
-          errors: null,
-          causas: null,
-          ultimaModificacao: now,
-        },
+      const family = montarVinculoFamiliaUptin({
+        raw,
+        existente: existing?.data(),
+        integracaoId,
+        familyId,
+        familyName: members[0]!.member.family_name,
+        facts: [
+          ...allMembers.filter((doc) => !updated.has(doc.ref.path)).map((doc) => doc.data()),
+          ...memberWrites.map((write) => write.data),
+        ],
+        dividida: families.size > 1,
+        now,
       });
+      if (!family.ok) throw recusar(family.recusa);
+      destinations.push({ parent, memberWrites, data: family.data });
     }
 
     for (const destination of destinations) {
@@ -799,16 +709,15 @@ export async function handleUptinMigration(
     tx.delete(ref);
     tx.set(
       opRef,
-      operations.parse({
-        ...target,
-        sellerUserId,
-        previousState: null,
-        attempt: claim?.attempt ?? '',
-        claimedAt: claim?.claimedAt ?? now,
-        dispatching: true,
-        completed: true,
-        variations: [],
-      }),
+      operations.parse(
+        montarReciboUptinConcluido({
+          produtoId: target.produtoId,
+          linkDocId: target.linkDocId,
+          sellerUserId,
+          claim,
+          now,
+        }),
+      ),
     );
   });
   return 'concluida';
@@ -822,6 +731,6 @@ export function isUptinTarget(
     !naoDocId(target.produtoId) &&
     !naoDocId(target.linkDocId) &&
     typeof target.itemId === 'string' &&
-    itemIdPattern.test(target.itemId)
+    UPTIN_ITEM_ID.test(target.itemId)
   );
 }

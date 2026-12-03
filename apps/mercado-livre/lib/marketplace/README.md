@@ -26,6 +26,7 @@ cross-theme edges this layout exists to expose. Same convention as
 | [`nfe/`](nfe/)                   | Uploading an approved NF-e to ML.                                                                          |
 | [`frete/`](frete/)               | `int_frete` ⇆ ML conta sync.                                                                               |
 | [`fixtures/`](fixtures/)         | #1342 — capturing raw ML response bodies as fixtures. A diagnostic: imports no theme, imported by none.    |
+| [`reparo-uptin/`](reparo-uptin/) | #2094 — the one-time repair of UPtin links the legacy app left behind, run by `scripts/reparo-uptin.ts`.   |
 
 ## Reading order for a newcomer
 

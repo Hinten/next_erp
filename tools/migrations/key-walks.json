@@ -190,6 +190,16 @@
       "collection": "prodshopee",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-cce-cartacorrecao", "collection": "cce", "scope": "COLLECTION_GROUP" }
+    { "script": "2026-12-cce-cartacorrecao", "collection": "cce", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-historico-preco-custo-legado",
+      "collection": "historicoDePrecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-historico-preco-custo-legado",
+      "collection": "historicoDeCusto",
+      "scope": "COLLECTION_GROUP"
+    }
   ]
 }
