@@ -317,7 +317,7 @@ interface LeituraDeCandidato {
   singular: number;
 }
 
-/** What ml-pedido-pago reads per candidate before deciding (`lerPagamentos`). */
+/** What ml-pedido-pago read per candidate until it moved to collection-group walks. */
 async function lerCandidato(db: Firestore, id: string): Promise<LeituraDeCandidato> {
   const ref = db.collection(COLECAO).doc(id);
   const t0 = performance.now();
