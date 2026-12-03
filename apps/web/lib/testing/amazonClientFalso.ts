@@ -27,6 +27,7 @@ export function amazonClientFalso(metodos: Partial<AmazonClient> = {}): AmazonCl
     atualizarPrecos: naoEsperado('atualizarPrecos'),
     statusAtualizacaoPrecos: naoEsperado('statusAtualizacaoPrecos'),
     cancelarAtualizacaoPrecos: naoEsperado('cancelarAtualizacaoPrecos'),
+    enviarNfe: naoEsperado('enviarNfe'),
   };
   return { ...base, ...metodos };
 }

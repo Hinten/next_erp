@@ -6,10 +6,8 @@ name: E2E — Emulator (callables + triggers)
 # validated in CI without a staging deploy. Covers `aplicarEstoque` (estoque tab),
 # `reconciliarPagamentoPedido` (pedido Pagamentos tab, #308) and the produto triggers.
 #
-# Deliberately scoped: these specs run here because they depend on Cloud Functions
-# that are only live once a human deploys them. Every other e2e spec still runs
-# against staging (CLAUDE.md's "app/e2e on staging" decision holds). This lane
-# is OFFLINE — it needs no Firebase secrets, so it also runs on fork PRs.
+# This credential-free lane also runs on fork PRs. Cadastros runs the same
+# emulators in a separate job, and Vendas runs against staging.
 #
 # Machinery mirrors ci-storage.yml (JDK + firebase-tools + emulators:exec) and
 # e2e-reusable.yml (Playwright container + production build + Playwright

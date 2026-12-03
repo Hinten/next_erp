@@ -146,6 +146,13 @@
       "scope": "COLLECTION"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-li-pagamento-chave", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-li-pagamento-chave",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-acesso-legado", "collection": "user", "scope": "COLLECTION" },
     { "script": "2026-12-frete-modalidade-audit", "collection": "pedidos", "scope": "COLLECTION" },
     {
       "script": "2026-12-frete-modalidade-audit",
@@ -215,6 +222,7 @@
       "script": "2026-12-historico-preco-custo-legado",
       "collection": "historicoDeCusto",
       "scope": "COLLECTION_GROUP"
-    }
+    },
+    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" }
   ]
 }

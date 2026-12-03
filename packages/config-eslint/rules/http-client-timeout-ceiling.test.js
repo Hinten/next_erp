@@ -70,6 +70,13 @@ const LINHAS = [
     constante: 'PRAZO_ETIQUETA_AMAZON_MS',
     backend: 'apps/amazon',
   },
+  // The Amazon NF-e re-drive (step 21): a second unnamed enqueue inside Amazon's
+  // read-after-write lag most likely submits the note again.
+  {
+    cliente: 'apps/web/lib/amazon/client.ts',
+    constante: 'PRAZO_REENVIO_NFE_AMAZON_MS',
+    backend: 'apps/amazon',
+  },
 ];
 
 /**

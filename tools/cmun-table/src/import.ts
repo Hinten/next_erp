@@ -23,10 +23,10 @@ import { type CmunDumpRow, formatGapReport, validateDump } from './validate';
  * `run` is required: bare `import` is pnpm's built-in lockfile importer, which
  * pnpm resolves before this package's `import` script.
  *
- * **Production almost certainly does not need this.** The legacy Flutter app
- * already writes `CMUN` there, and this port deliberately reuses that exact
- * collection — so the import exists to seed *other* projects (staging, a fresh
- * environment) from a production dump.
+ * **Production needs this too.** The legacy table lives in the legacy AUTH
+ * project (the Flutter `[DEFAULT]` app), not in the tenant project ADR 0013
+ * exports, so the migrated corpus arrives without it. One kept dump seeds
+ * staging and, in the migration window, the new production (README).
  *
  * Idempotent: the doc id is derived from `cepInicial` (`cmunDocId`), so a
  * re-run overwrites rather than duplicates. The legacy seeder used Firestore
@@ -59,7 +59,8 @@ function newestDump(): string {
   if (!newest) {
     throw new Error(
       `Nenhum dump encontrado em ${dir}. Rode primeiro: ` +
-        'pnpm --filter @delfrance/cmun-table dump --project <prod-project-id>',
+        'pnpm --filter @delfrance/cmun-table dump --project <legacy-auth-project-id> ' +
+        "(com FIREBASE_DATABASE_ID='(default)'), ou passe --in <arquivo>",
     );
   }
   return resolve(dir, newest);
