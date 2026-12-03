@@ -10,9 +10,15 @@
 import { z } from 'zod';
 import {
   CAMPOS_DIMENSOES_KIT,
-  type CampoDimensoesKit,
+  chaveComposicao,
+  lerValoresRollup,
   type ComponentesKit,
+  type ValoresRollup,
 } from '@delfrance/schemas';
+
+// The read and composition rules live in `@delfrance/schemas` since #1192: the
+// kit backfill in `tools/migrations` must compute exactly what this task does.
+export { chaveComposicao, lerValoresRollup, type ValoresRollup };
 
 /**
  * The produto fields the rollup DERIVES, and therefore also the exact fields
@@ -21,9 +27,6 @@ import {
  * free, instead of being written by the rollup but never triggering it.
  */
 export const CAMPOS_ROLLUP_KIT = CAMPOS_DIMENSOES_KIT;
-
-/** A produto's five rollup-relevant values, as read off a raw Firestore doc. */
-export type ValoresRollup = Record<CampoDimensoesKit, number | null>;
 
 const numeroOuNulo = z.number().nullable().catch(null);
 
@@ -88,34 +91,6 @@ export const kitRollupPayloadSchema = z.object({
 });
 
 export type KitRollupPayload = z.infer<typeof kitRollupPayloadSchema>;
-
-/**
- * A canonical key for a component map: sorted `id:quantidade` pairs.
- *
- * Two jobs. In the worker it collapses a page into a handful of `dimensoesDoKit`
- * calls — ADR 0014's decisive number is that thousands of kits share the SAME
- * components. In {@link planejarRollupKit} it answers "did this write change the
- * kit's COMPOSITION", which a reference comparison cannot: `before` and `after`
- * are freshly parsed objects on every delivery, so `before.componentesKit !==
- * after.componentesKit` is ALWAYS true and would make the gate fire on our own
- * rollup writes.
- */
-export function chaveComposicao(componentes: ComponentesKit | null | undefined): string {
-  return Object.entries(componentes ?? {})
-    .map(([id, kit]) => `${id}:${kit.quantidade}`)
-    .sort()
-    .join('|');
-}
-
-/** Read the five rollup values off a raw produto document. */
-export function lerValoresRollup(data: Record<string, unknown> | undefined): ValoresRollup {
-  const out = {} as ValoresRollup;
-  for (const campo of CAMPOS_ROLLUP_KIT) {
-    const raw = data?.[campo];
-    out[campo] = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-  }
-  return out;
-}
 
 /** Whether any of the five rollup fields differs between two produto states. */
 export function valoresRollupDiferem(

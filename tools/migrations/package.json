@@ -30,6 +30,7 @@
     "migrate:filial-inicio-atividade": "dotenv -e ../../.env.local -- tsx src/2026-12-filial-inicio-atividade/migrate.ts",
     "migrate:historico-estoque-v2": "dotenv -e ../../.env.local -- tsx src/2026-08-historico-estoque-v2/migrate.ts",
     "migrate:historico-preco-custo-legado": "dotenv -e ../../.env.local -- tsx src/2026-12-historico-preco-custo-legado/migrate.ts",
+    "migrate:kit-dimensoes": "dotenv -e ../../.env.local -- tsx src/2026-12-kit-dimensoes/migrate.ts",
     "migrate:legacy-mirror-replay": "dotenv -e ../../.env.local -- tsx src/2026-12-legacy-mirror-replay/migrate.ts",
     "migrate:li-int-frete": "dotenv -e ../../.env.local -- tsx src/2026-10-li-int-frete/backfill.ts",
     "migrate:li-integracoes-com-produto": "dotenv -e ../../.env.local -- tsx src/2026-11-li-integracoes-com-produto/migrate.ts",
