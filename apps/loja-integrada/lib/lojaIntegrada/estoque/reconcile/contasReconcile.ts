@@ -34,7 +34,8 @@
  *    was inactive, or had none, at the take). A conta CREATED during the run and never written
  *    since is not one: the arm never fires on a create, and the next night bootstraps it. The
  *    listing reads only `integracao`, and only the suspects are read again by id (for their
- *    stamps): in the steady state the release costs ONE query.
+ *    stamps): in the steady state the release costs ONE query. A release whose run still carries
+ *    price shares this ONE listing with the tabela check (`contasPrecoReconcile.ts`).
  *
  * Between the release's listing and its commit no arm run can slip in: the reads queue dispatches
  * one task at a time (`filaLeitura.ts`, `maxConcurrentDispatches: 1`), so the arm's task runs only
@@ -47,7 +48,7 @@ import { integracaoCollection } from '@delfrance/data/admin/collections';
 import { INTEGRACAO_TIPO, depositoDaContaLi } from '@delfrance/schemas';
 
 import { agoraUsDe, relogioDoDocumentoUs } from '../../avisos/avisos';
-import { listarContasLojaIntegrada } from '../../core/contas';
+import { type ContasLojaIntegrada, listarContasLojaIntegrada } from '../../core/contas';
 
 /** The run counter that remembers a depósito change asking for a new run (module header), in µs. */
 export const CONTADOR_DEPOSITO_MUDOU_LI = 'depositoMudouEmUs';
@@ -163,9 +164,11 @@ export async function revisaoDeDepositoNaLiberacaoLi(
   args: {
     readonly fixados: ReadonlyMap<string, string>;
     readonly runIniciadoEmMs: number;
+    /** The release's one listing, shared with the tabela check; default: list now. */
+    readonly listar?: () => Promise<ContasLojaIntegrada>;
   },
 ): Promise<number> {
-  const { contas } = await listarContasLojaIntegrada(db);
+  const { contas } = await (args.listar ?? (() => listarContasLojaIntegrada(db)))();
   const suspeitas = contas
     .filter(
       (c) => c.ativo && c.depositoId !== null && args.fixados.get(c.integracaoId) !== c.depositoId,

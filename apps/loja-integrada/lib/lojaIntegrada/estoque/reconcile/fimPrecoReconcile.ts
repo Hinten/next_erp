@@ -35,9 +35,11 @@
  * The two `lojaIntegradaPrecoParado` rows are one per (conta, motivo): the key's entity and
  * `params.motivo` are the motivo. On a drain night (a bulk price drain under way, valve exactly
  * `on`) the queue phase decides the drain BEFORE its gate for every conta but the run's requested
- * one, so such a conta ends with `drenagem` 1 and no gate weighed, and both its rows stay
- * untouched: a bootstrap's drain never raises nor reopens a divergence. The run's requested conta,
- * which the gate never weighs, resolves an open divergence row.
+ * one and, since PR 13-f4, one re-pointed since its previous end (`filaPrecoReconcile.ts`, step
+ * 4). So a DRAINED conta ends with `drenagem` 1 and no gate weighed, and both its rows stay
+ * untouched: a bootstrap's drain never raises nor reopens a divergence of a drained conta. An
+ * exempt conta is weighed (`drenagem` 0) and decides both rows here like any night. The run's
+ * requested conta, which the gate never weighs, resolves an open divergence row.
  *
  * A store read that did not finish — the read switch off, the conta parked or refused, a second
  * lone id refused, a full root, the 429 limit, the queue's last attempt, no reader bound — leaves

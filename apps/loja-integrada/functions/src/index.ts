@@ -116,6 +116,12 @@ import { getDb } from './lib/admin';
  * parent read for a child or ONE family query per concerned conta for a root. It
  * enqueues named price tasks, writes nothing and makes no Loja Integrada call.
  *
+ * Master plan step 13 (PR 13-f4) gives the conta trigger its tabela arm
+ * (`preco/gatilhoTabelaPrecoLi.ts`): an UPDATE re-pointing an active Loja
+ * Integrada conta with a depósito at other price tabelas enqueues ONE full
+ * reconcile run at once, zero reads, whenever the price valve is not `off` (a
+ * write that also moves the depósito is the depósito arm's alone).
+ *
  * Every export below is a Cloud Function name, and the names are unique across
  * codebases (`functions-export-names.test.js`): keep the exports explicit and
  * named, never a wildcard. `index.test.ts` pins every trigger's options and

@@ -623,7 +623,7 @@ const RAIZ_DO_PRODUTOR_DE_ESTOQUE = 'functions/src/agendadorEstoque.ts';
 
 /**
  * The READS queue's producer root (`functions/src/agendador.ts`), a LEAF of the reconcile's
- * schedule and depósito-arm walk for the same reason: it binds the reads pipeline's queue, and
+ * schedule and conta-arms walk for the same reason: it binds the reads pipeline's queue, and
  * walking into it would put the whole reads queue in a closure that enqueues one task.
  */
 const RAIZ_DO_PRODUTOR_DE_LEITURA = 'functions/src/agendador.ts';
@@ -650,15 +650,16 @@ const RAIZ_DO_PRODUTOR_DE_PRECO = 'functions/src/agendadorPreco.ts';
 const MODULOS_FORA_DO_GATILHO_DE_PRECO = ['lib/lojaIntegrada/preco/processarPreco.ts'];
 
 /**
- * The reconcile's NIGHTLY START and its DEPÓSITO-CHANGE arm (step 12, PR 12-g), and the conta
- * trigger that carries the arm: each enqueues ONE reads-queue task and reads nothing, so none may
- * reach what a Loja Integrada call needs — walked with the stock trigger's rules, both producer
- * roots leaves.
+ * The reconcile's NIGHTLY START, its DEPÓSITO-CHANGE arm (step 12, PR 12-g) and its TABELA arm
+ * (step 13, PR 13-f4), and the conta trigger that carries both arms: each enqueues ONE reads-queue
+ * task and reads nothing, so none may reach what a Loja Integrada call needs — walked with the
+ * stock trigger's rules, both producer roots leaves.
  */
 const CAMINHO_DO_INICIO_DO_RECONCILE = [
   'functions/src/reconciliarEstoque.ts',
   'lib/lojaIntegrada/estoque/reconcile/agendamentoReconcile.ts',
   'lib/lojaIntegrada/estoque/reconcile/gatilhoDepositoLi.ts',
+  'lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi.ts',
   'functions/src/onIntegracaoLojaIntegradaChanged.ts',
 ] as const;
 
@@ -1610,17 +1611,25 @@ describe('lib/lojaIntegrada layout', () => {
   );
 
   it(
-    'the reconcile’s nightly start and depósito-change arm (step 12, PR 12-g) call NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch',
+    'the reconcile’s nightly start, depósito-change and tabela arms (steps 12 and 13, PRs 12-g and 13-f4) call NOTHING outside the ERP and read no credential: no context, park, pacer, write engine, send run, credential module or conta listing, no client named, no fetch',
     { timeout: 30_000 },
     () => {
       const folhas = [RAIZ_DO_PRODUTOR_DE_ESTOQUE, RAIZ_DO_PRODUTOR_DE_LEITURA];
       for (const entrada of CAMINHO_DO_INICIO_DO_RECONCILE) {
         expect(lerDoApp(entrada), entrada).not.toBeNull();
       }
-      expect(violacoesDoGatilhoDeEstoque(CAMINHO_DO_INICIO_DO_RECONCILE, lerDoApp, folhas)).toEqual(
-        [],
-      );
-      // Anti-vacuity: the walk entered the valve, the reads producer's pure module and its root.
+      // The start and the arms only enqueue, so none may load the credential either: the operator
+      // routes' ban on top of the trigger's rules.
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          CAMINHO_DO_INICIO_DO_RECONCILE,
+          lerDoApp,
+          folhas,
+          MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE,
+        ),
+      ).toEqual([]);
+      // Anti-vacuity: the walk entered the valve, the reads producer's pure module and its root,
+      // and the tabela arm's folds.
       const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
       const fecho = fechoDeImportacoes(
         CAMINHO_DO_INICIO_DO_RECONCILE,
@@ -1632,6 +1641,7 @@ describe('lib/lojaIntegrada layout', () => {
           ...CAMINHO_DO_INICIO_DO_RECONCILE,
           'lib/lojaIntegrada/core/valvulas.ts',
           'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
+          'lib/lojaIntegrada/preco/tabelasLi.ts',
           RAIZ_DO_PRODUTOR_DE_LEITURA,
         ]),
       );
@@ -1643,6 +1653,16 @@ describe('lib/lojaIntegrada layout', () => {
           folhas,
         ).length,
       ).toBeGreaterThan(0);
+      // And the credential ban bites: the release's tabela check lists the contas through
+      // `core/contas.ts`, so an arm that took its folds from there would go red.
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          ['lib/lojaIntegrada/estoque/reconcile/contasPrecoReconcile.ts'],
+          lerDoApp,
+          folhas,
+          MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE,
+        ),
+      ).toContain('reaches lib/lojaIntegrada/core/contas.ts');
     },
   );
 
