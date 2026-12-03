@@ -204,7 +204,10 @@ describe('onIntegracaoLojaIntegradaChanged — the TABELA arm (master plan step 
 
     expect(core.reconciliar).toHaveBeenCalledExactlyOnceWith(DB, CONTA_ID);
     expect(reconcile.enfileirados).toEqual([tarefa(EXECUCAO_TABELA)]);
-    expect(info.mock.calls.map((c) => c[0])).toEqual([LINHA_FRETE, LINHA_TABELA]);
+    expect(info.mock.calls.map((c: readonly unknown[]) => c[0])).toEqual([
+      LINHA_FRETE,
+      LINHA_TABELA,
+    ]);
   });
 
   it('a transient enqueue failure of the tabela arm propagates to the Eventarc retry, the SAME object (the name keeps the retry idempotent)', async () => {
