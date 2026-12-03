@@ -6,7 +6,9 @@
  * (`tabela-mudou`), so its new sends repeat nothing and queue behind the slot's reservation. The
  * mass gate still applies, the requested conta is never drained anyway, and `dry-run` neither
  * drains nor exempts. Near-misses on both sides: the same folded pair drains; one field off does
- * not; no previous end, and a previous end of THIS run (read as none), drain as in PR 13-f3.
+ * not; no previous end, and a previous end of THIS run (read as none), drain as in PR 13-f3. A
+ * run start that failed CLOSED counts as a drain night for the exemption too, and the summary's
+ * `drenagemDispensada` appears only on a drain night.
  *
  * ⚠️ The no-end residual is pinned as built: an exempting run that ended WITHOUT the conta's price
  * end leaves the OLD tabelas as the previous end, so a same-day re-run is exempt again and its
@@ -17,6 +19,7 @@
  * tabelas and keys only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import {
   type CandidatoPrecoLi,
   type EnviadoPrecoLi,
@@ -33,7 +36,7 @@ import {
   VALVULA_ENV_LI,
   lerValvula,
 } from '../../core/valvulas';
-import { FakeDb, asDb, increment } from '../../testing/fakeDb';
+import { FakeDb, asDb, grpc, increment } from '../../testing/fakeDb';
 import {
   type ContaNaFilaPrecoSemeada,
   filaPrecoGravadora,
@@ -145,10 +148,15 @@ async function noite(o: {
   readonly slot?: number;
   readonly pedido?: PrecoSolicitadoTarefaReconcileLi | null;
   readonly run?: Record<string, number>;
+  /** The queue's attempt (default 0). */
+  readonly tentativa?: number;
+  /** Run on the seeded fake before the phase starts (a scripted read failure). */
+  readonly preparar?: (fake: FakeDb) => void;
 }): Promise<Noite> {
   const fake = new FakeDb();
   semearNaFilaPrecoLi(fake, { contas: o.contas });
   if (o.slot !== undefined) fake.seed(SLOT_PRECO, { proximoSlotMs: o.slot });
+  o.preparar?.(fake);
   const ids = o.contas.map((c) => c.contaId);
   const estados = await carregarEstadosPrecoLi(
     asDb(fake),
@@ -166,7 +174,7 @@ async function noite(o: {
       db: asDb(fake),
       deps: {
         agoraMs: () => AGORA_RECONCILE_MS,
-        tentativa: 0,
+        tentativa: o.tentativa ?? 0,
         logger: log.logger,
         agendadorPreco: () => fila.agendador,
       },
@@ -336,6 +344,77 @@ describe('a drain night: the conta drains as in PR 13-f3', () => {
       ],
       slot: SLOT_ADIANTE,
     });
+    expect(n.estado('conta-um').contador(F.drenagem)).toBe(1);
+    expect(n.fila.tentativas).toEqual([]);
+    expect(resumo(n, 'conta-um')).not.toHaveProperty('drenagemDispensada');
+  });
+});
+
+describe('`drenagemDispensada` is reported only where a drain was dispensed', () => {
+  it.each<[string, boolean]>([
+    ['a night with NO drain (no slot ahead) ⇒ enqueued, no `drenagemDispensada` key', false],
+    ['⚠️ NEAR-MISS: the slot ahead (a drain night) ⇒ enqueued, `drenagemDispensada`', true],
+  ])('a re-pointed conta under `on`, %s', async (_caso, comDrenagem) => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
+      ],
+      ...(comDrenagem ? { slot: SLOT_ADIANTE } : {}),
+    });
+    expect(n.run[CONTADOR_DRENAGEM_PRECO_LI] ?? 0).toBe(comDrenagem ? 1 : 0);
+    expect(n.estado('conta-um').contador(F.drenagem)).toBe(0);
+    expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
+    const meta = resumo(n, 'conta-um');
+    if (comDrenagem) expect(meta).toMatchObject({ drenagemDispensada: true });
+    else expect(meta).not.toHaveProperty('drenagemDispensada');
+  });
+});
+
+describe('a run start that failed CLOSED is a drain night for the exemption too', () => {
+  const ULTIMA = TASK_MAX_ATTEMPTS - 1;
+  const linhaDoSlot = (n: Noite) =>
+    n.log.linhas.filter((l) => l.msg.includes('tentativas esgotadas ao ler o slot de preço'));
+
+  it('the slot read exhausted on the LAST attempt, a re-pointed conta: read as a drain, the conta exempt and enqueued (its batch reserves by its own read)', async () => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
+      ],
+      tentativa: ULTIMA,
+      preparar: (fake) => fake.falharProximaLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE')),
+    });
+    expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
+    expect(linhaDoSlot(n).map((l) => l.nivel)).toEqual(['error']);
+    const e = n.estado('conta-um');
+    expect(e.contador(F.drenagem)).toBe(0);
+    expect(e.contador('tentativasEsgotadas')).toBe(0);
+    expect(enviadasDe(n, 'conta-um')).toHaveLength(2);
+    expect(resumo(n, 'conta-um')).toMatchObject({ drenagemDispensada: true });
+  });
+
+  it('⚠️ the slot still unreadable at the batch: the exempt conta ends `tentativasEsgotadas`, nothing sent', async () => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 2, { tabelas: par(NORMAL_OUTRA), fimAnterior: fimDe(par(NORMAL)) }),
+      ],
+      tentativa: ULTIMA,
+      preparar: (fake) => fake.falharLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE')),
+    });
+    expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
+    const e = n.estado('conta-um');
+    expect(e.contador(F.drenagem)).toBe(0);
+    expect(e.contador('tentativasEsgotadas')).toBe(1);
+    expect(e.contador(F.naoEnfileirados)).toBe(2);
+    expect(n.fila.tentativas).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: the same failed start, the conta at its previous tabelas ⇒ drained, nothing enqueued', async () => {
+    const n = await noite({
+      contas: [conta('conta-um', 2, { tabelas: par(NORMAL), fimAnterior: fimDe(par(NORMAL)) })],
+      tentativa: ULTIMA,
+      preparar: (fake) => fake.falharProximaLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE')),
+    });
+    expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
     expect(n.estado('conta-um').contador(F.drenagem)).toBe(1);
     expect(n.fila.tentativas).toEqual([]);
     expect(resumo(n, 'conta-um')).not.toHaveProperty('drenagemDispensada');
