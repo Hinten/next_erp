@@ -526,9 +526,11 @@ operator needs:
     the queue's last attempt it shows as `tentativas-esgotadas`;
   - `tentativas-esgotadas` and `arma-preco-falhou` with `fase: 'fila-preco'`.
 
-  WARNINGs worth reading: `conta mudou durante a execução` (a conta gone,
-  inactive or re-pointed at other tabelas during the run sends nothing that
-  night) and the closed sweep-only valve (below).
+  WARNINGs worth reading: `conta mudou durante a execução` (a conta gone or
+  inactive during the run sends nothing that night; one re-pointed at other
+  tabelas sends nothing from this run, and the release asks ONE
+  `estoque-reconcile-retabela-<µs>` run for it) and the closed sweep-only valve
+  (below).
 
 - **A crashed chain** holds the lease (`reconcileEstoqueLojaIntegrada/atual`,
   `emExecucaoAteMs`) for at most an hour past its last write; the next run takes it
@@ -585,10 +587,12 @@ operator needs:
   A write that also moves the depósito starts only the depósito arm's run, which
   carries the price arm. While a run holds the lease the arm's run is refused (one
   INFO line); the running chain catches the re-point itself — under the exact
-  `on` its price queue phase sends nothing for that conta, and at its release, in
-  every mode, it checks the contas' tabelas on the depósito check's own listing
-  and enqueues ONE `estoque-reconcile-retabela-<µs>` after the release, unless a
-  `redeposito` run is due (that one wins: never two re-runs from one release). A
+  `on` its price queue phase sends nothing for that conta, and at its release,
+  while it still carries price (`dry-run` or `on`), it checks the contas' tabelas
+  on the release's one conta listing (the depósito check's when the run carries
+  stock) and enqueues ONE `estoque-reconcile-retabela-<µs>` after the release,
+  unless a `redeposito` run is due (that one wins: never two re-runs from one
+  release). A
   run whose price arm was dropped or abandoned asks for none. On a drain night
   (price `on`, an earlier run's price sends still ahead on `slot-preco`) a conta
   re-pointed since its previous price end is NOT drained: its new sends queue

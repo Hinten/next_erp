@@ -1038,8 +1038,9 @@ re-pointed since its previous end, section 17) — the run counter `drenagemPrec
 Then the slice ENDS, one extra slice per `on` night: the end-of-slice checkpoint stores the decision
 before this run reserves anything, so a retry after a lost later checkpoint never reads this run's
 own reservation as a drain. That read failing on the queue's LAST attempt fails CLOSED:
-`drenagemPreco` and ONE ERROR, nothing nightly enqueued. A run whose every priced conta is skipped
-reads no slot. Under `dry-run`: no read and no hand-off.
+`drenagemPreco` and ONE ERROR, read as a drain — nothing nightly enqueued but for the contas a
+drain lets through (the requested one, and since PR 13-f4 a re-pointed one, section 17). A run
+whose every priced conta is skipped reads no slot. Under `dry-run`: no read and no hand-off.
 
 ### The conta start (every valve mode)
 
@@ -1359,7 +1360,7 @@ The running chain catches a re-point itself, whatever refused the arm's run:
 
 - under exact `on` with no drain, the queue phase's conta re-read blocks the conta's candidates
   (`candidatosBloqueados`) and records `tabelaMudouEmUs` (section 16, step 5);
-- in every valve mode, the release check records it (below);
+- at `dry-run` and `on` alike, the release check records it (below);
 - after the release, ONE `estoque-reconcile-retabela-<µs>`.
 
 Sends already queued under the old tabelas are dropped by the send run (`tabela-mudou`). Worst
@@ -1409,11 +1410,16 @@ mass gate and the batches, its INFO line saying `drenagemDispensada: true`.
 
 The drain exists so a same-day re-run does not repeat sends still queued on `slot-preco`; a
 re-pointed conta's queued sends name its OLD tabelas, and the send run drops them, so its new sends
-double nothing and queue behind the slot's reservation. Without the exemption a `tabela` or
-`retabela` run — which almost always follows a nightly, and so meets a drain — would do nothing
-for the very conta it exists for. A conta with NO previous end stays drained: its first pricing is
-the nightly's. The mass gate, the canary, the horizon and the origin stay: a broad re-point is
-stopped by the gate, and raises Parado under `on`, until the operator asks for that conta.
+double nothing and queue behind the slot's reservation. That holds whatever the slot says, so a run
+start that failed CLOSED (its slot read exhausted on the last attempt, read as a drain) exempts the
+conta too; its batches then reserve on the slot by their own read, and a slot still unreadable there
+ends the conta `tentativasEsgotadas` with nothing sent. `drenagemDispensada` is reported only on a
+drain night: on a night with no drain the re-pointed conta goes on like any other. Without the
+exemption a `tabela` or `retabela` run — which almost always follows a nightly, and so meets a drain
+— would do nothing for the very conta it exists for. A conta with NO previous end stays drained: its
+first pricing is the nightly's. The mass gate, the canary, the horizon and the origin stay: a broad
+re-point is stopped by the gate, and raises Parado under `on`, until the operator asks for that
+conta.
 
 ### `dry-run`
 
@@ -1437,8 +1443,11 @@ drain off exact `on`, so the exemption is moot.
 - **Per burst of re-points:** at most two full runs — the arm's, plus one `retabela` when a later
   re-point lands after that run's take. Every further re-point inside a run folds into its single
   `retabela`.
-- **The drain exemption:** 0 extra reads; the old tabelas' tail already queued is dropped by the
-  send run, one conta read past the cache each, the existing cost.
+- **The drain exemption:** its decision reads nothing (state already loaded). An exempt conta that
+  passes the gate pays its normal queue phase: the per-slice conta re-read (one `getAll` over the
+  run's contas, shared), its batches' slot reservations and enqueues — a nightly's cost for that
+  conta. The old tabelas' tail already queued is dropped by the send run, one conta read past the
+  cache each.
 
 ### Persistence (root `CLAUDE.md` rule 7)
 
@@ -1475,8 +1484,12 @@ call.
 
 ### Residuals
 
-- An A→B→A within one run (the queue phase drops, then the release sees the tabelas the run
-  fixed) asks for nothing and waits for the next nightly, as before this PR.
+- An A→B→A within one run: under exact `on`, when the queue phase's re-read saw B, its stored
+  stamp still asks ONE `retabela` (a max the release's empty check cannot lower). That run fixes A,
+  as the previous end did, so it is not exempt: on a drain night it is drained and the conta's
+  prices wait for the next nightly (load only, never a wrong price); on a night with no drain it
+  sends what the first run blocked. When the queue phase never saw B (the whole bounce before its
+  re-read or after it), or off exact `on`, nothing is asked and the next nightly covers the conta.
 - An A→B→A across re-runs inside one slot horizon can double that conta's sends: the same
   targets, so load, never a wrong price.
 - An exempting run that ends WITHOUT the conta's price end (a lease left to expire, a takeover, the

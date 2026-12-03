@@ -423,9 +423,11 @@ block.
 | `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` | the clear's forma (section 3): unset = `nulo`. Unreadable, it also keeps the price arm out of every nightly run (ONE ERROR, section 17)                                                                                                                                                                  |
 | `LOJA_INTEGRADA_TASKS_DISABLED`    | exactly `1` closes the producer: the trigger logs one WARNING and skips the event's enqueues; a drift follow-up is one WARNING, the write stands; the nightly's queue phase drops the rest of a conta's list with one WARNING                                                                            |
 
-Since PR 13-f4 the conta trigger's tabela arm reads the price valve and the clear's forma ONLY —
-never the stock valve, the canary or the read switch (section 20): set to `dry-run`, a re-point
-starts a full run that sends nothing.
+Since PR 13-f4 the conta trigger's tabela arm decides on the price valve and the clear's forma
+alone — never the stock valve, the canary or the read switch (section 20); its one enqueue goes
+through the reads-queue producer root, so `LOJA_INTEGRADA_TASKS_DISABLED=1` turns it into ONE
+WARNING (and a release's `retabela` re-run too). Set to `dry-run`, a re-point starts a full run
+that sends nothing.
 
 The App Hosting backend reads none of the price variables yet; the operator's routes (a later PR)
 will, and both surfaces are then set alike.
@@ -743,12 +745,15 @@ seeded produtos and no token saved:
   or `dry-run` night restarts its candidates' counts; a trashed linked child keeps its price row,
   so it can be a candidate — its send run skips on `removido`, and it is held `nao-converge` on the
   third consecutive `on` run (a Parado row; a same-day run that does not drain counts, so it can be
-  the second night) until its key changes; a conta re-pointed at other tabelas during the
-  run sends nothing that night. ⚠️ A same-day RE-RUN that meets the nightly's sends still ahead on
-  `slot-preco` (the depósito re-run, a depósito-arm run, "Atualizar preços" once its route lands)
-  drains and drops the memory rows of the candidates the nightly just sent, so the next nightly
-  counts them `n: 1` again and nothing is held while such re-runs recur (the schema's contract read
-  literally; an open point for the owner, `../estoque/reconcile/README.md`, section 16).
+  the second night) until its key changes; a conta re-pointed at other tabelas during the run
+  sends nothing from this run's queue phase, and the release asks ONE `retabela` run for it, or
+  the `redeposito` one, which wins (section 20). ⚠️ A same-day RE-RUN that meets the nightly's
+  sends still ahead on `slot-preco` (the depósito re-run, a depósito-arm, tabela-arm or `retabela`
+  run, "Atualizar preços" once its route lands) drains and drops the memory rows of the candidates
+  the nightly just sent, so the next nightly counts them `n: 1` again and nothing is held while
+  such re-runs recur (the schema's contract read literally; an open point for the owner,
+  `../estoque/reconcile/README.md`, section 16). A conta re-pointed since its previous price end
+  is exempt from that drain (section 20).
 - ⚠️ Under any price valve but exactly `on` (the decided `dry-run` included), nothing re-covers a
   missed event — a task dropped after three 429/5xx attempts, a period with the valve off, the cases
   above — except the produto's next event: only the `on` nightly's queue phase does (section 19).
@@ -971,8 +976,9 @@ for the next night. The design in depth is
   ⇒ ONE named full run `estoque-reconcile-tabela-<µs of the write>` on the reads queue. Zero
   reads, no write.
 - **During a run** the arm's run is refused `ocupado`; the running chain blocks the conta's sends
-  under exact `on`, its release records the re-point in every valve mode, and after the release
-  ONE `estoque-reconcile-retabela-<µs>` follows — never beside a depósito re-run, which wins.
+  under exact `on`, its release records the re-point at `dry-run` and `on` alike, and after the
+  release ONE `estoque-reconcile-retabela-<µs>` follows — never beside a depósito re-run, which
+  wins.
 - **The drain.** A conta re-pointed since its previous price end is not drained: its old queued
   sends are dropped by the send run (`tabela-mudou`), so its new ones double nothing. The mass
   gate, the canary and the horizon still apply.

@@ -1154,8 +1154,8 @@ package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never
 - The conta trigger `functions/src/onIntegracaoLojaIntegradaChanged.ts` (the codebase's first
   Firestore trigger) runs that binding: `deveReconciliar(before, after)` as a zero-read cost
   filter, then `reconciliarIntFreteDaConta(getDb(), id)` — rule 7 class A inside the core, no
-  event clock. Three arms: the freight doc, the depósito arm (12-g) and the tabela arm (13-f4), each
-  enqueuing ONE full reconcile ("Stock sync" above; `estoque/reconcile/README.md`); logs the id and the action with field names, never `nome` or a
+  event clock. Three arms: the freight doc; the depósito (12-g) and tabela (13-f4) arms each
+  enqueue ONE full reconcile ("Stock sync" above; `estoque/reconcile/README.md`); logs the id and the action with field names, never `nome` or a
   value. `database` is the named `default` (`build.mjs` defines the id; `index.test.ts` pins
   it), `retry: true`, no `region:`, no secrets, no Loja Integrada call.
   `onIntegracaoLojaIntegradaChanged.test.ts` pins every absence offline (mocking only the

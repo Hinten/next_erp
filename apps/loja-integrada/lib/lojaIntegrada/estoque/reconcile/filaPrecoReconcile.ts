@@ -18,8 +18,10 @@
  * `drenagemPreco`, ONE INFO). Then the slice HANDS OFF (`passagem`): the end-of-slice checkpoint
  * stores the decision before this run reserves anything, so a retry after a lost later checkpoint
  * never reads this run's own reservation as a drain. A read that fails on the queue's LAST attempt
- * fails CLOSED (`drenagemPreco`, ONE ERROR). Under any other valve (`dry-run`: an `off` valve drops
- * the arm) nothing is read and the phase goes on.
+ * fails CLOSED (`drenagemPreco`, ONE ERROR): read as a drain, so the contas a drain lets through
+ * (the requested one, a re-pointed one, step 4) still go on, each batch reserving by its own read.
+ * Under any other valve (`dry-run`: an `off` valve drops the arm) nothing is read and the phase goes
+ * on.
  *
  * ## The conta start, once per conta (conta counter `filaIniciada`), in EVERY valve mode
  *
@@ -50,9 +52,11 @@
  *     end leaves both `lojaIntegradaPrecoParado` rows untouched (its summary line still shows the
  *     gate's numbers). A conta RE-POINTED since its previous end
  *     ({@link repontadaDesdeOFimAnteriorPrecoLi}: that end exists and fixed other tabelas, or
- *     priced nothing) is not drained (PR 13-f4; its summary line says `drenagemDispensada`): its
- *     sends still queued on the slot name its OLD tabelas, which the send run drops
- *     (`tabela-mudou`), so its new ones double nothing and queue behind them. Otherwise, in every mode, the MASS GATE ({@link divergenciaEmMassaPrecoLi}):
+ *     priced nothing) is not drained (PR 13-f4; on a drain night only, its summary line says
+ *     `drenagemDispensada`): its sends still queued on the slot name its OLD tabelas, which the
+ *     send run drops (`tabela-mudou`), so its new ones double nothing and queue behind them — true
+ *     whatever the slot says, so a run start that failed CLOSED exempts it too. Otherwise, in
+ *     every mode, the MASS GATE ({@link divergenciaEmMassaPrecoLi}):
  *     the rows left (the ids in transit not deferred excepted) plus the candidates the store read's
  *     byte cap dropped (`candidatosDescartados`) against the evaluated ids (`avaliados`) — more
  *     than max(50, 10 %) and NOTHING of the conta is enqueued: ONE ERROR, sampled

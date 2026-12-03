@@ -43,8 +43,9 @@
  * Distinct (a re-run): `N1` against `N2`; `{ N, null }` against `{ N, P }`; `{ N, P }` against
  * `{ N, Q }`; a conta the run did not price now naming a tabela.
  *
- * ONE `getAll` per call, by id (point reads, no index), never `contaCache.ts`: what it decides is
- * an aviso, and later a send. Next-free, `db` a parameter; this module logs nothing.
+ * Point reads by id, ONE `getAll` per call, never `contaCache.ts` — and the release check's one
+ * conta listing (`core/contas.ts`, shared with the depósito check, no new index): what it decides
+ * is an aviso, and later a send. Next-free, `db` a parameter; this module logs nothing.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import {

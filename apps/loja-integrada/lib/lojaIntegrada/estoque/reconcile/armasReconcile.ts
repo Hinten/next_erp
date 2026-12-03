@@ -114,7 +114,8 @@ export function lerArmasDoSliceLi(ambiente: AmbienteLi): ArmasDoSliceLi {
 
 /**
  * Both valves `off` (module header, "The both-valve gate"): the zero-read return of a slice, the
- * nightly start and the conta trigger's arms. Unset, blank and a typo are `off` (`lerValvula`).
+ * nightly start and the conta trigger's depósito arm. Unset, blank and a typo are `off`
+ * (`lerValvula`).
  *
  * Equal (⇒ `true`): both unset; `OFF`, ` on` or `true` beside an unset one. Distinct (⇒ `false`):
  * either one exactly `dry-run` or `on`.

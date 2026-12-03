@@ -15,7 +15,7 @@
  * normal one again) — name a normal tabela, and are not the folded pair before:
  *
  *  - fires: `N1 → N2`; none → `N`; a promo added, removed or replaced (`{ N, null }` → `{ N, P }`,
- *    `{ N, P }` → `{ N, null }`, `{ N, P1 }` → `{ N, P2 }`); an inactive conta made active with
+ *    `{ N, P }` → `{ N, null }`, `{ N, P }` → `{ N, Q }`); an inactive conta made active with
  *    other tabelas;
  *  - ⚠️ does NOT fire: a CREATE (the nightly run prices a new conta); a delete;
  *    `documents/listaDePrecos/N → listaDePrecos/N` (one tabela, two spellings); `{ N, null }` →
@@ -45,10 +45,10 @@
  *
  * The new run's first slice meets the running chain and is refused (`ocupado`). The running chain
  * catches it itself: under the exact `on` its price queue phase drops the conta's candidates
- * (`tabela-mudou`) and records the stamp, and in every mode the slice that releases checks the
- * contas' tabelas once more (`revisaoDeTabelaNaLiberacaoLi`, `contasPrecoReconcile.ts`) and, after
- * the release, enqueues ONE `estoque-reconcile-retabela-<µs>` — unless a depósito re-run is due,
- * which wins.
+ * (`tabela-mudou`) and records the stamp, and while the run still carries price (`dry-run` or
+ * `on`) the slice that releases checks the contas' tabelas once more
+ * (`revisaoDeTabelaNaLiberacaoLi`, `contasPrecoReconcile.ts`) and, after the release, enqueues ONE
+ * `estoque-reconcile-retabela-<µs>` — unless a depósito re-run is due, which wins.
  *
  * Never logged: a tabela id, the depósito, the conta's name — ids of the conta and the run only.
  * Next-free, no `db`: nothing here touches Firestore. ⚠️ Never import the reconcile's
