@@ -804,25 +804,37 @@ describe('price unset: the release is the depósito-only one', () => {
 });
 
 describe('a stamp already stored survives a failed tabela check', () => {
-  it(
-    'the queue phase recorded a re-point, then the release check hits a coding bug: ONE `arma-preco-falhou` and still ONE `retabela`, named by the stored stamp',
+  // Both contained paths: a coding bug on any attempt, a retryable failure on the last one.
+  it.each<[string, string, () => Error, number | undefined]>([
+    ['a coding bug', 'arma-preco-falhou', () => new TypeError('bug inventado'), undefined],
+    [
+      'a retryable failure on the LAST attempt',
+      'tentativas-esgotadas',
+      () => grpc(14, 'UNAVAILABLE'),
+      ULTIMA,
+    ],
+  ])(
+    'the queue phase recorded a re-point, then the release check hits %s: ONE `%s` and still ONE `retabela`, named by the stored stamp',
     { timeout: 30_000 },
-    async () => {
+    async (_caso, motivo, falha, tentativa) => {
       const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
       const fila = filaComSonda(m);
       const STAMP = 1_800_000_000_000_777;
       const fatias = await cadeia(m, {
-        db: dbQueFalhaNaLeituraMascarada(m, new TypeError('bug inventado')),
+        db: dbQueFalhaNaLeituraMascarada(m, falha()),
         antes: (n) => {
           // What the queue phase records under price `on` for a re-point it saw.
           if (n === 1) somarAoRun(m, { tabelaMudouEmUs: STAMP });
         },
-        extraDe: () => ({ agendador: () => fila.agendador }),
+        extraDe: (n) => ({
+          agendador: () => fila.agendador,
+          ...(n >= 1 && tentativa !== undefined ? { tentativa } : {}),
+        }),
       });
       expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
       expect(
         m.log.linhas.filter((l) => l.msg.includes('revisão das tabelas')).map((l) => l.meta.motivo),
-      ).toEqual(['arma-preco-falhou']);
+      ).toEqual([motivo]);
       expect(contadoresDoRun(m)).toMatchObject({ tabelaMudouEmUs: STAMP });
       expect(reRuns(fila)).toEqual([
         { execucaoId: idExecucaoRetabelaLi(STAMP), seq: 0, atrasoS: 0 },
