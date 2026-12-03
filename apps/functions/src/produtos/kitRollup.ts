@@ -60,7 +60,12 @@ import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { z } from 'zod';
 import { produtoCollection } from '@delfrance/data/admin/collections';
 import {
+  componentesCobertos,
   dimensoesDoKit,
+  idsPaisParaResolver,
+  patchDimensoes,
+  precisaDoPaiNoRollup,
+  projetarMedidas,
   type ComponentesKit,
   type DimensoesKit,
   type ProdutoMedidas,
@@ -88,7 +93,10 @@ import {
   type KitRollupScheduler,
 } from './kitRollupTasks';
 
-export { chaveComposicao };
+// The read/diff rules live in `@delfrance/schemas` since #1192 — the kit backfill in
+// `tools/migrations` computes with the same functions. Re-exported for this
+// module's callers and tests.
+export { chaveComposicao, patchDimensoes, projetarMedidas };
 
 /** The produto fields a component contributes to the rollup. */
 const CAMPOS_MEDIDAS = [...CAMPOS_ROLLUP_KIT, 'paiId'] as const;
@@ -109,14 +117,6 @@ export interface KitRollupDeps {
 /* -------------------------------------------------------------------------- */
 /*                          component reads (memoized)                        */
 /* -------------------------------------------------------------------------- */
-
-const semPesoProprio = (m: ProdutoMedidas) => m.pesoBrutoKg === null || m.pesoLiquidoKg === null;
-const semCaixaPropria = (m: ProdutoMedidas) =>
-  !((m.alturaCm ?? 0) > 0 && (m.larguraCm ?? 0) > 0 && (m.profundidadeCm ?? 0) > 0);
-
-export function projetarMedidas(data: Record<string, unknown> | undefined): ProdutoMedidas {
-  return { ...lerValoresRollup(data), paiId: (data?.paiId as string | null | undefined) ?? null };
-}
 
 /**
  * Per-dispatch memo of component medidas. Populated in two waves per page, the
@@ -146,13 +146,7 @@ export class CacheMedidas {
     // has a weight but no dimensions, and gating on the weight alone would leave
     // the estimator with no parent to fall back to, silently costing the kit its
     // real box.
-    const pais: string[] = [];
-    for (const id of ids) {
-      const m = this.porId.get(id);
-      if (!m?.paiId) continue;
-      if (semPesoProprio(m) || semCaixaPropria(m)) pais.push(m.paiId);
-    }
-    await this.carregarFaltantes(pais);
+    await this.carregarFaltantes(idsPaisParaResolver(ids, this.mapa()));
   }
 
   private async carregarFaltantes(ids: readonly string[]): Promise<void> {
@@ -171,48 +165,10 @@ export class CacheMedidas {
 /*                        composition memo + patch diff                       */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Only the fields that actually differ. Two consequences, both required: a
- * redelivery or a no-op change writes NOTHING, and a `null` (not derivable) is
- * never written over a stored value.
- */
-export function patchDimensoes(
-  atual: ValoresRollup,
-  derivado: DimensoesKit,
-): Record<string, number> {
-  const patch: Record<string, number> = {};
-  for (const campo of CAMPOS_ROLLUP_KIT) {
-    const valor = derivado[campo];
-    if (valor === null) continue;
-    if (atual[campo] === valor) continue;
-    patch[campo] = valor;
-  }
-  return patch;
-}
-
 /** A matched document that is actually a kit we can roll up. */
 function ehKitComComponentes(snap: DocumentSnapshot | QueryDocumentSnapshot): boolean {
   const componentes = snap.get('componentesKit') as ComponentesKit | null | undefined;
   return snap.get('ehKit') === true && Object.keys(componentes ?? {}).length > 0;
-}
-
-/**
- * Is every component of this kit present in the medidas map?
- *
- * ⚠️ The backstop for the one mistake that produces a WRONG stored number rather
- * than a missing one. `dimensoesDoKit` does not distinguish "this component has
- * no weight" from "this component was never loaded" — both take the crude
- * 0.3/0.25 kg fallback and contribute nothing to the box — so computing against
- * a map that does not cover the component set fabricates a plausible value and
- * writes it over a correct one. An id mapped to `null` IS covered: that means
- * "read succeeded, the produto does not exist", which the fallback handles
- * correctly. The failure is the id being absent from the map entirely.
- */
-function componentesCobertos(
-  componentes: ComponentesKit,
-  medidas: Record<string, ProdutoMedidas | null>,
-): boolean {
-  return Object.keys(componentes).every((id) => id in medidas);
 }
 
 function isPrecondicaoFalhou(err: unknown): boolean {
@@ -282,7 +238,7 @@ export async function derivarSeeds(
   for (const doc of filhos.docs) {
     if (doc.id === rootId) continue; // defensive: a produto can't be its own child
     const m = projetarMedidas(doc.data());
-    if (semPesoProprio(m) || semCaixaPropria(m)) ids.push(doc.id);
+    if (precisaDoPaiNoRollup(m)) ids.push(doc.id);
   }
   return limitarSeeds(ids);
 }

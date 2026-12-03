@@ -189,23 +189,48 @@ describe('impostoDaReceita', () => {
 
 // ── RBT12 proporcional (empresa em início de atividade) ───────────────────
 describe('rbt12Proporcional', () => {
-  it('first month: the month itself × 12', () => {
-    expect(rbt12Proporcional({ receitasAnteriores: [], receitaDoMes: 10_000 })).toBe(120_000);
+  it('first month: the base IS the month itself, × 12', () => {
+    expect(rbt12Proporcional({ mesDeAtividade: 1, receitaDaBase: 10_000 })).toBe(120_000);
   });
 
-  it('months 2..12: the MEAN of prior months × 12, ignoring the current one', () => {
-    // The current month is deliberately excluded — including it is the common
-    // mistake, and it would inflate RBT12 and the faixa with it.
-    expect(rbt12Proporcional({ receitasAnteriores: [10_000, 20_000], receitaDoMes: 999_999 })).toBe(
-      180_000,
+  it('months 2..12: the MEAN of the k − 1 prior months × 12', () => {
+    // Month 3 → the base is months 1 and 2 summed (R$ 10k + R$ 20k): mean 15k.
+    expect(rbt12Proporcional({ mesDeAtividade: 3, receitaDaBase: 30_000 })).toBe(180_000);
+    // Month 12 → eleven prior months.
+    expect(rbt12Proporcional({ mesDeAtividade: 12, receitaDaBase: 110_000 })).toBe(120_000);
+  });
+
+  it('month 2 divides by ONE month, not two — the current month is never in the base', () => {
+    // Dividing by `mesDeAtividade` instead of `mesDeAtividade − 1` is the
+    // off-by-one that halves a month-2 RBT12. Pinned as a near-miss.
+    expect(rbt12Proporcional({ mesDeAtividade: 2, receitaDaBase: 10_000 })).toBe(120_000);
+    expect(rbt12Proporcional({ mesDeAtividade: 2, receitaDaBase: 10_000 })).not.toBe(60_000);
+  });
+
+  it('is equal to the arithmetic mean of the months it replaces', () => {
+    const meses = [7_000, 13_000, 11_500, 9_250];
+    const media = meses.reduce((a, b) => a + b, 0) / meses.length;
+    expect(rbt12Proporcional({ mesDeAtividade: meses.length + 1, receitaDaBase: 40_750 })).toBe(
+      media * 12,
     );
+  });
+
+  it('rounds to cents — it is money, like the general RBT12', () => {
+    // 100 × 12 / 7 = 171.428571…
+    expect(rbt12Proporcional({ mesDeAtividade: 8, receitaDaBase: 100 })).toBe(171.43);
   });
 
   it('a proportional RBT12 can push a young company into a higher faixa', () => {
     // R$ 40k in month one annualises to R$ 480k — faixa 3, not faixa 1.
-    const rbt12 = rbt12Proporcional({ receitasAnteriores: [], receitaDoMes: 40_000 });
+    const rbt12 = rbt12Proporcional({ mesDeAtividade: 1, receitaDaBase: 40_000 });
     expect(faixaDoRbt12('I', rbt12)?.faixa).toBe(3);
   });
+
+  it.each([[0], [13], [1.5], [-1], [Number.NaN]])(
+    'refuses mês de atividade %s — outside the proportional rule',
+    (mesDeAtividade) =>
+      expect(() => rbt12Proporcional({ mesDeAtividade, receitaDaBase: 1 })).toThrow(RangeError),
+  );
 });
 
 // ── NF-e → receita bruta ──────────────────────────────────────────────────

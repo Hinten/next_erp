@@ -1,14 +1,17 @@
 /**
- * The failures of a call to the `apps/amazon` conta routes, and the pt-BR copy
- * each one earns.
+ * The failures of a call to the `apps/amazon` backend — the conta routes, the
+ * label route, the manual stock and price pushes and the conta's price run —
+ * and the pt-BR copy each one earns.
  *
- * Three classes, one per way a call can fail:
+ * Four classes, one per way a call can fail; each SUBCLASS is narrowed before
+ * its parent:
  *
  * | class | when | `codigo` |
  * | --- | --- | --- |
  * | {@link AmazonBackendError} | a non-2xx answer | the envelope's `code`, or `null` when the body is not our envelope |
- * | {@link AmazonRespostaInvalidaError} | a 2xx whose body is not the shape the contract claims | `null` |
+ * | {@link AmazonRespostaInvalidaError} (extends the above) | a 2xx whose body is not the shape the contract claims | `null` |
  * | {@link AmazonRedeError} | the request never got an answer (or its body dropped mid-read) | — |
+ * | {@link AmazonTempoEsgotadoError} (extends the above) | a BOUNDED call's own deadline fired, before the answer or during its body | — |
  *
  * ⚠️ Copy is keyed on `codigo` FIRST and on the status only for a body that is
  * not our envelope. A status is not one meaning: a 503 is the read switch being
@@ -40,6 +43,19 @@
  * codeless answers mean something other than a conta route's (a codeless 5xx
  * there can be a scheduling call still running at Amazon, so it asks for a
  * wait, never for a retry).
+ *
+ * The manual stock push (`POST /api/marketplace/amazon/enviar-estoque`, step 12)
+ * and the manual price push (`POST …/enviar-precos`, step 13) have no copy table
+ * here: their own codes (`CODIGO_ERRO_ESTOQUE_AMAZON`,
+ * `CODIGO_ERRO_PRECO_AMAZON`) and their reused `AMAZON_CHAMADAS_DESLIGADAS` keep
+ * the BACKEND's sentence (the flow codes' say that nothing was queued, and the
+ * limit refusal's also names the counts; the switch-off sentence says the calls
+ * are off). ⚠️ Never {@link mensagemErroAmazon} for
+ * that reused code there: it is the conta panel's sentence ("nem salvo"), not
+ * the route's. Which row each code becomes is `envioManual.ts`'s ladder, over
+ * the provider's own code table. The price run's routes (`…/atualizar-precos`
+ * and its `status` and `cancelar`) share the price envelope, whose `execucaoId`
+ * and `motivo` reach {@link AmazonBackendError} as fields.
  */
 import {
   CODIGO_ERRO_AMAZON,
@@ -56,11 +72,20 @@ export class AmazonBackendError extends Error {
   /** Field PATHS the backend blamed (`issues` on the envelope), never values. */
   readonly campos: readonly string[];
   /**
-   * The label route's `motivo` (a 409's closed backend slug), as a PLAIN string:
-   * a slug a newer backend adds must still reach the copy, which narrows it.
-   * `null` for every other answer and every other call.
+   * The envelope's `motivo` slug, as a PLAIN string: a slug a newer backend adds
+   * must still reach the copy, which narrows it. Two routes send one: the label
+   * route on its 409s (why the label cannot be printed), and the price run's
+   * start on its 503 `AMAZON_PRECO_ENFILEIRAMENTO_FALHOU` (`fila-desligada`:
+   * nothing was claimed; `enfileiramento-incerto`: whether the work reached the
+   * queue is unknown). `null` for every other answer and every other call.
    */
   readonly motivo: string | null;
+  /**
+   * The price run the envelope names (`execucaoId`): the live run a 409
+   * `AMAZON_PRECO_EXECUCAO_EM_CURSO` refused to start over, or the run a start's
+   * 503 had claimed. `null` for every other answer and every other call.
+   */
+  readonly execucaoId: string | null;
 
   constructor(
     /**
@@ -79,11 +104,13 @@ export class AmazonBackendError extends Error {
     readonly codigo: string | null,
     campos: readonly string[] = [],
     motivo: string | null = null,
+    execucaoId: string | null = null,
   ) {
     super(message);
     this.name = 'AmazonBackendError';
     this.campos = campos;
     this.motivo = motivo;
+    this.execucaoId = execucaoId;
   }
 }
 
@@ -125,6 +152,25 @@ export class AmazonRedeError extends Error {
 }
 
 /**
+ * A BOUNDED call gave up: its own deadline fired before the answer arrived, or
+ * while its body was still being read (the manual pushes and the price run's
+ * calls, `client.ts`).
+ *
+ * ⚠️ A SUBCLASS of {@link AmazonRedeError}, so a catch written for the network
+ * still catches it; narrow it FIRST where the two need different copy. The
+ * request may have reached the route, so the outcome is UNKNOWN, not "nothing
+ * happened". The message is fixed, like its parent's; the transport's own
+ * error stays on `cause`.
+ */
+export class AmazonTempoEsgotadoError extends AmazonRedeError {
+  constructor(cause?: unknown) {
+    super(cause);
+    this.message = 'O backend da Amazon não respondeu a tempo.';
+    this.name = 'AmazonTempoEsgotadoError';
+  }
+}
+
+/**
  * The copy for each conta-route code. TOTAL by typecheck over
  * {@link CodigoErroAmazon}: a code the contract gains does not compile here
  * until it has a sentence.
@@ -155,6 +201,24 @@ export function ehCodigoErroAmazon(codigo: string | null): codigo is CodigoErroA
 const PREFIXO_CODIGO_AUTH = 'auth/';
 /** `verifyCaller` answers a Firebase Admin that failed to start with the app code (500). */
 const PREFIXO_CODIGO_APP = 'app/';
+
+/**
+ * Is `codigo` one of `verifyCaller`'s CODED families — `auth/…` (a rejected ID
+ * token, 401) or `app/…` (a Firebase Admin that failed to start, 500)? Matched
+ * by prefix, never one by one: Firebase owns the list. Every route of this
+ * backend verifies its caller the same way, so {@link mensagemErroAmazon}'s copy
+ * for these holds on any of them.
+ *
+ * ⚠️ A plain `boolean`, never a `codigo is string` predicate: `false` does not
+ * mean "not a string", and such a predicate would narrow a caller's `codigo` to
+ * `never` on the false branch, so the compiler would stop checking that branch.
+ */
+export function ehCodigoVerifyCallerAmazon(codigo: string | null): boolean {
+  return (
+    codigo !== null &&
+    (codigo.startsWith(PREFIXO_CODIGO_AUTH) || codigo.startsWith(PREFIXO_CODIGO_APP))
+  );
+}
 
 const MENSAGEM_SESSAO =
   'O backend da Amazon não aceitou sua sessão (o login expirou ou foi revogado). Recarregue a ' +

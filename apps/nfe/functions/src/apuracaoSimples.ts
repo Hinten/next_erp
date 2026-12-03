@@ -58,8 +58,19 @@ export const apuracaoSimplesNacional = onSchedule(
         `filiais=${resultado.filiaisExaminadas} semConfig=${resultado.semConfig} ` +
         `promovidas=${resultado.promovidas} incompletas=${resultado.incompletas} ` +
         `aguardando=${resultado.aguardandoAutorizacao} foraDoRegime=${resultado.foraDoRegime} ` +
-        `erros=${resultado.erros.length}`,
+        `proporcionais=${resultado.proporcionais} erros=${resultado.erros.length}`,
     );
+
+    if (resultado.inicioAtividadeDivergente.length > 0) {
+      // Filiais da mesma raiz com datas de início de atividade diferentes: a
+      // raiz foi apurada pela regra GERAL, porque escolher uma data seria chutar
+      // — e o chute tem direção (#1562). O cadastro é que precisa ser corrigido.
+      logger.warn(
+        'apuracaoSimplesNacional: início de atividade DIVERGENTE entre filiais da mesma raiz — ' +
+          'apuradas pela regra geral; corrija a data no cadastro das filiais',
+        { raizes: resultado.inicioAtividadeDivergente },
+      );
+    }
 
     if (resultado.incompletas > 0) {
       // A razão de existir do contador: notas ilegíveis significam RBT12

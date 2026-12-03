@@ -116,11 +116,18 @@ interface StagedRevert {
   timestamp: number | null;
 }
 
-/** The produto document itself has no `subcolecao`; its subdocs name themselves. */
+/**
+ * The produto document itself has no `subcolecao`; its subdocs name themselves.
+ * The two `legado` ones are the Flutter-era price/cost rows converted by
+ * `tools/migrations` (#649). They hold ONE lista each, which is why their
+ * `subcolecao` stays off `isRevertible`'s whitelist (see that migration's README).
+ */
 const SUBCOLECAO_LABELS: Record<string, string> = {
   '': 'Produto',
   extraData: 'SEO/Marketing',
   imposto: 'Imposto',
+  historicoDePrecos: 'Preço (legado)',
+  historicoDeCusto: 'Custo (legado)',
 };
 
 const dateFmt = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });

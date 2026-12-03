@@ -22,6 +22,11 @@ export function amazonClientFalso(metodos: Partial<AmazonClient> = {}): AmazonCl
     conta: naoEsperado('conta'),
     oauthStart: naoEsperado('oauthStart'),
     etiqueta: naoEsperado('etiqueta'),
+    enviarEstoque: naoEsperado('enviarEstoque'),
+    enviarPrecos: naoEsperado('enviarPrecos'),
+    atualizarPrecos: naoEsperado('atualizarPrecos'),
+    statusAtualizacaoPrecos: naoEsperado('statusAtualizacaoPrecos'),
+    cancelarAtualizacaoPrecos: naoEsperado('cancelarAtualizacaoPrecos'),
   };
   return { ...base, ...metodos };
 }

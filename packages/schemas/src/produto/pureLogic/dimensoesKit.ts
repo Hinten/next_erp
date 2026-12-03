@@ -122,3 +122,126 @@ export const CAMPOS_DIMENSOES_KIT = [
 ] as const satisfies ReadonlyArray<keyof DimensoesKit>;
 
 export type CampoDimensoesKit = (typeof CAMPOS_DIMENSOES_KIT)[number];
+
+/* -------------------------------------------------------------------------- */
+/*            the rollup's read/diff rules (trigger + backfill share)         */
+/* -------------------------------------------------------------------------- */
+//
+// ⚠️ Everything below used to live only in `apps/functions/src/produtos`
+// (`kitRollup.ts`, `kitRollupPayload.ts`), where the `recalcularDimensoesKit`
+// task uses it. The kit backfill in `tools/migrations` (#1192) must compute
+// EXACTLY what that task computes — a backfill that read a raw value, picked
+// the parents or diffed the patch even slightly differently would make the
+// stored value flap on the next component edit — and it has no dependency edge
+// to `apps/functions`. So the rules live here once and both import them.
+
+/** A produto's five rollup-relevant values, as read off a raw Firestore doc. */
+export type ValoresRollup = Record<CampoDimensoesKit, number | null>;
+
+/**
+ * Read the five rollup values off a raw produto document. Anything that is not
+ * a finite number reads as `null`; a stored `0` is a real value.
+ */
+export function lerValoresRollup(data: Record<string, unknown> | undefined): ValoresRollup {
+  const out = {} as ValoresRollup;
+  for (const campo of CAMPOS_DIMENSOES_KIT) {
+    const raw = data?.[campo];
+    out[campo] = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  }
+  return out;
+}
+
+/** A raw produto document projected to what a kit component contributes. */
+export function projetarMedidas(data: Record<string, unknown> | undefined): ProdutoMedidas {
+  return { ...lerValoresRollup(data), paiId: (data?.paiId as string | null | undefined) ?? null };
+}
+
+/**
+ * A canonical key for a component map: sorted `id:quantidade` pairs.
+ *
+ * It collapses thousands of kits into a handful of {@link dimensoesDoKit} calls
+ * — ADR 0014's decisive number is that ~2 000 kits share the SAME components —
+ * and it answers "did this write change the kit's COMPOSITION", which a
+ * reference comparison cannot (freshly parsed objects always compare unequal).
+ */
+export function chaveComposicao(componentes: ComponentesKit | null | undefined): string {
+  return Object.entries(componentes ?? {})
+    .map(([id, kit]) => `${id}:${kit.quantidade}`)
+    .sort()
+    .join('|');
+}
+
+/**
+ * Only the fields that actually differ. Two consequences, both required: a
+ * redelivery or a re-run writes NOTHING, and a `null` (not derivable) is never
+ * written over a stored value — which is also what keeps the estimator's
+ * `DIMENSOES_PADRAO` out of storage.
+ */
+export function patchDimensoes(
+  atual: ValoresRollup,
+  derivado: DimensoesKit,
+): Partial<Record<CampoDimensoesKit, number>> {
+  const patch: Partial<Record<CampoDimensoesKit, number>> = {};
+  for (const campo of CAMPOS_DIMENSOES_KIT) {
+    const valor = derivado[campo];
+    if (valor === null) continue;
+    if (atual[campo] === valor) continue;
+    patch[campo] = valor;
+  }
+  return patch;
+}
+
+/**
+ * Is every component of this kit present in the medidas map?
+ *
+ * ⚠️ The backstop for the one mistake that produces a WRONG stored number rather
+ * than a missing one. {@link dimensoesDoKit} does not distinguish "this
+ * component has no weight" from "this component was never loaded" — both take
+ * the crude 0.3/0.25 kg fallback and contribute nothing to the box — so
+ * computing against a map that does not cover the component set fabricates a
+ * plausible value. An id mapped to `null` IS covered: "read succeeded, the
+ * produto does not exist", which the fallback handles as legacy did. The
+ * failure is the id being absent from the map entirely.
+ */
+export function componentesCobertos(
+  componentes: ComponentesKit,
+  medidas: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
+): boolean {
+  return Object.keys(componentes).every((id) => id in medidas);
+}
+
+/**
+ * Does this produto lean on its PARENT for the rollup — it lacks its own
+ * weight (either series) or its own full box? Both {@link dimensoesDoKit}
+ * fallbacks then read the parent from the same medidas map.
+ *
+ * ⚠️ The box half is not symmetry — a variation very commonly has a weight but
+ * no dimensions, and gating on the weight alone would leave the estimator with
+ * no parent to fall back to, silently costing the kit its real box.
+ */
+export function precisaDoPaiNoRollup(m: ProdutoMedidas): boolean {
+  const semPesoProprio = m.pesoBrutoKg === null || m.pesoLiquidoKg === null;
+  const semCaixaPropria = !(
+    (m.alturaCm ?? 0) > 0 &&
+    (m.larguraCm ?? 0) > 0 &&
+    (m.profundidadeCm ?? 0) > 0
+  );
+  return semPesoProprio || semCaixaPropria;
+}
+
+/**
+ * The second read wave: the parent of every loaded component that
+ * {@link precisaDoPaiNoRollup}. Ids not in `medidas` (not loaded) and produtos
+ * that do not exist (`null`) contribute nothing. Distinct, first-seen order.
+ */
+export function idsPaisParaResolver(
+  ids: readonly string[],
+  medidas: Readonly<Record<string, ProdutoMedidas | null | undefined>>,
+): string[] {
+  const pais = new Set<string>();
+  for (const id of ids) {
+    const m = medidas[id];
+    if (m?.paiId && precisaDoPaiNoRollup(m)) pais.add(m.paiId);
+  }
+  return [...pais];
+}

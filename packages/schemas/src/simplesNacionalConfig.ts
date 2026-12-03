@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { millisSinceEpoch } from './shared/datetime';
+import { dataCivilSchema, millisSinceEpoch } from './shared/datetime';
 import type { CollectionMetadata } from './types';
 
 // Mirror `PERM.fiscal` (byte 9, bits 72-74) from @delfrance/auth.
@@ -184,6 +184,28 @@ export const apuracaoSimplesSchema = z.object({
   notasNeutras: z.number().int().min(0).default(0),
   filiaisConsolidadas: z.array(z.string().min(1)).default([]),
   calculadoEm: millisSinceEpoch().nullable().default(null),
+  /**
+   * `true` quando a RBT12 veio da regra PROPORCIONAL (empresa nos 12 primeiros
+   * meses de atividade, CGSN 140 art. 24); `false` quando veio da regra geral.
+   *
+   * ⚠️ Escrito a partir do que o runner DECIDIU (`regraDaRbt12`), nunca como
+   * constante. O #1546 removeu este campo justamente porque o runner gravava
+   * `false` fixo — uma afirmação, em todo registro de auditoria, de que a regra
+   * proporcional tinha sido considerada e não se aplicava, que ele não tinha
+   * como fazer (#1151). Voltou com o #1562, junto com a data que a decide.
+   *
+   * `null` = registro gravado antes do #1562: ninguém decidiu, então nada se
+   * afirma — o mesmo motivo do `.nullable()` em vez de um `.default(false)`.
+   */
+  proporcional: z.boolean().nullable().default(null),
+  /**
+   * O início de atividade sobre o qual a regra foi decidida (`filial.inicioAtividade`
+   * dobrado por raiz), `null` quando a empresa não tinha um. Gravado aqui, e
+   * não só lido da filial, porque a filial é editável e este registro é
+   * append-only: "por que esta competência foi proporcional?" precisa ter
+   * resposta mesmo depois que alguém corrigir a data.
+   */
+  inicioAtividade: dataCivilSchema.nullable().default(null),
 });
 
 export type ApuracaoSimples = z.infer<typeof apuracaoSimplesSchema>;

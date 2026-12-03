@@ -58,7 +58,13 @@
  *     - `li-preco` (`fase` `fila`, `fasePreco` `li-preco`, PR 13-f2): per priced conta, its
  *       store prices read by id (`faseLiPreco.ts`) into its candidates — through the context
  *       loader, by the reader the functions codebase binds (`lerPrecosPorIdLi`); with no reader
- *       bound, ONE WARNING and straight to the end, nothing read. Nothing is enqueued;
+ *       bound, ONE WARNING and straight to the end, nothing read;
+ *     - `fila-preco` (`fase` `fila`, `fasePreco` `fila-preco`, PR 13-f3): per priced conta, its
+ *       candidates through the price queue phase (`filaPrecoReconcile.ts`): the mass gate, the
+ *       in-transit deferral, the non-converging holds and the memory rewrite in every valve mode;
+ *       only under the exact `on` (and a canary entry), ids-only `preco` sends through the price
+ *       producer the functions codebase binds (`agendadorPreco`) at instants of the price slot.
+ *       Its run start, under `on`, ends the slice once it has stored the drain decision;
  *     - `fim`: per conta, the stock end unit then the price end unit (`fimPrecoReconcile.ts`), which
  *       never split across slices; entering it clears `fasePreco` in the same patch.
  *     A price unit's coding bug or schema refusal is contained per conta (`armaFalhou`, ONE ERROR:
@@ -70,10 +76,11 @@
  *     together (`estadoPrecoReconcile.ts`, "The commit's bytes"): a conta past either at the
  *     checkpoint loses its price arm for the run (ONE ERROR `documento-preco-excedido` or
  *     `lote-preco-excedido`), never the stock writes their commit. The checkpoint can drop only
- *     buckets, so the two phases that write a listed root hold the roots to the share: `li-preco`
- *     before a conta's first store-read unit in the slice, and `fim` before a conta's two ends,
- *     hand the slice off when that root, at the per-document bound, could take the commit past its
- *     price share — as for the time budget, nothing logged; a unit with nothing else pending always
+ *     buckets, so the three phases that write a list-bearing root hold the roots to the share:
+ *     `li-preco` before a conta's first store-read unit in the slice, `fila-preco` before each of
+ *     its units (which may rewrite the memory), and `fim` before a conta's two ends, hand the
+ *     slice off when that root, at the per-document bound, could take the commit past its price
+ *     share — as for the time budget, nothing logged; a unit with nothing else pending always
  *     runs. With the price valve unset, everything here is the stock-only reconcile, read for read
  *     and write for write.
  *  6. ONE end-of-slice checkpoint: the run document (`seq + 1`, the lease extended, or released at
@@ -182,6 +189,7 @@ import {
   ATRASO_PAUSA_429_IMPORTACAO_LI_S,
 } from '../../importacao/agendadorImportacao';
 import type { EscritorLogLi } from '../../core/log';
+import type { AgendadorPrecoLi } from '../../preco/agendadorPreco';
 import { FORMA_PROMO_LIMPA_ENV_LI } from '../../preco/configPrecoLi';
 import type { AgendadorEstoqueLi } from '../agendadorEstoque';
 import { TETO_ESTOQUE_ENV_LI } from '../configEstoqueLi';
@@ -212,6 +220,7 @@ import {
   carregarEstadosPrecoLi,
   conterBytesDoLotePrecoLi,
   conterDocumentosPrecoLi,
+  folgaDoTransitoNoLotePrecoLi,
 } from './estadoPrecoReconcile';
 import {
   type EscritaSincLi,
@@ -231,6 +240,7 @@ import {
 } from './execucaoReconcile';
 import { FaseLiReconcileLi } from './faseLi';
 import { FaseLiPrecoReconcileLi, type PassoFaseLiPrecoLi } from './faseLiPreco';
+import { FilaPrecoReconcileLi, type PassoFilaPrecoLi } from './filaPrecoReconcile';
 import { FilaReconcileLi } from './filaReconcile';
 import { CONTADOR_DEPOSITO_MUDOU_LI, idExecucaoRedepositoLi } from './contasReconcile';
 import { FimPrecoReconcileLi } from './fimPrecoReconcile';
@@ -245,6 +255,7 @@ import {
 import {
   UNIDADE_PRECO_RECONCILE_LI,
   abrirOrcamentoPrecoReconcileLi,
+  cabeFilaPrecoReconcileLi,
 } from './orcamentoPrecoReconcile';
 import { UNIDADE_RECONCILE_LI, abrirOrcamentoReconcileLi } from './orcamentoReconcile';
 import {
@@ -340,6 +351,13 @@ export interface DepsReconcileEstoqueLi {
    * the harnesses built before it are never edited; production always binds it (pinned).
    */
   readonly lerPrecosPorIdLi?: typeof lerPrecosPorIdLi;
+  /**
+   * Step 13, PR 13-f3: the PRICE queue's producer root (`fila-preco`'s sends), built only when a
+   * price send is due; absent ⇒ a `TypeError` the moment a batch needs it, contained per conta.
+   * Optional because every harness built before it is never edited; production binds it
+   * (`functions/src/depsReconcileEstoque.ts`, pinned).
+   */
+  readonly agendadorPreco?: () => AgendadorPrecoLi;
 }
 
 /** Every outcome of one slice. */
@@ -1010,16 +1028,24 @@ async function executarSliceLi(
     deps.orcamentoBytesDocumentoPreco ?? MAX_BYTES_DOCUMENTO_PRECO_RECONCILE_LI;
   /**
    * The roots' hand-off (`estadoPrecoReconcile.ts`, "The commit's bytes"): whether one more unit
-   * writing `contaId`'s root — a store-read unit (`leitura`), or the conta's end — fits this slice's
-   * commit beside what the slice holds pending. A conta the slice asked for and found not priced by
-   * this run writes no price document. Nothing is logged or counted, as for the time budget.
+   * writing `contaId`'s root — a store-read unit (`leitura`), a queue unit that may rewrite the
+   * memory (`memoria`), or the conta's end — fits this slice's commit beside what the slice holds
+   * pending. A conta the slice asked for and found not priced by this run writes no price document.
+   * Nothing is logged or counted, as for the time budget.
    */
-  const raizCabeNoLote = (contaId: string, leitura: boolean): boolean =>
+  const raizCabeNoLote = (
+    contaId: string,
+    leitura: boolean,
+    memoria = false,
+    baldesDaUnidade = 0,
+  ): boolean =>
     (pedidasPreco.has(contaId) && !estadosPreco.has(contaId)) ||
     cabeRaizNoLotePrecoLi(estadosPreco.values(), contaId, {
       orcamento: orcamentoLote,
       maximoDocumento,
       leitura,
+      memoria,
+      baldesDaUnidade,
     }).cabe;
 
   // The store phase, built when the slice reaches it.
@@ -1084,11 +1110,11 @@ async function executarSliceLi(
     return pais;
   };
   /**
-   * The price state of the conta at `idx`, the store read's and the end's ONE shared load: every
-   * remaining root in ONE `getAll` per slice. ⚠️ `carregarPreco` keeps the FIRST mode a slice
-   * loaded a conta with: a conta loaded `'nenhum'` here has no buckets in memory for the rest of
-   * the slice — the queue phase (a later PR of step 13), which needs them, must upgrade it to
-   * `'todos'`.
+   * The price state of the conta at `idx`, the store read's, the queue phase's and the end's ONE
+   * shared load: every remaining root in ONE `getAll` per slice. ⚠️ `carregarPreco` keeps the FIRST
+   * mode a slice loaded a conta with: a conta loaded `'nenhum'` here has no buckets in memory for
+   * the rest of the slice — the queue phase, which needs them, upgrades that same state to
+   * `'todos'` in place (`completarBaldesPrecoLi`, inside `filaPrecoReconcile.ts`).
    */
   const estadoPrecoDe = async (idx: number): Promise<EstadoContaPrecoLi | null> => {
     await carregarPreco(contasDoRun.slice(idx), 'nenhum');
@@ -1130,6 +1156,37 @@ async function executarSliceLi(
       raizCabeNoLote: (contaId) => raizCabeNoLote(contaId, true),
     });
     return faseLiPreco;
+  };
+  // The price queue phase (PR 13-f3), built when the slice reaches it.
+  let filaPreco: FilaPrecoReconcileLi | null = null;
+  const filaPrecoDoSlice = (): FilaPrecoReconcileLi => {
+    filaPreco ??= new FilaPrecoReconcileLi({
+      db,
+      deps,
+      execucaoId: tarefa.execucaoId,
+      runIniciadoEmMs: run.iniciadoEmMs ?? 0,
+      contas: run.contas,
+      valvula: armas.preco.valvula,
+      pedido: precoSolicitadoDoRunLi(run),
+      estadoDe: estadoPrecoDe,
+      // A queue unit may rewrite the conta's memory: weighed as list-bearing when it holds one;
+      // a start adds the buckets its in-transit flags will mark.
+      raizCabeNoLote: (contaId, baldesDaUnidade) =>
+        raizCabeNoLote(contaId, false, true, baldesDaUnidade),
+      // A lone start whose flags could pass the share defers only the buckets that fit.
+      folgaDoTransito: (contaId) =>
+        folgaDoTransitoNoLotePrecoLi(estadosPreco.values(), contaId, {
+          orcamento: orcamentoLote,
+          maximoDocumento,
+          leitura: false,
+          memoria: true,
+        }),
+      cabe: (unidade) => cabeFilaPrecoReconcileLi(deps.agoraMs, deps.inicioMs, unidade),
+      contarRun: contar,
+      contadorRun: (nome) => contadores[nome] ?? 0,
+      registrarMaximoRun: registrarMaximo,
+    });
+    return filaPreco;
   };
 
   /** The run document's fields as the slice leaves them, but `seq` and the lease. */
@@ -1430,7 +1487,9 @@ async function executarSliceLi(
       }
       const contaId = run.contas[idxConta];
       if (contaId === undefined) {
-        paraOFim();
+        // Every conta's store read is over: the price queue phase (PR 13-f3).
+        fasePreco = FASE_RECONCILE_PRECO_LI.filaPreco;
+        idxConta = 0;
         continue;
       }
       let passo: PassoFaseLiPrecoLi;
@@ -1474,8 +1533,59 @@ async function executarSliceLi(
         }
       }
     }
+    if (
+      fase === FASE_RECONCILE_ESTOQUE_LI.fila &&
+      comPreco &&
+      fasePreco === FASE_RECONCILE_PRECO_LI.filaPreco
+    ) {
+      // The price queue phase (PR 13-f3): per priced conta, one unit at a time.
+      const contaId = run.contas[idxConta];
+      if (contaId === undefined) {
+        paraOFim();
+        continue;
+      }
+      let passo: PassoFilaPrecoLi;
+      try {
+        passo = await filaPrecoDoSlice().unidade({ idx: idxConta, contaId });
+      } catch (err) {
+        const desfecho = await falhaDoPreco(
+          err,
+          FASE_RECONCILE_PRECO_LI.filaPreco,
+          contaId,
+          estadosPreco.get(contaId),
+          true,
+        );
+        if (desfecho === 'relancar') throw err;
+        if (desfecho === 'parado') return { kind: 'parado' };
+        passo = { tipo: 'conta-encerrada' };
+      }
+      switch (passo.tipo) {
+        case 'unidade':
+          continue maquina;
+        case 'conta-encerrada':
+          idxConta += 1;
+          continue maquina;
+        case 'sem-orcamento':
+        case 'passagem':
+          break maquina;
+        case 'falha': {
+          // What the slice completed is kept, at the SAME seq; then the ORIGINAL error.
+          const parado = await gravarProgressoAntesDaFalhaLi(
+            db,
+            estado,
+            progresso(),
+            escritasDoLote(),
+            fontes(),
+            deps.agoraMs,
+          );
+          if (parado) return { kind: 'parado' };
+          throw passo.erro;
+        }
+      }
+    }
     if (fase === FASE_RECONCILE_ESTOQUE_LI.fila) {
-      // The price arm's parents phase (step 13); after it the store read, then the end.
+      // The price arm's parents phase (step 13); after it the store read, the queue, then the end.
+      // Any other price phase met here — one the arm dropped, or an older build's — is the end.
       if (!comPreco || fasePreco !== FASE_RECONCILE_PRECO_LI.paisPreco) {
         paraOFim();
         continue;

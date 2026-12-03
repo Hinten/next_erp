@@ -3,6 +3,7 @@ import { INTEGRACAO_TIPO_LABELS, type IntegracaoTipo } from '@delfrance/schemas'
 import { type VereditoCanal, vereditoCanal } from '@/lib/marketplace/caps/suporteCanal';
 
 import { buildProviderMap } from '../push/types';
+import { amazonStockProvider } from './providers/amazon';
 import { lojaIntegradaStockProvider } from './providers/lojaIntegrada';
 import { mercadoLivreStockProvider } from './providers/mercadoLivre';
 import { shopeeStockProvider } from './providers/shopee';
@@ -19,15 +20,21 @@ import type { StockPushChannelResult, StockPushInput, StockPushProvider } from '
  *
  * Modelled on `lib/checkout/etiqueta/registry.ts`.
  *
- * ⚠️ The Loja Integrada row is registered AHEAD of its caps flip (master plan
- * step 12 → step 22, the Shopee rows-first precedent): `resolveStockPushProvider`
- * asks the caps first, so the row stays unreachable — every Loja Integrada conta
- * still gets the `canal-nao-implementado` placeholder — until step 22 flips
- * `implementado`. `caps/registriesAlinhadas.test.ts` pins that middle state.
+ * ⚠️ The Loja Integrada and Amazon rows are registered AHEAD of their caps
+ * flips (master plan step 12 → step 22, the Shopee rows-first precedent):
+ * `resolveStockPushProvider` asks the caps first, so each row stays unreachable
+ * — every conta of that channel still gets the `canal-nao-implementado`
+ * placeholder — until its own step 22 flips `implementado`.
+ * `caps/registriesAlinhadas.test.ts` pins that middle state, one pair per row.
  */
 export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, StockPushProvider>>> =
   buildProviderMap(
-    [mercadoLivreStockProvider, shopeeStockProvider, lojaIntegradaStockProvider],
+    [
+      mercadoLivreStockProvider,
+      shopeeStockProvider,
+      lojaIntegradaStockProvider,
+      amazonStockProvider,
+    ],
     'Stock push',
   );
 

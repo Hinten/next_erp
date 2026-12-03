@@ -150,8 +150,10 @@ import { defineConfig } from 'vitest/config';
 // tabela is inert. So a suite that writes produtos:
 //   - seeds them by a CREATE (after a delete) and never UPDATES `precos`,
 //     `propagatePriceToChildren` or `paiId` on a produto whose anchor names a conta with a normal
-//     tabela — today only `lib/lojaIntegrada/preco/processarPreco.tasks.test.ts` and the trigger's
-//     own suite seed such a conta, and neither edits a price field in the emulator;
+//     tabela — today `lib/lojaIntegrada/preco/processarPreco.tasks.test.ts`, the trigger's own
+//     suite and the three in-process reconcile price suites (`reconcilePreco`,
+//     `reconcilePrecoLeitura` and `reconcilePrecoFila`, `.tasks.test.ts` each) seed such a conta,
+//     and none edits a price field in the emulator;
 //   - seeds a conta with a normal tabela only under ids no other suite uses, by a create;
 //   - asserts only what its own in-process run decides: the deployed trigger's map may be warm from
 //     an earlier file without this suite's conta, so the trigger's work is driven IN PROCESS
@@ -185,6 +187,15 @@ import { defineConfig } from 'vitest/config';
 // STORE read driven IN PROCESS: the read switch `on` as a PARAMETER only, the package's own reader
 // bound, a scripted store as `deps.fetch` (the dispatched runs of this lane still stop at the
 // switch); its conta also holds a credential, deleted with the conta.
+// Since PR 13-f3 the same rule set is kept by
+// `lib/lojaIntegrada/estoque/reconcile/reconcilePrecoFila.tasks.test.ts`, the price arm's QUEUE
+// phase driven IN PROCESS: the price valve `on` with the canary `*` and the read switch `on` as
+// PARAMETERS only, its sends through the REAL price producer root onto `filaPrecoLojaIntegrada`.
+// Those sends dispatch to price send runs that stop at their write context (the lane's switch is
+// off) and write nothing. It creates and updates `slot-preco`, wiped before and after each case.
+// Never re-point a seeded conta's tabela: a later PR's tabela arm of the conta trigger will start
+// a reconcile run on it. The lane's `dry-run` price valve makes every DISPATCHED reconcile run's
+// queue phase enqueue nothing and touch no slot.
 //
 // Each file's `beforeEach` deletes what it reads, because the files
 // share one emulator and run one at a time (`fileParallelism: false`).

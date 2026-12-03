@@ -3,6 +3,7 @@ import { INTEGRACAO_TIPO, type IntegracaoTipo } from '@delfrance/schemas';
 
 import type { MotivoNaoSuportado } from '@/lib/marketplace/caps/suporteCanal';
 import { PROVIDERS, enviarPrecoParaIntegracao, resolvePricePushProvider } from './registry';
+import { amazonPriceProvider } from './providers/amazon';
 import { mercadoLivrePriceProvider } from './providers/mercadoLivre';
 import { shopeePriceProvider } from './providers/shopee';
 import type { PricePushInput } from './types';
@@ -14,13 +15,15 @@ function input(over: Partial<PricePushInput> = {}): PricePushInput {
     nomePorProdutoId: new Map([['p1', 'Camiseta']]),
     baixarPreco: false,
     incluirNaoPublicados: true,
-    deps: { mercadoLivre: null, shopee: null, lojaIntegrada: null },
+    deps: { mercadoLivre: null, shopee: null, lojaIntegrada: null, amazon: null },
     ...over,
   };
 }
 
 /**
- * Every tipo with NO provider row, with the reason the caps table gives.
+ * Every tipo the caps table does not clear, with the reason it gives. Amazon
+ * sits here although it HAS a provider row (step 13, ahead of its step-22 caps
+ * flip): the caps answer first, so it still falls back.
  *
  * Written out rather than derived: a test that loops the constant it validates
  * passes for any content. The coverage assertion below is what keeps it
@@ -41,7 +44,8 @@ const NAO_SUPORTADOS: ReadonlyArray<readonly [IntegracaoTipo, MotivoNaoSuportado
   // capability `'sim'`, so the honest reason is that WE have not built the
   // channel — not that nobody has looked. Shopee left this table in step 21
   // (#1529) and flipped at step 22 (#1530): it has a provider row, pinned below.
-  // Each flips `implementado` at its own step 22
+  // Amazon already has its row too (rows-first, pinned below); the caps answer
+  // first. Each flips `implementado` at its own step 22
   // (`.master_plans/loja-integrada/loja-integrada-marketplace-integration.md:68`,
   // `.master_plans/amazon/amazon-marketplace-integration.md` step 22); whichever
   // channel flips LAST re-points this example. The arm itself is pinned
@@ -59,7 +63,7 @@ describe('resolvePricePushProvider', () => {
     expect(resolvePricePushProvider(INTEGRACAO_TIPO.shopee)).toBe(shopeePriceProvider);
   });
 
-  it('the table above covers every tipo with no provider row', () => {
+  it('the table above covers every tipo the caps do not clear', () => {
     expect(new Set(NAO_SUPORTADOS.map(([tipo]) => tipo))).toEqual(
       new Set(
         Object.values(INTEGRACAO_TIPO).filter(
@@ -83,8 +87,28 @@ describe('resolvePricePushProvider', () => {
 
   it('registers exactly the tipos its providers claim', () => {
     expect(Object.keys(PROVIDERS).sort()).toEqual(
-      [String(INTEGRACAO_TIPO.mercadoLivre), String(INTEGRACAO_TIPO.shopee)].sort(),
+      [
+        String(INTEGRACAO_TIPO.mercadoLivre),
+        String(INTEGRACAO_TIPO.shopee),
+        String(INTEGRACAO_TIPO.amazon),
+      ].sort(),
     );
+  });
+
+  it('Amazon has its row, and STILL resolves to the placeholder until the step-22 flip', async () => {
+    // The rows-first middle state: the row exists, the caps say "not built", and
+    // the caps answer first. Red the day Amazon's `implementado` flips — then
+    // this test becomes "routes Amazon to its provider", like Shopee's above.
+    expect(PROVIDERS[INTEGRACAO_TIPO.amazon]).toBe(amazonPriceProvider);
+    const provider = resolvePricePushProvider(INTEGRACAO_TIPO.amazon);
+    expect(provider).not.toBe(amazonPriceProvider);
+    expect(provider.tipos).toEqual([]);
+    const res = await provider.enviarPreco(
+      input({
+        integracao: { id: 'c9', nome: 'Conta', tipo: INTEGRACAO_TIPO.amazon, ativo: true },
+      }),
+    );
+    expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo: 'canal-nao-implementado' });
   });
 });
 

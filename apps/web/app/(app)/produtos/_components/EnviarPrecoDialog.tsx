@@ -6,6 +6,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useMercadoLivreClient } from '@/lib/mercado-livre/client';
 import { useLojaIntegradaClient } from '@/lib/loja-integrada/client';
 import { useShopeeClient } from '@/lib/shopee/client';
+import { useAmazonClient } from '@/lib/amazon/client';
 import { AvisoCanaisNaoSuportados } from '@/lib/marketplace/caps/AvisoCanaisNaoSuportados';
 import { PushProgressDialog } from '@/lib/marketplace/push/PushProgressDialog';
 import {
@@ -36,6 +37,7 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
   const mercadoLivre = useMercadoLivreClient();
   const shopee = useShopeeClient();
   const lojaIntegrada = useLojaIntegradaClient();
+  const amazon = useAmazonClient();
   // The same shared `['integracoes']` entry `/produtos` already holds — this
   // resolves the selection's conta ids to a tipo at no extra read.
   const { byId, status } = useIntegracoes(getFirebaseFirestore());
@@ -108,7 +110,11 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
         enviarPrecoParaMarketplaces(
           alvos,
           opcoes,
-          { db: getFirebaseFirestore(), deps: { mercadoLivre, shopee, lojaIntegrada }, signal },
+          {
+            db: getFirebaseFirestore(),
+            deps: { mercadoLivre, shopee, lojaIntegrada, amazon },
+            signal,
+          },
           onProgress,
         )
       }
