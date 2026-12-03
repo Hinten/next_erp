@@ -1,0 +1,291 @@
+/* -------------------------------------------------------------------------- */
+/*           A key walk whose reads overlap its writes — one pool for all      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The shape almost every write migration here has: page a collection by key,
+ * plan each page, write the page's guarded updates, log the page, read the next.
+ * Written as a loop (`for await (page) { plan; await updateGuardedMany(…); log }`)
+ * it never overlaps a read with a write, and every page ends waiting on its
+ * slowest write with the pool draining under it.
+ *
+ * That cost is set by LATENCY, not by Firestore. `pedido-itens-chaves` measured
+ * it on a production copy (2026-12-03, from a laptop): 170,893 guarded writes in
+ * 56 min — 51 writes/s, i.e. 16 in flight × ≈0.3 s each, plus a read per page in
+ * which nothing was written. Firestore's 500 writes/s ramp guidance was never
+ * near; Little's law was.
+ *
+ * {@link caminharComEscritas} keeps the loop's CONTRACT and drops its barriers:
+ *  - page N+1 is read while page N's writes are in flight;
+ *  - every page's writes go through ONE {@link PiscinaContinua}, so the pool
+ *    stays full across page boundaries instead of draining at each;
+ *  - pages are still LOGGED one at a time, in walk order, each only once every
+ *    write it started has settled — so the JSONL is line-for-line what the loop
+ *    would have written, whatever order the writes finished in.
+ *
+ * Adopted by `2026-12-pedido-itens-chaves` first; see `README.md` § Concurrency
+ * for the scripts that share the loop's shape.
+ */
+
+/** A write's outcome: settled, or `undefined` when it never started. */
+export type Resultado<R> = PromiseSettledResult<R> | undefined;
+
+interface NaFila<R> {
+  fn: () => Promise<R>;
+  entregar: (resultado: Resultado<R>) => void;
+}
+
+/**
+ * A bounded pool that items JOIN over time — the streaming sibling of
+ * `emPiscinaOrdenada` (`runner.ts`), which takes a fixed array.
+ *
+ * Contract (the same one, item by item):
+ *  - at most `limite` items in flight; items start in SUBMISSION order;
+ *  - after the first failure — an item that rejected, or {@link abortar} — no
+ *    item starts: everything still queued resolves `undefined`, and so does
+ *    any later {@link submeter};
+ *  - an item that DID start is always allowed to settle, and its promise
+ *    resolves with its settlement;
+ *  - nothing here rejects. A rejection is recorded and handed back in the
+ *    item's result and in {@link primeiraFalha} — never swallowed (root
+ *    `CLAUDE.md` rule 6: there is no `catch`, the rejection handler only records).
+ */
+export class PiscinaContinua<R> {
+  private emVoo = 0;
+  private readonly fila: Array<NaFila<R>> = [];
+  private falha: { reason: unknown } | undefined;
+
+  constructor(private readonly limite: number) {
+    if (!Number.isInteger(limite) || limite < 1) {
+      throw new RangeError(`PiscinaContinua: limite must be an integer >= 1, got ${limite}.`);
+    }
+  }
+
+  /** The first failure, in COMPLETION order; `undefined` while there is none. */
+  get primeiraFalha(): { reason: unknown } | undefined {
+    return this.falha;
+  }
+
+  /** Items running right now. */
+  get emAndamento(): number {
+    return this.emVoo;
+  }
+
+  /** Items waiting for a slot. */
+  get aguardando(): number {
+    return this.fila.length;
+  }
+
+  /** Queue `fn`. Resolves with its settlement, or `undefined` if it never started. */
+  submeter(fn: () => Promise<R>): Promise<Resultado<R>> {
+    if (this.falha !== undefined) return Promise.resolve(undefined);
+    return new Promise<Resultado<R>>((entregar) => {
+      this.fila.push({ fn, entregar });
+      this.bombear();
+    });
+  }
+
+  /**
+   * Record a failure from OUTSIDE the pool (a read, a plan, a log line) and stop
+   * starting items. The first failure wins; a later one is not recorded.
+   */
+  abortar(reason: unknown): void {
+    this.falha ??= { reason };
+    this.descartarFila();
+  }
+
+  private descartarFila(): void {
+    for (const item of this.fila.splice(0)) item.entregar(undefined);
+  }
+
+  private bombear(): void {
+    while (this.falha === undefined && this.emVoo < this.limite && this.fila.length > 0) {
+      const { fn, entregar } = this.fila.shift()!;
+      this.emVoo += 1;
+      // `Promise.resolve().then(fn)` turns a SYNCHRONOUS throw from `fn` into a
+      // rejection too. Neither branch below rejects, so the chain cannot leak.
+      void Promise.resolve()
+        .then(fn)
+        .then(
+          (value): PromiseSettledResult<R> => ({ status: 'fulfilled', value }),
+          (reason: unknown): PromiseSettledResult<R> => {
+            this.falha ??= { reason };
+            return { status: 'rejected', reason };
+          },
+        )
+        .then((resultado) => {
+          this.emVoo -= 1;
+          if (this.falha !== undefined) this.descartarFila();
+          entregar(resultado);
+          this.bombear();
+        });
+    }
+  }
+}
+
+/** What {@link caminharComEscritas} needs from one planned page. */
+export interface PaginaPlanejada<I, R> {
+  /** The page's writes, in walk order. */
+  escritas: readonly I[];
+  /**
+   * Log the page. Called exactly once per planned page, STRICTLY in page order,
+   * once every write of it that started has settled. `resultados[i]` belongs to
+   * `escritas[i]` — `undefined` when that write never started because something
+   * had already failed — which is the shape `BatchWriter.updateGuardedMany`
+   * returns, so a per-page loop converts mechanically.
+   */
+  emitir(resultados: ReadonlyArray<Resultado<R>>): void;
+}
+
+export interface OpcoesCaminhada {
+  /** Writes in flight across ALL pages. Throughput ≈ this ÷ write latency. */
+  escritasEmVoo: number;
+  /**
+   * Pages planned but not yet logged. Bounds memory, and bounds what a hard kill
+   * (Ctrl-C, a closed lid) can lose: writes that landed but whose page was never
+   * logged. The per-page loop exposed one page; this exposes at most this many.
+   * Three keeps a pool of ~100 fed while one page drains and the next is read.
+   */
+  paginasAbertas: number;
+}
+
+/** Snapshot handed to the optional observer after each page is logged. */
+export interface EstadoCaminhada {
+  paginasEmitidas: number;
+  escritasEmAndamento: number;
+  escritasAguardando: number;
+}
+
+/**
+ * Walk `paginas`, overlapping each page's writes with the next page's read, and
+ * log every page in order. See the file header.
+ *
+ * ABORT CONTRACT. The first failure of any kind — a write that rejected (a
+ * caller's `escrever` should resolve, not reject, on an expected outcome such as
+ * a lost precondition), a read, a `planejar`, `emitir` or `observar` that threw — stops the
+ * walk: no read is issued and no page planned after it (a read already in flight
+ * completes and its page is dropped), no write starts after it, every write that
+ * DID start settles, every page planned so far is logged in order (its unstarted
+ * writes as `undefined`), and the iterator is closed. Then this
+ * RESOLVES with `primeiraFalha` — it does not reject — so the caller decides
+ * what to print before rethrowing `primeiraFalha.reason`, exactly as with
+ * `updateGuardedMany`.
+ *
+ * It rejects only with a `RangeError` for bad options, before anything starts,
+ * or with whatever the source's own `return()` throws while being closed.
+ */
+export async function caminharComEscritas<P, I, R>(
+  paginas: AsyncIterable<P>,
+  planejar: (pagina: P) => PaginaPlanejada<I, R>,
+  escrever: (item: I) => Promise<R>,
+  opcoes: OpcoesCaminhada,
+  observar?: (estado: EstadoCaminhada) => void,
+): Promise<{ primeiraFalha: { reason: unknown } | undefined }> {
+  if (!Number.isInteger(opcoes.paginasAbertas) || opcoes.paginasAbertas < 1) {
+    throw new RangeError(
+      `caminharComEscritas: paginasAbertas must be an integer >= 1, got ${opcoes.paginasAbertas}.`,
+    );
+  }
+  const piscina = new PiscinaContinua<R>(opcoes.escritasEmVoo);
+  const it = paginas[Symbol.asyncIterator]();
+
+  type Lida = { ok: true; r: IteratorResult<P> } | { ok: false; reason: unknown };
+  // Every read is wrapped so it never rejects: a read-ahead in flight when the
+  // walk stops is still awaited, and can never surface as an unhandled rejection.
+  const ler = (): Promise<Lida> =>
+    Promise.resolve()
+      .then(() => it.next())
+      .then(
+        (r): Lida => ({ ok: true, r }),
+        (reason: unknown): Lida => ({ ok: false, reason }),
+      );
+
+  // The log is one promise chain: page k is logged after page k-1 AND after
+  // every started write of page k settled. `logadas[k]` resolves when it was.
+  // ⚠️ Every link must RESOLVE: a rejected link would make the next page skip
+  // waiting for its own writes, and reject `await logadas[k]` / `await cadeia`.
+  // So each step that can throw has its own rejection handler AFTER it — the
+  // observer included, which is why it is not called from inside the
+  // `.then(ok, err)` that handles `emitir`: a throw from `ok` escapes `err`.
+  let cadeia: Promise<void> = Promise.resolve();
+  const logadas: Array<Promise<void>> = [];
+  let paginasEmitidas = 0;
+
+  const agendarLog = (pagina: PaginaPlanejada<I, R>, saidas: Array<Promise<Resultado<R>>>) => {
+    cadeia = cadeia
+      .then(() => Promise.all(saidas))
+      .then((resultados) => pagina.emitir(resultados))
+      .then(
+        () => true,
+        (reason: unknown) => {
+          // A page that could not be logged: stop everything new, keep logging
+          // the pages after it — their writes landed and deserve their lines.
+          piscina.abortar(reason);
+          return false;
+        },
+      )
+      .then((emitida) => {
+        paginasEmitidas += 1;
+        if (!emitida) return;
+        observar?.({
+          paginasEmitidas,
+          escritasEmAndamento: piscina.emAndamento,
+          escritasAguardando: piscina.aguardando,
+        });
+      })
+      // An observer that threw (a progress sink that failed) is a failure like
+      // any other: recorded, never swallowed — the caller rethrows it.
+      .then(undefined, (reason: unknown) => {
+        piscina.abortar(reason);
+      });
+    logadas.push(cadeia);
+  };
+
+  let leitura = ler();
+  for (;;) {
+    const lida = await leitura;
+    if (!lida.ok) {
+      piscina.abortar(lida.reason);
+      break;
+    }
+    if (lida.r.done === true) break;
+
+    // Room for one more open page: wait until the page that keeps this one
+    // within the bound has been logged. Pages log strictly in order, so once
+    // page `k` is, every page before it is too. One await on a fixed page,
+    // never a loop on a counter that a microtask could fail to advance.
+    const precisaLogada = logadas.length - opcoes.paginasAbertas;
+    if (precisaLogada >= 0) await logadas[precisaLogada];
+    // A write that failed while this page was being read: drop the page unplanned.
+    if (piscina.primeiraFalha !== undefined) break;
+
+    const pagina = lida.r.value;
+    const plano = await Promise.resolve()
+      .then(() => planejar(pagina))
+      .then(
+        (p) => ({ ok: true as const, p }),
+        (reason: unknown) => ({ ok: false as const, reason }),
+      );
+    if (!plano.ok) {
+      piscina.abortar(plano.reason);
+      break;
+    }
+    agendarLog(
+      plano.p,
+      plano.p.escritas.map((item) => piscina.submeter(() => escrever(item))),
+    );
+    // Read ahead: the next page travels while this one's writes run. A failure
+    // can only be RECORDED from another callback (an RPC settling), never
+    // inside this synchronous stretch, so the check after the next read is the
+    // one that stops the walk.
+    leitura = ler();
+  }
+
+  // Every break above happens right after a read settled: none is in flight.
+  await cadeia;
+  // Close a source the walk abandoned mid-way. An async generator suspended at
+  // a `yield` closes without throwing; one that already threw is done, and this
+  // is a no-op.
+  if (piscina.primeiraFalha !== undefined) await it.return?.();
+  return { primeiraFalha: piscina.primeiraFalha };
+}
