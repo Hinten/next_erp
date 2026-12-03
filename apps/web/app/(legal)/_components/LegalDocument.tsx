@@ -1,6 +1,6 @@
-import type { LegalConfig } from '@/lib/config';
 import Link from 'next/link';
-import type { LegalDocumentContent } from '@/lib/documents';
+import type { LegalConfig } from '@/lib/legal/config';
+import type { LegalDocumentContent } from '@/lib/legal/documents';
 import { LegalIdentity } from './LegalIdentity';
 
 export function LegalDocument({
@@ -40,7 +40,7 @@ export function LegalDocument({
         </section>
       ))}
       <footer className="document-footer">
-        <Link href="/" prefetch={false}>
+        <Link href="/governanca" prefetch={false}>
           Voltar à Governança
         </Link>
       </footer>

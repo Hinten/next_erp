@@ -1,9 +1,11 @@
+// @vitest-environment node
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { readLegalConfig } from '@/lib/config';
-import { privacyPolicy, termsOfUse } from '@/lib/documents';
-import HomePage from '@/app/page';
-import RootLayout, { metadata } from '@/app/layout';
+import { readLegalConfig } from '@/lib/legal/config';
+import { privacyPolicy, termsOfUse } from '@/lib/legal/documents';
+import RootLayout from '@/app/layout';
+import GovernancaPage from '@/app/(legal)/governanca/page';
+import LegalLayout, { metadata } from '@/app/(legal)/layout';
 import { LegalDocument } from './LegalDocument';
 
 describe('public legal documents', () => {
@@ -22,6 +24,9 @@ describe('public legal documents', () => {
       }
       expect(html).not.toContain('LEGAL_');
       expect(html).not.toContain('Responsável e contato');
+      // web owns "/", so the way back is the Governança index.
+      expect(html).toContain('href="/governanca"');
+      expect(html).not.toContain('href="/"');
     },
   );
 
@@ -92,9 +97,13 @@ describe('public legal documents', () => {
   });
 
   it('provides a public home, language, keyboard skip link and document navigation', () => {
+    // The composition Next serves for /governanca: web's thin root around the
+    // (legal) group layout around the page.
     const html = renderToStaticMarkup(
       <RootLayout>
-        <HomePage />
+        <LegalLayout>
+          <GovernancaPage />
+        </LegalLayout>
       </RootLayout>,
     );
     expect(html).toContain('lang="pt-BR"');
@@ -106,9 +115,22 @@ describe('public legal documents', () => {
     });
     expect(html).toContain('href="#conteudo"');
     expect(html).toContain('id="conteudo"');
+    expect(html).toContain('href="/governanca"');
     expect(html).toContain('href="/termos-de-uso"');
     expect(html).toContain('href="/politica-privacidade"');
     expect(html).toContain('sem entrar no sistema');
     expect(html).not.toContain('/login');
+  });
+
+  it('is a group layout under the shared root, not a second root layout', () => {
+    const html = renderToStaticMarkup(
+      <LegalLayout>
+        <GovernancaPage />
+      </LegalLayout>,
+    );
+    // <html>/<body> belong to app/layout.tsx; legal.css scopes every rule under
+    // this wrapper's class.
+    expect(html).not.toMatch(/<html|<body/);
+    expect(html.startsWith('<div class="legal-root">')).toBe(true);
   });
 });

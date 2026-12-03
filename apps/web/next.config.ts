@@ -21,6 +21,15 @@ const config: NextConfig = {
     // server-side (root layout shell only).
     optimizePackageImports: ['@mantine/core', '@mantine/hooks', '@mantine/dates'],
   },
+  // Legacy public paths of the legal documents, kept from the retired
+  // apps/legal (#2264) — the pages are now web's `app/(legal)/` group.
+  redirects() {
+    return Promise.resolve([
+      { source: '/termosdeuso', destination: '/termos-de-uso', permanent: true },
+      { source: '/termo-de-uso', destination: '/termos-de-uso', permanent: true },
+      { source: '/politicadeprivacidade', destination: '/politica-privacidade', permanent: true },
+    ]);
+  },
 };
 
 export default config;

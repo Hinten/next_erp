@@ -7,7 +7,7 @@ The monorepo splits Next.js apps **by persona/runtime**, not by ERP domain. The 
 
 ## Apps split
 
-- `apps/web` — internal ERP UI. Client-first; the server runtime exists but does almost nothing.
+- `apps/web` — internal ERP UI. Client-first; the server runtime exists but does almost nothing. It also serves the public Terms of Use and Privacy Policy (`/termos-de-uso`, `/politica-privacidade`, `/governanca`) from the static `app/(legal)/` route group.
 - `apps/<channel>` — API-only, one App Hosting backend per external system (webhooks, OAuth, NF-e SEFAZ), each paired with `packages/integrations/<channel>`.
 - `apps/functions` — Cloud Functions, including the access-administration callables.
 - `apps/docs` — this site.
@@ -15,6 +15,8 @@ The monorepo splits Next.js apps **by persona/runtime**, not by ERP domain. The 
 ## Why client-first in `apps/web`
 
 The ERP is behind authentication. No SEO, no public crawling. RSC's main wins (initial paint speed, server-side data fetching) don't pay off when most data is real-time `onSnapshot` anyway. Client-first keeps server compute cost minimal on Firebase App Hosting and removes a category of complexity (middleware, session cookies, server actions) that we don't need.
+
+The one public, crawlable surface is the `app/(legal)/` route group — the Terms of Use and Privacy Policy, folded in from the retired `apps/legal` to stay inside App Hosting's 10-backends-per-region quota (#2264). It is an explicit exception, not a precedent: Server Components **prerendered at build** (`export const dynamic = 'error'`), with no Firebase, auth, TanStack Query, or Mantine providers or CSS (only the root layout's inline `ColorSchemeScript` reaches them, and it just reads the saved theme), so they add no per-request compute. See the [ADR 0002 amendment](/adr/0002-client-first-web/).
 
 ## Integrations — there is no plugin system
 

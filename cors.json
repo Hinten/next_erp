@@ -1,6 +1,6 @@
 [
   {
-    "origin": ["http://localhost:3000", "http://localhost:3002"],
+    "origin": ["http://localhost:3000"],
     "method": ["GET", "HEAD", "PUT", "POST", "DELETE"],
     "responseHeader": [
       "Content-Type",

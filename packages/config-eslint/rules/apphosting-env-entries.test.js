@@ -342,12 +342,14 @@ describe('every App Hosting manifest has well-formed env entries', () => {
   const manifests = findManifests();
 
   it('discovers the manifests', () => {
-    // Anti-vacuity anchor: ten backends carry an `apphosting.yaml` today. If the
-    // pathspec silently stopped matching, the scan below would pass over nothing.
+    // Anti-vacuity anchor: nine backends carry an `apphosting.yaml` today (#2264
+    // folded apps/integrations into callables and apps/legal into apps/web). If
+    // the pathspec silently stopped matching, the scan below would pass over
+    // nothing. Lower this only when a backend is deleted, never to make it pass.
     expect(
       manifests.length,
       'The apphosting pathspec stopped matching — this scan is checking nothing.',
-    ).toBeGreaterThanOrEqual(10);
+    ).toBeGreaterThanOrEqual(9);
     expect(manifests).toContain('apps/nfe/apphosting.yaml');
   });
 

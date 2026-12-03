@@ -11,9 +11,19 @@ export interface LegalConfig {
   showMissing: boolean;
 }
 
-/** Called during the request, after connection(); values are never cached. */
+/**
+ * The public controller identity shown on the legal pages, from the three
+ * `LEGAL_*` variables. Blank or whitespace-only counts as missing, with no
+ * legacy fallback. Missing fields are omitted independently in production; with
+ * `NODE_ENV=development` each one is named in a visible notice instead.
+ *
+ * Pure: the caller passes the environment. The `(legal)` pages pass
+ * `process.env` while `next build` prerenders them, so the values are the BUILD
+ * environment's, frozen into static HTML — changing one needs a web rebuild and
+ * rollout (#2264). Under `next dev` each request renders afresh.
+ */
 export function readLegalConfig(
-  env: Partial<Record<LegalFieldKey | 'NODE_ENV', string>> = process.env,
+  env: Partial<Record<LegalFieldKey | 'NODE_ENV', string | undefined>>,
 ): LegalConfig {
   return {
     values: {

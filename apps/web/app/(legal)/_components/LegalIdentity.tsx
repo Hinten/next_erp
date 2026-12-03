@@ -1,4 +1,4 @@
-import { LEGAL_FIELDS, type LegalConfig } from '@/lib/config';
+import { LEGAL_FIELDS, type LegalConfig } from '@/lib/legal/config';
 
 export function LegalIdentity({ config }: { config: LegalConfig }) {
   const fields = LEGAL_FIELDS.filter(({ key }) => config.values[key] !== null);
