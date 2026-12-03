@@ -1,7 +1,7 @@
 /**
  * The failures of a call to the `apps/amazon` backend — the conta routes, the
- * label route, the manual stock and price pushes and the conta's price run —
- * and the pt-BR copy each one earns.
+ * label route, the manual stock and price pushes, the conta's price run and the
+ * NF-e re-drive — and the pt-BR copy each one earns.
  *
  * Four classes, one per way a call can fail; each SUBCLASS is narrowed before
  * its parent:
@@ -56,14 +56,29 @@
  * the provider's own code table. The price run's routes (`…/atualizar-precos`
  * and its `status` and `cancelar`) share the price envelope, whose `execucaoId`
  * and `motivo` reach {@link AmazonBackendError} as fields.
+ *
+ * The NF-e re-drive (`POST /api/marketplace/amazon/enviar-nfe`, step 14) has its
+ * OWN copy too, {@link mensagemErroEnvioNfeAmazon}: its codes are a fourth
+ * closed set ({@link CODIGO_ERRO_NFE_AMAZON}), each one a refusal that enqueued
+ * nothing, and its 409 carries a `motivo` whose backend sentence already ends
+ * "nada foi enfileirado.". Every answer whose outcome is UNKNOWN (our deadline,
+ * the network, an unreadable 2xx, a codeless 5xx other than 501, a code this
+ * build does not know on a 5xx) asks for a WAIT, never for a retry
+ * ({@link MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE}): a second re-drive inside
+ * Amazon's read-after-write lag most likely submits the note again.
+ * {@link reenvioNfeIncerto} is that verdict for a non-2xx or an unreadable 2xx;
+ * our deadline and the network are classified in `lib/amazon/reenvioNfe.ts`
+ * (`desfechoDaFalhaDoReenvioNfeAmazon`).
  */
 import {
   CODIGO_ERRO_AMAZON,
   CODIGO_ERRO_ETIQUETA_AMAZON,
+  CODIGO_ERRO_NFE_AMAZON,
   MOTIVO_ETIQUETA_AMAZON,
   motivoEtiquetaAmazonSchema,
   type CodigoErroAmazon,
   type CodigoErroEtiquetaAmazon,
+  type CodigoErroNfeAmazon,
   type MotivoEtiquetaAmazon,
 } from '@delfrance/schemas';
 
@@ -73,11 +88,13 @@ export class AmazonBackendError extends Error {
   readonly campos: readonly string[];
   /**
    * The envelope's `motivo` slug, as a PLAIN string: a slug a newer backend adds
-   * must still reach the copy, which narrows it. Two routes send one: the label
-   * route on its 409s (why the label cannot be printed), and the price run's
+   * must still reach the copy, which narrows it. Three routes send one: the
+   * label route on its 409s (why the label cannot be printed), the price run's
    * start on its 503 `AMAZON_PRECO_ENFILEIRAMENTO_FALHOU` (`fila-desligada`:
    * nothing was claimed; `enfileiramento-incerto`: whether the work reached the
-   * queue is unknown). `null` for every other answer and every other call.
+   * queue is unknown), and the NF-e re-drive on its 409
+   * `AMAZON_NFE_NAO_ELEGIVEL` (why the pedido or its note cannot go to Amazon).
+   * `null` for every other answer and every other call.
    */
   readonly motivo: string | null;
   /**
@@ -534,4 +551,181 @@ export function mensagemErroEtiquetaAmazon(err: AmazonBackendError): string {
   if (codigo !== null && codigo.startsWith(PREFIXO_CODIGO_APP)) return MENSAGEM_ADMIN;
   if (codigo !== null) return err.message;
   return mensagemHttpEtiquetaAmazon(err.status);
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     The NF-e re-drive route (step 14)                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * What every UNKNOWN outcome of a re-drive appends: the request may have put a
+ * task on the queue, so the operator waits for the button to come back and
+ * reads the pedido's NF-e aviso before a second click.
+ *
+ * ⚠️ It asks for a WAIT, never for "tente de novo": a second re-drive inside
+ * Amazon's read-after-write lag (about 3 minutes) most likely submits the same
+ * note again. No minute count either, so this module needs no clock constant:
+ * the button itself shows when it comes back.
+ */
+export const MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE =
+  'Não reenvie agora: o reenvio pode ter sido enfileirado. Aguarde o botão de reenvio voltar ' +
+  '(o horário aparece nele) e confira o aviso de envio de NF-e do pedido; se nada mudar, ' +
+  'reenvie uma vez.';
+
+/**
+ * The copy for each code of the NF-e re-drive route. TOTAL by typecheck over
+ * {@link CodigoErroNfeAmazon}: a code the contract gains does not compile here
+ * until it has a sentence. Every one is a refusal that enqueued NOTHING (the
+ * route's ladder answers each before its one enqueue), so each says so.
+ *
+ * The 409 `NFE_NAO_ELEGIVEL` shows its sentence only when the answer carries NO
+ * `motivo`; with one, the backend's own sentence (which names the reason and
+ * ends "nada foi enfileirado.") says more. The slugs live in `apps/amazon`
+ * only, so there is no per-motivo copy here.
+ */
+export const MENSAGENS_CODIGO_ERRO_NFE_AMAZON: Readonly<Record<CodigoErroNfeAmazon, string>> = {
+  [CODIGO_ERRO_NFE_AMAZON.CORPO_INVALIDO]:
+    'O backend da Amazon recusou o pedido de reenvio da NF-e como inválido; nada foi ' +
+    'enfileirado. Atualize a página e, se continuar, avise o suporte.',
+  [CODIGO_ERRO_NFE_AMAZON.PEDIDO_NAO_ENCONTRADO]:
+    'O backend da Amazon não encontrou este pedido; nada foi enfileirado. Atualize a página e ' +
+    'confira o pedido.',
+  [CODIGO_ERRO_NFE_AMAZON.NFE_NAO_ENCONTRADA]:
+    'A NF-e indicada não foi encontrada neste pedido; nada foi enfileirado. Atualize a página e ' +
+    'confira as NF-e do pedido.',
+  [CODIGO_ERRO_NFE_AMAZON.NFE_NAO_ELEGIVEL]:
+    'Este pedido, ou a NF-e dele, não pode ser enviado à Amazon agora; nada foi enfileirado. ' +
+    'Confira as NF-e do pedido.',
+  [CODIGO_ERRO_NFE_AMAZON.TAREFAS_DESLIGADAS]:
+    'A fila de envio de NF-e à Amazon está desligada no backend; nada foi enfileirado. Avise ' +
+    'quem cuida do deploy e reenvie depois que a fila for religada.',
+};
+
+/** Is `codigo` one of the NF-e re-drive route's own codes? */
+export function ehCodigoErroNfeAmazon(codigo: string | null): codigo is CodigoErroNfeAmazon {
+  return codigo !== null && Object.hasOwn(MENSAGENS_CODIGO_ERRO_NFE_AMAZON, codigo);
+}
+
+const MENSAGEM_REENVIO_NFE_SEM_PERMISSAO =
+  'Você não tem permissão para reenviar a NF-e à Amazon (requer a permissão de escrita de ' +
+  'pedidos).';
+
+/**
+ * The read switch's reused code on the re-drive: the conta panel's sentence
+ * (left untouched in {@link MENSAGENS_CODIGO_ERRO_AMAZON}) plus the way to send
+ * the note meanwhile.
+ */
+const MENSAGEM_REENVIO_NFE_CHAMADAS_DESLIGADAS =
+  `${MENSAGENS_CODIGO_ERRO_AMAZON[CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS]} Enquanto isso, a ` +
+  'NF-e pode ser enviada pela Seller Central.';
+
+/**
+ * A 2xx this build cannot read. ⚠️ A FIXED sentence, never the one the client
+ * built: that one says the request never reached the route, while a re-drive's
+ * 2xx means the route most likely DID enqueue.
+ */
+const MENSAGEM_REENVIO_NFE_FORMATO =
+  'O backend da Amazon respondeu ao reenvio num formato inesperado. ' +
+  MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE;
+
+/** A codeless status whose outcome is unknown: a 5xx other than 501 (as {@link repetivelAmazon}). */
+function statusIncerto(status: number): boolean {
+  return status >= 500 && status !== 501;
+}
+
+/**
+ * What to say when the re-drive answered a non-2xx WITHOUT a code: a request
+ * that never reached the route body (a proxy page, a platform 500 or 504, a
+ * backend that predates the route), or `verifyCaller`'s codeless 401/403.
+ *
+ * ⚠️ Never {@link mensagemHttpAmazon}: its 403 names the integrações
+ * permission (this route checks the pedido write bit), and its 5xx says to try
+ * again — a codeless 5xx here may come after the enqueue (the route answers an
+ * enqueue that failed in an unknown way with a plain 500), so it asks for the
+ * wait instead. A 501 and a 4xx enqueued nothing.
+ */
+export function mensagemHttpEnvioNfeAmazon(status: number): string {
+  if (status === 401) return MENSAGEM_SESSAO;
+  if (status === 403) return MENSAGEM_REENVIO_NFE_SEM_PERMISSAO;
+  if (statusIncerto(status)) {
+    return (
+      `O backend da Amazon falhou (HTTP ${String(status)}). ` + MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE
+    );
+  }
+  if (status === 404) {
+    return (
+      `O backend da Amazon não respondeu pela rota de reenvio de NF-e (HTTP ${String(status)}); ` +
+      'nada foi enfileirado. Atualize a página e, se continuar, avise o suporte.'
+    );
+  }
+  return (
+    `Falha na comunicação com o backend da Amazon (HTTP ${String(status)}); nada foi ` +
+    'enfileirado. Atualize a página e, se continuar, avise o suporte.'
+  );
+}
+
+/**
+ * Whether a failed re-drive's outcome is UNKNOWN — the request may have put a
+ * task on the queue, so the pedido screen keeps its hold. In order:
+ *
+ *  1. an unreadable 2xx ⇒ unknown (a 2xx is the route's enqueued answer);
+ *  2. a code of the route ({@link CODIGO_ERRO_NFE_AMAZON}), the read switch's
+ *     reused `AMAZON_CHAMADAS_DESLIGADAS`, `verifyCaller`'s families ⇒ a refusal
+ *     (each is answered before the enqueue);
+ *  3. a code this build does not know ⇒ unknown on a 5xx (the envelope's `code`
+ *     is a plain string precisely so a newer backend's code parses, and this
+ *     backend already answers an uncertain enqueue as a coded 503), a refusal
+ *     below 500;
+ *  4. no code ⇒ unknown on a 5xx other than 501, a refusal otherwise.
+ *
+ * Agrees with {@link mensagemErroEnvioNfeAmazon}: exactly the unknown outcomes
+ * carry {@link MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE}.
+ */
+export function reenvioNfeIncerto(err: AmazonBackendError): boolean {
+  if (err instanceof AmazonRespostaInvalidaError) return true;
+  const { codigo } = err;
+  if (ehCodigoErroNfeAmazon(codigo)) return false;
+  if (codigo === CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS) return false;
+  if (ehCodigoVerifyCallerAmazon(codigo)) return false;
+  if (codigo !== null) return err.status >= 500;
+  return statusIncerto(err.status);
+}
+
+/**
+ * The operator's copy for a failed re-drive. TOTAL over
+ * {@link AmazonBackendError}, in order:
+ *
+ *  1. an unreadable 2xx ⇒ {@link MENSAGEM_REENVIO_NFE_FORMATO} (never the
+ *     client's sentence);
+ *  2. a code of the route: the 409 `NFE_NAO_ELEGIVEL` with a `motivo` ⇒ the
+ *     backend's own sentence; any other (or that one without a `motivo`) ⇒ the
+ *     code's own;
+ *  3. the read switch's reused code ⇒ the conta panel's sentence plus the
+ *     Seller Central exit;
+ *  4. `verifyCaller`'s code families (`auth/…`, `app/…`);
+ *  5. a code this build does not know ⇒ the backend's own sentence, plus
+ *     {@link MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE} on a 5xx
+ *     ({@link reenvioNfeIncerto}'s rung 3);
+ *  6. no code ⇒ {@link mensagemHttpEnvioNfeAmazon}.
+ */
+export function mensagemErroEnvioNfeAmazon(err: AmazonBackendError): string {
+  if (err instanceof AmazonRespostaInvalidaError) return MENSAGEM_REENVIO_NFE_FORMATO;
+  const { codigo } = err;
+  if (ehCodigoErroNfeAmazon(codigo)) {
+    if (codigo === CODIGO_ERRO_NFE_AMAZON.NFE_NAO_ELEGIVEL && err.motivo !== null) {
+      return err.message;
+    }
+    return MENSAGENS_CODIGO_ERRO_NFE_AMAZON[codigo];
+  }
+  if (codigo === CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS) {
+    return MENSAGEM_REENVIO_NFE_CHAMADAS_DESLIGADAS;
+  }
+  if (codigo !== null && codigo.startsWith(PREFIXO_CODIGO_AUTH)) return MENSAGEM_SESSAO;
+  if (codigo !== null && codigo.startsWith(PREFIXO_CODIGO_APP)) return MENSAGEM_ADMIN;
+  if (codigo !== null) {
+    return err.status >= 500
+      ? `${err.message} ${MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE}`
+      : err.message;
+  }
+  return mensagemHttpEnvioNfeAmazon(err.status);
 }

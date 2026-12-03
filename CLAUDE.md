@@ -127,18 +127,18 @@ not "deduplicate" them without changing how required checks are published.
    Firebase project (`FIREBASE_PROJECT_ID`; the carve-outs point the same var at
    the offline `demo-erp`), with seed/teardown in `tools/test-fixtures`. The
    carve-outs are `ci-storage.yml`, `ci-rules.yml`, `ci-mercado-livre.yml`
-   (**two** configs: `firebase.mercado-livre.json`, firestore only, for every
+   (**two** configs: `firebase.mercado-livre.json`, Enterprise Firestore only, for every
    `apps/mercado-livre/**/*.firestore.test.ts` — the lane where the ML backend
    meets a real Firestore; and `firebase.mercado-livre.tasks.json`,
    firestore+functions+tasks, which serves the ML functions artifact so
    `*.tasks.test.ts` can drive receiver → enqueue → the real `onTaskDispatched`
    → Firestore), `ci-shopee.yml`/`ci-loja-integrada.yml`/`ci-amazon.yml`
-   (`firebase.<canal>.tasks.json`, the same round trip), and `e2e-emulator.yml`
-   (`firebase.e2e.json`, auth+firestore+storage+functions), which runs **every**
-   `*.emulator.e2e.spec.ts`, including catalog flows whose pipeline shapes are
-   verified on the Enterprise emulator. Every other e2e spec hits staging. Do
+   (`firebase.<canal>.tasks.json`, the same round trip). Both `e2e-emulator.yml`
+   and `e2e-cadastros.yml` use `firebase.e2e.json` (Auth, Enterprise Firestore,
+   Storage and Functions). The former runs every `*.emulator.e2e.spec.ts`, and
+   the latter runs smoke, cadastro CRUD and price recalculation. Vendas uses staging. Do
    **not** add a local-dev emulator mode: `NEXT_PUBLIC_USE_FIREBASE_EMULATOR`
-   exists for that CI lane only and is off by default.
+   is scoped to those CI runs and is off by default.
 5. **`apps/web` is client-first.** Default to `'use client'` — the ERP is behind
    auth, no SEO. Server Components, Server Actions, route handlers and
    **middleware** need PR justification; the one standing exception is

@@ -37,6 +37,7 @@ import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
 import { marcarInteracaoDoUsuario } from '@/lib/pedidos/interacaoDoUsuario';
 import { reconciliarEstadoSeTotalMudou } from '@/lib/pedidos/reconciliarAposSalvarPedido';
 import { StatusBadge } from './StatusBadge';
+import { ReenviarNfeAmazonAction } from './ReenviarNfeAmazonAction';
 import { DIRECAO, direcaoOf } from './direcao';
 import { DirecaoBadge } from './DirecaoBadge';
 import { DirecaoSurface } from './DirecaoSurface';
@@ -387,6 +388,7 @@ export function EditarPedidoView() {
                   Emitir NF-e
                 </Button>
               </Tooltip>
+              <ReenviarNfeAmazonAction key={data.id} pedidoId={data.id} pedido={p} />
               <Anchor component={Link} href={cfg.listPath} size="sm">
                 Cancelar
               </Anchor>

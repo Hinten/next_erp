@@ -36,17 +36,14 @@ if (!STAGING && (process.env.CI || process.env.ML_STAGING_REQUIRED === '1')) {
 /**
  * (2) Refuse the emulator.
  *
- * The Admin SDK reroutes silently to `FIRESTORE_EMULATOR_HOST` whenever it is
- * set, and the emulator is STANDARD edition — the exact thing this suite exists
- * NOT to be. Under `emulators:exec`, or with a stray value in `.env.local`, every
- * query would "pass" against a database that auto-creates indexes, and the plan
- * checks would die on the emulator's missing pipelines instead of saying why.
+ * The Admin SDK follows `FIRESTORE_EMULATOR_HOST`. The emulator can execute the
+ * queries, but the plan checks need staging's index selection and scan counters.
  */
 if (process.env.FIRESTORE_EMULATOR_HOST) {
   throw new Error(
     'test:staging must reach the REAL staging Firestore (Enterprise), but ' +
       `FIRESTORE_EMULATOR_HOST=${process.env.FIRESTORE_EMULATOR_HOST} would reroute every ` +
-      'Admin SDK call to the Standard-edition emulator. Unset it (do not run this suite under ' +
+      'Admin SDK call to the emulator. Unset it (do not run this suite under ' +
       'firebase emulators:exec).',
   );
 }

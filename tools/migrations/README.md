@@ -8,9 +8,13 @@ a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something alread
 bought and leave permanent compat code nobody deletes.
 
 Each dated subfolder under `src/` either writes (`migrate.ts`, or `backfill.ts`;
-`2026-09-produto-sem-variacoes` also carries an `audit.ts`) or is a read-only
-audit (`audit.ts` alone). No count is kept here: every PR that adds a folder
-used to edit the same number, so concurrent PRs conflicted on it. One of the writers,
+`2026-09-produto-sem-variacoes` also carries an `audit.ts`), is a read-only
+audit (`audit.ts` alone), or is the one read-only measurement probe,
+`2026-12-medir-caminhadas-pedidos` (`medir.ts`, which times the whole-`pedidos`
+walks and plans the queries proposed to speed them up;
+[`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)). No
+count is kept here: every PR that adds a folder used to edit the same number, so
+concurrent PRs conflicted on it. One of the writers,
 `2026-12-legacy-mirror-replay`, is the only script here that talks to TWO
 projects (it reads legacy and writes the new one, through `projectBoundDb`), and
 another, `2026-12-throwaway-credentials-scrub`, may only ever run against a
@@ -100,9 +104,11 @@ pnpm --filter @delfrance/migrations migrate:<name> --project <staging-id> --appl
 ### Concurrency
 
 These scripts run inside the cutover freeze, where every minute is downtime, so
-a strictly sequential loop of one round trip per document (≈20–50 ms each) is a
-cost, not a style. `src/runner.ts` has three primitives for it — use them rather
-than hand-rolling a pool:
+a strictly sequential loop of one round trip per document is a cost, not a
+style. And the round trip is long: from a laptop, `pedido-itens-chaves`
+measured ≈0.2–0.3 s per guarded write on the production copy (2026-12-03), not
+the ≈30 ms these notes once assumed. `src/runner.ts` has three primitives for
+it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool:
 
 - `emPiscinaOrdenada(items, limite, fn)` — at most `limite` in flight, results
   in INPUT order, no new item after the first failure, every started item
@@ -115,6 +121,16 @@ than hand-rolling a pool:
 - `BatchWriter.commitAtomic(build)` — one unit's writes in a batch of its own
   (0..500 ops, refused otherwise), for per-unit atomicity under concurrency.
   Never mix it with the shared buffered batch for the same documents.
+- `caminharComEscritas(paginas, planejar, escrever, opcoes)` (`src/caminhada.ts`)
+  — a whole key walk whose reads OVERLAP its writes: page N+1 is read while page
+  N's writes run, and ONE pool (`PiscinaContinua`, the streaming sibling of
+  `emPiscinaOrdenada`) serves every page, so nothing drains at a page boundary.
+  `planejar` returns the page's writes and an `emitir(resultados)` that is
+  called strictly in page order once that page's writes settled — the same
+  `resultados` shape `updateGuardedMany` returns — so the JSONL stays exactly
+  the per-page loop's. Same abort contract: nothing new starts after the first
+  failure, every started write settles, every planned page is logged, then the
+  caller rethrows.
 
 - `aplicarAdicoesNaAncora` (`src/ancora/aplicarAdicoes.ts`) — the `--apply` leg
   of an `integracoesComProduto` anchor census: one guarded, read-derived add per
@@ -125,11 +141,30 @@ than hand-rolling a pool:
   ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
   [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
 
-Keep `limite` modest (≈16): the target is a freshly imported database walked in
-key order, so adjacent writes land on one unsplit range (Firestore's 500/50/5
-ramp-up guidance). Concurrency is safe only across disjoint write sets, or for
-writes that guard themselves; and a pass whose writes fire triggers moves its
-bottleneck to the functions fleet.
+**Size the width for the RATE it gives, not by habit.** Throughput is Little's
+law — writes in flight ÷ round trip — so at ≈0.3 s, 16 in flight is ≈50
+writes/s: `pedido-itens-chaves` took 56 min for 170,893 writes that way, and
+the walk now defaults to 96 (`--escritas`). The ceiling to respect is the
+RATE: the target is a freshly imported database walked in key order, so
+adjacent writes land on one range not yet split for load, and Firestore's
+500/50/5 guidance is ≤500 writes/s to start. The same width from a machine
+closer to the region is a higher rate, so read the achieved writes/s off the
+run. Concurrency is safe only across disjoint write sets, or for writes that
+guard themselves; and a pass whose writes fire triggers moves its bottleneck to
+the functions fleet.
+
+Only `pedido-itens-chaves` uses `caminharComEscritas` so far. These scripts
+have the same per-page shape (walk a page, pool its writes 16 wide, log, read
+the next), so they would gain the same way: `telefone-e164`,
+`conversa-cliente-outer-ref`, `produto-ultima-modificacao`, `drop-embeddings`
+and `arquivo-url-bucket`. `kit-dimensoes` already pools its whole write phase
+in one go, so only the width applies to it; `pedido-pagamento-micros` writes
+blind 400-op batches that commit inline in its walk, so it would gain only from
+read-ahead.
+
+Concurrency tests park every fake RPC on `src/agendaVirtual.ts` and release
+them one at a time when the program is idle — never staggered `setTimeout`s,
+whose order collapses under a loaded CI runner (#2266).
 
 ⚠️ **With a `BulkWriter`, never await a write's promise before `flush()` or
 `close()`.** A partial batch is only sent on flush, so that await never resolves

@@ -41,8 +41,10 @@ route is thin. `proxy.ts` allows `GET, POST, OPTIONS`, and on an answer to an al
 exposes `Content-Disposition` (the label's file name). Each route family's codes are its own
 closed set, never a widening of `CODIGO_ERRO_AMAZON`, unique across all FIVE, plus the read
 switch's reused code: the re-drive's `CODIGO_ERRO_NFE_AMAZON` (`@delfrance/schemas`; `apps/web`
-keeps an exhaustive copy `Record` and a literal pin over it; the button and its copy are step
-21's); the label route's `CODIGO_ERRO_ETIQUETA_AMAZON`, its envelope's `motivo` a plain string
+keeps an exhaustive copy `Record` and a literal pin over it; its caller is the pedido screen's
+button, `apps/web/app/(app)/pedidos/_components/ReenviarNfeAmazonAction.tsx`, whose hold
+(`apps/web/lib/amazon/reenvioNfe.ts`) guards one browser only); the label route's
+`CODIGO_ERRO_ETIQUETA_AMAZON`, its envelope's `motivo` a plain string
 (`erroEtiquetaAmazonSchema`: this backend deploys before `apps/web` and may send a slug the web
 does not know yet; its one caller, the Amazon label provider
 `apps/web/lib/checkout/etiqueta/providers/amazon.ts`, the checkout print and the `/pedidos` row
@@ -50,7 +52,8 @@ action, needs this backend deployed first); the manual stock push's `CODIGO_ERRO
 (`packages/schemas/src/estoqueAmazon.ts`); and the price routes' `CODIGO_ERRO_PRECO_AMAZON`
 (`packages/schemas/src/precoAmazon.ts`; one status each, `preco/envioManualPreco.ts`'s
 `STATUS_DO_CODIGO_PRECO_AMAZON`). The
-last two have no caller in `apps/web` yet (their providers come after step 9b).
+last two's callers: `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the
+price run's `AtualizacaoPrecosAmazon`.
 
 ## Receiver (step 3)
 

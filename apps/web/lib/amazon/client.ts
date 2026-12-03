@@ -7,7 +7,7 @@
  * button is disabled), and `() => user.getIdToken()` so a refreshed ID token
  * propagates.
  *
- * Eight calls, one per route (`apps/amazon/app/api/marketplace/amazon/…`):
+ * Nine calls, one per route (`apps/amazon/app/api/marketplace/amazon/…`):
  *
  * | call | route | answer | deadline |
  * | --- | --- | --- | --- |
@@ -19,6 +19,7 @@
  * | `atualizarPrecos(…)` | `POST …/atualizar-precos` (step 13) | `respostaInicioExecucaoPrecoAmazonSchema` (a 202) | {@link PRAZO_ENVIO_MANUAL_AMAZON_MS} |
  * | `statusAtualizacaoPrecos(…)` | `GET …/atualizar-precos/status` (step 13) | `resumoExecucaoPrecoAmazonSchema`, or `null` | {@link PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS} |
  * | `cancelarAtualizacaoPrecos(…)` | `POST …/atualizar-precos/cancelar` (step 13) | `respostaCancelamentoExecucaoPrecoAmazonSchema` | {@link PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS} |
+ * | `enviarNfe(…)` | `POST …/enviar-nfe` (step 14) | `respostaEnvioNfeAmazonSchema` (a 202) | {@link PRAZO_REENVIO_NFE_AMAZON_MS}`.longo` |
  *
  * Every JSON answer — the 2xx bodies AND the error envelopes — is read against
  * the ONE shared contract in `@delfrance/schemas` (`contaAmazon.ts`,
@@ -35,11 +36,12 @@
  * sends exactly `{ pedidoId }`, the stock push exactly
  * `{ integracaoId, produtoIds }`, the price push exactly
  * `{ integracaoId, produtoIds, baixarPreco }`, the run's start exactly
- * `{ integracaoId, baixarPreco, confirmarReducaoEmMassa }` and its cancel
- * exactly `{ integracaoId }`, each built field by field (every one of those
- * routes' bodies is strict, so a stray key would be a 400). The run's status
- * carries the conta id as its ONE query parameter, percent-encoded (that query
- * is strict too).
+ * `{ integracaoId, baixarPreco, confirmarReducaoEmMassa }`, its cancel
+ * exactly `{ integracaoId }` and the NF-e re-drive exactly `{ pedidoId }`
+ * (never the route's optional `nfeId`: the route picks the note), each built
+ * field by field (every one of those routes' bodies is strict, so a stray key
+ * would be a 400). The run's status carries the conta id as its ONE query
+ * parameter, percent-encoded (that query is strict too).
  *
  * ## The manual stock push
  *
@@ -75,6 +77,15 @@
  * status and the cancel do a few reads and at most one write, so they get the
  * shorter {@link PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS}.
  *
+ * ## The NF-e re-drive
+ *
+ * `enviarNfe` is the pedido screen's "Reenviar NF-e à Amazon": the route puts
+ * ONE unnamed NF-e upload task on the queue and calls nothing at Amazon, so a
+ * 202 means "queued", never "sent". It is bounded like the pushes, but by the
+ * `longo` tier {@link PRAZO_REENVIO_NFE_AMAZON_MS} (its docblock), and its
+ * error envelope is `erroEnvioNfeAmazonSchema` (the conta envelope plus the
+ * 409's `motivo`), whose codes have their own copy in `erros.ts`.
+ *
  * ## Fail closed: an `https:` page never sends to an `http:` backend
  *
  * Every channel client falls back to its `localhost` port when its
@@ -90,8 +101,10 @@
  * status read's retry belongs to the operator (the panel's `RetryAlert`), a
  * label call can be the call that schedules the pickup at Amazon, the stock
  * and price pushes name their tasks per REQUEST, so a second request queues
- * every SKU again, and a second run start would re-kick or attach to the run
- * the first may already have claimed: exactly ONE `fetch` per call.
+ * every SKU again, a second run start would re-kick or attach to the run
+ * the first may already have claimed, and a second NF-e re-drive inside
+ * Amazon's read-after-write lag most likely submits the note again (which is
+ * why that call gets a `longo` budget): exactly ONE `fetch` per call.
  */
 import { useMemo } from 'react';
 import type { z } from 'zod';
@@ -100,6 +113,7 @@ import {
   type EnvioEstoqueManualAmazon,
   type EnvioPrecoManualAmazon,
   type RespostaCancelamentoExecucaoPrecoAmazon,
+  type RespostaEnvioNfeAmazon,
   type RespostaInicioExecucaoPrecoAmazon,
   type RespostaInicioOAuthAmazon,
   type ResumoExecucaoPrecoAmazon,
@@ -107,9 +121,11 @@ import {
   envioEstoqueManualAmazonSchema,
   envioPrecoManualAmazonSchema,
   erroContaAmazonSchema,
+  erroEnvioNfeAmazonSchema,
   erroEtiquetaAmazonSchema,
   erroPrecoAmazonSchema,
   respostaCancelamentoExecucaoPrecoAmazonSchema,
+  respostaEnvioNfeAmazonSchema,
   respostaInicioExecucaoPrecoAmazonSchema,
   respostaInicioOAuthAmazonSchema,
   resumoExecucaoPrecoAmazonSchema,
@@ -125,6 +141,7 @@ import {
   AmazonRespostaInvalidaError,
   AmazonTempoEsgotadoError,
   mensagemHttpAmazon,
+  mensagemHttpEnvioNfeAmazon,
   mensagemHttpEtiquetaAmazon,
 } from './erros';
 
@@ -195,6 +212,41 @@ export const CANCELAMENTO_ATUALIZACAO_PRECOS_AMAZON_PATH = `${ATUALIZACAO_PRECOS
  */
 export const PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS = 30_000;
 
+/**
+ * The NF-e re-drive route (step 14), under the same proxy matcher:
+ * pedido-scoped by its BODY.
+ */
+export const ENVIO_NFE_AMAZON_PATH = '/api/marketplace/amazon/enviar-nfe';
+
+/**
+ * How long the NF-e re-drive may take, in ms, from the moment the ID token is
+ * in hand — the `{ longo }` shape the #1094 ceiling guard reads
+ * (`packages/config-eslint/rules/http-client-timeout-ceiling.test.js`).
+ *
+ * A `longo` tier, unlike {@link PRAZO_ENVIO_MANUAL_AMAZON_MS}, because this call
+ * is NOT idempotent: its one effect is an UNNAMED enqueue, and a second unnamed
+ * enqueue inside Amazon's read-after-write lag most likely submits the NF-e
+ * again. The route sets no deadline of its own on that enqueue, and the platform
+ * keeps running a request its client left, so a client that gave up while the
+ * route still ran would free a second re-drive over a live enqueue. So the
+ * client waits past the backend's ceiling (App Hosting's 300-s default;
+ * `apps/amazon/apphosting.yaml` pins none) plus the guard's 60-s margin. A
+ * slow but successful 202 then reads as a 202, not as an unknown outcome; in
+ * the common case the route answers in seconds.
+ *
+ * The pedido screen's hold after a click is derived from this value
+ * (`lib/amazon/reenvioNfe.ts`): raising it raises the hold too.
+ */
+export const PRAZO_REENVIO_NFE_AMAZON_MS = { longo: 360_000 } as const;
+
+/** What `enviarNfe` sends, and how it can be cancelled. */
+export interface PedidoEnvioNfeAmazon {
+  /** The ERP pedido DOCUMENT id (the id in the pedido page's URL), never the Amazon order number. */
+  readonly pedidoId: string;
+  /** The caller's cancel. The pedido screen passes none (the docblock above says why). */
+  readonly signal?: AbortSignal;
+}
+
 /** What `enviarEstoque` sends, and how it can be cancelled. */
 export interface PedidoEnvioEstoqueAmazon {
   /** The Amazon conta (an `integracao` document id). */
@@ -263,8 +315,8 @@ export interface EtiquetaAmazon {
 
 /**
  * The slice of the backend this app calls — `ConnectionPanel`'s
- * `OAuthContaClient`, plus the label, the manual stock and price pushes and the
- * conta's price run.
+ * `OAuthContaClient`, plus the label, the manual stock and price pushes, the
+ * conta's price run and the NF-e re-drive.
  */
 export interface AmazonClient {
   /** The conta's connection status (`PERM.integracao.read`). Never a token or a seller id. */
@@ -337,6 +389,21 @@ export interface AmazonClient {
   cancelarAtualizacaoPrecos(
     pedido: PedidoExecucaoPrecoAmazon,
   ): Promise<RespostaCancelamentoExecucaoPrecoAmazon>;
+  /**
+   * Put ONE pedido's approved sale NF-e back on the NF-e upload queue
+   * (`PERM.pedido.write`): 202 `{ enfileirado: true, pedidoId, nfeId }`, `nfeId`
+   * being the note the route chose. Queued is not sent: the task decides
+   * everything Amazon-side and reports through the pedido's NF-e aviso. Sends
+   * exactly `{ pedidoId }`. ONE `fetch`, never repeated (a second re-drive
+   * inside Amazon's lag most likely submits the note again). Bounded by
+   * {@link PRAZO_REENVIO_NFE_AMAZON_MS}`.longo` (then
+   * {@link AmazonTempoEsgotadoError}); once `signal` aborted, the call rejects
+   * with what the transport rejected with (normally the abort itself). A non-2xx
+   * is an {@link AmazonBackendError} carrying the envelope's code, `issues` and
+   * `motivo` (the 409's slug) and the backend's own sentence; a codeless one gets
+   * the re-drive's own status sentence.
+   */
+  enviarNfe(pedido: PedidoEnvioNfeAmazon): Promise<RespostaEnvioNfeAmazon>;
 }
 
 function logarCorpoNaoJson(path: string, status: number, corpo: string): void {
@@ -509,6 +576,33 @@ function erroHttpEnvioManual(path: string, status: number, texto: string): Amazo
     );
   }
   return erroHttp(path, status, texto);
+}
+
+/**
+ * A non-2xx body of the NF-e RE-DRIVE route, read as ITS envelope
+ * (`erroEnvioNfeAmazonSchema`): the conta routes' envelope plus the 409's
+ * `motivo`, which `erroContaAmazonSchema` would strip. A body that is not the
+ * envelope gets the re-drive's own status sentence
+ * ({@link mensagemHttpEnvioNfeAmazon}), never the conta routes' (whose 403
+ * names another permission and whose 5xx invites a retry); a non-JSON body is
+ * logged and never reaches the message.
+ */
+function erroHttpEnvioNfe(status: number, texto: string): AmazonBackendError {
+  const leitura = lerRespostaJson(texto, erroEnvioNfeAmazonSchema);
+  if (leitura.ok) {
+    const env = leitura.data;
+    return new AmazonBackendError(
+      env.error,
+      status,
+      env.code,
+      env.issues ?? [],
+      env.motivo ?? null,
+    );
+  }
+  if (leitura.motivo === 'nao-json') {
+    logarCorpoNaoJson(ENVIO_NFE_AMAZON_PATH, status, corpoParaLog(leitura.texto));
+  }
+  return new AmazonBackendError(mensagemHttpEnvioNfeAmazon(status), status, null);
 }
 
 /** A `Content-Type`'s MIME essence — lower-cased, parameters dropped. */
@@ -748,8 +842,9 @@ export function criarClienteAmazon(
   }
 
   /**
-   * One BOUNDED round trip (the manual pushes and the price run): ONE `fetch`,
-   * never repeated, and its body read as text through the same interruption.
+   * One BOUNDED round trip (the manual pushes, the price run and the NF-e
+   * re-drive): ONE `fetch`, never repeated, and its body read as text through
+   * the same interruption.
    * A JSON POST sends `{ Authorization, Content-Type }` and the body; a GET
    * sends `{ Authorization, Accept }` and none.
    *
@@ -865,6 +960,26 @@ export function criarClienteAmazon(
     return lerCorpoJson(path, status, texto, resumoExecucaoPrecoAmazonSchema);
   }
 
+  /**
+   * The NF-e re-drive: one BOUNDED POST of exactly `{ pedidoId }`, under the
+   * `longo` budget. Its refusals are read by {@link erroHttpEnvioNfe} (the
+   * route's own envelope, `motivo` kept), never by the pushes' reader.
+   */
+  async function enviarNfe({
+    pedidoId,
+    signal,
+  }: PedidoEnvioNfeAmazon): Promise<RespostaEnvioNfeAmazon> {
+    const path = ENVIO_NFE_AMAZON_PATH;
+    const { status, ok, texto } = await chamarComPrazo(
+      path,
+      { method: 'POST', corpo: { pedidoId } },
+      PRAZO_REENVIO_NFE_AMAZON_MS.longo,
+      signal,
+    );
+    if (!ok) throw erroHttpEnvioNfe(status, texto);
+    return lerCorpoJson(path, status, texto, respostaEnvioNfeAmazonSchema);
+  }
+
   const caminhoDaConta = (contaId: string) => `${CONTA_PATH}/${encodeURIComponent(contaId)}`;
 
   return {
@@ -912,6 +1027,7 @@ export function criarClienteAmazon(
         PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS,
         signal,
       ),
+    enviarNfe,
   };
 }
 

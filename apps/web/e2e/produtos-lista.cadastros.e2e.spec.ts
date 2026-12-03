@@ -116,6 +116,7 @@ test.describe.serial('Produtos lista e2e — parents only (#119)', () => {
   test('keeps the search after opening a produto and cancelling', async ({ page }) => {
     await page.goto('/produtos');
     await searchTableView(page, prefix);
+    await expect(page).toHaveURL((url) => url.searchParams.get('q') === prefix);
     await expect(page.getByRole('link', { name: parentNome, exact: true })).toBeVisible({
       timeout: 15_000,
     });

@@ -7,12 +7,8 @@ import { loadRepoRootEnv } from '@delfrance/config-vitest/env';
 // REAL staging Firestore (Enterprise edition) by `ML staging Enterprise queries`
 // in .github/workflows/ci-mercado-livre.yml, or locally by `test:staging`.
 //
-// Why a fourth suite: the offline suite fakes Firestore, and the emulator suites
-// (`*.firestore.test.ts`, `*.tasks.test.ts`) run the STANDARD-edition emulator,
-// which auto-creates every index and refuses pipelines. Neither can show what
-// Enterprise does with a query — a missing index there does not fail, it
-// full-scans and bills the scan — so the plans and cursors of the #1200 audit's
-// classic queries had never been observed anywhere. That is this suite's job.
+// The Enterprise emulator covers query behavior and cursors. Staging
+// covers planner decisions and read counters for the #1200 audit queries.
 //
 // Disjoint from the other three BY SUFFIX: `vitest.config.ts` excludes
 // `**/*.staging.test.ts` (it matches that config's `*.test.ts` include), and the
@@ -48,7 +44,7 @@ export default defineConfig({
     // dozen round trips per suite. Generous so "slow" never reads as "broken" —
     // and ⚠️ BOUNDED BY THE CI JOB: `ML staging Enterprise queries`
     // (ci-mercado-livre.yml) sets `timeout-minutes` to cover the SUM of these
-    // (6 cases × 60s + beforeAll 120s + afterAll 120s = 10 min) plus install, so
+    // (2 cases × 60s + beforeAll 120s + afterAll 120s = 6 min) plus install, so
     // a hung staging call times out HERE and `afterAll`'s cleanup still runs. A
     // runner kill skips it, leaving rows on staging and a `cancelled` gate.
     // Raise one of these, or add a case, and re-check that job's budget.
