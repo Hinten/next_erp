@@ -753,7 +753,8 @@ seeded produtos and no token saved:
   the nightly just sent, so the next nightly counts them `n: 1` again and nothing is held while
   such re-runs recur (the schema's contract read literally; an open point for the owner,
   `../estoque/reconcile/README.md`, section 16). A conta re-pointed since its previous price end
-  is exempt from that drain (section 20).
+  is exempt from that drain, and its counts restart: a store that keeps refusing a price is held
+  at most two sends later (section 20).
 - ⚠️ Under any price valve but exactly `on` (the decided `dry-run` included), nothing re-covers a
   missed event — a task dropped after three 429/5xx attempts, a period with the valve off, the cases
   above — except the produto's next event: only the `on` nightly's queue phase does (section 19).
@@ -928,7 +929,8 @@ After the store read, the same nightly run turns each priced conta's candidates 
   that fit, and the rest are sent like any row (`emTransitoNaoAdiados`); a candidate whose key
   was enqueued on each of the last two runs is held (`nao-converge`). The memory `enviadosPreco` is
   rewritten by the schema's contract: the rows of candidates enqueued or held, the kept rows, and
-  the rows past an unfinished read's cursor — a candidate the byte cap dropped keeps none.
+  the rows past an unfinished read's cursor — a candidate the byte cap dropped keeps none. Since PR
+  13-f4 a conta re-pointed since its previous price end reads its memory as empty (section 20).
 - **Parado** (`lojaIntegradaPrecoParado`, one row per conta and motivo, `divergencia-em-massa` and
   `nao-converge`): decided at the price end only after a FINISHED read, with the queue phase
   started for the conta and no drain skipping it, and only under the price valve exactly `on`, live
@@ -982,6 +984,9 @@ for the next night. The design in depth is
 - **The drain.** A conta re-pointed since its previous price end is not drained: its old queued
   sends are dropped by the send run (`tabela-mudou`), so its new ones double nothing. The mass
   gate, the canary and the horizon still apply.
+- **The memory.** The same conta reads its non-convergence memory as empty, on any night: its rows
+  count those dropped sends, so two re-points inside one slot tail never hold a key no send
+  reached. A store that keeps refusing is held at most two sends later.
 - **`dry-run`** runs the arm and the release check and sends nothing.
 - **Alerts** (`functions/DEPLOY.md`): `revisao-nao-enfileirada`, the release check's
   `arma-preco-falhou` and `tentativas-esgotadas`, and the arm's closed-valve WARNING.

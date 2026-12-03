@@ -1066,7 +1066,9 @@ the time budget admit the unit (below):
 3. **Held as non-converging** (`naoConvergePrecoLi`): the memory holds the candidate's key `h`
    with `n` at least 2 — enqueued on each of the last two runs and still different. Held: out of
    the list, its memory row kept, sampled `nao-converge`. Disjoint from transit: a moved target
-   changes the key. The run's requested conta is held too.
+   changes the key. The run's requested conta is held too. A conta re-pointed since its previous
+   end (step 4) reads its memory as EMPTY, in every mode: nothing of it is held ("The memory",
+   below).
 4. **The drain, then the mass gate**, every conta but the requested one. Under exactly `on` a
    drain (above) comes FIRST: nothing of the conta (`drenagem`, `adiadosDrenagem`) and no gate —
    no ERROR, no sample, no gate counter — so its end leaves both Parado rows untouched (its INFO
@@ -1119,6 +1121,17 @@ its count restarts. Per batch, an enqueued row becomes `{i, h, n}` with `n + 1` 
 drained the memory is exactly the schema's set. An unreadable memory reads as empty and the valid
 set is stored (a repair). The memory is WRITTEN only when it differs from the stored array, so a
 read that never started — the read switch off, every environment until the window — writes none.
+
+⚠️ `n` counts consecutive runs AT THE SAME TABELAS (PR 13-f4). A conta re-pointed since its
+previous price end (`repontadaDesdeOFimAnteriorPrecoLi`, section 17) reads its memory as EMPTY, as
+an unreadable one does, with no `mantidos` row: its rows count sends enqueued at the old tabelas,
+which the send run drops once the conta is re-pointed (`tabela-mudou`). Counted, two re-points
+inside one slot tail — a wrong promo tabela picked and corrected, each while the earlier sends were
+still queued — would hold a key whose sends were all dropped, for good, under a false
+`nao-converge` Parado row. Read as empty, nothing of the conta is held, each enqueue restarts at
+`n: 1`, and the next run at the same tabelas counts from there. The price: a store that keeps
+refusing a price is held at most two sends later after a re-point, never earlier. No schema change:
+the contract applied to a memory read as empty.
 
 ### The batches (exact `on` only)
 
@@ -1416,7 +1429,8 @@ conta too; its batches then reserve on the slot by their own read, and a slot st
 ends the conta `tentativasEsgotadas` with nothing sent. `drenagemDispensada` is reported only on a
 drain night: on a night with no drain the re-pointed conta goes on like any other. Without the
 exemption a `tabela` or `retabela` run — which almost always follows a nightly, and so meets a drain
-— would do nothing for the very conta it exists for. A conta with NO previous end stays drained: its
+— would do nothing for the very conta it exists for. The same conta reads its non-convergence
+memory as EMPTY, on any night (section 16, "The memory"): its rows count those dropped sends. A conta with NO previous end stays drained: its
 first pricing is the nightly's. The mass gate, the canary, the horizon and the origin stay: a broad
 re-point is stopped by the gate, and raises Parado under `on`, until the operator asks for that
 conta.
@@ -1495,9 +1509,10 @@ call.
 - An exempting run that ends WITHOUT the conta's price end (a lease left to expire, a takeover, the
   price arm dropped) leaves `ultimoReconcilePreco` at the OLD tabelas, so the next same-day re-run
   is exempt again while the first run's new-tabela sends are still queued: those sends can be
-  doubled, and the repeat counts one memory step (`n` 1 → 2), so a candidate still diverging can
-  be held as non-converging one round early — load and at most an early aviso, never a wrong
-  price.
+  doubled (the same targets: load, never a wrong price). Its memory reads as empty again, so the
+  repeat counts nothing and nothing is held early.
+- A re-point restarts the conta's non-convergence counts (section 16, "The memory"): a store that
+  keeps refusing a price is held at most two sends later, never earlier.
 - An abandoned price arm asks for no `retabela`; the next nightly covers the conta.
 - A broad re-point is stopped by the mass gate until the operator asks for that conta.
 - A lease left to expire asks for nothing.

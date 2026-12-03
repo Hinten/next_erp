@@ -1,18 +1,21 @@
 /**
  * `filaPrecoReconcile.ts` (master plan step 13, PR 13-f4), the conta start's step 4: the DRAIN
  * EXEMPTION. On a drain night under the price valve EXACTLY `on`, a conta whose previous price end
- * exists and fixed other folded tabelas than this run did — or priced nothing — is NOT drained:
- * its sends still queued on the price slot name its OLD tabelas, which the send run drops
- * (`tabela-mudou`), so its new sends repeat nothing and queue behind the slot's reservation. The
- * mass gate still applies, the requested conta is never drained anyway, and `dry-run` neither
- * drains nor exempts. Near-misses on both sides: the same folded pair drains; one field off does
- * not; no previous end, and a previous end of THIS run (read as none), drain as in PR 13-f3. A
- * run start that failed CLOSED counts as a drain night for the exemption too, and the summary's
+ * exists and fixed other folded tabelas than this run did (or a stored `tabelas: null`, which the
+ * schema tolerates and no writer stores) is NOT drained: its sends still queued on the price slot
+ * name its OLD tabelas, which the send run drops (`tabela-mudou`), so its new sends repeat nothing
+ * and queue behind the slot's reservation. The mass gate still applies, the requested conta is
+ * never drained anyway, and `dry-run` neither drains nor exempts. Near-misses on both sides: the
+ * same folded pair drains; one field off does not; no previous end (a conta never priced, given
+ * its first tabela), and a previous end of THIS run (read as none), drain as in PR 13-f3. A run
+ * start that failed CLOSED counts as a drain night for the exemption too, and the summary's
  * `drenagemDispensada` appears only on a drain night.
  *
- * ⚠️ The no-end residual is pinned as built: an exempting run that ended WITHOUT the conta's price
- * end leaves the OLD tabelas as the previous end, so a same-day re-run is exempt again and its
- * memory counts the repeat (`n` 1 → 2 for the same key). Load only, never a wrong price.
+ * The same re-pointed conta reads its non-convergence memory as EMPTY, on any night: its rows
+ * count sends enqueued at the old tabelas, which the send run drops, so a key two re-points
+ * inside one slot tail kept from the store is never held as non-converging. Both sides pinned,
+ * the kept rows and the rows past an unfinished read included, and the no-end residual (a re-run
+ * exempt again) counts nothing.
  *
  * The phase and the end run over one `testing/fakeDb.ts` (`testing/filaPrecoReconcileLi.ts`
  * seeds the run, imported and unedited), the REAL producer over a recording queue; invented ids,
@@ -24,9 +27,12 @@ import {
   type CandidatoPrecoLi,
   type EnviadoPrecoLi,
   ID_SLOT_PRECO_RECONCILE_LI,
+  MOTIVO_PRECO_PARADO_LI,
   type PrecoSolicitadoTarefaReconcileLi,
+  TIPO_AVISO,
   type TabelasPrecoLi,
   type UltimoReconcilePrecoLi,
+  chaveDeAviso,
 } from '@delfrance/schemas';
 
 import {
@@ -120,14 +126,18 @@ const conta = (
     readonly avaliados?: number;
     readonly base?: number;
     readonly enviadosPreco?: readonly EnviadoPrecoLi[];
+    readonly mantidos?: readonly EnviadoPrecoLi[];
+    /** Extra root counters (`leituraCompleta: 0`: a store read that did not finish). */
+    readonly contadores?: Readonly<Record<string, number>>;
   },
 ): ContaNaFilaPrecoSemeada => ({
   contaId,
   tabelas: o.tabelas,
-  contadores: { avaliados: o.avaliados ?? 1_000 },
+  contadores: { avaliados: o.avaliados ?? 1_000, ...o.contadores },
   candidatos: candidatos(n, o.base),
   ...(o.fimAnterior === undefined ? {} : { fimAnterior: o.fimAnterior }),
   ...(o.enviadosPreco === undefined ? {} : { enviadosPreco: [...o.enviadosPreco] }),
+  ...(o.mantidos === undefined ? {} : { mantidos: [...o.mantidos] }),
 });
 
 interface Noite {
@@ -247,7 +257,7 @@ describe('repontadaDesdeOFimAnteriorPrecoLi: folded pair against folded pair, ne
     ['the promo removed', true, fimDe(par(NORMAL, PROMO)), par(NORMAL)],
     ['a promo added', true, fimDe(par(NORMAL)), par(NORMAL, PROMO)],
     ['another promo', true, fimDe(par(NORMAL, PROMO)), par(NORMAL, PROMO_OUTRA)],
-    ['an end that priced nothing', true, fimDe(null), par(NORMAL)],
+    ['a stored `tabelas: null` (schema-tolerated, never written)', true, fimDe(null), par(NORMAL)],
   ])('%s ⇒ %s', (_caso, esperado, fimAnterior, tabelasDoRun) => {
     expect(repontadaDesdeOFimAnteriorPrecoLi(fimAnterior, tabelasDoRun)).toBe(esperado);
   });
@@ -285,7 +295,7 @@ describe('a drain night: a conta re-pointed since its previous end is NOT draine
     ['the promo removed', par(NORMAL, PROMO), par(NORMAL)],
     ['a promo added', par(NORMAL), par(NORMAL, PROMO)],
     ['another promo', par(NORMAL, PROMO), par(NORMAL, PROMO_OUTRA)],
-    ['the previous end priced nothing', null, par(NORMAL)],
+    ['a stored `tabelas: null` (schema-tolerated, never written)', null, par(NORMAL)],
   ])(
     '⚠️ NEAR-MISS of the same pair: %s ⇒ not drained, enqueued, `drenagemDispensada`',
     async (_caso, antes, agora) => {
@@ -324,7 +334,7 @@ describe('a drain night: the conta drains as in PR 13-f3', () => {
     },
   );
 
-  it('no previous end ⇒ drained (its first pricing belongs to the nightly)', async () => {
+  it('no previous end — a conta never priced, given its first tabela (none → N) — ⇒ drained (its first pricing belongs to the nightly)', async () => {
     const n = await noite({
       contas: [conta('conta-um', 3, { tabelas: par(NORMAL_OUTRA) })],
       slot: SLOT_ADIANTE,
@@ -506,8 +516,162 @@ describe('what the exemption leaves standing', () => {
   });
 });
 
-describe('the no-end residual, pinned as built', () => {
-  it('an earlier run exempted the conta and ended WITHOUT its price end: the re-run is exempt again, enqueues anyway, and its memory counts the repeat (n 1 → 2)', async () => {
+/** The conta's memory as the phase left it (an unreadable one fails the test). */
+function memoriaDe(n: Noite, contaId: string): EnviadoPrecoLi[] {
+  const m = n.estado(contaId).memoriaPreco();
+  if (m === 'ilegivel') throw new Error(`${contaId}: memória ilegível`);
+  return [...m.values()];
+}
+/** The `nao-converge` Parado row's writes (raised or resolved). */
+const escritasNaoConverge = (n: Noite, contaId: string) =>
+  n.fake.escritas.filter(
+    (w) =>
+      w.caminho ===
+      `avisos/${chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoParado, conta: contaId, entidade: MOTIVO_PRECO_PARADO_LI.naoConverge })}`,
+  );
+
+describe('the memory of a re-pointed conta reads as EMPTY: `n` counts runs at the SAME tabelas', () => {
+  it.each<[string, number | undefined]>([
+    ['a drain night (exempt)', SLOT_ADIANTE],
+    ['a night with no drain', undefined],
+  ])(
+    'a key enqueued on the last two runs (`n: 2`), the previous end at OTHER tabelas, %s ⇒ not held, enqueued, the row restarts at `n: 1`',
+    async (_caso, slot) => {
+      const n = await noite({
+        contas: [
+          conta('conta-um', 1, {
+            tabelas: par(NORMAL, PROMO),
+            fimAnterior: fimDe(par(NORMAL)),
+            enviadosPreco: [{ i: '1001', h: H1, n: 2 }],
+          }),
+        ],
+        ...(slot === undefined ? {} : { slot }),
+      });
+      const e = n.estado('conta-um');
+      expect(e.contador(F.naoConverge)).toBe(0);
+      expect(enviadasDe(n, 'conta-um').map((x) => x.tarefa.produtoId)).toEqual(['p-1001']);
+      expect(memoriaDe(n, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
+      expect(resumo(n, 'conta-um')).toMatchObject({ naoConverge: 0, memoriaAntes: 1 });
+      expect(escritasNaoConverge(n, 'conta-um')).toEqual([]);
+    },
+  );
+
+  it('⚠️ NEAR-MISS: the same memory, the previous end at the run’s OWN tabelas ⇒ HELD: nothing enqueued, `n: 2` kept, the Parado row raised', async () => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 1, {
+          tabelas: par(NORMAL, PROMO),
+          fimAnterior: fimDe(par(NORMAL, PROMO)),
+          enviadosPreco: [{ i: '1001', h: H1, n: 2 }],
+        }),
+      ],
+    });
+    expect(n.estado('conta-um').contador(F.naoConverge)).toBe(1);
+    expect(n.fila.tentativas).toEqual([]);
+    expect(memoriaDe(n, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 2 }]);
+    expect(escritasNaoConverge(n, 'conta-um')).toHaveLength(1);
+  });
+
+  it.each<[string, boolean]>([
+    ['re-pointed ⇒ both dropped: the memory is only what this run enqueued', true],
+    ['⚠️ NEAR-MISS: at the previous end’s tabelas ⇒ both kept, unchanged', false],
+  ])(
+    'a kept row (`mantidos`) and a row past an unfinished read’s cursor, the conta %s',
+    async (_caso, repontada) => {
+      const n = await noite({
+        contas: [
+          conta('conta-um', 1, {
+            tabelas: par(NORMAL_OUTRA),
+            fimAnterior: fimDe(par(repontada ? NORMAL : NORMAL_OUTRA)),
+            mantidos: [{ i: '2001', h: H1, n: 2 }],
+            enviadosPreco: [
+              { i: '2001', h: H1, n: 2 },
+              { i: '3001', h: H1, n: 2 },
+            ],
+            // A read that never started this run: no cursor, so every row is past it.
+            contadores: { leituraCompleta: 0 },
+          }),
+        ],
+      });
+      expect(enviadasDe(n, 'conta-um').map((x) => x.tarefa.produtoId)).toEqual(['p-1001']);
+      expect(memoriaDe(n, 'conta-um')).toEqual(
+        repontada
+          ? [{ i: '1001', h: H1, n: 1 }]
+          : [
+              { i: '1001', h: H1, n: 1 },
+              { i: '2001', h: H1, n: 2 },
+              { i: '3001', h: H1, n: 2 },
+            ],
+      );
+    },
+  );
+
+  it('two re-points inside one slot tail never hold a key no send reached: each re-run restarts it, and the next nightly at the same tabelas counts from there', async () => {
+    // Every run sees the same key: the product is in no promo tabela, so the key does not move.
+    // A nightly at { N, — } enqueued it once; then { N, P }; then { N, Q }, each while the earlier
+    // sends were still queued (and so dropped by the send run, `tabela-mudou`).
+    const um = await noite({
+      contas: [
+        conta('conta-um', 1, {
+          tabelas: par(NORMAL, PROMO),
+          fimAnterior: fimDe(par(NORMAL)),
+          enviadosPreco: [{ i: '1001', h: H1, n: 1 }],
+        }),
+      ],
+      slot: SLOT_ADIANTE,
+    });
+    expect(enviadasDe(um, 'conta-um')).toHaveLength(1);
+    expect(memoriaDe(um, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
+
+    const dois = await noite({
+      contas: [
+        conta('conta-um', 1, {
+          tabelas: par(NORMAL, PROMO_OUTRA),
+          fimAnterior: fimDe(par(NORMAL, PROMO)),
+          enviadosPreco: memoriaDe(um, 'conta-um'),
+        }),
+      ],
+      slot: SLOT_ADIANTE,
+    });
+    expect(dois.estado('conta-um').contador(F.naoConverge)).toBe(0);
+    expect(enviadasDe(dois, 'conta-um')).toHaveLength(1);
+    expect(memoriaDe(dois, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
+    expect(escritasNaoConverge(dois, 'conta-um')).toEqual([]);
+
+    // The next nightly, at the tabelas the last run ended with, no drain: counted, still sent.
+    const tres = await noite({
+      contas: [
+        conta('conta-um', 1, {
+          tabelas: par(NORMAL, PROMO_OUTRA),
+          fimAnterior: fimDe(par(NORMAL, PROMO_OUTRA)),
+          enviadosPreco: memoriaDe(dois, 'conta-um'),
+        }),
+      ],
+    });
+    expect(tres.estado('conta-um').contador(F.naoConverge)).toBe(0);
+    expect(enviadasDe(tres, 'conta-um')).toHaveLength(1);
+    expect(memoriaDe(tres, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 2 }]);
+  });
+
+  it('the requested conta, re-pointed since its previous end, is not held either', async () => {
+    const n = await noite({
+      contas: [
+        conta('conta-um', 1, {
+          tabelas: par(NORMAL_OUTRA),
+          fimAnterior: fimDe(par(NORMAL)),
+          enviadosPreco: [{ i: '1001', h: H1, n: 2 }],
+        }),
+      ],
+      pedido: { contaId: 'conta-um', permitirBaixar: false },
+    });
+    expect(n.estado('conta-um').contador(F.naoConverge)).toBe(0);
+    expect(enviadasDe(n, 'conta-um')).toHaveLength(1);
+    expect(memoriaDe(n, 'conta-um')).toEqual([{ i: '1001', h: H1, n: 1 }]);
+  });
+});
+
+describe('the no-end residual', () => {
+  it('an earlier run exempted the conta and ended WITHOUT its price end: the re-run is exempt again and enqueues anyway, its memory read as empty (`n: 1`, never a step toward a hold)', async () => {
     // The previous END is an earlier run's, at the OLD tabelas; the memory rows are those of the
     // abandoned exempting run, which enqueued the same keys once under the NEW tabelas.
     const memoria: EnviadoPrecoLi[] = candidatos(3).map((c) => ({ i: c.i, h: c.h, n: 1 }));
@@ -526,32 +690,21 @@ describe('the no-end residual, pinned as built', () => {
     expect(e.contador(F.naoConverge)).toBe(0);
     expect(enviadasDe(n, 'conta-um')).toHaveLength(3);
     expect(resumo(n, 'conta-um')).toMatchObject({ drenagemDispensada: true });
-    const depois = e.memoriaPreco();
-    expect(depois).not.toBe('ilegivel');
-    expect(depois === 'ilegivel' ? [] : [...depois.values()]).toEqual(
-      memoria.map((l) => ({ ...l, n: 2 })),
-    );
+    expect(memoriaDe(n, 'conta-um')).toEqual(memoria);
   });
 
-  it('⚠️ NEAR-MISS: the same memory with NO previous key repeat (another key) ⇒ rewritten `n: 1`', async () => {
-    const memoria: EnviadoPrecoLi[] = candidatos(3).map((c) => ({
-      i: c.i,
-      h: '1111:0:3333:0',
-      n: 1,
-    }));
+  it('⚠️ NEAR-MISS: the same memory, the previous end at the run’s tabelas (no drain) ⇒ the repeat IS counted (`n: 2`)', async () => {
+    const memoria: EnviadoPrecoLi[] = candidatos(3).map((c) => ({ i: c.i, h: c.h, n: 1 }));
     const n = await noite({
       contas: [
         conta('conta-um', 3, {
           tabelas: par(NORMAL_OUTRA),
-          fimAnterior: fimDe(par(NORMAL)),
+          fimAnterior: fimDe(par(NORMAL_OUTRA)),
           enviadosPreco: memoria,
         }),
       ],
-      slot: SLOT_ADIANTE,
     });
-    const depois = n.estado('conta-um').memoriaPreco();
-    expect(depois === 'ilegivel' ? [] : [...depois.values()]).toEqual(
-      candidatos(3).map((c) => ({ i: c.i, h: H1, n: 1 })),
-    );
+    expect(enviadasDe(n, 'conta-um')).toHaveLength(3);
+    expect(memoriaDe(n, 'conta-um')).toEqual(memoria.map((l) => ({ ...l, n: 2 })));
   });
 });

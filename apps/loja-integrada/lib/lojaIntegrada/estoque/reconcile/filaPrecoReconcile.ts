@@ -46,7 +46,10 @@
  *     one more send, whose deciding read finds the price the trigger's send already set);
  *  3. per candidate, HELD as non-converging (`memoriaPrecoReconcile.ts`): its key enqueued on each
  *     of the last two runs — out of the list, its memory row kept, sampled `nao-converge`. The two
- *     are disjoint: a target that moved changes the key;
+ *     are disjoint: a target that moved changes the key. A conta RE-POINTED since its previous end
+ *     (step 4, PR 13-f4) reads its memory as EMPTY, as an unreadable one reads, in every mode: its
+ *     rows count sends enqueued at the old tabelas, which the send run drops (`tabela-mudou`), so
+ *     nothing of it is held and step 6 keeps none of them — `n` counts runs at the SAME tabelas;
  *  4. every conta but the requested one: under the valve EXACTLY `on`, the DRAIN (above) FIRST —
  *     nothing of the conta (`drenagem`, `adiadosDrenagem`) and no gate: no ERROR, no sample, so its
  *     end leaves both `lojaIntegradaPrecoParado` rows untouched (its summary line still shows the
@@ -68,7 +71,8 @@
  *     `despachoReconcile.ts`); then the canary, per target, by the send
  *     run's own decision (`decidirAlvo` on `<conta>:<store id>`); the rest SORTED by the
  *     candidates' one order (the most under-priced store row first);
- *  6. the MEMORY rewritten by the schema's contract (`memoriaNoInicioDaFilaPrecoLi`), written only
+ *  6. the MEMORY rewritten by the schema's contract (`memoriaNoInicioDaFilaPrecoLi`) from the
+ *     memory as read — empty, with no kept row, for a re-pointed conta (step 3) — written only
  *     when it differs from the stored array; the list replaced by the rows to enqueue, `mantidos`
  *     emptied; ONE INFO summary line.
  *
@@ -104,7 +108,8 @@
  * ## The run's requested conta (`precoSolicitado`)
  *
  * For THAT conta only: no transit deferral, no mass gate, no drain, no horizon. The exact `on`, the
- * canary, the conta's re-read and the non-converging holds still apply.
+ * canary, the conta's re-read and the non-converging holds (at the same tabelas, step 3) still
+ * apply.
  *
  * ## Failures (root rule 6) — each narrowed to its class
  *
@@ -127,12 +132,13 @@
  * not reached; a drain or `dry-run` night restarts its candidates' counts — and so does a same-day
  * RE-RUN that meets the nightly's own sends still ahead on the price slot (it drains, so it drops
  * the rows of the candidates the nightly just sent: `memoriaPrecoReconcile.ts`, "Residuals"); a
- * re-pointed conta is exempt from that drain (step 4). An exempting run that ends without the
- * conta's price end leaves the previous end at the OLD tabelas, so the next same-day re-run is
- * exempt again and can repeat that conta's new-tabela sends still queued (same targets: load, and
- * one more memory step toward the non-converging hold, never a wrong price). A
- * candidate the store read's byte cap dropped keeps no memory row (the schema's contract,
- * literally), so its count restarts.
+ * re-pointed conta is exempt from that drain (step 4). A re-point restarts the conta's counts
+ * (step 3), so a store that keeps refusing a price is held LATER after a re-point (at most two
+ * more sends), never earlier. An exempting run that ends without the conta's price end leaves the previous end at the
+ * OLD tabelas, so the next same-day re-run is exempt again and can repeat that conta's new-tabela
+ * sends still queued (same targets: load only; its memory reads as empty again, so the repeat
+ * counts nothing — never a wrong price, never an early hold). A candidate the store read's byte cap
+ * dropped keeps no memory row (the schema's contract, literally), so its count restarts.
  *
  * Every line carries ids and counts only. ⚠️ Never name the Admin SDK's multi-document
  * read-and-write call here — not even in a comment (`estrutura.test.ts`).
@@ -632,6 +638,13 @@ export class FilaPrecoReconcileLi {
     const lida = estado.memoriaPreco();
     const memoria: ReadonlyMap<string, EnviadoPrecoLi> = lida === 'ilegivel' ? new Map() : lida;
     const solicitado = this.solicitado(conta);
+    // Re-pointed since its previous end (step 4): the memory reads as EMPTY (step 3) — its rows
+    // count sends enqueued at the old tabelas, which the send run drops (`tabela-mudou`).
+    const repontada = repontadaDesdeOFimAnteriorPrecoLi(
+      estado.fimAnteriorPreco(),
+      estado.conta.tabelas,
+    );
+    const contada: ReadonlyMap<string, EnviadoPrecoLi> = repontada ? new Map() : memoria;
 
     // 2-3. In transit (flagged now), then held as non-converging.
     const ficam: CandidatoPrecoLi[] = [];
@@ -644,7 +657,7 @@ export class FilaPrecoReconcileLi {
         emTransito += 1;
         continue;
       }
-      if (naoConvergePrecoLi(memoria.get(c.i), c.h)) {
+      if (naoConvergePrecoLi(contada.get(c.i), c.h)) {
         retidos.push(c);
         continue;
       }
@@ -658,10 +671,6 @@ export class FilaPrecoReconcileLi {
     // the run's tabelas that this run could repeat when that end is the last run that enqueued
     // for it: the send run drops the old tabelas' tail (`tabela-mudou`). Not drained; the gate
     // still applies.
-    const repontada = repontadaDesdeOFimAnteriorPrecoLi(
-      estado.fimAnteriorPreco(),
-      estado.conta.tabelas,
-    );
     const emDrenagem = this.args.contadorRun(CONTADOR_DRENAGEM_PRECO_LI) > 0;
     const drenada = this.ligada && !solicitado && !repontada && emDrenagem;
     const dispensada = this.ligada && !solicitado && repontada && emDrenagem;
@@ -717,8 +726,8 @@ export class FilaPrecoReconcileLi {
     // 6. The memory (the schema's contract), the list, the counters, the summary line.
     const cursor = estado.cursorPreco();
     const memoriaDepois = memoriaNoInicioDaFilaPrecoLi({
-      memoria,
-      mantidos: estado.mantidosPreco(),
+      memoria: contada,
+      mantidos: repontada ? [] : estado.mantidosPreco(),
       retidos: retidos.map((c) => c.i),
       pendentes: enfileiraveis.map((c) => c.i),
       cursor: cursor !== null && cursor.execucaoId === execucaoId ? cursor : null,
