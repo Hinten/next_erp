@@ -39,6 +39,7 @@
     "migrate:ml-lastmarketplaceupdate": "dotenv -e ../../.env.local -- tsx src/2026-08-ml-lastmarketplaceupdate/backfill.ts",
     "migrate:ml-precos-ghost-keys": "dotenv -e ../../.env.local -- tsx src/2026-08-ml-precos-ghost-keys/migrate.ts",
     "migrate:nfe-totais": "dotenv -e ../../.env.local -- tsx src/2026-09-nfe-totais/migrate.ts",
+    "migrate:outer-ref-formato": "dotenv -e ../../.env.local -- tsx src/2026-12-outer-ref-formato/migrate.ts",
     "migrate:pedido-itens-chaves": "dotenv -e ../../.env.local -- tsx src/2026-12-pedido-itens-chaves/migrate.ts",
     "migrate:pedido-pagamento-micros": "dotenv -e ../../.env.local -- tsx src/2026-06-pedido-pagamento-micros/migrate.ts",
     "migrate:produto-sem-variacoes": "dotenv -e ../../.env.local -- tsx src/2026-09-produto-sem-variacoes/migrate.ts",

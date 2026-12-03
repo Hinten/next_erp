@@ -223,6 +223,94 @@
       "collection": "historicoDeCusto",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" }
+    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "categorias", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "chat", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "clientes", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "integracao", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "tabMedi", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "balanco", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "questionsML", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "arquivos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "int_frete",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "checkout",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "historicoEstadoPedido",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "incidentes",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "linkPgtoMercadoPago",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "orderML", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "imposto", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "produtoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "variacaoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "variashopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "prodAmazon",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "produtoMagalu2",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "produtolojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "categorialojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "mensagem",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "regras", "scope": "COLLECTION_GROUP" }
   ]
 }
