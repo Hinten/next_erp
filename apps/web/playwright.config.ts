@@ -9,7 +9,7 @@ const STORAGE_STATE = 'e2e/.auth/user.json';
 
 export default defineConfig({
   testDir: './e2e',
-  // Smoke + globalSetup do real network round-trips against staging.
+  // Suite setup and tests make real round trips to Firebase or its emulators.
   // Next 16 dev mode compiles each route on first hit; CI cold compiles
   // can spike >30s, so we give specs 60s. expect() timeouts stay tight.
   timeout: 60_000,
@@ -71,10 +71,8 @@ export default defineConfig({
     storageState: STORAGE_STATE,
   },
   projects: [
-    // Suites are split across two e2e workflows by domain (e2e-cadastros.yml,
-    // e2e-vendas.yml), running concurrently with the offline `CI` workflow
-    // (not gated on it) and serving a production build. A plain local
-    // `playwright test` still runs every project below = full coverage.
+    // CI serves production builds. Cadastros and the emulator lane use local
+    // Firebase services, while Vendas uses staging.
     //
     // Smoke specs (cheap; login.smoke / auth-guard.smoke opt out of the
     // authenticated session per-spec via `test.use`). → e2e-cadastros.yml
@@ -132,8 +130,7 @@ export default defineConfig({
       // Estoque server-owned write path (the `aplicarEstoque` callable). Runs
       // ONLY against the Firebase Emulator Suite (→ e2e-emulator.yml), where the
       // callable is served locally — no staging deploy needed. Its filename ends
-      // in `.emulator.e2e.spec.ts`, so the staging `crud-cadastros` project no
-      // longer collects it; a plain local `playwright test` still runs it.
+      // in `.emulator.e2e.spec.ts`, which assigns it exclusively to this project.
       name: 'emulator',
       testMatch: /\.emulator\.e2e\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },

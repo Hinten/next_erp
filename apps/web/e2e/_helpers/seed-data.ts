@@ -4725,8 +4725,14 @@ export async function getProdutoIdBySku(sku: string): Promise<string | null> {
 }
 
 /** Doc id of the first produto whose `nome` equals `nome`, or null. */
-export async function getProdutoIdByNome(nome: string): Promise<string | null> {
-  const snap = await db().collection('produtos').where('nome', '==', nome).limit(1).get();
+export async function getProdutoPaiIdByNome(nome: string): Promise<string | null> {
+  // Creating a parent also creates its sole child with the same name.
+  const snap = await db()
+    .collection('produtos')
+    .where('nome', '==', nome)
+    .where('paiId', '==', null)
+    .limit(1)
+    .get();
   return snap.docs[0]?.id ?? null;
 }
 

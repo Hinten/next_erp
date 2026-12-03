@@ -23,7 +23,8 @@ name: CI — Mercado Livre (Firestore emulator)
 #   - `ML offline (unit)`      — the ~111 `*.test.ts` files across both ML
 #                                workspaces, via `turbo run test`.
 #   - `ML backend on the …`    — the `*.firestore.test.ts` files, via
-#                                `test:firestore` against a real emulator.
+#                                `test:firestore` against the Enterprise emulator,
+#                                including the stock discovery pipelines.
 #   - `ML Cloud Tasks round …` — the `*.tasks.test.ts` files, via `test:tasks`,
 #                                which additionally boots the functions + tasks
 #                                emulators and serves the real ML functions
@@ -79,10 +80,6 @@ name: CI — Mercado Livre (Firestore emulator)
 #   - The nested apps/mercado-livre/functions FIRESTORE TRIGGERS. The tasks job
 #     loads the whole codebase, so they are registered, but nothing drives them.
 #   - Firestore rules — the Admin SDK bypasses them; ci-rules.yml owns those.
-#   - The Enterprise Pipelines API. The emulator runs STANDARD edition and still
-#     exposes db.pipeline(), so feature-probing answers yes then fails at execution.
-#     (The staging job EXECUTES two pipelines, but only as explain proxies — no
-#     production pipeline, e.g. bulkEstoquePlan.ts's, runs anywhere in this lane.)
 #   - The Mercado Livre API itself. By design; there is no sandbox to point at.
 
 on:
@@ -625,10 +622,8 @@ jobs:
     # ⚠️ No run of this job has been observed yet, so this is not an observed
     # maximum — it is DERIVED from the suite's own worst case, which is a hard
     # ceiling rather than a guess: vitest.staging.config.ts bounds every case at
-    # 60s and each hook at 120s, so 6 cases + beforeAll + afterAll can never
-    # exceed 10 minutes before vitest itself fails them. Add checkout, setup and
-    # install (~35s observed on the sibling jobs) and 15 leaves ~4 minutes over
-    # that sum. The ORDER is the point: a hung staging call must hit the VITEST
+    # 60s and each hook at 120s, so the two plan cases and the two suite hooks
+    # have a combined ceiling of 6 minutes. A hung staging call must hit the VITEST
     # timeout first, so `afterAll` still deletes the run's rows; a runner kill
     # skips it, leaves documents on staging until a later run's 2h stale sweep,
     # and turns the gate red as `cancelled`. Once a few runs exist, lower this to

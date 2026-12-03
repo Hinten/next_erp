@@ -170,6 +170,7 @@ test.describe.serial('Produtos variações e2e — Variações tab', () => {
     // produtos list search (exact-name link, so children don't match).
     await page.goto('/produtos');
     await searchTableView(page, nome);
+    await expect(page).toHaveURL((url) => url.searchParams.get('q') === nome);
     await page.getByRole('link', { name: nome, exact: true }).click();
     await page.waitForURL(/\/produtos\/[^/]+(\/editar)?$/, { timeout: 15_000 });
     const id = new URL(page.url()).pathname.split('/')[2]!;
