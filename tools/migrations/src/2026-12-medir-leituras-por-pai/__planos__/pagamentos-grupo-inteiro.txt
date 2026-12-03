@@ -1,0 +1,60 @@
+Execution:
+ results returned: 1
+ query id: <QUERY>
+ request peak memory usage: 4.00 KiB (4,096 B)
+ data bytes read: 65.38 MiB (68,554,586 B)
+ entity row scanned: 1
+ index row scanned: 189,378
+
+Billing:
+ read units: 16,738
+
+Tree:
+• Compute
+|  $out_1: map_set($record_1, "__name__", $__name___1, "__key__", unset)
+|  is query result: true
+|
+|  Execution:
+|   records returned: 1
+|   latency: 421.49 ms (local <1 ms)
+|
+└── • Compute
+    |  $__name___1: $__key___2
+    |
+    |  Execution:
+    |   records returned: 1
+    |   latency: 421.47 ms (local <1 ms)
+    |
+    └── • Fetch
+        |  order: PRESERVE_INPUT_ORDER
+        |  source: **/pagamentos
+        |  input record id: $rid_3
+        |  output bindings: {$__key___2=row().__key__, $record_1=row()}
+        |  output: [$__key___2, $record_1]
+        |
+        |  Execution:
+        |   records returned: 1
+        |   latency: 421.47 ms (local 2.28 ms)
+        |   peak memory usage: 4.00 KiB (4,096 B)
+        |   data bytes read: 542 B
+        |
+        └── • Filter
+            |  expression: (exists($key_6) AND (parent($key_6) == ref(projects/<PROJECT>/databases/default/documents/pedidos/<PEDIDO>)))
+            |
+            |  Execution:
+            |   records returned: 1
+            |   latency: 419.20 ms (local 315.32 ms)
+            |   post-filtered rows: 189,377
+            |
+            └── • SequentialScan
+                   properties: Selection {  }
+                   fields: [$key_6, $rid_3]
+                   index: **/pagamentos (__key__ ASC)@[id = <INDEX>]
+                   key ordering length: 2
+                   ranges: /
+
+                   Execution:
+                    records returned: 189,378
+                    latency: 103.87 ms
+                    records scanned: 189,378
+                    data bytes read: 65.38 MiB (68,554,044 B)
