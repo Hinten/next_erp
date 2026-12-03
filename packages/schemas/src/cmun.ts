@@ -61,11 +61,11 @@ export type Cmun = z.infer<typeof cmunSchema>;
 export const cmunMeta: CollectionMetadata = {
   // Literally uppercase `CMUN` — the legacy Flutter wire name
   // (`.old/packages/clientes/lib/src/models.dart:20`), and the only uppercase
-  // collection path in this repo. Deliberate: production already holds this
-  // data under that exact id, and the migrated corpus arrives under it, so the
-  // legacy name is kept rather than modernised — the same reasoning as
-  // `integracao/{id}/tokenDuravel`. It also
-  // means production needs no import; only staging does.
+  // collection path in this repo. Deliberate: the legacy dump carries this
+  // exact id, so the legacy name is kept rather than modernised. ⚠️ The legacy
+  // table lives in the legacy AUTH project (the Flutter `[DEFAULT]` app), not
+  // in the tenant project ADR 0013 exports, so production needs the
+  // `tools/cmun-table` import in the migration window, exactly like staging.
   collectionPath: 'CMUN',
   permissions: {
     read: PERM_CMUN_READ,
