@@ -101,19 +101,36 @@ type Evento = {
   time: string;
 };
 
+type Carimbo = { seconds: number; nanoseconds: number };
 /** The after side's commit stamp in every event: 2026-10-15T12:00:00.123456Z. */
-const ATUALIZADO_EM = { seconds: 1_760_529_600, nanoseconds: 123_456_000 };
+const ATUALIZADO_EM: Carimbo = { seconds: 1_760_529_600, nanoseconds: 123_456_000 };
+/**
+ * The before side's: ten minutes EARLIER, so a run named by the wrong side would carry another
+ * name (the shipped harness hands both sides one stamp and cannot tell them apart).
+ */
+const ANTES_EM: Carimbo = { seconds: 1_760_529_000, nanoseconds: 111_111_000 };
 const US = String(1_760_529_600_123_456);
 const EXECUCAO_TABELA = `estoque-reconcile-tabela-${US}`;
 const EXECUCAO_DEPOSITO = `estoque-reconcile-deposito-${US}`;
 
-function snap(data: DocData | null): Snap {
-  return { exists: data != null, data: () => data ?? {}, updateTime: ATUALIZADO_EM };
+/** The run a re-point committed at `c` names (the app's µs: seconds, then truncated ns). */
+const execucaoTabelaDe = (c: Carimbo): string =>
+  `estoque-reconcile-tabela-${String(c.seconds * 1_000_000 + Math.floor(c.nanoseconds / 1_000))}`;
+
+function snap(data: DocData | null, updateTime: Carimbo): Snap {
+  return { exists: data != null, data: () => data ?? {}, updateTime };
 }
 
-function run(before: DocData | null, after: DocData | null): Promise<unknown> {
+function run(
+  before: DocData | null,
+  after: DocData | null,
+  carimbos: { readonly antes: Carimbo; readonly depois: Carimbo } = {
+    antes: ANTES_EM,
+    depois: ATUALIZADO_EM,
+  },
+): Promise<unknown> {
   return (onIntegracaoLojaIntegradaChanged as unknown as { run(e: Evento): Promise<unknown> }).run({
-    data: { before: snap(before), after: snap(after) },
+    data: { before: snap(before, carimbos.antes), after: snap(after, carimbos.depois) },
     params: { integracaoId: CONTA_ID },
     time: '2026-10-15T12:00:00.000Z',
   });
@@ -128,6 +145,11 @@ let info: ReturnType<typeof vi.spyOn>;
 let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+  vi.stubGlobal('fetch', () => {
+    throw new Error(
+      'onIntegracaoLojaIntegradaChanged.tabela.test: o fetch global não pode ser chamado',
+    );
+  });
   vi.clearAllMocks();
   reconcile.enfileirados.length = 0;
   reconcile.raiz.mockImplementation(() => ({
@@ -149,6 +171,7 @@ afterEach(() => {
   info.mockRestore();
   warn.mockRestore();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 /* -------------------------------------------------------------------------- */
@@ -289,5 +312,28 @@ describe('onIntegracaoLojaIntegradaChanged — the TABELA arm (master plan step 
     expect(reconcile.enfileirados).toEqual(esperado);
     expect(reconcile.raiz).toHaveBeenCalledTimes(esperado.length);
     expect(admin.getDb).not.toHaveBeenCalled();
+  });
+});
+
+describe('onIntegracaoLojaIntegradaChanged — the tabela run is named by the AFTER side', () => {
+  it('two re-points in a row (A → B at t1, B → C at t2) name two runs, each by its own after side; ⚠️ NEAR-MISS: the second’s before stamp IS the first’s after stamp', async () => {
+    const t1 = ATUALIZADO_EM;
+    const t2: Carimbo = { seconds: ATUALIZADO_EM.seconds + 60, nanoseconds: 7_000 };
+    await run(conta(), conta({ tabelaNormalOuterRef: canonica(TAB_DOIS) }), {
+      antes: ANTES_EM,
+      depois: t1,
+    });
+    await run(
+      conta({ tabelaNormalOuterRef: canonica(TAB_DOIS) }),
+      conta({ tabelaNormalOuterRef: canonica('tab-normal-tres') }),
+      { antes: t1, depois: t2 },
+    );
+
+    const nomes = reconcile.enfileirados.map(
+      (e) => (e.tarefa as { readonly execucaoId: string }).execucaoId,
+    );
+    expect(nomes).toEqual([execucaoTabelaDe(t1), execucaoTabelaDe(t2)]);
+    expect(execucaoTabelaDe(t1)).toBe(EXECUCAO_TABELA);
+    expect(new Set(nomes).size).toBe(2);
   });
 });
