@@ -218,9 +218,14 @@ export interface ResultadoPiscina<R> {
  *
  * ⚠️ Concurrency is a property of the CALLER's write set, not of this helper:
  * it is safe only when the items touch disjoint documents, or each write is
- * self-guarded (tier 1 `lastUpdateTime`, tier 0 increments). Keep `limite`
- * modest (≈16) on a freshly imported database whose key-ordered ranges have
- * not been split yet — Firestore's 500/50/5 ramp guidance.
+ * self-guarded (tier 1 `lastUpdateTime`, tier 0 increments). Size `limite` for
+ * the RATE it produces — rate ≈ limite ÷ round-trip latency — and keep that
+ * rate under ≈500 writes/s on a freshly imported database whose key-ordered
+ * ranges have not been split yet (Firestore's 500/50/5 ramp guidance). See
+ * `README.md` § Concurrency for the measured latency.
+ *
+ * A walk that pools each PAGE separately drains this pool at every page
+ * boundary; `caminharComEscritas` (`caminhada.ts`) shares one pool across pages.
  */
 export async function emPiscinaOrdenada<T, R>(
   items: readonly T[],
@@ -396,10 +401,13 @@ export class BatchWriter {
    * the caller logs `resultados` in input order BEFORE rethrowing
    * `primeiraFalha.reason` — so the JSONL records exactly what landed.
    *
-   * Keep `limite` modest. These run on a freshly IMPORTED database, walking
-   * keys in order: lexicographically adjacent writes land on one tablet until
-   * Firestore splits it (its 500/50/5 ramp guidance). 16 at ≈30 ms each is
-   * ≈500 writes/s.
+   * Size `limite` for the rate. These run on a freshly IMPORTED database,
+   * walking keys in order: lexicographically adjacent writes land on one tablet
+   * until Firestore splits it (its 500/50/5 ramp guidance: ≤500 writes/s to
+   * start). The rate is `limite` ÷ the round trip — and the round trip is not
+   * ≈30 ms: from a laptop, `pedido-itens-chaves` measured ≈0.2–0.3 s per
+   * guarded write (2026-12-03), and 16 in flight averaged 51 writes/s over the
+   * run — a tenth of the guidance. See `README.md` § Concurrency.
    *
    * Dry-run: every item is `fulfilled` `true` with zero RPCs, as
    * `updateGuarded` alone already is.

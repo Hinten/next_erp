@@ -108,7 +108,109 @@ the legacy corpus, since Flutter never stored the field.
 `itensDevolvidos` and `itensIds`. It rides the declared `pedidos(__name__ ASC)`
 key index (`key-walks.json`). Run `scripts/check-key-walks.mjs --project <id>`
 first if the index deploy is fresh. There is one guarded write per changed
-pedido, 16 in flight.
+pedido, `--escritas` in flight (default 96, allowed 1–256).
+
+## How long it takes — this is freeze downtime
+
+**Measured, first version (2026-12-03, `migracacao-teste`, from a laptop):**
+`--apply` took **56m20s** for 171,976 pedidos read and 170,893 written. That
+version read a page of 300, wrote it 16 at a time, and only then read the next
+page. Reads never overlapped writes, and every page ended waiting on its
+slowest write. 170,893 writes in 3,380 s is 51 writes/s. With 16 in flight,
+that means each guarded write took about 0.2–0.3 s, a laptop-to-region round
+trip. Firestore's 500 writes/s ramp-up guidance was never close; the round trip
+was the limit.
+
+**Now:** the next page is read while this page's writes run, and one pool of
+`--escritas` writes serves every page (`src/caminhada.ts`). The JSONL is the
+same, line for line: pages are still logged in walk order, each once its
+writes settled.
+
+**Expected effect.** Take `T_ro`, the `--report-only` time in seconds (it reads
+exactly what `--apply` reads). Then, from the 56-minute run:
+
+- per-write round trip `L = (3380 − T_ro) / 10682` s (574 pages × 18.6 writes
+  per slot);
+- new `--apply` time ≈ `max(T_ro, 170893 × L / escritas)`, plus about a second.
+
+| `--report-only` | `L`    | writes at 96 | new `--apply`       | what binds |
+| --------------- | ------ | ------------ | ------------------- | ---------- |
+| 5 min           | 0.29 s | 8.6 min      | **≈ 9 min** (6.5×)  | writes     |
+| 8 min           | 0.27 s | 8.1 min      | **≈ 8 min** (7×)    | both       |
+| 10 min          | 0.26 s | 7.7 min      | **≈ 10 min** (5.6×) | reads      |
+| 19 min          | 0.21 s | 6.2 min      | **≈ 19 min** (3×)   | reads      |
+
+`migrate.test.ts` pins this on a clockless latency model. The new walk ends no
+earlier than `max(reads, writes ÷ width)` and at most one read plus two write
+round trips later. In both the write-bound and the read-bound case it beats the
+old per-page shape, `pages × (r + ⌈300/16⌉ × L) + r`, by more than 2.8×.
+
+On the Firestore emulator (20,000 legacy-shaped pedidos, one run each), the old
+and new versions wrote the same JSONL byte for byte, and a second pass planned
+0 writes. The emulator answers in milliseconds, so its wall time says nothing
+about the laptop round trip. The client CPU does matter: about 1.1 ms per
+written pedido, a ceiling near 900 writes/s, about twice the default rate.
+
+**Why 96.** At L = 0.21–0.30 s, 96 in flight is 320–460 writes/s. That is under
+the 500 writes/s that Firestore's ramp-up guidance allows on a key range not
+yet split for load, which is what a key-ordered walk of a fresh import writes
+into. From a machine closer to the region, the same 96 is a higher rate, so
+watch the progress line.
+
+**Progress line.** Every 20 pages (6,000 pedidos), on the console only:
+
+```
+[pedido-itens-chaves] 6600 lidos · 5964 escritos · 0 conflitos · 331 escritas/s · escrita p50 290 ms p95 402 ms · leitura 612 ms/página · fila 412 · 0m18s
+```
+
+- `lidos` and `escritos` are totals; `lidos` runs up to two pages ahead,
+  because pages are read before the previous ones are logged. The rate, the
+  percentiles and `leitura` cover only the time since the previous line.
+- `fila` is the number of writes waiting for a slot. If it stays near 0, the
+  reads are the limit, and a wider `--escritas` will not help.
+- If `escritas/s` stops rising with `--escritas` while p95 climbs, that is
+  contention. Go back to the last width that scaled.
+- The summary ends with `tempo da caminhada` and the average writes/s.
+
+**Timing it on a rehearsal copy.**
+
+1. Time `--report-only` now. `migracacao-teste` is already migrated, but the
+   census reads the same documents, so `T_ro` is valid there. This fills in the
+   table above.
+2. To time `--apply` again you need a FRESH import of the export.
+   On the already-migrated copy, `--apply` plans 0 writes. On the fresh copy,
+   run `--apply` (96), and read the progress lines. If p95 stays flat, a second
+   fresh copy can try `--escritas 128`.
+
+**Hard kill (Ctrl-C, a closed lid).** Up to 3 pages (≈900 pedidos) can have
+landed without their JSONL lines (the first version: 1 page). A re-run plans
+nothing for them, so the run itself is safe; only their `from` values are
+missing from the log, and the export holds those.
+
+**Ideas measured and set aside.**
+
+- **Walking key ranges in parallel** (`getPartitions`, or splitting by the id
+  alphabet). Deferred. It pays only if `--report-only` takes longer than the
+  writes (the last two rows of the table). It needs a reorder buffer to keep
+  the JSONL in key order, which widens the hard-kill window to several ranges.
+  `getPartitions` is collection-group only, so `pedidos` would match any
+  subcollection with that name. It also needs a collection-group key index
+  that is not declared, and its support on Enterprise and in the emulator is
+  unproven. Splitting by the alphabet balances only auto-ids, and the legacy
+  ids were not checked. If reads do bind, try a bigger read page first: fewer
+  round trips, and the same JSONL.
+- **`BulkWriter` with `lastUpdateTime` preconditions.** Rejected. At this
+  latency a pool of 96 reaches the same rate. Writes already handed to a
+  `BulkWriter` cannot be held back after a fault, so "nothing starts after the
+  first failure" would become "a bounded overshoot lands". Its pacing and
+  backoff run on real timers inside the SDK, so no clockless test can pin the
+  abort path. It also has the flush trap (`README.md` § Concurrency). Retries
+  are not a difference: `ref.update()` already retries ABORTED,
+  RESOURCE_EXHAUSTED and UNAVAILABLE, the same codes `BulkWriter` retries. Its
+  real advantage, the built-in 500/50/5 throttle, matters only above about
+  500 writes/s.
+- **A rate limiter in the pool.** Not needed. The default width keeps a laptop
+  run under 500 writes/s, and the progress line shows the rate.
 
 ## Verify
 
