@@ -7,10 +7,10 @@ import { AdminClientHttpError } from '@/lib/admin/users';
 const m = vi.hoisted(() => ({
   read: vi.fn(),
   save: vi.fn(),
-  token: vi.fn().mockResolvedValue('token'),
 }));
 vi.mock('@/lib/auth', () => ({
-  useAuth: () => ({ user: { uid: 'actor', getIdToken: m.token } }),
+  // No `getIdToken`: the callables attach the signed-in user's token themselves.
+  useAuth: () => ({ user: { uid: 'actor' } }),
   useTenant: () => ({ claims: { permissions: SUPERUSER_MASK.toString() } }),
   useIsSuperUser: () => true,
   usePermission: () => ({ allowed: true }),
@@ -63,6 +63,7 @@ it('preserves the entered form on an HTTP version conflict', async () => {
   expect(await screen.findByText('Versão desatualizada')).toBeTruthy();
   expect((input as HTMLInputElement).value).toBe('Meu rascunho');
   expect(m.read).toHaveBeenCalledTimes(1);
+  expect(m.read).toHaveBeenCalledWith('role');
 });
 it('retains form values after asynchronous rejection', async () => {
   m.save.mockResolvedValue({ operationId: 'op', targetId: 'role' });
@@ -71,6 +72,12 @@ it('retains form values after asynchronous rejection', async () => {
   fireEvent.change(input, { target: { value: 'Meu rascunho' } });
   fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações' }));
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(true));
+  expect(m.save).toHaveBeenCalledWith(
+    'role',
+    expect.objectContaining({ nome: 'Meu rascunho' }),
+    '1:0',
+    expect.any(String),
+  );
   fireEvent.click(screen.getByRole('button', { name: 'Simular rejeição' }));
   expect((input as HTMLInputElement).value).toBe('Meu rascunho');
   expect((input as HTMLInputElement).disabled).toBe(false);

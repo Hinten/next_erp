@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { PERM } from '@delfrance/auth';
+import { ACCESS_ACTION, ACCESS_CALLABLE, TIPO_COMANDO_ACESSO } from '@delfrance/schemas';
 import {
   createAccessTestActor,
   cleanupAccessTestActor,
@@ -16,24 +17,38 @@ import { getRunId, workerIndex } from './_helpers/run-id';
 import { e2ePrefix } from './_helpers/seed-data';
 
 /**
- * Real HTTP + staging Firestore/Auth coverage of coordinated access changes.
- * Each worker owns an ephemeral actor with both source authorization and claims.
- * The test runner delivers accepted operations to the real worker core; task
- * dispatch/retry transport is independently covered in the Functions suite.
- * This avoids coupling a PR's UI to whichever worker revision staging runs.
- * Parallel push/PR runs exercise the global reservation and retry only 409 busy.
+ * Coordinated access changes end to end on the Firebase Emulator Suite: the
+ * browser calls the real `comandarAcesso` / `criarUsuarioAcesso` callables, which
+ * `firebase.e2e.json` serves from THIS branch's `apps/functions` source, over the
+ * Auth and Enterprise Firestore emulators. Each worker owns an ephemeral actor
+ * with both source authorization and claims.
+ *
+ * `onAccessOperationCreated` fires here, but `enqueueAccessOperation` returns
+ * early under FIRESTORE_EMULATOR_HOST, so nothing dispatches the worker. The test
+ * runner delivers each accepted operation to the real worker core instead
+ * (`completeAccessTestOperation`, Admin SDK on the same emulators); task
+ * dispatch/retry transport is covered in the Functions suite. Only `ACCESS_BUSY`
+ * is retried, and on these per-job emulators it can only mean a reservation an
+ * earlier attempt leaked, so `waitForAccessTestTurn` fails at once and names it.
  * No authorization guard or production handler is bypassed.
+ *
+ * ⚠️ This lane does NOT test the CORS allow-list. The Functions emulator sets
+ * `FIREBASE_DEBUG_FEATURES.enableCors`, under which firebase-functions turns any
+ * non-empty `cors` list into "reflect every origin" (the suite passes served from
+ * :3001 too). `adminOrigins()` matters here only by adding `http://localhost:3000`
+ * under FUNCTIONS_EMULATOR, which keeps the list non-empty: an empty one stays
+ * CORS-off even under the emulator, and every submit would die in the preflight.
+ * The production allow-list is `accessApi.test.ts`'s.
  */
 test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
   test.setTimeout(180_000);
   test.use({ storageState: { cookies: [], origins: [] } });
 
   const runId = getRunId();
-  // Names carry the standard `e2e-<runId>-` prefix so the orphan sweep can find
-  // them (#712). The cargo gets a Firestore auto-id and the usuário's id is the
-  // Auth uid, so before this the prefix appeared in neither the id nor a field —
-  // and the only cleanup was by captured id, which a cancelled run loses. Both
-  // list pages are ordered by `nome` and capped at 50 rows.
+  // Names carry the standard worker-scoped `e2e-<runId>-` prefix (#712). The
+  // emulators live for the whole job, so a retry's cargo/usuario shares them with
+  // the attempt it replaces; the prefix keeps the two apart. Both list pages are
+  // ordered by `nome` and capped at 50 rows.
   const prefix = e2ePrefix('cfg');
   const cargoNome = `${prefix}-cargo`;
   const userNome = `${prefix}-user`;
@@ -91,7 +106,10 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     await clientesCard.getByLabel('Ler').check();
     await clientesCard.getByLabel('Editar').check();
 
-    const receipt = await submitAccessOperation(page, actor, '/api/admin/cargos', 'POST', 'Criar');
+    const receipt = await submitAccessOperation(page, actor, 'Criar', {
+      callable: ACCESS_CALLABLE.comandar,
+      data: { tipo: TIPO_COMANDO_ACESSO.editar, action: ACCESS_ACTION.createCargo, targetId: null },
+    });
     cargoId = receipt.targetId;
 
     await expect(page.getByText('Atualização concluída', { exact: true })).toBeVisible({
@@ -133,7 +151,14 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     const clientesCard = page.locator('.mantine-Card-root').filter({ hasText: 'Clientes' }).first();
     await clientesCard.getByLabel('Excluir').check();
 
-    await submitAccessOperation(page, actor, `/api/admin/cargos/${cargoId}`, 'PATCH', /Salvar/i);
+    await submitAccessOperation(page, actor, /Salvar/i, {
+      callable: ACCESS_CALLABLE.comandar,
+      data: {
+        tipo: TIPO_COMANDO_ACESSO.editar,
+        action: ACCESS_ACTION.updateCargo,
+        targetId: cargoId,
+      },
+    });
     // Completion means the server finished applying the claims, not just accepted the command.
     await expect(page.getByText('Atualização concluída', { exact: true })).toBeVisible({
       timeout: 120_000,
@@ -145,7 +170,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     await expect(clientesCard.getByLabel('Excluir')).toBeChecked();
   });
 
-  test('cria usuario via endpoint admin + claim agregada', async ({ page }) => {
+  test('cria usuario pelo callable + claim agregada', async ({ page }) => {
     expect(cargoId).not.toBe('');
     await page.goto('/configuracoes/usuarios/novo');
     await expect(page.getByRole('heading', { name: 'Novo usuário' })).toBeVisible();
@@ -163,13 +188,10 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     await page.getByRole('option', { name: cargoNome }).click();
     await page.keyboard.press('Escape');
 
-    const receipt = await submitAccessOperation(
-      page,
-      actor,
-      '/api/admin/users',
-      'POST',
-      'Criar usuário',
-    );
+    const receipt = await submitAccessOperation(page, actor, 'Criar usuário', {
+      callable: ACCESS_CALLABLE.criarUsuario,
+      data: { email: userEmail },
+    });
     userUid = receipt.targetId;
     expect(userUid).not.toBe('');
 
@@ -190,14 +212,21 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     const card = page.locator('.mantine-Card-root').filter({ hasText: 'Clientes' }).first();
     await card.getByLabel('Editar').uncheck();
     await card.getByLabel('Excluir').uncheck();
-    await submitAccessOperation(page, actor, `/api/admin/cargos/${cargoId}`, 'PATCH', /Salvar/i);
+    await submitAccessOperation(page, actor, /Salvar/i, {
+      callable: ACCESS_CALLABLE.comandar,
+      data: {
+        tipo: TIPO_COMANDO_ACESSO.editar,
+        action: ACCESS_ACTION.updateCargo,
+        targetId: cargoId,
+      },
+    });
     await expect(page.getByText('Atualização concluída', { exact: true })).toBeVisible({
       timeout: 120_000,
     });
     expect(await getUserPermissionsClaim(userEmail)).toBe(PERM.cliente.read.toString());
   });
 
-  test('edita usuario pelo endpoint e zera os bits ao remover o cargo', async ({ page }) => {
+  test('edita usuario pelo callable e zera os bits ao remover o cargo', async ({ page }) => {
     expect(userUid).not.toBe('');
     await page.goto(`/configuracoes/usuarios/${userUid}`);
     await expect(page.getByRole('heading', { name: 'Usuário' })).toBeVisible();
@@ -212,7 +241,14 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     await page.getByRole('option', { name: cargoNome }).click();
     await page.keyboard.press('Escape');
 
-    await submitAccessOperation(page, actor, `/api/admin/users/${userUid}`, 'PATCH', /Salvar/i);
+    await submitAccessOperation(page, actor, /Salvar/i, {
+      callable: ACCESS_CALLABLE.comandar,
+      data: {
+        tipo: TIPO_COMANDO_ACESSO.editar,
+        action: ACCESS_ACTION.updateUser,
+        targetId: userUid,
+      },
+    });
 
     // Completion means the server finished applying the claims, not just accepted the command.
     await expect(page.getByText('Atualização concluída', { exact: true })).toBeVisible({

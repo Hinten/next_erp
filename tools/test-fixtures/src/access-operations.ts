@@ -72,13 +72,31 @@ export async function completeAccessTestOperation(actor: AccessTestActor, id: st
   throw new Error(`Access operation ${id} did not finish within the fixture deadline.`);
 }
 
-/** Push and pull_request lanes run concurrently against staging. Retry only
- * their explicit reservation conflict, never a rejected authorization command. */
+/**
+ * Wait out another operation's global reservation, then let the caller resend.
+ * Only that explicit reservation conflict is retried, never a rejected
+ * authorization command.
+ *
+ * On staging, push and pull_request lanes share the reservation and run
+ * concurrently, so another runner's operation can hold it for a while. On the
+ * emulator lane (`FIRESTORE_EMULATOR_HOST`) nothing else shares this job's
+ * emulators, completion releases the reservation in the same transaction, and
+ * no `recoverAccessOperations` runs: a held reservation there is a leak from an
+ * earlier attempt of this job that waiting cannot clear, so fail at once and
+ * name it.
+ */
 export async function waitForAccessTestTurn() {
   const deadline = Date.now() + 90_000;
-  while (await getActiveOperationId(db())) {
+  for (;;) {
+    const active = await getActiveOperationId(db());
+    if (!active) return;
+    if (process.env.FIRESTORE_EMULATOR_HOST)
+      throw new Error(
+        `Access operation ${active} holds the global reservation on this job's emulators: ` +
+          'a leak from an earlier attempt, which nothing here will recover.',
+      );
     if (Date.now() >= deadline)
-      throw new Error('Another access operation retained the global reservation.');
+      throw new Error(`Access operation ${active} retained the global reservation.`);
     await delay(500);
   }
 }

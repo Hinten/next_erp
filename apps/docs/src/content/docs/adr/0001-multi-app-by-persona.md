@@ -28,7 +28,7 @@ The Flutter app being rewritten covers ERP UI, customer-facing chat widget, mark
 Split by **persona/runtime**:
 
 - `apps/web` — internal ERP UI (one app, all modules together).
-- `apps/integrations` — webhooks + OAuth callbacks (API-only).
+- `apps/integrations` — webhooks + OAuth callbacks (API-only). ⚠️ **Retired 2026-12-03 (#2264)** into the per-channel backends and `apps/functions` callables.
 - `apps/webchat` — embeddable widget (static).
 - `apps/docs` — Astro Starlight.
 - `apps/example` — OSS demo. ⚠️ **Removed in #1444.** It demoed the plugin registry

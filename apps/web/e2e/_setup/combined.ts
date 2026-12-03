@@ -1,7 +1,6 @@
 import type { FullConfig } from '@playwright/test';
 import legacySetup from '../global-setup';
 import { sweepOrphanedE2EFixturesSafely } from '../_helpers/stale-sweep';
-import suSetup from './global';
 
 /**
  * Composes the global setups present in the repo:
@@ -15,12 +14,13 @@ import suSetup from './global';
  *    via the Admin SDK, and persists a Firebase session to
  *    `e2e/.auth/user.json`. Skips when the Admin SDK secrets
  *    (`FIREBASE_PROJECT_ID`, `FIREBASE_SERVICE_ACCOUNT`) are missing.
- *  - `./global.ts`: logs the SU in via the UI and persists the Firebase
- *    session to `e2e/.auth/su.json`. Skips when `E2E_SU_EMAIL/PASSWORD`
- *    are missing.
+ *
+ * There is no superuser session any more. Its only consumer, the configuracoes
+ * suite, mints its own ephemeral actor (`createAccessTestActor`) and now runs on
+ * the emulator lane, so nothing read `e2e/.auth/su.json` and its UI login step
+ * was deleted; nothing reads the `E2E_SU_*` secrets it needed any more.
  */
 export default async function combined(config: FullConfig): Promise<void> {
   await sweepOrphanedE2EFixturesSafely();
   await legacySetup(config);
-  await suSetup(config);
 }

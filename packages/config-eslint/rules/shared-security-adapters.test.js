@@ -9,7 +9,6 @@ import { REPO_ROOT } from './lib/repo-scan.js';
 // silently acquire its own token parsing or error classification.
 const AUTH_APPS = [
   'amazon',
-  'integrations',
   'loja-integrada',
   'melhor-envio',
   'mercado-livre',
@@ -18,7 +17,7 @@ const AUTH_APPS = [
   'shopee',
   'whatsapp',
 ];
-const HMAC_APPS = ['integrations', 'melhor-envio', 'mercado-livre', 'mercado-pago', 'whatsapp'];
+const HMAC_APPS = ['melhor-envio', 'mercado-livre', 'mercado-pago', 'whatsapp'];
 const AUTH_FILES = AUTH_APPS.map((app) =>
   app === 'nfe' ? 'apps/nfe/lib/nfe/auth.ts' : 'apps/' + app + '/lib/auth/verifyCaller.ts',
 );

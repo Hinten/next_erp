@@ -10,7 +10,8 @@ Delfrance is an **open-source ERP** for business process automation. The Next.js
 | App | Purpose |
 |---|---|
 | `apps/web` | Internal ERP UI. Client-first Next.js on Firebase App Hosting. |
-| `apps/integrations` | API-only Next.js for webhooks and OAuth callbacks. App Hosting. |
+| `apps/<channel>` | API-only Next.js for one channel's webhooks and OAuth callbacks (`apps/nfe`, `apps/mercado-livre`, …). App Hosting, one backend each. |
+| `apps/functions` | Cloud Functions: triggers, task queues, schedules and callables, including access administration. |
 | `apps/docs` | This documentation site (Astro Starlight). |
 
 ## Stack

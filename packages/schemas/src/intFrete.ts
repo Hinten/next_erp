@@ -482,7 +482,7 @@ export const tokenMelEnvMeta: CollectionMetadata = {
   collectionPath: 'int_frete/{intFreteId}/tokenMelEnv',
   // Tokens carry live credentials — reads require frete.write (not mere
   // frete.read); the real consumers run through the Admin SDK in
-  // apps/integrations anyway.
+  // apps/melhor-envio anyway.
   permissions: {
     read: PERM_FRETE_WRITE,
     write: PERM_FRETE_WRITE,

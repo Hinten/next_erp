@@ -539,10 +539,10 @@ export const brandShopee = { schema: brandShopeeSchema, meta: brandShopeeMeta };
  * they follow the `certificadoSecreto` secret pattern, NOT the registered
  * `tokenMelEnv` one: this domain is deliberately left OUT of `ALL_DOMAINS`
  * (see the NOTE below), so rules-gen emits no match block and Firestore
- * default-denies every client read/write. Only the Admin SDK (apps/integrations
- * OAuth callback + refresh flow), which bypasses rules, reaches them — there is
- * no client consumer. The cascade from `integracao` runs server-side
- * (firebase-admin) and so still frees these on delete.
+ * default-denies every client read/write. Only the Admin SDK (each channel
+ * backend's OAuth callback + refresh flow), which bypasses rules, reaches
+ * them — there is no client consumer. The cascade from `integracao` runs
+ * server-side (firebase-admin) and so still frees these on delete.
  *
  * The legacy Flutter app split this per channel
  * (`token6h`/`tokenDuravel`, `actokshopee`, `tokenoaut`, `tokenMagalu`); ML's
@@ -576,7 +576,7 @@ export const credenciaisIntegracaoMeta: CollectionMetadata = {
   // No client domain grants these bits — placeholder values. This collection is
   // deliberately NOT registered in `ALL_DOMAINS`, so the rules generator emits
   // no match block for it and Firestore default-denies every client read/write.
-  // Only the Admin SDK (apps/integrations), which bypasses rules, reaches the
+  // Only the Admin SDK (the channel backends), which bypasses rules, reaches the
   // OAuth tokens. Mirrors `certificadoSecretoMeta`.
   permissions: {
     read: 0n,

@@ -6,7 +6,7 @@
  * The wire quirks (39-char address cap, 50-char product name, insurance floor
  * of 1, `non_commercial` ↔ NF-e key, reverse from/to swap) live in
  * `buildCartItem`; this file only resolves the primitives, exactly as the
- * `apps/integrations` comprar route expects them (it takes a client-built
+ * `apps/melhor-envio` comprar route expects them (it takes a client-built
  * `cartPayload`, mirroring the F4 `calculate` request).
  *
  * When the pedido has an authorized NF-e, the resolved `invoiceKey` is sent as

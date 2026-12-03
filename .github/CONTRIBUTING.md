@@ -44,7 +44,7 @@ pnpm dev
 - TypeScript strict — no `any`, no `as` casts without comment, no `// @ts-ignore`.
 - React 19. **`apps/web` is client-first** (per ADR-0002): default to `'use client'`. Server Components, Server Actions, route handlers, and middleware are exceptions that need PR justification.
 - Forms: react-hook-form + Zod via `@hookform/resolvers/zod`.
-- Validation at boundaries: route handlers in `apps/integrations` `safeParse` Zod schemas.
+- Validation at boundaries: route handlers in the channel apps (`apps/<channel>`) and the callables in `apps/functions` `safeParse` Zod schemas.
 - Mantine via `Controller` for form inputs.
 - No barrel re-exports across package boundaries (slows tree-shaking).
 

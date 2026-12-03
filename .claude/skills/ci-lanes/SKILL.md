@@ -51,7 +51,7 @@ Everything here exists because of these. None is obvious, all three bite.
 | lane | gate | roots |
 | --- | --- | --- |
 | e2e-cadastros | `E2E gate (cadastros)` | `web`, `functions` |
-| e2e-vendas | `E2E gate (vendas)` | `web`, `integrations-app` |
+| e2e-vendas | `E2E gate (vendas)` | `web` |
 | e2e-emulator | `E2E gate (emulator)` | `web`, `functions` |
 | ci-nfe | `CI gate (nfe)` | `nfe-app`, `integrations-nfe` |
 | ci-freight | `CI gate (freight)` | `melhor-envio-app`, `integrations-freight-br` |

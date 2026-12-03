@@ -262,9 +262,9 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
     await expect(dialog).toBeVisible();
 
     // Nome is `required` — Mantine puts the asterisk inside the label
-    // ("Nome *"), so an exact getByLabel never matches (same caveat as the
-    // login fields in _helpers/auth.ts). The dialog scope keeps the
-    // substring match unambiguous.
+    // ("Nome *"), so an exact getByLabel never matches (the login fields in
+    // global-setup.ts rely on the same substring match). The dialog scope keeps
+    // the substring match unambiguous.
     await dialog.getByLabel('Nome').fill(nome);
     await dialog.getByLabel('CPF / CNPJ', { exact: true }).fill(cpf);
     await dialog.getByLabel('E-mail', { exact: true }).fill(`${nome}@example.com`);

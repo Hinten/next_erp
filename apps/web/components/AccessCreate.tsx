@@ -24,11 +24,10 @@ export function AccessCreate({ cargo }: { cargo: boolean }) {
     if (!user) return;
     const id = requestId.current ?? crypto.randomUUID();
     requestId.current = id;
-    const token = await user.getIdToken();
     try {
       const result = cargo
-        ? await saveCargo(null, values as Cargo, null, id, token)
-        : await createUser({ ...(values as CreateUserValues), operationId: id }, token);
+        ? await saveCargo(null, values as Cargo, null, id)
+        : await createUser({ ...(values as CreateUserValues), operationId: id });
       remember(result.operationId);
       setPending(true);
     } catch (err) {

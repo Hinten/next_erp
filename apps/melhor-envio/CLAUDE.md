@@ -1,8 +1,8 @@
 # apps/melhor-envio — CLAUDE.md
 
 API-only Next.js app for the **Melhor Envio** freight integration. Split out of
-`apps/integrations` so its logs and deploy are isolated. Runs on `:3005` in dev;
-deploys to its own Firebase App Hosting backend.
+`apps/integrations` (since deleted, #2264) so its logs and deploy are isolated.
+Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
 
 ## What lives here
 

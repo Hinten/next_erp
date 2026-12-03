@@ -1,30 +1,39 @@
 /**
- * HTTP client for the apps/integrations admin endpoints. Calls require a
- * Firebase ID token from the current user — the server verifies it plus a
- * cascade-permission guard: the caller cannot grant bits they don't hold.
+ * Client for the access-administration callables (`apps/functions/src/access/accessApi.ts`,
+ * #2264): `lerAcesso`, `comandarAcesso`, `criarUsuarioAcesso`. The Functions SDK
+ * attaches the signed-in user's ID token; the server re-verifies it with
+ * revocation checking and applies the cascade-permission guard — the caller
+ * cannot grant bits they don't hold.
  *
- * Base URL: `NEXT_PUBLIC_INTEGRATIONS_URL` (e.g. `http://localhost:3001` in dev,
- * `https://api-<env>.web.app` in deploy). In dev, falls back to
- * `http://localhost:3001` so `pnpm dev` at the repo root "just works" without
- * extra env config (both apps come up in parallel — web :3000, integrations
- * :3001). Production builds without the env set will hit same-origin and 404
- * — that's a misconfiguration, not a runtime fallback.
+ * Payloads are typed from the server's own request schemas, and results are
+ * parsed with the result schemas the server's tests check its answers against
+ * (both in `@delfrance/schemas`' `accessApi.ts`). Results are validated here: a
+ * callable answers whatever its deployed version answers, and a type on
+ * `res.data` would only be a claim.
  */
 
 import { z } from 'zod';
-
-import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
-
-const BASE =
-  process.env.NEXT_PUBLIC_INTEGRATIONS_URL ??
-  (process.env.NODE_ENV === 'development' ? 'http://localhost:3001' : '');
+import { FirebaseError } from 'firebase/app';
+import { FunctionsError, httpsCallable, type HttpsCallableOptions } from 'firebase/functions';
+import { camposInvalidos, resumirCampos } from '@delfrance/core/wire';
+import {
+  ACCESS_CALLABLE,
+  TIPO_COMANDO_ACESSO,
+  accessUidResultSchema,
+  type AccessUidResult,
+  type ComandarAcessoRequest,
+  type CriarUsuarioAcessoRequest,
+  type LerAcessoRequest,
+} from '@delfrance/schemas';
+import { getFirebaseFunctions } from '@/lib/firebase/client';
 
 /**
- * Non-2xx from the admin endpoints.
+ * The admin backend refused the call, with a status the UI can branch on.
  *
- * ⚠️ This file used to throw a BARE `Error`, discarding the status entirely, so
- * the caller could not tell a 403 (this operator may not grant that bit) from a
- * 500 (the backend is broken) and offered the same unhelpful message for both.
+ * ⚠️ `status` is the old HTTP API's status, carried in the callable error's
+ * `details` (`{ status, code, operationId }`) for everything the server maps.
+ * Framework refusals carry no details (an expired token, a malformed request);
+ * for those `status` is derived from the callable code and `code` is that code.
  */
 export class AdminClientHttpError extends Error {
   constructor(
@@ -39,11 +48,10 @@ export class AdminClientHttpError extends Error {
 }
 
 /**
- * Never reached the admin backend.
- *
- * ⚠️ Also new. The raw `TypeError` from `fetch` used to escape straight into the
- * React handler, where it reads as a programming bug rather than "the
- * integrations app is not running" — which, in local dev, is the usual cause.
+ * The call never got a structured answer: a network failure, a CORS refusal, a
+ * client-side timeout, or an unhandled server error. The Functions SDK reports
+ * all of them as `internal` / `unavailable` / `deadline-exceeded` with no
+ * details, and cannot tell them apart.
  */
 export class AdminClientNetworkError extends Error {
   constructor(
@@ -55,7 +63,7 @@ export class AdminClientNetworkError extends Error {
   }
 }
 
-/** The backend answered 2xx with something that is not the shape we claimed. */
+/** The callable answered with something that is not the shape we claimed. */
 export class AdminClientRespostaInvalidaError extends AdminClientHttpError {
   constructor(
     message: string,
@@ -68,152 +76,143 @@ export class AdminClientRespostaInvalidaError extends AdminClientHttpError {
   }
 }
 
-export interface CreateUserPayload {
+export type CreateUserPayload = Omit<CriarUsuarioAcessoRequest, 'operationId'> & {
   operationId?: string;
-  email: string;
-  nome: string;
-  senha: string;
-  cargos: string[];
-  colaborador?: boolean;
-  isSuperUser?: boolean;
-}
+};
 
-export const createUserResultSchema = z.object({
-  uid: z.string(),
-  operationId: z.string(),
-  targetId: z.string(),
-});
-export type CreateUserResult = z.infer<typeof createUserResultSchema>;
+/** `criarUsuarioAcesso`'s and `recalcularClaims`' answer; `operationId` is the
+ * durable operation whose completion confirms the change. */
+export type CreateUserResult = AccessUidResult;
+export type RefreshClaimsResult = AccessUidResult;
 
-export const refreshClaimsResultSchema = z.object({
-  uid: z.string(),
-  /** Durable operation whose completion confirms the claims update. */
-  operationId: z.string(),
-  targetId: z.string(),
+/** Each callable's payload — the server's parse schema's INPUT type. */
+type AccessRequest = {
+  [ACCESS_CALLABLE.ler]: LerAcessoRequest;
+  [ACCESS_CALLABLE.comandar]: ComandarAcessoRequest;
+  [ACCESS_CALLABLE.criarUsuario]: CriarUsuarioAcessoRequest;
+};
+
+/** `accessCall`'s `HttpsError.details`; absent on the framework's own refusals. */
+const detalhesSchema = z.object({
+  status: z.number(),
+  code: z.string(),
+  operationId: z.string().nullable(),
 });
-export type RefreshClaimsResult = z.infer<typeof refreshClaimsResultSchema>;
+
+/** No structured answer reached us (see {@link AdminClientNetworkError}). */
+const SEM_RESPOSTA: ReadonlySet<string> = new Set([
+  'functions/internal',
+  'functions/unavailable',
+  'functions/deadline-exceeded',
+]);
+
+/** The inverse of the server's `httpsCode`, for a refusal that carries no status. */
+const STATUS_DO_CODIGO: Readonly<Record<string, number>> = {
+  'functions/invalid-argument': 400,
+  'functions/unauthenticated': 401,
+  'functions/permission-denied': 403,
+  'functions/not-found': 404,
+  'functions/aborted': 409,
+  'functions/failed-precondition': 422,
+};
 
 /**
- * ⚠️ This helper was the least defended of the six in the repo. Before:
- *
- *  - `(await res.json()) as T` sat OUTSIDE any try, so an empty or non-JSON 2xx
- *    threw a raw `SyntaxError` at the React caller;
- *  - the `fetch` rejection was not wrapped at all, so a network failure arrived
- *    as a bare `TypeError`;
- *  - a non-2xx threw a bare `Error`, dropping the status and the code.
- *
- * All three now match the channel clients: read the text once, narrow, and
- * validate the success body against the schema that describes it.
+ * Drop `undefined` object keys at every depth — what the old `JSON.stringify`
+ * body did. The callable SDK encodes `undefined` as `null` instead, and the
+ * server's `.default()` fills only `undefined`, so a stray `undefined` (an
+ * optional form field, an unset stamp inside `cargo`/`usuario`) would turn an
+ * accepted call into `INVALID_INPUT`.
  */
-export async function call<S extends z.ZodType>(
-  path: string,
+export function semUndefined<T>(valor: T): T {
+  if (Array.isArray(valor)) return valor.map((item: unknown) => semUndefined(item)) as T;
+  if (valor === null || typeof valor !== 'object') return valor;
+  const proto: unknown = Object.getPrototypeOf(valor);
+  if (proto !== Object.prototype && proto !== null) return valor;
+  return Object.fromEntries(
+    Object.entries(valor)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) => [k, semUndefined(v)]),
+  ) as T;
+}
+
+function erroDoCallable(err: FirebaseError): AdminClientHttpError | AdminClientNetworkError {
+  const detalhes = detalhesSchema.safeParse(err instanceof FunctionsError ? err.details : null);
+  if (detalhes.success)
+    return new AdminClientHttpError(
+      err.message,
+      detalhes.data.status,
+      detalhes.data.code,
+      detalhes.data.operationId,
+    );
+  if (SEM_RESPOSTA.has(err.code))
+    return new AdminClientNetworkError(
+      `O serviço de administração não respondeu (${err.code}). Verifique a conexão e tente ` +
+        'novamente nesta mesma tela, sem recarregar a página: o reenvio reutiliza a mesma ' +
+        'operação, então um pedido que já tenha sido aceito não é duplicado.',
+      err,
+    );
+  return new AdminClientHttpError(
+    `O serviço de administração recusou a chamada (${err.code}): ${err.message}`,
+    STATUS_DO_CODIGO[err.code] ?? 500,
+    err.code,
+  );
+}
+
+/**
+ * Call one access callable and validate its answer.
+ *
+ * A `FirebaseError` becomes {@link AdminClientHttpError} or
+ * {@link AdminClientNetworkError}; anything else (a missing
+ * `NEXT_PUBLIC_FUNCTIONS_REGION`, a bug) propagates untouched.
+ */
+export async function callAccess<N extends keyof AccessRequest, S extends z.ZodType>(
+  nome: N,
+  dados: AccessRequest[N],
   schema: S,
-  init: RequestInit,
-  idToken: string,
+  opcoes?: HttpsCallableOptions,
 ): Promise<z.infer<S>> {
-  let res: Response;
+  let data: unknown;
   try {
-    res = await fetch(`${BASE}${path}`, {
-      ...init,
-      headers: {
-        ...(init.headers ?? {}),
-        'content-type': 'application/json',
-        authorization: `Bearer ${idToken}`,
-      },
-    });
+    const callable = httpsCallable<AccessRequest[N], unknown>(getFirebaseFunctions(), nome, opcoes);
+    data = (await callable(semUndefined(dados))).data;
   } catch (err) {
-    throw new AdminClientNetworkError(err instanceof Error ? err.message : 'fetch falhou', err);
+    if (err instanceof FirebaseError) throw erroDoCallable(err);
+    throw err;
   }
-
-  const text = await res.text();
-
-  if (!res.ok) {
-    let parsed: unknown = null;
-    if (text.length > 0) {
-      try {
-        parsed = JSON.parse(text);
-      } catch (err) {
-        if (err instanceof SyntaxError) {
-          logarCorpoNaoJson(path, res.status, text);
-        } else throw err;
-      }
-    }
-    const errBody = envelopeDeErro(parsed);
-    const operation = z.object({ operationId: z.string().nullable() }).safeParse(parsed);
-    throw new AdminClientHttpError(
-      // ⚠️ Not `${status} ${statusText}`: the reason phrase was removed from
-      // HTTP/2, so `res.statusText` is EMPTY for anything served by App
-      // Hosting / Cloud Run and the operator's alert read `502 ` — a bare
-      // number and a trailing space. This branch fires precisely when the body
-      // was not our envelope, which is the sibling clients' "never reached a
-      // route" case; say what they say. The status stays on the error object
-      // for callers that branch on 403 vs 500.
-      errBody?.error ??
-        `Falha na comunicação com o serviço de administração (HTTP ${String(res.status)}).`,
-      res.status,
-      errBody?.code ?? null,
-      operation.success ? operation.data.operationId : null,
-    );
-  }
-
-  const leitura = lerRespostaJson(text, schema);
-  if (leitura.ok) return leitura.data;
-
-  if (leitura.motivo !== 'formato') {
-    // ⚠️ EMPTY and NON-JSON share this branch: neither is version skew — in
-    // both the request failed to reach a route that answers JSON, so neither
-    // may tell the operator to deploy anything.
-    logarCorpoNaoJson(
-      path,
-      res.status,
-      leitura.motivo === 'nao-json' ? leitura.texto : '(corpo vazio)',
-    );
-    throw new AdminClientRespostaInvalidaError(
-      `O serviço de administração respondeu HTTP ${String(res.status)} sem um corpo JSON — o ` +
-        'pedido não chegou à rota esperada. Atualize a página e, se continuar, avise o suporte.',
-      res.status,
-      [],
-    );
-  }
-
+  const leitura = schema.safeParse(data);
+  if (leitura.success) return leitura.data;
+  const campos = camposInvalidos(leitura.error.issues);
   throw new AdminClientRespostaInvalidaError(
     'O serviço de administração respondeu num formato que este aplicativo não reconhece. ' +
-      `Campos inválidos: ${resumirCampos(leitura.campos)}. Normalmente isso significa que o ` +
-      'backend e esta tela estão em versões diferentes — faça o deploy de `apps/integrations` ' +
-      'e recarregue a página.',
-    res.status,
-    leitura.campos,
+      `Campos inválidos: ${resumirCampos(campos)}. Normalmente isso significa que as funções ` +
+      'de acesso e esta tela estão em versões diferentes — recarregue a página e, se continuar, ' +
+      'avise o suporte.',
+    200,
+    campos,
   );
 }
 
 /**
- * Log a body the operator will never see, capped so a whole HTML document
- * cannot flood the console.
+ * `criarUsuarioAcesso`. ⚠️ Called with a 130 s timeout: the server runs up to
+ * 120 s (`timeoutSeconds`), and at the SDK's 70 s default a slow creation would
+ * surface as `deadline-exceeded`, with no operation id, while the server keeps
+ * provisioning. The 10 s margin is there because this timer starts before the
+ * request leaves and the server's starts when it arrives: at exactly 120 s, an
+ * answer sent in the server's last seconds would lose the race.
  */
-function logarCorpoNaoJson(path: string, status: number, corpo: string): void {
-  console.error(
-    `[admin] resposta não-JSON em ${path} (HTTP ${String(status)})`,
-    corpo.slice(0, 500),
+export function createUser(payload: CreateUserPayload): Promise<CreateUserResult> {
+  return callAccess(
+    ACCESS_CALLABLE.criarUsuario,
+    { ...payload, operationId: payload.operationId ?? crypto.randomUUID() },
+    accessUidResultSchema,
+    { timeout: 130_000 },
   );
 }
 
-export function createUser(payload: CreateUserPayload, idToken: string): Promise<CreateUserResult> {
-  return call(
-    '/api/admin/users',
-    createUserResultSchema,
-    {
-      method: 'POST',
-      body: JSON.stringify({ ...payload, operationId: payload.operationId ?? crypto.randomUUID() }),
-    },
-    idToken,
-  );
-}
-
-export function refreshClaims(uid: string, idToken: string): Promise<RefreshClaimsResult> {
-  return call(
-    `/api/admin/users/${encodeURIComponent(uid)}/claims`,
-    refreshClaimsResultSchema,
-    { method: 'POST', body: JSON.stringify({ operationId: crypto.randomUUID() }) },
-    idToken,
+export function refreshClaims(uid: string): Promise<RefreshClaimsResult> {
+  return callAccess(
+    ACCESS_CALLABLE.comandar,
+    { tipo: TIPO_COMANDO_ACESSO.recalcularClaims, uid, operationId: crypto.randomUUID() },
+    accessUidResultSchema,
   );
 }

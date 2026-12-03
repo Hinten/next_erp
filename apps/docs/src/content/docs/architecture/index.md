@@ -8,7 +8,8 @@ The monorepo splits Next.js apps **by persona/runtime**, not by ERP domain. The 
 ## Apps split
 
 - `apps/web` — internal ERP UI. Client-first; the server runtime exists but does almost nothing.
-- `apps/integrations` — API-only for external systems (webhooks, OAuth, NFe SEFAZ async).
+- `apps/<channel>` — API-only, one App Hosting backend per external system (webhooks, OAuth, NF-e SEFAZ), each paired with `packages/integrations/<channel>`.
+- `apps/functions` — Cloud Functions, including the access-administration callables.
 - `apps/docs` — this site.
 
 ## Why client-first in `apps/web`

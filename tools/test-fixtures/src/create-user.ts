@@ -5,11 +5,11 @@
  * `emailVerified: true` so the login page accepts it without an email
  * verification round-trip.
  *
- * Thin CLI wrapper around `ensureTestUser` — primarily for bootstrapping the
- * `E2E_SU_EMAIL`/`E2E_SU_PASSWORD` test superuser (see the pre-reqs comment
- * atop `apps/web/e2e/configuracoes.spec.ts`). Follow up with
- * `create-super-user` or `grant-all-perms` to actually grant it permissions —
- * this script only creates the bare Auth account.
+ * Thin CLI wrapper around `ensureTestUser`, for bootstrapping a persistent
+ * test account by hand (the e2e suites mint their own ephemeral users and do
+ * not need one). Follow up with `create-super-user` or `grant-all-perms` to
+ * actually grant it permissions — this script only creates the bare Auth
+ * account.
  *
  * Usage:
  *   FIREBASE_SERVICE_ACCOUNT='<service-account-json>' \

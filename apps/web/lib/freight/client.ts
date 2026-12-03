@@ -3,7 +3,7 @@
 /**
  * `useFreightClient()` — a memoized `FreightHttpClient` bound to the
  * current Firebase auth state, talking to the apps/melhor-envio Melhor
- * Envio routes (its own App Hosting backend, separate from apps/integrations).
+ * Envio routes (its own App Hosting backend, one per channel).
  * Mirrors `useNFeClient` (lib/nfe/client.ts): returns `null` while logged out
  * so components can disable their buttons, and passes `() => user.getIdToken()`
  * so token refreshes propagate.

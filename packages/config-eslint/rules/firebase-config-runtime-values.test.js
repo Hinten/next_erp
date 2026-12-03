@@ -24,8 +24,8 @@
 // already own the ORDER of the ladder, and they own it better than a text scan
 // ever could. What they cannot cover is a file that does not exist yet.
 // `lib/firebase/` is a DELIBERATE per-app copy (root + per-app CLAUDE.md: "each
-// backend keeps its own so they deploy + log independently"), so a seventh
-// channel backend is created by copying one of the six — and a copy taken from a
+// backend keeps its own so they deploy + log independently"), so a ninth
+// channel backend is created by copying one of the eight — and a copy taken from a
 // stale source ships with no test at all. Same reasoning as every other guard in
 // this directory: a check over a hand-written list cannot catch the thing nobody
 // remembered to add.
@@ -118,9 +118,9 @@ const FIX = [
   '    the empty string and stops the ladder on a value that resolves nothing.',
   '  - `if (!(err instanceof SyntaxError)) throw err;` — root CLAUDE.md rule 6.',
   '',
-  'If your app needs no Storage bucket, delete the derivation instead: four of the',
-  'six copies (mercado-pago, melhor-envio, nfe, integrations) carry no storage',
-  'helper at all and are the better base to copy from.',
+  'If your app needs no Storage bucket, delete the derivation instead: five of the',
+  'eight copies (amazon, loja-integrada, mercado-pago, melhor-envio, nfe) carry no',
+  'storage helper at all and are the better base to copy from.',
 ].join('\n');
 
 const pathOf = (hit) => hit.replace(/:\d+:[\s\S]*$/, '');

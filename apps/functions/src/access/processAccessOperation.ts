@@ -18,7 +18,8 @@ import { getAdminApp, getDb } from '../lib/admin';
 import { tasksInvokerOptions } from '../tasksInvoker';
 
 export async function enqueueAccessOperation(id: string) {
-  // Named emulator lanes drive the worker seam; no Cloud Tasks emulator exists.
+  // Emulator lanes drive the worker core themselves. This return, not a missing
+  // Cloud Tasks emulator (firebase-tools may start one), keeps it undispatched.
   if (process.env.FIRESTORE_EMULATOR_HOST) return;
   const region = requireRegion({ FUNCTIONS_REGION: process.env.FUNCTIONS_REGION });
   await getFunctions(getAdminApp())

@@ -99,7 +99,7 @@ export async function cancelarNFeService(
   // cancellation must not depend on cliente/operação/endereço loading.
   let filialId = nota.filialId ?? null;
   if (!filialId) {
-    // eslint-disable-next-line no-restricted-syntax -- read-only legacy fallback; pedido docs are written by apps/web / apps/integrations handles, not here
+    // eslint-disable-next-line no-restricted-syntax -- read-only legacy fallback; pedido docs are written by apps/web / the channel backends, not here
     const pedidoSnap = await fs.collection('pedidos').doc(pedidoId).get();
     if (!pedidoSnap.exists) {
       throw new NFePedidoNotFoundError(pedidoId);
