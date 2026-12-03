@@ -78,7 +78,12 @@ import {
   SHOPEE_UPLOAD_IMAGE_MAX_BYTES,
   shopeeCodeSemPrefixoDeModulo,
 } from '@delfrance/integrations-shopee';
-import { type Foto, normalizeContentType, toOuterRef } from '@delfrance/schemas';
+import {
+  type Foto,
+  arquivoIdDaRefDeMidia,
+  normalizeContentType,
+  toOuterRef,
+} from '@delfrance/schemas';
 import { arquivoCollection } from '@delfrance/data/admin/collections';
 import { isNotFound } from '@delfrance/data/admin';
 
@@ -253,8 +258,6 @@ const EXTENSAO_POR_TIPO: Record<string, string> = {
   'image/png': 'png',
 };
 
-const PREFIXO_ARQUIVOS = 'arquivos/';
-
 /** `origin` (scheme + host + port) of an origin string, or `null` when unusable. */
 function origemDe(bruta: string): string | null {
   try {
@@ -330,13 +333,6 @@ export function urlDeDownloadSegura(bruta: string, hostEmulador?: string | null)
 function refCasaIntegracao(ref: unknown, integracaoId: string): boolean {
   if (typeof ref !== 'string') return false;
   return ref === `documents/integracao/${integracaoId}` || ref === `integracao/${integracaoId}`;
-}
-
-/** `arquivos/<id>` → `<id>`; anything else is already the bare id. */
-function arquivoIdDaFoto(foto: Foto): string {
-  const ref = foto.arquivoOuterRef;
-  if (typeof ref !== 'string') return '';
-  return ref.startsWith(PREFIXO_ARQUIVOS) ? ref.slice(PREFIXO_ARQUIVOS.length) : ref;
 }
 
 /** The cached `image_id` for THIS integração, or `null`. */
@@ -554,7 +550,30 @@ export function criarResolvedorDeImagens(deps: DepsFotosPublicacao): ResolvedorD
       let enviadas = 0;
 
       for (const foto of consideradas) {
-        const arquivoId = arquivoIdDaFoto(foto);
+        // By arquivo ID, so `arquivos/<id>` and `documents/arquivos/<id>` are one
+        // picture. A ref naming no arquivo has no document to read: a skipped
+        // picture (`arquivo-ausente`), never a `.doc()` throw that aborts the
+        // publish.
+        const arquivoId = arquivoIdDaRefDeMidia(foto.arquivoOuterRef);
+        if (arquivoId === null) {
+          const ref: unknown = foto.arquivoOuterRef;
+          const motivo = MOTIVO_FOTO_PUBLICACAO.arquivoAusente;
+          falhas.push({
+            arquivoId: typeof ref === 'string' ? ref : '',
+            motivo,
+            mensagem: 'referência de foto não aponta para um arquivo',
+          });
+          // The same ONE line every skipped picture gets; a ref is a document
+          // path, never a download URL, so there is no host to carry.
+          console.warn('[shopee/publicacao] foto ignorada', {
+            produtoId: deps.produtoId,
+            integracaoId: deps.integracaoId,
+            arquivoId: typeof ref === 'string' ? ref : null,
+            host: null,
+            motivo,
+          });
+          continue;
+        }
         const memoizado = memo.get(arquivoId);
         if (memoizado !== undefined) {
           // Already counted on its first resolution in this publish.

@@ -45,7 +45,8 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   gotcha #8; a trigger that omits `database` binds to `(default)` and never fires.
 - **`onProdutoMediaChanged`** (`onDocumentUpdated('produtos/{id}')`) — the eager
   produto-**edit** reaper (sibling of the planned produto-**delete** #136). Diffs the
-  edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by `arquivoOuterRef`; a ref
+  edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by **arquivo id**
+  (`arquivoIdDaRefDeMidia`, so `arquivos/<id>` ≡ `documents/arquivos/<id>`); a ref
   that disappeared → stamp `markedForDeletionAt: now` on that `arquivos` doc; a re-added ref
   → clear it (`null`). The mark is a **signal only** — `sweepMarkedForDeletion` does the
   delete after a short grace + owner re-verify, so a buggy/bulk save that drops `fotos`
@@ -67,7 +68,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   cheapest): `arquivos where markedForDeletionAt<cutoff orderBy markedForDeletionAt asc`
   (single-field index `arquivos(markedForDeletionAt)`, short grace
   `ARQUIVO_MARKED_GRACE_HOURS` default 1h) — deletes what `onProdutoMediaChanged`
-  flagged, re-verifying owner refs with `resolveReferencedArquivoRefs` and mensagem refs
+  flagged, re-verifying owner refs with `resolveReferencedArquivoIds` and mensagem refs
   with indexed canonical-mensagem and pending-contact collection-group queries (a live
   ref clears the mark instead). Plain
   Admin queries, no pipeline → emulator-testable. **Phantom-doc sweep** (`sweepPhantomDocs`):
@@ -92,7 +93,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   of long-lived referenced photos could starve newer orphans out of the window
   forever). The reference check is still an **owner-document lookup**, NOT a
   collection scan: a product arquivo encodes its owner `produtoId` in its storage
-  path, so `resolveReferencedArquivoRefs` reads ONLY the produtos owning the candidate
+  path, so `resolveReferencedArquivoIds` reads ONLY the produtos owning the candidate
   batch (one batched `getAll`, field-masked to `fotos`/`videos`/`anexos`) —
   O(distinct produtos), never O(all produtos). Both the page fetch and the owner
   lookup are **seams** (`fetchPage` / `resolveReferenced`) the emulator suite can

@@ -1,11 +1,16 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { ARQUIVOS_COLLECTION, nowMicros, parseOwnedMediaDir } from '@delfrance/schemas';
+import {
+  ARQUIVOS_COLLECTION,
+  arquivoIdDaRefDeMidia,
+  nowMicros,
+  parseOwnedMediaDir,
+} from '@delfrance/schemas';
 
 // Shared eager media-mark logic for the owner-scoped media triggers
 // (`onProdutoMediaChanged`, `onTabMediMediaChanged`). It only ever touches
-// `arquivos` docs by RAW ref + a partial `markedForDeletionAt` update (the admin
-// collection's full-schema parse would reject a one-field merge), so plain
+// `arquivos` docs by RAW doc id + a partial `markedForDeletionAt` update (the
+// admin collection's full-schema parse would reject a one-field merge), so plain
 // `db.collection()`/`getAll()`/`batch.update()` is correct here — no
 // schema-validated handle. See onArquivoDeleted for the same raw-ref rationale.
 
@@ -19,23 +24,28 @@ import { ARQUIVOS_COLLECTION, nowMicros, parseOwnedMediaDir } from '@delfrance/s
 const MEDIA_FIELDS = ['fotos', 'videos', 'anexos'] as const;
 
 /**
- * Collect the set of `arquivos/<id>` refs an owner's `fotos` + `videos` +
- * `anexos` arrays point at — each element carries an `arquivoOuterRef` string.
+ * Collect the set of `arquivos` doc ids an owner's `fotos` + `videos` + `anexos`
+ * arrays point at — each element carries an `arquivoOuterRef` string, read
+ * through `arquivoIdDaRefDeMidia`, so the bare `arquivos/<id>` and the canonical
+ * `documents/arquivos/<id>` name the SAME id. A ref naming no single arquivo
+ * (another collection, a nested path, `''`, a non-string) contributes nothing.
  * Pure (no I/O), tolerant of a missing/`null` array or a malformed element.
- * Mirrors the field walk in `resolveReferencedArquivoRefs`.
+ * Mirrors the field walk in `resolveReferencedArquivoIds`.
  */
-export function collectMediaRefs(data: Record<string, unknown> | undefined): Set<string> {
-  const refs = new Set<string>();
-  if (!data) return refs;
+export function collectMediaArquivoIds(data: Record<string, unknown> | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!data) return ids;
   for (const field of MEDIA_FIELDS) {
     const arr = data[field];
     if (!Array.isArray(arr)) continue;
     for (const el of arr) {
-      const ref = (el as { arquivoOuterRef?: unknown } | null)?.arquivoOuterRef;
-      if (typeof ref === 'string' && ref) refs.add(ref);
+      const id = arquivoIdDaRefDeMidia(
+        (el as { arquivoOuterRef?: unknown } | null)?.arquivoOuterRef,
+      );
+      if (id !== null) ids.add(id);
     }
   }
-  return refs;
+  return ids;
 }
 
 /** Members of `a` not in `b`. */
@@ -45,21 +55,18 @@ function difference(a: Set<string>, b: Set<string>): string[] {
   return out;
 }
 
-/** `arquivos/<id>` → `<id>`; `null` when the ref isn't a single-segment arquivos path. */
-function arquivoIdOf(ref: string): string | null {
-  const prefix = `${ARQUIVOS_COLLECTION}/`;
-  if (!ref.startsWith(prefix)) return null;
-  const id = ref.slice(prefix.length);
-  return id.length > 0 && !id.includes('/') ? id : null;
-}
-
 /**
- * Diff an owner's media refs (a produto OR a tabela de medidas) before/after a
- * write and (un)mark the affected `arquivos` docs:
- *   - a ref present in `before` but not `after` (photo removed, or the whole
+ * Diff an owner's media (a produto OR a tabela de medidas) before/after a write
+ * BY ARQUIVO ID and (un)mark the affected `arquivos` docs:
+ *   - an id present in `before` but not `after` (photo removed, or the whole
  *     owner deleted → `after` empty) → stamp `markedForDeletionAt = now`;
- *   - a ref present in `after` but not `before` (added / re-added) → clear it
+ *   - an id present in `after` but not `before` (added / re-added) → clear it
  *     (`markedForDeletionAt = null`) so a re-added photo is never reaped.
+ *
+ * ⚠️ By id, never by ref string: a write that only rewrites `arquivos/<id>` as
+ * `documents/arquivos/<id>` (or back) changes no arquivo and must mark nothing.
+ * A raw-string diff read it as "removed + added", and since only the bare form
+ * resolved to an id, it MARKED the still-referenced photo for deletion.
  *
  * The mark is only a SIGNAL — `sweepMarkedForDeletion` does the actual delete
  * after a grace window, re-verifying the owner still doesn't reference the
@@ -77,27 +84,20 @@ export async function reconcileMediaMarks(
   before: Record<string, unknown> | undefined,
   after: Record<string, unknown> | undefined,
 ): Promise<{ marked: number; unmarked: number }> {
-  const beforeRefs = collectMediaRefs(before);
-  const afterRefs = collectMediaRefs(after);
-  const removed = difference(beforeRefs, afterRefs);
-  const added = difference(afterRefs, beforeRefs);
+  const beforeIds = collectMediaArquivoIds(before);
+  const afterIds = collectMediaArquivoIds(after);
+  const removed = difference(beforeIds, afterIds);
+  const added = difference(afterIds, beforeIds);
   if (removed.length === 0 && added.length === 0) return { marked: 0, unmarked: 0 };
 
-  // Desired marker per ref. `removed` → now; `added` → null. The two sets are
-  // disjoint by construction, so order doesn't matter, but clearing a re-added
-  // ref must always win — hence `added` is applied last.
+  // Desired marker per arquivo id. `removed` → now; `added` → null. The two sets
+  // are disjoint by construction, so order doesn't matter, but clearing a
+  // re-added id must always win — hence `added` is applied last.
   const markAt = nowMicros();
   const desired = new Map<string, number | null>();
-  for (const ref of removed) desired.set(ref, markAt);
-  for (const ref of added) desired.set(ref, null);
-
-  // Resolve ref strings → arquivos doc ids, dropping anything that isn't one.
-  const targets: { id: string; value: number | null }[] = [];
-  for (const [ref, value] of desired) {
-    const id = arquivoIdOf(ref);
-    if (id) targets.push({ id, value });
-  }
-  if (targets.length === 0) return { marked: 0, unmarked: 0 };
+  for (const id of removed) desired.set(id, markAt);
+  for (const id of added) desired.set(id, null);
+  const targets = [...desired].map(([id, value]) => ({ id, value }));
 
   const docRefs = targets.map((t) => db.collection(ARQUIVOS_COLLECTION).doc(t.id));
   const snaps = await db.getAll(...docRefs);

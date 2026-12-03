@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
 import {
+  type Foto,
   fotoSchema,
   grupoDeVariacoesSchema,
   grupoOuterRef,
@@ -45,7 +46,7 @@ const redPhoto = { ...bluePhoto, variantePath: redPath };
 const db = {} as Firestore;
 const onChange = vi.fn();
 
-function GalleryForm() {
+function GalleryForm({ value = [parentPhoto, bluePhoto, redPhoto] }: { value?: Foto[] }) {
   const form = useForm({ defaultValues: { variacoesUid: [bluePath, greenPath, redPath] } });
   return (
     <FormProvider {...form}>
@@ -53,15 +54,15 @@ function GalleryForm() {
         db={db}
         uploadFoto={async () => parentPhoto}
         grupos={grupos}
-        value={[parentPhoto, bluePhoto, redPhoto]}
+        value={value}
         onChange={onChange}
       />
     </FormProvider>
   );
 }
 
-function renderGalleries() {
-  render(<GalleryForm />, { wrapper: MantineTestProvider });
+function renderGalleries(value?: Foto[]) {
+  render(<GalleryForm value={value} />, { wrapper: MantineTestProvider });
   const parent = screen.getByRole('group', { name: 'Galeria principal' });
   const blue = screen.getByRole('group', { name: 'Cores: Azul' });
   const green = screen.getByRole('group', { name: 'Cores: Verde' });
@@ -137,6 +138,39 @@ describe('PhotoManager transfer highlights', () => {
       { ...bluePhoto, variantePath: greenPath },
       redPhoto,
     ]);
+  });
+
+  // PAR: the red gallery holds the SAME arquivo under its other stored spelling,
+  // so it must refuse the blue photo exactly as it does for an identical ref.
+  it('refuses a gallery that holds the dragged arquivo under its other ref spelling', () => {
+    const redCanonica = { ...redPhoto, arquivoOuterRef: 'documents/arquivos/shared' };
+    const { parent, blue, green, red } = renderGalleries([parentPhoto, bluePhoto, redCanonica]);
+
+    startDrag(blue);
+
+    expect([parent, blue, green, red].map(dropState)).toEqual([
+      'available',
+      null,
+      'available',
+      null,
+    ]);
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+  });
+
+  // QUASE-PAR: an id differing only in case is ANOTHER arquivo, so red accepts.
+  it('accepts a gallery whose photo id differs from the dragged one only in case', () => {
+    const redOutra = { ...redPhoto, arquivoOuterRef: 'documents/arquivos/SHARED' };
+    const { parent, blue, green, red } = renderGalleries([parentPhoto, bluePhoto, redOutra]);
+
+    startDrag(blue);
+
+    expect([parent, blue, green, red].map(dropState)).toEqual([
+      'available',
+      null,
+      'available',
+      'available',
+    ]);
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
   });
 
   it('clears every highlight and leaves the photos in place on Escape', () => {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { idRefSchema, outerRefSchema } from '../shared/outerRef';
 import { ARQUIVOS_COLLECTION } from './arquivo';
+import { arquivoIdDaRefDeMidia } from './refDeMidia';
 import { derivativeArquivoId, productArquivoId } from './storagePaths';
 
 /**
@@ -113,9 +114,13 @@ export type Foto = z.infer<typeof fotoSchema>;
  * `arquivoOuterRef` directly (plus the `onArquivoDeleted` derivative cascade), so
  * it does not read this field. The jpeg derivative is intentionally **excluded**
  * to match the legacy wire shape — the cascade frees it via the original anyway.
+ *
+ * Each ref is read through {@link arquivoIdDaRefDeMidia}, so the bare
+ * `arquivos/<id>` and the canonical `documents/arquivos/<id>` yield the same id
+ * (and dedupe), while a ref naming no single arquivo — another collection, a
+ * nested path, a bare `arquivos/` — contributes nothing.
  */
 export function deriveFotosArquivosIds(fotos: readonly Foto[] | null | undefined): string[] {
-  const prefix = `${ARQUIVOS_COLLECTION}/`;
   const ids = new Set<string>();
   for (const foto of fotos ?? []) {
     for (const ref of [
@@ -123,9 +128,8 @@ export function deriveFotosArquivosIds(fotos: readonly Foto[] | null | undefined
       foto.arquivo200pxOuterRef,
       foto.arquivo400pxOuterRef,
     ]) {
-      if (typeof ref !== 'string') continue;
-      const id = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
-      if (id !== '') ids.add(id); // skip a bare `arquivos/` (would yield an empty id)
+      const id = arquivoIdDaRefDeMidia(ref);
+      if (id !== null) ids.add(id);
     }
   }
   return [...ids];
