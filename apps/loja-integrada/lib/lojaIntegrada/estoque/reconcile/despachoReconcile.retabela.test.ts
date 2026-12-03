@@ -893,24 +893,37 @@ describe('the tabela check’s attempt boundary and failure classes', () => {
 });
 
 describe('the masked root read: only the contas the release slice did not ask for', () => {
+  /** A third conta with a depósito and NO tabela, seeded before the take: listed, never priced. */
+  const comTerceira = (m: MundoReconcilePrecoLi) => (n: number) => {
+    if (n === 0) {
+      seedContaComDeposito(m.fake, 'C9', refDeposito('dep-c9-inventado'), { nome: 'Loja C9' });
+    }
+  };
+
   it(
-    'a conta the slice ASKED for and the run did not price (no tabela) is not read again; ⚠️ NEAR-MISS: without such a conta, no masked read either',
+    'a conta the slice ASKED for and the run did not price (no tabela) is not read again: a one-slice end reads no root',
     { timeout: 30_000 },
     async () => {
-      for (const comTerceira of [true, false]) {
-        const m = mundoReconcilePrecoLi({ ambiente: SO_PRECO });
-        const fatias = await cadeia(m, {
-          antes: (n) => {
-            if (n === 0 && comTerceira) {
-              seedContaComDeposito(m.fake, 'C9', refDeposito('dep-c9-inventado'), {
-                nome: 'Loja C9',
-              });
-            }
-          },
-        });
-        expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
-        expect(leiturasMascaradas(ultima(fatias)), String(comTerceira)).toEqual([]);
-      }
+      const m = mundoReconcilePrecoLi({ ambiente: SO_PRECO });
+      const fatias = await cadeia(m, { antes: comTerceira(m) });
+      expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+      expect(leiturasMascaradas(ultima(fatias))).toEqual([]);
+    },
+  );
+
+  it(
+    '⚠️ NEAR-MISS: the same conta in an end over TWO slices — the priced contas the release slice did not ask for ARE read, in ONE masked read, and that one is not',
+    { timeout: 30_000 },
+    async () => {
+      const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
+      const fatias = await cadeia(m, { antes: comTerceira(m) });
+      expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+      expect(leiturasMascaradas(ultima(fatias))).toEqual([
+        {
+          caminhos: [RAIZ_PRECO_A, `sincPrecoLojaIntegrada/${CONTA_PRECO_B}`],
+          mascara: ['execucaoPreco'],
+        },
+      ]);
     },
   );
 });
