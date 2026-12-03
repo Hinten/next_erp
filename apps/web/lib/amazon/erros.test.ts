@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CODIGO_ERRO_AMAZON,
   CODIGO_ERRO_ETIQUETA_AMAZON,
+  CODIGO_ERRO_NFE_AMAZON,
   motivoEtiquetaAmazonSchema,
 } from '@delfrance/schemas';
 
@@ -12,16 +13,22 @@ import {
   AmazonTempoEsgotadoError,
   MENSAGEM_ETIQUETA_AMAZON_AGUARDE,
   MENSAGEM_MOTIVO_ETIQUETA_AMAZON_DESCONHECIDO,
+  MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE,
   MENSAGENS_CODIGO_ERRO_AMAZON,
   MENSAGENS_CODIGO_ERRO_ETIQUETA_AMAZON,
+  MENSAGENS_CODIGO_ERRO_NFE_AMAZON,
   MENSAGENS_MOTIVO_ETIQUETA_AMAZON,
   ehCodigoErroAmazon,
   ehCodigoErroEtiquetaAmazon,
+  ehCodigoErroNfeAmazon,
   ehCodigoVerifyCallerAmazon,
   mensagemErroAmazon,
+  mensagemErroEnvioNfeAmazon,
   mensagemErroEtiquetaAmazon,
   mensagemHttpAmazon,
+  mensagemHttpEnvioNfeAmazon,
   mensagemHttpEtiquetaAmazon,
+  reenvioNfeIncerto,
   repetivelAmazon,
 } from './erros';
 
@@ -747,5 +754,299 @@ describe('mensagemErroEtiquetaAmazon — the other families, then the codeless a
     expect(ehCodigoErroEtiquetaAmazon('constructor')).toBe(false);
     expect(ehCodigoErroEtiquetaAmazon('__proto__')).toBe(false);
     expect(ehCodigoErroEtiquetaAmazon(null)).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/*                   The NF-e re-drive route's copy (step 21)                */
+/* ------------------------------------------------------------------------ */
+
+/** The wait every unknown outcome appends — transcribed, never read off the module. */
+const AGUARDE =
+  'Não reenvie agora: o reenvio pode ter sido enfileirado. Aguarde o botão de reenvio voltar ' +
+  '(o horário aparece nele) e confira o aviso de envio de NF-e do pedido; se nada mudar, ' +
+  'reenvie uma vez.';
+
+/**
+ * Every code of the re-drive route, the status it answers with, and its
+ * sentence — TRANSCRIBED, the five code literals included, never derived from
+ * the contract or the map under test: a row edited, dropped or swapped there
+ * reds here.
+ */
+const COPIA_DO_CODIGO_NFE: ReadonlyArray<readonly [string, number, string]> = [
+  [
+    'AMAZON_CORPO_INVALIDO',
+    400,
+    'O backend da Amazon recusou o pedido de reenvio da NF-e como inválido; nada foi ' +
+      'enfileirado. Atualize a página e, se continuar, avise o suporte.',
+  ],
+  [
+    'AMAZON_PEDIDO_NAO_ENCONTRADO',
+    404,
+    'O backend da Amazon não encontrou este pedido; nada foi enfileirado. Atualize a página e ' +
+      'confira o pedido.',
+  ],
+  [
+    'AMAZON_NFE_NAO_ENCONTRADA',
+    404,
+    'A NF-e indicada não foi encontrada neste pedido; nada foi enfileirado. Atualize a página e ' +
+      'confira as NF-e do pedido.',
+  ],
+  [
+    'AMAZON_NFE_NAO_ELEGIVEL',
+    409,
+    'Este pedido, ou a NF-e dele, não pode ser enviado à Amazon agora; nada foi enfileirado. ' +
+      'Confira as NF-e do pedido.',
+  ],
+  [
+    'AMAZON_TAREFAS_DESLIGADAS',
+    503,
+    'A fila de envio de NF-e à Amazon está desligada no backend; nada foi enfileirado. Avise ' +
+      'quem cuida do deploy e reenvie depois que a fila for religada.',
+  ],
+];
+
+/** The backend's own 409 sentence shape: `<frase>; nada foi enfileirado.` */
+const FRASE_DO_BACKEND_NFE = 'O pedido não tem NF-e aprovada; nada foi enfileirado.';
+
+function erroNfe(status: number, codigo: string | null, motivo: string | null = null) {
+  return new AmazonBackendError(FRASE_DO_BACKEND_NFE, status, codigo, [], motivo);
+}
+
+describe('MENSAGENS_CODIGO_ERRO_NFE_AMAZON — every code of the re-drive route, pinned', () => {
+  it('covers the contract exactly — no code missing, none invented', () => {
+    const transcritos = COPIA_DO_CODIGO_NFE.map(([codigo]) => codigo).sort();
+    expect(Object.values(CODIGO_ERRO_NFE_AMAZON).sort()).toEqual(transcritos);
+    expect(Object.keys(MENSAGENS_CODIGO_ERRO_NFE_AMAZON).sort()).toEqual(transcritos);
+  });
+
+  it.each(COPIA_DO_CODIGO_NFE)(
+    '%s (HTTP %i, no motivo) gives exactly its own sentence',
+    (codigo, status, frase) => {
+      expect(porChave(MENSAGENS_CODIGO_ERRO_NFE_AMAZON, codigo)).toBe(frase);
+      expect(mensagemErroEnvioNfeAmazon(erroNfe(status, codigo))).toBe(frase);
+    },
+  );
+
+  it('no code sentence repeats another, echoes the backend sentence or shows the raw code', () => {
+    const frases = COPIA_DO_CODIGO_NFE.map(([, , frase]) => frase);
+    expect(new Set(frases).size).toBe(frases.length);
+    for (const [codigo, status, frase] of COPIA_DO_CODIGO_NFE) {
+      const copia = mensagemErroEnvioNfeAmazon(erroNfe(status, codigo));
+      expect(copia).not.toContain(FRASE_DO_BACKEND_NFE);
+      expect(copia).not.toContain(codigo);
+      // Every code is a refusal answered before the enqueue.
+      expect(frase).toContain('nada foi enfileirado');
+      expect(reenvioNfeIncerto(erroNfe(status, codigo))).toBe(false);
+    }
+  });
+
+  it('ehCodigoErroNfeAmazon: each of the five codes, by literal', () => {
+    for (const [codigo] of COPIA_DO_CODIGO_NFE) expect(ehCodigoErroNfeAmazon(codigo)).toBe(true);
+  });
+
+  it("ehCodigoErroNfeAmazon NEAR MISS: the read switch's reused code, a label code, inherited keys, null", () => {
+    expect(ehCodigoErroNfeAmazon('AMAZON_CHAMADAS_DESLIGADAS')).toBe(false);
+    expect(ehCodigoErroNfeAmazon(CODIGO_ERRO_ETIQUETA_AMAZON.CORPO_INVALIDO)).toBe(false);
+    expect(ehCodigoErroNfeAmazon('toString')).toBe(false);
+    expect(ehCodigoErroNfeAmazon('__proto__')).toBe(false);
+    expect(ehCodigoErroNfeAmazon(null)).toBe(false);
+  });
+});
+
+describe('mensagemHttpEnvioNfeAmazon — the codeless answers', () => {
+  it('the codeless 403 names the pedido write permission', () => {
+    expect(mensagemHttpEnvioNfeAmazon(403)).toBe(
+      'Você não tem permissão para reenviar a NF-e à Amazon (requer a permissão de escrita de ' +
+        'pedidos).',
+    );
+  });
+
+  it("NEAR MISS — it is not the conta routes' 403, and never names integrações", () => {
+    expect(mensagemHttpEnvioNfeAmazon(403)).not.toBe(mensagemHttpAmazon(403));
+    expect(mensagemHttpEnvioNfeAmazon(403)).not.toContain('integrações');
+  });
+
+  it('the codeless 401 is the session copy', () => {
+    expect(mensagemHttpEnvioNfeAmazon(401)).toBe(mensagemHttpAmazon(401));
+    expect(mensagemHttpEnvioNfeAmazon(401)).toContain('entre de novo');
+  });
+
+  it.each([500, 502, 503, 504])(
+    '⚠️ a CODELESS %i asks for the WAIT (the route may have enqueued) and never says "tente"',
+    (status) => {
+      const copia = mensagemHttpEnvioNfeAmazon(status);
+      expect(copia).toBe(`O backend da Amazon falhou (HTTP ${String(status)}). ${AGUARDE}`);
+      expect(copia).toContain(MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE);
+      expect(copia).not.toMatch(TENTE_DE_NOVO);
+      // The control: the conta routes' status copy DOES say it.
+      expect(mensagemHttpAmazon(status)).toMatch(TENTE_DE_NOVO);
+    },
+  );
+
+  it('NEAR MISS — a codeless 501 is as permanent as a 4xx: no wait, "nada foi enfileirado"', () => {
+    const copia = mensagemHttpEnvioNfeAmazon(501);
+    expect(copia).toBe(
+      'Falha na comunicação com o backend da Amazon (HTTP 501); nada foi enfileirado. Atualize ' +
+        'a página e, se continuar, avise o suporte.',
+    );
+    expect(copia).not.toContain(AGUARDE);
+  });
+
+  it('a codeless 404 says the re-drive ROUTE did not answer; NEAR MISS: a codeless 418 does not', () => {
+    expect(mensagemHttpEnvioNfeAmazon(404)).toBe(
+      'O backend da Amazon não respondeu pela rota de reenvio de NF-e (HTTP 404); nada foi ' +
+        'enfileirado. Atualize a página e, se continuar, avise o suporte.',
+    );
+    expect(mensagemHttpEnvioNfeAmazon(418)).toBe(
+      'Falha na comunicação com o backend da Amazon (HTTP 418); nada foi enfileirado. Atualize ' +
+        'a página e, se continuar, avise o suporte.',
+    );
+  });
+
+  it('mensagemHttpEnvioNfeAmazon never prints undefined', () => {
+    for (const status of [400, 401, 403, 404, 409, 500, 501, 503, 504]) {
+      expect(mensagemHttpEnvioNfeAmazon(status)).not.toContain('undefined');
+    }
+  });
+});
+
+describe('mensagemErroEnvioNfeAmazon — motivo, the other families, the unknowns', () => {
+  it("⭐ a 409 NFE_NAO_ELEGIVEL WITH a motivo shows the backend's own sentence", () => {
+    expect(
+      mensagemErroEnvioNfeAmazon(
+        erroNfe(409, CODIGO_ERRO_NFE_AMAZON.NFE_NAO_ELEGIVEL, 'sem-nfe-aprovada'),
+      ),
+    ).toBe(FRASE_DO_BACKEND_NFE);
+  });
+
+  it("NEAR MISS — the same 409 WITHOUT a motivo shows the code's own sentence", () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(409, CODIGO_ERRO_NFE_AMAZON.NFE_NAO_ELEGIVEL))).toBe(
+      porChave(MENSAGENS_CODIGO_ERRO_NFE_AMAZON, 'AMAZON_NFE_NAO_ELEGIVEL'),
+    );
+  });
+
+  it('NEAR MISS — a motivo on ANOTHER code does not reach the copy', () => {
+    expect(
+      mensagemErroEnvioNfeAmazon(
+        erroNfe(503, CODIGO_ERRO_NFE_AMAZON.TAREFAS_DESLIGADAS, 'um-slug-novo'),
+      ),
+    ).toBe(porChave(MENSAGENS_CODIGO_ERRO_NFE_AMAZON, 'AMAZON_TAREFAS_DESLIGADAS'));
+  });
+
+  it("the read switch's reused code gets the conta panel's switch-off copy PLUS the Seller Central exit", () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(503, CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS))).toBe(
+      'A integração com a Amazon fica desligada até a virada: até a migração para este sistema ' +
+        '(ou por configuração do backend), nenhuma chamada à Amazon é feita. Nada foi enviado à ' +
+        'Amazon nem salvo. Se a migração já ocorreu, avise o suporte. Enquanto isso, a NF-e pode ' +
+        'ser enviada pela Seller Central.',
+    );
+    expect(reenvioNfeIncerto(erroNfe(503, CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS))).toBe(false);
+  });
+
+  it("verifyCaller's coded answers: auth/… is the session copy, app/… the deploy copy", () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(401, 'auth/id-token-expired'))).toBe(
+      mensagemErroAmazon(erroNfe(401, 'auth/id-token-expired')),
+    );
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(401, 'auth/id-token-expired'))).toContain(
+      'entre de novo',
+    );
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(500, 'app/invalid-credential'))).toContain('deploy');
+  });
+
+  it("⭐ a code this build does not know, on a 503: the backend's sentence PLUS the wait", () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(503, 'AMAZON_X_NOVO'))).toBe(
+      `${FRASE_DO_BACKEND_NFE} ${AGUARDE}`,
+    );
+  });
+
+  it("NEAR MISS — a code this build does not know, on a 409: exactly the backend's sentence", () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(409, 'AMAZON_X_NOVO'))).toBe(FRASE_DO_BACKEND_NFE);
+  });
+
+  it('the unknown-code boundary is 500 itself: a coded 500 waits; NEAR MISS: a coded 499 does not', () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(500, 'AMAZON_X_NOVO'))).toBe(
+      `${FRASE_DO_BACKEND_NFE} ${AGUARDE}`,
+    );
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(499, 'AMAZON_X_NOVO'))).toBe(FRASE_DO_BACKEND_NFE);
+  });
+
+  it('⭐ an unreadable 2xx gets the FIXED re-drive sentence plus the wait, never the client one', () => {
+    const err = new AmazonRespostaInvalidaError(
+      'O backend da Amazon respondeu HTTP 202 sem um corpo JSON — o pedido não chegou à rota ' +
+        'esperada. Atualize a página e, se continuar, avise o suporte.',
+      202,
+      [],
+    );
+    const copia = mensagemErroEnvioNfeAmazon(err);
+    expect(copia).toBe(
+      `O backend da Amazon respondeu ao reenvio num formato inesperado. ${AGUARDE}`,
+    );
+    expect(copia).not.toContain('não chegou à rota');
+  });
+
+  it('a codeless answer falls to the re-drive status copy', () => {
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(403, null))).toBe(mensagemHttpEnvioNfeAmazon(403));
+    expect(mensagemErroEnvioNfeAmazon(erroNfe(502, null))).toBe(mensagemHttpEnvioNfeAmazon(502));
+  });
+});
+
+describe('reenvioNfeIncerto — may the request have enqueued?', () => {
+  it.each([
+    ['an unreadable 2xx', new AmazonRespostaInvalidaError('x', 202, [])],
+    ['a codeless 500', erroNfe(500, null)],
+    ['a codeless 502', erroNfe(502, null)],
+    ['a codeless 503', erroNfe(503, null)],
+    ['a codeless 504', erroNfe(504, null)],
+    ['⭐ a coded 503 this build does not know', erroNfe(503, 'AMAZON_X_NOVO')],
+    ['a coded 500 this build does not know (the boundary itself)', erroNfe(500, 'AMAZON_X_NOVO')],
+  ])('%s ⇒ unknown', (_n, err) => {
+    expect(reenvioNfeIncerto(err)).toBe(true);
+  });
+
+  it.each([
+    ['a codeless 501', erroNfe(501, null)],
+    ['a codeless 400', erroNfe(400, null)],
+    ['a codeless 404', erroNfe(404, null)],
+    ['a coded 500 app/…', erroNfe(500, 'app/invalid-credential')],
+    ['a coded 401 auth/…', erroNfe(401, 'auth/id-token-expired')],
+    ['a coded 503 TAREFAS_DESLIGADAS', erroNfe(503, CODIGO_ERRO_NFE_AMAZON.TAREFAS_DESLIGADAS)],
+    ['a coded 503 CHAMADAS_DESLIGADAS', erroNfe(503, CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS)],
+    ['⭐ a coded 409 this build does not know', erroNfe(409, 'AMAZON_X_NOVO')],
+    [
+      'a coded 499 this build does not know (just under the boundary)',
+      erroNfe(499, 'AMAZON_X_NOVO'),
+    ],
+  ])('NEAR MISS — %s ⇒ a refusal', (_n, err) => {
+    expect(reenvioNfeIncerto(err)).toBe(false);
+  });
+
+  it('agrees with the copy: EXACTLY the unknown outcomes carry the wait, and none says "tente"', () => {
+    const casos = [
+      new AmazonRespostaInvalidaError('x', 202, []),
+      ...[400, 401, 403, 404, 418, 500, 501, 502, 503, 504].map((s) => erroNfe(s, null)),
+      ...COPIA_DO_CODIGO_NFE.map(([codigo, status]) => erroNfe(status, codigo)),
+      erroNfe(409, CODIGO_ERRO_NFE_AMAZON.NFE_NAO_ELEGIVEL, 'nao-amazon'),
+      erroNfe(503, CODIGO_ERRO_AMAZON.CHAMADAS_DESLIGADAS),
+      erroNfe(401, 'auth/id-token-expired'),
+      erroNfe(500, 'app/invalid-credential'),
+      erroNfe(503, 'AMAZON_X_NOVO'),
+      erroNfe(500, 'AMAZON_X_NOVO'),
+      erroNfe(499, 'AMAZON_X_NOVO'),
+      erroNfe(409, 'AMAZON_X_NOVO'),
+    ];
+    for (const err of casos) {
+      const copia = mensagemErroEnvioNfeAmazon(err);
+      expect(copia.includes(AGUARDE), `${String(err.status)} ${String(err.codigo)}`).toBe(
+        reenvioNfeIncerto(err),
+      );
+      if (reenvioNfeIncerto(err)) expect(copia).not.toMatch(TENTE_DE_NOVO);
+    }
+  });
+
+  it('the wait itself never invites a retry, and names no minute count', () => {
+    expect(MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE).toBe(AGUARDE);
+    expect(AGUARDE).not.toMatch(TENTE_DE_NOVO);
+    expect(AGUARDE).not.toMatch(/\d/);
   });
 });
