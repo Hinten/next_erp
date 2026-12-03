@@ -48,7 +48,11 @@
  *  4. every conta but the requested one: under the valve EXACTLY `on`, the DRAIN (above) FIRST —
  *     nothing of the conta (`drenagem`, `adiadosDrenagem`) and no gate: no ERROR, no sample, so its
  *     end leaves both `lojaIntegradaPrecoParado` rows untouched (its summary line still shows the
- *     gate's numbers). Otherwise, in every mode, the MASS GATE ({@link divergenciaEmMassaPrecoLi}):
+ *     gate's numbers). A conta RE-POINTED since its previous end
+ *     ({@link repontadaDesdeOFimAnteriorPrecoLi}: that end exists and fixed other tabelas, or
+ *     priced nothing) is not drained (PR 13-f4; its summary line says `drenagemDispensada`): its
+ *     sends still queued on the slot name its OLD tabelas, which the send run drops
+ *     (`tabela-mudou`), so its new ones double nothing and queue behind them. Otherwise, in every mode, the MASS GATE ({@link divergenciaEmMassaPrecoLi}):
  *     the rows left (the ids in transit not deferred excepted) plus the candidates the store read's
  *     byte cap dropped (`candidatosDescartados`) against the evaluated ids (`avaliados`) — more
  *     than max(50, 10 %) and NOTHING of the conta is enqueued: ONE ERROR, sampled
@@ -56,7 +60,8 @@
  *  5. only under the valve EXACTLY `on`, no drain and an open gate: the conta read again uncached
  *     (`contasPrecoReconcile.ts`, once per slice): gone, inactive or re-pointed at other tabelas ⇒
  *     nothing of it is sent (ONE WARNING per conta per run), and a re-point is recorded in the run
- *     counter `tabelaMudouEmUs` (nothing consumes it yet); then the canary, per target, by the send
+ *     counter `tabelaMudouEmUs` (the release asks one `retabela` run from it,
+ *     `despachoReconcile.ts`); then the canary, per target, by the send
  *     run's own decision (`decidirAlvo` on `<conta>:<store id>`); the rest SORTED by the
  *     candidates' one order (the most under-priced store row first);
  *  6. the MEMORY rewritten by the schema's contract (`memoriaNoInicioDaFilaPrecoLi`), written only
@@ -117,7 +122,11 @@
  * phase's residual). A run abandoned mid-queue leaves the old memory rows of the candidates it had
  * not reached; a drain or `dry-run` night restarts its candidates' counts — and so does a same-day
  * RE-RUN that meets the nightly's own sends still ahead on the price slot (it drains, so it drops
- * the rows of the candidates the nightly just sent: `memoriaPrecoReconcile.ts`, "Residuals"). A
+ * the rows of the candidates the nightly just sent: `memoriaPrecoReconcile.ts`, "Residuals"); a
+ * re-pointed conta is exempt from that drain (step 4). An exempting run that ends without the
+ * conta's price end leaves the previous end at the OLD tabelas, so the next same-day re-run is
+ * exempt again and can repeat that conta's new-tabela sends still queued (same targets: load, and
+ * one more memory step toward the non-converging hold, never a wrong price). A
  * candidate the store read's byte cap dropped keeps no memory row (the schema's contract,
  * literally), so its count restarts.
  *
@@ -140,6 +149,7 @@ import {
   ORIGEM_TAREFA_PRECO_LI,
   type PrecoSolicitadoTarefaReconcileLi,
   type TabelasPrecoLi,
+  type UltimoReconcilePrecoLi,
   mesmoAlvoSnapshotLi,
 } from '@delfrance/schemas';
 
@@ -306,6 +316,22 @@ export function emTransitoPrecoLi(a: {
   if (entrada?.f !== FLAG_ENTRADA_PRECO_LI.valido || entrada.p !== a.candidato.p) return false;
   if (entrada.a == null || entrada.ap == null || entrada.tp === true) return false;
   return !mesmoAlvoSnapshotLi(entrada.a, entrada.ap);
+}
+
+/**
+ * Whether the conta was re-pointed since its previous end (module header, step 4, the drain
+ * exemption). Pure. `fimAnterior` as `fimAnteriorPreco()` gives it (`null`: none, off its schema,
+ * or this run's). Both pairs are stored FOLDED (the take folds once; the end stores the run's
+ * pair), so the comparison is folded-to-folded — the transit rule's own ({@link emTransitoPrecoLi}).
+ * Equal (⇒ false): the same pair; no previous end. Distinct (⇒ true): another normal tabela; a
+ * promo removed (`{ N, P }` then `{ N, null }`) or added; another promo; an end that priced nothing.
+ */
+export function repontadaDesdeOFimAnteriorPrecoLi(
+  fimAnterior: UltimoReconcilePrecoLi | null,
+  tabelasDoRun: TabelasPrecoLi,
+): boolean {
+  if (fimAnterior === null) return false;
+  return fimAnterior.tabelas === null || !mesmasTabelasPrecoLi(fimAnterior.tabelas, tabelasDoRun);
 }
 
 /** What the queue phase needs of the slice's deps. */
@@ -623,9 +649,18 @@ export class FilaPrecoReconcileLi {
     }
 
     // 4. Every conta but the requested one: under exact `on` the drain FIRST (no gate, so no
-    // ERROR and no Parado row moves), else the mass gate, in every mode.
-    const drenada =
-      this.ligada && !solicitado && this.args.contadorRun(CONTADOR_DRENAGEM_PRECO_LI) > 0;
+    // ERROR and no Parado row moves), else the mass gate, in every mode. The drain exemption
+    // (PR 13-f4): a conta re-pointed since its previous end has no send of its own queued under
+    // the run's tabelas that this run could repeat when that end is the last run that enqueued
+    // for it: the send run drops the old tabelas' tail (`tabela-mudou`). Not drained; the gate
+    // still applies.
+    const repontada = repontadaDesdeOFimAnteriorPrecoLi(
+      estado.fimAnteriorPreco(),
+      estado.conta.tabelas,
+    );
+    const emDrenagem = this.args.contadorRun(CONTADOR_DRENAGEM_PRECO_LI) > 0;
+    const drenada = this.ligada && !solicitado && !repontada && emDrenagem;
+    const dispensada = this.ligada && !solicitado && repontada && emDrenagem;
     const avaliados = estado.contador(L.avaliados);
     const descartados = estado.contador(L.candidatosDescartados);
     // The ids in transit it could not defer stay out of the numerator, as the deferred ones do.
@@ -711,6 +746,7 @@ export class FilaPrecoReconcileLi {
       enfileiraveis: enfileiraveis.length,
       memoriaAntes: memoria.size,
       memoriaDepois: memoriaDepois.length,
+      ...(dispensada ? { drenagemDispensada: true } : {}),
     });
     return enfileiraveis.length === 0 ? { tipo: 'conta-encerrada' } : { tipo: 'unidade' };
   }

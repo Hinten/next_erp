@@ -14,9 +14,11 @@
  *
  * ## The both-valve gate
  *
- * A slice, the nightly start and the conta trigger's arms return at ZERO reads only when BOTH
- * valves are `off` ({@link reconcileDesligadoLi}): with one flow on, the run carries on with that
- * flow alone. So stopping a running chain takes both valves `off`.
+ * A slice, the nightly start and the conta trigger's depósito arm return at ZERO reads only when
+ * BOTH valves are `off` ({@link reconcileDesligadoLi}): with one flow on, the run carries on with
+ * that flow alone. So stopping a running chain takes both valves `off`. The trigger's tabela arm
+ * (`preco/gatilhoTabelaPrecoLi.ts`) reads the PRICE arm alone: a re-point changes nothing a
+ * stock-only run sends.
  *
  * ## The arms a run carries
  *
