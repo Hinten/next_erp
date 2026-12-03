@@ -17,10 +17,12 @@
     "audit:produto-sem-variacoes": "dotenv -e ../../.env.local -- tsx src/2026-09-produto-sem-variacoes/audit.ts",
     "clean": "rm -rf dist .turbo out *.tsbuildinfo",
     "lint": "eslint .",
+    "migrate:acesso-legado": "dotenv -e ../../.env.local -- tsx src/2026-12-acesso-legado/migrate.ts",
     "migrate:amazon-int-frete": "dotenv -e ../../.env.local -- tsx src/2026-10-amazon-int-frete/backfill.ts",
     "migrate:amazon-tokenoaut-legado": "dotenv -e ../../.env.local -- tsx src/2026-10-amazon-tokenoaut-legado/migrate.ts",
     "migrate:arquivo-url-bucket": "dotenv -e ../../.env.local -- tsx src/2026-12-arquivo-url-bucket/migrate.ts",
     "migrate:cce-cartacorrecao": "dotenv -e ../../.env.local -- tsx src/2026-12-cce-cartacorrecao/migrate.ts",
+    "migrate:claims-remint": "dotenv -e ../../.env.local -- tsx src/2026-12-claims-remint/migrate.ts",
     "migrate:cliente-ultima-modificacao": "dotenv -e ../../.env.local -- tsx src/2026-12-cliente-ultima-modificacao/migrate.ts",
     "migrate:conversa-cliente-outer-ref": "dotenv -e ../../.env.local -- tsx src/2026-08-conversa-cliente-outer-ref/migrate.ts",
     "migrate:deposito-outer-ref": "dotenv -e ../../.env.local -- tsx src/2026-08-deposito-outer-ref/migrate.ts",
@@ -49,6 +51,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@delfrance/auth": "workspace:*",
     "@delfrance/core": "workspace:*",
     "@delfrance/data": "workspace:*",
     "@delfrance/integrations-nfe": "workspace:*",

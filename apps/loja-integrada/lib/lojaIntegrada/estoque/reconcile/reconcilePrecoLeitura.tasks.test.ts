@@ -542,14 +542,11 @@ describe.skipIf(!EMULATED || !TASKS)(
         ]) {
           expect(contadores[nome] ?? 0, nome).toBe(0);
         }
-        expect(raiz?.execucaoPreco?.candidatos).toEqual([
-          {
-            i: String(ID_CANDIDATO),
-            p: FILHOS.find((f) => f.idLi === ID_CANDIDATO)?.produtoId,
-            d: 3333 - 3000,
-            h: expect.any(String) as unknown,
-          },
-        ]);
+        // The one candidate (its line below) was consumed by the dry-run queue start (PR 13-f3):
+        // nothing to enqueue, the list emptied — and no bucket written, no slot touched (above,
+        // below).
+        expect(contadores).toMatchObject({ filaIniciada: 1 });
+        expect(raiz?.execucaoPreco?.candidatos).toEqual([]);
         expect(raiz?.execucaoPreco?.amostras?.[MOTIVO_AMOSTRA_PRECO_LI.naoBaixado]).toEqual([
           FILHOS.find((f) => f.idLi === ID_NAO_BAIXADO)?.produtoId,
         ]);
@@ -559,7 +556,12 @@ describe.skipIf(!EMULATED || !TASKS)(
           log.linhas.filter((l) => l.msg.includes(trecho) && l.meta.contaId === CONTA);
         expect(da('leitura de preços da conta concluída')).toHaveLength(1);
         expect(da('diferença de preço na loja').map((l) => l.meta)).toEqual([
-          expect.objectContaining({ idLi: String(ID_CANDIDATO), d: 3333 - 3000 }),
+          expect.objectContaining({
+            idLi: String(ID_CANDIDATO),
+            produtoId: FILHOS.find((f) => f.idLi === ID_CANDIDATO)?.produtoId,
+            d: 3333 - 3000,
+            h: expect.any(String) as unknown,
+          }),
         ]);
         expect(da('ids não lidos na resposta').map((l) => l.meta)).toEqual([
           expect.objectContaining({

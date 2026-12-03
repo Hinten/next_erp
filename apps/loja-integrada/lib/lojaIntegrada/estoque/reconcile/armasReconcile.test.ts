@@ -98,6 +98,9 @@ describe('armasDoRunLi — an arm is carried from the take, and can only be drop
       'precoNoRun',
       'precoAbandonado',
       'estoqueForaDoRun',
+      'filaPrecoIniciada',
+      'drenagemPreco',
+      'tabelaMudouEmUs',
     ]);
   });
 });

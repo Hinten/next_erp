@@ -6,6 +6,7 @@ import { lerPrecosPorIdLi } from '@delfrance/integrations-loja-integrada';
 import type { DepsReconcileEstoqueLi } from '../../lib/lojaIntegrada/estoque/reconcile/despachoReconcile';
 import { criarAgendadorReconcileEstoqueLiDoAmbiente } from './agendador';
 import { criarAgendadorEstoqueLiDoAmbiente } from './agendadorEstoque';
+import { criarAgendadorPrecoLiDoAmbiente } from './agendadorPreco';
 
 /**
  * The dependencies of one daily stock reconcile SLICE (master plan step 12, PR 12-g) — a
@@ -35,6 +36,11 @@ import { criarAgendadorEstoqueLiDoAmbiente } from './agendadorEstoque';
  *   package's own function; the store is reached only through the client the context loader
  *   builds. Absent, the slice would read no price from the store (ONE WARNING per run), so
  *   `depsReconcileEstoque.test.ts` pins it by identity.
+ * - `agendadorPreco`: the PRICE-queue producer ROOT (`./agendadorPreco`, the same root the price
+ *   trigger uses) — the nightly's price queue phase `fila-preco` (step 13, PR 13-f3) enqueues its
+ *   `preco` send tasks through it — built only when a send is due. Absent, every price batch would
+ *   fail as a coding bug (contained per conta, ONE ERROR) and the nightly would send no price, so
+ *   `depsReconcileEstoque.test.ts` pins it by identity too.
  *
  * No `fetch` seam: the package's client uses the runtime's own.
  */
@@ -58,5 +64,6 @@ export function depsDeReconcileEstoqueLi(registro: {
     agendadorEstoque: criarAgendadorEstoqueLiDoAmbiente,
     logger,
     lerPrecosPorIdLi,
+    agendadorPreco: criarAgendadorPrecoLiDoAmbiente,
   };
 }

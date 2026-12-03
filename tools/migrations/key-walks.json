@@ -146,6 +146,7 @@
       "scope": "COLLECTION"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-acesso-legado", "collection": "user", "scope": "COLLECTION" },
     { "script": "2026-12-frete-modalidade-audit", "collection": "pedidos", "scope": "COLLECTION" },
     {
       "script": "2026-12-frete-modalidade-audit",

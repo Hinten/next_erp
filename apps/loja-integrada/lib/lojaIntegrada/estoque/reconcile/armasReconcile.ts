@@ -31,6 +31,20 @@
  *
  * A run whose price valve was unset at the take writes none of them, so its document is exactly
  * the stock-only reconcile's.
+ *
+ * ## The price queue phase's run counters (PR 13-f3)
+ *
+ * Three more run-level counters, written only by a run that reaches its price queue phase
+ * (`filaPrecoReconcile.ts`), and so never by a stock-only one:
+ *
+ *  - {@link CONTADOR_FILA_PRECO_INICIADA_LI}: the queue phase's run start ran;
+ *  - {@link CONTADOR_DRENAGEM_PRECO_LI}: at that start a bulk price drain was under way (the price
+ *    slot in the future), so the nightly enqueues no price;
+ *  - {@link CONTADOR_TABELA_MUDOU_LI}: the newest update time, in µs, of a conta seen re-pointed at
+ *    other tabelas during the run (`tabelaQuePedeRevisaoLi`), `depositoMudouEmUs`'s twin.
+ *
+ * They live here, a pure module, so the queue phase imports them without Firestore in this
+ * module's closure.
  */
 import type { FormaPromoLimpaLi } from '@delfrance/schemas';
 
@@ -50,6 +64,12 @@ export const CONTADOR_PRECO_NO_RUN_LI = 'precoNoRun';
 export const CONTADOR_PRECO_ABANDONADO_LI = 'precoAbandonado';
 /** The stock arm was not carried at the take, or was dropped (module header). */
 export const CONTADOR_ESTOQUE_FORA_DO_RUN_LI = 'estoqueForaDoRun';
+/** The price queue phase's run start ran (module header, "The price queue phase's run counters"). */
+export const CONTADOR_FILA_PRECO_INICIADA_LI = 'filaPrecoIniciada';
+/** A bulk price drain was under way at that start (module header). */
+export const CONTADOR_DRENAGEM_PRECO_LI = 'drenagemPreco';
+/** The newest µs of a conta seen re-pointed at other tabelas during the run (module header). */
+export const CONTADOR_TABELA_MUDOU_LI = 'tabelaMudouEmUs';
 
 /**
  * Every RUN-level counter the price arm writes, which a stock-only run never does — what a
@@ -61,6 +81,9 @@ export const CONTADORES_DE_PRECO_DO_RUN_LI: readonly string[] = [
   CONTADOR_PRECO_NO_RUN_LI,
   CONTADOR_PRECO_ABANDONADO_LI,
   CONTADOR_ESTOQUE_FORA_DO_RUN_LI,
+  CONTADOR_FILA_PRECO_INICIADA_LI,
+  CONTADOR_DRENAGEM_PRECO_LI,
+  CONTADOR_TABELA_MUDOU_LI,
 ];
 
 /** One arm in a slice: its valve, and whether it can run (module header). */
