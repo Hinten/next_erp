@@ -1454,12 +1454,12 @@ index, rule, TTL, env variable, function, queue, schedule or secret.
 
 ### Failures (root `CLAUDE.md` rule 6)
 
-The release check is contained like the price arm: a `TypeError`, `RangeError` or `ZodError` is
-ONE ERROR `arma-preco-falhou` and no `retabela` asked. A failure a retry may change is rethrown with
-no checkpoint before the queue's LAST attempt; on it, ONE ERROR `tentativas-esgotadas` and no
-`retabela` asked. The release itself, its stock counters and the depósito re-run never depend on
-the check. The enqueue's lines are in "The release check" above; the alert lines are listed in
-`functions/DEPLOY.md`.
+The release check is contained like the price arm: a `TypeError`, `RangeError` or `ZodError` is ONE
+ERROR `arma-preco-falhou` and no NEW stamp recorded; a stamp the queue phase already stored still
+asks its `retabela`. A failure a retry may change is rethrown with no checkpoint before the queue's
+LAST attempt; on it, ONE ERROR `tentativas-esgotadas`, the same way. The release itself, its stock
+counters and the depósito re-run never depend on the check. The enqueue's lines are in "The release
+check" above; the alert lines are listed in `functions/DEPLOY.md`.
 
 ### The emulator lane
 

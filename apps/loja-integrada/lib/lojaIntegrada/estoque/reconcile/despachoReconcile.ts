@@ -139,9 +139,10 @@
  *    enqueued is checkpointed, the original error rethrown — on the last attempt the rest is
  *    counted `naoEnfileirados` and the run goes to its end.
  *  - The release's tabela check (step 6) is the price arm's: a coding bug or a schema refusal is
- *    contained (ONE ERROR `arma-preco-falhou`, no re-run asked, the release lands); a failure a
- *    retry may change is rethrown with no checkpoint, as the depósito check's is — and on the
- *    queue's last attempt contained the same way (ONE ERROR `tentativas-esgotadas`).
+ *    contained (ONE ERROR `arma-preco-falhou`, no NEW stamp recorded — one the queue phase already
+ *    stored still asks its `retabela` — and the release lands); a failure a retry may change is
+ *    rethrown with no checkpoint, as the depósito check's is — and on the queue's last attempt
+ *    contained the same way (ONE ERROR `tentativas-esgotadas`).
  *  - Everything else is rethrown and the queue retries the SAME task: before its end checkpoint it
  *    resumes from the last one; after it, the continuation check re-enqueues the successor. On the
  *    queue's LAST attempt a failure a retry could have changed — Firestore's, Cloud Tasks', another
@@ -1337,8 +1338,9 @@ async function executarSliceLi(
    * states this slice loaded, and for the contas it did not ask for, from their price roots (ONE
    * masked `getAll`) — against the release's listing. A conta this slice asked for and found not
    * priced by the run is absent: the run did not price it. A coding bug or a schema refusal is
-   * contained (ONE ERROR, no re-run asked), as is a failure a retry may change on the queue's last
-   * attempt; before it, that failure is rethrown with no checkpoint (module header, "Failures").
+   * contained (ONE ERROR, no NEW stamp recorded: one the queue phase stored still asks), as is a
+   * failure a retry may change on the queue's last attempt; before it, that failure is rethrown
+   * with no checkpoint (module header, "Failures").
    */
   const revisaoDeTabelaNaLiberacao = async (
     listar: () => Promise<ContasLojaIntegrada>,
@@ -1363,14 +1365,14 @@ async function executarSliceLi(
       const meta = { ...ids, fase: FASE_RECONCILE_ESTOQUE_LI.fim, classe: classeDaFalhaLi(err) };
       if (falhaContidaDoPrecoLi(err)) {
         deps.logger.error(
-          `${TAG_PRECO} revisão das tabelas falhou — nenhuma nova execução pedida`,
+          `${TAG_PRECO} revisão das tabelas falhou — nenhuma revisão nova registrada`,
           { ...meta, motivo: MOTIVO_ARMA_PRECO_FALHOU_LI },
         );
         return 0;
       }
       if (retentavel(err) && deps.tentativa >= TASK_MAX_ATTEMPTS - 1) {
         deps.logger.error(
-          `${TAG_PRECO} tentativas esgotadas na revisão das tabelas — nenhuma nova execução pedida`,
+          `${TAG_PRECO} tentativas esgotadas na revisão das tabelas — nenhuma revisão nova registrada`,
           { ...meta, motivo: 'tentativas-esgotadas' },
         );
         return 0;

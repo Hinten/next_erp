@@ -598,9 +598,10 @@ operator needs:
   lines to alert on:
   - ERROR `[loja-integrada/preco] reconcile tabela mudou — nova execução não enfileirada`
     (`revisao-nao-enfileirada`);
-  - ERROR `[loja-integrada/preco] reconcile revisão das tabelas falhou — nenhuma nova execução pedida`
-    (`arma-preco-falhou`, a coding bug: the next nightly covers the conta), and its
-    last-attempt twin (`tentativas-esgotadas`);
+  - ERROR `[loja-integrada/preco] reconcile revisão das tabelas falhou — nenhuma revisão nova registrada`
+    (`arma-preco-falhou`, a coding bug: no new stamp recorded — one the queue
+    phase already stored still asks its `retabela`; else the next nightly covers
+    the conta), and its last-attempt twin (`tentativas-esgotadas`);
   - WARNING `[loja-integrada/preco] reconcile da tabela — tarefas desligadas, nada enfileirado`
     (the sweep-only valve).
 - **`recusa-da-loja`** (ONE ERROR for a conta): the store refuses that conta's
