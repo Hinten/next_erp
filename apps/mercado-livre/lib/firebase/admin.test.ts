@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   firebaseConfigValue,
+  getAdminFirestoreDoProjeto,
+  motivoParaRecusarProjeto,
+  ProjetoDaCredencialError,
   resolveProjectId,
   resolveStorageBucketName,
   storageBucketNameOrNull,
@@ -249,5 +252,50 @@ describe('firebaseConfigValue', () => {
     // escape rather than be swallowed as "absent".
     vi.stubEnv('FIREBASE_CONFIG', 'null');
     expect(() => firebaseConfigValue('projectId')).toThrow(TypeError);
+  });
+});
+
+/**
+ * The `--project` guard of the app's one-time scripts (`reparo:uptin`, #2094):
+ * the credential must PROVE it belongs to the project the operator named.
+ */
+describe('motivoParaRecusarProjeto', () => {
+  it('accepts a service account of exactly that project', () => {
+    expect(motivoParaRecusarProjeto('alvo', { project_id: 'alvo' }, null)).toBeNull();
+    expect(motivoParaRecusarProjeto('alvo', { project_id: 'alvo' }, 'alvo')).toBeNull();
+  });
+
+  it('refuses application default credentials, which name no project', () => {
+    expect(motivoParaRecusarProjeto('alvo', null, null)).toMatch(/FIREBASE_SERVICE_ACCOUNT/);
+  });
+
+  it('refuses a service account of another project, even one with access to the target', () => {
+    expect(motivoParaRecusarProjeto('alvo', { project_id: 'outro' }, null)).toMatch(/"outro"/);
+    expect(motivoParaRecusarProjeto('alvo', {}, null)).not.toBeNull();
+  });
+
+  it('refuses when the process already initialised Firebase for another project', () => {
+    expect(motivoParaRecusarProjeto('alvo', { project_id: 'alvo' }, 'outro')).toMatch(
+      /já foi inicializado/,
+    );
+  });
+});
+
+describe('getAdminFirestoreDoProjeto', () => {
+  beforeEach(() => {
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', '');
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT_PATH', '');
+    vi.stubEnv('FIREBASE_PROJECT_ID', '');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('refuses before initialising anything, and leaves FIREBASE_PROJECT_ID alone', () => {
+    expect(() => getAdminFirestoreDoProjeto('alvo')).toThrow(ProjetoDaCredencialError);
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', JSON.stringify({ project_id: 'outro' }));
+    expect(() => getAdminFirestoreDoProjeto('alvo')).toThrow(ProjetoDaCredencialError);
+    expect(process.env.FIREBASE_PROJECT_ID).toBe('');
   });
 });
