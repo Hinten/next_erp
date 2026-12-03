@@ -97,4 +97,29 @@ describe('deriveFotosArquivosIds', () => {
     } as unknown as Foto;
     expect(deriveFotosArquivosIds([foto])).toEqual(['p1_h']);
   });
+
+  it('EQUAL pair: a canonical `documents/arquivos/<id>` ref yields the bare id and dedupes with the bare form', () => {
+    const canonica = {
+      arquivoOuterRef: 'documents/arquivos/p1_h',
+      arquivo200pxOuterRef: 'documents/arquivos/p1_h_200',
+      arquivo400pxOuterRef: 'documents/arquivos/p1_h_400',
+    } as unknown as Foto;
+    expect(deriveFotosArquivosIds([canonica])).toEqual(['p1_h', 'p1_h_200', 'p1_h_400']);
+    expect(
+      deriveFotosArquivosIds([
+        fotoSchema.parse({ arquivoOuterRef: 'arquivos/p1_h' }),
+        { arquivoOuterRef: 'documents/arquivos/p1_h' } as unknown as Foto,
+      ]),
+    ).toEqual(['p1_h']);
+  });
+
+  it('⚠️ NEAR-MISS: another id stays distinct, and a ref naming no single arquivo contributes nothing', () => {
+    const fotos = [
+      { arquivoOuterRef: 'documents/arquivos/p1_h' },
+      { arquivoOuterRef: 'arquivos/p1_H' },
+      { arquivoOuterRef: 'documents/outra/p1_x' },
+      { arquivoOuterRef: 'arquivos/p1_y/sub/z' },
+    ] as unknown as Foto[];
+    expect(deriveFotosArquivosIds(fotos)).toEqual(['p1_h', 'p1_H']);
+  });
 });

@@ -1397,6 +1397,66 @@ describe('publishProduto — per-variation pictures (#797 E7)', () => {
 
     expect(mocks.uploadPicture).toHaveBeenCalledTimes(1);
   });
+
+  it('EQUAL pair: a foto stored as `documents/arquivos/<id>` publishes the SAME picture as `arquivos/<id>`', async () => {
+    const db = new FakeDb();
+    seedCores(db);
+    // Before the fold, the canonical form was looked up as the doc
+    // `arquivos/documents/arquivos/<id>`, missed, and the photo was dropped.
+    db.docs('produtos').get(PROD)!.fotos = [
+      { arquivoOuterRef: 'documents/arquivos/arq-1' },
+      { arquivoOuterRef: 'documents/arquivos/arq-azul', variantePath: AZUL },
+      { arquivoOuterRef: 'arquivos/arq-preto', variantePath: PRETO },
+    ];
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const payload = mocks.createItem!.mock.calls[0]![0] as Record<string, unknown>;
+    const variations = payload.variations as Array<Record<string, unknown>>;
+    expect(variations[0]!.picture_ids).toEqual(['PIC-AZUL']);
+    expect(variations[1]!.picture_ids).toEqual(['PIC-PRETO']);
+    expect(payload.pictures).toEqual([
+      { id: 'PIC-GENERICA' },
+      { id: 'PIC-AZUL' },
+      { id: 'PIC-PRETO' },
+    ]);
+  });
+
+  it('EQUAL pair: both forms of ONE arquivo share one memo entry — uploaded once', async () => {
+    const db = new FakeDb();
+    seedCores(db);
+    db.docs('produtos').get(PROD)!.fotos = [
+      { arquivoOuterRef: 'arquivos/arq-1' },
+      { arquivoOuterRef: 'documents/arquivos/arq-1' },
+    ];
+    db.docs('arquivos').get('arq-1')!.externalIds = null;
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    expect(mocks.uploadPicture).toHaveBeenCalledTimes(1);
+    // The cache write lands on the arquivo doc itself, never on a nested path.
+    expect(db.updates.some((u) => u.path === 'arquivos/arq-1')).toBe(true);
+    expect(db.updates.some((u) => u.path.includes('documents'))).toBe(false);
+  });
+
+  it('⚠️ NEAR-MISS: another id, another collection or a nested path names no picture — skipped, never published', async () => {
+    const db = new FakeDb();
+    seedCores(db);
+    db.docs('produtos').get(PROD)!.fotos = [
+      { arquivoOuterRef: 'documents/arquivos/arq-1' },
+      { arquivoOuterRef: 'documents/arquivos/ARQ-AZUL' }, // case differs → another (absent) doc
+      { arquivoOuterRef: 'documents/outra/arq-azul' }, // another collection
+      { arquivoOuterRef: 'arquivos/arq-preto/sub/x' }, // a nested path
+    ];
+    const { api, mocks } = makeApi();
+
+    await publishProduto(makeDeps(db, api), PROD);
+
+    const payload = mocks.createItem!.mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload.pictures).toEqual([{ id: 'PIC-GENERICA' }]);
+  });
 });
 
 /* -------------------------------------------------------------------------- */

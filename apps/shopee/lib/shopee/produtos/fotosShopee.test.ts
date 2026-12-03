@@ -284,6 +284,44 @@ describe('o dedup — os `image_id` já cacheados NESTA integração', () => {
     });
   });
 
+  describe('o ref da foto é comparado pelo ID do arquivo, nunca pela grafia', () => {
+    const ARQUIVO = `${PRODUTO}_hash-antigo`;
+
+    function semearArquivoCacheado(db: FakeDb, arquivoId = ARQUIVO): void {
+      db.seed(`arquivos/${arquivoId}`, {
+        url: 'https://exemplo/x.jpeg',
+        externalIds: [{ externalId: 'i1', integracaoPath: INTEG_REF }],
+      });
+    }
+
+    // ⚠️ PAR: `documents/arquivos/<id>` é a forma canônica. Lida por prefixo
+    // `arquivos/`, ela virava um id que nenhum arquivo tem, e o plano re-baixava
+    // toda foto já importada.
+    it('PAR: `documents/arquivos/<id>` lê o MESMO arquivo e o plano não baixa a foto de novo', async () => {
+      const db = new FakeDb();
+      semearProduto(db, [{ arquivoOuterRef: `documents/arquivos/${ARQUIVO}` }]);
+      semearArquivoCacheado(db);
+      const cacheadas = await idsDeImagemJaImportados(asDb(db), PRODUTO, INTEGRACAO);
+      expect(cacheadas).toEqual(['i1']);
+      expect(db.opLog).toContainEqual({ op: 'get', path: `arquivos/${ARQUIVO}` });
+      expect(paresDoPlano([URL_1], ['i1'], cacheadas)).toEqual([]);
+    });
+
+    it('⛔ QUASE-PAR: outra coleção, um caminho aninhado ou um id em outra caixa não leem este arquivo', async () => {
+      const db = new FakeDb();
+      semearProduto(db, [
+        { arquivoOuterRef: `documents/outra/${ARQUIVO}` },
+        { arquivoOuterRef: `arquivos/${ARQUIVO}/sub/x` },
+        { arquivoOuterRef: `arquivos/${ARQUIVO.toUpperCase()}` },
+      ]);
+      semearArquivoCacheado(db);
+      const cacheadas = await idsDeImagemJaImportados(asDb(db), PRODUTO, INTEGRACAO);
+      expect(cacheadas).toEqual([]);
+      expect(db.opLog).not.toContainEqual({ op: 'get', path: `arquivos/${ARQUIVO}` });
+      expect(paresDoPlano([URL_1], ['i1'], cacheadas)).toEqual([{ url: URL_1, imageId: 'i1' }]);
+    });
+  });
+
   it('produto inexistente: lista vazia e NENHUMA leitura de arquivo', async () => {
     const db = new FakeDb();
     await expect(idsDeImagemJaImportados(asDb(db), PRODUTO, INTEGRACAO)).resolves.toEqual([]);

@@ -171,7 +171,7 @@ drops `fotos` can only *mark* (never instantly destroy) photos.
 ```mermaid
 flowchart TD
     Edit["produto saved<br/>onDocumentUpdated(produtos/&lt;id&gt;)"]
-    Edit --> Diff["reconcileProdutoMediaMarks<br/>diff fotos + videos + anexos by arquivoOuterRef"]
+    Edit --> Diff["reconcileProdutoMediaMarks<br/>diff fotos + videos + anexos by arquivo id"]
     Diff --> Rem{ref in before<br/>not in after?}
     Rem -->|removed| Mark["arquivos/&lt;id&gt;.markedForDeletionAt = now"]
     Diff --> Add{ref in after<br/>not in before?}

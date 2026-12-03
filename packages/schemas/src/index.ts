@@ -1717,6 +1717,7 @@ export {
   type Filetype,
   type ExternalId,
 } from './storage/arquivo';
+export { arquivoIdDaRefDeMidia } from './storage/refDeMidia';
 
 export {
   STORAGE_ROOT,
