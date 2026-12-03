@@ -117,26 +117,36 @@ describe('revisaoDeTabelaNaLiberacaoLi — what asks for a re-run', () => {
     expect(getAlls).toEqual([{ caminhos: ['integracao/conta-a'], mascara: null }]);
   });
 
-  it('two re-pointed contas ⇒ the NEWEST stamp, both read in ONE getAll', async () => {
-    const fake = new FakeDb();
-    seedConta(fake, 'conta-a', canonica(NORMAL_OUTRA));
-    seedConta(fake, 'conta-b', canonica(NORMAL_OUTRA));
-    const { db, getAlls } = dbRastreadoLi(fake);
-    const r = await revisaoDeTabelaNaLiberacaoLi(db, {
-      fixadas: new Map([
-        ['conta-a', par(NORMAL)],
-        ['conta-b', par(NORMAL)],
-      ]),
-      runIniciadoEmMs: DEPOIS_DE_TUDO_MS,
-    });
-    expect(versaoDe(fake, 'conta-b')).toBeGreaterThan(versaoDe(fake, 'conta-a'));
-    expect(r).toBe(versaoDe(fake, 'conta-b'));
-    expect(getAlls).toHaveLength(1);
-    expect([...(getAlls[0]?.caminhos ?? [])].sort()).toEqual([
-      'integracao/conta-a',
-      'integracao/conta-b',
-    ]);
-  });
+  // The listing is ordered by `nome` (`Loja conta-a` first) and the conta written LAST is the
+  // newest: one order lists the newest last, the other first, so neither "the last suspect wins"
+  // nor "the first one wins" passes both.
+  it.each<[string, readonly [string, string]]>([
+    ['the newest listed last', ['conta-a', 'conta-b']],
+    ['the newest listed first', ['conta-b', 'conta-a']],
+  ])(
+    'two re-pointed contas ⇒ the NEWEST stamp (%s), both read in ONE getAll',
+    async (_caso, ordem) => {
+      const [velha, nova] = ordem;
+      const fake = new FakeDb();
+      seedConta(fake, velha, canonica(NORMAL_OUTRA));
+      seedConta(fake, nova, canonica(NORMAL_OUTRA));
+      const { db, getAlls } = dbRastreadoLi(fake);
+      const r = await revisaoDeTabelaNaLiberacaoLi(db, {
+        fixadas: new Map([
+          ['conta-a', par(NORMAL)],
+          ['conta-b', par(NORMAL)],
+        ]),
+        runIniciadoEmMs: DEPOIS_DE_TUDO_MS,
+      });
+      expect(versaoDe(fake, nova)).toBeGreaterThan(versaoDe(fake, velha));
+      expect(r).toBe(versaoDe(fake, nova));
+      expect(getAlls).toHaveLength(1);
+      expect([...(getAlls[0]?.caminhos ?? [])].sort()).toEqual([
+        'integracao/conta-a',
+        'integracao/conta-b',
+      ]);
+    },
+  );
 
   it.each<[string, unknown, unknown, TabelasPrecoLi]>([
     ['the bare spelling of the fixed normal tabela', nua(NORMAL), undefined, par(NORMAL)],
@@ -262,6 +272,28 @@ describe('revisaoDeTabelaNaLiberacaoLi — what asks for a re-run', () => {
     });
     expect(r).toBe(0);
   });
+
+  it.each<[string, boolean, 'zero' | 'carimbo']>([
+    ['pointed BACK at the fixed tabela between the listing and its re-read ⇒ 0', true, 'zero'],
+    ['⚠️ NEAR-MISS: still re-pointed at the re-read ⇒ its stamp', false, 'carimbo'],
+  ])(
+    'a suspect is judged by its re-read against the FIXED tabelas: %s',
+    async (_caso, devolvida, esperado) => {
+      const fake = new FakeDb();
+      seedConta(fake, 'conta-a', canonica(NORMAL_OUTRA));
+      const listar = async () => {
+        const listagem = await listarContasLojaIntegrada(asDb(fake));
+        if (devolvida) seedConta(fake, 'conta-a', canonica(NORMAL));
+        return listagem;
+      };
+      const r = await revisaoDeTabelaNaLiberacaoLi(asDb(fake), {
+        fixadas: new Map([['conta-a', par(NORMAL)]]),
+        runIniciadoEmMs: DEPOIS_DE_TUDO_MS,
+        listar,
+      });
+      expect(r).toBe(esperado === 'zero' ? 0 : versaoDe(fake, 'conta-a'));
+    },
+  );
 });
 
 describe('tabelasFixadasDoRunLi — the tabelas this run fixed, read back', () => {
