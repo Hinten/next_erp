@@ -24,7 +24,12 @@ import { CAMPOS_INDICE_VINCULO_AMAZON } from './produto/collection/amazonLink';
  * Since step 12 (PR 12-f) the group holds a SECOND entry, the stock reconcile
  * walk's `(contaAmazonOuterRef, __name__)`, pinned by
  * `estoqueAmazon.indexes.test.ts`; so this file selects the order import's
- * entry by its fields, and pins the group to exactly those two.
+ * entry by its fields, and pins the group to exactly those entries.
+ *
+ * A THIRD entry, the key-only `(__name__)`, is MIGRATION-ONLY: the
+ * `outer-ref-formato` pass walks every link doc by key on it
+ * (`tools/migrations/key-walks.json`, which `keyWalks.indexes.test.ts` pairs with
+ * it), and #1896 deletes it after the cutover — drop it here in that change.
  */
 
 function findRepoRoot(startDir: string): string {
@@ -68,11 +73,12 @@ describe('the Amazon link-doc index (Amazon step 5)', () => {
     ]);
   });
 
-  it('the prodAmazon group holds exactly two entries: the order import’s and the stock reconcile walk’s', () => {
+  it('the prodAmazon group holds exactly three entries: the order import’s, the stock reconcile walk’s, and the migration key walk’s', () => {
     expect(doProdAmazon.map(camposDe).sort()).toEqual(
       [
         JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON]),
         JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__']),
+        JSON.stringify(['__name__']),
       ].sort(),
     );
   });

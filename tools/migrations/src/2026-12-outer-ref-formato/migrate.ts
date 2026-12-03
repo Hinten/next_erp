@@ -257,10 +257,14 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
           });
         }
 
+        // BOTH sides go through `paraLog`: a rewritten array is written whole, so
+        // `para` still carries any native reference kept in a blocked or
+        // untouched sibling key, and the sink's JSON.stringify would throw on
+        // it AFTER the write landed. `plano.patch` itself stays raw for Firestore.
         const campos = Object.entries(plano.patch).map(([campo, para]) => ({
           campo,
           de: paraLog(valorEm(data, campo)),
-          para,
+          para: paraLog(para),
         }));
         if (campos.length === 0) continue;
         docsComPatch += 1;

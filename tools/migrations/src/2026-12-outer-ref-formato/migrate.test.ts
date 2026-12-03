@@ -254,6 +254,57 @@ describe('outer-ref-formato run()', () => {
     expect(lines.filter((l) => String(l.field).startsWith('fotos'))).toEqual([]);
   });
 
+  it('a rewritten array that keeps a native ref in a blocked key is written raw and logged JSON-safe', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    // fotos[].arquivoOuterRef is blocked (idRefSchema) and NATIVE; its sibling
+    // grupoDeVariacoesOuterRef is bare and normalizable — so the whole array is
+    // rewritten and still carries the DocumentReference.
+    const nativa = db0.doc('arquivos/A1');
+    const f = fakeDb([
+      {
+        path: 'produtos/X2',
+        data: {
+          fotos: [{ arquivoOuterRef: nativa, grupoDeVariacoesOuterRef: 'grupoDeVariacoes/G1' }],
+        },
+      },
+    ]);
+    const { ctx, lines } = ctxFor(f.db, { apply: true, targets: ['produtos'] });
+
+    await expect(run(ctx)).resolves.toEqual({ docsScanned: 1, docsChanged: 1 });
+
+    // Firestore gets the reference itself, untouched — not its logged form.
+    expect(f.updates).toEqual([
+      {
+        path: 'produtos/X2',
+        data: {
+          fotos: [
+            { arquivoOuterRef: nativa, grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/G1' },
+          ],
+        },
+        options: { lastUpdateTime: UPDATE_TIME },
+      },
+    ]);
+    expect(lines).toEqual([
+      {
+        kind: 'change',
+        path: 'produtos/X2',
+        field: 'fotos',
+        from: [
+          {
+            arquivoOuterRef: { referenciaNativa: 'arquivos/A1' },
+            grupoDeVariacoesOuterRef: 'grupoDeVariacoes/G1',
+          },
+        ],
+        to: [
+          {
+            arquivoOuterRef: { referenciaNativa: 'arquivos/A1' },
+            grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/G1',
+          },
+        ],
+      },
+    ]);
+  });
+
   it('dry-run logs the same intent and sends no write', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const f = fakeDb(corpus());
