@@ -391,13 +391,13 @@ describe('produto-sem-variacoes census — the conversion total is flag-independ
     'produtos/familia/estoques': [estoque('familia', 'dep-1', 7)],
   };
 
-  it('reports the same MOVERIA with and without --target residuais', async () => {
+  it('reports the same converted-produto units with and without --target residuais', async () => {
     await run(ctx({ cols: corpus }));
-    const semAlvo = linhaQueContem('MOVERIA para o filho único');
+    const semAlvo = linhaQueContem('a conversão não move estoque');
     expect(semAlvo).toContain(': 20');
 
     await run(ctx({ cols: corpus, targets: ['residuais'] }));
-    const comAlvo = linhaQueContem('MOVERIA para o filho único');
+    const comAlvo = linhaQueContem('a conversão não move estoque');
     expect(comAlvo).toContain(': 20');
   });
 
@@ -571,9 +571,9 @@ describe('produto-sem-variacoes census — kit exposure', () => {
     expect(linhaQueContem('pior fan-out')).toContain('3 kit(s)');
   });
 
-  // ⚠️ The near-miss: a reference to a produto the conversion does NOT touch is
-  // not work the window has to do. Counting every reference would inflate the
-  // number a human sizes the kit phase from.
+  // ⚠️ The near-miss: the line counts references to the produtos the conversion
+  // converts, and only those — a reference to a family that already exists is a
+  // different population (the pointer arm's), and folding it in would blur both.
   it('counts only the references pointing at a produto the conversion converts', async () => {
     const contexto = ctx({
       cols: {
@@ -589,7 +589,9 @@ describe('produto-sem-variacoes census — kit exposure', () => {
 
     await run(contexto);
 
-    expect(linhaQueContem('obriga a reapontar')).toContain('1 referência(s)');
+    expect(linhaQueContem('nomeiam um produto a converter')).toContain(
+      '1 referência(s) — continuam válidas',
+    );
   });
 
   it('says so plainly when no produto is a kit component', async () => {
@@ -848,7 +850,7 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
     expect(invertido).toEqual(emOrdem);
     expect(linhas).toEqual(logEmOrdem);
     // Σ (i + 1) for i in 0..39.
-    expect(linhaQueContem('MOVERIA para o filho único')).toContain(': 820');
+    expect(linhaQueContem('a conversão não move estoque')).toContain(': 820');
     expect(linhaQueContem('pior fan-out')).toContain('r0005');
   });
 

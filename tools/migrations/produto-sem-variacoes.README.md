@@ -8,9 +8,8 @@
 | `migrate.ts` — the conversion | only with `--apply`; dry-run otherwise      | `migrate:produto-sem-variacoes` |
 
 Run the census **first**. Its counts are what tell you whether the conversion
-has anything to do and what it will have to handle — above all how many units
-are reserved (they stay on the parent, see below) and how many estoque rows sit
-at non-canonical doc ids.
+has anything to do, how many families that already exist still hold units on the
+parent (`--target residuais`), and how wide the worst kit fan-out is.
 
 ## Why
 
@@ -99,11 +98,12 @@ falls back to the legacy marker: `dataIndisponivelEstoque` set with
 The run prints how many pedidos each source answered. A snapshot that exists and
 reserves nothing is a **measured** zero, and the fallback does not override it.
 
-⚠️ **`--target residuais` only ever ADDS a line.** The conversion totals —
-`MOVERIA`, `FICARIAM no pai`, the anomaly counts — are scoped to roots with no
-children, always. A produto that already has children gets no sole child from the
-conversion and relocates none of its units, so its stock is reported on its own
-`RESÍDUO (fora da conversão)` line instead of widening the headline number.
+⚠️ **`--target residuais` only ever ADDS a line.** The conversion totals — the
+available and reserved units on the produtos that become a sole child, the
+anomaly counts — are scoped to roots with no children, always. The conversion
+never touches a produto that already has children, so that produto's stock is
+reported on its own `RESÍDUO (fora da conversão)` line instead of widening the
+headline number.
 
 ## What it reports
 
@@ -126,39 +126,29 @@ it from a row count.
 
 The stdout summary is the part to read first:
 
-- **`unidades que a conversão MOVERIA para o filho único`** — the total the
-  conversion relocates. Scoped to roots with no children, whatever `--target`
-  was passed.
+- **`unidades disponíveis nos produtos que viram filho único (ficam onde estão
+— a conversão não move estoque)`** — the available units on the produtos the
+  conversion turns into a sole child. Scoped to roots with no children, whatever
+  `--target` was passed. ⚠️ Nothing moves: the produto keeps them.
+- **`unidades reservadas nesses produtos`** — the open-pedido reservations on
+  the same produtos. They stay valid on the same id; nothing is left for a human.
 - **`RESÍDUO (fora da conversão)`** — only under `--target residuais`: units
   still sitting on the parent of a family that ALREADY exists. Never folded into
-  the line above.
-- **`unidades que FICARIAM no pai`** — ⚠️ the residual, and the number nobody
-  expects. See below.
+  the lines above. This one IS manual work (see the pointer arm below).
+- **`composições de kit que nomeiam um produto a converter`** — references that
+  stay valid: the conversion repoints none of them (the 2026-12-03 rehearsal
+  corpus: 30,480). **`pior fan-out`** sizes the trigger's repoint for a family
+  that already exists.
 - **`produtos com linha de estoque não canônica`** / **`com depositoOuterRef
-irreconhecível`** — the anomalies the conversion has to tolerate.
+irreconhecível`** — row anomalies, reported; the conversion does not touch
+  estoque rows, so they no longer block anything.
 
 Per produto the JSONL also carries `nKitsQueReferenciam` (how many other produtos
 name it in `componentesKitKeys`) and `semUltimaModificacao` — an **absent**
 `ultimaModificacao` key, which makes the produto invisible in `/produtos`
 altogether (#1213), separate from a stored `null`, which is fine.
 
-## ⚠️ Two things the count must not be read as
-
-### 1. `ficariaNoPai` is a residual, not a rounding error
-
-The conversion moves **available units only**. A reservation is keyed on the
-produto the pedido _line_ names, so the eventual release decrements the parent's
-row. `upSoleMember.ts:243-257`:
-
-> Move the reserve with the rest and that release lands on a document we emptied,
-> while the child keeps a phantom reserve for ever: the produto then
-> under-reports its stock permanently, with nothing to signal it.
-
-Those units are **visible in the Balanço, not lost**, and a human moves them from
-the produto's Estoque tab once the pedido ships. `ficariaNoPai` is how much manual
-cleanup the window leaves behind — size it before the window, not during.
-
-### 2. Estoque doc ids are not derivable on this corpus
+## ⚠️ Estoque doc ids are not derivable on this corpus
 
 `upSoleMember.ts:53-60`:
 
@@ -174,9 +164,10 @@ Function calls `makeEstoqueUid(depositoId, produtoId)` with the arguments
 `aplicarBalanco.ts:251` already counts as `estoquesExtras`.
 
 The census therefore **enumerates** rows and uses `makeEstoqueUid` only as a
-comparison that produces a count. The conversion must do the same. It also
-matches both depósito encodings, `documents/depositos/<id>` and `depositos/<id>`,
-because readers tolerate the bare form (`aplicarBalanco.ts:228-233`).
+comparison that produces a count. It also matches both depósito encodings,
+`documents/depositos/<id>` and `depositos/<id>`, because readers tolerate the
+bare form (`aplicarBalanco.ts:228-233`). The conversion writes no estoque row at
+all, so it never has to derive one.
 
 ## Cost
 
@@ -228,10 +219,10 @@ places it.
 
 # The conversion — `migrate:produto-sem-variacoes`
 
-Turns each legacy Produto Simples into a **family of one** — parent + a single
-child, with the available units moved onto the child and the pointer
-`filhoUnicoId` stamped on the parent — and then repoints every kit's
-`componentesKit` at the produto that actually holds the stock.
+Turns each legacy Produto Simples into a **family of one**: the EXISTING document
+**becomes the sole child**, and a NEW parent is minted around it with
+`filhoUnicoId` pointing at it. Then it repoints every kit's `componentesKit` that
+names a family which ALREADY existed at the produto holding the stock.
 
 ```bash
 pnpm --filter @delfrance/migrations migrate:produto-sem-variacoes --project <id>
@@ -245,6 +236,70 @@ Dry-run is the default and writes a JSONL to `out/` suffixed `-dryrun`. `--proje
 is required and is matched against the service account, so a run cannot land on
 the wrong database by omission.
 
+## ⭐ Why the existing document becomes the CHILD
+
+The first version kept the id on the parent, minted a child at `sha256(parentId)`
+and moved the available units onto it. That made the conversion responsible for
+every reference to the old id, and the 2026-12-03 rehearsal (`migracacao-teste`:
+39,232 produtos, 27 `simples-com-estoque`, 36 `simples-sem-estoque`) put a number
+on it: **30,480 kit composition references**, one print produto alone a component
+of 12,192 kits. On top of that it left a reserved remainder on the parent for a
+human, an estoque ledger on a document nobody sells any more, and units booked
+after the conversion swept by nothing.
+
+Inverted, every one of those references is already right. The existing document
+keeps its **id, estoque rows and their `historicoEstoque` ledger, reservations,
+`imposto`/`extraData` subdocs, channel link subcollections, SKU, media `arquivos`**,
+and every kit map, pedido line and `estoqueAplicado` key that names it. It gains
+`paiId` and nothing else. Nothing moves, so nothing can be lost between two
+commits, and a reservation is released from the row it was taken on.
+
+⚠️ **The one documented exception to "a produto never changes its parent"**
+(owner, 2026-11-27, #2243). This script sets `paiId` on an existing document —
+Admin-only, only ever on a childless ROOT, and only in the same atomic batch that
+creates the parent it names. #2243's `paiId`-writer inventory must list
+`2026-09-produto-sem-variacoes/migrate.ts` as an **exception**, not as
+create-shaped.
+
+### What the new parent carries
+
+`/produtos` lists roots only (`paiId == null`, ordered by `ultimaModificacao`), so
+the parent is what an operator sees and edits. It is built by
+`montarPaiDoMembroUnico` (`transform.ts`):
+
+- **The member mirror** — `espelhoArmazenadoDoMembro(existing)`: nome, codPai,
+  gtin, publicado, ehUsado, the four kit fields, categoria, the five dimensions
+  and the trimmed sku. Built from the member's own stored projection, so
+  `onProdutoChanged.sincronizarMembroUnico`'s three-way merge starts **in sync**
+  and the first edit of nome, a dimension, the categoria or the kit propagates.
+- **`sku`: the same bare code on both documents.** That is the legacy
+  verbatim-mirror shape every reader already folds: the order resolver's root rung
+  hops the parent to its member, the Balanço collapses the pair, and
+  `ehMembroUnicoImplicito` accepts `sku === raiz.sku`. A parent with no sku would
+  push the order resolver to its unscoped rung; renaming the member to `-UN` would
+  change the identity channels sell under. ⚠️ Stated cost: the mirror derives
+  `<sku>-UN`, so a later sku edit on the parent does not propagate to the member —
+  the safe direction, since the member's sku is the channel identity.
+- **`precos`, `custo`, `propagatePriceToChildren` — an exact copy.** A child's price
+  reads the parent's entry while the parent propagates (`precoDoFilhoNaTabela`),
+  and the parent's create fires `onProdutoChanged`'s propagation, which writes
+  only on a `samePrecos` difference — the exact copy makes it a no-op.
+- **`fotos`/`videos`/`anexos`/`fotosArquivosIds` — copied references.** The
+  `arquivos` stay owned by the existing document (ownership is the storage path,
+  and both orphan sweeps re-verify against that owner only), so the child keeps
+  its own references; the parent's copy is a second one, never the only one.
+- **`integracoesComProduto`** — root-enumerated sweeps expect a root to list its
+  family's contas.
+- **Catalogue fields** (`codFornecedor`, `tabelaDeMedidasModaUid`,
+  `ofereceFreteGratis`, `permiteVendaSemEstoque`, `crossdocking`), `paiId: null`
+  (explicit, or `where paiId == null` misses it), `timestamp` from the existing
+  document, a numeric `ultimaModificacao`, no variation taxonomy.
+
+⚠️ **Not copied: the `imposto` and `extraData` subdocs.** The NF-e cascade reads
+`produtos/{line produto}/imposto`, and every pedido line names the existing
+document, so fiscal resolution is unchanged. But the parent's own editor tabs
+for those two start empty. Tracked as a follow-up, not done here.
+
 ## `--concorrencia <n>` — phase 1's roots in flight (default 8)
 
 ```bash
@@ -252,32 +307,27 @@ pnpm --filter @delfrance/migrations migrate:produto-sem-variacoes --project <id>
 ```
 
 Phase 1 processes up to `n` roots at once (integer, 1–64; anything else is
-refused). A childless root's three reads — the ML link, its estoques, the fresh
-child re-check — go out together, and its conversion commits in a `WriteBatch` of
-its own, so one produto's stock move is never split across, or mixed into,
-another's commit. Phase 2 stays sequential and starts only after phase 1 settled.
+refused). A childless root's five reads — its Mercado Livre, Shopee and Loja
+Integrada links, the fresh child re-check and its full document — go out
+together, and its conversion commits in a `WriteBatch` of its own. Phase 2 stays
+sequential and starts only after phase 1 settled.
 
-- **Rule 7 is unchanged.** The write sets of two roots are disjoint (the child id
-  is `sha256(parentId)`, estoque rows live under their own parent, kit maps are
-  phase 2's), so the tiers are what they were: tier 0 for the conversion, tier 1
-  for the pointer stamp.
+- **The write sets of two roots are disjoint** — each parent id is derived from
+  its own child, and kit maps are phase 2's.
 - **The JSONL stays in key order.** Roots run in blocks of 500 and each block's
   lines are written in key order once the block settles. On a failure, every
   in-flight sibling settles first, the block's intents are logged, and only then
   does the run rethrow.
-- ⚠️ **Concurrency raises the TRIGGER burst rate.** Every conversion fires
-  `onProdutoChanged`, `onProdutoMediaChanged`, the Loja Integrada
-  `onPrecoLojaIntegrada`/`onEstoqueLojaIntegrada` and the estoque triggers per
-  moved row. The old sequential loop was an implicit rate limiter; the flag is now
-  the explicit one. **Pick it from the rehearsal's measured function backlog** —
-  the script finishing early does not end the freeze while the functions fleet is
-  still draining. The database is also freshly imported, so key-adjacent writes
-  share a tablet until Firestore splits it (its 500/50/5 ramp guidance).
-- A produto needing more than 500 writes (≈249 depósitos with units) fails
-  **loudly** (`AtomicBatchSizeError`) instead of straddling two commits. The
-  census's `nDepositos` says whether one exists; none is expected.
+- ⚠️ **Concurrency raises the TRIGGER burst rate.** Each conversion fires
+  `onProdutoChanged` twice — the parent's create (a history row, a no-op price
+  propagation, a `reapontarKitsQueReferenciam` query that finds no kit naming a
+  brand-new id) and the child's update (a history row). No estoque row is written,
+  so no estoque trigger fires, and `onProdutoMediaChanged` does not fire on a
+  create. **Pick the flag from the rehearsal's measured function backlog** — the
+  script finishing early does not end the freeze while the functions fleet is
+  still draining.
 
-## Two phases, and the ordering is the risky part
+## Two phases
 
 ```bash
 # both phases, in order — this is what the window runs
@@ -287,16 +337,14 @@ pnpm --filter @delfrance/migrations migrate:produto-sem-variacoes --project <id>
 | `--target`  | what it does                                                                    |
 | ----------- | ------------------------------------------------------------------------------- |
 | _(omitted)_ | **both**, `conversao` then `kits`. The default, and what the window should use. |
-| `conversao` | mint the sole members, move the units, stamp the pointers.                      |
+| `conversao` | mint the new parents, stamp the pointers on families that already exist.        |
 | `kits`      | repoint every `componentesKit` at the produto that holds the stock.             |
 
-⚠️ **The order is not negotiable and the script enforces it.** A kit's map can
-only name a child once that child exists, so `kits` has to follow `conversao` —
-and a run that converts without repointing leaves every kit naming a parent whose
-available stock has just moved away, which _creates_ the harm this script exists
-to remove. So a `--target conversao` run that actually converted something
-**exits non-zero** and tells you to run the `kits` phase; it does not report a
-half-done corpus as done.
+A conversion leaves **no** kit to repoint: the converted produto keeps its id, so
+`--target conversao` alone is a complete run and exits 0. (The first version had
+to refuse that: it moved the stock off the produto every kit named.) The `kits`
+phase still has work for the families that ALREADY existed — see below — so the
+default runs both.
 
 ⚠️ An unknown `--target` **throws**. `runner.ts` accepts any string, so a typo
 like `--target kit` would otherwise select neither phase, write nothing, and exit
@@ -338,8 +386,7 @@ The stamp is not inert. Under `--apply` it fires
 `onProdutoChanged.reapontarKitsQueReferenciam`, which answers a pointer move
 (null/wrong → child) by repointing **every kit that names the parent** (up to 200)
 at the child, with **no stock check**: its docblock assumes the parent's stock has
-just moved, which holds for the conversion and for publish's `'adotar'` arm but
-not for this arm. On a family whose parent still holds available units, that is
+just moved, which holds for publish's `'adotar'` arm but not for this arm. On a family whose parent still holds available units, that is
 exactly the broken kit phase 2's residue guard exists to prevent — and phase 2 runs
 too late to stop it, and only ever stopped the script's _own_ rewrite.
 
@@ -380,11 +427,17 @@ The opening walk already projects `componentesKit`, and it now keeps
 **no extra reads**, which is why this lives here rather than in a second script
 that would have to walk `produtos` again.
 
-⛔ **"Family of one" is NOT "the child holds the stock", and only the CONVERSION
-arm makes it true.** `estamparPonteiro` stamps the pointer on families that
-already existed and deliberately moves nothing, so repointing one of those whose
-available units are still on the parent turns a **working** kit into a broken one
-— the two paths that matter have no fallback:
+A produto this run converts **never reaches this phase**: it keeps its id and is
+the sellable unit, so it resolves to itself and every kit naming it is left as it
+is — expect **≈ 0 rewrites for converted produtos** in the rehearsal. What phase
+2 repoints is a kit naming the PARENT of a family that already existed, and the
+parents this run mints when a converted kit's (copied) map names such a family.
+
+⛔ **"Family of one" is NOT "the child holds the stock".** `estamparPonteiro`
+stamps the pointer on families that already existed and deliberately moves
+nothing, so repointing one of those whose available units are still on the
+parent turns a **working** kit into a broken one — the two paths that matter
+have no fallback:
 
 - `bulkEstoquePlan`'s component join is `estoques.parentId equalAny componentesKitKeys`,
   so the child's missing row scores 0 and the sweep **pushes** that 0 to ML;
@@ -393,12 +446,12 @@ available units are still on the parent turns a **working** kit into a broken on
 
 (`useEstoqueDisponivel`'s family fallback covers only the web badge.)
 
-So a family the run did **not** convert must prove the invariant already holds
-before its kits move: **the parent must hold no available units.** That costs one
-`estoques` read per produto some kit actually names — bounded by the component
-set, not the corpus — and a converted produto needs none, because the conversion
-just emptied it. A family that fails the proof is left alone and **reported**: move
-its residual from the produto's Estoque tab, then re-run `--target kits`.
+So a family must prove the invariant already holds before its kits move: **the
+parent must hold no available units.** That costs one `estoques` read per produto
+some kit actually names — bounded by the component set, not the corpus — and a
+converted produto pays none. A family that fails the proof is left alone and
+**reported**: move its residual from the produto's Estoque tab, then re-run
+`--target kits`.
 
 Phase 1 already took this decision for every family whose pointer it would have
 _moved_ (above). This guard still matters for the families phase 1 wrote nothing
@@ -408,14 +461,14 @@ the importer — and for every family under `--target kits` alone.
 ⚠️ The proof is on **available** units, not on "any stock at all". A parent
 holding only a RESERVED remainder already satisfies the invariant
 (_"no **available** stock on the parent"_), and guarding on any stock would freeze
-exactly the families the conversion is designed to leave holding a reserve.
+families whose only remainder is an open pedido's reserve.
 
 Per produto carrying a composition — a root, a sole member, or a kit-variation
 child, all of which own one — `componentesKit` and `componentesKitKeys` are
 rewritten **together**, in one `update`.
 
 ⚠️ **Each rewrite is rule-7 tier 1, because this run creates its own concurrent
-writer.** Every pointer move phase 1 makes fires `onProdutoChanged`, which
+writer.** Every pointer stamp phase 1 makes fires `onProdutoChanged`, which
 rewrites the kits naming that parent with its own guarded update — while phase 2
 holds a map read minutes earlier. So the rewrite carries the version the opening
 walk read the kit at (`lastUpdateTime`; a projected snapshot still carries it).
@@ -428,14 +481,12 @@ resolver — never re-sends the stale one — and retries once:
 | `kit-ja-reapontado` | the fresh map already resolves — the trigger got there first. Nothing written. Expected. |
 | `kit-conflito`      | lost twice, or the kit vanished. Nothing overwritten — **re-run `--target kits`**.       |
 
-A sole member this run minted was never read, so it is read once before its
-guarded write. Cost: sequential, one RPC per rewritten kit plus a read per lost
-race or minted kit, instead of one per 400. ⚠️ In the real run **most rewritten
-kits lose their first precondition**: phase 1's own conversion or stamp of a
-root kit moves its `updateTime`, and so does the trigger's repoint of any kit
-naming a converted component. Budget 2–3 RPCs per kit (failed update + get, plus
-an update unless it ends `kit-ja-reapontado`): at 20–50 ms each, ~2–5 min for
-~2,000 kits.
+A parent this run minted was never read, and a kit this run converted had its
+version moved by the conversion, so both are read once before their guarded
+write. Cost: sequential, one RPC per rewritten kit plus a read per lost race or
+fresh-read kit, instead of one per 400. ⚠️ A kit naming a family whose pointer
+phase 1 stamped usually loses its first precondition to the trigger's own repoint
+and ends `kit-ja-reapontado` (2 RPCs: failed update + get).
 
 ⚠️ **Two components can fold onto one id** — a kit listing a family-of-one parent
 _and_ its own sole member, which the picker shows with identical nome and SKU and
@@ -456,9 +507,9 @@ filtered `paiId` — and found for free.
 ⚠️ **Idempotent by construction.** `unidadeVendavel` is a fixpoint, so a second
 pass rewrites nothing.
 
-⚠️ **A dry-run's targets do not exist yet.** Phase 1 wrote no children, so the
-destination ids in the JSONL are the _prediction_ of an `--apply`. The run says so
-on stdout.
+⚠️ **A dry-run's minted parents do not exist yet.** Phase 1 wrote nothing, so a
+rewrite logged for a minted parent's map is the _prediction_ of an `--apply`. The
+run says so on stdout.
 
 ## ⚠️ What phase 2 leaves for a human
 
@@ -471,99 +522,108 @@ available (the #931 shape).
 
 Those units stay visible: `useEstoqueDisponivel` falls back to the other half of
 the family when a component's own row is absent. They still have to be moved by
-hand from the produto's Estoque tab, exactly like the `ficariaNoPai` residual —
-size both with `--target pedidos` and `--target residuais` **before** the window.
+hand from the produto's Estoque tab — size them with `--target pedidos` and
+`--target residuais` **before** the window. This concerns only families that
+ALREADY existed: a converted produto keeps every reservation on its own row.
 
 ## What it writes, per produto
 
 One **atomic batch of its own** (`writer.commitAtomic`), never the shared
-buffered batch — under `--concorrencia` a shared batch would let one produto's
-commit carry another's half-built move:
+buffered batch, holding exactly **two** writes:
 
-1. `produtos/<childId>` — the sole member, built by the SAME `montarMembroUnico`
-   the ERP uses when a produto is born a family, plus `ultimaModificacao` (the
-   `/produtos` default sort key — a document missing it is invisible, #159/#861).
-2. `produtos/<parentId>` — `filhoUnicoId`, and nothing else.
-3. Per depósito with units: `+n` onto the child's canonical row
-   (`est-<childId>-<depositoId>`, a merge-set with `FieldValue.increment` so it
-   is created when absent and ADDED to when present) and `-n` off the parent's
-   **stored** row id.
+1. `create produtos/<paiId>` — the new parent (above), at
+   `paiId = sha256("<existing id>|familia-de-um-pai")`, with `filhoUnicoId` = the
+   existing id and a numeric `ultimaModificacao` (the `/produtos` sort key — a
+   document missing it is invisible, #159/#861).
+2. `update produtos/<existing id>` — `paiId` (plus `filhoUnicoId: null` only when
+   a stale pointer was stored), `ultimaModificacao: max(now)`, under the
+   `lastUpdateTime` of the read the parent was derived from.
 
-⚠️ The parent's row is decremented, **never deleted**. A delete cascades through
-`onEstoqueDeleted` and takes the row's whole `historicoEstoque` ledger with it —
-and a migration run _inside_ the cutover window does fire triggers; only the
-import fires none (ADR 0013).
+No estoque row, reservation, ledger, link, subdoc or `arquivo` is written.
+
+**Rule 7.** The parent is **tier 0**: a `create` at an id derived from the child's,
+so a second writer cannot land it twice (`ALREADY_EXISTS`). The child's update is
+**tier 1**: an edit landing between the read and the commit fails the WHOLE batch
+`FAILED_PRECONDITION`. Either refusal first re-reads the produto — a commit that
+landed and lost only its reply comes back refused by its own result, and a
+produto already pointing at this parent is counted as converted. Otherwise a 9
+re-derives the whole conversion from fresh reads once; a second loss is
+`conversao-conflito`, and a 6 (another document at the parent's id) is
+`pai-ja-existe`. Both are reported on stdout and in the JSONL, never overwritten.
 
 ## What it SKIPS, and why each skip matters
 
-| motivo                      | meaning                                                                                                                                                                                                                                                                               |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ja-tem-filho`              | already a family, so no member is minted — but it is **not** a blind skip any more: the pointer arm above runs for it. Re-read just before the write rather than taken from the opening walk, since a variation created mid-run would otherwise get a second member minted beside it. |
-| `nao-e-raiz`                | carries a `paiId` — it is a child.                                                                                                                                                                                                                                                    |
-| `tem-vinculo-mercado-livre` | ⛔ sells on ML. **Publish owns this one.**                                                                                                                                                                                                                                            |
+| motivo                       | meaning                                                                                                                                                                                                                                                                            |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ja-tem-filho`               | already a family, so no parent is minted — but it is **not** a blind skip: the pointer arm above runs for it. Re-read just before the write rather than taken from the opening walk, since a variation created mid-run would otherwise get a parent minted around a family member. |
+| `nao-e-raiz`                 | carries a `paiId` — it is a child. **This is how a converted produto reads on a re-run.**                                                                                                                                                                                          |
+| `tem-vinculo-mercado-livre`  | ⛔ sells on ML. **Publish owns this one.**                                                                                                                                                                                                                                         |
+| `tem-vinculo-shopee`         | ⛔ carries a `prodshopee` link (a draft included). Shopee requires its link on a ROOT.                                                                                                                                                                                             |
+| `tem-vinculo-loja-integrada` | ⛔ carries a `produtolojaintegrada` link (hidden or blocked included). Loja Integrada requires its link on a ROOT.                                                                                                                                                                 |
 
 ⛔ **The ML skip is not caution, it is a live listing.** Under User Products,
 publish's `'adotar'` arm is what seeds the sole member's link with the existing
-item id. Give the produto a child here and publish sees `childrenCount > 0`,
-answers `'nenhum'`, and the family fan-out finds a member with **no** link — so
-it POSTs a _second_ item and `sweepRemovedMembers` then confirms the original as
-an orphan and pauses-then-closes it. Under the legacy model the failure is
-quieter and just as real: a childless produto publishes as a simple item, and one
-child turns its next republish into a `variations[]` payload for a listing that
-has none. Those produtos keep the shape they have — which read-tolerance handles
-correctly, a childless produto resolves to itself — and publish converts them
-when it next runs.
+item id. Give the produto a family here and publish's fan-out runs from a parent
+with no link — so it POSTs a _second_ item and `sweepRemovedMembers` then
+confirms the original as an orphan and pauses-then-closes it. Under the legacy
+model the failure is quieter and just as real: a childless produto publishes as a
+simple item, and a family turns its next republish into a `variations[]` payload
+for a listing that has none. Those produtos keep the shape they have — which
+read-tolerance handles correctly, a childless produto resolves to itself — and
+publish converts them when it next runs.
 
-## ⚠️ Idempotence is arithmetic, not a flag
+⛔ **The Shopee and Loja Integrada skips strand a link otherwise.** The inversion
+puts the link holder UNDER a parent, and both channels look for it on a root:
 
-There is no "already migrated" marker, deliberately: a flag can disagree with the
-data. What moves is `max(0, quantidade − reservaEfetiva)` **recomputed from the
-parent's current row**, so after a successful run the parent's quantidade equals
-its reserve and the same computation yields 0. No delta is ever stored, so no
-delta can be applied twice.
+- **Shopee** — the product import refuses a link whose owner carries a `paiId`
+  (`linkSobFilho`, `apps/shopee/lib/shopee/produtos/resolveProduto.ts`), publish
+  and the draft flow refuse it, and the stock/price discovery sweeps enumerate
+  roots only (`paiId == null`, `descobertaEstoque.ts`) — the new parent, which
+  owns no `prodshopee`, would be found and the listing never pushed.
+- **Loja Integrada** — the import cascade reads an owner with a `paiId` as
+  `forma-ilegivel` and refuses it as `forma-diferente`
+  (`apps/loja-integrada/lib/lojaIntegrada/importacao/resolucao.ts`).
 
-⛔ **What that does not buy.** A second run skips an already-converted produto as
-`ja-tem-filho` **before reading any estoque row**, so units booked on the parent
-_after_ the conversion are never swept up by re-running. They stay on a parent
-whose pointer now routes every availability read to the child — so they are
-invisible, not merely misplaced.
+Amazon is **not** skipped: its links are a collection group keyed by SKU, the
+owner is resolved through `unidadeVendavelDaRaiz`, and the sellable unit keeps its
+id and its SKU. Converting Shopee- and Loja Integrada-linked Produto Simples is
+a follow-up for each channel's own publish path, not this script.
 
-The arithmetic is idempotent; the pipeline short-circuits above it. Both are
-true, and the first version of this runbook wrote down only the first. Sweeping
-those residuals means a pass over produtos that **already** have children — the
-census's `--target residuais` mode sizes it — and that is a follow-up, not this
-script.
+## ⚠️ Idempotence is structural, not a flag
 
-⚠️ **So run the conversion INSIDE the window, after the source app is off.** The
-residual it cannot recover is exactly what a pre-window run accumulates.
+There is no "already migrated" marker. After a successful run the existing
+document carries `paiId`, so a second pass skips it as `nao-e-raiz`, and the
+parent reaches the pointer arm as a family of one whose pointer already matches
+(`ja-correto`, no write). The parent's id is derived from the child's, so there is
+nothing to look up. No unit was ever moved, so nothing is stranded by that
+short-circuit: a unit booked after the conversion lands on the sellable unit like
+any other. (The first version's caveat — units booked on the parent after the
+conversion were never swept — is gone with the move.)
 
 ## Verify the conversion
 
-1. Dry-run. Read the JSONL in `out/`: one `change` line per produto for
-   `filhoUnicoId`, one per estoque move. Check the skip counts against the
-   census — `tem-vinculo-mercado-livre` in particular should match the number of
-   produtos you expect to have ML links.
-2. `--apply`.
-3. **Run it again, unchanged.** A clean second pass must convert **0** and move
-   **0 units** — every produto the apply run converted is a family now, so it
-   reaches the pointer arm and reports `ja-correto` (one `limit(2)` read each).
-   That pass is the idempotence check, not a formality.
-4. Re-run the census: `simples-com-estoque` must be 0 apart from the produtos
-   skipped for an ML link.
-5. Spot-check one produto in `/produtos`: it shows one variation row, and its
-   available stock reads the same number it did before the run.
+1. Dry-run. Read the JSONL in `out/`: per converted produto, one `change` on
+   `produtos/<paiId>` (`filhoUnicoId`) and one on `produtos/<id>` (`paiId`) — and
+   **no estoque line at all**. Check the skip counts against the census — the
+   three `tem-vinculo-*` counts in particular should match the produtos you
+   expect to sell on each channel.
+2. `--apply`. Expect `composições reapontadas` **≈ 0 for converted produtos**:
+   the phase-2 count is the families that already existed (and any minted parent
+   whose copied map names one), never the 30,480 references the census lists.
+3. **Run it again, unchanged.** A clean second pass must convert **0** and write
+   **0**: every converted produto is a child now (`nao-e-raiz`), and every minted
+   parent reports `ja-correto` (one `limit(2)` read each). That pass is the
+   idempotence check, not a formality.
+4. Re-run the census: `simples-com-estoque` and `simples-sem-estoque` must be 0
+   apart from the produtos skipped for a channel link.
+5. Spot-check one converted produto in `/produtos`: it shows one variation row
+   (the original produto, same id and SKU), its available stock reads the same
+   number it did before the run, and its Estoque tab still shows its own ledger.
 
 The closing `scanned N docs` is the number of produtos the opening walk read —
 the census's own produto count. `N with changes` counts **operations**
 (conversions + pointer stamps + kit rewrites), not distinct documents: one
-conversion writes the parent, the child and its estoque rows and counts 1.
-
-⚠️ **The reserved remainder is left behind on purpose.** A reservation is keyed on
-the produto the pedido _line_ names — the parent — so moving it would make the
-eventual release decrement a document this script emptied while the child keeps a
-phantom reserve for ever. The run prints the total; once those pedidos ship, the
-units sit on the parent and a human moves them in the Balanço. They are visible,
-not lost.
+conversion writes the new parent and the existing document and counts 1.
 
 ## Staging is a rehearsal, never a data-preservation goal
 

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MigrationArgError, type MigrationContext } from '../runner';
 import { CONCORRENCIA_PADRAO, criarRun, parseArgsDaConversao, run } from './migrate';
-import { idDoMembroUnico } from './transform';
+import { idDoPaiNovo } from './transform';
 
 /**
  * The conversion walk, driven against a fake Firestore.
@@ -11,14 +11,12 @@ import { idDoMembroUnico } from './transform';
  * cannot see — **which produto each kit component is repointed at**, which is
  * decided by the walk's own bookkeeping rather than by any single decision.
  *
- * ⛔ The first test is the one that must never regress. Phase 2's resolution map
- * is built from what phase 1 actually DID, not from what pass 1 guessed it would
- * do, and the difference is a live Mercado Livre listing: a produto skipped as
- * `tem-vinculo-mercado-livre` is childless, so an optimistic seed would send every
- * kit naming it to `idDoMembroUnico(id)` — a document the run never creates.
- * `kitEstoqueDisponivel` scores an unresolvable component 0, the sweep pushes that
- * 0, and the listing stops selling. `transform.ts`'s header is explicit that the
- * cost is the listing's sales history and ranking, irrecoverably.
+ * ⛔ The tests that must never regress are the first two. The conversion makes
+ * the EXISTING document the sole child, so it keeps its id — and every kit naming
+ * it, converted or skipped, must be left exactly as it is. Repointing one at a
+ * document the run never creates (`kitEstoqueDisponivel` scores an unresolvable
+ * component 0, the sweep pushes that 0, the listing stops selling) is the failure
+ * `transform.ts`'s header prices at a listing's sales history, irrecoverably.
  *
  * Importing `migrate.ts` is safe under vitest: its entrypoint guard compares
  * `import.meta.url` to `process.argv[1]`, which is the vitest binary here, so
@@ -26,12 +24,12 @@ import { idDoMembroUnico } from './transform';
  */
 
 interface Escrita {
-  tipo: 'set' | 'update' | 'updateGuarded';
+  tipo: 'set' | 'create' | 'update' | 'updateGuarded';
   path: string;
   data: Record<string, unknown>;
   /** The `commitAtomic` batch it rode in — one per conversion. Absent otherwise. */
   lote?: number;
-  /** The precondition a guarded update carried. Absent otherwise. */
+  /** The precondition a guarded update (or a batch update) carried. Absent otherwise. */
   lastUpdateTime?: unknown;
 }
 
@@ -61,6 +59,10 @@ interface Mundo {
   estoques?: Record<string, Record<string, { q: number; r?: number; dep?: string }>>;
   /** produto ids that carry a `produtoMercadoLivre` link. */
   comVinculoMl?: string[];
+  /** produto ids that carry a `prodshopee` link. */
+  comVinculoShopee?: string[];
+  /** produto ids that carry a `produtolojaintegrada` link. */
+  comVinculoLi?: string[];
   /**
    * Children that exist for the FRESH `where('paiId','==',id)` re-read but not in
    * the corpus walk — i.e. a variation created between pass 1 and pass 2. The one
@@ -140,9 +142,16 @@ function fakeDb(mundo: Mundo, leiturasDeEstoque: string[]) {
       );
     }
 
-    const ml = /^produtos\/(.+)\/produtoMercadoLivre$/.exec(path);
-    if (ml) {
-      const tem = (mundo.comVinculoMl ?? []).includes(ml[1]!);
+    const vinculo = /^produtos\/(.+)\/(produtoMercadoLivre|prodshopee|produtolojaintegrada)$/.exec(
+      path,
+    );
+    if (vinculo) {
+      const lista = {
+        produtoMercadoLivre: mundo.comVinculoMl,
+        prodshopee: mundo.comVinculoShopee,
+        produtolojaintegrada: mundo.comVinculoLi,
+      }[vinculo[2]!];
+      const tem = (lista ?? []).includes(vinculo[1]!);
       return fazer(tem ? [{ id: 'link', data: {} }] : [], null, true);
     }
 
@@ -174,7 +183,10 @@ interface OpcoesCtx {
    * own repoint), applied to the store as the loss happens.
    */
   perdas?: Record<string, Array<Record<string, unknown> | null>>;
-  /** Runs inside each `commitAtomic`, after the batch is built — may reject. */
+  /**
+   * Runs inside each `commitAtomic`, after the batch is built and before it lands
+   * — may reject (nothing lands), or mutate the store first.
+   */
   aoCommitar?: (paths: string[]) => Promise<void>;
   /** Runs at the start of each guarded update (apply only) — may delay it. */
   aoGuardar?: (path: string) => Promise<void>;
@@ -230,7 +242,12 @@ function ctx(mundo: Mundo, over: OpcoesCtx = {}) {
       commitAtomic: async (
         build: (lote: {
           set: (r: { path: string }, d: Record<string, unknown>, o?: unknown) => void;
-          update: (r: { path: string }, d: Record<string, unknown>) => void;
+          create: (r: { path: string }, d: Record<string, unknown>) => void;
+          update: (
+            r: { path: string },
+            d: Record<string, unknown>,
+            o?: { lastUpdateTime?: unknown },
+          ) => void;
         }) => number,
       ) => {
         if (!apply) return 0;
@@ -239,13 +256,28 @@ function ctx(mundo: Mundo, over: OpcoesCtx = {}) {
         const doLote: Escrita[] = [];
         const ops = build({
           set: (r, d) => doLote.push({ tipo: 'set', path: r.path, data: d, lote }),
-          update: (r, d) => doLote.push({ tipo: 'update', path: r.path, data: d, lote }),
+          create: (r, d) => doLote.push({ tipo: 'create', path: r.path, data: d, lote }),
+          update: (r, d, o) =>
+            doLote.push({
+              tipo: 'update',
+              path: r.path,
+              data: d,
+              lote,
+              ...(o?.lastUpdateTime !== undefined ? { lastUpdateTime: o.lastUpdateTime } : {}),
+            }),
         });
         expect(ops).toBe(doLote.length);
         await (over.aoCommitar?.(doLote.map((e) => e.path)) ?? Promise.resolve());
+        // As the server does: a `create` over an existing document fails the WHOLE
+        // batch ALREADY_EXISTS (6), and nothing in it lands.
+        for (const e of doLote) {
+          if (e.tipo === 'create' && mundo.produtos[e.path.replace(/^produtos\//, '')]) {
+            throw Object.assign(new Error('ALREADY_EXISTS'), { code: 6 });
+          }
+        }
         for (const e of doLote) {
           escritas.push(e);
-          aplicar(e.path, e.data, e.tipo === 'set');
+          aplicar(e.path, e.data, e.tipo === 'set' || e.tipo === 'create');
         }
         return ops;
       },
@@ -304,55 +336,70 @@ describe('phase 2 — where a kit component is repointed', () => {
     await run(contexto);
 
     // Nothing was minted for it...
-    expect(escritas.some((e) => e.path === `produtos/${idDoMembroUnico('vendeNoMl')}`)).toBe(false);
+    expect(escritas.some((e) => e.path === `produtos/${idDoPaiNovo('vendeNoMl')}`)).toBe(false);
+    expect(escritas.some((e) => e.path === 'produtos/vendeNoMl')).toBe(false);
     // ...and the kit still names the produto that still holds the stock.
     expect(mapaEscrito(escritas, 'oKit')).toBeUndefined();
   });
 
-  it('repoints a kit at the child the run just minted', async () => {
-    const { contexto, escritas } = ctx({
+  /**
+   * ⛔ THE inversion's point. The converted produto keeps its id and IS the
+   * sellable unit now, so the kit naming it is already right: the conversion
+   * repoints nothing. (The first version rewrote this map to a minted child.)
+   */
+  it('leaves a kit naming a CONVERTED produto exactly as it is', async () => {
+    const { contexto, escritas, jsonl } = ctx({
       produtos: {
         simples: produto(),
-        oKit: produto({ ehKit: true, componentesKit: { simples: kit(3) } }),
+        oKit: produto({
+          filhoUnicoId: 'oKitFilho',
+          ehKit: true,
+          componentesKit: { simples: kit(3) },
+        }),
+        oKitFilho: produto({ paiId: 'oKit' }),
       },
       estoques: { simples: { 'est-simples-dep1': { q: 5 } } },
     });
 
     await run(contexto);
 
-    expect(mapaEscrito(escritas, 'oKit')).toEqual({ [idDoMembroUnico('simples')]: kit(3) });
+    // `simples` was converted...
+    expect(jsonl).toContainEqual({ kind: 'change', path: 'produtos/simples', field: 'paiId' });
+    // ...and no kit map was rewritten anywhere.
+    expect(escritas.filter((e) => e.tipo === 'updateGuarded')).toEqual([]);
+    expect(linhas.join('\n')).toContain('composições reapontadas: 0');
   });
 
   /**
-   * ⛔ The half the walk used to lose. A KIT produto with no children is itself
-   * converted, and `montarMembroUnico` copies its map VERBATIM onto a child
-   * written after the corpus walk already returned — so a walk that only knows
-   * about documents it SAW rewrites the parent and leaves the member naming
-   * produtos with no stock. The mirror then reads that mismatch as operator
-   * divergence and freezes the four kit fields for the life of the produto.
+   * ⛔ The half a walk loses. A converted KIT gets a NEW parent whose map is a
+   * verbatim copy, written after the corpus walk returned. When that map names a
+   * family that already existed, phase 2 rewrites the existing document's map —
+   * and must rewrite the minted parent's too, or the mirror reads the mismatch as
+   * operator divergence and freezes the four kit fields for good.
    */
-  it('rewrites the sole member it just minted for a KIT parent', async () => {
+  it('rewrites the PARENT it just minted when a converted kit names an existing family', async () => {
     const { contexto, escritas } = ctx({
       produtos: {
-        comp: produto(),
-        kitPai: produto({ ehKit: true, componentesKit: { comp: kit(2) } }),
+        pai: produto({ filhoUnicoId: 'unico' }),
+        unico: produto({ paiId: 'pai' }),
+        kitSimples: produto({ ehKit: true, componentesKit: { pai: kit(2) } }),
       },
-      estoques: { comp: { 'est-comp-dep1': { q: 5 } } },
     });
 
     await run(contexto);
 
-    const esperado = { [idDoMembroUnico('comp')]: kit(2) };
-    expect(mapaEscrito(escritas, 'kitPai')).toEqual(esperado);
-    // ...and the member minted for `kitPai` carries the SAME resolved map.
-    expect(mapaEscrito(escritas, idDoMembroUnico('kitPai'))).toEqual(esperado);
-    // A minted member was never walked: its version comes from the one get.
+    const esperado = { unico: kit(2) };
+    expect(mapaEscrito(escritas, 'kitSimples')).toEqual(esperado);
+    // ...and the parent minted around `kitSimples` carries the SAME resolved map.
+    expect(mapaEscrito(escritas, idDoPaiNovo('kitSimples'))).toEqual(esperado);
+    // Neither is rewritten from pass 1's version: the minted parent was never
+    // walked, and the conversion itself just moved the converted kit's version.
     const guardadas = escritas.filter((e) => e.tipo === 'updateGuarded');
-    expect(guardadas.find((e) => e.path === 'produtos/kitPai')?.lastUpdateTime).toBe(
-      VERSAO_DA_CONSULTA,
+    expect(guardadas.find((e) => e.path === 'produtos/kitSimples')?.lastUpdateTime).toBe(
+      VERSAO_DO_GET,
     );
     expect(
-      guardadas.find((e) => e.path === `produtos/${idDoMembroUnico('kitPai')}`)?.lastUpdateTime,
+      guardadas.find((e) => e.path === `produtos/${idDoPaiNovo('kitSimples')}`)?.lastUpdateTime,
     ).toBe(VERSAO_DO_GET);
   });
 
@@ -423,10 +470,10 @@ describe('phase 2 — where a kit component is repointed', () => {
     expect(mapaEscrito(escritas, 'oKit')).toEqual({ unico: kit() });
   });
 
-  // A produto this run CONVERTED needs no such proof — the conversion just moved
-  // its available units onto the child — and must not pay a read for one.
-  it('repoints a converted produto without re-reading its estoque', async () => {
-    const { contexto, escritas } = ctx({
+  // A produto this run CONVERTED moves no stock, so it pays no estoque read at all
+  // — neither in phase 1 nor in phase 2's residue proof.
+  it('reads no estoque for a converted produto', async () => {
+    const { contexto, leiturasDeEstoque } = ctx({
       produtos: {
         simples: produto(),
         oKit: produto({
@@ -441,7 +488,7 @@ describe('phase 2 — where a kit component is repointed', () => {
 
     await run(contexto);
 
-    expect(mapaEscrito(escritas, 'oKit')).toEqual({ [idDoMembroUnico('simples')]: kit() });
+    expect(leiturasDeEstoque).toEqual([]);
   });
 
   it('repoints at the sole member of a family that already existed', async () => {
@@ -475,6 +522,201 @@ describe('phase 2 — where a kit component is repointed', () => {
 
     expect(mapaEscrito(escritas, 'oKit')).toBeUndefined();
     expect(linhas.join('\n')).toContain('divergentes do conjunto vivo');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*          Phase 1 — the conversion: the existing document becomes the child  */
+/* -------------------------------------------------------------------------- */
+
+describe('phase 1 — the conversion writes', () => {
+  const simples = (): Mundo => ({
+    produtos: { simples: produto({ nome: 'Bandeja', sku: 'BAN-1', precos: { n: { preco: 9 } } }) },
+    estoques: { simples: { 'est-simples-dep1': { q: 5, r: 2 } } },
+  });
+  const P = idDoPaiNovo('simples');
+
+  /**
+   * ⛔ The inversion, pinned: ONE batch of exactly two writes — `create` the new
+   * parent pointing at the existing document, and give the existing document its
+   * `paiId` under the precondition of the read the parent was derived from. No
+   * estoque row is written: the units, the reservation and the ledger stay put.
+   */
+  it('creates the parent and sets paiId in ONE batch of two writes, moving no stock', async () => {
+    const { contexto, escritas } = ctx(simples());
+
+    await run(contexto);
+
+    expect(escritas).toEqual([
+      expect.objectContaining({
+        tipo: 'create',
+        path: `produtos/${P}`,
+        lote: 1,
+        data: expect.objectContaining({
+          paiId: null,
+          filhoUnicoId: 'simples',
+          nome: 'Bandeja',
+          sku: 'BAN-1',
+          precos: { n: { preco: 9 } },
+        }),
+      }),
+      expect.objectContaining({
+        tipo: 'update',
+        path: 'produtos/simples',
+        lote: 1,
+        data: expect.objectContaining({ paiId: P }),
+        // The fresh get's version — the read the parent's content came from.
+        lastUpdateTime: VERSAO_DO_GET,
+      }),
+    ]);
+    expect(Object.keys(escritas[1]!.data).sort()).toEqual(['paiId', 'ultimaModificacao']);
+    expect(escritas.some((e) => e.path.includes('/estoques/'))).toBe(false);
+  });
+
+  it('gives the new parent a numeric ultimaModificacao, or /produtos cannot list it', async () => {
+    const { contexto, escritas } = ctx(simples());
+
+    await run(contexto);
+
+    expect(typeof escritas[0]!.data.ultimaModificacao).toBe('number');
+  });
+
+  /**
+   * ⚠️ Idempotence is structural: the existing document is a child now
+   * (`nao-e-raiz`) and the parent's pointer already names it (`ja-correto`).
+   */
+  it('writes nothing on a second run over the same corpus', async () => {
+    const mundo = simples();
+    await run(ctx(mundo).contexto);
+
+    const segunda = ctx(mundo);
+    await run(segunda.contexto);
+
+    expect(segunda.escritas).toEqual([]);
+  });
+
+  it('writes nothing in a dry-run, and still logs what --apply would do', async () => {
+    const { contexto, escritas, jsonl } = ctx(simples(), { apply: false });
+
+    await run(contexto);
+
+    expect(escritas).toEqual([]);
+    expect(jsonl).toContainEqual({ kind: 'change', path: 'produtos/simples', field: 'paiId' });
+    expect(jsonl).toContainEqual({ kind: 'change', path: `produtos/${P}`, field: 'filhoUnicoId' });
+  });
+
+  /**
+   * ⛔ Both channels look for their link on a ROOT. Converting would strand it on
+   * the child — so these keep the Produto Simples shape, and are counted.
+   */
+  it.each([
+    ['comVinculoShopee', 'tem-vinculo-shopee'],
+    ['comVinculoLi', 'tem-vinculo-loja-integrada'],
+  ] as const)('skips a produto listed in %s (%s)', async (campo, motivo) => {
+    const { contexto, escritas, jsonl } = ctx({ ...simples(), [campo]: ['simples'] });
+
+    await run(contexto);
+
+    expect(escritas).toEqual([]);
+    expect(jsonl).toContainEqual({
+      kind: 'skip',
+      path: 'produtos/simples',
+      field: 'filhoUnicoId',
+      reason: motivo,
+    });
+    expect(linhas.join('\n')).toContain(`pulados (${motivo}): 1`);
+  });
+
+  /**
+   * Rule 7 tier 1: an edit landing between the read and the commit fails the
+   * batch, and the conversion is RE-DERIVED from a fresh read — never the stale
+   * parent re-sent. The near-miss: the retry's parent carries the NEW name.
+   */
+  it('re-derives the parent from a fresh read after a lost precondition', async () => {
+    const mundo = simples();
+    let tentativas = 0;
+    const { contexto, escritas } = ctx(mundo, {
+      aoCommitar: async () => {
+        tentativas += 1;
+        if (tentativas === 1) {
+          mundo.produtos.simples = { ...mundo.produtos.simples, nome: 'Bandeja nova' };
+          throw Object.assign(new Error('FAILED_PRECONDITION'), { code: 9 });
+        }
+      },
+    });
+
+    await run(contexto);
+
+    expect(tentativas).toBe(2);
+    expect(escritas.find((e) => e.path === `produtos/${P}`)?.data.nome).toBe('Bandeja nova');
+  });
+
+  it('reports a second loss instead of overwriting, and writes nothing', async () => {
+    const { contexto, escritas, jsonl } = ctx(simples(), {
+      aoCommitar: async () => {
+        throw Object.assign(new Error('FAILED_PRECONDITION'), { code: 9 });
+      },
+    });
+
+    await run(contexto);
+
+    expect(escritas).toEqual([]);
+    expect(jsonl).toContainEqual({
+      kind: 'skip',
+      path: 'produtos/simples',
+      field: 'paiId',
+      reason: 'conversao-conflito',
+    });
+    expect(linhas.join('\n')).toContain('NÃO convertidos');
+  });
+
+  /**
+   * A commit that LANDED and lost only its reply comes back refused by its own
+   * result. Re-reading the produto recognises it as ours — not a conflict.
+   */
+  it('recognises its own landed conversion behind a lost reply', async () => {
+    const mundo = simples();
+    const { contexto, jsonl } = ctx(mundo, {
+      aoCommitar: async () => {
+        mundo.produtos[P] = produto({ filhoUnicoId: 'simples' });
+        mundo.produtos.simples = { ...mundo.produtos.simples, paiId: P };
+        throw Object.assign(new Error('ALREADY_EXISTS'), { code: 6 });
+      },
+    });
+
+    await run(contexto);
+
+    expect(jsonl).toContainEqual({ kind: 'change', path: 'produtos/simples', field: 'paiId' });
+    expect(jsonl.some((l) => l.reason === 'pai-ja-existe')).toBe(false);
+  });
+
+  it('refuses when another document already sits at the new parent id', async () => {
+    const mundo = simples();
+    // An occupant that is not the produto's parent — a child of something else,
+    // so the run itself leaves it alone.
+    mundo.produtos[P] = produto({ paiId: 'outro' });
+    const { contexto, escritas, jsonl } = ctx(mundo);
+
+    await run(contexto);
+
+    expect(escritas.filter((e) => e.path === 'produtos/simples')).toEqual([]);
+    expect(jsonl).toContainEqual({
+      kind: 'skip',
+      path: 'produtos/simples',
+      field: 'paiId',
+      reason: 'pai-ja-existe',
+    });
+  });
+
+  it('rethrows an error that is not a lost guard', async () => {
+    const falha = new Error('UNAVAILABLE');
+    const { contexto } = ctx(simples(), {
+      aoCommitar: async () => {
+        throw falha;
+      },
+    });
+
+    await expect(run(contexto)).rejects.toBe(falha);
   });
 });
 
@@ -602,24 +844,35 @@ describe('--target', () => {
 
     expect(mapaEscrito(escritas, 'oKit')).toEqual({ unico: kit() });
     // `simples` is a conversion candidate and was NOT touched.
-    expect(escritas.some((e) => e.path === `produtos/${idDoMembroUnico('simples')}`)).toBe(false);
+    expect(escritas.some((e) => e.path === `produtos/${idDoPaiNovo('simples')}`)).toBe(false);
+    expect(escritas.some((e) => e.path === 'produtos/simples')).toBe(false);
   });
 
   /**
-   * ⛔ Converting without rewriting the kits CREATES the harm this script exists
-   * to remove — every kit then names a produto whose available stock has just
-   * moved away. Exiting 0 would report that as done.
+   * The first version refused to finish here: it moved the available units off
+   * every converted produto, so a kit still naming one read 0 until phase 2 ran.
+   * Inverted, the converted produto keeps its units and every kit naming it is
+   * already right — so `--target conversao` alone is a complete run.
    */
-  it('refuses to finish when a conversion ran without the kit phase', async () => {
-    const { contexto } = ctx(
+  it('finishes a conversion run under --target conversao alone', async () => {
+    const { contexto, escritas } = ctx(
       {
-        produtos: { simples: produto() },
+        produtos: {
+          simples: produto(),
+          oKit: produto({
+            filhoUnicoId: 'oKitFilho',
+            ehKit: true,
+            componentesKit: { simples: kit() },
+          }),
+          oKitFilho: produto({ paiId: 'oKit' }),
+        },
         estoques: { simples: { 'est-simples-dep1': { q: 5 } } },
       },
       { targets: ['conversao'] },
     );
 
-    await expect(run(contexto)).rejects.toThrow(/--target kits/);
+    await expect(run(contexto)).resolves.toBeDefined();
+    expect(escritas.some((e) => e.path === `produtos/${idDoPaiNovo('simples')}`)).toBe(true);
   });
 
   it('is happy converting nothing under --target conversao', async () => {
@@ -841,10 +1094,10 @@ describe('phase 1 under concurrency', () => {
   });
 
   /**
-   * ⛔ The atomicity the whole design rests on: a produto's parent decrement and
-   * child increment must not be separable. With two roots in flight, a shared
-   * batch would interleave them — so each conversion must be ONE batch of its own,
-   * holding all four of its writes and none of the other's.
+   * ⛔ The atomicity the whole design rests on: a produto's new parent and its own
+   * `paiId` must not be separable. With two roots in flight, a shared batch would
+   * interleave them — so each conversion must be ONE batch of its own, holding
+   * both of its writes and none of the other's.
    */
   it('commits each conversion in a batch of its own', async () => {
     const { contexto, escritas } = ctx(doisSimples());
@@ -852,16 +1105,16 @@ describe('phase 1 under concurrency', () => {
     await criarRun({ concorrencia: 2 })(contexto);
 
     const lotesDe = (id: string) => {
-      const filho = idDoMembroUnico(id);
+      const pai = idDoPaiNovo(id);
       const doProduto = escritas.filter(
-        (e) => e.path.startsWith(`produtos/${id}`) || e.path.startsWith(`produtos/${filho}`),
+        (e) => e.path === `produtos/${id}` || e.path === `produtos/${pai}`,
       );
       return { lotes: new Set(doProduto.map((e) => e.lote)), n: doProduto.length };
     };
     const a = lotesDe('a');
     const b = lotesDe('b');
-    expect(a.n).toBe(4);
-    expect(b.n).toBe(4);
+    expect(a.n).toBe(2);
+    expect(b.n).toBe(2);
     expect(a.lotes.size).toBe(1);
     expect(b.lotes.size).toBe(1);
     expect([...a.lotes][0]).not.toBe([...b.lotes][0]);
@@ -897,7 +1150,7 @@ describe('phase 1 under concurrency', () => {
     expect(escritas.some((e) => e.path === 'produtos/b')).toBe(true);
     expect(escritas.some((e) => e.path === 'produtos/a')).toBe(false);
     const ordem = jsonl
-      .filter((l) => l.kind === 'change' && l.field === 'filhoUnicoId')
+      .filter((l) => l.kind === 'change' && l.field === 'paiId')
       .map((l) => l.path);
     expect(ordem).toEqual(['produtos/a', 'produtos/b']);
     // Phase 2 never ran on a half-done phase 1.
@@ -931,9 +1184,11 @@ describe('phase 1 under concurrency', () => {
 
     await criarRun({ concorrencia: 2 })(contexto);
 
-    expect(
-      jsonl.filter((l) => l.field === 'filhoUnicoId' && l.kind === 'change').map((l) => l.path),
-    ).toEqual(['produtos/a', 'produtos/b']);
+    expect(jsonl.filter((l) => l.kind === 'change').map((l) => l.path)).toEqual([
+      'produtos/a',
+      `produtos/${idDoPaiNovo('b')}`,
+      'produtos/b',
+    ]);
   });
 
   // The near-miss to the tests above: the default run is the SAME pipeline, so

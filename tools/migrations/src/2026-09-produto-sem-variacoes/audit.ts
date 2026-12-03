@@ -465,10 +465,9 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   const porVeredito = new Map<VereditoProduto, number>();
   let docsChanged = 0;
   // ⚠️ TWO sets of accumulators, deliberately. `--target residuais` reports on
-  // produtos that ALREADY have children — the conversion mints no sole child for
-  // one of those and relocates none of its units — so folding them into the
-  // conversion totals would make "how much moves" depend on which flags the
-  // operator passed. Same corpus, same conversion, two different answers is the
+  // produtos that ALREADY have children — the conversion never touches one of
+  // those — so folding them into the conversion totals would make "how many units
+  // sit on a converted produto" depend on which flags the operator passed. Same corpus, same conversion, two different answers is the
   // exact failure this report exists to prevent.
   const conversao = { moveria: 0, ficariaNoPai: 0, naoCanonica: 0, depositoRuim: 0 };
   const residual = { produtos: 0, unidades: 0, naoCanonica: 0, depositoRuim: 0 };
@@ -478,14 +477,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
    * `nKitsQueReferenciam`. There was no headline, so the two questions a human
    * actually has to answer before the window were unanswerable from the report:
    *
-   *  - **how much of the corpus the conversion moves out from under a kit** —
-   *    every reference pointing at a produto the conversion converts is a kit map
-   *    that must be repointed, or that kit reads 0 and the ML sweep publishes 0;
+   *  - **how many kit references name a produto the conversion converts** —
+   *    since the conversion makes the EXISTING document the sole child (it keeps
+   *    its id and its stock), every one of them stays valid and none is
+   *    repointed. The line says so, so a rehearsal reading a large number does not
+   *    mistake it for work (the 2026-12-03 corpus: 30 480);
    *  - **the WORST fan-out for a single produto** — ADR 0014 measured ~2 000 kits
-   *    sharing one component on the printed-shirt catalogue, and whether the
-   *    repoint cascade can run inline or needs a queue is decided by that number
-   *    and nothing else. Guessing it either over-builds or ships a trigger that
-   *    times out mid-sweep.
+   *    sharing one component on the printed-shirt catalogue. The conversion no
+   *    longer repoints any of them, but a pointer stamped on a family that ALREADY
+   *    exists fires `onProdutoChanged.reapontarKitsQueReferenciam` over every kit
+   *    naming it, and whether that cascade fits inline is decided by this number.
    */
   const kits = { refsParaConverter: 0, maxPorProduto: 0, produtoMaisReferenciado: '' };
 
@@ -604,11 +605,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   );
   // ⚠️ Every line below is scoped to the CONVERSION — roots with no children.
   // `--target residuais` can only ADD the block after it; it never widens these.
+  // ⚠️ The conversion moves NO stock: the produto it converts becomes the sole
+  // child and keeps its rows, its reservations and its ledger. These two lines
+  // size what stays put, never what moves.
   log(
-    `[produto-sem-variacoes] unidades que a conversão MOVERIA para o filho único: ${conversao.moveria}`,
+    `[produto-sem-variacoes] unidades disponíveis nos produtos que viram filho único ` +
+      `(ficam onde estão — a conversão não move estoque): ${conversao.moveria}`,
   );
   log(
-    `[produto-sem-variacoes] unidades que FICARIAM no pai (reserva de pedido aberto): ${conversao.ficariaNoPai}`,
+    `[produto-sem-variacoes] unidades reservadas nesses produtos (reserva de pedido aberto — ` +
+      `continua válida, no mesmo id): ${conversao.ficariaNoPai}`,
   );
   log(
     `[produto-sem-variacoes] produtos com linha de estoque não canônica: ${conversao.naoCanonica}; ` +
@@ -622,14 +628,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       : '[produto-sem-variacoes] famílias existentes NÃO foram medidas (use --target residuais)',
   );
   log(
-    `[produto-sem-variacoes] composições de kit que a conversão obriga a reapontar: ` +
-      `${kits.refsParaConverter} referência(s)`,
+    `[produto-sem-variacoes] composições de kit que nomeiam um produto a converter: ` +
+      `${kits.refsParaConverter} referência(s) — continuam válidas (o produto vira o filho ` +
+      `único e mantém o id); a conversão não reaponta nenhuma`,
   );
   log(
     kits.maxPorProduto > 0
       ? `[produto-sem-variacoes] pior fan-out: o produto ${kits.produtoMaisReferenciado} é ` +
           `componente de ${kits.maxPorProduto} kit(s) — é este número que decide se o reaponte ` +
-          `automático cabe inline ou precisa de fila (ADR 0014 mediu ~2000 no pior caso)`
+          `automático de uma família já existente cabe inline ou precisa de fila (ADR 0014 ` +
+          `mediu ~2000 no pior caso)`
       : `[produto-sem-variacoes] nenhum produto é componente de kit`,
   );
   // No silent caps: say what was counted but not written out.
