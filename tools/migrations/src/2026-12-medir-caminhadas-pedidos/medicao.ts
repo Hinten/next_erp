@@ -547,6 +547,26 @@ export interface ResumoDeCaminhada {
   estimativaMs: number | null;
 }
 
+/**
+ * A walk variant's own time: wall clock minus the probe's sizing CPU, which is
+ * subtracted ONLY for a sequential walk, where no read is in flight while it
+ * runs. Under concurrency one worker's sizing overlaps other workers' reads, so
+ * subtracting it removes real read latency: reads of 100 and 200 ms, each
+ * followed by 40 ms of sizing, end at ≈ 240 ms, and subtracting 80 reports
+ * 160 ms, under the 200 ms the reads alone need (Codex review, #2304). A
+ * concurrent variant therefore sizes after its timer stops, and reporting CPU
+ * for one is refused rather than silently flattering the parallel numbers.
+ */
+export function tempoDaCaminhada(paredeMs: number, cpuMs: number, concorrencia: number): number {
+  if (concorrencia > 1 && cpuMs > 0) {
+    throw new RangeError(
+      `tempoDaCaminhada: ${cpuMs} ms of sizing inside a ${concorrencia}-worker walk overlaps ` +
+        'its reads and cannot be subtracted; size after the timer stops.',
+    );
+  }
+  return paredeMs - cpuMs;
+}
+
 export function resumirCaminhada(
   m: MedidaDeCaminhada,
   totalDaColecao: number | null,

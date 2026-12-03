@@ -33,6 +33,7 @@ import {
   resumirCaminhada,
   rotuloFaixa,
   tamanhoDoDocumento,
+  tempoDaCaminhada,
   type CensoPago,
   type FaixaDeChave,
   type MedidaDeCaminhada,
@@ -647,7 +648,15 @@ interface Variante {
   concorrencia: number;
 }
 
-/** Walks one range page by page, up to `limite` documents, into `medida`. */
+/**
+ * Walks one range page by page, up to `limite` documents, into `medida`.
+ *
+ * Sizing each page is the probe's own CPU, not walk time. With `adiados: null`
+ * (a sequential variant) it runs inline and is added to `cpu.ms` for
+ * {@link tempoDaCaminhada} to subtract — exact there, since no read is in flight
+ * meanwhile. Under concurrency it would overlap other workers' reads, so the
+ * pages are kept in `adiados` instead and sized after the timer stops.
+ */
 async function caminharFaixa(
   ctx: Contexto,
   v: Variante,
@@ -655,6 +664,7 @@ async function caminharFaixa(
   limite: number,
   medida: MedidaDeCaminhada,
   cpu: { ms: number },
+  adiados: QueryDocumentSnapshot[][] | null,
 ): Promise<void> {
   let cursor: QueryDocumentSnapshot | null = null;
   let lidos = 0;
@@ -666,9 +676,13 @@ async function caminharFaixa(
     medida.paginas += 1;
     medida.docs += snap.size;
     lidos += snap.size;
-    const t1 = performance.now();
-    for (const d of snap.docs) medida.bytes += tamanhoDoDocumento(d.ref.path, d.data());
-    cpu.ms += performance.now() - t1;
+    if (adiados !== null) {
+      adiados.push(snap.docs);
+    } else {
+      const t1 = performance.now();
+      for (const d of snap.docs) medida.bytes += tamanhoDoDocumento(d.ref.path, d.data());
+      cpu.ms += performance.now() - t1;
+    }
     if (snap.size < tamanho) break;
     cursor = snap.docs[snap.docs.length - 1] ?? null;
   }
@@ -742,15 +756,19 @@ async function secaoCaminhada(ctx: Contexto): Promise<void> {
       bytes: 0,
     };
     const cpu = { ms: 0 };
+    // A concurrent variant holds its (projected) pages until the timer stops.
+    const adiados: QueryDocumentSnapshot[][] | null = v.concorrencia > 1 ? [] : null;
     const porFaixa = Math.ceil(ctx.opcoes.docs / v.faixas.length);
     console.log(`… ${v.nome}`);
     const t0 = performance.now();
     const { primeiraFalha } = await emPiscinaOrdenada(v.faixas, v.concorrencia, (faixa) =>
-      caminharFaixa(ctx, v, faixa, porFaixa, medida, cpu),
+      caminharFaixa(ctx, v, faixa, porFaixa, medida, cpu, adiados),
     );
     if (primeiraFalha !== undefined) throw primeiraFalha.reason;
-    // The probe's own sizing is not walk time.
-    medida.ms = performance.now() - t0 - cpu.ms;
+    medida.ms = tempoDaCaminhada(performance.now() - t0, cpu.ms, v.concorrencia);
+    for (const pagina of adiados ?? []) {
+      for (const d of pagina) medida.bytes += tamanhoDoDocumento(d.ref.path, d.data());
+    }
     const r = resumirCaminhada(medida, ctx.totalDaColecao);
     const primeira = v.faixas[0];
     const ultima = v.faixas[v.faixas.length - 1];

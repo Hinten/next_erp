@@ -129,8 +129,10 @@ rows another one has already cached:
 
 Each row gives docs, pages, wall time, docs/s, p50 and p95 per page, the
 approximate data returned (Firestore storage-size rules), and the time for the
-whole collection at that rate. The probe's own sizing work is subtracted from
-the wall time.
+whole collection at that rate. The probe's own sizing work is not walk time.
+A sequential variant subtracts it, which is exact because no read is in flight
+while it runs. The parallel variant sizes its pages only after its timer stops,
+because inside the timer one worker's sizing overlaps other workers' reads.
 
 ## Cost
 

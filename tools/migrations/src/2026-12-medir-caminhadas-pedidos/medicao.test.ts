@@ -23,6 +23,7 @@ import {
   lerArgsMedicao,
   percentil,
   resumirCaminhada,
+  tempoDaCaminhada,
   rotuloFaixa,
   tamanhoAproximado,
   tamanhoDoDocumento,
@@ -344,6 +345,14 @@ describe('timing and size', () => {
     expect(percentil([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 95)).toBe(10);
     expect(percentil([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90)).toBe(9);
     expect(() => percentil([1], 0)).toThrow(RangeError);
+  });
+
+  it('tempoDaCaminhada subtracts sizing CPU only from a sequential walk', () => {
+    expect(tempoDaCaminhada(1000, 80, 1)).toBe(920);
+    // Concurrent: sized after the timer, so nothing to subtract and wall time stands.
+    expect(tempoDaCaminhada(240, 0, 8)).toBe(240);
+    // Near-miss: overlapping CPU must never be subtracted (240 − 80 = 160 < the 200 ms read).
+    expect(() => tempoDaCaminhada(240, 80, 8)).toThrow(RangeError);
   });
 
   it('resumirCaminhada extrapolates the whole collection at the measured rate', () => {
