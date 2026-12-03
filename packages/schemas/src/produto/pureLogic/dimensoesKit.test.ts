@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { ComponentesKit } from '../collection/embedded/kit';
 import { DIMENSOES_PADRAO, estimarDimensoes, type ProdutoMedidas } from './dimensoes';
-import { CAMPOS_DIMENSOES_KIT, dimensoesDoKit } from './dimensoesKit';
+import {
+  CAMPOS_DIMENSOES_KIT,
+  componentesCobertos,
+  dimensoesDoKit,
+  idsPaisParaResolver,
+  precisaDoPaiNoRollup,
+} from './dimensoesKit';
 import { KIT_PESO_BRUTO_FALLBACK_KG, KIT_PESO_LIQUIDO_FALLBACK_KG } from './precoCalculo';
 
 function medidas(over: Partial<ProdutoMedidas> = {}): ProdutoMedidas {
@@ -149,5 +155,66 @@ describe('CAMPOS_DIMENSOES_KIT', () => {
     // to `DimensoesKit` and forgotten here fails instead of passing vacuously.
     const produzidos = Object.keys(dimensoesDoKit(kit({ c1: 1 }), { c1: medidas() })).sort();
     expect([...CAMPOS_DIMENSOES_KIT].sort()).toEqual(produzidos);
+  });
+});
+
+describe('precisaDoPaiNoRollup', () => {
+  const completo = medidas({
+    pesoBrutoKg: 1,
+    pesoLiquidoKg: 0.9,
+    alturaCm: 5,
+    larguraCm: 10,
+    profundidadeCm: 10,
+  });
+
+  it('is false for a produto carrying both weights and a full box', () => {
+    expect(precisaDoPaiNoRollup(completo)).toBe(false);
+  });
+
+  it('keeps a stored 0 weight as its own (near miss of a null weight)', () => {
+    expect(precisaDoPaiNoRollup({ ...completo, pesoBrutoKg: 0 })).toBe(false);
+    expect(precisaDoPaiNoRollup({ ...completo, pesoBrutoKg: null })).toBe(true);
+    expect(precisaDoPaiNoRollup({ ...completo, pesoLiquidoKg: null })).toBe(true);
+  });
+
+  it('needs the parent when ANY box axis is missing or non-positive', () => {
+    expect(precisaDoPaiNoRollup({ ...completo, alturaCm: null })).toBe(true);
+    expect(precisaDoPaiNoRollup({ ...completo, larguraCm: 0 })).toBe(true);
+    expect(precisaDoPaiNoRollup({ ...completo, profundidadeCm: -1 })).toBe(true);
+  });
+});
+
+describe('idsPaisParaResolver', () => {
+  it('lists the parent of a variation that lacks its box, once', () => {
+    const semCaixa = medidas({ pesoBrutoKg: 1, pesoLiquidoKg: 1, paiId: 'pai' });
+    expect(idsPaisParaResolver(['a', 'b'], { a: semCaixa, b: semCaixa })).toEqual(['pai']);
+  });
+
+  it('skips a self-sufficient variation, a parent-less produto, a missing and an unloaded id', () => {
+    const completo = medidas({
+      pesoBrutoKg: 1,
+      pesoLiquidoKg: 1,
+      alturaCm: 1,
+      larguraCm: 1,
+      profundidadeCm: 1,
+      paiId: 'pai',
+    });
+    expect(
+      idsPaisParaResolver(['ok', 'raiz', 'ausente', 'naoLido'], {
+        ok: completo,
+        raiz: medidas(),
+        ausente: null,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('componentesCobertos', () => {
+  it('counts an id mapped to null (read, does not exist) as covered', () => {
+    expect(componentesCobertos(kit({ c1: 1 }), { c1: null })).toBe(true);
+  });
+
+  it('refuses an id absent from the map (never loaded)', () => {
+    expect(componentesCobertos(kit({ c1: 1, c2: 1 }), { c1: medidas() })).toBe(false);
   });
 });
