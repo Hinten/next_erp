@@ -92,18 +92,25 @@
  *
  * That bound can drop BUCKETS only: a root is the conta's progress, and is always written. Until
  * the store read, a root holds its tabelas, counters and samples — what PR 13-f1 committed, one
- * per priced conta, in every slice. The store read's LISTS (below) make a root grow with the
- * store, up to the per-document bound, and the conta's end rewrites it whole, lists and all; so
- * the two phases that write a listed root hold the roots to the share themselves. `li-preco`
- * before the store read's first unit on a conta in a slice, and `fim` before each conta's end
- * (checked with its time, so its two ends never split), hand the slice off — the end-of-slice
- * checkpoint and the continuation, as for the time budget — when the bytes already pending, with
- * that conta's root at its worst case, could pass the share ({@link cabeRaizNoLotePrecoLi}). The
- * worst case is the per-document bound: once the first bound ran, no root write passes it (a write
- * never holds more than the root as stored, and a root past the bound is cut, or not written). A
- * unit with nothing else pending always runs, so every slice ends at least one such unit — at the
- * defaults a lone root always fits, 900 000 bytes under 4 MiB — and a commit in which no
- * store-read list rides is left as PR 13-f1 committed it.
+ * per priced conta, in every slice. The store read's LISTS (below) and the queue phase's rewrite
+ * of the MEMORY make a root grow with the store, up to the per-document bound, and the conta's end
+ * rewrites it whole, lists and all; so the three phases that write a list-bearing root hold the
+ * roots to the share themselves. `li-preco` before the store read's first unit on a conta in a
+ * slice, `fila-preco` before each of its units (a start or a batch may rewrite the memory:
+ * `memoria`), and `fim` before each conta's end (checked with its time, so its two ends never
+ * split), hand the slice off — the end-of-slice checkpoint and the continuation, as for the time
+ * budget — when the bytes already pending, with that conta's root at its worst case, could pass
+ * the share ({@link cabeRaizNoLotePrecoLi}). A queue START also weighs the buckets its own
+ * in-transit flags will mark ({@link EstadoContaPrecoLi.bytesDoTransitoPreco}, decided before
+ * anything is marked), so two starts never pass the share together on a night many targets moved.
+ * The worst case is the per-document bound: once the
+ * first bound ran, no root write passes it (a write never holds more than the root as stored, and
+ * a root past the bound is cut, or not written). A unit with nothing else pending always runs, so
+ * every slice ends at least one such unit — at the defaults a lone root always fits, 900 000 bytes
+ * under 4 MiB — and a commit in which no list and no rewritten memory rides is left as PR 13-f1
+ * committed it. A lone queue START is the one such unit that also marks buckets: when its flags
+ * and its root could pass the share even alone, it defers only the buckets that fit
+ * ({@link folgaDoTransitoNoLotePrecoLi}), so the checkpoint never abandons its conta for them.
  *
  * The stock share of the commit is what it was before the price arm. A bound applied after the
  * conta's price end ran in the same slice is counted in its `ultimoReconcilePreco` too
@@ -131,6 +138,29 @@
  * when this slice already holds the conta's 32 buckets because an earlier phase loaded them,
  * through {@link EstadoContaPrecoLi.baldeDeLeituraPreco} — FIRST, since those hold targets the
  * stored buckets do not have yet.
+ *
+ * ## The queue phase's state (PR 13-f3)
+ *
+ * The price queue phase (`filaPrecoReconcile.ts`) adds three things, all in the same root write:
+ *
+ *  - the MEMORY rewrite ({@link EstadoContaPrecoLi.definirMemoriaPreco}): the rows replace the
+ *    memory in memory, and the root's write names `enviadosPreco` — whole, sorted — only when they
+ *    differ from the array as STORED; so a run whose memory does not move (a read that never
+ *    started: the switch off) writes no memory. A dirty memory counts as a list
+ *    ({@link EstadoContaPrecoLi.temListasPreco}), and the per-document bound drops it before the
+ *    root write itself ({@link EstadoContaPrecoLi.conterRaizPendente}: the stored memory stands);
+ *  - the IN-TRANSIT flag ({@link EstadoContaPrecoLi.marcarEmTransitoPreco}): `t: true` on a
+ *    deferred `v` entry, its bucket marked to be written — never for an entry already flagged —
+ *    and what those markings would add to the commit, per bucket, measured before any is made (a
+ *    bucket already pending counts only what its new flags add:
+ *    {@link EstadoContaPrecoLi.transitoPorBaldePreco});
+ *  - the buckets of a conta the slice loaded WITHOUT them, loaded in place
+ *    ({@link completarBaldesPrecoLi}): the slice keeps ONE state per conta, so the upgrade from
+ *    `'nenhum'` to `'todos'` reads the 32 buckets into that state, by the `'todos'` loader's own
+ *    rule (another run's bucket replaced and marked to be written).
+ *
+ * It also reads the PREVIOUS run's end ({@link EstadoContaPrecoLi.fimAnteriorPreco}): the stored
+ * `ultimoReconcilePreco` as the slice read it, `null` when absent, off its schema or this run's.
  *
  * Next-free, `db` a parameter, every access through a `@delfrance/data/admin/collections` handle.
  * ⚠️ Never name the Admin SDK's multi-document read-and-write call here (`estrutura.test.ts`).
@@ -169,8 +199,10 @@ import {
   ultimoReconcilePrecoLiSchema,
 } from '@delfrance/schemas';
 
+import { compararIdLi } from '../planoEstoqueLi';
 import { bytesDoCampoLi, bytesDoDocumentoLi } from './bytesFirestoreLi';
 import type { EscritaSincLi } from './execucaoReconcile';
+import { mesmaMemoriaPrecoLi } from './memoriaPrecoReconcile';
 import { IDS_BALDES_SNAPSHOT_LI } from './snapshotReconcile';
 
 /** One priced conta of the run: its index in `contas`, its id and the tabelas the run fixed. */
@@ -235,8 +267,17 @@ interface RaizPrecoLi extends DocLidoPrecoLi {
   reconcilePreco: ReconcileContaPrecoLi | null;
   /** Whether THIS slice set the cursor: only then does the root's write name it. */
   cursorSujo: boolean;
-  /** The non-convergence memory as the slice read it, first row per id; `'ilegivel'` off its schema. */
-  readonly memoria: ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel';
+  /**
+   * The non-convergence memory: as the slice read it, first row per id (`'ilegivel'` off its
+   * schema), or as the queue phase rewrote it (module header, "The queue phase's state").
+   */
+  memoria: ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel';
+  /** The memory as STORED, parsed whole (order and repeats kept), or `'ilegivel'`. */
+  memoriaLinhasLidas: readonly EnviadoPrecoLi[] | 'ilegivel';
+  /** Whether the memory differs from the stored one: only then does the root's write name it. */
+  memoriaSuja: boolean;
+  /** The previous run's end as the slice read it; `null` when absent, off its schema or this run's. */
+  readonly fimAnterior: UltimoReconcilePrecoLi | null;
 }
 
 /**
@@ -266,12 +307,24 @@ function ordenado<T>(m: ReadonlyMap<string, T>): Record<string, T> {
   return Object.fromEntries([...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+/**
+ * One bucket's share of a queue start's in-transit flags
+ * ({@link EstadoContaPrecoLi.transitoPorBaldePreco}).
+ */
+export interface TransitoDoBaldePrecoLi {
+  /** The bucket (`'00'`..`'31'`). */
+  readonly balde: string;
+  /** The ids in transit it holds, in the order given. */
+  readonly ids: readonly string[];
+  /** What flagging them adds to a commit: 0 when every one is flagged already. */
+  readonly bytes: number;
+}
+
 /** One conta's price state in memory (module header). */
 export class EstadoContaPrecoLi {
   readonly conta: ContaPrecoDoRunLi;
   readonly raiz: RaizPrecoLi;
-  /** The buckets this slice loaded, by id (`'00'`..`'31'`); empty when loaded without them. */
-  readonly baldes: ReadonlyMap<string, BaldePrecoLi>;
+  private readonly baldesCarregados: Map<string, BaldePrecoLi>;
   private readonly execucaoId: string;
 
   constructor(args: {
@@ -283,7 +336,23 @@ export class EstadoContaPrecoLi {
     this.conta = args.conta;
     this.execucaoId = args.execucaoId;
     this.raiz = args.raiz;
-    this.baldes = args.baldes;
+    this.baldesCarregados = new Map(args.baldes);
+  }
+
+  /** The buckets this slice loaded, by id (`'00'`..`'31'`); empty when loaded without them. */
+  get baldes(): ReadonlyMap<string, BaldePrecoLi> {
+    return this.baldesCarregados;
+  }
+
+  /**
+   * Installs the 32 buckets of a conta loaded without them ({@link completarBaldesPrecoLi} only):
+   * a `RangeError` when the state already holds a bucket, or the set is not the 32.
+   */
+  instalarBaldesPrecoLi(baldes: ReadonlyMap<string, BaldePrecoLi>): void {
+    if (this.baldesCarregados.size > 0 || baldes.size !== IDS_BALDES_SNAPSHOT_LI.length) {
+      throw new RangeError('estado de preço do reconcile: baldes instalados sobre outros');
+    }
+    for (const [id, balde] of baldes) this.baldesCarregados.set(id, balde);
   }
 
   /** Whether the 32 buckets are loaded (the ERP side and the parents unit need them). */
@@ -438,7 +507,20 @@ export class EstadoContaPrecoLi {
     let resto: Record<string, unknown> = {};
     if (ultimoReconcilePreco !== null) resto = { ultimoReconcilePreco, reconcilePreco: null };
     else if (cursorSujo) resto = { reconcilePreco };
-    return sincPrecoLojaIntegradaCollection.parseMerge({ execucaoPreco, ...resto });
+    // The rewritten memory, whole, only when it differs from the stored one (module header).
+    const memoria = this.linhasDaMemoriaSuja();
+    return sincPrecoLojaIntegradaCollection.parseMerge({
+      execucaoPreco,
+      ...resto,
+      ...(memoria === null ? {} : { enviadosPreco: memoria }),
+    });
+  }
+
+  /** The memory's rows, sorted by numeric id, when it is dirty; else `null`. */
+  private linhasDaMemoriaSuja(): EnviadoPrecoLi[] | null {
+    const { memoria, memoriaSuja } = this.raiz;
+    if (!memoriaSuja || memoria === 'ilegivel') return null;
+    return [...memoria.values()].sort((a, b) => compararIdLi(a.i, b.i));
   }
 
   /** The root's pending write, or `null` when unchanged. */
@@ -533,9 +615,112 @@ export class EstadoContaPrecoLi {
     this.raiz.sujo = true;
   }
 
-  /** The non-convergence memory as the slice read it (module header), or `'ilegivel'`. */
+  /**
+   * The non-convergence memory as the slice read it (module header), or `'ilegivel'` — or, once
+   * the queue phase rewrote it, as rewritten ("The queue phase's state").
+   */
   memoriaPreco(): ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel' {
     return this.raiz.memoria;
+  }
+
+  /**
+   * Replaces the memory with `linhas` (module header, "The queue phase's state"), each parsed (a
+   * `ZodError` for one off its schema; a `RangeError` for an id twice — a coding bug). When they
+   * equal the array as STORED exactly (`mesmaMemoriaPrecoLi`) and that array was readable, the
+   * root's write does not name the memory and this returns `false`; otherwise it does from now on,
+   * and this returns `true`.
+   */
+  definirMemoriaPreco(linhas: readonly EnviadoPrecoLi[]): boolean {
+    const lidas = enviadoPrecoLiSchema.array().parse(linhas);
+    const memoria = new Map<string, EnviadoPrecoLi>();
+    for (const linha of lidas) {
+      if (memoria.has(linha.i)) {
+        throw new RangeError('estado de preço do reconcile: memória com um id repetido');
+      }
+      memoria.set(linha.i, linha);
+    }
+    this.raiz.memoria = memoria;
+    const guardadas = this.raiz.memoriaLinhasLidas;
+    if (guardadas !== 'ilegivel' && mesmaMemoriaPrecoLi(lidas, guardadas)) {
+      this.raiz.memoriaSuja = false;
+      return false;
+    }
+    this.raiz.memoriaSuja = true;
+    this.raiz.sujo = true;
+    return true;
+  }
+
+  /** The previous run's end as the slice read it (module header, "The queue phase's state"). */
+  fimAnteriorPreco(): UltimoReconcilePrecoLi | null {
+    return this.raiz.fimAnterior;
+  }
+
+  /**
+   * Flags `idLi`'s `v` entry as deferred in transit (`t: true`) and marks its bucket to be written
+   * (module header, "The queue phase's state"); nothing for an entry already flagged. A
+   * `RangeError` for another entry, a non-canonical id or a bucket not loaded.
+   */
+  marcarEmTransitoPreco(idLi: string): void {
+    const balde = this.balde(idLi);
+    const atual = balde.e.get(idLi);
+    if (atual?.f !== FLAG_ENTRADA_PRECO_LI.valido) {
+      throw new RangeError('estado de preço do reconcile: trânsito numa entrada que não é válida');
+    }
+    if (atual.t === true) return;
+    balde.e.set(idLi, { ...atual, t: true });
+    balde.sujo = true;
+  }
+
+  /**
+   * What {@link marcarEmTransitoPreco} on each of `ids` WOULD add to a commit, nothing changed
+   * (module header, "The queue phase's state"), per bucket holding one of them, in bucket order:
+   * the bucket measured whole as it would be written with its flags set
+   * ({@link bytesDaEscritaPrecoLi}), less what it already adds when it is marked to be written
+   * ({@link bytesDosBaldesPendentes}) — so a pending bucket counts only what its new flags add, 3
+   * bytes each (`t: true`) — and 0 when every one of its ids is flagged already. A `RangeError`
+   * where the marking would throw one.
+   */
+  transitoPorBaldePreco(ids: Iterable<string>): TransitoDoBaldePrecoLi[] {
+    const porBalde = new Map<
+      string,
+      { balde: BaldePrecoLi; ids: string[]; e: Map<string, EntradaSnapshotPrecoLi> | null }
+    >();
+    for (const idLi of ids) {
+      const id = baldeSnapshotEstoqueLi(idLi);
+      const balde = id === null ? undefined : this.baldes.get(id);
+      if (id === null || balde === undefined) {
+        throw new RangeError('estado de preço do reconcile: balde ausente');
+      }
+      const atual = balde.e.get(idLi);
+      if (atual?.f !== FLAG_ENTRADA_PRECO_LI.valido) {
+        throw new RangeError(
+          'estado de preço do reconcile: trânsito numa entrada que não é válida',
+        );
+      }
+      const grupo = porBalde.get(id) ?? { balde, ids: [], e: null };
+      grupo.ids.push(idLi);
+      if (atual.t !== true) {
+        grupo.e ??= new Map(balde.e);
+        grupo.e.set(idLi, { ...atual, t: true });
+      }
+      porBalde.set(id, grupo);
+    }
+    return [...porBalde]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([id, { balde, ids: doBalde, e }]) => ({
+        balde: id,
+        ids: doBalde,
+        bytes:
+          e === null
+            ? 0
+            : bytesDaEscritaPrecoLi(this.escritaDoBalde({ ...balde, e })) -
+              (balde.sujo ? bytesDaEscritaPrecoLi(this.escritaDoBalde(balde)) : 0),
+      }));
+  }
+
+  /** The bytes {@link transitoPorBaldePreco} sums: what flagging every one of `ids` adds. */
+  bytesDoTransitoPreco(ids: Iterable<string>): number {
+    return this.transitoPorBaldePreco(ids).reduce((soma, g) => soma + g.bytes, 0);
   }
 
   /**
@@ -579,10 +764,23 @@ export class EstadoContaPrecoLi {
     return this.escritasDosBaldes().reduce((soma, w) => soma + bytesDaEscritaPrecoLi(w), 0);
   }
 
-  /** Whether either store-read list holds a row (module header, "The store read's state"). */
+  /**
+   * Whether the root's write may carry a list: either store-read list holds a row (module header,
+   * "The store read's state"), or the memory is rewritten and holds one ("The queue phase's state").
+   */
   temListasPreco(): boolean {
     const { candidatos, mantidos } = this.raiz.execucaoPreco;
-    return candidatos.length + mantidos.length > 0;
+    const memoria = this.linhasDaMemoriaSuja();
+    return candidatos.length + mantidos.length > 0 || (memoria !== null && memoria.length > 0);
+  }
+
+  /**
+   * Whether the memory as it stands holds a row — an unreadable one counts (its size is unknown):
+   * what a unit that may rewrite it weighs ({@link cabeRaizNoLotePrecoLi}, `memoria`).
+   */
+  temMemoriaPreco(): boolean {
+    const { memoria } = this.raiz;
+    return memoria === 'ilegivel' || memoria.size > 0;
   }
 
   /**
@@ -616,8 +814,9 @@ export class EstadoContaPrecoLi {
    * the conta is abandoned — its run, its tabelas and its counters, `armaFalhou` among them — and
    * its samples and the store read's lists are emptied (the counter names are fixed in code, each
    * id at most 1 500 bytes, so that field is a few KB); the conta's end, when set, stays. Still
-   * past it — the fields the `update` keeps near the bound on their own — the root write is
-   * dropped too, so the conta never fails the commit. The cut is the same whole-field `update`
+   * past it, a rewritten memory is dropped (the stored one stands). Still past it — the fields the
+   * `update` keeps near the bound on their own — the root write is dropped too, so the conta never
+   * fails the commit. The cut is the same whole-field `update`
    * under the slice's own read of the root (tier 1).
    */
   conterRaizPendente(maximo: number): void {
@@ -633,11 +832,22 @@ export class EstadoContaPrecoLi {
       mantidos: [],
     });
     if (bytes() <= maximo) return;
+    // Still past it: the rewritten memory goes first — the stored one stands (module header).
+    if (this.raiz.memoriaSuja) {
+      this.raiz.memoriaSuja = false;
+      this.raiz.memoria = mapaDaMemoriaLi(this.raiz.memoriaLinhasLidas);
+      if (bytes() <= maximo) return;
+    }
     this.raiz.sujo = false;
   }
 
   /** After the batch landed: each written document's new stamp, and nothing left to write. */
   gravado(versoes: ReadonlyMap<string, Timestamp | null>): void {
+    if (this.raiz.sujo && this.raiz.memoriaSuja) {
+      // The root's write carried the memory: what is stored now.
+      this.raiz.memoriaLinhasLidas = this.linhasDaMemoriaSuja() ?? [];
+      this.raiz.memoriaSuja = false;
+    }
     for (const doc of [this.raiz, ...this.baldes.values()]) {
       if (!doc.sujo) continue;
       const versao = versoes.get(doc.ref.path);
@@ -719,6 +929,18 @@ export interface LimitesDaRaizNoLotePrecoLi {
    * conta's END only rewrites the lists its root already holds.
    */
   readonly leitura: boolean;
+  /**
+   * Whether the unit may REWRITE the conta's memory (`fila-preco`, PR 13-f3): a conta whose memory
+   * holds a row then counts as list-bearing, whatever its lists hold.
+   */
+  readonly memoria?: boolean;
+  /**
+   * The BUCKET writes the unit itself will add, by the same measure (the queue start's in-transit
+   * flags, {@link EstadoContaPrecoLi.bytesDoTransitoPreco}; default 0): weighed beside the
+   * pending bytes, never against the progress rule — with nothing else pending the unit still runs,
+   * and defers only the buckets that fit ({@link folgaDoTransitoNoLotePrecoLi}).
+   */
+  readonly baldesDaUnidade?: number;
 }
 
 /** What {@link cabeRaizNoLotePrecoLi} decided. */
@@ -729,17 +951,19 @@ export interface RaizNoLotePrecoLi {
 }
 
 /**
- * Whether ONE more unit that writes conta `contaId`'s ROOT — a store-read unit, or the conta's end
- * — still fits this slice's commit (module header, "The commit's bytes"). `pendentes` is every
- * pending price write of the OTHER contas plus `contaId`'s own pending buckets, by the measure
- * {@link conterBytesDoLotePrecoLi} sums; `contaId`'s root is left out, since it counts at its worst
- * case, `maximoDocumento`. It fits when:
+ * Whether ONE more unit that writes conta `contaId`'s ROOT — a store-read unit, a queue unit, or
+ * the conta's end — still fits this slice's commit (module header, "The commit's bytes").
+ * `pendentes` is every pending price write of the OTHER contas plus `contaId`'s own pending
+ * buckets, by the measure {@link conterBytesDoLotePrecoLi} sums; `contaId`'s root is left out,
+ * since it counts at its worst case, `maximoDocumento`. It fits when:
  *
  *  - nothing is pending (`pendentes` 0): the unit's root would be the commit's only price
  *    document — the progress rule, whatever the bounds;
- *  - no store-read list rides the commit: not a store-read unit, `contaId` loaded with both lists
- *    empty, and no other PENDING root holding a list — the commit as PR 13-f1 made it;
- *  - or `pendentes + maximoDocumento <= orcamento`: exactly the share fits.
+ *  - no list rides the commit: not a store-read unit, `contaId` loaded with both lists empty and
+ *    no rewritten memory holding a row — nor, for a unit that may rewrite it (`memoria`), any
+ *    memory holding one — and no other PENDING root holding a list or a rewritten memory — the
+ *    commit as PR 13-f1 made it;
+ *  - or `pendentes + baldesDaUnidade + maximoDocumento <= orcamento`: exactly the share fits.
  *
  * A conta absent from `estados` — not loaded in this slice — may hold any list. Reads nothing.
  */
@@ -748,6 +972,41 @@ export function cabeRaizNoLotePrecoLi(
   contaId: string,
   limites: LimitesDaRaizNoLotePrecoLi,
 ): RaizNoLotePrecoLi {
+  const { pendentes, comLista } = medirRaizNoLotePrecoLi(estados, contaId, limites);
+  const daUnidade = limites.baldesDaUnidade ?? 0;
+  const cabe =
+    pendentes === 0 ||
+    !comLista ||
+    pendentes + daUnidade + limites.maximoDocumento <= limites.orcamento;
+  return { cabe, pendentes };
+}
+
+/**
+ * The BUCKET bytes a queue START's in-transit flags may still add to this slice's commit with no
+ * progress rule (module header, "The commit's bytes"): `orcamento − maximoDocumento − pendentes`,
+ * by {@link cabeRaizNoLotePrecoLi}'s own measure, when a list rides the commit; `Infinity`
+ * otherwise (its third clause is never weighed then). A start alone whose buckets pass it defers
+ * only the buckets that fit (`filaPrecoReconcile.ts`, `transitoQueCabePrecoLi`), so the
+ * checkpoint's bound ({@link conterBytesDoLotePrecoLi}) never drops its conta's arm for its own
+ * flags. Negative when the share holds less than one root. Reads nothing.
+ */
+export function folgaDoTransitoNoLotePrecoLi(
+  estados: Iterable<EstadoContaPrecoLi>,
+  contaId: string,
+  limites: LimitesDaRaizNoLotePrecoLi,
+): number {
+  const { pendentes, comLista } = medirRaizNoLotePrecoLi(estados, contaId, limites);
+  return comLista
+    ? limites.orcamento - limites.maximoDocumento - pendentes
+    : Number.POSITIVE_INFINITY;
+}
+
+/** What {@link cabeRaizNoLotePrecoLi} measures: the bytes pending, and whether a list rides. */
+function medirRaizNoLotePrecoLi(
+  estados: Iterable<EstadoContaPrecoLi>,
+  contaId: string,
+  limites: LimitesDaRaizNoLotePrecoLi,
+): { readonly pendentes: number; readonly comLista: boolean } {
   let pendentes = 0;
   let comLista = limites.leitura;
   let carregada = false;
@@ -755,16 +1014,14 @@ export function cabeRaizNoLotePrecoLi(
     if (e.conta.contaId === contaId) {
       carregada = true;
       pendentes += e.bytesDosBaldesPendentes();
-      if (e.temListasPreco()) comLista = true;
+      if (e.temListasPreco() || (limites.memoria === true && e.temMemoriaPreco())) comLista = true;
       continue;
     }
     pendentes += e.bytesPendentes();
     if (e.raiz.sujo && e.temListasPreco()) comLista = true;
   }
   if (!carregada) comLista = true;
-  const cabe =
-    pendentes === 0 || !comLista || pendentes + limites.maximoDocumento <= limites.orcamento;
-  return { cabe, pendentes };
+  return { pendentes, comLista };
 }
 
 /**
@@ -828,16 +1085,38 @@ function cursorLido(bruto: Readonly<Record<string, unknown>>): ReconcileContaPre
   return lido.success ? lido.data : null;
 }
 
-/** The root's stored memory, first row per id, or `'ilegivel'` off its schema (module header). */
-function memoriaLida(
+/** The root's stored memory, parsed whole (order and repeats kept), or `'ilegivel'` off its schema. */
+function linhasDaMemoriaLidas(
   bruto: Readonly<Record<string, unknown>>,
-): ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel' {
+): readonly EnviadoPrecoLi[] | 'ilegivel' {
   const valor = Object.hasOwn(bruto, 'enviadosPreco') ? bruto.enviadosPreco : undefined;
   const lido = enviadoPrecoLiSchema.array().safeParse(valor ?? []);
-  if (!lido.success) return 'ilegivel';
+  return lido.success ? lido.data : 'ilegivel';
+}
+
+/** The memory's rows as a map, first row per id (module header), or `'ilegivel'`. */
+function mapaDaMemoriaLi(
+  linhas: readonly EnviadoPrecoLi[] | 'ilegivel',
+): ReadonlyMap<string, EnviadoPrecoLi> | 'ilegivel' {
+  if (linhas === 'ilegivel') return 'ilegivel';
   const memoria = new Map<string, EnviadoPrecoLi>();
-  for (const linha of lido.data) if (!memoria.has(linha.i)) memoria.set(linha.i, linha);
+  for (const linha of linhas) if (!memoria.has(linha.i)) memoria.set(linha.i, linha);
   return memoria;
+}
+
+/**
+ * The previous run's end as stored (module header, "The queue phase's state"): `null` when absent,
+ * off its schema, or this run's own.
+ */
+function fimAnteriorLido(
+  bruto: Readonly<Record<string, unknown>>,
+  execucaoId: string,
+): UltimoReconcilePrecoLi | null {
+  const lido = ultimoReconcilePrecoLiSchema
+    .nullable()
+    .safeParse(Object.hasOwn(bruto, 'ultimoReconcilePreco') ? bruto.ultimoReconcilePreco : null);
+  if (!lido.success || lido.data === null || lido.data.execucaoId === execucaoId) return null;
+  return lido.data;
 }
 
 /** Whether the buckets are loaded with the roots (`todos`) or not (`nenhum`). */
@@ -941,26 +1220,21 @@ export async function carregarEstadosPrecoLi(
 
   const porConta = new Map<string, Map<string, BaldePrecoLi>>();
   if (opcoes.baldes === 'todos') {
-    const snaps = await db.getAll(
-      ...precificadas.flatMap(({ conta }) =>
-        IDS_BALDES_SNAPSHOT_LI.map((id) =>
-          snapshotPrecoLiCollection.docRef(db, { integracaoId: conta.contaId }, id),
-        ),
-      ),
+    const lidos = await baldesLidosPrecoLi(
+      db,
+      execucaoId,
+      precificadas.map(({ conta }) => conta.contaId),
     );
     precificadas.forEach(({ conta }, n) => {
-      const baldes = new Map<string, BaldePrecoLi>();
-      IDS_BALDES_SNAPSHOT_LI.forEach((id, b) => {
-        const snap = snaps[n * IDS_BALDES_SNAPSHOT_LI.length + b];
-        if (snap === undefined) throw new TypeError('reconcile: getAll sem um balde de preço');
-        baldes.set(id, baldeLido(snap, id, execucaoId));
-      });
+      const baldes = lidos[n];
+      if (baldes === undefined) throw new TypeError('reconcile: getAll sem os baldes de preço');
       porConta.set(conta.contaId, baldes);
     });
   }
 
   for (const { conta, snap } of precificadas) {
     const bruto: Readonly<Record<string, unknown>> = snap.data() ?? {};
+    const memoriaLinhasLidas = linhasDaMemoriaLidas(bruto);
     estados.set(
       conta.contaId,
       new EstadoContaPrecoLi({
@@ -977,13 +1251,61 @@ export async function carregarEstadosPrecoLi(
           ),
           reconcilePreco: cursorLido(bruto),
           cursorSujo: false,
-          memoria: memoriaLida(bruto),
+          memoria: mapaDaMemoriaLi(memoriaLinhasLidas),
+          memoriaLinhasLidas,
+          memoriaSuja: false,
+          fimAnterior: fimAnteriorLido(bruto, execucaoId),
         },
         baldes: porConta.get(conta.contaId) ?? new Map(),
       }),
     );
   }
   return estados;
+}
+
+/**
+ * The 32 buckets of each conta of `contaIds`, in ONE `getAll`, each by the `'todos'` loader's
+ * rule ({@link baldeLido}: this run's kept, any other replaced and marked to be written).
+ */
+async function baldesLidosPrecoLi(
+  db: Firestore,
+  execucaoId: string,
+  contaIds: readonly string[],
+): Promise<Map<string, BaldePrecoLi>[]> {
+  const snaps = await db.getAll(
+    ...contaIds.flatMap((contaId) =>
+      IDS_BALDES_SNAPSHOT_LI.map((id) =>
+        snapshotPrecoLiCollection.docRef(db, { integracaoId: contaId }, id),
+      ),
+    ),
+  );
+  return contaIds.map((_, n) => {
+    const baldes = new Map<string, BaldePrecoLi>();
+    IDS_BALDES_SNAPSHOT_LI.forEach((id, b) => {
+      const snap = snaps[n * IDS_BALDES_SNAPSHOT_LI.length + b];
+      if (snap === undefined) throw new TypeError('reconcile: getAll sem um balde de preço');
+      baldes.set(id, baldeLido(snap, id, execucaoId));
+    });
+    return baldes;
+  });
+}
+
+/**
+ * The `'nenhum'` → `'todos'` upgrade IN PLACE (module header, "The queue phase's state"): when
+ * `estado` holds no bucket, its 32 in ONE `getAll`, each by the `'todos'` loader's rule (this
+ * run's kept; another run's, one absent or one off its schema replaced and marked to be written).
+ * Returns the documents read: 0 when the state already holds its buckets, else 32.
+ */
+export async function completarBaldesPrecoLi(
+  db: Firestore,
+  estado: EstadoContaPrecoLi,
+  execucaoId: string,
+): Promise<number> {
+  if (estado.baldes.size > 0) return 0;
+  const [baldes] = await baldesLidosPrecoLi(db, execucaoId, [estado.conta.contaId]);
+  if (baldes === undefined) throw new TypeError('reconcile: getAll sem os baldes de preço');
+  estado.instalarBaldesPrecoLi(baldes);
+  return baldes.size;
 }
 
 /** An entry parsed as the snapshot stores it — the one check every caller's entry passes. */
