@@ -7,11 +7,10 @@ import {
   produtoMercadoLivreLinkCollection,
   variacaoMercadoLivreLinkCollection,
 } from '@delfrance/data/admin/collections';
-import { STAGING } from '@/vitest.staging.setup';
+import { EMULATED } from '@/vitest.firestore.setup';
 import { buildSendTasks, fetchStockFamilies, fetchStockFamiliesByIds } from './bulkEstoquePlan';
 
-// No integration/account is created: the real scheduled senders cannot discover
-// these fixtures. Both discovery queries below use their production pipelines.
+// Exercise sweep and manual stock discovery through their production pipelines.
 const prefix = `e2e-ml1285-${randomUUID()}`;
 const parent = `${prefix}-parent`;
 const children = [`${prefix}-a`, `${prefix}-b`];
@@ -20,7 +19,7 @@ const deposito = `${prefix}-dep`;
 const parentRef = `documents/produtos/${parent}/produtoMercadoLivre/link`;
 const db = () => getAdminFirestore();
 
-describe.skipIf(!STAGING)('member stock gate — production Enterprise pipelines', () => {
+describe.skipIf(!EMULATED)('member stock gate — production Enterprise pipelines', () => {
   beforeAll(async () => {
     for (const [id, paiId] of [[parent, null], ...children.map((id) => [id, parent])] as const) {
       await produtoCollection.docRef(db(), {}, String(id)).set({

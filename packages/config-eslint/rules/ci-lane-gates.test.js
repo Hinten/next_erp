@@ -83,11 +83,8 @@ const LANES = {
   '.github/workflows/e2e-cadastros.yml': {
     gate: 'E2E gate (cadastros)',
     scope: 'E2E scope (cadastros)',
-    roots: ['@delfrance/web'],
-    // A fork skip here is deliberately RED, unlike the domain live lanes: the
-    // staging suite is the ONLY verification of this code, so unverified must not
-    // read as verified. Hence the suite job is `required`, not `optional:not_fork`.
-    jobs: [{ id: 'cadastros', check: 'cadastros / e2e', class: 'required', readsFork: true }],
+    roots: ['@delfrance/web', '@delfrance/functions'],
+    jobs: [{ id: 'cadastros', check: 'cadastros / e2e', class: 'required' }],
   },
   '.github/workflows/e2e-vendas.yml': {
     gate: 'E2E gate (vendas)',
@@ -1734,10 +1731,18 @@ describe('CI lanes always report', () => {
         offenders.push(`${file} → concurrency no longer makes the newest event win`);
       }
 
-      if (e2e.has(file) && file !== '.github/workflows/e2e-emulator.yml') {
+      if (e2e.has(file)) {
         const jobs = jobBlocks(source);
         for (const job of LANES[file].jobs) {
           const body = jobs[job.id] ?? '';
+          if (!job.readsFork) {
+            if (body.includes('github.event.pull_request.head.repo.fork')) {
+              offenders.push(
+                `${file} → \`${job.id}\` restricts the credential-free suite on forks`,
+              );
+            }
+            continue;
+          }
           if (!body.includes("github.event_name != 'pull_request'")) {
             offenders.push(`${file} → \`${job.id}\` does not explicitly allow push/dispatch`);
           }

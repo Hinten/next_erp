@@ -5,7 +5,7 @@ import {
   e2ePrefix,
   getProdutoData,
   getProdutoExtraData,
-  getProdutoIdByNome,
+  getProdutoPaiIdByNome,
 } from './_helpers/seed-data';
 import { fillField, selectField } from './helpers/object-view';
 import { warmRoutes } from './helpers/warmup';
@@ -17,10 +17,8 @@ import { warmRoutes } from './helpers/warmup';
  * (`produtos/<id>/extraData/singleton`) with the exact Flutter wire shape and
  * kept OFF the produto document (the transient strip).
  *
- * Driven through the CREATE flow on purpose: the `novo` page runs no variation
- * `gruposQuery` and its `onAfterSave` has no child flush, so the save is a
- * simple "create produto + write singleton" — far less flaky on CI than the
- * editar save, whose late, post-flush singleton write races slow staging I/O.
+ * The create flow writes the parent, its sole child and the singleton in one
+ * transaction. The singleton belongs to the parent.
  */
 test.describe
   .serial('Produtos descrição e2e — Descrição + Google Merchant (extraData singleton)', () => {
@@ -64,14 +62,11 @@ test.describe
     await page.getByRole('button', { name: 'Criar', exact: true }).click();
 
     // Navigation-independent: poll Firestore for the created produto by its
-    // unique name (the create commit), then for its extraData singleton (the
-    // `onAfterSave` write that runs right after — the create save has no child
-    // flush). Decoupling from the app's redirect keeps the test off the slow
-    // staging save's tail.
+    // name and its parent marker, then assert the singleton on that parent.
     await expect
-      .poll(async () => await getProdutoIdByNome(nome), { timeout: 30_000 })
+      .poll(async () => await getProdutoPaiIdByNome(nome), { timeout: 30_000 })
       .not.toBeNull();
-    produtoId = (await getProdutoIdByNome(nome))!;
+    produtoId = (await getProdutoPaiIdByNome(nome))!;
 
     // The singleton carries the exact Flutter wire shape (condicao is the int
     // 2 = usado; the GMD block keeps its snake_case keys).
