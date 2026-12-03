@@ -6,15 +6,20 @@ import { pagesByDocId } from './pages';
 import { CmunDumpError } from './validate';
 
 /**
- * Export the production `CMUN` collection to JSONL.
+ * Export the legacy `CMUN` collection to JSONL.
  *
  * READ-ONLY. This is the human step of #785: the legacy `TabelaoCmun` CEP-range
- * table exists ONLY in production Firestore — there is no CSV, JSON or seed
- * file anywhere in `.old/`, and the legacy seeder (`.old/lib/clientes/etc.dart`)
- * read a CSV that was never committed. Lose this collection and the dataset is
- * gone.
+ * table exists ONLY in the legacy AUTH project's Firestore — the Flutter
+ * `[DEFAULT]` app, NOT the tenant project ADR 0013 exports. There is no CSV,
+ * JSON or seed file anywhere in `.old/`, and the legacy seeder
+ * (`.old/lib/clientes/etc.dart`) read a CSV that was never committed. Lose this
+ * collection and the dataset is gone, so the dump file is kept (README).
  *
- *   pnpm --filter @delfrance/cmun-table dump --project <prod-project-id>
+ *   FIREBASE_DATABASE_ID='(default)' \
+ *     pnpm --filter @delfrance/cmun-table dump --project <legacy-auth-project-id>
+ *
+ * The variable is needed because that project is Firestore Standard, whose
+ * database is `(default)`, while `migrationDb` defaults to `default`.
  *
  * Credentials follow the migrations contract (`tools/migrations/src/admin.ts`):
  * service account only, `--project` is REQUIRED and never inferred, and the
