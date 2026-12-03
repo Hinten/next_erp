@@ -231,16 +231,16 @@ const enviadasDe = (n: Noite, contaId: string) =>
 const leiturasDoSlot = (n: Noite) => n.fake.leituras.filter((c) => c === SLOT_PRECO).length;
 
 describe('repontadaDesdeOFimAnteriorPrecoLi: folded pair against folded pair, never re-folded', () => {
-  it.each<[string, UltimoReconcilePrecoLi | null, TabelasPrecoLi, boolean]>([
-    ['no previous end', null, par(NORMAL), false],
-    ['the same normal, no promo', fimDe(par(NORMAL)), par(NORMAL), false],
-    ['the same normal and promo', fimDe(par(NORMAL, PROMO)), par(NORMAL, PROMO), false],
-    ['another normal', fimDe(par(NORMAL)), par(NORMAL_OUTRA), true],
-    ['the promo removed', fimDe(par(NORMAL, PROMO)), par(NORMAL), true],
-    ['a promo added', fimDe(par(NORMAL)), par(NORMAL, PROMO), true],
-    ['another promo', fimDe(par(NORMAL, PROMO)), par(NORMAL, PROMO_OUTRA), true],
-    ['an end that priced nothing', fimDe(null), par(NORMAL), true],
-  ])('%s ⇒ %s', (_caso, fimAnterior, tabelasDoRun, esperado) => {
+  it.each<[string, boolean, UltimoReconcilePrecoLi | null, TabelasPrecoLi]>([
+    ['no previous end', false, null, par(NORMAL)],
+    ['the same normal, no promo', false, fimDe(par(NORMAL)), par(NORMAL)],
+    ['the same normal and promo', false, fimDe(par(NORMAL, PROMO)), par(NORMAL, PROMO)],
+    ['another normal', true, fimDe(par(NORMAL)), par(NORMAL_OUTRA)],
+    ['the promo removed', true, fimDe(par(NORMAL, PROMO)), par(NORMAL)],
+    ['a promo added', true, fimDe(par(NORMAL)), par(NORMAL, PROMO)],
+    ['another promo', true, fimDe(par(NORMAL, PROMO)), par(NORMAL, PROMO_OUTRA)],
+    ['an end that priced nothing', true, fimDe(null), par(NORMAL)],
+  ])('%s ⇒ %s', (_caso, esperado, fimAnterior, tabelasDoRun) => {
     expect(repontadaDesdeOFimAnteriorPrecoLi(fimAnterior, tabelasDoRun)).toBe(esperado);
   });
 });

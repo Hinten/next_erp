@@ -309,6 +309,45 @@ describe('the precedence: a depósito re-run wins', () => {
       expect(listagens(ultima(fatias))).toBe(1);
     },
   );
+
+  it(
+    '⚠️ BOTH stamps stored (a re-point recorded mid-run, then a depósito move at the release): ONE `redeposito` and never a `retabela` beside it — at the release and on the `revisao` repair',
+    { timeout: 30_000 },
+    async () => {
+      const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
+      const fila = filaComSonda(m);
+      const tabelaUs = 1_800_000_000_000_777;
+      let versao = 0;
+      const fatias = await cadeia(m, {
+        antes: (n) => {
+          if (n === 1) {
+            versao = reescreverConta(m, CONTA_PRECO_A, {
+              depositoOuterRef: refDeposito('dep-novo-inventado'),
+              tabelaNormalOuterRef: `documents/listaDePrecos/${TABELA_NOVA}`,
+            });
+            // What the queue phase records under price `on` for that re-point.
+            somarAoRun(m, { tabelaMudouEmUs: tabelaUs });
+          }
+        },
+        extraDe: () => ({ agendador: () => fila.agendador }),
+      });
+      expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+      expect(contadoresDoRun(m)).toMatchObject({
+        depositoMudouEmUs: versao,
+        tabelaMudouEmUs: tabelaUs,
+      });
+      const redeposito = { execucaoId: idExecucaoRedepositoLi(versao), seq: 0, atrasoS: 0 };
+      expect(reRuns(fila)).toEqual([redeposito]);
+      // The final slice dispatched again: the repair asks for the same run, and only it.
+      const r = await despacharReconcileEstoqueLi(
+        m.db,
+        { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId: RUN_A, seq: ultima(fatias).seq },
+        m.deps({ agendador: () => fila.agendador }),
+      );
+      expect(r).toEqual({ kind: 'revisao' });
+      expect(reRuns(fila)).toEqual([redeposito, redeposito]);
+    },
+  );
 });
 
 describe('the queue phase’s own record', () => {
