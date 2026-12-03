@@ -30,7 +30,8 @@ import {
   CHAMADAS_ENV_LI,
   VALVULA_ENV_LI,
 } from '../../core/valvulas';
-import { type DocData, type EscritaFake, grpc } from '../../testing/fakeDb';
+import { type EscritaFake, grpc } from '../../testing/fakeDb';
+import { filaPrecoGravadora } from '../../testing/filaPrecoReconcileLi';
 import {
   lojaPrecoReconcileLi,
   type LojaPrecoReconcileLi,
@@ -318,7 +319,16 @@ describe('the store read, the reader bound', () => {
       expect(r.erro).toBeNull();
       expect(r.resultados.at(-1)).toEqual({ kind: 'encerrado' });
       const colapsadas = fases(r.resultados).filter((f, n, todas) => n === 0 || todas[n - 1] !== f);
-      const ORDEM = ['erp', 'li', 'fila', 'fila/pais-preco', 'fila/li-preco', 'fim', 'encerrado'];
+      const ORDEM = [
+        'erp',
+        'li',
+        'fila',
+        'fila/pais-preco',
+        'fila/li-preco',
+        'fila/fila-preco',
+        'fim',
+        'encerrado',
+      ];
       expect(colapsadas).toEqual(ORDEM.filter((f) => colapsadas.includes(f)));
       expect(colapsadas).toContain('fila/li-preco');
       const cortada = r.resultados.find(
@@ -606,6 +616,13 @@ describe('a fault in the store read never moves the stock flow', () => {
 /** Both contas' children shown ABOVE their targets in the store: a lowering each. */
 const ACIMA = { 1001: { cheio: '99.9900' }, 2001: { cheio: '99.9900' } } as const;
 
+/** The store ids the read logged as a price difference for `conta` (each one a candidate). */
+const candidatosDaLeitura = (m: MundoReconcilePrecoLi, conta: string): unknown[] =>
+  m.log.linhas
+    .filter((l) => l.msg.endsWith('diferença de preço na loja'))
+    .filter((l) => l.meta.contaId === conta)
+    .map((l) => l.meta.idLi);
+
 describe('lowerings', () => {
   it(
     'the run’s request for conta A with permitirBaixar: A’s lowering is a candidate — ⚠️ NEAR-MISS B’s identical lowering is refused',
@@ -616,12 +633,11 @@ describe('lowerings', () => {
         primeira: { precoSolicitado: { contaId: CONTA_PRECO_A, permitirBaixar: true } },
         extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) },
       });
-      const candidatosA = (m.fake.ler(RAIZ_A)?.execucaoPreco as DocData | undefined)?.candidatos;
-      expect((candidatosA as { i: string }[] | undefined)?.map((c) => c.i)).toContain('1001');
+      // The dry-run queue start (PR 13-f3) empties the stored list: a candidate is its line.
+      expect(candidatosDaLeitura(m, CONTA_PRECO_A)).toContain('1001');
       expect(contadoresDe(m, RAIZ_A)[C.naoBaixados]).toBeUndefined();
       expect(contadoresDe(m, RAIZ_B)).toMatchObject({ [C.naoBaixados]: 1 });
-      const candidatosB = (m.fake.ler(RAIZ_B)?.execucaoPreco as DocData | undefined)?.candidatos;
-      expect(candidatosB).toEqual([]);
+      expect(candidatosDaLeitura(m, CONTA_PRECO_B)).not.toContain('2001');
     },
   );
 
@@ -635,8 +651,8 @@ describe('lowerings', () => {
         extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) },
       });
       expect(contadoresDe(m, RAIZ_A)).toMatchObject({ [C.naoBaixados]: 1, [C.leituraCompleta]: 1 });
-      const candidatosA = (m.fake.ler(RAIZ_A)?.execucaoPreco as DocData | undefined)?.candidatos;
-      expect((candidatosA as { i: string }[] | undefined)?.map((c) => c.i)).not.toContain('1001');
+      // The dry-run queue start (PR 13-f3) empties the stored list: a candidate is its line.
+      expect(candidatosDaLeitura(m, CONTA_PRECO_A)).not.toContain('1001');
     },
   );
 
@@ -645,7 +661,22 @@ describe('lowerings', () => {
     { timeout: 30_000 },
     async () => {
       const { m, loja } = mundo(PRECO_ON, { linhas: ACIMA });
-      await cadeia(m, { extra: { lerPrecosPorIdLi, fetch: fetchComposto(m, loja) } });
+      // Under `on` the queue phase (PR 13-f3) sends: the price producer bound, as in production.
+      const preco = filaPrecoGravadora();
+      await cadeia(m, {
+        extra: {
+          lerPrecosPorIdLi,
+          fetch: fetchComposto(m, loja),
+          agendadorPreco: () => preco.agendador,
+        },
+      });
+      // A refused lowering is never ENQUEUED: A's other differences go out, its lowered child
+      // (the aviso's sample) does not.
+      const deA = preco.enviadas
+        .filter((e) => e.tarefa.contaId === CONTA_PRECO_A)
+        .map((e) => e.tarefa.produtoId);
+      expect(deA.length).toBeGreaterThan(0);
+      expect(deA).not.toContain('fa-1');
       expect(m.fake.ler(`avisos/${chavePrecoNaoBaixadoLi(CONTA_PRECO_A)}`)).toMatchObject({
         tipo: 'lojaIntegradaPrecoNaoBaixado',
         params: { produtos: 1, baixadosNoErp: 0, amostra: 'fa-1' },

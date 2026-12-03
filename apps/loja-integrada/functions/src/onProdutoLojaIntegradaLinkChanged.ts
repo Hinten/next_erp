@@ -27,7 +27,7 @@ import { getDb } from './lib/admin';
  * reconcile read the links themselves and never read the array. A conta listed with no counting
  * link costs one wasted read (the push still classifies the produto by its links) or one price
  * send run that skips; a counting link with no conta entry makes the price trigger skip that
- * produto's price events silently (until the price sync's nightly phase, a later PR of step 13),
+ * produto's price events silently (the nightly reconcile's price arm walks the links themselves),
  * and makes the manual push skip that produto silently, never with an error — a
  * selected produto answers `sem-vinculo` when another selected produto names the conta and gets no
  * Loja Integrada row when none does (the web picks the contas to call from the selection's arrays);

@@ -509,6 +509,9 @@ const CAMINHO_DA_TAREFA_DO_RECONCILE = [
 /** The reconcile's store phase: the one module of that path that calls Loja Integrada. */
 const FASE_LI_DO_RECONCILE = 'lib/lojaIntegrada/estoque/reconcile/faseLi.ts';
 
+/** The reconcile's PRICE QUEUE phase (step 13, PR 13-f3, `fila-preco`): the price sends' one producer in the slice. */
+const FILA_PRECO_DO_RECONCILE = 'lib/lojaIntegrada/estoque/reconcile/filaPrecoReconcile.ts';
+
 /**
  * The daily reconcile's PRICE ARM, ERP side (step 13, PR 13-f1), each module reached from the
  * slice: the both-valve gate, the price state, the pure walk arm and its page reader, the parents
@@ -529,6 +532,11 @@ const MODULOS_DO_BRACO_DE_PRECO_DO_RECONCILE = [
   // PR 13-f2: everything the store read DECIDES (pure; the price end reads its counter names
   // from here, so the end never reaches the module that calls).
   'lib/lojaIntegrada/estoque/reconcile/candidatosPrecoReconcile.ts',
+  // PR 13-f3: the price queue phase, its memory rules and the price slot — it ENQUEUES through
+  // the pure producer and writes the slot, and may reach nothing a store call needs.
+  FILA_PRECO_DO_RECONCILE,
+  'lib/lojaIntegrada/estoque/reconcile/memoriaPrecoReconcile.ts',
+  'lib/lojaIntegrada/preco/slotPrecoLi.ts',
 ] as const;
 
 /**
@@ -1454,6 +1462,63 @@ describe('lib/lojaIntegrada layout', () => {
       expect(pelasRegrasDoGatilho).toContain(
         `${FASE_LI_PRECO_DO_RECONCILE} names a Loja Integrada client or context`,
       );
+    },
+  );
+
+  it(
+    'the reconcile’s price queue phase (step 13, PR 13-f3) enqueues through the pure price producer at price-slot instants and reaches no store call: in the slice’s closure, the producer and the slot writer reached, never the price send run or the context loader, and the binding hands it the price root',
+    { timeout: 30_000 },
+    () => {
+      const texto = lerDoApp(FILA_PRECO_DO_RECONCILE);
+      expect(texto).not.toBeNull();
+      const folhas = [
+        RAIZ_DO_PRODUTOR_DE_ESTOQUE,
+        RAIZ_DO_PRODUTOR_DE_LEITURA,
+        RAIZ_DO_PRODUTOR_DE_PRECO,
+        ORCAMENTO_DA_IMPORTACAO,
+      ];
+      // Its own closure, with the stock trigger's rules plus the price send run's ban.
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          [FILA_PRECO_DO_RECONCILE],
+          lerDoApp,
+          folhas,
+          MODULOS_FORA_DO_GATILHO_DE_PRECO,
+        ),
+      ).toEqual([]);
+      const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
+      const daFila = fechoDeImportacoes([FILA_PRECO_DO_RECONCILE], ler, resolverAliasDoApp(ler));
+      // Anti-vacuity: the walk reached the pure producer, the price slot, the stock slot's writer
+      // and the memory rules — and never the send run.
+      expect(daFila.arquivos).toEqual(
+        expect.arrayContaining([
+          'lib/lojaIntegrada/preco/agendadorPreco.ts',
+          'lib/lojaIntegrada/preco/slotPrecoLi.ts',
+          'lib/lojaIntegrada/estoque/slotEstoqueLi.ts',
+          'lib/lojaIntegrada/estoque/reconcile/memoriaPrecoReconcile.ts',
+        ]),
+      );
+      expect(daFila.arquivos).not.toContain('lib/lojaIntegrada/preco/processarPreco.ts');
+      // RAW text, comments included: no context loader named; the one enqueue path is the
+      // producer's, at instants of the price slot's reservation.
+      const raw = texto ?? '';
+      expect(raw).not.toMatch(/\bloadLojaIntegradaContext\b/);
+      expect(raw).toContain('enfileirarTarefaPrecoLi(');
+      expect(raw).toContain('reservarSlotPrecoLi(');
+      // Production hands the slice the price root itself (the identity is
+      // `functions/src/depsReconcileEstoque.test.ts`'s; here, that the bundle's text binds it).
+      expect(lerDoApp(DEPS_DA_TAREFA_DO_RECONCILE) ?? '').toMatch(
+        /\bagendadorPreco: criarAgendadorPrecoLiDoAmbiente\b/,
+      );
+      // The rules bite: a send run reached from this walk is what the ban names.
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          ['lib/lojaIntegrada/preco/processarPreco.ts'],
+          lerDoApp,
+          folhas,
+          MODULOS_FORA_DO_GATILHO_DE_PRECO,
+        ),
+      ).toContain('reaches lib/lojaIntegrada/preco/processarPreco.ts');
     },
   );
 
