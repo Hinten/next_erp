@@ -36,6 +36,7 @@ import {
   RUN_A,
   agendadorGravador,
   refDeposito,
+  seedContaComDeposito,
 } from '../../testing/reconcileEstoqueLi';
 import {
   AMBIENTE_ESTOQUE_LIGADO_LI,
@@ -826,6 +827,187 @@ describe('a stamp already stored survives a failed tabela check', () => {
       expect(reRuns(fila)).toEqual([
         { execucaoId: idExecucaoRetabelaLi(STAMP), seq: 0, atrasoS: 0 },
       ]);
+    },
+  );
+});
+
+describe('the tabela check’s attempt boundary and failure classes', () => {
+  it(
+    'a retryable failure one attempt BEFORE the last is rethrown, with no line; ⚠️ NEAR-MISS: on the last it is contained',
+    { timeout: 60_000 },
+    async () => {
+      for (const tentativa of [ULTIMA - 1, ULTIMA]) {
+        const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
+        const falha = grpc(14, 'UNAVAILABLE');
+        const fila = filaComSonda(m);
+        const fatias = await cadeia(m, {
+          db: dbQueFalhaNaLeituraMascarada(m, falha),
+          extraDe: (n) => ({
+            agendador: () => fila.agendador,
+            ...(n >= 1 ? { tentativa } : {}),
+          }),
+        });
+        if (tentativa === ULTIMA) {
+          expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+        } else {
+          expect(ultima(fatias).erro, String(tentativa)).toBe(falha);
+          expect(m.log.linhas.filter((l) => l.msg.includes('revisão das tabelas'))).toEqual([]);
+        }
+      }
+    },
+  );
+
+  it(
+    'on the LAST attempt a failure neither retryable nor contained propagates: never swallowed as `tentativas-esgotadas`',
+    { timeout: 30_000 },
+    async () => {
+      class FalhaInventadaLi extends Error {}
+      const falha = new FalhaInventadaLi('falha inventada');
+      const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
+      const fila = filaComSonda(m);
+      const fatias = await cadeia(m, {
+        db: dbQueFalhaNaLeituraMascarada(m, falha),
+        extraDe: (n) => ({
+          agendador: () => fila.agendador,
+          ...(n >= 1 ? { tentativa: ULTIMA } : {}),
+        }),
+      });
+      expect(ultima(fatias).erro).toBe(falha);
+      expect(
+        m.log.linhas.filter((l) => l.msg.includes('tentativas esgotadas na revisão das tabelas')),
+      ).toEqual([]);
+    },
+  );
+});
+
+describe('the masked root read: only the contas the release slice did not ask for', () => {
+  it(
+    'a conta the slice ASKED for and the run did not price (no tabela) is not read again; ⚠️ NEAR-MISS: without such a conta, no masked read either',
+    { timeout: 30_000 },
+    async () => {
+      for (const comTerceira of [true, false]) {
+        const m = mundoReconcilePrecoLi({ ambiente: SO_PRECO });
+        const fatias = await cadeia(m, {
+          antes: (n) => {
+            if (n === 0 && comTerceira) {
+              seedContaComDeposito(m.fake, 'C9', refDeposito('dep-c9-inventado'), {
+                nome: 'Loja C9',
+              });
+            }
+          },
+        });
+        expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+        expect(leiturasMascaradas(ultima(fatias)), String(comTerceira)).toEqual([]);
+      }
+    },
+  );
+});
+
+describe('the release keeps the MAX stamp', () => {
+  it(
+    'a newer stamp the queue phase stored outranks the older one the release finds; ⚠️ NEAR-MISS: an older stored stamp loses to the release’s',
+    { timeout: 60_000 },
+    async () => {
+      for (const delta of [5_000_000, -5_000_000]) {
+        const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
+        const fila = filaComSonda(m);
+        let versao = 0;
+        await cadeia(m, {
+          antes: (n) => {
+            if (n !== 1) return;
+            versao = repontarA(m);
+            somarAoRun(m, { tabelaMudouEmUs: versao + delta });
+          },
+          extraDe: () => ({ agendador: () => fila.agendador }),
+        });
+        const esperado = Math.max(versao, versao + delta);
+        expect(contadoresDoRun(m).tabelaMudouEmUs, String(delta)).toBe(esperado);
+        expect(reRuns(fila), String(delta)).toEqual([
+          { execucaoId: idExecucaoRetabelaLi(esperado), seq: 0, atrasoS: 0 },
+        ]);
+      }
+    },
+  );
+});
+
+describe('a conta CREATED during the run is judged against the run’s START', () => {
+  /** The fake's first commit time, in ms (`testing/fakeDb.ts` starts its clock there). */
+  const PRIMEIRO_CARIMBO_MS = 1_800_000_000_000;
+
+  it(
+    'created during the run and never written since ⇒ no `retabela`; ⚠️ NEAR-MISS: written again ⇒ its `retabela`',
+    { timeout: 60_000 },
+    async () => {
+      for (const escritaDeNovo of [false, true]) {
+        const m = mundoReconcilePrecoLi({ ambiente: SO_PRECO });
+        // The run STARTS before the fake's first commit (every stamp it issues is later), and its
+        // clock is past those stamps by the release: the start, not "now", must decide.
+        m.relogio.agora = PRIMEIRO_CARIMBO_MS - 1_000_000;
+        const fila = filaComSonda(m);
+        let versao = 0;
+        await cadeia(m, {
+          antes: (n) => {
+            if (n !== 1) return;
+            m.relogio.agora = PRIMEIRO_CARIMBO_MS + 60_000;
+            const dados = {
+              nome: 'Loja C9',
+              tabelaNormalOuterRef: `documents/listaDePrecos/${TABELA_NOVA}`,
+            };
+            seedContaComDeposito(m.fake, 'C9', refDeposito('dep-c9-inventado'), dados);
+            if (escritaDeNovo) {
+              seedContaComDeposito(m.fake, 'C9', refDeposito('dep-c9-inventado'), {
+                ...dados,
+                nome: 'Loja C9 renomeada',
+              });
+            }
+            versao = versaoDe(m, 'C9');
+          },
+          extraDe: () => ({ agendador: () => fila.agendador }),
+        });
+        expect(reRuns(fila), String(escritaDeNovo)).toEqual(
+          escritaDeNovo ? [{ execucaoId: idExecucaoRetabelaLi(versao), seq: 0, atrasoS: 0 }] : [],
+        );
+      }
+    },
+  );
+});
+
+describe('a depósito re-run found by the release’s OWN listing still skips the tabela check', () => {
+  it(
+    'the depósito AND the tabela moved right before the release lists ⇒ ONE `redeposito`, no tabela counter, no masked read; ⚠️ NEAR-MISS: the tabela alone ⇒ `retabela`',
+    { timeout: 60_000 },
+    async () => {
+      for (const comDeposito of [true, false]) {
+        const m = mundoReconcilePrecoLi({ ambiente: AMBOS });
+        const fila = filaComSonda(m);
+        let versao = 0;
+        const fatias = await cadeia(m, {
+          antes: (n) => {
+            if (n !== 1) return;
+            m.fake.antesDaProximaConsulta('integracao', () => {
+              versao = reescreverConta(m, CONTA_PRECO_A, {
+                ...(comDeposito ? { depositoOuterRef: refDeposito('dep-novo-inventado') } : {}),
+                tabelaNormalOuterRef: `documents/listaDePrecos/${TABELA_NOVA}`,
+              });
+            });
+          },
+          extraDe: () => ({ agendador: () => fila.agendador }),
+        });
+        expect(ultima(fatias).resultado).toEqual({ kind: 'encerrado' });
+        if (comDeposito) {
+          expect(contadoresDoRun(m)).toMatchObject({ depositoMudouEmUs: versao });
+          expect(contadoresDoRun(m)).not.toHaveProperty('tabelaMudouEmUs');
+          expect(leiturasMascaradas(ultima(fatias))).toEqual([]);
+          expect(reRuns(fila)).toEqual([
+            { execucaoId: idExecucaoRedepositoLi(versao), seq: 0, atrasoS: 0 },
+          ]);
+        } else {
+          expect(contadoresDoRun(m)).toMatchObject({ tabelaMudouEmUs: versao });
+          expect(reRuns(fila)).toEqual([
+            { execucaoId: idExecucaoRetabelaLi(versao), seq: 0, atrasoS: 0 },
+          ]);
+        }
+      }
     },
   );
 });
