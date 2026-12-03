@@ -10,7 +10,7 @@ superusers. The WhatsApp external-contact writer remains outside this reservatio
 it creates externally identified contacts and updates names, never authenticated
 accounts' authorization fields.
 
-The API verifies revoked tokens and intersects their permission mask with the
+The callables verify revoked tokens and intersect their permission mask with the
 actor's current eligibility and cargos. Each command is bound to its actor,
 target, content and opaque snapshot version. Concurrent commands receive 409 with
 the active operation ID. Repeating an identical command returns its original
@@ -64,27 +64,62 @@ five minutes. Successful slices enqueue their successor. Diagnostics contain
 codes and target IDs, never passwords, tokens or provider error payloads.
 
 User creation reserves a deterministic UID derived from actor and operation ID.
-The password exists only in the HTTP request and Auth create call. The worker
-waits for the Auth account before validating/committing the usuario document.
-A lost HTTP response is reconciled by UID; an account that was never provisioned
-causes precommit rejection after the bounded provisioning window. Provisioning
-may leave an Auth account with no permissions if later validation rejects; it
-never grants the proposed permissions early.
+The password exists only in the `criarUsuarioAcesso` request and the Auth create
+call. The worker waits for the Auth account before validating/committing the
+usuario document. A lost callable response is reconciled by UID; an account that
+was never provisioned causes precommit rejection after the bounded provisioning
+window. Provisioning may leave an Auth account with no permissions if later
+validation rejects; it never grants the proposed permissions early.
 
-## HTTP and UI
+## Callables and UI
 
-- `GET/POST/PATCH/DELETE /api/admin/cargos[/id]`: versioned editor/read and commands.
-- `GET/PATCH /api/admin/users/[uid]`: equivalent versioned user editor.
-- `POST /api/admin/users` and `POST /api/admin/users/[uid]/claims`: coordinated
-  creation and manual recomputation; both return `operationId` and `targetId`.
-- `GET /api/admin/access-operations/[id]`: durable state and bounded counters.
-- `POST /api/admin/access-operations/[id]/retry`: resume a failed committed operation.
+Three `onCall`s in `accessApi.ts` are the synchronous half, beside the worker in
+`processAccessOperation.ts`:
 
-202 means accepted, not saved. User creation returns 201 when Auth provisioning
-has returned, with claims still pending. 401/403 distinguish invalid authentication
-from denied authorization; 409 reports stale versions, reused IDs or the global
-reservation. Async rejections appear in operation status. The original actor can
-still read their operation after self-demotion.
+- `lerAcesso` `{ tipo: 'cargo' | 'usuario', id }` → `{ value, version }`, the
+  versioned editor read; `{ tipo: 'operacao', id }` → the durable operation state
+  and bounded counters.
+- `comandarAcesso`, on `tipo`:
+  - `editar`: `action` (createCargo, updateCargo, deleteCargo or updateUser),
+    `targetId`, `operationId`, `expectedVersion`, `cargo`, `usuario`. `targetId` is
+    null exactly for createCargo, which targets its own `operationId`.
+  - `recalcularClaims` `{ uid, operationId }`: the manual recomputation.
+  - `retomar` `{ operationId }`: resume a failed committed operation.
+- `criarUsuarioAcesso`: coordinated creation, `timeoutSeconds: 120`. Its data is
+  `operationId`, `email`, `nome`, `senha` and the optional `cargos`, `colaborador`
+  and `isSuperUser`.
+
+Every command returns `operationId` and `targetId` (plus `uid` for creation and
+recomputation). A result means accepted, not saved. Creation returns once Auth
+provisioning has returned, with claims still pending. Async rejections appear in
+operation status. The original actor can still read their operation after
+self-demotion.
+
+Failures are `HttpsError`s whose `details` is `{ status, code, operationId }`,
+keeping the HTTP status the API used to answer: 401 `unauthenticated` and 403
+`permission-denied` distinguish invalid authentication from denied authorization;
+409 `aborted` reports stale versions, reused IDs or the global reservation. Only
+failures `accessCall` maps carry `details`. The framework's own refusals carry none:
+an invalid or expired token (checked before the handler), a malformed request and
+anything unclassified, which firebase-functions always answers as `internal`. The
+client (`apps/web/lib/admin/users.ts`) reads `details` when present. Without them,
+`internal`, `unavailable` and `deadline-exceeded` become `AdminClientNetworkError`,
+since a network or CORS failure, a client timeout and an unclassified server throw
+all look alike there, and the screen keeps its operation ID so a resend reuses it.
+Any other code becomes `AdminClientHttpError` with the status derived from the code
+(else 500), `code` set to the SDK's own (`functions/permission-denied`) and
+`operationId` null.
+
+The callable SDK sends an `undefined` value as `null` and a `.default()` fills only
+`undefined`, so the client omits undefined keys. Its 70-second default deadline is
+shorter than creation's, so `criarUsuarioAcesso` is called with
+`{ timeout: 130_000 }`, a margin past its 120 s; otherwise a slow creation surfaces
+as `deadline-exceeded` with no operation ID. CORS admits exactly the origins in
+`ALLOWED_ADMIN_ORIGINS` (`apps/functions/DEPLOY.md`); unset in a deployed function,
+every browser origin is refused. Under the Functions emulator the list also gains
+`http://localhost:3000`, but only to stay non-empty: the emulator's `enableCors`
+debug feature reflects any origin for a non-empty list, so only
+`accessApi.test.ts` tests the allow-list itself.
 
 The UI retains the operation ID in localStorage scoped to actor and editor. The
 standalone operation page survives cargo deletion. Rejected/conflicting saves
@@ -96,11 +131,14 @@ this feature; existing sessions do not lose access immediately.
 
 Activate during a coordinated maintenance window with access administration
 paused: (1) provision the declared Enterprise `usuarios.cargos` array index,
-(2) activate the integrations backend and storage-codebase worker, trigger, queue
-and watchdog with their existing service-account invocation policy, (3) activate
+(2) deploy the `storage` functions codebase — callables, worker, trigger, queue
+and watchdog ship in that one deploy, with `ALLOWED_ADMIN_ORIGINS` in its deploy
+env file and the queue's existing service-account invocation policy, (3) activate
 the matching web client, (4) activate both environments' appropriate generated
 rules, then verify and reopen access administration. Staging uses its staging
-rules; production must never receive `firestore.e2e.rules`.
+rules; production must never receive `firestore.e2e.rules`. Where an
+`apps/integrations` backend still serves the retired HTTP routes, delete it only
+once the web client calling the callables is live.
 
 The old web client writes directly and cannot remain an authorization writer
 once coordination starts. Keep administration paused throughout activation and
@@ -130,11 +168,20 @@ under the existing finite attempt limit. Repeated timeouts eventually require
 manual recovery while retaining the reservation and cursor.
 
 Unit tests exercise multiple pages/slices, full-holder authorization, replay,
-lease ownership, idempotency, partial failures and eligibility. The storage lane's
-named Firestore emulator validates actual transactions and queries; Auth and task
-transport remain test seams (there is no Cloud Tasks emulator in that lane).
+lease ownership, idempotency, partial failures and eligibility; `accessApi.test.ts`
+covers the callables' authentication, error mapping and CORS preflight. The storage
+lane's named Firestore emulator validates actual transactions and queries; Auth and
+task transport remain test seams (there is no Cloud Tasks emulator in that lane).
 Emulated creation triggers deliberately do not enqueue real Cloud Tasks. Generated
 rules are tested separately in the existing rules emulator lane, including denied
 superuser writes. Browser component tests cover operation states and token renewal;
-the staging Playwright flow runs the branch HTTP backend and delivers only its own accepted operations to the real worker core from the test runner, using staging Auth and Firestore. Its actor fixture has both source authorization and claims; parallel runs honor the global reservation and retry only explicit busy conflicts. Production task scheduling has no test mode.
-The emulator cannot verify Enterprise index billing or production IAM/deployment.
+the emulator-lane Playwright flow (`configuracoes.emulator.e2e.spec.ts`, under
+`firebase.e2e.json`) drives the branch's callables, served from source by the
+Functions emulator over the Auth and Enterprise-mode Firestore emulators, and
+delivers only its own accepted operations to the real worker core from the test
+runner. Its actor fixture has both source authorization and claims. Only explicit
+busy conflicts are retried, and on those per-job emulators a busy reservation can
+only be one an earlier attempt leaked, so the fixture fails at once and names it.
+Production task scheduling has no test mode.
+The emulator's Enterprise support is partial (root `CLAUDE.md` rule 1): it cannot
+verify index usage or Enterprise billing, nor production IAM/deployment.

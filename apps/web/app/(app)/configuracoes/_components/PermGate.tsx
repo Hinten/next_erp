@@ -25,7 +25,7 @@ export interface PermGateProps {
  * having it silently disappear.
  *
  * Security boundary: this is UX only. The actual write rejection happens in
- * Firestore rules + the admin endpoints' cascade-permission guard.
+ * Firestore rules + the access callables' cascade-permission guard.
  */
 export function PermGate({
   bit,

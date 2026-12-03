@@ -59,15 +59,6 @@ on:
         required: false
         default: ''
         type: string
-      integrations:
-        description: >-
-          Also build and serve apps/integrations on :3001. Needed by suites that
-          drive the admin endpoints (POST /api/admin/users and .../claims) —
-          those route handlers live in that app, NOT in apps/web, which has no
-          route handlers at all. Only the vendas lane needs it today.
-        required: false
-        default: false
-        type: boolean
       emulator:
         description: Run with local Auth, Enterprise Firestore, Storage and Functions.
         required: false
@@ -108,12 +99,6 @@ jobs:
       NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: ${{ secrets.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET }}
       NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
       NEXT_PUBLIC_FIREBASE_APP_ID: ${{ secrets.NEXT_PUBLIC_FIREBASE_APP_ID }}
-      # SU credentials for the configuracoes suite (only present in the vendas
-      # theme; harmless when the suite isn't selected — its setup self-skips).
-      E2E_SU_EMAIL: ${{ secrets.E2E_SU_EMAIL }}
-      E2E_SU_PASSWORD: ${{ secrets.E2E_SU_PASSWORD }}
-      # Next inlines the admin HTTP URL at build time for the Vendas suite.
-      NEXT_PUBLIC_INTEGRATIONS_URL: http://localhost:3001
       # Vendas calls staging functions in their deployed region (ADR 0013).
       NEXT_PUBLIC_FUNCTIONS_REGION: us-east1
       # Emit client source maps so prod-build stack traces are readable in the
@@ -230,40 +215,16 @@ jobs:
         # (which export ./src) from source.
         run: pnpm --filter @delfrance/web exec next build
 
-      - name: Build integrations (production)
-        if: ${{ inputs.integrations }}
-        # Same `next`-directly rationale as the web build above: the package
-        # script wraps it in `dotenv -e ../../.env.local`, which doesn't exist
-        # in CI. The admin routes are force-dynamic, so they read
-        # FIREBASE_PROJECT_ID / FIREBASE_SERVICE_ACCOUNT at request time from
-        # the job env — nothing extra to inject at build time.
-        run: pnpm --filter @delfrance/integrations-app exec next build
-
       - name: e2e (web) — ${{ inputs.slug }}
         # Playwright's webServer runs PLAYWRIGHT_WEB_CMD (next start) and waits
         # for :3000 before the suites — a precompiled prod server, no cold
-        # compile, so workers don't race the compiler. With `integrations: true`
-        # it brings up a second server on :3001 the same way; an empty value
-        # leaves that entry out of the webServer list entirely.
+        # compile, so workers don't race the compiler.
         shell: bash
         env:
           E2E_USE_EMULATOR: ${{ inputs.emulator }}
           E2E_PROJECTS: ${{ inputs.projects }}
           E2E_SHARD: ${{ inputs.shard }}
           PLAYWRIGHT_WEB_CMD: pnpm exec next start --port 3000
-          PLAYWRIGHT_INTEGRATIONS_CMD: >-
-            ${{ inputs.integrations
-            && 'pnpm --filter @delfrance/integrations-app exec next start --port 3001'
-            || '' }}
-          # `next start` runs with NODE_ENV=production, and since #821/T5 the
-          # backends' CORS allow-list is EXACTLY this variable in production —
-          # localhost is only implicit outside it. Unset, the :3001 admin routes
-          # would allow no origin at all and every browser call from :3000 would
-          # fail CORS (configuracoes.spec.ts hangs to a 60s timeout, which is
-          # precisely how this was found). CI serves a production build to a
-          # localhost browser, so like any real deploy it must declare its
-          # origins. Harmless on the lanes that start no :3001 server.
-          ALLOWED_ADMIN_ORIGINS: http://localhost:3000
         run: |
           read -r -a projects <<< "$E2E_PROJECTS"
           args=()

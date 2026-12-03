@@ -16,7 +16,7 @@ In `apps/web`:
 - Server Actions, route handlers, and Server Components are **opt-in only with PR justification**.
 - All Firestore reads/writes happen client-side via the JS SDK + TanStack Query for one-shot; custom `useSnapshot` hooks for real-time.
 
-`apps/integrations` keeps server runtime since webhooks require it.
+`apps/integrations` keeps server runtime since webhooks require it. (Retired 2026-12-03, #2264, into the per-channel backends and `apps/functions` callables.)
 
 ## Consequences
 

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ACCESS_PHASE as P, SUPERUSER_MASK } from '@delfrance/schemas';
 const m = vi.hoisted(() => ({
   createUser: vi.fn(),
@@ -44,6 +44,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   m.createUser.mockResolvedValue({ uid: 'test-actor' });
 });
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 it('seeds the authorization source together with claims for a fresh actor', async () => {
   await createAccessTestActor('e2e-user-test@example.com', 'password');
   expect(m.createDoc).toHaveBeenCalledWith(
@@ -86,8 +89,24 @@ it('reports rejection immediately and does not erase incomplete work during clea
   expect(m.deleteUser).not.toHaveBeenCalled();
 });
 it('waits for another runner to release the actual reservation without processing its work', async () => {
+  vi.stubEnv('FIRESTORE_EMULATOR_HOST', '');
   m.active.mockResolvedValueOnce('other').mockResolvedValue(null);
   await waitForAccessTestTurn();
   expect(m.active).toHaveBeenCalledTimes(2);
   expect(m.process).not.toHaveBeenCalled();
+});
+it('on the emulator lane, names a held reservation at once: no other runner can release it', async () => {
+  vi.stubEnv('FIRESTORE_EMULATOR_HOST', '127.0.0.1:8080');
+  m.active.mockResolvedValue('leaked-op');
+  await expect(waitForAccessTestTurn()).rejects.toThrow(
+    "Access operation leaked-op holds the global reservation on this job's emulators",
+  );
+  expect(m.active).toHaveBeenCalledTimes(1);
+  expect(m.process).not.toHaveBeenCalled();
+});
+it('on the emulator lane, a free reservation is a turn', async () => {
+  vi.stubEnv('FIRESTORE_EMULATOR_HOST', '127.0.0.1:8080');
+  m.active.mockResolvedValue(null);
+  await waitForAccessTestTurn();
+  expect(m.active).toHaveBeenCalledTimes(1);
 });

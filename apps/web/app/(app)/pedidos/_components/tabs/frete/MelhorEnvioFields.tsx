@@ -38,7 +38,7 @@ import { EtiquetaMelhorEnvioPanel } from './EtiquetaMelhorEnvioPanel';
  * (`custom_price` → valorCobrado/custoCalculado/custoFinal). Etiqueta
  * purchase/print/tracking arrive in F5.
  *
- * All ME calls go through `apps/integrations` (the browser never holds a
+ * All ME calls go through `apps/melhor-envio` (the browser never holds a
  * ME token). Origin CEP comes from the integração's "Endereço de origem"
  * (configured on /logistica/melhor-envios); destination CEP from the
  * "Quem recebe" address.

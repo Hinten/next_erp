@@ -491,7 +491,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
 ## Access administration (`src/access/`)
 
 The cargo/usuario authorization coordinator (#559; design:
-`apps/integrations/ACCESS_OPERATIONS.md`). Every transaction lives in
+`apps/functions/src/access/ACCESS_OPERATIONS.md`). Every transaction lives in
 `@delfrance/data/admin/cargo-claims`; these files never name the transaction API
 (`firestore-transaction-inventory.test.js`).
 
@@ -504,10 +504,10 @@ The cargo/usuario authorization coordinator (#559; design:
   `recoverAccessOperations` (every 5 min) re-enqueues the operation that
   `accessControl/current` names when it is not `failed`, its lease has expired and
   it has made no progress for a minute. No enqueue under `FIRESTORE_EMULATOR_HOST`
-  (no Cloud Tasks emulator). One of `DEPLOY.md`'s three Cloud Tasks targets: same
-  `TASKS_INVOKER_SA` treatment.
-- **Sync half** (`accessApi.ts`, #2264): three `onCall`s replacing the
-  `apps/integrations` `/api/admin/*` routes. The un-wrapped `*Handler`s are exported
+  (the lanes drive the worker core themselves). One of `DEPLOY.md`'s three Cloud
+  Tasks targets: same `TASKS_INVOKER_SA` treatment.
+- **Sync half** (`accessApi.ts`, #2264): three `onCall`s, ported from the `/api/admin/*`
+  routes of the deleted `apps/integrations`. The un-wrapped `*Handler`s are exported
   for tests.
   - `lerAcesso` `{ tipo: 'cargo' | 'usuario' | 'operacao', id }` → `{ value, version }`
     (needs `configuracoes.read`), or the `AccessOperation` (its own actor, or
@@ -523,9 +523,9 @@ The cargo/usuario authorization coordinator (#559; design:
     `{ operationId, email, nome, senha, cargos, colaborador, isSuperUser }` →
     `{ uid, operationId, targetId }`, uid `access-<sha256(actor:operationId)>`.
     `senha` goes only to `auth.createUser`: never log `request.data`. The client SDK
-    gives up at 70 s by default, so call it with `{ timeout: 120_000 }`; otherwise a
-    slow creation surfaces as `deadline-exceeded`, with no `operationId`, while the
-    server keeps provisioning.
+    gives up at 70 s by default, so call it with `{ timeout: 130_000 }` (a margin past
+    the 120 s); otherwise a slow creation surfaces as `deadline-exceeded`, with no
+    `operationId`, while the server keeps provisioning.
   - ⚠️ **Transport.** The callable SDK sends an `undefined` value as `null` (the old
     `JSON.stringify` body dropped it), and a `.default()` fills only `undefined`. The
     client must therefore omit undefined keys, in the creation body and in `editar`'s
@@ -543,11 +543,17 @@ The cargo/usuario authorization coordinator (#559; design:
     refusals carry none: an invalid or EXPIRED token (`onCall` checks it before
     the handler, so only a revoked or disabled one reaches the detailed 401), a
     malformed request (`invalid-argument`), and anything unclassified (`internal`).
-    The client derives the status from the code and reads `code`/`operationId` as null.
+    Without `details`, the web client maps `internal` / `unavailable` /
+    `deadline-exceeded` to `AdminClientNetworkError` (the screen keeps its operation
+    id for a resend), and any other code to `AdminClientHttpError` with the status
+    derived from the code (else 500), `code` = the SDK's `functions/…` code and
+    `operationId` null (`apps/web/lib/admin/users.ts`).
   - **CORS.** `cors: adminOrigins()` = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
     origins only (an entry with `*`, a path, a trailing slash or uppercase is dropped
     with a warning, because `cors` reads a lone `*` as any origin), plus
-    `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`. Unset in a
+    `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`, which just keeps
+    the list non-empty: the emulator's `enableCors` debug feature reflects ANY origin
+    for a non-empty list, so no emulator run tests the allow-list. Unset in a
     deployed function ⇒ every browser origin is refused (the installed
     firebase-functions turns `[]` into "no CORS headers"; `accessApi.test.ts` drives
     a preflight through it). Read at module load, so a change needs a redeploy; how it
@@ -650,7 +656,7 @@ deploy config or `prepare-deploy.mjs`.
    `'default'`, overridable via `FIREBASE_DATABASE_ID` — never call `getFirestore()` without the
    id, or it targets the non-existent `(default)` database and every operation fails with
    `5 NOT_FOUND`. The emulator suite must read the same id (see the storage test's `getDb`). The
-   convention is repo-wide (apps/web, apps/integrations, apps/nfe, tools/test-fixtures,
+   convention is repo-wide (apps/web, apps/nfe, tools/test-fixtures,
    `.env.example`).
 
 ## Build notes
