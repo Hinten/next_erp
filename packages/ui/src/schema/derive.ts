@@ -6,11 +6,16 @@ interface Unwrapped {
   inner: ZodTypeAny;
   optional: boolean;
   nullable: boolean;
+  /** True when a `.default()` wrapper was found; its value is `defaultValue`. */
+  hasDefault: boolean;
+  defaultValue: unknown;
 }
 
 interface ZodInternalDef {
   type?: string;
   innerType?: ZodTypeAny;
+  /** Zod 4 `ZodDefault`: a getter that returns the declared default. */
+  defaultValue?: unknown;
   checks?: Array<{ _zod?: { def?: { check?: string; format?: string } } }>;
   entries?: Record<string, string | number>;
 }
@@ -24,6 +29,8 @@ function unwrap(type: ZodTypeAny): Unwrapped {
   let cur = type;
   let optional = false;
   let nullable = false;
+  let hasDefault = false;
+  let defaultValue: unknown = undefined;
   // Multiple levels of wrappers are possible (e.g. `.nullable().optional()`).
   for (let i = 0; i < 8; i += 1) {
     const def = defOf(cur);
@@ -38,12 +45,17 @@ function unwrap(type: ZodTypeAny): Unwrapped {
       continue;
     }
     if (def.type === 'default' && def.innerType) {
+      // The outermost `.default()` is the one a parse applies, so keep the first.
+      if (!hasDefault) {
+        hasDefault = true;
+        defaultValue = def.defaultValue;
+      }
       cur = def.innerType;
       continue;
     }
     break;
   }
-  return { inner: cur, optional, nullable };
+  return { inner: cur, optional, nullable, hasDefault, defaultValue };
 }
 
 function humanizeKey(key: string): string {
@@ -148,7 +160,7 @@ export function extractFieldsFromSchema<T extends ZodRawShape>(
   const out: FieldDescriptor[] = [];
   for (const key of Object.keys(shape)) {
     const raw = shape[key] as ZodTypeAny;
-    const { inner, optional, nullable } = unwrap(raw);
+    const { inner, optional, nullable, hasDefault, defaultValue } = unwrap(raw);
     // Description can live on either the wrapper or the inner type; check
     // the wrapper first since `.describe()` is usually chained last.
     const wrapDesc = parseZodDescription(raw);
@@ -164,6 +176,7 @@ export function extractFieldsFromSchema<T extends ZodRawShape>(
       enumValues: deriveEnumValues(inner),
       referenceCollection: kind === 'reference' ? desc.collection : undefined,
       dateUnit: kind === 'datetime' ? (desc.unit ?? 'ms') : undefined,
+      ...(hasDefault ? { defaultValue } : {}),
       zodType: inner,
     });
   }
@@ -181,7 +194,14 @@ export function extractFieldsFromSchema<T extends ZodRawShape>(
  *    present, equal to null")
  *  - object fields → a nested defaults object (recursion) so Mantine inputs
  *    inside the fieldset start controlled
- *  - boolean → `false`
+ *  - boolean → its declared `.default()` when that is a boolean, else `false`.
+ *    ⚠️ The declared default matters on EDIT too, not just on create:
+ *    `parseSoftRead` returns the RAW document when it fails the schema, so no
+ *    Zod default is applied and a field the document never stored falls through
+ *    to THIS value. A legacy Flutter produto has no `propagatePriceToChildren`
+ *    (`.default(true)`, and every server reader treats a missing value as
+ *    `true`), and a hardcoded `false` here made the editor show its price
+ *    propagation OFF, disagreeing with the server.
  *  - text-ish strings → `''` (Mantine inputs reject `undefined` controlled value)
  *  - everything else → left out; required-without-default surfaces a real
  *    validation error at submit, which is the intended behavior.
@@ -207,7 +227,7 @@ export function buildEmptyDefaults(descriptors: FieldDescriptor[]): Record<strin
     ) {
       out[d.key] = '';
     } else if (d.kind === 'boolean') {
-      out[d.key] = false;
+      out[d.key] = typeof d.defaultValue === 'boolean' ? d.defaultValue : false;
     }
   }
   return out;

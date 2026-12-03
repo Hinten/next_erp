@@ -489,7 +489,9 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
 
 ## Key fixed decisions
 
-- Firebase backend stays. Node >= 22. Zod is the schema source of truth.
+- Firebase backend stays. **Node 24 everywhere**, named by `.nvmrc` and
+  guarded by `node-runtime-unified.test.js`; App Hosting's runtime is a backend
+  setting, recorded in ADR 0013 Phase 3 step 2. Zod is the schema source of truth.
 - **firebase-admin and firebase-functions are pinned EXACT — `14.5.0` and
   `7.4.0` — in the catalog AND in all nine deploy-artifact manifests, and do not
   lower either below admin v14 / functions 7.3.0.** `apps/functions` needs the v8
@@ -675,10 +677,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   line of app code was built. Nothing in the repo had changed, and nothing
   changes when it heals: the coin flip belongs to pnpm's publish schedule.
   Guarded by `packages/config-eslint/rules/apphosting-pnpm-pinned.test.js`.
-  ⚠️ `engines.node` deliberately stays a **range** — pnpm hard-fails an install
-  outright (`ERR_PNPM_UNSUPPORTED_ENGINE`) when the running version does not
-  satisfy `engines`, and the deployed runtime comes from
-  `GOOGLE_RUNTIME_VERSION` (24.19.0 today), not from that field.
+  ⚠️ `engines.node` stays a **range** (`>=24`): pnpm refuses an install
+  (`ERR_PNPM_UNSUPPORTED_ENGINE`) on any Node that does not satisfy it.
 - **Turbo is the only test aggregator — there is no root vitest config.** Each
   workspace owns a `vitest.config.ts` and a `test` script; `pnpm test`
   (= `turbo run test`) fans out across them with caching, and `ci.yml` filters

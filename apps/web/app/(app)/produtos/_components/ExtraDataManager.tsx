@@ -1,8 +1,11 @@
 'use client';
 
 import { useEffect, useMemo } from 'react';
+import { useFormContext } from 'react-hook-form';
 import {
   Fieldset,
+  Group,
+  Loader,
   NumberInput,
   Select,
   Stack,
@@ -97,6 +100,7 @@ export function ExtraDataManager({
   );
   const snap = useDocSnapshot(docRef);
   const documents = useObjectViewTransactionDocuments();
+  const resetField = useFormContext()?.resetField;
 
   // Seed once from server truth; subsequent snapshots cannot rebase pending
   // edits or undo a reload/restore. Absence stays null until an operator edits.
@@ -116,7 +120,9 @@ export function ExtraDataManager({
     if (value != null) return;
     const initial = snap.data ? produtoExtraDataSchema.parse(snap.data.data) : null;
     documents?.seedFormField('extraData', initial);
-    if (initial) onChange(initial);
+    // Set the saved data as this field's default so loading keeps the form pristine.
+    if (resetField) resetField('extraData', { defaultValue: initial });
+    else if (initial) onChange(initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     produtoId,
@@ -129,15 +135,22 @@ export function ExtraDataManager({
     value,
   ]);
 
-  disabled =
-    disabled ||
-    Boolean(documents && produtoId && docRef && documents.getBaseline(docRef.path) === undefined);
   if (snap.error)
     return (
       <Text c="red" size="sm">
         Falha ao carregar descrição: {snap.error.message}
       </Text>
     );
+  if (documents && docRef && documents.getBaseline(docRef.path) === undefined)
+    return (
+      <Group justify="center" py="md" role="status">
+        <Loader size="sm" aria-hidden="true" />
+        <Text c="dimmed" size="sm">
+          Carregando descrição…
+        </Text>
+      </Group>
+    );
+
   const v = value ?? EMPTY_EXTRA_DATA;
   const gmd = v.googleMerchantData ?? EMPTY_GOOGLE_MERCHANT;
   const tree = (errorTree ?? {}) as ExtraDataErrorTree;

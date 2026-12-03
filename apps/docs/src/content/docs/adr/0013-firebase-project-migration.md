@@ -107,7 +107,9 @@ This is an **open decision**, tracked in issue #1115, and it blocks Phase 0 step
 Nothing below is a choice already made — it is the groundwork so the choice can be
 made quickly and once. The location of a Firestore database cannot be changed after
 creation, and an App Hosting backend's region is fixed when the backend is created,
-so this is one of the few items in this ADR with no second attempt.
+so this is one of the few items in this ADR with no second attempt. (The backend's
+Node runtime is also chosen at creation, but that one can be changed later; see
+Phase 3 step 2.)
 
 ⚠️ **Nothing in the codebase may pre-empt it.** No `build.mjs` default, `.env*`
 example, `apphosting.yaml` or workflow moves to a candidate region before #1115 is
@@ -290,12 +292,21 @@ region at deploy time.
    these per project, so without them every existing password stops working.
    UIDs are preserved, which is not optional — Firestore documents and the
    permission claims both key off them. Re-mint custom claims afterwards.
-4. **Rewrite the stored download URLs.** A one-time `tools/migrations` script,
-   following that package's contract. Download URLs bake the bucket name in:
-   `firebaseDownloadUrl()` in `packages/schemas/src/storage/storagePaths.ts`
-   builds `https://firebasestorage.googleapis.com/v0/b/<bucket>/o/…`, and the
-   result is persisted — `arquivos.url`, and `conversa`'s `anexo_url`,
-   `image_url`, `video_url`, `thumbnail_url`.
+4. **Rewrite the stored download URLs.** It runs after step 2's final transfer
+   pass, and **before** `storage.rules` is published:
+   `migrate:arquivo-url-bucket --bucket <project>.firebasestorage.app`
+   (runbook `tools/migrations/arquivo-url-bucket.README.md`).
+   - **What it rewrites.** Each `arquivos.url` becomes
+     `firebaseDownloadUrl(bucket, object, token)`, the shape every upload in this
+     app stores.
+   - **The legacy URL needs more than a bucket swap.** It never carried a token:
+     the Flutter upload helper dropped `&token=`, and legacy rendered through
+     `getDownloadURL()` instead. So the token comes from the object's
+     `firebaseStorageDownloadTokens` metadata. About 22% of the objects have none
+     (the server-written `resize*px` derivatives), and the script mints one for each.
+   - **Measured on the 2026-11 rehearsal copy,** no other persisted field holds a
+     Storage URL. `mensagem.anexo_url` and both `urlAvatar` fields were empty, and
+     the `referral.*_url` fields are Meta ad URLs.
    ⚠️ The new project's default bucket is `<project>.firebasestorage.app`, **not**
    `<project>.appspot.com` — so the `.appspot.com` fallback still sitting at the
    BOTTOM of `resolveStorageBucketName()` names a bucket that does not exist here.
@@ -324,6 +335,17 @@ The order is load-bearing.
    are inlined by Next at build time, so this is a rebuild, not an env swap.
    `turbo.json`'s `globalEnv` lists them and should bust the cache; confirm it
    did rather than assuming.
+   ⚠️ **Create each backend on `nodejs24`**:
+   `firebase apphosting:backends:create … --runtime nodejs24`, or pick Node.js
+   24 in the console. Never the versionless `nodejs` ("Not specified"): it
+   switches off automatic base image updates and leaves the Node version to
+   whatever the buildpack resolves. `apphosting.yaml` has no runtime field, so
+   this line is the only place the repo records it, and `.nvmrc`, every
+   `setup-node` step and every functions `runtime` say the same major
+   (`packages/config-eslint/rules/node-runtime-unified.test.js` checks all of
+   them, this line included). Unlike the region, the runtime can be changed
+   later in the backend's Settings tab. The functions in step 1 need nothing
+   extra: each `firebase.<codebase>.deploy.json` already says `nodejs24`.
 3. **Storage CORS.** `cors.json` carries localhost origins only today.
 4. **Re-register webhook and OAuth URLs** with each provider — or repoint DNS, if
    Phase 0 step 7 landed.

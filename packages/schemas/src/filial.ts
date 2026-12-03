@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { validateCNPJ } from '@delfrance/core/documents';
-import { millisSinceEpoch } from './shared/datetime';
+import { dataCivilSchema, millisSinceEpoch } from './shared/datetime';
 import type { CollectionMetadata } from './types';
 import { enderecoSchema } from './endereco';
 import { certificadoFilialInfoSchema } from './certificadoFilial';
@@ -73,6 +73,27 @@ export const filialSchema = z.object({
     .default(null)
     .describe(
       '{"label":"Inscrição SUFRAMA","hint":"Só para filial na Zona Franca de Manaus ou em Área de Livre Comércio (NF-e da Reforma Tributária)"}',
+    ),
+  // #1562 — the COMPANY's start of activity, which decides whether the
+  // Simples Nacional apuração uses the proportional RBT12 (CGSN 140 art. 24)
+  // in its first twelve months. RBT12 belongs to the legal entity, so this is
+  // the matriz's data de abertura and every filial of one CNPJ root carries the
+  // same value; the runner folds them per root with `resolverInicioAtividade`,
+  // and a root whose filiais disagree keeps the general rule.
+  //
+  // ⚠️ A civil `YYYY-MM-DD`, never an epoch: a ms value at UTC midnight is the
+  // previous day in São Paulo, and for a company opened on the 1st that is the
+  // previous MONTH — a whole month off on a month-keyed rule.
+  //
+  // `.nullable().default(null)`: the legacy corpus has no such field (nothing
+  // in `.old` ever recorded it), so every imported filial reads null — the
+  // general rule, today's behaviour — until the
+  // `filial-inicio-atividade` migration fills it in the cutover window.
+  inicioAtividade: dataCivilSchema
+    .nullable()
+    .default(null)
+    .describe(
+      '{"label":"Início de atividade da empresa","hint":"Data de abertura da MATRIZ no cartão CNPJ — a mesma em todas as filiais da mesma raiz. Nos 12 primeiros meses o Simples Nacional usa a RBT12 proporcional (Resolução CGSN 140, art. 24)."}',
     ),
   sede: enderecoSchema.describe('Endereço sede'),
   // Public A1 cert metadata, managed by the cert upload endpoint (apps/nfe),

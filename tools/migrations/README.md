@@ -7,9 +7,9 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Twenty-three dated subfolders live under `src/` today — eighteen that write
+Thirty-three dated subfolders live under `src/` today — twenty-seven that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
-`audit.ts`) and five read-only audits (`audit.ts` alone). Most
+`audit.ts`) and six read-only audits (`audit.ts` alone). Most
 carry a runbook beside this file — `telefone-e164.README.md`,
 `historico-estoque-v2.README.md`, and so on — with the reasoning, the target
 ordering and the verification for that one job. This file is only the contract
@@ -24,6 +24,18 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `2026-10-li-int-frete` and `2026-10-amazon-int-frete`, each a thin
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
 (`executar.ts`), so the STOP verdict exists once.
+
+Two one-time Mercado Livre tools follow this contract from OUTSIDE this
+package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
+`reparo:uptin` (#2094, runbook `apps/mercado-livre/lib/marketplace/reparo-uptin/README.md`).
+They need the app's token refresh, its link rules and its in-process stock push,
+none of which this package can import. `reparo:uptin` keeps the whole
+contract: `--project` matched against the service account
+(`getAdminFirestoreDoProjeto` in the app's `lib/firebase/admin.ts`), dry-run by
+default, JSONL evidence in the app's `out/`, and a pure planner with tests.
+⚠️ `backfill:int-frete` predates that helper and only pins
+`FIREBASE_PROJECT_ID`, so a service account of another project with access to
+the target would still pass it.
 
 ## The contract
 
@@ -97,6 +109,15 @@ than hand-rolling a pool:
 - `BatchWriter.commitAtomic(build)` — one unit's writes in a batch of its own
   (0..500 ops, refused otherwise), for per-unit atomicity under concurrency.
   Never mix it with the shared buffered batch for the same documents.
+
+- `aplicarAdicoesNaAncora` (`src/ancora/aplicarAdicoes.ts`) — the `--apply` leg
+  of an `integracoesComProduto` anchor census: one guarded, read-derived add per
+  planned (produto, conta), bound by the census to the core's
+  `adicionarContaSeViva` and its channel's survivor read. It carries the abort
+  contract both runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so a third census reuses it rather than copying it
+  ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
 
 Keep `limite` modest (≈16): the target is a freshly imported database walked in
 key order, so adjacent writes land on one unsplit range (Firestore's 500/50/5

@@ -42,7 +42,11 @@ import {
   swapAnchorForProc,
 } from '../orchestrator/audit';
 import { loadNfeConfigForEmission } from '../orchestrator/bundle';
-import { reconcileCartaCorrecaoVinculo } from '../orchestrator/carta-correcao';
+import {
+  reconcileCartaCorrecaoVinculo,
+  retomarCartaCorrecaoOrfa,
+} from '../orchestrator/carta-correcao';
+import { reservaOrfa } from '../orchestrator/carta-correcao-reserva';
 import { transmitirPosEpec } from '../orchestrator/epec';
 import { descreverFalhaConhecida } from '../orchestrator/falhas';
 import type { BloqueioConsSit, DisjuntorConsSit } from '../orchestrator/lote-sem-protocolo';
@@ -120,11 +124,17 @@ function isDue(data: PendingDoc, now: Date, timeoutMs: number): boolean {
  * idempotent `reconcileCartaCorrecaoVinculo` the task uses — restoring the
  * dual-mechanism (task + sweep) symmetry the lote path already has.
  *
+ * It also recovers an ORPHANED sequence reservation (`aguardandoEnvio`, #1676):
+ * a CC-e whose send died with its request. Once `reservaOrfa` says its request
+ * is certainly over, `retomarCartaCorrecaoOrfa` takes it over and sends it again
+ * at its OWN sequence (or, after a 573, re-reads the consSit only); a fresh one
+ * counts as still pending.
+ *
  * Like the lote path, it does NOT re-enqueue a task: the cron's own cadence,
- * gated by each record's refreshed `proximaConsultaEm`, is the recovery. The
- * estado filter is server-side (a single-field group query — no index needed on
- * Firestore Enterprise); the due-gate is applied in code so the sweep never
- * preempts a healthy task.
+ * gated by each record's refreshed `proximaConsultaEm` (or the reservation's
+ * stamp), is the recovery. The estado filter is server-side, over the declared
+ * `cartacorrecao.estado` COLLECTION_GROUP index; the due-gate is applied in code
+ * so the sweep never preempts a healthy task or a live send.
  */
 export async function sweepCartasCorrecaoPendentes(args: {
   fs: Firestore;
@@ -137,7 +147,10 @@ export async function sweepCartasCorrecaoPendentes(args: {
 
   const snap = await cartaCorrecaoCollection
     .groupQuery(fs)
-    .where('estado', '==', ESTADO_ENVI_NFE_MSG.aguardandoVinculo)
+    .where('estado', 'in', [
+      ESTADO_ENVI_NFE_MSG.aguardandoVinculo,
+      ESTADO_ENVI_NFE_MSG.aguardandoEnvio,
+    ])
     .limit(batchSize)
     .get();
 
@@ -149,24 +162,44 @@ export async function sweepCartasCorrecaoPendentes(args: {
   for (const doc of snap.docs) {
     scanned++;
     const data = doc.data() as CartaCorrecao;
+    const emEnvio = data.estado === ESTADO_ENVI_NFE_MSG.aguardandoEnvio;
 
-    // Due-gate: respect a future `proximaConsultaEm` (the task's pacing) so the
-    // backstop never re-checks ahead of schedule. A null pacing (a stranded
-    // record whose schedule was lost) is treated as due so it still recovers.
-    if (data.proximaConsultaEm != null && data.proximaConsultaEm > nowMicros) {
+    // Due-gate. A reservation is due once orphaned — its request certainly over
+    // (ms stamp, `coerceToMillis` — never `Date.parse`, #1653). A 136 respects a
+    // future `proximaConsultaEm` (the task's pacing) so the backstop never
+    // re-checks ahead of schedule; a null pacing (a stranded record whose
+    // schedule was lost) is treated as due so it still recovers.
+    const due = emEnvio
+      ? reservaOrfa(data, now.getTime())
+      : data.proximaConsultaEm == null || data.proximaConsultaEm <= nowMicros;
+    if (!due) {
       stillPending++;
       continue;
     }
 
     // Reconstruct the task payload from the doc path
     // (pedidos/{pedidoId}/nfev4/{nfeId}/cartacorrecao/{cceId}). The filial is
-    // resolved inside reconcileCartaCorrecaoVinculo from the NF-e doc, so no
-    // filialId is needed here.
+    // resolved inside the orchestrator from the NF-e doc, so no filialId is
+    // needed here.
     const cceId = doc.ref.id;
     const nfeId = doc.ref.parent.parent?.id;
     const pedidoId = doc.ref.parent.parent?.parent.parent?.id;
     if (!nfeId || !pedidoId) {
       errors.push({ chave: null, error: `${doc.ref.path}: malformed cartacorrecao path` });
+      continue;
+    }
+
+    if (emEnvio) {
+      try {
+        const retomada = await retomarCartaCorrecaoOrfa(fs, baseRt, { pedidoId, nfeId, cceId });
+        if (retomada.stillPending) stillPending++;
+        else recovered++;
+      } catch (e) {
+        // Rule 6: only a known failure class is recorded; a bug aborts the run.
+        const falha = descreverFalhaConhecida(e);
+        if (falha == null) throw e;
+        errors.push({ chave: null, error: `${doc.ref.path}: ${falha.mensagem}` });
+      }
       continue;
     }
 

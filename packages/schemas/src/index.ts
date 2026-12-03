@@ -20,7 +20,7 @@ export { RECENCY_SORT } from './types';
 
 export { ALL_DOMAINS } from './registry';
 
-export { millisSinceEpoch, microsSinceEpoch } from './shared/datetime';
+export { dataCivilSchema, millisSinceEpoch, microsSinceEpoch } from './shared/datetime';
 
 // Firestore TTL policies: the one Timestamp-typed field, its retention per
 // writer, and the registry `firestore.indexes.json` must match.
@@ -414,6 +414,7 @@ export {
   tokenDuravel,
   tokenDuravelSchema,
   tokenDuravelMeta,
+  TOKEN_DURAVEL_DOC_ID_ATUAL,
   // `credenciaisWhatsapp` mirrors `credenciaisIntegracao`: admin-only,
   // default-deny WhatsApp permanent-token store — not a DomainSchema, not in
   // ALL_DOMAINS; only its schema/meta/type are public.
@@ -1423,6 +1424,12 @@ export {
   cartaCorrecaoMeta,
   type CartaCorrecao,
 } from './cartaCorrecao';
+export {
+  NSEQ_EVENTO_CCE_MAX,
+  ocupaSequencia,
+  proximaSequenciaCce,
+  sequenciaCce,
+} from './cartaCorrecaoSequencia';
 
 export {
   impostoProduto,

@@ -5,7 +5,7 @@
     {
       "source": ".deploy/functions",
       "codebase": "storage",
-      "runtime": "nodejs22",
+      "runtime": "nodejs24",
       "predeploy": [
         "node tools/deploy-env/preflight.mjs storage",
         "node apps/functions/scripts/prepare-deploy.mjs"

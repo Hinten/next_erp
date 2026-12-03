@@ -552,23 +552,32 @@ describe('skusParecidosNaLojaLi — the store-side near duplicates', () => {
     expect(decidir([linha('ß'), linha('SS')])).toEqual(['SS', 'ß']);
   });
 
-  it('on ASCII the fold is exact: two rows collide only when non-empty, trimmed and case-folded they are equal', () => {
-    const alfabeto = ['a', 'A', 'b', ' ', '-'];
-    const curtos = alfabeto.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
-    const skus = curtos.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
-    const dobrado = (s: string): string => s.trim().toLowerCase();
-    const unicos = [...new Set(skus)];
-    expect(unicos.length).toBeGreaterThan(100);
-    for (const a of unicos) {
-      for (const b of unicos) {
-        if (a === b) continue;
-        const colidem = skusParecidosNaLojaLi([linha(a), linha(b)]).size > 0;
-        expect(colidem, JSON.stringify([a, b])).toBe(
-          dobrado(a) !== '' && dobrado(a) === dobrado(b),
-        );
+  // ⚠️ ~24 000 ordered pairs, each a call and an assertion: under 0.2 s alone locally, but past
+  // the 5-second default on a loaded CI runner (5.7 s; it timed out on main, 2026-12-02), so it
+  // gets the repo's explicit budget for an exhaustive test rather than a smaller alphabet.
+  it(
+    'on ASCII the fold is exact: two rows collide only when non-empty, trimmed and case-folded they are equal',
+    {
+      timeout: 30_000,
+    },
+    () => {
+      const alfabeto = ['a', 'A', 'b', ' ', '-'];
+      const curtos = alfabeto.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
+      const skus = curtos.flatMap((x) => [x, ...alfabeto.map((y) => x + y)]);
+      const dobrado = (s: string): string => s.trim().toLowerCase();
+      const unicos = [...new Set(skus)];
+      expect(unicos.length).toBeGreaterThan(100);
+      for (const a of unicos) {
+        for (const b of unicos) {
+          if (a === b) continue;
+          const colidem = skusParecidosNaLojaLi([linha(a), linha(b)]).size > 0;
+          expect(colidem, JSON.stringify([a, b])).toBe(
+            dobrado(a) !== '' && dobrado(a) === dobrado(b),
+          );
+        }
       }
-    }
-  });
+    },
+  );
 
   it('only the rows that collide are returned, whatever else the snapshot holds', () => {
     expect(decidir([linha('A'), linha('a'), linha('b'), simples('C')])).toEqual(['A', 'a']);

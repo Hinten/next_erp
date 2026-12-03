@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 import {
   CODIGO_ERRO_AMAZON,
+  CODIGO_ERRO_PRECO_AMAZON,
   type RespostaInicioOAuthAmazon,
   type StatusContaAmazon,
 } from '@delfrance/schemas';
@@ -39,6 +40,12 @@ import { warmRoutes } from './helpers/warmup';
  * — the real routes, the state store and the callback are covered by the
  * backend's offline tests.
  *
+ * Every conta page also mounts the price section, which reads the conta's price
+ * run on mount. Its routes are stubbed for EVERY case
+ * ({@link instalarStubPrecosAmazon}): the status answers "no run", and any other
+ * price call — a start, a cancel, a manual push — is recorded and asserted
+ * absent after the case, so no case can start a price run by accident.
+ *
  * ⚠️ No case may ever reach Amazon (master plan D11). The stubbed start answers
  * a consent URL on a LOCAL dummy path that the stubs serve themselves, so the
  * "navigation to the consent page" lands on this app's own origin; and, as a
@@ -51,6 +58,15 @@ import { warmRoutes } from './helpers/warmup';
 
 /** Every conta route hangs off this path, whatever host `NEXT_PUBLIC_AMAZON_URL` points the build at. */
 const CONTA_PATH = '/api/marketplace/amazon/conta/';
+
+/** The conta's price run (its start, `/status` and `/cancelar`), whatever host the build points at. */
+const ATUALIZACAO_PRECOS_PATH = '/api/marketplace/amazon/atualizar-precos';
+
+/** The run's status read — the one price call a conta page makes on its own. */
+const STATUS_ATUALIZACAO_PRECOS_PATH = `${ATUALIZACAO_PRECOS_PATH}/status`;
+
+/** The manual price push (the `/produtos` dialog's route), covered by the same stub. */
+const ENVIO_PRECOS_PATH = '/api/marketplace/amazon/enviar-precos';
 
 /** The dummy consent page the stubbed start points at — on the app's own origin, served by the stub. */
 const CONSENTIMENTO_LOCAL = '/__e2e__/consentimento-amazon';
@@ -94,6 +110,13 @@ interface StubsAmazon {
   readonly inesperadas: ChamadaAmazon[];
   /** Every navigation that reached the local dummy consent page. */
   readonly consentimento: string[];
+}
+
+interface StubPrecosAmazon {
+  /** Every price-run status GET the stub answered with "no run", in order. */
+  readonly status: ChamadaAmazon[];
+  /** Any other call to a price route — each answered 409. */
+  readonly inesperadas: ChamadaAmazon[];
 }
 
 interface OpcoesStubsAmazon {
@@ -140,6 +163,49 @@ async function instalarCintoAmazon(page: Page): Promise<string[]> {
     (route) => route.abort(),
   );
   return amazon;
+}
+
+/**
+ * The price stub, for one page, installed for EVERY case: the conta page's price
+ * section reads its run's status on mount, and every status GET answers the
+ * coded 404 "no run" — the section's empty state, the same in every case. Any
+ * OTHER call to a price route is recorded and answered 409; the caller asserts
+ * the record EMPTY, so a click that started, cancelled or pushed prices fails
+ * the case instead of passing quietly. The status GETs it answered are recorded
+ * too, so a case can prove the stub — not some backend — is what answers (an
+ * empty `inesperadas` alone would also hold if the predicate stopped matching).
+ * MUST run BEFORE `page.goto`.
+ */
+async function instalarStubPrecosAmazon(page: Page): Promise<StubPrecosAmazon> {
+  const stub: StubPrecosAmazon = { status: [], inesperadas: [] };
+  await page.route(
+    (url) => url.pathname.startsWith(ATUALIZACAO_PRECOS_PATH) || url.pathname === ENVIO_PRECOS_PATH,
+    async (route) => {
+      const chamada = await chamadaDe(route);
+      const json = (status: number, corpo: unknown) =>
+        route.fulfill({
+          status,
+          contentType: 'application/json',
+          headers: { 'Cache-Control': 'no-store' },
+          body: JSON.stringify(corpo),
+        });
+
+      if (chamada.method === 'GET' && chamada.pathname === STATUS_ATUALIZACAO_PRECOS_PATH) {
+        stub.status.push(chamada);
+        return json(404, {
+          error: 'Nenhuma atualização de preços encontrada para esta conta.',
+          code: CODIGO_ERRO_PRECO_AMAZON.EXECUCAO_NAO_ENCONTRADA,
+        });
+      }
+      stub.inesperadas.push(chamada);
+      console.warn('[e2e amazon] chamada de preço inesperada ao backend', {
+        method: chamada.method,
+        pathname: chamada.pathname,
+      });
+      return json(409, { error: 'Chamada inesperada (stub do e2e).', code: 'E2E_INESPERADA' });
+    },
+  );
+  return stub;
 }
 
 /**
@@ -249,15 +315,19 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
   let sellingPartnerId = '';
   // The D11 belt's record for the running case (see `instalarCintoAmazon`).
   let requisicoesAmazon: string[] = [];
+  // The price stub's records for the running case (see `instalarStubPrecosAmazon`).
+  let stubPrecos: StubPrecosAmazon = { status: [], inesperadas: [] };
 
   // Every case, not only the panel ones: each conta page mounts the live
-  // panel, whose button a future CRUD case could click.
+  // panel and the price section, whose buttons a future CRUD case could click.
   test.beforeEach(async ({ page }) => {
     requisicoesAmazon = await instalarCintoAmazon(page);
+    stubPrecos = await instalarStubPrecosAmazon(page);
   });
 
   test.afterEach(() => {
     expect(requisicoesAmazon).toEqual([]);
+    expect(stubPrecos.inesperadas).toEqual([]);
   });
 
   test.beforeAll(async ({ browser }) => {
@@ -295,10 +365,15 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
     await expectRowHidden(page, `${outroPrefix}-001`);
   });
 
-  test('says honestly that the channel only registers and connects the conta', async ({ page }) => {
+  test('says that nothing syncs automatically and points to the conta page for the price update', async ({
+    page,
+  }) => {
     await page.goto('/canais/amazon');
     await expect(page.getByText('O que esta tela faz hoje')).toBeVisible();
     await expect(page.getByText('nada é sincronizado', { exact: false })).toBeVisible();
+    await expect(
+      page.getByText('a atualização de preços da conta', { exact: false }),
+    ).toBeVisible();
   });
 
   test('navigates to the new-conta page', async ({ page }) => {
@@ -341,6 +416,20 @@ test.describe.serial('Canais Amazon e2e — TableView / ObjectView', () => {
     await page.getByRole('row', { name: new RegExp(row(2)) }).click();
     await page.waitForURL(/\/canais\/amazon\/[^/]+$/, { timeout: 10_000 });
     await expect(page.getByLabel('Nome', { exact: true })).toHaveValue(row(2));
+  });
+
+  test('the conta page reads its price run on its own and shows the empty state the stub answered', async ({
+    page,
+  }) => {
+    await page.goto(`/canais/amazon/${contaComVendedorId}`);
+    const secao = page.getByRole('region', { name: 'Atualização de preços na Amazon' });
+    await expect(
+      secao.getByText('Nenhuma atualização de preços registrada para esta conta.'),
+    ).toBeVisible({ timeout: 15_000 });
+    // The stub, not some backend, answered the section's own (authenticated) read.
+    expect(stubPrecos.status.length).toBeGreaterThan(0);
+    expect(stubPrecos.status[0]?.authorization).toMatch(/^Bearer /);
+    await expect(secao.getByRole('button', { name: 'Atualizar preços' })).toBeEnabled();
   });
 
   test('shows selling_partner_id read-only, with the seller the conta is bound to', async ({

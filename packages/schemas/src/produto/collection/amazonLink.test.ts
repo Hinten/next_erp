@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   CAMPOS_INDICE_VINCULO_AMAZON,
+  CAMPOS_VINCULO_ANCORA_AMAZON,
+  contaDoLinkAmazon,
+  vinculoAmazonConta,
   MAX_PROBLEMAS_ENVIO_ESTOQUE_AMAZON,
   RESULTADO_ENVIO_ESTOQUE_AMAZON,
   VIA_ENVIO_ESTOQUE_AMAZON,
@@ -17,6 +20,7 @@ import {
 import { z } from 'zod';
 import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
 import { faixaPrecoAmazonSchema } from '../../precoAmazon';
+import { contaIdFromRef } from '../../shared/outerRef';
 
 describe('produtoAmazonLinkSchema', () => {
   it('parses a legacy-shaped ProdutoAmazon fixture doc', () => {
@@ -612,5 +616,223 @@ describe('★ step 13: envioPrecoAmazon — the last price outcome, from the sam
       produtoAmazonLinkSchema.partial().safeParse({ envioPrecoAmazon: { ...FEED, oferta: OFERTA } })
         .success,
     ).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*        ★ step 9b: the integracoesComProduto anchor's two readers            */
+/* -------------------------------------------------------------------------- */
+
+describe('★ step 9b: contaDoLinkAmazon — the anchor’s conta reader (contaAmazonOuterRef, nothing else)', () => {
+  /** A seller SKU, so every body below would count: only the conta field varies. */
+  const SKU = 'SKU-ANCORA-1';
+
+  it.each([
+    ['the canonical form', 'documents/integracao/C1'],
+    ['the bare form', 'integracao/C1'],
+  ])('EQUAL: %s reads as C1', (_r, ref) => {
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: ref, sku: SKU })).toBe('C1');
+  });
+
+  // The backends compare the two canonical forms EXACTLY (`skusDaConta`), so these reach no
+  // send: listing the conta for them is over-inclusion, the visible direction, pinned as such.
+  it.each([
+    ['a leading slash', '/documents/integracao/C1'],
+    ['a trailing slash', 'integracao/C1/'],
+    ['doubled slashes', 'documents//integracao//C1'],
+    ['a nested ref', 'produtos/P/integracao/C1'],
+  ])('EQUAL, documented over-inclusion: %s reads as C1', (_r, ref) => {
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: ref, sku: SKU })).toBe('C1');
+  });
+
+  it('⚠️ NEAR-MISS: another conta’s ref reads as THAT conta — never C1, and never case-folded', () => {
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: 'documents/integracao/C2', sku: SKU })).toBe(
+      'C2',
+    );
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: 'documents/integracao/c1', sku: SKU })).toBe(
+      'c1',
+    );
+  });
+
+  it.each([
+    ['another collection’s ref', 'documents/produtos/C1'],
+    ['a bare id (not a ref)', 'C1'],
+    ['an empty string', ''],
+    ['null', null],
+    ['a number', 42],
+    ['an object', { caminho: 'integracao/C1' }],
+    ['the ref inside an array', ['integracao/C1']],
+    ['a leading space (never trimmed)', ' documents/integracao/C1'],
+    ['the collection segment in another case', 'documents/Integracao/C1'],
+    ['the collection segment upper-cased', 'integracao/C1'.toUpperCase()],
+  ])('⚠️ NEAR-MISS: %s reads null — never C1', (_r, ref) => {
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: ref, sku: SKU })).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: a trailing space stays in the id — C1 followed by a space, never C1', () => {
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: 'integracao/C1 ', sku: SKU })).toBe('C1 ');
+  });
+
+  it('⛔ folds EXACTLY what the shared ref reader folds: no trim, no case fold, nothing of its own', () => {
+    // The anchor's fold scope is `contaIdFromRef`'s, over this one field: a fold added here alone
+    // (a trim, a case fold) would make the anchor list a conta the shared reader does not name.
+    const brutos: unknown[] = [
+      'documents/integracao/C1',
+      'integracao/C1',
+      '/documents/integracao/C1',
+      'documents//integracao//C1',
+      'produtos/P/integracao/C1',
+      ' documents/integracao/C1',
+      'documents/integracao/C1 ',
+      ' integracao/C1 ',
+      '\tintegracao/C1\n',
+      'documents/Integracao/C1',
+      'documents/INTEGRACAO/C1',
+      'INTEGRACAO/C1',
+      'documents/integracao/c1',
+      'documents/integracao/ C1',
+      'documents/produtos/C1',
+      'C1',
+      '',
+      null,
+      undefined,
+      42,
+      ['integracao/C1'],
+      { caminho: 'integracao/C1' },
+    ];
+    for (const bruto of brutos) {
+      expect(contaDoLinkAmazon({ contaAmazonOuterRef: bruto, sku: SKU }), String(bruto)).toBe(
+        contaIdFromRef(bruto),
+      );
+    }
+    // ÂNCORA: the table holds refs that read a conta and refs that read none.
+    expect(brutos.filter((b) => contaIdFromRef(b) !== null).length).toBeGreaterThanOrEqual(5);
+    expect(brutos.filter((b) => contaIdFromRef(b) === null).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it.each([
+    ['contaOuterRef'],
+    ['contaProdutoShopeeOuterRef'],
+    ['contaLojaIntegrada'],
+    ['contaAmazonContaFreteAmazonOuterRef'],
+  ])('⚠️ NEAR-MISS: a doc carrying ONLY %s (another field) reads null', (campo) => {
+    // The copy-paste trap: one identifier apart, it compiles, and the trigger goes silent.
+    expect(contaDoLinkAmazon({ [campo]: 'integracao/C1', sku: SKU })).toBeNull();
+    // ÂNCORA: the same body under the right field does read C1.
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: 'integracao/C1', sku: SKU })).toBe('C1');
+  });
+
+  it('reads the conta whatever the link’s counting state — counting is vinculoAmazonConta’s', () => {
+    expect(contaDoLinkAmazon({ contaAmazonOuterRef: 'documents/integracao/C1', sku: '' })).toBe(
+      'C1',
+    );
+  });
+
+  it('⛔ a raw document never makes it throw', () => {
+    for (const v of [null, undefined, 0, '', [], {}, 'x', true]) {
+      expect(() => contaDoLinkAmazon({ contaAmazonOuterRef: v })).not.toThrow();
+    }
+    expect(() => contaDoLinkAmazon({})).not.toThrow();
+  });
+});
+
+/** The counts tables: every link below carries a readable conta ref. */
+const REF_C1 = { contaAmazonOuterRef: 'documents/integracao/C1' };
+
+const CONTAM: [string, Record<string, unknown>][] = [
+  ['a plain seller SKU', { ...REF_C1, sku: 'X' }],
+  ['asin null', { ...REF_C1, sku: 'X', asin: null }],
+  [
+    'every status field null or empty',
+    { ...REF_C1, sku: 'X', asin: null, listingStatus: [], issues: null, submitStatus: null },
+  ],
+  ['submitStatus INVALID', { ...REF_C1, sku: 'X', submitStatus: 'INVALID' }],
+  ['listingStatus BUYABLE', { ...REF_C1, sku: 'X', listingStatus: ['BUYABLE'] }],
+  ['no marketplace', { ...REF_C1, sku: 'X', marketplaceIds: [] }],
+  [
+    'the stock and price outcomes set',
+    {
+      ...REF_C1,
+      sku: 'X',
+      envioEstoqueAmazon: { resultado: 'aceito' },
+      envioPrecoAmazon: { resultado: 'incerto' },
+    },
+  ],
+  [
+    'a passthrough parent ref',
+    { ...REF_C1, sku: 'X', produtoAmazonPaiOuterRef: 'documents/produtos/P/prodAmazon/L' },
+  ],
+  ['a sku of one space (the backends reach it too)', { ...REF_C1, sku: ' ' }],
+  ['a sku that looks like a path', { ...REF_C1, sku: 'a/b' }],
+];
+
+const NAO_CONTAM: [string, Record<string, unknown>][] = [
+  ['an empty sku', { ...REF_C1, sku: '' }],
+  ['no sku', { ...REF_C1 }],
+  ['a null sku', { ...REF_C1, sku: null }],
+  ['a numeric sku', { ...REF_C1, sku: 123 }],
+  ['a sku in an array', { ...REF_C1, sku: ['X'] }],
+];
+
+describe('★ step 9b: vinculoAmazonConta — the anchor’s counts predicate', () => {
+  it.each(CONTAM)('EQUAL: %s counts', (_r, link) => {
+    expect(vinculoAmazonConta(link)).toBe(true);
+  });
+
+  it.each(NAO_CONTAM)('⚠️ NEAR-MISS: %s does not count', (_r, link) => {
+    expect(vinculoAmazonConta(link)).toBe(false);
+  });
+
+  it.each([
+    ['null', null],
+    ['an array', [{ sku: 'X' }]],
+    ['a string', 'X'],
+  ])('⚠️ NEAR-MISS: %s as the doc does not count', (_r, link) => {
+    expect(vinculoAmazonConta(link)).toBe(false);
+  });
+
+  it('⛔ never throws, over every fixture with each field replaced by a bad value', () => {
+    const ruins: unknown[] = [null, undefined, 0, '', [], {}, 'x', true];
+    for (const [, link] of [...CONTAM, ...NAO_CONTAM]) {
+      for (const campo of Object.keys(link)) {
+        for (const v of ruins) {
+          const bruto = { ...link, [campo]: v };
+          expect(() => vinculoAmazonConta(bruto)).not.toThrow();
+          expect(() => contaDoLinkAmazon(bruto)).not.toThrow();
+        }
+      }
+    }
+    for (const v of ruins) expect(() => vinculoAmazonConta(v)).not.toThrow();
+  });
+});
+
+describe('★ step 9b: CAMPOS_VINCULO_ANCORA_AMAZON — exactly the fields the two readers read', () => {
+  /** A copy of `link` holding only `campos`, as a projected read answers it. */
+  function projetar(link: Record<string, unknown>, campos: readonly string[]) {
+    return Object.fromEntries(Object.entries(link).filter(([k]) => campos.includes(k)));
+  }
+
+  it('is the conta ref and the SKU', () => {
+    expect(CAMPOS_VINCULO_ANCORA_AMAZON).toEqual(['contaAmazonOuterRef', 'sku']);
+  });
+
+  it('a projected copy of every fixture decides exactly as the whole doc', () => {
+    const todos = [
+      ...CONTAM,
+      ...NAO_CONTAM,
+      ['another conta', { contaAmazonOuterRef: 'integracao/C2', sku: 'X' }] as const,
+      ['an ML-only doc', { contaOuterRef: 'integracao/C1', sku: 'X' }] as const,
+    ];
+    for (const [caso, link] of todos) {
+      const projetado = projetar(link, CAMPOS_VINCULO_ANCORA_AMAZON);
+      expect(vinculoAmazonConta(projetado), caso).toBe(vinculoAmazonConta(link));
+      expect(contaDoLinkAmazon(projetado), caso).toBe(contaDoLinkAmazon(link));
+    }
+  });
+
+  it('ÂNCORA: dropping either field changes a decision, so neither is padding', () => {
+    const [, link] = CONTAM[0] ?? ['', {}];
+    expect(vinculoAmazonConta(projetar(link, ['contaAmazonOuterRef']))).toBe(false);
+    expect(contaDoLinkAmazon(projetar(link, ['sku']))).toBeNull();
   });
 });

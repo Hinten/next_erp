@@ -94,7 +94,10 @@ import { getDb } from './lib/admin';
  * stock feed's daily backstop, then the start of its reconcile run, whose pages
  * the jobs queue carries; the drift leaves as patch tasks or ONE stock feed,
  * and the tick now hands a larger window to a delta feed or to that run. Same
- * root, same gates, no Amazon call of its own and no secret.
+ * root, same gates, no Amazon call of its own and no secret. Step 9b adds the
+ * anchor trigger (`onProdutoAmazonLinkChanged`, ./onProdutoAmazonLinkChanged),
+ * the codebase's THIRD Firestore trigger: `produtos.integracoesComProduto`
+ * follows the `prodAmazon` link docs; no Amazon call, no secret.
  *
  * ⚠️ ONE logger: every line goes through `LOGGER_STDOUT_AMAZON` /
  * `registrarEventoAmazon` (`lib/amazon/core/log.ts`). This file never imports
@@ -229,6 +232,15 @@ export { onIntegracaoAmazonChanged } from './onIntegracaoAmazonChanged';
  * one cancelled while the order lives raises an aviso. No Amazon call (D11).
  */
 export { onNfeAprovadaAmazon } from './onNfeAprovadaAmazon';
+
+/**
+ * The anchor trigger (step 9b): `produtos.integracoesComProduto` follows the
+ * `prodAmazon` link docs (the holder and, for a variation child, its root),
+ * through the shared core's one binding. No Amazon call (D11), no secret, so it
+ * stands outside the read switch; a write-back moves no membership and costs
+ * zero reads.
+ */
+export { onProdutoAmazonLinkChanged } from './onProdutoAmazonLinkChanged';
 
 /**
  * Documents examined per lane on each tick of the reprocess sweep. NOT exported:

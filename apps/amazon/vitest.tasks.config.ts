@@ -26,7 +26,8 @@ import { defineConfig } from 'vitest/config';
 // costs a second `emulators:exec`, a check name and a gate-manifest row, and
 // only the `.firestore.` suites could move there — `*.tasks.test.ts` needs the
 // functions emulator, which loads the whole codebase, trigger included.
-// Sharing stays safe under four rules (the fourth since step 14):
+// Sharing stays safe under five rules (the fourth since step 14, the fifth
+// since step 9b):
 //   - a suite that writes `integracao` docs uses conta ids NO other suite seeds;
 //   - the step-3/4 suites seed Amazon contas with no filial and no
 //     `dataCadastro`, which the shared core plans as `incompleto`: the trigger
@@ -52,7 +53,19 @@ import { defineConfig } from 'vitest/config';
 //     ONLY `functions/src/onNfeAprovadaAmazon.tasks.test.ts` seeds a pedido the
 //     trigger passes, and it is a trigger suite: it awaits the dispatched task's
 //     aviso row before it ends. A delete of an `nfev4` document is no edge (zero
-//     reads), so every suite's teardown is safe.
+//     reads), so every suite's teardown is safe;
+//   - (step 9b) the functions emulator also loads the anchor trigger
+//     `onProdutoAmazonLinkChanged`, which fires on EVERY suite's `prodAmazon`
+//     writes. On a membership change (a counting link created or deleted, a
+//     conta re-pointed, a `sku` filled or emptied) it reads the holder produto
+//     (masked) and writes ONLY `integracoesComProduto`, on the holder and a
+//     child's root; a produto with no document costs that one read and nothing
+//     else, and every other link write costs nothing. A suite that asserts on a
+//     produto document's data or `updateTime`, or races a precondition on a
+//     produto, first awaits the anchor's write on each produto it linked, and on
+//     that produto's root (none does today). The anchor's own suite
+//     (`functions/src/onProdutoAmazonLinkChanged.tasks.test.ts`) uses produto
+//     ids no other suite seeds and seeds NO `integracao` document.
 //
 // Each file's `beforeEach` deletes what it reads, because the files share one
 // emulator and run one at a time (`fileParallelism: false`).

@@ -13,6 +13,7 @@ import { useAuth, usePermission } from '@/lib/auth';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { validarIntermediador } from '../../_components/integracaoFieldOverrides';
 import { amazonExcludedFields, amazonFields } from '../_components/amazonFieldOverrides';
+import { AtualizacaoPrecosAmazon } from '../_components/AtualizacaoPrecosAmazon';
 import { ContaAmazonPanel } from '../_components/ContaAmazonPanel';
 
 export default function ContaAmazonPage() {
@@ -47,6 +48,12 @@ export default function ContaAmazonPage() {
           `key={params.id}`: a param-only A->B navigation must remount its
           per-conta state, and Next reuses the component across a param change. */}
       <ContaAmazonPanel key={params.id} integracaoId={params.id} />
+
+      {/* The conta's price run — "Atualizar preços" sends the conta's prices to
+          Amazon, unlike "Recalcular preços" above, which recalculates the ERP's
+          own produto prices. Gated by its own permission check. `key` as above, but
+          PREFIXED: two siblings under one parent must never share a key. */}
+      <AtualizacaoPrecosAmazon key={`precos-${params.id}`} integracaoId={params.id} />
 
       <ObjectView
         schema={integracaoSchema}

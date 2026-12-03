@@ -77,7 +77,9 @@ jobs:
     # Run inside Playwright's official image: Chromium and all of its system
     # deps are pre-baked, so there's no per-run `playwright install-deps` (apt)
     # cost — the previous bottleneck. Pin the tag to the @playwright/test version
-    # in pnpm-lock.yaml; `-noble` is Ubuntu 24.04, matching ubuntu-latest.
+    # in pnpm-lock.yaml. `-noble` is Ubuntu 24.04; every step runs in the image's
+    # userland, so the host runner's release does not matter. The image ships
+    # Node 24, the same major the setup-node step below pins (.nvmrc).
     container:
       image: mcr.microsoft.com/playwright:v1.60.0-noble
       # Chromium in a container gets Docker's tiny default /dev/shm (64 MB),
@@ -150,7 +152,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Setup pnpm via corepack
         run: |

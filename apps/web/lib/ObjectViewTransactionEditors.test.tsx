@@ -1,8 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
+import Link from 'next/link';
+import { z } from 'zod';
 import { MantineTestProvider } from '@/lib/testing/mantine';
-import type { ImpostoProduto, ImpostoCategoria, ProdutoExtraData } from '@delfrance/schemas';
+import type { CollectionHandle } from '@delfrance/data';
+import {
+  produtoExtraDataSchema,
+  type ImpostoProduto,
+  type ImpostoCategoria,
+  type ProdutoExtraData,
+} from '@delfrance/schemas';
+import { ObjectView, type FieldConfig } from '@delfrance/ui';
 import {
   createTransactionDocuments,
   ObjectViewTransactionDocumentsProvider,
@@ -44,9 +53,19 @@ vi.mock('@delfrance/data/hooks', async (original) => ({
   ...(await original<typeof import('@delfrance/data/hooks')>()),
   useSnapshot: (ref: { kind?: string } | null) =>
     ref?.kind === 'operations' ? h.operations.current : h.taxes.current,
-  useDocSnapshot: (ref: { path: string } | null) =>
-    ref ? { ...h.target.current, documentPath: ref.path } : { data: undefined, loading: false },
+  useDocSnapshot: (ref: { path: string } | null) => {
+    if (!ref) return { data: undefined, loading: false };
+    if (ref.path === 'produtos/p1') {
+      return {
+        data: { id: 'p1', data: { nome: 'Produto salvo' } },
+        loading: false,
+        fromCache: false,
+      };
+    }
+    return { ...h.target.current, documentPath: ref.path };
+  },
 }));
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock('@/lib/data/operacaoCollection', () => ({
   operacaoCollection: { ref: () => ({ kind: 'operations' }) },
 }));
@@ -184,10 +203,17 @@ describe('extraData baseline seeding', () => {
   }
   it('does not seed from cache or pending writes, then freezes the displayed server version', async () => {
     const documents = createTransactionDocuments();
-    h.target.current.data = { id: 'singleton', data: { descricao: 'Cached' } };
+    h.target.current.loading = true;
     const view = render(tree(documents));
-    expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
+    expect(screen.queryByLabelText('Descrição')).toBeNull();
+
+    h.target.current.loading = false;
+    h.target.current.data = { id: 'singleton', data: { descricao: 'Cached' } };
+    view.rerender(tree(documents));
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
     expect(documents.getBaseline(path)).toBeUndefined();
+
     h.target.current = {
       data: { id: 'singleton', data: { descricao: 'Server' } },
       loading: false,
@@ -197,18 +223,163 @@ describe('extraData baseline seeding', () => {
     await act(async () => {
       view.rerender(tree(documents));
     });
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
     expect(documents.getBaseline(path)).toBeUndefined();
     h.target.current.hasPendingWrites = false;
     await act(async () => {
       view.rerender(tree(documents));
     });
+    expect(screen.queryByRole('status')).toBeNull();
     expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Server');
     fireEvent.change(screen.getByLabelText('Descrição'), { target: { value: 'Local' } });
+
+    h.target.current.loading = true;
+    view.rerender(tree(documents));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Local');
+
+    h.target.current.loading = false;
     h.target.current.data = { id: 'singleton', data: { descricao: 'Remote' } };
     await act(async () => {
       view.rerender(tree(documents));
     });
     expect((screen.getByLabelText('Descrição') as HTMLTextAreaElement).value).toBe('Local');
     expect(documents.getBaseline(path)).toEqual({ descricao: 'Server' });
+  });
+
+  it('shows an editable blank description after the server confirms the document is absent', () => {
+    const documents = createTransactionDocuments();
+    const view = render(tree(documents));
+    expect(screen.getByRole('status').textContent).toBe('Carregando descrição…');
+
+    h.target.current.fromCache = false;
+    view.rerender(tree(documents));
+
+    const description = screen.getByLabelText<HTMLTextAreaElement>('Descrição');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(description.value).toBe('');
+    expect(description.disabled).toBe(false);
+    expect(documents.getBaseline(path)).toBeNull();
+  });
+});
+
+describe('product description navigation guard', () => {
+  const schema = z.object({
+    nome: z.string().describe('Nome'),
+    extraData: produtoExtraDataSchema.nullable().default(null),
+  });
+  const collection: CollectionHandle<typeof schema> = {
+    resolvePath: () => 'produtos',
+    ref: () => ({}) as never,
+    docRef: () => ({ path: 'produtos/p1' }) as never,
+    converter: {} as never,
+    merge: () => Promise.resolve(),
+  };
+  const db = {} as never;
+  const fields: Record<string, FieldConfig> = {
+    nome: { section: 'Dados' },
+    extraData: {
+      section: 'Descrição',
+      renderInput: ({ value, onChange }) => (
+        <ExtraDataManager
+          produtoId="p1"
+          db={db}
+          value={(value as ProdutoExtraData | null) ?? null}
+          onChange={onChange}
+        />
+      ),
+    },
+  };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function renderEditor() {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const navigate = vi.fn();
+    const tree = () => (
+      <MantineTestProvider>
+        <ObjectView
+          db={db}
+          schema={schema}
+          collection={collection}
+          recordId="p1"
+          currentUserUid="u1"
+          sections={['Dados', 'Descrição']}
+          transientFields={['extraData']}
+          fields={fields}
+        />
+        <Link
+          href="/produtos"
+          onClick={(event) => {
+            event.preventDefault();
+            navigate();
+          }}
+        >
+          Cancelar
+        </Link>
+      </MantineTestProvider>
+    );
+    const view = render(tree());
+    return {
+      confirm,
+      navigate,
+      openDescription(data: Record<string, unknown> | null) {
+        fireEvent.click(screen.getByRole('tab', { name: 'Descrição' }));
+        h.target.current = {
+          data: data ? { id: 'singleton', data } : null,
+          loading: false,
+          fromCache: false,
+          hasPendingWrites: false,
+        };
+        view.rerender(tree());
+        return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Descrição' });
+      },
+      cancel: () => fireEvent.click(screen.getByRole('link', { name: 'Cancelar' })),
+    };
+  }
+
+  it('warns only while the saved description has been edited', () => {
+    const editor = renderEditor();
+    const description = editor.openDescription({ descricao: 'Descrição salva' });
+    expect(description.value).toBe('Descrição salva');
+
+    editor.cancel();
+    expect(editor.confirm).not.toHaveBeenCalled();
+    expect(editor.navigate).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(description, { target: { value: 'Descrição alterada' } });
+    editor.cancel();
+    expect(editor.confirm).toHaveBeenCalledTimes(1);
+    expect(editor.navigate).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(description, { target: { value: 'Descrição salva' } });
+    editor.cancel();
+    expect(editor.confirm).toHaveBeenCalledTimes(1);
+    expect(editor.navigate).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows navigation after the server confirms there is no description', () => {
+    const editor = renderEditor();
+    expect(editor.openDescription(null).value).toBe('');
+
+    editor.cancel();
+    expect(editor.confirm).not.toHaveBeenCalled();
+    expect(editor.navigate).toHaveBeenCalledOnce();
+  });
+
+  it('preserves another field’s edit and warning when the description loads', () => {
+    const editor = renderEditor();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nome' }), {
+      target: { value: 'Nome alterado' },
+    });
+    expect(editor.openDescription({ descricao: 'Descrição salva' }).value).toBe('Descrição salva');
+
+    editor.cancel();
+    expect(editor.confirm).toHaveBeenCalledOnce();
+    expect(editor.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Dados' }));
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Nome' }).value).toBe(
+      'Nome alterado',
+    );
   });
 });

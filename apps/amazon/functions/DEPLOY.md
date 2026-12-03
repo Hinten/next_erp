@@ -84,6 +84,17 @@ NF-e write valve `AMAZON_MODO_NFE` (exactly `on`) and its canary list
 UNSET until W8 (below); `dry-run` reads Amazon's invoice status and logs what it
 WOULD send, never sending it.
 
+⚠️ **The anchor trigger stands outside the switch too** (master-plan step 9b).
+`onProdutoAmazonLinkChanged` makes no Amazon call, so the read switch does not
+gate it: deployed into a project, it fires on EVERY
+`produtos/{produtoId}/prodAmazon/{linkId}` write of that project — thousands a
+day once the stock and price flows send, each of their outcome write-backs
+returning before any read. On a create or delete of a counting link (a conta ref
+and a non-empty `sku`), a conta re-pointed or a `sku` filled or emptied, it
+writes that project's `produtos.integracoesComProduto`: on the link's produto
+and, for a variation child, on its root. It does NOT recompute the migrated
+arrays (an import fires no trigger): that is the window's anchor census (W11).
+
 ⚠️ **The Easy Ship scheduling queue has its own switch too** (master-plan step 15).
 `processAmazonEasyShipSchedule` books a Delivery-by-Amazon order's pickup — ONE
 `createScheduledPackageBulk`, after minting a Restricted Data Token — once Amazon
@@ -155,8 +166,8 @@ stay UNSET until the window ramps the write valves, as for the other flows.
   declare it as `secrets:`, and **a declared secret that is missing fails the WHOLE
   deploy**, every function of the codebase included.
   `sweepAmazonExpirations`, (step 12) `sweepAmazonStock` and `reconcileAmazonStock`,
-  `onIntegracaoAmazonChanged` and `onNfeAprovadaAmazon` declare none: none of them calls
-  Amazon.
+  `onIntegracaoAmazonChanged`, `onNfeAprovadaAmazon` and (step 9b)
+  `onProdutoAmazonLinkChanged` declare none: none of them calls Amazon.
 - **Region match: `FUNCTIONS_REGION` equals `AMAZON_TASKS_REGION`.** Each queue
   (`filaLeituraAmazon`, since step 14 `processAmazonNfeUpload`, since step 15
   `processAmazonEasyShipSchedule`, since step 12a `processAmazonListingsJob`, and
@@ -184,9 +195,11 @@ stay UNSET until the window ramps the write valves, as for the other flows.
   `FUNCTIONS_REGION` this deploy exports; the preflight prints that reminder.
 - **The database is the NAMED `default`**, never the `(default)` sentinel, which
   fails every operation with `5 NOT_FOUND`. The conta trigger
-  `onIntegracaoAmazonChanged` listens on `integracao/{integracaoId}` and the NF-e
-  trigger `onNfeAprovadaAmazon` on `pedidos/{pedidoId}/nfev4/{nfeId}`, both in
-  that database: a trigger bound to `(default)` deploys fine and never fires, and
+  `onIntegracaoAmazonChanged` listens on `integracao/{integracaoId}`, the NF-e
+  trigger `onNfeAprovadaAmazon` on `pedidos/{pedidoId}/nfev4/{nfeId}` and the
+  anchor trigger `onProdutoAmazonLinkChanged` on
+  `produtos/{produtoId}/prodAmazon/{linkId}`, all three in that database: a
+  trigger bound to `(default)` deploys fine and never fires, and
   only `src/index.test.ts`'s offline pin guards it (the emulator serves any
   database).
   `build.mjs` inlines `FIREBASE_DATABASE_ID` (unset or blank → `default`) and the
@@ -276,6 +289,13 @@ stay UNSET until the window ramps the write valves, as for the other flows.
   grants can only be made once the deploy has created the queue, and with
   `TASKS_INVOKER_SA` set the deploy makes two of them itself; the act-as grant is
   always manual.
+- **(step 9b) The anchor trigger adds no API, secret, IAM grant, queue or index.**
+  Its remove lists the produto's `prodAmazon` partition, unfiltered and projected
+  (the listing the stock tick's staging measurement above already covers); a
+  root's remove also reads that root's children (keys only, ≤ 51) on the
+  `produtos (paiId ASC, nome ASC)` composite the manual stock and price routes
+  already need, and then each child's partition the same way. Firestore event
+  delivery is already a prerequisite of this codebase's two other triggers.
 
 ## Deploy
 
@@ -414,6 +434,27 @@ are local builds; neither deploys anything.
   field names, never a value. `database` **`default`**, `retry: true`, **no secrets**, no
   `invoker`, no Amazon call, no per-function `region:`. ⚠️ Outside both INERT switches
   (above).
+- **`onProdutoAmazonLinkChanged`** — `onDocumentWritten` (Firestore) on
+  `produtos/{produtoId}/prodAmazon/{linkId}`, master-plan step 9b: the codebase's THIRD
+  Firestore trigger. Keeps the Amazon half of `produtos.integracoesComProduto` (bare conta
+  ids) in step with the link docs, through the shared core `@delfrance/data/admin/produtos`
+  and the app's one binding (`lib/amazon/ancora/integracoesComProdutoAmazon.ts`). A link
+  COUNTS when its `contaAmazonOuterRef` reads as a conta and its `sku` is a non-empty string;
+  no status field is read. The decision comes from the payload alone: every write that moves
+  no membership (every stock and price outcome write-back, a status field, the conta ref
+  rewritten between its equal forms) costs ZERO reads and ZERO writes. Otherwise ONE masked
+  read of the produto (`paiId`): no document ⇒ nothing written; else the ADDS first, tier 0
+  (`arrayUnion` on the produto, then on a variation child's root), then the CHECKS, tier 1,
+  each inside the core's guarded write: the produto's anchor read masked (not holding the
+  conta ⇒ keep), the conta's `tipo` read masked (another channel's conta ⇒ keep: this
+  trigger never strips another channel's entry), then the produto's `prodAmazon` partition
+  — for a ROOT its whole family, ≤ 50 children, "keep" past that bound. It writes ONLY
+  that one array key, never a link doc, a conta or another produto field. One
+  `evento: 'ancora'` line per arm and produto written (`acao`, `alvo`, `produtoId`, the
+  outcome, the conta), never a link id, a SKU, an ASIN or a name; WARNING exactly for an add that wrote
+  nothing (a link written before its produto document is never anchored). `database`
+  **`default`**, `retry: true`, **no secrets**, no `invoker`, no Amazon call, no
+  per-function `region:`. ⚠️ Outside the read switch (above).
 
 - **`processAmazonNfeUpload`** — `onTaskDispatched` (Cloud Tasks queue), master-plan step
   14: the NF-e upload of a Delivery-by-Amazon order, one dispatch per step of an upload
@@ -1201,3 +1242,21 @@ flipped:
    line, and `sincronizacaoEstoqueAmazon` holds no document: the gate reads and
    writes nothing in Firestore. The collection-group index
    `estoques (depositoOuterRef, ultimaModificacao, __name__)` is READY.
+10. (step 9b) The anchor trigger is bound to the NAMED database:
+
+    ```bash
+    gcloud eventarc triggers list --location=<FUNCTIONS_REGION> --project <project-id>
+    # expect a trigger for onprodutoamazonlinkchanged,
+    # event type google.cloud.firestore.document.v1.written,
+    # filtered to database 'default' + the produtos/*/prodAmazon/* document path
+    ```
+
+    That listing is the whole check in PRODUCTION: a hand-written link there would
+    be a real produto's anchor. On STAGING only, with the operator's OK: under a
+    throwaway produto, create a `prodAmazon` doc with
+    `contaAmazonOuterRef: documents/integracao/<a made-up id with no document>` and
+    a `sku`; the made-up id appears in that produto's `integracoesComProduto`, with
+    ONE INFO `[amazon] onProdutoAmazonLinkChanged` line `acao: add`. Delete the doc:
+    the id leaves (`acao: check`, `removido: true`). Then delete the throwaway
+    produto. ⚠️ Deploy this codebase to staging BEFORE creating the links a staging
+    verification uses: a link written before the deploy never fires again.
