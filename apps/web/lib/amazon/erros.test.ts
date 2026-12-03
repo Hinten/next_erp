@@ -234,6 +234,17 @@ describe('the classes', () => {
     expect(new AmazonBackendError('x', 409, 'C', [], 'um-slug-novo').motivo).toBe('um-slug-novo');
     expect(new AmazonRespostaInvalidaError('x', 200, []).motivo).toBeNull();
   });
+
+  it('`execucaoId` is null unless given, and carried verbatim when it is', () => {
+    expect(new AmazonBackendError('x', 409, 'C').execucaoId).toBeNull();
+    expect(new AmazonBackendError('x', 409, 'C', [], null).execucaoId).toBeNull();
+    const err = new AmazonBackendError('x', 409, 'C', ['a'], 'um-motivo', 'exec-1');
+    expect(err.execucaoId).toBe('exec-1');
+    // NEAR MISS: the run id never lands in `motivo`, nor the motivo in the run id.
+    expect(err.motivo).toBe('um-motivo');
+    expect(err.campos).toEqual(['a']);
+    expect(new AmazonRespostaInvalidaError('x', 200, []).execucaoId).toBeNull();
+  });
 });
 
 /* ------------------------------------------------------------------------ */
