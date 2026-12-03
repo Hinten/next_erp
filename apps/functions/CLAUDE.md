@@ -488,6 +488,71 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   trigger must match. It is **never** read from `.env.local` (secrets). Override
   for another env via the `FUNCTIONS_REGION` env var only.
 
+## Access administration (`src/access/`)
+
+The cargo/usuario authorization coordinator (#559; design:
+`apps/integrations/ACCESS_OPERATIONS.md`). Every transaction lives in
+`@delfrance/data/admin/cargo-claims`; these files never name the transaction API
+(`firestore-transaction-inventory.test.js`).
+
+- **Async half** (`processAccessOperation.ts`): `onAccessOperationCreated`
+  (create of `accessOperations/{id}`, `retry: true`) enqueues the operation;
+  `processarOperacaoAcesso` (`onTaskDispatched`, export name = queue name, one
+  dispatch at a time, `timeoutSeconds` = `WORKER_TIMEOUT_SECONDS`, 5 attempts)
+  runs one validation/application slice and enqueues the next while the operation
+  is in progress and no other delivery holds its lease;
+  `recoverAccessOperations` (every 5 min) re-enqueues the operation that
+  `accessControl/current` names when it is not `failed`, its lease has expired and
+  it has made no progress for a minute. No enqueue under `FIRESTORE_EMULATOR_HOST`
+  (no Cloud Tasks emulator). One of `DEPLOY.md`'s three Cloud Tasks targets: same
+  `TASKS_INVOKER_SA` treatment.
+- **Sync half** (`accessApi.ts`, #2264): three `onCall`s replacing the
+  `apps/integrations` `/api/admin/*` routes. The un-wrapped `*Handler`s are exported
+  for tests.
+  - `lerAcesso` `{ tipo: 'cargo' | 'usuario' | 'operacao', id }` → `{ value, version }`
+    (needs `configuracoes.read`), or the `AccessOperation` (its own actor, or
+    `configuracoes.read`).
+  - `comandarAcesso`, on `tipo`:
+    `editar` `{ action, targetId, operationId, expectedVersion, cargo, usuario }`
+    (`action` ∈ createCargo / updateCargo / deleteCargo / updateUser; `targetId` is
+    null exactly for createCargo, which targets `operationId`) →
+    `{ operationId, targetId }`; `recalcularClaims` `{ uid, operationId }` →
+    `{ uid, operationId, targetId }`; `retomar` `{ operationId }` →
+    `{ operationId, targetId }`.
+  - `criarUsuarioAcesso` (`timeoutSeconds: 120`), the creation body
+    `{ operationId, email, nome, senha, cargos, colaborador, isSuperUser }` →
+    `{ uid, operationId, targetId }`, uid `access-<sha256(actor:operationId)>`.
+    `senha` goes only to `auth.createUser`: never log `request.data`. The client SDK
+    gives up at 70 s by default, so call it with `{ timeout: 120_000 }`; otherwise a
+    slow creation surfaces as `deadline-exceeded`, with no `operationId`, while the
+    server keeps provisioning.
+  - ⚠️ **Transport.** The callable SDK sends an `undefined` value as `null` (the old
+    `JSON.stringify` body dropped it), and a `.default()` fills only `undefined`. The
+    client must therefore omit undefined keys, in the creation body and in `editar`'s
+    `cargo`/`usuario`, or a call the HTTP API accepted fails `INVALID_INPUT`.
+  - ⚠️ **Auth.** `onCall`'s own token check skips revocation, so each handler
+    re-verifies `request.auth.rawToken` with `verifyIdToken(token, true)` and reads
+    the bits ONLY from that result's `permissions`. There is **no `su` short-circuit**,
+    unlike the callables above: the coordinator intersects the mask with the actor's
+    current authorization. Do not "align" it.
+  - **Errors.** `HttpsError` with `details: { status, code, operationId }`: the old
+    HTTP status (400 invalid-argument, 401 unauthenticated, 403 permission-denied, 404
+    not-found, 409 aborted, 422 failed-precondition, 502/503 unavailable, anything
+    else internal) and the coordinator's code. Unclassified errors propagate.
+    ⚠️ `details` exists only on what `accessCall` maps. The framework's own
+    refusals carry none: an invalid or EXPIRED token (`onCall` checks it before
+    the handler, so only a revoked or disabled one reaches the detailed 401), a
+    malformed request (`invalid-argument`), and anything unclassified (`internal`).
+    The client derives the status from the code and reads `code`/`operationId` as null.
+  - **CORS.** `cors: adminOrigins()` = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
+    origins only (an entry with `*`, a path, a trailing slash or uppercase is dropped
+    with a warning, because `cors` reads a lone `*` as any origin), plus
+    `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`. Unset in a
+    deployed function ⇒ every browser origin is refused (the installed
+    firebase-functions turns `[]` into "no CORS headers"; `accessApi.test.ts` drives
+    a preflight through it). Read at module load, so a change needs a redeploy; how it
+    reaches the runtime: `DEPLOY.md`.
+
 ## Testing
 
 - **CI**: `ci-storage.yml` runs the emulator suite (`firebase.functions.json`,
