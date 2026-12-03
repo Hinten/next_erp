@@ -4,6 +4,7 @@ import {
   derivarFilhoUnico,
   espelhoArmazenadoDoMembro,
   type ParentParaMembroUnico,
+  skuPaiDoMembroUnico,
 } from '@delfrance/schemas';
 
 /**
@@ -106,7 +107,16 @@ export type MotivoPular =
   /** ⛔ Has a Shopee link (`prodshopee`). See the module header. */
   | 'tem-vinculo-shopee'
   /** ⛔ Has a Loja Integrada link (`produtolojaintegrada`). See the module header. */
-  | 'tem-vinculo-loja-integrada';
+  | 'tem-vinculo-loja-integrada'
+  /**
+   * ⛔ Its own sku ends in the sole-member suffix (`-UN`). Once it carries a
+   * `paiId`, the despacho checkout's `buildScanIndex` reads that suffix as
+   * DERIVED and registers the stripped code for it — `PARAFUSO` for a produto
+   * really called `PARAFUSO-UN`, whose new parent is ALSO `PARAFUSO-UN` — so a
+   * scan of some other produto's code would check this line off. See
+   * {@link skuTerminaNoSufixoDoMembro}.
+   */
+  | 'sku-com-sufixo-de-membro';
 
 export type PlanoDeConversao =
   | { tipo: 'pular'; motivo: MotivoPular }
@@ -132,6 +142,21 @@ export interface EntradaConversao {
   temVinculoShopee: boolean;
   /** Does it carry any `produtolojaintegrada` link doc (hidden or blocked included)? */
   temVinculoLojaIntegrada: boolean;
+}
+
+/**
+ * Would a reader that strips the sole-member suffix from a CHILD's sku invent a
+ * parent code for this one? Exactly the gate `buildScanIndex`
+ * (`apps/web/app/(app)/despacho/checkout/_components/resolveScan.ts`) applies to
+ * a produto with a `paiId`: {@link skuPaiDoMembroUnico} answers something other
+ * than the sku itself. Shared helper, so the two cannot drift on what "ends in
+ * the suffix" means (a bare `-UN` strips to nothing and is answered unchanged —
+ * no alias, no skip).
+ */
+export function skuTerminaNoSufixoDoMembro(sku: unknown): boolean {
+  if (typeof sku !== 'string') return false;
+  const base = skuPaiDoMembroUnico(sku);
+  return base !== null && base !== sku.trim();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -420,6 +445,9 @@ export function planejarConversao(entrada: EntradaConversao): PlanoDeConversao {
   if (entrada.temVinculoShopee) return { tipo: 'pular', motivo: 'tem-vinculo-shopee' };
   if (entrada.temVinculoLojaIntegrada) {
     return { tipo: 'pular', motivo: 'tem-vinculo-loja-integrada' };
+  }
+  if (skuTerminaNoSufixoDoMembro(entrada.produto.sku)) {
+    return { tipo: 'pular', motivo: 'sku-com-sufixo-de-membro' };
   }
 
   const paiId = idDoPaiNovo(entrada.produtoId);

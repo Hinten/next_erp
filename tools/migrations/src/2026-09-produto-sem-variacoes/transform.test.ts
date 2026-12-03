@@ -127,6 +127,37 @@ describe('planejarConversao — what is skipped, and why it must be', () => {
     });
   });
 
+  // ⛔ Once it carries a `paiId`, the despacho checkout's `buildScanIndex` strips
+  // the `-UN` suffix from its sku as if it were DERIVED, registering `PARAFUSO`
+  // for a produto really called `PARAFUSO-UN` — whose new parent is also
+  // `PARAFUSO-UN`. A scan of another produto's `PARAFUSO` would check it off.
+  it.each(['PARAFUSO-UN', '  PARAFUSO-UN  '])(
+    'skips a root whose own sku %j ends in the sole-member suffix',
+    (sku) => {
+      expect(planejarConversao(entrada({ produto: { ...SIMPLES, sku } }))).toEqual({
+        tipo: 'pular',
+        motivo: 'sku-com-sufixo-de-membro',
+      });
+    },
+  );
+
+  // Near-misses: the skip must stop exactly where the checkout's strip stops,
+  // or it strands produtos that convert safely.
+  it.each(['PARAFUSO-UNI', 'PARAFUSOUN', 'parafuso-un', '-UN', 'UN', null])(
+    'still converts a root whose sku %j the checkout would not strip',
+    (sku) => {
+      expect(planejarConversao(entrada({ produto: { ...SIMPLES, sku } })).tipo).toBe('converter');
+    },
+  );
+
+  it('reports a channel skip before the sku-suffix skip', () => {
+    expect(
+      planejarConversao(
+        entrada({ produto: { ...SIMPLES, sku: 'PARAFUSO-UN' }, temVinculoShopee: true }),
+      ),
+    ).toEqual({ tipo: 'pular', motivo: 'tem-vinculo-shopee' });
+  });
+
   it('reports the Mercado Livre skip first when several channels link it', () => {
     expect(
       planejarConversao(

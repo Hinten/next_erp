@@ -560,6 +560,7 @@ re-derives the whole conversion from fresh reads once; a second loss is
 | `tem-vinculo-mercado-livre`  | ⛔ sells on ML. **Publish owns this one.**                                                                                                                                                                                                                                         |
 | `tem-vinculo-shopee`         | ⛔ carries a `prodshopee` link (a draft included). Shopee requires its link on a ROOT.                                                                                                                                                                                             |
 | `tem-vinculo-loja-integrada` | ⛔ carries a `produtolojaintegrada` link (hidden or blocked included). Loja Integrada requires its link on a ROOT.                                                                                                                                                                 |
+| `sku-com-sufixo-de-membro`   | ⛔ its own sku ends in `-UN`. As a child, the despacho checkout would register a stripped scan alias for it (below).                                                                                                                                                               |
 
 ⛔ **The ML skip is not caution, it is a live listing.** Under User Products,
 publish's `'adotar'` arm is what seeds the sole member's link with the existing
@@ -589,6 +590,17 @@ owner is resolved through `unidadeVendavelDaRaiz`, and the sellable unit keeps i
 id and its SKU. Converting Shopee- and Loja Integrada-linked Produto Simples is
 a follow-up for each channel's own publish path, not this script.
 
+⛔ **`sku-com-sufixo-de-membro` — a root whose own sku ends in `-UN`.** Once it
+carries a `paiId`, the despacho checkout (`buildScanIndex` in
+`apps/web/app/(app)/despacho/checkout/_components/resolveScan.ts`) treats that
+suffix as DERIVED and registers the stripped code for it: `PARAFUSO` for a
+produto really called `PARAFUSO-UN`, whose new parent is also `PARAFUSO-UN`. A
+scan of some other produto's `PARAFUSO` would then check this line off and the
+wrong item ships. The skip uses the same helper (`skuPaiDoMembroUnico`) and the
+same gate, so it stops exactly where the strip stops. Converting these needs the
+checkout to compare against the parent's ACTUAL sku first — a follow-up in
+`apps/web`, not this script.
+
 ## ⚠️ Idempotence is structural, not a flag
 
 There is no "already migrated" marker. After a successful run the existing
@@ -615,7 +627,7 @@ conversion were never swept — is gone with the move.)
    parent reports `ja-correto` (one `limit(2)` read each). That pass is the
    idempotence check, not a formality.
 4. Re-run the census: `simples-com-estoque` and `simples-sem-estoque` must be 0
-   apart from the produtos skipped for a channel link.
+   apart from the produtos skipped for a channel link or `sku-com-sufixo-de-membro`.
 5. Spot-check one converted produto in `/produtos`: it shows one variation row
    (the original produto, same id and SKU), its available stock reads the same
    number it did before the run, and its Estoque tab still shows its own ledger.
