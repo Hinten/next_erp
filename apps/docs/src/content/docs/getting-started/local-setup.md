@@ -33,8 +33,8 @@ cat .env.example .env.secrets.example > .env.local
 
 ```bash
 pnpm dev
-# apps/web        http://localhost:3000
-# apps/legal      http://localhost:3002
+# apps/web        http://localhost:3000, also the public legal pages
+#                 (/governanca, /termos-de-uso, /politica-privacidade)
 # apps/docs       http://localhost:3003
 # apps/<channel>  http://localhost:3004 … :3011, one API-only backend per channel
 #                 (nfe, melhor-envio, mercado-livre, mercado-pago, whatsapp,

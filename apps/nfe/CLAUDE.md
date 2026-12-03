@@ -235,7 +235,7 @@ pnpm dev                           # all apps from the repo root
 curl http://localhost:3004/api/health
 ```
 
-Port: **3004** (3000 = web, 3002 = legal, 3003 = docs). The
+Port: **3004** (3000 = web, 3003 = docs). The
 homologação chain at `packages/integrations/nfe/ca/sefaz-sp-homologacao.pem`
 must exist — `pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca`
 captures it on first setup. Exercising **contingência** needs its transport's

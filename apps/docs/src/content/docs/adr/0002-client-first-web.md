@@ -3,6 +3,13 @@ title: 0002 — apps/web is client-first
 description: Default to 'use client' to keep server compute minimal and reduce cost.
 ---
 
+:::note[Amended — 2026-12-03 (#2264)]
+`apps/web` now also serves the **public** Terms of Use and Privacy Policy, as static
+Server Components in the `app/(legal)/` route group. That is an explicit, bounded
+exception to "no SEO, no public crawling" below — see the **Amendment** section at the
+end.
+:::
+
 ## Context
 
 The internal ERP is behind authentication. No SEO. No public crawling. Most data is consumed via real-time `onSnapshot`, not initial server fetches. Firebase App Hosting bills compute time.
@@ -36,6 +43,38 @@ Harder:
 - **Static export (`output: 'export'`)**: zero compute but loses Server Actions/route handlers entirely if we ever want them.
 - **Hybrid (static default, SSR per route)**: more configuration burden than warranted.
 
+## Amendment — 2026-12-03: public legal pages (#2264)
+
+App Hosting allows **10 backends per region**, and that quota cannot be raised
+(`NOT_SUPPORTED`, measured 2026-12-01). To fit every backend in one region,
+`apps/integrations` was retired and `apps/legal` — the public PT-BR Terms of Use and
+Privacy Policy (#560) — was folded into `apps/web` as the `app/(legal)/` route group
+(`/governanca`, `/termos-de-uso`, `/politica-privacidade`).
+
+Those pages are public and meant to be crawled, so the Context's "no SEO, no public
+crawling" does not hold for them, and they are Server Components. The exception is
+bounded so that the rest of this decision still stands:
+
+- **Prerendered at build.** Every page exports `dynamic = 'error'`, so a dynamic API
+  fails `next build` instead of quietly making the page per-request. The three
+  `LEGAL_*` identity values are read at build, so changing one is a web rebuild, not
+  a restart. What `apps/web` serves there is static HTML: its server compute stays
+  near-zero.
+- **Isolated from the ERP providers.** The root `app/layout.tsx` is thin — `<html>`,
+  `<head>` with Mantine's inline color-scheme script, `<body>` and the generic
+  metadata. Mantine, Notifications, TanStack Query and the Firebase `AuthProvider`
+  live in one client component mounted only by the `(auth)` and `(app)` layouts, so
+  the legal pages never initialise the ERP's authentication service — which the
+  Privacy Policy itself states. Guarded by an ESLint import block in `apps/web`,
+  `packages/config-eslint/rules/legal-pages-isolated.test.js` and
+  `apps/web/e2e/legal-publico.smoke.spec.ts`.
+- **Not a precedent.** The rest of `apps/web` stays client-first: a new Server
+  Component, Server Action or route handler still needs PR justification, and server
+  compute still belongs in the channel apps and `apps/functions`.
+
+Cost accepted: the providers now remount when navigation crosses the `(auth)` ↔
+`(app)` boundary (login → `/inicio`), since each group mounts its own copy.
+
 ## Status
 
-Accepted.
+Accepted. Amended 2026-12-03 (#2264): the public static `app/(legal)/` pages.
