@@ -82,6 +82,11 @@ vi.mock('@/app/(app)/canais/_components/RecalcularPrecosCanalAction', () => ({
 vi.mock('@/app/(app)/canais/amazon/_components/ContaAmazonPanel', () => ({
   ContaAmazonPanel: () => null,
 }));
+// The conta's price-run section (step 13) reads its status through `useQuery`
+// too; it has its own test.
+vi.mock('@/app/(app)/canais/amazon/_components/AtualizacaoPrecosAmazon', () => ({
+  AtualizacaoPrecosAmazon: () => null,
+}));
 vi.mock('@/app/(app)/canais/loja-integrada/_components/ContaLojaIntegradaPanel', () => ({
   ContaLojaIntegradaPanel: () => null,
 }));

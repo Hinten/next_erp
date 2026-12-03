@@ -7,9 +7,9 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Thirty-five dated subfolders live under `src/` today — twenty-nine that write
+Thirty-seven dated subfolders live under `src/` today — twenty-nine that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
-`audit.ts`) and six read-only audits (`audit.ts` alone). Most
+`audit.ts`) and eight read-only audits (`audit.ts` alone). Most
 carry a runbook beside this file — `telefone-e164.README.md`,
 `historico-estoque-v2.README.md`, and so on — with the reasoning, the target
 ordering and the verification for that one job. This file is only the contract
