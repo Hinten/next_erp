@@ -33,5 +33,10 @@ photos, variations and the link doc. The inverse direction (ERP → ML) is
   pending. An unconfirmed submission can be released after five minutes when
   Mercado Livre reports no migration and the original listing is still open and
   untagged. A later submission requires a new operator request.
+- `uptinVinculos.ts` — the takeover's decisions and link builders with no I/O
+  (the exact variation mapping, the destination check, the member/family link
+  and receipt builders). Shared with the one-time repair in `../reparo-uptin/`
+  (#2094) so it writes exactly the links the takeover would; the takeover's
+  writes are pinned by `importMigration.golden.test.ts`.
 - `taxonomiaCore.ts` — the pure ML → ERP taxonomy resolver
   (`attribute_combinations[]` → grupoDeVariacoes / Variante).

@@ -25,6 +25,18 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
 (`executar.ts`), so the STOP verdict exists once.
 
+Two one-time Mercado Livre tools follow this contract from OUTSIDE this
+package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
+`reparo:uptin` (#2094, runbook `apps/mercado-livre/lib/marketplace/reparo-uptin/README.md`).
+They need the app's token refresh, its link rules and its in-process stock push,
+none of which this package can import. `reparo:uptin` keeps the whole
+contract: `--project` matched against the service account
+(`getAdminFirestoreDoProjeto` in the app's `lib/firebase/admin.ts`), dry-run by
+default, JSONL evidence in the app's `out/`, and a pure planner with tests.
+⚠️ `backfill:int-frete` predates that helper and only pins
+`FIREBASE_PROJECT_ID`, so a service account of another project with access to
+the target would still pass it.
+
 ## The contract
 
 1. **Idempotent and re-runnable.** Not optional: the legacy app keeps writing
