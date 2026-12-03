@@ -1777,6 +1777,16 @@
       ]
     },
     {
+      "collectionGroup": "checkout",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "clientes",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
@@ -1838,6 +1848,16 @@
     },
     {
       "collectionGroup": "historicoEstoque",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "incidentes",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
         {

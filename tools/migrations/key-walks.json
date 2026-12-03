@@ -146,6 +146,22 @@
       "scope": "COLLECTION"
     },
     { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-frete-modalidade-audit", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-frete-modalidade-audit",
+      "collection": "checkout",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-frete-modalidade-audit",
+      "collection": "incidentes",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-integracao-modalidade-frete-audit",
+      "collection": "integracao",
+      "scope": "COLLECTION"
+    },
     { "script": "2026-12-drop-embeddings", "collection": "produtos", "scope": "COLLECTION" },
     { "script": "2026-12-drop-embeddings", "collection": "clientes", "scope": "COLLECTION" },
     {
