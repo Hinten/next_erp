@@ -1,6 +1,7 @@
 /**
  * The paid re-check's pure half (master plan step 15, #1825): the verdict of a codigo, the wire
- * contract, the situação labels, the conta of a pedido and the order-id preimage. Every fold is
+ * contract, the situação labels, the conta of a pedido, the order-id preimage and the two
+ * pagamento-key preimages (#1996, check 3(d)). Every fold is
  * tested from both sides — a pair that must come out equal and a near-miss that must stay
  * distinct.
  */
@@ -13,6 +14,8 @@ import {
   VEREDITO_PAGAMENTO_LI,
   contaIdDoPedidoLi,
   fonteConferenciaPagamentoLiSchema,
+  preimagemPagamentoLi,
+  preimagemPagamentoSemIdLegadoLi,
   preimagemPedidoLi,
   respostaConferenciaPagamentoLiSchema,
   rotuloSituacaoLi,
@@ -164,6 +167,73 @@ describe('preimagemPedidoLi — the deterministic pedido id’s preimage', () =>
     expect(preimagemPedidoLi('CONTA1', '1650')).not.toBe(preimagemPedidoLi('CONTA1', '165'));
     // The separator keeps `CONTA1` + `65` apart from `CONTA` + `165`.
     expect(preimagemPedidoLi('CONTA1', '65')).not.toBe(preimagemPedidoLi('CONTA', '165'));
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*            preimagemPagamentoLi + preimagemPagamentoSemIdLegadoLi          */
+/* -------------------------------------------------------------------------- */
+
+describe('preimagemPagamentoLi — the deterministic pagamento id’s preimage', () => {
+  it("pins the master plan's vector: ('CONTA1', 69291176) ⇒ `integracao/CONTA1-69291176`, whose digest is the corpus id", () => {
+    expect(preimagemPagamentoLi('CONTA1', 69291176)).toBe('integracao/CONTA1-69291176');
+    expect(sha256(preimagemPagamentoLi('CONTA1', 69291176) ?? '')).toBe(
+      '39d4d6a7a8bbe3ec98fa3c0564f3c2974228ee2cc306a03ad6e6ef091b115178',
+    );
+  });
+
+  it('EQUAL pair: a numeric id and its decimal string (the stored `id` field) give the SAME preimage', () => {
+    expect(preimagemPagamentoLi('CONTA1', '69291176')).toBe(
+      preimagemPagamentoLi('CONTA1', 69291176),
+    );
+  });
+
+  it("⚠️ NEAR-MISS: `'069291176'`, `'0'`, `'null'`, `null` and `''` give NO preimage — never a key for a missing id", () => {
+    for (const id of ['069291176', '69291176.0', ' 69291176', '0', 0, -1, 1.5, 'null', null, '']) {
+      expect(preimagemPagamentoLi('CONTA1', id), String(id)).toBeNull();
+    }
+  });
+
+  it('a conta that is not a usable document id gives no preimage', () => {
+    for (const conta of ['', 'integracao/CONTA1', '.', '..', null, 1]) {
+      expect(preimagemPagamentoLi(conta, 69291176), String(conta)).toBeNull();
+    }
+  });
+
+  it('⚠️ NEAR-MISS: the Mercado Livre pagamento spelling, the pedido preimage and another conta stay DISTINCT', () => {
+    const id = sha256(preimagemPagamentoLi('CONTA1', 69291176) ?? '');
+    // The Mercado Livre spelling (master plan near-miss vector).
+    expect(sha256('/documents/integracao/CONTA1-69291176')).toBe(
+      '4d70fa6a3875ae722644b147143cdef061411406114f9e28ddab15123435560d',
+    );
+    expect(id).not.toBe(sha256('/documents/integracao/CONTA1-69291176'));
+    expect(id).not.toBe(sha256('documents/integracao/CONTA1-69291176'));
+    expect(id).not.toBe(sha256(preimagemPedidoLi('CONTA1', 69291176) ?? ''));
+    expect(preimagemPagamentoLi('CONTA2', 69291176)).not.toBe(
+      preimagemPagamentoLi('CONTA1', 69291176),
+    );
+    // The separator keeps `CONTA1` + `5` apart from `CONTA` + `15`.
+    expect(preimagemPagamentoLi('CONTA1', 5)).not.toBe(preimagemPagamentoLi('CONTA', 15));
+  });
+});
+
+describe('preimagemPagamentoSemIdLegadoLi — the legacy key of an id-less payment', () => {
+  it('is `integracao/<conta>-null`: Dart’s `null.toString()` in the legacy key', () => {
+    expect(preimagemPagamentoSemIdLegadoLi('CONTA1')).toBe('integracao/CONTA1-null');
+  });
+
+  it('⚠️ NEAR-MISS: never equal to a real key, and another conta has its own', () => {
+    const legado = preimagemPagamentoSemIdLegadoLi('CONTA1');
+    expect(legado).not.toBe(preimagemPagamentoLi('CONTA1', 'null')); // that one is `null`
+    expect(legado).not.toBe(preimagemPagamentoLi('CONTA1', 1));
+    expect(preimagemPagamentoSemIdLegadoLi('CONTA2')).not.toBe(legado);
+    expect(sha256(legado ?? '')).not.toBe(sha256('documents/integracao/CONTA1-null'));
+  });
+
+  it('a conta that is not a usable document id gives no preimage', () => {
+    for (const conta of ['', 'integracao/CONTA1', '.', '..', null, 1]) {
+      expect(preimagemPagamentoSemIdLegadoLi(conta), String(conta)).toBeNull();
+    }
   });
 });
 
@@ -320,6 +390,8 @@ describe('barrel', () => {
     expect(barrel.respostaConferenciaPagamentoLiSchema).toBe(respostaConferenciaPagamentoLiSchema);
     expect(barrel.veredictoDoCodigoLi).toBe(veredictoDoCodigoLi);
     expect(barrel.preimagemPedidoLi).toBe(preimagemPedidoLi);
+    expect(barrel.preimagemPagamentoLi).toBe(preimagemPagamentoLi);
+    expect(barrel.preimagemPagamentoSemIdLegadoLi).toBe(preimagemPagamentoSemIdLegadoLi);
     expect(barrel.contaIdDoPedidoLi).toBe(contaIdDoPedidoLi);
     expect(barrel.ROTULO_SITUACAO_LI).toBe(ROTULO_SITUACAO_LI);
   });
