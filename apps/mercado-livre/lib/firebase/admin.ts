@@ -155,6 +155,71 @@ export function getAdminFirestore(): Firestore {
   return getFirestore(getAdminApp(), databaseId);
 }
 
+/** The credentials cannot be proven to belong to the project a script was told to touch. */
+export class ProjetoDaCredencialError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjetoDaCredencialError';
+  }
+}
+
+/**
+ * Why a one-time script must NOT run against `projectId` with these
+ * credentials — or `null` when it may. Pure; exported for unit tests.
+ *
+ * The `tools/migrations` contract (`--project` "matched against the service
+ * account", `src/admin.ts`) for scripts that live in this app. Pinning
+ * `FIREBASE_PROJECT_ID` alone — what `backfill-int-frete.ts` does — is not that
+ * check: a service account of ANOTHER project that holds IAM on the target
+ * would still pass, and application default credentials name no project at all.
+ */
+export function motivoParaRecusarProjeto(
+  projectId: string,
+  serviceAccount: Record<string, unknown> | null,
+  projetoDoAppExistente: string | null,
+): string | null {
+  if (!serviceAccount) {
+    return (
+      'Defina FIREBASE_SERVICE_ACCOUNT ou FIREBASE_SERVICE_ACCOUNT_PATH: este script não aceita ' +
+      'credenciais padrão do ambiente, porque elas não dizem de qual projeto são.'
+    );
+  }
+  if (serviceAccount.project_id !== projectId) {
+    return (
+      `A credencial é do projeto ${JSON.stringify(serviceAccount.project_id)}, ` +
+      `mas --project pede ${JSON.stringify(projectId)}.`
+    );
+  }
+  if (projetoDoAppExistente != null && projetoDoAppExistente !== projectId) {
+    return (
+      `O Firebase Admin já foi inicializado para ${JSON.stringify(projetoDoAppExistente)} ` +
+      `neste processo; --project pede ${JSON.stringify(projectId)}.`
+    );
+  }
+  return null;
+}
+
+/**
+ * The Firestore handle a one-time CLI script uses — bound to `projectId` and
+ * PROVEN to be its project: the service account's own `project_id` must equal
+ * it, and application default credentials are refused.
+ *
+ * It returns the DEFAULT app's handle on purpose, so every library path the
+ * script reaches that calls {@link getAdminApp} itself reuses this verified app
+ * instead of initialising another from the environment.
+ */
+export function getAdminFirestoreDoProjeto(projectId: string): Firestore {
+  const existing = app ?? getApps()[0];
+  const motivo = motivoParaRecusarProjeto(
+    projectId,
+    loadServiceAccount(),
+    existing?.options.projectId ?? null,
+  );
+  if (motivo != null) throw new ProjetoDaCredencialError(motivo);
+  process.env.FIREBASE_PROJECT_ID = projectId;
+  return getAdminFirestore();
+}
+
 /**
  * Resolve the Cloud Storage bucket name.
  *

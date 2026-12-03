@@ -1827,6 +1827,26 @@
       ]
     },
     {
+      "collectionGroup": "historicoDeCusto",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "historicoDePrecos",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        {
+          "fieldPath": "__name__",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "historicoEstoque",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
