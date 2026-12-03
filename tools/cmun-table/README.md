@@ -16,22 +16,51 @@ gets new CEPs constantly, ViaCEP rate-limits hard (HTTP 429), and a file cannot
 learn.
 
 The collection id is literally uppercase **`CMUN`** — the legacy Flutter wire
-name. Production already holds this data under that id, and the migrated corpus
-arrives under it, so the name is kept rather than modernised. (The legacy app
-queries it too, but on its own project: there is no dual run — root `CLAUDE.md`
-rule 8.)
+name, kept rather than modernised.
 
-## ⚠️ Production probably does not need the import
+## ⚠️ The legacy table is NOT in the tenant project — production needs the import
 
-Prod already has `CMUN`. These scripts exist to (a) take a durable copy of a
-dataset that currently lives in exactly one place, and (b) seed _other_ projects
-— staging, a fresh environment — from it.
+The legacy app talks to **two** Firebase projects. Its tenant data (pedidos,
+clientes, …) is the `local` app. `CMUN` is read and written through the
+`[DEFAULT]` app instead (`AUTH_DB_NAME` in `.old/lib/clientes/etc.dart`,
+`'[DEFAULT]'` in `.old/packages/clientes/lib/src/models.dart:1076`), which
+`.old/lib/main.dart` initialises from `.old/lib/firebase_options_auth_prod.dart`:
+the legacy **auth** project. So:
 
-## 1. Export (human step — needs prod credentials)
+- ADR 0013 exports the tenant project, and that export does **not** carry
+  `CMUN`. **Production needs this import** in the migration window, exactly
+  like staging. Without it the new production starts with an empty table, and
+  every emission goes to ViaCEP until the table relearns Brazil one CEP at a
+  time.
+- Dump from the auth project, never from the tenant project or a copy of it.
+
+## One dump is enough — keep the file
+
+The legacy table never changes by itself: only the manual seeder in
+`.old/lib/clientes/etc.dart` writes it, and the legacy `Endereco.cMun` lookup
+never writes back. So one dump serves every import — staging any time, the new
+production in the window — and nothing needs re-dumping at the window. The table
+that grows is the NEW production's, through the resolver's ViaCEP write-back.
+
+Keep the file **outside every repository**. Its provenance is undocumented and
+most likely Correios-derived, and this repo is public. `data/`, the default
+`--out`, is gitignored for that reason.
+
+## 1. Export (human step — needs credentials for the legacy auth project)
 
 ```bash
-pnpm --filter @delfrance/cmun-table dump --project <prod-project-id>
+FIREBASE_DATABASE_ID='(default)' pnpm --filter @delfrance/cmun-table dump \
+  --project <legacy-auth-project-id> --service-account <key.json> \
+  --out <path outside the repo>
 ```
+
+In PowerShell, set `$env:FIREBASE_DATABASE_ID = '(default)'` first and remove it
+afterwards. The legacy auth project is Firestore **Standard**, whose database is
+`(default)`; these tools default to `default`, the Enterprise name, so without
+the variable every read fails `5 NOT_FOUND`. dotenv-cli does not override a
+variable already set in the shell, so it wins over `.env.local`. The key's
+service account needs Firestore read (`roles/datastore.viewer` is enough); one
+without it fails `7 PERMISSION_DENIED`.
 
 Read-only. Service account only, `--project` required and never inferred, and
 the service account's own project must match it. Writes
@@ -66,7 +95,12 @@ pnpm --filter @delfrance/cmun-table run import --project <id> --apply  # write
 ```
 
 Spell it `run import`: bare `pnpm … import` is pnpm's built-in lockfile
-importer, which pnpm resolves before this package's `import` script.
+importer, which pnpm resolves before this package's `import` script. Pass the
+kept file with `--in <path>`.
+
+Two targets, one file: staging any time, and the new production in the
+migration window (#1208). The new production's `CMUN` starts empty, because
+the tenant export does not carry it, so its pre-flight finds no foreign ids.
 
 Validates the dump first (offline), prints the gap report, runs a read-only
 pre-flight over the target, then writes in batches of 400.
@@ -95,16 +129,16 @@ rows without one — every legacy row — are written as `tabelao`, as before.
 Every check is fatal and lists the offending rows, so one run tells you
 everything wrong with an export:
 
-| Check                                   | Why                                                                                                                                                                                 |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cepInicial`/`cepFinal` are **numbers** | The legacy import ran `int.parse` and stored Firestore integers, so `01310100` is `1310100`. A string-typed row means the dump mixed types and every comparison downstream is void. |
-| `cMun` matches `/^\d{7}$/`              | The wire format.                                                                                                                                                                    |
-| `cMun.slice(0,2) === IBGE_UF_CODES[uf]` | **The check that catches a corrupt dump** — it cross-validates two independently imported columns.                                                                                  |
-| Bounds; no inverted faixas              | Basic sanity.                                                                                                                                                                       |
-| No overlapping faixas                   | The resolver's query assumes disjoint ascending faixas; overlaps make its result undefined.                                                                                         |
-| Distinct códigos in `[5_000, 5_600]`    | **The real truncation guard** — Brazil has 5.570 municípios, a hard known number.                                                                                                   |
-| Faixa count in `[5_570, 25_000]`        | Deliberately loose: faixas-per-município varies wildly, and a guard that cries wolf on a good export just gets disabled.                                                            |
-| `origem` absent, null, or a known value | An unknown provenance would be overwritten by the import's `tabelao` default, losing the distinction `origem` exists to keep.                                                       |
+| Check                                   | Why                                                                                                                                                                                                                                 |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cepInicial`/`cepFinal` are **numbers** | The legacy import ran `int.parse` and stored Firestore integers, so `01310100` is `1310100`. A string-typed row means the dump mixed types and every comparison downstream is void.                                                 |
+| `cMun` matches `/^\d{7}$/`              | The wire format.                                                                                                                                                                                                                    |
+| `cMun.slice(0,2) === IBGE_UF_CODES[uf]` | **The check that catches a corrupt dump** — it cross-validates two independently imported columns.                                                                                                                                  |
+| Bounds; no inverted faixas              | Basic sanity.                                                                                                                                                                                                                       |
+| No overlapping faixas                   | The resolver's query assumes disjoint ascending faixas; overlaps make its result undefined.                                                                                                                                         |
+| Distinct códigos in `[5_000, 5_600]`    | **The real truncation guard** — Brazil has 5.570 municípios, a hard known number.                                                                                                                                                   |
+| Faixa count in `[5_000, 25_000]`        | Deliberately loose. The floor equals the código floor, since every município present has at least one faixa. The old 5_570 floor assumed all of Brazil and refused the real table (2026-12-03: 5,534 faixas over 5,529 municípios). |
+| `origem` absent, null, or a known value | An unknown provenance would be overwritten by the import's `tabelao` default, losing the distinction `origem` exists to keep.                                                                                                       |
 
 Non-fatal warnings: exterior rows dropped (`uf: 'EX'` / `cMun: '9999999'` —
 they describe no lookupable faixa), and municípios spelled differently across
