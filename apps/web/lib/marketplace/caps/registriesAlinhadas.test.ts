@@ -30,8 +30,9 @@ import { type AcaoCanal, capsPermitem, vereditoCanal } from './suporteCanal';
  * in step 21 (#1529) ahead of its caps flip in step 22 (#1530) — behind a
  * one-member exception set that pinned the middle state and was deleted with the
  * flip; `git log -S LINHAS_ANTES_DO_FLIP` shows the shape. Loja Integrada's and
- * Amazon's stock rows sit in that middle state now (each channel's own master
- * plan step 12 → step 22), listed under the same name below.
+ * Amazon's stock rows and Amazon's price row sit in that middle state now (each
+ * channel's own master plan step 12 or 13 → step 22), listed under the same
+ * name below.
  */
 
 const REGISTRIES: ReadonlyArray<readonly [AcaoCanal, Partial<Record<IntegracaoTipo, unknown>>]> = [
@@ -46,7 +47,8 @@ const TODOS_OS_TIPOS = Object.values(INTEGRACAO_TIPO);
  * ⚠️ THE NAMED EXCEPTIONS — every rows-first (action, tipo) pair: a provider row
  * registered while its channel's caps row still says `implementado: false`.
  * Today that is the STOCK row of Loja Integrada and of Amazon (each channel's
- * master plan step 12 → step 22).
+ * master plan step 12 → step 22) and the PRICE row of Amazon (step 13 → step
+ * 22).
  *
  * For each pair the assertion below would compare `false` (caps) with `true` (a
  * provider) — the FIRST bullet above. It is safe, as Shopee's was, for one
@@ -57,8 +59,8 @@ const TODOS_OS_TIPOS = Object.values(INTEGRACAO_TIPO);
  * so a flip turns its own pair red.
  *
  * Keyed by the PAIR, never by the tipo: these channels' other actions (Loja
- * Integrada's and Amazon's price and pause rows) must keep passing the equality
- * loop until their own rows land.
+ * Integrada's price and pause rows, Amazon's pause row) must keep passing the
+ * equality loop until their own rows land.
  *
  * ⚠️ Each pair's step-22 flip removes ONLY its own row here and its own pair from
  * the two pins below (the "exactly" list and the anti-vacuity list). It never
@@ -69,6 +71,7 @@ const TODOS_OS_TIPOS = Object.values(INTEGRACAO_TIPO);
 const LINHAS_ANTES_DO_FLIP: ReadonlyArray<readonly [AcaoCanal, IntegracaoTipo]> = [
   ['estoque', INTEGRACAO_TIPO.lojaIntegrada],
   ['estoque', INTEGRACAO_TIPO.amazon],
+  ['preco', INTEGRACAO_TIPO.amazon],
 ];
 
 const ehExcecao = (acao: AcaoCanal, tipo: IntegracaoTipo): boolean =>
@@ -116,10 +119,11 @@ describe('the caps table and the apps/web registries agree', () => {
     },
   );
 
-  it('the named exceptions are exactly (estoque, Loja Integrada) and (estoque, Amazon)', () => {
+  it('the named exceptions are exactly (estoque, Loja Integrada), (estoque, Amazon) and (preco, Amazon)', () => {
     expect([...LINHAS_ANTES_DO_FLIP]).toEqual([
       ['estoque', INTEGRACAO_TIPO.lojaIntegrada],
       ['estoque', INTEGRACAO_TIPO.amazon],
+      ['preco', INTEGRACAO_TIPO.amazon],
     ]);
   });
 
@@ -127,12 +131,13 @@ describe('the caps table and the apps/web registries agree', () => {
     '%s: the exceptions skip nothing but their own pairs — the other rows of those channels stay compared',
     (acao) => {
       // Anti-vacuity for the `continue`: keying it by tipo alone would silently
-      // skip Loja Integrada's and Amazon's price and pause rows too. The pairs are
-      // written out again rather than read from the list, so the expectation
-      // cannot move together with the thing it checks.
+      // skip Loja Integrada's price and pause rows and Amazon's pause row too.
+      // The pairs are written out again rather than read from the list, so the
+      // expectation cannot move together with the thing it checks.
       const pares: ReadonlyArray<readonly [AcaoCanal, IntegracaoTipo]> = [
         ['estoque', INTEGRACAO_TIPO.lojaIntegrada],
         ['estoque', INTEGRACAO_TIPO.amazon],
+        ['preco', INTEGRACAO_TIPO.amazon],
       ];
       for (const tipo of TODOS_OS_TIPOS) {
         expect(ehExcecao(acao, tipo), `tipo ${String(tipo)}`).toBe(
