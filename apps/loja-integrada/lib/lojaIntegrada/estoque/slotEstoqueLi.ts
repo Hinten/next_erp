@@ -89,12 +89,20 @@
  * value from the same read is taken for ours, and the two runs share their instants — pacing only,
  * never a lost send.
  *
+ * ## The price slot (step 13, PR 13-f3)
+ *
+ * The same writer serves the price queue's slot document,
+ * `reconcileEstoqueLojaIntegrada/slot-preco`, when its caller names it (`documentoId`) with the
+ * price interval (`intervaloMs`; `preco/slotPrecoLi.ts`): the same masked read, create or update,
+ * 9/6 re-read and lost-reply rule, on that document alone. With neither named, every call is the
+ * stock slot's, as above. {@link lerProximoSlotLi} reads either slot's stored instant, masked, once.
+ *
  * No transaction (the inventory guard greps for the API's name, so it is never written here).
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { reconcileEstoqueLojaIntegradaCollection } from '@delfrance/data/admin/collections';
 import { isAlreadyExists, isFailedPrecondition } from '@delfrance/data/admin/grpcErrors';
-import { ID_RECONCILE_ESTOQUE_LI } from '@delfrance/schemas';
+import { ID_RECONCILE_ESTOQUE_LI, type ID_SLOT_PRECO_RECONCILE_LI } from '@delfrance/schemas';
 
 import { DISPERSAO_ESTOQUE_LI_MS, JANELA_ESTOQUE_LI_MS, janelaEstoqueLi } from './agendadorEstoque';
 
@@ -154,8 +162,24 @@ export interface ReservaDeSlotsLi {
 }
 
 /** The stored slot as an instant, or `null` (module header: fail open). */
-function instanteValido(v: unknown): number | null {
+export function instanteValidoDoSlotLi(v: unknown): number | null {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+}
+
+/** The private name the reservation reads with: {@link instanteValidoDoSlotLi} itself. */
+const instanteValido = instanteValidoDoSlotLi;
+
+/** A slot document of this collection: the stock slot (`atual`) or the price slot (`slot-preco`). */
+export type DocumentoDoSlotLi = typeof ID_RECONCILE_ESTOQUE_LI | typeof ID_SLOT_PRECO_RECONCILE_LI;
+
+/** `proximoSlotMs` of a snapshot of a slot document, or `null` (module header: fail open). */
+function armazenadoDoSlotLi(snap: { readonly exists: boolean; data(): unknown }): number | null {
+  const dados: unknown = snap.exists ? snap.data() : undefined;
+  return instanteValido(
+    typeof dados === 'object' && dados !== null && Object.hasOwn(dados, 'proximoSlotMs')
+      ? Reflect.get(dados, 'proximoSlotMs')
+      : undefined,
+  );
 }
 
 /**
@@ -237,21 +261,24 @@ export async function reservarSlotGlobalEstoqueLi(
     readonly agoraMs: () => number;
     /** The horizon cut (module header); absent = none. */
     readonly ateHorizonteMs?: number;
+    /** The slot document (module header, "The price slot"); absent = the stock slot, `atual`. */
+    readonly documentoId?: DocumentoDoSlotLi;
+    /** The spacing of two sends; absent = {@link INTERVALO_SLOT_ESTOQUE_LOTE_LI_MS}. */
+    readonly intervaloMs?: number;
   },
 ): Promise<ReservaGravadaLi> {
-  const ref = reconcileEstoqueLojaIntegradaCollection.docRef(db, {}, ID_RECONCILE_ESTOQUE_LI);
+  const ref = reconcileEstoqueLojaIntegradaCollection.docRef(
+    db,
+    {},
+    args.documentoId ?? ID_RECONCILE_ESTOQUE_LI,
+  );
   let tentada: ReservaGravadaLi | null = null;
   // Up to MAX writes; one read before each, and one after the last loss (it may have landed).
   for (let escritas = 0; ; escritas += 1) {
     // Masked to the one field: the run document may hold the reconcile's candidates (module header).
     const [snap] = await db.getAll(ref, { fieldMask: ['proximoSlotMs'] });
     if (snap === undefined) throw new TypeError('slot: getAll sem resultado');
-    const dados: unknown = snap.exists ? snap.data() : undefined;
-    const armazenado = instanteValido(
-      typeof dados === 'object' && dados !== null && Object.hasOwn(dados, 'proximoSlotMs')
-        ? Reflect.get(dados, 'proximoSlotMs')
-        : undefined,
-    );
+    const armazenado = armazenadoDoSlotLi(snap);
     // A lost reply: the previous attempt's write is what the re-read found (module header).
     if (tentada !== null && armazenado === tentada.proximoMs) return tentada;
     if (escritas === MAX_TENTATIVAS_SLOT_ESTOQUE_LI) {
@@ -263,6 +290,7 @@ export async function reservarSlotGlobalEstoqueLi(
       armazenadoMs: armazenado,
       quantidade: args.quantidade,
       ...(args.ateHorizonteMs === undefined ? {} : { ateHorizonteMs: args.ateHorizonteMs }),
+      ...(args.intervaloMs === undefined ? {} : { intervaloMs: args.intervaloMs }),
     });
     if (reserva.excedeLimite || reserva.inicios.length === 0) {
       return { ...reserva, escrito: false, agoraMs };
@@ -279,4 +307,20 @@ export async function reservarSlotGlobalEstoqueLi(
       if (!isFailedPrecondition(err) && !isAlreadyExists(err)) throw err;
     }
   }
+}
+
+/**
+ * The stored instant of slot document `documentoId` (module header, "The price slot"): ONE
+ * `getAll` masked to `proximoSlotMs`, the value through {@link instanteValidoDoSlotLi} — absent,
+ * or not a non-negative safe integer, reads as `null` (fail open). Writes nothing; any failure is
+ * rethrown as thrown.
+ */
+export async function lerProximoSlotLi(
+  db: Firestore,
+  documentoId: DocumentoDoSlotLi,
+): Promise<number | null> {
+  const ref = reconcileEstoqueLojaIntegradaCollection.docRef(db, {}, documentoId);
+  const [snap] = await db.getAll(ref, { fieldMask: ['proximoSlotMs'] });
+  if (snap === undefined) throw new TypeError('slot: getAll sem resultado');
+  return armazenadoDoSlotLi(snap);
 }

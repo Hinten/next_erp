@@ -1833,6 +1833,9 @@ importers:
 
   tools/migrations:
     dependencies:
+      '@delfrance/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@delfrance/core':
         specifier: workspace:*
         version: link:../../packages/core

@@ -18,6 +18,15 @@
  * tabelas other than the ones the run fixed ⇒ `tabela-mudou`. Otherwise available. A run never
  * prices one conta from two tabelas: what a re-point changes is the release's to ask for.
  *
+ * ## Does a tabela change ask for a new run? ({@link tabelaQuePedeRevisaoLi}, pure, PR 13-f3)
+ *
+ * The price twin of `depositoQuePedeRevisaoLi` (`contasReconcile.ts`): the µs a conta's tabela
+ * re-point asks a new run by — its update time — or 0. Active, existing, naming a normal tabela,
+ * its folded tabelas other than the ones the run fixed, and a stamp read: that stamp. A conta the
+ * run did not price, created at or after the run's start and never written since, asks nothing
+ * (the next night prices it). The queue phase records it in a run counter
+ * (`CONTADOR_TABELA_MUDOU_LI`); nothing consumes that counter yet.
+ *
  * ONE `getAll` per call, by id (point reads, no index), never `contaCache.ts`: what it decides is
  * an aviso, and later a send. Next-free, `db` a parameter; this module logs nothing.
  */
@@ -113,4 +122,31 @@ export function indisponibilidadePrecoLi(
     return INDISPONIBILIDADE_PRECO_LI.tabelaMudou;
   }
   return null;
+}
+
+/**
+ * The µs `revista`'s tabela change asks a new run by, or 0 (module header, "Does a tabela change
+ * ask for a new run?"). `fixadas` are the tabelas the run fixed for the conta (`undefined`: the run
+ * did not price it); `runIniciadoEmUs` the run's start in µs. Pure.
+ *
+ * Equal (⇒ 0): the same folded pair (`{ N, null }` against `{ N, N }`); inactive; gone; no normal
+ * tabela; no stamp; created during the run and never written. Distinct (⇒ its stamp): another
+ * normal tabela; another promotional one; a conta the run did not price, written since its creation.
+ */
+export function tabelaQuePedeRevisaoLi(
+  revista: ContaPrecoRevistaLi | undefined,
+  fixadas: TabelasPrecoLi | undefined,
+  runIniciadoEmUs: number,
+): number {
+  if (revista === undefined || !revista.existe || !revista.ativo || revista.tabelas === null) {
+    return 0;
+  }
+  if (fixadas !== undefined && mesmasTabelasPrecoLi(revista.tabelas, fixadas)) return 0;
+  if (revista.versaoUs === null) return 0;
+  const criadaNoRun =
+    fixadas === undefined &&
+    revista.criadaUs !== null &&
+    revista.criadaUs >= runIniciadoEmUs &&
+    revista.criadaUs === revista.versaoUs;
+  return criadaNoRun ? 0 : revista.versaoUs;
 }

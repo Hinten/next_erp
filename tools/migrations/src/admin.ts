@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type App, type ServiceAccount, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { type Auth, getAuth } from 'firebase-admin/auth';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 
 /**
@@ -74,6 +75,16 @@ export function migrationDb(projectId: string, serviceAccountPath?: string): Fir
 }
 
 /**
+ * Firebase Auth handle for a migration that reads or writes Auth accounts
+ * (#173's claims re-mint). Same named app and the same `--project` vs
+ * service-account check as {@link migrationDb}, so the two handles a script
+ * holds can never point at different projects.
+ */
+export function migrationAuth(projectId: string, serviceAccountPath?: string): Auth {
+  return getAuth(boundApp({ projectId, serviceAccountPath, appName: MIGRATIONS_APP_NAME }));
+}
+
+/**
  * The same project-bound handle for a script that talks to TWO projects at once
  * (the legacy-mirror replay reads the legacy project and writes the new one).
  * Each project gets its own named app, its own credentials and its own explicit
@@ -88,7 +99,11 @@ export function projectBoundDb(opts: {
   appName: string;
   databaseId: string;
 }): Firestore {
-  const { projectId, serviceAccountPath, appName, databaseId } = opts;
+  return getFirestore(boundApp(opts), opts.databaseId);
+}
+
+function boundApp(opts: { projectId: string; serviceAccountPath?: string; appName: string }): App {
+  const { projectId, serviceAccountPath, appName } = opts;
   const credentials = loadServiceAccount(serviceAccountPath);
   if (credentials.projectId && credentials.projectId !== projectId) {
     throw new Error(
@@ -100,11 +115,13 @@ export function projectBoundDb(opts: {
   // (possibly another project) must not be reused, which would defeat the
   // explicit `--project` guard.
   const existing = getApps().find((a) => a.name === appName);
-  if (existing && existing.options.projectId !== projectId) {
-    throw new Error(
-      `App "${appName}" is already bound to project "${existing.options.projectId}", not "${projectId}".`,
-    );
+  if (existing) {
+    if (existing.options.projectId !== projectId) {
+      throw new Error(
+        `App "${appName}" is already bound to project "${existing.options.projectId}", not "${projectId}".`,
+      );
+    }
+    return existing;
   }
-  const app: App = existing ?? initializeApp({ credential: cert(credentials), projectId }, appName);
-  return getFirestore(app, databaseId);
+  return initializeApp({ credential: cert(credentials), projectId }, appName);
 }

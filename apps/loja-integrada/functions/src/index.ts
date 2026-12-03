@@ -103,10 +103,11 @@ import { getDb } from './lib/admin';
  * ./filaPreco): one price send run of one produto per task, options identical to
  * the stock queue's, a queue of its own so a whole-catalogue reprice never holds
  * the status write-back or a stock send behind it. Its producers today are the
- * price trigger (below) and the run's own `deriva` follow-up, both through
- * ./agendadorPreco; the nightly reconcile and the operator's routes come in later
- * PRs of step 13. Until the window the price valve is unset, so every run returns
- * before any read.
+ * price trigger (below), the run's own `deriva` follow-up and, since PR 13-f3,
+ * the nightly reconcile's price queue phase (only under the price valve exactly
+ * `on` and a canary entry), all through ./agendadorPreco; the operator's routes
+ * come in a later PR of step 13. Until the window the price valve is unset, so
+ * every run returns before any read.
  *
  * Master plan step 13 (PR 13-e) adds the price TRIGGER, `onPrecoLojaIntegrada`
  * (./onPrecoLojaIntegrada), on every ERP produto write: zero reads for a write
