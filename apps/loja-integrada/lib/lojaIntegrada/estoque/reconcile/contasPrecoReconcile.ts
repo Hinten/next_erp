@@ -26,14 +26,17 @@
  * run did not price, created at or after the run's start and never written since, asks nothing
  * (the next night prices it). The queue phase records it in a run counter
  * (`CONTADOR_TABELA_MUDOU_LI`), and so does the release (below); the release then asks ONE
- * `retabela` run from it ({@link idExecucaoRetabelaLi}, `despachoReconcile.ts`).
+ * `retabela` run from it ({@link idExecucaoRetabelaLi}, `despachoReconcile.ts`) unless a depósito
+ * re-run is due, which wins.
  *
  * ## Does a tabela re-point ask for a new run at the release? ({@link revisaoDeTabelaNaLiberacaoLi})
  *
  * The conta trigger's tabela arm (`preco/gatilhoTabelaPrecoLi.ts`) enqueues a full run for a
  * re-pointed conta, and a run holding the lease refuses it (`ocupado`). So a run that still carries
- * price checks the contas ONCE at its release — the depósito check's own listing when that check
- * runs too, never a second one — and asks for ONE full run after it, named by the newest stamp.
+ * price, with no depósito re-run due (its `depositoMudouEmUs` still 0 — a due `redeposito` wins
+ * and the check is skipped, `despachoReconcile.ts`), checks the contas ONCE at its release — the
+ * depósito check's own listing when that check runs too, never a second one — and asks for ONE
+ * full run after it, named by the newest stamp.
  * Suspects: an active conta with a depósito, naming a normal tabela, whose folded tabelas are not
  * the ones the run fixed ({@link tabelasFixadasDoRunLi}: the take's, kept on the conta's price root
  * until the next run's take) or that the run did not price at all. Only the suspects are read again

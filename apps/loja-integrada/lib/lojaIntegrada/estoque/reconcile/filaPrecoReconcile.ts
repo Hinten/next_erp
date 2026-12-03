@@ -54,12 +54,14 @@
  *     nothing of the conta (`drenagem`, `adiadosDrenagem`) and no gate: no ERROR, no sample, so its
  *     end leaves both `lojaIntegradaPrecoParado` rows untouched (its summary line still shows the
  *     gate's numbers). A conta RE-POINTED since its previous end
- *     ({@link repontadaDesdeOFimAnteriorPrecoLi}: that end exists and fixed other tabelas, or
- *     priced nothing) is not drained (PR 13-f4; on a drain night only, its summary line says
- *     `drenagemDispensada`): its sends still queued on the slot name its OLD tabelas, which the
- *     send run drops (`tabela-mudou`), so its new ones double nothing and queue behind them — true
- *     whatever the slot says, so a run start that failed CLOSED exempts it too. Otherwise, in
- *     every mode, the MASS GATE ({@link divergenciaEmMassaPrecoLi}):
+ *     ({@link repontadaDesdeOFimAnteriorPrecoLi}: that end exists and fixed other tabelas) is
+ *     not drained (PR 13-f4; on a drain night only, its summary line says `drenagemDispensada`):
+ *     its sends still queued on the slot name its OLD tabelas, which the send run drops
+ *     (`tabela-mudou`), so its new ones double nothing and queue behind them — true whatever the
+ *     slot says, so a run start that failed CLOSED exempts it too. A conta with NO previous end
+ *     (never priced: the end runs only for a priced conta, so one given its first tabela, none →
+ *     N, has none) is drained. Otherwise, in every mode, the MASS GATE
+ *     ({@link divergenciaEmMassaPrecoLi}), weighing an exempt conta like any night:
  *     the rows left (the ids in transit not deferred excepted) plus the candidates the store read's
  *     byte cap dropped (`candidatosDescartados`) against the evaluated ids (`avaliados`) — more
  *     than max(50, 10 %) and NOTHING of the conta is enqueued: ONE ERROR, sampled
@@ -333,8 +335,10 @@ export function emTransitoPrecoLi(a: {
  * exemption). Pure. `fimAnterior` as `fimAnteriorPreco()` gives it (`null`: none, off its schema,
  * or this run's). Both pairs are stored FOLDED (the take folds once; the end stores the run's
  * pair), so the comparison is folded-to-folded — the transit rule's own ({@link emTransitoPrecoLi}).
- * Equal (⇒ false): the same pair; no previous end. Distinct (⇒ true): another normal tabela; a
- * promo removed (`{ N, P }` then `{ N, null }`) or added; another promo; an end that priced nothing.
+ * Equal (⇒ false): the same pair; no previous end (a conta never priced: the end runs only for a
+ * priced conta). Distinct (⇒ true): another normal tabela; a promo removed (`{ N, P }` then
+ * `{ N, null }`) or added; another promo; a stored `tabelas: null`, which the schema tolerates and
+ * no writer stores today (kept as tolerance, never a live case).
  */
 export function repontadaDesdeOFimAnteriorPrecoLi(
   fimAnterior: UltimoReconcilePrecoLi | null,

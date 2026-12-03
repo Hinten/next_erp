@@ -398,7 +398,10 @@ export type ResultadoReconcileLi =
   | { readonly kind: 'ocupado' }
   /** The named successor was re-enqueued (the repair). */
   | { readonly kind: 'continuacao'; readonly seq: number }
-  /** A released run's depósito re-run was asked for again (the release's repair). */
+  /**
+   * A released run's re-run was asked for again from its stored counters (a depósito one first,
+   * else a `retabela`; the release's repair).
+   */
   | { readonly kind: 'revisao' }
   /** The slice ran and handed off to `seq` (`fasePreco` only while the run is in a price phase). */
   | {
@@ -785,9 +788,10 @@ async function liberarAntesDeFalharLi(
 /**
  * A release on the queue's LAST attempt (module header, "Failures"), of `relido`'s run when it is
  * still this task's at `seq` with the lease held. Only once the release LANDED: ONE ERROR (`linha`,
- * `meta`), then the depósito re-run its counter names — after, so the re-run's first slice never
- * meets this lease. `false` when the run is not this task's at `seq`, or another dispatch won the
- * release (`parar`): nothing released, logged or asked.
+ * `meta`), then the re-run its counters name (`pedirRevisaoLi`: a depósito one first, else a
+ * `retabela`) — after, so the re-run's first slice never meets this lease. `false` when the run is
+ * not this task's at `seq`, or another dispatch won the release (`parar`): nothing released, logged
+ * or asked.
  */
 async function soltarNaUltimaTentativaLi(
   db: Firestore,

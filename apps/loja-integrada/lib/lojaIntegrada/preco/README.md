@@ -596,7 +596,13 @@ None of this is an agent's to run (root `CLAUDE.md` rule 8):
   reservation, under `on` only. At `dry-run` with the switch off, each priced conta's queue start is
   one INFO line and a counter on the root the store read already writes: no bucket read, no slot,
   no enqueue. Rolling back to a build without the queue phase is safe (read from code): a stored
-  `fasePreco: 'fila-preco'` goes to the end, and the memory written stays readable.
+  `fasePreco: 'fila-preco'` goes to the end, and the memory written stays readable;
+- since PR 13-f4 the same deploy ships the conta trigger's tabela arm (on the existing
+  `onIntegracaoLojaIntegradaChanged`: no new function, binding or grant), the release's tabela
+  check with its one `retabela` re-run, and the queue phase's drain exemption (section 20). With
+  the price valve unset nothing changes: the arm returns `desligado` at zero reads, and the release
+  checks only a chain that carries price. Nothing new is provisioned: no function, queue, schedule,
+  secret, index, rule, TTL or IAM grant.
 
 ## 14. Staging measurements to record
 
@@ -679,8 +685,9 @@ seeded produtos and no token saved:
 - the queue phase's alerts: `slot-preco-esgotado`, `fila-preco-recusada` (a broken deploy: the
   line's `classe` and `codigo`; fix the deploy, and the next `on` night re-covers the conta),
   `tentativas-esgotadas` and `arma-preco-falhou` with `fase: 'fila-preco'` (ERROR);
-  `divergencia-em-massa` is expected on the first `on` night and a signal after it (a drain night
-  never logs it: a drained conta is not weighed);
+  `divergencia-em-massa` is expected on the first `on` night and after a broad tabela re-point, a
+  signal otherwise (a drain night logs it only for a conta re-pointed since its previous end,
+  `drenagemDispensada`; a drained conta is not weighed);
 - **Day 0: a price `dry-run` nightly with the read switch `on`** (PR 13-f2, section 18), per
   priced conta. Read `sincPrecoLojaIntegrada/{conta}.ultimoReconcilePreco.contadores` and the run's
   `[loja-integrada/preco] reconcile` lines: `chamadasPreco`, `pedidos`, `avaliados`, `refletidos`,
@@ -978,10 +985,11 @@ for the next night. The design in depth is
   write that also moves the depósito (the depósito arm's) — with the price valve not `off`
   ⇒ ONE named full run `estoque-reconcile-tabela-<µs of the write>` on the reads queue. Zero
   reads, no write.
-- **During a run** the arm's run is refused `ocupado`; the running chain blocks the conta's sends
-  under exact `on`, its release records the re-point at `dry-run` and `on` alike, and after the
-  release ONE `estoque-reconcile-retabela-<µs>` follows — never beside a depósito re-run, which
-  wins.
+- **During a run** the arm's run is refused `ocupado`; a running chain that carries price blocks
+  the conta's sends under exact `on`, its release records the re-point at `dry-run` and `on` alike,
+  and after the release ONE `estoque-reconcile-retabela-<µs>` follows — never beside a depósito
+  re-run, which wins. A chain taken before the price valve (or its forma) was set carries no price
+  and asks nothing: that re-point waits for the next nightly.
 - **The drain.** A conta re-pointed since its previous price end is not drained: its old queued
   sends are dropped by the send run (`tabela-mudou`), so its new ones double nothing. The mass
   gate, the canary and the horizon still apply.

@@ -618,9 +618,11 @@ slices. The price end:
   which resolves an open row) and `nao-converge` (`naoConverge`, the non-converging holds). Under
   the same gate, clock and INFO rule, decidable only after a FINISHED read, with the queue phase
   started for the conta (`filaIniciada`) and no drain skipping it (`drenagem` 0). Under `on` the
-  queue phase decides a drain BEFORE its gate for every conta but the run's requested one, so a
-  drained conta is never weighed and leaves both rows untouched: a bootstrap's drain never raises
-  nor reopens a divergence (section 16).
+  queue phase decides a drain BEFORE its gate for every conta but the run's requested one and,
+  since PR 13-f4, one re-pointed since its previous end (section 17), so a DRAINED conta is never
+  weighed and leaves both rows untouched: a bootstrap's drain never raises nor reopens a divergence
+  of a drained conta (section 16). An exempt conta is weighed and decides both rows like any
+  night.
 
 ### Budget and cost
 
@@ -1073,9 +1075,10 @@ the time budget admit the unit (below):
    drain (above) comes FIRST: nothing of the conta (`drenagem`, `adiadosDrenagem`) and no gate —
    no ERROR, no sample, no gate counter — so its end leaves both Parado rows untouched (its INFO
    line still shows the gate's numbers). Exempt since PR 13-f4: a conta re-pointed since its
-   PREVIOUS price end — that end exists and fixed other folded tabelas, or priced nothing
+   PREVIOUS price end — that end exists and fixed other folded tabelas
    (`repontadaDesdeOFimAnteriorPrecoLi`) — is not drained and meets the gate like any night, its
-   INFO line saying `drenagemDispensada: true` (section 17). Otherwise the gate
+   ERROR and its Parado rows included, its INFO line saying `drenagemDispensada: true` (section
+   17). Otherwise the gate
    (`divergenciaEmMassaPrecoLi`): the rows
    left PLUS the candidates the store read's byte cap dropped (`candidatosDescartados`), against
    the ids evaluated (`avaliados`). More than `max(50, 10 %)` — `restantes > 50` and
@@ -1364,12 +1367,13 @@ The fold moved, verbatim, from `contasPrecoReconcile.ts` (which re-exports it) t
 `estrutura.test.ts` walks the arm with the reconcile start's rules and bans both.
 
 The run it starts meets the slice's decision (section 2): `ocupado` while a run holds the lease
-(one INFO; the running chain catches the re-point, below), `adiar` in the same minute window,
-otherwise a full run carrying price, and stock when its valve is set.
+(one INFO; a running chain that carries price catches the re-point, below), `adiar` in the same
+minute window, otherwise a full run carrying price, and stock when its valve is set.
 
 ### During a run
 
-The running chain catches a re-point itself, whatever refused the arm's run:
+The running chain catches a re-point itself, whatever refused the arm's run, while it carries
+price:
 
 - under exact `on` with no drain, the queue phase's conta re-read blocks the conta's candidates
   (`candidatosBloqueados`) and records `tabelaMudouEmUs` (section 16, step 5);
@@ -1417,7 +1421,7 @@ the closed sweep-only valve ONE WARNING; a transient Cloud Tasks failure ONE ERR
 
 Under exact `on`, a drain night (section 16, "The run start") holds back every conta but the
 requested one, except a conta re-pointed since its PREVIOUS price end: that end exists (another
-run's `ultimoReconcilePreco`) and fixed other folded tabelas than this run did, or priced nothing
+run's `ultimoReconcilePreco`) and fixed other folded tabelas than this run did
 (`repontadaDesdeOFimAnteriorPrecoLi`, pure, folded pair against folded pair). It goes on to the
 mass gate and the batches, its INFO line saying `drenagemDispensada: true`.
 
@@ -1431,9 +1435,12 @@ drain night: on a night with no drain the re-pointed conta goes on like any othe
 exemption a `tabela` or `retabela` run — which almost always follows a nightly, and so meets a drain
 — would do nothing for the very conta it exists for. The same conta reads its non-convergence
 memory as EMPTY, on any night (section 16, "The memory"): its rows count those dropped sends. A conta with NO previous end stays drained: its
-first pricing is the nightly's. The mass gate, the canary, the horizon and the origin stay: a broad
-re-point is stopped by the gate, and raises Parado under `on`, until the operator asks for that
-conta.
+first pricing is the nightly's — a conta given its FIRST tabela (none → N) included: the end runs
+only for a priced conta, so it has none. A stored `tabelas: null` counts as re-pointed: the schema
+tolerates it, and no writer stores it today. The mass gate, the canary, the horizon and the origin
+stay: a broad re-point is stopped by the gate (its ERROR logged and its Parado rows decided even on
+a drain night), and raises Parado under `on`, until the operator asks for that conta ("Atualizar
+preços", a later PR of step 13; until it lands, the gate trips again every nightly).
 
 ### `dry-run`
 
@@ -1514,5 +1521,9 @@ call.
 - A re-point restarts the conta's non-convergence counts (section 16, "The memory"): a store that
   keeps refusing a price is held at most two sends later, never earlier.
 - An abandoned price arm asks for no `retabela`; the next nightly covers the conta.
-- A broad re-point is stopped by the mass gate until the operator asks for that conta.
+- A broad re-point is stopped by the mass gate until the operator asks for that conta
+  ("Atualizar preços", a later PR of step 13; until it lands, the gate trips again every nightly).
+- A chain that never carried price (the price valve or its forma set after its take: an arm is
+  never added mid-run) runs no tabela check and asks no `retabela`; a re-point landing while it
+  holds the lease waits for the next nightly.
 - A lease left to expire asks for nothing.

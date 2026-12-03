@@ -14,9 +14,10 @@
  * folds them (`tabelasDobradasLi`, `tabelasLi.ts`: the promotional one `null` when it names the
  * normal one again) — name a normal tabela, and are not the folded pair before:
  *
- *  - fires: `N1 → N2`; none → `N`; a promo added, removed or replaced (`{ N, null }` → `{ N, P }`,
- *    `{ N, P }` → `{ N, null }`, `{ N, P }` → `{ N, Q }`); an inactive conta made active with
- *    other tabelas;
+ *  - fires: `N1 → N2`; none → `N` (a conta never priced has no previous price end, so on a drain
+ *    night under `on` its run drains it and the next nightly prices it); a promo added, removed or
+ *    replaced (`{ N, null }` → `{ N, P }`, `{ N, P }` → `{ N, null }`, `{ N, P }` → `{ N, Q }`);
+ *    an inactive conta made active with other tabelas;
  *  - ⚠️ does NOT fire: a CREATE (the nightly run prices a new conta); a delete;
  *    `documents/listaDePrecos/N → listaDePrecos/N` (one tabela, two spellings); `{ N, null }` →
  *    `{ N, N }` (the same pricing); `N → none` (nothing to price); a malformed ref (it names no
@@ -44,11 +45,12 @@
  * ## A re-point that lands while a run holds the lease
  *
  * The new run's first slice meets the running chain and is refused (`ocupado`). The running chain
- * catches it itself: under the exact `on` its price queue phase drops the conta's candidates
- * (`tabela-mudou`) and records the stamp, and while the run still carries price (`dry-run` or
- * `on`) the slice that releases checks the contas' tabelas once more
- * (`revisaoDeTabelaNaLiberacaoLi`, `contasPrecoReconcile.ts`) and, after the release, enqueues ONE
- * `estoque-reconcile-retabela-<µs>` — unless a depósito re-run is due, which wins.
+ * catches it itself while it carries price (a chain taken before the price valve or its forma was
+ * set carries none: an arm is never added mid-run, so that re-point waits for the next nightly):
+ * under the exact `on` its price queue phase drops the conta's candidates (`tabela-mudou`) and
+ * records the stamp, and at `dry-run` or `on` the slice that releases checks the contas' tabelas
+ * once more (`revisaoDeTabelaNaLiberacaoLi`, `contasPrecoReconcile.ts`) and, after the release,
+ * enqueues ONE `estoque-reconcile-retabela-<µs>` — unless a depósito re-run is due, which wins.
  *
  * Never logged: a tabela id, the depósito, the conta's name — ids of the conta and the run only.
  * Next-free, no `db`: nothing here touches Firestore. ⚠️ Never import the reconcile's

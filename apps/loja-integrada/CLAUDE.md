@@ -27,8 +27,8 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
   producer (its work `preco/gatilhoPreco.ts`, `relevanciaPrecoLi.ts`, `mapaTabelasLi.ts`). PRs
   13-f1 to 13-f4: the NIGHTLY reconcile's price arm, folded into the stock reconcile
   (`lib/lojaIntegrada/estoque/reconcile/`: the both-valve gate, the walk's price arm, the parents
-  phase, the by-id store read `li-preco`, the queue phase `fila-preco`, the price end, the tabela
-  re-point arm). The operator's routes come later ("Price sync" below).
+  phase, the by-id store read `li-preco`, the queue phase `fila-preco`, the price end; the tabela
+  arm in `preco/`). The operator's routes come later ("Price sync" below).
 - Step 10 (the catalogue reads): four `GET`s in the conta route family (below), the core
   `lib/lojaIntegrada/catalogo/catalogo.ts` and its caches `catalogo/cache.ts`. The web's
   variation linker reads the grades; categories and brands wait for step 11's product tab.
@@ -974,7 +974,7 @@ Read it before touching stock code. What must never break:
 
 What exists today — the send run and its queue (PR 13-d), the price TRIGGER, the queue's first
 producer (PR 13-e), and the nightly reconcile's price arm (PRs 13-f1 to 13-f4, folded into the
-stock reconcile: `estoque/reconcile/README.md`, sections 14 to 17) — with
+stock reconcile: `estoque/reconcile/README.md`, sections 14-17) — with
 their costs, failures, env, the emulator lane and the deploy items is
 `lib/lojaIntegrada/preco/README.md`. Read it before touching price code. The price function, the
 fold and the aviso tipos are `@delfrance/schemas`' (PR 13-a); the wire and the builder the
@@ -1046,10 +1046,10 @@ package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never
   custo), a PURE arm per priced conta contained per (page, conta) by a narrow catch (`TypeError`,
   `RangeError`, `ZodError`; never a Firestore failure). A conta naming a normal tabela at the take
   is priced, its tabelas FOLDED and fixed in `sincPrecoLojaIntegrada/{conta}`, whose ROOT holds its
-  counters, samples, lists and memory (never the run document). A mid-run re-point asks ONE
-  `retabela` re-run after the release (a depósito re-run wins). `li-preco` asks the store BY ID only
-  (`set/{ids}`), through the context loader only; a
-  not-found, unanswered or unreadable id is never a candidate. `fila-preco`
+  counters, samples, lists and memory (never the run document); every target is `precoAlvoLi`
+  itself. A mid-run re-point asks ONE `retabela` after the release (`redeposito` wins). `li-preco`
+  asks the store BY ID only (`set/{ids}`), through the context loader only; a not-found,
+  unanswered or unreadable id is never a candidate. `fila-preco`
   (`filaPrecoReconcile.ts`) enqueues ids-only bulk `preco` tasks through the real producer root
   (`deps.agendadorPreco`), named by the RUN's window, at `slot-preco` instants (8 s, advance-only,
   never `atual`); a dry-run enqueues nothing and never touches `slot-preco`; the mass gate is
@@ -1059,7 +1059,7 @@ package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never
   write is tier 1 in the slice's batch (the slot on its own masked read), every price ROOT in a
   checkpoint's LAST batch; a commit's price documents are held to 4 MiB and each, AS STORED, to
   900 000 bytes, each list-bearing phase handing the slice off before the share. A conta re-pointed
-  since its previous end is never drained. Detail: `estoque/reconcile/README.md`, sections 14 to 17;
+  since its last end is never drained. Detail: `estoque/reconcile/README.md`, sections 14-17;
   `estrutura.test.ts` walks the queue phase and the ERP side with the trigger's rules,
   `faseLiPreco.ts` with the store phase's.
 

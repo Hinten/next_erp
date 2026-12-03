@@ -416,7 +416,8 @@ valve is set. With the switch off the run's ERP side runs whole — it rebuilds 
 snapshot and the kits map the stock trigger's kit sends read, and that is how its
 ERP cost is measured on staging before the window — every conta's store phase
 stops at the switch, and at `dry-run` its queue phase enqueues nothing. The conta
-trigger's depósito arm and a task enqueued by hand start the same run. What an
+trigger's depósito and tabela arms (the tabela arm under the price valve alone,
+"A tabela re-point" below) and a task enqueued by hand start the same run. What an
 operator needs:
 
 - **To stop a running chain**: set BOTH valves `off` (unset) — every next slice
@@ -513,9 +514,12 @@ operator needs:
     the conta's evaluated ids differ in the store, so nothing of it is sent and,
     under `on`, the Parado aviso of that motivo is raised. EXPECTED on the first
     `on` night for a conta whose store differs widely ("Atualizar preços", whose
-    route is a later PR of step 13, is then the bootstrap); a signal after that.
-    Decided at `dry-run` too, so the Day-0 review forecasts it. A drain night
-    never logs it: a conta skipped by the drain is not weighed, and its Parado
+    route is a later PR of step 13, is then the bootstrap) and after a broad
+    tabela re-point (PR 13-f4); a signal otherwise. Until that route lands, such
+    a conta trips again every nightly. Decided at `dry-run` too, so the Day-0
+    review forecasts it. A drain night logs it only for a conta re-pointed since
+    its previous price end (its INFO line says `drenagemDispensada`), which also
+    decides both its Parado rows; a drained conta is not weighed, and its Parado
     rows stay as they were;
   - `slot-preco-esgotado`: the price slot is past the 29-day schedule limit,
     nothing of the conta enqueued;
@@ -597,7 +601,8 @@ operator needs:
   stock) and enqueues ONE `estoque-reconcile-retabela-<µs>` after the release,
   unless a `redeposito` run is due (that one wins: never two re-runs from one
   release). A
-  run whose price arm was dropped or abandoned asks for none. On a drain night
+  run whose price arm was dropped or abandoned asks for none, nor does one taken
+  before the price valve (or its forma) was set. On a drain night
   (price `on`, an earlier run's price sends still ahead on `slot-preco`, or the
   slot read failed on its last attempt) a conta
   re-pointed since its previous price end is NOT drained: its new sends queue
