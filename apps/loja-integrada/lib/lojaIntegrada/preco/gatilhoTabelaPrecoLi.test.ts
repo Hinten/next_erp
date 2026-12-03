@@ -413,6 +413,84 @@ describe('agendarReconcileDaTabelaLi: the depósito exclusion', () => {
     });
     expect(r.kind).toBe('enfileirado');
   });
+
+  it('decided BEFORE the price valve: under a misspelt price valve the depósito AND the tabela moved ⇒ `ignorado` with no registration line (the tabela alone under that valve is `desligado` with one, above)', async () => {
+    const { r, construir, linhas } = await rodar({
+      after: conta(canonica(NORMAL_OUTRA), undefined, { depositoOuterRef: DEPOSITO_OUTRO }),
+      ambiente: { [VALVULA_ENV_LI.preco]: 'dryrun' },
+    });
+    expect(r).toEqual({ kind: 'ignorado' });
+    expect(construir).not.toHaveBeenCalled();
+    expect(linhas).toEqual([]);
+    expect(espiao.escritas()).toEqual([]);
+  });
+});
+
+describe('the two enqueue arms over ONE write, as the trigger runs them', () => {
+  /** The depósito arm, then the tabela arm, on one recording producer. */
+  async function ambosOsBracos(
+    before: Record<string, unknown>,
+    after: Record<string, unknown>,
+    ambiente: AmbienteLi,
+  ) {
+    const fila = produtor();
+    const comum = {
+      integracaoId: 'conta-tabela',
+      before,
+      after,
+      atualizadoEm: QUANDO,
+      ambiente,
+      agendador: () => fila.agendador,
+      logger: loggerGravador().logger,
+    };
+    const deposito = await agendarReconcileDoDepositoLi(comum);
+    const tabela = await agendarReconcileDaTabelaLi(comum);
+    return { deposito, tabela, nomes: fila.enfileirados.map((e) => e.tarefa.execucaoId) };
+  }
+
+  it('both valves off by a price typo, the depósito and the tabela moved: the price valve registered ONCE (by the depósito arm)', async () => {
+    const r = await ambosOsBracos(
+      conta(canonica(NORMAL)),
+      conta(canonica(NORMAL_OUTRA), undefined, { depositoOuterRef: DEPOSITO_OUTRO }),
+      { [VALVULA_ENV_LI.preco]: 'dryrun' },
+    );
+    expect(r.deposito).toEqual({ kind: 'desligado' });
+    expect(r.tabela).toEqual({ kind: 'ignorado' });
+    expect(r.nomes).toEqual([]);
+    expect(espiao.escritas().filter((l) => l.includes('"fluxo":"preco"'))).toHaveLength(1);
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    [
+      'a depósito ADDED (none → D) with a re-point',
+      semDeposito(conta(canonica(NORMAL))),
+      conta(canonica(NORMAL_OUTRA)),
+    ],
+    [
+      'an inactive conta re-activated on another depósito with a re-point',
+      conta(canonica(NORMAL), undefined, { ativo: false }),
+      conta(canonica(NORMAL_OUTRA), undefined, { depositoOuterRef: DEPOSITO_OUTRO }),
+    ],
+  ])(
+    '%s ⇒ the depósito arm’s run alone, the tabela arm `ignorado`',
+    async (_caso, before, after) => {
+      const r = await ambosOsBracos(before, after, PRECO_DRY);
+      expect(r.deposito.kind).toBe('enfileirado');
+      expect(r.tabela).toEqual({ kind: 'ignorado' });
+      expect(r.nomes).toEqual([idExecucaoDoDepositoLi(QUANDO_US)]);
+    },
+  );
+
+  it('⚠️ NEAR-MISS: the same re-point on a conta that keeps its depósito ⇒ the tabela arm’s run alone', async () => {
+    const r = await ambosOsBracos(
+      conta(canonica(NORMAL)),
+      conta(canonica(NORMAL_OUTRA)),
+      PRECO_DRY,
+    );
+    expect(r.deposito).toEqual({ kind: 'ignorado' });
+    expect(r.tabela.kind).toBe('enfileirado');
+    expect(r.nomes).toEqual([idExecucaoDaTabelaLi(QUANDO_US)]);
+  });
 });
 
 describe('agendarReconcileDaTabelaLi: failures (root rule 6)', () => {
