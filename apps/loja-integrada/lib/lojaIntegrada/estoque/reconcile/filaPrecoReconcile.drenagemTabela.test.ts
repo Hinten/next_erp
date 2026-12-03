@@ -79,6 +79,10 @@ const H1 = '1111:0:2222:0';
 const SLOT_PRECO = `reconcileEstoqueLojaIntegrada/${ID_SLOT_PRECO_RECONCILE_LI}`;
 /** A bulk drain under way: the price slot six hours ahead of the run's clock. */
 const SLOT_ADIANTE = AGORA_RECONCILE_MS + 6 * 3_600_000;
+/** The run start's two drain lines: neither claims that nothing is enqueued. */
+const TAG = '[loja-integrada/preco] reconcile';
+const LINHA_DRENAGEM = `${TAG} drenagem em curso — só a conta pedida e as repontadas enfileiram preço`;
+const LINHA_SLOT_ESGOTADO = `${TAG} tentativas esgotadas ao ler o slot de preço — só a conta pedida e as repontadas enfileiram preço`;
 
 const ON: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
 const DRY: AmbienteLi = { [VALVULA_ENV_LI.preco]: 'dry-run' };
@@ -271,8 +275,13 @@ describe('a drain night: a conta re-pointed since its previous end is NOT draine
       ],
       slot: SLOT_ADIANTE,
     });
-    // Still a drain night: the run start read the slot ahead and counted it.
+    // Still a drain night: the run start read the slot ahead and counted it, in ONE INFO line.
     expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
+    expect(
+      n.log.linhas
+        .filter((l) => l.meta.motivo === MOTIVO_FILA_PRECO_LI.drenagemEmCurso)
+        .map((l) => [l.nivel, l.msg]),
+    ).toEqual([['info', LINHA_DRENAGEM]]);
     const e = n.estado('conta-um');
     expect(e.contador(F.drenagem)).toBe(0);
     expect(e.contador(F.adiadosDrenagem)).toBe(0);
@@ -394,7 +403,7 @@ describe('a run start that failed CLOSED is a drain night for the exemption too'
       preparar: (fake) => fake.falharProximaLeitura(SLOT_PRECO, grpc(14, 'UNAVAILABLE')),
     });
     expect(n.run[CONTADOR_DRENAGEM_PRECO_LI]).toBe(1);
-    expect(linhaDoSlot(n).map((l) => l.nivel)).toEqual(['error']);
+    expect(linhaDoSlot(n).map((l) => [l.nivel, l.msg])).toEqual([['error', LINHA_SLOT_ESGOTADO]]);
     const e = n.estado('conta-um');
     expect(e.contador(F.drenagem)).toBe(0);
     expect(e.contador('tentativasEsgotadas')).toBe(0);

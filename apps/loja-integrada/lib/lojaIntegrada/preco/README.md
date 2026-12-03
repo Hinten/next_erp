@@ -663,7 +663,8 @@ seeded produtos and no token saved:
 - **`slot-preco` and the drain** (section 19): the first bulk price reservation CREATES
   `reconcileEstoqueLojaIntegrada/slot-preco`, holding only `proximoSlotMs`; an instant in the
   future there is a bulk drain, and the nightly then enqueues no price for any conta but an
-  "Atualizar preços" one (`drenagem-em-curso`). After the first `on` night, check that the document
+  "Atualizar preços" one and, since PR 13-f4, one re-pointed since its previous price end
+  (`drenagem-em-curso`; section 20). After the first `on` night, check that the document
   exists and advances 8 s per send, and that `atual.proximoSlotMs` is untouched by price; record a
   bulk send run's wall time against those 8 s. Never delete it while sends are queued;
 - **the first `on` nightly and the bootstrap order**, after the canary entry and its widening to

@@ -499,7 +499,11 @@ operator needs:
     per batch's reservation), and an instant in the future there is a bulk
     drain — ONE INFO `drenagem-em-curso`, and that night
     enqueues no price for any conta but the run's requested one ("Atualizar
-    preços", whose route is a later PR of step 13). ⚠️ Never delete
+    preços", whose route is a later PR of step 13) and, since PR 13-f4, one
+    re-pointed since its previous price end (its line `fila de preço da conta`
+    says `drenagemDispensada: true`; "A tabela re-point" below). A slot read
+    that fails on its last attempt is read as a drain (ONE ERROR
+    `tentativas-esgotadas`). ⚠️ Never delete
     `slot-preco` while sends are queued: it is the drain's only signal;
   - a nightly conta's sends reach at most 12 h ahead (the rest wait a night), and
     one batch reserves at most 100 sends.
@@ -594,7 +598,8 @@ operator needs:
   unless a `redeposito` run is due (that one wins: never two re-runs from one
   release). A
   run whose price arm was dropped or abandoned asks for none. On a drain night
-  (price `on`, an earlier run's price sends still ahead on `slot-preco`) a conta
+  (price `on`, an earlier run's price sends still ahead on `slot-preco`, or the
+  slot read failed on its last attempt) a conta
   re-pointed since its previous price end is NOT drained: its new sends queue
   behind the old ones, which the send run drops (`tabela-mudou`); the mass gate
   still applies. Before enqueuing a run by hand after one of the lines below, look

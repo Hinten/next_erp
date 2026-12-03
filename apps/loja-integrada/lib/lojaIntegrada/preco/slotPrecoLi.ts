@@ -27,7 +27,8 @@
  * ## The drain
  *
  * A stored instant in the future means a bulk price drain is under way: the nightly queue phase
- * reads it once per run ({@link lerSlotPrecoLi}) and enqueues no nightly price while it lasts.
+ * reads it once per run ({@link lerSlotPrecoLi}) and, while it lasts, enqueues no nightly price
+ * but for a conta re-pointed since its previous price end (PR 13-f4, `filaPrecoReconcile.ts`).
  *
  * Next-free, `db` a parameter. No transaction (the inventory guard greps for the API's name, so it
  * is never written here).

@@ -41,7 +41,9 @@
  *
  *  - {@link CONTADOR_FILA_PRECO_INICIADA_LI}: the queue phase's run start ran;
  *  - {@link CONTADOR_DRENAGEM_PRECO_LI}: at that start a bulk price drain was under way (the price
- *    slot in the future), so the nightly enqueues no price;
+ *    slot in the future), or the slot read failed on the queue's last attempt (read as one), so
+ *    the nightly enqueues no price for any conta but the requested one and, since PR 13-f4, one
+ *    re-pointed since its previous price end (`filaPrecoReconcile.ts`, step 4);
  *  - {@link CONTADOR_TABELA_MUDOU_LI}: the newest update time, in µs, of a conta seen re-pointed at
  *    other tabelas during the run (`tabelaQuePedeRevisaoLi`), `depositoMudouEmUs`'s twin.
  *

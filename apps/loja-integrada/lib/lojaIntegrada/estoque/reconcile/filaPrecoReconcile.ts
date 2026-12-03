@@ -11,10 +11,10 @@
  * ## The run start, once per run (run counter `filaPrecoIniciada`)
  *
  * At the run's first conta the phase works on (one it does not skip, below), before anything of
- * that conta. Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored instant in the
- * future means a bulk drain is under way (the last night's tail, or — once its route lands — an
- * "Atualizar preços" run), so
- * NO nightly price is enqueued this run for any conta but the run's own requested one (run counter
+ * that conta. Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored
+ * instant in the future means a bulk drain is under way (the last night's tail, or — once its
+ * route lands — an "Atualizar preços" run), so NO nightly price is enqueued this run for any conta
+ * but the run's own requested one and one re-pointed since its previous end (step 4) (run counter
  * `drenagemPreco`, ONE INFO). Then the slice HANDS OFF (`passagem`): the end-of-slice checkpoint
  * stores the decision before this run reserves anything, so a retry after a lost later checkpoint
  * never reads this run's own reservation as a drain. A read that fails on the queue's LAST attempt
@@ -545,11 +545,12 @@ export class FilaPrecoReconcileLi {
     } catch (err) {
       if (!retentavelNaFilaPrecoLi(err)) throw err;
       if (deps.tentativa < TASK_MAX_ATTEMPTS - 1) return { tipo: 'falha', erro: err };
-      // The last attempt: fail CLOSED — nothing nightly is enqueued this run.
+      // The last attempt: fail CLOSED — read as a drain: only the requested conta and a re-pointed
+      // one (step 4) still enqueue, each batch by its own slot read.
       this.args.contarRun(CONTADOR_DRENAGEM_PRECO_LI);
       this.args.contarRun(CONTADOR_FILA_PRECO_INICIADA_LI);
       deps.logger.error(
-        `${TAG} tentativas esgotadas ao ler o slot de preço — nada de preço enfileirado`,
+        `${TAG} tentativas esgotadas ao ler o slot de preço — só a conta pedida e as repontadas enfileiram preço`,
         { execucaoId, motivo: MOTIVO_FILA_PRECO_LI.tentativasEsgotadas },
       );
       return { tipo: 'passagem' };
@@ -557,11 +558,14 @@ export class FilaPrecoReconcileLi {
     const agora = deps.agoraMs();
     if (armazenado !== null && armazenado > agora) {
       this.args.contarRun(CONTADOR_DRENAGEM_PRECO_LI);
-      deps.logger.info(`${TAG} drenagem em curso — nada de preço enfileirado`, {
-        execucaoId,
-        motivo: MOTIVO_FILA_PRECO_LI.drenagemEmCurso,
-        horizonteMs: armazenado - agora,
-      });
+      deps.logger.info(
+        `${TAG} drenagem em curso — só a conta pedida e as repontadas enfileiram preço`,
+        {
+          execucaoId,
+          motivo: MOTIVO_FILA_PRECO_LI.drenagemEmCurso,
+          horizonteMs: armazenado - agora,
+        },
+      );
     }
     this.args.contarRun(CONTADOR_FILA_PRECO_INICIADA_LI);
     return { tipo: 'passagem' };
