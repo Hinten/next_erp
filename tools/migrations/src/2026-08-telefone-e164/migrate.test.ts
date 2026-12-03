@@ -193,7 +193,14 @@ describe('projection (finding 21)', () => {
   });
 
   it('the projected document gives the SAME verdict as the full one, for every target', () => {
-    const telefones = ['+1 415 555 2671', '14155552671', '11999998888', '5511999998888', null];
+    const telefones = [
+      '+1 415 555 2671',
+      '14155552671',
+      '4722345678',
+      '11999998888',
+      '5511999998888',
+      null,
+    ];
     const contextos: Dados[] = [
       {},
       { tipo: TIPO_CLIENTE.estrangeiro },
@@ -220,15 +227,17 @@ describe('projection (finding 21)', () => {
   });
 
   it('near-miss: a clientes projection WITHOUT tipo would change a verdict', () => {
-    // Proves the equivalence test above can fail: the field set matters.
-    const cheio = { telefone: '14155552671', tipo: TIPO_CLIENTE.estrangeiro };
+    // Proves the equivalence test above can fail: the field set matters. A
+    // foreign number whose bare digits are ALSO a plausible BR number (`47` is
+    // a real DDD), so the BR path changes it instead of refusing it.
+    const cheio = { telefone: '4722345678', tipo: TIPO_CLIENTE.estrangeiro };
     const semTipo = projetar(cheio, ['telefone', 'telefoneGerenciado']);
     expect(planTelefoneParaAlvo('clientes', cheio, cheio.telefone)).toMatchObject({
       action: 'skip',
     });
     expect(planTelefoneParaAlvo('clientes', semTipo, semTipo.telefone)).toMatchObject({
       action: 'change',
-      to: '5514155552671',
+      to: '554722345678',
     });
   });
 });
