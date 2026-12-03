@@ -223,6 +223,11 @@
       "collection": "historicoDeCusto",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" }
+    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-medir-caminhadas-pedidos",
+      "collection": "pedidos",
+      "scope": "COLLECTION"
+    }
   ]
 }
