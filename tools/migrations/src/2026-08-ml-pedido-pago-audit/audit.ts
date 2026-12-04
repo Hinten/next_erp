@@ -1,4 +1,9 @@
-import { FieldPath, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import {
+  FieldPath,
+  type DocumentReference,
+  type Query,
+  type QueryDocumentSnapshot,
+} from 'firebase-admin/firestore';
 import {
   MigrationArgError,
   type MigrationContext,
@@ -7,10 +12,17 @@ import {
   runMigration,
 } from '../runner';
 import {
+  CAMPOS_DO_PAGAMENTO,
   CAMPOS_DO_PEDIDO,
+  ESTADO_FILTRO,
+  FONTES_DE_PAGAMENTO,
+  arquivarPagamento,
   auditPedidoPago,
   candidatoAuditoria,
+  compararIdsDeDocumento,
   ehContaMl,
+  unirPagamentos,
+  type DeteccaoMl,
   type PagamentoResumo,
   type PagoAuditRow,
 } from './predicate';
@@ -32,26 +44,56 @@ import {
  * decision about a real order — not something a script gets to make in bulk.
  * The flag is rejected rather than ignored, so nobody can assume it worked.
  *
- * ## One index: the document key
+ * ## Three reads, and no per-pedido payment read
  *
- * The walk is a plain `orderBy(documentId())` key-order scan with the filtering
- * done in memory, riding the DECLARED key index `pedidos(__name__ ASC)` (#1895,
- * listed in `key-walks.json`). Enterprise has no implicit key index: without it
- * every page re-scans the collection (staging, #1895: 1,665 index rows read per
- * page of 300 on `pedidos`). That key index is the ONLY one this needs, and no
- * filter index should be added. The narrower `where('estado','==','pago')` form
- * looks cheaper and is not: Firestore ENTERPRISE never throws
- * `FAILED_PRECONDITION` for a missing index — it silently full-scans and bills
- * data scanned — and making it genuinely indexed needs a NEW composite
- * (`estado ASC, __name__ ASC`, since Enterprise omits the implicit trailing
- * `__name__`), i.e. an index deploy and a build wait, for a one-off read-only
- * report. Do not "optimize" this.
+ * Measured on `migracacao-teste` (Enterprise, 171,976 pedidos) on 2026-12-03 by
+ * `medir:pedidos` (`medir-caminhadas-pedidos.README.md`):
  *
- * The walk is PROJECTED to `CAMPOS_DO_PEDIDO` (`predicate.ts`, pinned by its
- * test against every field the decision reads), so a pedido's `itens` /
- * `freteInicial` maps never cross the wire. That cuts transfer and run time; a
- * read is still billed at least one unit per pedido, and whether Enterprise
- * bills the projected or the stored size above that was never measured.
+ * 1. **The `pago` set, read once and unpaged**: `where('estado', '==', ESTADO_FILTRO)`,
+ *    projected to `CAMPOS_DO_PEDIDO`. Measured: 56,125 pedidos (14 MiB of fields) in
+ *    6.4 s, 0 of them at another estado. Its plan was NOT captured (the probe's plan proxy
+ *    holds full documents and skips sets over 50,000 rows), so whether it rides the
+ *    declared `pedidos (estado ASC)` is unmeasured; at worst it scans `pedidos` once,
+ *    which is what the key walk it replaces did on every run. It is unpaged on purpose:
+ *    Enterprise omits the implicit trailing `__name__`, so no estado index is in key
+ *    order, and a key-ordered PAGE of this query would re-sort the whole `pago` range on
+ *    every page. Its limit is Enterprise's 128 MiB per-query memory. The projected read
+ *    fit; the probe's full-document plan of a 37,062-row subset did not
+ *    (`RESOURCE_EXHAUSTED`), so keep the projection, and if this read is ever refused,
+ *    read it in key ranges.
+ * 2. **One key walk of each payments collection group**, `pagamento` then `pagamentos`,
+ *    projected to `CAMPOS_DO_PAGAMENTO`, on the declared migration-only collection-group
+ *    key index of each (`__name__ ASC`, listed in `key-walks.json`), and joined to the
+ *    candidates in memory (`arquivarPagamento`).
+ * 3. **`orderML`, for flagged rows only.**
+ *
+ * ⚠️ Do not go back to reading each candidate's payments directly. On Enterprise a
+ * per-pedido read (`pedidos/{id}/pagamentos` `.get()`) is NOT bounded by its parent: it
+ * rides the collection-group key index and scans the whole group, 189,378 index rows
+ * (65.4 MiB, 16,738 read units) to return one payment. The previous version made two such
+ * reads per ML candidate (37,408 of them), which is why it ran for 2 h 49 min and scanned
+ * at least 626 million read units (the singular reads add an unmeasured share). One walk
+ * of each group reads every payment once instead.
+ *
+ * `orderML` is still read per row, because rows are few (61 on `migracacao-teste`), but
+ * each of those reads scans the whole `orderML` group (50,471 rows, 3,205 read units). If
+ * the row count ever reaches the thousands, walk that group too.
+ *
+ * Phase 0 runs this on the legacy **Standard** project. There the `pago` read rides the
+ * automatic single-field index. A collection-group walk ordered only by key is believed to
+ * be served by Standard's built-in key order, unverified here; but Standard refuses a
+ * missing index loudly with `FAILED_PRECONDITION`, so the worst case is a failed run, never
+ * a silent scan.
+ *
+ * The output does not change. Candidates are sorted into document-key order
+ * (`compararIdsDeDocumento`) and each pedido's payments are unioned exactly as the
+ * per-pedido read did it (`unirPagamentos`), so on unchanged data the JSONL is the same,
+ * byte for byte. Only the runner's `scanned` count changes meaning: it counts the documents
+ * read (the `pago` set plus both payment groups), no longer every pedido.
+ *
+ * The `pago` read is projected to `CAMPOS_DO_PEDIDO` (`predicate.ts`, pinned by its test
+ * against every field the decision reads), so a pedido's `itens` / `freteInicial` maps
+ * never cross the wire.
  *
  * ## ML detection goes through the shared conta-ref reader
  *
@@ -72,10 +114,27 @@ import {
  * payments came from.
  */
 
-const PAGE_SIZE = 300;
+/**
+ * Page size of the two collection-group walks. The walk is latency-bound, about 400 ms a
+ * page whatever its size (the probe's `walk` section), so 1000 reads the same rows as 300 in
+ * a third of the round trips; a projected payment page of 1000 is well under 1 MiB.
+ */
+const PAGE_SIZE = 1000;
+
+/** A progress line every this many pages of a collection-group walk. */
+const PAGINAS_POR_AVISO = 50;
+
+function avisar(mensagem: string): void {
+  // eslint-disable-next-line no-console
+  console.log(`[ml-pedido-pago-audit] ${mensagem}`);
+}
+
+function segundosDesde(inicio: number): string {
+  return `${((Date.now() - inicio) / 1000).toFixed(1)} s`;
+}
 
 /**
- * Page a (projected) collection by document id — a stable cursor with bounded
+ * Page a (projected) query by document id — a stable cursor with bounded
  * memory. A projected snapshot still carries its key, so `startAfter` works.
  */
 async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot[]> {
@@ -105,29 +164,84 @@ async function mlIntegracaoIds(ctx: MigrationContext): Promise<Set<string>> {
   return ids;
 }
 
-function resumosFrom(
-  docs: readonly QueryDocumentSnapshot[],
-  fonte: PagamentoResumo['fonte'],
-): PagamentoResumo[] {
-  return docs.map((d) => ({
-    id: typeof d.get('id') === 'string' ? (d.get('id') as string) : d.id,
-    valor: typeof d.get('valor') === 'number' ? (d.get('valor') as number) : 0,
-    status_pagamento:
-      typeof d.get('status_pagamento') === 'number' ? (d.get('status_pagamento') as number) : null,
-    fonte,
-  }));
+interface Candidato {
+  id: string;
+  ref: DocumentReference;
+  data: Record<string, unknown>;
+  deteccao: DeteccaoMl;
 }
 
-async function lerPagamentos(doc: QueryDocumentSnapshot): Promise<PagamentoResumo[]> {
-  const [plural, singular] = await Promise.all([
-    doc.ref.collection('pagamentos').get(),
-    doc.ref.collection('pagamento').get(),
-  ]);
-  const porId = new Map<string, PagamentoResumo>();
-  // Plural (this app) wins a collision — it is the path currently written.
-  for (const r of resumosFrom(singular.docs, 'pagamento')) porId.set(r.id, r);
-  for (const r of resumosFrom(plural.docs, 'pagamentos')) porId.set(r.id, r);
-  return [...porId.values()];
+/** The ML pedidos at `pago`, in document-key order, and how many pedidos the read returned. */
+async function lerCandidatos(
+  ctx: MigrationContext,
+  idsMl: ReadonlySet<string>,
+): Promise<{ candidatos: Candidato[]; lidos: number }> {
+  const inicio = Date.now();
+  const snap = await ctx.db
+    .collection('pedidos')
+    .where('estado', '==', ESTADO_FILTRO)
+    .select(...CAMPOS_DO_PEDIDO)
+    .get();
+  const candidatos: Candidato[] = [];
+  for (const doc of snap.docs) {
+    const data = doc.data() as Record<string, unknown>;
+    const deteccao = candidatoAuditoria(data, idsMl);
+    if (deteccao !== null) candidatos.push({ id: doc.id, ref: doc.ref, data, deteccao });
+  }
+  candidatos.sort((a, b) => compararIdsDeDocumento(a.id, b.id));
+  avisar(
+    `${ESTADO_FILTRO}: ${snap.size} pedidos, ${candidatos.length} candidatos ML ` +
+      `(${segundosDesde(inicio)})`,
+  );
+  return { candidatos, lidos: snap.size };
+}
+
+/**
+ * Every payment of the candidates, per fonte and per pedido: one key walk of each payments
+ * collection group, filed in memory. Returns the maps and how many payment documents the
+ * walks read.
+ */
+async function lerPagamentos(
+  ctx: MigrationContext,
+  candidatos: ReadonlySet<string>,
+): Promise<{
+  porFonte: Record<PagamentoResumo['fonte'], Map<string, PagamentoResumo[]>>;
+  lidos: number;
+}> {
+  const porFonte: Record<PagamentoResumo['fonte'], Map<string, PagamentoResumo[]>> = {
+    pagamento: new Map(),
+    pagamentos: new Map(),
+  };
+  let lidos = 0;
+  for (const fonte of FONTES_DE_PAGAMENTO) {
+    const inicio = Date.now();
+    let paginas = 0;
+    let doGrupo = 0;
+    let arquivados = 0;
+    for await (const docs of pagesByDocId(
+      ctx.db.collectionGroup(fonte).select(...CAMPOS_DO_PAGAMENTO),
+    )) {
+      for (const doc of docs) {
+        doGrupo += 1;
+        const entrada = {
+          path: doc.ref.path,
+          id: doc.id,
+          dados: doc.data() as Record<string, unknown>,
+        };
+        if (arquivarPagamento(porFonte[fonte], candidatos, fonte, entrada)) arquivados += 1;
+      }
+      paginas += 1;
+      if (paginas % PAGINAS_POR_AVISO === 0) {
+        avisar(`${fonte}: ${doGrupo} lidos... (${segundosDesde(inicio)})`);
+      }
+    }
+    lidos += doGrupo;
+    avisar(
+      `${fonte}: ${doGrupo} lidos, ${arquivados} de candidatos ` +
+        `(${porFonte[fonte].size} pedidos) (${segundosDesde(inicio)})`,
+    );
+  }
+  return { porFonte, lidos };
 }
 
 async function run(ctx: MigrationContext): Promise<MigrationSummary> {
@@ -140,53 +254,47 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   }
 
   const idsMl = await mlIntegracaoIds(ctx);
+  const { candidatos, lidos: pedidosLidos } = await lerCandidatos(ctx, idsMl);
+  const { porFonte, lidos: pagamentosLidos } = await lerPagamentos(
+    ctx,
+    new Set(candidatos.map((c) => c.id)),
+  );
+
   const porKind = new Map<string, number>();
-  let docsScanned = 0;
   let docsChanged = 0;
   let grafiaTolerada = 0;
 
-  for await (const docs of pagesByDocId(ctx.db.collection('pedidos').select(...CAMPOS_DO_PEDIDO))) {
-    for (const doc of docs) {
-      docsScanned += 1;
-      const data = doc.data() as Record<string, unknown>;
+  for (const c of candidatos) {
+    if (!c.deteccao.grafiaExata) grafiaTolerada += 1;
 
-      // Cheap filters first: `estado` and ML-ness cost nothing, and only a hit
-      // pays for the two subcollection reads below.
-      const deteccao = candidatoAuditoria(data, idsMl);
-      if (deteccao === null) continue;
-      if (!deteccao.grafiaExata) grafiaTolerada += 1;
+    const pagamentos = unirPagamentos(
+      porFonte.pagamento.get(c.id) ?? [],
+      porFonte.pagamentos.get(c.id) ?? [],
+    );
+    const row = auditPedidoPago(c.ref.path, c.data, pagamentos);
+    if (row == null) continue;
 
-      const pagamentos = await lerPagamentos(doc);
-      const row = auditPedidoPago(doc.ref.path, data, pagamentos);
-      if (row == null) continue;
+    // Confirmation, on hits only: only the ML import writes `orderML`, so a
+    // non-empty mirror is definitional. Its ids make each row a link a human
+    // can open in Mercado Livre. (Each of these reads scans the whole `orderML`
+    // group on Enterprise: see the module doc.)
+    const orderMl = await c.ref.collection('orderML').get();
+    const orderIds = orderMl.docs.map((d) => d.id);
 
-      // Confirmation, on hits only: only the ML import writes `orderML`, so a
-      // non-empty mirror is definitional. Its ids make each row a link a human
-      // can open in Mercado Livre.
-      const orderMl = await doc.ref.collection('orderML').get();
-      const orderIds = orderMl.docs.map((d) => d.id);
-
-      docsChanged += 1;
-      porKind.set(row.kind, (porKind.get(row.kind) ?? 0) + 1);
-      registrar(ctx, row, orderIds, deteccao.grafiaExata);
-    }
+    docsChanged += 1;
+    porKind.set(row.kind, (porKind.get(row.kind) ?? 0) + 1);
+    registrar(ctx, row, orderIds, c.deteccao.grafiaExata);
   }
 
-  // eslint-disable-next-line no-console
-  console.log(
-    `[ml-pedido-pago-audit] por kind: ${
-      [...porKind.entries()].map(([k, n]) => `${k}=${n}`).join(', ') || 'nenhum'
-    }`,
-  );
-  // eslint-disable-next-line no-console
-  console.log(
-    `[ml-pedido-pago-audit] pedidos ML em pago com grafia tolerada da ref (fora das duas ` +
+  avisar(`por kind: ${[...porKind.entries()].map(([k, n]) => `${k}=${n}`).join(', ') || 'nenhum'}`);
+  avisar(
+    `pedidos ML em pago com grafia tolerada da ref (fora das duas ` +
       `grafias exatas do matcher anterior): ${grafiaTolerada}` +
       (grafiaTolerada > 0
         ? ' — NÃO comparável com uma linha de base do matcher anterior; refaça a linha de base.'
         : ''),
   );
-  return { docsScanned, docsChanged };
+  return { docsScanned: pedidosLidos + pagamentosLidos, docsChanged };
 }
 
 /**
