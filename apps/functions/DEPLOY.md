@@ -1,7 +1,7 @@
 # Deploying `apps/functions` (codebase `storage`)
 
-These are the **Cloud Functions** of the codebase `storage` — twenty-nine
-exports, not just the storage pipeline; `src/index.ts` is the list.
+These are the **Cloud Functions** of the codebase `storage` — every export, not
+just the storage pipeline; `src/index.ts` is the list.
 `firebase.functions.json` at the repo root exists **only** for the emulator suite
 (`ci-storage.yml`) and is deliberately kept away from `firebase deploy`.
 
@@ -40,6 +40,37 @@ by exporting `FUNCTIONS_REGION` or via the repo-root `.env.functions`.
 **`.env.local` is never read by the deploy** — it holds secrets that
 must not reach the build/deploy process. Set the region for another
 environment via the `FUNCTIONS_REGION` env var.
+
+## `ALLOWED_ADMIN_ORIGINS` — browser origins for the access callables
+
+`lerAcesso`, `comandarAcesso` and `criarUsuarioAcesso` (`src/access/accessApi.ts`)
+answer CORS only for the origins in `ALLOWED_ADMIN_ORIGINS`, a comma-separated
+list of every `apps/web` origin that administers access. Each entry is exactly
+`scheme://host[:port]`, lowercase, with no path, no trailing slash and no wildcard.
+Any other entry is dropped, with a warning in the function's log, because the
+installed `cors` reads a lone `*` as "any origin". It is a **runtime** value, not a
+build define, and not a secret. It reaches the functions through the deploy env
+file:
+
+```bash
+# apps/functions/.env.deploy              → every project
+# apps/functions/.env.deploy.<project-id> → that project only
+ALLOWED_ADMIN_ORIGINS=https://<web-origin>,https://<other-web-origin>
+```
+
+`prepare-deploy.mjs` copies those files into the artifact as `.env` /
+`.env.<project-id>` (`tools/deploy-env/env-files.mjs`), and firebase-tools applies
+them as the functions' environment at deploy time. Both names are gitignored
+(`.env.deploy*`).
+
+- **Unset or empty refuses every browser origin** — the callables still deploy,
+  and every call from the web fails its preflight.
+- `http://localhost:3000` is added **only** under the emulator
+  (`FUNCTIONS_EMULATOR=true`); a deployed function never admits it unless you list
+  it. A staging e2e that drives the web from `localhost:3000` therefore needs it
+  in that project's `.env.deploy.<project-id>`.
+- The list is read when the function instance loads, so a change ships only with
+  a redeploy.
 
 ## Deploy lane
 
@@ -141,15 +172,16 @@ the new trigger writes for a while, which is the accepted overlap — see the
 schema/trigger PR notes), so when in doubt deploy the function first and ship
 the client change after.
 
-## ⚠️ One-time IAM - two Cloud Tasks targets live here
+## ⚠️ One-time IAM - three Cloud Tasks targets live here
 
-This codebase hosts **two** `onTaskDispatched` functions, both enqueued via
+This codebase hosts **three** `onTaskDispatched` functions, all enqueued via
 `firebase-admin`'s `taskQueue()`:
 
-| Function (= queue)       | Cloud Run service        | Source                           | Enqueued by                                                        |
-| ------------------------ | ------------------------ | -------------------------------- | ------------------------------------------------------------------ |
-| `processarBalanco`       | `processarbalanco`       | `src/estoques/aplicarBalanco.ts` | apps/web's balanço flow (the `finalizarBalanco` callable) + itself |
-| `recalcularDimensoesKit` | `recalculardimensoeskit` | `src/produtos/kitRollup.ts`      | the `onProdutoChanged` Firestore trigger + itself (#1152)          |
+| Function (= queue)        | Cloud Run service         | Source                                 | Enqueued by                                                                             |
+| ------------------------- | ------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------- |
+| `processarBalanco`        | `processarbalanco`        | `src/estoques/aplicarBalanco.ts`       | apps/web's balanço flow (the `finalizarBalanco` callable) + itself                      |
+| `recalcularDimensoesKit`  | `recalculardimensoeskit`  | `src/produtos/kitRollup.ts`            | the `onProdutoChanged` Firestore trigger + itself (#1152)                               |
+| `processarOperacaoAcesso` | `processaroperacaoacesso` | `src/access/processAccessOperation.ts` | the `onAccessOperationCreated` trigger, the `recoverAccessOperations` schedule + itself |
 
 Each needs **three** grants, and this file documented none of them until the
 first Mercado Livre live run hit the third. Run the block below **once per
@@ -247,11 +279,13 @@ firebase deploy --only functions:storage \
 the same identity. A deploy **replaces** the members of both bindings, so an
 identity left out **loses** the role.
 
-Both functions **re-enqueue themselves** — `processarBalanco` at the time-budget
-boundary, `recalcularDimensoesKit` for every continuation page — as the functions
-runtime SA, so `$FN_RUNTIME_SA` belongs in the list alongside `$CALLER_SA`.
-`recalcularDimensoesKit` is enqueued by a Firestore trigger running as that same
-identity, so for it the two are one and the same.
+All three **re-enqueue themselves** — `processarBalanco` at the time-budget
+boundary, `recalcularDimensoesKit` for every continuation page,
+`processarOperacaoAcesso` for every slice — as the functions runtime SA, so
+`$FN_RUNTIME_SA` belongs in the list alongside `$CALLER_SA`.
+`recalcularDimensoesKit` and `processarOperacaoAcesso` are enqueued only by
+functions in this codebase (a trigger, and for the latter a schedule too) running
+as that same identity, so for them the two are one and the same.
 
 ⚠️ **Unset ⇒ the option is omitted entirely.** The build prints a warning and the
 manual `gcloud run services add-iam-policy-binding` above stays required. It
@@ -266,9 +300,10 @@ silent case is what this variable exists for.
 
 Verify it took, with nobody having run gcloud — **once per function**, by its
 service name (the IAM section above):
-`gcloud run services get-iam-policy processarbalanco --region=<region> --project=<project-id>`
+`gcloud run services get-iam-policy processarbalanco --region=<region> --project=<project-id>`,
+`gcloud run services get-iam-policy recalculardimensoeskit --region=<region> --project=<project-id>`
 and
-`gcloud run services get-iam-policy recalculardimensoeskit --region=<region> --project=<project-id>`.
+`gcloud run services get-iam-policy processaroperacaoacesso --region=<region> --project=<project-id>`.
 
 ## Known gotchas
 
