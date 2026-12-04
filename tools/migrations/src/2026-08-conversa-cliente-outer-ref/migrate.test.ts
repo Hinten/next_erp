@@ -244,6 +244,32 @@ describe('conversa-cliente-outer-ref — what the walks fetch', () => {
   });
 });
 
+describe('conversa-cliente-outer-ref — the legacy `user` corpus', () => {
+  it('maps a Flutter-shaped conversa through a Flutter-shaped cliente (both name `user`)', async () => {
+    // The 2026-12-04 rehearsal on the production copy: every imported ref named
+    // `user/<uid>`, the pass accepted `usuarios` only, and it mapped nothing.
+    const f = fakeDb({
+      clientes: {
+        cL: { userCliente: 'documents/user/uL', nome: 'Legado' },
+        cB: { userCliente: 'user/uB', nome: 'Legado sem prefixo' },
+      },
+      chat: {
+        a: { usarioOuterRef: 'documents/user/uL' },
+        b: { usarioOuterRef: 'user/uB' },
+      },
+    });
+    const { ctx, linhas } = contexto(f.db);
+    const resumo = await run(ctx);
+
+    expect(resumo).toEqual({ docsScanned: 2, docsChanged: 2 });
+    expect(f.chamadas.map((c) => [c.path, c.data])).toEqual([
+      ['chat/a', { clienteOuterRef: 'documents/clientes/cL' }],
+      ['chat/b', { clienteOuterRef: 'documents/clientes/cB' }],
+    ]);
+    expect(linhas.every((l) => (l as { kind: string }).kind === 'change')).toBe(true);
+  });
+});
+
 describe('conversa-cliente-outer-ref — the guarded writes', () => {
   it("each write asserts ITS OWN walk snapshot's updateTime (tier 1, by identity)", async () => {
     const f = fakeDb({
