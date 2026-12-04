@@ -4,6 +4,7 @@ import {
   clienteOuterRefFor,
   indexarClientesPorUsuario,
   planConversaClienteRef,
+  usuarioIdDaRef,
 } from './transform';
 
 /** Shorthand: build the index from `[clienteId, userCliente]` pairs. */
@@ -176,5 +177,141 @@ describe('planConversaClienteRef', () => {
         idx(['c1', 'usuarios/u1']),
       ),
     ).toMatchObject({ kind: 'resolvido', clienteId: 'c1' });
+  });
+});
+
+/**
+ * The legacy corpus names its users in `user` (Flutter `USUARIO_COLLECTION`), and
+ * `acesso-legado` copies them to `usuarios` under the same uid. The first
+ * rehearsal on the production copy accepted `usuarios` only and mapped nothing
+ * (130,575 clientes → 0 uids, 7,924 conversas `ref-invalida`).
+ *
+ * `usuarioIdDaRef` is a FOLD keying both sides of the join, so its scope is
+ * pinned both ways: what must come out equal, and the near-misses that must not.
+ */
+describe('legacy `user` refs', () => {
+  const MESMO_USUARIO = [
+    'documents/user/X',
+    'user/X',
+    '/user/X',
+    'documents/usuarios/X',
+    'usuarios/X',
+    '/documents/usuarios/X',
+  ];
+
+  describe('fold — equal', () => {
+    it.each(MESMO_USUARIO)('%s names uid X', (ref) => {
+      expect(usuarioIdDaRef(ref)).toBe('X');
+    });
+
+    it.each(MESMO_USUARIO)('a cliente claiming %s is indexed under X', (ref) => {
+      expect(idx(['c1', ref]).get('X')).toEqual(['c1']);
+    });
+
+    it.each(MESMO_USUARIO)('a conversa on %s resolves, keeping its raw value in `de`', (ref) => {
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: ref },
+          idx(['c1', 'documents/user/X']),
+        ),
+      ).toEqual({ kind: 'resolvido', de: ref, para: 'documents/clientes/c1', clienteId: 'c1' });
+    });
+
+    it('joins across collections in both directions', () => {
+      // Legacy conversa + a cliente the new app wrote, and the reverse.
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: 'documents/user/X' },
+          idx(['c1', 'documents/usuarios/X']),
+        ),
+      ).toMatchObject({ kind: 'resolvido', clienteId: 'c1' });
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: 'usuarios/X' },
+          idx(['c1', 'user/X']),
+        ),
+      ).toMatchObject({ kind: 'resolvido', clienteId: 'c1' });
+    });
+  });
+
+  describe('fold — near-misses stay distinct', () => {
+    it.each([
+      ['a root ref to another collection', 'documents/clientes/X'],
+      ['a bare ref to another collection', 'clientes/X'],
+      ['a near-miss collection name (plural)', 'users/X'],
+      ['a near-miss collection name (singular)', 'usuario/X'],
+      ['a SUBCOLLECTION doc whose last segments read as a user', 'clientes/c1/user/X'],
+      ['a SUBCOLLECTION doc under usuarios', 'documents/usuarios/u1/user/X'],
+      ['a bare id', 'X'],
+      ['the collection alone', 'user'],
+    ])('%s (%s) is not a usuario ref', (_label, ref) => {
+      expect(usuarioIdDaRef(ref)).toBeNull();
+      expect(idx(['c1', ref]).size).toBe(0);
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: ref },
+          idx(['c1', 'user/X']),
+        ).kind,
+      ).toBe('ref-invalida');
+    });
+
+    it('does not fold case: user/X and user/x are two uids', () => {
+      expect(usuarioIdDaRef('user/x')).toBe('x');
+      const m = idx(['c1', 'user/X'], ['c2', 'user/x']);
+      expect(m.get('X')).toEqual(['c1']);
+      expect(m.get('x')).toEqual(['c2']);
+    });
+
+    it('names the offending collection and the accepted ones in the reason', () => {
+      expect(
+        planConversaClienteRef({ clienteOuterRef: null, usarioOuterRef: 'users/X' }, VAZIO),
+      ).toEqual({
+        kind: 'ref-invalida',
+        valor: 'users/X',
+        motivo: 'usarioOuterRef aponta para "users", não "usuarios"/"user"',
+      });
+    });
+
+    it('says when the path is a subcollection doc', () => {
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: 'clientes/c1/user/X' },
+          VAZIO,
+        ),
+      ).toMatchObject({
+        kind: 'ref-invalida',
+        motivo: expect.stringContaining('não é um documento raiz'),
+      });
+    });
+  });
+
+  describe('ambiguity across shapes', () => {
+    it('two clientes claiming X through different shapes are ambiguo, each counted once', () => {
+      const indice = idx(['c2', 'usuarios/X'], ['c1', 'documents/user/X']);
+      expect(indice.get('X')).toEqual(['c1', 'c2']);
+      expect(
+        planConversaClienteRef({ clienteOuterRef: null, usarioOuterRef: 'user/X' }, indice),
+      ).toEqual({ kind: 'ambiguo', usuarioId: 'X', clienteIds: ['c1', 'c2'] });
+    });
+
+    it('four shapes across four clientes are four claimants, not a merge', () => {
+      const indice = idx(
+        ['c1', 'documents/user/X'],
+        ['c2', 'user/X'],
+        ['c3', 'documents/usuarios/X'],
+        ['c4', 'usuarios/X'],
+      );
+      expect(indice.size).toBe(1);
+      expect(indice.get('X')).toEqual(['c1', 'c2', 'c3', 'c4']);
+    });
+
+    it('an unpaired legacy uid is sem-cliente, not ref-invalida', () => {
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: 'documents/user/orfao' },
+          idx(['c1', 'user/X']),
+        ),
+      ).toEqual({ kind: 'sem-cliente', usuarioId: 'orfao' });
+    });
   });
 });

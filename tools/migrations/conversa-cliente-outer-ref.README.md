@@ -57,14 +57,14 @@ they will still have no cliente ref when this finishes.
 
 ## The verdicts
 
-| verdict          | meaning                                         | action                                            |
-| ---------------- | ----------------------------------------------- | ------------------------------------------------- |
-| `ja-normalizado` | `clienteOuterRef` already set                   | never written — this is what makes a re-run cheap |
-| `sem-usuario`    | anonymous conversa, nothing to map from         | skipped, counted                                  |
-| `resolvido`      | exactly one cliente claims the usuario          | **written**                                       |
-| `sem-cliente`    | no cliente carries that `userCliente`           | reported, left untouched                          |
-| `ambiguo`        | two or more clientes claim it                   | reported, left untouched                          |
-| `ref-invalida`   | `usarioOuterRef` does not name a `usuarios` doc | reported, left untouched                          |
+| verdict          | meaning                                                        | action                                            |
+| ---------------- | -------------------------------------------------------------- | ------------------------------------------------- |
+| `ja-normalizado` | `clienteOuterRef` already set                                  | never written — this is what makes a re-run cheap |
+| `sem-usuario`    | anonymous conversa, nothing to map from                        | skipped, counted                                  |
+| `resolvido`      | exactly one cliente claims the usuario                         | **written**                                       |
+| `sem-cliente`    | no cliente carries that `userCliente`                          | reported, left untouched                          |
+| `ambiguo`        | two or more clientes claim it                                  | reported, left untouched                          |
+| `ref-invalida`   | `usarioOuterRef` does not name a ROOT `usuarios` or `user` doc | reported, left untouched                          |
 
 **`ambiguo` above zero is a finding, not a nuisance.** It means duplicated cliente
 identities exist in the corpus — the condition #1067 exists to prevent. Picking
@@ -88,6 +88,61 @@ cliente id.
 cliente was deleted. Writing a ref derived from the uid would aim the filter at a
 `clientes` doc that does not exist, which is strictly worse than the absent field
 the UI already handles.
+
+## Legacy `user` refs
+
+The legacy Flutter app kept its users in **`user`**, not `usuarios`
+(`.old/packages/user/lib/src/models.dart`: `USUARIO_COLLECTION = 'user'`). So in
+the imported corpus **both** sides of the join name `user`:
+
+- `chat.usarioOuterRef` is an `OuterRefField` → `documents/user/<uid>`;
+- `clientes.userCliente` is an `OuterRefField` to the same model →
+  `documents/user/<uid>`, or the bare `user/<uid>` where the legacy chat wrote
+  `user.docId?.path`.
+
+`migrate:acesso-legado` copies every `user/<uid>` to `usuarios/<uid>` **under the
+same uid**, so the pass folds `user/X`, `usuarios/X`, with or without
+`documents/` or a leading `/`, to the one uid `X`, on both sides. A
+subcollection doc (`clientes/c1/user/X`), any other collection, and a bare id stay
+`ref-invalida`. Case is not folded. `transform.test.ts` pins both halves.
+
+**The uid is trusted: the pass never reads `usuarios` or `user`.** It writes a
+`clientes` ref. The evidence for that link is that the conversa and the cliente
+name the same uid, and a `usuarios` doc adds nothing to that equality. Checking
+for one would cost a third scan, and it would tie the pass to `acesso-legado`
+having run first, with a missing doc hidden as `sem-cliente`. The legacy app
+joined the two the same way (`usarioOuterRef__path__whereIn(userCliente)`), and
+`migrate:whatsapp-contato-cliente` makes the same call.
+
+**`outer-ref-formato` does not cover this.** It normalizes the prefix
+(`user/X` → `documents/user/X`), never the collection a ref points at. It may run
+before or after this pass: both prefixes fold here.
+
+### Expected rehearsal counts (`migracacao-teste`)
+
+The first `--report-only` (2026-12-04), from before this fold, mapped nothing:
+
+```
+clientes indexados: 130575 doc(s) → 0 usuario(s) referenciado(s)
+chat: 18643 conversa(s)
+  whatsapp-passe-especifico    10719
+  ref-invalida                  7924   usarioOuterRef aponta para "user", não "usuarios"
+```
+
+With the fold, the uid count should be well above zero. The **7,924** should split
+into `resolvido` / `sem-cliente` / `ambiguo`, with `ref-invalida` near **0**:
+any that remain now name something other than a root user doc, and are a real
+finding. `whatsapp-passe-especifico` must stay at **10,719**, because that routing
+reads `origem` only.
+
+⚠️ **The live `/chat` fallback has the same blind spot, and this pass does not fix
+it.** `useClienteLink`'s `clienteUserRefCandidates` queries
+`userCliente in ['documents/usuarios/<uid>', 'usuarios/<uid>']` only. So a legacy
+thread with no `clienteOuterRef` reads "not found", and the side panel offers
+**Criar cliente** prefilled with `documents/user/<uid>`, which creates a duplicate
+that the same query never finds. After this pass, `resolvido` threads are safe,
+because the direct ref wins. `sem-cliente` and `ambiguo` threads are not. That is
+a separate `apps/web` fix.
 
 ## Verification
 
