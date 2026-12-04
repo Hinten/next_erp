@@ -19,7 +19,11 @@
  *  - `apps/functions/scripts/check-text-search-index.mjs`, the text-index spike
  *    (`isGrpcCodedError` only), and
  *  - `tools/migrations/scripts/check-key-walks.mjs` (#1895), the migrations'
- *    key-index gate — all by RELATIVE path, importing only generic readers,
+ *    key-index gate, and
+ *  - the two `tools/migrations` probes, `medir:pedidos` (#2304) and
+ *    `medir:leituras-por-pai` (which also reads `filtrosResiduaisSobre`, and
+ *    whose verdict test runs it on captured plans) — all by RELATIVE path,
+ *    importing only generic readers,
  *    `julgarPaginaPorChave` and the gate runner at the bottom of this file
  *    (`parseAccessNodes`, `scansSemIdentificador`, `contadoresDoCabecalho`,
  *    `indicesUsados`, `RECUSA_EXPLAIN_ENTERPRISE_RE`, `isGrpcCodedError`,

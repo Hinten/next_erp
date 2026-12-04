@@ -39,6 +39,8 @@ import {
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { DELETE_MARK } from '@delfrance/ui';
+import { chaveDeMidia } from '@/components/photo-manager/arquivoRef';
+import { buildSortableIds } from '@/components/photo-manager/PhotoManager';
 
 const VIDEO_MIME = ['video/mp4', 'video/quicktime', 'video/mpeg', 'video/x-msvideo'];
 const MAX_VIDEO_BYTES = 30 * 1024 * 1024;
@@ -123,6 +125,16 @@ export function VideoManager({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  // dnd/React ids keyed by ARQUIVO plus an occurrence ordinal (PhotoManager's
+  // helper): the raw ref would collide on a repeated ref, and would read the two
+  // stored spellings of one video as two videos. Videos have no variante gallery.
+  const sortableIds = useMemo(
+    () =>
+      buildSortableIds(
+        videos.map((v) => ({ arquivoOuterRef: v.arquivoOuterRef, variantePath: null })),
+      ),
+    [videos],
+  );
 
   // No product id yet (create mode): uploads can't be scoped, so prompt to save.
   if (!produtoId) {
@@ -140,7 +152,8 @@ export function VideoManager({
     setError(null);
     setUploading(true);
     try {
-      const seen = new Set(videos.map((v) => v.arquivoOuterRef));
+      // By arquivo: a stored `documents/arquivos/<id>` is the same video.
+      const seen = new Set(videos.map((v) => chaveDeMidia(v.arquivoOuterRef)));
       const added: Video[] = [];
       for (const file of files) {
         const meta = await extractVideoMeta(file);
@@ -153,8 +166,9 @@ export function VideoManager({
           originalFilename: file.name,
         });
         const arquivoOuterRef = `${ARQUIVOS_COLLECTION}/${id}`;
-        if (seen.has(arquivoOuterRef)) continue; // dedup identical uploads
-        seen.add(arquivoOuterRef);
+        const chave = chaveDeMidia(arquivoOuterRef);
+        if (seen.has(chave)) continue; // dedup identical uploads
+        seen.add(chave);
         added.push({ arquivoOuterRef, ...meta, nomeArquivo: file.name, dataCadastro: Date.now() });
       }
       if (added.length > 0) {
@@ -186,8 +200,8 @@ export function VideoManager({
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
-    const from = videos.findIndex((v) => v.arquivoOuterRef === active.id);
-    const to = videos.findIndex((v) => v.arquivoOuterRef === over.id);
+    const from = sortableIds.indexOf(String(active.id));
+    const to = sortableIds.indexOf(String(over.id));
     if (from < 0 || to < 0) return;
     onChange(arrayMove(videos, from, to));
   }
@@ -222,14 +236,12 @@ export function VideoManager({
         </Text>
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          <SortableContext
-            items={videos.map((v) => v.arquivoOuterRef)}
-            strategy={rectSortingStrategy}
-          >
+          <SortableContext items={sortableIds} strategy={rectSortingStrategy}>
             <SimpleGrid cols={{ base: 1, sm: 2, md: 3 }}>
               {videos.map((video, index) => (
                 <SortableVideo
-                  key={video.arquivoOuterRef}
+                  key={sortableIds[index]!}
+                  sortableId={sortableIds[index]!}
                   video={video}
                   db={db}
                   marked={!!video[DELETE_MARK]}
@@ -246,6 +258,8 @@ export function VideoManager({
 }
 
 interface SortableVideoProps {
+  /** The dnd id from `buildSortableIds` — never the raw ref (see there). */
+  sortableId: string;
   video: Video;
   db: Firestore;
   /** Marked for deletion — rendered dimmed with an undo button. */
@@ -254,9 +268,16 @@ interface SortableVideoProps {
   onToggleDelete: () => void;
 }
 
-function SortableVideo({ video, db, marked, disabled, onToggleDelete }: SortableVideoProps) {
+function SortableVideo({
+  sortableId,
+  video,
+  db,
+  marked,
+  disabled,
+  onToggleDelete,
+}: SortableVideoProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: video.arquivoOuterRef,
+    id: sortableId,
     disabled,
   });
   const style = {

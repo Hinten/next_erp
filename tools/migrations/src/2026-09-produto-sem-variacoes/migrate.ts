@@ -9,7 +9,6 @@ import {
 import {
   derivarFilhoUnico,
   reapontarComponentesKit,
-  toOuterRef,
   type ComponentesKit,
 } from '@delfrance/schemas';
 
@@ -33,7 +32,9 @@ import {
 
 /**
  * One-time conversion: every legacy **Produto Simples** becomes a **family of
- * one** (#1398). Idempotent, re-runnable, dry-run by default.
+ * one** (#1398) — the EXISTING document becomes the sole child and a NEW parent
+ * is minted around it (`transform.ts`'s header says why it is this way round).
+ * Idempotent, re-runnable, dry-run by default.
  * Runbook: `tools/migrations/produto-sem-variacoes.README.md`.
  *
  *   pnpm --filter @delfrance/migrations migrate:produto-sem-variacoes --project <id>
@@ -44,31 +45,28 @@ import {
  *
  * ## ⚠️ ONE ATOMIC BATCH PER PRODUTO, and it must stay that way
  *
- * A produto's writes move stock: the parent's row is decremented and the child's
- * is incremented by the same number. Split them across two commits and a crash in
- * between either destroys units or duplicates them, permanently and silently. So
- * each conversion is committed by `writer.commitAtomic` in a `WriteBatch` OF ITS
- * OWN — one commit RPC per converted produto is the price of the unit being
- * all-or-nothing, and for a one-shot run over a bounded corpus that is not a price
- * worth negotiating.
+ * A conversion is two writes that are only correct together: `create` the new
+ * parent pointing at the existing document, and `update` the existing document's
+ * `paiId` to that parent. A parent without its child is a family of none whose
+ * pointer names a root; a child without its parent is an orphan invisible in
+ * `/produtos`. So each conversion is committed by `writer.commitAtomic` in a
+ * `WriteBatch` OF ITS OWN — never the shared buffered batch, which under
+ * `--concorrencia` would let one produto's flush commit another's half.
  *
- * ⚠️ Never the shared buffered batch (`writer.set`/`update`/`flush`). Phase 1 runs
- * several roots at once (`--concorrencia`), and interleaved ops in one shared
- * batch would let one produto's flush commit another's half-built stock move.
- * A produto needing more than 500 ops (≈249 depósitos with units) now fails LOUDLY
- * with `AtomicBatchSizeError` instead of straddling two commits; the census
- * reports `nDepositos`, and no such produto is expected. If one ever exists, the
- * fix is never a smaller unit of atomicity.
+ * ## Rule 7 — tier 0 for the parent, tier 1 for the child
  *
- * ## Concurrency, and why rule 7 is unchanged by it
+ * The parent is a `create` at an id derived from the child's (tier 0: a second
+ * writer cannot land the same document twice — the batch fails
+ * `ALREADY_EXISTS`). Its content is DERIVED from the existing document, read
+ * fresh just before the write, so the child's `update` carries that read's
+ * `lastUpdateTime` (tier 1): an edit landing in between fails the whole batch
+ * `FAILED_PRECONDITION`, the conversion is re-derived from a fresh read once,
+ * and a second loss is reported (`conversao-conflito`), never overwritten.
  *
  * Phase 1 processes up to `--concorrencia` roots at once (default
- * {@link CONCORRENCIA_PADRAO}). The write sets of two roots are disjoint — the
- * child id is `sha256(parentId)`, estoque rows live under their own parent, and
- * `componentesKit` is only rewritten in phase 2, which stays sequential after
- * phase 1 has fully settled. So the tiers stay what they were: tier 0 for the
- * conversion (increment/minimum/maximum + a deterministic child id), tier 1 for
- * the pointer stamp and — now — for the kit rewrite (see `reescreverKit`).
+ * {@link CONCORRENCIA_PADRAO}). The write sets of two roots are disjoint — each
+ * parent id is derived from its own child, and `componentesKit` is only rewritten
+ * in phase 2, which stays sequential after phase 1 has fully settled.
  *
  * ⚠️ The JSONL is written in INPUT (key) order per block of
  * {@link BLOCO_DE_RAIZES} roots, after the block settles — never in completion
@@ -76,20 +74,23 @@ import {
  * the block's intents were logged.
  *
  * ⚠️ Concurrency raises the TRIGGER burst rate: every conversion fires
- * `onProdutoChanged`, `onProdutoMediaChanged`, the Loja Integrada price/stock
- * triggers and the estoque triggers per moved row. The sequential loop was an
- * implicit rate limiter; the flag is now the explicit one. Pick it from the
- * rehearsal's measured function backlog — the script finishing early does not end
- * the freeze while the functions fleet is still draining.
+ * `onProdutoChanged` twice (the parent's create: a history row, a no-op price
+ * propagation over an exact `precos` copy, a `reapontarKitsQueReferenciam` query
+ * that finds no kit naming a brand-new id; the child's update: a history row) and
+ * the Loja Integrada price trigger's parent-moved arm for a child some LI conta
+ * anchors. No estoque row is written, so no estoque trigger fires. Pick the flag
+ * from the rehearsal's measured function backlog — the script finishing early
+ * does not end the freeze while the functions fleet is still draining.
  *
- * ## ⚠️ This is a FULL `produtos` walk, twice
+ * ## ⚠️ This is a FULL `produtos` walk
  *
  * Pass 1 reads every produto to learn which ids are named as a `paiId` — Firestore
  * cannot answer "has no children" as a filter, and `where('paiId','==',null)` on
  * Enterprise silently full-scans anyway (rule 1) while missing every document that
- * has no `paiId` KEY at all. Pass 2 then reads the estoques and the ML links of the
- * candidates only. Enterprise bills data scanned, which is exactly why this is a
- * one-shot manual run inside the cutover window and never anything scheduled.
+ * has no `paiId` KEY at all. Pass 2 then reads, per candidate only, its ML,
+ * Shopee and Loja Integrada links, a fresh child re-check and its full document.
+ * Enterprise bills data scanned, which is exactly why this is a one-shot manual
+ * run inside the cutover window and never anything scheduled.
  *
  * ## ⛔ Agents never run this. See root `CLAUDE.md` rule 8 / ADR 0013.
  */
@@ -187,8 +188,9 @@ interface KitDoCorpus {
   /**
    * The version the map was read at — phase 2's tier-1 precondition. A projected
    * query snapshot still carries it (the Document proto always has
-   * `update_time`). `null` for a sole member THIS run minted: it was never read,
-   * so `reescreverKit` reads it once before writing.
+   * `update_time`). `null` for a parent THIS run minted (never read) and for a
+   * produto it converted (its version moved): `reescreverKit` reads it once
+   * before writing.
    */
   updateTime: Timestamp | null;
 }
@@ -217,46 +219,29 @@ interface Corpus {
 }
 
 /**
- * The fields pass 1 keeps — `paiId` plus everything `montarMembroUnico` mirrors,
- * plus the two phase 2 needs.
+ * The fields pass 1 keeps — the family fields and the kit map, nothing else.
  *
  * ⚠️ A `.select()` projection, not a convenience. Enterprise bills DATA SCANNED,
  * and this is a full-collection walk: an unprojected `doc.data()` pulls the whole
- * produto — including large media and integration arrays — and
- * `raizes` then RETAINS all of it for the entire duration of pass 2. That is the
- * exact shape `kitRollup.ts:246-255` calls out by name for rule 1, and the sibling
- * census already does the opposite on the same walk (it pushes a small
- * `ProdutoBruto`).
+ * produto — including large media and integration arrays — and `raizes` then
+ * RETAINS all of it for the entire duration of pass 2. That is the exact shape
+ * `kitRollup.ts:246-255` calls out by name for rule 1.
  *
- * ⚠️ The list is closed and must stay in step with `ParentParaMembroUnico`: a field
- * added there and not here is silently `undefined` in the mirror, which
- * `montarMembroUnico` turns into `null`.
+ * ⚠️ The mirrored fields are NOT here any more, deliberately. The new parent
+ * copies the existing document WHOLE (media, prices, anchor, catalogue fields —
+ * `montarPaiDoMembroUnico`), so the conversion reads each candidate's full
+ * document fresh, just before its write — which is also what its tier-1
+ * precondition needs. That is one `get` per candidate (63 on the 2026-12-03
+ * rehearsal corpus) instead of widening a 39k-produto walk.
  *
  * ⚠️ `filhoUnicoId` and `componentesKitKeys` are here for phase 2 — and them
  * riding this SAME projection is why the kit rewrite costs no extra reads at all.
- * A second script would have to walk `produtos` again, which on Enterprise is the
- * single most expensive thing this package can do.
  */
 const CAMPOS_DO_PRODUTO = [
   'paiId',
   'filhoUnicoId',
-  'nome',
-  'sku',
-  'codPai',
-  'gtin',
-  'publicado',
-  'ehKit',
-  'ehKitVirtual',
-  'ehUsado',
   'componentesKit',
   'componentesKitKeys',
-  'precos',
-  'categoriaProdutoOuterRef',
-  'pesoLiquidoKg',
-  'pesoBrutoKg',
-  'alturaCm',
-  'larguraCm',
-  'profundidadeCm',
 ] as const;
 
 const texto = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -377,15 +362,20 @@ async function filhosAgora(
 }
 
 /**
- * Does this produto sell on Mercado Livre?
+ * Does this produto carry a link of this channel (Mercado Livre, Shopee, Loja
+ * Integrada)?
  *
  * ⛔ `limit(1)` because the ANSWER is boolean and the consequence is a skip —
- * `transform.ts`'s header carries the reason a produto with a link must not be
- * converted here. Reading the whole subcollection to answer a yes/no would bill
+ * `transform.ts`'s header carries the reason a produto with any of these links
+ * must not be converted here. Reading the whole subcollection to answer a yes/no would bill
  * every link of every candidate for nothing.
  */
-async function temVinculoMercadoLivre(ctx: MigrationContext, produtoId: string): Promise<boolean> {
-  const snap = await ctx.db.collection(`produtos/${produtoId}/produtoMercadoLivre`).limit(1).get();
+async function temVinculo(
+  ctx: MigrationContext,
+  produtoId: string,
+  subcolecao: 'produtoMercadoLivre' | 'prodshopee' | 'produtolojaintegrada',
+): Promise<boolean> {
+  const snap = await ctx.db.collection(`produtos/${produtoId}/${subcolecao}`).limit(1).get();
   return !snap.empty;
 }
 
@@ -393,69 +383,127 @@ async function temVinculoMercadoLivre(ctx: MigrationContext, produtoId: string):
 /*                                 The writes                                 */
 /* -------------------------------------------------------------------------- */
 
+/** gRPC codes a conversion's batch answers when its guard did not hold. */
+const FAILED_PRECONDITION = 9;
+const ALREADY_EXISTS = 6;
+
+function codigoGrpc(err: unknown): unknown {
+  return typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+}
+
+type PlanoConverter = Extract<PlanoDeConversao, { tipo: 'converter' }>;
+
+/** What one candidate's conversion did, once the I/O is folded in. */
+type ResultadoConversao =
+  | { tipo: 'pular'; motivo: MotivoPular }
+  | { tipo: 'convertido'; plano: PlanoConverter }
+  /**
+   * Not converted, nothing overwritten. `conversao-conflito`: the produto changed
+   * twice between its read and the commit, or vanished. `pai-ja-existe`: a
+   * document already sits at the new parent's id and the produto is not its child.
+   */
+  | { tipo: 'conflito'; motivo: 'conversao-conflito' | 'pai-ja-existe'; paiId: string | null };
+
 /**
- * Apply one conversion: every write in ONE `WriteBatch` of its own
- * (`writer.commitAtomic`), which is what makes the produto atomic — and what lets
- * several produtos convert at once without one's commit carrying another's
- * half-built move. A no-op in dry-run.
+ * Plan and apply one candidate's conversion from FRESH reads.
  *
- * ⚠️ The child's estoque row is a MERGE-SET carrying `FieldValue.increment`, not a
- * plain set. A re-run after an *entrada* was booked on the parent has real units
- * to move onto a row that already exists, and a plain set would overwrite what is
- * there — destroying everything the first run moved. `dataCriacao` takes
- * `minimum` for the mirror-image reason: a second pass must not push the row's
- * birthday forward.
+ * ## One atomic batch: `create` the parent, `update` the existing document
  *
- * ⚠️ The parent's row is DECREMENTED, never deleted (`FieldValue.increment(-n)`).
- * A delete cascades through `onEstoqueDeleted`, taking the row's whole
- * `historicoEstoque` ledger with it — and a migration run INSIDE the cutover
- * window does fire triggers; only the import fires none (ADR 0013).
+ * Both in ONE `WriteBatch` of their own (`writer.commitAtomic`) — see the module
+ * header. The parent is a `create` (tier 0: `ALREADY_EXISTS` if anything is at
+ * its id); the existing document's `update` carries the `lastUpdateTime` of the
+ * read the parent was derived from (tier 1: `FAILED_PRECONDITION` if it changed).
+ * Either refusal fails the whole batch, so neither half can land alone.
+ *
+ * ## ⚠️ A refusal is first checked against OUR OWN landed write
+ *
+ * A commit whose reply was lost and was retried comes back refused by its own
+ * landed result (the create now meets the parent it made). So every 6/9 re-reads
+ * the produto: already the child of THIS parent ⇒ the conversion landed.
+ * Otherwise a 9 re-derives everything from fresh reads once (the produto, its
+ * links and its children may all have moved), and a second loss — or a 6, which
+ * re-deriving cannot change — is reported, never overwritten.
+ *
+ * ⚠️ `ultimaModificacao` on the parent is load-bearing: `produtoMeta.defaultQuery`
+ * sorts on it and a document missing the sort key is invisible to `orderBy`
+ * (#159/#861). A family nobody can list is a produto nobody can edit.
+ *
+ * `anotarIntencao` records the plan BEFORE the commit, so a commit that throws
+ * still leaves its intent in the JSONL. Dry-run: `commitAtomic` is a no-op, so
+ * the answer is the plan an `--apply` would commit.
  */
-async function aplicarConversao(
+async function converterRaiz(
   ctx: MigrationContext,
   produtoId: string,
-  plano: Extract<PlanoDeConversao, { tipo: 'converter' }>,
   agora: number,
-): Promise<void> {
-  const { writer, db } = ctx;
+  anotarIntencao: (plano: PlanoConverter) => void,
+  tentativas = 1,
+): Promise<ResultadoConversao> {
+  const ref = ctx.db.doc(`produtos/${produtoId}`);
+  // Five INDEPENDENT reads of equal freshness — nothing feeds another before
+  // `planejarConversao` — so they go out together. A rejection here leaves only
+  // sibling READS in flight; no write has started for this root.
+  const [noMercadoLivre, naShopee, naLojaIntegrada, filhos, snap] = await Promise.all([
+    temVinculo(ctx, produtoId, 'produtoMercadoLivre'),
+    temVinculo(ctx, produtoId, 'prodshopee'),
+    temVinculo(ctx, produtoId, 'produtolojaintegrada'),
+    // ⚠️ Re-read, not the pass-1 snapshot. See `filhosAgora`.
+    filhosAgora(ctx, produtoId, 1),
+    ref.get(),
+  ]);
+  const lastUpdateTime = snap.updateTime;
+  if (!snap.exists || lastUpdateTime === undefined) {
+    return { tipo: 'conflito', motivo: 'conversao-conflito', paiId: null };
+  }
+  const produto = (snap.data() ?? {}) as Record<string, unknown>;
 
-  // ⛔ Per PRODUTO, in a batch of its own. See the module header.
-  await writer.commitAtomic((lote) => {
-    lote.set(db.doc(`produtos/${plano.childId}`), {
-      ...plano.childDoc,
-      timestamp: agora,
-      // ⚠️ Load-bearing: `produtoMeta.defaultQuery` sorts on `ultimaModificacao`, and
-      // a document missing the sort key is invisible to `orderBy` (#159/#861). A
-      // sole member nobody can list is a produto whose stock nobody can find.
-      ultimaModificacao: agora,
-    });
-
-    lote.update(db.doc(`produtos/${produtoId}`), {
-      ...plano.parentPatch,
-      ultimaModificacao: FieldValue.maximum(agora),
-    });
-
-    for (const mov of plano.movimentos) {
-      lote.set(
-        db.doc(`produtos/${plano.childId}/estoques/${mov.docIdNoFilho}`),
-        {
-          parentId: plano.childId,
-          depositoOuterRef: toOuterRef(`depositos/${mov.depositoId}`),
-          quantidade: FieldValue.increment(mov.quantidade),
-          dataCriacao: FieldValue.minimum(agora),
-          ultimaModificacao: FieldValue.maximum(agora),
-        },
-        { merge: true },
-      );
-      lote.update(db.doc(`produtos/${produtoId}/estoques/${mov.docIdNoPai}`), {
-        quantidade: FieldValue.increment(-mov.quantidade),
-        ultimaModificacao: FieldValue.maximum(agora),
-      });
-    }
-    // The child, the parent, and two rows per movement — the count
-    // `commitAtomic` validates against the 500-op cap before committing.
-    return 2 + 2 * plano.movimentos.length;
+  const plano = planejarConversao({
+    produtoId,
+    produto,
+    temFilhos: filhos.length > 0,
+    temVinculoMercadoLivre: noMercadoLivre,
+    temVinculoShopee: naShopee,
+    temVinculoLojaIntegrada: naLojaIntegrada,
   });
+  if (plano.tipo === 'pular') return plano;
+
+  const { db, writer } = ctx;
+  anotarIntencao(plano);
+  try {
+    // ⛔ Per PRODUTO, in a batch of its own. See the module header.
+    await writer.commitAtomic((lote) => {
+      lote.create(db.doc(`produtos/${plano.paiId}`), {
+        ...plano.paiDoc,
+        // The parent wraps a produto that has existed since its own `timestamp`.
+        timestamp: typeof produto.timestamp === 'number' ? produto.timestamp : agora,
+        ultimaModificacao: agora,
+      });
+      lote.update(
+        ref,
+        { ...plano.filhoPatch, ultimaModificacao: FieldValue.maximum(agora) },
+        { lastUpdateTime },
+      );
+      // The new parent and the existing document — nothing else, ever: no estoque
+      // row moves, so the count is fixed.
+      return 2;
+    });
+    return { tipo: 'convertido', plano };
+  } catch (err) {
+    const codigo = codigoGrpc(err);
+    if (codigo !== FAILED_PRECONDITION && codigo !== ALREADY_EXISTS) throw err;
+    const relido = await ref.get();
+    if (relido.exists && (relido.data() ?? {}).paiId === plano.paiId) {
+      return { tipo: 'convertido', plano };
+    }
+    if (codigo === ALREADY_EXISTS) {
+      return { tipo: 'conflito', motivo: 'pai-ja-existe', paiId: plano.paiId };
+    }
+    if (tentativas <= 0) {
+      return { tipo: 'conflito', motivo: 'conversao-conflito', paiId: plano.paiId };
+    }
+    // ⚠️ The whole derivation from fresh reads, never the stale parent re-sent.
+    return converterRaiz(ctx, produtoId, agora, anotarIntencao, tentativas - 1);
+  }
 }
 
 /** What the pointer stamp actually did, once the I/O is folded in. */
@@ -571,10 +619,11 @@ async function estamparPonteiro(
  * ## Rule 7 — tier 1, and the concurrent writer is one this run CREATES
  *
  * The map is derived from pass 1's snapshot, minutes old by now, and the same two
- * fields have a live second writer during the run: every pointer move phase 1
- * makes (a conversion, or a stamp on an existing family) fires
- * `onProdutoChanged.reapontarKitsQueReferenciam`, which rewrites the kits naming
- * that parent with its own tier-1 update. A blind batched `update` from the
+ * fields have a live second writer during the run: every pointer stamp phase 1
+ * makes on an existing family fires `onProdutoChanged.reapontarKitsQueReferenciam`,
+ * which rewrites the kits naming that parent with its own tier-1 update. (A
+ * conversion's create fires it too, but no kit names a parent minted a moment
+ * ago, so it repoints nothing.) A blind batched `update` from the
  * snapshot would put back whatever the snapshot held over the trigger's write.
  *
  * So the write carries the version the map was READ at (`updateTime` from the
@@ -584,9 +633,10 @@ async function estamparPonteiro(
  * fixpoint, and nothing is written. One retry; a second loss is reported as
  * `kit-conflito` (re-run `--target kits`), mirroring `estamparPonteiro`.
  *
- * A sole member THIS run minted was never read (`updateTime === null`), so it is
- * read once first. The read is the full document (`ref.get()`), paid only for
- * minted kits and lost races.
+ * A parent THIS run minted, and a produto it converted, carry
+ * `updateTime === null` (never read, or read before the conversion moved its
+ * version), so they are read once first. The read is the full document
+ * (`ref.get()`), paid only for those kits and for lost races.
  *
  * Dry-run: no writes and no triggers, so there is nothing to race — it answers
  * `escrito` with zero RPCs, as `updateGuarded` alone already would.
@@ -715,12 +765,13 @@ function log(message: string): void {
 type RegistroRaiz =
   | { tipo: 'ponteiro'; produtoId: string; resultado: ResultadoPonteiro }
   | { tipo: 'pular'; produtoId: string; motivo: MotivoPular }
+  | { tipo: 'converter'; produtoId: string; plano: PlanoConverter }
   | {
-      tipo: 'converter';
+      tipo: 'conversao-conflito';
       produtoId: string;
-      produto: Record<string, unknown>;
-      plano: Extract<PlanoDeConversao, { tipo: 'converter' }>;
-      estoque: ResumoEstoque;
+      motivo: 'conversao-conflito' | 'pai-ja-existe';
+      /** The parent the refused attempt would have created, when it got that far. */
+      paiId: string | null;
     };
 
 /**
@@ -733,7 +784,6 @@ type RegistroRaiz =
 async function processarRaiz(
   ctx: MigrationContext,
   produtoId: string,
-  produto: Record<string, unknown>,
   temFilhosNoCorpus: boolean,
   ponteiroArmazenado: string | null,
   nomeadoPorKit: boolean,
@@ -757,29 +807,20 @@ async function processarRaiz(
     return;
   }
 
-  // Three INDEPENDENT reads of equal freshness — nothing feeds another before
-  // `planejarConversao` — so they go out together. A rejection here leaves only
-  // sibling READS in flight; no write has started for this root.
-  const [noMercadoLivre, estoque, filhos] = await Promise.all([
-    temVinculoMercadoLivre(ctx, produtoId),
-    lerEstoques(ctx, produtoId),
-    // ⚠️ Re-read, not the pass-1 snapshot. See `filhosAgora`.
-    filhosAgora(ctx, produtoId, 1),
-  ]);
-  const plano = planejarConversao({
-    produtoId,
-    produto,
-    temFilhos: filhos.length > 0,
-    temVinculoMercadoLivre: noMercadoLivre,
-    estoque,
-  });
-
-  if (plano.tipo === 'pular') {
-    anotar({ tipo: 'pular', produtoId, motivo: plano.motivo });
-    return;
+  const resultado = await converterRaiz(ctx, produtoId, agora, (plano) =>
+    anotar({ tipo: 'converter', produtoId, plano }),
+  );
+  if (resultado.tipo === 'pular') {
+    anotar({ tipo: 'pular', produtoId, motivo: resultado.motivo });
+  } else if (resultado.tipo === 'conflito') {
+    // Overwrites the intent recorded before the refused commit.
+    anotar({
+      tipo: 'conversao-conflito',
+      produtoId,
+      motivo: resultado.motivo,
+      paiId: resultado.paiId,
+    });
   }
-  anotar({ tipo: 'converter', produtoId, produto, plano, estoque });
-  await aplicarConversao(ctx, produtoId, plano, agora);
 }
 
 /** Phase 1's root concurrency is the only knob; everything else is the contract. */
@@ -818,9 +859,9 @@ async function executar(
    * guard both read it.
    *
    * ⚠️ Built from `corpus.kits` alone, BEFORE phase 1, and that is complete: the
-   * only kits phase 1 adds are the sole members it mints, and `montarMembroUnico`
-   * copies the parent's map verbatim — a parent already in `corpus.kits` — so they
-   * name no produto this set lacks.
+   * only kits phase 1 adds are the PARENTS it mints, and `montarPaiDoMembroUnico`
+   * copies the existing document's map verbatim — a document already in
+   * `corpus.kits` — so they name no produto this set lacks.
    */
   const nomeadosPorKit = new Set<string>();
   for (const kit of corpus.kits) {
@@ -840,13 +881,13 @@ async function executar(
    * into every kit map would make it permanent, so the live child set decides and
    * the disagreement is reported.
    *
-   * ⚠️ Absent means "resolves to ITSELF", and that is what keeps an ML-linked
-   * produto safe. A produto the conversion is about to skip as
-   * `tem-vinculo-mercado-livre` is childless here, so it is never added — whereas
-   * pre-seeding every childless root with the id the conversion WOULD mint would
-   * repoint its kits at a document that is never created. `transform.ts`'s header
-   * is explicit that breaking one of those listings costs its sales history
-   * irrecoverably, and phase 2 must not be the thing that does it.
+   * ⚠️ Absent means "resolves to ITSELF" — and that is now the answer for every
+   * produto the conversion touches. The existing document BECOMES the sellable
+   * unit and keeps its id, so a kit naming it is already right: the conversion
+   * adds nothing here, and phase 2 rewrites no map for it. What phase 2 still
+   * repoints is the families that ALREADY existed (a kit naming the parent of a
+   * family of one) — the conversion never creates that shape around an id a kit
+   * already names.
    */
   const unidades = new Map<string, string>();
   let ponteirosAusentes = 0;
@@ -866,27 +907,24 @@ async function executar(
   let convertidos = 0;
   let estampados = 0;
   let conflitosDePonteiro = 0;
-  let unidadesMovidas = 0;
-  let unidadesQueFicamNoPai = 0;
-  let linhasSemDeposito = 0;
-  // ⚠️ Units, not lines. One unresolvable row can hold any number of them, and
-  // they are in neither `unidadesMovidas` nor `unidadesQueFicamNoPai`.
-  let unidadesPresas = 0;
+  let conflitosDeConversao = 0;
+  let paisJaExistentes = 0;
 
   /**
-   * ⚠️ The children phase 1 mints, so phase 2 can rewrite them too.
+   * ⚠️ The PARENTS phase 1 mints, so phase 2 can rewrite their maps too.
    *
-   * `montarMembroUnico` copies `componentesKit` VERBATIM, and the child is written
-   * after `lerCorpus` already returned — so it is invisible to the walk. Leave it
-   * out and the parent ends up naming children while its own sole member still
-   * names parents; the next parent edit then compares the member against the
-   * stored map, reads the mismatch as operator divergence, and freezes the four
-   * kit fields for the life of the produto. Its map IS the parent's pre-rewrite
-   * map, so it folds to exactly the same answer.
+   * `montarPaiDoMembroUnico` copies `componentesKit` from the existing document
+   * VERBATIM, and the parent is written after `lerCorpus` already returned — so
+   * it is invisible to the walk. When that map names a family that already
+   * existed, phase 2 rewrites the existing document's map (it is in the corpus);
+   * leave the parent out and it keeps naming the old key while its sole member
+   * names the new one. The next parent edit then reads the mismatch as operator
+   * divergence and freezes the four kit fields for the life of the produto. Its
+   * map IS the member's pre-rewrite map, so it folds to exactly the same answer.
    */
   const kitsMintados: KitDoCorpus[] = [];
-  /** Produtos this run CONVERTED — the only ones whose parent it emptied itself. */
-  const convertidosAgora = new Set<string>();
+  /** Pass 1's kit entries by produto id — a conversion invalidates its version. */
+  const kitPorId = new Map(corpus.kits.map((k) => [k.produtoId, k]));
 
   /**
    * Log and count one root's decision. Runs in KEY order after its block
@@ -926,32 +964,32 @@ async function executar(
       return;
     }
 
-    const { plano, estoque, produto } = registro;
+    if (registro.tipo === 'conversao-conflito') {
+      if (registro.motivo === 'pai-ja-existe') paisJaExistentes += 1;
+      else conflitosDeConversao += 1;
+      ctx.sink.skip(`produtos/${produtoId}`, 'paiId', registro.paiId, registro.motivo);
+      return;
+    }
+
+    // ⚠️ No `unidades` entry: the existing document IS the sellable unit and keeps
+    // its id, so every kit naming it already resolves to the right produto.
+    const { plano } = registro;
     convertidos += 1;
-    unidadesMovidas += plano.movimentos.reduce((acc, m) => acc + m.quantidade, 0);
-    unidadesQueFicamNoPai += plano.ficaNoPai;
-    linhasSemDeposito += estoque.nDepositosIrreconheciveis;
-    unidadesPresas += plano.presasSemDeposito;
-    unidades.set(produtoId, plano.childId);
-    convertidosAgora.add(produtoId);
-    const mapaDoPai = produto.componentesKit;
-    if (mapaDoPai != null && typeof mapaDoPai === 'object') {
+    // ⚠️ The conversion just updated this document, so the version pass 1 read its
+    // map at is stale: phase 2's guarded rewrite would lose to the run's OWN write
+    // and spend its one retry on it. `null` makes `reescreverKit` read it fresh.
+    const kitDoProduto = kitPorId.get(produtoId);
+    if (kitDoProduto !== undefined) kitDoProduto.updateTime = null;
+    const mapa = plano.paiDoc.componentesKit;
+    if (mapa != null && typeof mapa === 'object') {
       kitsMintados.push({
-        produtoId: plano.childId,
-        componentesKit: mapaDoPai as Record<string, unknown>,
+        produtoId: plano.paiId,
+        componentesKit: mapa as Record<string, unknown>,
         updateTime: null,
       });
     }
-
-    ctx.sink.change(`produtos/${produtoId}`, 'filhoUnicoId', null, plano.childId);
-    for (const mov of plano.movimentos) {
-      ctx.sink.change(
-        `produtos/${produtoId}/estoques/${mov.docIdNoPai}`,
-        'quantidade',
-        `-${mov.quantidade}`,
-        `produtos/${plano.childId}/estoques/${mov.docIdNoFilho}`,
-      );
-    }
+    ctx.sink.change(`produtos/${plano.paiId}`, 'filhoUnicoId', null, produtoId);
+    ctx.sink.change(`produtos/${produtoId}`, 'paiId', null, plano.paiId);
   };
 
   if (alvos.includes('conversao')) {
@@ -964,11 +1002,10 @@ async function executar(
       const { primeiraFalha } = await emPiscinaOrdenada(
         bloco,
         opcoes.concorrencia,
-        ([produtoId, produto], indice) =>
+        ([produtoId], indice) =>
           processarRaiz(
             ctx,
             produtoId,
-            produto,
             (corpus.filhosPorPai.get(produtoId) ?? []).length > 0,
             corpus.ponteiroArmazenado.get(produtoId) ?? null,
             nomeadosPorKit.has(produtoId),
@@ -1015,9 +1052,9 @@ async function executar(
      * script exists to remove, produced by the fix. (`useEstoqueDisponivel`'s
      * family fallback covers only the web badge.)
      *
-     * So a family the run did not convert must PROVE the invariant already holds
-     * before its kits move: the parent must hold no available units. A converted
-     * produto needs no read — the conversion just emptied it.
+     * So a family must PROVE the invariant already holds before its kits move:
+     * the parent must hold no available units. A produto the conversion touched
+     * never reaches this loop — it resolves to itself and has no `unidades` entry.
      *
      * ⚠️ Phase 1 already took this decision for every family whose pointer it
      * would have MOVED (`residuo-disponivel-no-pai`, before the stamp that fires
@@ -1030,7 +1067,7 @@ async function executar(
      * what keeps this `O(kit components)` rather than `O(corpus)`.
      */
     for (const produtoId of [...unidades.keys()]) {
-      if (convertidosAgora.has(produtoId) || !nomeadosPorKit.has(produtoId)) continue;
+      if (!nomeadosPorKit.has(produtoId)) continue;
       const noPai = await lerEstoques(ctx, produtoId);
       if (noPai.moveriaTotal <= 0) continue;
       unidades.delete(produtoId);
@@ -1100,12 +1137,22 @@ async function executar(
   // ⚠️ Nothing here is a rounding note. Every number is either work done or work
   // LEFT — a silent cap reads as "covered everything" when it did not.
   if (alvos.includes('conversao')) {
-    log(`[produto-sem-variacoes] convertidos: ${convertidos}`);
-    log(`[produto-sem-variacoes] unidades movidas para o filho: ${unidadesMovidas}`);
     log(
-      `[produto-sem-variacoes] unidades RESERVADAS que ficam no pai: ${unidadesQueFicamNoPai} ` +
-        `— saem à mão depois que os pedidos abertos enviarem`,
+      `[produto-sem-variacoes] convertidos: ${convertidos} (pai novo criado; estoque, reservas, ` +
+        `histórico, kits e pedidos continuam no produto existente, que virou o filho único)`,
     );
+    if (conflitosDeConversao > 0) {
+      log(
+        `[produto-sem-variacoes] ⚠️ ${conflitosDeConversao} produto(s) NÃO convertidos — mudaram ` +
+          `duas vezes durante a escrita, ou sumiram. Nada foi sobrescrito; rode de novo`,
+      );
+    }
+    if (paisJaExistentes > 0) {
+      log(
+        `[produto-sem-variacoes] ⚠️ ${paisJaExistentes} produto(s) NÃO convertidos — já existe um ` +
+          `documento no id do pai novo e o produto não é filho dele. Um humano precisa olhar`,
+      );
+    }
     log(`[produto-sem-variacoes] ponteiros filhoUnicoId estampados: ${estampados}`);
     if (conflitosDePonteiro > 0) {
       log(
@@ -1120,14 +1167,6 @@ async function executar(
           `filhoUnicoId: um kit as nomeia e o pai ainda guarda unidades DISPONÍVEIS — o ponteiro ` +
           `dispararia o reaponte dos kits (onProdutoChanged) para um filho sem estoque. Mova o ` +
           `resíduo (aba Estoque do produto) e rode de novo`,
-      );
-    }
-    if (linhasSemDeposito > 0) {
-      log(
-        `[produto-sem-variacoes] ⚠️ ${linhasSemDeposito} linha(s) de estoque com depositoOuterRef ` +
-          `irreconhecível ficaram no pai, somando ${unidadesPresas} unidade(s) — sem depósito ` +
-          `não há linha canônica de destino, e essas unidades não entram em nenhum dos ` +
-          `totais acima`,
       );
     }
     for (const [motivo, n] of [...pulados].sort()) {
@@ -1182,31 +1221,20 @@ async function executar(
     }
     if (!ctx.apply) {
       log(
-        `[produto-sem-variacoes] ⚠️ dry-run: os filhos da fase 1 não foram criados, então os ids ` +
-          `de destino acima ainda não existem no corpus. São a PREVISÃO de um --apply`,
+        `[produto-sem-variacoes] ⚠️ dry-run: os pais da fase 1 não foram criados, então as ` +
+          `composições deles acima ainda não existem no corpus. São a PREVISÃO de um --apply`,
       );
     }
   }
 
-  // ⛔ A conversion with no kit rewrite leaves every kit naming a produto that now
-  // holds no available stock — it CREATES the harm this script exists to remove,
-  // from the destructive half. Exiting 0 there would report that as done.
-  if (convertidos > 0 && !alvos.includes('kits')) {
-    throw new Error(
-      `${convertidos} produto(s) convertidos sem a fase "kits". As composições ainda apontam ` +
-        `para os pais, que agora não têm estoque disponível. Rode ` +
-        `\`migrate:produto-sem-variacoes --project <id> --apply --target kits\` agora.`,
-    );
-  }
-
   return {
     // Produtos the pass-1 walk read — the census's `corpus.produtos.length`. The
-    // per-candidate reads of pass 2 (estoques, ML links, child re-checks) are not
-    // in it.
+    // per-candidate reads of pass 2 (channel links, child re-checks, the fresh
+    // document, estoques for the residue proofs) are not in it.
     docsScanned: corpus.lidos,
     // ⚠️ OPERATIONS, not distinct documents: conversions + pointer stamps + kit
-    // rewrites. One conversion writes the parent, the child and its estoque rows
-    // and counts 1; a converted parent whose own map is rewritten counts twice.
+    // rewrites. One conversion writes the new parent and the existing document
+    // and counts 1; a converted produto whose map is rewritten counts again.
     docsChanged: convertidos + estampados + kitsReescritos,
   };
 }

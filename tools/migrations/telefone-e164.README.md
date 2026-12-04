@@ -65,12 +65,28 @@ provider tolerance.
 | contains `*` (provider-redacted)                   | skip `masked` — normalizing would invent digits                                  |
 | already canonical                                  | skip `already-normalized` ⇒ **idempotent**                                       |
 | 10/11 digits, or punctuated                        | **change** → `55…`                                                               |
+| 10/11 digits that no BR number can have (below)    | skip `numeracao-br-invalida` — **review by hand**                                |
 | still fails `isValidTelefone` after normalizing    | skip `invalid`                                                                   |
 | `+` and 10/11 digits, on any target but `clientes` | skip `ambiguous-international`, `+` kept — **review by hand**                    |
 
 The `invalid` skip is deliberate: writing such a value would store something
 `clienteSchema.telefone`'s refine rejects, making the record unsavable from the
 web form — strictly worse than leaving it alone. Those rows want a human.
+
+**Impossible BR numbering.** A bare 10/11-digit value is read as a 2-digit DDD
+(both digits 1–9) plus a local part, and the local part must look like a phone:
+9 digits starting with `9`, or 8 digits starting with 2–9. The legacy corpus
+has values that already began with the country code and were cut to 10/11
+digits (`55169811084`, `5512225731`). Read as DDD `55`, the pass would have
+written `5555169811084`. That wrong number passes `isValidTelefone` and is
+`already-normalized` on every later pass, so the damage would never surface
+again. Those rows are skipped as `numeracao-br-invalida` and logged for an
+operator. Genuine DDD-55 (Rio Grande do Sul) numbers still convert
+(`55982914919` → `5555982914919`, `5539114078` → `555539114078`), and so does
+an old 8-digit mobile (`3186664267` → `553186664267`). The check runs only where
+`55` would be prefixed: never on a `+` value, the international path, or a
+12+-digit value. It lives in the migration's transform; the shared
+`normalizeTelefone` on the live write path does not apply it.
 
 Foreign numbers already carry their own country code (12+ digits), so they take
 the `already-normalized` branch and are never touched.
@@ -131,7 +147,8 @@ pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <production-
 1. Dry run on **staging**, read `out/`.
 2. Apply on staging → re-run dry to confirm idempotence.
 3. In #1208's cutover window, dry run **production** with every explicit target,
-   read `out/`, and review the `invalid` skips with an operator.
+   read `out/`, and review the `invalid` and `numeracao-br-invalida` skips with
+   an operator.
 4. Apply the same target set on production — in the Flutter cutover window, not
    before.
 5. Only after step 4 and a clean dry run: consider simplifying

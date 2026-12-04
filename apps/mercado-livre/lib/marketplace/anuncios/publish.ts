@@ -37,6 +37,7 @@ import type {
 } from '@delfrance/schemas';
 import {
   INTEGRACAO_TIPO,
+  arquivoIdDaRefDeMidia,
   componentesKitEntries,
   estoqueDisponivel,
   fotosForVariacao,
@@ -1488,21 +1489,24 @@ async function resolveOnePicture(
   foto: Foto,
   memo: PictureMemo,
 ): Promise<{ id: string; arquivoId: string } | null> {
-  const key = foto.arquivoOuterRef.replace(/^arquivos\//, '');
-  if (memo.has(key)) return memo.get(key)!;
-  const resolved = await loadOnePicture(deps, foto);
-  memo.set(key, resolved);
+  // By arquivo ID, so `arquivos/<id>` and `documents/arquivos/<id>` are one
+  // picture (and the second costs no read). A ref naming no arquivo is a broken
+  // foto ref — skipped like a missing doc, never a reason to block the publish.
+  const arquivoId = arquivoIdDaRefDeMidia(foto.arquivoOuterRef);
+  if (arquivoId === null) return null;
+  if (memo.has(arquivoId)) return memo.get(arquivoId)!;
+  const resolved = await loadOnePicture(deps, arquivoId);
+  memo.set(arquivoId, resolved);
   return resolved;
 }
 
 async function loadOnePicture(
   deps: PublishDeps,
-  foto: Foto,
+  arquivoId: string,
 ): Promise<{ id: string; arquivoId: string } | null> {
   const { db, api, integracaoId } = deps;
   const doFetch = deps.fetchImpl ?? globalThis.fetch;
 
-  const arquivoId = foto.arquivoOuterRef.replace(/^arquivos\//, '');
   const snap = await arquivoCollection.docRef(db, {}, arquivoId).get();
   if (!snap.exists) return null; // a broken foto ref must not block the publish
   const arquivo = arquivoCollection.parseRead(

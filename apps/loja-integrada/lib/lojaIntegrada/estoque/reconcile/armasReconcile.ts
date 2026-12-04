@@ -14,9 +14,11 @@
  *
  * ## The both-valve gate
  *
- * A slice, the nightly start and the conta trigger's arms return at ZERO reads only when BOTH
- * valves are `off` ({@link reconcileDesligadoLi}): with one flow on, the run carries on with that
- * flow alone. So stopping a running chain takes both valves `off`.
+ * A slice, the nightly start and the conta trigger's depósito arm return at ZERO reads only when
+ * BOTH valves are `off` ({@link reconcileDesligadoLi}): with one flow on, the run carries on with
+ * that flow alone. So stopping a running chain takes both valves `off`. The trigger's tabela arm
+ * (`preco/gatilhoTabelaPrecoLi.ts`) reads the PRICE arm alone: a re-point changes nothing a
+ * stock-only run sends.
  *
  * ## The arms a run carries
  *
@@ -39,7 +41,9 @@
  *
  *  - {@link CONTADOR_FILA_PRECO_INICIADA_LI}: the queue phase's run start ran;
  *  - {@link CONTADOR_DRENAGEM_PRECO_LI}: at that start a bulk price drain was under way (the price
- *    slot in the future), so the nightly enqueues no price;
+ *    slot in the future), or the slot read failed on the queue's last attempt (read as one), so
+ *    the nightly enqueues no price for any conta but the requested one and, since PR 13-f4, one
+ *    re-pointed since its previous price end (`filaPrecoReconcile.ts`, step 4);
  *  - {@link CONTADOR_TABELA_MUDOU_LI}: the newest update time, in µs, of a conta seen re-pointed at
  *    other tabelas during the run (`tabelaQuePedeRevisaoLi`), `depositoMudouEmUs`'s twin.
  *
@@ -112,7 +116,8 @@ export function lerArmasDoSliceLi(ambiente: AmbienteLi): ArmasDoSliceLi {
 
 /**
  * Both valves `off` (module header, "The both-valve gate"): the zero-read return of a slice, the
- * nightly start and the conta trigger's arms. Unset, blank and a typo are `off` (`lerValvula`).
+ * nightly start and the conta trigger's depósito arm. Unset, blank and a typo are `off`
+ * (`lerValvula`).
  *
  * Equal (⇒ `true`): both unset; `OFF`, ` on` or `true` beside an unset one. Distinct (⇒ `false`):
  * either one exactly `dry-run` or `on`.

@@ -9,10 +9,13 @@ bought and leave permanent compat code nobody deletes.
 
 Each dated subfolder under `src/` either writes (`migrate.ts`, or `backfill.ts`;
 `2026-09-produto-sem-variacoes` also carries an `audit.ts`), is a read-only
-audit (`audit.ts` alone), or is the one read-only measurement probe,
-`2026-12-medir-caminhadas-pedidos` (`medir.ts`, which times the whole-`pedidos`
-walks and plans the queries proposed to speed them up;
-[`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)). No
+audit (`audit.ts` alone), or is a read-only measurement probe (`medir.ts`):
+`2026-12-medir-caminhadas-pedidos`, which times the whole-`pedidos` walks and
+plans the queries proposed to speed them up
+([`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)), and
+`2026-12-medir-leituras-por-pai`, which plans the app's per-parent subcollection
+reads against the migration-only group key indexes
+([`medir-leituras-por-pai.README.md`](medir-leituras-por-pai.README.md)). No
 count is kept here: every PR that adds a folder used to edit the same number, so
 concurrent PRs conflicted on it. One of the writers,
 `2026-12-legacy-mirror-replay`, is the only script here that talks to TWO

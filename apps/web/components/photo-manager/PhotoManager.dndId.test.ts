@@ -41,4 +41,17 @@ describe('buildSortableIds (#139)', () => {
     const ids = buildSortableIds([foto('arquivos/a'), foto('arquivos/b')]);
     expect(ids[0]).not.toBe(ids[1]);
   });
+
+  // PAR: the two stored spellings of ONE arquivo are the same photo, so they
+  // share a base and the ordinal keeps their React keys + dnd ids apart.
+  it('keys both spellings of one arquivo as duplicates (same base, distinct ordinal)', () => {
+    const ids = buildSortableIds([foto('arquivos/dup'), foto('documents/arquivos/dup')]);
+    expect(ids).toEqual(['arquivos/dup|#0', 'arquivos/dup|#1']);
+  });
+
+  // QUASE-PAR: ids that differ only in case are different arquivos.
+  it('keeps arquivos whose ids differ only in case apart (both occurrence 0)', () => {
+    const ids = buildSortableIds([foto('arquivos/dup'), foto('documents/arquivos/DUP')]);
+    expect(ids).toEqual(['arquivos/dup|#0', 'arquivos/DUP|#0']);
+  });
 });

@@ -23,9 +23,9 @@ import { criarAgendadorPrecoLiDoAmbiente } from './agendadorPreco';
  * - `esperar`: the pacer's sleep (2 000 ms before every Loja Integrada call of the store phase).
  * - `increment`: a tier-0 `FieldValue`, for the park's reconexão aviso (a 401/403 of the store
  *   phase parks the conta like every reader).
- * - `agendador`: the reads-queue producer ROOT (the chain's hand-offs, and the one depósito re-run
- *   after a release), built only when an enqueue is due (the sweep-only valve is read when it is
- *   built), never at module load.
+ * - `agendador`: the reads-queue producer ROOT (the chain's hand-offs, and the one re-run after a
+ *   release: a `redeposito`, else a `retabela`), built only when an enqueue is due (the sweep-only
+ *   valve is read when it is built), never at module load.
  * - `agendadorEstoque`: the STOCK-queue producer ROOT (`./agendadorEstoque`, the same root every
  *   stock producer of this codebase uses) — the queue phase's `estoque` send tasks — built the same
  *   way.
