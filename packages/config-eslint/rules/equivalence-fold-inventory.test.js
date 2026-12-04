@@ -60,7 +60,7 @@ import { gitGrep } from './lib/repo-scan.js';
  * bottom of this file.
  */
 const PATTERN =
-  '\\b(normalizeLoose|parseDecimalPtBr|parseCentesimos|localizarDecimal|deepEqual|stripNullsDeep|skuDoMembroUnico|skuPaiDoMembroUnico|sanitizeSearchDsl|foldSearchText|findSearchRegexMatches|firstSearchRegexMatch|searchRegexMatches|mesmoPrecoEmReais|mesmaReceitaKitShopee|chaveReceitaKitErp|principalDoKitShopee|mesmoEnderecoDeComponente|modeloDoComponenteKit|skuDoItemShopee|opcaoDoTierKit|situacaoDoSkuDoKit|chaveReceitaArmazenadaDoFilho|chaveDoPaiDaFamiliaDeUm|receitaFielAosEnderecos|chaveFormaEnvioLi|idDoAlvoDoMapaLi|entradaDoMapaPorChaveLi|montarEntradaDoMapaLi|inteiroPositivoCanonicoLi|idServicoMelhorEnvioLi|decidirLinhaDoMapaLi|avaliarAlvoDoMapaLi|planejarRotaEtiquetaLi|recusaDoDocLiParaRotaLi|idIntFreteDaRefLi|preimagemPedidoLi|preimagemPagamentoLi|preimagemPagamentoSemIdLegadoLi|contaIdDoPedidoLi|bandeiraDoNomeDaMarca|mesmoValorDoRascunhoShopee|mesmoValorGravadoDoRascunhoShopee|chaveDaEntradaShopee|ehEntradaShopeeDaChave|resolverEntradaShopeeDoGrupo|nomeDeTierShopee|idDoRecursoLi|opcaoDoRecursoLi|skuParecidoLi|decimalShopeeDaTela|decimalShopeeParaTela|dobrarTextoBuscaShopee|termosDaBuscaShopee|correspondeABuscaShopee|valorPrecoLi|mesmoPrecoLi|promocionalLimpoLi|promocionalLimpoNaFormaLi|efetivoPrecoLi|precoRefletidoLi|arquivoIdDaRefDeMidia|chaveDeMidia)\\b';
+  '\\b(normalizeLoose|parseDecimalPtBr|parseCentesimos|localizarDecimal|deepEqual|stripNullsDeep|skuDoMembroUnico|skuPaiDoMembroUnico|sanitizeSearchDsl|foldSearchText|findSearchRegexMatches|firstSearchRegexMatch|searchRegexMatches|mesmoPrecoEmReais|mesmaReceitaKitShopee|chaveReceitaKitErp|principalDoKitShopee|mesmoEnderecoDeComponente|modeloDoComponenteKit|skuDoItemShopee|opcaoDoTierKit|situacaoDoSkuDoKit|chaveReceitaArmazenadaDoFilho|chaveDoPaiDaFamiliaDeUm|receitaFielAosEnderecos|chaveFormaEnvioLi|idDoAlvoDoMapaLi|entradaDoMapaPorChaveLi|montarEntradaDoMapaLi|inteiroPositivoCanonicoLi|idServicoMelhorEnvioLi|decidirLinhaDoMapaLi|avaliarAlvoDoMapaLi|planejarRotaEtiquetaLi|recusaDoDocLiParaRotaLi|idIntFreteDaRefLi|preimagemPedidoLi|preimagemPagamentoLi|preimagemPagamentoSemIdLegadoLi|contaIdDoPedidoLi|bandeiraDoNomeDaMarca|mesmoValorDoRascunhoShopee|mesmoValorGravadoDoRascunhoShopee|chaveDaEntradaShopee|ehEntradaShopeeDaChave|resolverEntradaShopeeDoGrupo|nomeDeTierShopee|idDoRecursoLi|opcaoDoRecursoLi|skuParecidoLi|decimalShopeeDaTela|decimalShopeeParaTela|dobrarTextoBuscaShopee|termosDaBuscaShopee|correspondeABuscaShopee|valorPrecoLi|mesmoPrecoLi|promocionalLimpoLi|promocionalLimpoNaFormaLi|efetivoPrecoLi|precoRefletidoLi|arquivoIdDaRefDeMidia|chaveDeMidia|usuarioIdDaRef|formasArmazenadasDaRefDeUsuario)\\b';
 
 /**
  * Source only. Tests are excluded deliberately: a test SHOULD exercise a fold
@@ -109,6 +109,12 @@ const INVENTARIO = {
     'CALLS `chaveDeMidia` in the upload dedup (its dnd ids come from `buildSortableIds`, the PhotoManager row). Folding too little attaches one file twice; too much drops a new attachment. Equal: an upload of an arquivo already attached as `documents/arquivos/<id>` is a duplicate. Distinct: an id differing only in case is appended. Near-miss: `MediaManagers.refs.test.tsx` — "an upload whose id differs only in case is a NEW attachment", paired with "an upload of an arquivo already attached under `documents/arquivos/<id>` is a duplicate".',
   'apps/web/app/(app)/produtos/_components/VideoManager.tsx':
     'CALLS `chaveDeMidia` in the upload dedup, and keys dnd/React ids through `buildSortableIds` (the PhotoManager row) instead of the raw ref. Equal: both spellings of one video are one arquivo, rendered as two cards with distinct keys. Distinct: as `chaveDeMidia` — case, and refs naming no arquivo. Near-miss: the shared key\'s (`arquivoRef.test.ts`, `PhotoManager.dndId.test.ts`); here `MediaManagers.refs.test.tsx` — "renders both stored spellings of one video as two cards without a key collision". ⚠️ The video upload dedup itself has no rendered test: `extractVideoMeta` waits on a `<video>` element jsdom never loads.',
+  'packages/schemas/src/refDeUsuario.ts':
+    'DEFINES `usuarioIdDaRef`, the ONE fold every comparison of a ref to a PERSON goes through (`conversa.usarioOuterRef`, `cliente.userCliente`): the uid a ref names, ROOT documents of `usuarios` or the legacy Flutter `user` only (`migrate:acesso-legado` copies `user/<uid>` to `usuarios/<uid>` under the same uid). Also DEFINES `formasArmazenadasDaRefDeUsuario`, the fold ENUMERATED for a Firestore `in` (a `where` cannot fold a stored value). Folding too little is #1173: the chat read every legacy thread as "no cliente" and offered to create a DUPLICATE; too much links a conversa to another person\'s cliente. Equal: `documents/usuarios/X`, `usuarios/X`, `documents/user/X`, `user/X`, `/user/X`. Distinct: the uid VERBATIM (case, padding, a longer uid); null for another collection (`clientes/X`, `users/X`, `Usuarios/X`), a SUBCOLLECTION doc (`clientes/c1/user/X`), a nested doc, the bare collection, a naked uid, `.`/`..`, `\'\'` and any non-string. Near-miss: `refDeUsuario.test.ts` — "⚠️ NEAR-MISS: the uid is never folded — case, padding and a longer uid stay DISTINCT", "⚠️ NEAR-MISS: %s names NO usuario ⇒ null" and "⚠️ NEAR-MISS: no spelling of U1 folds to another uid", paired with "EQUAL pair: the legacy `documents/user/<uid>` is the SAME person as `documents/usuarios/<uid>`" and "EQUAL: every spelling folds back to the uid — the `in` and the fold agree".',
+  'apps/web/app/(app)/chat/_hooks/useClienteLink.ts':
+    'CALLS `usuarioIdDaRef` + `formasArmazenadasDaRefDeUsuario` in `clienteUserRefCandidates`: the `userCliente in [...]` the chat cliente link queries when a conversa has no `clienteOuterRef`, and the react-query key (by uid, so both spellings of one person share a lookup). A ref naming no usuario is `error`, never `no-user` or `not-found`. Folding too little offers "Criar cliente" for a person who already has one (#1173); too much opens another person\'s cliente. Equal: the four stored spellings of U1 all query the same four values. Distinct: `user/u1` queries u1; another collection, a subcollection doc or a naked uid queries nothing. Near-miss: `useClienteLink.test.tsx` — "⚠️ NEAR-MISS: the uid is not case-folded — `user/u1` queries u1, never U1" and "⚠️ NEAR-MISS: %s names no usuario ⇒ null (no query)", paired with "EQUAL: %s yields all four stored userCliente spellings of U1 (#1173)".',
+  'apps/web/app/(app)/chat/_components/ConversaSidePanel.tsx':
+    'CALLS `usuarioIdDaRef` for the "Criar cliente" prefill: the new cliente\'s `userCliente` is written CANONICAL (`documents/usuarios/<uid>`), never the conversa\'s raw `user/<uid>`. Folding too little prefills nothing for a legacy thread; too much ties the new cliente to another person. Equal: `documents/user/U1`, `user/U1`, `documents/usuarios/U1`, `usuarios/U1` all prefill `documents/usuarios/U1`. Distinct: `documents/user/u1` prefills u1; a ref naming no usuario prefills nothing. Near-miss: `ConversaSidePanel.test.tsx` — "⚠️ NEAR-MISS: the uid is copied verbatim — another case stays another uid" and "⚠️ NEAR-MISS: %s names no usuario — nothing is prefilled", paired with "EQUAL: %s prefills `documents/usuarios/U1`, the spelling every lookup finds".',
   'apps/shopee/app/api/marketplace/shopee/anuncios/busca/route.ts':
     '`skuDoItemShopee` rechecks each Shopee search hit against its current parent SKU. Outer spaces are ignored, so ` V-1 ` matches `V-1`. Case, suffixes and inner spaces remain distinct. The adjacent `route.test.ts` pins the matching SKU and excludes `v-1` and `V-11`.',
   'packages/data/src/pedido/referenciaDevolucao.ts':
@@ -319,7 +325,7 @@ const INVENTARIO = {
   'packages/ai/src/index.ts': 'Barrel re-export of `normalizeLoose`. No fold.',
   'packages/data/src/index.ts': 'Barrel re-export of `sanitizeSearchDsl`. No fold.',
   'packages/schemas/src/index.ts':
-    "Barrel re-export of `bandeiraDoNomeDaMarca`, of `decimalShopeeDaTela` / `decimalShopeeParaTela` (#1911 P13), and of the Shopee pickers' search fold (`dobrarTextoBuscaShopee` / `termosDaBuscaShopee` / `correspondeABuscaShopee`), and of the media-ref fold `arquivoIdDaRefDeMidia` (`storage/refDeMidia.ts`). No fold.",
+    "Barrel re-export of `bandeiraDoNomeDaMarca`, of `decimalShopeeDaTela` / `decimalShopeeParaTela` (#1911 P13), and of the Shopee pickers' search fold (`dobrarTextoBuscaShopee` / `termosDaBuscaShopee` / `correspondeABuscaShopee`), and of the media-ref fold `arquivoIdDaRefDeMidia` (`storage/refDeMidia.ts`), and of the usuario-ref fold `usuarioIdDaRef` / `formasArmazenadasDaRefDeUsuario` (`refDeUsuario.ts`). No fold.",
   'packages/schemas/src/taxonomiaShopeeDto.ts':
     "Comment only — the category-search envelope's docblock names `correspondeABuscaShopee` to say how `resultados` was matched. It declares shapes; nothing here decides sameness.",
   'apps/web/components/shopee/ShopeeCategoriaBrowser.tsx':
@@ -789,6 +795,21 @@ describe('every file folding a value to decide sameness is inventoried', () => {
     expect(regex.test('const canonica = toOuterRefOrNull(ref);')).toBe(false);
     expect(regex.test('const { collection, id } = parseRef(canonica);')).toBe(false);
     expect(regex.test('const id = idFromRefOrNull(foto.arquivoOuterRef);')).toBe(false);
+  });
+
+  it('⚠️ matches the usuario-ref fold `usuarioIdDaRef` and its `in` enumeration and NOT their lookalikes or the generic ref helpers', () => {
+    // A caller of either decides whether a conversa and a cliente name ONE
+    // person (#1173). The negative half keeps OUT the generic ref helpers the
+    // fold is built on, and the field and builder names that share a stem.
+    const regex = new RegExp(PATTERN);
+
+    expect(regex.test('const uid = usuarioIdDaRef(conversa.usarioOuterRef);')).toBe(true);
+    expect(regex.test('const valores = formasArmazenadasDaRefDeUsuario(uid);')).toBe(true);
+
+    expect(regex.test('usuarioIdDaRefLegada(x)')).toBe(false);
+    expect(regex.test('const ref = refCanonicaDeUsuario(uid);')).toBe(false);
+    expect(regex.test('const usuarioOuterRef = balanco.finalizacao?.usuarioOuterRef;')).toBe(false);
+    expect(regex.test('const id = idFromRefOrNull(conversa.usarioOuterRef);')).toBe(false);
   });
 
   it('⚠️ still covers the file the guard was written for', () => {

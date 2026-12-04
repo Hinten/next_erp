@@ -967,6 +967,13 @@ export {
   SUPERUSER_MASK,
   type Usuario,
 } from './usuario';
+export {
+  usuarioIdDaRef,
+  refCanonicaDeUsuario,
+  formasArmazenadasDaRefDeUsuario,
+  COLECAO_USUARIOS,
+  COLECAO_USUARIO_LEGADA,
+} from './refDeUsuario';
 
 export { deposito, depositoSchema, depositoMeta, type Deposito } from './deposito';
 
