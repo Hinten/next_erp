@@ -5,10 +5,20 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 import { ConversaSidePanel } from './ConversaSidePanel';
 
 vi.mock('../_hooks/useAutorNome', () => ({ useAutorNome: () => 'Atendente' }));
-vi.mock('../_hooks/useClienteLink', () => ({
-  useClienteLink: () => ({ status: 'found', clienteId: 'c1', nome: 'Cliente' }),
+const { clienteLink } = vi.hoisted(() => ({
+  clienteLink: {
+    current: { status: 'found', clienteId: 'c1', nome: 'Cliente' } as
+      | { status: 'found'; clienteId: string; nome: string }
+      | { status: 'not-found' },
+  },
 }));
-afterEach(cleanup);
+vi.mock('../_hooks/useClienteLink', () => ({
+  useClienteLink: () => clienteLink.current,
+}));
+afterEach(() => {
+  cleanup();
+  clienteLink.current = { status: 'found', clienteId: 'c1', nome: 'Cliente' };
+});
 const base = conversaSchema.parse({
   origem: ORIGEM_CONVERSA.whatsapp,
   externalLink: 'https://wa.me/5511999998888',
@@ -79,4 +89,38 @@ describe('WhatsApp external profile follows the resolved destination', () => {
       'https://example.com/customer',
     );
   });
+});
+
+describe('"Criar cliente" prefills the CANONICAL usuario ref (#1173)', () => {
+  function prefill(usarioOuterRef: string | null): string | null {
+    clienteLink.current = { status: 'not-found' };
+    render(
+      panel({
+        ...base,
+        origem: ORIGEM_CONVERSA.site,
+        nome: 'Ana',
+        usarioOuterRef,
+      }),
+    );
+    const href = screen.getByRole('link', { name: 'Criar cliente' }).getAttribute('href') ?? '';
+    return new URLSearchParams(href.split('?')[1]).get('userCliente');
+  }
+
+  it.each(['documents/user/U1', 'user/U1', 'documents/usuarios/U1', 'usuarios/U1'])(
+    'EQUAL: %s prefills `documents/usuarios/U1`, the spelling every lookup finds',
+    (ref) => {
+      expect(prefill(ref)).toBe('documents/usuarios/U1');
+    },
+  );
+
+  it('⚠️ NEAR-MISS: the uid is copied verbatim — another case stays another uid', () => {
+    expect(prefill('documents/user/u1')).toBe('documents/usuarios/u1');
+  });
+
+  it.each(['documents/clientes/U1', 'documents/clientes/c1/user/U1'])(
+    '⚠️ NEAR-MISS: %s names no usuario — nothing is prefilled',
+    (ref) => {
+      expect(prefill(ref)).toBeNull();
+    },
+  );
 });

@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { getDoc, getDocs } from 'firebase/firestore';
 import { buildQuery, limit, whereOp } from '@delfrance/data';
-import { idFromRef } from '@delfrance/schemas';
+import { formasArmazenadasDaRefDeUsuario, usuarioIdDaRef } from '@delfrance/schemas';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
@@ -22,22 +22,23 @@ export type ClienteLink =
 
 /**
  * The `cliente.userCliente` values to match a conversa's `usarioOuterRef`
- * against, or `null` when the conversa has no linked user (anonymous). This is
- * the INVERSE of C2's `ClientePickerModal.normalizeUsarioRef`: that canonicalizes
- * a possibly-bare `userCliente` UP to the `documents/usuarios/<uid>` form the
- * conversa carries; here we take the conversa's `usarioOuterRef`, extract the
- * uid, and query BOTH stored shapes (`documents/usuarios/<uid>` — what the #527
- * `discoverUser` writer + `usuarioOuterRef()` use — and the bare `usuarios/<uid>`
- * a legacy Flutter write may carry) so either round-trips. Firestore can't
- * normalize the stored value in a `where`, so we match both with an `in`.
+ * against, or `null` when there is no uid to match: an anonymous conversa
+ * (no ref) or a ref that names no ROOT usuario (`usuarioIdDaRef`).
+ *
+ * The uid is read through `usuarioIdDaRef`, the one usuario-ref fold in
+ * `@delfrance/schemas`. Firestore cannot fold a stored value inside a `where`,
+ * so the query matches every stored spelling of that uid with an `in`:
+ * `documents/usuarios/<uid>` and `usuarios/<uid>` (this app's writers), and
+ * `documents/user/<uid>` and `user/<uid>` (the legacy Flutter `user`
+ * collection, which every imported cliente still names, #1173). Matching only
+ * the `usuarios` spellings read every legacy thread as "no cliente" and offered
+ * to create a duplicate one.
  */
 export function clienteUserRefCandidates(
   usarioOuterRef: string | null | undefined,
 ): string[] | null {
-  if (!usarioOuterRef) return null;
-  const uid = idFromRef(usarioOuterRef);
-  if (!uid) return null;
-  return [`documents/usuarios/${uid}`, `usuarios/${uid}`];
+  const uid = usuarioIdDaRef(usarioOuterRef);
+  return uid === null ? null : formasArmazenadasDaRefDeUsuario(uid);
 }
 
 /**
@@ -62,10 +63,20 @@ export function useClienteLink(
   const clienteId = clienteRef?.id ?? null;
   const invalidDirectRef = clienteOuterRef != null && clienteRef == null;
   const candidates = clienteOuterRef != null ? null : clienteUserRefCandidates(usarioOuterRef);
+  // A ref that is there but names no usuario is not an anonymous conversa:
+  // reading it as `no-user` would hide the link, and as `not-found` would offer
+  // "Criar cliente" with a ref no lookup can find again.
+  const invalidUserRef = clienteOuterRef == null && !!usarioOuterRef && candidates === null;
   const enabled = !invalidDirectRef && (clienteId != null || candidates !== null);
 
   const { data, isFetching, isError } = useQuery({
-    queryKey: ['clienteLink', clienteId ?? usarioOuterRef ?? null],
+    // Keyed by the uid, not the raw ref: `documents/user/X` and
+    // `documents/usuarios/X` are one person and one lookup.
+    queryKey: [
+      'clienteLink',
+      clienteId != null ? 'cliente' : 'usuario',
+      clienteId ?? usuarioIdDaRef(usarioOuterRef),
+    ],
     enabled,
     staleTime: 60_000,
     queryFn: async (): Promise<{ clienteId: string; nome: string } | null> => {
@@ -92,7 +103,7 @@ export function useClienteLink(
   });
 
   // A malformed direct link is unavailable, even if this legacy key has cached data.
-  if (invalidDirectRef) return { status: 'error' };
+  if (invalidDirectRef || invalidUserRef) return { status: 'error' };
   if (!enabled) return { status: 'no-user' };
   // A query FAILURE (permissions/network) must NOT read as 'not-found' — that
   // would offer "Criar cliente" and risk a duplicate. Surface it as 'error'.
