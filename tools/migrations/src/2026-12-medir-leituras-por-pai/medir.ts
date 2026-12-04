@@ -13,11 +13,13 @@ import {
 import { ALVOS, type Alvo } from './alvos';
 import {
   ROTULO,
+  codigoDeSaida,
   julgarLeituraPorPai,
   lerArgs,
   type Julgamento,
   type LeitorDePlano,
   type OpcoesDaSonda,
+  type Veredicto,
 } from './julgamento';
 
 /**
@@ -48,8 +50,9 @@ import {
  *   pnpm --filter @delfrance/migrations medir:leituras-por-pai --project <id>
  *        [--only pagamentos,orderML] [--reps 3] [--plans]
  *
- * Exit code 1 when any TARGET's classic read FAILs: after a fix, the run is the
- * gate that it holds.
+ * Exit code (`codigoDeSaida`): 1 when any TARGET's classic read FAILs, 2 when
+ * none does but one could not be judged, 0 only when every measured target
+ * stayed inside its parent. After a fix, the run is the gate that it holds.
  */
 
 /** The slice of `explainPlan.mjs` this probe uses beyond the verdict's. */
@@ -180,7 +183,8 @@ function descrever(j: Julgamento): string {
 }
 
 async function medirAlvo(ctx: Contexto, alvo: Alvo, paiId: string): Promise<Linha> {
-  const caminho = `${alvo.pai}/${paiId}/${alvo.sub}`;
+  const pai = `${alvo.pai}/${paiId}`;
+  const caminho = `${pai}/${alvo.sub}`;
   const consulta = alvo.forma.consulta(ctx.db.collection(caminho));
   const linha: Linha = {
     alvo,
@@ -199,7 +203,7 @@ async function medirAlvo(ctx: Contexto, alvo: Alvo, paiId: string): Promise<Linh
   );
   if (classico.erro !== null) linha.classicoErro = classico.erro;
   else if (classico.plano === null) linha.classicoErro = '0 rows: no plan';
-  else linha.classico = julgarLeituraPorPai(classico.plano, alvo.sub, ctx.plano);
+  else linha.classico = julgarLeituraPorPai(classico.plano, alvo.sub, pai, ctx.plano);
   report(
     `${alvo.papel === 'controle' ? 'control ' : ''}${rotulo} [classic proxy]`,
     linha.classico,
@@ -213,7 +217,7 @@ async function medirAlvo(ctx: Contexto, alvo: Alvo, paiId: string): Promise<Linh
     );
     if (r.erro !== null) linha.semOrdemErro = r.erro;
     else if (r.plano === null) linha.semOrdemErro = '0 rows: no plan';
-    else linha.semOrdem = julgarLeituraPorPai(r.plano, alvo.sub, ctx.plano);
+    else linha.semOrdem = julgarLeituraPorPai(r.plano, alvo.sub, pai, ctx.plano);
     report(`${rotulo} [pipeline, no sort]`, linha.semOrdem, linha.semOrdemErro);
   }
 
@@ -351,17 +355,38 @@ async function main(argv: readonly string[]): Promise<void> {
     ]);
   }
   console.log(`\n${formatarTabela(tabela)}`);
-
-  const falhas = linhas.filter(
-    (l) =>
-      l.alvo.papel === 'alvo' &&
-      l.classico !== null &&
-      (l.classico.veredicto === 'varre-o-grupo' || l.classico.veredicto === 'varre-alem'),
-  );
   console.log(
-    `\n[medir:leituras-por-pai] ${falhas.length} target read(s) scan beyond their parent; plans in ${arquivoDePlanos}`,
+    'PASS* = read more rows than it returned, all inside the parent’s partition ' +
+      '(a sort or filter over its own documents, not a scan beyond it).',
   );
-  if (falhas.length > 0) process.exitCode = 1;
+
+  // The gate counts the TARGETS' classic reads only (`codigoDeSaida`).
+  const doAlvo = linhas.filter((l) => l.alvo.papel === 'alvo');
+  const veredicto = (l: Linha): Veredicto => l.classico?.veredicto ?? 'nao-provada';
+  const medidas = doAlvo.filter((l) => l.paiId !== null);
+  const contar = (...vs: Veredicto[]) => medidas.filter((l) => vs.includes(veredicto(l))).length;
+  const naoProvadas = medidas.filter((l) => veredicto(l) === 'nao-provada');
+  console.log(
+    `\n[medir:leituras-por-pai] ${medidas.length} target read(s) measured: ` +
+      `${contar('varre-o-grupo', 'varre-alem')} scan beyond their parent, ` +
+      `${naoProvadas.length} UNPROVEN, ${contar('contida-com-sobra')} PASS*, ${contar('contida')} PASS; ` +
+      `${doAlvo.length - medidas.length} EMPTY (no documents anywhere, nothing to scan). Plans in ${arquivoDePlanos}`,
+  );
+  const codigo = codigoDeSaida(
+    doAlvo.map((l) => ({ vazio: l.paiId === null, veredicto: l.classico?.veredicto ?? null })),
+  );
+  if (codigo === 2) {
+    console.log(
+      `[medir:leituras-por-pai] INCOMPLETE (exit 2): ${
+        naoProvadas.length === 0
+          ? 'no target read was measured'
+          : `${naoProvadas
+              .map((l) => `${l.alvo.pai}/{id}/${l.alvo.sub} ${l.alvo.forma.rotulo}`)
+              .join('; ')} could not be judged`
+      }. This run is not a pass.`,
+    );
+  }
+  if (codigo !== 0) process.exitCode = codigo;
 }
 
 if (isMainModule(import.meta.url)) {

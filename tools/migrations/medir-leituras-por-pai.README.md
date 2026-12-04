@@ -80,8 +80,16 @@ pnpm --filter @delfrance/migrations medir:leituras-por-pai --project migracacao-
 | `--service-account <path>` | env      | As in the other scripts.                                                                                     |
 
 It refuses `--apply`, `--report-only`, `FIRESTORE_EMULATOR_HOST` and a
-Firestore **Standard** database. Exit code 1 means at least one target read
-scans beyond its parent, so after a fix the same command is the gate.
+Firestore **Standard** database. After a fix the same command is the gate:
+
+| Exit | Meaning                                                                                                                 |
+| ---- | ----------------------------------------------------------------------------------------------------------------------- |
+| `0`  | every measured target read stayed inside its parent (`PASS` or `PASS*`)                                                 |
+| `1`  | at least one target read scans beyond its parent (or a bad flag)                                                        |
+| `2`  | none does, but the run is **incomplete**: a target with documents got no verdict, or no target was measured. Not a pass |
+
+A target whose subcollection has no document anywhere prints `EMPTY` and does
+not block: there is no other parent for it to scan.
 
 **Paste back** the console output and the `out/…-planos.txt` file.
 
@@ -94,13 +102,20 @@ returns at most 20 rows. Then for that parent:
 1. **classic proxy**: the app's classic query, explained through
    `db.pipeline().createFrom(query)` with `analyze`, as #2304 did. Verdicts:
    - `PASS`: read at most the rows it returned, plus one;
+   - `PASS*`: read more, but every access node is bounded to a `partition:`
+     that names this parent. That is work inside the parent, such as an
+     `orderBy(x desc).limit(1)` sorting one pedido's NF-es, not a scan beyond
+     it. It passes the gate and is counted apart;
    - `FAIL` `varre-o-grupo`: the diagnosed shape. It rides `**/<sub>` with no
      range and keeps the parent in a residual Filter. This is judged on the
      shape, not the counts, so a group that holds one parent cannot pass by
      luck;
-   - `FAIL` `varre-alem`: no such shape, but it read more rows than it
-     returned;
-   - `UNPROVEN`: no plan (a 0-row execution prints none) or no counters.
+   - `FAIL` `varre-alem`: no such shape, but a parent Filter discarded rows, or
+     it read more rows than it returned with no access bounded to the parent's
+     partition;
+   - `UNPROVEN`: no plan (a 0-row execution prints none, a refused explain
+     prints none), no counters, or an access bounded to a partition that does
+     not name the parent. On a target, it makes the run exit 2.
 2. **pipeline, no sort**: for the unordered and limit-only shapes, the same
    read as `db.pipeline().collection(path)`, without the implicit `__name__`
    sort. It shows whether the sort is what pulls the planner onto the key index.
@@ -122,8 +137,9 @@ Then two **controls**, read under parents the targets found:
 
 The ordered reads (`orderBy(x desc)`, for example the `/pedidos` NF-cell
 listener on `nfev4`) are in the list too. Some of their order fields have no
-COLLECTION-scope index, so a FAIL there may come from a different group index.
-Read the `rides` column before blaming the key index.
+COLLECTION-scope index. Sorting one parent's documents is `PASS*`, but a FAIL
+there may come from a different group index. Read which index each read rides
+before blaming the key index.
 
 ## Cost
 

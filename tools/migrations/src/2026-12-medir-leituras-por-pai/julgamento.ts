@@ -80,12 +80,24 @@ export function fontesDeTableScan(plano: string): string[] {
  *   Filter keeps one parent. Judged on the SHAPE, whatever the counts say: on a
  *   group that happens to hold one parent the counts look contained, and the
  *   same plan reads every parent once there are more.
- * - `varre-alem`: no such shape, but the plan read more rows (index or entity)
- *   than it returned + 1, or a parent Filter discarded rows.
+ * - `varre-alem`: no such shape, but a parent Filter discarded rows, or the
+ *   plan read more rows (index or entity) than it returned + 1 with an access
+ *   NOT bounded to the parent's partition.
  * - `contida`: read at most what it returned + 1.
- * - `nao-provada`: the plan prints no counters to judge by.
+ * - `contida-com-sobra`: read more than it returned + 1, but every access node
+ *   is bounded to a partition that names THIS parent. That is work inside the
+ *   parent — an `orderBy(x desc).limit(1)` sorting one parent's ten NF-es —
+ *   not a scan beyond it, so it passes and is reported apart.
+ * - `nao-provada`: no counters to judge by, or every access is bounded to a
+ *   non-root partition that does not name the parent (bounded, but to what is
+ *   not shown — read the plan).
  */
-export type Veredicto = 'contida' | 'varre-o-grupo' | 'varre-alem' | 'nao-provada';
+export type Veredicto =
+  | 'contida'
+  | 'contida-com-sobra'
+  | 'varre-o-grupo'
+  | 'varre-alem'
+  | 'nao-provada';
 
 export interface Julgamento {
   veredicto: Veredicto;
@@ -106,13 +118,31 @@ export interface Julgamento {
 }
 
 /**
+ * Whether a `partition:` value names the parent document `pai`
+ * (`pedidos/<id>`): `/pedidos/<id>`, `…/documents/pedidos/<id>/nfev4` and
+ * `path=/pedidos/<id>]` do; `/pedidos/<id>0` and `/` do not.
+ */
+export function nomeiaOPaiRe(pai: string): RegExp {
+  const caminho = pai.replace(/^\/+|\/+$/g, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  return new RegExp(`(?:^|/)${caminho}(?:[/\\]\\s,)]|$)`);
+}
+
+/**
  * Judges the plan of one read of `sub` under ONE parent.
  *
  * @param plano The `text` explain of the read (its pipeline proxy, or the
  *   pipeline itself).
  * @param sub The subcollection id (`pagamentos`).
+ * @param pai The parent document's path (`pedidos/<id>`) — what a bounded
+ *   access node's `partition:` must name for its excess rows to count as work
+ *   inside the parent.
  */
-export function julgarLeituraPorPai(plano: string, sub: string, m: LeitorDePlano): Julgamento {
+export function julgarLeituraPorPai(
+  plano: string,
+  sub: string,
+  pai: string,
+  m: LeitorDePlano,
+): Julgamento {
   const nos = m.parseAccessNodes(plano);
   const c = m.contadoresDoCabecalho(plano);
   const retornadas = c['results returned'] ?? null;
@@ -154,29 +184,93 @@ export function julgarLeituraPorPai(plano: string, sub: string, m: LeitorDePlano
     return { ...base, veredicto: 'nao-provada', detalhe: 'the plan prints no read counters' };
   }
   const lidas = Math.max(linhasDeIndice ?? 0, linhasDeEntidade ?? 0);
-  if (lidas > retornadas + 1 || descartadasPeloPai > 0) {
+  if (descartadasPeloPai > 0) {
     return {
       ...base,
       veredicto: 'varre-alem',
+      detalhe: `read ${lidas} rows to return ${retornadas}, ${descartadasPeloPai} discarded by a parent Filter`,
+    };
+  }
+  if (lidas <= retornadas + 1) {
+    return {
+      ...base,
+      veredicto: 'contida',
+      detalhe: `read ${lidas} rows for ${retornadas} returned`,
+    };
+  }
+  // More rows than it returned. Inside the parent (a sort or filter over its
+  // own documents) or beyond it? Only a partition-bounded access says which:
+  // a group index prints no partition, a root collection prints `/`.
+  const particoesDosNos = nos.map((n) => n.partition);
+  const todasLimitadas =
+    particoesDosNos.length > 0 && particoesDosNos.every((p) => p !== null && p !== '/');
+  if (todasLimitadas) {
+    const paiRe = nomeiaOPaiRe(pai);
+    if (particoesDosNos.every((p) => p !== null && paiRe.test(p))) {
+      return {
+        ...base,
+        veredicto: 'contida-com-sobra',
+        detalhe:
+          `read ${lidas} rows to return ${retornadas}, all inside ${pai}'s partition ` +
+          '(a sort or filter over its own documents, not a scan beyond it)',
+      };
+    }
+    return {
+      ...base,
+      veredicto: 'nao-provada',
       detalhe:
-        `read ${lidas} rows to return ${retornadas}` +
-        (descartadasPeloPai > 0 ? `, ${descartadasPeloPai} discarded by a parent Filter` : ''),
+        `read ${lidas} rows to return ${retornadas}, bounded to partition(s) ` +
+        `${particoesDosNos.join(', ')}, which do not name ${pai}`,
     };
   }
   return {
     ...base,
-    veredicto: 'contida',
-    detalhe: `read ${lidas} rows for ${retornadas} returned`,
+    veredicto: 'varre-alem',
+    detalhe: `read ${lidas} rows to return ${retornadas}, and no access is bounded to ${pai}'s partition`,
   };
 }
 
 /** How the probe prints a verdict. */
 export const ROTULO: Readonly<Record<Veredicto, string>> = {
   contida: 'PASS',
+  'contida-com-sobra': 'PASS*',
   'varre-o-grupo': 'FAIL',
   'varre-alem': 'FAIL',
   'nao-provada': 'UNPROVEN',
 };
+
+/* -------------------------------------------------------------------------- */
+/*                                 The gate                                   */
+/* -------------------------------------------------------------------------- */
+
+/** One TARGET read, as the gate counts it (controls never gate). */
+export interface ResultadoDoAlvo {
+  /** No document of the subcollection anywhere: nothing to scan, nothing to judge. */
+  vazio: boolean;
+  /** The classic read's verdict; null when the explain was refused or printed no plan. */
+  veredicto: Veredicto | null;
+}
+
+/**
+ * The probe's exit code, which is what makes the same command the gate after a
+ * fix:
+ * - `1`: a target read scans beyond its parent;
+ * - `2`: none does, but the run is INCOMPLETE — a target that has documents
+ *   yielded no verdict (refused explain, no plan, no counters), or no target
+ *   was measured at all. Proving nothing is not a pass;
+ * - `0`: every measured target read stayed inside its parent (`contida` or
+ *   `contida-com-sobra`).
+ *
+ * An EMPTY target does not block: with no document anywhere, the read has no
+ * other parent to scan.
+ */
+export function codigoDeSaida(resultados: readonly ResultadoDoAlvo[]): 0 | 1 | 2 {
+  const medidos = resultados.filter((r) => !r.vazio);
+  const v = (r: ResultadoDoAlvo): Veredicto => r.veredicto ?? 'nao-provada';
+  if (medidos.some((r) => v(r) === 'varre-o-grupo' || v(r) === 'varre-alem')) return 1;
+  if (medidos.length === 0 || medidos.some((r) => v(r) === 'nao-provada')) return 2;
+  return 0;
+}
 
 /* -------------------------------------------------------------------------- */
 /*                                   CLI                                      */
