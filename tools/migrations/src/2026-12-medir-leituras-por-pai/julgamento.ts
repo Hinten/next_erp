@@ -32,6 +32,7 @@ export interface LeitorDePlano {
   parseAccessNodes(plan: string): ReadonlyArray<{
     type: string;
     identifier: string | null;
+    source: string | null;
     partition: string | null;
     faixas: readonly unknown[];
   }>;
@@ -85,12 +86,12 @@ export function fontesDeTableScan(plano: string): string[] {
  *   NOT bounded to the parent's partition.
  * - `contida`: read at most what it returned + 1.
  * - `contida-com-sobra`: read more than it returned + 1, but every access node
- *   is bounded to a partition that names THIS parent. That is work inside the
- *   parent — an `orderBy(x desc).limit(1)` sorting one parent's ten NF-es —
- *   not a scan beyond it, so it passes and is reported apart.
- * - `nao-provada`: no counters to judge by, or every access is bounded to a
- *   non-root partition that does not name the parent (bounded, but to what is
- *   not shown — read the plan).
+ *   is bounded to THIS parent (`escopoDoNo`: a partition or a TableScan source
+ *   naming it). That is work inside the parent — an `orderBy(x desc).limit(1)`
+ *   sorting one parent's ten NF-es — not a scan beyond it, so it passes and is
+ *   reported apart.
+ * - `nao-provada`: no counters to judge by, or every access is bounded, but to
+ *   a scope that does not name the parent (read the plan).
  */
 export type Veredicto =
   | 'contida'
@@ -177,7 +178,14 @@ export function julgarLeituraPorPai(
       veredicto: 'varre-o-grupo',
       detalhe:
         `rides ${grupoSemFaixa[0]?.identifier?.replace(/@\[.*$/, '').trim() ?? '?'} with no range ` +
-        `and keeps the parent in a residual Filter (${descartadasPeloPai} rows discarded)`,
+        `and keeps the parent in a residual Filter (${descartadasPeloPai} rows discarded` +
+        // A `limit` read stops at the parent's first row. The probe's parent
+        // sorts FIRST in the group (`paisComDocumentos` seeks from `<pai>/!`),
+        // so this run read little; a parent later in the group reads every row
+        // before it (#2304: `orderML` read 50,471 rows for 1).
+        (descartadasPeloPai === 0
+          ? ' only because this parent sorts first in the group; a later parent scans every row before it)'
+          : ')'),
     };
   }
   if (retornadas === null || (linhasDeIndice === null && linhasDeEntidade === null)) {
@@ -199,19 +207,16 @@ export function julgarLeituraPorPai(
     };
   }
   // More rows than it returned. Inside the parent (a sort or filter over its
-  // own documents) or beyond it? Only a partition-bounded access says which:
-  // a group index prints no partition, a root collection prints `/`.
-  const particoesDosNos = nos.map((n) => n.partition);
-  const todasLimitadas =
-    particoesDosNos.length > 0 && particoesDosNos.every((p) => p !== null && p !== '/');
-  if (todasLimitadas) {
+  // own documents) or beyond it? Only a bounded access node says which.
+  const escopos = nos.map(escopoDoNo);
+  if (escopos.length > 0 && escopos.every((e) => e !== null)) {
     const paiRe = nomeiaOPaiRe(pai);
-    if (particoesDosNos.every((p) => p !== null && paiRe.test(p))) {
+    if (escopos.every((e) => e !== null && paiRe.test(e))) {
       return {
         ...base,
         veredicto: 'contida-com-sobra',
         detalhe:
-          `read ${lidas} rows to return ${retornadas}, all inside ${pai}'s partition ` +
+          `read ${lidas} rows to return ${retornadas}, all inside ${pai} ` +
           '(a sort or filter over its own documents, not a scan beyond it)',
       };
     }
@@ -219,15 +224,31 @@ export function julgarLeituraPorPai(
       ...base,
       veredicto: 'nao-provada',
       detalhe:
-        `read ${lidas} rows to return ${retornadas}, bounded to partition(s) ` +
-        `${particoesDosNos.join(', ')}, which do not name ${pai}`,
+        `read ${lidas} rows to return ${retornadas}, bounded to ` +
+        `${escopos.join(', ')}, which do not name ${pai}`,
     };
   }
   return {
     ...base,
     veredicto: 'varre-alem',
-    detalhe: `read ${lidas} rows to return ${retornadas}, and no access is bounded to ${pai}'s partition`,
+    detalhe: `read ${lidas} rows to return ${retornadas}, and no access is bounded to ${pai}`,
   };
+}
+
+/**
+ * What one access node is bounded to, or null when it is not (or does not
+ * say). Two shapes print a bound, both measured on `migracacao-teste`
+ * (2026-12-04, `__planos__/*-do-pai.txt`):
+ *  - an index scan of ONE parent prints `partition: /pedidos/<id>`;
+ *  - a `TableScan` of one parent's subcollection prints
+ *    `source: /pedidos/<id>/nfev4` and NO `partition:` line.
+ * A group index prints neither, a group `TableScan` prints `source: **\/<sub>`,
+ * and a root collection prints `partition: /` — all unbounded here.
+ */
+export function escopoDoNo(n: { partition: string | null; source: string | null }): string | null {
+  if (n.partition !== null && n.partition !== '/') return n.partition;
+  if (n.source !== null && !n.source.startsWith('**')) return n.source;
+  return null;
 }
 
 /** How the probe prints a verdict. */

@@ -126,6 +126,11 @@ returns at most 20 rows. Then for that parent:
    request itself. A group scan here costs hundreds of milliseconds; a bounded
    read costs tens.
 
+Each parent is the **first** of its group in key order. An unordered `get()`
+scans the whole group wherever its parent sits, but a `limit(1)` read stops at
+the parent's first row. So its counts look small here, and only its shape
+judges it.
+
 Then two **controls**, read under parents the targets found:
 
 - `pedidos/{id}/itens` has only a COLLECTION-scope key index (permanent, for
@@ -148,6 +153,65 @@ About one scan of each group per failing read, per execution. #2304 measured
 proxy plus 3 timed reads make 4 executions per read. `--reps 0` cuts that to
 one; `--only` cuts the list.
 
+## Measured on `migracacao-teste`, 2026-12-04
+
+The full run, classic proxy plans, 3 timed `get()`s each:
+
+| Read                                                | Rows read / returned | Read units | `get()` p50 |
+| --------------------------------------------------- | -------------------- | ---------- | ----------- |
+| `pedidos/{id}/pagamentos` `get()`                   | 189,378 / 1          | 16,738     | 605 ms      |
+| `pedidos/{id}/nfev4` `get()`                        | 160,131 / 1          | 10,560     | 368 ms      |
+| `pedidos/{id}/checkout` `orderBy(timestamp desc)` ¹ | 98,042 / 1           | 5,906      | 523 ms      |
+| `chat/{id}/mensagem` `orderBy(timestamp desc)` ¹    | 42,980 / 1           | 1,996      | 316 ms      |
+| `produtos/{id}/estoques` `get()`                    | 37,198 / 1           | 3,703      | 203 ms      |
+| `produtos/{id}/variacaoMercadoLivre` `get()`        | 27,185 / 1           | 2,444      | 203 ms      |
+| `produtos/{id}/variashopee` `get()`                 | 15,634 / 1           | 1,111      | 192 ms      |
+| `pedidos/{id}/incidentes` `get()`                   | 11,594 / 2           | 893        | 204 ms      |
+| `produtos/{id}/prodAmazon` `get()`                  | 10,730 / 1           | 725        | 214 ms      |
+| `produtos/{id}/produtolojaintegrada` `get()`        | 8,183 / 1            | 651        | 198 ms      |
+| `pedidos/{id}/linkPgtoMercadoPago` `get()`          | 3,363 / 1            | 313        | 210 ms      |
+| `produtos/{id}/produtoMercadoLivre` `get()`         | 3,189 / 1            | 266        | 220 ms      |
+| `produtos/{id}/prodshopee` `get()`                  | 1,685 / 1            | 151        | 202 ms      |
+| `produtos/{id}/imposto` `get()`                     | 5 / 1                | 2          | 243 ms      |
+| `orderML`, `produtoMagalu2` `limit(1).get()` ²      | 1 / 1                | 2          | ~200 ms     |
+
+¹ `.limit(1)`. ² FAIL on the shape, see 5 below.
+
+- **PASS**: the `chat/{id}/mensagem` key range (a ranged seek on the group key
+  index, 11 for 11); `nfev4` `orderBy(ultima_modificacao desc).limit(1)` and
+  `incidentes` `orderBy(timestamp desc)` (TableScans of the one pedido);
+  `pagamentos` `orderBy(dataCadastro desc)` and `historicoEstadoPedido`
+  `orderBy(data desc)` (COLLECTION-scope indexes bounded to the pedido).
+- **EMPTY**: `operacao/{id}/regras` and `categorias/{id}/imposto` hold no
+  document in the copy.
+- **Controls**: `itens` was not measured, because none of the five pedidos
+  tried had one. `historicoFtIni` `get()` rode its COLLECTION `(data DESC)`
+  index bounded to the pedido: 2 rows for 2.
+
+What that shows:
+
+1. **13 of 13** unordered `get()`s on a subcollection with a group key index
+   ride it with no range and scan the whole group. The same reads as a
+   pipeline **without** the `__name__` sort are TableScans of the one parent
+   that read only what they return. The implicit sort is the cause.
+2. From the operator's machine a bounded read takes about 190 to 210 ms. The
+   group scans add about 400 ms on `pagamentos`, 330 ms on `checkout`, 170 ms
+   on `nfev4` and 120 ms on `mensagem`; the smaller groups are within noise.
+   The main cost is billing: 16,738 read units per `pagamentos` read, against 2.
+3. Two **ordered** reads ride a group index that is **not** a migration key
+   index: `mensagem (timestamp DESC)`, read once per conversa tile
+   (`lastMensagemQuery.ts`), and `checkout (timestamp ASC,
+usuarioCheckoutFretePedidoOuterRef ASC)`, scanned backwards. Deleting the
+   key indexes (B) does not touch them.
+4. **The planner prefers a COLLECTION-scope index when both scopes deliver the
+   order.** `pagamentos` has `dataCadastro DESC` at both scopes, and the
+   ordered read took the COLLECTION one (`partition: /pedidos/<id>`, 1 row).
+   That is one non-key pair; experiment A checks the key pair.
+5. A `limit(1)` read looks cheap here only because the probe's parent sorts
+   **first** in its group (`paisComDocumentos` seeks from `<pai>/!`). #2304
+   read 50,471 `orderML` rows for a random pedido. The verdict judges the
+   shape, so both still FAIL.
+
 ## The decision it feeds
 
 There are two ways out. Both are index or runbook changes. **No code change is
@@ -156,8 +220,10 @@ make a per-site shape change the wrong altitude.
 
 **A. A COLLECTION-scope twin.** Declare `<sub> (__name__ ASC)` at COLLECTION
 scope beside each group key index whose subcollection is read per parent. It
-delivers the same key order and is bounded by the parent's partition, so it
-should win. That is **unmeasured** until experiment A below.
+delivers the same key order and is bounded by the parent's partition. The
+`dataCadastro` pair (point 4 above) says it should win; experiment A checks
+the key pair. The two ordered reads in point 3 need the same kind of twin:
+`mensagem (timestamp DESC)` and `checkout (timestamp DESC)`.
 
 - Costs: one more index entry per document in those subcollections, during the
   import (the window's downtime budget) and on every write while it lives.
@@ -171,7 +237,8 @@ step, once every group key walk has run.
 
 - Costs: no new indexes. It needs every group key walk finished inside the
   window, and a rerun afterwards means rebuilding that index.
-- `produtolojaintegrada` still needs its permanent twin (A) either way.
+- `produtolojaintegrada` still needs its permanent twin (A) either way, and so
+  do the two ordered reads in point 3.
 - The reads return to the no-key-index plan. The `historicoFtIni` control
   approximates that, and experiment B measures it.
 
@@ -186,7 +253,7 @@ Creating an index is a deploy-class step. Run it only on the throwaway copy,
 only if you choose to, and never on staging or production.
 
 1. Read the `density` and `apiScope` of the existing COLLECTION `itens
-(__name__ ASC)` entry, and create the twin with the same values:
+(__name__ ASC)` entry, and create the three twins with the same values:
 
    ```powershell
    gcloud firestore indexes composite list --project=migracacao-teste --database=default --format=json
@@ -196,8 +263,18 @@ only if you choose to, and never on staging or production.
    gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=pagamentos --query-scope=collection --field-config=field-path=__name__,order=ascending --density=<as itens>
    ```
 
-2. When it is `READY`, rerun `--only pagamentos`. Expected `PASS`, riding
-   `/pagamentos (__key__ ASC)`. Then delete the twin, or keep it for the
+   ```powershell
+   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=mensagem --query-scope=collection --field-config=field-path=timestamp,order=descending --density=<as itens>
+   ```
+
+   ```powershell
+   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=checkout --query-scope=collection --field-config=field-path=timestamp,order=descending --density=<as itens>
+   ```
+
+2. When all three are `READY`, rerun
+   `--only pagamentos,mensagem,checkout`. Expected: the three FAILs become
+   `PASS`, each riding a `/pedidos/<id>/…` or `/chat/<id>/…` index with a
+   `partition:` naming the parent. Then delete the twins, or keep them for the
    rehearsal.
 
 ### Experiment B: what does the read cost with no group key index?

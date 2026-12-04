@@ -75,6 +75,9 @@ describe('julgarLeituraPorPai', () => {
     const j = julgarLeituraPorPai(umPai, 'pagamentos', PEDIDO, leitor);
     expect(j.linhasDeIndice).toBe(1);
     expect(j.veredicto).toBe('varre-o-grupo');
+    // A `limit(1)` read on the probe's first-in-group parent looks exactly
+    // like this (orderML, 2026-12-04): the detail says why it still fails.
+    expect(j.detalhe).toContain('only because this parent sorts first in the group');
   });
 
   it('the group index of ANOTHER subcollection is not this read’s shape', () => {
@@ -131,44 +134,70 @@ describe('julgarLeituraPorPai', () => {
     expect(j.veredicto).toBe('nao-provada');
   });
 
-  describe('excess rows inside the parent (an ordered read sorting its own documents)', () => {
-    // No plan of a partition-bounded SUBCOLLECTION read has been captured yet,
-    // so these cases rewrite a captured one: the ML key page (100 rows for 100,
-    // `partition: /`) made to return 1 row from a partition. They pin the
-    // verdict's LOGIC, not the dialect; the first real run's plans replace them.
-    const base = doMl('pagina-por-chave-com-indice.txt');
-    const comParticao = (particao: string, retornadas = 1) =>
-      base
-        .replace(/results returned: 100/, `results returned: ${retornadas}`)
-        .replace(/partition: \//, `partition: ${particao}`);
+  describe('reads bounded to ONE parent (real plans, migracacao-teste 2026-12-04)', () => {
+    // The two shapes that print a bound (`escopoDoNo`): an ordered nfev4 read
+    // that TableScans one pedido (`source:`, NO partition line) and an ordered
+    // pagamentos read on a COLLECTION-scope index (`partition:`).
+    const TABLESCAN = aqui('nfev4-ordenada-tablescan-do-pai.txt');
+    const INDICE = aqui('pagamentos-ordenada-indice-do-pai.txt');
+    /** The same plan on a parent with `lidas` documents: sorted, 1 returned. */
+    const comSobra = (plano: string, lidas: number) =>
+      plano
+        .replace(/entity row scanned: 1\n/, `entity row scanned: ${lidas}\n`)
+        .replace(/index row scanned: 1\n/, `index row scanned: ${lidas}\n`);
 
-    it('a partition naming the parent makes the excess contida-com-sobra, a PASS*', () => {
-      const j = julgarLeituraPorPai(comParticao('/pedidos/P1'), 'nfev4', 'pedidos/P1', leitor);
-      expect(j.particoes).toEqual(['/pedidos/P1']);
+    it('as captured, both read exactly what they return', () => {
+      const t = julgarLeituraPorPai(TABLESCAN, 'nfev4', PEDIDO, leitor);
+      expect(t.veredicto).toBe('contida');
+      expect(t.fontes).toEqual(['/pedidos/<PEDIDO>/nfev4']);
+      expect(t.particoes).toEqual([]);
+      const i = julgarLeituraPorPai(INDICE, 'pagamentos', PEDIDO, leitor);
+      expect(i.veredicto).toBe('contida');
+      expect(i.indices).toEqual(['/pedidos/<PEDIDO>/pagamentos (dataCadastro DESC)']);
+      expect(i.particoes).toEqual(['/pedidos/<PEDIDO>']);
+    });
+
+    it('a TableScan of the parent reading 5 rows for 1 is contida-com-sobra, a PASS*', () => {
+      // A pedido with five NF-es: the sort happens inside it. With only
+      // `partition:` counted as a bound, this was a false varre-alem.
+      const j = julgarLeituraPorPai(comSobra(TABLESCAN, 5), 'nfev4', PEDIDO, leitor);
       expect(j.veredicto).toBe('contida-com-sobra');
       expect(ROTULO[j.veredicto]).toBe('PASS*');
       expect(j.detalhe).toBe(
-        "read 100 rows to return 1, all inside pedidos/P1's partition " +
+        'read 5 rows to return 1, all inside pedidos/<PEDIDO> ' +
           '(a sort or filter over its own documents, not a scan beyond it)',
       );
     });
 
-    it('near-miss: the same rows from the ROOT partition scan beyond the parent', () => {
-      const j = julgarLeituraPorPai(comParticao('/'), 'nfev4', 'pedidos/P1', leitor);
+    it('an index scan of the parent’s partition reading 5 for 1 is contida-com-sobra', () => {
+      const j = julgarLeituraPorPai(comSobra(INDICE, 5), 'pagamentos', PEDIDO, leitor);
+      expect(j.veredicto).toBe('contida-com-sobra');
+    });
+
+    it('near-miss: the same TableScan over the whole GROUP scans beyond the parent', () => {
+      const grupo = comSobra(TABLESCAN, 5).replace(
+        'source: /pedidos/<PEDIDO>/nfev4',
+        'source: **/nfev4',
+      );
+      const j = julgarLeituraPorPai(grupo, 'nfev4', PEDIDO, leitor);
       expect(j.veredicto).toBe('varre-alem');
-      expect(j.detalhe).toContain("no access is bounded to pedidos/P1's partition");
+      expect(j.detalhe).toContain('no access is bounded to pedidos/<PEDIDO>');
     });
 
-    it('near-miss: a partition naming ANOTHER parent proves nothing either way', () => {
-      // `/pedidos/P10` shares the prefix `/pedidos/P1`; it is not this parent.
-      const j = julgarLeituraPorPai(comParticao('/pedidos/P10'), 'nfev4', 'pedidos/P1', leitor);
+    it('near-miss: the ROOT partition scans beyond the parent', () => {
+      const raiz = comSobra(INDICE, 5).replace('partition: /pedidos/<PEDIDO>', 'partition: /');
+      expect(julgarLeituraPorPai(raiz, 'pagamentos', PEDIDO, leitor).veredicto).toBe('varre-alem');
+    });
+
+    it('near-miss: bounded to ANOTHER parent proves nothing either way', () => {
+      // `<PEDIDO>0` shares this parent's prefix; it is not this parent.
+      const outro = comSobra(TABLESCAN, 5).replace(
+        '/pedidos/<PEDIDO>/nfev4',
+        '/pedidos/<PEDIDO>0/nfev4',
+      );
+      const j = julgarLeituraPorPai(outro, 'nfev4', PEDIDO, leitor);
       expect(j.veredicto).toBe('nao-provada');
-      expect(j.detalhe).toContain('/pedidos/P10, which do not name pedidos/P1');
-    });
-
-    it('no excess at all stays contida, whatever the partition', () => {
-      const j = julgarLeituraPorPai(comParticao('/pedidos/P1', 100), 'nfev4', 'pedidos/P1', leitor);
-      expect(j.veredicto).toBe('contida');
+      expect(j.detalhe).toContain('/pedidos/<PEDIDO>0/nfev4, which do not name pedidos/<PEDIDO>');
     });
   });
 });
