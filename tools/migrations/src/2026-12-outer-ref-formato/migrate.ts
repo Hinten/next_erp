@@ -1,5 +1,7 @@
 import { FieldPath, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { Andamento, caminharEscrevendo, type PaginaPlanejada } from '../caminhada';
 import {
+  escritasDe,
   isMainModule,
   MigrationArgError,
   type MigrationContext,
@@ -23,7 +25,7 @@ import { camposLidos, type Observacao, paraLog, planejarDocumento, rotulo } from
  *   pnpm --filter @delfrance/migrations migrate:outer-ref-formato \
  *     --project <id>                        # dry-run: logs every intended change
  *   pnpm --filter @delfrance/migrations migrate:outer-ref-formato \
- *     --project <id> --apply                # write
+ *     --project <id> --apply [--escritas 96]   # write
  *   … --target produtos,tabMedi             # any of the above, on some targets only
  *
  * Idempotent: a written value is canonical on a re-run, so a second
@@ -40,16 +42,18 @@ import { camposLidos, type Observacao, paraLog, planejarDocumento, rotulo } from
  * fields that change (root `CLAUDE.md` rule 7 tier 1: the patch is derived from
  * this snapshot, so it asserts the snapshot's `updateTime`; a lost precondition
  * is logged and left for the re-run). An array field is written whole.
- * {@link LIMITE_ESCRITAS} writes run at a time per page.
+ *
+ * ---- Speed: this runs inside the cutover freeze, so its wall-clock time is
+ * downtime. The walk goes through `caminharEscrevendo` (`../caminhada.ts`): the
+ * next page is read while this one's writes run, and ONE pool of `--escritas`
+ * guarded writes (default 96; it was 16 per page) serves every page. Each page
+ * is still logged in walk order once its writes settled.
  *
  * ⚠️ A write fires every trigger watching the document once the functions are
  * deployed. Run it BEFORE the functions deploy — see the runbook.
  */
 
 const PAGE_SIZE = 300;
-
-/** Guarded writes in flight per page — see `tools/migrations/README.md` § Concurrency. */
-const LIMITE_ESCRITAS = 16;
 
 /** How many sample paths the report prints per `desconhecido` motivo. */
 const AMOSTRAS = 5;
@@ -234,76 +238,85 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     let doAlvo = 0;
     let mudadosDoAlvo = 0;
 
-    for await (const docs of paginas(ctx, alvo)) {
-      const registros: Registro[] = [];
-      const itens: UpdateGuardado[] = [];
+    const andamento = new Andamento({ rotulo: `outer-ref-formato ${alvo.colecao}` });
+    await caminharEscrevendo(
+      paginas(ctx, alvo),
+      (docs): PaginaPlanejada<UpdateGuardado, boolean> => {
+        const registros: Registro[] = [];
+        const itens: UpdateGuardado[] = [];
 
-      for (const doc of docs) {
-        docsScanned += 1;
-        doAlvo += 1;
-        const data = doc.data();
-        const plano = planejarDocumento(alvo.campos, data, bloqueados);
+        for (const doc of docs) {
+          docsScanned += 1;
+          andamento.lidos += 1;
+          doAlvo += 1;
+          const data = doc.data();
+          const plano = planejarDocumento(alvo.campos, data, bloqueados);
 
-        for (const o of plano.observacoes) {
-          if (o.veredito.tipo === 'normalizavel' && bloqueados.has(o.campo)) retidos += 1;
-          if (o.veredito.tipo !== 'desconhecido') continue;
-          avisos += 1;
-          registros.push({
-            tipo: 'aviso',
-            path: doc.ref.path,
-            campo: rotulo(o.campo, o.indice),
-            valor: paraLog(o.valor),
-            motivo: `desconhecido: ${o.veredito.motivo} — não alterado`,
-          });
+          for (const o of plano.observacoes) {
+            if (o.veredito.tipo === 'normalizavel' && bloqueados.has(o.campo)) retidos += 1;
+            if (o.veredito.tipo !== 'desconhecido') continue;
+            avisos += 1;
+            registros.push({
+              tipo: 'aviso',
+              path: doc.ref.path,
+              campo: rotulo(o.campo, o.indice),
+              valor: paraLog(o.valor),
+              motivo: `desconhecido: ${o.veredito.motivo} — não alterado`,
+            });
+          }
+
+          // BOTH sides go through `paraLog`: a rewritten array is written whole, so
+          // `para` still carries any native reference kept in a blocked or
+          // untouched sibling key, and the sink's JSON.stringify would throw on
+          // it AFTER the write landed. `plano.patch` itself stays raw for Firestore.
+          const campos = Object.entries(plano.patch).map(([campo, para]) => ({
+            campo,
+            de: paraLog(valorEm(data, campo)),
+            para: paraLog(para),
+          }));
+          if (campos.length === 0) continue;
+          docsComPatch += 1;
+          registros.push({ tipo: 'escrita', path: doc.ref.path, campos, item: itens.length });
+          itens.push({ ref: doc.ref, data: plano.patch, lastUpdateTime: doc.updateTime });
         }
 
-        // BOTH sides go through `paraLog`: a rewritten array is written whole, so
-        // `para` still carries any native reference kept in a blocked or
-        // untouched sibling key, and the sink's JSON.stringify would throw on
-        // it AFTER the write landed. `plano.patch` itself stays raw for Firestore.
-        const campos = Object.entries(plano.patch).map(([campo, para]) => ({
-          campo,
-          de: paraLog(valorEm(data, campo)),
-          para: paraLog(para),
-        }));
-        if (campos.length === 0) continue;
-        docsComPatch += 1;
-        registros.push({ tipo: 'escrita', path: doc.ref.path, campos, item: itens.length });
-        itens.push({ ref: doc.ref, data: plano.patch, lastUpdateTime: doc.updateTime });
-      }
-
-      const { resultados, primeiraFalha } = await ctx.writer.updateGuardedMany(
-        itens,
-        LIMITE_ESCRITAS,
-      );
-
-      // Log the page in walk order BEFORE surfacing a fault, so the JSONL records
-      // every write that did land. A write that faulted or never started is not
-      // logged — the pass is idempotent, a re-run re-reads it.
-      for (const r of registros) {
-        if (r.tipo === 'aviso') {
-          ctx.sink.skip(r.path, r.campo, r.valor, r.motivo);
-          continue;
-        }
-        const resultado = resultados[r.item];
-        if (resultado?.status !== 'fulfilled') continue;
-        if (!resultado.value) {
-          conflitos += 1;
-          ctx.sink.skip(
-            r.path,
-            r.campos.map((c) => c.campo).join(','),
-            null,
-            'corrida: documento alterado depois da leitura — outro escritor venceu, nada foi sobrescrito',
-          );
-          continue;
-        }
-        for (const c of r.campos) ctx.sink.change(r.path, c.campo, c.de, c.para);
-        docsChanged += 1;
-        mudadosDoAlvo += 1;
-      }
-
-      if (primeiraFalha) throw primeiraFalha.reason;
-    }
+        return {
+          escritas: itens,
+          // Log the page in walk order once its writes settled — `caminharEscrevendo`
+          // rethrows a fault only after every planned page is logged.
+          emitir: (resultados) => {
+            // Log the page in walk order BEFORE surfacing a fault, so the JSONL records
+            // every write that did land. A write that faulted or never started is not
+            // logged — the pass is idempotent, a re-run re-reads it.
+            for (const r of registros) {
+              if (r.tipo === 'aviso') {
+                ctx.sink.skip(r.path, r.campo, r.valor, r.motivo);
+                continue;
+              }
+              const resultado = resultados[r.item];
+              if (resultado?.status !== 'fulfilled') continue;
+              if (!resultado.value) {
+                conflitos += 1;
+                andamento.conflitos += 1;
+                ctx.sink.skip(
+                  r.path,
+                  r.campos.map((c) => c.campo).join(','),
+                  null,
+                  'corrida: documento alterado depois da leitura — outro escritor venceu, nada foi sobrescrito',
+                );
+                continue;
+              }
+              for (const c of r.campos) ctx.sink.change(r.path, c.campo, c.de, c.para);
+              docsChanged += 1;
+              andamento.escritos += 1;
+              mudadosDoAlvo += 1;
+            }
+          },
+        };
+      },
+      (item: UpdateGuardado) => ctx.writer.updateGuarded(item.ref, item.data, item.lastUpdateTime),
+      { escritas: escritasDe(ctx), andamento, medirEscritas: ctx.apply },
+    );
 
     resumo.push(
       `  ${alvo.colecao.padEnd(24)} ${String(doAlvo).padStart(8)} lidos  ${String(mudadosDoAlvo).padStart(8)} escritos`,
@@ -340,10 +353,11 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 
 // ⚠️ `isMainModule`, never an `argv[1].endsWith('migrate.ts')` test (`runner.ts`).
 if (isMainModule(import.meta.url)) {
-  runMigration('outer-ref-formato', run, process.argv.slice(2), { reportOnly: true }).catch(
-    (err: unknown) => {
-      console.error(err);
-      process.exitCode = 1;
-    },
-  );
+  runMigration('outer-ref-formato', run, process.argv.slice(2), {
+    reportOnly: true,
+    escritas: true,
+  }).catch((err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }

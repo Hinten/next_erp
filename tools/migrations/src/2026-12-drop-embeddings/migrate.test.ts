@@ -1,7 +1,8 @@
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
+import { AgendaVirtual, embaralhado, type Politica, ultimoPrimeiro } from '../agendaVirtual';
+import { BatchWriter, ChangeSink, ESCRITAS_PADRAO, type MigrationContext } from '../runner';
 import { run } from './migrate';
 import { CAMPOS_POR_COLECAO } from './transform';
 
@@ -32,7 +33,11 @@ interface UpdateCall {
   extra: unknown[];
 }
 
-function fakeDb(corpus: Partial<Record<string, FakeDoc[]>>) {
+function fakeDb(corpus: Partial<Record<string, FakeDoc[]>>, agenda?: AgendaVirtual) {
+  // With an agenda every read and write PARKS until the test releases it — no
+  // timers, so the order the writes finish in is the policy's, not the machine's.
+  const atrasar = <T>(rotulo: string, produzir: () => T): Promise<T> =>
+    agenda ? agenda.estacionar(rotulo, 1, produzir) : Promise.resolve().then(produzir);
   const walked: string[] = [];
   const selects: Array<{ colecao: string; campos: string[] }> = [];
   const orderBys: unknown[] = [];
@@ -48,15 +53,16 @@ function fakeDb(corpus: Partial<Record<string, FakeDoc[]>>) {
       data: () => projected,
       ref: {
         path,
-        update: async (data: Record<string, unknown>, ...extra: unknown[]) => {
-          updates.push({ path, data, extra });
-          if (d.updateError !== undefined) throw d.updateError;
-          // Apply it, so a second pass sees the swept document.
-          for (const [k, v] of Object.entries(data)) {
-            if (v === FieldValue.delete()) delete d.data[k];
-            else d.data[k] = v;
-          }
-        },
+        update: (data: Record<string, unknown>, ...extra: unknown[]) =>
+          atrasar(`escrita:${path}`, () => {
+            updates.push({ path, data, extra });
+            if (d.updateError !== undefined) throw d.updateError;
+            // Apply it, so a second pass sees the swept document.
+            for (const [k, v] of Object.entries(data)) {
+              if (v === FieldValue.delete()) delete d.data[k];
+              else d.data[k] = v;
+            }
+          }),
       },
     };
   };
@@ -78,14 +84,15 @@ function fakeDb(corpus: Partial<Record<string, FakeDoc[]>>) {
     },
     limit: (n: number) => query({ ...st, limit: n }),
     startAfter: (snap: { id: string }) => query({ ...st, after: snap.id }),
-    get: async () => {
-      const docs = [...(corpus[st.colecao] ?? [])]
-        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        .filter((d) => st.after === null || d.id > st.after)
-        .slice(0, st.limit)
-        .map((d) => snapshotOf(st.colecao, d, st.campos));
-      return { empty: docs.length === 0, size: docs.length, docs };
-    },
+    get: () =>
+      atrasar('leitura', () => {
+        const docs = [...(corpus[st.colecao] ?? [])]
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+          .filter((d) => st.after === null || d.id > st.after)
+          .slice(0, st.limit)
+          .map((d) => snapshotOf(st.colecao, d, st.campos));
+        return { empty: docs.length === 0, size: docs.length, docs };
+      }),
   });
 
   const db = {
@@ -97,7 +104,7 @@ function fakeDb(corpus: Partial<Record<string, FakeDoc[]>>) {
   return { db: db as never, walked, selects, orderBys, updates };
 }
 
-function ctxFor(db: never, apply: boolean, targets: string[] = []) {
+function ctxFor(db: never, apply: boolean, targets: string[] = [], escritas?: number) {
   const lines: Array<Record<string, unknown>> = [];
   const stream = {
     write: (s: string) => {
@@ -113,7 +120,13 @@ function ctxFor(db: never, apply: boolean, targets: string[] = []) {
     reportOnly: false,
     sink,
     writer,
-    args: { projectId: 'p', apply, reportOnly: false, targets },
+    args: {
+      projectId: 'p',
+      apply,
+      reportOnly: false,
+      targets,
+      ...(escritas === undefined ? {} : { escritas }),
+    },
   };
   return { ctx, lines, writer };
 }
@@ -332,5 +345,52 @@ describe('drop-embeddings run() — convergence', () => {
     expect(resumo).toContain('clientes.telefone_embedding: 0 documents carrying the key');
     // The produto's telefone_embedding is not a key this sweep owns (transform.ts).
     expect(f.updates.map((u) => u.path)).toEqual(['produtos/a', 'clientes/c']);
+  });
+});
+
+describe('drop-embeddings run() — one pool of --escritas writes across pages', () => {
+  /** 700 produtos (three pages) with a vector, one deleted under the walk, one fault-free. */
+  const corpus = (): Partial<Record<string, FakeDoc[]>> => ({
+    produtos: Array.from({ length: 700 }, (_, i) => ({
+      id: `p${String(i).padStart(4, '0')}`,
+      data: i % 9 === 4 ? { nome: 'sem vetor' } : { nome_embedding: vetor(3) },
+      ...(i % 97 === 50 ? { updateError: code(5) } : {}),
+    })),
+  });
+
+  it.each([[7], [ESCRITAS_PADRAO]])(
+    'never has more than --escritas (%i) deletes in flight, and does reach it',
+    async (escritas) => {
+      const agenda = new AgendaVirtual();
+      const f = fakeDb(corpus(), agenda);
+      const { ctx } = ctxFor(f.db, true, ['produtos'], escritas);
+      let pico = 0;
+      await agenda.conduzir(run(ctx), undefined, (a) => {
+        const emVoo = a.contar('escrita:');
+        expect(emVoo).toBeLessThanOrEqual(escritas);
+        pico = Math.max(pico, emVoo);
+      });
+      expect(pico).toBe(escritas);
+    },
+  );
+
+  it.each<[string, Politica]>([
+    ['newest first', ultimoPrimeiro],
+    ['shuffled (seed 7)', embaralhado(7)],
+  ])('deletes finishing in any order (%s) leave the JSONL identical', async (_nome, politica) => {
+    const referencia = fakeDb(corpus());
+    const ref = ctxFor(referencia.db, true, ['produtos']);
+    const resumoRef = await run(ref.ctx);
+    // Not vacuous: changes and `deleted` skips on every page.
+    expect(ref.lines.filter((l) => l.kind === 'change').length).toBeGreaterThan(600);
+    expect(ref.lines.filter((l) => l.kind === 'skip').length).toBeGreaterThanOrEqual(6);
+
+    const agenda = new AgendaVirtual();
+    const f = fakeDb(corpus(), agenda);
+    const { ctx, lines } = ctxFor(f.db, true, ['produtos']);
+    const resumo = await agenda.conduzir(run(ctx), politica);
+
+    expect(lines).toEqual(ref.lines);
+    expect(resumo).toEqual(resumoRef);
   });
 });

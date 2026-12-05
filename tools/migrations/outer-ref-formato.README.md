@@ -114,8 +114,8 @@ pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --r
 # 2. Dry-run: every intended change and skip, in out/<timestamp>-dryrun.jsonl.
 pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id>
 
-# 3. Write.
-pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --apply
+# 3. Write. --escritas is optional (default 96, allowed 1–256).
+pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --apply [--escritas 96]
 ```
 
 Each step takes `--target a,b` (collection names from `ALVOS`) to cover only
@@ -128,6 +128,21 @@ scope (`key-walks.json`; twelve of them are new with this pass). The large ones
 are `mensagem`, `arquivos` and `pedidos`. Step 1 prints each target's elapsed
 time: record it, because that is this pass's share of the freeze window. A full
 walk is unavoidable — "not in canonical form" is no Firestore predicate.
+
+**Writes.** One guarded update per changed document, `--escritas` in flight
+(default 96; it was 16 per page) across each target's walk, through
+`caminharEscrevendo` (`src/caminhada.ts`, #2303): the next page is read while
+this page's writes run, and each page is still logged in walk order once its
+writes settled. Not measured yet. `T_dry` is a dry-run's time (it reads exactly what `--apply` reads and writes
+nothing), `W` the number of writes it plans, `L` the guarded round trip —
+0.20–0.34 s from a laptop on the 2026-12 rehearsal copy
+(`cliente-ultima-modificacao`, `drop-embeddings`, `pedido-itens-chaves`). The
+old shape cost about `T_dry + W × L / 16`; the new one costs about
+`max(T_dry, W × L / escritas)`, plus a round trip. Step 1's elapsed time per
+target is that target's `T_dry`. Each target prints a progress line every 20
+pages and a closing `tempo da caminhada` line (`[outer-ref-formato pedidos] …
+escritas/s …`, the shared format of `README.md` § Concurrency); keep
+`escritas/s` under ≈500 on a fresh import.
 
 ## Verify
 

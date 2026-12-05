@@ -7,8 +7,8 @@ the key**, so none is hidden by the `/clientes` default sort (#2265).
 # dry-run (default) — counts per action, logs every doc it WOULD touch, writes nothing
 pnpm --filter @delfrance/migrations migrate:cliente-ultima-modificacao --project <project-id>
 
-# write
-pnpm --filter @delfrance/migrations migrate:cliente-ultima-modificacao --project <project-id> --apply
+# write — --escritas is optional (default 96, allowed 1–256)
+pnpm --filter @delfrance/migrations migrate:cliente-ultima-modificacao --project <project-id> --apply [--escritas 96]
 
 # idempotence check — must report 0 missing the key
 pnpm --filter @delfrance/migrations migrate:cliente-ultima-modificacao --project <project-id>
@@ -101,6 +101,46 @@ touches the other's keys. Run them one after the other rather than at once:
 a cliente the other sweep writes after this walk read it fails this script's
 tier-1 guard and becomes a `changed-since-read` skip — harmless, but the re-run
 then has work left.
+
+## How long it takes — this is freeze downtime
+
+**Measured, first version (2026-12, `migracacao-teste`, from a laptop):**
+`--apply` took **35 min 14 s** for 130,575 guarded writes. That version read a
+page of 300, wrote it 16 at a time, and only then read the next page: 130,575
+writes in 2,114 s is 62 writes/s, so each guarded write took about 0.25 s of
+laptop-to-region round trip.
+
+**Now:** the walk goes through `caminharEscrevendo` (`src/caminhada.ts`, the
+`pedido-itens-chaves` walk, #2303). The next page is read while this page's
+writes run, and one pool of `--escritas` writes serves every page. The JSONL is
+the same, line for line.
+
+**Expected effect.** Take `T_dry`, a dry-run's time in seconds (it reads exactly
+what `--apply` reads). Then, from the 35-minute run:
+
+- per-write round trip `L = 16 × (2114 − T_dry) / 130575` s;
+- new `--apply` time ≈ `max(T_dry, 130575 × L / escritas)`, plus about a second.
+
+| dry-run | `L`    | writes at 96 | new `--apply`        | what binds |
+| ------- | ------ | ------------ | -------------------- | ---------- |
+| 2 min   | 0.24 s | 5.5 min      | **≈ 5.5 min** (6.4×) | writes     |
+| 4 min   | 0.23 s | 5.2 min      | **≈ 5.2 min** (6.8×) | writes     |
+| 8 min   | 0.20 s | 4.5 min      | **≈ 8 min** (4.4×)   | reads      |
+
+⚠️ This pass has the shortest round trip measured so far, so 96 in flight is
+≈370–480 writes/s — close to the 500 writes/s that Firestore's ramp-up guidance
+allows on a key range not yet split for load. Watch the progress line; from a
+machine closer to the region, pass `--escritas 64`.
+
+**Progress line.** Every 20 pages (6,000 clientes), on the console only — the
+shared format of `README.md` § Concurrency — and a closing `tempo da caminhada`
+line with the average rate:
+
+```
+[cliente-ultima-modificacao] 6000 lidos · 5980 escritos · 0 conflitos · 402 escritas/s · escrita p50 236 ms p95 310 ms · leitura 410 ms/página · fila 290 · 0m15s
+```
+
+`conflitos` counts the `changed-since-read` and `deleted` skips.
 
 ## Verifying
 
