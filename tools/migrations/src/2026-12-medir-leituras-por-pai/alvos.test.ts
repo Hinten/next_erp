@@ -9,7 +9,14 @@ import { ALVOS } from './alvos';
  *     index (otherwise the problem it measures does not apply to it), and every
  *     control has NONE;
  *  2. every reader a target cites exists and still names the subcollection at
- *     or near the cited line.
+ *     or near the cited line;
+ *  3. an ordered target whose order a COLLECTION_GROUP index can serve has a
+ *     COLLECTION-scope index serving it too. Measured on `migracacao-teste`:
+ *     `mensagem` and `checkout` `orderBy(timestamp desc).limit(1)` rode a
+ *     group index and read 42,980 and 98,042 rows for one (2026-12-04); with a
+ *     COLLECTION-scope `timestamp DESC` beside it the planner took that one and
+ *     read 2 and 1 (2026-12-05). With no index on the field at all the read is a
+ *     TableScan of the one parent (`nfev4`, `incidentes`), which is fine.
  */
 
 interface IndexEntry {
@@ -66,6 +73,38 @@ describe('medir:leituras-por-pai targets', () => {
         a.papel === 'alvo',
       );
     }
+  });
+
+  it('an order a group index can serve is served at COLLECTION scope too', () => {
+    const indices = lerIndices();
+    // Any direction: the planner scans a group index backwards to serve the
+    // opposite order (`checkout (timestamp ASC, …)` served `timestamp desc`).
+    const lidera = (i: IndexEntry, campo: string) => i.fields[0]?.fieldPath === campo;
+    const faltam: string[] = [];
+    for (const a of ALVOS) {
+      const ordem = a.forma.ordem;
+      if (a.papel !== 'alvo' || ordem === null) continue;
+      const doGrupo = indices.some(
+        (i) =>
+          i.collectionGroup === a.sub &&
+          i.queryScope === 'COLLECTION_GROUP' &&
+          lidera(i, ordem.campo),
+      );
+      // The measured shape: the read's own field and direction, leading.
+      const daColecao = indices.some(
+        (i) =>
+          i.collectionGroup === a.sub &&
+          i.queryScope === 'COLLECTION' &&
+          lidera(i, ordem.campo) &&
+          i.fields[0]?.order === ordem.direcao,
+      );
+      if (doGrupo && !daColecao) faltam.push(`${a.sub} (${ordem.campo} ${ordem.direcao})`);
+    }
+    expect(
+      faltam,
+      'declare a COLLECTION-scope index leading with this field and direction — otherwise the ' +
+        'per-parent read rides the group index and scans the whole group',
+    ).toEqual([]);
   });
 
   it('every cited reader exists and names the subcollection within 40 lines of the cite', () => {
