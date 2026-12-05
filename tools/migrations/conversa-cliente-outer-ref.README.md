@@ -103,8 +103,11 @@ the imported corpus **both** sides of the join name `user`:
 `migrate:acesso-legado` copies every `user/<uid>` to `usuarios/<uid>` **under the
 same uid**, so the pass folds `user/X`, `usuarios/X`, with or without
 `documents/` or a leading `/`, to the one uid `X`, on both sides. A
-subcollection doc (`clientes/c1/user/X`), any other collection, and a bare id stay
-`ref-invalida`. Case is not folded. `transform.test.ts` pins both halves.
+subcollection doc (`clientes/c1/user/X`), any other collection, a bare id and a
+relative uid (`user/.`, `user/..`) stay `ref-invalida`. Case is not folded. The
+fold is the shared `usuarioIdDaRef` from `@delfrance/schemas`, the same reader
+the `/chat` cliente link uses, so the two cannot disagree on who a ref names.
+`transform.test.ts` pins both halves.
 
 **The uid is trusted: the pass never reads `usuarios` or `user`.** It writes a
 `clientes` ref. The evidence for that link is that the conversa and the cliente
@@ -135,14 +138,11 @@ any that remain now name something other than a root user doc, and are a real
 finding. `whatsapp-passe-especifico` must stay at **10,719**, because that routing
 reads `origem` only.
 
-⚠️ **The live `/chat` fallback has the same blind spot, and this pass does not fix
-it.** `useClienteLink`'s `clienteUserRefCandidates` queries
-`userCliente in ['documents/usuarios/<uid>', 'usuarios/<uid>']` only. So a legacy
-thread with no `clienteOuterRef` reads "not found", and the side panel offers
-**Criar cliente** prefilled with `documents/user/<uid>`, which creates a duplicate
-that the same query never finds. After this pass, `resolvido` threads are safe,
-because the direct ref wins. `sem-cliente` and `ambiguo` threads are not. That is
-a separate `apps/web` fix.
+The live `/chat` fallback had the same blind spot: `useClienteLink` queried the
+`usuarios` spellings only, so a legacy thread with no `clienteOuterRef` read
+"not found" and **Criar cliente** created a duplicate. The `apps/web` half of
+#1173 fixed it with the same fold: `clienteUserRefCandidates` now queries all four
+stored spellings, and the prefill writes `documents/usuarios/<uid>`.
 
 ## Verification
 
