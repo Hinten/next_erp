@@ -53,7 +53,16 @@ import { CAMPOS_PLANO, planejarPedido, type Aviso, type Contagem } from './trans
  * functions deploy — see the runbook.
  */
 
-const PAGE_SIZE = 300;
+/**
+ * Pedidos per read page. A key walk is latency-bound, about 400 ms a page whatever its
+ * size: `medir:pedidos` read a 30,000-pedido slice in about 47 s with pages of 300 and in
+ * 12.6 s with pages of 1000, which comes to about 4.5 min against 72 s for the whole
+ * collection (`migracacao-teste`, 2026-12-03, `medir-caminhadas-pedidos.README.md`). The
+ * rows read, and so the cost, are the same.
+ * `--apply` is bound by its writes, not its reads (runbook), so the bigger page shortens
+ * the dry run and `--report-only`.
+ */
+export const PAGE_SIZE = 1000;
 
 /**
  * Guarded writes in flight, across all pages, when `--escritas` is not passed.
@@ -72,13 +81,13 @@ const ESCRITAS_MAXIMA = 256;
 /**
  * Pages planned but not yet logged. Three keep a pool of ~100 fed while one page
  * drains and the next is read, and bound what a hard kill (Ctrl-C) can leave
- * unlogged to ~900 pedidos whose writes landed — re-running plans nothing for
- * them, and the export is the backup.
+ * unlogged to 3 pages (≈3,000 pedidos at {@link PAGE_SIZE}) whose writes landed —
+ * re-running plans nothing for them, and the export is the backup.
  */
 const PAGINAS_ABERTAS = 3;
 
-/** A progress line every this many pages (≈6,000 pedidos). */
-const PAGINAS_POR_PROGRESSO = 20;
+/** A progress line every this many pedidos, rounded to whole pages. */
+const PEDIDOS_POR_PROGRESSO = 6000;
 
 /* -------------------------------------------------------------------------- */
 /*                         This script's own CLI flag                         */
@@ -173,6 +182,7 @@ function percentil(amostra: readonly number[], q: number): number | null {
 /** Page `pedidos` by document key, fetching only {@link CAMPOS_PLANO}. */
 async function* paginasDePedidos(
   ctx: MigrationContext,
+  tamanho: number,
   aoLer: (ms: number) => void,
   agora: () => number,
 ): AsyncGenerator<QueryDocumentSnapshot[]> {
@@ -182,14 +192,14 @@ async function* paginasDePedidos(
       .collection('pedidos')
       .select(...CAMPOS_PLANO)
       .orderBy(FieldPath.documentId())
-      .limit(PAGE_SIZE);
+      .limit(tamanho);
     if (cursor) q = q.startAfter(cursor);
     const t0 = agora();
     const snap = await q.get();
     aoLer(agora() - t0);
     if (snap.empty) return;
     yield snap.docs;
-    if (snap.size < PAGE_SIZE) return;
+    if (snap.size < tamanho) return;
     cursor = snap.docs[snap.docs.length - 1];
   }
 }
@@ -221,6 +231,11 @@ export interface OpcoesDaCaminhada {
   agora?: () => number;
   /** Where progress and summary lines go. */
   registrar?: (linha: string) => void;
+  /**
+   * Pedidos per read page ({@link PAGE_SIZE}). The latency-model test passes 300,
+   * the page the measured 56-minute run used.
+   */
+  tamanhoDaPagina?: number;
 }
 
 // eslint-disable-next-line no-console -- operator-facing progress and summary
@@ -239,6 +254,8 @@ async function executar(
 ): Promise<MigrationSummary> {
   const agora = opcoes.agora ?? (() => performance.now());
   const registrar = opcoes.registrar ?? registrarNoConsole;
+  const tamanho = opcoes.tamanhoDaPagina ?? PAGE_SIZE;
+  const paginasPorProgresso = Math.max(1, Math.round(PEDIDOS_POR_PROGRESSO / tamanho));
   const inicio = agora();
 
   let docsScanned = 0;
@@ -333,7 +350,7 @@ async function executar(
   };
 
   const observar = (estado: EstadoCaminhada): void => {
-    if (estado.paginasEmitidas % PAGINAS_POR_PROGRESSO !== 0) return;
+    if (estado.paginasEmitidas % paginasPorProgresso !== 0) return;
     const t = agora();
     const segundos = (t - intervalo.desde) / 1000;
     registrar(
@@ -358,7 +375,7 @@ async function executar(
   };
 
   const { primeiraFalha } = await caminharComEscritas(
-    paginasDePedidos(ctx, aoLer, agora),
+    paginasDePedidos(ctx, tamanho, aoLer, agora),
     planejar,
     escrever,
     { escritasEmVoo: opcoes.escritas, paginasAbertas: PAGINAS_ABERTAS },
