@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { INTEGRACAO_TIPO, STATUS_PAGAMENTO } from '@delfrance/schemas';
+import { ESTADO_PEDIDO, INTEGRACAO_TIPO, STATUS_PAGAMENTO } from '@delfrance/schemas';
 import {
+  CAMPOS_DO_PAGAMENTO,
   CAMPOS_DO_PEDIDO,
+  ESTADO_FILTRO,
+  FONTES_DE_PAGAMENTO,
+  arquivarPagamento,
   auditPedidoPago,
   candidatoAuditoria,
+  compararIdsDeDocumento,
   detectarPedidoMl,
   ehContaMl,
+  pedidoDoPagamento,
+  resumirPagamento,
+  unirPagamentos,
   type PagamentoResumo,
 } from './predicate';
 
@@ -276,5 +284,191 @@ describe('CAMPOS_DO_PEDIDO — the projection of the pedido walk', () => {
     );
     expect(auditPedidoPago(PATH, completo, pagamentos)).not.toBeNull();
     expect(auditPedidoPago(PATH, semValor, pagamentos)).toBeNull();
+  });
+});
+
+describe('ESTADO_FILTRO — the estado the query reads and the filter keeps', () => {
+  const IDS_ML: ReadonlySet<string> = new Set(['C1']);
+  const REF = 'documents/integracao/C1';
+
+  it('is pago, the estado #791 is about', () => {
+    expect(ESTADO_FILTRO).toBe(ESTADO_PEDIDO.pago);
+  });
+
+  it('EQUAL: the in-memory filter keeps exactly the estado the query asks for', () => {
+    expect(
+      candidatoAuditoria({ estado: ESTADO_FILTRO, integracaoPedidoOuterRef: REF }, IDS_ML),
+    ).not.toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: every other estado is refused, so the query can drop it', () => {
+    for (const estado of Object.values(ESTADO_PEDIDO).filter((e) => e !== ESTADO_FILTRO)) {
+      expect(candidatoAuditoria({ estado, integracaoPedidoOuterRef: REF }, IDS_ML)).toBeNull();
+    }
+  });
+});
+
+describe('compararIdsDeDocumento — Firestore key order', () => {
+  it('sorts legacy sha256 ids and web auto-ids as the key walk did', () => {
+    const ids = ['f0', '0a', 'a1', 'Zx', '9b', 'a'];
+    expect([...ids].sort(compararIdsDeDocumento)).toEqual(['0a', '9b', 'Zx', 'a', 'a1', 'f0']);
+  });
+
+  it('EQUAL: an id compares equal only to itself', () => {
+    expect(compararIdsDeDocumento('abc', 'abc')).toBe(0);
+    expect(compararIdsDeDocumento('abc', 'abd')).not.toBe(0);
+  });
+
+  it('⚠️ NEAR-MISS: above U+FFFF, UTF-8 order disagrees with JavaScript string order', () => {
+    const emoji = '\u{1F600}';
+    const bmpAlto = '\uFFFD';
+    // UTF-16: the surrogate 0xD83D sorts before 0xFFFD. UTF-8: 0xF0 sorts after 0xEF.
+    expect(emoji < bmpAlto).toBe(true);
+    expect(compararIdsDeDocumento(emoji, bmpAlto)).toBeGreaterThan(0);
+  });
+});
+
+describe('resumirPagamento and CAMPOS_DO_PAGAMENTO — the payment projection', () => {
+  const completo: Record<string, unknown> = {
+    id: 'mp-1',
+    valor: 40,
+    status_pagamento: STATUS_PAGAMENTO.aprovado,
+    dataCadastro: 1_754_000_000_000_000,
+    payer: { email: 'x' },
+  };
+
+  it('lists exactly the fields the summary reads — none missing, none dead', () => {
+    const lidos = new Set<string>();
+    const espiao = new Proxy(completo, {
+      get(alvo, chave, receptor) {
+        if (typeof chave === 'string') lidos.add(chave);
+        return Reflect.get(alvo, chave, receptor) as unknown;
+      },
+    });
+    resumirPagamento('doc-1', espiao, 'pagamentos');
+    expect([...lidos].sort()).toEqual([...CAMPOS_DO_PAGAMENTO].sort());
+  });
+
+  it('EQUAL: the projected payment gives the same summary as the whole document', () => {
+    const projetado = Object.fromEntries(CAMPOS_DO_PAGAMENTO.map((c) => [c, completo[c]]));
+    expect(resumirPagamento('doc-1', projetado, 'pagamento')).toEqual(
+      resumirPagamento('doc-1', completo, 'pagamento'),
+    );
+  });
+
+  it('⚠️ NEAR-MISS: a projection without the status makes an approved payment unapproved', () => {
+    const semStatus = { id: completo.id, valor: completo.valor };
+    expect(resumirPagamento('doc-1', completo, 'pagamentos').status_pagamento).toBe(
+      STATUS_PAGAMENTO.aprovado,
+    );
+    expect(resumirPagamento('doc-1', semStatus, 'pagamentos').status_pagamento).toBeNull();
+  });
+
+  it('falls back to the document id, a zero valor and no status on legacy shapes', () => {
+    expect(
+      resumirPagamento('doc-1', { id: 7, valor: '40', status_pagamento: '1' }, 'pagamento'),
+    ).toEqual({ id: 'doc-1', valor: 0, status_pagamento: null, fonte: 'pagamento' });
+  });
+});
+
+describe('pedidoDoPagamento — the per-pedido scope, re-imposed on a collection group', () => {
+  it('names the pedido of a root pedidos/{id}/<fonte>/{pagId} document', () => {
+    expect(pedidoDoPagamento('pedidos/P1/pagamentos/x', 'pagamentos')).toBe('P1');
+    expect(pedidoDoPagamento('pedidos/P1/pagamento/x', 'pagamento')).toBe('P1');
+  });
+
+  it('⚠️ NEAR-MISS: another fonte, a nested pedido, another root or a deeper doc is no match', () => {
+    expect(pedidoDoPagamento('pedidos/P1/pagamento/x', 'pagamentos')).toBeNull();
+    expect(pedidoDoPagamento('pedidos/P1/pagamentos/x', 'pagamento')).toBeNull();
+    expect(pedidoDoPagamento('clientes/C/pedidos/P1/pagamentos/x', 'pagamentos')).toBeNull();
+    expect(pedidoDoPagamento('vendas/P1/pagamentos/x', 'pagamentos')).toBeNull();
+    expect(pedidoDoPagamento('pedidos/P1/pagamentos/x/estornos/y', 'pagamentos')).toBeNull();
+  });
+});
+
+describe('unirPagamentos — the singular/plural union, as the per-pedido read built it', () => {
+  const s = (id: string, valor: number): PagamentoResumo => pag({ id, valor, fonte: 'pagamento' });
+  const p = (id: string, valor: number): PagamentoResumo => pag({ id, valor, fonte: 'pagamentos' });
+
+  it('takes the singular list first, then the plural', () => {
+    expect(FONTES_DE_PAGAMENTO).toEqual(['pagamento', 'pagamentos']);
+    expect(unirPagamentos([s('a', 1)], [p('b', 2)])).toEqual([s('a', 1), p('b', 2)]);
+  });
+
+  it('a collision keeps the first position and the plural value', () => {
+    expect(unirPagamentos([s('a', 1), s('b', 2)], [p('c', 3), p('a', 9)])).toEqual([
+      p('a', 9),
+      s('b', 2),
+      p('c', 3),
+    ]);
+  });
+
+  it('⚠️ NEAR-MISS: payments with different ids never merge', () => {
+    expect(unirPagamentos([s('a', 1)], [p('A', 1)])).toHaveLength(2);
+  });
+});
+
+describe('arquivarPagamento — the collection-group join equals the per-pedido read', () => {
+  type Doc = { path: string; id: string; dados: Record<string, unknown> };
+  const doc = (path: string, valor: number): Doc => ({
+    path,
+    id: path.split('/').at(-1)!,
+    dados: { valor, status_pagamento: STATUS_PAGAMENTO.aprovado },
+  });
+
+  /** A small database: two candidates, one non-candidate, and look-alike paths. */
+  const banco: Doc[] = [
+    doc('pedidos/B/pagamentos/z', 5),
+    doc('pedidos/A/pagamentos/m', 2),
+    doc('pedidos/A/pagamento/k', 7),
+    doc('clientes/c/pedidos/A/pagamentos/n', 99),
+    doc('pedidos/C/pagamentos/q', 50),
+    doc('pedidos/A/pagamentos/b', 1),
+    doc('pedidos/A/pagamento/a', 6),
+    doc('vendas/A/pagamentos/r', 77),
+  ];
+  const candidatos: ReadonlySet<string> = new Set(['A', 'B']);
+  const porPath = (x: Doc, y: Doc) => compararIdsDeDocumento(x.path, y.path);
+
+  /** The old read: `pedidos/{id}/<fonte>`.get(), which returns document-id order. */
+  function lidoPorPedido(pedidoId: string, fonte: PagamentoResumo['fonte']): PagamentoResumo[] {
+    return banco
+      .filter((d) => d.path.startsWith(`pedidos/${pedidoId}/${fonte}/`))
+      .filter((d) => d.path.split('/').length === 4)
+      .sort(porPath)
+      .map((d) => resumirPagamento(d.id, d.dados, fonte));
+  }
+
+  /** The new read: each collection group walked in key order, filed by pedido. */
+  function juntado(): Record<PagamentoResumo['fonte'], Map<string, PagamentoResumo[]>> {
+    const resultado = { pagamento: new Map(), pagamentos: new Map() } as Record<
+      PagamentoResumo['fonte'],
+      Map<string, PagamentoResumo[]>
+    >;
+    for (const fonte of FONTES_DE_PAGAMENTO) {
+      const grupo = banco.filter((d) => d.path.split('/').at(-2) === fonte).sort(porPath);
+      for (const d of grupo) arquivarPagamento(resultado[fonte], candidatos, fonte, d);
+    }
+    return resultado;
+  }
+
+  it('EQUAL: every candidate gets the same union, in the same order', () => {
+    const j = juntado();
+    for (const id of candidatos) {
+      expect(
+        unirPagamentos(j.pagamento.get(id) ?? [], j.pagamentos.get(id) ?? []),
+        `pedido ${id}`,
+      ).toEqual(unirPagamentos(lidoPorPedido(id, 'pagamento'), lidoPorPedido(id, 'pagamentos')));
+    }
+    expect(j.pagamentos.get('A')?.map((r) => r.valor)).toEqual([1, 2]);
+  });
+
+  it('⚠️ NEAR-MISS: a non-candidate and the look-alike paths are never filed', () => {
+    const j = juntado();
+    expect(j.pagamentos.has('C')).toBe(false);
+    const valores = [...j.pagamento.values(), ...j.pagamentos.values()].flat().map((r) => r.valor);
+    expect(valores).not.toContain(99);
+    expect(valores).not.toContain(77);
+    expect(valores).not.toContain(50);
   });
 });

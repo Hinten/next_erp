@@ -64,7 +64,16 @@
       "collection": "orderML",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-08-ml-pedido-pago-audit", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-08-ml-pedido-pago-audit",
+      "collection": "pagamento",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-08-ml-pedido-pago-audit",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
     { "script": "2026-08-ml-precos-ghost-keys", "collection": "produtos", "scope": "COLLECTION" },
     {
       "script": "2026-08-produto-ultima-modificacao",
