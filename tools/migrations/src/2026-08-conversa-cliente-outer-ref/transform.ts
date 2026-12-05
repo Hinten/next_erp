@@ -60,47 +60,43 @@
  * touches only what is left — and a clean second pass reporting zero `resolvido`
  * IS the verification step.
  */
-import { toDocPathOrNull } from '@delfrance/schemas';
+import {
+  COLECAO_USUARIO_LEGADA,
+  COLECAO_USUARIOS,
+  naoDocId,
+  toDocPathOrNull,
+  usuarioIdDaRef,
+} from '@delfrance/schemas';
 
 /** The `clientes` collection name, as it appears in an outer ref. */
 export const COLECAO_CLIENTES = 'clientes';
-/**
- * The collections a `usarioOuterRef` / `userCliente` may point at: this app's
- * `usuarios` and the legacy Flutter `user`, which `acesso-legado` copies into
- * `usuarios` under the same uid.
- */
-export const COLECOES_USUARIO: readonly string[] = ['usuarios', 'user'];
-
-/** Why a stored value is not a usuario ref, or the uid it names. */
-type LeituraUsuario = { ok: true; id: string } | { ok: false; motivo: string };
 
 /**
- * Read a usuario ref in any stored form — `documents/usuarios/X`, `usuarios/X`,
- * `documents/user/X`, `user/X`, leading slash or not — down to the uid `X`.
+ * Why a stored value names no usuario: the operator's `ref-invalida` reason.
  *
- * This is a FOLD whose output keys the index and the lookup, so its scope is
- * pinned both ways in `transform.test.ts`: the five forms above are equal; a
- * ref into any other collection, a SUBCOLLECTION doc (`clientes/c1/user/X` —
- * the last two segments alone would read as a usuario), a bare id, and a uid
- * differing only in case all stay distinct. The id is returned byte for byte.
+ * It EXPLAINS a `null` from {@link usuarioIdDaRef} and never decides one. The
+ * fold that keys the index and the lookup is the shared reader in
+ * `@delfrance/schemas` (`refDeUsuario.ts`), the same one the `/chat` cliente
+ * link uses (#1173), so this pass and the live UI cannot disagree on who a ref
+ * names. Its scope is pinned there and again in `transform.test.ts`: the
+ * `usuarios`/`user` spellings, with or without `documents/` or a leading `/`,
+ * are equal; another collection, a SUBCOLLECTION doc (`clientes/c1/user/X`, whose
+ * last two segments alone would read as a usuario), a bare id, `user/.`,
+ * `user/..` and a uid differing only in case all stay distinct.
  */
-function lerUsuario(raw: string): LeituraUsuario {
+function motivoSemUsuario(raw: string): string {
   const path = toDocPathOrNull(raw);
-  if (path === null) return { ok: false, motivo: 'não é um caminho de documento' };
+  if (path === null) return 'não é um caminho de documento';
   const segs = path.split('/');
-  if (segs.length !== 2) return { ok: false, motivo: `"${path}" não é um documento raiz` };
+  if (segs.length !== 2) return `"${path}" não é um documento raiz`;
   const [colecao, id] = segs as [string, string];
-  if (!COLECOES_USUARIO.includes(colecao)) {
-    return { ok: false, motivo: `aponta para "${colecao}", não "usuarios"/"user"` };
+  if (colecao !== COLECAO_USUARIOS && colecao !== COLECAO_USUARIO_LEGADA) {
+    return `aponta para "${colecao}", não "${COLECAO_USUARIOS}"/"${COLECAO_USUARIO_LEGADA}"`;
   }
-  return { ok: true, id };
-}
-
-/** The uid a usuario ref names, or `null` when `raw` is not one. */
-export function usuarioIdDaRef(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const lido = lerUsuario(raw);
-  return lido.ok ? lido.id : null;
+  if (naoDocId(id)) return `"${id}" não é um id de documento`;
+  // Unreachable while the shared fold rejects only what is named above. If it
+  // ever rejects more, the verdict still follows the fold; only this text is vague.
+  return 'não nomeia um usuario';
 }
 
 /** `documents/clientes/<id>` — the form every writer in this repo emits. */
@@ -203,11 +199,14 @@ export function planConversaClienteRef(
     return { kind: 'ref-invalida', valor: bruto, motivo: 'usarioOuterRef não é string' };
   }
 
-  const lido = lerUsuario(bruto);
-  if (!lido.ok) {
-    return { kind: 'ref-invalida', valor: bruto, motivo: `usarioOuterRef ${lido.motivo}` };
+  const id = usuarioIdDaRef(bruto);
+  if (id === null) {
+    return {
+      kind: 'ref-invalida',
+      valor: bruto,
+      motivo: `usarioOuterRef ${motivoSemUsuario(bruto)}`,
+    };
   }
-  const { id } = lido;
 
   const clienteIds = porUsuario.get(id) ?? [];
   if (clienteIds.length === 0) return { kind: 'sem-cliente', usuarioId: id };

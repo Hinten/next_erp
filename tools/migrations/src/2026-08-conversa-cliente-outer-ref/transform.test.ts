@@ -1,10 +1,10 @@
+import { usuarioIdDaRef } from '@delfrance/schemas';
 import { describe, expect, it } from 'vitest';
 import {
   type ClienteRow,
   clienteOuterRefFor,
   indexarClientesPorUsuario,
   planConversaClienteRef,
-  usuarioIdDaRef,
 } from './transform';
 
 /** Shorthand: build the index from `[clienteId, userCliente]` pairs. */
@@ -188,6 +188,10 @@ describe('planConversaClienteRef', () => {
  *
  * `usuarioIdDaRef` is a FOLD keying both sides of the join, so its scope is
  * pinned both ways: what must come out equal, and the near-misses that must not.
+ * It is the SHARED reader from `@delfrance/schemas` (`refDeUsuario.ts`), the one
+ * the `/chat` cliente link also uses (#1173); this pass once kept its own copy,
+ * which read `user/.` as the uid `.`. Each case below also pins the index and the
+ * verdict, so the pass is held to the fold, not only the fold to itself.
  */
 describe('legacy `user` refs', () => {
   const MESMO_USUARIO = [
@@ -244,7 +248,9 @@ describe('legacy `user` refs', () => {
       ['a SUBCOLLECTION doc under usuarios', 'documents/usuarios/u1/user/X'],
       ['a bare id', 'X'],
       ['the collection alone', 'user'],
-    ])('%s (%s) is not a usuario ref', (_label, ref) => {
+      ['a relative name as the uid (`.`)', 'user/.'],
+      ['a relative name as the uid (`..`)', 'documents/usuarios/..'],
+    ])('⚠️ NEAR-MISS: %s (%s) is not a usuario ref', (_label, ref) => {
       expect(usuarioIdDaRef(ref)).toBeNull();
       expect(idx(['c1', ref]).size).toBe(0);
       expect(
@@ -255,7 +261,7 @@ describe('legacy `user` refs', () => {
       ).toBe('ref-invalida');
     });
 
-    it('does not fold case: user/X and user/x are two uids', () => {
+    it('⚠️ NEAR-MISS: case is not folded — user/X and user/x are two uids', () => {
       expect(usuarioIdDaRef('user/x')).toBe('x');
       const m = idx(['c1', 'user/X'], ['c2', 'user/x']);
       expect(m.get('X')).toEqual(['c1']);
@@ -270,6 +276,22 @@ describe('legacy `user` refs', () => {
         valor: 'users/X',
         motivo: 'usarioOuterRef aponta para "users", não "usuarios"/"user"',
       });
+    });
+
+    it('names a relative uid in the reason — `user/.` and `user/..` never join each other', () => {
+      // The pass's own copy of the fold read `user/.` as the uid `.`, so a
+      // conversa and a cliente both holding it would have been LINKED.
+      expect(
+        planConversaClienteRef(
+          { clienteOuterRef: null, usarioOuterRef: 'user/.' },
+          idx(['c1', 'user/.']),
+        ),
+      ).toEqual({
+        kind: 'ref-invalida',
+        valor: 'user/.',
+        motivo: 'usarioOuterRef "." não é um id de documento',
+      });
+      expect(idx(['c1', 'user/.'], ['c2', 'user/..']).size).toBe(0);
     });
 
     it('says when the path is a subcollection doc', () => {
