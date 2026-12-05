@@ -11,12 +11,19 @@ export interface FormaDaLeitura {
   rotulo: string;
   consulta(c: CollectionReference): Query;
   semOrdem: ((p: Pipeline) => Pipeline) | null;
+  /**
+   * The field the read orders by, when it names one; `null` for key order.
+   * `alvos.test.ts` holds every ordered target to a COLLECTION-scope index on
+   * that field whenever a group index could serve the order instead.
+   */
+  ordem: { campo: string; direcao: 'DESCENDING' } | null;
 }
 
 export const SEM_ORDEM: FormaDaLeitura = {
   rotulo: 'get()',
   consulta: (c) => c,
   semOrdem: (p) => p,
+  ordem: null,
 };
 
 export function comLimite(n: number): FormaDaLeitura {
@@ -24,6 +31,7 @@ export function comLimite(n: number): FormaDaLeitura {
     rotulo: `limit(${n}).get()`,
     consulta: (c) => c.limit(n),
     semOrdem: (p) => p.limit(n),
+    ordem: null,
   };
 }
 
@@ -36,6 +44,7 @@ export function ordenadaDesc(campo: string, n: number | null): FormaDaLeitura {
       return n === null ? q : q.limit(n);
     },
     semOrdem: null,
+    ordem: { campo, direcao: 'DESCENDING' },
   };
 }
 
@@ -50,6 +59,7 @@ export const FAIXA_DE_CHAVE: FormaDaLeitura = {
   consulta: (c) =>
     c.where(FieldPath.documentId(), '>=', '!').where(FieldPath.documentId(), '<', '~'),
   semOrdem: null,
+  ordem: null,
 };
 
 /**
