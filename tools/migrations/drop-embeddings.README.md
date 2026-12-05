@@ -89,8 +89,8 @@ Then:
 # 1. Dry-run: count, and log every key it would delete to out/<timestamp>-drop-embeddings-dryrun.jsonl.
 pnpm --filter @delfrance/migrations migrate:drop-embeddings --project <id>
 
-# 2. Write.
-pnpm --filter @delfrance/migrations migrate:drop-embeddings --project <id> --apply
+# 2. Write. --escritas is optional (default 96, allowed 1–256).
+pnpm --filter @delfrance/migrations migrate:drop-embeddings --project <id> --apply [--escritas 96]
 
 # 3. Dry-run again. This is the idempotence check, not a formality.
 pnpm --filter @delfrance/migrations migrate:drop-embeddings --project <id>
@@ -112,7 +112,56 @@ documents carried the key before the write.
 
 **Cost.** One key-ordered walk per collection, projected to that collection's
 keys, so a document without them comes back empty and one with them brings
-only its vectors. There is one write per changed document, 16 in flight.
+only its vectors. There is one write per changed document, `--escritas` in
+flight across the whole walk (default 96).
+
+## How long it takes — this is freeze downtime
+
+**Measured, first version (2026-12, `migracacao-teste`, from a laptop):**
+`--apply` took **60 min 26 s** for 168,906 deletes, both collections. That
+version read a page of 300, deleted its keys 16 at a time, and only then read
+the next page: 168,906 writes in 3,626 s is 47 writes/s, so each write took
+about 0.3 s of laptop-to-region round trip. Firestore's 500 writes/s guidance
+was never close; the round trip was the limit.
+
+**Now:** the walk goes through `caminharEscrevendo` (`src/caminhada.ts`, the
+`pedido-itens-chaves` walk, #2303). The next page is read while this page's
+deletes run, and one pool of `--escritas` writes serves every page. The JSONL is
+the same, line for line: each page is still logged in walk order once its
+writes settled.
+
+**Expected effect.** Take `T_dry`, a dry-run's time in seconds (it reads exactly
+what `--apply` reads and writes nothing). Then, from the 60-minute run:
+
+- per-write round trip `L = 16 × (3626 − T_dry) / 168906` s;
+- new `--apply` time ≈ `max(T_dry, 168906 × L / escritas)`, plus about a second.
+
+| dry-run | `L`    | writes at 96 | new `--apply`      | what binds |
+| ------- | ------ | ------------ | ------------------ | ---------- |
+| 5 min   | 0.32 s | 9.2 min      | **≈ 9 min** (6.5×) | writes     |
+| 10 min  | 0.29 s | 8.4 min      | **≈ 10 min** (6×)  | reads      |
+| 15 min  | 0.26 s | 7.6 min      | **≈ 15 min** (4×)  | reads      |
+
+At L = 0.26–0.34 s, 96 in flight is ≈280–370 writes/s: under the 500 writes/s
+that Firestore's ramp-up guidance allows on a key range not yet split for load.
+Every `produtos` write fires `onProdutoChanged` once the functions are deployed,
+which is one more reason to run this before them.
+
+**Progress line.** Every 20 pages (6,000 documents), per collection, on the
+console only — the shared format of `README.md` § Concurrency:
+
+```
+[drop-embeddings clientes] 6000 lidos · 5700 escritos · 0 conflitos · 318 escritas/s · escrita p50 301 ms p95 388 ms · leitura 540 ms/página · fila 380 · 0m19s
+```
+
+`conflitos` here counts documents deleted between the read and the write (the
+`deleted` skips). Each collection ends with a `tempo da caminhada` line and its
+average writes/s. Read `escritas/s` against the 500 ceiling; if `fila` stays
+near 0, the reads are the limit and a wider `--escritas` will not help.
+
+**Hard kill (Ctrl-C).** Up to 3 pages (≈900 documents) can have landed without
+their JSONL lines. A re-run plans nothing for them; only their `from`
+descriptions are missing from the log.
 
 ## Verify
 

@@ -312,6 +312,11 @@ describe('CLI guardrails', () => {
     expect(() => parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--finalize'])).toThrow(
       '--apply',
     );
+    // The shared parser accepts --escritas; this script has a fixed width and
+    // no `runMigration` opt-in to refuse it, so it refuses it itself.
+    expect(() => parseWhatsappArgs(['--project', 'p', '--escritas', '64'])).toThrow(
+      '--escritas is not supported',
+    );
     expect(
       parseWhatsappArgs([
         '--project',
