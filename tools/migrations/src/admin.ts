@@ -66,7 +66,12 @@ function loadServiceAccount(serviceAccountPath?: string): ServiceAccount {
  */
 export function migrationDb(projectId: string, serviceAccountPath?: string): Firestore {
   const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || 'default';
-  return getFirestore(migrationApp(projectId, serviceAccountPath), databaseId);
+  return projectBoundDb({
+    projectId,
+    serviceAccountPath,
+    appName: MIGRATIONS_APP_NAME,
+    databaseId,
+  });
 }
 
 /**
@@ -76,10 +81,29 @@ export function migrationDb(projectId: string, serviceAccountPath?: string): Fir
  * holds can never point at different projects.
  */
 export function migrationAuth(projectId: string, serviceAccountPath?: string): Auth {
-  return getAuth(migrationApp(projectId, serviceAccountPath));
+  return getAuth(boundApp({ projectId, serviceAccountPath, appName: MIGRATIONS_APP_NAME }));
 }
 
-function migrationApp(projectId: string, serviceAccountPath?: string): App {
+/**
+ * The same project-bound handle for a script that talks to TWO projects at once
+ * (the legacy-mirror replay reads the legacy project and writes the new one).
+ * Each project gets its own named app, its own credentials and its own explicit
+ * database id, and each service account is matched against its own project — so
+ * swapping the two flags fails instead of reading and writing the wrong sides.
+ * The database id is never taken from the environment here: the legacy database
+ * is `(default)` and the new one is `default`, and one env var cannot name both.
+ */
+export function projectBoundDb(opts: {
+  projectId: string;
+  serviceAccountPath?: string;
+  appName: string;
+  databaseId: string;
+}): Firestore {
+  return getFirestore(boundApp(opts), opts.databaseId);
+}
+
+function boundApp(opts: { projectId: string; serviceAccountPath?: string; appName: string }): App {
+  const { projectId, serviceAccountPath, appName } = opts;
   const credentials = loadServiceAccount(serviceAccountPath);
   if (credentials.projectId && credentials.projectId !== projectId) {
     throw new Error(
@@ -90,14 +114,14 @@ function migrationApp(projectId: string, serviceAccountPath?: string): App {
   // Select OUR named app, never `getApps()[0]` — a stray default app
   // (possibly another project) must not be reused, which would defeat the
   // explicit `--project` guard.
-  const existing = getApps().find((a) => a.name === MIGRATIONS_APP_NAME);
+  const existing = getApps().find((a) => a.name === appName);
   if (existing) {
     if (existing.options.projectId !== projectId) {
       throw new Error(
-        `The migrations app is already bound to "${existing.options.projectId}", not "${projectId}".`,
+        `App "${appName}" is already bound to project "${existing.options.projectId}", not "${projectId}".`,
       );
     }
     return existing;
   }
-  return initializeApp({ credential: cert(credentials), projectId }, MIGRATIONS_APP_NAME);
+  return initializeApp({ credential: cert(credentials), projectId }, appName);
 }
