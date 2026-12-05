@@ -252,30 +252,35 @@ depend on them; they are made worse by them.
 Creating an index is a deploy-class step. Run it only on the throwaway copy,
 only if you choose to, and never on staging or production.
 
-1. Read the `density` and `apiScope` of the existing COLLECTION `itens
-(__name__ ASC)` entry, and create the three twins with the same values:
+1. Create the three twins. Each command waits until its index is `READY`
+   (minutes: the copy holds about 189k `pagamentos`, 98k `checkout` and 43k
+   `mensagem` documents). The density is `dense` on purpose: an entry in
+   `firestore.indexes.json` with no `density` deploys as `DENSE` on Enterprise
+   (`packages/config-eslint/rules/firestore-text-index.test.js`), so this is
+   the index the eventual deploy would build. `any-api` matches every entry
+   that declares an `apiScope`.
 
    ```powershell
-   gcloud firestore indexes composite list --project=migracacao-teste --database=default --format=json
+   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=pagamentos --query-scope=collection --api-scope=any-api --density=dense --field-config=field-path=__name__,order=ascending
    ```
 
    ```powershell
-   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=pagamentos --query-scope=collection --field-config=field-path=__name__,order=ascending --density=<as itens>
+   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=mensagem --query-scope=collection --api-scope=any-api --density=dense --field-config=field-path=timestamp,order=descending
    ```
 
    ```powershell
-   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=mensagem --query-scope=collection --field-config=field-path=timestamp,order=descending --density=<as itens>
+   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=checkout --query-scope=collection --api-scope=any-api --density=dense --field-config=field-path=timestamp,order=descending
    ```
+
+2. Rerun the probe on those three subcollections:
 
    ```powershell
-   gcloud firestore indexes composite create --project=migracacao-teste --database=default --collection-group=checkout --query-scope=collection --field-config=field-path=timestamp,order=descending --density=<as itens>
+   pnpm --filter @delfrance/migrations medir:leituras-por-pai --project migracacao-teste --service-account <the copy's key> --only pagamentos,mensagem,checkout
    ```
 
-2. When all three are `READY`, rerun
-   `--only pagamentos,mensagem,checkout`. Expected: the three FAILs become
-   `PASS`, each riding a `/pedidos/<id>/…` or `/chat/<id>/…` index with a
-   `partition:` naming the parent. Then delete the twins, or keep them for the
-   rehearsal.
+   Expected: the three FAILs become `PASS`, each riding a `/pedidos/<id>/…`
+   or `/chat/<id>/…` index with a `partition:` naming the parent, and the run
+   exits 0. Then delete the twins, or keep them for the rehearsal.
 
 ### Experiment B: what does the read cost with no group key index?
 
