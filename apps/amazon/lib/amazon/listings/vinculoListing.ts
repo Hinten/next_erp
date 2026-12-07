@@ -76,7 +76,11 @@
  *
  * PURE: no Firestore, no clock.
  */
-import { ehFamiliaDeUm, naoDocId } from '@delfrance/schemas';
+import {
+  type PonteiroPaiVinculoAmazon,
+  ehFamiliaDeUm,
+  ponteiroPaiDoVinculoAmazon,
+} from '@delfrance/schemas';
 
 import type { ResolucaoVinculoAmazon } from '../pedidos/vinculoProdutoAmazon';
 import { FLUXO_LISTING_AMAZON, type FluxoListingAmazon } from './fluxoListing';
@@ -174,17 +178,11 @@ export interface DonoDoVinculoListingAmazon {
   readonly raw: Readonly<Record<string, unknown>>;
 }
 
-/** A link's parent pointer, read. */
-export type PonteiroPaiListingAmazon =
-  | { readonly tipo: 'ausente' }
-  | { readonly tipo: 'ilegivel' }
-  | {
-      readonly tipo: 'caminho';
-      /** The bare path, `produtos/<produtoId>/prodAmazon/<linkId>`: the key of {@link EntradaVinculoListingAmazon.paisDosLinks}. */
-      readonly caminho: string;
-      readonly produtoId: string;
-      readonly linkId: string;
-    };
+/**
+ * A link's parent pointer, read: the schemas package's one reader's shape (Amazon step 9), kept
+ * under this name. Its bare path is the key of {@link EntradaVinculoListingAmazon.paisDosLinks}.
+ */
+export type PonteiroPaiListingAmazon = PonteiroPaiVinculoAmazon;
 
 /** What a reader found at a pointer's path: the document's two fields, or nothing. */
 export type AlvoDoPaiListingAmazon = 'sumido' | { readonly sku: unknown; readonly asin: unknown };
@@ -241,33 +239,14 @@ export type VeredictoVinculoListingAmazon<E extends EnvioDoVinculoListingAmazon>
 
 /* -------------------------------- the rule --------------------------------- */
 
-/** A pointer's path, in either stored form (module header, refusal 2). */
-const CAMINHO_PAI = /^(?:documents\/)?produtos\/([^/]+)\/prodAmazon\/([^/]+)$/;
-
-const AUSENTE: PonteiroPaiListingAmazon = { tipo: 'ausente' };
-const ILEGIVEL: PonteiroPaiListingAmazon = { tipo: 'ilegivel' };
-
 /**
- * A link's `produtoAmazonPaiOuterRef`, read: `null` or no value is NO pointer;
- * a string in either stored form (`documents/produtos/<id>/prodAmazon/<id>` or
- * `produtos/<id>/prodAmazon/<id>`, exact: no trim, no case fold) is its bare
- * path; anything else is unreadable.
+ * A link's `produtoAmazonPaiOuterRef`, read (module header, refusal 2): `null` or no value is
+ * NO pointer; a string in either stored form (`documents/produtos/<id>/prodAmazon/<id>` or
+ * `produtos/<id>/prodAmazon/<id>`, exact: no trim, no case fold) is its bare path; anything
+ * else is unreadable. The schemas package's `ponteiroPaiDoVinculoAmazon` (Amazon step 9, which
+ * the produto screen's unlink reads too), re-exported under this name: one reader, never a copy.
  */
-export function ponteiroPaiDoVinculoListingAmazon(valor: unknown): PonteiroPaiListingAmazon {
-  if (valor === null || valor === undefined) return AUSENTE;
-  if (typeof valor !== 'string') return ILEGIVEL;
-  const m = CAMINHO_PAI.exec(valor);
-  const produtoId = m?.[1];
-  const linkId = m?.[2];
-  if (produtoId === undefined || linkId === undefined) return ILEGIVEL;
-  if (naoDocId(produtoId) || naoDocId(linkId)) return ILEGIVEL;
-  return {
-    tipo: 'caminho',
-    caminho: `produtos/${produtoId}/prodAmazon/${linkId}`,
-    produtoId,
-    linkId,
-  };
-}
+export const ponteiroPaiDoVinculoListingAmazon = ponteiroPaiDoVinculoAmazon;
 
 /** A non-empty string, or `null` (an empty ASIN is no ASIN). */
 function textoNaoVazio(valor: unknown): string | null {

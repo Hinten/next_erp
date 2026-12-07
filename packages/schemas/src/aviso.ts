@@ -1221,8 +1221,10 @@ export const TIPO_AVISO_LABELS = {
  *     - `estoque-vinculos-recusados` — **atencao**. A reconcile refused at least
  *       one listing link a person must fix — a SKU two live produtos claim, a
  *       SKU with no live produto, a child link carrying its parent's SKU or
- *       ASIN, a unit with variations, or a parent pointer that cannot be
- *       checked — and those listings keep selling at their last quantity.
+ *       ASIN, or a parent pointer that cannot be checked — and those listings
+ *       keep selling at their last quantity. A unit with variations is NOT one
+ *       (Amazon step 9): a family's parent link sells nothing of its own and is
+ *       kept on purpose, so that refusal is only counted under its own key.
  *       RAISED by the reconcile's close when its run counted one, clocked by the
  *       run's first read. Resolver: a COMPLETED run that counted none, clocked
  *       the same way. Residue: which SKUs were refused is in the run's log line

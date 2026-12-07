@@ -31,13 +31,18 @@ export interface ContaDoPoll {
 }
 
 /**
- * The `origem: 'poll'` payload of one row.
+ * The `origem: 'poll'` payload of one row. Only the order id and the µs stamp are read, so
+ * since step 9 the link route builds the same payload from a stored pedido (which holds no
+ * ms clock, and converts none).
  *
  * @throws {TypeError} for a payload the task schema refuses — reachable only
  *   through a conta id or a seller id outside their grammars, which the poll
  *   refuses before any row exists.
  */
-export function notificacaoDoPoll(conta: ContaDoPoll, linha: LinhaPollAmazon): PayloadDoPollAmazon {
+export function notificacaoDoPoll(
+  conta: ContaDoPoll,
+  linha: Pick<LinhaPollAmazon, 'orderId' | 'lastUpdatedUs'>,
+): PayloadDoPollAmazon {
   const payload: PayloadDoPollAmazon = {
     tipo: TIPO_TAREFA_AMAZON.pedido,
     origem: ORIGEM_NOTIFICACAO_AMAZON.poll,
