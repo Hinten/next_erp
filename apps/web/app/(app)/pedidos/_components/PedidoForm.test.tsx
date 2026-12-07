@@ -28,7 +28,7 @@ const { incidenteStub, linkStub, nfeSnap, guardState, notificationShow } = vi.ho
     lastProps: null as LinkStubProps | null,
   },
   // What the (only) `useSnapshot` in PedidoForm — the NF-e lock query — returns.
-  nfeSnap: { data: undefined as unknown, loading: false },
+  nfeSnap: { data: undefined as unknown, loading: false, fromCache: false },
   guardState: { dirty: false },
   notificationShow: vi.fn(),
 }));
@@ -58,13 +58,20 @@ vi.mock('./tabs', () => {
     // the domain editor.
     PrincipalTab: ({
       form,
+      disabled,
+      podeVincularItemTikTok,
     }: {
+      disabled?: boolean;
+      podeVincularItemTikTok?: boolean;
       form: {
         getValues: (name: string) => unknown;
         setValue: (name: string, value: unknown, options?: { shouldDirty?: boolean }) => void;
       };
     }) => (
       <>
+        <span data-testid="principal-lock" hidden>
+          {String(disabled)}:{String(podeVincularItemTikTok)}
+        </span>
         <span>{`vendedor:${String(form.getValues('vendedorPedidoOuterRef'))}`}</span>
         <button
           type="button"
@@ -226,7 +233,7 @@ vi.mock('@/lib/auth', () => ({ usePermission: () => ({ allowed: true, loading: f
 let usuarioAtual: { uid: string; email: string } | null = null;
 vi.mock('@/lib/auth/useAuth', () => ({ useAuth: () => ({ user: usuarioAtual }) }));
 vi.mock('@delfrance/data/hooks', () => ({
-  useSnapshot: () => ({ data: nfeSnap.data, loading: nfeSnap.loading, error: undefined }),
+  useSnapshot: () => ({ ...nfeSnap, error: undefined }),
 }));
 // Edit mode builds the NF-e lock query against the (stubbed) Firestore handle.
 // The result is never read — `useSnapshot` is stubbed above — it only has to be
@@ -241,6 +248,8 @@ vi.mock('@delfrance/data', async (importOriginal) => ({
 import {
   ESTADO_NFE,
   ESTADO_PEDIDO,
+  MARKETPLACE_PEDIDO_TIPO,
+  pedidoSchema,
   type EstadoNFe,
   type EstadoPedido,
   type Pedido,
@@ -266,6 +275,7 @@ beforeEach(() => {
   linkStub.lastProps = null;
   nfeSnap.data = undefined;
   nfeSnap.loading = false;
+  nfeSnap.fromCache = false;
   guardState.dirty = false;
   notificationShow.mockReset();
 });
@@ -564,6 +574,32 @@ describe('PedidoForm — persistent lazy Incidentes tab', () => {
     );
     return onSubmit;
   }
+
+  it.each([
+    { fromCache: false, nfeEstado: null, podeVincular: true },
+    { fromCache: true, nfeEstado: null, podeVincular: false },
+    { fromCache: false, nfeEstado: ESTADO_NFE.aprovada, podeVincular: false },
+  ])('gates binding a paid TikTok item by NF-e state (%j)', (caso) => {
+    nfeSnap.fromCache = caso.fromCache;
+    nfeSnap.data = caso.nfeEstado ? [{ data: { estado: caso.nfeEstado } }] : [];
+    render(
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={{
+            ...existente,
+            marketplace: pedidoSchema.shape.marketplace.parse({
+              tipo: MARKETPLACE_PEDIDO_TIPO.tiktok,
+              status: 'Aguardando envio',
+            }),
+          }}
+          pedidoId="tiktok-exemplo"
+          liveEstado={ESTADO_PEDIDO.pago}
+          onSubmit={async () => true}
+        />
+      </MantineTestProvider>,
+    );
+    expect(screen.getByTestId('principal-lock').textContent).toBe(`true:${caso.podeVincular}`);
+  });
 
   it('keeps an unlinked imported item without a marketplace ID when saving the order', async () => {
     const semVinculo = {

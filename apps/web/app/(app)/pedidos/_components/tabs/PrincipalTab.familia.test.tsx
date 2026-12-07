@@ -140,16 +140,22 @@ function emptyItem(): FlatItem {
   } as FlatItem;
 }
 
-function Host() {
+function Host({
+  item = emptyItem(),
+  vinculoTikTok = false,
+}: {
+  item?: FlatItem;
+  vinculoTikTok?: boolean;
+}) {
   const form = useForm<PedidoFormState, unknown, Pedido>({
     defaultValues: {
       ehSaida: true,
-      _itensFlat: [emptyItem()],
+      _itensFlat: [item],
       observacoesInternas: null,
       clientePedidoOuterRef: null,
       operacaoPedidoOuterRef: null,
       integracaoPedidoOuterRef: 'documents/integracao/I1',
-      listaDePrecosOuterRef: 'documents/listas/L1',
+      listaDePrecosOuterRef: vinculoTikTok ? null : 'documents/listas/L1',
     },
   });
   useEffect(() => {
@@ -157,7 +163,12 @@ function Host() {
   }, [form]);
   return (
     <MantineTestProvider>
-      <PrincipalTab form={form} db={db} disabled={false} />
+      <PrincipalTab
+        form={form}
+        db={db}
+        disabled={vinculoTikTok}
+        podeVincularItemTikTok={vinculoTikTok}
+      />
     </MantineTestProvider>
   );
 }
@@ -188,6 +199,22 @@ beforeEach(() => {
 });
 
 describe('PrincipalTab — a pedido line binds the sellable unit', () => {
+  it('links a paid TikTok line without a price list and preserves the sale snapshot', async () => {
+    const linhaImportada = {
+      ...emptyItem(),
+      ensureUniqueId: '1',
+      sku: 'SKU-TIKTOK',
+      nomeDeVenda: 'Nome no TikTok',
+      precoDeVenda: 69.99,
+      descontoUnitario: 8.66,
+      quantidade: 2,
+    };
+    render(<Host item={linhaImportada} vinculoTikTok />);
+    await pick(produto({ filhoUnicoId: 'c1' }), 'p1');
+    await waitFor(() => expect(linha()).toEqual({ ...linhaImportada, produtoUid: 'c1' }));
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
   it('writes the CHILD id when the operator picks a family-of-one parent', async () => {
     render(<Host />);
     await pick(produto({ filhoUnicoId: 'c1' }), 'p1');

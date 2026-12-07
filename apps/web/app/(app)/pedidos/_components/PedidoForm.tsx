@@ -14,6 +14,7 @@ import {
   ESTADO_NFE,
   ESTADO_NFE_LABELS,
   ESTADO_PEDIDO_LABELS,
+  MARKETPLACE_PEDIDO_TIPO,
   nfeFiscalEncerrada,
   pagamentosTravadosPorNFe,
   pedidoPageIssues,
@@ -485,6 +486,15 @@ export function PedidoForm({
   // explicit `continueEditing` intent.
   async function handleSubmit(values: Pedido, continueEditing: boolean) {
     setSubmitError(null);
+    if (
+      pedidoTikTok &&
+      itensTravados &&
+      form.formState.dirtyFields._itensFlat &&
+      !podeVincularItemTikTok
+    ) {
+      setSubmitError('O pedido ou a NF-e mudou. Recarregue para conferir o vínculo do produto.');
+      return;
+    }
     let incidenteSaved = false;
     try {
       const preparation = await preparePedidoSubmit(values);
@@ -616,7 +626,7 @@ export function PedidoForm({
         : null,
     [db, pedidoId],
   );
-  const { data: nfeData, loading: nfeLoading } = useSnapshot(nfeQuery);
+  const { data: nfeData, loading: nfeLoading, fromCache: nfeFromCache } = useSnapshot(nfeQuery);
   const nfeEstado = nfeData?.[0]?.data?.estado ?? null;
   const nfeAprovada = nfeEstado === ESTADO_NFE.aprovada;
   // A cancelada / numeração-inutilizada NF-e also locks the Fiscal tab and
@@ -628,6 +638,14 @@ export function PedidoForm({
   // be editable in the load window before the subscription lands.
   const nfeCarregando = pedidoId != null && nfeLoading;
   const itensTravados = travarInclusaoProduto(estadoNow);
+  const pedidoTikTok = defaultValues?.marketplace?.tipo === MARKETPLACE_PEDIDO_TIPO.tiktok;
+  const podeVincularItemTikTok =
+    pedidoTikTok &&
+    canWrite &&
+    estadoNow === ESTADO_PEDIDO.pago &&
+    !nfeCarregando &&
+    nfeFromCache === false &&
+    nfeData?.length === 0;
   // Estado lock (legacy `travar_pedido`): items + general data, the Frete tab,
   // the Devolução tab and the footer desconto all lock once the pedido leaves the
   // cart/checkout phase. Observações internas is the sole exception — always
@@ -763,6 +781,7 @@ export function PedidoForm({
               db={db}
               disabled={dadosGeraisDisabled}
               observacoesDisabled={disabled}
+              podeVincularItemTikTok={podeVincularItemTikTok}
             />
           </Tabs.Panel>
 
