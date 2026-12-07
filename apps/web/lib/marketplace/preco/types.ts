@@ -64,10 +64,9 @@ export interface PricePushInput {
   /** Names for the report, so a skip row can still say which produto it was. */
   nomePorProdutoId: ReadonlyMap<string, string>;
   /**
-   * Allow the send to LOWER a listing's price. Defaulted ON by the produtos
-   * table, unlike the account-wide job — hand-picking produtos IS the explicit
-   * intent, and it is what the legacy per-produto action did unconditionally
-   * (`produtoTableView.dart:607`).
+   * Allow the send to LOWER a listing's price. The produtos table's dialog
+   * starts it OFF, like the account-wide jobs: one tick governs every channel of
+   * the run, so lowering a price is always asked for.
    */
   baixarPreco: boolean;
   /**

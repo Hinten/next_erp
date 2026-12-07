@@ -60,7 +60,7 @@ test.describe.serial('Produtos — bulk price push to the marketplaces', () => {
     await expect(acao).toBeEnabled();
   });
 
-  test('asks before sending, with decreases and hidden produtos allowed by default', async ({
+  test('asks before sending, with decreases off and hidden produtos allowed by default', async ({
     page,
   }) => {
     await page.goto('/produtos');
@@ -72,11 +72,10 @@ test.describe.serial('Produtos — bulk price push to the marketplaces', () => {
     await page.getByRole('button', { name: 'Enviar preços' }).click();
 
     await expect(page.getByText('Enviando preços para os marketplaces')).toBeVisible();
-    // The opposite default from the account-wide job, and from the stock push's
-    // own opt-in: hand-picking produtos IS the explicit intent to move THOSE
-    // prices, including downwards (legacy `produtoTableView.dart:607`).
-    await expect(page.getByLabel('Permitir baixar preços')).toBeChecked();
-    // Also ON: `publicado` is an ERP catalogue flag, not a statement about the
+    // OFF, like the account-wide job: one tick governs every channel of the run,
+    // so lowering a price is always asked for.
+    await expect(page.getByLabel('Permitir baixar preços')).not.toBeChecked();
+    // ON, the opposite: `publicado` is an ERP catalogue flag, not a statement about the
     // anúncio, so refusing on it left ML advertising a stale price on a live
     // listing. Unticking it is what restores the `NAO_PUBLICADO` skip.
     // ⚠️ `getByLabel` matches by SUBSTRING — these two labels must stay

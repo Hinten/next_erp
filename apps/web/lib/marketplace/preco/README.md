@@ -24,11 +24,12 @@ its discovery query drops three classes of produto server-side with no skip row
 unpublished produto with a live listing, a produto whose `integracoesComProduto`
 denorm drifted, and a variation child all reach the report as explicit rows.
 
-**`baixarPreco` defaults ON here**, unlike the account-wide job and unlike the
-stock push's own checkbox. Hand-picking produtos IS the explicit intent, and the
-legacy per-produto action passed `baixarPreco: true` unconditionally
-(`produtoTableView.dart:607`). It is still re-armed to that default on every
-open — a run where the operator unticked it never leaks into the next one.
+**`baixarPreco` starts OFF here**, like the account-wide job (owner decision,
+2026-12-07; it started ON before, as the legacy per-produto action did). ONE tick
+governs every channel of the run, so lowering a price is always asked for, and
+without it a decrease comes back as a skip. It is re-armed to OFF on every open —
+a run where the operator ticked it never leaks into the next one. The produto's
+Mercado Livre tab has no dialog, and its button still sends `true`.
 
 ## Who owns the wording
 

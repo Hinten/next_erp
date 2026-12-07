@@ -1294,8 +1294,8 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
         `${noErp === null ? '' : `, ${noErp} deles porque o preço baixou no ERP desde a conferência anterior`}` +
         '. A conferência diária nunca baixa um preço sozinha, então a loja continua com o preço ' +
         `que já tinha.${fraseAmostra(params)} Para enviar, use "Atualizar preços na loja" na ` +
-        'tela da conta com a opção "Permitir baixar preços" marcada, ou envie esses produtos pela ' +
-        'tela de produtos. O aviso se encerra quando a conferência pedida na tela da conta colocar ' +
+        'tela da conta, ou "Enviar preços" na tela de produtos, com a opção "Permitir baixar ' +
+        'preços" marcada. O aviso se encerra quando a conferência pedida na tela da conta colocar ' +
         'esses preços na fila de envios, ou quando a conferência diária não encontrar mais nenhum ' +
         '(enquanto houver uma fila grande de envios de preço, ela não reavalia este aviso).'
       );

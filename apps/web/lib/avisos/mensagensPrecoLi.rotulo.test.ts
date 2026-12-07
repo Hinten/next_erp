@@ -34,7 +34,11 @@ describe('the avisos that name "Atualizar preços na loja"', () => {
   });
 
   it('only the lowering one asks for the opt-in, quoting the checkbox as the page shows it', () => {
-    expect(naoBaixado).toContain(`com a opção "${ROTULO_PERMITIR_BAIXAR_LI}" marcada`);
+    // BOTH ways to send ask for it: the /produtos dialog opens with the option off too.
+    expect(naoBaixado).toContain(
+      `"${ROTULO_ATUALIZAR_PRECOS_LI}" na tela da conta, ou "Enviar preços" na tela de produtos, ` +
+        `com a opção "${ROTULO_PERMITIR_BAIXAR_LI}" marcada`,
+    );
     // The other one must not name it in ANY case, so only this side folds.
     expect(massa.toLowerCase()).not.toContain(ROTULO_PERMITIR_BAIXAR_LI.toLowerCase());
   });
