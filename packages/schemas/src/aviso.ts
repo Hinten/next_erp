@@ -1561,9 +1561,9 @@ export const TIPO_AVISO_LABELS = {
  *  - **Route**: the conta page (`ROTAS_AVISO.canalLojaIntegrada`).
  *  - **Machine resolvers**: the end of a later reconcile run whose by-id read
  *    of the conta finished and counts none (an "Atualizar preços" run that may
- *    lower counts none; it leaves the row as it was when every send it had for
- *    the conta was dropped), or of such a run that queued sends for its conta with
- *    the read unfinished; and the orphan pass once the conta is gone. A run
+ *    lower counts none; it leaves the row as it was when it had something to send
+ *    for the conta and queued none), or of such a run that queued sends for its
+ *    conta with the read unfinished; and the orphan pass once the conta is gone. A run
  *    that skipped the conta because price sends are still queued leaves the
  *    row as it was: the lowerings it would count may be among them.
  *
@@ -1586,8 +1586,8 @@ export const TIPO_AVISO_LABELS = {
  *    run raises or resolves every motivo once; "Atualizar preços" passes the
  *    gate for its conta, and resolves its `divergencia-em-massa` row once it
  *    queued sends, the read finished or not, or when a finished read left it
- *    nothing to send — never when every send it had was dropped); and the
- *    orphan pass once the conta is gone.
+ *    nothing to send — never when it had something to send and queued none);
+ *    and the orphan pass once the conta is gone.
  */
 export const tipoAvisoSchema = z
   .enum([

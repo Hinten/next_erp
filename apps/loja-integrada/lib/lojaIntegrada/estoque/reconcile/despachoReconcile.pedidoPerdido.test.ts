@@ -1,16 +1,18 @@
 /**
  * `despachoReconcile.ts`, the LOST "Atualizar preços" request (master plan step 13, PR 13-g): a
- * first slice that carries a request and cannot honour it — another run holds the lease, or the
- * price arm is inactive here — writes ONE WARNING `pedido-de-preco-perdido`. A slice with no
- * request logs exactly what it did. Against `testing/fakeDb.ts`; the global `fetch` throws;
- * invented ids.
+ * first slice that carries a request no run will serve — another run holds the lease without
+ * serving it, the price arm is inactive here, or the take does not price its conta — writes ONE
+ * WARNING `pedido-de-preco-perdido`; the last-attempt release of a run that carries one names its
+ * conta. A slice with no request logs exactly what it did. Against `testing/fakeDb.ts`; the global
+ * `fetch` throws; invented ids.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import { FASE_RECONCILE_ESTOQUE_LI, TIPO_TAREFA_RECONCILE_ESTOQUE_LI } from '@delfrance/schemas';
 
 import { type AmbienteLi, CANARIO_ENV_LI, VALVULA_ENV_LI } from '../../core/valvulas';
-import { type DocData, FakeDb, asDb, increment } from '../../testing/fakeDb';
+import { type DocData, FakeDb, asDb, grpc, increment } from '../../testing/fakeDb';
 import { gravadorDeLog, seedCredencial } from '../../testing/fixtures';
 import {
   AGORA_RECONCILE_MS,
@@ -36,6 +38,8 @@ afterEach(() => {
 });
 
 const RUN_PRECO = 'estoque-reconcile-preco-1800000000000-n-0123456789abcdef';
+/** The run of the same click, made in the minute before. */
+const RUN_PRECO_ANTERIOR = 'estoque-reconcile-preco-1799999940000-n-0123456789abcdef';
 const PEDIDO = { contaId: 'C1', permitirBaixar: false };
 const ESTOQUE_ON = { [VALVULA_ENV_LI.estoque]: 'on', [CANARIO_ENV_LI.estoque]: '*' };
 const PRECO_ON = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
@@ -63,7 +67,7 @@ function mundo(ambiente: AmbienteLi) {
   const db = new FakeDb();
   const log = loggerGravador();
   const fila = agendadorGravador();
-  const despachar = (pedido: typeof PEDIDO | null) =>
+  const despachar = (pedido: typeof PEDIDO | null, tentativa = 0) =>
     despacharReconcileEstoqueLi(
       asDb(db),
       {
@@ -76,7 +80,7 @@ function mundo(ambiente: AmbienteLi) {
         ambiente,
         agoraMs: () => AGORA_RECONCILE_MS,
         inicioMs: AGORA_RECONCILE_MS,
-        tentativa: 0,
+        tentativa,
         idTarefa: null,
         esperar: async () => undefined,
         increment,
@@ -128,6 +132,155 @@ describe('another run holds the lease (`ocupado`)', () => {
     expect(await m.despachar(PEDIDO)).toEqual({ kind: 'ocupado' });
     expect(m.perdidos()).toEqual([linhaPerdida('preco-inativo', null)]);
     expect(m.log.linhas.map((l) => l.nivel)).toEqual(['warn', 'info']);
+  });
+});
+
+describe('the run holding the lease serves the SAME request (two clicks in different minutes)', () => {
+  /** The earlier click's run, as its take left it; `over` per near-miss. */
+  const doMesmoPedido = (over: DocData = {}): DocData => ({
+    execucaoId: RUN_PRECO_ANTERIOR,
+    precoSolicitado: { execucaoId: RUN_PRECO_ANTERIOR, ...PEDIDO },
+    contadores: { precoNoRun: 1 },
+    ...over,
+  });
+
+  it('nothing is lost ⇒ the INFO with `mesmoPedido`, no WARNING', async () => {
+    const m = mundo(PRECO_ON);
+    emCurso(m.db, doMesmoPedido());
+    expect(await m.despachar(PEDIDO)).toEqual({ kind: 'ocupado' });
+    expect(m.log.linhas.map((l) => [l.nivel, l.meta])).toEqual([
+      ['info', { execucaoId: RUN_PRECO, seq: 0, emCurso: RUN_PRECO_ANTERIOR, mesmoPedido: true }],
+    ]);
+  });
+
+  it.each<[string, DocData]>([
+    [
+      'the other lowering choice',
+      {
+        precoSolicitado: { execucaoId: RUN_PRECO_ANTERIOR, contaId: 'C1', permitirBaixar: true },
+      },
+    ],
+    [
+      'another conta',
+      {
+        precoSolicitado: { execucaoId: RUN_PRECO_ANTERIOR, contaId: 'C2', permitirBaixar: false },
+        contas: ['C1', 'C2'],
+      },
+    ],
+    ['a price arm that run dropped', { contadores: { precoNoRun: 1, precoAbandonado: 1 } }],
+    ['a run that never carried the price arm', { contadores: {} }],
+    ['a run that does not hold the conta', { contas: ['C2'] }],
+    ['a request another run left stored', { precoSolicitado: { execucaoId: RUN_A, ...PEDIDO } }],
+  ])('⚠️ NEAR-MISS: %s ⇒ the WARNING', async (_c, over) => {
+    const m = mundo(PRECO_ON);
+    emCurso(m.db, doMesmoPedido(over));
+    expect(await m.despachar(PEDIDO)).toEqual({ kind: 'ocupado' });
+    expect(m.perdidos()).toEqual([linhaPerdida('outra-execucao', RUN_PRECO_ANTERIOR)]);
+    expect(m.log.linhas).toHaveLength(1);
+  });
+
+  it('⚠️ NEAR-MISS: the price arm inactive here ⇒ that WARNING, and the INFO without `mesmoPedido` (that run drops its arm too)', async () => {
+    const m = mundo(ESTOQUE_ON);
+    emCurso(m.db, doMesmoPedido());
+    expect(await m.despachar(PEDIDO)).toEqual({ kind: 'ocupado' });
+    expect(m.perdidos()).toEqual([linhaPerdida('preco-inativo', null)]);
+    expect(m.log.linhas.filter((l) => l.nivel === 'info').map((l) => l.meta)).toEqual([
+      { execucaoId: RUN_PRECO, seq: 0, emCurso: RUN_PRECO_ANTERIOR },
+    ]);
+  });
+});
+
+describe('the take does not price the requested conta (`conta-fora-da-execucao`)', () => {
+  const TABELA = { tabelaNormalOuterRef: 'documents/listaDePrecos/tab-n' };
+
+  it('no conta left with a depósito ⇒ the WARNING beside the INFO', async () => {
+    const m = mundo(PRECO_ON);
+    expect(await m.despachar(PEDIDO)).toEqual({ kind: 'sem-contas' });
+    expect(m.perdidos()).toEqual([linhaPerdida('conta-fora-da-execucao', null)]);
+    expect(m.log.linhas.map((l) => l.nivel)).toEqual(['info', 'warn']);
+  });
+
+  it('the conta alone left the run ⇒ its own WARNING carries the motivo and the causa', async () => {
+    const m = mundo(PRECO_ON);
+    seedContaComDeposito(m.db, 'C2', 'documents/depositos/dep-2', TABELA);
+    await m.despachar(PEDIDO);
+    const { emCurso: _emCurso, ...linha } = linhaPerdida('conta-fora-da-execucao', null);
+    expect(m.perdidos()).toEqual([linha]);
+  });
+
+  it('the conta is in the run and names no normal tabela any more ⇒ the WARNING beside the INFO', async () => {
+    const m = mundo(PRECO_ON);
+    seedContaComDeposito(m.db, 'C1', 'documents/depositos/dep-1');
+    seedContaComDeposito(m.db, 'C2', 'documents/depositos/dep-2', TABELA);
+    await m.despachar(PEDIDO);
+    expect(m.perdidos()).toEqual([linhaPerdida('conta-fora-da-execucao', null)]);
+    expect(
+      m.log.linhas.filter((l) => l.msg.includes('conta sem tabela normal')).map((l) => l.meta),
+    ).toEqual([{ execucaoId: RUN_PRECO, seq: 0, contaId: 'C1' }]);
+  });
+
+  it('⚠️ NEAR-MISS: ANOTHER conta of the run names no normal tabela ⇒ no such line', async () => {
+    const m = mundo(PRECO_ON);
+    seedContaComDeposito(m.db, 'C1', 'documents/depositos/dep-1', TABELA);
+    seedContaComDeposito(m.db, 'C2', 'documents/depositos/dep-2');
+    await m.despachar(PEDIDO);
+    expect(m.perdidos()).toEqual([]);
+    expect(m.log.linhas.some((l) => l.msg.includes('conta sem tabela normal'))).toBe(true);
+  });
+
+  it.each<[string, string | null]>([
+    ['no conta left', null],
+    ['the conta outside the run', 'C2'],
+    ['the conta with no normal tabela', 'C1'],
+  ])('⚠️ NEAR-MISS: %s and NO request ⇒ no such line', async (_c, conta) => {
+    const m = mundo(PRECO_ON);
+    if (conta !== null) seedContaComDeposito(m.db, conta, 'documents/depositos/dep-1');
+    await m.despachar(null);
+    expect(m.perdidos()).toEqual([]);
+    expect(m.log.linhas.filter((l) => l.msg.includes('pedido de atualização'))).toEqual([]);
+  });
+
+  it.each<[string, string | null]>([
+    ['no conta left', null],
+    ['the conta outside the run', 'C2'],
+    ['the conta with no normal tabela', 'C1'],
+  ])(
+    '⚠️ NEAR-MISS: %s with the price arm inactive ⇒ still ONE line with that motivo, the inactive arm’s',
+    async (_c, conta) => {
+      const m = mundo(ESTOQUE_ON);
+      if (conta !== null) {
+        seedContaComDeposito(m.db, conta, 'documents/depositos/dep-1');
+        seedCredencial(m.db, conta);
+      }
+      await m.despachar(PEDIDO);
+      expect(m.perdidos()).toEqual([linhaPerdida('preco-inativo', null)]);
+    },
+  );
+});
+
+describe('a run released on the queue’s last attempt', () => {
+  it.each<[string, typeof PEDIDO | null, DocData]>([
+    ['a request ⇒ the ERROR names its conta', PEDIDO, { precoSolicitadoConta: 'C1' }],
+    ['⚠️ NEAR-MISS: no request ⇒ the ERROR as before', null, {}],
+  ])('%s', async (_c, pedido, extra) => {
+    const m = mundo(PRECO_ON);
+    seedContaComDeposito(m.db, 'C1', 'documents/depositos/dep-1', {
+      tabelaNormalOuterRef: 'documents/listaDePrecos/tab-n',
+    });
+    m.db.falharConsulta('produtolojaintegrada', grpc(14, 'UNAVAILABLE'));
+    expect(await m.despachar(pedido, TASK_MAX_ATTEMPTS - 1)).toEqual({
+      kind: 'tentativas-esgotadas',
+    });
+    expect(m.db.ler(CAMINHO_RUN_RECONCILE_LI)).toMatchObject({ seq: 1, emExecucaoAteMs: 0 });
+    expect(m.log.linhas.filter((l) => l.nivel === 'error').map((l) => l.meta)).toEqual([
+      {
+        execucaoId: RUN_PRECO,
+        seq: 0,
+        fase: FASE_RECONCILE_ESTOQUE_LI.erp,
+        motivo: 'tentativas-esgotadas',
+        ...extra,
+      },
+    ]);
   });
 });
 

@@ -39,8 +39,8 @@
  * 4). So a DRAINED conta ends with `drenagem` 1 and no gate weighed, and both its rows stay
  * untouched: a bootstrap's drain never raises nor reopens a divergence of a drained conta. An
  * exempt conta is weighed (`drenagem` 0) and decides both rows here like any night. The run's
- * requested conta, which the gate never weighs, resolves an open divergence row, unless every send
- * it had was dropped (below).
+ * requested conta, which the gate never weighs, resolves an open divergence row, unless it had
+ * something to send and queued none (below).
  *
  * Two rules the operator's routes made necessary (PR 13-g):
  *
@@ -53,10 +53,16 @@
  *    one. `nao-converge` stays undecided. A later finished read raises either again if it still
  *    holds. Never for a run with no request: a nightly's part read can pass the gate on the few
  *    ids it evaluated, and would close a mass divergence it never weighed whole. And a request
- *    that queued NOTHING answers nothing: when every send it had was dropped (the queue refused
- *    them, the enqueue valve was closed, the attempts or the slot ran out: `enfileirados` 0 with
- *    `naoEnfileirados` or `slotEsgotado` above 0), a FINISHED read leaves those same rows as they
- *    were, so the operator's next try still passes the drain. One queued send is an answer.
+ *    that had something to send and queued NOTHING answers nothing: a FINISHED read leaves those
+ *    same rows as they were, so the operator's next try still passes the drain. That is
+ *    `enfileirados` 0 with any way a candidate ends unsent above 0 — the queue refused them, the
+ *    enqueue valve was closed or the attempts ran out (`naoEnfileirados`), the slot ran out
+ *    (`slotEsgotado`), the task's schema refused them (`recusadosFila`), they are outside the
+ *    canary list (`foraDoCanario`), the conta was unavailable at the queue phase
+ *    (`candidatosBloqueados`) — or with the queue phase never started for the conta
+ *    (`filaIniciada` 0: whether it had something to send is unknown). One queued send is an answer:
+ *    under a list canary naming only some of its candidates the rows resolve, and the next nightly
+ *    with no drain raises them again. The non-converging holds are their own row, never this.
  *  - **A drained conta leaves NaoBaixado as it was.** While a drain runs, the lowerings a ticked
  *    request queued may still be waiting: the nightly would count them as refused, and ask the
  *    operator for what is already queued. Accepted cost: a new refused lowering is reported only
@@ -163,11 +169,17 @@ export function casosDoFimPrecoLi(
   const casos: CasoDoFimPrecoLi[] = [];
   const F = CONTADOR_FILA_PRECO_LI;
   const semDrenagem = estado.contador(F.drenagem) === 0;
-  // A request whose sends were ALL dropped answers no row (module header).
+  // A request that had something to send and queued NOTHING answers no row (module header).
   const pedidoSemEnvio =
     pedidoDaConta !== null &&
     estado.contador(F.enfileirados) === 0 &&
-    estado.contador(F.naoEnfileirados) + estado.contador(F.slotEsgotado) > 0;
+    (estado.contador(F.filaIniciada) === 0 ||
+      estado.contador(F.naoEnfileirados) +
+        estado.contador(F.slotEsgotado) +
+        estado.contador(F.recusadosFila) +
+        estado.contador(F.foraDoCanario) +
+        estado.contador(F.candidatosBloqueados) >
+        0);
   const paisConcluido = estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) > 0;
   if (paisConcluido) {
     casos.push({

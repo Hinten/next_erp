@@ -18,8 +18,10 @@
  *     reads. With a price arm able to run, an unreadable cap only keeps stock out of the run (its
  *     ERROR once per run, at the take or where a carried stock arm is dropped).
  *     A task CARRYING an "Atualizar preços" request (a first slice, PR 13-g) that finds the price
- *     arm inactive here, or another run in step 4, drops that request with ONE WARNING
- *     (`pedido-de-preco-perdido`): nothing stores it and nothing retries it.
+ *     arm inactive here, another run in step 4, or its conta outside the run or not priced at the
+ *     take, drops that request with ONE WARNING (`pedido-de-preco-perdido`): nothing stores it and
+ *     nothing retries it. A run in step 4 that serves the SAME request loses nothing: the INFO
+ *     line, with `mesmoPedido`.
  *  4. The run document, and the decision (`execucaoReconcile.ts`): `nada`, `ocupado` (one INFO
  *     line), `adiar` (a retryable throw), `continuacao` (the named successor re-enqueued at 60 s,
  *     nothing else), `revisao` (the re-run asked for again from the stored counters — a depósito
@@ -151,7 +153,9 @@
  *    queue's LAST attempt a failure a retry could have changed — Firestore's, Cloud Tasks', another
  *    dispatch of the same slice — is answered from a FRESH read instead, since no retry follows: a
  *    run still at this `seq` is released with ONE ERROR `tentativas-esgotadas` (the next night
- *    starts over: no store phase ever runs on a half-built snapshot); a run ONE `seq` ahead is
+ *    starts over: no store phase ever runs on a half-built snapshot — but no later run takes over
+ *    an "Atualizar preços" request, so every last-attempt release of a run that carries one names
+ *    its conta, `precoSolicitadoConta`); a run ONE `seq` ahead is
  *    handed off — with this slice's own delay when the stored document holds ITS end-of-slice
  *    patch, else as a courtesy at the conservative 60 s (that hand-off failing transiently releases
  *    it, ONE ERROR `tentativas-esgotadas`); a run this slice already RELEASED asks again for the
@@ -314,6 +318,19 @@ export const MOTIVO_DOCUMENTO_PRECO_EXCEDIDO_LI = 'documento-preco-excedido';
 
 /** The conta counter of that drop, beside `armaFalhou`. */
 export const CONTADOR_DOCUMENTO_PRECO_EXCEDIDO_LI = 'documentoExcedido';
+
+/** The motivo of every line that says an "Atualizar preços" request was lost. */
+const MOTIVO_PEDIDO_DE_PRECO_PERDIDO_LI = 'pedido-de-preco-perdido';
+
+/** Why it was lost (`preco/README.md`, "A lost request"). */
+const CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI = {
+  /** Another run holds the lease, and it does not serve this request. */
+  outraExecucao: 'outra-execucao',
+  /** The price arm is inactive here: its valve is off, or its setting does not read. */
+  precoInativo: 'preco-inativo',
+  /** At the take the run does not hold the conta, or the conta names no normal tabela. */
+  contaForaDaExecucao: 'conta-fora-da-execucao',
+} as const;
 
 /** Takes of the lease lost to a concurrent writer before {@link LiReconcileEstoqueConcorrenteError}. */
 const MAX_TENTATIVAS_ASSUMIR_LI = 3;
@@ -546,7 +563,11 @@ async function precoDaTomadaLi(
   };
 }
 
-/** The take's price lines (module header of the price arm), once the take LANDED. */
+/**
+ * The take's price lines (module header of the price arm), once the take LANDED. A requested conta
+ * the run does not price is a lost request — said so only with the price arm active: an inactive
+ * one already wrote that line.
+ */
 function registrarTomadaDePrecoLi(
   deps: DepsReconcileEstoqueLi,
   tarefa: TarefaReconcileEstoqueLi,
@@ -560,6 +581,12 @@ function registrarTomadaDePrecoLi(
     deps.logger.warn(`${TAG_PRECO} pedido de atualização para conta fora da execução — ignorado`, {
       ...ids,
       contaId: pedido.contaId,
+      ...(armas.preco.ativa
+        ? {
+            motivo: MOTIVO_PEDIDO_DE_PRECO_PERDIDO_LI,
+            causa: CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.contaForaDaExecucao,
+          }
+        : {}),
     });
   }
   if (!armas.preco.ativa || preco === null) return;
@@ -577,6 +604,14 @@ function registrarTomadaDePrecoLi(
         ...ids,
         contaId: raiz.contaId,
       });
+      if (pedido?.contaId === raiz.contaId) {
+        registrarPedidoDePrecoPerdidoLi(
+          deps,
+          tarefa,
+          CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.contaForaDaExecucao,
+          null,
+        );
+      }
     }
   }
   for (const raiz of preco.raizes) {
@@ -598,14 +633,14 @@ interface RastroDoSliceLi {
 }
 
 /**
- * ONE WARNING: a first slice carrying an "Atualizar preços" request that this dispatch cannot
- * honour — another run holds the lease, or the price arm is inactive here. Without a request it
- * writes nothing and answers `false`, so every other slice logs exactly what it did.
+ * ONE WARNING: a first slice carrying an "Atualizar preços" request that no run will serve
+ * ({@link CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI}). Without a request it writes nothing and answers
+ * `false`, so every other slice logs exactly what it did.
  */
 function registrarPedidoDePrecoPerdidoLi(
   deps: Pick<DepsReconcileEstoqueLi, 'logger'>,
   tarefa: TarefaReconcileEstoqueLi,
-  causa: 'outra-execucao' | 'preco-inativo',
+  causa: (typeof CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI)[keyof typeof CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI],
   emCurso: string | null,
 ): boolean {
   const pedido = tarefa.precoSolicitado ?? null;
@@ -616,12 +651,35 @@ function registrarPedidoDePrecoPerdidoLi(
       execucaoId: tarefa.execucaoId,
       seq: tarefa.seq,
       contaId: pedido.contaId,
-      motivo: 'pedido-de-preco-perdido',
+      motivo: MOTIVO_PEDIDO_DE_PRECO_PERDIDO_LI,
       causa,
       emCurso,
     },
   );
   return true;
+}
+
+/**
+ * Whether the run holding the lease SERVES this task's "Atualizar preços" request: it carries the
+ * same one (the conta AND the lowering choice), still carries the price arm, and holds the conta.
+ * Two clicks in different minutes, the first slice still waiting behind another task of the reads
+ * queue: the second click's route read a free lease, so the run that took it since began after that
+ * click, and serves it whole.
+ */
+function runServeOPedidoDePrecoLi(
+  run: ReconcileEstoqueLojaIntegrada | null,
+  tarefa: TarefaReconcileEstoqueLi,
+): boolean {
+  const pedido = tarefa.precoSolicitado ?? null;
+  if (run === null || pedido === null) return false;
+  const doRun = precoSolicitadoDoRunLi(run);
+  return (
+    doRun !== null &&
+    doRun.contaId === pedido.contaId &&
+    doRun.permitirBaixar === pedido.permitirBaixar &&
+    armasDoRunLi(run.contadores).preco &&
+    run.contas.includes(pedido.contaId)
+  );
 }
 
 /**
@@ -647,7 +705,14 @@ export async function despacharReconcileEstoqueLi(
     registrarValvulaLi(armas.preco.valvula, { conta: null });
   }
   // A request this slice's price arm cannot honour is lost, whatever the stock arm does below.
-  if (!armas.preco.ativa) registrarPedidoDePrecoPerdidoLi(deps, tarefa, 'preco-inativo', null);
+  if (!armas.preco.ativa) {
+    registrarPedidoDePrecoPerdidoLi(
+      deps,
+      tarefa,
+      CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.precoInativo,
+      null,
+    );
+  }
   if (valvula.modo === MODO_LI.off && armas.preco.valvula.modo === MODO_LI.off) {
     return { kind: 'desligado' };
   }
@@ -688,11 +753,22 @@ export async function despacharReconcileEstoqueLi(
       case 'ocupado': {
         const emCurso = lido.run?.execucaoId ?? null;
         // With the price arm inactive the request was already said lost, above.
+        const mesmoPedido = armas.preco.ativa && runServeOPedidoDePrecoLi(lido.run, tarefa);
         const perdido =
           armas.preco.ativa &&
-          registrarPedidoDePrecoPerdidoLi(deps, tarefa, 'outra-execucao', emCurso);
+          !mesmoPedido &&
+          registrarPedidoDePrecoPerdidoLi(
+            deps,
+            tarefa,
+            CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.outraExecucao,
+            emCurso,
+          );
         if (!perdido) {
-          deps.logger.info(`${TAG} outra execução em curso — esta não começa`, { ...ids, emCurso });
+          deps.logger.info(`${TAG} outra execução em curso — esta não começa`, {
+            ...ids,
+            emCurso,
+            ...(mesmoPedido ? { mesmoPedido: true } : {}),
+          });
         }
         return { kind: 'ocupado' };
       }
@@ -758,6 +834,14 @@ export async function despacharReconcileEstoqueLi(
         }
         if (raizes.length === 0) {
           deps.logger.info(`${TAG} nenhuma conta com depósito — execução encerrada`, ids);
+          if (armas.preco.ativa) {
+            registrarPedidoDePrecoPerdidoLi(
+              deps,
+              tarefa,
+              CAUSA_PEDIDO_DE_PRECO_PERDIDO_LI.contaForaDaExecucao,
+              null,
+            );
+          }
           return { kind: 'sem-contas' };
         }
         estado = tomada.estado;
@@ -825,10 +909,11 @@ async function liberarAntesDeFalharLi(
 /**
  * A release on the queue's LAST attempt (module header, "Failures"), of `relido`'s run when it is
  * still this task's at `seq` with the lease held. Only once the release LANDED: ONE ERROR (`linha`,
- * `meta`), then the re-run its counters name (`pedirRevisaoLi`: a depósito one first, else a
- * `retabela`) — after, so the re-run's first slice never meets this lease. `false` when the run is
- * not this task's at `seq`, or another dispatch won the release (`parar`): nothing released, logged
- * or asked.
+ * `meta`, and the conta of the run's "Atualizar preços" request when it carries one: no later run
+ * takes that request over), then the re-run its counters name (`pedirRevisaoLi`: a depósito one
+ * first, else a `retabela`) — after, so the re-run's first slice never meets this lease. `false`
+ * when the run is not this task's at `seq`, or another dispatch won the release (`parar`): nothing
+ * released, logged or asked.
  */
 async function soltarNaUltimaTentativaLi(
   db: Firestore,
@@ -856,10 +941,12 @@ async function soltarNaUltimaTentativaLi(
     runEsperado: relido.dados,
   };
   if (!(await liberar(db, estado, seq))) return false;
+  const pedido = precoSolicitadoDoRunLi(run);
   deps.logger.error(`${TAG} ${linha}`, {
     execucaoId: tarefa.execucaoId,
     seq,
     fase: run.fase,
+    ...(pedido === null ? {} : { precoSolicitadoConta: pedido.contaId }),
     ...meta,
   });
   await pedirRevisaoLi(run.contadores, tarefa, deps);

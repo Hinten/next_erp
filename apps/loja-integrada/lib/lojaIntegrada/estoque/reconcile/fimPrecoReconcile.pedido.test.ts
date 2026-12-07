@@ -1,8 +1,8 @@
 /**
  * `fimPrecoReconcile.ts`, the two rules the operator's price routes made necessary (master plan
  * step 13, PR 13-g): a run's own "Atualizar preços" request answers the rows that asked for it even
- * after an unfinished store read (never when every send it had was dropped), and a drained conta
- * leaves the refused-lowering row as it was.
+ * after an unfinished store read (never when it had something to send and queued none), and a
+ * drained conta leaves the refused-lowering row as it was.
  * Every near-miss compares the open row whole. Against `testing/fakeDb.ts` and the real aviso
  * writer; invented ids.
  */
@@ -21,6 +21,8 @@ import { carregarEstadosPrecoLi } from './estadoPrecoReconcile';
 import { FimPrecoReconcileLi, casosDoFimPrecoLi } from './fimPrecoReconcile';
 
 const LIGADO = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
+/** A canary list that names ONE store id of the conta: its avisos are live. */
+const LISTA = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: 'C1:10' };
 
 const DIVERGENCIA = `avisos/${chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoParado, conta: 'C1', entidade: 'divergencia-em-massa' })}`;
 const NAO_CONVERGE = `avisos/${chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoParado, conta: 'C1', entidade: 'nao-converge' })}`;
@@ -168,43 +170,82 @@ describe('a request answers the rows that asked for it, even after an unfinished
   });
 });
 
-describe('a request whose sends were ALL dropped answers no row, its read finished', () => {
+describe('a request that had something to send and queued NOTHING answers no row, its read finished', () => {
   const COMPLETA = { paisConcluido: 1, leituraCompleta: 1, filaIniciada: 1 };
   const MARCADO = { contaId: 'C1', permitirBaixar: true };
   const SEM_MARCAR = { contaId: 'C1', permitirBaixar: false };
 
-  it.each<[string, Record<string, number>]>([
-    ['`naoEnfileirados`', { naoEnfileirados: 5 }],
-    ['`slotEsgotado`', { slotEsgotado: 5 }],
+  it.each<[string, Record<string, string>]>([
+    ['naoEnfileirados', LIGADO],
+    ['slotEsgotado', LIGADO],
+    ['recusadosFila', LIGADO],
+    ['candidatosBloqueados', LIGADO],
+    ['foraDoCanario', LISTA],
   ])(
-    'nothing queued and 5 %s: ticked leaves the mass divergence AND the refused lowerings open',
-    async (_c, perdidos) => {
-      const db = mundo({ ...COMPLETA, enfileirados: 0, ...perdidos });
-      await fim(db, MARCADO);
-      expect(resolvidas(db)).toEqual([NAO_CONVERGE]);
+    'nothing queued and 5 `%s`: ticked leaves the mass divergence AND the refused lowerings open, unticked the first alone',
+    async (contador, ambiente) => {
+      const contadores = { ...COMPLETA, enfileirados: 0, [contador]: 5 };
+      const marcado = mundo(contadores);
+      await fim(marcado, MARCADO, ambiente);
+      expect(resolvidas(marcado)).toEqual([NAO_CONVERGE]);
+      // The refused lowerings are still an unticked run's own count.
+      const semMarcar = mundo(contadores);
+      await fim(semMarcar, SEM_MARCAR, ambiente);
+      expect(resolvidas(semMarcar)).toEqual([NAO_CONVERGE, NAO_BAIXADO]);
     },
   );
 
-  it('unticked leaves the mass divergence open alone: the refused lowerings are still its count', async () => {
-    const db = mundo({ ...COMPLETA, enfileirados: 0, naoEnfileirados: 5 });
-    await fim(db, SEM_MARCAR);
-    expect(resolvidas(db)).toEqual([NAO_CONVERGE, NAO_BAIXADO]);
-  });
-
-  it.each<[string, Record<string, number>, Pedido | null]>([
-    ['one send queued and 5 dropped', { enfileirados: 1, naoEnfileirados: 5 }, MARCADO],
-    ['nothing to send: the store already matches', { enfileirados: 0 }, MARCADO],
-    ['the same drops in a run with no request', { enfileirados: 0, naoEnfileirados: 5 }, null],
+  it.each<[string, Record<string, number>, Pedido | null, Record<string, string>]>([
+    ['one send queued and 5 dropped', { enfileirados: 1, naoEnfileirados: 5 }, MARCADO, LIGADO],
+    [
+      'one listed send queued and 5 outside the canary',
+      { enfileirados: 1, foraDoCanario: 5 },
+      MARCADO,
+      LISTA,
+    ],
+    ['nothing to send: the store already matches', { enfileirados: 0 }, MARCADO, LIGADO],
+    [
+      'the same drops in a run with no request',
+      { enfileirados: 0, naoEnfileirados: 5 },
+      null,
+      LIGADO,
+    ],
+    [
+      'nothing queued and 5 outside the canary in a run with no request',
+      { enfileirados: 0, foraDoCanario: 5 },
+      null,
+      LISTA,
+    ],
     [
       'the same drops, the request naming ANOTHER conta',
       { enfileirados: 0, slotEsgotado: 5 },
       { contaId: 'C2', permitirBaixar: true },
+      LIGADO,
     ],
-  ])('⚠️ NEAR-MISS: %s ⇒ the three rows resolve', async (_c, contadores, pedido) => {
+  ])('⚠️ NEAR-MISS: %s ⇒ the three rows resolve', async (_c, contadores, pedido, ambiente) => {
     const db = mundo({ ...COMPLETA, ...contadores });
-    await fim(db, pedido);
+    await fim(db, pedido, ambiente);
     expect(resolvidas(db)).toEqual(LINHAS);
   });
+
+  it('the queue phase never started (`filaIniciada` 0): ticked leaves every row open', async () => {
+    const db = mundo({ ...COMPLETA, filaIniciada: 0 });
+    await fim(db, MARCADO);
+    expect(resolvidas(db)).toEqual([]);
+  });
+
+  it.each<[string, Pedido | null]>([
+    ['an unticked request', SEM_MARCAR],
+    ['no request', null],
+    ['a ticked request naming ANOTHER conta', { contaId: 'C2', permitirBaixar: true }],
+  ])(
+    '⚠️ NEAR-MISS: the same with %s ⇒ the refused lowerings are decided by their count',
+    async (_c, pedido) => {
+      const db = mundo({ ...COMPLETA, filaIniciada: 0 });
+      await fim(db, pedido);
+      expect(resolvidas(db)).toEqual([NAO_BAIXADO]);
+    },
+  );
 });
 
 describe('a drained conta leaves the refused-lowering row as it was', () => {
