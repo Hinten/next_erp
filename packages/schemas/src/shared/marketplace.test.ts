@@ -310,7 +310,7 @@ const CAMPOS_SUPORTE = [
 ] as const satisfies ReadonlyArray<keyof MarketplaceCapabilities>;
 
 describe('MARKETPLACE_TIPO_CAPS — structural rules', () => {
-  it('covers exactly the six marketplace tipos', () => {
+  it('covers every marketplace tipo', () => {
     expect(
       Object.keys(MARKETPLACE_TIPO_CAPS)
         .map(Number)
@@ -323,6 +323,7 @@ describe('MARKETPLACE_TIPO_CAPS — structural rules', () => {
         INTEGRACAO_TIPO.magalu,
         INTEGRACAO_TIPO.shopee,
         INTEGRACAO_TIPO.amazon,
+        INTEGRACAO_TIPO.tiktok,
       ].sort((a, b) => a - b),
     );
   });

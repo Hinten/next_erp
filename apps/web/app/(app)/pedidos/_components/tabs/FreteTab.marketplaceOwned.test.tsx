@@ -388,7 +388,7 @@ describe('FreteTab — marketplace ownership is read off the BLOCK too (#1515)',
     );
   });
 
-  it.each([INTEGRACAO_FRETE.amazon, INTEGRACAO_FRETE.magalu])(
+  it.each([INTEGRACAO_FRETE.amazon, INTEGRACAO_FRETE.magalu, INTEGRACAO_FRETE.tiktok])(
     'shows the stored deadline as read-only for %s',
     (tipo) => {
       renderTab(freteWith({ externalOptionIntegracao: tipo, prazoDespacho: PRAZO_DESPACHO_US }));

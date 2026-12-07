@@ -90,6 +90,7 @@ const NAV: NavEntry[] = [
       { href: '/canais/magalu', label: 'Magalu' },
       { href: '/canais/mercado-livre', label: 'Mercado Livre' },
       { href: '/canais/shopee', label: 'Shopee' },
+      { href: '/canais/tiktok', label: 'TikTok Shop', perm: PERM.integracao.read },
       { href: '/canais/whatsapp', label: 'WhatsApp' },
       // The WhatsApp chat INBOX moved into the unified `/chat` inbox (PR-C2,
       // supersedes #528's separate `/whatsapp` entry); `/canais/whatsapp` above

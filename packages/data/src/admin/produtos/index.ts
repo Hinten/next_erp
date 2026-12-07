@@ -24,6 +24,7 @@
  */
 export {
   resolverProdutoPorSku,
+  resolverProdutoPorSkuExato,
   unidadeVendavelDaRaiz,
   type RaizResolvida,
   type ResolvedProdutoPorSku,
