@@ -71,8 +71,8 @@ export const RITMO_LEITURA_LI_MS = 2_000;
  * run that meets one throws and its retry re-derives everything from a fresh
  * read — but neither queue keeps a failure store, so a task whose every attempt
  * meets a 429 or a 5xx is dropped: for stock, the next event of the produto or
- * the daily reconcile re-covers it; for price, today only the next event of the
- * produto (the price sync's nightly read lands in a later PR of step 13).
+ * the daily reconcile re-covers it; for price, the next event of the produto,
+ * the reconcile's price arm or the operator's push does.
  */
 export const RITMO_ESCRITA_LI_MS = 2_000;
 

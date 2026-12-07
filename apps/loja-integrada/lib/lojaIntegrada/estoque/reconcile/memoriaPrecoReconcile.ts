@@ -53,8 +53,9 @@
  * that night, so the runs are not consecutive). ⚠️ A drained run is not only a night's: a same-day
  * RE-RUN meets the nightly's own sends still ahead on `slot-preco` — the depósito re-run the release
  * enqueues at once, a depósito-arm run, a tabela-arm or `retabela` run, an "Atualizar preços" run
- * once its route lands — and drains (a conta re-pointed since its previous end is not drained, PR
- * 13-f4: `filaPrecoReconcile.ts`, step 4, and its memory reads as empty, above). The nightly DID
+ * for every conta but its own — and drains (a conta re-pointed since its previous end is not
+ * drained, PR 13-f4: `filaPrecoReconcile.ts`, step 4, and its memory reads as empty, above). The
+ * nightly DID
  * send, and the candidates it sent are candidates again (the store has not changed yet), but the
  * re-run holds none pending, so it drops their rows: the next nightly counts
  * `n: 1` again, consecutive with the one that sent, and a key is never held while such re-runs

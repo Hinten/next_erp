@@ -113,9 +113,10 @@ async function despachar(
  * trigger and each import slice's named continuation too, and the reconcile's
  * first slices — the nightly schedule, the conta trigger's depósito-change and
  * (PR 13-f4) tabela arms, a release's depósito or tabela re-run and, from the
- * App Hosting backend (`lib/firebase/filasLi.ts`, PR 12-h), the operator's
- * reconcile route — and each of its slices' named continuation; the inbound
- * webhook will from step 4.
+ * App Hosting backend (`lib/firebase/filasLi.ts`), the operator's reconcile
+ * route (PR 12-h) and "Atualizar preços" (PR 13-g, its first slice carrying the
+ * request) — and each of its slices' named continuation; the inbound webhook
+ * will from step 4.
  *
  * ⚠️ The export name IS the deployed function AND queue name, and it must equal
  * `FILA_LEITURA_LI` — the producer targets that string. `index.ts` asserts the

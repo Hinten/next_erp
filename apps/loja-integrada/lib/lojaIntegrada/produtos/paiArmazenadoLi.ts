@@ -1,8 +1,8 @@
 /**
  * ONE rule, read by the product import (`importacao/familiaNova.ts`, `importacao/filhoNovo.ts`)
- * and the manual stock push (`estoque/envioManualEstoqueLi.ts`): what a stored `paiId` says about
- * a produto's family. A leaf that imports nothing, so the push route's closure never reaches the
- * import machinery to share it.
+ * and the manual pushes' engine (`produtos/envioManualLi.ts`): what a stored `paiId` says about a
+ * produto's family. A leaf that imports nothing, so a push route's closure never reaches the import
+ * machinery to share it.
  */
 
 /**

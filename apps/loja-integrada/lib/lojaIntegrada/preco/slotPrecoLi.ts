@@ -12,8 +12,9 @@
  * (at most three attempts, then `LiSlotEstoqueEmConflitoError`), a write that landed and lost only
  * its reply recognised. Its floor, its 29-day schedule limit and its 12 h horizon cut are the stock
  * slot's constants. Its ONLY writer today is the reconcile's price queue phase
- * (`estoque/reconcile/filaPrecoReconcile.ts`: the nightly runs, and the "Atualizar preços" ones once
- * their route lands), one reservation per batch. Event sends (the trigger, a `deriva` follow-up) are never slotted.
+ * (`estoque/reconcile/filaPrecoReconcile.ts`: the nightly runs and the "Atualizar preços" ones),
+ * one reservation per batch. The other sends (the trigger's, a `deriva` follow-up, the operator's
+ * push) are never slotted.
  *
  * ## The interval
  *
@@ -28,7 +29,8 @@
  *
  * A stored instant in the future means a bulk price drain is under way: the nightly queue phase
  * reads it once per run ({@link lerSlotPrecoLi}) and, while it lasts, enqueues no nightly price
- * but for a conta re-pointed since its previous price end (PR 13-f4, `filaPrecoReconcile.ts`).
+ * but for a conta re-pointed since its previous price end (PR 13-f4, `filaPrecoReconcile.ts`). The
+ * "Atualizar preços" route reads it too (`atualizacaoPrecoLi.ts`, PR 13-g).
  *
  * Next-free, `db` a parameter. No transaction (the inventory guard greps for the API's name, so it
  * is never written here).
