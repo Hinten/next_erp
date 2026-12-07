@@ -43,6 +43,10 @@ export const ROTULO_ATUALIZAR_PRECOS_LI = 'Atualizar preços na loja';
 /** The lowering opt-in, OFF on every open. */
 export const ROTULO_PERMITIR_BAIXAR_LI = 'Permitir baixar preços';
 
+/** Under the opt-in. */
+export const DESCRICAO_PERMITIR_BAIXAR_LI =
+  'Vale só para este pedido. Com ela, um preço maior na loja pode ser baixado para o do ERP.';
+
 /** Shown while the opt-in is ticked. */
 export const AVISO_PEDIDO_PODE_BAIXAR_LI = 'Este pedido pode baixar preços na loja.';
 
