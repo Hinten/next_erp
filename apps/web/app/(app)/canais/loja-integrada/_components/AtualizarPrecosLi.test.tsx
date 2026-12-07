@@ -42,6 +42,8 @@ vi.mock('@/lib/marketplace/preco/registry', async (importActual) => ({
 }));
 
 const { AtualizarPrecosLi, NotaRecalculoPrecosLi } = await import('./AtualizarPrecosLi');
+const { DESCRICAO_PERMITIR_BAIXAR_LI, PARAGRAFOS_ATUALIZACAO_PRECO_LI } =
+  await import('@/lib/loja-integrada/atualizacaoPreco');
 const {
   LojaIntegradaClientHttpError,
   LojaIntegradaClientNetworkError,
@@ -153,11 +155,23 @@ describe('AtualizarPrecosLi — who sees it', () => {
       </MantineTestProvider>,
     );
     expect(botaoDaPagina()).toBeTruthy();
-    expect(screen.getByText(/^Recalcular altera só os preços do ERP\./)).toBeTruthy();
+    // It never says that recalculating stays in the ERP: the price trigger sends what changed.
+    const nota = screen.getByText(/^Ao recalcular preços, /).textContent;
+    expect(nota).toContain('também vão para a Loja Integrada, inclusive os que baixarem, quando o');
+    expect(nota).not.toMatch(/só os preços do ERP/);
   });
 });
 
 describe('AtualizarPrecosLi — the consent to lower', () => {
+  it('⭐ the dialog shows every paragraph and the option’s own line before anything is asked', () => {
+    render(arvore());
+    abrir();
+    expect(PARAGRAFOS_ATUALIZACAO_PRECO_LI.length).toBeGreaterThan(0);
+    for (const frase of [...PARAGRAFOS_ATUALIZACAO_PRECO_LI, DESCRICAO_PERMITIR_BAIXAR_LI]) {
+      expect(screen.getByText(frase)).toBeTruthy();
+    }
+  });
+
   it('⭐ is off by default, and the request says so', async () => {
     const atualizar = comAtualizar(() => Promise.resolve(resposta()));
     render(arvore());
@@ -269,6 +283,7 @@ describe('AtualizarPrecosLi — while the request is in flight', () => {
     expect(baseElement.querySelector('.mantine-Modal-close')).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Voltar' }).disabled).toBe(true);
     expect(opcaoBaixar().disabled).toBe(true);
+    expect(confirmar().hasAttribute('data-loading')).toBe(true);
 
     await act(async () => {
       espera.resolver(resposta());

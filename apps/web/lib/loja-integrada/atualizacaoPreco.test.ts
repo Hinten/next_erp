@@ -18,6 +18,7 @@ const {
 } = await import('./client');
 const { MENSAGEM_SESSAO_NAO_CONFIRMADA_LI, MENSAGEM_SESSAO_RECUSADA_LI } = await import('./erros');
 const {
+  DESCRICAO_PERMITIR_BAIXAR_LI,
   MENSAGEM_BACKEND_SEM_ATUALIZACAO_PRECO_LI,
   PARAGRAFOS_ATUALIZACAO_PRECO_LI,
   descreverFalhaAtualizacaoPrecoLi,
@@ -102,6 +103,10 @@ describe('the dialog’s paragraphs', () => {
     ['the SAVED tabelas are used', 'alterações ainda não salvas não contam'],
     ['a re-point already starts a run', 'Trocar a tabela já inicia uma conferência: espere ela'],
     ['nothing is lowered by default', 'Este pedido não baixa nenhum preço, a menos que você'],
+    [
+      'a new or smaller promotion counts as a lowering',
+      'por um preço menor ou por uma promoção nova ou menor do ERP, fica como está',
+    ],
     ['a hand-set price may be replaced', 'alterados à mão no painel da Loja Integrada podem ser'],
     ['the store’s custo stays', 'O custo que está na loja é mantido.'],
     [
@@ -112,6 +117,13 @@ describe('the dialog’s paragraphs', () => {
     ['a repeat may be refused meanwhile', 'um novo pedido pode ser recusado até eles terminarem'],
   ])('say that %s', (_fato, frase) => {
     expect(texto).toContain(frase);
+  });
+
+  it('the option’s own line names both things it allows, for this request alone', () => {
+    expect(DESCRICAO_PERMITIR_BAIXAR_LI).toBe(
+      'Se marcada, vale só para este pedido: um preço maior na loja pode ser baixado para o do ERP, ' +
+        'e promoções novas ou menores do ERP podem ser enviadas.',
+    );
   });
 
   it('promise no outcome and name no number', () => {

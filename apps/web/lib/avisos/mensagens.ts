@@ -255,7 +255,8 @@ const FRASE_MOTIVO_PRECO_PARADO_LI: Record<MotivoPrecoParadoLi, string> = {
     'o preço deles na Loja Integrada difere do ERP em mais produtos do que a conferência diária ' +
     'envia numa noite por segurança, por isso ela não enviou o preço de nenhum produto desta ' +
     'loja; confira as tabelas de preço da conta e use "Atualizar preços na loja" na tela da ' +
-    'conta para enviar os preços desta loja',
+    'conta para enviar os preços desta loja (a conferência desse pedido também encerra este ' +
+    'aviso, ao colocar os preços na fila de envios)',
   [MOTIVO_PRECO_PARADO_LI.naoConverge]:
     'o ERP enviou o preço deles nas duas últimas conferências e a Loja Integrada continua ' +
     'mostrando outro valor, por isso eles não são enviados de novo até o preço mudar no ERP ou ' +
@@ -1294,7 +1295,9 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
         '. A conferência diária nunca baixa um preço sozinha, então a loja continua com o preço ' +
         `que já tinha.${fraseAmostra(params)} Para enviar, use "Atualizar preços na loja" na ` +
         'tela da conta com "permitir baixar preços", ou envie esses produtos pela tela de ' +
-        'produtos; o aviso se encerra quando a conferência diária não encontrar mais nenhum.'
+        'produtos; o aviso se encerra quando a conferência pedida na tela da conta colocar esses ' +
+        'preços na fila de envios, ou quando a conferência diária não encontrar mais nenhum ' +
+        '(enquanto houver uma fila grande de envios de preço, ela não reavalia este aviso).'
       );
     },
   },

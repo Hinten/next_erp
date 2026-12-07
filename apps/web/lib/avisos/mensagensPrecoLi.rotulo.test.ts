@@ -44,12 +44,29 @@ describe('the avisos that name "Atualizar preços na loja"', () => {
     expect(`${massa} ${naoBaixado}`).not.toContain('de uma vez');
   });
 
-  it('NEAR MISS — the non-converging aviso sends nobody to the action: it would not help', () => {
+  it('both say the requested run closes them, once the prices are on the queue', () => {
+    expect(massa).toContain(
+      '(a conferência desse pedido também encerra este aviso, ao colocar os preços na fila de envios)',
+    );
+    expect(naoBaixado).toContain(
+      'quando a conferência pedida na tela da conta colocar esses preços na fila de envios, ou ' +
+        'quando a conferência diária não encontrar mais nenhum',
+    );
+  });
+
+  it('the lowering one says the daily run leaves it alone while a long queue drains', () => {
+    expect(naoBaixado).toContain(
+      '(enquanto houver uma fila grande de envios de preço, ela não reavalia este aviso)',
+    );
+  });
+
+  it('NEAR MISS — the non-converging aviso sends nobody to the action: it would not help, nor close it', () => {
     const naoConverge = MENSAGENS_POR_TIPO[TIPO_AVISO.lojaIntegradaPrecoParado].corpo({
       loja: 'Conta A',
       produtos: 2,
       motivo: MOTIVO_PRECO_PARADO_LI.naoConverge,
     });
     expect(naoConverge).not.toContain('Atualizar preços');
+    expect(naoConverge).not.toContain('fila de envios');
   });
 });

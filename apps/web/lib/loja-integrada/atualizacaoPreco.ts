@@ -45,7 +45,8 @@ export const ROTULO_PERMITIR_BAIXAR_LI = 'Permitir baixar preços';
 
 /** Under the opt-in. */
 export const DESCRICAO_PERMITIR_BAIXAR_LI =
-  'Se marcada, vale só para este pedido: um preço maior na loja pode ser baixado para o do ERP.';
+  'Se marcada, vale só para este pedido: um preço maior na loja pode ser baixado para o do ERP, e ' +
+  'promoções novas ou menores do ERP podem ser enviadas.';
 
 /** Shown while the opt-in is ticked. */
 export const AVISO_PEDIDO_PODE_BAIXAR_LI = 'Este pedido pode baixar preços na loja.';
@@ -55,8 +56,10 @@ export const PARAGRAFOS_ATUALIZACAO_PRECO_LI: readonly string[] = [
   'O ERP confere os preços desta conta com a loja e envia os que estão diferentes, pelas tabelas ' +
     'de preço salvas na conta (alterações ainda não salvas não contam). Trocar a tabela já inicia ' +
     'uma conferência: espere ela terminar antes de pedir aqui.',
-  'Este pedido não baixa nenhum preço, a menos que você marque a opção abaixo. Sem ela, um preço ' +
-    'maior na loja fica como está.',
+  // By outcome, per produto: a NEW promotion that leaves the buyer's price no lower is sent anyway.
+  'Este pedido não baixa nenhum preço, a menos que você marque a opção abaixo. Sem ela, um produto ' +
+    'que ficaria mais barato na loja, por um preço menor ou por uma promoção nova ou menor do ERP, ' +
+    'fica como está.',
   // "podem": without the opt-in a hand-set LOWER price is raised and a higher one is kept.
   'Um preço ou uma promoção alterados à mão no painel da Loja Integrada podem ser substituídos ' +
     'pelos do ERP. O custo que está na loja é mantido.',
@@ -66,10 +69,16 @@ export const PARAGRAFOS_ATUALIZACAO_PRECO_LI: readonly string[] = [
     'novo pedido pode ser recusado até eles terminarem.',
 ];
 
-/** The note beside "Recalcular preços", which changes the ERP's prices only. */
+/**
+ * The note under the page's header, about "Recalcular preços". ⚠️ A recalculation writes the ERP's
+ * prices, and the price trigger sends each one that changed, LOWER ones included: no option of this
+ * action holds them back. "quando o envio… está ligado": the buttons go live before the price valve
+ * does. It stands alone: a reader may not see the "Recalcular preços" button.
+ */
 export const NOTA_RECALCULO_PRECOS_LI =
-  'Recalcular altera só os preços do ERP. Na Loja Integrada os envios saem um de cada vez, então ' +
-  'uma mudança no catálogo inteiro pode demorar bastante para aparecer na loja.';
+  'Ao recalcular preços, os que mudarem também vão para a Loja Integrada, inclusive os que ' +
+  'baixarem, quando o envio de preços está ligado. Os envios saem um de cada vez, então uma mudança ' +
+  'no catálogo inteiro pode demorar bastante para aparecer na loja.';
 
 /**
  * The outcome is UNKNOWN. The SAME choice is safe to repeat: in the same minute it

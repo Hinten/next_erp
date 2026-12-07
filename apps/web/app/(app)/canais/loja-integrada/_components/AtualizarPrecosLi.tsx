@@ -56,7 +56,7 @@ export function AtualizarPrecosLi({ integracaoId }: { integracaoId: string }) {
   return <AcaoAtualizarPrecosLi integracaoId={integracaoId} />;
 }
 
-/** One line under the header: "Recalcular preços" changes the ERP, and the store follows slowly. */
+/** One line under the header: what "Recalcular preços" changes reaches the store too, slowly. */
 export function NotaRecalculoPrecosLi() {
   if (!canalEnviaPreco()) return null;
   return (

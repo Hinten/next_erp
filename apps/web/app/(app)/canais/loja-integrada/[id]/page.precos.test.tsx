@@ -98,7 +98,7 @@ it('⭐ conta A to conta B with a request in flight: closed, A’s answer never 
     });
 
   const view = render(arvore());
-  expect(screen.getByText(/^Recalcular altera só os preços do ERP\./)).toBeTruthy();
+  expect(screen.getByText(/^Ao recalcular preços, /)).toBeTruthy();
   abrir();
   fireEvent.click(opcaoBaixar());
   fireEvent.click(confirmar());
