@@ -56,12 +56,12 @@ const CONTA_B = 'conta-falsa-b';
 const TITULO = 'Atualizar preços na loja';
 const CONFIRMAR = 'Atualizar preços';
 const BAIXAR = 'Permitir baixar preços';
-const PODE_BAIXAR = 'Este pedido pode baixar preços na loja.';
+const PODE_BAIXAR = 'Esta atualização pode baixar preços na loja.';
 const FRASE_202 = 'Frase do backend: pedido na fila.';
 /** Written out, never imported: the copy must not go back to a bare "repeating is safe". */
 const INCERTA =
-  'Não foi possível confirmar o pedido: ele pode ter sido enfileirado. Repetir com a mesma opção ' +
-  'é seguro; se você trocar a opção, o primeiro pedido ainda pode valer.';
+  'Não foi possível confirmar a atualização: ela pode ter entrado na fila. Repetir com a mesma ' +
+  'opção é seguro; se você trocar a opção, a primeira atualização ainda pode valer.';
 
 type Atualizar = (
   integracaoId: string,

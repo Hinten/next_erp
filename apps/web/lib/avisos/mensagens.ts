@@ -255,7 +255,7 @@ const FRASE_MOTIVO_PRECO_PARADO_LI: Record<MotivoPrecoParadoLi, string> = {
     'o preço deles na Loja Integrada difere do ERP em mais produtos do que a conferência diária ' +
     'envia numa noite por segurança, por isso ela não enviou o preço de nenhum produto desta ' +
     'loja; confira as tabelas de preço da conta e use "Atualizar preços na loja" na tela da ' +
-    'conta para enviar os preços desta loja (a conferência desse pedido também encerra este ' +
+    'conta para enviar os preços desta loja (a conferência iniciada ali também encerra este ' +
     'aviso, ao colocar os preços na fila de envios)',
   [MOTIVO_PRECO_PARADO_LI.naoConverge]:
     'o ERP enviou o preço deles nas duas últimas conferências e a Loja Integrada continua ' +

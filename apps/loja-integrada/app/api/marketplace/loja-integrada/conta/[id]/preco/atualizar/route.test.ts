@@ -327,8 +327,10 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
     expect(erroContaLojaIntegradaSchema.parse(await corpoDe(res))).toMatchObject({
       code: CODIGO_ERRO_LI.reconcileEmAndamento,
       execucaoId: 'estoque-reconcile-20270115',
-      // Never the stock button's sentence: the running chain does not do what was asked.
-      error: expect.stringContaining('tente de novo quando ela terminar'),
+      // Never the stock button's sentence: the running chain may not be doing what was asked.
+      error: expect.stringContaining(
+        'Nada novo foi enfileirado: quando ela terminar, se os preços não mudarem na loja, peça de novo.',
+      ),
     });
     expect(db.leituras).toEqual([`integracao/${CONTA}`, RUN]);
     expect(h.tarefas).toEqual([]);
@@ -352,8 +354,8 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
   });
 
   it.each([
-    [false, 'Este pedido não permite baixar preços.'],
-    [true, 'Este pedido permite enviar também preços menores.'],
+    [false, 'Esta atualização não permite baixar preços.'],
+    [true, 'Esta atualização permite enviar também preços menores.'],
   ])(
     'permitirBaixar %s ⇒ 202: the EXACT task on the reads queue, and its lowering sentence whole — about this request alone',
     async (permitirBaixar, frase) => {
@@ -374,7 +376,7 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
       ]);
       expect(db.leituras).toEqual([`integracao/${CONTA}`, RUN, SLOT]);
       expect(resposta.mensagem).toContain(
-        `um preço de cada vez. ${frase} As chamadas à Loja Integrada estão ligadas neste backend.`,
+        `um preço de cada vez. ${frase} Se outra conferência começar antes, `,
       );
       expect(resposta.mensagem).not.toContain('será baixado');
       expect(resposta.mensagem).not.toContain('depois dos envios');

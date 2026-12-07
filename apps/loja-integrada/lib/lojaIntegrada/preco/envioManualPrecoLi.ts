@@ -85,7 +85,7 @@ export function mensagemEnfileiradoPrecoLi(modo: ModoPrecoLi, baixarPreco: boole
     'muitos envios de preço na fila.' +
     (baixarPreco
       ? ''
-      : ' Este pedido não baixa preço: um preço menor no ERP não é enviado por ele.') +
+      : ' Este envio não baixa preço: um preço menor no ERP não é enviado por ele.') +
     (modo === MODO_PRECO_LI.dryRun ? ' Este backend está com o preço em modo de teste.' : '')
   );
 }

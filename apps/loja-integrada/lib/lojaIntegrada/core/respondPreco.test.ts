@@ -33,13 +33,13 @@ describe('the fixed price answers', () => {
     });
   });
 
-  it('a running reconcile: 409 LI_RECONCILE_EM_ANDAMENTO with its id, and NOT the stock sentence — the running chain does not do what was asked', async () => {
+  it('a running reconcile: 409 LI_RECONCILE_EM_ANDAMENTO with its id, and NOT the stock sentence — the running chain may, or may not, be doing what was asked', async () => {
     const preco = await lida(respostaPrecoEmAndamento('estoque-reconcile-20270115'));
     expect(preco).toEqual({
       status: 409,
       code: CODIGO_ERRO_LI.reconcileEmAndamento,
       error:
-        'Uma conferência da Loja Integrada já está em andamento. Nada foi enfileirado; tente de novo quando ela terminar.',
+        'Uma conferência da Loja Integrada já está em andamento; pode ser a de uma atualização de preços pedida antes para esta conta. Nada novo foi enfileirado: quando ela terminar, se os preços não mudarem na loja, peça de novo.',
       execucaoId: 'estoque-reconcile-20270115',
     });
     const estoque = await lida(respostaReconcileEmAndamento('estoque-reconcile-20270115'));

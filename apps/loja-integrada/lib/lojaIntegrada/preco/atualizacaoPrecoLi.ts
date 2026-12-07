@@ -12,8 +12,9 @@
  *
  *  1. The reconcile LEASE, one read masked to its four fields: a run that holds it ⇒
  *     `em-andamento`. Unlike the stock button's, this answer is not "the running chain does it":
- *     that chain carries no request. Read before the slot, because a running chain may still be
- *     moving it.
+ *     that chain normally carries no request for this conta. It may be this conta's own earlier one
+ *     (a click whose answer was lost, or another operator's), which the lease read does not tell
+ *     apart. Read before the slot, because a running chain may still be moving it.
  *  2. The price SLOT (`slotPrecoLi.ts`), one masked read. An instant in the future means bulk sends
  *     are still queued, and a second run would queue another copy of this conta's behind them (load
  *     and latency, never a wrong price: each send derives its own when it runs) ⇒ `drenando` —
@@ -36,9 +37,10 @@
  *
  * A run that takes the lease between step 1 and this run's first slice makes that slice drop
  * (`ocupado`): nothing retries it, because a retry would outwait nothing (the other run holds the
- * lease to its end). `despachoReconcile.ts` then writes ONE WARNING, `pedido-de-preco-perdido`, and
- * the 202's sentence says it may happen. The same line covers a functions codebase whose price arm
- * is inactive. `preco/README.md` has the sequences.
+ * lease to its end). `despachoReconcile.ts` then writes ONE WARNING, `pedido-de-preco-perdido` —
+ * no aviso —, and the 202's sentence says it may happen. The same line covers a functions codebase
+ * whose price arm is inactive, and a conta the run does not price when it starts; a run that
+ * carries this very request loses nothing, and writes none. `preco/README.md` has the sequences.
  *
  * A transient Cloud Tasks failure, or anything else the producer rejects with, is rethrown: the
  * outcome is unknown, and a repeat inside the minute collides harmlessly.
@@ -121,7 +123,10 @@ export async function iniciarAtualizacaoPrecoLi(args: {
 /**
  * The 202's pt-BR sentence, each clause only when true. Every clause is about THIS REQUEST or THIS
  * BACKEND: never what the functions codebase will send (it holds its own copies of the valve, the
- * canary and the read switch), nor what another request, a push or a price event may lower.
+ * canary and the read switch), nor what another request, a push or a price event may lower. The
+ * request is "esta atualização", never "este pedido" (a sales order everywhere else on this
+ * channel). Its last clause names no aviso: a dropped request raises none, and the run that beat it
+ * may leave the conta unsent with none open.
  */
 export function mensagemAtualizacaoPrecoLi(p: {
   readonly modo: ModoPrecoLi;
@@ -131,16 +136,17 @@ export function mensagemAtualizacaoPrecoLi(p: {
   readonly atrasDaFila: boolean;
 }): string {
   return [
-    'Atualização de preços enfileirada: uma conferência completa, que cobre todas as contas ' +
-      'ativas com depósito (com o estoque, quando ele está ligado). A fila decide pela própria ' +
-      'configuração o que envia desta conta, um preço de cada vez.',
+    'Atualização de preços enfileirada. A conferência passa por todas as contas ativas com ' +
+      'depósito (e pelo estoque, quando ligado); a fila decide pela própria configuração o que ' +
+      'envia desta conta, um preço de cada vez.',
     p.permitirBaixar
-      ? 'Este pedido permite enviar também preços menores.'
-      : 'Este pedido não permite baixar preços.',
+      ? 'Esta atualização permite enviar também preços menores.'
+      : 'Esta atualização não permite baixar preços.',
     ...(p.atrasDaFila ? ['O que for enviado sai depois dos envios que já estão na fila.'] : []),
     ...(p.modo === MODO_PRECO_LI.dryRun ? ['Este backend está com o preço em modo de teste.'] : []),
-    `As chamadas à Loja Integrada estão ${p.chamadas ? 'ligadas' : 'desligadas'} neste backend.`,
-    'Se outra conferência começar antes, este pedido é descartado: confira os avisos quando ela ' +
-      'terminar e peça de novo. Peça uma conta por vez.',
+    ...(p.chamadas ? [] : ['As chamadas à Loja Integrada estão desligadas neste backend.']),
+    'Se outra conferência começar antes, esta atualização é descartada, e nenhum aviso é criado ' +
+      'por isso: se os preços não mudarem na loja, peça de novo quando a outra terminar. Peça uma ' +
+      'conta por vez.',
   ].join(' ');
 }

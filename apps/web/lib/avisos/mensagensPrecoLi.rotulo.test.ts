@@ -46,7 +46,7 @@ describe('the avisos that name "Atualizar preços na loja"', () => {
 
   it('both say the requested run closes them, once the prices are on the queue', () => {
     expect(massa).toContain(
-      '(a conferência desse pedido também encerra este aviso, ao colocar os preços na fila de envios)',
+      '(a conferência iniciada ali também encerra este aviso, ao colocar os preços na fila de envios)',
     );
     expect(naoBaixado).toContain(
       'quando a conferência pedida na tela da conta colocar esses preços na fila de envios, ou ' +

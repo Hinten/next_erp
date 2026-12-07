@@ -7,7 +7,8 @@
  * ⚠️ Every sentence is about THIS REQUEST, and none promises an outcome: the
  * request starts a reconcile run whose queue decides, minutes or hours later and
  * from its own configuration, what is sent; other pushes and price events may
- * send other prices meanwhile.
+ * send other prices meanwhile. The request is "esta atualização", never "este
+ * pedido": on this channel's other screens that is a sales order.
  *
  * ## A failed request ({@link descreverFalhaAtualizacaoPrecoLi}), in order
  *
@@ -45,28 +46,26 @@ export const ROTULO_PERMITIR_BAIXAR_LI = 'Permitir baixar preços';
 
 /** Under the opt-in. */
 export const DESCRICAO_PERMITIR_BAIXAR_LI =
-  'Se marcada, vale só para este pedido: um preço maior na loja pode ser baixado para o do ERP, e ' +
-  'promoções novas ou menores do ERP podem ser enviadas.';
+  'Vale só para esta atualização: preços menores e promoções novas ou menores do ERP também podem ' +
+  'ser enviados.';
 
 /** Shown while the opt-in is ticked. */
-export const AVISO_PEDIDO_PODE_BAIXAR_LI = 'Este pedido pode baixar preços na loja.';
+export const AVISO_PEDIDO_PODE_BAIXAR_LI = 'Esta atualização pode baixar preços na loja.';
 
-/** What the request does, before the operator confirms it. */
+/** What the request does, before the operator confirms it: what matters most FIRST. */
 export const PARAGRAFOS_ATUALIZACAO_PRECO_LI: readonly string[] = [
-  'O ERP confere os preços desta conta com a loja e envia os que estão diferentes, pelas tabelas ' +
-    'de preço salvas na conta (alterações ainda não salvas não contam). Trocar a tabela já inicia ' +
-    'uma conferência: espere ela terminar antes de pedir aqui.',
   // By outcome, per produto: a NEW promotion that leaves the buyer's price no lower is sent anyway.
-  'Este pedido não baixa nenhum preço, a menos que você marque a opção abaixo. Sem ela, um produto ' +
-    'que ficaria mais barato na loja, por um preço menor ou por uma promoção nova ou menor do ERP, ' +
-    'fica como está.',
+  // ⚠️ Always "esta atualização": a price event may lower a price while the run works.
+  'Sem a opção abaixo, esta atualização não deixa nenhum produto mais barato na loja.',
+  'O ERP confere os preços desta conta com a loja e envia os que estão diferentes, pelas tabelas ' +
+    'de preço já salvas na conta. Trocar a tabela já inicia uma conferência: espere ela terminar ' +
+    'antes de pedir aqui.',
   // "podem": without the opt-in a hand-set LOWER price is raised and a higher one is kept.
-  'Um preço ou uma promoção alterados à mão no painel da Loja Integrada podem ser substituídos ' +
-    'pelos do ERP. O custo que está na loja é mantido.',
-  'A conferência é geral: passa por todas as contas ativas da Loja Integrada e pelo estoque, ' +
-    'quando ele está ligado. Só uma roda por vez.',
-  'Os envios saem um de cada vez e podem levar bastante tempo. Enquanto houver envios na fila, um ' +
-    'novo pedido pode ser recusado até eles terminarem.',
+  'Preços e promoções alterados no painel da Loja Integrada podem ser substituídos pelos do ERP. O ' +
+    'custo que está na loja é mantido.',
+  'A conferência passa também pelas outras contas ativas e pelo estoque, quando ele está ligado. ' +
+    'Os envios saem um de cada vez e podem levar horas; até terminarem, uma nova atualização pode ' +
+    'ser recusada.',
 ];
 
 /**
@@ -88,8 +87,8 @@ export const NOTA_RECALCULO_PRECOS_LI =
  * safe.
  */
 export const MENSAGEM_PEDIDO_INCERTO_PRECO_LI =
-  'Não foi possível confirmar o pedido: ele pode ter sido enfileirado. Repetir com a mesma opção é ' +
-  'seguro; se você trocar a opção, o primeiro pedido ainda pode valer.';
+  'Não foi possível confirmar a atualização: ela pode ter entrado na fila. Repetir com a mesma ' +
+  'opção é seguro; se você trocar a opção, a primeira atualização ainda pode valer.';
 
 /** A backend older than the route (a 404 with no code). */
 export const MENSAGEM_BACKEND_SEM_ATUALIZACAO_PRECO_LI =

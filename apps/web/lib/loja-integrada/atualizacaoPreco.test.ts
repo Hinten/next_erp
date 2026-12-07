@@ -18,16 +18,18 @@ const {
 } = await import('./client');
 const { MENSAGEM_SESSAO_NAO_CONFIRMADA_LI, MENSAGEM_SESSAO_RECUSADA_LI } = await import('./erros');
 const {
+  AVISO_PEDIDO_PODE_BAIXAR_LI,
   DESCRICAO_PERMITIR_BAIXAR_LI,
   MENSAGEM_BACKEND_SEM_ATUALIZACAO_PRECO_LI,
+  MENSAGEM_PEDIDO_INCERTO_PRECO_LI,
   PARAGRAFOS_ATUALIZACAO_PRECO_LI,
   descreverFalhaAtualizacaoPrecoLi,
 } = await import('./atualizacaoPreco');
 
 /** Written out, never imported: the copy must not go back to a bare "repeating is safe". */
 const INCERTA =
-  'Não foi possível confirmar o pedido: ele pode ter sido enfileirado. Repetir com a mesma opção ' +
-  'é seguro; se você trocar a opção, o primeiro pedido ainda pode valer.';
+  'Não foi possível confirmar a atualização: ela pode ter entrado na fila. Repetir com a mesma ' +
+  'opção é seguro; se você trocar a opção, a primeira atualização ainda pode valer.';
 
 const http = (status: number, code: string | null, mensagem = 'Frase do backend.') =>
   new LojaIntegradaClientHttpError(mensagem, status, code);
@@ -100,30 +102,47 @@ describe('the dialog’s paragraphs', () => {
   const texto = PARAGRAFOS_ATUALIZACAO_PRECO_LI.join(' ');
 
   it.each([
-    ['the SAVED tabelas are used', 'alterações ainda não salvas não contam'],
+    ['the SAVED tabelas are used', 'pelas tabelas de preço já salvas na conta.'],
     ['a re-point already starts a run', 'Trocar a tabela já inicia uma conferência: espere ela'],
-    ['nothing is lowered by default', 'Este pedido não baixa nenhum preço, a menos que você'],
     [
-      'a new or smaller promotion counts as a lowering',
-      'por um preço menor ou por uma promoção nova ou menor do ERP, fica como está',
+      'a price or promotion set by hand may be replaced',
+      'Preços e promoções alterados no painel da Loja Integrada podem ser substituídos pelos do ERP.',
     ],
-    ['a hand-set price may be replaced', 'alterados à mão no painel da Loja Integrada podem ser'],
     ['the store’s custo stays', 'O custo que está na loja é mantido.'],
     [
       'the run is global, stock included',
-      'todas as contas ativas da Loja Integrada e pelo estoque',
+      'passa também pelas outras contas ativas e pelo estoque, quando ele está ligado.',
     ],
-    ['the sends are slow', 'Os envios saem um de cada vez e podem levar bastante tempo.'],
-    ['a repeat may be refused meanwhile', 'um novo pedido pode ser recusado até eles terminarem'],
+    ['the sends are slow', 'Os envios saem um de cada vez e podem levar horas;'],
+    [
+      'a repeat may be refused meanwhile',
+      'até terminarem, uma nova atualização pode ser recusada.',
+    ],
   ])('say that %s', (_fato, frase) => {
     expect(texto).toContain(frase);
   });
 
-  it('the option’s own line names both things it allows, for this request alone', () => {
-    expect(DESCRICAO_PERMITIR_BAIXAR_LI).toBe(
-      'Se marcada, vale só para este pedido: um preço maior na loja pode ser baixado para o do ERP, ' +
-        'e promoções novas ou menores do ERP podem ser enviadas.',
+  it('⭐ the FIRST one says this request alone makes nothing cheaper without the option', () => {
+    expect(PARAGRAFOS_ATUALIZACAO_PRECO_LI[0]).toBe(
+      'Sem a opção abaixo, esta atualização não deixa nenhum produto mais barato na loja.',
     );
+  });
+
+  it('the option’s own line names both things it allows, promotions included, for this request alone', () => {
+    expect(DESCRICAO_PERMITIR_BAIXAR_LI).toBe(
+      'Vale só para esta atualização: preços menores e promoções novas ou menores do ERP também ' +
+        'podem ser enviados.',
+    );
+  });
+
+  it('never call the request a "pedido": on this channel that is a sales order', () => {
+    const copia = [
+      texto,
+      DESCRICAO_PERMITIR_BAIXAR_LI,
+      AVISO_PEDIDO_PODE_BAIXAR_LI,
+      MENSAGEM_PEDIDO_INCERTO_PRECO_LI,
+    ].join(' ');
+    expect(copia).not.toMatch(/\bpedidos?\b/i);
   });
 
   it('promise no outcome and name no number', () => {

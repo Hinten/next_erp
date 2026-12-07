@@ -394,9 +394,9 @@ describe('iniciarAtualizacaoPrecoLi — the drain', () => {
 
 describe('mensagemAtualizacaoPrecoLi', () => {
   const INICIO =
-    'Atualização de preços enfileirada: uma conferência completa, que cobre todas as contas ativas com depósito (com o estoque, quando ele está ligado). A fila decide pela própria configuração o que envia desta conta, um preço de cada vez.';
+    'Atualização de preços enfileirada. A conferência passa por todas as contas ativas com depósito (e pelo estoque, quando ligado); a fila decide pela própria configuração o que envia desta conta, um preço de cada vez.';
   const FIM =
-    'Se outra conferência começar antes, este pedido é descartado: confira os avisos quando ela terminar e peça de novo. Peça uma conta por vez.';
+    'Se outra conferência começar antes, esta atualização é descartada, e nenhum aviso é criado por isso: se os preços não mudarem na loja, peça de novo quando a outra terminar. Peça uma conta por vez.';
 
   it('every clause on, and every clause off, whole', () => {
     expect(
@@ -407,7 +407,7 @@ describe('mensagemAtualizacaoPrecoLi', () => {
         atrasDaFila: true,
       }),
     ).toBe(
-      `${INICIO} Este pedido permite enviar também preços menores. O que for enviado sai depois dos envios que já estão na fila. Este backend está com o preço em modo de teste. As chamadas à Loja Integrada estão desligadas neste backend. ${FIM}`,
+      `${INICIO} Esta atualização permite enviar também preços menores. O que for enviado sai depois dos envios que já estão na fila. Este backend está com o preço em modo de teste. As chamadas à Loja Integrada estão desligadas neste backend. ${FIM}`,
     );
     expect(
       mensagemAtualizacaoPrecoLi({
@@ -416,9 +416,7 @@ describe('mensagemAtualizacaoPrecoLi', () => {
         chamadas: true,
         atrasDaFila: false,
       }),
-    ).toBe(
-      `${INICIO} Este pedido não permite baixar preços. As chamadas à Loja Integrada estão ligadas neste backend. ${FIM}`,
-    );
+    ).toBe(`${INICIO} Esta atualização não permite baixar preços. ${FIM}`);
   });
 
   it('each clause follows its OWN flag, in all 16 combinations', () => {
@@ -432,7 +430,7 @@ describe('mensagemAtualizacaoPrecoLi', () => {
               {
                 modo: frase.includes('modo de teste') ? 'dry-run' : 'on',
                 permitirBaixar: frase.includes('permite enviar também preços menores'),
-                chamadas: frase.includes('estão ligadas neste backend'),
+                chamadas: !frase.includes('estão desligadas neste backend'),
                 atrasDaFila: frase.includes('depois dos envios que já estão na fila'),
               },
               JSON.stringify(p),
@@ -467,6 +465,8 @@ describe('the seam with the reconcile run', () => {
       readonly candidatos: number;
       readonly contadores?: Readonly<Record<string, number>>;
       readonly pedido?: PrecoSolicitadoTarefaReconcileLi;
+      /** The price canary; default `*`. */
+      readonly canario?: string;
     },
   ): Promise<number> {
     semearNaFilaPrecoLi(db, {
@@ -489,7 +489,8 @@ describe('the seam with the reconcile run', () => {
         asDb(db),
         { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId: RUN_A, seq },
         {
-          ambiente: PRECO_ON,
+          ambiente:
+            o.canario === undefined ? PRECO_ON : { ...PRECO_ON, [CANARIO_ENV_LI.preco]: o.canario },
           agoraMs: () => AGORA,
           inicioMs: AGORA,
           tentativa: 0,
@@ -542,6 +543,26 @@ describe('the seam with the reconcile run', () => {
       expect(enviadas).toBe(60);
       // Its own reservation is the drain.
       expect(await tipoDe(db, false)).toBe('drenando');
+    },
+  );
+
+  it.each([
+    ['NONE of its candidates: nothing queued, the row stays and a drain refuses no click', 999, 0],
+    ['ONE of them: that send answers the row, and the next click meets the drain', 1001, 1],
+  ])(
+    'a requested run, its read finished, under a canary list naming %s',
+    { timeout: 30_000 },
+    async (_c, recurso, esperadas) => {
+      const db = new FakeDb();
+      await execucao(db, 0, { candidatos: 60 });
+      const enviadas = await execucao(db, 1, {
+        candidatos: 60,
+        canario: `C1:${String(recurso)}`,
+        pedido: { contaId: 'C1', permitirBaixar: true },
+      });
+      expect(enviadas).toBe(esperadas);
+      db.seed(SLOT, { proximoSlotMs: DRENANDO });
+      expect(await tipoDe(db, true)).toBe(esperadas === 0 ? 'enfileirado' : 'drenando');
     },
   );
 

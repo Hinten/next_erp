@@ -531,15 +531,18 @@ export function respostaDaContaDoPrecoLi(
 /**
  * 409 `LI_RECONCILE_EM_ANDAMENTO` to "Atualizar preços" — a reconcile run holds its lease;
  * `execucaoId` names it. Nothing was enqueued, and unlike the stock button's answer
- * ({@link respostaReconcileEmAndamento}) the running chain does NOT do what was asked: it carries
- * no request for this conta.
+ * ({@link respostaReconcileEmAndamento}) the running chain normally does NOT do what was asked: it
+ * carries no request for this conta. It may be this conta's own earlier request (a click whose
+ * answer was lost, or another operator's), which the lease read does not tell apart, so the
+ * sentence is true of both.
  */
 export function respostaPrecoEmAndamento(execucaoId: string): NextResponse {
   return respostaLi(
     409,
     CODIGO_ERRO_LI.reconcileEmAndamento,
-    'Uma conferência da Loja Integrada já está em andamento. Nada foi enfileirado; tente de novo ' +
-      'quando ela terminar.',
+    'Uma conferência da Loja Integrada já está em andamento; pode ser a de uma atualização de ' +
+      'preços pedida antes para esta conta. Nada novo foi enfileirado: quando ela terminar, se os ' +
+      'preços não mudarem na loja, peça de novo.',
     { execucaoId },
   );
 }
