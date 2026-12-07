@@ -2,9 +2,10 @@
  * The conta gate of the operator's two price routes (master plan step 13, PR 13-g): the manual push
  * and "Atualizar preços" refuse, with nothing enqueued, a conta the price sync would skip. ONE
  * read, UNCACHED (`core/leituraDaConta.ts`): an operator action decides on it, so a deactivation or
- * a tabela change takes effect at once, never after the conta cache's 15 minutes. Next-free, `db` a
- * parameter; the HTTP answers are `core/respond.ts`'s (`respostaDaContaDoPrecoLi`). The twin of
- * `estoque/contaDoEstoqueLi.ts`.
+ * a tabela change takes effect at once, never after the conta cache's 15 minutes. It only accepts or
+ * refuses: the tabelas that PRICE the sends are read again when they run (`processarPreco.ts`, step
+ * 4, for the push). Next-free, `db` a parameter; the HTTP answers are `core/respond.ts`'s
+ * (`respostaDaContaDoPrecoLi`). The twin of `estoque/contaDoEstoqueLi.ts`.
  *
  * In this order:
  *

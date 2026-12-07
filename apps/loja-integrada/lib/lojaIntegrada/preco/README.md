@@ -148,7 +148,7 @@ Every skip before the write context costs zero credential reads and zero store c
 | 1   | the payload, strict                                                       | `payload-invalido`                                                                                             |
 | 2   | the valve (`iniciarEscritaLi`, the `preco` flow)                          | `desligado`                                                                                                    |
 | 3   | the clear's forma                                                         | `forma-invalida` (ERROR `forma-promo-invalida`)                                                                |
-| 4   | the conta (cached; a bulk send whose cached conta differs: one re-read)   | `conta-inexistente`, `conta-inativa`, `sem-tabela` (WARNING), `tabela-mudou` (WARNING)                         |
+| 4   | the conta (cached; a stale bulk send re-reads it; a manual push uncached) | `conta-inexistente`, `conta-inativa`, `sem-tabela` (WARNING), `tabela-mudou` (WARNING)                         |
 | 5   | the produto and its own links, together                                   | `produto-inexistente`                                                                                          |
 | 6   | the links alone (`vinculoDaContaLi`)                                      | `sem-vinculo`, `pai`, `nao-suportado`, `vinculo-ambiguo`                                                       |
 | 7   | only now the parent, for a valid parent id                                | —                                                                                                              |
@@ -617,7 +617,8 @@ None of this is an agent's to run (root `CLAUDE.md` rule 8):
 - since PR 13-g three surfaces ship, in this order: functions, App Hosting, web. The App Hosting
   runtime SA enqueues on `filaPrecoLojaIntegrada` too, so `TASKS_INVOKER_SA` must name it when that
   queue is deployed, and both grants are verified (`functions/DEPLOY.md`, the App Hosting section):
-  without them a push answers `enfileirado` while each of its dispatches is refused. No new
+  without `cloudtasks.enqueuer` the enqueue itself is refused (a push answers 500), and without
+  `run.invoker` a push answers `enfileirado` while each of its dispatches is refused. No new
   function, queue, schedule, secret, index, rule or TTL.
 
 ## 14. Staging measurements to record
@@ -1041,7 +1042,9 @@ to the conta, a selected child is its own target, and more than 30 targets refus
 window's schedule, never on `slot-preco` (behind a ready bulk backlog it can still wait: Cloud Tasks
 orders no ready tasks). The classification asks only for ONE sendable link: the propagation flag and
 the ERP price are the send run's to judge. A row is `enfileirado`, never `enviado`; a transient
-Cloud Tasks failure is ONE `falha` row, anything else a 500.
+Cloud Tasks failure is ONE `falha` row, anything else a 500. The send run of a `manual` task reads
+the conta past the cache (section 5, step 4), so a push made right after a tabela re-point is priced
+from the NEW tabela.
 
 Costs: 1 conta read, one masked `getAll` of the selection, one family query per selected root, one
 link listing and one enqueue per target (34 s worst case, `prazos.test.ts`).
