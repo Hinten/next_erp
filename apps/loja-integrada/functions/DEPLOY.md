@@ -506,7 +506,12 @@ operator needs:
     says `drenagemDispensada: true`; "A tabela re-point" below). A slot read
     that fails on its last attempt is read as a drain (ONE ERROR
     `tentativas-esgotadas`). ⚠️ Never delete
-    `slot-preco` while sends are queued: it is the drain's only signal;
+    `slot-preco` while sends are queued: it is the drain's only signal. A person
+    may delete its `proximoSlotMs` FIELD (never the document) only when it is
+    still in the future, `filaPrecoLojaIntegrada` holds no scheduled task (the
+    queue was purged, or the value edited by hand) and no reconcile run holds the
+    lease; until then "Atualizar preços" answers 409 `LI_PRECO_DRENANDO`. A price
+    valve set `off` is not that case: the later sends are still scheduled;
   - a nightly conta's sends reach at most 12 h ahead (the rest wait a night), and
     one batch reserves at most 100 sends.
 
@@ -547,15 +552,20 @@ operator needs:
   whether its prices may go DOWN. Its conta skips the mass-divergence gate, the
   drain and the 12 h bound. After an UNFINISHED read that still queued a send, it
   resolves the conta's `divergencia-em-massa` aviso and, when lowering was
-  allowed, its `lojaIntegradaPrecoNaoBaixado` one, so the operator can ask again
-  while the sends drain.
+  allowed, its `lojaIntegradaPrecoNaoBaixado` one, so the same request made again
+  during the drain is refused (409 `LI_PRECO_DRENANDO`) instead of queuing
+  another copy; a later finished read, with no drain, raises either row again if
+  it still holds. When ALL its sends were dropped, the rows that request answers
+  stay open, so the next try passes.
 
   Suggested log-based alert: the WARNING carrying
-  `motivo: 'pedido-de-preco-perdido'`. The operator read "iniciada", and another
-  run held the lease when the slice arrived, so the request was dropped (never
-  retried): ask the operator to click again. With `causa: 'preco-inativo'` it means
-  this codebase's copy of the price valve is `off`, or its settings are
-  unreadable, while the App Hosting copy let the request through: set both ALIKE.
+  `motivo: 'pedido-de-preco-perdido'`. With `causa: 'outra-execucao'` the operator
+  read "Atualização de preços enfileirada" and another run (`emCurso`) held the
+  lease when the slice arrived, so the request was dropped (never retried): ask
+  the operator to click again once that run has ended. With
+  `causa: 'preco-inativo'` it means this codebase's copy of the price valve is
+  `off`, or its settings are unreadable, while the App Hosting copy let the
+  request through: set both ALIKE.
 
 - **A crashed chain** holds the lease (`reconcileEstoqueLojaIntegrada/atual`,
   `emExecucaoAteMs`) for at most an hour past its last write; the next run takes it
