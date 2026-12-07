@@ -375,6 +375,11 @@ export const FORA_DE_ESCOPO: ReadonlyArray<{
       'owned by `deposito-outer-ref` (#955), which walks it with the estoques it joins; ' +
       'two passes writing one field would race for nothing',
   },
+  {
+    colecao: 'int_frete',
+    caminho: 'contaTikTokFreteOuterRef',
+    motivo: 'the legacy data has no TikTok freight records and the ERP writes this ref canonically',
+  },
 ];
 
 /**
