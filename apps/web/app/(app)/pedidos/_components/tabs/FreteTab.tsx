@@ -348,6 +348,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
       case INTEGRACAO_FRETE.lojaIntegrada:
       case INTEGRACAO_FRETE.magalu:
       case INTEGRACAO_FRETE.shopee:
+      case INTEGRACAO_FRETE.tiktok:
       case INTEGRACAO_FRETE.outros:
       // ⚠️ The constant is `amazon`; the value on disk is `'amz'` — exactly the
       // mismatch `INTEGRACAO_FRETE` exists to hide (schemas/shared/frete.ts).
