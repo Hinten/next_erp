@@ -155,7 +155,7 @@ describe('the price arm is inactive', () => {
 
   it('the price valve unset beside a stock valve `on` ⇒ the WARNING, and the run still starts', async () => {
     const m = mundo(ESTOQUE_ON);
-    seedContaComDeposito(m.db, 'C1', 'documents/depositos/D1');
+    seedContaComDeposito(m.db, 'C1', 'documents/depositos/dep-1');
     seedCredencial(m.db, 'C1');
     expect((await m.despachar(PEDIDO)).kind).not.toBe('desligado');
     expect(m.perdidos()).toEqual([linhaPerdida('preco-inativo', null)]);
@@ -166,7 +166,7 @@ describe('the price arm is inactive', () => {
 describe('no line when the request is not lost', () => {
   it('the price arm active and the lease free ⇒ none, and the run carries the request', async () => {
     const m = mundo(PRECO_ON);
-    seedContaComDeposito(m.db, 'C1', 'documents/depositos/D1', {
+    seedContaComDeposito(m.db, 'C1', 'documents/depositos/dep-1', {
       tabelaNormalOuterRef: 'documents/listaDePrecos/tab-n',
     });
     seedCredencial(m.db, 'C1');

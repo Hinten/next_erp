@@ -9,7 +9,7 @@ import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
 import { seedContaComDeposito } from '../testing/reconcileEstoqueLi';
 import { contaDoPrecoLi } from './contaDoPrecoLi';
 
-const DEPOSITO = 'documents/depositos/D1';
+const DEPOSITO = 'documents/depositos/dep-1';
 const NORMAL = { tabelaNormalOuterRef: 'documents/listaDePrecos/tab-n' };
 
 /** The verdict of a conta seeded with `over`, asked with and without the depósito. */

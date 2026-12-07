@@ -314,7 +314,7 @@ describe('POST …/enviar-precos — the conta (ONE uncached read)', () => {
   ])('a conta %s: one read, nothing enqueued', async (_caso, over, status, codigo) => {
     seedFamilia(db);
     const contaId = over === null ? 'conta-ausente' : CONTA;
-    if (over !== null) seedContaComDeposito(db, CONTA, 'documents/depositos/D1', over);
+    if (over !== null) seedContaComDeposito(db, CONTA, 'documents/depositos/dep-1', over);
     expect(await recusa(await post(corpo({ contaId })))).toEqual([status, codigo]);
     expect(db.leituras).toEqual([`integracao/${contaId}`]);
     expect(db.consultas).toEqual([]);

@@ -202,7 +202,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchFalso);
   console_ = espiarConsole();
   ambiente();
-  seedContaComDeposito(db, CONTA, 'documents/depositos/D1', TABELA);
+  seedContaComDeposito(db, CONTA, 'documents/depositos/dep-1', TABELA);
 });
 
 afterEach(() => {
@@ -301,7 +301,7 @@ describe('POST …/preco/atualizar — the conta (ONE uncached read)', () => {
       CODIGO_ERRO_LI.contaSemDeposito,
     ],
   ])('a conta %s: one read, nothing enqueued', async (_caso, id, over, status, codigo) => {
-    seedContaComDeposito(db, CONTA, 'documents/depositos/D1', over);
+    seedContaComDeposito(db, CONTA, 'documents/depositos/dep-1', over);
     expect(await recusa(await post({ permitirBaixar: true }, { id }))).toEqual([status, codigo]);
     expect(db.leituras).toEqual([`integracao/${id}`]);
     expect(h.tarefas).toEqual([]);
