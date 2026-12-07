@@ -109,14 +109,16 @@ type PedidoLido = ReturnType<typeof lerPedidoTikTok>;
 async function resolverItens(
   pedido: PedidoLido,
   resolverSku: (sku: string) => Promise<ResolvedProdutoPorSku>,
-): Promise<Pedido['itens']> {
+) {
   const itens: Pedido['itens'] = {};
+  const skusSemVinculo = new Set<string>();
   for (const [indice, item] of pedido.itens.entries()) {
     const produto = await resolverSku(item.sku);
+    if (produto.via === 'ambiguous-sku') {
+      throw new PedidoTikTokInvalido('Seller SKU ambíguo: ' + item.sku);
+    }
     if (produto.produtoId === null) {
-      const motivo =
-        produto.via === 'ambiguous-sku' ? 'Seller SKU ambíguo: ' : 'Seller SKU não encontrado: ';
-      throw new PedidoTikTokInvalido(motivo + item.sku);
+      skusSemVinculo.add(item.sku);
     }
     const linha: Pick<
       ItemDoPedido,
@@ -142,9 +144,9 @@ async function resolverItens(
       ensureUniqueId: String(indice + 1),
       timestamp: pedido.criadoEm,
     };
-    (itens[produto.produtoId] ??= []).push(itemDoPedidoSchema.parse(linha));
+    (itens[produto.produtoId ?? 'NONE'] ??= []).push(itemDoPedidoSchema.parse(linha));
   }
-  return itens;
+  return { itens, skusSemVinculo: [...skusSemVinculo] };
 }
 
 async function resolverComprador(db: Firestore, pedido: PedidoLido, nowMs: number) {
@@ -224,7 +226,7 @@ async function importarPedido(
   if (verificarExistente((await ref.get()).data(), integracao)) return existente;
 
   const pedido = lerPedido();
-  const itens = await resolverItens(pedido, resolverSku);
+  const { itens, skusSemVinculo } = await resolverItens(pedido, resolverSku);
   const totais = derivePedidoFreteTotals({
     itens: Object.values(itens).flat(),
     descontoTotal: 0,
@@ -300,6 +302,7 @@ async function importarPedido(
         pedidoId,
         freteExcluidoCentavos: pedido.freteExcluidoCentavos,
         diferencaExcluidaCentavos: pedido.diferencaExcluidaCentavos,
+        skusSemVinculo,
       }
     : existente;
 }

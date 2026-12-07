@@ -565,6 +565,41 @@ describe('PedidoForm — persistent lazy Incidentes tab', () => {
     return onSubmit;
   }
 
+  it('keeps an unlinked imported item without a marketplace ID when saving the order', async () => {
+    const semVinculo = {
+      ...existente.itens['prod-1']![0]!,
+      produtoUid: null,
+      mktplaceId: null,
+      ensureUniqueId: '1',
+      sku: 'SKU-AUSENTE',
+      nomeDeVenda: 'Produto vendido no TikTok',
+      quantidade: 2,
+      precoDeVenda: 20,
+      descontoUnitario: 5,
+    };
+    const onSubmit = vi.fn(async (_values: Pedido) => true);
+    render(
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={{ ...existente, itens: { NONE: [semVinculo] } }}
+          pedidoId="tiktok-exemplo"
+          ehSaida
+          onSubmit={onSubmit}
+        />
+      </MantineTestProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sujar o formulário' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar e continuar editando' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      itens: { NONE: [semVinculo] },
+      itensIds: ['NONE'],
+      valorCobrado: 30,
+    });
+  });
+
   it('does not mount before first activation, then preserves its state across tab changes', () => {
     renderEdit();
     expect(screen.queryByLabelText('Rascunho incidente')).toBeNull();

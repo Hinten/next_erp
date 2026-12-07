@@ -201,10 +201,8 @@ const pedidoResolver: Resolver<PedidoFormState, unknown, Pedido> = async (
   options,
 ) => {
   const { _itensFlat, ...rest } = values;
-  // Drop non-real rows before regrouping: staged-deleted rows (`_delete`) and
-  // in-progress empty rows (no produto and no marketplace id — the "Adicionar
-  // produto" button appends a blank row before a produto is picked). Strip both
-  // synthetic fields (`_rowId`, `_delete`) so neither reaches Firestore.
+  // Drop staged deletions and blank rows before regrouping. Strip the synthetic
+  // fields (`_rowId`, `_delete`) before parsing the stored items.
   const cleanItens = (_itensFlat ?? [])
     .filter((row) => linhaViraItem(row as FlatItem))
     .map((row) => {

@@ -1,6 +1,12 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
-import { INTEGRACAO_TIPO, MODALIDADE_FRETE, STATUS_PAGAMENTO } from '@delfrance/schemas';
+import {
+  INTEGRACAO_TIPO,
+  MODALIDADE_FRETE,
+  STATUS_PAGAMENTO,
+  pedidoSchema,
+} from '@delfrance/schemas';
+import { calcularAlteracoesEstoque } from '@delfrance/data/pedido';
 import { OccEngine } from '@delfrance/data/testing';
 import { CsvTikTokInvalido, agruparCsvTikTok, lerPedidoTikTok, prazoDespachoTikTok } from './csv';
 import { importarCsvTikTok } from './importarPedidos';
@@ -16,11 +22,11 @@ vi.mock('@delfrance/data/admin/enderecos', () => ({
   ensureEndereco: vi.fn(async () => 'endereco'),
 }));
 vi.mock('@delfrance/data/admin/produtos', () => ({
-  resolverProdutoPorSkuExato: vi.fn(async (_db: unknown, sku: string) =>
-    sku === 'SKU-EXEMPLO'
-      ? { produtoId: 'produto', via: 'sku-any' }
-      : { produtoId: null, via: 'unresolved' },
-  ),
+  resolverProdutoPorSkuExato: vi.fn(async (_db: unknown, sku: string) => {
+    if (sku === 'SKU-EXEMPLO') return { produtoId: 'produto', via: 'sku-any' };
+    if (sku === 'SKU-AMBIGUO') return { produtoId: null, via: 'ambiguous-sku' };
+    return { produtoId: null, via: 'unresolved' };
+  }),
 }));
 
 const ORDER = '600000000000000001';
@@ -144,7 +150,7 @@ describe('TikTok Shop CSV', () => {
     expect(prazoDespachoTikTok(NOW)).toBe(Date.parse('2026-12-07T19:00:00Z') * 1000);
   });
 
-  it('saves one paid FOB order and one matching payment on concurrent uploads', async () => {
+  it('saves one paid FOB order and one payment for an unmatched SKU on concurrent uploads', async () => {
     const { db, docs, engine } = firestore();
     let release!: () => void;
     const barrier = new Promise<void>((resolve) => {
@@ -159,9 +165,10 @@ describe('TikTok Shop CSV', () => {
       await barrier;
     };
 
+    const arquivo = csv({ 'Seller SKU': 'SKU-AUSENTE' });
     const [um, dois] = await Promise.all([
-      importarCsvTikTok(db, 'conta', csv({}), NOW),
-      importarCsvTikTok(db, 'conta', csv({}), NOW),
+      importarCsvTikTok(db, 'conta', arquivo, NOW),
+      importarCsvTikTok(db, 'conta', arquivo, NOW),
     ]);
     expect([um.pedidos[0]?.status, dois.pedidos[0]?.status].sort()).toEqual([
       'existente',
@@ -172,6 +179,7 @@ describe('TikTok Shop CSV', () => {
         status: 'importado',
         freteExcluidoCentavos: 0,
         diferencaExcluidaCentavos: 593,
+        skusSemVinculo: ['SKU-AUSENTE'],
       }),
     );
     expect(engine.txLog.some((entry) => entry.phase === 'abort')).toBe(true);
@@ -180,13 +188,31 @@ describe('TikTok Shop CSV', () => {
     expect(order).toMatchObject({
       numero: ORDER,
       valorCobrado: 61.33,
+      itensIds: ['NONE'],
+      itens: {
+        NONE: [
+          {
+            produtoUid: null,
+            ensureUniqueId: '1',
+            sku: 'SKU-AUSENTE',
+            mktplaceId: BASE['SKU ID'],
+            nomeDeVenda: BASE['Product Name'],
+            quantidade: 1,
+            precoDeVenda: 69.99,
+            descontoUnitario: 8.66,
+          },
+        ],
+      },
       freteInicial: {
         modalidade: MODALIDADE_FRETE.fob,
         valorCobrado: 0,
         prazoDespacho: prazoDespachoTikTok(NOW),
       },
     });
-    expect(docs.get('pedidos/' + pedidoId + '/pagamentos/' + pedidoId)).toMatchObject({
+    expect(calcularAlteracoesEstoque(pedidoSchema.parse(order).itens, new Map())).toEqual({});
+    const pagamentoPath = 'pedidos/' + pedidoId + '/pagamentos/' + pedidoId;
+    const pagamento = docs.get(pagamentoPath);
+    expect(pagamento).toMatchObject({
       valor: 61.33,
       status_pagamento: STATUS_PAGAMENTO.aprovado,
     });
@@ -194,30 +220,74 @@ describe('TikTok Shop CSV', () => {
       pedidos: [{ status: 'existente' }],
     });
     expect(docs.get('pedidos/' + pedidoId)).toBe(order);
+    expect(docs.get(pagamentoPath)).toBe(pagamento);
+    expect([...docs.keys()].filter((path) => path.startsWith('pedidos/'))).toHaveLength(2);
   });
 
-  it('rejects the whole order if any SKU is missing and still imports a valid sibling with FOB charges', async () => {
+  it('keeps matched and unmatched lines in the total and moves stock only for the matched item', async () => {
     const { docs, db } = firestore();
-    const otherId = '600000000000000002';
+    const valores = {
+      'Shipping Fee After Discount': 'BRL 0,71',
+      'Order Amount': 'BRL 123,37',
+    };
     const outcome = await importarCsvTikTok(
       db,
       'conta',
-      csv(
-        { 'Order Amount': 'BRL 122,66' },
-        { 'Seller SKU': 'SKU-AUSENTE', 'Order Amount': 'BRL 122,66' },
-        {
-          'Order ID': otherId,
-          'Shipping Fee After Discount': 'BRL 0,71',
-          'Order Amount': 'BRL 62,04',
-        },
-      ),
+      csv(valores, { ...valores, 'Seller SKU': 'SKU-AUSENTE', 'SKU ID': '' }),
       NOW,
     );
     expect(outcome.pedidos).toMatchObject([
-      { status: 'rejeitado', orderId: ORDER, motivo: expect.stringContaining('SKU-AUSENTE') },
-      { status: 'importado', orderId: otherId, freteExcluidoCentavos: 71 },
+      {
+        status: 'importado',
+        orderId: ORDER,
+        freteExcluidoCentavos: 71,
+        skusSemVinculo: ['SKU-AUSENTE'],
+      },
     ]);
-    expect([...docs.keys()].filter((p) => p.startsWith('pedidos/tiktok-' + ORDER))).toEqual([]);
-    expect(docs.get('pedidos/tiktok-' + otherId)).toMatchObject({ valorCobrado: 61.33 });
+    const pedidoId = 'tiktok-' + ORDER;
+    const pedido = pedidoSchema.parse(docs.get('pedidos/' + pedidoId));
+    expect(pedido).toMatchObject({
+      valorCobrado: 122.66,
+      itensIds: ['produto', 'NONE'],
+      itens: {
+        produto: [{ produtoUid: 'produto', sku: 'SKU-EXEMPLO' }],
+        NONE: [{ produtoUid: null, sku: 'SKU-AUSENTE', mktplaceId: null, ensureUniqueId: '2' }],
+      },
+    });
+    expect(calcularAlteracoesEstoque(pedido.itens, new Map([['produto', {}]]))).toEqual({
+      produto: 1,
+    });
+    expect(docs.get('pedidos/' + pedidoId + '/pagamentos/' + pedidoId)).toMatchObject({
+      valor: 122.66,
+      status_pagamento: STATUS_PAGAMENTO.aprovado,
+    });
   });
+
+  it.each([
+    ['SKU-AMBIGUO', 'Seller SKU ambíguo: SKU-AMBIGUO'],
+    ['', 'Item sem Seller SKU.'],
+  ])(
+    'rejects the whole order with invalid Seller SKU %j and imports valid siblings',
+    async (sku, motivo) => {
+      const { docs, db } = firestore();
+      const valido = '600000000000000002';
+      const outcome = await importarCsvTikTok(
+        db,
+        'conta',
+        csv(
+          { 'Order Amount': 'BRL 122,66' },
+          { 'Order Amount': 'BRL 122,66', 'Seller SKU': sku },
+          { 'Order ID': valido },
+        ),
+        NOW,
+      );
+      expect(outcome.pedidos).toMatchObject([
+        { status: 'rejeitado', orderId: ORDER, motivo },
+        { status: 'importado', orderId: valido, skusSemVinculo: [] },
+      ]);
+      expect([...docs.keys()].filter((path) => path.startsWith('pedidos/tiktok-' + ORDER))).toEqual(
+        [],
+      );
+    },
+  );
 });
