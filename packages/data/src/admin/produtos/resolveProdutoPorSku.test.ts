@@ -110,6 +110,44 @@ describe('resolverProdutoPorSkuExato', () => {
       via: 'ambiguous-sku',
     });
   });
+
+  it.each([
+    { ehKit: false, primeiro: 'pai', produtoId: 'membro', via: 'sku-membro-unico' },
+    { ehKit: false, primeiro: 'membro', produtoId: 'membro', via: 'sku-membro-unico' },
+    { ehKit: true, primeiro: 'membro', produtoId: 'pai', via: 'sku-root' },
+  ] as const)(
+    'resolves a same-SKU family with ehKit=$ehKit and $primeiro first',
+    async ({ ehKit, primeiro, produtoId, via }) => {
+      const db = new FakeDb();
+      const docs = {
+        pai: { sku: 'LEGADO', paiId: null, ehKit },
+        membro: { sku: 'LEGADO', paiId: 'pai', ehKit },
+      };
+      const segundo = primeiro === 'pai' ? 'membro' : 'pai';
+      db.seed(primeiro, docs[primeiro]);
+      db.seed(segundo, docs[segundo]);
+
+      expect(await resolverProdutoPorSkuExato(asDb(db), 'LEGADO')).toEqual({ produtoId, via });
+      expect(consultas(db)).toEqual([
+        { source: 'produtos', clauses: [['sku', 'LEGADO']], limit: 3 },
+      ]);
+    },
+  );
+
+  it.each(['pai', 'outra-familia'])(
+    'keeps a third matching variation under %s ambiguous',
+    async (paiDoTerceiro) => {
+      const db = new FakeDb();
+      db.seed('pai', { sku: 'LEGADO', paiId: null, filhoUnicoId: 'membro' });
+      db.seed('membro', { sku: 'LEGADO', paiId: 'pai' });
+      db.seed('terceiro', { sku: 'LEGADO', paiId: paiDoTerceiro });
+
+      expect(await resolverProdutoPorSkuExato(asDb(db), 'LEGADO')).toEqual({
+        produtoId: null,
+        via: 'ambiguous-sku',
+      });
+    },
+  );
 });
 
 /* -------------------------------------------------------------------------- */
