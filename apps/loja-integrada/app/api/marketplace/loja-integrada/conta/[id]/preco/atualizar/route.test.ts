@@ -20,7 +20,6 @@ import {
   respostaAtualizacaoPrecoLiSchema,
 } from '@delfrance/schemas';
 
-import { idExecucaoPrecoLi } from '@/lib/lojaIntegrada/preco/atualizacaoPrecoLi';
 import { type DocData, FakeDb, asDb, grpc } from '@/lib/lojaIntegrada/testing/fakeDb';
 import { falhaDoFunctions } from '@/lib/lojaIntegrada/testing/falhaDeEnfileiramento';
 import { seedContaComDeposito } from '@/lib/lojaIntegrada/testing/reconcileEstoqueLi';
@@ -98,6 +97,8 @@ for (const modulo of ['processarPreco', 'planoPrecoLi']) {
 }
 
 const { POST } = await import('./route');
+// ⚠️ Never a static import: it would load the core's closure BEFORE the tripwires above.
+const { idExecucaoPrecoLi } = await import('@/lib/lojaIntegrada/preco/atualizacaoPrecoLi');
 
 const CONTA = 'conta-li-atualizar';
 const REGIAO = 'southamerica-east1';
@@ -326,6 +327,8 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
     expect(erroContaLojaIntegradaSchema.parse(await corpoDe(res))).toMatchObject({
       code: CODIGO_ERRO_LI.reconcileEmAndamento,
       execucaoId: 'estoque-reconcile-20270115',
+      // Never the stock button's sentence: the running chain does not do what was asked.
+      error: expect.stringContaining('tente de novo quando ela terminar'),
     });
     expect(db.leituras).toEqual([`integracao/${CONTA}`, RUN]);
     expect(h.tarefas).toEqual([]);
@@ -398,6 +401,27 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
     expect(h.tarefas).toHaveLength(1);
   });
 
+  it.each<[string | undefined, string, boolean, string]>([
+    ['on', 'dry-run', true, 'dry-run'],
+    [undefined, 'on', false, 'on'],
+  ])(
+    'the read switch %j beside the price valve %s: `chamadas` and `modo` each report their own',
+    async (chave, valvula, chamadas, modo) => {
+      ambiente({ LOJA_INTEGRADA_CHAMADAS: chave, LOJA_INTEGRADA_MODO_PRECO: valvula });
+      expect(await aceita(await post())).toMatchObject({ chamadas, modo });
+    },
+  );
+
+  it('the tasks valve closing UNDER the check (after the conta read) ⇒ 503 LI_TAREFAS_DESLIGADAS, nothing enqueued', async () => {
+    const original = db.getAll.bind(db);
+    vi.spyOn(db, 'getAll').mockImplementation((...args) => {
+      vi.stubEnv('LOJA_INTEGRADA_TASKS_DISABLED', '1');
+      return original(...args);
+    });
+    expect(await recusa(await post())).toEqual([503, CODIGO_ERRO_LI.tarefasDesligadas]);
+    expect(h.tarefas).toEqual([]);
+  });
+
   it('a Cloud Tasks failure and a Firestore failure are a 500: the outcome is unknown', async () => {
     h.falha = falhaDoFunctions('permission-denied', 403);
     await expect(post()).rejects.toBe(h.falha);
@@ -415,7 +439,8 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
 
     const aceito = linhasDe((await comSaida(() => post())).saida);
     expect(aceito).toHaveLength(1);
-    expect(aceito[0]).toMatchObject({
+    // Whole: a key beyond these (a name, the conta document) is a failure.
+    expect(aceito[0]).toEqual({
       severity: 'INFO',
       message: '[loja-integrada/preco] atualizar enfileirado',
       integracaoId: CONTA,
@@ -428,17 +453,25 @@ describe('POST …/preco/atualizar — 409 or 202', () => {
     db.seed(SLOT, { proximoSlotMs: AGORA + 1 });
     const drenando = linhasDe((await comSaida(() => post())).saida);
     expect(drenando).toHaveLength(1);
-    expect(drenando[0]).toMatchObject({
+    expect(drenando[0]).toEqual({
+      severity: 'INFO',
       message: '[loja-integrada/preco] atualizar drenando',
+      integracaoId: CONTA,
       ateMs: AGORA + 1,
+      modo: 'on',
+      permitirBaixar: false,
     });
 
     seedRun();
     const emAndamento = linhasDe((await comSaida(() => post())).saida);
     expect(emAndamento).toHaveLength(1);
-    expect(emAndamento[0]).toMatchObject({
+    expect(emAndamento[0]).toEqual({
+      severity: 'INFO',
       message: '[loja-integrada/preco] atualizar em-andamento',
+      integracaoId: CONTA,
       execucaoId: 'estoque-reconcile-20270115',
+      modo: 'on',
+      permitirBaixar: false,
     });
     expect(console_.argumentos()).toEqual([]);
   });

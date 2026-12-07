@@ -205,6 +205,19 @@ describe('the tasks, whole', () => {
     expect(fila.enviadas).toHaveLength(3);
   });
 
+  it('the minute that names a task is read right before its enqueue, after the reads', async () => {
+    const db = new FakeDb();
+    seedFilho(db, 'f1', null, 101);
+    const fila = filaPrecoGravadora();
+    // The clock passes a minute while the links are being listed.
+    const agoraMs = () => AGORA + (listagens(db).length > 0 ? 60_000 : 0);
+    await enviarPrecoManualLi(
+      { contaId: CONTA, produtoIds: ['f1'], modo: MODO_PRECO_LI.on, baixarPreco: false },
+      { db: asDb(db), agendador: fila.agendador, agoraMs },
+    );
+    expect(fila.enviadas.map((e) => e.tarefa)).toEqual([tarefa('f1', false, AGORA + 60_000)]);
+  });
+
   it('a transient Cloud Tasks failure on ONE child is that row’s falha; the others are queued', async () => {
     const db = new FakeDb();
     seedPai(db, 'pai-1');
@@ -224,6 +237,9 @@ describe('the tasks, whole', () => {
       ['f2', RESULTADO_ENVIO_PRECO_LI.falha, MOTIVO_ENVIO_PRECO_LI.filaIndisponivel],
       ['f3', RESULTADO_ENVIO_PRECO_LI.enfileirado, null],
     ]);
+    expect(respondido(r).listings[1]?.mensagem).toBe(
+      MENSAGEM_MOTIVO_ENVIO_PRECO_LI['fila-indisponivel'],
+    );
     expect(r.contagens).toMatchObject({ enfileirados: 2, falhas: 1 });
   });
 
@@ -358,6 +374,60 @@ describe('the verdict on the links: the send run’s own', () => {
       ],
     );
     expect(fila.tentativas).toEqual([]);
+    // Each skipped row says why, never that it is on the queue.
+    expect(respondido(r).listings.map((l) => l.mensagem)).toEqual([
+      MENSAGEM_MOTIVO_ENVIO_PRECO_LI.pai,
+      MENSAGEM_MOTIVO_ENVIO_PRECO_LI['nao-suportado'],
+      MENSAGEM_MOTIVO_ENVIO_PRECO_LI['vinculo-ambiguo'],
+    ]);
+  });
+
+  it('an anchor that names the conta over NO counting link (none, removed, another conta’s) ⇒ one sem-vinculo entry each, no row and NO task', async () => {
+    const db = new FakeDb();
+    seedFilho(db, 'sem-link', null, null);
+    seedFilho(db, 'removido', null, null);
+    seedLinkFilho(db, 'removido', 'l', CONTA, 8, { removido: true });
+    seedFilho(db, 'de-outra', null, null);
+    seedLinkFilho(db, 'de-outra', 'l', 'C2', 9);
+    const ids = ['sem-link', 'removido', 'de-outra'];
+    const { r, fila } = await enviar(db, ids);
+    expect(respondido(r).listings).toEqual([]);
+    expect(respondido(r).produtosSemEnvio.map((p) => [p.produtoId, p.motivo])).toEqual(
+      ids.map((id) => [id, MOTIVO_ENVIO_PRECO_LI.semVinculo]),
+    );
+    expect(listagens(db)).toEqual(ids);
+    expect(fila.tentativas).toEqual([]);
+  });
+
+  it('a root whose children hold only removed links is ONE sem-vinculo entry, never one row per child; ⚠️ NEAR-MISS: one live child gives its row and no entry', async () => {
+    const mundo = () => {
+      const db = new FakeDb();
+      seedPai(db, 'pai-1');
+      for (const [id, idLi] of [
+        ['f1', 101],
+        ['f2', 102],
+      ] as const) {
+        seedFilho(db, id, 'pai-1', null);
+        seedLinkFilho(db, id, 'l', CONTA, idLi, { removido: true });
+      }
+      return db;
+    };
+    const morta = mundo();
+    const semVida = await enviar(morta, ['pai-1']);
+    expect(respondido(semVida.r).listings).toEqual([]);
+    expect(respondido(semVida.r).produtosSemEnvio.map((p) => [p.produtoId, p.motivo])).toEqual([
+      ['pai-1', MOTIVO_ENVIO_PRECO_LI.semVinculo],
+    ]);
+    expect(listagens(morta)).toEqual(['f1', 'f2']);
+    expect(semVida.fila.tentativas).toEqual([]);
+
+    const viva = mundo();
+    seedLinkFilho(viva, 'f2', 'l', CONTA, 102, { removido: false });
+    const comVida = await enviar(viva, ['pai-1']);
+    expect(respondido(comVida.r).listings.map((l) => [l.produtoId, l.resultado])).toEqual([
+      ['f2', RESULTADO_ENVIO_PRECO_LI.enfileirado],
+    ]);
+    expect(respondido(comVida.r).produtosSemEnvio).toEqual([]);
   });
 
   it('⚠️ NEAR-MISS of the stock push: a listing with stock sending switched OFF still gets its price, selected or expanded', async () => {

@@ -142,6 +142,8 @@ describe('idExecucaoPrecoLi', () => {
       idDe('C1', false),
       idDe('C1', true),
       idDe('C2', false),
+      // Document ids are case-sensitive.
+      idDe('c1', false),
       idDe('C1', false, MINUTO + 60_000),
       idExecucaoManualLi(AGORA),
     ];
@@ -417,6 +419,25 @@ describe('mensagemAtualizacaoPrecoLi', () => {
     ).toBe(
       `${INICIO} Este pedido não permite baixar preços. As chamadas à Loja Integrada estão ligadas neste backend. ${FIM}`,
     );
+  });
+
+  it('each clause follows its OWN flag, in all 16 combinations', () => {
+    for (const modo of [MODO_PRECO_LI.on, MODO_PRECO_LI.dryRun])
+      for (const permitirBaixar of [false, true])
+        for (const chamadas of [false, true])
+          for (const atrasDaFila of [false, true]) {
+            const p = { modo, permitirBaixar, chamadas, atrasDaFila };
+            const frase = mensagemAtualizacaoPrecoLi(p);
+            expect(
+              {
+                modo: frase.includes('modo de teste') ? 'dry-run' : 'on',
+                permitirBaixar: frase.includes('permite enviar também preços menores'),
+                chamadas: frase.includes('estão ligadas neste backend'),
+                atrasDaFila: frase.includes('depois dos envios que já estão na fila'),
+              },
+              JSON.stringify(p),
+            ).toEqual(p);
+          }
   });
 });
 

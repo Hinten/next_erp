@@ -1973,6 +1973,19 @@ describe('lib/lojaIntegrada layout', () => {
     expect(naPasta.filter((p) => dePreco.has(p))).toEqual([ROTA_ATUALIZAR_PRECO]);
   });
 
+  it('every route that names the App Hosting producer root is on one of the two ROTAS_DE_ENFILEIRAMENTO_* lists, wherever it lives (the two pushes are outside the conta folder)', () => {
+    const produtoras = arquivosTs(RAIZ_APP)
+      .map(relApp)
+      .filter((p) => p.startsWith('app/') && p.endsWith('/route.ts'))
+      .filter((p) => /lib\/firebase\/filasLi['"]/.test(semComentarios(lerDoApp(p) ?? '')));
+    expect(produtoras.sort()).toEqual(
+      [...ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI, ...ROTAS_DE_ENFILEIRAMENTO_PRECO_LI]
+        .map(([rota]) => rota)
+        .sort(),
+    );
+    expect(produtoras).toHaveLength(4);
+  });
+
   it('the write chokepoint: only core/contextoEscrita.ts builds a write client, only core/escrita.ts calls a write operation or method, no source imports a package subpath', () => {
     const fontes = arquivosTs(RAIZ_APP).map(relApp).filter(ehFonteDaEscrita);
     const violacoes = fontes.flatMap((p) => violacoesDaEscrita(p, lerDoApp(p) ?? ''));

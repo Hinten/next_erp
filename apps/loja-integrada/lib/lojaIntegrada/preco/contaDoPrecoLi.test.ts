@@ -48,6 +48,13 @@ describe('contaDoPrecoLi', () => {
     expect(await veredito(over, false, DEPOSITO)).toEqual({ tipo });
   });
 
+  it('only an explicit `ativo: false` is inactive: a null one is priced, as the send run reads it', async () => {
+    // Off the schema: read raw, with a soft-read line on the console.
+    const aviso = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect((await veredito({ ...NORMAL, ativo: null }, false, null)).tipo).toBe('ok');
+    aviso.mockRestore();
+  });
+
   it('no depósito: sem-deposito when asked for; ⚠️ NEAR-MISS: ok when not (a price send needs none)', async () => {
     expect(await veredito(NORMAL, true, null)).toEqual({ tipo: 'sem-deposito' });
     expect((await veredito(NORMAL, false, null)).tipo).toBe('ok');

@@ -18,7 +18,7 @@ import {
   loggerGravador,
 } from '../../testing/reconcileEstoqueLi';
 import { carregarEstadosPrecoLi } from './estadoPrecoReconcile';
-import { FimPrecoReconcileLi } from './fimPrecoReconcile';
+import { FimPrecoReconcileLi, casosDoFimPrecoLi } from './fimPrecoReconcile';
 
 const LIGADO = { [VALVULA_ENV_LI.preco]: 'on', [CANARIO_ENV_LI.preco]: '*' };
 
@@ -145,6 +145,27 @@ describe('a request answers the rows that asked for it, even after an unfinished
     expect(db.ler(NAO_BAIXADO)).toMatchObject({ params: { loja: 'Loja A', produtos: 3 } });
     expect(db.ler(NAO_BAIXADO)?.resolvidoEm ?? null).toBeNull();
   });
+
+  it('…and the request adds NO case to a finished read (the resolver’s clock would hide one)', async () => {
+    const casos = async (contadores: Record<string, number>) => {
+      const estados = await carregarEstadosPrecoLi(
+        asDb(mundo(contadores)),
+        RUN_A,
+        [{ idx: 0, contaId: 'C1' }],
+        { baldes: 'nenhum' },
+      );
+      const estado = estados.get('C1')!;
+      return [
+        casosDoFimPrecoLi(estado),
+        casosDoFimPrecoLi(estado, { contaId: 'C1', permitirBaixar: true }),
+      ] as const;
+    };
+    const [sem, com] = await casos({ ...PARCIAL, leituraCompleta: 1, naoBaixados: 3 });
+    expect(com).toEqual(sem);
+    // NEAR-MISS: the same counters with an unfinished read gain the two.
+    const [semP, comP] = await casos({ ...PARCIAL, naoBaixados: 3 });
+    expect(comP).toHaveLength(semP.length + 2);
+  });
 });
 
 describe('a request whose sends were ALL dropped answers no row, its read finished', () => {
@@ -202,6 +223,13 @@ describe('a drained conta leaves the refused-lowering row as it was', () => {
     const vazia = mundo({ ...COMPLETA, drenagem: 1, naoBaixados: 3 }, { abertos: false });
     await fim(vazia, null);
     expect(vazia.ler(NAO_BAIXADO)).toBeUndefined();
+  });
+
+  it('⚠️ NEAR-MISS: the drain holds back no other row: a conta with no ERP price is still raised', async () => {
+    const db = mundo({ ...COMPLETA, drenagem: 1, retidos: 2 }, { abertos: false });
+    await fim(db, null);
+    const semErp = chaveDeAviso({ tipo: TIPO_AVISO.lojaIntegradaPrecoSemErp, conta: 'C1' });
+    expect(db.ler(`avisos/${semErp}`)).toMatchObject({ params: { loja: 'Loja A', produtos: 2 } });
   });
 
   it('⚠️ NEAR-MISS: `drenagem` 0 ⇒ the same counts raise it', async () => {
