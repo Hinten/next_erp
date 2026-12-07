@@ -33,10 +33,10 @@ describe('the avisos that name "Atualizar preços na loja"', () => {
     expect(texto).toContain(`"${ROTULO_ATUALIZAR_PRECOS_LI}" na tela da conta`);
   });
 
-  it('only the lowering one asks for the opt-in, by the checkbox’s name', () => {
-    const opcao = `"${ROTULO_PERMITIR_BAIXAR_LI.toLowerCase()}"`;
-    expect(naoBaixado).toContain(opcao);
-    expect(massa).not.toContain(opcao);
+  it('only the lowering one asks for the opt-in, quoting the checkbox as the page shows it', () => {
+    expect(naoBaixado).toContain(`com a opção "${ROTULO_PERMITIR_BAIXAR_LI}" marcada`);
+    // The other one must not name it in ANY case, so only this side folds.
+    expect(massa.toLowerCase()).not.toContain(ROTULO_PERMITIR_BAIXAR_LI.toLowerCase());
   });
 
   it('neither promises the prices at once: the sends leave one at a time', () => {
