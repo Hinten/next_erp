@@ -1,6 +1,6 @@
 import { getDoc, type Firestore } from 'firebase/firestore';
 import {
-  INTEGRACAO_FRETE,
+  freightCapsFor,
   isFreteMarketplaceOwned,
   type FreteDoPedido,
   type IntFrete,
@@ -108,7 +108,7 @@ export async function resolverIntFrete(
   if (frete === null) return null;
   // Seller Center dispatch uses only the order's ID and remains available to
   // operators without read access to the account's freight configuration.
-  if (frete.externalOptionIntegracao === INTEGRACAO_FRETE.tiktok) {
+  if (freightCapsFor(frete.externalOptionIntegracao).labelMode === 'externo') {
     return decidirIntFrete(null, frete.externalOptionIntegracao);
   }
   const ref = dereferenceOuterRef(db, frete.integracaoFreteOuterRef);
