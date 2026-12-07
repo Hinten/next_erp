@@ -179,6 +179,17 @@ describe('PedidoFooter — live total reactivity', () => {
     // Only the first row counts → R$ 10,00.
     expect(screen.getByTestId('footer-total').textContent).toContain('10,00');
   });
+
+  it('counts an imported row with a seller SKU and line ID even without a marketplace ID', () => {
+    render(
+      <Host
+        itens={[
+          item({ produtoUid: null, mktplaceId: null, ensureUniqueId: '1', sku: 'SKU-AUSENTE' }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('footer-total').textContent).toBe(formatReais(33.5));
+  });
 });
 
 describe('PedidoFooter — fields and actions', () => {

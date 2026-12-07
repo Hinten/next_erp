@@ -16,7 +16,8 @@ import {
 import { formatReais } from '@delfrance/core/money';
 import { pagamentoCollection } from '@/lib/data/pagamentoCollection';
 import { OrcamentoShareMenu } from './print/OrcamentoShareMenu';
-import type { FlatItem, PedidoFormState } from './types';
+import { linhaViraItem } from './regroupItens';
+import type { PedidoFormState } from './types';
 import { DecimalInput } from '@delfrance/ui';
 
 const brl = (n: number): string => formatReais(n);
@@ -113,15 +114,7 @@ export function PedidoFooter({
   const freteInicial = useWatch({ control: form.control, name: 'freteInicial' }) ?? null;
   const itensDevolvidos = useWatch({ control: form.control, name: 'itensDevolvidos' }) ?? null;
 
-  // Mirror the resolver's row filter (PedidoForm): staged-deleted and in-progress
-  // blank rows are dropped on save, so they must not affect the live totals.
-  const realItens = useMemo(
-    () =>
-      (itensFlatRaw ?? []).filter(
-        (r: FlatItem) => !r._delete && (!!r.produtoUid || !!r.mktplaceId),
-      ),
-    [itensFlatRaw],
-  );
+  const realItens = useMemo(() => (itensFlatRaw ?? []).filter(linhaViraItem), [itensFlatRaw]);
 
   const totals = useMemo(
     () =>

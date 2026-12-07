@@ -65,9 +65,16 @@ export interface PrincipalTabProps {
    * bare write-permission gate instead of `disabled`.
    */
   observacoesDisabled?: boolean;
+  podeVincularItemTikTok?: boolean;
 }
 
-export function PrincipalTab({ form, db, disabled, observacoesDisabled }: PrincipalTabProps) {
+export function PrincipalTab({
+  form,
+  db,
+  disabled,
+  observacoesDisabled,
+  podeVincularItemTikTok,
+}: PrincipalTabProps) {
   const ehSaida = form.watch('ehSaida') ?? true;
   // ⚠️ Read from the FORM, not from `useAuth`. This line used to render the
   // logged-in user unconditionally, so a colleague's pedido was attributed to
@@ -328,6 +335,7 @@ export function PrincipalTab({ form, db, disabled, observacoesDisabled }: Princi
                 form={form}
                 db={db}
                 disabled={disabled}
+                podeVincularItemTikTok={podeVincularItemTikTok}
                 listaId={listaId}
                 depositoId={depositoId}
               />
@@ -374,6 +382,7 @@ function ItemRow({
   form,
   db,
   disabled,
+  podeVincularItemTikTok,
   listaId,
   depositoId,
 }: {
@@ -381,6 +390,7 @@ function ItemRow({
   form: UseFormReturn<PedidoFormState, unknown, Pedido>;
   db: Firestore;
   disabled?: boolean;
+  podeVincularItemTikTok?: boolean;
   listaId: string | null;
   /** Pedido's integração depósito (kit-aware badge); null → all-depósito sum. */
   depositoId: string | null;
@@ -425,6 +435,7 @@ function ItemRow({
   // make "Trocar produto" on an imported row render an unresolved-item panel
   // with nothing in it.
   const temIdentidade = !!(item?.nomeDeVenda || item?.sku || item?.gtin);
+  const vinculoDisponivel = podeVincularItemTikTok && !!item?.ensureUniqueId && !!item.sku;
   // The live produto wins, but a line whose produto is gone still knows its own
   // SKU. Reading `produto?.sku` alone printed "Sem SKU" over a stored one.
   const skuDoItem = produto?.sku ?? item?.sku ?? null;
@@ -449,14 +460,7 @@ function ItemRow({
 
   const qtyRef = useRef<HTMLInputElement>(null);
 
-  async function handlePick(produtoPicked: Produto, produtoId: string) {
-    if (!listaId) {
-      notifications.show({
-        color: 'red',
-        message: 'Selecione uma tabela de preços para adicionar produtos',
-      });
-      return;
-    }
+  async function vincularProduto(produtoPicked: Produto, produtoId: string) {
     // ⚠️ The LINE names the sellable unit, which for a family of one is the
     // child (#1398). `sincronizarEstoquePedido` reserves and removes against
     // `item.produtoUid` with no read-through of its own, so a line naming the
@@ -491,6 +495,17 @@ function ItemRow({
       shouldDirty: true,
       shouldValidate: true,
     });
+  }
+
+  async function handlePick(produtoPicked: Produto, produtoId: string) {
+    if (!listaId) {
+      notifications.show({
+        color: 'red',
+        message: 'Selecione uma tabela de preços para adicionar produtos',
+      });
+      return;
+    }
+    await vincularProduto(produtoPicked, produtoId);
     form.setValue(`_itensFlat.${index}.sku`, produtoPicked.sku ?? null, { shouldDirty: true });
     // Carry the produto's GTIN too — NF-e needs at least one of sku/gtin, and a
     // GTIN-only produto would otherwise leave the item with neither.
@@ -665,11 +680,13 @@ function ItemRow({
               db={db}
               value={null}
               onChange={(r) => {
-                if (r) void handlePick(r.data, r.id);
+                if (!r || marked) return;
+                if (vinculoDisponivel) void vincularProduto(r.data, r.id);
+                else if (!disabled) void handlePick(r.data, r.id);
               }}
               label=""
               placeholder="Vincular produto…"
-              disabled={disabled || marked}
+              disabled={(disabled && !vinculoDisponivel) || marked}
             />
           </Stack>
         ) : (

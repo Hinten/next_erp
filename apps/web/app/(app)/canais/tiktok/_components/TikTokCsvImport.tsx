@@ -34,6 +34,9 @@ function detalhe(resultado: TikTokImportOrderResult): string {
   if (resultado.status === 'rejeitado') return resultado.motivo;
   if (resultado.status === 'existente') return '';
   const valores: string[] = [];
+  if (resultado.skusSemVinculo?.length) {
+    valores.push('SKUs sem vínculo: ' + resultado.skusSemVinculo.join(', '));
+  }
   if (resultado.freteExcluidoCentavos > 0) {
     valores.push(
       'Frete FOB excluído: ' + formatoReais.format(resultado.freteExcluidoCentavos / 100),

@@ -17,6 +17,8 @@ export type TikTokImportOrderResult =
       pedidoId: string;
       freteExcluidoCentavos: number;
       diferencaExcluidaCentavos: number;
+      /** Older callable deployments omit this field. */
+      skusSemVinculo?: string[];
     }
   | { status: 'existente'; orderId: string; pedidoId: string }
   | { status: 'rejeitado'; orderId: string; motivo: string };
