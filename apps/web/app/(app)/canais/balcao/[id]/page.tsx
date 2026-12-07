@@ -6,9 +6,9 @@ import { Anchor, Group, Stack, Title } from '@mantine/core';
 import { deleteDoc } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import { ObjectView } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { balcaoExcludedFields, balcaoFields } from '../_components/balcaoFieldOverrides';
@@ -38,9 +38,8 @@ export default function BalcaoPage() {
         </Group>
       </Group>
 
-      <ObjectView
+      <IntegracaoObjectView
         schema={integracaoSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         recordId={params.id}

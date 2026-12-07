@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OccEngine, type OccTransaction } from '@delfrance/data/testing';
 import { PERM } from '@delfrance/auth';
@@ -458,6 +458,48 @@ describe('/canais/shopee/[id] — the Marcas section rides the conta’s save', 
     await salvar();
     expect(commits()).toBe(1);
     expect(h.docs.has(marcaPath('3003'))).toBe(true);
+  });
+});
+
+describe('/canais/shopee/[id] — intermediary details', () => {
+  const cnpj = () => screen.getByRole('textbox', { name: 'CNPJ do intermediador' });
+  const identificador = () =>
+    screen.getByRole('textbox', { name: 'Identificador no intermediador' });
+
+  function editar(cpfCnpj: string, idCadIntTran: string) {
+    fireEvent.change(cnpj(), { target: { value: cpfCnpj } });
+    fireEvent.change(identificador(), { target: { value: idCadIntTran } });
+  }
+
+  it('saves normalized values, reloads them on edit, and saves cleared fields as null', async () => {
+    await renderPage();
+    editar('12.abc.345/01de-35', ' Loja São José ');
+    await salvar();
+
+    const contaSalva = h.docs.get(CONTA_PATH)!;
+    expect(contaSalva).toMatchObject({ cpf_cnpj: '12ABC34501DE35', idCadIntTran: 'Loja São José' });
+    expect(escritas).toEqual([`update ${CONTA_PATH}`]);
+
+    cleanup();
+    semear(CONTA_PATH, contaSalva);
+    await renderPage();
+    expect(cnpj()).toHaveProperty('value', '12ABC34501DE35');
+    expect(identificador()).toHaveProperty('value', 'Loja São José');
+
+    editar('', '');
+    await salvar();
+    expect(h.docs.get(CONTA_PATH)).toMatchObject({ cpf_cnpj: null, idCadIntTran: null });
+  });
+
+  it('reports both invalid values and leaves the account untouched', async () => {
+    await renderPage();
+    editar('11222333000182', 'x');
+    await salvar();
+
+    expect(screen.getByText(/CNPJ inválido/)).toBeTruthy();
+    expect(screen.getByText(/identificador tem no mínimo 2/)).toBeTruthy();
+    expect(escritas).toEqual([]);
+    expect(h.docs.get(CONTA_PATH)).toEqual(conta());
   });
 });
 

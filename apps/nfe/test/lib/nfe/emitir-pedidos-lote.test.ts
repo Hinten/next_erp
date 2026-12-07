@@ -58,7 +58,9 @@ import {
   CST_PIS_COFINS,
   ESTADO_NFE,
   IND_INCENTIVO,
+  IND_INTERMED_OPERACAO,
   IND_ISS,
+  INTEGRACAO_TIPO,
   UF_SIGLA,
   type EstadoNFe,
   type NFeConfig,
@@ -1124,10 +1126,11 @@ describe('emitirPedidosLote — bulk numeração (PR-δ win #5)', () => {
     ).toBe(1);
   });
 
-  it('#396: a crash-window member rides the lote with its STORED bytes — no regenerate', async () => {
+  it('fails fresh intermediary invoices before numbering and resends stored bytes after a crash (#396)', async () => {
     const events: string[] = [];
     const STORED_XML =
-      '<NFe><infNFe Id="NFe35260514200166000187550010000000007100000009">…stored…</infNFe>' +
+      '<NFe><infNFe Id="NFe35260514200166000187550010000000007100000009">' +
+      '<infIntermed><CNPJ>11222333000181</CNPJ><idCadIntTran>LOJA-ANTIGA</idCadIntTran></infIntermed></infNFe>' +
       '<Signature><SignedInfo><Reference><DigestValue>D==</DigestValue></Reference></SignedInfo></Signature></NFe>';
     const crashExisting = {
       numeracao: 7,
@@ -1143,27 +1146,57 @@ describe('emitirPedidosLote — bulk numeração (PR-δ win #5)', () => {
       data_emissao: new Date().toISOString(),
       xml_assinado: STORED_XML,
     };
+    const fresh = { pedidoId: 'PED-FRESH', filialId: 'F-1' };
+    const incomplete = { pedidoId: 'PED-INCOMPLETE', filialId: 'F-1' };
+    const crash = { pedidoId: 'PED-CRASH', filialId: 'F-1', existingNFe: crashExisting };
+    const intermediaryRefs = {
+      integracaoPedidoOuterRef: 'documents/integracao/I-INTERMED',
+      operacaoPedidoOuterRef: 'documents/operacao/O-INTERMED',
+    };
     const { fs, docs } = fakeFirestore({
       events,
-      pedidos: [
-        { pedidoId: 'PED-FRESH', filialId: 'F-1' },
-        { pedidoId: 'PED-CRASH', filialId: 'F-1', existingNFe: crashExisting },
-      ],
+      pedidos: [fresh, incomplete, crash],
+      nfeConfigByFilial: {
+        'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: crashExisting.numeracao },
+      },
+      extraDocs: {
+        'pedidos/PED-INCOMPLETE': { ...pedidoDoc(incomplete), ...intermediaryRefs },
+        'pedidos/PED-CRASH': { ...pedidoDoc(crash), ...intermediaryRefs },
+        'operacao/O-INTERMED': {
+          ...operacaoDoc(),
+          indIntermed: IND_INTERMED_OPERACAO.plataformaTerceiros,
+        },
+        'integracao/I-INTERMED': {
+          nome: 'Conta intermediada',
+          tipo: INTEGRACAO_TIPO.mercadoLivre,
+          filialIntegracaoPedidoOuterRef: 'filiais/F-1',
+          cpf_cnpj: '11222333000181',
+          idCadIntTran: null,
+        },
+      },
     });
     autorizarLoteAsync('RECIBO-1');
     consultarLoteResolvesGenerated();
 
-    await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FRESH', 'PED-CRASH']);
+    const result = await emitirPedidosLote(fs as never, fakeRuntime(), [
+      'PED-FRESH',
+      'PED-INCOMPLETE',
+      'PED-CRASH',
+    ]);
 
-    // The stored bytes rode the lote verbatim; only the fresh member was generated.
+    expect(result.results.find((r) => r.pedidoId === 'PED-INCOMPLETE')).toMatchObject({
+      errorCode: 'NFeOrchestratorError',
+      errorMessage: expect.stringContaining("cadastro da integração 'integracao/I-INTERMED'"),
+    });
+    expect(docs['pedidos/PED-INCOMPLETE/nfev4/s1']).toBeUndefined();
+
     const loteArg = vi.mocked(autorizarLote).mock.calls[0]![1] as { NFe: readonly string[] };
     expect(loteArg.NFe).toContain(STORED_XML);
-    expect(vi.mocked(generateNFe).mock.calls.some((call) => call[0]?.numeracao === 7)).toBe(false);
-    expect(vi.mocked(generateNFe).mock.calls.some((call) => call[0]?.numeracao === 1)).toBe(true);
-    // Counter advanced by the fresh count only; crash member consumed no nNF.
+    expect(vi.mocked(generateNFe)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(generateNFe).mock.calls[0]?.[0].numeracao).toBe(8);
     expect(
       (docs['filiais/F-1/nfeconfig/default'] as { numeracao_atual: number }).numeracao_atual,
-    ).toBe(1);
+    ).toBe(8);
     // The crash member's doc kept its anchor and got the shared idLote stamped.
     const crashDoc = docs['pedidos/PED-CRASH/nfev4/s1'] as Record<string, unknown>;
     expect(crashDoc.xml_assinado).toBe(STORED_XML);

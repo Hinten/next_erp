@@ -8,7 +8,7 @@ import { deleteDoc } from 'firebase/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import { type FieldConfig, ObjectView, type TransactionWriteContext } from '@delfrance/ui';
+import type { FieldConfig, TransactionWriteContext } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { stripThenNullIfEmpty } from '@/lib/freight/stripThenNullIfEmpty';
@@ -19,6 +19,7 @@ import {
   escritasFreteDaContaLi,
   problemasDoFreteDaContaLi,
 } from '@/lib/loja-integrada/freteDaConta';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { ContaLojaIntegradaPanel } from '../_components/ContaLojaIntegradaPanel';
 import { HorarioCorteManager } from '../_components/HorarioCorteManager';
@@ -146,9 +147,8 @@ export default function ContaLojaIntegradaPage() {
       {/* One form, one "Salvar": the conta fields and its freight doc's two tabs
           commit together, the freight doc as a guarded sibling write that is
           skipped when neither tab changed. */}
-      <ObjectView
+      <IntegracaoObjectView
         schema={contaLojaIntegradaPaginaSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         recordId={params.id}
