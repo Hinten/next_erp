@@ -3,6 +3,7 @@ import {
   ESTADO_FRETE,
   FREIGHT_TIPO_CAPS,
   INTEGRACAO_FRETE,
+  MODALIDADE_FRETE,
   freightCapsFor,
   integracoesFreteSchema,
   isFreteMarketplaceOwned,
@@ -29,6 +30,8 @@ import { genericLabelProvider } from './providers/genericLabel';
 import { melhorEnviosProvider } from './providers/melhorEnvios';
 import { mercadoLivreProvider } from './providers/mercadoLivre';
 import { shopeeProvider } from './providers/shopee';
+import { tiktokProvider } from './providers/tiktok';
+import { decidirIntFrete } from './intFrete';
 import { unsupportedMarketplaceProvider } from './providers/unsupportedMarketplace';
 import type { CheckoutEtiquetaProvider, EtiquetaProviderInput } from './types';
 
@@ -147,7 +150,7 @@ describe('resolveEtiquetaProvider', () => {
  *      makes the `/pedidos` row show two fetch buttons that end in "ainda não
  *      suportada"; the provider alone never renders its buttons at all
  *      (`etiquetaRowState` answers `'unsupported'`).
- *   2. A marketplace tipo that cannot fetch resolves to the placeholder.
+ *   2. A marketplace tipo without fetch or a Seller Center action resolves to the placeholder.
  *   3. `labelMode 'emit'` resolves to Melhor Envio; a non-marketplace
  *      `generic`/`none` tipo resolves to the generic label.
  *   4. `labelMode 'roteado'` ⇔ the tipo resolves to the ROUTER; and a router
@@ -167,8 +170,9 @@ function divergencias(
   for (const tipo of integracoesFreteSchema.options) {
     const c = tabela[tipo];
     const p = providers[tipo];
+    const externo = p === tiktokProvider;
     const provedorReal =
-      p !== undefined && p !== unsupportedMarketplaceProvider && c.marketplaceOwned;
+      p !== undefined && p !== unsupportedMarketplaceProvider && c.marketplaceOwned && !externo;
     if (c.canFetchLabel !== provedorReal) {
       achados.push(
         `${tipo}: canFetchLabel=${String(c.canFetchLabel)}, provedor real=${String(provedorReal)}`,
@@ -177,8 +181,16 @@ function divergencias(
     // Rules 2–4 read the resolution the REGISTRY makes, over the table given.
     const resolvido =
       p ?? (c.marketplaceOwned ? unsupportedMarketplaceProvider : genericLabelProvider);
-    if (c.marketplaceOwned && !c.canFetchLabel && resolvido !== unsupportedMarketplaceProvider) {
+    if (
+      c.marketplaceOwned &&
+      !c.canFetchLabel &&
+      !externo &&
+      resolvido !== unsupportedMarketplaceProvider
+    ) {
       achados.push(`${tipo}: marketplace sem busca de etiqueta fora do placeholder`);
+    }
+    if ((c.labelMode === 'externo') !== externo || (externo && !c.marketplaceOwned)) {
+      achados.push(`${tipo}: modo externo e provedor Seller Center divergentes`);
     }
     if (c.labelMode === 'emit' && resolvido !== melhorEnviosProvider) {
       achados.push(`${tipo}: labelMode emit fora do Melhor Envio`);
@@ -314,6 +326,7 @@ function makeInput(over: {
   estado?: string;
   printLabelId?: string | null;
   externalOptionId?: string | null;
+  externalOptionIntegracao?: IntegracaoFrete;
   tipo?: IntegracaoFrete;
   confirmRisk?: EtiquetaProviderInput['ui']['confirmRisk'];
 }): EtiquetaProviderInput {
@@ -326,6 +339,7 @@ function makeInput(over: {
       estado: over.estado ?? 'iniciado',
       printLabelId: over.printLabelId ?? null,
       externalOptionId: over.externalOptionId ?? null,
+      externalOptionIntegracao: over.externalOptionIntegracao ?? null,
     } as never,
     intFrete: {
       fonte: 'doc',
@@ -355,6 +369,34 @@ function makeInput(over: {
 }
 
 describe('emitirOuImprimirEtiqueta', () => {
+  it('opens the exact TikTok order in Seller Center from a FOB block with no int_frete document', async () => {
+    const input = makeInput({
+      modalidade: MODALIDADE_FRETE.fob,
+      externalOptionId: '600000000000000001',
+      externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+    });
+    const intFrete = decidirIntFrete(null, input.frete.externalOptionIntegracao);
+    expect(intFrete).toMatchObject({ fonte: 'bloco', tipo: INTEGRACAO_FRETE.tiktok });
+    expect(await emitirOuImprimirEtiqueta({ ...input, intFrete: intFrete! })).toEqual({
+      status: 'opened',
+    });
+    expect(input.ui.openUrl).toHaveBeenCalledExactlyOnceWith(
+      'https://seller-br.tiktok.com/order/detail?order_no=600000000000000001&shop_region=BR',
+    );
+    expect(input.deps.printJob).not.toHaveBeenCalled();
+  });
+
+  it('reports a TikTok order number that cannot safely be opened', async () => {
+    const input = makeInput({
+      modalidade: MODALIDADE_FRETE.fob,
+      externalOptionId: '600000000000000001&shop_region=XX',
+      externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+      tipo: INTEGRACAO_FRETE.tiktok,
+    });
+    expect(await emitirOuImprimirEtiqueta(input)).toMatchObject({ status: 'error' });
+    expect(input.ui.openUrl).not.toHaveBeenCalled();
+  });
+
   it('skips silently on semFrete (modalidade 9), never touching a provider', async () => {
     const input = makeInput({ modalidade: '9' });
     expect(await emitirOuImprimirEtiqueta(input)).toEqual({ status: 'skipped' });

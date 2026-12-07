@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CODIGO_ERRO_LI,
+  ESTADO_FRETE,
+  INTEGRACAO_FRETE,
+  MODALIDADE_FRETE,
+  freteDoPedidoSchema,
   type Pedido,
   type RespostaConferenciaPagamentoLi,
 } from '@delfrance/schemas';
@@ -170,6 +174,58 @@ async function salvar() {
   await waitFor(() => expect(botao.disabled).toBe(false));
   fireEvent.click(botao);
 }
+
+describe('CheckoutScreen — TikTok Seller Center', () => {
+  it.each([true, false])(
+    'preserves the Seller Center link after save when popup access is %s',
+    async (popupAllowed) => {
+      const numero = '600000000000000001';
+      const url =
+        'https://seller-br.tiktok.com/order/detail?order_no=' + numero + '&shop_region=BR';
+      const pedido = {
+        ...DADOS.pedido,
+        numero,
+        freteInicial: freteDoPedidoSchema.parse({
+          modalidade: MODALIDADE_FRETE.fob,
+          estado: ESTADO_FRETE.aguardandoNFe,
+          externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+          externalOptionId: numero,
+        }),
+      };
+      h.getDoc.mockResolvedValue({ exists: () => true, data: () => pedido });
+      h.runCheckoutPostSave.mockImplementation(async ({ ui }: { ui: EtiquetaProviderUi }) => {
+        ui.openUrl(url);
+        return { nfe: { ok: true }, danfe: null, etiqueta: { status: 'opened' } };
+      });
+      const tab = { opener: window, closed: false, location: { replace: vi.fn() }, close: vi.fn() };
+      const open = vi
+        .spyOn(window, 'open')
+        .mockReturnValue(popupAllowed ? (tab as unknown as Window) : null);
+      try {
+        render(
+          <MantineTestProvider>
+            <CheckoutScreen fixture={staticFixture({ ...DADOS, pedido })} />
+          </MantineTestProvider>,
+        );
+        await salvar();
+        await waitFor(() => expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull());
+        expect(
+          screen.getByRole('link', { name: 'Abrir pedido no TikTok Shop' }).getAttribute('href'),
+        ).toBe(url);
+        expect(open).toHaveBeenNthCalledWith(1, 'about:blank', '_blank');
+        if (popupAllowed) {
+          expect(tab.opener).toBeNull();
+          expect(tab.location.replace).toHaveBeenCalledExactlyOnceWith(url);
+          expect(tab.close).not.toHaveBeenCalled();
+        } else {
+          expect(open).toHaveBeenNthCalledWith(2, url, '_blank', 'noopener,noreferrer');
+        }
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
+});
 
 describe('CheckoutScreen — the reprint pane and the pickup question (#1523)', () => {
   it('C4: the "Outros Checkouts" reprint modal gets the SAME client — screen → sidebar → pane → modal', async () => {

@@ -33,6 +33,7 @@ const VENDA_TIPOS = new Set<Integracao['tipo']>([
   INTEGRACAO_TIPO.magalu,
   INTEGRACAO_TIPO.shopee,
   INTEGRACAO_TIPO.amazon,
+  INTEGRACAO_TIPO.tiktok,
   INTEGRACAO_TIPO.balcao,
 ]);
 export function canalInicioElegivel(canal: Pick<Integracao, 'ativo' | 'tipo'>): boolean {

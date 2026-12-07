@@ -361,6 +361,7 @@ export const INTEGRACAO_FRETE_LABELS = {
   magalu: 'Magalu',
   retiradaNaLoja: 'Retirar na Loja',
   shopee: 'Shopee',
+  tiktok: 'TikTok Shop',
   motoboy: 'Motoboy',
   fob: 'Entrega por conta do destinatário',
   outros: 'Outros',
@@ -375,6 +376,7 @@ export const integracoesFreteSchema = z
     'magalu',
     'retiradaNaLoja',
     'shopee',
+    'tiktok',
     'motoboy',
     'fob',
     'outros',
@@ -395,6 +397,7 @@ export const INTEGRACAO_FRETE = {
   magalu: 'magalu',
   retiradaNaLoja: 'retiradaNaLoja',
   shopee: 'shopee',
+  tiktok: 'tiktok',
   motoboy: 'motoboy',
   fob: 'fob',
   outros: 'outros',
@@ -415,6 +418,7 @@ export const INTEGRACAO_FRETE = {
  *                   implemented yet.
  *   - `'generic'` — no carrier API; the app renders a generic label on demand
  *                   (motoboy / outros).
+ *   - `'externo'` — opens the marketplace's seller portal for manual fulfillment.
  *   - `'none'`    — nothing to print from the `/pedidos` row (retirada na loja /
  *                   fob); the checkout still prints them the generic label.
  *   - `'roteado'` — the tipo is a ROUTER, not a carrier: its doc holds a `mapa`
@@ -424,7 +428,7 @@ export const INTEGRACAO_FRETE = {
  *                   mode then prints the label. Loja Integrada (master plan
  *                   step 15): the store mints no label of its own.
  */
-export type FreightLabelMode = 'emit' | 'fetch' | 'generic' | 'none' | 'roteado';
+export type FreightLabelMode = 'emit' | 'fetch' | 'generic' | 'none' | 'roteado' | 'externo';
 
 /**
  * Per-tipo freight capabilities — the single source of truth that replaces the
@@ -577,6 +581,16 @@ export const FREIGHT_TIPO_CAPS: Record<IntegracaoFrete, FreightTipoCapabilities>
     canFetchLabel: true,
     canTrack: false,
     labelMode: 'fetch',
+    channel: null,
+  },
+  tiktok: {
+    marketplaceOwned: true,
+    canQuote: false,
+    canBuy: false,
+    canPrint: false,
+    canFetchLabel: false,
+    canTrack: false,
+    labelMode: 'externo',
     channel: null,
   },
   // Manual / generic — no carrier API, but a generic PDF label is always
