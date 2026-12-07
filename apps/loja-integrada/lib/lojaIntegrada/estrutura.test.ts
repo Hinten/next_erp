@@ -68,8 +68,9 @@
  *    PR 12-h) only enqueue: walked with the stock trigger's rules — the App Hosting producer root
  *    `lib/firebase/filasLi.ts` WALKED, not a leaf — plus a ban on every credential module and
  *    `core/contas.ts`, so they read no credential either;
- *  - the operator PRICE routes (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`, step 13, PR 13-g) only enqueue
- *    too: the SAME walk, the price send run banned on top;
+ *  - the two operator PRICE routes (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`: the manual push
+ *    `POST …/enviar-precos` and "Atualizar preços" `POST …/conta/[id]/preco/atualizar`, step 13, PR
+ *    13-g) only enqueue too: the SAME walk, the price send run banned on top;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
  *    its own queues: the App Hosting root the stock, price and reads queues, never the writes one
  *    (the one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
@@ -674,6 +675,9 @@ const ROTA_RECONCILIAR_ESTOQUE = `${PASTA_DA_CONTA}/estoque/reconciliar/route.ts
 /** The manual price push (step 13, PR 13-g): enqueue-only, through the App Hosting root. */
 const ROTA_ENVIO_PRECO = 'app/api/marketplace/loja-integrada/enviar-precos/route.ts';
 
+/** "Atualizar preços" (step 13, PR 13-g): ONE named first slice, with its request, on the reads queue. */
+const ROTA_ATUALIZAR_PRECO = `${PASTA_DA_CONTA}/preco/atualizar/route.ts`;
+
 /** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
 
@@ -698,6 +702,7 @@ const ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI: readonly (readonly [string, string])[]
  */
 const ROTAS_DE_ENFILEIRAMENTO_PRECO_LI: readonly (readonly [string, string])[] = [
   [ROTA_ENVIO_PRECO, 'lib/lojaIntegrada/preco/envioManualPrecoLi.ts'],
+  [ROTA_ATUALIZAR_PRECO, 'lib/lojaIntegrada/preco/atualizacaoPrecoLi.ts'],
 ];
 
 /**
@@ -1931,13 +1936,14 @@ describe('lib/lojaIntegrada layout', () => {
     expect(de(CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE[0] ?? '')).toEqual([]);
   });
 
-  it('every route file under the conta folder is in ROTAS_DE_LEITURA_LI, ROTAS_SEM_CHAMADA_LI, ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI or one of the credential routes (a new route cannot skip the walk)', () => {
+  it('every route file under the conta folder is in ROTAS_DE_LEITURA_LI, ROTAS_SEM_CHAMADA_LI, one of the two ROTAS_DE_ENFILEIRAMENTO_* lists or one of the credential routes (a new route cannot skip the walk)', () => {
     const naPasta = arquivosTs(RAIZ_APP)
       .map(relApp)
       .filter((p) => p.startsWith(`${PASTA_DA_CONTA}/`) && p.endsWith('/route.ts'));
     const listadas = new Set(ROTAS_DE_LEITURA_LI.map(([rota]) => rota));
     const semChamada = new Set(ROTAS_SEM_CHAMADA_LI.map(([rota]) => rota));
     const deEnfileiramento = new Set(ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI.map(([rota]) => rota));
+    const dePreco = new Set(ROTAS_DE_ENFILEIRAMENTO_PRECO_LI.map(([rota]) => rota));
     // The status route calls nothing, and the credential routes read the conta uncached and
     // validate a candidate token: each has its own guard (`prazos.test.ts`), and none goes
     // through the context loader.
@@ -1952,7 +1958,8 @@ describe('lib/lojaIntegrada layout', () => {
           !listadas.has(p) &&
           !semChamada.has(p) &&
           !daCredencial.has(p) &&
-          !deEnfileiramento.has(p),
+          !deEnfileiramento.has(p) &&
+          !dePreco.has(p),
       ),
     ).toEqual([]);
     // Anti-vacuity: the scan found the four catalogue routes and the import's start, the import's
@@ -1960,8 +1967,10 @@ describe('lib/lojaIntegrada layout', () => {
     expect(naPasta.filter((p) => listadas.has(p))).toHaveLength(5);
     expect(naPasta.filter((p) => semChamada.has(p))).toHaveLength(4);
     expect(naPasta.filter((p) => daCredencial.has(p))).toHaveLength(3);
-    // The operator's stock reconcile (step 12, PR 12-h); the push lives outside the conta folder.
+    // The operator's stock reconcile (step 12, PR 12-h) and "Atualizar preços" (step 13, PR 13-g);
+    // the two pushes live outside the conta folder.
     expect(naPasta.filter((p) => deEnfileiramento.has(p))).toEqual([ROTA_RECONCILIAR_ESTOQUE]);
+    expect(naPasta.filter((p) => dePreco.has(p))).toEqual([ROTA_ATUALIZAR_PRECO]);
   });
 
   it('the write chokepoint: only core/contextoEscrita.ts builds a write client, only core/escrita.ts calls a write operation or method, no source imports a package subpath', () => {
