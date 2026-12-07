@@ -254,8 +254,8 @@ const FRASE_MOTIVO_PRECO_PARADO_LI: Record<MotivoPrecoParadoLi, string> = {
   [MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa]:
     'o preço deles na Loja Integrada difere do ERP em mais produtos do que a conferência diária ' +
     'envia numa noite por segurança, por isso ela não enviou o preço de nenhum produto desta ' +
-    'loja; confira as tabelas de preço da conta e use "Atualizar preços" na conta para enviar ' +
-    'todos de uma vez',
+    'loja; confira as tabelas de preço da conta e use "Atualizar preços na loja" na tela da ' +
+    'conta para enviar os preços desta loja',
   [MOTIVO_PRECO_PARADO_LI.naoConverge]:
     'o ERP enviou o preço deles nas duas últimas conferências e a Loja Integrada continua ' +
     'mostrando outro valor, por isso eles não são enviados de novo até o preço mudar no ERP ou ' +
@@ -1252,7 +1252,8 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
   },
   // The four avisos of the price sync (step 13), all `atencao`. Meanwhile the store keeps its
   // own price, so each sentence says what the store shows. No `runbook`: the fixes are in the
-  // ERP (a tabela price), in the conta's "Atualizar preços" or in the store's panel.
+  // ERP (a tabela price), in the conta page's "Atualizar preços na loja" or in the store's panel.
+  // That label is quoted here as the page shows it (`mensagensPrecoLi.rotulo.test.ts`).
   [TIPO_AVISO.lojaIntegradaPrecoSemErp]: {
     titulo: 'Produtos da Loja Integrada sem preço no ERP',
     corpo: (params) => {
@@ -1291,9 +1292,9 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
         'promoção nova)' +
         `${noErp === null ? '' : `, ${noErp} deles porque o preço baixou no ERP desde a conferência anterior`}` +
         '. A conferência diária nunca baixa um preço sozinha, então a loja continua com o preço ' +
-        `que já tinha.${fraseAmostra(params)} Para enviar, use "Atualizar preços" na conta com ` +
-        '"permitir baixar preços", ou envie esses produtos pela tela de produtos; o aviso se ' +
-        'encerra quando a conferência diária não encontrar mais nenhum.'
+        `que já tinha.${fraseAmostra(params)} Para enviar, use "Atualizar preços na loja" na ` +
+        'tela da conta com "permitir baixar preços", ou envie esses produtos pela tela de ' +
+        'produtos; o aviso se encerra quando a conferência diária não encontrar mais nenhum.'
       );
     },
   },
