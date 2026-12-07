@@ -70,18 +70,19 @@ pnpm --filter @delfrance/migrations audit:produto-sem-variacoes --project <proje
 account, so a credential naming a different project is refused. `--apply` is
 **rejected**, not ignored.
 
-Three optional passes, each costing a full extra collection scan:
+Four optional passes:
 
 ```bash
 pnpm --filter @delfrance/migrations audit:produto-sem-variacoes \
   --project <project-id> --target pedidos,balancos,residuais
 ```
 
-| `--target`  | Adds                                                                          | Costs                                      |
-| ----------- | ----------------------------------------------------------------------------- | ------------------------------------------ |
-| `pedidos`   | how many pedidos hold an open reservation against each produto                | a full `pedidos` scan                      |
-| `balancos`  | whether a produto sits in a depósito with an **open** balanço                 | a full `balanco` scan                      |
-| `residuais` | estoque rows on produtos that **already** have children — the risk-2 residual | one subcollection read per existing family |
+| `--target`          | Adds                                                                          | Costs                                                            |
+| ------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `pedidos`           | how many pedidos hold an open reservation against each produto                | a full `pedidos` scan                                            |
+| `balancos`          | whether a produto sits in a depósito with an **open** balanço                 | a full `balanco` scan                                            |
+| `residuais`         | estoque rows on produtos that **already** have children — the risk-2 residual | one subcollection read per existing family                       |
+| `familia-de-muitos` | which kit components name a family of several children, by who owns the kit   | no extra scan: one `estoques` read per distinct component listed |
 
 ⚠️ Their columns read `null` — _not measured_ — when they do not run. That is
 deliberate: "no open pedido reserves against this" and "we did not look" must
@@ -148,6 +149,90 @@ name it in `componentesKitKeys`) and `semUltimaModificacao` — an **absent**
 `ultimaModificacao` key, which makes the produto invisible in `/produtos`
 altogether (#1213), separate from a stored `null`, which is fine.
 
+## Kit components that name a family of several children
+
+`migrate:produto-sem-variacoes` warns about them and changes none (4,005 on the
+2026-12-07 rehearsal). Whether one is a problem depends on the produto that
+**owns** the composition, not on the component:
+
+```bash
+pnpm --filter @delfrance/migrations audit:produto-sem-variacoes --project <project-id> --target familia-de-muitos
+```
+
+| Role              | Owner of the composition                | Verdict                                                                                |
+| ----------------- | --------------------------------------- | -------------------------------------------------------------------------------------- |
+| `raiz-de-muitos`  | kit root with two or more children      | Expected. Counted, not listed. One exception below.                                    |
+| `raiz-de-um`      | kit root with exactly one child         | **Review.** Pedido lines use this map; its child's twin is what most channels publish. |
+| `raiz-sem-filhos` | kit root with no children               | **Review.** Published and sold from this map.                                          |
+| `filho`           | a kit that is itself a child            | **Review.** Published and sold from this map.                                          |
+| `nao-kit`         | neither `ehKit` nor `ehKitVirtual` true | Inert while it is not a kit. Counted, not listed.                                      |
+
+**Why `raiz-de-muitos` is expected.** `generateKitForVariacoes`
+(`packages/schemas/src/produto/pureLogic/kitVariacoes.ts`, ported from
+`.old/lib/produtos/providers/produtoTableProvider.dart`) reads the root's map as a
+template: it names component parents, and each kit child gets its own map naming
+component children. No channel normally publishes the root's own quantity:
+
+- Mercado Livre: `buildSendTasks` (`bulkEstoquePlan.ts`) uses the anchor's quantity
+  only when `row.children.length === 0`.
+- Loja Integrada: `planoEstoqueLi` sends child links only.
+- Amazon: a unit that has variations is refused (`unidadeComVariacoesListingAmazon`).
+- Shopee: `montarTarefasDeEstoqueShopee` sends the models' children.
+
+⚠️ The exception is anything bound to the root itself: a pedido line where the
+operator picked the kit root (`PrincipalTab.tsx` never resolves a kit), an imported
+line matched by the root's SKU (`unidadeVendavelDaRaiz`), or a Shopee listing with
+no models linked to a kit root. Those use the template's component parents.
+
+**Why the other three matter.** Every stock path uses the component id as stored,
+with no hop to a variation:
+
+- Published quantity: `quantidadeParaEnvioCore`
+  (`packages/data/src/admin/estoque/quantidades.ts`, all four channels) takes the
+  minimum over the components' own `estoques` rows. A missing row counts as 0.
+- Sale: `calcularAlteracoesEstoque` (`packages/data/src/pedido/estoquePlan.ts`)
+  reserves and removes on the component parent's row, and creates it below zero
+  when it is absent.
+- Web badge: `useEstoqueDisponivel` resolves a family of one only, so it reads the
+  same parent row.
+- Checkout: `checkoutEngine.ts` matches a scan by component id, so scanning the
+  variation's code does not tick the kit's component.
+- Cost, weight and box come from the component parent (`custoDoKit`, `dimensoesDoKit`).
+
+The legacy app did the same (`.old/packages/produtos/lib/src/estoques.dart`,
+`.old/packages/pedido/lib/src/tasks.dart`), so these rows are old data, not something
+the conversion or the port introduced.
+
+**Reading the JSONL.** One `kit-com-familia-de-muitos` row per component to review:
+
+- `papel`, `kitId`, `kitNome`, `kitSku`, `kitPublicado`, then the same for the
+  component, with `quantidade` and how many children it has (`componenteFilhos`).
+- `disponivelNoPaiDoComponente`: available units on the component parent itself,
+  summed over depósitos (`estoqueDoPaiDoComponente` has each one; a channel reads
+  only its own depósito). **Above 0**, the kit sells those units. **0**, the kit
+  publishes 0 whatever its variations hold, and a sale drives the parent negative.
+- `limitarEstoque: false`: today that component neither bounds the kit nor is
+  removed on a sale. It is still listed because #1835 makes every component bound.
+- `kitEhFilhoUnico: true`: the sole child of a kit, normally the twin of a
+  `raiz-de-um` row. It is one repair, made on the parent.
+
+To open the list as a spreadsheet, from `tools/migrations` (replace `<file>`):
+
+```powershell
+Get-Content out/<file>.jsonl -Encoding utf8 | ConvertFrom-Json | Where-Object field -eq 'kit-com-familia-de-muitos' | ForEach-Object { $_.to } | Select-Object * -ExcludeProperty estoqueDoPaiDoComponente | Export-Csv out/kits.csv -NoTypeInformation -Encoding utf8
+```
+
+**Before or after `--apply`.** The migration prints its split as the corpus stands
+after the conversion, on a dry run too: a converted childless kit counts as `filho`
+and its new parent as `raiz-de-um`. A census run after `--apply` gives the same
+numbers. One run before it shows those kits once, as `raiz-sem-filhos`, so its total
+is lower by the new parents' copies.
+
+**Repair is a human choice.** Nothing here picks a variation. For a `filho` row,
+run "Gerar Variações" on the kit root or edit that child's composition; for the
+other two, choose the variation in the produto's Kit tab. If the units really belong
+on the variations, move them from the component's Estoque tab as well.
+
 ## ⚠️ Estoque doc ids are not derivable on this corpus
 
 `upSoleMember.ts:53-60`:
@@ -180,6 +265,13 @@ in `audit.ts`). `pedidos` still ships its whole `itens` map, because its keys ar
 answer. The per-candidate `estoques` reads run 32 at a time (`CONCORRENCIA_ESTOQUE`),
 in windows of 1024 produtos; each window is then classified and logged in corpus
 order, so the JSONL and every total are identical to a serial run.
+
+`--target familia-de-muitos` rides the same `produtos` walk, with the kit map added
+to the projection, and reads `estoques` once per distinct component parent it lists:
+never more than the number of families with several children (4,232 on the
+2026-12-07 corpus). ⚠️ Check that the `estoques` **collection**-scope `__name__`
+index (#2320) is READY first. Without it, each of those reads scans the whole
+`estoques` collection group.
 
 The key index is the only index this needs, and no filter index should be added.
 Every walk is `orderBy(documentId())` with the tests done in memory, riding the
@@ -501,8 +593,9 @@ Both entries are left exactly as they were and the run reports it: that kit stil
 names a produto with no available stock and **a human has to choose**.
 
 ⚠️ **A component that is a family of MANY is left alone and counted.** No script
-picks which variation a kit means. Pre-existing — the component picker never
-filtered `paiId` — and found for free.
+picks which variation a kit means. The run splits the count by who owns the
+composition, because on a kit root with several children it is the expected shape:
+see [Kit components that name a family of several children](#kit-components-that-name-a-family-of-several-children).
 
 ⚠️ **Idempotent by construction.** `unidadeVendavel` is a fixpoint, so a second
 pass rewrites nothing.
