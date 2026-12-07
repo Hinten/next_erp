@@ -838,10 +838,10 @@ const FRASE_MOTIVO_CONTA_AMAZON: Record<MotivoContaAmazon, string> = {
   [MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados]:
     'há anúncios cujo estoque não é enviado porque o vínculo deles com um produto do ERP não pôde ' +
     'ser confirmado (o mesmo SKU em mais de um produto, um SKU sem produto, um anúncio filho com ' +
-    'o SKU ou o ASIN do anúncio pai, um produto com variações, ou um vínculo com o anúncio pai ' +
-    'que não dá para conferir); esses anúncios continuam vendendo com a última quantidade ' +
-    'enviada. Confira os vínculos de anúncio da Amazon nos produtos do ERP; o aviso se encerra na ' +
-    'próxima conferência diária de estoque que terminar sem nenhum vínculo recusado',
+    'o SKU ou o ASIN do anúncio pai, ou um vínculo com o anúncio pai que não dá para conferir); ' +
+    'esses anúncios continuam vendendo com a última quantidade enviada. Confira os vínculos de ' +
+    'anúncio da Amazon nos produtos do ERP; o aviso se encerra na próxima conferência diária de ' +
+    'estoque que terminar sem nenhum vínculo recusado',
   [MOTIVO_CONTA_AMAZON.estoqueRecusadoPelaAmazon]:
     'a Amazon recusou a atualização de estoque de ao menos um anúncio da conta, que continua com ' +
     'a quantidade anterior. Confira os problemas do anúncio na Seller Central; o aviso se encerra ' +

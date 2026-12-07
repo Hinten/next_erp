@@ -49,8 +49,8 @@ export const SECTION_KIT = 'Kit';
  * ⚠️ Mercado Livre is deliberately not in here: it must stay the LAST tab on
  * every produto screen, so each page appends `SECTION_MERCADO_LIVRE` itself
  * after whatever screen-specific tabs it adds — with `SECTION_SHOPEE` right
- * before it. A page-specific tab (`Modificações` on the edit screen) therefore
- * slots in BETWEEN this list and the channel tabs — never after them. Appending
+ * before it. A page-specific tab (`Modificações` and `Amazon` on the edit
+ * screen) therefore slots in BETWEEN this list and those two — never after. Appending
  * to `PRODUTO_SECTIONS` instead is what made the tab jump one position to the
  * left the moment a produto was saved.
  */
@@ -78,6 +78,13 @@ export const PRODUTO_SECTIONS_BASE: string[] = [
  */
 export const SECTION_MODIFICACOES = 'Modificações';
 
+/**
+ * The edit-only Amazon tab (step 9: the produto's linked SKUs and the unlink),
+ * named once for the same reason. Edit-only because a link needs a saved
+ * produto, so it stays OUT of the Shopee + Mercado Livre tail both screens share.
+ */
+export const SECTION_AMAZON = 'Amazon';
+
 /** Tab order for the create screen: the shared tabs, then Shopee, then Mercado Livre last. */
 export const PRODUTO_SECTIONS: string[] = [
   ...PRODUTO_SECTIONS_BASE,
@@ -87,9 +94,10 @@ export const PRODUTO_SECTIONS: string[] = [
 
 /**
  * Tab order for the edit screen: the shared tabs, then the edit-only
- * Modificações tab, then the two channel tabs — Shopee, then Mercado Livre.
+ * Modificações and Amazon tabs, then the two channel tabs both screens have —
+ * Shopee, then Mercado Livre.
  *
- * ⚠️ Modificações slots in BEFORE the channel tabs on purpose — Mercado Livre is
+ * ⚠️ The edit-only tabs slot in BEFORE those two on purpose — Mercado Livre is
  * the last tab on the create screen too, and appending here would shift it one
  * position left the moment the produto is saved, which is exactly the bug this
  * pairing exists to prevent. Lives here beside `PRODUTO_SECTIONS` so the two
@@ -99,6 +107,7 @@ export const PRODUTO_SECTIONS: string[] = [
 export const PRODUTO_SECTIONS_EDITAR: string[] = [
   ...PRODUTO_SECTIONS_BASE,
   SECTION_MODIFICACOES,
+  SECTION_AMAZON,
   SECTION_SHOPEE,
   SECTION_MERCADO_LIVRE,
 ];
@@ -171,6 +180,8 @@ export const produtoObjectViewSchema = produtoPageBaseSchema.extend({
  * mounted, so the leave-guard (`extraDirty`) and the `onAfterSave` stop stay
  * armed while another tab shows. Persisting it would keep its listeners alive
  * with no registration to guard.
+ *
+ * Amazon is absent too: it registers no flush and holds no unsaved work.
  */
 export const PRODUTO_PERSISTENT_SECTIONS: string[] = [
   SECTION_MERCADO_LIVRE,

@@ -11,6 +11,7 @@ import {
   PRODUTO_SECTIONS_BASE,
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
+  SECTION_AMAZON,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
   SECTION_MODIFICACOES,
@@ -49,13 +50,16 @@ describe('produto section (tab) order', () => {
     );
   });
 
-  it('puts Modificações immediately before the channel tabs, on the edit screen only', () => {
-    expect(PRODUTO_SECTIONS_EDITAR.slice(-3)).toEqual([
+  it('puts Modificações, then Amazon, right before the two shared channel tabs, on the edit screen only', () => {
+    expect(PRODUTO_SECTIONS_EDITAR.slice(-4)).toEqual([
       SECTION_MODIFICACOES,
+      SECTION_AMAZON,
       SECTION_SHOPEE,
       SECTION_MERCADO_LIVRE,
     ]);
+    expect(PRODUTO_SECTIONS_EDITAR.filter((s) => s === SECTION_AMAZON)).toHaveLength(1);
     expect(PRODUTO_SECTIONS).not.toContain(SECTION_MODIFICACOES);
+    expect(PRODUTO_SECTIONS).not.toContain(SECTION_AMAZON);
   });
 
   it('puts Shopee immediately before Mercado Livre on both screens (#1529)', () => {

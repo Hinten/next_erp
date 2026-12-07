@@ -11,8 +11,10 @@ import { PRODUTO_SUBCOLLECTION_NAMES } from '@delfrance/schemas';
  * (`produtoTableProvider.dart:1570`), so "is this produto on a marketplace?"
  * is always answerable from the doc's OWN subcollections.
  *
- * The Next app only ever READS these for existence checks (deletion guard);
- * the loose schema keeps the Flutter wire shape untouched.
+ * Through the list below the Next app only READS them (the deletion guard's
+ * existence checks); the one DELETE is the produto's Amazon tab, through
+ * `prodAmazonCollection`. The loose schema keeps the Flutter wire shape
+ * untouched.
  *
  * The path/name list is the shared schemas registry
  * (`PRODUTO_SUBCOLLECTION_NAMES`) — the same list the rules generator covers —
@@ -27,6 +29,9 @@ function subcollection(name: string) {
     schema: marketplaceLinkSchema,
   });
 }
+
+/** The produto's Amazon links, which its Amazon tab lists and deletes one by one. */
+export const prodAmazonCollection = subcollection('prodAmazon');
 
 /** Channel label per subcollection name, shown in deletion-guard messages. */
 const CHANNEL_LABELS: Record<string, string> = {

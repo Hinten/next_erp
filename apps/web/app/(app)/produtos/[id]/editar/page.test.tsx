@@ -31,12 +31,18 @@ import { MENSAGEM_RASCUNHO_SHOPEE_PENDENTE } from '@/lib/produtos/rascunhoShopee
  * `onDirtyChange` arms `extraDirty`, and `onAfterSave` stops the navigation
  * AFTER the Mercado Livre flush — never flushing a draft.
  *
+ * Plus the edit-only Amazon tab (step 9): its anchor never reaches the produto
+ * write, and what the page hands it.
+ *
  * `ObjectView` is stubbed to capture its props; only the I/O edges are doubled
- * (the snapshot hooks, the kit-status use-case, the Shopee link hook, the two
+ * (the snapshot hooks, the kit-status use-case, the Shopee link hook, the
  * channel tabs).
  */
 
 interface Capturado {
+  schema?: { shape: Record<string, unknown> };
+  sections?: string[];
+  transientFields?: string[];
   canEdit?: boolean;
   canDelete?: boolean;
   extraDirty?: boolean;
@@ -76,12 +82,19 @@ const h = vi.hoisted(() => ({
   shopeeTab: null as Record<string, unknown> | null,
   /** The props the page handed the (stubbed) Mercado Livre tab, last render. */
   mlTab: null as Record<string, unknown> | null,
+  /** The props the page handed the (stubbed) Amazon tab, last render. */
+  amazonTab: null as Record<string, unknown> | null,
   /**
    * The STORED variation children the page's `paiId == p1` query answers
    * (KNOWN #9 round 2); every other live query answers `[]`. Replace the
    * array (never mutate it) so the page's memo sees a new emission.
    */
   filhos: [] as { id: string; data: Record<string, unknown> }[],
+  /** Whether that children answer came from the browser's cache. */
+  filhosDoCache: false,
+  /** One instance each, as in the app: a new one per render would rebuild every memo. */
+  vazio: [] as never[],
+  storage: {},
   parentChildren: [] as { id: string; data: Record<string, unknown> }[],
   replace: vi.fn(),
 }));
@@ -103,7 +116,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 vi.mock('@/lib/firebase/client', () => ({
   getFirebaseFirestore: () => db,
-  getFirebaseStorage: () => ({}),
+  getFirebaseStorage: () => h.storage,
 }));
 vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/hooks')>()),
@@ -117,9 +130,10 @@ vi.mock('@delfrance/data/hooks', async (importOriginal) => ({
               buildQuery(produtoCollection.ref(db, {}), [whereEqual('paiId', 'root'), limit(2)]),
             )
           ? h.parentChildren
-          : [],
+          : h.vazio,
     loading: false,
     error: undefined,
+    fromCache: q !== null && queryEqual(q, consultaDosFilhos()) && h.filhosDoCache,
   }),
   useDocSnapshot: (ref: { path: string } | null): Snap => {
     const data = ref ? h.docs.get(ref.path) : undefined;
@@ -158,6 +172,12 @@ vi.mock('../../_components/mercado-livre/MercadoLivreTab', () => ({
     return <div data-testid="ml-tab-stub" />;
   },
 }));
+vi.mock('../../_components/amazon/AmazonVinculosTab', () => ({
+  AmazonVinculosTab: (props: Record<string, unknown>) => {
+    h.amazonTab = props;
+    return <div data-testid="amazon-tab-stub" />;
+  },
+}));
 vi.mock('@/lib/shopee/kitNativo', () => ({
   useKitNativoShopee: (_db: unknown, raiz: string | null) => {
     h.raizes.push(raiz);
@@ -175,7 +195,11 @@ const consultaDosFilhos = () =>
 
 import EditarProdutoPage from './page';
 import { produtoCollection } from '@/lib/data/produtoCollection';
-import { SECTION_SHOPEE } from '../../_components/produtoFields';
+import {
+  SECTION_AMAZON,
+  SECTION_SHOPEE,
+  produtoObjectViewSchema,
+} from '../../_components/produtoFields';
 import type { VariationConversion, VariationRow } from '../../_components/VariationManager';
 import {
   KitVariacoesManager,
@@ -224,7 +248,9 @@ beforeEach(() => {
   h.falhasDePropagacao = 0;
   h.shopeeTab = null;
   h.mlTab = null;
+  h.amazonTab = null;
   h.filhos = [];
+  h.filhosDoCache = false;
   h.parentChildren = [];
   h.replace.mockClear();
 });
@@ -254,6 +280,72 @@ describe('direct variation editing', () => {
 
     expect(h.replace).not.toHaveBeenCalled();
     expect(capturado()).toMatchObject({ canEdit: true, canDelete: false });
+  });
+});
+
+describe('produtos/[id]/editar — the Amazon tab (step 9)', () => {
+  function abaAmazon() {
+    const renderInput = capturado().fields?.amazon?.renderInput;
+    if (!renderInput) throw new Error('the page overrides no «amazon» input');
+    render(
+      <MantineTestProvider>{renderInput({} as FieldRenderProps) as ReactNode}</MantineTestProvider>,
+    );
+    return h.amazonTab;
+  }
+
+  it('every key the EDIT screen adds to the page model is transient: no tab anchor reaches the produto write', () => {
+    montar();
+    const { schema, transientFields, sections, fields } = capturado();
+    const daTela = Object.keys(schema?.shape ?? {}).filter(
+      (chave) => !(chave in produtoObjectViewSchema.shape),
+    );
+    expect(daTela).toEqual(['modificacoes', 'amazon']);
+    expect(transientFields).toEqual(expect.arrayContaining(daTela));
+    expect(fields?.amazon?.section).toBe(SECTION_AMAZON);
+    expect(sections).toContain(SECTION_AMAZON);
+  });
+
+  it('hands the tab the produto’s family fields and the live children', () => {
+    h.docs.set('produtos/p1', { nome: 'Camiseta', paiId: null, filhoUnicoId: 'm1' });
+    h.filhos = [{ id: 'm1', data: { nome: 'Camiseta', paiId: 'p1' } }];
+    montar();
+    expect(abaAmazon()).toMatchObject({
+      produtoId: 'p1',
+      produto: { paiId: null, filhoUnicoId: 'm1' },
+      filhos: { data: h.filhos, loading: false },
+    });
+  });
+
+  it.each([true, false])(
+    '⭐ …and where those children came from (fromCache %s), which the unlink waits on',
+    (doCache) => {
+      h.filhosDoCache = doCache;
+      montar();
+      expect(abaAmazon()?.filhos).toMatchObject({ data: [], fromCache: doCache });
+    },
+  );
+
+  it('⭐ the server confirming the SAME children reaches the tab, or the unlink would wait forever', () => {
+    h.filhosDoCache = true;
+    const atualizar = montar();
+    expect(abaAmazon()?.filhos).toMatchObject({ fromCache: true });
+    h.filhosDoCache = false;
+    atualizar();
+    expect(abaAmazon()?.filhos).toMatchObject({ fromCache: false });
+  });
+
+  it('a produto that becomes a family of one reaches the tab', () => {
+    h.docs.set('produtos/p1', { nome: 'Camiseta', paiId: null, filhoUnicoId: null });
+    const atualizar = montar();
+    expect(abaAmazon()?.produto).toEqual({ paiId: null, filhoUnicoId: null });
+    h.docs.set('produtos/p1', { nome: 'Camiseta', paiId: null, filhoUnicoId: 'm1' });
+    atualizar();
+    expect(abaAmazon()?.produto).toEqual({ paiId: null, filhoUnicoId: 'm1' });
+  });
+
+  it('NEAR-MISS: the produto doc not loaded ⇒ `null`, so the tab reads nothing', () => {
+    montar();
+    expect(abaAmazon()?.produto).toBeNull();
   });
 });
 

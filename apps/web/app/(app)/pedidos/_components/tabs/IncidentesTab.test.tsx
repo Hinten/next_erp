@@ -68,6 +68,13 @@ vi.mock('../ReclamacaoShopeePanel', () => ({
     <div data-testid="painel-shopee">{JSON.stringify(p)}</div>
   ),
 }));
+vi.mock('../VincularItemAmazon', () => ({
+  VincularItemAmazon: (p: { pedidoId: string; orderItemId: string; sku: string }) => (
+    <div data-testid="vincular-amazon">
+      {JSON.stringify({ pedidoId: p.pedidoId, orderItemId: p.orderItemId, sku: p.sku })}
+    </div>
+  ),
+}));
 
 function withResolucaoFrete(estado: EstadoFrete): NonNullable<Incidente['resolucao']> {
   return {
@@ -588,5 +595,65 @@ describe('IncidentesTab — origem and tipo of an imported row are the importer�
     const opcoes = opcoesDaOrigem();
     expect(opcoes).toContain('Pedido Mercado Livre');
     expect(opcoes).not.toContain('Pedido Shopee');
+  });
+});
+
+describe("IncidentesTab — an unbound Amazon line's link button", () => {
+  const LINHAS = [{ mktplaceId: '123', sku: 'SKU-1' }];
+
+  function renderIncidentes(
+    ids: readonly string[],
+    props: Partial<Parameters<typeof IncidentesTab>[0]> = { linhasSemProdutoAmazon: LINHAS },
+    inc: Incidente = incidente(),
+  ) {
+    snapState.current = {
+      data: ids.map((id) => ({ id, data: inc })),
+      loading: false,
+      error: undefined,
+    };
+    render(
+      <MantineTestProvider>
+        <IncidentesTab pedidoId="ped-1" {...props} />
+      </MantineTestProvider>,
+    );
+  }
+  const botoes = () => screen.queryAllByTestId('vincular-amazon').map((el) => el.textContent);
+
+  it('⭐ mounts it for the line the incidente id names, even with the form disabled', () => {
+    renderIncidentes(['amz-prod-123'], { linhasSemProdutoAmazon: LINHAS, disabled: true });
+    expect(botoes()).toEqual([
+      JSON.stringify({ pedidoId: 'ped-1', orderItemId: '123', sku: 'SKU-1' }),
+    ]);
+  });
+
+  it.each([
+    ['another Amazon incidente', 'amz-cliente-sem-identidade', LINHAS],
+    ['a line that now has its produto', 'amz-prod-123', []],
+    ['another line', 'amz-prod-1234', LINHAS],
+    ['no lines at all', 'amz-prod-123', undefined],
+  ])('near miss: nothing for %s', (_nome, id, linhas) => {
+    renderIncidentes([id], { linhasSemProdutoAmazon: linhas });
+    expect(screen.getByText('Motivo original')).toBeTruthy();
+    expect(botoes()).toEqual([]);
+  });
+
+  // Mercado Livre files its own unbound lines with the line's `mktplaceId` here.
+  it('⭐ near miss: nothing for a Mercado Livre incidente whose externalId equals the line', () => {
+    renderIncidentes(
+      ['ml-prod-123'],
+      { linhasSemProdutoAmazon: LINHAS },
+      incidente({ externalId: '123', origem: ORIGEM_INCIDENTE.pedidoMercadoLivre }),
+    );
+    expect(screen.getByText('ML #123')).toBeTruthy();
+    expect(botoes()).toEqual([]);
+  });
+
+  it('goes away while the incidente is marked for deletion', () => {
+    renderIncidentes(['amz-prod-123']);
+    expect(botoes()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }));
+    expect(botoes()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }));
+    expect(botoes()).toHaveLength(1);
   });
 });
