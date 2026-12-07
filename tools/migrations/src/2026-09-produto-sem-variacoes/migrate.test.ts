@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MigrationArgError, type MigrationContext } from '../runner';
-import { CONCORRENCIA_PADRAO, criarRun, parseArgsDaConversao, run } from './migrate';
+import {
+  CAMPOS_DO_PRODUTO,
+  CONCORRENCIA_PADRAO,
+  criarRun,
+  parseArgsDaConversao,
+  run,
+} from './migrate';
 import { idDoPaiNovo } from './transform';
 
 /**
@@ -419,6 +425,46 @@ describe('phase 2 — where a kit component is repointed', () => {
 
     expect(mapaEscrito(escritas, 'oKit')).toBeUndefined();
     expect(linhas.join('\n')).toContain('família de VÁRIOS filhos');
+  });
+
+  /**
+   * The split is by who OWNS the map, and it reads as a census run after
+   * `--apply` would: a converted kit is already a child, and the parent minted
+   * around it is the root of a family of one. A dry-run prints the same lines.
+   */
+  it.each([true, false])('splits the family-of-many warning by role (apply: %s)', async (apply) => {
+    const mapa = { ehKit: true, componentesKit: { pai: kit() } };
+    const { contexto } = ctx(
+      {
+        produtos: {
+          pai: produto(),
+          v1: produto({ paiId: 'pai' }),
+          v2: produto({ paiId: 'pai' }),
+          modelo: produto(mapa),
+          m1: produto({ paiId: 'modelo' }),
+          m2: produto({ paiId: 'modelo', ...mapa }),
+          exKit: produto({ ...mapa, ehKit: false, paiId: 'modelo' }),
+          simples: produto(mapa),
+        },
+      },
+      { apply },
+    );
+
+    await run(contexto);
+
+    const papel = (nome: string) => linhas.find((l) => l.startsWith(`  ${nome}: `)) ?? '';
+    expect(linhas.join('\n')).toContain('5 componente(s) apontam para uma família de VÁRIOS');
+    expect(papel('raiz-de-muitos')).toContain('1 componente(s), 1 produto(s)');
+    expect(papel('raiz-de-um')).toContain('1 componente(s), 1 produto(s)');
+    expect(papel('raiz-sem-filhos')).toContain('0 componente(s), 0 produto(s)');
+    expect(papel('filho')).toContain('2 componente(s), 2 produto(s)');
+    expect(papel('nao-kit')).toContain('1 componente(s), 1 produto(s)');
+    expect(linhas.join('\n')).toContain('--target familia-de-muitos');
+  });
+
+  // This fake does not project, so the list itself is the only witness.
+  it('asks the walk for the two kit flags the split reads', () => {
+    expect(CAMPOS_DO_PRODUTO).toEqual(expect.arrayContaining(['ehKit', 'ehKitVirtual']));
   });
 
   /**
