@@ -1078,11 +1078,13 @@ ERP side works with it off.
   `lojaIntegradaPrecoNaoBaixado` only with the lowering box ticked.
 - **What closes that door again** (`../estoque/reconcile/fimPrecoReconcile.ts`). A run let through
   resolves the row that let it through: on a finished read as ever, and, for the run's REQUESTED
-  conta once it queued sends, on an unfinished one too. A request whose sends were ALL dropped (a
-  queue refusal, the closed enqueue valve, the attempts or the slot exhausted) answers nothing and
-  leaves the row open, so the next try still passes. And a drained night leaves NaoBaixado as it
-  was: the lowerings it would count may be the ones still queued. So one drain takes at most one
-  unticked and one ticked pass per conta.
+  conta once it queued sends, on an unfinished one too. A request that had something to send and
+  queued NONE (a queue refusal, the closed enqueue valve, the attempts or the slot exhausted, every
+  candidate outside the canary list or refused by the task's schema, the conta unavailable at the
+  queue phase, or that phase never started for it) answers nothing and leaves the row open, so the
+  next try still passes. And a drained night leaves NaoBaixado as it was: the lowerings it would
+  count may be the ones still queued. So one drain takes at most one unticked and one ticked pass
+  that queued a send per conta.
 - **The copy** speaks of this request and of this backend only: never of what the functions
   codebase will send, nor of what another request, a push or a price event may lower.
 
@@ -1092,13 +1094,32 @@ Another run can take the lease between the route's read and the first slice; tha
 (`ocupado`). Nothing stores or retries the request — the other run holds the lease to its end — and
 `despachoReconcile.ts` writes ONE WARNING instead of the INFO:
 `[loja-integrada/preco] reconcile pedido de atualização de preços descartado`, `motivo:
-'pedido-de-preco-perdido'`, `causa: 'outra-execucao'`, `emCurso` naming the run. `causa:
-'preco-inativo'` is a functions codebase whose price valve is off or whose clear forma does not
-read. The operator's way out is to ask again once that run ended. The likeliest sequence: save a
+'pedido-de-preco-perdido'`, `causa: 'outra-execucao'`, `emCurso` naming the run. No aviso is raised.
+The operator's way out is to ask again once that run ended. The likeliest sequence: save a
 tabela re-point, then click — the save starts a `tabela` run of its own (section 20), and a click
-before that run takes the lease gets a 202 and is then dropped. Noise: a late duplicate delivery of
-a finished request, met by another running chain, writes the line too, and a `preco-inativo` one
-repeats on a redelivery.
+before that run takes the lease gets a 202 and is then dropped.
+
+Two more causas carry the same motivo, at most ONE line with it per slice:
+
+- `preco-inativo`: a functions codebase whose price valve is off or whose clear forma does not read;
+- `conta-fora-da-execucao`: between the route's read and the take the conta was deactivated or lost
+  its depósito (the run does not hold it, or holds no conta at all), or it lost its normal tabela
+  (the run holds it and does not price it). When the run holds other contas but not this one, the
+  line keeps its own text, `… para conta fora da execução — ignorado`. Fix the conta, then ask
+  again.
+
+Not lost, so no WARNING: the running chain carries this very request — the same conta and lowering
+choice, its price arm still carried, the conta in the run. Two clicks in different minutes do that
+when the first slice waits behind another task of the reads queue: the second one's INFO says
+`mesmoPedido: true`.
+
+A request the take accepted can still be lost with its run: released on the queue's last attempt
+(the ERROR names the conta, `precoSolicitadoConta`) or by the enqueue valve closed at a hand-off, or
+left to its lease's expiry. The next nightly is no replacement — it is held by the mass gate and
+never lowers — so the operator asks again.
+
+Noise: a late duplicate delivery of a finished request, met by another running chain, writes the
+line too, and a `preco-inativo` one repeats on a redelivery.
 
 ### Residuals
 
@@ -1107,6 +1128,17 @@ repeats on a redelivery.
   keys early as `nao-converge`, until the store changes).
 - A NIGHTLY part read that queued sends under the gate leaves an older open row open: one more copy
   of at most the gate's share.
+- Under a canary list that names only SOME of the conta's candidates, a request that queued at least
+  one of them closes the rows; the next nightly with no drain raises them again.
+- A requested conta with more differing children than its root's byte cap holds
+  (`candidatosDescartados` above 0 in its `ultimoReconcilePreco`, `descartados` in the line
+  `fila de preço da conta`) queues the rows that fit, the most under-priced first, so LOWERINGS are
+  the part left out first. Its end still closes the two rows: a repeat during the drain would queue
+  the same rows again. Ask again once the drain has ended (the route accepts it then, open aviso or
+  not); otherwise the next nightly with no drain sends what it may of the rest, or raises the rows
+  again.
+- A batch reserves its instants BEFORE it enqueues, so a request that queued nothing can leave the
+  slot in the future. With no open row asking for it, the next try is refused until the stated time.
 - A re-pointed conta with no open row is refused during a drain in two cases: its automatic
   `tabela` run never reached its price end (the next nightly exempts the conta), or that run's store
   read did not finish (the conta is then drained until the stated time).

@@ -263,9 +263,11 @@ describe('descreverFalhaCredencialLi — every code the credential routes answer
   ]);
 
   /**
-   * The codes only the stock routes answer (step 12: the manual push and the
-   * operator's reconcile). The credential panel never calls those routes; their
-   * copy belongs to the stock push's provider, keyed on the same codes.
+   * The codes the stock routes answer (step 12: the manual push and the
+   * operator's reconcile). Since step 13 the price routes answer all but
+   * `estoqueDesligado` too. The credential panel calls neither family; the copy
+   * belongs to each push's provider and to the price dialog, keyed on the same
+   * codes or showing the backend's own sentence.
    */
   const SO_DAS_ROTAS_DE_ESTOQUE = new Set<string>([
     CODIGO_ERRO_LI.estoqueDesligado,

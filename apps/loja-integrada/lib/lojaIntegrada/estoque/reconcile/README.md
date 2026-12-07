@@ -130,6 +130,7 @@ decides (`execucaoReconcile.ts`):
     abandoned (ONE WARNING each); otherwise `ocupado` (one INFO line): the running chain wins. A
     slice carrying an "Atualizar preços" request writes ONE WARNING `pedido-de-preco-perdido`
     instead (PR 13-g; `../../preco/README.md`, section 21): the request is dropped, never retried.
+    When the running chain serves that same request, nothing is lost: the INFO, `mesmoPedido: true`.
 
 **The take** (`assumir`) lists the active Loja Integrada contas with a depósito, in the listing's
 order (an active one without a depósito: one WARNING), and fixes each one's depósito in its root's
@@ -409,7 +410,9 @@ On the queue's last attempt a failure a retry could have changed — Firestore's
 another dispatch of the same slice — is answered from a FRESH read instead, since no retry follows:
 
 - a run still at this `seq` is released with ONE ERROR `tentativas-esgotadas` (the next night
-  starts over: no store phase ever runs on a half-built snapshot);
+  starts over: no store phase ever runs on a half-built snapshot). An "Atualizar preços" request
+  the run carried is not taken over by any later run: every last-attempt ERROR of such a run names
+  its conta (`precoSolicitadoConta`), and the operator asks again;
 - a run ONE `seq` ahead is handed off — with this slice's own delay when the stored document holds
   ITS end-of-slice patch, else as a courtesy at the conservative 60 s (that hand-off failing
   transiently releases it, ONE ERROR `tentativas-esgotadas`);
@@ -636,8 +639,11 @@ slices. The price end:
   read found, and the open row is what lets the next click past the drain check
   (`../../preco/README.md`, section 21). Never for a run with no request: a nightly's part read can
   pass the gate on the few ids it evaluated, and would close a divergence it never weighed whole.
-  And a requested conta whose sends were ALL dropped (`enfileirados` 0, with `naoEnfileirados` or
-  `slotEsgotado` above 0) leaves those same rows as they were after a finished read too.
+  And a requested conta that had something to send and queued none leaves those same rows as they
+  were after a finished read too: `enfileirados` 0 with `naoEnfileirados`, `slotEsgotado`,
+  `recusadosFila` (refused by the task's schema), `foraDoCanario` (outside the canary list) or
+  `candidatosBloqueados` (the conta unavailable at the queue phase) above 0, or with the queue phase
+  never started for it (`filaIniciada` 0).
 
 ### Budget and cost
 
@@ -1205,8 +1211,8 @@ For THAT conta only: no transit deferral, no mass gate, no drain, no horizon; `a
 with the request's `permitirBaixar`. The exact `on`, the canary, the conta's re-read and the
 non-converging holds still apply, and its Parado rows are decided like any conta's (the gate never
 trips for it, so `divergencia-em-massa` resolves — after an unfinished read only once it queued a
-send, and never when every send it had was dropped: section 14). Every other conta of the run sends `reconcile`
-with `baixar: false`.
+send, and never when it had something to send and queued none: section 14). Every other conta of the
+run sends `reconcile` with `baixar: false`.
 
 ### Failures (root `CLAUDE.md` rule 6)
 
