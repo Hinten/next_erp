@@ -275,6 +275,18 @@ describe('descreverFalhaCredencialLi — every code the credential routes answer
     CODIGO_ERRO_LI.selecaoExcedeLimite,
   ]);
 
+  /**
+   * The codes only the price routes answer (step 13: the manual push and
+   * "Atualizar preços"). The credential panel never calls those routes; their
+   * refusals always carry the backend's own sentence, which the price screens
+   * show as it is.
+   */
+  const SO_DAS_ROTAS_DE_PRECO = new Set<string>([
+    CODIGO_ERRO_LI.precoDesligado,
+    CODIGO_ERRO_LI.contaSemTabelaNormal,
+    CODIGO_ERRO_LI.precoDrenando,
+  ]);
+
   it.each(
     Object.values(CODIGO_ERRO_LI).filter(
       (c) =>
@@ -282,7 +294,8 @@ describe('descreverFalhaCredencialLi — every code the credential routes answer
         !SO_DAS_ROTAS_DE_PEDIDO.has(c) &&
         !SO_DAS_ROTAS_DO_CATALOGO.has(c) &&
         !SO_DAS_ROTAS_DA_IMPORTACAO.has(c) &&
-        !SO_DAS_ROTAS_DE_ESTOQUE.has(c),
+        !SO_DAS_ROTAS_DE_ESTOQUE.has(c) &&
+        !SO_DAS_ROTAS_DE_PRECO.has(c),
     ),
   )('%s is described by its code, never by the backend sentence', (code) => {
     // The status is one no branch keys on, so only the code can pick the copy.
