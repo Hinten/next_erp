@@ -51,9 +51,12 @@ progress dialog or the produtos page.
    the per-listing extras are the channel's own (Shopee answers per-MODEL rows,
    each with its own `codigo` and the model's `variacaoNome` / `variacaoSku`,
    which its provider turns into the row's `variacao` label), and its provider
-   maps them. Each channel owns its envelope schema in `lib/<canal>/wire.ts`.
-   Nothing in that envelope is Mercado-Livre-specific by design (`anuncioId`, not
-   `itemId`).
+   maps them. Each channel owns its envelope schema in `lib/<canal>/wire.ts` —
+   except Loja Integrada and Amazon, whose request and answer live in
+   `@delfrance/schemas` (`precoManualLojaIntegrada.ts`, `precoAmazon.ts`),
+   imported by the route AND the client, so there is one definition, not two.
+   Loja Integrada's answer has no `pausadoAte`. Nothing in that envelope is
+   Mercado-Livre-specific by design (`anuncioId`, not `itemId`).
 2. **`providers/<canal>.ts`** exporting a `PricePushProvider`:
    - `tipos` — the `IntegracaoTipo` values it claims. Each tipo may be claimed
      by exactly one provider; the registry throws at module load on a conflict.

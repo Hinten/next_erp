@@ -19,11 +19,10 @@
  * selection's arrays; a child of a selected root is never found by the root's expansion, which
  * filters on the array too: it is left out, or, when no child of that root names the conta, the
  * root itself becomes the target and is usually answered `pai`), and makes the price trigger skip
- * that produto's price events silently (until the reconcile's price arm, which walks the links
- * themselves); an extra one costs a push a wasted link listing (plus, for a selected root, its
- * expansion
- * query) and the price trigger one send run that skips. The direction holds: when in doubt,
- * over-include.
+ * that produto's price events silently (the nightly's price arm walks the links themselves and
+ * later sends a raise, never a drop); an extra one costs a push a wasted link listing (plus, for a
+ * selected root, its expansion query) and the price trigger one send run that skips. The direction
+ * holds: when in doubt, over-include.
  * The Shopee binding (`apps/shopee/lib/shopee/anuncios/integracoesComProdutoShopee.ts`) is the
  * shape this file mirrors.
  *

@@ -4,9 +4,10 @@
 # Firebase Admin init, the CORS proxy and the credential routes (token save,
 # validity renewal, removal and status). Later steps added the catalogue reads
 # (step 10), the product import's routes (step 9), label routing and the paid
-# re-check (step 15) and the two operator stock routes (step 12, PR 12-h). The
-# order poller and the queues run in the nested functions codebase, not here;
-# the inbound webhook (step 4) is still to come.
+# re-check (step 15), the two operator stock routes (step 12, PR 12-h) and the
+# two operator price routes (step 13, PR 13-g). The order poller and the queues
+# run in the nested functions codebase, not here; the inbound webhook (step 4)
+# is still to come.
 runConfig:
   cpu: 1
   memoryMiB: 512

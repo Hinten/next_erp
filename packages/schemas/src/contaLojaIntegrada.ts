@@ -117,13 +117,14 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * The `code` of every error envelope (`{ error, code, issues? }`) the routes of
  * `apps/loja-integrada` answer with: the conta routes (`…/conta/[id]…`), among
  * them the catalogue reads (`GET …/conta/[id]/{categorias,marcas,grades}` and
- * `GET …/conta/[id]/grades/[gradeId]`, step 10), and the pedidos routes
+ * `GET …/conta/[id]/grades/[gradeId]`, step 10), the pedidos routes
  * (`PUT …/pedidos/[pedidoId]/rota-etiqueta`, the label routing, and
- * `GET …/pedidos/[pedidoId]/pagamento`, the paid re-check), and the product
- * import routes (`…/conta/[id]/importacoes…`, step 9), and the stock routes
+ * `GET …/pedidos/[pedidoId]/pagamento`, the paid re-check), the product import
+ * routes (`…/conta/[id]/importacoes…`, step 9), the stock routes
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
- * 12). The web keys its
- * copy and its decisions on `code`, never on the status alone: a 422 can mean
+ * 12) and the price routes (`POST …/enviar-precos` and
+ * `POST …/conta/[id]/preco/atualizar`, step 13). The web keys its copy and its
+ * decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.
  */
