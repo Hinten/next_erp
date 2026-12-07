@@ -4,7 +4,9 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
+import { Andamento, caminharEscrevendo, type PaginaPlanejada } from '../caminhada';
 import {
+  escritasDe,
   isMainModule,
   type MigrationContext,
   type MigrationSummary,
@@ -28,7 +30,7 @@ import {
  *   pnpm --filter @delfrance/migrations migrate:telefone-e164 \
  *     --project <staging-id>                      # dry-run, clientes only
  *   pnpm --filter @delfrance/migrations migrate:telefone-e164 \
- *     --project <staging-id> --apply              # write
+ *     --project <staging-id> --apply              # write [--escritas 96]
  *   pnpm --filter @delfrance/migrations migrate:telefone-e164 \
  *     --project <id> --target clientes,cheque     # pick targets explicitly
  *
@@ -43,15 +45,6 @@ import {
  */
 
 const PAGE_SIZE = 300;
-
-/**
- * Guarded updates in flight at once, per page. Each write carries its own
- * `lastUpdateTime` precondition (rule 7 tier 1), so running them concurrently
- * across DISTINCT documents keeps every per-document verdict; the bound stays
- * modest because a page is 300 key-adjacent documents on a freshly imported
- * database (Firestore's 500/50/5 ramp guidance, `runner.ts`).
- */
-export const CONCORRENCIA = 16;
 
 /** A collection + the (possibly nested) field within it that holds a phone. */
 export interface TelefoneTarget {
@@ -176,23 +169,27 @@ type Entrada =
     };
 
 /**
- * Plan, write and log one page. The writes go out through
- * `updateGuardedMany` (at most {@link CONCORRENCIA} in flight, each one its own
- * tier-1 `lastUpdateTime` precondition); the JSONL is written only AFTER the
- * pool settles, walking the page in document order — so the log carries the
- * same lines, in the same order, as a one-write-at-a-time run. A write that
- * never started (an earlier one failed) or that rejected is never logged as a
- * change; the first failure is rethrown once the page is logged.
+ * Plan one page; its `emitir` logs it. The writes go out through the walk's
+ * shared pool (`--escritas` in flight across ALL pages, each one its own tier-1
+ * `lastUpdateTime` precondition, so running them concurrently across DISTINCT
+ * documents keeps every per-document verdict); `emitir` runs only once the
+ * page's writes settled, walking the page in document order — so the log
+ * carries the same lines, in the same order, as a one-write-at-a-time run. A
+ * write that never started (an earlier one failed) or that rejected is never
+ * logged as a change; `caminharEscrevendo` rethrows the first failure once
+ * every planned page is logged.
  */
-async function processarPagina(
+function planejarPagina(
   ctx: MigrationContext,
   target: TelefoneTarget,
   docs: readonly QueryDocumentSnapshot[],
-): Promise<number> {
+  andamento: Andamento,
+): PaginaPlanejada<UpdateGuardado, boolean> {
   const field = target.field.join('.');
   const entradas: Entrada[] = [];
   const itens: UpdateGuardado[] = [];
   for (const doc of docs) {
+    andamento.lidos += 1;
     const data = doc.data() as Record<string, unknown>;
     const stored = readNested(data, target.field);
     const plan = planTelefoneParaAlvo(target.name, data, stored);
@@ -219,26 +216,32 @@ async function processarPagina(
     });
   }
 
-  const { resultados, primeiraFalha } = await ctx.writer.updateGuardedMany(itens, CONCORRENCIA);
-
-  let changed = 0;
-  for (const entrada of entradas) {
-    if (entrada.kind === 'skip') {
-      ctx.sink.skip(entrada.path, field, entrada.value, entrada.reason);
-      continue;
-    }
-    const resultado = resultados[entrada.indice];
-    // Never started, or failed: nothing landed, so nothing is logged for it.
-    if (resultado === undefined || resultado.status === 'rejected') continue;
-    if (!resultado.value) {
-      ctx.sink.skip(entrada.path, field, entrada.stored, 'documento alterado depois da leitura');
-      continue;
-    }
-    ctx.sink.change(entrada.path, field, entrada.from, entrada.to);
-    changed += 1;
-  }
-  if (primeiraFalha) throw primeiraFalha.reason;
-  return changed;
+  return {
+    escritas: itens,
+    emitir: (resultados) => {
+      for (const entrada of entradas) {
+        if (entrada.kind === 'skip') {
+          ctx.sink.skip(entrada.path, field, entrada.value, entrada.reason);
+          continue;
+        }
+        const resultado = resultados[entrada.indice];
+        // Never started, or failed: nothing landed, so nothing is logged for it.
+        if (resultado === undefined || resultado.status === 'rejected') continue;
+        if (!resultado.value) {
+          ctx.sink.skip(
+            entrada.path,
+            field,
+            entrada.stored,
+            'documento alterado depois da leitura',
+          );
+          andamento.conflitos += 1;
+          continue;
+        }
+        ctx.sink.change(entrada.path, field, entrada.from, entrada.to);
+        andamento.escritos += 1;
+      }
+    },
+  };
 }
 
 export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
@@ -261,18 +264,25 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
     // back over the wire; it does not change the index used, and whether it
     // lowers billed read units on Enterprise is unmeasured.
     const grupo = ctx.db.collectionGroup(target.collectionGroup).select(...target.select);
-    for await (const docs of pagesByDocId(grupo)) {
-      docsScanned += docs.length;
-      docsChanged += await processarPagina(ctx, target, docs);
-    }
+    const andamento = new Andamento({ rotulo: `telefone-e164 ${target.name}` });
+    await caminharEscrevendo(
+      pagesByDocId(grupo),
+      (docs) => planejarPagina(ctx, target, docs, andamento),
+      (item: UpdateGuardado) => ctx.writer.updateGuarded(item.ref, item.data, item.lastUpdateTime),
+      { escritas: escritasDe(ctx), andamento, medirEscritas: ctx.apply },
+    );
+    docsScanned += andamento.lidos;
+    docsChanged += andamento.escritos;
   }
 
   return { docsScanned, docsChanged };
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration('telefone-e164', run).catch((err: unknown) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
+  runMigration('telefone-e164', run, process.argv.slice(2), { escritas: true }).catch(
+    (err: unknown) => {
+      console.error(err);
+      process.exitCode = 1;
+    },
+  );
 }

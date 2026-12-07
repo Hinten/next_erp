@@ -1,9 +1,11 @@
 import { FieldPath, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { ORIGEM_CONVERSA } from '@delfrance/schemas';
+import { Andamento, caminharEscrevendo, type PaginaPlanejada } from '../caminhada';
 import {
   type MigrationContext,
   type MigrationSummary,
   type UpdateGuardado,
+  escritasDe,
   isMainModule,
   runMigration,
 } from '../runner';
@@ -26,7 +28,7 @@ import {
  *   pnpm --filter @delfrance/migrations migrate:conversa-cliente-outer-ref \
  *     --project <project-id>            # dry-run: logs every doc it would touch
  *   pnpm --filter @delfrance/migrations migrate:conversa-cliente-outer-ref \
- *     --project <project-id> --apply    # write
+ *     --project <project-id> --apply [--escritas 96]   # write
  *
  * Run `--report-only` FIRST. A dry-run enumerates documents; the numbers that
  * decide whether this is ready are how many land on `sem-cliente` and `ambiguo`,
@@ -71,20 +73,17 @@ import {
  * asserts.
  *
  * ---- Wall time, inside the freeze: the writes, not the reads. Each `resolvido`
- * conversa is one guarded RPC (it cannot be batched — see `updateGuarded`), so
- * they run {@link LIMITE_ESCRITAS} at a time per page through
- * `BatchWriter.updateGuardedMany`, instead of one round trip after another.
+ * conversa is one guarded RPC (it cannot be batched — see `updateGuarded`). The
+ * first version wrote them 16 at a time per page and read the next page only
+ * after: on the production copy (2026-12, from a laptop) 1,580 writes took
+ * 3 min 55 s. The walk now goes through `caminharEscrevendo`
+ * (`../caminhada.ts`): the next page is read while this one's writes run, and
+ * ONE pool of `--escritas` guarded writes (default 96) serves every page. The
+ * JSONL is unchanged line for line: each page is logged in walk order once its
+ * writes settled.
  */
 
 const PAGE_SIZE = 300;
-
-/**
- * Guarded writes in flight per page. Modest on purpose: the walk is key-ordered
- * over a FRESHLY IMPORTED database, so the writes land on lexicographically
- * adjacent keys before Firestore has split the range — 16 at ≈30 ms each is
- * ≈500 writes/s, Firestore's 500/50/5 ramp-up starting point.
- */
-const LIMITE_ESCRITAS = 16;
 
 /**
  * What the `chat` walk fetches: the decision's fields plus `origem`, which this
@@ -208,131 +207,140 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   let invalidas = 0;
   let conflitos = 0;
 
-  for await (const docs of pagesByDocId(ctx, 'chat', CAMPOS_CHAT)) {
-    const registros: Registro[] = [];
-    const itens: UpdateGuardado[] = [];
+  const andamento = new Andamento({ rotulo: 'conversa-cliente-outer-ref' });
+  await caminharEscrevendo(
+    pagesByDocId(ctx, 'chat', CAMPOS_CHAT),
+    (docs): PaginaPlanejada<UpdateGuardado, boolean> => {
+      const registros: Registro[] = [];
+      const itens: UpdateGuardado[] = [];
 
-    for (const doc of docs) {
-      docsScanned += 1;
-      const d = doc.data();
-      if (d.origem === ORIGEM_CONVERSA.whatsapp) {
-        registros.push({
-          tipo: 'skip',
-          path: doc.ref.path,
-          campo: 'origem',
-          valor: d.origem,
-          motivo: 'usar migrate:whatsapp-contato-cliente',
-        });
-        continue;
-      }
-      const verdict = planConversaClienteRef(
-        { clienteOuterRef: d.clienteOuterRef, usarioOuterRef: d.usarioOuterRef },
-        indice,
-      );
-
-      switch (verdict.kind) {
-        case 'ja-normalizado':
-        case 'sem-usuario':
-          continue;
-
-        case 'ref-invalida':
-          invalidas += 1;
+      for (const doc of docs) {
+        docsScanned += 1;
+        andamento.lidos += 1;
+        const d = doc.data();
+        if (d.origem === ORIGEM_CONVERSA.whatsapp) {
           registros.push({
             tipo: 'skip',
             path: doc.ref.path,
-            campo: 'usarioOuterRef',
-            valor: verdict.valor,
-            motivo: verdict.motivo,
+            campo: 'origem',
+            valor: d.origem,
+            motivo: 'usar migrate:whatsapp-contato-cliente',
           });
           continue;
-
-        case 'sem-cliente':
-          // The contact was never paired with a cliente, or its cliente is gone.
-          // A ref built from the uid would point at a doc that does not exist.
-          semCliente += 1;
-          registros.push({
-            tipo: 'skip',
-            path: doc.ref.path,
-            campo: 'clienteOuterRef',
-            valor: verdict.usuarioId,
-            motivo: 'nenhum cliente aponta para este usuario',
-          });
-          continue;
-
-        case 'ambiguo':
-          // Duplicated cliente identity. Merging clientes is a human decision
-          // (#1067), never a side effect of a backfill.
-          ambiguos += 1;
-          registros.push({
-            tipo: 'skip',
-            path: doc.ref.path,
-            campo: 'clienteOuterRef',
-            valor: verdict.clienteIds,
-            motivo: `${verdict.clienteIds.length} clientes apontam para o usuario ${verdict.usuarioId}`,
-          });
-          continue;
-
-        case 'resolvido':
-          // ⚠️ tier 1 (root `CLAUDE.md` rule 7): the patch is DERIVED from this
-          // snapshot, so it asserts the snapshot's `updateTime`. A blind update
-          // holds `ja-normalizado` only at READ time, and the gap to the write
-          // is real — `orderMessageImport.ts` sets `clienteOuterRef` on EXISTING
-          // conversas inside its own watermark transaction, deriving the cliente
-          // from `pedido.clientePedidoOuterRef` rather than the usuario hop used
-          // here. When the two disagree, the loser must be REPORTED, not
-          // silently overwritten — and the ML side’s guard cannot see a write
-          // made outside its transaction.
-          //
-          // Running them concurrently changes nothing about that: each item
-          // carries its OWN `lastUpdateTime`, and a page never names one
-          // conversa twice (the walk is keyed by document id).
-          registros.push({
-            tipo: 'escrita',
-            path: doc.ref.path,
-            para: verdict.para,
-            item: itens.length,
-          });
-          itens.push({
-            ref: doc.ref,
-            data: { clienteOuterRef: verdict.para },
-            lastUpdateTime: doc.updateTime,
-          });
-          continue;
-      }
-    }
-
-    const { resultados, primeiraFalha } = await ctx.writer.updateGuardedMany(
-      itens,
-      LIMITE_ESCRITAS,
-    );
-
-    // Log the page in walk order BEFORE surfacing a fault, so the JSONL records
-    // every write that did land. A write that faulted or never started is not
-    // logged as a change: whether it landed is unknown, and the pass is
-    // idempotent — a re-run re-reads it.
-    for (const r of registros) {
-      if (r.tipo === 'skip') {
-        ctx.sink.skip(r.path, r.campo, r.valor, r.motivo);
-        continue;
-      }
-      const resultado = resultados[r.item];
-      if (resultado?.status !== 'fulfilled') continue;
-      if (!resultado.value) {
-        conflitos += 1;
-        ctx.sink.skip(
-          r.path,
-          'clienteOuterRef',
-          r.para,
-          'documento alterado depois da leitura — outro escritor venceu, nada foi sobrescrito',
+        }
+        const verdict = planConversaClienteRef(
+          { clienteOuterRef: d.clienteOuterRef, usarioOuterRef: d.usarioOuterRef },
+          indice,
         );
-        continue;
-      }
-      ctx.sink.change(r.path, 'clienteOuterRef', null, r.para);
-      docsChanged += 1;
-    }
 
-    if (primeiraFalha) throw primeiraFalha.reason;
-  }
+        switch (verdict.kind) {
+          case 'ja-normalizado':
+          case 'sem-usuario':
+            continue;
+
+          case 'ref-invalida':
+            invalidas += 1;
+            registros.push({
+              tipo: 'skip',
+              path: doc.ref.path,
+              campo: 'usarioOuterRef',
+              valor: verdict.valor,
+              motivo: verdict.motivo,
+            });
+            continue;
+
+          case 'sem-cliente':
+            // The contact was never paired with a cliente, or its cliente is gone.
+            // A ref built from the uid would point at a doc that does not exist.
+            semCliente += 1;
+            registros.push({
+              tipo: 'skip',
+              path: doc.ref.path,
+              campo: 'clienteOuterRef',
+              valor: verdict.usuarioId,
+              motivo: 'nenhum cliente aponta para este usuario',
+            });
+            continue;
+
+          case 'ambiguo':
+            // Duplicated cliente identity. Merging clientes is a human decision
+            // (#1067), never a side effect of a backfill.
+            ambiguos += 1;
+            registros.push({
+              tipo: 'skip',
+              path: doc.ref.path,
+              campo: 'clienteOuterRef',
+              valor: verdict.clienteIds,
+              motivo: `${verdict.clienteIds.length} clientes apontam para o usuario ${verdict.usuarioId}`,
+            });
+            continue;
+
+          case 'resolvido':
+            // ⚠️ tier 1 (root `CLAUDE.md` rule 7): the patch is DERIVED from this
+            // snapshot, so it asserts the snapshot's `updateTime`. A blind update
+            // holds `ja-normalizado` only at READ time, and the gap to the write
+            // is real — `orderMessageImport.ts` sets `clienteOuterRef` on EXISTING
+            // conversas inside its own watermark transaction, deriving the cliente
+            // from `pedido.clientePedidoOuterRef` rather than the usuario hop used
+            // here. When the two disagree, the loser must be REPORTED, not
+            // silently overwritten — and the ML side’s guard cannot see a write
+            // made outside its transaction.
+            //
+            // Running them concurrently changes nothing about that: each item
+            // carries its OWN `lastUpdateTime`, and a page never names one
+            // conversa twice (the walk is keyed by document id).
+            registros.push({
+              tipo: 'escrita',
+              path: doc.ref.path,
+              para: verdict.para,
+              item: itens.length,
+            });
+            itens.push({
+              ref: doc.ref,
+              data: { clienteOuterRef: verdict.para },
+              lastUpdateTime: doc.updateTime,
+            });
+            continue;
+        }
+      }
+
+      return {
+        escritas: itens,
+        // Log the page in walk order once its writes settled — `caminharEscrevendo`
+        // rethrows a fault only after every planned page is logged.
+        emitir: (resultados) => {
+          // Log the page in walk order BEFORE surfacing a fault, so the JSONL records
+          // every write that did land. A write that faulted or never started is not
+          // logged as a change: whether it landed is unknown, and the pass is
+          // idempotent — a re-run re-reads it.
+          for (const r of registros) {
+            if (r.tipo === 'skip') {
+              ctx.sink.skip(r.path, r.campo, r.valor, r.motivo);
+              continue;
+            }
+            const resultado = resultados[r.item];
+            if (resultado?.status !== 'fulfilled') continue;
+            if (!resultado.value) {
+              conflitos += 1;
+              andamento.conflitos += 1;
+              ctx.sink.skip(
+                r.path,
+                'clienteOuterRef',
+                r.para,
+                'documento alterado depois da leitura — outro escritor venceu, nada foi sobrescrito',
+              );
+              continue;
+            }
+            ctx.sink.change(r.path, 'clienteOuterRef', null, r.para);
+            docsChanged += 1;
+            andamento.escritos += 1;
+          }
+        },
+      };
+    },
+    (item: UpdateGuardado) => ctx.writer.updateGuarded(item.ref, item.data, item.lastUpdateTime),
+    { escritas: escritasDe(ctx), andamento, medirEscritas: ctx.apply },
+  );
 
   if (conflitos > 0) {
     // eslint-disable-next-line no-console -- operator-facing run summary
@@ -363,6 +371,7 @@ export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 if (isMainModule(import.meta.url)) {
   runMigration('conversa-cliente-outer-ref', run, process.argv.slice(2), {
     reportOnly: true,
+    escritas: true,
   }).catch((err: unknown) => {
     console.error(err);
     process.exitCode = 1;

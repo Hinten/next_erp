@@ -15,8 +15,8 @@ pnpm --filter @delfrance/migrations migrate:conversa-cliente-outer-ref --project
 # dry-run (default) — logs every doc it WOULD touch, writes nothing
 pnpm --filter @delfrance/migrations migrate:conversa-cliente-outer-ref --project <project-id>
 
-# write
-pnpm --filter @delfrance/migrations migrate:conversa-cliente-outer-ref --project <project-id> --apply
+# write — --escritas is optional (default 96, allowed 1–256)
+pnpm --filter @delfrance/migrations migrate:conversa-cliente-outer-ref --project <project-id> --apply [--escritas 96]
 ```
 
 `--report-only` is the pass to run **first**. A dry-run enumerates documents; the
@@ -188,13 +188,25 @@ per page. `migrate.test.ts` pins that every field the decision reads is in the
 projection — a missing `clienteOuterRef` would read as "not yet normalized" and
 turn `ja-normalizado` into an overwrite.
 
-**Wall time inside the freeze is the writes, not the reads.** Each `resolvido`
-conversa is one guarded update (`lastUpdateTime` precondition — rule 7 tier 1),
-which cannot be batched without letting one stale document fail the rest. They
-run **16 at a time per page** (`BatchWriter.updateGuardedMany`), not one round
-trip after another: about R × 20–50 ms / 16 instead of R × 20–50 ms, where R is
-the `resolvido` count `--report-only` prints. 16 is deliberate — the walk writes
-key-adjacent documents on a freshly imported database, and 16 × ≈30 ms is about
-Firestore's 500 writes/s ramp-up starting point. The JSONL is written per page in
-document order after that page's writes settle; if a write faults, every write
-that landed is logged first, then the run aborts (re-run it — it is idempotent).
+**Wall time inside the freeze.** Each `resolvido` conversa is one guarded
+update (`lastUpdateTime` precondition — rule 7 tier 1), which cannot be batched
+without letting one stale document fail the rest. The JSONL is written per page
+in document order after that page's writes settle; if a write faults, every
+write that landed is logged first, then the run aborts (re-run it — it is
+idempotent).
+
+**Measured, first version (2026-12, `migracacao-teste`, from a laptop):**
+`--apply` took **3 min 55 s** for 1,580 writes. That version wrote 16 at a time
+per page and read the next page only after. At the ≈0.25 s guarded round trip
+measured on the same copy, the writes were only ≈25 s of it (1,580 ÷ 16 × 0.25 s);
+the rest is the two reads — the `clientes` index and the `chat` walk.
+
+**Now:** the `chat` walk goes through `caminharEscrevendo` (`src/caminhada.ts`,
+#2303): the next page is read while this page's writes run, and one pool of
+`--escritas` writes (default 96, once 16) serves every page. The writes now hide
+under the reads: expect `--apply` ≈ the dry-run time, ≈3.5 min on the rehearsal
+copy (`max(T_dry, R × L / escritas)` with R the `resolvido` count
+`--report-only` prints, L ≈ 0.25 s). This pass gains little; it moved so every
+in-window walk shares one mechanism and one progress line
+(`[conversa-cliente-outer-ref] … escritas/s …`, every 20 pages, then a closing
+`tempo da caminhada` line).

@@ -23,8 +23,9 @@
  *    write it started has settled — so the JSONL is line-for-line what the loop
  *    would have written, whatever order the writes finished in.
  *
- * Adopted by `2026-12-pedido-itens-chaves` first; see `README.md` § Concurrency
- * for the scripts that share the loop's shape.
+ * Adopted by `2026-12-pedido-itens-chaves` first (#2303). Most callers go through
+ * {@link caminharEscrevendo} at the bottom of this file, which adds the progress
+ * meter and the rethrow; `README.md` § Concurrency lists them.
  */
 
 /** A write's outcome: settled, or `undefined` when it never started. */
@@ -288,4 +289,248 @@ export async function caminharComEscritas<P, I, R>(
   // is a no-op.
   if (piscina.primeiraFalha !== undefined) await it.return?.();
   return { primeiraFalha: piscina.primeiraFalha };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                 The walk every in-window pass shares, with a meter          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Pages planned but not yet logged. Three keep a pool of ~100 fed while one page
+ * drains and the next is read, and bound what a hard kill (Ctrl-C) can leave
+ * unlogged to three pages whose writes landed — every pass here is idempotent,
+ * so a re-run plans nothing for them, and the export holds their `from` values.
+ */
+export const PAGINAS_ABERTAS = 3;
+
+/** A progress line every this many pages. */
+export const PAGINAS_POR_PROGRESSO = 20;
+
+/** One progress line's numbers — console only, never the JSONL. */
+export interface Progresso {
+  lidos: number;
+  escritos: number;
+  conflitos: number;
+  /** Writes landed per second since the previous line. */
+  escritasPorSegundo: number;
+  /** Write round trips since the previous line, in ms; `null` with none. */
+  latenciaP50: number | null;
+  latenciaP95: number | null;
+  /** Mean read time per page since the previous line, in ms. */
+  leituraPorPagina: number | null;
+  /** Writes queued for a slot. Near 0 → the reads are the limit, not the writes. */
+  fila: number;
+  decorridoMs: number;
+}
+
+const ms = (v: number | null) => (v === null ? '—' : `${Math.round(v)} ms`);
+
+/** `12m05s`. */
+export function duracao(msTotal: number): string {
+  const s = Math.round(msTotal / 1000);
+  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
+}
+
+/**
+ * The progress line, the same for every pass:
+ * `[rotulo] 6000 lidos · 5964 escritos · 2 conflitos · 331 escritas/s · …`.
+ * `escritas/s` is the number to hold under ≈500 on a freshly imported database.
+ */
+export function linhaDeProgresso(rotulo: string, p: Progresso): string {
+  return (
+    `[${rotulo}] ${p.lidos} lidos · ${p.escritos} escritos · ${p.conflitos} conflitos · ` +
+    `${Math.round(p.escritasPorSegundo)} escritas/s · escrita p50 ${ms(p.latenciaP50)} ` +
+    `p95 ${ms(p.latenciaP95)} · leitura ${ms(p.leituraPorPagina)}/página · ` +
+    `fila ${p.fila} · ${duracao(p.decorridoMs)}`
+  );
+}
+
+/** Nearest-rank percentile; `null` for an empty sample. */
+function percentil(amostra: readonly number[], q: number): number | null {
+  if (amostra.length === 0) return null;
+  const ordenada = [...amostra].sort((a, b) => a - b);
+  return ordenada[Math.min(ordenada.length - 1, Math.ceil(q * ordenada.length) - 1)]!;
+}
+
+export interface OpcoesAndamento {
+  /** What the lines start with, inside brackets — usually the script's name. */
+  rotulo: string;
+  /** Clock in ms. Tests pass the virtual one of an `AgendaVirtual`. */
+  agora?: () => number;
+  /** Where the lines go (default: the console). */
+  registrar?: (linha: string) => void;
+  /** A line every this many logged pages ({@link PAGINAS_POR_PROGRESSO}). */
+  paginasPorLinha?: number;
+}
+
+// eslint-disable-next-line no-console -- operator-facing progress lines
+const registrarNoConsole = (linha: string): void => console.log(linha);
+
+/**
+ * The meter behind the progress line. The caller counts — `lidos` while it
+ * plans, `escritos` / `conflitos` while it logs — and the meter times the reads
+ * and the writes it wraps, and prints a line every {@link PAGINAS_POR_PROGRESSO}
+ * pages. Nothing here touches the JSONL.
+ */
+export class Andamento {
+  lidos = 0;
+  escritos = 0;
+  conflitos = 0;
+
+  private readonly agora: () => number;
+  private readonly registrar: (linha: string) => void;
+  private readonly paginasPorLinha: number;
+  private readonly inicio: number;
+  private intervalo: {
+    desde: number;
+    escritosAntes: number;
+    latencias: number[];
+    leituraMs: number;
+    leituras: number;
+  };
+
+  constructor(private readonly opcoes: OpcoesAndamento) {
+    this.agora = opcoes.agora ?? (() => performance.now());
+    this.registrar = opcoes.registrar ?? registrarNoConsole;
+    this.paginasPorLinha = opcoes.paginasPorLinha ?? PAGINAS_POR_PROGRESSO;
+    this.inicio = this.agora();
+    this.intervalo = this.novoIntervalo(this.inicio);
+  }
+
+  private novoIntervalo(desde: number) {
+    return { desde, escritosAntes: this.escritos, latencias: [], leituraMs: 0, leituras: 0 };
+  }
+
+  /** Milliseconds since the meter was built. */
+  get decorridoMs(): number {
+    return this.agora() - this.inicio;
+  }
+
+  /**
+   * `paginas`, with each read timed for `leitura …/página`. The source's own
+   * `return()` is kept, so `caminharComEscritas` still closes an abandoned walk.
+   */
+  medirLeituras<P>(paginas: AsyncIterable<P>): AsyncIterable<P> {
+    return {
+      [Symbol.asyncIterator]: (): AsyncIterator<P> => {
+        const it = paginas[Symbol.asyncIterator]();
+        const medido: AsyncIterator<P> = {
+          next: () => {
+            const t0 = this.agora();
+            return Promise.resolve()
+              .then(() => it.next())
+              .then((r) => {
+                this.intervalo.leituraMs += this.agora() - t0;
+                this.intervalo.leituras += 1;
+                return r;
+              });
+          },
+        };
+        if (it.return) medido.return = (valor?: unknown) => it.return!(valor);
+        return medido;
+      },
+    };
+  }
+
+  /**
+   * `escrever`, with each round trip timed for the p50/p95. `medir` is false on
+   * a dry-run, whose "writes" issue no RPC and would read as 0 ms.
+   */
+  medirEscritas<I, R>(escrever: (item: I) => Promise<R>, medir: boolean): (item: I) => Promise<R> {
+    if (!medir) return escrever;
+    return (item) => {
+      const t0 = this.agora();
+      return escrever(item).then((r) => {
+        this.intervalo.latencias.push(this.agora() - t0);
+        return r;
+      });
+    };
+  }
+
+  /** The observer to hand `caminharComEscritas`: a line every N logged pages. */
+  observar(estado: EstadoCaminhada): void {
+    if (estado.paginasEmitidas % this.paginasPorLinha !== 0) return;
+    const t = this.agora();
+    const segundos = (t - this.intervalo.desde) / 1000;
+    const escritos = this.escritos - this.intervalo.escritosAntes;
+    this.registrar(
+      linhaDeProgresso(this.opcoes.rotulo, {
+        lidos: this.lidos,
+        escritos: this.escritos,
+        conflitos: this.conflitos,
+        escritasPorSegundo: segundos > 0 ? escritos / segundos : 0,
+        latenciaP50: percentil(this.intervalo.latencias, 0.5),
+        latenciaP95: percentil(this.intervalo.latencias, 0.95),
+        leituraPorPagina:
+          this.intervalo.leituras > 0 ? this.intervalo.leituraMs / this.intervalo.leituras : null,
+        fila: estado.escritasAguardando,
+        decorridoMs: t - this.inicio,
+      }),
+    );
+    this.intervalo = this.novoIntervalo(t);
+  }
+
+  /**
+   * `12m05s (331 escritas/s, 96 em voo)` — the whole walk's time and, after a
+   * real write pass, its average rate. The rate is left out of a dry-run.
+   */
+  tempo(escritasEmVoo: number, aplicou: boolean): string {
+    const decorrido = this.decorridoMs;
+    return (
+      duracao(decorrido) +
+      (aplicou && decorrido > 0
+        ? ` (${Math.round(this.escritos / (decorrido / 1000))} escritas/s, ${escritasEmVoo} em voo)`
+        : '')
+    );
+  }
+
+  /** `[rotulo] N lidos · N escritos · N conflitos · tempo da caminhada: …`. */
+  linhaFinal(escritasEmVoo: number, aplicou: boolean): void {
+    this.registrar(
+      `[${this.opcoes.rotulo}] ${this.lidos} lidos · ${this.escritos} escritos · ` +
+        `${this.conflitos} conflitos · tempo da caminhada: ${this.tempo(escritasEmVoo, aplicou)}`,
+    );
+  }
+}
+
+export interface OpcoesEscrevendo {
+  /** Writes in flight across ALL pages — `escritasDe(ctx)` (`--escritas`). */
+  escritas: number;
+  /** The meter; its counters are the caller's to advance. */
+  andamento: Andamento;
+  /** Time the writes (true on `--apply`; a dry-run's "writes" issue no RPC). */
+  medirEscritas: boolean;
+  /**
+   * Print `[rotulo] tempo da caminhada: …` when the walk completes (default
+   * true). Off for a pass whose own summary already carries it.
+   */
+  linhaFinal?: boolean;
+}
+
+/**
+ * {@link caminharComEscritas} with the meter wired in and the abort contract
+ * finished: every planned page is logged in walk order, a progress line prints
+ * every {@link PAGINAS_POR_PROGRESSO} pages, a `tempo da caminhada` line closes
+ * a walk that completed, and the first failure is RETHROWN — after the JSONL
+ * holds every write that landed, never before.
+ *
+ * This is the shape every in-window key walk with per-document writes has; see
+ * `README.md` § Concurrency for the passes that use it.
+ */
+export async function caminharEscrevendo<P, I, R>(
+  paginas: AsyncIterable<P>,
+  planejar: (pagina: P) => PaginaPlanejada<I, R>,
+  escrever: (item: I) => Promise<R>,
+  opcoes: OpcoesEscrevendo,
+): Promise<void> {
+  const { andamento } = opcoes;
+  const { primeiraFalha } = await caminharComEscritas(
+    andamento.medirLeituras(paginas),
+    planejar,
+    andamento.medirEscritas(escrever, opcoes.medirEscritas),
+    { escritasEmVoo: opcoes.escritas, paginasAbertas: PAGINAS_ABERTAS },
+    (estado) => andamento.observar(estado),
+  );
+  if (primeiraFalha !== undefined) throw primeiraFalha.reason;
+  if (opcoes.linhaFinal !== false) andamento.linhaFinal(opcoes.escritas, opcoes.medirEscritas);
 }

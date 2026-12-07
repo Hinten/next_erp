@@ -127,6 +127,15 @@ it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool
   the per-page loop's. Same abort contract: nothing new starts after the first
   failure, every started write settles, every planned page is logged, then the
   caller rethrows.
+- `caminharEscrevendo(paginas, planejar, escrever, { escritas, andamento, … })`
+  (`src/caminhada.ts`) — the above, finished: it times reads and writes through
+  an `Andamento` (the progress meter), prints the progress line, and rethrows the
+  first failure itself, after every landed write is logged. **This is the shape
+  for a new in-window walk with per-document writes.** The width comes from
+  `escritasDe(ctx)`: `--escritas <n>` is parsed ONCE, by `parseArgs` (an integer
+  1–256, anything else refused), and defaults to `ESCRITAS_PADRAO` (96). Like
+  `--report-only` it is a per-script opt-in — `runMigration(…, { escritas: true })`
+  — so a script with a fixed width refuses the flag instead of ignoring it.
 
 - `aplicarAdicoesNaAncora` (`src/ancora/aplicarAdicoes.ts`) — the `--apply` leg
   of an `integracoesComProduto` anchor census: one guarded, read-derived add per
@@ -149,14 +158,50 @@ run. Concurrency is safe only across disjoint write sets, or for writes that
 guard themselves; and a pass whose writes fire triggers moves its bottleneck to
 the functions fleet.
 
-Only `pedido-itens-chaves` uses `caminharComEscritas` so far. These scripts
-have the same per-page shape (walk a page, pool its writes 16 wide, log, read
-the next), so they would gain the same way: `telefone-e164`,
-`conversa-cliente-outer-ref`, `produto-ultima-modificacao`, `drop-embeddings`
-and `arquivo-url-bucket`. `kit-dimensoes` already pools its whole write phase
-in one go, so only the width applies to it; `pedido-pagamento-micros` writes
-blind 400-op batches that commit inline in its walk, so it would gain only from
-read-ahead.
+**The progress line.** Every walk on `caminharEscrevendo` prints, every 20 pages
+and on the console only (never the JSONL):
+
+```
+[drop-embeddings clientes] 6000 lidos · 5700 escritos · 0 conflitos · 318 escritas/s · escrita p50 301 ms p95 388 ms · leitura 540 ms/página · fila 380 · 0m19s
+```
+
+`escritas/s`, the percentiles and `leitura` cover the time since the previous
+line; `escritas/s` is the number to hold under ≈500 on a fresh import. `fila` is
+writes waiting for a slot: near 0 means the reads bind and a wider `--escritas`
+will not help. `conflitos` is writes that settled without landing (a lost
+precondition, a document deleted under the walk). A completed walk ends with
+`… tempo da caminhada: 9m12s (306 escritas/s, 96 em voo)`.
+
+**Who uses it (2026-12).** The in-window passes that walk a whole collection
+with one write per document, all formerly 16 per page:
+
+| pass                                                               | measured before (16/page)    | expected at 96             |
+| ------------------------------------------------------------------ | ---------------------------- | -------------------------- |
+| `pedido-itens-chaves` (#2303)                                      | 56 min (170,893 writes)      | ≈ 8–19 min (its runbook)   |
+| `drop-embeddings`                                                  | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)   |
+| `cliente-ultima-modificacao`                                       | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)    |
+| `conversa-cliente-outer-ref`                                       | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind) |
+| `produto-ultima-modificacao`, `telefone-e164`, `outer-ref-formato` | not measured                 | `max(T_dry, W × L / 96)`   |
+
+Each runbook carries its formula: from a run at the old shape,
+`L = 16 × (T_old − T_dry) / W`, and the new time is `max(T_dry, W × L / escritas)`
+plus a round trip.
+
+**Not moved, and why.**
+
+- `arquivo-url-bucket` — a page's plan reads the previous pages' Storage mint
+  verdicts (`mintPerdido`: a lost mint makes every later document naming that
+  object a skip), and the mints must land before the page's `url` writes.
+  Planning page N+1 while page N's mints are in flight would read that state
+  early. It needs its own design, not this walk.
+- `pedido-pagamento-micros`, `historico-estoque-v2`, `deposito-outer-ref` —
+  blind (tier 0) 400-op `WriteBatch`es committed inline in the walk: one RPC per
+  400 writes, so the width does not apply; only read-ahead would.
+- `kit-dimensoes` pools its whole write phase in one go after the walk, and its
+  write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
+  write per-unit transactions or atomic batches, not one guarded
+  update per document; `claims-remint` writes Auth claims, not Firestore;
+  `whatsapp-contato-cliente` has its own walk (`walk.ts`).
 
 Concurrency tests park every fake RPC on `src/agendaVirtual.ts` and release
 them one at a time when the program is idle — never staggered `setTimeout`s,

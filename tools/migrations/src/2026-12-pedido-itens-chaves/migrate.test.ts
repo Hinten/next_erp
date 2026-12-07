@@ -8,8 +8,8 @@ import {
   type Politica,
   ultimoPrimeiro,
 } from '../agendaVirtual';
-import { BatchWriter, ChangeSink, MigrationArgError, type MigrationContext } from '../runner';
-import { criarRun, ESCRITAS_PADRAO, linhaDeProgresso, parseArgsDaCaminhada, run } from './migrate';
+import { BatchWriter, ChangeSink, ESCRITAS_PADRAO, type MigrationContext } from '../runner';
+import { criarRun, run } from './migrate';
 import { CAMPOS_PLANO } from './transform';
 
 /**
@@ -364,68 +364,4 @@ describe('pedido-itens-chaves run() — reads overlap ONE pool of writes, the lo
       expect(progresso.at(-1)).toContain('tempo da caminhada');
     },
   );
-});
-
-describe('--escritas — this script’s own flag', () => {
-  it('defaults to ESCRITAS_PADRAO and passes everything else through untouched', () => {
-    expect(parseArgsDaCaminhada(['--project', 'p', '--apply'])).toEqual({
-      escritas: ESCRITAS_PADRAO,
-      resto: ['--project', 'p', '--apply'],
-    });
-  });
-
-  it('reads both spellings', () => {
-    expect(parseArgsDaCaminhada(['--escritas', '128', '--project', 'p']).escritas).toBe(128);
-    expect(parseArgsDaCaminhada(['--project', 'p', '--escritas=32'])).toEqual({
-      escritas: 32,
-      resto: ['--project', 'p'],
-    });
-  });
-
-  it.each([['0'], ['257'], ['abc'], ['1.5'], ['-4'], ['']])('refuses %j', (v) => {
-    expect(() => parseArgsDaCaminhada(['--escritas', v])).toThrow(MigrationArgError);
-    expect(() => parseArgsDaCaminhada([`--escritas=${v}`])).toThrow(MigrationArgError);
-  });
-
-  it('refuses a missing value instead of eating the next flag', () => {
-    expect(() => parseArgsDaCaminhada(['--escritas'])).toThrow(MigrationArgError);
-    expect(() => parseArgsDaCaminhada(['--escritas', '--apply'])).toThrow(MigrationArgError);
-  });
-});
-
-describe('linhaDeProgresso', () => {
-  it('renders every number the operator reads during the freeze', () => {
-    expect(
-      linhaDeProgresso({
-        lidos: 6000,
-        escritos: 5964,
-        conflitos: 2,
-        escritasPorSegundo: 331.4,
-        latenciaP50: 289.6,
-        latenciaP95: 402.2,
-        leituraPorPagina: 612.4,
-        fila: 412,
-        decorridoMs: 75_400,
-      }),
-    ).toBe(
-      '[pedido-itens-chaves] 6000 lidos · 5964 escritos · 2 conflitos · 331 escritas/s · ' +
-        'escrita p50 290 ms p95 402 ms · leitura 612 ms/página · fila 412 · 1m15s',
-    );
-  });
-
-  it('shows a dash where there was nothing to measure (dry-run, report-only)', () => {
-    expect(
-      linhaDeProgresso({
-        lidos: 300,
-        escritos: 0,
-        conflitos: 0,
-        escritasPorSegundo: 0,
-        latenciaP50: null,
-        latenciaP95: null,
-        leituraPorPagina: null,
-        fila: 0,
-        decorridoMs: 0,
-      }),
-    ).toContain('escrita p50 — p95 — · leitura —/página');
-  });
 });
