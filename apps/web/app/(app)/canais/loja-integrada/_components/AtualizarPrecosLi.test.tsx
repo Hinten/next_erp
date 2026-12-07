@@ -250,16 +250,21 @@ describe('AtualizarPrecosLi — while the request is in flight', () => {
     const espera = adiada<RespostaAtualizacaoPrecoLi>();
     comAtualizar(() => espera.promessa);
     const { baseElement } = render(arvore());
+    const fora = () => baseElement.querySelector('.mantine-Modal-overlay')!;
+    // The near misses first: with nothing in flight the same gestures close it.
     abrir();
-    const fora = baseElement.querySelector('.mantine-Modal-inner');
-    expect(fora).not.toBeNull();
+    fireEvent.click(fora());
+    expect(dialogo()).toBeNull();
+    abrir();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(dialogo()).toBeNull();
+    abrir();
     expect(baseElement.querySelector('.mantine-Modal-close')).not.toBeNull();
     await clicar(confirmar());
 
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(dialogo()).not.toBeNull();
-    fireEvent.mouseDown(fora!);
-    fireEvent.click(fora!);
+    fireEvent.click(fora());
     expect(dialogo()).not.toBeNull();
     expect(baseElement.querySelector('.mantine-Modal-close')).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Voltar' }).disabled).toBe(true);
@@ -269,7 +274,7 @@ describe('AtualizarPrecosLi — while the request is in flight', () => {
       espera.resolver(resposta());
       await espera.promessa;
     });
-    // The near miss: the same key closes it once there is an answer to have read.
+    // Closable again once there is an answer to have read.
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(dialogo()).toBeNull();
   });
