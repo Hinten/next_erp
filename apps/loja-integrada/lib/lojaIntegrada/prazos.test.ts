@@ -6,6 +6,7 @@ import { PRAZO_CDN_LI_MS, PRAZO_LI_MS } from '@delfrance/integrations-loja-integ
 import {
   CAUDA_DESPACHO_IMPORTACAO_LI_MS,
   MAX_PAGINAS_CATALOGO_LI,
+  MAX_PRODUTOS_ENVIO_PRECO_LI,
   ORCAMENTO_DESPACHO_IMPORTACAO_LI_MS,
 } from '@delfrance/schemas';
 
@@ -23,6 +24,10 @@ import {
   MAX_ALVOS_ENVIO_ESTOQUE_LI,
   MAX_PRODUTOS_ENVIO_ESTOQUE_LI,
 } from './estoque/envioManualEstoqueLi';
+import {
+  CONCORRENCIA_ENVIO_MANUAL_PRECO_LI,
+  MAX_ALVOS_ENVIO_PRECO_LI,
+} from './preco/envioManualPrecoLi';
 
 /**
  * The credential routes must fit inside this backend's request ceiling.
@@ -138,6 +143,17 @@ const ROTAS_DO_ESTOQUE: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts', 0],
   ['lib/lojaIntegrada/estoque/reconcile/reconcileManualLi.ts', 0],
   ['lib/lojaIntegrada/estoque/contaDoEstoqueLi.ts', 0],
+];
+
+/**
+ * The operator's price routes (step 13, PR 13-g), their cores, and the engine the two pushes
+ * share: no context load either — each only enqueues.
+ */
+const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
+  ['app/api/marketplace/loja-integrada/enviar-precos/route.ts', 0],
+  ['lib/lojaIntegrada/preco/envioManualPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/preco/contaDoPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/produtos/envioManualLi.ts', 0],
 ];
 
 /** The three conta routes, and how many validating calls and re-drives each may make. */
@@ -445,6 +461,42 @@ describe('the stock routes: they call nothing, and fit the ceiling with their ro
       Math.ceil(MAX_PRODUTOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI) +
       2 * Math.ceil(MAX_ALVOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI);
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
+    // Today's numbers: (2 + 10 + 2 × 2) rounds × 250 ms + 30 s = 34 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(34_000);
+  });
+});
+
+/**
+ * The operator's price routes (step 13, PR 13-g): as the stock ones, they call nothing outside the
+ * ERP. The push's rounds are the stock push's, from the price's own constants.
+ */
+describe('the price routes: they call nothing, and fit the ceiling with their rounds', () => {
+  const tetoMs = () => {
+    const { pinados } = configDoBackend();
+    return (pinados.length > 0 ? Math.min(...pinados) : TETO_APP_HOSTING_PADRAO_S) * 1000;
+  };
+
+  it('no context load and no way out to Loja Integrada in any route, core or engine file', () => {
+    for (const [arquivo, contextos] of ROTAS_DO_PRECO) {
+      const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
+      expect(contar(fonte, 'loadLojaIntegradaContext('), arquivo).toBe(contextos);
+      expect(fonte, arquivo).not.toMatch(SAIDAS_PARA_A_LOJA);
+    }
+    // Anti-vacuity: the push route delegates to its core, exactly once.
+    expect(
+      contar(
+        readFileSync(path.join(APP_DIR, ROTAS_DO_PRECO[0]?.[0] ?? ''), 'utf8'),
+        'enviarPrecoManualLi(',
+      ),
+    ).toBe(1);
+  });
+
+  it('the push’s worst case — conta + getAll + the expansion rounds + 2 × the target rounds — plus margin ≤ the smallest ceiling', () => {
+    const rodadas =
+      2 +
+      Math.ceil(MAX_PRODUTOS_ENVIO_PRECO_LI / CONCORRENCIA_ENVIO_MANUAL_PRECO_LI) +
+      2 * Math.ceil(MAX_ALVOS_ENVIO_PRECO_LI / CONCORRENCIA_ENVIO_MANUAL_PRECO_LI);
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
     // Today's numbers: (2 + 10 + 2 × 2) rounds × 250 ms + 30 s = 34 s.
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(34_000);
   });

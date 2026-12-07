@@ -23,7 +23,9 @@
  *  - the stock routes' own (step 12, PR 12-h): the stock valve off, the Cloud
  *    Tasks valve closed, a running reconcile (with its `execucaoId`), a conta with
  *    no depósito, and a push over its children bound (with `limite` and
- *    `encontrados`).
+ *    `encontrados`);
+ *  - the price routes' own (step 13, PR 13-g): the price valve off, a conta with no
+ *    normal tabela, a running reconcile, and bulk price sends still queued.
  *
  * ⚠️ The ONE module under `lib/lojaIntegrada/` that imports `next/server`, and
  * therefore the one module step 3's functions bundle must never reach. Nothing
@@ -37,12 +39,14 @@
  */
 import { NextResponse } from 'next/server';
 import type { z } from 'zod';
+import { formatIsoNoFuso } from '@delfrance/core/datetime';
 import { camposInvalidos, resumirCampos } from '@delfrance/core/wire';
 import type { ValidacaoTokenLi } from '@delfrance/integrations-loja-integrada';
-import { CODIGO_ERRO_LI, type CodigoErroLi } from '@delfrance/schemas';
+import { CODIGO_ERRO_LI, type CodigoErroLi, FUSO_FISCAL } from '@delfrance/schemas';
 
 import type { ValidadeRecusada } from '../conta/validade';
 import type { ContaDoEstoqueLi } from '../estoque/contaDoEstoqueLi';
+import type { VereditoContaPrecoLi } from '../preco/contaDoPrecoLi';
 
 import type { FalhaDeLeituraLi } from './falhaDeLeituraLi';
 import {
@@ -131,7 +135,7 @@ export interface ExtrasDoEnvelopeLi {
   readonly correlationId?: string;
   /** The RUNNING product import, on `LI_IMPORTACAO_EM_ANDAMENTO` only. */
   readonly jobId?: string;
-  /** The RUNNING stock reconcile, on `LI_RECONCILE_EM_ANDAMENTO` only. */
+  /** The RUNNING reconcile, on `LI_RECONCILE_EM_ANDAMENTO` only. */
   readonly execucaoId?: string;
   /**
    * The manual push's bound and the children it FOUND before it stopped looking (a lower bound),
@@ -403,8 +407,8 @@ export function respostaEstoqueDesligado(): NextResponse {
 
 /**
  * 503 `LI_TAREFAS_DESLIGADAS` — this backend's Cloud Tasks valve
- * (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: the stock routes answer it before any read, with
- * nothing enqueued (step 12).
+ * (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: the stock and price routes answer it before any
+ * read, with nothing enqueued (steps 12 and 13).
  */
 export function respostaTarefasDesligadas(): NextResponse {
   return respostaLi(
@@ -428,7 +432,10 @@ export function respostaReconcileEmAndamento(execucaoId: string): NextResponse {
   );
 }
 
-/** 409 `LI_CONTA_SEM_DEPOSITO` — the conta names no depósito: no stock to send or reconcile. */
+/**
+ * 409 `LI_CONTA_SEM_DEPOSITO` — the conta names no depósito: no stock to send, and no reconcile run
+ * (stock or price) holds it.
+ */
 export function respostaContaSemDeposito(): NextResponse {
   return respostaLi(
     409,
@@ -460,14 +467,100 @@ export function respostaDaContaDoEstoqueLi(
  * 400 `LI_SELECAO_EXCEDE_LIMITE` — the manual push would enqueue more children than `limite`;
  * `encontrados` is how many it found before it stopped looking (a LOWER bound: the expansion stops
  * at the round that passes the bound). Refused whole, never truncated: nothing was enqueued.
+ * `oQue` is what the push sends.
  */
-export function respostaSelecaoExcedeLimite(limite: number, encontrados: number): NextResponse {
+export function respostaSelecaoExcedeLimite(
+  limite: number,
+  encontrados: number,
+  oQue: 'estoque' | 'preço' = 'estoque',
+): NextResponse {
   return respostaLi(
     400,
     CODIGO_ERRO_LI.selecaoExcedeLimite,
     `Selecione no máximo ${String(limite)} variações vinculadas desta conta para enviar o ` +
-      `estoque (a seleção tem pelo menos ${String(encontrados)}). Nada foi enfileirado.`,
+      `${oQue} (a seleção tem pelo menos ${String(encontrados)}). Nada foi enfileirado.`,
     { limite, encontrados },
+  );
+}
+
+/**
+ * 503 `LI_PRECO_DESLIGADO` — the price valve (`LOJA_INTEGRADA_MODO_PRECO`) is `off` on this backend
+ * (unset, blank or any value but the exact `dry-run`/`on`): both price routes answer it before any
+ * read, with nothing enqueued (step 13).
+ */
+export function respostaPrecoDesligado(): NextResponse {
+  return respostaLi(
+    503,
+    CODIGO_ERRO_LI.precoDesligado,
+    'O preço da Loja Integrada está desligado neste backend (até a migração, ou por ' +
+      'configuração). Nada foi enfileirado.',
+  );
+}
+
+/** 409 `LI_CONTA_SEM_TABELA_NORMAL` — the conta names no normal price tabela: no price to derive. */
+export function respostaContaSemTabelaNormal(): NextResponse {
+  return respostaLi(
+    409,
+    CODIGO_ERRO_LI.contaSemTabelaNormal,
+    'A conta da Loja Integrada não tem tabela de preço normal configurada. Nada foi enfileirado.',
+  );
+}
+
+/**
+ * The price routes' conta refusals (`preco/contaDoPrecoLi.ts`): a conta missing or of another
+ * channel ⇒ 404 `LI_CONTA_NAO_ENCONTRADA`, inactive ⇒ 409 `LI_CONTA_INATIVA` (the app errors' own
+ * sentences), no normal tabela ⇒ 409 `LI_CONTA_SEM_TABELA_NORMAL`, no depósito ("Atualizar preços"
+ * only) ⇒ 409 `LI_CONTA_SEM_DEPOSITO`. Nothing was enqueued.
+ */
+export function respostaDaContaDoPrecoLi(
+  contaId: string,
+  recusa: Exclude<VereditoContaPrecoLi, { readonly tipo: 'ok' }>,
+): NextResponse {
+  switch (recusa.tipo) {
+    case 'nao-encontrada':
+      return respostaDeErroLi(new LiContaNaoEncontradaError(contaId));
+    case 'inativa':
+      return respostaDeErroLi(new LiContaInativaError(contaId));
+    case 'sem-tabela-normal':
+      return respostaContaSemTabelaNormal();
+    case 'sem-deposito':
+      return respostaContaSemDeposito();
+  }
+}
+
+/**
+ * 409 `LI_RECONCILE_EM_ANDAMENTO` to "Atualizar preços" — a reconcile run holds its lease;
+ * `execucaoId` names it. Nothing was enqueued, and unlike the stock button's answer
+ * ({@link respostaReconcileEmAndamento}) the running chain does NOT do what was asked: it carries
+ * no request for this conta.
+ */
+export function respostaPrecoEmAndamento(execucaoId: string): NextResponse {
+  return respostaLi(
+    409,
+    CODIGO_ERRO_LI.reconcileEmAndamento,
+    'Uma conferência da Loja Integrada já está em andamento. Nada foi enfileirado; tente de novo ' +
+      'quando ela terminar.',
+    { execucaoId },
+  );
+}
+
+/** One minute, in ms. */
+const MINUTO_MS = 60_000;
+
+/**
+ * 409 `LI_PRECO_DRENANDO` — bulk price sends are still queued, until about `ateMs` (the price
+ * slot). The instant is ROUNDED UP to a whole minute — a truncated one would name a minute in which
+ * the same request is still refused — and printed in Brasília time, never in the process's zone.
+ */
+export function respostaPrecoDrenando(ateMs: number): NextResponse {
+  const ate = formatIsoNoFuso(Math.ceil(ateMs / MINUTO_MS) * MINUTO_MS, FUSO_FISCAL);
+  const quando = `${ate.slice(8, 10)}/${ate.slice(5, 7)} às ${ate.slice(11, 16)}`;
+  return respostaLi(
+    409,
+    CODIGO_ERRO_LI.precoDrenando,
+    `Ainda há envios de preço da Loja Integrada na fila, até por volta de ${quando} (horário de ` +
+      'Brasília). Nada foi enfileirado: peça de novo depois disso, ou envie produtos específicos ' +
+      'pela tela de produtos.',
   );
 }
 
