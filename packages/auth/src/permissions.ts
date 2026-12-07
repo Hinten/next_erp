@@ -230,6 +230,13 @@ export const PERM = {
   },
 } as const;
 
+export const PERMISSOES_IMPORTAR_TIKTOK =
+  PERM.integracao.read |
+  PERM.produto.read |
+  PERM.cliente.write |
+  PERM.pedido.write |
+  PERM.pagamento.write;
+
 export function hasPerm(grantedClaim: string | undefined, requiredBit: bigint): boolean {
   if (!grantedClaim) return false;
   try {

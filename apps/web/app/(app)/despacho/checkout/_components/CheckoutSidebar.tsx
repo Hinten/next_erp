@@ -13,6 +13,8 @@ import type { CheckoutDanfeFormat } from '@/lib/checkout/nfeFlow';
 import { NfeStatusTile } from './NfeStatusTile';
 import { FreteSummary } from './FreteSummary';
 import { OutrosCheckoutsPane } from './OutrosCheckoutsPane';
+import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
+import { TikTokSellerLink } from './TikTokSellerLink';
 
 const DANFE_OPTIONS: { value: CheckoutDanfeFormat; label: string }[] = [
   { value: 'simplificadoPdf', label: 'Simplificado PDF' },
@@ -71,9 +73,10 @@ export function CheckoutSidebar({
   onFormatoEtiqueta,
   onReload,
 }: CheckoutSidebarProps) {
+  const tiktokUrl = tiktokSellerOrderUrl(pedido.freteInicial);
   return (
     <Stack gap="sm" w={240}>
-      <NfeStatusTile db={db} pedidoId={pedidoId} />
+      <NfeStatusTile db={db} pedidoId={pedidoId} mostrarXml={tiktokUrl !== null} />
       <FreteSummary pedidoId={pedidoId} frete={pedido.freteInicial} onReload={onReload} />
 
       <Divider />
@@ -85,13 +88,17 @@ export function CheckoutSidebar({
         allowDeselect={false}
         onChange={(v) => v && onFormatoDanfe(v as CheckoutDanfeFormat)}
       />
-      <Select
-        label="Formato da etiqueta"
-        data={ETIQUETA_OPTIONS}
-        value={formatoEtiqueta}
-        allowDeselect={false}
-        onChange={(v) => v && onFormatoEtiqueta(v as 'pdf' | 'zpl2')}
-      />
+      {tiktokUrl !== null ? (
+        <TikTokSellerLink href={tiktokUrl} />
+      ) : (
+        <Select
+          label="Formato da etiqueta"
+          data={ETIQUETA_OPTIONS}
+          value={formatoEtiqueta}
+          allowDeselect={false}
+          onChange={(v) => v && onFormatoEtiqueta(v as 'pdf' | 'zpl2')}
+        />
+      )}
 
       <Divider label="Outros checkouts" labelPosition="center" />
       <OutrosCheckoutsPane

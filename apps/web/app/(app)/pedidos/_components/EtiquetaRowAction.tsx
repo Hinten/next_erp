@@ -42,7 +42,8 @@
  * print nothing, so no paid re-check runs on them.
  */
 import { useMemo, useState } from 'react';
-import { Button, Stack, Text } from '@mantine/core';
+import Link from 'next/link';
+import { Anchor, Button, Stack, Text } from '@mantine/core';
 import {
   IconListDetails,
   IconPrinter,
@@ -402,6 +403,17 @@ export function EtiquetaRowAction({
 
   if (action === 'none') return null;
   if (action === 'unsupported') {
+    if (tipo != null && freightCapsFor(tipo).labelMode === 'externo') {
+      return (
+        <Anchor
+          component={Link}
+          href={'/despacho/checkout?pedido=' + encodeURIComponent(pedidoId)}
+          size="xs"
+        >
+          Abrir checkout para NF-e e etiqueta
+        </Anchor>
+      );
+    }
     // A pickup or recipient-paid carrier (`labelMode 'none'`) is not unsupported:
     // its label is the checkout's generic one. A row that shows it at all — a
     // pedido routed here from the Loja Integrada doc while the list copy still

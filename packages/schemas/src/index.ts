@@ -2175,3 +2175,4 @@ export {
   type RespostaVinculoAmazon,
   type ResultadoVinculoAmazon,
 } from './vinculoAmazon';
+export * from './tiktokCsv';
