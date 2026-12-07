@@ -80,6 +80,10 @@ export function parseWhatsappArgs(argv: string[]): Options {
   const parsed = parseArgs(shared);
   if (parsed.targets.length)
     throw new MigrationArgError('--target is not supported by this migration');
+  // This script does not go through `runMigration`, whose opt-in would refuse it:
+  // its width is fixed (`walk.ts`), so a `--escritas` here would be ignored.
+  if (parsed.escritas !== undefined)
+    throw new MigrationArgError('--escritas is not supported by this migration');
   if ((parsed.apply || verify || finalize) && !manifest)
     throw new MigrationArgError('--manifest is required for apply/verify/finalize');
   if (parsed.apply && !writersStopped)

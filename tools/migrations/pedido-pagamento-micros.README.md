@@ -152,11 +152,12 @@ document id (`orderBy(documentId())`, `startAfter`, 1000/page) on a declared
 `pedidos/{id}/pagamento` and `pedidos/{id}/pagamentos` once per pedido: two
 sequential round trips per pedido over the whole corpus, paid or not —
 roughly 1–11 h of operator time per pass at 100k–400k pedidos and 20–50 ms per
-round trip. Worse, Enterprise does **not** bound a where-less subcollection
-read to its parent: measured on `migracacao-teste` on 2026-12-03, one
-`pedidos/{id}/pagamentos` read scanned the whole group, 189,378 index rows
-(65.4 MiB, 16,738 read units) to return one document
-(`medir-leituras-por-pai.README.md`). Per pedido, that is P × M. The group
+round trip. Worse, with only the group key index declared, Enterprise does
+**not** bound a where-less subcollection read to its parent: measured on
+`migracacao-teste` on 2026-12-03, one `pedidos/{id}/pagamentos` read scanned
+the whole group, 189,378 index rows (65.4 MiB, 16,738 read units) to return one
+document (`medir-leituras-por-pai.README.md`). Per pedido, that is P × M. The
+collection-scope twins (#2320) bound the scan, not the round trips. The group
 walks cost one page round trip per 1000 pagamentos and one read per document,
 independent of the pedido count.
 

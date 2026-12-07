@@ -98,9 +98,10 @@ const NOMES_PAGAMENTO = ['pagamento', 'pagamentos'] as const;
  * as ONE collection-group key walk instead of a subcollection read per pedido.
  *
  * The per-pedido shape cost 2 sequential round trips per pedido over the whole
- * corpus — issued for every pedido, paid or not — and on Enterprise each of
- * those reads scans the WHOLE group, not one parent (measured 2026-12-03:
- * 189,378 index rows to return one `pagamentos` document,
+ * corpus — issued for every pedido, paid or not — and on Enterprise, without a
+ * collection-scope twin of the group key index (#2320), each of those reads
+ * scans the WHOLE group, not one parent (measured 2026-12-03: 189,378 index
+ * rows to return one `pagamentos` document,
  * `medir-leituras-por-pai.README.md`). Each group walk rides its declared
  * COLLECTION_GROUP `__name__ ASC` index (`key-walks.json`), so the cost is one
  * page round trip per {@link PAGE_SIZE} pagamentos, independent of the pedido

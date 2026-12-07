@@ -7,8 +7,8 @@ the key**, so none is hidden by the `/produtos` default sort.
 # dry-run (default) — logs every doc it WOULD touch, writes nothing
 pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao --project <project-id>
 
-# write
-pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao --project <project-id> --apply
+# write — --escritas is optional (default 96, allowed 1–256)
+pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao --project <project-id> --apply [--escritas 96]
 ```
 
 ## Why it is needed
@@ -92,8 +92,9 @@ Whether the projection also lowers Enterprise billed read units is not measured.
 
 Each write is `update({ ultimaModificacao }, { lastUpdateTime })`, with the
 `updateTime` of the snapshot the decision came from: root `CLAUDE.md` rule 7
-**tier 1**. Up to 16 run in flight per page, then the page's log rows are written
-in input order.
+**tier 1**. Up to `--escritas` (default 96) run in flight across the whole walk,
+and each page's log rows are written in input order once that page's writes
+settled.
 
 | outcome                                            | log row                             | effect                 |
 | -------------------------------------------------- | ----------------------------------- | ---------------------- |
@@ -107,6 +108,28 @@ should exist, so skips are expected only on a staging rehearsal or a run after
 go-live. A skipped produto is simply re-read by the next run: if the other writer
 stamped the key, the plan says `present`. After an abort, re-run — the pass is
 idempotent.
+
+## How long it takes — this is freeze downtime
+
+Not measured on `produtos` yet; the cliente run of the same code was
+(`cliente-ultima-modificacao.README.md`: 130,575 writes in 35 min 14 s at the old
+width of 16 per page, ≈62 writes/s). The walk now goes through
+`caminharEscrevendo` (`src/caminhada.ts`, #2303): the next page is read while
+this page's writes run, and one pool of `--escritas` writes serves every page.
+
+`T_dry` is a dry-run's time (it reads exactly what `--apply` reads and writes
+nothing), `W` the number of writes it plans, `L` the guarded round trip —
+0.20–0.34 s from a laptop on the 2026-12 rehearsal copy
+(`cliente-ultima-modificacao`, `drop-embeddings`, `pedido-itens-chaves`). The
+old shape cost about `T_dry + W × L / 16`; the new one costs about
+`max(T_dry, W × L / escritas)`, plus a round trip. At L ≈ 0.25 s, every 10,000
+produtos missing the key cost ≈2.6 min of writes before and ≈26 s now.
+
+A progress line prints every 20 pages, in the shared format of `README.md`
+§ Concurrency (`[produto-ultima-modificacao] … lidos · … escritos · …
+conflitos · … escritas/s · …`), and the walk ends with a `tempo da caminhada`
+line. `conflitos` counts the `changed-since-read` and `deleted` skips. Keep
+`escritas/s` under ≈500 on a fresh import.
 
 ## Verifying
 

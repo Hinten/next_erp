@@ -125,8 +125,12 @@ pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id>
 Then read the log, confirm the change/skip counts, and only then:
 
 ```bash
-pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id> --apply
+pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id> --apply [--escritas 96]
 ```
+
+`--escritas` (default 96, allowed 1–256) is the number of guarded writes in
+flight across the whole walk; see "Order of operations" below for the time it
+buys.
 
 Re-run the dry form afterwards — a clean second pass (all `already-normalized`,
 plus the same `ambiguous-international` skips as the first pass, which are
@@ -175,8 +179,20 @@ it lowers billed read units on Enterprise has not been measured.
 
 Writes are one guarded `update(patch, { lastUpdateTime })` per document (rule 7
 tier 1: a document changed since the read is a logged skip, never overwritten),
-**up to 16 in flight per page** rather than one at a time. The `out/` log is
-written after each page settles, in document order, so it has the same lines in
-the same order as a sequential run. On an unexpected error no new write starts,
-the ones already sent settle and are logged, and the run aborts with that
-error; re-running is safe.
+**up to `--escritas` in flight (default 96; it was 16 per page)** across the
+whole walk of a target, through `caminharEscrevendo` (`src/caminhada.ts`): the
+next page is read while this page's writes run. The `out/` log is written after
+each page settles, in document order, so it has the same lines in the same order
+as a sequential run. On an unexpected error no new write starts, the ones
+already sent settle and are logged, and the run aborts with that error;
+re-running is safe.
+
+**Time (unmeasured on this pass).** `T_dry` is a dry-run's time (it reads exactly what `--apply` reads and writes
+nothing), `W` the number of writes it plans, `L` the guarded round trip —
+0.20–0.34 s from a laptop on the 2026-12 rehearsal copy
+(`cliente-ultima-modificacao`, `drop-embeddings`, `pedido-itens-chaves`). The
+old shape cost about `T_dry + W × L / 16`; the new one costs about
+`max(T_dry, W × L / escritas)`, plus a round trip.
+Each target prints a progress line every 20 pages and a closing `tempo da
+caminhada` line (`[telefone-e164 clientes] … escritas/s …`, the shared format of
+`README.md` § Concurrency); keep `escritas/s` under ≈500 on a fresh import.

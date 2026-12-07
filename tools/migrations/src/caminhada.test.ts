@@ -7,7 +7,15 @@ import {
   type Politica,
   ultimoPrimeiro,
 } from './agendaVirtual';
-import { caminharComEscritas, PiscinaContinua, type Resultado } from './caminhada';
+import {
+  Andamento,
+  caminharComEscritas,
+  caminharEscrevendo,
+  linhaDeProgresso,
+  PAGINAS_ABERTAS,
+  PiscinaContinua,
+  type Resultado,
+} from './caminhada';
 
 /**
  * Every RPC below PARKS on an {@link AgendaVirtual} and is released one at a time
@@ -510,5 +518,205 @@ describe('caminharComEscritas — reads overlap writes, one pool, pages logged i
       await agenda.quieto();
       expect(agenda.pendentes).toEqual([]);
     }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*              caminharEscrevendo — the shared walk, with its meter          */
+/* -------------------------------------------------------------------------- */
+
+describe('caminharEscrevendo — the walk every in-window pass shares', () => {
+  /** A pass in miniature: counts like a script, logs one JSONL-like line per write. */
+  function passe(agenda: AgendaVirtual) {
+    const linhas: string[] = [];
+    const jsonl: string[] = [];
+    const andamento = new Andamento({
+      rotulo: 'teste',
+      agora: () => agenda.agora,
+      registrar: (l) => linhas.push(l),
+      paginasPorLinha: 2,
+    });
+    const planejar = (pagina: number[]) => {
+      andamento.lidos += pagina.length;
+      return {
+        escritas: pagina,
+        emitir: (resultados: ReadonlyArray<Resultado<string>>) => {
+          pagina.forEach((item, i) => {
+            const r = resultados[i];
+            if (r?.status !== 'fulfilled') return;
+            jsonl.push(`${item}:${r.value}`);
+            andamento.escritos += 1;
+          });
+        },
+      };
+    };
+    return { linhas, jsonl, andamento, planejar };
+  }
+
+  it.each([[1], [4], [7], [96]])(
+    'never has more than --escritas (%i) writes in flight, and does reach it',
+    async (largura) => {
+      const agenda = new AgendaVirtual();
+      const f = fonte(agenda, paginasDe(6, 100), { r: 3 });
+      const w = escritor(agenda, 5);
+      const p = passe(agenda);
+      let pico = 0;
+      await agenda.conduzir(
+        caminharEscrevendo(f.paginas, p.planejar, w.escrever, {
+          escritas: largura,
+          andamento: p.andamento,
+          medirEscritas: true,
+        }),
+        maisCedo,
+        (a) => {
+          const emVoo = a.contar('escrita:');
+          expect(emVoo).toBeLessThanOrEqual(largura);
+          pico = Math.max(pico, emVoo);
+        },
+      );
+      // One page alone (100 writes) can fill every width above.
+      expect(pico).toBe(largura);
+      expect(largura).toBeLessThanOrEqual(PAGINAS_ABERTAS * 100);
+      expect(w.iniciadas).toHaveLength(600);
+    },
+  );
+
+  it.each<[string, Politica]>([
+    ['newest first', ultimoPrimeiro],
+    ['shuffled (seed 5)', embaralhado(5)],
+    ['shuffled (seed 2026)', embaralhado(2026)],
+  ])(
+    'the log stays in walk order when writes finish out of order (%s)',
+    async (_nome, politica) => {
+      const agenda = new AgendaVirtual();
+      const f = fonte(agenda, paginasDe(5, 9));
+      const w = escritor(agenda, 1);
+      const p = passe(agenda);
+      const concluidas: number[] = [];
+      const escrever = (i: number) =>
+        w.escrever(i).then((v) => {
+          concluidas.push(i);
+          return v;
+        });
+      await agenda.conduzir(
+        caminharEscrevendo(f.paginas, p.planejar, escrever, {
+          escritas: 8,
+          andamento: p.andamento,
+          medirEscritas: true,
+        }),
+        politica,
+      );
+      // Not vacuous: the writes really did finish out of walk order.
+      expect(concluidas).toHaveLength(45);
+      expect(concluidas).not.toEqual([...concluidas].sort((a, b) => a - b));
+      expect(p.jsonl).toEqual(Array.from({ length: 45 }, (_, i) => `${i}:v${i}`));
+    },
+  );
+
+  it('a write FAULT is rethrown only AFTER every write that landed is logged, in walk order', async () => {
+    const erro = Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+    const agenda = new AgendaVirtual();
+    const f = fonte(agenda, paginasDe(6, 10));
+    const w = escritor(agenda, 2, new Map([[23, erro]]));
+    const p = passe(agenda);
+    await expect(
+      agenda.conduzir(
+        caminharEscrevendo(f.paginas, p.planejar, w.escrever, {
+          escritas: 6,
+          andamento: p.andamento,
+          medirEscritas: true,
+        }),
+        ultimoPrimeiro,
+      ),
+    ).rejects.toBe(erro);
+
+    const logados = p.jsonl.map((l) => Number(l.split(':')[0]));
+    // Logged ⇔ landed: every started write except the faulting one, nothing else.
+    expect(logados).toEqual(w.iniciadas.filter((i) => i !== 23).sort((a, b) => a - b));
+    expect(logados).not.toContain(23);
+    expect(f.estado.fechada).toBe(true); // the meter kept the source's return()
+    expect(agenda.pendentes).toEqual([]);
+    // A walk that failed prints no closing line.
+    expect(p.linhas.some((l) => l.includes('tempo da caminhada'))).toBe(false);
+  });
+
+  it('prints a progress line every N pages on the meter’s clock, then a closing line', async () => {
+    const agenda = new AgendaVirtual();
+    // Reads (50 ms) outrun writes (10 × 200 ms per page), so the first line comes
+    // long before the source is exhausted — every read it averages is a real one.
+    const f = fonte(agenda, paginasDe(8, 10), { r: 50 });
+    const w = escritor(agenda, 200);
+    const p = passe(agenda);
+    await agenda.conduzir(
+      caminharEscrevendo(f.paginas, p.planejar, w.escrever, {
+        escritas: 10,
+        andamento: p.andamento,
+        medirEscritas: true,
+      }),
+    );
+    expect(p.linhas).toHaveLength(5); // pages 2, 4, 6 and 8, then the closing line
+    expect(p.linhas[0]).toMatch(
+      /^\[teste\] \d+ lidos · 20 escritos · 0 conflitos · \d+ escritas\/s/,
+    );
+    expect(p.linhas[0]).toContain('escrita p50 200 ms p95 200 ms');
+    expect(p.linhas[0]).toContain('leitura 50 ms/página');
+    // Steady state: 10 in flight ÷ 0.2 s = 50 writes/s, on the virtual clock.
+    expect(p.linhas[2]).toContain(' 50 escritas/s');
+    expect(p.linhas[4]).toMatch(
+      /^\[teste\] 80 lidos · 80 escritos · 0 conflitos · tempo da caminhada: \d+m\d\ds \(\d+ escritas\/s, 10 em voo\)$/,
+    );
+  });
+
+  it('a dry-run measures no write latency and prints no rate in its closing line', async () => {
+    const agenda = new AgendaVirtual();
+    const f = fonte(agenda, paginasDe(2, 3));
+    const w = escritor(agenda, 1);
+    const p = passe(agenda);
+    await agenda.conduzir(
+      caminharEscrevendo(f.paginas, p.planejar, w.escrever, {
+        escritas: 4,
+        andamento: p.andamento,
+        medirEscritas: false,
+      }),
+    );
+    expect(p.linhas[0]).toContain('escrita p50 — p95 —');
+    expect(p.linhas.at(-1)).toMatch(/tempo da caminhada: 0m00s$/);
+  });
+});
+
+describe('linhaDeProgresso', () => {
+  it('renders every number the operator reads during the freeze', () => {
+    expect(
+      linhaDeProgresso('pedido-itens-chaves', {
+        lidos: 6000,
+        escritos: 5964,
+        conflitos: 2,
+        escritasPorSegundo: 331.4,
+        latenciaP50: 289.6,
+        latenciaP95: 402.2,
+        leituraPorPagina: 612.4,
+        fila: 412,
+        decorridoMs: 75_400,
+      }),
+    ).toBe(
+      '[pedido-itens-chaves] 6000 lidos · 5964 escritos · 2 conflitos · 331 escritas/s · ' +
+        'escrita p50 290 ms p95 402 ms · leitura 612 ms/página · fila 412 · 1m15s',
+    );
+  });
+
+  it('shows a dash where there was nothing to measure (dry-run, report-only)', () => {
+    expect(
+      linhaDeProgresso('x', {
+        lidos: 300,
+        escritos: 0,
+        conflitos: 0,
+        escritasPorSegundo: 0,
+        latenciaP50: null,
+        latenciaP95: null,
+        leituraPorPagina: null,
+        fila: 0,
+        decorridoMs: 0,
+      }),
+    ).toContain('escrita p50 — p95 — · leitura —/página');
   });
 });
