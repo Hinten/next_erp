@@ -5,8 +5,7 @@
  * `editable` that silently flips back to `true` gives the form a writer that
  * races the OAuth callback over the seller a conta is bound to. The exclusion
  * list: the form hides every OTHER channel's account fields while keeping its
- * own, plus the intermediador pair it opts in to — and nothing beyond that
- * pair. And the shared pickers: a spread-and-override that dropped a
+ * own. And the shared pickers: a spread-and-override that dropped a
  * `renderInput` would turn an optimized picker back into a raw text box.
  */
 import { describe, expect, it } from 'vitest';
@@ -17,7 +16,6 @@ import {
   aparaIdCadIntTran,
   integracaoCamposDeSistema,
 } from '../../_components/integracaoFieldOverrides';
-import { shopeeExcludedFields } from '../../shopee/_components/shopeeFieldOverrides';
 import { amazonExcludedFields, amazonFields } from './amazonFieldOverrides';
 
 describe('amazonFields', () => {
@@ -52,7 +50,7 @@ describe('amazonFields', () => {
   });
 
   it('renders the intermediador CNPJ through the shared CnpjInput', () => {
-    expect(amazonFields.cpf_cnpj).toEqual({
+    expect(amazonFields.cpf_cnpj).toMatchObject({
       label: 'CNPJ do intermediador',
       renderInput: CnpjInput,
     });
@@ -89,24 +87,12 @@ describe('amazonExcludedFields', () => {
     expect(amazonExcludedFields).not.toContain('idCadIntTran');
   });
 
-  /**
-   * The near-misses of that opt-in. It surfaces the pair and nothing else:
-   * `modalidadeFreteImportacao` (freight milestone) and the system stamps stay
-   * hidden. And it is Amazon's opt-in, not a change of the default: a channel
-   * built without it — Shopee — still hides the intermediador CNPJ.
-   */
-  it('keeps every other system field hidden, modalidadeFreteImportacao and tipo included', () => {
+  it('keeps system fields hidden, modalidadeFreteImportacao and tipo included', () => {
     for (const campo of integracaoCamposDeSistema) {
-      if (campo === 'cpf_cnpj' || campo === 'idCadIntTran') continue;
       expect(amazonExcludedFields).toContain(campo);
     }
     expect(amazonExcludedFields).toContain('modalidadeFreteImportacao');
     expect(amazonExcludedFields).toContain('tipo');
-  });
-
-  it('does not leak the opt-in into a channel that did not ask for it', () => {
-    expect(shopeeExcludedFields).toContain('cpf_cnpj');
-    expect(shopeeExcludedFields).toContain('idCadIntTran');
   });
 
   it('keeps the fields the form is for', () => {

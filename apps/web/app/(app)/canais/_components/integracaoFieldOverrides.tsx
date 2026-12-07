@@ -13,7 +13,7 @@ import { CorInput } from '@/components/inputs/CorInput';
 
 /**
  * The `integracao` field config every channel screen shares — the six outer-ref
- * pickers plus `cor`/`nome`/`ativo`/`padrao` — and the exclusion-list algebra
+ * pickers, the NF-e intermediator data and `cor`/`nome`/`ativo`/`padrao` — and the exclusion list
  * that hides the OTHER channels' flat account fields.
  *
  * Before this module the same block was copied into `balcaoFieldOverrides`,
@@ -98,6 +98,18 @@ export function integracaoFieldsCompartilhados(
       ...secao,
       renderInput: refRenderInput(operacaoCollection, false),
     },
+    cpf_cnpj: {
+      label: 'CNPJ do intermediador',
+      ...secao,
+      renderInput: CnpjInput,
+      prepareForSave: (value) => (value === '' ? null : value),
+    },
+    idCadIntTran: {
+      label: 'Identificador no intermediador',
+      ...secao,
+      renderInput: IdCadIntTranInput,
+      prepareForSave: aparaIdCadIntTran,
+    },
     depositoOuterRef: {
       label: 'Depósito',
       ...secao,
@@ -161,15 +173,6 @@ export const CAMPOS_POR_CANAL = {
 } as const satisfies Record<string, readonly string[]>;
 
 export type CanalComCampos = keyof typeof CAMPOS_POR_CANAL;
-
-/**
- * The NF-e intermediador pair: the `<infIntermed>` `CNPJ` and `idCadIntTran`
- * that `buildInfIntermed` (`apps/nfe`) reads off the conta, and throws without,
- * whenever the operação flags `indIntermed = '1'`. Both sit in
- * `integracaoCamposDeSistema` — hidden by default — and a channel form opts in
- * to them with `integracaoExcludedFields(…, …, { intermediador: true })`.
- */
-export const CAMPOS_INTERMEDIADOR = ['cpf_cnpj', 'idCadIntTran'] as const;
 
 /** `integracaoSchema.idCadIntTran` is `max(60)`; the input stops typing there. */
 export const MAX_ID_CAD_INT_TRAN = 60;
@@ -243,33 +246,8 @@ export function aparaIdCadIntTran(v: unknown): unknown {
 }
 
 /**
- * The field config for the intermediador pair, for the channel forms that opt
- * in to it. A FACTORY like `integracaoFieldsCompartilhados`, for the same
- * reason: every consumer gets the same `renderInput`, and none can drop it by
- * spreading an override over it.
- *
- * `cpf_cnpj` goes through `CnpjInput`, which stores the cleaned value
- * (`[0-9A-Z]`, uppercase, at most 14 characters) — the shape
- * `integracaoSchema.cpf_cnpj`'s regex accepts for an alphanumeric CNPJ.
- *
- * ⚠️ A form that opts in must ALSO pass `validarIntermediador` as its
- * `ObjectView` `validate`: neither the input nor the schema refuses a value
- * that is not a CNPJ (see there).
- */
-export function integracaoFieldsIntermediador(): Record<string, FieldConfig> {
-  return {
-    cpf_cnpj: { label: 'CNPJ do intermediador', renderInput: CnpjInput },
-    idCadIntTran: {
-      label: 'Identificador no intermediador',
-      renderInput: IdCadIntTranInput,
-      prepareForSave: aparaIdCadIntTran,
-    },
-  };
-}
-
-/**
- * The `ObjectView` `validate` for a form that opts in to the intermediador
- * pair. Both fields stay optional — `buildInfIntermed` requires them only when
+ * The shared validator for the intermediary fields in `IntegracaoObjectView`.
+ * Both fields stay optional — `buildInfIntermed` requires them only when
  * the operação flags `indIntermed = '1'` — but a value that IS filled must be
  * one the NF-e can carry:
  *
@@ -320,33 +298,17 @@ export function validarIntermediador(values: Record<string, unknown>): Validatio
 }
 
 /**
- * Never user-pickable on a channel form unless the channel opts in:
+ * System fields hidden on channel forms.
  *  - `tipo` is pinned per screen in `defaultValues`.
- *  - `cpf_cnpj`, `idCadIntTran` (`CAMPOS_INTERMEDIADOR`) stay out unless the
- *    form passes `{ intermediador: true }` to `integracaoExcludedFields`. Amazon
- *    is the first consumer (master plan step 21-conta): the migrated conta
- *    carries both, and its NF-e needs them.
- *  - `modalidadeFreteImportacao` stays out until the milestone that consumes it
- *    surfaces it (no channel opts in to it).
+ *  - `modalidadeFreteImportacao` stays out until the import flow uses it.
  *  - `dataCadastro` / `ultimaModificacao` are stamped by `saveRecord`.
  */
 export const integracaoCamposDeSistema: readonly string[] = [
   'tipo',
-  'cpf_cnpj',
-  'idCadIntTran',
   'modalidadeFreteImportacao',
   'dataCadastro',
   'ultimaModificacao',
 ];
-
-/** Opt-ins on top of the default exclusion list. */
-export interface ExclusaoIntegracaoOpts {
-  /**
-   * Keep `CAMPOS_INTERMEDIADOR` on the form. Only those two: every other
-   * system field, `modalidadeFreteImportacao` included, stays excluded.
-   */
-  readonly intermediador?: boolean;
-}
 
 /**
  * The exclusion list for one channel's form: the system stamps, every OTHER
@@ -356,8 +318,7 @@ export interface ExclusaoIntegracaoOpts {
  * Cloud API verification flow).
  *
  * `dono: null` means "owns no per-channel field" (Balcão), so every channel's
- * fields are excluded. `opts.intermediador` keeps the intermediador pair
- * visible; `extra` is applied last, so it can still hide either of them.
+ * fields are excluded.
  *
  * The result is de-duplicated; order carries no meaning — `ObjectView` filters
  * with `.includes`.
@@ -365,10 +326,8 @@ export interface ExclusaoIntegracaoOpts {
 export function integracaoExcludedFields(
   dono: CanalComCampos | null,
   extra: readonly string[] = [],
-  opts: ExclusaoIntegracaoOpts = {},
 ): string[] {
-  const visiveis = new Set<string>(opts.intermediador === true ? CAMPOS_INTERMEDIADOR : []);
-  const excluidos = new Set<string>(integracaoCamposDeSistema.filter((c) => !visiveis.has(c)));
+  const excluidos = new Set(integracaoCamposDeSistema);
   for (const [canal, campos] of Object.entries(CAMPOS_POR_CANAL)) {
     if (canal === dono) continue;
     for (const campo of campos) excluidos.add(campo);

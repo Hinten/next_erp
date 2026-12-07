@@ -9,9 +9,8 @@ import { cleanDocumento } from '@/components/inputs/CpfCnpjInput';
 /**
  * `renderInput` for a CNPJ-only field — 14 **characters**, not 14 digits. Two
  * consumers: the Filial `cnpj` (a Filial is always a legal entity) and the
- * `integracao.cpf_cnpj` of a marketplace conta, the `<infIntermed>` CNPJ of the
- * intermediador (`integracaoFieldsIntermediador`). It lives here, not under a
- * route folder, because the second consumer sits in another route tree.
+ * `integracao.cpf_cnpj` in the shared channel form, which supplies the
+ * intermediary's CNPJ for `<infIntermed>`.
  *
  * ⚠️ It used to `replace(/\D/g, '')`, which silently ate the letters of an
  * alphanumeric CNPJ (RFB IN 2.229/2024) keystroke by keystroke: typing

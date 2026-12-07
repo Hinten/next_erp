@@ -6,36 +6,28 @@ import { Anchor, Group, Stack, Title } from '@mantine/core';
 import { deleteDoc } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
 import { INTEGRACAO_TIPO, integracaoSchema } from '@delfrance/schemas';
-import { ObjectView, type ValidationIssue } from '@delfrance/ui';
+import type { ValidationIssue } from '@delfrance/ui';
 import { useAuth, usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import {
   integracaoExcludedFields,
   integracaoFieldsCompartilhados,
-  integracaoFieldsIntermediador,
-  validarIntermediador,
 } from '../../_components/integracaoFieldOverrides';
 import { TikTokCsvImport } from './TikTokCsvImport';
 
-const fields = {
-  ...integracaoFieldsCompartilhados({ canal: 'TikTok Shop' }),
-  ...integracaoFieldsIntermediador(),
-};
-const excludedFields = integracaoExcludedFields(
-  null,
-  [
-    'padrao',
-    'cor',
-    'tabelaNormalOuterRef',
-    'tabelaPromocionalOuterRef',
-    'operacaoDevolucaoOuterRef',
-  ],
-  { intermediador: true },
-);
+const fields = integracaoFieldsCompartilhados({ canal: 'TikTok Shop' });
+const excludedFields = integracaoExcludedFields(null, [
+  'padrao',
+  'cor',
+  'tabelaNormalOuterRef',
+  'tabelaPromocionalOuterRef',
+  'operacaoDevolucaoOuterRef',
+]);
 
 function validarConta(values: Record<string, unknown>): ValidationIssue[] {
-  const issues = validarIntermediador(values);
+  const issues: ValidationIssue[] = [];
   const obrigatorios = [
     ['filialIntegracaoPedidoOuterRef', 'Selecione a filial.'],
     ['operacaoOuterRef', 'Selecione a operação fiscal.'],
@@ -68,9 +60,8 @@ export function TikTokAccountForm({ id }: { id?: string }) {
         </Anchor>
       </Group>
       {id && <TikTokCsvImport key={id} integracaoId={id} />}
-      <ObjectView
+      <IntegracaoObjectView
         schema={integracaoSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         {...(id

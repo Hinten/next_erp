@@ -6,12 +6,11 @@ import { Anchor, Group, Stack, Title } from '@mantine/core';
 import { deleteDoc } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import { ObjectView } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
-import { validarIntermediador } from '../../_components/integracaoFieldOverrides';
 import { amazonExcludedFields, amazonFields } from '../_components/amazonFieldOverrides';
 import { AtualizacaoPrecosAmazon } from '../_components/AtualizacaoPrecosAmazon';
 import { ContaAmazonPanel } from '../_components/ContaAmazonPanel';
@@ -55,15 +54,13 @@ export default function ContaAmazonPage() {
           PREFIXED: two siblings under one parent must never share a key. */}
       <AtualizacaoPrecosAmazon key={`precos-${params.id}`} integracaoId={params.id} />
 
-      <ObjectView
+      <IntegracaoObjectView
         schema={integracaoSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         recordId={params.id}
         excludedFields={amazonExcludedFields}
         fields={amazonFields}
-        validate={validarIntermediador}
         saveLabel="Salvar alterações"
         canEdit={canWrite}
         readOnly={!canWrite}

@@ -8,9 +8,10 @@ import { deleteDoc } from 'firebase/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import { type FieldConfig, ObjectView } from '@delfrance/ui';
+import type { FieldConfig } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { CAMPO_MARCAS_SHOPEE, escritasMarcasDaContaShopee } from '@/lib/shopee/marcasDaConta';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
@@ -103,9 +104,8 @@ export default function ContaShopeePage() {
       {/* One form, one "Salvar": the conta fields and the staged brand
           registrations / removals commit together, the brands as guarded
           sibling writes that are skipped when nothing is staged. */}
-      <ObjectView
+      <IntegracaoObjectView
         schema={contaShopeePaginaSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         recordId={integracaoId}
