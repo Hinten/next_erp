@@ -159,7 +159,8 @@ guard themselves; and a pass whose writes fire triggers moves its bottleneck to
 the functions fleet.
 
 **The progress line.** Every walk on `caminharEscrevendo` prints, every 20 pages
-and on the console only (never the JSONL):
+(`pedido-itens-chaves`: every 6 pages of 1000) and on the console only (never the
+JSONL):
 
 ```
 [drop-embeddings clientes] 6000 lidos · 5700 escritos · 0 conflitos · 318 escritas/s · escrita p50 301 ms p95 388 ms · leitura 540 ms/página · fila 380 · 0m19s
@@ -177,7 +178,7 @@ with one write per document, all formerly 16 per page:
 
 | pass                                                               | measured before (16/page)    | expected at 96             |
 | ------------------------------------------------------------------ | ---------------------------- | -------------------------- |
-| `pedido-itens-chaves` (#2303)                                      | 56 min (170,893 writes)      | ≈ 8–19 min (its runbook)   |
+| `pedido-itens-chaves` (#2303)                                      | 56 min (170,893 writes)      | ≈ 9 min (its runbook)      |
 | `drop-embeddings`                                                  | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)   |
 | `cliente-ultima-modificacao`                                       | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)    |
 | `conversa-cliente-outer-ref`                                       | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind) |

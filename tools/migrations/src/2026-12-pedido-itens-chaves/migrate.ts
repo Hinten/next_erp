@@ -53,26 +53,42 @@ import { CAMPOS_PLANO, planejarPedido, type Aviso, type Contagem } from './trans
  * functions deploy — see the runbook.
  */
 
-const PAGE_SIZE = 300;
+/**
+ * Pedidos per read page. A key walk is latency-bound, about 400 ms a page whatever its
+ * size: `medir:pedidos` read a 30,000-pedido slice in about 47 s with pages of 300 and in
+ * 12.6 s with pages of 1000, which comes to about 4.5 min against 72 s for the whole
+ * collection (`migracacao-teste`, 2026-12-03, `medir-caminhadas-pedidos.README.md`). The
+ * rows read, and so the cost, are the same.
+ * `--apply` is bound by its writes, not its reads (runbook), so the bigger page shortens
+ * the dry run and `--report-only`. A hard kill can leave up to `PAGINAS_ABERTAS` pages
+ * (≈3,000 pedidos) written but unlogged.
+ */
+export const PAGE_SIZE = 1000;
+
+/** A progress line every this many pedidos, rounded to whole pages. */
+const PEDIDOS_POR_PROGRESSO = 6000;
 
 /* -------------------------------------------------------------------------- */
 /*                                   Walk                                     */
 /* -------------------------------------------------------------------------- */
 
 /** Page `pedidos` by document key, fetching only {@link CAMPOS_PLANO}. */
-async function* paginasDePedidos(ctx: MigrationContext): AsyncGenerator<QueryDocumentSnapshot[]> {
+async function* paginasDePedidos(
+  ctx: MigrationContext,
+  tamanho: number,
+): AsyncGenerator<QueryDocumentSnapshot[]> {
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
     let q: Query = ctx.db
       .collection('pedidos')
       .select(...CAMPOS_PLANO)
       .orderBy(FieldPath.documentId())
-      .limit(PAGE_SIZE);
+      .limit(tamanho);
     if (cursor) q = q.startAfter(cursor);
     const snap = await q.get();
     if (snap.empty) return;
     yield snap.docs;
-    if (snap.size < PAGE_SIZE) return;
+    if (snap.size < tamanho) return;
     cursor = snap.docs[snap.docs.length - 1];
   }
 }
@@ -100,6 +116,11 @@ type Registro =
 export interface OpcoesDaCaminhada {
   /** Guarded writes in flight across all pages; default `escritasDe(ctx)` (`--escritas`). */
   escritas?: number;
+  /**
+   * Pedidos per read page ({@link PAGE_SIZE}). The latency-model test passes 300,
+   * the page the measured 56-minute run used.
+   */
+  tamanhoDaPagina?: number;
   /** Clock for the progress lines, in ms. Tests pass a virtual one. */
   agora?: () => number;
   /** Where progress and summary lines go. */
@@ -122,11 +143,13 @@ async function executar(
 ): Promise<MigrationSummary> {
   const registrar = opcoes.registrar ?? registrarNoConsole;
   const escritasEmVoo = opcoes.escritas ?? escritasDe(ctx);
+  const tamanho = opcoes.tamanhoDaPagina ?? PAGE_SIZE;
   // `lidos`, `escritos` and `conflitos` are this pass's docsScanned, docsChanged
   // and lost races — the meter's counters ARE the summary's.
   const andamento = new Andamento({
     rotulo: 'pedido-itens-chaves',
     registrar,
+    paginasPorLinha: Math.max(1, Math.round(PEDIDOS_POR_PROGRESSO / tamanho)),
     ...(opcoes.agora ? { agora: opcoes.agora } : {}),
   });
 
@@ -204,7 +227,7 @@ async function executar(
   // Every planned page is logged, in walk order, before a fault is rethrown,
   // so the JSONL records every write that did land.
   await caminharEscrevendo(
-    paginasDePedidos(ctx),
+    paginasDePedidos(ctx, tamanho),
     planejar,
     (item: UpdateGuardado) => ctx.writer.updateGuarded(item.ref, item.data, item.lastUpdateTime),
     { escritas: escritasEmVoo, andamento, medirEscritas: ctx.apply, linhaFinal: false },

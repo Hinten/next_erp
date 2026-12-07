@@ -104,7 +104,14 @@ import {
  * Combine with commas: `--target pedidos,balancos,residuais`.
  */
 
-const PAGE_SIZE = 300;
+/**
+ * Documents per page of each key walk. A walk is latency-bound, about 400 ms a page
+ * whatever its size: `medir:pedidos` read a 30,000-pedido slice in about 47 s at 300 a page
+ * and in 12.6 s at 1000, which comes to about 4.5 min against 72 s for all of `pedidos`
+ * (`migracacao-teste`, 2026-12-03, `medir-caminhadas-pedidos.README.md`). The rows read,
+ * and so the cost, are the same.
+ */
+const PAGE_SIZE = 1000;
 
 /**
  * How many `estoques` subcollection reads are in flight at once. Each is one

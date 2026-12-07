@@ -124,10 +124,12 @@ was the limit.
 **Now:** the next page is read while this page's writes run, and one pool of
 `--escritas` writes serves every page (`src/caminhada.ts`). The JSONL is the
 same, line for line: pages are still logged in walk order, each once its
-writes settled.
+writes settled. Pages hold 1000 pedidos (`PAGE_SIZE`), not 300; the next
+section says what that changes.
 
 **Expected effect.** Take `T_ro`, the `--report-only` time in seconds (it reads
-exactly what `--apply` reads). Then, from the 56-minute run:
+exactly what `--apply` reads; so does the dry run). Then, from the 56-minute
+run, at pages of 300:
 
 - per-write round trip `L = (3380 − T_ro) / 10682` s (574 pages × 18.6 writes
   per slot);
@@ -140,10 +142,25 @@ exactly what `--apply` reads). Then, from the 56-minute run:
 | 10 min          | 0.26 s | 7.7 min      | **≈ 10 min** (5.6×) | reads      |
 | 19 min          | 0.21 s | 6.2 min      | **≈ 19 min** (3×)   | reads      |
 
-`migrate.test.ts` pins this on a clockless latency model. The new walk ends no
-earlier than `max(reads, writes ÷ width)` and at most one read plus two write
-round trips later. In both the write-bound and the read-bound case it beats the
-old per-page shape, `pages × (r + ⌈300/16⌉ × L) + r`, by more than 2.8×.
+**Measured input (2026-12-03, `migracacao-teste`):** the dry run took
+**4m28s**, so `T_ro` ≈ 268 s. That is the first row: `L` ≈ 0.29 s, and the
+96 writes take about 8.6 min, so `--apply` is **write-bound at ≈ 9 min**.
+
+**Pages of 1000.** A walk is latency-bound, about 400 ms a page whatever its
+size. The `medir:pedidos` probe read a 30,000-pedido slice in 47.0 s at 300 a
+page with this script's projection, and in 12.6 s at 1000 with a lighter one
+(`medir-caminhadas-pedidos.README.md`). Over the whole collection that is about
+4.5 min against 72 s, and the 4.5 min matches the measured dry run. So pages of
+1000 should cut the dry run and `--report-only` to somewhere near 1.5 min (this
+script's projection, with the `itens` arrays, was not timed at 1000). They do
+**not** shorten `--apply`, which the writes bind; they only keep the reads
+further ahead of them. The rows read, and so the cost, are the same.
+
+`migrate.test.ts` pins this on a clockless latency model, on pages of 300. The
+new walk ends no earlier than `max(reads, writes ÷ width)` and at most one read
+plus two write round trips later. In both the write-bound and the read-bound
+case it beats the old per-page shape, `pages × (r + ⌈300/16⌉ × L) + r`, by more
+than 2.8×. Another test pins the default page at `PAGE_SIZE`.
 
 On the Firestore emulator (20,000 legacy-shaped pedidos, one run each), the old
 and new versions wrote the same JSONL byte for byte, and a second pass planned
@@ -157,14 +174,14 @@ yet split for load, which is what a key-ordered walk of a fresh import writes
 into. From a machine closer to the region, the same 96 is a higher rate, so
 watch the progress line.
 
-**Progress line.** Every 20 pages (6,000 pedidos), on the console only:
+**Progress line.** Every 6,000 pedidos (6 pages), on the console only:
 
 ```
-[pedido-itens-chaves] 6600 lidos · 5964 escritos · 0 conflitos · 331 escritas/s · escrita p50 290 ms p95 402 ms · leitura 612 ms/página · fila 412 · 0m18s
+[pedido-itens-chaves] 8000 lidos · 5964 escritos · 0 conflitos · 331 escritas/s · escrita p50 290 ms p95 402 ms · leitura 612 ms/página · fila 412 · 0m18s
 ```
 
-- `lidos` and `escritos` are totals; `lidos` runs up to two pages ahead,
-  because pages are read before the previous ones are logged. The rate, the
+- `lidos` and `escritos` are totals; `lidos` runs up to two pages (2,000
+  pedidos) ahead, because pages are read before the previous ones are logged. The rate, the
   percentiles and `leitura` cover only the time since the previous line.
 - `fila` is the number of writes waiting for a slot. If it stays near 0, the
   reads are the limit, and a wider `--escritas` will not help.
@@ -174,16 +191,17 @@ watch the progress line.
 
 **Timing it on a rehearsal copy.**
 
-1. Time `--report-only` now. `migracacao-teste` is already migrated, but the
-   census reads the same documents, so `T_ro` is valid there. This fills in the
-   table above.
+1. Time the dry run or `--report-only`. `migracacao-teste` is already
+   migrated, but both read the same documents, so `T_ro` is valid there. Done
+   on 2026-12-03 at pages of 300 (4m28s, above); time it again at 1000.
 2. To time `--apply` again you need a FRESH import of the export.
    On the already-migrated copy, `--apply` plans 0 writes. On the fresh copy,
    run `--apply` (96), and read the progress lines. If p95 stays flat, a second
    fresh copy can try `--escritas 128`.
 
-**Hard kill (Ctrl-C, a closed lid).** Up to 3 pages (≈900 pedidos) can have
-landed without their JSONL lines (the first version: 1 page). A re-run plans
+**Hard kill (Ctrl-C, a closed lid).** Up to 3 pages (≈3,000 pedidos at pages
+of 1000) can have landed without their JSONL lines (the first version: 1 page
+of 300). A re-run plans
 nothing for them, so the run itself is safe; only their `from` values are
 missing from the log, and the export holds those.
 
@@ -197,7 +215,7 @@ missing from the log, and the export holds those.
   subcollection with that name. It also needs a collection-group key index
   that is not declared, and its support on Enterprise and in the emulator is
   unproven. Splitting by the alphabet balances only auto-ids, and the legacy
-  ids were not checked. If reads do bind, try a bigger read page first: fewer
+  ids were not checked. The bigger read page came first (1000, above): fewer
   round trips, and the same JSONL.
 - **`BulkWriter` with `lastUpdateTime` preconditions.** Rejected. At this
   latency a pool of 96 reaches the same rate. Writes already handed to a

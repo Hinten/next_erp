@@ -9,7 +9,7 @@ import {
   ultimoPrimeiro,
 } from '../agendaVirtual';
 import { BatchWriter, ChangeSink, ESCRITAS_PADRAO, type MigrationContext } from '../runner';
-import { criarRun, run } from './migrate';
+import { criarRun, PAGE_SIZE, run } from './migrate';
 import { CAMPOS_PLANO } from './transform';
 
 /**
@@ -51,6 +51,8 @@ function fakeDb(
   const selects: string[][] = [];
   const orderBys: unknown[] = [];
   const colecoes: string[] = [];
+  /** The `limit` of every page read, in order. */
+  const paginas: number[] = [];
   const updates: Array<{ path: string; data: unknown; options: unknown }> = [];
   const { agenda } = opts;
   const atrasar = <T>(rotulo: string, latencia: number, produzir: () => T): Promise<T> =>
@@ -74,6 +76,7 @@ function fakeDb(
     startAfter: (snap: { id: string }) => query({ ...st, after: snap.id }),
     get: () =>
       atrasar('leitura', opts.r ?? 1, () => {
+        paginas.push(st.limit);
         const docs = corpus
           .filter((d) => st.after === null || d.id > st.after)
           .slice(0, st.limit)
@@ -113,7 +116,7 @@ function fakeDb(
       throw new Error('this pass never batches — every write is guarded');
     },
   };
-  return { db: db as never, selects, orderBys, colecoes, updates };
+  return { db: db as never, selects, orderBys, colecoes, paginas, updates };
 }
 
 function ctxFor(db: never, modo: { apply: boolean; reportOnly?: boolean }) {
@@ -229,14 +232,14 @@ describe('pedido-itens-chaves run()', () => {
 /* -------------------------------------------------------------------------- */
 
 /**
- * 1,000 pedidos — four pages of 300 — mixing every shape the walk logs: a write
- * (path key or bare key), nothing to do, an aviso (`skip`), an `itensDevolvidos`
- * rewrite, and a lost precondition.
+ * Three full pages and part of a fourth at the default {@link PAGE_SIZE}, mixing
+ * every shape the walk logs: a write (path key or bare key), nothing to do, an aviso
+ * (`skip`), an `itensDevolvidos` rewrite, and a lost precondition.
  */
-function corpusMisto(n = 1000): { docs: Doc[]; perdeCorrida: Set<string> } {
+function corpusMisto(n = 3 * PAGE_SIZE + 100): { docs: Doc[]; perdeCorrida: Set<string> } {
   const perdeCorrida = new Set<string>();
   const docs = Array.from({ length: n }, (_, i): Doc => {
-    const id = `p${String(i).padStart(4, '0')}`;
+    const id = idMisto(i);
     const P = `P${i}`;
     if (i % 37 === 5) perdeCorrida.add(id);
     const data: Record<string, unknown> =
@@ -253,6 +256,11 @@ function corpusMisto(n = 1000): { docs: Doc[]; perdeCorrida: Set<string> } {
   return { docs, perdeCorrida };
 }
 
+/** A {@link corpusMisto} id: zero-padded, so key order is index order. */
+function idMisto(i: number): string {
+  return `p${String(i).padStart(4, '0')}`;
+}
+
 /** The reference: every RPC settles at once, in issue order — the loop's own log. */
 async function linhasDeReferencia(docs: Doc[], perdeCorrida: Set<string>) {
   const f = fakeDb(docs, { perdeCorrida });
@@ -262,6 +270,14 @@ async function linhasDeReferencia(docs: Doc[], perdeCorrida: Set<string>) {
 }
 
 describe('pedido-itens-chaves run() — reads overlap ONE pool of writes, the log does not move', () => {
+  it('reads pages of PAGE_SIZE by default, so the mixed corpus spans four pages', async () => {
+    const { docs } = corpusMisto();
+    const f = fakeDb(docs);
+    await run(ctxFor(f.db, { apply: false }).ctx);
+    // Three full pages and the partial fourth, which ends the walk without an empty read.
+    expect(f.paginas).toEqual([PAGE_SIZE, PAGE_SIZE, PAGE_SIZE, PAGE_SIZE]);
+  });
+
   it.each<[string, Politica]>([
     ['newest first', ultimoPrimeiro],
     ['shuffled (seed 3)', embaralhado(3)],
@@ -291,7 +307,9 @@ describe('pedido-itens-chaves run() — reads overlap ONE pool of writes, the lo
     const { docs } = corpusMisto();
     const erro = Object.assign(new Error('UNAVAILABLE'), { code: 14 });
     const agenda = new AgendaVirtual();
-    const f = fakeDb(docs, { agenda, falhas: new Map([['p0453', erro]]), r: 1, L: 10 });
+    // The 154th pedido of page 2: a write, like every `i % 10 === 3` pedido.
+    const falha = idMisto(PAGE_SIZE + 153);
+    const f = fakeDb(docs, { agenda, falhas: new Map([[falha, erro]]), r: 1, L: 10 });
     const { ctx, lines } = ctxFor(f.db, { apply: true });
 
     await expect(agenda.conduzir(run(ctx))).rejects.toBe(erro);
@@ -305,8 +323,8 @@ describe('pedido-itens-chaves run() — reads overlap ONE pool of writes, the lo
     const todos = lines.map((l) => l.path as string);
     expect(todos).toEqual([...todos].sort());
     // Page 1 was logged whole; the faulting doc was not logged as a change.
-    expect(caminhos).toContain('pedidos/p0299');
-    expect(caminhos).not.toContain('pedidos/p0453');
+    expect(caminhos).toContain(`pedidos/${idMisto(PAGE_SIZE - 1)}`);
+    expect(caminhos).not.toContain(`pedidos/${falha}`);
     // Nothing is left on the wire when run() gives up.
     expect(agenda.pendentes).toEqual([]);
   });
@@ -316,7 +334,8 @@ describe('pedido-itens-chaves run() — reads overlap ONE pool of writes, the lo
    * per-page loop this replaced: on the same model, 20 pages of 300 took
    * EXACTLY `20·(r + ⌈300/16⌉·L) + r` — 120,700 ms at r = 500, L = 290 — the
    * shape that measured 56 min on the production copy. The walk now costs
-   * max(reads, writes ÷ width) plus about one round trip each.
+   * max(reads, writes ÷ width) plus about one round trip each. It stays on pages
+   * of 300, the page that measured run used; the default is now {@link PAGE_SIZE}.
    */
   it.each<[r: number, L: number, limite: 'writes' | 'reads']>([
     [500, 290, 'writes'],
@@ -337,6 +356,7 @@ describe('pedido-itens-chaves run() — reads overlap ONE pool of writes, the lo
         escritas: ESCRITAS_PADRAO,
         agora: () => agenda.agora,
         registrar: (l) => progresso.push(l),
+        tamanhoDaPagina: 300,
       });
 
       let pico = 0;
