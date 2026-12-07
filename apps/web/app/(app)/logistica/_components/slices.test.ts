@@ -23,6 +23,7 @@ describe('SHARED_EXCLUDED', () => {
       'contaLojaIntegradaEnviosOuterRef',
       'contaMercadoLivreMercadoEnviosOuterRef',
       'contaShopeeFreteOuterRef',
+      'contaTikTokFreteOuterRef',
     ]);
     for (const k of refs) expect(SHARED_EXCLUDED).toContain(k);
   });

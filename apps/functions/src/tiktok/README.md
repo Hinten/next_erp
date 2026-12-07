@@ -14,6 +14,20 @@ buyer-paid shipping under FOB, and records the discounted goods subtotal as the
 sale and approved payment. The import deadline is 16:00 São Paulo time on the
 import date.
 
+## Freight account
+
+The account trigger `onIntegracaoTikTokChanged` and the CSV callable share the
+marketplace freight synchronizer. It creates `int_frete/tiktok-<accountId>` and
+keeps its name, issuing branch, and active status in sync with the sales account.
+The first upload for an existing account also provisions the freight record.
+Only newly created orders get the freight reference. Checkout uses the TikTok
+order ID in the freight block for the Seller Center link on every order.
+
+For this rollout, apply the `int_frete` index on `contaTikTokFreteOuterRef` and
+publish the web build before deploying the trigger and updated CSV callable in
+the `storage` codebase. Verify the link on a previously imported order and the
+freight account name on a fresh CSV import. See the [Functions deployment guide](../../DEPLOY.md).
+
 ## Future seller API
 
 TikTok documents order list, order detail and status webhooks in its

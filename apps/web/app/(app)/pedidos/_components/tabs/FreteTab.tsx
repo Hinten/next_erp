@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Alert, Divider, Group, Select, Skeleton, Stack, Text } from '@mantine/core';
+import { Alert, Divider, Group, Select, Skeleton, Stack, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconExclamationCircle } from '@tabler/icons-react';
 import { Controller } from 'react-hook-form';
@@ -11,6 +11,7 @@ import { FirebaseError } from 'firebase/app';
 import {
   MODALIDADE_FRETE,
   INTEGRACAO_FRETE,
+  INTEGRACAO_FRETE_LABELS,
   ESTADO_FRETE_LABELS,
   MODALIDADE_FRETE_LABELS,
   ehFreteRoteado,
@@ -217,6 +218,11 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
 
   const tipo = integracaoDoc?.data.tipo;
   const tipoDoBloco = freteInicial?.externalOptionIntegracao ?? null;
+  const ehTikTok = tipoDoBloco === INTEGRACAO_FRETE.tiktok;
+  const nomeFreteTikTok =
+    tipo === INTEGRACAO_FRETE.tiktok && integracaoDoc?.data.nome
+      ? integracaoDoc.data.nome
+      : INTEGRACAO_FRETE_LABELS.tiktok;
   // ⚠️ Ownership is declared in TWO places, and the resolved `int_frete` doc is
   // the WEAKER one. A marketplace block whose integração was never materialised
   // resolves `tipo === undefined` and used to fall straight through to the
@@ -253,7 +259,7 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
   // offers no marketplace tipo: an operator picking one would lock the tab for
   // good on a manual pedido. Pinned by case 6 of
   // `FreteTab.marketplaceOwned.test.tsx`, not by this comment.
-  const tipoDono = (isFreteMarketplaceOwned(tipo) ? tipo : tipoDoBloco) ?? null;
+  const tipoDono = (isFreteMarketplaceOwned(tipo) && !ehTikTok ? tipo : tipoDoBloco) ?? null;
   // Marketplace-managed freight (importer owns the whole block): lock the
   // common header fields too — modalidade, endereço, recebedor, status and
   // the integração itself — not just the per-tipo body. Remapping a
@@ -409,27 +415,30 @@ export function FreteTab({ form, db, disabled, pedidoId }: FreteTabProps) {
 
       {temFrete && (
         <Stack gap="sm">
-          {/* The integração drives the tipo (and the whole body below), so it
-              comes first — picking it is the entry point for configuring the
-              frete. */}
-          <IntegracaoFreteSelect
-            db={db}
-            value={integracaoRef?.id ?? null}
-            currentFallback={
-              integracaoDoc
-                ? {
-                    id: integracaoDoc.id,
-                    nome: integracaoDoc.data.nome,
-                    tipo: integracaoDoc.data.tipo,
-                  }
-                : null
-            }
-            onChange={onIntegracaoChange}
-            disabled={headerDisabled}
-          />
-          <Text size="xs" c="dimmed">
-            A integração de frete define o tipo de cálculo e as opções disponíveis abaixo.
-          </Text>
+          {ehTikTok ? (
+            <TextInput label="Integração de frete" value={nomeFreteTikTok} readOnly />
+          ) : (
+            <>
+              <IntegracaoFreteSelect
+                db={db}
+                value={integracaoRef?.id ?? null}
+                currentFallback={
+                  integracaoDoc
+                    ? {
+                        id: integracaoDoc.id,
+                        nome: integracaoDoc.data.nome,
+                        tipo: integracaoDoc.data.tipo,
+                      }
+                    : null
+                }
+                onChange={onIntegracaoChange}
+                disabled={headerDisabled}
+              />
+              <Text size="xs" c="dimmed">
+                A integração de frete define o tipo de cálculo e as opções disponíveis abaixo.
+              </Text>
+            </>
+          )}
 
           <Divider label="Entrega" labelPosition="left" />
 

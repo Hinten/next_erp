@@ -50,6 +50,7 @@ export {
 } from './estoques/sincronizarEstoquePedido';
 export { reconciliarPagamentoPedido } from './pedidos/reconciliarPagamentoPedido';
 export { importarPedidosTikTokCsv } from './tiktok/importarPedidos';
+export { onIntegracaoTikTokChanged } from './tiktok/intFrete';
 export { liberarBloqueioIncidente } from './pedidos/liberarBloqueioIncidente';
 export { finalizarBalanco, processarBalanco } from './estoques/aplicarBalanco';
 export { sweepAvisosResolvidos } from './avisos/sweepAvisosResolvidos';
