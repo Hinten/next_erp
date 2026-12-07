@@ -158,7 +158,7 @@ describe('the price-sync avisos', () => {
     expect(texto).toContain('Na loja Conta A, 5 produto(s) têm no ERP um preço menor');
     expect(texto).toContain('uma promoção nova');
     expect(texto).toContain('2 deles porque o preço baixou no ERP');
-    expect(texto).toContain('"permitir baixar preços"');
+    expect(texto).toContain('"Permitir baixar preços"');
     expect(texto).toContain('Os primeiros: p3.');
     const semBaixados = corpo(TIPO_AVISO.lojaIntegradaPrecoNaoBaixado, {
       loja: 'Conta A',

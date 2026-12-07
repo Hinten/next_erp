@@ -28,7 +28,7 @@
  * | Aviso | Count | Params | Decidable when |
  * | --- | --- | --- | --- |
  * | `lojaIntegradaPrecoSemErp` | `retidos` | `loja`, `produtos`, `ilegiveis`, `semPai`, `amostra` | the parents phase finished the conta (`paisConcluido`) |
- * | `lojaIntegradaPrecoNaoBaixado` | `naoBaixados` | `loja`, `produtos`, `baixadosNoErp`, `amostra` | the parents phase AND the by-id store read both finished (`paisConcluido`, `leituraCompleta`, `faseLiPreco.ts`) |
+ * | `lojaIntegradaPrecoNaoBaixado` | `naoBaixados` | `loja`, `produtos`, `baixadosNoErp`, `amostra` | the parents phase AND the by-id store read both finished (`paisConcluido`, `leituraCompleta`, `faseLiPreco.ts`), and no drain skipped the conta (`drenagem` 0) |
  * | `lojaIntegradaPrecoParado`, `divergencia-em-massa` (PR 13-f3) | `candidatosNoPortao` when the mass gate tripped (`bloqueadoDivergencia`), else 0 | `loja`, `motivo`, `produtos`, `amostra` | a finished read, the queue phase started for the conta (`filaIniciada`, `filaPrecoReconcile.ts`), and no drain skipped it (`drenagem` 0) |
  * | `lojaIntegradaPrecoParado`, `nao-converge` (PR 13-f3) | `naoConverge` | `loja`, `motivo`, `produtos`, `amostra` | the same |
  *
@@ -39,13 +39,41 @@
  * 4). So a DRAINED conta ends with `drenagem` 1 and no gate weighed, and both its rows stay
  * untouched: a bootstrap's drain never raises nor reopens a divergence of a drained conta. An
  * exempt conta is weighed (`drenagem` 0) and decides both rows here like any night. The run's
- * requested conta, which the gate never weighs, resolves an open divergence row.
+ * requested conta, which the gate never weighs, resolves an open divergence row, unless it had
+ * something to send and queued none (below).
  *
- * A store read that did not finish — the read switch off, the conta parked or refused, a second
- * lone id refused, a full root, the 429 limit, the queue's last attempt, no reader bound — leaves
- * its row untouched: a partial read never raises or resolves the refused-lowering aviso. Nor does
- * a read over targets the parents phase never completed (no `paisConcluido`): the store read never
- * starts for such a conta, and this end does not trust a finished read without it either.
+ * Two rules the operator's routes made necessary (PR 13-g):
+ *
+ *  - **A request answers the row that asked for it, even after an unfinished read.** The queue
+ *    phase asks for no finished read, so a requested conta's candidates of a read that ended early
+ *    ARE enqueued. Left open, the row would let every further click past the drain check
+ *    (`preco/atualizacaoPrecoLi.ts`) and queue another copy. So with `leituraCompleta` 0, for the
+ *    run's REQUESTED conta alone and only once it enqueued a send (`enfileirados`), an open
+ *    `divergencia-em-massa` row resolves — and, only when the request may lower, an open NaoBaixado
+ *    one. `nao-converge` stays undecided. A later finished read raises either again if it still
+ *    holds. Never for a run with no request: a nightly's part read can pass the gate on the few
+ *    ids it evaluated, and would close a mass divergence it never weighed whole. And a request
+ *    that had something to send and queued NOTHING answers nothing: a FINISHED read leaves those
+ *    same rows as they were, so the operator's next try still passes the drain. That is
+ *    `enfileirados` 0 with any way a candidate ends unsent above 0 — the queue refused them, the
+ *    enqueue valve was closed or the attempts ran out (`naoEnfileirados`), the slot ran out
+ *    (`slotEsgotado`), the task's schema refused them (`recusadosFila`), they are outside the
+ *    canary list (`foraDoCanario`), the conta was unavailable at the queue phase
+ *    (`candidatosBloqueados`) — or with the queue phase never started for the conta
+ *    (`filaIniciada` 0: whether it had something to send is unknown). One queued send is an answer:
+ *    under a list canary naming only some of its candidates the rows resolve, and the next nightly
+ *    with no drain raises them again. The non-converging holds are their own row, never this.
+ *  - **A drained conta leaves NaoBaixado as it was.** While a drain runs, the lowerings a ticked
+ *    request queued may still be waiting: the nightly would count them as refused, and ask the
+ *    operator for what is already queued. Accepted cost: a new refused lowering is reported only
+ *    after the drain.
+ *
+ * The first rule aside, a store read that did not finish — the read switch off, the conta parked
+ * or refused, a second lone id refused, a full root, the 429 limit, the queue's last attempt, no
+ * reader bound — leaves its row untouched: a partial read never raises or resolves the
+ * refused-lowering aviso. Nor does a read over targets the parents phase never completed (no
+ * `paisConcluido`): the store read never starts for such a conta, and this end does not trust a
+ * finished read without it either.
  *
  * Not live for the conta ⇒ no aviso read or written: ONE INFO line per decidable non-zero row
  * instead — its count, its sample (ids only) and why the conta is unavailable, if it is — which is
@@ -62,6 +90,7 @@ import {
   MOTIVO_AMOSTRA_PRECO_LI,
   MOTIVO_PRECO_PARADO_LI,
   type MotivoPrecoParadoLi,
+  type PrecoSolicitadoTarefaReconcileLi,
   ROTAS_AVISO,
   SEVERIDADE_AVISO,
   TIPO_AVISO,
@@ -70,6 +99,7 @@ import {
 
 import { agoraUsDe, relogioDoEnvioDeEstoqueUs } from '../../avisos/avisos';
 import { type ValvulaLi, valvulaLigadaParaContaLi } from '../../core/valvulas';
+import { avisoAbertoLi } from '../../preco/avisosDoPedidoPrecoLi';
 import {
   type ContaPrecoRevistaLi,
   indisponibilidadePrecoLi,
@@ -106,6 +136,8 @@ export interface ArgsFimPrecoReconcileLi {
   readonly contas: readonly string[];
   /** The PRICE valve. */
   readonly valvula: ValvulaLi;
+  /** The run's own "Atualizar preços" request (`precoSolicitadoDoRunLi`); absent = none. */
+  readonly pedido?: PrecoSolicitadoTarefaReconcileLi | null;
   /**
    * The price states of the slice (loaded once per slice by the caller): a conta absent from it is
    * not priced by this run.
@@ -126,9 +158,28 @@ export interface CasoDoFimPrecoLi {
   readonly amostra: string[];
 }
 
-/** The rows a conta's counters can decide (module header's table). Pure. */
-export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFimPrecoLi[] {
+/**
+ * The rows a conta's counters can decide (module header's table, and its two rules).
+ * `pedidoDaConta`: the run's request when it names THIS conta, else absent. Pure.
+ */
+export function casosDoFimPrecoLi(
+  estado: EstadoContaPrecoLi,
+  pedidoDaConta: PrecoSolicitadoTarefaReconcileLi | null = null,
+): readonly CasoDoFimPrecoLi[] {
   const casos: CasoDoFimPrecoLi[] = [];
+  const F = CONTADOR_FILA_PRECO_LI;
+  const semDrenagem = estado.contador(F.drenagem) === 0;
+  // A request that had something to send and queued NOTHING answers no row (module header).
+  const pedidoSemEnvio =
+    pedidoDaConta !== null &&
+    estado.contador(F.enfileirados) === 0 &&
+    (estado.contador(F.filaIniciada) === 0 ||
+      estado.contador(F.naoEnfileirados) +
+        estado.contador(F.slotEsgotado) +
+        estado.contador(F.recusadosFila) +
+        estado.contador(F.foraDoCanario) +
+        estado.contador(F.candidatosBloqueados) >
+        0);
   const paisConcluido = estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) > 0;
   if (paisConcluido) {
     casos.push({
@@ -141,9 +192,11 @@ export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFi
       amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.retido),
     });
   }
-  // The refused lowerings compare the store with the parents phase's targets: both must be whole.
+  // The refused lowerings compare the store with the parents phase's targets: both must be whole,
+  // and none of them may be waiting in a drain (module header).
   const leituraCompleta = estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0;
-  if (paisConcluido && leituraCompleta) {
+  const baixasSemEnvio = pedidoSemEnvio && pedidoDaConta.permitirBaixar;
+  if (paisConcluido && leituraCompleta && semDrenagem && !baixasSemEnvio) {
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
       produtos: estado.contador(CONTADOR_LEITURA_PRECO_LI.naoBaixados),
@@ -152,21 +205,17 @@ export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFi
     });
   }
   // Parado: the queue phase decided the conta whole — no drain skipped it (module header).
-  const F = CONTADOR_FILA_PRECO_LI;
-  if (
-    paisConcluido &&
-    leituraCompleta &&
-    estado.contador(F.filaIniciada) > 0 &&
-    estado.contador(F.drenagem) === 0
-  ) {
-    casos.push({
-      tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
-      motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
-      produtos:
-        estado.contador(F.bloqueadoDivergencia) > 0 ? estado.contador(F.candidatosNoPortao) : 0,
-      params: {},
-      amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa),
-    });
+  if (paisConcluido && leituraCompleta && estado.contador(F.filaIniciada) > 0 && semDrenagem) {
+    if (!pedidoSemEnvio) {
+      casos.push({
+        tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+        motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+        produtos:
+          estado.contador(F.bloqueadoDivergencia) > 0 ? estado.contador(F.candidatosNoPortao) : 0,
+        params: {},
+        amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa),
+      });
+    }
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
       motivo: MOTIVO_PRECO_PARADO_LI.naoConverge,
@@ -174,6 +223,24 @@ export function casosDoFimPrecoLi(estado: EstadoContaPrecoLi): readonly CasoDoFi
       params: {},
       amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.naoConverge),
     });
+  }
+  // A request answers the rows that asked for it, its read finished or not (module header).
+  if (!leituraCompleta && pedidoDaConta !== null && estado.contador(F.enfileirados) > 0) {
+    casos.push({
+      tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+      motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+      produtos: 0,
+      params: {},
+      amostra: [],
+    });
+    if (pedidoDaConta.permitirBaixar) {
+      casos.push({
+        tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
+        produtos: 0,
+        params: {},
+        amostra: [],
+      });
+    }
   }
   return casos;
 }
@@ -206,7 +273,8 @@ export class FimPrecoReconcileLi {
     }
 
     const indisponivel = indisponibilidadePrecoLi(revista, estado.conta.tabelas);
-    const casos = casosDoFimPrecoLi(estado);
+    const { pedido = null } = this.args;
+    const casos = casosDoFimPrecoLi(estado, pedido?.contaId === contaId ? pedido : null);
     const ligada =
       indisponivel === null &&
       estado.contador(CONTADOR_ARMA_FALHOU_LI) === 0 &&
@@ -276,9 +344,7 @@ export class FimPrecoReconcileLi {
     const dados: Readonly<Record<string, unknown>> | undefined = snap.exists
       ? snap.data()
       : undefined;
-    if (dados === undefined || (Object.hasOwn(dados, 'resolvidoEm') && dados.resolvidoEm != null)) {
-      return;
-    }
+    if (!avisoAbertoLi(dados)) return;
     await resolverAviso(
       db,
       chave,

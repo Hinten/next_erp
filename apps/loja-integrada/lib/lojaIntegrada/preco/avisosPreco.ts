@@ -55,6 +55,7 @@ import {
 } from '@delfrance/schemas';
 
 import { type AvisoDepsLi, agoraUsDe, relogioDoEnvioDePrecoUs } from '../avisos/avisos';
+import { avisoAbertoLi } from './avisosDoPedidoPrecoLi';
 
 /** The motivo every machine resolution of the tipo is stamped with. */
 export const MOTIVO_RESOLUCAO_PRECO_LI = {
@@ -147,10 +148,7 @@ export async function resolverPrecoRecusadoLi(
   const dados: Readonly<Record<string, unknown>> | undefined = snap.exists
     ? snap.data()
     : undefined;
-  // Open exactly as `resolverAviso` reads it: no `resolvidoEm` stamp (absent or `null`).
-  if (dados === undefined || (Object.hasOwn(dados, 'resolvidoEm') && dados.resolvidoEm != null)) {
-    return false;
-  }
+  if (!avisoAbertoLi(dados)) return false;
   return resolverAviso(
     db,
     chave,

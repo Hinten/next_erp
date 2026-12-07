@@ -219,10 +219,12 @@ const CODEBASES = {
     inlined: { FUNCTIONS_REGION: null, FIREBASE_DATABASE_ID: 'default' },
     tasksRegionVar: 'FUNCTIONS_REGION',
     // The App Hosting backend enqueues since master-plan step 12 (PR 12-h): the
-    // manual stock push onto the stock queue and the operator's reconcile onto
-    // the reads queue (`apps/loja-integrada/lib/firebase/filasLi.ts`), so its
-    // region variable must resolve to the SAME region these queues are created
-    // in, or every such task is silently dropped (#1108).
+    // manual stock push onto the stock queue, the operator's reconcile onto the
+    // reads queue and, since step 13 (PR 13-g), the manual price push onto the
+    // price queue and "Atualizar preços" onto the reads queue
+    // (`apps/loja-integrada/lib/firebase/filasLi.ts`), so its region variable
+    // must resolve to the SAME region these queues are created in, or every such
+    // task is silently dropped (#1108).
     backendVar: 'LOJA_INTEGRADA_TASKS_REGION',
     backendManifest: 'apps/loja-integrada/apphosting.yaml',
     // ⚠️ Console-ONLY, the Shopee shape: that manifest deliberately has NO

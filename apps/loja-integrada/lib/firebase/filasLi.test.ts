@@ -1,6 +1,6 @@
 /**
- * The App Hosting composition root of the stock routes' producers (master plan step 12, PR 12-h):
- * the stock queue and the reads queue, the region and the sweep-only valve read on THIS surface.
+ * The App Hosting composition root of the operator routes' producers (master plan steps 12 and 13):
+ * the stock queue, the price queue and the reads queue, the region and the sweep-only valve read on THIS surface.
  * The Admin SDK's `getFunctions` is mocked (a recording queue): nothing reaches Cloud Tasks.
  */
 import { readFileSync } from 'node:fs';
@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MissingRegionError } from '@delfrance/core/region';
 import {
   ORIGEM_TAREFA_ESTOQUE_LI,
+  ORIGEM_TAREFA_PRECO_LI,
   TIPO_TAREFA_ESTOQUE_LI,
+  TIPO_TAREFA_PRECO_LI,
   TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
 } from '@delfrance/schemas';
 
@@ -18,6 +20,7 @@ import {
   LiTarefasDesligadasError,
   enfileirarTarefaEstoqueLi,
 } from '../lojaIntegrada/estoque/agendadorEstoque';
+import { enfileirarTarefaPrecoLi } from '../lojaIntegrada/preco/agendadorPreco';
 
 const h = vi.hoisted(() => ({
   caminhos: [] as string[],
@@ -34,6 +37,7 @@ vi.mock('./admin', () => ({ getAdminApp: () => ({ name: 'app-de-teste' }) }));
 
 const {
   agendadorEstoqueLiDoAppHosting,
+  agendadorPrecoLiDoAppHosting,
   agendadorReconcileLiDoAppHosting,
   regiaoDasFilasLiAppHosting,
   tarefasLiDesligadasNoAppHosting,
@@ -64,6 +68,15 @@ const enviarEstoque = () =>
     geracao: 0,
   });
 
+const enviarPreco = () =>
+  enfileirarTarefaPrecoLi(agendadorPrecoLiDoAppHosting(), () => AGORA, {
+    contaId: 'C1',
+    produtoId: 'f1',
+    origem: ORIGEM_TAREFA_PRECO_LI.manual,
+    geracao: 0,
+    baixar: false,
+  });
+
 beforeEach(() => {
   h.caminhos.length = 0;
   h.chamadas.length = 0;
@@ -88,7 +101,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('the two queues', () => {
+describe('the three queues', () => {
   it('the manual push enqueues onto filaEstoqueLojaIntegrada in the region, with its id and schedule', async () => {
     ambiente({ regiao: REGIAO });
     await enviarEstoque();
@@ -104,6 +117,15 @@ describe('the two queues', () => {
     expect(h.caminhos).toEqual([`locations/${REGIAO}/functions/filaLeituraLojaIntegrada`]);
     expect(h.chamadas[0]?.[1]).toEqual({ id: `li-${RECONCILE.execucaoId}-0` });
     expect(h.caminhos.some((c) => c.includes('filaEscrita'))).toBe(false);
+  });
+
+  it('the manual price push enqueues onto filaPrecoLojaIntegrada in the region, with its id and schedule — never the stock queue', async () => {
+    ambiente({ regiao: REGIAO });
+    await enviarPreco();
+    expect(h.caminhos).toEqual([`locations/${REGIAO}/functions/filaPrecoLojaIntegrada`]);
+    const [tarefa, opcoes] = h.chamadas[0] ?? [];
+    expect(tarefa).toMatchObject({ tipo: TIPO_TAREFA_PRECO_LI, produtoId: 'f1' });
+    expect(Object.keys(opcoes as object).sort()).toEqual(['id', 'scheduleTime']);
   });
 
   it('FUNCTIONS_REGION is the fallback, LOJA_INTEGRADA_TASKS_REGION wins over it', async () => {
@@ -128,7 +150,9 @@ describe('the region guard: no default, ever (#1108)', () => {
       const estoque = agendadorEstoqueLiDoAppHosting();
       const reconcile = agendadorReconcileLiDoAppHosting();
       expect(estoque).toBeDefined();
+      expect(agendadorPrecoLiDoAppHosting()).toBeDefined();
       await expect(enviarEstoque()).rejects.toBeInstanceOf(MissingRegionError);
+      await expect(enviarPreco()).rejects.toBeInstanceOf(MissingRegionError);
       await expect(reconcile.enfileirar(RECONCILE, { atrasoS: 0 })).rejects.toBeInstanceOf(
         MissingRegionError,
       );
@@ -139,10 +163,11 @@ describe('the region guard: no default, ever (#1108)', () => {
 });
 
 describe('the sweep-only valve', () => {
-  it("exactly '1' closes both producers: LiTarefasDesligadasError, the SDK never touched, no region needed", async () => {
+  it("exactly '1' closes every producer: LiTarefasDesligadasError, the SDK never touched, no region needed", async () => {
     ambiente({ desligado: '1' });
     expect(tarefasLiDesligadasNoAppHosting()).toBe(true);
     await expect(enviarEstoque()).rejects.toBeInstanceOf(LiTarefasDesligadasError);
+    await expect(enviarPreco()).rejects.toBeInstanceOf(LiTarefasDesligadasError);
     await expect(
       agendadorReconcileLiDoAppHosting().enfileirar(RECONCILE, { atrasoS: 0 }),
     ).rejects.toBeInstanceOf(LiTarefasDesligadasError);

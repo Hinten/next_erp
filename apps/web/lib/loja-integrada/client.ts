@@ -7,7 +7,7 @@
  * (`lib/whatsapp/client.ts`): `null` while logged out, so the panel can disable
  * its buttons, and `() => user.getIdToken()` so a refreshed ID token propagates.
  *
- * Fifteen calls, one per route (`apps/loja-integrada/app/api/marketplace/loja-integrada/…`):
+ * Seventeen calls, one per route (`apps/loja-integrada/app/api/marketplace/loja-integrada/…`):
  *
  * | call | route | answer |
  * | --- | --- | --- |
@@ -26,13 +26,15 @@
  * | `rotearEtiqueta(pedidoId, corpo)` | `PUT …/pedidos/[pedidoId]/rota-etiqueta` | `respostaRotaEtiquetaLiSchema` |
  * | `conferirPagamento(pedidoId, opcoes)` | `GET …/pedidos/[pedidoId]/pagamento` | `respostaConferenciaPagamentoLiSchema` |
  * | `enviarEstoque(corpo, opcoes)` | `POST …/enviar-estoque` | `respostaEnvioEstoqueLiSchema` |
+ * | `enviarPrecos(corpo, opcoes)` | `POST …/enviar-precos` | `respostaEnvioPrecoLiSchema` |
+ * | `atualizarPrecos(id, corpo)` | `POST …/conta/[id]/preco/atualizar` | `respostaAtualizacaoPrecoLiSchema` |
  *
  * Every answer — the 2xx bodies AND the error envelope — is read against the ONE
  * shared contract in `@delfrance/schemas` (`contaLojaIntegrada.ts`,
  * `catalogoLojaIntegrada.ts`, `importacaoLojaIntegrada.ts`,
  * `rotaEtiquetaLojaIntegrada.ts`, `conferenciaPagamentoLojaIntegrada.ts`,
- * `estoqueManualLojaIntegrada.ts`), the same modules the routes build their
- * answers with. Nothing here is cast.
+ * `estoqueManualLojaIntegrada.ts`, `precoManualLojaIntegrada.ts`), the same
+ * modules the routes build their answers with. Nothing here is cast.
  *
  * ## The manual stock push (master plan step 12)
  *
@@ -45,6 +47,25 @@
  * caller's signal. Repeating one is safe: inside the same minute the backend's
  * task names collide, after it the queue runs one more send per child, which
  * re-reads everything before writing anything.
+ *
+ * ## The two price calls (master plan step 13)
+ *
+ * Both only ENQUEUE, call no Loja Integrada endpoint, and say on the wire, every
+ * time, whether the request may LOWER a price (`baixarPreco`, `permitirBaixar`):
+ * the routes read an absent flag as `false`, and a rebuilt body that dropped it
+ * would silently turn the operator's choice off.
+ *
+ * - `enviarPrecos` is the produtos table's "Enviar preços" for one conta, the
+ *   stock push's twin: one price send task per linked child, rows that say
+ *   `enfileirado`, the body rebuilt by name ({@link corpoEnvioPrecoLi}), the
+ *   same safe repeat. Bounded by {@link PRAZO_ENVIO_PRECO_LI_MS} and the caller's
+ *   signal.
+ * - `atualizarPrecos` is the conta page's "Atualizar preços na loja": ONE
+ *   reconcile run carrying this conta's request. It takes NO signal: an abort
+ *   would hide a run that was queued. Bounded by
+ *   {@link PRAZO_ATUALIZACAO_PRECO_LI_MS}; a deadline that fires is "unknown",
+ *   and repeating with the SAME choice is safe (the other choice is another
+ *   request: `atualizacaoPreco.ts` has the copy).
  *
  * ## The two catalogue reads (master plan step 10)
  *
@@ -94,8 +115,8 @@
  *   timeout is "não verificável", the gates' own answer for a backend that
  *   cannot say. The caller's `sinal` is honoured too.
  *
- * A deadline that fires (the catalogue reads', the import calls' or these two)
- * is a {@link LojaIntegradaClientTempoEsgotadoError} — a SUBCLASS of the network
+ * A deadline that fires (any in the table below) is a
+ * {@link LojaIntegradaClientTempoEsgotadoError} — a SUBCLASS of the network
  * error, so a catch written for the network still catches it. An abort the
  * CALLER asked for comes back as the abort itself. The deadlines:
  *
@@ -107,8 +128,10 @@
  * | {@link PRAZO_ROTA_ETIQUETA_LI_MS} | `rotearEtiqueta` | no Loja Integrada call: a cold start |
  * | {@link PRAZO_CONFERENCIA_PAGAMENTO_LI_MS} | `conferirPagamento` | one paced read |
  * | {@link PRAZO_ENVIO_ESTOQUE_LI_MS} | `enviarEstoque` | no Loja Integrada call: Firestore reads and enqueues in rounds |
+ * | {@link PRAZO_ENVIO_PRECO_LI_MS} | `enviarPrecos` | the same: Firestore reads and enqueues in rounds |
+ * | {@link PRAZO_ATUALIZACAO_PRECO_LI_MS} | `atualizarPrecos` | no Loja Integrada call: a few Firestore reads and one enqueue |
  *
- * The conta routes have none.
+ * The other conta routes (the status and the credential) have none.
  *
  * ## The Personal Token
  *
@@ -136,15 +159,19 @@ import { useMemo } from 'react';
 import type { z } from 'zod';
 import {
   ACAO_IMPORTACAO_LI,
+  type CorpoAtualizacaoPrecoLi,
   type CorpoEnvioEstoqueLi,
+  type CorpoEnvioPrecoLi,
   type CorpoRenovarValidadeLi,
   type CorpoRotaEtiquetaLi,
   type CorpoSalvarCredencialLi,
   OPCOES_IMPORTACAO_LI_PADRAO,
   type OpcoesImportacaoLi,
+  type RespostaAtualizacaoPrecoLi,
   type RespostaConferenciaPagamentoLi,
   type RespostaCredencialLojaIntegrada,
   type RespostaEnvioEstoqueLi,
+  type RespostaEnvioPrecoLi,
   type RespostaGradeLi,
   type RespostaGradesLi,
   type RespostaImportacaoLi,
@@ -155,12 +182,16 @@ import {
   type RespostaRevisaoFiscalLi,
   type RespostaRotaEtiquetaLi,
   type StatusContaLojaIntegrada,
+  corpoAtualizacaoPrecoLiSchema,
   corpoEnvioEstoqueLiSchema,
+  corpoEnvioPrecoLiSchema,
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
+  respostaAtualizacaoPrecoLiSchema,
   respostaConferenciaPagamentoLiSchema,
   respostaCredencialLojaIntegradaSchema,
   respostaEnvioEstoqueLiSchema,
+  respostaEnvioPrecoLiSchema,
   respostaGradeLiSchema,
   respostaGradesLiSchema,
   respostaImportacaoLiSchema,
@@ -188,6 +219,9 @@ const PEDIDOS_PATH = '/api/marketplace/loja-integrada/pedidos';
 /** The manual stock push (master plan step 12): conta-scoped by its BODY, not its path. */
 const ENVIO_ESTOQUE_PATH = '/api/marketplace/loja-integrada/enviar-estoque';
 
+/** The manual price push (master plan step 13): conta-scoped by its BODY too. */
+const ENVIO_PRECO_PATH = '/api/marketplace/loja-integrada/enviar-precos';
+
 /**
  * How long the manual stock push may take, in ms. The route calls nothing
  * outside: its worst case is Firestore reads and Cloud Tasks enqueues in
@@ -198,6 +232,21 @@ const ENVIO_ESTOQUE_PATH = '/api/marketplace/loja-integrada/enviar-estoque';
  * children were queued.
  */
 export const PRAZO_ENVIO_ESTOQUE_LI_MS = 60_000;
+
+/**
+ * How long the manual price push may take, in ms. The stock push's budget for the
+ * same reason: the two routes share one engine and the same bounds (about 34 s at
+ * worst, `apps/loja-integrada/lib/lojaIntegrada/prazos.test.ts`).
+ */
+export const PRAZO_ENVIO_PRECO_LI_MS = 60_000;
+
+/**
+ * How long "Atualizar preços" may take, in ms. The route reads at most five
+ * Firestore documents and enqueues one task: about 31 s at its bounds
+ * (`prazos.test.ts`, the same file), plus margin for a cold start. ⚠️ When it
+ * fires the outcome is UNKNOWN: the run may be queued.
+ */
+export const PRAZO_ATUALIZACAO_PRECO_LI_MS = 45_000;
 
 /**
  * How long the label routing call may take, in ms. The route reads the ERP and
@@ -326,8 +375,7 @@ export class LojaIntegradaClientNetworkError extends Error {
 }
 
 /**
- * A bounded route did not answer within its deadline (the table in the header:
- * the catalogue reads, the import calls and the two pedidos routes).
+ * A bounded route did not answer within its deadline (the table in the header).
  *
  * ⚠️ A SUBCLASS of {@link LojaIntegradaClientNetworkError}: as far as a caller
  * that only knows "the network failed" is concerned, it did. Narrow it FIRST
@@ -389,6 +437,26 @@ export function corpoEnvioEstoqueLi(corpo: CorpoEnvioEstoqueLi): CorpoEnvioEstoq
   return corpoEnvioEstoqueLiSchema.parse({
     contaId: corpo.contaId,
     produtoIds: [...corpo.produtoIds],
+  });
+}
+
+/** Options of the manual price push. */
+export interface OpcoesEnvioPrecoLi {
+  /** Aborts the call (the operator's Cancelar); the abort comes back as itself. */
+  readonly sinal?: AbortSignal;
+}
+
+/**
+ * The price push body exactly as sent: {@link corpoEnvioEstoqueLi}'s rule (rebuilt
+ * BY NAME, parsed through the shared strict schema, `ZodError` for a body it
+ * refuses), with `baixarPreco` always EXPLICIT: whether this push may lower a
+ * price is the operator's choice, never a default this client leaves to the route.
+ */
+export function corpoEnvioPrecoLi(corpo: CorpoEnvioPrecoLi): CorpoEnvioPrecoLi {
+  return corpoEnvioPrecoLiSchema.parse({
+    contaId: corpo.contaId,
+    produtoIds: [...corpo.produtoIds],
+    baixarPreco: corpo.baixarPreco,
   });
 }
 
@@ -550,6 +618,28 @@ export interface LojaIntegradaClient {
     corpo: CorpoEnvioEstoqueLi,
     opcoes?: OpcoesEnvioEstoqueLi,
   ): Promise<RespostaEnvioEstoqueLi>;
+  /**
+   * Queue the price of the selected produtos for one conta
+   * (`PERM.integracao.write`): the stock push's rows, and its refusals with
+   * `LI_PRECO_DESLIGADO` for the price valve and `LI_CONTA_SEM_TABELA_NORMAL` for
+   * a conta with no normal tabela; nothing queued in each. The body is
+   * {@link corpoEnvioPrecoLi}'s. Bounded by {@link PRAZO_ENVIO_PRECO_LI_MS}.
+   */
+  enviarPrecos(
+    corpo: CorpoEnvioPrecoLi,
+    opcoes?: OpcoesEnvioPrecoLi,
+  ): Promise<RespostaEnvioPrecoLi>;
+  /**
+   * "Atualizar preços na loja" (`PERM.integracao.write`): 202 with the reconcile
+   * run it queued and the backend's own sentence. A run in progress rejects with
+   * `LI_RECONCILE_EM_ANDAMENTO`, price sends still queued with
+   * `LI_PRECO_DRENANDO`; nothing queued in each. No signal on purpose (the
+   * header). Bounded by {@link PRAZO_ATUALIZACAO_PRECO_LI_MS}.
+   */
+  atualizarPrecos(
+    integracaoId: string,
+    corpo: CorpoAtualizacaoPrecoLi,
+  ): Promise<RespostaAtualizacaoPrecoLi>;
 }
 
 /**
@@ -915,6 +1005,27 @@ export function createLojaIntegradaClient(config: {
         prazoMs: PRAZO_ENVIO_ESTOQUE_LI_MS,
         ...(opcoes?.sinal === undefined ? {} : { sinal: opcoes.sinal }),
       });
+    },
+    enviarPrecos: async (corpo, opcoes) => {
+      const enviado = corpoEnvioPrecoLi(corpo);
+      return call(
+        'POST',
+        ENVIO_PRECO_PATH,
+        respostaEnvioPrecoLiSchema,
+        enviado,
+        limitesComSinal(PRAZO_ENVIO_PRECO_LI_MS, opcoes),
+      );
+    },
+    atualizarPrecos: async (integracaoId, corpo) => {
+      // Rebuilt by name, and the choice always explicit (the header).
+      const enviado = corpoAtualizacaoPrecoLiSchema.parse({ permitirBaixar: corpo.permitirBaixar });
+      return call(
+        'POST',
+        `${caminhoDaConta(integracaoId)}/preco/atualizar`,
+        respostaAtualizacaoPrecoLiSchema,
+        enviado,
+        { prazoMs: PRAZO_ATUALIZACAO_PRECO_LI_MS },
+      );
     },
   };
 }

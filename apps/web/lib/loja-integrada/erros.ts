@@ -85,6 +85,16 @@ export function mensagemBackendIndisponivel(motivo: MotivoBackendLiIndisponivel)
 const MENSAGEM_REDE =
   'Não foi possível contatar o backend da Loja Integrada (falha de rede). Tente de novo.';
 
+/** A codeless 401: the backend did not accept this session. Nothing was done. */
+export const MENSAGEM_SESSAO_RECUSADA_LI =
+  'O backend da Loja Integrada não aceitou sua sessão (HTTP 401). Recarregue a página e ' +
+  'entre de novo.';
+
+/** `getIdToken()` failed (a `FirebaseError`) before any request: nothing reached the backend. */
+export const MENSAGEM_SESSAO_NAO_CONFIRMADA_LI =
+  'Não foi possível confirmar sua sessão para falar com o backend da Loja Integrada. ' +
+  'Recarregue a página e entre de novo.';
+
 /** ` (HTTP 401)` when Loja Integrada answered with a status, else nothing. */
 function sufixoStatusLi(err: LojaIntegradaClientHttpError): string {
   return err.statusLi === null ? '' : ` (HTTP ${String(err.statusLi)})`;
@@ -226,10 +236,7 @@ export function descreverFalhaCredencialLi(err: unknown): FalhaCredencialLi | nu
       );
     }
     if (err.status === 401) {
-      return falha(
-        'O backend da Loja Integrada não aceitou sua sessão (HTTP 401). Recarregue a página e ' +
-          'entre de novo.',
-      );
+      return falha(MENSAGEM_SESSAO_RECUSADA_LI);
     }
     if (err.status === 403) {
       return falha('Você não tem permissão para alterar a credencial desta conta.');
@@ -249,11 +256,7 @@ export function descreverFalhaCredencialLi(err: unknown): FalhaCredencialLi | nu
     return falha(MENSAGEM_REDE, { manterToken: true, cor: 'yellow' });
   }
   if (err instanceof FirebaseError) {
-    // `getIdToken()` failed before any request: nothing reached the backend.
-    return falha(
-      'Não foi possível confirmar sua sessão para falar com o backend da Loja Integrada. ' +
-        'Recarregue a página e entre de novo.',
-    );
+    return falha(MENSAGEM_SESSAO_NAO_CONFIRMADA_LI);
   }
   return null;
 }

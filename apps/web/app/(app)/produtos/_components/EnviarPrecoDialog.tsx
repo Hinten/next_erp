@@ -61,15 +61,14 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
       }
       descricao={`O preço atual de ${String(alvos.length)} produto(s) será enviado para os canais em que eles estão anunciados.`}
       /**
-       * BOTH default ON, for different reasons.
+       * OPPOSITE defaults, for different reasons.
        *
-       * `baixarPreco`: unlike the account-wide job — and unlike this dialog's
-       * stock twin. Hand-picking produtos IS the explicit intent, and the legacy
-       * per-produto action passed `baixarPreco: true` unconditionally
-       * (`produtoTableView.dart:607`). The account-wide job keeps the opposite
-       * default because one tick there moves every listing at once.
+       * `baixarPreco` starts OFF, like every account-wide price action (owner
+       * decision, 2026-12-07; it started ON before, as the legacy per-produto
+       * action did). ONE tick governs every channel of the run, so lowering a
+       * price is always asked for. Unticked, a decrease comes back as a skip.
        *
-       * `incluirNaoPublicados`: because REFUSING was the risky direction, not
+       * `incluirNaoPublicados` starts ON: REFUSING was the risky direction, not
        * sending. `publicado` is an ERP catalogue flag that says nothing about
        * whether the anúncio is live, so the unconditional skip this replaces
        * left ML advertising a stale price on a selling listing — the same
@@ -77,18 +76,18 @@ export function EnviarPrecoDialog({ opened, alvos, onClose }: EnviarPrecoDialogP
        * #1087. Unticked, those produtos come back as `NAO_PUBLICADO` rows.
        *
        * Both are still re-armed to THESE values on every open — the page mounts
-       * the dialog fresh per run, so a run where the operator unticked one never
+       * the dialog fresh per run, so a run where the operator changed one never
        * leaks into the next. A fresh object literal per render is harmless: it
        * only ever feeds a `useState` initialiser.
        */
-      opcaoInicial={{ baixarPreco: true, incluirNaoPublicados: true }}
+      opcaoInicial={{ baixarPreco: false, incluirNaoPublicados: true }}
       renderOpcao={(opcoes, definir) => (
         <Stack gap="sm">
           <Checkbox
             label="Permitir baixar preços"
             description={
-              'Deixe marcado para o preço do ERP substituir o do anúncio mesmo quando for MENOR. ' +
-              'Desmarque para só aumentar: um anúncio mais caro que o ERP fica como está.'
+              'Marque para o preço do ERP substituir o do anúncio mesmo quando for MENOR. ' +
+              'Sem marcar, o envio só aumenta: um anúncio mais caro que o ERP fica como está.'
             }
             checked={opcoes.baixarPreco}
             onChange={(e) => definir({ ...opcoes, baixarPreco: e.currentTarget.checked })}

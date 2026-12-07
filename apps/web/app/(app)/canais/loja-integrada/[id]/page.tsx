@@ -21,6 +21,7 @@ import {
 } from '@/lib/loja-integrada/freteDaConta';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
+import { AtualizarPrecosLi, NotaRecalculoPrecosLi } from '../_components/AtualizarPrecosLi';
 import { ContaLojaIntegradaPanel } from '../_components/ContaLojaIntegradaPanel';
 import { HorarioCorteManager } from '../_components/HorarioCorteManager';
 import { ImportacoesDaContaLi } from '../_components/ImportacoesDaContaLi';
@@ -126,11 +127,16 @@ export default function ContaLojaIntegradaPage() {
           {/* Channel-agnostic: it recalculates produto prices for whichever
               integração this page is showing. */}
           <RecalcularPrecosCanalAction integracaoId={params.id} />
+          {/* This channel's own: it asks for the prices to be sent to the store. key:
+              per conta, like the panels below (an open dialog, a request in flight
+              whose answer must not show on another conta). */}
+          <AtualizarPrecosLi key={`precos-${params.id}`} integracaoId={params.id} />
           <Anchor component={Link} href="/canais/loja-integrada" size="sm">
             ← Voltar à lista
           </Anchor>
         </Group>
       </Group>
+      <NotaRecalculoPrecosLi />
 
       {/* The credential panel sits ABOVE the form and is always visible, so the
           expiry and "token recusado" avisos' deep link lands on it. key: a
