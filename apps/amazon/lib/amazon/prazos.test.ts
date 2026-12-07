@@ -56,11 +56,23 @@ const CORPO_DA_EXECUCAO_DE_PRECO = 'lib/amazon/preco/inicioExecucaoPreco.ts';
 const SELECAO_MANUAL = 'lib/amazon/listings/selecaoManual.ts';
 
 /**
+ * The two link routes (step 9, PR 9-a) — the conta screen's SKU link and the order line's
+ * link —, and their ONE body: besides the label route's, the one body that reaches Amazon
+ * (the conta's live listing: a search, then one listing read on a miss; never a write).
+ */
+const ROTAS_DE_VINCULO = [
+  'app/api/marketplace/amazon/vincular/route.ts',
+  'app/api/marketplace/amazon/vincular-pedido/route.ts',
+] as const;
+const CORPO_DAS_ROTAS_DE_VINCULO = 'lib/amazon/vinculos/vinculoManual.ts';
+
+/**
  * The routes, and how many code exchanges each may make: status / start /
  * callback / the NF-e re-drive (step 14, PR 14-d — ZERO Amazon calls of any
  * kind, below) / the label route (step 15, PR 15-d — through its body, never an
  * exchange: a stale token's refresh is the context's) / the manual stock push
- * (step 12, PR 12-g — ZERO Amazon calls of any kind, below).
+ * (step 12, PR 12-g — ZERO Amazon calls of any kind, below) / the two link routes
+ * (step 9, PR 9-a — two reads through their body, never an exchange).
  */
 const ROTAS: readonly (readonly [string, number])[] = [
   ['app/api/marketplace/amazon/conta/[id]/route.ts', 0],
@@ -71,11 +83,16 @@ const ROTAS: readonly (readonly [string, number])[] = [
   [ROTA_ENVIO_MANUAL_ESTOQUE, 0],
   // The four price routes (step 13, PR 13-g — ZERO Amazon calls of any kind, below).
   ...ROTAS_DE_PRECO.map((rota) => [rota, 0] as const),
+  // The two link routes (step 9, PR 9-a — reads only, through the context, below).
+  ...ROTAS_DE_VINCULO.map((rota) => [rota, 0] as const),
   // The callback's body lives in `conectar.ts`; the ONE exchange is counted there.
   ['lib/amazon/conta/conectar.ts', 1],
 ];
 
-/** The bodies of the other ROTAS (all but the label route's): none calls the context or the scheduling run. */
+/**
+ * The bodies of the other ROTAS (all but the label route's and the link routes'): none calls
+ * the context or the scheduling run.
+ */
 const CORPOS_SEM_CONTEXTO = [
   'lib/amazon/conta/status.ts',
   'lib/amazon/conta/iniciar.ts',
@@ -154,39 +171,57 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
     expect(PRAZO_AMAZON_MS.lwa + MARGEM_MS).toBeLessThanOrEqual(tetoDoBackendS() * 1000);
   });
 
-  it('status / start / callback / re-drive / label / stock push make 0 / 0 / 1 / 0 / 0 / 0 code exchanges, and no route ever refreshes', () => {
-    for (const [arquivo, trocas] of ROTAS) {
-      const fonte = ler(arquivo);
-      expect(contar(fonte, 'trocarCodigoAutorizacao('), arquivo).toBe(trocas);
-      expect(contar(fonte, 'trocarRefreshToken('), arquivo).toBe(0);
-    }
-    // The status and start bodies never exchange either.
-    for (const corpo of ['lib/amazon/conta/status.ts', 'lib/amazon/conta/iniciar.ts']) {
-      expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
-      expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
-    }
-    // Neither does the label route's body.
-    expect(contar(ler(CORPO_DA_ETIQUETA), 'trocarCodigoAutorizacao(')).toBe(0);
-    expect(contar(ler(CORPO_DA_ETIQUETA), 'trocarRefreshToken(')).toBe(0);
-  });
+  it(
+    'status / start / callback / re-drive / label / stock push / links make 0 / 0 / 1 / 0 / 0 / 0 / 0 code exchanges, and no route ever refreshes',
+    { timeout: 30_000 },
+    () => {
+      for (const [arquivo, trocas] of ROTAS) {
+        const fonte = ler(arquivo);
+        expect(contar(fonte, 'trocarCodigoAutorizacao('), arquivo).toBe(trocas);
+        expect(contar(fonte, 'trocarRefreshToken('), arquivo).toBe(0);
+      }
+      // The status and start bodies never exchange either.
+      for (const corpo of ['lib/amazon/conta/status.ts', 'lib/amazon/conta/iniciar.ts']) {
+        expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
+        expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
+      }
+      // Neither do the label route's body and the link routes' body.
+      for (const corpo of [CORPO_DA_ETIQUETA, CORPO_DAS_ROTAS_DE_VINCULO]) {
+        expect(contar(ler(corpo), 'trocarCodigoAutorizacao('), corpo).toBe(0);
+        expect(contar(ler(corpo), 'trocarRefreshToken('), corpo).toBe(0);
+      }
+    },
+  );
 
-  it('★ the ten route files are thin (no context, no client, no raw fetch); the seven other bodies call neither the context nor the run, and the label route’s body calls each once', () => {
-    const rotas = ROTAS.map(([arquivo]) => arquivo).filter((a) => a.startsWith('app/'));
-    expect(rotas).toHaveLength(10);
-    expect(rotas).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
-    expect(rotas).toContain(ROTA_ETIQUETA);
-    for (const arquivo of rotas) {
-      expect(ler(arquivo), arquivo).not.toMatch(
-        /loadAmazonContext|criarClienteSpApi|criarClienteEscritaSpApi|executarAgendamentoAmazon|fetch\(/,
+  it(
+    '★ the twelve route files are thin (no context, no client, no raw fetch); the seven other bodies call neither the context nor the run, the label route’s body calls each once, and the link routes’ body the context once and never the run or a client',
+    { timeout: 30_000 },
+    () => {
+      const rotas = ROTAS.map(([arquivo]) => arquivo).filter((a) => a.startsWith('app/'));
+      expect(rotas).toHaveLength(12);
+      expect(rotas).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
+      expect(rotas).toContain(ROTA_ETIQUETA);
+      expect(rotas).toEqual(expect.arrayContaining([...ROTAS_DE_VINCULO]));
+      for (const arquivo of rotas) {
+        expect(ler(arquivo), arquivo).not.toMatch(
+          /loadAmazonContext|criarClienteSpApi|criarClienteEscritaSpApi|executarAgendamentoAmazon|fetch\(/,
+        );
+      }
+      for (const corpo of CORPOS_SEM_CONTEXTO) {
+        expect(contar(ler(corpo), 'loadAmazonContext('), corpo).toBe(0);
+        expect(contar(ler(corpo), 'executarAgendamentoAmazon('), corpo).toBe(0);
+      }
+      expect(contar(ler(CORPO_DA_ETIQUETA), 'loadAmazonContext(')).toBe(1);
+      expect(contar(ler(CORPO_DA_ETIQUETA), 'executarAgendamentoAmazon(')).toBe(1);
+      // The link routes' body: ONE context load per request, both routes' ladders through it.
+      const vinculo = ler(CORPO_DAS_ROTAS_DE_VINCULO);
+      expect(contar(vinculo, 'loadAmazonContext(')).toBe(1);
+      expect(contar(vinculo, 'executarAgendamentoAmazon(')).toBe(0);
+      expect(vinculo).not.toMatch(
+        /criarClienteSpApi|criarClienteEscritaSpApi|executarEscritaAmazon|executarLoteEscritaAmazon|fetch\(/,
       );
-    }
-    for (const corpo of CORPOS_SEM_CONTEXTO) {
-      expect(contar(ler(corpo), 'loadAmazonContext('), corpo).toBe(0);
-      expect(contar(ler(corpo), 'executarAgendamentoAmazon('), corpo).toBe(0);
-    }
-    expect(contar(ler(CORPO_DA_ETIQUETA), 'loadAmazonContext(')).toBe(1);
-    expect(contar(ler(CORPO_DA_ETIQUETA), 'executarAgendamentoAmazon(')).toBe(1);
-  });
+    },
+  );
 
   it('the push receiver (route and body, and since step 12a the jobs producer and payload its feed wake-up goes through) makes ZERO Amazon calls of any kind', () => {
     for (const arquivo of [
@@ -317,6 +352,39 @@ describe('the label route’s worst case fits the backend ceiling', () => {
     // pair on purpose, and the web client's own deadline must then be looked at.
     expect([piorCasoDaEtiquetaMs, tetoS]).toEqual([240_000, 300]);
   });
+});
+
+/**
+ * The two link routes (step 9, PR 9-a) run inside ONE request on this backend too: the
+ * conta's live listing is read before the link is created, so a request the PLATFORM cuts
+ * answers a 504 with the create's outcome unknown (a repeat answers `existente`).
+ *
+ * Read off the package's own deadlines: a stale token's refresh at the first request, then
+ * the search under the reads' forced-refresh-once rule, then, on a search miss, the listing
+ * read under its own. Firestore and at most two Cloud Tasks enqueues (the stock task, the
+ * re-import) are the margin's: every effect is idempotent, so no enqueue budget is pinned.
+ */
+describe('the link routes’ worst case fits the backend ceiling', () => {
+  const piorCasoDoVinculoMs =
+    PRAZO_AMAZON_MS.lwa + // the stale token's refresh, at the first request
+    PRAZO_AMAZON_MS.leitura + // searchListingsItems
+    PRAZO_AMAZON_MS.lwa + // its forced refresh
+    PRAZO_AMAZON_MS.leitura + // the search again
+    PRAZO_AMAZON_MS.leitura + // getListingsItem, on a search miss
+    PRAZO_AMAZON_MS.lwa + // its forced refresh
+    PRAZO_AMAZON_MS.leitura; // the listing read again
+
+  it(
+    '★ worst case + 30 s ≤ the smallest ceiling, anchored at [140 000 ms, 300 s]',
+    { timeout: 30_000 },
+    () => {
+      const tetoS = tetoDoBackendS();
+      expect(piorCasoDoVinculoMs + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
+      // ÂNCORA: a new call on this path, a longer deadline or a lower pin moves this
+      // pair on purpose, and the web client's own deadline must then be looked at.
+      expect([piorCasoDoVinculoMs, tetoS]).toEqual([140_000, 300]);
+    },
+  );
 });
 
 /**

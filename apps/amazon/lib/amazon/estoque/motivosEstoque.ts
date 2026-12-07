@@ -37,12 +37,15 @@
  * ## The refusals a person must fix
  *
  * {@link RECUSAS_HUMANAS_ESTOQUE_AMAZON}: an ambiguous link, a link whose
- * produto is gone, a child link carrying its parent's SKU or ASIN, a unit with
- * variations, and a parent pointer that cannot be checked. Each leaves a
- * listing selling at its last quantity until someone fixes the data, so a run
- * that counts one raises the conta's `estoque-vinculos-recusados` aviso.
- * `envio-desligado` is NOT one: it is the operator's own choice for that
- * listing.
+ * produto is gone, a child link carrying its parent's SKU or ASIN, and a parent
+ * pointer that cannot be checked. Each leaves a listing selling at its last
+ * quantity until someone fixes the data, so a run that counts one raises the
+ * conta's `estoque-vinculos-recusados` aviso. Two link refusals are NOT among
+ * them: `envio-desligado`, the operator's own choice for that listing, and
+ * `unidade-com-variacoes` (Amazon step 9, D18): a family's parent link sells
+ * nothing of its own and is kept on purpose, and the link routes refuse such a
+ * unit before a new link exists. It is still refused and counted under its own
+ * key; it only stays off the aviso and logs at INFO.
  *
  * ## Tokens
  *
@@ -173,7 +176,6 @@ const RECUSAS_HUMANAS = [
   MOTIVO_ESTOQUE_AMAZON.vinculoAmbiguo,
   MOTIVO_ESTOQUE_AMAZON.produtoAusente,
   MOTIVO_ESTOQUE_AMAZON.filhoComSkuDoPai,
-  MOTIVO_ESTOQUE_AMAZON.unidadeComVariacoes,
   MOTIVO_ESTOQUE_AMAZON.paiDoVinculoIlegivel,
 ] as const satisfies readonly RecusaVinculoEstoqueAmazon[];
 
