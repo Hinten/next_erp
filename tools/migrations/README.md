@@ -174,15 +174,16 @@ precondition, a document deleted under the walk). A completed walk ends with
 `… tempo da caminhada: 9m12s (306 escritas/s, 96 em voo)`.
 
 **Who uses it (2026-12).** The in-window passes that walk a whole collection
-with one write per document, all formerly 16 per page:
+with one write per document, formerly 16 per page unless the row says otherwise:
 
-| pass                                                               | measured before (16/page)    | expected at 96             |
-| ------------------------------------------------------------------ | ---------------------------- | -------------------------- |
-| `pedido-itens-chaves` (#2303)                                      | 56 min (170,893 writes)      | ≈ 9 min (its runbook)      |
-| `drop-embeddings`                                                  | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)   |
-| `cliente-ultima-modificacao`                                       | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)    |
-| `conversa-cliente-outer-ref`                                       | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind) |
-| `produto-ultima-modificacao`, `telefone-e164`, `outer-ref-formato` | not measured                 | `max(T_dry, W × L / 96)`   |
+| pass                                                               | measured before (16/page)    | expected at 96              |
+| ------------------------------------------------------------------ | ---------------------------- | --------------------------- |
+| `pedido-itens-chaves` (#2303)                                      | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
+| `drop-embeddings`                                                  | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
+| `cliente-ultima-modificacao`                                       | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
+| `conversa-cliente-outer-ref`                                       | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
+| `nfe-totais` (was 400-op batches)                                  | not measured                 | ≈ 9–27 min (the reads bind) |
+| `produto-ultima-modificacao`, `telefone-e164`, `outer-ref-formato` | not measured                 | `max(T_dry, W × L / 96)`    |
 
 Each runbook carries its formula: from a run at the old shape,
 `L = 16 × (T_old − T_dry) / W`, and the new time is `max(T_dry, W × L / escritas)`
