@@ -71,9 +71,9 @@ Once a channel is registered here, the produtos table's one click sends that
 produto's price to it alongside every other registered channel — which is what
 the legacy did and what #804 asks to restore.
 
-⚠️ `incluirNaoPublicados` is a Mercado Livre rung. Shopee's and Amazon's
-providers ignore it (pinned both ways in their tests): their routes have no such
-rung, and refusing to price a live listing because the ERP hides the produto is
+⚠️ `incluirNaoPublicados` is a Mercado Livre rung. Shopee's, Amazon's and Loja
+Integrada's providers ignore it (pinned both ways in their tests): their routes
+have no such rung, and refusing to price a live listing because the ERP hides the produto is
 the direction #1072 / #1087 removed. The dialog's checkbox says which channel it
 governs.
 
@@ -143,3 +143,33 @@ named exceptions. Once reachable:
 - **The conta-level run** (`POST …/atualizar-precos`, its status and its
   cancel) is NOT this flow: it lives on the conta's own page
   (`/canais/amazon/[id]`), which starts it, follows it and cancels it.
+
+## Loja Integrada (master plan step 13)
+
+`providers/lojaIntegrada.ts` is registered rows-first too, so it is
+**unreachable** until the channel's own step-22 caps flip:
+`registriesAlinhadas.test.ts` pins (preco, Loja Integrada) as another named
+exception. Once reachable:
+
+- **It queues, it does not send.** The route enqueues one price send task per
+  linked child; each run derives the price when it runs, reads the store and
+  writes only a difference. So a queued child is `enfileirado`, never `enviado`,
+  and **`preco` / `precoAnterior` are always `null`**. It can wait behind other
+  price sends, and the route's sentence says so. The request and the answer live
+  in `@delfrance/schemas` (`precoManualLojaIntegrada.ts`).
+- **Its rows are CHILDREN**, not family anchors, keyed by the store product id. A
+  selected child is its own target: there is no hop to its parent, and its
+  siblings are not touched.
+- **`baixarPreco` is always sent**, `true` or `false`, as the dialog left it;
+  `incluirNaoPublicados` never is (the route's body is strict, and the send run
+  does not look at `publicado`).
+- **The slices, the failure ladder and the row mapping** are the stock push's
+  (`lib/loja-integrada/envioManual.ts`): requests of at most
+  `MAX_PRODUTOS_ENVIO_PRECO_LI` distinct ids, at most ONE of them per run that may
+  queue anything, and an outcome nobody can confirm is `falha` with a suffix that
+  calls a repeat safe, which it is here: the task names collide inside the
+  minute, and a later run re-reads everything. From `/produtos` a run is always
+  one slice.
+- **The conta-level run**, "Atualizar preços na loja", is NOT this flow: it lives
+  on the conta's own page (`/canais/loja-integrada/[id]`), behind the same caps
+  verdict (`suportePrecoDoCanal`), so it appears with the step-22 flip.

@@ -54,7 +54,12 @@ export type PricePushDeps = PushDeps;
 
 export interface PricePushInput {
   integracao: PricePushIntegracao;
-  /** Family anchors or variation children — every registered channel's backend resolves a child one `paiId` hop to its anchor, and its rows name the ANCHOR. */
+  /**
+   * Family anchors or variation children. Every registered channel's backend
+   * resolves a child one `paiId` hop to its anchor, and its rows name the ANCHOR
+   * — except Loja Integrada's, where a child is its own listing: a selected child
+   * is its own target, and the rows name the CHILD.
+   */
   produtoIds: readonly string[];
   /** Names for the report, so a skip row can still say which produto it was. */
   nomePorProdutoId: ReadonlyMap<string, string>;
@@ -73,6 +78,9 @@ export interface PricePushInput {
    * not a statement about the anúncio, and refusing on it left ML advertising a
    * stale price on a live listing. Unticked, those produtos come back as
    * `NAO_PUBLICADO` skip rows.
+   *
+   * A Mercado Livre rung: Shopee's, Amazon's and Loja Integrada's providers
+   * ignore it.
    */
   incluirNaoPublicados: boolean;
   deps: PricePushDeps;
