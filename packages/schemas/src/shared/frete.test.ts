@@ -359,7 +359,7 @@ describe('FREIGHT_TIPO_CAPS', () => {
       (t) => FREIGHT_TIPO_CAPS[t].marketplaceOwned,
     );
     expect([...marketplaceOwned].sort()).toEqual(
-      ['mercadoLivre', 'amz', 'magalu', 'shopee'].sort(),
+      ['mercadoLivre', 'amz', 'magalu', 'shopee', 'tiktok'].sort(),
     );
   });
 
@@ -411,6 +411,7 @@ describe('FREIGHT_TIPO_CAPS', () => {
       magalu: false,
       retiradaNaLoja: true,
       shopee: false,
+      tiktok: false,
       motoboy: true,
       fob: true,
       outros: true,

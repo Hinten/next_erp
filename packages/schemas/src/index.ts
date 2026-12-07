@@ -2138,3 +2138,4 @@ export {
   type TipoFaixaPrecoAmazon,
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
+export * from './tiktokCsv';

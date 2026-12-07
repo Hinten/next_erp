@@ -207,10 +207,6 @@ export async function resolverProdutoPorSku(
    * The kit guard + the family hop: which produto a matched ROOT means —
    * {@link unidadeVendavelDaRaiz}, the ONE exported rule.
    *
-   * ⚠️ It is only ever handed the result of a `paiId == null` query, which is
-   * what lets `probeSkuUnico` leave `paiId` out of the projected `familia`.
-   * A rung that resolves anything else must project it and bring a test.
-   *
    * It returns the id only — the `via` belongs to the RUNG, and the two rungs
    * below reach here having proved different things.
    */
@@ -332,6 +328,28 @@ type SkuProbe =
   | { kind: 'none' }
   | { kind: 'many'; ids: string[] };
 
+/** Exact seller SKU across the catalogue, for channels with no listing links. */
+export async function resolverProdutoPorSkuExato(
+  db: Firestore,
+  sku: string,
+): Promise<ResolvedProdutoPorSku> {
+  const match = await probeSkuUnico(produtoCollection.ref(db, {}).where('sku', '==', sku));
+  if (match.kind === 'many') return { produtoId: null, via: 'ambiguous-sku' };
+  if (match.kind === 'none') return { produtoId: null, via: 'unresolved' };
+  const paiId = match.familia.paiId;
+  if (paiId != null) {
+    if (match.ehKit) {
+      const pai = (await produtoCollection.docRef(db, {}, paiId).get()).data();
+      if (pai?.ehKit === true && pai.filhoUnicoId === match.produtoId) {
+        return { produtoId: paiId, via: 'sku-pai-do-membro' };
+      }
+    }
+    return { produtoId: match.produtoId, via: 'sku-any' };
+  }
+  const produtoId = unidadeVendavelDaRaiz(match);
+  return { produtoId, via: produtoId === match.produtoId ? 'sku-root' : 'sku-membro-unico' };
+}
+
 /**
  * Run one SKU rung under `limit(2)`. The second document is never a candidate,
  * it is the AMBIGUITY SIGNAL: sibling and root SKUs are legally non-unique here
@@ -373,15 +391,8 @@ async function probeSkuUnico(query: FirebaseFirestore.Query): Promise<SkuProbe> 
       ehKit: raw.ehKit === true,
       familia: {
         id: doc.id,
-        // ⚠️ `paiId` is deliberately NOT projected. `unidadeVendavel`'s drift
-        // guard reads it, and that guard cannot fire here: BOTH rungs that
-        // consume `familia` — `sku-root` and `sku-pai-do-membro` — filter
-        // `.where('paiId', '==', null)`, so the value is null by construction.
-        // (`ehFamiliaDeUm` reads it too, and reaches the same `undefined`.)
-        // Projecting it would look like coverage while being unreachable —
-        // exactly the kind of comment-shaped guarantee this repo pays for. A
-        // future rung that resolves must project it and bring a test that fails
-        // without it.
+        // The catalogue-wide exact match can return a child as well as a root.
+        paiId: raw.paiId as string | null | undefined,
         filhoUnicoId: raw.filhoUnicoId as string | null | undefined,
       },
     };

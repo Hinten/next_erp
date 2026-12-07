@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
 
-import { resolverProdutoPorSku, unidadeVendavelDaRaiz } from './resolveProdutoPorSku';
+import {
+  resolverProdutoPorSku,
+  resolverProdutoPorSkuExato,
+  unidadeVendavelDaRaiz,
+} from './resolveProdutoPorSku';
 
 /* -------------------------------------------------------------------------- */
 /*                               fake Firestore                               */
@@ -90,6 +94,22 @@ const ML = 'mercado-livre';
 
 beforeEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('resolverProdutoPorSkuExato', () => {
+  it('finds the sale unit by exact SKU and refuses a duplicate across families', async () => {
+    const db = new FakeDb();
+    db.seed('unico', { sku: '001-UN', paiId: null, filhoUnicoId: 'membro' });
+    expect(await resolverProdutoPorSkuExato(asDb(db), '001-UN')).toMatchObject({
+      produtoId: 'membro',
+    });
+    expect(await resolverProdutoPorSkuExato(asDb(db), '1-UN')).toMatchObject({ via: 'unresolved' });
+    db.seed('colisao', { sku: '001-UN', paiId: 'outro' });
+    expect(await resolverProdutoPorSkuExato(asDb(db), '001-UN')).toEqual({
+      produtoId: null,
+      via: 'ambiguous-sku',
+    });
+  });
 });
 
 /* -------------------------------------------------------------------------- */
