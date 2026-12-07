@@ -80,13 +80,16 @@ import {
 } from '../pedidos/vinculoProdutoAmazon';
 import { FLUXO_LISTING_AMAZON, type FluxoListingAmazon } from './fluxoListing';
 import {
+  CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON,
+  lerFilhosDaUnidadeListingAmazon,
+} from './selecaoManual';
+import {
   type AlvoDoPaiListingAmazon,
   CAMPOS_DONO_LISTING_AMAZON,
   CAMPOS_PAI_DO_VINCULO_LISTING_AMAZON,
   CAMPOS_UNIDADE_VINCULO_LISTING_AMAZON,
   CAMPOS_VINCULO_LISTING_AMAZON,
   type EntradaVinculoListingAmazon,
-  LIMITE_FILHOS_UNIDADE_LISTING_AMAZON,
   type LinkDoSkuListingAmazon,
   type UnidadeDoVinculoListingAmazon,
   ponteiroPaiDoVinculoListingAmazon,
@@ -226,13 +229,11 @@ export function projetarCamposListingAmazon(
 }
 
 /**
- * The children seek's fields, in the declared composite's order: the equality
- * on the parent, then the order the index is sorted by.
+ * The children seek's fields and the seek itself (module header, read 3) live in
+ * `selecaoManual.ts` since Amazon step 9, spelled once for every reader; they are
+ * re-exported here under the same names, so this module's readers stay unedited.
  */
-export const CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON = [
-  'paiId',
-  'nome',
-] as const satisfies ReadonlyArray<keyof typeof produtoSchema.shape>;
+export { CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON, lerFilhosDaUnidadeListingAmazon };
 
 /* -------------------------------- the shapes -------------------------------- */
 
@@ -255,31 +256,6 @@ export interface LeituraVinculoListingAmazon {
 const SEM_UNIDADE: UnidadeDoVinculoListingAmazon = { raw: {}, filhosIds: [] };
 
 /* -------------------------------- the reads -------------------------------- */
-
-/**
- * The ids of the unit's children (module header, read 3): `produtos where
- * paiId == <unidadeId> orderBy nome limit LIMITE_FILHOS_UNIDADE_LISTING_AMAZON`,
- * the keys alone (`select()`), on the declared `produtos (paiId ASC, nome ASC)`
- * composite. Two tell none, one and more apart, which is all refusal 4 asks.
- *
- * ⚠️ The order the index serves also filters: a child stored WITHOUT `nome` is
- * not returned. The produto schema requires `nome` on every document, so such
- * a child exists only outside the schema; it would leave its parent apt.
- */
-export async function lerFilhosDaUnidadeListingAmazon(
-  db: Firestore,
-  unidadeId: string,
-): Promise<string[]> {
-  const [campoPai, campoOrdem] = CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON;
-  const snap = await produtoCollection
-    .ref(db, {})
-    .where(campoPai, '==', unidadeId)
-    .orderBy(campoOrdem)
-    .limit(LIMITE_FILHOS_UNIDADE_LISTING_AMAZON)
-    .select()
-    .get();
-  return snap.docs.map((d) => d.id);
-}
 
 /**
  * What each READABLE parent pointer of `links` names (module header, read 3),

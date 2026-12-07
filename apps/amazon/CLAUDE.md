@@ -18,7 +18,7 @@ API-only App Hosting backend for the Amazon (SP-API) marketplace channel, port 3
   suffixes and only lets them build raw Firestore refs.
 - `next` is an exact literal in `package.json`, never `catalog:` or a range.
 
-## Routes (steps 2, 3, 12, 13, 14 and 15)
+## Routes (steps 2, 3, 9, 12, 13, 14 and 15)
 
 | Method | Path | Permission | Read switch | Answers |
 | --- | --- | --- | --- | --- |
@@ -33,13 +33,15 @@ API-only App Hosting backend for the Amazon (SP-API) marketplace channel, port 3
 | GET | `/api/marketplace/amazon/atualizar-precos/status?integracaoId=` | `PERM.integracao.write` | as `enviar-estoque` | 200 `resumoExecucaoPrecoAmazonSchema` (the run, each batch's end or `pendente` / `sem-desfecho`, `parada`, the price feed in flight) · 404 `AMAZON_PRECO_EXECUCAO_NAO_ENCONTRADA` (no run) · 400 / 404 conta as `enviar-precos` (no tabela rule) |
 | POST | `/api/marketplace/amazon/atualizar-precos/cancelar` | `PERM.integracao.write` | as `enviar-estoque` | body `{ integracaoId }`, strict · 200 `{ execucaoId, fase }` (`cancelada`: a live run, or an ended one with work in flight; else unchanged) · 404 as the status |
 | POST | `/api/marketplace/amazon/etiqueta` (step 15, PR 15-d) | `PERM.frete.read`; a FIRST schedule also needs `PERM.frete.write` | 503 `AMAZON_CHAMADAS_DESLIGADAS`, no Firestore read | body `{ pedidoId }`, strict (`pedidoId` = the ERP pedido document id) · 200 the label's bytes: `Content-Type` exactly `text/plain`, an attachment named `amazon-<orderId>.zpl` · 400 `AMAZON_ETIQUETA_CORPO_INVALIDO` (field paths) · 403 `AMAZON_ETIQUETA_SEM_PERMISSAO` · 404 `AMAZON_ETIQUETA_PEDIDO_NAO_ENCONTRADO` · 409 `AMAZON_ETIQUETA_NAO_ELEGIVEL` / `AMAZON_ETIQUETA_AGUARDANDO_NFE` / `AMAZON_ETIQUETA_RECUSADA` + `motivo` · 502 `AMAZON_ETIQUETA_INDISPONIVEL` · 503 `AMAZON_ETIQUETA_AMAZON_INDISPONIVEL` / `AMAZON_ETIQUETA_CONTA_INDISPONIVEL` / `AMAZON_ETIQUETA_DESLIGADA` · the LWA pair missing or a Firestore failure PROPAGATES (500, one ERROR line) |
+| POST | `/api/marketplace/amazon/vincular` (step 9, PR 9-a) | `PERM.produto.write` + `PERM.integracao.write` (both bits) | 503 `AMAZON_CHAMADAS_DESLIGADAS`, no Firestore read | body `{ integracaoId, sku, produtoId, confirmarPacote? }`, strict (the SKU 1–80 UTF-16 units, its exact bytes, no edge whitespace) · 200 `respostaVinculoAmazonSchema` (`vinculo` `criado` / `existente`, `produtoId` = the sellable unit holding the link, `estoque` = the link's ONE stock task, `reimportacao: null`) · 400 `AMAZON_VINCULO_CORPO_INVALIDO` (field paths) · 404 `AMAZON_VINCULO_NAO_ENCONTRADO` + `motivo` · 409 `AMAZON_VINCULO_RECUSADO` + `motivo` (`ja-vinculado` also names the other unit's `produtoId`) / `AMAZON_VINCULO_CONFIRMAR_PACOTE` (re-post with `confirmarPacote: true`) · 503 `AMAZON_VINCULO_AMAZON_INDISPONIVEL` / `AMAZON_VINCULO_CONTA_INDISPONIVEL` · a coded answer links nothing; the ladder is `vinculos/vinculoManual.ts`'s header · a region failure, the LWA pair missing or any other failure PROPAGATES (500; the first two with one ERROR line; after the create, a repeat answers `existente`) |
+| POST | `/api/marketplace/amazon/vincular-pedido` (step 9, PR 9-a) | `PERM.produto.write` + `PERM.pedido.write` (both bits) | as `vincular` | body `{ pedidoId, orderItemId, produtoId, confirmarPacote? }`, strict, NO `sku` (the stored line's exact bytes are linked) · 200 as `vincular`, plus the order's ONE re-import: `reimportacao` `enfileirada` / `adiada` (the enqueue failed; its failure document is persisted for the sweep) / `congelado` (an operator-edited pedido: linked, never re-imported) · 404 also `pedido` / `item`; 409 also `pedido-nao-amazon` / `item-ja-vinculado` / `item-sem-sku` · otherwise as `vincular` |
 
 Every answer carries `Cache-Control: no-store` and `Referrer-Policy: no-referrer`
 (`lib/amazon/core/respond.ts`, `proxy.ts`, and site-wide in `next.config.ts`).
 The callback's fifteen ordered steps live in `lib/amazon/conta/conectar.ts`; the
 route is thin. `proxy.ts` allows `GET, POST, OPTIONS`, and on an answer to an allowed origin
 exposes `Content-Disposition` (the label's file name). Each route family's codes are its own
-closed set, never a widening of `CODIGO_ERRO_AMAZON`, unique across all FIVE, plus the read
+closed set, never a widening of `CODIGO_ERRO_AMAZON`, unique across all SIX, plus the read
 switch's reused code: the re-drive's `CODIGO_ERRO_NFE_AMAZON` (`@delfrance/schemas`; `apps/web`
 keeps an exhaustive copy `Record` and a literal pin over it; its caller is the pedido screen's
 button, `apps/web/app/(app)/pedidos/_components/ReenviarNfeAmazonAction.tsx`, whose hold
@@ -49,11 +51,14 @@ button, `apps/web/app/(app)/pedidos/_components/ReenviarNfeAmazonAction.tsx`, wh
 does not know yet; its one caller, the Amazon label provider
 `apps/web/lib/checkout/etiqueta/providers/amazon.ts`, the checkout print and the `/pedidos` row
 action, needs this backend deployed first); the manual stock push's `CODIGO_ERRO_ESTOQUE_AMAZON`
-(`packages/schemas/src/estoqueAmazon.ts`); and the price routes' `CODIGO_ERRO_PRECO_AMAZON`
+(`packages/schemas/src/estoqueAmazon.ts`); the price routes' `CODIGO_ERRO_PRECO_AMAZON`
 (`packages/schemas/src/precoAmazon.ts`; one status each, `preco/envioManualPreco.ts`'s
-`STATUS_DO_CODIGO_PRECO_AMAZON`). The
-last two's callers: `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the
-price run's `AtualizacaoPrecosAmazon`.
+`STATUS_DO_CODIGO_PRECO_AMAZON`); and the link routes' `CODIGO_ERRO_VINCULO_AMAZON`
+(`packages/schemas/src/vinculoAmazon.ts`, whose test pins the six apart; one status each,
+`vinculos/vinculoManual.ts`'s `STATUS_DO_CODIGO`; `motivo` and `produtoId` plain strings, as
+the label route's; no `apps/web` caller yet). The stock and price sets' callers:
+`apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the price run's
+`AtualizacaoPrecosAmazon`.
 
 ## Receiver (step 3)
 
@@ -82,7 +87,9 @@ price run's `AtualizacaoPrecosAmazon`.
   client, the write ENGINE (`core/escrita.ts`), `node:crypto`, anything under `agendamento/`, nor
   `PROIBIDOS_NO_APP_HOSTING` (the feed, stock, listings and price wiring). Reachable on purpose
   are only their producers and payloads, the shared manual selection, the price run's claim and
-  its one write (never its page) and the routes' own bodies, each pinned in `estrutura.test.ts`.
+  its one write (never its page), the routes' own bodies and, from the link routes' body (step
+  9), the ONE listings caller (its two reads, never a patch helper) and the stock flow's pure
+  listing gate, each pinned in `estrutura.test.ts`.
 - ⚠️ **The label route is the ONE App Hosting entry allowed to reach the engine** (step 15;
   `ARQUIVO_ROTA_ETIQUETA` in `estrutura.test.ts`), because the label must be in the request's
   answer. It has its OWN walk and its OWN list (`PROIBIDOS_NA_ROTA_ETIQUETA`: not the seam, the
@@ -662,6 +669,7 @@ price run's `AtualizacaoPrecosAmazon`.
 | Manual stock and price pushes (PRs 12-g, 13-g) | 0 | NO Firestore write: ONE NAMED task per SKU (a patch task, a `preco-sku`; `origem: 'manual'`, named by the request's own reference and the SKU), so a retried batch of the same request dedupes; a re-send is a new reference, so new names, and the duplicates are harmless (each task recomputes the current value) |
 | Anchor add (step 9b) | 0 | the core's `adicionarConta` (`arrayUnion`) on the holder, then a child's root; a holder with no document ⇒ nothing written |
 | Anchor remove (step 9b) | 1 | the core's ONE guarded transaction; its closure reads the anchor, then the conta's `tipo`, then the partition (a root: its family, ≤ 50 children, more ⇒ keep) |
+| Link create (step 9, PR 9-a) | 0; 3 across produtos | the link routes' ONE `create`, at `produtos/<unit>/prodAmazon/<id>`, the id the sha256 hex of the conta id and the exact SKU (`idVinculoAmazon`); only ALREADY_EXISTS answers `existente`. Two produtos linked to one SKU at once: both creates land, and the shared lookup reads two donos ⇒ `vinculo-ambiguo` (stock and price refuse, the aviso is raised, the next click answers 409). Its stock task is a named stock-queue enqueue above (`origem: 'manual'`, a fresh reference); a failed re-import enqueue is the poll failure persist above |
 
 This app adds **ONE** multi-document atomic-write site: the order import's batch
 (`pedidos/escritaPedido.ts`), each write under its own precondition. It opens **no** transaction

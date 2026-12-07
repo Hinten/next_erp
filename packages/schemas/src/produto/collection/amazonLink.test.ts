@@ -16,7 +16,9 @@ import {
   amazonIssueWireSchema,
   envioGuardadoListingAmazonSchema,
   envioPrecoAmazonSchema,
+  ponteiroPaiDoVinculoAmazon,
 } from './amazonLink';
+import * as barrel from '../../index';
 import { z } from 'zod';
 import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
 import { faixaPrecoAmazonSchema } from '../../precoAmazon';
@@ -834,5 +836,46 @@ describe('★ step 9b: CAMPOS_VINCULO_ANCORA_AMAZON — exactly the fields the t
     const [, link] = CONTAM[0] ?? ['', {}];
     expect(vinculoAmazonConta(projetar(link, ['contaAmazonOuterRef']))).toBe(false);
     expect(contaDoLinkAmazon(projetar(link, ['sku']))).toBeNull();
+  });
+});
+
+describe('★ ponteiroPaiDoVinculoAmazon (the link parent pointer, Amazon step 9)', () => {
+  const CAMINHO = {
+    tipo: 'caminho',
+    caminho: 'produtos/p1/prodAmazon/l1',
+    produtoId: 'p1',
+    linkId: 'l1',
+  };
+
+  it('both stored forms of one pointer read as ONE bare path', () => {
+    expect(ponteiroPaiDoVinculoAmazon('documents/produtos/p1/prodAmazon/l1')).toEqual(CAMINHO);
+    expect(ponteiroPaiDoVinculoAmazon('produtos/p1/prodAmazon/l1')).toEqual(CAMINHO);
+  });
+
+  it('no value is NO pointer: null and undefined', () => {
+    expect(ponteiroPaiDoVinculoAmazon(null)).toEqual({ tipo: 'ausente' });
+    expect(ponteiroPaiDoVinculoAmazon(undefined)).toEqual({ tipo: 'ausente' });
+  });
+
+  it.each<[string, unknown]>([
+    ['another subcollection (prodAmazonX)', 'produtos/p1/prodAmazonX/l1'],
+    ['a trailing /', 'produtos/p1/prodAmazon/l1/'],
+    ['a leading /', '/produtos/p1/prodAmazon/l1'],
+    ['documents/ alone', 'documents/'],
+    ['the empty string', ''],
+    ['a missing segment', 'produtos/p1/prodAmazon'],
+    ['a produto id of .', 'produtos/./prodAmazon/l1'],
+    ['a link id of ..', 'produtos/p1/prodAmazon/..'],
+    ['a case-folded collection', 'Produtos/p1/prodAmazon/l1'],
+    ['a padded value', ' produtos/p1/prodAmazon/l1'],
+    ['the produto path alone', 'produtos/p1'],
+    ['a non-string', 42],
+    ['an object', { path: 'produtos/p1/prodAmazon/l1' }],
+  ])('NEAR-MISS: %s ⇒ unreadable', (_nome, valor) => {
+    expect(ponteiroPaiDoVinculoAmazon(valor)).toEqual({ tipo: 'ilegivel' });
+  });
+
+  it('is exported from the package barrel', () => {
+    expect(barrel.ponteiroPaiDoVinculoAmazon).toBe(ponteiroPaiDoVinculoAmazon);
   });
 });

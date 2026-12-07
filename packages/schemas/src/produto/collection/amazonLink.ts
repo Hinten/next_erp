@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
 import { faixaPrecoAmazonSchema } from '../../precoAmazon';
-import { contaIdFromRef, outerRefSchema } from '../../shared/outerRef';
+import { contaIdFromRef, naoDocId, outerRefSchema } from '../../shared/outerRef';
 import { millisSinceEpoch } from '../../shared/datetime';
 
 /**
@@ -359,3 +359,59 @@ export const CAMPOS_VINCULO_ANCORA_AMAZON = [
   'contaAmazonOuterRef',
   'sku',
 ] as const satisfies ReadonlyArray<keyof typeof produtoAmazonLinkSchema.shape>;
+
+/* -------------------------------------------------------------------------- */
+/*                    A link's parent pointer (Amazon step 9)                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A link's parent pointer (`produtoAmazonPaiOuterRef`), read by
+ * {@link ponteiroPaiDoVinculoAmazon}: no pointer, an unreadable one, or the path of the link
+ * doc it names.
+ */
+export type PonteiroPaiVinculoAmazon =
+  | { readonly tipo: 'ausente' }
+  | { readonly tipo: 'ilegivel' }
+  | {
+      readonly tipo: 'caminho';
+      /** The bare path `produtos/<produtoId>/prodAmazon/<linkId>`: one key for both forms. */
+      readonly caminho: string;
+      readonly produtoId: string;
+      readonly linkId: string;
+    };
+
+/** A pointer's path, in either stored form. */
+const CAMINHO_PAI = /^(?:documents\/)?produtos\/([^/]+)\/prodAmazon\/([^/]+)$/;
+
+const AUSENTE: PonteiroPaiVinculoAmazon = { tipo: 'ausente' };
+const ILEGIVEL: PonteiroPaiVinculoAmazon = { tipo: 'ilegivel' };
+
+/**
+ * A link's `produtoAmazonPaiOuterRef`, read: `null` or no value is NO pointer; a string in
+ * either stored form (`documents/produtos/<id>/prodAmazon/<id>` or
+ * `produtos/<id>/prodAmazon/<id>`, exact: no trim, no case fold) is its bare path; anything
+ * else is unreadable. ONE reader for every surface that checks a pointer: the backends' link
+ * verdict (`apps/amazon`, which refuses a pointer it cannot check) and the produto screen's
+ * unlink, which refuses to delete a link another link's pointer names. The field is not
+ * declared on {@link produtoAmazonLinkSchema} (it passes through), and new links never carry
+ * one.
+ *
+ * Total and non-throwing. Equal (one path): both stored forms of the same pointer. Distinct
+ * (unreadable): a leading or trailing `/`, `prodAmazonX` for the subcollection, a missing
+ * segment, `documents/` alone, a segment that is not a document id (`.`, `..`), a non-string.
+ */
+export function ponteiroPaiDoVinculoAmazon(valor: unknown): PonteiroPaiVinculoAmazon {
+  if (valor === null || valor === undefined) return AUSENTE;
+  if (typeof valor !== 'string') return ILEGIVEL;
+  const m = CAMINHO_PAI.exec(valor);
+  const produtoId = m?.[1];
+  const linkId = m?.[2];
+  if (produtoId === undefined || linkId === undefined) return ILEGIVEL;
+  if (naoDocId(produtoId) || naoDocId(linkId)) return ILEGIVEL;
+  return {
+    tipo: 'caminho',
+    caminho: `produtos/${produtoId}/prodAmazon/${linkId}`,
+    produtoId,
+    linkId,
+  };
+}

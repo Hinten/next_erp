@@ -62,6 +62,7 @@ import {
   severidadeDoDespachoPrecoAmazon,
   soValidacaoDoDespachoPrecoAmazon,
 } from './processarPreco';
+import { MOTIVO_PRECO_AMAZON, RECUSAS_VINCULO_PRECO_AMAZON } from './motivosPreco';
 import {
   ATRASO_ESPERA_FEED_PRECO_S,
   ATRASO_PAUSA_PRECO_S,
@@ -921,6 +922,26 @@ describe('P3–P6 — the conta’s tabelas, the link, the faixa, the path', () 
       expect(despachos(c)).toHaveLength(1);
     },
   );
+
+  it('★ a unit with variations logs at INFO; NEAR-MISS: an ambiguous link stays WARNING', async () => {
+    const variacoes = cenario();
+    variacoes.fake.seed('produtos/prod-filho', { nome: 'Filho', paiId: PRODUTO });
+    const r = await variacoes.rodar();
+    expect(r).toMatchObject({ acao: 'encerrado', motivo: 'unidade-com-variacoes' });
+    expect(severidadeDoDespachoPrecoAmazon(r)).toBe('INFO');
+
+    const ambiguo = cenario();
+    ambiguo.fake.seed('produtos/prod-outro', { nome: 'Outro' });
+    ambiguo.fake.seed('produtos/prod-outro/prodAmazon/l2', {
+      contaAmazonOuterRef: `documents/integracao/${CONTA}`,
+      sku: SKU,
+    });
+    const a = await ambiguo.rodar();
+    expect(a).toMatchObject({ acao: 'encerrado', motivo: 'vinculo-ambiguo' });
+    expect(severidadeDoDespachoPrecoAmazon(a)).toBe('WARNING');
+    // The refusal stays a link refusal: only its log severity moved.
+    expect(RECUSAS_VINCULO_PRECO_AMAZON.has(MOTIVO_PRECO_AMAZON.unidadeComVariacoes)).toBe(true);
+  });
 
   it('★ a variation child is priced from its PARENT’s map under propagation, never its own; NEAR-MISS: propagatePriceToChildren false ⇒ the child’s own', async () => {
     const PAI = 'prod-pai-preco';

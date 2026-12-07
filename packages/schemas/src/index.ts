@@ -2138,4 +2138,41 @@ export {
   type TipoFaixaPrecoAmazon,
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
+
+// The Amazon listing link's wire contract (step 9): the two link routes' strict bodies, their
+// 200 answer, their own (sixth) closed code set, the motivo slugs and the envelope, and the
+// unbound line's incidente id with its parser. Not a collection: no meta, nothing to register.
+export {
+  CODIGO_ERRO_VINCULO_AMAZON,
+  ESTOQUE_VINCULO_AMAZON,
+  MAX_UNIDADES_SKU_VINCULO_AMAZON,
+  MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON,
+  MOTIVO_RECUSA_VINCULO_AMAZON,
+  PEDIDO_ID_VINCULO_AMAZON_REGEX,
+  REIMPORTACAO_VINCULO_AMAZON,
+  RESULTADO_VINCULO_AMAZON,
+  codigoErroVinculoAmazonSchema,
+  corpoVinculoItemPedidoAmazonSchema,
+  corpoVinculoSkuAmazonSchema,
+  erroVinculoAmazonSchema,
+  estoqueVinculoAmazonSchema,
+  idIncidenteLinhaAmazon,
+  motivoNaoEncontradoVinculoAmazonSchema,
+  motivoRecusaVinculoAmazonSchema,
+  orderItemIdDoIncidenteLinhaAmazon,
+  reimportacaoVinculoAmazonSchema,
+  respostaVinculoAmazonSchema,
+  resultadoVinculoAmazonSchema,
+  skuVinculoAmazonSchema,
+  type CodigoErroVinculoAmazon,
+  type CorpoVinculoItemPedidoAmazon,
+  type CorpoVinculoSkuAmazon,
+  type ErroVinculoAmazon,
+  type EstoqueVinculoAmazon,
+  type MotivoNaoEncontradoVinculoAmazon,
+  type MotivoRecusaVinculoAmazon,
+  type ReimportacaoVinculoAmazon,
+  type RespostaVinculoAmazon,
+  type ResultadoVinculoAmazon,
+} from './vinculoAmazon';
 export * from './tiktokCsv';

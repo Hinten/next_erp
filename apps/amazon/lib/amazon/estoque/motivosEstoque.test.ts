@@ -97,15 +97,28 @@ describe('the outcomes', () => {
 });
 
 describe('★ the refusals a person must fix', () => {
-  it('are exactly the ambiguous link, the gone produto, the child with its parent’s identity, the unit with variations and the unreadable pointer', () => {
+  it('are exactly the ambiguous link, the gone produto, the child with its parent’s identity and the unreadable pointer: four', () => {
     expect([...RECUSAS_HUMANAS_ESTOQUE_AMAZON].sort()).toEqual(
       [
         'vinculo-ambiguo',
         'produto-ausente',
         'filho-com-sku-do-pai',
-        'unidade-com-variacoes',
         'pai-do-vinculo-ilegivel',
       ].sort(),
+    );
+    expect(RECUSAS_HUMANAS_ESTOQUE_AMAZON.size).toBe(4);
+  });
+
+  it('★ a unit with variations is still a link refusal but never avisa; NEAR-MISSES: the ambiguous link and the unreadable pointer stay human', () => {
+    expect(RECUSAS_VINCULO_ESTOQUE_AMAZON.has(MOTIVO_ESTOQUE_AMAZON.unidadeComVariacoes)).toBe(
+      true,
+    );
+    expect(RECUSAS_HUMANAS_ESTOQUE_AMAZON.has(MOTIVO_ESTOQUE_AMAZON.unidadeComVariacoes)).toBe(
+      false,
+    );
+    expect(RECUSAS_HUMANAS_ESTOQUE_AMAZON.has(MOTIVO_ESTOQUE_AMAZON.vinculoAmbiguo)).toBe(true);
+    expect(RECUSAS_HUMANAS_ESTOQUE_AMAZON.has(MOTIVO_ESTOQUE_AMAZON.paiDoVinculoIlegivel)).toBe(
+      true,
     );
   });
 
@@ -115,9 +128,10 @@ describe('★ the refusals a person must fix', () => {
     }
   });
 
-  it('NEAR-MISSES: the operator’s own opt-out, the path, and the listing gate never avisa', () => {
+  it('NEAR-MISSES: the operator’s own opt-out, a unit with variations, the path, and the listing gate never avisa', () => {
     for (const m of [
       MOTIVO_ESTOQUE_AMAZON.envioDesligado,
+      MOTIVO_ESTOQUE_AMAZON.unidadeComVariacoes,
       MOTIVO_ESTOQUE_AMAZON.semCaminho,
       MOTIVO_ESTOQUE_AMAZON.naoListado,
       MOTIVO_ESTOQUE_AMAZON.pai,
