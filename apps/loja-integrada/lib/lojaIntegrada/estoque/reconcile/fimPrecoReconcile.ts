@@ -39,7 +39,8 @@
  * 4). So a DRAINED conta ends with `drenagem` 1 and no gate weighed, and both its rows stay
  * untouched: a bootstrap's drain never raises nor reopens a divergence of a drained conta. An
  * exempt conta is weighed (`drenagem` 0) and decides both rows here like any night. The run's
- * requested conta, which the gate never weighs, resolves an open divergence row.
+ * requested conta, which the gate never weighs, resolves an open divergence row, unless every send
+ * it had was dropped (below).
  *
  * Two rules the operator's routes made necessary (PR 13-g):
  *
@@ -51,7 +52,11 @@
  *    `divergencia-em-massa` row resolves — and, only when the request may lower, an open NaoBaixado
  *    one. `nao-converge` stays undecided. A later finished read raises either again if it still
  *    holds. Never for a run with no request: a nightly's part read can pass the gate on the few
- *    ids it evaluated, and would close a mass divergence it never weighed whole.
+ *    ids it evaluated, and would close a mass divergence it never weighed whole. And a request
+ *    that queued NOTHING answers nothing: when every send it had was dropped (the queue refused
+ *    them, the enqueue valve was closed, the attempts or the slot ran out: `enfileirados` 0 with
+ *    `naoEnfileirados` or `slotEsgotado` above 0), a FINISHED read leaves those same rows as they
+ *    were, so the operator's next try still passes the drain. One queued send is an answer.
  *  - **A drained conta leaves NaoBaixado as it was.** While a drain runs, the lowerings a ticked
  *    request queued may still be waiting: the nightly would count them as refused, and ask the
  *    operator for what is already queued. Accepted cost: a new refused lowering is reported only
@@ -158,6 +163,11 @@ export function casosDoFimPrecoLi(
   const casos: CasoDoFimPrecoLi[] = [];
   const F = CONTADOR_FILA_PRECO_LI;
   const semDrenagem = estado.contador(F.drenagem) === 0;
+  // A request whose sends were ALL dropped answers no row (module header).
+  const pedidoSemEnvio =
+    pedidoDaConta !== null &&
+    estado.contador(F.enfileirados) === 0 &&
+    estado.contador(F.naoEnfileirados) + estado.contador(F.slotEsgotado) > 0;
   const paisConcluido = estado.contador(CONTADOR_PAIS_CONCLUIDO_LI) > 0;
   if (paisConcluido) {
     casos.push({
@@ -173,7 +183,8 @@ export function casosDoFimPrecoLi(
   // The refused lowerings compare the store with the parents phase's targets: both must be whole,
   // and none of them may be waiting in a drain (module header).
   const leituraCompleta = estado.contador(CONTADOR_LEITURA_PRECO_LI.leituraCompleta) > 0;
-  if (paisConcluido && leituraCompleta && semDrenagem) {
+  const baixasSemEnvio = pedidoSemEnvio && pedidoDaConta.permitirBaixar;
+  if (paisConcluido && leituraCompleta && semDrenagem && !baixasSemEnvio) {
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
       produtos: estado.contador(CONTADOR_LEITURA_PRECO_LI.naoBaixados),
@@ -183,14 +194,16 @@ export function casosDoFimPrecoLi(
   }
   // Parado: the queue phase decided the conta whole — no drain skipped it (module header).
   if (paisConcluido && leituraCompleta && estado.contador(F.filaIniciada) > 0 && semDrenagem) {
-    casos.push({
-      tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
-      motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
-      produtos:
-        estado.contador(F.bloqueadoDivergencia) > 0 ? estado.contador(F.candidatosNoPortao) : 0,
-      params: {},
-      amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa),
-    });
+    if (!pedidoSemEnvio) {
+      casos.push({
+        tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
+        motivo: MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa,
+        produtos:
+          estado.contador(F.bloqueadoDivergencia) > 0 ? estado.contador(F.candidatosNoPortao) : 0,
+        params: {},
+        amostra: estado.amostra(MOTIVO_AMOSTRA_PRECO_LI.divergenciaEmMassa),
+      });
+    }
     casos.push({
       tipo: TIPO_AVISO.lojaIntegradaPrecoParado,
       motivo: MOTIVO_PRECO_PARADO_LI.naoConverge,

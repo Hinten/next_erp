@@ -1,7 +1,8 @@
 /**
  * `fimPrecoReconcile.ts`, the two rules the operator's price routes made necessary (master plan
  * step 13, PR 13-g): a run's own "Atualizar preços" request answers the rows that asked for it even
- * after an unfinished store read, and a drained conta leaves the refused-lowering row as it was.
+ * after an unfinished store read (never when every send it had was dropped), and a drained conta
+ * leaves the refused-lowering row as it was.
  * Every near-miss compares the open row whole. Against `testing/fakeDb.ts` and the real aviso
  * writer; invented ids.
  */
@@ -143,6 +144,45 @@ describe('a request answers the rows that asked for it, even after an unfinished
     await fim(db, { contaId: 'C1', permitirBaixar: true });
     expect(db.ler(NAO_BAIXADO)).toMatchObject({ params: { loja: 'Loja A', produtos: 3 } });
     expect(db.ler(NAO_BAIXADO)?.resolvidoEm ?? null).toBeNull();
+  });
+});
+
+describe('a request whose sends were ALL dropped answers no row, its read finished', () => {
+  const COMPLETA = { paisConcluido: 1, leituraCompleta: 1, filaIniciada: 1 };
+  const MARCADO = { contaId: 'C1', permitirBaixar: true };
+  const SEM_MARCAR = { contaId: 'C1', permitirBaixar: false };
+
+  it.each<[string, Record<string, number>]>([
+    ['`naoEnfileirados`', { naoEnfileirados: 5 }],
+    ['`slotEsgotado`', { slotEsgotado: 5 }],
+  ])(
+    'nothing queued and 5 %s: ticked leaves the mass divergence AND the refused lowerings open',
+    async (_c, perdidos) => {
+      const db = mundo({ ...COMPLETA, enfileirados: 0, ...perdidos });
+      await fim(db, MARCADO);
+      expect(resolvidas(db)).toEqual([NAO_CONVERGE]);
+    },
+  );
+
+  it('unticked leaves the mass divergence open alone: the refused lowerings are still its count', async () => {
+    const db = mundo({ ...COMPLETA, enfileirados: 0, naoEnfileirados: 5 });
+    await fim(db, SEM_MARCAR);
+    expect(resolvidas(db)).toEqual([NAO_CONVERGE, NAO_BAIXADO]);
+  });
+
+  it.each<[string, Record<string, number>, Pedido | null]>([
+    ['one send queued and 5 dropped', { enfileirados: 1, naoEnfileirados: 5 }, MARCADO],
+    ['nothing to send: the store already matches', { enfileirados: 0 }, MARCADO],
+    ['the same drops in a run with no request', { enfileirados: 0, naoEnfileirados: 5 }, null],
+    [
+      'the same drops, the request naming ANOTHER conta',
+      { enfileirados: 0, slotEsgotado: 5 },
+      { contaId: 'C2', permitirBaixar: true },
+    ],
+  ])('⚠️ NEAR-MISS: %s ⇒ the three rows resolve', async (_c, contadores, pedido) => {
+    const db = mundo({ ...COMPLETA, ...contadores });
+    await fim(db, pedido);
+    expect(resolvidas(db)).toEqual(LINHAS);
   });
 });
 

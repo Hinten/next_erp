@@ -1078,7 +1078,9 @@ ERP side works with it off.
   `lojaIntegradaPrecoNaoBaixado` only with the lowering box ticked.
 - **What closes that door again** (`../estoque/reconcile/fimPrecoReconcile.ts`). A run let through
   resolves the row that let it through: on a finished read as ever, and, for the run's REQUESTED
-  conta once it queued sends, on an unfinished one too. And a drained night leaves NaoBaixado as it
+  conta once it queued sends, on an unfinished one too. A request whose sends were ALL dropped (a
+  queue refusal, the closed enqueue valve, the attempts or the slot exhausted) answers nothing and
+  leaves the row open, so the next try still passes. And a drained night leaves NaoBaixado as it
   was: the lowerings it would count may be the ones still queued. So one drain takes at most one
   unticked and one ticked pass per conta.
 - **The copy** speaks of this request and of this backend only: never of what the functions

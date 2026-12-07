@@ -636,6 +636,8 @@ slices. The price end:
   read found, and the open row is what lets the next click past the drain check
   (`../../preco/README.md`, section 21). Never for a run with no request: a nightly's part read can
   pass the gate on the few ids it evaluated, and would close a divergence it never weighed whole.
+  And a requested conta whose sends were ALL dropped (`enfileirados` 0, with `naoEnfileirados` or
+  `slotEsgotado` above 0) leaves those same rows as they were after a finished read too.
 
 ### Budget and cost
 
@@ -1202,8 +1204,8 @@ delete it while sends are queued: it is the drain's only signal.
 For THAT conta only: no transit deferral, no mass gate, no drain, no horizon; `atualizacao` tasks
 with the request's `permitirBaixar`. The exact `on`, the canary, the conta's re-read and the
 non-converging holds still apply, and its Parado rows are decided like any conta's (the gate never
-trips for it, so `divergencia-em-massa` resolves — after an unfinished read too, once it queued a
-send: section 14). Every other conta of the run sends `reconcile`
+trips for it, so `divergencia-em-massa` resolves — after an unfinished read only once it queued a
+send, and never when every send it had was dropped: section 14). Every other conta of the run sends `reconcile`
 with `baixar: false`.
 
 ### Failures (root `CLAUDE.md` rule 6)
