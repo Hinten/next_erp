@@ -17,6 +17,9 @@
  *     (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`) ⇒ ONE ERROR, and with the stock valve `off` too, zero
  *     reads. With a price arm able to run, an unreadable cap only keeps stock out of the run (its
  *     ERROR once per run, at the take or where a carried stock arm is dropped).
+ *     A task CARRYING an "Atualizar preços" request (a first slice, PR 13-g) that finds the price
+ *     arm inactive here, or another run in step 4, drops that request with ONE WARNING
+ *     (`pedido-de-preco-perdido`): nothing stores it and nothing retries it.
  *  4. The run document, and the decision (`execucaoReconcile.ts`): `nada`, `ocupado` (one INFO
  *     line), `adiar` (a retryable throw), `continuacao` (the named successor re-enqueued at 60 s,
  *     nothing else), `revisao` (the re-run asked for again from the stored counters — a depósito
@@ -595,6 +598,33 @@ interface RastroDoSliceLi {
 }
 
 /**
+ * ONE WARNING: a first slice carrying an "Atualizar preços" request that this dispatch cannot
+ * honour — another run holds the lease, or the price arm is inactive here. Without a request it
+ * writes nothing and answers `false`, so every other slice logs exactly what it did.
+ */
+function registrarPedidoDePrecoPerdidoLi(
+  deps: Pick<DepsReconcileEstoqueLi, 'logger'>,
+  tarefa: TarefaReconcileEstoqueLi,
+  causa: 'outra-execucao' | 'preco-inativo',
+  emCurso: string | null,
+): boolean {
+  const pedido = tarefa.precoSolicitado ?? null;
+  if (pedido === null) return false;
+  deps.logger.warn(
+    `${TAG_PRECO} pedido de atualização de preços descartado — peça de novo quando a causa passar`,
+    {
+      execucaoId: tarefa.execucaoId,
+      seq: tarefa.seq,
+      contaId: pedido.contaId,
+      motivo: 'pedido-de-preco-perdido',
+      causa,
+      emCurso,
+    },
+  );
+  return true;
+}
+
+/**
  * One slice, start to finish (module header). Deterministic outcomes RETURN; what the queue must
  * retry rethrows the ORIGINAL error. `dados` is the task's RAW data.
  */
@@ -616,6 +646,8 @@ export async function despacharReconcileEstoqueLi(
   if (!armas.preco.valvula.modoReconhecido) {
     registrarValvulaLi(armas.preco.valvula, { conta: null });
   }
+  // A request this slice's price arm cannot honour is lost, whatever the stock arm does below.
+  if (!armas.preco.ativa) registrarPedidoDePrecoPerdidoLi(deps, tarefa, 'preco-inativo', null);
   if (valvula.modo === MODO_LI.off && armas.preco.valvula.modo === MODO_LI.off) {
     return { kind: 'desligado' };
   }
@@ -653,12 +685,17 @@ export async function despacharReconcileEstoqueLi(
     switch (decisao.tipo) {
       case 'nada':
         return { kind: 'nada' };
-      case 'ocupado':
-        deps.logger.info(`${TAG} outra execução em curso — esta não começa`, {
-          ...ids,
-          emCurso: lido.run?.execucaoId ?? null,
-        });
+      case 'ocupado': {
+        const emCurso = lido.run?.execucaoId ?? null;
+        // With the price arm inactive the request was already said lost, above.
+        const perdido =
+          armas.preco.ativa &&
+          registrarPedidoDePrecoPerdidoLi(deps, tarefa, 'outra-execucao', emCurso);
+        if (!perdido) {
+          deps.logger.info(`${TAG} outra execução em curso — esta não começa`, { ...ids, emCurso });
+        }
         return { kind: 'ocupado' };
+      }
       case 'adiar':
         throw new LiReconcileEstoqueAdiadoError(tarefa.execucaoId);
       case 'continuacao':
@@ -1152,6 +1189,7 @@ async function executarSliceLi(
       runIniciadoEmMs: run.iniciadoEmMs ?? 0,
       contas: run.contas,
       valvula: armas.preco.valvula,
+      pedido: precoSolicitadoDoRunLi(run),
       estadoDe: estadoPrecoDe,
     });
     return fimPreco;

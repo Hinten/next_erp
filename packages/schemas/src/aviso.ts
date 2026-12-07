@@ -1505,7 +1505,12 @@ export const TIPO_AVISO_LABELS = {
  *    it) or ended early (a park mid-read, a second id the store keeps
  *    failing) leaves both untouched, as the stock reconcile leaves
  *    `sem-linha-na-loja`: a part read would resolve a case it never looked
- *    at, or store a count below the real one.
+ *    at, or store a count below the real one. One exception, RESOLVE only: an
+ *    "Atualizar preços" run that queued sends for its conta answers the row
+ *    that asked for it even when the read ended early
+ *    (`divergencia-em-massa` always, `lojaIntegradaPrecoNaoBaixado` only when
+ *    the request may lower); a later finished read raises it again if it
+ *    still holds.
  *
  * **`lojaIntegradaPrecoSemErp`** — linked children of the conta that are HELD:
  *    the map that prices them has no normal-tabela price now, an entry they
@@ -1556,7 +1561,10 @@ export const TIPO_AVISO_LABELS = {
  *  - **Route**: the conta page (`ROTAS_AVISO.canalLojaIntegrada`).
  *  - **Machine resolvers**: the end of a later reconcile run whose by-id read
  *    of the conta finished and counts none (an "Atualizar preços" run that may
- *    lower counts none); and the orphan pass once the conta is gone.
+ *    lower counts none), or of such a run that queued sends for its conta with
+ *    the read unfinished; and the orphan pass once the conta is gone. A run
+ *    that skipped the conta because price sends are still queued leaves the
+ *    row as it was: the lowerings it would count may be among them.
  *
  * **`lojaIntegradaPrecoParado`** — the daily reconcile sent NOTHING for some
  *    children of the conta, one row per reason — a {@link MOTIVO_PRECO_PARADO_LI}
@@ -1575,7 +1583,9 @@ export const TIPO_AVISO_LABELS = {
  *  - **Machine resolvers**: the end of a later reconcile run whose by-id read
  *    of the conta finished and counts zero cases of that motivo (each such
  *    run raises or resolves every motivo once; "Atualizar preços" passes the
- *    gate for its conta); and the orphan pass once the conta is gone.
+ *    gate for its conta, and resolves its `divergencia-em-massa` row once it
+ *    queued sends, the read finished or not); and the orphan pass once the
+ *    conta is gone.
  */
 export const tipoAvisoSchema = z
   .enum([
