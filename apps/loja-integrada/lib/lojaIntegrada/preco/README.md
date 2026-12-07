@@ -1084,7 +1084,9 @@ ERP side works with it off.
   queue phase, or that phase never started for it) answers nothing and leaves the row open, so the
   next try still passes. And a drained night leaves NaoBaixado as it was: the lowerings it would
   count may be the ones still queued. So one drain takes at most one unticked and one ticked pass
-  that queued a send per conta.
+  that queued a send per conta. For a conta re-pointed during the drain that count starts over: its
+  own run is exempt from the drain (section 20) and may raise either row again, and the old tabela's
+  queued sends are dropped (`tabela-mudou`).
 - **The copy** speaks of this request and of this backend only: never of what the functions
   codebase will send, nor of what another request, a push or a price event may lower.
 

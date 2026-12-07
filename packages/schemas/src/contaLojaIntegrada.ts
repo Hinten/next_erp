@@ -247,7 +247,7 @@ export const CODIGO_ERRO_LI = {
   /**
    * 409 — a stock reconcile run holds its lease; the envelope's `execucaoId` names it. Nothing was
    * enqueued: the running chain covers every conta. "Atualizar preços" (step 13) answers it too: its
-   * request rides such a run, and the running one does not carry it.
+   * request needs a run of its own. The running one may be this conta's own earlier request.
    */
   reconcileEmAndamento: 'LI_RECONCILE_EM_ANDAMENTO',
   /**
