@@ -21,22 +21,18 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
   Step 12's engine seam (PR 12-d) adds the two stock kinds and the stock detail's restore branch;
   step 13's (PR 13-c) the two price kinds and the produto detail's.
 - Step 13 (the price sync, in stacked PRs). PR 13-d: the price SEND RUN
-  (`lib/lojaIntegrada/preco/`) and its queue `filaPrecoLojaIntegrada` in the functions codebase,
-  with the producer root its one `deriva` follow-up enqueues through. PR 13-e: the price
-  TRIGGER `functions/src/onPrecoLojaIntegrada.ts` on every ERP produto write, the queue's first
-  producer (its work `preco/gatilhoPreco.ts`, `relevanciaPrecoLi.ts`, `mapaTabelasLi.ts`). PRs
-  13-f1 to 13-f4: the NIGHTLY reconcile's price arm, folded into the stock reconcile
-  (`lib/lojaIntegrada/estoque/reconcile/`: the both-valve gate, the walk's price arm, the parents
-  phase, the by-id store read `li-preco`, the queue phase `fila-preco`, the price end; the tabela
-  arm in `preco/`). The operator's routes come later ("Price sync" below).
+  (`lib/lojaIntegrada/preco/`) and its queue `filaPrecoLojaIntegrada` in the functions codebase.
+  PR 13-e: the price TRIGGER `functions/src/onPrecoLojaIntegrada.ts` on every ERP produto write.
+  PRs 13-f1 to 13-f4: the NIGHTLY reconcile's price arm, folded into the stock reconcile
+  (`lib/lojaIntegrada/estoque/reconcile/`). PR 13-g: the operator's two routes ("Price sync" below).
 - Step 10 (the catalogue reads): four `GET`s in the conta route family (below), the core
   `lib/lojaIntegrada/catalogo/catalogo.ts` and its caches `catalogo/cache.ts`. The web's
   variation linker reads the grades; categories and brands wait for step 11's product tab.
 - Step 9 (the product import, in stacked PRs). PR 9-v, the anchor: the Firestore trigger
   `functions/src/onProdutoLojaIntegradaLinkChanged.ts` on
   `produtos/{produtoId}/produtolojaintegrada/{linkId}` keeps `produtos.integracoesComProduto`
-  (the other channels' sweeps' pre-filter, this app's manual stock push's and, since step 13, its
-  price trigger's; the stock trigger and the reconcile read the links themselves) in step with
+  (the other channels' sweeps' pre-filter, this app's manual pushes' and its price trigger's; the
+  stock trigger and the reconcile read the links themselves) in step with
   the link docs, through the app's ONE binding of the shared core,
   `lib/lojaIntegrada/produtos/integracoesComProdutoLi.ts`: the conta
   from `contaLojaIntegrada` (`contaDoLinkLi`: `contaIdFromRef`, both stored forms), the counts
@@ -71,8 +67,9 @@ Master plan: `.master_plans/loja-integrada/loja-integrada-marketplace-integratio
 `GET` status (`PERM.integracao.read`); `PUT …/credencial` save, `PUT …/credencial/validade`
 renew the expiry date, `DELETE …/credencial` remove (all `PERM.integracao.write`); the four
 catalogue `GET`s (step 10, "The catalogue reads" below); the product import's routes (step 9,
-"The product import" below); and `POST …/estoque/reconciliar` (step 12, "Stock sync" below and `estoque/README.md`). Every route exports its verb as `export async function
-GET|POST|PUT|DELETE` (never a re-export: `cors-proxy-covers-routes.test.js` cannot read one), and
+"The product import" below); `POST …/estoque/reconciliar` (step 12, "Stock sync" below and
+`estoque/README.md`); and `POST …/preco/atualizar` (step 13, "Price sync" below). Every route
+exports its verb as `export async function GET|POST|PUT|DELETE` (never a re-export: `cors-proxy-covers-routes.test.js` cannot read one), and
 every verb must be listed in the literal `Access-Control-Allow-Methods` in `proxy.ts`. The status and
 credential routes read the conta uncached and require only `tipo === 3`, so a parked or
 inactive conta can still be fixed. Only the context loader refuses those.
@@ -972,13 +969,12 @@ Read it before touching stock code. What must never break:
 
 ## Price sync (step 13)
 
-What exists today — the send run and its queue (PR 13-d), the price TRIGGER, the queue's first
-producer (PR 13-e), and the nightly reconcile's price arm (PRs 13-f1 to 13-f4, folded into the
-stock reconcile: `estoque/reconcile/README.md`, sections 14-17) — with
+What exists today — the send run and its queue (PR 13-d), the price TRIGGER (PR 13-e), the
+nightly reconcile's price arm (PRs 13-f1 to 13-f4: `estoque/reconcile/README.md`, sections 14-17) and the operator's two routes (PR 13-g) — with
 their costs, failures, env, the emulator lane and the deploy items is
 `lib/lojaIntegrada/preco/README.md`. Read it before touching price code. The price function, the
-fold and the aviso tipos are `@delfrance/schemas`' (PR 13-a); the wire and the builder the
-package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never break:
+fold and the aviso tipos are `@delfrance/schemas`'; the wire and the builder the package's; the
+two write kinds the engine's. What must never break:
 
 - ⚠️ **Ids only.** A `preco` task is a strict ids-only payload
   (`packages/schemas/src/tarefaPrecoLojaIntegrada.ts`): a price in it is refused, and the target
@@ -1035,7 +1031,13 @@ package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never
   window's anchor census is the gate before `on`.
 - ⚠️ **The no-call roster** (`estrutura.test.ts`): the trigger's closure (the price producer's
   root a leaf) reaches no context loader, park, pacer, write engine or send run — the price send
-  run banned on top — names no client and calls no `fetch`.
+  run banned on top — names no client and calls no `fetch`. The operator's two routes are
+  `ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`: the same, no credential module either.
+- ⚠️ **The operator's routes only enqueue** (README section 21). `enviar-precos`: at most 30
+  children, refused whole above it, never slotted. `preco/atualizar`: ONE full run carrying its
+  conta's request, named by the minute, the lowering choice and a hash of the conta; refused while
+  a run holds the lease, then while `slot-preco` drains unless an OPEN aviso of that conta asks for
+  this request. A request beaten to the lease is dropped with ONE WARNING, never retried.
 - ⚠️ **`LOJA_INTEGRADA_MODO_PRECO=dry-run`, functions only, is the one value allowed before the
   window** — decided by the owner (2026-11-27): the staging measurement path, and carried by the
   deploy that opens operations (`preco/README.md`, "Environment and valves"). Since PR 13-f1 it
@@ -1053,15 +1055,12 @@ package's (PR 13-b); the two write kinds the engine's (PR 13-c). What must never
   (`filaPrecoReconcile.ts`) enqueues ids-only bulk `preco` tasks through the real producer root
   (`deps.agendadorPreco`), named by the RUN's window, at `slot-preco` instants (8 s, advance-only,
   never `atual`); a dry-run enqueues nothing and never touches `slot-preco`; the mass gate is
-  max(50, 10 %), the byte cap's drops counted; transit and non-convergence follow the schema's
-  memory contract literally. The price end writes `ultimoReconcilePreco` (the RUN's tabelas) and,
-  only under `on`, the price avisos — NaoBaixado and Parado only after a FINISHED read. Every price
+  max(50, 10 %), the byte cap's drops counted. The price end writes `ultimoReconcilePreco` (the
+  RUN's tabelas) and, only under `on`, the price avisos, decided as section 14 says. Every price
   write is tier 1 in the slice's batch (the slot on its own masked read), every price ROOT in a
   checkpoint's LAST batch; a commit's price documents are held to 4 MiB and each, AS STORED, to
   900 000 bytes, each list-bearing phase handing the slice off before the share. A conta re-pointed
-  since its last end is never drained. Detail: `estoque/reconcile/README.md`, sections 14-17;
-  `estrutura.test.ts` walks the queue phase and the ERP side with the trigger's rules,
-  `faseLiPreco.ts` with the store phase's.
+  since its last end is never drained. Detail: `estoque/reconcile/README.md`, sections 14-17.
 
 ## Notification pipeline (step 3)
 
