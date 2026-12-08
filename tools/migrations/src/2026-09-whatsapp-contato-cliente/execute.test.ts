@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 import {
   deleteLevels,
@@ -6,9 +6,10 @@ import {
   validatePlan,
   verifyPlan,
   type MigrationStore,
+  type WriteOperation,
 } from './execute';
 import { parseWhatsappArgs } from './migrate';
-import { planWhatsappMigration, type Raw, type SourceDocument } from './transform';
+import { fingerprint, planWhatsappMigration, type Raw, type SourceDocument } from './transform';
 import { isChatGroupMember } from './walk';
 
 const docs: SourceDocument[] = [
@@ -43,36 +44,58 @@ function fixture(seed: readonly SourceDocument[] = docs) {
     if (operations === failAt) throw new Error('simulated crash');
     operationsLog.push(path);
   };
-  // A real await between start and end, so concurrent mutations interleave.
-  const mutate = async (label: string, body: () => void) => {
-    beforeMutation(label);
-    timeline.push(`start:${label}`);
-    await new Promise((r) => setTimeout(r, 0));
-    body();
-    timeline.push(`end:${label}`);
+  const stored = (path: string) => {
+    const found = database.get(path);
+    return found
+      ? {
+          fingerprint: fingerprint(found.data),
+          version: found.version,
+          fields: Object.keys(found.data),
+        }
+      : null;
+  };
+  /** Number of the commit that lands but loses its answer (and its confirmation). */
+  let loseAnswerOf: { commit: number; readFails: boolean } | null = null;
+  let commits = 0;
+  let lostNow = false;
+  const check = (op: WriteOperation) => {
+    if (op.kind === 'create') {
+      if (database.has(op.path)) throw new Error('already exists');
+    } else if (database.get(op.path)?.version !== op.version) throw new Error('precondition');
   };
   const store: MigrationStore = {
-    read: async (path) => database.get(path) ?? null,
     readMany: async (paths) => {
       readManyCalls += 1;
       onReadMany?.(readManyCalls);
-      return paths.map((p) => database.get(p) ?? null);
+      if (lostNow) {
+        lostNow = false;
+        if (loseAnswerOf?.readFails) throw new Error('offline');
+      }
+      return paths.map(stored);
     },
-    create: (path, data) =>
-      mutate(`create:${path}`, () => {
-        if (database.has(path)) throw new Error('already exists');
-        database.set(path, { data, version: 1 });
-      }),
-    replace: (path, data, version) =>
-      mutate(`replace:${path}`, () => {
-        if (database.get(path)?.version !== version) throw new Error('precondition');
-        database.set(path, { data, version: Number(version) + 1 });
-      }),
-    remove: (path, version) =>
-      mutate(`remove:${path}`, () => {
-        if (database.get(path)?.version !== version) throw new Error('precondition');
-        database.delete(path);
-      }),
+    commit: async (operations) => {
+      commits += 1;
+      const commit = commits;
+      for (const op of operations) beforeMutation(`${op.kind}:${op.path}`);
+      for (const op of operations) timeline.push(`start:${op.kind}:${op.path}`);
+      // A real await between start and end, so concurrent commits interleave.
+      await new Promise((r) => setTimeout(r, 0));
+      // Atomic, like a WriteBatch: every precondition first, then every change.
+      for (const op of operations) check(op);
+      for (const op of operations) {
+        if (op.kind === 'remove') database.delete(op.path);
+        else
+          database.set(op.path, {
+            data: op.data,
+            version: op.kind === 'replace' ? Number(op.version) + 1 : 1,
+          });
+        timeline.push(`end:${op.kind}:${op.path}`);
+      }
+      if (loseAnswerOf?.commit === commit) {
+        lostNow = true;
+        throw new Error('answer lost');
+      }
+    },
     // The walker is pinned in walk.test.ts; this fake answers its contract.
     unknownMembers: async (chats, known) =>
       [...database.keys()]
@@ -88,12 +111,16 @@ function fixture(seed: readonly SourceDocument[] = docs) {
     failAt: (n: number | null) => {
       failAt = n;
     },
+    loseAnswerOf: (lost: typeof loseAnswerOf) => {
+      loseAnswerOf = lost;
+    },
     onReadMany: (fn: ((call: number) => void) | null) => {
       onReadMany = fn;
     },
   };
 }
-const options = { apply: true, finalize: true, log: (_record: unknown) => {} };
+/** One operation per commit, so a test can stop between any two of them. */
+const options = { apply: true, finalize: true, batch: 1, log: (_record: unknown) => {} };
 
 describe('migration execution', () => {
   it('copies and verifies before deleting, children first; rerun is a no-op', async () => {
@@ -128,34 +155,146 @@ describe('migration execution', () => {
       }
     },
   );
-  it('logs exactly the writes that landed, in plan order, before rethrowing a crash', async () => {
+  it('deletes an approved conversa with no cliente, messages and resumo first', async () => {
+    const orphan = { ...docs[2]!.data, clienteOuterRef: null };
+    const seed: SourceDocument[] = [
+      ...docs,
+      { path: 'chat/n', data: orphan },
+      { path: 'chat/n/mensagem/m', data: { tipo: 'c', estadoEnvio: 7, conteudo: 'oi' } },
+      { path: 'chat/n/resumo/r', data: { inquiry: 'x' } },
+    ];
+    const plan = planWhatsappMigration('p', seed, {}, { maxSemCliente: 1 });
+    const f = fixture(seed);
+    await executePlan(f.store, plan, { ...options, batch: 100 });
+    await verifyPlan(f.store, plan, true);
+    expect([...f.database.keys()].filter((p) => p.startsWith('chat/n'))).toEqual([]);
+    const removed = f.operationsLog.filter((p) => p.startsWith('remove:chat/n'));
+    expect(removed.at(-1)).toBe('remove:chat/n');
+    expect(removed).toHaveLength(3);
+  });
+  it.each([1, 3])(
+    'logs exactly the batches that landed before a crash (batch of %i)',
+    async (batch) => {
+      const plan = planWhatsappMigration('p', docs);
+      const f = fixture();
+      f.failAt(batch + 1);
+      const logged: string[] = [];
+      let flushed = 0;
+      await expect(
+        executePlan(f.store, plan, {
+          ...options,
+          batch,
+          concurrency: 1,
+          log: (r) => logged.push(`${r.kind}:${r.path}`),
+          flush: () => {
+            flushed = logged.length;
+          },
+        }),
+      ).rejects.toThrow('simulated crash');
+      // One commit at a time: the first landed, the second crashed, none after it started.
+      expect(logged).toHaveLength(batch);
+      expect(flushed).toBe(batch);
+      for (const line of logged) {
+        const path = line.replace('write:', '');
+        const write = plan.writes.find((w) => w.path === path)!;
+        expect(f.database.get(path)?.data).toEqual(write.after);
+      }
+    },
+  );
+  it('a write raced after the preflight fails its whole batch and overwrites nothing', async () => {
     const plan = planWhatsappMigration('p', docs);
     const f = fixture();
-    f.failAt(2);
+    const raced = plan.writes.find((w) => w.path === 'chat/a')!;
+    expect(raced.before).not.toBeNull();
+    const logged: string[] = [];
+    await expect(
+      executePlan(f.store, plan, {
+        ...options,
+        batch: 100,
+        log: (r) => logged.push(r.kind),
+        // The survey is done when the first batch asks for its slot.
+        pace: async () => {
+          f.database.set('chat/a', { data: { operator: 'won' }, version: 9 });
+        },
+      }),
+    ).rejects.toThrow('precondition');
+    expect(f.database.get('chat/a')?.data).toEqual({ operator: 'won' });
+    expect([...f.database.keys()].sort()).toEqual(docs.map((d) => d.path).sort());
+    expect(logged).toEqual([]);
+  });
+  it('a commit that landed but lost its answer counts as written, read back from the database', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    f.loseAnswerOf({ commit: 1, readFails: false });
+    const logged: string[] = [];
+    const result = await executePlan(f.store, plan, {
+      ...options,
+      log: (r) => logged.push(`${r.kind}:${r.path}`),
+    });
+    expect(result).toEqual({ writes: plan.writes.length, deletes: plan.deletes.length });
+    expect(logged.filter((l) => l.startsWith('write:'))).toHaveLength(plan.writes.length);
+  });
+  it('logs a batch it cannot confirm as unconfirmed and rethrows the original error', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    f.loseAnswerOf({ commit: 1, readFails: true });
     const logged: string[] = [];
     await expect(
       executePlan(f.store, plan, {
         ...options,
         concurrency: 1,
-        log: (r) => logged.push(`${r.kind}:${r.path}`),
+        log: (r) => logged.push(r.kind),
       }),
-    ).rejects.toThrow('simulated crash');
-    // Pool of one: the first write landed, the second crashed, nothing after it started.
-    expect(logged).toEqual([`write:${plan.writes[0]!.path}`]);
-    expect(f.operationsLog).toHaveLength(1);
+    ).rejects.toThrow('answer lost');
+    expect(logged).toEqual(['unconfirmed']);
+    // The resume recognises it: nothing is written twice.
+    f.loseAnswerOf(null);
+    expect((await executePlan(f.store, plan, options)).writes).toBe(plan.writes.length - 1);
   });
-  it('a conflict found after preflight stops the pass before any write lands', async () => {
+  it('a batch still waiting for its paced slot does not start after another one failed', async () => {
     const plan = planWhatsappMigration('p', docs);
     const f = fixture();
-    const target = plan.writes.at(-1)!;
-    // readMany #1 sources, #2 write targets (preflight); #3 is the write loop.
-    f.onReadMany((call) => {
-      if (call === 3) f.database.set(target.path, { data: { raced: true }, version: 9 });
+    f.failAt(1);
+    const waiting: Array<() => void> = [];
+    let asked = 0;
+    const run = executePlan(f.store, plan, {
+      ...options,
+      concurrency: 3,
+      pace: () => {
+        asked += 1;
+        return asked === 1 ? Promise.resolve() : new Promise((go) => waiting.push(go));
+      },
     });
-    await expect(executePlan(f.store, plan, { ...options, concurrency: 16 })).rejects.toThrow(
-      `Conflito durante aplicação: ${target.path}`,
+    const refused = expect(run).rejects.toThrow('simulated crash');
+    await vi.waitFor(() => expect(waiting).toHaveLength(2));
+    // Let the first batch fail and be read back before the others get their slot.
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    for (const go of waiting) go();
+    await refused;
+    expect([...f.database.keys()].sort()).toEqual(docs.map((d) => d.path).sort());
+  });
+  it('reads every document once before writing, once more before deleting', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    let calls = 0;
+    f.onReadMany((n) => {
+      calls = n;
+    });
+    await executePlan(f.store, plan, options);
+    // Preflight, re-check after the copy, and the origins that must be gone.
+    expect(calls).toBe(3);
+  });
+  it('a destination edited between the copy and the deletes stops the deletes', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    const copy = plan.writes.find((w) => w.path.startsWith('chat/a/mensagem/'))!;
+    f.onReadMany((call) => {
+      if (call === 2) f.database.set(copy.path, { data: { edited: true }, version: 2 });
+    });
+    await expect(executePlan(f.store, plan, options)).rejects.toThrow(
+      `Destino não verificado: ${copy.path}`,
     );
-    expect(f.operationsLog).toEqual([]);
+    for (const path of plan.deletes) expect(f.database.has(path)).toBe(true);
   });
   it('every delete of a deeper level settles before any shallower delete starts', async () => {
     const seed: SourceDocument[] = [
@@ -328,11 +467,23 @@ describe('CLI guardrails', () => {
     expect(() => parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--finalize'])).toThrow(
       '--apply',
     );
-    // The shared parser accepts --escritas; this script has a fixed width and
+    // The shared parser accepts --escritas; this script paces batches and has
     // no `runMigration` opt-in to refuse it, so it refuses it itself.
     expect(() => parseWhatsappArgs(['--project', 'p', '--escritas', '64'])).toThrow(
       '--escritas is not supported',
     );
+    for (const bad of ['', '-1', '1.5', '101', 'dois', '--report-only'])
+      expect(() => parseWhatsappArgs(['--project', 'p', '--excluir-sem-cliente', bad])).toThrow(
+        '--excluir-sem-cliente',
+      );
+    expect(() =>
+      parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--excluir-sem-cliente', '2']),
+    ).toThrow();
+    expect(parseWhatsappArgs(['--project', 'p', '--excluir-sem-cliente', '2'])).toMatchObject({
+      maxSemCliente: 2,
+    });
+    expect(parseWhatsappArgs(['--project', 'p']).maxSemCliente).toBeUndefined();
+    expect(() => parseWhatsappArgs(['--project', 'p', '--ritmo', '800'])).toThrow('--apply');
     expect(() =>
       parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--censo-completo']),
     ).toThrow('--censo-completo');
