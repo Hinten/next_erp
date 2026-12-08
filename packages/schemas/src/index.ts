@@ -1968,10 +1968,11 @@ export * from './comparacaoProdutoLojaIntegrada';
 export * from './anuncioLojaIntegrada';
 export * from './tarefaAnuncioLojaIntegrada';
 
-// The listing routes' wire contract and every sentence a listing says to a person (PR 11-b2), shared
-// by the backend and `apps/web`. Not a collection, so no `registry.ts` entry.
+// The listing routes' wire contract, every sentence a listing says to a person and the pre-flight of a
+// click (PR 11-b2), shared by the backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './rotasAnuncioLojaIntegrada';
 export * from './mensagensAnuncioLojaIntegrada';
+export * from './preflightAnuncioLojaIntegrada';
 
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
