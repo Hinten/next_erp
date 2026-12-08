@@ -17,7 +17,13 @@ describe('clausesForSchema', () => {
   });
 
   it('wraps nullable fields in a null-or arm', () => {
-    const schema = z.object({ sku: z.string().max(10).nullable() });
+    const schema = z.object({
+      nome: z.string().nullable().default(null),
+      sku: z.string().max(10).nullable(),
+    });
+    expect(exprOf(schema, 'nome')).toBe(
+      "(!c.hasAny(['nome']) || (d.get('nome', null) == null || d.get('nome', null) is string))",
+    );
     expect(exprOf(schema, 'sku')).toBe(
       "(!c.hasAny(['sku']) || (d.get('sku', null) == null || d.get('sku', null) is string && d.get('sku', null).size() <= 10))",
     );

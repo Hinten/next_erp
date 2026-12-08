@@ -84,7 +84,7 @@ jobs:
     # userland, so the host runner's release does not matter. The image ships
     # Node 24, the same major the setup-node step below pins (.nvmrc).
     container:
-      image: mcr.microsoft.com/playwright:v1.60.0-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
       # Chromium in a container gets Docker's tiny default /dev/shm (64 MB),
       # which can crash tabs mid-run. Share the host IPC namespace so it uses
       # the runner's full shared memory — Playwright's recommended container
@@ -189,7 +189,7 @@ jobs:
             echo 'NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=000000000000'
             echo 'NEXT_PUBLIC_FIREBASE_APP_ID=1:000000000000:web:demo'
           } >> "$GITHUB_ENV"
-          npm i -g firebase-tools@15.25.0
+          npm i -g firebase-tools@15.38.1
 
       - name: Build functions bundle
         if: inputs.emulator

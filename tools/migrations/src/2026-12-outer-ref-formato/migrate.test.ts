@@ -1,9 +1,24 @@
 import { FieldPath, Firestore } from 'firebase-admin/firestore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  AgendaVirtual,
+  embaralhado,
+  maisCedo,
+  type Politica,
+  ultimoPrimeiro,
+} from '../agendaVirtual';
 import { BatchWriter, ChangeSink, MigrationArgError, type MigrationContext } from '../runner';
 import { ALVOS } from './campos';
-import { resolverAlvos, run } from './migrate';
+import {
+  ALVOS_EM_PARALELO,
+  DOCS_POR_FATIA,
+  emOrdemDeCaminhada,
+  LEITURA_POR_PAGINA,
+  type OpcoesDoPasse,
+  resolverAlvos,
+  run,
+} from './migrate';
 import { camposLidos } from './transform';
 
 /**
@@ -52,7 +67,23 @@ function projetar(data: Record<string, unknown>, campos: readonly string[]) {
   return out;
 }
 
-function fakeDb(corpus: Doc[], opts: { perdeCorrida?: ReadonlySet<string> } = {}) {
+interface OpcoesFake {
+  perdeCorrida?: ReadonlySet<string>;
+  /** Park every RPC here instead of resolving it at once. */
+  agenda?: AgendaVirtual;
+  latenciaEscrita?: number;
+  /** A read of this collection, or a write of this path, fails with the error. */
+  falha?: { em: string; erro: Error };
+}
+
+function fakeDb(corpus: Doc[], opts: OpcoesFake = {}) {
+  const rpc = <T>(rotulo: string, latencia: number, produzir: () => T): Promise<T> => {
+    const fn = () => {
+      if (opts.falha?.em === rotulo) throw opts.falha.erro;
+      return produzir();
+    };
+    return opts.agenda ? opts.agenda.estacionar(rotulo, latencia, fn) : Promise.resolve().then(fn);
+  };
   const consultas: Array<{ escopo: 'raiz' | 'grupo'; colecao: string }> = [];
   const selects: string[][] = [];
   const orderBys: unknown[] = [];
@@ -77,33 +108,38 @@ function fakeDb(corpus: Doc[], opts: { perdeCorrida?: ReadonlySet<string> } = {}
     },
     limit: (n: number) => consulta({ ...st, limite: n }),
     startAfter: (snap: { ref: { path: string } }) => consulta({ ...st, depois: snap.ref.path }),
-    get: async () => {
+    get: () => {
       gets.push(`${st.escopo}:${st.colecao}`);
-      const docs = corpus
-        .filter((d) => {
-          const segs = d.path.split('/');
-          return segs.at(-2) === st.colecao && (st.escopo === 'grupo' || segs.length === 2);
-        })
-        .sort((a, b) => (a.path < b.path ? -1 : 1))
-        .filter((d) => st.depois === null || d.path > st.depois)
-        .slice(0, st.limite)
-        .map((d) => ({
-          id: d.path.split('/').at(-1),
-          data: () => (st.campos === null ? d.data : projetar(d.data, st.campos)),
-          updateTime: UPDATE_TIME,
-          ref: {
-            path: d.path,
-            update: async (data: unknown, options: unknown) => {
+      return rpc(`leitura:${st.colecao}`, 500, () => ler(st));
+    },
+  });
+
+  const ler = (st: Estado) => {
+    const docs = corpus
+      .filter((d) => {
+        const segs = d.path.split('/');
+        return segs.at(-2) === st.colecao && (st.escopo === 'grupo' || segs.length === 2);
+      })
+      .sort((a, b) => (a.path < b.path ? -1 : 1))
+      .filter((d) => st.depois === null || d.path > st.depois)
+      .slice(0, st.limite)
+      .map((d) => ({
+        id: d.path.split('/').at(-1),
+        data: () => (st.campos === null ? d.data : projetar(d.data, st.campos)),
+        updateTime: UPDATE_TIME,
+        ref: {
+          path: d.path,
+          update: (data: unknown, options: unknown) =>
+            rpc(`escrita:${d.path}`, opts.latenciaEscrita ?? 300, () => {
               if (opts.perdeCorrida?.has(d.path)) {
                 throw Object.assign(new Error('FAILED_PRECONDITION'), { code: 9 });
               }
               updates.push({ path: d.path, data, options });
-            },
-          },
-        }));
-      return { empty: docs.length === 0, size: docs.length, docs };
-    },
-  });
+            }),
+        },
+      }));
+    return { empty: docs.length === 0, size: docs.length, docs };
+  };
 
   const inicio = (escopo: 'raiz' | 'grupo') => (colecao: string) => {
     consultas.push({ escopo, colecao });
@@ -119,7 +155,10 @@ function fakeDb(corpus: Doc[], opts: { perdeCorrida?: ReadonlySet<string> } = {}
   return { db: db as never, consultas, selects, orderBys, gets, updates };
 }
 
-function ctxFor(db: never, modo: { apply: boolean; reportOnly?: boolean; targets?: string[] }) {
+function ctxFor(
+  db: never,
+  modo: { apply: boolean; reportOnly?: boolean; targets?: string[]; escritas?: number },
+) {
   const lines: Array<Record<string, unknown>> = [];
   const stream = {
     write: (s: string) => {
@@ -138,6 +177,7 @@ function ctxFor(db: never, modo: { apply: boolean; reportOnly?: boolean; targets
       apply: modo.apply,
       reportOnly: modo.reportOnly ?? false,
       targets: modo.targets ?? [],
+      ...(modo.escritas === undefined ? {} : { escritas: modo.escritas }),
     },
   };
   return { ctx, lines };
@@ -172,6 +212,9 @@ const corpus = (): Doc[] => [
 
 const TARGETS = ['pedidos', 'produtos', 'int_frete', 'mensagem', 'regras'];
 
+/** The real pace would hold a thousand writes for seconds. */
+const semEspera = { agora: () => 0, esperar: () => Promise.resolve() };
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -182,14 +225,14 @@ describe('outer-ref-formato run()', () => {
     const f = fakeDb(corpus());
     await run(ctxFor(f.db, { apply: false, targets: ['mensagem', 'pedidos'] }).ctx);
 
-    // Walk order is the table's, whatever order --target lists them in.
+    // Largest first, whatever order --target lists them in.
     expect(f.consultas).toEqual([
-      { escopo: 'raiz', colecao: 'pedidos' },
       { escopo: 'grupo', colecao: 'mensagem' },
+      { escopo: 'raiz', colecao: 'pedidos' },
     ]);
     const pedidos = ALVOS.find((a) => a.colecao === 'pedidos')!;
     const mensagem = ALVOS.find((a) => a.colecao === 'mensagem')!;
-    expect(f.selects).toEqual([camposLidos(pedidos.campos), camposLidos(mensagem.campos)]);
+    expect(f.selects).toEqual([camposLidos(mensagem.campos), camposLidos(pedidos.campos)]);
     expect(f.orderBys).toHaveLength(2);
     for (const o of f.orderBys) expect((o as FieldPath).isEqual(FieldPath.documentId())).toBe(true);
   });
@@ -207,33 +250,36 @@ describe('outer-ref-formato run()', () => {
     await expect(run(ctx)).resolves.toEqual({ docsScanned: 6, docsChanged: 5 });
 
     const guard = { lastUpdateTime: UPDATE_TIME };
-    expect(f.updates).toEqual([
-      {
-        path: 'pedidos/P1',
-        data: {
-          vendedorPedidoOuterRef: 'documents/usuarios/U1',
-          'freteInicial.integracaoFreteOuterRef': 'documents/int_frete/F1',
+    expect(f.updates).toHaveLength(5);
+    expect(f.updates).toEqual(
+      expect.arrayContaining([
+        {
+          path: 'pedidos/P1',
+          data: {
+            vendedorPedidoOuterRef: 'documents/usuarios/U1',
+            'freteInicial.integracaoFreteOuterRef': 'documents/int_frete/F1',
+          },
+          options: guard,
         },
-        options: guard,
-      },
-      // fotos[].arquivoOuterRef is still idRefSchema → blocked; the category is not.
-      {
-        path: 'produtos/X1',
-        data: { categoriaProdutoOuterRef: 'documents/categorias/C1' },
-        options: guard,
-      },
-      {
-        path: 'int_frete/F1',
-        data: { filialIntegracaoFreteOuterRef: 'documents/filiais/FI1' },
-        options: guard,
-      },
-      {
-        path: 'chat/C1/mensagem/M1',
-        data: { anexoStorage: 'documents/arquivos/A9' },
-        options: guard,
-      },
-      { path: 'operacao/O1/regras/R1', data: { produtos: ['P1', 'P2'] }, options: guard },
-    ]);
+        // fotos[].arquivoOuterRef is still idRefSchema → blocked; the category is not.
+        {
+          path: 'produtos/X1',
+          data: { categoriaProdutoOuterRef: 'documents/categorias/C1' },
+          options: guard,
+        },
+        {
+          path: 'int_frete/F1',
+          data: { filialIntegracaoFreteOuterRef: 'documents/filiais/FI1' },
+          options: guard,
+        },
+        {
+          path: 'chat/C1/mensagem/M1',
+          data: { anexoStorage: 'documents/arquivos/A9' },
+          options: guard,
+        },
+        { path: 'operacao/O1/regras/R1', data: { produtos: ['P1', 'P2'] }, options: guard },
+      ]),
+    );
 
     expect(lines).toContainEqual({
       kind: 'change',
@@ -311,13 +357,15 @@ describe('outer-ref-formato run()', () => {
     const { ctx, lines } = ctxFor(f.db, { apply: false, targets: TARGETS });
     await run(ctx);
     expect(f.updates).toEqual([]);
-    expect([...new Set(lines.filter((l) => l.kind === 'change').map((l) => l.path))]).toEqual([
-      'pedidos/P1',
-      'produtos/X1',
-      'int_frete/F1',
-      'chat/C1/mensagem/M1',
-      'operacao/O1/regras/R1',
-    ]);
+    expect(new Set(lines.filter((l) => l.kind === 'change').map((l) => l.path))).toEqual(
+      new Set([
+        'pedidos/P1',
+        'produtos/X1',
+        'int_frete/F1',
+        'chat/C1/mensagem/M1',
+        'operacao/O1/regras/R1',
+      ]),
+    );
   });
 
   it('a lost precondition is reported, never retried blind and never counted as a change', async () => {
@@ -355,16 +403,20 @@ describe('outer-ref-formato run()', () => {
 
   it('pages by key: a target larger than a page is read whole, each doc once', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const muitos: Doc[] = Array.from({ length: 301 }, (_, i) => ({
-      path: `categorias/C${String(i).padStart(3, '0')}`,
+    const muitos: Doc[] = Array.from({ length: LEITURA_POR_PAGINA + 1 }, (_, i) => ({
+      path: `categorias/C${String(i).padStart(4, '0')}`,
       data: { categoriaPaiOuterRef: 'categorias/RAIZ' },
     }));
     const f = fakeDb(muitos);
     const { ctx } = ctxFor(f.db, { apply: true, targets: ['categorias'] });
 
-    await expect(run(ctx)).resolves.toEqual({ docsScanned: 301, docsChanged: 301 });
+    const n = LEITURA_POR_PAGINA + 1;
+    await expect(run(ctx, { relogio: semEspera })).resolves.toEqual({
+      docsScanned: n,
+      docsChanged: n,
+    });
     expect(f.gets).toEqual(['raiz:categorias', 'raiz:categorias']);
-    expect(new Set(f.updates.map((u) => u.path)).size).toBe(301);
+    expect(new Set(f.updates.map((u) => u.path)).size).toBe(n);
   });
 
   it('a second pass over the written result plans nothing', async () => {
@@ -398,5 +450,200 @@ describe('outer-ref-formato run()', () => {
       docsChanged: 0,
     });
     expect(g.updates).toEqual([]);
+  });
+});
+
+describe('outer-ref-formato — targets in parallel', () => {
+  /** Six targets: two longer than a read, every third doc canonical, some unknown. */
+  const COLECOES: ReadonlyArray<readonly [string, string, number]> = [
+    ['mensagem', 'usarioMensagemOuterRef', LEITURA_POR_PAGINA + 30],
+    ['pagamentos', 'metodoPagamentoOuterRef', DOCS_POR_FATIA + 10],
+    ['pedidos', 'vendedorPedidoOuterRef', LEITURA_POR_PAGINA + 10],
+    ['clientes', 'userCliente', 40],
+    ['categorias', 'categoriaPaiOuterRef', 30],
+    ['questionsML', 'contaMercadoLivreQuestionOuterRef', 20],
+  ];
+  const ALVOS_DO_TESTE = COLECOES.map(([c]) => c);
+  const grande = (): Doc[] =>
+    COLECOES.flatMap(([colecao, campo, n]) =>
+      Array.from({ length: n }, (_, i) => {
+        const id = `D${String(i).padStart(4, '0')}`;
+        const raiz = ALVOS.find((a) => a.colecao === colecao)!.escopo === 'raiz';
+        return {
+          path: raiz ? `${colecao}/${id}` : `pai/X/${colecao}/${id}`,
+          data: {
+            [campo]: i % 3 === 0 ? 'documents/x/1' : i % 50 === 1 ? 'SEM-COLECAO' : `x/${i}`,
+          },
+        };
+      }),
+    );
+  const colecaoDe = (path: unknown) => String(path).split('/').at(-2)!;
+
+  async function rodar(
+    opcoes: {
+      politica?: Politica;
+      escritas?: number;
+      alvosEmParalelo?: OpcoesDoPasse['alvosEmParalelo'];
+      aCadaPasso?: (agenda: AgendaVirtual) => void;
+    } & Pick<OpcoesFake, 'falha' | 'perdeCorrida' | 'latenciaEscrita'> = {},
+  ) {
+    const { politica = maisCedo, escritas, alvosEmParalelo, aCadaPasso, ...fake } = opcoes;
+    const agenda = new AgendaVirtual();
+    const f = fakeDb(grande(), { ...fake, agenda });
+    const { ctx, lines } = ctxFor(f.db, {
+      apply: true,
+      targets: ALVOS_DO_TESTE,
+      ...(escritas === undefined ? {} : { escritas }),
+    });
+    const relogio = {
+      agora: () => agenda.agora,
+      esperar: (ms: number) => agenda.estacionar('espera', ms, () => undefined),
+    };
+    const [resultado] = await Promise.allSettled([
+      agenda.conduzir(
+        run(ctx, { relogio, ...(alvosEmParalelo === undefined ? {} : { alvosEmParalelo }) }),
+        politica,
+        aCadaPasso,
+      ),
+    ]);
+    const porAlvo = Object.fromEntries(
+      ALVOS_DO_TESTE.map((c) => [c, lines.filter((l) => colecaoDe(l.path) === c)]),
+    );
+    return { ...f, lines, porAlvo, resultado, agenda };
+  }
+
+  const ordenados = (us: ReadonlyArray<{ path: string }>) =>
+    [...us].sort((a, b) => (a.path < b.path ? -1 : 1));
+
+  it.each([
+    ['latency order', maisCedo],
+    ['newest first', ultimoPrimeiro],
+    ['shuffled', embaralhado(7)],
+  ])(
+    'writes, counts and logs what the one-at-a-time run does (%s)',
+    async (_nome, politica) => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const perdeCorrida = new Set(['pedidos/D0004', 'pai/X/mensagem/D0500']);
+      const um = await rodar({ alvosEmParalelo: 1, perdeCorrida });
+      const varios = await rodar({ politica, perdeCorrida });
+
+      expect(um.resultado.status).toBe('fulfilled');
+      expect(varios.resultado).toEqual(um.resultado);
+      expect(ordenados(varios.updates)).toEqual(ordenados(um.updates));
+      // Line for line WITHIN each target; only the interleaving may differ.
+      expect(varios.porAlvo).toEqual(um.porAlvo);
+      expect(varios.lines).toHaveLength(um.lines.length);
+    },
+    30_000,
+  );
+
+  it('walks ALVOS_EM_PARALELO targets at once, never more', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let maximo = 0;
+    await rodar({
+      aCadaPasso: (a) => {
+        maximo = Math.max(maximo, a.contar('leitura:'));
+      },
+    });
+    expect(maximo).toBe(ALVOS_EM_PARALELO);
+  }, 30_000);
+
+  it('--escritas is ONE budget for every target, not one per target', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    let maximo = 0;
+    const alvosEscrevendo = new Set<number>();
+    await rodar({
+      escritas: 7,
+      aCadaPasso: (a) => {
+        const escritas = a.pendentes.filter((p) => p.rotulo.startsWith('escrita:'));
+        maximo = Math.max(maximo, escritas.length);
+        alvosEscrevendo.add(new Set(escritas.map((p) => colecaoDe(p.rotulo))).size);
+      },
+    });
+    expect(maximo).toBe(7);
+    // …and it was really shared: several targets had writes out together.
+    expect(Math.max(...alvosEscrevendo)).toBeGreaterThan(1);
+  }, 30_000);
+
+  it('paces the starts however fast the round trip is', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    // 256 in flight at 10 ms would be 25,600 writes/s unpaced.
+    const f = await rodar({ escritas: 256, latenciaEscrita: 10 });
+    expect(f.updates.length).toBeGreaterThan(1_000);
+    expect(f.updates.length / (f.agenda.agora / 1000)).toBeLessThan(200);
+  }, 30_000);
+
+  it.each([
+    ['a write', 'escrita:pedidos/D0020'],
+    ['a read', 'leitura:pedidos'],
+  ])(
+    '%s that fails in one target stops all of them, logs every landed write, rethrows the error',
+    async (_nome, em) => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const erro = new Error('UNAVAILABLE');
+      // The instant the fault is delivered: no RPC may be ISSUED after it.
+      let falhouEm: number | undefined;
+      let emitidosDepois = 0;
+      const vistos = new Set<number>();
+      let anteriores: readonly { id: number; rotulo: string }[] = [];
+      const f = await rodar({
+        falha: { em, erro },
+        aCadaPasso: (a) => {
+          if (falhouEm !== undefined) {
+            emitidosDepois += a.pendentes.filter((p) => !vistos.has(p.id)).length;
+          } else if (
+            anteriores.some((p) => p.rotulo === em) &&
+            !a.pendentes.some((p) => p.rotulo === em)
+          ) {
+            falhouEm = a.agora;
+          }
+          for (const p of a.pendentes) vistos.add(p.id);
+          anteriores = a.pendentes;
+        },
+      });
+
+      expect(f.resultado).toEqual({ status: 'rejected', reason: erro });
+      expect((f.resultado as PromiseRejectedResult).reason).toBe(erro);
+      expect(falhouEm).toBeDefined();
+      expect(emitidosDepois).toBe(0);
+      if (em.startsWith('escrita')) expect(f.updates.length).toBeGreaterThan(20);
+      // The rollback log: exactly the documents that were written, none missing.
+      const logados = f.lines.filter((l) => l.kind === 'change').map((l) => String(l.path));
+      expect([...logados].sort()).toEqual(f.updates.map((u) => u.path).sort());
+      // The last two targets never started.
+      expect(new Set(f.gets.map((g) => g.split(':')[1]))).toEqual(
+        new Set(ALVOS_DO_TESTE.slice(0, ALVOS_EM_PARALELO)),
+      );
+    },
+    30_000,
+  );
+
+  it('the start order is a permutation of the table, largest first', () => {
+    const ordem = emOrdemDeCaminhada(ALVOS);
+    expect(new Set(ordem)).toEqual(new Set(ALVOS));
+    expect(ordem).toHaveLength(ALVOS.length);
+    expect(ordem.slice(0, 4).map((a) => a.colecao)).toEqual([
+      'historicoEstadoPedido',
+      'mensagem',
+      'pagamentos',
+      'pedidos',
+    ]);
+  });
+
+  it('--apply prints the census --report-only prints', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const censo = async (modo: { apply: boolean; reportOnly?: boolean }) => {
+      await run(ctxFor(fakeDb(corpus()).db, { ...modo, targets: TARGETS }).ctx, {
+        relogio: semEspera,
+      });
+      const linhas = String(log.mock.calls.at(-1)?.[0]).split('\n');
+      return linhas.slice(
+        1,
+        linhas.findIndex((l) => l.includes('precisam de escrita')),
+      );
+    };
+    const relatorio = await censo({ apply: false, reportOnly: true });
+    expect(relatorio.length).toBeGreaterThan(TARGETS.length);
+    expect(await censo({ apply: true })).toEqual(relatorio);
   });
 });

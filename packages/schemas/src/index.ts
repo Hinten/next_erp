@@ -5,7 +5,7 @@ import { z } from 'zod';
 // integrations route handlers and test fixtures all import from this barrel,
 // so the config runs before any parse. Schema-level custom messages still
 // take precedence; this only replaces Zod's English defaults.
-z.config(z.locales.pt());
+z.config(z.locales.ptBR());
 
 export type {
   CollectionMetadata,
@@ -320,11 +320,28 @@ export {
   CONFIG_IA_MODELO_PADRAO,
   CONFIG_IA_ML_ATRIBUTOS_DOC_ID,
   CONFIG_IA_ML_MEDIDAS_DOC_ID,
+  CONFIG_IA_PRODUTO_DOC_ID,
   CONFIG_IA_AGENTES,
   type ConfigIa,
   type ConfigIaAgenteId,
   type ProvedorIa,
 } from './configIa';
+
+export {
+  PRODUTO_ASSISTENTE_MAX_FOTOS,
+  PRODUTO_ASSISTENTE_MAX_FOTO_BYTES,
+  produtoAssistenteRequestSchema,
+  produtoAssistenteResponseSchema,
+  produtoAssistentePesquisaRequestSchema,
+  produtoAssistentePesquisaResponseSchema,
+  produtoAssistenteSugestaoSchema,
+  type ProdutoAssistenteRequest,
+  type ProdutoAssistenteResponse,
+  type ProdutoAssistenteAcao,
+  type ProdutoAssistenteSugestao,
+  type ProdutoAssistentePesquisaRequest,
+  type ProdutoAssistentePesquisaResponse,
+} from './produto/assistente';
 
 export {
   conversa,
@@ -1944,7 +1961,7 @@ export * from './tarefaPrecoLojaIntegrada';
 
 // The Loja Integrada price sync's ONE price function (master plan step 13): the family root, a
 // tabela entry, the child's target, the store-value fold and the no-lower decision. Pure, shared
-// by the send run, the trigger, the reconcile and a `tools/migrations` audit. Not a collection, so
+// by the send run, the trigger, the reconcile and the Loja Integrada package. Not a collection, so
 // no `registry.ts` entry; a star export for the fold-inventory's raw-text reason above.
 export * from './precoErpLojaIntegrada';
 

@@ -20,10 +20,10 @@
     "@delfrance/data": "workspace:*",
     "@delfrance/integrations-nfe": "workspace:*",
     "@delfrance/schemas": "workspace:*",
-    "@google-cloud/firestore": "^9.1.0",
+    "@google-cloud/firestore": "catalog:",
     "firebase-admin": "catalog:",
     "google-auth-library": "catalog:",
-    "next": "16.2.6",
+    "next": "16.5.1",
     "react": "catalog:",
     "react-dom": "catalog:",
     "zod": "catalog:"

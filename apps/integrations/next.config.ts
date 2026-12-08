@@ -4,7 +4,7 @@ const config: NextConfig = {
   reactStrictMode: true,
   // No client-side React tree here, but Next still wants this for the
   // build pipeline. Workspace packages need transpilation.
-  transpilePackages: ['@delfrance/auth', '@delfrance/data', '@delfrance/schemas'],
+  transpilePackages: ['@delfrance/ai', '@delfrance/auth', '@delfrance/data', '@delfrance/schemas'],
 };
 
 export default config;

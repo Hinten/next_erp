@@ -90,6 +90,10 @@ export interface CommittedSave {
 export interface ObjectViewProps<S extends ZodObject<ZodRawShape>, C extends ZodTypeAny = S> {
   title?: ReactNode;
   description?: ReactNode;
+  /** Form tools rendered under the same context as the fields. */
+  headerActions?: ReactNode;
+  /** Top-level fields changed by a tool in the current draft. */
+  assistantFields?: ReadonlySet<string>;
   /**
    * The schema that drives the FORM: the resolver, the field descriptors, and
    * the empty defaults. Usually the same as the collection's schema, but it may
@@ -336,6 +340,8 @@ export interface ObjectViewProps<S extends ZodObject<ZodRawShape>, C extends Zod
 export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAny = S>({
   title,
   description,
+  headerActions,
+  assistantFields,
   schema,
   collection,
   db,
@@ -1193,13 +1199,26 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
           const config: FieldConfig | undefined = readOnly
             ? { ...override, editable: false }
             : override;
-          return (
+          const field = (
             <FieldRenderer
               key={d.key}
               control={form.control as never}
               descriptor={d}
               config={config}
             />
+          );
+          const assistantEdited = assistantFields?.has(d.key) ?? false;
+          return assistantFields ? (
+            <Stack key={d.key} gap={4} data-assistant-field={assistantEdited ? d.key : undefined}>
+              {assistantEdited && (
+                <Text size="xs" c="violet" fw={600}>
+                  Alterado pela IA
+                </Text>
+              )}
+              {field}
+            </Stack>
+          ) : (
+            field
           );
         })}
       </Stack>
@@ -1307,6 +1326,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
                 ) : (
                   <span />
                 )}
+                {!loading && !blocked && headerActions}
               </Group>
 
               {copyFromId && copySnap.data && (
@@ -1340,6 +1360,12 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
                     value={effectiveSection}
                     onChange={setActiveSection}
                     errorSections={errorSections}
+                    assistantSections={
+                      assistantFields &&
+                      new Set(
+                        sections.filter((s) => grouped[s]?.some((d) => assistantFields.has(d.key))),
+                      )
+                    }
                     persistentSections={persistentSections}
                   />
                 ) : (
