@@ -28,7 +28,7 @@ describe('candidatasDeFotosLi', () => {
     arquivoJpegOuterRef: `arquivos/${id}_jpeg`,
     variantePath,
   });
-  const fotos = (n: number) => numeros(n).map((i) => foto(`P${i}`));
+  const fotos = (n: number) => numeros(n).map((i) => foto(`pai-${i}`));
   const candidatas = (e: Partial<Parameters<typeof candidatasDeFotosLi>[0]>) =>
     candidatasDeFotosLi({ filhos: [], fotosDoPai: null, fotosDaTabela: null, ...e });
   const ids = (lista: readonly CandidataFotoLi[]) => lista.map((c) => c.arquivoId);
@@ -62,7 +62,7 @@ describe('candidatasDeFotosLi', () => {
     expect(candidatas({ fotosDoPai: fotos(25) })).toHaveLength(20);
     for (const n of [19, 20, 25]) {
       const lista = candidatas({ fotosDoPai: fotos(n), fotosDaTabela: [foto('T'), foto('U')] });
-      expect(ids(lista)).toEqual([...numeros(19).map((i) => `P${i}`), 'T']);
+      expect(ids(lista)).toEqual([...numeros(19).map((i) => `pai-${i}`), 'T']);
       expect(lista.map((c) => c.tabela).indexOf(true)).toBe(19);
     }
     expect(ids(candidatas({ fotosDoPai: [foto('A')], fotosDaTabela: [foto('T')] }))).toEqual([
@@ -72,11 +72,11 @@ describe('candidatasDeFotosLi', () => {
   });
 
   it('a chart photo that is already listed stays a product photo; one past the cut is added', () => {
-    const listada = candidatas({ fotosDoPai: fotos(25), fotosDaTabela: [foto('P19')] });
-    expect(ids(listada)).toEqual(numeros(20).map((i) => `P${i}`));
+    const listada = candidatas({ fotosDoPai: fotos(25), fotosDaTabela: [foto('pai-19')] });
+    expect(ids(listada)).toEqual(numeros(20).map((i) => `pai-${i}`));
     expect(listada.some((c) => c.tabela)).toBe(false);
-    const cortada = candidatas({ fotosDoPai: fotos(25), fotosDaTabela: [foto('P20')] });
-    expect(cortada.at(-1)).toEqual({ arquivoId: 'P20', jpegId: 'P20_jpeg', tabela: true });
+    const cortada = candidatas({ fotosDoPai: fotos(25), fotosDaTabela: [foto('pai-20')] });
+    expect(cortada.at(-1)).toEqual({ arquivoId: 'pai-20', jpegId: 'pai-20_jpeg', tabela: true });
   });
 
   it('no product photo: an empty list, also with a chart', () => {
@@ -200,7 +200,7 @@ describe('ofertaDeFotosLi', () => {
 
 /* -------------------------------------------------------------------------- */
 
-const arquivoDe = (i: number) => `F${i}`;
+const arquivoDe = (i: number) => `foto-${i}`;
 const postada = (i: number) => ({ arquivoId: arquivoDe(i), idLi: i + 1, tabela: false });
 const CHART = { arquivoId: 'T', idLi: 500, tabela: true };
 
@@ -368,7 +368,7 @@ describe('decidirFotosLi', () => {
       const r = registro({ fase, antigas: VELHAS });
       expect(decidir({ registro: r, tabelaEncontrada: false })).toEqual({ acao: 'terminar' });
       expect(decidir({ registro: r, oferta: oferta([]) })).toEqual({ acao: 'terminar' });
-      expect(decidir({ registro: r, oferta: oferta(['F0'], 9) })).toEqual({ acao: 'terminar' });
+      expect(decidir({ registro: r, oferta: oferta(['foto-0'], 9) })).toEqual({ acao: 'terminar' });
     }
   });
 
@@ -404,7 +404,7 @@ describe('decidirFotosLi', () => {
 
   it('files for half of the photos or fewer never replace a set', () => {
     const POUCOS = { acao: 'nada', motivo: 'poucos-arquivos' };
-    const quatro = ['F0', 'F1', 'F2', 'F3'];
+    const quatro = ['foto-0', 'foto-1', 'foto-2', 'foto-3'];
     const velhas = VELHAS.map(imagemVelha);
     const caso = (semArquivo: number, imagens: ImagemDoDetalheLi[], primeira = false) =>
       decidir({ registro: null, oferta: oferta([...quatro, 'T'], semArquivo), imagens, primeira });
@@ -425,7 +425,7 @@ describe('decidirFotosLi', () => {
     // Final, also long after and with refused photos.
     const umaRecusada = registro({
       novas: numeros(9).map(postada),
-      recusadas: ['F9'],
+      recusadas: ['foto-9'],
       naLoja: numeros(9).map(naLoja),
       em: AGORA - 1000 * HORA,
     });
@@ -457,7 +457,7 @@ describe('decidirFotosLi', () => {
   it('NEAR-MISS: two photos swapped, or a copy in place of its original, is another list', () => {
     const [a, b, ...resto] = DEZ;
     expect(decidir({ oferta: oferta([b!, a!, ...resto]) }).acao).toBe('comecar');
-    expect(decidir({ oferta: oferta(['F0_jpeg', b!, ...resto]) }).acao).toBe('comecar');
+    expect(decidir({ oferta: oferta(['foto-0_jpeg', b!, ...resto]) }).acao).toBe('comecar');
     expect(decidir({ oferta: oferta(DEZ.slice(0, 9)) }).acao).toBe('comecar');
     expect(decidir({ oferta: oferta([...DEZ, 'T']) }).acao).toBe('comecar');
   });
@@ -493,7 +493,7 @@ describe('decidirFotosLi', () => {
     // Undone for another reason (the chart was lost halfway): nothing was refused, so no wait.
     expect(decidir({ registro: mantida({ recusadas: [] }), imagens }).acao).toBe('comecar');
     // A count lost over photos without a file, deleted in the ERP since.
-    const semArquivo = mantida({ recusadas: ['F0'], totalFotos: 18 });
+    const semArquivo = mantida({ recusadas: ['foto-0'], totalFotos: 18 });
     expect(decidir({ registro: semArquivo, oferta: oferta(DEZ, 8), imagens })).toEqual(RECENTE);
     expect(decidir({ registro: semArquivo, imagens }).acao).toBe('comecar');
     // No product photo in the store: no wait.
