@@ -255,6 +255,20 @@ beforeEach(() => {
   h.replace.mockClear();
 });
 
+it('opens with the product settings in Dados gerais and ends with Histórico', () => {
+  montar();
+
+  const { sections, fields } = capturado();
+  expect(sections?.[0]).toBe('Dados gerais');
+  expect(sections?.at(-1)).toBe('Histórico');
+  expect(fields).toMatchObject({
+    ofereceFreteGratis: { label: 'Oferece frete grátis', section: 'Dados gerais' },
+    permiteVendaSemEstoque: { label: 'Permite venda sem estoque', section: 'Dados gerais' },
+    ehUsado: { label: 'Produto usado', section: 'Dados gerais' },
+    modificacoes: { label: 'Histórico', section: 'Histórico' },
+  });
+});
+
 describe('direct variation editing', () => {
   const parent = { nome: 'Camiseta', sku: 'shopee', filhoUnicoId: 'p1', paiId: null };
   const child = { nome: 'Camiseta', sku: 'shopee-UN', paiId: 'root' };

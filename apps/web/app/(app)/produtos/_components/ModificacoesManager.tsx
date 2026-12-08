@@ -59,7 +59,7 @@ import {
 } from '@/lib/produtos/revert';
 
 /**
- * "Modificações" tab — the produto's unified `historicoDeModificacoes` feed with
+ * "Histórico" tab — the produto's unified `historicoDeModificacoes` feed with
  * per-field revert ("Restaurar") for a whitelist of safe fields, plus
  * document-level undelete ("Restaurar documento", #648) for a `delete`-kind
  * entry on the `extraData`/`imposto` subcollections (`@/lib/produtos/revert`).
