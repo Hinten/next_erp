@@ -749,6 +749,7 @@ describe('a family without variations', () => {
       expect(quem({ nome: 'Camisa', sku })).toEqual([[R.semVariacoes, 'prod-pai']]);
     }
     expect(quem({})).toEqual([[R.semOpcoes, 'prod-unica']]);
+    expect(quem({ nome: 'Camisa', sku: 'SKU-A' })).toEqual([[R.semOpcoes, 'prod-unica']]);
     expect(quem({ ordem: null, grupoDeVariacoesUid: ['cor'] })).toEqual([
       [R.semOpcoes, 'prod-unica'],
     ]);

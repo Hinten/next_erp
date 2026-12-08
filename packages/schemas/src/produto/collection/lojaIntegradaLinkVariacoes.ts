@@ -1301,7 +1301,6 @@ export function gruposEmConflitoLi(entrada: {
 
   const emConflito = (grupo: GrupoComLinksLi): boolean => {
     const daFamilia = opcoes.filter((o) => o.grupoId === grupo.id);
-    if (daFamilia.length === 0) return false;
     if (daFamilia.some((o) => o.tipo === 'em-duas-opcoes')) return true;
 
     const variantes = new Set(daFamilia.map((o) => o.varianteId));
