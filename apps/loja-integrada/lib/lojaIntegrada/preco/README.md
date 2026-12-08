@@ -41,10 +41,13 @@ The rules an agent must not break before touching price code are the short list 
 
 ## 1. At a glance
 
-The ERP is the source of the price. Two queues do the work. The PRICE queue
-`filaPrecoLojaIntegrada` runs ONE send run of ONE linked child per task. The READS queue
-`filaLeituraLojaIntegrada` runs the reconcile, which compares every linked child with the store and
-enqueues what differs. No task carries a price: each send run derives it from the ERP when it runs.
+The ERP is the source of the price. A _conta_ is one connected store. A _tabela_ is an ERP price list
+(`listaDePrecos`): a conta names a normal one and, optionally, a promotional one.
+
+Two queues do the work. The PRICE queue `filaPrecoLojaIntegrada` runs ONE send run of ONE linked
+child per task. The READS queue `filaLeituraLojaIntegrada` runs the reconcile, which compares every
+linked child with the store and enqueues what differs. No task carries a price: each send run derives
+it from the ERP when it runs.
 
 **Who enqueues a price send** (one task on the price queue):
 
@@ -73,8 +76,10 @@ repeat inside the minute is the same task (section 6).
 | `estoque-reconcile-preco-<ms>-<b\|n>-<16 hex>` | the operator's "Atualizar preços" (section 21)                | App Hosting | App Hosting's price valve not `off`       |
 
 A run covers every active conta with a depósito. It carries price when the functions price valve is
-not `off` and the clear's forma reads. Its price phases are the ERP walk and the parents (section
-17), the store read by id (section 18), the queue phase (section 19) and the end.
+not `off` and `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` is unset or holds a known value. That setting is the
+clear's forma: how a removed promotion is sent (section 3). The run's price phases are the ERP walk
+and the parents (section 17), the store read by id (section 18), the queue phase (section 19) and the
+end.
 
 **One send run** (`processarPreco.ts`, section 5):
 
@@ -103,8 +108,9 @@ in any mode. A send run then stops at its write context, and a reconcile run doe
 - **The nightly never lowers a price.** It lists what it would have to lower in the aviso
   `lojaIntegradaPrecoNaoBaixado`. A lowering goes out with the price event itself, or with one of the
   two operator actions with "Permitir baixar preços" ticked.
-- **An unreadable tabela entry holds the child, and a promotional tabela equal to the normal one
-  counts as none** (sections 4 and 3).
+- **A bad or repeated tabela changes what is sent.** An unreadable entry of either tabela HOLDS the
+  child: nothing is sent, and the store keeps its price (section 4). A promotional tabela that is the
+  normal one counts as none, so every send clears the store's promotion (section 3).
 
 ## 2. Files
 
@@ -851,7 +857,7 @@ The detail:
 - A target past the builder's exact round trip (centavos far above any real price) is the builder's
   `RangeError`, thrown on every attempt and then dropped.
 - A write that moves the parent and a price together sends `baixar: false`: a lowering in it waits
-  for a later event, or for "Atualizar preços" with lowering allowed.
+  for a later price event, or for "Enviar preços" or "Atualizar preços" with lowering allowed.
 - A family whose root's link no longer counts gets its children's tasks only from the echo path (a
   propagating parent); a flag turned OFF on such a root reaches no child until the nightly, which
   never lowers.
@@ -1047,8 +1053,8 @@ After the store read, the same nightly run turns each priced conta's candidates 
   fixed. Named by the RUN's window, so a retried slice re-meets its own sends, and scheduled at
   exactly a reserved instant.
 - **`slot-preco`** (`slotPrecoLi.ts`): the bulk sends' own slot document, beside the stock one, 8 s
-  per send (two pacer intervals, the deciding GET and the PUT, plus 2 s), so an event send waits
-  behind at most one bulk run; one reservation per batch of at most 100, through the stock slot's
+  per send (two pacer intervals, the deciding GET and the PUT, plus 2 s), so an event send normally
+  waits behind at most one bulk run; one reservation per batch of at most 100, through the stock slot's
   own tier-1, advance-only writer. Its only writer is the queue phase.
 - **The drain.** Under `on`, once per run, ONE masked read of `slot-preco`: an instant in the
   future means a bulk drain is under way, and the night enqueues no price for any conta but the

@@ -987,10 +987,10 @@ engine's. What must never break:
 - ⚠️ **One send run = at most ONE PUT, and no Firestore write on success** (but to resolve an open
   refusal aviso). Every ERP-side skip comes before the write context (0 credential reads, 0 store
   calls).
-- ⚠️ **No lowering unless the task says `baixar`**: not the full price, a promotion or the effective
-  price; a clear is never a lowering, and an unreadable store price is skipped. A `reconcile` send
-  never may lower. Integer centavos, through `decidirBaixaPrecoLi` and `precoRefletidoLi` only: no
-  money arithmetic here.
+- ⚠️ **No lowering unless the task says `baixar`**: not the full price, not a promotion, not the
+  effective price (what the buyer pays). A clear (removing the store's promotion) is never a lowering.
+  An unreadable store price is skipped. A `reconcile` send may never lower. Compare in integer
+  centavos, through `decidirBaixaPrecoLi` and `precoRefletidoLi` only: no money arithmetic here.
 - ⚠️ **No loop.** A drift enqueues ONE `deriva` (generation 1), which never enqueues another. Never
   resolve the refusal aviso and raise it in one run: the aviso clock drops the raise.
 - ⚠️ **The clear's forma is an env value** (`LOJA_INTEGRADA_PRECO_PROMO_LIMPO`): unset = `nulo`; a
@@ -1003,20 +1003,24 @@ engine's. What must never break:
 - ⚠️ **The anchor is load-bearing.** A counting link whose conta is missing from
   `integracoesComProduto` loses its price events silently: the window's anchor census comes before `on`.
 - ⚠️ **The no-call rosters** (`estrutura.test.ts`): the trigger and the operator's routes
-  (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`) only read Firestore, never a credential, and enqueue. In the
-  nightly only `faseLiPreco.ts` reads the store's prices, BY ID (`set/{ids}`), never the price list,
-  and an id with no readable answer is never a candidate.
+  (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`) only read Firestore and enqueue: no context loader, park,
+  pacer, write engine or send run, and no `fetch`. The routes' walk also bans the credential modules.
+  The trigger's walk does not, so never add a credential read there. In the nightly only
+  `faseLiPreco.ts` reads the store's prices, BY ID (`set/{ids}`), never the price list, and an id with
+  no readable answer is never a candidate.
 - ⚠️ **`LOJA_INTEGRADA_MODO_PRECO=dry-run`, functions only, is the one price value allowed before the
   window** (the owner, 2026-11-27). It starts the nightly even with the stock valve unset. The
   emulator lane runs at `dry-run`, never `on`, with no price canary.
 - ⚠️ **The nightly sends only under the exact `on` plus a canary entry**; a dry-run enqueues nothing
   and never touches `slot-preco`. Price never writes `atual.proximoSlotMs`. Never delete `slot-preco`
   while sends are queued: it is the drain's only signal.
-- ⚠️ **A price fault never moves the stock flow nor releases the lease.** The per-conta catch is
-  narrow (`TypeError`, `RangeError`, `ZodError`; never a Firestore failure). Price counters, lists and
-  memory live in the root `sincPrecoLojaIntegrada/{conta}`, never in the run document; every price
-  write is tier 1, and every price ROOT rides a checkpoint's LAST batch; one commit's price documents
-  stay under 4 MiB, each under 900 000 bytes as stored.
+- ⚠️ **A price fault never moves the stock flow nor releases the lease.** The ERP walk's catch is
+  narrow (`TypeError`, `RangeError`, `ZodError`; never a Firestore failure). The later price phases
+  also contain a retryable failure, on the queue's last attempt only. Each conta's own price counters,
+  lists and memory live in its root `sincPrecoLojaIntegrada/{conta}`; the run document holds only the
+  run's own (`precoNoRun`, `drenagemPreco`, …). Every price write is tier 1. Every price ROOT rides a
+  checkpoint's LAST batch. One commit's price documents are held to 4 MiB, and each document to
+  900 000 bytes as stored.
 - ⚠️ **The operator's routes only enqueue**: a push takes at most 30 children, refused whole above it;
   "Atualizar preços" starts ONE full run, and a request beaten to the lease is dropped with ONE
   WARNING, never retried. The web build with the step-22 caps flip must be live BEFORE the price

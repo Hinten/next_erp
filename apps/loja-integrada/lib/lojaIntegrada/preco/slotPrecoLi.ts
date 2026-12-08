@@ -20,10 +20,10 @@
  *
  * {@link INTERVALO_SLOT_PRECO_LOTE_LI_MS} = ONE bulk price run — two pacer intervals, then the
  * deciding GET and the PUT at the stock slot's per-call budget each, no read-back for a bulk send —
- * plus {@link MARGEM_SLOT_PRECO_LI_MS}: 2 × 2 s + 2 × 1 s + 2 s = 8 s. So an event run waits behind
- * at most one bulk run. A LITERAL, pinned against the pacer in `slotPrecoLi.test.ts` (never the
- * pacer imported here: the no-call rosters of `estrutura.test.ts`). The owner's decided figure;
- * the staging measurement of a run's duration retunes it.
+ * plus {@link MARGEM_SLOT_PRECO_LI_MS}: 2 × 2 s + 2 × 1 s + 2 s = 8 s. So an event run normally
+ * waits behind at most one bulk run. A LITERAL, pinned against the pacer in `slotPrecoLi.test.ts`
+ * (never the pacer imported here: the no-call rosters of `estrutura.test.ts`). The owner's decided
+ * figure; the staging measurement of a run's duration retunes it.
  *
  * ## The drain
  *

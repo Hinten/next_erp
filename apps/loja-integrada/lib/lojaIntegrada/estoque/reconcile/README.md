@@ -1205,7 +1205,8 @@ read masked to the one field, `create` when absent, else `update` under that rea
 write that landed and lost only its reply recognised. The interval is 8 s
 (`INTERVALO_SLOT_PRECO_LOTE_LI_MS`: two pacer intervals, the deciding GET and the PUT at the
 per-call budget, plus a 2 s margin, pinned against the pacer in `slotPrecoLi.test.ts`), one bulk
-send run, so an event send waits behind at most one bulk run (event sends are never slotted). Its
+send run, so an event send normally waits behind at most one bulk run (event sends are never
+slotted; Cloud Tasks orders no ready tasks, so behind a ready bulk backlog it can wait longer). Its
 floor (three minutes ahead) and its 29-day limit are the stock slot's. Its only writer is this
 phase; a slice's batch writes neither slot, and price never writes `atual.proximoSlotMs`. ⚠️ Never
 delete it while sends are queued: it is the drain's only signal.
