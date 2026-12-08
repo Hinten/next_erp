@@ -580,7 +580,8 @@ describe('extrairEtiquetaZplEasyShip', () => {
 
   it('NEAR-MISS: a label of exactly the cap is accepted', () => {
     const rotulo = rotuloComTamanho(MAX_ZPL_EASY_SHIP_BYTES);
-    expect(extrairEtiquetaZplEasyShip(zip({ 'label.zpl': rotulo }))).toEqual(rotulo);
+    const extraido = extrairEtiquetaZplEasyShip(zip({ 'label.zpl': rotulo }));
+    expect(Buffer.compare(extraido, rotulo)).toBe(0);
   });
 
   it('★ an over-cap entry that is NOT a label is not inflated and not refused', () => {
