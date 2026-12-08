@@ -399,7 +399,12 @@ describe('MARKETPLACE_TIPO_CAPS.etiqueta agrees with FREIGHT_TIPO_CAPS.labelMode
     for (const [canal, vinculo] of Object.entries(VINCULO_INT_FRETE_CONTA)) {
       const etiqueta = MARKETPLACE_TIPO_CAPS[vinculo.tipoConta].etiqueta;
       const labelMode = tabelaFrete[vinculo.tipoFrete].labelMode;
-      const esperado = LABEL_MODE_DA_ETIQUETA[etiqueta];
+      // TikTok documents label downloads through its API. The CSV integration
+      // uses a manual Seller Center handoff while that API is pending.
+      const esperado =
+        vinculo.tipoConta === INTEGRACAO_TIPO.tiktok && etiqueta === 'fetch'
+          ? 'externo'
+          : LABEL_MODE_DA_ETIQUETA[etiqueta];
       if (esperado === undefined) {
         achados.push(`${canal}: etiqueta '${etiqueta}' sem labelMode correspondente`);
       } else if (labelMode !== esperado) {
@@ -447,6 +452,16 @@ describe('MARKETPLACE_TIPO_CAPS.etiqueta agrees with FREIGHT_TIPO_CAPS.labelMode
     };
     expect(divergencias(tabela)).toEqual([
       "shopee: etiqueta 'fetch' exige labelMode 'fetch', não 'roteado'",
+    ]);
+  });
+
+  it('requires manual Seller Center dispatch for the TikTok CSV integration', () => {
+    const tabela = {
+      ...FREIGHT_TIPO_CAPS,
+      tiktok: { ...FREIGHT_TIPO_CAPS.tiktok, labelMode: 'fetch' as const },
+    };
+    expect(divergencias(tabela)).toEqual([
+      "tiktok: etiqueta 'fetch' exige labelMode 'externo', não 'fetch'",
     ]);
   });
 });

@@ -1,6 +1,7 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  INTEGRACAO_FRETE,
   INTEGRACAO_TIPO,
   MODALIDADE_FRETE,
   STATUS_PAGAMENTO,
@@ -8,8 +9,12 @@ import {
 } from '@delfrance/schemas';
 import { calcularAlteracoesEstoque } from '@delfrance/data/pedido';
 import { OccEngine } from '@delfrance/data/testing';
+import { getDb } from '../lib/admin';
 import { CsvTikTokInvalido, agruparCsvTikTok, lerPedidoTikTok, prazoDespachoTikTok } from './csv';
 import { importarCsvTikTok } from './importarPedidos';
+import { onIntegracaoTikTokChanged } from './intFrete';
+
+vi.mock('../lib/admin', () => ({ getDb: vi.fn() }));
 
 vi.mock('@delfrance/data/admin', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@delfrance/data/admin')>()),
@@ -71,16 +76,19 @@ function csv(...rows: Partial<typeof BASE>[]): string {
   return '\uFEFF' + [Object.keys(BASE).join(','), ...lines].join('\r\n');
 }
 
-function firestore() {
+function firestore(conta: Record<string, unknown> = {}) {
   const docs = new Map<string, Record<string, unknown>>([
     [
       'integracao/conta',
       {
         tipo: INTEGRACAO_TIPO.tiktok,
         ativo: true,
+        nome: 'Conta TikTok de teste',
+        dataCadastro: NOW,
         filialIntegracaoPedidoOuterRef: 'documents/filiais/filial',
         operacaoOuterRef: 'documents/operacao/venda',
         depositoOuterRef: 'documents/depositos/deposito',
+        ...conta,
       },
     ],
     ['filiais/filial', {}],
@@ -90,16 +98,53 @@ function firestore() {
   const updateTime = { isEqual: (other: unknown) => other === updateTime };
   const ref = (path: string) => ({
     path,
-    get: async () => ({ exists: docs.has(path), data: () => docs.get(path), updateTime }),
+    get: async () => ({
+      exists: docs.has(path),
+      data: () => docs.get(path),
+      updateTime,
+      readTime: { toMillis: () => NOW },
+    }),
   });
+  class CollectionQuery {
+    constructor(
+      readonly path: string,
+      private readonly filtros: [string, unknown][] = [],
+    ) {}
+
+    doc(id: string) {
+      return ref(`${this.path}/${id}`);
+    }
+
+    where(campo: string, _operador: '==', valor: unknown) {
+      return new CollectionQuery(this.path, [...this.filtros, [campo, valor]]);
+    }
+
+    async get() {
+      const prefixo = this.path + '/';
+      return {
+        docs: [...docs]
+          .filter(
+            ([path, data]) =>
+              path.startsWith(prefixo) &&
+              this.filtros.every(([campo, valor]) => data[campo] === valor),
+          )
+          .map(([path, data]) => ({ id: path.slice(prefixo.length), data: () => data })),
+      };
+    }
+  }
   const engine = new OccEngine({
     applyWrite(kind, path, data) {
-      if (kind !== 'create' || docs.has(path)) throw new Error('Unexpected write to ' + path);
+      const existente = docs.get(path);
+      if (kind === 'update' && existente) {
+        docs.set(path, { ...existente, ...data });
+        return;
+      }
+      if (kind !== 'create' || existente) throw new Error('Unexpected write to ' + path);
       docs.set(path, data);
     },
   });
   const fake = {
-    collection: (path: string) => ({ doc: (id: string) => ref(path + '/' + id) }),
+    collection: (path: string) => new CollectionQuery(path),
     getAll: (...refs: ReturnType<typeof ref>[]) => Promise.all(refs.map((r) => r.get())),
     runTransaction: engine.runTransaction.bind(engine),
   };
@@ -107,6 +152,39 @@ function firestore() {
 }
 
 describe('TikTok Shop CSV', () => {
+  it('mirrors account changes and preserves the freight record on deletion', async () => {
+    const { db, docs } = firestore();
+    vi.mocked(getDb).mockReturnValue(db);
+    const contaPath = 'integracao/conta';
+    const fretePath = 'int_frete/tiktok-conta';
+    const antes = docs.get(contaPath)!;
+    async function disparar(before: unknown, after: unknown) {
+      await onIntegracaoTikTokChanged.run({
+        params: { integracaoId: 'conta' },
+        data: { before: { data: () => before }, after: { data: () => after } },
+      } as Parameters<typeof onIntegracaoTikTokChanged.run>[0]);
+    }
+
+    await disparar(null, antes);
+    expect(docs.get(fretePath)).toMatchObject({ nome: antes.nome, ativo: true });
+    const renomeada = {
+      ...antes,
+      nome: 'Outro nome de teste',
+      filialIntegracaoPedidoOuterRef: 'documents/filiais/nova',
+    };
+    docs.set(contaPath, renomeada);
+    await disparar(antes, renomeada);
+    expect(docs.get(fretePath)).toMatchObject({
+      nome: renomeada.nome,
+      filialIntegracaoFreteOuterRef: renomeada.filialIntegracaoPedidoOuterRef,
+    });
+
+    docs.delete(contaPath);
+    await disparar(renomeada, undefined);
+    expect(docs.get(fretePath)).toMatchObject({ nome: renomeada.nome, ativo: false });
+    expect([...docs.keys()].filter((path) => path.startsWith('int_frete/'))).toEqual([fretePath]);
+  });
+
   it('preserves long IDs and groups the sample shape into 35 orders from 36 items', () => {
     const pedidos = agruparCsvTikTok(
       csv(
@@ -158,7 +236,7 @@ describe('TikTok Shop CSV', () => {
     });
     let staged = 0;
     engine.beforeCommit = async ({ writes }) => {
-      if (writes.length === 0) return;
+      if (!writes.some((write) => write.path.startsWith('pedidos/'))) return;
       expect(writes).toHaveLength(2);
       staged += 1;
       if (staged === 2) release();
@@ -183,6 +261,16 @@ describe('TikTok Shop CSV', () => {
       }),
     );
     expect(engine.txLog.some((entry) => entry.phase === 'abort')).toBe(true);
+    expect([...docs.keys()].filter((path) => path.startsWith('int_frete/'))).toEqual([
+      'int_frete/tiktok-conta',
+    ]);
+    expect(docs.get('int_frete/tiktok-conta')).toMatchObject({
+      tipo: INTEGRACAO_FRETE.tiktok,
+      nome: 'Conta TikTok de teste',
+      ativo: true,
+      contaTikTokFreteOuterRef: 'documents/integracao/conta',
+      filialIntegracaoFreteOuterRef: 'documents/filiais/filial',
+    });
     const pedidoId = 'tiktok-' + ORDER;
     const order = docs.get('pedidos/' + pedidoId);
     expect(order).toMatchObject({
@@ -205,6 +293,7 @@ describe('TikTok Shop CSV', () => {
       },
       freteInicial: {
         modalidade: MODALIDADE_FRETE.fob,
+        integracaoFreteOuterRef: 'documents/int_frete/tiktok-conta',
         valorCobrado: 0,
         prazoDespacho: prazoDespachoTikTok(NOW),
       },
@@ -222,6 +311,34 @@ describe('TikTok Shop CSV', () => {
     expect(docs.get('pedidos/' + pedidoId)).toBe(order);
     expect(docs.get(pagamentoPath)).toBe(pagamento);
     expect([...docs.keys()].filter((path) => path.startsWith('pedidos/'))).toHaveLength(2);
+  });
+
+  it('provisions freight on a duplicate-only upload and preserves the existing order and payment', async () => {
+    const { db, docs } = firestore({ dataCadastro: null });
+    const pedidoPath = 'pedidos/tiktok-' + ORDER;
+    const pagamentoPath = pedidoPath + '/pagamentos/tiktok-' + ORDER;
+    expect(await importarCsvTikTok(db, 'conta', csv({}), NOW)).toMatchObject({
+      pedidos: [{ status: 'importado' }],
+    });
+    const original = docs.get(pedidoPath);
+    const pagamento = docs.get(pagamentoPath);
+    expect(original).toMatchObject({
+      freteInicial: {
+        externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+        externalOptionId: ORDER,
+        integracaoFreteOuterRef: null,
+        prazoDespacho: prazoDespachoTikTok(NOW),
+      },
+    });
+    expect(docs.has('int_frete/tiktok-conta')).toBe(false);
+
+    docs.set('integracao/conta', { ...docs.get('integracao/conta'), dataCadastro: NOW });
+    expect(await importarCsvTikTok(db, 'conta', csv({}), NOW + 86_400_000)).toMatchObject({
+      pedidos: [{ status: 'existente' }],
+    });
+    expect(docs.has('int_frete/tiktok-conta')).toBe(true);
+    expect(docs.get(pedidoPath)).toBe(original);
+    expect(docs.get(pagamentoPath)).toBe(pagamento);
   });
 
   it('keeps matched and unmatched lines in the total and moves stock only for the matched item', async () => {

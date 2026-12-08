@@ -16,6 +16,7 @@ import { findOrCreateCliente } from '@delfrance/data/admin/clientes';
 import {
   depositoCollection,
   filialCollection,
+  intFreteCollection,
   integracaoCollection,
   operacaoCollection,
   pagamentoCollection,
@@ -58,6 +59,7 @@ import {
   lerPedidoTikTok,
   prazoDespachoTikTok,
 } from './csv';
+import { syncIntFreteTikTok } from './intFrete';
 
 const MAX_PEDIDOS = 200;
 const PEDIDOS_EM_PARALELO = 5;
@@ -100,7 +102,15 @@ async function carregarConta(db: Firestore, integracaoId: string) {
       'Configure o CNPJ e o identificador do intermediador.',
     );
   }
-  return { ref, updateTime: snap.updateTime, operacaoId };
+  const { intFreteId } = await syncIntFreteTikTok.reconciliarIntFreteDaConta(db, integracaoId);
+  return {
+    ref,
+    updateTime: snap.updateTime,
+    operacaoId,
+    integracaoFreteOuterRef: intFreteId
+      ? toOuterRef(intFreteCollection.docPath({}, intFreteId))
+      : null,
+  };
 }
 
 type ContaImportacao = Awaited<ReturnType<typeof carregarConta>>;
@@ -253,6 +263,7 @@ async function importarPedido(
       estado: ESTADO_FRETE.aguardandoNFe,
       externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
       externalOptionId: orderId,
+      integracaoFreteOuterRef: conta.integracaoFreteOuterRef,
       enderecoFreteOuterReference: comprador.entrega,
       valorCobrado: 0,
       prazoDespacho: prazo,

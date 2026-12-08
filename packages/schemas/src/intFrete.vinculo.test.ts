@@ -34,6 +34,7 @@ const ANCORA = [
   'contaLojaIntegradaEnviosOuterRef',
   'contaMercadoLivreMercadoEnviosOuterRef',
   'contaShopeeFreteOuterRef',
+  'contaTikTokFreteOuterRef',
 ];
 
 /* -------------------------------------------------------------------------- */
@@ -75,6 +76,13 @@ describe('VINCULO_INT_FRETE_CONTA — the per-channel rows (T24)', () => {
         campoBackRef: 'contaAmazonContaFreteAmazonOuterRef',
         rotuloLog: '[amazon]',
         prefixoDocId: 'amz',
+      },
+      tiktok: {
+        tipoConta: 9,
+        tipoFrete: 'tiktok',
+        campoBackRef: 'contaTikTokFreteOuterRef',
+        rotuloLog: '[tiktok]',
+        prefixoDocId: 'tiktok',
       },
     });
   });

@@ -31,7 +31,7 @@ import { melhorEnviosProvider } from './providers/melhorEnvios';
 import { mercadoLivreProvider } from './providers/mercadoLivre';
 import { shopeeProvider } from './providers/shopee';
 import { tiktokProvider } from './providers/tiktok';
-import { decidirIntFrete } from './intFrete';
+import { resolverIntFrete } from './intFrete';
 import { unsupportedMarketplaceProvider } from './providers/unsupportedMarketplace';
 import type { CheckoutEtiquetaProvider, EtiquetaProviderInput } from './types';
 
@@ -327,6 +327,7 @@ function makeInput(over: {
   printLabelId?: string | null;
   externalOptionId?: string | null;
   externalOptionIntegracao?: IntegracaoFrete;
+  integracaoFreteOuterRef?: string | null;
   tipo?: IntegracaoFrete;
   confirmRisk?: EtiquetaProviderInput['ui']['confirmRisk'];
 }): EtiquetaProviderInput {
@@ -340,6 +341,7 @@ function makeInput(over: {
       printLabelId: over.printLabelId ?? null,
       externalOptionId: over.externalOptionId ?? null,
       externalOptionIntegracao: over.externalOptionIntegracao ?? null,
+      integracaoFreteOuterRef: over.integracaoFreteOuterRef ?? null,
     } as never,
     intFrete: {
       fonte: 'doc',
@@ -369,22 +371,26 @@ function makeInput(over: {
 }
 
 describe('emitirOuImprimirEtiqueta', () => {
-  it('opens the exact TikTok order in Seller Center from a FOB block with no int_frete document', async () => {
-    const input = makeInput({
-      modalidade: MODALIDADE_FRETE.fob,
-      externalOptionId: '600000000000000001',
-      externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
-    });
-    const intFrete = decidirIntFrete(null, input.frete.externalOptionIntegracao);
-    expect(intFrete).toMatchObject({ fonte: 'bloco', tipo: INTEGRACAO_FRETE.tiktok });
-    expect(await emitirOuImprimirEtiqueta({ ...input, intFrete: intFrete! })).toEqual({
-      status: 'opened',
-    });
-    expect(input.ui.openUrl).toHaveBeenCalledExactlyOnceWith(
-      'https://seller-br.tiktok.com/order/detail?order_no=600000000000000001&shop_region=BR',
-    );
-    expect(input.deps.printJob).not.toHaveBeenCalled();
-  });
+  it.each([null, 'documents/int_frete/tiktok-conta'])(
+    'opens the exact TikTok order in Seller Center with freight reference %s',
+    async (integracaoFreteOuterRef) => {
+      const input = makeInput({
+        modalidade: MODALIDADE_FRETE.fob,
+        externalOptionId: '600000000000000001',
+        externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+        integracaoFreteOuterRef,
+      });
+      const intFrete = await resolverIntFrete(input.db, input.frete);
+      expect(intFrete).toMatchObject({ fonte: 'bloco', tipo: INTEGRACAO_FRETE.tiktok });
+      expect(await emitirOuImprimirEtiqueta({ ...input, intFrete: intFrete! })).toEqual({
+        status: 'opened',
+      });
+      expect(input.ui.openUrl).toHaveBeenCalledExactlyOnceWith(
+        'https://seller-br.tiktok.com/order/detail?order_no=600000000000000001&shop_region=BR',
+      );
+      expect(input.deps.printJob).not.toHaveBeenCalled();
+    },
+  );
 
   it('reports a TikTok order number that cannot safely be opened', async () => {
     const input = makeInput({
