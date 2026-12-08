@@ -79,7 +79,15 @@ export function migrationAuth(projectId: string, serviceAccountPath?: string): A
   return getAuth(migrationApp(projectId, serviceAccountPath));
 }
 
-function migrationApp(projectId: string, serviceAccountPath?: string): App {
+/**
+ * The service account, refused when it names another project than `--project`.
+ * Exported for the one caller that builds raw GAPIC clients beside
+ * {@link migrationDb} (`medir:censo-whatsapp`), so both pass the same check.
+ */
+export function migrationCredentials(
+  projectId: string,
+  serviceAccountPath?: string,
+): ServiceAccount {
   const credentials = loadServiceAccount(serviceAccountPath);
   if (credentials.projectId && credentials.projectId !== projectId) {
     throw new Error(
@@ -87,6 +95,11 @@ function migrationApp(projectId: string, serviceAccountPath?: string): App {
         'Refusing to run against a project the credentials were not issued for.',
     );
   }
+  return credentials;
+}
+
+function migrationApp(projectId: string, serviceAccountPath?: string): App {
+  const credentials = migrationCredentials(projectId, serviceAccountPath);
   // Select OUR named app, never `getApps()[0]` — a stray default app
   // (possibly another project) must not be reused, which would defeat the
   // explicit `--project` guard.
