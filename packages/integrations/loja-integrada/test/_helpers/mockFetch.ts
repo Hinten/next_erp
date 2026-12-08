@@ -53,7 +53,7 @@ export function verificarSoGet(): void {
 }
 
 /** The verbs a write-side test file may allow. */
-export type MetodoPermitido = 'GET' | 'PUT';
+export type MetodoPermitido = 'GET' | 'PUT' | 'POST' | 'DELETE';
 
 /** Whether `texto` is the JSON text of one plain object (a request body we send). */
 function objetoJson(texto: string): boolean {
@@ -69,16 +69,17 @@ function objetoJson(texto: string): boolean {
 
 /**
  * Whether one request has exactly the shape the package promises for its verb:
- * a `GET` with no body and no `Content-Type`; a `PUT` whose body is the JSON
- * text of one object, sent as `Content-Type: application/json`. Both with
- * `redirect: 'manual'`.
+ * a `GET` or a `DELETE` with no body and no `Content-Type`; a `PUT` or a `POST`
+ * whose body is the JSON text of one object, sent as
+ * `Content-Type: application/json`. All with `redirect: 'manual'`.
  */
 function formaPermitida(init: RequestInit, permitidos: readonly MetodoPermitido[]): boolean {
-  const metodo = init.method;
-  if (metodo !== 'GET' && metodo !== 'PUT') return false;
-  if (!permitidos.includes(metodo) || init.redirect !== 'manual') return false;
+  const metodo = permitidos.find((permitido) => permitido === init.method);
+  if (metodo === undefined || init.redirect !== 'manual') return false;
   const headers = new Headers(init.headers);
-  if (metodo === 'GET') return init.body == null && !headers.has('content-type');
+  if (metodo === 'GET' || metodo === 'DELETE') {
+    return init.body == null && !headers.has('content-type');
+  }
   return (
     typeof init.body === 'string' &&
     objetoJson(init.body) &&

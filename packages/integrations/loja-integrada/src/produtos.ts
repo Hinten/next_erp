@@ -49,7 +49,9 @@
  *    id), `sku`, `ativo`, a date filter (`data_modificacao__gte` and the rest),
  *    `description_html`, `descricao_completa` (C10: the detail answered the same
  *    bytes with and without it). The produto list sends exactly `limit`,
- *    `removido` and `offset`; the detail sends no query at all.
+ *    `removido` and `offset`; the detail sends no query at all. The one read
+ *    that does send `sku` is another module's: the search a product publish
+ *    decides on (`produtosPublicacao.ts`).
  *  - Never returned: price and stock (`preco_*`, `estoque_*`), `seo`, `tags`,
  *    `url`, an image's absolute URLs. The produto schemas are passthrough (the
  *    package convention), so both produto reads return an explicit PROJECTION

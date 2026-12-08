@@ -42,7 +42,7 @@
  *
  * ## What the package refuses, for every price write it can send
  *
- * The request core checks EVERY `PUT` against the write routes
+ * The request core checks EVERY write against the write routes
  * (`rotasEscrita.ts`) before it reads the credential, so these hold for any
  * holder of a write client, not only for the function below: a full price of 0
  * or less, a third decimal place (`274.425`, `0.1 + 0.2`), a quoted price, a
@@ -50,7 +50,7 @@
  * — each `LiConfigError('corpo')`, nothing fetched; a trailing slash or a
  * non-canonical id — `LiConfigError('rota-nao-permitida')`. ⚠️ The route accepts
  * every clear spelling (`null`, `0`, a positive price), because a route is
- * looked up by its path alone. So the configured clear is held by the
+ * looked up by its method and path alone. So the configured clear is held by the
  * operation's own signature: {@link atualizarPrecoProdutoLi} takes the target
  * and the configured shape, never a body, and builds the body itself through
  * {@link corpoPrecoProdutoLi}. A body built anywhere else (a rollback's

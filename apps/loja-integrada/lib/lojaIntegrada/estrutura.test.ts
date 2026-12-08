@@ -87,6 +87,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as pacoteLi from '@delfrance/integrations-loja-integrada';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -839,6 +840,12 @@ const DONOS_DA_ESCRITA: readonly { readonly nome: RegExp; readonly donos: readon
   { nome: /\bLiEscritaClient\b/, donos: [MODULO_DO_CONTEXTO_DE_ESCRITA, ARQUIVO_DO_MOTOR] },
   // The package's request core sends a write without the write client: nobody here names it.
   { nome: /\bexecutarLi\b/, donos: [] },
+  // The product and photo writes: no owner until the write engine gains them, so nobody names
+  // them yet. The reads and the body builders beside them have none: they cannot write.
+  {
+    nome: /\b(?:criarProdutoPaiLi|criarProdutoFilhoLi|alterarProdutoLi|criarImagemProdutoLi|apagarImagemProdutoLi)\b/,
+    donos: [],
+  },
 ];
 
 /** The package, whose manifest publishes its root alone. */
@@ -2442,6 +2449,16 @@ describe('the guards, on synthetic source', () => {
       "import * as li from '../../../../packages/integrations/loja-integrada';",
     ],
     ['the request core named anywhere', OUTRO, 'await executarLi(opcoes, pedido);'],
+    ['a caller of the parent create', OUTRO, 'await criarProdutoPaiLi(c, pai);'],
+    ['a caller of the variation create', OUTRO, 'await criarProdutoFilhoLi(c, filho);'],
+    ['a caller of the product edit', OUTRO, 'await alterarProdutoLi(c, 1001, produto);'],
+    ['a caller of the photo create', OUTRO, 'await criarImagemProdutoLi(c, foto);'],
+    ['a caller of the photo delete', OUTRO, 'await apagarImagemProdutoLi(c, 5101);'],
+    [
+      'even the ENGINE naming a product write, until it owns one',
+      ARQUIVO_DO_MOTOR,
+      "import { alterarProdutoLi } from '@delfrance/integrations-loja-integrada';",
+    ],
   ])('chokepoint flags %s', (_caso, arquivo, fonte) => {
     expect(violacoesDaEscrita(arquivo, fonte).length).toBeGreaterThan(0);
   });
@@ -2475,6 +2492,9 @@ describe('the guards, on synthetic source', () => {
       violacoesDaEscrita(OUTRO, 'const v = lerAntesDeEscreverLiV2(); enviarEscritaLista();'),
     ).toEqual([]);
     expect(
+      violacoesDaEscrita(OUTRO, 'criarProdutoPaiLista(); montarProdutoAlteradoLi(p);'),
+    ).toEqual([]);
+    expect(
       violacoesDaEscrita(
         OUTRO,
         "import { buscarPedidoLi } from '@delfrance/integrations-loja-integrada';",
@@ -2492,6 +2512,19 @@ describe('the guards, on synthetic source', () => {
     expect(ehFonteDaEscrita('lib/lojaIntegrada/core/escrita.test.ts')).toBe(false);
     expect(ehFonteDaEscrita('lib/lojaIntegrada/testing/fakeDb.ts')).toBe(false);
     expect(ehFonteDaEscrita(OUTRO)).toBe(true);
+  });
+
+  it('the product write names the chokepoint guards are the package’s own exports', () => {
+    const superficie = pacoteLi as Record<string, unknown>;
+    const nomes = [
+      'criarProdutoPaiLi',
+      'criarProdutoFilhoLi',
+      'alterarProdutoLi',
+      'criarImagemProdutoLi',
+      'apagarImagemProdutoLi',
+    ];
+    // A rename in the package must not leave the row above matching nothing.
+    for (const nome of nomes) expect(typeof superficie[nome], nome).toBe('function');
   });
 
   it.each([

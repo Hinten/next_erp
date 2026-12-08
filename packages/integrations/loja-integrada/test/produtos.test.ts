@@ -598,7 +598,7 @@ describe('lerPaginaProdutosLi', () => {
     ]);
   });
 
-  it('the filtered examples parse too (this package never sends either filter)', async () => {
+  it('the filtered examples parse too (the import sends neither filter)', async () => {
     const f = sequencia(json(produtoFiltroSkuExemplo), json(produtoFiltroDataExemplo));
     const porSku = await produtos(f);
     expect(porSku.linhas[0]).toMatchObject({

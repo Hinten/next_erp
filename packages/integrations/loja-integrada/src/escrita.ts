@@ -9,37 +9,43 @@
  *    schema throws `LiSchemaError`; a cut body throws), plus the response TEXT
  *    with the token already scrubbed, which exists for the caller's restore
  *    snapshot only.
- *  - {@link LiEscritaClient.enviarEscritaLi} — one `PUT`.
+ *  - {@link LiEscritaClient.enviarEscritaLi} — one write: a `PUT`, or the verb
+ *    the caller names ({@link PedidoEscritaLi.metodo}).
  *
  * Neither name, nor the factory's, nor `LiEscritaClient`, is used anywhere else,
  * so the app guards by name that a single module of its own calls them (its
  * write engine, master-plan step 7) and a single one builds the client. The two
  * operations of master-plan step 7 are in `pedidosEscrita.ts`, the stock write
- * of master-plan step 12 is in `estoqueEscrita.ts`, and the price write of
- * master-plan step 13 is in `precoEscrita.ts`.
+ * of master-plan step 12 is in `estoqueEscrita.ts`, the price write of
+ * master-plan step 13 is in `precoEscrita.ts`, and the five product and photo
+ * writes of master-plan step 11 are in `produtosEscrita.ts`.
  *
  * ## What `enviarEscritaLi` sends
  *
  *  - **Only to a write route** (`rotasEscrita.ts`): the request core refuses
- *    any other path — another resource, a trailing slash, a non-canonical id —
- *    with `LiConfigError('rota-nao-permitida')`. The caller names the path,
- *    never the rules for it.
+ *    any other verb and path pair — another resource, another verb on a route's
+ *    path, a trailing slash, a non-canonical id — with
+ *    `LiConfigError('rota-nao-permitida')`. The caller names the verb and the
+ *    path, never the rules for them.
  *  - **Only that route's body.** The body sent is the ROUTE schema's OUTPUT,
  *    never the caller's object, and the caller cannot bring a schema of its
  *    own: a codigo outside the three write-back situações, a cleared or blank
  *    tracking code, a stock write that is not managed stock at a non-negative
  *    integer quantity, a price write whose full price is not above 0 with at
- *    most two decimal places, a stray key — each is `LiConfigError('corpo')`.
- *    Both refusals come before the credential is read, with nothing fetched.
- *  - Bodies hold JSON scalars only, each exactly as its route's schema output
- *    it: a string stays a string and a number goes out as a JSON number,
- *    unquoted (the stock write's `quantidade`, the price write's prices and
- *    custo), `null` as `null`. Nothing is coerced on the way
- *    out, and a route's schema refuses a quoted number rather than read it.
+ *    most two decimal places, a product write that carries a price, a stock or
+ *    an image, a stray key — each is `LiConfigError('corpo')`. Both refusals
+ *    come before the credential is read, with nothing fetched.
+ *  - Bodies hold JSON scalars and lists of text only, each exactly as its
+ *    route's schema output it: a string stays a string and a number goes out as
+ *    a JSON number, unquoted (the stock write's `quantidade`, the price write's
+ *    prices and custo, a product's weight and sizes), `null` as `null`. Nothing
+ *    is coerced on the way out, and a route's schema refuses a quoted number
+ *    rather than read it. The photo `DELETE` sends no body at all.
  *  - The serialised body is refused when it carries the token
  *    (`LiConfigError('token-no-corpo')`), checked on the exact text sent.
- *  - `Content-Type: application/json`, `redirect: 'manual'`: a 3xx is a visible
- *    `LiHttpError` and the body is never re-sent anywhere.
+ *  - `Content-Type: application/json` on a write with a body, `redirect:
+ *    'manual'` on every one: a 3xx is a visible `LiHttpError` and the body is
+ *    never re-sent anywhere.
  *
  * ## What a write's answer means
  *
@@ -58,7 +64,8 @@
  *
  * ⚠️ **Three exceptions, each rethrown as itself — never swallowed (rule 6),
  * and each safe only because the caller re-derives every write from a fresh
- * read:**
+ * read.** After a `POST` each one means "maybe created": a fresh read that finds
+ * the product settles it, one that finds nothing proves nothing.
  *
  *  1. the caller's own abort, even after the 2xx arrived;
  *  2. an `onChamada` observer that throws (`client.ts`): it runs after the
@@ -71,10 +78,10 @@
  *     `fetch` reaches this.
  *
  * A non-2xx classifies exactly as a `GET` does (`LiAuthError`, `LiNotFoundError`,
- * `LiThrottleError`, `LiHttpError`), its message naming the `PUT`. A timeout
- * before any answer is `LiTimeoutError`, and a cut write MAY HAVE LANDED
- * (`prazos.ts`): the caller re-derives from a fresh read, never assuming either
- * outcome.
+ * `LiThrottleError`, `LiHttpError`), its message and its `metodo` naming the
+ * write's verb. A timeout before any answer is `LiTimeoutError`, and a cut
+ * write MAY HAVE LANDED (`prazos.ts`): the caller re-derives from a fresh read,
+ * never assuming either outcome.
  */
 import { lerRespostaJson } from '@delfrance/core/wire';
 import type { z } from 'zod';
@@ -86,6 +93,7 @@ import {
   type OpcoesClienteLi,
   type PedidoGetLi,
 } from './client';
+import type { MetodoEscritaLi } from './errors';
 
 /** The status Loja Integrada would answer for "accepted, maybe not applied yet". */
 const STATUS_ACEITO = 202;
@@ -117,6 +125,12 @@ export interface PedidoPutLi<S extends z.ZodType> {
   readonly sinal?: AbortSignal;
 }
 
+/** One write: a `PUT` unless `metodo` says otherwise. */
+export interface PedidoEscritaLi<S extends z.ZodType> extends PedidoPutLi<S> {
+  /** The write's verb. Together with `caminho` it must name a write route. */
+  readonly metodo?: MetodoEscritaLi;
+}
+
 export interface RespostaEscritaLi<T> {
   /** The 2xx Loja Integrada answered. */
   readonly status: number;
@@ -144,7 +158,9 @@ export interface LiEscritaClient {
   lerAntesDeEscreverLi<S extends z.ZodType>(
     p: PedidoGetLi<S>,
   ): Promise<RespostaLeituraEscritaLi<z.infer<S>>>;
-  enviarEscritaLi<S extends z.ZodType>(p: PedidoPutLi<S>): Promise<RespostaEscritaLi<z.infer<S>>>;
+  enviarEscritaLi<S extends z.ZodType>(
+    p: PedidoEscritaLi<S>,
+  ): Promise<RespostaEscritaLi<z.infer<S>>>;
 }
 
 function aplicacaoDoStatus(status: number): AplicacaoEscritaLi {
@@ -172,7 +188,7 @@ export function criarClienteEscritaLi(opts: OpcoesClienteLi): LiEscritaClient {
   }
 
   async function enviarEscritaLi<S extends z.ZodType>(
-    p: PedidoPutLi<S>,
+    p: PedidoEscritaLi<S>,
   ): Promise<RespostaEscritaLi<z.infer<S>>> {
     const semEco = (c: Corte2xxLi): RespostaEscritaLi<z.infer<S>> => ({
       status: c.status,
@@ -186,7 +202,7 @@ export function criarClienteEscritaLi(opts: OpcoesClienteLi): LiEscritaClient {
     // The core checks the route and parses the body with the ROUTE's schema
     // (`rotasEscrita.ts`): the caller's object never travels.
     return executarLi(opts, {
-      metodo: 'PUT',
+      metodo: p.metodo ?? 'PUT',
       operacao: p.operacao,
       caminho: p.caminho,
       corpo: p.corpo,
