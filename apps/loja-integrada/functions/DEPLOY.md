@@ -349,10 +349,13 @@ an ABSOLUTE price, computed from the ERP and decided by its own fresh read of th
 store's produto detail, never a delta, so whichever PUT lands LAST stands, and
 the next event of the produto re-covers it. The price queue keeps NO failure
 store either: a task whose every attempt meets a 429 or a 5xx is dropped (the
-platform's error log is its only trace), and the next nightly re-covers it under
-the price valve exactly `on` (its queue phase, PR 13-f3) — at `dry-run`, only
-the next event of the produto. The whole send run is
-`lib/lojaIntegrada/preco/README.md`.
+platform's error log is its only trace). Under the price valve exactly `on` the
+next nightly sends it again (its queue phase, PR 13-f3), unless it was a
+LOWERING: the nightly never lowers a price, so it lists the produto in the aviso
+`lojaIntegradaPrecoNaoBaixado`, and the lower price waits for the produto's next
+price event or an operator's send with "Permitir baixar preços" ticked. At
+`dry-run`, only the next event of the produto re-covers it. The whole send run
+is `lib/lojaIntegrada/preco/README.md`.
 
 **Undoing a price send.** Every deciding read writes a `restauracao` line with
 the produto detail's nine price-deciding leaves as they stood before the PUT,
@@ -415,9 +418,11 @@ every night whatever the read switch says, and the run carries each flow whose
 valve is set. With the switch off the run's ERP side runs whole — it rebuilds the
 snapshot and the kits map the stock trigger's kit sends read, and that is how its
 ERP cost is measured on staging before the window — every conta's store phase
-stops at the switch, and at `dry-run` its queue phase enqueues nothing. The conta
-trigger's depósito and tabela arms (the tabela arm under the price valve alone,
-"A tabela re-point" below) and a task enqueued by hand start the same run. What an
+stops at the switch, and at `dry-run` its queue phase enqueues nothing. The same
+run is started by the conta trigger's depósito and tabela arms (the tabela arm
+under the price valve alone, "A tabela re-point" below), by the end of a run
+during which a depósito or a tabela moved, by the two operator routes (the stock
+"reconcile now" and "Atualizar preços") and by a task enqueued by hand. What an
 operator needs:
 
 - **To stop a running chain**: set BOTH valves `off` (unset) — every next slice
@@ -453,7 +458,13 @@ operator needs:
   Under `dry-run`, ONE INFO `achado de preço da conta (sem aviso)` per conta whose
   ERP cannot price some linked children (no normal price, an unreadable one, a
   missing parent) is the review; the `lojaIntegradaPrecoSemErp` aviso is written
-  only under `on`.
+  only under `on`. Two rules decide what that review shows:
+  - an unreadable entry of EITHER tabela, the promotional one included, HOLDS the
+    child: the store keeps its price and its promotion until the entry is fixed;
+  - a conta whose promotional tabela is its normal one counts as having none, so
+    every send clears the store's promotion. The run's start logs ONE WARNING for
+    it, `tabela promocional igual à normal — a promoção será limpa`. Fix the conta
+    first if that is not meant.
 
 - **The price store read** (step 13, PR 13-f2; the same README, section 15):
   after the parents phase the run reads each priced conta's linked children's
@@ -856,8 +867,8 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # WARNING and skips the event's remaining enqueues, a price send run's drift
 # follow-up is one WARNING (its write stands), the nightly's price queue phase
 # drops the rest of a conta's list with one WARNING, the conta trigger's tabela
-# arm and a release's `retabela` re-run (PR 13-f4) log one WARNING each, and the
-# next event or night re-covers.
+# arm and a release's `retabela` re-run (PR 13-f4) log one WARNING each. The
+# next event re-covers and, except for a lowering, so does the next `on` night.
 # LOJA_INTEGRADA_TASKS_DISABLED=1
 
 # How far back, in HOURS, the poller's first window reaches for a conta with no
@@ -921,8 +932,10 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # every daily-reconcile slice, the nightly start and the conta trigger's depósito
 # arm read it too: set (`dry-run` or `on`), the nightly starts even with the stock
 # valve unset, and every run carries the price arm's ERP side (the wider produto
-# read, the price state written per priced conta, the parents read, no store
-# call, no enqueue); they return with zero reads only when BOTH valves are `off`.
+# read, the price state written per priced conta, the parents read; no enqueue,
+# and no store call until the read switch is `on`, when the run also reads the
+# store's prices by id, PR 13-f2); they return with zero reads only when BOTH
+# valves are `off`.
 # Since PR 13-f3, `on` with a canary entry makes the nightly's price queue phase
 # enqueue bulk price sends for the targets the list admits (`*`, or an entry
 # `<conta>:<store id>`); `dry-run` still enqueues nothing. Since PR 13-f4 the
@@ -1221,7 +1234,8 @@ writes no WARNING and an unfinished one resolves no aviso.
 ⚠️ **A person's step, in the window: the `apps/web` build carrying the step-22
 caps flip must be live BEFORE the price valve goes `on`.** "Atualizar preços" is
 the only way out of the first `on` night's `divergencia-em-massa`, and its
-button is invisible without that flip.
+button is invisible without that flip. The whole order of the price valve in the
+window, the canary included, is `lib/lojaIntegrada/preco/README.md`, section 15.
 
 **Verify, on staging** (the stock valve at `dry-run` on BOTH surfaces, the read
 switch unset on both, as the rules above require). ⚠️ **Only the stock reconcile
