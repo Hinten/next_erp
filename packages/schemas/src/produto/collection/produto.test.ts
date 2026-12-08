@@ -20,6 +20,10 @@ describe('produtoSchema', () => {
     expect(produtoSchema.safeParse({ nome: '' }).success).toBe(false);
   });
 
+  it('accepts a nome of exactly 100 chars', () => {
+    expect(produtoSchema.safeParse({ nome: 'x'.repeat(100) }).success).toBe(true);
+  });
+
   it('rejects nome longer than 100 chars', () => {
     expect(produtoSchema.safeParse({ nome: 'x'.repeat(101) }).success).toBe(false);
   });
