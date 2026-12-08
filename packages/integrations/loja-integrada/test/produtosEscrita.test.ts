@@ -161,14 +161,40 @@ const FOTO: ImagemNovaLi = {
 
 type CorpoLivre = Record<string, unknown>;
 
-/** A photo body, built by hand: the module exports no builder for it, on purpose. */
-const CORPO_FOTO_PRINCIPAL: CorpoLivre = {
-  imagem_url: FOTO.url,
-  produto: '/api/v1/produto/2301',
-  mime: 'image/jpeg',
-  principal: true,
-  posicao: 0,
-};
+/*
+ * The exact text each body leaves as, written out by hand: the oracle of every
+ * body test below, so a builder is never checked against itself.
+ */
+const TEXTO_PAI =
+  '{"sku":"SKU-1","nome":"Produto Teste","apelido":"produto-teste","mpn":null,"ncm":null,' +
+  '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
+  '"marca":"/api/v1/marca/4201","tipo":"atributo","descricao_completa":"<p>Texto do produto</p>",' +
+  '"destaque":false,"usado":false,"grades":["/api/v1/grades/3101","/api/v1/grades/3102"],' +
+  '"categorias":["/api/v1/categoria/4101"]}';
+const TEXTO_FILHO =
+  '{"sku":"SKU-1-M","nome":"Produto Teste M","apelido":"produto-teste-m","mpn":null,"ncm":null,' +
+  '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
+  '"marca":null,"tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
+  '"variacoes":["/api/v1/grade/3101/variacao/3201","/api/v1/grade/3102/variacao/3301"],' +
+  '"categorias":null}';
+const TEXTO_PAI_ALTERADO =
+  '{"sku":"SKU-1","nome":"Produto Teste","apelido":"produto-teste","mpn":null,"ncm":"00000000",' +
+  '"ativo":true,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
+  '"marca":"/api/v1/marca/4201","tipo":"atributo","descricao_completa":"<p>Texto do produto</p>",' +
+  '"destaque":true,"usado":false,"grades":["/api/v1/grades/3101"],' +
+  '"categorias":["/api/v1/categoria/4101","/api/v1/categoria/4102"]}';
+const TEXTO_FOTO =
+  '{"imagem_url":"https://fotos.invalid/a.jpg?alt=media","produto":"/api/v1/produto/2301",' +
+  '"mime":"image/jpeg","principal":true,"posicao":0}';
+const TEXTO_FILHO_ALTERADO =
+  '{"sku":"SKU-1-M","nome":"Produto Teste M","apelido":"","mpn":null,"ncm":null,' +
+  '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
+  '"marca":null,"tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
+  '"variacoes":["/api/v1/grade/3101/variacao/3201"],"categorias":null}';
+
+const corpoDe = (texto: string) => JSON.parse(texto) as CorpoLivre;
+
+const CORPO_FOTO_PRINCIPAL = corpoDe(TEXTO_FOTO);
 const CORPO_FOTO_COMUM: CorpoLivre = { ...CORPO_FOTO_PRINCIPAL, principal: false, posicao: 3 };
 
 interface Forma {
@@ -184,25 +210,25 @@ const FORMA = {
   paiNovo: {
     metodo: 'POST',
     caminho: CAMINHO_PRODUTO,
-    corpo: montarProdutoPaiNovoLi(PAI),
+    corpo: corpoDe(TEXTO_PAI),
     obrigatorias: 18,
   },
   filhoNovo: {
     metodo: 'POST',
     caminho: CAMINHO_PRODUTO,
-    corpo: montarProdutoFilhoNovoLi(FILHO),
+    corpo: corpoDe(TEXTO_FILHO),
     obrigatorias: 16,
   },
   paiAlterado: {
     metodo: 'PUT',
     caminho: CAMINHO_PRODUTO_ID,
-    corpo: montarProdutoAlteradoLi(PAI_ALTERADO),
+    corpo: corpoDe(TEXTO_PAI_ALTERADO),
     obrigatorias: 18,
   },
   filhoAlterado: {
     metodo: 'PUT',
     caminho: CAMINHO_PRODUTO_ID,
-    corpo: montarProdutoAlteradoLi(FILHO_ALTERADO),
+    corpo: corpoDe(TEXTO_FILHO_ALTERADO),
     obrigatorias: 16,
   },
   fotoPrincipal: {
@@ -384,27 +410,6 @@ const ESCRITAS = [
 /* -------------------------------------------------------------------------- */
 
 describe('each write — its exact request', () => {
-  const TEXTO_PAI =
-    '{"sku":"SKU-1","nome":"Produto Teste","apelido":"produto-teste","mpn":null,"ncm":null,' +
-    '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
-    '"marca":"/api/v1/marca/4201","tipo":"atributo","descricao_completa":"<p>Texto do produto</p>",' +
-    '"destaque":false,"usado":false,"grades":["/api/v1/grades/3101","/api/v1/grades/3102"],' +
-    '"categorias":["/api/v1/categoria/4101"]}';
-  const TEXTO_FILHO =
-    '{"sku":"SKU-1-M","nome":"Produto Teste M","apelido":"produto-teste-m","mpn":null,"ncm":null,' +
-    '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
-    '"marca":null,"tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
-    '"variacoes":["/api/v1/grade/3101/variacao/3201","/api/v1/grade/3102/variacao/3301"],' +
-    '"categorias":null}';
-  const TEXTO_PAI_ALTERADO =
-    '{"sku":"SKU-1","nome":"Produto Teste","apelido":"produto-teste","mpn":null,"ncm":"00000000",' +
-    '"ativo":true,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
-    '"marca":"/api/v1/marca/4201","tipo":"atributo","descricao_completa":"<p>Texto do produto</p>",' +
-    '"destaque":true,"usado":false,"grades":["/api/v1/grades/3101"],' +
-    '"categorias":["/api/v1/categoria/4101","/api/v1/categoria/4102"]}';
-  const TEXTO_FOTO =
-    '{"imagem_url":"https://fotos.invalid/a.jpg?alt=media","produto":"/api/v1/produto/2301",' +
-    '"mime":"image/jpeg","principal":true,"posicao":0}';
   const TEXTO = [TEXTO_PAI, TEXTO_FILHO, TEXTO_PAI_ALTERADO, TEXTO_FOTO, undefined];
 
   it.each(ESCRITAS.map((e, i) => ({ ...e, corpo: TEXTO[i] })))(
@@ -441,12 +446,7 @@ describe('each write — its exact request', () => {
     const f = mockFetch(() => texto('', 204));
     await alterarProdutoLi(cliente(f).c, 2302, FILHO_ALTERADO);
     expect(requisicao(f).url.pathname).toBe('/v1/produto/2302');
-    expect(requisicao(f).init.body).toBe(
-      '{"sku":"SKU-1-M","nome":"Produto Teste M","apelido":"","mpn":null,"ncm":null,' +
-        '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
-        '"marca":null,"tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
-        '"variacoes":["/api/v1/grade/3101/variacao/3201"],"categorias":null}',
-    );
+    expect(requisicao(f).init.body).toBe(TEXTO_FILHO_ALTERADO);
   });
 
   it('the five writes and the three builders reach the barrel; the route helpers do not', () => {
