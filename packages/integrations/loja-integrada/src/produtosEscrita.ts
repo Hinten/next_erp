@@ -43,7 +43,8 @@
  * photo MAY exist, so it is never read as "created" (there is no id to hold)
  * nor as "not sent". A timeout or a dropped connection before the status throws
  * (`LiTimeoutError`, `LiNetworkError`, `metodo: 'POST'`) and means the same.
- * The caller looks for what it may have created before it ever sends again.
+ * The caller looks for what it may have created before it ever sends again, and
+ * finding nothing does not by itself allow a second `POST`.
  *
  * ## What never leaves
  *
@@ -190,7 +191,8 @@ export interface ImagemNovaLi {
   readonly produtoId: IdLi;
   /** The public `https` URL the store downloads. ⚠️ It carries an access token: never log it. */
   readonly url: string;
-  readonly mime: 'image/jpeg' | 'image/png';
+  /** The file's own type: a bare lower-case `image/…`, no parameters. The caller normalises it. */
+  readonly mime: string;
   /** The main photo: only at `posicao` 0. */
   readonly principal: boolean;
   readonly posicao: number;
@@ -291,7 +293,7 @@ function camposDoAlterado(p: ProdutoAlteradoLi, operacao: string) {
  * {@link montarProdutoPaiNovoLi}'s. Pure.
  *
  * ⚠️ It cannot see what the store holds: never sending `null` or `[]` over a
- * stored value is the caller's rule.
+ * stored value, and never editing a product in the trash, are the caller's rules.
  */
 export function montarProdutoAlteradoLi(p: ProdutoAlteradoLi): CorpoEscritaLi {
   const operacao = OPERACAO.alterar;

@@ -106,8 +106,9 @@ describe('lerProdutosPorSkuLi — the request', () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it.each([' A ', '00012', '👕-M', "a'b%20c"])(
-    '%j is sent verbatim, never trimmed',
+  // The last one spells its cedilla as two code points: a normaliser would join them.
+  it.each([' A ', '00012', '👕-M', "a'b%20c", 'CALC\u0327A'])(
+    '%j is sent verbatim, never trimmed or normalised',
     async (sku) => {
       const f = mockFetch(() => json({ meta: { ...META, total_count: 0 }, objects: [] }));
       await lerProdutosPorSkuLi(cliente(f).c, sku);
@@ -136,6 +137,13 @@ describe('lerProdutosPorSkuLi — the request', () => {
       expect(credenciais()).toBe(0);
     },
   );
+
+  it('the caller’s cancelled signal sends nothing, and its own reason comes back', async () => {
+    const f = mockFetch(() => json({ meta: META, objects: [LINHA] }));
+    const sinal = AbortSignal.abort(new RangeError('motivo do chamador'));
+    expect(await falha(lerProdutosPorSkuLi(cliente(f).c, 'SKU-1', { sinal }))).toBe(sinal.reason);
+    expect(f).not.toHaveBeenCalled();
+  });
 
   it('the reads reach the barrel', () => {
     for (const nome of [
@@ -187,6 +195,7 @@ describe('lerProdutosPorSkuLi — absence needs positive proof', () => {
   it.each<[string, Record<string, unknown>]>([
     ['a next page', { next: '/api/v1/produto?limit=100&offset=100' }],
     ['a next page nobody can follow', { next: 'x' }],
+    ['an empty next', { next: '' }],
     ['another offset', { offset: 20 }],
     ['a total above the rows', { total_count: 2 }],
     ['a total below the rows', { total_count: 0 }],
@@ -201,6 +210,7 @@ describe('lerProdutosPorSkuLi — absence needs positive proof', () => {
 
   it.each<[string, Record<string, unknown>]>([
     ['a next page', { next: '/api/v1/produto?limit=100&offset=100' }],
+    ['an empty next', { next: '' }],
     ['another offset', { offset: 20 }],
     ['a total of 1', { total_count: 1 }],
     ['no total', { total_count: undefined }],
@@ -330,6 +340,7 @@ describe('liProdutoCompletoDetalheSchema — raw, and absent is not empty', () =
     'imagens',
     'imagem_principal',
     'estoque_gerenciado',
+    'estoque_quantidade',
     'gtin',
     'mpn',
     'ncm',
@@ -337,12 +348,12 @@ describe('liProdutoCompletoDetalheSchema — raw, and absent is not empty', () =
     'url',
   ];
 
-  it('the declared leaves are the nine a write decides on and these twenty-four', () => {
+  it('the declared leaves are the nine a write decides on and these twenty-five', () => {
     expect(Object.keys(liProdutoCompletoDetalheSchema.shape)).toEqual([
       ...Object.keys(DECISAO),
       ...ACRESCENTADAS,
     ]);
-    expect(ACRESCENTADAS).toHaveLength(24);
+    expect(ACRESCENTADAS).toHaveLength(25);
   });
 
   it.each(ACRESCENTADAS)(

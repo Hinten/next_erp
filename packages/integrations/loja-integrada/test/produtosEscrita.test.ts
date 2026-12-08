@@ -14,6 +14,7 @@ import {
   type MetodoEscritaLi,
 } from '../src/errors';
 import * as barril from '../src/index';
+import type { OpcoesEscritaLi } from '../src/pedidosEscrita';
 import { PRAZO_LI_MS } from '../src/prazos';
 import {
   alterarProdutoLi,
@@ -92,7 +93,7 @@ const PAI: ProdutoPaiNovoLi = {
   profundidade: 25,
   marcaId: 4201,
   descricaoCompleta: '<p>Texto do produto</p>',
-  destaque: false,
+  destaque: true,
   usado: false,
   gradeIds: [3101, '3102'],
   categoriaIds: [4101],
@@ -106,7 +107,7 @@ const FILHO: ProdutoFilhoNovoLi = {
   altura: 4,
   largura: 20,
   profundidade: 25,
-  marcaId: null,
+  marcaId: 4202,
   paiId: 2301,
   opcoes: [
     { gradeId: 3101, opcaoId: 3201 },
@@ -146,7 +147,7 @@ const FILHO_ALTERADO: ProdutoFilhoAlteradoLi = {
   altura: 4,
   largura: 20,
   profundidade: 25,
-  marcaId: null,
+  marcaId: 4202,
   paiId: 2301,
   opcoes: [{ gradeId: 3101, opcaoId: 3201 }],
 };
@@ -169,12 +170,12 @@ const TEXTO_PAI =
   '{"sku":"SKU-1","nome":"Produto Teste","apelido":"produto-teste","mpn":null,"ncm":null,' +
   '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
   '"marca":"/api/v1/marca/4201","tipo":"atributo","descricao_completa":"<p>Texto do produto</p>",' +
-  '"destaque":false,"usado":false,"grades":["/api/v1/grades/3101","/api/v1/grades/3102"],' +
+  '"destaque":true,"usado":false,"grades":["/api/v1/grades/3101","/api/v1/grades/3102"],' +
   '"categorias":["/api/v1/categoria/4101"]}';
 const TEXTO_FILHO =
   '{"sku":"SKU-1-M","nome":"Produto Teste M","apelido":"produto-teste-m","mpn":null,"ncm":null,' +
   '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
-  '"marca":null,"tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
+  '"marca":"/api/v1/marca/4202","tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
   '"variacoes":["/api/v1/grade/3101/variacao/3201","/api/v1/grade/3102/variacao/3301"],' +
   '"categorias":null}';
 const TEXTO_PAI_ALTERADO =
@@ -189,7 +190,7 @@ const TEXTO_FOTO =
 const TEXTO_FILHO_ALTERADO =
   '{"sku":"SKU-1-M","nome":"Produto Teste M","apelido":"","mpn":null,"ncm":null,' +
   '"ativo":false,"removido":false,"peso":0.3,"altura":4,"largura":20,"profundidade":25,' +
-  '"marca":null,"tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
+  '"marca":"/api/v1/marca/4202","tipo":"atributo_opcao","pai":"/api/v1/produto/2301",' +
   '"variacoes":["/api/v1/grade/3101/variacao/3201"],"categorias":null}';
 
 const corpoDe = (texto: string) => JSON.parse(texto) as CorpoLivre;
@@ -373,35 +374,35 @@ const ESCRITAS = [
     operacao: 'criarProdutoPai',
     metodo: 'POST',
     caminho: CAMINHO_PRODUTO,
-    enviar: (c: LiEscritaClient) => criarProdutoPaiLi(c, PAI),
+    enviar: (c: LiEscritaClient, o?: OpcoesEscritaLi) => criarProdutoPaiLi(c, PAI, o),
   },
   {
     nome: 'criarProdutoFilhoLi',
     operacao: 'criarProdutoFilho',
     metodo: 'POST',
     caminho: CAMINHO_PRODUTO,
-    enviar: (c: LiEscritaClient) => criarProdutoFilhoLi(c, FILHO),
+    enviar: (c: LiEscritaClient, o?: OpcoesEscritaLi) => criarProdutoFilhoLi(c, FILHO, o),
   },
   {
     nome: 'alterarProdutoLi',
     operacao: 'alterarProduto',
     metodo: 'PUT',
     caminho: CAMINHO_PRODUTO_ID,
-    enviar: (c: LiEscritaClient) => alterarProdutoLi(c, 2301, PAI_ALTERADO),
+    enviar: (c: LiEscritaClient, o?: OpcoesEscritaLi) => alterarProdutoLi(c, 2301, PAI_ALTERADO, o),
   },
   {
     nome: 'criarImagemProdutoLi',
     operacao: 'criarImagemProduto',
     metodo: 'POST',
     caminho: CAMINHO_IMAGEM,
-    enviar: (c: LiEscritaClient) => criarImagemProdutoLi(c, FOTO),
+    enviar: (c: LiEscritaClient, o?: OpcoesEscritaLi) => criarImagemProdutoLi(c, FOTO, o),
   },
   {
     nome: 'apagarImagemProdutoLi',
     operacao: 'apagarImagemProduto',
     metodo: 'DELETE',
     caminho: CAMINHO_IMAGEM_ID,
-    enviar: (c: LiEscritaClient) => apagarImagemProdutoLi(c, 5101),
+    enviar: (c: LiEscritaClient, o?: OpcoesEscritaLi) => apagarImagemProdutoLi(c, 5101, o),
   },
 ] as const;
 
@@ -447,6 +448,21 @@ describe('each write — its exact request', () => {
     await alterarProdutoLi(cliente(f).c, 2302, FILHO_ALTERADO);
     expect(requisicao(f).url.pathname).toBe('/v1/produto/2302');
     expect(requisicao(f).init.body).toBe(TEXTO_FILHO_ALTERADO);
+  });
+
+  it('a photo that is not the main one is sent with its own type, flag and position', async () => {
+    const f = mockFetch(() => texto('', 204));
+    const { c } = cliente(f);
+    await criarImagemProdutoLi(c, { ...FOTO, mime: 'image/png', principal: false, posicao: 3 });
+    expect(requisicao(f).init.body).toBe(
+      '{"imagem_url":"https://fotos.invalid/a.jpg?alt=media","produto":"/api/v1/produto/2301",' +
+        '"mime":"image/png","principal":false,"posicao":3}',
+    );
+    // Near-miss: a main photo anywhere but first is refused, never moved to 0.
+    const err = await falha(criarImagemProdutoLi(c, { ...FOTO, principal: true, posicao: 1 }));
+    expect(err).toBeInstanceOf(LiConfigError);
+    expect((err as LiConfigError).motivo).toBe('corpo');
+    expect(f).toHaveBeenCalledTimes(1);
   });
 
   it('the five writes and the three builders reach the barrel; the route helpers do not', () => {
@@ -619,6 +635,30 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
     },
   );
 
+  describe('a body accepts exactly these keys: one more is a deliberate edit of this table', () => {
+    const NOVO =
+      'altura apelido ativo categorias largura marca mpn ncm nome peso profundidade removido sku tipo';
+    const ALTERADO = `${NOVO} gtin url_video_youtube`;
+    const SO_DO_PAI = 'descricao_completa destaque grades usado';
+    const DA_FOTO = 'imagem_url mime posicao principal produto';
+
+    it.each<[MetodoEscritaLi, string, readonly string[]]>([
+      ['POST', CAMINHO_PRODUTO, [`${NOVO} ${SO_DO_PAI}`, `${NOVO} pai variacoes`]],
+      [
+        'PUT',
+        CAMINHO_PRODUTO_ID,
+        [`${ALTERADO} ${SO_DO_PAI}`, `${ALTERADO} descricao_completa pai variacoes`],
+      ],
+      ['POST', CAMINHO_IMAGEM, [DA_FOTO, DA_FOTO]],
+    ])('%s %s', (metodo, caminho, formas) => {
+      const corpo = rotas.rotaDeEscritaLi(caminho, metodo)?.corpo;
+      const { options } = corpo as unknown as z.ZodUnion<z.ZodObject[]>;
+      expect(options.map((forma) => Object.keys(forma.shape).sort())).toEqual(
+        formas.map((chaves) => chaves.split(' ').sort()),
+      );
+    });
+  });
+
   it.each(NOMES_FORMA)('%s: every required key, removed one by one, is refused', async (nome) => {
     const { metodo, caminho, corpo, obrigatorias } = FORMA[nome];
     const chaves = Object.keys(corpo);
@@ -666,7 +706,18 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
     for (const nome of ['paiAlterado', 'filhoAlterado'] as const) {
       for (const ativo of [true, false])
         expect((await envioCom(nome, { ativo })).ativo).toBe(ativo);
-      await recusaCom(nome, { ativo: null });
+      for (const ativo of [null, 'false']) await recusaCom(nome, { ativo });
+    }
+  });
+
+  it('a parent’s destaque and usado are booleans, never their text', async () => {
+    for (const nome of ['paiNovo', 'paiAlterado'] as const) {
+      for (const chave of ['destaque', 'usado']) {
+        for (const valor of ['false', null]) await recusaCom(nome, { [chave]: valor });
+        for (const valor of [true, false]) {
+          expect((await envioCom(nome, { [chave]: valor }))[chave]).toBe(valor);
+        }
+      }
     }
   });
 
@@ -690,11 +741,15 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
     }
   });
 
-  it.each(PRODUTOS)('%s: an empty sku or nome is refused', async (nome) => {
-    for (const chave of ['sku', 'nome']) {
-      for (const valor of ['', null]) await recusaCom(nome, { [chave]: valor });
-    }
-  });
+  it.each(PRODUTOS)(
+    '%s: an empty sku or nome is refused; any other goes verbatim, never trimmed',
+    async (nome) => {
+      for (const chave of ['sku', 'nome']) {
+        for (const valor of ['', null]) await recusaCom(nome, { [chave]: valor });
+        expect((await envioCom(nome, { [chave]: ' A ' }))[chave]).toBe(' A ');
+      }
+    },
+  );
 
   it('mpn and ncm: always null on a create, echoed on an edit', async () => {
     for (const nome of ['paiNovo', 'filhoNovo'] as const) {
@@ -706,6 +761,9 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
           mpn: valor,
           ncm: valor,
         });
+      }
+      for (const chave of ['mpn', 'ncm']) {
+        for (const valor of [7, false]) await recusaCom(nome, { [chave]: valor });
       }
     }
   });
@@ -813,6 +871,16 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
       }
     });
 
+    it('the grade INSIDE an option URI is held to the same form as the option', async () => {
+      for (const nome of ['filhoNovo', 'filhoAlterado'] as const) {
+        for (const grade of ['grade/03101', 'grade/0', 'grade/None', 'GRADE/3101']) {
+          await recusaCom(nome, { variacoes: [`/api/v1/${grade}/variacao/3201`] });
+        }
+        const variacoes = ['/api/v1/grade/3101/variacao/3201'];
+        expect((await envioCom(nome, { variacoes })).variacoes).toEqual(variacoes);
+      }
+    });
+
     it('another resource is refused in each field', async () => {
       await recusaCom('paiNovo', { marca: '/api/v1/categoria/4201' });
       await recusaCom('paiNovo', { categorias: ['/api/v1/marca/4101'] });
@@ -854,12 +922,32 @@ describe('the product and photo bodies — strict, whoever sends them', () => {
       expect((await envioCom('fotoPrincipal', { imagem_url: certa })).imagem_url).toBe(certa);
     });
 
-    it('the type is JPEG or PNG', async () => {
-      for (const mime of ['image/webp', 'image/gif', 'image/jpg', 'IMAGE/PNG', '', null]) {
+    it('the type is any bare lower-case image type, sent verbatim', async () => {
+      for (const mime of [
+        'IMAGE/PNG',
+        'image/',
+        'image/*',
+        'image/png; charset=x',
+        'image/png ',
+        'image/png\n',
+        ' image/png',
+        'text/html',
+        '',
+        null,
+      ]) {
         await recusaCom('fotoComum', { mime });
       }
-      for (const mime of ['image/jpeg', 'image/png']) {
-        expect((await envioCom('fotoComum', { mime })).mime).toBe(mime);
+      for (const mime of [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+        'image/jpg',
+        'image/x-ms-bmp',
+      ]) {
+        for (const nome of ['fotoPrincipal', 'fotoComum'] as const) {
+          expect((await envioCom(nome, { mime })).mime).toBe(mime);
+        }
       }
     });
   });
@@ -930,6 +1018,12 @@ describe('the write routes match the verb AND the path', () => {
     ['DELETE', '/v1/produto_imagem/5101/extra'],
     ['DELETE', '/v1/produto/2301'],
     ['DELETE', '/v1/produto/2301/grade_variacao/3101'],
+    // Anchored at the START too, and case-sensitive.
+    ['POST', '/v1/x/v1/produto'],
+    ['PUT', '/v1/x/v1/produto/2301'],
+    ['POST', '/v1/x/v1/produto_imagem'],
+    ['DELETE', '/v1/x/v1/produto_imagem/5101'],
+    ['POST', '/v1/PRODUTO'],
   ])('near-miss: %s %s is not a route', async (metodo, caminho) => {
     const corpo = metodo === 'DELETE' ? undefined : FORMA.paiNovo.corpo;
     await esperaRecusa(metodo, caminho, corpo, 'rota-nao-permitida');
@@ -951,6 +1045,7 @@ describe('what a 2xx means', () => {
   const HTML = { 'content-type': 'text/html' };
   const CRIACOES = [
     { nome: 'a product create', enviar: (c: LiEscritaClient) => criarProdutoPaiLi(c, PAI) },
+    { nome: 'a variation create', enviar: (c: LiEscritaClient) => criarProdutoFilhoLi(c, FILHO) },
     { nome: 'a photo create', enviar: (c: LiEscritaClient) => criarImagemProdutoLi(c, FOTO) },
   ];
 
@@ -1130,6 +1225,26 @@ describe.each(ESCRITAS)(
         vi.useRealTimers();
       }
     });
+
+    it('the caller’s cancel in flight, rethrown as its own reason', async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fetchQueNuncaResponde();
+        const controle = new AbortController();
+        const { estado, pronto } = observar(enviar(cliente(f).c, { sinal: controle.signal }));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(f).toHaveBeenCalledTimes(1);
+        expect(estado.settled).toBe(false);
+        controle.abort(new RangeError('motivo do chamador'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(estado.settled).toBe(true);
+        await pronto;
+        expect(estado.valor).toBe(controle.signal.reason);
+        expect(f).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   },
 );
 
@@ -1183,10 +1298,16 @@ describe('the photo URL and the description never leave through an answer', () =
 
   const ROTAS_NOVAS = [
     {
-      nome: 'POST /v1/produto',
+      nome: 'POST /v1/produto (a parent)',
       ok: 201,
       enviar: (c: LiEscritaClient) =>
         criarProdutoPaiLi(c, { ...PAI, descricaoCompleta: DESCRICAO_SENTINELA }),
+    },
+    {
+      // It sends no description of its own; the answer repeats one all the same.
+      nome: 'POST /v1/produto (a variation)',
+      ok: 201,
+      enviar: (c: LiEscritaClient) => criarProdutoFilhoLi(c, FILHO),
     },
     {
       nome: 'PUT /v1/produto/{id}',
@@ -1387,6 +1508,44 @@ describe('a builder returns only a body its route sends', () => {
     );
   });
 
+  it.each([
+    [true, false],
+    [false, true],
+  ])('a parent’s own flags are sent: destaque %j, usado %j', (destaque, usado) => {
+    const flags = { destaque, usado };
+    expect(montarProdutoPaiNovoLi({ ...PAI, ...flags })).toMatchObject(flags);
+    expect(montarProdutoAlteradoLi({ ...PAI_ALTERADO, ...flags })).toMatchObject(flags);
+  });
+
+  it('an edit sends the codes and the brand it was given, each in its own key', () => {
+    for (const p of [PAI_ALTERADO, FILHO_ALTERADO]) {
+      const codigos = { mpn: 'MPN-1', ncm: '11111111' };
+      expect(montarProdutoAlteradoLi({ ...p, ...codigos, marcaId: 4203 })).toMatchObject({
+        ...codigos,
+        marca: '/api/v1/marca/4203',
+      });
+      // Near-miss: no brand is `null`, never a URI and never a missing key.
+      expect(montarProdutoAlteradoLi({ ...p, marcaId: null }).marca).toBeNull();
+    }
+  });
+
+  it("an edit echoes '', 0 and null apart, never one for the other", () => {
+    for (const vazio of ['', null]) {
+      const { apelido, mpn, ncm, descricao_completa } = montarProdutoAlteradoLi({
+        ...PAI_ALTERADO,
+        apelido: vazio,
+        mpn: vazio,
+        ncm: vazio,
+        descricaoCompleta: vazio,
+      });
+      expect([apelido, mpn, ncm, descricao_completa]).toEqual([vazio, vazio, vazio, vazio]);
+    }
+    for (const valor of [0, null]) {
+      const medidas = { peso: valor, altura: valor, largura: valor, profundidade: valor };
+      expect(montarProdutoAlteradoLi({ ...PAI_ALTERADO, ...medidas })).toMatchObject(medidas);
+    }
+  });
+
   it('an absent code adds NO key; a present one is sent', () => {
     const CODIGOS = ['gtin', 'url_video_youtube'];
     for (const p of [PAI_ALTERADO, FILHO_ALTERADO]) {
@@ -1436,15 +1595,9 @@ describe('a builder returns only a body its route sends', () => {
     expect((err as LiConfigError).motivo).toBe('caminho');
     const controller = new AbortController();
     controller.abort(new RangeError('motivo do chamador'));
-    const opts = { sinal: controller.signal };
-    for (const p of [
-      criarProdutoPaiLi(c, PAI, opts),
-      criarProdutoFilhoLi(c, FILHO, opts),
-      alterarProdutoLi(c, 2301, PAI_ALTERADO, opts),
-      criarImagemProdutoLi(c, FOTO, opts),
-      apagarImagemProdutoLi(c, 5101, opts),
-    ]) {
-      expect(await falha(p)).toBe(controller.signal.reason);
+    for (const { nome, enviar } of ESCRITAS) {
+      const cancelada = await falha(enviar(c, { sinal: controller.signal }));
+      expect(cancelada, nome).toBe(controller.signal.reason);
     }
     expect(f).not.toHaveBeenCalled();
   });

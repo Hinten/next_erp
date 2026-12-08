@@ -348,7 +348,10 @@ const CAMPOS_PRODUTO_NOVO = {
   marca: URI_MARCA.nullable(),
 };
 
-/** A new PARENT (`atributo`): its description, its grades and its categories, at least one of each list. */
+/**
+ * A new PARENT (`atributo`): its description, its grades and its categories, at
+ * least one of each list.
+ */
 export const CORPO_PRODUTO_PAI_NOVO = z
   .object({
     ...CAMPOS_PRODUTO_NOVO,
@@ -385,7 +388,15 @@ const MEDIDA_ECO = INTEIRO_PRODUTO_ESCRITA.nullable();
  * what a live product holds: an empty or `null` `apelido`, `mpn` or `ncm`, no
  * weight, a size of `0`. Looser than a create for that reason alone.
  *
- * `removido: false`: no edit can send a product to the trash or bring one back.
+ * Not everything, on purpose: `nome` is never empty (an edit sends the ERP's
+ * name) and a child's `categorias` is always `null`, although a live variation
+ * can hold an empty name or a category of its own. So this body is not a restore
+ * snapshot: what the store held is recorded from the deciding read's own answer.
+ *
+ * `removido: false`: no edit can send a product to the trash. ⚠️ Sent over a
+ * product that IS in the trash, it may restore it: editing only a product whose
+ * fresh detail says `removido: false` is the caller's rule.
+ *
  * `gtin` and `url_video_youtube` are a text, or the key is absent: never `null`
  * or `''`, which could blank a stored one.
  *
@@ -434,11 +445,15 @@ export const CORPO_PRODUTO_FILHO_ALTERADO = z
   })
   .strict();
 
-/** What every photo carries. The URL is `https`, visible ASCII: the store downloads it. */
+/**
+ * What every photo carries. The URL is `https`, visible ASCII: the store
+ * downloads it. The type is the file's own, any bare lower-case `image/…`;
+ * whether the store takes it is the store's answer.
+ */
 const CAMPOS_IMAGEM_NOVA = {
   imagem_url: z.string().regex(/^https:\/\/[\x21-\x7E]+$/),
   produto: URI_PRODUTO,
-  mime: z.enum(['image/jpeg', 'image/png']),
+  mime: z.string().regex(/^image\/[a-z0-9][a-z0-9.+-]*$/),
 };
 
 /** The MAIN photo: position 0 and no other, as the public document requires. */
@@ -453,9 +468,9 @@ const CORPO_IMAGEM_COMUM = z
 
 /**
  * `POST /v1/produto`: create ONE product, a parent or a child, hidden. No price,
- * no stock, no image and no `gtin`: each has its own write. The path is the
- * public document's key, with no trailing slash, and stays unproven until the
- * first canary write, as every write path here.
+ * stock or image (each has its own write) and no `gtin` (only an edit takes one).
+ * The path is the public document's key, with no trailing slash, and stays
+ * unproven until the first canary write, as every write path here.
  */
 const ROTA_CRIAR_PRODUTO: RotaEscritaLi = {
   metodo: 'POST',

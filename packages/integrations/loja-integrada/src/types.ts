@@ -707,6 +707,7 @@ export const liProdutoCompletoDetalheSchema = liProdutoComPrecoDetalheSchema.ext
   imagens: z.unknown().optional(),
   imagem_principal: z.unknown().optional(),
   estoque_gerenciado: z.unknown().optional(),
+  estoque_quantidade: z.unknown().optional(),
   gtin: z.unknown().optional(),
   mpn: z.unknown().optional(),
   ncm: z.unknown().optional(),
