@@ -81,9 +81,9 @@ import {
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
   SECTION_AMAZON,
+  SECTION_HISTORICO,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
-  SECTION_MODIFICACOES,
   SECTION_SHOPEE,
   SECTION_VARIACOES,
   produtoFieldOverrides,
@@ -441,6 +441,12 @@ export default function EditarProdutoPage() {
   const fields = useMemo<Record<string, FieldConfig>>(
     () => ({
       ...produtoFieldOverrides,
+      ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
+      permiteVendaSemEstoque: {
+        ...produtoFieldOverrides.permiteVendaSemEstoque,
+        section: 'Dados gerais',
+      },
+      ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
       propagatePriceToChildren: {
         ...produtoFieldOverrides.propagatePriceToChildren,
         renderInput: (p) => (
@@ -697,8 +703,8 @@ export default function EditarProdutoPage() {
         ),
       },
       modificacoes: {
-        label: SECTION_MODIFICACOES,
-        section: SECTION_MODIFICACOES,
+        label: SECTION_HISTORICO,
+        section: SECTION_HISTORICO,
         // Self-contained tab (like Estoque/Mercado Livre): a feed of the
         // produto's unified `historicoDeModificacoes` entries. "Restaurar"
         // STAGES the old value into THIS form (#660) — hence `disabled`, which
