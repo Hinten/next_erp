@@ -9,17 +9,17 @@
  * - {@link extrairEtiquetaZplEasyShip} — exactly one `.zpl`/`.zpl2` entry,
  *   inflated with fflate and VERIFIED against the zip's own central directory.
  *
- * This is the package's one request that is not an SP-API or LWA call. It goes
- * through neither client: no credential, no observer event, no `onChamada`, so
- * the URL (a bearer link to the buyer's label) can never reach an event or a
- * log line. Nothing here stores the URL, the zip or the label.
+ * The download is not an SP-API or LWA call. It goes through neither client: no
+ * credential, no observer event, no `onChamada`, so the URL (a bearer link to
+ * the buyer's label) can never reach an event or a log line. Nothing here stores
+ * the URL, the zip or the label.
  *
  * ## The download
  *
  * 1. **The URL** must parse, be `https:`, carry no userinfo and no port, and
  *    name a host ending in `.amazonaws.com` (Amazon's object storage, where
  *    these documents have been observed in production): the guard in
- *    `preAssinada.ts`, shared with the feed documents. Anything else is
+ *    `preAssinada.ts`, shared with the other document modules. Anything else is
  *    `'url-invalida'` and nothing is fetched. The model's own example URL
  *    (`https://www.amazon.com/documents.zip`) is refused by this rule.
  * 2. **One request**: `fetch(url, { method: 'GET', redirect: 'error', signal })`.
@@ -31,8 +31,9 @@
  *    the download alone (the URL may have expired).
  * 4. **The status**: 403 is `'expirado'` (an expired pre-signed URL is refused
  *    with 403), any other non-200 is `'http'`, each with its status.
- * 5. **The body** is read chunk by chunk with a running count; the first chunk
- *    past {@link MAX_ZIP_EASY_SHIP_BYTES} cancels the stream: `'grande-demais'`.
+ * 5. **The body** is read chunk by chunk with a running count
+ *    (`corpoLimitado.ts`); the first chunk past
+ *    {@link MAX_ZIP_EASY_SHIP_BYTES} cancels the stream: `'grande-demais'`.
  * 6. **The signature**: the first four bytes must be `PK\x03\x04`, else
  *    `'nao-zip'` (an XML error page, an empty archive).
  * 7. **The network**: a `TypeError` from `fetch` or from the stream (a refused
@@ -96,6 +97,7 @@
 import { abrirPrazo } from '@delfrance/core/wire';
 import { unzipSync, type UnzipFileInfo, type Unzipped } from 'fflate';
 
+import { lerCorpoLimitado } from './corpoLimitado';
 import { crc32, ehErroDoFflate } from './crc32';
 import { AmazonDocumentoEasyShipError } from './errors';
 import { urlPreAssinadaAmazon } from './preAssinada';
@@ -142,31 +144,6 @@ function urlDoDocumento(url: unknown): string {
   return alvo;
 }
 
-/** The body, chunk by chunk; the stream is cancelled the moment the total passes the cap. */
-async function lerCorpoLimitado(res: Response): Promise<Uint8Array> {
-  if (res.body === null) return new Uint8Array(0);
-  const leitor = res.body.getReader();
-  const partes: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await leitor.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_ZIP_EASY_SHIP_BYTES) {
-      await leitor.cancel();
-      throw new AmazonDocumentoEasyShipError('grande-demais');
-    }
-    partes.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let posicao = 0;
-  for (const parte of partes) {
-    bytes.set(parte, posicao);
-    posicao += parte.byteLength;
-  }
-  return bytes;
-}
-
 function ehZip(bytes: Uint8Array): boolean {
   return ASSINATURA_ZIP.every((b, i) => bytes[i] === b);
 }
@@ -198,7 +175,11 @@ export async function baixarDocumentosEasyShip(
         status: res.status,
       });
     }
-    const bytes = await lerCorpoLimitado(res);
+    const bytes = await lerCorpoLimitado(
+      res,
+      MAX_ZIP_EASY_SHIP_BYTES,
+      () => new AmazonDocumentoEasyShipError('grande-demais'),
+    );
     if (!ehZip(bytes)) throw new AmazonDocumentoEasyShipError('nao-zip');
     return bytes;
   } catch (err) {

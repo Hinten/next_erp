@@ -1,7 +1,8 @@
 /**
- * The pre-signed URL guard both document modules share: the Easy Ship label
- * download (`documentosEasyShip.ts`) and the feed document upload and report
- * download (`documentosFeed.ts`). A pre-signed URL is its own credential, so
+ * The pre-signed URL guard the three document modules share: the Easy Ship label
+ * download (`documentosEasyShip.ts`), the feed document upload and report
+ * download (`documentosFeed.ts`) and the product type schema download
+ * (`documentoDefinicao.ts`). A pre-signed URL is its own credential, so
  * where it may point is decided ONCE, here, and each module raises its own
  * error class when this answers `null`.
  *
