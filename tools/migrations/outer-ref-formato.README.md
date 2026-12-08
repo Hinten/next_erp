@@ -117,7 +117,7 @@ pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --a
 
 Each step takes `--target a,b` (collection names from `ALVOS`) to cover only
 some collections — for example only the ones the rehearsal flagged, or
-`--target produtos,tabMedi,imposto` once the media gate opens.
+`--target produtos,tabMedi,imposto` for the media and imposto refs.
 
 ### In the window: step 3, then step 1 as the check
 
