@@ -7,6 +7,8 @@ import {
   produtoLojaIntegradaLinkSchema,
   vinculoLiConta,
   vinculoLiDaContaEId,
+  vinculoNomeiaLi,
+  vinculoPublicadoLi,
 } from './lojaIntegradaLink';
 import { contaIdFromRef } from '../../shared/outerRef';
 
@@ -338,5 +340,101 @@ describe('vinculoLiDaContaEId — is this stored link THE link of (conta, store 
     expect(vinculoLiDaContaEId({ id, contaLojaIntegrada: C1 }, 'C1', 182904918)).toBe(
       RELACAO_VINCULO_LI.idIlegivel,
     );
+  });
+});
+
+describe('vinculoPublicadoLi: may a publish create this produto?', () => {
+  const link = (id: unknown, extra: Record<string, unknown> = {}) => ({
+    contaLojaIntegrada: 'documents/integracao/conta-1',
+    id,
+    ...extra,
+  });
+  const ler = (...links: unknown[]) => vinculoPublicadoLi('conta-1', links);
+  const vinculado = (idLi: number, removido = false, pais: readonly string[] = []) => ({
+    tipo: 'vinculado',
+    idLi,
+    removido,
+    pais,
+  });
+
+  it('EQUAL: two documents of one id are one link', () => {
+    expect(ler(link(1001), { ...link(1001), contaLojaIntegrada: 'integracao/conta-1' })).toEqual(
+      vinculado(1001),
+    );
+  });
+
+  it('EQUAL: an old id in the trash does not disturb the one in use', () => {
+    expect(ler(link(1001), link(1002, { removido: true }))).toEqual(vinculado(1001));
+    expect(ler(link(1002, { removido: true }), link(1001))).toEqual(vinculado(1001));
+  });
+
+  it('a link in the trash is still a link, never a new product', () => {
+    expect(ler(link(1001, { removido: true }))).toEqual(vinculado(1001, true));
+    expect(ler(link(1001, { removido: true }), link(1001))).toEqual(vinculado(1001));
+  });
+
+  it('NEAR-MISS: two ids in use, or two in the trash, are two links, sorted', () => {
+    expect(ler(link(1010), link(1002))).toEqual({ tipo: 'dois-ids', ids: [1002, 1010] });
+    expect(ler(link(1002, { removido: true }), link(1001, { removido: true }))).toEqual({
+      tipo: 'dois-ids',
+      ids: [1001, 1002],
+    });
+  });
+
+  it.each([
+    ['no document', []],
+    ['another conta’s link', [link(1001, { contaLojaIntegrada: 'documents/integracao/conta-2' })]],
+    ['another conta’s text id', [link('1001', { contaLojaIntegrada: 'integracao/conta-2' })]],
+    ['a draft with a null id', [link(null)]],
+    ['a draft without an id', [{ contaLojaIntegrada: 'documents/integracao/conta-1' }]],
+    ['something that is not a document', [null, 'x', [link(1001)]]],
+  ])('new: %s', (_r, links) => {
+    expect(ler(...links)).toEqual({ tipo: 'novo' });
+  });
+
+  it('a draft beside a link says nothing', () => {
+    expect(ler(link(null), link(1001))).toEqual(vinculado(1001));
+  });
+
+  it.each([['1001'], [0], [-1], [1.5], [true], ['']])(
+    'NEAR-MISS: the stored id %j is unreadable, even beside a good one, and never "new"',
+    (id) => {
+      expect(ler(link(id))).toEqual({ tipo: 'id-ilegivel' });
+      expect(ler(link(1001), link(id))).toEqual({ tipo: 'id-ilegivel' });
+    },
+  );
+
+  it('the parents its documents name: a number and its text are one, null and absent are none', () => {
+    expect(
+      ler(
+        link(1001, { paiProdutoIntegradaId: 1000 }),
+        link(1001, { paiProdutoIntegradaId: '1000' }),
+        link(1001, { paiProdutoIntegradaId: null }),
+        link(1001),
+      ),
+    ).toEqual(vinculado(1001, false, ['1000']));
+    expect(
+      ler(link(1001, { paiProdutoIntegradaId: 1000 }), link(1001, { paiProdutoIntegradaId: 2000 })),
+    ).toEqual(vinculado(1001, false, ['1000', '2000']));
+    expect(ler(link(1001, { paiProdutoIntegradaId: 'x' }))).toEqual(
+      vinculado(1001, false, ['ilegivel']),
+    );
+  });
+
+  it('the parent of an id that was not chosen is not read', () => {
+    expect(
+      ler(
+        link(1001, { paiProdutoIntegradaId: 1000 }),
+        link(1002, { removido: true, paiProdutoIntegradaId: 2000 }),
+      ),
+    ).toEqual(vinculado(1001, false, ['1000']));
+  });
+
+  it('a memory about a store product counts only while the link names it', () => {
+    expect(vinculoNomeiaLi(ler(link(1001)), 1001)).toBe(true);
+    expect(vinculoNomeiaLi(ler(link(1001, { removido: true })), 1001)).toBe(true);
+    expect(vinculoNomeiaLi(ler(link(1001)), 1002)).toBe(false);
+    expect(vinculoNomeiaLi(ler(link(1001), link(1002)), 1001)).toBe(false);
+    expect(vinculoNomeiaLi(ler(), 1001)).toBe(false);
   });
 });

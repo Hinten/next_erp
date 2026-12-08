@@ -36,11 +36,12 @@ import { contaIdFromRef, outerRefSchema } from '../../shared/outerRef';
  *    nullable arrays since either can be absent depending on which side of
  *    the link a given doc represents.
  *
- * Three pure readers ride beside the schema, all total over a RAW stored value
+ * Four pure readers ride beside the schema, all total over a RAW stored value
  * (they never throw, and never need the doc to parse): {@link contaDoLinkLi}
  * and {@link vinculoLiConta}, the anchor's conta reader and counts predicate,
- * and {@link vinculoLiDaContaEId}, which decides whether a stored link IS the
- * link of one (conta, store product).
+ * {@link vinculoLiDaContaEId}, which decides whether a stored link IS the link
+ * of one (conta, store product), and {@link vinculoPublicadoLi}, which decides
+ * whether a publish may CREATE the produto in the store.
  *
  * ⚠️ They decide "the same", so this file is listed in
  * `packages/config-eslint/rules/equivalence-fold-inventory.test.js`, with their
@@ -212,4 +213,65 @@ export function vinculoLiDaContaEId(
     return RELACAO_VINCULO_LI.idIlegivel;
   }
   return id === idLi ? RELACAO_VINCULO_LI.mesmo : RELACAO_VINCULO_LI.outroId;
+}
+
+/** What a publish knows about one produto and one conta — see {@link vinculoPublicadoLi}. */
+export type VinculoPublicadoLi =
+  /** No store id: a publish may create it. */
+  | { readonly tipo: 'novo' }
+  | {
+      readonly tipo: 'vinculado';
+      readonly idLi: number;
+      /** Every document of this id says the store product is in the trash. */
+      readonly removido: boolean;
+      /** The distinct parents its documents name: canonical text, or `'ilegivel'`. Empty = a root. */
+      readonly pais: readonly string[];
+    }
+  /** Two store products for one produto, in ascending order. */
+  | { readonly tipo: 'dois-ids'; readonly ids: readonly number[] }
+  | { readonly tipo: 'id-ilegivel' };
+
+/**
+ * The publish's reader of a produto's `produtolojaintegrada` documents (raw, every conta's). Only
+ * `novo` may be created, so a link in the trash is still a link here, unlike in
+ * {@link vinculoLiConta}.
+ *
+ *  - a document without an `id` (null or absent) is a draft and says nothing;
+ *  - an `id` that is not a positive safe-integer NUMBER ⇒ `id-ilegivel`, whatever else is there;
+ *  - the documents outside the trash decide the id, or the ones in it when there is no other.
+ *
+ * Equal (one link): two documents with 1001; 1001 beside another id in the trash.
+ * Distinct: 1001 and 1002, or both in the trash ⇒ `dois-ids`; `'1001'` ⇒ `id-ilegivel`; another
+ * conta's link and `id: null` ⇒ `novo`.
+ */
+export function vinculoPublicadoLi(contaId: string, links: readonly unknown[]): VinculoPublicadoLi {
+  const comId: { readonly id: number; readonly removido: boolean; readonly pai: unknown }[] = [];
+  for (const link of links) {
+    if (!ehObjeto(link) || contaIdFromRef(proprio(link, 'contaLojaIntegrada')) !== contaId)
+      continue;
+    const id = proprio(link, 'id');
+    if (id === null || id === undefined) continue;
+    if (typeof id !== 'number' || inteiroPositivoCanonicoLi(id) === null) {
+      return { tipo: 'id-ilegivel' };
+    }
+    const removido = proprio(link, 'removido') === true;
+    comId.push({ id, removido, pai: proprio(link, 'paiProdutoIntegradaId') });
+  }
+  const foraDaLixeira = comId.filter((l) => !l.removido);
+  const removido = foraDaLixeira.length === 0;
+  const ids = [...new Set((removido ? comId : foraDaLixeira).map((l) => l.id))];
+  const [idLi] = ids;
+  if (idLi === undefined) return { tipo: 'novo' };
+  if (ids.length > 1) return { tipo: 'dois-ids', ids: ids.sort((a, b) => a - b) };
+  const pais = new Set<string>();
+  for (const l of comId) {
+    if (l.id !== idLi || l.pai === null || l.pai === undefined) continue;
+    pais.add(inteiroPositivoCanonicoLi(l.pai) ?? 'ilegivel');
+  }
+  return { tipo: 'vinculado', idLi, removido, pais: [...pais] };
+}
+
+/** What we remember about store product `idLi` counts only while the link still names it. */
+export function vinculoNomeiaLi(vinculo: VinculoPublicadoLi, idLi: number): boolean {
+  return vinculo.tipo === 'vinculado' && vinculo.idLi === idLi;
 }
