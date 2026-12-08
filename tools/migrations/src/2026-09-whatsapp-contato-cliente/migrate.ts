@@ -33,8 +33,8 @@ import {
 import {
   inventoryAndPlan,
   movedPaths,
+  otherSubcollections,
   sortDocuments,
-  unknownSubcollections,
   withProgress,
   type InventoryIo,
   type InventoryResult,
@@ -53,9 +53,9 @@ import {
 } from './transform';
 import {
   camposProjetados,
+  CHAT_GROUPS,
   readChunked,
-  unknownDescendantPaths,
-  unknownMessagePaths,
+  unknownMemberPaths,
   walkTrees,
   type TreeIo,
 } from './walk';
@@ -66,7 +66,9 @@ interface Options extends MigrationArgs {
   verify: boolean;
   finalize: boolean;
   writersStopped: boolean;
-  /** Walk every chat and message for subcollections (slow; rehearsals only). */
+  /** List the subcollections of every document that moves (hours; on a copy). */
+  movedCensus: boolean;
+  /** Walk every chat and message for subcollections (slower still; on a copy). */
   fullCensus: boolean;
 }
 
@@ -78,6 +80,7 @@ export function parseWhatsappArgs(argv: string[]): Options {
   let verify = false;
   let finalize = false;
   let writersStopped = false;
+  let movedCensus = false;
   let fullCensus = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -89,6 +92,7 @@ export function parseWhatsappArgs(argv: string[]): Options {
     } else if (arg === '--verify') verify = true;
     else if (arg === '--finalize') finalize = true;
     else if (arg === '--writers-stopped') writersStopped = true;
+    else if (arg === '--censo-movidos') movedCensus = true;
     else if (arg === '--censo-completo') fullCensus = true;
     else shared.push(arg);
   }
@@ -115,9 +119,22 @@ export function parseWhatsappArgs(argv: string[]): Options {
     );
   if (parsed.reportOnly && manifest)
     throw new MigrationArgError('--report-only and --manifest are separate operations');
-  if (fullCensus && manifest)
-    throw new MigrationArgError('--censo-completo only applies to the inventory, not a manifest');
-  return { ...parsed, manifest, decisions, verify, finalize, writersStopped, fullCensus };
+  if ((movedCensus || fullCensus) && manifest)
+    throw new MigrationArgError(
+      '--censo-movidos/--censo-completo only apply to the inventory, not a manifest',
+    );
+  if (movedCensus && fullCensus)
+    throw new MigrationArgError('--censo-completo already covers --censo-movidos');
+  return {
+    ...parsed,
+    manifest,
+    decisions,
+    verify,
+    finalize,
+    writersStopped,
+    movedCensus,
+    fullCensus,
+  };
 }
 
 /** A key walk costs ≈400 ms a page at 300 or at 1000 documents (#2322). */
@@ -241,8 +258,8 @@ function firestoreInventoryIo(db: Firestore, progress: Progress): InventoryIo {
   return {
     ...firestoreTreeIo(db),
     roots: () => readRoots(db, [...ROOT_COLLECTIONS, 'chat'], progress),
-    messages: async function* () {
-      for await (const page of keyPages(db.collectionGroup('mensagem'))) yield page.map(toSource);
+    members: async function* (group) {
+      for await (const page of keyPages(db.collectionGroup(group))) yield page.map(toSource);
     },
   };
 }
@@ -253,8 +270,10 @@ export function inventoryPlan(
   projectId: string,
   decisions: MigrationDecisions = {},
   progress: Progress = SILENT,
+  census = false,
 ): Promise<InventoryResult> {
-  return inventoryAndPlan(firestoreInventoryIo(db, progress), projectId, decisions, progress);
+  const io = firestoreInventoryIo(db, progress);
+  return inventoryAndPlan(io, projectId, decisions, progress, census);
 }
 
 /**
@@ -328,20 +347,17 @@ export function firestoreStore(db: Firestore, progress: Progress = SILENT): Migr
         throw new WhatsappMigrationError('Precondição updateTime ausente');
       await db.doc(path).delete({ lastUpdateTime: version });
     },
-    unknownMessages: (chats, known) =>
-      progress.phase('mensagens novas (grupo, só chaves)', null, (advance) => {
+    unknownMembers: (chats, known) =>
+      progress.phase('documentos novos (grupos, só chaves)', null, (advance) => {
         const paths = async function* (): AsyncGenerator<string[]> {
-          for await (const page of keyPages(db.collectionGroup('mensagem').select())) {
-            advance(page.length);
-            yield page.map((doc) => doc.ref.path);
-          }
+          for (const group of CHAT_GROUPS)
+            for await (const page of keyPages(db.collectionGroup(group).select())) {
+              advance(page.length);
+              yield page.map((doc) => doc.ref.path);
+            }
         };
-        return unknownMessagePaths(paths(), chats, known);
+        return unknownMemberPaths(paths(), chats, known);
       }),
-    unknownDescendants: (roots, known) =>
-      progress.phase('censo de subcoleções antes de excluir', roots.length, (advance) =>
-        unknownDescendantPaths(roots, known, withProgress(firestoreTreeIo(db), advance)),
-      ),
   };
 }
 
@@ -379,7 +395,7 @@ export async function readManifest(
   return { plan, fingerprint: actual };
 }
 
-/** Plan from the census the flags ask for, without keeping the documents. */
+/** Plan from the inventory the flags ask for, without keeping the documents. */
 async function planInventory(
   db: Firestore,
   args: Options,
@@ -390,13 +406,14 @@ async function planInventory(
     return {
       plan: planWhatsappMigration(args.projectId, await inventory(db, progress), decisions),
     };
-  const { plan, messagesOutsideChat, censused } = await inventoryPlan(
+  const { plan, membersOutsideChat, censused } = await inventoryPlan(
     db,
     args.projectId,
     decisions,
     progress,
+    args.movedCensus,
   );
-  return { plan, messagesOutsideChat, censused };
+  return { plan, membersOutsideChat, censused };
 }
 
 /** Never launched by agents against real data. See the cutover runbook. */
@@ -447,7 +464,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         conflicts: plan.conflicts.length,
         moved: movedPaths(plan).length,
         ...coverage,
-        subcollections: unknownSubcollections(plan.sources),
+        subcollections: otherSubcollections(plan.sources),
         seconds: Math.round((performance.now() - started) / 1000),
         log: logPath,
       }),

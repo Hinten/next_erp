@@ -132,6 +132,11 @@
       "scope": "COLLECTION_GROUP"
     },
     {
+      "script": "2026-09-whatsapp-contato-cliente",
+      "collection": "resumo",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
       "script": "2026-10-amazon-tokenoaut-legado",
       "collection": "tokenoaut",
       "scope": "COLLECTION",

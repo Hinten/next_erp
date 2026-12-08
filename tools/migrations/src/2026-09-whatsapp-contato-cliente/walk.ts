@@ -14,16 +14,30 @@ import { WhatsappMigrationError, type Raw, type SourceDocument } from './transfo
  * whole database (PR #2234); the walk stays per-document `listCollections` +
  * per-collection `listDocuments`, pooled instead of awaited one by one.
  *
- * That walk is SLOW (≈2 s per document, ≈3 s when it has children), so in the
- * freeze it only covers the documents the plan moves or deletes (`inventory.ts`).
+ * That walk is SLOW and parallelism does not fix it: Firestore tops out near
+ * 28 `listCollections`/s whatever the width (probe of 2026-12-08, README). It
+ * therefore never runs in the freeze, only under the opt-in census flags.
  */
+
+/**
+ * The subcollections the legacy app nests under `chat`, walked by key as
+ * collection groups. Each needs its `__name__` index (`key-walks.json`).
+ */
+export const CHAT_GROUPS = ['mensagem', 'resumo'] as const;
+
+/** Is this document's own collection one of {@link CHAT_GROUPS}? */
+export const isChatGroupMember = (path: string): boolean =>
+  (CHAT_GROUPS as readonly string[]).includes(path.split('/').at(-2) ?? '');
 
 /** `db.getAll` refs per call. */
 export const READ_CHUNK = 300;
 /** getAll calls in flight. */
 export const READ_CONCURRENCY = 8;
-/** listCollections/listDocuments expansions in flight. */
-export const WALK_CONCURRENCY = 32;
+/**
+ * listCollections/listDocuments expansions in flight. Measured 2026-12-08: 32 →
+ * 12/s, 64 → 20/s, 256 → 25/s, 512 → 21/s with DEADLINE_EXCEEDED.
+ */
+export const WALK_CONCURRENCY = 256;
 /**
  * Writes/deletes in flight. Modest on purpose: the target is a freshly imported
  * database whose key ranges have not split yet (runner.ts, Firestore's 500/50/5
@@ -140,11 +154,11 @@ export async function walkTrees(
 }
 
 /**
- * `mensagem` paths under one of the `chats` roots that are NOT in `known`,
- * sorted. Fed by a key-only walk of the collection group, which also holds
- * messages under other parents: those are ignored.
+ * Paths under one of the `chats` roots that are NOT in `known`, sorted. Fed by
+ * key-only walks of {@link CHAT_GROUPS}, which also hold documents under other
+ * parents: those are ignored.
  */
-export async function unknownMessagePaths(
+export async function unknownMemberPaths(
   pages: AsyncIterable<readonly string[]>,
   chats: readonly string[],
   known: ReadonlySet<string>,
@@ -157,29 +171,4 @@ export async function unknownMessagePaths(
       if (roots.has(root) && !known.has(path)) out.push(path);
     }
   return out.sort();
-}
-
-/**
- * Existing documents under `roots` whose path is NOT in `known`, sorted.
- *
- * Equivalent to the old "walk every root, fetch every descendant, refuse any
- * path not in known" — a known path is either present or already checked by the
- * preflight's source/write pass, so it is expanded but never fetched, which
- * drops one get per message (finding #34). Missing parents are never in `known`
- * (the inventory records existing docs only), so they are still read — and
- * found absent — and still walked through. Sorted so the refusal names the same
- * first path whatever order the pool finished in.
- */
-export async function unknownDescendantPaths(
-  roots: readonly string[],
-  known: ReadonlySet<string>,
-  io: TreeIo,
-  options: Omit<WalkOptions, 'shouldRead'> = {},
-): Promise<string[]> {
-  const rootSet = new Set(roots);
-  const found = await walkTrees(roots, io, {
-    ...options,
-    shouldRead: (path) => !rootSet.has(path) && !known.has(path),
-  });
-  return found.map((d) => d.path).sort();
 }
