@@ -66,7 +66,7 @@
  * context's credential read, one credential re-read per store call, and — only under `on`, and
  * only on an outcome that resolves (reflected, written and read back as written, a landed bulk
  * write) — one read of the refusal aviso (written only when it is OPEN). A refused lowering and a
- * drift read no aviso. No Firestore write on success, ever.
+ * drift read no aviso. No other Firestore write on success, ever.
  *
  * ## Errors (deterministic outcomes RETURN, transient failures THROW — every retry re-derives
  * everything from a fresh read, and the price sent is absolute, never a delta)

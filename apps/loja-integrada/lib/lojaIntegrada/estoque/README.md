@@ -58,16 +58,16 @@ short list in [`apps/loja-integrada/CLAUDE.md`](../../../CLAUDE.md), "Stock sync
 
 **Who enqueues what:**
 
-| Producer                                       | Identity               | Queue | Task                                             | Named by                                   |
-| ---------------------------------------------- | ---------------------- | ----- | ------------------------------------------------ | ------------------------------------------ |
-| The stock trigger                              | functions runtime SA   | stock | `estoque` (`evento` or `kit`), `estoque-kits`    | the clock's minute window                  |
-| The kit fan-out (`estoque-kits`)               | functions runtime SA   | stock | `estoque` (`kit`)                                | the FAN-OUT's own window, at slot instants |
-| A send run's read-back                         | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
-| The reconcile's queue phase                    | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
-| The manual push (`POST …/enviar-estoque`)      | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
-| The nightly start, either conta arm, a release | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
-| A slice's hand-off                             | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
-| The operator's reconcile route                 | App Hosting runtime SA | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
+| Producer                                                         | Identity               | Queue | Task                                             | Named by                                   |
+| ---------------------------------------------------------------- | ---------------------- | ----- | ------------------------------------------------ | ------------------------------------------ |
+| The stock trigger                                                | functions runtime SA   | stock | `estoque` (`evento` or `kit`), `estoque-kits`    | the clock's minute window                  |
+| The kit fan-out (`estoque-kits`)                                 | functions runtime SA   | stock | `estoque` (`kit`)                                | the FAN-OUT's own window, at slot instants |
+| A send run's read-back                                           | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
+| The reconcile's queue phase                                      | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
+| The manual push (`POST …/enviar-estoque`)                        | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
+| The nightly start, either conta arm, a release                   | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
+| A slice's hand-off                                               | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
+| The operator's reconcile route, and "Atualizar preços" (step 13) | App Hosting runtime SA | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 
 The `publicacao` origin is reserved for a publish (step 11, not built), which will enqueue a send
 and compute no stock of its own.

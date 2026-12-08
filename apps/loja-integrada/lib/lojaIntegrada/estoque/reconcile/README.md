@@ -169,9 +169,10 @@ own. At most 400 writes a batch. When the precondition is lost:
 4. The run document and the decision (section 2).
 5. The PHASE MACHINE, one unit at a time while its worst case fits the budget
    (`orcamentoReconcile.ts`): `erp` (section 4; then, per conta, the kits map, section 5), `li`
-   (section 6), `fila` (section 8), `fim` (section 9). A run carrying the price arm also runs the
-   parents phase `pais-preco` after the stock queue phase, and its end runs each conta's stock end
-   and price end as one pair (section 14).
+   (section 6), `fila` (section 8), `fim` (section 9). A run carrying the price arm also runs, after
+   the stock queue phase, the price phases `pais-preco` (section 14), `li-preco` (section 15) and
+   `fila-preco` (section 16), and its end runs each conta's stock end and price end as one pair
+   (section 14).
 6. ONE end-of-slice checkpoint: the run document (`seq + 1`, the lease extended by 1 h, or
    released at `fim`) and every per-conta document the slice changed, in ONE batch — past 400
    per-conta writes, the front of them in earlier batches that only extend the lease, the run
@@ -453,14 +454,18 @@ size.
 ## 14. The price arm (step 13)
 
 The price reconcile is FOLDED into this one: one schedule, one lease and run document, one ERP key
-walk, one batch per slice. What is built today is its ERP side — the gate, the arms a run carries,
-the price state, the walk arm, the parents phase and the price end — since PR 13-f2 its by-id
-STORE read `li-preco` (section 15), since PR 13-f3 its QUEUE phase `fila-preco` (section 16),
-between the parents phase and the end, and since PR 13-f4 the tabela re-point arm and the release's
-`retabela` re-run (section 17). Only the queue phase enqueues price sends, and only under
-the price valve exactly `on` plus a canary entry: under `dry-run` a run makes ERP reads,
-price-state writes and — only once the read switch is `on` — the by-id store reads, and enqueues
-nothing. This section's ERP side never calls the store.
+walk, one batch per slice. It has four parts:
+
+- the ERP side, this section (PR 13-f1): the gate, the arms a run carries, the price state, the walk
+  arm, the parents phase and the price end;
+- the by-id STORE read `li-preco`, section 15 (PR 13-f2);
+- the QUEUE phase `fila-preco`, section 16 (PR 13-f3), which like the store read runs between the
+  parents phase and the end;
+- the tabela re-point arm and the release's `retabela` re-run, section 17 (PR 13-f4).
+
+Only the queue phase enqueues price sends, and only under the price valve exactly `on` plus a canary
+entry. Under `dry-run` a run makes ERP reads, price-state writes and — only once the read switch is
+`on` — the by-id store reads, and enqueues nothing. This section's ERP side never calls the store.
 
 ⚠️ **With the price valve unset, the reconcile is the stock-only one, read for read and write for
 write.** `reconcileEstoque.golden.test.ts` replays scenarios against file snapshots recorded
@@ -1200,7 +1205,8 @@ read masked to the one field, `create` when absent, else `update` under that rea
 write that landed and lost only its reply recognised. The interval is 8 s
 (`INTERVALO_SLOT_PRECO_LOTE_LI_MS`: two pacer intervals, the deciding GET and the PUT at the
 per-call budget, plus a 2 s margin, pinned against the pacer in `slotPrecoLi.test.ts`), one bulk
-send run, so an event send waits behind at most one bulk run (event sends are never slotted). Its
+send run, so an event send normally waits behind at most one bulk run (event sends are never
+slotted; Cloud Tasks orders no ready tasks, so behind a ready bulk backlog it can wait longer). Its
 floor (three minutes ahead) and its 29-day limit are the stock slot's. Its only writer is this
 phase; a slice's batch writes neither slot, and price never writes `atual.proximoSlotMs`. ⚠️ Never
 delete it while sends are queued: it is the drain's only signal.
