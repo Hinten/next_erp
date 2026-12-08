@@ -47,9 +47,8 @@
  *    the status write-back's two operations, `estoqueEscrita.ts` the stock
  *    write, `precoEscrita.ts` the price write and `produtosEscrita.ts` the five
  *    product and photo writes. The app's write engine (master-plan step 7) is
- *    the only caller of the first four there, behind the write valves, and a
- *    name-keyed guard in the app enforces it; the same guard lets nobody call
- *    the product and photo writes yet.
+ *    their only caller, behind the write valves, and a name-keyed guard in the
+ *    app enforces it.
  *  - **No decision about a write.** Whether one is due, safe or already
  *    reflected is the app's, from a fresh read made just before it.
  *  - **No token store, no refresh, no OAuth.** The credential is a Personal

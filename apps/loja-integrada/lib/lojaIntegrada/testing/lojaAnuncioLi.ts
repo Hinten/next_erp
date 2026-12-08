@@ -14,6 +14,13 @@
  * One-shot lists are consumed in order, so a test can push to them mid-run. A refused GET is the
  * platform's own `fila`.
  */
+import type {
+  ProdutoFilhoAlteradoLi,
+  ProdutoFilhoNovoLi,
+  ProdutoPaiAlteradoLi,
+  ProdutoPaiNovoLi,
+} from '@delfrance/integrations-loja-integrada';
+
 import { categoriaLi, json, marcaLi, paginaCatalogoLi } from './catalogoLi';
 import type { DocData } from './fakeDb';
 import { linhaEstoqueLi, respostaJson, type RequisicaoComBuscaLi } from './plataformaEscritaLi';
@@ -82,6 +89,97 @@ export function detalheFilhoDaLojaLi(id: number, pai: number, over: DocData = {}
     ...over,
   });
 }
+
+/* -------------------------------------------------------------------------- */
+/*                One family: in the store, and as a write's input            */
+/* -------------------------------------------------------------------------- */
+
+export const ID_PAI_ANUNCIO_LI = 500;
+export const ID_FILHO_ANUNCIO_LI = 501;
+
+/** The main product, with one variation. */
+export const paiNaLojaLi = (over: DocData = {}): DocData =>
+  detalhePaiDaLojaLi(ID_PAI_ANUNCIO_LI, [ID_FILHO_ANUNCIO_LI], {
+    sku: 'SKU-A',
+    marca: '/api/v1/marca/1',
+    categorias: ['/api/v1/categoria/1'],
+    descricao_completa: '<p>texto</p>',
+    ...over,
+  });
+
+/** Its variation. */
+export const filhoNaLojaLi = (over: DocData = {}): DocData =>
+  detalheFilhoDaLojaLi(ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI, {
+    sku: 'SKU-A-1',
+    marca: '/api/v1/marca/1',
+    ...over,
+  });
+
+const MEDIDAS = { peso: 0.2, altura: 10, largura: 12, profundidade: 14 };
+
+/** The edit that repeats {@link paiNaLojaLi}. */
+export const edicaoDoPaiLi = (over: Partial<ProdutoPaiAlteradoLi> = {}): ProdutoPaiAlteradoLi => ({
+  tipo: 'atributo',
+  sku: 'SKU-A',
+  nome: 'Produto 500',
+  apelido: 'produto-500',
+  mpn: null,
+  ncm: null,
+  ativo: true,
+  ...MEDIDAS,
+  marcaId: 1,
+  descricaoCompleta: '<p>texto</p>',
+  destaque: false,
+  usado: false,
+  gradeIds: [GRADE_ANUNCIO_LI],
+  categoriaIds: [1],
+  ...over,
+});
+
+/** The edit that repeats {@link filhoNaLojaLi}. */
+export const edicaoDoFilhoLi = (
+  over: Partial<ProdutoFilhoAlteradoLi> = {},
+): ProdutoFilhoAlteradoLi => ({
+  tipo: 'atributo_opcao',
+  sku: 'SKU-A-1',
+  nome: 'Produto 501',
+  apelido: 'produto-501',
+  mpn: null,
+  ncm: null,
+  ativo: true,
+  ...MEDIDAS,
+  marcaId: 1,
+  paiId: ID_PAI_ANUNCIO_LI,
+  opcoes: [{ gradeId: GRADE_ANUNCIO_LI, opcaoId: ID_FILHO_ANUNCIO_LI }],
+  ...over,
+});
+
+/** A main product the store does not have. */
+export const paiNovoLi = (over: Partial<ProdutoPaiNovoLi> = {}): ProdutoPaiNovoLi => ({
+  sku: 'SKU-B',
+  nome: 'Produto novo',
+  apelido: 'produto-novo',
+  ...MEDIDAS,
+  marcaId: null,
+  descricaoCompleta: '<p>novo</p>',
+  destaque: false,
+  usado: false,
+  gradeIds: [GRADE_ANUNCIO_LI],
+  categoriaIds: [1],
+  ...over,
+});
+
+/** A variation {@link paiNaLojaLi} does not have. */
+export const filhoNovoLi = (over: Partial<ProdutoFilhoNovoLi> = {}): ProdutoFilhoNovoLi => ({
+  sku: 'SKU-A-2',
+  nome: 'Produto novo',
+  apelido: 'produto-novo-2',
+  ...MEDIDAS,
+  marcaId: null,
+  paiId: ID_PAI_ANUNCIO_LI,
+  opcoes: [{ gradeId: GRADE_ANUNCIO_LI, opcaoId: 9 }],
+  ...over,
+});
 
 /* -------------------------------------------------------------------------- */
 /*                          How a PUT body is stored                          */
