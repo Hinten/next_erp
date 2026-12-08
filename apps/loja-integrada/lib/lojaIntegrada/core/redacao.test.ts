@@ -11,6 +11,7 @@ import {
   gerarCnpj,
   gerarCpf,
 } from '../testing/especificacaoPii';
+import { serializarValorLi } from './log';
 import {
   CHAVES_FALSAS_CATALOGO_LI,
   CHAVES_NEGADAS_LI,
@@ -29,9 +30,11 @@ import {
   bytesUtf8,
   classificarCaminho,
   corpoDeRestauracaoLi,
+  corpoDeRestauracaoProdutoLi,
   cortarUtf8,
   fimDeTrechoDaCamadaDeDigitosLi,
   mascararTexto,
+  mascararTokensDeUrlLi,
   passaPredicadoLi,
   profundidadeJson,
   recursoDoCaminho,
@@ -3313,5 +3316,158 @@ describe('corpoDeRestauracaoLi — the produto detail (step 13): a byte-faithful
         corpoDeRestauracaoLi({ caminho: CAMINHO_PRODUTO, status: 200, texto }),
       ).not.toThrow();
     }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                     The listing writes (master plan step 11)                */
+/* -------------------------------------------------------------------------- */
+
+describe('mascararTokensDeUrlLi — the token of a signed URL', () => {
+  it.each([
+    ['a plain query', 'https://f.invalid/a?alt=media&token=SEGREDO-1&x=2', '&x=2'],
+    ['the first parameter', 'https://f.invalid/a?token=SEGREDO-1', 'token=<redacted>'],
+    ['a JSON-escaped ampersand', 'a?alt=media\\u0026token=SEGREDO-1"', '\\u0026token=<redacted>"'],
+    ['a JSON-escaped equals sign', 'a?token\\u003dSEGREDO-1', 'token\\u003d<redacted>'],
+    ['an HTML ampersand', 'a?alt=media&amp;token=SEGREDO-1&amp;x', '&amp;token=<redacted>&amp;x'],
+    ['a percent-encoded URL', 'x%3Falt%3Dmedia%26token%3DSEGREDO-1', '%26token%3D<redacted>'],
+    ['an encoded value, whole', 'a?token=SEG%2DREDO-1 b', 'token=<redacted> b'],
+    ['another case', 'a?Token=SEGREDO-1', 'token=<redacted>'],
+  ])('%s', (_caso, texto, fica) => {
+    const m = mascararTokensDeUrlLi(texto);
+    expect(m.texto).toContain(fica);
+    expect(m.texto).not.toMatch(/SEG|REDO/);
+    expect(m.mascarados).toBe(1);
+  });
+
+  it.each(['o token da sorte', 'tokens: 3', 'a?alt=media&x=1'])('near-miss: %j stays', (texto) => {
+    expect(mascararTokensDeUrlLi(texto)).toEqual({ texto, mascarados: 0 });
+  });
+
+  it('a catalogue answer’s excerpt masks it, and counts it', () => {
+    const corpo = JSON.stringify({ id: 1, descricao_completa: 'x?token=SEGREDO-1&y' });
+    const saida = log('/v1/produto/1/', 200, corpo);
+    expect(saida.trecho).toBe('{"id":1,"descricao_completa":"x?token=<redacted>&y"}');
+    expect(saida.mascarados).toBe(1);
+  });
+});
+
+describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the product detail', () => {
+  const CAMINHO = '/v1/produto/1001/';
+  /** Invented. Every leaf of the full projection, between two that it drops. */
+  const DETALHE = {
+    data_criacao: '2026-01-01T00:00:00',
+    id: 1001,
+    tipo: 'atributo',
+    sku: 'SKU-A',
+    nome: 'Camiseta inventada',
+    apelido: 'camiseta-inventada',
+    mpn: null,
+    ncm: 61091000,
+    gtin: '',
+    url_video_youtube: null,
+    ativo: false,
+    removido: false,
+    bloqueado: false,
+    peso: '0.200',
+    altura: 5,
+    largura: 10,
+    profundidade: 10,
+    marca: '/api/v1/marca/5',
+    pai: null,
+    grades: ['/api/v1/grades/7'],
+    variacoes: [],
+    categorias: ['/api/v1/categoria/3'],
+    destaque: false,
+    usado: false,
+    id_externo: 'ext-1',
+    tags: ['verão', { nome: 'estranha', filhos: [1, null] }],
+    seo: '/api/v1/seo/None',
+    seo_title: 'Título só da loja',
+    seo_description: 'Descrição só da loja',
+    production_type: 'own',
+    icms_origin_code: 0,
+    preco_cheio: '55.5500',
+    preco_promocional: null,
+    preco_custo: 'abc',
+    preco_sob_consulta: false,
+    estoque_gerenciado: true,
+    estoque_quantidade: 3,
+    estoque_situacao_em_estoque: 0,
+    estoque_situacao_sem_estoque: -1,
+    descricao_completa: '<p>fone 1234-5678, "aspas" e https://f.invalid/a?token=publico</p>',
+    imagens: [
+      { id: 5101, caminho: 'a.jpg?alt=media&token=x', posicao: '0', principal: true, grande: 'g' },
+      { id: 5102, caminho: null },
+    ],
+    filhos: ['/api/v1/produto/1002'],
+  };
+  const foto = (
+    over: Record<string, unknown>,
+    projecao: 'completo' | 'imagens' = 'completo',
+    caminho = CAMINHO,
+    status = 200,
+  ) =>
+    corpoDeRestauracaoProdutoLi(
+      { caminho, status, texto: JSON.stringify({ ...DETALHE, ...over }) },
+      projecao,
+    );
+  const FOTOS = [
+    { id: 5101, caminho: 'a.jpg', posicao: '0', principal: true },
+    { id: 5102, caminho: null },
+  ];
+
+  it('`completo`: every listed leaf verbatim, in the table’s order, and the photos projected', () => {
+    const { data_criacao: _data, filhos: _filhos, imagens: _imagens, ...folhas } = DETALHE;
+    const { descricao_completa, ...resto } = folhas;
+    expect(JSON.stringify(foto({}))).toBe(
+      JSON.stringify({ ...resto, descricao_completa, imagens: FOTOS }),
+    );
+  });
+
+  it('`imagens`: the id and the photos, nothing else', () => {
+    expect(foto({}, 'imagens')).toEqual({ id: 1001, imagens: FOTOS });
+  });
+
+  it('an absent key stays absent; `imagens` null stays null, and an empty list empty', () => {
+    const { nome: _nome, imagens: _imagens, ...semDuas } = DETALHE;
+    const saida = corpoDeRestauracaoProdutoLi(
+      { caminho: CAMINHO, status: 200, texto: JSON.stringify(semDuas) },
+      'completo',
+    );
+    expect(saida).not.toHaveProperty('nome');
+    expect(saida).not.toHaveProperty('imagens');
+    expect(foto({ imagens: null }, 'imagens')).toEqual({ id: 1001, imagens: null });
+    expect(foto({ imagens: [] }, 'imagens')).toEqual({ id: 1001, imagens: [] });
+  });
+
+  it.each([
+    ['the photos are not a list', { imagens: 'x' }],
+    ['a photo is not an object', { imagens: [5101] }],
+    ['a photo’s leaf is an object', { imagens: [{ id: 5101, caminho: {} }] }],
+  ])('%s: null, under both projections', (_caso, over) => {
+    expect(foto(over)).toBeNull();
+    expect(foto(over, 'imagens')).toBeNull();
+  });
+
+  it.each([
+    ['a non-2xx', CAMINHO, 404],
+    ['the no-slash form', '/v1/produto/1001', 200],
+    ['the list', '/v1/produto/', 200],
+    ['the stock detail', '/v1/produto_estoque/1001', 200],
+  ])('%s: null', (_caso, caminho, status) => {
+    expect(foto({}, 'completo', caminho, status)).toBeNull();
+  });
+
+  it('nested as deep as the serialiser writes: kept; one level deeper: null', () => {
+    const aninhado = (n: number) => JSON.parse('['.repeat(n) + ']'.repeat(n)) as unknown;
+    expect(serializarValorLi(foto({ tags: aninhado(31) }))).not.toContain('<fundo>');
+    expect(foto({ tags: aninhado(31) })).not.toBeNull();
+    expect(foto({ tags: aninhado(32) })).toBeNull();
+  });
+
+  it.each(['', '<html>x</html>', '[]', '"x"', '{"id": '])('%j is no product: null', (texto) => {
+    const e = { caminho: CAMINHO, status: 200, texto };
+    expect(corpoDeRestauracaoProdutoLi(e, 'completo')).toBeNull();
   });
 });

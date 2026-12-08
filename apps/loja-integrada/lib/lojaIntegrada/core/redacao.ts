@@ -387,6 +387,25 @@ export function redigirTexto(t: string): { texto: string; mascarados: number } {
   return mascararTexto(t, { digitos: true });
 }
 
+/**
+ * The access token of a URL, after `token` and its `=` as written, percent-encoded or JSON-escaped.
+ * No `\b` in front: in `\u0026token=` there is no word boundary.
+ */
+const TOKEN_DE_URL = /token(=|%3D|\\u003D)[^&"'\\\s<>]+/gi;
+
+/**
+ * The URL tokens of `t`, masked: `…?alt=media&token=abc` keeps everything but `abc`. A catalogue
+ * answer and a product's description may repeat the signed URL of a photo.
+ */
+export function mascararTokensDeUrlLi(t: string): { texto: string; mascarados: number } {
+  let mascarados = 0;
+  const texto = t.replace(TOKEN_DE_URL, (_achado, igual: string) => {
+    mascarados += 1;
+    return `token${igual}${REDIGIDO}`;
+  });
+  return { texto, mascarados };
+}
+
 /* -------------------------------------------------------------------------- */
 /*                         Bytes, cut, depth pre-scan                          */
 /* -------------------------------------------------------------------------- */
@@ -1624,8 +1643,10 @@ function corpoParaLog(e: EntradaCorpoLi): CorpoParaLogLi {
   if (e.status === 401 || e.status === 403) return nada(analise.forma);
 
   const textoMascarado = (): CorpoParaLogLi => {
-    const m = mascararTexto(e.corpo ?? '', { digitos: true });
-    return { politica, forma: analise.forma, bytes, trecho: m.texto, mascarados: m.mascarados };
+    const semTokens = mascararTokensDeUrlLi(e.corpo ?? '');
+    const m = mascararTexto(semTokens.texto, { digitos: true });
+    const mascarados = semTokens.mascarados + m.mascarados;
+    return { politica, forma: analise.forma, bytes, trecho: m.texto, mascarados };
   };
 
   // A catalogue 2xx carries no personal data: its whole text, masked.
@@ -1825,6 +1846,111 @@ function restauracaoDoProdutoPrecoLi(texto: string): ValorJsonLi | null {
   if (!ehObjeto(saida)) return null;
   for (const folha of folhas.keys()) if (saida[folha] !== lido[folha]) return null;
   return saida;
+}
+
+/**
+ * The leaves of a product detail a listing edit's restore line carries, in this order: what the
+ * edit sends, and what only the store holds (a PUT that replaces the whole product could wipe it).
+ */
+const FOLHAS_RESTAURACAO_PRODUTO_LI = [
+  'id',
+  'tipo',
+  'sku',
+  'nome',
+  'apelido',
+  'mpn',
+  'ncm',
+  'gtin',
+  'url_video_youtube',
+  'ativo',
+  'removido',
+  'bloqueado',
+  'peso',
+  'altura',
+  'largura',
+  'profundidade',
+  'marca',
+  'pai',
+  'grades',
+  'variacoes',
+  'categorias',
+  'destaque',
+  'usado',
+  'id_externo',
+  'tags',
+  'seo',
+  'seo_title',
+  'seo_description',
+  'production_type',
+  'icms_origin_code',
+  'preco_cheio',
+  'preco_promocional',
+  'preco_custo',
+  'preco_sob_consulta',
+  'estoque_gerenciado',
+  'estoque_quantidade',
+  'estoque_situacao_em_estoque',
+  'estoque_situacao_sem_estoque',
+  'descricao_completa',
+] as const;
+
+/** What a photo's restore entry keeps of it. */
+const FOLHAS_RESTAURACAO_IMAGEM_LI = ['id', 'caminho', 'posicao', 'principal'] as const;
+
+const ehEscalarJson = (v: unknown): v is string | number | boolean | null =>
+  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+
+/** One photo, its path cut at the first `?` (a signed URL's query), or `null` when it does not read. */
+function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
+  if (!ehObjeto(imagem)) return null;
+  const saida: Record<string, ValorJsonLi> = {};
+  for (const folha of FOLHAS_RESTAURACAO_IMAGEM_LI) {
+    if (!Object.hasOwn(imagem, folha)) continue;
+    const valor = imagem[folha];
+    if (!ehEscalarJson(valor)) return null;
+    saida[folha] =
+      folha === 'caminho' && typeof valor === 'string' ? (valor.split('?')[0] ?? '') : valor;
+  }
+  return saida;
+}
+
+/**
+ * The restore snapshot of a LISTING write (master plan step 11), from the product detail it was
+ * decided on, or `null` when no faithful one can be made, and then the write is not made.
+ *
+ *  - `completo`, for an edit: {@link FOLHAS_RESTAURACAO_PRODUTO_LI}, each VERBATIM, and the photos;
+ *  - `imagens`, for a photo: the product's `id` and the photos. No description, so a huge one never
+ *    blocks a photo.
+ *
+ * An absent key stays absent. `null`: a non-2xx, a path that is not the detail's slash form, a body
+ * that is not a JSON object, one nested deeper than the log serialiser writes, or a photo list that
+ * does not read. Pure and total.
+ */
+export function corpoDeRestauracaoProdutoLi(
+  e: EntradaRestauracaoLi,
+  projecao: 'completo' | 'imagens',
+): ValorJsonLi | null {
+  if (!ehSucesso(e.status) || !CAMINHO_RESTAURACAO_PRODUTO_PRECO_LI.test(e.caminho)) return null;
+  if (profundidadeJson(e.texto) > PROFUNDIDADE_MAXIMA_PERCURSO) return null;
+  const analise = analisar(e.texto, bytesUtf8(e.texto), LIMITE_ANALISE_BYTES.log);
+  if (analise.forma !== 'json' || !ehObjeto(analise.valor)) return null;
+  const lido = analise.valor;
+  const saida: Record<string, ValorJsonLi> = {};
+  for (const folha of projecao === 'completo' ? FOLHAS_RESTAURACAO_PRODUTO_LI : ['id']) {
+    // A leaf of a parsed JSON text is a JSON value.
+    if (Object.hasOwn(lido, folha)) saida[folha] = lido[folha] as ValorJsonLi;
+  }
+  if (!Object.hasOwn(lido, 'imagens')) return saida;
+  const imagens = lido.imagens;
+  if (imagens === null) return { ...saida, imagens };
+  if (!Array.isArray(imagens)) return null;
+  const fotos: ValorJsonLi[] = [];
+  for (const imagem of imagens as readonly unknown[]) {
+    const foto = imagemDeRestauracaoLi(imagem);
+    if (foto === null) return null;
+    fotos.push(foto);
+  }
+  return { ...saida, imagens: fotos };
 }
 
 /* -------------------------------------------------------------------------- */
