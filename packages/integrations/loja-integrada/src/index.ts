@@ -98,4 +98,5 @@ export * from './estoque';
 export * from './estoqueEscrita';
 export * from './preco';
 export * from './precoEscrita';
+export * from './produtosPublicacao';
 export * from './produtosEscrita';
