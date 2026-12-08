@@ -4,6 +4,7 @@ import { type VereditoCanal, vereditoCanal } from '@/lib/marketplace/caps/suport
 
 import { buildProviderMap } from '../push/types';
 import { amazonPriceProvider } from './providers/amazon';
+import { lojaIntegradaPriceProvider } from './providers/lojaIntegrada';
 import { mercadoLivrePriceProvider } from './providers/mercadoLivre';
 import { shopeePriceProvider } from './providers/shopee';
 import { criarUnsupportedChannelPriceProvider } from './providers/unsupportedChannel';
@@ -19,15 +20,21 @@ import type { PricePushChannelResult, PricePushInput, PricePushProvider } from '
  *
  * The twin of `lib/marketplace/estoque/registry.ts`, down to the gate.
  *
- * ⚠️ The Amazon row is registered AHEAD of its caps flip (master plan step 13 →
- * step 22, the Shopee rows-first precedent): `resolvePricePushProvider` asks
- * the caps first, so the row stays unreachable — every Amazon conta still gets
- * the `canal-nao-implementado` placeholder — until step 22 flips `implementado`.
+ * ⚠️ The Amazon and Loja Integrada rows are registered AHEAD of their caps flips
+ * (each channel's master plan step 13 → step 22, the Shopee rows-first
+ * precedent): `resolvePricePushProvider` asks the caps first, so both rows stay
+ * unreachable — every conta of those channels still gets the
+ * `canal-nao-implementado` placeholder — until its step 22 flips `implementado`.
  * `caps/registriesAlinhadas.test.ts` pins that middle state, one pair per row.
  */
 export const PROVIDERS: Readonly<Partial<Record<IntegracaoTipo, PricePushProvider>>> =
   buildProviderMap(
-    [mercadoLivrePriceProvider, shopeePriceProvider, amazonPriceProvider],
+    [
+      mercadoLivrePriceProvider,
+      shopeePriceProvider,
+      amazonPriceProvider,
+      lojaIntegradaPriceProvider,
+    ],
     'Price push',
   );
 

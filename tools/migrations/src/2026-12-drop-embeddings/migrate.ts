@@ -4,8 +4,9 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
+import { Andamento, caminharEscrevendo, type Resultado } from '../caminhada';
 import {
-  emPiscinaOrdenada,
+  escritasDe,
   isMainModule,
   type MigrationContext,
   type MigrationSummary,
@@ -33,7 +34,7 @@ import {
  *   pnpm --filter @delfrance/migrations migrate:drop-embeddings \
  *     --project <id>                       # dry-run: count + log what it would delete
  *   pnpm --filter @delfrance/migrations migrate:drop-embeddings \
- *     --project <id> --apply               # write
+ *     --project <id> --apply [--escritas 96]   # write
  *   pnpm --filter @delfrance/migrations migrate:drop-embeddings \
  *     --project <id> --target clientes     # one collection only
  *
@@ -58,12 +59,20 @@ import {
  * precondition could win. A document deleted between the read and the write
  * fails NOT_FOUND. That is logged as a `deleted` skip, and the pass goes on.
  *
- * Each changed document gets its OWN `update`, {@link LIMITE_ESCRITAS} in
- * flight, never a shared 400-op `WriteBatch`: one deleted document would fail
- * the other 399 with it (`2026-08-produto-ultima-modificacao` moved off
- * batches for exactly that). The page is logged in walk order once the pool
- * has settled. Only a delete that landed gets a `change` row, and a fault is
- * rethrown after that.
+ * Each changed document gets its OWN `update`, never a shared 400-op
+ * `WriteBatch`: one deleted document would fail the other 399 with it
+ * (`2026-08-produto-ultima-modificacao` moved off batches for exactly that).
+ *
+ * ---- Speed: this runs inside the cutover freeze, so its wall-clock time is
+ * downtime. The first version read a page, deleted its keys 16 at a time, and
+ * only then read the next: on the production copy (2026-12, from a laptop)
+ * 168,906 updates took 60 min 26 s — ≈47 writes/s, 16 in flight over a
+ * ≈0.3 s round trip. The walk now goes through `caminharEscrevendo`
+ * (`../caminhada.ts`): the next page is read while this one's writes run, and
+ * ONE pool of `--escritas` writes (default 96) serves every page. Each page is
+ * still logged in walk order once its writes settled, so the JSONL is the
+ * per-page loop's, line for line. Only a delete that landed gets a `change`
+ * row, and a fault is rethrown after every landed write is logged.
  *
  * ⚠️ Every produto write fires `onProdutoChanged` and `onProdutoMediaChanged`
  * when the functions are deployed. `PRODUTO_HISTORY_IGNORE_FIELDS` keeps
@@ -73,9 +82,6 @@ import {
  */
 
 const PAGE_SIZE = 300;
-
-/** Writes in flight per page (`tools/migrations/README.md` § Concurrency). */
-const LIMITE_ESCRITAS = 16;
 
 const TAG = '[drop-embeddings]';
 
@@ -140,16 +146,16 @@ async function varrer(
 ): Promise<MigrationSummary> {
   const campos = CAMPOS_POR_COLECAO[colecao];
   const comChave = new Map<string, number>(campos.map((c) => [c, 0]));
-  let docsScanned = 0;
-  let docsChanged = 0;
-  let apagados = 0;
+  // `lidos` / `escritos` are this collection's docsScanned / docsChanged;
+  // `conflitos` counts the documents deleted between the read and the write.
+  const andamento = new Andamento({ rotulo: `drop-embeddings ${colecao}` });
 
   // ⚠️ The projection IS the plan's input: `planejarRemocao` reads exactly
   // `campos`, and this selects exactly `campos`.
-  for await (const docs of paginas(ctx, colecao, campos)) {
+  const planejar = (docs: QueryDocumentSnapshot[]) => {
     const remocoes: Remocao[] = [];
     for (const doc of docs) {
-      docsScanned += 1;
+      andamento.lidos += 1;
       const data = doc.data();
       const presentes = planejarRemocao(data, campos);
       if (presentes.length === 0) continue;
@@ -159,32 +165,38 @@ async function varrer(
         campos: presentes.map((campo) => ({ campo, de: descreverValor(data[campo]) })),
       });
     }
-    if (remocoes.length === 0) continue;
+    return {
+      escritas: remocoes,
+      // Log in WALK order once every started write of the page has settled. A
+      // write that failed or never started is not logged: the next run re-reads
+      // it. `caminharEscrevendo` rethrows a fault only after this ran.
+      emitir: (resultados: ReadonlyArray<Resultado<WriteVerdict>>) => {
+        remocoes.forEach((r, i) => {
+          const resultado = resultados[i];
+          if (resultado === undefined || resultado.status === 'rejected') return;
+          const path = r.doc.ref.path;
+          if (resultado.value === WRITE_VERDICT.deleted) {
+            andamento.conflitos += 1;
+            for (const { campo, de } of r.campos) ctx.sink.skip(path, campo, de, resultado.value);
+            return;
+          }
+          // `to: null` is the log's sentinel for "removed" (as in
+          // `2026-08-ml-precos-ghost-keys`): a FieldValue does not serialize.
+          for (const { campo, de } of r.campos) ctx.sink.change(path, campo, de, null);
+          andamento.escritos += 1;
+        });
+      },
+    };
+  };
 
-    const { resultados, primeiraFalha } = await emPiscinaOrdenada(remocoes, LIMITE_ESCRITAS, (r) =>
-      remover(ctx, r),
-    );
+  await caminharEscrevendo(
+    paginas(ctx, colecao, campos),
+    planejar,
+    (r: Remocao) => remover(ctx, r),
+    { escritas: escritasDe(ctx), andamento, medirEscritas: ctx.apply },
+  );
 
-    // Log in WALK order once every started write has settled, THEN rethrow, so
-    // the JSONL holds exactly the deletes that landed before a fault. A write
-    // that failed or never started is not logged: the next run re-reads it.
-    remocoes.forEach((r, i) => {
-      const resultado = resultados[i];
-      if (resultado === undefined || resultado.status === 'rejected') return;
-      const path = r.doc.ref.path;
-      if (resultado.value === WRITE_VERDICT.deleted) {
-        apagados += 1;
-        for (const { campo, de } of r.campos) ctx.sink.skip(path, campo, de, resultado.value);
-        return;
-      }
-      // `to: null` is the log's sentinel for "removed" (as in
-      // `2026-08-ml-precos-ghost-keys`): a FieldValue does not serialize.
-      for (const { campo, de } of r.campos) ctx.sink.change(path, campo, de, null);
-      docsChanged += 1;
-    });
-    if (primeiraFalha !== undefined) throw primeiraFalha.reason;
-  }
-
+  const { lidos: docsScanned, escritos: docsChanged, conflitos: apagados } = andamento;
   log(
     [
       `${TAG} ${colecao}: ${docsScanned} document(s) read; ${docsChanged} ` +
@@ -219,7 +231,7 @@ if (isMainModule(import.meta.url)) {
       // Refuse an unknown `--target` BEFORE any credential is read or any out/
       // log is opened. `run` resolves it again, which is what its tests drive.
       resolverColecoes(parseArgs(argv).targets);
-      return runMigration('drop-embeddings', run, argv);
+      return runMigration('drop-embeddings', run, argv, { escritas: true });
     })
     .catch((err: unknown) => {
       console.error(err);

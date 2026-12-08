@@ -141,6 +141,10 @@
  * @property {string | null} identifier The `index:`/`identifier:` value carrying
  *   `@[id = …]`, or null for an identifier-less node.
  * @property {string | null} kind `TableScan` names its target with `kind:`.
+ * @property {string | null} source The `source:` value, when printed: what a
+ *   `TableScan` reads — `**\/enderecos` (a whole collection group) or
+ *   `/pedidos/<id>/nfev4` (ONE parent's subcollection, printed with no
+ *   `partition:` line; `migracacao-teste`, 2026-12-04).
  * @property {string | null} partition The `partition:` value, when printed.
  * @property {string | null} filter The node-local `filter:` push-down line.
  * @property {string[]} boundLines Every constraint value line (`|----…`), flat,
@@ -269,6 +273,8 @@ export function parseAccessNodes(plan) {
     // identifier-less node still says WHAT it scanned.
     const kindLine = block.find((l) => /\bkind:\s*\S/.test(l)) ?? null;
     const kind = kindLine == null ? null : kindLine.replace(/^.*?\bkind:\s*/, '').trim();
+    const sourceLine = block.find((l) => /\bsource:\s*\S/.test(l)) ?? null;
+    const source = sourceLine == null ? null : sourceLine.replace(/^.*?\bsource:\s*/, '').trim();
     const filterLine = block.find((l) => /\bfilter:\s*\(/.test(l)) ?? null;
     const filter = filterLine == null ? null : filterLine.replace(/^.*?\bfilter:\s*/, '').trim();
     /** @type {string[]} */
@@ -318,6 +324,7 @@ export function parseAccessNodes(plan) {
       line: i + 1,
       identifier,
       kind,
+      source,
       partition,
       filter,
       boundLines,

@@ -44,9 +44,10 @@
  *     none found and the root affected ⇒ the root's own task, `baixar: true`; children found and
  *     only the root's own price moved (a non-propagating parent) ⇒ nothing. More than
  *     {@link MAX_FILHOS_GATILHO_PRECO_LI} ⇒ ONE WARNING (`familia-excede-limite`) and only the first
- *     ones, in document-id order: the store's variation cap; the nightly price phase covers the
- *     rest once it ships. A root's own document never counts as its child (a self-parent matches
- *     its own query), and a `''` root is queried by its id, never read at `produtos/''`.
+ *     ones, in document-id order: the store's variation cap; the nightly's price queue phase
+ *     (`estoque/reconcile/filaPrecoReconcile.ts`) covers the rest under the price valve exactly
+ *     `on`, never with a lowering. A root's own document never counts as its child (a self-parent
+ *     matches its own query), and a `''` root is queried by its id, never read at `produtos/''`.
  *
  * `baixar` is `true` exactly when an ERP PRICE decision moved the target (a concerned tabela, or the
  * flag, which switches which map prices the family) and `false` for a structural parent move.

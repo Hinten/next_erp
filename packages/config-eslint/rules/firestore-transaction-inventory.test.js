@@ -298,6 +298,9 @@ const INVENTARIO = {
   'apps/nfe/test/helpers/occFirestore.ts':
     'The apps/nfe in-memory Firestore double for the #1675 claim races. Not a call site — it adapts the shared `OccEngine` onto the Admin-SDK shape and carries the Admin `{ merge: true }` option of `tx.set` (which the engine’s own `set` does not model) through to `applyWrite`, and reports a per-doc `updateTime` bumped on every committed write, so the `expectedUpdateTime` guard is exercised for real. It implements `collection().doc()` so the REAL collection handles run against it. For the CC-e reservation (#1676) a collection is also readable in a transaction (versioned as a collection, so any write inside it conflicts a reader), and `tx.create` / `tx.update` throw gRPC 6 / 5 at commit like the Admin SDK — without them the deterministic-id race and the guarded outcome writes would be vacuous. A commit whose write throws is rolled back whole (the engine applies a commit in one synchronous loop), so no test can assert a half-committed state Firestore cannot produce.',
 
+  'apps/functions/src/tiktok/importarPedidos.ts':
+    'B — creates the deterministic order and its payment together. The transaction reads the order to skip replays and verifies the account updateTime against the config that supplied the order refs. Customer and address resolution run beforehand using their own idempotent writers.',
+
   // ---- Comment only — no transaction here ---------------------------------
   'apps/functions/src/pedidos/reconciliarPagamentoPedido.ts':
     'Comment only — explains why the client sums pagamentos outside the transaction and the admin copy does not.',

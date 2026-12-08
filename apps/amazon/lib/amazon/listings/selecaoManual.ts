@@ -34,6 +34,14 @@
  * Amazon call, nothing of the write engine or a task, and no valve READ (only
  * the valves' pure target predicate, below).
  *
+ * ## The unit's children seek (Amazon step 9)
+ *
+ * {@link lerFilhosDaUnidadeListingAmazon} and its index tuple live here too, so
+ * the `(paiId, nome)` seek is spelled ONCE: the link verdict's readers
+ * (`resolverVinculo.ts`, which re-exports both, and `avaliacaoLoteVinculos.ts`)
+ * and the step-9 link routes, which App Hosting serves and which therefore may
+ * not import the per-SKU reader, all read it from this module.
+ *
  * ## The target grammar (step 13, PR 13-g)
  *
  * {@link skuAlvoAmazon} answers whether a flow's task can write a SKU at all.
@@ -51,6 +59,7 @@ import type { produtoAmazonLinkSchema, produtoSchema } from '@delfrance/schemas'
 import { alvoValido } from '../core/valvulas';
 import type { FluxoListingAmazon } from './fluxoListing';
 import { skusDaConta, sondasDoProduto } from './sondasVinculos';
+import { LIMITE_FILHOS_UNIDADE_LISTING_AMAZON } from './vinculoListing';
 
 /** The most Firestore reads the selection keeps in flight. */
 export const LARGURA_LEITURAS_SELECAO_MANUAL_AMAZON = 16;
@@ -87,7 +96,19 @@ export const CAMPOS_VINCULO_SELECAO_MANUAL_AMAZON = [
 
 /**
  * The children seek's fields, in the declared composite's order: the equality
- * on the parent, then the order the index is sorted by.
+ * on the parent, then the order the index is sorted by. The ONE spelling of the
+ * `produtos (paiId ASC, nome ASC)` seek for every listings reader: the per-SKU
+ * reader (`resolverVinculo.ts`) re-exports it, and the step-9 link routes read
+ * it here, because this module is allowed on App Hosting and that one is not.
+ */
+export const CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON = [
+  'paiId',
+  'nome',
+] as const satisfies ReadonlyArray<keyof typeof produtoSchema.shape>;
+
+/**
+ * The manual selection's name for {@link CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON}: the
+ * same tuple, never a second spelling.
  *
  * ⚠️ The order also filters: a child stored WITHOUT `nome` is not returned, so
  * an anchor's family misses its links unless that child was SELECTED (a
@@ -95,10 +116,35 @@ export const CAMPOS_VINCULO_SELECAO_MANUAL_AMAZON = [
  * schema requires `nome` on every document, so such a child exists only
  * outside the schema.
  */
-export const CAMPOS_INDICE_FILHOS_SELECAO_MANUAL_AMAZON = [
-  'paiId',
-  'nome',
-] as const satisfies ReadonlyArray<keyof typeof produtoSchema.shape>;
+export const CAMPOS_INDICE_FILHOS_SELECAO_MANUAL_AMAZON =
+  CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON;
+
+/**
+ * The ids of a unit's children, for refusal 4 of the link verdict
+ * (`vinculoListing.ts`): `produtos where paiId == <unidadeId> orderBy nome limit
+ * LIMITE_FILHOS_UNIDADE_LISTING_AMAZON`, the keys alone (`select()`), on the
+ * declared `produtos (paiId ASC, nome ASC)` composite. Two tell none, one and
+ * more apart, which is all refusal 4 asks. Its readers: the per-SKU and batched
+ * link readers (`resolverVinculo.ts` re-exports it) and the step-9 link routes.
+ *
+ * ⚠️ The order the index serves also filters: a child stored WITHOUT `nome` is
+ * not returned. The produto schema requires `nome` on every document, so such
+ * a child exists only outside the schema; it would leave its parent apt.
+ */
+export async function lerFilhosDaUnidadeListingAmazon(
+  db: Firestore,
+  unidadeId: string,
+): Promise<string[]> {
+  const [campoPai, campoOrdem] = CAMPOS_INDICE_FILHOS_UNIDADE_LISTING_AMAZON;
+  const snap = await produtoCollection
+    .ref(db, {})
+    .where(campoPai, '==', unidadeId)
+    .orderBy(campoOrdem)
+    .limit(LIMITE_FILHOS_UNIDADE_LISTING_AMAZON)
+    .select()
+    .get();
+  return snap.docs.map((d) => d.id);
+}
 
 /** What the selection read: each selected id's anchor, the labels, and each anchor's SKUs of the conta. */
 export interface SelecaoManualAmazon {

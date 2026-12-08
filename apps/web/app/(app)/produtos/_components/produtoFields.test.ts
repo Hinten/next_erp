@@ -8,72 +8,52 @@ import {
   PRODUTO_EXCLUDED_FIELDS,
   PRODUTO_PERSISTENT_SECTIONS,
   PRODUTO_SECTIONS,
-  PRODUTO_SECTIONS_BASE,
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
-  SECTION_MODIFICACOES,
-  SECTION_SHOPEE,
   SECTION_VARIACOES,
   produtoObjectViewSchema,
 } from './produtoFields';
 
-/**
- * Backstop for the produto tab-order invariant: **Mercado Livre is the last tab
- * on every produto screen.**
- *
- * The bug this replaces: the create screen rendered `PRODUTO_SECTIONS` (Mercado
- * Livre last) while the edit screen appended its edit-only Modificações tab
- * AFTER that list, so the Mercado Livre tab shifted one position left the moment
- * the produto was saved. Nothing failed — both screens rendered fine, the tab
- * just moved — which is precisely why it needs a test rather than a docblock.
- *
- * `ObjectView` forwards `sections` to `SectionTabs`, which renders `<Tabs.Tab>`
- * in array order, so asserting the array IS asserting the rendered order.
- */
 describe('produto section (tab) order', () => {
-  it('ends every screen with the Mercado Livre tab', () => {
-    expect(PRODUTO_SECTIONS.at(-1)).toBe(SECTION_MERCADO_LIVRE);
-    expect(PRODUTO_SECTIONS_EDITAR.at(-1)).toBe(SECTION_MERCADO_LIVRE);
-  });
-
-  it('keeps the shared tabs identical and Mercado-Livre-free', () => {
-    // The base list is what a new screen-specific tab must be inserted into —
-    // appending to it instead is how the tab drifts off the end again.
-    expect(PRODUTO_SECTIONS_BASE).not.toContain(SECTION_MERCADO_LIVRE);
-    expect(PRODUTO_SECTIONS_BASE).not.toContain(SECTION_SHOPEE);
-    expect(PRODUTO_SECTIONS.slice(0, PRODUTO_SECTIONS_BASE.length)).toEqual(PRODUTO_SECTIONS_BASE);
-    expect(PRODUTO_SECTIONS_EDITAR.slice(0, PRODUTO_SECTIONS_BASE.length)).toEqual(
-      PRODUTO_SECTIONS_BASE,
-    );
-  });
-
-  it('puts Modificações immediately before the channel tabs, on the edit screen only', () => {
-    expect(PRODUTO_SECTIONS_EDITAR.slice(-3)).toEqual([
-      SECTION_MODIFICACOES,
-      SECTION_SHOPEE,
-      SECTION_MERCADO_LIVRE,
+  it('keeps the existing creation order', () => {
+    expect(PRODUTO_SECTIONS).toEqual([
+      'Dados gerais',
+      'Descrição',
+      'Dimensões e peso',
+      'Configurações',
+      'Kit',
+      'Preço e custo',
+      'Estoque',
+      'Impostos',
+      'Variações',
+      'Fotos',
+      'Vídeos',
+      'Anexos',
+      'Shopee',
+      'Mercado Livre',
     ]);
-    expect(PRODUTO_SECTIONS).not.toContain(SECTION_MODIFICACOES);
   });
 
-  it('puts Shopee immediately before Mercado Livre on both screens (#1529)', () => {
-    // The two channel tabs sit side by side, and saving a new produto moves
-    // neither: the create screen's tail is the edit screen's tail.
-    expect(PRODUTO_SECTIONS.slice(-2)).toEqual([SECTION_SHOPEE, SECTION_MERCADO_LIVRE]);
-    expect(PRODUTO_SECTIONS_EDITAR.slice(-2)).toEqual([SECTION_SHOPEE, SECTION_MERCADO_LIVRE]);
-    // Exactly once each — a duplicated entry renders two tabs with one panel.
-    expect(PRODUTO_SECTIONS.filter((s) => s === SECTION_SHOPEE)).toHaveLength(1);
-    expect(PRODUTO_SECTIONS_EDITAR.filter((s) => s === SECTION_SHOPEE)).toHaveLength(1);
-  });
-
-  it('starts both screens on the same first tab', () => {
-    // `ObjectView` reads `sections[0]` twice — the fallback section for fields
-    // with no override, and the initial/reset active tab — so index 0 moving is
-    // a behaviour change, not a cosmetic one.
-    expect(PRODUTO_SECTIONS[0]).toBe(PRODUTO_SECTIONS_BASE[0]);
-    expect(PRODUTO_SECTIONS_EDITAR[0]).toBe(PRODUTO_SECTIONS_BASE[0]);
+  it('groups pricing, taxes, variations and kit on the edit screen and ends with history', () => {
+    expect(PRODUTO_SECTIONS_EDITAR).toEqual([
+      'Dados gerais',
+      'Descrição',
+      'Dimensões e peso',
+      'Preço e custo',
+      'Impostos',
+      'Variações',
+      'Kit',
+      'Estoque',
+      'Fotos',
+      'Vídeos',
+      'Anexos',
+      'Amazon',
+      'Shopee',
+      'Mercado Livre',
+      'Histórico',
+    ]);
   });
 
   it('names a persistent section that both screens actually render', () => {
@@ -175,7 +155,7 @@ describe('produto page model vs. the produto document write', () => {
 
 /**
  * A revert is STAGED into the produto form (#660), not written directly — so
- * every field the Modificações tab offers "Restaurar" for must have an input the
+ * every field the Histórico tab offers "Restaurar" for must have an input the
  * operator can actually look at before saving.
  *
  * `ordem` broke this: it was whitelisted for revert AND excluded from the form,
@@ -194,7 +174,7 @@ describe('every revertible produto field is rendered on the form', () => {
     expect(
       invisiveis,
       [
-        'These fields can be restored from the Modificações tab but have no input',
+        'These fields can be restored from the Histórico tab but have no input',
         'on the produto form, so a staged revert of one is announced and then',
         'invisible. Either drop it from REVERTIBLE_PRODUTO_FIELDS (apps/web/lib/',
         'produtos/revert.ts) or give it a rendered input:',

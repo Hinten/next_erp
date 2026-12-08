@@ -102,8 +102,15 @@ export function projectBoundDb(opts: {
   return getFirestore(boundApp(opts), opts.databaseId);
 }
 
-function boundApp(opts: { projectId: string; serviceAccountPath?: string; appName: string }): App {
-  const { projectId, serviceAccountPath, appName } = opts;
+/**
+ * The service account, refused when it names another project than `--project`.
+ * Exported for the one caller that builds raw GAPIC clients beside
+ * {@link migrationDb} (`medir:censo-whatsapp`), so both pass the same check.
+ */
+export function migrationCredentials(
+  projectId: string,
+  serviceAccountPath?: string,
+): ServiceAccount {
   const credentials = loadServiceAccount(serviceAccountPath);
   if (credentials.projectId && credentials.projectId !== projectId) {
     throw new Error(
@@ -111,6 +118,12 @@ function boundApp(opts: { projectId: string; serviceAccountPath?: string; appNam
         'Refusing to run against a project the credentials were not issued for.',
     );
   }
+  return credentials;
+}
+
+function boundApp(opts: { projectId: string; serviceAccountPath?: string; appName: string }): App {
+  const { projectId, serviceAccountPath, appName } = opts;
+  const credentials = migrationCredentials(projectId, serviceAccountPath);
   // Select OUR named app, never `getApps()[0]` — a stray default app
   // (possibly another project) must not be reused, which would defeat the
   // explicit `--project` guard.

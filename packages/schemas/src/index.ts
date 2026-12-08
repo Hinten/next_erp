@@ -967,6 +967,13 @@ export {
   SUPERUSER_MASK,
   type Usuario,
 } from './usuario';
+export {
+  usuarioIdDaRef,
+  refCanonicaDeUsuario,
+  formasArmazenadasDaRefDeUsuario,
+  COLECAO_USUARIOS,
+  COLECAO_USUARIO_LEGADA,
+} from './refDeUsuario';
 
 export { deposito, depositoSchema, depositoMeta, type Deposito } from './deposito';
 
@@ -1937,7 +1944,7 @@ export * from './tarefaPrecoLojaIntegrada';
 
 // The Loja Integrada price sync's ONE price function (master plan step 13): the family root, a
 // tabela entry, the child's target, the store-value fold and the no-lower decision. Pure, shared
-// by the send run, the trigger, the reconcile and a `tools/migrations` audit. Not a collection, so
+// by the send run, the trigger, the reconcile and the Loja Integrada package. Not a collection, so
 // no `registry.ts` entry; a star export for the fold-inventory's raw-text reason above.
 export * from './precoErpLojaIntegrada';
 
@@ -2131,3 +2138,41 @@ export {
   type TipoFaixaPrecoAmazon,
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
+
+// The Amazon listing link's wire contract (step 9): the two link routes' strict bodies, their
+// 200 answer, their own (sixth) closed code set, the motivo slugs and the envelope, and the
+// unbound line's incidente id with its parser. Not a collection: no meta, nothing to register.
+export {
+  CODIGO_ERRO_VINCULO_AMAZON,
+  ESTOQUE_VINCULO_AMAZON,
+  MAX_UNIDADES_SKU_VINCULO_AMAZON,
+  MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON,
+  MOTIVO_RECUSA_VINCULO_AMAZON,
+  PEDIDO_ID_VINCULO_AMAZON_REGEX,
+  REIMPORTACAO_VINCULO_AMAZON,
+  RESULTADO_VINCULO_AMAZON,
+  codigoErroVinculoAmazonSchema,
+  corpoVinculoItemPedidoAmazonSchema,
+  corpoVinculoSkuAmazonSchema,
+  erroVinculoAmazonSchema,
+  estoqueVinculoAmazonSchema,
+  idIncidenteLinhaAmazon,
+  motivoNaoEncontradoVinculoAmazonSchema,
+  motivoRecusaVinculoAmazonSchema,
+  orderItemIdDoIncidenteLinhaAmazon,
+  reimportacaoVinculoAmazonSchema,
+  respostaVinculoAmazonSchema,
+  resultadoVinculoAmazonSchema,
+  skuVinculoAmazonSchema,
+  type CodigoErroVinculoAmazon,
+  type CorpoVinculoItemPedidoAmazon,
+  type CorpoVinculoSkuAmazon,
+  type ErroVinculoAmazon,
+  type EstoqueVinculoAmazon,
+  type MotivoNaoEncontradoVinculoAmazon,
+  type MotivoRecusaVinculoAmazon,
+  type ReimportacaoVinculoAmazon,
+  type RespostaVinculoAmazon,
+  type ResultadoVinculoAmazon,
+} from './vinculoAmazon';
+export * from './tiktokCsv';

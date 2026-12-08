@@ -4,6 +4,7 @@ import {
   camposProjetados,
   readChunked,
   unknownDescendantPaths,
+  unknownMessagePaths,
   walkTrees,
   type TreeIo,
 } from './walk';
@@ -99,6 +100,14 @@ describe('pooled chat-tree walker (findings #33/#34)', () => {
     expect(tree.maxInFlight).toBeLessThanOrEqual(5);
     expect(tree.maxInFlight).toBeGreaterThan(1);
   });
+  it('visits a root that sits under another root once', async () => {
+    const tree = fakeTree(TREE);
+    const got = await walkTrees(['chat/a', 'chat/a/mensagem/m2'], tree.io);
+    expect(got.map((d) => d.path).sort()).toEqual(
+      Object.keys(TREE).filter((p) => p.startsWith('chat/a')),
+    );
+    expect(tree.expanded.filter((p) => p === 'chat/a/mensagem/m2')).toHaveLength(1);
+  });
   it('lets an I/O failure propagate instead of returning a partial tree', async () => {
     const tree = fakeTree(TREE);
     const failing: TreeIo = {
@@ -143,6 +152,20 @@ describe('known-aware descendant check (finding #34)', () => {
   it('never reports a root, known or not', async () => {
     const tree = fakeTree(TREE);
     expect(await unknownDescendantPaths(['chat/a'], new Set(), tree.io)).not.toContain('chat/a');
+  });
+});
+
+describe('new messages (key walk of the group)', () => {
+  it('reports unknown ones under the given chats only, sorted, at any depth', async () => {
+    const pages = async function* () {
+      yield ['chat/b/mensagem/new', 'chat/a/mensagem/known', 'chat/a/x/y/mensagem/deep'];
+      yield ['chat/other/mensagem/new', 'webchat/a/mensagem/new', 'mensagem/new'];
+      // Near miss of the root chat/a.
+      yield ['chat/ab/mensagem/new', 'chat/a/mensagem/known2'];
+    };
+    expect(
+      await unknownMessagePaths(pages(), ['chat/a', 'chat/b'], new Set(['chat/a/mensagem/known'])),
+    ).toEqual(['chat/a/mensagem/known2', 'chat/a/x/y/mensagem/deep', 'chat/b/mensagem/new']);
   });
 });
 

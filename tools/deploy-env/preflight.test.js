@@ -363,7 +363,7 @@ describe('the backend cross-check note', () => {
     ['shopee', 'SHOPEE_TASKS_REGION'],
     // The push receiver enqueues from App Hosting (step 3, PR 3-c).
     ['amazon', 'AMAZON_TASKS_REGION'],
-    // The two stock routes enqueue from App Hosting (step 12, PR 12-h).
+    // The operator routes enqueue from App Hosting (stock, step 12, PR 12-h; price, step 13, PR 13-g).
     ['loja-integrada', 'LOJA_INTEGRADA_TASKS_REGION'],
   ])('%s gets a note naming the backend variable and its manifest', (codebase, backendVar) => {
     // ⚠️ Assert the NOTE, not just the table entry. An earlier version of these
@@ -473,8 +473,8 @@ describe('the backend cross-check note', () => {
   it('sends loja-integrada to the console, never to its manifest — which keeps the variable as a comment row only', () => {
     // apps/loja-integrada/apphosting.yaml has no `env:` block at all and names
     // LOJA_INTEGRADA_TASKS_REGION in a comment row: a value there reaches EVERY
-    // project's backend, and unset is the safe state (both stock routes answer
-    // 500 before any read). A note telling the operator to add the row would undo
+    // project's backend, and unset is the safe state (the operator's stock and
+    // price routes answer 500 before any read). A note telling the operator to add the row would undo
     // that the moment it was obeyed.
     const note = crossCheckNote('loja-integrada', 'us-east1');
     const manifest = CODEBASES['loja-integrada'].backendManifest;

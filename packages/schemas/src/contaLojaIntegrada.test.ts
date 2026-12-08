@@ -378,6 +378,23 @@ describe('CODIGO_ERRO_LI', () => {
     expect(CODIGO_ERRO_LI.selecaoExcedeLimite).not.toBe(CODIGO_ERRO_LI.catalogoExcedeLimite);
   });
 
+  it('the price routes’ codes are pinned to their wire strings (step 13, PR 13-g), each its own cause', () => {
+    // The web's price provider and the "Atualizar preços" action key on these strings.
+    expect({
+      precoDesligado: CODIGO_ERRO_LI.precoDesligado,
+      contaSemTabelaNormal: CODIGO_ERRO_LI.contaSemTabelaNormal,
+      precoDrenando: CODIGO_ERRO_LI.precoDrenando,
+    }).toEqual({
+      precoDesligado: 'LI_PRECO_DESLIGADO',
+      contaSemTabelaNormal: 'LI_CONTA_SEM_TABELA_NORMAL',
+      precoDrenando: 'LI_PRECO_DRENANDO',
+    });
+    // ⚠️ NEAR-MISSES: the price valve is not the stock one; queued price sends (wait for them) are
+    // not a running reconcile.
+    expect(CODIGO_ERRO_LI.precoDesligado).not.toBe(CODIGO_ERRO_LI.estoqueDesligado);
+    expect(CODIGO_ERRO_LI.precoDrenando).not.toBe(CODIGO_ERRO_LI.reconcileEmAndamento);
+  });
+
   it('the envelope carries the running execucaoId and the push’s limit, and parses without them', () => {
     expect(
       erroContaLojaIntegradaSchema.parse({

@@ -54,10 +54,10 @@ export default function CanalAmazonPage() {
       */}
       <Alert color="blue" title="O que esta tela faz hoje" mb="md">
         Esta tela cadastra a conta da Amazon. Na página de cada conta ficam a conexão com a Amazon
-        (a autorização do vendedor) e a atualização de preços da conta. As chamadas à Amazon ficam
-        desligadas até a virada do sistema: até lá a conexão não pode ser concluída, os preços não
-        podem ser atualizados e nada é sincronizado automaticamente com a Amazon, em nenhuma
-        direção.
+        (a autorização do vendedor), o vínculo de anúncios com produtos do ERP e a atualização de
+        preços da conta. As chamadas à Amazon ficam desligadas até a virada do sistema: até lá a
+        conexão não pode ser concluída, os anúncios não podem ser vinculados, os preços não podem
+        ser atualizados e nada é sincronizado automaticamente com a Amazon, em nenhuma direção.
       </Alert>
 
       <TableView<typeof integracaoSchema>

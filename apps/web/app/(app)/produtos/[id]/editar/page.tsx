@@ -45,6 +45,7 @@ import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePenden
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
 import { useKitNativoShopee } from '@/lib/shopee/kitNativo';
+import { AmazonVinculosTab } from '../../_components/amazon/AmazonVinculosTab';
 import { AnexoManager } from '../../_components/AnexoManager';
 import { PhotoManager } from '@/components/photo-manager/PhotoManager';
 import { CustoField } from '../../_components/CustoField';
@@ -73,9 +74,10 @@ import {
   PRODUTO_PERSISTENT_SECTIONS,
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
+  SECTION_AMAZON,
+  SECTION_HISTORICO,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
-  SECTION_MODIFICACOES,
   SECTION_SHOPEE,
   SECTION_VARIACOES,
   produtoFieldOverrides,
@@ -87,18 +89,20 @@ const REFERENCED_BY_DISPLAY = 5;
 
 /**
  * Edit-only page schema: the shared produto page model (which already carries
- * the `mercadoLivre` and `shopee` tab anchors) plus one more UI-anchor key,
- * `modificacoes`, whose only job is giving its tab a field descriptor — the tab
- * is self-contained; nothing is read from or written to the form value. Edit-only
- * because a modification history needs a SAVED produto, and there is nothing
- * useful to show for one that does not exist yet.
+ * the `mercadoLivre` and `shopee` tab anchors) plus two more UI-anchor keys,
+ * `modificacoes` and `amazon`, whose only job is giving each tab a field
+ * descriptor — the tabs are self-contained; nothing is read from or written to
+ * the form value. Edit-only because a modification history and an Amazon link
+ * both need a SAVED produto, and there is nothing useful to show for one that
+ * does not exist yet.
  */
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
+  amazon: z.null().default(null),
 });
 
-/** The shared transient keys plus the Modificações tab anchor. */
-const PRODUTO_TRANSIENT_FIELDS_EDITAR = [...PRODUTO_TRANSIENT_FIELDS, 'modificacoes'];
+/** The shared transient keys plus the two edit-only tab anchors. */
+const PRODUTO_TRANSIENT_FIELDS_EDITAR = [...PRODUTO_TRANSIENT_FIELDS, 'modificacoes', 'amazon'];
 
 /**
  * KNOWN #9 (#1911 P11 review, round 2): does a SAVED variation child, as the
@@ -223,6 +227,15 @@ export default function EditarProdutoPage() {
     [db, params.id],
   );
   const childrenSnap = useSnapshot(childrenQuery);
+  // What the Amazon tab reads off the produto, `null` until the doc has loaded.
+  // Memoised on the two fields so an unrelated produto write rebuilds nothing.
+  const produtoCarregado = produto !== undefined;
+  const familiaPaiId = produto?.paiId;
+  const familiaFilhoUnicoId = produto?.filhoUnicoId;
+  const familiaAmazon = useMemo(
+    () => (produtoCarregado ? { paiId: familiaPaiId, filhoUnicoId: familiaFilhoUnicoId } : null),
+    [produtoCarregado, familiaPaiId, familiaFilhoUnicoId],
+  );
   const savedVariationRows = useMemo<VariationRow[]>(
     () =>
       [...(childrenSnap.data ?? [])]
@@ -394,6 +407,12 @@ export default function EditarProdutoPage() {
   const fields = useMemo<Record<string, FieldConfig>>(
     () => ({
       ...produtoFieldOverrides,
+      ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
+      permiteVendaSemEstoque: {
+        ...produtoFieldOverrides.permiteVendaSemEstoque,
+        section: 'Dados gerais',
+      },
+      ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
       propagatePriceToChildren: {
         ...produtoFieldOverrides.propagatePriceToChildren,
         renderInput: (p) => (
@@ -585,6 +604,21 @@ export default function EditarProdutoPage() {
           />
         ),
       },
+      amazon: {
+        label: SECTION_AMAZON,
+        section: SECTION_AMAZON,
+        // Self-contained tab (step 9): the produto's linked Amazon SKUs and the
+        // unlink, gated on the delete permission alone, not on this form's
+        // `disabled`. The live children are this page's own query.
+        renderInput: () => (
+          <AmazonVinculosTab
+            produtoId={params.id}
+            db={db}
+            produto={familiaAmazon}
+            filhos={childrenSnap}
+          />
+        ),
+      },
       shopee: {
         label: 'Shopee',
         section: SECTION_SHOPEE,
@@ -631,8 +665,8 @@ export default function EditarProdutoPage() {
         ),
       },
       modificacoes: {
-        label: SECTION_MODIFICACOES,
-        section: SECTION_MODIFICACOES,
+        label: SECTION_HISTORICO,
+        section: SECTION_HISTORICO,
         // Self-contained tab (like Estoque/Mercado Livre): a feed of the
         // produto's unified `historicoDeModificacoes` entries. "Restaurar"
         // STAGES the old value into THIS form (#660) — hence `disabled`, which
@@ -688,6 +722,8 @@ export default function EditarProdutoPage() {
       referencedByMore,
       referencedBySnap.loading,
       kitNativoShopee,
+      familiaAmazon,
+      childrenSnap,
       handleMlDirtyChange,
       handleShopeeDirtyChange,
       produtoSujoForaDoFormularioShopee,

@@ -388,7 +388,7 @@ describe('FreteTab — marketplace ownership is read off the BLOCK too (#1515)',
     );
   });
 
-  it.each([INTEGRACAO_FRETE.amazon, INTEGRACAO_FRETE.magalu])(
+  it.each([INTEGRACAO_FRETE.amazon, INTEGRACAO_FRETE.magalu, INTEGRACAO_FRETE.tiktok])(
     'shows the stored deadline as read-only for %s',
     (tipo) => {
       renderTab(freteWith({ externalOptionIntegracao: tipo, prazoDespacho: PRAZO_DESPACHO_US }));
@@ -396,6 +396,25 @@ describe('FreteTab — marketplace ownership is read off the BLOCK too (#1515)',
       expectPrazoBloqueado();
     },
   );
+
+  it.each([
+    { ref: null, tipo: INTEGRACAO_FRETE.tiktok, nomeEsperado: 'TikTok Shop' },
+    { ref: REF_INT_1, tipo: INTEGRACAO_FRETE.tiktok, nomeEsperado: 'Conta de teste' },
+    { ref: REF_INT_1, tipo: INTEGRACAO_FRETE.shopee, nomeEsperado: 'TikTok Shop' },
+  ])('shows the read-only TikTok freight name as $nomeEsperado', ({ ref, tipo, nomeEsperado }) => {
+    mockIntFrete.doc = { id: 'int-1', data: { tipo, nome: 'Conta de teste' } };
+    renderTab(
+      freteWith({
+        externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+        integracaoFreteOuterRef: ref,
+      }),
+    );
+
+    const integracao = screen.getByLabelText<HTMLInputElement>('Integração de frete');
+    expect(integracao.value).toBe(nomeEsperado);
+    expect(integracao.readOnly).toBe(true);
+    expect(alertaMarketplace()?.textContent).toContain('TikTok Shop');
+  });
 
   it('shows an editable deadline for a linked Melhor Envio configuration', () => {
     mockIntFrete.doc = {

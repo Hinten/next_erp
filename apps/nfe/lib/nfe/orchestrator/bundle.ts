@@ -111,14 +111,12 @@ export interface PedidoBundle {
    * (modFrete='9' on the wire).
    */
   readonly frete: FreteDoPedido | null;
+  readonly integracaoPath: string;
   /**
-   * Marketplace intermediator doc, loaded only when
-   * `operacao.indIntermed === '1'` AND `pedido.integracaoPedidoOuterRef`
-   * is present. Used to populate `<infIntermed>` per SEFAZ NT 2020.006.
-   * Null when the operação is non-marketplace or the integração doc
-   * couldn't be resolved.
+   * Fiscal fields from the pedido's integração for operações with
+   * `indIntermed === '1'`. Generation checks whether both values are set.
    */
-  readonly integracao: Integracao | null;
+  readonly integracao: Pick<Integracao, 'cpf_cnpj' | 'idCadIntTran'> | null;
   /**
    * `integracao.tipo` — the SALES CHANNEL, off the same snapshot as
    * {@link integracao} but read UNCONDITIONALLY. {@link intermediadorFromSnap}
@@ -475,6 +473,7 @@ export async function loadPedidoBundle(
     operacao,
     pagamentos,
     frete,
+    integracaoPath,
     integracao,
     integracaoTipo,
     regrasImposto,
@@ -584,24 +583,27 @@ export function parseFreteFromPedido(
   return parsed.data;
 }
 
+const integracaoIntermediadorSchema = integracaoSchema.pick({
+  cpf_cnpj: true,
+  idCadIntTran: true,
+});
+
 /**
- * The marketplace intermediator Integracao for `<infIntermed>`, parsed from the
- * ALREADY-loaded integração snapshot — the doc is fetched up-front in
- * `loadPedidoBundle` to resolve the issuing filial, so this adds no extra read.
- * Returns null for non-marketplace operações (`indIntermed !== '1'`) or when the
- * doc fails `integracaoSchema` (the `<infIntermed>` block is then simply omitted).
+ * Read the fields used by `<infIntermed>` from the snapshot that resolved the
+ * filial. An unrelated legacy field can be invalid while these fields are usable.
+ * Leave failures to generation so consultas and recovery can still load the pedido.
  */
 export function intermediadorFromSnap(
   pedidoId: string,
   integracaoPath: string,
   integracaoSnap: FirebaseFirestore.DocumentSnapshot,
   operacao: Operacao,
-): Integracao | null {
+): PedidoBundle['integracao'] {
   if (operacao.indIntermed !== IND_INTERMED_OPERACAO.plataformaTerceiros) return null;
-  const parsed = integracaoSchema.safeParse(integracaoSnap.data());
+  const parsed = integracaoIntermediadorSchema.safeParse(integracaoSnap.data());
   if (!parsed.success) {
     console.warn(
-      `[nfe/orchestrator] pedido '${pedidoId}': integracao '${integracaoPath}' failed parse — ` +
+      `[nfe/orchestrator] pedido '${pedidoId}': invalid intermediary fields in '${integracaoPath}' — ` +
         `${JSON.stringify(parsed.error.issues)}`,
     );
     return null;

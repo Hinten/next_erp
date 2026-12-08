@@ -21,14 +21,15 @@ import { getDb } from './lib/admin';
  * `onProdutoShopeeLinkChanged`.
  *
  * Why it exists: that array is the ANCHOR PRE-FILTER the other channels' stock and price sweeps
- * open with and, for Loja Integrada, the manual stock push's (master plan step 12, PR 12-h,
- * `lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts`) and, since step 13 (PR 13-e), the price
- * trigger's (`lib/lojaIntegrada/preco/gatilhoPreco.ts`). This app's stock trigger and nightly stock
- * reconcile read the links themselves and never read the array. A conta listed with no counting
- * link costs one wasted read (the push still classifies the produto by its links) or one price
- * send run that skips; a counting link with no conta entry makes the price trigger skip that
- * produto's price events silently (the nightly reconcile's price arm walks the links themselves),
- * and makes the manual push skip that produto silently, never with an error — a
+ * open with and, for Loja Integrada, the two manual pushes' (stock, master plan step 12, and price,
+ * step 13, PR 13-g: `lib/lojaIntegrada/produtos/envioManualLi.ts`) and, since step 13 (PR 13-e), the
+ * price trigger's (`lib/lojaIntegrada/preco/gatilhoPreco.ts`). This app's stock trigger and nightly
+ * stock reconcile read the links themselves and never read the array. A conta listed with no
+ * counting link costs one wasted read (a push still classifies the produto by its links) or one
+ * price send run that skips; a counting link with no conta entry makes the price trigger skip that
+ * produto's price events silently (the nightly reconcile's price arm walks the links themselves
+ * and later sends a raise, never a drop), and makes a manual push skip that produto silently,
+ * never with an error — a
  * selected produto answers `sem-vinculo` when another selected produto names the conta and gets no
  * Loja Integrada row when none does (the web picks the contas to call from the selection's arrays);
  * a child of a selected root is never found by the root's expansion, which filters on the array
@@ -75,7 +76,7 @@ import { getDb } from './lib/admin';
  * this channel runs no audit that drops stale entries. Only a manual fix clears it (the window's
  * anchor census looks for the opposite gap: a counting link whose conta is missing).
  * Accepted (the core's event-derived tier-0 add, as Shopee's trigger makes it): it is the
- * over-inclusive direction — one wasted link listing in the manual push, or one price send run
+ * over-inclusive direction — one wasted link listing in a manual push, or one price send run
  * that skips, since no sweep reads this channel's entries of the array — never the silent
  * outage. Closing it would mean routing
  * the event's add through the core's guarded `adicionarContaSeViva` — one more guarded write and

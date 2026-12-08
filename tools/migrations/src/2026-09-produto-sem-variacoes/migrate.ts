@@ -20,7 +20,14 @@ import {
   type MigrationSummary,
   runMigration,
 } from '../runner';
-import { resumirEstoques, type EstoqueBruto, type ResumoEstoque } from './predicate';
+import {
+  componentesDeMuitos,
+  linhasDoResumoDeMuitos,
+  resumirEstoques,
+  type ComponenteDeMuitos,
+  type EstoqueBruto,
+  type ResumoEstoque,
+} from './predicate';
 import {
   planejarConversao,
   planejarPonteiro,
@@ -193,6 +200,12 @@ interface KitDoCorpus {
    * before writing.
    */
   updateTime: Timestamp | null;
+  /** Owner's role, for the family-of-many split. Report only: decides no write. */
+  paiId: string | null;
+  ehKit: unknown;
+  ehKitVirtual: unknown;
+  /** A parent THIS run minted: one child, which pass 1 could not have seen. */
+  mintado?: true;
 }
 
 interface Corpus {
@@ -236,12 +249,16 @@ interface Corpus {
  *
  * ⚠️ `filhoUnicoId` and `componentesKitKeys` are here for phase 2 — and them
  * riding this SAME projection is why the kit rewrite costs no extra reads at all.
+ *
+ * `ehKit`/`ehKitVirtual` feed the family-of-many split and nothing else.
  */
-const CAMPOS_DO_PRODUTO = [
+export const CAMPOS_DO_PRODUTO = [
   'paiId',
   'filhoUnicoId',
   'componentesKit',
   'componentesKitKeys',
+  'ehKit',
+  'ehKitVirtual',
 ] as const;
 
 const texto = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -280,6 +297,9 @@ async function lerCorpus(ctx: MigrationContext): Promise<Corpus> {
           produtoId: doc.id,
           componentesKit: componentes as Record<string, unknown>,
           updateTime: doc.updateTime,
+          paiId: texto(data.paiId),
+          ehKit: data.ehKit,
+          ehKitVirtual: data.ehKitVirtual,
         });
       }
 
@@ -979,13 +999,22 @@ async function executar(
     // map at is stale: phase 2's guarded rewrite would lose to the run's OWN write
     // and spend its one retry on it. `null` makes `reescreverKit` read it fresh.
     const kitDoProduto = kitPorId.get(produtoId);
-    if (kitDoProduto !== undefined) kitDoProduto.updateTime = null;
+    if (kitDoProduto !== undefined) {
+      kitDoProduto.updateTime = null;
+      // It is a child from here on, so the split reads as a census run AFTER
+      // `--apply` would read it, on a dry run too.
+      kitDoProduto.paiId = plano.paiId;
+    }
     const mapa = plano.paiDoc.componentesKit;
     if (mapa != null && typeof mapa === 'object') {
       kitsMintados.push({
         produtoId: plano.paiId,
         componentesKit: mapa as Record<string, unknown>,
         updateTime: null,
+        paiId: null,
+        ehKit: plano.paiDoc.ehKit,
+        ehKitVirtual: plano.paiDoc.ehKitVirtual,
+        mintado: true,
       });
     }
     ctx.sink.change(`produtos/${plano.paiId}`, 'filhoUnicoId', null, produtoId);
@@ -1029,7 +1058,7 @@ async function executar(
   let kitsReescritos = 0;
   let kitsJaConvergidos = 0;
   let kitsEmConflito = 0;
-  let componentesFamiliaDeMuitos = 0;
+  const familiaDeMuitos: ComponenteDeMuitos[] = [];
   let colisoesSomadas = 0;
   let colisoesRecusadas = 0;
 
@@ -1076,13 +1105,24 @@ async function executar(
     }
 
     const resolver = (id: string): string => unidades.get(id) ?? id;
+    const nFilhosDe = (id: string): number => (corpus.filhosPorPai.get(id) ?? []).length;
     for (const kit of [...corpus.kits, ...kitsMintados]) {
-      // A component that is a family of MANY is left alone and COUNTED. It is a
-      // pre-existing hole — the picker never filtered `paiId` — and no script can
-      // pick which variation a kit means.
-      for (const chave of Object.keys(kit.componentesKit ?? {})) {
-        if ((corpus.filhosPorPai.get(chave) ?? []).length > 1) componentesFamiliaDeMuitos += 1;
-      }
+      // A component that is a family of MANY is left alone and COUNTED, by the
+      // role of the produto that owns the map: no script can pick which variation
+      // a kit means, and on a multi-child kit root it is the expected shape.
+      familiaDeMuitos.push(
+        ...componentesDeMuitos(
+          {
+            kitId: kit.produtoId,
+            paiId: kit.paiId,
+            nFilhos: kit.mintado ? 1 : nFilhosDe(kit.produtoId),
+            ehKit: kit.ehKit,
+            ehKitVirtual: kit.ehKitVirtual,
+            componentesKit: kit.componentesKit,
+          },
+          nFilhosDe,
+        ),
+      );
 
       const plano = reapontarComponentesKit(kit.componentesKit as ComponentesKit | null, resolver);
       for (const colisao of plano.colisoes) {
@@ -1212,11 +1252,16 @@ async function executar(
           `Mova o resíduo (aba Estoque do produto) e rode de novo com --target kits`,
       );
     }
-    if (componentesFamiliaDeMuitos > 0) {
+    if (familiaDeMuitos.length > 0) {
       log(
-        `[produto-sem-variacoes] ⚠️ ${componentesFamiliaDeMuitos} componente(s) apontam para uma ` +
+        `[produto-sem-variacoes] ⚠️ ${familiaDeMuitos.length} componente(s) apontam para uma ` +
           `família de VÁRIOS filhos e ficaram como estavam — nenhum script escolhe qual variação ` +
-          `o kit quer`,
+          `o kit quer. Pelo papel do produto dono da composição:`,
+      );
+      for (const linha of linhasDoResumoDeMuitos(familiaDeMuitos)) log(linha);
+      log(
+        `[produto-sem-variacoes] lista caso a caso dos papéis a REVISAR (só leitura): ` +
+          `audit:produto-sem-variacoes --target familia-de-muitos`,
       );
     }
     if (!ctx.apply) {

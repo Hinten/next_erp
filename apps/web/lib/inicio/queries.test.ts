@@ -137,6 +137,7 @@ describe('dashboard aggregates', () => {
       '5',
       '7',
       '8',
+      '9',
     ]);
   });
   it('validates callable data and sends an empty request', async () => {

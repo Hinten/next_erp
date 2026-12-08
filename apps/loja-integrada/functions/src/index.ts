@@ -92,7 +92,7 @@ import { getDb } from './lib/admin';
  * nothing and enqueues the run's first slice onto the READS queue, which runs
  * each slice (`tipo: estoque-reconcile`) — one chain for every conta — and
  * enqueues the next one by name. With BOTH the stock and the price valve `off`
- * (since PR 13-f1 the run carries the price arm's ERP side too) the schedule
+ * (since step 13 the run carries the price flow too) the schedule
  * enqueues nothing; it never reads the read switch (with it off, the run's ERP
  * phase still runs and its store phase stops at the switch). The conta trigger
  * gains its depósito-change arm (an UPDATE re-pointing a Loja Integrada conta's
@@ -105,9 +105,9 @@ import { getDb } from './lib/admin';
  * the status write-back or a stock send behind it. Its producers today are the
  * price trigger (below), the run's own `deriva` follow-up and, since PR 13-f3,
  * the nightly reconcile's price queue phase (only under the price valve exactly
- * `on` and a canary entry), all through ./agendadorPreco; the operator's routes
- * come in a later PR of step 13. Until the window the price valve is unset, so
- * every run returns before any read.
+ * `on` and a canary entry), all through ./agendadorPreco, and since PR 13-g the
+ * operator's manual push, from App Hosting. Until the window the price valve is
+ * unset, or `dry-run` (the one value allowed before it), so no run sends anything.
  *
  * Master plan step 13 (PR 13-e) adds the price TRIGGER, `onPrecoLojaIntegrada`
  * (./onPrecoLojaIntegrada), on every ERP produto write: zero reads for a write

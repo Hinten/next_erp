@@ -560,7 +560,7 @@ describe('Condição comes from the produto', () => {
 
   it('says where to change it on a listing that is not published yet', () => {
     renderForm({ id: null }, { produtoEhUsado: false });
-    expect(screen.getByText(/Produto usado/)).toBeDefined();
+    expect(screen.getByText(/Produto usado.*aba Dados gerais/)).toBeDefined();
   });
 
   // ⚠️ THE display↔payload bug. `resolveCondicaoAnuncio` reads THREE inputs and

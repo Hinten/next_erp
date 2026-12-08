@@ -13,6 +13,9 @@ import { WhatsappMigrationError, type Raw, type SourceDocument } from './transfo
  * Enterprise `recursiveDelete`'s kindless all-descendants query full-scans the
  * whole database (PR #2234); the walk stays per-document `listCollections` +
  * per-collection `listDocuments`, pooled instead of awaited one by one.
+ *
+ * That walk is SLOW (≈2 s per document, ≈3 s when it has children), so in the
+ * freeze it only covers the documents the plan moves or deletes (`inventory.ts`).
  */
 
 /** `db.getAll` refs per call. */
@@ -95,7 +98,8 @@ export interface WalkOptions {
 }
 
 /**
- * Breadth-first over `roots` and every descendant. Returns each node that was
+ * Breadth-first over `roots` and every descendant, each path visited once (a
+ * root may sit under another root). Returns each node that was
  * read AND exists, with its data, in traversal order (callers sort). Same set
  * as the old serial `walkDocument` (get, then recurse into every subcollection
  * of every listed doc, existing or not); only the scheduling changed.
@@ -106,7 +110,8 @@ export async function walkTrees(
   options: WalkOptions = {},
 ): Promise<SourceDocument[]> {
   const out: SourceDocument[] = [];
-  let level: string[] = [...roots];
+  const visited = new Set(roots);
+  let level: string[] = [...visited];
   while (level.length) {
     const toRead = options.shouldRead ? level.filter(options.shouldRead) : level;
     const read = await readChunked(toRead, (chunk) => io.read(chunk), {
@@ -123,10 +128,35 @@ export async function walkTrees(
     const next: string[] = [];
     // A loop, never `next.push(...list)`: one call argument per element
     // overflows the stack past ~10^5 (a chat with that many messages).
-    for (const list of childLists) for (const child of list) next.push(child);
+    for (const list of childLists)
+      for (const child of list) {
+        if (visited.has(child)) continue;
+        visited.add(child);
+        next.push(child);
+      }
     level = next;
   }
   return out;
+}
+
+/**
+ * `mensagem` paths under one of the `chats` roots that are NOT in `known`,
+ * sorted. Fed by a key-only walk of the collection group, which also holds
+ * messages under other parents: those are ignored.
+ */
+export async function unknownMessagePaths(
+  pages: AsyncIterable<readonly string[]>,
+  chats: readonly string[],
+  known: ReadonlySet<string>,
+): Promise<string[]> {
+  const roots = new Set(chats);
+  const out: string[] = [];
+  for await (const page of pages)
+    for (const path of page) {
+      const root = path.split('/').slice(0, 2).join('/');
+      if (roots.has(root) && !known.has(path)) out.push(path);
+    }
+  return out.sort();
 }
 
 /**

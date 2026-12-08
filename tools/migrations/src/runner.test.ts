@@ -7,9 +7,12 @@ import { migrationDb } from './admin';
 import {
   AtomicBatchSizeError,
   BatchWriter,
+  ESCRITAS_MAXIMA,
+  ESCRITAS_PADRAO,
   MigrationArgError,
   type MigrationContext,
   emPiscinaOrdenada,
+  escritasDe,
   isMainModule,
   parseArgs,
   runMigration,
@@ -134,6 +137,45 @@ describe('parseArgs', () => {
 
   it('rejects a trailing flag with no value', () => {
     expect(() => parseArgs(['--project'])).toThrow(MigrationArgError);
+  });
+});
+
+describe('parseArgs — --escritas, the walk width parsed once for every pass', () => {
+  it('is absent unless passed, and escritasDe then applies ESCRITAS_PADRAO (96)', () => {
+    const args = parseArgs(['--project', 'p', '--apply']);
+    expect('escritas' in args).toBe(false);
+    expect(ESCRITAS_PADRAO).toBe(96);
+    expect(escritasDe({ args })).toBe(ESCRITAS_PADRAO);
+    // A hand-built test ctx (`args: {}`) gets the default too.
+    expect(escritasDe({ args: {} })).toBe(ESCRITAS_PADRAO);
+  });
+
+  it('reads both spellings, and escritasDe hands the value back', () => {
+    expect(parseArgs(['--escritas', '128', '--project', 'p']).escritas).toBe(128);
+    const args = parseArgs(['--project', 'p', '--escritas=32']);
+    expect(args.escritas).toBe(32);
+    expect(escritasDe({ args })).toBe(32);
+    expect(parseArgs(['--project', 'p', '--escritas', '1']).escritas).toBe(1);
+    expect(parseArgs(['--project', 'p', '--escritas', String(ESCRITAS_MAXIMA)]).escritas).toBe(
+      ESCRITAS_MAXIMA,
+    );
+  });
+
+  it.each([['0'], ['257'], ['abc'], ['1.5'], ['-4'], [''], ['1e2'], [' 8']])(
+    'refuses %j in both spellings',
+    (v) => {
+      expect(() => parseArgs(['--project', 'p', '--escritas', v])).toThrow(MigrationArgError);
+      expect(() => parseArgs(['--project', 'p', `--escritas=${v}`])).toThrow(MigrationArgError);
+    },
+  );
+
+  it('refuses a missing value instead of eating the next flag', () => {
+    expect(() => parseArgs(['--project', 'p', '--escritas'])).toThrow(
+      /--escritas requires a value/,
+    );
+    expect(() => parseArgs(['--project', 'p', '--escritas', '--apply'])).toThrow(
+      /--escritas requires a value/,
+    );
   });
 });
 
@@ -623,6 +665,32 @@ describe('runMigration — --report-only is a per-script opt-in, and an abort is
     await expect(p).rejects.toThrow('x does not implement --report-only; run a dry-run instead');
     expect(migrationDbMock).not.toHaveBeenCalled();
     expect(body).not.toHaveBeenCalled();
+  });
+
+  it('REFUSES --escritas for a body that did not opt in, before any handle is built', async () => {
+    const body = vi.fn(async () => ({ docsScanned: 0, docsChanged: 0 }));
+    const p = runMigration('x', body, ['--project', 'p', '--escritas', '64'], {
+      reportOnly: true,
+    });
+    await expect(p).rejects.toThrow(MigrationArgError);
+    await expect(p).rejects.toThrow('x does not take --escritas; its write width is fixed');
+    expect(migrationDbMock).not.toHaveBeenCalled();
+    expect(body).not.toHaveBeenCalled();
+  });
+
+  it('hands --escritas to a body that opted in', async () => {
+    fakeDb();
+    let largura: number | undefined;
+    await runMigration(
+      'x',
+      async (ctx) => {
+        largura = escritasDe(ctx);
+        return { docsScanned: 0, docsChanged: 0 };
+      },
+      ['--project', 'p', '--escritas', '64'],
+      { escritas: true },
+    );
+    expect(largura).toBe(64);
   });
 
   it('passes reportOnly=true to a body that opted in', async () => {

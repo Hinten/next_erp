@@ -291,6 +291,7 @@ const refToleranteDeTeste = (ref: unknown, integracaoId: string): boolean =>
 const shopee = intFreteContaSync(V.shopee);
 const lojaIntegrada = intFreteContaSync(V.lojaIntegrada);
 const amazon = intFreteContaSync(V.amazon);
+const tiktok = intFreteContaSync(V.tiktok);
 const ml = intFreteContaSync(V.mercadoLivre, { refTolerante: refToleranteDeTeste });
 
 /**
@@ -347,6 +348,18 @@ const CENARIOS: Cenario[] = [
     aplicar: async (host, conta) => {
       await host.escreverConta(ID, conta);
       return amazon.reconciliarIntFreteDaConta(asDb(host), ID);
+    },
+  },
+  {
+    nome: 'tiktok — reconcile',
+    vinculo: V.tiktok,
+    sync: tiktok,
+    outro: V.shopee,
+    carimbo: RELOGIO_MS,
+    avisoIncompleto: '[tiktok] conta TikTok Shop sem dados suficientes para criar o int_frete',
+    aplicar: async (host, conta) => {
+      await host.escreverConta(ID, conta);
+      return tiktok.reconciliarIntFreteDaConta(asDb(host), ID);
     },
   },
   {
@@ -949,6 +962,7 @@ describe('T10 a bare `integracao/<id>` back-ref', () => {
     ['Shopee', V.shopee, shopee],
     ['Loja Integrada', V.lojaIntegrada, lojaIntegrada],
     ['Amazon', V.amazon, amazon],
+    ['TikTok Shop', V.tiktok, tiktok],
   ] as const;
 
   it('the non-tolerant table plus Mercado Livre covers every VINCULO_INT_FRETE_CONTA row', () => {

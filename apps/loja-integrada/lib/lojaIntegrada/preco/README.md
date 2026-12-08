@@ -6,19 +6,18 @@ simple product is skipped (`nao-suportado`): one `PUT /v1/produto_preco/{produto
 engine (`../core/escrita.ts`), with the full price, the promotion (or the configured clear) and the
 store's own custo and `sob_consulta` echoed back from the deciding read.
 
-This file covers what exists today: the SEND RUN and its QUEUE (PR 13-d), the price TRIGGER on an
-ERP produto write, the queue's first producer (PR 13-e), and the NIGHTLY reconcile's price arm — its
-ERP side (PR 13-f1, section 17), the by-id store read `li-preco` (PR 13-f2, section 18) and the
-queue phase `fila-preco` (PR 13-f3, section 19), what re-covers what an event missed — folded into
-the stock reconcile — and the conta trigger's tabela re-point arm (PR 13-f4, section 20). The
-price function, the fold and the aviso tipos are `@delfrance/schemas`' (PR 13-a); the wire and the
-body builder are the package's (PR 13-b); the engine's two price kinds and the produto detail's
-restore projection are PR 13-c's. Not built yet, each landing in a later PR of step 13: the
-operator's routes ("Enviar preços", "Atualizar preços") and the web. A price task is enqueued by
-the trigger, by the send run's own `deriva` follow-up and —
-only under the price valve exactly `on` plus a canary entry — by the nightly's queue phase; at
-`dry-run` the nightly reads the ERP and, once the read switch is on, the store by id, writes its own
-price state, and enqueues nothing.
+This file covers the whole price sync. Its code is complete since PR 13-g:
+
+- the send run and its queue (PR 13-d, sections 4 to 6);
+- the trigger on an ERP produto write (PR 13-e, section 7);
+- the price arm of the nightly stock reconcile: its ERP side (PR 13-f1, section 17), its store read
+  by id (PR 13-f2, section 18) and its queue phase (PR 13-f3, section 19);
+- the tabela re-point (PR 13-f4, section 20);
+- the operator's two routes, "Enviar preços" and "Atualizar preços" (PR 13-g, section 21).
+
+Section 1 is the short version. The price function, the fold and the aviso tipos are
+`@delfrance/schemas`' (PR 13-a); the wire and the body builder are the package's (PR 13-b); the
+engine's two price kinds and the produto detail's restore projection are PR 13-c's.
 
 It ships INERT. The price valve `LOJA_INTEGRADA_MODO_PRECO`, its canary list and the read switch
 `LOJA_INTEGRADA_CHAMADAS` are unset today, so every produto write returns at the trigger's
@@ -42,63 +41,119 @@ The rules an agent must not break before touching price code are the short list 
 
 ## 1. At a glance
 
+The ERP is the source of the price. A _conta_ is one connected store. A _tabela_ is an ERP price list
+(`listaDePrecos`): a conta names a normal one and, optionally, a promotional one.
+
+Two queues do the work. The PRICE queue `filaPrecoLojaIntegrada` runs ONE send run of ONE linked
+child per task. The READS queue `filaLeituraLojaIntegrada` runs the reconcile, which compares every
+linked child with the store and enqueues what differs. No task carries a price: each send run derives
+it from the ERP when it runs.
+
+**Who enqueues a price send** (one task on the price queue):
+
+| origin        | who                                                                                                      | surface     | named by               | may lower a price                  |
+| ------------- | -------------------------------------------------------------------------------------------------------- | ----------- | ---------------------- | ---------------------------------- |
+| `evento`      | the trigger `onPrecoLojaIntegrada`: a tabela price, the propagation flag or the parent moved (section 7) | functions   | the enqueue's minute   | yes; a parent move, no             |
+| `deriva`      | a send run whose read-back differs or could not be made (section 5); never a second one                  | functions   | the enqueue's minute   | as the send it follows             |
+| `manual`      | the operator's "Enviar preços" (section 21), at most 30 children a request                               | App Hosting | the enqueue's minute   | only if the operator ticks the box |
+| `reconcile`   | the reconcile's queue phase (section 19), one send every 8 s                                             | functions   | the run's start minute | never                              |
+| `atualizacao` | the same phase, for the conta an "Atualizar preços" run names                                            | functions   | the run's start minute | only if the operator ticks the box |
+| `publicacao`  | a publish (master plan step 11): no producer yet                                                         | —           | the enqueue's minute   | yes                                |
+
+The task name is a hash of the origin, the conta, the produto, "may lower" and that minute, so a
+repeat inside the minute is the same task (section 6).
+
+**Who starts a reconcile run** (its first slice, task `li-<run id>-0`, on the reads queue):
+
+| run id                                         | who                                                           | surface     | needs (the functions valves, unless said) |
+| ---------------------------------------------- | ------------------------------------------------------------- | ----------- | ----------------------------------------- |
+| `estoque-reconcile-<AAAAMMDD>`                 | the nightly schedule, 04:23 São Paulo                         | functions   | the stock OR the price valve not `off`    |
+| `estoque-reconcile-deposito-<µs>`              | the conta trigger: a conta's depósito moved                   | functions   | the stock OR the price valve not `off`    |
+| `estoque-reconcile-tabela-<µs>`                | the conta trigger: a conta's price tabelas moved (section 20) | functions   | the price valve not `off`                 |
+| `estoque-reconcile-redeposito-<µs>`            | the end of a run during which a depósito moved                | functions   | that run carried stock                    |
+| `estoque-reconcile-retabela-<µs>`              | the end of a run during which a tabela moved, and no depósito | functions   | that run still carries price              |
+| `estoque-reconcile-manual-<ms>`                | the stock "reconcile now" route                               | App Hosting | App Hosting's stock valve not `off`       |
+| `estoque-reconcile-preco-<ms>-<b\|n>-<16 hex>` | the operator's "Atualizar preços" (section 21)                | App Hosting | App Hosting's price valve not `off`       |
+
+A run covers every active conta with a depósito. It carries price when the functions price valve is
+not `off` and `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` is unset or holds a known value. That setting is the
+clear's forma: how a removed promotion is sent (section 3). The run's price phases are the ERP walk
+and the parents (section 17), the store read by id (section 18), the queue phase (section 19) and the
+end.
+
+**One send run** (`processarPreco.ts`, section 5):
+
 ```text
- an ERP produto write  produtos/{produtoId}   (every channel's produtos)
-        │
-        ▼
- onPrecoLojaIntegrada  (functions/src/onPrecoLojaIntegrada.ts → gatilhoPreco.ts)
-   relevance (payload) → valve → anchor (payload) → conta map (cached)
-   → a child: ≤ 1 masked parent read  |  a root: ≤ 1 family query per conta
-        │   named tasks, ids only, origin `evento` (section 7)
-        ▼
- a price task {tipo: preco, contaId, produtoId, origem, janela, geracao, baixar}
-        │   (also: the run's own `deriva` follow-up)
-        ▼
- filaPrecoLojaIntegrada  (functions/src/filaPreco.ts; options = the stock queue's)
-        │
-        ▼
- processarTarefaPrecoLi  (processarPreco.ts)
-   payload → valve → clear forma → conta + tabelas → produto + links → parent
-   → target (precoAlvoLi) → duplicate probe → target decision → write context
-   → deciding GET /v1/produto/{id}/ → plan (planoPrecoLi.ts)
-   → ONE PUT /v1/produto_preco/{id} → read-back (event-like origins) → ≤ 1 deriva
+ payload → valve → clear forma → conta + tabelas → produto + links → parent
+ → target (precoAlvoLi) → duplicate probe → target decision → write context
+ → deciding GET /v1/produto/{id}/ → plan (planoPrecoLi.ts)
+ → ONE PUT /v1/produto_preco/{id} → read-back (not for a bulk origin) → ≤ 1 deriva
 ```
+
+**The valves** (section 10). `LOJA_INTEGRADA_MODO_PRECO`, one copy per surface:
+
+- `off` (unset, as today): the price side does nothing, and both operator routes answer 503;
+- `dry-run`: price events still enqueue their sends, each send run and each reconcile run decides and
+  logs, and nothing is sent; the reconcile enqueues no send;
+- `on`: only the targets in the canary list `LOJA_INTEGRADA_CANARIO_PRECO` are written, and only they
+  are enqueued by the reconcile (exactly `*` = all).
+
+The read switch `LOJA_INTEGRADA_CHAMADAS` is apart: unless it is exactly `on` there is no store call
+in any mode. A send run then stops at its write context, and a reconcile run does its ERP side only.
+
+**Three rules that surprise people:**
+
+- **A price or a promotion set by hand in the store's panel does not last.** The produto's next price
+  event replaces it, and so may the `on` nightly (section 16, the first residual).
+- **The nightly never lowers a price.** It lists what it would have to lower in the aviso
+  `lojaIntegradaPrecoNaoBaixado`. A lowering goes out with the price event itself, or with one of the
+  two operator actions with "Permitir baixar preços" ticked.
+- **A bad or repeated tabela changes what is sent.** An unreadable entry of either tabela HOLDS the
+  child: nothing is sent, and the store keeps its price (section 4). A promotional tabela that is the
+  normal one counts as none, so every send clears the store's promotion (section 3).
 
 ## 2. Files
 
-| file                                             | what                                                                                                |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `processarPreco.ts`                              | ONE send run, in the stock run's order and shape; the outcomes the queue's line reads               |
-| `planoPrecoLi.ts`                                | pure: the write kind by origin, the guard on the deciding read, the no-lower and reflected decision |
-| `leituraPrecoErp.ts`                             | the ERP reads: the masked produto and parent, and the stock flow's link listing and duplicate probe |
-| `tabelasLi.ts`                                   | pure: the tabela refs folded to bare ids, the bulk send's check, the run's folded pair (PR 13-f4)   |
-| `configPrecoLi.ts`                               | the clear's forma, read from the environment the entry point passes                                 |
-| `avisosPreco.ts`                                 | the run's ONE aviso tipo, `lojaIntegradaPrecoRecusado`                                              |
-| `agendadorPreco.ts`                              | the price-queue PRODUCER (pure; the transport handed in): window, name, schedule, strict payload    |
-| `slotPrecoLi.ts`                                 | the bulk price sends' slot `slot-preco` (8 s apart): the stock slot's writer, and the drain's read  |
-| `relevanciaPrecoLi.ts`                           | pure: the trigger's relevance from the payload alone, each tabela key through the shared fold       |
-| `mapaTabelasLi.ts`                               | the trigger's cached conta map (active contas naming a normal tabela) and the payload's anchor      |
-| `gatilhoPreco.ts`                                | the trigger's work: the gates, the parent read, the family query, the enqueues (section 7)          |
-| `gatilhoTabelaPrecoLi.ts`                        | the conta trigger's tabela arm: its pure filter, the price valve, ONE named run (section 20)        |
-| `processarPreco.tasks.test.ts`                   | the send run's emulator round trip (section 11)                                                     |
-| `gatilhoPreco.tasks.test.ts`                     | the trigger's work against the emulators (section 11)                                               |
-| `gatilhoTabelaPrecoLi.tasks.test.ts`             | the tabela arm DISPATCHED end to end against the emulators (section 11)                             |
-| `../../../functions/src/filaPreco.ts`            | the queue: `tipo` dispatch, the dispatch-start stamp, one line per dispatch                         |
-| `../../../functions/src/agendadorPreco.ts`       | the producer's composition root (the region and the sweep-only valve through the reads root)        |
-| `../../../functions/src/depsEscrita.ts`          | `depsDePrecoLi`: the run's deps, bound beside the writes and stock queues'                          |
-| `../../../functions/src/onPrecoLojaIntegrada.ts` | the trigger: `onDocumentWritten` on `produtos/{produtoId}`, its deps bound per event                |
+| file                                             | what                                                                                                    |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `processarPreco.ts`                              | ONE send run, in the stock run's order and shape; the outcomes the queue's line reads                   |
+| `planoPrecoLi.ts`                                | pure: the write kind by origin, the guard on the deciding read, the no-lower and reflected decision     |
+| `leituraPrecoErp.ts`                             | the ERP reads: the masked produto and parent, and the stock flow's link listing and duplicate probe     |
+| `tabelasLi.ts`                                   | pure: the tabela refs folded to bare ids, the bulk send's check, the run's folded pair (PR 13-f4)       |
+| `configPrecoLi.ts`                               | the clear's forma, read from the environment the entry point passes                                     |
+| `avisosPreco.ts`                                 | the run's ONE aviso tipo, `lojaIntegradaPrecoRecusado`                                                  |
+| `agendadorPreco.ts`                              | the price-queue PRODUCER (pure; the transport handed in): window, name, schedule, strict payload        |
+| `slotPrecoLi.ts`                                 | the bulk price sends' slot `slot-preco` (8 s apart): the stock slot's writer, and the drain's read      |
+| `relevanciaPrecoLi.ts`                           | pure: the trigger's relevance from the payload alone, each tabela key through the shared fold           |
+| `mapaTabelasLi.ts`                               | the trigger's cached conta map (active contas naming a normal tabela) and the payload's anchor          |
+| `gatilhoPreco.ts`                                | the trigger's work: the gates, the parent read, the family query, the enqueues (section 7)              |
+| `gatilhoTabelaPrecoLi.ts`                        | the conta trigger's tabela arm: its pure filter, the price valve, ONE named run (section 20)            |
+| `envioManualPrecoLi.ts`                          | the operator's push: the price adapter of the shared engine `../produtos/envioManualLi.ts` (section 21) |
+| `contaDoPrecoLi.ts`                              | the two routes' conta gate: one uncached read, the normal tabela, the depósito when asked               |
+| `atualizacaoPrecoLi.ts`                          | "Atualizar preços": the lease, the drain, ONE named run carrying its request (section 21)               |
+| `avisosDoPedidoPrecoLi.ts`                       | a leaf: which avisos such a request answers, and what an open one is                                    |
+| `processarPreco.tasks.test.ts`                   | the send run's emulator round trip (section 11)                                                         |
+| `gatilhoPreco.tasks.test.ts`                     | the trigger's work against the emulators (section 11)                                                   |
+| `gatilhoTabelaPrecoLi.tasks.test.ts`             | the tabela arm DISPATCHED end to end against the emulators (section 11)                                 |
+| `../../../functions/src/filaPreco.ts`            | the queue: `tipo` dispatch, the dispatch-start stamp, one line per dispatch                             |
+| `../../../functions/src/agendadorPreco.ts`       | the producer's composition root (the region and the sweep-only valve through the reads root)            |
+| `../../../functions/src/depsEscrita.ts`          | `depsDePrecoLi`: the run's deps, bound beside the writes and stock queues'                              |
+| `../../../functions/src/onPrecoLojaIntegrada.ts` | the trigger: `onDocumentWritten` on `produtos/{produtoId}`, its deps bound per event                    |
 
 ## 3. The data
 
 - **The task** (`packages/schemas/src/tarefaPrecoLojaIntegrada.ts`): a STRICT ids-only payload —
   `contaId`, `produtoId`, `origem`, `janela`, `geracao` (1 exactly for a `deriva`), `baixar` (may
   this run lower what the buyer pays), and the tabela ids exactly on a bulk origin (`reconcile`,
-  `atualizacao`). A price, a custo or any other key is refused (`payload-invalido`, zero reads).
+  `atualizacao`). A price, a custo or any other key is refused (`payload-invalido`, zero reads). So
+  a new payload field ships to the consumer (the functions codebase) before any producer sends it.
 - **The conta's tabelas** (`tabelasLi.ts`): `tabelaNormalOuterRef` and `tabelaPromocionalOuterRef`,
   each stored canonical (`documents/listaDePrecos/<id>`) or bare (`listaDePrecos/<id>`), fold to the
   same bare id; anything else names no tabela. A conta with no normal tabela is skipped
-  (`sem-tabela`). The run hands the RAW pair to `precoAlvoLi`; only the bulk check folds a
-  promotional tabela equal to the normal one to `null`, on both sides.
+  (`sem-tabela`). **A promotional tabela that IS the normal one counts as no promotional tabela**:
+  every send of that conta clears the store's promotion. The send run hands the pair as stored to
+  `precoAlvoLi`, which decides exactly that. The bulk check (on both sides), the nightly run, its
+  release check and the tabela arm fold such a promotional tabela to `null`: the same pricing.
 - **The clear's forma** (`configPrecoLi.ts`, `LOJA_INTEGRADA_PRECO_PROMO_LIMPO`): how a CLEARED
   promotion goes on the wire — `nulo` (JSON `null`, the default for unset or blank), `zero` (0) or
   `igual-cheio` (the full price, a window-only fallback). Spelled exactly; anything else refuses
@@ -113,10 +168,16 @@ The rules an agent must not break before touching price code are the short list 
   centavos. A produto it cannot price is HELD (`retido`: `sem-preco`, `ilegivel`, `pai-ausente`):
   the store keeps its own price. The ERP reads are masked to exactly what it reads (`paiId`,
   `precos`, `propagatePriceToChildren`) — no custo, no kit fields.
+- **An unreadable entry of EITHER tabela holds the whole child.** An entry that is not an object, or
+  whose `valor` is not a finite number or is negative, is `ilegivel`, and nothing is sent. It is
+  never read as "no promotion": that would clear one the operator meant to keep. An ABSENT
+  promotional entry, or one that rounds to 0, IS "no promotion", and the send clears it. The owner
+  may still change this rule and the one on equal tabelas (section 3): the master plan's section
+  2.1.
 - **The kind by origin** (`tipoEscritaDaOrigemPrecoLi`): `evento`, `manual`, `publicacao` and
   `deriva` write `preco-produto`, read back by their own GET; `reconcile` and `atualizacao` write
   `preco-produto-lote`, with no read-back call (the engine's `eco` line is the only same-run
-  evidence; the nightly by-id read will be their read-back).
+  evidence; the next nightly by-id read is their read-back, section 18).
 - **The guard on the deciding read**, first hit wins: the detail's `id` is not the product asked
   (`linha-divergente`, one ERROR); not a variation (`nao-e-variacao`); `removido` or `bloqueado`
   true (dropped) or not a boolean (`guarda-ilegivel`, fail closed); `preco_sob_consulta` not a
@@ -128,23 +189,32 @@ The rules an agent must not break before touching price code are the short list 
   positive promotion or a lower EFFECTIVE price (min of the full price and a positive promotion —
   so a new promotion where the store shows none) ⇒ `nao-baixado`, with the leaves that went down; a
   clear always passes. Otherwise the builder inputs: the target, the forma, and the deciding read's
-  OWN `preco_custo` and `sob_consulta`, echoed.
+  OWN `preco_custo` and `sob_consulta`, echoed. Both verdicts are the shared `precoRefletidoLi` and
+  `decidirBaixaPrecoLi`: no price code in this app does money arithmetic of its own.
 - **The custo is never the ERP's.** The store's own custo is echoed: `null` ⇒ the key is omitted
   (the common case); one the package's builder cannot echo (a negative number, or decimal text) ⇒ omitted, still sent,
   with ONE WARNING `custo-omitido`; one the restore line cannot carry verbatim (non-decimal text, a
   boolean, an object) ⇒ the engine answers `sem-restauracao`, no PUT, ONE ERROR naming the produto —
   that produto's price is blocked until its store custo changes.
+- **A publish (master plan step 11, not built) binds `precoAlvoLi` and `planoPrecoLi`**, never a
+  copy. It never leaves a child ACTIVE in the store before that child's price has landed and been
+  read back: it prices the child inside the publish, or creates it inactive and activates it after
+  the read-back. Otherwise the store shows a product with no price while the price queue is busy. A
+  `publicacao` task only re-prices a child that already has its price. The whole contract is in the
+  master plan, step 11.
 
 ## 5. The send run (`processarPreco.ts`)
 
-Every skip before the write context costs zero credential reads and zero store calls.
+Every skip before the write context costs zero credential reads and zero store calls. A run makes
+at most ONE PUT, and a successful one writes nothing to Firestore unless it resolves an open refusal
+aviso (below).
 
 | #   | step                                                                      | stops with                                                                                                     |
 | --- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | 1   | the payload, strict                                                       | `payload-invalido`                                                                                             |
 | 2   | the valve (`iniciarEscritaLi`, the `preco` flow)                          | `desligado`                                                                                                    |
 | 3   | the clear's forma                                                         | `forma-invalida` (ERROR `forma-promo-invalida`)                                                                |
-| 4   | the conta (cached; a bulk send whose cached conta differs: one re-read)   | `conta-inexistente`, `conta-inativa`, `sem-tabela` (WARNING), `tabela-mudou` (WARNING)                         |
+| 4   | the conta (cached; a stale bulk send re-reads it; a manual push uncached) | `conta-inexistente`, `conta-inativa`, `sem-tabela` (WARNING), `tabela-mudou` (WARNING)                         |
 | 5   | the produto and its own links, together                                   | `produto-inexistente`                                                                                          |
 | 6   | the links alone (`vinculoDaContaLi`)                                      | `sem-vinculo`, `pai`, `nao-suportado`, `vinculo-ambiguo`                                                       |
 | 7   | only now the parent, for a valid parent id                                | —                                                                                                              |
@@ -194,7 +264,8 @@ refused lowering, a drift or a dry-run.
 - **The tabela re-point starts RUNS, not price tasks** (PR 13-f4, section 20): the conta trigger's
   tabela arm enqueues `estoque-reconcile-tabela-<µs of the write>` and a release that saw a
   re-point `estoque-reconcile-retabela-<µs>`, each a full reconcile run's first slice on the READS
-  queue (task `li-<execucaoId>-0`); their price sends come from that run's queue phase.
+  queue (task `li-<execucaoId>-0`); their price sends come from that run's queue phase. "Atualizar
+  preços" starts a run the same way, `estoque-reconcile-preco-…` (section 21).
 
 ## 7. The trigger (PR 13-e, `gatilhoPreco.ts`)
 
@@ -246,9 +317,10 @@ integracoesComProduto array-contains <conta>`, projected to `paiId`, `limit` 51,
 manual stock push's own index constant (`CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI`) on the declared
 COLLECTION index `produtos (paiId, integracoesComProduto, __name__)` — no new index. The per-conta
 queries run concurrently. A 51st child ⇒ ONE WARNING `familia-excede-limite` and only the first 50,
-in document-id order (the store's variation cap); until the nightly price phase ships, nothing
-covers the rest. A root's own document never counts as its child (a self-parent matches its own
-query), and a `''` root is queried by its id, never read at `produtos/''`.
+in document-id order (the store's variation cap); the nightly covers the rest under the price valve
+exactly `on` (section 19), except a price it would have to lower. A root's own document never counts
+as its child (a self-parent matches its own query), and a `''` root is queried by its id, never read
+at `produtos/''`.
 
 **`baixar`** is `true` exactly when an ERP PRICE decision moved the target (a concerned tabela, or
 the flag, which switches which map prices the family), `false` for a structural parent move.
@@ -281,7 +353,7 @@ conta pays one query per TTL, not one per produto write). It keeps a conta exact
 and names a normal tabela (`core/contas.ts` folds both stored ref forms to bare ids on the same row,
 at no extra read; the promotional one is kept as stored). Unlike the depósito map, inactive contas
 are DROPPED: a reactivation is seen within the TTL per instance, and the events in between wait for
-the produto's next event or the nightly. A conta created or re-pointed to another tabela is seen
+the produto's next event or the nightly (which never lowers). A conta created or re-pointed to another tabela is seen
 within the TTL too; the re-point's immediate full run is the tabela arm's (PR 13-f4, section 20).
 Its answer decides only whether to ENQUEUE: the run reads the conta again itself.
 
@@ -406,14 +478,19 @@ The stock run's table, mirrored function by function (the stock module stays unt
 | another 3xx/4xx on a read                                                                                        | rethrown until the last attempt, then `leitura-recusada`, one ERROR, no aviso                  |
 
 There is no failure store: a task whose three attempts all meet a 429 or a 5xx is dropped (the
-platform's error log is its only trace). The next nightly re-covers it under the price valve
-exactly `on` (section 19); at `dry-run`, only the next event of the produto does.
+platform's error log is its only trace). Under the price valve exactly `on` the next nightly sends
+it again (section 19), unless it was a LOWERING, which the nightly never sends (section 16). Under
+any other value, only the produto's next event runs it again.
 
 ## 10. Environment and valves
 
-All read by the run (the valve by the trigger too) from `deps.ambiente`: the functions codebase
-passes `process.env` whole and live, per event. See `functions/DEPLOY.md` for the runtime env
-block.
+Each entry point passes its environment in (`deps.ambiente`; the functions codebase passes
+`process.env` whole and live, per event). See `functions/DEPLOY.md` for the runtime env block.
+
+- The valve is read by the trigger, the send run, every reconcile slice, the nightly start, the conta
+  trigger's depósito and tabela arms and, from App Hosting's own copy, the operator's two routes.
+- The canary list is applied by the send run and by the reconcile's queue phase and end.
+- The clear's forma is read by the send run, every reconcile slice and the tabela arm.
 
 | variable                           | rule                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -429,8 +506,10 @@ through the reads-queue producer root, so `LOJA_INTEGRADA_TASKS_DISABLED=1` turn
 WARNING (and a release's `retabela` re-run too). Set to `dry-run`, a re-point starts a full run
 that sends nothing.
 
-The App Hosting backend reads none of the price variables yet; the operator's routes (a later PR)
-will, and both surfaces are then set alike.
+Since PR 13-g the App Hosting backend reads its OWN copy of `LOJA_INTEGRADA_MODO_PRECO`, in the
+operator's two routes: not exactly `dry-run` or `on` ⇒ 503 before any read. It stays UNSET there
+before the window (the decision below is functions only), and both surfaces are then set alike. It
+parses the canary list with the valve and never applies it, and reads no other price variable.
 
 **Before the window — decided by the owner (2026-11-27).**
 `LOJA_INTEGRADA_MODO_PRECO=dry-run`, functions only, is the ONE price value allowed before the
@@ -446,8 +525,9 @@ taken. `on`, any canary entry, the clear forma and the read switch stay window d
 ⚠️ **Since PR 13-f1 that same `dry-run` makes EVERY nightly reconcile run carry the price arm's ERP
 side** (section 17): the walk's produto read takes three more masked fields, each priced conta's
 price state is read and written in each ERP slice, its parents are read, and its targets are
-written — still no store call and no enqueue. And the nightly STARTS when only the price valve is
-set (the stock valve unset), so stopping it takes both valves `off`.
+written. It enqueues nothing, and it calls the store only once the read switch is `on` (the by-id
+read, section 18). And the nightly STARTS when only the price valve is set (the stock valve unset),
+so stopping it takes both valves `off`.
 
 ## 11. The emulator lane
 
@@ -511,8 +591,8 @@ create, a delete and an update that moves no price field at zero reads; past it,
 an ACTIVE conta with a NORMAL tabela — a conta with no normal tabela is inert. So a suite that writes
 produtos seeds them by a CREATE (after a delete) and never updates `precos`,
 `propagatePriceToChildren` or `paiId` on a produto anchored to a conta with a normal tabela (only
-the two price suites seed such a conta, under ids no other suite uses, by a create, and neither
-edits a price field in the emulator), and asserts only what its own in-process run decides
+the six price suites above seed such a conta, under ids no other suite uses, by a create, and none
+edits a produto's price field in the emulator), and asserts only what its own in-process run decides
 (`vitest.tasks.config.ts`).
 
 The lane cannot prove the deployed trigger end to end, its gate order or its costs (pinned offline:
@@ -522,58 +602,65 @@ dedup, or the declared indexes (the emulator auto-creates every one; `gatilhoPre
 
 ## 12. Guards
 
-| what                                                                                                           | pinned by                                                                   |
-| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| every cost of section 8's send-run table, child and root; ≤ 1 PUT in every scenario                            | `processarPreco.test.ts`                                                    |
-| the trigger's gate order, every row of its cost table, the clock after every read, the rejection contract      | `gatilhoPreco.test.ts`                                                      |
-| the relevance's per-key fold and its near-misses; a move of `precoAlvoLi` never judged irrelevant              | `relevanciaPrecoLi.test.ts`, `relevanciaPrecoLi.propriedade.test.ts`        |
-| the conta map: active, a normal tabela, the exact anchor match, cached (an empty map too)                      | `mapaTabelasLi.test.ts`                                                     |
-| both trigger queries ride a declared index (the family query on the manual push's constant)                    | `gatilhoPreco.test.ts`, `mapaTabelasLi.test.ts`                             |
-| the trigger's options: database `default`, `retry`, its path, no secret, the inherited region and instance cap | `functions/src/index.test.ts`, `functions/src/onPrecoLojaIntegrada.test.ts` |
-| the trigger calls nothing outside the ERP: no context, park, pacer, engine or send run                         | `estrutura.test.ts`                                                         |
-| the no-lower and reflected decisions against an independent oracle                                             | `planoPrecoLi.test.ts`, `planoPrecoLi.propriedade.test.ts`                  |
-| the mask is sufficient for `precoAlvoLi`                                                                       | `leituraPrecoErp.test.ts`                                                   |
-| the queue's options, their equality with the stock queue's, the export name                                    | `functions/src/index.test.ts`                                               |
-| the dispatch, the bindings (the PRICE producer, the live env, the attempt)                                     | `functions/src/filaPreco.test.ts`                                           |
-| the producer root's queue path, region and valve                                                               | `functions/src/agendadorPreco.test.ts`                                      |
-| five producer roots, each binding only its own queues                                                          | `estrutura.test.ts`                                                         |
-| the lane refuses the price valve `on` and a price canary; the job env itself                                   | `testing/guardaDaLaneDeTarefas.test.ts`                                     |
-| the queue's `invoker`                                                                                          | `packages/config-eslint/rules/tasks-invoker-inventory.test.js`              |
-| what `planoPrecoLi.ts` and `relevanciaPrecoLi.ts` treat as the same price                                      | `packages/config-eslint/rules/equivalence-fold-inventory.test.js`           |
-| the env variable is documented, never an `env:` row                                                            | `configPrecoLi.test.ts`                                                     |
-| the nightly with the price valve unset (or `off`, or unrecognised) is the stock-only reconcile, byte for byte  | `../estoque/reconcile/reconcileEstoque.golden.test.ts`                      |
-| a fault in the nightly's price arm leaves every stock write, enqueue, aviso and counter unchanged              | `../estoque/reconcile/reconcilePreco.espelho.test.ts`                       |
-| the both-valve gate, at zero reads; the arms a run carries and drops; the end pair never split                 | `armasReconcile.test.ts`, `despachoReconcile.preco.test.ts` (reconcile)     |
-| a split checkpoint: every price root in its last batch, a retry counts nothing twice and skips no target       | `despachoReconcile.lotes.preco.test.ts`, `estadoPrecoReconcile.test.ts`     |
-| one price document's bound: exactly at it fits, one byte over contains the conta, the stock side unchanged     | `despachoReconcile.lotes.preco.test.ts`, `estadoPrecoReconcile.test.ts`     |
-| the nightly's price arm calls nothing outside the ERP, and rides the reconcile's task path                     | `estrutura.test.ts`                                                         |
-| the queue phase's rules: the gate, transit, holds, drain, canary, horizon, origins                             | `filaPrecoReconcile.test.ts` (reconcile)                                    |
-| the queue phase in the slice: its path, a dry-run that enqueues nothing and touches no slot                    | `despachoReconcile.filaPreco.test.ts` (reconcile)                           |
-| the memory's rewrite (the schema's contract) and `n`, with near-misses and a property sweep                    | `memoriaPrecoReconcile.test.ts` and its property sweep (reconcile)          |
-| `slot-preco`: 8 s against the pacer, never `atual`, the masked read                                            | `slotPrecoLi.test.ts`                                                       |
-| a queue-phase fault leaves every stock write, enqueue, aviso and counter unchanged                             | `despachoReconcile.filaPreco.espelho.test.ts` (reconcile)                   |
-| the roots through the queue phase: the 4 MiB share held, no livelock                                           | `despachoReconcile.filaPreco.raizes.test.ts` (reconcile)                    |
-| a queue start or batch never grows the root; the per-document reserve still holds                              | `filaPrecoReconcile.bytes.test.ts` (reconcile)                              |
-| a drain decided before the gate: a drained conta is never weighed and its Parado rows never move               | `filaPrecoReconcile.drenagemPortao.test.ts` (reconcile)                     |
-| an Admin SDK app failure on an enqueue is retried, never read as a broken deploy                               | `filaPrecoReconcile.falhaDoApp.test.ts` (reconcile)                         |
-| a lone start defers only the transit buckets that fit, the others sent like any row                            | `filaPrecoReconcile.transito.test.ts` (reconcile)                           |
-| a lone start's transit flags never make the checkpoint abandon its conta                                       | `despachoReconcile.filaPreco.transito.test.ts` (reconcile)                  |
-| production binds the price producer root for the queue phase                                                   | `functions/src/depsReconcileEstoque.test.ts`, `estrutura.test.ts`           |
-| the tabela arm's filter (every fold and near-miss), its valve, its name, its failures                          | `gatilhoTabelaPrecoLi.test.ts`                                              |
-| the conta trigger's third arm: bound, the after side's time, never with the depósito arm                       | `functions/src/onIntegracaoLojaIntegradaChanged.tabela.test.ts`             |
-| the tabela arm reaches neither `core/contas.ts` nor the credential store                                       | `estrutura.test.ts`                                                         |
-| the release's tabela check: the folded pairs, the suspects, the shared listing                                 | `contasPrecoReconcile.liberacao.test.ts` (reconcile)                        |
-| ONE re-run per release, a depósito one first; the repair and last-attempt paths                                | `despachoReconcile.retabela.test.ts` (reconcile)                            |
-| the drain exemption: a re-pointed conta is not drained, an equal pair still is                                 | `filaPrecoReconcile.drenagemTabela.test.ts` (reconcile)                     |
+| what                                                                                                           | pinned by                                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| every cost of section 8's send-run table, child and root; ≤ 1 PUT in every scenario                            | `processarPreco.test.ts`                                                      |
+| the trigger's gate order, every row of its cost table, the clock after every read, the rejection contract      | `gatilhoPreco.test.ts`                                                        |
+| the relevance's per-key fold and its near-misses; a move of `precoAlvoLi` never judged irrelevant              | `relevanciaPrecoLi.test.ts`, `relevanciaPrecoLi.propriedade.test.ts`          |
+| the conta map: active, a normal tabela, the exact anchor match, cached (an empty map too)                      | `mapaTabelasLi.test.ts`                                                       |
+| both trigger queries ride a declared index (the family query on the manual push's constant)                    | `gatilhoPreco.test.ts`, `mapaTabelasLi.test.ts`                               |
+| the trigger's options: database `default`, `retry`, its path, no secret, the inherited region and instance cap | `functions/src/index.test.ts`, `functions/src/onPrecoLojaIntegrada.test.ts`   |
+| the trigger calls nothing outside the ERP: no context, park, pacer, engine or send run                         | `estrutura.test.ts`                                                           |
+| the no-lower and reflected decisions against an independent oracle                                             | `planoPrecoLi.test.ts`, `planoPrecoLi.propriedade.test.ts`                    |
+| the mask is sufficient for `precoAlvoLi`                                                                       | `leituraPrecoErp.test.ts`                                                     |
+| the queue's options, their equality with the stock queue's, the export name                                    | `functions/src/index.test.ts`                                                 |
+| the dispatch, the bindings (the PRICE producer, the live env, the attempt)                                     | `functions/src/filaPreco.test.ts`                                             |
+| the producer root's queue path, region and valve                                                               | `functions/src/agendadorPreco.test.ts`                                        |
+| five producer roots, each binding only its own queues                                                          | `estrutura.test.ts`                                                           |
+| the lane refuses the price valve `on` and a price canary; the job env itself                                   | `testing/guardaDaLaneDeTarefas.test.ts`                                       |
+| the queue's `invoker`                                                                                          | `packages/config-eslint/rules/tasks-invoker-inventory.test.js`                |
+| what `planoPrecoLi.ts` and `relevanciaPrecoLi.ts` treat as the same price                                      | `packages/config-eslint/rules/equivalence-fold-inventory.test.js`             |
+| the env variable is documented, never an `env:` row                                                            | `configPrecoLi.test.ts`                                                       |
+| the nightly with the price valve unset (or `off`, or unrecognised) is the stock-only reconcile, byte for byte  | `../estoque/reconcile/reconcileEstoque.golden.test.ts`                        |
+| a fault in the nightly's price arm leaves every stock write, enqueue, aviso and counter unchanged              | `../estoque/reconcile/reconcilePreco.espelho.test.ts`                         |
+| the both-valve gate, at zero reads; the arms a run carries and drops; the end pair never split                 | `armasReconcile.test.ts`, `despachoReconcile.preco.test.ts` (reconcile)       |
+| a split checkpoint: every price root in its last batch, a retry counts nothing twice and skips no target       | `despachoReconcile.lotes.preco.test.ts`, `estadoPrecoReconcile.test.ts`       |
+| one price document's bound: exactly at it fits, one byte over contains the conta, the stock side unchanged     | `despachoReconcile.lotes.preco.test.ts`, `estadoPrecoReconcile.test.ts`       |
+| the nightly's price arm calls nothing outside the ERP, and rides the reconcile's task path                     | `estrutura.test.ts`                                                           |
+| the queue phase's rules: the gate, transit, holds, drain, canary, horizon, origins                             | `filaPrecoReconcile.test.ts` (reconcile)                                      |
+| the queue phase in the slice: its path, a dry-run that enqueues nothing and touches no slot                    | `despachoReconcile.filaPreco.test.ts` (reconcile)                             |
+| the memory's rewrite (the schema's contract) and `n`, with near-misses and a property sweep                    | `memoriaPrecoReconcile.test.ts` and its property sweep (reconcile)            |
+| `slot-preco`: 8 s against the pacer, never `atual`, the masked read                                            | `slotPrecoLi.test.ts`                                                         |
+| a queue-phase fault leaves every stock write, enqueue, aviso and counter unchanged                             | `despachoReconcile.filaPreco.espelho.test.ts` (reconcile)                     |
+| the roots through the queue phase: the 4 MiB share held, no livelock                                           | `despachoReconcile.filaPreco.raizes.test.ts` (reconcile)                      |
+| a queue start or batch never grows the root; the per-document reserve still holds                              | `filaPrecoReconcile.bytes.test.ts` (reconcile)                                |
+| a drain decided before the gate: a drained conta is never weighed and its Parado rows never move               | `filaPrecoReconcile.drenagemPortao.test.ts` (reconcile)                       |
+| an Admin SDK app failure on an enqueue is retried, never read as a broken deploy                               | `filaPrecoReconcile.falhaDoApp.test.ts` (reconcile)                           |
+| a lone start defers only the transit buckets that fit, the others sent like any row                            | `filaPrecoReconcile.transito.test.ts` (reconcile)                             |
+| a lone start's transit flags never make the checkpoint abandon its conta                                       | `despachoReconcile.filaPreco.transito.test.ts` (reconcile)                    |
+| production binds the price producer root for the queue phase                                                   | `functions/src/depsReconcileEstoque.test.ts`, `estrutura.test.ts`             |
+| the tabela arm's filter (every fold and near-miss), its valve, its name, its failures                          | `gatilhoTabelaPrecoLi.test.ts`                                                |
+| the conta trigger's third arm: bound, the after side's time, never with the depósito arm                       | `functions/src/onIntegracaoLojaIntegradaChanged.tabela.test.ts`               |
+| the tabela arm reaches neither `core/contas.ts` nor the credential store                                       | `estrutura.test.ts`                                                           |
+| the release's tabela check: the folded pairs, the suspects, the shared listing                                 | `contasPrecoReconcile.liberacao.test.ts` (reconcile)                          |
+| ONE re-run per release, a depósito one first; the repair and last-attempt paths                                | `despachoReconcile.retabela.test.ts` (reconcile)                              |
+| the push's refusal ladder, its 30-child bound, its payload and its rows                                        | `enviar-precos/route.test.ts`, `envioManualPrecoLi.test.ts`                   |
+| "Atualizar preços": its run id, its whole first slice, the lease before the drain, the avisos that lift it     | `atualizacaoPrecoLi.test.ts`, `preco/atualizar/route.test.ts`                 |
+| a request resolves the rows that asked for it after an unfinished read; a drained conta keeps NaoBaixado       | `fimPrecoReconcile.pedido.test.ts`, `despachoReconcile.pedidoParcial.test.ts` |
+| a lost request is ONE WARNING; a slice with no request logs what it did                                        | `despachoReconcile.pedidoPerdido.test.ts` (reconcile)                         |
+| the two routes only enqueue, and read no credential (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`)                       | `estrutura.test.ts`, `prazos.test.ts`                                         |
+| the drain exemption: a re-pointed conta is not drained, an equal pair still is                                 | `filaPrecoReconcile.drenagemTabela.test.ts` (reconcile)                       |
 
 ## 13. Deploy, IAM, indexes (listed, owner-run)
 
 None of this is an agent's to run (root `CLAUDE.md` rule 8):
 
-- deploy `functions:loja-integrada` only — the price queue (PR 13-d) and, since PR 13-e, its
-  trigger `onPrecoLojaIntegrada`, the codebase's sixth Firestore trigger. It changes no behaviour
-  while the price valve is unset: every produto write returns at the trigger's zero-read gates, and
-  every run returns `desligado`. No App Hosting, web, rules, index or TTL deploy;
+- deploy three surfaces, in this order: `functions:loja-integrada`, the App Hosting backend,
+  `apps/web` (the last bullet). No rules, index or TTL deploy. The functions codebase brings the
+  price queue (PR 13-d) and its trigger `onPrecoLojaIntegrada` (PR 13-e), the codebase's sixth
+  Firestore trigger. Nothing is sent or enqueued while the price valve is unset: every produto write
+  returns at the trigger's zero-read gates, every run returns `desligado`, and both operator routes
+  answer 503;
 - the trigger's binding: `gcloud eventarc triggers list --project <project-id>` shows a trigger for
   `onprecolojaintegrada`, event type `google.cloud.firestore.document.v1.written`, database
   `default`, path `produtos/*`; confirm that the Eventarc and Firestore service-agent grants serving
@@ -602,7 +689,13 @@ None of this is an agent's to run (root `CLAUDE.md` rule 8):
   check with its one `retabela` re-run, and the queue phase's drain exemption (section 20). With
   the price valve unset nothing changes: the arm returns `desligado` at zero reads, and the release
   checks only a chain that carries price. Nothing new is provisioned: no function, queue, schedule,
-  secret, index, rule, TTL or IAM grant.
+  secret, index, rule, TTL or IAM grant;
+- since PR 13-g three surfaces ship, in this order: functions, App Hosting, web. The App Hosting
+  runtime SA enqueues on `filaPrecoLojaIntegrada` too, so `TASKS_INVOKER_SA` must name it when that
+  queue is deployed, and both grants are verified (`functions/DEPLOY.md`, the App Hosting section):
+  without `cloudtasks.enqueuer` the enqueue itself is refused (a push answers 500), and without
+  `run.invoker` a push answers `enfileirado` while each of its dispatches is refused. No new
+  function, queue, schedule, secret, index, rule or TTL.
 
 ## 14. Staging measurements to record
 
@@ -648,7 +741,35 @@ seeded produtos and no token saved:
 
 ## 15. Window items
 
-- the consumer (this functions codebase) deploys before any price producer ships;
+**The order.** Each step is a person's, never an agent's. The bullets under it are the detail.
+
+1. Deploy functions, App Hosting and web, in that order (section 13), with
+   `LOJA_INTEGRADA_MODO_PRECO=dry-run` on the functions only. The web build is the one that shows the
+   price buttons.
+2. The legacy app is OFF, and the links' anchor census has run.
+3. Day 0: one `dry-run` nightly with the read switch `on`, reviewed per conta.
+4. The canary, per conta. Put two or three linked children in the functions' copy of
+   `LOJA_INTEGRADA_CANARIO_PRECO` (`<contaId>:<store id>,…`), and set the valve `on` on both surfaces.
+   - Choose one child whose ERP promotion has cents, and one whose store promotion must be cleared
+     because the ERP has none (its buyer price rises). On a store that shows no promotion, check the
+     clear on the first child, once its ERP promotion ends. One of them should have an empty custo in
+     the store.
+   - Send them with "Enviar preços" and "Permitir baixar preços" TICKED. The dialog opens with it
+     off, and a new promotion below the store's price counts as a lowering: unticked, it would
+     not be sent.
+   - Check the `restauracao` line; the PUT's status (no 3xx, no 401 or 403); the `eco` line against
+     the read-back; the cents kept; the cleared promotion read back as `null` or 0 and gone from the
+     storefront; the custo unchanged.
+   - Cents cut off: STOP. Go back to `dry-run`, never to `*`, and undo the send
+     (`functions/DEPLOY.md`, "Undoing a price send"). A refused clear:
+     `LOJA_INTEGRADA_PRECO_PROMO_LIMPO=zero`, and one more try.
+5. Set the canary list to exactly `*`, then "Atualizar preços" per conta (the bootstrap). From here
+   every ERP price edit reaches the store, lower ones too.
+6. In the first week, check the billing (read and write units, Cloud Run) and the store calls per
+   queue.
+
+The detail:
+
 - the migrated links' anchor census runs before the valve reaches `on`: the trigger pre-filters on
   `integracoesComProduto` (section 7);
 - the deploy that opens operations carries `LOJA_INTEGRADA_MODO_PRECO=dry-run` (functions only,
@@ -664,7 +785,7 @@ seeded produtos and no token saved:
   valves `off`. The clear forma must read (unset, or exactly `zero` / `igual-cheio`) before any
   price-carrying nightly, or every run drops its price arm with ONE ERROR `forma-promo-invalida`;
 - a Firestore import fires no trigger: the migrated prices reach a store only through a send run
-  (the nightly's queue phase, section 19, and "Atualizar preços", a later PR of step 13), and the
+  (the nightly's queue phase, section 19, and the operator's routes, section 21), and the
   trigger covers the ERP price edits after the switch-over;
 - **`slot-preco` and the drain** (section 19): the first bulk price reservation CREATES
   `reconcileEstoqueLojaIntegrada/slot-preco`, holding only `proximoSlotMs`; an instant in the
@@ -706,27 +827,40 @@ seeded produtos and no token saved:
 - at `dry-run` with the read switch on, a whole-catalogue reprice is one deciding GET per linked
   child on the price queue (reads only, one at a time, for hours on a large catalogue): keep it in
   mind before a bulk change of prices in the window;
-- the legacy app is off before the valve reaches `on`; the first real writes are a per-conta canary
-  through the operator's manual push (a later PR of step 13);
+- the legacy app is off before the valve reaches `on`; the first real writes are the canary above,
+  through the operator's manual push (section 21);
+- the web build that shows the price buttons (the channel's price capability, flipped in step 22)
+  must be live before the price valve reaches `on`: "Atualizar preços" is the bootstrap's only way
+  past the mass gate;
 - `LOJA_INTEGRADA_PRECO_PROMO_LIMPO` stays unset (`nulo`) unless the canary shows the store refusing
   it — then `zero`, and `igual-cheio` only as the last resort, set by a person.
 
 ## 16. Accepted residuals
 
-- A store-panel edit of the full price or the promotion that lands between the deciding GET and the
-  PUT is overwritten, by design: the ERP is the source of the price.
+- A price or a promotion set by hand in the store's panel does not last, by the owner's decision: the
+  ERP is the source of the price. The produto's next price event replaces it, a push that may lower
+  replaces it, and so does a PUT whose deciding GET came just before the edit. The `on` nightly, a
+  push that may not lower and an event that moved the parent replace it only when nothing goes down
+  (the full price, a promotion, the price the buyer pays). So a lower hand-set price is raised, and a hand-set promotion the ERP does
+  not have is cleared. A higher hand-set price stays, listed in `lojaIntegradaPrecoNaoBaixado`, until
+  a price event or an operator's send that may lower.
 - The echoed custo and `sob_consulta` can revert a store-panel edit landing in that same gap.
-- A task whose three attempts all meet a 429 or a 5xx is dropped; the next nightly re-covers it
-  under `on` (section 19), else only the produto's next event.
+- A task whose three attempts all meet a 429 or a 5xx is dropped. The next `on` nightly sends it
+  again (section 19), except a LOWERING: the nightly never lowers, so it lists the produto in
+  `lojaIntegradaPrecoNaoBaixado`, and the lower price goes out with the produto's next price event,
+  or with "Enviar preços" or "Atualizar preços" with lowering allowed. A conta with no depósito is
+  outside the nightly and "Atualizar preços": only the produto's next event or "Enviar preços" covers
+  it.
 - A store custo the restore line cannot carry verbatim blocks that produto's writes until it
   changes (one ERROR per run).
 - A refusal row of a produto unlinked after the refusal stands until the aviso retention closes it.
 - A target past the builder's exact round trip (centavos far above any real price) is the builder's
   `RangeError`, thrown on every attempt and then dropped.
 - A write that moves the parent and a price together sends `baixar: false`: a lowering in it waits
-  for a later event, or for "Atualizar preços" with lowering allowed.
+  for a later price event, or for "Enviar preços" or "Atualizar preços" with lowering allowed.
 - A family whose root's link no longer counts gets its children's tasks only from the echo path (a
-  propagating parent); a flag turned OFF on such a root reaches no child until the nightly.
+  propagating parent); a flag turned OFF on such a root reaches no child until the nightly, which
+  never lowers.
 - The conta map is up to 15 min stale per warm instance (a conta created, re-pointed or
   reactivated).
 - A counting link whose conta is missing from the anchor is skipped silently (the census gate,
@@ -757,7 +891,7 @@ seeded produtos and no token saved:
   sends nothing from this run's queue phase, and the release asks ONE `retabela` run for it, or
   the `redeposito` one, which wins (section 20). ⚠️ A same-day RE-RUN that meets the nightly's
   sends still ahead on `slot-preco` (the depósito re-run, a depósito-arm, tabela-arm or `retabela`
-  run, "Atualizar preços" once its route lands) drains and drops the memory rows of the candidates
+  run, an "Atualizar preços" run for every conta but its own) drains and drops the memory rows of the candidates
   the nightly just sent, so the next nightly counts them `n: 1` again and nothing is held while
   such re-runs recur (the schema's contract read literally; an open point for the owner,
   `../estoque/reconcile/README.md`, section 16). A conta re-pointed since its previous price end
@@ -765,7 +899,8 @@ seeded produtos and no token saved:
   at most two sends later (section 20).
 - ⚠️ Under any price valve but exactly `on` (the decided `dry-run` included), nothing re-covers a
   missed event — a task dropped after three 429/5xx attempts, a period with the valve off, the cases
-  above — except the produto's next event: only the `on` nightly's queue phase does (section 19).
+  above — except the produto's next event: only the `on` nightly's queue phase does (section 19),
+  and never for a lowering (above).
 
 ## 17. The nightly reconcile's price arm: its ERP side (PR 13-f1)
 
@@ -810,7 +945,8 @@ ERP slice: a walk page spreads its store ids over all 32 buckets and a bucket is
 each slice rewrites every priced conta's whole price snapshot, in the same commit as the stock
 writes; the parents phase reads each conta's distinct parents once (≤ 300 a unit) and writes its
 buckets once more with the targets; the end reads the price roots, one uncached contas `getAll` per
-slice, and under `on` at most one aviso read per conta (a write only when it moves). A price-only
+slice, and under `on` at most one aviso read per conta for this side, up to four with sections 18
+and 19 (a write only when one moves). A price-only
 run (stock `off`) pays the walk itself: one key query per page and its price-masked produto reads.
 No store call, no enqueue, no new index, rule, TTL, function, queue or schedule.
 
@@ -863,7 +999,8 @@ from the store BY ID — `li-preco`, `../estoque/reconcile/faseLiPreco.ts`; the 
 - **What it writes.** The conta's root only (the cursor, the lists, the counters, the
   refused-lowering sample), tier 1 in the slice's last batch with the run document's cursor. No
   bucket, no enqueue, no aviso of its own: the price end decides `lojaIntegradaPrecoNaoBaixado`
-  only for a conta whose read FINISHED, and only under the price valve exactly `on`.
+  only for a conta whose read FINISHED and that no drain skipped (a request's own exception:
+  section 21), and only under the price valve exactly `on`.
 - **The commit's bytes.** A root it fills can grow to the per-document bound, and the conta's end
   rewrites it whole, while every root rides one batch and the checkpoint can drop only buckets. So
   the read, before a conta's first unit in a slice, and the end, before a conta's two ends, END the
@@ -916,8 +1053,8 @@ After the store read, the same nightly run turns each priced conta's candidates 
   fixed. Named by the RUN's window, so a retried slice re-meets its own sends, and scheduled at
   exactly a reserved instant.
 - **`slot-preco`** (`slotPrecoLi.ts`): the bulk sends' own slot document, beside the stock one, 8 s
-  per send (two pacer intervals, the deciding GET and the PUT, plus 2 s), so an event send waits
-  behind at most one bulk run; one reservation per batch of at most 100, through the stock slot's
+  per send (two pacer intervals, the deciding GET and the PUT, plus 2 s), so an event send normally
+  waits behind at most one bulk run; one reservation per batch of at most 100, through the stock slot's
   own tier-1, advance-only writer. Its only writer is the queue phase.
 - **The drain.** Under `on`, once per run, ONE masked read of `slot-preco`: an instant in the
   future means a bulk drain is under way, and the night enqueues no price for any conta but the
@@ -940,9 +1077,10 @@ After the store read, the same nightly run turns each priced conta's candidates 
   the rows past an unfinished read's cursor — a candidate the byte cap dropped keeps none. Since PR
   13-f4 a conta re-pointed since its previous price end reads its memory as empty (section 20).
 - **Parado** (`lojaIntegradaPrecoParado`, one row per conta and motivo, `divergencia-em-massa` and
-  `nao-converge`): decided at the price end only after a FINISHED read, with the queue phase
-  started for the conta and no drain skipping it, and only under the price valve exactly `on`, live
-  for the conta; otherwise ONE INFO line per non-zero row, or nothing.
+  `nao-converge`): decided at the price end only after a FINISHED read (a request's own exception:
+  section 21), with the queue phase started for the conta and no drain skipping it, and only under
+  the price valve exactly `on`, live for the conta; otherwise ONE INFO line per non-zero row, or
+  nothing.
 - **Failures.** A transient failure (Firestore, Cloud Tasks, an Admin SDK app failure such as a
   token refresh the credential could not make — `app/invalid-credential` — the slot's contention)
   is retried by the queue and contained on its last attempt (`tentativas-esgotadas`); a coding bug
@@ -999,3 +1137,129 @@ for the next night. The design in depth is
 - **`dry-run`** runs the arm and the release check and sends nothing.
 - **Alerts** (`functions/DEPLOY.md`): `revisao-nao-enfileirada`, the release check's
   `arma-preco-falhou` and `tentativas-esgotadas`, and the arm's closed-valve WARNING.
+
+## 21. The operator's two routes (PR 13-g)
+
+Both live on the App Hosting backend, need `PERM.integracao.write`, and only ENQUEUE, through
+`lib/firebase/filasLi.ts`: no store call, no credential read, no Firestore write. A named enqueue is
+tier 0: an answered already-exists is success. Both refuse at `off` or unset and accept `dry-run`
+and `on` alike. The STOCK valve and the clear's forma are not gates: the functions codebase decides
+from its own copies.
+
+### "Enviar preços": `POST …/enviar-precos`
+
+Body `{ contaId, produtoIds (1 to 200), baixarPreco? }`, strict. In order: caller, body, price valve
+(503 `LI_PRECO_DESLIGADO`), read switch (503 `LI_CHAMADAS_DESLIGADAS`: every send run it would
+enqueue needs its deciding GET), Cloud Tasks valve (503), region (500) — zero reads so far — the
+conta (404, inactive 409, no normal tabela 409; a price send needs NO depósito), then the engine the
+stock push shares (`../produtos/envioManualLi.ts`): a selected root expands to its children anchored
+to the conta, a selected child is its own target, and more than 30 targets refuse the WHOLE request
+(400, nothing enqueued). One named `manual` task per linked child, `baixar` = the checkbox, at the
+window's schedule, never on `slot-preco` (behind a ready bulk backlog it can still wait: Cloud Tasks
+orders no ready tasks). The classification asks only for ONE sendable link: the propagation flag and
+the ERP price are the send run's to judge. A row is `enfileirado`, never `enviado`; a transient
+Cloud Tasks failure is ONE `falha` row, anything else a 500. The send run of a `manual` task reads
+the conta past the cache (section 5, step 4), so a push made right after a tabela re-point is priced
+from the NEW tabela.
+
+Costs: 1 conta read, one masked `getAll` of the selection, one family query per selected root, one
+link listing and one enqueue per target (34 s worst case, `prazos.test.ts`).
+
+### "Atualizar preços": `POST …/conta/[id]/preco/atualizar`
+
+Body `{ permitirBaixar? }`, strict; an empty body is a 400. In order: caller, id, body, price valve,
+Cloud Tasks valve, region — zero reads so far — then:
+
+| step                  | reads                           | refusal                                                            |
+| --------------------- | ------------------------------- | ------------------------------------------------------------------ |
+| the conta, uncached   | 1                               | 404; 409 inactive, no normal tabela, no depósito (a run needs one) |
+| the reconcile lease   | 1, masked                       | 409 `LI_RECONCILE_EM_ANDAMENTO` with the running `execucaoId`      |
+| `slot-preco`          | 1, masked                       | none: an absent or malformed instant fails open                    |
+| the avisos it answers | 1 or 2, masked, only in a drain | 409 `LI_PRECO_DRENANDO` with the time, rounded up to the minute    |
+| ONE enqueue, no delay | 0                               | 503 (the valve closed meanwhile); 500 (unknown outcome: repeat)    |
+
+The 202 names ONE full reconcile run — every active conta with a depósito, stock included when the
+functions codebase has it on — whose first slice carries `precoSolicitado { contaId, permitirBaixar }`.
+For that conta alone the run skips the mass gate, the drain and the 12 h horizon, and its sends are
+`atualizacao` with that `baixar` (section 19). The read switch is reported, not a gate: the run's
+ERP side works with it off.
+
+- **The run id**: `estoque-reconcile-preco-<ms of the minute>-<b|n>-<16 hex of sha256(conta)>`. A
+  double click is one task; another conta, the other choice, the next minute and the stock button
+  of the same minute are other runs.
+- **The drain**. The slot is one GLOBAL instant and does not say whose sends are queued. A second
+  run would queue another copy of the same sends: load and latency, never a wrong price (each send
+  derives its own when it runs). So a future instant refuses — unless an OPEN aviso of THIS conta
+  tells the operator to make this very request: `divergencia-em-massa` always,
+  `lojaIntegradaPrecoNaoBaixado` only with the lowering box ticked.
+- **What closes that door again** (`../estoque/reconcile/fimPrecoReconcile.ts`). A run let through
+  resolves the row that let it through: on a finished read as ever, and, for the run's REQUESTED
+  conta once it queued sends, on an unfinished one too. A request that had something to send and
+  queued NONE (a queue refusal, the closed enqueue valve, the attempts or the slot exhausted, every
+  candidate outside the canary list or refused by the task's schema, the conta unavailable at the
+  queue phase, or that phase never started for it) answers nothing and leaves the row open, so the
+  next try still passes. And a drained night leaves NaoBaixado as it was: the lowerings it would
+  count may be the ones still queued. So one drain takes at most one unticked and one ticked pass
+  that queued a send per conta. For a conta re-pointed during the drain that count starts over: its
+  own run is exempt from the drain (section 20) and may raise either row again, and the old tabela's
+  queued sends are dropped (`tabela-mudou`).
+- **The copy** speaks of this request and of this backend only: never of what the functions
+  codebase will send, nor of what another request, a push or a price event may lower.
+
+### A lost request
+
+Another run can take the lease between the route's read and the first slice; that slice then drops
+(`ocupado`). Nothing stores or retries the request — the other run holds the lease to its end — and
+`despachoReconcile.ts` writes ONE WARNING instead of the INFO:
+`[loja-integrada/preco] reconcile pedido de atualização de preços descartado`, `motivo:
+'pedido-de-preco-perdido'`, `causa: 'outra-execucao'`, `emCurso` naming the run. No aviso is raised.
+The operator's way out is to ask again once that run ended. The likeliest sequence: save a
+tabela re-point, then click — the save starts a `tabela` run of its own (section 20), and a click
+before that run takes the lease gets a 202 and is then dropped.
+
+Two more causas carry the same motivo, at most ONE line with it per slice:
+
+- `preco-inativo`: a functions codebase whose price valve is off or whose clear forma does not read;
+- `conta-fora-da-execucao`: between the route's read and the take the conta was deactivated or lost
+  its depósito (the run does not hold it, or holds no conta at all), or it lost its normal tabela
+  (the run holds it and does not price it). When the run holds other contas but not this one, the
+  line keeps its own text, `… para conta fora da execução — ignorado`. Fix the conta, then ask
+  again.
+
+Not lost, so no WARNING: the running chain carries this very request — the same conta and lowering
+choice, its price arm still carried, the conta in the run. Two clicks in different minutes do that
+when the first slice waits behind another task of the reads queue: the second one's INFO says
+`mesmoPedido: true`.
+
+A request the take accepted can still be lost with its run: released on the queue's last attempt
+(the ERROR names the conta, `precoSolicitadoConta`) or by the enqueue valve closed at a hand-off, or
+left to its lease's expiry. The next nightly is no replacement — it is held by the mass gate and
+never lowers — so the operator asks again.
+
+Noise: a late duplicate delivery of a finished request, met by another running chain, writes the
+line too, and a `preco-inativo` one repeats on a redelivery.
+
+### Residuals
+
+- A run whose price arm failed after some batches, or whose chain was abandoned before the price
+  end, leaves its row open: a further click passes the drain and adds a copy (repeated, it can hold
+  keys early as `nao-converge`, until the store changes).
+- A NIGHTLY part read that queued sends under the gate leaves an older open row open: one more copy
+  of at most the gate's share.
+- Under a canary list that names only SOME of the conta's candidates, a request that queued at least
+  one of them closes the rows; the next nightly with no drain raises them again.
+- A requested conta with more differing children than its root's byte cap holds
+  (`candidatosDescartados` above 0 in its `ultimoReconcilePreco`, `descartados` in the line
+  `fila de preço da conta`) queues the rows that fit, the most under-priced first, so LOWERINGS are
+  the part left out first. Its end still closes the two rows: a repeat during the drain would queue
+  the same rows again. Ask again once the drain has ended (the route accepts it then, open aviso or
+  not); otherwise the next nightly with no drain sends what it may of the rest, or raises the rows
+  again.
+- A batch reserves its instants BEFORE it enqueues, so a request that queued nothing can leave the
+  slot in the future. With no open row asking for it, the next try is refused until the stated time.
+- A re-pointed conta with no open row is refused during a drain in two cases: its automatic
+  `tabela` run never reached its price end (the next nightly exempts the conta), or that run's store
+  read did not finish (the conta is then drained until the stated time).
+- One conta's long requested drain refuses another conta that has no open aviso asking for its
+  request, until the stated time; the per-produto push is the way around.
+- During a drain a NEW refused lowering is reported only after the drain.

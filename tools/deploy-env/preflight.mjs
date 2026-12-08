@@ -219,10 +219,12 @@ const CODEBASES = {
     inlined: { FUNCTIONS_REGION: null, FIREBASE_DATABASE_ID: 'default' },
     tasksRegionVar: 'FUNCTIONS_REGION',
     // The App Hosting backend enqueues since master-plan step 12 (PR 12-h): the
-    // manual stock push onto the stock queue and the operator's reconcile onto
-    // the reads queue (`apps/loja-integrada/lib/firebase/filasLi.ts`), so its
-    // region variable must resolve to the SAME region these queues are created
-    // in, or every such task is silently dropped (#1108).
+    // manual stock push onto the stock queue, the operator's reconcile onto the
+    // reads queue and, since step 13 (PR 13-g), the manual price push onto the
+    // price queue and "Atualizar preços" onto the reads queue
+    // (`apps/loja-integrada/lib/firebase/filasLi.ts`), so its region variable
+    // must resolve to the SAME region these queues are created in, or every such
+    // task is silently dropped (#1108).
     backendVar: 'LOJA_INTEGRADA_TASKS_REGION',
     backendManifest: 'apps/loja-integrada/apphosting.yaml',
     // ⚠️ Console-ONLY, the Shopee shape: that manifest deliberately has NO
@@ -230,10 +232,10 @@ const CODEBASES = {
     // backend; unset is the safe state), so `crossCheckNote` must not tell the
     // operator to add one.
     backendConsoleOnly: true,
-    // Both queues' `rateLimits` are LITERALS — the reads queue and, since
-    // master-plan step 7, the writes queue with its instance limits
-    // (concurrency 1 is a correctness property, not a tunable) — so there is
-    // no deploy-shell knob.
+    // All four queues' `rateLimits` are LITERALS — the reads queue, and the
+    // writes, stock and price queues (master-plan steps 7, 12 and 13) with
+    // their instance limits (concurrency 1 is a correctness property, not a
+    // tunable) — so there is no deploy-shell knob.
     deployShell: {},
     runtimeOverrides: ['LOJA_INTEGRADA_TASKS_REGION'],
   },

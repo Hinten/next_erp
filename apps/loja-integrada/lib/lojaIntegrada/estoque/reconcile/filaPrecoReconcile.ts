@@ -12,9 +12,9 @@
  *
  * At the run's first conta the phase works on (one it does not skip, below), before anything of
  * that conta. Under the price valve EXACTLY `on`: ONE masked read of the price slot; a stored
- * instant in the future means a bulk drain is under way (the last night's tail, or — once its
- * route lands — an "Atualizar preços" run), so NO nightly price is enqueued this run for any conta
- * but the run's own requested one and one re-pointed since its previous end (step 4) (run counter
+ * instant in the future means a bulk drain is under way (the last night's tail, or an "Atualizar
+ * preços" run's sends), so NO nightly price is enqueued this run for any conta but the run's own
+ * requested one and one re-pointed since its previous end (step 4) (run counter
  * `drenagemPreco`, ONE INFO). Then the slice HANDS OFF (`passagem`): the end-of-slice checkpoint
  * stores the decision before this run reserves anything, so a retry after a lost later checkpoint
  * never reads this run's own reservation as a drain. A read that fails on the queue's LAST attempt

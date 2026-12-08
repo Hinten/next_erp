@@ -16,7 +16,7 @@
  *
  * ## What the package refuses, for every stock write it can send
  *
- * The request core checks EVERY `PUT` against the write routes
+ * The request core checks EVERY write against the write routes
  * (`rotasEscrita.ts`) before it reads the credential, so these hold for any
  * holder of a write client, not only for the function below:
  *

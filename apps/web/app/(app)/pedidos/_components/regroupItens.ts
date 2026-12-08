@@ -3,14 +3,13 @@ import type { FlatItem } from './types';
 
 /**
  * Whether a form row becomes an item of the saved pedido — and so a `det` of
- * its NF-e. Not a staged deletion (`_delete`) and not the blank row the
- * "Adicionar produto" button appends before a produto is picked (no produto and
- * no marketplace id). The save path and every screen that numbers the nota's
- * items filter with THIS, so a blank row never shifts a number.
+ * its NF-e. Staged deletions and blank rows are skipped. A saved import with a
+ * line identity and seller SKU still counts when its marketplace id is absent.
+ * The save path and the nota's item numbering use the same filter.
  */
 export function linhaViraItem(row: FlatItem): boolean {
   if (row._delete) return false;
-  return !!row.produtoUid || !!row.mktplaceId;
+  return Boolean(row.produtoUid || row.mktplaceId || (row.ensureUniqueId && row.sku));
 }
 
 /**

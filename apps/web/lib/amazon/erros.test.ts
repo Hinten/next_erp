@@ -3,7 +3,11 @@ import {
   CODIGO_ERRO_AMAZON,
   CODIGO_ERRO_ETIQUETA_AMAZON,
   CODIGO_ERRO_NFE_AMAZON,
+  CODIGO_ERRO_VINCULO_AMAZON,
+  MOTIVO_RECUSA_VINCULO_AMAZON,
   motivoEtiquetaAmazonSchema,
+  motivoNaoEncontradoVinculoAmazonSchema,
+  motivoRecusaVinculoAmazonSchema,
 } from '@delfrance/schemas';
 
 import {
@@ -14,22 +18,33 @@ import {
   MENSAGEM_ETIQUETA_AMAZON_AGUARDE,
   MENSAGEM_MOTIVO_ETIQUETA_AMAZON_DESCONHECIDO,
   MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE,
+  MENSAGEM_VINCULO_AMAZON_INCERTO,
+  MENSAGEM_VINCULO_AMAZON_SESSAO,
   MENSAGENS_CODIGO_ERRO_AMAZON,
   MENSAGENS_CODIGO_ERRO_ETIQUETA_AMAZON,
   MENSAGENS_CODIGO_ERRO_NFE_AMAZON,
+  MENSAGENS_CODIGO_ERRO_VINCULO_AMAZON,
   MENSAGENS_MOTIVO_ETIQUETA_AMAZON,
+  MENSAGENS_MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON,
+  MENSAGENS_MOTIVO_RECUSA_VINCULO_AMAZON,
+  desfechoDaFalhaDoVinculoAmazon,
   ehCodigoErroAmazon,
   ehCodigoErroEtiquetaAmazon,
   ehCodigoErroNfeAmazon,
+  ehCodigoErroVinculoAmazon,
   ehCodigoVerifyCallerAmazon,
   mensagemErroAmazon,
   mensagemErroEnvioNfeAmazon,
   mensagemErroEtiquetaAmazon,
+  mensagemErroVinculoAmazon,
   mensagemHttpAmazon,
   mensagemHttpEnvioNfeAmazon,
   mensagemHttpEtiquetaAmazon,
+  mensagemHttpVinculoAmazon,
+  produtoJaVinculadoAmazon,
   reenvioNfeIncerto,
   repetivelAmazon,
+  vinculoAmazonIncerto,
 } from './erros';
 
 /**
@@ -251,6 +266,14 @@ describe('the classes', () => {
     expect(err.motivo).toBe('um-motivo');
     expect(err.campos).toEqual(['a']);
     expect(new AmazonRespostaInvalidaError('x', 200, []).execucaoId).toBeNull();
+  });
+
+  it('`produtoId` is null unless given, and never lands in `execucaoId`', () => {
+    expect(new AmazonBackendError('x', 409, 'C', [], 'm', 'exec-1').produtoId).toBeNull();
+    const err = new AmazonBackendError('x', 409, 'C', [], 'm', null, 'prod-1');
+    expect(err.produtoId).toBe('prod-1');
+    expect(err.execucaoId).toBeNull();
+    expect(new AmazonRespostaInvalidaError('x', 200, []).produtoId).toBeNull();
   });
 });
 
@@ -1048,5 +1071,298 @@ describe('reenvioNfeIncerto — may the request have enqueued?', () => {
     expect(MENSAGEM_REENVIO_NFE_AMAZON_AGUARDE).toBe(AGUARDE);
     expect(AGUARDE).not.toMatch(TENTE_DE_NOVO);
     expect(AGUARDE).not.toMatch(/\d/);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/*                     The two listing links' copy (step 9)                  */
+/* ------------------------------------------------------------------------ */
+
+/** What every unknown outcome of a link appends — transcribed, never read off the module. */
+const INCERTO =
+  'O vínculo pode ter sido feito. Tente de novo com o mesmo produto: repetir é seguro, nada é ' +
+  'vinculado duas vezes. Se o erro continuar, avise o suporte.';
+
+/** Every code of the link routes, its status, and the next step its sentence names. */
+const CODIGOS_VINCULO: ReadonlyArray<readonly [string, number, string]> = [
+  ['AMAZON_VINCULO_CORPO_INVALIDO', 400, 'sem espaços nas pontas'],
+  ['AMAZON_VINCULO_NAO_ENCONTRADO', 404, 'Recarregue a página e escolha de novo'],
+  ['AMAZON_VINCULO_RECUSADO', 409, 'Confira o anúncio na Seller Central e o produto escolhido'],
+  ['AMAZON_VINCULO_CONFIRMAR_PACOTE', 409, 'escolha o kit que representa o pacote'],
+  ['AMAZON_VINCULO_AMAZON_INDISPONIVEL', 503, 'Tente de novo em instantes'],
+  [
+    'AMAZON_VINCULO_CONTA_INDISPONIVEL',
+    503,
+    'Confira a conexão da conta em Canais de venda › Amazon',
+  ],
+];
+
+/** Every refusal motivo, and a part of its sentence that no other one has. */
+const MOTIVOS_RECUSA_VINCULO: ReadonlyArray<readonly [string, string]> = [
+  ['ja-vinculado', 'desvincule-o na aba Amazon daquele produto e vincule de novo'],
+  ['vinculo-ambiguo', 'Se não encontrar os dois vínculos, avise o suporte'],
+  ['unidade-com-variacoes', 'Escolha a variação que corresponde a este anúncio'],
+  ['nao-listado', 'Confira na Seller Central se o anúncio ainda existe'],
+  ['pai', 'Vincule o SKU de cada anúncio filho'],
+  ['afn', 'o ERP não controla o estoque dele'],
+  ['sku-ilegivel', 'Confira se ele está certo'],
+  [
+    'pedido-nao-amazon',
+    'de uma conta da Amazon; nada foi vinculado. Escolha o produto no próprio item',
+  ],
+  ['item-ja-vinculado', 'não precisa ser vinculado de novo. Recarregue o pedido'],
+  [
+    'item-sem-sku',
+    'não há anúncio para vincular; nada foi vinculado. Escolha o produto no próprio item',
+  ],
+];
+
+/** Every not-found motivo, and the next step its sentence names. */
+const MOTIVOS_NAO_ENCONTRADO_VINCULO: ReadonlyArray<readonly [string, string]> = [
+  ['conta', 'Confira a conta em Canais de venda › Amazon'],
+  ['produto', 'Escolha outro produto'],
+  ['pedido', 'Volte à lista de pedidos'],
+  ['item', 'Recarregue o pedido'],
+];
+
+const FRASE_DO_BACKEND_VINCULO = 'Frase do backend sobre o vínculo; nada foi vinculado.';
+
+function erroVinculo(status: number, codigo: string | null, motivo: string | null = null) {
+  return new AmazonBackendError(FRASE_DO_BACKEND_VINCULO, status, codigo, [], motivo);
+}
+
+describe('the link routes — every code and motivo, pinned', () => {
+  it('the three maps cover the contract exactly — nothing missing, nothing invented', () => {
+    const codigos = CODIGOS_VINCULO.map(([codigo]) => codigo).sort();
+    expect(Object.values(CODIGO_ERRO_VINCULO_AMAZON).sort()).toEqual(codigos);
+    expect(Object.keys(MENSAGENS_CODIGO_ERRO_VINCULO_AMAZON).sort()).toEqual(codigos);
+    const recusas = MOTIVOS_RECUSA_VINCULO.map(([motivo]) => motivo).sort();
+    expect([...motivoRecusaVinculoAmazonSchema.options].sort()).toEqual(recusas);
+    expect(Object.keys(MENSAGENS_MOTIVO_RECUSA_VINCULO_AMAZON).sort()).toEqual(recusas);
+    const ausencias = MOTIVOS_NAO_ENCONTRADO_VINCULO.map(([motivo]) => motivo).sort();
+    expect([...motivoNaoEncontradoVinculoAmazonSchema.options].sort()).toEqual(ausencias);
+    expect(Object.keys(MENSAGENS_MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON).sort()).toEqual(ausencias);
+  });
+
+  it.each(CODIGOS_VINCULO)(
+    '%s (HTTP %i) says nothing was linked, and what to do',
+    (c, s, passo) => {
+      const copia = mensagemErroVinculoAmazon(erroVinculo(s, c));
+      expect(copia).toBe(porChave(MENSAGENS_CODIGO_ERRO_VINCULO_AMAZON, c));
+      expect(copia).toContain('nada foi vinculado');
+      expect(copia).toContain(passo);
+    },
+  );
+
+  it.each(MOTIVOS_RECUSA_VINCULO)('409 %s: nothing was linked, and its way out', (m, passo) => {
+    const copia = mensagemErroVinculoAmazon(erroVinculo(409, 'AMAZON_VINCULO_RECUSADO', m));
+    expect(copia).toBe(porChave(MENSAGENS_MOTIVO_RECUSA_VINCULO_AMAZON, m));
+    // ⭐ The one exception: the repeat of an uncertain request that did link gets this answer.
+    expect(copia.includes('nada foi vinculado')).toBe(
+      m !== MOTIVO_RECUSA_VINCULO_AMAZON.itemJaVinculado,
+    );
+    expect(copia).toContain(passo);
+  });
+
+  it.each(MOTIVOS_NAO_ENCONTRADO_VINCULO)('404 %s: its own sentence', (m, passo) => {
+    const copia = mensagemErroVinculoAmazon(erroVinculo(404, 'AMAZON_VINCULO_NAO_ENCONTRADO', m));
+    expect(copia).toBe(porChave(MENSAGENS_MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON, m));
+    expect(copia).toContain('nada foi vinculado');
+    expect(copia).toContain(passo);
+  });
+
+  it('no sentence repeats another, and none shows a raw slug or code', () => {
+    const frases = [
+      ...Object.entries(MENSAGENS_CODIGO_ERRO_VINCULO_AMAZON),
+      ...Object.entries(MENSAGENS_MOTIVO_RECUSA_VINCULO_AMAZON),
+      ...Object.entries(MENSAGENS_MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON),
+    ];
+    expect(new Set(frases.map(([, frase]) => frase)).size).toBe(6 + 10 + 4);
+    for (const [chave, frase] of frases) {
+      if (/[-_]/.test(chave)) expect(frase).not.toContain(chave);
+    }
+  });
+
+  it("a motivo this build does not know shows the backend's own sentence, under either code", () => {
+    for (const [status, codigo] of [
+      [409, 'AMAZON_VINCULO_RECUSADO'],
+      [404, 'AMAZON_VINCULO_NAO_ENCONTRADO'],
+    ] as const) {
+      expect(mensagemErroVinculoAmazon(erroVinculo(status, codigo, 'motivo-novo'))).toBe(
+        FRASE_DO_BACKEND_VINCULO,
+      );
+    }
+    // NEAR MISS: a motivo of the OTHER set is unknown here.
+    expect(mensagemErroVinculoAmazon(erroVinculo(409, 'AMAZON_VINCULO_RECUSADO', 'conta'))).toBe(
+      FRASE_DO_BACKEND_VINCULO,
+    );
+  });
+
+  it('NEAR MISS — the motivo of a 503 is for the log: the code decides the copy', () => {
+    expect(
+      mensagemErroVinculoAmazon(
+        erroVinculo(503, 'AMAZON_VINCULO_CONTA_INDISPONIVEL', 'conta-nao-conectada'),
+      ),
+    ).toBe(porChave(MENSAGENS_CODIGO_ERRO_VINCULO_AMAZON, 'AMAZON_VINCULO_CONTA_INDISPONIVEL'));
+  });
+
+  it('ehCodigoErroVinculoAmazon NEAR MISS: the switch code, another route code, inherited keys, null', () => {
+    expect(ehCodigoErroVinculoAmazon('AMAZON_VINCULO_RECUSADO')).toBe(true);
+    for (const codigo of [
+      'AMAZON_CHAMADAS_DESLIGADAS',
+      'AMAZON_CORPO_INVALIDO',
+      'toString',
+      null,
+    ]) {
+      expect(ehCodigoErroVinculoAmazon(codigo)).toBe(false);
+    }
+  });
+});
+
+describe('the link routes — the other answers', () => {
+  it('⭐ the codeless 403 names produtos AND the second permission of each route', () => {
+    const copia = mensagemHttpVinculoAmazon(403);
+    expect(copia).toBe(
+      'Você não tem permissão para vincular anúncios da Amazon (requer a permissão de escrita de ' +
+        'produtos e também a de escrita de integrações, na tela da conta, ou de pedidos, no item ' +
+        'do pedido).',
+    );
+    expect(copia).not.toBe(mensagemHttpAmazon(403));
+    expect(copia).not.toBe(mensagemHttpEnvioNfeAmazon(403));
+  });
+
+  it('the switch is off: nothing was linked, and the link waits for the integration', () => {
+    const copia = mensagemErroVinculoAmazon(erroVinculo(503, 'AMAZON_CHAMADAS_DESLIGADAS'));
+    expect(copia).toBe(
+      'A integração com a Amazon fica desligada até a virada: até a migração para este sistema ' +
+        '(ou por configuração do backend), nenhuma chamada à Amazon é feita. Nada foi enviado à ' +
+        'Amazon nem salvo. Se a migração já ocorreu, avise o suporte. Nada foi vinculado: faça o ' +
+        'vínculo quando a integração estiver ligada.',
+    );
+  });
+
+  it("verifyCaller's families: auth/… is the session copy, app/… the deploy copy", () => {
+    expect(mensagemErroVinculoAmazon(erroVinculo(401, 'auth/id-token-expired'))).toContain(
+      'entre de novo',
+    );
+    expect(mensagemHttpVinculoAmazon(401)).toBe(mensagemHttpAmazon(401));
+    expect(mensagemErroVinculoAmazon(erroVinculo(500, 'app/invalid-credential'))).toContain(
+      'deploy',
+    );
+  });
+
+  it('a codeless 404 names the link route; NEAR MISS: a codeless 501 or 418 does not', () => {
+    expect(mensagemHttpVinculoAmazon(404)).toContain('não respondeu pela rota de vínculo');
+    for (const status of [418, 501]) {
+      expect(mensagemHttpVinculoAmazon(status)).toBe(
+        `Falha na comunicação com o backend da Amazon (HTTP ${String(status)}); nada foi ` +
+          'vinculado. Recarregue a página e, se continuar, avise o suporte.',
+      );
+    }
+  });
+});
+
+describe('vinculoAmazonIncerto — may the link have been made?', () => {
+  const INCERTOS = [
+    ['an unreadable 2xx', new AmazonRespostaInvalidaError('frase do cliente', 200, [])],
+    ['a codeless 500', erroVinculo(500, null)],
+    ['a codeless 503', erroVinculo(503, null)],
+    ['a codeless 504', erroVinculo(504, null)],
+    ['a coded 500 this build does not know', erroVinculo(500, 'AMAZON_X_NOVO')],
+  ] as const;
+  const RECUSADOS = [
+    ...CODIGOS_VINCULO.map(([codigo, status]) => [codigo, erroVinculo(status, codigo)] as const),
+    ['the switch code', erroVinculo(503, 'AMAZON_CHAMADAS_DESLIGADAS')],
+    ['a coded 401 auth/…', erroVinculo(401, 'auth/id-token-expired')],
+    ['a coded 500 app/…', erroVinculo(500, 'app/invalid-credential')],
+    ['a codeless 403', erroVinculo(403, null)],
+    ['a codeless 501', erroVinculo(501, null)],
+    ['a coded 499 this build does not know', erroVinculo(499, 'AMAZON_X_NOVO')],
+  ] as const;
+
+  it.each(INCERTOS)('⭐ %s ⇒ unknown, and the copy says that repeating is safe', (_n, err) => {
+    expect(vinculoAmazonIncerto(err)).toBe(true);
+    expect(mensagemErroVinculoAmazon(err)).toMatch(/\. O vínculo pode ter sido feito\. /);
+    expect(mensagemErroVinculoAmazon(err).endsWith(INCERTO)).toBe(true);
+  });
+
+  it.each(RECUSADOS)('NEAR MISS — %s ⇒ nothing was linked', (_n, err) => {
+    expect(vinculoAmazonIncerto(err)).toBe(false);
+    expect(mensagemErroVinculoAmazon(err)).not.toContain('pode ter sido feito');
+  });
+
+  it("an unknown code below 500 is exactly the backend's sentence; an unreadable 2xx never the client's", () => {
+    expect(mensagemErroVinculoAmazon(erroVinculo(499, 'AMAZON_X_NOVO'))).toBe(
+      FRASE_DO_BACKEND_VINCULO,
+    );
+    expect(
+      mensagemErroVinculoAmazon(new AmazonRespostaInvalidaError('frase do cliente', 200, [])),
+    ).not.toContain('frase do cliente');
+  });
+
+  it("⭐ the advice is the OPPOSITE of the NF-e re-drive's: never its wait sentence", () => {
+    expect(MENSAGEM_VINCULO_AMAZON_INCERTO).toBe(INCERTO);
+    expect(INCERTO).toMatch(TENTE_DE_NOVO);
+    for (const [, err] of [...INCERTOS, ...RECUSADOS]) {
+      expect(mensagemErroVinculoAmazon(err)).not.toContain(AGUARDE);
+    }
+  });
+});
+
+describe('desfechoDaFalhaDoVinculoAmazon — one function over unknown for both screens', () => {
+  it('a backend error keeps the verdict and the copy of the two functions above', () => {
+    for (const err of [
+      erroVinculo(409, 'AMAZON_VINCULO_RECUSADO', 'afn'),
+      erroVinculo(500, null),
+    ]) {
+      expect(desfechoDaFalhaDoVinculoAmazon(err)).toStrictEqual({
+        incerto: vinculoAmazonIncerto(err),
+        mensagem: mensagemErroVinculoAmazon(err),
+      });
+    }
+  });
+
+  it('⭐ our deadline and the network are unknown too, each with its own sentence', () => {
+    expect(desfechoDaFalhaDoVinculoAmazon(new AmazonTempoEsgotadoError())).toStrictEqual({
+      incerto: true,
+      mensagem: `O backend da Amazon não respondeu a tempo. ${INCERTO}`,
+    });
+    expect(desfechoDaFalhaDoVinculoAmazon(new AmazonRedeError())).toStrictEqual({
+      incerto: true,
+      mensagem: `A conexão com o backend da Amazon falhou antes da resposta. ${INCERTO}`,
+    });
+  });
+
+  it.each([
+    ['a FirebaseError-like error', new Error('auth/network-request-failed')],
+    ['an abort', new DOMException('x', 'AbortError')],
+    ['a TypeError', new TypeError('bug')],
+    ['a string', 'x'],
+    ['undefined', undefined],
+  ])('NEAR MISS — %s stays with the caller (null)', (_n, err) => {
+    expect(desfechoDaFalhaDoVinculoAmazon(err)).toBeNull();
+  });
+
+  it('the session sentence for a token failure says that nothing was linked', () => {
+    expect(MENSAGEM_VINCULO_AMAZON_SESSAO).toContain('nada foi vinculado');
+  });
+});
+
+describe('produtoJaVinculadoAmazon — the produto "use the linked one" posts again', () => {
+  const recusa = (codigo: string, motivo: string | null, produtoId: string | null) =>
+    produtoJaVinculadoAmazon(new AmazonBackendError('x', 409, codigo, [], motivo, null, produtoId));
+  const { RECUSADO, NAO_ENCONTRADO } = CODIGO_ERRO_VINCULO_AMAZON;
+  const { jaVinculado, vinculoAmbiguo } = MOTIVO_RECUSA_VINCULO_AMAZON;
+
+  it('the id of a 409 ja-vinculado', () => {
+    expect(recusa(RECUSADO, jaVinculado, 'prod-dono')).toBe('prod-dono');
+  });
+
+  it('NEAR MISS — another motivo, another code, no id, or an unusable id ⇒ null', () => {
+    expect(recusa(RECUSADO, vinculoAmbiguo, 'prod-dono')).toBeNull();
+    expect(recusa(NAO_ENCONTRADO, jaVinculado, 'prod-dono')).toBeNull();
+    expect(recusa(RECUSADO, jaVinculado, null)).toBeNull();
+    expect(recusa(RECUSADO, jaVinculado, '')).toBeNull();
+    expect(recusa(RECUSADO, jaVinculado, 'a/b')).toBeNull();
   });
 });

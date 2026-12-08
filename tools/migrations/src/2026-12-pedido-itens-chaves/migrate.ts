@@ -1,8 +1,8 @@
 import { FieldPath, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
-import { caminharComEscritas, type EstadoCaminhada, type PaginaPlanejada } from '../caminhada';
+import { Andamento, caminharEscrevendo, type PaginaPlanejada } from '../caminhada';
 import {
+  escritasDe,
   isMainModule,
-  MigrationArgError,
   type MigrationContext,
   type MigrationSummary,
   runMigration,
@@ -53,118 +53,20 @@ import { CAMPOS_PLANO, planejarPedido, type Aviso, type Contagem } from './trans
  * functions deploy — see the runbook.
  */
 
-const PAGE_SIZE = 300;
-
 /**
- * Guarded writes in flight, across all pages, when `--escritas` is not passed.
- *
- * Throughput ≈ escritas ÷ write latency. Measured from a laptop the latency is
- * ≈0.21–0.30 s, so 96 gives ≈320–460 writes/s: under Firestore's 500 ops/s
- * starting rate for a key range that has not been split for load (its 500/50/5
- * ramp guidance), which is what a key-ordered walk of a freshly imported
- * collection writes into. From a machine CLOSER to the region the same 96 means
- * a higher rate — watch the progress line's writes/s and p95.
+ * Pedidos per read page. A key walk is latency-bound, about 400 ms a page whatever its
+ * size: `medir:pedidos` read a 30,000-pedido slice in about 47 s with pages of 300 and in
+ * 12.6 s with pages of 1000, which comes to about 4.5 min against 72 s for the whole
+ * collection (`migracacao-teste`, 2026-12-03, `medir-caminhadas-pedidos.README.md`). The
+ * rows read, and so the cost, are the same.
+ * `--apply` is bound by its writes, not its reads (runbook), so the bigger page shortens
+ * the dry run and `--report-only`. A hard kill can leave up to `PAGINAS_ABERTAS` pages
+ * (≈3,000 pedidos) written but unlogged.
  */
-export const ESCRITAS_PADRAO = 96;
-/** A ceiling, so a typo (`--escritas 960`) cannot stampede one key range. */
-const ESCRITAS_MAXIMA = 256;
+export const PAGE_SIZE = 1000;
 
-/**
- * Pages planned but not yet logged. Three keep a pool of ~100 fed while one page
- * drains and the next is read, and bound what a hard kill (Ctrl-C) can leave
- * unlogged to ~900 pedidos whose writes landed — re-running plans nothing for
- * them, and the export is the backup.
- */
-const PAGINAS_ABERTAS = 3;
-
-/** A progress line every this many pages (≈6,000 pedidos). */
-const PAGINAS_POR_PROGRESSO = 20;
-
-/* -------------------------------------------------------------------------- */
-/*                         This script's own CLI flag                         */
-/* -------------------------------------------------------------------------- */
-
-function lerEscritas(bruto: string | undefined): number {
-  if (bruto === undefined || bruto.startsWith('--')) {
-    throw new MigrationArgError('--escritas requires a value.');
-  }
-  const n = /^\d+$/.test(bruto) ? Number(bruto) : Number.NaN;
-  if (!Number.isInteger(n) || n < 1 || n > ESCRITAS_MAXIMA) {
-    throw new MigrationArgError(
-      `--escritas must be an integer between 1 and ${ESCRITAS_MAXIMA}, got "${bruto}".`,
-    );
-  }
-  return n;
-}
-
-/**
- * Strip `--escritas <n>` (guarded writes in flight) and hand the rest to the
- * shared contract, which still rejects every flag it does not know.
- */
-export function parseArgsDaCaminhada(argv: readonly string[]): {
-  escritas: number;
-  resto: string[];
-} {
-  const resto: string[] = [];
-  let escritas = ESCRITAS_PADRAO;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
-    if (arg === '--escritas') {
-      escritas = lerEscritas(argv[i + 1]);
-      i += 1;
-    } else if (arg.startsWith('--escritas=')) {
-      escritas = lerEscritas(arg.slice('--escritas='.length));
-    } else {
-      resto.push(arg);
-    }
-  }
-  return { escritas, resto };
-}
-
-/* -------------------------------------------------------------------------- */
-/*                                 Progress                                   */
-/* -------------------------------------------------------------------------- */
-
-/** One progress line's numbers — console only, never the JSONL. */
-export interface Progresso {
-  lidos: number;
-  escritos: number;
-  conflitos: number;
-  /** Writes landed per second since the previous line. */
-  escritasPorSegundo: number;
-  /** Write round trips since the previous line, in ms; `null` with none. */
-  latenciaP50: number | null;
-  latenciaP95: number | null;
-  /** Mean read time per page since the previous line, in ms. */
-  leituraPorPagina: number | null;
-  /** Writes queued for a slot. Near 0 → the reads are the limit, not the writes. */
-  fila: number;
-  decorridoMs: number;
-}
-
-const ms = (v: number | null) => (v === null ? '—' : `${Math.round(v)} ms`);
-
-function duracao(msTotal: number): string {
-  const s = Math.round(msTotal / 1000);
-  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
-}
-
-/** Exported for `migrate.test.ts`. */
-export function linhaDeProgresso(p: Progresso): string {
-  return (
-    `[pedido-itens-chaves] ${p.lidos} lidos · ${p.escritos} escritos · ${p.conflitos} conflitos · ` +
-    `${Math.round(p.escritasPorSegundo)} escritas/s · escrita p50 ${ms(p.latenciaP50)} ` +
-    `p95 ${ms(p.latenciaP95)} · leitura ${ms(p.leituraPorPagina)}/página · ` +
-    `fila ${p.fila} · ${duracao(p.decorridoMs)}`
-  );
-}
-
-/** Nearest-rank percentile; `null` for an empty sample. */
-function percentil(amostra: readonly number[], q: number): number | null {
-  if (amostra.length === 0) return null;
-  const ordenada = [...amostra].sort((a, b) => a - b);
-  return ordenada[Math.min(ordenada.length - 1, Math.ceil(q * ordenada.length) - 1)]!;
-}
+/** A progress line every this many pedidos, rounded to whole pages. */
+const PEDIDOS_POR_PROGRESSO = 6000;
 
 /* -------------------------------------------------------------------------- */
 /*                                   Walk                                     */
@@ -173,8 +75,7 @@ function percentil(amostra: readonly number[], q: number): number | null {
 /** Page `pedidos` by document key, fetching only {@link CAMPOS_PLANO}. */
 async function* paginasDePedidos(
   ctx: MigrationContext,
-  aoLer: (ms: number) => void,
-  agora: () => number,
+  tamanho: number,
 ): AsyncGenerator<QueryDocumentSnapshot[]> {
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
@@ -182,14 +83,12 @@ async function* paginasDePedidos(
       .collection('pedidos')
       .select(...CAMPOS_PLANO)
       .orderBy(FieldPath.documentId())
-      .limit(PAGE_SIZE);
+      .limit(tamanho);
     if (cursor) q = q.startAfter(cursor);
-    const t0 = agora();
     const snap = await q.get();
-    aoLer(agora() - t0);
     if (snap.empty) return;
     yield snap.docs;
-    if (snap.size < PAGE_SIZE) return;
+    if (snap.size < tamanho) return;
     cursor = snap.docs[snap.docs.length - 1];
   }
 }
@@ -215,8 +114,13 @@ type Registro =
     };
 
 export interface OpcoesDaCaminhada {
-  /** Guarded writes in flight across all pages ({@link ESCRITAS_PADRAO}). */
-  escritas: number;
+  /** Guarded writes in flight across all pages; default `escritasDe(ctx)` (`--escritas`). */
+  escritas?: number;
+  /**
+   * Pedidos per read page ({@link PAGE_SIZE}). The latency-model test passes 300,
+   * the page the measured 56-minute run used.
+   */
+  tamanhoDaPagina?: number;
   /** Clock for the progress lines, in ms. Tests pass a virtual one. */
   agora?: () => number;
   /** Where progress and summary lines go. */
@@ -226,9 +130,9 @@ export interface OpcoesDaCaminhada {
 // eslint-disable-next-line no-console -- operator-facing progress and summary
 const registrarNoConsole = (linha: string): void => console.log(linha);
 
-/** Build the body `runMigration` runs, for a given `--escritas`. */
+/** Build the body `runMigration` runs; tests pin the width, clock and sink. */
 export function criarRun(
-  opcoes: OpcoesDaCaminhada,
+  opcoes: OpcoesDaCaminhada = {},
 ): (ctx: MigrationContext) => Promise<MigrationSummary> {
   return (ctx) => executar(ctx, opcoes);
 }
@@ -237,15 +141,20 @@ async function executar(
   ctx: MigrationContext,
   opcoes: OpcoesDaCaminhada,
 ): Promise<MigrationSummary> {
-  const agora = opcoes.agora ?? (() => performance.now());
   const registrar = opcoes.registrar ?? registrarNoConsole;
-  const inicio = agora();
+  const escritasEmVoo = opcoes.escritas ?? escritasDe(ctx);
+  const tamanho = opcoes.tamanhoDaPagina ?? PAGE_SIZE;
+  // `lidos`, `escritos` and `conflitos` are this pass's docsScanned, docsChanged
+  // and lost races — the meter's counters ARE the summary's.
+  const andamento = new Andamento({
+    rotulo: 'pedido-itens-chaves',
+    registrar,
+    paginasPorLinha: Math.max(1, Math.round(PEDIDOS_POR_PROGRESSO / tamanho)),
+    ...(opcoes.agora ? { agora: opcoes.agora } : {}),
+  });
 
-  let docsScanned = 0;
-  let docsChanged = 0;
   let pedidosComPatch = 0;
   let pedidosComChavePath = 0;
-  let conflitos = 0;
   let avisos = 0;
   const total: Contagem = {
     chavesNormalizadas: 0,
@@ -254,21 +163,12 @@ async function executar(
     produtoUidNormalizados: 0,
   };
 
-  // Progress since the previous line.
-  let intervalo = {
-    desde: inicio,
-    escritos: 0,
-    latencias: [] as number[],
-    leituraMs: 0,
-    leituras: 0,
-  };
-
   const planejar = (docs: QueryDocumentSnapshot[]): PaginaPlanejada<UpdateGuardado, boolean> => {
     const registros: Registro[] = [];
     const escritas: UpdateGuardado[] = [];
 
     for (const doc of docs) {
-      docsScanned += 1;
+      andamento.lidos += 1;
       const data = doc.data();
       const plano = planejarPedido(data);
       somar(total, plano.contagem);
@@ -306,7 +206,7 @@ async function executar(
           const resultado = resultados[r.item];
           if (resultado?.status !== 'fulfilled') continue;
           if (!resultado.value) {
-            conflitos += 1;
+            andamento.conflitos += 1;
             ctx.sink.skip(
               r.path,
               r.campos.map((c) => c.campo).join(','),
@@ -316,8 +216,7 @@ async function executar(
             continue;
           }
           for (const c of r.campos) ctx.sink.change(r.path, c.campo, c.de, c.para);
-          docsChanged += 1;
-          intervalo.escritos += 1;
+          andamento.escritos += 1;
         }
       },
     };
@@ -325,50 +224,16 @@ async function executar(
 
   // Rule 7 tier 1, per document: `updateGuarded` asserts the snapshot's
   // `updateTime` and resolves `false` on a lost race — never an overwrite.
-  const escrever = async (item: UpdateGuardado): Promise<boolean> => {
-    const t0 = agora();
-    const aplicado = await ctx.writer.updateGuarded(item.ref, item.data, item.lastUpdateTime);
-    if (ctx.apply) intervalo.latencias.push(agora() - t0);
-    return aplicado;
-  };
-
-  const observar = (estado: EstadoCaminhada): void => {
-    if (estado.paginasEmitidas % PAGINAS_POR_PROGRESSO !== 0) return;
-    const t = agora();
-    const segundos = (t - intervalo.desde) / 1000;
-    registrar(
-      linhaDeProgresso({
-        lidos: docsScanned,
-        escritos: docsChanged,
-        conflitos,
-        escritasPorSegundo: segundos > 0 ? intervalo.escritos / segundos : 0,
-        latenciaP50: percentil(intervalo.latencias, 0.5),
-        latenciaP95: percentil(intervalo.latencias, 0.95),
-        leituraPorPagina: intervalo.leituras > 0 ? intervalo.leituraMs / intervalo.leituras : null,
-        fila: estado.escritasAguardando,
-        decorridoMs: t - inicio,
-      }),
-    );
-    intervalo = { desde: t, escritos: 0, latencias: [], leituraMs: 0, leituras: 0 };
-  };
-
-  const aoLer = (msLeitura: number): void => {
-    intervalo.leituraMs += msLeitura;
-    intervalo.leituras += 1;
-  };
-
-  const { primeiraFalha } = await caminharComEscritas(
-    paginasDePedidos(ctx, aoLer, agora),
+  // Every planned page is logged, in walk order, before a fault is rethrown,
+  // so the JSONL records every write that did land.
+  await caminharEscrevendo(
+    paginasDePedidos(ctx, tamanho),
     planejar,
-    escrever,
-    { escritasEmVoo: opcoes.escritas, paginasAbertas: PAGINAS_ABERTAS },
-    observar,
+    (item: UpdateGuardado) => ctx.writer.updateGuarded(item.ref, item.data, item.lastUpdateTime),
+    { escritas: escritasEmVoo, andamento, medirEscritas: ctx.apply, linhaFinal: false },
   );
-  // Every page that was planned is logged by now, in walk order; surface the
-  // fault only after that, so the JSONL records every write that did land.
-  if (primeiraFalha) throw primeiraFalha.reason;
 
-  const decorrido = agora() - inicio;
+  const { lidos: docsScanned, escritos: docsChanged, conflitos } = andamento;
   registrar(
     [
       `[pedido-itens-chaves] ${docsScanned} pedido(s) lidos; ${pedidosComPatch} precisam de escrita` +
@@ -378,10 +243,7 @@ async function executar(
       `  produtoUid preenchidos:     ${total.produtoUidPreenchidos}`,
       `  produtoUid normalizados:    ${total.produtoUidNormalizados}`,
       `  avisos (não alterados):     ${avisos}${ctx.reportOnly ? '' : ' — procure "skip" no JSONL'}`,
-      `  tempo da caminhada:         ${duracao(decorrido)}` +
-        (ctx.apply && decorrido > 0
-          ? ` (${Math.round(docsChanged / (decorrido / 1000))} escritas/s, ${opcoes.escritas} em voo)`
-          : ''),
+      `  tempo da caminhada:         ${andamento.tempo(escritasEmVoo, ctx.apply)}`,
       ...(conflitos > 0
         ? [
             `  ⚠️ ${conflitos} pedido(s) alterados por outro escritor entre a leitura e a escrita —` +
@@ -395,19 +257,15 @@ async function executar(
 }
 
 /** The default body — `migrate.test.ts` imports it. */
-export const run = criarRun({ escritas: ESCRITAS_PADRAO });
+export const run = criarRun();
 
 // ⚠️ `isMainModule`, never an `argv[1].endsWith('migrate.ts')` test (`runner.ts`).
 if (isMainModule(import.meta.url)) {
-  Promise.resolve()
-    .then(() => {
-      const { escritas, resto } = parseArgsDaCaminhada(process.argv.slice(2));
-      return runMigration('pedido-itens-chaves', criarRun({ escritas }), resto, {
-        reportOnly: true,
-      });
-    })
-    .catch((err: unknown) => {
-      console.error(err);
-      process.exitCode = 1;
-    });
+  runMigration('pedido-itens-chaves', run, process.argv.slice(2), {
+    reportOnly: true,
+    escritas: true,
+  }).catch((err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }

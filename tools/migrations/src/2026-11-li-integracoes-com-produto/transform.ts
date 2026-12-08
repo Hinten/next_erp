@@ -21,16 +21,19 @@ import {
  * The array is the pre-filter the Mercado Livre and Shopee stock and price sweeps
  * open with (`paiId == null AND integracoesComProduto array-contains <conta>`),
  * so for those channels a conta missing from it is a produto that conta's sweeps
- * never visit: a silent stock and price outage. Loja Integrada's stock sync
- * (master plan step 12) reads the links instead; its only reader of the array is
- * the manual stock push, which skips such a produto silently (a selected produto
- * answers `sem-vinculo` or gets no Loja Integrada row, as the web picks the contas
- * to call from the selection's arrays; a child of a selected root is left out of
- * the root's expansion, which filters on the array too); any later flow that
- * pre-filters on the array would miss it the same way. The link triggers keep it
- * in step with the link docs, but a Firestore import fires no triggers for any
- * channel, so after the production data moves nothing derives it on arrival.
- * This census finds the gaps; the `--apply` leg adds the Loja Integrada ones.
+ * never visit: a silent stock and price outage. Loja Integrada's stock trigger
+ * and nightly reconcile read the links instead; its readers of the array are the
+ * two manual pushes (stock and, since master plan step 13, price) and the price
+ * trigger. A push skips such a produto silently (a selected produto answers
+ * `sem-vinculo` or gets no Loja Integrada row, as the web picks the contas to call
+ * from the selection's arrays; a child of a selected root is left out of the
+ * root's expansion, which filters on the array too). The price trigger skips its
+ * price events silently: the nightly later sends a raise but never lowers a
+ * price, so a drop stays unsent until an operator runs the conta's price update
+ * with lowering allowed. The link triggers keep the array in step with the link
+ * docs, but a Firestore import fires no triggers for any channel, so after the
+ * production data moves nothing derives it on arrival. This census finds the
+ * gaps; the `--apply` leg adds the Loja Integrada ones.
  *
  * ## The rule, and where each half comes from
  *
@@ -547,7 +550,8 @@ export function censar(entrada: EntradaDoCenso): ResultadoDoCenso {
         });
       }
 
-      // The manual stock push expands a family only through a root whose array names the conta.
+      // A manual push (stock or price) expands a family only through a root whose array names the
+      // conta.
       if (
         raiz !== null &&
         !(entrada.produtos.get(raiz)?.existe === true && contasLiDoProduto.get(raiz)?.has(contaId))

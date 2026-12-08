@@ -66,6 +66,8 @@ function bundleWith(
 ): PedidoBundle {
   return {
     pedidoId: 'PED-TEST',
+    integracaoPath: 'integracao/I-1',
+    integracao: null,
     operacao,
     pedido,
     cliente: CLIENTE_PF,
@@ -251,6 +253,7 @@ function fullBundle(opts: {
     cliente: {},
     enderecoDest: { estado: 'SP' },
     entrega: { tipo: 'enderecoFiscal' },
+    integracaoPath: 'integracao/I-1',
     integracao: null,
     integracaoTipo: opts.integracaoTipo,
     frete: opts.frete ?? null,

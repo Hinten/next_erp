@@ -11,7 +11,7 @@ import { defineAdminCollection } from '../defineAdminCollection';
  * Admin handles of the Loja Integrada price sync (master plan step 13, PR 13-a): the per-conta
  * root `sincPrecoLojaIntegrada/{integracaoId}` (the by-id store read's cursor, the last run, one
  * run's own state and the non-convergence memory) and its `snapshot` subcollection — the 32
- * buckets and the parents unit's `paisErp` document. The sibling of
+ * buckets, and the RESERVED `paisErp` document, which nothing reads or writes. The sibling of
  * `sincEstoqueLojaIntegradaCollection.ts`.
  *
  * The price slot `reconcileEstoqueLojaIntegrada/slot-preco` has NO handle of its own: it is a
@@ -54,7 +54,7 @@ export const snapshotPrecoLiCollection = defineAdminCollection({
 });
 
 /**
- * `snapshot/paisErp` — the parents unit's document, beside the 32 buckets in the SAME
+ * `snapshot/paisErp` — RESERVED (nothing reads or writes it), beside the 32 buckets in the SAME
  * subcollection, so this handle and {@link snapshotPrecoLiCollection} share a path: pick the
  * handle by the doc id (`ID_PAIS_ERP_SNAPSHOT_PRECO_LI` here, a bucket id there), never by listing.
  */

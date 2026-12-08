@@ -337,7 +337,7 @@ describe('the stock route — what ANY holder of a write client can send', () =>
     ['trailing junk on the id', '/v1/produto_estoque/1001x'],
     ['a fractional id', '/v1/produto_estoque/1001.0'],
     ['a path that only ENDS like the route', '/v1/pedido/1/v1/produto_estoque/1001'],
-    ['the produto resource', '/v1/produto/1001'],
+    ['another resource', '/v1/marca/1'],
     ['the price LIST', '/v1/produto_preco'],
   ])(
     '%s → LiConfigError("rota-nao-permitida"); nothing fetched, no credential read',

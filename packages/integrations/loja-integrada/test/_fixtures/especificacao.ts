@@ -41,8 +41,9 @@
  *  - `produtoFiltroSkuExemplo`, `produtoFiltroDataExemplo` — the same
  *    operation's two other examples (a `sku` filter, a date filter): one parent
  *    whose `grades` is `[]` although it names children, and two children whose
- *    `seo` is `/api/v1/seo/None` (sic). This package never SENDS either filter;
- *    the bodies are kept for their row shapes.
+ *    `seo` is `/api/v1/seo/None` (sic). The product import sends neither
+ *    filter, and nothing sends the date one; the SKU search
+ *    (`produtosPublicacao.ts`) does send `sku`.
  *  - `produtoDetalheExemplo` — the `GET /v1/produto/{produto_id}` 200 example
  *    (a simple product): its `peso` a decimal STRING, its dimensions integers,
  *    its price and stock keys (`preco_*`, `estoque_*`), and two images, the
@@ -96,6 +97,19 @@
  *    relations — a row's own `id` differs from both URIs' ids, the set's
  *    `produto` ids (external) differ from its `resource_uri` ids, and the echo
  *    names the same product as the single resource.
+ *  - `produtoPaiPostCorpoExemplo`, `produtoFilhoPostCorpoExemplo` — the
+ *    `POST /v1/produto` request examples of a parent and of a child. Both carry
+ *    `id_externo: null` and `ativo: true`, and the parent's category and brand
+ *    URIs end in a slash: a create of this package sends none of it.
+ *  - `produtoPaiCriadoExemplo` — that operation's 201 example of the parent: its
+ *    `peso` comes back as TEXT, the whole binary expansion of the 0.45 sent.
+ *  - `imagemPostCorpoExemplo`, `imagemCriadaExemplo` — the
+ *    `POST /v1/produto_imagem` request and 201 examples: the photo's own `id`
+ *    differs from its `imagem_id`, and `posicao` comes back as TEXT.
+ *
+ *    In these five, the flags, the weight, the sizes, the codes and the URI
+ *    forms are the document's own. The ids, SKUs, names, slugs, descriptions,
+ *    URLs and the CDN path are invented, keeping the document's relations.
  *
  * ⚠️ Everything under "Synthetic" is INVENTED: the document shows no 401, 403,
  * 429 or 5xx body at all. They exist to drive the classifier through the shapes
@@ -1029,6 +1043,101 @@ export const produtoFilhoCriadoExemplo = {
   url_video_youtube: null,
   usado: false,
   variacoes: ['/api/v1/grade/8945/variacao/37078', '/api/v1/grade/8950/variacao/38417'],
+} as const;
+
+export const produtoPaiPostCorpoExemplo = {
+  id_externo: null,
+  sku: 'SKU-PAI-EXEMPLO',
+  mpn: null,
+  ncm: null,
+  nome: 'Produto Exemplo 22',
+  apelido: 'produto-exemplo-22',
+  descricao_completa: '<strong>Descrição do Produto Exemplo 22</strong>',
+  ativo: true,
+  destaque: false,
+  peso: 0.45,
+  altura: 2,
+  largura: 12,
+  profundidade: 6,
+  tipo: 'atributo',
+  usado: false,
+  grades: ['/api/v1/grades/3101', '/api/v1/grades/3102'],
+  categorias: ['/api/v1/categoria/4101/'],
+  marca: '/api/v1/marca/4201/',
+  removido: false,
+} as const;
+
+export const produtoPaiCriadoExemplo = {
+  altura: 2,
+  apelido: 'produto-exemplo-22',
+  ativo: true,
+  bloqueado: false,
+  categorias: ['/api/v1/categoria/4101'],
+  data_criacao: '2022-10-24T15:29:22.019811',
+  data_modificacao: '2022-10-24T15:29:22.019823',
+  descricao_completa: '<strong>Descrição do Produto Exemplo 22</strong>',
+  destaque: false,
+  filhos: [],
+  grades: ['/api/v1/grades/3101', '/api/v1/grades/3102'],
+  gtin: null,
+  id: 2301,
+  id_externo: null,
+  imagem_principal: null,
+  imagens: [],
+  largura: 12,
+  marca: '/api/v1/marca/4201',
+  mpn: null,
+  ncm: null,
+  nome: 'Produto Exemplo 22',
+  pai: null,
+  peso: '0.450000000000000011102230246251565404236316680908203125',
+  profundidade: 6,
+  removido: false,
+  resource_uri: '/api/v1/produto/2301',
+  seo: '/api/v1/seo/9301',
+  sku: 'SKU-PAI-EXEMPLO',
+  tipo: 'atributo',
+  url: 'https://loja.example/produto/produto-exemplo-22.html',
+  url_video_youtube: null,
+  usado: false,
+  variacoes: [],
+} as const;
+
+export const produtoFilhoPostCorpoExemplo = {
+  id_externo: null,
+  sku: 'SKU-FILHO-EXEMPLO',
+  mpn: null,
+  ncm: null,
+  nome: 'Produto Exemplo 23',
+  ativo: true,
+  peso: 0.45,
+  altura: 2,
+  largura: 12,
+  profundidade: 6,
+  pai: '/api/v1/produto/2301',
+  tipo: 'atributo_opcao',
+  variacoes: ['/api/v1/grade/3101/variacao/3201', '/api/v1/grade/3102/variacao/3301'],
+} as const;
+
+export const imagemPostCorpoExemplo = {
+  imagem_url: 'https://fotos.invalid/imagem-exemplo-3.jpg',
+  produto: '/api/v1/produto/2301',
+  principal: true,
+  posicao: 0,
+  mime: 'image/jpeg',
+} as const;
+
+export const imagemCriadaExemplo = {
+  caminho: '1000/1000001/produto/imagem-exemplo-3.jpg',
+  id: 5101,
+  id_anymarket: null,
+  imagem_id: 5201,
+  imagem_url: 'https://fotos.invalid/imagem-exemplo-3.jpg',
+  mime: 'image/jpeg',
+  posicao: '0',
+  principal: true,
+  produto: '/api/v1/produto/2301',
+  resource_uri: '/api/v1/produto_imagem/5101',
 } as const;
 
 export const estoquePaginaExemplo = {

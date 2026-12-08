@@ -36,6 +36,9 @@ o corpus: a auditoria e o ensaio com a importação real ainda precisam ocorrer.
   `whatsappIdentidadeId` registra a identidade remetente de cada inbound na conversa
   original; mensagens de saída recebem null. Recibos de leitura respeitam essa origem.
 - Campos desconhecidos, subcoleções arbitrárias e tipos Firestore são conservados.
+  Subcoleções desconhecidas são procuradas sob todo documento que muda de lugar
+  ou é excluído; as de um documento que fica onde está não são tocadas (ver
+  "O que o inventário cobre").
   Colisão desconhecida divergente bloqueia a operação. Referências exatas para
   conversas/mensagens movidas são reescritas, inclusive contexto e reação.
   Textos livres não sofrem substituição de substrings.
@@ -121,8 +124,18 @@ pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <
 
 # 7. (Opcional) Prova de idempotência: repetir o comando 5. Precisa reportar
 #    writes 0 e deletes 0 e registrar só `already-applied`. Repete o
-#    preflight inteiro, inclusive o caminhamento das conversas.
+#    preflight inteiro, inclusive o censo de subcoleções dos documentos movidos.
+
+# Opcional, FORA do congelamento: censo completo, uma listCollections por conversa
+# e por mensagem: cerca de 374 mil chamadas, 8 a 9 h no ritmo medido em 2026-12-08.
+pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --report-only --censo-completo
 ```
+
+Cada fase imprime uma linha no início, outra a cada 15 s (mesmo parada numa
+chamada lenta) e outra no fim, com documentos, tempo decorrido e documentos/s.
+O resumo dos passos 1 e 2 traz `seconds` (duração total), `moved` (documentos
+que mudam de lugar), `censused` (documentos com subcoleções listadas),
+`messagesOutsideChat` e `subcollections` (documentos achados fora de `mensagem`).
 
 `--verify` sem `--finalize` confere só os destinos; ele é o que serve entre os
 passos 4 e 5. Depois do passo 5, use sempre `--verify --finalize`: um passo 5
@@ -133,18 +146,24 @@ checkpoint.
 Usar o mesmo manifesto ao retomar uma execução interrompida. Fingerprints
 before/after permitem reconhecer operações já concluídas; precondições nativas
 impedem sobrescrever alterações concorrentes. O preflight confere todos os
-documentos originais e procura descendentes novos antes da primeira escrita.
+documentos originais e procura mensagens novas antes da primeira escrita.
+Subcoleções novas sob documentos movidos são procuradas imediatamente antes das
+exclusões: se houver uma, nada é excluído, mas as cópias já podem ter sido
+gravadas. Nesse caso **não gerar outro manifesto sobre as cópias**: mensagens sem
+`mid` seriam copiadas de novo como `migrado_…`. Descobrir quem escreveu depois do
+congelamento; então retirar o documento novo e retomar com o mesmo manifesto, ou
+restaurar a cópia importada e recomeçar do passo 2.
 O checkpoint vincula-se ao fingerprint do manifesto. O JSONL registra cada
 operação concluída ou pretendida. Manifesto contém dados pessoais: conservar
 em `out/`, fora do Git, com o mesmo acesso do backup da migração.
 
 **Execução em lote e em paralelo.** Leituras pontuais (preflight, verificação,
 decisão de cada escrita, leitura antes de excluir) usam `getAll` em lotes de
-300, com 8 lotes em voo. O caminhamento das conversas é em largura, com até 32
-listagens (`listCollections`/`listDocuments`) em voo. Nunca usa consulta de
+300, com 8 lotes em voo. As coleções e o grupo `mensagem` são lidos por chave, em
+páginas de 1000. O censo de subcoleções é em largura, com até 32 listagens
+(`listCollections`/`listDocuments`) em voo. Nunca usa consulta de
 todos os descendentes (a classe de `recursiveDelete`, que varre o banco inteiro
-no Enterprise, #2234). No preflight, um caminho já inventariado não é relido;
-só é expandido. Escritas e exclusões rodam com até 16 em voo, em caminhos
+no Enterprise, #2234). Escritas e exclusões rodam com até 16 em voo, em caminhos
 distintos, cada uma com sua precondição nativa (create exige ausência;
 update/delete exigem o `updateTime` lido). Toda escrita é decidida antes da
 primeira ser aplicada: um conflito interrompe a passagem sem escrever nada.
@@ -153,8 +172,22 @@ nível só começa depois que o anterior terminou. Depois de uma falha, nada nov
 começa, o que já estava em voo termina, o JSONL registra na ordem do manifesto
 exatamente o que foi aplicado, e o erro original é relançado.
 
-O inventário inclui todos os documentos e subcoleções de `chat`, inclusive
-subcoleções sob pais ausentes; `clientes`, `integracao`, `whatsappConversas`,
+**O que o inventário cobre** (decisão de 2026-12-08):
+
+- `chat` na raiz e todo membro do grupo `mensagem` sob `chat/`, em qualquer
+  profundidade. Uma mensagem sob conversa ausente entra. Membros fora de `chat/`
+  são descartados e contados.
+- Depois de planejar, lista as subcoleções de cada documento que o plano move ou
+  exclui. O que aparecer entra no inventário, é copiado, e o plano é refeito.
+- Lê pontualmente os destinos que essas caminhadas não enxergam (aliases e
+  subcoleções desconhecidas da conversa canônica), então uma colisão continua
+  sendo conflito e nunca sobrescrita.
+- **Fica de fora:** subcoleção desconhecida sob documento que não se move. Ela
+  continua intacta no lugar, mas não é inventariada e as referências dentro dela
+  não são reescritas. O legado só aninha `mensagem` e `resumo` (resumos de IA, sem
+  referências) sob `chat`; não foi achado nada aninhado sob `mensagem`.
+
+`clientes`, `integracao`, `whatsappConversas`,
 `whatsappIdentidades` e `whatsappMensagens` são lidas somente na raiz.
 `integracao` é lida só pelo campo `tipo` (projeção na leitura e no preflight):
 credenciais legadas na raiz, como o `token_id` da Loja Integrada, nunca entram
@@ -176,12 +209,66 @@ de documentos inventariados, bytes do manifesto, RSS de pico e duração de cada
 passo. Se a memória apertar, aumentar o heap com
 `NODE_OPTIONS=--max-old-space-size=<MiB>` no comando.
 
-**Medir no ensaio.** O custo de `listCollections` e de `listDocuments` por pai
-no Enterprise nunca foi medido. O caminhamento ainda faz uma `listCollections`
-por mensagem (é o que preserva subcoleções arbitrárias e detecta descendentes
-novos), agora em paralelo. Registrar no ensaio: número de conversas e de
-descendentes, duração do inventário e de cada preflight, e as unidades de
-leitura cobradas.
+**Medições.** Sonda somente leitura em `migracacao-teste`, 2026-12-08, de um
+laptop, **uma amostra por chamada**: não são regime permanente.
+
+| Chamada                                                            | Tempo           |
+| ------------------------------------------------------------------ | --------------- |
+| `chat` por chave, 300 documentos                                   | 1,04 s          |
+| `listCollections()` de uma conversa (só `mensagem`)                | 2,06 s          |
+| `mensagem` dessa conversa por chave (11 documentos)                | 0,30 s          |
+| a mesma por `listDocuments`, showMissing false / true              | 1,10 s / 1,03 s |
+| `chat` por `listDocuments`, 300, showMissing false / true          | 0,43 s / 4,87 s |
+| `chat` por `listDocuments` como o Admin SDK chama (100 documentos) | 4,19 s          |
+| `integracao` por `listDocuments`, showMissing (10 documentos)      | 4,49 s          |
+
+O inventário antigo listava subcoleções de toda conversa e de toda mensagem. Um
+`--report-only` foi interrompido à mão após cerca de 80 min, sem saída e quase
+sem CPU; não se sabe em que ponto estava.
+
+**Inventário novo, medido** em `migracacao-teste`, 2026-12-08, `--report-only`,
+de um laptop. O grupo `mensagem` tem 355 mil documentos; os "cerca de 43 mil"
+publicados antes (#2337) estavam errados, e os 62 mil documentos no total também.
+
+| Fase                                      | Documentos | Tempo                     |
+| ----------------------------------------- | ---------- | ------------------------- |
+| `clientes`                                | 130.575    | 1m13s                     |
+| `chat`                                    | 18.643     | 11s                       |
+| `mensagem` (grupo)                        | 355.188    | 2m53s                     |
+| planejamento                              | —          | 20s                       |
+| censo de subcoleções (32 chamadas em voo) | 213.324    | ≈ 12/s: quase 5 h (proj.) |
+
+O censo tinha 39.482 documentos prontos após 54m16s: cerca de 2,6 s por chamada.
+Ele roda nos passos 1, 2 e 5 (e 7); na janela real, no mínimo nos passos 2 e 5,
+então quase 10 h. Conversas ainda `pending` não contam como movidas, então o
+passo 1 mostra menos do que o passo 2 com todas as decisões. Os passos 3 e 4 só
+repetem as leituras em lote e a caminhada por chave de `mensagem`.
+
+**Sonda do censo (`medir:censo-whatsapp`), ainda não rodada.** Somente leitura,
+6 a 8 min. Responde se mais chamadas em voo, mais canais gRPC ou uma forma de
+pedido mais barata aceleram o censo. Não rodar junto com um `--report-only`: os
+dois disputam o mesmo banco e o resultado não vale.
+
+```bash
+pnpm --filter @delfrance/migrations medir:censo-whatsapp --project <destino>
+```
+
+- Colhe cerca de 64 mil caminhos de `mensagem`, só chaves, em 64 pontos espalhados
+  do grupo. Nenhum documento é usado duas vezes, então cache não favorece um degrau.
+- Quatro formas com 32 em voo: `sdk` (a chamada atual), `simples` (o mesmo RPC sem
+  novas tentativas), `pagina-1` (`pageSize: 1`) e `leitura-passada` (`readTime` de
+  um minuto atrás). O SDK repete `RESOURCE_EXHAUSTED` em silêncio por até 10 min,
+  então `sdk` bem mais lento que `simples` indica limitação escondida.
+- Depois 64, 128, 256 e 512 em voo. Uma forma só substitui `simples` aqui se for
+  1,5 vez mais rápida. A melhor largura é repetida com um canal a cada 16 chamadas,
+  e de novo com chaves espalhadas.
+- Cada degrau tem rampa de 5 s (20 s no primeiro) e 20 s de medição
+  (`--segundos`); `--larguras 64,128` muda as larguras.
+- Para no primeiro `RESOURCE_EXHAUSTED`, com mais de 2% de erros num degrau, ou se
+  a amostra acabar.
+- A API não devolve unidades de leitura por chamada. A saída traz o total de
+  chamadas e o intervalo em UTC, para conferir no Cloud Monitoring. O ADR 0010
+  mediu cerca de 5 unidades por chamada: perto de 1,07 milhão por passagem.
 
 ## Ordem e impedimentos reais
 
@@ -216,10 +303,10 @@ essas escritas.** A migração não implementa rollback automático sobre dados 
 Os testes puros verificam igualdade estrita, vínculos ambíguos, cliente explícito,
 dois números/mesmo cliente, referências, campos desconhecidos, autoria, dedup por
 wamid e colisões sem mid. O executor é interrompido em cada operação e retomado,
-com paralelismo 1 e 16; drift, descendentes novos (inclusive sob pai ausente) e
-exclusões fora do inventário são recusados, e uma exclusão mais rasa nunca começa
-antes de todas as mais fundas terminarem. O caminhamento em paralelo é comparado
-com o caminhamento serial antigo sobre uma árvore falsa. Fingerprints das
+com paralelismo 1 e 16; drift, mensagens novas, subcoleções novas sob documentos
+movidos (inclusive sob pai ausente) e exclusões fora do inventário são recusados, e uma exclusão mais rasa nunca começa
+antes de todas as mais fundas terminarem. O inventário por chave e o censo em
+paralelo são comparados com o caminhamento antigo sobre a mesma árvore falsa. Fingerprints das
 decisões do plano, registrados com a implementação anterior, fixam que agrupar
 em tempo linear e trocar o formato do manifesto não mudaram nenhuma decisão. O
 fingerprint em fluxo é igual ao direto, e o manifesto JSONL faz ida e volta. O

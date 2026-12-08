@@ -1,7 +1,8 @@
 import { FieldPath } from 'firebase-admin/firestore';
 import { describe, expect, it } from 'vitest';
 
-import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
+import { AgendaVirtual, embaralhado, type Politica, ultimoPrimeiro } from '../agendaVirtual';
+import { BatchWriter, ChangeSink, ESCRITAS_PADRAO, type MigrationContext } from '../runner';
 import { run, runUltimaModificacao } from './migrate';
 import { PLAN_FIELDS } from './transform';
 
@@ -33,7 +34,11 @@ interface UpdateCall {
 /** A distinct `updateTime` per doc, so a crossed-wire precondition is visible. */
 const updateTimeOf = (id: string) => ({ seconds: 1, nanoseconds: id.length, id });
 
-function fakeDb(corpus: FakeDoc[], colecao = 'produtos') {
+function fakeDb(corpus: FakeDoc[], colecao = 'produtos', agenda?: AgendaVirtual) {
+  // With an agenda every read and write PARKS until the test releases it — no
+  // timers, so the order the writes finish in is the policy's, not the machine's.
+  const atrasar = <T>(rotulo: string, produzir: () => T): Promise<T> =>
+    agenda ? agenda.estacionar(rotulo, 1, produzir) : Promise.resolve().then(produzir);
   const selects: string[][] = [];
   const orderBys: unknown[] = [];
   const updates: UpdateCall[] = [];
@@ -50,10 +55,11 @@ function fakeDb(corpus: FakeDoc[], colecao = 'produtos') {
       data: () => projected,
       ref: {
         path,
-        update: async (data: unknown, precondition: unknown) => {
-          updates.push({ path, data, precondition });
-          if (d.updateError !== undefined) throw d.updateError;
-        },
+        update: (data: unknown, precondition: unknown) =>
+          atrasar(`escrita:${path}`, () => {
+            updates.push({ path, data, precondition });
+            if (d.updateError !== undefined) throw d.updateError;
+          }),
       },
     };
   };
@@ -74,13 +80,14 @@ function fakeDb(corpus: FakeDoc[], colecao = 'produtos') {
     },
     limit: (n: number) => query({ ...st, limit: n }),
     startAfter: (snap: { id: string }) => query({ ...st, after: snap.id }),
-    get: async () => {
-      const docs = sorted
-        .filter((d) => st.after === null || d.id > st.after)
-        .slice(0, st.limit)
-        .map((d) => snapshotOf(d, st.fields));
-      return { empty: docs.length === 0, size: docs.length, docs };
-    },
+    get: () =>
+      atrasar('leitura', () => {
+        const docs = sorted
+          .filter((d) => st.after === null || d.id > st.after)
+          .slice(0, st.limit)
+          .map((d) => snapshotOf(d, st.fields));
+        return { empty: docs.length === 0, size: docs.length, docs };
+      }),
   });
 
   const db = {
@@ -92,7 +99,7 @@ function fakeDb(corpus: FakeDoc[], colecao = 'produtos') {
   return { db: db as never, selects, orderBys, updates };
 }
 
-function ctxFor(db: never, apply: boolean) {
+function ctxFor(db: never, apply: boolean, escritas?: number) {
   const lines: Array<Record<string, unknown>> = [];
   const stream = {
     write: (s: string) => {
@@ -108,7 +115,7 @@ function ctxFor(db: never, apply: boolean) {
     reportOnly: false,
     sink,
     writer,
-    args: {} as never,
+    args: (escritas === undefined ? {} : { escritas }) as never,
   };
   return { ctx, lines, writer };
 }
@@ -294,5 +301,55 @@ describe('cliente-ultima-modificacao — the same walk over clientes (#2265)', (
     const escrito = (f.updates[0]?.data as { ultimaModificacao: number }).ultimaModificacao;
     expect(escrito).toBeGreaterThanOrEqual(antes);
     expect(escrito).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe('cliente-ultima-modificacao run() — one pool of --escritas guarded writes across pages', () => {
+  /**
+   * 700 clientes (three pages), most missing the key; one in 97 loses its race
+   * and one in 101 is deleted under the walk, so every page logs both verdicts.
+   */
+  const corpus = (): FakeDoc[] =>
+    Array.from({ length: 700 }, (_, i) => ({
+      id: `c${String(i).padStart(4, '0')}`,
+      data: i % 9 === 4 ? { ultimaModificacao: 5 } : { timestamp: 1_000 + i },
+      ...(i % 97 === 50 ? { updateError: code(9) } : i % 101 === 7 ? { updateError: code(5) } : {}),
+    }));
+  const clientes = runUltimaModificacao('clientes');
+
+  it.each([[5], [ESCRITAS_PADRAO]])(
+    'never has more than --escritas (%i) writes in flight, and does reach it',
+    async (escritas) => {
+      const agenda = new AgendaVirtual();
+      const f = fakeDb(corpus(), 'clientes', agenda);
+      const { ctx } = ctxFor(f.db, true, escritas);
+      let pico = 0;
+      await agenda.conduzir(clientes(ctx), undefined, (a) => {
+        const emVoo = a.contar('escrita:');
+        expect(emVoo).toBeLessThanOrEqual(escritas);
+        pico = Math.max(pico, emVoo);
+      });
+      expect(pico).toBe(escritas);
+    },
+  );
+
+  it.each<[string, Politica]>([
+    ['newest first', ultimoPrimeiro],
+    ['shuffled (seed 13)', embaralhado(13)],
+  ])('writes finishing in any order (%s) leave the JSONL identical', async (_nome, politica) => {
+    // `fallbackMs` is the run clock; no row here falls back to it.
+    const ref = ctxFor(fakeDb(corpus(), 'clientes').db, true);
+    const resumoRef = await clientes(ref.ctx);
+    // Not vacuous: changes plus both skip verdicts.
+    expect(ref.lines.filter((l) => l.kind === 'change').length).toBeGreaterThan(600);
+    expect(new Set(ref.lines.filter((l) => l.kind === 'skip').map((l) => l.reason)).size).toBe(2);
+
+    const agenda = new AgendaVirtual();
+    const f = fakeDb(corpus(), 'clientes', agenda);
+    const { ctx, lines } = ctxFor(f.db, true);
+    const resumo = await agenda.conduzir(clientes(ctx), politica);
+
+    expect(lines).toEqual(ref.lines);
+    expect(resumo).toEqual(resumoRef);
   });
 });

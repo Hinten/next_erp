@@ -25,6 +25,7 @@ import {
   ORIGEM_INCIDENTE_LABELS,
   TIPO_INCIDENTE_LABELS,
   TIPO_RESOLUCAO_LABELS,
+  orderItemIdDoIncidenteLinhaAmazon,
   type Incidente,
 } from '@delfrance/schemas';
 import { epochToPickerString, pickerStringToEpoch, useServerTruthSeed } from '@delfrance/ui';
@@ -41,6 +42,7 @@ import {
   IncidenteMissingError,
   saveIncidenteEdit,
 } from '@/lib/pedidos/saveIncidenteEdit';
+import type { LinhaSemProdutoAmazon } from '@/lib/amazon/vinculo';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { CurrencyInput } from '@/app/(app)/produtos/_components/CurrencyInput';
 import {
@@ -56,6 +58,7 @@ import { ehIncidenteImportado, opcoesDeOrigem, returnSnDoIncidente } from './inc
 import { IncidenteConflictModal } from './IncidenteConflictModal';
 import { ReclamacaoMlPanel } from '../ReclamacaoMlPanel';
 import { ReclamacaoShopeePanel } from '../ReclamacaoShopeePanel';
+import { VincularItemAmazon } from '../VincularItemAmazon';
 
 const tipoOptions = (Object.entries(TIPO_INCIDENTE_LABELS) as [string, string][]).map(
   ([value, label]) => ({ value, label }),
@@ -82,6 +85,8 @@ export interface IncidentesTabProps {
    * than always shown.
    */
   integracaoId?: string | null;
+  /** The STORED pedido's lines with no produto that carry an `mktplaceId` and a SKU. */
+  linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   /** Publishes pending add/edit/delete work to PedidoForm's shared leave guard. */
   onDirtyChange?: (dirty: boolean) => void;
   /**
@@ -118,6 +123,7 @@ export function IncidentesTab({
   disabled,
   pedidoId,
   integracaoId,
+  linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
 }: IncidentesTabProps) {
@@ -133,6 +139,7 @@ export function IncidentesTab({
       pedidoId={pedidoId}
       disabled={disabled}
       integracaoId={integracaoId}
+      linhasSemProdutoAmazon={linhasSemProdutoAmazon}
       onDirtyChange={onDirtyChange}
       flushRef={flushRef}
     />
@@ -143,12 +150,14 @@ function IncidentesManager({
   pedidoId,
   disabled,
   integracaoId,
+  linhasSemProdutoAmazon,
   onDirtyChange,
   flushRef,
 }: {
   pedidoId: string;
   disabled?: boolean;
   integracaoId?: string | null;
+  linhasSemProdutoAmazon?: readonly LinhaSemProdutoAmazon[];
   onDirtyChange?: (dirty: boolean) => void;
   flushRef?: MutableRefObject<IncidenteFlush | null>;
 }) {
@@ -644,6 +653,13 @@ function IncidentesManager({
           const markedForDeletion = pendingDeleteIds.has(id);
           const claimId = claimIdDoIncidente(inc);
           const returnSn = returnSnDoIncidente(inc);
+          // ⚠️ The line comes from the incidente's ID, never from `externalId`:
+          // Mercado Livre files its own unbound lines under the same field.
+          const orderItemId = orderItemIdDoIncidenteLinhaAmazon(id);
+          const linhaAmazon =
+            orderItemId === null
+              ? undefined
+              : linhasSemProdutoAmazon?.find((linha) => linha.mktplaceId === orderItemId);
 
           return (
             <Card
@@ -760,6 +776,17 @@ function IncidentesManager({
                   pedidoId={pedidoId}
                   returnSn={returnSn}
                 />
+              ) : null}
+              {/* Not gated on `disabled` either: it acts on the channel's link. */}
+              {!markedForDeletion && linhaAmazon ? (
+                <Group mt="xs">
+                  <VincularItemAmazon
+                    pedidoId={pedidoId}
+                    orderItemId={linhaAmazon.mktplaceId}
+                    sku={linhaAmazon.sku}
+                    db={getFirebaseFirestore()}
+                  />
+                </Group>
               ) : null}
             </Card>
           );

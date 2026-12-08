@@ -30,6 +30,9 @@ import { CAMPOS_INDICE_VINCULO_AMAZON } from './produto/collection/amazonLink';
  * `outer-ref-formato` pass walks every link doc by key on it
  * (`tools/migrations/key-walks.json`, which `keyWalks.indexes.test.ts` pairs with
  * it), and #1896 deletes it after the cutover — drop it here in that change.
+ * A FOURTH, the COLLECTION-scope key-only twin, lives and dies with it: without
+ * it a per-produto `prodAmazon` read rides the group key index and scans every
+ * produto's links (`keyWalks.indexes.test.ts` pairs the two).
  */
 
 function findRepoRoot(startDir: string): string {
@@ -73,12 +76,14 @@ describe('the Amazon link-doc index (Amazon step 5)', () => {
     ]);
   });
 
-  it('the prodAmazon group holds exactly three entries: the order import’s, the stock reconcile walk’s, and the migration key walk’s', () => {
-    expect(doProdAmazon.map(camposDe).sort()).toEqual(
+  it('the prodAmazon group holds exactly four entries: the order import’s, the stock reconcile walk’s, and the migration key walk’s with its COLLECTION twin', () => {
+    const escopoECampos = (i: (typeof doProdAmazon)[number]) => `${i.queryScope} ${camposDe(i)}`;
+    expect(doProdAmazon.map(escopoECampos).sort()).toEqual(
       [
-        JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON]),
-        JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__']),
-        JSON.stringify(['__name__']),
+        `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON])}`,
+        `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__'])}`,
+        `COLLECTION_GROUP ${JSON.stringify(['__name__'])}`,
+        `COLLECTION ${JSON.stringify(['__name__'])}`,
       ].sort(),
     );
   });

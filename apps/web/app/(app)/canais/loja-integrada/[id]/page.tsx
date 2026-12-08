@@ -8,7 +8,7 @@ import { deleteDoc } from 'firebase/firestore';
 import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import { type FieldConfig, ObjectView, type TransactionWriteContext } from '@delfrance/ui';
+import type { FieldConfig, TransactionWriteContext } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { stripThenNullIfEmpty } from '@/lib/freight/stripThenNullIfEmpty';
@@ -19,7 +19,9 @@ import {
   escritasFreteDaContaLi,
   problemasDoFreteDaContaLi,
 } from '@/lib/loja-integrada/freteDaConta';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
+import { AtualizarPrecosLi, NotaRecalculoPrecosLi } from '../_components/AtualizarPrecosLi';
 import { ContaLojaIntegradaPanel } from '../_components/ContaLojaIntegradaPanel';
 import { HorarioCorteManager } from '../_components/HorarioCorteManager';
 import { ImportacoesDaContaLi } from '../_components/ImportacoesDaContaLi';
@@ -125,11 +127,16 @@ export default function ContaLojaIntegradaPage() {
           {/* Channel-agnostic: it recalculates produto prices for whichever
               integração this page is showing. */}
           <RecalcularPrecosCanalAction integracaoId={params.id} />
+          {/* This channel's own: it asks for the prices to be sent to the store. key:
+              per conta, like the panels below (an open dialog, a request in flight
+              whose answer must not show on another conta). */}
+          <AtualizarPrecosLi key={`precos-${params.id}`} integracaoId={params.id} />
           <Anchor component={Link} href="/canais/loja-integrada" size="sm">
             ← Voltar à lista
           </Anchor>
         </Group>
       </Group>
+      <NotaRecalculoPrecosLi />
 
       {/* The credential panel sits ABOVE the form and is always visible, so the
           expiry and "token recusado" avisos' deep link lands on it. key: a
@@ -146,9 +153,8 @@ export default function ContaLojaIntegradaPage() {
       {/* One form, one "Salvar": the conta fields and its freight doc's two tabs
           commit together, the freight doc as a guarded sibling write that is
           skipped when neither tab changed. */}
-      <ObjectView
+      <IntegracaoObjectView
         schema={contaLojaIntegradaPaginaSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         recordId={params.id}
