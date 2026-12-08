@@ -118,6 +118,7 @@ async function seedImportedFixture(): Promise<void> {
     context: { mensagemOuterRef: 'documents/chat/z/mensagem/old-z' },
     conteudo: 'continuidade',
   });
+  await ref('chat/z/resumo/r').create({ inquiry: 'resumo' });
   await ref('chat/z/arbitrary/native/nested/leaf').create({
     timestamp: new Timestamp(1_800_000_000, 123456789),
     point: new GeoPoint(-23.5, -46.6),
@@ -148,10 +149,14 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     expect(source.some((d) => /^(usuarios|user)\//.test(d.path))).toBe(false);
     // A mensagem outside chat/ is a member of the group the fast inventory walks.
     await ref('webchat/migration-w/mensagem/outside').create({ conteudo: 'fora' });
-    const { plan, messagesOutsideChat } = await inventoryPlan(db, 'demo-erp');
-    expect(messagesOutsideChat).toBe(1);
+    const { plan, membersOutsideChat } = await inventoryPlan(db, 'demo-erp', {}, undefined, true);
+    expect(membersOutsideChat).toBe(1);
     // Same plan as the full census: every unknown document here sits under a moved chat.
     expect(plan).toEqual(planWhatsappMigration('demo-erp', source));
+    // Without the census only the third-name subcollection is missing.
+    const { plan: fast } = await inventoryPlan(db, 'demo-erp');
+    expect(fast.deletes).toEqual(plan.deletes.filter((p) => !p.includes('/arbitrary/')));
+    expect(fast.sources.map((d) => d.path)).toContain('chat/z/resumo/r');
     expect(plan.pending).toEqual([]);
     expect(plan.conflicts).toEqual([]);
     expect(JSON.stringify(plan)).not.toContain(ROOT_SENTINEL);
@@ -220,21 +225,20 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     expect((await collection('chat').get()).size).toBe(2);
   });
 
-  it('a subcollection born after the manifest blocks the deletes, never the copy', async () => {
+  it('a message or resumo born after the copy blocks the deletes', async () => {
     await seedImportedFixture();
     const { plan } = await inventoryPlan(db, 'demo-erp');
-    await ref('chat/z/mensagem/reply/late/doc').create({ keep: true });
     const store = firestoreStore(db);
     await executePlan(store, plan, { ...options, finalize: false });
-    await expect(executePlan(store, plan, options)).rejects.toThrow(
-      'Novo documento fora do inventário: chat/z/mensagem/reply/late/doc',
-    );
+    expect((await ref('chat/a/resumo/r').get()).data()).toEqual({ inquiry: 'resumo' });
+    for (const late of ['chat/z/resumo/late', 'chat/a/mensagem/late']) {
+      await ref(late).create({ keep: true });
+      await expect(executePlan(store, plan, options)).rejects.toThrow(
+        `Novo documento fora do inventário: ${late}`,
+      );
+      await ref(late).delete();
+    }
     expect((await ref('chat/z/mensagem/reply').get()).exists).toBe(true);
-    // A new message is refused by the key walk, before any write.
-    await ref('chat/a/mensagem/late').create({ conteudo: 'nova' });
-    await expect(executePlan(store, plan, { ...options, finalize: false })).rejects.toThrow(
-      'Novo documento fora do inventário: chat/a/mensagem/late',
-    );
   });
 
   it('the native adapter replaces literal fields without dropping children and rejects stale deletes', async () => {

@@ -5,40 +5,41 @@ import {
   type SourceDocument,
   type WhatsappMigrationPlan,
 } from './transform';
-import { readChunked, walkTrees, WALK_CONCURRENCY, type TreeIo } from './walk';
+import { CHAT_GROUPS, isChatGroupMember, readChunked, walkTrees, type TreeIo } from './walk';
 
 /**
- * The in-freeze inventory: key walks for what is known to exist (`chat` and the
- * `mensagem` collection group), and a per-document `listCollections` census ONLY
- * for the documents the plan moves or deletes.
+ * The in-freeze inventory: key walks of what the legacy app writes (`chat` and
+ * the `mensagem` and `resumo` collection groups), and nothing else.
  *
  * No single query can list subcollections nobody declared: a kindless
  * all-descendants query full-scans the database on Enterprise (#2234), and
- * `listCollections` is one call per document (2.06 s measured on
- * `migracacao-teste`, 2026-12-08). Lucas chose the moved-or-deleted scope on
- * 2026-12-08. What that keeps: everything under a document that moves is found
- * and copied, or the run refuses before the first delete. What it gives up: an
- * unknown subcollection under a document that stays put (a `resumo` under an
- * unmerged chat) is left exactly where it is, but it is not inventoried and
- * references inside it are not rewritten. `--censo-completo` keeps the old walk.
+ * `listCollections` is one call per document, at best ≈28/s (2 h per pass,
+ * measured 2026-12-08). Lucas chose on 2026-12-08 to leave that census out of
+ * the freeze and run it once on a copy (`census`, `--censo-movidos`) as proof
+ * that no third name exists under a document that moves.
+ *
+ * ⚠️ What that gives up: a third name born after the proof is neither copied nor
+ * refused. The script never deletes it (only manifest paths are), but it stays
+ * under a chat that no longer exists, and a deployed `onConversaDeleted` would
+ * then delete it. Hence the runbook: run before the triggers deploy, or suspended.
  */
 export interface InventoryIo extends TreeIo {
   /** Root collections in full, `chat` included. */
   roots(): Promise<SourceDocument[]>;
   /**
-   * Pages of the `mensagem` collection GROUP, at any depth under any parent. A
-   * message under a missing chat is a member like any other, which is what
+   * Pages of one `CHAT_GROUPS` collection GROUP, at any depth under any parent.
+   * A message under a missing chat is a member like any other, which is what
    * keeps missing parents covered without `listDocuments`.
    */
-  messages(): AsyncIterable<readonly SourceDocument[]>;
+  members(group: string): AsyncIterable<readonly SourceDocument[]>;
 }
 
 export interface InventoryResult {
   documents: SourceDocument[];
   plan: WhatsappMigrationPlan;
-  /** `mensagem` documents outside `chat/`: read by the group walk, then dropped. */
-  messagesOutsideChat: number;
-  /** Documents whose subcollections were listed. */
+  /** Group members outside `chat/`: read by the group walks, then dropped. */
+  membersOutsideChat: number;
+  /** Documents whose subcollections were listed; 0 without the census. */
   censused: number;
 }
 
@@ -61,17 +62,21 @@ export function movedPaths(plan: Pick<WhatsappMigrationPlan, 'paths' | 'deletes'
 
 /**
  * A destination the key walks cannot have seen: an alias, or a `chat` descendant
- * that is not a `mensagem`. Its absence from the inventory does not prove it is
+ * outside `CHAT_GROUPS`. Its absence from the inventory does not prove it is
  * absent from the database, so it is point-read before the plan is final.
  */
 export function needsPointRead(path: string): boolean {
   if (path.startsWith('whatsappConversaAliases/')) return true;
   const parts = path.split('/');
-  return parts[0] === 'chat' && parts.length > 2 && parts.at(-2) !== 'mensagem';
+  return parts[0] === 'chat' && parts.length > 2 && !isChatGroupMember(path);
 }
 
-/** Documents per subcollection nobody walks by key: `{ resumo: 3, 'mensagem/reacoes': 1 }`. */
-export function unknownSubcollections(
+/**
+ * Documents per subcollection chain other than a plain `mensagem`:
+ * `{ resumo: 3, 'mensagem/reacoes': 1 }`. After a census, any key but `resumo`
+ * is a name the in-freeze inventory would miss.
+ */
+export function otherSubcollections(
   documents: ReadonlyArray<Pick<SourceDocument, 'path'>>,
 ): Record<string, number> {
   const out: Record<string, number> = {};
@@ -91,6 +96,7 @@ export function unknownSubcollections(
  * that move, their subtrees may hold unknown documents, and those change the
  * plan. Ends because each pass only lists or reads paths no earlier pass did.
  * On the expected corpus the first pass adds nothing and there is one plan.
+ * `census` lists the subcollections of every document that moves (hours).
  *
  * `decisions.documentos` is held back until discovery ends. An override may name
  * a document only the census or a point read finds, and the planner refuses an
@@ -102,19 +108,21 @@ export async function inventoryAndPlan(
   projectId: string,
   decisions: MigrationDecisions = {},
   progress: Progress = SILENT,
+  census = false,
 ): Promise<InventoryResult> {
   const { documentos, ...discovery } = decisions;
   const documents = await io.roots();
-  let messagesOutsideChat = 0;
-  await progress.phase('mensagem (grupo)', null, async (advance) => {
-    for await (const page of io.messages()) {
-      for (const doc of page) {
-        if (isUnderChat(doc.path)) documents.push(doc);
-        else messagesOutsideChat += 1;
+  let membersOutsideChat = 0;
+  for (const group of CHAT_GROUPS)
+    await progress.phase(`${group} (grupo)`, null, async (advance) => {
+      for await (const page of io.members(group)) {
+        for (const doc of page) {
+          if (isUnderChat(doc.path)) documents.push(doc);
+          else membersOutsideChat += 1;
+        }
+        advance(page.length);
       }
-      advance(page.length);
-    }
-  });
+    });
   const known = new Set(documents.map((d) => d.path));
   const listed = new Set<string>();
   const pointRead = new Set<string>();
@@ -132,7 +140,7 @@ export async function inventoryAndPlan(
       found.push(doc);
     };
 
-    const moved = movedPaths(plan).filter((path) => !listed.has(path));
+    const moved = census ? movedPaths(plan).filter((path) => !listed.has(path)) : [];
     if (moved.length) {
       const under = await progress.phase(
         'censo de subcoleções (documentos movidos)',
@@ -140,7 +148,6 @@ export async function inventoryAndPlan(
         (advance) =>
           walkTrees(moved, withProgress(io, advance), {
             shouldRead: (path) => !known.has(path),
-            walkConcurrency: WALK_CONCURRENCY,
           }),
       );
       for (const path of moved) listed.add(path);
@@ -170,7 +177,7 @@ export async function inventoryAndPlan(
 
     if (!found.length) {
       const final = documentos ? planWhatsappMigration(projectId, documents, decisions) : plan;
-      return { documents, plan: final, messagesOutsideChat, censused: listed.size };
+      return { documents, plan: final, membersOutsideChat, censused: listed.size };
     }
     for (const doc of found) documents.push(doc);
   }
