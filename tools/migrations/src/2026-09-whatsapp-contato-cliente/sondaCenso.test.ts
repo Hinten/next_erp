@@ -242,6 +242,15 @@ describe('rodarSonda', () => {
     );
     expect(cota.parada).toBe('RESOURCE_EXHAUSTED');
     expect(cota.medidas).toHaveLength(5);
+    const ambas = await rodarSonda(opcoes, async (d) =>
+      medida(
+        d,
+        12,
+        d.forma === 'leitura-passada' ? { recusa: '3 x', erros: new Map([[8, 1]]) } : {},
+      ),
+    );
+    expect(ambas.parada).toBe('RESOURCE_EXHAUSTED');
+    expect(ambas.medidas).toHaveLength(4);
   });
   it('keeps the plain shape when another is only slightly faster', () => {
     const d = (forma: Degrau['forma']): Degrau => ({ ...DEGRAU, forma });

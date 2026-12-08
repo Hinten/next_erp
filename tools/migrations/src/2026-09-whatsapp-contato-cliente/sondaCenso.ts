@@ -296,8 +296,9 @@ export async function rodarSonda(
     // On 2026-12-08 nothing had come back after 15 s: the first step ramps longer.
     const r = await passo(degrau(forma, LARGURA_ATUAL, forma === 'sdk' ? { rampaMs: 20_000 } : {}));
     const opcional = forma === 'pagina-1' || forma === 'leitura-passada';
-    if (r.parada !== null && !(opcional && r.medida.recusa !== null))
-      return { medidas, parada: r.parada };
+    // Quota always stops the run, even when concurrent calls were also refused.
+    const pulavel = opcional && r.medida.recusa !== null && !r.medida.erros.has(RESOURCE_EXHAUSTED);
+    if (r.parada !== null && !pulavel) return { medidas, parada: r.parada };
   }
   const forma = escolherForma(medidas);
   let melhor = medidas.find((m) => m.degrau.forma === forma)!;
