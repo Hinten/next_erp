@@ -352,8 +352,8 @@ export type DecisaoFotosLi =
  *     the old set now, and the lines below decide;
  *  3. the produto's chart cannot be found (the list is not complete), or the ERP has no product photo;
  *  4. no file for any product photo, or for half of them or fewer while there is something to replace;
- *  5. our set is whole: the same list, every photo we posted stands (the refused ones aside), and the
- *     ones of our last look are in their place, a product photo among them. Nothing, or only the
+ *  5. our set is whole: the same list, every photo we posted stands (the refused ones aside), a
+ *     product photo among them, and the ones of our last look are in their place. Nothing, or only the
  *     photos that are not ours go (never while `primeira`). The phase is `completa`, or `mantida` and
  *     more than half stand by now, because some showed up late;
  *  6. `mantida` less than 24 hours ago, the same list, a photo in the store that is not our chart's,
@@ -439,7 +439,7 @@ export function decidirFotosLi(e: {
   if (
     mesma &&
     (r.fase === FASE_FOTOS_LI.completa
-      ? r.naLoja.some((f) => !f.tabela)
+      ? novasDePe.some((f) => !f.tabela)
       : r.fase === FASE_FOTOS_LI.mantida && contagem(oferta) === 'maioria') &&
     r.novas.every((f) => dePe.has(f.idLi) || r.recusadas.includes(f.arquivoId)) &&
     r.naLoja.every(noLugar)

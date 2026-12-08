@@ -570,6 +570,8 @@ describe('decidirFotosLi', () => {
     const tardia = { ...umaRecusada, novas: numeros(10).map(postada) };
     expect(decidir({ registro: tardia })).toEqual(IGUAL);
     expect(decidir({ registro: tardia, imagens: numeros(9).map(imagem) })).toEqual(IGUAL);
+    // Not listed yet at the close, all there now.
+    expect(decidir({ registro: registro({ naLoja: [] }) })).toEqual(IGUAL);
   });
 
   it('NEAR-MISS: a finished set that had lost accepted photos by its close starts over', () => {
@@ -674,6 +676,10 @@ describe('decidirFotosLi', () => {
     const imagens = [{ id: 500, posicao: '10', principal: false }];
     expect(decidir({ registro: registro({ naLoja: [tabela] }), imagens }).acao).toBe('comecar');
     expect(decidir({ registro: registro({ naLoja: [] }), imagens: [] }).acao).toBe('comecar');
+    // A record that names no product photo of ours is no set either.
+    const soTabela = registro({ novas: [CHART], naLoja: [tabela] });
+    expect(decidir({ registro: soTabela, imagens }).acao).toBe('comecar');
+    expect(decidir({ registro: registro({ novas: [], naLoja: [] }) }).acao).toBe('comecar');
   });
 
   it('other photos beside our set: only they go, and never in a first publish', () => {
