@@ -56,7 +56,7 @@ export const corpoAnuncioStatusLiSchema = z.strictObject({
 });
 export type CorpoAnuncioStatusLi = z.infer<typeof corpoAnuncioStatusLiSchema>;
 
-/** Its answer, with the rows of the manual price push, so one screen shows both. */
+/** Its answer: the same rows as the manual price push. */
 export const respostaAnuncioStatusLiSchema = z.object({
   contaId: z.string(),
   acao: z.string(),
@@ -79,7 +79,9 @@ export type RespostaDesvincularLi = z.infer<typeof respostaDesvincularLiSchema>;
 
 /**
  * `GET …/conta/[id]/anuncio/[produtoId]`: what the card shows. A projection of the state document:
- * hashes and reservations stay in the backend.
+ * hashes and reservations stay in the backend. The route parses only the fields it shows (a
+ * `.pick`), never the whole document, for the reason in `cabecalhoAnuncioLiSchema`: the Pausar
+ * button lives on this card.
  */
 export const respostaAnuncioLiSchema = z.object({
   modo: z.string(),
@@ -108,13 +110,21 @@ export const respostaAnuncioLiSchema = z.object({
     usado: z.boolean().nullable(),
     descricao: z.string().nullable(),
   }),
-  /** `null` = the card was never saved, so its values wait for a person's look. */
+  /** `null` = nobody confirmed these values yet. */
   fichaEm: z.number().nullable(),
   url: z.string().nullable(),
   atualizadoEm: z.number().nullable(),
   vinculos: z.array(
-    z.object({ produtoId: z.string(), idLi: z.number().nullable(), removido: z.boolean() }),
+    z.object({
+      produtoId: z.string(),
+      /** A `VinculoPublicadoLi` tipo. A reader takes an unknown one as linked, with a problem. */
+      tipo: z.string(),
+      idLi: z.number().nullable(),
+      removido: z.boolean(),
+    }),
   ),
+  /** How many photos the ERP has for this product, the size chart's left out: at most 20. */
+  fotosErp: z.number(),
   descricaoErp: z.string().nullable(),
   /** The size chart, a `TabelaDaDescricaoLi`. A reader takes an unknown `tipo` as `nao-encontrada`. */
   tabela: z.object({ tipo: z.string(), texto: z.string().nullable() }),

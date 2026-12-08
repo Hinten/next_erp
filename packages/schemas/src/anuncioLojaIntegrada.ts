@@ -278,6 +278,9 @@ const resumoDaEscritaLiSchema = z.object({
 
 const nomeDoCadastroLiSchema = z.object({ id: idLiSchema, nome: z.string().nullable() });
 
+/** The most variations one store product takes (help-center article 5195150). */
+export const MAX_VARIACOES_LI = 50;
+
 export const anuncioLojaIntegradaSchema = z.object({
   /** Compared with the document's id on every read, like `produtoId`. */
   contaId: contaIdLiSchema,
@@ -290,12 +293,17 @@ export const anuncioLojaIntegradaSchema = z.object({
   /** One id per start. A task of another run stops. `null` = never ran. */
   execucao: idExecucaoEstoqueLiSchema.nullable().default(null),
   seq: contagemSchema.default(0),
-  /** Short waits of the current step. */
+  /** Short waits of this run, over all its steps. Only a start sets it back to 0. */
   pausas: contagemSchema.default(0),
   /** A random id per task patch, so a write whose reply was lost is recognised as ours. */
   despacho: z.string().nullable().default(null),
   passo: z
-    .object({ produtoId: idDocumentoEstoqueLiSchema, etapa: etapaAnuncioLiSchema })
+    .object({
+      produtoId: idDocumentoEstoqueLiSchema,
+      etapa: etapaAnuncioLiSchema,
+      /** Short waits of this step. */
+      pausas: contagemSchema.default(0),
+    })
     .nullable()
     .default(null),
   /** The main product and its variations, as the first task of the run found them. */
@@ -308,12 +316,17 @@ export const anuncioLojaIntegradaSchema = z.object({
         pular: z.array(etapaAnuncioLiSchema),
       }),
     )
-    .max(51)
+    .max(MAX_VARIACOES_LI + 1)
     .default([]),
   /** The click's two choices. */
   opcoes: z
     .object({ mostrar: z.boolean(), baixarPreco: z.boolean() })
     .default({ mostrar: false, baixarPreco: false }),
+  /**
+   * The SKU a person looked for in the store's panel and did not find. For this run only: every
+   * Enviar start writes it, `null` included.
+   */
+  ausenciaConfirmada: z.string().nullable().default(null),
   /** The categories and brands this run looked up. `[]` = looked, and that list cannot be checked. */
   cadastro: z
     .object({
@@ -326,15 +339,20 @@ export const anuncioLojaIntegradaSchema = z.object({
     .object({ ids: z.array(idLiSchema), aConferir: z.array(idLiSchema), voltas: contagemSchema })
     .nullable()
     .default(null),
-  /** Store variations no ERP variation is linked to, by store id. */
+  /**
+   * Store variations no ERP variation is linked to, by store id. `null` = the store lists it and
+   * nobody read it yet: no variation is created while one is `null`.
+   */
   orfaos: z
     .record(
       idProdutoLiTextoSchema,
-      z.object({
-        sku: z.string().nullable(),
-        removido: z.boolean(),
-        opcoes: z.array(z.object({ gradeId: idLiSchema, opcaoId: idLiSchema })),
-      }),
+      z
+        .object({
+          sku: z.string().nullable(),
+          removido: z.boolean(),
+          opcoes: z.array(z.object({ gradeId: idLiSchema, opcaoId: idLiSchema })),
+        })
+        .nullable(),
     )
     .nullable()
     .default(null),
@@ -346,7 +364,10 @@ export const anuncioLojaIntegradaSchema = z.object({
 
   // The facts.
   pausado: z.boolean().default(false),
-  /** What we created and did not show yet: ERP id to store id. */
+  /**
+   * What we created and have not finished: ERP id to store id. The main product leaves when an
+   * Enviar reaches its end, shown or not.
+   */
   ocultos: z.record(idDocumentoEstoqueLiSchema, idLiSchema).default({}),
   /** A create whose answer we may have lost. */
   intencao: z
@@ -359,8 +380,6 @@ export const anuncioLojaIntegradaSchema = z.object({
     })
     .nullable()
     .default(null),
-  /** The SKU a person looked for in the store's panel and did not find. */
-  ausenciaConfirmada: z.string().nullable().default(null),
   /** The PUTs whose result was not checked yet, by ERP id. */
   emEscrita: z
     .record(
@@ -390,6 +409,7 @@ export const anuncioLojaIntegradaSchema = z.object({
   /** The action that wrote `codigo`: a later Pausar leaves an open Enviar error in place. */
   codigoDe: acaoAnuncioLiSchema.nullable().default(null),
   mensagem: z.string().nullable().default(null),
+  /** One per member that failed, or the first ones a check of the family found. */
   problemas: z
     .array(
       z.object({
@@ -398,10 +418,23 @@ export const anuncioLojaIntegradaSchema = z.object({
         mensagem: z.string(),
       }),
     )
-    .max(20)
+    .max(MAX_VARIACOES_LI + 1)
     .default([]),
+  /** One per code and `caso`. */
   avisos: z
-    .array(z.object({ codigo: z.string(), mensagem: z.string() }))
+    .array(
+      z.object({
+        codigo: z.string(),
+        /** Tells two notes of one code apart: the flow, the reason or the field. */
+        caso: z.string().nullable().default(null),
+        mensagem: z.string(),
+        /**
+         * What the sentence was built from (SKUs, fields, changes), each once: a later task adds its
+         * own and writes the sentence again.
+         */
+        itens: z.array(z.string()).default([]),
+      }),
+    )
     .max(20)
     .default([]),
   url: z.string().nullable().default(null),

@@ -31,7 +31,9 @@ describe('tarefaAnuncioLiSchema', () => {
     ['another tipo', { ...TAREFA, tipo: 'rastreio' }],
     ['a run id with a space', { ...TAREFA, execucao: 'exec 1' }],
     ['a negative step', { ...TAREFA, seq: -1 }],
+    ['half a step', { ...TAREFA, seq: 1.5 }],
     ['no produto', { ...TAREFA, produtoId: '' }],
+    ['a produto path', { ...TAREFA, produtoId: 'produtos/prod-pai' }],
   ])('refuses %s', (_r, tarefa) => {
     expect(tarefaAnuncioLiSchema.safeParse(tarefa).success).toBe(false);
   });
@@ -61,6 +63,7 @@ describe('idTarefaAnuncioLi', () => {
     ['exec/1', 0],
     ['exec-1', -1],
     ['exec-1', 1.5],
+    ['exec-1', 2 ** 53],
   ])('refuses run %j, step %s', (execucao, seq) => {
     expect(() => idTarefaAnuncioLi(execucao, seq)).toThrow(RangeError);
   });

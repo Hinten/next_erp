@@ -60,6 +60,7 @@ describe('anuncioLojaIntegradaSchema', () => {
       passo: null,
       membros: [],
       opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: null,
       cadastro: null,
       gate: null,
       orfaos: null,
@@ -68,7 +69,6 @@ describe('anuncioLojaIntegradaSchema', () => {
       pausado: false,
       ocultos: {},
       intencao: null,
-      ausenciaConfirmada: null,
       emEscrita: {},
       descricaoNaLoja: null,
       fotos: null,
@@ -92,6 +92,49 @@ describe('anuncioLojaIntegradaSchema', () => {
       avisos: [{ codigo: 'mais-um', mensagem: 'x' }],
     });
     expect(doc.codigo).toBe('codigo-de-amanha');
+    expect(doc.avisos).toEqual([{ codigo: 'mais-um', caso: null, mensagem: 'x', itens: [] }]);
+  });
+
+  it('a note keeps what it was built from, for the task that adds to it', () => {
+    const aviso = { codigo: 'na-fila', caso: 'preco', mensagem: 'x', itens: ['SKU-A', 'SKU-B'] };
+    expect(anuncioLojaIntegradaSchema.parse({ ...MINIMO, avisos: [aviso] }).avisos).toEqual([
+      aviso,
+    ]);
+  });
+
+  it('a new step starts with no short wait of its own', () => {
+    const passo = { produtoId: 'prod-pai', etapa: ETAPA_ANUNCIO_LI.conferirFotos };
+    const lido = (p: object) =>
+      anuncioLojaIntegradaSchema.parse({ ...MINIMO, pausas: 7, passo: p });
+    expect(lido(passo)).toMatchObject({ pausas: 7, passo: { pausas: 0 } });
+    expect(lido({ ...passo, pausas: 2 }).passo?.pausas).toBe(2);
+  });
+
+  it('a store variation nobody read yet is not one without options', () => {
+    const lida = { sku: null, removido: false, opcoes: [] };
+    const orfaos = { '1003': null, '1004': lida };
+    expect(anuncioLojaIntegradaSchema.parse({ ...MINIMO, orfaos }).orfaos).toEqual(orfaos);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['a step below zero', { seq: -1 }],
+    ['a produto path in `ocultos`', { ocultos: { 'produtos/prod-a': 1001 } }],
+    ['a key of `orfaos` that is no store id', { orfaos: { 'prod-a': null } }],
+  ])('refuses %s', (_r, mudanca) => {
+    expect(anuncioLojaIntegradaSchema.safeParse({ ...MINIMO, ...mudanca }).success).toBe(false);
+  });
+
+  it.each<[string, number, unknown]>([
+    ['membros', 51, { produtoId: 'prod-a', idLi: null, feito: false, pular: [] }],
+    ['problemas', 51, { produtoId: null, codigo: 'x', mensagem: 'x' }],
+    ['avisos', 20, { codigo: 'x', mensagem: 'x' }],
+  ])('`%s` holds %i, not one more', (campo, max, item) => {
+    const cabe = (n: number) =>
+      anuncioLojaIntegradaSchema.safeParse({
+        ...MINIMO,
+        [campo]: Array.from({ length: n }, () => item),
+      }).success;
+    expect([cabe(max), cabe(max + 1)]).toEqual([true, false]);
   });
 
   it('a stamp is in milliseconds, and a date text reads as its milliseconds', () => {
@@ -134,6 +177,7 @@ describe('anuncioLojaIntegradaSchema', () => {
     const hash = 'a'.repeat(64);
     const campos = Object.values(CAMPO_PRODUTO_LI);
     const idsLi = Array.from({ length: 60 }, (_, i) => 100_000_000 + i);
+    const skus = ids.map((produtoId) => produtoId.padEnd(255, 's'));
     const doc = anuncioLojaIntegradaSchema.parse({
       ...MINIMO,
       execucao: 'e'.repeat(100),
@@ -176,7 +220,8 @@ describe('anuncioLojaIntegradaSchema', () => {
           {
             idLi: idsLi[i],
             resumo: {
-              ecoados: Object.fromEntries(campos.map((c) => [c, hash])),
+              // A field is in one of the two, and this one is the larger.
+              ecoados: {},
               enviados: Object.fromEntries(campos.map((c) => [c, { antes: hash, enviado: hash }])),
               tinhaPreco: true,
               estoqueGerenciado: true,
@@ -205,10 +250,17 @@ describe('anuncioLojaIntegradaSchema', () => {
         })),
         em: AGORA,
       },
-      problemas: ids
-        .slice(0, 20)
-        .map((produtoId) => ({ produtoId, codigo: 'sku-diferente', mensagem: 'm'.repeat(1000) })),
-      avisos: ids.slice(0, 20).map(() => ({ codigo: 'na-fila', mensagem: 'm'.repeat(1000) })),
+      problemas: ids.map((produtoId) => ({
+        produtoId,
+        codigo: 'sku-diferente',
+        mensagem: 'm'.repeat(1000),
+      })),
+      avisos: ids.slice(0, 20).map((_, i) => ({
+        codigo: 'nome-cortado',
+        caso: 'estoque',
+        mensagem: 'm'.repeat(1000),
+        itens: i < 3 ? skus : [],
+      })),
     });
     expect(
       bytesDoDocumentoFirestore(`${COLECAO_ANUNCIO_LI}/${idAnuncioLi('conta-1', id(0))}`, doc),
@@ -241,6 +293,9 @@ describe('fichaAnuncioLiSchema', () => {
     ['no category in the list', { categorias: [] }],
     ['51 categories', { categorias: Array.from({ length: 51 }, (_, i) => i + 1) }],
     ['a text id', { marca: '5' }],
+    ['the brand 0', { marca: 0 }],
+    ['a brand below zero', { marca: -5 }],
+    ['half a category', { categorias: [1.5] }],
     ['a text over the limit', { descricao: 'x'.repeat(MAX_DESCRICAO_FICHA_LI + 1) }],
   ])('refuses %s', (_r, ficha) => {
     expect(fichaAnuncioLiSchema.safeParse(ficha).success).toBe(false);
@@ -355,6 +410,20 @@ describe('fichaInicialLi: the card before its first save', () => {
         link({ id: null, ...VALORES }),
       ]),
     ).toEqual({ ...VAZIA, descricao: 'Primeiro' });
+  });
+
+  it('a link that must be undone: nothing from the produto, and an id in the trash is an id', () => {
+    const dois = [
+      link({ id: null, descricao_html: 'Rascunho' }),
+      link({ id: 1000, removido: true, descricao_html: 'Primeiro' }),
+      link({ id: 1001, removido: true }),
+    ];
+    expect(inicial(dois, true)).toEqual({ ...VAZIA, descricao: 'Primeiro' });
+  });
+
+  it('50 categories are kept', () => {
+    const categorias = Array.from({ length: 50 }, (_, i) => categoria(i + 1));
+    expect(inicial([link({ id: 1000, categorias })]).categorias).toHaveLength(50);
   });
 
   it.each([

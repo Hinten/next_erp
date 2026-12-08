@@ -1,4 +1,4 @@
-import { ACAO_ANUNCIO_LI, type FichaAnuncioLi } from './anuncioLojaIntegrada';
+import { ACAO_ANUNCIO_LI, MAX_VARIACOES_LI, type FichaAnuncioLi } from './anuncioLojaIntegrada';
 import { chaveDeOpcoesLi } from './comparacaoProdutoLojaIntegrada';
 import {
   comporDescricaoLi,
@@ -40,9 +40,6 @@ import { mesmoSkuLi } from './produtoImportacaoLi';
  *
  * Pure and total: facts that need a read (`estoquesAmbiguos`, `outroDono`) come in as input.
  */
-
-/** The most variations one store product takes (help-center article 5195150). */
-export const MAX_VARIACOES_LI = 50;
 
 const MAX_SKU_LI = 255;
 const R = CODIGO_RECUSA_ANUNCIO_LI;

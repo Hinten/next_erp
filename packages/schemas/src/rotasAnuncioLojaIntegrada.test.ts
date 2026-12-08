@@ -46,19 +46,32 @@ describe('the requests', () => {
     ['an unknown card key', { ...PUBLICAR, ficha: { ...FICHA, nome: 'x' } }],
     ['an unknown option', { ...PUBLICAR, opcoes: { ...PUBLICAR.opcoes, x: true } }],
     ['no option at all', sem(PUBLICAR, 'opcoes')],
+    ['a click that does not say "baixarPreco"', { ...PUBLICAR, opcoes: { mostrar: true } }],
+    ['a click that does not say "mostrar"', { ...PUBLICAR, opcoes: { baixarPreco: false } }],
+    ['a conta path', { ...PUBLICAR, contaId: 'integracao/conta-1' }],
+    ['a produto path', { ...PUBLICAR, produtoId: 'produtos/prod-pai' }],
     ['no `fichaVistaEm`', sem(PUBLICAR, 'fichaVistaEm')],
+    ['a stamp below zero', { ...PUBLICAR, fichaVistaEm: -1 }],
+    ['a stamp that is no integer', { ...PUBLICAR, fichaVistaEm: 1.5 }],
     ['an empty category list', { ...PUBLICAR, ficha: { ...FICHA, categorias: [] } }],
     [
       'a text over the limit',
       { ...PUBLICAR, ficha: { ...FICHA, descricao: 'x'.repeat(MAX_DESCRICAO_FICHA_LI + 1) } },
     ],
     ['an empty confirmed SKU', { ...PUBLICAR, confirmouAusencia: '' }],
+    ['a confirmed SKU of 256 letters', { ...PUBLICAR, confirmouAusencia: 'a'.repeat(256) }],
   ])('publicar refuses %s', (_r, corpo) => {
     expect(corpoPublicarLiSchema.safeParse(corpo).success).toBe(false);
   });
 
+  it('the longest SKU can be confirmed', () => {
+    const corpo = { ...PUBLICAR, confirmouAusencia: 'a'.repeat(255) };
+    expect(corpoPublicarLiSchema.safeParse(corpo).success).toBe(true);
+  });
+
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `prod-${String(i)}`);
+
   it('a status change takes a pause or a resume, for 1 to 50 products', () => {
-    const ids = (n: number) => Array.from({ length: n }, (_, i) => `prod-${String(i)}`);
     const ok = (mudanca: Record<string, unknown>) =>
       corpoAnuncioStatusLiSchema.safeParse({ ...STATUS, ...mudanca }).success;
     expect(ok({})).toBe(true);
@@ -67,6 +80,7 @@ describe('the requests', () => {
     expect(ok({ produtoIds: ids(50) })).toBe(true);
     expect(ok({ produtoIds: ids(51) })).toBe(false);
     expect(ok({ produtoIds: [] })).toBe(false);
+    expect(ok({ produtoIds: ['produtos/prod-a'] })).toBe(false);
     expect(ok({ acao: 'enviar' })).toBe(false);
     expect(ok({ ficha: FICHA })).toBe(false);
   });
@@ -77,6 +91,9 @@ describe('the requests', () => {
     expect(ok({})).toBe(true);
     expect(ok({ alvo: ['prod-a'] })).toBe(true);
     expect(ok({ alvo: [] })).toBe(false);
+    expect(ok({ alvo: ['produtos/prod-a'] })).toBe(false);
+    expect(ok({ alvo: ids(200) })).toBe(true);
+    expect(ok({ alvo: ids(201) })).toBe(false);
     expect(ok({ alvo: 'tudo' })).toBe(false);
     expect(ok({ motivo: 'x' })).toBe(false);
   });
@@ -125,9 +142,9 @@ describe('the answers drop what they do not know, at every level', () => {
         chaveCanario: null,
         emAndamento: false,
         estado: 'estado-de-amanha',
-        acao: null,
+        acao: 'acao-de-amanha',
         codigo: null,
-        codigoDe: null,
+        codigoDe: 'acao-de-amanha',
         mensagem: null,
         problemas: [problema],
         avisos: [{ codigo: 'x', mensagem: 'x' }],
@@ -139,7 +156,8 @@ describe('the answers drop what they do not know, at every level', () => {
         fichaEm: null,
         url: null,
         atualizadoEm: null,
-        vinculos: [{ produtoId: 'prod-a', idLi: null, removido: false }],
+        vinculos: [{ produtoId: 'prod-a', tipo: 'tipo-de-amanha', idLi: null, removido: false }],
+        fotosErp: 3,
         descricaoErp: null,
         tabela: { tipo: 'tipo-de-amanha', texto: null },
       },
@@ -165,32 +183,8 @@ describe('the answers drop what they do not know, at every level', () => {
     });
   });
 
-  it('a status answer is what the manual send screen reads', () => {
-    /** The part of an answer that screen reads (`apps/web/lib/loja-integrada/envioManual.ts`). */
-    interface Lida {
-      readonly listings: readonly {
-        readonly produtoId: string;
-        readonly solicitadoId: string;
-        readonly produtoNome: string | null;
-        readonly idLi: string | null;
-        readonly resultado: 'enfileirado' | 'pulado' | 'falha';
-        readonly motivo: string | null;
-        readonly mensagem: string;
-      }[];
-      readonly produtosSemEnvio: readonly {
-        readonly produtoId: string;
-        readonly produtoNome: string | null;
-        readonly motivo: string;
-        readonly mensagem: string;
-      }[];
-    }
-    const lida: Lida = respostaAnuncioStatusLiSchema.parse({
-      contaId: 'conta-1',
-      acao: 'pausar',
-      modo: 'on',
-      listings: [linha],
-      produtosSemEnvio: [],
-    });
-    expect(lida.listings).toEqual([linha]);
+  it('an error with both of them null still parses', () => {
+    const erro = { error: 'x', code: 'LI_X', recusas: null, fichaEm: null };
+    expect(erroContaLojaIntegradaSchema.parse(erro)).toEqual(erro);
   });
 });
