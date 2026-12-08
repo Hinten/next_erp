@@ -8,8 +8,8 @@
  *    store rewrote its HTML.
  *
  * Pure and total, no input throws, and every scan is linear: the texts are typed by people and
- * copied from other sites. This is no HTML parser and no sanitizer: it only finds lines, and its
- * output must never be rendered by the ERP.
+ * copied from other sites. This is no HTML parser and no sanitizer: it only finds lines, and the ERP
+ * must never render its output as HTML.
  *
  * ⚠️ The three "same" functions are listed in
  * `packages/config-eslint/rules/equivalence-fold-inventory.test.js`.
@@ -66,9 +66,9 @@ function nomeDaTag(tag: string): string {
 const abre = (p: Pedaco) => !p.texto.startsWith('</');
 
 /**
- * The text cut into tags and text; joined, the pieces are the text again. A tag is `<` and a letter,
- * `/` or `!`, up to the next `>`. A comment, a `style` and a `script` are ONE piece each, with
- * everything inside; one that never ends is an ordinary tag.
+ * The text cut into tags and text; joined, the pieces are the text again. A tag is `<`, or the `<?` of
+ * an office paste, and a letter, `/` or `!`, up to the next `>`. A comment, a `style` and a `script` are
+ * ONE piece each, with everything inside; one that never ends is an ordinary tag.
  *
  * Linear: the scan stops at the last `>`, so every start finds an end, and a search for the end of an
  * opaque piece that found none is not repeated.
@@ -77,7 +77,7 @@ function pedacos(texto: string): Pedaco[] {
   const ate = texto.slice(0, texto.lastIndexOf('>') + 1);
   const lista: Pedaco[] = [];
   const semFim = new Set<string>();
-  const umaTag = /<[a-z/!][^>]*>/gi;
+  const umaTag = /<\??[a-z/!][^>]*>/gi;
   let inicio = 0;
   for (let m = umaTag.exec(ate); m !== null; m = umaTag.exec(ate)) {
     const tag = nomeDaTag(m[0]);
@@ -151,6 +151,13 @@ const ENTIDADES: ReadonlyMap<string, string> = new Map([
   ['hellip', '\u2026'],
   ['euro', '\u20ac'],
   ['trade', '\u2122'],
+  ['ensp', '\u2002'],
+  ['emsp', '\u2003'],
+  ['thinsp', '\u2009'],
+  ['zwnj', '\u200c'],
+  ['zwj', '\u200d'],
+  ['lrm', '\u200e'],
+  ['rlm', '\u200f'],
   ...NOMES_LATIN1.map((nome, i): [string, string] => [nome, String.fromCharCode(160 + i)]),
 ]);
 
@@ -169,20 +176,25 @@ function decodificar(texto: string): string {
 
 /**
  * The lines a reader sees: the text as HTML ({@link textoParaHtmlLi}), cut at every tag that ends a
- * line, other tags dropped, entities decoded, white space collapsed and trimmed, empty lines
- * dropped. Case and accents stay exact. No line holds a line break.
+ * line, a space for each table cell, other tags dropped, entities decoded, invisible format
+ * characters dropped (a zero-width space, a soft hyphen), white space collapsed and trimmed, empty
+ * lines dropped. Case and accents stay exact. No line holds a line break.
  */
 export function linhasVisiveisLi(texto: string): string[] {
   const linhas: string[] = [];
   let atual = '';
   const fechar = () => {
-    const linha = decodificar(atual).replace(/\s+/g, ' ').trim();
+    const linha = decodificar(atual)
+      .replace(/\p{Cf}/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (linha !== '') linhas.push(linha);
     atual = '';
   };
   for (const p of pedacos(textoParaHtmlLi(texto))) {
     if (p.tag === null) atual += p.texto;
     else if (TAGS_DE_LINHA.has(p.tag)) fechar();
+    else if (p.tag === 'td' || p.tag === 'th') atual += ' ';
   }
   fechar();
   return linhas;
@@ -204,14 +216,18 @@ export function textoEmBrancoLi(texto: string | null): boolean {
 
 /**
  * Does `base` already show the whole chart? Yes when the chart's visible lines stand in it one right
- * after the other, each one a WHOLE line. A chart without a line (only an image) is never contained.
+ * after the other, each one a WHOLE line, and it holds every image, video and link address of the
+ * chart. A chart without a line (only an image) is never contained.
  *
  * Contained: `H<br/>Busto 90<br/>Cintura 70` holds `Busto 90⏎Cintura 70`. Not contained: the same on
- * one line, `Cintura 700`, another order, a line between, another case.
+ * one line, `Cintura 700`, another order, a line between, another case, the chart's title above
+ * another image.
  */
 export function tabelaContidaLi(base: string, tabela: string): boolean {
   const linhas = linhasVisiveisLi(tabela);
   if (linhas.length === 0) return false;
+  const daBase = new Set(enderecos(base));
+  if (!enderecos(tabela).every((endereco) => daBase.has(endereco))) return false;
   const inteiras = (l: readonly string[]) => `\n${l.join('\n')}\n`;
   return inteiras(linhasVisiveisLi(base)).includes(inteiras(linhas));
 }
@@ -255,7 +271,7 @@ const seEscrito = (texto: string | null) => (textoEmBrancoLi(texto) ? null : tex
  * The description to send. `primeira`: the product does not exist in the store yet.
  *
  *  1. A chart that cannot be read: `tabela-nao-encontrada`, whatever else there is.
- *  2. The base is the store's own text, else the ERP's. A blank text is no text.
+ *  2. The base is `propria`, else `erp`. A blank text is no text.
  *  3. No base: a first publish sends the chart alone; an edit sends nothing.
  *  4. The chart goes after the base and one empty line, unless the base already holds it
  *     ({@link tabelaContidaLi}) or it is blank.
@@ -338,8 +354,8 @@ export interface MemoriaDescricaoLi {
  * back for this same text (`<br/>` stored as `<br />` must not cost a write on every send).
  *
  * The FIRST look after a write fixes that form, an exact one included: the same words and addresses
- * ({@link mesmaDescricaoVisivelLi}) are then the store's doing. Any later change in the store, only a
- * bold tag too, is a person's, and differs. `devolvida` in the answer is set only by that look: store
+ * ({@link mesmaDescricaoVisivelLi}) are then the store's doing. Any later change in the store, even
+ * one bold tag, is a person's, and differs. `devolvida` in the answer is set only by that look: store
  * it in the memory.
  *
  * ⚠️ **When the memory may be written.** `{ enviada: hash(text), devolvida: null }` is stored only

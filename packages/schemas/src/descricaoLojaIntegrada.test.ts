@@ -21,6 +21,8 @@ describe('textoParaHtmlLi', () => {
     ['a &nbsp b', 'a &amp;nbsp b'],
     ['use < 40 graus > 10', 'use &lt; 40 graus &gt; 10'],
     ['a <3 b', 'a &lt;3 b'],
+    ['Qual <?> veja', 'Qual &lt;?&gt; veja'],
+    ['a <? b', 'a &lt;? b'],
     ['<pre>a</pre>\nb', '<pre>a</pre><br/>b'],
     ['<link x>\n<bdi>a</bdi>', '<link x><br/><bdi>a</bdi>'],
   ])('changes %j into %j', (texto, html) => {
@@ -32,6 +34,7 @@ describe('textoParaHtmlLi', () => {
     'Caf&eacute; &#233; &#xE9;',
     'a & b<br>\nc',
     'a\n<H2 class="x">b</H2>',
+    'a</p>\nb',
     '',
   ])('leaves %j as it is', (texto) => {
     expect(textoParaHtmlLi(texto)).toBe(texto);
@@ -70,6 +73,7 @@ describe('textoParaHtmlLi', () => {
         ' ',
         '<p>',
         '<br/>',
+        '<?',
       ],
       ...[';', '#', '&#39;', '"', '<!--', '-->', '<!-->', '<style>', '</style>', '<script'],
       ...['</script>', '<a href="x\ny">'],
@@ -99,6 +103,28 @@ describe('linhasVisiveisLi', () => {
     ]);
   });
 
+  it.each('p div li ul ol table tr h1 h2 h3 h4 h5 h6'.split(' '))(
+    '<%s> ends a line, opening and closing',
+    (tag) => {
+      expect(linhasVisiveisLi(`a<${tag}>b</${tag}>c`)).toEqual(['a', 'b', 'c']);
+    },
+  );
+
+  it.each(['span', 'pre', 'link', 'strong'])('NEAR-MISS: <%s> stands inside a line', (tag) => {
+    expect(linhasVisiveisLi(`a<${tag}>b</${tag}>c`)).toEqual(['abc']);
+  });
+
+  it.each(['td', 'th'])('<%s> is a space inside a line, never glue', (tag) => {
+    expect(linhasVisiveisLi(`a<${tag}>b</${tag}>c`)).toEqual(['a b c']);
+  });
+
+  it('drops the characters no reader sees, also inside a word', () => {
+    expect(linhasVisiveisLi('\u200bCin\u00adtura&zwj;&lrm;&rlm;\u2060 7&zwnj;0')).toEqual([
+      'Cintura 70',
+    ]);
+    expect(linhasVisiveisLi('a&ensp;b&emsp;c&thinsp;d')).toEqual(['a b c d']);
+  });
+
   it('decodes entities once', () => {
     expect(linhasVisiveisLi('&uacute;&#233;&#xE9;&ndash;&yuml;&Agrave;')).toEqual(['úéé–ÿÀ']);
     expect(linhasVisiveisLi('&amp;nbsp;')).toEqual(['&nbsp;']);
@@ -106,14 +132,42 @@ describe('linhasVisiveisLi', () => {
     expect(linhasVisiveisLi('&lt;p&gt;a')).toEqual(['<p>a']);
   });
 
-  it.each(['&#0;', '&#xD800;', '&#1114112;', '&naoexiste;', '&constructor;'])(
-    'leaves %j as text',
-    (entidade) => {
-      expect(linhasVisiveisLi(entidade)).toEqual([entidade]);
-    },
-  );
+  it.each([
+    ...['&#0;', '&#xD800;', '&#xDFFF;', '&#1114112;', '&naoexiste;', '&constructor;'],
+    // A name has its case.
+    ...['&NBSP;', '&EACUTE;'],
+  ])('leaves %j as text', (entidade) => {
+    expect(linhasVisiveisLi(entidade)).toEqual([entidade]);
+  });
 
-  it('knows the 96 Latin-1 names, from the first to the last code', () => {
+  it('knows the typographic names and the signs of a size chart', () => {
+    expect(
+      linhasVisiveisLi(
+        '&quot;&apos;&ndash;&mdash;&lsquo;&rsquo;&ldquo;&rdquo;&bull;&hellip;&euro;&trade;',
+      ),
+    ).toEqual(['"\'–—‘’“”•…€™']);
+    expect(
+      linhasVisiveisLi(
+        '&frac14;&frac12;&frac34;&deg;&plusmn;&sup1;&sup2;&sup3;&ordf;&ordm;&copy;&reg;',
+      ),
+    ).toEqual(['¼½¾°±¹²³ªº©®']);
+  });
+
+  it.each([
+    ['acute', '\u0301', 'AEIOUYaeiouy'],
+    ['grave', '\u0300', 'AEIOUaeiou'],
+    ['circ', '\u0302', 'AEIOUaeiou'],
+    ['tilde', '\u0303', 'ANOano'],
+    ['uml', '\u0308', 'AEIOUaeiouy'],
+    ['ring', '\u030a', 'Aa'],
+    ['cedil', '\u0327', 'Cc'],
+  ])('every letter with %s is its own letter', (nome, acento, letras) => {
+    for (const letra of letras) {
+      expect(linhasVisiveisLi(`&${letra}${nome};`)).toEqual([(letra + acento).normalize('NFC')]);
+    }
+  });
+
+  it('the Latin-1 names stand at their codes, from the first to the last', () => {
     // A name missing in the middle would move every later one.
     const nomes = [
       ...['iexcl', 'cent', 'laquo', 'sup2', 'ordm', 'iquest', 'Agrave', 'Ccedil', 'Ntilde'],
@@ -125,6 +179,20 @@ describe('linhasVisiveisLi', () => {
   it('a comment, a style and a script are never text, whatever they hold', () => {
     expect(linhasVisiveisLi('<p>a<!-- x > y <p>z</p> -->b</p>')).toEqual(['ab']);
     expect(linhasVisiveisLi('<STYLE>p > a{}</Style ><script>"<p>x</p>"</script>c')).toEqual(['c']);
+  });
+
+  it.each([
+    // A comment needs no space after its dashes (the form an office paste writes).
+    ['<!--[if x]><p>y</p><![endif]-->z', 'z'],
+    // Only the element's own closing tag ends it.
+    ['<style>a{}</styles>b</style>c', 'c'],
+    ['<script>a</scripts>b</script>c', 'c'],
+    // A closing tag opens nothing.
+    ['a</style>b<style>x{}</style>c', 'abc'],
+    // A comment without an end says nothing about a style that has one.
+    ['<!-- a > b<style>x{}</style>c', 'bc'],
+  ])('%j shows %j', (texto, linha) => {
+    expect(linhasVisiveisLi(texto)).toEqual([linha]);
   });
 
   it('one that never ends is an ordinary tag: its text shows', () => {
@@ -149,6 +217,14 @@ describe('textoEmBrancoLi', () => {
     '<!-- <img src="x"> -->',
     '<p><style>a{}</style></p>',
     '</video>',
+    '<a href="x"></a>',
+    '<source src="y">',
+    '<table><tr><td></td><td>&nbsp;</td></tr></table>',
+    '<p>\u200b</p>',
+    '<p>&#8203;</p>',
+    '<p>&shy;</p>',
+    '<p>&zwnj;</p>',
+    '<p><?xml:namespace prefix = o ns = "urn:x" /><o:p>&nbsp;</o:p></p>',
   ])('%j is blank', (texto) => {
     expect(textoEmBrancoLi(texto)).toBe(true);
   });
@@ -161,6 +237,9 @@ describe('textoEmBrancoLi', () => {
     '<embed src="y">',
     '<object data="y"></object>',
     '<p>.</p>',
+    '<p>\u200b.</p>',
+    '<p>\u{1f600}</p>',
+    '<?>',
     '<!-- x --><p>a</p>',
     '<style>a{}</style><img src="x">',
     '<styles>a</styles>',
@@ -173,6 +252,7 @@ describe('textoEmBrancoLi', () => {
 describe('tabelaContidaLi', () => {
   const DUAS = 'Busto 90\nCintura 70';
   const UMA = 'Tamanho único';
+  const COM_FOTO = 'Medidas<br/><img src="x?a=1&b=2">';
 
   it.each([
     [DUAS, 'H<br/><br/>Busto 90<br/>Cintura 70'],
@@ -183,6 +263,10 @@ describe('tabelaContidaLi', () => {
     [DUAS, 'H\nBusto 90\r\nCintura 70'],
     [UMA, 'H<br/>Tamanho único'],
     [UMA, '<p>Tamanho &uacute;nico</p><p>H</p>'],
+    [DUAS, '<tr><td>Busto</td><td>90</td></tr><tr><td>Cintura</td><td>70</td></tr>'],
+    [DUAS, '<p>\u200bBusto 90</p><p>Cin&shy;tura 70</p>'],
+    ['90 cm²', '90 cm²'],
+    [COM_FOTO, '<p>Medidas</p><img class="k" src="x?a=1&amp;b=2">'],
   ])('EQUAL: the chart %j is in %j', (tabela, base) => {
     expect(tabelaContidaLi(base, tabela)).toBe(true);
   });
@@ -202,6 +286,13 @@ describe('tabelaContidaLi', () => {
     [UMA, 'H Tamanho único'],
     [UMA, 'Tamanho único, veste 38 a 42'],
     [UMA, 'Tamanho unico'],
+    // Digits that moved across a cell border.
+    ['<tr><td>P</td><td>11</td><td>2</td></tr>', '<tr><td>P</td><td>1</td><td>12</td></tr>'],
+    // A sign that only looks like its digit.
+    ['90 cm²', '90 cm2'],
+    [COM_FOTO, 'H<br/>Medidas<br/>Fim'],
+    [COM_FOTO, '<p>Medidas</p><img src="y">'],
+    ['<a href="x">Medidas</a>', '<a href="y">Medidas</a>'],
   ])('NEAR-MISS: the chart %j is not in %j', (tabela, base) => {
     expect(tabelaContidaLi(base, tabela)).toBe(false);
   });
@@ -235,7 +326,7 @@ describe('comporDescricaoLi', () => {
     }
   });
 
-  it.each([null, '', BRANCO, '<p>&nbsp;</p>'])(
+  it.each([null, '', BRANCO, '<p>&nbsp;</p>', '<p>\u200b</p>'])(
     'a blank store text (%j) leaves the ERP text',
     (propria) => {
       expect(comporDescricaoLi(fontes({ propria, erp: 'P&B\nnovo' }), false)).toEqual({
@@ -292,6 +383,19 @@ describe('comporDescricaoLi', () => {
     });
   });
 
+  it('only the text that goes is asked whether it holds the chart', () => {
+    const com = 'H<br/>Busto 90<br/>Cintura 70';
+    expect(
+      comporDescricaoLi({ propria: 'Da loja', erp: com, tabela: TABELA }, false),
+    ).toMatchObject({
+      html: 'Da loja<br/><br/>Busto 90<br/>Cintura 70',
+      tabela: 'adicionada',
+    });
+    expect(comporDescricaoLi({ propria: com, erp: 'Do ERP', tabela: TABELA }, false)).toMatchObject(
+      { html: com, tabela: 'ja-no-texto' },
+    );
+  });
+
   it.each(['a', null])(
     'a chart that cannot be read stops the description, with the base %j',
     (erp) => {
@@ -328,7 +432,12 @@ describe('comporDescricaoLi', () => {
       ...['H Busto 90 Cintura 70', '<img src="x">', '<b>H</b> <a', 'H <!-- nota', '<!-- nota -->H'],
     ];
     for (const erp of bases) {
-      for (const texto of ['Busto 90\nCintura 70', 'Tamanho <b>único</b>', '<p>P&amp;B</p>']) {
+      for (const texto of [
+        'Busto 90\nCintura 70',
+        'Tamanho <b>único</b>',
+        '<p>P&amp;B</p>',
+        'Medidas <img src="x?a=1&b=2">',
+      ]) {
         const composta = comporDescricaoLi(
           fontes({ erp, tabela: { tipo: 'tabela', texto } }),
           false,
@@ -360,6 +469,8 @@ describe('mesmaDescricaoVisivelLi', () => {
   it.each([
     ['a<br/>b', 'a<br />b'],
     ['a<br/>b', '<p>a</p>\n<p>b</p>'],
+    ['a b', 'a<br/>b'],
+    ['<tr><td>38</td><td>4</td></tr>', '<tr>\n <td>38</td>\n <td>4</td>\n</tr>'],
     ['P&amp;B é', 'P&B &eacute;<br>'],
     ['a<img src="x?a=1&b=2">', 'a<img class="k" SRC=\'x?a=1&amp;b=2\' />'],
     ['<a href="y">k</a>', '<a title="t" href=y>k</a>'],
@@ -374,6 +485,9 @@ describe('mesmaDescricaoVisivelLi', () => {
   it.each([
     ['a b', 'a c'],
     ['a b', 'A b'],
+    ['ab', 'a b'],
+    ['ab', 'a<br/>b'],
+    ['<tr><td>38</td><td>4</td></tr>', '<tr><td>3</td><td>84</td></tr>'],
     ['a<img src="x"><img src="y">', 'a<img src="x">'],
     ['a<img src="x"><img src="y">', 'a<img src="y"><img src="x">'],
     ['a<img src="x">', 'a<img src="X">'],
@@ -382,6 +496,13 @@ describe('mesmaDescricaoVisivelLi', () => {
     ['<a href="x">k</a>', '<a href="z">k</a>'],
     ['<object data="x"></object>', '<object data="y"></object>'],
     ['<video><source src="x"></video>', '<video></video>'],
+    ['<iframe src="x"></iframe>', '<iframe src="y"></iframe>'],
+    ['<video src="x"></video>', '<video src="y"></video>'],
+    ['<embed src="x">', '<embed src="y">'],
+    ['<img src="x">', '<embed src="x">'],
+    ['<a href="x">k</a>', '<a data="x">k</a>'],
+    // An address is decoded once.
+    ['<a href="x&amp;amp;y">k</a>', '<a href="x&amp;y">k</a>'],
   ])('NEAR-MISS: %j and %j differ', (a, b) => {
     expect(mesmaDescricaoVisivelLi(a, b)).toBe(false);
     expect(mesmaDescricaoVisivelLi(b, a)).toBe(false);
@@ -445,9 +566,9 @@ describe('compararDescricaoLi', () => {
 
 describe('hostile text', () => {
   // Quadratic scans would not end within the limit. CI runners are several times slower.
-  it('200 KB of openings that never end', { timeout: 30_000 }, () => {
-    const repetir = (parte: string) => parte.repeat(Math.floor(200_000 / parte.length));
-    for (const parte of ['<a', '&', '<', ' ', '<!--', '<style>', '<script>', '</style']) {
+  it('400 KB of openings that never end', { timeout: 20_000 }, () => {
+    const repetir = (parte: string) => parte.repeat(Math.floor(400_000 / parte.length));
+    for (const parte of ['<a', '&', '<', ' ', '<!--', '<!-- >', '<style>', '<script>', '</style']) {
       const texto = `${repetir(parte)}x`;
       expect(linhasVisiveisLi(texto).join('').endsWith('x'), parte).toBe(true);
       expect(linhasVisiveisLi(`${texto}>y`).join('').endsWith('y'), parte).toBe(true);
