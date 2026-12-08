@@ -227,6 +227,16 @@
       "collection": "prodshopee",
       "scope": "COLLECTION_GROUP"
     },
+    {
+      "script": "2026-12-amazon-integracoes-com-produto",
+      "collection": "prodAmazon",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-amazon-integracoes-com-produto",
+      "collection": "produtos",
+      "scope": "COLLECTION"
+    },
     { "script": "2026-12-cce-cartacorrecao", "collection": "cce", "scope": "COLLECTION_GROUP" },
     {
       "script": "2026-12-historico-preco-custo-legado",

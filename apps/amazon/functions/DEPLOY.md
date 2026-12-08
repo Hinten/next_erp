@@ -93,7 +93,8 @@ returning before any read. On a create or delete of a counting link (a conta ref
 and a non-empty `sku`), a conta re-pointed or a `sku` filled or emptied, it
 writes that project's `produtos.integracoesComProduto`: on the link's produto
 and, for a variation child, on its root. It does NOT recompute the migrated
-arrays (an import fires no trigger): that is the window's anchor census (W11).
+arrays (an import fires no trigger): that is the window's anchor census (W11,
+`migrate:amazon-integracoes-com-produto`).
 
 ⚠️ **The Easy Ship scheduling queue has its own switch too** (master-plan step 15).
 `processAmazonEasyShipSchedule` books a Delivery-by-Amazon order's pickup — ONE
