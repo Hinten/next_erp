@@ -15,7 +15,7 @@ import { idRefSchema, outerRefLooseSchema, outerRefSchema } from '@delfrance/sch
  *     construction lands only after those readers compare by id.
  *  2. {@link folhasDeRef} — every ref leaf of a schema, for `campos.test.ts`.
  *
- * Reads Zod 4's `_zod.def` / `_zod.bag` internals through the narrow structural
+ * Reads Zod 4's `_zod.def` internals through the narrow structural
  * types below, so this package needs no `zod` dependency of its own.
  */
 
@@ -36,10 +36,11 @@ interface DefZod {
   right?: unknown;
   valueType?: unknown;
   getter?: () => unknown;
+  checks?: readonly { _zod: { def: { format?: string; pattern?: unknown } } }[];
 }
 
 interface NoZod {
-  _zod: { def: DefZod; bag: { patterns?: ReadonlySet<RegExp> } };
+  _zod: { def: DefZod };
 }
 
 function ehNoZod(v: unknown): v is NoZod {
@@ -87,7 +88,9 @@ function alternativas(esquema: unknown, ancestrais: ReadonlySet<unknown>): Alter
 }
 
 function padroes(no: NoZod): string[] {
-  return [...(no._zod.bag.patterns ?? [])].map((r) => r.source);
+  return (no._zod.def.checks ?? []).flatMap(({ _zod: { def } }) =>
+    def.format === 'regex' && def.pattern instanceof RegExp ? [def.pattern.source] : [],
+  );
 }
 
 function fonteDoPadrao(esquema: unknown): string {

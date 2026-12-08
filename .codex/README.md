@@ -149,14 +149,14 @@ On WSL, use a login Bash for Node/pnpm checks: `/bin/bash --login -c 'pnpm --ver
    node --version
    pnpm --version
    node --test .codex/setup-worktree.test.mjs
-   pnpm view pnpm@11.2.2 version
+   pnpm view pnpm@11.29.0 version
    pnpm install --frozen-lockfile
    node .codex/setup-worktree.mjs
    pnpm --filter @delfrance/codex-config test
    ```
 
    Node must be at least 22 and pnpm must match the exact `packageManager` version
-   in the root manifest (currently `11.2.2`). Setup installs with a frozen lockfile
+   in the root manifest. Setup installs with a frozen lockfile
    and routes npm/pnpm writable state into ignored `out/codex-sandbox-cache/`.
    Run ordinary installs from the repository root: the profile's cache defaults
    are command-directory relative, while setup passes absolute cache paths.

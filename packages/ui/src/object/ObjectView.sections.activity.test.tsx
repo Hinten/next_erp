@@ -13,20 +13,11 @@ import type { CollectionHandle } from '@delfrance/data';
  *
  * ## What this pins (#660)
  *
- * `<Activity mode="hidden">` renders an inactive panel's subtree but unmounts
- * every effect in it, including the subscription each RHF `Controller`
- * registers. So a widget that writes a SIBLING field in a hidden tab hits a
- * silent trap: `setValue` updates the form's values, the input never hears
- * about it, and it does NOT re-sync when its effects mount again — it
- * re-renders from the state it held before the panel was hidden. The operator
- * lands on the right tab still reading the OLD value, with the new one live in
- * the form but invisible.
- *
- * That shipped: the Modificações tab's "Restaurar" staged a value and then
- * jumped, and the emulator e2e caught an input still showing the pre-revert
- * name. `goToSection` commits synchronously so the correct order —
- * jump, THEN write — actually works; the second test is the one that would
- * have caught it.
+ * `<Activity mode="hidden">` suspends the inactive panel's effects, including
+ * the RHF controller subscription. When a widget changes a field on another
+ * tab, the field must show its current form value as soon as the tab appears.
+ * The restore flow in #660 exposed a stale value when the write came first.
+ * Cover both orders so this regression stays visible.
  */
 
 vi.mock('@delfrance/data/hooks', async () => {
@@ -128,7 +119,7 @@ function nomeInput(): HTMLInputElement {
 }
 
 describe('staging a value into another tab', () => {
-  it('a write into a HIDDEN panel never reaches its input, even after switching', async () => {
+  it('shows a value written while the panel was hidden when the panel appears', async () => {
     renderView();
     await act(async () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Ferramentas' }));
@@ -138,13 +129,10 @@ describe('staging a value into another tab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Escrever e depois pular' }));
     });
 
-    // The value IS in the form — a save would write it — but the operator is
-    // now looking at the Dados tab and still sees the pre-revert value. This
-    // assertion documents the trap; it is not the behaviour we want.
-    expect(nomeInput().value).toBe('editado');
+    expect(nomeInput().value).toBe('restaurado');
   });
 
-  it('switching FIRST puts the value on screen, because goToSection commits', async () => {
+  it('shows a value written after switching to its tab', async () => {
     renderView();
     await act(async () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Ferramentas' }));
@@ -179,10 +167,8 @@ describe('staging a value into another tab', () => {
 });
 
 /*
- * The same trap, met by a field that MERGES on a conflict (`rebaseOnConflict`)
- * and collided on "Salvar mesmo assim": the form takes the operator to that
- * field's tab — and must do so BEFORE the merged value is written, or they land
- * there still reading their own lost value while the form holds the other one.
+ * When a field merges on a conflict (`rebaseOnConflict`), "Salvar mesmo assim"
+ * takes the operator to that field's tab and shows the merged value.
  */
 describe('a collided merge on a field in a HIDDEN tab', () => {
   function renderComMescla() {
