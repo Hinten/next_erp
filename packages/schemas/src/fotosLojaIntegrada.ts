@@ -161,8 +161,8 @@ function lerFotos(valor: unknown): FotoLida[] {
 /**
  * The photos of one family: the first one of each child (`filhos`, already in their order), then the
  * parent's, without repeats, then the size chart's first one. At most {@link MAX_FOTOS_LISTA_LI}: the
- * chart takes the last place of a full list, unless its photo is already there. No product photo: an
- * empty list, whatever the chart has.
+ * chart takes the last place of a full list, unless its photo is already there. A photo keeps its place
+ * also when its file turns out to be unusable. No product photo: an empty list, whatever the chart has.
  *
  * Takes the stored values RAW: both stored ref forms are read here, and a schema parse may refuse one.
  * A photo whose refs cannot be read stays in the list: it counts as one we cannot offer.
@@ -277,25 +277,31 @@ export function ofertaDeFotosLi(
 
 const maisDaMetade = (n: number, total: number) => 2 * n > total;
 
+/** A photo list to count over: a record's, or today's offer. */
+interface ListaContadaLi {
+  readonly lista: readonly { readonly arquivoId: string; readonly tabela: boolean }[];
+  readonly totalFotos: number;
+}
+
 /**
  * Did more than half of the product photos get in (`maioria`), can they still (`alcancavel`), or not
- * any more (`perdida`)? Exactly half is not more than half. The chart never counts; a photo we could
- * not offer counts in the total.
+ * any more (`perdida`)? Exactly half is not more than half. The chart never counts (`lista` says which
+ * one it is); a photo we could not offer counts in the total.
  *
  * Accepted: in `novas` and not in `recusadas`. Not tried yet: in neither. An undo empties `novas` and
  * keeps `recusadas`, so it does not change a `perdida`.
  */
 export function contagemFotosLi(
-  r: Pick<RegistroFotosLi, 'lista' | 'novas' | 'recusadas' | 'totalFotos'>,
+  r: ListaContadaLi & {
+    readonly novas: readonly { readonly arquivoId: string }[];
+    readonly recusadas: readonly string[];
+  },
 ): 'maioria' | 'alcancavel' | 'perdida' {
-  const recusadas = new Set(r.recusadas);
-  const postadas = new Set(r.novas.filter((f) => !f.tabela).map((f) => f.arquivoId));
-  const aceitas = [...postadas].filter((id) => !recusadas.has(id)).length;
-  const faltam = r.lista.filter(
-    (f) => !f.tabela && !postadas.has(f.arquivoId) && !recusadas.has(f.arquivoId),
-  ).length;
-  if (maisDaMetade(aceitas, r.totalFotos)) return 'maioria';
-  return maisDaMetade(aceitas + faltam, r.totalFotos) ? 'alcancavel' : 'perdida';
+  const postadas = new Set(r.novas.map((f) => f.arquivoId));
+  const possiveis = r.lista.filter((f) => !f.tabela && !r.recusadas.includes(f.arquivoId));
+  const aceitas = possiveis.filter((f) => postadas.has(f.arquivoId));
+  if (maisDaMetade(aceitas.length, r.totalFotos)) return 'maioria';
+  return maisDaMetade(possiveis.length, r.totalFotos) ? 'alcancavel' : 'perdida';
 }
 
 /** One photo of the store's detail: what a decision reads of it. */
@@ -319,7 +325,10 @@ export type DecisaoFotosLi =
     }
   /** Our set is right; delete only these other photos. */
   | { readonly acao: 'apagar-extras'; readonly ids: readonly number[] }
-  /** Post what is missing of the record's list, with today's `totalFotos`. */
+  /**
+   * Store today's `lista` and `totalFotos` in the record (the same files: only a chart flag or the
+   * total may differ), and post what is missing.
+   */
   | { readonly acao: 'continuar' }
   /** Finish the deletes of the open phase, close it, then read the store and decide again. */
   | { readonly acao: 'terminar' }
@@ -335,18 +344,26 @@ export type DecisaoFotosLi =
 /**
  * What a send does with the photos. The first line that matches wins:
  *
- *  1. a delete phase is open: `terminar`;
- *  2. a posting phase is open. The same list: `continuar`. Another list, and a photo of the old set
- *     still stands: `desfazer`. Else our new ones are the old set now, and the lines below decide;
+ *  1. a delete phase is open, and what it leaves still stands: `terminar`. `apagando-antigas` leaves
+ *     more than half of the new product photos, `desfazendo` a photo of the old set. Else a person
+ *     deleted them meanwhile: what stands is the old set now, and lines 3 to 8 decide;
+ *  2. a posting phase is open. The same list: `continuar` (its refusals stand, however old). Another
+ *     list, or line 3 holds, and a photo of the old set still stands: `desfazer`. Else our new ones are
+ *     the old set now, and the lines below decide;
  *  3. the produto's chart cannot be found (the list is not complete), or the ERP has no product photo;
  *  4. no file for any product photo, or for half of them or fewer while there is something to replace;
- *  5. `completa`, the same list, and every photo of ours still in its place: nothing, or only the
- *     photos that are not ours go (never while `primeira`);
+ *  5. our set is whole: the same list, every photo we posted stands (the refused ones aside), and the
+ *     ones of our last look are in their place, a product photo among them. Nothing, or only the
+ *     photos that are not ours go (never while `primeira`). The phase is `completa`, or `mantida` and
+ *     more than half stand by now, because some showed up late;
  *  6. `mantida` less than 24 hours ago, the same list, a photo in the store that is not our chart's,
  *     and too many refused for this list ({@link contagemFotosLi}): wait. An undo for another reason
  *     refused nothing, so it does not wait;
  *  7. the old and the new ones together are more than the store keeps;
  *  8. start: what may be deleted is the old set.
+ *
+ * Lines 3, 4, 6 and 7 answer `nada`, with the reason. Lines 1, 5 and 6 count what stands NOW: a photo
+ * seen late is accepted, one deleted since is not. Our old chart alone is no old set.
  *
  * `primeira`: the parent is still one of OUR unfinished products. Then only photos we posted may ever
  * be deleted. The record of another store product is ignored.
@@ -388,14 +405,23 @@ export function decidirFotosLi(e: {
     r.lista.length === oferta.lista.length &&
     r.lista.every((f, i) => f.arquivoId === oferta.lista[i]?.arquivoId);
 
+  const dePe = new Set(imagens.map((i) => i.id));
+  const novasDePe = (r?.novas ?? []).filter((f) => dePe.has(f.idLi));
+  const recusadas = (r?.recusadas ?? []).filter((id) => !novasDePe.some((f) => f.arquivoId === id));
+  const contagem = ({ lista, totalFotos }: ListaContadaLi) =>
+    contagemFotosLi({ lista, totalFotos, novas: novasDePe, recusadas });
+  const ehTabela = (id: number) => nossas.get(id)?.tabela === true;
+  const velhaDePe = r !== null && r.antigas.some((id) => dePe.has(id) && !ehTabela(id));
+
   // 1
-  if (r?.fase === FASE_FOTOS_LI.apagandoAntigas || r?.fase === FASE_FOTOS_LI.desfazendo) {
+  if (r?.fase === FASE_FOTOS_LI.apagandoAntigas && contagem(r) === 'maioria') {
     return { acao: 'terminar' };
   }
+  if (r?.fase === FASE_FOTOS_LI.desfazendo && velhaDePe) return { acao: 'terminar' };
   // 2
   if (r?.fase === FASE_FOTOS_LI.enviando) {
     if (mesma) return { acao: 'continuar' };
-    if (imagens.some((i) => r.antigas.includes(i.id))) return { acao: 'desfazer' };
+    if (velhaDePe) return { acao: 'desfazer' };
   }
   // 3
   if (bloqueio !== null) return { acao: 'nada', motivo: bloqueio };
@@ -412,8 +438,10 @@ export function decidirFotosLi(e: {
     );
   if (
     mesma &&
-    r.fase === FASE_FOTOS_LI.completa &&
-    r.naLoja.some((f) => !f.tabela) &&
+    (r.fase === FASE_FOTOS_LI.completa
+      ? r.naLoja.some((f) => !f.tabela)
+      : r.fase === FASE_FOTOS_LI.mantida && contagem(oferta) === 'maioria') &&
+    r.novas.every((f) => dePe.has(f.idLi) || r.recusadas.includes(f.arquivoId)) &&
     r.naLoja.every(noLugar)
   ) {
     const extras = imagens.filter((i) => !nossas.has(i.id)).map((i) => i.id);
@@ -426,8 +454,8 @@ export function decidirFotosLi(e: {
     mesma &&
     r.fase === FASE_FOTOS_LI.mantida &&
     e.agoraMs - r.em < ESPERA_FOTOS_MANTIDAS_LI_MS &&
-    imagens.some((i) => nossas.get(i.id)?.tabela !== true) &&
-    contagemFotosLi({ ...r, totalFotos: oferta.totalFotos }) === 'perdida'
+    imagens.some((i) => !ehTabela(i.id)) &&
+    contagem(oferta) === 'perdida'
   ) {
     return { acao: 'nada', motivo: 'mantida-recente' };
   }
