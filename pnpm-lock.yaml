@@ -329,6 +329,9 @@ importers:
 
   apps/integrations:
     dependencies:
+      '@delfrance/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
       '@delfrance/auth':
         specifier: workspace:*
         version: link:../../packages/auth

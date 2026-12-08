@@ -83,6 +83,12 @@ import {
   findProdutoReferences,
   hasReferences,
 } from '@/lib/produtos/references';
+import {
+  clearAssistantVariationHandoff,
+  getAssistantVariationHandoff,
+  resolveAssistantVariationOptions,
+  type StageAssistantVariations,
+} from './productAssistantFormBridge';
 
 /**
  * One row of the children list: a persisted child `Produto` (with its doc id)
@@ -112,6 +118,16 @@ interface ChildRow {
   deleteMark: boolean;
   /** Local edits pending (nome/sku/variacoesUid changed vs the server doc). */
   dirty: boolean;
+  aiGenerated?: boolean;
+}
+
+interface AssistantVariationsUndo {
+  beforeGroups: string[] | null;
+  beforeGroupField: string[] | null;
+  beforeUids: string[] | null;
+  groups: string[];
+  uids: string[];
+  stagedRows: ChildRow[];
 }
 
 /**
@@ -196,7 +212,7 @@ export interface VariationManagerProps {
   value: string[] | null;
   onChange: (next: string[]) => void;
   /** Lifted group selection — the page's `deriveOnSave` persists it. */
-  onGroupsChange: (groupIds: string[]) => void;
+  onGroupsChange: (groupIds: string[] | null) => void;
   /**
    * Publishes the current variation rows (saved + staged) so the Kit tab's
    * "Gerar Variações" grid can render + target them. Pass a stable setter.
@@ -209,6 +225,8 @@ export interface VariationManagerProps {
   onDraftDirtyChange?: (dirty: boolean) => void;
   /** Lets the pricing tab stage an edit without taking ownership of child state. */
   priceEditsRef?: React.MutableRefObject<VariationPriceEdits | null>;
+  assistantStageRef?: React.RefObject<StageAssistantVariations | null>;
+  onAssistantHandoff?: () => void;
   /**
    * Receives the flush function so the page can wire it into the ObjectView's
    * `onAfterSave` (children are written only when the parent saves).
@@ -314,6 +332,8 @@ export function VariationManager({
   onPriceDirtyChange,
   onDraftDirtyChange,
   priceEditsRef,
+  assistantStageRef,
+  onAssistantHandoff,
   flushRef,
   conversionRef,
   disabled,
@@ -411,6 +431,7 @@ export function VariationManager({
   } | null>(null);
   // Rows with an in-flight reference check (the delete-guard lookup).
   const [checking, setChecking] = useState<Set<string>>(new Set());
+  const undoAssistantStageRef = useRef<((stage: AssistantVariationsUndo) => boolean) | null>(null);
 
   const groupsSelected = groupsTouched ?? impliedGroupIds(parent, uids);
   const onlyChild = childrenSnap.data?.length === 1 ? childrenSnap.data[0] : undefined;
@@ -1165,14 +1186,6 @@ export function VariationManager({
     };
   });
 
-  if (!produtoId) {
-    return (
-      <Alert color="blue" variant="light">
-        Salve o produto para poder gerar variações.
-      </Alert>
-    );
-  }
-
   function patchRow(row: ChildRow, patch: ChildPatch) {
     if (row.id) {
       const id = row.id;
@@ -1207,47 +1220,46 @@ export function VariationManager({
     onChange([...others, ...varianteIds.map((v) => varianteFakePath(grupoId, v))]);
   }
 
-  function gerar() {
+  function gerar(groupIds = groupsSelected, variants = uids, aiGenerated = false) {
     setActionError(null);
     const parentNome = liveParent('nome');
     if (!parentNome) {
       setActionError(['Para gerar variações é necessário um nome no produto pai.']);
-      return;
+      return [];
     }
     const combos = cartesianVariations({
       parentNome,
       parentSku: liveParent('sku'),
-      grupos: grupos.filter((g) => groupsSelected.includes(g.id)),
-      selectedUids: uids,
+      grupos: grupos.filter((g) => groupIds.includes(g.id)),
+      selectedUids: variants,
     });
     const fresh = combos.filter(
       (c) => !variationRows.some((r) => !r.deleteMark && sameCombo(r.variacoesUid, c.variacoesUid)),
     );
-    if (fresh.length > 0) {
+    const staged = fresh.map(
+      (combo): ChildRow => ({
+        key: stagedRowKey(),
+        id: null,
+        nome: combo.nome,
+        sku: combo.sku,
+        variacoesUid: combo.variacoesUid,
+        precos: parentPrecosForComparison,
+        priceDirty: false,
+        serverOrdem: null,
+        deleteMark: false,
+        dirty: true,
+        aiGenerated,
+      }),
+    );
+    if (staged.length > 0) {
       if (implicitMember && parent && !conversionSource) {
         setConversionSource({ id: implicitMember.id, parent });
       }
-      setNewRows((prev) => [
-        ...prev,
-        ...fresh.map(
-          (c): ChildRow => ({
-            key: stagedRowKey(),
-            id: null,
-            nome: c.nome,
-            sku: c.sku,
-            variacoesUid: c.variacoesUid,
-            precos: parentPrecosForComparison,
-            priceDirty: false,
-            serverOrdem: null,
-            deleteMark: false,
-            dirty: true,
-          }),
-        ),
-      ]);
+      setNewRows((prev) => [...prev, ...staged]);
     }
     if (combos.length === 0) {
       setActionError(['Selecione ao menos uma opção para gerar variações.']);
-      return;
+      return [];
     }
     notifications.show({
       color: fresh.length > 0 ? 'green' : 'gray',
@@ -1270,6 +1282,97 @@ export function VariationManager({
         autoClose: 10_000,
       });
     }
+    return staged;
+  }
+
+  function stageAssistantVariations(
+    options: Parameters<StageAssistantVariations>[0],
+  ): ReturnType<StageAssistantVariations> {
+    if (editingDisabled || !familyReady || !liveParent('nome')) return null;
+    const selection = resolveAssistantVariationOptions(options, grupos);
+    if (!selection) return null;
+    const stagedRows = gerar(selection.groups, selection.uids, true);
+    if (stagedRows.length === 0) return null;
+    const nextGroups = sortGrupoUids([...groupsSelected, ...selection.groups], grupos);
+    const nextUids = normalizeVariacoesUid([...uids, ...selection.uids], grupos);
+    const undo = {
+      beforeGroups: groupsTouched,
+      beforeGroupField: liveParent('grupoDeVariacoesUid'),
+      beforeUids: value,
+      groups: nextGroups,
+      uids: nextUids,
+      stagedRows,
+    };
+    stageGroups(nextGroups);
+    onChange(nextUids);
+    return { undo: () => undoAssistantStageRef.current?.(undo) ?? false };
+  }
+
+  function undoAssistantVariations(stage: AssistantVariationsUndo): boolean {
+    const keys = new Set(stage.stagedRows.map((row) => row.key));
+    if (
+      editingDisabled ||
+      !valuesEqual(stage.uids, uids) ||
+      !valuesEqual(stage.groups, groupsSelected) ||
+      stage.stagedRows.some((row) => !newRows.includes(row)) ||
+      localOrder?.some((key) => keys.has(key))
+    ) {
+      return false;
+    }
+    setNewRows((prev) => prev.filter((row) => !keys.has(row.key)));
+    if (newRows.every((row) => keys.has(row.key))) setConversionSource(null);
+    setGroupsTouched(stage.beforeGroups);
+    onGroupsChange(stage.beforeGroups);
+    if (form) {
+      form.setValue('grupoDeVariacoesUid', stage.beforeGroupField, { shouldDirty: true });
+      form.setValue('variacoesUid', stage.beforeUids, { shouldDirty: true });
+    } else {
+      onChange(stage.beforeUids ?? []);
+    }
+    return true;
+  }
+
+  useEffect(() => {
+    if (!assistantStageRef) return;
+    assistantStageRef.current = stageAssistantVariations;
+    undoAssistantStageRef.current = undoAssistantVariations;
+    return () => {
+      assistantStageRef.current = null;
+      undoAssistantStageRef.current = null;
+    };
+  });
+
+  useEffect(() => {
+    if (
+      !produtoId ||
+      editingDisabled ||
+      !familyReady ||
+      grupos.length === 0 ||
+      !liveParent('nome')
+    ) {
+      return;
+    }
+    const pending = getAssistantVariationHandoff(produtoId);
+    if (!pending) return;
+    clearAssistantVariationHandoff(produtoId);
+    // A create-to-edit handoff initializes this editor once the saved family and
+    // its variation groups are ready. The next render has no handoff to consume.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (stageAssistantVariations(pending)) onAssistantHandoff?.();
+    else {
+      notifications.show({
+        color: 'yellow',
+        message: 'Não foi possível preparar as variações da IA. Revise as opções do produto.',
+      });
+    }
+  });
+
+  if (!produtoId) {
+    return (
+      <Alert color="blue" variant="light">
+        Salve o produto para poder gerar variações.
+      </Alert>
+    );
   }
 
   function reconstituir() {
@@ -1555,7 +1658,7 @@ export function VariationManager({
           <Button
             size="xs"
             leftSection={<IconWand size={14} />}
-            onClick={gerar}
+            onClick={() => gerar()}
             disabled={editingDisabled || !familyReady}
           >
             Gerar variações
@@ -1724,6 +1827,11 @@ function SortableChild({
         {!row.id && (
           <Badge color="blue" variant="light" mb={6}>
             nova
+          </Badge>
+        )}
+        {row.aiGenerated && (
+          <Badge color="violet" variant="light" mb={6}>
+            Alterado pela IA
           </Badge>
         )}
         {row.deleteMark && (

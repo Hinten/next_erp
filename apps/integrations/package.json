@@ -13,6 +13,7 @@
     "clean": "rm -rf .next .turbo dist coverage"
   },
   "dependencies": {
+    "@delfrance/ai": "workspace:*",
     "@delfrance/auth": "workspace:*",
     "@delfrance/data": "workspace:*",
     "@delfrance/schemas": "workspace:*",

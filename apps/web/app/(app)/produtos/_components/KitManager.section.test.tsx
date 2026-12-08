@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, type RefObject } from 'react';
+import { FormProvider, useForm, useWatch, type UseFormReturn } from 'react-hook-form';
 import type { Firestore } from 'firebase/firestore';
+import type { ComponentesKit } from '@delfrance/schemas';
 import { SectionTabs } from '@delfrance/ui';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import type { ProductAssistantKitStage, StageAssistantKit } from './productAssistantFormBridge';
 
 /**
  * The Kit section is persistent (`KitVariacoesManager` owns a flush the edit
@@ -49,15 +53,20 @@ vi.mock('@/components/collection-select/CollectionSelect', () => ({
 
 vi.mock('@mantine/notifications', () => ({ notifications: { show: vi.fn() } }));
 
-vi.mock('react-hook-form', () => ({
-  useFormContext: () => ({
-    watch: () => true,
-    getValues: () => null,
-    setValue: (field: string, _v: unknown, opts?: { shouldDirty?: boolean }) => {
-      h.setValues.push({ field, dirty: opts?.shouldDirty === true });
-    },
-  }),
-}));
+vi.mock('react-hook-form', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-hook-form')>();
+  return {
+    ...actual,
+    useFormContext: () =>
+      actual.useFormContext() ?? {
+        watch: () => true,
+        getValues: () => null,
+        setValue: (field: string, _v: unknown, opts?: { shouldDirty?: boolean }) => {
+          h.setValues.push({ field, dirty: opts?.shouldDirty === true });
+        },
+      },
+  };
+});
 
 const { KitManager } = await import('./KitManager');
 
@@ -82,6 +91,51 @@ function renderInTabs() {
         }}
       />
     </MantineTestProvider>,
+  );
+}
+
+interface KitForm {
+  ehKit: boolean;
+  componentesKit: ComponentesKit | null;
+  custo: number;
+  pesoBrutoKg: number;
+  pesoLiquidoKg: number;
+}
+
+function KitAssistantHarness({
+  formRef,
+  stageRef,
+}: {
+  formRef: RefObject<UseFormReturn<KitForm> | null>;
+  stageRef: RefObject<StageAssistantKit | null>;
+}) {
+  const form = useForm<KitForm>({
+    defaultValues: {
+      ehKit: false,
+      componentesKit: null,
+      custo: 6,
+      pesoBrutoKg: 0.4,
+      pesoLiquidoKg: 0.3,
+    },
+  });
+  const components = useWatch({ control: form.control, name: 'componentesKit' });
+  useEffect(() => {
+    formRef.current = form;
+  }, [form, formRef]);
+
+  return (
+    <MantineTestProvider>
+      <FormProvider {...form}>
+        <KitManager
+          produtoId="p1"
+          db={db}
+          value={components}
+          onChange={(next) => form.setValue('componentesKit', next, { shouldDirty: true })}
+          assistantStageRef={stageRef}
+          assistantCanPromote
+        />
+      </FormProvider>
+    </MantineTestProvider>
   );
 }
 
@@ -111,6 +165,51 @@ describe('KitManager inside a persistent section (#1374)', () => {
 
     await vi.waitFor(() => {
       expect(h.reads).toContain('comp-1');
+    });
+  });
+});
+
+describe('KitManager assistant undo', () => {
+  it('undoes successive kit edits and restores promotion rollups while preserving an operator edit', async () => {
+    const stageRef: RefObject<StageAssistantKit | null> = { current: null };
+    const formRef: RefObject<UseFormReturn<KitForm> | null> = { current: null };
+    render(<KitAssistantHarness formRef={formRef} stageRef={stageRef} />);
+    let promoted: ProductAssistantKitStage | null = null;
+    let updated: ProductAssistantKitStage | null = null;
+
+    await act(async () => {
+      promoted = (await stageRef.current?.([{ produtoId: 'comp-1', quantidade: 2 }])) ?? null;
+    });
+
+    await waitFor(() => {
+      expect(formRef.current?.getValues()).toMatchObject({
+        ehKit: true,
+        custo: 20,
+        pesoBrutoKg: 2,
+        pesoLiquidoKg: 2,
+      });
+    });
+
+    await act(async () => {
+      updated = (await stageRef.current?.([{ produtoId: 'comp-1', quantidade: 3 }])) ?? null;
+    });
+    await waitFor(() => expect(formRef.current?.getValues('custo')).toBe(30));
+
+    act(() => {
+      expect(updated?.undo()).toBe(true);
+    });
+    await waitFor(() => expect(formRef.current?.getValues('custo')).toBe(20));
+
+    act(() => {
+      formRef.current?.setValue('pesoLiquidoKg', 0.5);
+      expect(promoted?.undo()).toBe(true);
+    });
+    expect(formRef.current?.getValues()).toMatchObject({
+      ehKit: false,
+      componentesKit: null,
+      custo: 6,
+      pesoBrutoKg: 0.4,
+      pesoLiquidoKg: 0.5,
     });
   });
 });

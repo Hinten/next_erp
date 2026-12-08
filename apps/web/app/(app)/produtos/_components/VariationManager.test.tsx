@@ -15,6 +15,10 @@ import { ZodError } from 'zod';
 import { samePrecos, type GrupoComId, type PrecosMap, varianteFakePath } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { PropagatePriceToChildrenField } from './PropagatePriceToChildrenField';
+import type {
+  ProductAssistantVariationStage,
+  StageAssistantVariations,
+} from './productAssistantFormBridge';
 
 /**
  * The children snapshot is driven through a real external store so an emission
@@ -198,6 +202,7 @@ interface ManagerOptions {
   onPriceDirtyChange?: (dirty: boolean) => void;
   onDraftDirtyChange?: (dirty: boolean) => void;
   grupos?: GrupoComId[];
+  assistantStageRef?: React.RefObject<StageAssistantVariations | null>;
 }
 
 function renderManager(
@@ -220,6 +225,7 @@ function renderManager(
         onGroupsChange={() => undefined}
         onPriceDirtyChange={nextOptions.onPriceDirtyChange}
         onDraftDirtyChange={nextOptions.onDraftDirtyChange}
+        assistantStageRef={nextOptions.assistantStageRef}
         flushRef={flushRef}
         priceEditsRef={priceEditsRef}
         conversionRef={conversionRef}
@@ -374,6 +380,44 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe('VariationManager — assistant staging', () => {
+  it('stages and undoes a marked variation from known options without a write', () => {
+    const assistantStageRef: React.RefObject<StageAssistantVariations | null> = { current: null };
+    renderManager([uidP], null, { assistantStageRef });
+    let stage: ProductAssistantVariationStage | null = null;
+
+    act(() => {
+      expect(assistantStageRef.current?.([{ grupoId: 'gT', varianteId: 'missing' }])).toBeNull();
+      stage = assistantStageRef.current?.([{ grupoId: 'gT', varianteId: 'P' }]) ?? null;
+    });
+
+    expect(screen.getByDisplayValue('CAMP')).toBeDefined();
+    expect(screen.getByText('Alterado pela IA')).toBeDefined();
+    expect(h.ops).toEqual([]);
+    act(() => {
+      expect(stage?.undo()).toBe(true);
+    });
+    expect(screen.queryByDisplayValue('CAMP')).toBeNull();
+    expect(h.ops).toEqual([]);
+  });
+
+  it('keeps the operator’s edited variation when undo is requested', () => {
+    const assistantStageRef: React.RefObject<StageAssistantVariations | null> = { current: null };
+    renderManager([uidP], null, { assistantStageRef });
+    let stage: ProductAssistantVariationStage | null = null;
+    act(() => {
+      stage = assistantStageRef.current?.([{ grupoId: 'gT', varianteId: 'P' }]) ?? null;
+    });
+
+    fireEvent.change(screen.getByDisplayValue('CAMP'), { target: { value: 'CAM-OPERADOR' } });
+    act(() => {
+      expect(stage?.undo()).toBe(false);
+    });
+    expect(screen.getByDisplayValue('CAM-OPERADOR')).toBeDefined();
+    expect(h.ops).toEqual([]);
+  });
 });
 
 describe('VariationManager — independent variation prices', () => {
