@@ -41,7 +41,10 @@ interface NaFila<R> {
  * `emPiscinaOrdenada` (`runner.ts`), which takes a fixed array.
  *
  * Contract (the same one, item by item):
- *  - at most `limite` items in flight; items start in SUBMISSION order;
+ *  - at most `limite` items in flight; items start in SUBMISSION order within a
+ *    lane (`faixa`), and the lanes with something queued take turns — so a walk
+ *    with few writes is not stuck behind another one's long queue. With one
+ *    lane (the default) that is plain submission order;
  *  - after the first failure — an item that rejected, or {@link abortar} — no
  *    item starts: everything still queued resolves `undefined`, and so does
  *    any later {@link submeter};
@@ -53,7 +56,8 @@ interface NaFila<R> {
  */
 export class PiscinaContinua<R> {
   private emVoo = 0;
-  private readonly fila: Array<NaFila<R>> = [];
+  /** Lane → its queue, never empty. Map order is the turn order. */
+  private readonly filas = new Map<unknown, Array<NaFila<R>>>();
   private falha: { reason: unknown } | undefined;
 
   constructor(private readonly limite: number) {
@@ -74,14 +78,18 @@ export class PiscinaContinua<R> {
 
   /** Items waiting for a slot. */
   get aguardando(): number {
-    return this.fila.length;
+    let n = 0;
+    for (const fila of this.filas.values()) n += fila.length;
+    return n;
   }
 
   /** Queue `fn`. Resolves with its settlement, or `undefined` if it never started. */
-  submeter(fn: () => Promise<R>): Promise<Resultado<R>> {
+  submeter(fn: () => Promise<R>, faixa?: unknown): Promise<Resultado<R>> {
     if (this.falha !== undefined) return Promise.resolve(undefined);
     return new Promise<Resultado<R>>((entregar) => {
-      this.fila.push({ fn, entregar });
+      const fila = this.filas.get(faixa);
+      if (fila) fila.push({ fn, entregar });
+      else this.filas.set(faixa, [{ fn, entregar }]);
       this.bombear();
     });
   }
@@ -96,12 +104,27 @@ export class PiscinaContinua<R> {
   }
 
   private descartarFila(): void {
-    for (const item of this.fila.splice(0)) item.entregar(undefined);
+    const descartados = [...this.filas.values()].flat();
+    this.filas.clear();
+    for (const item of descartados) item.entregar(undefined);
+  }
+
+  /** The next item of the lane whose turn it is; that lane then goes last. */
+  private proximo(): NaFila<R> | undefined {
+    for (const [faixa, fila] of this.filas) {
+      const item = fila.shift();
+      this.filas.delete(faixa);
+      if (fila.length > 0) this.filas.set(faixa, fila);
+      return item;
+    }
+    return undefined;
   }
 
   private bombear(): void {
-    while (this.falha === undefined && this.emVoo < this.limite && this.fila.length > 0) {
-      const { fn, entregar } = this.fila.shift()!;
+    while (this.falha === undefined && this.emVoo < this.limite) {
+      const item = this.proximo();
+      if (item === undefined) return;
+      const { fn, entregar } = item;
       this.emVoo += 1;
       // `Promise.resolve().then(fn)` turns a SYNCHRONOUS throw from `fn` into a
       // rejection too. Neither branch below rejects, so the chain cannot leak.
@@ -138,9 +161,14 @@ export interface PaginaPlanejada<I, R> {
   emitir(resultados: ReadonlyArray<Resultado<R>>): void;
 }
 
-export interface OpcoesCaminhada {
-  /** Writes in flight across ALL pages. Throughput ≈ this ÷ write latency. */
-  escritasEmVoo: number;
+export interface OpcoesCaminhada<R = unknown> {
+  /**
+   * Writes in flight across ALL pages. Throughput ≈ this ÷ write latency. Or a
+   * pool SHARED by several concurrent walks: one write budget and one abort for
+   * all of them — a failure in any walk stops every walk by the contract below,
+   * and each resolves with that same `primeiraFalha`. Each walk is a lane of it.
+   */
+  escritasEmVoo: number | PiscinaContinua<R>;
   /**
    * Pages planned but not yet logged. Bounds memory, and bounds what a hard kill
    * (Ctrl-C, a closed lid) can lose: writes that landed but whose page was never
@@ -179,7 +207,7 @@ export async function caminharComEscritas<P, I, R>(
   paginas: AsyncIterable<P>,
   planejar: (pagina: P) => PaginaPlanejada<I, R>,
   escrever: (item: I) => Promise<R>,
-  opcoes: OpcoesCaminhada,
+  opcoes: OpcoesCaminhada<R>,
   observar?: (estado: EstadoCaminhada) => void,
 ): Promise<{ primeiraFalha: { reason: unknown } | undefined }> {
   if (!Number.isInteger(opcoes.paginasAbertas) || opcoes.paginasAbertas < 1) {
@@ -187,7 +215,10 @@ export async function caminharComEscritas<P, I, R>(
       `caminharComEscritas: paginasAbertas must be an integer >= 1, got ${opcoes.paginasAbertas}.`,
     );
   }
-  const piscina = new PiscinaContinua<R>(opcoes.escritasEmVoo);
+  const piscina =
+    typeof opcoes.escritasEmVoo === 'number'
+      ? new PiscinaContinua<R>(opcoes.escritasEmVoo)
+      : opcoes.escritasEmVoo;
   const it = paginas[Symbol.asyncIterator]();
 
   type Lida = { ok: true; r: IteratorResult<P> } | { ok: false; reason: unknown };
@@ -273,7 +304,7 @@ export async function caminharComEscritas<P, I, R>(
     }
     agendarLog(
       plano.p,
-      plano.p.escritas.map((item) => piscina.submeter(() => escrever(item))),
+      plano.p.escritas.map((item) => piscina.submeter(() => escrever(item), it)),
     );
     // Read ahead: the next page travels while this one's writes run. A failure
     // can only be RECORDED from another callback (an RPC settling), never
