@@ -66,8 +66,9 @@ export const RITMO_LEITURA_LI_MS = 2_000;
  * the theoretical worst per store is 180 a minute against Loja Integrada's 100;
  * reaching it needs a read backlog, a write backlog, a stock backlog and a price
  * backlog on one store in the same minute. On the reads and writes queues a 429
- * loses nothing (the write either never landed, or its read-back is contained,
- * and their failure stores keep what a run could not finish). A stock or price
+ * loses nothing (a write answered one may have landed, so its retry decides
+ * from a fresh read; a read-back answered one is contained; and their failure
+ * stores keep what a run could not finish). A stock or price
  * run that meets one throws and its retry re-derives everything from a fresh
  * read — but neither queue keeps a failure store, so a task whose every attempt
  * meets a 429 or a 5xx is dropped: for stock, the next event of the produto or
