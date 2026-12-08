@@ -1,7 +1,8 @@
-import { MantineProvider, Tabs } from '@mantine/core';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Activity } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProdutoAssistentePesquisaResponse } from '@delfrance/schemas';
+import { MantineTestProvider } from '@/lib/testing/mantine';
 import { AssistentePesquisa } from './AssistentePesquisa';
 
 const h = vi.hoisted(() => ({
@@ -53,21 +54,13 @@ describe('AssistentePesquisa', () => {
           }),
       );
 
-    // Mantine's default provider renders Activity-backed panels.
-    render(
-      <MantineProvider>
-        <Tabs defaultValue="pesquisa" keepMounted>
-          <Tabs.List>
-            <Tabs.Tab value="pesquisa">Inspiração</Tabs.Tab>
-            <Tabs.Tab value="revisao">Revisão</Tabs.Tab>
-          </Tabs.List>
-          <Tabs.Panel value="pesquisa">
-            <AssistentePesquisa produtoId={null} />
-          </Tabs.Panel>
-          <Tabs.Panel value="revisao">Revisar o produto</Tabs.Panel>
-        </Tabs>
-      </MantineProvider>,
+    // MantineTestProvider skips the tabs' Activity, so drive its lifecycle directly.
+    const painel = (mode: 'visible' | 'hidden') => (
+      <Activity mode={mode}>
+        <AssistentePesquisa produtoId={null} />
+      </Activity>
     );
+    const { rerender } = render(painel('visible'), { wrapper: MantineTestProvider });
 
     const pesquisar = () =>
       screen.getByRole<HTMLButtonElement>('button', { name: 'Pesquisar na web' });
@@ -79,9 +72,9 @@ describe('AssistentePesquisa', () => {
     await waitFor(() => expect(h.call).toHaveBeenCalledTimes(1));
     expect(pesquisar().disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Revisão' }));
+    rerender(painel('hidden'));
     expect(h.call.mock.calls[0]?.[2].signal?.aborted).toBe(true);
-    fireEvent.click(screen.getByRole('tab', { name: 'Inspiração' }));
+    rerender(painel('visible'));
     expect(pesquisar().disabled).toBe(false);
     fireEvent.click(pesquisar());
     await waitFor(() => expect(h.call).toHaveBeenCalledTimes(2));
