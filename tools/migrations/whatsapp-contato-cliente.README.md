@@ -127,7 +127,7 @@ pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <
 #    preflight inteiro, inclusive o censo de subcoleções dos documentos movidos.
 
 # Opcional, FORA do congelamento: censo completo, uma listCollections por conversa
-# e por mensagem. Cerca de 66 min ou mais numa cópia de produção (estimativa).
+# e por mensagem: cerca de 374 mil chamadas, 8 a 9 h no ritmo medido em 2026-12-08.
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --report-only --censo-completo
 ```
 
@@ -210,9 +210,7 @@ passo. Se a memória apertar, aumentar o heap com
 `NODE_OPTIONS=--max-old-space-size=<MiB>` no comando.
 
 **Medições.** Sonda somente leitura em `migracacao-teste`, 2026-12-08, de um
-laptop, **uma amostra por chamada**: não são regime permanente, e páginas
-seguintes ou 32 chamadas simultâneas não foram medidas. O corpus tem 18.643
-documentos em `chat` e cerca de 43 mil em `mensagem` (número de 2026-12-04).
+laptop, **uma amostra por chamada**: não são regime permanente.
 
 | Chamada                                                            | Tempo           |
 | ------------------------------------------------------------------ | --------------- |
@@ -228,16 +226,49 @@ O inventário antigo listava subcoleções de toda conversa e de toda mensagem. 
 `--report-only` foi interrompido à mão após cerca de 80 min, sem saída e quase
 sem CPU; não se sabe em que ponto estava.
 
-**Estimativa do inventário novo, ainda não medida:** `chat` mais `mensagem` são
-cerca de 63 páginas de 1000, perto de 1 min (até 4 min se a página custar como
-na sonda). Somam-se `clientes` e as demais raízes, não cronometradas, e o censo:
-cerca de 1 min por 1.000 documentos movidos (2,06 s ÷ 32). O resumo mostra
-`moved`. Conversas ainda `pending` não contam como movidas, então o passo 1 mostra
-menos do que o passo 2 com todas as decisões. O censo roda nos passos 1, 2 e 5 (e 7); os passos 3 e 4 só repetem as
-leituras em lote e a caminhada por chave de `mensagem`.
+**Inventário novo, medido** em `migracacao-teste`, 2026-12-08, `--report-only`,
+de um laptop. O grupo `mensagem` tem 355 mil documentos; os "cerca de 43 mil"
+publicados antes (#2337) estavam errados, e os 62 mil documentos no total também.
 
-Registrar no ensaio: `seconds`, `moved`, a duração de cada fase e as unidades de
-leitura cobradas.
+| Fase                                      | Documentos | Tempo                     |
+| ----------------------------------------- | ---------- | ------------------------- |
+| `clientes`                                | 130.575    | 1m13s                     |
+| `chat`                                    | 18.643     | 11s                       |
+| `mensagem` (grupo)                        | 355.188    | 2m53s                     |
+| planejamento                              | —          | 20s                       |
+| censo de subcoleções (32 chamadas em voo) | 213.324    | ≈ 12/s: quase 5 h (proj.) |
+
+O censo tinha 39.482 documentos prontos após 54m16s: cerca de 2,6 s por chamada.
+Ele roda nos passos 1, 2 e 5 (e 7); na janela real, no mínimo nos passos 2 e 5,
+então quase 10 h. Conversas ainda `pending` não contam como movidas, então o
+passo 1 mostra menos do que o passo 2 com todas as decisões. Os passos 3 e 4 só
+repetem as leituras em lote e a caminhada por chave de `mensagem`.
+
+**Sonda do censo (`medir:censo-whatsapp`), ainda não rodada.** Somente leitura,
+6 a 8 min. Responde se mais chamadas em voo, mais canais gRPC ou uma forma de
+pedido mais barata aceleram o censo. Não rodar junto com um `--report-only`: os
+dois disputam o mesmo banco e o resultado não vale.
+
+```bash
+pnpm --filter @delfrance/migrations medir:censo-whatsapp --project <destino>
+```
+
+- Colhe cerca de 64 mil caminhos de `mensagem`, só chaves, em 64 pontos espalhados
+  do grupo. Nenhum documento é usado duas vezes, então cache não favorece um degrau.
+- Quatro formas com 32 em voo: `sdk` (a chamada atual), `simples` (o mesmo RPC sem
+  novas tentativas), `pagina-1` (`pageSize: 1`) e `leitura-passada` (`readTime` de
+  um minuto atrás). O SDK repete `RESOURCE_EXHAUSTED` em silêncio por até 10 min,
+  então `sdk` bem mais lento que `simples` indica limitação escondida.
+- Depois 64, 128, 256 e 512 em voo. Uma forma só substitui `simples` aqui se for
+  1,5 vez mais rápida. A melhor largura é repetida com um canal a cada 16 chamadas,
+  e de novo com chaves espalhadas.
+- Cada degrau tem rampa de 5 s (20 s no primeiro) e 20 s de medição
+  (`--segundos`); `--larguras 64,128` muda as larguras.
+- Para no primeiro `RESOURCE_EXHAUSTED`, com mais de 2% de erros num degrau, ou se
+  a amostra acabar.
+- A API não devolve unidades de leitura por chamada. A saída traz o total de
+  chamadas e o intervalo em UTC, para conferir no Cloud Monitoring. O ADR 0010
+  mediu cerca de 5 unidades por chamada: perto de 1,07 milhão por passagem.
 
 ## Ordem e impedimentos reais
 

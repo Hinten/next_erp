@@ -2513,7 +2513,11 @@ describe('ShopeeEditor — recriar / converter em kit nativo', () => {
     expect(
       dialogo.getByText(/só é excluído na Shopee depois que o novo estiver ativo/),
     ).toBeDefined();
-    fireEvent.click(dialogo.getByRole('combobox', { name: 'Componente principal' }));
+    await dialogo.findByTestId('shopee-receita-kit');
+    fireEvent.keyDown(dialogo.getByRole('combobox', { name: 'Componente principal' }), {
+      key: 'ArrowDown',
+      code: 'ArrowDown',
+    });
     fireEvent.click(await screen.findByRole('option', { name: 'Boné (c2)' }));
     fireEvent.click(dialogo.getByRole('button', { name: 'Recriar kit' }));
 
@@ -8697,7 +8701,11 @@ describe('ShopeeEditor — «Publicar como kit nativo», the first native-kit cr
     expect(
       dialogo.getByText(/não deixa alterar a composição de um kit depois de criado/),
     ).toBeDefined();
-    fireEvent.click(dialogo.getByRole('combobox', { name: 'Componente principal' }));
+    await dialogo.findByTestId('shopee-receita-kit');
+    fireEvent.keyDown(dialogo.getByRole('combobox', { name: 'Componente principal' }), {
+      key: 'ArrowDown',
+      code: 'ArrowDown',
+    });
     fireEvent.click(await screen.findByRole('option', { name: 'Boné (c2)' }));
     fireEvent.click(dialogo.getByRole('checkbox', { name: /Criar pausado/ }));
     fireEvent.click(dialogo.getByRole('button', { name: 'Publicar kit nativo' }));

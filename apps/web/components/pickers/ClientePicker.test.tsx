@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
@@ -227,6 +227,8 @@ describe('manual cliente phone search', () => {
       fireEvent.click(input);
       expect(screen.queryByRole('option', { name: /Maria da Silva/ })).toBeNull();
       mocks.phoneRows = [row];
+      // Mantine treats changes to an unfocused Select as autofill.
+      act(() => input.focus());
       fireEvent.change(input, { target: { value: '(11) 99999-8888' } });
       await waitFor(() =>
         expect(mocks.query).toHaveBeenCalledWith(
@@ -291,6 +293,7 @@ describe('manual cliente phone search', () => {
       </MantineTestProvider>,
     );
     const input = screen.getByRole('combobox', { name: 'Cliente' });
+    act(() => input.focus());
     fireEvent.change(input, { target: { value: 'Maria' } });
     await waitFor(() =>
       expect(mocks.pipeline).toHaveBeenLastCalledWith(

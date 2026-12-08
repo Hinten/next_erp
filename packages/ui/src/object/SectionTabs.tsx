@@ -1,8 +1,8 @@
 'use client';
 
 import { Activity, createContext, useContext, useState, type ReactNode } from 'react';
-import { Tabs, useMantineEnv } from '@mantine/core';
-import { IconExclamationCircle } from '@tabler/icons-react';
+import { Group, Tabs, useMantineEnv } from '@mantine/core';
+import { IconExclamationCircle, IconSparkles } from '@tabler/icons-react';
 
 /**
  * Whether the section this subtree sits in is the ACTIVE tab.
@@ -35,6 +35,7 @@ export interface SectionTabsProps {
    * error icon so a validation failure on a non-active tab stays visible.
    */
   errorSections?: ReadonlySet<string>;
+  assistantSections?: ReadonlySet<string>;
   /**
    * Sections whose content must stay FULLY mounted — effects included — while
    * another tab is active. See the `<Activity>` note on the component below;
@@ -81,6 +82,7 @@ export function SectionTabs({
   value,
   onChange,
   errorSections,
+  assistantSections,
   persistentSections,
 }: SectionTabsProps) {
   const env = useMantineEnv();
@@ -110,6 +112,7 @@ export function SectionTabs({
       <Tabs.List>
         {sections.map((s) => {
           const hasError = errorSections?.has(s) ?? false;
+          const hasAssistantEdit = assistantSections?.has(s) ?? false;
           return (
             <Tabs.Tab
               key={s}
@@ -118,13 +121,26 @@ export function SectionTabs({
               // active-tab indicator, leaving inactive erroring tabs unmarked.
               c={hasError ? 'red' : undefined}
               data-error={hasError || undefined}
+              data-assistant-section={hasAssistantEdit || undefined}
               rightSection={
-                hasError ? (
-                  <IconExclamationCircle
-                    size={14}
-                    role="img"
-                    aria-label="contém campos inválidos"
-                  />
+                hasError || hasAssistantEdit ? (
+                  <Group gap={4} wrap="nowrap">
+                    {hasAssistantEdit && (
+                      <IconSparkles
+                        size={14}
+                        color="var(--mantine-color-violet-6)"
+                        role="img"
+                        aria-label="Alterado pela IA"
+                      />
+                    )}
+                    {hasError && (
+                      <IconExclamationCircle
+                        size={14}
+                        role="img"
+                        aria-label="contém campos inválidos"
+                      />
+                    )}
+                  </Group>
                 ) : undefined
               }
             >

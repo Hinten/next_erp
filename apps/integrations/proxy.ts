@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
-// The admin (/api/admin/*) endpoints are called from the apps/web browser,
+// The admin and product assistant endpoints are called from the apps/web browser,
 // which is on a different origin (dev: :3000 → :3001; prod: app-* → api-*). The
 // route handlers carry `Authorization: Bearer <idToken>`, which makes them
 // non-simple cross-origin requests — so the browser fires a CORS preflight.
@@ -57,5 +57,5 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/api/admin/:path*'],
+  matcher: ['/api/admin/:path*', '/api/produtos/assistente/:path*'],
 };

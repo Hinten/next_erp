@@ -1,8 +1,10 @@
 # apps/integrations — CLAUDE.md
 
-**Shared webhook/OAuth scaffolding only** — not a home for channel-specific routes.
+**Shared ERP backend**. Each channel uses its own app.
 
 This app hosts the health-check endpoint and the admin user-management endpoints that `apps/web` consumes (user creation, custom-claims refresh). Admin endpoints use the coordinated access guard. The retained `verifyCaller` and HMAC compatibility modules delegate to `@delfrance/data/admin/auth` and `@delfrance/data/admin/signatures`; Firebase initialization, logs, and response adapters remain local (#1431).
+
+The general product assistant lives at `/api/produtos/assistente` and uses the existing `configIa` collection. The draft and public research endpoints require product read and write permissions. The runtime service account uses its Application Default Credentials to access Vertex AI. Public research sends the operator's query to Google Search and returns its result together with its Search Suggestions for display in the same view.
 
 **Every marketplace/channel has its own app** — see root `CLAUDE.md` rule on channel-specific routes. A new receiver does NOT go in `apps/integrations`; it goes in its own `apps/<channel>` backend with its own Cloud Functions codebase and deployment manifest.
 

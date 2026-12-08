@@ -176,6 +176,34 @@ describe('PiscinaContinua — a bounded pool items join over time', () => {
     expect(piscina.primeiraFalha?.reason).toBe(erro);
   });
 
+  it('lanes take turns: one queued item is not stuck behind another lane’s queue', async () => {
+    const iniciados: string[] = [];
+    const piscina = new PiscinaContinua<void>(1);
+    const pedir = (nome: string, faixa: string) =>
+      piscina.submeter(async () => void iniciados.push(nome), faixa);
+    const todos = [
+      ...['a1', 'a2', 'a3', 'a4'].map((n) => pedir(n, 'a')),
+      ...['b1', 'b2'].map((n) => pedir(n, 'b')),
+    ];
+    // `a1` took the slot at once; the other five are queued, in two lanes.
+    expect(piscina.aguardando).toBe(5);
+    await Promise.all(todos);
+    expect(iniciados).toEqual(['a1', 'a2', 'b1', 'a3', 'b2', 'a4']);
+    expect(piscina.aguardando).toBe(0);
+  });
+
+  it('a failure drops what EVERY lane has queued', async () => {
+    const piscina = new PiscinaContinua<string>(1);
+    const erro = new Error('x');
+    const saidas = await Promise.all([
+      piscina.submeter(() => Promise.reject(erro), 'a'),
+      piscina.submeter(async () => 'a2', 'a'),
+      piscina.submeter(async () => 'b1', 'b'),
+    ]);
+    expect(saidas).toEqual([{ status: 'rejected', reason: erro }, undefined, undefined]);
+    expect(piscina.aguardando).toBe(0);
+  });
+
   it('refuses a limite that is not an integer >= 1', () => {
     for (const limite of [0, -1, 1.5, Number.NaN]) {
       expect(() => new PiscinaContinua(limite)).toThrow(RangeError);

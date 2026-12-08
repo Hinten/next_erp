@@ -111,40 +111,80 @@ pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --r
 # 2. Dry-run: every intended change and skip, in out/<timestamp>-dryrun.jsonl.
 pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id>
 
-# 3. Write. --escritas is optional (default 96, allowed 1–256).
-pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --apply [--escritas 96]
+# 3. Write. --escritas is optional (default 160 for this pass, allowed 1–256).
+pnpm --filter @delfrance/migrations migrate:outer-ref-formato --project <id> --apply [--escritas 160]
 ```
 
 Each step takes `--target a,b` (collection names from `ALVOS`) to cover only
 some collections — for example only the ones the rehearsal flagged, or
 `--target produtos,tabMedi,imposto` once the media gate opens.
 
-**Cost.** One key-ordered walk per target, projected to that target's ref
-fields, on the declared `<collection>(__name__ ASC)` key index at the walk's
-scope (`key-walks.json`; twelve of them are new with this pass). The large ones
-are `mensagem`, `arquivos` and `pedidos`. Step 1 prints each target's elapsed
-time: record it, because that is this pass's share of the freeze window. A full
-walk is unavoidable — "not in canonical form" is no Firestore predicate.
+### In the window: step 3, then step 1 as the check
 
-**Writes.** One guarded update per changed document, `--escritas` in flight
-(default 96; it was 16 per page) across each target's walk, through
-`caminharEscrevendo` (`src/caminhada.ts`, #2303): the next page is read while
-this page's writes run, and each page is still logged in walk order once its
-writes settled. Not measured yet. `T_dry` is a dry-run's time (it reads exactly what `--apply` reads and writes
-nothing), `W` the number of writes it plans, `L` the guarded round trip —
-0.20–0.34 s from a laptop on the 2026-12 rehearsal copy
-(`cliente-ultima-modificacao`, `drop-embeddings`, `pedido-itens-chaves`). The
-old shape cost about `T_dry + W × L / 16`; the new one costs about
-`max(T_dry, W × L / escritas)`, plus a round trip. Step 1's elapsed time per
-target is that target's `T_dry`. Each target prints a progress line every 20
-pages and a closing `tempo da caminhada` line (`[outer-ref-formato pedidos] …
-escritas/s …`, the shared format of `README.md` § Concurrency); keep
-`escritas/s` under ≈500 on a fresh import.
+**Rehearsal:** steps 0–3, then step 1 again. **Freeze: step 3, then step 1.** Two
+walks, not four. `--apply` prints the same census as `--report-only` (of the
+documents as it READ them, before its writes), so a report before it adds
+nothing; and the dry-run's decisions were reviewed at the rehearsal. An unknown
+value the rehearsal did not have is left alone and logged, never written.
+
+### Speed
+
+Four targets are walked at once (`ALVOS_EM_PARALELO`), the largest first, each on
+its declared `<collection>(__name__ ASC)` key index (`key-walks.json`), projected
+to its ref fields. The query shape is the old one; only the page is larger (1000
+documents, not 300), so there is no new index. A full walk is unavoidable — "not
+in canonical form" is no Firestore predicate.
+
+All the targets share **one** write budget:
+
+- `--escritas` is the total in flight, whatever the number of targets, and the
+  targets take turns in it;
+- starts are paced (`cadencia.ts`): 150/s at first, rising to a cap of **450/s**
+  over two minutes, under Firestore's 500/s guidance for a fresh import. Because
+  the pace holds the rate, this pass's default width is 160 and not the shared 96.
+
+So a run takes about `max(T_reads, W ÷ rate)`: `W` is the documents to write
+(`precisam de escrita`), `rate` is `min(450, escritas ÷ L)`, `L` the guarded round
+trip.
+
+**Census of the production copy (`migracacao-teste`, 2026-12-08, `--report-only`
+with the old one-at-a-time code): 1,530,905 documents in 40 min 25 s, 0
+`normalizavel`, 0 `desconhecido`.** So on that copy `W` is 0 and only the reads
+cost time. One caveat: `conversa-cliente-outer-ref` had already run there (1,580
+writes when it was measured), so the copy does not show `chat.clienteOuterRef` as
+imported.
+
+**This version is not timed on real data yet.** The projection:
+
+| Input                   | Value               | Source                                                            |
+| ----------------------- | ------------------- | ----------------------------------------------------------------- |
+| Documents walked        | 1,530,905           | measured (the census above)                                       |
+| One walk at 1000 a page | 1,800–2,050 docs/s  | measured on `clientes`, `chat`, `mensagem`                        |
+| Several walks at once   | ≈5,260 docs/s       | measured: 8 key ranges of `pedidos`, 300 a page, 30,000 documents |
+| `T_reads`               | ≈5 min              | estimated: 1.53 M ÷ 5,260                                         |
+| `L`                     | 0.20–0.34 s         | measured from a laptop                                            |
+| Write rate              | 297/s at width 96   | measured (`nfe-totais`)                                           |
+| Write rate at width 160 | up to the 450/s cap | estimated: 160 ÷ 0.34 = 470                                       |
+
+With few or no writes, as on that copy, `--apply` plus the check is two reads:
+about **10 minutes**. The hour would still hold up to about 980,000 writes at
+297/s. The write rate of this pass cannot be timed on a copy that has nothing to
+write.
+
+**Progress.** One line every 20,000 documents, over all the targets
+(`[outer-ref-formato] … escritas/s …`, the shared format of `README.md`
+§ Concurrency), then a closing `tempo da caminhada`. `escritas/s` is the total
+Firestore sees. p50/p95 are round trips, without the pacing wait.
+
+**If it fails.** The first failure in any target stops all of them: nothing new
+starts, the writes on the wire finish and are logged, and that error is rethrown.
+Re-run it. A hard kill (Ctrl-C) is different: up to 3,000 documents (4 targets ×
+3 open slices × 250) can have been written without their JSONL lines.
 
 ## Verify
 
-1. Re-run step 1. Every field must show **0 `normalizavel`**, except the
-   `⛔ BLOQUEADO` ones. This is the idempotence check.
+1. Re-run step 1. It must end with **`0 precisam de escrita`**: every field shows
+   0 `normalizavel`. This is the idempotence check.
 2. Read the `desconhecido` samples in the report and the `skip` lines in the
    JSONL (`jq 'select(.kind=="skip")' out/<file>.jsonl`). Each one is a data
    question for a human. They must be resolved before the schemas are hardened,
@@ -153,6 +193,6 @@ escritas/s …`, the shared format of `README.md` § Concurrency); keep
 ## Rollback
 
 Every `change` line in the JSONL carries the field's full previous value
-(`from`; a native reference is logged as `{ "referenciaNativa": "<path>" }`).
+(`from`; lines are in walk order within a target, and targets interleave; a native reference is logged as `{ "referenciaNativa": "<path>" }`).
 Restoring a document means writing `from` back to that field. A rollback before
 the functions deploy fires nothing either.
