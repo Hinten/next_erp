@@ -148,23 +148,31 @@ All the targets share **one** write budget:
 
 So a run takes about `max(T_reads, W ÷ rate)`: `W` is the documents to write
 (`precisam de escrita`), `rate` is `min(450, escritas ÷ L)`, `L` the guarded round
-trip. **Not timed on real data yet.** The projection:
+trip.
 
-| Input                                        | Value               | Source                                                            |
-| -------------------------------------------- | ------------------- | ----------------------------------------------------------------- |
-| Documents in the nine targets already sized  | ≈1.12 M             | measured on the copy (`checkout` ≈98k is approximate)             |
-| `historicoEstadoPedido` + the listing groups | 600k                | **assumed**                                                       |
-| One walk at 1000 a page                      | 1,800–2,050 docs/s  | measured on `clientes`, `chat`, `mensagem`                        |
-| Several walks at once                        | ≈5,260 docs/s       | measured: 8 key ranges of `pedidos`, 300 a page, 30,000 documents |
-| `T_reads`                                    | ≈6 min              | estimated: 1.72 M ÷ 5,260                                         |
-| `L`                                          | 0.20–0.34 s         | measured from a laptop                                            |
-| Write rate                                   | 297/s at width 96   | measured (`nfe-totais`)                                           |
-| Write rate at width 160                      | up to the 450/s cap | estimated: 160 ÷ 0.34 = 470                                       |
+**Census of the production copy (`migracacao-teste`, 2026-12-08, `--report-only`
+with the old one-at-a-time code): 1,530,905 documents in 40 min 25 s, 0
+`normalizavel`, 0 `desconhecido`.** So on that copy `W` is 0 and only the reads
+cost time. One caveat: `conversa-cliente-outer-ref` had already run there (1,580
+writes when it was measured), so the copy does not show `chat.clienteOuterRef` as
+imported.
 
-`--apply` plus the check stay within one hour while `W` is at most about
-**960,000** documents at 297/s, or **1.4 million** at 450/s (54 min of writing,
-6 of checking). `W` itself is unknown until step 1 runs: it prints
-`N precisam de escrita`.
+**This version is not timed on real data yet.** The projection:
+
+| Input                   | Value               | Source                                                            |
+| ----------------------- | ------------------- | ----------------------------------------------------------------- |
+| Documents walked        | 1,530,905           | measured (the census above)                                       |
+| One walk at 1000 a page | 1,800–2,050 docs/s  | measured on `clientes`, `chat`, `mensagem`                        |
+| Several walks at once   | ≈5,260 docs/s       | measured: 8 key ranges of `pedidos`, 300 a page, 30,000 documents |
+| `T_reads`               | ≈5 min              | estimated: 1.53 M ÷ 5,260                                         |
+| `L`                     | 0.20–0.34 s         | measured from a laptop                                            |
+| Write rate              | 297/s at width 96   | measured (`nfe-totais`)                                           |
+| Write rate at width 160 | up to the 450/s cap | estimated: 160 ÷ 0.34 = 470                                       |
+
+With few or no writes, as on that copy, `--apply` plus the check is two reads:
+about **10 minutes**. The hour would still hold up to about 980,000 writes at
+297/s. The write rate of this pass cannot be timed on a copy that has nothing to
+write.
 
 **Progress.** One line every 20,000 documents, over all the targets
 (`[outer-ref-formato] … escritas/s …`, the shared format of `README.md`

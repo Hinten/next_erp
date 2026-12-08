@@ -186,7 +186,7 @@ with one write per document, formerly 16 per page unless the row says otherwise:
 | `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
 | `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
 | `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |
-| `outer-ref-formato` (4 targets at once, 160 wide, ≤450/s) | not measured                 | its runbook, § Speed        |
+| `outer-ref-formato` (4 targets at once, 160 wide, ≤450/s) | 40 min 25 s (0 writes)       | ≈ 5 min (its runbook)       |
 
 Each runbook carries its formula: from a run at the old shape,
 `L = 16 × (T_old − T_dry) / W`, and the new time is `max(T_dry, W × L / escritas)`

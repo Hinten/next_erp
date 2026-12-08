@@ -97,11 +97,11 @@ const FATIAS_POR_LINHA = 80;
 
 /**
  * The targets worth starting first, so no large walk is left running alone at
- * the end. Sizes on the production copy (2026-12): `mensagem` 355k, `pagamentos`
- * 189k, `pedidos` 172k, `clientes` 131k, `checkout` ≈98k, `arquivos` 63k,
- * `orderML` 50k, `produtos` 39k, `chat` 19k. `historicoEstadoPedido` is not
- * measured and has several rows per pedido, so it goes first. The order is a
- * hint only: it changes the time, never the result.
+ * the end. Sizes on the production copy (2026-12-08): `mensagem` 355k,
+ * `historicoEstadoPedido` 324k, `pagamentos` 189k, `pedidos` 172k, `clientes`
+ * 131k, `checkout` 98k, `arquivos` 63k, `orderML` 50k, `produtos` 39k,
+ * `variacaoMercadoLivre` 27k, `chat` 19k. The order is a hint only: it changes
+ * the time, never the result.
  */
 const MAIORES_PRIMEIRO = [
   'historicoEstadoPedido',
