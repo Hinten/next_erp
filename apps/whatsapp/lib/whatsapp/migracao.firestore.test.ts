@@ -3,6 +3,7 @@ import { Firestore, Timestamp, GeoPoint, type DocumentReference } from 'firebase
 // The executable migration is imported only by this Node test, never by app runtime.
 import {
   inventory,
+  inventoryPlan,
   firestoreStore,
 } from '../../../../tools/migrations/src/2026-09-whatsapp-contato-cliente/migrate';
 import {
@@ -45,6 +46,7 @@ const roots = [
   'whatsappMensagens',
   'whatsappConversaAliases',
   'whatsappVinculos',
+  'webchat',
   'arquivos',
 ];
 const T = 1_800_000_000_000;
@@ -144,7 +146,12 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     expect(JSON.stringify(source)).not.toContain(ROOT_SENTINEL);
     expect(source.find((d) => d.path === 'integracao/migration-i')?.data).toEqual({ tipo: 6 });
     expect(source.some((d) => /^(usuarios|user)\//.test(d.path))).toBe(false);
-    const plan = planWhatsappMigration('demo-erp', source);
+    // A mensagem outside chat/ is a member of the group the fast inventory walks.
+    await ref('webchat/migration-w/mensagem/outside').create({ conteudo: 'fora' });
+    const { plan, messagesOutsideChat } = await inventoryPlan(db, 'demo-erp');
+    expect(messagesOutsideChat).toBe(1);
+    // Same plan as the full census: every unknown document here sits under a moved chat.
+    expect(plan).toEqual(planWhatsappMigration('demo-erp', source));
     expect(plan.pending).toEqual([]);
     expect(plan.conflicts).toEqual([]);
     expect(JSON.stringify(plan)).not.toContain(ROOT_SENTINEL);
@@ -194,7 +201,7 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
       url: 'https://example.invalid/fixture-media',
       opaque: true,
     });
-    const second = planWhatsappMigration('demo-erp', await inventory(db));
+    const { plan: second } = await inventoryPlan(db, 'demo-erp');
     expect(second.conflicts).toEqual([]);
     expect(second.writes).toEqual([]);
     expect(second.deletes).toEqual([]);
@@ -211,6 +218,23 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     expect(fingerprint(await inventory(db))).toBe(before);
     expect((await collection('whatsappConversas').get()).empty).toBe(true);
     expect((await collection('chat').get()).size).toBe(2);
+  });
+
+  it('a subcollection born after the manifest blocks the deletes, never the copy', async () => {
+    await seedImportedFixture();
+    const { plan } = await inventoryPlan(db, 'demo-erp');
+    await ref('chat/z/mensagem/reply/late/doc').create({ keep: true });
+    const store = firestoreStore(db);
+    await executePlan(store, plan, { ...options, finalize: false });
+    await expect(executePlan(store, plan, options)).rejects.toThrow(
+      'Novo documento fora do inventário: chat/z/mensagem/reply/late/doc',
+    );
+    expect((await ref('chat/z/mensagem/reply').get()).exists).toBe(true);
+    // A new message is refused by the key walk, before any write.
+    await ref('chat/a/mensagem/late').create({ conteudo: 'nova' });
+    await expect(executePlan(store, plan, { ...options, finalize: false })).rejects.toThrow(
+      'Novo documento fora do inventário: chat/a/mensagem/late',
+    );
   });
 
   it('the native adapter replaces literal fields without dropping children and rejects stale deletes', async () => {

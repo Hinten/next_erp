@@ -30,7 +30,17 @@ import {
   type MigrationStore,
   type StoredDocument,
 } from './execute';
+import {
+  inventoryAndPlan,
+  movedPaths,
+  sortDocuments,
+  unknownSubcollections,
+  withProgress,
+  type InventoryIo,
+  type InventoryResult,
+} from './inventory';
 import { ManifestReader, manifestLines } from './manifest';
+import { consoleProgress, SILENT, type Progress } from './progress';
 import {
   fingerprint,
   fingerprintStreamed,
@@ -45,6 +55,7 @@ import {
   camposProjetados,
   readChunked,
   unknownDescendantPaths,
+  unknownMessagePaths,
   walkTrees,
   type TreeIo,
 } from './walk';
@@ -55,6 +66,8 @@ interface Options extends MigrationArgs {
   verify: boolean;
   finalize: boolean;
   writersStopped: boolean;
+  /** Walk every chat and message for subcollections (slow; rehearsals only). */
+  fullCensus: boolean;
 }
 
 /** Keep package-wide project/credential guards and reject unknown local flags. */
@@ -65,6 +78,7 @@ export function parseWhatsappArgs(argv: string[]): Options {
   let verify = false;
   let finalize = false;
   let writersStopped = false;
+  let fullCensus = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--manifest' || arg === '--decisions') {
@@ -75,6 +89,7 @@ export function parseWhatsappArgs(argv: string[]): Options {
     } else if (arg === '--verify') verify = true;
     else if (arg === '--finalize') finalize = true;
     else if (arg === '--writers-stopped') writersStopped = true;
+    else if (arg === '--censo-completo') fullCensus = true;
     else shared.push(arg);
   }
   const parsed = parseArgs(shared);
@@ -100,10 +115,13 @@ export function parseWhatsappArgs(argv: string[]): Options {
     );
   if (parsed.reportOnly && manifest)
     throw new MigrationArgError('--report-only and --manifest are separate operations');
-  return { ...parsed, manifest, decisions, verify, finalize, writersStopped };
+  if (fullCensus && manifest)
+    throw new MigrationArgError('--censo-completo only applies to the inventory, not a manifest');
+  return { ...parsed, manifest, decisions, verify, finalize, writersStopped, fullCensus };
 }
 
-const PAGE_SIZE = 300;
+/** A key walk costs ≈400 ms a page at 300 or at 1000 documents (#2322). */
+const PAGE_SIZE = 1000;
 
 /**
  * Root collections read in full by key. `usuarios` and `user` are deliberately
@@ -118,26 +136,48 @@ const ROOT_COLLECTIONS = [
   'whatsappIdentidades',
   'whatsappMensagens',
 ] as const;
-/** Walked document by document, because legacy missing parents carry subtrees. */
+/** Walked document by document under `--censo-completo` only (`inventory`). */
 const TREE_COLLECTIONS = ['chat', 'whatsappConversaAliases'] as const;
 
 const encodeSnapshot = (snap: DocumentSnapshot): Raw => encodeFirestore(snap.data() ?? {}) as Raw;
 
-async function readRoot(db: Firestore, name: string): Promise<SourceDocument[]> {
-  const out: SourceDocument[] = [];
-  const collection = db.collection(name);
-  const fields = camposProjetados(`${name}/_`);
-  // A projection before the key order keeps the same walk (and its index).
-  const base: Query = fields ? collection.select(...fields) : collection;
+async function* keyPages(base: Query): AsyncGenerator<QueryDocumentSnapshot[]> {
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
     let query = base.orderBy(FieldPath.documentId()).limit(PAGE_SIZE);
     if (cursor) query = query.startAfter(cursor);
     const page = await query.get();
-    for (const doc of page.docs) out.push({ path: doc.ref.path, data: encodeSnapshot(doc) });
-    if (page.size < PAGE_SIZE) return out;
+    if (page.size) yield page.docs;
+    if (page.size < PAGE_SIZE) return;
     cursor = page.docs.at(-1);
   }
+}
+
+const toSource = (doc: QueryDocumentSnapshot): SourceDocument => ({
+  path: doc.ref.path,
+  data: encodeSnapshot(doc),
+});
+
+/** Every root collection in `names`, one after the other, a progress phase each. */
+async function readRoots(
+  db: Firestore,
+  names: readonly string[],
+  progress: Progress,
+): Promise<SourceDocument[]> {
+  const out: SourceDocument[] = [];
+  for (const name of names) {
+    const collection = db.collection(name);
+    const fields = camposProjetados(`${name}/_`);
+    // A projection before the key order keeps the same walk (and its index).
+    const base: Query = fields ? collection.select(...fields) : collection;
+    await progress.phase(name, null, async (advance) => {
+      for await (const page of keyPages(base)) {
+        for (const doc of page) out.push(toSource(doc));
+        advance(page.length);
+      }
+    });
+  }
+  return out;
 }
 
 /**
@@ -197,25 +237,64 @@ function firestoreTreeIo(db: Firestore): TreeIo {
   };
 }
 
-/** Deliberately restricted roots: never walk integration credential subcollections. */
-export async function inventory(db: Firestore): Promise<SourceDocument[]> {
-  const out: SourceDocument[] = [];
-  // Loops, never `out.push(...array)`: one call argument per element overflows
-  // the stack past ~10^5 documents.
-  for (const root of ROOT_COLLECTIONS) for (const doc of await readRoot(db, root)) out.push(doc);
-  const treeRoots: string[] = [];
-  for (const root of TREE_COLLECTIONS)
-    for (const ref of await db.collection(root).listDocuments()) treeRoots.push(ref.path);
-  for (const doc of await walkTrees(treeRoots, firestoreTreeIo(db))) out.push(doc);
-  return out.sort((a, b) => a.path.localeCompare(b.path, 'en'));
+function firestoreInventoryIo(db: Firestore, progress: Progress): InventoryIo {
+  return {
+    ...firestoreTreeIo(db),
+    roots: () => readRoots(db, [...ROOT_COLLECTIONS, 'chat'], progress),
+    messages: async function* () {
+      for await (const page of keyPages(db.collectionGroup('mensagem'))) yield page.map(toSource);
+    },
+  };
 }
 
-export function firestoreStore(db: Firestore): MigrationStore {
+/** The default inventory + plan; see `inventory.ts` for what it covers. */
+export function inventoryPlan(
+  db: Firestore,
+  projectId: string,
+  decisions: MigrationDecisions = {},
+  progress: Progress = SILENT,
+): Promise<InventoryResult> {
+  return inventoryAndPlan(firestoreInventoryIo(db, progress), projectId, decisions, progress);
+}
+
+/**
+ * The full census (`--censo-completo`): every chat and alias tree, one
+ * `listCollections` per document. Hours-class on a production copy — for a
+ * rehearsal outside the freeze, and the reference the fast inventory is
+ * compared with. Deliberately restricted roots: never walk integration
+ * credential subcollections.
+ */
+export async function inventory(
+  db: Firestore,
+  progress: Progress = SILENT,
+): Promise<SourceDocument[]> {
+  const out = await readRoots(db, ROOT_COLLECTIONS, progress);
+  const treeRoots: string[] = [];
+  for (const root of TREE_COLLECTIONS)
+    await progress.phase(`${root} (listDocuments)`, null, async (advance) => {
+      const refs = await db.collection(root).listDocuments();
+      // A loop, never `push(...array)`: one call argument per element overflows
+      // the stack past ~10^5 documents.
+      for (const ref of refs) treeRoots.push(ref.path);
+      advance(refs.length);
+    });
+  const trees = await progress.phase('censo completo', null, (advance) =>
+    walkTrees(treeRoots, withProgress(firestoreTreeIo(db), advance)),
+  );
+  for (const doc of trees) out.push(doc);
+  return sortDocuments(out);
+}
+
+export function firestoreStore(db: Firestore, progress: Progress = SILENT): MigrationStore {
   const readMany = (paths: readonly string[]): Promise<Array<StoredDocument | null>> =>
-    readChunked(paths, async (chunk) =>
-      (await getAllAligned(db, chunk)).map((snap) =>
-        snap?.exists ? { data: encodeSnapshot(snap), version: snap.updateTime } : null,
-      ),
+    progress.phase('leitura em lote', paths.length, (advance) =>
+      readChunked(paths, async (chunk) => {
+        const snaps = await getAllAligned(db, chunk);
+        advance(chunk.length);
+        return snaps.map((snap) =>
+          snap?.exists ? { data: encodeSnapshot(snap), version: snap.updateTime } : null,
+        );
+      }),
     );
   return {
     read: async (path) => (await readMany([path]))[0] ?? null,
@@ -249,7 +328,20 @@ export function firestoreStore(db: Firestore): MigrationStore {
         throw new WhatsappMigrationError('Precondição updateTime ausente');
       await db.doc(path).delete({ lastUpdateTime: version });
     },
-    unknownDescendants: (roots, known) => unknownDescendantPaths(roots, known, firestoreTreeIo(db)),
+    unknownMessages: (chats, known) =>
+      progress.phase('mensagens novas (grupo, só chaves)', null, (advance) => {
+        const paths = async function* (): AsyncGenerator<string[]> {
+          for await (const page of keyPages(db.collectionGroup('mensagem').select())) {
+            advance(page.length);
+            yield page.map((doc) => doc.ref.path);
+          }
+        };
+        return unknownMessagePaths(paths(), chats, known);
+      }),
+    unknownDescendants: (roots, known) =>
+      progress.phase('censo de subcoleções antes de excluir', roots.length, (advance) =>
+        unknownDescendantPaths(roots, known, withProgress(firestoreTreeIo(db), advance)),
+      ),
   };
 }
 
@@ -287,9 +379,31 @@ export async function readManifest(
   return { plan, fingerprint: actual };
 }
 
+/** Plan from the census the flags ask for, without keeping the documents. */
+async function planInventory(
+  db: Firestore,
+  args: Options,
+  decisions: MigrationDecisions,
+  progress: Progress,
+): Promise<Omit<InventoryResult, 'documents'> | { plan: WhatsappMigrationPlan }> {
+  if (args.fullCensus)
+    return {
+      plan: planWhatsappMigration(args.projectId, await inventory(db, progress), decisions),
+    };
+  const { plan, messagesOutsideChat, censused } = await inventoryPlan(
+    db,
+    args.projectId,
+    decisions,
+    progress,
+  );
+  return { plan, messagesOutsideChat, censused };
+}
+
 /** Never launched by agents against real data. See the cutover runbook. */
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const args = parseWhatsappArgs(argv);
+  const started = performance.now();
+  const progress = consoleProgress();
   const db = migrationDb(args.projectId, args.serviceAccountPath);
   const output = resolve(process.cwd(), 'out');
   mkdirSync(output, { recursive: true });
@@ -305,7 +419,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       : {};
     // The inventory is not kept past planning: the plan holds only fingerprints
     // of its sources, so the full documents can be collected before the manifest.
-    const plan = planWhatsappMigration(args.projectId, await inventory(db), decisions);
+    const { plan, ...coverage } = await planInventory(db, args, decisions, progress);
     for (const item of plan.pending) log({ kind: 'pending', ...item });
     for (const item of plan.conflicts) log({ kind: 'conflict', ...item });
     for (const item of plan.writes)
@@ -331,6 +445,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         deletes: plan.deletes.length,
         pending: plan.pending.length,
         conflicts: plan.conflicts.length,
+        moved: movedPaths(plan).length,
+        ...coverage,
+        subcollections: unknownSubcollections(plan.sources),
+        seconds: Math.round((performance.now() - started) / 1000),
         log: logPath,
       }),
     );
@@ -338,7 +456,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   const manifestPath = resolve(args.manifest);
   const { plan, fingerprint: planFingerprint } = await readManifest(manifestPath, args.projectId);
-  const store = firestoreStore(db);
+  const store = firestoreStore(db, progress);
   const checkpointPath = `${manifestPath}.checkpoint.json`;
   if (existsSync(checkpointPath)) {
     const checkpoint = JSON.parse(readFileSync(checkpointPath, 'utf8')) as { fingerprint: string };
@@ -362,6 +480,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     apply: args.apply,
     finalize: args.finalize,
     log,
+    progress,
   });
   if (args.apply)
     writeFileSync(
