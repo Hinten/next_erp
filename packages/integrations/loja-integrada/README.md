@@ -8,25 +8,27 @@ credential store, the connect route, the sweeps and the write engine) lives in
 
 What ships here:
 
-| Module              | Holds                                                                                                                                                                                                                                                                                                                 |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api.ts`            | `URL_BASE_LI`, `CAMINHO_VALIDACAO` and `validarPersonalToken`, the validating GET                                                                                                                                                                                                                                     |
-| `client.ts`         | The shared request core (package-internal) and the GET-only read client, `criarClienteLeituraLi`: the strict token check, no redirect following, a `PUT` held to the write routes                                                                                                                                     |
-| `escrita.ts`        | The write client, `criarClienteEscritaLi`: the pre-write `GET` (with the scrubbed body text for a restore snapshot) and one `PUT`; a 2xx resolves, an unreadable echo is reported, 202 is pending                                                                                                                     |
-| `paginacao.ts`      | `paginarLi`, Tastypie paging rebuilt from `meta.next` (only `offset` and the caller's own keys travel), with caller cancellation; its rules live in `proximaPaginaLi`                                                                                                                                                 |
-| `pedidos.ts`        | The order import's reads: `buscarPedidoLi`, `listarHistoricoSituacaoLi` (every page) and `buscarProdutoPorIdExternoLi`                                                                                                                                                                                                |
-| `catalogo.ts`       | The four catalogue reads: `listarCategoriasLi`, `listarMarcasLi`, `listarGradesLi` (every page, the caller's `limite` and `maxPaginas` both required) and `buscarGradeLi` (one grade's options)                                                                                                                       |
-| `produtos.ts`       | The product import's reads: `lerPaginaLi` (one page of any list, its next offset validated), `lerPaginaProdutosLi` (live or trash) and `buscarProdutoLi`, both projected: no price or stock                                                                                                                           |
-| `cdn.ts`            | The photo reader, `criarLeitorCdnLi`: the pinned CDN host, no credential, no redirect, `PRAZO_CDN_LI_MS`, a byte cap, the type from the bytes; original or `800x800`                                                                                                                                                  |
-| `pedidosEscrita.ts` | The status write-back's two writes: `atualizarObjetoEnvioLi` (the tracking code) and `alterarSituacaoPedidoLi` (only the three write-back codigos)                                                                                                                                                                    |
-| `estoque.ts`        | The stock sync's reads: `lerPaginaEstoqueLi` (one page of the stock list, through `lerPaginaLi`), `buscarEstoqueProdutoLi` (one product's stock, by the produto id) and `produtoIdDoEstoqueLi` (the produto a row names)                                                                                              |
-| `estoqueEscrita.ts` | The stock write, `atualizarEstoqueProdutoLi`: managed stock at a non-negative integer quantity, the two situações fixed (`ESTOQUE_FIXO_ESCRITA_LI`), every number sent unquoted                                                                                                                                       |
-| `preco.ts`          | The price sync's read: `lerPrecosPorIdLi` (one `set/` call of at most `MAX_IDS_SET_PRECO_LI` product ids), `classificarSetPrecoLi` (every asked id's result, matched by the produto a row names) and `produtoIdDoPrecoLi`                                                                                             |
-| `precoEscrita.ts`   | The price write: `corpoPrecoProdutoLi` (a full body from integer centavos and the configured clear, the store's custo echoed or omitted) and `atualizarPrecoProdutoLi`, which takes those inputs, never a body                                                                                                        |
-| `pedidoTipos.ts`    | The order detail, situação, situação-history row and produto-identity response schemas, written against captures; the two write echoes, every field optional                                                                                                                                                          |
-| `prazos.ts`         | `PRAZO_LI_MS`, the per-call deadline keyed on the operation class (`leitura`, `escrita`)                                                                                                                                                                                                                              |
-| `types.ts`          | The `{ meta, objects }` paging envelope, the pedido search row, the catalogue rows (categoria, marca, grade, a grade's options), the produto row, detail and image, the stock row, detail and write echo, and the price row, the by-id envelope, the produto detail a price write decides on and the price write echo |
-| `errors.ts`         | The typed errors (each message names the verb and the path), the 429 scope (read from the body) and `Retry-After` (from the header)                                                                                                                                                                                   |
+| Module                  | Holds                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api.ts`                | `URL_BASE_LI`, `CAMINHO_VALIDACAO` and `validarPersonalToken`, the validating GET                                                                                                                                                                                                                                     |
+| `client.ts`             | The shared request core (package-internal) and the GET-only read client, `criarClienteLeituraLi`: the strict token check, no redirect following, every write held to the write routes                                                                                                                                 |
+| `escrita.ts`            | The write client, `criarClienteEscritaLi`: the pre-write `GET` (with the scrubbed body text for a restore snapshot) and one write (a `PUT` unless told otherwise); a 2xx resolves, an unreadable echo is reported, 202 is pending                                                                                     |
+| `paginacao.ts`          | `paginarLi`, Tastypie paging rebuilt from `meta.next` (only `offset` and the caller's own keys travel), with caller cancellation; its rules live in `proximaPaginaLi`                                                                                                                                                 |
+| `pedidos.ts`            | The order import's reads: `buscarPedidoLi`, `listarHistoricoSituacaoLi` (every page) and `buscarProdutoPorIdExternoLi`                                                                                                                                                                                                |
+| `catalogo.ts`           | The four catalogue reads: `listarCategoriasLi`, `listarMarcasLi`, `listarGradesLi` (every page, the caller's `limite` and `maxPaginas` both required) and `buscarGradeLi` (one grade's options)                                                                                                                       |
+| `produtos.ts`           | The product import's reads: `lerPaginaLi` (one page of any list, its next offset validated), `lerPaginaProdutosLi` (live or trash) and `buscarProdutoLi`, both projected: no price or stock                                                                                                                           |
+| `cdn.ts`                | The photo reader, `criarLeitorCdnLi`: the pinned CDN host, no credential, no redirect, `PRAZO_CDN_LI_MS`, a byte cap, the type from the bytes; original or `800x800`                                                                                                                                                  |
+| `pedidosEscrita.ts`     | The status write-back's two writes: `atualizarObjetoEnvioLi` (the tracking code) and `alterarSituacaoPedidoLi` (only the three write-back codigos)                                                                                                                                                                    |
+| `estoque.ts`            | The stock sync's reads: `lerPaginaEstoqueLi` (one page of the stock list, through `lerPaginaLi`), `buscarEstoqueProdutoLi` (one product's stock, by the produto id) and `produtoIdDoEstoqueLi` (the produto a row names)                                                                                              |
+| `estoqueEscrita.ts`     | The stock write, `atualizarEstoqueProdutoLi`: managed stock at a non-negative integer quantity, the two situações fixed (`ESTOQUE_FIXO_ESCRITA_LI`), every number sent unquoted                                                                                                                                       |
+| `preco.ts`              | The price sync's read: `lerPrecosPorIdLi` (one `set/` call of at most `MAX_IDS_SET_PRECO_LI` product ids), `classificarSetPrecoLi` (every asked id's result, matched by the produto a row names) and `produtoIdDoPrecoLi`                                                                                             |
+| `precoEscrita.ts`       | The price write: `corpoPrecoProdutoLi` (a full body from integer centavos and the configured clear, the store's custo echoed or omitted) and `atualizarPrecoProdutoLi`, which takes those inputs, never a body                                                                                                        |
+| `produtosPublicacao.ts` | The product publish's reads: `lerProdutosPorSkuLi` (one `sku` search, live and trashed rows, complete only on positive proof) and the list readers of the full detail, where absent, `null`, `[]` and unreadable stay apart                                                                                           |
+| `produtosEscrita.ts`    | The product publish's writes: the three product body builders, create parent, create variation, full edit, create photo and delete photo; a create whose 2xx names no id is `incerta`, never "not created"                                                                                                            |
+| `pedidoTipos.ts`        | The order detail, situação, situação-history row and produto-identity response schemas, written against captures; the two write echoes, every field optional                                                                                                                                                          |
+| `prazos.ts`             | `PRAZO_LI_MS`, the per-call deadline keyed on the operation class (`leitura`, `escrita`)                                                                                                                                                                                                                              |
+| `types.ts`              | The `{ meta, objects }` paging envelope, the pedido search row, the catalogue rows (categoria, marca, grade, a grade's options), the produto row, detail and image, the stock row, detail and write echo, and the price row, the by-id envelope, the produto detail a price write decides on and the price write echo |
+| `errors.ts`             | The typed errors (each message names the verb and the path), the 429 scope (read from the body) and `Retry-After` (from the header)                                                                                                                                                                                   |
 
 ## The token rule
 
@@ -51,24 +53,29 @@ token **raw** after `Basic ` (not base64-encoded by us).
 - **No write method on the read client, and no body on any read.** Every request
   `criarClienteLeituraLi` makes is a `GET` by construction. The write client
   (`escrita.ts`) is a separate factory, with method names used nowhere else. Every
-  `PUT` it can send is held to the package-internal write routes
-  (`rotasEscrita.ts`): exactly four paths, each held to strict bodies (the price
-  route: two strict shapes, with and without `custo`), refused before anything
-  is sent otherwise. So no write can carry a situação outside the
+  write it can send (`PUT`, `POST`, `DELETE`) is held to the package-internal
+  write routes (`rotasEscrita.ts`): exactly eight method and path pairs, each held
+  to strict bodies (the price route: two strict shapes, with and without `custo`;
+  a product or photo route: one per kind; the photo `DELETE`: no body), refused
+  before anything is sent otherwise. So no write can carry a situação outside the
   three write-back codigos, an empty or non-visible-ASCII tracking code (no write
   can clear one), stock other than managed stock at a non-negative integer
   quantity with the two fixed situações, a price that is not above 0 with at most
-  two decimal places, a price write without `sob_consulta`, a quoted number, a
-  stray key or the token. A body is the route schema's OUTPUT, serialised once:
-  JSON scalars only, a number sent as a JSON number. Its four operations
-  (`pedidosEscrita.ts`, `estoqueEscrita.ts`, `precoEscrita.ts`) build those
-  calls. The manifest's `exports` map publishes
+  two decimal places, a price write without `sob_consulta`, a new product that is
+  visible, a product edit that trashes or restores one or carries a price, a stock
+  or an image, a quoted number, a stray key or the token. A body is the route
+  schema's OUTPUT, serialised once: JSON scalars and lists of URIs only, a number
+  sent as a JSON number. The answer text of the four product and photo routes
+  never reaches the observer: it may repeat the description or the photo URL sent.
+  Its nine operations (`pedidosEscrita.ts`, `estoqueEscrita.ts`,
+  `precoEscrita.ts`, `produtosEscrita.ts`) build those calls. The manifest's `exports` map publishes
   the root alone, so the request core is reachable only through the two clients.
 - **Called by the app's write engine only.** `apps/loja-integrada`'s
   `core/escrita.ts` (master-plan step 7) is the only module there that names a
   write operation or a write-client method, and its write context the only one
   that builds the write client — a name-keyed guard (`estrutura.test.ts` there)
-  refuses any other, and any import of a package subpath. Every write runs behind
+  refuses any other, and any import of a package subpath. The five product and
+  photo writes have no caller yet, and the same guard refuses one. Every write runs behind
   the write valves and the read switch, all off until the window. Nothing writes
   to the provider before the cutover.
 - **No decision about a write.** Whether one is due, safe or already reflected is
@@ -101,7 +108,10 @@ token **raw** after `Basic ` (not base64-encoded by us).
   `estoque.ts`, `estoqueEscrita.ts`), for the stock sync (master-plan step 12),
   and the price row, the by-id read, the deciding detail schema and the price
   write (`types.ts`, `preco.ts`, `precoEscrita.ts`), for the price sync
-  (master-plan step 13); every other resource arrives with its first consumer,
+  (master-plan step 13), and the SKU search, the full produto detail and the
+  product and photo writes with their answers (`types.ts`,
+  `produtosPublicacao.ts`, `produtosEscrita.ts`), for the product publish
+  (master-plan step 11); every other resource arrives with its first consumer,
   written against captured responses.
   The write echoes are the exception to "against captures": no write is made
   before the cutover, so they follow the public document and keep every field
@@ -159,7 +169,7 @@ token **raw** after `Basic ` (not base64-encoded by us).
     decision reads it.
   - **The clear.** A write clears a promotion in the configured shape
     (`FORMA_PROMO_LIMPA_LI`: `null` by default, `0`, or the full price). The route
-    accepts all three, because a route is looked up by its path alone; only the
+    accepts all three, because a route is looked up by its method and path alone; only the
     body builder holds a write to the configured one.
   - **A full write.** `cheio`, `promocional` and `sob_consulta` always, the
     store's own custo when it holds one (a `null` custo omits the key), never the
@@ -183,7 +193,8 @@ token **raw** after `Basic ` (not base64-encoded by us).
   never leave the package. The produto list is read one page at a time at most 100
   rows a page (the API answers 400 from 200 up), with `removido` sent on every page;
   the detail is the plain GET (no `descricao_completa` flag: it changed nothing).
-  Neither sends `id_externo`, `sku`, `ativo` or a date filter. The price sync reads
+  Neither sends `id_externo`, `sku`, `ativo` or a date filter; the publish's SKU
+  search (`produtosPublicacao.ts`) sends `sku` and `limit` alone. The price sync reads
   the same detail path for its own reasons, through `liProdutoComPrecoDetalheSchema`
   and the write client's deciding read only: the import's reads stay price-free.
 - **No credential on the CDN, and no URL from a body.** `cdn.ts` reads a photo from
