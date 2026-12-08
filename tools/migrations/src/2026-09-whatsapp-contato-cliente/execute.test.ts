@@ -35,6 +35,8 @@ function fixture(seed: readonly SourceDocument[] = docs) {
   let readManyCalls = 0;
   let onReadMany: ((call: number) => void) | null = null;
   const operationsLog: string[] = [];
+  /** Roots of every slow subcollection census asked for. */
+  const censuses: string[][] = [];
   /** start/end of every mutation, to observe what the pool overlapped. */
   const timeline: string[] = [];
   const beforeMutation = (path: string) => {
@@ -72,16 +74,24 @@ function fixture(seed: readonly SourceDocument[] = docs) {
         if (database.get(path)?.version !== version) throw new Error('precondition');
         database.delete(path);
       }),
-    // The walker itself is pinned in walk.test.ts; this fake answers its contract.
-    unknownDescendants: async (roots, known) =>
+    // The walkers are pinned in walk.test.ts; these fakes answer their contracts.
+    unknownMessages: async (chats, known) =>
       [...database.keys()]
-        .filter((p) => roots.some((r) => p.startsWith(`${r}/`)) && !known.has(p))
+        .filter((p) => p.split('/').at(-2) === 'mensagem')
+        .filter((p) => chats.some((r) => p.startsWith(`${r}/`)) && !known.has(p))
         .sort(),
+    unknownDescendants: async (roots, known) => {
+      censuses.push([...roots]);
+      return [...database.keys()]
+        .filter((p) => roots.some((r) => p.startsWith(`${r}/`)) && !known.has(p))
+        .sort();
+    },
   };
   return {
     store,
     database,
     operationsLog,
+    censuses,
     timeline,
     failAt: (n: number | null) => {
       failAt = n;
@@ -203,7 +213,7 @@ describe('migration execution', () => {
     );
     expect(f.operationsLog).toEqual([]);
   });
-  it('refuses a new descendant under a missing parent, and names the first one sorted', async () => {
+  it('refuses a new descendant under a missing parent before any delete, and names the first one sorted', async () => {
     const plan = planWhatsappMigration('p', docs);
     const f = fixture();
     // chat/z/unknown/x is a missing parent; a new child beneath it is still found.
@@ -212,16 +222,26 @@ describe('migration execution', () => {
     await expect(executePlan(f.store, plan, options)).rejects.toThrow(
       'Novo documento fora do inventário: chat/z/unknown/x/other/a',
     );
-    expect(f.operationsLog).toEqual([]);
+    expect(f.operationsLog.some((p) => p.startsWith('remove:'))).toBe(false);
   });
-  it('refuses drift and new descendants before the first write', async () => {
+  it('censuses subcollections only right before the deletes, and covers every one of them', async () => {
+    const plan = planWhatsappMigration('p', docs);
+    const f = fixture();
+    await executePlan(f.store, plan, { ...options, apply: false });
+    await executePlan(f.store, plan, { ...options, finalize: false });
+    expect(f.censuses).toEqual([]);
+    await executePlan(f.store, plan, options);
+    expect(f.censuses).toHaveLength(1);
+    expect(plan.deletes.filter((p) => !f.censuses[0]!.includes(p))).toEqual([]);
+  });
+  it('refuses drift and new messages before the first write', async () => {
     const plan = planWhatsappMigration('p', docs);
     const changed = fixture();
     changed.database.set('chat/z', { data: { edit: 'operator' } as Raw, version: 2 });
     await expect(executePlan(changed.store, plan, options)).rejects.toThrow('mudou');
     expect(changed.operationsLog).toEqual([]);
     const added = fixture();
-    added.database.set('chat/z/new/subcollection', { data: {}, version: 1 });
+    added.database.set('chat/a/mensagem/new', { data: {}, version: 1 });
     await expect(executePlan(added.store, plan, options)).rejects.toThrow('fora do inventário');
     expect(added.operationsLog).toEqual([]);
   });
@@ -317,6 +337,13 @@ describe('CLI guardrails', () => {
     expect(() => parseWhatsappArgs(['--project', 'p', '--escritas', '64'])).toThrow(
       '--escritas is not supported',
     );
+    expect(() =>
+      parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--censo-completo']),
+    ).toThrow('--censo-completo');
+    expect(
+      parseWhatsappArgs(['--project', 'p', '--report-only', '--censo-completo']),
+    ).toMatchObject({ fullCensus: true, reportOnly: true });
+    expect(parseWhatsappArgs(['--project', 'p', '--report-only']).fullCensus).toBe(false);
     expect(
       parseWhatsappArgs([
         '--project',
