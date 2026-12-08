@@ -1954,11 +1954,12 @@ export * from './precoErpLojaIntegrada';
 export * from './precoManualLojaIntegrada';
 
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
-// URL slug; the description with the size chart. Pure, shared by the publish task and the web card.
-// Not a collection, so no `registry.ts` entry; star exports for the fold-inventory's raw-text reason
-// above.
+// URL slug; the description with the size chart; the photo list, its record and its decision. Pure,
+// shared by the publish task and the web card. Not a collection, so no `registry.ts` entry; star
+// exports for the fold-inventory's raw-text reason above.
 export * from './medidasLojaIntegrada';
 export * from './descricaoLojaIntegrada';
+export * from './fotosLojaIntegrada';
 
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
