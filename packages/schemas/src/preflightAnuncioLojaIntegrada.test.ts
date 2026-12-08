@@ -64,7 +64,7 @@ const raiz = (dados: Dados = {}, resto: Partial<MembroDoPreflightLi> = {}) =>
       paiId: null,
       nome: 'Camisa',
       sku: 'CAMISA',
-      precos: { t1: { valor: 50 } },
+      precos: { 'tab-varejo': { valor: 50 } },
       ...MEDIDAS,
       ...dados,
     },
@@ -131,7 +131,7 @@ const CONTA: ContaDoPreflightLi = {
   id: 'conta-1',
   nome: 'Loja Teste',
   ativo: true,
-  tabelaNormalId: 't1',
+  tabelaNormalId: 'tab-varejo',
   tabelaNormalNome: 'Varejo',
   tabelaPromocionalId: null,
   tabelaPromocionalNome: null,
@@ -264,7 +264,8 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     produtoId: 'prod-pai',
     texto:
       'Só é possível enviar à Loja Integrada produtos com variações. ' +
-      'Crie ao menos uma na aba Variações do produto (por exemplo, "Único").',
+      'Na aba Variações do produto, escolha um grupo e uma opção (por exemplo, Tamanho › Único) ' +
+      'e clique em "Gerar variações".',
     vizinho: enviar({ filhos: [filho('unica', [azul])] }),
   },
   'variacoes-demais': {
@@ -312,7 +313,7 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     produtoId: 'prod-verde',
     texto:
       'A variação CAMISA-verde não tem opções escolhidas (cor, tamanho...). ' +
-      'Escolha as opções na aba Variações do produto principal.',
+      'Abra essa variação e escolha as opções na aba Variações dela.',
     vizinho: enviar({ filhos: [AZUL, filho('verde', [verde])] }),
   },
   'variante-inexistente': {
@@ -320,7 +321,7 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     produtoId: 'prod-verde',
     texto:
       'A variação CAMISA-verde usa uma opção que não existe mais no ERP. ' +
-      'Escolha as opções de novo na aba Variações do produto principal.',
+      'Abra essa variação e escolha as opções de novo na aba Variações dela.',
     vizinho: enviar({ filhos: [AZUL, filho('verde', ['grupoDeVariacoes/cor/variacoes/verde'])] }),
   },
   'variante-sem-opcao': {
@@ -351,7 +352,8 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     produtoId: 'prod-anil',
     texto:
       'CAMISA-azul e CAMISA-anil ficariam com as mesmas opções na loja. ' +
-      'Confira as opções das duas no produto e os vínculos em Inventário › Variações.',
+      'Abra as duas e confira as opções na aba Variações de cada uma, ' +
+      'e os vínculos em Inventário › Variações.',
     vizinho: enviar({ filhos: [filho('anil', [verde]), AZUL_LIGADO] }, LIGADA),
   },
   'grupos-diferentes': {
@@ -360,7 +362,8 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     texto:
       'Todas as variações precisam usar os mesmos grupos na loja, com uma opção de cada. ' +
       'CAMISA-verde está diferente. ' +
-      'Confira as opções dela no produto e os vínculos em Inventário › Variações.',
+      'Abra essa variação e confira as opções na aba Variações dela, ' +
+      'e os vínculos em Inventário › Variações.',
     vizinho: enviar({
       filhos: [filho('azul-p', [azul, tamanhoP]), filho('verde-p', [tamanhoP, verde])],
     }),
@@ -374,10 +377,10 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     vizinho: enviar({ conta: { ...CONTA, tabelaNormalId: null } }, LIGADA),
   },
   'sem-preco': {
-    recusado: enviar({ raiz: raiz({ precos: { t1: { valor: 0 } } }) }),
+    recusado: enviar({ raiz: raiz({ precos: { 'tab-varejo': { valor: 0 } } }) }),
     produtoId: 'prod-pai',
     texto: 'Falta um preço válido de CAMISA na tabela Varejo. Preencha na aba Preço e custo.',
-    vizinho: enviar({ raiz: raiz({ precos: { t1: { valor: 0.01 } } }) }),
+    vizinho: enviar({ raiz: raiz({ precos: { 'tab-varejo': { valor: 0.01 } } }) }),
   },
   'sem-deposito': {
     recusado: enviar({ conta: { ...CONTA, temDeposito: false } }),
@@ -400,19 +403,20 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
           'azul',
           [azul],
           {},
-          { estoquesAmbiguos: [{ produtoId: 'prod-azul', rotulo: 'S-1' }] },
+          { estoquesAmbiguos: [{ produtoId: 'prod-azul', rotulo: 'SKU-A' }] },
         ),
         VERDE,
       ],
     }),
     produtoId: 'prod-azul',
     texto:
-      'S-1 tem dois registros de estoque no mesmo depósito. ' +
-      'Deixe um só registro nesse depósito e envie de novo.',
+      'SKU-A tem dois registros de estoque no mesmo depósito, e o ERP não sabe qual vale. ' +
+      'Lance a quantidade certa na aba Estoque desse produto, no depósito da conta, ' +
+      'e envie de novo.',
     vizinho: enviar(
       {
         filhos: [
-          { ...AZUL_LIGADO, estoquesAmbiguos: [{ produtoId: 'prod-azul', rotulo: 'S-1' }] },
+          { ...AZUL_LIGADO, estoquesAmbiguos: [{ produtoId: 'prod-azul', rotulo: 'SKU-A' }] },
           VERDE_LIGADO,
         ],
       },
@@ -425,7 +429,7 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
       LIGADA,
     ),
     produtoId: 'prod-azul',
-    texto: `CAMISA-azul tem dois vínculos com a loja Loja Teste (produtos 1001 e 1003). ${VINCULE}`,
+    texto: `CAMISA-azul tem mais de um vínculo com a loja Loja Teste (produtos 1001 e 1003). ${VINCULE}`,
     vizinho: enviar(
       { filhos: [{ ...AZUL_LIGADO, links: [link(1001, 1000), link(1001, 1000)] }] },
       LIGADA,
@@ -438,10 +442,16 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     vizinho: enviar({ filhos: [{ ...AZUL_LIGADO, links: [link(1001, 1000)] }] }, LIGADA),
   },
   'familia-quebrada': {
-    recusado: enviar({ filhos: [{ ...AZUL_LIGADO, links: [link(1001, 1009)] }] }, LIGADA),
+    recusado: enviar(
+      { filhos: [{ ...AZUL_LIGADO, links: [link(1001, 1009)] }, VERDE_LIGADO] },
+      LIGADA,
+    ),
     produtoId: 'prod-azul',
-    texto: `O vínculo de CAMISA-azul não combina com o do produto principal. ${VINCULE_TUDO}`,
-    vizinho: enviar({ filhos: [{ ...AZUL_LIGADO, links: [link(1001, '1000')] }] }, LIGADA),
+    texto: `O vínculo de CAMISA-azul não combina com o do produto principal. ${VINCULE}`,
+    vizinho: enviar(
+      { filhos: [{ ...AZUL_LIGADO, links: [link(1001, '1000')] }, VERDE_LIGADO] },
+      LIGADA,
+    ),
   },
   'id-de-outro-produto': {
     recusado: enviar(
@@ -450,8 +460,8 @@ const CASOS: Readonly<Record<CodigoRecusaAnuncioLi, Caso>> = {
     ),
     produtoId: 'prod-azul',
     texto:
-      'O produto 1001 da loja já está vinculado a outro produto do ERP: Boné. ' +
-      'Desvincule um dos dois.',
+      'CAMISA-azul e Boné estão vinculados ao mesmo produto da loja (1001). ' +
+      'Desvincule o que estiver errado.',
     vizinho: enviar({}, LIGADA),
   },
   'sem-categoria': {
@@ -578,7 +588,7 @@ describe('a healthy family is never refused', () => {
     const migrada: EntradaEnviarLi = {
       ...LIGADA,
       raiz: raiz(
-        { paiId: '', filhoUnicoId: null, precos: { t1: 50 } },
+        { paiId: '', filhoUnicoId: null, precos: { 'tab-varejo': 50 } },
         {
           links: [
             link(1000, undefined, { contaLojaIntegrada: 'integracao/conta-1' }),
@@ -657,7 +667,9 @@ describe('many problems at once', () => {
         propagatePriceToChildren: false,
       }),
       filhos: [
-        filho('roxo', [varianteFakePath('cor', 'roxo')], { precos: { t1: { valor: 60 } } }),
+        filho('roxo', [varianteFakePath('cor', 'roxo')], {
+          precos: { 'tab-varejo': { valor: 60 } },
+        }),
         filho('verde', [verde], { sku: null }),
       ],
       ficha: { ...FICHA_VAZIA, categorias: [7] },
@@ -726,6 +738,47 @@ describe('a family without variations', () => {
     expect(codigos(enviar({ filhos: [copia] }))).toEqual([R.semVariacoes]);
   });
 
+  it('one child that a person made is a variation without options', () => {
+    // The copy has the name of the main product, and its SKU or that SKU with -UN.
+    const quem = (dados: Dados) =>
+      enviar({ filhos: [filho('unica', [], { ordem: 1, ...dados })] }).map((r) => [
+        r.codigo,
+        r.produtoId,
+      ]);
+    for (const sku of ['CAMISA', 'CAMISA-UN']) {
+      expect(quem({ nome: 'Camisa', sku })).toEqual([[R.semVariacoes, 'prod-pai']]);
+    }
+    expect(quem({})).toEqual([[R.semOpcoes, 'prod-unica']]);
+    expect(quem({ ordem: null, grupoDeVariacoesUid: ['cor'] })).toEqual([
+      [R.semOpcoes, 'prod-unica'],
+    ]);
+  });
+
+  it('so is one of two, and it changes nothing for the other', () => {
+    const recusas = enviar({ filhos: [filho('verde', []), AZUL] });
+    expect(recusas.map((r) => [r.codigo, r.produtoId])).toEqual([[R.semOpcoes, 'prod-verde']]);
+  });
+
+  it('a linked main product without variations is refused too', () => {
+    expect(codigos(enviar({ filhos: [] }, LIGADA))).toEqual([R.semVariacoes]);
+    // Its one copy is linked in another conta only.
+    const outra = { contaLojaIntegrada: 'documents/integracao/conta-2' };
+    const copia = filho('unica', [], {}, { links: [link(5001, 5000, outra)] });
+    expect(codigos(enviar({ filhos: [copia] }))).toEqual([R.semVariacoes]);
+  });
+
+  it('a main product that names itself as parent is not one of its variations', () => {
+    const propria = raiz({ paiId: 'prod-pai' });
+    const { recusas, membros } = preflightEnviarLi({
+      ...NOVA,
+      raiz: propria,
+      filhos: [propria, AZUL],
+    });
+    expect(recusas).toEqual([]);
+    expect(membros.map((m) => m.produtoId)).toEqual(['prod-pai', 'prod-azul']);
+    expect(codigos(enviar({ raiz: propria, filhos: [propria] }))).toEqual([R.semVariacoes]);
+  });
+
   it('one linked child without options is a variation like any other', () => {
     expect(
       enviar({ filhos: [{ ...AZUL_LIGADO, dados: filho('azul', []).dados }] }, LIGADA),
@@ -763,6 +816,24 @@ describe('name and SKU', () => {
     expect(com('')).toEqual([R.skuVazio, R.skuVazio]);
     expect(com(' ')).toEqual([R.skuVazio, R.skuVazio]);
   });
+
+  it('two variations with one SKU and no name: both names are asked for', () => {
+    const igual = { sku: 'SKU-A', nome: '' };
+    const recusas = enviar({
+      filhos: [filho('azul', [azul], igual), filho('verde', [verde], igual)],
+    });
+    expect(recusas.map((r) => [r.codigo, r.produtoId])).toEqual([
+      [R.nomeVazio, 'prod-azul'],
+      [R.nomeVazio, 'prod-verde'],
+      [R.skuRepetido, 'prod-verde'],
+    ]);
+  });
+
+  it('a SKU that is no text is no SKU', () => {
+    expect(resumo(enviar({ filhos: [AZUL, filho('verde', [verde], { sku: 7 })] }))).toEqual([
+      ['sku-vazio', 'prod-verde', 'Camisa verde: preencha o SKU.'],
+    ]);
+  });
 });
 
 describe('measures', () => {
@@ -791,15 +862,15 @@ describe('measures', () => {
 });
 
 describe('price: who and which table', () => {
-  const PROMO = { ...CONTA, tabelaPromocionalId: 't2', tabelaPromocionalNome: 'Promoção' };
-  const comPreco = { precos: { t1: { valor: 60 } } };
+  const PROMO = { ...CONTA, tabelaPromocionalId: 'tab-promo', tabelaPromocionalNome: 'Promoção' };
+  const comPreco = { precos: { 'tab-varejo': { valor: 60 } } };
   const doisComPreco = [filho('azul', [azul], comPreco), filho('verde', [verde], comPreco)];
   const semPreco = (mudancas: Partial<EntradaEnviarLi>) =>
     enviar(mudancas).map((r) => [r.codigo, r.produtoId, r.params]);
 
   it('a main product that gives the price to its variations is named once', () => {
     expect(semPreco({ raiz: raiz({ precos: {} }), filhos: doisComPreco })).toEqual([
-      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'Varejo' }],
+      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'Varejo', promocional: false }],
     ]);
   });
 
@@ -807,23 +878,28 @@ describe('price: who and which table', () => {
     const propria = raiz({ propagatePriceToChildren: false });
     expect(semPreco({ raiz: propria, filhos: doisComPreco })).toEqual([]);
     expect(semPreco({ raiz: propria })).toEqual([
-      [R.semPreco, 'prod-azul', { rotulo: 'CAMISA-azul', tabela: 'Varejo' }],
-      [R.semPreco, 'prod-verde', { rotulo: 'CAMISA-verde', tabela: 'Varejo' }],
+      [R.semPreco, 'prod-azul', { rotulo: 'CAMISA-azul', tabela: 'Varejo', promocional: false }],
+      [R.semPreco, 'prod-verde', { rotulo: 'CAMISA-verde', tabela: 'Varejo', promocional: false }],
     ]);
   });
 
   it('a bad promotional price names that table; a missing one is no problem', () => {
     const com = (precos: Dados, conta: ContaDoPreflightLi = PROMO) =>
       semPreco({ conta, raiz: raiz({ precos }) });
-    expect(com({ t1: { valor: 50 }, t2: { valor: -1 } })).toEqual([
-      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'Promoção' }],
+    expect(com({ 'tab-varejo': { valor: 50 }, 'tab-promo': { valor: -1 } })).toEqual([
+      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'Promoção', promocional: true }],
     ]);
     expect(
-      com({ t1: { valor: 50 }, t2: { valor: -1 } }, { ...PROMO, tabelaPromocionalNome: null }),
-    ).toEqual([[R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 't2' }]]);
-    expect(com({ t1: { valor: 50 } })).toEqual([]);
-    expect(com({ t1: { valor: -1 }, t2: { valor: 40 } })).toEqual([
-      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'Varejo' }],
+      com(
+        { 'tab-varejo': { valor: 50 }, 'tab-promo': { valor: -1 } },
+        { ...PROMO, tabelaPromocionalNome: null },
+      ),
+    ).toEqual([
+      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'tab-promo', promocional: true }],
+    ]);
+    expect(com({ 'tab-varejo': { valor: 50 } })).toEqual([]);
+    expect(com({ 'tab-varejo': { valor: -1 }, 'tab-promo': { valor: 40 } })).toEqual([
+      [R.semPreco, 'prod-pai', { rotulo: 'CAMISA', tabela: 'Varejo', promocional: false }],
     ]);
   });
 
@@ -842,6 +918,15 @@ describe('stock', () => {
     expect(recusas.map((r) => [r.codigo, r.produtoId, r.params])).toEqual([
       [R.estoqueAmbiguo, 'prod-peca', { rotulo: 'PECA-1' }],
     ]);
+  });
+
+  it('a kit with two doubtful components names both', () => {
+    const estoquesAmbiguos = ['a', 'b'].map((n) => ({
+      produtoId: `peca-${n}`,
+      rotulo: `PECA-${n}`,
+    }));
+    const recusas = enviar({ filhos: [filho('azul', [azul], {}, { estoquesAmbiguos })] });
+    expect(recusas.map((r) => r.produtoId)).toEqual(['peca-a', 'peca-b']);
   });
 });
 
@@ -870,11 +955,36 @@ describe('options', () => {
     expect(enviar({ grupos, filhos: [AZUL_LIGADO, VERDE] }, LIGADA)).toEqual([]);
   });
 
-  it('one grade linked in two grupos is seen here, with every grupo in hand', () => {
-    const outraCor: GrupoDoPreflightLi = { ...COR, id: 'cor-antiga', nome: 'Cor antiga' };
-    const recusas = enviar({ grupos: [COR, outraCor], filhos: [VERDE] });
+  it('one grade linked in two grupos names both, also the one this product does not use', () => {
+    const outraCor = (conta: string): GrupoDoPreflightLi => ({
+      ...COR,
+      id: 'cor-antiga',
+      nome: 'Cor antiga',
+      linksVariacoesli: [entradaDeGrade(conta, 10, [[102, 'verde']])],
+    });
+    const com = (conta: string, ...filhos: MembroDoPreflightLi[]) =>
+      enviar({ grupos: [COR, outraCor(conta)], filhos }).filter(
+        (r) => r.codigo === R.vinculosEmConflito,
+      );
+    const uma = [{ grupos: ['Cor', 'Cor antiga'], conta: 'Loja Teste' }];
+    expect(com('conta-1', VERDE).map((r) => r.params)).toEqual(uma);
+    const daOutra = filho('outra', [varianteFakePath('cor-antiga', 'verde')]);
+    expect(com('conta-1', VERDE, daOutra).map((r) => r.params)).toEqual(uma);
+    expect(com('conta-2', VERDE)).toEqual([]);
+  });
+
+  it('a lost option and two without a link in one variation are all told', () => {
+    const cor = {
+      ...COR,
+      variantesIds: [...COR.variantesIds, 'rosa'],
+      nomesDasVariantes: { roxo: 'Roxo', rosa: 'Rosa' },
+    };
+    const uids = ['bege', 'roxo', 'rosa'].map((v) => varianteFakePath('cor', v));
+    const recusas = enviar({ grupos: [cor, TAMANHO], filhos: [AZUL, filho('mista', uids)] });
     expect(recusas.map((r) => [r.codigo, r.params])).toEqual([
-      [R.vinculosEmConflito, { grupo: 'Cor', conta: 'Loja Teste' }],
+      [R.varianteInexistente, { rotulo: 'CAMISA-mista' }],
+      [R.varianteSemOpcao, { grupo: 'Cor', variante: 'Roxo', conta: 'Loja Teste' }],
+      [R.varianteSemOpcao, { grupo: 'Cor', variante: 'Rosa', conta: 'Loja Teste' }],
     ]);
   });
 
@@ -889,6 +999,72 @@ describe('options', () => {
     const recusas = enviar({ filhos: [AZUL, filho('anil', [azul])] });
     expect(recusas.map((r) => [r.codigo, r.produtoId, r.params])).toEqual([
       [R.opcoesRepetidas, 'prod-anil', { rotulo1: 'CAMISA-azul', rotulo2: 'CAMISA-anil' }],
+    ]);
+  });
+
+  it('a variation with two links is not compared as a new one', () => {
+    const comDois = { ...AZUL_LIGADO, links: [link(1001, 1000), link(1003, 1000)] };
+    const anil = filho('anil', [azul], {}, { links: [link(1004, 1000)] });
+    expect(codigos(enviar({ filhos: [comDois, anil] }, LIGADA))).toEqual([R.doisVinculos]);
+  });
+
+  it('the same options as another one, and other grupos than the one in the store', () => {
+    const gemeas = ['a', 'b'].map((nome) => filho(nome, [azul, tamanhoP]));
+    const recusas = enviar({ filhos: [VERDE_LIGADO, ...gemeas] }, LIGADA);
+    expect(recusas.map((r) => [r.codigo, r.produtoId])).toEqual([
+      [R.opcoesRepetidas, 'prod-b'],
+      [R.gruposDiferentes, 'prod-a'],
+      [R.gruposDiferentes, 'prod-b'],
+    ]);
+  });
+
+  it('the variation that has other grupos than most is the one refused, first or last', () => {
+    const quem = (filhos: readonly MembroDoPreflightLi[], base = NOVA) =>
+      enviar({ filhos }, base).map((r) => [r.codigo, r.produtoId]);
+    const diferente = filho('azul-p', [azul, tamanhoP]);
+    const ROXO = filho('roxo', [varianteFakePath('cor', 'roxo')]);
+    const grupos = [
+      {
+        ...COR,
+        linksVariacoesli: [
+          entradaDeGrade('conta-1', 10, [
+            [101, 'azul'],
+            [102, 'verde'],
+            [103, 'roxo'],
+          ]),
+        ],
+      },
+      TAMANHO,
+    ];
+    const so = [[R.gruposDiferentes, 'prod-azul-p']];
+    const base = { ...NOVA, grupos };
+    expect(quem([diferente, VERDE, ROXO], base)).toEqual(so);
+    expect(quem([VERDE, ROXO, diferente], base)).toEqual(so);
+    // Two against two: the first kind stays.
+    const outra = filho('verde-p', [verde, tamanhoP]);
+    expect(quem([AZUL, VERDE, diferente, outra])).toEqual([
+      [R.gruposDiferentes, 'prod-azul-p'],
+      [R.gruposDiferentes, 'prod-verde-p'],
+    ]);
+    // An odd one in the store does not get a good new one refused.
+    const raraLigada = { ...diferente, links: [link(1005, 1000)] };
+    expect(quem([raraLigada, AZUL_LIGADO, VERDE_LIGADO, ROXO], { ...LIGADA, grupos })).toEqual([]);
+  });
+
+  it('as many grupos, but other ones, are different grupos', () => {
+    const lona = varianteFakePath('material', 'lona');
+    const material: GrupoDoPreflightLi = {
+      id: 'material',
+      nome: 'Material',
+      variantesIds: ['lona'],
+      nomesDasVariantes: {},
+      linksVariacoesli: [entradaDeGrade('conta-1', 50, [[501, 'lona']])],
+    };
+    const com = (...filhos: MembroDoPreflightLi[]) =>
+      enviar({ grupos: [...GRUPOS, material], filhos }).map((r) => [r.codigo, r.produtoId]);
+    expect(com(AZUL, filho('so-p', [tamanhoP]))).toEqual([[R.gruposDiferentes, 'prod-so-p']]);
+    expect(com(filho('azul-p', [azul, tamanhoP]), filho('lona-p', [lona, tamanhoP]))).toEqual([
+      [R.gruposDiferentes, 'prod-lona-p'],
     ]);
   });
 
@@ -928,7 +1104,8 @@ describe('links of the family', () => {
       [
         'dois-vinculos',
         'prod-pai',
-        'CAMISA tem dois vínculos com a loja Loja Teste (produtos 1000 e 2000). ' + VINCULE_TUDO,
+        'CAMISA tem mais de um vínculo com a loja Loja Teste (produtos 1000 e 2000). ' +
+          VINCULE_TUDO,
       ],
     ]);
     expect(com([link('1000')])).toEqual([
@@ -940,10 +1117,31 @@ describe('links of the family', () => {
     ]);
   });
 
-  it('a linked variation under a main product that is not linked', () => {
-    expect(enviar({ filhos: [AZUL_LIGADO, VERDE] }).map((r) => [r.codigo, r.produtoId])).toEqual([
-      [R.familiaQuebrada, 'prod-azul'],
-    ]);
+  it('when no linked variation matches the main product, one line speaks for all', () => {
+    const uma = [
+      [
+        'familia-quebrada',
+        'prod-pai',
+        `Os vínculos das variações não combinam com o do produto principal. ${VINCULE_TUDO}`,
+      ],
+    ];
+    // A main product that is not linked.
+    expect(resumo(enviar({ filhos: [AZUL_LIGADO, VERDE] }))).toEqual(uma);
+    expect(resumo(enviar({ filhos: [AZUL_LIGADO, VERDE_LIGADO] }))).toEqual(uma);
+    // One that is linked to another product of the store.
+    const deOutro = raiz({}, { links: [link(9000)] });
+    expect(resumo(enviar({ raiz: deOutro }, LIGADA))).toEqual(uma);
+  });
+
+  it('a wrong link hides neither the other owner nor the name', () => {
+    const azulRuim = {
+      ...AZUL_LIGADO,
+      links: [link(1001, 1009)],
+      outroDono: { id: 'prod-x', nome: 'Boné' },
+      dados: filho('azul', [azul], { nome: '' }).dados,
+    };
+    const recusas = enviar({ filhos: [azulRuim, VERDE_LIGADO] }, LIGADA);
+    expect(codigos(recusas)).toEqual([R.nomeVazio, R.familiaQuebrada, R.idDeOutroProduto]);
   });
 
   it('a linked variation that names no parent, two, or one that does not read', () => {
@@ -960,7 +1158,7 @@ describe('links of the family', () => {
       LIGADA,
     );
     expect(recusas.map((r) => [r.codigo, r.params])).toEqual([
-      [R.idDeOutroProduto, { id: 1000, nome: 'prod-x' }],
+      [R.idDeOutroProduto, { rotulo: 'CAMISA', id: 1000, nome: 'prod-x' }],
     ]);
   });
 });
@@ -968,14 +1166,95 @@ describe('links of the family', () => {
 describe('flows', () => {
   const fechados = { preco: false, estoque: false };
 
-  it('each closed one is said, and one new variation is enough', () => {
+  it('one new variation is enough, and one line names it and every closed flow', () => {
     const recusas = enviar({ filhos: [AZUL_LIGADO, VERDE], fluxosAbertos: fechados }, LIGADA);
-    expect(recusas.map((r) => r.params)).toEqual([{ fluxo: 'preco' }, { fluxo: 'estoque' }]);
+    expect(recusas.map((r) => [r.codigo, r.params])).toEqual([
+      [R.fluxoFechado, { fluxos: ['preco', 'estoque'], novas: ['CAMISA-verde'] }],
+    ]);
+  });
+
+  it('a new product is named as a whole', () => {
+    const recusas = enviar({ fluxosAbertos: { preco: true, estoque: false } });
+    expect(recusas.map((r) => r.params)).toEqual([{ fluxos: ['estoque'], novas: [] }]);
   });
 
   it('a test run skips only them', () => {
     const recusas = enviar({ fluxosAbertos: fechados, simulacao: true, ficha: FICHA_VAZIA });
     expect(codigos(recusas)).toEqual([R.semCategoria, R.semMarca]);
+  });
+});
+
+describe('what only a new product, or a new variation, needs', () => {
+  it('a new variation of a linked product needs the price table and the depósito of the conta', () => {
+    const conta = { ...CONTA, tabelaNormalId: null, temDeposito: false };
+    expect(codigos(enviar({ conta, filhos: [AZUL_LIGADO, VERDE] }, LIGADA))).toEqual([
+      R.semTabelaPreco,
+      R.semDeposito,
+    ]);
+  });
+
+  it('but not the size chart, and a main product with a bad link needs no card', () => {
+    const tabela = { tipo: 'nao-encontrada' } as const;
+    expect(enviar({ tabela, filhos: [AZUL_LIGADO, VERDE] }, LIGADA)).toEqual([]);
+    const doisLinks = raiz({}, { links: [link(1000), link(2000)] });
+    expect(codigos(enviar({ raiz: doisLinks, ficha: FICHA_VAZIA }, LIGADA))).toEqual([
+      R.doisVinculos,
+    ]);
+  });
+
+  it('the SKU rules and the limit of 50 look at the variations of the store too', () => {
+    const com = (sku: string) =>
+      codigos(
+        enviar(
+          {
+            filhos: [{ ...AZUL_LIGADO, dados: filho('azul', [azul], { sku }).dados }, VERDE_LIGADO],
+          },
+          LIGADA,
+        ),
+      );
+    expect(com('SKU-A ')).toEqual([R.skuInvalido]);
+    expect(com('CAMISA-verde')).toEqual([R.skuRepetido]);
+
+    const { filhos = [], grupos } = familiaDe(51);
+    const umaNova = filhos.map((f, i) => (i === 0 ? f : { ...f, links: [link(2000 + i, 1000)] }));
+    expect(codigos(enviar({ grupos, filhos: umaNova }, LIGADA))).toEqual([R.variacoesDemais]);
+  });
+});
+
+describe('what has no name goes by its id', () => {
+  it.each([null, ' '])('a conta named %j', (nome) => {
+    const conta = { ...CONTA, nome, temDeposito: false };
+    expect(enviar({ conta })[0]?.mensagem).toContain('A conta conta-1 não tem depósito.');
+    const doisLinks = raiz({}, { links: [link(1000), link(2000)] });
+    expect(enviar({ conta, raiz: doisLinks }, LIGADA)[0]?.mensagem).toContain(
+      'com a loja conta-1 (',
+    );
+  });
+
+  it('a grupo and a variante', () => {
+    const cor = { ...COR, nome: '', variantesIds: ['azul', 'constructor'], nomesDasVariantes: {} };
+    const semNome = filho('rara', [varianteFakePath('cor', 'constructor')]);
+    expect(enviar({ grupos: [cor], filhos: [AZUL, semNome] }).map((r) => r.params)).toEqual([
+      { grupo: 'cor', variante: 'constructor', conta: 'Loja Teste' },
+    ]);
+  });
+});
+
+describe('the size of the description', () => {
+  const grande = 'a'.repeat(MAX_BYTES_DESCRICAO_LI + 1);
+
+  it('the text of the card counts, and it wins over the text of the ERP', () => {
+    const com = (descricao: string, descricaoErp: string) =>
+      codigos(enviar({ ficha: { ...FICHA_VAZIA, descricao }, descricaoErp }, LIGADA));
+    expect(com(grande, 'x')).toEqual([R.descricaoGrande]);
+    expect(com('x', grande)).toEqual([]);
+  });
+
+  it('the size chart counts; alone, only on a first send', () => {
+    const tabela = { tipo: 'tabela', texto: grande } as const;
+    expect(codigos(enviar({ tabela }, LIGADA))).toEqual([R.descricaoGrande]);
+    expect(codigos(enviar({ tabela, descricaoErp: null }))).toEqual([R.descricaoGrande]);
+    expect(enviar({ tabela, descricaoErp: null }, LIGADA)).toEqual([]);
   });
 });
 
@@ -1010,9 +1289,30 @@ describe('preflightStatusLi', () => {
       [
         'dois-vinculos',
         'prod-pai',
-        'CAMISA tem dois vínculos com a loja Loja Teste (produtos 1000 e 2000). ' + VINCULE_TUDO,
+        'CAMISA tem mais de um vínculo com a loja Loja Teste (produtos 1000 e 2000). ' +
+          VINCULE_TUDO,
       ],
     ]);
+  });
+
+  it('an invalid credential stops a pause', () => {
+    expect(codigos(status({ credencial: 'invalida' }))).toEqual([R.credencial]);
+  });
+
+  it('a resume needs a linked product too', () => {
+    expect(codigos(status({ acao: ACAO_ANUNCIO_LI.reativar, raiz: raiz() }))).toEqual([
+      R.naoVinculado,
+    ]);
+  });
+
+  it('a running job excuses the missing link, never a bad one', () => {
+    const doisLinks = raiz({}, { links: [link(1000), link(2000)] });
+    expect(codigos(status({ emAndamento: true, raiz: doisLinks }))).toEqual([R.doisVinculos]);
+  });
+
+  it('a product in the trash of the store is still linked', () => {
+    const naLixeira = raiz({}, { links: [link(1000, null, { removido: true })] });
+    expect(status({ raiz: naLixeira })).toEqual([]);
   });
 
   it('the other link problems of the main product', () => {

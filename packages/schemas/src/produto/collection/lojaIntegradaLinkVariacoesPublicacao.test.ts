@@ -110,6 +110,18 @@ describe('opcoesDoFilhoErpLi: the store options of an ERP child', () => {
     expect(opcoes([varianteFakePath('cor', 'azul')], [igual])[0]?.tipo).toBe('resolvida');
   });
 
+  it('one option for two variantes resolves for both; one option id in two grades is two options', () => {
+    const cor = (...links: unknown[]) => grupo('cor', ['azul', 'verde'], links);
+    const juntas = cor(entrada('conta-1', 10, [[101, ['azul', 'verde']]]));
+    for (const v of ['azul', 'verde'])
+      expect(opcoes([varianteFakePath('cor', v)], [juntas])[0]?.tipo).toBe('resolvida');
+    const duasGrades = cor(
+      entrada('conta-1', 10, [[101, ['azul']]]),
+      entrada('conta-1', 20, [[101, ['azul']]]),
+    );
+    expect(opcoes([varianteFakePath('cor', 'azul')], [duasGrades])[0]?.tipo).toBe('em-duas-opcoes');
+  });
+
   it('a variante the grupo lost does not exist, even while a link still names it', () => {
     const semAzul = grupo('cor', ['verde'], COR.linksVariacoesli);
     expect(opcoes([varianteFakePath('cor', 'azul')], [semAzul])).toEqual([
@@ -187,7 +199,7 @@ describe('gruposEmConflitoLi: only the links this family uses', () => {
         [102, ['azul']],
       ]),
     );
-    expect(emConflito([duas])).toEqual(['cor']);
+    expect(emConflito([duas])).toEqual([['cor']]);
     expect(emConflito([duas], [varianteFakePath('cor', 'verde')])).toEqual([]);
   });
 
@@ -197,8 +209,14 @@ describe('gruposEmConflitoLi: only the links this family uses', () => {
       entrada('conta-1', 10, [[101, ['azul']]]),
       entrada('conta-1', 20, [[201, ['verde']]]),
     );
-    expect(emConflito([repetida])).toEqual(['cor']);
+    expect(emConflito([repetida])).toEqual([['cor']]);
     expect(emConflito([repetida], [varianteFakePath('cor', 'verde')])).toEqual([]);
+    // One entry with a variante of the family is enough.
+    const metade = cor(
+      entrada('conta-1', 10, [[101, ['azul']]]),
+      entrada('conta-1', 10, [[102, ['verde']]]),
+    );
+    expect(emConflito([metade])).toEqual([['cor']]);
   });
 
   it('a repeated option counts only when the family uses it', () => {
@@ -209,7 +227,7 @@ describe('gruposEmConflitoLi: only the links this family uses', () => {
         [102, ['verde']],
       ]),
     );
-    expect(emConflito([repetida])).toEqual(['cor']);
+    expect(emConflito([repetida])).toEqual([['cor']]);
     expect(emConflito([repetida], [varianteFakePath('cor', 'verde')])).toEqual([]);
   });
 
@@ -217,12 +235,21 @@ describe('gruposEmConflitoLi: only the links this family uses', () => {
     const outraGrade = grupo('material', ['lona'], [entrada('conta-1', 10, [[501, ['lona']]])]);
     const outraOpcao = grupo('material', ['lona'], [entrada('conta-1', 50, [[101, ['lona']]])]);
     const limpo = cor(entrada('conta-1', 10, [[101, ['azul']]]));
-    expect(emConflito([limpo, outraGrade])).toEqual(['cor']);
-    expect(emConflito([limpo, outraOpcao])).toEqual(['cor']);
-    // Both grupos of the conflict belong to the family: both are named, in order.
+    // Both grupos are named, in order, also the one the family does not use.
+    expect(emConflito([limpo, outraGrade])).toEqual([['cor', 'material']]);
+    expect(emConflito([outraOpcao, limpo])).toEqual([['material', 'cor']]);
+    // One conflict, also when the family uses both.
     expect(
       emConflito([outraOpcao, limpo], [...azul, varianteFakePath('material', 'lona')]),
-    ).toEqual(['material', 'cor']);
+    ).toEqual([['material', 'cor']]);
+    // A conflict inside one grupo does not hide the one between two.
+    const ambos = cor(
+      entrada('conta-1', 10, [
+        [101, ['azul']],
+        [101, ['azul']],
+      ]),
+    );
+    expect(emConflito([ambos, outraGrade])).toEqual([['cor'], ['cor', 'material']]);
     // A family of another grupo.
     expect(emConflito([limpo, outraGrade, TAMANHO], [varianteFakePath('tamanho', 'p')])).toEqual(
       [],
@@ -230,7 +257,9 @@ describe('gruposEmConflitoLi: only the links this family uses', () => {
     // The same grupo, and a conflict over a grade or an option the family does not use.
     const outraDoVerde = grupo('material', ['lona'], [entrada('conta-1', 50, [[102, ['lona']]])]);
     expect(emConflito([COR, outraDoVerde])).toEqual([]);
-    expect(emConflito([COR, outraDoVerde], [varianteFakePath('cor', 'verde')])).toEqual(['cor']);
+    expect(emConflito([COR, outraDoVerde], [varianteFakePath('cor', 'verde')])).toEqual([
+      ['cor', 'material'],
+    ]);
     const outra = cor(
       entrada('conta-1', 10, [[101, ['azul']]]),
       entrada('conta-1', 20, [[201, []]]),
@@ -246,7 +275,7 @@ describe('gruposEmConflitoLi: only the links this family uses', () => {
       entrada('conta-2', 70, [[701, ['azul']]]),
     );
     expect(emConflito([deOutra])).toEqual([]);
-    expect(emConflito([deOutra], azul, 'conta-2')).toEqual(['cor']);
+    expect(emConflito([deOutra], azul, 'conta-2')).toEqual([['cor']]);
   });
 
   it('what is no conflict here: a broken entry, a lost variante, one option for two variantes', () => {

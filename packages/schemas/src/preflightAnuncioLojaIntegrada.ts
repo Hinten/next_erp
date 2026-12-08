@@ -13,7 +13,7 @@ import {
   type CodigoRecusaAnuncioLi,
   type ParamsRecusaAnuncioLi,
 } from './mensagensAnuncioLojaIntegrada';
-import { paiDoProdutoErp, precoAlvoLi, MOTIVO_RETENCAO_PRECO_LI } from './precoErpLojaIntegrada';
+import { paiDoProdutoErp, precoAlvoLi } from './precoErpLojaIntegrada';
 import {
   vinculoPublicadoLi,
   type VinculoPublicadoLi,
@@ -25,7 +25,7 @@ import {
   type GrupoComLinksLi,
   type OpcaoDaVarianteLi,
 } from './produto/collection/lojaIntegradaLinkVariacoes';
-import { FORMA_RAIZ_ERP, formaDaRaizErp } from './produto/pureLogic/familia';
+import { ehMembroUnicoImplicito } from './produto/pureLogic/familia';
 import { propagaPrecoAosFilhos } from './produto/pureLogic/precoCalculo';
 import { mesmoSkuLi } from './produtoImportacaoLi';
 
@@ -85,7 +85,10 @@ export interface EntradaEnviarLi {
   readonly credencial: CredencialDoPreflightLi;
   /** `null`: no such produto. */
   readonly raiz: MembroDoPreflightLi | null;
-  /** The produtos whose `paiId` is the root, in `ordem`. */
+  /**
+   * The produtos whose `paiId` is the root, in `ordem`. The root itself, when it names itself as
+   * parent, is left out.
+   */
   readonly filhos: readonly MembroDoPreflightLi[];
   /** EVERY grupo: one grade linked in two of them is a conflict. */
   readonly grupos: readonly GrupoDoPreflightLi[];
@@ -189,7 +192,7 @@ interface ContextoDoMembro {
   readonly grupos: readonly GrupoDoPreflightLi[];
 }
 
-/** The link rules of one member. The children of a main product with a bad link are not judged. */
+/** The link rules of one member. A child is not compared with a main product whose link is bad. */
 function recusasDoVinculo(
   e: Omit<ContextoDoMembro, 'grupos'>,
   vinculo: VinculoPublicadoLi,
@@ -215,10 +218,18 @@ function recusasDoVinculo(
       (doPai.tipo === 'novo' ||
         vinculo.pais.length !== 1 ||
         vinculo.pais[0] !== String(doPai.idLi));
-  if (quebrada) recusas.push(recusa(R.familiaQuebrada, membro.id, quem));
+  if (quebrada) {
+    const caso = raiz ? 'raiz' : 'variacao';
+    recusas.push(recusa(R.familiaQuebrada, membro.id, { caso, rotulo: quem.rotulo }));
+  }
   if (membro.outroDono !== null) {
-    const nome = nomeOu(membro.outroDono.nome, membro.outroDono.id);
-    recusas.push(recusa(R.idDeOutroProduto, membro.id, { id: vinculo.idLi, nome }));
+    recusas.push(
+      recusa(R.idDeOutroProduto, membro.id, {
+        rotulo: quem.rotulo,
+        id: vinculo.idLi,
+        nome: nomeOu(membro.outroDono.nome, membro.outroDono.id),
+      }),
+    );
   }
   return recusas;
 }
@@ -237,13 +248,12 @@ function recusasDoPreco(e: ContextoDoMembro): RecusaAnuncioLi[] {
   const preco = alvo(conta.tabelaPromocionalId);
   if (preco.tipo === 'enviar') return [];
   // Without the promotional table it would go: that one holds the bad price.
-  const naPromocional =
-    preco.motivo === MOTIVO_RETENCAO_PRECO_LI.ilegivel && alvo(null).tipo === 'enviar';
-  const tabela = naPromocional
+  const promocional = alvo(null).tipo === 'enviar';
+  const tabela = promocional
     ? nomeOu(conta.tabelaPromocionalNome, conta.tabelaPromocionalId ?? '')
     : nomeOu(conta.tabelaNormalNome, conta.tabelaNormalId ?? '');
   const dono = propagaPrecoAosFilhos(campo(raiz, 'propagatePriceToChildren')) ? raiz : membro;
-  return [recusa(R.semPreco, dono.id, { rotulo: rotulo(dono), tabela })];
+  return [recusa(R.semPreco, dono.id, { rotulo: rotulo(dono), tabela, promocional })];
 }
 
 /** A new child's options. The conflicts between links are the caller's, over all its new children. */
@@ -325,15 +335,12 @@ function recusasDosConflitos(
   grupos: readonly GrupoDoPreflightLi[],
   opcoes: readonly OpcaoDaVarianteLi[],
 ): RecusaAnuncioLi[] {
-  const emConflito = new Set(gruposEmConflitoLi({ contaId: conta.id, grupos, opcoes }));
-  return grupos
-    .filter((g) => emConflito.has(g.id))
-    .map((g) =>
-      recusa(R.vinculosEmConflito, null, {
-        grupo: nomeOu(g.nome, g.id),
-        conta: nomeOu(conta.nome, conta.id),
-      }),
-    );
+  return gruposEmConflitoLi({ contaId: conta.id, grupos, opcoes }).map((ids) =>
+    recusa(R.vinculosEmConflito, null, {
+      grupos: ids.map((id) => nomeOu(grupos.find((g) => g.id === id)?.nome, id)),
+      conta: nomeOu(conta.nome, conta.id),
+    }),
+  );
 }
 
 /**
@@ -372,8 +379,8 @@ function recusasDeEntrada(e: {
 }
 
 /**
- * The one child of a product without variations: the ERP's own copy of the main product, with no
- * option. In the store already, it is a variation like any other.
+ * No child, or only the ERP's own copy of the main product, read as the product screen reads it. In
+ * the store already, that copy is a variation like any other.
  */
 function ehProdutoSemVariacoes(
   contaId: string,
@@ -383,17 +390,19 @@ function ehProdutoSemVariacoes(
   const [filho, outro] = filhos;
   if (filho === undefined) return true;
   if (outro !== undefined || vinculoPublicadoLi(contaId, filho.links).tipo !== 'novo') return false;
-  const forma = formaDaRaizErp({
-    raiz: { id: raiz.id, paiId: null, filhoUnicoId: filho.id },
-    membro: {
-      id: filho.id,
-      paiId: raiz.id,
-      variacoesUid: refs(filho, 'variacoesUid'),
-      grupoDeVariacoesUid: refs(filho, 'grupoDeVariacoesUid'),
-    },
-    contagemDeFilhos: 1,
+  const ordem = campo(filho, 'ordem');
+  const identidade = (m: MembroDoPreflightLi) => ({
+    id: m.id,
+    nome: texto(m, 'nome'),
+    sku: texto(m, 'sku'),
+    variacoesUid: refs(m, 'variacoesUid'),
+    grupoDeVariacoesUid: refs(m, 'grupoDeVariacoesUid'),
   });
-  return forma === FORMA_RAIZ_ERP.familiaDeUm;
+  return ehMembroUnicoImplicito(
+    { ...identidade(raiz), paiId: null, filhoUnicoId: filho.id },
+    { ...identidade(filho), paiId: raiz.id, ordem: typeof ordem === 'number' ? ordem : null },
+    1,
+  );
 }
 
 /** One SKU, one product, the main product's included. Told once per SKU, on the second that has it. */
@@ -415,13 +424,21 @@ interface FilhoResolvido {
 
 /**
  * What the store asks of a family: no two variations with the same options, and the same grades in
- * all of them. Only a new child is refused, against the one that stays: a linked one when there is
- * any, else the first.
+ * all of them. Only a new child is refused: for its options, against the one that stays (a linked one
+ * when there is any, else the first); for its grades, against the ones most children have (the linked
+ * ones when there is any). A tie goes to the first.
  */
 function recusasEntreFilhos(filhos: readonly FilhoResolvido[]): RecusaAnuncioLi[] {
   const queFica = (lista: readonly FilhoResolvido[]) => lista.find((f) => !f.novo) ?? lista[0];
   // A grade twice in one variation never matches: the model has each of its grades once.
-  const modelo = queFica(filhos.filter((f) => new Set(f.grades).size === f.grades.length));
+  const semRepetir = filhos.filter((f) => new Set(f.grades).size === f.grades.length);
+  const ligados = semRepetir.filter((f) => !f.novo);
+  const candidatos = (ligados.length > 0 ? ligados : semRepetir).map((f) => f.grades.join());
+  const quantos = (grades: string) => candidatos.filter((c) => c === grades).length;
+  const modelo = candidatos.reduce<string | null>(
+    (melhor, c) => (melhor === null || quantos(c) > quantos(melhor) ? c : melhor),
+    null,
+  );
   return filhos
     .filter((f) => f.novo)
     .flatMap((f) => {
@@ -431,7 +448,7 @@ function recusasEntreFilhos(filhos: readonly FilhoResolvido[]): RecusaAnuncioLi[
         const rotulos = { rotulo1: rotulo(igual.membro), rotulo2: rotulo(f.membro) };
         recusas.push(recusa(R.opcoesRepetidas, f.membro.id, rotulos));
       }
-      if (f.grades.join() !== modelo?.grades.join()) {
+      if (f.grades.join() !== modelo) {
         recusas.push(recusa(R.gruposDiferentes, f.membro.id, { rotulo: rotulo(f.membro) }));
       }
       return recusas;
@@ -443,11 +460,12 @@ function recusasEntreFilhos(filhos: readonly FilhoResolvido[]): RecusaAnuncioLi[
  * then the children. The first four codes hide the rest.
  */
 export function preflightEnviarLi(e: EntradaEnviarLi): ResultadoPreflightLi {
-  const { conta, raiz, filhos, grupos } = e;
+  const { conta, raiz, grupos } = e;
   const deEntrada = recusasDeEntrada(e);
   if (deEntrada.length > 0 || conta === null || raiz === null) {
     return { recusas: deEntrada, membros: [] };
   }
+  const filhos = e.filhos.filter((f) => f.id !== raiz.id);
 
   const recusas: RecusaAnuncioLi[] = [];
   const semVariacoes = ehProdutoSemVariacoes(conta.id, raiz, filhos);
@@ -464,11 +482,22 @@ export function preflightEnviarLi(e: EntradaEnviarLi): ResultadoPreflightLi {
   }));
   const novos = julgados.filter((j) => j.vinculo.tipo === 'novo');
   const raizNova = novos.some((j) => j.membro === raiz);
+  // When no linked variation matches the main product, one line for the family is enough, and its
+  // way out is another one.
+  const ligados = julgados.filter((j) => j.membro !== raiz && j.vinculo.tipo === 'vinculado');
+  const nenhumCombina =
+    ligados.length > 0 &&
+    ligados.every((j) => j.recusas.some((r) => r.codigo === R.familiaQuebrada));
+  if (nenhumCombina) recusas.push(recusa(R.familiaQuebrada, raiz.id, { caso: 'todas' }));
   for (const j of julgados) {
     recusas.push(
-      // A measure a child lacks, the main product lacks too. While that one is refused for it, one
-      // line is enough.
-      ...j.recusas.filter((r) => r.codigo !== R.medidaFaltando || j.membro === raiz || !raizNova),
+      ...j.recusas.filter((r) => {
+        if (j.membro === raiz) return true;
+        // A measure a child lacks, the main product lacks too. While that one is refused for it, one
+        // line is enough.
+        if (r.codigo === R.medidaFaltando) return !raizNova;
+        return r.codigo !== R.familiaQuebrada || !nenhumCombina;
+      }),
     );
   }
 
@@ -504,9 +533,9 @@ export function preflightEnviarLi(e: EntradaEnviarLi): ResultadoPreflightLi {
     recusas.push(recusa(R.descricaoGrande, raiz.id, {}));
   }
   if (novos.length > 0 && !e.simulacao) {
-    for (const fluxo of ['preco', 'estoque'] as const) {
-      if (!e.fluxosAbertos[fluxo]) recusas.push(recusa(R.fluxoFechado, null, { fluxo }));
-    }
+    const fluxos = (['preco', 'estoque'] as const).filter((f) => !e.fluxosAbertos[f]);
+    const novas = raizNova ? [] : novos.map((j) => rotulo(j.membro));
+    if (fluxos.length > 0) recusas.push(recusa(R.fluxoFechado, null, { fluxos, novas }));
   }
 
   return {

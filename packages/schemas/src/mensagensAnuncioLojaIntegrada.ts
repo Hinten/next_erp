@@ -1,13 +1,13 @@
 import { z } from 'zod';
-import type { AcaoAnuncioLi } from './anuncioLojaIntegrada';
+import { ACAO_ANUNCIO_LI, type AcaoAnuncioLi } from './anuncioLojaIntegrada';
 import type { CampoProdutoLi } from './comparacaoProdutoLojaIntegrada';
 
 /**
  * Every sentence a Loja Integrada listing says to a person (master plan step 11), in pt-BR: what is
  * wrong and what to do next. Three lists, each with one total map the compiler checks:
  *
- *  - refusals: found in the ERP, before anything is sent;
- *  - job codes: found in the store's answer. They end the job, or go to its list of problems;
+ *  - refusals: what the ERP sees by itself, with no call to the store;
+ *  - job codes: how a job ended, or what is wrong with one of its products;
  *  - notes: they never stop a send.
  *
  * `rotulo` is how a produto is named: its SKU, else its name, else its id. A list shows ten items.
@@ -63,7 +63,6 @@ const ENVIO_DO_FLUXO: Readonly<Record<FluxoDoAnuncioLi, string>> = {
 
 const CONTA_LI = 'Canais de venda › Loja Integrada';
 const VINCULOS = 'Inventário › Variações';
-const ABA_VARIACOES = 'na aba Variações do produto principal';
 
 const MAX_ITENS = 10;
 
@@ -179,11 +178,17 @@ export interface ParamsRecusaAnuncioLi {
     readonly variante: string;
     readonly conta: string;
   };
-  'vinculos-em-conflito': { readonly grupo: string; readonly conta: string };
+  /** One grupo, or the ones that share a grade or an option of the store. */
+  'vinculos-em-conflito': { readonly grupos: readonly string[]; readonly conta: string };
   'opcoes-repetidas': { readonly rotulo1: string; readonly rotulo2: string };
   'grupos-diferentes': { readonly rotulo: string };
   'sem-tabela-preco': { readonly conta: string };
-  'sem-preco': { readonly rotulo: string; readonly tabela: string };
+  /** `promocional`: the bad price is in the promotional table, where none is needed. */
+  'sem-preco': {
+    readonly rotulo: string;
+    readonly tabela: string;
+    readonly promocional: boolean;
+  };
   'sem-deposito': { readonly conta: string };
   'tabela-medidas-ausente': SemParams;
   'estoque-ambiguo': { readonly rotulo: string };
@@ -194,12 +199,22 @@ export interface ParamsRecusaAnuncioLi {
     readonly raiz: boolean;
   };
   'vinculo-ilegivel': { readonly rotulo: string; readonly conta: string; readonly raiz: boolean };
-  'familia-quebrada': { readonly rotulo: string; readonly raiz: boolean };
-  'id-de-outro-produto': { readonly id: number; readonly nome: string };
+  /**
+   * `raiz`: the main product is linked to a variation of the store. `variacao`: this one is under
+   * another main product. `todas`: no linked variation matches the main product.
+   */
+  'familia-quebrada':
+    | { readonly caso: 'raiz' | 'variacao'; readonly rotulo: string }
+    | { readonly caso: 'todas' };
+  'id-de-outro-produto': { readonly rotulo: string; readonly id: number; readonly nome: string };
   'sem-categoria': SemParams;
   'sem-marca': SemParams;
   'descricao-grande': SemParams;
-  'fluxo-fechado': { readonly fluxo: FluxoDoAnuncioLi };
+  /** The closed ones. `novas`: the variations to create, none when the whole product is new. */
+  'fluxo-fechado': {
+    readonly fluxos: readonly FluxoDoAnuncioLi[];
+    readonly novas: readonly string[];
+  };
   'nao-vinculado': { readonly conta: string };
   'envio-nao-terminou': SemParams;
 }
@@ -222,7 +237,8 @@ const TEXTOS_RECUSA: {
   'nao-e-raiz': () => 'Esta é uma variação. Abra o produto principal e faça isso por lá.',
   'sem-variacoes': () =>
     'Só é possível enviar à Loja Integrada produtos com variações. ' +
-    'Crie ao menos uma na aba Variações do produto (por exemplo, "Único").',
+    'Na aba Variações do produto, escolha um grupo e uma opção (por exemplo, Tamanho › Único) ' +
+    'e clique em "Gerar variações".',
   'variacoes-demais': (p) =>
     `Este produto tem ${String(p.n)} variações. A Loja Integrada aceita no máximo 50. ` +
     'Separe as variações em mais de um produto.',
@@ -238,51 +254,73 @@ const TEXTOS_RECUSA: {
     'na aba Dimensões e peso.',
   'sem-opcoes': (p) =>
     `A variação ${p.rotulo} não tem opções escolhidas (cor, tamanho...). ` +
-    `Escolha as opções ${ABA_VARIACOES}.`,
+    'Abra essa variação e escolha as opções na aba Variações dela.',
   'variante-inexistente': (p) =>
     `A variação ${p.rotulo} usa uma opção que não existe mais no ERP. ` +
-    `Escolha as opções de novo ${ABA_VARIACOES}.`,
+    'Abra essa variação e escolha as opções de novo na aba Variações dela.',
   'variante-sem-opcao': (p) =>
     `Vincule ${p.grupo} › ${p.variante} a uma opção da loja ${p.conta}, em ${VINCULOS}.`,
   'vinculos-em-conflito': (p) =>
-    `O grupo ${p.grupo} tem vínculos em conflito com a loja ${p.conta}. Corrija em ${VINCULOS}.`,
+    p.grupos.length === 1
+      ? `O grupo ${lista(p.grupos)} tem vínculos em conflito com a loja ${p.conta}. ` +
+        `Corrija em ${VINCULOS}.`
+      : `Os grupos ${lista(p.grupos)} estão vinculados à mesma grade ou opção da loja ` +
+        `${p.conta}. Deixe o vínculo em um só, em ${VINCULOS}.`,
   'opcoes-repetidas': (p) =>
     `${p.rotulo1} e ${p.rotulo2} ficariam com as mesmas opções na loja. ` +
-    `Confira as opções das duas no produto e os vínculos em ${VINCULOS}.`,
+    'Abra as duas e confira as opções na aba Variações de cada uma, ' +
+    `e os vínculos em ${VINCULOS}.`,
   'grupos-diferentes': (p) =>
     'Todas as variações precisam usar os mesmos grupos na loja, com uma opção de cada. ' +
-    `${p.rotulo} está diferente. Confira as opções dela no produto e os vínculos em ${VINCULOS}.`,
+    `${p.rotulo} está diferente. Abra essa variação e confira as opções na aba Variações dela, ` +
+    `e os vínculos em ${VINCULOS}.`,
   'sem-tabela-preco': (p) =>
     `A conta ${p.conta} não tem tabela de preços. Escolha uma em ${CONTA_LI}.`,
   'sem-preco': (p) =>
-    `Falta um preço válido de ${p.rotulo} na tabela ${p.tabela}. Preencha na aba Preço e custo.`,
+    p.promocional
+      ? `O preço de ${p.rotulo} na tabela ${p.tabela} não é válido. ` +
+        'Corrija ou remova esse preço na aba Preço e custo.'
+      : `Falta um preço válido de ${p.rotulo} na tabela ${p.tabela}. Preencha na aba Preço e custo.`,
   'sem-deposito': (p) => `A conta ${p.conta} não tem depósito. Escolha um em ${CONTA_LI}.`,
   'tabela-medidas-ausente': () =>
     'A tabela de medidas deste produto não foi encontrada. ' +
     'Escolha a tabela de novo, ou deixe o campo vazio.',
   'estoque-ambiguo': (p) =>
-    `${p.rotulo} tem dois registros de estoque no mesmo depósito. ` +
-    'Deixe um só registro nesse depósito e envie de novo.',
+    `${p.rotulo} tem dois registros de estoque no mesmo depósito, e o ERP não sabe qual vale. ` +
+    'Lance a quantidade certa na aba Estoque desse produto, no depósito da conta, e envie de novo.',
   'dois-vinculos': (p) =>
-    `${p.rotulo} tem dois vínculos com a loja ${p.conta} (produtos ${lista(p.ids)}). ` +
+    `${p.rotulo} tem mais de um vínculo com a loja ${p.conta} (produtos ${lista(p.ids)}). ` +
     desvincule(p.raiz),
   'vinculo-ilegivel': (p) =>
     `O vínculo de ${p.rotulo} com a loja ${p.conta} não é válido. ${desvincule(p.raiz)}`,
-  'familia-quebrada': (p) =>
-    (p.raiz
-      ? `O produto principal ${p.rotulo} está vinculado a uma variação da loja. `
-      : `O vínculo de ${p.rotulo} não combina com o do produto principal. `) + desvincule(true),
+  'familia-quebrada': (p) => {
+    const problema =
+      p.caso === 'todas'
+        ? 'Os vínculos das variações não combinam com o do produto principal.'
+        : p.caso === 'raiz'
+          ? `O produto principal ${p.rotulo} está vinculado a uma variação da loja.`
+          : `O vínculo de ${p.rotulo} não combina com o do produto principal.`;
+    return `${problema} ${desvincule(p.caso !== 'variacao')}`;
+  },
   'id-de-outro-produto': (p) =>
-    `O produto ${String(p.id)} da loja já está vinculado a outro produto do ERP: ${p.nome}. ` +
-    'Desvincule um dos dois.',
+    `${p.rotulo} e ${p.nome} estão vinculados ao mesmo produto da loja (${String(p.id)}). ` +
+    'Desvincule o que estiver errado.',
   'sem-categoria': () => 'Escolha a categoria da Loja Integrada.',
   'sem-marca': () => 'Escolha a marca da Loja Integrada.',
   'descricao-grande': () =>
     'A descrição é grande demais. Reduza o texto, ou apague-o do ERP e edite no painel da loja.',
-  'fluxo-fechado': (p) =>
-    `Ainda não é possível criar produtos novos por aqui: ${ENVIO_DO_FLUXO[p.fluxo]} está ` +
-    'desligado, em teste ou mal configurado. ' +
-    'Crie no painel da loja e use a importação "Só vincular".',
+  'fluxo-fechado': (p) => {
+    const oQue = p.novas.length === 0 ? 'produtos novos' : `variações novas (${lista(p.novas)})`;
+    const estado =
+      p.fluxos.length === 1
+        ? 'está desligado, em teste ou mal configurado'
+        : 'estão desligados, em teste ou mal configurados';
+    return (
+      `Ainda não é possível criar ${oQue} por aqui: ` +
+      `${lista(p.fluxos.map((f) => ENVIO_DO_FLUXO[f]))} ${estado}. ` +
+      'Crie no painel da loja e use a importação "Só vincular".'
+    );
+  },
   'nao-vinculado': (p) =>
     `Este produto não está vinculado à loja ${p.conta}. ` +
     'Envie o produto primeiro, ou importe com "Só vincular".',
@@ -391,16 +429,26 @@ export interface ParamsAnuncioLi {
   'dado-perdido': { readonly rotulo: string; readonly campo: CampoProdutoLi };
   'loja-nao-respondeu': { readonly acao: AcaoAnuncioLi };
   'falha-interna': { readonly acao: AcaoAnuncioLi };
-  valvula: SemParams;
+  valvula: { readonly acao: AcaoAnuncioLi };
   fila: SemParams;
   credencial: { readonly conta: string };
   /** The task's own look at the ERP found problems. */
-  conferencia: SemParams;
+  conferencia: { readonly acao: AcaoAnuncioLi };
   /** Only variations that were already in the store failed. */
   'com-problemas': { readonly n: number };
 }
 
-const continuar = (acao: AcaoAnuncioLi) => `Clique em ${ROTULO_ACAO[acao]} para continuar.`;
+/** How a stopped job leaves the store. */
+const COMO_FICOU: Readonly<Record<AcaoAnuncioLi, string>> = {
+  enviar: 'O que já foi criado e não terminou continua oculto. ',
+  pausar: 'O produto ainda pode estar à venda. ',
+  reativar: '',
+};
+
+const continuar = (acao: AcaoAnuncioLi) =>
+  acao === ACAO_ANUNCIO_LI.pausar
+    ? `${COMO_FICOU[acao]}Clique em Pausar de novo.`
+    : `Clique em ${ROTULO_ACAO[acao]} para continuar.`;
 
 const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C]) => string } = {
   'categoria-inexistente': (p) =>
@@ -439,10 +487,10 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
       : 'Desvincule esta variação e envie de novo para criá-la.'),
   'produto-removido': (p) =>
     `${p.rotulo}: o produto ${String(p.id)} está na lixeira da loja. ` +
-    'Restaure no painel da loja e envie de novo.',
+    'Restaure no painel da loja e tente de novo.',
   'produto-bloqueado': (p) =>
     `${p.rotulo}: o produto ${String(p.id)} está bloqueado na loja. ` +
-    'Desbloqueie no painel da loja, ou fale com a Loja Integrada, e envie de novo.',
+    'Desbloqueie no painel da loja, ou fale com a Loja Integrada, e tente de novo.',
   'familia-diferente': (p) =>
     p.pai
       ? `Na loja, ${p.rotulo} não é um produto com variações. Para criar um novo, mude o SKU ` +
@@ -472,21 +520,23 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
     'Clique em Enviar para tentar de novo. Se continuar, troque as fotos no ERP.',
   'recusado-pela-loja': (p) =>
     `A loja recusou ${p.rotulo} (erro ${String(p.status)}). ` +
-    'Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira.',
+    'Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. ' +
+    'Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, ' +
+    'e tente de novo.',
   'dado-perdido': (p) =>
     `O campo ${ROTULO_CAMPO_PRODUTO_LI[p.campo]} de ${p.rotulo} mudou na loja durante o envio. ` +
     'Pode ter sido o nosso envio ou alguém no painel. ' +
     'O envio parou. Confira no painel da loja antes de enviar de novo.',
   'loja-nao-respondeu': (p) => `A loja não respondeu. ${continuar(p.acao)}`,
-  'falha-interna': (p) => `O envio parou por uma falha interna. ${continuar(p.acao)}`,
-  valvula: () =>
-    'O envio à Loja Integrada foi desligado no meio. ' +
-    'O que já foi criado e não terminou continua oculto. Tente de novo quando ele voltar.',
-  fila: () => 'Não foi possível iniciar o envio. Tente de novo.',
+  'falha-interna': (p) => `Uma falha interna parou o trabalho. ${continuar(p.acao)}`,
+  valvula: (p) =>
+    `O envio à Loja Integrada foi desligado no meio. ${COMO_FICOU[p.acao]}` +
+    'Tente de novo quando ele voltar.',
+  fila: () => 'Não foi possível começar. Tente de novo.',
   credencial: textoCredencial,
-  conferencia: () =>
-    'O envio parou na conferência. Corrija os itens da lista e clique em Enviar. ' +
-    'O que já foi criado e não terminou continua oculto.',
+  conferencia: (p) =>
+    `A conferência encontrou problemas. ${COMO_FICOU[p.acao]}` +
+    `Corrija os itens da lista e clique em ${ROTULO_ACAO[p.acao]}.`,
   'com-problemas': (p) =>
     'O envio terminou, mas ' +
     `${contar(p.n, 'item não foi atualizado', 'itens não foram atualizados')}. Veja a lista.`,
@@ -567,18 +617,21 @@ type ResultadoFotosRecusadasLi =
   | 'sem-foto';
 
 export interface ParamsNotaAnuncioLi {
-  /** `baixar`: the click's "Permitir baixar preços". */
-  'na-fila': { readonly n: number; readonly baixar: boolean };
+  /** One note per flow. `baixar`: the click's "Permitir baixar preços". */
+  'na-fila':
+    | { readonly fluxo: 'preco'; readonly n: number; readonly baixar: boolean }
+    | { readonly fluxo: 'estoque'; readonly n: number };
   'fluxo-nao-enviado': {
     readonly fluxo: FluxoDoAnuncioLi;
     readonly motivo: MotivoFluxoNaoEnviadoLi;
   };
-  'fila-recusou': { readonly skus: readonly string[] };
+  'fila-recusou': { readonly fluxo: FluxoDoAnuncioLi; readonly skus: readonly string[] };
   'novas-com-zero': { readonly skus: readonly string[] };
   'sem-estoque-no-erp': { readonly skus: readonly string[] };
+  /** `antes`: `null` = the store had none. */
   'trocado-na-loja': {
     readonly campo: CampoProdutoLi;
-    readonly antes: string;
+    readonly antes: string | null;
     readonly depois: string;
   };
   'vazio-no-erp': { readonly campos: readonly CampoProdutoLi[] };
@@ -589,7 +642,11 @@ export interface ParamsNotaAnuncioLi {
     readonly nomes: readonly string[];
     readonly resultado: ResultadoFotosRecusadasLi;
   };
-  'foto-sem-arquivo': { readonly nome: string; readonly motivo: 'sem-arquivo' | 'nao-e-imagem' };
+  /** One note per `motivo`. */
+  'foto-sem-arquivo': {
+    readonly nomes: readonly string[];
+    readonly motivo: 'sem-arquivo' | 'nao-e-imagem';
+  };
   'poucos-arquivos': SemParams;
   /** `novo`: the product is not in the store yet. */
   'sem-fotos-no-erp': { readonly novo: boolean };
@@ -599,8 +656,13 @@ export interface ParamsNotaAnuncioLi {
   simulacao: { readonly n: number };
   'sobras-na-loja': { readonly ids: readonly number[] };
   'pode-existir-oculto': { readonly sku: string };
-  'opcoes-diferentes': { readonly rotulo: string };
+  'opcoes-diferentes': { readonly rotulos: readonly string[] };
 }
+
+const O_QUE_VAI: Readonly<Record<FluxoDoAnuncioLi, string>> = {
+  preco: 'O preço',
+  estoque: 'O estoque',
+};
 
 const MOTIVO_FLUXO: Readonly<Record<MotivoFluxoNaoEnviadoLi, (fluxo: FluxoDoAnuncioLi) => string>> =
   {
@@ -609,10 +671,10 @@ const MOTIVO_FLUXO: Readonly<Record<MotivoFluxoNaoEnviadoLi, (fluxo: FluxoDoAnun
     'sem-deposito': () => `a conta não tem depósito. Escolha um em ${CONTA_LI}.`,
   };
 
-const TROQUE_OU_ESPERE = 'Troque essas fotos no ERP, ou espere 24 horas, e envie de novo.';
+const TROQUE_OU_ESPERE = 'Troque o que foi recusado no ERP, ou espere 24 horas, e envie de novo.';
 const RESULTADO_FOTOS: Readonly<Record<ResultadoFotosRecusadasLi, string>> = {
   'outras-na-loja':
-    'As outras estão na loja. Para tentar de novo, troque essas fotos no ERP e envie.',
+    'As outras estão na loja. Para tentar de novo, troque o que foi recusado no ERP e envie.',
   'antigas-mantidas': `A loja ficou com as fotos antigas. ${TROQUE_OU_ESPERE}`,
   'so-as-outras': `Só as outras estão na loja. ${TROQUE_OU_ESPERE}`,
   'sem-foto':
@@ -623,14 +685,15 @@ const TEXTOS_NOTA: {
   readonly [C in CodigoNotaAnuncioLi]: (p: ParamsNotaAnuncioLi[C]) => string;
 } = {
   'na-fila': (p) =>
-    `Preço e estoque de ${contar(p.n, 'variação', 'variações')} foram para a fila. ` +
-    `Este envio ${p.baixar ? 'pode baixar preço' : 'não baixa preço'}.`,
+    `${O_QUE_VAI[p.fluxo]} de ${contar(p.n, 'variação', 'variações')} foi para a fila.` +
+    (p.fluxo === 'estoque'
+      ? ''
+      : ` Este envio ${p.baixar ? 'pode baixar preço' : 'não baixa preço'}.`),
   'fluxo-nao-enviado': (p) =>
-    `${p.fluxo === 'preco' ? 'O preço' : 'O estoque'} não foi enviado: ` +
-    MOTIVO_FLUXO[p.motivo](p.fluxo),
+    `${O_QUE_VAI[p.fluxo]} não foi enviado: ${MOTIVO_FLUXO[p.motivo](p.fluxo)}`,
   'fila-recusou': (p) =>
-    `Preço e estoque de ${lista(p.skus)} não entraram na fila. ` +
-    'Use "Enviar preços" e "Enviar estoque".',
+    `${O_QUE_VAI[p.fluxo]} de ${lista(p.skus)} não entrou na fila. ` +
+    `Use "${p.fluxo === 'preco' ? 'Enviar preços' : 'Enviar estoque'}".`,
   'novas-com-zero': (p) =>
     'Sem estoque no ERP, ' +
     `${contar(p.skus.length, 'variação nova entra', 'variações novas entram')} na loja com zero: ` +
@@ -638,7 +701,7 @@ const TEXTOS_NOTA: {
   'sem-estoque-no-erp': (p) =>
     `O ERP nunca teve estoque de ${lista(p.skus)}. A loja mantém o número que já tinha.`,
   'trocado-na-loja': (p) =>
-    `Trocado na loja: ${ROTULO_CAMPO_PRODUTO_LI[p.campo]}, de ${p.antes} para ${p.depois}.`,
+    `Trocado na loja: ${ROTULO_CAMPO_PRODUTO_LI[p.campo]}, de ${p.antes ?? 'vazio'} para ${p.depois}.`,
   'vazio-no-erp': (p) => `Vazio no ERP, a loja manteve o dela: ${listaDeCampos(p.campos)}.`,
   'nome-cortado': (p) =>
     `O nome de ${lista(p.skus)} está cortado em 100 letras no ERP. A loja manteve o nome completo.`,
@@ -652,10 +715,15 @@ const TEXTOS_NOTA: {
   'fotos-recusadas': (p) =>
     `A loja não aceitou ${contar(p.nomes.length, 'foto', 'fotos')}: ${lista(p.nomes)}. ` +
     RESULTADO_FOTOS[p.resultado],
-  'foto-sem-arquivo': (p) =>
-    p.motivo === 'sem-arquivo'
-      ? `Foto ${p.nome}: o arquivo não está no ERP. Coloque a foto de novo na aba Fotos do produto.`
-      : `Foto ${p.nome}: o arquivo não é uma imagem. Troque a foto na aba Fotos do produto.`,
+  'foto-sem-arquivo': (p) => {
+    const uma = p.nomes.length === 1;
+    const fotos = uma ? 'a foto' : 'as fotos';
+    const resto =
+      p.motivo === 'sem-arquivo'
+        ? `${uma ? 'o arquivo não está' : 'os arquivos não estão'} no ERP. Coloque ${fotos} de novo`
+        : `${uma ? 'o arquivo não é uma imagem' : 'os arquivos não são imagens'}. Troque ${fotos}`;
+    return `${uma ? 'Foto' : 'Fotos'} ${lista(p.nomes)}: ${resto} na aba Fotos do produto.`;
+  },
   'poucos-arquivos': () =>
     'Faltam arquivos de muitas fotos no ERP, então as fotos da loja não foram trocadas. ' +
     'Coloque essas fotos de novo na aba Fotos do produto.',
@@ -674,7 +742,7 @@ const TEXTOS_NOTA: {
     `Pode existir um produto oculto com o SKU ${p.sku} na loja. ` +
     'Procure pelo SKU no painel da loja.',
   'opcoes-diferentes': (p) =>
-    `${p.rotulo}: as opções na loja são diferentes das do ERP. A loja manteve as dela.`,
+    `${lista(p.rotulos)}: as opções na loja são diferentes das do ERP. A loja manteve as dela.`,
 };
 
 export function mensagemNotaAnuncioLi<C extends CodigoNotaAnuncioLi>(

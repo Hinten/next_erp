@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACAO_ANUNCIO_LI } from './anuncioLojaIntegrada';
-import { CAMPO_PRODUTO_LI, campoProdutoLiSchema } from './comparacaoProdutoLojaIntegrada';
+import { CAMPO_PRODUTO_LI } from './comparacaoProdutoLojaIntegrada';
 import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
@@ -60,7 +60,7 @@ const RECUSAS = [
   recusa(
     R.semVariacoes,
     {},
-    'Só é possível enviar à Loja Integrada produtos com variações. Crie ao menos uma na aba Variações do produto (por exemplo, "Único").',
+    'Só é possível enviar à Loja Integrada produtos com variações. Na aba Variações do produto, escolha um grupo e uma opção (por exemplo, Tamanho › Único) e clique em "Gerar variações".',
   ),
   recusa(
     R.variacoesDemais,
@@ -92,12 +92,12 @@ const RECUSAS = [
   recusa(
     R.semOpcoes,
     { rotulo: 'SKU-A' },
-    'A variação SKU-A não tem opções escolhidas (cor, tamanho...). Escolha as opções na aba Variações do produto principal.',
+    'A variação SKU-A não tem opções escolhidas (cor, tamanho...). Abra essa variação e escolha as opções na aba Variações dela.',
   ),
   recusa(
     R.varianteInexistente,
     { rotulo: 'SKU-A' },
-    'A variação SKU-A usa uma opção que não existe mais no ERP. Escolha as opções de novo na aba Variações do produto principal.',
+    'A variação SKU-A usa uma opção que não existe mais no ERP. Abra essa variação e escolha as opções de novo na aba Variações dela.',
   ),
   recusa(
     R.varianteSemOpcao,
@@ -106,18 +106,23 @@ const RECUSAS = [
   ),
   recusa(
     R.vinculosEmConflito,
-    { grupo: 'Cor', conta: 'Loja 1' },
+    { grupos: ['Cor'], conta: 'Loja 1' },
     'O grupo Cor tem vínculos em conflito com a loja Loja 1. Corrija em Inventário › Variações.',
+  ),
+  recusa(
+    R.vinculosEmConflito,
+    { grupos: ['Cor', 'Cor infantil'], conta: 'Loja 1' },
+    'Os grupos Cor e Cor infantil estão vinculados à mesma grade ou opção da loja Loja 1. Deixe o vínculo em um só, em Inventário › Variações.',
   ),
   recusa(
     R.opcoesRepetidas,
     { rotulo1: 'SKU-A', rotulo2: 'SKU-B' },
-    'SKU-A e SKU-B ficariam com as mesmas opções na loja. Confira as opções das duas no produto e os vínculos em Inventário › Variações.',
+    'SKU-A e SKU-B ficariam com as mesmas opções na loja. Abra as duas e confira as opções na aba Variações de cada uma, e os vínculos em Inventário › Variações.',
   ),
   recusa(
     R.gruposDiferentes,
     { rotulo: 'SKU-B' },
-    'Todas as variações precisam usar os mesmos grupos na loja, com uma opção de cada. SKU-B está diferente. Confira as opções dela no produto e os vínculos em Inventário › Variações.',
+    'Todas as variações precisam usar os mesmos grupos na loja, com uma opção de cada. SKU-B está diferente. Abra essa variação e confira as opções na aba Variações dela, e os vínculos em Inventário › Variações.',
   ),
   recusa(
     R.semTabelaPreco,
@@ -126,8 +131,13 @@ const RECUSAS = [
   ),
   recusa(
     R.semPreco,
-    { rotulo: 'SKU-A', tabela: 'Varejo' },
+    { rotulo: 'SKU-A', tabela: 'Varejo', promocional: false },
     'Falta um preço válido de SKU-A na tabela Varejo. Preencha na aba Preço e custo.',
+  ),
+  recusa(
+    R.semPreco,
+    { rotulo: 'SKU-A', tabela: 'Promoção', promocional: true },
+    'O preço de SKU-A na tabela Promoção não é válido. Corrija ou remova esse preço na aba Preço e custo.',
   ),
   recusa(
     R.semDeposito,
@@ -142,17 +152,17 @@ const RECUSAS = [
   recusa(
     R.estoqueAmbiguo,
     { rotulo: 'SKU-A' },
-    'SKU-A tem dois registros de estoque no mesmo depósito. Deixe um só registro nesse depósito e envie de novo.',
+    'SKU-A tem dois registros de estoque no mesmo depósito, e o ERP não sabe qual vale. Lance a quantidade certa na aba Estoque desse produto, no depósito da conta, e envie de novo.',
   ),
   recusa(
     R.doisVinculos,
     { rotulo: 'SKU-A', conta: 'Loja 1', ids: [1001, 1002], raiz: false },
-    'SKU-A tem dois vínculos com a loja Loja 1 (produtos 1001 e 1002). Desvincule esta variação e importe de novo com "Só vincular".',
+    'SKU-A tem mais de um vínculo com a loja Loja 1 (produtos 1001 e 1002). Desvincule esta variação e importe de novo com "Só vincular".',
   ),
   recusa(
     R.doisVinculos,
     { rotulo: 'PAI', conta: 'Loja 1', ids: [1001, 1002], raiz: true },
-    'PAI tem dois vínculos com a loja Loja 1 (produtos 1001 e 1002). Desvincule o produto inteiro e importe de novo com "Só vincular".',
+    'PAI tem mais de um vínculo com a loja Loja 1 (produtos 1001 e 1002). Desvincule o produto inteiro e importe de novo com "Só vincular".',
   ),
   recusa(
     R.vinculoIlegivel,
@@ -166,18 +176,23 @@ const RECUSAS = [
   ),
   recusa(
     R.familiaQuebrada,
-    { rotulo: 'SKU-A', raiz: false },
-    'O vínculo de SKU-A não combina com o do produto principal. Desvincule o produto inteiro e importe de novo com "Só vincular".',
+    { caso: 'variacao', rotulo: 'SKU-A' },
+    'O vínculo de SKU-A não combina com o do produto principal. Desvincule esta variação e importe de novo com "Só vincular".',
   ),
   recusa(
     R.familiaQuebrada,
-    { rotulo: 'PAI', raiz: true },
+    { caso: 'todas' },
+    'Os vínculos das variações não combinam com o do produto principal. Desvincule o produto inteiro e importe de novo com "Só vincular".',
+  ),
+  recusa(
+    R.familiaQuebrada,
+    { caso: 'raiz', rotulo: 'PAI' },
     'O produto principal PAI está vinculado a uma variação da loja. Desvincule o produto inteiro e importe de novo com "Só vincular".',
   ),
   recusa(
     R.idDeOutroProduto,
-    { id: 1001, nome: 'Camisa antiga' },
-    'O produto 1001 da loja já está vinculado a outro produto do ERP: Camisa antiga. Desvincule um dos dois.',
+    { rotulo: 'SKU-A', id: 1001, nome: 'Camisa antiga' },
+    'SKU-A e Camisa antiga estão vinculados ao mesmo produto da loja (1001). Desvincule o que estiver errado.',
   ),
   recusa(R.semCategoria, {}, 'Escolha a categoria da Loja Integrada.'),
   recusa(R.semMarca, {}, 'Escolha a marca da Loja Integrada.'),
@@ -188,13 +203,18 @@ const RECUSAS = [
   ),
   recusa(
     R.fluxoFechado,
-    { fluxo: 'preco' },
+    { fluxos: ['preco'], novas: [] },
     'Ainda não é possível criar produtos novos por aqui: o envio de preços está desligado, em teste ou mal configurado. Crie no painel da loja e use a importação "Só vincular".',
   ),
   recusa(
     R.fluxoFechado,
-    { fluxo: 'estoque' },
-    'Ainda não é possível criar produtos novos por aqui: o envio de estoque está desligado, em teste ou mal configurado. Crie no painel da loja e use a importação "Só vincular".',
+    { fluxos: ['estoque'], novas: ['SKU-A', 'SKU-B'] },
+    'Ainda não é possível criar variações novas (SKU-A e SKU-B) por aqui: o envio de estoque está desligado, em teste ou mal configurado. Crie no painel da loja e use a importação "Só vincular".',
+  ),
+  recusa(
+    R.fluxoFechado,
+    { fluxos: ['preco', 'estoque'], novas: [] },
+    'Ainda não é possível criar produtos novos por aqui: o envio de preços e o envio de estoque estão desligados, em teste ou mal configurados. Crie no painel da loja e use a importação "Só vincular".',
   ),
   recusa(
     R.naoVinculado,
@@ -273,12 +293,12 @@ const CODIGOS = [
   codigo(
     C.produtoRemovido,
     { rotulo: 'SKU-A', id: 1001 },
-    'SKU-A: o produto 1001 está na lixeira da loja. Restaure no painel da loja e envie de novo.',
+    'SKU-A: o produto 1001 está na lixeira da loja. Restaure no painel da loja e tente de novo.',
   ),
   codigo(
     C.produtoBloqueado,
     { rotulo: 'SKU-A', id: 1001 },
-    'SKU-A: o produto 1001 está bloqueado na loja. Desbloqueie no painel da loja, ou fale com a Loja Integrada, e envie de novo.',
+    'SKU-A: o produto 1001 está bloqueado na loja. Desbloqueie no painel da loja, ou fale com a Loja Integrada, e tente de novo.',
   ),
   codigo(
     C.familiaDiferente,
@@ -323,7 +343,7 @@ const CODIGOS = [
   codigo(
     C.recusadoPelaLoja,
     { rotulo: 'SKU-A', status: 400 },
-    'A loja recusou SKU-A (erro 400). Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira.',
+    'A loja recusou SKU-A (erro 400). Se for um produto novo, veja se o SKU já existe no painel da loja, também na lixeira. Se já estava na loja, confira o nome, o peso, as medidas, a categoria e a marca, e tente de novo.',
   ),
   codigo(
     C.dadoPerdido,
@@ -338,19 +358,29 @@ const CODIGOS = [
   codigo(
     C.lojaNaoRespondeu,
     { acao: ACAO_ANUNCIO_LI.pausar },
-    'A loja não respondeu. Clique em Pausar para continuar.',
+    'A loja não respondeu. O produto ainda pode estar à venda. Clique em Pausar de novo.',
   ),
   codigo(
     C.falhaInterna,
     { acao: ACAO_ANUNCIO_LI.reativar },
-    'O envio parou por uma falha interna. Clique em Reativar para continuar.',
+    'Uma falha interna parou o trabalho. Clique em Reativar para continuar.',
+  ),
+  codigo(
+    C.falhaInterna,
+    { acao: ACAO_ANUNCIO_LI.pausar },
+    'Uma falha interna parou o trabalho. O produto ainda pode estar à venda. Clique em Pausar de novo.',
   ),
   codigo(
     C.valvula,
-    {},
+    { acao: ACAO_ANUNCIO_LI.enviar },
     'O envio à Loja Integrada foi desligado no meio. O que já foi criado e não terminou continua oculto. Tente de novo quando ele voltar.',
   ),
-  codigo(C.fila, {}, 'Não foi possível iniciar o envio. Tente de novo.'),
+  codigo(
+    C.valvula,
+    { acao: ACAO_ANUNCIO_LI.pausar },
+    'O envio à Loja Integrada foi desligado no meio. O produto ainda pode estar à venda. Tente de novo quando ele voltar.',
+  ),
+  codigo(C.fila, {}, 'Não foi possível começar. Tente de novo.'),
   codigo(
     C.credencial,
     { conta: 'Loja 1' },
@@ -358,8 +388,18 @@ const CODIGOS = [
   ),
   codigo(
     C.conferencia,
-    {},
-    'O envio parou na conferência. Corrija os itens da lista e clique em Enviar. O que já foi criado e não terminou continua oculto.',
+    { acao: ACAO_ANUNCIO_LI.enviar },
+    'A conferência encontrou problemas. O que já foi criado e não terminou continua oculto. Corrija os itens da lista e clique em Enviar.',
+  ),
+  codigo(
+    C.conferencia,
+    { acao: ACAO_ANUNCIO_LI.pausar },
+    'A conferência encontrou problemas. O produto ainda pode estar à venda. Corrija os itens da lista e clique em Pausar.',
+  ),
+  codigo(
+    C.conferencia,
+    { acao: ACAO_ANUNCIO_LI.reativar },
+    'A conferência encontrou problemas. Corrija os itens da lista e clique em Reativar.',
   ),
   codigo(
     C.comProblemas,
@@ -377,14 +417,15 @@ const N = CODIGO_NOTA_ANUNCIO_LI;
 const NOTAS = [
   nota(
     N.naFila,
-    { n: 3, baixar: false },
-    'Preço e estoque de 3 variações foram para a fila. Este envio não baixa preço.',
+    { fluxo: 'preco', n: 3, baixar: false },
+    'O preço de 3 variações foi para a fila. Este envio não baixa preço.',
   ),
   nota(
     N.naFila,
-    { n: 1, baixar: true },
-    'Preço e estoque de 1 variação foram para a fila. Este envio pode baixar preço.',
+    { fluxo: 'preco', n: 1, baixar: true },
+    'O preço de 1 variação foi para a fila. Este envio pode baixar preço.',
   ),
+  nota(N.naFila, { fluxo: 'estoque', n: 2 }, 'O estoque de 2 variações foi para a fila.'),
   nota(
     N.fluxoNaoEnviado,
     { fluxo: 'preco', motivo: 'desligado' },
@@ -407,8 +448,13 @@ const NOTAS = [
   ),
   nota(
     N.filaRecusou,
-    { skus: ['SKU-A', 'SKU-B'] },
-    'Preço e estoque de SKU-A e SKU-B não entraram na fila. Use "Enviar preços" e "Enviar estoque".',
+    { fluxo: 'preco', skus: ['SKU-A', 'SKU-B'] },
+    'O preço de SKU-A e SKU-B não entrou na fila. Use "Enviar preços".',
+  ),
+  nota(
+    N.filaRecusou,
+    { fluxo: 'estoque', skus: ['SKU-A'] },
+    'O estoque de SKU-A não entrou na fila. Use "Enviar estoque".',
   ),
   nota(
     N.novasComZero,
@@ -429,6 +475,11 @@ const NOTAS = [
     N.trocadoNaLoja,
     { campo: CAMPO_PRODUTO_LI.marca, antes: 'Marca X', depois: 'Marca Y' },
     'Trocado na loja: Marca, de Marca X para Marca Y.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.marca, antes: null, depois: 'Marca Y' },
+    'Trocado na loja: Marca, de vazio para Marca Y.',
   ),
   nota(
     N.vazioNoErp,
@@ -453,17 +504,17 @@ const NOTAS = [
   nota(
     N.fotosRecusadas,
     { nomes: ['1'], resultado: 'outras-na-loja' },
-    'A loja não aceitou 1 foto: 1. As outras estão na loja. Para tentar de novo, troque essas fotos no ERP e envie.',
+    'A loja não aceitou 1 foto: 1. As outras estão na loja. Para tentar de novo, troque o que foi recusado no ERP e envie.',
   ),
   nota(
     N.fotosRecusadas,
     { nomes: ['1', '2'], resultado: 'antigas-mantidas' },
-    'A loja não aceitou 2 fotos: 1 e 2. A loja ficou com as fotos antigas. Troque essas fotos no ERP, ou espere 24 horas, e envie de novo.',
+    'A loja não aceitou 2 fotos: 1 e 2. A loja ficou com as fotos antigas. Troque o que foi recusado no ERP, ou espere 24 horas, e envie de novo.',
   ),
   nota(
     N.fotosRecusadas,
     { nomes: ['1', '2'], resultado: 'so-as-outras' },
-    'A loja não aceitou 2 fotos: 1 e 2. Só as outras estão na loja. Troque essas fotos no ERP, ou espere 24 horas, e envie de novo.',
+    'A loja não aceitou 2 fotos: 1 e 2. Só as outras estão na loja. Troque o que foi recusado no ERP, ou espere 24 horas, e envie de novo.',
   ),
   nota(
     N.fotosRecusadas,
@@ -472,13 +523,23 @@ const NOTAS = [
   ),
   nota(
     N.fotoSemArquivo,
-    { nome: '3', motivo: 'sem-arquivo' },
+    { nomes: ['3'], motivo: 'sem-arquivo' },
     'Foto 3: o arquivo não está no ERP. Coloque a foto de novo na aba Fotos do produto.',
   ),
   nota(
     N.fotoSemArquivo,
-    { nome: '3', motivo: 'nao-e-imagem' },
+    { nomes: ['3', '4'], motivo: 'sem-arquivo' },
+    'Fotos 3 e 4: os arquivos não estão no ERP. Coloque as fotos de novo na aba Fotos do produto.',
+  ),
+  nota(
+    N.fotoSemArquivo,
+    { nomes: ['3'], motivo: 'nao-e-imagem' },
     'Foto 3: o arquivo não é uma imagem. Troque a foto na aba Fotos do produto.',
+  ),
+  nota(
+    N.fotoSemArquivo,
+    { nomes: ['3', '4'], motivo: 'nao-e-imagem' },
+    'Fotos 3 e 4: os arquivos não são imagens. Troque as fotos na aba Fotos do produto.',
   ),
   nota(
     N.poucosArquivos,
@@ -516,8 +577,8 @@ const NOTAS = [
   ),
   nota(
     N.opcoesDiferentes,
-    { rotulo: 'SKU-A' },
-    'SKU-A: as opções na loja são diferentes das do ERP. A loja manteve as dela.',
+    { rotulos: ['SKU-A', 'SKU-B'] },
+    'SKU-A e SKU-B: as opções na loja são diferentes das do ERP. A loja manteve as dela.',
   ),
 ];
 
@@ -538,20 +599,39 @@ describe.each([
 
 describe('long lists and field names', () => {
   it('ten items are all shown; the rest is counted', () => {
-    const skus = Array.from({ length: 13 }, (_, i) => `S${String(i + 1)}`);
+    const skus = Array.from({ length: 13 }, (_, i) => `SKU-${String(i + 1)}`);
     const texto = (n: number) =>
       mensagemNotaAnuncioLi(N.semEstoqueNoErp, { skus: skus.slice(0, n) });
     expect(texto(10)).toBe(
-      'O ERP nunca teve estoque de S1, S2, S3, S4, S5, S6, S7, S8, S9 e S10. A loja mantém o número que já tinha.',
+      'O ERP nunca teve estoque de SKU-1, SKU-2, SKU-3, SKU-4, SKU-5, SKU-6, SKU-7, SKU-8, SKU-9 e SKU-10. A loja mantém o número que já tinha.',
     );
-    expect(texto(13)).toBe(
-      'O ERP nunca teve estoque de S1, S2, S3, S4, S5, S6, S7, S8, S9, S10 e mais 3. A loja mantém o número que já tinha.',
-    );
+    expect(texto(11)).toContain('SKU-9, SKU-10 e mais 1. A loja');
+    expect(texto(13)).toContain('SKU-9, SKU-10 e mais 3. A loja');
   });
 
-  it('every product field has its own name', () => {
-    const nomes = campoProdutoLiSchema.options.map((c) => ROTULO_CAMPO_PRODUTO_LI[c]);
-    expect(new Set(nomes).size).toBe(campoProdutoLiSchema.options.length);
-    expect(nomes).not.toContain('');
+  it('what a person calls each field', () => {
+    expect(ROTULO_CAMPO_PRODUTO_LI).toEqual({
+      nome: 'Nome',
+      descricao: 'Descrição',
+      peso: 'Peso',
+      altura: 'Altura',
+      largura: 'Largura',
+      profundidade: 'Profundidade',
+      categorias: 'Categoria',
+      marca: 'Marca',
+      destaque: 'Destaque',
+      usado: 'Produto usado',
+      sku: 'SKU',
+      ativo: 'Visível na loja',
+      pai: 'Produto principal',
+      grades: 'Grupos de variações',
+      opcoes: 'Opções da variação',
+      gtin: 'GTIN',
+      mpn: 'MPN',
+      ncm: 'NCM',
+      video: 'Vídeo',
+      url: 'Endereço na loja',
+      imagens: 'Fotos',
+    });
   });
 });

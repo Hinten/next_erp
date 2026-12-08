@@ -1274,10 +1274,12 @@ export function opcoesResolvidasLi(
 }
 
 /**
- * The grupos (ids, in `grupos` order) whose links conflict for conta `contaId` over an option THIS
- * family uses. `opcoes` are the family's, from {@link opcoesDoFilhoErpLi}; `grupos` are all of them,
- * for the cross-grupo rule. One entry holds every option of a grade, so a repeat counts only when it
- * is of an option the family uses: another product's problem never stops this one.
+ * The link conflicts of conta `contaId` over an option THIS family uses, each as the grupos it is in
+ * (ids, in `grupos` order): one, or all that share a grade or an option of the store, the ones the
+ * family does not use included. `opcoes` are the family's, from {@link opcoesDoFilhoErpLi}; `grupos`
+ * are all of them, for the cross-grupo rule. One entry holds every option of a grade, so a repeat
+ * counts only when it is of an option the family uses: another product's problem never stops this
+ * one.
  *
  * Conflicts: a variante in two options; a grade linked twice, through an entry that holds one of the
  * family's variantes; a repeated option, or a grade or option of two grupos, that the family uses.
@@ -1287,7 +1289,7 @@ export function gruposEmConflitoLi(entrada: {
   readonly contaId: string;
   readonly grupos: readonly GrupoComLinksLi[];
   readonly opcoes: readonly OpcaoDaVarianteLi[];
-}): string[] {
+}): (readonly string[])[] {
   const { contaId, grupos, opcoes } = entrada;
   const usa = (gradeId: number | null, opcaoId: number | null): boolean =>
     opcoes.some(
@@ -1296,16 +1298,10 @@ export function gruposEmConflitoLi(entrada: {
         (gradeId === null || o.gradeId === gradeId) &&
         (opcaoId === null || o.opcaoId === opcaoId),
     );
-  const entreGrupos = new Set(
-    conflitosEntreGruposLi(grupos, contaId)
-      .filter((c) => usa(c.gradeId, c.opcaoId))
-      .flatMap((c) => c.grupoIds),
-  );
 
   const emConflito = (grupo: GrupoComLinksLi): boolean => {
     const daFamilia = opcoes.filter((o) => o.grupoId === grupo.id);
     if (daFamilia.length === 0) return false;
-    if (entreGrupos.has(grupo.id)) return true;
     if (daFamilia.some((o) => o.tipo === 'em-duas-opcoes')) return true;
 
     const variantes = new Set(daFamilia.map((o) => o.varianteId));
@@ -1330,5 +1326,10 @@ export function gruposEmConflitoLi(entrada: {
           (c.tipo === TIPO_CONFLITO_LINK_LI.opcaoRepetidaNoVinculo && usa(c.gradeId, c.opcaoId))),
     );
   };
-  return grupos.filter(emConflito).map((g) => g.id);
+  return [
+    ...grupos.filter(emConflito).map((g) => [g.id]),
+    ...conflitosEntreGruposLi(grupos, contaId)
+      .filter((c) => usa(c.gradeId, c.opcaoId))
+      .map((c) => c.grupoIds),
+  ];
 }
