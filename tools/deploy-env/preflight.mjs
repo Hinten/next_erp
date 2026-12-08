@@ -232,10 +232,10 @@ const CODEBASES = {
     // backend; unset is the safe state), so `crossCheckNote` must not tell the
     // operator to add one.
     backendConsoleOnly: true,
-    // Both queues' `rateLimits` are LITERALS — the reads queue and, since
-    // master-plan step 7, the writes queue with its instance limits
-    // (concurrency 1 is a correctness property, not a tunable) — so there is
-    // no deploy-shell knob.
+    // All four queues' `rateLimits` are LITERALS — the reads queue, and the
+    // writes, stock and price queues (master-plan steps 7, 12 and 13) with
+    // their instance limits (concurrency 1 is a correctness property, not a
+    // tunable) — so there is no deploy-shell knob.
     deployShell: {},
     runtimeOverrides: ['LOJA_INTEGRADA_TASKS_REGION'],
   },

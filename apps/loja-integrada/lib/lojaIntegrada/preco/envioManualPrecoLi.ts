@@ -30,8 +30,8 @@
  *
  * Everything after the links: the price itself and its cleanup, a child with no ERP price, a
  * lowering the task may not make, `refletido` (the store already shows the price), a price the
- * store refused, a duplicate link of the store id, the conta's park and its credential, the canary
- * and the cap. A row this push queued may still end in any of those; the send run logs it.
+ * store refused, a duplicate link of the store id, the conta's park and its credential, and the
+ * canary. A row this push queued may still end in any of those; the send run logs it.
  *
  * ## The bound, and the wait
  *

@@ -151,9 +151,10 @@ import { defineConfig } from 'vitest/config';
 //   - seeds them by a CREATE (after a delete) and never UPDATES `precos`,
 //     `propagatePriceToChildren` or `paiId` on a produto whose anchor names a conta with a normal
 //     tabela — today `lib/lojaIntegrada/preco/processarPreco.tasks.test.ts`, the trigger's own
-//     suite and the three in-process reconcile price suites (`reconcilePreco`,
-//     `reconcilePrecoLeitura` and `reconcilePrecoFila`, `.tasks.test.ts` each) seed such a conta,
-//     and none edits a price field in the emulator;
+//     suite, the three in-process reconcile price suites (`reconcilePreco`,
+//     `reconcilePrecoLeitura` and `reconcilePrecoFila`, `.tasks.test.ts` each) and the tabela arm's
+//     (which seeds no produto) seed such a conta, and none edits a produto's price field in the
+//     emulator;
 //   - seeds a conta with a normal tabela only under ids no other suite uses, by a create;
 //   - asserts only what its own in-process run decides: the deployed trigger's map may be warm from
 //     an earlier file without this suite's conta, so the trigger's work is driven IN PROCESS

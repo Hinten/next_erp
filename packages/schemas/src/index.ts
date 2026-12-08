@@ -1944,7 +1944,7 @@ export * from './tarefaPrecoLojaIntegrada';
 
 // The Loja Integrada price sync's ONE price function (master plan step 13): the family root, a
 // tabela entry, the child's target, the store-value fold and the no-lower decision. Pure, shared
-// by the send run, the trigger, the reconcile and a `tools/migrations` audit. Not a collection, so
+// by the send run, the trigger, the reconcile and the Loja Integrada package. Not a collection, so
 // no `registry.ts` entry; a star export for the fold-inventory's raw-text reason above.
 export * from './precoErpLojaIntegrada';
 

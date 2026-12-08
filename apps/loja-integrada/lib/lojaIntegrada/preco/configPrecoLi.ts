@@ -4,7 +4,7 @@
  * `formaPromoLimpaLiSchema` (`@delfrance/schemas`) — `nulo` (JSON `null`, the default), `zero`
  * (JSON `0`) or `igual-cheio` (the full price itself).
  *
- * A LEAF: it imports `@delfrance/schemas` and one type, so the reconcile's price arm (PR 13-f2)
+ * A LEAF: it imports `@delfrance/schemas` and one type, so the reconcile's price arm (PR 13-f1)
  * reads the same value — what counts as a landed clear must be what a send sent — without
  * pulling the send run's module, and with it the write context, into its closure.
  *

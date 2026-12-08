@@ -72,7 +72,7 @@ export const RITMO_LEITURA_LI_MS = 2_000;
  * read — but neither queue keeps a failure store, so a task whose every attempt
  * meets a 429 or a 5xx is dropped: for stock, the next event of the produto or
  * the daily reconcile re-covers it; for price, the next event of the produto,
- * the reconcile's price arm or the operator's push does.
+ * the reconcile's price arm (never a lowering) or the operator's push does.
  */
 export const RITMO_ESCRITA_LI_MS = 2_000;
 

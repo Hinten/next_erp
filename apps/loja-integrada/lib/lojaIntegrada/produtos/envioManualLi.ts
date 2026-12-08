@@ -15,10 +15,10 @@
  *     `sem-vinculo` entry and no further read. That array is the produto-side conta list the other
  *     channels' sweeps pre-filter on — deliberately OVER-inclusive (`integracoesComProdutoLi.ts`),
  *     so a produto it lists is still classified by its links below; a link it misses is the window
- *     backfill's to restore, and such a produto is still covered by the nightly reconcile, which
- *     never reads the array. This is what keeps a mixed selection — the whole /produtos selection
- *     reaches every supported channel — from paying a listing per child of every family that is
- *     not on this store.
+ *     backfill's to restore, and such a produto is still covered by the nightly reconcile (for
+ *     price, only under the exact `on`, and never with a lowering), which never reads the array.
+ *     This is what keeps a mixed selection — the whole /produtos selection reaches every supported
+ *     channel — from paying a listing per child of every family that is not on this store.
  *     ⚠️ It also means a family is reached only through a ROOT whose own array names the conta:
  *     a selected root that fails this test is never expanded. The anchor keeps each produto's
  *     array from that produto's OWN links (a child's link sits under the child), so a family whose
