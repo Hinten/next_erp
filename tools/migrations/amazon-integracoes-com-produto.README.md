@@ -43,8 +43,11 @@ $linhas | Where-Object { $_.value.produto } | Select-Object reason, path -Expand
 ```
 
 ```powershell
-# 4. The linked SKUs against Seller Central's listing report (tab-separated text). One conta. Up to half a minute.
-$nossos = ($linhas | Where-Object reason -eq 'amazon-skus-vinculados').value.skus
+# 4. The linked SKUs against Seller Central's listing report (tab-separated text). Up to half a minute.
+# One conta at a time, each with its own report: an `amazon conta=<id>` line of block 2 names the id.
+$conta = '<conta-id>'
+$nossos = ($linhas | Where-Object { $_.reason -eq 'amazon-skus-vinculados' -and $_.value.conta -ceq $conta }).value.skus
+$nossos.Count                                                      # must equal that line's skus-vinculados=. Not equal: stop
 $rel = Get-Content 'C:\<folder>\<report>.txt'
 $i = [array]::IndexOf($rel[0].Split("`t"), 'seller-sku'); $i       # -1: stop, read $rel[0], use that column's name
 $deles = $rel | Select-Object -Skip 1 | ForEach-Object { $_.Split("`t")[$i] } | Where-Object { $_ }
