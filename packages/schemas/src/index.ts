@@ -5,7 +5,7 @@ import { z } from 'zod';
 // integrations route handlers and test fixtures all import from this barrel,
 // so the config runs before any parse. Schema-level custom messages still
 // take precedence; this only replaces Zod's English defaults.
-z.config(z.locales.pt());
+z.config(z.locales.ptBR());
 
 export type {
   CollectionMetadata,

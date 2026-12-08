@@ -13,7 +13,7 @@
     "clean": "rm -rf .next .turbo dist coverage"
   },
   "dependencies": {
-    "next": "16.2.6",
+    "next": "16.5.1",
     "react": "catalog:",
     "react-dom": "catalog:"
   },
