@@ -100,7 +100,7 @@
  *  - `produtoPaiPostCorpoExemplo`, `produtoFilhoPostCorpoExemplo` — the
  *    `POST /v1/produto` request examples of a parent and of a child. Both carry
  *    `id_externo: null` and `ativo: true`, and the parent's category and brand
- *    URIs end in a slash: none of it is sent by this package.
+ *    URIs end in a slash: a create of this package sends none of it.
  *  - `produtoPaiCriadoExemplo` — that operation's 201 example of the parent: its
  *    `peso` comes back as TEXT, the whole binary expansion of the 0.45 sent.
  *  - `imagemPostCorpoExemplo`, `imagemCriadaExemplo` — the

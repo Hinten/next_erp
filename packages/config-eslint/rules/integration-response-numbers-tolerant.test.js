@@ -193,12 +193,13 @@ const ALLOWED_STRICT = {
   // and photo bodies. Its REQUEST numbers are the stock `quantidade`, the price
   // (`cheio` and a positive `promocional`, refined to at most two decimals), the
   // store's own custo echoed back, a product's weight, and its whole numbers (the
-  // sizes and a photo's position, each derived from one declaration). Strict is the right direction there: a quoted `'3'` must be
-  // refused, never forwarded, and the request core serialises the schema's
-  // OUTPUT, so each number goes out unquoted. The two situações, the clear's
-  // `0` and the main photo's position are `z.literal`s, so they need no entry. ⚠️ Keyed on the exact trimmed
-  // line: keep each declaration on ONE short line (a Prettier wrap would leave
-  // its entry STALE).
+  // sizes and a photo's position, each derived from one declaration). Strict is
+  // the right direction there: a quoted `'3'` must be refused, never forwarded,
+  // and the request core serialises the schema's OUTPUT, so each number goes out
+  // unquoted. The two situações, the clear's `0` and the main photo's position
+  // are `z.literal`s, so they need no entry. ⚠️ Keyed on the exact trimmed line:
+  // keep each declaration on ONE short line (a Prettier wrap would leave its
+  // entry STALE).
   'packages/integrations/loja-integrada/src/rotasEscrita.ts': {
     'const QUANTIDADE_ESTOQUE_ESCRITA = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);':
       'REQUEST — the stock quantity we SEND on PUT /v1/produto_estoque/{id}',

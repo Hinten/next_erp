@@ -2,8 +2,8 @@
  * The reads a product PUBLISH decides on (master-plan step 11):
  *
  *  - {@link lerProdutosPorSkuLi} — `GET /v1/produto/?sku=…`: which products of
- *    the store hold a SKU, asked before a create so that a lost answer never
- *    becomes a second product;
+ *    the store hold a SKU, asked before a create and again after one whose
+ *    answer was lost;
  *  - {@link lerIdsDaListaLi}, {@link lerOpcoesDaListaLi},
  *    {@link lerImagensDaListaLi} — the lists of the FULL produto detail
  *    (`liProdutoCompletoDetalheSchema`, `types.ts`), each read whole or not at
@@ -16,19 +16,24 @@
  * Each one only reads and parses: no retry, no decision. Every error is the
  * client's, rethrown as-is.
  *
- * ## Absence has to be proven
+ * ## An empty answer has to be provably whole
  *
- * "No product holds this SKU" lets a create go out, so the search says it only
- * with positive proof: `'completa'` means the answer is the whole first page of
- * a list with no next page, whose own total equals the rows it carries. Any
- * other answer is `'incompleta'` (a next page, another offset, a total that is
- * absent, empty or different) or `'ilegivel'` (a row that does not say its id
- * or its SKU). The rows that DID read are returned in every case, so an exact
- * hit still counts on an incomplete page.
+ * An empty search lets a first create go out, so it counts only when the answer
+ * is provably whole: `'completa'` means it is the whole first page of a list
+ * with no next page, whose own total equals the rows it carries. Any other
+ * answer is `'incompleta'` (a next page, another offset, a total that is absent,
+ * empty or different) or `'ilegivel'` (a row that does not say its id or its
+ * SKU). The rows that DID read are returned in every case, so an exact hit still
+ * counts on an incomplete page.
  *
  * ⚠️ The filter is never trusted, and this module never compares a SKU: whether
  * the store matches exactly, by prefix or whatever the case is not documented.
  * The caller compares each row's `sku` with the one it asked for.
+ *
+ * ⚠️ Unproven until captured: that the `sku` filter also answers variations and
+ * trashed products. So `'completa'` with no exact row means the FILTER answered
+ * no such product. After a create whose answer was lost it proves nothing
+ * (`escrita.ts`), and it never allows a second `POST` by itself.
  *
  * The search sends exactly `sku` and `limit`: no `removido`, because the
  * unfiltered list holds live and trashed rows alike and a trashed product may
@@ -84,8 +89,8 @@ interface BuscaPorSkuBaseLi {
 }
 
 /**
- * What the search answered. Only `'completa'` with no row of the exact SKU
- * proves that the store holds none (module header).
+ * What the search answered. Only `'completa'` with no row of the exact SKU means
+ * the filter answered no such product (module header).
  */
 export type BuscaPorSkuLi =
   | (BuscaPorSkuBaseLi & { readonly busca: 'completa' })
@@ -142,8 +147,8 @@ export async function lerProdutosPorSkuLi(
   const { correlationId, refCredencial } = resposta;
   const base = { linhas, correlationId, refCredencial };
   if (ilegiveis.length > 0) return { ...base, busca: 'ilegivel', ilegiveis };
-  // All three, or absence is not proven. An absent, `null` or empty total never
-  // equals a row count, so it is never "complete".
+  // All three, or the answer is not provably whole. An absent, `null` or empty
+  // total never equals a row count, so it is never "complete".
   const completa = meta.next === null && meta.offset === 0 && meta.total_count === objects.length;
   return { ...base, busca: completa ? 'completa' : 'incompleta' };
 }

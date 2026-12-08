@@ -71,8 +71,10 @@
  *     its schema and throws `LiSchemaError` when it does not fit; the write
  *     client reports its echo and never throws (`escrita.ts`). Every non-2xx is
  *     classified here, identically for every verb.
- *  7. Call `onChamada` once, then return or throw. No request is ever sent a
- *     second time here, whatever its verb.
+ *  7. Call `onChamada` once, then return or throw. This module never sends a
+ *     request a second time, whatever its verb. (`fetch` itself repeats one once,
+ *     on a new connection, after a 421: a misdirected request, which the server
+ *     did not process.)
  *
  * ⚠️ **Redirects are never followed.** A 3xx is a `LiHttpError`. Following one
  * would double the calls silently, could carry the `Authorization` header to a

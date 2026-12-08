@@ -22,12 +22,13 @@
  *  - `'leitura'` — every `GET`, the write client's pre-write read included. A cut
  *    one leaves nothing behind, and repeating it is harmless.
  *  - `'escrita'` — every write (`escrita.ts`): `PUT`, `POST` and `DELETE`.
- *    ⚠️ **A cut write may have landed.** Loja Integrada's writes take no version and no idempotency key,
- *    so nothing on the wire says whether it did. The caller therefore re-derives
- *    from a FRESH read before deciding anything, and never assumes either
- *    outcome: a retry that skips that read could write twice (and each status
- *    write may e-mail the buyer). The deadline covers the echo's body read too —
- *    a 2xx whose body is then cut still resolves, reported as such.
+ *    ⚠️ **A cut write may have landed.** Loja Integrada's writes take no version
+ *    and no idempotency key, so nothing on the wire says whether it did. The
+ *    caller therefore re-derives from a FRESH read before deciding anything, and
+ *    never assumes either outcome: a retry that skips that read could write twice
+ *    (and each status write may e-mail the buyer). The deadline covers the echo's
+ *    body read too — a 2xx whose body is then cut still resolves, reported as
+ *    such.
  *
  * Both are 20 s. They are separate rows so that changing one is a decision about
  * that class alone, and `satisfies Record<ClasseOperacaoLi, number>` makes a
