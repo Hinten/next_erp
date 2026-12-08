@@ -23,7 +23,17 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
   const [busy, setBusy] = useState(false);
   const req = useRef<AbortController | null>(null);
 
-  useEffect(() => () => req.current?.abort(), []);
+  useEffect(
+    () => () => {
+      const controller = req.current;
+      if (!controller) return;
+      // Activity can hide this panel while preserving its state.
+      req.current = null;
+      controller.abort();
+      setBusy(false);
+    },
+    [],
+  );
 
   async function pesquisar() {
     if (!user || req.current) return;
@@ -35,11 +45,13 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
     setResultado(null);
     setErro(null);
     try {
+      const token = await user.getIdToken();
+      if (controller.signal.aborted) return;
       const result = await call(
         '/api/produtos/assistente/pesquisa',
         produtoAssistentePesquisaResponseSchema,
         { method: 'POST', signal: controller.signal, body: JSON.stringify(body.data) },
-        await user.getIdToken(),
+        token,
       );
       if (controller.signal.aborted) return;
       if (!sugestoesDoGoogleValidas(result.sugestoesHtml)) {
@@ -57,8 +69,10 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
         setErro(err.message);
       else throw err;
     } finally {
-      req.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (req.current === controller) {
+        req.current = null;
+        setBusy(false);
+      }
     }
   }
 

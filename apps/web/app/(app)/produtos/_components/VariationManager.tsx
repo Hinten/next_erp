@@ -84,6 +84,8 @@ import {
   hasReferences,
 } from '@/lib/produtos/references';
 import {
+  ASSISTANT_VARIATION_COMBINATION_LIMIT,
+  assistantVariationsWithinLimit,
   clearAssistantVariationHandoff,
   getAssistantVariationHandoff,
   resolveAssistantVariationOptions,
@@ -1227,10 +1229,17 @@ export function VariationManager({
       setActionError(['Para gerar variações é necessário um nome no produto pai.']);
       return [];
     }
+    const selectedGroups = grupos.filter((g) => groupIds.includes(g.id));
+    if (aiGenerated && !assistantVariationsWithinLimit(selectedGroups, variants)) {
+      setActionError([
+        `O assistente pode preparar até ${ASSISTANT_VARIATION_COMBINATION_LIMIT} combinações. Reduza as opções de variação.`,
+      ]);
+      return [];
+    }
     const combos = cartesianVariations({
       parentNome,
       parentSku: liveParent('sku'),
-      grupos: grupos.filter((g) => groupIds.includes(g.id)),
+      grupos: selectedGroups,
       selectedUids: variants,
     });
     const fresh = combos.filter(
@@ -1291,10 +1300,10 @@ export function VariationManager({
     if (editingDisabled || !familyReady || !liveParent('nome')) return null;
     const selection = resolveAssistantVariationOptions(options, grupos);
     if (!selection) return null;
-    const stagedRows = gerar(selection.groups, selection.uids, true);
-    if (stagedRows.length === 0) return null;
     const nextGroups = sortGrupoUids([...groupsSelected, ...selection.groups], grupos);
     const nextUids = normalizeVariacoesUid([...uids, ...selection.uids], grupos);
+    const stagedRows = gerar(nextGroups, nextUids, true);
+    if (stagedRows.length === 0) return null;
     const undo = {
       beforeGroups: groupsTouched,
       beforeGroupField: liveParent('grupoDeVariacoesUid'),

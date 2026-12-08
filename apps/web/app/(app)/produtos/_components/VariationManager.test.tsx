@@ -243,6 +243,50 @@ function renderManager(
   };
 }
 
+function renderAssistantSelection(initialUids: string[], availableGroups: GrupoComId[]) {
+  const assistantStageRef: React.RefObject<StageAssistantVariations | null> = { current: null };
+  const flushRef: React.RefObject<ChildrenFlush | null> = { current: null };
+  const onChange = vi.fn();
+
+  function Host() {
+    const [uids, setUids] = useState(initialUids);
+    return (
+      <MantineTestProvider>
+        <VariationManager
+          produtoId="p1"
+          db={db}
+          grupos={availableGroups}
+          value={uids}
+          onChange={(next) => {
+            onChange(next);
+            setUids(next);
+          }}
+          onGroupsChange={() => undefined}
+          assistantStageRef={assistantStageRef}
+          flushRef={flushRef}
+        />
+      </MantineTestProvider>
+    );
+  }
+
+  render(<Host />);
+  return { assistantStageRef, onChange };
+}
+
+function variationGroup(id: string, nome: string, ordem: number, options: string[]): GrupoComId {
+  return {
+    id,
+    data: {
+      nome,
+      ordem,
+      permiteFotos: false,
+      ultimaModificacao: null,
+      variacoesIds: options,
+      variacoes: options.map((option) => ({ id: option, nome: option, codigo: option })),
+    },
+  };
+}
+
 interface PricingFormValues {
   propagatePriceToChildren: boolean;
   precos: unknown;
@@ -383,6 +427,59 @@ afterEach(() => {
 });
 
 describe('VariationManager — assistant staging', () => {
+  it('combines the existing colors with the new size, preserving legacy options and undoing locally', () => {
+    const azul = varianteFakePath('gC', 'Azul');
+    const verde = varianteFakePath('gC', 'Verde');
+    const legacy = varianteFakePath('grupo-legado', 'opcao-legada');
+    const initial = [azul, verde, legacy];
+    const color = variationGroup('gC', 'Cor', 0, ['Azul', 'Verde']);
+    h.setChildren([child('c1', 'Camiseta Azul', 'CAMAzul', [azul], 0)]);
+    const { assistantStageRef, onChange } = renderAssistantSelection(initial, [color, ...grupos()]);
+    let stage: ProductAssistantVariationStage | null = null;
+
+    act(() => {
+      stage = assistantStageRef.current?.([{ grupoId: 'gT', varianteId: 'P' }]) ?? null;
+    });
+
+    expect(skuInputs().map((input) => input.value)).toEqual(['CAMAzul', 'CAMAzulP', 'CAMVerdeP']);
+    expect(screen.getAllByText('Alterado pela IA')).toHaveLength(2);
+    expect(onChange).toHaveBeenLastCalledWith([azul, verde, uidP, legacy]);
+    expect(h.ops).toEqual([]);
+    expect(h.commits).toEqual([]);
+
+    act(() => {
+      expect(stage?.undo()).toBe(true);
+    });
+
+    expect(skuInputs().map((input) => input.value)).toEqual(['CAMAzul']);
+    expect(onChange).toHaveBeenLastCalledWith(initial);
+    expect(h.ops).toEqual([]);
+    expect(h.commits).toEqual([]);
+  });
+
+  it('rejects a combined selection over fifty before staging rows or editing the parent', () => {
+    const colors = Array.from({ length: 26 }, (_, i) => `cor-${i}`);
+    const initial = colors.map((color) => varianteFakePath('gC', color));
+    const { assistantStageRef, onChange } = renderAssistantSelection(initial, [
+      variationGroup('gC', 'Cor', 0, colors),
+      ...grupos(),
+    ]);
+
+    act(() => {
+      expect(
+        assistantStageRef.current?.([
+          { grupoId: 'gT', varianteId: 'P' },
+          { grupoId: 'gT', varianteId: 'G' },
+        ]),
+      ).toBeNull();
+    });
+
+    expect(screen.getByText(/até 50 combinações/)).toBeDefined();
+    expect(rowCount()).toBe(0);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(h.ops).toEqual([]);
+  });
+
   it('stages and undoes a marked variation from known options without a write', () => {
     const assistantStageRef: React.RefObject<StageAssistantVariations | null> = { current: null };
     renderManager([uidP], null, { assistantStageRef });
