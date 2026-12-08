@@ -1955,8 +1955,8 @@ export * from './precoManualLojaIntegrada';
 
 // What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
 // URL slug; the description with the size chart; the photo list, its record and its decision; and one
-// canonical text per product field, for the ERP's side and the store's. Pure, shared by the publish
-// task and the web card. Not a collection, so no `registry.ts` entry; star exports for the
+// canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and
+// the web card. Not a collection, so no `registry.ts` entry; star exports for the
 // fold-inventory's raw-text reason above.
 export * from './medidasLojaIntegrada';
 export * from './descricaoLojaIntegrada';

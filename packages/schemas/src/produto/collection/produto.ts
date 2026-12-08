@@ -25,8 +25,8 @@ export const precoSchema = z.strictObject({
 export type Preco = z.infer<typeof precoSchema>;
 
 /**
- * The longest `produto.nome`. ⚠️ The product import cuts a longer store name here, so a change needs
- * a decision about the names already cut (`nomeParaALojaLi` recognises them by this length).
+ * The longest `produto.nome`. ⚠️ `nomeParaALojaLi` recognises a cut store name by this length, so a
+ * change needs a decision about the names already cut.
  */
 export const MAX_NOME_PRODUTO = 100;
 

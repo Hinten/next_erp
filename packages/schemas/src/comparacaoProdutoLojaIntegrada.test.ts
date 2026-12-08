@@ -89,6 +89,28 @@ describe('lerProdutoComparavelLi', () => {
     expect(Object.keys(lidas)).toEqual(campoProdutoLiSchema.options);
   });
 
+  it('reads a whole child detail: its parent, its options by the one key, codes as numbers', () => {
+    const A = { gradeId: 9, opcaoId: 20 };
+    const B = { gradeId: 10, opcaoId: 3 };
+    const detalhe = { pai: '/api/v1/produto/1001', mpn: 12, ncm: 61091000 };
+    const filho = ler(detalhe, { opcoes: ok(B, A) });
+    expect(filho).toEqual({
+      ...CODIGOS_VAZIOS,
+      pai: '1001',
+      mpn: '12',
+      ncm: '61091000',
+      opcoes: '9:20,10:3',
+    });
+    expect(filho.opcoes).toBe(chaveDeOpcoesLi([A, B]));
+    // NEAR-MISS: another parent, and the same option id in another grade.
+    expect(ler({ pai: '/api/v1/produto/10010' }).pai).toBe('10010');
+    expect(ler({}, { opcoes: ok({ ...A, gradeId: 8 }, B) }).opcoes).toBe('8:20,10:3');
+  });
+
+  it('every image of the list is in its key', () => {
+    expect(ler({}, { imagens: ok({ id: 12 }, { id: 3 }, { id: 7 }) }).imagens).toBe('3,7,12');
+  });
+
   it('a key that is not there is UNKNOWN, but for the four codes', () => {
     expect(ler({})).toEqual(CODIGOS_VAZIOS);
     expect(ler({ nome: undefined, gtin: undefined })).toEqual(CODIGOS_VAZIOS);
@@ -186,6 +208,12 @@ describe('valoresDoErpLi and camposDiferentesLi', () => {
     }
   });
 
+  it('the ERP name is exact: its outer spaces stay', () => {
+    expect(valoresDoErpLi({ nome: ' Camiseta ', medidas: SEM_MEDIDAS, marcaId: null })).toEqual({
+      nome: ' Camiseta ',
+    });
+  });
+
   it('a full ERP product equals what the store answers for it', () => {
     const erp = valoresDoErpLi({
       nome: 'Camiseta',
@@ -262,6 +290,7 @@ describe('nomeParaALojaLi', () => {
 
   it.each([
     ['99 letters', letras(99), letras(120)],
+    ['101 letters', letras(101), letras(120)],
     ['one letter different', `X${letras(120).slice(1, 100)}`, letras(120)],
     ['a store name of exactly 100', letras(100), letras(100)],
     ['a shorter store name', letras(100), letras(50)],

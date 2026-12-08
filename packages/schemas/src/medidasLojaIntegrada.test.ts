@@ -57,6 +57,7 @@ describe('apelidoLi', () => {
     ['Calça Azul', 'calca-azul'],
     ['  Ação & Cia. 100% ', 'acao-cia-100'],
     ['Camiseta -- P/M', 'camiseta-p-m'],
+    ['Tam. Nº_2', 'tam-n-2'],
   ])('%j gives %j', (nome, apelido) => {
     expect(apelidoLi(nome, 'SKU-A')).toBe(apelido);
   });
