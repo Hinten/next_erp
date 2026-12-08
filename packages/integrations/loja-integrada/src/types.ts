@@ -6,9 +6,11 @@
  * grade's detail with its options; the produto list row, detail and image
  * the product import reads (`produtos.ts`, master-plan step 9); the stock
  * row, its detail and the stock write's echo (`estoque.ts`, `estoqueEscrita.ts`,
- * master-plan step 12); and the price row of the by-id read, its envelope, the
+ * master-plan step 12); the price row of the by-id read, its envelope, the
  * produto detail a price write decides on and the price write's echo
- * (`preco.ts`, `precoEscrita.ts`, master-plan step 13).
+ * (`preco.ts`, `precoEscrita.ts`, master-plan step 13); and the SKU search row,
+ * the full produto detail and the answers of the product and photo writes
+ * (`produtosPublicacao.ts`, `produtosEscrita.ts`, master-plan step 11).
  *
  * The catalogue rows were written against the leaf shapes of the owner's
  * catalogue capture C9 (every list and both kinds of grade detail answered 200
@@ -44,15 +46,26 @@
  * capture's pages are not committed, by the owner's decision: every price
  * answer a test reads is invented, in their shape.
  *
- * Every other resource (imagem, envio) arrives with its first consumer,
- * written against captured responses rather than the public document's
- * examples (the pedido detail and situação are in `pedidoTipos.ts`).
+ * The answers of the product and photo writes (master-plan step 11), at the end,
+ * were written against the public document's examples: no write is made before
+ * the cutover, so none is captured.
+ *
+ * Every other resource (envio) arrives with its first consumer, written against
+ * captured responses rather than the public document's examples (the pedido
+ * detail and situação are in `pedidoTipos.ts`).
  *
  * ## Passthrough
  *
  * Every object is `.passthrough()`: Loja Integrada adds fields without notice,
  * and a schema that stripped them would hide exactly the drift a later step
  * needs to see.
+ *
+ * ⚠️ **Four schemas STRIP, on purpose**: `liEcoProdutoSchema`,
+ * `liProdutoCriadoSchema`, `liImagemComIdSchema` and
+ * `liProdutoPorSkuLinhaSchema`. A write's answer repeats the description and the
+ * photo URL we sent, which carries an access token, and a search row repeats the
+ * description: none of it may leave the package. Making one of the four
+ * passthrough "for consistency" would undo that.
  *
  * ## Numbers
  *
@@ -63,9 +76,10 @@
  * no Zod number at all: they are carried raw and judged by the shared price
  * fold (`valorPrecoLi`, `@delfrance/schemas`). The only other Zod numbers under
  * `src/` are REQUEST leaves, all in `rotasEscrita.ts`: the stock write's
- * `quantidade`, the price write's price and its echoed custo. Strict on
- * purpose, because a quoted number must never be forwarded, and each carved
- * out by its exact line in the guard below.
+ * `quantidade`, the price write's price and its echoed custo, the product
+ * write's weight and its whole numbers. Strict on purpose, because a quoted
+ * number must never be forwarded, and each carved out by its exact line in the
+ * guard below.
  * Enforced by
  * `packages/config-eslint/rules/integration-response-numbers-tolerant.test.js`,
  * which scans every file under `src/` and anchors on three lines of this file.
@@ -621,3 +635,130 @@ export const liEcoPrecoProdutoSchema = z
   .passthrough();
 
 export type EcoPrecoProdutoLi = z.infer<typeof liEcoPrecoProdutoSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*     Publishing a product (master-plan step 11, `produtosPublicacao.ts`)    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A positive id: `wireInt()`, so `'123'` reads as `123`, then above 0. Required:
+ * an answer without one names nothing.
+ */
+function idPositivo() {
+  return wireInt().refine((id) => id > 0, 'id positivo');
+}
+
+/**
+ * One row of the SKU search, `GET /v1/produto/?sku=…` (`produtosPublicacao.ts`).
+ * STRIP (header): the row carries the whole description.
+ *
+ *  - `sku`: REQUIRED, a string or `null`, verbatim (`''` stays `''`). The caller
+ *    compares it, so a row that does not say its SKU (an absent key, a number)
+ *    is unreadable, never "another product".
+ *  - the flags and `tipo`: raw, judged by the caller.
+ */
+export const liProdutoPorSkuLinhaSchema = z.object({
+  id: idPositivo(),
+  sku: z.string().nullable(),
+  tipo: z.unknown().optional(),
+  ativo: z.unknown().optional(),
+  bloqueado: z.unknown().optional(),
+  removido: z.unknown().optional(),
+});
+
+export type LinhaPorSkuLi = Readonly<z.infer<typeof liProdutoPorSkuLinhaSchema>>;
+
+/**
+ * The FULL produto detail `GET /v1/produto/{id}/`, as a product edit decides on
+ * it: the leaves a price write decides on ({@link liProdutoComPrecoDetalheSchema},
+ * each still REQUIRED, so a detail without one is refused) and everything an
+ * edit compares, echoes or guards. Read through the WRITE client's deciding
+ * read (`lerAntesDeEscreverLi`), whose answer text is the restore snapshot.
+ *
+ * ⚠️ Every added leaf is RAW and optional, with no default and no fold: an
+ * ABSENT key (`undefined`), `null`, `''`, `[]` and `false` stay five different
+ * answers, because "the store holds nothing" and "the answer did not say" lead
+ * to opposite decisions. They are optional because a child's detail carries no
+ * `filhos` and no `grades` key. The lists are read by the list readers of
+ * `produtosPublicacao.ts`, which keep the same distinction. The weight stays
+ * text, float noise included (`'0.45000000000000001110…'`): how two weights
+ * compare is the caller's rule.
+ *
+ * Never the import's {@link liProdutoDetalheSchema}, whose leaves fold `''` and
+ * an absent list into "none".
+ */
+export const liProdutoCompletoDetalheSchema = liProdutoComPrecoDetalheSchema.extend({
+  sku: z.unknown().optional(),
+  nome: z.unknown().optional(),
+  apelido: z.unknown().optional(),
+  descricao_completa: z.unknown().optional(),
+  destaque: z.unknown().optional(),
+  usado: z.unknown().optional(),
+  peso: z.unknown().optional(),
+  altura: z.unknown().optional(),
+  largura: z.unknown().optional(),
+  profundidade: z.unknown().optional(),
+  categorias: z.unknown().optional(),
+  marca: z.unknown().optional(),
+  grades: z.unknown().optional(),
+  variacoes: z.unknown().optional(),
+  filhos: z.unknown().optional(),
+  pai: z.unknown().optional(),
+  imagens: z.unknown().optional(),
+  imagem_principal: z.unknown().optional(),
+  estoque_gerenciado: z.unknown().optional(),
+  gtin: z.unknown().optional(),
+  mpn: z.unknown().optional(),
+  ncm: z.unknown().optional(),
+  url_video_youtube: z.unknown().optional(),
+  url: z.unknown().optional(),
+});
+
+export type ProdutoCompletoDetalheLi = z.infer<typeof liProdutoCompletoDetalheSchema>;
+
+/**
+ * The echo of `PUT /v1/produto/{id}`: per the public document, the product as
+ * stored. Diagnostic only, so every leaf is raw and optional, as on the other
+ * write echoes. STRIP (header): the echo repeats the description.
+ */
+export const liEcoProdutoSchema = z.object({
+  sku: z.unknown().optional(),
+  tipo: z.unknown().optional(),
+  ativo: z.unknown().optional(),
+  pai: z.unknown().optional(),
+  grades: z.unknown().optional(),
+  variacoes: z.unknown().optional(),
+  apelido: z.unknown().optional(),
+  url: z.unknown().optional(),
+});
+
+export type EcoProdutoLi = z.infer<typeof liEcoProdutoSchema>;
+
+/**
+ * The 201 of `POST /v1/produto`: the echo's leaves and the new product's id. The
+ * id is the one leaf a create needs: an answer without a usable one is an
+ * UNCERTAIN create (`produtosEscrita.ts`), never a product without an id.
+ * `apelido` and `url` are the store's own (it can change the slug we sent).
+ */
+export const liProdutoCriadoSchema = liEcoProdutoSchema.extend({ id: idPositivo() });
+
+export type RespostaProdutoCriadoLi = z.infer<typeof liProdutoCriadoSchema>;
+
+/**
+ * One photo that names itself: the 201 of `POST /v1/produto_imagem`, and each
+ * element of a produto detail's `imagens` as a photo decision reads it. `id` is
+ * the photo's own (what the `DELETE` takes), never `imagem_id`. `posicao` (text
+ * on the wire, or `null`), `principal` and `caminho` are raw. STRIP (header):
+ * the 201 repeats the URL we sent.
+ *
+ * Unlike {@link liImagemProdutoSchema}, an image WITHOUT a usable id is refused:
+ * a photo must never go missing from a list that decides a delete.
+ */
+export const liImagemComIdSchema = z.object({
+  id: idPositivo(),
+  caminho: z.unknown().optional(),
+  posicao: z.unknown().optional(),
+  principal: z.unknown().optional(),
+});
+
+export type ImagemComIdLi = Readonly<z.infer<typeof liImagemComIdSchema>>;

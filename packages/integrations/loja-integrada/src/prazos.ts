@@ -21,8 +21,8 @@
  *
  *  - `'leitura'` — every `GET`, the write client's pre-write read included. A cut
  *    one leaves nothing behind, and repeating it is harmless.
- *  - `'escrita'` — every `PUT` (`escrita.ts`). ⚠️ **A cut write may have
- *    landed.** Loja Integrada's writes take no version and no idempotency key,
+ *  - `'escrita'` — every write (`escrita.ts`): `PUT`, `POST` and `DELETE`.
+ *    ⚠️ **A cut write may have landed.** Loja Integrada's writes take no version and no idempotency key,
  *    so nothing on the wire says whether it did. The caller therefore re-derives
  *    from a FRESH read before deciding anything, and never assumes either
  *    outcome: a retry that skips that read could write twice (and each status

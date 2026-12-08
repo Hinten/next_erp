@@ -212,7 +212,7 @@ describe('the client shapes — two separate clients, each with its own surface'
     const ler2xx = () => ({ resultado: 'ok' as const, valor: 'ok' });
     const opcoes = { obterCredencial: () => ({ token: TOKEN, ref: 'ref-A' }), fetch: f };
     for (const [caminho, corpo, motivo] of [
-      ['/v1/produto/1', { objeto: OBJETO }, 'rota-nao-permitida'],
+      ['/v1/marca/1', { objeto: OBJETO }, 'rota-nao-permitida'],
       [CAMINHO_SITUACAO, { codigo: 'pedido_cancelado' }, 'corpo'],
       [CAMINHO_PUT, { objeto: '' }, 'corpo'],
     ] as const) {
@@ -427,7 +427,7 @@ describe('enviarEscritaLi — config errors: nothing is sent', () => {
 
 describe('enviarEscritaLi — only the write routes, each with its OWN body', () => {
   it.each([
-    ['another resource', '/v1/produto/1'],
+    ['another resource', '/v1/marca/1'],
     ['a read path', '/v1/pedido/165'],
     ['the envio route with a trailing slash', `${CAMINHO_PUT}/`],
     ['the situação route with a trailing slash', `${CAMINHO_SITUACAO}/`],
@@ -1060,5 +1060,30 @@ describe('verificarMetodos — the shape guard of this file is not vacuous', () 
       headers: { 'content-type': 'application/json' },
     });
     expect(verificarMetodos(['GET', 'PUT'])).not.toThrow();
+  });
+
+  const JSON_HEADER = { 'content-type': 'application/json' };
+
+  it('accepts a POST and a DELETE, each in its own shape, where they are listed', async () => {
+    await mockFetch(() => texto('', 204))(URL_BASE_LI, {
+      method: 'POST',
+      body: '{"a":1}',
+      redirect: 'manual',
+      headers: JSON_HEADER,
+    });
+    await mockFetch(() => texto('', 204))(URL_BASE_LI, { method: 'DELETE', redirect: 'manual' });
+    expect(verificarMetodos(['POST', 'DELETE'])).not.toThrow();
+  });
+
+  it.each<[string, RequestInit]>([
+    ['a DELETE with a body', { method: 'DELETE', body: '{}', redirect: 'manual' }],
+    [
+      'a DELETE with a Content-Type',
+      { method: 'DELETE', redirect: 'manual', headers: JSON_HEADER },
+    ],
+    ['a POST without a body', { method: 'POST', redirect: 'manual', headers: JSON_HEADER }],
+  ])('refuses %s even where both are listed', async (_rotulo, init) => {
+    await mockFetch(() => texto('', 204))(URL_BASE_LI, init);
+    expect(verificarMetodos(['GET', 'PUT', 'POST', 'DELETE'])).toThrow();
   });
 });

@@ -16,8 +16,9 @@
  * keep them inside the package: the barrel (`index.ts`) names this module's
  * public exports one by one and leaves them out, and the package manifest's
  * `exports` map publishes the root alone, so a deep import of this file
- * (`…/src/client`) does not resolve. And whatever reaches the core, a `PUT`
- * gets only as far as the write routes (`rotasEscrita.ts`, step 1 below).
+ * (`…/src/client`) does not resolve. And whatever reaches the core, a write
+ * (`PUT`, `POST`, `DELETE`) gets only as far as the write routes
+ * (`rotasEscrita.ts`, step 1 below).
  *
  * ## The credential
  *
@@ -49,18 +50,19 @@
  * ## Each request, in order
  *
  *  1. Validate the path (`/v1/…`, no `?`, `#`, `://`, `..` or an encoded `.`,
- *     `/` or `\`, and unchanged by the URL parser). For a `PUT`, the path must
- *     also be one of the write routes, and the body must pass THAT route's
- *     schema (`rotasEscrita.ts`); the body sent is the schema's output,
- *     serialised once.
+ *     `/` or `\`, and unchanged by the URL parser). For a write, the verb and
+ *     the path must also be one of the write routes, and the body must pass
+ *     THAT route's schema (`rotasEscrita.ts`); the body sent is the schema's
+ *     output, serialised once. A route that takes no body (the photo `DELETE`)
+ *     refuses any.
  *  2. `await obterCredencial()` — OUTSIDE the deadline, so a slow getter does not
- *     eat the call's budget — then validate the token and the `ref`; for a
- *     `PUT`, refuse a serialised body that carries the token; refuse a URL that
+ *     eat the call's budget — then validate the token and the `ref`; refuse a
+ *     write's serialised body that carries the token; refuse a URL that
  *     carries it.
  *  3. Generate the correlation id (even when the header is off, so the app's
  *     logs still correlate).
  *  4. Build exactly `Authorization`, `Accept`, `Content-Type: application/json`
- *     on a `PUT` only, and, when enabled, `x-correlation-id`.
+ *     on a request with a body only, and, when enabled, `x-correlation-id`.
  *  5. Open the deadline of the verb's class (`PRAZO_LI_MS`), `fetch` with
  *     `redirect: 'manual'`, read the body INSIDE the window, release the
  *     deadline in `finally`.
@@ -68,8 +70,9 @@
  *     client that sent the request (`ler2xx`): the read client parses it with
  *     its schema and throws `LiSchemaError` when it does not fit; the write
  *     client reports its echo and never throws (`escrita.ts`). Every non-2xx is
- *     classified here, identically for both verbs.
- *  7. Call `onChamada` once, then return or throw.
+ *     classified here, identically for every verb.
+ *  7. Call `onChamada` once, then return or throw. No request is ever sent a
+ *     second time here, whatever its verb.
  *
  * ⚠️ **Redirects are never followed.** A 3xx is a `LiHttpError`. Following one
  * would double the calls silently, could carry the `Authorization` header to a
@@ -91,10 +94,11 @@ import {
   LiSchemaError,
   LiThrottleError,
   LiTimeoutError,
+  type MetodoEscritaLi,
   type MetodoLi,
 } from './errors';
 import { type ClasseOperacaoLi, PRAZO_LI_MS } from './prazos';
-import { rotaDeEscritaLi } from './rotasEscrita';
+import { corpoConferidoLi, rotaDeEscritaLi } from './rotasEscrita';
 
 /**
  * The one origin this package talks to. A constant, not an option: Loja
@@ -122,10 +126,12 @@ const PREFIXO_CAMINHO = /^\/v1\//;
  */
 export const SEPARADOR_CODIFICADO = /%(?:2e|2f|5c)/i;
 
-/** The deadline class of each verb: a `GET` is a read, a `PUT` a write. */
+/** The deadline class of each verb: a `GET` is a read, every other verb a write. */
 const CLASSE_DO_METODO = {
   GET: 'leitura',
   PUT: 'escrita',
+  POST: 'escrita',
+  DELETE: 'escrita',
 } as const satisfies Record<MetodoLi, ClasseOperacaoLi>;
 
 /** The credential for ONE request. */
@@ -180,7 +186,13 @@ export interface ChamadaLi {
   /** On a 429 only: the single limit code the body named, else `null`. */
   readonly codigoLimite: CodigoLimiteLi | null;
   readonly retryAfterS: number | null;
-  /** The response text, token scrubbed; `null` when no body was read. */
+  /**
+   * The response text, token scrubbed; `null` when no body was read, and ALWAYS
+   * `null` on the four product and photo writes, whatever the status: their
+   * answers can repeat the description or the photo URL we sent, which carries
+   * an access token (`RotaEscritaLi.retemResposta`, `rotasEscrita.ts`). The
+   * `status`, `codigoLimite` and `retryAfterS` are still there.
+   */
   readonly corpo: string | null;
 }
 
@@ -274,10 +286,11 @@ interface ExecucaoBaseLi<R> {
 }
 
 /**
- * One request for the core. A `GET` carries a query and never a body; a `PUT`
- * always carries a body — the caller's, as given: the core parses it with its
- * ROUTE's schema (`rotasEscrita.ts`) and serialises that output — and says what
- * a 2xx with a cut body resolves to (the write landed, so it must not throw).
+ * One request for the core. A `GET` carries a query and never a body. A write
+ * carries the caller's body as given (`undefined` on a route that takes none):
+ * the core parses it with its ROUTE's schema (`rotasEscrita.ts`) and serialises
+ * that output. It also says what a 2xx with a cut body resolves to (the write
+ * landed, so it must not throw).
  */
 export type ExecucaoLi<R> = ExecucaoBaseLi<R> &
   (
@@ -286,26 +299,44 @@ export type ExecucaoLi<R> = ExecucaoBaseLi<R> &
         readonly query?: Readonly<Record<string, string | number | boolean>>;
       }
     | {
-        readonly metodo: 'PUT';
+        readonly metodo: MetodoEscritaLi;
         readonly corpo: unknown;
         readonly corte2xx: (c: Corte2xxLi) => R;
       }
   );
 
+/** What a write sends, and whether its answer's text is withheld from the observer. */
+interface EscritaPreparadaLi {
+  /** The exact body text; `null` on a route that takes no body. */
+  readonly texto: string | null;
+  readonly retemResposta: boolean;
+}
+
 /**
- * The exact text of a `PUT`'s body, or a refusal before the credential is read:
- * the path must be one of the write routes, and the body must pass THAT route's
- * schema. The text is that schema's OUTPUT, serialised once — never the
- * caller's object, which could carry a key or a `toJSON` the schema never saw.
+ * A write's exact body text, or a refusal before the credential is read: the
+ * verb and the path must be one of the write routes, and the body must pass
+ * THAT route's schema. The text is that schema's OUTPUT, serialised once — never
+ * the caller's object, which could carry a key or a `toJSON` the schema never
+ * saw. A route without a body refuses every `corpo` but `undefined`: a body the
+ * caller meant to send is never dropped in silence.
  */
-function textoDoCorpoLi(caminho: string, corpo: unknown, operacao: string): string {
-  const rota = rotaDeEscritaLi(caminho);
+function prepararEscritaLi(
+  metodo: MetodoEscritaLi,
+  caminho: string,
+  corpo: unknown,
+  operacao: string,
+): EscritaPreparadaLi {
+  const rota = rotaDeEscritaLi(caminho, metodo);
   if (rota === null) {
     throw new LiConfigError('rota-nao-permitida', { operacao, refCredencial: null });
   }
-  const lido = rota.corpo.safeParse(corpo);
-  if (!lido.success) throw new LiConfigError('corpo', { operacao, refCredencial: null });
-  return JSON.stringify(lido.data);
+  const { retemResposta } = rota;
+  if (rota.corpo === null) {
+    if (corpo !== undefined) throw new LiConfigError('corpo', { operacao, refCredencial: null });
+    return { texto: null, retemResposta };
+  }
+  const texto = JSON.stringify(corpoConferidoLi(rota.corpo, corpo, operacao));
+  return { texto, retemResposta };
 }
 
 /**
@@ -428,9 +459,12 @@ export async function executarLi<R>(opts: OpcoesClienteLi, p: ExecucaoLi<R>): Pr
   if (!caminhoValido(caminho)) {
     throw new LiConfigError('caminho', { operacao, refCredencial: null });
   }
-  // A `PUT` reaches a write route only, with that route's body; serialised
+  // A write reaches a write route only, with that route's body; serialised
   // ONCE, so the text checked below is exactly the text sent.
-  const textoCorpo = p.metodo === 'PUT' ? textoDoCorpoLi(caminho, p.corpo, operacao) : null;
+  const escrita =
+    p.metodo === 'GET' ? null : prepararEscritaLi(p.metodo, caminho, p.corpo, operacao);
+  const textoCorpo = escrita?.texto ?? null;
+  const retemResposta = escrita?.retemResposta ?? false;
 
   // 2. The credential, OUTSIDE the deadline, every time.
   const credencial = await opts.obterCredencial();
@@ -489,7 +523,9 @@ export async function executarLi<R>(opts: OpcoesClienteLi, p: ExecucaoLi<R>): Pr
       resultado: e.resultado,
       codigoLimite: e.codigoLimite ?? null,
       retryAfterS: e.retryAfterS ?? null,
-      corpo: e.corpo,
+      // The ONE place an answer's text leaves the core, so a withheld one is
+      // withheld on every outcome: a 2xx, a refusal, a throttle, a 5xx.
+      corpo: retemResposta ? null : e.corpo,
     });
   };
 
@@ -521,14 +557,14 @@ export async function executarLi<R>(opts: OpcoesClienteLi, p: ExecucaoLi<R>): Pr
     // A WRITE answered 2xx before its body read failed: it landed, so the
     // deadline or a dropped connection here resolves instead of throwing.
     const corte: Corte2xxLi | null =
-      p.metodo === 'PUT' && res?.ok === true
+      p.metodo !== 'GET' && res?.ok === true
         ? { status: res.status, correlationId, refCredencial: ref }
         : null;
     // Asked of the deadline itself, never `err instanceof DOMException`:
     // `fetch` rejects with the signal's reason as-is (`prazo.ts`).
     if (prazo.esgotado()) {
       emitir({ ...falha, resultado: 'tempo-esgotado' });
-      if (corte !== null && p.metodo === 'PUT') return p.corte2xx(corte);
+      if (corte !== null && p.metodo !== 'GET') return p.corte2xx(corte);
       throw new LiTimeoutError({ ...ctx, prazoMs }, err);
     }
     // The caller's own cancel is theirs: rethrown as itself, never wrapped —
@@ -542,7 +578,7 @@ export async function executarLi<R>(opts: OpcoesClienteLi, p: ExecucaoLi<R>): Pr
     // this one cannot quote the token.
     if (err instanceof TypeError) {
       emitir({ ...falha, resultado: 'rede' });
-      if (corte !== null && p.metodo === 'PUT') return p.corte2xx(corte);
+      if (corte !== null && p.metodo !== 'GET') return p.corte2xx(corte);
       throw new LiNetworkError(ctx, err);
     }
     emitir({ ...falha, resultado: 'inesperado' });

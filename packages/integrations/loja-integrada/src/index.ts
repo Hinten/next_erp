@@ -12,10 +12,13 @@
  * the CDN reader for product photos, which sends no credential, follows no
  * redirect, caps the bytes and reads the picture type from them, the stock
  * sync's wire: one page of the stock list, one product's stock, the produto id
- * a stock row names, and the stock write, and the price sync's wire: the
+ * a stock row names, and the stock write, the price sync's wire: the
  * by-id price read with its classification, the produto id a price row names,
  * the produto detail schema a price write decides on, the price body builder
- * and the price write) are exported from this barrel as they land.
+ * and the price write, and the product publish's wire: the SKU search, the full
+ * produto detail schema with its list readers, the product body builders and
+ * the five product and photo writes) are exported from this barrel as they
+ * land.
  * Everything stateful (the credential store, the connect route, the sweeps and
  * the write engine) is driven by the App Hosting backend `apps/loja-integrada`
  * and its functions, which hold the Firestore/Admin-SDK dependency.
@@ -33,17 +36,20 @@
  *  - **No Firestore, no Admin SDK, no `@delfrance/data`.** ADR 0015.
  *  - **No write method on the read client, and no body on any read.** Every
  *    request `criarClienteLeituraLi` makes is a `GET` by construction.
- *    `escrita.ts` is the only writer, and every `PUT` it can send is held to
- *    the write routes (`rotasEscrita.ts`): four paths, each held to strict
- *    bodies (the price route: two strict shapes, with and without `custo`),
- *    so no write can carry a codigo outside the three write-back
+ *    `escrita.ts` is the only writer, and every write it can send (`PUT`,
+ *    `POST`, `DELETE`) is held to the write routes (`rotasEscrita.ts`): eight
+ *    method and path pairs, each held to strict bodies (the photo `DELETE`: to
+ *    none), so no write can carry a codigo outside the three write-back
  *    situações, clear a tracking code, send stock other than managed stock
- *    at a non-negative integer quantity, or send a price that is not above 0
- *    with at most two decimal places. `pedidosEscrita.ts` holds the status
- *    write-back's two operations, `estoqueEscrita.ts` the stock write and
- *    `precoEscrita.ts` the price write. The
- *    app's write engine (master-plan step 7) is their only caller there, behind
- *    the write valves, and a name-keyed guard in the app enforces it.
+ *    at a non-negative integer quantity, send a price that is not above 0
+ *    with at most two decimal places, create a product visible, or slip a
+ *    price, a stock or an image into a product edit. `pedidosEscrita.ts` holds
+ *    the status write-back's two operations, `estoqueEscrita.ts` the stock
+ *    write, `precoEscrita.ts` the price write and `produtosEscrita.ts` the five
+ *    product and photo writes. The app's write engine (master-plan step 7) is
+ *    the only caller of the first four there, behind the write valves, and a
+ *    name-keyed guard in the app enforces it; the same guard lets nobody call
+ *    the product and photo writes yet.
  *  - **No decision about a write.** Whether one is due, safe or already
  *    reflected is the app's, from a fresh read made just before it.
  *  - **No token store, no refresh, no OAuth.** The credential is a Personal
@@ -58,7 +64,7 @@
  *
  * ⚠️ `client.ts` is exported NAME BY NAME, not with `export *`: it also holds
  * the shared request core (`executarLi`), which `escrita.ts` builds on and which
- * stays out of reach — a caller holding it could send a `PUT` without the
+ * stays out of reach — a caller holding it could send a write without the
  * write client. A new public export of `client.ts` is added here by hand. The
  * manifest's `exports` map publishes this barrel alone, so a deep import of
  * `src/client` does not resolve either.
@@ -92,3 +98,4 @@ export * from './estoque';
 export * from './estoqueEscrita';
 export * from './preco';
 export * from './precoEscrita';
+export * from './produtosEscrita';

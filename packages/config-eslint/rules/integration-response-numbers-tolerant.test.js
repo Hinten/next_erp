@@ -185,17 +185,18 @@ const ALLOWED_STRICT = {
   // so there is nothing there for which strictness would be the right direction.
   // ⚠️ Step 11 kept that true: its `Shopee*Request` bodies are plain TypeScript
   // interfaces in `api.ts`, so a Zod one would need an entry here to stay strict.
-  // Loja Integrada (master-plan steps 12 and 13): `rotasEscrita.ts` holds the
+  // Loja Integrada (master-plan steps 11, 12 and 13): `rotasEscrita.ts` holds the
   // STRICT schemas of every body its write client may SEND — the status
   // write-back's `{objeto}` and `{codigo}` (strings only), the stock write's
-  // `{gerenciado, quantidade, situacao_em_estoque, situacao_sem_estoque}` and the
-  // price write's `{cheio, custo?, promocional, sob_consulta}`. Its REQUEST
-  // numbers are the stock `quantidade`, the price (`cheio` and a positive
-  // `promocional`, refined to at most two decimals) and the store's own custo
-  // echoed back. Strict is the right direction there: a quoted `'3'` must be
+  // `{gerenciado, quantidade, situacao_em_estoque, situacao_sem_estoque}`, the
+  // price write's `{cheio, custo?, promocional, sob_consulta}`, and the product
+  // and photo bodies. Its REQUEST numbers are the stock `quantidade`, the price
+  // (`cheio` and a positive `promocional`, refined to at most two decimals), the
+  // store's own custo echoed back, a product's weight, and its whole numbers (the
+  // sizes and a photo's position, each derived from one declaration). Strict is the right direction there: a quoted `'3'` must be
   // refused, never forwarded, and the request core serialises the schema's
-  // OUTPUT, so each number goes out unquoted. The two situações and the clear's
-  // `0` are `z.literal`s, so they need no entry. ⚠️ Keyed on the exact trimmed
+  // OUTPUT, so each number goes out unquoted. The two situações, the clear's
+  // `0` and the main photo's position are `z.literal`s, so they need no entry. ⚠️ Keyed on the exact trimmed
   // line: keep each declaration on ONE short line (a Prettier wrap would leave
   // its entry STALE).
   'packages/integrations/loja-integrada/src/rotasEscrita.ts': {
@@ -205,6 +206,10 @@ const ALLOWED_STRICT = {
       'REQUEST — the price (cheio, a positive promocional) we SEND on PUT /v1/produto_preco/{id}',
     'const CUSTO_ECO_ESCRITA = z.number().min(0);':
       'REQUEST — the store’s own custo we ECHO on PUT /v1/produto_preco/{id}',
+    'const PESO_KG_ESCRITA = z.number().min(0);':
+      'REQUEST — a product’s weight we SEND on POST /v1/produto and PUT /v1/produto/{id}',
+    'const INTEIRO_PRODUTO_ESCRITA = z.number().int().min(0);':
+      'REQUEST — a product’s sizes and a photo’s position we SEND on the product and photo writes',
   },
   // No `amazon-sp-api` entry either. It has a GET client and ONE write client
   // (Delivery, Tokens, Easy Ship, Listings and Feeds), and no outbound body is a
