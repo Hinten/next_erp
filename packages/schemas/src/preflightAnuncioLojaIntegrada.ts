@@ -423,8 +423,8 @@ interface FilhoResolvido {
  */
 function recusasEntreFilhos(filhos: readonly FilhoResolvido[]): RecusaAnuncioLi[] {
   const queFica = (lista: readonly FilhoResolvido[]) => lista.find((f) => !f.novo) ?? lista[0];
-  const semRepeticao = (f: FilhoResolvido) => new Set(f.grades).size === f.grades.length;
-  const modelo = queFica(filhos.filter(semRepeticao));
+  // A grade twice in one variation never matches: the model has each of its grades once.
+  const modelo = queFica(filhos.filter((f) => new Set(f.grades).size === f.grades.length));
   return filhos
     .filter((f) => f.novo)
     .flatMap((f) => {
@@ -434,7 +434,7 @@ function recusasEntreFilhos(filhos: readonly FilhoResolvido[]): RecusaAnuncioLi[
         const rotulos = { rotulo1: rotulo(igual.membro), rotulo2: rotulo(f.membro) };
         recusas.push(recusa(R.opcoesRepetidas, f.membro.id, rotulos));
       }
-      if (!semRepeticao(f) || f.grades.join() !== modelo?.grades.join()) {
+      if (f.grades.join() !== modelo?.grades.join()) {
         recusas.push(recusa(R.gruposDiferentes, f.membro.id, { rotulo: rotulo(f.membro) }));
       }
       return recusas;

@@ -630,6 +630,16 @@ describe('a healthy family is never refused', () => {
       ],
     };
     expect(tipos(naOutra).map(([, tipo]) => tipo)).toEqual(['novo', 'novo', 'novo']);
+
+    // Linked in both: a variation is compared with the main product of its own conta.
+    const nasDuas: EntradaEnviarLi = {
+      ...naOutra,
+      raiz: raiz({}, { links: [link(1000), link(5000, null, daConta2)] }),
+      filhos: [
+        filho('azul', [azul], {}, { links: [link(1001, 1000), link(5001, 5000, daConta2)] }),
+      ],
+    };
+    expect(tipos(nasDuas).map(([, tipo]) => tipo)).toEqual(['vinculado', 'vinculado']);
   });
 });
 
@@ -723,7 +733,15 @@ describe('a family without variations', () => {
   });
 });
 
-describe('SKU', () => {
+describe('name and SKU', () => {
+  it('a variation the store already has needs a name and a SKU too', () => {
+    const semNada = { ...AZUL_LIGADO, dados: filho('azul', [azul], { nome: '', sku: null }).dados };
+    expect(resumo(enviar({ filhos: [semNada, VERDE_LIGADO] }, LIGADA))).toEqual([
+      ['nome-vazio', 'prod-azul', 'prod-azul: preencha o nome.'],
+      ['sku-vazio', 'prod-azul', 'prod-azul: preencha o SKU.'],
+    ]);
+  });
+
   it('255 letters go, 256 do not', () => {
     const com = (n: number) =>
       codigos(enviar({ filhos: [filho('azul', [azul], { sku: 'a'.repeat(n) }), VERDE] }));
@@ -1040,6 +1058,15 @@ describe('recusasDoMembroAnuncioLi', () => {
     // The near-miss: a new one needs them.
     expect(codigos(recusasDoMembroAnuncioLi({ ...e, membro: VERDE }))).toEqual([
       R.varianteInexistente,
+    ]);
+  });
+
+  it('a conflict in the links of a variation that is in the store is not looked at', () => {
+    const grupos = [corComAzulEmDuasOpcoes('conta-1')];
+    const e = { conta: CONTA, raiz: RAIZ_LIGADA, membro: AZUL_LIGADO, grupos };
+    expect(recusasDoMembroAnuncioLi(e)).toEqual([]);
+    expect(codigos(recusasDoMembroAnuncioLi({ ...e, membro: AZUL }))).toEqual([
+      R.vinculosEmConflito,
     ]);
   });
 
