@@ -1,5 +1,10 @@
 import { SILENT, type Progress } from './progress';
-import type { SourceDocument, WhatsappMigrationPlan } from './transform';
+import {
+  planWhatsappMigration,
+  type MigrationDecisions,
+  type SourceDocument,
+  type WhatsappMigrationPlan,
+} from './transform';
 import { readChunked, walkTrees, WALK_CONCURRENCY, type TreeIo } from './walk';
 
 /**
@@ -86,12 +91,19 @@ export function unknownSubcollections(
  * that move, their subtrees may hold unknown documents, and those change the
  * plan. Ends because each pass only lists or reads paths no earlier pass did.
  * On the expected corpus the first pass adds nothing and there is one plan.
+ *
+ * `decisions.documentos` is held back until discovery ends. An override may name
+ * a document only the census or a point read finds, and the planner refuses an
+ * override with no planned target. Overrides replace a target's content and
+ * never change which documents move, so discovery is the same without them.
  */
 export async function inventoryAndPlan(
   io: InventoryIo,
-  makePlan: (documents: readonly SourceDocument[]) => WhatsappMigrationPlan,
+  projectId: string,
+  decisions: MigrationDecisions = {},
   progress: Progress = SILENT,
 ): Promise<InventoryResult> {
+  const { documentos, ...discovery } = decisions;
   const documents = await io.roots();
   let messagesOutsideChat = 0;
   await progress.phase('mensagem (grupo)', null, async (advance) => {
@@ -109,7 +121,7 @@ export async function inventoryAndPlan(
   for (;;) {
     sortDocuments(documents);
     const plan = await progress.phase('planejamento', documents.length, async (advance) => {
-      const result = makePlan(documents);
+      const result = planWhatsappMigration(projectId, documents, discovery);
       advance(documents.length);
       return result;
     });
@@ -156,7 +168,10 @@ export async function inventoryAndPlan(
       });
     }
 
-    if (!found.length) return { documents, plan, messagesOutsideChat, censused: listed.size };
+    if (!found.length) {
+      const final = documentos ? planWhatsappMigration(projectId, documents, decisions) : plan;
+      return { documents, plan: final, messagesOutsideChat, censused: listed.size };
+    }
     for (const doc of found) documents.push(doc);
   }
 }

@@ -254,11 +254,7 @@ export function inventoryPlan(
   decisions: MigrationDecisions = {},
   progress: Progress = SILENT,
 ): Promise<InventoryResult> {
-  return inventoryAndPlan(
-    firestoreInventoryIo(db, progress),
-    (documents) => planWhatsappMigration(projectId, documents, decisions),
-    progress,
-  );
+  return inventoryAndPlan(firestoreInventoryIo(db, progress), projectId, decisions, progress);
 }
 
 /**

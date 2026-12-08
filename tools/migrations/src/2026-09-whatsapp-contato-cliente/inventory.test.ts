@@ -104,7 +104,7 @@ const CORPUS: Record<string, Raw> = {
 describe('in-freeze inventory (key walks + census of moved documents)', () => {
   it('equals the old walker on the same tree, document by document and decision by decision', async () => {
     const db = fakeDatabase(CORPUS);
-    const got = await inventoryAndPlan(db.io, makePlan);
+    const got = await inventoryAndPlan(db.io, 'p');
     const old = await oldInventory(CORPUS);
     expect(got.documents).toEqual(old);
     expect(got.documents.map((d) => d.path).sort()).toEqual(Object.keys(CORPUS).sort());
@@ -113,7 +113,7 @@ describe('in-freeze inventory (key walks + census of moved documents)', () => {
   });
 
   it('keeps a message under a MISSING chat and still rewrites its references', async () => {
-    const { plan, documents } = await inventoryAndPlan(fakeDatabase(CORPUS).io, makePlan);
+    const { plan, documents } = await inventoryAndPlan(fakeDatabase(CORPUS).io, 'p');
     expect(documents.some((d) => d.path === 'chat/gone')).toBe(false);
     expect(plan.writes.find((w) => w.path === 'chat/gone/mensagem/orphan')?.after).toMatchObject({
       context: { mensagemOuterRef: 'documents/chat/a/mensagem/m' },
@@ -121,7 +121,7 @@ describe('in-freeze inventory (key walks + census of moved documents)', () => {
   });
 
   it('copies a nested unknown subcollection along with the message that moves', async () => {
-    const { plan } = await inventoryAndPlan(fakeDatabase(CORPUS).io, makePlan);
+    const { plan } = await inventoryAndPlan(fakeDatabase(CORPUS).io, 'p');
     const sent = `chat/a/mensagem/${providerMessageId('i', 'wa.out')}`;
     const copied = plan.writes.map((w) => w.path);
     expect(copied).toContain(`${sent}/reacoes/r1`);
@@ -139,17 +139,15 @@ describe('in-freeze inventory (key walks + census of moved documents)', () => {
         // Near miss: the id `chat` under another collection is not the root collection.
         'chatx/a/mensagem/y': mensagem('near miss'),
       }).io,
-      makePlan,
+      'p',
     );
     expect(got.messagesOutsideChat).toBe(3);
-    expect(got.documents).toEqual(
-      (await inventoryAndPlan(fakeDatabase(CORPUS).io, makePlan)).documents,
-    );
+    expect(got.documents).toEqual((await inventoryAndPlan(fakeDatabase(CORPUS).io, 'p')).documents);
   });
 
   it('lists subcollections ONLY for documents that move, each once', async () => {
     const db = fakeDatabase(CORPUS);
-    const { plan } = await inventoryAndPlan(db.io, makePlan);
+    const { plan } = await inventoryAndPlan(db.io, 'p');
     expect(new Set(db.expanded).size).toBe(db.expanded.length);
     expect(db.expanded).toEqual(
       expect.arrayContaining(['chat/z', 'chat/z/mensagem/m', 'chat/a/mensagem/sent']),
@@ -162,7 +160,7 @@ describe('in-freeze inventory (key walks + census of moved documents)', () => {
 
   it('the accepted gap: an unknown subcollection under a document that stays is not inventoried, and no decision changes', async () => {
     const docs = { ...CORPUS, 'chat/ml/resumo/s': { inquiry: 'stays' } };
-    const got = await inventoryAndPlan(fakeDatabase(docs).io, makePlan);
+    const got = await inventoryAndPlan(fakeDatabase(docs).io, 'p');
     const old = await oldInventory(docs);
     expect(old.length - got.documents.length).toBe(1);
     expect(got.documents.some((d) => d.path === 'chat/ml/resumo/s')).toBe(false);
@@ -172,7 +170,7 @@ describe('in-freeze inventory (key walks + census of moved documents)', () => {
   it('point-reads a destination the walks cannot see: a differing one conflicts, an equal one is not rewritten', async () => {
     const collide = async (data: Raw) => {
       const docs = { ...CORPUS, 'chat/a/resumo/r1': data };
-      const { plan } = await inventoryAndPlan(fakeDatabase(docs).io, makePlan);
+      const { plan } = await inventoryAndPlan(fakeDatabase(docs).io, 'p');
       expect(decisionsOf(plan)).toEqual(decisionsOf(makePlan(await oldInventory(docs))));
       return plan;
     };
@@ -184,13 +182,28 @@ describe('in-freeze inventory (key walks + census of moved documents)', () => {
     expect(same.writes.map((w) => w.path)).not.toContain('chat/a/resumo/r1');
   });
 
+  it('accepts a reviewed override for a conflict only the census can see', async () => {
+    const docs = { ...CORPUS, 'chat/a/resumo/r1': { inquiry: 'a' } };
+    const decisions = { documentos: { 'chat/a/resumo/r1': { inquiry: 'reviewed' } } };
+    const { plan } = await inventoryAndPlan(fakeDatabase(docs).io, 'p', decisions);
+    expect(plan).toEqual(planWhatsappMigration('p', await oldInventory(docs), decisions));
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.writes.find((w) => w.path === 'chat/a/resumo/r1')?.after).toEqual({
+      inquiry: 'reviewed',
+    });
+    // An override naming nothing planned is still refused, once discovery ended.
+    await expect(
+      inventoryAndPlan(fakeDatabase(docs).io, 'p', { documentos: { 'chat/a/resumo/typo': {} } }),
+    ).rejects.toThrow('Override sem documento planejado: chat/a/resumo/typo');
+  });
+
   it('sees aliases a previous copy left behind, without walking their tree', async () => {
-    const first = await inventoryAndPlan(fakeDatabase(CORPUS).io, makePlan);
+    const first = await inventoryAndPlan(fakeDatabase(CORPUS).io, 'p');
     const aliases = first.plan.writes.filter((w) => w.path.startsWith('whatsappConversaAliases/'));
     expect(aliases.length).toBeGreaterThan(1);
     const docs = { ...CORPUS, ...Object.fromEntries(aliases.map((w) => [w.path, w.after])) };
     const db = fakeDatabase(docs);
-    const again = await inventoryAndPlan(db.io, makePlan);
+    const again = await inventoryAndPlan(db.io, 'p');
     expect(again.plan).toEqual(makePlan(await oldInventory(docs)));
     expect(again.plan.writes.some((w) => w.path.startsWith('whatsappConversaAliases/'))).toBe(
       false,
