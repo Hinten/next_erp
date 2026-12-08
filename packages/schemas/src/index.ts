@@ -1968,6 +1968,11 @@ export * from './comparacaoProdutoLojaIntegrada';
 export * from './anuncioLojaIntegrada';
 export * from './tarefaAnuncioLojaIntegrada';
 
+// The listing routes' wire contract and every sentence a listing says to a person (PR 11-b2), shared
+// by the backend and `apps/web`. Not a collection, so no `registry.ts` entry.
+export * from './rotasAnuncioLojaIntegrada';
+export * from './mensagensAnuncioLojaIntegrada';
+
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
 // and maps it to a button — one vocabulary, never a second copy (#1369). Also the
