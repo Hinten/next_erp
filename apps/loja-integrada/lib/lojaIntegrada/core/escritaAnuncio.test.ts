@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LiAuthError,
   LiConfigError,
+  LiError,
   LiHttpError,
   LiNotFoundError,
 } from '@delfrance/integrations-loja-integrada';
@@ -16,11 +17,20 @@ import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { CAMPO_PRODUTO_LI } from '@delfrance/schemas';
 
 import { FakeDb, type DocData, asDb } from '../testing/fakeDb';
-import { AGORA_MS, gravadorDeLog, seedConta, seedCredencial } from '../testing/fixtures';
+import {
+  AGORA_MS,
+  TOKEN_A,
+  TOKEN_B,
+  caminhoCredencial,
+  gravadorDeLog,
+  seedConta,
+  seedCredencial,
+} from '../testing/fixtures';
 import {
   ID_FILHO_ANUNCIO_LI,
   ID_PAI_ANUNCIO_LI,
   type OpcoesLojaAnuncioLi,
+  type RespostaRoteirizadaLi,
   criarLojaAnuncioLi,
   edicaoDoFilhoLi,
   edicaoDoPaiLi,
@@ -40,6 +50,7 @@ import {
   type BaseCriacaoLi,
   type BaseProdutoAnuncioLi,
   ESCRITA_ANUNCIO_LI,
+  type FalhaDeCriacaoLi,
   PRAZO_ULTIMA_ESCRITA_MS,
   PrazoDeEscritaEsgotadoLiError,
   type ResultadoAnuncioLi,
@@ -56,6 +67,7 @@ import {
   lerBaseCriacaoLi,
   lerCorpoDeVoltaLi,
 } from './escrita';
+import { LiCredencialTrocadaError } from './erros';
 import { RITMO_ESCRITA_LI_MS } from './ritmo';
 import {
   type AlvoLi,
@@ -73,6 +85,9 @@ const PAI: AlvoLi = { contaId: ID, recurso: ID_PAI_ANUNCIO_LI };
 const FILHO: AlvoLi = { contaId: ID, recurso: ID_FILHO_ANUNCIO_LI };
 const DETALHE_PAI = '/v1/produto/500/';
 const ESPERA = `espera ${String(RITMO_ESCRITA_LI_MS)}`;
+
+/** The URL a photo is sent by. Its token must reach the store and nothing else. */
+const URL_DA_FOTO = 'https://fotos.invalid/a?alt=media&token=SEGREDO-1';
 
 const FOTO_ID = 9001;
 const FOTO: DocData = {
@@ -121,6 +136,8 @@ async function montar(o: OpcoesMontagem = {}) {
   /** Every wait, every request, every engine line and every hook, in order. */
   const tempo: string[] = [];
   const relogio = { agoraMs: AGORA_MS };
+  /** `muda`: the store takes every request and no answer arrives. */
+  const rede = { muda: false };
   const amb: AmbienteLi = {
     [CHAMADAS_ENV_LI]: MODO_LI.on,
     [VALVULA_ENV_LI[fluxo]]: o.modo ?? MODO_LI.on,
@@ -134,9 +151,15 @@ async function montar(o: OpcoesMontagem = {}) {
       tempo.push(`espera ${String(ms)}`);
       return p.esperar(ms);
     },
-    fetch: (input, init) => {
+    fetch: async (input, init) => {
       tempo.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
-      return p.fetch(input, init);
+      const resposta = await p.fetch(input, init);
+      if (!rede.muda) return resposta;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason);
+        });
+      });
     },
     registro: { escrever: gravador.escrever, fluxo: FLUXO_LI[fluxo] },
   });
@@ -163,7 +186,7 @@ async function montar(o: OpcoesMontagem = {}) {
     return Promise.resolve();
   };
   const reservas = () => tempo.filter((t) => t === 'reserva').length;
-  return { db, p, motor, linhas, tempo, relogio, escritas, doEvento, reservar, reservas };
+  return { db, p, motor, linhas, tempo, relogio, rede, escritas, doEvento, reservar, reservas };
 }
 type Montagem = Awaited<ReturnType<typeof montar>>;
 
@@ -196,7 +219,7 @@ const LEITORES = {
 type Leitor = keyof typeof LEITORES;
 
 const IMAGEM = {
-  url: 'https://fotos.invalid/a.jpg',
+  url: URL_DA_FOTO,
   mime: 'image/jpeg',
   principal: false,
 } as const;
@@ -488,6 +511,18 @@ describe('the fences of a create', () => {
       expect((await criar(m, base)).kind).toBe(modo === MODO_LI.on ? 'enviado' : 'nao-enviado');
     },
   );
+
+  it('a body refused after the credential was read: nothing sent, the run takes a fresh write', async () => {
+    const m = await montar();
+    // The package refuses a body that repeats the store's own credential.
+    const produto = paiNovoLi({ descricaoCompleta: TOKEN_A });
+    const erro = await erroDe(criar(m, await lerBaseCriacaoLi(m.motor, 'SKU-B'), produto));
+    expect(erro).toBeInstanceOf(LiConfigError);
+    expect(classificarFalhaDeCriacaoLi(m.motor, erro)).toBe('nao-enviada');
+    expect(m.reservas()).toBe(1);
+    expect(m.escritas()).toEqual([]);
+    expect((await criar(m, await lerBaseCriacaoLi(m.motor, 'SKU-B'))).kind).toBe('enviado');
+  });
 
   it('a variation with no main product in the store is never sent, and its base is not spent', async () => {
     const m = await montar();
@@ -925,4 +960,253 @@ describe('the dry run', () => {
     expect(texto.length).toBeLessThan(MAX_TEXTO_NA_LINHA_LI + 50);
     expect(JSON.stringify(m.linhas)).not.toContain('SEGREDO-2');
   });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                       Every answer a write can meet                        */
+/* -------------------------------------------------------------------------- */
+
+/** A scripted reply, the store's own answer (`normal`), or a request cut by its deadline. */
+type Passo = RespostaRoteirizadaLi | 'normal' | 'prazo';
+
+/** One write of `tipo` met by `passo`: one reservation, one request, and how it ended. */
+async function escreverCom(tipo: TipoAnuncioLi, passo: Passo) {
+  const roteiro = passo === 'normal' || passo === 'prazo' ? {} : { uma: [passo] };
+  const m = await montar({
+    loja: { postProduto: roteiro, putProduto: roteiro, postImagem: roteiro, deleteImagem: roteiro },
+  });
+  const base = await lerPara(m, tipo);
+  if (passo === 'prazo') {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    m.rede.muda = true;
+  }
+  let fim = false;
+  const promessa = Promise.allSettled([ESCRITAS[tipo](m, base)]).finally(() => {
+    fim = true;
+  });
+  for (let i = 0; passo === 'prazo' && i < 60 && !fim; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  const [desfecho] = await promessa;
+  vi.useRealTimers();
+  m.rede.muda = false;
+  expect(m.reservas()).toBe(1);
+  expect(m.escritas()).toHaveLength(1);
+  return { m, resultado: desfecho.status === 'fulfilled' ? desfecho.value : desfecho.reason };
+}
+
+/** Whether the run takes another write. One it refuses sends nothing. */
+async function aceitaOutra(m: Montagem, tipo: TipoAnuncioLi): Promise<boolean> {
+  const antes = m.escritas().length;
+  // A read of its own, so only the run can refuse it.
+  const base = await lerPara(m, tipo);
+  const [r] = await Promise.allSettled([ESCRITAS[tipo](m, base)]);
+  if (r.status === 'fulfilled') return true;
+  expect(r.reason).toEqual(
+    new TypeError(
+      'escrita: esta execução já enviou uma escrita que chegou ou pode ter chegado — nenhuma outra',
+    ),
+  );
+  expect(m.escritas()).toHaveLength(antes);
+  return false;
+}
+
+const respondido = (...statuses: number[]): [string, Passo][] =>
+  statuses.map((status) => [String(status), { status, chegou: false }]);
+const SEM_RESPOSTA: [string, Passo][] = [
+  ['a dropped connection, not stored', { perdida: true, chegou: false }],
+  ['a dropped connection, stored', { perdida: true, chegou: true }],
+  ['a 500, stored', { status: 500, chegou: true }],
+  ['a request cut by its deadline', 'prazo'],
+];
+
+const comClasse = (
+  classe: FalhaDeCriacaoLi,
+  casos: readonly [string, Passo][],
+): [string, FalhaDeCriacaoLi, Passo][] => casos.map(([nome, passo]) => [nome, classe, passo]);
+
+describe.each(POSTS)('%s: one POST per run, whatever the answer', (tipo) => {
+  it.each<[string, Passo, 'aplicada' | 'pendente', number]>([
+    ['the documented answer', 'normal', 'aplicada', 201],
+    ['a 202 with an id', '202', 'pendente', 202],
+  ])('%s: created, with its id', async (_nome, passo, gravada, status) => {
+    const { m, resultado } = await escreverCom(tipo, passo);
+    expect(resultado).toMatchObject({
+      kind: 'enviado',
+      resposta: { criacao: 'criada', dados: { id: 70_001 } },
+    });
+    expect(m.doEvento('escrita')).toMatchObject([
+      { tipo, resultado: gravada, status, leituraEco: 'ok', idCriado: 70_001 },
+    ]);
+    expect(await aceitaOutra(m, tipo)).toBe(false);
+  });
+
+  it.each<Passo>(['202-sem-id', 'sem-id', 'corpo-cortado'])(
+    '%s: it may exist, and the line warns with no id',
+    async (passo) => {
+      const { m, resultado } = await escreverCom(tipo, passo);
+      expect(resultado).toMatchObject({ kind: 'enviado', resposta: { criacao: 'incerta' } });
+      const linha = m.linhas.find((l) => l.campos.evento === 'escrita');
+      expect(linha).toMatchObject({ severidade: 'WARNING', campos: { resultado: 'incerta' } });
+      expect(linha?.campos).not.toHaveProperty('idCriado');
+      expect(await aceitaOutra(m, tipo)).toBe(false);
+    },
+  );
+
+  it.each<[string, FalhaDeCriacaoLi, Passo]>([
+    ...comClasse('recusada', respondido(400, 404, 405, 413, 415, 422)),
+    ...comClasse('credencial', respondido(401, 403)),
+    ...comClasse('incerta', respondido(302, 304, 402, 409, 410, 429, 500, 503)),
+    ...comClasse('incerta', SEM_RESPOSTA),
+  ])('%s: %s, closed', async (_nome, classe, passo) => {
+    const { m, resultado } = await escreverCom(tipo, passo);
+    expect(resultado).toBeInstanceOf(LiError);
+    expect(classificarFalhaDeCriacaoLi(m.motor, resultado)).toBe(classe);
+    expect(m.doEvento('escrita')).toEqual([]);
+    expect(await aceitaOutra(m, tipo)).toBe(false);
+  });
+
+  it('an error after a create that landed says nothing about it', async () => {
+    const { m } = await escreverCom(tipo, 'normal');
+    const recusa = new LiHttpError({
+      operacao: 'teste',
+      caminho: '/v1/produto',
+      correlationId: 'c-1',
+      refCredencial: 'r.1',
+      metodo: 'POST',
+      status: 400,
+    });
+    expect(classificarFalhaDeCriacaoLi(m.motor, recusa)).toBe('incerta');
+  });
+});
+
+describe.each(['produto-corpo', 'imagem-apagar'] as const)('%s: open after a refusal', (tipo) => {
+  const daEdicao = tipo === 'produto-corpo';
+
+  it.each<[Passo, string, string]>([
+    ['normal', 'aplicada', 'aplicada'],
+    ['202', 'pendente', 'incerta'],
+    ['corpo-cortado', 'aplicada', 'incerta'],
+  ])('%s: sent, closed', async (passo, edicao, exclusao) => {
+    const { m, resultado } = await escreverCom(tipo, passo);
+    expect(resultado).toMatchObject({
+      kind: 'enviado',
+      resposta: daEdicao ? {} : { exclusao: exclusao === 'aplicada' ? 'aceita' : 'incerta' },
+    });
+    expect(m.doEvento('escrita')).toMatchObject([{ resultado: daEdicao ? edicao : exclusao }]);
+    expect(await aceitaOutra(m, 'produto-corpo')).toBe(false);
+  });
+
+  it.each(respondido(302, 400, 401, 403, 404, 409, 422))(
+    '%s: not done, the run takes a fresh write',
+    async (_nome, passo) => {
+      const { m, resultado } = await escreverCom(tipo, passo);
+      expect(resultado).toBeInstanceOf(LiHttpError);
+      expect(m.doEvento('escrita')).toEqual([]);
+      expect(await aceitaOutra(m, tipo)).toBe(true);
+    },
+  );
+
+  it.each([...respondido(429, 500, 503), ...SEM_RESPOSTA])(
+    '%s: it may have landed, closed',
+    async (_nome, passo) => {
+      const { m, resultado } = await escreverCom(tipo, passo);
+      expect(resultado).toBeInstanceOf(LiError);
+      expect(await aceitaOutra(m, 'produto-corpo')).toBe(false);
+    },
+  );
+});
+
+describe.each(TIPOS)('%s: a refusal before the request', (tipo) => {
+  // Only a create knows that nothing went out; the others stay closed, as every older kind does.
+  it('the credential cannot be read again: nothing sent, only a create goes on', async () => {
+    const m = await montar();
+    const falha = Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+    const erro = await erroDe(
+      lerEEscrever(m, tipo, () => {
+        m.db.falharProximaLeitura(caminhoCredencial(ID), falha);
+        return Promise.resolve();
+      }),
+    );
+    expect(erro).toBe(falha);
+    const criacao = ESCRITA_ANUNCIO_LI[tipo].metodo === 'POST';
+    expect(classificarFalhaDeCriacaoLi(m.motor, erro)).toBe(criacao ? 'nao-enviada' : 'incerta');
+    expect(m.escritas()).toEqual([]);
+    expect(await aceitaOutra(m, tipo)).toBe(criacao);
+  });
+
+  it('a token saved during the hook: nothing sent', async () => {
+    const m = await montar();
+    const erro = await erroDe(
+      lerEEscrever(m, tipo, () => {
+        seedCredencial(m.db, ID, { personalToken: TOKEN_B });
+        return Promise.resolve();
+      }),
+    );
+    expect(erro).toBeInstanceOf(LiCredencialTrocadaError);
+    expect(classificarFalhaDeCriacaoLi(m.motor, erro)).toBe('nao-enviada');
+    expect(m.escritas()).toEqual([]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                          The photo's URL and its token                     */
+/* -------------------------------------------------------------------------- */
+
+describe('the photo URL reaches the store and nothing else', () => {
+  /** An error's own text and every cause below it. */
+  function textosDoErro(err: unknown): string[] {
+    if (!(err instanceof Error)) return [];
+    return [err.message, JSON.stringify(err), ...textosDoErro(err.cause)];
+  }
+
+  it.each<[string, Passo]>([
+    ['the documented answer, which repeats it', 'normal'],
+    ['a 202', '202'],
+    ['a 2xx with no id', 'sem-id'],
+    ['a cut body', 'corpo-cortado'],
+    ...respondido(302, 400, 401, 404, 409, 422, 429, 500),
+    ...SEM_RESPOSTA,
+  ])('%s', async (_nome, passo) => {
+    const { m, resultado } = await escreverCom('imagem-criar', passo);
+    expect(m.escritas()).toMatchObject([{ corpo: { imagem_url: URL_DA_FOTO } }]);
+    const visto = [
+      JSON.stringify(m.linhas),
+      JSON.stringify(m.p.requisicoes.map((r) => r.caminho)),
+      JSON.stringify(resultado),
+      ...textosDoErro(resultado),
+    ].join('\n');
+    expect(visto).not.toContain('SEGREDO-1');
+    expect(visto).not.toContain('fotos.invalid');
+  });
+
+  it('an error answer that repeats it', async () => {
+    const m = await montar();
+    const base = await lerPara(m, 'imagem-criar');
+    m.p.fila.push(() => respostaJson(400, { imagem_url: [URL_DA_FOTO] }));
+    const erro = await erroDe(ESCRITAS['imagem-criar'](m, base));
+    expect([JSON.stringify(m.linhas), ...textosDoErro(erro)].join('\n')).not.toContain('SEGREDO-1');
+  });
+
+  it("a token inside the store's own description is masked on the read's line", async () => {
+    const m = await montar();
+    const html = [
+      'https://x.invalid/a?alt=media&token=SEGREDO-3',
+      'https://x.invalid/a?alt=media\\u0026token=SEGREDO-4',
+      'https://x.invalid/a%3Ftoken%3DSEGREDO-5',
+    ].join(' ');
+    m.p.fila.push(() =>
+      respostaJson(200, { id: 500, descricao_completa: html, ...paiSemDescricao() }),
+    );
+    await lerBaseAnuncioLi(m.motor, PAI, 'produto-imagens');
+    const linhas = JSON.stringify(m.linhas);
+    expect(linhas).toContain('token=<redacted>');
+    expect(linhas).toContain('token%3D<redacted>');
+    expect(linhas).not.toContain('SEGREDO');
+  });
+
+  function paiSemDescricao(): DocData {
+    const { descricao_completa: _html, ...resto } = paiNaLojaLi();
+    return resto;
+  }
 });

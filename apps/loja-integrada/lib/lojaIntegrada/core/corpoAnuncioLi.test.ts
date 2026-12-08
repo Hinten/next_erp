@@ -237,6 +237,7 @@ describe('valorParaLinhaLi', () => {
   it('masks first and cuts second: a token across the limit leaves nothing behind', () => {
     const texto = `${'a'.repeat(MAX - 10)}?token=SEGREDO-1SEGREDO-1`;
     expect(valorParaLinhaLi(texto)).not.toContain('SEG');
+    expect(valorParaLinhaLi(`?token=${'S'.repeat(MAX)}&fim=1`)).toBe('?token=<redacted>&fim=1');
   });
 
   it('reaches every text of an object and a list, and nothing else', () => {
