@@ -66,7 +66,6 @@ export { valuesEqual } from '@delfrance/core';
 
 export {
   outerRefSchema,
-  idRefSchema,
   docIdSchema,
   outerRefLooseSchema,
   toOuterRef,
@@ -78,7 +77,6 @@ export {
   contaIdFromRef,
   naoDocId,
   type OuterRef,
-  type IdRef,
   type DocId,
   type OuterRefLoose,
 } from './shared/outerRef';
@@ -1460,6 +1458,7 @@ export {
   impostoProdutoSchema,
   impostoProdutoMeta,
   operacaoIdFromImpostoRef,
+  refDaOperacaoDoImposto,
   type ImpostoProduto,
 } from './impostoProduto';
 

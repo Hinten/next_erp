@@ -2218,7 +2218,7 @@ describe('montarAnuncio — size_chart_info (passo 18)', () => {
   const MODELO = 700_024_641;
   const OUTRA_CATEGORIA = CATEGORIA_FOLHA + 1;
   const IMAGEM = 'img-tabela-1';
-  const FOTO: Foto = fotoSchema.parse({ arquivoOuterRef: 'arquivos/arq-tabela-1' });
+  const FOTO: Foto = fotoSchema.parse({ arquivoOuterRef: 'documents/arquivos/arq-tabela-1' });
 
   /**
    * The tabela as `lerTabelaMedidasDoProduto` hands it over — THIS conta's list
@@ -2354,7 +2354,7 @@ describe('montarAnuncio — size_chart_info (passo 18)', () => {
         [CONTA]: [entrada(CATEGORIA_FOLHA, MODELO), entrada(CATEGORIA_FOLHA, MODELO + 1)],
       },
       tabelasDeMedidasMercadoLivre: 'lixo-do-corpus',
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-tabela-1' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-tabela-1' }],
     });
     const tabelaDeMedidas = await lerTabelaMedidasDoProduto(
       asDb(db),

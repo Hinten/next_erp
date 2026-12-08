@@ -555,10 +555,10 @@ describe('o append no produto', () => {
     const foto = (corpo: string) => {
       const id = `${PRODUTO}_${sha512De(corpo)}`;
       return {
-        arquivoOuterRef: `arquivos/${id}`,
-        arquivo200pxOuterRef: `arquivos/${id}_200`,
-        arquivo400pxOuterRef: `arquivos/${id}_400`,
-        arquivoJpegOuterRef: `arquivos/${id}_jpeg`,
+        arquivoOuterRef: `documents/arquivos/${id}`,
+        arquivo200pxOuterRef: `documents/arquivos/${id}_200`,
+        arquivo400pxOuterRef: `documents/arquivos/${id}_400`,
+        arquivoJpegOuterRef: `documents/arquivos/${id}_jpeg`,
         grupoDeVariacoesOuterRef: null,
         variantePath: null,
       };

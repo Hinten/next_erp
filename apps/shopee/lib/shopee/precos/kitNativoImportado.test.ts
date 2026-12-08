@@ -398,7 +398,7 @@ function rt6SemearKitComAnuncioComum(db: FakeDb): void {
     larguraCm: 20,
     profundidadeCm: 30,
     precos: { 'tab-normal': { valor: 99.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
   });
   db.seed(`produtos/${RT6_K}/extraData/singleton`, { descricao: 'Kit para presente.' });
   db.seed(`grupoDeVariacoes/${RT6_GRUPO}`, {

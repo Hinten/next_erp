@@ -159,7 +159,7 @@ describe('produtoPageIssues — a tax config the NF-e engine would reject (#1655
   // The rows exactly as the Impostos tab holds them: one per active operação,
   // seeded through `impostoProdutoSchema` (`emptyImposto` / the stored docs).
   const linha = (over: Record<string, unknown> = {}) =>
-    impostoProdutoSchema.parse({ impostoOpercaoOuterRef: 'operacao/op1', ...over });
+    impostoProdutoSchema.parse({ impostoOpercaoOuterRef: 'documents/operacao/op1', ...over });
   const emptyRow = linha();
   const icms500 = (csosn500: Record<string, unknown>) => ({
     crt: CRT.simplesNacional,

@@ -92,41 +92,24 @@ describe('outer-ref-formato — campos.ts ↔ the schemas', () => {
     ]);
   });
 
-  it('the write gate blocks exactly the fields still typed idRefSchema', () => {
+  it('the write gate blocks no field: every schema accepts the canonical form', () => {
     const bloqueados = ALVOS.flatMap((a) =>
       [...camposBloqueados(a)].map((c) => `${a.colecao}: ${c}`),
-    ).sort();
-    const aindaBare = ALVOS.flatMap((a) =>
-      a.esquemas
-        .flatMap((e) => folhasDeRef(e))
-        .filter((f) => f.tipo === 'idRefSchema')
-        .map((f) => `${a.colecao}: ${f.caminho}`),
-    ).sort();
-    expect(bloqueados).toEqual(aindaBare);
-    // ⚠️ Today: the produto/tabMedi media refs and the two imposto refs. When
-    // those schemas move to outerRefSchema (after the media readers compare by
-    // id), this list empties ON ITS OWN and the pass starts writing them —
-    // update the expectation in that same change.
-    expect(bloqueados).toEqual([
-      'imposto: impostoCategoriaOperacaoOuterRef',
-      'imposto: impostoOpercaoOuterRef',
-      'produtos: anexos[].arquivoOuterRef',
-      'produtos: fotos[].arquivo200pxOuterRef',
-      'produtos: fotos[].arquivo400pxOuterRef',
-      'produtos: fotos[].arquivoJpegOuterRef',
-      'produtos: fotos[].arquivoOuterRef',
-      'produtos: videos[].arquivoOuterRef',
-      'tabMedi: fotos[].arquivo200pxOuterRef',
-      'tabMedi: fotos[].arquivo400pxOuterRef',
-      'tabMedi: fotos[].arquivoJpegOuterRef',
-      'tabMedi: fotos[].arquivoOuterRef',
-    ]);
+    );
+    expect(bloqueados).toEqual([]);
   });
 
-  it('near-miss: the gate reads the LEAF, so a canonical-typed field beside a blocked one stays open', () => {
+  it('near-miss: the gate still closes on a leaf that refuses the canonical sample, and only on it', () => {
+    // As an ID field its sample is a bare id, which `outerRefSchema` refuses.
     const produtos = ALVOS.find((a) => a.colecao === 'produtos')!;
-    const bloqueados = camposBloqueados(produtos);
-    expect(bloqueados.has('fotos[].grupoDeVariacoesOuterRef')).toBe(false);
-    expect(bloqueados.has('categoriaProdutoOuterRef')).toBe(false);
+    const bloqueados = camposBloqueados({
+      esquemas: produtos.esquemas,
+      campos: [
+        { caminho: 'fotos[].arquivoOuterRef', idDe: 'arquivos' },
+        { caminho: 'fotos[].grupoDeVariacoesOuterRef' },
+        { caminho: 'categoriaProdutoOuterRef' },
+      ],
+    });
+    expect([...bloqueados]).toEqual(['fotos[].arquivoOuterRef']);
   });
 });

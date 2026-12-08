@@ -265,7 +265,7 @@ describe('produto estoque — movimentação (planMovimentacao)', () => {
 
 describe('produto imposto (per-operação override)', () => {
   const imp = (over: Record<string, unknown> = {}) =>
-    impostoProdutoSchema.parse({ impostoOpercaoOuterRef: 'operacao/op1', ...over });
+    impostoProdutoSchema.parse({ impostoOpercaoOuterRef: 'documents/operacao/op1', ...over });
 
   it('sets one doc per configured operação, keyed by the operação id', () => {
     const ops = buildImpostoWriteOps('p1', [imp({ cfop: '5102', NCM: '61091000' })], 1000);
@@ -276,7 +276,7 @@ describe('produto imposto (per-operação override)', () => {
     // Wire shape: Flutter typo key + operação id mirrored into `id` + timestamp.
     expect(op.data).toMatchObject({
       id: 'op1',
-      impostoOpercaoOuterRef: 'operacao/op1',
+      impostoOpercaoOuterRef: 'documents/operacao/op1',
       cfop: '5102',
       NCM: '61091000',
       timestamp: 1000,
@@ -366,13 +366,23 @@ describe('produto imposto (per-operação override)', () => {
     ]);
   });
 
-  it('extracts the operação id from a documents/operacao/<id> ref (resolver tolerance)', () => {
-    // The schema is now strict bare `operacao/<id>`, but the runtime resolver
-    // still tolerates a legacy `documents/operacao/<id>` value when reading docs.
-    expect(operacaoIdFromImpostoRef('documents/operacao/opX')).toBe('opX');
+  it('rewrites a row still holding the bare operacao/<id> ref in the canonical form', () => {
+    // A row soft-read from an older doc reaches the save raw. The id is read from
+    // either form; what is written is always `documents/operacao/<id>`.
+    expect(operacaoIdFromImpostoRef('operacao/opX')).toBe('opX');
     expect(
-      impostoProdutoSchema.safeParse({ impostoOpercaoOuterRef: 'documents/operacao/opX' }).success,
-    ).toBe(false);
+      buildImpostoWriteOps(
+        'p1',
+        [{ ...imp({ cfop: '5102' }), impostoOpercaoOuterRef: 'operacao/opX' }],
+        1000,
+      ),
+    ).toMatchObject([
+      {
+        type: 'set',
+        path: 'produtos/p1/imposto/opX',
+        data: { impostoOpercaoOuterRef: 'documents/operacao/opX' },
+      },
+    ]);
   });
 });
 
@@ -917,9 +927,9 @@ describe('buildDuplicarProdutoWriteOps', () => {
     codFornecedor: 'FORN-1',
     publicado: true,
     integracoesComProduto: ['int1'],
-    fotos: [fotoSchema.parse({ arquivoOuterRef: 'arquivos/f1' })],
-    videos: [videoSchema.parse({ arquivoOuterRef: 'arquivos/v1' })],
-    anexos: [anexoSchema.parse({ arquivoOuterRef: 'arquivos/a1' })],
+    fotos: [fotoSchema.parse({ arquivoOuterRef: 'documents/arquivos/f1' })],
+    videos: [videoSchema.parse({ arquivoOuterRef: 'documents/arquivos/v1' })],
+    anexos: [anexoSchema.parse({ arquivoOuterRef: 'documents/arquivos/a1' })],
     fotosArquivosIds: ['f1'],
   };
 
@@ -1207,7 +1217,7 @@ describe('buildDuplicarProdutoWriteOps', () => {
       googleMerchantData: { id: 'OFERTA-1', title: 'Camisa Azul' },
     });
     const imposto = impostoProdutoSchema.parse({
-      impostoOpercaoOuterRef: 'operacao/op1',
+      impostoOpercaoOuterRef: 'documents/operacao/op1',
       cfop: '5102',
       NCM: '61091000',
       timestamp: 111,
@@ -1285,7 +1295,9 @@ describe('buildDuplicarProdutoWriteOps', () => {
   describe('marketplace anúncios', () => {
     const todasAsFormas = (): ProdutoWriteOp[][] => {
       const extraData = produtoExtraDataSchema.parse({ descricao: 'x' });
-      const impostos = [impostoProdutoSchema.parse({ impostoOpercaoOuterRef: 'operacao/op1' })];
+      const impostos = [
+        impostoProdutoSchema.parse({ impostoOpercaoOuterRef: 'documents/operacao/op1' }),
+      ];
       const comum = { parentExtraData: extraData, parentImpostos: impostos };
       return [
         buildDuplicarProdutoWriteOps(entrada(comum)),

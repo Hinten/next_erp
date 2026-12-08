@@ -4,7 +4,6 @@ import {
   docIdSchema,
   idFromRef,
   idFromRefOrNull,
-  idRefSchema,
   naoDocId,
   outerRefLooseSchema,
   outerRefSchema,
@@ -14,32 +13,28 @@ import {
   toOuterRefOrNull,
 } from './outerRef';
 
-// [input, loose, canonical, idRef, docId]
-const MATRIX: Array<[string, boolean, boolean, boolean, boolean]> = [
-  ['documents/col/id', true, true, false, false],
-  ['col/id', true, false, true, false],
-  ['documents/col/id/sub/subid', true, true, false, false],
-  ['bareId', false, false, false, true],
-  ['', false, false, false, false],
+// [input, loose, canonical, docId]
+const MATRIX: Array<[string, boolean, boolean, boolean]> = [
+  ['documents/col/id', true, true, false],
+  ['col/id', true, false, false],
+  ['documents/col/id/sub/subid', true, true, false],
+  ['bareId', false, false, true],
+  ['', false, false, false],
 ];
 
 describe('outerRef schemas', () => {
-  for (const [input, loose, canonical, idRef, docId] of MATRIX) {
-    it(`"${input}" → loose:${loose} canonical:${canonical} idRef:${idRef} docId:${docId}`, () => {
+  for (const [input, loose, canonical, docId] of MATRIX) {
+    it(`"${input}" → loose:${loose} canonical:${canonical} docId:${docId}`, () => {
       expect(outerRefLooseSchema.safeParse(input).success).toBe(loose);
       expect(outerRefSchema.safeParse(input).success).toBe(canonical);
-      expect(idRefSchema.safeParse(input).success).toBe(idRef);
       expect(docIdSchema.safeParse(input).success).toBe(docId);
     });
   }
 
-  it('idRefSchema rejects a documents/-prefixed two-segment path', () => {
-    expect(idRefSchema.safeParse('documents/col').success).toBe(false);
-  });
-
   it('outerRefSchema rejects an odd-segment path that ends on a collection', () => {
     // `documents/clientes/C1/enderecos` is not a dereferenceable document path.
     expect(outerRefSchema.safeParse('documents/clientes/C1/enderecos').success).toBe(false);
+    expect(outerRefSchema.safeParse('documents/col').success).toBe(false);
     expect(outerRefSchema.safeParse('documents/clientes/C1/enderecos/E1').success).toBe(true);
   });
 

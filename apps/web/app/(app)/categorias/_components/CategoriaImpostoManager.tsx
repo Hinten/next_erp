@@ -8,6 +8,7 @@ import {
   operacaoIdFromImpostoRef,
   problemasDeEmissaoDoImposto,
   type ImpostoCategoria,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { buildQuery, limit, orderByField } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
@@ -36,7 +37,7 @@ interface OperacaoRow {
 /** A blank imposto entry scoped to one operação (correct-spelling wire key). */
 function emptyImposto(operacaoId: string): ImpostoCategoria {
   return impostoCategoriaSchema.parse({
-    impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}`,
+    impostoCategoriaOperacaoOuterRef: refDaOperacaoDoImposto(operacaoId),
   });
 }
 
@@ -107,7 +108,7 @@ export function CategoriaImpostoManager({
       byOperacao.set(opId, {
         ...d.data,
         id: d.id,
-        impostoCategoriaOperacaoOuterRef: `operacao/${opId}`,
+        impostoCategoriaOperacaoOuterRef: refDaOperacaoDoImposto(opId),
       });
     }
     const initial = operacoes.map((op) => byOperacao.get(op.id) ?? emptyImposto(op.id));
@@ -151,7 +152,11 @@ export function CategoriaImpostoManager({
   const activeSeed = useObjectViewTransactionDocumentSeed(activeRef, (data) => {
     if (!activeId) return;
     const next = data
-      ? { ...data, id: activeId, impostoCategoriaOperacaoOuterRef: `operacao/${activeId}` }
+      ? {
+          ...data,
+          id: activeId,
+          impostoCategoriaOperacaoOuterRef: refDaOperacaoDoImposto(activeId),
+        }
       : emptyImposto(activeId);
     const replace = (list: ImpostoCategoria[]) =>
       list.map((row) =>
