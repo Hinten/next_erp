@@ -6,10 +6,9 @@ import { ARQUIVOS_COLLECTION } from './arquivo';
  * every comparison of produto / tabela-de-medidas media refs: `fotos[]`
  * (`arquivoOuterRef` and the three derivative refs), `videos[]` and `anexos[]`.
  *
- * Two stored forms name the same document: the bare `arquivos/<id>` the app
- * writes today (`buildFotoRefs`, `idRefSchema`) and the canonical
- * `documents/arquivos/<id>` (`outerRefSchema`) the legacy Flutter ODM wrote with
- * `pathWithDocuments` and the app is moving to. A reader that compares the RAW
+ * Two forms name the same document: the canonical `documents/arquivos/<id>` the
+ * schemas require, every builder writes and the migrated corpus stores, and the
+ * bare `arquivos/<id>` this app wrote before. A reader that compares the RAW
  * strings sees two different arquivos — and the readers that did were the
  * arquivo sweeps, where "not referenced" means DELETE, and the marketplace
  * publishes, where "not resolvable" means the photo is silently dropped. So

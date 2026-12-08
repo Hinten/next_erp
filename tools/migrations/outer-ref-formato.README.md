@@ -10,13 +10,13 @@ which fields), `transform.ts` the decision, `esquema.ts` the write gate,
 Reference fields (`*OuterRef`, `*OuterReference`, and a few plain strings) are
 stored as doc-path **strings** in more than one wire form:
 
-| Form             | Example                                        | Where it comes from                                          |
-| ---------------- | ---------------------------------------------- | ------------------------------------------------------------ |
-| canonical        | `documents/clientes/C1`                        | this app (`toOuterRef`), the legacy `OuterRefField.toJson`   |
-| bare             | `clientes/C1`                                  | legacy `pathNoDocuments` (#955), produto media, imposto refs |
-| leading slash    | `/documents/clientes/C1`, `/clientes/C1`       | shapes the legacy ODM itself normalises (`types.dart:169`)   |
-| resource name    | `projects/p/databases/d/documents/clientes/C1` | not expected — recognised defensively                        |
-| native reference | a Firestore `reference` value, not a string    | not expected — recognised defensively                        |
+| Form             | Example                                        | Where it comes from                                                  |
+| ---------------- | ---------------------------------------------- | -------------------------------------------------------------------- |
+| canonical        | `documents/clientes/C1`                        | this app (`toOuterRef`), the legacy `OuterRefField.toJson`           |
+| bare             | `clientes/C1`                                  | legacy `pathNoDocuments` (#955), this app's older media/imposto refs |
+| leading slash    | `/documents/clientes/C1`, `/clientes/C1`       | shapes the legacy ODM itself normalises (`types.dart:169`)           |
+| resource name    | `projects/p/databases/d/documents/clientes/C1` | not expected — recognised defensively                                |
+| native reference | a Firestore `reference` value, not a string    | not expected — recognised defensively                                |
 
 The report counts each form per field, so the rehearsal says which ones the
 corpus really holds.
@@ -57,22 +57,19 @@ field of each. Per **value** (an array yields one per element):
   tier 1). A concurrent change loses the precondition, is logged as a `skip`
   (`corrida`), and nothing is overwritten.
 
-### ⛔ The write gate — fields counted but not written yet
+### The write gate — nothing is blocked today
 
 A field whose **current schema rejects the canonical form** is reported but
-never written (`esquema.ts` `camposBloqueados`). Today that is every field
-still typed `idRefSchema`: the produto and `tabMedi` media refs
-(`fotos[].arquivo*OuterRef`, `videos[]`, `anexos[]`) and the two `imposto`
-operação refs. The report marks them `⛔ BLOQUEADO`.
+never written (`esquema.ts` `camposBloqueados`); the report marks it
+`⛔ BLOQUEADO`. Every schema accepts `documents/<col>/<id>` now, so the list is
+empty and `campos.test.ts` pins it that way. The last fields to open were the
+produto and `tabMedi` media refs and the two `imposto` operação refs.
 
-This is load-bearing, not cosmetic. The produto media readers compare the RAW
-bare string today (`apps/functions/src/arquivos/mediaMarks.ts`,
-`arquivoOrphanSweep.ts`), so rewriting a foto ref to `documents/arquivos/<id>`
-would make the orphan sweep **delete arquivos that are still referenced**. The
-gate opens on its own when those schemas move to `outerRefSchema` — a change
-that must land only after the media readers compare by arquivo id.
-`campos.test.ts` pins the blocked list, so that change has to update it
-deliberately.
+⚠️ **On a project with the `storage` functions deployed, they must include
+#2305** before this pass (or the app) writes a canonical media ref. Older code
+compares the raw string: it reads the rewritten ref as a removed photo, marks
+the file, and the sweep **deletes an arquivo that is still referenced**. In the
+cutover window no function is deployed yet, so nothing fires.
 
 ### Not walked
 

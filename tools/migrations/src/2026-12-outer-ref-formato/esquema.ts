@@ -1,4 +1,4 @@
-import { idRefSchema, outerRefLooseSchema, outerRefSchema } from '@delfrance/schemas';
+import { outerRefLooseSchema, outerRefSchema } from '@delfrance/schemas';
 
 /**
  * Zod introspection for `outer-ref-formato` — kept apart from `transform.ts`,
@@ -7,12 +7,11 @@ import { idRefSchema, outerRefLooseSchema, outerRefSchema } from '@delfrance/sch
  * Two jobs:
  *  1. {@link camposBloqueados} — the write GATE. A field whose CURRENT schema
  *     rejects the canonical form is counted by the report but never written:
- *     writing `documents/arquivos/<id>` into a field still typed `idRefSchema`
- *     would store a value its own schema refuses, and — worse — the produto
- *     media readers compare the raw bare string today, so the arquivo orphan
- *     sweep would delete still-referenced files. The gate opens on its own when
- *     the schema flips to `outerRefSchema` (the "PR B" of this plan), which by
- *     construction lands only after those readers compare by id.
+ *     the pass would store a value its own schema refuses. No field is blocked
+ *     today: the last twelve (the produto/tabMedi media refs and the two imposto
+ *     operação refs) opened when their schemas moved to `outerRefSchema`.
+ *     ⚠️ The media refs are safe to write only where the DEPLOYED `storage`
+ *     functions compare them by arquivo id (#2305), or where none is deployed.
  *  2. {@link folhasDeRef} — every ref leaf of a schema, for `campos.test.ts`.
  *
  * Reads Zod 4's `_zod.def` / `_zod.bag` internals through the narrow structural
@@ -97,10 +96,9 @@ function fonteDoPadrao(esquema: unknown): string {
 }
 
 const PADRAO_CANONICO = fonteDoPadrao(outerRefSchema);
-const PADRAO_BARE = fonteDoPadrao(idRefSchema);
 
 /** Which ref schema a leaf is. */
-export type TipoDeFolha = 'outerRefSchema' | 'idRefSchema' | 'outerRefLooseSchema';
+export type TipoDeFolha = 'outerRefSchema' | 'outerRefLooseSchema';
 
 function tipoDeFolha(no: NoZod): TipoDeFolha | null {
   if (no === (outerRefLooseSchema as unknown)) return 'outerRefLooseSchema';
@@ -108,12 +106,11 @@ function tipoDeFolha(no: NoZod): TipoDeFolha | null {
   const p = padroes(no);
   // By PATTERN, not identity: `outerRefSchema.describe(...)` is a clone.
   if (p.includes(PADRAO_CANONICO)) return 'outerRefSchema';
-  if (p.includes(PADRAO_BARE)) return 'idRefSchema';
   return null;
 }
 
 /**
- * Every leaf of `esquema` typed with one of the three ref schemas, as a path in
+ * Every leaf of `esquema` typed with one of the two ref schemas, as a path in
  * the `campos.ts` grammar (`a.b`, `a[]`, `a[].b`; a record value is `a{}`).
  * Plain `z.string()` ref fields (`userCliente`, …) are invisible here by
  * definition — the table lists those by hand.

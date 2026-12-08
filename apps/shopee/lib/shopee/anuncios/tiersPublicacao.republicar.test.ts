@@ -96,7 +96,7 @@ function semearCatalogo(db: FakeDb): void {
     larguraCm: 21.4,
     profundidadeCm: 29.2,
     precos: { [TABELA_NORMAL]: { valor: 49.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
   });
   db.seed(`produtos/${PAI}/extraData/singleton`, {
     descricao: 'Camiseta de algodão penteado, gola redonda, unissex.',

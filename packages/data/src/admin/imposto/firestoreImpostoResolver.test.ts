@@ -75,7 +75,7 @@ describe('createFirestoreImpostoResolver — as três leituras pelos handles', (
     const db = new FakeDb()
       .seed('produtos', 'p1', { categoriaProdutoOuterRef: 'categorias/cat-7' })
       .seed('categorias/cat-7/imposto', ACTIVE_OPERACAO, {
-        impostoCategoriaOperacaoOuterRef: `operacao/${ACTIVE_OPERACAO}`,
+        impostoCategoriaOperacaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}`,
         ...BLOB_400,
       });
 
@@ -83,6 +83,30 @@ describe('createFirestoreImpostoResolver — as três leituras pelos handles', (
 
     expect(out?.configuracaoICMS?.csosn).toBe('400');
     expect(db.lidos).toEqual(['produtos/p1/imposto', 'produtos/p1', 'categorias/cat-7/imposto']);
+  });
+
+  it('um doc escopado por `documents/operacao/<id>` (a forma do corpus) CHEGA à cascata, nas duas camadas', async () => {
+    // O schema da coleção decide quem entra: um ref que ele recusa DESCARTA o doc
+    // e a cascata segue para outra tributação, só com um warn.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const ref = `documents/operacao/${ACTIVE_OPERACAO}`;
+    const doProduto = new FakeDb().seed('produtos/p1/imposto', ACTIVE_OPERACAO, {
+      impostoOpercaoOuterRef: ref,
+      ...VALID_IMPOSTO_BLOB,
+    });
+    const daCategoria = new FakeDb()
+      .seed('produtos', 'p1', { categoriaProdutoOuterRef: 'documents/categorias/cat-7' })
+      .seed('categorias/cat-7/imposto', ACTIVE_OPERACAO, {
+        impostoCategoriaOperacaoOuterRef: ref,
+        ...BLOB_400,
+      });
+    const csosn = async (db: FakeDb) =>
+      (await createFirestoreImpostoResolver(asDb(db), bundleVazio).resolve('p1', null))
+        ?.configuracaoICMS?.csosn;
+
+    expect(await csosn(doProduto)).toBe('102');
+    expect(await csosn(daCategoria)).toBe('400');
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('o produto é lido CRU — NCM e categoriaProdutoOuterRef viajam no passthrough de produtoSchema', async () => {

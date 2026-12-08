@@ -198,11 +198,11 @@ describe('resolver fidelity — stacked priority enforcement', () => {
 describe('resolver fidelity — operacao-scope precedence', () => {
   it('impostoProduto: doc scoped to the active operacao wins over a null-scoped sibling', async () => {
     // Two impostoProduto docs in the same subcollection:
-    //   - one with `impostoOpercaoOuterRef='operacao/op-active'` → CSOSN 101 (typo key)
+    //   - one with `impostoOpercaoOuterRef='documents/operacao/op-active'` → CSOSN 101 (typo key)
     //   - one with `impostoOpercaoOuterRef=null`                 → CSOSN 400 (default)
     // The scoped doc must win (Flutter parity — `.find()` order matters, but
     // operacaoMatches semantics make the scoped one match first regardless).
-    const scoped = produtoDoc('P-1', CSOSN_PRODUTO, `operacao/${ACTIVE_OPERACAO}`);
+    const scoped = produtoDoc('P-1', CSOSN_PRODUTO, `documents/operacao/${ACTIVE_OPERACAO}`);
     const fallback = produtoDoc('P-1', CSOSN_CATEGORIA, null);
     const deps = makeDeps({
       readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([scoped, fallback]),
@@ -212,7 +212,7 @@ describe('resolver fidelity — operacao-scope precedence', () => {
   });
 
   it('impostoProduto: a wrong-operacao-scoped doc loses to a null-scoped fallback', async () => {
-    const wrongScope = produtoDoc('P-1', CSOSN_PRODUTO, `operacao/${OTHER_OPERACAO}`);
+    const wrongScope = produtoDoc('P-1', CSOSN_PRODUTO, `documents/operacao/${OTHER_OPERACAO}`);
     const fallback = produtoDoc('P-1', CSOSN_CATEGORIA, null);
     const deps = makeDeps({
       readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([wrongScope, fallback]),
@@ -222,7 +222,7 @@ describe('resolver fidelity — operacao-scope precedence', () => {
   });
 
   it('impostoCategoria: scoped doc wins over null-scoped sibling', async () => {
-    const scoped = categoriaDoc('cat-7', CSOSN_PRODUTO, `operacao/${ACTIVE_OPERACAO}`);
+    const scoped = categoriaDoc('cat-7', CSOSN_PRODUTO, `documents/operacao/${ACTIVE_OPERACAO}`);
     const fallback = categoriaDoc('cat-7', CSOSN_CATEGORIA, null);
     const deps = makeDeps({
       readProduto: vi.fn().mockResolvedValue({ categoriaProdutoOuterRef: 'categorias/cat-7' }),
@@ -233,7 +233,7 @@ describe('resolver fidelity — operacao-scope precedence', () => {
   });
 
   it('impostoCategoria: wrong-scoped doc loses to null-scoped fallback', async () => {
-    const wrongScope = categoriaDoc('cat-7', CSOSN_PRODUTO, `operacao/${OTHER_OPERACAO}`);
+    const wrongScope = categoriaDoc('cat-7', CSOSN_PRODUTO, `documents/operacao/${OTHER_OPERACAO}`);
     const fallback = categoriaDoc('cat-7', CSOSN_CATEGORIA, null);
     const deps = makeDeps({
       readProduto: vi.fn().mockResolvedValue({ categoriaProdutoOuterRef: 'categorias/cat-7' }),

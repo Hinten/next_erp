@@ -48,8 +48,8 @@ const db = {} as Firestore;
 
 function foto(tag: string): Foto {
   return {
-    arquivoOuterRef: `arquivos/orig${tag}`,
-    arquivo200pxOuterRef: `arquivos/deriv${tag}`,
+    arquivoOuterRef: `documents/arquivos/orig${tag}`,
+    arquivo200pxOuterRef: `documents/arquivos/deriv${tag}`,
     arquivo400pxOuterRef: null,
     arquivoJpegOuterRef: null,
     grupoDeVariacoesOuterRef: null,
@@ -139,13 +139,13 @@ afterEach(() => {
 });
 
 describe('PhotoManager fullscreen viewer', () => {
-  it('resolves canonical refs for both the thumbnail and the original viewer', () => {
+  it('resolves bare stored refs for both the thumbnail and the original viewer', () => {
     seedSnaps(['A']);
     renderManager([
       {
         ...foto('A'),
-        arquivoOuterRef: 'documents/arquivos/origA',
-        arquivo200pxOuterRef: 'documents/arquivos/derivA',
+        arquivoOuterRef: 'arquivos/origA',
+        arquivo200pxOuterRef: 'arquivos/derivA',
       },
     ]);
 

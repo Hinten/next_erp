@@ -3,7 +3,7 @@ import { videoSchema } from './video';
 
 describe('videoSchema', () => {
   it('parses a minimal video (only the ref) and defaults the rest', () => {
-    const out = videoSchema.parse({ arquivoOuterRef: 'arquivos/p1_h' });
+    const out = videoSchema.parse({ arquivoOuterRef: 'documents/arquivos/p1_h' });
     expect(out.formato).toBeNull();
     expect(out.duracaoSegundos).toBeNull();
     expect(out.larguraPx).toBeNull();
@@ -14,7 +14,7 @@ describe('videoSchema', () => {
 
   it('parses a full Flutter VideoProduto-shaped doc unchanged', () => {
     const wire = {
-      arquivoOuterRef: 'arquivos/p1_h',
+      arquivoOuterRef: 'documents/arquivos/p1_h',
       formato: 'quadrado',
       duracaoSegundos: 42,
       larguraPx: 1080,
@@ -30,14 +30,17 @@ describe('videoSchema', () => {
   it('requires a non-empty arquivoOuterRef and a valid formato', () => {
     expect(videoSchema.safeParse({}).success).toBe(false);
     expect(videoSchema.safeParse({ arquivoOuterRef: '' }).success).toBe(false);
+    // NEAR-MISS: the bare form is refused — one stored form.
+    expect(videoSchema.safeParse({ arquivoOuterRef: 'arquivos/x' }).success).toBe(false);
     expect(
-      videoSchema.safeParse({ arquivoOuterRef: 'arquivos/x', formato: 'paisagem' }).success,
+      videoSchema.safeParse({ arquivoOuterRef: 'documents/arquivos/x', formato: 'paisagem' })
+        .success,
     ).toBe(false);
   });
 
   it('coerces null/absent marketplace-compat flags to false (Flutter `as bool? ?? false`)', () => {
     const out = videoSchema.parse({
-      arquivoOuterRef: 'arquivos/x',
+      arquivoOuterRef: 'documents/arquivos/x',
       usarMercadoLivre: null,
       usarShopee: null,
     });

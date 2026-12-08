@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { idRefSchema } from '../shared/outerRef';
+import { outerRefSchema } from '../shared/outerRef';
 
 /** Aspect-ratio bucket. `quadrado` ≈ 1:1 (0.8–1.2), else `retangular`. */
 export const videoFormatoSchema = z.enum(['quadrado', 'retangular']);
@@ -14,8 +14,8 @@ export const VIDEO_FORMATO = {
 /**
  * A product video, embedded as an element of `Produto.videos`. Mirrors the
  * Flutter `VideoProduto` wire shape (`packages/produtos/lib/src/models.g.dart`
- * → `_$VideoProdutoToJson`): `arquivoOuterRef` is a plain `arquivos/<id>`
- * document-path string. Videos are **not** resized — there are no derivatives;
+ * → `_$VideoProdutoToJson`): `arquivoOuterRef` is a canonical
+ * `documents/arquivos/<id>` string. Videos are **not** resized — there are no derivatives;
  * the metadata (`formato`, dimensions, duração, marketplace-compat flags) is
  * computed client-side at upload time.
  *
@@ -25,7 +25,7 @@ export const VIDEO_FORMATO = {
  */
 export const videoSchema = z
   .object({
-    arquivoOuterRef: idRefSchema,
+    arquivoOuterRef: outerRefSchema,
     formato: videoFormatoSchema.nullable().default(null),
     duracaoSegundos: z.number().int().nullable().default(null),
     larguraPx: z.number().int().nullable().default(null),

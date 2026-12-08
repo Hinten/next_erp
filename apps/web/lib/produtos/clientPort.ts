@@ -34,6 +34,7 @@ import {
   type ImpostoProduto,
   type ParentParaMembroUnico,
   type ProdutoExtraData,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { getFirebaseFunctions } from '@/lib/firebase/client';
 import { produtoCollection } from '@/lib/data/produtoCollection';
@@ -137,8 +138,12 @@ export function buildProdutoTransactionWrites(
                 const rows = (formValue as ImpostoProduto[] | null) ?? [];
                 const next = impostoProdutoSchema.parse(
                   current === null
-                    ? { impostoOpercaoOuterRef: `operacao/${ref.id}` }
-                    : { ...current, id: ref.id, impostoOpercaoOuterRef: `operacao/${ref.id}` },
+                    ? { impostoOpercaoOuterRef: refDaOperacaoDoImposto(ref.id) }
+                    : {
+                        ...current,
+                        id: ref.id,
+                        impostoOpercaoOuterRef: refDaOperacaoDoImposto(ref.id),
+                      },
                 );
                 const found = rows.some(
                   (row) => operacaoIdFromImpostoRef(row.impostoOpercaoOuterRef) === ref.id,

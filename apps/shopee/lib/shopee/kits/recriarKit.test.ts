@@ -185,7 +185,7 @@ function semearFamilia(db: FakeDb, op: { readonly vermelho?: boolean } = {}): vo
     larguraCm: 20,
     profundidadeCm: 30,
     precos: { 'tab-normal': { valor: 99.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
   });
   db.seed(`produtos/${K}/extraData/singleton`, {
     descricao: 'Kit com uma camiseta de algodão e um boné, para presente.',

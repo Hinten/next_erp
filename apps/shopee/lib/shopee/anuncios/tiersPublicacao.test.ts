@@ -98,7 +98,7 @@ function filho(
 
 function foto(variantePath: string | null): Foto {
   return {
-    arquivoOuterRef: 'arquivos/a1',
+    arquivoOuterRef: 'documents/arquivos/a1',
     arquivo200pxOuterRef: null,
     arquivo400pxOuterRef: null,
     arquivoJpegOuterRef: null,

@@ -73,7 +73,7 @@ describe('resolveItemImposto — cascade priority', () => {
   });
 
   it('honours the impostoOpercaoOuterRef (typo key) scope on impostoProduto', async () => {
-    const wrongScope = impostoProdutoDoc({ impostoOpercaoOuterRef: 'operacao/op-other' });
+    const wrongScope = impostoProdutoDoc({ impostoOpercaoOuterRef: 'documents/operacao/op-other' });
     const deps = makeDeps({
       readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([wrongScope]),
     });
@@ -84,7 +84,7 @@ describe('resolveItemImposto — cascade priority', () => {
 
   it('matches impostoProduto whose ref ends with the active operacao id', async () => {
     const matchingScope = impostoProdutoDoc({
-      impostoOpercaoOuterRef: `operacao/${ACTIVE_OPERACAO}`,
+      impostoOpercaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}`,
     });
     const deps = makeDeps({
       readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([matchingScope]),
@@ -101,7 +101,7 @@ describe('resolveItemImposto — cascade priority', () => {
     const defaultDoc = impostoProdutoDoc({ id: 'def', impostoOpercaoOuterRef: null, ...BLOB_400 });
     const exactDoc = impostoProdutoDoc({
       id: 'exact',
-      impostoOpercaoOuterRef: `operacao/${ACTIVE_OPERACAO}`,
+      impostoOpercaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}`,
     });
     const deps = makeDeps({
       readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([defaultDoc, exactDoc]),
@@ -130,7 +130,7 @@ describe('resolveItemImposto — cascade priority', () => {
     };
     const exactCat: ImpostoCategoria = {
       id: 'cat-exact',
-      impostoCategoriaOperacaoOuterRef: `operacao/${ACTIVE_OPERACAO}`,
+      impostoCategoriaOperacaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}`,
       dataCadastro: null,
       NVE: null,
       indEscala: null,
@@ -484,7 +484,7 @@ describe('resolveItemImposto — NCM + entry-shape normalization (#398)', () => 
       const invalid = impostoProdutoDoc({
         id: 'bad-doc',
         origem: null,
-        impostoOpercaoOuterRef: `operacao/${ACTIVE_OPERACAO}`,
+        impostoOpercaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}`,
       });
       const deps = makeDeps({
         readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([invalid]),
