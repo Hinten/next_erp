@@ -58,9 +58,11 @@ export interface AiPromptRequest {
 }
 
 /**
- * A minimal JSON Schema node — only the keywords our builders ever emit.
+ * A minimal JSON Schema node used by the assistant prompt builders.
+ * The product assistant may require the response envelope or metadata of a
+ * proposal. It can always omit the proposal itself.
  *
- * ⚠️ `required` is declared **so that tests can assert it is never set**, and
+ * The Mercado Livre tests assert that their builders never set `required`, and
  * the same goes for the absence of `nullable` and `anyOf` from this type
  * entirely. That is not stylistic: a schema builder that forces an answer gets
  * one, and the legacy Dart generator's `Schema.object({properties})` marked
@@ -78,13 +80,13 @@ export interface JsonSchemaNode {
   /**
    * The member schema of an `array` node.
    *
-   * ⚠️ An array is still an OMITTABLE property — it never gets a `minItems`, for
+   * In the Mercado Livre schemas an array is omittable and never gets a `minItems`, for
    * the same reason nothing here gets a `required`. A model that cannot read a
    * multi-valued cell must be able to leave it out; a floor of one would make
    * inventing a member the cheapest legal answer.
    */
   items?: JsonSchemaNode;
-  /** Always ABSENT on purpose — declared so tests can assert it is not set. */
+  /** The Mercado Livre builders leave this absent to permit unknown values. */
   required?: string[];
   additionalProperties?: false;
 }

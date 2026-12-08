@@ -97,8 +97,8 @@ function Stager() {
   );
 }
 
-function renderView() {
-  return render(
+function view(assistantFields?: ReadonlySet<string>) {
+  return (
     <MantineProvider>
       <ObjectView
         schema={schema}
@@ -106,6 +106,7 @@ function renderView() {
         db={{} as never}
         currentUserUid="u1"
         recordId="EXISTING"
+        assistantFields={assistantFields}
         sections={['Dados', 'Ferramentas']}
         // The Ferramentas tab is first-rendered inactive; start there so the
         // field being written is the one sitting in a hidden panel.
@@ -114,8 +115,12 @@ function renderView() {
           atalho: { section: 'Ferramentas', renderInput: () => <Stager /> },
         }}
       />
-    </MantineProvider>,
+    </MantineProvider>
   );
+}
+
+function renderView() {
+  return render(view());
 }
 
 function nomeInput(): HTMLInputElement {
@@ -150,6 +155,26 @@ describe('staging a value into another tab', () => {
     });
 
     expect(nomeInput().value).toBe('restaurado');
+  });
+
+  it('marks the changed field and tab without remounting the staged input or saving', async () => {
+    saveRecordMock.mockReset();
+    const { rerender } = render(view(new Set()));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Ferramentas' }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Pular e depois escrever' }));
+    });
+    const staged = nomeInput();
+
+    rerender(view(new Set(['nome'])));
+
+    expect(screen.getByRole('img', { name: 'Alterado pela IA' })).toBeDefined();
+    expect(screen.getByText('Alterado pela IA')).toBeDefined();
+    expect(nomeInput()).toBe(staged);
+    expect(staged.value).toBe('restaurado');
+    expect(saveRecordMock).not.toHaveBeenCalled();
   });
 });
 

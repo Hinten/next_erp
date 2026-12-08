@@ -1,6 +1,14 @@
 'use client';
 
-import { useEffect, useMemo, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import {
   ActionIcon,
   Badge,
@@ -17,7 +25,7 @@ import { IconArrowBackUp, IconTrash } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
 import { type DocumentReference, type Firestore, getDocFromServer } from 'firebase/firestore';
 import { useFormContext } from 'react-hook-form';
-import { useSectionActive } from '@delfrance/ui';
+import { useObjectViewSections, useSectionActive, valuesEqual } from '@delfrance/ui';
 import {
   CAMPOS_DIMENSOES_KIT,
   custoDoKit,
@@ -27,32 +35,21 @@ import {
   type CampoDimensoesKit,
   type ComponentesKit,
   type DimensoesKit,
-  type Kit,
   type ProdutoMedidas,
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { produtoCollection } from '@/lib/data/produtoCollection';
+import type { StageAssistantKit } from './productAssistantFormBridge';
+import { stripKitForSave, type KitDraft } from '@/lib/produtos/kitDraft';
 
-/** A working kit entry: the wire `Kit` plus a transient `_delete` marker. */
-type KitDraft = Kit & { _delete?: boolean };
+export { stripKitForSave } from '@/lib/produtos/kitDraft';
 
-/**
- * Drop staged-deleted components and the transient `_delete` marker before the
- * value is validated/saved (wired as the `componentesKit` field's
- * `prepareForSave`). Returns `null` for an empty map so the produto doc stores a
- * clean `null` rather than `{}`.
- */
-export function stripKitForSave(value: unknown): ComponentesKit | null {
-  const map = (value ?? {}) as Record<string, KitDraft>;
-  const out: ComponentesKit = {};
-  for (const [id, entry] of Object.entries(map)) {
-    if (entry?._delete) continue;
-    const { _delete, ...rest } = entry ?? ({} as KitDraft);
-    void _delete;
-    out[id] = rest as Kit;
-  }
-  return Object.keys(out).length > 0 ? out : null;
+type KitRollupField = 'custo' | CampoDimensoesKit;
+
+interface AssistantKitRollups {
+  recipe: Record<string, KitDraft>;
+  writes: Map<KitRollupField, { before: unknown; after: number }>;
 }
 
 /**
@@ -331,6 +328,9 @@ export interface KitManagerProps {
    * Flutter `optionsFilter` (excludes self + variations).
    */
   excludeIds?: string[];
+  assistantStageRef?: RefObject<StageAssistantKit | null>;
+  assistantCanPromote?: boolean;
+  aiMarks?: ReadonlySet<string>;
 }
 
 /**
@@ -355,10 +355,14 @@ export function KitManager({
   syncCustoToForm = true,
   syncPesoToForm = true,
   excludeIds,
+  assistantStageRef,
+  assistantCanPromote = false,
+  aiMarks,
 }: KitManagerProps) {
   // RHF context is typed non-null but IS null outside a provider (ObjectView
   // mounts FormProvider) — guard with `?.`, mirroring PrecoCustoManager.
   const form = useFormContext();
+  const sections = useObjectViewSections();
   // Parent kit: gate on the form's `ehKit`. Variation child: caller forces it.
   const ehKit = ehKitProp ?? form?.watch('ehKit') === true;
 
@@ -409,6 +413,144 @@ export function KitManager({
   // Each component id → its `paiId` (or null) — feeds the Flutter cost/weight
   // fallback: a variation child with no own value uses its parent's.
   const [paiCache, setPaiCache] = useState<Record<string, string | null>>({});
+  const assistantEditor = useRef<{
+    produtoId: string | null;
+    editable: boolean;
+    canPromote: boolean;
+    sections: typeof sections;
+  } | null>(null);
+  const assistantRollups = useRef<AssistantKitRollups | null>(null);
+  const assistantEditable =
+    !!assistantStageRef && !disabled && form?.formState.isSubmitting !== true;
+
+  const stageAssistantComponents: StageAssistantKit = async (changes) => {
+    if (!form || disabled || form.formState.isSubmitting || changes.length === 0) return null;
+    const previousRecipe =
+      (form.getValues('componentesKit') as Record<string, KitDraft> | null) ?? null;
+    const before = previousRecipe ?? {};
+    const wasKit = form.getValues('ehKit') === true;
+    if (!wasKit && !assistantCanPromote) return null;
+    const revision = resetRevisionRef?.current;
+    const next = { ...before };
+    const componentIds = new Set<string>();
+    const seen = new Set<string>();
+    const read = async (id: string) =>
+      (await getDocFromServer(produtoCollection.docRef(db, {}, id))).data();
+
+    try {
+      for (const { produtoId: id, quantidade } of changes) {
+        if (!Number.isSafeInteger(quantidade) || quantidade < 1) return null;
+        const doc = await read(id);
+        const resolved = doc
+          ? unidadeVendavel({ id, paiId: doc.paiId, filhoUnicoId: doc.filhoUnicoId })
+          : id;
+        const target = resolved === id ? doc : await read(resolved);
+        if (!target || seen.has(resolved)) return null;
+        seen.add(resolved);
+
+        // An active row under its canonical id can get a new quantity. A staged
+        // deletion must be undone by the operator before the assistant can edit it.
+        const previous = next[resolved];
+        if (previous?._delete || (id !== resolved && next[id])) return null;
+        const others = { ...next };
+        delete others[resolved];
+        const decision = decidirComponente({
+          id,
+          produtoId,
+          excludeIds,
+          componentes: others,
+          doc,
+          docAlvo: target,
+        });
+        if (decision.tipo === 'recusar' || decision.alvo !== resolved) return null;
+        if (!previous || previous.quantidade !== quantidade) {
+          next[resolved] = { limitarEstoque: true, timestamp: null, ...previous, quantidade };
+          componentIds.add(resolved);
+        }
+      }
+    } catch (error) {
+      if (error instanceof FirebaseError) return null;
+      throw error;
+    }
+
+    const current = (form.getValues('componentesKit') as Record<string, KitDraft> | null) ?? {};
+    const editor = assistantEditor.current;
+    if (
+      componentIds.size === 0 ||
+      !editor?.editable ||
+      editor.produtoId !== produtoId ||
+      (!wasKit && !editor.canPromote) ||
+      revision !== resetRevisionRef?.current ||
+      wasKit !== (form.getValues('ehKit') === true) ||
+      !valuesEqual(current, before)
+    ) {
+      return null;
+    }
+    const previousRollups = assistantRollups.current;
+    const rollups: AssistantKitRollups = { recipe: next, writes: new Map() };
+    assistantRollups.current = rollups;
+    if (!wasKit) form.setValue('ehKit', true, { shouldDirty: true });
+    onChange(next);
+    return {
+      componentIds: [...componentIds],
+      promoted: !wasKit,
+      undo() {
+        const liveEditor = assistantEditor.current;
+        if (
+          !liveEditor?.editable ||
+          liveEditor.produtoId !== produtoId ||
+          revision !== resetRevisionRef?.current ||
+          assistantRollups.current !== rollups ||
+          form.getValues('ehKit') !== true ||
+          !valuesEqual(form.getValues('componentesKit'), next)
+        ) {
+          return false;
+        }
+
+        assistantRollups.current =
+          previousRollups && valuesEqual(previousRecipe, previousRollups.recipe)
+            ? previousRollups
+            : null;
+        form.setValue('componentesKit', previousRecipe, { shouldDirty: true });
+        if (!wasKit) form.setValue('ehKit', false, { shouldDirty: true });
+        // The normal kit effects write asynchronously as component reads arrive.
+        // Restore only the values still equal to what those effects wrote for
+        // this recipe, leaving any later edits in the form alone.
+        const tabs = liveEditor.sections;
+        let currentTab = tabs?.activeSection;
+        for (const [field, { before: previous, after }] of rollups.writes) {
+          if (!Object.is(form.getValues(field), after)) continue;
+          const tab = tabs?.sectionOfField(field);
+          if (tab && tab !== currentTab) {
+            tabs?.goToSection(tab);
+            currentTab = tab;
+          }
+          if (Object.is(form.getValues(field), after)) {
+            form.setValue(field, previous ?? null, { shouldDirty: true });
+          }
+        }
+        if (tabs?.activeSection && tabs.activeSection !== currentTab) {
+          tabs.goToSection(tabs.activeSection);
+        }
+        return true;
+      },
+    };
+  };
+
+  useLayoutEffect(() => {
+    if (!assistantStageRef) return;
+    assistantEditor.current = {
+      produtoId,
+      editable: assistantEditable,
+      canPromote: assistantCanPromote,
+      sections,
+    };
+    assistantStageRef.current = stageAssistantComponents;
+    return () => {
+      assistantStageRef.current = null;
+      assistantEditor.current = null;
+    };
+  });
 
   const activeIds = useMemo(
     () =>
@@ -506,15 +648,31 @@ export function KitManager({
     return dimensoesDoKit(stripKitForSave(components) ?? {}, dimensoesCache);
   }, [activeIds, dimensoesCache, components]);
 
+  const setKitRollup = useCallback(
+    (field: KitRollupField, value: number, recipe: typeof components) => {
+      if (!form) return;
+      const current: unknown = form.getValues(field);
+      if (current === value) return;
+      const rollups = assistantRollups.current;
+      if (rollups && valuesEqual(recipe, rollups.recipe)) {
+        const previous = rollups.writes.get(field);
+        rollups.writes.set(field, {
+          before: previous && previous.after === current ? previous.before : current,
+          after: value,
+        });
+      }
+      form.setValue(field, value, { shouldDirty: true });
+    },
+    [form],
+  );
+
   // Push the computed cost into the read-only `custo` form field (writing to the
   // form = an external system, the legitimate use of an effect).
   useEffect(() => {
     if (!syncCustoToForm || !ehKit || !sectionOpened || !custoResult || custoResult.custo === null)
       return;
-    if (form?.getValues('custo') !== custoResult.custo) {
-      form?.setValue('custo', custoResult.custo, { shouldDirty: true });
-    }
-  }, [syncCustoToForm, ehKit, sectionOpened, custoResult, form]);
+    setKitRollup('custo', custoResult.custo, components);
+  }, [syncCustoToForm, ehKit, sectionOpened, custoResult, setKitRollup, components]);
 
   // Push the computed weights and box into the "Dimensões e peso" fields. Only
   // when they actually differ, so loading an already-consistent kit doesn't mark
@@ -529,9 +687,9 @@ export function KitManager({
       profundidadeCm: form?.getValues('profundidadeCm'),
     });
     for (const { field, value } of patches) {
-      form?.setValue(field, value, { shouldDirty: true });
+      setKitRollup(field, value, components);
     }
-  }, [syncPesoToForm, ehKit, sectionOpened, dimensoesResult, form]);
+  }, [syncPesoToForm, ehKit, sectionOpened, dimensoesResult, form, setKitRollup, components]);
 
   const setComponent = (id: string, patch: Partial<KitDraft>) => {
     onChange({ ...components, [id]: { ...components[id], ...patch } as KitDraft });
@@ -721,6 +879,11 @@ export function KitManager({
           >
             <Group wrap="wrap" align="flex-end" gap="xs">
               <ComponentLabel db={db} produtoId={id} />
+              {aiMarks?.has(`componentesKit.${id}`) && (
+                <Badge color="violet" variant="light" mb={8}>
+                  Alterado pela IA
+                </Badge>
+              )}
               <NumberInput
                 label="Qtd"
                 min={1}
