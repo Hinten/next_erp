@@ -1963,6 +1963,11 @@ export * from './descricaoLojaIntegrada';
 export * from './fotosLojaIntegrada';
 export * from './comparacaoProdutoLojaIntegrada';
 
+// Admin-only, NOT in ALL_DOMAINS: the state document of one Loja Integrada listing and the payload of
+// its task (master plan step 11, PR 11-b2). Bare schemas, never a `{ schema, meta }` export.
+export * from './anuncioLojaIntegrada';
+export * from './tarefaAnuncioLojaIntegrada';
+
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
 // and maps it to a button — one vocabulary, never a second copy (#1369). Also the
