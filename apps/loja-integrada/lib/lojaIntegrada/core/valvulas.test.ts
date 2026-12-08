@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 import { gravadorDeLog } from '../testing/fixtures';
 import {
+  type AlvoFamiliaLi,
   type AlvoLi,
   CANARIO_ENV_LI,
   CANARIO_TODOS,
@@ -20,8 +21,11 @@ import {
   MODO_LI,
   VALVULA_ENV_LI,
   camposDaValvula,
+  chaveDaFamiliaLi,
   chaveDoAlvo,
   decidirAlvo,
+  decidirFamiliaLi,
+  fluxoAbertoATodosLi,
   lerChaveDeChamadas,
   lerValvula,
   registrarChamadaBloqueadaLi,
@@ -335,6 +339,149 @@ describe('chaveDoAlvo and invalid targets', () => {
       modo: 'dry-run',
       motivo: 'alvo-invalido',
     });
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                       The listing list: one ERP family                      */
+/* -------------------------------------------------------------------------- */
+
+/** The listing valve under `modo`, with its canary list set to `canario`. */
+function anuncio(modo: string | undefined, canario?: string) {
+  return lerValvula(FLUXO_LI.anuncio, {
+    [VALVULA_ENV_LI.anuncio]: modo,
+    [CANARIO_ENV_LI.anuncio]: canario,
+  });
+}
+
+const FORA = { modo: 'dry-run', motivo: 'fora-do-canario' };
+
+describe('the `anuncio` list: `<conta>:erp:<ERP id of the main product>`', () => {
+  const FAMILIA: AlvoFamiliaLi = { contaId: 'C1', familia: 'x' };
+
+  it('`C1:erp:x` opens that conta and family, and no neighbour', () => {
+    const v = anuncio('on', 'C1:erp:x');
+    expect(decidirFamiliaLi(v, FAMILIA)).toEqual({ modo: 'on', motivo: 'no-canario' });
+    for (const outra of [
+      { contaId: 'C10', familia: 'x' },
+      { contaId: 'C1', familia: 'xy' },
+      { contaId: 'C1', familia: 'X' },
+      { contaId: 'c1', familia: 'x' },
+    ]) {
+      expect(decidirFamiliaLi(v, outra), JSON.stringify(outra)).toEqual(FORA);
+    }
+    expect(severidadeDaValvula(v)).toBe('INFO');
+  });
+
+  it('an ERP id made of digits is a family, never the store product of that number', () => {
+    const v = anuncio('on', 'C1:erp:123');
+    expect(decidirFamiliaLi(v, { contaId: 'C1', familia: '123' }).modo).toBe('on');
+    expect(decidirAlvo(v, { contaId: 'C1', recurso: 123 })).toEqual(FORA);
+  });
+
+  it.each([
+    'C1:123',
+    'C1:x',
+    'C1:erp:',
+    'C1:ERP:x',
+    ' C1:erp:x',
+    'C1:erp:x ',
+    'C1:erp:*',
+    '*:erp:x',
+    'C1:erp:x:y',
+    'C1:erp:x/y',
+    `C1:erp:${'a'.repeat(257)}`,
+  ])('malformed %j: reported by position, opens nothing', (entrada) => {
+    const v = anuncio('on', `C9:erp:ok,${entrada}`);
+    expect(v.canario).toEqual({
+      tipo: 'lista',
+      chaves: new Set(['C9:erp:ok']),
+      entradas: 2,
+      malformadas: [2],
+    });
+    expect(decidirFamiliaLi(v, FAMILIA)).toEqual(FORA);
+    expect(severidadeDaValvula(v)).toBe('WARNING');
+  });
+
+  it('near-miss: the longest id and the id characters that ARE well formed', () => {
+    const v = anuncio('on', `C1:erp:${'a'.repeat(256)},C1:erp:li-sku_9.z`);
+    expect(v.canario).toMatchObject({ tipo: 'lista', malformadas: [] });
+    expect(decidirFamiliaLi(v, { contaId: 'C1', familia: 'li-sku_9.z' }).modo).toBe('on');
+  });
+
+  it.each(['estoque', 'preco', 'rastreio'] as const)('a family entry is malformed in %s', (f) => {
+    const v = lerValvula(FLUXO_LI[f], {
+      [VALVULA_ENV_LI[f]]: 'on',
+      [CANARIO_ENV_LI[f]]: 'C1:erp:x,C1:5',
+    });
+    expect(v.canario).toEqual({
+      tipo: 'lista',
+      chaves: new Set(['C1:5']),
+      entradas: 2,
+      malformadas: [1],
+    });
+  });
+
+  it('`*` opens every family; unset, dry-run and off open none', () => {
+    expect(decidirFamiliaLi(anuncio('on', '*'), FAMILIA)).toEqual({ modo: 'on', motivo: 'todos' });
+    expect(decidirFamiliaLi(anuncio('on'), FAMILIA)).toEqual({
+      modo: 'dry-run',
+      motivo: 'sem-canario',
+    });
+    expect(decidirFamiliaLi(anuncio('dry-run', '*'), FAMILIA)).toEqual({
+      modo: 'dry-run',
+      motivo: 'valvula',
+    });
+    expect(decidirFamiliaLi(anuncio(undefined, '*'), FAMILIA)).toEqual({ modo: 'off' });
+  });
+
+  it.each([
+    { contaId: 'C1', familia: '' },
+    { contaId: 'C1', familia: 'x:y' },
+    { contaId: 'C1', familia: 'x y' },
+    { contaId: 'C1:erp', familia: 'x' },
+    { contaId: '', familia: 'x' },
+  ])('%j has no key: a dry run even under `*`', (alvo) => {
+    expect(chaveDaFamiliaLi(alvo)).toBeNull();
+    expect(decidirFamiliaLi(anuncio('on', '*'), alvo)).toEqual({
+      modo: 'dry-run',
+      motivo: 'alvo-invalido',
+    });
+  });
+
+  it('the canonical key, and a valve of another flow is a programming error', () => {
+    expect(chaveDaFamiliaLi(FAMILIA)).toBe('C1:erp:x');
+    expect(() => decidirFamiliaLi(estoque('on', '*'), FAMILIA)).toThrow(TypeError);
+  });
+
+  it('valvulaLigadaParaContaLi reads the conta of a family entry, whole', () => {
+    expect(valvulaLigadaParaContaLi(anuncio('on', 'C1:erp:x'), 'C1')).toBe(true);
+    expect(valvulaLigadaParaContaLi(anuncio('on', 'C10:erp:x'), 'C1')).toBe(false);
+  });
+});
+
+describe('fluxoAbertoATodosLi: mode `on` and the list exactly `*`', () => {
+  it('open', () => {
+    expect(fluxoAbertoATodosLi(estoque('on', '*'))).toBe(true);
+    expect(fluxoAbertoATodosLi(anuncio('on', '*'))).toBe(true);
+  });
+
+  it.each([
+    ['dry-run', '*'],
+    ['off', '*'],
+    ['ON', '*'],
+    ['on', 'C1:1'],
+    ['on', '*,C1:1'],
+    ['on', ' *'],
+    ['on', ''],
+    ['on', undefined],
+  ])('near-miss: mode %j with the list %j is not open', (modo, canario) => {
+    expect(fluxoAbertoATodosLi(estoque(modo, canario))).toBe(false);
+  });
+
+  it('a flow with no list is never open', () => {
+    const v = lerValvula(FLUXO_LI.webhookRegistro, { [VALVULA_ENV_LI.webhookRegistro]: 'on' });
+    expect(fluxoAbertoATodosLi(v)).toBe(false);
   });
 });
 

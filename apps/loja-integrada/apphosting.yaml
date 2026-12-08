@@ -105,7 +105,8 @@ runConfig:
 #                                          it here.
 #   LOJA_INTEGRADA_CANARIO_ESTOQUE         Canary lists: unset = no target, exactly
 #   LOJA_INTEGRADA_CANARIO_PRECO           `*` = every target, else `<contaId>:<n>,…`
-#   LOJA_INTEGRADA_CANARIO_ANUNCIO         (see the root `.env.example`). This backend
+#   LOJA_INTEGRADA_CANARIO_ANUNCIO         (ANUNCIO: `<contaId>:erp:<ERP id>,…`; see
+#                                          the root `.env.example`). This backend
 #                                          applies none of them: the ESTOQUE and PRECO
 #                                          lists are parsed with their valves and never
 #                                          applied (below).

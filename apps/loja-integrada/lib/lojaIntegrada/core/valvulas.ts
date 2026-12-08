@@ -31,6 +31,11 @@
  * one of the two env surfaces therefore narrows — it never becomes a
  * fleet-wide write.
  *
+ * The `anuncio` list names FAMILIES instead: each entry must be exactly
+ * `<conta>:erp:<ERP id of the main product>` ({@link chaveDaFamiliaLi}), because a
+ * product about to be created has no store id yet. A `<conta>:<n>` there is
+ * malformed, and so is a family entry in any other list.
+ *
  * ## The read switch
  *
  * `LOJA_INTEGRADA_CHAMADAS`: only the exact `on` lets this code call LI at all
@@ -49,8 +54,8 @@
  * The write valves' caller is the write engine (`core/escrita.ts`): its
  * `iniciarEscritaLi` makes {@link lerValvula} and {@link registrarValvulaLi}
  * the first two statements of every write run, and its write decides each
- * target with {@link decidirAlvo}. The first flow on it is the status
- * write-back (`rastreio`, master-plan step 7).
+ * target with {@link decidirAlvo}, or {@link decidirFamiliaLi} for a listing.
+ * The first flow on it is the status write-back (`rastreio`, master-plan step 7).
  */
 import {
   type CampoLogLi,
@@ -154,12 +159,19 @@ export interface ValvulaLi {
 
 /**
  * A write target: the conta and the Loja Integrada resource — the LI produto
- * id for stock, price and an existing anúncio; the pedido `numero` for
- * rastreio (one key covers every envio of the order).
+ * id for stock and price; the pedido `numero` for rastreio (one key covers
+ * every envio of the order). For a listing it is only the product its URL
+ * names: the canary key is the family ({@link AlvoFamiliaLi}).
  */
 export interface AlvoLi {
   readonly contaId: string;
   readonly recurso: number;
+}
+
+/** A listing family: the conta and the ERP id of its main product. */
+export interface AlvoFamiliaLi {
+  readonly contaId: string;
+  readonly familia: string;
 }
 
 export type MotivoDryRunLi = 'valvula' | 'sem-canario' | 'fora-do-canario' | 'alvo-invalido';
@@ -175,6 +187,8 @@ export type DecisaoAlvoLi =
 const CONTA_DO_CANARIO = /^[A-Za-z0-9_-]{1,128}$/;
 /** One canary entry, whole: `<conta>:<n>`, `n` with no leading zero and at most 16 digits. */
 const ENTRADA_DO_CANARIO = /^[A-Za-z0-9_-]{1,128}:([1-9][0-9]{0,15})$/;
+/** One entry of the `anuncio` list, whole, and the only form {@link chaveDaFamiliaLi} builds. */
+const ENTRADA_DE_FAMILIA = /^[A-Za-z0-9_-]{1,128}:erp:[A-Za-z0-9_.-]{1,256}$/;
 
 /** Whether `entrada` is exactly a canonical key — the only form a lookup can ever match. */
 function ehEntradaDoCanario(entrada: string): boolean {
@@ -194,14 +208,14 @@ function lerModo(valor: string | undefined): { modo: ModoLi; reconhecido: boolea
   return { modo: MODO_LI.off, reconhecido: ehAusenteOuOff(valor) };
 }
 
-function lerCanario(valor: string | undefined): CanarioLi {
+function lerCanario(valor: string | undefined, ehEntrada: (entrada: string) => boolean): CanarioLi {
   if (valor === undefined || valor === '') return { tipo: 'nenhum' };
   if (valor === CANARIO_TODOS) return { tipo: 'todos' };
   const entradas = valor.split(',');
   const chaves = new Set<string>();
   const malformadas: number[] = [];
   entradas.forEach((entrada, i) => {
-    if (ehEntradaDoCanario(entrada)) chaves.add(entrada);
+    if (ehEntrada(entrada)) chaves.add(entrada);
     else malformadas.push(i + 1);
   });
   return { tipo: 'lista', chaves, entradas: entradas.length, malformadas };
@@ -215,11 +229,15 @@ function lerCanario(valor: string | undefined): CanarioLi {
 export function lerValvula(fluxo: FluxoLi, ambiente: AmbienteLi): ValvulaLi {
   const nomes = NOMES_DO_FLUXO[fluxo];
   const { modo, reconhecido } = lerModo(ambiente[nomes.modo]);
+  const ehEntrada =
+    fluxo === FLUXO_LI.anuncio
+      ? (entrada: string) => ENTRADA_DE_FAMILIA.test(entrada)
+      : ehEntradaDoCanario;
   return {
     fluxo,
     modo,
     modoReconhecido: reconhecido,
-    canario: nomes.canario === null ? null : lerCanario(ambiente[nomes.canario]),
+    canario: nomes.canario === null ? null : lerCanario(ambiente[nomes.canario], ehEntrada),
   };
 }
 
@@ -230,12 +248,38 @@ export function chaveDoAlvo(a: AlvoLi): string | null {
   return `${a.contaId}:${String(a.recurso)}`;
 }
 
+/** The canonical key of a listing family, or `null` unless both parts are valid. */
+export function chaveDaFamiliaLi(a: AlvoFamiliaLi): string | null {
+  const chave = `${a.contaId}:erp:${a.familia}`;
+  return ENTRADA_DE_FAMILIA.test(chave) ? chave : null;
+}
+
 /**
  * What one target gets. Pure. The canary list is consulted only under `on`;
  * under `on`, a target whose key is invalid dry-runs (`alvo-invalido`) even
  * with `*`, so a conta id outside the grammar can never be written by accident.
  */
 export function decidirAlvo(v: ValvulaLi, a: AlvoLi): DecisaoAlvoLi {
+  return decidirChave(v, chaveDoAlvo(a));
+}
+
+/** {@link decidirAlvo} for a listing family: the `anuncio` valve only, anything else is a `TypeError`. */
+export function decidirFamiliaLi(v: ValvulaLi, a: AlvoFamiliaLi): DecisaoAlvoLi {
+  if (v.fluxo !== FLUXO_LI.anuncio) {
+    throw new TypeError('valvulas: só o fluxo de anúncio decide por família');
+  }
+  return decidirChave(v, chaveDaFamiliaLi(a));
+}
+
+/**
+ * Whether a flow writes to EVERY target: mode `on` and the list exactly `*`. Pure. A create asks it
+ * of price and stock: a new product outside either list would stay without a price or without stock.
+ */
+export function fluxoAbertoATodosLi(v: ValvulaLi): boolean {
+  return v.modo === MODO_LI.on && v.canario?.tipo === 'todos';
+}
+
+function decidirChave(v: ValvulaLi, chave: string | null): DecisaoAlvoLi {
   switch (v.modo) {
     case MODO_LI.off:
       return { modo: MODO_LI.off };
@@ -244,7 +288,6 @@ export function decidirAlvo(v: ValvulaLi, a: AlvoLi): DecisaoAlvoLi {
     case MODO_LI.on:
       break;
   }
-  const chave = chaveDoAlvo(a);
   if (chave === null) return { modo: MODO_LI.dryRun, motivo: 'alvo-invalido' };
   const canario = v.canario;
   if (canario === null) return { modo: MODO_LI.dryRun, motivo: 'sem-canario' };
@@ -264,7 +307,7 @@ export function decidirAlvo(v: ValvulaLi, a: AlvoLi): DecisaoAlvoLi {
  * Whether a flow's valve is live for SOME target of `contaId` — for a decision about the conta as a
  * whole, which has no single target (the daily stock reconcile's per-conta avisos). Pure. Only
  * under `on`: the canary `*`, or a list holding at least one well-formed entry of exactly this
- * conta (`<contaId>:<n>`, the conta part compared whole — `C1` is not `C10`). A conta id outside
+ * conta (the part before the first `:`, compared whole — `C1` is not `C10`). A conta id outside
  * the canary's grammar is never live, as {@link decidirAlvo} answers for its targets.
  */
 export function valvulaLigadaParaContaLi(v: ValvulaLi, contaId: string): boolean {
@@ -277,7 +320,7 @@ export function valvulaLigadaParaContaLi(v: ValvulaLi, contaId: string): boolean
       return true;
     case 'lista':
       for (const chave of v.canario.chaves) {
-        if (chave.slice(0, chave.lastIndexOf(':')) === contaId) return true;
+        if (chave.slice(0, chave.indexOf(':')) === contaId) return true;
       }
       return false;
   }
