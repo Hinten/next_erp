@@ -31,6 +31,7 @@ import { useServerTruthSeed, useUnsavedChangesGuard } from '@delfrance/ui';
 import { nfeCollection } from '@/lib/data/nfeCollection';
 import { usePermission } from '@/lib/auth';
 import { useAuth } from '@/lib/auth/useAuth';
+import { linhasSemProdutoAmazon } from '@/lib/amazon/vinculo';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
   CheckoutTab,
@@ -366,6 +367,14 @@ export function PedidoForm({
   const initial = useMemo(
     () => buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef),
     [defaultValues, pedidoId, ehSaida, usuarioRef],
+  );
+
+  // From the LIVE stored pedido, not the form: the link route acts on the stored
+  // line, and a watch here would re-render the whole form on every keystroke.
+  const itensSalvos = defaultValues?.itens;
+  const linhasAmazon = useMemo(
+    () => linhasSemProdutoAmazon(flattenItens(itensSalvos ?? {})),
+    [itensSalvos],
   );
 
   // Direction is immutable (enforced by the page model via `ehSaidaOriginal`),
@@ -782,6 +791,7 @@ export function PedidoForm({
               disabled={dadosGeraisDisabled}
               observacoesDisabled={disabled}
               podeVincularItemTikTok={podeVincularItemTikTok}
+              pedidoId={pedidoId}
             />
           </Tabs.Panel>
 
@@ -878,6 +888,7 @@ export function PedidoForm({
                       ? idFromRef(defaultValues.integracaoPedidoOuterRef)
                       : null
                   }
+                  linhasSemProdutoAmazon={linhasAmazon}
                 />
               )}
             </Tabs.Panel>

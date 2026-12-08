@@ -7,7 +7,7 @@
  * button is disabled), and `() => user.getIdToken()` so a refreshed ID token
  * propagates.
  *
- * Nine calls, one per route (`apps/amazon/app/api/marketplace/amazon/…`):
+ * Eleven calls, one per route (`apps/amazon/app/api/marketplace/amazon/…`):
  *
  * | call | route | answer | deadline |
  * | --- | --- | --- | --- |
@@ -20,15 +20,17 @@
  * | `statusAtualizacaoPrecos(…)` | `GET …/atualizar-precos/status` (step 13) | `resumoExecucaoPrecoAmazonSchema`, or `null` | {@link PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS} |
  * | `cancelarAtualizacaoPrecos(…)` | `POST …/atualizar-precos/cancelar` (step 13) | `respostaCancelamentoExecucaoPrecoAmazonSchema` | {@link PRAZO_STATUS_CANCELAMENTO_PRECO_AMAZON_MS} |
  * | `enviarNfe(…)` | `POST …/enviar-nfe` (step 14) | `respostaEnvioNfeAmazonSchema` (a 202) | {@link PRAZO_REENVIO_NFE_AMAZON_MS}`.longo` |
+ * | `vincularSku(…)` | `POST …/vincular` (step 9) | `respostaVinculoAmazonSchema` | {@link PRAZO_VINCULO_AMAZON_MS} |
+ * | `vincularItemPedido(…)` | `POST …/vincular-pedido` (step 9) | `respostaVinculoAmazonSchema` | {@link PRAZO_VINCULO_AMAZON_MS} |
  *
  * Every JSON answer — the 2xx bodies AND the error envelopes — is read against
  * the ONE shared contract in `@delfrance/schemas` (`contaAmazon.ts`,
- * `estoqueAmazon.ts`, `precoAmazon.ts`), the modules the routes build their
- * answers with, through `lerRespostaJson`. Nothing here is cast: a proxy's HTML
- * page on a 2xx is an {@link AmazonRespostaInvalidaError}, never a truthy
- * object whose `connected` reads `undefined`. The label's 200 is BYTES, which no
- * schema reaches, so `etiqueta` checks what can still go wrong by hand (its own
- * docblock).
+ * `estoqueAmazon.ts`, `precoAmazon.ts`, `vinculoAmazon.ts`), the modules the
+ * routes build their answers with, through `lerRespostaJson`. Nothing here is
+ * cast: a proxy's HTML page on a 2xx is an {@link AmazonRespostaInvalidaError},
+ * never a truthy object whose `connected` reads `undefined`. The label's 200 is
+ * BYTES, which no schema reaches, so `etiqueta` checks what can still go wrong
+ * by hand (its own docblock).
  *
  * The conta calls carry no body: the conta id is the only input, percent-encoded
  * as the one path segment. Starting a consent is a POST because minting the
@@ -37,8 +39,10 @@
  * `{ integracaoId, produtoIds }`, the price push exactly
  * `{ integracaoId, produtoIds, baixarPreco }`, the run's start exactly
  * `{ integracaoId, baixarPreco, confirmarReducaoEmMassa }`, its cancel
- * exactly `{ integracaoId }` and the NF-e re-drive exactly `{ pedidoId }`
- * (never the route's optional `nfeId`: the route picks the note), each built
+ * exactly `{ integracaoId }`, the NF-e re-drive exactly `{ pedidoId }`
+ * (never the route's optional `nfeId`: the route picks the note) and the two
+ * links exactly `{ integracaoId, sku, produtoId, confirmarPacote }` and
+ * `{ pedidoId, orderItemId, produtoId, confirmarPacote }`, each built
  * field by field (every one of those routes' bodies is strict, so a stray key
  * would be a 400). The run's status carries the conta id as its ONE query
  * parameter, percent-encoded (that query is strict too).
@@ -86,6 +90,16 @@
  * error envelope is `erroEnvioNfeAmazonSchema` (the conta envelope plus the
  * 409's `motivo`), whose codes have their own copy in `erros.ts`.
  *
+ * ## The listing links
+ *
+ * `vincularSku` (the conta screen) and `vincularItemPedido` (an order line with
+ * no produto) link ONE seller SKU to the produto the operator picked; the second
+ * takes no SKU, since the route reads it from the stored line. The SKU travels
+ * as typed: no trim, no case fold. `confirmarPacote` is ALWAYS sent, `true` only
+ * when the caller said exactly that. Their error envelope is
+ * `erroVinculoAmazonSchema` (the conta envelope plus `motivo` and, when another
+ * produto already holds the SKU, its `produtoId`), with its copy in `erros.ts`.
+ *
  * ## Fail closed: an `https:` page never sends to an `http:` backend
  *
  * Every channel client falls back to its `localhost` port when its
@@ -104,7 +118,9 @@
  * every SKU again, a second run start would re-kick or attach to the run
  * the first may already have claimed, and a second NF-e re-drive inside
  * Amazon's read-after-write lag most likely submits the note again (which is
- * why that call gets a `longo` budget): exactly ONE `fetch` per call.
+ * why that call gets a `longo` budget). The two links ARE idempotent, and are
+ * still never repeated here: the operator repeats them, told that it is safe.
+ * Exactly ONE `fetch` per call.
  */
 import { useMemo } from 'react';
 import type { z } from 'zod';
@@ -116,6 +132,7 @@ import {
   type RespostaEnvioNfeAmazon,
   type RespostaInicioExecucaoPrecoAmazon,
   type RespostaInicioOAuthAmazon,
+  type RespostaVinculoAmazon,
   type ResumoExecucaoPrecoAmazon,
   type StatusContaAmazon,
   envioEstoqueManualAmazonSchema,
@@ -124,10 +141,12 @@ import {
   erroEnvioNfeAmazonSchema,
   erroEtiquetaAmazonSchema,
   erroPrecoAmazonSchema,
+  erroVinculoAmazonSchema,
   respostaCancelamentoExecucaoPrecoAmazonSchema,
   respostaEnvioNfeAmazonSchema,
   respostaInicioExecucaoPrecoAmazonSchema,
   respostaInicioOAuthAmazonSchema,
+  respostaVinculoAmazonSchema,
   resumoExecucaoPrecoAmazonSchema,
   statusContaAmazonSchema,
 } from '@delfrance/schemas';
@@ -143,6 +162,7 @@ import {
   mensagemHttpAmazon,
   mensagemHttpEnvioNfeAmazon,
   mensagemHttpEtiquetaAmazon,
+  mensagemHttpVinculoAmazon,
 } from './erros';
 
 /** The local dev port of `apps/amazon` (`apps/amazon/package.json`). */
@@ -239,6 +259,51 @@ export const ENVIO_NFE_AMAZON_PATH = '/api/marketplace/amazon/enviar-nfe';
  */
 export const PRAZO_REENVIO_NFE_AMAZON_MS = { longo: 360_000 } as const;
 
+/** The conta screen's link route (step 9), under the same proxy matcher. */
+export const VINCULO_SKU_AMAZON_PATH = '/api/marketplace/amazon/vincular';
+
+/** The order line's link route (step 9): pedido-scoped by its BODY. */
+export const VINCULO_ITEM_PEDIDO_AMAZON_PATH = '/api/marketplace/amazon/vincular-pedido';
+
+/**
+ * How long a link may take, in ms, from the moment the ID token is in hand. The
+ * route reads the live listing inside the request, 140 s at Amazon in the worst
+ * case; the rest covers its Firestore and Cloud Tasks calls, a cold start and
+ * the CORS preflight.
+ *
+ * A SCALAR, not a `longo` tier: a timeout leaves the outcome unknown, but
+ * repeating the call is safe (the link sits at a deterministic id).
+ */
+export const PRAZO_VINCULO_AMAZON_MS = 180_000;
+
+/** What `vincularSku` sends, and how it can be cancelled. */
+export interface PedidoVinculoSkuAmazon {
+  /** The Amazon conta (an `integracao` document id). */
+  readonly integracaoId: string;
+  /** The seller SKU, its EXACT bytes (`skuVinculoAmazonSchema` is the field's rule). */
+  readonly sku: string;
+  /** The produto the operator picked. */
+  readonly produtoId: string;
+  /** `true` only on the second request, after an `AMAZON_VINCULO_CONFIRMAR_PACOTE` answer. */
+  readonly confirmarPacote?: boolean;
+  /** The caller's cancel. */
+  readonly signal?: AbortSignal;
+}
+
+/** What `vincularItemPedido` sends, and how it can be cancelled. No SKU: the stored line has it. */
+export interface PedidoVinculoItemPedidoAmazon {
+  /** The ERP pedido DOCUMENT id, never the Amazon order number. */
+  readonly pedidoId: string;
+  /** The line's Amazon `orderItemId` (its stored `mktplaceId`). */
+  readonly orderItemId: string;
+  /** The produto the operator picked. */
+  readonly produtoId: string;
+  /** As {@link PedidoVinculoSkuAmazon.confirmarPacote}. */
+  readonly confirmarPacote?: boolean;
+  /** The caller's cancel. */
+  readonly signal?: AbortSignal;
+}
+
 /** What `enviarNfe` sends, and how it can be cancelled. */
 export interface PedidoEnvioNfeAmazon {
   /** The ERP pedido DOCUMENT id (the id in the pedido page's URL), never the Amazon order number. */
@@ -316,7 +381,7 @@ export interface EtiquetaAmazon {
 /**
  * The slice of the backend this app calls — `ConnectionPanel`'s
  * `OAuthContaClient`, plus the label, the manual stock and price pushes, the
- * conta's price run and the NF-e re-drive.
+ * conta's price run, the NF-e re-drive and the two listing links.
  */
 export interface AmazonClient {
   /** The conta's connection status (`PERM.integracao.read`). Never a token or a seller id. */
@@ -404,6 +469,26 @@ export interface AmazonClient {
    * the re-drive's own status sentence.
    */
   enviarNfe(pedido: PedidoEnvioNfeAmazon): Promise<RespostaEnvioNfeAmazon>;
+  /**
+   * Link ONE seller SKU of a conta to a produto
+   * (`PERM.produto.write | PERM.integracao.write`, both). The answer's
+   * `produtoId` is the sellable unit that holds the link, which may not be the
+   * produto picked; `reimportacao` is `null`. Sends exactly
+   * `{ integracaoId, sku, produtoId, confirmarPacote }`, the flag always.
+   * Idempotent on the route (a repeat answers `existente`), and still ONE
+   * `fetch`. Bounded by {@link PRAZO_VINCULO_AMAZON_MS}; a timeout and an abort
+   * as {@link AmazonClient.enviarNfe}'s. A non-2xx is an
+   * {@link AmazonBackendError} carrying the envelope's `motivo` and `produtoId`.
+   */
+  vincularSku(pedido: PedidoVinculoSkuAmazon): Promise<RespostaVinculoAmazon>;
+  /**
+   * Link the stored SKU of an order line that has no produto, then queue the
+   * order's re-import (`PERM.produto.write | PERM.pedido.write`, both); the
+   * answer's `reimportacao` says what became of it. Sends exactly
+   * `{ pedidoId, orderItemId, produtoId, confirmarPacote }`, the flag always.
+   * Everything else as {@link AmazonClient.vincularSku}.
+   */
+  vincularItemPedido(pedido: PedidoVinculoItemPedidoAmazon): Promise<RespostaVinculoAmazon>;
 }
 
 function logarCorpoNaoJson(path: string, status: number, corpo: string): void {
@@ -603,6 +688,30 @@ function erroHttpEnvioNfe(status: number, texto: string): AmazonBackendError {
     logarCorpoNaoJson(ENVIO_NFE_AMAZON_PATH, status, corpoParaLog(leitura.texto));
   }
   return new AmazonBackendError(mensagemHttpEnvioNfeAmazon(status), status, null);
+}
+
+/**
+ * A non-2xx body of a LINK route, read as ITS envelope
+ * (`erroVinculoAmazonSchema`): the conta routes' envelope plus `motivo` and
+ * `produtoId`, which `erroContaAmazonSchema` would strip. A body that is not the
+ * envelope gets the link's own status sentence.
+ */
+function erroHttpVinculo(path: string, status: number, texto: string): AmazonBackendError {
+  const leitura = lerRespostaJson(texto, erroVinculoAmazonSchema);
+  if (leitura.ok) {
+    const env = leitura.data;
+    return new AmazonBackendError(
+      env.error,
+      status,
+      env.code,
+      env.issues ?? [],
+      env.motivo ?? null,
+      null,
+      env.produtoId ?? null,
+    );
+  }
+  if (leitura.motivo === 'nao-json') logarCorpoNaoJson(path, status, corpoParaLog(leitura.texto));
+  return new AmazonBackendError(mensagemHttpVinculoAmazon(status), status, null);
 }
 
 /** A `Content-Type`'s MIME essence — lower-cased, parameters dropped. */
@@ -842,9 +951,9 @@ export function criarClienteAmazon(
   }
 
   /**
-   * One BOUNDED round trip (the manual pushes, the price run and the NF-e
-   * re-drive): ONE `fetch`, never repeated, and its body read as text through
-   * the same interruption.
+   * One BOUNDED round trip (the manual pushes, the price run, the NF-e re-drive
+   * and the links): ONE `fetch`, never repeated, and its body read as text
+   * through the same interruption.
    * A JSON POST sends `{ Authorization, Content-Type }` and the body; a GET
    * sends `{ Authorization, Accept }` and none.
    *
@@ -980,6 +1089,22 @@ export function criarClienteAmazon(
     return lerCorpoJson(path, status, texto, respostaEnvioNfeAmazonSchema);
   }
 
+  /** One link: a BOUNDED POST whose refusals {@link erroHttpVinculo} reads. */
+  async function vincular(
+    path: string,
+    corpo: Readonly<Record<string, unknown>>,
+    sinal: AbortSignal | undefined,
+  ): Promise<RespostaVinculoAmazon> {
+    const { status, ok, texto } = await chamarComPrazo(
+      path,
+      { method: 'POST', corpo },
+      PRAZO_VINCULO_AMAZON_MS,
+      sinal,
+    );
+    if (!ok) throw erroHttpVinculo(path, status, texto);
+    return lerCorpoJson(path, status, texto, respostaVinculoAmazonSchema);
+  }
+
   const caminhoDaConta = (contaId: string) => `${CONTA_PATH}/${encodeURIComponent(contaId)}`;
 
   return {
@@ -1028,6 +1153,18 @@ export function criarClienteAmazon(
         signal,
       ),
     enviarNfe,
+    vincularSku: ({ integracaoId, sku, produtoId, confirmarPacote, signal }) =>
+      vincular(
+        VINCULO_SKU_AMAZON_PATH,
+        { integracaoId, sku, produtoId, confirmarPacote: confirmarPacote === true },
+        signal,
+      ),
+    vincularItemPedido: ({ pedidoId, orderItemId, produtoId, confirmarPacote, signal }) =>
+      vincular(
+        VINCULO_ITEM_PEDIDO_AMAZON_PATH,
+        { pedidoId, orderItemId, produtoId, confirmarPacote: confirmarPacote === true },
+        signal,
+      ),
   };
 }
 

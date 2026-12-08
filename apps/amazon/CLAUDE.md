@@ -56,7 +56,7 @@ action, needs this backend deployed first); the manual stock push's `CODIGO_ERRO
 `STATUS_DO_CODIGO_PRECO_AMAZON`); and the link routes' `CODIGO_ERRO_VINCULO_AMAZON`
 (`packages/schemas/src/vinculoAmazon.ts`, whose test pins the six apart; one status each,
 `vinculos/vinculoManual.ts`'s `STATUS_DO_CODIGO`; `motivo` and `produtoId` plain strings, as
-the label route's; no `apps/web` caller yet). The stock and price sets' callers:
+the label route's; callers: `VinculoSkuAmazon`, `VincularItemAmazon`). The stock and price sets':
 `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the price run's
 `AtualizacaoPrecosAmazon`.
 

@@ -21,6 +21,7 @@ import { Controller, useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { getDoc, type Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import {
+  INTEGRACAO_TIPO,
   type Pedido,
   type Produto,
   estoqueDisponivel,
@@ -41,12 +42,14 @@ import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
+import { linhaSemProdutoAmazon } from '@/lib/amazon/vinculo';
 import type { PedidoFormState } from '../types';
 import { makeRowId } from '../flattenItens';
 import { lerProdutoUmaVez, precoFromProduto } from '../precoLookup';
 import { ProdutoThumbnail } from '@/components/ProdutoThumbnail';
 import { ProdutoVariacaoLabel } from '../ProdutoVariacaoLabel';
 import { VendedorField } from '../VendedorField';
+import { VincularItemAmazon } from '../VincularItemAmazon';
 import { useEstoqueDisponivel } from '../useEstoqueDisponivel';
 import { DecimalInput } from '@delfrance/ui';
 
@@ -66,6 +69,8 @@ export interface PrincipalTabProps {
    */
   observacoesDisabled?: boolean;
   podeVincularItemTikTok?: boolean;
+  /** Absent in create mode: an unsaved line has nothing to link. */
+  pedidoId?: string;
 }
 
 export function PrincipalTab({
@@ -74,6 +79,7 @@ export function PrincipalTab({
   disabled,
   observacoesDisabled,
   podeVincularItemTikTok,
+  pedidoId,
 }: PrincipalTabProps) {
   const ehSaida = form.watch('ehSaida') ?? true;
   // ⚠️ Read from the FORM, not from `useAuth`. This line used to render the
@@ -97,6 +103,7 @@ export function PrincipalTab({
     [db, integracaoRef],
   );
   const { data: integracaoDoc } = useDocSnapshot(integracaoRefTyped);
+  const ehAmazon = integracaoDoc?.data.tipo === INTEGRACAO_TIPO.amazon;
   const depositoId = useMemo(
     () => dereferenceOuterRef(db, integracaoDoc?.data.depositoOuterRef)?.id ?? null,
     [db, integracaoDoc],
@@ -338,6 +345,8 @@ export function PrincipalTab({
                 podeVincularItemTikTok={podeVincularItemTikTok}
                 listaId={listaId}
                 depositoId={depositoId}
+                pedidoId={pedidoId}
+                ehAmazon={ehAmazon}
               />
             ))}
           </Table.Tbody>
@@ -385,6 +394,8 @@ function ItemRow({
   podeVincularItemTikTok,
   listaId,
   depositoId,
+  pedidoId,
+  ehAmazon,
 }: {
   index: number;
   form: UseFormReturn<PedidoFormState, unknown, Pedido>;
@@ -394,6 +405,9 @@ function ItemRow({
   listaId: string | null;
   /** Pedido's integração depósito (kit-aware badge); null → all-depósito sum. */
   depositoId: string | null;
+  pedidoId?: string;
+  /** The pedido's integração is an Amazon conta. */
+  ehAmazon: boolean;
 }) {
   const item = form.watch(`_itensFlat.${index}`);
   // Watch produtoUid as its own primitive so the docRef memo dep is a string
@@ -439,6 +453,7 @@ function ItemRow({
   // The live produto wins, but a line whose produto is gone still knows its own
   // SKU. Reading `produto?.sku` alone printed "Sem SKU" over a stored one.
   const skuDoItem = produto?.sku ?? item?.sku ?? null;
+  const linhaAmazon = ehAmazon && item && !marked ? linhaSemProdutoAmazon(item) : null;
 
   // `id: produtoUid` immediately (own-badge starts before the doc lands); kit
   // fields fill in from the produto doc, so kits become kit-aware a beat later.
@@ -675,6 +690,16 @@ function ItemRow({
                   .filter(Boolean)
                   .join(' · ')}
               </Text>
+            )}
+            {/* ⚠️ NOT gated on `disabled`: it acts on the channel's link, and an
+                approved pedido, whose items are locked, is where it is needed. */}
+            {pedidoId && linhaAmazon && (
+              <VincularItemAmazon
+                pedidoId={pedidoId}
+                orderItemId={linhaAmazon.mktplaceId}
+                sku={linhaAmazon.sku}
+                db={db}
+              />
             )}
             <ProdutoPicker
               db={db}

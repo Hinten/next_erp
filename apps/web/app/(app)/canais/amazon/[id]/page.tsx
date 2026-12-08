@@ -14,6 +14,7 @@ import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosC
 import { amazonExcludedFields, amazonFields } from '../_components/amazonFieldOverrides';
 import { AtualizacaoPrecosAmazon } from '../_components/AtualizacaoPrecosAmazon';
 import { ContaAmazonPanel } from '../_components/ContaAmazonPanel';
+import { VinculoSkuAmazon } from '../_components/VinculoSkuAmazon';
 
 export default function ContaAmazonPage() {
   const params = useParams<{ id: string }>();
@@ -53,6 +54,8 @@ export default function ContaAmazonPage() {
           own produto prices. Gated by its own permission check. `key` as above, but
           PREFIXED: two siblings under one parent must never share a key. */}
       <AtualizacaoPrecosAmazon key={`precos-${params.id}`} integracaoId={params.id} />
+
+      <VinculoSkuAmazon key={`vinculo-${params.id}`} integracaoId={params.id} />
 
       <IntegracaoObjectView
         schema={integracaoSchema}
