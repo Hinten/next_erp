@@ -18,7 +18,8 @@ import type { Campo } from './campos';
  *    pointer (the `deposito-outer-ref` discipline).
  *
  * ---- The forms `normalizavel` recognises (`forma`):
- *  - `bare` — `<col>/<id>` (Flutter `pathNoDocuments`, #955);
+ *  - `bare` — `<col>/<id>` (expected from reading the code, #955; none was found
+ *    on the production copy — see the runbook);
  *  - `documents` — `documents/<col>/<id>`: the canonical form of a REF field,
  *    and a path to fold on an ID field;
  *  - `barra-inicial` — `/documents/<col>/<id>` or `/<col>/<id>` (what the
@@ -54,6 +55,8 @@ export type Motivo =
   | 'colecao-inesperada'
   /** ID field: `.` / `..`, which Firestore reserves. */
   | 'id-invalido'
+  /** `a.b` where `a` holds something, but not a map. */
+  | 'pai-nao-mapa'
   /** The holder of an `a[]` path is not an array. */
   | 'nao-lista'
   /** An element of an `a[].b` array is not a map. */
@@ -152,12 +155,13 @@ export function lerCaminho(caminho: string): CaminhoLido {
 }
 
 /**
- * The fields one walk fetches (`select(...)`): each plain path whole, each
- * array path up to its `[]` — an array is read and written whole. Deduplicated,
- * in table order.
+ * The fields one walk fetches (`select(...)`): the TOP-LEVEL field of each path,
+ * deduplicated, in table order. Never `a.b` alone: where `a` is not a map,
+ * Firestore returns nothing for `a.b`, and a wrong-shaped parent would read as
+ * absent instead of `pai-nao-mapa`.
  */
 export function camposLidos(campos: readonly Campo[]): string[] {
-  return [...new Set(campos.map((c) => lerCaminho(c.caminho).ate.join('.')))];
+  return [...new Set(campos.map((c) => lerCaminho(c.caminho).ate[0] ?? ''))];
 }
 
 function ehMapa(v: unknown): v is Record<string, unknown> {
@@ -166,13 +170,18 @@ function ehMapa(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function ler(raiz: unknown, segs: readonly string[]): unknown {
+/**
+ * The value at `segs`. A null or missing parent makes it absent; any other
+ * parent that is not a map is returned itself, flagged `paiErrado`.
+ */
+function ler(raiz: unknown, segs: readonly string[]): { valor: unknown; paiErrado: boolean } {
   let atual = raiz;
   for (const s of segs) {
-    if (!ehMapa(atual)) return undefined;
+    if (atual === undefined || atual === null) return { valor: undefined, paiErrado: false };
+    if (!ehMapa(atual)) return { valor: atual, paiErrado: true };
     atual = atual[s];
   }
-  return atual;
+  return { valor: atual, paiErrado: false };
 }
 
 /** Copy-on-write set: every map on the path is cloned, every sibling kept as is. */
@@ -230,8 +239,8 @@ export function planejarDocumento(
       porLista.set(chave, [...(porLista.get(chave) ?? []), { campo, depois }]);
       continue;
     }
-    const valor = ler(data, ate);
-    const veredito = classificarRef(valor, campo);
+    const { valor, paiErrado } = ler(data, ate);
+    const veredito = paiErrado ? desconhecido('pai-nao-mapa') : classificarRef(valor, campo);
     observacoes.push({ campo: campo.caminho, indice: null, valor, veredito });
     if (veredito.tipo === 'normalizavel' && !bloqueados.has(campo.caminho)) {
       patch[campo.caminho] = veredito.para;
@@ -239,10 +248,13 @@ export function planejarDocumento(
   }
 
   for (const [chave, membros] of porLista) {
-    const lista = ler(data, chave.split('.'));
-    if (lista === undefined || lista === null || !Array.isArray(lista)) {
-      const veredito: Veredito =
-        lista === undefined || lista === null ? { tipo: 'ausente' } : desconhecido('nao-lista');
+    const { valor: lista, paiErrado } = ler(data, chave.split('.'));
+    if (paiErrado || !Array.isArray(lista)) {
+      const veredito: Veredito = paiErrado
+        ? desconhecido('pai-nao-mapa')
+        : lista === undefined || lista === null
+          ? { tipo: 'ausente' }
+          : desconhecido('nao-lista');
       for (const { campo } of membros) {
         observacoes.push({ campo: campo.caminho, indice: null, valor: lista, veredito });
       }
@@ -258,8 +270,8 @@ export function planejarDocumento(
           observacoes.push({ campo: campo.caminho, indice, valor: elemento, veredito });
           continue;
         }
-        const valor = depois.length === 0 ? elemento : ler(elemento, depois);
-        const veredito = classificarRef(valor, campo);
+        const { valor, paiErrado: erradoDentro } = ler(elemento, depois);
+        const veredito = erradoDentro ? desconhecido('pai-nao-mapa') : classificarRef(valor, campo);
         observacoes.push({ campo: campo.caminho, indice, valor, veredito });
         if (veredito.tipo !== 'normalizavel' || bloqueados.has(campo.caminho)) continue;
         const atual = nova[indice];

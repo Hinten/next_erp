@@ -336,6 +336,145 @@
       "collection": "mensagem",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-12-outer-ref-formato", "collection": "regras", "scope": "COLLECTION_GROUP" }
+    { "script": "2026-12-outer-ref-formato", "collection": "regras", "scope": "COLLECTION_GROUP" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "mensagem",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoEstadoPedido",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "checkout",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "clientes", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "orderML",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "arquivos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "variacaoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "chat", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "incidentes",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "prodAmazon",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "produtoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "variashopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "produtolojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "produtoMagalu2",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "imposto",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "categorialojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "linkPgtoMercadoPago",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "int_frete",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "regras",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "pagamento",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "filiais",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "cce", "scope": "COLLECTION_GROUP" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "categorias", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "integracao", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "tabMedi", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "balanco", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "questionsML", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "metodo_pgto", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "user", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "estoques",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "enderecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoEstoque",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoDePrecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoDeCusto",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "nfev4", "scope": "COLLECTION_GROUP" }
   ]
 }
