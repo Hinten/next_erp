@@ -404,6 +404,34 @@ describe('vinculoPublicadoLi: may a publish create this produto?', () => {
     },
   );
 
+  it('an id past a safe integer, or an unreadable one in the trash, is unreadable', () => {
+    expect(ler(link(2 ** 53))).toEqual({ tipo: 'id-ilegivel' });
+    expect(ler(link(1001), link('1002', { removido: true }))).toEqual({ tipo: 'id-ilegivel' });
+  });
+
+  it('two ids are sorted as numbers', () => {
+    expect(ler(link(1000), link(999))).toEqual({ tipo: 'dois-ids', ids: [999, 1000] });
+  });
+
+  it('only a stored `true` is the trash, and the trashed copy of a live id still names a parent', () => {
+    expect(ler(link(1001, { removido: 'false' }))).toEqual(vinculado(1001));
+    expect(ler(link(1001), link(1001, { removido: true, paiProdutoIntegradaId: 7 }))).toEqual(
+      vinculado(1001, false, ['7']),
+    );
+  });
+
+  it.each([undefined, null, 'conta-1', 'documents/integracao', { id: 'conta-1' }])(
+    'NEAR-MISS: a store id under the conta ref %j may be ours: never "new"',
+    (contaLojaIntegrada) => {
+      const solto = link(1000, { contaLojaIntegrada });
+      expect(ler(solto)).toEqual({ tipo: 'id-ilegivel' });
+      expect(ler(link(null), solto)).toEqual({ tipo: 'id-ilegivel' });
+      // A link of this conta answers by itself, and a draft has no id to lose.
+      expect(ler(solto, link(1001))).toEqual(vinculado(1001));
+      expect(ler(link(null, { contaLojaIntegrada }))).toEqual({ tipo: 'novo' });
+    },
+  );
+
   it('the parents its documents name: a number and its text are one, null and absent are none', () => {
     expect(
       ler(

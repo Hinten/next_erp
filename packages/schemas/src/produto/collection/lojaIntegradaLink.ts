@@ -238,6 +238,8 @@ export type VinculoPublicadoLi =
  *
  *  - a document without an `id` (null or absent) is a draft and says nothing;
  *  - an `id` that is not a positive safe-integer NUMBER ⇒ `id-ilegivel`, whatever else is there;
+ *  - an `id` under a conta ref that does not read may be this conta's: alone ⇒ `id-ilegivel`, never
+ *    `novo`; beside a link of this conta it says nothing;
  *  - the documents outside the trash decide the id, or the ones in it when there is no other.
  *
  * Equal (one link): two documents with 1001; 1001 beside another id in the trash.
@@ -246,11 +248,14 @@ export type VinculoPublicadoLi =
  */
 export function vinculoPublicadoLi(contaId: string, links: readonly unknown[]): VinculoPublicadoLi {
   const comId: { readonly id: number; readonly removido: boolean; readonly pai: unknown }[] = [];
+  let contaIlegivel = false;
   for (const link of links) {
-    if (!ehObjeto(link) || contaIdFromRef(proprio(link, 'contaLojaIntegrada')) !== contaId)
-      continue;
+    if (!ehObjeto(link)) continue;
     const id = proprio(link, 'id');
     if (id === null || id === undefined) continue;
+    const conta = contaIdFromRef(proprio(link, 'contaLojaIntegrada'));
+    if (conta === null) contaIlegivel = true;
+    if (conta !== contaId) continue;
     if (typeof id !== 'number' || inteiroPositivoCanonicoLi(id) === null) {
       return { tipo: 'id-ilegivel' };
     }
@@ -261,7 +266,7 @@ export function vinculoPublicadoLi(contaId: string, links: readonly unknown[]): 
   const removido = foraDaLixeira.length === 0;
   const ids = [...new Set((removido ? comId : foraDaLixeira).map((l) => l.id))];
   const [idLi] = ids;
-  if (idLi === undefined) return { tipo: 'novo' };
+  if (idLi === undefined) return { tipo: contaIlegivel ? 'id-ilegivel' : 'novo' };
   if (ids.length > 1) return { tipo: 'dois-ids', ids: ids.sort((a, b) => a - b) };
   const pais = new Set<string>();
   for (const l of comId) {
