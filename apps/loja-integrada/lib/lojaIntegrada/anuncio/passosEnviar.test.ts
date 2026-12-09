@@ -24,16 +24,20 @@ import {
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { MODO_LI } from '../core/valvulas';
 import { categoriaLi, marcaLi } from '../testing/catalogoLi';
-import { type DocData, asDb } from '../testing/fakeDb';
-import { AGORA_MS } from '../testing/fixtures';
+import { type DocData, asDb, grpc } from '../testing/fakeDb';
+import { AGORA_MS, caminhoCredencial } from '../testing/fixtures';
 import {
+  type GravacaoProdutoLi,
   ID_FILHO_ANUNCIO_LI,
   ID_PAI_ANUNCIO_LI,
+  gravarProdutoApagandoLi,
+  gravarProdutoInteiroLi,
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import type { TabelaDePassosLi } from './despachoAnuncio';
 import {
+  CONTA_ENVIAR_LI,
   FICHA_ENVIAR_LI,
   FILHO_2_ENVIAR_LI,
   FILHO_ENVIAR_LI,
@@ -45,7 +49,15 @@ import {
   type RigEnviarLi,
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
-import { mensagemDoErroLi } from './estadoAnuncio';
+import { type RodadaStatusLi, desfechoStatusLi } from '../testing/rigStatusLi';
+import {
+  MAX_PAUSAS_ANUNCIO_LI,
+  PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
+  gravarInicioAnuncioLi,
+  lerAnuncioLi,
+  mensagemDoErroLi,
+} from './estadoAnuncio';
+import { hashCurtoLi } from './freio';
 import { ACAO_ENVIAR_LI, PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS } from './passosEnviar';
 import { PIOR_PASSO_ANUNCIO_LI_MS } from './passosStatus';
 
@@ -81,13 +93,24 @@ async function enviarTudo(rig: RigEnviarLi, c?: Clique): Promise<void> {
   expect(rig.invariantesEnviar()).toEqual([]);
 }
 
-/** A click on Enviar, run until the job waits at `etapa` (its task not yet run). */
-async function enviarAte(rig: RigEnviarLi, etapa: string, c?: Clique): Promise<void> {
-  await rig.iniciarEnviar(c);
+/** Run the queued tasks until the job waits at `etapa` (its task not yet run). */
+async function enviarAteEm(rig: RigEnviarLi, etapa: string): Promise<void> {
   while (rig.lido().passo?.etapa !== etapa || rig.lido().seq === 0) {
     if (rig.pendentes() === 0) throw new Error(`a fila acabou antes de ${etapa}`);
     await rig.rodarProxima();
   }
+}
+
+/** Every task still queued; every edit's invariants hold. */
+async function enviarRestante(rig: RigEnviarLi): Promise<void> {
+  await rig.rodarTudo();
+  expect(rig.invariantesEnviar()).toEqual([]);
+}
+
+/** A click on Enviar, run until the job waits at `etapa` (its task not yet run). */
+async function enviarAte(rig: RigEnviarLi, etapa: string, c?: Clique): Promise<void> {
+  await rig.iniciarEnviar(c);
+  await enviarAteEm(rig, etapa);
   expect(rig.invariantesEnviar()).toEqual([]);
 }
 
@@ -570,7 +593,7 @@ describe('Enviar — the end', () => {
     expect(rig.lido().problemas.map((p) => p.produtoId)).toEqual([FILHO_ENVIAR_LI]);
   });
 
-  it('a problem the LAST step records counts too', async () => {
+  it('a problem the LAST step records counts too, the list it writes whole read once', async () => {
     const problema = { produtoId: RAIZ_ENVIAR_LI, codigo: 'foto-x', mensagem: 'Uma foto.' };
     const passos: TabelaDePassosLi = {
       ...PASSOS_COM_FOTOS_LI,
@@ -578,12 +601,13 @@ describe('Enviar — the end', () => {
         ...ACAO_ENVIAR_LI,
         passos: {
           ...PASSOS_COM_FOTOS_LI[ACAO_ANUNCIO_LI.enviar]?.passos,
+          // A step writes the whole list: the stored problems and its own.
           [ETAPA.apagarFoto]: {
-            executar: () =>
+            executar: (e) =>
               Promise.resolve({
                 kind: 'feito',
                 fatos: [],
-                decisoes: { problemas: [problema] },
+                decisoes: { problemas: [...e.doc.problemas, problema] },
                 notas: [],
                 estagioTerminado: true,
               }),
@@ -591,13 +615,13 @@ describe('Enviar — the end', () => {
         },
       },
     };
-    const rig = montarEnviarLi({ passos });
+    const rig = montarEnviarLi({ passos, filho: { sku: 'SKU-Z' } });
     await enviarTudo(rig);
-    expect(rig.lido()).toMatchObject({
-      estado: E.erro,
-      mensagem: comProblemas(1),
-      problemas: [problema],
-    });
+    expect(rig.lido()).toMatchObject({ estado: E.erro, mensagem: comProblemas(2) });
+    expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+      [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
+      [RAIZ_ENVIAR_LI, 'foto-x'],
+    ]);
   });
 
   it('the production table: the photo step’s `falha-interna` replaces a variation’s problem (until the photos are built)', async () => {
@@ -680,4 +704,487 @@ describe('Enviar — the slowest task, measured', () => {
       expect(rig.corpoDosPuts().at(0)).toMatchObject({ categorias: ['/api/v1/categoria/2'] });
     },
   );
+});
+
+/* ------------------------------ races and failures ------------------------------ */
+
+const desfechos = (rodadas: readonly RodadaStatusLi[]) => rodadas.map(desfechoStatusLi);
+const CREDENCIAL = caminhoCredencial(CONTA_ENVIAR_LI);
+const GET_CATEGORIAS = 'GET /v1/categoria/';
+const execucaoDe = (r: RodadaStatusLi) => (r.tarefa as { readonly execucao?: unknown }).execucao;
+
+/** The store keeps every key of a PUT but `chave`, which it holds at `valor` (absent: as it was). */
+function gravarMenos(chave: string, valor?: unknown): GravacaoProdutoLi {
+  return (corpo, detalhe, estoque) => {
+    const antes = detalhe[chave];
+    gravarProdutoInteiroLi(corpo, detalhe, estoque);
+    detalhe[chave] = valor === undefined ? antes : valor;
+  };
+}
+
+/** `fn` runs right before the job's SECOND write from now (the first is let through). */
+function antesDaSegundaEscrita(rig: RigEnviarLi, fn: () => Promise<void> | void): void {
+  rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, fn);
+  });
+}
+
+interface RodadaVelha {
+  readonly desfecho: string;
+  readonly chamadas: number;
+  readonly escritas: number;
+}
+
+/** Every task until the queue is empty; what each dispatch of the run `velha` did. */
+async function rodarSeparando(rig: RigEnviarLi, velha: string): Promise<RodadaVelha[]> {
+  const velhas: RodadaVelha[] = [];
+  for (let n = 0; rig.pendentes() > 0; n++) {
+    if (n >= 40) throw new Error('passosEnviar.test: despachos demais');
+    const chamadas = rig.p.requisicoes.length;
+    const escritas = rig.db.escritasEm(rig.caminhos.doc).length;
+    const r = await rig.rodarProxima();
+    if (execucaoDe(r) !== velha) continue;
+    velhas.push({
+      desfecho: desfechoStatusLi(r),
+      chamadas: rig.p.requisicoes.length - chamadas,
+      escritas: rig.db.escritasEm(rig.caminhos.doc).length - escritas,
+    });
+  }
+  return velhas;
+}
+
+describe('Enviar — a store that misbehaves during an edit', () => {
+  it('keeps a third, non-empty name ⇒ `loja-nao-guardou` naming it, no second PUT, `concluido`', async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { nome: 'Produto novo' } },
+      loja: { gravacaoProduto: gravarMenos('nome', 'Produto da loja') },
+    });
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
+      [N.lojaNaoGuardou, [C.nome]],
+    ]);
+  });
+
+  it('answers 2xx and keeps showing the old name ⇒ looks, waits, the same PUT again; at the pause cap `loja-nao-respondeu`', async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { nome: 'Produto novo' } },
+      loja: { gravacaoProduto: gravarMenos('nome') },
+    });
+    await rig.iniciarEnviar();
+    const rodadas = await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(desfechos(rodadas)).toEqual([
+      'passo',
+      ...Array.from({ length: MAX_PAUSAS_ANUNCIO_LI }, () => 'pausa'),
+      'fim',
+    ]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+    });
+    // One PUT per look that finds the old name, each after the last one's fingerprint is waited out.
+    expect(rig.corpoDosPuts().map((c) => c.nome)).toEqual([
+      'Produto novo',
+      'Produto novo',
+      'Produto novo',
+    ]);
+    expect(rig.paiNaLoja().nome).toBe('Produto 500');
+  });
+
+  it('empties the description it was sent ⇒ a strike; still empty at the next look ⇒ `dado-perdido`, ONE PUT', async () => {
+    const rig = ate0Fim({
+      familia: { descricao: '<p>novo</p>' },
+      loja: { gravacaoProduto: gravarProdutoApagandoLi(['descricao_completa']) },
+    });
+    await enviarAte(rig, ETAPA.corpo);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.lido().emEscrita[RAIZ_ENVIAR_LI]).toMatchObject({ vezes: 1 });
+    await enviarRestante(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
+      emEscrita: {},
+      descricaoNaLoja: { idLi: ID_PAI_ANUNCIO_LI, devolvida: null },
+    });
+    // The read-back's strike, then ONE more look.
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI]);
+  });
+
+  it('empties a variation’s name it was sent ⇒ a strike, then `dado-perdido` ends the job (a lost value stops either member)', async () => {
+    const rig = ate0Fim({
+      familia: { filho: { nome: 'Produto 501 novo' } },
+      loja: { gravacaoProduto: gravarProdutoApagandoLi(['nome']) },
+    });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
+      mensagem: mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, {
+        codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
+        params: { rotulo: ROTULO_FILHO, campo: C.nome },
+      }),
+      problemas: [],
+      emEscrita: {},
+    });
+    expect(rig.p.chamadas().filter((c) => c === PUT_FILHO)).toHaveLength(1);
+  });
+
+  it('a person changes a repeated field after our PUT, before its read-back ⇒ a strike; still changed ⇒ `dado-perdido`, ONE PUT', async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { nome: 'Produto novo' } },
+      loja: { gravacaoProduto: gravarMenos('destaque', true) },
+    });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.dadoPerdido });
+    expect(rig.corpoDosPuts()).toMatchObject([{ nome: 'Produto novo', destaque: false }]);
+  });
+
+  it('a read-back answered 503 ⇒ a look; the fingerprint waited out with zero calls; the next GET confirms ⇒ ONE PUT', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    rig.depoisDoPut(503);
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
+  });
+
+  it('the store’s own form of our description first seen at the look after an unanswered read-back ⇒ remembered then, no note, ONE PUT', async () => {
+    const rig = ate0Fim({
+      familia: { descricao: '<p>a<br/>b</p>' },
+      loja: {
+        gravacaoProduto: gravarProdutoReescrevendoHtmlLi((h) => h.replace('<br/>', '<br />')),
+      },
+    });
+    rig.depoisDoPut(503);
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
+    expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
+  });
+
+  it('a read-back that cannot read a fingerprinted field ⇒ a look, no strike; read again ⇒ confirmed', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    let putou = false;
+    rig.p.fila.push((r) => {
+      if (r.metodo === 'PUT') putou = true;
+      if (!putou || r.metodo !== 'GET') return null;
+      return respostaJson(200, { ...rig.paiNaLoja(), categorias: ['nao-e-uma-uri'] });
+    });
+    await enviarAte(rig, ETAPA.corpo);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.lido().emEscrita[RAIZ_ENVIAR_LI]).toMatchObject({ vezes: 0 });
+    await enviarRestante(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
+  });
+
+  it('a main product whose detail is over the restore cap ⇒ `sem-copia-segura`, nothing sent', async () => {
+    const enorme = `<p>${'a'.repeat(210_000)}</p>`;
+    const rig = ate0Fim({
+      pai: { descricao_completa: enorme },
+      familia: { raiz: { nome: 'Produto novo' }, descricao: null },
+    });
+    await enviarTudo(rig);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.semCopiaSegura,
+      emEscrita: {},
+    });
+  });
+
+  it('a variation’s PUT refused with 400 ⇒ its problem, the chain goes on ⇒ `com-problemas`', async () => {
+    const rig = ate0Fim({ familia: { filho: { nome: 'Produto 501 novo' } } });
+    rig.p.fila.push(naProxima('/v1/produto/501', 'PUT', () => respostaJson(400, {})));
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.comProblemas,
+      emEscrita: {},
+      problemas: [{ produtoId: FILHO_ENVIAR_LI, codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja }],
+    });
+  });
+
+  it('a variation’s PUT refused with 401, the confirming read too ⇒ the job stops `credencial`, no problem', async () => {
+    const rig = ate0Fim({ familia: { filho: { nome: 'Produto 501 novo' } } });
+    rig.p.fila.push(
+      naProxima('/v1/produto/501', 'PUT', () => respostaJson(401, {})),
+      naProxima('/v1/produto/501/', 'GET', () => respostaJson(401, {})),
+    );
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.credencial,
+      problemas: [],
+      emEscrita: {},
+    });
+  });
+
+  it('the category list answered 503 ⇒ a look; read again ⇒ the PUT', async () => {
+    const rig = ate0Fim({ loja: { categorias: [categoriaLi(1), categoriaLi(2)] } });
+    rig.p.fila.push(naProxima('/v1/categoria/', 'GET', () => respostaJson(503, {})));
+    await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, categorias: [2] } });
+    const rodadas = await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(desfechos(rodadas).slice(0, 3)).toEqual(['passo', 'pausa', 'passo']);
+    expect(rig.p.chamadas()).toEqual([
+      GET_PAI,
+      GET_CATEGORIAS,
+      GET_PAI,
+      GET_CATEGORIAS,
+      GET_PAI,
+      PUT_PAI,
+      GET_PAI,
+      GET_FILHO,
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+  });
+});
+
+describe('Enviar — lost replies', () => {
+  it('the main product’s PUT cut after it landed ⇒ rethrown; the retry finds the fingerprint confirmed ⇒ no second PUT', async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { nome: 'Produto novo' } },
+      loja: { putProduto: { uma: [{ perdida: true, chegou: true }] } },
+    });
+    await rig.iniciarEnviar();
+    const rodadas = await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(desfechos(rodadas).slice(0, 3)).toEqual(['passo', 'lancou', 'passo']);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+  });
+
+  it('⚠️ NEAR-MISS: the same PUT cut before it landed ⇒ the retry finds the old name ⇒ the same PUT again, read back', async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { nome: 'Produto novo' } },
+      loja: { putProduto: { uma: [{ perdida: true, chegou: false }] } },
+    });
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.paiNaLoja().nome).toBe('Produto novo');
+  });
+
+  it('a formatting-only description change, its PUT cut before it landed ⇒ the retry sends it again (nothing remembered unsent)', async () => {
+    const rig = ate0Fim({
+      pai: { descricao_completa: '<p>a<br />b</p>' },
+      familia: { descricao: '<p>a<br/>b</p>' },
+      loja: { putProduto: { uma: [{ perdida: true, chegou: false }] } },
+    });
+    await enviarTudo(rig);
+    expect(rig.corpoDosPuts().map((c) => c.descricao_completa)).toEqual([
+      '<p>a<br/>b</p>',
+      '<p>a<br/>b</p>',
+    ]);
+    expect(rig.paiNaLoja().descricao_completa).toBe('<p>a<br/>b</p>');
+  });
+
+  it('the reservation lands behind a lost reply ⇒ judged by a fresh read; ONE PUT, read back', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    await enviarAte(rig, ETAPA.corpo);
+    rig.db.respostaPerdidaNaProximaEscrita(rig.caminhos.doc);
+    await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+  });
+
+  it('the checkpoint after a description PUT lands behind a lost reply ⇒ judged by a fresh read; the memory kept', async () => {
+    const rig = ate0Fim({ familia: { descricao: '<p>novo</p>' } });
+    await enviarAte(rig, ETAPA.corpo);
+    antesDaSegundaEscrita(rig, () => {
+      rig.db.respostaPerdidaNaProximaEscrita(rig.caminhos.doc);
+    });
+    const rodadas = await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(desfechos(rodadas)[0]).toBe('passo');
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    const memoria = rig.lido().descricaoNaLoja;
+    expect(memoria).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI });
+    expect(memoria?.devolvida).toBe(memoria?.enviada);
+  });
+
+  it.each([
+    ['a lost reply', () => grpc(9, 'FAILED_PRECONDITION'), ['passo']],
+    ['a DEADLINE_EXCEEDED', () => grpc(4, 'DEADLINE_EXCEEDED'), ['lancou', 'cortesia']],
+  ])(
+    'the checkpoint recording a variation’s problem lands behind %s ⇒ the chain goes on; the problem once',
+    async (_caso, erro, inicio) => {
+      const rig = ate0Fim({ filho: { sku: 'SKU-Z' } });
+      await enviarAte(rig, ETAPA.corpo);
+      const doFilho = async () => {
+        while (rig.lido().passo?.produtoId !== FILHO_ENVIAR_LI) await rig.rodarProxima();
+      };
+      await doFilho();
+      rig.db.respostaPerdidaNaProximaEscrita(rig.caminhos.doc, erro());
+      const rodadas = await rig.rodarTudo();
+      expect(rig.invariantesEnviar()).toEqual([]);
+      expect(desfechos(rodadas).slice(0, inicio.length)).toEqual(inicio);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.comProblemas });
+      expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+        [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
+      ]);
+    },
+  );
+
+  it('the task dies after a description PUT the store keeps in its own form ⇒ the retry notes it not kept; the next Enviar sends it once more, then nothing', async () => {
+    const rig = ate0Fim({
+      familia: { descricao: '<p>a<br/>b</p>' },
+      loja: {
+        gravacaoProduto: gravarProdutoReescrevendoHtmlLi((h) => h.replace('<br/>', '<br />')),
+      },
+    });
+    await enviarAte(rig, ETAPA.corpo);
+    antesDaSegundaEscrita(rig, () => {
+      throw grpc(14, 'UNAVAILABLE');
+    });
+    await enviarRestante(rig);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, descricaoNaLoja: null, emEscrita: {} });
+    expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
+      [N.lojaNaoGuardou, [C.descricao]],
+    ]);
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(2);
+    expect(rig.lido().descricaoNaLoja).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI });
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(2);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+  });
+});
+
+describe('Enviar — another click meanwhile', () => {
+  it('an Enviar start read before another start landed ⇒ `perdido`, with the fresh read; the first run edits once', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    const db = asDb(rig.db);
+    const antes = await lerAnuncioLi(db, CONTA_ENVIAR_LI, RAIZ_ENVIAR_LI);
+    const execucao = await rig.iniciarEnviar();
+    const r = await gravarInicioAnuncioLi(
+      db,
+      { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI },
+      antes,
+      {
+        acao: ACAO_ANUNCIO_LI.enviar,
+        execucao: 'exec-outro',
+        agoraMs: rig.relogio.agoraMs,
+        ficha: FICHA_ENVIAR_LI,
+        fichaEm: rig.relogio.agoraMs,
+        opcoes: { mostrar: false, baixarPreco: false },
+        ausenciaConfirmada: null,
+      },
+    );
+    expect(r.kind).toBe('perdido');
+    expect(r.kind === 'perdido' && r.leitura.kind === 'lido' && r.leitura.bruto.execucao).toBe(
+      execucao,
+    );
+    await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ execucao, estado: E.concluido });
+  });
+});
+
+describe('Enviar — a Pausar takes over', () => {
+  const pausar = ACAO_ANUNCIO_LI.pausar;
+  const assumir = async (rig: RigEnviarLi) => {
+    expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
+  };
+  /** Each PUT: its path, the `ativo` it sent, and whether its own dispatch's reservation preceded it. */
+  const putsDe = (rig: RigEnviarLi) =>
+    rig.registroDosPuts.map((p) => [p.caminho, p.corpo.ativo, p.reserva?.despacho === p.despacho]);
+  const ESCONDE = ['/v1/produto/500', false, true];
+  const EDITA = ['/v1/produto/500', true, true];
+
+  it.each([
+    ['its first task (the start check and `conferir-cadastro`)', null],
+    ['the main product’s `corpo`', RAIZ_ENVIAR_LI],
+    ['a variation’s `corpo`', FILHO_ENVIAR_LI],
+  ])(
+    'waiting for %s ⇒ the old task does nothing; the Pausar hides the product',
+    async (_caso, membro) => {
+      const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+      const velha = await rig.iniciarEnviar();
+      while (membro !== null && rig.lido().passo?.produtoId !== membro) {
+        await rig.rodarProxima();
+      }
+      const enviados = rig.puts().length;
+      await assumir(rig);
+      expect(await rodarSeparando(rig, velha)).toEqual([
+        { desfecho: 'outra-execucao', chamadas: 0, escritas: 0 },
+      ]);
+      expect(putsDe(rig).slice(enviados)).toEqual([ESCONDE]);
+      expect(rig.lido()).toMatchObject({ acao: pausar, estado: E.concluido, pausado: true });
+      expect(rig.invariantesEnviar()).toEqual([]);
+    },
+  );
+
+  it('right before the main product’s reservation ⇒ the Enviar ends `parado` with NO PUT; the Pausar hides it', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    const velha = await rig.iniciarEnviar();
+    await enviarAteEm(rig, ETAPA.corpo);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => assumir(rig));
+    const velhas = await rodarSeparando(rig, velha);
+    expect(velhas.map((v) => [v.desfecho, v.chamadas])).toEqual([['parado', 1]]);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_PAI, PUT_PAI, GET_PAI]);
+    expect(putsDe(rig)).toEqual([ESCONDE]);
+    expect(rig.paiNaLoja()).toMatchObject({ nome: 'Produto 500', ativo: false });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
+
+  it('between the reservation and the PUT ⇒ the PUT goes, its read-back confirms it, the Enviar ends `parado` with its fingerprint removed; the Pausar hides the edited product', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    const velha = await rig.iniciarEnviar();
+    await enviarAteEm(rig, ETAPA.corpo);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      rig.db.antesDaProximaLeitura(CREDENCIAL, () => assumir(rig));
+    });
+    const velhas = await rodarSeparando(rig, velha);
+    expect(velhas.map((v) => [v.desfecho, v.chamadas])).toEqual([['parado', 3]]);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, PUT_PAI, GET_PAI]);
+    expect(putsDe(rig)).toEqual([EDITA, ESCONDE]);
+    expect(rig.corpoDosPuts()[0]).toMatchObject({ nome: 'Produto novo' });
+    expect(rig.paiNaLoja()).toMatchObject({ nome: 'Produto novo', ativo: false });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
+
+  it('the same with the read-back unanswered ⇒ the fingerprint kept; the Pausar waits it out with zero calls, judges the edit’s fingerprint, then hides', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    const velha = await rig.iniciarEnviar();
+    await enviarAteEm(rig, ETAPA.corpo);
+    rig.depoisDoPut(429);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      rig.db.antesDaProximaLeitura(CREDENCIAL, () => assumir(rig));
+    });
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('parado');
+    expect(rig.lido().emEscrita[RAIZ_ENVIAR_LI]).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI });
+    const reservadaEm = rig.lido().emEscrita[RAIZ_ENVIAR_LI]?.em ?? Number.NaN;
+    const depois = rig.p.chamadas().length;
+    const rodadas = await rodarSeparando(rig, velha);
+    expect(rodadas).toEqual([]);
+    expect(rig.relogio.agoraMs - reservadaEm).toBeGreaterThanOrEqual(
+      PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
+    );
+    expect(rig.p.chamadas().slice(depois)).toEqual([GET_PAI, PUT_PAI, GET_PAI]);
+    expect(putsDe(rig)).toEqual([EDITA, ESCONDE]);
+    expect(rig.paiNaLoja()).toMatchObject({ nome: 'Produto novo', ativo: false });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
+
+  it('while the main product’s task reads a category list ⇒ its checkpoint loses, nothing sent; the Pausar hides it', async () => {
+    const rig = ate0Fim({ loja: { categorias: [categoriaLi(1), categoriaLi(2)] } });
+    const velha = await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, categorias: [2] } });
+    await enviarAteEm(rig, ETAPA.corpo);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => assumir(rig));
+    const velhas = await rodarSeparando(rig, velha);
+    expect(velhas.map((v) => [v.desfecho, v.chamadas])).toEqual([['parado', 2]]);
+    expect(putsDe(rig)).toEqual([ESCONDE]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, cadastro: null });
+    expect(rig.invariantesEnviar()).toEqual([]);
+  });
 });
