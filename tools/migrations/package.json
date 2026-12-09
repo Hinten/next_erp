@@ -24,6 +24,7 @@
     "medir:pedidos": "dotenv -e ../../.env.local -- tsx src/2026-12-medir-caminhadas-pedidos/medir.ts",
     "migrate:acesso-legado": "dotenv -e ../../.env.local -- tsx src/2026-12-acesso-legado/migrate.ts",
     "migrate:amazon-int-frete": "dotenv -e ../../.env.local -- tsx src/2026-10-amazon-int-frete/backfill.ts",
+    "migrate:amazon-integracoes-com-produto": "dotenv -e ../../.env.local -- tsx src/2026-12-amazon-integracoes-com-produto/migrate.ts",
     "migrate:amazon-tokenoaut-legado": "dotenv -e ../../.env.local -- tsx src/2026-10-amazon-tokenoaut-legado/migrate.ts",
     "migrate:arquivo-url-bucket": "dotenv -e ../../.env.local -- tsx src/2026-12-arquivo-url-bucket/migrate.ts",
     "migrate:cce-cartacorrecao": "dotenv -e ../../.env.local -- tsx src/2026-12-cce-cartacorrecao/migrate.ts",

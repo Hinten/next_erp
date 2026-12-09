@@ -4,7 +4,7 @@ import type { MigrationContext } from '../runner';
 import { aplicarAdicoesNaAncora, type AdicaoNaAncora } from './aplicarAdicoes';
 
 /**
- * The shared `--apply` leg of the anchor censuses. Both censuses also drive it end to end through
+ * The shared `--apply` leg of the anchor censuses. The three also drive it end to end through
  * their own `migrate.test.ts`; this suite pins the contract on its own, with no census around it.
  */
 

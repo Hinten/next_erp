@@ -29,9 +29,9 @@
  *    a counting link of it, which is what the manual routes reach for a selected root
  *    (`listings/selecaoManual.ts`). A child's array follows its own links. Root and child are
  *    `sondasDoProduto`'s grammar (`listings/sondasVinculos.ts`), restated in
- *    {@link raizDoTitularAmazon} because the trigger's import closure may not reach `listings/`;
- *    the suite pins the two against each other, and {@link CAMPOS_INDICE_FILHOS_ANCORA_AMAZON}
- *    against the routes' own children query.
+ *    {@link raizDoTitularAmazon} (`@delfrance/schemas`, re-exported here) because the trigger's
+ *    import closure may not reach `listings/`; the suite pins the two against each other, and
+ *    {@link CAMPOS_INDICE_FILHOS_ANCORA_AMAZON} against the routes' own children query.
  *
  * ## The remove reads more than the add, and that prefix is REMOVE-ONLY
  *
@@ -44,17 +44,20 @@
  * handed to an add would list a conta with no counting link. So the prefix is module-private, and
  * the two BARE survivor reads ({@link sobrevivemVinculosDoProdutoAmazon},
  * {@link sobrevivemVinculosDaFamiliaAmazon}) are the only closures exported: they make no by-id
- * read of a produto or a conta, which the suite pins.
+ * read of a produto or a conta, which the suite pins. The first lives in
+ * `@delfrance/data/admin/produtos` (`sobreviventesAmazon.ts`) and is re-exported here: the anchor
+ * census in `tools/migrations` binds the core's read-derived add to that same copy.
  *
  * ## The survivor reads are UNFILTERED
  *
- * `firestore.indexes.json` declares no COLLECTION-scope `prodAmazon` index, so a `where` on the
- * conta would be an undeclared predicate (on Enterprise a silent scan, billed by data scanned:
- * root rule 1), and it would also miss the ref forms the shared reader folds. A produto's
- * partition is listed whole, projected to `CAMPOS_VINCULO_ANCORA_AMAZON`, and filtered with the
- * plan's two readers: the shape the stock discovery already runs. The children query is the
- * routes' own family read on the declared `produtos (paiId ASC, nome ASC)` composite, keys only,
- * bounded: more than {@link LIMITE_FILHOS_ANCORA_AMAZON} children ⇒ keep (over-inclusive).
+ * `firestore.indexes.json` declares one COLLECTION-scope `prodAmazon` index, on the document key
+ * only and none on the conta, so a `where` on the conta would be an undeclared predicate (on
+ * Enterprise a silent scan, billed by data scanned: root rule 1), and it would also miss the ref
+ * forms the shared reader folds. A produto's partition is listed whole, projected to
+ * `CAMPOS_VINCULO_ANCORA_AMAZON`, and filtered with the plan's two readers: the shape the stock
+ * discovery already runs. The children query is the routes' own family read on the declared
+ * `produtos (paiId ASC, nome ASC)` composite, keys only, bounded: more than
+ * {@link LIMITE_FILHOS_ANCORA_AMAZON} children ⇒ keep (over-inclusive).
  *
  * ⚠️ No multi-document atomic write is spelled in this app (`../estrutura.test.ts` bans the
  * call's name in every file): the guarded remove is the core's inventoried site, and this module
@@ -65,29 +68,29 @@
  * (root rule 6).
  */
 import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
-import {
-  integracaoCollection,
-  produtoAmazonLinkCollection,
-  produtoCollection,
-} from '@delfrance/data/admin/collections';
+import { integracaoCollection, produtoCollection } from '@delfrance/data/admin/collections';
 import {
   adicionarConta,
   planLinkChange,
   removerContaSeOrfa,
+  sobrevivemVinculosDoProdutoAmazon,
   type SentinelasDeArray,
 } from '@delfrance/data/admin/produtos';
 import {
-  CAMPOS_VINCULO_ANCORA_AMAZON,
   INTEGRACAO_TIPO,
   contaDoLinkAmazon,
   naoDocId,
+  raizDoTitularAmazon,
   vinculoAmazonConta,
   type integracaoSchema,
   type produtoSchema,
 } from '@delfrance/schemas';
 
-/** The anchor's conta reader: the ONE copy, in `@delfrance/schemas` (the header's point 1). */
-export { contaDoLinkAmazon };
+/**
+ * The anchor's conta reader and its parent grammar (`@delfrance/schemas`), and the one-produto
+ * survivor read (`@delfrance/data/admin/produtos`): ONE copy of each, shared with the census.
+ */
+export { contaDoLinkAmazon, raizDoTitularAmazon, sobrevivemVinculosDoProdutoAmazon };
 
 /**
  * The produto field this binding maintains: the app's ONE spelling of it (`../estrutura.test.ts`
@@ -164,16 +167,6 @@ export function planejarMudancaDeLinkAmazon(
 }
 
 /**
- * The root a holder's links also count for, or `null` when the holder IS a root: its `paiId`
- * when that is a string, a document id and not its own id (`sondasDoProduto`'s grammar; the
- * suite pins the two). Pure.
- */
-export function raizDoTitularAmazon(produtoId: string, titular: TitularAmazon): string | null {
-  const paiId = titular.paiId;
-  return typeof paiId === 'string' && !naoDocId(paiId) && paiId !== produtoId ? paiId : null;
-}
-
-/**
  * Can no document carry this conta id? `naoDocId`'s answer, plus the two limits it does not
  * screen: a reserved `__…__` id and one over 1,500 UTF-8 bytes. `.doc()` builds a reference for
  * either and only the backend refuses it, so a by-id read inside the guarded write could fail
@@ -218,30 +211,6 @@ export function adicionarContaAmazon(
   contaId: string,
 ): Promise<boolean> {
   return adicionarConta(db, produtoId, contaId, SENTINELAS);
-}
-
-/**
- * BARE survivor read: does `produtos/<produtoId>` hold a `prodAmazon` link that counts for
- * `contaId`? Its partition listed whole (no filter, no order, no limit), projected to
- * `CAMPOS_VINCULO_ANCORA_AMAZON`, filtered with the plan's two readers.
- *
- * Returns the closure a guarded write runs; it reads only through its `tx`, and never a produto
- * or a conta by id (the header: this is a form an add may receive).
- */
-export function sobrevivemVinculosDoProdutoAmazon(
-  db: Firestore,
-  produtoId: string,
-  contaId: string,
-): LeituraGuardada {
-  return async (tx) => {
-    const snap = await tx.get(
-      produtoAmazonLinkCollection.ref(db, { produtoId }).select(...CAMPOS_VINCULO_ANCORA_AMAZON),
-    );
-    return snap.docs.some((d) => {
-      const dados = (d.data() ?? {}) as Record<string, unknown>;
-      return contaDoLinkAmazon(dados) === contaId && vinculoAmazonConta(dados);
-    });
-  };
 }
 
 /**

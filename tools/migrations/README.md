@@ -7,7 +7,7 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Forty-two dated subfolders live under `src/` today — thirty-one that write
+Forty-three dated subfolders live under `src/` today — thirty-two that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), nine read-only audits (`audit.ts` alone), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
@@ -143,10 +143,11 @@ it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool
   of an `integracoesComProduto` anchor census: one guarded, read-derived add per
   planned (produto, conta), bound by the census to the core's
   `adicionarContaSeViva` and its channel's survivor read. It carries the abort
-  contract both runbooks describe (settle, log in plan order, `ABORTADO …`,
-  rethrow), so a third census reuses it rather than copying it
+  contract the three runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so each census reuses it rather than copying it
   ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
-  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md),
+  [`amazon-integracoes-com-produto.README.md`](amazon-integracoes-com-produto.README.md)).
 
 **Size the width for the RATE it gives, not by habit.** Throughput is Little's
 law — writes in flight ÷ round trip — so at ≈0.3 s, 16 in flight is ≈50
