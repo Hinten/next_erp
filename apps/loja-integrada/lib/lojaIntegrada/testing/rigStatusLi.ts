@@ -38,7 +38,7 @@ import {
   filhoNaLojaLi,
   paiNaLojaLi,
 } from './lojaAnuncioLi';
-import { criarPlataformaEscritaLi } from './plataformaEscritaLi';
+import { criarPlataformaEscritaLi, respostaJson } from './plataformaEscritaLi';
 import { seedLinkFilho } from './reconcileEstoqueLi';
 
 const CONTA = 'conta-1';
@@ -267,6 +267,15 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     return rodadas;
   }
 
+  /** The next GET after a PUT answers `status` (one-shot). */
+  function depoisDoPut(status: number): void {
+    let putou = false;
+    p.fila.push((r) => {
+      if (r.metodo === 'PUT') putou = true;
+      return putou && r.metodo === 'GET' ? respostaJson(status, {}) : null;
+    });
+  }
+
   const bruto = () => db.ler(caminhoDoc);
   const lido = () => anuncioLojaIntegradaSchema.parse(bruto());
   const puts = () => p.puts();
@@ -309,10 +318,12 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     logger,
     gravador,
     relogio,
+    agendador,
     caminhos: { doc: caminhoDoc, aviso: caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, raiz)) },
     iniciar,
     rodarProxima,
     rodarTudo,
+    depoisDoPut,
     pendentes: () => pendentes.length,
     lido,
     bruto,

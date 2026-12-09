@@ -92,15 +92,6 @@ const apagarLinkDaRaiz = (rig: RigStatusLi) =>
 const ignoraAtivo = (corpo: DocData, detalhe: DocData, estoque: DocData | undefined) =>
   gravarProdutoInteiroLi({ ...corpo, ativo: detalhe.ativo }, detalhe, estoque);
 
-/** The next GET after a PUT answers `status`. */
-function depoisDoPut(rig: RigStatusLi, status: number): void {
-  let putou = false;
-  rig.p.fila.push((r) => {
-    if (r.metodo === 'PUT') putou = true;
-    return putou && r.metodo === 'GET' ? respostaJson(status, {}) : null;
-  });
-}
-
 /** A Pausar job that ended an hour ago, with `over` on top. */
 function docAnterior(over: DocData): DocData {
   return {
@@ -474,7 +465,7 @@ describe('Pausar — the brake', () => {
     const rig = montarStatusLi({
       loja: { gravacaoProduto: gravarProdutoApagandoLi(['descricao_completa']) },
     });
-    depoisDoPut(rig, 429);
+    rig.depoisDoPut(429);
     expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
     expect(desfechos([await rig.rodarProxima()])).toEqual(['pausa']);
     expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ vezes: 0 });
@@ -486,7 +477,7 @@ describe('Pausar — the brake', () => {
 
   it('pair: the same without the wipe ⇒ confirmed ⇒ `concluido`', async () => {
     const rig = montarStatusLi();
-    depoisDoPut(rig, 429);
+    rig.depoisDoPut(429);
     await pausarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
     expect(rig.puts()).toHaveLength(1);
