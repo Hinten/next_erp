@@ -78,6 +78,11 @@ describe('each store value the body carries, and the one it cannot', () => {
     expect(produto({ apelido: null }).apelido).toBeNull();
   });
 
+  it('⚠️ NEAR-MISS: `apelido` absent beside `peso` unreadable ⇒ `apelido`, the first in the body’s order', () => {
+    const r = eco({ peso: 'abc' }, { sem: ['apelido'] });
+    expect(r).toEqual({ kind: 'sem-copia', campo: 'apelido' });
+  });
+
   it('`gtin` empty or null ⇒ the key left out; a text or a number ⇒ sent as text', () => {
     expect(produto({ gtin: '' })).not.toHaveProperty('gtin');
     expect(produto({ gtin: null })).not.toHaveProperty('gtin');

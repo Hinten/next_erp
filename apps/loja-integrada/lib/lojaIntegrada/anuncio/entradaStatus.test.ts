@@ -70,6 +70,13 @@ describe('lerContaDoPreflightLi', () => {
     expect((await lerContaDoPreflightLi(asDb(db), 'conta-2'))?.ativo).toBe(true);
   });
 
+  it('a conta document off its schema, with no `ativo`, is active too', async () => {
+    const db = new FakeDb();
+    const conta = { tipo: INTEGRACAO_TIPO.lojaIntegrada, nome: 'Loja 2', cor: 'azul' };
+    db.seed(caminhoConta('conta-2'), conta);
+    expect((await lerContaDoPreflightLi(asDb(db), 'conta-2'))?.ativo).toBe(true);
+  });
+
   it('⚠️ NEAR-MISS: a conta of another tipo, or none, is no conta', async () => {
     const db = new FakeDb();
     seedConta(db, CONTA, { tipo: INTEGRACAO_TIPO.lojaIntegrada + 1 });

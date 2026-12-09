@@ -841,6 +841,25 @@ describe('Reativar — the gate', () => {
     expect(rig.invariantes()).toEqual([]);
   });
 
+  it('a variation linked in the ERP but missing from the store’s list stays out of the gate ⇒ the main product is shown', async () => {
+    const rig = oculto();
+    rig.db.seed('produtos/prod-filho-9', {
+      sku: 'SKU-A-9',
+      nome: 'Produto A 9',
+      paiId: RAIZ,
+      integracoesComProduto: [CONTA],
+    });
+    seedLinkFilho(rig.db, 'prod-filho-9', 'link-777', CONTA, 777, {
+      paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+    });
+    await ateOPortao(rig);
+    expect(rig.lido().gate).toEqual({ ids: [ID_FILHO_ANUNCIO_LI], aConferir: [], voltas: 0 });
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
   it.each([
     [false, E.erro, 0],
     [true, E.concluido, 1],
