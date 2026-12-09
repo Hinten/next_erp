@@ -31,6 +31,34 @@ describe('the listing aviso', () => {
     expect(corpo).not.toContain('loja-nao-respondeu');
   });
 
+  describe('what closes it', () => {
+    const STATUS =
+      'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.';
+    const ENVIAR = 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
+    const corpo = (acao: string, codigo: string) =>
+      mensagem.corpo({
+        loja: 'Loja A',
+        produto: 'prod-pai',
+        acao,
+        ...(codigo === '' ? {} : { codigo }),
+        mensagem: 'Frase.',
+      });
+
+    it.each([
+      ['a Pausar’s row', 'pausar', 'loja-nao-respondeu', STATUS],
+      ['a Reativar’s row', 'reativar', 'credencial', STATUS],
+      ['an Enviar’s row', 'enviar', 'loja-nao-respondeu', ENVIAR],
+      ['NEAR-MISS: a Pausar’s lost value', 'pausar', 'dado-perdido', ENVIAR],
+      ['NEAR-MISS: a Pausar’s row with no code', 'pausar', '', ENVIAR],
+    ])('%s (`%s`, `%s`) ⇒ %s', (_caso, acao, codigo, frase) => {
+      expect(corpo(acao, codigo).endsWith(frase)).toBe(true);
+    });
+
+    it('a row with no action read ⇒ the Enviar sentence', () => {
+      expect(mensagem.corpo({ loja: 'Loja A', produto: 'prod-pai' }).endsWith(ENVIAR)).toBe(true);
+    });
+  });
+
   it('⚠️ NEAR-MISS: a missing sentence shows the placeholder, never "undefined"', () => {
     const corpo = mensagem.corpo({ loja: 'Loja A', produto: 'prod-pai' });
     expect(corpo).toContain('—');

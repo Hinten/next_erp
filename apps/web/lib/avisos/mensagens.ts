@@ -15,6 +15,7 @@ import {
   PENDENCIA_RECLAMACAO,
   SITUACAO_ANUNCIO_FORA_DA_SINCRONIZACAO,
   TIPO_AVISO,
+  avisoAnuncioDeStatusLi,
   motivoCategoriaSemVinculoLiSchema,
   motivoContaAmazonSchema,
   motivoEstoqueVinculoLiSchema,
@@ -269,6 +270,13 @@ function fraseMotivoPrecoParado(valor: Aviso['params'][string] | undefined): str
   return codigo.success
     ? FRASE_MOTIVO_PRECO_PARADO_LI[codigo.data]
     : 'confira os preços desses produtos no ERP e na loja';
+}
+
+/** What closes a listing aviso: the producer's own rule ({@link avisoAnuncioDeStatusLi}). */
+function fraseDeEncerramentoAnuncioLi(params: Aviso['params']): string {
+  return avisoAnuncioDeStatusLi(params)
+    ? 'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.'
+    : 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
 }
 
 /**
@@ -1315,7 +1323,7 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
     titulo: 'Anúncio na Loja Integrada',
     corpo: (params) =>
       `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
-      'O aviso se encerra quando o produto for enviado de novo com sucesso.',
+      fraseDeEncerramentoAnuncioLi(params),
   },
   // Sem `runbook` nos dois avisos por CONTA da Amazon: o conserto está no app —
   // uma nova autorização pelo painel de conexão da conta (o link do aviso).
