@@ -10,16 +10,23 @@ which fields), `transform.ts` the decision, `esquema.ts` the write gate,
 Reference fields (`*OuterRef`, `*OuterReference`, and a few plain strings) are
 stored as doc-path **strings** in more than one wire form:
 
-| Form             | Example                                        | Where it comes from                                                  |
-| ---------------- | ---------------------------------------------- | -------------------------------------------------------------------- |
-| canonical        | `documents/clientes/C1`                        | this app (`toOuterRef`), the legacy `OuterRefField.toJson`           |
-| bare             | `clientes/C1`                                  | legacy `pathNoDocuments` (#955), this app's older media/imposto refs |
-| leading slash    | `/documents/clientes/C1`, `/clientes/C1`       | shapes the legacy ODM itself normalises (`types.dart:169`)           |
-| resource name    | `projects/p/databases/d/documents/clientes/C1` | not expected — recognised defensively                                |
-| native reference | a Firestore `reference` value, not a string    | not expected — recognised defensively                                |
+| Form             | Example                                        | Where it comes from                                              |
+| ---------------- | ---------------------------------------------- | ---------------------------------------------------------------- |
+| canonical        | `documents/clientes/C1`                        | this app (`toOuterRef`), the legacy `OuterRefField.toJson`       |
+| bare             | `clientes/C1`                                  | this app's older media/imposto refs; none on the production copy |
+| leading slash    | `/documents/clientes/C1`, `/clientes/C1`       | shapes the legacy ODM itself normalises (`types.dart:169`)       |
+| resource name    | `projects/p/databases/d/documents/clientes/C1` | not expected — recognised defensively                            |
+| native reference | a Firestore `reference` value, not a string    | not expected — recognised defensively                            |
 
 The report counts each form per field, so the rehearsal says which ones the
-corpus really holds.
+corpus really holds. On the production copy every field of the
+table holds only the canonical one. #955
+blamed the bare form on the legacy `pathNoDocuments`, from reading code: that
+getter builds ids, comparisons and URLs, and the one way the legacy ODM writes a
+reference (`OuterRefField.toJson`) always adds `documents/`.
+
+`audit:outer-ref` (`outer-ref-auditoria.README.md`) checks that zero without this
+pass's table or classifier.
 
 Readers cope through about forty two-form queries (`in [canonical, bare]`,
 `contaRefForms`, `formasDoDepositoLi`, …), and several single-form queries
@@ -33,12 +40,12 @@ follow-up, gated on its rehearsal.
 It walks the 28 collections in `ALVOS` (`campos.ts`) and reads every reference
 field of each. Per **value** (an array yields one per element):
 
-| Verdict        | Meaning                                                                 | Written?    |
-| -------------- | ----------------------------------------------------------------------- | ----------- |
-| `ausente`      | `undefined` / `null`                                                    | no          |
-| `canonico`     | already `documents/<col>/<id>`                                          | no          |
-| `normalizavel` | one of the forms above, of a valid document path                        | **yes**     |
-| `desconhecido` | anything else: a bare id, an odd segment count, `''`, `a//b`, a number… | no — logged |
+| Verdict        | Meaning                                                                                          | Written?    |
+| -------------- | ------------------------------------------------------------------------------------------------ | ----------- |
+| `ausente`      | `undefined` / `null`                                                                             | no          |
+| `canonico`     | already `documents/<col>/<id>`                                                                   | no          |
+| `normalizavel` | one of the forms above, of a valid document path                                                 | **yes**     |
+| `desconhecido` | anything else: a bare id, an odd segment count, `''`, `a//b`, a number, a parent that is no map… | no — logged |
 
 - **Only the prefix changes.** The path segments, the id included, are copied
   byte for byte: `clientes/a` becomes `documents/clientes/a`, never
@@ -131,8 +138,8 @@ value the rehearsal did not have is left alone and logged, never written.
 
 Four targets are walked at once (`ALVOS_EM_PARALELO`), the largest first, each on
 its declared `<collection>(__name__ ASC)` key index (`key-walks.json`), projected
-to its ref fields. The query shape is the old one; only the page is larger (1000
-documents, not 300), so there is no new index. A full walk is unavoidable — "not
+to the top-level fields that hold its refs. The query shape is the old one; only
+the page is larger (1000 documents, not 300), so there is no new index. A full walk is unavoidable — "not
 in canonical form" is no Firestore predicate.
 
 All the targets share **one** write budget:
@@ -154,7 +161,12 @@ cost time. One caveat: `conversa-cliente-outer-ref` had already run there (1,580
 writes when it was measured), so the copy does not show `chat.clienteOuterRef` as
 imported.
 
-**This version is not timed on real data yet.** The projection:
+**The four-at-once version read the same copy in 3 min 05 s** (same total, 0 to
+write). That run fetched `freteInicial.<ref>` alone; the pass now fetches
+`freteInicial` and `freteNoMomentoDoCheckout` whole, so that a parent of the wrong
+shape is reported instead of read as absent. The scan is the same, the download is
+larger, and the new time is **not measured**: time one `--report-only` before the
+window. The projection made before that run:
 
 | Input                   | Value               | Source                                                            |
 | ----------------------- | ------------------- | ----------------------------------------------------------------- |

@@ -1,9 +1,9 @@
 import { ALL_DOMAINS } from '@delfrance/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { ALVOS, COLECOES_NAO_CAMINHADAS, FORA_DE_ESCOPO } from './campos';
+import { ALVOS, COLECOES_NAO_CAMINHADAS, FORA_DE_ESCOPO, SO_NO_LEGADO } from './campos';
 import { camposBloqueados, folhaDoCaminho, folhasDeRef } from './esquema';
-import { camposLidos } from './transform';
+import { lerCaminho } from './transform';
 
 /**
  * Pins the table to the schemas, both ways, so it cannot drift silently:
@@ -20,13 +20,13 @@ describe('outer-ref-formato — campos.ts ↔ the schemas', () => {
     expect(new Set(nomes).size).toBe(nomes.length);
   });
 
-  it('every table path exists in at least one schema of its target', () => {
+  it('every table path exists in at least one schema of its target, or is SO_NO_LEGADO', () => {
     const mortos = ALVOS.flatMap((a) =>
       a.campos
         .filter((c) => a.esquemas.every((e) => folhaDoCaminho(e, c.caminho) === null))
         .map((c) => `${a.colecao}: ${c.caminho}`),
     );
-    expect(mortos).toEqual([]);
+    expect(mortos).toEqual(SO_NO_LEGADO);
   });
 
   it('every ref leaf of a walked schema is in the table or in FORA_DE_ESCOPO', () => {
@@ -73,7 +73,7 @@ describe('outer-ref-formato — campos.ts ↔ the schemas', () => {
 
   it('no two write keys of a target overlap — Firestore refuses conflicting update paths', () => {
     for (const a of ALVOS) {
-      const chaves = camposLidos(a.campos);
+      const chaves = [...new Set(a.campos.map((c) => lerCaminho(c.caminho).ate.join('.')))];
       for (const x of chaves) {
         for (const y of chaves) {
           if (x !== y) expect(y.startsWith(`${x}.`), `${a.colecao}: ${x} / ${y}`).toBe(false);

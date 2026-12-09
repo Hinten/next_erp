@@ -237,6 +237,31 @@ describe('outer-ref-formato run()', () => {
     for (const o of f.orderBys) expect((o as FieldPath).isEqual(FieldPath.documentId())).toBe(true);
   });
 
+  it('the projection hides nothing: a wrong-shaped parent reaches the log', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const f = fakeDb([{ path: 'chat/C1/mensagem/M1', data: { audio: 'arquivos/A1' } }]);
+    const { ctx, lines } = ctxFor(f.db, { apply: true, targets: ['mensagem'] });
+    await run(ctx);
+    expect(f.updates).toEqual([]);
+    expect(lines).toEqual([
+      expect.objectContaining({ kind: 'skip', field: 'audio.audio', value: 'arquivos/A1' }),
+    ]);
+  });
+
+  it('normalises the legacy parent pointer of an Amazon link, which no schema declares', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const f = fakeDb([
+      {
+        path: 'produtos/P2/prodAmazon/L2',
+        data: { produtoAmazonPaiOuterRef: 'produtos/P1/prodAmazon/L1' },
+      },
+    ]);
+    await run(ctxFor(f.db, { apply: true, targets: ['prodAmazon'] }).ctx);
+    expect(f.updates.map((u) => u.data)).toEqual([
+      { produtoAmazonPaiOuterRef: 'documents/produtos/P1/prodAmazon/L1' },
+    ]);
+  });
+
   it('an unknown --target is refused before anything is read', () => {
     expect(() => resolverAlvos(['pedidos', 'pedido'])).toThrow(MigrationArgError);
     expect(resolverAlvos([])).toBe(ALVOS);

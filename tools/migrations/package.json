@@ -15,6 +15,7 @@
     "audit:li-pagamento-chave": "dotenv -e ../../.env.local -- tsx src/2026-12-li-pagamento-chave/audit.ts",
     "audit:ml-cliente-fork": "dotenv -e ../../.env.local -- tsx src/2026-09-ml-cliente-fork-audit/audit.ts",
     "audit:ml-pedido-pago": "dotenv -e ../../.env.local -- tsx src/2026-08-ml-pedido-pago-audit/audit.ts",
+    "audit:outer-ref": "dotenv -e ../../.env.local -- tsx src/2026-12-outer-ref-auditoria/auditar.ts",
     "audit:produto-sem-variacoes": "dotenv -e ../../.env.local -- tsx src/2026-09-produto-sem-variacoes/audit.ts",
     "clean": "rm -rf dist .turbo out *.tsbuildinfo",
     "lint": "eslint .",

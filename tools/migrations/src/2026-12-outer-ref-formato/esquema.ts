@@ -188,7 +188,8 @@ export function amostraCanonica(idDe: string | undefined): string {
  * schema leaf rejects the canonical form in ANY schema of the target that
  * declares the path. See the module header for why.
  *
- * A path no schema declares is not blocked here — `campos.test.ts` fails on it.
+ * A path no schema declares is not blocked here — `campos.test.ts` fails on it
+ * unless `SO_NO_LEGADO` lists it.
  */
 export function camposBloqueados(alvo: {
   readonly esquemas: readonly Esquema[];
