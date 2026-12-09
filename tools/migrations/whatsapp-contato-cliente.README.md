@@ -155,8 +155,9 @@ Credenciais do destino devem estar configuradas no ambiente ou em
 
 ```bash
 # 0. Prova, ANTES da janela e só numa cópia descartável: lista as subcoleções de
-#    cada documento que se move. Cerca de 2h25. Ver "Prova do censo" abaixo.
-pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <copia> --decisions <decisoes.json> --report-only --censo-movidos
+#    cada documento que se move ou é excluído. Cerca de 2h25. Ver "Prova do censo"
+#    abaixo. Mesmas opções do passo 2, inclusive `--excluir-sem-cliente`.
+pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <copia> --excluir-sem-cliente 2 --decisions <decisoes.json> --report-only --censo-movidos
 
 # 1. Inventário, sem escrita no Firestore. Conferir `rules`, `pending` e `conflicts`.
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --excluir-sem-cliente 2 --report-only
@@ -213,8 +214,10 @@ subcoleção que não é uma `mensagem` comum).
 **Prova do censo (passo 0).** O congelamento não lista subcoleções: só caminha
 `mensagem` e `resumo` por chave, os dois nomes que as regras do legado aceitam sob
 `chat` (decisão de Lucas, 2026-12-08). O passo 0 prova na cópia que não existe um
-terceiro nome sob os documentos que se movem. Rodar com as decisões prontas:
-conversa `pending` não conta como movida. `subcollections` precisa sair `{}` ou só
+terceiro nome sob os documentos que se movem. Rodar com as decisões prontas e o
+mesmo `--excluir-sem-cliente` do passo 2: conversa `pending` não conta como movida,
+e sem a opção as conversas sem cliente ficam `pending` e fora do censo, embora o
+manifesto do passo 2 as exclua. `subcollections` precisa sair `{}` ou só
 com `resumo`. Qualquer outra chave: parar e incluir o nome em `CHAT_GROUPS`
 (`walk.ts`), com os índices de chave, antes da janela. Os dois índices de chave de
 `resumo` precisam estar `READY` no destino; sem eles cada página varre o grupo.
