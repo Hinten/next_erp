@@ -729,3 +729,88 @@ describe('gravarInicioAnuncioLi, the start of a Pausar or a Reativar', () => {
     });
   });
 });
+
+describe('gravarInicioAnuncioLi, the start of an Enviar', () => {
+  const ALVO = { contaId: CONTA, produtoId: RAIZ };
+  const FICHA = { categorias: [1], marca: 1, destaque: false, usado: false, descricao: null };
+  const ENVIAR = {
+    acao: ACAO_ANUNCIO_LI.enviar,
+    execucao: 'exec-2',
+    agoraMs: AGORA_MS,
+    ficha: FICHA,
+    fichaEm: AGORA_MS - 60_000,
+    opcoes: { mostrar: false, baixarPreco: false },
+    ausenciaConfirmada: null,
+  };
+  const FATOS = {
+    ocultos: { 'prod-filho-1': 501 },
+    emEscrita: { [RAIZ]: entrada('despacho-anterior') },
+  };
+  const ler = (db: FakeDb) => lerAnuncioLi(asDb(db), CONTA, RAIZ);
+
+  it('absent ⇒ ONE create carrying the card, the two choices as clicked and no confirmed absence', async () => {
+    const db = new FakeDb();
+    const r = await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), ENVIAR);
+    expect(r.kind).toBe('gravado');
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['create']);
+    expect(db.ler(CAMINHO)).toMatchObject({
+      acao: 'enviar',
+      estado: 'executando',
+      execucao: 'exec-2',
+      seq: 0,
+      passo: null,
+      membros: [],
+      cadastro: null,
+      ficha: FICHA,
+      fichaEm: AGORA_MS - 60_000,
+      opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: null,
+      codigo: null,
+      problemas: [],
+      avisos: [],
+    });
+  });
+
+  it('over an open Enviar error: the card is cleared, the facts stay, both choices are written as clicked', async () => {
+    const db = montar({
+      ...FATOS,
+      acao: 'enviar',
+      estado: 'erro',
+      codigo: 'sku-ja-existe',
+      codigoDe: 'enviar',
+      mensagem: 'frase do envio',
+      problemas: [{ produtoId: RAIZ, codigo: 'sku-ja-existe', mensagem: 'frase' }],
+      avisos: [{ codigo: 'fluxo-nao-enviado', caso: 'preco', mensagem: 'nota', itens: [] }],
+      cadastro: { categorias: [{ id: 1, nome: 'Categoria' }], marcas: null },
+      opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: 'SKU-A',
+    });
+    const inicio = { ...ENVIAR, opcoes: { mostrar: true, baixarPreco: true } };
+    const r = await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), inicio);
+    expect(r.kind).toBe('gravado');
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['update']);
+    expect(db.ler(CAMINHO)).toMatchObject({
+      ...FATOS,
+      acao: 'enviar',
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+      cadastro: null,
+      opcoes: { mostrar: true, baixarPreco: true },
+    });
+  });
+
+  it('⚠️ NEAR-MISS: a stored confirmed absence is never kept by a start that confirms none', async () => {
+    const db = montar({ ausenciaConfirmada: 'SKU-A' });
+    await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), ENVIAR);
+    expect(db.ler(CAMINHO)?.ausenciaConfirmada).toBeNull();
+    const confirmada = montar();
+    await gravarInicioAnuncioLi(asDb(confirmada), ALVO, await ler(confirmada), {
+      ...ENVIAR,
+      ausenciaConfirmada: 'SKU-A',
+    });
+    expect(confirmada.ler(CAMINHO)?.ausenciaConfirmada).toBe('SKU-A');
+  });
+});

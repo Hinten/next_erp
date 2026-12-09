@@ -563,6 +563,31 @@ describe('ownership and plumbing', () => {
       { codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao, caso: 'reativar' },
     ]);
   });
+
+  const PROBLEMA = { produtoId: 'prod-filho-1', codigo: 'produto-removido', mensagem: 'frase' };
+
+  it('a finished step’s problems ride its checkpoint as a decision', async () => {
+    const m = montar({
+      doc: { acao: 'reativar' },
+      passos: reativar(feitoCom({ decisoes: { gate: GATE, problemas: [PROBLEMA] } })),
+    });
+    expect((await m.rodar()).desfecho).toBe('passo');
+    expect(m.lido().problemas).toEqual([PROBLEMA]);
+  });
+
+  it('the action’s end is handed the last step’s decisions, beside the document it started from', async () => {
+    const vistos: unknown[] = [];
+    const a: AcaoConstruidaLi = {
+      ...acao({ [P.pausar]: feitoCom({ decisoes: { problemas: [PROBLEMA] } }) }),
+      fim: (e, decisoes) => {
+        vistos.push({ guardados: e.doc.problemas, decisoes });
+        return { estado: E.concluido, fatos: [], notas: [] };
+      },
+    };
+    const m = montar({ passos: { [ACAO_ANUNCIO_LI.pausar]: a } });
+    expect((await m.rodar()).desfecho).toBe('fim');
+    expect(vistos).toEqual([{ guardados: [], decisoes: { problemas: [PROBLEMA] } }]);
+  });
 });
 
 /* -------------------------------- soft pause -------------------------------- */

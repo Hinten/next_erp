@@ -170,7 +170,7 @@ export interface EntradaComMotorLi extends EntradaDoPassoLi {
 
 /** The decision fields a finished step may set. */
 export type DecisoesDoPassoLi = Partial<
-  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url'>
+  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas'>
 >;
 
 export type DesfechoDoPassoLi =
@@ -206,8 +206,11 @@ export interface AcaoConstruidaLi {
   /** Firestore only, once, at `seq` 0, before the write context. */
   readonly conferirNoInicio: (e: EntradaDoPassoLi) => Promise<InicioDaAcaoLi>;
   readonly passos: Partial<Record<EtapaAnuncioLi, ExecutorDePassoLi>>;
-  /** How the job ends when no step is left (default `concluido`). */
-  readonly fim?: (e: EntradaDoPassoLi) => FimAnuncioLi;
+  /**
+   * How the job ends when no step is left (default `concluido`), given the last step's decisions
+   * (`{}` when no step ran): `e.doc` is the document as this dispatch read it, before them.
+   */
+  readonly fim?: (e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi) => FimAnuncioLi;
 }
 
 export type TabelaDePassosLi = Partial<Record<AcaoAnuncioLi, AcaoConstruidaLi>>;
@@ -402,7 +405,7 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     const primeiro = decidirPassoLi(atual, null, crencas);
     const marcados = marcarFeitos(atual.membros, primeiro.concluidos);
     if (primeiro.kind === 'fim') {
-      return terminar(x, construida.fim?.(base) ?? concluido(), { membros: marcados });
+      return terminar(x, construida.fim?.(base, {}) ?? concluido(), { membros: marcados });
     }
     passo = primeiro.passo;
     membros = marcados;
@@ -603,7 +606,7 @@ async function seguir(
   const agora = decidir(posse.bruto);
   const fatos = [...d.fatos, ...tirarReservado(x)];
   if (agora.proximo.kind === 'fim') {
-    const fimDaAcao = construida.fim?.(base) ?? concluido();
+    const fimDaAcao = construida.fim?.(base, d.decisoes) ?? concluido();
     const fim = {
       ...fimDaAcao,
       fatos: [...fatos, ...fimDaAcao.fatos],

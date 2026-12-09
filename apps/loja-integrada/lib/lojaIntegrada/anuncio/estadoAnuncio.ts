@@ -37,6 +37,7 @@ import {
   type CabecalhoAnuncioLi,
   type CodigoAnuncioLi,
   ESTADO_ANUNCIO_LI,
+  type FichaAnuncioLi,
   MAX_VARIACOES_LI,
   type ParamsAnuncioLi,
   anuncioLojaIntegradaSchema,
@@ -559,20 +560,34 @@ export function emAndamentoAnuncioLi(
   );
 }
 
+/** A job's start: a Pausar's or a Reativar's, or an Enviar's with its card and the click's choices. */
+export type InicioDeAnuncioLi =
+  | {
+      readonly acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
+      readonly execucao: string;
+      readonly agoraMs: number;
+    }
+  | {
+      readonly acao: typeof ACAO_ANUNCIO_LI.enviar;
+      readonly execucao: string;
+      readonly agoraMs: number;
+      readonly ficha: FichaAnuncioLi;
+      readonly fichaEm: number;
+      readonly opcoes: AnuncioLojaIntegrada['opcoes'];
+      readonly ausenciaConfirmada: string | null;
+    };
+
 /** A Pausar's or a Reativar's start. */
-export interface InicioDeStatusLi {
-  readonly acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
-  readonly execucao: string;
-  readonly agoraMs: number;
-}
+export type InicioDeStatusLi = Exclude<InicioDeAnuncioLi, { acao: typeof ACAO_ANUNCIO_LI.enviar }>;
 
 /**
  * Pure: the DECISION fields a start writes; every fact stays as stored. A status start over an open
- * Enviar error keeps the card and drops only the status notes; any other start clears the card.
+ * Enviar error keeps the card and drops only the status notes; any other start clears the card. An
+ * Enviar start also writes its card, its two choices and the absence the operator confirmed.
  */
 function decisoesDoInicioLi(
   bruto: BrutoAnuncioLi | null,
-  inicio: InicioDeStatusLi,
+  inicio: InicioDeAnuncioLi,
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {
     acao: inicio.acao,
@@ -591,6 +606,20 @@ function decisoesDoInicioLi(
     iniciadoEm: inicio.agoraMs,
     atualizadoEm: inicio.agoraMs,
   };
+  if (inicio.acao === ACAO_ANUNCIO_LI.enviar) {
+    return {
+      ...patch,
+      ficha: inicio.ficha,
+      fichaEm: inicio.fichaEm,
+      opcoes: inicio.opcoes,
+      ausenciaConfirmada: inicio.ausenciaConfirmada,
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+    };
+  }
   if (bruto === null || !preservaCartaoDoEnviarLi(bruto)) {
     return { ...patch, codigo: null, codigoDe: null, mensagem: null, problemas: [], avisos: [] };
   }
@@ -608,7 +637,7 @@ export type InicioGravadoLi =
   | { readonly kind: 'perdido'; readonly leitura: LeituraAnuncioLi };
 
 /**
- * The start of a Pausar or a Reativar. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
+ * The start of a job. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
  * tier 1 on the read's version, an unreadable document included (its decisions are reset, its facts
  * stay). Lost ⇒ ours only when the fresh document holds our decisions (a lost reply; a fact merge
  * landing meanwhile does not count against it), otherwise `perdido` with that read. A transient
@@ -619,7 +648,7 @@ export async function gravarInicioAnuncioLi(
   db: Firestore,
   alvo: { readonly contaId: string; readonly produtoId: string },
   leitura: LeituraAnuncioLi,
-  inicio: InicioDeStatusLi,
+  inicio: InicioDeAnuncioLi,
 ): Promise<InicioGravadoLi> {
   let decisoes: Record<string, unknown>;
   let passageira: { readonly err: unknown } | null = null;
