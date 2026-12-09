@@ -236,14 +236,15 @@ export type EstoqueAplicado = z.infer<typeof estoqueAplicadoSchema>;
  * string literal.
  */
 export const marketplacePedidoTipoSchema = z
-  .enum(['shopee', 'amazon'])
-  .meta({ labels: { shopee: 'Shopee', amazon: 'Amazon' } });
+  .enum(['shopee', 'amazon', 'tiktok'])
+  .meta({ labels: { shopee: 'Shopee', amazon: 'Amazon', tiktok: 'TikTok Shop' } });
 export type MarketplacePedidoTipo = z.infer<typeof marketplacePedidoTipoSchema>;
 
 /** Named members of {@link marketplacePedidoTipoSchema}. */
 export const MARKETPLACE_PEDIDO_TIPO = {
   shopee: 'shopee',
   amazon: 'amazon',
+  tiktok: 'tiktok',
 } as const satisfies Record<string, MarketplacePedidoTipo>;
 
 /**

@@ -431,6 +431,25 @@ describe('importProduto — dedup to an existing produto', () => {
     expect(db.docs('produtos').get('existing-prod')!.nome).toBe('Já Existe');
   });
 
+  it('re-syncs a produto that stores `documents/arquivos/<id>` media, and leaves that media alone', async () => {
+    const midia = {
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/foto-1' }],
+      videos: [{ arquivoOuterRef: 'documents/arquivos/video-1' }],
+    };
+    const db = new FakeDb();
+    db.seed('produtos', 'existing-prod', { nome: 'Já Existe', sku: 'OLD', ...midia });
+    db.seed('produtos/existing-prod/produtoMercadoLivre', 'lnk1', {
+      id: 'MLB123',
+      contaOuterRef: 'documents/integracao/conta-A',
+    });
+    const res = await importProduto(deps(db, makeApi(SIMPLE_ITEM)), 'MLB123');
+
+    expect(res).toMatchObject({ produtoId: 'existing-prod', created: false });
+    // The re-sync did write the produto, or "left alone" would prove nothing.
+    expect(db.writeLog.some((w) => w.path === 'produtos/existing-prod')).toBe(true);
+    expect(db.docs('produtos').get('existing-prod')).toMatchObject(midia);
+  });
+
   it('resolves an existing produto by SKU when there is no link yet', async () => {
     const db = new FakeDb();
     db.seed('produtos', 'by-sku', { nome: 'Por SKU', sku: 'SKU1', paiId: null });

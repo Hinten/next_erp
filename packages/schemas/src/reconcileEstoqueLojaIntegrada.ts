@@ -40,9 +40,9 @@ import {
  * checkpoint and its hand-off may have failed — it only re-enqueues the stored `seq`'s named task
  * and stops (the `continuacao` repair). The release of the lease (`emExecucaoAteMs: 0`) bumps
  * `seq` too, so a late duplicate of a run's last slice is never run again: it only asks once more
- * for the depósito re-run the stored counters name (`revisao`, PR 12-g — the repair of a release
- * that landed behind an error; the re-run's name makes a repeat collide), and any other slice of
- * a released run is refused.
+ * for the re-run the stored counters name — a depósito change first, else a price tabela
+ * re-point — (`revisao`, PRs 12-g and 13-f4: the repair of a release that landed behind an error;
+ * the re-run's name makes a repeat collide), and any other slice of a released run is refused.
  *
  * Two writers, both tier 1 (a lost precondition re-reads and re-derives):
  *
@@ -51,11 +51,12 @@ import {
  *    `create`); its writes of the per-conta documents ride the same batch
  *    (`sincEstoqueLojaIntegrada.ts`, "Writers");
  *  - the `estoque-kits` fan-out holds NO lease and writes ONLY `proximoSlotMs`, the one global
- *    stagger slot every bulk producer takes: `create({ proximoSlotMs })` when the document is
- *    absent (every other field reads its default, so no run is implied; `ALREADY_EXISTS` re-reads),
- *    otherwise `update({ proximoSlotMs }, { lastUpdateTime })` on its own read, advance-only. Its
- *    write moves the update time, so a slice's next precondition fails and re-reads: the slot is
- *    never lost, and neither is the slice's state.
+ *    stagger slot every bulk STOCK producer takes (price has its own, `slot-preco`, below):
+ *    `create({ proximoSlotMs })` when the document is absent (every other field reads its default,
+ *    so no run is implied; `ALREADY_EXISTS` re-reads), otherwise
+ *    `update({ proximoSlotMs }, { lastUpdateTime })` on its own read, advance-only. Its write moves
+ *    the update time, so a slice's next precondition fails and re-reads: the slot is never lost,
+ *    and neither is the slice's state.
  *
  * Patches are validated through the handle's `parseMerge`, which needs an UNREFINED object
  * ({@link reconcileEstoqueLojaIntegradaBaseSchema}); a full write and every slice's read parse with

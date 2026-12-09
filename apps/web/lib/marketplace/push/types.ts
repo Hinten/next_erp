@@ -29,12 +29,11 @@ import type { ShopeeClient } from '@/lib/shopee/client';
  *
  * ⚠️ `enfileirado` is NOT a kind of `enviado`. It is the answer of a backend
  * that only QUEUES the work (Loja Integrada's and Amazon's stock pushes, step
- * 12, and Amazon's price push, step 13; Amazon's routes say `enviado` and its
- * providers map it here): the route
- * sent nothing, and the channel's own queue decides minutes later, from fresh
- * reads, whether anything is written. Rendering it as "Enviado" would tell the
- * operator the store already shows the number. The channels that send inline
- * (Mercado Livre, Shopee) never answer it.
+ * 12, and price pushes, step 13; Amazon's routes say `enviado` and its providers
+ * map it here): the route sent nothing, and the channel's own queue decides
+ * minutes later, from fresh reads, whether anything is written. Rendering it as
+ * "Enviado" would tell the operator the store already shows the number. The
+ * channels that send inline (Mercado Livre, Shopee) never answer it.
  */
 export type PushOutcome = 'enviado' | 'enfileirado' | 'pulado' | 'falha' | 'nao-tentado';
 

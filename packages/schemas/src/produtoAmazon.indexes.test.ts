@@ -24,7 +24,16 @@ import { CAMPOS_INDICE_VINCULO_AMAZON } from './produto/collection/amazonLink';
  * Since step 12 (PR 12-f) the group holds a SECOND entry, the stock reconcile
  * walk's `(contaAmazonOuterRef, __name__)`, pinned by
  * `estoqueAmazon.indexes.test.ts`; so this file selects the order import's
- * entry by its fields, and pins the group to exactly those two.
+ * entry by its fields, and pins the group to exactly those entries.
+ *
+ * A THIRD entry, the key-only `(__name__)`, is MIGRATION-ONLY: two scripts, the
+ * `outer-ref-formato` pass and the `amazon-integracoes-com-produto` census, walk
+ * every link doc by key on it (`tools/migrations/key-walks.json`, which
+ * `keyWalks.indexes.test.ts` pairs with it), and #1896 deletes it after the
+ * cutover — drop it here in that change.
+ * A FOURTH, the COLLECTION-scope key-only twin, lives and dies with it: without
+ * it a per-produto `prodAmazon` read rides the group key index and scans every
+ * produto's links (`keyWalks.indexes.test.ts` pairs the two).
  */
 
 function findRepoRoot(startDir: string): string {
@@ -68,11 +77,14 @@ describe('the Amazon link-doc index (Amazon step 5)', () => {
     ]);
   });
 
-  it('the prodAmazon group holds exactly two entries: the order import’s and the stock reconcile walk’s', () => {
-    expect(doProdAmazon.map(camposDe).sort()).toEqual(
+  it('the prodAmazon group holds exactly four entries: the order import’s, the stock reconcile walk’s, and the migration key walk’s with its COLLECTION twin', () => {
+    const escopoECampos = (i: (typeof doProdAmazon)[number]) => `${i.queryScope} ${camposDe(i)}`;
+    expect(doProdAmazon.map(escopoECampos).sort()).toEqual(
       [
-        JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON]),
-        JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__']),
+        `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VINCULO_AMAZON])}`,
+        `COLLECTION_GROUP ${JSON.stringify([...CAMPOS_INDICE_VARREDURA_VINCULOS_AMAZON, '__name__'])}`,
+        `COLLECTION_GROUP ${JSON.stringify(['__name__'])}`,
+        `COLLECTION ${JSON.stringify(['__name__'])}`,
       ].sort(),
     );
   });

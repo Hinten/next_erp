@@ -48,7 +48,7 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { incidenteCollection } from '@delfrance/data/admin/collections';
 import { isAlreadyExists } from '@delfrance/data/admin/grpcErrors';
-import { ORIGEM_INCIDENTE, TIPO_INCIDENTE } from '@delfrance/schemas';
+import { ORIGEM_INCIDENTE, TIPO_INCIDENTE, idIncidenteLinhaAmazon } from '@delfrance/schemas';
 
 import { INCIDENTE_PEDIDO_AMAZON, type IncidentePedidoAmazon } from './codigosPedidoAmazon';
 import type { FalhaVinculoAmazon } from './vinculoProdutoAmazon';
@@ -56,10 +56,12 @@ import type { FalhaVinculoAmazon } from './vinculoProdutoAmazon';
 /** The id prefix of every incidente this import files. */
 const PREFIXO_INCIDENTE_AMAZON = 'amz-';
 
-/** The incidente id of an unbound line. */
-export function idIncidenteLinhaAmazon(orderItemId: string): string {
-  return `${PREFIXO_INCIDENTE_AMAZON}prod-${orderItemId}`;
-}
+/**
+ * The incidente id of an unbound line. It lives in the schemas package since Amazon step 9,
+ * beside its inverse `orderItemIdDoIncidenteLinhaAmazon`, so the pedido screen reads the
+ * same grammar this import writes; re-exported here under its own name.
+ */
+export { idIncidenteLinhaAmazon };
 
 /** The incidente id (and `subtipo`) of an approved pedido with no cliente. */
 export const ID_INCIDENTE_CLIENTE_SEM_IDENTIDADE_AMAZON = 'amz-cliente-sem-identidade';

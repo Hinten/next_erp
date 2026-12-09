@@ -4,6 +4,7 @@ import { INTEGRACAO_TIPO, type IntegracaoTipo } from '@delfrance/schemas';
 import type { MotivoNaoSuportado } from '@/lib/marketplace/caps/suporteCanal';
 import { PROVIDERS, enviarPrecoParaIntegracao, resolvePricePushProvider } from './registry';
 import { amazonPriceProvider } from './providers/amazon';
+import { lojaIntegradaPriceProvider } from './providers/lojaIntegrada';
 import { mercadoLivrePriceProvider } from './providers/mercadoLivre';
 import { shopeePriceProvider } from './providers/shopee';
 import type { PricePushInput } from './types';
@@ -21,9 +22,10 @@ function input(over: Partial<PricePushInput> = {}): PricePushInput {
 }
 
 /**
- * Every tipo the caps table does not clear, with the reason it gives. Amazon
- * sits here although it HAS a provider row (step 13, ahead of its step-22 caps
- * flip): the caps answer first, so it still falls back.
+ * Every tipo the caps table does not clear, with the reason it gives. Amazon and
+ * Loja Integrada sit here although they HAVE a provider row (each channel's step
+ * 13, ahead of its step-22 caps flip): the caps answer first, so both still fall
+ * back.
  *
  * Written out rather than derived: a test that loops the constant it validates
  * passes for any content. The coverage assertion below is what keeps it
@@ -39,12 +41,13 @@ const NAO_SUPORTADOS: ReadonlyArray<readonly [IntegracaoTipo, MotivoNaoSuportado
   // claim #815 undid.
   [INTEGRACAO_TIPO.facebook, 'canal-nao-pesquisado'],
   [INTEGRACAO_TIPO.magalu, 'canal-nao-pesquisado'],
+  [INTEGRACAO_TIPO.tiktok, 'canal-nao-pesquisado'],
   // ⚠️ Loja Integrada and Amazon are the near-miss of the lines above, and the
   // only tipos on the other side of them: their Phase 0 surveys answered this
   // capability `'sim'`, so the honest reason is that WE have not built the
   // channel — not that nobody has looked. Shopee left this table in step 21
   // (#1529) and flipped at step 22 (#1530): it has a provider row, pinned below.
-  // Amazon already has its row too (rows-first, pinned below); the caps answer
+  // Both already have their row too (rows-first, pinned below); the caps answer
   // first. Each flips `implementado` at its own step 22
   // (`.master_plans/loja-integrada/loja-integrada-marketplace-integration.md:68`,
   // `.master_plans/amazon/amazon-marketplace-integration.md` step 22); whichever
@@ -91,6 +94,7 @@ describe('resolvePricePushProvider', () => {
         String(INTEGRACAO_TIPO.mercadoLivre),
         String(INTEGRACAO_TIPO.shopee),
         String(INTEGRACAO_TIPO.amazon),
+        String(INTEGRACAO_TIPO.lojaIntegrada),
       ].sort(),
     );
   });
@@ -106,6 +110,21 @@ describe('resolvePricePushProvider', () => {
     const res = await provider.enviarPreco(
       input({
         integracao: { id: 'c9', nome: 'Conta', tipo: INTEGRACAO_TIPO.amazon, ativo: true },
+      }),
+    );
+    expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo: 'canal-nao-implementado' });
+  });
+
+  it('Loja Integrada has its row, and STILL resolves to the placeholder until the step-22 flip', async () => {
+    // The same middle state as Amazon's above, with the same future: red the day
+    // Loja Integrada's `implementado` flips.
+    expect(PROVIDERS[INTEGRACAO_TIPO.lojaIntegrada]).toBe(lojaIntegradaPriceProvider);
+    const provider = resolvePricePushProvider(INTEGRACAO_TIPO.lojaIntegrada);
+    expect(provider).not.toBe(lojaIntegradaPriceProvider);
+    expect(provider.tipos).toEqual([]);
+    const res = await provider.enviarPreco(
+      input({
+        integracao: { id: 'c9', nome: 'Conta', tipo: INTEGRACAO_TIPO.lojaIntegrada, ativo: true },
       }),
     );
     expect(res.rows[0]).toMatchObject({ outcome: 'pulado', motivo: 'canal-nao-implementado' });

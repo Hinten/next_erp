@@ -22,7 +22,13 @@ import {
   IconLayoutSidebarRightExpand,
   IconUserPlus,
 } from '@tabler/icons-react';
-import { ORIGEM_CONVERSA, ORIGEM_LABELS, type Conversa } from '@delfrance/schemas';
+import {
+  ORIGEM_CONVERSA,
+  ORIGEM_LABELS,
+  refCanonicaDeUsuario,
+  usuarioIdDaRef,
+  type Conversa,
+} from '@delfrance/schemas';
 import { argbToRgba, hasEtiqueta } from '@/lib/chat/etiquetaCores';
 import { isHttpUrl } from '@/lib/chat/safeUrl';
 import { useAutorNome } from '../_hooks/useAutorNome';
@@ -104,8 +110,13 @@ function ClienteSection({ conversa }: { conversa: Conversa }) {
     );
   }
   // not-found → offer to create a cliente prefilled with the user ref + nome.
+  // The ref is written CANONICAL (`documents/usuarios/<uid>`), never copied
+  // verbatim: an imported conversa names the legacy `user/<uid>`, and
+  // `usuarios/<uid>` is the same person after `migrate:acesso-legado`. A ref
+  // naming no usuario is not prefilled at all.
   const params = new URLSearchParams();
-  if (conversa.usarioOuterRef) params.set('userCliente', conversa.usarioOuterRef);
+  const uid = usuarioIdDaRef(conversa.usarioOuterRef);
+  if (uid !== null) params.set('userCliente', refCanonicaDeUsuario(uid));
   params.set('nome', conversa.nome);
   return (
     <Stack gap={4}>

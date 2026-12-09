@@ -45,6 +45,7 @@ import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePenden
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
 import { useKitNativoShopee } from '@/lib/shopee/kitNativo';
+import { AmazonVinculosTab } from '../../_components/amazon/AmazonVinculosTab';
 import { AnexoManager } from '../../_components/AnexoManager';
 import { PhotoManager } from '@/components/photo-manager/PhotoManager';
 import { CustoField } from '../../_components/CustoField';
@@ -59,6 +60,12 @@ import { KitManager, stripKitForSave } from '../../_components/KitManager';
 import { KitVariacoesManager, type KitVariacoesFlush } from '../../_components/KitVariacoesManager';
 import { ModificacoesManager } from '../../_components/ModificacoesManager';
 import { PrecoCustoManager, stripPrecosForSave } from '../../_components/PrecoCustoManager';
+import { ProductAssistantFormHost } from '../../_components/ProductAssistantFormHost';
+import {
+  assistantObjectViewFields,
+  type StageAssistantKit,
+  type StageAssistantVariations,
+} from '../../_components/productAssistantFormBridge';
 import { VariationPricesField } from '../../_components/VariationPricesEditor';
 import { VideoManager } from '../../_components/VideoManager';
 import {
@@ -73,9 +80,10 @@ import {
   PRODUTO_PERSISTENT_SECTIONS,
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
+  SECTION_AMAZON,
+  SECTION_HISTORICO,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
-  SECTION_MODIFICACOES,
   SECTION_SHOPEE,
   SECTION_VARIACOES,
   produtoFieldOverrides,
@@ -84,21 +92,24 @@ import {
 
 /** Max referencing kits listed in the #246 promotion warning (a capped preview). */
 const REFERENCED_BY_DISPLAY = 5;
+const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 
 /**
  * Edit-only page schema: the shared produto page model (which already carries
- * the `mercadoLivre` and `shopee` tab anchors) plus one more UI-anchor key,
- * `modificacoes`, whose only job is giving its tab a field descriptor — the tab
- * is self-contained; nothing is read from or written to the form value. Edit-only
- * because a modification history needs a SAVED produto, and there is nothing
- * useful to show for one that does not exist yet.
+ * the `mercadoLivre` and `shopee` tab anchors) plus two more UI-anchor keys,
+ * `modificacoes` and `amazon`, whose only job is giving each tab a field
+ * descriptor — the tabs are self-contained; nothing is read from or written to
+ * the form value. Edit-only because a modification history and an Amazon link
+ * both need a SAVED produto, and there is nothing useful to show for one that
+ * does not exist yet.
  */
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
+  amazon: z.null().default(null),
 });
 
-/** The shared transient keys plus the Modificações tab anchor. */
-const PRODUTO_TRANSIENT_FIELDS_EDITAR = [...PRODUTO_TRANSIENT_FIELDS, 'modificacoes'];
+/** The shared transient keys plus the two edit-only tab anchors. */
+const PRODUTO_TRANSIENT_FIELDS_EDITAR = [...PRODUTO_TRANSIENT_FIELDS, 'modificacoes', 'amazon'];
 
 /**
  * KNOWN #9 (#1911 P11 review, round 2): does a SAVED variation child, as the
@@ -171,6 +182,26 @@ export default function EditarProdutoPage() {
   // the variation-children flush so the child docs exist.
   const flushKitVariacoesRef = useRef<KitVariacoesFlush | null>(null);
   const kitResetRevision = useRef(0);
+  const assistantKitStageRef = useRef<StageAssistantKit | null>(null);
+  const assistantVariationStageRef = useRef<StageAssistantVariations | null>(null);
+  const [assistantResetRevision, setAssistantResetRevision] = useState(0);
+  const [assistantMarkState, setAssistantMarkState] = useState<{
+    produtoId: string;
+    fields: ReadonlySet<string>;
+  }>();
+  const [assistantHandoffId, setAssistantHandoffId] = useState<string>();
+  const assistantMarks = useMemo(() => {
+    const fields =
+      assistantMarkState?.produtoId === params.id
+        ? assistantMarkState.fields
+        : EMPTY_ASSISTANT_MARKS;
+    return assistantHandoffId === params.id ? new Set([...fields, 'variacoes']) : fields;
+  }, [assistantMarkState, assistantHandoffId, params.id]);
+  const assistantFields = useMemo(
+    () => assistantObjectViewFields(assistantMarks),
+    [assistantMarks],
+  );
+  const markVariationsHandoff = useCallback(() => setAssistantHandoffId(params.id), [params.id]);
   // The Mercado Livre tab edits its OWN documents (the link subcollection), so
   // it is invisible to this form's `isDirty` — without both of these an operator
   // could edit an anúncio, hit "Salvar alterações", and lose the work with no
@@ -223,6 +254,15 @@ export default function EditarProdutoPage() {
     [db, params.id],
   );
   const childrenSnap = useSnapshot(childrenQuery);
+  // What the Amazon tab reads off the produto, `null` until the doc has loaded.
+  // Memoised on the two fields so an unrelated produto write rebuilds nothing.
+  const produtoCarregado = produto !== undefined;
+  const familiaPaiId = produto?.paiId;
+  const familiaFilhoUnicoId = produto?.filhoUnicoId;
+  const familiaAmazon = useMemo(
+    () => (produtoCarregado ? { paiId: familiaPaiId, filhoUnicoId: familiaFilhoUnicoId } : null),
+    [produtoCarregado, familiaPaiId, familiaFilhoUnicoId],
+  );
   const savedVariationRows = useMemo<VariationRow[]>(
     () =>
       [...(childrenSnap.data ?? [])]
@@ -379,6 +419,11 @@ export default function EditarProdutoPage() {
   );
   // True when more kits reference this produto than we display (capped query).
   const referencedByMore = referencedByAll.length > REFERENCED_BY_DISPLAY;
+  const assistantCanPromote =
+    referencedBySnap.fromCache === false &&
+    !referencedBySnap.hasPendingWrites &&
+    !referencedBySnap.error &&
+    referencedByKits.length === 0;
   // Kit-status bookkeeping (Flutter parity, `produtoTableProvider.dart:556-589`):
   // when `ehKit`/`ehKitVirtual` flips, the existing variation children are
   // synced on save. The flip is read from the SAVE TRANSACTION
@@ -388,12 +433,20 @@ export default function EditarProdutoPage() {
   // a propagation that FAILED, so the next save — even a "nothing changed" one —
   // retries it: the children still reflect its `old` side.
   const kitPendente = useRef<KitStatusChange | null>(null);
+  const membroUnicoId = produto?.filhoUnicoId ?? null;
+  const propagaPreco = produto?.propagatePriceToChildren !== false;
 
   // The product exists here (edit mode), so the Fotos/Vídeos managers are scoped
   // to this product and uploads are enabled.
   const fields = useMemo<Record<string, FieldConfig>>(
     () => ({
       ...produtoFieldOverrides,
+      ofereceFreteGratis: { ...produtoFieldOverrides.ofereceFreteGratis, section: 'Dados gerais' },
+      permiteVendaSemEstoque: {
+        ...produtoFieldOverrides.permiteVendaSemEstoque,
+        section: 'Dados gerais',
+      },
+      ehUsado: { ...produtoFieldOverrides.ehUsado, section: 'Dados gerais' },
       propagatePriceToChildren: {
         ...produtoFieldOverrides.propagatePriceToChildren,
         renderInput: (p) => (
@@ -497,11 +550,11 @@ export default function EditarProdutoPage() {
           <VariationManager
             produtoId={params.id}
             // The parent's sole member, so a real variation absorbs it (#1398).
-            membroUnicoId={produtoSnap.data?.data.filhoUnicoId ?? null}
+            membroUnicoId={membroUnicoId}
             db={db}
             grupos={grupos}
             gruposError={gruposSnap.error?.message}
-            propagatePriceToChildren={produtoSnap.data?.data.propagatePriceToChildren !== false}
+            propagatePriceToChildren={propagaPreco}
             value={(p.value as string[] | null) ?? null}
             onChange={p.onChange}
             onGroupsChange={(ids) => {
@@ -512,6 +565,8 @@ export default function EditarProdutoPage() {
             onPriceDirtyChange={setVariationPriceDirty}
             onDraftDirtyChange={setVariationDraftDirty}
             priceEditsRef={variationPriceEditsRef}
+            assistantStageRef={assistantVariationStageRef}
+            onAssistantHandoff={markVariationsHandoff}
             flushRef={flushChildrenRef}
             conversionRef={conversionRef}
             disabled={p.disabled}
@@ -544,6 +599,7 @@ export default function EditarProdutoPage() {
             listas={listas}
             listasError={listasSnap.error?.message}
             value={(p.value as PrecosMap) ?? null}
+            aiMarks={assistantMarks}
             onChange={p.onChange}
             errorTree={p.errorTree}
             disabled={p.disabled}
@@ -561,6 +617,7 @@ export default function EditarProdutoPage() {
             onChange={p.onChange}
             errorTree={p.errorTree}
             disabled={p.disabled}
+            aiMarks={assistantMarks}
           />
         ),
       },
@@ -582,6 +639,21 @@ export default function EditarProdutoPage() {
             onChange={p.onChange}
             errorTree={p.errorTree}
             disabled={p.disabled}
+          />
+        ),
+      },
+      amazon: {
+        label: SECTION_AMAZON,
+        section: SECTION_AMAZON,
+        // Self-contained tab (step 9): the produto's linked Amazon SKUs and the
+        // unlink, gated on the delete permission alone, not on this form's
+        // `disabled`. The live children are this page's own query.
+        renderInput: () => (
+          <AmazonVinculosTab
+            produtoId={params.id}
+            db={db}
+            produto={familiaAmazon}
+            filhos={childrenSnap}
           />
         ),
       },
@@ -631,8 +703,8 @@ export default function EditarProdutoPage() {
         ),
       },
       modificacoes: {
-        label: SECTION_MODIFICACOES,
-        section: SECTION_MODIFICACOES,
+        label: SECTION_HISTORICO,
+        section: SECTION_HISTORICO,
         // Self-contained tab (like Estoque/Mercado Livre): a feed of the
         // produto's unified `historicoDeModificacoes` entries. "Restaurar"
         // STAGES the old value into THIS form (#660) — hence `disabled`, which
@@ -655,6 +727,9 @@ export default function EditarProdutoPage() {
               disabled={p.disabled}
               excludeIds={kitExcludeIds}
               resetRevisionRef={kitResetRevision}
+              assistantStageRef={assistantKitStageRef}
+              assistantCanPromote={assistantCanPromote}
+              aiMarks={assistantMarks}
             />
             <KitVariacoesManager
               produtoId={params.id}
@@ -681,13 +756,18 @@ export default function EditarProdutoPage() {
       effectiveVariationRows,
       kitVariationRows,
       divergentVariationCount,
-      produtoSnap.data?.data.filhoUnicoId,
-      produtoSnap.data?.data.propagatePriceToChildren,
+      membroUnicoId,
+      propagaPreco,
       kitExcludeIds,
       referencedByKits,
       referencedByMore,
       referencedBySnap.loading,
+      assistantCanPromote,
+      assistantMarks,
+      markVariationsHandoff,
       kitNativoShopee,
+      familiaAmazon,
+      childrenSnap,
       handleMlDirtyChange,
       handleShopeeDirtyChange,
       produtoSujoForaDoFormularioShopee,
@@ -752,6 +832,30 @@ export default function EditarProdutoPage() {
       db={db}
       currentUserUid={user?.uid ?? ''}
       recordId={params.id}
+      headerActions={
+        canWrite &&
+        !childFamilyUnverified &&
+        produtoSnap.loading !== true && (
+          <ProductAssistantFormHost
+            key={params.id}
+            produtoId={params.id}
+            db={db}
+            canWrite={canWrite}
+            listas={listas}
+            bridge={{
+              grupos,
+              resetRevision: assistantResetRevision,
+              stageKitComponents: async (changes) =>
+                (await assistantKitStageRef.current?.(changes)) ?? null,
+              stageVariations: (options) => assistantVariationStageRef.current?.(options) ?? null,
+            }}
+            onMarksChange={(marks) =>
+              setAssistantMarkState({ produtoId: params.id, fields: marks })
+            }
+          />
+        )
+      }
+      assistantFields={assistantFields}
       sections={PRODUTO_SECTIONS_EDITAR}
       persistentSections={PRODUTO_PERSISTENT_SECTIONS}
       fields={fields}
@@ -857,6 +961,7 @@ export default function EditarProdutoPage() {
         return issues;
       }}
       onAfterSave={async (id, values, committed) => {
+        kitResetRevision.current += 1;
         const conversion = committed ? preparedConversionRef.current?.complete() : undefined;
         preparedConversionRef.current = null;
         if (conversion) pendingKitReuse.current = conversion.reusedByKey;
@@ -946,6 +1051,9 @@ export default function EditarProdutoPage() {
         // because the leave-guard does not see `onSaved`'s programmatic
         // `router.replace`. An ML block above wins with its own message.
         exigirRascunhosShopeeSalvos(shopeeDirtyRef.current);
+        setAssistantResetRevision((previous) => previous + 1);
+        setAssistantMarkState(undefined);
+        setAssistantHandoffId(undefined);
       }}
       saveLabel="Salvar alterações"
       canEdit={canWrite && !childFamilyUnverified && produtoSnap.loading !== true}

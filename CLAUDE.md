@@ -102,7 +102,7 @@ not "deduplicate" them without changing how required checks are published.
    `5 NOT_FOUND`; and Enterprise omits the implicit trailing `__name__` field,
    so index JSON copied from Standard-edition docs is wrong. Enterprise also
    unlocks the **Pipelines API** (used in `packages/data`). The stable Firestore
-   emulator **1.22.0**, bundled by CI's pinned `firebase-tools@15.25.0`, supports
+   emulator **1.22.0**, bundled by CI's pinned `firebase-tools@15.38.1`, supports
    pipeline queries in **Enterprise mode**; `firebase.e2e.json` opts in. Support
    is partial: search, query explain/index usage and production concurrency still
    need their existing validation. Prove each exact query shape before migrating
@@ -490,7 +490,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
 - Firebase backend stays. **Node 24 everywhere**, named by `.nvmrc` and
   guarded by `node-runtime-unified.test.js`; App Hosting's runtime is a backend
   setting, recorded in ADR 0013 Phase 3 step 2. Zod is the schema source of truth.
-- **firebase-admin and firebase-functions are pinned EXACT — `14.5.0` and
+- **firebase-admin and firebase-functions are pinned EXACT — `14.5.1` and
   `7.4.0` — in the catalog AND in all nine deploy-artifact manifests, and do not
   lower either below admin v14 / functions 7.3.0.** `apps/functions` needs the v8
   Pipelines API + `FieldValue.maximum/minimum` (a downgrade fails typecheck), and
@@ -645,14 +645,14 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   there ships an untested version (see the firebase pins above);
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` enforces it.
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
-  "one deliberate edit" reason — `next` (`16.2.6`), `firebase-admin` (`14.5.0`)
+  "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.5.1`)
   and `firebase-functions` (`7.4.0`). ⚠️ `next` propagates by **copy**, not by
   reference: the catalog is still where a bump *starts*, but it is **11
   deliberate edits** — the catalog plus the 10 App Hosting app manifests — and
   the guard above fails on drift. ⚠️ `packages/ui`'s devDependency is now its
   **SOLE** remaining `catalog:` consumer — `apps/webchat` was the other, deleted
   with the webchat widget — which makes that one spec load-bearing: literalise it
-  and `cleanupUnusedCatalogs: true` deletes `next: 16.2.6` from the catalog on the
+  and `cleanupUnusedCatalogs: true` deletes `next: 16.5.1` from the catalog on the
   next install, leaving the 10 app pins agreeing with nothing. There is no margin
   left; a change that must touch it adds a replacement keeper in the same commit. Do not bump it with `pnpm add` — under `catalogMode: strict`
   that rewrites the spec back to `catalog:`, the exact string that blocks the

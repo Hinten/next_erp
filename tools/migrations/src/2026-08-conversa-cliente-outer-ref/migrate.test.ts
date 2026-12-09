@@ -139,7 +139,11 @@ interface Linha {
 
 function contexto(
   db: Firestore,
-  { apply = true, reportOnly = false }: { apply?: boolean; reportOnly?: boolean } = {},
+  {
+    apply = true,
+    reportOnly = false,
+    escritas,
+  }: { apply?: boolean; reportOnly?: boolean; escritas?: number } = {},
 ) {
   const linhas: Linha[] = [];
   const stream = {
@@ -154,7 +158,7 @@ function contexto(
     reportOnly,
     sink: new ChangeSink(stream),
     writer: new BatchWriter(db, apply),
-    args: {} as MigrationArgs,
+    args: (escritas === undefined ? {} : { escritas }) as MigrationArgs,
   };
   return { ctx, linhas };
 }
@@ -244,6 +248,32 @@ describe('conversa-cliente-outer-ref — what the walks fetch', () => {
   });
 });
 
+describe('conversa-cliente-outer-ref — the legacy `user` corpus', () => {
+  it('maps a Flutter-shaped conversa through a Flutter-shaped cliente (both name `user`)', async () => {
+    // The 2026-12-04 rehearsal on the production copy: every imported ref named
+    // `user/<uid>`, the pass accepted `usuarios` only, and it mapped nothing.
+    const f = fakeDb({
+      clientes: {
+        cL: { userCliente: 'documents/user/uL', nome: 'Legado' },
+        cB: { userCliente: 'user/uB', nome: 'Legado sem prefixo' },
+      },
+      chat: {
+        a: { usarioOuterRef: 'documents/user/uL' },
+        b: { usarioOuterRef: 'user/uB' },
+      },
+    });
+    const { ctx, linhas } = contexto(f.db);
+    const resumo = await run(ctx);
+
+    expect(resumo).toEqual({ docsScanned: 2, docsChanged: 2 });
+    expect(f.chamadas.map((c) => [c.path, c.data])).toEqual([
+      ['chat/a', { clienteOuterRef: 'documents/clientes/cL' }],
+      ['chat/b', { clienteOuterRef: 'documents/clientes/cB' }],
+    ]);
+    expect(linhas.every((l) => (l as { kind: string }).kind === 'change')).toBe(true);
+  });
+});
+
 describe('conversa-cliente-outer-ref — the guarded writes', () => {
   it("each write asserts ITS OWN walk snapshot's updateTime (tier 1, by identity)", async () => {
     const f = fakeDb({
@@ -298,23 +328,29 @@ describe('conversa-cliente-outer-ref — the guarded writes', () => {
     expect(resumo).toEqual({ docsScanned: 5, docsChanged: 1 });
   });
 
-  it('runs writes concurrently, never more than 16 in flight', async () => {
-    const chat: Record<string, Dados> = {};
-    for (let i = 0; i < 40; i += 1)
-      chat[`k${String(i).padStart(2, '0')}`] = {
-        usarioOuterRef: 'usuarios/u1',
-      };
-    const comportamento = Object.fromEntries(
-      Object.keys(chat).map((id) => [`chat/${id}`, { atraso: 5 }]),
-    );
-    const f = fakeDb({ clientes: CLIENTES, chat }, comportamento);
-    const resumo = await run(contexto(f.db).ctx);
+  it.each([
+    [16, 16],
+    [undefined, 40], // the default (96) is wider than the 40 writes there are
+  ])(
+    'runs writes concurrently, never more than --escritas (%s) in flight',
+    async (escritas, pico) => {
+      const chat: Record<string, Dados> = {};
+      for (let i = 0; i < 40; i += 1)
+        chat[`k${String(i).padStart(2, '0')}`] = {
+          usarioOuterRef: 'usuarios/u1',
+        };
+      const comportamento = Object.fromEntries(
+        Object.keys(chat).map((id) => [`chat/${id}`, { atraso: 5 }]),
+      );
+      const f = fakeDb({ clientes: CLIENTES, chat }, comportamento);
+      const resumo = await run(contexto(f.db, { escritas }).ctx);
 
-    expect(resumo.docsChanged).toBe(40);
-    expect(f.maxEmVoo).toBe(16);
-  });
+      expect(resumo.docsChanged).toBe(40);
+      expect(f.maxEmVoo).toBe(pico);
+    },
+  );
 
-  it('a fault aborts the run AFTER logging every write that landed, and reads no further page', async () => {
+  it('a fault aborts the run AFTER logging every write that landed, and plans no further page', async () => {
     const falha = Object.assign(new Error('unavailable'), { code: 14 });
     // 301 conversas: two pages. The fault is on the first one.
     const chat: Record<string, Dados> = {};
@@ -353,7 +389,12 @@ describe('conversa-cliente-outer-ref — the guarded writes', () => {
     const escritos = new Set(f.chamadas.map((c) => c.path));
     expect(linhas.filter((l) => l.kind === 'change').every((l) => escritos.has(l.path))).toBe(true);
     expect(f.chamadas.length).toBeLessThan(300);
-    expect(f.gets.chat).toBe(1);
+    // The walk reads page 2 while page 1's writes run, so that read may already
+    // be in flight when the fault lands; it completes, and its page is dropped
+    // unplanned — no write, no log line — and no third read is issued.
+    expect(f.gets.chat).toBeLessThanOrEqual(2);
+    expect(f.chamadas.some((c) => c.path === 'chat/k300')).toBe(false);
+    expect(linhas.some((l) => l.path === 'chat/k300')).toBe(false);
   });
 
   it('walks every page (301 conversas → two key-ordered pages)', async () => {

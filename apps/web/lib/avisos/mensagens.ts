@@ -254,8 +254,9 @@ const FRASE_MOTIVO_PRECO_PARADO_LI: Record<MotivoPrecoParadoLi, string> = {
   [MOTIVO_PRECO_PARADO_LI.divergenciaEmMassa]:
     'o preço deles na Loja Integrada difere do ERP em mais produtos do que a conferência diária ' +
     'envia numa noite por segurança, por isso ela não enviou o preço de nenhum produto desta ' +
-    'loja; confira as tabelas de preço da conta e use "Atualizar preços" na conta para enviar ' +
-    'todos de uma vez',
+    'loja; confira as tabelas de preço da conta e use "Atualizar preços na loja" na tela da ' +
+    'conta para enviar os preços desta loja (a conferência iniciada ali também encerra este ' +
+    'aviso, ao colocar os preços na fila de envios)',
   [MOTIVO_PRECO_PARADO_LI.naoConverge]:
     'o ERP enviou o preço deles nas duas últimas conferências e a Loja Integrada continua ' +
     'mostrando outro valor, por isso eles não são enviados de novo até o preço mudar no ERP ou ' +
@@ -837,10 +838,10 @@ const FRASE_MOTIVO_CONTA_AMAZON: Record<MotivoContaAmazon, string> = {
   [MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados]:
     'há anúncios cujo estoque não é enviado porque o vínculo deles com um produto do ERP não pôde ' +
     'ser confirmado (o mesmo SKU em mais de um produto, um SKU sem produto, um anúncio filho com ' +
-    'o SKU ou o ASIN do anúncio pai, um produto com variações, ou um vínculo com o anúncio pai ' +
-    'que não dá para conferir); esses anúncios continuam vendendo com a última quantidade ' +
-    'enviada. Confira os vínculos de anúncio da Amazon nos produtos do ERP; o aviso se encerra na ' +
-    'próxima conferência diária de estoque que terminar sem nenhum vínculo recusado',
+    'o SKU ou o ASIN do anúncio pai, ou um vínculo com o anúncio pai que não dá para conferir); ' +
+    'esses anúncios continuam vendendo com a última quantidade enviada. Confira os vínculos de ' +
+    'anúncio da Amazon nos produtos do ERP; o aviso se encerra na próxima conferência diária de ' +
+    'estoque que terminar sem nenhum vínculo recusado',
   [MOTIVO_CONTA_AMAZON.estoqueRecusadoPelaAmazon]:
     'a Amazon recusou a atualização de estoque de ao menos um anúncio da conta, que continua com ' +
     'a quantidade anterior. Confira os problemas do anúncio na Seller Central; o aviso se encerra ' +
@@ -1252,7 +1253,8 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
   },
   // The four avisos of the price sync (step 13), all `atencao`. Meanwhile the store keeps its
   // own price, so each sentence says what the store shows. No `runbook`: the fixes are in the
-  // ERP (a tabela price), in the conta's "Atualizar preços" or in the store's panel.
+  // ERP (a tabela price), in the conta page's "Atualizar preços na loja" or in the store's panel.
+  // That label is quoted here as the page shows it (`mensagensPrecoLi.rotulo.test.ts`).
   [TIPO_AVISO.lojaIntegradaPrecoSemErp]: {
     titulo: 'Produtos da Loja Integrada sem preço no ERP',
     corpo: (params) => {
@@ -1291,9 +1293,11 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
         'promoção nova)' +
         `${noErp === null ? '' : `, ${noErp} deles porque o preço baixou no ERP desde a conferência anterior`}` +
         '. A conferência diária nunca baixa um preço sozinha, então a loja continua com o preço ' +
-        `que já tinha.${fraseAmostra(params)} Para enviar, use "Atualizar preços" na conta com ` +
-        '"permitir baixar preços", ou envie esses produtos pela tela de produtos; o aviso se ' +
-        'encerra quando a conferência diária não encontrar mais nenhum.'
+        `que já tinha.${fraseAmostra(params)} Para enviar, use "Atualizar preços na loja" na ` +
+        'tela da conta, ou "Enviar preços" na tela de produtos, com a opção "Permitir baixar ' +
+        'preços" marcada. O aviso se encerra quando a conferência pedida na tela da conta colocar ' +
+        'esses preços na fila de envios, ou quando a conferência diária não encontrar mais nenhum ' +
+        '(enquanto houver uma fila grande de envios de preço, ela não reavalia este aviso).'
       );
     },
   },

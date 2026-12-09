@@ -36,7 +36,9 @@
  *  - (g) `total_count`: the filtered list plus the trash is the unfiltered list;
  *  - (h) one product is one SKU in every capture, and distinct products carry distinct SKUs;
  *  - (i) the product captures share the step-10 catalogue captures' pseudonym key: every
- *    category, grade, option and brand a product names is a row of the SAME store's C9 lists.
+ *    category, grade, option and brand a product names is a row of the SAME store's C9 lists;
+ *  - (j) the three details parse through the FULL produto detail schema a product edit decides
+ *    on, and its list readers tell an absent list from an empty one.
  *
  * Facts of the whole catalogue (page counts, rows per `tipo` over every page) come from the
  * owner's counts-only pass, not from a capture, and are not pinned here.
@@ -58,8 +60,12 @@ import {
   type ProdutoLinhaLi,
   buscarProdutoLi,
   criarClienteLeituraLi,
+  lerIdsDaListaLi,
+  lerImagensDaListaLi,
+  lerOpcoesDaListaLi,
   lerPaginaLi,
   lerPaginaProdutosLi,
+  liProdutoCompletoDetalheSchema,
   liProdutoLinhaSchema,
 } from '@delfrance/integrations-loja-integrada';
 import {
@@ -886,6 +892,41 @@ describe('C10 — (f) the details, through the package and the shared reader', (
     expect(r.consumidas.size).toBe(1);
     expect(erro instanceof LiNotFoundError).toBe(true);
     expect(erro instanceof LiNotFoundError && erro.status === 404).toBe(true);
+  });
+});
+
+describe('C10 — (j) the details, through the FULL detail schema a product edit decides on', () => {
+  /** A capture's raw detail through the schema; a failure names the file, never a value. */
+  function completo(tipo: string) {
+    const c = captura('loja1', tipo);
+    const lido = liProdutoCompletoDetalheSchema.safeParse(corpoObjeto(c));
+    if (!lido.success) throw new Error(`${c.nome}: the full detail schema refuses it`);
+    return lido.data;
+  }
+
+  /** How a list read, and whether it holds anything: never an element. */
+  const resumo = (l: { readonly leitura: string; readonly itens?: readonly unknown[] }) => [
+    l.leitura,
+    (l.itens?.length ?? 0) > 0,
+  ];
+
+  it('a parent, live or in the trash: its children, grades and photos read whole', () => {
+    for (const tipo of ['produto-pai', 'produto-lixeira']) {
+      const d = completo(tipo);
+      expect(resumo(lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto)), tipo).toEqual(['ok', true]);
+      expect(resumo(lerIdsDaListaLi(d.grades, RECURSO_URI_LI.grades)), tipo).toEqual(['ok', true]);
+      expect(resumo(lerImagensDaListaLi(d.imagens)), tipo).toEqual(['ok', true]);
+    }
+  });
+
+  it('a variation: no `filhos` or `grades` KEY, while its empty photo and category lists say "none"', () => {
+    const d = completo('produto-filho');
+    expect(resumo(lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto))).toEqual(['ausente', false]);
+    expect(resumo(lerIdsDaListaLi(d.grades, RECURSO_URI_LI.grades))).toEqual(['ausente', false]);
+    expect(resumo(lerImagensDaListaLi(d.imagens))).toEqual(['ok', false]);
+    expect(resumo(lerIdsDaListaLi(d.categorias, RECURSO_URI_LI.categoria))).toEqual(['ok', false]);
+    expect(resumo(lerOpcoesDaListaLi(d.variacoes))).toEqual(['ok', true]);
+    expect(idDoRecursoLi(d.pai, RECURSO_URI_LI.produto) !== null).toBe(true);
   });
 });
 

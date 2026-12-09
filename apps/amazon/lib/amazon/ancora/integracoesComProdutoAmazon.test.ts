@@ -20,12 +20,16 @@
 import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { SentinelasDeArray } from '@delfrance/data/admin/produtos';
+import {
+  sobrevivemVinculosDoProdutoAmazon as sobrevivemVinculosCompartilhado,
+  type SentinelasDeArray,
+} from '@delfrance/data/admin/produtos';
 import {
   CAMPOS_VINCULO_ANCORA_AMAZON,
   CONTA_ID_AMAZON_REGEX,
   INTEGRACAO_TIPO,
   contaDoLinkAmazon as contaDoLinkAmazonCompartilhado,
+  raizDoTitularAmazon as raizDoTitularAmazonCompartilhado,
   vinculoAmazonConta,
 } from '@delfrance/schemas';
 
@@ -286,6 +290,10 @@ describe('★ planejarMudancaDeLinkAmazon — the arms of one write', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('★ raizDoTitularAmazon — sondasDoProduto’s grammar, restated', () => {
+  it('⛔ re-exports the ONE shared grammar, so this table also covers the census', () => {
+    expect(raizDoTitularAmazon).toBe(raizDoTitularAmazonCompartilhado);
+  });
+
   it.each([
     ['absent', undefined],
     ['null', null],
@@ -674,6 +682,10 @@ describe('★ removerContaDaRaizAmazonSeOrfa — the same prefix, then the root�
 });
 
 describe('★ the bare survivor reads are add-safe: no by-id read of a produto or a conta', () => {
+  it('⛔ re-exports the ONE shared one-produto read, the copy the census’s add is bound to', () => {
+    expect(sobrevivemVinculosDoProdutoAmazon).toBe(sobrevivemVinculosCompartilhado);
+  });
+
   it('sobrevivemVinculosDoProdutoAmazon reads only its partition', async () => {
     const db = new FakeDb();
     semearLink(db, PRODUTO, 'l1', link());

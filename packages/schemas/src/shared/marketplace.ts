@@ -216,6 +216,16 @@ const NAO_INVESTIGADO = {
  * structural guarantee the `marketplace-integration` skill checklist relies on.
  */
 export const MARKETPLACE_TIPO_CAPS: Record<MarketplaceTipo, MarketplaceCapabilities> = {
+  // The CSV flow is independent of the seller API.
+  [INTEGRACAO_TIPO.tiktok]: {
+    ...NAO_INVESTIGADO,
+    channel: null,
+    implementado: false,
+    notificacoes: 'push',
+    importarPedido: 'sim',
+    etiqueta: 'fetch',
+    enviarNfe: 'sim',
+  },
   /**
    * The first implemented channel. Every value here is observed from the running
    * integration (`apps/mercado-livre`), not read off documentation.

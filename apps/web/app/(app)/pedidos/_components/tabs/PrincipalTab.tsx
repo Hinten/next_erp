@@ -21,6 +21,7 @@ import { Controller, useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { getDoc, type Firestore } from 'firebase/firestore';
 import { FirebaseError } from 'firebase/app';
 import {
+  INTEGRACAO_TIPO,
   type Pedido,
   type Produto,
   estoqueDisponivel,
@@ -41,12 +42,14 @@ import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
+import { linhaSemProdutoAmazon } from '@/lib/amazon/vinculo';
 import type { PedidoFormState } from '../types';
 import { makeRowId } from '../flattenItens';
 import { lerProdutoUmaVez, precoFromProduto } from '../precoLookup';
 import { ProdutoThumbnail } from '@/components/ProdutoThumbnail';
 import { ProdutoVariacaoLabel } from '../ProdutoVariacaoLabel';
 import { VendedorField } from '../VendedorField';
+import { VincularItemAmazon } from '../VincularItemAmazon';
 import { useEstoqueDisponivel } from '../useEstoqueDisponivel';
 import { DecimalInput } from '@delfrance/ui';
 
@@ -65,9 +68,19 @@ export interface PrincipalTabProps {
    * bare write-permission gate instead of `disabled`.
    */
   observacoesDisabled?: boolean;
+  podeVincularItemTikTok?: boolean;
+  /** Absent in create mode: an unsaved line has nothing to link. */
+  pedidoId?: string;
 }
 
-export function PrincipalTab({ form, db, disabled, observacoesDisabled }: PrincipalTabProps) {
+export function PrincipalTab({
+  form,
+  db,
+  disabled,
+  observacoesDisabled,
+  podeVincularItemTikTok,
+  pedidoId,
+}: PrincipalTabProps) {
   const ehSaida = form.watch('ehSaida') ?? true;
   // ⚠️ Read from the FORM, not from `useAuth`. This line used to render the
   // logged-in user unconditionally, so a colleague's pedido was attributed to
@@ -90,6 +103,7 @@ export function PrincipalTab({ form, db, disabled, observacoesDisabled }: Princi
     [db, integracaoRef],
   );
   const { data: integracaoDoc } = useDocSnapshot(integracaoRefTyped);
+  const ehAmazon = integracaoDoc?.data.tipo === INTEGRACAO_TIPO.amazon;
   const depositoId = useMemo(
     () => dereferenceOuterRef(db, integracaoDoc?.data.depositoOuterRef)?.id ?? null,
     [db, integracaoDoc],
@@ -328,8 +342,11 @@ export function PrincipalTab({ form, db, disabled, observacoesDisabled }: Princi
                 form={form}
                 db={db}
                 disabled={disabled}
+                podeVincularItemTikTok={podeVincularItemTikTok}
                 listaId={listaId}
                 depositoId={depositoId}
+                pedidoId={pedidoId}
+                ehAmazon={ehAmazon}
               />
             ))}
           </Table.Tbody>
@@ -374,16 +391,23 @@ function ItemRow({
   form,
   db,
   disabled,
+  podeVincularItemTikTok,
   listaId,
   depositoId,
+  pedidoId,
+  ehAmazon,
 }: {
   index: number;
   form: UseFormReturn<PedidoFormState, unknown, Pedido>;
   db: Firestore;
   disabled?: boolean;
+  podeVincularItemTikTok?: boolean;
   listaId: string | null;
   /** Pedido's integração depósito (kit-aware badge); null → all-depósito sum. */
   depositoId: string | null;
+  pedidoId?: string;
+  /** The pedido's integração is an Amazon conta. */
+  ehAmazon: boolean;
 }) {
   const item = form.watch(`_itensFlat.${index}`);
   // Watch produtoUid as its own primitive so the docRef memo dep is a string
@@ -425,9 +449,11 @@ function ItemRow({
   // make "Trocar produto" on an imported row render an unresolved-item panel
   // with nothing in it.
   const temIdentidade = !!(item?.nomeDeVenda || item?.sku || item?.gtin);
+  const vinculoDisponivel = podeVincularItemTikTok && !!item?.ensureUniqueId && !!item.sku;
   // The live produto wins, but a line whose produto is gone still knows its own
   // SKU. Reading `produto?.sku` alone printed "Sem SKU" over a stored one.
   const skuDoItem = produto?.sku ?? item?.sku ?? null;
+  const linhaAmazon = ehAmazon && item && !marked ? linhaSemProdutoAmazon(item) : null;
 
   // `id: produtoUid` immediately (own-badge starts before the doc lands); kit
   // fields fill in from the produto doc, so kits become kit-aware a beat later.
@@ -449,14 +475,7 @@ function ItemRow({
 
   const qtyRef = useRef<HTMLInputElement>(null);
 
-  async function handlePick(produtoPicked: Produto, produtoId: string) {
-    if (!listaId) {
-      notifications.show({
-        color: 'red',
-        message: 'Selecione uma tabela de preços para adicionar produtos',
-      });
-      return;
-    }
+  async function vincularProduto(produtoPicked: Produto, produtoId: string) {
     // ⚠️ The LINE names the sellable unit, which for a family of one is the
     // child (#1398). `sincronizarEstoquePedido` reserves and removes against
     // `item.produtoUid` with no read-through of its own, so a line naming the
@@ -491,6 +510,17 @@ function ItemRow({
       shouldDirty: true,
       shouldValidate: true,
     });
+  }
+
+  async function handlePick(produtoPicked: Produto, produtoId: string) {
+    if (!listaId) {
+      notifications.show({
+        color: 'red',
+        message: 'Selecione uma tabela de preços para adicionar produtos',
+      });
+      return;
+    }
+    await vincularProduto(produtoPicked, produtoId);
     form.setValue(`_itensFlat.${index}.sku`, produtoPicked.sku ?? null, { shouldDirty: true });
     // Carry the produto's GTIN too — NF-e needs at least one of sku/gtin, and a
     // GTIN-only produto would otherwise leave the item with neither.
@@ -661,15 +691,27 @@ function ItemRow({
                   .join(' · ')}
               </Text>
             )}
+            {/* ⚠️ NOT gated on `disabled`: it acts on the channel's link, and an
+                approved pedido, whose items are locked, is where it is needed. */}
+            {pedidoId && linhaAmazon && (
+              <VincularItemAmazon
+                pedidoId={pedidoId}
+                orderItemId={linhaAmazon.mktplaceId}
+                sku={linhaAmazon.sku}
+                db={db}
+              />
+            )}
             <ProdutoPicker
               db={db}
               value={null}
               onChange={(r) => {
-                if (r) void handlePick(r.data, r.id);
+                if (!r || marked) return;
+                if (vinculoDisponivel) void vincularProduto(r.data, r.id);
+                else if (!disabled) void handlePick(r.data, r.id);
               }}
               label=""
               placeholder="Vincular produto…"
-              disabled={disabled || marked}
+              disabled={(disabled && !vinculoDisponivel) || marked}
             />
           </Stack>
         ) : (

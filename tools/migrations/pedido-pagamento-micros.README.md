@@ -138,7 +138,7 @@ is stored.
 3. `metodo_pgto/{id}` — `dataCadastro`.
 
 The Admin SDK does not cascade. The script runs four key walks, each paged by
-document id (`orderBy(documentId())`, `startAfter`, 300/page) on a declared
+document id (`orderBy(documentId())`, `startAfter`, 1000/page) on a declared
 `__name__ ASC` index (`key-walks.json`, `firestore.indexes.json`):
 
 | Walk                            | Scope              | Index                                |
@@ -152,11 +152,26 @@ document id (`orderBy(documentId())`, `startAfter`, 300/page) on a declared
 `pedidos/{id}/pagamento` and `pedidos/{id}/pagamentos` once per pedido: two
 sequential round trips per pedido over the whole corpus, paid or not —
 roughly 1–11 h of operator time per pass at 100k–400k pedidos and 20–50 ms per
-round trip. Neither per-parent read had a declared index either, and whether
-Enterprise bounds a where-less subcollection read to one parent's key range is
-**unmeasured**; if it does not, each read scans the whole group (P × M). The
-group walks cost one page round trip per 300 pagamentos and one read per
-document, independent of the pedido count.
+round trip. Worse, with only the group key index declared, Enterprise does
+**not** bound a where-less subcollection read to its parent: measured on
+`migracacao-teste` on 2026-12-03, one `pedidos/{id}/pagamentos` read scanned
+the whole group, 189,378 index rows (65.4 MiB, 16,738 read units) to return one
+document (`medir-leituras-por-pai.README.md`). Per pedido, that is P × M. The
+collection-scope twins (#2320) bound the scan, not the round trips. The group
+walks cost one page round trip per 1000 pagamentos and one read per document,
+independent of the pedido count.
+
+**Page size.** Each walk reads 1000 documents a page (`PAGE_SIZE`). A walk is
+latency-bound, about 400 ms a page whatever its size: the `medir:pedidos` probe
+read a 30,000-pedido slice in 51.2 s as full documents 300 a page, and in 12.6 s
+as a projection 1000 a page, about 4.9 min against 72 s over all of `pedidos`
+(`medir-caminhadas-pedidos.README.md`).
+Full documents at 1000 a page were not measured. The rows read, and so the
+cost, are the same at any page size. Writes are unaffected: the runner commits
+every 400 writes whatever the page size. The `--report-only` pass took 8m49s
+over 361,355 documents at 300 a page (2026-12-03), about 0.44 s a page. If the
+page time holds at 1000, expect about a third of that; time it again on the
+rehearsal copy.
 
 **The scope is unchanged.** A group reaches every `pagamento(s)` collection in
 the database, so `predicate.ts` (`classificarPagamento`) keeps exactly what the

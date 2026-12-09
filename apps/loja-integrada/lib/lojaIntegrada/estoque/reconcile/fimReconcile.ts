@@ -77,6 +77,7 @@ import {
 } from '@delfrance/schemas';
 
 import { agoraUsDe, relogioDoEnvioDeEstoqueUs } from '../../avisos/avisos';
+import type { ContasLojaIntegrada } from '../../core/contas';
 import { type ValvulaLi, valvulaLigadaParaContaLi } from '../../core/valvulas';
 import {
   type ContaRevistaLi,
@@ -306,8 +307,9 @@ export class FimReconcileLi {
   /**
    * The release's check (module header, "At the release"): the µs a depósito change asks a new
    * full run by, `0` for none. The depósitos the run fixed come from the roots this phase read.
+   * `listar` is the release's one listing, shared with the tabela check (default: list now).
    */
-  async revisaoDeDeposito(): Promise<number> {
+  async revisaoDeDeposito(listar?: () => Promise<ContasLojaIntegrada>): Promise<number> {
     const { raizes } = await this.lidos();
     const fixados = new Map<string, string>();
     for (const [contaId, snap] of raizes) {
@@ -321,6 +323,7 @@ export class FimReconcileLi {
     return revisaoDeDepositoNaLiberacaoLi(this.args.db, {
       fixados,
       runIniciadoEmMs: this.args.runIniciadoEmMs,
+      ...(listar === undefined ? {} : { listar }),
     });
   }
 

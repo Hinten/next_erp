@@ -1,14 +1,15 @@
 /**
- * The App Hosting COMPOSITION ROOT of this backend's Cloud Tasks producers (master plan step 12,
- * PR 12-h — the first time this backend enqueues): the STOCK queue (`filaEstoqueLojaIntegrada`,
- * the manual push `POST …/enviar-estoque`) and the READS queue (`filaLeituraLojaIntegrada`, the
- * operator's reconcile `POST …/conta/[id]/estoque/reconciliar`, which enqueues a run's first
- * slice). Both are bound to the real Cloud Tasks transport through this file's ONE
- * `getFunctions(` call ({@link filaDoAppHosting}); the WRITES queue is never bound here
- * (`estrutura.test.ts` pins the queue set of every root). Outside `lib/lojaIntegrada` on purpose:
- * it reads `process.env`, which nothing under that folder may.
+ * The App Hosting COMPOSITION ROOT of this backend's Cloud Tasks producers (master plan steps 12
+ * and 13): the STOCK queue (`filaEstoqueLojaIntegrada`, the manual stock push `POST
+ * …/enviar-estoque`), the PRICE queue (`filaPrecoLojaIntegrada`, the manual price push `POST
+ * …/enviar-precos`) and the READS queue (`filaLeituraLojaIntegrada`, a reconcile run's first slice:
+ * the operator's `POST …/conta/[id]/estoque/reconciliar` and "Atualizar preços", `POST
+ * …/conta/[id]/preco/atualizar`). All three are bound to the real Cloud Tasks transport through
+ * this file's ONE `getFunctions(` call ({@link filaDoAppHosting}); the WRITES queue is never bound
+ * here (`estrutura.test.ts` pins the queue set of every root). Outside `lib/lojaIntegrada` on
+ * purpose: it reads `process.env`, which nothing under that folder may.
  *
- * - The region of both queues: `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, NO default
+ * - The region of the three queues: `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, NO default
  *   (`requireRegion` throws `MissingRegionError`; #1108), resolved PER ENQUEUE — and once more by
  *   each route before it reads anything ({@link regiaoDasFilasLiAppHosting}), so a missing region
  *   is a 500 with nothing read. Every queue lives in the functions codebase `loja-integrada`, in ONE
@@ -17,12 +18,12 @@
  *   dropped. Set in THIS backend's App Hosting console only, never as an `apphosting.yaml` row.
  * - The sweep-only valve, the SAME variable on both surfaces: `LOJA_INTEGRADA_TASKS_DISABLED`
  *   exactly `'1'` closes every producer here (the pure modules' one rule,
- *   `valvulaDeTarefasLiFechada`); both routes then answer 503 `LI_TAREFAS_DESLIGADAS` before any
+ *   `valvulaDeTarefasLiFechada`); the four routes then answer 503 `LI_TAREFAS_DESLIGADAS` before any
  *   read. Anything else (`true`, ` 1`, blank) leaves it open.
  * - No `oidcToken` option: the Admin SDK stamps the ENQUEUER's own identity on the task.
  *
  * ⚠️ The enqueuing identity (this backend's runtime service account) needs
- * `roles/cloudtasks.enqueuer` on both queues, `roles/iam.serviceAccountUser` on ITSELF, and each
+ * `roles/cloudtasks.enqueuer` on the three queues, `roles/iam.serviceAccountUser` on ITSELF, and each
  * queue function's service `roles/run.invoker` for Cloud Tasks to dispatch — the deploy grants the
  * first and the last from `TASKS_INVOKER_SA`, which must therefore name this SA too
  * (`functions/DEPLOY.md`). Never granted from here.
@@ -30,7 +31,11 @@
 import { requireRegion } from '@delfrance/core/region';
 import { getFunctions } from 'firebase-admin/functions';
 
-import type { TarefaFilaEstoqueLi, TarefaReconcileEstoqueLi } from '@delfrance/schemas';
+import type {
+  TarefaFilaEstoqueLi,
+  TarefaPrecoLi,
+  TarefaReconcileEstoqueLi,
+} from '@delfrance/schemas';
 
 import {
   type AgendadorEstoqueLi,
@@ -45,9 +50,14 @@ import {
   FILA_LEITURA_LI,
   valvulaDeTarefasLiFechada,
 } from '../lojaIntegrada/notificacoes/agendador';
+import {
+  type AgendadorPrecoLi,
+  FILA_PRECO_LI,
+  criarAgendadorPrecoLi,
+} from '../lojaIntegrada/preco/agendadorPreco';
 import { getAdminApp } from './admin';
 
-/** The region of both queues, or `MissingRegionError` (names only, no default). */
+/** The region of the three queues, or `MissingRegionError` (names only, no default). */
 export function regiaoDasFilasLiAppHosting(): string {
   return requireRegion({
     LOJA_INTEGRADA_TASKS_REGION: process.env.LOJA_INTEGRADA_TASKS_REGION,
@@ -62,7 +72,7 @@ export function tarefasLiDesligadasNoAppHosting(): boolean {
 
 /**
  * The Admin SDK's task queue named `fila` in the queues' region — the file's ONE `getFunctions(`
- * call, shared by both producers.
+ * call, shared by the three producers.
  */
 function filaDoAppHosting<T>(fila: string) {
   return getFunctions(getAdminApp()).taskQueue<T>(
@@ -71,7 +81,7 @@ function filaDoAppHosting<T>(fila: string) {
 }
 
 /**
- * The manual push's producer: the valve read now, the queue — and so the region — resolved per
+ * The manual stock push's producer: the valve read now, the queue — and so the region — resolved per
  * enqueue and never while the valve is closed.
  */
 export function agendadorEstoqueLiDoAppHosting(): AgendadorEstoqueLi {
@@ -82,8 +92,20 @@ export function agendadorEstoqueLiDoAppHosting(): AgendadorEstoqueLi {
 }
 
 /**
- * The operator reconcile's producer, on the READS queue: the valve read now, the queue resolved
- * per enqueue and never while the valve is closed.
+ * The manual price push's producer, on the PRICE queue: the valve read now, the queue resolved per
+ * enqueue and never while the valve is closed.
+ */
+export function agendadorPrecoLiDoAppHosting(): AgendadorPrecoLi {
+  return criarAgendadorPrecoLi({
+    fila: () => filaDoAppHosting<TarefaPrecoLi>(FILA_PRECO_LI),
+    desligado: tarefasLiDesligadasNoAppHosting(),
+  });
+}
+
+/**
+ * A reconcile run's producer, on the READS queue — the operator's stock reconcile and "Atualizar
+ * preços", one first slice each: the valve read now, the queue resolved per enqueue and never while
+ * the valve is closed.
  */
 export function agendadorReconcileLiDoAppHosting(): AgendadorReconcileEstoqueLi {
   return criarAgendadorReconcileEstoqueLi({

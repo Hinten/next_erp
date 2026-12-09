@@ -297,6 +297,96 @@ describe('o memo — um resolvedor por publicação', () => {
   });
 });
 
+/* ------------------- 2b. a grafia do ref da foto (by id) ------------------ */
+
+describe('o ref da foto — comparado pelo ID do arquivo, nunca pela grafia', () => {
+  function fotoCom(arquivoOuterRef: string): Foto {
+    return { ...foto('ignorado'), arquivoOuterRef };
+  }
+
+  // ⚠️ PAR: `documents/arquivos/<id>` é a forma canônica; tem de ler o MESMO
+  // arquivo que `arquivos/<id>`, ou um ref reescrito re-sobe a foto.
+  it('PAR: `documents/arquivos/arq-1` reutiliza o image_id em cache de arq-1', async () => {
+    const db = new FakeDb();
+    semearArquivo(db, 'arq-1', [
+      { externalId: 'img-ja-subida', integracaoPath: refCanonico(INTEGRACAO) },
+    ]);
+    const fetch = fetchDe([]);
+    const enviar = uploadOk();
+
+    const res = await resolverImagensParaPublicar(deps(db, fetch, enviar), [
+      fotoCom('documents/arquivos/arq-1'),
+    ]);
+
+    expect(res.imageIds).toEqual(['img-ja-subida']);
+    expect(res).toMatchObject({ reutilizadas: 1, enviadas: 0, falhas: [] });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(enviar).not.toHaveBeenCalled();
+  });
+
+  it('PAR: as duas grafias do mesmo arquivo dividem UMA entrada do memo', async () => {
+    const db = new FakeDb();
+    semearArquivo(db, 'arq-1');
+    const fetch = fetchDe(['arq-1']);
+    const enviar = uploadOk();
+
+    const res = await resolverImagensParaPublicar(deps(db, fetch, enviar), [
+      fotoCom('arquivos/arq-1'),
+      fotoCom('documents/arquivos/arq-1'),
+    ]);
+
+    expect(res.imageIds).toEqual(['img-arq-1.png', 'img-arq-1.png']);
+    expect(res).toMatchObject({ enviadas: 1, reutilizadas: 0, consideradas: 2, falhas: [] });
+    expect(db.opLog.filter((o) => o.path === 'arquivos/arq-1')).toHaveLength(1);
+    expect(enviar).toHaveBeenCalledTimes(1);
+  });
+
+  // ⚠️ QUASE-PAR: o id é comparado VERBATIM — a caixa distingue dois arquivos.
+  it('QUASE-PAR: ids que diferem só na caixa são dois arquivos, lidos à parte', async () => {
+    const db = new FakeDb();
+    semearArquivo(db, 'arq-1');
+    semearArquivo(db, 'ARQ-1');
+    const enviar = uploadOk();
+
+    const res = await resolverImagensParaPublicar(deps(db, fetchDe(['arq-1', 'ARQ-1']), enviar), [
+      fotoCom('arquivos/arq-1'),
+      fotoCom('documents/arquivos/ARQ-1'),
+    ]);
+
+    expect(res.imageIds).toEqual(['img-arq-1.png', 'img-ARQ-1.png']);
+    expect(res.enviadas).toBe(2);
+    expect(enviar).toHaveBeenCalledTimes(2);
+  });
+
+  // ⚠️ QUASE-PAR: um ref que não nomeia UM documento de `arquivos` não é lido
+  // por prefixo — vira uma foto pulada, nunca um `.doc()` que lança.
+  it.each(['documents/outra/arq-1', 'arquivos/arq-1/sub/x', 'arq-1', ''])(
+    'QUASE-PAR: `%s` não aponta para um arquivo — arquivo-ausente, nada lido',
+    async (ref) => {
+      const db = new FakeDb();
+      semearArquivo(db, 'arq-1');
+      const fetch = fetchDe([]);
+      const enviar = uploadOk();
+      const avisos = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      const res = await resolverImagensParaPublicar(deps(db, fetch, enviar), [fotoCom(ref)]);
+
+      expect(res.imageIds).toEqual([]);
+      expect(res.falhas).toEqual([
+        {
+          arquivoId: ref,
+          motivo: 'arquivo-ausente',
+          mensagem: 'referência de foto não aponta para um arquivo',
+        },
+      ]);
+      expect(db.opLog).toEqual([]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(enviar).not.toHaveBeenCalled();
+      expect(avisos.mock.calls[0]?.[1]).toMatchObject({ host: null, motivo: 'arquivo-ausente' });
+    },
+  );
+});
+
 /* -------------------------------- 3. o teto ------------------------------- */
 
 describe('o teto de fotos e a ORDEM', () => {

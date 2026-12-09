@@ -598,10 +598,40 @@ describe('registrarEventoAmazon', () => {
 
   it('step 9b: near-misses of `ancora` are <invalido>', () => {
     const { logger, linhas } = loggerEspiao();
-    for (const evento of ['ancoras', 'Ancora', 'âncora', 'anchor', 'ancora ', 'vinculo']) {
+    for (const evento of ['ancoras', 'Ancora', 'âncora', 'anchor', 'ancora ']) {
       registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
     }
-    expect(linhas.map((l) => l.meta?.evento)).toEqual(Array.from({ length: 6 }, () => INVALIDO));
+    expect(linhas.map((l) => l.meta?.evento)).toEqual(Array.from({ length: 5 }, () => INVALIDO));
+  });
+
+  it('step 9 adds `vinculo`: written as given, with its `conta` and `fluxo`; its near-misses are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    registrarEventoAmazon(
+      logger,
+      'vinculo',
+      'INFO',
+      '[amazon] vincular criado',
+      { rota: 'vincular', resultado: 'criado' },
+      { conta: CONTA, fluxo: 'vincular' },
+    );
+    expect(linhas).toEqual([
+      {
+        nivel: 'info',
+        mensagem: '[amazon] vincular criado',
+        meta: {
+          rota: 'vincular',
+          resultado: 'criado',
+          evento: 'vinculo',
+          conta: CONTA,
+          fluxo: 'vincular',
+        },
+      },
+    ]);
+    const quase = ['vinculos', 'Vinculo', 'vínculo', 'vincular', 'vinculo ', 'link'];
+    for (const evento of quase) {
+      registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
+    }
+    expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
   });
 
   it('an evento outside the closed set is <invalido> (near-misses of the step-3, step-4, step-5, step-14, step-15 and step-20 names)', () => {

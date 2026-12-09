@@ -6,6 +6,7 @@ import {
   produtoExtraDataSchema,
   type ImpostoProduto,
   type ProdutoExtraData,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { produtoExtraDataCollection } from '@/lib/data/produtoExtraDataCollection';
@@ -409,7 +410,7 @@ export function buildDocumentRestorePrefill(
   // Re-derived rather than trusted from `changes`: this is what pins the
   // restored row to the operação the entry names, regardless of whether the
   // field happened to be stored verbatim before the delete.
-  raw.impostoOpercaoOuterRef = `operacao/${target.docId}`;
+  raw.impostoOpercaoOuterRef = refDaOperacaoDoImposto(target.docId);
   const rows = [...base.impostos];
   rows[index] = impostoProdutoSchema.parse(raw) as ImpostoProduto;
   return { key: 'impostos', value: rows };

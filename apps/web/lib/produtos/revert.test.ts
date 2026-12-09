@@ -59,7 +59,7 @@ function base(overrides: Partial<RevertPrefillBase> = {}): RevertPrefillBase {
 function impostoRow(operacaoId: string, extra: Record<string, unknown> = {}) {
   return {
     id: operacaoId,
-    impostoOpercaoOuterRef: `operacao/${operacaoId}`,
+    impostoOpercaoOuterRef: `documents/operacao/${operacaoId}`,
     origem: '0',
     ...extra,
   } as unknown as NonNullable<RevertPrefillBase['impostos']>[number];
@@ -498,7 +498,7 @@ describe('buildDocumentRestorePrefill', () => {
       impostoProdutoSchema.parse({
         origem: '3',
         cfop: '5102',
-        impostoOpercaoOuterRef: 'operacao/op2',
+        impostoOpercaoOuterRef: 'documents/operacao/op2',
       }),
     );
     // `id`/`timestamp` are server/doc identity — dropped, not carried over from

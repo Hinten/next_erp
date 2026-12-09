@@ -2,6 +2,7 @@ import { TIPO_CLIENTE } from '@delfrance/schemas';
 import { describe, expect, it } from 'vitest';
 import {
   buildUpdate,
+  ehNumeracaoBrPlausivel,
   planTelefone,
   planTelefoneParaAlvo,
   readNested,
@@ -91,6 +92,83 @@ describe('planTelefone', () => {
     });
   });
 
+  describe('BR numbering — the fold refuses only what cannot be a BR phone', () => {
+    // Legacy rows that already began with 55 and were cut to 10/11 digits. The
+    // old plan read 55 as the DDD and wrote 5555…, a valid-looking wrong number
+    // that every later pass would see as already-normalized.
+    it.each([
+      ['55169811084', '11 digits, local 169811084 does not start with 9'],
+      ['55219846544', '11 digits, local 219846544 does not start with 9'],
+      ['55129817337', '11 digits, local 129817337 does not start with 9'],
+      ['5512225731', '10 digits, local 12225731 starts with 1'],
+      ['5515042118', '10 digits, local 15042118 starts with 1'],
+      ['(55) 16981-1084', 'the same digits, punctuated'],
+      ['0119999888', 'DDD with a 0'],
+      ['1099998888', 'DDD ending in 0'],
+      ['11099998888', '11 digits, local starts with 0'],
+    ])('SKIPS %s (%s)', (stored) => {
+      expect(planTelefone(stored)).toEqual({
+        action: 'skip',
+        reason: SKIP_REASON.numeracaoBrInvalida,
+        value: stored,
+      });
+    });
+
+    // Near-misses: real BR shapes, including genuine DDD 55 (Rio Grande do Sul).
+    it.each([
+      ['12982192222', '5512982192222', 'mobile, DDD 12'],
+      ['55982914919', '5555982914919', 'mobile, DDD 55'],
+      ['5539114078', '555539114078', 'landline, DDD 55'],
+      ['3186664267', '553186664267', 'pre-2016 8-digit mobile'],
+      ['1129998888', '551129998888', '8-digit local starting with 2'],
+      ['1199998888', '551199998888', '8-digit local starting with 9'],
+    ])('still CONVERTS %s → %s (%s)', (stored, to) => {
+      expect(planTelefone(stored)).toEqual({ action: 'change', from: stored, to });
+    });
+
+    it('leaves already-normalized and +international values alone', () => {
+      // 12/13 digits are never read as DDD + local, even when the digits after
+      // 55 would fail the BR shape.
+      for (const stored of ['5555169811084', '5512982192222', '555539114078']) {
+        expect(planTelefone(stored)).toMatchObject({ reason: SKIP_REASON.alreadyNormalized });
+      }
+      // An explicit `+` or the international normalizer keeps its own country
+      // code: the BR numbering check does not apply.
+      expect(planTelefone('+1 415 555 2671')).toMatchObject({ to: '14155552671' });
+      expect(planTelefone('14155552671', { internacional: true })).toMatchObject({
+        reason: SKIP_REASON.alreadyNormalized,
+      });
+      expect(planTelefoneParaAlvo('clientes', {}, '+1 415 555 2671')).toMatchObject({
+        to: '14155552671',
+      });
+      expect(planTelefoneParaAlvo('endereco', {}, '+1 415 555 2671')).toMatchObject({
+        reason: SKIP_REASON.ambiguousInternational,
+      });
+    });
+
+    it('applies on every target through planTelefoneParaAlvo', () => {
+      for (const alvo of ALVOS) {
+        expect(planTelefoneParaAlvo(alvo, {}, '55169811084')).toMatchObject({
+          reason: SKIP_REASON.numeracaoBrInvalida,
+        });
+        expect(planTelefoneParaAlvo(alvo, {}, '55982914919')).toMatchObject({
+          to: '5555982914919',
+        });
+      }
+    });
+
+    it('ehNumeracaoBrPlausivel checks the boundaries of each digit', () => {
+      expect(ehNumeracaoBrPlausivel('11999998888')).toBe(true);
+      expect(ehNumeracaoBrPlausivel('1122223333')).toBe(true);
+      expect(ehNumeracaoBrPlausivel('99999998888')).toBe(true);
+      expect(ehNumeracaoBrPlausivel('11899998888')).toBe(false); // 9-digit local, 8 first
+      expect(ehNumeracaoBrPlausivel('1112223333')).toBe(false); // 8-digit local, 1 first
+      expect(ehNumeracaoBrPlausivel('1102223333')).toBe(false); // 8-digit local, 0 first
+      expect(ehNumeracaoBrPlausivel('112223333')).toBe(false); // 9 digits
+      expect(ehNumeracaoBrPlausivel('119999988880')).toBe(false); // 12 digits
+    });
+  });
+
   it('treats absent, empty and non-string as nothing to do', () => {
     for (const value of [null, undefined, '', '   ', 11999998888, {}, []]) {
       expect(planTelefone(value)).toMatchObject({ action: 'skip', reason: SKIP_REASON.empty });
@@ -138,6 +216,12 @@ const FIXTURES = [
   '5511999998888',
   '14155552671',
   '1133334444',
+  '+47 2234 5678',
+  '55169811084',
+  '5512225731',
+  '55982914919',
+  '5539114078',
+  '3186664267',
 ];
 
 /** The context a cliente may carry; meaningless (and ignored) on every other target. */
@@ -179,14 +263,15 @@ describe('planTelefoneParaAlvo', () => {
     expect(
       planTelefoneParaAlvo('clientes', { telefoneGerenciado: true }, '14155552671'),
     ).toMatchObject({ action: 'skip', reason: SKIP_REASON.alreadyNormalized });
-    // Near-miss: the same digits with NO context take the historical BR assumption,
-    // and a BR change writes no marker.
+    // Near-miss: the same digits with NO context take the BR path, where they
+    // are not a possible BR number (DDD 14 + a 9-digit local not starting with
+    // 9), so they are refused rather than prefixed with 55.
     expect(planTelefoneParaAlvo('clientes', {}, '14155552671')).toEqual({
-      action: 'change',
-      from: '14155552671',
-      to: '5514155552671',
-      extra: {},
+      action: 'skip',
+      reason: SKIP_REASON.numeracaoBrInvalida,
+      value: '14155552671',
     });
+    // A BR change writes no marker.
     expect(
       planTelefoneParaAlvo('clientes', { tipo: TIPO_CLIENTE.pessoaFisica }, '11999998888'),
     ).toEqual({ action: 'change', from: '11999998888', to: '5511999998888', extra: {} });
@@ -236,8 +321,9 @@ describe('planTelefoneParaAlvo', () => {
   it('non-clientes targets read NO context from the document', () => {
     // `CAMPOS_DE_CONTEXTO` lists nothing for them; this is what makes that true.
     for (const data of CONTEXTOS) {
+      // With the cliente context these digits would be `already-normalized`.
       expect(planTelefoneParaAlvo('endereco', data, '14155552671')).toMatchObject({
-        to: '5514155552671',
+        reason: SKIP_REASON.numeracaoBrInvalida,
       });
       expect(planTelefoneParaAlvo('endereco', data, '+1 415 555 2671')).toMatchObject({
         reason: SKIP_REASON.ambiguousInternational,
@@ -267,14 +353,17 @@ describe('planTelefoneParaAlvo', () => {
 
   it('the fixed-point harness catches the old context-free rule (it is not vacuous)', () => {
     // The pre-fix decision for endereco/filial/intFrete/cheque: planTelefone with
-    // no context. Pass 1 strips the `+`, pass 2 prefixes 55 — the bug.
+    // no context. Pass 1 strips the `+`, pass 2 prefixes 55 — the bug. A foreign
+    // number whose digits also read as a plausible BR number (`47` is a real
+    // DDD) — a US one no longer shows it, since its bare digits are now
+    // refused as `numeracao-br-invalida`.
     const regraAntiga = (_data: Record<string, unknown>, stored: unknown): TelefonePlanoAlvo => {
       const plan = planTelefone(stored, { internacional: false });
       return plan.action === 'change' ? { ...plan, extra: {} } : plan;
     };
     expect(
-      segundoPasso(regraAntiga, CAMPO.endereco, comValor({}, CAMPO.endereco, '+1 415 555 2671')),
-    ).toEqual({ action: 'change', from: '14155552671', to: '5514155552671', extra: {} });
+      segundoPasso(regraAntiga, CAMPO.endereco, comValor({}, CAMPO.endereco, '+47 2234 5678')),
+    ).toEqual({ action: 'change', from: '4722345678', to: '554722345678', extra: {} });
   });
 });
 

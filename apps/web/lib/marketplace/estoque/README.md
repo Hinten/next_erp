@@ -130,6 +130,9 @@ Mercado Livre and Shopee:
   answered (a child its selected parent reached) is neither sent again nor
   marked: it keeps its one row.
 
+The slices, the failure ladder and the row mapping live in
+`lib/loja-integrada/envioManual.ts`, shared with the price push.
+
 ## Amazon (master plan step 12)
 
 `providers/amazon.ts` is registered rows-first too, so it is **unreachable**

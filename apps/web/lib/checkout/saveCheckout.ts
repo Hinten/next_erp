@@ -8,6 +8,7 @@ import {
   bloqueioDespachoAtivo,
   checkCompleteness,
   checkoutFretePedidoSchema,
+  freightCapsFor,
   toItemCheckoutPedido,
   type CheckoutFretePedido,
   type EngineProduto,
@@ -447,15 +448,17 @@ export async function salvarCheckoutTransacao(
 }
 
 /**
- * The RAW `tipo` of the pedido's freight integration (drives the phase-2
- * estado), or `null` when the pedido, its ref or the doc is missing. (It was
- * `isRetiradaNaLoja`, a boolean, until the decision moved to the shared rule;
- * `saveCheckout.race.test.ts` still names it by that name.)
+ * Phase 2 uses the tipo on the freight block for a manual seller-portal
+ * handoff. For other orders it reads the RAW tipo of the linked freight doc.
  */
 async function tipoDoIntFreteDoPedido(db: Firestore, pedidoId: string): Promise<unknown> {
   const snap = await getDoc(pedidoCollection.docRef(db, {}, pedidoId));
   if (!snap.exists()) return null;
-  const ref = dereferenceOuterRef(db, snap.data().freteInicial?.integracaoFreteOuterRef);
+  const frete = snap.data().freteInicial;
+  const tipoDoBloco = frete?.externalOptionIntegracao ?? null;
+  // A warehouse operator can save checkout without permission to read int_frete.
+  if (freightCapsFor(tipoDoBloco).labelMode === 'externo') return tipoDoBloco;
+  const ref = dereferenceOuterRef(db, frete?.integracaoFreteOuterRef);
   if (ref === null) return null;
   const intSnap = await getDoc(ref);
   if (!intSnap.exists()) return null;

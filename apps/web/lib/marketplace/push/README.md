@@ -79,9 +79,10 @@ the badge colours mean the same thing whatever the operation.
 
 ⚠️ **`enfileirado` is the fifth, and it is not a success wording.** A backend
 that only QUEUES the work answers it — Loja Integrada's and Amazon's stock pushes
-(master plan step 12) and Amazon's price push (step 13); Amazon's routes say
-`enviado`, and its providers map that to `enfileirado`: the route sent nothing, and the channel's queue decides minutes later,
-from fresh reads, whether anything is written. It gets its own badge
+(master plan step 12) and price pushes (step 13); Amazon's routes say `enviado`,
+and its providers map that to `enfileirado`: the route sent nothing, and the
+channel's queue decides minutes later, from fresh reads, whether anything is
+written. It gets its own badge
 ("Enfileirado", blue) and its own count in the summary, which appears only when
 it is above zero, so a run without queued rows keeps the exact
 `Enviados N · Pulados N · Falhas N` line the e2e specs pin. `rotuloSucesso`

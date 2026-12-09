@@ -26,9 +26,10 @@
  * ## Auth
  *
  * Vertex mode with Application Default Credentials. **No API key exists
- * anywhere in this repo**, and `apphosting.yaml` gains no `secret:` entry — the
- * App Hosting compute service account authenticates itself, exactly as
- * `firebase-admin` already does here.
+ * anywhere in this repo**, and no deploy gains a `secret:` entry — the runtime
+ * service account authenticates itself (App Hosting's compute account for the
+ * Mercado Livre agents; the `storage` Functions runtime account for the product
+ * assistant's callables), exactly as `firebase-admin` already does here.
  */
 import { GoogleGenAI, type Part } from '@google/genai';
 import type { AiPromptRequest } from '../prompt';
@@ -50,6 +51,8 @@ export interface GenerateArgs {
  * it, and typing this as anything friendlier would invite callers to skip that.
  */
 export type GenerateFn = (args: GenerateArgs) => Promise<unknown>;
+
+export { ApiError as VertexApiError } from '@google/genai';
 
 /** Thrown when the model returns something that is not JSON at all. */
 export class AiUnparseableAnswerError extends Error {
@@ -81,7 +84,7 @@ export class AiNotConfiguredError extends Error {
  */
 export const DEFAULT_AI_LOCATION = 'global';
 
-let cachedClient: GoogleGenAI | null = null;
+const cachedClients = new Map<string, GoogleGenAI>();
 
 /**
  * `projectId` out of `FIREBASE_CONFIG`, the JSON blob Firebase-managed runtimes
@@ -108,8 +111,12 @@ function firebaseConfigProjectId(): string | null {
   }
 }
 
-function getClient(): GoogleGenAI {
-  if (cachedClient) return cachedClient;
+// An empty location override stays visible as a provider configuration error.
+function getClient(
+  location = process.env.GOOGLE_CLOUD_LOCATION ?? DEFAULT_AI_LOCATION,
+): GoogleGenAI {
+  const cached = cachedClients.get(location);
+  if (cached) return cached;
   // ⚠️ **`GOOGLE_CLOUD_PROJECT` is NOT injected by App Hosting / Cloud Run.**
   // This comment used to say it was, and the claim was load-bearing: every AI
   // call on the deployed backend threw `AiNotConfiguredError`. Cloud Run's
@@ -132,16 +139,14 @@ function getClient(): GoogleGenAI {
       'GOOGLE_CLOUD_PROJECT / FIREBASE_PROJECT_ID / FIREBASE_CONFIG.projectId',
     );
   }
-  // `??`, not `||`: an env var explicitly set to '' is a misconfiguration worth
-  // failing on downstream, not something to silently paper over.
-  const location = process.env.GOOGLE_CLOUD_LOCATION ?? DEFAULT_AI_LOCATION;
-  cachedClient = new GoogleGenAI({ vertexai: true, project, location });
-  return cachedClient;
+  const client = new GoogleGenAI({ vertexai: true, project, location });
+  cachedClients.set(location, client);
+  return client;
 }
 
 /** Test seam — the client memoizes, and a test that swaps env must reset it. */
 export function __resetAiClient(): void {
-  cachedClient = null;
+  cachedClients.clear();
 }
 
 /**
@@ -161,16 +166,52 @@ export type ListModelsFn = () => Promise<ProviderModelRow[]>;
 
 const MODEL_LIST_PAGE_SIZE = 100;
 
-export function createVertexListModelsFn(): ListModelsFn {
+export function createVertexListModelsFn(signal?: AbortSignal): ListModelsFn {
   return async () => {
     const pager = await getClient().models.list({
-      config: { queryBase: true, pageSize: MODEL_LIST_PAGE_SIZE },
+      config: {
+        queryBase: true,
+        pageSize: MODEL_LIST_PAGE_SIZE,
+        ...(signal ? { abortSignal: signal } : {}),
+      },
     });
     return pager.page.map((m) => ({
       name: m.name,
       displayName: m.displayName,
       supportedActions: m.supportedActions,
     }));
+  };
+}
+
+/** Search without product context. Only Google grounding metadata supplies links and markup. */
+export async function pesquisarComVertex(input: {
+  modelo: string;
+  consulta: string;
+  signal: AbortSignal;
+}) {
+  const response = await getClient(DEFAULT_AI_LOCATION).models.generateContent({
+    model: input.modelo,
+    contents: input.consulta,
+    config: {
+      systemInstruction:
+        'Use pesquisa na web para trazer exemplos públicos de produtos para inspiração no cadastro de e-commerce. Responda de forma curta, em português do Brasil, e baseie as comparações nos resultados encontrados.',
+      tools: [{ googleSearch: {} }],
+      maxOutputTokens: 1536,
+      abortSignal: input.signal,
+    },
+  });
+  const meta = response.candidates?.[0]?.groundingMetadata;
+  const fontes = new Map<string, { titulo: string; url: string }>();
+  for (const { web } of meta?.groundingChunks ?? []) {
+    if (!web?.uri || !URL.canParse(web.uri)) continue;
+    const url = new URL(web.uri);
+    if (url.protocol !== 'https:' || url.username || url.password) continue;
+    fontes.set(web.uri, { titulo: web.title || web.domain || url.hostname, url: web.uri });
+  }
+  return {
+    resposta: response.text ?? '',
+    fontes: [...fontes.values()].slice(0, 12),
+    sugestoesHtml: meta?.searchEntryPoint?.renderedContent ?? '',
   };
 }
 

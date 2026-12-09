@@ -53,21 +53,21 @@ short list in [`apps/loja-integrada/CLAUDE.md`](../../../CLAUDE.md), "Stock sync
    └─ estoque-reconcile slices:              └───── POST …/enviar-estoque
         erp → li → fila → fim  ◄─────────────────── POST …/conta/[id]/estoque/reconciliar
         ▲              ▲
- nightly 04:23 SP      conta trigger's depósito arm (and a release's depósito re-run)
+ nightly 04:23 SP      conta trigger's depósito and tabela arms (and a release's re-run)
 ```
 
 **Who enqueues what:**
 
-| Producer                                       | Identity               | Queue | Task                                             | Named by                                   |
-| ---------------------------------------------- | ---------------------- | ----- | ------------------------------------------------ | ------------------------------------------ |
-| The stock trigger                              | functions runtime SA   | stock | `estoque` (`evento` or `kit`), `estoque-kits`    | the clock's minute window                  |
-| The kit fan-out (`estoque-kits`)               | functions runtime SA   | stock | `estoque` (`kit`)                                | the FAN-OUT's own window, at slot instants |
-| A send run's read-back                         | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
-| The reconcile's queue phase                    | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
-| The manual push (`POST …/enviar-estoque`)      | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
-| The nightly start, the depósito arm, a release | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
-| A slice's hand-off                             | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
-| The operator's reconcile route                 | App Hosting runtime SA | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
+| Producer                                                         | Identity               | Queue | Task                                             | Named by                                   |
+| ---------------------------------------------------------------- | ---------------------- | ----- | ------------------------------------------------ | ------------------------------------------ |
+| The stock trigger                                                | functions runtime SA   | stock | `estoque` (`evento` or `kit`), `estoque-kits`    | the clock's minute window                  |
+| The kit fan-out (`estoque-kits`)                                 | functions runtime SA   | stock | `estoque` (`kit`)                                | the FAN-OUT's own window, at slot instants |
+| A send run's read-back                                           | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
+| The reconcile's queue phase                                      | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
+| The manual push (`POST …/enviar-estoque`)                        | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
+| The nightly start, either conta arm, a release                   | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
+| A slice's hand-off                                               | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
+| The operator's reconcile route, and "Atualizar preços" (step 13) | App Hosting runtime SA | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 
 The `publicacao` origin is reserved for a publish (step 11, not built), which will enqueue a send
 and compute no stock of its own.
@@ -91,7 +91,7 @@ passed in (`deps.ambiente`); the functions codebase binds it.
 | `mapaKitsLi.ts`           | The kits map's READ side, and `tarefaDoKitLi`, the one kit send task both kit producers build.                                |
 | `processarKitsEstoque.ts` | The `estoque-kits` fan-out.                                                                                                   |
 | `slotEstoqueLi.ts`        | The ONE global stagger slot of the bulk sends.                                                                                |
-| `envioManualEstoqueLi.ts` | The manual push's core (PR 12-h).                                                                                             |
+| `envioManualEstoqueLi.ts` | The manual push's core (PR 12-h), over the shared `../produtos/envioManualLi.ts` (PR 13-g).                                   |
 | `contaDoEstoqueLi.ts`     | The operator routes' uncached conta gate (PR 12-h).                                                                           |
 | `reconcile/`              | The daily FULL reconcile: [`reconcile/README.md`](reconcile/README.md).                                                       |
 
@@ -531,12 +531,14 @@ One chain of time-boxed slices on the READS queue covers every conta, one phase 
 ERP side (`erp`: the key walk of every link, the snapshot, the kits map), the store's stock list
 (`li`: read whole and diffed, rows out of step become candidates), the sends (`fila`: the safety
 gate, then the candidates enqueued over-advertising first on the global slot), the avisos (`fim`).
-It starts four ways — nightly at 04:23 São Paulo, the conta trigger's depósito arm, the operator's
-route, and a release that saw a depósito change — and none of them is gated on the read switch
-(the operator route only reports it): with it off the ERP side still rebuilds the kits map the
-trigger reads, and every store phase stops at the switch. A dry-run enqueues nothing and never
-touches the slot. The 5% safety gate is decided in every valve mode. A missed trigger, the cutover
-import and the bulk sends' drift are each bounded by it: at most 24 h.
+It starts seven ways — nightly at 04:23 São Paulo, the conta trigger's depósito and (since PR
+13-f4) tabela arms, the operator's route, "Atualizar preços" (PR 13-g), and a release that saw a
+depósito or a tabela change — and none of them is gated on the read switch (the two operator routes
+only report it): with it off the
+ERP side still rebuilds the kits map the trigger reads, and every store phase stops at the switch.
+A dry-run enqueues nothing and never touches the slot. The 5% safety gate is decided in every valve
+mode. A missed trigger, the cutover import and the bulk sends' drift are each bounded by it: at
+most 24 h.
 
 Everything else — the run document's decision and write protocol, the phases, the budget, the
 failures and the last attempt — is [`reconcile/README.md`](reconcile/README.md).
@@ -556,7 +558,8 @@ read, no Firestore write — and answer the `erroContaLojaIntegradaSchema` envel
 | 6     | the conta UNCACHED: 404 `LI_CONTA_NAO_ENCONTRADA`, 409 `LI_CONTA_INATIVA`, 409 `LI_CONTA_SEM_DEPOSITO` | the same                                                            |
 | 7     | more than 30 children ⇒ 400 `LI_SELECAO_EXCEDE_LIMITE` (refused whole); else 200                       | a run holding the lease ⇒ 409 `LI_RECONCILE_EM_ANDAMENTO`; else 202 |
 
-**The manual push** (`envioManualEstoqueLi.ts`): ONE masked `getAll` of the selection; a missing
+**The manual push** (`envioManualEstoqueLi.ts`, since PR 13-g an adapter of the engine the price
+push shares, `../produtos/envioManualLi.ts`): ONE masked `getAll` of the selection; a missing
 document ⇒ `produto-ausente`; one whose `integracoesComProduto` does not name the conta ⇒ ONE
 `sem-vinculo` entry and no further read. A selected CHILD is its own target; a selected ROOT that
 passed is expanded by ONE query `paiId == <root>` + `integracoesComProduto array-contains <conta>`,
@@ -597,11 +600,11 @@ the one in the path. The operator copy of both routes states only what this back
 THIS backend's read switch, and the functions codebase's own copy of each set-alike pair decides
 what the run and the sends do.
 
-**The App Hosting producer root** `lib/firebase/filasLi.ts` binds the stock and reads queues only
-(never the writes queue; `estrutura.test.ts` pins every root's queue set) through ONE `getFunctions(`
-call. The region is `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, with NO default,
+**The App Hosting producer root** `lib/firebase/filasLi.ts` binds the stock, reads and, since PR
+13-g, price queues only (never the writes queue; `estrutura.test.ts` pins every root's queue set)
+through ONE `getFunctions(` call. The region is `LOJA_INTEGRADA_TASKS_REGION`, then `FUNCTIONS_REGION`, with NO default,
 resolved per enqueue and once more by each route before any read. `LOJA_INTEGRADA_TASKS_DISABLED`
-exactly `1` closes both. No `oidcToken`: the Admin SDK stamps the enqueuer's own identity. Both are
+exactly `1` closes all three. No `oidcToken`: the Admin SDK stamps the enqueuer's own identity. Both are
 console values of that backend only, never an `apphosting.yaml` `env:` row. The IAM it needs is
 section 16.
 
@@ -740,7 +743,9 @@ depósito arm fires on an UPDATE that moves a Loja Integrada conta's depósito, 
 walks every link and conta in the emulator — and, at the lane's `dry-run` price valve (since PR
 13-f1), carries the price arm, writing `sincPrecoLojaIntegrada/{conta}` for a conta naming a normal
 tabela (`../../../vitest.tasks.config.ts`, the seventh rule set); the run document is the one the
-fan-out writes its slot on. So a suite that writes stock records or contas:
+fan-out writes its slot on. Since PR 13-f4 its tabela arm does the same on an UPDATE that re-points
+such a conta's price tabelas, which only `../preco/gatilhoTabelaPrecoLi.tasks.test.ts` does. So a
+suite that writes stock records or contas:
 
 - uses produtos and contas no other suite seeds, and seeds contas with a depósito by a CREATE (the
   arm never fires on one);

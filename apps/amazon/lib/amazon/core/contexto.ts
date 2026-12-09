@@ -24,8 +24,9 @@
  * deactivated conta never reads as "reconnect it".
  *
  * The conta routes and the callback do NOT come through here: they must be able
- * to connect a parked, inactive or unconnected conta. The label route does (step
- * 15, PR 15-d), so its LWA refresh persists like a task's.
+ * to connect a parked, inactive or unconnected conta. The label route (step 15,
+ * PR 15-d) and the two link routes (step 9, PR 9-a) do, so their LWA refresh
+ * persists like a task's.
  *
  * ## The credential is re-read on EVERY request — {@link obterCredencialAmazon}
  *

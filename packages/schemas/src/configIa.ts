@@ -22,11 +22,12 @@ const PERM_INTEGRACAO_DELETE = 1n << 58n;
 /**
  * Which backend serves the model.
  *
- * `vertex` is what ships and what the IAM grant covers (ADC on the App Hosting
- * compute service account, no key anywhere). `googleai` exists because the same
- * `@google/genai` client speaks both and a future deployment might not have a
- * Vertex-enabled project — it is NOT wired today, and the suggestion route
- * ignores anything but `vertex`.
+ * `vertex` is what ships and what the IAM grant covers (ADC on the runtime
+ * service account — App Hosting's for the Mercado Livre agents, the `storage`
+ * Functions runtime's for the product assistant — no key anywhere). `googleai`
+ * exists because the same `@google/genai` client speaks both and a future
+ * deployment might not have a Vertex-enabled project — it is NOT wired today,
+ * and every caller ignores anything but `vertex`.
  */
 export const provedorIaSchema = z.enum(['vertex', 'googleai']);
 export type ProvedorIa = z.infer<typeof provedorIaSchema>;
@@ -54,7 +55,7 @@ export const CONFIG_IA_MODELO_PADRAO = 'gemini-3.5-flash-lite';
  * ConfigIa — one document per AI agent, at `configIa/{agenteId}`.
  *
  * The shape follows `counters`: a singleton keyed by purpose rather than a
- * collection anyone lists. The first (and today only) agent is
+ * collection anyone lists. The first agent was
  * {@link CONFIG_IA_ML_ATRIBUTOS_DOC_ID}, which fills Mercado Livre category
  * attributes from a produto's name, brand, description and one photo.
  *
@@ -148,10 +149,14 @@ export const CONFIG_IA_ML_ATRIBUTOS_DOC_ID = 'ml-atributos';
  */
 export const CONFIG_IA_ML_MEDIDAS_DOC_ID = 'ml-medidas';
 
+/** Independent settings for the ERP product editor assistant. */
+export const CONFIG_IA_PRODUTO_DOC_ID = 'produto-cadastro';
+
 /** Every agent id, so a UI can enumerate them without hardcoding the list. */
 export const CONFIG_IA_AGENTES = [
   CONFIG_IA_ML_ATRIBUTOS_DOC_ID,
   CONFIG_IA_ML_MEDIDAS_DOC_ID,
+  CONFIG_IA_PRODUTO_DOC_ID,
 ] as const;
 
 export type ConfigIaAgenteId = (typeof CONFIG_IA_AGENTES)[number];

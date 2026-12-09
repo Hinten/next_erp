@@ -5,6 +5,8 @@ const h = vi.hoisted(() => ({
   constructed: [] as Array<Record<string, unknown>>,
   /** What the fake model returns as raw text. */
   text: '{}',
+  calls: [] as unknown[],
+  candidates: [] as unknown[],
 }));
 
 vi.mock('@google/genai', () => ({
@@ -12,13 +14,18 @@ vi.mock('@google/genai', () => ({
     constructor(args: Record<string, unknown>) {
       h.constructed.push(args);
     }
-    models = { generateContent: async () => ({ text: h.text }) };
+    models = {
+      generateContent: async (args: unknown) => {
+        h.calls.push(args);
+        return { text: h.text, candidates: h.candidates };
+      },
+    };
   },
 }));
 
 const { AiNotConfiguredError, AiUnparseableAnswerError, DEFAULT_AI_LOCATION, __resetAiClient } =
   await import('./provider');
-const { createVertexGenerateFn } = await import('./provider');
+const { createVertexGenerateFn, pesquisarComVertex } = await import('./provider');
 
 const ENV = { ...process.env };
 
@@ -37,6 +44,8 @@ function callOnce() {
 beforeEach(() => {
   h.constructed = [];
   h.text = '{}';
+  h.calls = [];
+  h.candidates = [];
   __resetAiClient();
   delete process.env.GOOGLE_CLOUD_LOCATION;
   // ⚠️ FIREBASE_CONFIG is now the LAST tier of the project ladder, so it has
@@ -44,6 +53,42 @@ beforeEach(() => {
   // `firebase emulators:exec` wrapper) happens to export.
   delete process.env.FIREBASE_CONFIG;
   process.env.GOOGLE_CLOUD_PROJECT = 'projeto-x';
+});
+
+describe('pesquisarComVertex', () => {
+  it('returns only the provider’s grounding metadata as sources and Search Suggestions', async () => {
+    process.env.GOOGLE_CLOUD_LOCATION = 'southamerica-east1';
+    h.text = 'Uma inspiração para a descrição.';
+    h.candidates = [
+      {
+        groundingMetadata: {
+          groundingChunks: [
+            { web: { uri: 'https://loja.example/azul', title: 'Loja' } },
+            { web: { uri: 'https://loja.example/azul', title: 'Loja' } },
+            { web: { uri: 'not a URL', title: 'Inválida' } },
+          ],
+          searchEntryPoint: { renderedContent: '<div>Pesquisa</div>' },
+        },
+      },
+    ];
+    const signal = AbortSignal.timeout(1000);
+    expect(
+      await pesquisarComVertex({
+        consulta: 'camiseta azul',
+        modelo: 'gemini-3.5-flash-lite',
+        signal,
+      }),
+    ).toEqual({
+      resposta: h.text,
+      fontes: [{ titulo: 'Loja', url: 'https://loja.example/azul' }],
+      sugestoesHtml: '<div>Pesquisa</div>',
+    });
+    expect(h.calls[0]).toMatchObject({
+      contents: 'camiseta azul',
+      config: { tools: [{ googleSearch: {} }], abortSignal: signal },
+    });
+    expect(h.constructed[0]).toMatchObject({ location: 'global' });
+  });
 });
 
 afterEach(() => {

@@ -45,7 +45,8 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   gotcha #8; a trigger that omits `database` binds to `(default)` and never fires.
 - **`onProdutoMediaChanged`** (`onDocumentUpdated('produtos/{id}')`) — the eager
   produto-**edit** reaper (sibling of the planned produto-**delete** #136). Diffs the
-  edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by `arquivoOuterRef`; a ref
+  edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by **arquivo id**
+  (`arquivoIdDaRefDeMidia`, so `arquivos/<id>` ≡ `documents/arquivos/<id>`); a ref
   that disappeared → stamp `markedForDeletionAt: now` on that `arquivos` doc; a re-added ref
   → clear it (`null`). The mark is a **signal only** — `sweepMarkedForDeletion` does the
   delete after a short grace + owner re-verify, so a buggy/bulk save that drops `fotos`
@@ -67,7 +68,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   cheapest): `arquivos where markedForDeletionAt<cutoff orderBy markedForDeletionAt asc`
   (single-field index `arquivos(markedForDeletionAt)`, short grace
   `ARQUIVO_MARKED_GRACE_HOURS` default 1h) — deletes what `onProdutoMediaChanged`
-  flagged, re-verifying owner refs with `resolveReferencedArquivoRefs` and mensagem refs
+  flagged, re-verifying owner refs with `resolveReferencedArquivoIds` and mensagem refs
   with indexed canonical-mensagem and pending-contact collection-group queries (a live
   ref clears the mark instead). Plain
   Admin queries, no pipeline → emulator-testable. **Phantom-doc sweep** (`sweepPhantomDocs`):
@@ -92,7 +93,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   of long-lived referenced photos could starve newer orphans out of the window
   forever). The reference check is still an **owner-document lookup**, NOT a
   collection scan: a product arquivo encodes its owner `produtoId` in its storage
-  path, so `resolveReferencedArquivoRefs` reads ONLY the produtos owning the candidate
+  path, so `resolveReferencedArquivoIds` reads ONLY the produtos owning the candidate
   batch (one batched `getAll`, field-masked to `fotos`/`videos`/`anexos`) —
   O(distinct produtos), never O(all produtos). Both the page fetch and the owner
   lookup are **seams** (`fetchPage` / `resolveReferenced`) the emulator suite can
@@ -481,7 +482,12 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   Only `firebase-admin`, `firebase-functions`, `@google-cloud/firestore` (the
   balanço aggregate imports builders from `@google-cloud/firestore/pipelines`),
   and `sharp` are `external`; everything else (incl. `@delfrance/data`,
-  `@delfrance/schemas`) is inlined.
+  `@delfrance/schemas`, `@delfrance/ai` and its `@google/genai`) is inlined.
+  ⚠️ `build.mjs` prepends a `createRequire` banner because some inlined CommonJS
+  (`google-auth-library`) calls `require('child_process')`, which esbuild's ESM
+  output cannot serve: without it the bundle dies at LOAD with `Dynamic require of
+  "child_process" is not supported`, taking every function of the codebase with
+  it. `node -e "import(...)"` hides this; check with `node --input-type=module`.
 - The function **region is inlined at build time** (`build.mjs`, esbuild
   `define`), and REQUIRED — there is no default, so an unset value stops the
   build. It must equal the Storage bucket region, which the gen2
@@ -547,8 +553,12 @@ The cargo/usuario authorization coordinator (#559; design:
     `deadline-exceeded` to `AdminClientNetworkError` (the screen keeps its operation
     id for a resend), and any other code to `AdminClientHttpError` with the status
     derived from the code (else 500), `code` = the SDK's `functions/…` code and
-    `operationId` null (`apps/web/lib/admin/users.ts`).
-  - **CORS.** `cors: adminOrigins()` = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
+    `operationId` null. That mapping is shared with the assistant's client
+    (`apps/web/lib/firebase/callable.ts`), which also strips the ` [409]` the SDK
+    appends to a mapped error's message, so the operator reads the server's
+    sentence.
+  - **CORS.** `cors: ADMIN_ORIGINS` (`src/lib/adminOrigins.ts`, the one list the
+    assistant callables below also use) = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
     origins only (an entry with `*`, a path, a trailing slash or uppercase is dropped
     with a warning, because `cors` reads a lone `*` as any origin), plus
     `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`, which just keeps
@@ -558,6 +568,45 @@ The cargo/usuario authorization coordinator (#559; design:
     firebase-functions turns `[]` into "no CORS headers"; `accessApi.test.ts` drives
     a preflight through it). Read at module load, so a change needs a redeploy; how it
     reaches the runtime: `DEPLOY.md`.
+
+## Product registration assistant (`src/produtos/assistente/`)
+
+Ported from the `/api/produtos/assistente` routes of the deleted `apps/integrations`
+(#2264). Three `onCall`s, named by `PRODUTO_ASSISTENTE_CALLABLE` in
+`@delfrance/schemas` (the export name IS the deployed name the browser calls);
+client: `apps/web/lib/produtos/assistente/client.ts`. Both paid callables read
+`configIa/<CONFIG_IA_PRODUTO_DOC_ID>` (`ativo`, `provedor: 'vertex'`), call Vertex AI with the
+runtime service account's Application Default Credentials, and write nothing.
+
+- `sugerirProdutoAssistente` — reviews the draft (photos included) and returns
+  proposals to stage; `memory: '512MiB'`, `concurrency: 4` (measured in the file).
+- `pesquisarProdutoAssistente` — sends ONLY the operator's query to Google Search
+  grounding and returns the answer with its Search Suggestions for display.
+- `modelosProdutoAssistente` — the settings page's model list and effective model.
+- **Auth** = the old routes' `verifyCaller`: `produto.read | produto.write` for the
+  two paid ones, `integracao.read` for `modelos`, from the verified token's
+  `permissions`; no `su` short-circuit, no revocation re-check (nothing is written).
+- **Errors** keep the routes' codes and Portuguese messages: `HttpsError` with
+  `details: { status, code }`, code by meaning (400/413 invalid-argument, 409
+  failed-precondition, `AI_JA_EM_ANDAMENTO` aborted, 502/503 unavailable, 504
+  deadline-exceeded). Unclassified errors propagate.
+- **Limits** (9 MiB / 2048 bytes) are measured on `rawRequest.rawBody` before any
+  work. The callable body parser accepts far more (deployed: 1024mb; emulator:
+  32mb), so the check here is the limit; above 32 MiB Cloud Run itself refuses.
+- **Time**: the provider call aborts at 45 s or when the client disconnects
+  (`CallableResponse.signal`); `timeoutSeconds: 60`; the web waits 70 s. A browser
+  callable cannot be cancelled, so a screen that gives up ignores the late answer
+  while the server finishes it (and holds that operator's single-flight slot).
+- **Single flight** is per operator AND per callable
+  (`produto-assistente:<callable>:<uid>`), per instance. ⚠️ The routes shared one
+  key across review and search inside one Next process; deployed, each callable is
+  its own Cloud Run service, so a shared key could only hold in a test — a search
+  no longer waits for that operator's review.
+- **Never log `request.data`**: it carries the operator's prompt, draft and photos.
+- **Deploy**: the Vertex AI API enabled and `roles/aiplatform.user` on the
+  Functions runtime service account; optionally `PRODUTO_ASSISTENTE_AI_MODEL`, a
+  FALLBACK used only while `configIa` names no `modelo` (a model chosen on the
+  settings page wins) — `DEPLOY.md`.
 
 ## Testing
 
@@ -609,7 +658,7 @@ deploy config or `prepare-deploy.mjs`.
    ⚠️ **That artifact carries no lockfile**, so the cloud install resolves each
    spec fresh and a `^` range installs whatever is newest *at deploy time* — a
    version no CI lane ever tested. `firebase-admin` + `firebase-functions` are
-   therefore pinned **exact** (`14.5.0` / `7.4.0`); `firebase-functions@7.3.2`
+   therefore pinned **exact** (`14.5.1` / `7.4.0`); `firebase-functions@7.3.2`
    moved `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
    Express 5 in production against CI on Express 4. Bump them together with
    `pnpm-workspace.yaml`'s catalog and the seven nested artifact manifests —

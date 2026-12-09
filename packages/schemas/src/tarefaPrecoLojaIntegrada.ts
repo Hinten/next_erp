@@ -42,8 +42,10 @@ export const TIPO_TAREFA_PRECO_LI = 'preco' as const;
  * Who asked for a send run:
  *
  *  - `evento`: the trigger on an ERP produto write that moved a price the conta reads;
- *  - `manual`: the operator's push from the produtos table;
- *  - `publicacao`: a publish (step 11), which re-prices a child it already priced;
+ *  - `manual`: the operator's push from the produtos table, and the price an Enviar (step 11) queues
+ *    for a child that is already in the store, with that click's choice about lowering prices;
+ *  - `publicacao`: the price a publish (step 11) sends to a child it just created, the first one
+ *    included;
  *  - `deriva`: the ONE follow-up a read-back enqueues when the store did not keep what was sent
  *    (generation 1, never re-enqueued);
  *  - `reconcile`: the daily reconcile's diff;

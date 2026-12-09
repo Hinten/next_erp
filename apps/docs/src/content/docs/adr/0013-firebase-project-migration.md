@@ -333,7 +333,10 @@ The order is load-bearing.
    also serves the access-administration callables (#2264) that the rebuilt
    `apps/web` calls: its `ALLOWED_ADMIN_ORIGINS` must name the new web origin
    (`apps/functions/DEPLOY.md`), or every admin screen fails its CORS preflight —
-   and it is read at load, so a correction needs a redeploy.
+   and it is read at load, so a correction needs a redeploy. The same list gates
+   the product assistant's callables, which also need the Vertex AI API enabled
+   and `roles/aiplatform.user` on the new project's Functions runtime service
+   account (same file).
 2. **Rebuild and deploy all ten App Hosting backends** (one per
    `apps/*/apphosting.yaml`). `NEXT_PUBLIC_*` values
    are inlined by Next at build time, so this is a rebuild, not an env swap.

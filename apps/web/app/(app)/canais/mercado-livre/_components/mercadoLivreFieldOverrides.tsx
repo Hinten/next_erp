@@ -27,9 +27,7 @@ export const mercadoLivreFields: Record<string, FieldConfig> = {
 /**
  * Fields hidden from the Mercado Livre form:
  *  - `tipo` is pinned to 1 (mercadoLivre) in defaultValues — never user-pickable.
- *  - `cpf_cnpj`, `idCadIntTran`, `modalidadeFreteImportacao` stay out of this
- *    first slice (surfaced later by the milestone that consumes them). `cor`
- *    was in that group and has now been surfaced — /produtos consumes it.
+ *  - `modalidadeFreteImportacao` stays hidden until the import flow uses it.
  *  - `dataCadastro` is stamped automatically on create.
  *  - every OTHER channel's flat account field (#289) is irrelevant here, and
  *    left visible each renders as a raw number/text input.

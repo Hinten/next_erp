@@ -9,9 +9,13 @@ import {
 } from '../runner';
 import {
   classificarProduto,
+  componentesDeMuitos,
   depositoIdDoRef,
+  linhasDoResumoDeMuitos,
   montarLinha,
+  PAPEIS_A_REVISAR,
   resumirEstoques,
+  type DonoDeComposicao,
   type EstoqueBruto,
   type ProdutoBruto,
   type ProdutoSemVariacoesRow,
@@ -81,8 +85,8 @@ import {
  *
  * ## Optional passes
  *
- * Two collateral questions cost a full extra collection scan each, so they are
- * opt-in and their columns read `null` — "not measured" — when they do not run.
+ * Collateral questions cost extra reads (the first two a full collection scan
+ * each), so they are opt-in and their columns read `null` — "not measured" — when they do not run.
  * `null` rather than `false`, because "no open pedido reserves against this" and
  * "we did not look" must never be the same value in a report someone sizes a
  * migration from.
@@ -91,11 +95,23 @@ import {
  *   --target balancos    flag produtos inside an OPEN balanço (scans `balanco`)
  *   --target residuais   also read estoques for produtos that ALREADY have
  *                        children, to size the risk-2 residual
+ *   --target familia-de-muitos
+ *                        split the kit components naming a family of SEVERAL
+ *                        children by who owns the composition, and list the ones
+ *                        to review (no extra walk: one estoque read per distinct
+ *                        component parent listed)
  *
  * Combine with commas: `--target pedidos,balancos,residuais`.
  */
 
-const PAGE_SIZE = 300;
+/**
+ * Documents per page of each key walk. A walk is latency-bound, about 400 ms a page
+ * whatever its size: `medir:pedidos` read a 30,000-pedido slice in about 47 s at 300 a page
+ * and in 12.6 s at 1000, which comes to about 4.5 min against 72 s for all of `pedidos`
+ * (`migracacao-teste`, 2026-12-03, `medir-caminhadas-pedidos.README.md`). The rows read,
+ * and so the cost, are the same.
+ */
+const PAGE_SIZE = 1000;
 
 /**
  * How many `estoques` subcollection reads are in flight at once. Each is one
@@ -144,6 +160,16 @@ export const CAMPOS_PRODUTO_CENSO = [
   'publicado',
   'ultimaModificacao',
   'componentesKitKeys',
+] as const;
+
+/**
+ * The same walk under `--target familia-de-muitos`. The kit MAP is asked for only
+ * there: it is the biggest field of the list, and no other number needs it.
+ */
+export const CAMPOS_PRODUTO_FAMILIA_DE_MUITOS = [
+  ...CAMPOS_PRODUTO_CENSO,
+  'ehKitVirtual',
+  'componentesKit',
 ] as const;
 
 /** Read by `contarReservasAbertas`, `reservaLegadaAberta` and `produtosDosItens`. */
@@ -196,10 +222,12 @@ interface Corpus {
   produtos: ProdutoBruto[];
   /** Every produto id that exists — answers "does this `paiId` point at anything?". */
   ids: Set<string>;
-  /** Every id that some other produto names as its `paiId`. */
-  paisComFilhos: Set<string>;
+  /** Every id that some other produto names as its `paiId` → how many do. */
+  paisComFilhos: Map<string, number>;
   /** produto id → how many OTHER produtos list it in `componentesKitKeys`. */
   referenciasDeKit: Map<string, number>;
+  /** Every produto carrying a composition. `null` = not asked for. */
+  composicoes: Array<Omit<DonoDeComposicao, 'nFilhos'>> | null;
 }
 
 /**
@@ -223,24 +251,39 @@ function lerProduto(doc: QueryDocumentSnapshot): ProdutoBruto {
   };
 }
 
-async function lerCorpus(ctx: MigrationContext): Promise<Corpus> {
+async function lerCorpus(ctx: MigrationContext, comComposicoes: boolean): Promise<Corpus> {
   const corpus: Corpus = {
     produtos: [],
     ids: new Set(),
-    paisComFilhos: new Set(),
+    paisComFilhos: new Map(),
     referenciasDeKit: new Map(),
+    composicoes: comComposicoes ? [] : null,
   };
+  const campos = comComposicoes ? CAMPOS_PRODUTO_FAMILIA_DE_MUITOS : CAMPOS_PRODUTO_CENSO;
 
-  for await (const docs of pagesByDocId(
-    ctx.db.collection('produtos').select(...CAMPOS_PRODUTO_CENSO),
-  )) {
+  for await (const docs of pagesByDocId(ctx.db.collection('produtos').select(...campos))) {
     for (const doc of docs) {
       const data = doc.data() as Record<string, unknown>;
       corpus.ids.add(doc.id);
       corpus.produtos.push(lerProduto(doc));
 
       const paiId = data.paiId;
-      if (typeof paiId === 'string' && paiId !== '') corpus.paisComFilhos.add(paiId);
+      if (typeof paiId === 'string' && paiId !== '') {
+        corpus.paisComFilhos.set(paiId, (corpus.paisComFilhos.get(paiId) ?? 0) + 1);
+      }
+
+      if (corpus.composicoes) {
+        const mapa = data.componentesKit;
+        if (typeof mapa === 'object' && mapa !== null) {
+          corpus.composicoes.push({
+            kitId: doc.id,
+            paiId: typeof paiId === 'string' && paiId !== '' ? paiId : null,
+            ehKit: data.ehKit,
+            ehKitVirtual: data.ehKitVirtual,
+            componentesKit: mapa as Record<string, unknown>,
+          });
+        }
+      }
 
       // `componentesKitKeys` is the array-contains index of `componentesKit`'s
       // map keys, written together and never one without the other
@@ -414,6 +457,122 @@ async function lerEstoques(ctx: MigrationContext, produtoId: string): Promise<Re
 }
 
 /* -------------------------------------------------------------------------- */
+/*            Kit components that name a family of SEVERAL children           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `--target familia-de-muitos`: the split the conversion's warning prints, then
+ * one JSONL row per component of the roles to review (`PAPEIS_A_REVISAR`).
+ * Returns how many rows it wrote.
+ *
+ * The component parent's OWN stock says which symptom the kit has: units there
+ * mean it sells them, none means it publishes 0 whatever the variations hold.
+ * One read per DISTINCT component parent listed, `CONCORRENCIA_ESTOQUE` at a time.
+ *
+ * ⚠️ It suggests no variation, on purpose: that choice is the operator's.
+ */
+async function relatarFamiliaDeMuitos(
+  ctx: MigrationContext,
+  corpus: Corpus,
+  composicoes: NonNullable<Corpus['composicoes']>,
+): Promise<number> {
+  const nFilhosDe = (id: string): number => corpus.paisComFilhos.get(id) ?? 0;
+  const achados = composicoes.flatMap((c) =>
+    componentesDeMuitos({ ...c, nFilhos: nFilhosDe(c.kitId) }, nFilhosDe),
+  );
+  log(
+    `[produto-sem-variacoes] ${achados.length} componente(s) de kit apontam para uma família de ` +
+      `VÁRIOS filhos. Pelo papel do produto dono da composição:`,
+  );
+  for (const linha of linhasDoResumoDeMuitos(achados)) log(linha);
+
+  const aRevisar = achados.filter((a) => PAPEIS_A_REVISAR.has(a.papel));
+  const pais = [...new Set(aRevisar.map((a) => a.componenteId))];
+  const { resultados, primeiraFalha } = await emPiscinaOrdenada(pais, CONCORRENCIA_ESTOQUE, (id) =>
+    lerEstoques(ctx, id),
+  );
+  const estoqueDoPai = new Map<string, ResumoEstoque>();
+  pais.forEach((id, i) => {
+    const lido = resultados[i];
+    // No catch (rule 6): the pool only recorded the rejection.
+    if (lido?.status !== 'fulfilled') throw primeiraFalha?.reason;
+    estoqueDoPai.set(id, lido.value);
+  });
+
+  const produtoPorId = new Map(corpus.produtos.map((p) => [p.id, p]));
+  const composicaoPorId = new Map(composicoes.map((c) => [c.kitId, c]));
+  let comDisponivel = 0;
+  let semDisponivel = 0;
+  let naoLimitam = 0;
+  let deFilhoUnico = 0;
+
+  for (const { kitId, componenteId, papel } of aRevisar) {
+    const kit = composicaoPorId.get(kitId)!;
+    const estoque = estoqueDoPai.get(componenteId)!;
+    const bruto = kit.componentesKit?.[componenteId];
+    const entrada = (typeof bruto === 'object' && bruto !== null ? bruto : {}) as Record<
+      string,
+      unknown
+    >;
+    const kitEhFilhoUnico = kit.paiId != null && nFilhosDe(kit.paiId) === 1;
+
+    // Counted apart, never filtered out: such a component does not bound the kit
+    // today, and #1835 makes every component bound it.
+    if (entrada.limitarEstoque === false) naoLimitam += 1;
+    else if (estoque.moveriaTotal > 0) comDisponivel += 1;
+    else semDisponivel += 1;
+    if (kitEhFilhoUnico) deFilhoUnico += 1;
+
+    const doKit = produtoPorId.get(kitId);
+    const doComponente = produtoPorId.get(componenteId);
+    ctx.sink.change(
+      `produtos/${kitId}`,
+      'kit-com-familia-de-muitos',
+      texto(doKit?.sku) ?? '(sem sku)',
+      {
+        papel,
+        kitId,
+        kitNome: texto(doKit?.nome),
+        kitSku: texto(doKit?.sku),
+        kitPaiId: kit.paiId,
+        kitEhFilhoUnico,
+        kitPublicado: doKit?.publicado === true,
+        ehKit: kit.ehKit === true,
+        ehKitVirtual: kit.ehKitVirtual === true,
+        componenteId,
+        componenteNome: texto(doComponente?.nome),
+        componenteSku: texto(doComponente?.sku),
+        componenteFilhos: nFilhosDe(componenteId),
+        quantidade: entrada.quantidade ?? null,
+        limitarEstoque: entrada.limitarEstoque ?? null,
+        disponivelNoPaiDoComponente: estoque.moveriaTotal,
+        estoqueDoPaiDoComponente: estoque.linhas.map((l) => ({
+          depositoId: l.depositoId,
+          quantidade: l.quantidade,
+          quantidadeReservada: l.quantidadeReservada,
+          disponivel: l.disponivel,
+        })),
+      },
+    );
+  }
+
+  log(
+    `[produto-sem-variacoes] a REVISAR: ${aRevisar.length} componente(s), uma linha cada no JSONL ` +
+      `(kit-com-familia-de-muitos). Em ${comDisponivel} o pai do componente tem unidades ` +
+      `disponíveis (o kit vende essas); em ${semDisponivel} não tem (o kit publica 0, e uma ` +
+      `venda deixa a linha do pai negativa); em ${naoLimitam} limitarEstoque=false (hoje o ` +
+      `componente não limita o kit nem é baixado na venda)`,
+  );
+  log(
+    `[produto-sem-variacoes] desses, ${deFilhoUnico} estão no filho único de um kit: a composição ` +
+      `se corrige no pai`,
+  );
+  return aRevisar.length;
+}
+
+const texto = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+/* -------------------------------------------------------------------------- */
 /*                                    Run                                     */
 /* -------------------------------------------------------------------------- */
 
@@ -428,7 +587,7 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
 
   const quer = (alvo: string): boolean => ctx.args.targets.includes(alvo);
 
-  const corpus = await lerCorpus(ctx);
+  const corpus = await lerCorpus(ctx, quer('familia-de-muitos'));
   log(`[produto-sem-variacoes] ${corpus.produtos.length} produtos lidos`);
   if (corpus.produtos.length > AVISO_BUFFER) {
     log(
@@ -465,10 +624,9 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   const porVeredito = new Map<VereditoProduto, number>();
   let docsChanged = 0;
   // ⚠️ TWO sets of accumulators, deliberately. `--target residuais` reports on
-  // produtos that ALREADY have children — the conversion mints no sole child for
-  // one of those and relocates none of its units — so folding them into the
-  // conversion totals would make "how much moves" depend on which flags the
-  // operator passed. Same corpus, same conversion, two different answers is the
+  // produtos that ALREADY have children — the conversion never touches one of
+  // those — so folding them into the conversion totals would make "how many units
+  // sit on a converted produto" depend on which flags the operator passed. Same corpus, same conversion, two different answers is the
   // exact failure this report exists to prevent.
   const conversao = { moveria: 0, ficariaNoPai: 0, naoCanonica: 0, depositoRuim: 0 };
   const residual = { produtos: 0, unidades: 0, naoCanonica: 0, depositoRuim: 0 };
@@ -478,14 +636,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
    * `nKitsQueReferenciam`. There was no headline, so the two questions a human
    * actually has to answer before the window were unanswerable from the report:
    *
-   *  - **how much of the corpus the conversion moves out from under a kit** —
-   *    every reference pointing at a produto the conversion converts is a kit map
-   *    that must be repointed, or that kit reads 0 and the ML sweep publishes 0;
+   *  - **how many kit references name a produto the conversion converts** —
+   *    since the conversion makes the EXISTING document the sole child (it keeps
+   *    its id and its stock), every one of them stays valid and none is
+   *    repointed. The line says so, so a rehearsal reading a large number does not
+   *    mistake it for work (the 2026-12-03 corpus: 30 480);
    *  - **the WORST fan-out for a single produto** — ADR 0014 measured ~2 000 kits
-   *    sharing one component on the printed-shirt catalogue, and whether the
-   *    repoint cascade can run inline or needs a queue is decided by that number
-   *    and nothing else. Guessing it either over-builds or ships a trigger that
-   *    times out mid-sweep.
+   *    sharing one component on the printed-shirt catalogue. The conversion no
+   *    longer repoints any of them, but a pointer stamped on a family that ALREADY
+   *    exists fires `onProdutoChanged.reapontarKitsQueReferenciam` over every kit
+   *    naming it, and whether that cascade fits inline is decided by this number.
    */
   const kits = { refsParaConverter: 0, maxPorProduto: 0, produtoMaisReferenciado: '' };
 
@@ -604,11 +764,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   );
   // ⚠️ Every line below is scoped to the CONVERSION — roots with no children.
   // `--target residuais` can only ADD the block after it; it never widens these.
+  // ⚠️ The conversion moves NO stock: the produto it converts becomes the sole
+  // child and keeps its rows, its reservations and its ledger. These two lines
+  // size what stays put, never what moves.
   log(
-    `[produto-sem-variacoes] unidades que a conversão MOVERIA para o filho único: ${conversao.moveria}`,
+    `[produto-sem-variacoes] unidades disponíveis nos produtos que viram filho único ` +
+      `(ficam onde estão — a conversão não move estoque): ${conversao.moveria}`,
   );
   log(
-    `[produto-sem-variacoes] unidades que FICARIAM no pai (reserva de pedido aberto): ${conversao.ficariaNoPai}`,
+    `[produto-sem-variacoes] unidades reservadas nesses produtos (reserva de pedido aberto — ` +
+      `continua válida, no mesmo id): ${conversao.ficariaNoPai}`,
   );
   log(
     `[produto-sem-variacoes] produtos com linha de estoque não canônica: ${conversao.naoCanonica}; ` +
@@ -622,14 +787,16 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
       : '[produto-sem-variacoes] famílias existentes NÃO foram medidas (use --target residuais)',
   );
   log(
-    `[produto-sem-variacoes] composições de kit que a conversão obriga a reapontar: ` +
-      `${kits.refsParaConverter} referência(s)`,
+    `[produto-sem-variacoes] composições de kit que nomeiam um produto a converter: ` +
+      `${kits.refsParaConverter} referência(s) — continuam válidas (o produto vira o filho ` +
+      `único e mantém o id); a conversão não reaponta nenhuma`,
   );
   log(
     kits.maxPorProduto > 0
       ? `[produto-sem-variacoes] pior fan-out: o produto ${kits.produtoMaisReferenciado} é ` +
           `componente de ${kits.maxPorProduto} kit(s) — é este número que decide se o reaponte ` +
-          `automático cabe inline ou precisa de fila (ADR 0014 mediu ~2000 no pior caso)`
+          `automático de uma família já existente cabe inline ou precisa de fila (ADR 0014 ` +
+          `mediu ~2000 no pior caso)`
       : `[produto-sem-variacoes] nenhum produto é componente de kit`,
   );
   // No silent caps: say what was counted but not written out.
@@ -642,6 +809,14 @@ async function run(ctx: MigrationContext): Promise<MigrationSummary> {
   }
   if (depositosEmBalanco == null) {
     log('[produto-sem-variacoes] balanços abertos NÃO foram medidos (use --target balancos)');
+  }
+  if (corpus.composicoes) {
+    docsChanged += await relatarFamiliaDeMuitos(ctx, corpus, corpus.composicoes);
+  } else {
+    log(
+      '[produto-sem-variacoes] componentes que apontam para uma família de vários filhos NÃO ' +
+        'foram medidos (use --target familia-de-muitos)',
+    );
   }
 
   return { docsScanned: corpus.produtos.length, docsChanged };

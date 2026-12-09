@@ -45,7 +45,7 @@ import { validarImpostosDaCategoria } from '@/lib/categorias/clientPort';
 
 const linha = (operacaoId: string, over: Record<string, unknown> = {}) =>
   impostoCategoriaSchema.parse({
-    impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}`,
+    impostoCategoriaOperacaoOuterRef: `documents/operacao/${operacaoId}`,
     ...over,
   });
 

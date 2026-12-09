@@ -17,11 +17,13 @@
  * `checkFinalizado` over a freight whose goods already left the warehouse.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FirebaseError } from 'firebase/app';
 import { OccEngine, type OccTransaction } from '@delfrance/data/testing';
 import {
   ESTADO_FRETE,
   ESTADO_PEDIDO,
   ESTADOS_FRETE_MERCADORIA_FORA,
+  INTEGRACAO_FRETE,
   estadoFreteSchema,
 } from '@delfrance/schemas';
 
@@ -165,6 +167,36 @@ const input = {
 };
 
 describe('salvarCheckoutTransacao — phase 2 (retiradaNaLoja)', () => {
+  it('completes checkout for linked TikTok freight without freight read permission', async () => {
+    seedPedido(ESTADO_FRETE.aguardandoNFe);
+    const pedido = db.read(PEDIDO_PATH)!;
+    db.seed(PEDIDO_PATH, {
+      ...pedido,
+      freteInicial: {
+        ...(pedido.freteInicial as Doc),
+        externalOptionIntegracao: INTEGRACAO_FRETE.tiktok,
+        integracaoFreteOuterRef: 'documents/int_frete/if-1',
+      },
+    });
+    h.getDoc.mockImplementation((ref: { path: string }) => {
+      if (ref.path === PEDIDO_PATH) return db.docRef(ref.path).get();
+      return Promise.reject(new FirebaseError('permission-denied', 'Freight read denied'));
+    });
+
+    await expect(salvarCheckoutTransacao(h.db as never, input)).resolves.toEqual({
+      checkoutId: 'chk-1',
+      retirada: false,
+    });
+    expect(h.getDoc).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: PEDIDO_PATH }),
+    );
+    expect(h.runTransaction).toHaveBeenCalledTimes(1);
+    expect(db.read(`${PEDIDO_PATH}/checkout/chk-1`)).toBeDefined();
+    expect(db.read(PEDIDO_PATH)).toMatchObject({
+      freteInicial: { estado: ESTADO_FRETE.checkFinalizado },
+    });
+  });
+
   it('advances to aguardandoRetirada when the frete is still where phase 1 left it', async () => {
     seedPedido(ESTADO_FRETE.despachoAutorizado);
     arrangeRetiradaNaLoja();

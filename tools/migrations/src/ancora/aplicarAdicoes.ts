@@ -3,9 +3,10 @@ import { emPiscinaOrdenada, type MigrationContext } from '../runner';
 /**
  * The `--apply` leg every `integracoesComProduto` anchor census shares: run the plan's guarded,
  * read-derived adds, settle every add already started on the first failure, and log each one in
- * plan order. Shared by the Loja Integrada census (`2026-11-li-integracoes-com-produto`) and the
- * Shopee census (`2026-12-shopee-integracoes-com-produto`), so there is one copy of the abort
- * semantics the runbooks describe.
+ * plan order. Shared by the Loja Integrada census (`2026-11-li-integracoes-com-produto`), the
+ * Shopee census (`2026-12-shopee-integracoes-com-produto`) and the Amazon census
+ * (`2026-12-amazon-integracoes-com-produto`), so there is one copy of the abort semantics the
+ * runbooks describe.
  *
  * The census decides nothing here. Each binds its own add: the core's `adicionarContaSeViva`
  * (`@delfrance/data/admin/produtos`) with that channel's survivor read, so the add confirms a gap

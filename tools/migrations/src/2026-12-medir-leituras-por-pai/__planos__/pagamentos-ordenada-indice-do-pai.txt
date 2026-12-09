@@ -1,0 +1,72 @@
+Execution:
+ results returned: 1
+ query id: <QUERY>
+ request peak memory usage: 8.00 KiB (8,192 B)
+ data bytes read: 750 B
+ entity row scanned: 1
+ index row scanned: 1
+
+Billing:
+ read units: 2
+
+Tree:
+• Compute
+|  $out_1: map_set($record_1, "__name__", $__name___1, "__key__", unset)
+|  is query result: true
+|
+|  Execution:
+|   records returned: 1
+|   latency: 10.51 ms (local <1 ms)
+|
+└── • Compute
+    |  $__name___1: $__key___2
+    |
+    |  Execution:
+    |   records returned: 1
+    |   latency: 9.68 ms (local <1 ms)
+    |
+    └── • Fetch
+        |  order: PRESERVE_INPUT_ORDER
+        |  source: /pedidos/<PEDIDO>/pagamentos
+        |  input record id: $rid_3
+        |  output bindings: {$__key___2=row().__key__, $record_1=row()}
+        |  output: [$__key___2, $record_1]
+        |
+        |  Execution:
+        |   records returned: 1
+        |   latency: 9.65 ms (local 2.79 ms)
+        |   peak memory usage: 4.00 KiB (4,096 B)
+        |   data bytes read: 456 B
+        |
+        └── • MinorSort
+            |  prefix: [$dataCadastro_3 DESC]
+            |  ordering: [$key_5 DESC]
+            |  output: [$rid_3]
+            |
+            |  Execution:
+            |   records returned: 1
+            |   latency: 6.86 ms (local <1 ms)
+            |   peak memory usage: 4.00 KiB (4,096 B)
+            |
+            └── • Filter
+                |  expression: (exists($dataCadastro_3) AND exists($key_5))
+                |
+                |  Execution:
+                |   records returned: 1
+                |   latency: 6.76 ms (local <1 ms)
+                |   post-filtered rows: 0
+                |
+                └── • SequentialScan
+                       properties: Selection {  }
+                       fields: [$dataCadastro_3, $rid_3]
+                       key: $key_5
+                       index: /pedidos/<PEDIDO>/pagamentos (dataCadastro DESC)@[id = <INDEX>]
+                       partition: /pedidos/<PEDIDO>
+                       key ordering length: 2
+                       ranges: /
+
+                       Execution:
+                        records returned: 1
+                        latency: 5.93 ms
+                        records scanned: 1
+                        data bytes read: 294 B

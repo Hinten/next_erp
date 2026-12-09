@@ -8,26 +8,31 @@ import {
 import { extrairTotaisNFe } from '@delfrance/integrations-nfe/http-provider';
 
 import {
+  isNotFound,
+  WRITE_VERDICT,
+  type WriteVerdict,
+} from '../2026-08-produto-ultima-modificacao/transform';
+import { Andamento, caminharEscrevendo, type Resultado } from '../caminhada';
+import {
+  escritasDe,
   isMainModule,
   type MigrationContext,
   type MigrationSummary,
   runMigration,
 } from '../runner';
-import {
-  lacunasDeAtribuicao,
-  planejarTotais,
-  type MotivoGravar,
-  type MotivoPular,
-} from './transform';
+import { Resumo } from './resumo';
+import { indexarFiliais, planejarNota, type FilialLida, type PlanoNota } from './transform';
 
 /**
  * Backfill: dar a toda NF-e autorizada o bloco `totais` que a emissão passou a
- * gravar (#1491). Idempotente, dry-run por padrão.
+ * gravar (#1491) e o `filialId` que o modelo legado nunca teve — numa caminhada
+ * só, porque estes são os documentos mais pesados do corpus. Idempotente,
+ * dry-run por padrão.
  * Runbook: `tools/migrations/nfe-totais.README.md`.
  *
  *   pnpm --filter @delfrance/migrations migrate:nfe-totais --project <id>
  *   pnpm --filter @delfrance/migrations migrate:nfe-totais --project <id> --report-only
- *   pnpm --filter @delfrance/migrations migrate:nfe-totais --project <id> --apply
+ *   pnpm --filter @delfrance/migrations migrate:nfe-totais --project <id> --apply [--escritas 96]
  *
  * ⚠️ **Isto LIGA a feature; não arruma nada.** A apuração mensal conta como
  * `notasIlegiveis` toda nota aprovada da janela sem `totais.receitaBruta` e se
@@ -46,20 +51,21 @@ import {
  * Quem decide o que é receita é a apuração (que soma só `aprovada`), não este
  * script.
  *
- * ⚠️ **Sem guarda de perda de update, e de propósito (regra 7, tier 0).**
- * `xml_nfe_proc` tem UM escritor não-nulo em todo o repositório —
- * `swapAnchorForProc` — que o grava junto com o próprio `totais` e nunca o
- * reescreve. Os dois escritores calculam então a MESMA função dos MESMOS bytes
- * imutáveis: não há corrida a perder. O write é de campo (`update`), nunca um
- * `set`, então também não pode apagar o que outro escritor pôs ao lado.
+ * ⚠️ **Rule 7: tier 1.** `totais` alone was tier 0 — both writers compute the
+ * same function of the same immutable bytes. `filialId` is not: it also depends
+ * on the `filiais` register and on "the note has none", both read before the
+ * write, while the emitter stamps the filial of the pedido's integração. So each
+ * write is a field-scoped `update` carrying its snapshot's `lastUpdateTime`; a
+ * note changed since the read is a logged skip, and a re-run re-reads it.
  */
 
 /**
- * Estas são as maiores linhas do corpus — um `nfev4` carrega o XML inteiro da
- * NF-e — então a página é pequena de propósito: o que limita aqui é memória do
- * processo, não latência.
+ * These are the largest rows of the corpus (a whole NF-e XML each), and up to
+ * four pages are in memory at once: `PAGINAS_ABERTAS` plus the one read ahead.
+ * At ≈30 KB a note, 300 keeps that near 40 MB while tripling what each read
+ * round trip carries; the reads are what this pass waits for.
  */
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 300;
 
 /**
  * Só o que a decisão lê. `xml_assinado`, `xml_epec_proc` e `infNFe` também são
@@ -67,15 +73,20 @@ const PAGE_SIZE = 100;
  *
  * ⚠️ No Enterprise isto NÃO reduz a conta — a cobrança é por dado varrido e o
  * documento é lido de qualquer jeito; o que economiza é rede e memória. E é
- * seguro só porque o write é `update` de UM campo: gravar um documento lido pela
+ * seguro só porque o write é um `update` de campos: gravar um documento lido pela
  * metade com `set` apagaria tudo que a projeção deixou de fora.
  *
- * ⚠️ `estado`, `filialId` e `data_emissao` não entram na DECISÃO — entram na
- * MEDIÇÃO (`lacunasDeAtribuicao`). Esta é a única varredura completa do grupo
- * que existe, e como a projeção não muda a conta, medir as duas lacunas de
- * atribuição aqui é de graça e não é possível em nenhum outro lugar.
+ * ⚠️ `estado` e `data_emissao` não entram na DECISÃO — entram na MEDIÇÃO do
+ * `Resumo`, que aqui é de graça.
  */
-const CAMPOS = ['xml_nfe_proc', 'totais', 'estado', 'filialId', 'data_emissao'] as const;
+export const CAMPOS = [
+  'xml_nfe_proc',
+  'totais',
+  'chave',
+  'filialId',
+  'estado',
+  'data_emissao',
+] as const;
 
 /** Pagina por chave de documento — cursor estável, memória limitada. */
 async function* pagesByDocId(base: Query): AsyncGenerator<QueryDocumentSnapshot<DocumentData>[]> {
@@ -96,117 +107,154 @@ function log(message: string): void {
   console.log(message);
 }
 
-type Motivo = MotivoGravar | MotivoPular;
-
-function conta(mapa: Map<Motivo, number>, chave: Motivo): void {
-  mapa.set(chave, (mapa.get(chave) ?? 0) + 1);
+/** A handful of documents, read once. No key walk, so no `__name__` index. */
+async function lerFiliais(ctx: MigrationContext): Promise<FilialLida[]> {
+  const snap = await ctx.db.collection('filiais').select('cnpj', 'razaoSocial').get();
+  return snap.docs.map((doc) => ({
+    id: doc.id,
+    cnpj: doc.get('cnpj') as unknown,
+    razaoSocial: doc.get('razaoSocial') as unknown,
+  }));
 }
 
-function notas(mapa: Map<Motivo, number>): string[] {
-  return [...mapa.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([motivo, n]) => `    ${motivo.padEnd(12)} ${String(n).padStart(8)}`);
+/** Uma nota que esta passada grava ou que um humano precisa ver. */
+interface Linha {
+  readonly doc: QueryDocumentSnapshot<DocumentData>;
+  readonly dados: DocumentData;
+  readonly plano: PlanoNota;
 }
 
-/** A consulta das duas passadas — uma definição só, para não divergirem. */
-function fonte(ctx: MigrationContext): Query {
-  return ctx.db.collectionGroup('nfev4').select(...CAMPOS);
+type Escrita = Linha & { readonly patch: NonNullable<PlanoNota['patch']> };
+
+/** The skips a human has to look at. The silent ones are only counted. */
+function logarPulos(ctx: MigrationContext, { doc, dados, plano }: Linha): void {
+  const { totais, filial } = plano;
+  if (totais.motivo === 'ilegivel') {
+    ctx.sink.skip(doc.ref.path, 'totais', null, 'xml_nfe_proc presente mas ilegível');
+  }
+  if (filial.acao === 'pular' && filial.detalhe !== null) {
+    ctx.sink.skip(
+      doc.ref.path,
+      'filialId',
+      dados.filialId ?? null,
+      `${filial.motivo}: ${filial.detalhe}`,
+    );
+  }
 }
 
 /**
- * `--report-only`: classifica e conta, sem escrever e sem log por documento.
- * É o que se lê ANTES de confiar num dry-run — responde "que formas existem
- * mesmo neste corpus?", que o log de mudanças não responde, porque ele só mostra
- * o que o transform já sabe tratar.
+ * ⚠️ `from` é o valor ANTERIOR, e aqui ele é a única coisa que registra o bloco
+ * que foi sobrescrito: um `divergente` saiu de um parser mais velho e NÃO é
+ * reproduzível a partir do XML. O motivo vai no rótulo do campo.
  */
-async function runReport(ctx: MigrationContext): Promise<MigrationSummary> {
-  const veredito = new Map<Motivo, number>();
-  let docsScanned = 0;
-  let semFilial = 0;
-  let semDataEmissao = 0;
-
-  for await (const docs of pagesByDocId(fonte(ctx))) {
-    for (const doc of docs) {
-      docsScanned += 1;
-      const dados = doc.data();
-      conta(veredito, planejarTotais(dados, extrairTotaisNFe).motivo);
-      const lacunas = lacunasDeAtribuicao(dados);
-      if (lacunas.semFilial) semFilial += 1;
-      if (lacunas.semDataEmissao) semDataEmissao += 1;
-    }
+function logarEscrita(ctx: MigrationContext, { doc, dados, plano, patch }: Escrita): void {
+  if (patch.totais !== undefined) {
+    const campo = `totais (${plano.totais.motivo})`;
+    ctx.sink.change(doc.ref.path, campo, dados.totais ?? null, patch.totais);
   }
-
-  log(
-    [
-      `[nfe-totais] ${docsScanned} NF-e no grupo`,
-      ...notas(veredito),
-      '  lacunas de atribuição (entre as APROVADAS com XML) — ver o runbook:',
-      `    sem filialId  ${String(semFilial).padStart(8)}  bloqueia a alíquota de TODAS as filiais`,
-      `    sem data_emissao ${String(semDataEmissao).padStart(5)}  fora de toda competência, e sem contador`,
-    ].join('\n'),
-  );
-  return { docsScanned, docsChanged: 0 };
+  if (patch.filialId !== undefined) {
+    ctx.sink.change(doc.ref.path, 'filialId', dados.filialId ?? null, patch.filialId);
+  }
 }
 
-async function run(ctx: MigrationContext): Promise<MigrationSummary> {
-  if (ctx.reportOnly) return runReport(ctx);
-
-  const veredito = new Map<Motivo, number>();
-  let docsScanned = 0;
-  let docsChanged = 0;
-  let ilegiveis = 0;
-
-  for await (const docs of pagesByDocId(fonte(ctx))) {
-    for (const doc of docs) {
-      docsScanned += 1;
-      const dados = doc.data();
-      const plano = planejarTotais(dados, extrairTotaisNFe);
-      conta(veredito, plano.motivo);
-
-      if (plano.acao === 'pular') {
-        // `sem-xml` e `ja-igual` são a esmagadora maioria depois da primeira
-        // passada, e logar cada uma soterraria as linhas que importam — o
-        // resumo continua contando as duas. `ilegivel` vai para o log SEMPRE:
-        // é uma nota que fica de fora da RBT12 e alguém tem de olhar.
-        if (plano.motivo === 'ilegivel') {
-          ilegiveis += 1;
-          ctx.sink.skip(doc.ref.path, 'totais', null, 'xml_nfe_proc presente mas ilegível');
-        }
-        continue;
-      }
-
-      // ⚠️ `from` é o valor ANTERIOR — o contrato do `ChangeSink`, e aqui ele é
-      // a única coisa que registra o bloco que está sendo sobrescrito. Num
-      // `divergente` esse bloco NÃO é reproduzível a partir do XML: ele saiu de
-      // um parser mais velho, que é a própria definição de divergente. A
-      // passada autoritativa roda dentro da janela e o write é irreversível,
-      // então o JSONL é o único artefato que responde depois "o que a fatia 1
-      // tinha gravado nestas notas?". O motivo vai no rótulo do campo.
-      ctx.sink.change(doc.ref.path, `totais (${plano.motivo})`, dados.totais ?? null, plano.totais);
-      await ctx.writer.update(doc.ref, { totais: plano.totais });
-      docsChanged += 1;
-    }
-  }
-
-  log([`[nfe-totais] ${docsScanned} NF-e no grupo`, ...notas(veredito)].join('\n'));
-  if (ilegiveis > 0) {
-    // ⚠️ Não é um aviso de arrumação: cada uma destas é uma nota que a apuração
-    // vai contar em `notasIlegiveis`, e uma só já BLOQUEIA a publicação da
-    // alíquota da filial. O número tem de ser lido, não só registrado.
-    log(
-      `[nfe-totais] ⚠️ ${ilegiveis} nota(s) com XML autorizado e ILEGÍVEL — enquanto ` +
-        'existirem, a apuração mensal não publica alíquota para a filial delas. ' +
-        'Estão nomeadas no JSONL.',
+/** The migration body. Exported for `migrate.test.ts`. */
+export async function run(ctx: MigrationContext): Promise<MigrationSummary> {
+  const filiais = await lerFiliais(ctx);
+  const indice = indexarFiliais(filiais);
+  if (indice.porCnpj.size === 0) {
+    // Before the long walk: every note would come out `cnpj-sem-filial`.
+    throw new Error(
+      '[nfe-totais] nenhuma filial com CNPJ legível em `filiais` — importe-as antes.',
     );
   }
-  return { docsScanned, docsChanged };
+  const resumo = new Resumo(filiais, indice);
+  const planejar = (doc: QueryDocumentSnapshot<DocumentData>): Linha => {
+    const dados = doc.data();
+    const plano = planejarNota(dados, indice, extrairTotaisNFe);
+    resumo.somar(dados, plano);
+    return { doc, dados, plano };
+  };
+  const paginas = pagesByDocId(ctx.db.collectionGroup('nfev4').select(...CAMPOS));
+
+  // `--report-only`: classifica e conta, sem escrever e sem log por documento.
+  if (ctx.reportOnly) {
+    for await (const docs of paginas) docs.forEach(planejar);
+    log(resumo.linhas().join('\n'));
+    return { docsScanned: resumo.notas, docsChanged: 0 };
+  }
+
+  const andamento = new Andamento({ rotulo: 'nfe-totais' });
+  let ilegiveis = 0;
+
+  const planejarPagina = (docs: QueryDocumentSnapshot<DocumentData>[]) => {
+    const linhas = docs.map(planejar);
+    andamento.lidos += linhas.length;
+    const escritas = linhas.flatMap((linha): Escrita[] =>
+      linha.plano.patch === null ? [] : [{ ...linha, patch: linha.plano.patch }],
+    );
+    return {
+      escritas,
+      emitir: (resultados: ReadonlyArray<Resultado<WriteVerdict>>) => {
+        for (const linha of linhas) {
+          if (linha.plano.totais.motivo === 'ilegivel') ilegiveis += 1;
+          logarPulos(ctx, linha);
+        }
+        escritas.forEach((escrita, i) => {
+          const r = resultados[i];
+          // Never started, or a fault `caminharEscrevendo` rethrows after this.
+          if (r?.status !== 'fulfilled') return;
+          if (r.value === WRITE_VERDICT.landed) {
+            logarEscrita(ctx, escrita);
+            andamento.escritos += 1;
+          } else {
+            const campos = Object.keys(escrita.patch).join('+');
+            ctx.sink.skip(escrita.doc.ref.path, campos, null, r.value);
+            andamento.conflitos += 1;
+          }
+        });
+      },
+    };
+  };
+
+  const escrever = ({ doc, patch }: Escrita): Promise<WriteVerdict> =>
+    ctx.writer.updateGuarded(doc.ref, { ...patch }, doc.updateTime).then(
+      (gravou) => (gravou ? WRITE_VERDICT.landed : WRITE_VERDICT.changedSinceRead),
+      (err: unknown) => {
+        // Rule 6: a numeric gRPC code check, everything else rethrown.
+        if (isNotFound(err)) return WRITE_VERDICT.deleted;
+        throw err;
+      },
+    );
+
+  await caminharEscrevendo(paginas, planejarPagina, escrever, {
+    escritas: escritasDe(ctx),
+    andamento,
+    medirEscritas: ctx.apply,
+  });
+
+  log(resumo.linhas().join('\n'));
+  if (andamento.conflitos > 0) {
+    log(
+      `[nfe-totais] ⚠️ ${andamento.conflitos} nota(s) mudaram depois da leitura e NÃO foram ` +
+        'gravadas. Rode de novo.',
+    );
+  }
+  if (ilegiveis > 0) {
+    // ⚠️ Uma só já BLOQUEIA a publicação da alíquota: o número tem de ser lido.
+    log(
+      `[nfe-totais] ⚠️ ${ilegiveis} nota(s) com XML autorizado e ILEGÍVEL — enquanto ` +
+        'existirem na janela, a apuração mensal não publica alíquota. Estão nomeadas no JSONL.',
+    );
+  }
+  return { docsScanned: andamento.lidos, docsChanged: andamento.escritos };
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration('nfe-totais', run, process.argv.slice(2), { reportOnly: true }).catch(
-    (err: unknown) => {
-      console.error(err);
-      process.exitCode = 1;
-    },
-  );
+  runMigration('nfe-totais', run, process.argv.slice(2), {
+    reportOnly: true,
+    escritas: true,
+  }).catch((err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }

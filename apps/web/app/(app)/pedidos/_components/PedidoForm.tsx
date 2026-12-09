@@ -14,6 +14,7 @@ import {
   ESTADO_NFE,
   ESTADO_NFE_LABELS,
   ESTADO_PEDIDO_LABELS,
+  MARKETPLACE_PEDIDO_TIPO,
   nfeFiscalEncerrada,
   pagamentosTravadosPorNFe,
   pedidoPageIssues,
@@ -30,6 +31,7 @@ import { useServerTruthSeed, useUnsavedChangesGuard } from '@delfrance/ui';
 import { nfeCollection } from '@/lib/data/nfeCollection';
 import { usePermission } from '@/lib/auth';
 import { useAuth } from '@/lib/auth/useAuth';
+import { linhasSemProdutoAmazon } from '@/lib/amazon/vinculo';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
   CheckoutTab,
@@ -201,10 +203,8 @@ const pedidoResolver: Resolver<PedidoFormState, unknown, Pedido> = async (
   options,
 ) => {
   const { _itensFlat, ...rest } = values;
-  // Drop non-real rows before regrouping: staged-deleted rows (`_delete`) and
-  // in-progress empty rows (no produto and no marketplace id — the "Adicionar
-  // produto" button appends a blank row before a produto is picked). Strip both
-  // synthetic fields (`_rowId`, `_delete`) so neither reaches Firestore.
+  // Drop staged deletions and blank rows before regrouping. Strip the synthetic
+  // fields (`_rowId`, `_delete`) before parsing the stored items.
   const cleanItens = (_itensFlat ?? [])
     .filter((row) => linhaViraItem(row as FlatItem))
     .map((row) => {
@@ -369,6 +369,14 @@ export function PedidoForm({
     [defaultValues, pedidoId, ehSaida, usuarioRef],
   );
 
+  // From the LIVE stored pedido, not the form: the link route acts on the stored
+  // line, and a watch here would re-render the whole form on every keystroke.
+  const itensSalvos = defaultValues?.itens;
+  const linhasAmazon = useMemo(
+    () => linhasSemProdutoAmazon(flattenItens(itensSalvos ?? {})),
+    [itensSalvos],
+  );
+
   // Direction is immutable (enforced by the page model via `ehSaidaOriginal`),
   // so the initial values — not a watch — are the source of truth.
   const isEntrada = initial.ehSaida === false;
@@ -487,6 +495,15 @@ export function PedidoForm({
   // explicit `continueEditing` intent.
   async function handleSubmit(values: Pedido, continueEditing: boolean) {
     setSubmitError(null);
+    if (
+      pedidoTikTok &&
+      itensTravados &&
+      form.formState.dirtyFields._itensFlat &&
+      !podeVincularItemTikTok
+    ) {
+      setSubmitError('O pedido ou a NF-e mudou. Recarregue para conferir o vínculo do produto.');
+      return;
+    }
     let incidenteSaved = false;
     try {
       const preparation = await preparePedidoSubmit(values);
@@ -618,7 +635,7 @@ export function PedidoForm({
         : null,
     [db, pedidoId],
   );
-  const { data: nfeData, loading: nfeLoading } = useSnapshot(nfeQuery);
+  const { data: nfeData, loading: nfeLoading, fromCache: nfeFromCache } = useSnapshot(nfeQuery);
   const nfeEstado = nfeData?.[0]?.data?.estado ?? null;
   const nfeAprovada = nfeEstado === ESTADO_NFE.aprovada;
   // A cancelada / numeração-inutilizada NF-e also locks the Fiscal tab and
@@ -630,6 +647,14 @@ export function PedidoForm({
   // be editable in the load window before the subscription lands.
   const nfeCarregando = pedidoId != null && nfeLoading;
   const itensTravados = travarInclusaoProduto(estadoNow);
+  const pedidoTikTok = defaultValues?.marketplace?.tipo === MARKETPLACE_PEDIDO_TIPO.tiktok;
+  const podeVincularItemTikTok =
+    pedidoTikTok &&
+    canWrite &&
+    estadoNow === ESTADO_PEDIDO.pago &&
+    !nfeCarregando &&
+    nfeFromCache === false &&
+    nfeData?.length === 0;
   // Estado lock (legacy `travar_pedido`): items + general data, the Frete tab,
   // the Devolução tab and the footer desconto all lock once the pedido leaves the
   // cart/checkout phase. Observações internas is the sole exception — always
@@ -765,6 +790,8 @@ export function PedidoForm({
               db={db}
               disabled={dadosGeraisDisabled}
               observacoesDisabled={disabled}
+              podeVincularItemTikTok={podeVincularItemTikTok}
+              pedidoId={pedidoId}
             />
           </Tabs.Panel>
 
@@ -861,6 +888,7 @@ export function PedidoForm({
                       ? idFromRef(defaultValues.integracaoPedidoOuterRef)
                       : null
                   }
+                  linhasSemProdutoAmazon={linhasAmazon}
                 />
               )}
             </Tabs.Panel>

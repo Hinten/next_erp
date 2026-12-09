@@ -354,3 +354,141 @@ export function montarLinha(args: MontarLinhaArgs): ProdutoSemVariacoesRow {
     nPedidosAbertosQueReservam: args.nPedidosAbertosQueReservam,
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/*              Kit components that name a family of MANY children            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The role of the produto that OWNS a composition naming a family of several
+ * children. The component alone says nothing: the same map entry is the normal
+ * template on one owner and a wrong quantity on another. The consumers behind
+ * each verdict are listed in `produto-sem-variacoes.README.md`.
+ */
+export type PapelDoKit =
+  /**
+   * Root with several children. "Gerar Variações" reads this map as a TEMPLATE
+   * (`generateKitForVariacoes`) and writes each child its own map naming
+   * component children, so naming component PARENTS here is the expected shape.
+   */
+  | 'raiz-de-muitos'
+  /** Root of a family of one: a pedido line for a kit binds this document. */
+  | 'raiz-de-um'
+  /** Root with no children: it is itself what the channels publish and sell. */
+  | 'raiz-sem-filhos'
+  /** A child: it is what the channels publish and what an imported line binds. */
+  | 'filho'
+  /** Neither `ehKit` nor `ehKitVirtual`: a leftover map no stock path reads. */
+  | 'nao-kit';
+
+/** Print order, and the zero arms: an absent role must not look unmeasured. */
+export const PAPEIS_DO_KIT = [
+  'raiz-de-muitos',
+  'raiz-de-um',
+  'raiz-sem-filhos',
+  'filho',
+  'nao-kit',
+] as const satisfies readonly PapelDoKit[];
+
+/** The roles whose map is published or moves stock: these get a census row. */
+export const PAPEIS_A_REVISAR: ReadonlySet<PapelDoKit> = new Set<PapelDoKit>([
+  'raiz-de-um',
+  'raiz-sem-filhos',
+  'filho',
+]);
+
+/** A produto carrying a composition, as both scripts of this folder hold it. */
+export interface DonoDeComposicao {
+  kitId: string;
+  paiId: string | null;
+  /** How many produtos name this one as their `paiId`. */
+  nFilhos: number;
+  ehKit: unknown;
+  ehKitVirtual: unknown;
+  componentesKit: Record<string, unknown> | null;
+}
+
+/**
+ * ⚠️ The kit flags first: a map left on a produto that stopped being a kit is
+ * inert whoever owns it. Then `paiId` before the child count, as in
+ * {@link classificarProduto}: a child that itself has children is still a child.
+ *
+ * `ehKit || ehKitVirtual` is the channels' own gate (`quantidadeParaEnvioCore`).
+ * The sale delta asks `ehKit` alone, so this is the wider of the two.
+ */
+export function papelDoKit(dono: Omit<DonoDeComposicao, 'kitId' | 'componentesKit'>): PapelDoKit {
+  if (dono.ehKit !== true && dono.ehKitVirtual !== true) return 'nao-kit';
+  if (dono.paiId != null) return 'filho';
+  if (dono.nFilhos > 1) return 'raiz-de-muitos';
+  return dono.nFilhos === 1 ? 'raiz-de-um' : 'raiz-sem-filhos';
+}
+
+/** One component of one composition that names a family of several children. */
+export interface ComponenteDeMuitos {
+  kitId: string;
+  componenteId: string;
+  papel: PapelDoKit;
+}
+
+/**
+ * The components of `dono` that name a family of MANY, in map order. A family
+ * of one is not here: phase 2 of the conversion repoints it to the sole child.
+ */
+export function componentesDeMuitos(
+  dono: DonoDeComposicao,
+  nFilhosDe: (produtoId: string) => number,
+): ComponenteDeMuitos[] {
+  const papel = papelDoKit(dono);
+  return Object.keys(dono.componentesKit ?? {})
+    .filter((componenteId) => nFilhosDe(componenteId) > 1)
+    .map((componenteId) => ({ kitId: dono.kitId, componenteId, papel }));
+}
+
+export interface TotaisDoPapel {
+  /** (kit, component) pairs. Summed over the roles, this is the warning's total. */
+  componentes: number;
+  /** Distinct owners of those compositions. */
+  kits: number;
+  /** Distinct component parents. One parent can appear under several roles. */
+  pais: number;
+}
+
+export function resumirComponentesDeMuitos(
+  achados: readonly ComponenteDeMuitos[],
+): Record<PapelDoKit, TotaisDoPapel> {
+  const totais = (papel: PapelDoKit): TotaisDoPapel => {
+    const doPapel = achados.filter((a) => a.papel === papel);
+    return {
+      componentes: doPapel.length,
+      kits: new Set(doPapel.map((a) => a.kitId)).size,
+      pais: new Set(doPapel.map((a) => a.componenteId)).size,
+    };
+  };
+  return {
+    'raiz-de-muitos': totais('raiz-de-muitos'),
+    'raiz-de-um': totais('raiz-de-um'),
+    'raiz-sem-filhos': totais('raiz-sem-filhos'),
+    filho: totais('filho'),
+    'nao-kit': totais('nao-kit'),
+  };
+}
+
+const ROTULO_DO_PAPEL: Record<PapelDoKit, string> = {
+  'raiz-de-muitos': 'modelo do "Gerar Variações", esperado',
+  'raiz-de-um': 'REVISAR: o pedido do kit usa esta composição',
+  'raiz-sem-filhos': 'REVISAR: publicada nos canais e usada no pedido',
+  filho: 'REVISAR: publicada nos canais e usada no pedido',
+  'nao-kit': 'produto que não é kit, composição sem efeito',
+};
+
+/** The split as log lines, one per role. Both scripts print exactly this. */
+export function linhasDoResumoDeMuitos(achados: readonly ComponenteDeMuitos[]): string[] {
+  const resumo = resumirComponentesDeMuitos(achados);
+  return PAPEIS_DO_KIT.map((papel) => {
+    const t = resumo[papel];
+    return (
+      `  ${papel}: ${t.componentes} componente(s), ${t.kits} produto(s) com composição, ` +
+      `${t.pais} pai(s) de componente (${ROTULO_DO_PAPEL[papel]})`
+    );
+  });
+}

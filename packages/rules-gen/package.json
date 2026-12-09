@@ -32,7 +32,7 @@
     "@types/node": "catalog:",
     "eslint": "catalog:",
     "firebase": "catalog:",
-    "gaxios": "^7.1.4",
+    "gaxios": "^7.3.1",
     "google-auth-library": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:",

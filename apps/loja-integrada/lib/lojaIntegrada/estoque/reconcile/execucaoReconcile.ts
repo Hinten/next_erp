@@ -18,9 +18,10 @@
  *      its end-of-slice checkpoint and its hand-off may have failed — the slice only re-enqueues
  *      the stored `seq` (the import's repair, `importacao/job.ts`);
  *    - `seq` ONE behind and the lease RELEASED ⇒ `revisao`: an earlier attempt of this slice
- *      released the run (the release bumps `seq`) and may have died before asking for the new full
- *      run a depósito change needs (a release that LANDED behind a DEADLINE_EXCEEDED): the slice
- *      only asks again, from the stored counter — the run's name makes a repeat collide;
+ *      released the run (the release bumps `seq`) and may have died before asking for the re-run
+ *      its counters name (a depósito change first, else a tabela re-point; a release that LANDED
+ *      behind a DEADLINE_EXCEEDED): the slice only asks again, from the stored counters — the
+ *      run's name makes a repeat collide;
  *    - anything else ⇒ `nada` (a stale chain, or a late duplicate of a run already released).
  *  - ANOTHER run: only its first slice (`seq` 0) may start one; any other ⇒ `nada`. Then:
  *    - a document that does not parse ⇒ `assumir`, abandoned (ONE ERROR line; the take writes
@@ -242,7 +243,7 @@ export type DecisaoSliceReconcileLi =
   | { readonly tipo: 'executar' }
   /** Re-enqueue the stored `seq` and stop. */
   | { readonly tipo: 'continuacao'; readonly seq: number }
-  /** Ask again for the depósito re-run the stored counter names, and stop. */
+  /** Ask again for the re-run the stored counters name, and stop. */
   | { readonly tipo: 'revisao' }
   | { readonly tipo: 'nada' }
   | { readonly tipo: 'ocupado' }

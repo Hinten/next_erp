@@ -667,6 +667,24 @@ describe('★ P3 — every link refusal ends with ZERO Amazon calls and no aviso
     await c.rodar();
     expect(c.chamadas).toEqual(['GET', 'PATCH']);
   });
+
+  it('★ a unit with variations logs at INFO; NEAR-MISS: an ambiguous link stays WARNING', async () => {
+    const [, variacoes] = refusais.find(([m]) => m === 'unidade-com-variacoes') ?? [];
+    const [, ambiguo] = refusais.find(([m]) => m === 'vinculo-ambiguo') ?? [];
+    if (variacoes === undefined || ambiguo === undefined) throw new Error('refusal missing');
+
+    const v = cenario();
+    variacoes(v);
+    const rv = await v.rodar();
+    expect(rv).toMatchObject({ acao: 'encerrado', motivo: 'unidade-com-variacoes' });
+    expect(severidadeDoDespachoEstoqueAmazon(rv)).toBe('INFO');
+
+    const a = cenario();
+    ambiguo(a);
+    const ra = await a.rodar();
+    expect(ra).toMatchObject({ acao: 'encerrado', motivo: 'vinculo-ambiguo' });
+    expect(severidadeDoDespachoEstoqueAmazon(ra)).toBe('WARNING');
+  });
 });
 
 describe('P4 — the ERP quantity, P5 — the path', () => {

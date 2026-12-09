@@ -430,6 +430,26 @@ export type MedidasDoPacote = Pick<
   'alturaCm' | 'larguraCm' | 'profundidadeCm' | 'pesoBrutoKg' | 'pesoLiquidoKg'
 >;
 
+/*
+ * Centimetres round UP: the package has to CONTAIN the product, and declaring
+ * 5cm for a 5.5cm item is the error that costs a reship. Grams round to
+ * nearest — the carrier bills the true weight, not a padded one.
+ *
+ * Both floor at 1. `0 cm`/`0 g` is not a package, and a marketplace that
+ * validates dimensions for realism rejects it; a produto weighing 0.0004 kg
+ * used to round to a flat zero.
+ */
+
+/** Whole centimetres, rounded UP, at least 1. */
+export function centimetrosDoPacote(cm: number): number {
+  return Math.max(1, Math.ceil(cm));
+}
+
+/** Whole grams, to the nearest, at least 1. */
+export function gramasDoPacote(kg: number): number {
+  return Math.max(1, Math.round(kg * 1000));
+}
+
 /**
  * The package a produto declares to a marketplace, or `null` when the produto
  * does not carry one.
@@ -473,19 +493,11 @@ export function dimensoesDoPacote(
   if (alturaCm == null || larguraCm == null || profundidadeCm == null || pesoKg == null) {
     return null;
   }
-  // Centimetres round UP: the package has to CONTAIN the product, and declaring
-  // 5cm for a 5.5cm item is the error that costs a reship. Grams round to
-  // nearest — the carrier bills the true weight, not a padded one.
-  //
-  // Everything floors at 1. `0 cm`/`0 g` is not a package, and a marketplace
-  // that validates dimensions for realism rejects it; a produto weighing 0.0004
-  // kg used to round to a flat zero.
-  const cm = (v: number) => Math.max(1, Math.ceil(v));
   return {
-    alturaCm: cm(alturaCm),
-    larguraCm: cm(larguraCm),
-    profundidadeCm: cm(profundidadeCm),
-    pesoG: Math.max(1, Math.round(pesoKg * 1000)),
+    alturaCm: centimetrosDoPacote(alturaCm),
+    larguraCm: centimetrosDoPacote(larguraCm),
+    profundidadeCm: centimetrosDoPacote(profundidadeCm),
+    pesoG: gramasDoPacote(pesoKg),
   };
 }
 

@@ -7,6 +7,12 @@ export {
   recoverAccessOperations,
 } from './access/processAccessOperation';
 export { lerAcesso, comandarAcesso, criarUsuarioAcesso } from './access/accessApi';
+// The product registration assistant (#2264), ported from `apps/integrations`.
+export {
+  sugerirProdutoAssistente,
+  pesquisarProdutoAssistente,
+  modelosProdutoAssistente,
+} from './produtos/assistente/assistente';
 
 /**
  * Cloud Functions entrypoint (gen2). Firebase deploys each exported trigger.
@@ -50,6 +56,8 @@ export {
   resincronizarEstoquePedido,
 } from './estoques/sincronizarEstoquePedido';
 export { reconciliarPagamentoPedido } from './pedidos/reconciliarPagamentoPedido';
+export { importarPedidosTikTokCsv } from './tiktok/importarPedidos';
+export { onIntegracaoTikTokChanged } from './tiktok/intFrete';
 export { liberarBloqueioIncidente } from './pedidos/liberarBloqueioIncidente';
 export { finalizarBalanco, processarBalanco } from './estoques/aplicarBalanco';
 export { sweepAvisosResolvidos } from './avisos/sweepAvisosResolvidos';

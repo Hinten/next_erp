@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 /** The props PedidoForm hands the (lazy) Link Pgto tab — what the stub below records. */
@@ -19,6 +19,8 @@ const { incidenteStub, linkStub, nfeSnap, guardState, notificationShow } = vi.ho
     unmounts: 0,
     flushResult: true,
     order: [] as string[],
+    /** `linhasSemProdutoAmazon` as the latest render passed it. */
+    linhas: undefined as unknown,
   },
   // The Link Pgto lazy stub: mount/unmount counts prove it stays mounted across
   // tab switches, `lastProps` is what the form passed on its latest render.
@@ -28,7 +30,7 @@ const { incidenteStub, linkStub, nfeSnap, guardState, notificationShow } = vi.ho
     lastProps: null as LinkStubProps | null,
   },
   // What the (only) `useSnapshot` in PedidoForm — the NF-e lock query — returns.
-  nfeSnap: { data: undefined as unknown, loading: false },
+  nfeSnap: { data: undefined as unknown, loading: false, fromCache: false },
   guardState: { dirty: false },
   notificationShow: vi.fn(),
 }));
@@ -58,14 +60,24 @@ vi.mock('./tabs', () => {
     // the domain editor.
     PrincipalTab: ({
       form,
+      disabled,
+      podeVincularItemTikTok,
+      pedidoId,
     }: {
+      disabled?: boolean;
+      podeVincularItemTikTok?: boolean;
+      pedidoId?: string;
       form: {
         getValues: (name: string) => unknown;
         setValue: (name: string, value: unknown, options?: { shouldDirty?: boolean }) => void;
       };
     }) => (
       <>
+        <span data-testid="principal-lock" hidden>
+          {String(disabled)}:{String(podeVincularItemTikTok)}
+        </span>
         <span>{`vendedor:${String(form.getValues('vendedorPedidoOuterRef'))}`}</span>
+        <span>{`pedido:${String(pedidoId)}`}</span>
         <button
           type="button"
           onClick={() => form.setValue('infCpl', 'texto', { shouldDirty: true })}
@@ -127,7 +139,9 @@ vi.mock('./tabs/LazyIncidentesTab', async () => {
     LazyIncidentesTab: ({
       onDirtyChange,
       flushRef,
+      linhasSemProdutoAmazon,
     }: {
+      linhasSemProdutoAmazon?: unknown;
       onDirtyChange?: (dirty: boolean) => void;
       flushRef?: { current: null | (() => Promise<boolean>) };
     }) => {
@@ -140,6 +154,10 @@ vi.mock('./tabs/LazyIncidentesTab', async () => {
           incidenteStub.unmounts += 1;
         };
       }, []);
+      // No deps on purpose: record the prop of EVERY render.
+      useEffect(() => {
+        incidenteStub.linhas = linhasSemProdutoAmazon;
+      });
       useEffect(() => {
         if (!flushRef) return;
         flushRef.current = async () => {
@@ -226,7 +244,7 @@ vi.mock('@/lib/auth', () => ({ usePermission: () => ({ allowed: true, loading: f
 let usuarioAtual: { uid: string; email: string } | null = null;
 vi.mock('@/lib/auth/useAuth', () => ({ useAuth: () => ({ user: usuarioAtual }) }));
 vi.mock('@delfrance/data/hooks', () => ({
-  useSnapshot: () => ({ data: nfeSnap.data, loading: nfeSnap.loading, error: undefined }),
+  useSnapshot: () => ({ ...nfeSnap, error: undefined }),
 }));
 // Edit mode builds the NF-e lock query against the (stubbed) Firestore handle.
 // The result is never read — `useSnapshot` is stubbed above — it only has to be
@@ -241,6 +259,8 @@ vi.mock('@delfrance/data', async (importOriginal) => ({
 import {
   ESTADO_NFE,
   ESTADO_PEDIDO,
+  MARKETPLACE_PEDIDO_TIPO,
+  pedidoSchema,
   type EstadoNFe,
   type EstadoPedido,
   type Pedido,
@@ -261,11 +281,13 @@ beforeEach(() => {
   incidenteStub.unmounts = 0;
   incidenteStub.flushResult = true;
   incidenteStub.order = [];
+  incidenteStub.linhas = undefined;
   linkStub.mounts = 0;
   linkStub.unmounts = 0;
   linkStub.lastProps = null;
   nfeSnap.data = undefined;
   nfeSnap.loading = false;
+  nfeSnap.fromCache = false;
   guardState.dirty = false;
   notificationShow.mockReset();
 });
@@ -564,6 +586,67 @@ describe('PedidoForm — persistent lazy Incidentes tab', () => {
     );
     return onSubmit;
   }
+
+  it.each([
+    { fromCache: false, nfeEstado: null, podeVincular: true },
+    { fromCache: true, nfeEstado: null, podeVincular: false },
+    { fromCache: false, nfeEstado: ESTADO_NFE.aprovada, podeVincular: false },
+  ])('gates binding a paid TikTok item by NF-e state (%j)', (caso) => {
+    nfeSnap.fromCache = caso.fromCache;
+    nfeSnap.data = caso.nfeEstado ? [{ data: { estado: caso.nfeEstado } }] : [];
+    render(
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={{
+            ...existente,
+            marketplace: pedidoSchema.shape.marketplace.parse({
+              tipo: MARKETPLACE_PEDIDO_TIPO.tiktok,
+              status: 'Aguardando envio',
+            }),
+          }}
+          pedidoId="tiktok-exemplo"
+          liveEstado={ESTADO_PEDIDO.pago}
+          onSubmit={async () => true}
+        />
+      </MantineTestProvider>,
+    );
+    expect(screen.getByTestId('principal-lock').textContent).toBe(`true:${caso.podeVincular}`);
+  });
+
+  it('keeps an unlinked imported item without a marketplace ID when saving the order', async () => {
+    const semVinculo = {
+      ...existente.itens['prod-1']![0]!,
+      produtoUid: null,
+      mktplaceId: null,
+      ensureUniqueId: '1',
+      sku: 'SKU-AUSENTE',
+      nomeDeVenda: 'Produto vendido no TikTok',
+      quantidade: 2,
+      precoDeVenda: 20,
+      descontoUnitario: 5,
+    };
+    const onSubmit = vi.fn(async (_values: Pedido) => true);
+    render(
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={{ ...existente, itens: { NONE: [semVinculo] } }}
+          pedidoId="tiktok-exemplo"
+          ehSaida
+          onSubmit={onSubmit}
+        />
+      </MantineTestProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sujar o formulário' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar e continuar editando' }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      itens: { NONE: [semVinculo] },
+      itensIds: ['NONE'],
+      valorCobrado: 30,
+    });
+  });
 
   it('does not mount before first activation, then preserves its state across tab changes', () => {
     renderEdit();
@@ -891,5 +974,49 @@ describe('PedidoForm — persistent lazy Incidentes tab', () => {
 
     expect(seen[1]?.enderecoFiscalOuterRef).toBe(destino);
     expect(seen[1]?.freteInicial?.enderecoFreteOuterReference).toBe(destino);
+  });
+});
+
+describe('PedidoForm — the Amazon lines with no produto', () => {
+  const linha = (over: Record<string, unknown>) => ({ ordem: 1, quantidade: 1, ...over });
+  const SEM_PRODUTO = linha({ mktplaceId: '123', sku: ' Sku-1 ' });
+  const formulario = (itens: Record<string, unknown>) => (
+    <MantineTestProvider>
+      <PedidoForm
+        defaultValues={pedidoSalvo({ itens })}
+        pedidoId="ped-1"
+        onSubmit={async () => {}}
+      />
+    </MantineTestProvider>
+  );
+
+  it('gives the Principal tab the pedido id, which a create does not have', () => {
+    renderEditForm();
+    expect(screen.getByText('pedido:ped-1')).toBeTruthy();
+    cleanup();
+    renderCreateForm(true);
+    expect(screen.getByText('pedido:undefined')).toBeTruthy();
+  });
+
+  it('⭐ gives the Incidentes tab the STORED lines, live, never the form values', async () => {
+    const { rerender } = render(
+      formulario({
+        NONE: [SEM_PRODUTO, linha({ ordem: 2, mktplaceId: '456', sku: null })],
+        // The map's key is the produto: this line is bound.
+        'prod-1': [linha({ ordem: 3, mktplaceId: '789', sku: 'SKU-3' })],
+      }),
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Incidentes' }));
+    expect(incidenteStub.linhas).toEqual([{ mktplaceId: '123', sku: ' Sku-1 ' }]);
+
+    // The form's lines change; the stored pedido's do not.
+    fireEvent.click(screen.getByRole('tab', { name: 'Principal' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Corrigir itens' }));
+    await waitFor(() => expect(guardState.dirty).toBe(true));
+    expect(incidenteStub.linhas).toEqual([{ mktplaceId: '123', sku: ' Sku-1 ' }]);
+
+    // The re-import binds the line: the dirty form is not repainted, the list is.
+    rerender(formulario({ 'prod-9': [SEM_PRODUTO] }));
+    expect(incidenteStub.linhas).toEqual([]);
   });
 });

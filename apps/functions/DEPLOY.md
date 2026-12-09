@@ -41,11 +41,14 @@ by exporting `FUNCTIONS_REGION` or via the repo-root `.env.functions`.
 must not reach the build/deploy process. Set the region for another
 environment via the `FUNCTIONS_REGION` env var.
 
-## `ALLOWED_ADMIN_ORIGINS` — browser origins for the access callables
+## `ALLOWED_ADMIN_ORIGINS` — browser origins for the access and assistant callables
 
 `lerAcesso`, `comandarAcesso` and `criarUsuarioAcesso` (`src/access/accessApi.ts`)
-answer CORS only for the origins in `ALLOWED_ADMIN_ORIGINS`, a comma-separated
-list of every `apps/web` origin that administers access. Each entry is exactly
+and the product assistant's `sugerirProdutoAssistente`, `pesquisarProdutoAssistente`
+and `modelosProdutoAssistente` (`src/produtos/assistente/assistente.ts`) answer
+CORS only for the origins in `ALLOWED_ADMIN_ORIGINS` (one list,
+`src/lib/adminOrigins.ts`), a comma-separated list of every `apps/web` origin that
+administers access or registers products. Each entry is exactly
 `scheme://host[:port]`, lowercase, with no path, no trailing slash and no wildcard.
 Any other entry is dropped, with a warning in the function's log, because the
 installed `cors` reads a lone `*` as "any origin". It is a **runtime** value, not a
@@ -71,6 +74,41 @@ them as the functions' environment at deploy time. Both names are gitignored
   in that project's `.env.deploy.<project-id>`.
 - The list is read when the function instance loads, so a change ships only with
   a redeploy.
+
+## Product assistant — Vertex AI access and `PRODUTO_ASSISTENTE_AI_MODEL`
+
+The assistant callables call Vertex AI (Gemini, and Google Search grounding for the
+public research) as the **Functions runtime service account**, through its
+Application Default Credentials; no key or secret is involved. The project comes
+from the `FIREBASE_CONFIG` the runtime injects, the location from
+`GOOGLE_CLOUD_LOCATION` (default `global`, where the shipped models are served —
+`packages/ai/src/admin/provider.ts`).
+
+- **One-time setup, per project**: the Vertex AI API (`aiplatform.googleapis.com`)
+  enabled — off on a fresh project — and `roles/aiplatform.user` for that account,
+  the `<projnum>-compute@developer.gserviceaccount.com` default unless the
+  codebase sets another (it sets none). Without either, the callables deploy
+  cleanly and every review answers `AI_INDISPONIVEL` (the refusal is logged as
+  `VertexApiError`); the settings page's model list falls back to the shipped one.
+
+  ```bash
+  gcloud services enable aiplatform.googleapis.com --project=<project-id>
+  gcloud projects add-iam-policy-binding <project-id> \
+    --member="serviceAccount:<projnum>-compute@developer.gserviceaccount.com" \
+    --role="roles/aiplatform.user"
+  ```
+
+- **Optional fallback model**: `PRODUTO_ASSISTENTE_AI_MODEL` is used only while
+  `configIa/<CONFIG_IA_PRODUTO_DOC_ID>` has no `modelo` — a model chosen on the
+  settings page takes precedence (`resolveModelo`: config doc → env → shipped
+  default), and the page shows origem `env` only in that first case. It cannot
+  override a stored choice. A runtime value like `ALLOWED_ADMIN_ORIGINS`, in the
+  same files:
+
+  ```bash
+  # apps/functions/.env.deploy[.<project-id>]
+  PRODUTO_ASSISTENTE_AI_MODEL=gemini-3.6-flash
+  ```
 
 ## Deploy lane
 
@@ -102,9 +140,9 @@ inspection only — the deploy does not use `dist/`.)
 The deploy `source` is **not** `apps/functions` but a generated `.deploy/functions/`
 (at the repo root, gitignored) holding just two files: the esbuild bundle
 (`index.js`) and a **minimal `package.json`**. esbuild bundles everything except
-`firebase-admin`, `firebase-functions`, and `sharp` (the only `external`s) — so
-`@delfrance/data` / `@delfrance/schemas` are inlined and the cloud needs only those
-three runtime packages.
+`firebase-admin`, `firebase-functions`, `@google-cloud/firestore` and `sharp` (the
+only `external`s) — so `@delfrance/data` / `@delfrance/schemas` / `@delfrance/ai`
+(with `@google/genai`) are inlined and the cloud needs only those runtime packages.
 
 This indirection is required: Firebase's gen2 buildpack runs `npm install`, and that
 cloud `npm` does **not** understand pnpm's `workspace:*` protocol — it even parses
