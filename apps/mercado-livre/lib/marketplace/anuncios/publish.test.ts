@@ -307,7 +307,7 @@ function seedBase(db: FakeDb, opts: { externalIds?: DocData[] | null } = {}): vo
     paiId: null,
     publicado: true,
     precos: { 'lista-1': { valor: 79.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
   });
   db.seed(`produtos/${PROD}/estoques`, 'est-1', {
     depositoOuterRef: 'documents/depositos/dep-1',
@@ -694,7 +694,7 @@ describe('publishProduto — legacy wire shape', () => {
       paiId: null,
       publicado: true,
       precos: {},
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
     });
     db.seed('listaDePrecos', 'lista-1', { nome: 'Tabela Padrão' });
     const { api } = makeApi();
@@ -713,7 +713,7 @@ describe('publishProduto — legacy wire shape', () => {
       paiId: null,
       publicado: true,
       precos: {},
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
     });
     // No `listaDePrecos/lista-1` doc seeded at all.
     const { api } = makeApi();
@@ -887,7 +887,7 @@ describe('publishProduto — legacy wire shape', () => {
       nome: 'Tabela camisetas',
       codigo: null,
       descricao: 'Confira as medidas na tabela.',
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-chart' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-chart' }],
       tabelasDeMedidasMercadoLivre: {
         [CONTA]: {
           tabelas: [
@@ -983,7 +983,7 @@ describe('publishProduto — legacy wire shape', () => {
       nome: 'Tabela camisetas',
       codigo: null,
       descricao: 'Confira as medidas na tabela.',
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-chart' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-chart' }],
       tabelasDeMedidasMercadoLivre: {
         [CONTA]: { tabelas: [{ id: '1594439', domain_id: 'MLB-SNEAKERS', rows: [] }] },
       },
@@ -1309,9 +1309,9 @@ describe('publishProduto — per-variation pictures (#797 E7)', () => {
     });
     // Parent gallery: one untagged photo plus one per colour.
     db.docs('produtos').get(PROD)!.fotos = [
-      { arquivoOuterRef: 'arquivos/arq-1' },
-      { arquivoOuterRef: 'arquivos/arq-azul', variantePath: AZUL },
-      { arquivoOuterRef: 'arquivos/arq-preto', variantePath: PRETO },
+      { arquivoOuterRef: 'documents/arquivos/arq-1' },
+      { arquivoOuterRef: 'documents/arquivos/arq-azul', variantePath: AZUL },
+      { arquivoOuterRef: 'documents/arquivos/arq-preto', variantePath: PRETO },
     ];
     for (const [arq, pic] of [
       ['arq-azul', 'PIC-AZUL'],
@@ -1372,7 +1372,7 @@ describe('publishProduto — per-variation pictures (#797 E7)', () => {
     const db = new FakeDb();
     seedCores(db);
     // Strip the per-colour tags: nothing matches, so rung 3 applies.
-    db.docs('produtos').get(PROD)!.fotos = [{ arquivoOuterRef: 'arquivos/arq-1' }];
+    db.docs('produtos').get(PROD)!.fotos = [{ arquivoOuterRef: 'documents/arquivos/arq-1' }];
     const { api, mocks } = makeApi();
 
     await publishProduto(makeDeps(db, api), PROD);
@@ -1387,7 +1387,7 @@ describe('publishProduto — per-variation pictures (#797 E7)', () => {
   it('resolves each arquivo ONCE per publish, however many children share it', async () => {
     const db = new FakeDb();
     seedCores(db);
-    db.docs('produtos').get(PROD)!.fotos = [{ arquivoOuterRef: 'arquivos/arq-1' }];
+    db.docs('produtos').get(PROD)!.fotos = [{ arquivoOuterRef: 'documents/arquivos/arq-1' }];
     // No cached external id → the shared photo must be uploaded exactly once,
     // not once per child (parent + 2 children would be three uploads).
     db.docs('arquivos').get('arq-1')!.externalIds = null;
@@ -2853,7 +2853,7 @@ describe('publishProduto — the chart photo on a User-Products family (#1087)',
     // through to the parent set. That fall-through is the only path that
     // carried the chart photo before this fix.
     db.docs('produtos').get(PROD)!.fotos = [
-      { arquivoOuterRef: 'arquivos/arq-1', variantePath: TAGGED },
+      { arquivoOuterRef: 'documents/arquivos/arq-1', variantePath: TAGGED },
       ...extraParentFotos,
     ];
     db.docs('produtos').get(PROD)!.tabelaDeMedidasModaUid = 'documents/tabMedi/tm-1';
@@ -2861,7 +2861,7 @@ describe('publishProduto — the chart photo on a User-Products family (#1087)',
       nome: 'Camiseta lisa infantil',
       codigo: null,
       descricao: null,
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-chart' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-chart' }],
     });
     db.seed('arquivos', 'arq-chart', {
       filename: 'chart.jpg',
@@ -2966,11 +2966,14 @@ describe('publishProduto — the chart photo on a User-Products family (#1087)',
     // not one. Pinned so the claim is checkable rather than asserted.
     const db = new FakeDb();
     const extras = Array.from({ length: 9 }, (_, i) => ({
-      arquivoOuterRef: `arquivos/arq-x${String(i)}`,
+      arquivoOuterRef: `documents/arquivos/arq-x${String(i)}`,
     }));
     seedChartFamily(db, extras);
     // Untagged parent fotos ⇒ 10 in the parent set, + the chart photo = 11.
-    db.docs('produtos').get(PROD)!.fotos = [{ arquivoOuterRef: 'arquivos/arq-1' }, ...extras];
+    db.docs('produtos').get(PROD)!.fotos = [
+      { arquivoOuterRef: 'documents/arquivos/arq-1' },
+      ...extras,
+    ];
     for (let i = 0; i < 9; i++) {
       db.seed('arquivos', `arq-x${String(i)}`, {
         filename: `x${String(i)}.jpg`,
@@ -2984,7 +2987,7 @@ describe('publishProduto — the chart photo on a User-Products family (#1087)',
     // ⚠️ rung 1 wins on a NON-EMPTY own list even when every entry is
     // unresolvable, so this child resolves ZERO pictures and takes the
     // `continue` — the only way to reach the inherit path with a full parent.
-    db.docs('produtos').get('child-1')!.fotos = [{ arquivoOuterRef: 'arquivos/sumiu' }];
+    db.docs('produtos').get('child-1')!.fotos = [{ arquivoOuterRef: 'documents/arquivos/sumiu' }];
     const { api, mocks } = upChartApi();
 
     await publishProduto(makeDeps(db, api), PROD);
@@ -3000,7 +3003,7 @@ describe('publishProduto — the chart photo on a User-Products family (#1087)',
     // becoming an 11th, which is a liberty only the parent set takes.
     const db = new FakeDb();
     const extras = Array.from({ length: 11 }, (_, i) => ({
-      arquivoOuterRef: `arquivos/arq-x${String(i)}`,
+      arquivoOuterRef: `documents/arquivos/arq-x${String(i)}`,
       variantePath: TAGGED,
     }));
     seedChartFamily(db, extras);

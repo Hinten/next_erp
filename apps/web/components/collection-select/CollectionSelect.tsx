@@ -40,6 +40,8 @@ export interface CollectionSelectProps<S extends ZodObject<ZodRawShape>> {
   labelField: string;
   /** Doc fields a typed term is matched against. Defaults to `[labelField]`. */
   searchFields?: string[];
+  /** Search term shown when this picker is first mounted. */
+  initialSearch?: string;
   /** RHF field path — makes the per-instance recents cache key unique. */
   fieldName: string;
   /** Current form value — DocumentReference, `{path}` object, doc-path/id string, or null. */
@@ -175,6 +177,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   collection,
   labelField,
   searchFields,
+  initialSearch = '',
   fieldName,
   value,
   onChange,
@@ -203,7 +206,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   const cacheKey = `delfrance:collectionselect:recents:${collection.resolvePath({})}:${fieldName}`;
   const { recents, record } = useRecentSelections(cacheKey);
 
-  const [searchValue, setSearchValue] = useState('');
+  const [searchValue, setSearchValue] = useState(initialSearch);
   const [debounced] = useDebouncedValue(searchValue, SEARCH_DEBOUNCE_MS);
   // While locked the dropdown is closed — ignore the search term so a stale
   // value can't fire a phantom query.

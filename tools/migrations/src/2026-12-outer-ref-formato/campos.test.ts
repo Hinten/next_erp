@@ -1,9 +1,9 @@
 import { ALL_DOMAINS } from '@delfrance/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { ALVOS, COLECOES_NAO_CAMINHADAS, FORA_DE_ESCOPO } from './campos';
+import { ALVOS, COLECOES_NAO_CAMINHADAS, FORA_DE_ESCOPO, SO_NO_LEGADO } from './campos';
 import { camposBloqueados, folhaDoCaminho, folhasDeRef } from './esquema';
-import { camposLidos } from './transform';
+import { lerCaminho } from './transform';
 
 /**
  * Pins the table to the schemas, both ways, so it cannot drift silently:
@@ -20,13 +20,13 @@ describe('outer-ref-formato — campos.ts ↔ the schemas', () => {
     expect(new Set(nomes).size).toBe(nomes.length);
   });
 
-  it('every table path exists in at least one schema of its target', () => {
+  it('every table path exists in at least one schema of its target, or is SO_NO_LEGADO', () => {
     const mortos = ALVOS.flatMap((a) =>
       a.campos
         .filter((c) => a.esquemas.every((e) => folhaDoCaminho(e, c.caminho) === null))
         .map((c) => `${a.colecao}: ${c.caminho}`),
     );
-    expect(mortos).toEqual([]);
+    expect(mortos).toEqual(SO_NO_LEGADO);
   });
 
   it('every ref leaf of a walked schema is in the table or in FORA_DE_ESCOPO', () => {
@@ -73,7 +73,7 @@ describe('outer-ref-formato — campos.ts ↔ the schemas', () => {
 
   it('no two write keys of a target overlap — Firestore refuses conflicting update paths', () => {
     for (const a of ALVOS) {
-      const chaves = camposLidos(a.campos);
+      const chaves = [...new Set(a.campos.map((c) => lerCaminho(c.caminho).ate.join('.')))];
       for (const x of chaves) {
         for (const y of chaves) {
           if (x !== y) expect(y.startsWith(`${x}.`), `${a.colecao}: ${x} / ${y}`).toBe(false);
@@ -92,41 +92,24 @@ describe('outer-ref-formato — campos.ts ↔ the schemas', () => {
     ]);
   });
 
-  it('the write gate blocks exactly the fields still typed idRefSchema', () => {
+  it('the write gate blocks no field: every schema accepts the canonical form', () => {
     const bloqueados = ALVOS.flatMap((a) =>
       [...camposBloqueados(a)].map((c) => `${a.colecao}: ${c}`),
-    ).sort();
-    const aindaBare = ALVOS.flatMap((a) =>
-      a.esquemas
-        .flatMap((e) => folhasDeRef(e))
-        .filter((f) => f.tipo === 'idRefSchema')
-        .map((f) => `${a.colecao}: ${f.caminho}`),
-    ).sort();
-    expect(bloqueados).toEqual(aindaBare);
-    // ⚠️ Today: the produto/tabMedi media refs and the two imposto refs. When
-    // those schemas move to outerRefSchema (after the media readers compare by
-    // id), this list empties ON ITS OWN and the pass starts writing them —
-    // update the expectation in that same change.
-    expect(bloqueados).toEqual([
-      'imposto: impostoCategoriaOperacaoOuterRef',
-      'imposto: impostoOpercaoOuterRef',
-      'produtos: anexos[].arquivoOuterRef',
-      'produtos: fotos[].arquivo200pxOuterRef',
-      'produtos: fotos[].arquivo400pxOuterRef',
-      'produtos: fotos[].arquivoJpegOuterRef',
-      'produtos: fotos[].arquivoOuterRef',
-      'produtos: videos[].arquivoOuterRef',
-      'tabMedi: fotos[].arquivo200pxOuterRef',
-      'tabMedi: fotos[].arquivo400pxOuterRef',
-      'tabMedi: fotos[].arquivoJpegOuterRef',
-      'tabMedi: fotos[].arquivoOuterRef',
-    ]);
+    );
+    expect(bloqueados).toEqual([]);
   });
 
-  it('near-miss: the gate reads the LEAF, so a canonical-typed field beside a blocked one stays open', () => {
+  it('near-miss: the gate still closes on a leaf that refuses the canonical sample, and only on it', () => {
+    // As an ID field its sample is a bare id, which `outerRefSchema` refuses.
     const produtos = ALVOS.find((a) => a.colecao === 'produtos')!;
-    const bloqueados = camposBloqueados(produtos);
-    expect(bloqueados.has('fotos[].grupoDeVariacoesOuterRef')).toBe(false);
-    expect(bloqueados.has('categoriaProdutoOuterRef')).toBe(false);
+    const bloqueados = camposBloqueados({
+      esquemas: produtos.esquemas,
+      campos: [
+        { caminho: 'fotos[].arquivoOuterRef', idDe: 'arquivos' },
+        { caminho: 'fotos[].grupoDeVariacoesOuterRef' },
+        { caminho: 'categoriaProdutoOuterRef' },
+      ],
+    });
+    expect([...bloqueados]).toEqual(['fotos[].arquivoOuterRef']);
   });
 });

@@ -349,6 +349,34 @@ beforeEach(() => {
   });
 });
 
+describe('/medidas/[id] — a tabela that carries photos', () => {
+  const foto = (ref: (id: string) => string) => ({
+    arquivoOuterRef: ref('tab-1_f'),
+    arquivo200pxOuterRef: ref('tab-1_f_200'),
+    arquivo400pxOuterRef: ref('tab-1_f_400'),
+    arquivoJpegOuterRef: ref('tab-1_f_jpeg'),
+    grupoDeVariacoesOuterRef: null,
+    variantePath: null,
+  });
+
+  it('saves an unrelated field when every photo ref is `documents/arquivos/<id>`', async () => {
+    const fotos = [foto((id) => `documents/arquivos/${id}`)];
+    semear({ ...corpus(), fotos });
+    renderPage();
+    await editarDescricao('nova');
+    await salvar();
+    expect(h.docs.get(PATH)).toMatchObject({ descricao: 'nova', fotos });
+  });
+
+  it('NEAR-MISS: a bare `arquivos/<id>` ref is refused — one stored form, not two', async () => {
+    semear({ ...corpus(), fotos: [foto((id) => `arquivos/${id}`)] });
+    renderPage();
+    await editarDescricao('nova');
+    await salvar();
+    expect(h.patches).toEqual([]);
+  });
+});
+
 describe('/medidas/[id] — draft deletions flush after the table save', () => {
   const ML_CONTA = 'ml-1';
   const DRAFT: MlSizeChart = {

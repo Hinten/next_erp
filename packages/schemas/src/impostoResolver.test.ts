@@ -1,8 +1,35 @@
 import { describe, expect, it } from 'vitest';
 
-import { impostoProdutoSchema, impostoProdutoMeta } from './impostoProduto';
+import {
+  impostoProdutoSchema,
+  impostoProdutoMeta,
+  operacaoIdFromImpostoRef,
+  refDaOperacaoDoImposto,
+} from './impostoProduto';
 import { impostoCategoriaSchema, impostoCategoriaMeta } from './impostoCategoria';
 import { regraImpostoSchema, regraImpostoMeta } from './regraImposto';
+
+describe('the operação scope ref of both imposto collections', () => {
+  it('is `documents/operacao/<id>`, built by refDaOperacaoDoImposto and read back to the id', () => {
+    const ref = refDaOperacaoDoImposto('op-1');
+    expect(ref).toBe('documents/operacao/op-1');
+    expect(operacaoIdFromImpostoRef(ref)).toBe('op-1');
+    expect(impostoProdutoSchema.safeParse({ impostoOpercaoOuterRef: ref }).success).toBe(true);
+    expect(
+      impostoCategoriaSchema.safeParse({ impostoCategoriaOperacaoOuterRef: ref }).success,
+    ).toBe(true);
+  });
+
+  it('NEAR-MISS: a bare `operacao/<id>` or a naked id is refused; an empty id throws', () => {
+    for (const ref of ['operacao/op-1', 'op-1']) {
+      expect(impostoProdutoSchema.safeParse({ impostoOpercaoOuterRef: ref }).success).toBe(false);
+      expect(
+        impostoCategoriaSchema.safeParse({ impostoCategoriaOperacaoOuterRef: ref }).success,
+      ).toBe(false);
+    }
+    expect(() => refDaOperacaoDoImposto('')).toThrow();
+  });
+});
 
 describe('impostoProdutoSchema', () => {
   it('accepts an empty doc (every field defaults)', () => {
@@ -47,7 +74,7 @@ describe('impostoProdutoSchema', () => {
   // loud failure: a wrong NF-e.
   it('reads a legacy `_$ImpostoToJson` doc verbatim', () => {
     const out = impostoProdutoSchema.parse({
-      impostoOpercaoOuterRef: 'operacao/op-1', // Flutter's typo key
+      impostoOpercaoOuterRef: 'documents/operacao/op-1', // Flutter's typo key
       cfop: '5102', // lowercase on THIS collection, unlike its siblings
       cfopInterestadual: '6102',
       origem: '0',
@@ -66,7 +93,7 @@ describe('impostoProdutoSchema', () => {
     expect(out.NVE).toEqual(['AB1234', 'CD5678']);
     expect(out.indEscala).toBe(true);
     expect(out.compoeValorTotalDaNFe).toBe(true);
-    expect(out.impostoOpercaoOuterRef).toBe('operacao/op-1');
+    expect(out.impostoOpercaoOuterRef).toBe('documents/operacao/op-1');
     expect(out.cfop).toBe('5102');
   });
 

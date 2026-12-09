@@ -9,6 +9,7 @@ import {
 } from './execute';
 import { parseWhatsappArgs } from './migrate';
 import { planWhatsappMigration, type Raw, type SourceDocument } from './transform';
+import { isChatGroupMember } from './walk';
 
 const docs: SourceDocument[] = [
   { path: 'integracao/i', data: { tipo: INTEGRACAO_TIPO.whatsapp } },
@@ -35,8 +36,6 @@ function fixture(seed: readonly SourceDocument[] = docs) {
   let readManyCalls = 0;
   let onReadMany: ((call: number) => void) | null = null;
   const operationsLog: string[] = [];
-  /** Roots of every slow subcollection census asked for. */
-  const censuses: string[][] = [];
   /** start/end of every mutation, to observe what the pool overlapped. */
   const timeline: string[] = [];
   const beforeMutation = (path: string) => {
@@ -74,24 +73,17 @@ function fixture(seed: readonly SourceDocument[] = docs) {
         if (database.get(path)?.version !== version) throw new Error('precondition');
         database.delete(path);
       }),
-    // The walkers are pinned in walk.test.ts; these fakes answer their contracts.
-    unknownMessages: async (chats, known) =>
+    // The walker is pinned in walk.test.ts; this fake answers its contract.
+    unknownMembers: async (chats, known) =>
       [...database.keys()]
-        .filter((p) => p.split('/').at(-2) === 'mensagem')
+        .filter(isChatGroupMember)
         .filter((p) => chats.some((r) => p.startsWith(`${r}/`)) && !known.has(p))
         .sort(),
-    unknownDescendants: async (roots, known) => {
-      censuses.push([...roots]);
-      return [...database.keys()]
-        .filter((p) => roots.some((r) => p.startsWith(`${r}/`)) && !known.has(p))
-        .sort();
-    },
   };
   return {
     store,
     database,
     operationsLog,
-    censuses,
     timeline,
     failAt: (n: number | null) => {
       failAt = n;
@@ -213,26 +205,30 @@ describe('migration execution', () => {
     );
     expect(f.operationsLog).toEqual([]);
   });
-  it('refuses a new descendant under a missing parent before any delete, and names the first one sorted', async () => {
-    const plan = planWhatsappMigration('p', docs);
-    const f = fixture();
-    // chat/z/unknown/x is a missing parent; a new child beneath it is still found.
-    f.database.set('chat/z/unknown/x/other/b', { data: {}, version: 1 });
-    f.database.set('chat/z/unknown/x/other/a', { data: {}, version: 1 });
+  it.each([
+    'chat/z/resumo/new',
+    'chat/z/mensagem/x/resumo/deep',
+    // chat/gone has no document of its own, only an inventoried message.
+    'chat/gone/mensagem/new',
+  ])('refuses %s, born after the copy, before any delete', async (path) => {
+    const orphan = { path: 'chat/gone/mensagem/m', data: { estadoEnvio: 7, tipo: 'c' } };
+    const seed = [...docs, orphan];
+    const plan = planWhatsappMigration('p', seed);
+    const f = fixture(seed);
+    await executePlan(f.store, plan, { ...options, finalize: false });
+    f.database.set(path, { data: {}, version: 1 });
     await expect(executePlan(f.store, plan, options)).rejects.toThrow(
-      'Novo documento fora do inventário: chat/z/unknown/x/other/a',
+      `Novo documento fora do inventário: ${path}`,
     );
     expect(f.operationsLog.some((p) => p.startsWith('remove:'))).toBe(false);
   });
-  it('censuses subcollections only right before the deletes, and covers every one of them', async () => {
+  it('the accepted gap: a third name born after the manifest survives at its old path', async () => {
     const plan = planWhatsappMigration('p', docs);
     const f = fixture();
-    await executePlan(f.store, plan, { ...options, apply: false });
-    await executePlan(f.store, plan, { ...options, finalize: false });
-    expect(f.censuses).toEqual([]);
+    f.database.set('chat/z/late/doc', { data: { keep: true }, version: 1 });
     await executePlan(f.store, plan, options);
-    expect(f.censuses).toHaveLength(1);
-    expect(plan.deletes.filter((p) => !f.censuses[0]!.includes(p))).toEqual([]);
+    expect(f.database.has('chat/z')).toBe(false);
+    expect(f.database.get('chat/z/late/doc')?.data).toEqual({ keep: true });
   });
   it('refuses drift and new messages before the first write', async () => {
     const plan = planWhatsappMigration('p', docs);
@@ -340,10 +336,22 @@ describe('CLI guardrails', () => {
     expect(() =>
       parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--censo-completo']),
     ).toThrow('--censo-completo');
+    expect(() =>
+      parseWhatsappArgs(['--project', 'p', '--manifest', 'm', '--censo-movidos']),
+    ).toThrow('--censo-movidos');
+    expect(() =>
+      parseWhatsappArgs(['--project', 'p', '--censo-movidos', '--censo-completo']),
+    ).toThrow('already covers');
+    expect(parseWhatsappArgs(['--project', 'p', '--report-only', '--censo-movidos'])).toMatchObject(
+      { movedCensus: true, fullCensus: false },
+    );
     expect(
       parseWhatsappArgs(['--project', 'p', '--report-only', '--censo-completo']),
     ).toMatchObject({ fullCensus: true, reportOnly: true });
-    expect(parseWhatsappArgs(['--project', 'p', '--report-only']).fullCensus).toBe(false);
+    expect(parseWhatsappArgs(['--project', 'p', '--report-only'])).toMatchObject({
+      movedCensus: false,
+      fullCensus: false,
+    });
     expect(
       parseWhatsappArgs([
         '--project',

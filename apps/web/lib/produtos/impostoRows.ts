@@ -2,6 +2,7 @@ import {
   impostoProdutoSchema,
   operacaoIdFromImpostoRef,
   type ImpostoProduto,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 
 /**
@@ -35,7 +36,7 @@ export interface OperacaoRow {
 
 /** A blank imposto entry scoped to one operação (Flutter typo wire key). */
 export function emptyImposto(operacaoId: string): ImpostoProduto {
-  return impostoProdutoSchema.parse({ impostoOpercaoOuterRef: `operacao/${operacaoId}` });
+  return impostoProdutoSchema.parse({ impostoOpercaoOuterRef: refDaOperacaoDoImposto(operacaoId) });
 }
 
 /**
@@ -66,7 +67,11 @@ export function montarLinhasImposto(
   for (const d of impostoDocs) {
     const opId = operacaoIdFromImpostoRef(d.data.impostoOpercaoOuterRef);
     if (!opId) continue;
-    byOperacao.set(opId, { ...d.data, id: d.id, impostoOpercaoOuterRef: `operacao/${opId}` });
+    byOperacao.set(opId, {
+      ...d.data,
+      id: d.id,
+      impostoOpercaoOuterRef: refDaOperacaoDoImposto(opId),
+    });
   }
   return operacoes.map((op) => byOperacao.get(op.id) ?? emptyImposto(op.id));
 }

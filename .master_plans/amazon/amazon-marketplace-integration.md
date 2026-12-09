@@ -964,7 +964,7 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 12. **Step 22** (capture C6).
 13. **The window** (§5).
 
-*Beside the path (2026-12-03, D18): the W11 census plan and its rehearsal on the production copy; steps 10–11, mock only, behind an OFF valve.*
+*Beside the path (2026-12-03, D18): the W11 census (`migrate:amazon-integracoes-com-produto`) and its rehearsal on the production copy; steps 10–11, mock only, behind an OFF valve.*
 
 ### 4.26 Amazon write inventory (every write → valve → dry-run → read-back)
 
@@ -1024,7 +1024,7 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
    - **Why:** it is idempotent by the deterministic ids.
 8. **W8: valves.**
    - **Phase:** 4.
-   - **Action:** per flow (estoque, preço, NF-e, agendamento): `dry-run` → canary → `on` → `*`. The first full stock push (≈ 20,000 SKUs) is the first daily reconcile under `*` (its drift as block feeds of ≤ 15,000 messages each, so two, unless the systemic zero guard stops the send), first as a dry-run (each feed document diffed against the reconcile walk's live read, never the listings report) and only then submitted, once the canary list is `*`.
+   - **Action:** per flow (estoque, preço, NF-e, agendamento): `dry-run` → canary → `on` → `*`. The first full stock push (≈ 20,000 SKUs) is the first daily reconcile under `*` (its drift as block feeds of ≤ 15,000 messages each, so two, unless the systemic zero guard stops the send), first as a dry-run (each feed document diffed against the reconcile walk's live read, never the listings report) and only then submitted, once the canary list is `*`. *(Amended 2026-12-08: the stock canary list becomes `*` only after W11's clean second dry run.)*
    - **Verify:** the run-start log line, then the dry-run diffs, then clean read-backs; for the first feed, its processing report (errors per SKU) and the post-feed catch-up count.
    - **Price** *(amended in step 13)*: only after 21-preço's `apps/web` is deployed (its conta button and per-produto dialog are the price routes' only client), each flag or valve change being a functions redeploy: (1) `dry-run` + `*` and a conta run: its page lines, its decision line (the mass-decrease stop included) and every batch's dry-run line; (2) the preview flag `AMAZON_PRECO_SO_VALIDACAO=1` with `on` and a canary LIST of 2–3 SKUs, never `*`: preview tasks only, nothing persisted, the first canary previewed with its live `productType` (previewing it with the `PRODUCT` fallback as well is a one-line code change and a functions redeploy: decide before the window whether to run it); (3) the flag removed, then real canary pushes, each checked by its 15-minute read-back line and the live offer; (4) `*` and the first full run with `baixarPreco: false`, so no decrease goes out unreviewed. Its batch 0 is the first price feed, the first test of a feed message's `productType`: once the status route shows it submitted (`feedEmCurso.estado` `enviado`), cancel the run, which stands every later batch down (batch 1 can otherwise take the lease as soon as batch 0's report frees it), then read batch 0's outcome where the refusals land: its result line, its record `feedsAmazon/{contaId}_{feedId}` (`resultado.invalidas`, `resultado.erros`), the members' `envioPrecoAmazon` (`recusado`) and the conta aviso `preco-recusado-pela-amazon`. The status route shows only each batch's end, and a DONE report is `concluido` however many of its messages were refused. A new run (diff-based) then sends the rest. *(Amended 2026-11-30, step 9b: its per-produto canaries wait for W11's missing-anchor census; the conta-level run does not ride the anchor.)*
    - **Why:** there must be no dual writer to Amazon.
@@ -1035,11 +1035,14 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
 10. **W10: intake smoke + first label.**
     - **Phase:** 4.
     - **Action:** one real order goes SQS → Pipe → receiver → task → pedido (ids, links, payment, `freteInicial`). Then the first DBA NF-e upload and label on a canary order.
-11. **W11: `integracoesComProduto` + link-doc census** (repair rules decided 2026-12-03, D18: report only; repairs are made by hand with step 9's link and unlink; its own plan).
-    - **Phase:** 4.
-    - **Action:** a read-only census of `prodAmazon` (by field, since doc ids are mixed): missing anchors, duplicates, children carrying the parent's ASIN or SKU. It produces an operator repair list.
+11. **W11: `integracoesComProduto` + link-doc census** (repair rules decided 2026-12-03, D18: link repairs are made by hand with step 9's link and unlink).
+    - **Phase:** 3, after `functions:amazon` (W9) and the Mercado Livre reconcile, before W5.
+    - **Action:** dry run, `--apply` only if its gate says `BLOQUEIA`, dry run again (runbook `tools/migrations/amazon-integracoes-com-produto.README.md`). `--apply` adds the missing Amazon contas to the arrays and writes nothing else. The dry run also produces the operator repair list (duplicates, children carrying the parent's ASIN or SKU, broken parent pointers), worked by hand beside the path:
+      - `pnpm --filter @delfrance/migrations migrate:amazon-integracoes-com-produto --project <new>`
+      - `pnpm --filter @delfrance/migrations migrate:amazon-integracoes-com-produto --project <new> --apply`
+      - `pnpm --filter @delfrance/migrations migrate:amazon-integracoes-com-produto --project <new>`
+    - **Verify:** the second dry run's gate line says `PASSA`. W8's stock `*` waits for it, and so does the first per-produto Amazon push from `/produtos` (21-estoque, 21-preço; step 9b). No repair row gates either; two counts are settled first (the runbook's step 4).
     - **Why:** an import fires no triggers.
-    - *(2026-11-30, step 9b: the missing-anchor half of this census also gates the first per-produto Amazon push from `/produtos` (21-estoque, 21-preço); it repairs nothing: repairs are made by hand with step 9's link and unlink (2026-12-03, D18).)*
 12. **W12: `int_frete` adoption pass** (step-20 script).
     - **Phase:** 2, before the functions deploy.
     - **Order:** after the import; after `int_frete (tipo, contaAmazonContaFreteAmazonOuterRef, ativo, dataCadastro DESC)` is READY (W9's index phase); before `functions:amazon`, which waits for this item's clean second dry run.

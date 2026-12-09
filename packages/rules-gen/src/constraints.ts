@@ -54,8 +54,13 @@ export function clausesForSchema(schema: z.ZodTypeAny): FieldClause[] {
  * validates less).
  */
 function exprForProperty(field: string, ref: string, prop: JsonSchema): string | null {
-  // `.nullable()` emits `anyOf: [inner, { type: 'null' }]`.
-  const anyOf = prop.anyOf as JsonSchema[] | undefined;
+  // Zod emits nullable properties as an anyOf or a compact type array.
+  const types = Array.isArray(prop.type) ? (prop.type as unknown[]) : [];
+  const anyOf =
+    (prop.anyOf as JsonSchema[] | undefined) ??
+    (types.length === 2 && types.includes('null')
+      ? types.map((type) => ({ ...prop, type }))
+      : undefined);
   if (anyOf) {
     const nonNull = anyOf.filter((m) => m.type !== 'null');
     if (nonNull.length === anyOf.length) return null; // not a nullable wrapper — skip unions

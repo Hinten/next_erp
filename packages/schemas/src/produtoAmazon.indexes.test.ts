@@ -26,10 +26,11 @@ import { CAMPOS_INDICE_VINCULO_AMAZON } from './produto/collection/amazonLink';
  * `estoqueAmazon.indexes.test.ts`; so this file selects the order import's
  * entry by its fields, and pins the group to exactly those entries.
  *
- * A THIRD entry, the key-only `(__name__)`, is MIGRATION-ONLY: the
- * `outer-ref-formato` pass walks every link doc by key on it
- * (`tools/migrations/key-walks.json`, which `keyWalks.indexes.test.ts` pairs with
- * it), and #1896 deletes it after the cutover — drop it here in that change.
+ * A THIRD entry, the key-only `(__name__)`, is MIGRATION-ONLY: two scripts, the
+ * `outer-ref-formato` pass and the `amazon-integracoes-com-produto` census, walk
+ * every link doc by key on it (`tools/migrations/key-walks.json`, which
+ * `keyWalks.indexes.test.ts` pairs with it), and #1896 deletes it after the
+ * cutover — drop it here in that change.
  * A FOURTH, the COLLECTION-scope key-only twin, lives and dies with it: without
  * it a per-produto `prodAmazon` read rides the group key index and scans every
  * produto's links (`keyWalks.indexes.test.ts` pairs the two).

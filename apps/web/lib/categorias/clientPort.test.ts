@@ -102,7 +102,7 @@ describe('categoriaImpostoCarriesInfo', () => {
 describe('validarImpostosDaCategoria', () => {
   const linha = (operacaoId: string, over: Record<string, unknown> = {}) =>
     impostoCategoriaSchema.parse({
-      impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}`,
+      impostoCategoriaOperacaoOuterRef: `documents/operacao/${operacaoId}`,
       ...over,
     });
   const parcial900 = {

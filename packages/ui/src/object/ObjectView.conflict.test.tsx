@@ -53,7 +53,7 @@ import { ObjectView } from './ObjectView';
 import { useObjectViewTransactionDocuments } from './ObjectViewTransactionDocuments';
 import type { TransactionDocumentGuard, TransactionDocumentConflict } from './saveRecord';
 import { RecordConflictError, acknowledgedSiblingBaseline } from './saveRecord';
-import { valuesEqual } from './diff';
+import { pickDirty, valuesEqual } from './diff';
 import type { ConflictRebaseInput, ConflictRebaseResult } from '../schema/types';
 
 const schema = z.object({
@@ -845,8 +845,8 @@ describe('ObjectView — a field that merges on conflict (rebaseOnConflict)', ()
     // The next save writes the merged list, judged against the SERVER's version.
     saveRecordMock.mockResolvedValueOnce({ id: 'EXISTING', patch: {} });
     await click('Salvar');
-    expect(chamadaDoSave(1).values.itens).toEqual([...ITENS_SERVIDOR, { id: 'c', v: 1 }]);
-    expect(chamadaDoSave(1).dirtyFields).toMatchObject({ itens: true });
+    const { values, dirtyFields } = chamadaDoSave(1);
+    expect(pickDirty(values, dirtyFields).itens).toEqual([...ITENS_SERVIDOR, { id: 'c', v: 1 }]);
     expect(chamadaDoSave(1).baseline?.itens).toEqual(ITENS_SERVIDOR);
   });
 

@@ -6,7 +6,6 @@ import {
   type Raw,
   type WhatsappMigrationPlan,
 } from './transform';
-import { movedPaths } from './inventory';
 import { SILENT, type Progress } from './progress';
 import { WRITE_CONCURRENCY } from './walk';
 
@@ -22,15 +21,8 @@ export interface MigrationStore {
   create(path: string, data: Raw): Promise<void>;
   replace(path: string, data: Raw, version: unknown): Promise<void>;
   remove(path: string, version: unknown): Promise<void>;
-  /** `mensagem` documents under these chats not in `known`, sorted (key walk). */
-  unknownMessages(chats: readonly string[], known: ReadonlySet<string>): Promise<string[]>;
-  /**
-   * Existing documents of ANY subcollection under `roots` — missing parents
-   * walked through — whose path is not in `known`, sorted. One `listCollections`
-   * per document, so it is asked only about documents that move
-   * (see `unknownDescendantPaths` in walk.ts).
-   */
-  unknownDescendants(roots: readonly string[], known: ReadonlySet<string>): Promise<string[]>;
+  /** `CHAT_GROUPS` documents under these chats not in `known`, sorted (key walks). */
+  unknownMembers(chats: readonly string[], known: ReadonlySet<string>): Promise<string[]>;
 }
 export interface MigrationLog {
   (record: { kind: string; path: string; fingerprint?: string }): void;
@@ -114,14 +106,13 @@ export function validatePlan(
  * pass. Reads are batched (findings #33/#34) but every verdict is still taken in
  * plan order, so the first path a refusal names is the one it always named.
  *
- * `beforeDeletes` adds the slow census of every moved document. It runs only
- * right before the deletes: until then nothing is removed, so a subcollection
- * the inventory missed is still whole at its old path.
+ * New documents are looked for in `CHAT_GROUPS` only (see `inventory.ts` for
+ * what that gives up), under every chat the inventory saw anything of, including
+ * a missing one that still holds messages.
  */
 export async function preflightPlan(
   store: MigrationStore,
   plan: WhatsappMigrationPlan,
-  beforeDeletes = false,
 ): Promise<void> {
   const writes = new Map(plan.writes.map((w) => [w.path, w]));
   const deleted = new Set(plan.deletes);
@@ -157,10 +148,10 @@ export async function preflightPlan(
   });
   // Detect additions after the scan, not just changes to documents already known.
   const known = new Set([...plan.sources.map((d) => d.path), ...plan.writes.map((d) => d.path)]);
-  const roots = plan.sources.filter((s) => /^chat\/[^/]+$/.test(s.path)).map((s) => s.path);
-  const unknown = await store.unknownMessages(roots, known);
-  if (!unknown.length && beforeDeletes)
-    for (const path of await store.unknownDescendants(movedPaths(plan), known)) unknown.push(path);
+  const chats = new Set<string>();
+  for (const { path } of plan.sources)
+    if (path.startsWith('chat/')) chats.add(path.split('/').slice(0, 2).join('/'));
+  const unknown = await store.unknownMembers([...chats], known);
   if (unknown.length)
     throw new WhatsappMigrationError(`Novo documento fora do inventário: ${unknown[0]}`);
 }
@@ -254,7 +245,7 @@ export async function executePlan(
   await verifyPlan(store, plan);
   let deletes = 0;
   if (options.finalize) {
-    await preflightPlan(store, plan, true);
+    await preflightPlan(store, plan);
     const sources = new Map(plan.sources.map((s) => [s.path, s.fingerprint]));
     for (const level of deleteLevels(plan.deletes)) {
       const now = await readAligned(store, level);

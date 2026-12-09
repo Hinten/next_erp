@@ -244,6 +244,11 @@ test.describe('Theme readability — populated component states', () => {
           await audit([name, create, page.getByRole('link', { name: 'Cancelar', exact: true })]);
           await create.click();
           await expectFieldError(page, 'Nome');
+          // The validation notification briefly covers the header. Audit the
+          // form's persistent error once the notification has left the screen.
+          await expect(
+            page.getByText('Corrija os campos inválidos antes de salvar.', { exact: true }),
+          ).toBeHidden({ timeout: 10_000 });
           // The rendered error is tied to this field rather than a translated
           // Zod message, whose wording is allowed to change independently.
           const error = page.locator('[id$="-error"]').filter({ visible: true });

@@ -287,11 +287,14 @@ export const CAMPOS_INDICE_VINCULO_AMAZON = [
 
 /**
  * The two pure readers the `integracoesComProduto` anchor decides with (Amazon
- * step 9b): the trigger's payload plan and its survivor reads
- * (`apps/amazon/lib/amazon/ancora/integracoesComProdutoAmazon.ts`) read this
+ * step 9b): the trigger's payload plan
+ * (`apps/amazon/lib/amazon/ancora/integracoesComProdutoAmazon.ts`), the
+ * survivor reads and the anchor census
+ * (`tools/migrations/src/2026-12-amazon-integracoes-com-produto/`) read this
  * one copy, always as a pair. They live beside the schema because a pure
- * reader of a stored link is a schema rule, and any later caller that cannot
- * import an app needs the identical answer.
+ * reader of a stored link is a schema rule, and the census, which cannot
+ * import an app, needs the identical answer. The family rule
+ * {@link raizDoTitularAmazon} sits with them for the same reason.
  *
  * Counts = the backends' own reach (`skusDaConta`): no status field gates a
  * send (`vinculoListing.ts`), and status fields move on write-backs, so
@@ -350,10 +353,28 @@ export function vinculoAmazonConta(link: unknown): boolean {
 }
 
 /**
- * The fields the two readers above read, and nothing else: the projection of
- * the anchor's survivor reads, so a link partition listed through
- * `.select(...)` decides exactly as the whole doc would. Typed against the
- * schema's own keys.
+ * The root a holder's links also count for, or `null` when the holder IS a
+ * root: its `paiId` when that is a string, a document id and not its own id.
+ * One hop, never more. It is `sondasDoProduto`'s grammar
+ * (`apps/amazon/lib/amazon/listings/sondasVinculos.ts`); the anchor binding's
+ * suite pins the two against each other.
+ *
+ * Total and non-throwing. Distinct (a root): an absent, `null` or empty
+ * `paiId`, the produto's own id, a path, `.` or `..`, a non-string.
+ */
+export function raizDoTitularAmazon(
+  produtoId: string,
+  titular: { readonly paiId: unknown },
+): string | null {
+  const paiId = titular.paiId;
+  return typeof paiId === 'string' && !naoDocId(paiId) && paiId !== produtoId ? paiId : null;
+}
+
+/**
+ * The fields `contaDoLinkAmazon` and `vinculoAmazonConta` read, and nothing
+ * else: the projection of the anchor's survivor reads, so a link partition
+ * listed through `.select(...)` decides exactly as the whole doc would. Typed
+ * against the schema's own keys.
  */
 export const CAMPOS_VINCULO_ANCORA_AMAZON = [
   'contaAmazonOuterRef',

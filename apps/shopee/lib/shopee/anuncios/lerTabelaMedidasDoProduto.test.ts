@@ -25,10 +25,10 @@ const REF = `documents/tabMedi/${TAB_ID}`;
 const ENTRADA = { categoryId: 400055, size_chart_id: 700024641, name: 'Camisetas' } as const;
 
 const FOTO_1 = {
-  arquivoOuterRef: 'arquivos/tab-1_aaa',
-  arquivo400pxOuterRef: 'arquivos/tab-1_aaa_400',
+  arquivoOuterRef: 'documents/arquivos/tab-1_aaa',
+  arquivo400pxOuterRef: 'documents/arquivos/tab-1_aaa_400',
 };
-const FOTO_2 = { arquivoOuterRef: 'arquivos/tab-1_bbb' };
+const FOTO_2 = { arquivoOuterRef: 'documents/arquivos/tab-1_bbb' };
 
 let db: FakeDb;
 
@@ -212,9 +212,9 @@ describe('a primeira foto da tabela', () => {
     const lida = await ler(REF);
     if (lida.tipo !== 'lida') throw new Error('inalcançável');
     expect(lida.primeiraFoto).toStrictEqual({
-      arquivoOuterRef: 'arquivos/tab-1_aaa',
+      arquivoOuterRef: 'documents/arquivos/tab-1_aaa',
       arquivo200pxOuterRef: null,
-      arquivo400pxOuterRef: 'arquivos/tab-1_aaa_400',
+      arquivo400pxOuterRef: 'documents/arquivos/tab-1_aaa_400',
       arquivoJpegOuterRef: null,
       grupoDeVariacoesOuterRef: null,
       variantePath: null,

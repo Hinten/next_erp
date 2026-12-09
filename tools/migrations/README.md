@@ -133,7 +133,9 @@ it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool
   `resultados` shape `updateGuardedMany` returns — so the JSONL stays exactly
   the per-page loop's. Same abort contract: nothing new starts after the first
   failure, every started write settles, every planned page is logged, then the
-  caller rethrows.
+  caller rethrows. Pass a `PiscinaContinua` instead of a number as
+  `escritasEmVoo` and several concurrent walks share one write budget and one
+  abort, taking turns (`outer-ref-formato` walks four collections that way).
 - `caminharEscrevendo(paginas, planejar, escrever, { escritas, andamento, … })`
   (`src/caminhada.ts`) — the above, finished: it times reads and writes through
   an `Andamento` (the progress meter), prints the progress line, and rethrows the
@@ -148,10 +150,11 @@ it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool
   of an `integracoesComProduto` anchor census: one guarded, read-derived add per
   planned (produto, conta), bound by the census to the core's
   `adicionarContaSeViva` and its channel's survivor read. It carries the abort
-  contract both runbooks describe (settle, log in plan order, `ABORTADO …`,
-  rethrow), so a third census reuses it rather than copying it
+  contract the three runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so each census reuses it rather than copying it
   ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
-  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md),
+  [`amazon-integracoes-com-produto.README.md`](amazon-integracoes-com-produto.README.md)).
 
 **Size the width for the RATE it gives, not by habit.** Throughput is Little's
 law — writes in flight ÷ round trip — so at ≈0.3 s, 16 in flight is ≈50
@@ -183,14 +186,15 @@ precondition, a document deleted under the walk). A completed walk ends with
 **Who uses it (2026-12).** The in-window passes that walk a whole collection
 with one write per document, formerly 16 per page unless the row says otherwise:
 
-| pass                                                               | measured before (16/page)    | expected at 96              |
-| ------------------------------------------------------------------ | ---------------------------- | --------------------------- |
-| `pedido-itens-chaves` (#2303)                                      | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
-| `drop-embeddings`                                                  | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
-| `cliente-ultima-modificacao`                                       | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
-| `conversa-cliente-outer-ref`                                       | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
-| `nfe-totais` (was 400-op batches)                                  | not measured                 | ≈ 9–27 min (the reads bind) |
-| `produto-ultima-modificacao`, `telefone-e164`, `outer-ref-formato` | not measured                 | `max(T_dry, W × L / 96)`    |
+| pass                                                      | measured before (16/page)    | expected at 96              |
+| --------------------------------------------------------- | ---------------------------- | --------------------------- |
+| `pedido-itens-chaves` (#2303)                             | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
+| `drop-embeddings`                                         | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
+| `cliente-ultima-modificacao`                              | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
+| `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
+| `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
+| `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |
+| `outer-ref-formato` (4 targets at once, 160 wide, ≤450/s) | 40 min 25 s (0 writes)       | 3 min 05 s (measured)       |
 
 Each runbook carries its formula: from a run at the old shape,
 `L = 16 × (T_old − T_dry) / W`, and the new time is `max(T_dry, W × L / escritas)`

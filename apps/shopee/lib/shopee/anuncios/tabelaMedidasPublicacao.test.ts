@@ -25,7 +25,7 @@ const CATEGORIA = 400055;
 const MODELO = 700024641;
 
 const FOTO_1: Foto = {
-  arquivoOuterRef: 'arquivos/tab-1_aaa',
+  arquivoOuterRef: 'documents/arquivos/tab-1_aaa',
   arquivo200pxOuterRef: null,
   arquivo400pxOuterRef: null,
   arquivoJpegOuterRef: null,

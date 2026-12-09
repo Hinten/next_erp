@@ -355,7 +355,7 @@ export async function seedMedidaComMarketplace(prefix: string): Promise<{
       codigo: 'MKT-001',
       descricao: null,
       fotosArquivosIds: [photoId],
-      fotos: [{ arquivoOuterRef: `arquivos/${photoId}` }],
+      fotos: [{ arquivoOuterRef: `documents/arquivos/${photoId}` }],
       tabelasDeMedidasMercadoLivre: mercadoLivre,
       tabelasMedidasShopee: shopee,
       dataCadastro: Date.now(),
@@ -5719,7 +5719,7 @@ export async function seedPedidoAnexosFixtures(prefix: string): Promise<{
   batch.set(
     db().collection('produtos').doc(parentProdutoId),
     produtoBody(parentProdutoId, skuParent, {
-      anexos: [{ arquivoOuterRef: `arquivos/${arquivoId}` }],
+      anexos: [{ arquivoOuterRef: `documents/arquivos/${arquivoId}` }],
     }),
   );
   batch.set(
