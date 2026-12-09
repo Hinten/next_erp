@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { categoriaLi, marcaLi } from './catalogoLi';
 import type { DocData } from './fakeDb';
 import {
   criarLojaAnuncioLi,
@@ -171,6 +172,37 @@ describe('the store with no switch', () => {
     expect((await apagar(m)).status).toBe(404);
   });
 
+  it('a new main photo becomes the main photo of the detail; one that is not main does not', async () => {
+    const m = montar({ proximoId: 910 });
+    await postarFoto(m);
+    expect((await m.ler(PAI)).imagem_principal).toMatchObject({ id: 910, principal: true });
+    await m.pedir('POST', '/v1/produto_imagem', { ...CORPO_FOTO, principal: false });
+    expect((await m.ler(PAI)).imagem_principal).toMatchObject({ id: 910 });
+  });
+
+  it('a photo for a product the store does not have is a 404, and nothing is kept', async () => {
+    const m = montar();
+    const corpo = { ...CORPO_FOTO, produto: '/api/v1/produto/999' };
+    expect((await m.pedir('POST', '/v1/produto_imagem', corpo)).status).toBe(404);
+    expect(m.plataforma.estado.produtos.has(999)).toBe(false);
+  });
+
+  it('a new product has a stock row the stock routes answer for; an unknown id has none', async () => {
+    const m = montar({ proximoId: 600 });
+    await criar(m);
+    expect((await m.pedir('GET', '/v1/produto_estoque/600')).status).toBe(200);
+    expect((await m.pedir('GET', '/v1/produto_estoque/601')).status).toBe(404);
+  });
+
+  it('a SKU search with more rows than its page names the next one; one that fits does not', async () => {
+    const m = montar({}, [detalhePaiDaLojaLi(512, [], { sku: 'SKU-A-1', removido: true })]);
+    const cheia = await corpoDe(await m.pedir('GET', '/v1/produto/?sku=SKU-A-1&limit=1'));
+    expect(cheia.meta).toMatchObject({ total_count: 2, next: expect.stringContaining('offset=1') });
+    expect(cheia.objects).toHaveLength(1);
+    const cabe = await corpoDe(await m.pedir('GET', '/v1/produto/?sku=SKU-A-1&limit=2'));
+    expect(cabe.meta).toMatchObject({ total_count: 2, next: null });
+  });
+
   it('lists categories and brands, and counts what was sent', async () => {
     const m = montar();
     for (const recurso of ['categoria', 'marca']) {
@@ -323,6 +355,19 @@ describe('the behaviour switches', () => {
     await postarFoto(m);
     const vistas = [await m.ler(PAI), await m.ler(PAI), await m.ler(PAI)];
     expect(vistas.map((d) => idsDasFotos(d).length)).toEqual(esperado);
+  });
+
+  it('categorias: the list it is given, paged by offset', async () => {
+    const m = montar({ categorias: [categoriaLi(7), categoriaLi(8), categoriaLi(9)] });
+    const pagina = await corpoDe(await m.pedir('GET', '/v1/categoria/?limit=2&offset=2'));
+    expect(pagina).toMatchObject({ meta: { total_count: 3 } });
+    expect((pagina.objects as DocData[]).map((c) => c.id)).toEqual([9]);
+  });
+
+  it('marcas: the list it is given, paged by offset', async () => {
+    const m = montar({ marcas: [marcaLi(4), marcaLi(5)] });
+    const pagina = await corpoDe(await m.pedir('GET', '/v1/marca/?limit=1&offset=1'));
+    expect((pagina.objects as DocData[]).map((c) => c.id)).toEqual([5]);
   });
 
   it('maxImagensNoDetalhe: the list is cut, the store still holds them all', async () => {

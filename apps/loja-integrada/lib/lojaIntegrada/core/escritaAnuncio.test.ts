@@ -67,6 +67,7 @@ import {
   lerBaseAnuncioLi,
   lerBaseCriacaoLi,
   lerCorpoDeVoltaLi,
+  lerHistoricoSituacaoParaConferenciaLi,
 } from './escrita';
 import { LiCredencialTrocadaError } from './erros';
 import { RITMO_ESCRITA_LI_MS } from './ritmo';
@@ -310,6 +311,14 @@ describe('the kinds', () => {
       expect(m.doEvento('escrita')).toMatchObject([{ recurso, tipo, resultado: 'aplicada' }]);
     },
   );
+
+  it("an edit's line says how its echo read", async () => {
+    const m = await montar();
+    await lerEEscrever(m, 'produto-corpo');
+    expect(m.doEvento('escrita')).toMatchObject([
+      { tipo: 'produto-corpo', resultado: 'aplicada', leituraEco: 'ok' },
+    ]);
+  });
 });
 
 describe.each(TIPOS)('%s takes only its own base', (tipo) => {
@@ -370,6 +379,55 @@ it.each(['produto-corpo', 'imagem-criar', 'imagem-apagar'] as const)(
   },
 );
 
+/** The main product's id, under another conta. */
+const OUTRA_CONTA: AlvoLi = { ...PAI, contaId: 'conta-2' };
+
+it.each(['produto-corpo', 'imagem-criar', 'imagem-apagar'] as const)(
+  '%s: a target of another conta is a TypeError, nothing sent; the same base still serves',
+  async (tipo) => {
+    const m = await montar();
+    const base = await lerPara(m, tipo);
+    const escrever = {
+      'produto-corpo': () =>
+        escreverCorpoProdutoLi(
+          m.motor,
+          {
+            familia: FAMILIA,
+            alvo: OUTRA_CONTA,
+            produto: edicaoDoPaiLi({ nome: 'Outro nome' }),
+            mudaAtivo: false,
+          },
+          base as BaseProdutoAnuncioLi<'produto-completo'>,
+          m.reservar,
+        ),
+      'imagem-criar': () =>
+        escreverImagemNovaLi(
+          m.motor,
+          {
+            familia: FAMILIA,
+            alvo: OUTRA_CONTA,
+            arquivoId: 'arq-1',
+            imagem: { ...IMAGEM, posicao: 1 },
+          },
+          base as BaseProdutoAnuncioLi<'produto-imagens'>,
+          m.reservar,
+        ),
+      'imagem-apagar': () =>
+        escreverImagemApagadaLi(
+          m.motor,
+          { familia: FAMILIA, alvo: OUTRA_CONTA, imagemId: FOTO_ID },
+          base as BaseProdutoAnuncioLi<'produto-imagens'>,
+          m.reservar,
+        ),
+    }[tipo];
+    await expect(escrever()).rejects.toThrow(
+      new TypeError('escrita: o alvo é de outra conta que a do contexto'),
+    );
+    nadaSaiu(m);
+    expect((await ESCRITAS[tipo](m, base)).kind).toBe('enviado');
+  },
+);
+
 describe('the family decides, not the store product', () => {
   it.each([
     ['outside the list', `${ID}:erp:outra`, 'fora-do-canario'],
@@ -427,6 +485,17 @@ describe('the deciding reads', () => {
     });
     expect(imagens).toEqual({ id: 500, imagens: fotos });
   });
+
+  it.each(['produto-completo', 'produto-imagens'] as const)(
+    "a %s read of another conta's product is refused before any wait",
+    async (leitura) => {
+      const m = await montar();
+      await expect(lerBaseAnuncioLi(m.motor, OUTRA_CONTA, leitura)).rejects.toThrow(
+        new TypeError('escrita: o alvo é de outra conta que a do contexto'),
+      );
+      expect(m.tempo).toEqual([]);
+    },
+  );
 });
 
 /* -------------------------------------------------------------------------- */
@@ -586,6 +655,19 @@ describe('the fences of an edit', () => {
     expect(m.p.estado.produtos.get(500)?.ativo).toBe(false);
   });
 
+  it('a detail that names another product is refused, nothing sent; a fresh read sends', async () => {
+    const m = await montar();
+    m.p.fila.push(
+      naProxima(DETALHE_PAI, 'GET', () =>
+        respostaJson(200, { ...paiNaLojaLi({ imagens: [FOTO] }), id: 999 }),
+      ),
+    );
+    const base = await LEITORES['produto-completo'](m);
+    await expect(ESCRITAS['produto-corpo'](m, base)).rejects.toThrow('(id outro-valor)');
+    nadaSaiu(m);
+    expect((await lerEEscrever(m, 'produto-corpo')).kind).toBe('enviado');
+  });
+
   it('a variation is edited through its own detail', async () => {
     const m = await montar();
     const base = lida(await lerBaseAnuncioLi(m.motor, FILHO, 'produto-completo'));
@@ -609,11 +691,16 @@ describe('the fences of a photo', () => {
   const semFotos = new TypeError('escrita: a leitura não mostra as fotos deste produto');
 
   it.each(['imagem-criar', 'imagem-apagar'] as const)(
-    '%s: an unreadable photo list, or the detail of another product, writes nothing',
+    '%s: an unreadable or null photo list, or the detail of another product, writes nothing',
     async (tipo) => {
       const m = await montar();
       const detalhe = paiNaLojaLi({ imagens: [FOTO] });
-      for (const over of [{ imagens: [{ posicao: 0 }] }, { imagens: undefined }, { id: 999 }]) {
+      for (const over of [
+        { imagens: [{ posicao: 0 }] },
+        { imagens: undefined },
+        { imagens: null },
+        { id: 999 },
+      ]) {
         m.p.fila.push(
           naProxima(DETALHE_PAI, 'GET', () => respostaJson(200, { ...detalhe, ...over })),
         );
@@ -696,6 +783,41 @@ describe('no restore line, no write', () => {
     const m = await montar({ pai: { imagens: ['fotos/a.jpg'] } });
     expect(await lerEEscrever(m, 'produto-corpo')).toEqual({ kind: 'sem-restauracao' });
     nadaSaiu(m);
+  });
+
+  it.each(['produto-criar', 'imagem-criar', 'imagem-apagar'] as const)(
+    '%s: a read whose line cannot be written blocks it too',
+    async (tipo) => {
+      const m = await montar({
+        // A photo path the line cannot carry; the photo list still reads.
+        pai: { imagens: [{ ...FOTO, caminho: {} }] },
+        // A search row too large for the line; its SKU is not the one asked for.
+        outros: [paiNaLojaLi({ id: 600, sku: `SKU-B${'x'.repeat(210_000)}` })],
+        loja: { buscaSku: { sempre: 'prefixo' } },
+      });
+      expect(await lerEEscrever(m, tipo)).toEqual({ kind: 'sem-restauracao' });
+      expect(m.doEvento('restauracao')).toEqual([]);
+      nadaSaiu(m);
+    },
+  );
+
+  it('a dry run still shows its diff, outside the list too; `on` writes nothing', async () => {
+    const pai = { imagens: ['fotos/a.jpg'] };
+    const seco = await montar({ modo: MODO_LI.dryRun, pai });
+    expect(await lerEEscrever(seco, 'produto-corpo')).toEqual({
+      kind: 'nao-enviado',
+      motivo: 'valvula',
+    });
+    expect(seco.doEvento('diff')).toMatchObject([{ tipo: 'produto-corpo', mudou: true }]);
+    const fora = await montar({ canario: `${ID}:erp:outra`, pai });
+    expect(await lerEEscrever(fora, 'produto-corpo')).toEqual({
+      kind: 'nao-enviado',
+      motivo: 'fora-do-canario',
+    });
+    expect(fora.doEvento('diff')).toHaveLength(1);
+    const ligado = await montar({ pai });
+    expect(await lerEEscrever(ligado, 'produto-corpo')).toEqual({ kind: 'sem-restauracao' });
+    nadaSaiu(ligado);
   });
 });
 
@@ -791,6 +913,12 @@ describe('the read-back of an edit', () => {
     await lerEEscrever(m, 'produto-corpo');
     await expect(lerCorpoDeVoltaLi(m.motor, FILHO)).rejects.toThrow(TypeError);
     m.tempo.length = 0;
+    await expect(lerCorpoDeVoltaLi(m.motor, OUTRA_CONTA)).rejects.toThrow(
+      new TypeError('escrita: o alvo não é o da escrita que chegou nesta execução'),
+    );
+    await expect(lerHistoricoSituacaoParaConferenciaLi(m.motor, PAI)).rejects.toThrow(
+      'só segue uma escrita de pedido',
+    );
     const volta = await lerCorpoDeVoltaLi(m.motor, PAI);
     expect(volta).toMatchObject({ verificado: true, status: 200, detalhe: { nome: 'Outro nome' } });
     expect(m.tempo).toEqual([ESPERA, ESPERA, `GET ${DETALHE_PAI}`]);
@@ -869,6 +997,46 @@ describe('the read-back of an edit', () => {
       { escrito: '{"descricao":"<p>texto</p>"}', lido: '{"descricao":null}' },
     ]);
   });
+
+  it('a deriva line masks and cuts both sides, and names only the fields that differ', async () => {
+    const m = await montar();
+    const base = lida(await lerBaseAnuncioLi(m.motor, PAI, 'produto-completo'));
+    const escrito = `<img src="https://x.invalid/a?token=SEGREDO-7">${'e'.repeat(30_000)}`;
+    const lidoHtml = `<img src="https://x.invalid/a?token=SEGREDO-8">${'l'.repeat(30_000)}`;
+    const produto = edicaoDoPaiLi({ nome: 'Outro nome', peso: 0.9, descricaoCompleta: escrito });
+    // The read-back does not say the name: unknown, never on the line.
+    const { nome: _nome, ...semNome } = base.detalhe;
+    const detalhe = { ...semNome, descricao_completa: lidoHtml } as typeof base.detalhe;
+    const r = conferirCorpoLi(m.motor, PAI, produto, detalhe);
+    expect([...r.diferentes].sort()).toEqual([CAMPO_PRODUTO_LI.descricao, CAMPO_PRODUTO_LI.peso]);
+    expect(r.desconhecidos).toEqual([CAMPO_PRODUTO_LI.nome]);
+    const [linha, ...mais] = m.doEvento('deriva');
+    expect(mais).toEqual([]);
+    const lados = [linha?.escrito, linha?.lido].map(
+      (t) => JSON.parse(String(t)) as Record<string, string>,
+    );
+    for (const [lado, letra] of [
+      [lados[0], 'e'],
+      [lados[1], 'l'],
+    ] as const) {
+      expect(Object.keys(lado ?? {}).sort()).toEqual(['descricao', 'peso']);
+      expect(lado?.descricao).toMatch(
+        new RegExp(`^<img src="https://x\\.invalid/a\\?token=<redacted>">${letra}+<cortado:\\d+>$`),
+      );
+    }
+    expect(JSON.stringify(linha)).not.toMatch(/SEGREDO-[78]/);
+  });
+
+  it("the read-back's call line is labelled as one", async () => {
+    const m = await montar();
+    await lerEEscrever(m, 'produto-corpo');
+    await lerCorpoDeVoltaLi(m.motor, PAI);
+    const operacoes = m.linhas
+      .filter((l) => l.campos.caminho === DETALHE_PAI)
+      .map((l) => l.campos.operacao)
+      .filter((op) => op !== undefined);
+    expect(operacoes).toEqual(['lerAnuncioParaEscrita', 'lerAnuncioDeVolta']);
+  });
 });
 
 describe('the dry run', () => {
@@ -922,6 +1090,19 @@ describe('the dry run', () => {
       depois: { nome: 'Outro nome' },
       mudou: true,
     });
+  });
+
+  it("an edit's store side is masked and cut like its body", async () => {
+    const html = `<img src="https://x.invalid/a?token=SEGREDO-6">${'a'.repeat(30_000)}`;
+    const m = await montar({ modo: MODO_LI.dryRun, pai: { descricao_completa: html } });
+    const base = lida(await lerBaseAnuncioLi(m.motor, PAI, 'produto-completo'));
+    const produto = edicaoDoPaiLi({ descricaoCompleta: '<p>curto</p>' });
+    const o = { familia: FAMILIA, alvo: PAI, produto, mudaAtivo: false };
+    const linha = await diff(m, () => escreverCorpoProdutoLi(m.motor, o, base, m.reservar));
+    const { descricao: texto } = linha.antes as { descricao: string };
+    expect(texto).toMatch(/^<img src="https:\/\/x\.invalid\/a\?token=<redacted>">a+<cortado:\d+>$/);
+    expect(texto.endsWith(`<cortado:${String(html.length)}>`)).toBe(true);
+    expect(JSON.stringify(linha.antes)).not.toContain('SEGREDO-6');
   });
 
   it('an edit that repeats the store says so', async () => {
@@ -1051,13 +1232,20 @@ describe.each(POSTS)('%s: one POST per run, whatever the answer', (tipo) => {
     expect(await aceitaOutra(m, tipo)).toBe(false);
   });
 
-  it.each<Passo>(['202-sem-id', 'sem-id', 'corpo-cortado'])(
-    '%s: it may exist, and the line warns with no id',
-    async (passo) => {
+  it.each<[Passo, string]>([
+    ['202-sem-id', 'formato'],
+    ['sem-id', 'formato'],
+    ['corpo-cortado', 'falhou'],
+  ])(
+    '%s: it may exist, and the line warns with no id and says how the answer read',
+    async (passo, leituraEco) => {
       const { m, resultado } = await escreverCom(tipo, passo);
       expect(resultado).toMatchObject({ kind: 'enviado', resposta: { criacao: 'incerta' } });
       const linha = m.linhas.find((l) => l.campos.evento === 'escrita');
-      expect(linha).toMatchObject({ severidade: 'WARNING', campos: { resultado: 'incerta' } });
+      expect(linha).toMatchObject({
+        severidade: 'WARNING',
+        campos: { resultado: 'incerta', leituraEco },
+      });
       expect(linha?.campos).not.toHaveProperty('idCriado');
       expect(await aceitaOutra(m, tipo)).toBe(false);
     },
@@ -1066,7 +1254,7 @@ describe.each(POSTS)('%s: one POST per run, whatever the answer', (tipo) => {
   it.each<[string, FalhaDeCriacaoLi, Passo]>([
     ...comClasse('recusada', respondido(400, 404, 405, 413, 415, 422)),
     ...comClasse('credencial', respondido(401, 403)),
-    ...comClasse('incerta', respondido(302, 304, 402, 409, 410, 429, 500, 503)),
+    ...comClasse('incerta', respondido(302, 304, 402, 408, 409, 410, 429, 500, 503)),
     ...comClasse('incerta', SEM_RESPOSTA),
   ])('%s: %s, closed', async (_nome, classe, passo) => {
     const { m, resultado } = await escreverCom(tipo, passo);
@@ -1179,7 +1367,9 @@ describe('the photo URL reaches the store and nothing else', () => {
     ...SEM_RESPOSTA,
   ])('%s', async (_nome, passo) => {
     const { m, resultado } = await escreverCom('imagem-criar', passo);
-    expect(m.escritas()).toMatchObject([{ corpo: { imagem_url: URL_DA_FOTO } }]);
+    expect(m.escritas()).toMatchObject([
+      { corpo: { imagem_url: URL_DA_FOTO, produto: '/api/v1/produto/500', posicao: 1 } },
+    ]);
     const visto = [
       JSON.stringify(m.linhas),
       JSON.stringify(m.p.requisicoes.map((r) => r.caminho)),

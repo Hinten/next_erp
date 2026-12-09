@@ -449,6 +449,29 @@ describe('the `anuncio` list: `<conta>:erp:<ERP id of the main product>`', () =>
     });
   });
 
+  it.each([
+    ['a conta of 129 characters', 'c'.repeat(129)],
+    ['a dot in the conta', 'C.1'],
+  ])('%s: no key, a dry run even under `*`, and malformed in the list', (_caso, contaId) => {
+    expect(chaveDaFamiliaLi({ contaId, familia: 'x' })).toBeNull();
+    expect(decidirFamiliaLi(anuncio('on', '*'), { contaId, familia: 'x' })).toEqual({
+      modo: 'dry-run',
+      motivo: 'alvo-invalido',
+    });
+    expect(anuncio('on', `C9:erp:ok,${contaId}:erp:x`).canario).toMatchObject({
+      malformadas: [2],
+    });
+  });
+
+  it('near-miss: a conta of 128 characters and the conta characters that ARE well formed', () => {
+    for (const contaId of ['c'.repeat(128), 'c_1-A']) {
+      expect(chaveDaFamiliaLi({ contaId, familia: 'x' })).toBe(`${contaId}:erp:x`);
+      const v = anuncio('on', `${contaId}:erp:x`);
+      expect(v.canario).toMatchObject({ malformadas: [] });
+      expect(decidirFamiliaLi(v, { contaId, familia: 'x' }).modo).toBe('on');
+    }
+  });
+
   it('the canonical key, and a valve of another flow is a programming error', () => {
     expect(chaveDaFamiliaLi(FAMILIA)).toBe('C1:erp:x');
     expect(() => decidirFamiliaLi(estoque('on', '*'), FAMILIA)).toThrow(TypeError);
