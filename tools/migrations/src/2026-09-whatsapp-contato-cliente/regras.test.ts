@@ -42,6 +42,16 @@ const after = (result: ReturnType<typeof plan>, path: string) =>
   result.writes.find((w) => w.path === path)?.after;
 const SAME = `chat/a/mensagem/${providerMessageId('conta', 'wa.same')}`;
 /** The same wamid stored once in each of two conversas of one cliente. */
+/** Two copies given whole, so a test can leave a field out (absent, not undefined). */
+const pairOf = (first: Raw, second: Raw) =>
+  plan([
+    doc('chat/a', conversa()),
+    doc('chat/z', conversa()),
+    doc('chat/a/mensagem/1', { mid: 'wa.same', ...first }),
+    doc('chat/z/mensagem/2', { mid: 'wa.same', ...second }),
+  ]);
+const omit = (data: Raw, key: string): Raw =>
+  Object.fromEntries(Object.entries(data).filter(([k]) => k !== key));
 const twice = (first: Raw, second: Raw, decisions?: MigrationDecisions) =>
   plan(
     [
@@ -183,6 +193,37 @@ describe('rule 3: same mid, different content', () => {
   });
   it('with no clock and nothing to lose, keeps the first copy by path', () => {
     expect(after(twice({ conteudo: 'a' }, { conteudo: 'b' }), SAME)?.conteudo).toBe('a');
+  });
+  it('an absent body field is a difference even when nothing else differs', () => {
+    // Same clocks, one text-only copy and one attachment-only copy: never mixed.
+    const mixed = pairOf(
+      mensagem({ conteudo: 'só texto' }),
+      omit(mensagem({ image: { image: 'a/1' } }), 'conteudo'),
+    );
+    expect(mixed.conflicts).toEqual([
+      { path: SAME, reason: expect.stringContaining('só tem texto') },
+    ]);
+    expect(after(mixed, SAME)).not.toMatchObject({ conteudo: 'só texto', image: { image: 'a/1' } });
+    // Only the provider clock differs: the newer copy wins whole, attachment or not.
+    const newer = twice(
+      { image: { image: 'a/1' }, lastExternalUpdateDateTime: T + 1 },
+      { lastExternalUpdateDateTime: T + 2 },
+    );
+    expect(newer.conflicts).toEqual([]);
+    expect(after(newer, SAME)).not.toHaveProperty('image');
+    expect(newer.rules.map((r) => r.detail)).toEqual(['chat/z/mensagem/2']);
+  });
+  it('fields outside the body still combine when only one copy has them', () => {
+    const result = twice({ referral: { source: 'ad' } }, {});
+    expect(result.conflicts).toEqual([]);
+    expect(result.rules).toEqual([]);
+    expect(after(result, SAME)).toMatchObject({ referral: { source: 'ad' }, conteudo: 'oi' });
+  });
+  it('on a full tie, prefers the copy with more body fields over the first path', () => {
+    const result = pairOf(omit(mensagem(), 'tipo'), mensagem());
+    expect(result.conflicts).toEqual([]);
+    expect(after(result, SAME)).toMatchObject({ tipo: 'c', conteudo: 'oi' });
+    expect(result.rules.map((r) => r.detail)).toEqual(['chat/z/mensagem/2']);
   });
   it('still blocks when either choice would lose something', () => {
     const result = twice(

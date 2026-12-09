@@ -71,12 +71,16 @@ contagem por regra em `rules`, inclusive as que deram zero.
 - **Regra 1.** `erro` é terminal: o envio e a varredura do app novo só pegam `salva`
   e `enviando`, e um status da Meta precisa do `mid`.
 - **Regra 2** nunca decide mensagem com conteúdo diferente. Texto ou anexo presente
-  numa cópia e ausente na outra conta como conteúdo diferente e cai na regra 3.
+  numa cópia e ausente na outra conta como conteúdo diferente e cai na regra 3, mesmo
+  quando as datas são iguais: uma cópia só com texto e outra só com anexo nunca se
+  juntam numa só.
 - **Regra 3.** Relógios, em ordem: `timestamp`, `data_cadastro`,
   `lastExternalUpdateDateTime`. A mais nova vence mesmo se tiver menos conteúdo. Com
   todos empatados, uma cópia sem o anexo (ou o texto) que a outra tem não vence;
   depois, o menor caminho. Se uma só tem texto e a outra só anexo, continua conflito.
-  **Contagem acima de 4: olhar as linhas `rule` antes de aplicar.**
+  Empate entre cópias completas: a que tem mais campos de conteúdo.
+  **Contagem acima de 4: olhar as linhas `rule` antes de aplicar.** A contagem de 4
+  foi feita antes de um campo ausente numa cópia contar como diferença.
 - **Regra 4.** Relógios: `ultima_modificacao`, `ultimaModificacaoIntegracao`,
   `data_cadastro`. Empate total: a conversa canônica. Nenhuma data: conflito.
 - **Regra 5.** O campo guarda quando o contato recebeu a última resposta automática

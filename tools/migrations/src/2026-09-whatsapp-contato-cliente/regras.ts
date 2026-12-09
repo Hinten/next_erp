@@ -156,6 +156,8 @@ export const DELIVERY_FIELDS: ReadonlySet<string> = new Set([
 const bodyDiffers = (copies: readonly Doc[]): boolean =>
   BODY.some((key) => new Set(copies.map((c) => stableJson(c.data[key] ?? null))).size > 1);
 
+const bodyFields = ({ data }: Doc): number =>
+  BODY.filter((key) => data[key] !== undefined && data[key] !== null).length;
 const hasAttachment = ({ data }: Doc): boolean =>
   ATTACHMENT.some((key) => data[key] !== undefined && data[key] !== null && data[key] !== '');
 const hasText = ({ data }: Doc): boolean =>
@@ -176,9 +178,11 @@ export type CopiesVerdict =
  *
  * - Same body, different dates or `midGroup`: one message with the earliest
  *   dates, and the `midGroup` of the earliest copy that has one.
- * - Different body: ONE whole copy, the newest; never a mix of two. When no
- *   clock tells them apart, a copy without an attachment (or text) that another
- *   copy has cannot win, and if every copy lacks something the conflict stays.
+ * - Different body: ONE whole copy, the newest; never a mix of two. A body field
+ *   one copy has and another lacks is a difference too, even when nothing else
+ *   differs. When no clock tells them apart, a copy without an attachment (or
+ *   text) that another copy has cannot win, and if every copy lacks something the
+ *   conflict stays; among the rest, the one with the most body fields, then path.
  *
  * The result is the copies made to agree, for the caller's usual merge: that
  * keeps the delivery metadata and its own conflicts exactly as they were.
@@ -186,9 +190,13 @@ export type CopiesVerdict =
 export function resolveCopies(copies: readonly Doc[]): CopiesVerdict {
   const keys = new Set(copies.flatMap((c) => Object.keys(c.data)));
   const diverging = [...keys].filter((k) => !DELIVERY_FIELDS.has(k) && diverges(copies, k));
-  if (!diverging.length || diverging.some((k) => !RESOLVABLE.has(k))) return { kind: 'merge' };
+  if (diverging.some((k) => !RESOLVABLE.has(k))) return { kind: 'merge' };
+  // `diverging` skips absent values; the body must not: merging a text-only copy
+  // with an attachment-only one would mix two messages.
+  const bodyDiffer = bodyDiffers(copies);
+  if (!diverging.length && !bodyDiffer) return { kind: 'merge' };
 
-  if (!bodyDiffers(copies)) {
+  if (!bodyDiffer) {
     const agreed: Raw = {};
     for (const key of DATES) {
       if (!diverging.includes(key)) continue;
@@ -215,7 +223,13 @@ export function resolveCopies(copies: readonly Doc[]): CopiesVerdict {
   const complete = tied.filter(
     (c) => (hasAttachment(c) || !tied.some(hasAttachment)) && (hasText(c) || !tied.some(hasText)),
   );
-  const winner = tied.length === 1 ? tied[0] : complete[0];
+  const winner =
+    tied.length === 1
+      ? tied[0]
+      : complete.reduce<Doc | undefined>(
+          (best, c) => (!best || bodyFields(c) > bodyFields(best) ? c : best),
+          undefined,
+        );
   if (!winner)
     return {
       kind: 'conflict',
