@@ -1969,6 +1969,16 @@ export * from './precoErpLojaIntegrada';
 // backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './precoManualLojaIntegrada';
 
+// What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
+// URL slug; the description with the size chart; the photo list, its record and its decision; and one
+// canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and
+// the web card. Not a collection, so no `registry.ts` entry; star exports for the
+// fold-inventory's raw-text reason above.
+export * from './medidasLojaIntegrada';
+export * from './descricaoLojaIntegrada';
+export * from './fotosLojaIntegrada';
+export * from './comparacaoProdutoLojaIntegrada';
+
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
 // and maps it to a button — one vocabulary, never a second copy (#1369). Also the
