@@ -168,9 +168,12 @@
  *    `POST` reopens the run only when no request went out. One that did keeps
  *    it closed whatever the answer, a 400 and a 409 included, and
  *    {@link classificarFalhaDeCriacaoLi} says what its throw means.
- *  - **No value is erased.** An edit whose body would change what it must
- *    repeat, or leave empty what the store holds, is refused
- *    (`core/corpoAnuncioLi.ts`).
+ *  - **An edit never empties a field it compares.** A body that would change
+ *    what it must repeat, or leave empty what the store holds, is refused
+ *    (`core/corpoAnuncioLi.ts`). One exception: a variation's `categorias`,
+ *    always sent as `null`.
+ *  - **The canary key is not the target.** Nothing here ties `alvo`, or a new
+ *    variation's `paiId`, to `familia`: that is the caller's.
  *  - **A photo's URL carries a token.** No line and no message holds it.
  *
  * ⚠️ This module must never name the Admin SDK's multi-document read-and-write
@@ -1307,7 +1310,8 @@ async function enviarUmaVez<R>(
   }
   // The deadline again, inside the write client's credential re-read — after
   // it, before the request — for THIS write only. Armed after the hook, or a
-  // read the hook makes would take it. Past it, the request goes out.
+  // read the hook makes would take it. `liberado`: the check passed; after it,
+  // only the package's own `LiConfigError` still means nothing was sent.
   const pedido = { liberado: false };
   e.contexto.verificacaoDaEscrita.armar(() => {
     verificarPrazoDaEscrita(e);
@@ -1760,8 +1764,8 @@ export type TipoAnuncioLi = 'produto-criar' | 'produto-corpo' | 'imagem-criar' |
  * two read the same detail, `GET /v1/produto/{id}/`, and differ in their restore line (the whole
  * product, or its photos alone).
  */
+type LeituraAnuncioLi = 'busca-sku' | LeituraDoDetalheLi;
 export type LeituraDoDetalheLi = 'produto-completo' | 'produto-imagens';
-export type LeituraAnuncioLi = 'busca-sku' | LeituraDoDetalheLi;
 
 /** One row per listing kind. A `POST` is never sent twice in a run (module header). */
 export const ESCRITA_ANUNCIO_LI = {
@@ -2244,7 +2248,8 @@ export async function lerCorpoDeVoltaLi(
 /**
  * An edit's body against a verified read-back, field by field. A field the read-back does not say is
  * in `desconhecidos`, never in `diferentes`. One WARNING `deriva` line when a field other than the
- * description differs: a store may keep its own version of an HTML text.
+ * description differs, or the description came back empty: a store may keep its own version of an
+ * HTML text, never none.
  */
 export function conferirCorpoLi(
   motor: MotorEscritaLi,
@@ -2257,7 +2262,7 @@ export function conferirCorpoLi(
   const lido = valoresDoProdutoLi(detalhe);
   const campos = camposDiferentesLi(corpo, lido);
   const diferentes = campos.filter((campo) => lido[campo] !== undefined);
-  if (diferentes.some((campo) => campo !== CAMPO_PRODUTO_LI.descricao)) {
+  if (diferentes.some((campo) => campo !== CAMPO_PRODUTO_LI.descricao || lido[campo] === null)) {
     registrarDerivaLi(
       {
         recurso: alvo.recurso,

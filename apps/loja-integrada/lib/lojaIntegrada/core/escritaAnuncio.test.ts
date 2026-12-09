@@ -36,6 +36,7 @@ import {
   edicaoDoPaiLi,
   filhoNaLojaLi,
   filhoNovoLi,
+  gravarProdutoApagandoLi,
   gravarProdutoReescrevendoHtmlLi,
   paiNaLojaLi,
   paiNovoLi,
@@ -858,6 +859,15 @@ describe('the read-back of an edit', () => {
     const { m, r } = await escreverELer({ loja: { gravacaoProduto } });
     expect(r).toEqual({ diferentes: [CAMPO_PRODUTO_LI.descricao], desconhecidos: [] });
     expect(m.doEvento('deriva')).toEqual([]);
+  });
+
+  it('a description the store emptied writes one line', async () => {
+    const gravacaoProduto = gravarProdutoApagandoLi(['descricao_completa']);
+    const { m, r } = await escreverELer({ loja: { gravacaoProduto } });
+    expect(r).toEqual({ diferentes: [CAMPO_PRODUTO_LI.descricao], desconhecidos: [] });
+    expect(m.doEvento('deriva')).toMatchObject([
+      { escrito: '{"descricao":"<p>texto</p>"}', lido: '{"descricao":null}' },
+    ]);
   });
 });
 
