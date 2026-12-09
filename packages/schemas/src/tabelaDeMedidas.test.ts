@@ -201,7 +201,7 @@ describe('tabelaDeMedidasSchema', () => {
       descricao: null,
       fotos: [buildFotoRefs('tm1', 'h1')],
     });
-    expect(out.fotos?.[0]?.arquivoOuterRef).toBe('arquivos/tm1_h1');
+    expect(out.fotos?.[0]?.arquivoOuterRef).toBe('documents/arquivos/tm1_h1');
   });
 });
 

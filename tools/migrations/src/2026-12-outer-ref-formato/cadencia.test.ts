@@ -37,6 +37,16 @@ describe('Cadencia', () => {
     expect(em.at(-1)).toBeLessThan(2_000);
   });
 
+  it('a batch takes the slots of all its writes, at the rate it is given', async () => {
+    const agenda = new AgendaVirtual();
+    const cadencia = new Cadencia(relogioDe(agenda), () => 1_000);
+    const em: number[] = [];
+    await agenda.conduzir(
+      Promise.all([100, 50, 1].map((n) => cadencia.vez(n).then(() => void em.push(agenda.agora)))),
+    );
+    expect(em).toEqual([0, 100, 150]);
+  });
+
   it('an idle stretch earns no burst afterwards', async () => {
     const agenda = new AgendaVirtual();
     const cadencia = new Cadencia(relogioDe(agenda));

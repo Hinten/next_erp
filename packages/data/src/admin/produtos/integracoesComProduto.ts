@@ -13,10 +13,11 @@
  * doc's conta ref lives. (The two readers each channel passes are pure, so
  * they live in `@delfrance/schemas`, side by side.)
  *
- * ⚠️ TWO exceptions to "stays in the app": Loja Integrada's survivor read,
- * `sobreviventesLi.ts`, and Shopee's, `sobreviventesShopee.ts`, both in this
- * folder. For each a second caller needs the identical read and cannot import
- * an app — a `tools/migrations` anchor census that adds a missing conta through
+ * ⚠️ THREE exceptions to "stays in the app": Loja Integrada's survivor read,
+ * `sobreviventesLi.ts`, Shopee's, `sobreviventesShopee.ts`, and Amazon's
+ * one-produto read, `sobreviventesAmazon.ts`, all in this folder. For each a
+ * second caller needs the identical read and cannot import an app — a
+ * `tools/migrations` anchor census that adds a missing conta through
  * {@link adicionarContaSeViva} — and that add converges only while its survivor
  * folds exactly as the trigger's remove does, so there must be one copy. Each
  * still enters here as the caller-supplied `sobrevivem` closure: the module
@@ -68,11 +69,11 @@
  *   the verdict still comes from the callback's own `tx.get`.
  * - The READ-derived add ({@link adicionarContaSeViva}, #1200 — the monthly ML
  *   link audit that heals a produto whose array lost the conta, and the Loja
- *   Integrada and Shopee anchor censuses in `tools/migrations`) is **tier 1 for
- *   the same reason as the remove**: its evidence is a walk page read earlier,
- *   not an event. ⚠️ `arrayUnion` having no loser does NOT make it tier 0
- *   there: a stale add landing after the link CLOSED is a false positive that
- *   never heals, because the close's own event already ran (and found nothing
+ *   Integrada, Shopee and Amazon anchor censuses in `tools/migrations`) is
+ *   **tier 1 for the same reason as the remove**: its evidence is a walk page
+ *   read earlier, not an event. ⚠️ `arrayUnion` having no loser does NOT make
+ *   it tier 0 there: a stale add landing after the link CLOSED is a false
+ *   positive that never heals, because the close's own event already ran (and found nothing
  *   to remove), {@link planLinkChange}'s fast path ignores every later write to
  *   a closed link, and no caller ever removes. So it re-reads the survivors
  *   inside the transaction exactly as the remove does.
@@ -256,10 +257,10 @@ export async function removerContaSeOrfa(
  * add, the mirror image of {@link removerContaSeOrfa} (#1200).
  *
  * Its callers' evidence is a read, not an event: the monthly ML link audit (or
- * an anchor census in `tools/migrations`, Loja Integrada's or Shopee's) walked the links, saw
- * a live one on a produto whose array lacks the conta, and heals it — possibly
- * minutes after that page was read. A plain
- * {@link adicionarConta} there can lose to a concurrent close: the link closes,
+ * an anchor census in `tools/migrations`: Loja Integrada's, Shopee's or
+ * Amazon's) walked the links, saw a live one that puts a conta on a produto
+ * whose array lacks it, and heals it — possibly minutes after that page was
+ * read. A plain {@link adicionarConta} there can lose to a concurrent close: the link closes,
  * the close's trigger runs the guarded remove and finds nothing to remove (the
  * conta was never listed), and THEN the stale `arrayUnion` lands. That false
  * positive is PERMANENT, not one skipped sweep row: {@link planLinkChange}'s

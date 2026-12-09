@@ -32,6 +32,7 @@ import type { FirebaseStorage } from 'firebase/storage';
 import { arquivoCollection, StorageUploadError, uploadProductVideo } from '@delfrance/storage';
 import {
   ARQUIVOS_COLLECTION,
+  toOuterRef,
   VIDEO_FORMATO,
   idFromRefOrNull,
   type Video,
@@ -165,7 +166,7 @@ export function VideoManager({
           contentType: file.type,
           originalFilename: file.name,
         });
-        const arquivoOuterRef = `${ARQUIVOS_COLLECTION}/${id}`;
+        const arquivoOuterRef = toOuterRef(`${ARQUIVOS_COLLECTION}/${id}`);
         const chave = chaveDeMidia(arquivoOuterRef);
         if (seen.has(chave)) continue; // dedup identical uploads
         seen.add(chave);

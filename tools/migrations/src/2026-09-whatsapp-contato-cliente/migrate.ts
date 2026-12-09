@@ -1,5 +1,4 @@
 import {
-  appendFileSync,
   createReadStream,
   createWriteStream,
   existsSync,
@@ -19,7 +18,9 @@ import {
   type Firestore,
   type Query,
   type QueryDocumentSnapshot,
+  type WriteBatch,
 } from 'firebase-admin/firestore';
+import { Cadencia, relogioReal } from '../2026-12-outer-ref-formato/cadencia';
 import { migrationDb } from '../admin';
 import { isMainModule, MigrationArgError, parseArgs, type MigrationArgs } from '../runner';
 import { decodeFirestore, encodeFirestore } from './codec';
@@ -29,18 +30,22 @@ import {
   verifyPlan,
   type MigrationStore,
   type StoredDocument,
+  type WriteOperation,
 } from './execute';
 import {
   inventoryAndPlan,
   movedPaths,
+  otherSubcollections,
   sortDocuments,
-  unknownSubcollections,
   withProgress,
   type InventoryIo,
   type InventoryResult,
 } from './inventory';
 import { ManifestReader, manifestLines } from './manifest';
+import { RITMO_PADRAO, ritmoEm } from './lotes';
 import { consoleProgress, SILENT, type Progress } from './progress';
+import { countRules, type RuleOptions } from './regras';
+import { Registro } from './registro';
 import {
   fingerprint,
   fingerprintStreamed,
@@ -53,9 +58,9 @@ import {
 } from './transform';
 import {
   camposProjetados,
+  CHAT_GROUPS,
   readChunked,
-  unknownDescendantPaths,
-  unknownMessagePaths,
+  unknownMemberPaths,
   walkTrees,
   type TreeIo,
 } from './walk';
@@ -66,9 +71,22 @@ interface Options extends MigrationArgs {
   verify: boolean;
   finalize: boolean;
   writersStopped: boolean;
-  /** Walk every chat and message for subcollections (slow; rehearsals only). */
+  /** List the subcollections of every document that moves (hours; on a copy). */
+  movedCensus: boolean;
+  /** Walk every chat and message for subcollections (slower still; on a copy). */
   fullCensus: boolean;
+  /** Delete conversas with no cliente, if there are at most this many. */
+  maxSemCliente?: number;
+  /** Ceiling for operations per second (`lotes.ts`). */
+  ritmo?: number;
 }
+
+const inteiro = (arg: string, value: string | undefined, min: number, max: number): number => {
+  const n = value !== undefined && /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!(n >= min && n <= max))
+    throw new MigrationArgError(`${arg} requires an integer from ${min} to ${max}`);
+  return n;
+};
 
 /** Keep package-wide project/credential guards and reject unknown local flags. */
 export function parseWhatsappArgs(argv: string[]): Options {
@@ -78,7 +96,10 @@ export function parseWhatsappArgs(argv: string[]): Options {
   let verify = false;
   let finalize = false;
   let writersStopped = false;
+  let movedCensus = false;
   let fullCensus = false;
+  let maxSemCliente: number | undefined;
+  let ritmo: number | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--manifest' || arg === '--decisions') {
@@ -89,14 +110,18 @@ export function parseWhatsappArgs(argv: string[]): Options {
     } else if (arg === '--verify') verify = true;
     else if (arg === '--finalize') finalize = true;
     else if (arg === '--writers-stopped') writersStopped = true;
+    else if (arg === '--censo-movidos') movedCensus = true;
     else if (arg === '--censo-completo') fullCensus = true;
+    else if (arg === '--excluir-sem-cliente') maxSemCliente = inteiro(arg, argv[++i], 0, 100);
+    else if (arg === '--ritmo') ritmo = inteiro(arg, argv[++i], 50, 5000);
     else shared.push(arg);
   }
   const parsed = parseArgs(shared);
   if (parsed.targets.length)
     throw new MigrationArgError('--target is not supported by this migration');
   // This script does not go through `runMigration`, whose opt-in would refuse it:
-  // its width is fixed (`walk.ts`), so a `--escritas` here would be ignored.
+  // it commits batches at a pace (`lotes.ts`, `--ritmo`), so a `--escritas` here
+  // would be ignored.
   if (parsed.escritas !== undefined)
     throw new MigrationArgError('--escritas is not supported by this migration');
   if ((parsed.apply || verify || finalize) && !manifest)
@@ -115,9 +140,29 @@ export function parseWhatsappArgs(argv: string[]): Options {
     );
   if (parsed.reportOnly && manifest)
     throw new MigrationArgError('--report-only and --manifest are separate operations');
-  if (fullCensus && manifest)
-    throw new MigrationArgError('--censo-completo only applies to the inventory, not a manifest');
-  return { ...parsed, manifest, decisions, verify, finalize, writersStopped, fullCensus };
+  if ((movedCensus || fullCensus) && manifest)
+    throw new MigrationArgError(
+      '--censo-movidos/--censo-completo only apply to the inventory, not a manifest',
+    );
+  if (movedCensus && fullCensus)
+    throw new MigrationArgError('--censo-completo already covers --censo-movidos');
+  if (maxSemCliente !== undefined && manifest)
+    throw new MigrationArgError(
+      '--excluir-sem-cliente belongs in inventory generation, the manifest already decided it',
+    );
+  if (ritmo !== undefined && !parsed.apply) throw new MigrationArgError('--ritmo requires --apply');
+  return {
+    ...parsed,
+    manifest,
+    decisions,
+    verify,
+    finalize,
+    writersStopped,
+    movedCensus,
+    fullCensus,
+    maxSemCliente,
+    ritmo,
+  };
 }
 
 /** A key walk costs ≈400 ms a page at 300 or at 1000 documents (#2322). */
@@ -241,8 +286,8 @@ function firestoreInventoryIo(db: Firestore, progress: Progress): InventoryIo {
   return {
     ...firestoreTreeIo(db),
     roots: () => readRoots(db, [...ROOT_COLLECTIONS, 'chat'], progress),
-    messages: async function* () {
-      for await (const page of keyPages(db.collectionGroup('mensagem'))) yield page.map(toSource);
+    members: async function* (group) {
+      for await (const page of keyPages(db.collectionGroup(group))) yield page.map(toSource);
     },
   };
 }
@@ -253,8 +298,11 @@ export function inventoryPlan(
   projectId: string,
   decisions: MigrationDecisions = {},
   progress: Progress = SILENT,
+  census = false,
+  rules: RuleOptions = {},
 ): Promise<InventoryResult> {
-  return inventoryAndPlan(firestoreInventoryIo(db, progress), projectId, decisions, progress);
+  const io = firestoreInventoryIo(db, progress);
+  return inventoryAndPlan(io, projectId, decisions, progress, census, rules);
 }
 
 /**
@@ -285,63 +333,82 @@ export async function inventory(
   return sortDocuments(out);
 }
 
+const updateTime = (version: unknown): Timestamp => {
+  if (!(version instanceof Timestamp))
+    throw new WhatsappMigrationError('Precondição updateTime ausente');
+  return version;
+};
+
+function addToBatch(db: Firestore, batch: WriteBatch, operation: WriteOperation): void {
+  const ref = db.doc(operation.path);
+  if (operation.kind === 'create') {
+    batch.create(ref, decodeFirestore(operation.data, db) as Raw);
+    return;
+  }
+  const lastUpdateTime = updateTime(operation.version);
+  if (operation.kind === 'remove') {
+    batch.delete(ref, { lastUpdateTime });
+    return;
+  }
+  const decoded = decodeFirestore(operation.data, db) as Raw;
+  const fields = [...new Set([...operation.fields, ...Object.keys(decoded)])];
+  const first = fields.shift();
+  if (first === undefined) return;
+  const value = (key: string): unknown => (key in decoded ? decoded[key] : FieldValue.delete());
+  // FieldPath protects legacy keys containing dots/slashes; a native
+  // precondition protects the replacement without delete/create triggers. It
+  // also proves `fields` is still the stored field list.
+  batch.update(
+    ref,
+    new FieldPath(first),
+    value(first),
+    ...fields.flatMap((key) => [new FieldPath(key), value(key)]),
+    { lastUpdateTime },
+  );
+}
+
 export function firestoreStore(db: Firestore, progress: Progress = SILENT): MigrationStore {
-  const readMany = (paths: readonly string[]): Promise<Array<StoredDocument | null>> =>
-    progress.phase('leitura em lote', paths.length, (advance) =>
-      readChunked(paths, async (chunk) => {
-        const snaps = await getAllAligned(db, chunk);
-        advance(chunk.length);
-        return snaps.map((snap) =>
-          snap?.exists ? { data: encodeSnapshot(snap), version: snap.updateTime } : null,
-        );
-      }),
-    );
+  // Documents share a few dozen field lists: keep each list once.
+  const fieldLists = new Map<string, readonly string[]>();
+  const fieldsOf = (data: Raw): readonly string[] => {
+    const fields = Object.keys(data);
+    const key = JSON.stringify(fields);
+    const seen = fieldLists.get(key);
+    if (seen) return seen;
+    fieldLists.set(key, fields);
+    return fields;
+  };
+  const stored = (snap: DocumentSnapshot): StoredDocument => ({
+    fingerprint: fingerprint(encodeSnapshot(snap)),
+    version: snap.updateTime,
+    // The document's own keys: the codec may wrap them (`escaped-map`).
+    fields: fieldsOf(snap.data() ?? {}),
+  });
   return {
-    read: async (path) => (await readMany([path]))[0] ?? null,
-    readMany,
-    create: async (path, data) => {
-      await db.doc(path).create(decodeFirestore(data, db) as Raw);
-    },
-    replace: async (path, data, version) => {
-      if (!(version instanceof Timestamp))
-        throw new WhatsappMigrationError('Precondição updateTime ausente');
-      const ref = db.doc(path);
-      const current = await ref.get();
-      if (!current.updateTime?.isEqual(version))
-        throw new WhatsappMigrationError(`Documento mudou: ${path}`);
-      const decoded = decodeFirestore(data, db) as Raw;
-      const fields = [...new Set([...Object.keys(current.data() ?? {}), ...Object.keys(decoded)])];
-      const first = fields.shift();
-      if (!first) return;
-      const value = (key: string): unknown => (key in decoded ? decoded[key] : FieldValue.delete());
-      // FieldPath protects legacy keys containing dots/slashes; a native
-      // precondition protects the replacement without delete/create triggers.
-      await ref.update(
-        new FieldPath(first),
-        value(first),
-        ...fields.flatMap((key) => [new FieldPath(key), value(key)]),
-        { lastUpdateTime: version },
-      );
-    },
-    remove: async (path, version) => {
-      if (!(version instanceof Timestamp))
-        throw new WhatsappMigrationError('Precondição updateTime ausente');
-      await db.doc(path).delete({ lastUpdateTime: version });
-    },
-    unknownMessages: (chats, known) =>
-      progress.phase('mensagens novas (grupo, só chaves)', null, (advance) => {
-        const paths = async function* (): AsyncGenerator<string[]> {
-          for await (const page of keyPages(db.collectionGroup('mensagem').select())) {
-            advance(page.length);
-            yield page.map((doc) => doc.ref.path);
-          }
-        };
-        return unknownMessagePaths(paths(), chats, known);
-      }),
-    unknownDescendants: (roots, known) =>
-      progress.phase('censo de subcoleções antes de excluir', roots.length, (advance) =>
-        unknownDescendantPaths(roots, known, withProgress(firestoreTreeIo(db), advance)),
+    readMany: (paths) =>
+      progress.phase('leitura em lote', paths.length, (advance) =>
+        readChunked(paths, async (chunk) => {
+          const snaps = await getAllAligned(db, chunk);
+          advance(chunk.length);
+          return snaps.map((snap) => (snap?.exists ? stored(snap) : null));
+        }),
       ),
+    commit: async (operations) => {
+      const batch = db.batch();
+      for (const operation of operations) addToBatch(db, batch, operation);
+      await batch.commit();
+    },
+    unknownMembers: (chats, known) =>
+      progress.phase('documentos novos (grupos, só chaves)', null, (advance) => {
+        const paths = async function* (): AsyncGenerator<string[]> {
+          for (const group of CHAT_GROUPS)
+            for await (const page of keyPages(db.collectionGroup(group).select())) {
+              advance(page.length);
+              yield page.map((doc) => doc.ref.path);
+            }
+        };
+        return unknownMemberPaths(paths(), chats, known);
+      }),
   };
 }
 
@@ -351,7 +418,11 @@ export async function writeManifest(
   plan: WhatsappMigrationPlan,
   planFingerprint: string,
 ): Promise<void> {
-  const stream = createWriteStream(path, { flags: 'wx', encoding: 'utf8' });
+  const stream = createWriteStream(path, {
+    flags: 'wx',
+    encoding: 'utf8',
+    highWaterMark: 1024 * 1024,
+  });
   for (const line of manifestLines(plan, planFingerprint))
     if (!stream.write(`${line}\n`)) await once(stream, 'drain');
   stream.end();
@@ -379,24 +450,27 @@ export async function readManifest(
   return { plan, fingerprint: actual };
 }
 
-/** Plan from the census the flags ask for, without keeping the documents. */
+/** Plan from the inventory the flags ask for, without keeping the documents. */
 async function planInventory(
   db: Firestore,
   args: Options,
   decisions: MigrationDecisions,
   progress: Progress,
 ): Promise<Omit<InventoryResult, 'documents'> | { plan: WhatsappMigrationPlan }> {
+  const rules: RuleOptions = { maxSemCliente: args.maxSemCliente };
   if (args.fullCensus)
     return {
-      plan: planWhatsappMigration(args.projectId, await inventory(db, progress), decisions),
+      plan: planWhatsappMigration(args.projectId, await inventory(db, progress), decisions, rules),
     };
-  const { plan, messagesOutsideChat, censused } = await inventoryPlan(
+  const { plan, membersOutsideChat, censused } = await inventoryPlan(
     db,
     args.projectId,
     decisions,
     progress,
+    args.movedCensus,
+    rules,
   );
-  return { plan, messagesOutsideChat, censused };
+  return { plan, membersOutsideChat, censused };
 }
 
 /** Never launched by agents against real data. See the cutover runbook. */
@@ -412,7 +486,27 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     output,
     `${stamp}-whatsapp-contato-cliente${args.apply ? '' : '-dryrun'}.jsonl`,
   );
-  const log = (record: unknown): void => appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+  const registro = new Registro(logPath);
+  try {
+    await run(db, args, { output, stamp, logPath, registro, progress, started });
+  } finally {
+    registro.close();
+  }
+}
+
+interface RunContext {
+  output: string;
+  stamp: string;
+  logPath: string;
+  registro: Registro;
+  progress: Progress;
+  started: number;
+}
+
+async function run(db: Firestore, args: Options, context: RunContext): Promise<void> {
+  const { output, stamp, logPath, registro, progress, started } = context;
+  const log = registro.add;
+  const seconds = (): number => Math.round((performance.now() - started) / 1000);
   if (!args.manifest) {
     const decisions = args.decisions
       ? (JSON.parse(readFileSync(resolve(args.decisions), 'utf8')) as MigrationDecisions)
@@ -420,20 +514,27 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     // The inventory is not kept past planning: the plan holds only fingerprints
     // of its sources, so the full documents can be collected before the manifest.
     const { plan, ...coverage } = await planInventory(db, args, decisions, progress);
-    for (const item of plan.pending) log({ kind: 'pending', ...item });
-    for (const item of plan.conflicts) log({ kind: 'conflict', ...item });
-    for (const item of plan.writes)
-      log({
-        kind: 'would-write',
-        path: item.path,
-        // `before` is already a fingerprint; a create keeps logging hash('null').
-        before: item.before ?? fingerprint(null),
-        after: fingerprint(item.after),
-      });
-    for (const path of plan.deletes) log({ kind: 'would-delete-after-verification', path });
+    const lines = plan.writes.length + plan.deletes.length;
+    await progress.phase('registro (JSONL)', lines, async (advance) => {
+      for (const item of plan.pending) log({ kind: 'pending', ...item });
+      for (const item of plan.conflicts) log({ kind: 'conflict', ...item });
+      for (const item of plan.rules) log({ kind: 'rule', ...item });
+      for (const item of plan.writes)
+        log({
+          kind: 'would-write',
+          path: item.path,
+          // `before` is already a fingerprint; a create keeps logging hash('null').
+          before: item.before ?? fingerprint(null),
+          after: fingerprint(item.after),
+        });
+      for (const path of plan.deletes) log({ kind: 'would-delete-after-verification', path });
+      advance(lines);
+    });
     if (!args.reportOnly) {
       const manifestPath = resolve(output, `${stamp}-whatsapp-contato-cliente.manifest.jsonl`);
-      await writeManifest(manifestPath, plan, fingerprintStreamed(plan));
+      await progress.phase('manifesto', null, () =>
+        writeManifest(manifestPath, plan, fingerprintStreamed(plan)),
+      );
       // eslint-disable-next-line no-console -- operator runbook output
       console.log(`Manifesto: ${manifestPath}`);
     }
@@ -445,17 +546,22 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         deletes: plan.deletes.length,
         pending: plan.pending.length,
         conflicts: plan.conflicts.length,
+        rules: countRules(plan.rules),
         moved: movedPaths(plan).length,
         ...coverage,
-        subcollections: unknownSubcollections(plan.sources),
-        seconds: Math.round((performance.now() - started) / 1000),
+        subcollections: otherSubcollections(plan.sources),
+        seconds: seconds(),
         log: logPath,
       }),
     );
     return;
   }
   const manifestPath = resolve(args.manifest);
-  const { plan, fingerprint: planFingerprint } = await readManifest(manifestPath, args.projectId);
+  const { plan, fingerprint: planFingerprint } = await progress.phase(
+    'leitura do manifesto',
+    null,
+    () => readManifest(manifestPath, args.projectId),
+  );
   const store = firestoreStore(db, progress);
   const checkpointPath = `${manifestPath}.checkpoint.json`;
   if (existsSync(checkpointPath)) {
@@ -474,12 +580,24 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       fingerprint: planFingerprint,
       finalized: args.finalize,
     });
+    // eslint-disable-next-line no-console -- operator runbook output
+    console.log(
+      JSON.stringify({
+        verified: true,
+        finalized: args.finalize,
+        seconds: seconds(),
+        log: logPath,
+      }),
+    );
     return;
   }
+  const cadencia = new Cadencia(relogioReal, ritmoEm(args.ritmo ?? RITMO_PADRAO));
   const result = await executePlan(store, plan, {
     apply: args.apply,
     finalize: args.finalize,
     log,
+    flush: registro.flush,
+    pace: (n) => cadencia.vez(n),
     progress,
   });
   if (args.apply)
@@ -495,7 +613,15 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       ),
     );
   // eslint-disable-next-line no-console -- operator runbook output
-  console.log(JSON.stringify({ ...result, finalized: args.apply && args.finalize, log: logPath }));
+  console.log(
+    JSON.stringify({
+      ...result,
+      finalized: args.apply && args.finalize,
+      rules: countRules(plan.rules),
+      seconds: seconds(),
+      log: logPath,
+    }),
+  );
 }
 
 if (isMainModule(import.meta.url)) {

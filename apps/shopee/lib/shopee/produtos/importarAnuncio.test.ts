@@ -451,6 +451,21 @@ describe('aplicarImportacaoShopee — a ordem de escrita', () => {
     });
   });
 
+  it('reimportar um produto com mídia `documents/arquivos/<id>` grava o pai e não toca na mídia', async () => {
+    const midia = {
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/foto-1' }],
+      videos: [{ arquivoOuterRef: 'documents/arquivos/video-1' }],
+    };
+    const db = new FakeDb();
+    semearPaiComVinculo(db, midia);
+
+    await importarAnuncioShopee(deps(db), anuncioSimples());
+
+    // O merge do pai aconteceu — senão "não toca" não provaria nada.
+    expect(passos(db, PAI_EXISTENTE)).toContain('produto-pai');
+    expect(db.store[`produtos/${PAI_EXISTENTE}`]?.data).toMatchObject(midia);
+  });
+
   it('o filho repete a ordem do pai um nível abaixo, e `filhoUnicoId` vem DEPOIS do último filho', async () => {
     const db = new FakeDb();
     semearPaiComVinculo(db);

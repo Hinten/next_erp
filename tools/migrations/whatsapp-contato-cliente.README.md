@@ -14,14 +14,15 @@ o corpus: a auditoria e o ensaio com a importação real ainda precisam ocorrer.
 - Resolve automaticamente somente um `clienteOuterRef` existente ou um vínculo
   `userCliente` legado único. Reconhece `user` e `usuarios`, com e sem `documents/`,
   só como texto da referência: os documentos dessas coleções não são lidos.
-  Telefone e nome sozinhos não autorizam associação; contatos sem vínculo ou com
-  vínculo ambíguo aparecem como `pending` no relatório completo.
+  Telefone e nome sozinhos não autorizam associação. Vínculo com 2 ou 3 clientes é
+  decidido pela regra 6 abaixo; contato sem nenhum vínculo é `pending`, ou excluído
+  pela regra 7 quando o operador pede.
   Aplicação, finalização e verificação exigem zero pendências legadas: cada contato
   histórico precisa de decisão no manifesto antes de liberar consumidores.
 - Criar cliente exige decisão explícita. O ID é o SHA-256 de
   `JSON.stringify(['whatsapp-migration-cliente', decisionId])`; usar o mesmo
   `decisionId` compartilha a criação, e campos divergentes bloqueiam o manifesto.
-- Divergências de atendimento exigem uma conversa fonte para o estado operacional.
+- Divergências de atendimento são decididas pela regra 4, ou por `estado`.
   Números distintos exigem escolher separadamente a fonte do destino de resposta.
   Escolher destino não aposenta nenhum outro número. Telefones aposentados e
   substituições são decisões explícitas, nunca deduções de nomes ou timestamps.
@@ -29,8 +30,8 @@ o corpus: a auditoria e o ensaio com a importação real ainda precisam ocorrer.
   recebe o relógio inbound do próprio número, sem misturar janelas de 24 horas.
   Eventos de sistema só avançam `ultimaIdentificacaoEm`; `ultimaMensagemEm`
   e `prazo_resposta` dependem de mensagens recebidas do cliente, sem eventos.
-- Mensagens com `mid` usam o ID determinístico por integração/wamid. Mesmo `mid`
-  com conteúdo divergente é conflito; metadados de entrega só se combinam com
+- Mensagens com `mid` usam o ID determinístico por integração/wamid. Cópias do mesmo
+  `mid` que divergem seguem as regras 2 e 3; metadados de entrega só se combinam com
   relógio explícito suficiente. Mensagens sem `mid` nunca deduplicam por texto.
   Colisões sem `mid` recebem `migrado_<sha256(caminhoOriginal)>`.
   `whatsappIdentidadeId` registra a identidade remetente de cada inbound na conversa
@@ -48,7 +49,62 @@ o corpus: a auditoria e o ensaio com a importação real ainda precisam ocorrer.
   `mensagens/{oldMsgId}` preservam links antigos, sem duas fontes de histórico.
 - A migração não exclui usuários sintéticos nem arquivos de mídia. Anexos
   continuam apontando aos mesmos arquivos; transferência de bucket/URLs é a
-  operação separada de ADR 0013.
+  operação separada de ADR 0013. Ver "Mídia" abaixo para o que acontece depois.
+
+## Regras automáticas (decisões de Lucas, 2026-12-08)
+
+Valem quando o arquivo de `--decisions` não fala do caso; uma entrada explícita
+sempre vence. Cada documento decidido gera uma linha `rule` no JSONL e no manifesto
+(regra, caminho e qual origem venceu, nunca o conteúdo). O resumo imprime uma
+contagem por regra em `rules`, inclusive as que deram zero.
+
+| #   | Caso (contagem de 2026-12-08)                                                   | Decisão                                                                            | Nome em `rules`                                                                                 |
+| --- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 1   | Envio antigo `salva`/`enviando` sem `mid` (211)                                 | Vira `erro` (4), com um texto em `error` se estava vazio                           | `envio-pendente-vira-erro`                                                                      |
+| 2   | Mesmo `mid`, só datas ou `midGroup` diferentes (91)                             | Uma cópia, com a data mais antiga; `midGroup` da cópia mais antiga que tem um      | `mesmo-mid-data-mais-antiga`                                                                    |
+| 3   | Mesmo `mid`, conteúdo diferente (4)                                             | Uma cópia inteira, a mais nova                                                     | `mesmo-mid-copia-mais-nova`                                                                     |
+| 4   | Duas conversas do cliente com atendimento diferente (8)                         | Estado da conversa mais nova                                                       | `estado-da-conversa-mais-nova`                                                                  |
+| 5   | `recebido_fora_atendimento` ou `recebido_durante_atendimento` diferente (3 + 5) | O valor mais recente                                                               | `fora-atendimento-mais-recente`, `durante-atendimento-mais-recente`                             |
+| 6   | Conversa que casa com 2 ou 3 clientes (41)                                      | Quem tem CPF/CNPJ válido; entre esses (ou se ninguém tem), o cadastrado por último | `cliente-ambiguo-escolhido`                                                                     |
+| 7   | Conversa sem nenhum cliente (2)                                                 | Excluída com mensagens e `resumo`, só com `--excluir-sem-cliente <máximo>`         | `sem-cliente-conversa-excluida`, `sem-cliente-mensagem-excluida`, `sem-cliente-resumo-excluido` |
+
+- **Regra 1.** `erro` é terminal: o envio e a varredura do app novo só pegam `salva`
+  e `enviando`, e um status da Meta precisa do `mid`.
+- **Regra 2** nunca decide mensagem com conteúdo diferente. Texto ou anexo presente
+  numa cópia e ausente na outra conta como conteúdo diferente e cai na regra 3, mesmo
+  quando as datas são iguais: uma cópia só com texto e outra só com anexo nunca se
+  juntam numa só.
+- **Regra 3.** Relógios, em ordem: `timestamp`, `data_cadastro`,
+  `lastExternalUpdateDateTime`. A mais nova vence mesmo se tiver menos conteúdo. Com
+  todos empatados, uma cópia sem o anexo (ou o texto) que a outra tem não vence;
+  depois, o menor caminho. Se uma só tem texto e a outra só anexo, continua conflito.
+  Empate entre cópias completas: a que tem mais campos de conteúdo.
+  **Contagem acima de 4: olhar as linhas `rule` antes de aplicar.** A contagem de 4
+  foi feita antes de um campo ausente numa cópia contar como diferença.
+- **Regra 4.** Relógios: `ultima_modificacao`, `ultimaModificacaoIntegracao`,
+  `data_cadastro`. Empate total: a conversa canônica. Nenhuma data: conflito.
+- **Regra 5.** Os dois campos guardam quando o contato recebeu a última resposta
+  automática, fora e dentro do horário (uma de cada a cada 24 h). Um valor mais antigo
+  poderia mandar outra. Cada campo tem sua contagem; o de dentro do horário entrou em
+  2026-12-09 (decisão de Lucas), quando apareceram 5 conflitos nele.
+- **Regra 6.** "Mais recente" é o `timestamp` do cliente (data de cadastro). Não usa
+  `ultimaModificacao`, que uma migração preencheu. Empate: menor ID. O vínculo fica
+  com `confirmadaManualmente: false`.
+- **Regra 7.** O máximo vai de 0 a 100. Acima dele nada é excluído e o plano fica
+  bloqueado: uma importação incompleta de `clientes` faz toda conversa parecer sem
+  cliente. Outra subcoleção abaixo da conversa, ou outro documento inventariado que
+  aponte para ela, também bloqueia.
+
+Continuam bloqueando: integração ausente ou de outro canal, números diferentes sem
+`destino`, colisão de IDs, subcoleção desconhecida divergente, telefone reivindicado
+por clientes diferentes, e mesmo `mid` com autor, destino, `context`, `referral` ou
+campo desconhecido diferente. ⚠️ A regra 6 vincula 41 conversas que antes ficavam
+fora do plano: elas podem trazer conflitos novos de número ou de telefone.
+
+**Mídia.** O script não exclui arquivos. Com as functions do app novo implantadas, a
+varredura de órfãos exclui, após 48 h, arquivos em `whatsapp/` e `chat/` que nenhuma
+mensagem referencia. Isso inclui os anexos das conversas da regra 7 e o da cópia que
+perdeu na regra 3. Arquivos em outras pastas ficam.
 
 ## Revisão das decisões
 
@@ -104,38 +160,73 @@ Credenciais do destino devem estar configuradas no ambiente ou em
 `--project` obrigatório é conferido contra o projeto da service account.
 
 ```bash
-# 1. Inventário completo, sem escrita no Firestore.
-pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --report-only
+# 0. Prova, ANTES da janela e só numa cópia descartável: lista as subcoleções de
+#    cada documento que se move ou é excluído. Cerca de 2h25. Ver "Prova do censo"
+#    abaixo. Mesmas opções do passo 2, inclusive `--excluir-sem-cliente`.
+pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <copia> --excluir-sem-cliente 2 --decisions <decisoes.json> --report-only --censo-movidos
 
-# 2. Depois das decisões, produz o log JSONL e o manifesto `.manifest.jsonl`.
-pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --decisions <decisoes.json>
+# 1. Inventário, sem escrita no Firestore. Conferir `rules`, `pending` e `conflicts`.
+pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --excluir-sem-cliente 2 --report-only
 
-# 3. Revalida o manifesto sem escrever. Conflitos bloqueiam; pending é contado.
+# 2. Produz o log JSONL e o manifesto `.manifest.jsonl`. `--decisions` só se houver.
+pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --excluir-sem-cliente 2 --decisions <decisoes.json>
+
+# 3. (Opcional, dispensável na janela) Revalida o manifesto sem escrever. O passo 5
+#    faz a mesma conferência antes da primeira escrita.
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --manifest <manifesto.jsonl>
 
-# 4. Só com escritores/consumidores suspensos: copia e verifica, sem excluir origens.
+# 4. (Opcional) Só copia e verifica, sem excluir origens, para olhar o resultado
+#    antes. Na janela, ir direto ao passo 5: separar custa uma leitura completa a mais.
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --manifest <manifesto.jsonl> --apply --writers-stopped
 
-# 5. Finaliza: revalida tudo e exclui cópias antigas, filhos antes dos pais.
+# 5. Só com escritores/consumidores suspensos: confere tudo, copia, confere de novo
+#    e exclui as origens, filhos antes dos pais.
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --manifest <manifesto.jsonl> --apply --writers-stopped --finalize
 
 # 6. Verifica destinos E confirma que toda origem foi excluída (só leituras em lote).
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --manifest <manifesto.jsonl> --verify --finalize
 
 # 7. (Opcional) Prova de idempotência: repetir o comando 5. Precisa reportar
-#    writes 0 e deletes 0 e registrar só `already-applied`. Repete o
-#    preflight inteiro, inclusive o censo de subcoleções dos documentos movidos.
+#    writes 0 e deletes 0 e registrar só `already-applied`.
 
 # Opcional, FORA do congelamento: censo completo, uma listCollections por conversa
-# e por mensagem: cerca de 374 mil chamadas, 8 a 9 h no ritmo medido em 2026-12-08.
-pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <destino> --report-only --censo-completo
+# e por mensagem: cerca de 374 mil chamadas, pouco mais de 4 h a 25/s (projeção).
+pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <copia> --report-only --censo-completo
 ```
+
+**Tempo na janela (projeção, não medição)** para 866 mil escritas e 213 mil
+exclusões, de um laptop:
+
+| Passo                     | Projeção        | De onde vem                                          |
+| ------------------------- | --------------- | ---------------------------------------------------- |
+| 2. inventário e manifesto | 6 a 8 min       | fases medidas (≈ 5 min) + log e manifesto            |
+| 5. conferência inicial    | 3 a 8 min       | ≈ 1,2 milhão de leituras pontuais, não medidas       |
+| 5. escritas               | ≈ 17 min        | ritmo: 500/s, +50% a cada 5 min, até 1500/s          |
+| 5. segunda conferência    | 3 a 8 min       | igual à primeira                                     |
+| 5. exclusões              | ≈ 2 min 30 s    | 1500/s                                               |
+| 6. verificação final      | 4 a 7 min       | ≈ 1,1 milhão de leituras pontuais                    |
+| **Total**                 | **45 a 60 min** | ≈ 75 min se o Firestore só sustentar 450 operações/s |
+
+Antes: 16 escritas em voo a ≈ 300 ms cada, ≈ 47/s, 6 h 20 min só de escrita. A
+vazão real só aparece num `--apply` sobre uma cópia.
 
 Cada fase imprime uma linha no início, outra a cada 15 s (mesmo parada numa
 chamada lenta) e outra no fim, com documentos, tempo decorrido e documentos/s.
-O resumo dos passos 1 e 2 traz `seconds` (duração total), `moved` (documentos
-que mudam de lugar), `censused` (documentos com subcoleções listadas),
-`messagesOutsideChat` e `subcollections` (documentos achados fora de `mensagem`).
+Todo resumo traz `seconds`. O dos passos 1 e 2 traz `rules`, `seconds` (duração total), `moved` (documentos
+que mudam de lugar), `censused` (documentos com subcoleções listadas, 0 sem
+`--censo-movidos`), `membersOutsideChat` e `subcollections` (documentos por
+subcoleção que não é uma `mensagem` comum).
+
+**Prova do censo (passo 0).** O congelamento não lista subcoleções: só caminha
+`mensagem` e `resumo` por chave, os dois nomes que as regras do legado aceitam sob
+`chat` (decisão de Lucas, 2026-12-08). O passo 0 prova na cópia que não existe um
+terceiro nome sob os documentos que se movem. Rodar com as decisões prontas e o
+mesmo `--excluir-sem-cliente` do passo 2: conversa `pending` não conta como movida,
+e sem a opção as conversas sem cliente ficam `pending` e fora do censo, embora o
+manifesto do passo 2 as exclua. `subcollections` precisa sair `{}` ou só
+com `resumo`. Qualquer outra chave: parar e incluir o nome em `CHAT_GROUPS`
+(`walk.ts`), com os índices de chave, antes da janela. Os dois índices de chave de
+`resumo` precisam estar `READY` no destino; sem eles cada página varre o grupo.
 
 `--verify` sem `--finalize` confere só os destinos; ele é o que serve entre os
 passos 4 e 5. Depois do passo 5, use sempre `--verify --finalize`: um passo 5
@@ -146,46 +237,59 @@ checkpoint.
 Usar o mesmo manifesto ao retomar uma execução interrompida. Fingerprints
 before/after permitem reconhecer operações já concluídas; precondições nativas
 impedem sobrescrever alterações concorrentes. O preflight confere todos os
-documentos originais e procura mensagens novas antes da primeira escrita.
-Subcoleções novas sob documentos movidos são procuradas imediatamente antes das
-exclusões: se houver uma, nada é excluído, mas as cópias já podem ter sido
-gravadas. Nesse caso **não gerar outro manifesto sobre as cópias**: mensagens sem
-`mid` seriam copiadas de novo como `migrado_…`. Descobrir quem escreveu depois do
-congelamento; então retirar o documento novo e retomar com o mesmo manifesto, ou
-restaurar a cópia importada e recomeçar do passo 2.
+documentos originais e procura `mensagem` e `resumo` novos antes da primeira
+escrita e de novo antes das exclusões. Se aparecer um depois da cópia, nada é
+excluído, mas as cópias já foram gravadas. Nesse caso **não gerar outro manifesto
+sobre as cópias**: mensagens sem `mid` seriam copiadas de novo como `migrado_…`.
+Descobrir quem escreveu depois do congelamento; então retirar o documento novo e
+retomar com o mesmo manifesto, ou restaurar a cópia importada e recomeçar do
+passo 2.
 O checkpoint vincula-se ao fingerprint do manifesto. O JSONL registra cada
-operação concluída ou pretendida. Manifesto contém dados pessoais: conservar
+operação concluída ou pretendida; uma retomada nunca o lê, compara o manifesto com o
+banco. Manifesto contém dados pessoais: conservar
 em `out/`, fora do Git, com o mesmo acesso do backup da migração.
 
-**Execução em lote e em paralelo.** Leituras pontuais (preflight, verificação,
-decisão de cada escrita, leitura antes de excluir) usam `getAll` em lotes de
-300, com 8 lotes em voo. As coleções e o grupo `mensagem` são lidos por chave, em
-páginas de 1000. O censo de subcoleções é em largura, com até 32 listagens
-(`listCollections`/`listDocuments`) em voo. Nunca usa consulta de
+**Execução em lote e em paralelo.** Leituras pontuais (conferências e verificação)
+usam `getAll` em lotes de 300, com 16 lotes em voo, e guardam só o fingerprint e o
+`updateTime` de cada documento. As coleções e os grupos `mensagem` e `resumo` são lidos por
+chave, em páginas de 1000. Os censos opcionais são em largura, com até 256
+listagens (`listCollections`/`listDocuments`) em voo. Nunca usa consulta de
 todos os descendentes (a classe de `recursiveDelete`, que varre o banco inteiro
-no Enterprise, #2234). Escritas e exclusões rodam com até 16 em voo, em caminhos
-distintos, cada uma com sua precondição nativa (create exige ausência;
-update/delete exigem o `updateTime` lido). Toda escrita é decidida antes da
-primeira ser aplicada: um conflito interrompe a passagem sem escrever nada.
+no Enterprise, #2234). Escritas e exclusões vão em lotes atômicos de 100 (ou 2 MiB),
+até 32 lotes em voo, em caminhos distintos, cada operação com sua precondição nativa
+(create exige ausência; update/delete exigem o `updateTime` lido). Lotes vizinhos são
+enviados longe um do outro, para não concentrar a carga numa faixa de chaves recém
+importada. O ritmo total começa em 500 operações/s e cresce 50% a cada 5 min até 1500;
+`--ritmo <50 a 5000>` muda o teto, e uma retomada recomeça a rampa. Toda escrita é
+decidida antes da primeira ser aplicada: divergência encontrada na conferência
+interrompe a passagem sem escrever nada. Uma alteração que chegue depois dela faz
+falhar o lote inteiro, sem sobrescrever; os lotes já aplicados ficam.
 As exclusões vão um nível de profundidade por vez, do mais fundo ao raiz, e um
 nível só começa depois que o anterior terminou. Depois de uma falha, nada novo
-começa, o que já estava em voo termina, o JSONL registra na ordem do manifesto
-exatamente o que foi aplicado, e o erro original é relançado.
+começa, o que já estava em voo termina e o erro original é relançado. O JSONL é
+gravado em disco a cada lote aplicado, na ordem em que os lotes terminam. Se a
+resposta de um lote se perde, o script relê o lote para saber se ele foi aplicado; se
+nem isso responder, registra os caminhos como `unconfirmed`. Uma queda do processo
+pode deixar sem linha no log os lotes que estavam em voo (até 3.200 operações); a
+retomada os reconhece no banco.
 
 **O que o inventário cobre** (decisão de 2026-12-08):
 
-- `chat` na raiz e todo membro do grupo `mensagem` sob `chat/`, em qualquer
-  profundidade. Uma mensagem sob conversa ausente entra. Membros fora de `chat/`
-  são descartados e contados.
-- Depois de planejar, lista as subcoleções de cada documento que o plano move ou
-  exclui. O que aparecer entra no inventário, é copiado, e o plano é refeito.
-- Lê pontualmente os destinos que essas caminhadas não enxergam (aliases e
-  subcoleções desconhecidas da conversa canônica), então uma colisão continua
-  sendo conflito e nunca sobrescrita.
-- **Fica de fora:** subcoleção desconhecida sob documento que não se move. Ela
-  continua intacta no lugar, mas não é inventariada e as referências dentro dela
-  não são reescritas. O legado só aninha `mensagem` e `resumo` (resumos de IA, sem
-  referências) sob `chat`; não foi achado nada aninhado sob `mensagem`.
+- `chat` na raiz e todo membro dos grupos `mensagem` e `resumo` sob `chat/`, em
+  qualquer profundidade. Uma mensagem sob conversa ausente entra. Membros fora de
+  `chat/` são descartados e contados.
+- Lê pontualmente os aliases de destino, que essas caminhadas não enxergam, então
+  uma colisão continua sendo conflito e nunca sobrescrita.
+- Só com `--censo-movidos`: lista as subcoleções de cada documento que o plano
+  move ou exclui. O que aparecer entra no inventário, é copiado, e o plano é
+  refeito.
+- **Fica de fora:** subcoleção com um terceiro nome, criada depois da prova. Ela
+  não é copiada e a execução não a recusa. O script não a exclui (só exclui
+  caminhos do manifesto), mas ela fica no caminho antigo, sob uma conversa que não
+  existe mais.
+- ⚠️ **Com `onConversaDeleted` já implantado, essa sobra seria excluída** pelo
+  trigger. Rodar antes da implantação dos triggers (fase 3 do ADR 0013), ou com
+  eles suspensos e drenados, como em "SDK writes disparam triggers" abaixo.
 
 `clientes`, `integracao`, `whatsappConversas`,
 `whatsappIdentidades` e `whatsappMensagens` são lidas somente na raiz.
@@ -197,13 +301,13 @@ subcoleções de credenciais de integração. `usuarios` e `user` não são lido
 Tipos Firestore nativos não reconhecidos recusam serialização, em vez de perder
 dados.
 
-**Manifesto v2 (JSONL).** Uma linha de cabeçalho e um registro por linha. Os
+**Manifesto v3 (JSONL).** Uma linha de cabeçalho e um registro por linha. Os
 documentos inventariados entram só como `{path, fingerprint}`, e o `before` de
 cada escrita é um fingerprint; só o `after` leva dados completos. O fingerprint
 do plano é calculado em fluxo, sem montar a string inteira, e o arquivo é
 escrito e lido linha a linha, então o limite de string do V8 (≈512 Mi
-caracteres) não se aplica mais. Manifestos v1 (`.manifest.json` indentado) são
-recusados: gerar de novo. O inventário completo continua em memória até o
+caracteres) não se aplica mais. A v3 acrescenta as linhas `rule`. Manifestos v1
+(`.manifest.json` indentado) e v2 são recusados: gerar de novo. O inventário completo continua em memória até o
 planejamento: no ensaio, rodar até o passo 2 inclusive e registrar quantidade
 de documentos inventariados, bytes do manifesto, RSS de pico e duração de cada
 passo. Se a memória apertar, aumentar o heap com
@@ -230,22 +334,41 @@ sem CPU; não se sabe em que ponto estava.
 de um laptop. O grupo `mensagem` tem 355 mil documentos; os "cerca de 43 mil"
 publicados antes (#2337) estavam errados, e os 62 mil documentos no total também.
 
-| Fase                                      | Documentos | Tempo                     |
-| ----------------------------------------- | ---------- | ------------------------- |
-| `clientes`                                | 130.575    | 1m13s                     |
-| `chat`                                    | 18.643     | 11s                       |
-| `mensagem` (grupo)                        | 355.188    | 2m53s                     |
-| planejamento                              | —          | 20s                       |
-| censo de subcoleções (32 chamadas em voo) | 213.324    | ≈ 12/s: quase 5 h (proj.) |
+| Fase                              | Documentos | Tempo                     |
+| --------------------------------- | ---------- | ------------------------- |
+| `clientes`                        | 130.575    | 1m13s                     |
+| `chat`                            | 18.643     | 11s                       |
+| `mensagem` (grupo)                | 355.188    | 2m53s                     |
+| planejamento                      | —          | 20s                       |
+| censo antigo (32 chamadas em voo) | 213.324    | ≈ 12/s: quase 5 h (proj.) |
 
-O censo tinha 39.482 documentos prontos após 54m16s: cerca de 2,6 s por chamada.
-Ele roda nos passos 1, 2 e 5 (e 7); na janela real, no mínimo nos passos 2 e 5,
-então quase 10 h. Conversas ainda `pending` não contam como movidas, então o
-passo 1 mostra menos do que o passo 2 com todas as decisões. Os passos 3 e 4 só
-repetem as leituras em lote e a caminhada por chave de `mensagem`.
+O censo tinha 39.482 documentos prontos após 54m16s, e rodaria pelo menos duas
+vezes na janela: quase 10 h. Por isso saiu do congelamento. O tempo da caminhada
+de `resumo` ficou abaixo de 1 s no `--report-only` seguinte, do mesmo dia.
 
-**Sonda do censo (`medir:censo-whatsapp`), ainda não rodada.** Somente leitura,
-6 a 8 min. Responde se mais chamadas em voo, mais canais gRPC ou uma forma de
+Esse `--report-only` levou 1.065 s, mas as fases somam só cerca de 5 min. O log antigo
+abria e fechava o arquivo a cada linha: 0,28 ms por linha, 5 a 6 min para 1,08 milhão.
+Gravado em blocos de 64 KiB, 0,15 s. Os outros ≈ 6 min não têm explicação ainda; a
+fase `registro (JSONL)` mostra se continuam ali.
+
+**Sonda do censo (`medir:censo-whatsapp`), rodada em 2026-12-08** em
+`migracacao-teste`, de um laptop, janelas de 20 s:
+
+| Em voo | Canais | Documentos/s | p50    | Uma passagem (213.324) |
+| ------ | ------ | ------------ | ------ | ---------------------- |
+| 32     | 1      | 11,7         | 2,6 s  | 5h04                   |
+| 64     | 1      | 20,4         | 3,1 s  | 2h55                   |
+| 128    | 2      | 21,1         | 5,6 s  | 2h49                   |
+| 256    | 3      | 24,7         | 9,6 s  | 2h24                   |
+| 512    | 6      | 20,6         | 16,4 s | 2h53, 7 timeouts       |
+| 256    | 16     | 27,9         | 8,3 s  | 2h07                   |
+
+A vazão para perto de 28/s com a CPU do laptop em 3%, sem `RESOURCE_EXHAUSTED`: o
+limite parece ser do Firestore. `pageSize: 1`, `readTime` passado e chaves
+espalhadas não mudaram nada. O censo opcional usa 256 em voo pelo Admin SDK, que
+abre 3 canais.
+
+Como a sonda funciona: somente leitura, 6 a 8 min. Responde se mais chamadas em voo, mais canais gRPC ou uma forma de
 pedido mais barata aceleram o censo. Não rodar junto com um `--report-only`: os
 dois disputam o mesmo banco e o resultado não vale.
 
@@ -282,10 +405,9 @@ pnpm --filter @delfrance/migrations medir:censo-whatsapp --project <destino>
 **SDK writes disparam triggers.** O `--writers-stopped` é uma declaração
 operacional exigida pela CLI, não uma suspensão implementada por ela. Execute
 antes da primeira implantação dos triggers de negócio (fase 3 de ADR 0013), ou
-com triggers e sweeps efetivamente suspensos e seus eventos drenados. Copiar
-mensagens `salva`/`enviando` sem `mid` pode reenviar mensagens; essa população
-aparece como conflito e precisa ser reconciliada. Não confundir inbound
-estacionado com outbound parado.
+com triggers e sweeps efetivamente suspensos e seus eventos drenados. Mensagens
+`salva`/`enviando` sem `mid` são gravadas como `erro` (regra 1), para nunca serem
+reenviadas. Não confundir inbound estacionado com outbound parado.
 
 Não liberar a UI entre cópia e finalização, pois as origens ainda existem nesse
 intervalo. Resolver todas as pendências históricas no arquivo de decisões e
@@ -302,9 +424,10 @@ essas escritas.** A migração não implementa rollback automático sobre dados 
 
 Os testes puros verificam igualdade estrita, vínculos ambíguos, cliente explícito,
 dois números/mesmo cliente, referências, campos desconhecidos, autoria, dedup por
-wamid e colisões sem mid. O executor é interrompido em cada operação e retomado,
-com paralelismo 1 e 16; drift, mensagens novas, subcoleções novas sob documentos
-movidos (inclusive sob pai ausente) e exclusões fora do inventário são recusados, e uma exclusão mais rasa nunca começa
+wamid e colisões sem mid. Cada regra automática é testada dos dois lados: um caso
+que ela decide e um parecido que ela não pode decidir. O executor é interrompido em cada operação e retomado,
+com paralelismo 1 e 16; drift, `mensagem` ou `resumo` novos (inclusive sob conversa
+ausente) e exclusões fora do inventário são recusados, e uma exclusão mais rasa nunca começa
 antes de todas as mais fundas terminarem. O inventário por chave e o censo em
 paralelo são comparados com o caminhamento antigo sobre a mesma árvore falsa. Fingerprints das
 decisões do plano, registrados com a implementação anterior, fixam que agrupar

@@ -237,6 +237,31 @@ describe('outer-ref-formato run()', () => {
     for (const o of f.orderBys) expect((o as FieldPath).isEqual(FieldPath.documentId())).toBe(true);
   });
 
+  it('the projection hides nothing: a wrong-shaped parent reaches the log', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const f = fakeDb([{ path: 'chat/C1/mensagem/M1', data: { audio: 'arquivos/A1' } }]);
+    const { ctx, lines } = ctxFor(f.db, { apply: true, targets: ['mensagem'] });
+    await run(ctx);
+    expect(f.updates).toEqual([]);
+    expect(lines).toEqual([
+      expect.objectContaining({ kind: 'skip', field: 'audio.audio', value: 'arquivos/A1' }),
+    ]);
+  });
+
+  it('normalises the legacy parent pointer of an Amazon link, which no schema declares', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const f = fakeDb([
+      {
+        path: 'produtos/P2/prodAmazon/L2',
+        data: { produtoAmazonPaiOuterRef: 'produtos/P1/prodAmazon/L1' },
+      },
+    ]);
+    await run(ctxFor(f.db, { apply: true, targets: ['prodAmazon'] }).ctx);
+    expect(f.updates.map((u) => u.data)).toEqual([
+      { produtoAmazonPaiOuterRef: 'documents/produtos/P1/prodAmazon/L1' },
+    ]);
+  });
+
   it('an unknown --target is refused before anything is read', () => {
     expect(() => resolverAlvos(['pedidos', 'pedido'])).toThrow(MigrationArgError);
     expect(resolverAlvos([])).toBe(ALVOS);
@@ -261,10 +286,12 @@ describe('outer-ref-formato run()', () => {
           },
           options: guard,
         },
-        // fotos[].arquivoOuterRef is still idRefSchema → blocked; the category is not.
         {
           path: 'produtos/X1',
-          data: { categoriaProdutoOuterRef: 'documents/categorias/C1' },
+          data: {
+            categoriaProdutoOuterRef: 'documents/categorias/C1',
+            fotos: [{ arquivoOuterRef: 'documents/arquivos/A1', grupoDeVariacoesOuterRef: null }],
+          },
           options: guard,
         },
         {
@@ -296,13 +323,11 @@ describe('outer-ref-formato run()', () => {
         value: 'A-SEM-COLECAO',
       }),
     );
-    // A blocked field is never logged per value: it would flood the JSONL.
-    expect(lines.filter((l) => String(l.field).startsWith('fotos'))).toEqual([]);
   });
 
-  it('a rewritten array that keeps a native ref in a blocked key is written raw and logged JSON-safe', async () => {
+  it('a rewritten array that keeps a native ref in a key outside the table is written raw and logged JSON-safe', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    // fotos[].arquivoOuterRef is blocked (idRefSchema) and NATIVE; its sibling
+    // `legado` is no ref field of the table and is NATIVE; its sibling
     // grupoDeVariacoesOuterRef is bare and normalizable — so the whole array is
     // rewritten and still carries the DocumentReference.
     const nativa = db0.doc('arquivos/A1');
@@ -310,7 +335,7 @@ describe('outer-ref-formato run()', () => {
       {
         path: 'produtos/X2',
         data: {
-          fotos: [{ arquivoOuterRef: nativa, grupoDeVariacoesOuterRef: 'grupoDeVariacoes/G1' }],
+          fotos: [{ legado: nativa, grupoDeVariacoesOuterRef: 'grupoDeVariacoes/G1' }],
         },
       },
     ]);
@@ -323,9 +348,7 @@ describe('outer-ref-formato run()', () => {
       {
         path: 'produtos/X2',
         data: {
-          fotos: [
-            { arquivoOuterRef: nativa, grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/G1' },
-          ],
+          fotos: [{ legado: nativa, grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/G1' }],
         },
         options: { lastUpdateTime: UPDATE_TIME },
       },
@@ -337,13 +360,13 @@ describe('outer-ref-formato run()', () => {
         field: 'fotos',
         from: [
           {
-            arquivoOuterRef: { referenciaNativa: 'arquivos/A1' },
+            legado: { referenciaNativa: 'arquivos/A1' },
             grupoDeVariacoesOuterRef: 'grupoDeVariacoes/G1',
           },
         ],
         to: [
           {
-            arquivoOuterRef: { referenciaNativa: 'arquivos/A1' },
+            legado: { referenciaNativa: 'arquivos/A1' },
             grupoDeVariacoesOuterRef: 'documents/grupoDeVariacoes/G1',
           },
         ],
@@ -396,7 +419,8 @@ describe('outer-ref-formato run()', () => {
 
     const texto = String(log.mock.calls.at(-1)?.[0]);
     expect(texto).toMatch(/pedidos \(raiz\) — 2 documento\(s\)/);
-    expect(texto).toMatch(/fotos\[\]\.arquivoOuterRef {2}⛔ BLOQUEADO/);
+    expect(texto).toMatch(/fotos\[\]\.arquivoOuterRef/);
+    expect(texto).not.toContain('BLOQUEADO');
     expect(texto).toMatch(/desconhecido sem-colecao \(1\), ex\.:\n\s+chat\/C1\/mensagem\/M1/);
     expect(texto).toMatch(/normalizavel por forma: nativa 1/);
   });

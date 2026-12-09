@@ -86,9 +86,9 @@ describe('produtoSchema', () => {
   it('parses the fotos array against fotoSchema (typed, not pass-through)', () => {
     const parsed = produtoSchema.parse({
       nome: 'Com foto',
-      fotos: [{ arquivoOuterRef: 'arquivos/p1_h' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/p1_h' }],
     });
-    expect(parsed.fotos?.[0]?.arquivoOuterRef).toBe('arquivos/p1_h');
+    expect(parsed.fotos?.[0]?.arquivoOuterRef).toBe('documents/arquivos/p1_h');
     expect(parsed.fotos?.[0]?.arquivo200pxOuterRef).toBeNull();
   });
 

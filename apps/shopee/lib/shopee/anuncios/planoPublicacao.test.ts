@@ -1144,7 +1144,7 @@ describe('planejarPublicacao — #1911 P15/E-4: um vínculo CARIMBADO desliga um
 describe('planejarPublicacao — size_chart_info (passo 18)', () => {
   /** Shopee's own doc-sample template id — never a real shop's. */
   const MODELO = 700_024_641;
-  const FOTO: Foto = fotoSchema.parse({ arquivoOuterRef: 'arquivos/arq-tabela-1' });
+  const FOTO: Foto = fotoSchema.parse({ arquivoOuterRef: 'documents/arquivos/arq-tabela-1' });
   const URL_SENTINELA = 'https://sentinela.invalido/tabela.jpg';
 
   function lida(

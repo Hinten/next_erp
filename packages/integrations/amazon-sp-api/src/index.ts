@@ -21,8 +21,11 @@
  * `getFeedDocument`, with the document builder and the report parser
  * (`feeds.ts`, step 12a; a message's own product type and the report's items,
  * step 13), the feed document upload and the report download
- * (`documentosFeed.ts`, step 12a), the per-call deadlines, the typed errors, and
- * the wire schemas those consume.
+ * (`documentosFeed.ts`, step 12a), the two product type reads,
+ * `searchDefinitionsProductTypes` and `getDefinitionsProductType`
+ * (`definicoes.ts`, step 10), the download of a product type's JSON schema
+ * (`documentoDefinicao.ts`, step 10), the per-call deadlines, the typed errors,
+ * and the wire schemas those consume.
  * Everything stateful (the credential store, the OAuth routes, the access-token
  * cache, the sweeps) is driven by the App Hosting backend `apps/amazon`, which
  * holds the Firestore/Admin-SDK dependency.
@@ -46,10 +49,11 @@
  *    (`easyShip.ts`), `patchListingsItem` (`listings.ts`), `createFeedDocument`
  *    and `createFeed` (`feeds.ts`), and nothing writes to the provider before
  *    the cutover (D11). The other POST is the LWA token exchange.
- *  - **Two non-SP-API GETs and one PUT**: the Easy Ship label download
+ *  - **Three non-SP-API GETs and one PUT**: the Easy Ship label download
  *    (`documentosEasyShip.ts`), the feed report download and the feed document
- *    upload (`documentosFeed.ts`), with no credential and no observer event;
- *    each `fetch` is a required option, never the global. The download sends no
+ *    upload (`documentosFeed.ts`), and the product type schema download
+ *    (`documentoDefinicao.ts`), with no credential and no observer event; each
+ *    `fetch` is a required option, never the global. The downloads send no
  *    header at all; the upload sends `content-type` alone.
  *  - **No OAuth route, no credential store, no token cache.** The access token
  *    is supplied per call by the caller and never kept here.
@@ -71,7 +75,8 @@
  *    14 does the same: the write client and the Delivery helpers land in PR
  *    14-a, and nothing calls them until the app's NF-e task (PR 14-c). So does
  *    step 12a: the listings and feeds helpers land in PR 12-a, ahead of the app
- *    code that calls them.
+ *    code that calls them. And step 10: the definitions helpers land first, and
+ *    no app calls them yet.
  *  - **No `build` script.** `ci.yml`'s seven-job split relies on no `packages/*`
  *    workspace defining one.
  *
@@ -80,9 +85,9 @@
  * `client.ts`) with its path check and one-segment encoder (`caminhoValido` /
  * `segmentoDeCaminho`): that module's public names are listed one by one below,
  * and so are `documentosEasyShip.ts`' (its CRC-32 re-export stays internal).
- * `preAssinada.ts` (the pre-signed URL guard) and `crc32.ts` (the CRC-32 and
- * the fflate error predicate), shared by the two document modules, are
- * internal too.
+ * `preAssinada.ts` (the pre-signed URL guard) and `corpoLimitado.ts` (the bounded
+ * body reader), shared by the three document modules, and `crc32.ts` (the CRC-32
+ * and the fflate error predicate), shared by two of them, are internal too.
  */
 export * from './errors';
 export * from './prazos';
@@ -120,3 +125,5 @@ export {
 export * from './listings';
 export * from './feeds';
 export * from './documentosFeed';
+export * from './definicoes';
+export * from './documentoDefinicao';

@@ -13,11 +13,11 @@ import { z } from 'zod';
  * in #554) — declare a matching index; Enterprise full-scans otherwise. A
  * native Firestore `reference` still buys nothing and only fragments the data.
  *
- * Two wire formats exist, both string:
- *  - `documents/<col>/<id>` — Flutter `OuterRefField.toJson` / `pathWithDocuments`
- *    (the common case, subcollection paths included) → {@link outerRefSchema}.
- *  - bare `<col>/<id>` — `pathNoDocuments` (imposto + arquivo refs) →
- *    {@link idRefSchema}.
+ * ONE stored format: `documents/<col>/<id>` (Flutter `OuterRefField.toJson` /
+ * `pathWithDocuments`, subcollection paths included) → {@link outerRefSchema}.
+ * Writers build it with {@link toOuterRef}. The bare `<col>/<id>` form is never
+ * written; the helpers below still read it, because it is the form the SDK
+ * `doc(path)` calls take and older documents may hold it.
  *
  * These schemas validate only; they never `.transform()` — collection schemas
  * feed `defineCollection` / `rules-gen`, which can't carry transforms.
@@ -33,14 +33,6 @@ import { z } from 'zod';
  */
 export const outerRefSchema = z.string().regex(/^documents(\/[^/]+\/[^/]+)+$/);
 export type OuterRef = z.infer<typeof outerRefSchema>;
-
-/**
- * Bare `<col>/<id>` (Flutter `pathNoDocuments`). The negative lookahead excludes
- * a `documents/` prefix in the regex itself — no top-level `.refine`, so objects
- * embedding this field stay `.pick()`-able under Zod 4.
- */
-export const idRefSchema = z.string().regex(/^(?!documents\/)[^/]+\/[^/]+$/);
-export type IdRef = z.infer<typeof idRefSchema>;
 
 /** A bare Firestore document id — no collection, no slashes. */
 export const docIdSchema = z.string().regex(/^[^/]+$/);

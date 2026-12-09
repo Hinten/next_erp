@@ -49,8 +49,9 @@
  * `PRAZO_AMAZON_MS.documento`. A 403 is `'expirado'` (a fresh `getFeedDocument`
  * fixes it), any other non-200 is `'http'`. Then:
  *
- * 1. **The body** is read chunk by chunk with a running count; the first chunk
- *    past {@link MAX_RELATORIO_FEED_BYTES} cancels the stream: `'grande-demais'`.
+ * 1. **The body** is read chunk by chunk with a running count
+ *    (`corpoLimitado.ts`); the first chunk past
+ *    {@link MAX_RELATORIO_FEED_BYTES} cancels the stream: `'grande-demais'`.
  * 2. **`GZIP`** (the only `compressionAlgorithm` the model lists; any other
  *    value is `'relatorio-invalido'` before anything is fetched): the gzip
  *    trailer's ISIZE is read FIRST, and a value past
@@ -81,6 +82,7 @@
 import { abrirPrazo } from '@delfrance/core/wire';
 import { Gunzip } from 'fflate';
 
+import { lerCorpoLimitado } from './corpoLimitado';
 import { crc32, ehErroDoFflate } from './crc32';
 import { AmazonDocumentoFeedError, type CodigoS3Amazon } from './errors';
 import {
@@ -139,45 +141,9 @@ function exigirFetch(buscar: unknown, funcao: string): asserts buscar is typeof 
   }
 }
 
-/**
- * Up to `limite` bytes of the body, chunk by chunk. With `cancelarAcima`, the
- * first chunk past the limit cancels the stream and is `'grande-demais'`;
- * without it, the read simply stops there (the 403 answer's `<Code>` read).
- */
-async function lerCorpoLimitado(
-  res: Response,
-  limite: number,
-  cancelarAcima: boolean,
-): Promise<Uint8Array> {
-  if (res.body === null) return new Uint8Array(0);
-  const leitor = res.body.getReader();
-  const partes: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await leitor.read();
-    if (done) break;
-    if (total + value.byteLength > limite) {
-      await leitor.cancel();
-      if (cancelarAcima) throw new AmazonDocumentoFeedError('grande-demais');
-      partes.push(value.subarray(0, limite - total));
-      total = limite;
-      break;
-    }
-    total += value.byteLength;
-    partes.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let posicao = 0;
-  for (const parte of partes) {
-    bytes.set(parte, posicao);
-    posicao += parte.byteLength;
-  }
-  return bytes;
-}
-
 /** The closed `codigoS3` of a 403 answer, from at most 4 KiB of its body. */
 async function codigoS3DaResposta(res: Response): Promise<CodigoS3Amazon> {
-  const bytes = await lerCorpoLimitado(res, MAX_RESPOSTA_S3_BYTES, false);
+  const bytes = await lerCorpoLimitado(res, MAX_RESPOSTA_S3_BYTES, null);
   const achado = CODIGO_S3.exec(new TextDecoder().decode(bytes))?.[1];
   return (achado === undefined ? undefined : CODIGOS_S3_CONHECIDOS.get(achado)) ?? 'outro';
 }
@@ -382,7 +348,11 @@ export async function baixarRelatorioFeedAmazon(
         await res.body?.cancel();
         throw new AmazonDocumentoFeedError('http', { status: res.status });
       }
-      return lerCorpoLimitado(res, MAX_RELATORIO_FEED_BYTES, true);
+      return lerCorpoLimitado(
+        res,
+        MAX_RELATORIO_FEED_BYTES,
+        () => new AmazonDocumentoFeedError('grande-demais'),
+      );
     },
   );
 

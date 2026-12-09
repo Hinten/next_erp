@@ -119,10 +119,10 @@ describe('importProdutoPhotos', () => {
     const upd = db.updates.find((u) => u.path === 'produtos/prod1');
     expect(upd).toBeDefined();
     const expectedFoto = {
-      arquivoOuterRef: `arquivos/${docId}`,
-      arquivo200pxOuterRef: `arquivos/${docId}_200`,
-      arquivo400pxOuterRef: `arquivos/${docId}_400`,
-      arquivoJpegOuterRef: `arquivos/${docId}_jpeg`,
+      arquivoOuterRef: `documents/arquivos/${docId}`,
+      arquivo200pxOuterRef: `documents/arquivos/${docId}_200`,
+      arquivo400pxOuterRef: `documents/arquivos/${docId}_400`,
+      arquivoJpegOuterRef: `documents/arquivos/${docId}_jpeg`,
       grupoDeVariacoesOuterRef: null,
       variantePath: null,
     };

@@ -36,11 +36,10 @@ edge is drawn `PARENT ||--o{ CHILD : "sub: <path segment>"`.
 **References are doc-path strings, not native references.** Cross-collection links
 are stored as strings, never Firestore `reference` values — the format the
 migrated corpus stores, and the one every writer in this repo emits (see
-[`shared/outerRef.ts`](https://github.com/)). Two wire forms exist, both string:
-
-- `*OuterRef` / `*OuterReference` → canonical `documents/<col>/<id>`
-  (subcollection paths allowed).
-- imposto scope refs and media `arquivoOuterRef` → bare `<col>/<id>`.
+[`shared/outerRef.ts`](https://github.com/)). Every
+`*OuterRef` / `*OuterReference`, the imposto scope refs and the media
+`arquivoOuterRef` included, holds the canonical `documents/<col>/<id>`
+(subcollection paths allowed).
 
 No `*OuterRef` is ever used in a Firestore `where()` — every consumer dereferences
 the path app-side — so a native reference would buy nothing and only fragment the
