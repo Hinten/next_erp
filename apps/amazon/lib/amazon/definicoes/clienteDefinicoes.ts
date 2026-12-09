@@ -24,7 +24,8 @@
  *   `armazemDefinicoes.ts`) holds no place: a stored copy is at most 900,000 compressed bytes
  *   and 8 MiB inflated, it is the common path, and refusing it when the places are taken
  *   would turn a fresh copy into a 503. The parsed schema also outlives the place: the answer
- *   is built from it after the release.
+ *   is built from it after the release. The definition route bounds its whole service calls
+ *   in flight itself (`corpoDefinicao.ts`, "Memory").
  *
  * Thin on purpose: the query keys, the product type rule, the tolerant schemas and the
  * download's URL, deadline and size checks are the package's. A failure is thrown untouched,

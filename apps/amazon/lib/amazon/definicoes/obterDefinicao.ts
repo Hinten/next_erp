@@ -3,7 +3,8 @@
  * routes of the listing editor. {@link obterDefinicaoAmazon} answers one product type's JSON
  * schema for one conta and one parentage level; {@link buscarTiposDeProdutoAmazon} answers the
  * product types Amazon suggests for a text. Both answer a status and a body, built here; the
- * routes (a later PR) only parse the query and check the editor switch.
+ * routes' body (`corpoDefinicao.ts`) only parses the query, checks the editor switch and, for
+ * the definition, joins and caps the builds in flight and keeps a fresh answer for a minute.
  *
  * ## The editor switch is a parameter nobody can forget
  *
@@ -62,7 +63,11 @@
  *
  * The context, then one search under the forced-refresh-once rule. Nothing is stored and no
  * copy answers for it. `nome` is Amazon's label, or the product type when it has none. The
- * failures read as the definition's, except that no 404 means "unknown type" here.
+ * failures read as the definition's, except that no 404 means "unknown type" here. A row whose
+ * product type is outside the grammar never reaches this module: the package drops it where
+ * Amazon's answer is parsed (its search schema), with the grammar the route contract uses
+ * (`paginaPreco.test.ts` pins the two equal). So every row answered is a `tipo` the definition
+ * route accepts (`corpoDefinicao.test.ts`), and no second filter is kept here.
  *
  * ## Logs
  *
@@ -74,7 +79,12 @@
  * failure's class), the product type and parentage, the byte counts, `naoGuardada` (the
  * document does not hold what was answered) and, for a search, the number of rows. NEVER the
  * search text, the schema's link, a checksum, a label or the seller id. The call lines are the
- * observer's.
+ * observer's. The routes write their own answers' lines through the same writer
+ * ({@link registrarLinhaDefinicaoAmazon}): `recusada` for a refusal before this service, and
+ * `memoria` for an answer given without calling it (a hit, or a join of a build in flight),
+ * with the motivo `desatualizada` when the shared answer is a stale 200. The severity rule is
+ * one for every line: ERROR for `falhou`; WARNING for a stale answer, `naoGuardada`, or Amazon
+ * or the conta unavailable; INFO otherwise.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
@@ -208,7 +218,10 @@ const STATUS_DO_SERVICO = {
   AMAZON_DEFINICAO_CONTA_INDISPONIVEL: 503,
 } as const satisfies Record<CodigoDoServico, 404 | 503>;
 
-/** One status per code: the routes answer the first two, this service the last three. */
+/**
+ * One status per code: the routes answer the first two (and `AMAZON_INDISPONIVEL` + `ocupado`
+ * when the instance is full), this service the last three.
+ */
 export const STATUS_DO_CODIGO_DEFINICAO_AMAZON: Readonly<
   Record<CodigoErroDefinicaoAmazon, 400 | 404 | 503>
 > = {
@@ -222,17 +235,20 @@ export const STATUS_DO_CODIGO_DEFINICAO_AMAZON: Readonly<
 /* -------------------------------------------------------------------------- */
 
 type Acao = 'definicao' | 'busca';
+/** `memoria`: a route answered from its read cache, with no call to this service (`corpoDefinicao.ts`). */
 type ResultadoDaLinha =
   | 'guardada'
   | 'confirmada'
   | 'baixada'
   | 'desatualizada'
   | 'recusada'
-  | 'falhou';
+  | 'falhou'
+  | 'memoria';
 
 interface Linha {
   readonly acao: Acao;
-  readonly conta: string;
+  /** `null` when the route refused a query it could not read. */
+  readonly conta: string | null;
   readonly productType: string | null;
   readonly parentesco: ParentescoDefinicaoAmazon | null;
 }
@@ -246,19 +262,25 @@ interface CamposDaLinha {
   readonly tipos?: number;
 }
 
+/** The `motivo` of a `memoria` line whose shared answer is a stale 200 (module header, "Logs"). */
+export const MOTIVO_LINHA_COPIA_DESATUALIZADA = 'desatualizada';
+
 /** The ONE `evento: 'definicao'` line of an answer (module header, "Logs"). */
 function registrar(
-  deps: DepsDefinicaoAmazon,
+  deps: Pick<DepsDefinicaoAmazon, 'logger'>,
   linha: Linha,
   resultado: ResultadoDaLinha,
   campos: CamposDaLinha = {},
 ): void {
   const indisponivel =
     campos.codigo === CODIGO.AMAZON_INDISPONIVEL || campos.codigo === CODIGO.CONTA_INDISPONIVEL;
+  // A stale answer is a WARNING on every line that answers it: its own, and each `memoria`.
+  const desatualizada =
+    resultado === 'desatualizada' || campos.motivo === MOTIVO_LINHA_COPIA_DESATUALIZADA;
   const severidade =
     resultado === 'falhou'
       ? 'ERROR'
-      : resultado === 'desatualizada' || campos.naoGuardada === true || indisponivel
+      : desatualizada || campos.naoGuardada === true || indisponivel
         ? 'WARNING'
         : 'INFO';
   const valores: Record<string, CampoLogAmazon> = {
@@ -285,6 +307,18 @@ function registrar(
     },
   );
 }
+
+/**
+ * The same writer, for the routes' own answers (`corpoDefinicao.ts`: a refusal before this
+ * service, an answer from the read cache), so every line of this event has one shape.
+ */
+export const registrarLinhaDefinicaoAmazon: (
+  deps: Pick<DepsDefinicaoAmazon, 'logger'>,
+  linha: Linha,
+  resultado: 'recusada' | 'memoria',
+  campos?: CamposDaLinha,
+) => void = registrar;
+export type { Linha as LinhaDefinicaoAmazon, CamposDaLinha as CamposLinhaDefinicaoAmazon };
 
 /* -------------------------------------------------------------------------- */
 /*                                  the answers                               */
