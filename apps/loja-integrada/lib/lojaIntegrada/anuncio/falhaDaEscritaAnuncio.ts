@@ -1,7 +1,7 @@
 /**
  * How a listing step reads a store write's failure (master plan step 11): a refusal the store
- * answered, a credential to park, or a throw to rethrow. Its own module, shared by the dispatch and
- * the step modules, so a step module imports only types from the dispatch.
+ * answered, a credential to park, or a throw to rethrow; and the job's log lines. Its own module,
+ * shared by the dispatch and the step modules, so a step module imports only types from the dispatch.
  */
 import { LiAuthError, LiHttpError, LiThrottleError } from '@delfrance/integrations-loja-integrada';
 
@@ -9,7 +9,29 @@ import { LiCredencialInvalidaError } from '../core/erros';
 import { lerBaseAnuncioLi, nadaEnviadoLi } from '../core/escrita';
 import { tratarFalhaDeAutenticacao } from '../core/estacionamento';
 import type { AlvoLi } from '../core/valvulas';
-import type { EntradaDoPassoLi, MotorAbertoLi } from './despachoAnuncio';
+import type { DepsAnuncioLi, EntradaDoPassoLi, MotorAbertoLi } from './despachoAnuncio';
+
+const PREFIXO = '[loja-integrada/anuncio]';
+
+/** One ERROR line of the listing job. */
+export function linhaDeErroAnuncioLi(
+  deps: Pick<DepsAnuncioLi, 'logger'>,
+  evento: string,
+  meta: Record<string, unknown>,
+): void {
+  if (deps.logger?.error === undefined) console.error(`${PREFIXO} ${evento}`, meta);
+  else deps.logger.error(`${PREFIXO} ${evento}`, meta);
+}
+
+/** One WARN line of the listing job. */
+export function linhaDeAvisoAnuncioLi(
+  deps: Pick<DepsAnuncioLi, 'logger'>,
+  evento: string,
+  meta: Record<string, unknown>,
+): void {
+  if (deps.logger === undefined) console.warn(`${PREFIXO} ${evento}`, meta);
+  else deps.logger.warn(`${PREFIXO} ${evento}`, meta);
+}
 
 /** The conta's name for a sentence: the open context's, else its id. */
 export function nomeDaLojaAnuncioLi(aberto: MotorAbertoLi | null, contaId: string): string {
@@ -26,14 +48,13 @@ export async function estacionarContaAnuncioLi(
   aberto: MotorAbertoLi,
   err: LiAuthError,
 ): Promise<'credencial' | null> {
-  const nome = aberto.contexto.conta.nome;
   let tratamento: Awaited<ReturnType<typeof tratarFalhaDeAutenticacao>>;
   try {
     tratamento = await tratarFalhaDeAutenticacao(
       e.db,
       {
         integracaoId: aberto.contexto.integracaoId,
-        lojaNome: nome === '' ? aberto.contexto.integracaoId : nome,
+        lojaNome: nomeDaLojaAnuncioLi(aberto, aberto.contexto.integracaoId),
       },
       err,
       e.deps,

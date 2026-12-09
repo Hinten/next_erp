@@ -23,6 +23,12 @@ import type { EcoProntoLi } from './ecoAnuncio';
 
 export type EmEscritaAnuncioLi = AnuncioLojaIntegrada['emEscrita'][string];
 
+/** Whether a price value is a full price above zero. */
+export function precoAcimaDeZeroLi(v: unknown): boolean {
+  const lido = valorPrecoLi(v);
+  return typeof lido !== 'string' && lido.centavos > 0;
+}
+
 /** The first 16 hex characters of the SHA-256 of `valor` (UTF-8). `null` stays `null`. */
 export function hashCurtoLi(valor: string | null): string | null {
   if (valor === null) return null;
@@ -45,7 +51,6 @@ export function impressaoDoStatusLi(
     if (campo !== CAMPO_PRODUTO_LI.ativo && valor !== undefined)
       ecoados[campo] = hashCurtoLi(valor);
   }
-  const preco = valorPrecoLi(detalhe.preco_cheio);
   return {
     idLi: o.idLi,
     resumo: {
@@ -56,7 +61,7 @@ export function impressaoDoStatusLi(
           enviado: hashCurtoLi(eco.valores.ativo ?? null),
         },
       },
-      tinhaPreco: typeof preco === 'object' && preco.centavos > 0,
+      tinhaPreco: precoAcimaDeZeroLi(detalhe.preco_cheio),
       estoqueGerenciado: detalhe.estoque_gerenciado === true,
     },
     vezes: 0,

@@ -48,7 +48,6 @@ import {
   mensagemRecusaAnuncioLi,
   preflightStatusLi,
   rotuloDoProdutoErpLi,
-  valorPrecoLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
 
@@ -79,8 +78,18 @@ import type {
   NotaAnuncioLi,
   ProblemaAnuncioLi,
 } from './estadoAnuncio';
-import { falhaDaEscritaAnuncioLi, nomeDaLojaAnuncioLi } from './falhaDaEscritaAnuncio';
-import { type EmEscritaAnuncioLi, conferirFreioLi, impressaoDoStatusLi } from './freio';
+import {
+  falhaDaEscritaAnuncioLi,
+  linhaDeAvisoAnuncioLi,
+  linhaDeErroAnuncioLi,
+  nomeDaLojaAnuncioLi,
+} from './falhaDaEscritaAnuncio';
+import {
+  type EmEscritaAnuncioLi,
+  conferirFreioLi,
+  impressaoDoStatusLi,
+  precoAcimaDeZeroLi,
+} from './freio';
 
 /**
  * The slowest one step of either action, every store call at its whole deadline: the deciding GET
@@ -94,8 +103,6 @@ const MAX_OLHADAS_STATUS_LI = 3;
 
 /** Times a changed variation list may send `mostrar-pai` back to the gate. */
 const MAX_VOLTAS_GATE_LI = 3;
-
-const PREFIXO = '[loja-integrada/anuncio]';
 
 type AcaoDeStatusLi = typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
 type Pausa = Extract<DesfechoDoPassoLi, { kind: 'pausa' }>;
@@ -134,20 +141,6 @@ function erro(
   problemas: readonly ProblemaAnuncioLi[] = [],
 ): FimAnuncioLi {
   return { estado: ESTADO_ANUNCIO_LI.erro, fatos, notas: [], problemas, ...e };
-}
-
-function linha(
-  e: EntradaDoPassoLi,
-  nivel: 'warn' | 'error',
-  evento: string,
-  meta: Record<string, unknown>,
-): void {
-  const logger = e.deps.logger;
-  if (nivel === 'warn') {
-    if (logger === undefined) console.warn(`${PREFIXO} ${evento}`, meta);
-    else logger.warn(`${PREFIXO} ${evento}`, meta);
-  } else if (logger?.error === undefined) console.error(`${PREFIXO} ${evento}`, meta);
-  else logger.error(`${PREFIXO} ${evento}`, meta);
 }
 
 /** The root's ERP label for a sentence: one Firestore read, only on an ending that names it. */
@@ -207,12 +200,6 @@ function conferirNoInicioStatus(acao: AcaoDeStatusLi): AcaoConstruidaLi['conferi
       ],
     };
   };
-}
-
-/** Whether a price value is a full price above zero. */
-function precoAcimaDeZeroLi(v: unknown): boolean {
-  const lido = valorPrecoLi(v);
-  return typeof lido !== 'string' && lido.centavos > 0;
 }
 
 /** The store's variation ids under the main product, sorted and once each; `null` when unreadable. */
@@ -313,7 +300,8 @@ async function enviarAtivoLi(
   const d = base.detalhe;
   const eco = ecoDoPaiLi(d, idLi, ativo);
   if (eco.kind === 'sem-copia') {
-    linha(e, 'warn', 'sem-copia-segura', { contaId, produtoId: raiz, idLi, campo: eco.campo });
+    const meta = { contaId, produtoId: raiz, idLi, campo: eco.campo };
+    linhaDeAvisoAnuncioLi(e.deps, 'sem-copia-segura', meta);
     const params = { rotulo: await rotuloDaRaiz(e), acao };
     return fim(erro({ codigo: CODIGO_ANUNCIO_LI.semCopiaSegura, params }, f0));
   }
@@ -343,7 +331,7 @@ async function enviarAtivoLi(
   switch (r.kind) {
     case 'nao-enviado': {
       if (r.motivo === 'alvo-invalido') {
-        linha(e, 'error', 'alvo-invalido', { contaId, produtoId: raiz });
+        linhaDeErroAnuncioLi(e.deps, 'alvo-invalido', { contaId, produtoId: raiz });
         return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
       }
       const simulacao = [nota(CODIGO_NOTA_ANUNCIO_LI.simulacao, { n: 1 })];

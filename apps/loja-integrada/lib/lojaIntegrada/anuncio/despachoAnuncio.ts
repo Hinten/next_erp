@@ -115,14 +115,14 @@ import {
 import {
   estacionarContaAnuncioLi,
   falhaDaEscritaAnuncioLi,
+  linhaDeAvisoAnuncioLi,
+  linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
 import { ACAO_PAUSAR_LI, ACAO_REATIVAR_LI } from './passosStatus';
 
 /** Also importable from here. */
 export { falhaDaEscritaAnuncioLi };
-
-const PREFIXO = '[loja-integrada/anuncio]';
 
 export interface DepsAnuncioLi extends DepsEscritaLi {
   /** The Cloud Tasks attempt, 0-based. */
@@ -259,16 +259,6 @@ function resultado(
   return { desfecho, estado, etapa };
 }
 
-function linhaDeErro(deps: DepsAnuncioLi, evento: string, meta: Record<string, unknown>): void {
-  if (deps.logger?.error === undefined) console.error(`${PREFIXO} ${evento}`, meta);
-  else deps.logger.error(`${PREFIXO} ${evento}`, meta);
-}
-
-function linhaDeAviso(deps: DepsAnuncioLi, evento: string, meta: Record<string, unknown>): void {
-  if (deps.logger === undefined) console.warn(`${PREFIXO} ${evento}`, meta);
-  else deps.logger.warn(`${PREFIXO} ${evento}`, meta);
-}
-
 function idsDe(x: DespachoLi): Record<string, unknown> {
   return {
     contaId: x.tarefa.contaId,
@@ -359,7 +349,7 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
   const { db, tarefa, deps } = x;
   const leitura = await lerAnuncioLi(db, tarefa.contaId, tarefa.produtoId);
   if (leitura.kind === 'ausente') {
-    linhaDeAviso(deps, 'anuncio-ausente', idsDe(x));
+    linhaDeAvisoAnuncioLi(deps, 'anuncio-ausente', idsDe(x));
     return resultado('ausente');
   }
   if (leitura.kind === 'ilegivel') throw new TypeError('anuncio: documento ilegível');
@@ -524,7 +514,7 @@ function naoConstruido(
   acao: AcaoAnuncioLi,
   etapa: EtapaAnuncioLi | null,
 ): Promise<ResultadoDespachoAnuncioLi> {
-  linhaDeErro(x.deps, 'passo-nao-construido', { ...idsDe(x), acao, etapa });
+  linhaDeErroAnuncioLi(x.deps, 'passo-nao-construido', { ...idsDe(x), acao, etapa });
   const fim = erroFim({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } });
   return terminar(x, fim, {}, etapa ?? undefined);
 }
@@ -699,7 +689,7 @@ async function cortesia(x: DespachoLi): Promise<boolean> {
     return true;
   } catch (err) {
     if (!erroDeFila(err)) throw err;
-    linhaDeAviso(x.deps, 'cortesia-recusada', { ...idsDe(x), classe: err.name });
+    linhaDeAvisoAnuncioLi(x.deps, 'cortesia-recusada', { ...idsDe(x), classe: err.name });
     return false;
   }
 }
@@ -777,7 +767,7 @@ async function avisarNaUltima(
   } catch (falha) {
     if (!isTransientGrpcError(falha)) throw falha;
     const code = isGrpcStatusError(falha) ? falha.code : null;
-    linhaDeErro(x.deps, 'aviso-falhou', { ...idsDe(x), code });
+    linhaDeErroAnuncioLi(x.deps, 'aviso-falhou', { ...idsDe(x), code });
   }
 }
 
