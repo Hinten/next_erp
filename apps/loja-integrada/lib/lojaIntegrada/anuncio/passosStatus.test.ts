@@ -145,6 +145,11 @@ describe('Pausar — happy and simple', () => {
       'in the trash',
       (rig: RigStatusLi) => void Object.assign(produtoNaLoja(rig), { removido: true }),
     ],
+    [
+      'blocked and already hidden',
+      (rig: RigStatusLi) =>
+        void Object.assign(produtoNaLoja(rig), { bloqueado: true, ativo: false }),
+    ],
   ])('%s ⇒ `concluido`, `pausado`, the note, zero PUT', async (_caso, preparar) => {
     const rig = montarStatusLi();
     preparar(rig);

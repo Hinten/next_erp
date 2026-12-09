@@ -9,7 +9,8 @@
  *
  * Every step that reads the main product reads it in one order: identity first (another id, or not a
  * main product, ends the job); then the brake on any fingerprint a dead write left; then the trash,
- * the block and what the store already shows. A write is ONE PUT that repeats every value the store
+ * the block and what the store already shows (a Pausar reads a hidden product as out of the store
+ * before it looks at the block). A write is ONE PUT that repeats every value the store
  * holds with only `ativo` changed, its fingerprint reserved right before it, and the read-back judged
  * by the same brake. A store that keeps showing the old `ativo` after three looks ends the job.
  *
@@ -388,9 +389,8 @@ async function executarPausar(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> 
   if (pai.kind === 'desfecho') return pai.desfecho;
   const d = pai.base.detalhe;
   const { f0 } = pai;
-  if (d.removido === true) return fim(concluido(acao, f0, foraDaLoja));
+  if (d.removido === true || d.ativo === false) return fim(concluido(acao, f0, foraDaLoja));
   if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
-  if (d.ativo === false) return fim(concluido(acao, f0, foraDaLoja));
   if (e.passo.pausas >= MAX_OLHADAS_STATUS_LI) {
     return fim(erro({ codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu, params: { acao } }, f0));
   }
