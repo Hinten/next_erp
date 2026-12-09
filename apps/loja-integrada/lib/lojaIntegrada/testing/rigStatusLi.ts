@@ -120,24 +120,18 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const pendentes: TarefaNaFila[] = [];
   const nomes = new Set<string>();
   const fila = {
-    desligado: false,
     /** The next enqueue throws this (one-shot). */
     falha: null as Error | null,
-    /** Runs inside the next enqueue, before the queue answers (one-shot). */
-    antes: null as (() => Promise<void> | void) | null,
     chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
   };
   const agendador = criarAgendadorAnuncioLi({
     fila: () => ({
-      enqueue: async (payload, opcoes) => {
+      enqueue: (payload, opcoes) => {
         fila.chamadas.push({ payload, opcoes });
-        const antes = fila.antes;
-        fila.antes = null;
-        if (antes !== null) await antes();
         const falha = fila.falha;
         fila.falha = null;
-        if (falha !== null) throw falha;
-        if (nomes.has(opcoes.id)) return;
+        if (falha !== null) return Promise.reject(falha);
+        if (nomes.has(opcoes.id)) return Promise.resolve();
         nomes.add(opcoes.id);
         const atrasoMs = (opcoes.scheduleDelaySeconds ?? 0) * 1000;
         pendentes.push({
@@ -146,11 +140,10 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
           prontaEm: relogio.agoraMs + atrasoMs,
           tentativa: 0,
         });
+        return Promise.resolve();
       },
     }),
-    get desligado() {
-      return fila.desligado;
-    },
+    desligado: false,
   });
 
   let despachoAtual: string | null = null;
@@ -215,7 +208,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     },
   });
 
-  /** A click: the start core, as the route will call it. */
+  /** A click: the start core. */
   const iniciar = (
     acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar,
     produtoId: string = raiz,
@@ -277,6 +270,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   }
 
   const bruto = () => db.ler(caminhoDoc);
+  /** The store's main product, as stored (writes to it change the store). */
+  const paiNaLoja = () => p.estado.produtos.get(ID_PAI_ANUNCIO_LI) ?? {};
   const lido = () => anuncioLojaIntegradaSchema.parse(bruto());
   const puts = () => p.puts();
   const metodos = () => p.requisicoes.map((r) => r.metodo);
@@ -327,6 +322,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     pendentes: () => pendentes.length,
     lido,
     bruto,
+    paiNaLoja,
     puts,
     metodos,
     corpoDosPuts,
@@ -336,3 +332,11 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
 }
 
 export type RigStatusLi = ReturnType<typeof montarStatusLi>;
+
+/** The rig with the main product hidden in the store. */
+export const ocultoStatusLi = (o: OpcoesRigStatusLi = {}): RigStatusLi =>
+  montarStatusLi({ ...o, pai: { ativo: false, ...o.pai } });
+
+/** What a dispatch answered, or `lancou` when it threw. */
+export const desfechoStatusLi = (r: RodadaStatusLi): string =>
+  'resultado' in r ? r.resultado.desfecho : 'lancou';

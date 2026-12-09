@@ -33,10 +33,11 @@ import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import { uriProdutoLi } from '../testing/produtosLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import {
-  type OpcoesRigStatusLi,
   type RigStatusLi,
   type RodadaStatusLi,
+  desfechoStatusLi,
   montarStatusLi,
+  ocultoStatusLi,
 } from '../testing/rigStatusLi';
 import { CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI } from '../produtos/envioManualLi';
 import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS } from './estadoAnuncio';
@@ -75,10 +76,8 @@ async function pausarTudo(rig: RigStatusLi): Promise<RodadaStatusLi[]> {
   return rig.rodarTudo();
 }
 
-const desfechos = (rodadas: readonly RodadaStatusLi[]) =>
-  rodadas.map((r) => ('resultado' in r ? r.resultado.desfecho : 'lancou'));
+const desfechos = (rodadas: readonly RodadaStatusLi[]) => rodadas.map(desfechoStatusLi);
 const codigosDasNotas = (rig: RigStatusLi) => rig.lido().avisos.map((a) => a.codigo);
-const produtoNaLoja = (rig: RigStatusLi) => rig.p.estado.produtos.get(ID_PAI_ANUNCIO_LI) ?? {};
 const avisoAberto = (rig: RigStatusLi) => {
   const aviso = rig.db.ler(rig.caminhos.aviso);
   return aviso !== undefined && (aviso.resolvidoEm ?? null) === null;
@@ -117,12 +116,12 @@ const RESUMO = { ecoados: {}, enviados: {}, tinhaPreco: false, estoqueGerenciado
 describe('Pausar — happy and simple', () => {
   it('linked and visible ⇒ ONE GET, ONE PUT repeating every store value with `ativo: false`, ONE read-back ⇒ `concluido`', async () => {
     const rig = montarStatusLi();
-    const antes = structuredClone(produtoNaLoja(rig));
+    const antes = structuredClone(rig.paiNaLoja());
     expect(desfechos(await pausarTudo(rig))).toEqual(['fim']);
     expect(rig.p.chamadas()).toEqual([`GET ${DETALHE}`, `PUT ${PUT}`, `GET ${DETALHE}`]);
     // The store replaces a product with the body (anything left out would be emptied) and keeps
     // the weight as text.
-    expect(produtoNaLoja(rig)).toEqual({ ...antes, ativo: false, peso: '0.2' });
+    expect(rig.paiNaLoja()).toEqual({ ...antes, ativo: false, peso: '0.2' });
     expect(rig.corpoDosPuts()[0]).toMatchObject({ ativo: false, sku: 'SKU-A' });
     expect(rig.lido()).toMatchObject({
       estado: E.concluido,
@@ -136,19 +135,12 @@ describe('Pausar — happy and simple', () => {
   });
 
   it.each([
-    [
-      'already hidden',
-      (rig: RigStatusLi) => void Object.assign(produtoNaLoja(rig), { ativo: false }),
-    ],
+    ['already hidden', (rig: RigStatusLi) => void Object.assign(rig.paiNaLoja(), { ativo: false })],
     ['gone from the store (404)', (rig: RigStatusLi) => void rig.p.estado.produtos.delete(500)],
-    [
-      'in the trash',
-      (rig: RigStatusLi) => void Object.assign(produtoNaLoja(rig), { removido: true }),
-    ],
+    ['in the trash', (rig: RigStatusLi) => void Object.assign(rig.paiNaLoja(), { removido: true })],
     [
       'blocked and already hidden',
-      (rig: RigStatusLi) =>
-        void Object.assign(produtoNaLoja(rig), { bloqueado: true, ativo: false }),
+      (rig: RigStatusLi) => void Object.assign(rig.paiNaLoja(), { bloqueado: true, ativo: false }),
     ],
   ])('%s ⇒ `concluido`, `pausado`, the note, zero PUT', async (_caso, preparar) => {
     const rig = montarStatusLi();
@@ -317,7 +309,7 @@ describe('Pausar — failures', () => {
       expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
       // The pause landed on the first attempt: the retry finds the product already out.
       expect(codigosDasNotas(rig)).toEqual([N.jaForaDaLoja]);
-      expect(produtoNaLoja(rig).ativo).toBe(false);
+      expect(rig.paiNaLoja().ativo).toBe(false);
       expect(rig.invariantes()).toEqual([]);
     },
   );
@@ -364,7 +356,7 @@ describe('Pausar — failures', () => {
     const rig = montarStatusLi({ loja: { gravacaoProduto: ignoraAtivo } });
     expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
     for (let i = 0; i < 3; i++) await rig.rodarProxima();
-    produtoNaLoja(rig).ativo = false;
+    rig.paiNaLoja().ativo = false;
     await rig.rodarTudo();
     expect(rig.puts()).toHaveLength(3);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
@@ -529,7 +521,7 @@ describe('Pausar — the brake', () => {
     rig.p.fila.push((r) => {
       if (r.metodo === 'PUT') putou = true;
       if (!putou || r.metodo !== 'GET') return null;
-      return respostaJson(200, { ...produtoNaLoja(rig), categorias: ['nao-e-uma-uri'] });
+      return respostaJson(200, { ...rig.paiNaLoja(), categorias: ['nao-e-uma-uri'] });
     });
     expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
     expect(desfechos([await rig.rodarProxima()])).toEqual(['pausa']);
@@ -566,8 +558,8 @@ describe('Pausar — the brake', () => {
       produto: '/api/v1/produto/500',
       resource_uri: '/api/v1/produto_imagem/9',
     };
-    expect(produtoNaLoja(rig).imagens).toEqual([]);
-    Object.assign(produtoNaLoja(rig), { imagens: [foto], imagem_principal: foto });
+    expect(rig.paiNaLoja().imagens).toEqual([]);
+    Object.assign(rig.paiNaLoja(), { imagens: [foto], imagem_principal: foto });
     await rig.rodarTudo();
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
     expect(rig.puts()).toHaveLength(1);
@@ -647,10 +639,6 @@ describe('the slowest one step, measured', () => {
 
 /* ===================================== Reativar ===================================== */
 
-/** The rig with the main product hidden in the store. */
-const oculto = (o: OpcoesRigStatusLi = {}) =>
-  montarStatusLi({ ...o, pai: { ativo: false, ...o.pai } });
-
 /** Store product `id` gone. */
 const tirarDaLoja =
   (id: number) =>
@@ -706,7 +694,7 @@ function outroFilho(
       ...o.loja,
     }),
   );
-  const pai = produtoNaLoja(rig);
+  const pai = rig.paiNaLoja();
   pai.filhos = [...(Array.isArray(pai.filhos) ? pai.filhos : []), uriProdutoLi(idLi)];
   if (o.erp === false) return;
   const erpId = `prod-filho-${n}`;
@@ -726,8 +714,8 @@ const chamadasDePreco = (rig: RigStatusLi) =>
 
 describe('Reativar — the gate', () => {
   it('the gate passes with nothing to check ⇒ `mostrar-pai` next; ONE price read, no PUT; then ONE PUT repeating every store value with `ativo: true`', async () => {
-    const rig = oculto();
-    const antes = structuredClone(produtoNaLoja(rig));
+    const rig = ocultoStatusLi();
+    const antes = structuredClone(rig.paiNaLoja());
     expect(desfechos([await ateOPortao(rig)])).toEqual(['passo']);
     expect(rig.lido().gate).toEqual({ ids: [ID_FILHO_ANUNCIO_LI], aConferir: [], voltas: 0 });
     expect(rig.lido().passo).toMatchObject({ produtoId: RAIZ, etapa: ETAPA.mostrarPai });
@@ -737,7 +725,7 @@ describe('Reativar — the gate', () => {
     expect(rig.p.chamadas().slice(2)).toEqual([`GET ${DETALHE}`, `PUT ${PUT}`, `GET ${DETALHE}`]);
     expect(rig.corpoDosPuts()).toMatchObject([{ ativo: true, sku: 'SKU-A' }]);
     // The store replaces a product with the body and keeps the weight as text.
-    expect(produtoNaLoja(rig)).toEqual({ ...antes, ativo: true, peso: '0.2' });
+    expect(rig.paiNaLoja()).toEqual({ ...antes, ativo: true, peso: '0.2' });
     expect(rig.lido()).toMatchObject({
       estado: E.concluido,
       pausado: false,
@@ -749,7 +737,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('the gate’s ERP read rides the manual push’s index', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     const consulta = rig.db.consultas.find((c) => c.colecao === 'produtos');
     expect(consulta?.filtros).toEqual([
@@ -767,7 +755,7 @@ describe('Reativar — the gate', () => {
     [null, [ID_FILHO_ANUNCIO_LI]],
     ['abc', [ID_FILHO_ANUNCIO_LI]],
   ])('a visible variation whose full price is %j ⇒ to check: %j', async (preco, aConferir) => {
-    const rig = oculto({ filho: { preco_cheio: preco } });
+    const rig = ocultoStatusLi({ filho: { preco_cheio: preco } });
     await ateOPortao(rig);
     expect(rig.lido().gate).toMatchObject({ ids: [ID_FILHO_ANUNCIO_LI], aConferir });
     const proxima = aConferir.length > 0 ? ETAPA.conferirFilho : ETAPA.mostrarPai;
@@ -776,19 +764,19 @@ describe('Reativar — the gate', () => {
   });
 
   it('a visible variation without a price ⇒ `conferir-filho` ⇒ `filho-sem-preco`, the main product stays hidden', async () => {
-    const rig = oculto({ filho: { preco_cheio: null } });
+    const rig = ocultoStatusLi({ filho: { preco_cheio: null } });
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.filhoSemPreco });
     expect(rig.lido().mensagem).toContain('A variação SKU-A-1 está visível na loja sem preço.');
     expect(rig.puts()).toEqual([]);
-    expect(produtoNaLoja(rig).ativo).toBe(false);
+    expect(rig.paiNaLoja().ativo).toBe(false);
     expect(rig.invariantes()).toEqual([]);
   });
 
   it.each(['documents/integracao/conta-1', 'integracao/conta-1'])(
     'the variation’s link in the stored conta-ref form %s counts ⇒ the gate passes',
     async (ref) => {
-      const rig = oculto();
+      const rig = ocultoStatusLi();
       seedLinkFilho(rig.db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
         contaLojaIntegrada: ref,
         paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
@@ -806,7 +794,7 @@ describe('Reativar — the gate', () => {
   ])(
     '⚠️ NEAR-MISS: the only variation link %s is not counted ⇒ `conferencia` with the unfinished-send problem, zero price reads',
     async (_caso, over) => {
-      const rig = oculto();
+      const rig = ocultoStatusLi();
       seedLinkFilho(rig.db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
         paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
         ...over,
@@ -823,7 +811,7 @@ describe('Reativar — the gate', () => {
   );
 
   it('every linked variation believed hidden ⇒ `conferencia` with the unfinished-send problem, zero price reads', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     rig.db.seed(rig.caminhos.doc, docAnterior({ ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI } }));
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
@@ -835,7 +823,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('neighbour: one linked variation not believed hidden ⇒ the gate passes; the believed one, hidden, is checked and passes', async () => {
-    const rig = oculto({ filho: { ativo: false } });
+    const rig = ocultoStatusLi({ filho: { ativo: false } });
     outroFilho(rig, 502);
     rig.db.seed(rig.caminhos.doc, docAnterior({ ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI } }));
     await ateOPortao(rig);
@@ -847,7 +835,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('a variation linked in the ERP but missing from the store’s list stays out of the gate ⇒ the main product is shown', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     rig.db.seed('produtos/prod-filho-9', {
       sku: 'SKU-A-9',
       nome: 'Produto A 9',
@@ -871,7 +859,7 @@ describe('Reativar — the gate', () => {
   ] as const)(
     'a variation believed hidden that someone showed, stock managed %s ⇒ %s, %i PUT',
     async (gerenciado, estado, puts) => {
-      const rig = oculto({ filho: { estoque_gerenciado: gerenciado } });
+      const rig = ocultoStatusLi({ filho: { estoque_gerenciado: gerenciado } });
       outroFilho(rig, 502);
       rig.db.seed(rig.caminhos.doc, docAnterior({ ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI } }));
       await reativarTudo(rig);
@@ -886,7 +874,7 @@ describe('Reativar — the gate', () => {
   );
 
   it('a visible variation WITH a price and unmanaged stock is not checked: the main product is shown', async () => {
-    const rig = oculto({ filho: { estoque_gerenciado: false, preco_cheio: '10.00' } });
+    const rig = ocultoStatusLi({ filho: { estoque_gerenciado: false, preco_cheio: '10.00' } });
     await reativarTudo(rig);
     expect(rig.lido().gate).toMatchObject({ aConferir: [] });
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
@@ -903,7 +891,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('a variation list that does not read ⇒ a look, zero price reads', async () => {
-    const rig = oculto({ pai: { filhos: 'nao-e-uma-lista' } });
+    const rig = ocultoStatusLi({ pai: { filhos: 'nao-e-uma-lista' } });
     expect(desfechos([await ateOPortao(rig)])).toEqual(['pausa']);
     expect(rig.p.chamadas()).toEqual([`GET ${DETALHE}`]);
     expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.gate, pausas: 1 });
@@ -911,7 +899,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('neighbour: a `null` variation list is an empty one ⇒ no linked variation in the store ⇒ `conferencia`', async () => {
-    const rig = oculto({ pai: { filhos: null } });
+    const rig = ocultoStatusLi({ pai: { filhos: null } });
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
     expect(rig.lido().problemas).toMatchObject([
@@ -923,7 +911,7 @@ describe('Reativar — the gate', () => {
   it.each(PAI_FORA_DE_VENDA)(
     'the main product %s ⇒ its error, zero price reads, zero PUT',
     async (_caso, preparar, chave) => {
-      const rig = oculto();
+      const rig = ocultoStatusLi();
       preparar(rig);
       await reativarTudo(rig);
       expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI[chave] });
@@ -935,7 +923,7 @@ describe('Reativar — the gate', () => {
   );
 
   it('a price read answered 429 ⇒ a look; the next gate reads again and passes', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     rig.p.fila.push(naProxima(`${PRECOS}501`, 'GET', () => respostaJson(429, {})));
     const rodadas = await reativarTudo(rig);
     expect(desfechos(rodadas)).toEqual(['pausa', 'passo', 'fim']);
@@ -945,7 +933,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('a price read answered 401 ⇒ the conta parked, `erro credencial`, zero PUT', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     rig.p.fila.push(naProxima(`${PRECOS}501`, 'GET', () => respostaJson(401, {})));
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
@@ -960,7 +948,7 @@ describe('Reativar — the gate', () => {
     ['visible ⇒ `filho-sem-preco`', {}, E.erro, 0],
     ['hidden ⇒ allowed', { ativo: false }, E.concluido, 1],
   ] as const)('a variation only in the store, at `0.00`, %s', async (_caso, loja, estado, puts) => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     outroFilho(rig, 502, { loja: { preco_cheio: '0.00', ...loja }, erp: false });
     await reativarTudo(rig);
     expect(rig.lido().gate).toMatchObject({ ids: [501, 502] });
@@ -974,7 +962,7 @@ describe('Reativar — the gate', () => {
   });
 
   it('a variation with no SKU is named by its store id', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     outroFilho(rig, 502, { loja: { preco_cheio: null, sku: ' ' }, erp: false });
     await reativarTudo(rig);
     expect(rig.lido().codigo).toBe(CODIGO_ANUNCIO_LI.filhoSemPreco);
@@ -989,7 +977,7 @@ describe('Reativar — the gate', () => {
   ])(
     'a variation %s is checked and allowed ⇒ the main product is shown',
     async (_caso, preparar) => {
-      const rig = oculto();
+      const rig = ocultoStatusLi();
       preparar(rig);
       await ateOPortao(rig);
       expect(rig.lido().gate).toMatchObject({ aConferir: [501] });
@@ -1001,7 +989,7 @@ describe('Reativar — the gate', () => {
   );
 
   it('more variations than one price read takes ⇒ the first 100 read, the rest checked one by one', async () => {
-    const rig = oculto({ filho: { estoque_gerenciado: true } });
+    const rig = ocultoStatusLi({ filho: { estoque_gerenciado: true } });
     for (let id = 502; id <= 601; id++) {
       outroFilho(rig, id, { loja: { estoque_gerenciado: true }, erp: false });
     }
@@ -1019,7 +1007,7 @@ describe('Reativar — the gate', () => {
 
 describe('Reativar — `mostrar-pai`', () => {
   it('a variation listed after the gate ⇒ back to the gate, which checks it before any PUT', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     outroFilho(rig, 502, { loja: { preco_cheio: '0.00' }, erp: false });
     expect(desfechos([await rig.rodarProxima()])).toEqual(['passo']);
@@ -1038,7 +1026,7 @@ describe('Reativar — `mostrar-pai`', () => {
   ] as const)(
     'the list changing %i times between the gate and the PUT ⇒ %s, %i PUT',
     async (vezes, estado, puts) => {
-      const rig = oculto();
+      const rig = ocultoStatusLi();
       await ateOPortao(rig);
       for (let k = 1; k <= vezes; k++) {
         outroFilho(rig, 501 + k, { erp: false });
@@ -1058,7 +1046,7 @@ describe('Reativar — `mostrar-pai`', () => {
   );
 
   it('the main product shown meanwhile ⇒ `concluido`, zero PUT', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     mudarPai({ ativo: true })(rig);
     await rig.rodarTudo();
@@ -1070,7 +1058,7 @@ describe('Reativar — `mostrar-pai`', () => {
   it.each(PAI_FORA_DE_VENDA)(
     'the main product %s after the gate ⇒ its error, zero PUT',
     async (_caso, preparar, chave) => {
-      const rig = oculto();
+      const rig = ocultoStatusLi();
       await ateOPortao(rig);
       preparar(rig);
       await rig.rodarTudo();
@@ -1081,7 +1069,7 @@ describe('Reativar — `mostrar-pai`', () => {
   );
 
   it('a read-back one read late ⇒ the fingerprint kept, the run waits it out, then sees it shown ⇒ `concluido`, ONE PUT', async () => {
-    const rig = oculto({ loja: { leiturasAtrasadas: 1 } });
+    const rig = ocultoStatusLi({ loja: { leiturasAtrasadas: 1 } });
     const rodadas = await reativarTudo(rig);
     expect(desfechos(rodadas)).toEqual([
       'passo',
@@ -1099,7 +1087,7 @@ describe('Reativar — `mostrar-pai`', () => {
   });
 
   it('three looks the store did not answer (429) ⇒ `loja-nao-respondeu`, zero PUT', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     for (let i = 0; i < 3; i++) {
       rig.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(429, {})));
@@ -1114,7 +1102,7 @@ describe('Reativar — `mostrar-pai`', () => {
   });
 
   it('a store that ignores the PUT ⇒ three PUTs, then `loja-nao-respondeu`, without the pause caveat; the last show’s fingerprint stays', async () => {
-    const rig = oculto({ loja: { gravacaoProduto: ignoraAtivo } });
+    const rig = ocultoStatusLi({ loja: { gravacaoProduto: ignoraAtivo } });
     await reativarTudo(rig);
     expect(rig.puts()).toHaveLength(3);
     expect(rig.lido()).toMatchObject({
@@ -1127,7 +1115,7 @@ describe('Reativar — `mostrar-pai`', () => {
   });
 
   it('a PUT refused with 403 ⇒ `recusado-pela-loja`, without the pause caveat', async () => {
-    const rig = oculto({ loja: { putProduto: { uma: [{ status: 403, chegou: false }] } } });
+    const rig = ocultoStatusLi({ loja: { putProduto: { uma: [{ status: 403, chegou: false }] } } });
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
@@ -1138,7 +1126,7 @@ describe('Reativar — `mostrar-pai`', () => {
   });
 
   it('the valve in dry-run ⇒ `simulado` at `mostrar-pai`, after a real gate', async () => {
-    const rig = oculto({ valvula: MODO_LI.dryRun });
+    const rig = ocultoStatusLi({ valvula: MODO_LI.dryRun });
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.simulado, pausado: false });
     expect(codigosDasNotas(rig)).toEqual([N.simulacao]);
@@ -1148,7 +1136,7 @@ describe('Reativar — `mostrar-pai`', () => {
   });
 
   it('a detail with no `apelido` ⇒ `sem-copia-segura` naming the resume, zero PUT', async () => {
-    const rig = oculto({ pai: { apelido: undefined } });
+    const rig = ocultoStatusLi({ pai: { apelido: undefined } });
     await reativarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.semCopiaSegura });
     expect(rig.lido().mensagem).toContain('Não foi possível reativar SKU-A');
@@ -1159,7 +1147,7 @@ describe('Reativar — `mostrar-pai`', () => {
 
 describe('Reativar — the brake', () => {
   it('a detail answering another id with a fingerprint stored ⇒ `familia-diferente`, the fingerprint kept', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     const entrada = { idLi: 500, resumo: RESUMO, vezes: 0, despacho: 'despacho-velho', em: 1 };
     rig.db.seed(rig.caminhos.doc, docComEntrada(entrada));
     rig.p.fila.push(
@@ -1175,7 +1163,7 @@ describe('Reativar — the brake', () => {
   });
 
   it('`mostrar-pai`’s PUT wipes the description and its reply is lost ⇒ two strikes ⇒ `dado-perdido`, ONE PUT', async () => {
-    const rig = oculto({
+    const rig = ocultoStatusLi({
       loja: {
         gravacaoProduto: gravarProdutoApagandoLi(['descricao_completa']),
         putProduto: { uma: [{ perdida: true, chegou: true }] },
@@ -1208,7 +1196,7 @@ describe('Reativar — the brake', () => {
       codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja,
     });
     expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ vezes: 0 });
-    expect(produtoNaLoja(rig).ativo).toBe(false);
+    expect(rig.paiNaLoja().ativo).toBe(false);
 
     expect(desfechos([await ateOPortao(rig)])).toEqual(['passo']);
     expect(rig.lido().emEscrita).toEqual({});
@@ -1221,7 +1209,7 @@ describe('Reativar — the brake', () => {
 
 describe('Reativar — guards', () => {
   it('`conferir-filho` with nothing left to check ⇒ `TypeError`, nothing sent', async () => {
-    const rig = oculto({ filho: { preco_cheio: null } });
+    const rig = ocultoStatusLi({ filho: { preco_cheio: null } });
     await ateOPortao(rig);
     expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.conferirFilho });
     const gate = rig.lido().gate;
@@ -1233,7 +1221,7 @@ describe('Reativar — guards', () => {
   });
 
   it('a Reativar whose root member lost its store id ⇒ `TypeError`, nothing sent', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     const membros = [{ produtoId: RAIZ, idLi: null, feito: false, pular: [] }];
     rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), membros });
@@ -1250,7 +1238,7 @@ describe('the slowest Reativar steps, measured', () => {
     'the gate with its price read, `conferir-filho` and `mostrar-pai` sent: none slower than PIOR_PASSO_ANUNCIO_LI_MS',
     { timeout: 30_000 },
     async () => {
-      const rig = oculto({ ...CRONOMETRADO, filho: { ativo: false, preco_cheio: null } });
+      const rig = ocultoStatusLi({ ...CRONOMETRADO, filho: { ativo: false, preco_cheio: null } });
       const rodadas = await reativarTudo(rig);
       expect(desfechos(rodadas)).toEqual(['passo', 'passo', 'fim']);
       const tempos = rodadas.map((r) => r.decorridoMs);

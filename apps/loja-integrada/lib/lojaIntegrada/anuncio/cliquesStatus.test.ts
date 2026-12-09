@@ -1,7 +1,6 @@
 /**
- * People clicking Pausar and Reativar (master plan step 11), end to end: the start core as the
- * route calls it, then every queued task through the REAL dispatch, over the fake Firestore and the
- * fake listing store. Double clicks, a pause over every step of a running job, a pause landing
+ * People clicking Pausar and Reativar (master plan step 11), end to end: the start core, then every
+ * queued task through the REAL dispatch, over the fake Firestore and the fake listing store. Double clicks, a pause over every step of a running job, a pause landing
  * inside another run's write, and a resume over an unfinished first send. Every row ends by checking
  * what every pause and resume keeps (`invariantes`). Invented values only; the global `fetch` throws.
  */
@@ -23,10 +22,11 @@ import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import {
-  type OpcoesRigStatusLi,
   type RigStatusLi,
   type RodadaStatusLi,
+  desfechoStatusLi,
   montarStatusLi,
+  ocultoStatusLi,
 } from '../testing/rigStatusLi';
 import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS } from './estadoAnuncio';
 
@@ -52,14 +52,8 @@ const E = ESTADO_ANUNCIO_LI;
 const ETAPA = ETAPA_ANUNCIO_LI;
 const { pausar, reativar } = ACAO_ANUNCIO_LI;
 
-/** The rig with the main product hidden in the store. */
-const oculto = (o: OpcoesRigStatusLi = {}) =>
-  montarStatusLi({ ...o, pai: { ativo: false, ...o.pai } });
-
-const desfechoDe = (r: RodadaStatusLi) => ('resultado' in r ? r.resultado.desfecho : 'lancou');
 const execucaoDe = (r: RodadaStatusLi) => (r.tarefa as { readonly execucao?: unknown }).execucao;
 const ativosEnviados = (rig: RigStatusLi) => rig.corpoDosPuts().map((c) => c.ativo);
-const paiNaLoja = (rig: RigStatusLi) => rig.p.estado.produtos.get(ID_PAI_ANUNCIO_LI) ?? {};
 const escritasNoDoc = (rig: RigStatusLi) => rig.db.escritasEm(rig.caminhos.doc).length;
 
 /** The job's facts, as stored. */
@@ -80,7 +74,7 @@ async function clicarTudo(
 /** A Reativar click and its first dispatch (the `seq` 0 check and the gate). */
 async function ateOPortao(rig: RigStatusLi): Promise<void> {
   expect((await rig.iniciar(reativar)).kind).toBe('iniciado');
-  expect(desfechoDe(await rig.rodarProxima())).toBe('passo');
+  expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
 }
 
 interface RodadaVelha {
@@ -99,7 +93,7 @@ async function rodarSeparando(rig: RigStatusLi, velha: string): Promise<RodadaVe
     const r = await rig.rodarProxima();
     if (execucaoDe(r) !== velha) continue;
     velhas.push({
-      desfecho: desfechoDe(r),
+      desfecho: desfechoStatusLi(r),
       chamadas: rig.p.requisicoes.length - chamadas,
       escritas: escritasNoDoc(rig) - escritas,
     });
@@ -170,7 +164,7 @@ describe('double clicks', () => {
   });
 
   it('Reativar twice ⇒ the second answers `em-andamento` and writes nothing; ONE PUT, shown', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     expect((await rig.iniciar(reativar)).kind).toBe('iniciado');
     const antes = rig.bruto();
     const escritas = escritasNoDoc(rig);
@@ -198,7 +192,7 @@ describe('a Pausar over a running job', () => {
     [
       'a Reativar before its gate',
       async () => {
-        const rig = oculto();
+        const rig = ocultoStatusLi();
         expect((await rig.iniciar(reativar)).kind).toBe('iniciado');
         return { rig, velha: 'exec-1' };
       },
@@ -207,7 +201,7 @@ describe('a Pausar over a running job', () => {
     [
       'a Reativar at `conferir-filho`',
       async () => {
-        const rig = oculto({ filho: { preco_cheio: null } });
+        const rig = ocultoStatusLi({ filho: { preco_cheio: null } });
         await ateOPortao(rig);
         expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.conferirFilho });
         return { rig, velha: 'exec-1' };
@@ -217,7 +211,7 @@ describe('a Pausar over a running job', () => {
     [
       'a Reativar at `mostrar-pai`',
       async () => {
-        const rig = oculto();
+        const rig = ocultoStatusLi();
         await ateOPortao(rig);
         expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.mostrarPai });
         return { rig, velha: 'exec-1' };
@@ -230,7 +224,7 @@ describe('a Pausar over a running job', () => {
         const rig = montarStatusLi();
         rig.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(429, {})));
         expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
-        expect(desfechoDe(await rig.rodarProxima())).toBe('pausa');
+        expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
         return { rig, velha: 'exec-1' };
       },
       [false],
@@ -248,7 +242,7 @@ describe('a Pausar over a running job', () => {
         { desfecho: 'outra-execucao', chamadas: 0, escritas: 0 },
       ]);
       expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
-      expect(paiNaLoja(rig).ativo).toBe(false);
+      expect(rig.paiNaLoja().ativo).toBe(false);
       expect(ativosEnviados(rig)).toEqual(ativos);
       expect(rig.invariantes()).toEqual([]);
     },
@@ -276,15 +270,15 @@ describe('a Pausar over a running job', () => {
 
 describe('a Pausar landing inside another run’s write', () => {
   it('after a resume’s PUT, before its end ⇒ the resume ends `parado` with its fingerprint removed; the pause hides the product again', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     antesDaSegundaEscrita(rig, async () => {
       expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
     });
     const velha = await rig.rodarProxima();
-    expect(desfechoDe(velha)).toBe('parado');
+    expect(desfechoStatusLi(velha)).toBe('parado');
     expect(rig.lido()).toMatchObject({ acao: pausar, estado: E.executando, emEscrita: {} });
-    expect(paiNaLoja(rig).ativo).toBe(true);
+    expect(rig.paiNaLoja().ativo).toBe(true);
 
     const depois = rig.p.chamadas().length;
     await rig.rodarTudo();
@@ -295,18 +289,18 @@ describe('a Pausar landing inside another run’s write', () => {
     ]);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
     expect(ativosEnviados(rig)).toEqual([true, false]);
-    expect(paiNaLoja(rig).ativo).toBe(false);
+    expect(rig.paiNaLoja().ativo).toBe(false);
     expect(rig.invariantes()).toEqual([]);
   });
 
   it('the same with the resume’s read-back unanswered ⇒ its fingerprint kept; the pause waits it out with zero calls, judges it, then PUTs', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     await ateOPortao(rig);
     rig.depoisDoPut(429);
     antesDaSegundaEscrita(rig, async () => {
       expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
     });
-    expect(desfechoDe(await rig.rodarProxima())).toBe('parado');
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('parado');
     expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI, vezes: 0 });
     const reservadaEm = rig.lido().emEscrita[RAIZ]?.em ?? Number.NaN;
 
@@ -314,7 +308,7 @@ describe('a Pausar landing inside another run’s write', () => {
     const rodadas = await rig.rodarTudo();
     const esperas = rodadas.slice(0, -1);
     expect(esperas.length).toBeGreaterThan(0);
-    expect(esperas.map(desfechoDe)).toEqual(esperas.map(() => 'pausa'));
+    expect(esperas.map(desfechoStatusLi)).toEqual(esperas.map(() => 'pausa'));
     expect(rig.relogio.agoraMs - reservadaEm).toBeGreaterThanOrEqual(300_000);
     expect(rig.p.chamadas().slice(depois)).toEqual([
       `GET ${DETALHE}`,
@@ -327,9 +321,9 @@ describe('a Pausar landing inside another run’s write', () => {
   });
 
   it('after a resume’s PUT the store accepted but does not show yet ⇒ the pause waits it out with zero calls, then reads, PUTs and hides the product', async () => {
-    const rig = oculto({ loja: { leiturasAtrasadas: 1 } });
+    const rig = ocultoStatusLi({ loja: { leiturasAtrasadas: 1 } });
     await ateOPortao(rig);
-    expect(desfechoDe(await rig.rodarProxima())).toBe('pausa');
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
     expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI, vezes: 0 });
     const reservadaEm = rig.lido().emEscrita[RAIZ]?.em ?? Number.NaN;
     expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
@@ -345,7 +339,7 @@ describe('a Pausar landing inside another run’s write', () => {
       const antes = rig.p.requisicoes.length;
       const r = await rig.rodarProxima();
       rodadas.push({
-        desfecho: desfechoDe(r),
+        desfecho: desfechoStatusLi(r),
         chamadas: rig.p.requisicoes.length - antes,
         idadeMs: rig.relogio.agoraMs - reservadaEm,
       });
@@ -369,7 +363,7 @@ describe('a Pausar landing inside another run’s write', () => {
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
     expect(rig.lido().emEscrita).toEqual({});
     expect(ativosEnviados(rig)).toEqual([true, false]);
-    expect(paiNaLoja(rig).ativo).toBe(false);
+    expect(rig.paiNaLoja().ativo).toBe(false);
     expect(rig.invariantes()).toEqual([]);
   });
 
@@ -386,7 +380,7 @@ describe('a Pausar landing inside another run’s write', () => {
     [
       'a Reativar at `mostrar-pai`',
       async () => {
-        const rig = oculto();
+        const rig = ocultoStatusLi();
         await ateOPortao(rig);
         return rig;
       },
@@ -400,12 +394,12 @@ describe('a Pausar landing inside another run’s write', () => {
         expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
       });
       const antes = rig.p.chamadas().length;
-      expect(desfechoDe(await rig.rodarProxima())).toBe('parado');
+      expect(desfechoStatusLi(await rig.rodarProxima())).toBe('parado');
       expect(rig.p.chamadas().slice(antes)).toEqual([`GET ${DETALHE}`]);
       await rig.rodarTudo();
       expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
       expect(ativosEnviados(rig)).toEqual(ativos);
-      expect(paiNaLoja(rig).ativo).toBe(false);
+      expect(rig.paiNaLoja().ativo).toBe(false);
       expect(rig.invariantes()).toEqual([]);
     },
   );
@@ -426,7 +420,7 @@ describe('a Reativar over an unfinished first send', () => {
   });
 
   it('the main product believed hidden at its linked id ⇒ the click is refused, nothing written or queued', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     rig.db.seed(rig.caminhos.doc, envioParado(ID_PAI_ANUNCIO_LI));
     const escritas = escritasNoDoc(rig);
     const r = await rig.iniciar(reativar);
@@ -440,7 +434,7 @@ describe('a Reativar over an unfinished first send', () => {
   });
 
   it('neighbour: believed hidden at another store id ⇒ the click starts and the product is shown', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     rig.db.seed(rig.caminhos.doc, envioParado(999));
     await clicarTudo(rig, reativar);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
@@ -449,7 +443,7 @@ describe('a Reativar over an unfinished first send', () => {
   });
 
   it('believed hidden only after the click ⇒ the first task refuses it, `erro conferencia`, zero store calls', async () => {
-    const rig = oculto();
+    const rig = ocultoStatusLi();
     expect((await rig.iniciar(reativar)).kind).toBe('iniciado');
     mesclarNoDoc(rig, () => ({ ocultos: { [RAIZ]: ID_PAI_ANUNCIO_LI } }));
     await rig.rodarTudo();
