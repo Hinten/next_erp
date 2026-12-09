@@ -357,6 +357,7 @@ async function enviarAtivoLi(
       return olhar([{ mapa: 'emEscrita', produtoId: raiz, por: { ...impressao, vezes: 1 } }]);
     case 'livre':
     case 'conferido':
+    case 'nao-guardou':
       if (volta.detalhe.ativo === ativo) return fim(concluido(acao, [tirarImpressao], []));
       // Not applied yet: the next look decides. A show may still appear, so its fingerprint stays
       // and a Pausar taking the job over waits it out before it reads; a hide is only sent again.
