@@ -76,13 +76,17 @@ interface TarefaNaFila {
 
 type LinhaDeLogLi = (mensagem: string, meta?: Record<string, unknown>) => void;
 
-/** A PUT as the store received it, with the reservation the job document held at that moment. */
+/**
+ * A PUT as the store received it, with the reservation the job document held at that moment and the
+ * main product's variations the store showed then without a full price above zero.
+ */
 interface PutRegistrado {
   readonly caminho: string;
   readonly corpo: DocData;
   readonly acao: unknown;
   readonly reserva: DocData | null;
   readonly despacho: string | null;
+  readonly visiveisSemPreco: readonly number[];
 }
 
 export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
@@ -151,6 +155,18 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
 
   let despachoAtual: string | null = null;
   const registroDosPuts: PutRegistrado[] = [];
+  /** The variations the store lists under the main product, visible, with no price above zero. */
+  const visiveisSemPreco = (): number[] => {
+    const filhos = p.estado.produtos.get(ID_PAI_ANUNCIO_LI)?.filhos;
+    const ids = (Array.isArray(filhos) ? filhos : []).map((uri) =>
+      Number(/\d+$/.exec(String(uri))?.[0]),
+    );
+    return ids.filter((id) => {
+      const filho = p.estado.produtos.get(id);
+      if (filho === undefined || filho.ativo === false || filho.removido === true) return false;
+      return !(Number(filho.preco_cheio ?? 0) > 0);
+    });
+  };
   const fetch: typeof globalThis.fetch = (input, init) => {
     const metodo = init?.method ?? 'GET';
     if (o.cronometrado === true) {
@@ -166,6 +182,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         acao: doc?.acao,
         reserva: emEscrita?.[raiz] ?? null,
         despacho: despachoAtual,
+        visiveisSemPreco: visiveisSemPreco(),
       });
     }
     return p.fetch(input, init);
@@ -258,8 +275,9 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
 
   /**
    * What every pause and resume keeps: each PUT is on the main product, after a reservation of the
-   * dispatch that sent it for that very product; a Pausar never sends `ativo: true`; nothing else is
-   * written to the store.
+   * dispatch that sent it for that very product; a Pausar never sends `ativo: true`; no PUT shows the
+   * main product while a visible variation has no price above zero; nothing else is written to the
+   * store.
    */
   function invariantes(): readonly string[] {
     const quebras: string[] = [];
@@ -274,6 +292,9 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
       }
       if (put.acao === ACAO_ANUNCIO_LI.pausar && put.corpo.ativo !== false) {
         quebras.push(`${onde}: um Pausar mandou ativo ${String(put.corpo.ativo)}`);
+      }
+      if (put.corpo.ativo === true && put.visiveisSemPreco.length > 0) {
+        quebras.push(`${onde}: mostrou com ${put.visiveisSemPreco.join(', ')} sem preço`);
       }
     }
     const outras = p.requisicoes.filter((r) => r.metodo !== 'GET' && r.metodo !== 'PUT');

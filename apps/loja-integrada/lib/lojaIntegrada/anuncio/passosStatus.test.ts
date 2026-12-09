@@ -1,8 +1,8 @@
 /**
- * The steps of a Pausar (master plan step 11), each through a click: the start core, then the REAL
- * dispatch with the production table, over the fake Firestore and the fake listing store. Every row
- * ends by checking what every pause keeps (`invariantes`). Invented values only; the global `fetch`
- * throws.
+ * The steps of a Pausar and a Reativar (master plan step 11), each through a click: the start core,
+ * then the REAL dispatch with the production table, over the fake Firestore and the fake listing
+ * store. Every row ends by checking what every pause and resume keeps (`invariantes`). Invented
+ * values only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -11,7 +11,9 @@ import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
+  CODIGO_RECUSA_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
   SEVERIDADE_AVISO,
 } from '@delfrance/schemas';
 
@@ -20,14 +22,23 @@ import { MODO_LI } from '../core/valvulas';
 import { type DocData, asDb } from '../testing/fakeDb';
 import { AGORA_MS, caminhoCredencial } from '../testing/fixtures';
 import {
+  ID_FILHO_ANUNCIO_LI,
   ID_PAI_ANUNCIO_LI,
+  detalheFilhoDaLojaLi,
   gravarProdutoApagandoLi,
   gravarProdutoInteiroLi,
   paiNaLojaLi,
 } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { uriProdutoLi } from '../testing/produtosLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
-import { type RigStatusLi, type RodadaStatusLi, montarStatusLi } from '../testing/rigStatusLi';
+import {
+  type OpcoesRigStatusLi,
+  type RigStatusLi,
+  type RodadaStatusLi,
+  montarStatusLi,
+} from '../testing/rigStatusLi';
+import { CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI } from '../produtos/envioManualLi';
 import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS } from './estadoAnuncio';
 import { PIOR_PASSO_ANUNCIO_LI_MS } from './passosStatus';
 
@@ -48,8 +59,11 @@ const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
 const DETALHE = '/v1/produto/500/';
 const PUT = '/v1/produto/500';
+const PRECOS = '/v1/produto_preco/set/';
+const FILHO = 'prod-filho-1';
 const E = ESTADO_ANUNCIO_LI;
-const { pausar } = ACAO_ANUNCIO_LI;
+const ETAPA = ETAPA_ANUNCIO_LI;
+const { pausar, reativar } = ACAO_ANUNCIO_LI;
 const N = CODIGO_NOTA_ANUNCIO_LI;
 
 /** Every store call and every wait at its whole length. */
@@ -87,8 +101,8 @@ function depoisDoPut(rig: RigStatusLi, status: number): void {
   });
 }
 
-/** A Pausar job that already ended, with a fingerprint left on the root. */
-function docComEntrada(entrada: DocData): DocData {
+/** A Pausar job that ended an hour ago, with `over` on top. */
+function docAnterior(over: DocData): DocData {
   return {
     contaId: CONTA,
     produtoId: RAIZ,
@@ -98,9 +112,12 @@ function docComEntrada(entrada: DocData): DocData {
     seq: 0,
     pausas: 0,
     atualizadoEm: AGORA_MS - 3_600_000,
-    emEscrita: { [RAIZ]: entrada },
+    ...over,
   };
 }
+
+/** {@link docAnterior} with a fingerprint left on the root. */
+const docComEntrada = (entrada: DocData) => docAnterior({ emEscrita: { [RAIZ]: entrada } });
 
 const RESUMO = { ecoados: {}, enviados: {}, tinhaPreco: false, estoqueGerenciado: false };
 
@@ -630,4 +647,567 @@ describe('the slowest one step, measured', () => {
     expect(rodadas[0]?.decorridoMs).toBeLessThanOrEqual(PIOR_PASSO_ANUNCIO_LI_MS);
     expect(rig.invariantes()).toEqual([]);
   });
+});
+
+/* ===================================== Reativar ===================================== */
+
+/** The rig with the main product hidden in the store. */
+const oculto = (o: OpcoesRigStatusLi = {}) =>
+  montarStatusLi({ ...o, pai: { ativo: false, ...o.pai } });
+
+/** Store product `id` gone. */
+const tirarDaLoja =
+  (id: number) =>
+  (rig: RigStatusLi): void => {
+    rig.p.estado.produtos.delete(id);
+  };
+
+/** `over` written onto a store product, which must exist. */
+function mudarNaLoja(rig: RigStatusLi, id: number, over: DocData): void {
+  const produto = rig.p.estado.produtos.get(id);
+  if (produto === undefined) throw new Error(`produto ${String(id)} fora da loja`);
+  Object.assign(produto, over);
+}
+
+const mudarPai = (over: DocData) => (rig: RigStatusLi) => mudarNaLoja(rig, ID_PAI_ANUNCIO_LI, over);
+const mudarFilho = (over: DocData) => (rig: RigStatusLi) =>
+  mudarNaLoja(rig, ID_FILHO_ANUNCIO_LI, over);
+
+/** The main product out of sale in the store, three ways, with the error each one ends in. */
+const PAI_FORA_DE_VENDA = [
+  ['gone (404)', tirarDaLoja(ID_PAI_ANUNCIO_LI), 'produtoNaoEncontrado'],
+  ['in the trash', mudarPai({ removido: true }), 'produtoRemovido'],
+  ['blocked', mudarPai({ bloqueado: true }), 'produtoBloqueado'],
+] as const;
+
+/** A Reativar click and every task it queues. */
+async function reativarTudo(rig: RigStatusLi): Promise<RodadaStatusLi[]> {
+  expect((await rig.iniciar(reativar)).kind).toBe('iniciado');
+  return rig.rodarTudo();
+}
+
+/** A Reativar click and its first dispatch (the `seq` 0 check and the gate). */
+async function ateOPortao(rig: RigStatusLi): Promise<RodadaStatusLi> {
+  expect((await rig.iniciar(reativar)).kind).toBe('iniciado');
+  return rig.rodarProxima();
+}
+
+/**
+ * One more variation `idLi` under the main product: in the store (visible, with a full price unless
+ * `loja` says otherwise) and in its list, and in the ERP linked for the conta unless `erp` is false.
+ */
+function outroFilho(
+  rig: RigStatusLi,
+  idLi: number,
+  o: { readonly loja?: DocData; readonly erp?: boolean } = {},
+): void {
+  const n = String(idLi - ID_PAI_ANUNCIO_LI);
+  rig.p.estado.produtos.set(
+    idLi,
+    detalheFilhoDaLojaLi(idLi, ID_PAI_ANUNCIO_LI, {
+      sku: `SKU-A-${n}`,
+      preco_cheio: '10.00',
+      ...o.loja,
+    }),
+  );
+  const pai = produtoNaLoja(rig);
+  pai.filhos = [...(Array.isArray(pai.filhos) ? pai.filhos : []), uriProdutoLi(idLi)];
+  if (o.erp === false) return;
+  const erpId = `prod-filho-${n}`;
+  rig.db.seed(`produtos/${erpId}`, {
+    sku: `SKU-A-${n}`,
+    nome: `Produto A ${n}`,
+    paiId: RAIZ,
+    integracoesComProduto: [CONTA],
+  });
+  seedLinkFilho(rig.db, erpId, `link-${String(idLi)}`, CONTA, idLi, {
+    paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+  });
+}
+
+const chamadasDePreco = (rig: RigStatusLi) =>
+  rig.p.chamadas().filter((c) => c.startsWith(`GET ${PRECOS}`));
+
+describe('Reativar — the gate', () => {
+  it('the gate passes with nothing to check ⇒ `mostrar-pai` next; ONE price read, no PUT; then ONE PUT repeating every store value with `ativo: true`', async () => {
+    const rig = oculto();
+    const antes = structuredClone(produtoNaLoja(rig));
+    expect(desfechos([await ateOPortao(rig)])).toEqual(['passo']);
+    expect(rig.lido().gate).toEqual({ ids: [ID_FILHO_ANUNCIO_LI], aConferir: [], voltas: 0 });
+    expect(rig.lido().passo).toMatchObject({ produtoId: RAIZ, etapa: ETAPA.mostrarPai });
+    expect(rig.p.chamadas()).toEqual([`GET ${DETALHE}`, `GET ${PRECOS}501`]);
+
+    expect(desfechos(await rig.rodarTudo())).toEqual(['fim']);
+    expect(rig.p.chamadas().slice(2)).toEqual([`GET ${DETALHE}`, `PUT ${PUT}`, `GET ${DETALHE}`]);
+    expect(rig.corpoDosPuts()).toMatchObject([{ ativo: true, sku: 'SKU-A' }]);
+    // The store replaces a product with the body and keeps the weight as text.
+    expect(produtoNaLoja(rig)).toEqual({ ...antes, ativo: true, peso: '0.2' });
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      pausado: false,
+      codigo: null,
+      emEscrita: {},
+      avisos: [],
+    });
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('the gate’s ERP read rides the manual push’s index', async () => {
+    const rig = oculto();
+    await ateOPortao(rig);
+    const consulta = rig.db.consultas.find((c) => c.colecao === 'produtos');
+    expect(consulta?.filtros).toEqual([
+      [CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI[0], '==', RAIZ],
+      [CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI[1], 'array-contains', CONTA],
+    ]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each([
+    ['10.00', []],
+    [10, []],
+    ['0.00', [ID_FILHO_ANUNCIO_LI]],
+    [0, [ID_FILHO_ANUNCIO_LI]],
+    [null, [ID_FILHO_ANUNCIO_LI]],
+    ['abc', [ID_FILHO_ANUNCIO_LI]],
+  ])('a visible variation whose full price is %j ⇒ to check: %j', async (preco, aConferir) => {
+    const rig = oculto({ filho: { preco_cheio: preco } });
+    await ateOPortao(rig);
+    expect(rig.lido().gate).toMatchObject({ ids: [ID_FILHO_ANUNCIO_LI], aConferir });
+    const proxima = aConferir.length > 0 ? ETAPA.conferirFilho : ETAPA.mostrarPai;
+    expect(rig.lido().passo).toMatchObject({ etapa: proxima });
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a visible variation without a price ⇒ `conferir-filho` ⇒ `filho-sem-preco`, the main product stays hidden', async () => {
+    const rig = oculto({ filho: { preco_cheio: null } });
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.filhoSemPreco });
+    expect(rig.lido().mensagem).toContain('A variação SKU-A-1 está visível na loja sem preço.');
+    expect(rig.puts()).toEqual([]);
+    expect(produtoNaLoja(rig).ativo).toBe(false);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each(['documents/integracao/conta-1', 'integracao/conta-1'])(
+    'the variation’s link in the stored conta-ref form %s counts ⇒ the gate passes',
+    async (ref) => {
+      const rig = oculto();
+      seedLinkFilho(rig.db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
+        contaLojaIntegrada: ref,
+        paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+      });
+      await reativarTudo(rig);
+      expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+      expect(rig.puts()).toHaveLength(1);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['in the store’s trash', { removido: true }],
+    ['of another conta', { contaLojaIntegrada: 'documents/integracao/conta-2' }],
+  ])(
+    '⚠️ NEAR-MISS: the only variation link %s is not counted ⇒ `conferencia` with the unfinished-send problem, zero price reads',
+    async (_caso, over) => {
+      const rig = oculto();
+      seedLinkFilho(rig.db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
+        paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+        ...over,
+      });
+      await reativarTudo(rig);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
+      expect(rig.lido().problemas).toMatchObject([
+        { produtoId: RAIZ, codigo: CODIGO_RECUSA_ANUNCIO_LI.envioNaoTerminou },
+      ]);
+      expect(chamadasDePreco(rig)).toEqual([]);
+      expect(rig.puts()).toEqual([]);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it('every linked variation believed hidden ⇒ `conferencia` with the unfinished-send problem, zero price reads', async () => {
+    const rig = oculto();
+    rig.db.seed(rig.caminhos.doc, docAnterior({ ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI } }));
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
+    expect(rig.lido().problemas).toMatchObject([
+      { produtoId: RAIZ, codigo: CODIGO_RECUSA_ANUNCIO_LI.envioNaoTerminou },
+    ]);
+    expect(rig.p.chamadas()).toEqual([`GET ${DETALHE}`]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('neighbour: one linked variation not believed hidden ⇒ the gate passes; the believed one, hidden, is checked and passes', async () => {
+    const rig = oculto({ filho: { ativo: false } });
+    outroFilho(rig, 502);
+    rig.db.seed(rig.caminhos.doc, docAnterior({ ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI } }));
+    await ateOPortao(rig);
+    expect(rig.lido().gate).toEqual({ ids: [501, 502], aConferir: [501], voltas: 0 });
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each([
+    [false, E.erro, 0],
+    [true, E.concluido, 1],
+  ] as const)(
+    'a variation believed hidden that someone showed, stock managed %s ⇒ %s, %i PUT',
+    async (gerenciado, estado, puts) => {
+      const rig = oculto({ filho: { estoque_gerenciado: gerenciado } });
+      outroFilho(rig, 502);
+      rig.db.seed(rig.caminhos.doc, docAnterior({ ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI } }));
+      await reativarTudo(rig);
+      expect(rig.lido().estado).toBe(estado);
+      if (!gerenciado) {
+        expect(rig.lido().codigo).toBe(CODIGO_ANUNCIO_LI.filhoSemEstoqueGerenciado);
+        expect(rig.lido().mensagem).toContain('A variação SKU-A-1 está visível');
+      }
+      expect(rig.puts()).toHaveLength(puts);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it('a visible variation WITH a price and unmanaged stock is not checked: the main product is shown', async () => {
+    const rig = oculto({ filho: { estoque_gerenciado: false, preco_cheio: '10.00' } });
+    await reativarTudo(rig);
+    expect(rig.lido().gate).toMatchObject({ aConferir: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('the main product already visible ⇒ `concluido`, not paused, zero PUT, zero price reads', async () => {
+    const rig = montarStatusLi();
+    expect(desfechos(await reativarTudo(rig))).toEqual(['fim']);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false, avisos: [] });
+    expect(rig.p.chamadas()).toEqual([`GET ${DETALHE}`]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a variation list that does not read ⇒ a look, zero price reads', async () => {
+    const rig = oculto({ pai: { filhos: 'nao-e-uma-lista' } });
+    expect(desfechos([await ateOPortao(rig)])).toEqual(['pausa']);
+    expect(rig.p.chamadas()).toEqual([`GET ${DETALHE}`]);
+    expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.gate, pausas: 1 });
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('neighbour: a `null` variation list is an empty one ⇒ no linked variation in the store ⇒ `conferencia`', async () => {
+    const rig = oculto({ pai: { filhos: null } });
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
+    expect(rig.lido().problemas).toMatchObject([
+      { codigo: CODIGO_RECUSA_ANUNCIO_LI.envioNaoTerminou },
+    ]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each(PAI_FORA_DE_VENDA)(
+    'the main product %s ⇒ its error, zero price reads, zero PUT',
+    async (_caso, preparar, chave) => {
+      const rig = oculto();
+      preparar(rig);
+      await reativarTudo(rig);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI[chave] });
+      expect(rig.lido().mensagem).toContain('SKU-A: o produto 500');
+      expect(chamadasDePreco(rig)).toEqual([]);
+      expect(rig.puts()).toEqual([]);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it('a price read answered 429 ⇒ a look; the next gate reads again and passes', async () => {
+    const rig = oculto();
+    rig.p.fila.push(naProxima(`${PRECOS}501`, 'GET', () => respostaJson(429, {})));
+    const rodadas = await reativarTudo(rig);
+    expect(desfechos(rodadas)).toEqual(['pausa', 'passo', 'fim']);
+    expect(chamadasDePreco(rig)).toHaveLength(2);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a price read answered 401 ⇒ the conta parked, `erro credencial`, zero PUT', async () => {
+    const rig = oculto();
+    rig.p.fila.push(naProxima(`${PRECOS}501`, 'GET', () => respostaJson(401, {})));
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
+    expect(rig.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toMatchObject({
+      status: 401,
+    });
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each([
+    ['visible ⇒ `filho-sem-preco`', {}, E.erro, 0],
+    ['hidden ⇒ allowed', { ativo: false }, E.concluido, 1],
+  ] as const)('a variation only in the store, at `0.00`, %s', async (_caso, loja, estado, puts) => {
+    const rig = oculto();
+    outroFilho(rig, 502, { loja: { preco_cheio: '0.00', ...loja }, erp: false });
+    await reativarTudo(rig);
+    expect(rig.lido().gate).toMatchObject({ ids: [501, 502] });
+    expect(rig.lido().estado).toBe(estado);
+    if (estado === E.erro) {
+      expect(rig.lido().codigo).toBe(CODIGO_ANUNCIO_LI.filhoSemPreco);
+      expect(rig.lido().mensagem).toContain('A variação SKU-A-2 ');
+    }
+    expect(rig.puts()).toHaveLength(puts);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a variation with no SKU is named by its store id', async () => {
+    const rig = oculto();
+    outroFilho(rig, 502, { loja: { preco_cheio: null, sku: ' ' }, erp: false });
+    await reativarTudo(rig);
+    expect(rig.lido().codigo).toBe(CODIGO_ANUNCIO_LI.filhoSemPreco);
+    expect(rig.lido().mensagem).toContain('A variação produto 502 está visível');
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each([
+    ['hidden, with no price', mudarFilho({ ativo: false, preco_cheio: null })],
+    ['gone (404)', tirarDaLoja(ID_FILHO_ANUNCIO_LI)],
+    ['in the trash, with no price', mudarFilho({ removido: true, preco_cheio: null })],
+  ])(
+    'a variation %s is checked and allowed ⇒ the main product is shown',
+    async (_caso, preparar) => {
+      const rig = oculto();
+      preparar(rig);
+      await ateOPortao(rig);
+      expect(rig.lido().gate).toMatchObject({ aConferir: [501] });
+      await rig.rodarTudo();
+      expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+      expect(rig.puts()).toHaveLength(1);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it('more variations than one price read takes ⇒ the first 100 read, the rest checked one by one', async () => {
+    const rig = oculto({ filho: { estoque_gerenciado: true } });
+    for (let id = 502; id <= 601; id++) {
+      outroFilho(rig, id, { loja: { estoque_gerenciado: true }, erp: false });
+    }
+    await ateOPortao(rig);
+    const lidos = Array.from({ length: 100 }, (_, i) => 501 + i);
+    expect(chamadasDePreco(rig)).toEqual([`GET ${PRECOS}${lidos.join(';')}`]);
+    expect(rig.lido().gate).toMatchObject({ aConferir: [601] });
+    expect(rig.lido().gate?.ids).toHaveLength(101);
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.invariantes()).toEqual([]);
+  });
+});
+
+describe('Reativar — `mostrar-pai`', () => {
+  it('a variation listed after the gate ⇒ back to the gate, which checks it before any PUT', async () => {
+    const rig = oculto();
+    await ateOPortao(rig);
+    outroFilho(rig, 502, { loja: { preco_cheio: '0.00' }, erp: false });
+    expect(desfechos([await rig.rodarProxima()])).toEqual(['passo']);
+    expect(rig.lido().gate).toEqual({ ids: [], aConferir: [], voltas: 1 });
+    expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.gate });
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.filhoSemPreco });
+    expect(rig.lido().gate).toMatchObject({ ids: [501, 502], aConferir: [502], voltas: 1 });
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each([
+    [3, E.concluido, 1],
+    [4, E.erro, 0],
+  ] as const)(
+    'the list changing %i times between the gate and the PUT ⇒ %s, %i PUT',
+    async (vezes, estado, puts) => {
+      const rig = oculto();
+      await ateOPortao(rig);
+      for (let k = 1; k <= vezes; k++) {
+        outroFilho(rig, 501 + k, { erp: false });
+        await rig.rodarProxima();
+        if (rig.pendentes() === 0) break;
+        expect(rig.lido().gate).toEqual({ ids: [], aConferir: [], voltas: k });
+        await rig.rodarProxima();
+      }
+      await rig.rodarTudo();
+      expect(rig.lido().estado).toBe(estado);
+      if (estado === E.erro) {
+        expect(rig.lido().codigo).toBe(CODIGO_ANUNCIO_LI.lojaNaoRespondeu);
+      }
+      expect(rig.puts()).toHaveLength(puts);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it('the main product shown meanwhile ⇒ `concluido`, zero PUT', async () => {
+    const rig = oculto();
+    await ateOPortao(rig);
+    mudarPai({ ativo: true })(rig);
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it.each(PAI_FORA_DE_VENDA)(
+    'the main product %s after the gate ⇒ its error, zero PUT',
+    async (_caso, preparar, chave) => {
+      const rig = oculto();
+      await ateOPortao(rig);
+      preparar(rig);
+      await rig.rodarTudo();
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI[chave] });
+      expect(rig.puts()).toEqual([]);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
+
+  it('a store that ignores the PUT ⇒ three PUTs, then `loja-nao-respondeu`, without the pause caveat', async () => {
+    const rig = oculto({ loja: { gravacaoProduto: ignoraAtivo } });
+    await reativarTudo(rig);
+    expect(rig.puts()).toHaveLength(3);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+    });
+    expect(rig.lido().mensagem).not.toContain('à venda');
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a PUT refused with 403 ⇒ `recusado-pela-loja`, without the pause caveat', async () => {
+    const rig = oculto({ loja: { putProduto: { uma: [{ status: 403, chegou: false }] } } });
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja,
+    });
+    expect(rig.lido().mensagem).not.toContain('à venda');
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('the valve in dry-run ⇒ `simulado` at `mostrar-pai`, after a real gate', async () => {
+    const rig = oculto({ valvula: MODO_LI.dryRun });
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, pausado: false });
+    expect(codigosDasNotas(rig)).toEqual([N.simulacao]);
+    expect(chamadasDePreco(rig)).toHaveLength(1);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a detail with no `apelido` ⇒ `sem-copia-segura` naming the resume, zero PUT', async () => {
+    const rig = oculto({ pai: { apelido: undefined } });
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.semCopiaSegura });
+    expect(rig.lido().mensagem).toContain('Não foi possível reativar SKU-A');
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+});
+
+describe('Reativar — the brake', () => {
+  it('a detail answering another id with a fingerprint stored ⇒ `familia-diferente`, the fingerprint kept', async () => {
+    const rig = oculto();
+    const entrada = { idLi: 500, resumo: RESUMO, vezes: 0, despacho: 'despacho-velho', em: 1 };
+    rig.db.seed(rig.caminhos.doc, docComEntrada(entrada));
+    rig.p.fila.push(
+      naProxima(DETALHE, 'GET', () => respostaJson(200, paiNaLojaLi({ id: 999, ativo: false }))),
+    );
+    await reativarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.familiaDiferente,
+    });
+    expect(rig.lido().emEscrita[RAIZ]).toEqual(entrada);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('`mostrar-pai`’s PUT wipes the description and its reply is lost ⇒ two strikes ⇒ `dado-perdido`, ONE PUT', async () => {
+    const rig = oculto({
+      loja: {
+        gravacaoProduto: gravarProdutoApagandoLi(['descricao_completa']),
+        putProduto: { uma: [{ perdida: true, chegou: true }] },
+      },
+    });
+    const rodadas = await reativarTudo(rig);
+    expect(desfechos(rodadas)).toEqual(['passo', 'lancou', 'pausa', 'fim']);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
+      emEscrita: {},
+    });
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('the gate meeting a dead Pausar’s fingerprint that the store kept ⇒ confirmed and removed, the gate passes', async () => {
+    const rig = montarStatusLi({
+      loja: { putProduto: { uma: [{ perdida: true, chegou: true }] } },
+    });
+    expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
+    expect('erro' in (await rig.rodarProxima())).toBe(true);
+    rig.p.fila.push(
+      naProxima(DETALHE, 'GET', () => respostaJson(400, {})),
+      naProxima(DETALHE, 'GET', () => respostaJson(400, {})),
+    );
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja,
+    });
+    expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ vezes: 0 });
+    expect(produtoNaLoja(rig).ativo).toBe(false);
+
+    expect(desfechos([await ateOPortao(rig)])).toEqual(['passo']);
+    expect(rig.lido().emEscrita).toEqual({});
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false, emEscrita: {} });
+    expect(rig.corpoDosPuts().map((c) => c.ativo)).toEqual([false, true]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+});
+
+describe('Reativar — guards', () => {
+  it('`conferir-filho` with nothing left to check ⇒ `TypeError`, nothing sent', async () => {
+    const rig = oculto({ filho: { preco_cheio: null } });
+    await ateOPortao(rig);
+    expect(rig.lido().passo).toMatchObject({ etapa: ETAPA.conferirFilho });
+    const gate = rig.lido().gate;
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), gate: { ...gate, aConferir: [] } });
+    const r = await rig.rodarProxima();
+    expect('erro' in r && r.erro).toBeInstanceOf(TypeError);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a Reativar whose root member lost its store id ⇒ `TypeError`, nothing sent', async () => {
+    const rig = oculto();
+    await ateOPortao(rig);
+    const membros = [{ produtoId: RAIZ, idLi: null, feito: false, pular: [] }];
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), membros });
+    const r = await rig.rodarProxima();
+    expect('erro' in r && r.erro).toBeInstanceOf(TypeError);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+});
+
+describe('the slowest Reativar steps, measured', () => {
+  // Each row runs the real engine's waits on the rig's clock; CI runs it several times slower.
+  it(
+    'the gate with its price read, `conferir-filho` and `mostrar-pai` sent: none slower than PIOR_PASSO_ANUNCIO_LI_MS',
+    { timeout: 30_000 },
+    async () => {
+      const rig = oculto({ ...CRONOMETRADO, filho: { ativo: false, preco_cheio: null } });
+      const rodadas = await reativarTudo(rig);
+      expect(desfechos(rodadas)).toEqual(['passo', 'passo', 'fim']);
+      const tempos = rodadas.map((r) => r.decorridoMs);
+      expect(tempos).toEqual([46_000, 24_000, PIOR_PASSO_ANUNCIO_LI_MS]);
+      for (const t of tempos) expect(t).toBeLessThanOrEqual(PIOR_PASSO_ANUNCIO_LI_MS);
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
 });

@@ -117,7 +117,7 @@ import {
   falhaDaEscritaAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import { ACAO_PAUSAR_LI } from './passosStatus';
+import { ACAO_PAUSAR_LI, ACAO_REATIVAR_LI } from './passosStatus';
 
 /** Also importable from here. */
 export { falhaDaEscritaAnuncioLi };
@@ -215,6 +215,7 @@ export type TabelaDePassosLi = Partial<Record<AcaoAnuncioLi, AcaoConstruidaLi>>;
 /** The actions built so far. Enviar is not one of them yet: its jobs end `erro falha-interna`. */
 export const PASSOS_ANUNCIO_LI: TabelaDePassosLi = {
   [ACAO_ANUNCIO_LI.pausar]: ACAO_PAUSAR_LI,
+  [ACAO_ANUNCIO_LI.reativar]: ACAO_REATIVAR_LI,
 };
 
 export type DesfechoDespachoAnuncioLi =
