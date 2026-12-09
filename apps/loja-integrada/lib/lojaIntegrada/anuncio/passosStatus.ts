@@ -369,10 +369,10 @@ async function enviarAtivoLi(
       return olhar([{ mapa: 'emEscrita', produtoId: raiz, por: { ...impressao, vezes: 1 } }]);
     case 'livre':
     case 'conferido':
-      // Not applied yet while it still shows the old `ativo`: the next look decides.
-      return volta.detalhe.ativo === ativo
-        ? fim(concluido(acao, [tirarImpressao], []))
-        : olhar([tirarImpressao]);
+      if (volta.detalhe.ativo === ativo) return fim(concluido(acao, [tirarImpressao], []));
+      // Not applied yet: the next look decides. A show may still appear, so its fingerprint stays
+      // and a Pausar taking the job over waits it out before it reads; a hide is only sent again.
+      return ativo ? olhar() : olhar([tirarImpressao]);
   }
 }
 

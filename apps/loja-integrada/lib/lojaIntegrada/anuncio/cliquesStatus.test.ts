@@ -28,6 +28,7 @@ import {
   type RodadaStatusLi,
   montarStatusLi,
 } from '../testing/rigStatusLi';
+import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS } from './estadoAnuncio';
 
 beforeEach(() => {
   __resetAllReadCaches();
@@ -322,6 +323,53 @@ describe('a Pausar landing inside another run’s write', () => {
     ]);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
     expect(ativosEnviados(rig)).toEqual([true, false]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('after a resume’s PUT the store accepted but does not show yet ⇒ the pause waits it out with zero calls, then reads, PUTs and hides the product', async () => {
+    const rig = oculto({ loja: { leiturasAtrasadas: 1 } });
+    await ateOPortao(rig);
+    expect(desfechoDe(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI, vezes: 0 });
+    const reservadaEm = rig.lido().emEscrita[RAIZ]?.em ?? Number.NaN;
+    expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
+
+    const depois = rig.p.chamadas().length;
+    const rodadas: {
+      readonly desfecho: string;
+      readonly chamadas: number;
+      readonly idadeMs: number;
+    }[] = [];
+    for (let n = 0; rig.pendentes() > 0; n++) {
+      if (n >= 40) throw new Error('cliquesStatus.test: despachos demais');
+      const antes = rig.p.requisicoes.length;
+      const r = await rig.rodarProxima();
+      rodadas.push({
+        desfecho: desfechoDe(r),
+        chamadas: rig.p.requisicoes.length - antes,
+        idadeMs: rig.relogio.agoraMs - reservadaEm,
+      });
+    }
+    // The store shows the pause's own PUT one read late too: one look, then the end.
+    const comChamadas = rodadas.filter((r) => r.chamadas > 0);
+    expect(comChamadas.map((r) => [r.desfecho, r.chamadas])).toEqual([
+      ['pausa', 3],
+      ['fim', 1],
+    ]);
+    expect(comChamadas[0]?.idadeMs).toBeGreaterThanOrEqual(PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS);
+    expect(
+      rodadas.filter((r) => r.chamadas === 0 && r.desfecho === 'pausa').length,
+    ).toBeGreaterThan(0);
+    expect(rig.p.chamadas().slice(depois)).toEqual([
+      `GET ${DETALHE}`,
+      `PUT ${PUT}`,
+      `GET ${DETALHE}`,
+      `GET ${DETALHE}`,
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(ativosEnviados(rig)).toEqual([true, false]);
+    expect(paiNaLoja(rig).ativo).toBe(false);
     expect(rig.invariantes()).toEqual([]);
   });
 

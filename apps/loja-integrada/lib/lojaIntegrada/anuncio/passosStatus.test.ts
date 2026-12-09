@@ -1080,6 +1080,24 @@ describe('Reativar — `mostrar-pai`', () => {
     },
   );
 
+  it('a read-back one read late ⇒ the fingerprint kept, the run waits it out, then sees it shown ⇒ `concluido`, ONE PUT', async () => {
+    const rig = oculto({ loja: { leiturasAtrasadas: 1 } });
+    const rodadas = await reativarTudo(rig);
+    expect(desfechos(rodadas)).toEqual([
+      'passo',
+      'pausa',
+      'pausa',
+      'pausa',
+      'pausa',
+      'pausa',
+      'fim',
+    ]);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(rig.invariantes()).toEqual([]);
+  });
+
   it('a store that ignores the PUT ⇒ three PUTs, then `loja-nao-respondeu`, without the pause caveat', async () => {
     const rig = oculto({ loja: { gravacaoProduto: ignoraAtivo } });
     await reativarTudo(rig);
