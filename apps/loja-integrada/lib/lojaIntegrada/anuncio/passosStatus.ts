@@ -213,9 +213,9 @@ function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
 const mesmosIdsLi = (a: readonly number[], b: readonly number[]) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
 
-/** A store variation's label: its SKU when it has one. */
+/** A store variation's label: its SKU, else its store id. */
 function rotuloDoFilhoNaLojaLi(d: ProdutoCompletoDetalheLi, id: number): string {
-  return typeof d.sku === 'string' && d.sku.trim() !== '' ? d.sku : `produto ${String(id)}`;
+  return typeof d.sku === 'string' && d.sku.trim() !== '' ? d.sku : String(id);
 }
 
 /** The main product as a step read it, past identity and the brake. */

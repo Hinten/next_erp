@@ -978,7 +978,7 @@ describe('Reativar — the gate', () => {
     outroFilho(rig, 502, { loja: { preco_cheio: null, sku: ' ' }, erp: false });
     await reativarTudo(rig);
     expect(rig.lido().codigo).toBe(CODIGO_ANUNCIO_LI.filhoSemPreco);
-    expect(rig.lido().mensagem).toContain('A variação produto 502 está visível');
+    expect(rig.lido().mensagem).toContain('A variação 502 está visível');
     expect(rig.invariantes()).toEqual([]);
   });
 
