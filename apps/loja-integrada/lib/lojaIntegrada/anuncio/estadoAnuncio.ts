@@ -24,7 +24,11 @@
  */
 import type { Firestore, Timestamp } from 'firebase-admin/firestore';
 import { anuncioLojaIntegradaCollection } from '@delfrance/data/admin/collections';
-import { isFailedPrecondition, isNotFound } from '@delfrance/data/admin/grpcErrors';
+import {
+  isAlreadyExists,
+  isFailedPrecondition,
+  isNotFound,
+} from '@delfrance/data/admin/grpcErrors';
 import {
   ACAO_ANUNCIO_LI,
   type AcaoAnuncioLi,
@@ -58,6 +62,9 @@ export const PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS = 300_000;
 
 /** The most notes a document keeps; the oldest go first. */
 export const MAX_NOTAS_ANUNCIO_LI = 20;
+
+/** A running job with no decision stamp for this long may be started again. */
+export const PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS = 1_800_000;
 
 /** A stored document as it came, unparsed. */
 export type BrutoAnuncioLi = Readonly<Record<string, unknown>>;
@@ -280,6 +287,14 @@ export function mensagemDoErroLi<C extends CodigoAnuncioLi>(
   return mensagemDoFimAnuncioLi(acao, e.codigo, e.params);
 }
 
+/** A status job over an open Enviar error keeps the card's error. */
+function preservaCartaoDoEnviarLi(bruto: BrutoAnuncioLi): boolean {
+  const codigo = proprio(bruto, 'codigo');
+  return (
+    proprio(bruto, 'codigoDe') === ACAO_ANUNCIO_LI.enviar && codigo !== null && codigo !== undefined
+  );
+}
+
 /**
  * Pure: the DECISION fields an end stamps. A status job over an open Enviar error keeps the
  * card's error and adds its own failure as a note; its notes carry `caso: acao`. `seq` is never
@@ -291,12 +306,7 @@ export function decisoesDoFimLi(
   fim: FimAnuncioLi,
 ): Record<string, unknown> {
   const status = acao !== ACAO_ANUNCIO_LI.enviar;
-  const codigoGuardado = proprio(bruto, 'codigo');
-  const preservar =
-    status &&
-    proprio(bruto, 'codigoDe') === ACAO_ANUNCIO_LI.enviar &&
-    codigoGuardado !== null &&
-    codigoGuardado !== undefined;
+  const preservar = status && preservaCartaoDoEnviarLi(bruto);
   const patch: Record<string, unknown> = { estado: fim.estado, progresso: null };
   if (fim.estado === ESTADO_ANUNCIO_LI.concluido && fim.pausado !== undefined) {
     patch.pausado = fim.pausado;
@@ -532,4 +542,107 @@ export async function carimbarLi(
   if (r.kind === 'gravado') return 'gravado';
   const leitura = await lerAnuncioLi(db, alvo.contaId, alvo.produtoId);
   return leitura.kind !== 'ausente' && guardaOPatchLi(leitura.bruto, patch) ? 'gravado' : 'parado';
+}
+
+/**
+ * A job still runs: `executando`, and its last decision stamp younger than
+ * {@link PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS} (a running job with no stamp runs). Pure.
+ */
+export function emAndamentoAnuncioLi(
+  h: Pick<CabecalhoAnuncioLi, 'estado' | 'atualizadoEm'>,
+  agoraMs: number,
+): boolean {
+  return (
+    h.estado === ESTADO_ANUNCIO_LI.executando &&
+    (h.atualizadoEm === null || agoraMs - h.atualizadoEm < PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS)
+  );
+}
+
+/** A Pausar's or a Reativar's start. */
+export interface InicioDeStatusLi {
+  readonly acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
+  readonly execucao: string;
+  readonly agoraMs: number;
+}
+
+/**
+ * Pure: the DECISION fields a start writes; every fact stays as stored. A status start over an open
+ * Enviar error keeps the card and drops only the status notes; any other start clears the card.
+ */
+function decisoesDoInicioLi(
+  bruto: BrutoAnuncioLi | null,
+  inicio: InicioDeStatusLi,
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {
+    acao: inicio.acao,
+    estado: ESTADO_ANUNCIO_LI.executando,
+    execucao: inicio.execucao,
+    seq: 0,
+    pausas: 0,
+    passo: null,
+    despacho: null,
+    membros: [],
+    gate: null,
+    orfaos: null,
+    cadastro: null,
+    ausenciaConfirmada: null,
+    progresso: null,
+    iniciadoEm: inicio.agoraMs,
+    atualizadoEm: inicio.agoraMs,
+  };
+  if (bruto === null || !preservaCartaoDoEnviarLi(bruto)) {
+    return { ...patch, codigo: null, codigoDe: null, mensagem: null, problemas: [], avisos: [] };
+  }
+  const guardadas = anuncioLojaIntegradaSchema.shape.avisos.safeParse(proprio(bruto, 'avisos'));
+  if (!guardadas.success) return patch;
+  const doEnviar = guardadas.data.filter(
+    (n) => n.caso !== ACAO_ANUNCIO_LI.pausar && n.caso !== ACAO_ANUNCIO_LI.reativar,
+  );
+  return { ...patch, avisos: doEnviar };
+}
+
+export type InicioGravadoLi =
+  | { readonly kind: 'gravado'; readonly versao: Timestamp; readonly bruto: BrutoAnuncioLi }
+  /** Another writer won: the fresh read, for the caller to decide again. */
+  | { readonly kind: 'perdido'; readonly leitura: LeituraAnuncioLi };
+
+/**
+ * The start of a Pausar or a Reativar. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
+ * tier 1 on the read's version, an unreadable document included (its decisions are reset, its facts
+ * stay). Lost ⇒ ours only when the fresh document holds our decisions (a lost reply; a fact merge
+ * landing meanwhile does not count against it), otherwise `perdido` with that read.
+ */
+export async function gravarInicioAnuncioLi(
+  db: Firestore,
+  alvo: { readonly contaId: string; readonly produtoId: string },
+  leitura: LeituraAnuncioLi,
+  inicio: InicioDeStatusLi,
+): Promise<InicioGravadoLi> {
+  let decisoes: Record<string, unknown>;
+  if (leitura.kind === 'ausente') {
+    const doc = anuncioLojaIntegradaSchema.parse({
+      contaId: alvo.contaId,
+      produtoId: alvo.produtoId,
+      ...decisoesDoInicioLi(null, inicio),
+    });
+    try {
+      const { writeTime } = await refAnuncioLi(db, alvo.contaId, alvo.produtoId).create(doc);
+      return { kind: 'gravado', versao: writeTime, bruto: doc };
+    } catch (err) {
+      if (!isAlreadyExists(err)) throw err;
+    }
+    decisoes = decisaoSemFatosLi(doc);
+  } else {
+    const patch = parsePatch(decisoesDoInicioLi(leitura.bruto, inicio));
+    const r = await atualizarGuardadoLi(db, alvo, leitura.versao, patch);
+    if (r.kind === 'gravado') {
+      return { kind: 'gravado', versao: r.versao, bruto: { ...leitura.bruto, ...patch } };
+    }
+    decisoes = decisaoSemFatosLi(patch);
+  }
+  const fresca = await lerAnuncioLi(db, alvo.contaId, alvo.produtoId);
+  if (fresca.kind !== 'ausente' && guardaOPatchLi(fresca.bruto, decisoes)) {
+    return { kind: 'gravado', versao: fresca.versao, bruto: fresca.bruto };
+  }
+  return { kind: 'perdido', leitura: fresca };
 }
