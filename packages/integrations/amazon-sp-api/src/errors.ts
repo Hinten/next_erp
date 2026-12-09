@@ -132,9 +132,10 @@ export type DestinoAmazon = 'sp-api' | 'lwa';
  * (`GET`); a `POST` — the LWA token exchange, or one of the write client's
  * writes (`escrita.ts`); and a `PATCH`, the write client's listings patch
  * (`listings.ts`). The pre-signed document transfers (the Easy Ship label
- * download, the feed document upload and the feed report download) are not
- * SP-API calls, and raise their own classes ({@link AmazonDocumentoEasyShipError},
- * {@link AmazonDocumentoFeedError}).
+ * download, the feed document upload, the feed report download and the product
+ * type schema download) are not SP-API calls, and raise their own classes
+ * ({@link AmazonDocumentoEasyShipError}, {@link AmazonDocumentoFeedError},
+ * {@link AmazonDocumentoDefinicaoError}).
  */
 export type MetodoAmazon = 'GET' | 'POST' | 'PATCH';
 
@@ -193,7 +194,8 @@ export type MotivoConfigAmazon =
   | 'quantidade'
   | 'oferta'
   | 'tipo-produto'
-  | 'feed';
+  | 'feed'
+  | 'definicao';
 
 /**
  * OUR input was unusable, and **no request was made**.
@@ -238,22 +240,25 @@ export type MotivoConfigAmazon =
  * - `'oferta'` — an offer patch's price range (`listings.ts`) holds a price that
  *   is not a finite number above zero with at most two decimals, or a floor above
  *   the price or a price above the ceiling.
- * - `'tipo-produto'` — the offer patch's product type does not match
- *   `TIPO_PRODUTO_LISTING_REGEX` (`listings.ts`).
+ * - `'tipo-produto'` — the product type of an offer patch or of a definition
+ *   read (`definicoes.ts`) does not match `TIPO_PRODUTO_LISTING_REGEX`
+ *   (`listings.ts`).
  * - `'feed'` — a feed helper (`feeds.ts`) was handed a feed document over one of
  *   its limits (no message, more than 25,000, a duplicate or empty SKU, a message
  *   without patches, a message product type outside `TIPO_PRODUTO_LISTING_REGEX`,
  *   a report request with no known dataset, an empty `sellerId`, more bytes than
  *   allowed), a `feedId` outside `FEED_ID_AMAZON_REGEX`, or a document id that
  *   cannot be ONE path segment (or is empty).
+ * - `'definicao'` — a definitions helper (`definicoes.ts`) was handed an empty or
+ *   blank search text, or an empty or blank `sellerId`.
  *
  * `'application-id'` and `'state'` are raised by `montarUrlConsentimento`
  * (`consentimento.ts`), which builds a URL and sends nothing; `'pedido'` by a
  * Delivery or Easy Ship helper (`entrega.ts`, `easyShip.ts`), `'md5'` and
  * `'base64'` by the Delivery upload, and `'sku'`, `'quantidade'`, `'oferta'`,
- * `'tipo-produto'` and `'feed'` by the listings and feeds helpers (`listings.ts`,
- * `feeds.ts`), before the credential is read: "no request was made" holds
- * trivially there.
+ * `'tipo-produto'`, `'feed'` and `'definicao'` by the listings, feeds and
+ * definitions helpers (`listings.ts`, `feeds.ts`, `definicoes.ts`), before the
+ * credential is read: "no request was made" holds trivially there.
  *
  * ⚠️ The message never echoes the offending value: a rejected token is still a
  * token, a rejected `ref` may contain one, a rejected path may carry a query, and
@@ -314,6 +319,8 @@ function mensagemDeConfig(motivo: MotivoConfigAmazon, operacao: string): string 
       return `${prefixo} o tipo de produto do anúncio está fora do formato aceito (letras maiúsculas, dígitos e _, começando por letra, até 64 caracteres). ${nada}`;
     case 'feed':
       return `${prefixo} o documento do feed passa de um limite (mensagens, bytes, SKU repetido ou vazio, mensagem sem patches, tipo de produto fora do formato, relatório sem dado conhecido, sellerId vazio), ou o id do feed ou do documento está fora do formato aceito. ${nada}`;
+    case 'definicao':
+      return `${prefixo} o texto da busca de tipos de produto ou o sellerId da definição está vazio. ${nada}`;
   }
 }
 
@@ -790,5 +797,95 @@ function mensagemDeDocumentoFeed(motivo: MotivoDocumentoFeed, status: number | n
       return `${prefixo} o relatório não é um texto JSON em UTF-8.`;
     case 'relatorio-invalido':
       return `${prefixo} o relatório não tem o formato de um relatório de processamento do feed de listings.`;
+  }
+}
+
+/** Why the download of a product type's schema failed (`documentoDefinicao.ts`). */
+export type MotivoDocumentoDefinicao =
+  | 'url-invalida'
+  | 'expirado'
+  | 'http'
+  | 'grande-demais'
+  | 'rede'
+  | 'prazo'
+  | 'json-invalido';
+
+/**
+ * The download of a product type's JSON schema failed: the document behind the
+ * pre-signed link `getDefinitionsProductType` answers.
+ *
+ * - `'url-invalida'` — not an `https:` URL on an `.amazonaws.com` host, with no
+ *   port and no userinfo; nothing was fetched.
+ * - `'expirado'` — HTTP 403, the answer to an expired pre-signed URL.
+ * - `'http'` — any other non-200.
+ * - `'grande-demais'` — the body passed the byte cap.
+ * - `'rede'` — the connection failed, or a redirect was refused.
+ * - `'prazo'` — the `documento` deadline passed.
+ * - `'json-invalido'` — not UTF-8, empty, not JSON, or a root that is not an
+ *   object.
+ *
+ * Rooted at {@link AmazonError} with `refCredencial: null`: the download sends no
+ * credential. `status` is the HTTP status of `'http'` and `'expirado'`, `null`
+ * otherwise.
+ *
+ * ⚠️ The message is FIXED per motivo. It never carries the URL (a bearer link to
+ * a document with the seller's own values), its host, path or query, or a byte
+ * of the document. And there is no `cause`: a platform error can name the host.
+ */
+export class AmazonDocumentoDefinicaoError extends AmazonError {
+  readonly motivo: MotivoDocumentoDefinicao;
+  readonly status: number | null;
+
+  constructor(motivo: MotivoDocumentoDefinicao, init: { readonly status?: number } = {}) {
+    const status = init.status ?? null;
+    super(mensagemDeDocumentoDefinicao(motivo, status), { refCredencial: null });
+    this.name = 'AmazonDocumentoDefinicaoError';
+    this.motivo = motivo;
+    this.status = status;
+  }
+}
+
+/**
+ * Whether a later attempt of the WHOLE read (a fresh `getDefinitionsProductType`,
+ * then the download) can succeed: `'rede'`, `'prazo'`, `'expirado'` (a fresh link
+ * fixes it) and an `'http'` 429 or 5xx. Every other motivo is deterministic:
+ * repeating it repeats the failure.
+ */
+export function ehTransitoriaDocumentoDefinicao(err: AmazonDocumentoDefinicaoError): boolean {
+  switch (err.motivo) {
+    case 'rede':
+    case 'prazo':
+    case 'expirado':
+      return true;
+    case 'http':
+      return err.status !== null && ehTransitorio(err.status);
+    case 'url-invalida':
+    case 'grande-demais':
+    case 'json-invalido':
+      return false;
+  }
+}
+
+function mensagemDeDocumentoDefinicao(
+  motivo: MotivoDocumentoDefinicao,
+  status: number | null,
+): string {
+  const prefixo = 'Definição do tipo de produto:';
+  const http = status === null ? '' : ` (HTTP ${String(status)})`;
+  switch (motivo) {
+    case 'url-invalida':
+      return `${prefixo} o link do esquema não é uma URL https de um host de documentos da Amazon, sem porta e sem usuário. Nada foi baixado.`;
+    case 'expirado':
+      return `${prefixo} o link do esquema foi recusado${http}; ele pode ter expirado.`;
+    case 'http':
+      return `${prefixo} o download do esquema não respondeu 200${http}.`;
+    case 'grande-demais':
+      return `${prefixo} o esquema passou do tamanho máximo aceito; o download foi interrompido.`;
+    case 'rede':
+      return `${prefixo} falha de rede ao baixar o esquema (redirecionamentos não são seguidos).`;
+    case 'prazo':
+      return `${prefixo} o download do esquema não terminou dentro do prazo.`;
+    case 'json-invalido':
+      return `${prefixo} o esquema baixado não é um objeto JSON em UTF-8.`;
   }
 }

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AmazonAuthError,
   AmazonConfigError,
+  AmazonDocumentoDefinicaoError,
   AmazonDocumentoEasyShipError,
   AmazonDocumentoFeedError,
   AmazonError,
@@ -14,10 +15,12 @@ import {
   AmazonTimeoutError,
   type CodigoErroLwa,
   type ContextoRequisicaoAmazon,
+  ehTransitoriaDocumentoDefinicao,
   ehTransitoriaDocumentoFeed,
   lerCodigoErroLwa,
   lerLimiteTaxa,
   type MotivoConfigAmazon,
+  type MotivoDocumentoDefinicao,
   type MotivoDocumentoEasyShip,
   type MotivoDocumentoFeed,
 } from '../src/errors';
@@ -108,6 +111,7 @@ describe('the class hierarchy', () => {
     [new AmazonTimeoutError({ ...ctx, prazoMs: 20_000 }, null), 'AmazonTimeoutError'],
     [new AmazonDocumentoEasyShipError('zip-invalido'), 'AmazonDocumentoEasyShipError'],
     [new AmazonDocumentoFeedError('gzip-invalido'), 'AmazonDocumentoFeedError'],
+    [new AmazonDocumentoDefinicaoError('json-invalido'), 'AmazonDocumentoDefinicaoError'],
   ];
 
   it('roots every class at AmazonError and sets a distinct name', () => {
@@ -150,6 +154,13 @@ describe('the class hierarchy', () => {
     expect(feed).not.toBeInstanceOf(AmazonDocumentoEasyShipError);
     expect(documento).not.toBeInstanceOf(AmazonDocumentoFeedError);
     expect(feed.refCredencial).toBeNull();
+    // Nor is the product type schema's class, apart from the other two.
+    const definicao = new AmazonDocumentoDefinicaoError('http', { status: 500 });
+    expect(definicao).not.toBeInstanceOf(AmazonHttpError);
+    expect(definicao).not.toBeInstanceOf(AmazonNetworkError);
+    expect(definicao).not.toBeInstanceOf(AmazonDocumentoFeedError);
+    expect(definicao).not.toBeInstanceOf(AmazonDocumentoEasyShipError);
+    expect(definicao.refCredencial).toBeNull();
   });
 
   it('reads `transitorio` from the status — 5xx and 429 only', () => {
@@ -241,6 +252,7 @@ describe('the class hierarchy', () => {
       'oferta',
       'tipo-produto',
       'feed',
+      'definicao',
     ];
     const mensagens = new Set<string>();
     for (const motivo of motivos) {
@@ -417,5 +429,64 @@ describe('AmazonDocumentoFeedError', () => {
   ])('★ ehTransitoriaDocumentoFeed: %s (HTTP %s) → %s', (motivo, status, transitoria) => {
     const err = new AmazonDocumentoFeedError(motivo, status === undefined ? {} : { status });
     expect(ehTransitoriaDocumentoFeed(err)).toBe(transitoria);
+  });
+});
+
+describe('AmazonDocumentoDefinicaoError', () => {
+  const MOTIVOS: readonly MotivoDocumentoDefinicao[] = [
+    'url-invalida',
+    'expirado',
+    'http',
+    'grande-demais',
+    'rede',
+    'prazo',
+    'json-invalido',
+  ];
+
+  it('★ a fixed, distinct pt-BR message per motivo, built here: no URL, no host, no cause', () => {
+    const mensagens = MOTIVOS.map((m) => new AmazonDocumentoDefinicaoError(m).message);
+    expect(new Set(mensagens).size).toBe(MOTIVOS.length);
+    for (const [i, msg] of mensagens.entries()) {
+      expect(msg, MOTIVOS[i]).toMatch(/^Definição do tipo de produto: /);
+      expect(msg).not.toMatch(/https?:|amazonaws|\?|X-Amz/);
+    }
+    for (const m of MOTIVOS) {
+      const err = new AmazonDocumentoDefinicaoError(m);
+      expect(err.motivo).toBe(m);
+      expect(err.cause).toBeUndefined();
+      expect(err.status).toBeNull();
+    }
+  });
+
+  it('carries the status it was given, and names it in the message', () => {
+    for (const [motivo, status] of [
+      ['expirado', 403],
+      ['http', 502],
+    ] as const) {
+      const err = new AmazonDocumentoDefinicaoError(motivo, { status });
+      expect(err).toMatchObject({ motivo, status });
+      expect(err.message).toContain(`HTTP ${String(status)}`);
+    }
+  });
+
+  it.each<[MotivoDocumentoDefinicao, number | undefined, boolean]>([
+    ['rede', undefined, true],
+    ['prazo', undefined, true],
+    ['expirado', 403, true],
+    ['http', 429, true],
+    ['http', 500, true],
+    ['http', 599, true],
+    // Near-misses: every other motivo, and any other `http`, is deterministic.
+    ['http', 428, false],
+    ['http', 404, false],
+    ['http', 206, false],
+    ['http', 600, false],
+    ['http', undefined, false],
+    ['url-invalida', undefined, false],
+    ['grande-demais', undefined, false],
+    ['json-invalido', undefined, false],
+  ])('★ ehTransitoriaDocumentoDefinicao: %s (HTTP %s) → %s', (motivo, status, transitoria) => {
+    const err = new AmazonDocumentoDefinicaoError(motivo, status === undefined ? {} : { status });
+    expect(ehTransitoriaDocumentoDefinicao(err)).toBe(transitoria);
   });
 });
