@@ -161,7 +161,7 @@ Credenciais do destino devem estar configuradas no ambiente ou em
 
 ```bash
 # 0. Prova, ANTES da janela e só numa cópia descartável: lista as subcoleções de
-#    cada documento que se move ou é excluído. Cerca de 2h25. Ver "Prova do censo"
+#    cada documento que se move ou é excluído. 2h06 medidas. Ver "Prova do censo"
 #    abaixo. Mesmas opções do passo 2, inclusive `--excluir-sem-cliente`.
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <copia> --excluir-sem-cliente 2 --decisions <decisoes.json> --report-only --censo-movidos
 
@@ -194,21 +194,31 @@ pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <
 pnpm --filter @delfrance/migrations migrate:whatsapp-contato-cliente --project <copia> --report-only --censo-completo
 ```
 
-**Tempo na janela (projeção, não medição)** para 866 mil escritas e 213 mil
-exclusões, de um laptop:
+**Tempo na janela, medido** no ensaio completo de 2026-12-09 em
+`migracacao-teste`, de um laptop: 868.760 escritas e 214.271 exclusões, 0
+conflitos, 0 pendentes.
 
-| Passo                     | Projeção        | De onde vem                                          |
-| ------------------------- | --------------- | ---------------------------------------------------- |
-| 2. inventário e manifesto | 6 a 8 min       | fases medidas (≈ 5 min) + log e manifesto            |
-| 5. conferência inicial    | 3 a 8 min       | ≈ 1,2 milhão de leituras pontuais, não medidas       |
-| 5. escritas               | ≈ 17 min        | ritmo: 500/s, +50% a cada 5 min, até 1500/s          |
-| 5. segunda conferência    | 3 a 8 min       | igual à primeira                                     |
-| 5. exclusões              | ≈ 2 min 30 s    | 1500/s                                               |
-| 6. verificação final      | 4 a 7 min       | ≈ 1,1 milhão de leituras pontuais                    |
-| **Total**                 | **45 a 60 min** | ≈ 75 min se o Firestore só sustentar 450 operações/s |
+| Passo                      | Medido          | Detalhe                                                          |
+| -------------------------- | --------------- | ---------------------------------------------------------------- |
+| 2. inventário e manifesto  | 5 min 22 s      | mesmo inventário do passo 1 + log e manifesto (13 s)             |
+| 5. leitura do manifesto    | 1 min 10 s      | —                                                                |
+| 5. conferência inicial     | 3 min 35 s      | 1,23 milhão de leituras em lote + caminhada por chave dos grupos |
+| 5. escritas                | 16 min 48 s     | o ritmo manda: 500 → 750 → 1125 → 1500/s, todos sustentados      |
+| 5. segunda conferência     | 4 min 51 s      | igual à primeira                                                 |
+| 5. exclusões               | 2 min 23 s      | 1.496/s; 214.221 filhos, depois 50 pais                          |
+| 5. releitura das origens   | 18 s            | confirma que toda origem excluída sumiu                          |
+| 6. verificação final       | 2 min 47 s      | 868.760 destinos + 214.271 origens                               |
+| **Total (passos 2, 5, 6)** | **37 min 35 s** | o passo 5 sozinho: 29 min 26 s                                   |
+| 7. idempotência (opcional) | 8 min 29 s      | writes 0, deletes 0                                              |
 
-Antes: 16 escritas em voo a ≈ 300 ms cada, ≈ 47/s, 6 h 20 min só de escrita. A
-vazão real só aparece num `--apply` sobre uma cópia.
+O Firestore acompanhou o ritmo em todos os degraus, então as escritas dependem só
+dele: 16 min 48 s é o piso com o ritmo atual, e é previsível. As leituras variam: no
+mesmo dia, o `--report-only` levou 276 s e depois 443 s sobre os mesmos dados, e a
+caminhada por chave da conferência levou 3 min 35 s numa rodada e 8 min 02 s na do
+passo 7. Com as fases de leitura na metade da vazão, o total chega a cerca de 50 min:
+reservar isso na janela. O passo 1, se rodado na janela, soma 5 a 7 min 30 s.
+
+Antes: 16 escritas em voo a ≈ 300 ms cada, ≈ 47/s, 6 h 20 min só de escrita.
 
 Cada fase imprime uma linha no início, outra a cada 15 s (mesmo parada numa
 chamada lenta) e outra no fim, com documentos, tempo decorrido e documentos/s.
@@ -227,6 +237,8 @@ manifesto do passo 2 as exclua. `subcollections` precisa sair `{}` ou só
 com `resumo`. Qualquer outra chave: parar e incluir o nome em `CHAT_GROUPS`
 (`walk.ts`), com os índices de chave, antes da janela. Os dois índices de chave de
 `resumo` precisam estar `READY` no destino; sem eles cada página varre o grupo.
+Rodado em `migracacao-teste` em 2026-12-09: `subcollections` saiu `{"resumo":38}`,
+`membersOutsideChat` 0, 214.271 documentos listados a ≈ 30/s, 2h06 no total.
 
 `--verify` sem `--finalize` confere só os destinos; ele é o que serve entre os
 passos 4 e 5. Depois do passo 5, use sempre `--verify --finalize`: um passo 5
