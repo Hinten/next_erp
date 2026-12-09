@@ -36,12 +36,7 @@
  * `executando` with nothing queued.
  */
 import type { Firestore } from 'firebase-admin/firestore';
-import {
-  LiAuthError,
-  LiHttpError,
-  LiNetworkError,
-  LiThrottleError,
-} from '@delfrance/integrations-loja-integrada';
+import { LiAuthError, LiHttpError, LiNetworkError } from '@delfrance/integrations-loja-integrada';
 import { isGrpcStatusError, isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import {
@@ -78,11 +73,9 @@ import {
   PrazoDeEscritaEsgotadoLiError,
   criarMotorEscritaLi,
   iniciarEscritaLi,
-  lerBaseAnuncioLi,
   nadaEnviadoLi,
 } from '../core/escrita';
-import { tratarFalhaDeAutenticacao } from '../core/estacionamento';
-import { type AlvoLi, FLUXO_LI } from '../core/valvulas';
+import { FLUXO_LI } from '../core/valvulas';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { guardaOPatchLi } from '../importacao/job';
 import type { DepsEscritaLi } from '../rastreio/processarRastreio';
@@ -119,6 +112,14 @@ import {
   mesmoPassoEmExecucaoLi,
   reservarLi,
 } from './estadoAnuncio';
+import {
+  estacionarContaAnuncioLi,
+  falhaDaEscritaAnuncioLi,
+  nomeDaLojaAnuncioLi,
+} from './falhaDaEscritaAnuncio';
+
+/** Also importable from here. */
+export { falhaDaEscritaAnuncioLi };
 
 const PREFIXO = '[loja-integrada/anuncio]';
 
@@ -282,8 +283,7 @@ function erroFim(e: ErroDoFimLi, problemas: readonly ProblemaAnuncioLi[] = []): 
 
 /** The conta's name for an aviso: the open context's, else its id. */
 function lojaDe(x: DespachoLi): string {
-  const nome = x.aberto?.contexto.conta.nome ?? '';
-  return nome === '' ? x.tarefa.contaId : nome;
+  return nomeDaLojaAnuncioLi(x.aberto, x.tarefa.contaId);
 }
 
 /** No write of ours landed or may have landed, and the error names no write. */
@@ -523,66 +523,6 @@ function naoConstruido(
   linhaDeErro(x.deps, 'passo-nao-construido', { ...idsDe(x), acao, etapa });
   const fim = erroFim({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } });
   return terminar(x, fim, {}, etapa ?? undefined);
-}
-
-/**
- * Park the conta on a 401/403 its credential earned. `credencial`: parked (or already, or no
- * usable credential); `null`: the refusal was for an older token or carried no ref — rethrow.
- */
-async function estacionarContaAnuncioLi(
-  e: Pick<EntradaDoPassoLi, 'db' | 'deps'>,
-  aberto: MotorAbertoLi,
-  err: LiAuthError,
-): Promise<'credencial' | null> {
-  const nome = aberto.contexto.conta.nome;
-  let tratamento: Awaited<ReturnType<typeof tratarFalhaDeAutenticacao>>;
-  try {
-    tratamento = await tratarFalhaDeAutenticacao(
-      e.db,
-      {
-        integracaoId: aberto.contexto.integracaoId,
-        lojaNome: nome === '' ? aberto.contexto.integracaoId : nome,
-      },
-      err,
-      e.deps,
-    );
-  } catch (falha) {
-    if (falha instanceof LiCredencialInvalidaError) return 'credencial';
-    throw falha;
-  }
-  const r = tratamento.estacionamento;
-  return r === null || r.tipo === 'credencial-substituida' ? null : 'credencial';
-}
-
-/**
- * What a store write's throw means, for its executor: `recusado` (the store said no; nothing
- * parked), `credencial` (parked), `null` (rethrow). A 401/403 is confirmed by the next deciding
- * read on the same pinned credential: refused too ⇒ park; it reads, or answers 404 (an answer to an
- * authorised request) ⇒ `recusado`. Any other failure of that read is thrown for the dispatch.
- */
-export async function falhaDaEscritaAnuncioLi(
-  e: Pick<EntradaDoPassoLi, 'db' | 'deps'>,
-  aberto: MotorAbertoLi,
-  o: { readonly alvo: AlvoLi },
-  err: unknown,
-): Promise<
-  { readonly kind: 'recusado'; readonly status: number } | { readonly kind: 'credencial' } | null
-> {
-  if (err instanceof LiThrottleError) return null;
-  if (err instanceof LiAuthError) {
-    try {
-      await lerBaseAnuncioLi(aberto.motor, o.alvo, 'produto-imagens');
-    } catch (confirmacao) {
-      if (!(confirmacao instanceof LiAuthError)) throw confirmacao;
-      const parque = await estacionarContaAnuncioLi(e, aberto, confirmacao);
-      return parque === null ? null : { kind: 'credencial' };
-    }
-    return { kind: 'recusado', status: err.status };
-  }
-  if (err instanceof LiHttpError && !err.transitorio && nadaEnviadoLi(aberto.motor)) {
-    return { kind: 'recusado', status: err.status };
-  }
-  return null;
 }
 
 /**
