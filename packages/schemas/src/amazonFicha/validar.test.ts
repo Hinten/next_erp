@@ -191,6 +191,50 @@ describe('each rule: what passes, and the near-miss that does not', () => {
     }
   });
 
+  it('an address is checked part by part: user, host, port, path, query, fragment', () => {
+    const boas = [
+      ...[
+        'mailto:a@b.test',
+        'urn:isbn:0451450523',
+        'file:///tmp/a.jpg',
+        'a:',
+        'HTTPS://A.TEST/%2F',
+      ],
+      ...['https://u:p%40@a.test:8080/x', 'https://a.test:/x', 'https://192.0.2.1/x'],
+      ...["https://a.test/!$&'()*+,;=:@-._~", 'https://a.test?x/y?z#q/r?s', 'https://a.test#'],
+      ...['https://[::]/', 'https://[::1]:443', 'https://[1:2:3:4:5:6:7:8]/'],
+      ...['https://[1:2:3:4:5:6:7::]/', 'https://[::ffff:192.0.2.1]/', 'https://[A::b:C]/'],
+      ...['https://[1:2:3:4:5:6:192.0.2.1]/', 'https://[V1F.a:b]/'],
+    ];
+    const ruins = [
+      ...['https://[', 'https://example.com:abc/x', 'https://a.test:8a/', 'https://a.test:80:90/'],
+      ...['https://a@b@c.test/', 'https://a.test/x[1]', 'https://a]b/', 'https://a.test?x[0]=1'],
+      ...['https://a.test#b#c', 'https://a b/', 'https://%zz/', 'https://u%zz@a/', 'https://u^@a/'],
+      ...['https://[::1', 'https://[::1]x/', 'https://[1::2::3]/', 'https://[12345::]/'],
+      ...['https://[1:2:3:4::5:6:7:8::9]/', 'https://a.test/x['],
+      ...[
+        'https://[1:2:3:4:5:6:7]/',
+        'https://[1:2:3:4:5:6:7:8:9]/',
+        'https://[1:2:3:4:5:6:7:8::]/',
+      ],
+      ...['https://[:1::2]/', 'https://[1::2:]/', 'https://[:::]/', 'https://[g::]/'],
+      ...['https://[1.2.3.4]/', 'https://[::256.0.0.1]/', 'https://[::01.2.3.4]/'],
+      ...['https://[::1.2.3]/', 'https://[1.2.3.4::]/', 'https://[::1.2.3.4:5]/'],
+      ...['https://[1:2:3:4:5:6:7:192.0.2.1]/', 'https://[fe80::1%25eth0]/'],
+      ...[
+        'https://[v.x]/',
+        'https://[vg.x]/',
+        'https://[v1.]/',
+        'https://[v1.x/y]/',
+        'https://[]/',
+      ],
+    ];
+    for (const boa of boas) expect(noCampo({ format: 'uri' }, boa).erros, boa).toEqual([]);
+    for (const ruim of ruins) {
+      expect(regras(noCampo({ format: 'uri' }, ruim).erros), ruim).toEqual([R.format]);
+    }
+  });
+
   it('unknown keys: refused at the root and inside an item; a schema there is applied', () => {
     const esquema = {
       properties: { a: { items: { properties: { b: true }, additionalProperties: false } } },

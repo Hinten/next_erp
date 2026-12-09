@@ -24,8 +24,11 @@ import { REGRA_FICHA_AMAZON as R, type RegraFichaAmazon } from './regras';
  * - `date` and `date-time` follow RFC 3339: real days of the month, an offset is required, `t` and
  *   `z` may be lower case, a space in place of `T` is refused. Second 60 is accepted only at
  *   23:59:60 UTC, the one minute that can hold a leap second.
- * - `uri` follows RFC 3986: a scheme, then only the characters it allows. An accent or a space must
- *   be percent-encoded.
+ * - `uri` follows RFC 3986: a scheme, then each part with its own characters. The authority is
+ *   `[user@]host[:port]`: the host is a name, or an IPv6 or "IPvFuture" address in brackets, and the
+ *   port is digits only. A bracket elsewhere, a second `@` or a second `#` is refused, and an accent
+ *   or a space must be percent-encoded. The rules of one scheme (an `http` address needs a host) are
+ *   not checked: `mailto:` and `urn:` addresses pass too.
  */
 
 /** Why a check failed; `null` = it passed; `undefined` = it cannot be told. */
@@ -146,8 +149,60 @@ function ehPadrao(argumento: unknown): argumento is string {
 
 const DATA = /^(\d{4})-(\d{2})-(\d{2})$/;
 const HORA = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:z|([+-])(\d{2}):(\d{2}))$/i;
-const CARACTERE_URI = "(?:[a-z0-9\\-._~:/?@!$&'()*+,;=[\\]]|%[0-9a-f]{2})*";
-const URI = new RegExp(`^[a-z][a-z0-9+.-]*:${CARACTERE_URI}(?:#${CARACTERE_URI})?$`, 'i');
+
+/** RFC 3986 appendix B, with the scheme's grammar: authority, path, query, fragment. */
+const PARTES_URI = /^[a-z][a-z0-9+.-]*:(?:\/\/([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/is;
+const HOST_E_PORTA = /^(?:\[([^\]]*)\]|([^:]*))(?::\d*)?$/s;
+const IP_FUTURO = /^v[0-9a-f]+\.[a-z0-9\-._~!$&'()*+,;=:]+$/i;
+const OCTETO = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const IPV4 = new RegExp(`^${OCTETO}(?:\\.${OCTETO}){3}$`);
+const GRUPO_IPV6 = /^[0-9a-f]{1,4}$/i;
+
+/** A whole part made of unreserved and sub-delims characters, the `extras`, or `%XX`. */
+function soCaracteres(extras: string): RegExp {
+  return new RegExp(`^(?:[a-z0-9\\-._~!$&'()*+,;=${extras}]|%[0-9a-f]{2})*$`, 'i');
+}
+const NOME_DO_HOST = soCaracteres('');
+const USUARIO = soCaracteres(':');
+const CAMINHO = soCaracteres(':@/');
+const CONSULTA = soCaracteres(':@/?');
+
+function ehIpv6(texto: string): boolean {
+  const lados = texto.split('::');
+  if (lados.length > 2) return false;
+  const [esquerda = [], direita = []] = lados.map((lado) => (lado === '' ? [] : lado.split(':')));
+  const grupos = [...esquerda, ...direita];
+  // The last 32 bits may be written as an IPv4 address, which counts as two groups.
+  const ultimo = (lados.length === 2 ? direita : esquerda).at(-1);
+  const comIpv4 = ultimo !== undefined && IPV4.test(ultimo);
+  if (comIpv4) grupos.pop();
+  if (!grupos.every((grupo) => GRUPO_IPV6.test(grupo))) return false;
+  const contagem = grupos.length + (comIpv4 ? 2 : 0);
+  // `::` stands for one group of zeros or more.
+  return lados.length === 2 ? contagem <= 7 : contagem === 8;
+}
+
+function ehAutoridade(texto: string): boolean {
+  const arroba = texto.lastIndexOf('@');
+  if (arroba >= 0 && !USUARIO.test(texto.slice(0, arroba))) return false;
+  const partes = HOST_E_PORTA.exec(texto.slice(arroba + 1));
+  if (!partes) return false;
+  const [, entreColchetes, nome = ''] = partes;
+  if (entreColchetes === undefined) return NOME_DO_HOST.test(nome);
+  return ehIpv6(entreColchetes) || IP_FUTURO.test(entreColchetes);
+}
+
+function ehUri(texto: string): boolean {
+  const partes = PARTES_URI.exec(texto);
+  if (!partes) return false;
+  const [, autoridade, caminho = '', consulta = '', fragmento = ''] = partes;
+  return (
+    (autoridade === undefined || ehAutoridade(autoridade)) &&
+    CAMINHO.test(caminho) &&
+    CONSULTA.test(consulta) &&
+    CONSULTA.test(fragmento)
+  );
+}
 
 function ehData(texto: string): boolean {
   const partes = DATA.exec(texto);
@@ -172,7 +227,7 @@ function ehDataEHora(texto: string): boolean {
 }
 
 const FORMATOS: ReadonlyMap<unknown, (texto: string) => boolean> = new Map([
-  ['uri', (texto: string) => URI.test(texto)],
+  ['uri', ehUri],
   ['date', ehData],
   ['date-time', ehDataEHora],
 ]);
