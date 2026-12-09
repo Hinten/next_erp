@@ -11,7 +11,7 @@ import {
   mensagemDoFimAnuncioLi,
 } from '@delfrance/schemas';
 
-import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
+import { type DocData, FakeDb, asDb, grpc } from '../testing/fakeDb';
 import { falhaDoFunctions } from '../testing/falhaDeEnfileiramento';
 import { AGORA_MS, seedConta } from '../testing/fixtures';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
@@ -256,6 +256,61 @@ describe('the start', () => {
     expect((await m.iniciar(reativar)).kind).toBe('iniciado');
     expect(m.fila.chamadas).toHaveLength(1);
     expect(m.db.ler(DOC)).toMatchObject({ acao: 'reativar', execucao: 'exec-novo-1' });
+  });
+
+  /** Our start, as the write we expect lands it on an absent document. */
+  async function nossoInicio(): Promise<DocData> {
+    const nossa = new FakeDb();
+    const inicio = { acao: pausar, execucao: 'exec-novo-1', agoraMs: AGORA_MS };
+    const alvo = { contaId: CONTA, produtoId: RAIZ };
+    await gravarInicioAnuncioLi(asDb(nossa), alvo, { kind: 'ausente' }, inicio);
+    return nossa.ler(DOC) ?? {};
+  }
+
+  it.each([
+    ['the create', null],
+    ['the update', { estado: 'concluido' }],
+  ] as const)('%s landed behind a DEADLINE_EXCEEDED ⇒ iniciado, ONE task', async (caso, doc) => {
+    const m = montar({ doc });
+    if (caso === 'the create') {
+      m.db.antesDaProximaEscrita(DOC, async () => {
+        m.db.seed(DOC, await nossoInicio());
+        throw grpc(4, 'DEADLINE_EXCEEDED');
+      });
+    } else {
+      m.db.respostaPerdidaNaProximaEscrita(DOC, grpc(4, 'DEADLINE_EXCEEDED'));
+    }
+    expect(await m.iniciar(pausar)).toEqual({
+      kind: 'iniciado',
+      execucao: 'exec-novo-1',
+      produtoId: RAIZ,
+    });
+    expect(m.db.ler(DOC)).toMatchObject({ acao: pausar, execucao: 'exec-novo-1' });
+    expect(m.fila.chamadas).toHaveLength(1);
+  });
+
+  it.each([
+    ['the create', null],
+    ['the update', { estado: 'concluido' }],
+  ] as const)(
+    '⚠️ NEAR-MISS: %s failed transiently and did not land ⇒ rethrown, nothing queued',
+    async (_caso, doc) => {
+      const m = montar({ doc });
+      const antes = m.db.ler(DOC);
+      m.db.antesDaProximaEscrita(DOC, () => {
+        throw grpc(14, 'UNAVAILABLE');
+      });
+      await expect(m.iniciar(pausar)).rejects.toMatchObject({ code: 14 });
+      expect(m.db.ler(DOC)).toEqual(antes);
+      expect(m.fila.chamadas).toEqual([]);
+    },
+  );
+
+  it('⚠️ NEAR-MISS: a write that landed behind a code that is not transient ⇒ rethrown, nothing queued', async () => {
+    const m = montar({ doc: { estado: 'concluido' } });
+    m.db.respostaPerdidaNaProximaEscrita(DOC, grpc(7, 'PERMISSION_DENIED'));
+    await expect(m.iniciar(pausar)).rejects.toMatchObject({ code: 7 });
+    expect(m.fila.chamadas).toEqual([]);
   });
 
   it('beaten three times ⇒ em-conflito, nothing queued; ⚠️ NEAR-MISS: twice ⇒ iniciado', async () => {

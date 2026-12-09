@@ -28,6 +28,7 @@ import {
   isAlreadyExists,
   isFailedPrecondition,
   isNotFound,
+  isTransientGrpcError,
 } from '@delfrance/data/admin/grpcErrors';
 import {
   ACAO_ANUNCIO_LI,
@@ -610,7 +611,9 @@ export type InicioGravadoLi =
  * The start of a Pausar or a Reativar. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
  * tier 1 on the read's version, an unreadable document included (its decisions are reset, its facts
  * stay). Lost ⇒ ours only when the fresh document holds our decisions (a lost reply; a fact merge
- * landing meanwhile does not count against it), otherwise `perdido` with that read.
+ * landing meanwhile does not count against it), otherwise `perdido` with that read. A transient
+ * gRPC failure of the write may hide one that landed: judged by the same read, and rethrown when
+ * the document does not hold ours.
  */
 export async function gravarInicioAnuncioLi(
   db: Firestore,
@@ -619,6 +622,7 @@ export async function gravarInicioAnuncioLi(
   inicio: InicioDeStatusLi,
 ): Promise<InicioGravadoLi> {
   let decisoes: Record<string, unknown>;
+  let passageira: { readonly err: unknown } | null = null;
   if (leitura.kind === 'ausente') {
     const doc = anuncioLojaIntegradaSchema.parse({
       contaId: alvo.contaId,
@@ -629,12 +633,20 @@ export async function gravarInicioAnuncioLi(
       const { writeTime } = await refAnuncioLi(db, alvo.contaId, alvo.produtoId).create(doc);
       return { kind: 'gravado', versao: writeTime, bruto: doc };
     } catch (err) {
-      if (!isAlreadyExists(err)) throw err;
+      if (isTransientGrpcError(err)) passageira = { err };
+      else if (!isAlreadyExists(err)) throw err;
     }
     decisoes = decisaoSemFatosLi(doc);
   } else {
     const patch = parsePatch(decisoesDoInicioLi(leitura.bruto, inicio));
-    const r = await atualizarGuardadoLi(db, alvo, leitura.versao, patch);
+    let r: DesfechoAtualizacaoLi;
+    try {
+      r = await atualizarGuardadoLi(db, alvo, leitura.versao, patch);
+    } catch (err) {
+      if (!isTransientGrpcError(err)) throw err;
+      passageira = { err };
+      r = { kind: 'perdido' };
+    }
     if (r.kind === 'gravado') {
       return { kind: 'gravado', versao: r.versao, bruto: { ...leitura.bruto, ...patch } };
     }
@@ -644,5 +656,6 @@ export async function gravarInicioAnuncioLi(
   if (fresca.kind !== 'ausente' && guardaOPatchLi(fresca.bruto, decisoes)) {
     return { kind: 'gravado', versao: fresca.versao, bruto: fresca.bruto };
   }
+  if (passageira !== null) throw passageira.err;
   return { kind: 'perdido', leitura: fresca };
 }
