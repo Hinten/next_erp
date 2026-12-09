@@ -95,19 +95,19 @@ describe('the raise', () => {
   });
 
   it.each([
-    ['dado-perdido', perdido, SEVERIDADE_AVISO.critico],
+    ['dado-perdido', SEVERIDADE_AVISO.critico, perdido],
     [
       'criacao-incerta',
+      SEVERIDADE_AVISO.critico,
       {
         ...naoRespondeu(A.enviar),
         codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
         params: { sku: 'SKU-A' },
       },
-      SEVERIDADE_AVISO.critico,
     ],
     // NEAR-MISS: a store that did not answer lost nothing.
-    ['loja-nao-respondeu', naoRespondeu(A.enviar), SEVERIDADE_AVISO.atencao],
-  ] as const)('`%s` is %s', async (_codigo, f, severidade) => {
+    ['loja-nao-respondeu', SEVERIDADE_AVISO.atencao, naoRespondeu(A.enviar)],
+  ] as const)('`%s` is %s', async (_codigo, severidade, f) => {
     const db = new FakeDb();
     await fim(db, A.enviar, f);
     expect(db.ler(CAMINHO)?.severidade).toBe(severidade);

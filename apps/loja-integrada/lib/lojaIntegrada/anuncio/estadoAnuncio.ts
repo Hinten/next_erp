@@ -476,7 +476,8 @@ export async function encerrarLi(
 
 /**
  * The fact merge: facts only, on the writer's own fresh read, at most
- * {@link MAX_TENTATIVAS_FATOS_ANUNCIO_LI} writes. Nothing to change (or our own landed write) ⇒ no write.
+ * {@link MAX_TENTATIVAS_FATOS_ANUNCIO_LI} writes. Nothing to change (or our own landed write) ⇒
+ * no write.
  */
 export async function mesclarFatosLi(
   db: Firestore,

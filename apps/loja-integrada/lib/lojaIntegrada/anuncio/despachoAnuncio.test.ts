@@ -239,7 +239,8 @@ interface OpcoesMontagem {
   readonly valvula?: string;
   readonly chamadas?: string;
   readonly credencial?: DocData;
-  readonly conta?: { readonly ativo: boolean };
+  /** `null`: no conta document at all. */
+  readonly conta?: { readonly ativo: boolean } | null;
   /** Over the main product's detail. */
   readonly pai?: DocData;
   readonly passos?: TabelaDePassosLi;
@@ -247,7 +248,7 @@ interface OpcoesMontagem {
 
 function montar(o: OpcoesMontagem = {}) {
   const db = new FakeDb();
-  seedConta(db, CONTA, o.conta);
+  if (o.conta !== null) seedConta(db, CONTA, o.conta);
   seedCredencial(db, CONTA, o.credencial);
   if (o.doc !== null) db.seed(DOC, docAnuncio(o.doc));
   const p = criarPlataformaEscritaLi({
@@ -463,7 +464,9 @@ describe('ownership and plumbing', () => {
   it('the last step ⇒ the end stamped at the SAME seq, nothing queued', async () => {
     const m = montar({ passos: pausar() });
     expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.concluido });
-    expect(m.lido()).toMatchObject({ estado: E.concluido, seq: 0, pausado: true, emEscrita: {} });
+    expect(m.lido()).toMatchObject({ estado: E.concluido, seq: 0, pausado: true });
+    // `toEqual`: a `toMatchObject` on `{}` matches any map.
+    expect(m.lido().emEscrita).toEqual({});
     expect(m.puts()).toHaveLength(1);
     expect(m.reservaNoPut).toEqual(['d-1']);
     expect(m.fila.chamadas).toEqual([]);
@@ -572,7 +575,8 @@ describe('failures', () => {
     });
     const antes = m.db.ler(caminhoCredencial(CONTA));
     expect((await m.rodar()).estado).toBe(E.erro);
-    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, emEscrita: {} });
+    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja });
+    expect(m.lido().emEscrita).toEqual({});
     expect(m.db.ler(caminhoCredencial(CONTA))).toEqual(antes);
     expect(m.metodos()).toEqual(['GET', 'PUT', 'GET']);
     expect(m.db.ler(AVISO)?.params).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja });
@@ -613,7 +617,8 @@ describe('failures', () => {
     await m.rodar();
     expect(m.puts()).toHaveLength(1);
     expect(m.reservaNoPut).toEqual(['d-1']);
-    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, emEscrita: {} });
+    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja });
+    expect(m.lido().emEscrita).toEqual({});
     expect(m.lido().mensagem).toContain('400');
   });
 
@@ -635,6 +640,16 @@ describe('failures', () => {
       problemas: [{ produtoId: null, codigo: 'conta-inativa' }],
     });
     expect(inativa.metodos()).toEqual([]);
+  });
+
+  it('a conta gone ⇒ `erro conferencia` too, zero calls', async () => {
+    const sem = montar({ passos: pausar(), conta: null });
+    await sem.rodar();
+    expect(sem.lido()).toMatchObject({
+      codigo: CODIGO_ANUNCIO_LI.conferencia,
+      problemas: [{ produtoId: null, codigo: 'conta-inativa' }],
+    });
+    expect(sem.metodos()).toEqual([]);
   });
 
   it('a dry run ⇒ `simulado` with its note, `pausado` unchanged, no PUT, no aviso', async () => {
@@ -665,6 +680,43 @@ describe('lost replies and overlapping dispatches', () => {
     m.db.respostaPerdidaNaProximaEscrita(DOC);
     expect((await m.rodar()).desfecho).toBe('passo');
     expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
+  });
+
+  describe('the checkpoint beaten by another dispatch’s checkpoint of the same step', () => {
+    const comFato = devolve({
+      kind: 'feito',
+      fatos: [{ mapa: 'ocultos', produtoId: 'prod-filho', por: 501 }],
+      decisoes: { gate: GATE },
+      notas: [],
+      estagioTerminado: true,
+    });
+    const outro = { produtoId: RAIZ, etapa: 'mostrar-pai', pausas: 0 };
+    const vencer = (m: ReturnType<typeof montar>) => () => {
+      m.db.seed(DOC, docAnuncio({ acao: 'reativar', seq: 1, despacho: 'd-outro', passo: outro }));
+    };
+
+    it('⇒ our facts merged, its decisions kept, the courtesy at 60 s, never rethrown', async () => {
+      const m = montar({ doc: { acao: 'reativar' }, passos: reativar(comFato) });
+      m.db.antesDaProximaEscrita(DOC, vencer(m));
+      expect((await m.rodar()).desfecho).toBe('cortesia');
+      expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
+      expect(m.lido()).toMatchObject({
+        seq: 1,
+        despacho: 'd-outro',
+        passo: outro,
+        ocultos: { 'prod-filho': 501 },
+      });
+      expect(m.lido().gate).toBeNull();
+    });
+
+    it('the courtesy refused ⇒ `parado` on the FIRST attempt too, nothing stamped', async () => {
+      const m = montar({ doc: { acao: 'reativar' }, passos: reativar(comFato) });
+      m.fila.falha = falhaDoFunctions('unknown-error', 503);
+      m.db.antesDaProximaEscrita(DOC, vencer(m));
+      expect((await m.rodar(0, 0)).desfecho).toBe('parado');
+      expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando, despacho: 'd-outro' });
+      expect(m.db.ler(AVISO)).toBeUndefined();
+    });
   });
 
   it('⚠️ two dispatches of one seq at once ⇒ one PUT, one successor, the next step stored once', async () => {
@@ -700,7 +752,8 @@ describe('lost replies and overlapping dispatches', () => {
     });
     expect((await m.rodar(0)).desfecho).toBe('parado');
     expect(segundo.r).toMatchObject({ desfecho: 'pausa' });
-    expect(m.lido()).toMatchObject({ seq: 1, emEscrita: {}, passo: { etapa: P.gate, pausas: 0 } });
+    expect(m.lido()).toMatchObject({ seq: 1, passo: { etapa: P.gate, pausas: 0 } });
+    expect(m.lido().emEscrita).toEqual({});
     m.fila.falha = null;
     expect((await m.rodar(1)).desfecho).toBe('passo');
     expect(m.puts()).toHaveLength(1);
