@@ -22,6 +22,15 @@
  * It does NOT gate the status route (no Amazon call) nor sweep passes (a)/(b)
  * (the reauthorization clock runs whatever the switch says).
  *
+ * ## The listing editor switch
+ *
+ * `AMAZON_EDITOR_ANUNCIOS` (master plan step 10): only the EXACT string `on`
+ * lets the backend serve the listing editor at all, by the read switch's rule
+ * (`ON`, `on `, `true`, `dry-run`, blank and unset are all OFF). It sits ABOVE
+ * the read switch: with the editor off nothing is read, not even a stored
+ * schema. The definitions service takes the proof that it was read
+ * (`autorizarPeloEditor`), so it cannot be called without it.
+ *
  * ## The write valves: the polarity fails safe
  *
  * One valve per write flow, `AMAZON_MODO_<FLUXO>`, each `off | dry-run | on`.
@@ -140,6 +149,18 @@ export function registrarChamadaBloqueadaAmazon(
     '[amazon] chamada-bloqueada: AMAZON_CHAMADAS não é exatamente "on"',
     { rota: entrada.rota, chave: CHAMADAS_ENV_AMAZON, valor: classe },
   );
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            The listing editor switch                         */
+/* -------------------------------------------------------------------------- */
+
+/** The listing editor switch's variable. */
+export const CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON = 'AMAZON_EDITOR_ANUNCIOS';
+
+/** Whether the backend serves the listing editor: only the exact `on`. Pure. */
+export function lerEditorDeAnunciosAmazon(ambiente: AmbienteAmazon): boolean {
+  return ambiente[CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON] === CHAMADAS_LIGADAS;
 }
 
 /* -------------------------------------------------------------------------- */
