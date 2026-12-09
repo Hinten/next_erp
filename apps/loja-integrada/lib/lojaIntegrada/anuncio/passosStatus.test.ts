@@ -1098,7 +1098,22 @@ describe('Reativar — `mostrar-pai`', () => {
     expect(rig.invariantes()).toEqual([]);
   });
 
-  it('a store that ignores the PUT ⇒ three PUTs, then `loja-nao-respondeu`, without the pause caveat', async () => {
+  it('three looks the store did not answer (429) ⇒ `loja-nao-respondeu`, zero PUT', async () => {
+    const rig = oculto();
+    await ateOPortao(rig);
+    for (let i = 0; i < 3; i++) {
+      rig.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(429, {})));
+    }
+    expect(desfechos(await rig.rodarTudo())).toEqual(['pausa', 'pausa', 'pausa', 'fim']);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+    });
+    expect(rig.puts()).toEqual([]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('a store that ignores the PUT ⇒ three PUTs, then `loja-nao-respondeu`, without the pause caveat; the last show’s fingerprint stays', async () => {
     const rig = oculto({ loja: { gravacaoProduto: ignoraAtivo } });
     await reativarTudo(rig);
     expect(rig.puts()).toHaveLength(3);
@@ -1106,6 +1121,7 @@ describe('Reativar — `mostrar-pai`', () => {
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
     });
+    expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI, vezes: 0 });
     expect(rig.lido().mensagem).not.toContain('à venda');
     expect(rig.invariantes()).toEqual([]);
   });
