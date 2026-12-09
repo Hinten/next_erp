@@ -103,11 +103,11 @@ describe('Reativar: the gate rows', () => {
   const gate = (ids: number[], aConferir: number[]) => ({ ids, aConferir, voltas: 0 });
 
   it.each([
-    ['no gate yet', null, 'gate'],
-    ['a gate with no ids', gate([], []), 'gate'],
-    ['ids still to check', gate([1, 2], [2]), 'conferir-filho'],
-    ['ids all checked', gate([1, 2], []), 'mostrar-pai'],
-  ] as const)('first step, %s ⇒ %s', (_caso, g, etapa) => {
+    ['no gate yet', 'gate', null],
+    ['a gate with no ids', 'gate', gate([], [])],
+    ['ids still to check', 'conferir-filho', gate([1, 2], [2])],
+    ['ids all checked', 'mostrar-pai', gate([1, 2], [])],
+  ] as const)('first step, %s ⇒ %s', (_caso, etapa, g) => {
     expect(nome(decidirPassoLi(doc(ACAO_ANUNCIO_LI.reativar, { gate: g }), null, nada))).toBe(
       `${RAIZ}/${etapa}`,
     );
@@ -181,43 +181,49 @@ describe('Enviar: the order contract', () => {
     const d = doc(ACAO_ANUNCIO_LI.enviar, {
       membros: [
         membro(RAIZ, 500, { feito: true }),
-        membro('f-1', null, { pular: [E.preco, E.estoque] }),
-        membro('f-2', null, { feito: true }),
-        membro('f-3', null),
+        membro('prod-filho-1', null, { pular: [E.preco, E.estoque] }),
+        membro('prod-filho-2', null, { feito: true }),
+        membro('prod-filho-3', null),
       ],
     });
     expect(percorrer(d, nada).slice(0, 7)).toEqual([
       `${RAIZ}/conferir-cadastro`,
-      'f-1/criar',
-      'f-1/mostrar',
-      'f-3/criar',
-      'f-3/preco',
-      'f-3/estoque',
-      'f-3/mostrar',
+      'prod-filho-1/criar',
+      'prod-filho-1/mostrar',
+      'prod-filho-3/criar',
+      'prod-filho-3/preco',
+      'prod-filho-3/estoque',
+      'prod-filho-3/mostrar',
     ]);
   });
 
   it('a `criar` whose stage is open is named again, never passed over', () => {
     const d = doc(ACAO_ANUNCIO_LI.enviar, {
-      membros: [membro(RAIZ, 500, { feito: true }), membro('f-1', null), membro('f-2', null)],
+      membros: [
+        membro(RAIZ, 500, { feito: true }),
+        membro('prod-filho-1', null),
+        membro('prod-filho-2', null),
+      ],
     });
-    expect(nome(decidirPassoLi(d, meio(E.criar, 'f-1'), nada))).toBe('f-1/criar');
+    expect(nome(decidirPassoLi(d, meio(E.criar, 'prod-filho-1'), nada))).toBe('prod-filho-1/criar');
     // NEAR-MISS: finished, it moves on within the same member.
-    expect(nome(decidirPassoLi(d, fim(E.criar, 'f-1'), nada))).toBe('f-1/preco');
+    expect(nome(decidirPassoLi(d, fim(E.criar, 'prod-filho-1'), nada))).toBe('prod-filho-1/preco');
   });
 
   it('a member not done is never passed over, whatever step reported', () => {
     const d = doc(ACAO_ANUNCIO_LI.enviar, {
-      membros: [membro(RAIZ, 500, { feito: true }), membro('f-1', 501)],
+      membros: [membro(RAIZ, 500, { feito: true }), membro('prod-filho-1', 501)],
     });
-    expect(nome(decidirPassoLi(d, fim(E.foto), nada))).toBe('f-1/corpo');
+    expect(nome(decidirPassoLi(d, fim(E.foto), nada))).toBe('prod-filho-1/corpo');
   });
 
   it('the decider names the members it finished, for the caller to mark', () => {
-    const d = doc(ACAO_ANUNCIO_LI.enviar, { membros: [membro(RAIZ, 500), membro('f-1', 501)] });
+    const d = doc(ACAO_ANUNCIO_LI.enviar, {
+      membros: [membro(RAIZ, 500), membro('prod-filho-1', 501)],
+    });
     const r = decidirPassoLi(d, fim(E.corpo, RAIZ), nada);
     expect(r.concluidos).toEqual([RAIZ]);
-    expect(nome(r)).toBe('f-1/corpo');
+    expect(nome(r)).toBe('prod-filho-1/corpo');
   });
 
   it('⚠️ a step on a produto that is not a member is a programming error', () => {
@@ -244,6 +250,23 @@ describe('an Enviar after a Pausar never shows the parent unless its own click m
     const mostra = passos.some((p) => p.endsWith('/mostrar-pai') || p.endsWith('/gate'));
     expect(mostra).toBe(c.mostrar && c.raizOculta);
   });
+
+  const crida: CrencasAnuncioLi = { raizOculta: true, ocultosCridos: new Set() };
+  const comMostrar = (mostrar: boolean) =>
+    doc(ACAO_ANUNCIO_LI.enviar, {
+      gate: { ids: [1], aConferir: [], voltas: 0 },
+      opcoes: { mostrar, baixarPreco: false },
+    });
+
+  it.each([
+    ['the root no longer believed hidden', 'fim', true, nada],
+    ['Mostrar no longer asked', 'fim', false, crida],
+    ['NEAR-MISS: both still hold', `${RAIZ}/mostrar-pai`, true, crida],
+  ] as const)('after a gate step, %s ⇒ %s', (_caso, esperado, mostrar, crencas) => {
+    for (const etapa of [E.gate, E.conferirFilho]) {
+      expect(nome(decidirPassoLi(comMostrar(mostrar), fim(etapa), crencas))).toBe(esperado);
+    }
+  });
 });
 
 describe('crencasDoAnuncioLi: an `ocultos` entry counts only while it names the linked id', () => {
@@ -267,12 +290,16 @@ describe('crencasDoAnuncioLi: an `ocultos` entry counts only while it names the 
   it('a child is believed only when its member’s id is the stored one', () => {
     const membros = [
       membro(RAIZ, 500),
-      membro('f-1', 501),
-      membro('f-2', 502),
-      membro('f-3', null),
+      membro('prod-filho-1', 501),
+      membro('prod-filho-2', 502),
+      membro('prod-filho-3', null),
     ];
-    const c = crencasDoAnuncioLi('conta-1', d({ 'f-1': 501, 'f-2': 999, 'f-3': 503 }, membros), []);
-    expect([...c.ocultosCridos]).toEqual(['f-1']);
+    const c = crencasDoAnuncioLi(
+      'conta-1',
+      d({ 'prod-filho-1': 501, 'prod-filho-2': 999, 'prod-filho-3': 503 }, membros),
+      [],
+    );
+    expect([...c.ocultosCridos]).toEqual(['prod-filho-1']);
   });
 });
 
@@ -287,7 +314,7 @@ describe('purity', () => {
     };
     const d = congelar(
       doc(ACAO_ANUNCIO_LI.enviar, {
-        membros: [membro(RAIZ, 500), membro('f-1', null)],
+        membros: [membro(RAIZ, 500), membro('prod-filho-1', null)],
         opcoes: { mostrar: true, baixarPreco: false },
         gate: { ids: [1], aConferir: [1], voltas: 0 },
       }),

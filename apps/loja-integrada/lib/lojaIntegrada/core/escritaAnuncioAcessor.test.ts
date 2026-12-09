@@ -98,11 +98,11 @@ async function montar(put: RespostaRoteirizadaLi | null) {
 }
 
 it.each([
-  ['an open run that sent nothing', null, 'nenhum', true],
-  ['after a PUT answered 2xx', null, 'normal', false],
-  ['after a PUT answered 400 (the run reopens)', { status: 400, chegou: false }, 'normal', true],
-  ['after a PUT cut by its deadline', null, 'prazo', false],
-] as const)('nadaEnviadoLi: %s ⇒ %s', async (_caso, put, envio, esperado) => {
+  ['an open run that sent nothing', true, null, 'nenhum'],
+  ['after a PUT answered 2xx', false, null, 'normal'],
+  ['after a PUT answered 400 (the run reopens)', true, { status: 400, chegou: false }, 'normal'],
+  ['after a PUT cut by its deadline', false, null, 'prazo'],
+] as const)('nadaEnviadoLi: %s ⇒ %s', async (_caso, esperado, put, envio) => {
   const m = await montar(put);
   if (envio !== 'nenhum') {
     const base = await lerBaseAnuncioLi(m.motor, PAI, 'produto-completo');

@@ -174,6 +174,53 @@ describe('who may touch an open row', () => {
     expect(aberto(db)).toBe(true);
   });
 
+  it('a Pausar error raises over a Reativar’s row; a Pausar that ends well closes a Reativar’s row', async () => {
+    const db = new FakeDb();
+    await fim(db, A.reativar, naoRespondeu(A.reativar), AGORA_MS - 2);
+    expect(await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1)).toBe('levantado');
+    expect(db.ler(CAMINHO)?.params).toMatchObject({ acao: A.pausar });
+
+    const outro = new FakeDb();
+    await fim(outro, A.reativar, naoRespondeu(A.reativar), AGORA_MS - 1);
+    expect(await fim(outro, A.pausar, concluido)).toBe('resolvido');
+    expect(aberto(outro)).toBe(false);
+  });
+
+  it.each([
+    ['an Enviar raised it', A.enviar, naoRespondeu(A.enviar)],
+    ['it says a value was lost', A.pausar, perdido],
+  ] as const)('a Reativar neither overwrites nor closes a row when %s', async (_caso, quem, f) => {
+    const db = new FakeDb();
+    await fim(db, quem, f, AGORA_MS - 1);
+    const antes = db.escritas.length;
+    expect(await fim(db, A.reativar, naoRespondeu(A.reativar), AGORA_MS)).toBe('mantido');
+    expect(await fim(db, A.reativar, concluido, AGORA_MS)).toBe('nada');
+    expect(db.escritas).toHaveLength(antes);
+    expect(db.ler(CAMINHO)?.params).toMatchObject({ acao: quem, codigo: f.codigo });
+    expect(aberto(db)).toBe(true);
+  });
+
+  it.each([
+    ['no params at all', undefined],
+    ['params that are not an object', null],
+    ['an action and no code', { acao: A.pausar }],
+  ] as const)(
+    '⚠️ an open row with %s is kept by a status job: an error, one line; a success, nothing',
+    async (_caso, params) => {
+      const db = new FakeDb();
+      await fim(db, A.enviar, naoRespondeu(A.enviar), AGORA_MS - 2);
+      const { params: _escritos, ...resto } = db.ler(CAMINHO) ?? {};
+      db.seed(CAMINHO, params === undefined ? resto : { ...resto, params });
+      const antes = db.escritas.length;
+      const log = logger();
+      expect(await fim(db, A.pausar, naoRespondeu(A.pausar), AGORA_MS - 1, log)).toBe('mantido');
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(await fim(db, A.reativar, concluido)).toBe('nada');
+      expect(db.escritas).toHaveLength(antes);
+      expect(aberto(db)).toBe(true);
+    },
+  );
+
   it('an end that finds no open row writes nothing', async () => {
     const db = new FakeDb();
     expect(await fim(db, A.enviar, concluido)).toBe('nada');

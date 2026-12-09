@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
-import { LiHttpError } from '@delfrance/integrations-loja-integrada';
+import { LiAuthError, LiHttpError, LiNetworkError } from '@delfrance/integrations-loja-integrada';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import {
   ACAO_ANUNCIO_LI,
@@ -17,12 +17,14 @@ import {
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   type EtapaAnuncioLi,
+  MAX_VARIACOES_LI,
   TIPO_TAREFA_ANUNCIO_LI,
   anuncioLojaIntegradaSchema,
   mensagemNotaAnuncioLi,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import { docCredencial } from '../core/credentialStore';
 import { escreverCorpoProdutoLi, lerBaseAnuncioLi, lerCorpoDeVoltaLi } from '../core/escrita';
 import {
   type AlvoLi,
@@ -203,6 +205,13 @@ const feitoCom = (over: Partial<Omit<Feito, 'kind'>> = {}) =>
   devolve({ kind: 'feito', fatos: [], decisoes: {}, notas: [], estagioTerminado: true, ...over });
 const gateFeito = feitoCom({ decisoes: { gate: GATE } });
 const olhar = devolve({ kind: 'pausa', fatos: [], notas: [], olhada: true });
+const MEMBROS = [{ produtoId: RAIZ, idLi: 500, feito: false, pular: [] }];
+const NOTA = {
+  codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao,
+  caso: null,
+  mensagem: mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.simulacao, { n: 1 }),
+  itens: [],
+};
 /** Another dispatch's reservation on a produto this job does not step on. */
 const OUTRA = { idLi: 9, resumo: RESUMO, vezes: 1, despacho: 'despacho-morto', em: 1 };
 const tirarOutra = (db: FakeDb) => () =>
@@ -486,6 +495,55 @@ describe('ownership and plumbing', () => {
     expect(m.reservaNoPut).toEqual(['despacho-1']);
     expect(m.fila.chamadas).toEqual([]);
   });
+
+  it('the start check’s problems end the job WITH the members it found', async () => {
+    const problema = { produtoId: RAIZ, codigo: 'sem-vinculo', mensagem: 'Sem vínculo.' };
+    const a = acao(
+      { [P.pausar]: naLoja(false) },
+      { inicio: { problemas: [problema], membros: MEMBROS } },
+    );
+    const m = montar({ passos: { [ACAO_ANUNCIO_LI.pausar]: a } });
+    await m.rodar();
+    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.conferencia, membros: MEMBROS });
+  });
+
+  it('a stored passo runs as stored, never decided again from the start', async () => {
+    const a = acao(
+      { [P.gate]: lanca(new TypeError('o gate não devia rodar')), [P.mostrarPai]: olhar },
+      { pausado: false },
+    );
+    const m = montar({
+      doc: {
+        acao: 'reativar',
+        seq: 1,
+        passo: { produtoId: RAIZ, etapa: 'mostrar-pai', pausas: 0 },
+      },
+      passos: { [ACAO_ANUNCIO_LI.reativar]: a },
+    });
+    expect(await m.rodar(1)).toMatchObject({ desfecho: 'pausa', etapa: P.mostrarPai });
+    expect(m.lido().passo).toEqual({ produtoId: RAIZ, etapa: P.mostrarPai, pausas: 1 });
+  });
+
+  it('the next step is decided on the step’s own decisions: a child to check ⇒ `conferir-filho`', async () => {
+    const gate = { ids: [501], aConferir: [501], voltas: 0 };
+    const m = montar({
+      doc: { acao: 'reativar' },
+      passos: reativar(feitoCom({ decisoes: { gate } })),
+    });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'passo', etapa: P.conferirFilho });
+    expect(m.lido()).toMatchObject({ seq: 1, gate, passo: { etapa: P.conferirFilho } });
+  });
+
+  it('a finished step’s notes ride its checkpoint, a status job’s with its action as their case', async () => {
+    const m = montar({
+      doc: { acao: 'reativar' },
+      passos: reativar(feitoCom({ decisoes: { gate: GATE }, notas: [NOTA] })),
+    });
+    expect((await m.rodar()).desfecho).toBe('passo');
+    expect(m.lido().avisos).toMatchObject([
+      { codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao, caso: 'reativar' },
+    ]);
+  });
 });
 
 /* -------------------------------- soft pause -------------------------------- */
@@ -569,6 +627,77 @@ describe('the soft pause', () => {
     expect(m.metodos()).toEqual([]);
     expect(m.lido()).toMatchObject({ pausas: 1, passo: { pausas: 0 } });
     expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
+  });
+
+  it.each([
+    [299_999, 'pausa', 0],
+    [300_000, 'fim', 1],
+  ] as const)(
+    'another dispatch’s write exactly %i ms old ⇒ `%s`',
+    async (idade, desfecho, puts) => {
+      // `rodar` moves the clock 1 s before the dispatch reads it.
+      const em = AGORA_MS + 1_000 - idade;
+      const emEscrita = {
+        [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'despacho-outro', em },
+      };
+      const m = montar({ doc: { emEscrita }, passos: pausar() });
+      expect((await m.rodar()).desfecho).toBe(desfecho);
+      expect(m.puts()).toHaveLength(puts);
+    },
+  );
+
+  it('a stored passo keeps its own looks: one more look ⇒ one more on them', async () => {
+    const passo = { produtoId: RAIZ, etapa: 'pausar', pausas: 3 };
+    const m = montar({ doc: { seq: 2, pausas: 2, passo }, passos: pausar(olhar) });
+    expect((await m.rodar(2)).desfecho).toBe('pausa');
+    expect(m.lido()).toMatchObject({ seq: 3, pausas: 3, passo: { etapa: P.pausar, pausas: 4 } });
+  });
+
+  it('a pause at seq 0 stores the members the start check found', async () => {
+    const a = acao({ [P.pausar]: olhar }, { inicio: { problemas: [], membros: MEMBROS } });
+    const m = montar({ passos: { [ACAO_ANUNCIO_LI.pausar]: a } });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.lido()).toMatchObject({ seq: 1, membros: MEMBROS });
+  });
+
+  it('the deciding GET cut by the network ⇒ a look, no PUT, nothing rethrown', async () => {
+    const m = montar({ passos: pausar() });
+    m.p.fila.push(naProxima(DETALHE, 'GET', () => new TypeError('conexão caiu')));
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.puts()).toEqual([]);
+    expect(m.lido().passo).toEqual({ produtoId: RAIZ, etapa: P.pausar, pausas: 1 });
+  });
+
+  it('the task’s write deadline passed before the PUT ⇒ a look, nothing sent, nothing reserved', async () => {
+    const m = montar({ passos: pausar() });
+    let movido = false;
+    m.p.fila.push((r) => {
+      if (!movido && r.metodo === 'GET' && r.caminho === DETALHE) {
+        movido = true;
+        m.relogio.agoraMs += 261_000;
+      }
+      return null;
+    });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.puts()).toEqual([]);
+    expect(m.lido().emEscrita).toEqual({});
+    expect(m.lido().passo).toEqual({ produtoId: RAIZ, etapa: P.pausar, pausas: 1 });
+  });
+
+  it('a 401 on the PUT whose confirming read answers 503 ⇒ a look, never `recusado-pela-loja`', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 401, chegou: false }] } },
+    });
+    let gets = 0;
+    m.p.fila.push((r) => {
+      if (r.metodo !== 'GET' || r.caminho !== DETALHE) return null;
+      gets += 1;
+      return gets === 2 ? respostaJson(503, { erro: 'x' }) : null;
+    });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.lido()).toMatchObject({ estado: E.executando, seq: 1, codigo: null });
+    expect(m.metodos()).toEqual(['GET', 'PUT', 'GET']);
   });
 
   it('NEAR-MISS: one older than 5 minutes ⇒ the step runs', async () => {
@@ -669,6 +798,28 @@ describe('failures', () => {
     expect(sem.metodos()).toEqual([]);
   });
 
+  it('the credential deleted mid-job ⇒ `erro credencial`, zero calls, nothing rethrown', async () => {
+    const m = montar({ passos: pausar() });
+    await docCredencial(asDb(m.db), CONTA).delete();
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.lido().codigo).toBe(CODIGO_ANUNCIO_LI.credencial);
+    expect(m.metodos()).toEqual([]);
+  });
+
+  it('a read 401 for a token saved again meanwhile ⇒ rethrown, nothing parked, the job running', async () => {
+    const m = montar({ passos: pausar() });
+    m.p.fila.push(
+      naProxima(DETALHE, 'GET', () => {
+        seedCredencial(m.db, CONTA, { tokenAtualizadoEmMs: AGORA_MS - 1_000 });
+        return respostaJson(401, { erro: 'x' });
+      }),
+    );
+    await expect(m.rodar()).rejects.toBeInstanceOf(LiAuthError);
+    expect(m.lido()).toMatchObject({ estado: E.executando, seq: 0, codigo: null });
+    expect(m.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toBeNull();
+    expect(m.puts()).toEqual([]);
+  });
+
   it.each([
     ['a Pausar', 'pausar', pausar(), true],
     [
@@ -690,6 +841,18 @@ describe('failures', () => {
     },
   );
 
+  it('an aviso after the context opened names the conta by its name; before it, by its id', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 403, chegou: false }] } },
+    });
+    await m.rodar();
+    expect(m.db.ler(AVISO)?.params).toMatchObject({ loja: `Loja ${CONTA}` });
+    const fechada = montar({ valvula: MODO_LI.off, passos: pausar() });
+    await fechada.rodar();
+    expect(fechada.db.ler(AVISO)?.params).toMatchObject({ loja: CONTA });
+  });
+
   it('a dry run ⇒ `simulado` with its note, `pausado` unchanged, no PUT, no aviso', async () => {
     const m = montar({ valvula: MODO_LI.dryRun, passos: pausar() });
     expect((await m.rodar()).estado).toBe(E.simulado);
@@ -705,6 +868,54 @@ describe('failures', () => {
 /* --------------------------- the end and its aviso --------------------------- */
 
 describe('the end stamp and its aviso', () => {
+  it('the last step’s decisions and notes ride the end stamp, the notes with the action as their case', async () => {
+    const url = 'https://loja.invalid/produto/sku-a';
+    const m = montar({ passos: pausar(naLoja(false, { decisoes: { url }, notas: [NOTA] })) });
+    expect((await m.rodar()).estado).toBe(E.concluido);
+    expect(m.lido().url).toBe(url);
+    expect(m.lido().avisos).toMatchObject([
+      { codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao, caso: 'pausar' },
+    ]);
+  });
+
+  it.each([
+    ['an Enviar', 'enviar', CODIGO_ANUNCIO_LI.lojaNaoRespondeu],
+    ['NEAR-MISS: a Pausar', 'pausar', null],
+  ] as const)(
+    '%s’s error on the card, then a Pausar that ends well ⇒ codigo %s',
+    async (_caso, codigoDe, codigo) => {
+      const m = montar({
+        doc: {
+          codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+          codigoDe,
+          mensagem: 'A loja não respondeu.',
+        },
+        passos: pausar(),
+      });
+      expect((await m.rodar()).estado).toBe(E.concluido);
+      expect(m.lido()).toMatchObject({ codigo, codigoDe: codigo === null ? null : codigoDe });
+    },
+  );
+
+  it('more problems than the schema holds ⇒ the end stamps the first ones only', async () => {
+    const problemas = Array.from({ length: MAX_VARIACOES_LI + 5 }, (_, i) => ({
+      produtoId: null,
+      codigo: 'sem-vinculo',
+      mensagem: `Problema ${String(i)}.`,
+    }));
+    const a = acao({ [P.pausar]: naLoja(false) }, { inicio: { problemas, membros: null } });
+    const m = montar({ passos: { [ACAO_ANUNCIO_LI.pausar]: a } });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.lido().problemas).toEqual(problemas.slice(0, MAX_VARIACOES_LI + 1));
+  });
+
+  it('an `erro` end whose aviso fails leaves the job running for the retry', async () => {
+    const m = montar({ valvula: MODO_LI.off, passos: pausar() });
+    m.db.falharEscrita(AVISO, grpc(14, 'indisponivel'));
+    await expect(m.rodar()).rejects.toThrow();
+    expect(m.lido()).toMatchObject({ estado: E.executando, seq: 0, codigo: null });
+  });
+
   it('⚠️ a dead job’s `concluido` after a takeover never closes the aviso the takeover raised', async () => {
     const m = montar({});
     const tomada: { r?: unknown } = {};
@@ -889,6 +1100,12 @@ describe('lost replies and overlapping dispatches', () => {
 
 describe('the queue’s last attempt', () => {
   const ULTIMA = 2;
+  const CONTEXTO_HTTP = {
+    operacao: 'teste',
+    caminho: PUT,
+    correlationId: 'c-1',
+    refCredencial: null,
+  };
   const ordem = (m: ReturnType<typeof montar>) =>
     m.db.escritas.map((w) =>
       w.caminho === DOC ? 'anuncio' : w.caminho === AVISO ? 'aviso' : 'outro',
@@ -1076,6 +1293,25 @@ describe('the queue’s last attempt', () => {
 
   it.each([
     [ULTIMA - 1, E.executando, null],
+    [ULTIMA, E.erro, CODIGO_ANUNCIO_LI.credencial],
+  ] as const)(
+    'a read 401 for a token saved again meanwhile, attempt %i ⇒ the job `%s`, nothing parked',
+    async (tentativa, estado, codigo) => {
+      const m = montar({ passos: pausar() });
+      m.p.fila.push(
+        naProxima(DETALHE, 'GET', () => {
+          seedCredencial(m.db, CONTA, { tokenAtualizadoEmMs: AGORA_MS - 1_000 });
+          return respostaJson(401, { erro: 'x' });
+        }),
+      );
+      await expect(m.rodar(0, tentativa)).rejects.toBeInstanceOf(LiAuthError);
+      expect(m.lido()).toMatchObject({ estado, codigo });
+      expect(m.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toBeNull();
+    },
+  );
+
+  it.each([
+    [ULTIMA - 1, E.executando, null],
     [ULTIMA, E.erro, CODIGO_ANUNCIO_LI.recusadoPelaLoja],
   ] as const)(
     'a 400 on the deciding GET, attempt %i ⇒ the job `%s`',
@@ -1088,6 +1324,73 @@ describe('the queue’s last attempt', () => {
       if (codigo !== null) expect(m.lido().mensagem).toContain(`recusou ${RAIZ} (erro 400)`);
     },
   );
+
+  it('seq + 1 found first and the enqueue fails with a bug on the last attempt ⇒ rethrown, nothing stamped', async () => {
+    const m = montar({ doc: { seq: 1 }, passos: pausar() });
+    const bug = new TypeError('defeito da fila');
+    m.fila.falha = bug;
+    const antes = m.db.escritas.length;
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(bug);
+    expect(m.db.escritas).toHaveLength(antes);
+    expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando });
+  });
+
+  it('a 401 no step concluded on ⇒ `erro credencial`', async () => {
+    const recusa = new LiAuthError({ ...CONTEXTO_HTTP, metodo: 'PUT', status: 401 });
+    const m = montar({ passos: pausar(lanca(recusa)) });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(recusa);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
+  });
+
+  it('a clear 400 no step concluded on ⇒ `recusado-pela-loja`, with its status', async () => {
+    const recusa = new LiHttpError({ ...CONTEXTO_HTTP, metodo: 'PUT', status: 400 });
+    const m = montar({ passos: pausar(lanca(recusa)) });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(recusa);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja });
+    expect(m.lido().mensagem).toContain('400');
+  });
+
+  it('a cut connection ⇒ `loja-nao-respondeu`', async () => {
+    const queda = new LiNetworkError({ ...CONTEXTO_HTTP, metodo: 'PUT' }, new TypeError('x'));
+    const m = montar({ passos: pausar(lanca(queda)) });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(queda);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu });
+  });
+
+  it('the stamp clears our reservation when nothing was sent', async () => {
+    const bug = new TypeError('defeito');
+    const reservaEFalha: ExecutorDePassoLi = {
+      executar: async (e) => {
+        const por = {
+          idLi: ID_PAI_ANUNCIO_LI,
+          resumo: RESUMO,
+          vezes: 1,
+          despacho: e.posse.despacho,
+          em: e.deps.agoraMs(),
+        };
+        await e.reservar([{ mapa: 'emEscrita', produtoId: RAIZ, por }]);
+        throw bug;
+      },
+    };
+    const m = montar({ passos: pausar(reservaEFalha) });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(bug);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.lido().emEscrita).toEqual({});
+  });
+
+  it('a job another writer ENDED at our seq ⇒ rethrown, nothing written', async () => {
+    const bug = new TypeError('defeito');
+    const m = montar({});
+    const passos = pausar(
+      lanca(bug, () => {
+        m.db.seed(DOC, docAnuncio({ estado: 'concluido', despacho: 'despacho-outro' }));
+      }),
+    );
+    const antes = m.db.escritas.length;
+    await expect(m.rodar(0, ULTIMA, passos)).rejects.toBe(bug);
+    expect(m.db.escritas).toHaveLength(antes);
+    expect(m.lido()).toMatchObject({ estado: E.concluido, codigo: null });
+  });
 
   it('an unparseable document still ours by its raw fields ⇒ `falha-interna` stamped', async () => {
     const m = montar({ doc: { pausas: -1 }, passos: pausar() });
