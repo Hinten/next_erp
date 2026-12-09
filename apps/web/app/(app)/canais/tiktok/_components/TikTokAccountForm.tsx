@@ -16,6 +16,7 @@ import {
   integracaoFieldsCompartilhados,
 } from '../../_components/integracaoFieldOverrides';
 import { TikTokCsvImport } from './TikTokCsvImport';
+import { TikTokStockExport } from './TikTokStockExport';
 
 const fields = integracaoFieldsCompartilhados({ canal: 'TikTok Shop' });
 const excludedFields = integracaoExcludedFields(null, [
@@ -60,6 +61,7 @@ export function TikTokAccountForm({ id }: { id?: string }) {
         </Anchor>
       </Group>
       {id && <TikTokCsvImport key={id} integracaoId={id} />}
+      {id && <TikTokStockExport key={'estoque-' + id} integracaoId={id} />}
       <IntegracaoObjectView
         schema={integracaoSchema}
         db={db}

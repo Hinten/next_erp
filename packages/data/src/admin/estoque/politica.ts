@@ -8,14 +8,7 @@
  * is running. ADR 0014 is the full reasoning.
  */
 
-/**
- * Lower clamp of every quantity published to a marketplace (legacy clamp >= 0).
- *
- * Not a tunable: a negative `available_quantity` is meaningless on every wire
- * this repo speaks, and the upper clamp is the one that varies by channel (it
- * is `OpcoesDeQuantidade.estoqueMax`, a required parameter).
- */
-export const ESTOQUE_MIN = 0;
+export { ESTOQUE_MIN } from '@delfrance/schemas';
 
 /**
  * The send policy (ADR 0014), replacing the old sold/recent/low-stock activity
