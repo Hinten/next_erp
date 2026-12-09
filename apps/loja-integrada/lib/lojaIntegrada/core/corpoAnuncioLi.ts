@@ -45,8 +45,8 @@ export function valoresDoProdutoLi(fonte: FonteDoProdutoLi): ValoresProdutoLi {
 }
 
 /**
- * What an edit's body says, as comparable texts, without a child's fixed `categorias: null` (a child
- * has no category list of its own). Builds the body: a bad input is the package's `LiConfigError`.
+ * What an edit's body says, as comparable texts, without a child's fixed `categorias: null` (always
+ * sent, so it says nothing). Builds the body: a bad input is the package's `LiConfigError`.
  */
 export function valoresDoCorpoLi(p: ProdutoAlteradoLi): ValoresProdutoLi {
   const { categorias, ...resto } = valoresDoProdutoLi(montarProdutoAlteradoLi(p));
@@ -60,7 +60,7 @@ export interface RecusaDoCorpoLi {
   readonly campo: CampoProdutoLi | 'id' | 'tipo' | 'removido' | 'apelido';
   /**
    * `outro-valor`: an edit never changes this one. `desconhecido`: the detail does not say what the
-   * store holds. `apagaria`: the store holds something and the body would leave it empty.
+   * store holds. `apagaria`: the store holds something and the body would leave it empty or blank.
    */
   readonly motivo: 'outro-valor' | 'desconhecido' | 'apagaria';
 }
@@ -93,10 +93,14 @@ export function recusasDoCorpoLi(
   const recusas: RecusaDoCorpoLi[] = [];
   if (detalhe.id !== idLi) recusas.push({ campo: 'id', motivo: 'outro-valor' });
   if (detalhe.tipo !== p.tipo) recusas.push({ campo: 'tipo', motivo: 'outro-valor' });
-  if (detalhe.removido !== false) recusas.push({ campo: 'removido', motivo: 'outro-valor' });
+  if (detalhe.removido !== false) {
+    const motivo = detalhe.removido === true ? 'outro-valor' : 'desconhecido';
+    recusas.push({ campo: 'removido', motivo });
+  }
   // Exact: the slug is the product's public address, and an absent one is not `null`.
   if (!Object.is(detalhe.apelido, p.apelido)) {
-    recusas.push({ campo: 'apelido', motivo: 'outro-valor' });
+    const motivo = detalhe.apelido === undefined ? 'desconhecido' : 'outro-valor';
+    recusas.push({ campo: 'apelido', motivo });
   }
   for (const campo of campoProdutoLiSchema.options) {
     const nosso = corpo[campo];
@@ -105,7 +109,10 @@ export function recusasDoCorpoLi(
       CAMPOS_FIXOS_LI.includes(campo) || (campo === CAMPO_PRODUTO_LI.ativo && !o.mudaAtivo);
     if (naLoja[campo] === undefined) recusas.push({ campo, motivo: 'desconhecido' });
     else if (fixo && nosso !== naLoja[campo]) recusas.push({ campo, motivo: 'outro-valor' });
-    else if (nosso === null && naLoja[campo] !== null) recusas.push({ campo, motivo: 'apagaria' });
+    // Empty or blank over a stored text; echoing the store's own blank passes.
+    else if ((nosso ?? '').trim() === '' && naLoja[campo] !== null && nosso !== naLoja[campo]) {
+      recusas.push({ campo, motivo: 'apagaria' });
+    }
   }
   // A child's body with no description key: a store that reads a PUT whole would empty it.
   if (

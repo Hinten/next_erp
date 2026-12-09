@@ -137,7 +137,7 @@ describe('recusasDoCorpoLi', () => {
     expect(doPai({ id: 999 })).toEqual(['id outro-valor']);
     expect(doPai({ removido: true })).toEqual(['removido outro-valor']);
     // Not said is not "no".
-    expect(doPai({ removido: null })).toEqual(['removido outro-valor']);
+    expect(doPai({ removido: null })).toEqual(['removido desconhecido']);
     expect(doPai({ tipo: 'normal' })).toEqual(['tipo outro-valor']);
   });
 
@@ -159,7 +159,7 @@ describe('recusasDoCorpoLi', () => {
   it('the slug is repeated exactly: `null` is not an empty text, nor an absent key', () => {
     expect(doPai({ apelido: 'outro' })).toEqual(['apelido outro-valor']);
     expect(doPai({ apelido: '' }, { apelido: null })).toEqual(['apelido outro-valor']);
-    expect(doPai({}, { apelido: null }, false, ['apelido'])).toEqual(['apelido outro-valor']);
+    expect(doPai({}, { apelido: null }, false, ['apelido'])).toEqual(['apelido desconhecido']);
     expect(doPai({ apelido: null }, { apelido: null })).toEqual([]);
   });
 
@@ -191,6 +191,18 @@ describe('recusasDoCorpoLi', () => {
     ['video', { url_video_youtube: 'https://video.invalid/1' }, {}],
   ])('never empties the store’s %s', (campo, over, edicao) => {
     expect(doPai(over, edicao)).toEqual([`${campo} apagaria`]);
+  });
+
+  it.each<[string, DocData, Partial<ProdutoPaiAlteradoLi>]>([
+    ['nome', {}, { nome: ' ' }],
+    ['mpn', { mpn: 'ABC' }, { mpn: ' ' }],
+    ['ncm', { ncm: '12345678' }, { ncm: '  ' }],
+  ])('never blanks the store’s %s', (campo, over, edicao) => {
+    expect(doPai(over, edicao)).toEqual([`${campo} apagaria`]);
+  });
+
+  it('echoing a blank the store holds passes', () => {
+    expect(doPai({ mpn: ' ' }, { mpn: ' ' })).toEqual([]);
   });
 
   it('sending empty over empty passes', () => {
