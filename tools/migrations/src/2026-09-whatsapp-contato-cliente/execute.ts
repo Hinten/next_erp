@@ -1,26 +1,40 @@
 import { emPiscinaOrdenada } from '../runner';
+import { COMMITS_EM_VOO, emLotes, espalhar } from './lotes';
 import {
-  fingerprint,
+  hash,
   PLAN_VERSION,
+  stableJson,
   WhatsappMigrationError,
   type Raw,
   type WhatsappMigrationPlan,
 } from './transform';
 import { SILENT, type Progress } from './progress';
-import { WRITE_CONCURRENCY } from './walk';
+
+/**
+ * What a read keeps of a document. The content is hashed and dropped: a pass
+ * looks at 1.2 million documents, and holding them all would not fit the heap.
+ */
+export interface StoredDocument {
+  fingerprint: string;
+  version: unknown;
+  /** Top-level field names: a replacement deletes the ones it does not carry. */
+  fields: readonly string[];
+}
+export type WriteOperation =
+  | { kind: 'create'; path: string; data: Raw }
+  | { kind: 'replace'; path: string; data: Raw; version: unknown; fields: readonly string[] }
+  | { kind: 'remove'; path: string; version: unknown };
 
 /** Native preconditions belong in the adapter; decisions remain fake-testable. */
-export interface StoredDocument {
-  data: Raw;
-  version: unknown;
-}
 export interface MigrationStore {
-  read(path: string): Promise<StoredDocument | null>;
   /** Batched point reads (getAll), aligned with `paths`; null = missing. */
   readMany(paths: readonly string[]): Promise<ReadonlyArray<StoredDocument | null>>;
-  create(path: string, data: Raw): Promise<void>;
-  replace(path: string, data: Raw, version: unknown): Promise<void>;
-  remove(path: string, version: unknown): Promise<void>;
+  /**
+   * All or nothing. Every operation carries its native precondition (create:
+   * must not exist; replace/remove: the `version` read), so one lost race fails
+   * the whole batch and overwrites nothing.
+   */
+  commit(operations: readonly WriteOperation[]): Promise<void>;
   /** `CHAT_GROUPS` documents under these chats not in `known`, sorted (key walks). */
   unknownMembers(chats: readonly string[], known: ReadonlySet<string>): Promise<string[]>;
 }
@@ -31,14 +45,17 @@ export interface ExecuteOptions {
   apply: boolean;
   finalize: boolean;
   log: MigrationLog;
-  /** Writes/deletes in flight; default {@link WRITE_CONCURRENCY}. */
+  /** Put the lines logged so far on disk; called after every committed batch. */
+  flush?: () => void;
+  /** Commits in flight; default {@link COMMITS_EM_VOO}. */
   concurrency?: number;
+  /** Operations per commit, for tests; default `LOTE_OPERACOES`. */
+  batch?: number;
+  /** Resolves when the next `n` operations may start. Absent = unpaced. */
+  pace?: (n: number) => Promise<void>;
   progress?: Progress;
 }
 
-const same = (a: Raw, b: Raw): boolean => fingerprint(a) === fingerprint(b);
-/** Sources and `before` are stored as fingerprints (finding #36). */
-const matches = (current: Raw, stored: string): boolean => fingerprint(current) === stored;
 const allowed = (path: string): boolean =>
   /^(chat|clientes|whatsappConversas|whatsappIdentidades|whatsappMensagens|whatsappConversaAliases)\/[^/]+(?:\/[^/]+\/[^/]+)*$/.test(
     path,
@@ -101,59 +118,77 @@ export function validatePlan(
   }
 }
 
+interface Prepared {
+  fingerprint: string;
+  size: number;
+}
+/** Hash and size of every `after`, once per run: they are compared many times. */
+const prepare = (plan: WhatsappMigrationPlan): Prepared[] =>
+  plan.writes.map((write) => {
+    const json = stableJson(write.after);
+    return { fingerprint: hash(json), size: json.length };
+  });
+
+type Survey = ReadonlyMap<string, StoredDocument | null>;
+
 /**
  * Entire preflight precedes the first write; drift never leaves a half-started
- * pass. Reads are batched (findings #33/#34) but every verdict is still taken in
- * plan order, so the first path a refusal names is the one it always named.
+ * pass. Every source and destination is read ONCE (they overlap), and every
+ * verdict is still taken in plan order, so the first path a refusal names is the
+ * one it always named.
+ *
+ * `copied`: the copy has run, so every destination must already hold its `after`.
  *
  * New documents are looked for in `CHAT_GROUPS` only (see `inventory.ts` for
  * what that gives up), under every chat the inventory saw anything of, including
  * a missing one that still holds messages.
  */
-export async function preflightPlan(
+async function survey(
   store: MigrationStore,
   plan: WhatsappMigrationPlan,
-): Promise<void> {
-  const writes = new Map(plan.writes.map((w) => [w.path, w]));
+  prepared: readonly Prepared[],
+  copied: boolean,
+): Promise<Survey> {
+  const afterOf = new Map(plan.writes.map((w, i) => [w.path, prepared[i]!.fingerprint]));
   const deleted = new Set(plan.deletes);
-  const sourcesNow = await readAligned(
-    store,
-    plan.sources.map((s) => s.path),
-  );
-  plan.sources.forEach((source, i) => {
-    const current = sourcesNow[i] ?? null;
-    if (!current && deleted.has(source.path)) return; // interrupted finalization
-    if (
-      current &&
-      (matches(current.data, source.fingerprint) ||
-        (writes.has(source.path) && same(current.data, writes.get(source.path)!.after)))
-    )
-      return;
-    throw new WhatsappMigrationError(`Documento mudou desde o inventário: ${source.path}`);
-  });
-  const writesNow = await readAligned(
-    store,
-    plan.writes.map((w) => w.path),
-  );
-  plan.writes.forEach((write, i) => {
-    const current = writesNow[i] ?? null;
-    if (!current && write.before === null) return;
-    if (
-      current &&
-      (same(current.data, write.after) ||
-        (write.before !== null && matches(current.data, write.before)))
-    )
-      return;
-    throw new WhatsappMigrationError(`Destino mudou desde o inventário: ${write.path}`);
-  });
-  // Detect additions after the scan, not just changes to documents already known.
   const known = new Set([...plan.sources.map((d) => d.path), ...plan.writes.map((d) => d.path)]);
   const chats = new Set<string>();
   for (const { path } of plan.sources)
     if (path.startsWith('chat/')) chats.add(path.split('/').slice(0, 2).join('/'));
-  const unknown = await store.unknownMembers([...chats], known);
+  const paths = [...known];
+  const [read, unknown] = await Promise.all([
+    readAligned(store, paths),
+    // Detect additions after the scan, not just changes to documents already known.
+    store.unknownMembers([...chats], known),
+  ]);
+  const now: Survey = new Map(paths.map((path, i) => [path, read[i] ?? null]));
+  for (const { path, fingerprint } of plan.sources) {
+    const current = now.get(path);
+    if (!current && deleted.has(path)) continue; // interrupted finalization
+    if (
+      current &&
+      (current.fingerprint === fingerprint || current.fingerprint === afterOf.get(path))
+    )
+      continue;
+    throw new WhatsappMigrationError(`Documento mudou desde o inventário: ${path}`);
+  }
+  for (const { path, before } of plan.writes) {
+    const current = now.get(path);
+    if (current && current.fingerprint === afterOf.get(path)) continue;
+    if (copied) throw new WhatsappMigrationError(`Destino não verificado: ${path}`);
+    if (current ? current.fingerprint === before : before === null) continue;
+    throw new WhatsappMigrationError(`Destino mudou desde o inventário: ${path}`);
+  }
   if (unknown.length)
     throw new WhatsappMigrationError(`Novo documento fora do inventário: ${unknown[0]}`);
+  return now;
+}
+
+async function verifyDeleted(store: MigrationStore, plan: WhatsappMigrationPlan): Promise<void> {
+  const origins = await readAligned(store, plan.deletes);
+  plan.deletes.forEach((path, i) => {
+    if (origins[i]) throw new WhatsappMigrationError(`Origem ainda existe: ${path}`);
+  });
 }
 
 export async function verifyPlan(
@@ -162,24 +197,90 @@ export async function verifyPlan(
   finalized = false,
 ): Promise<void> {
   validatePlan(plan, plan.projectId);
+  const prepared = prepare(plan);
   const targets = await readAligned(
     store,
     plan.writes.map((w) => w.path),
   );
   plan.writes.forEach((write, i) => {
-    const current = targets[i] ?? null;
-    if (!current || !same(current.data, write.after))
+    if (targets[i]?.fingerprint !== prepared[i]!.fingerprint)
       throw new WhatsappMigrationError(`Destino não verificado: ${write.path}`);
   });
-  if (finalized) {
-    const origins = await readAligned(store, plan.deletes);
-    plan.deletes.forEach((path, i) => {
-      if (origins[i]) throw new WhatsappMigrationError(`Origem ainda existe: ${path}`);
-    });
-  }
+  if (finalized) await verifyDeleted(store, plan);
 }
 
-type WriteAction = 'already-applied' | 'create' | 'replace';
+interface Pending {
+  operation: WriteOperation;
+  /** Fingerprint the path must hold afterwards; null = it must be gone. */
+  after: string | null;
+  size: number;
+}
+
+/**
+ * Commit everything, in batches, and log each batch as soon as it lands. After
+ * the first failure no batch starts and the ones in flight settle.
+ *
+ * A commit whose answer was lost may still have landed (the SDK's own retry then
+ * reports ALREADY_EXISTS or FAILED_PRECONDITION). A batch is atomic, so reading
+ * it back settles it. If that read fails too, its paths are logged as
+ * `unconfirmed`, and the original error is the one rethrown either way.
+ */
+async function commitAll(
+  store: MigrationStore,
+  pending: readonly Pending[],
+  name: string,
+  options: ExecuteOptions,
+): Promise<void> {
+  if (!pending.length) return;
+  const batches = espalhar(
+    emLotes(
+      pending,
+      (p) => p.size,
+      options.batch === undefined ? undefined : { operacoes: options.batch, tamanho: Infinity },
+    ),
+  );
+  // A worker may be waiting for its paced slot when another batch fails.
+  let stopped = false;
+  const landed = async (batch: readonly Pending[]): Promise<boolean> => {
+    const now = await readAligned(
+      store,
+      batch.map((p) => p.operation.path),
+    );
+    return batch.every((p, i) => (now[i]?.fingerprint ?? null) === p.after);
+  };
+  const { primeiraFalha } = await (options.progress ?? SILENT).phase(
+    name,
+    pending.length,
+    (advance) =>
+      emPiscinaOrdenada(batches, options.concurrency ?? COMMITS_EM_VOO, async (batch) => {
+        await options.pace?.(batch.length);
+        if (stopped) return;
+        await store
+          .commit(batch.map((p) => p.operation))
+          .then(undefined, async (reason: unknown) => {
+            const outcome = await landed(batch).then(
+              (yes) => (yes ? 'landed' : 'refused'),
+              () => 'unconfirmed',
+            );
+            if (outcome === 'landed') return;
+            if (outcome === 'unconfirmed')
+              for (const { operation } of batch)
+                options.log({ kind: 'unconfirmed', path: operation.path });
+            stopped = true;
+            throw reason;
+          });
+        for (const { operation, after } of batch)
+          options.log(
+            after === null
+              ? { kind: 'delete', path: operation.path }
+              : { kind: 'write', path: operation.path, fingerprint: after },
+          );
+        options.flush?.();
+        advance(batch.length);
+      }),
+  );
+  if (primeiraFalha !== undefined) throw primeiraFalha.reason;
+}
 
 /** Copy, verify, then optionally remove old paths. Resume uses before/after hashes. */
 export async function executePlan(
@@ -188,90 +289,53 @@ export async function executePlan(
   options: ExecuteOptions,
 ): Promise<{ writes: number; deletes: number }> {
   validatePlan(plan, plan.projectId, !options.apply);
-  await preflightPlan(store, plan);
-  const limit = options.concurrency ?? WRITE_CONCURRENCY;
-  const progress = options.progress ?? SILENT;
-  const currents = await readAligned(
-    store,
-    plan.writes.map((w) => w.path),
-  );
-  // Every write is decided before the first one lands: a conflict anywhere
-  // stops the pass with nothing written by it (the old serial loop wrote every
-  // write before the conflicting one first).
-  const actions: WriteAction[] = plan.writes.map((write, i) => {
-    const current = currents[i] ?? null;
-    if (current && same(current.data, write.after)) return 'already-applied';
-    if (
-      current
-        ? write.before === null || !matches(current.data, write.before)
-        : write.before !== null
-    ) {
-      throw new WhatsappMigrationError(`Conflito durante aplicação: ${write.path}`);
-    }
-    return current ? 'replace' : 'create';
-  });
-  const alreadyApplied = (path: string, after: Raw): void =>
-    options.log({ kind: 'already-applied', path, fingerprint: fingerprint(after) });
-  if (!options.apply) {
-    let planned = 0;
-    plan.writes.forEach((write, i) => {
-      if (actions[i] === 'already-applied') return alreadyApplied(write.path, write.after);
-      options.log({ kind: 'would-write', path: write.path, fingerprint: fingerprint(write.after) });
-      planned += 1;
+  const prepared = prepare(plan);
+  // Every write is decided by this one read, before the first one lands.
+  let now = await survey(store, plan, prepared, false);
+  const writes: Pending[] = [];
+  plan.writes.forEach(({ path, after: data }, i) => {
+    const current = now.get(path);
+    const { fingerprint: after, size } = prepared[i]!;
+    if (current?.fingerprint === after)
+      return options.log({ kind: 'already-applied', path, fingerprint: after });
+    if (!options.apply) options.log({ kind: 'would-write', path, fingerprint: after });
+    writes.push({
+      after,
+      size,
+      operation: current
+        ? { kind: 'replace', path, data, version: current.version, fields: current.fields }
+        : { kind: 'create', path, data },
     });
-    for (const path of plan.deletes) options.log({ kind: 'would-delete-after-verification', path });
-    return { writes: planned, deletes: 0 };
-  }
-  // Rule 7 tier 1 per document, unchanged: distinct paths (validatePlan),
-  // create's must-not-exist and replace/remove's native lastUpdateTime. The
-  // concurrency only spans different documents.
-  const written = await progress.phase('escritas', plan.writes.length, (advance) =>
-    emPiscinaOrdenada(plan.writes, limit, async (write, i) => {
-      const action = actions[i];
-      if (action === 'replace') await store.replace(write.path, write.after, currents[i]!.version);
-      else if (action === 'create') await store.create(write.path, write.after);
-      advance(1);
-    }),
-  );
-  let writes = 0;
-  // Logged in plan order after the pool settled: exactly what landed.
-  plan.writes.forEach((write, i) => {
-    if (actions[i] === 'already-applied') return alreadyApplied(write.path, write.after);
-    if (written.resultados[i]?.status !== 'fulfilled') return;
-    options.log({ kind: 'write', path: write.path, fingerprint: fingerprint(write.after) });
-    writes += 1;
   });
-  if (written.primeiraFalha !== undefined) throw written.primeiraFalha.reason;
-  await verifyPlan(store, plan);
-  let deletes = 0;
-  if (options.finalize) {
-    await preflightPlan(store, plan);
-    const sources = new Map(plan.sources.map((s) => [s.path, s.fingerprint]));
-    for (const level of deleteLevels(plan.deletes)) {
-      const now = await readAligned(store, level);
-      // The whole level is checked before any of it is removed.
-      level.forEach((path, i) => {
-        const current = now[i];
-        if (current && !matches(current.data, sources.get(path)!))
-          throw new WhatsappMigrationError(`Origem mudou antes da exclusão: ${path}`);
-      });
-      const removed = await progress.phase('exclusões', level.length, (advance) =>
-        emPiscinaOrdenada(level, limit, async (path, i) => {
-          const current = now[i];
-          if (current) await store.remove(path, current.version);
-          advance(1);
-          return current != null;
-        }),
-      );
-      level.forEach((path, i) => {
-        const result = removed.resultados[i];
-        if (result?.status !== 'fulfilled' || !result.value) return;
-        options.log({ kind: 'delete', path });
-        deletes += 1;
-      });
-      if (removed.primeiraFalha !== undefined) throw removed.primeiraFalha.reason;
-    }
-    await verifyPlan(store, plan, true);
+  if (!options.apply) {
+    for (const path of plan.deletes) options.log({ kind: 'would-delete-after-verification', path });
+    return { writes: writes.length, deletes: 0 };
   }
-  return { writes, deletes };
+  // Rule 7 tier 1 per document: distinct paths (validatePlan) and a native
+  // precondition on each. The concurrency only spans different documents.
+  await commitAll(store, writes, 'escritas', options);
+  // With nothing written, the read above already proved every destination.
+  if (writes.length && !options.finalize) await verifyPlan(store, plan);
+  if (!options.finalize) return { writes: writes.length, deletes: 0 };
+  if (writes.length) now = await survey(store, plan, prepared, true);
+  let deletes = 0;
+  for (const level of deleteLevels(plan.deletes)) {
+    // `survey` matched each origin to its inventoried fingerprint; the version
+    // it read is the precondition, so a later edit fails the delete.
+    const removals = level.flatMap((path): Pending[] => {
+      const current = now.get(path);
+      if (!current) return [];
+      return [
+        {
+          after: null,
+          size: path.length,
+          operation: { kind: 'remove', path, version: current.version },
+        },
+      ];
+    });
+    await commitAll(store, removals, 'exclusões', options);
+    deletes += removals.length;
+  }
+  if (deletes) await verifyDeleted(store, plan);
+  return { writes: writes.length, deletes };
 }

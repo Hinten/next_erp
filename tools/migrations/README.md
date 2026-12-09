@@ -207,7 +207,9 @@ plus a round trip.
   write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
   write per-unit transactions or atomic batches, not one guarded
   update per document; `claims-remint` writes Auth claims, not Firestore;
-  `whatsapp-contato-cliente` has its own walk (`walk.ts`).
+  `whatsapp-contato-cliente` has its own walk (`walk.ts`) and commits atomic
+  100-op batches with a native precondition on every operation, paced by a ramp
+  (`lotes.ts`, `--ritmo`).
 
 Concurrency tests park every fake RPC on `src/agendaVirtual.ts` and release
 them one at a time when the program is idle — never staggered `setTimeout`s,

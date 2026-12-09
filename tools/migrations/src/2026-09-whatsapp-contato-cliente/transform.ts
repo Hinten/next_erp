@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { normalizeTelefoneInternacional } from '@delfrance/core/phone';
-import { coerceToMillis } from '@delfrance/core/datetime';
 import {
   ORIGEM_CONVERSA,
   ESTADO_ENVIO,
@@ -10,9 +9,21 @@ import {
   clienteSchema,
   parseRef,
 } from '@delfrance/schemas';
+import {
+  CONTENT_RULES,
+  DELIVERY_FIELDS,
+  latestAutoReply,
+  newestConversa,
+  pickClaimant,
+  REGRA,
+  resolveCopies,
+  type AppliedRule,
+  type Regra,
+  type RuleOptions,
+} from './regras';
+import { equal, ms, stableJson, text, WhatsappMigrationError, type Raw } from './valores';
 
-/** All data arrives losslessly encoded by codec.ts. Unknown fields stay opaque. */
-export type Raw = Record<string, unknown>;
+export { stableJson, WhatsappMigrationError, type Raw };
 export interface SourceDocument {
   path: string;
   data: Raw;
@@ -56,8 +67,11 @@ export interface PlannedWrite {
   /** Full data: the only part of the plan that is ever written. */
   after: Raw;
 }
-/** v2: sources and `before` are fingerprints, and the manifest is JSONL (#36). */
-export const PLAN_VERSION = 2;
+/**
+ * v2: sources and `before` are fingerprints, and the manifest is JSONL (#36).
+ * v3: the manifest names every document a standing rule decided (`rules`).
+ */
+export const PLAN_VERSION = 3;
 export interface WhatsappMigrationPlan {
   version: typeof PLAN_VERSION;
   projectId: string;
@@ -67,29 +81,8 @@ export interface WhatsappMigrationPlan {
   conflicts: MigrationConflict[];
   pending: MigrationConflict[];
   paths: Record<string, string>;
-}
-
-export class WhatsappMigrationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'WhatsappMigrationError';
-  }
-}
-
-/** Strict structural equality: '01' != '1', null != absent, arrays keep order. */
-export function stableJson(value: unknown): string {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableJson((value as Raw)[key])}`)
-      .join(',')}}`;
-  }
-  throw new WhatsappMigrationError('Valor não codificado no manifesto.');
+  /** What the standing rules decided, one record per document touched. */
+  rules: AppliedRule[];
 }
 
 export function hash(value: string): string {
@@ -144,9 +137,6 @@ export const phoneIdentityId = (integracaoId: string, telefone: string): string 
 export const providerMessageId = (integracaoId: string, mid: string): string =>
   hash(`documents/integracao/${integracaoId}-${mid}`);
 
-const text = (value: unknown): string | null =>
-  typeof value === 'string' && value !== '' ? value : null;
-const ms = (value: unknown): number | null => coerceToMillis(value);
 /**
  * `Math.max(...xs)` spreads one call argument per element and throws RangeError
  * past ~120k on Node 22; a fold has no such ceiling. NaN still propagates, as
@@ -221,18 +211,14 @@ const IDENTITY_FIELDS = new Set([
   ...OPERATOR_FIELDS,
 ]);
 
-function equal(a: unknown, b: unknown): boolean {
-  return a === undefined || b === undefined ? a === b : stableJson(a) === stableJson(b);
-}
-
 /** No broad normalisation: exact whole-path strings and native DocumentReferences only. */
 export function rewriteReferences(
   value: unknown,
   paths: Readonly<Record<string, string>>,
 ): unknown {
   if (typeof value === 'string') {
-    const prefix = value.startsWith('documents/') ? 'documents/' : '';
-    const raw = prefix ? value.slice(prefix.length) : value;
+    const raw = refPath(value);
+    const prefix = raw === value ? '' : 'documents/';
     return paths[raw] ? `${prefix}${paths[raw]}` : value;
   }
   if (Array.isArray(value)) return value.map((v) => rewriteReferences(v, paths));
@@ -246,10 +232,9 @@ export function rewriteReferences(
 
 /** Same wamid can merge delivery metadata, never differing message content. */
 function mergeMessage(a: Raw, b: Raw, path: string, conflicts: MigrationConflict[]): Raw {
-  const mutable = new Set(['estadoEnvio', 'lastExternalUpdateDateTime', 'visualizado', 'errors']);
   const out = { ...a };
   for (const [key, value] of Object.entries(b)) {
-    if (mutable.has(key)) continue;
+    if (DELIVERY_FIELDS.has(key)) continue;
     if (out[key] === undefined) out[key] = value;
     else if (!equal(out[key], value))
       conflicts.push({ path, reason: `Mesmo mid, conteúdo divergente: ${key}` });
@@ -276,6 +261,76 @@ function mergeMessage(a: Raw, b: Raw, path: string, conflicts: MigrationConflict
   return out;
 }
 
+/** The string itself as a document path: `documents/` stripped, nothing else. */
+const refPath = (value: string): string =>
+  value.startsWith('documents/') ? value.slice('documents/'.length) : value;
+
+/** Does any string in `value` name exactly one of `paths`? */
+function references(value: unknown, paths: ReadonlySet<string>): boolean {
+  if (typeof value === 'string') return paths.has(refPath(value));
+  if (value === null || typeof value !== 'object') return false;
+  return Object.values(value).some((v) => references(v, paths));
+}
+
+/**
+ * Conversas with no cliente: deleted with their `mensagem` and `resumo` when the
+ * operator stated a maximum and the count is within it, `pending` otherwise.
+ * Anything else below them, or a reference to them, blocks the plan.
+ */
+function retireWithoutCliente(
+  semCliente: readonly SourceDocument[],
+  documents: readonly SourceDocument[],
+  descendantsOf: (chat: SourceDocument) => SourceDocument[],
+  max: number | undefined,
+  plan: Pick<WhatsappMigrationPlan, 'conflicts' | 'pending'>,
+  del: Set<string>,
+  apply: (rule: Regra, path: string, detail: string) => void,
+): void {
+  if (!semCliente.length) return;
+  if (max === undefined || semCliente.length > max) {
+    for (const { path } of semCliente)
+      plan.pending.push({
+        path,
+        reason: 'Sem vínculo comprovado; selecionar cliente ou novo cliente explicitamente',
+      });
+    if (max !== undefined)
+      plan.conflicts.push({
+        path: 'chat',
+        reason: `${semCliente.length} conversas sem cliente, acima do máximo informado (${max}); conferir a importação de clientes`,
+      });
+    return;
+  }
+  const gone = new Set<string>();
+  for (const chat of semCliente) {
+    gone.add(chat.path);
+    apply(REGRA.semCliente, chat.path, chat.path);
+    for (const { path } of descendantsOf(chat)) {
+      const [, , collection, , deeper] = path.split('/');
+      const rule =
+        deeper !== undefined
+          ? null
+          : collection === 'mensagem'
+            ? REGRA.semClienteMensagem
+            : collection === 'resumo'
+              ? REGRA.semClienteResumo
+              : null;
+      if (rule === null) {
+        plan.conflicts.push({ path, reason: 'Subcoleção desconhecida sob conversa sem cliente' });
+        continue;
+      }
+      gone.add(path);
+      apply(rule, path, chat.path);
+    }
+  }
+  for (const doc of documents)
+    if (!gone.has(doc.path) && references(doc.data, gone))
+      plan.conflicts.push({
+        path: doc.path,
+        reason: 'Documento referencia uma conversa sem cliente que seria excluída',
+      });
+  for (const path of gone) del.add(path);
+}
+
 interface Group {
   integracaoId: string;
   clienteId: string;
@@ -286,11 +341,13 @@ interface Group {
  * The only automatic cliente associations use persisted explicit refs or a unique
  * legacy userCliente link. Phone-only candidates are reported for human linkage.
  * A reviewed decision is the sole way to mint a cliente during this migration.
+ * Where the decisions are silent, the standing rules of `regras.ts` answer.
  */
 export function planWhatsappMigration(
   projectId: string,
   documents: readonly SourceDocument[],
   decisions: MigrationDecisions = {},
+  options: RuleOptions = {},
 ): WhatsappMigrationPlan {
   const existing = new Map(documents.map((d) => [d.path, d.data]));
   const targets = new Map<string, Raw>();
@@ -299,6 +356,11 @@ export function planWhatsappMigration(
   const paths: Record<string, string> = {};
   const groups = new Map<string, Group>();
   const del = new Set<string>();
+  let rules: AppliedRule[] = [];
+  const applyRule = (rule: Regra, path: string, detail: string): void => {
+    rules.push({ rule, path, detail });
+  };
+  const semCliente: SourceDocument[] = [];
   const clientes = documents.filter((d) => /^clientes\/[^/]+$/.test(d.path));
   const chats = documents.filter(
     (d) => /^chat\/[^/]+$/.test(d.path) && d.data.origem === ORIGEM_CONVERSA.whatsapp,
@@ -314,6 +376,8 @@ export function planWhatsappMigration(
     if (bucket) bucket.push(index);
     else descendantsByChat.set(chatId, [index]);
   });
+  const descendantsOf = (chat: SourceDocument): SourceDocument[] =>
+    (descendantsByChat.get(chat.path.split('/')[1]!) ?? []).map((index) => documents[index]!);
   let claimsByUsuario: Map<string, SourceDocument[]> | null = null;
   const claimantsOf = (usuarioId: string): SourceDocument[] => {
     if (!claimsByUsuario) {
@@ -387,17 +451,13 @@ export function planWhatsappMigration(
     if (clienteId == null) {
       const usuarioId = refId(conversa.data.usarioOuterRef, ['usuarios', 'user']);
       const claims = usuarioId == null ? [] : claimantsOf(usuarioId);
-      if (claims.length === 1) clienteId = claims[0]!.path.split('/')[1]!;
-      else {
-        pending.push({
-          path: conversa.path,
-          reason:
-            claims.length > 1
-              ? `Vínculo legado ambíguo: ${claims.map((c) => c.path).join(', ')}`
-              : 'Sem vínculo comprovado; selecionar cliente ou novo cliente explicitamente',
-        });
+      if (!claims.length) {
+        semCliente.push(conversa);
         continue;
       }
+      const chosen = pickClaimant(claims);
+      clienteId = chosen.path.split('/')[1]!;
+      if (claims.length > 1) applyRule(REGRA.clienteAmbiguo, conversa.path, chosen.path);
     }
     if (!existing.has(`clientes/${clienteId}`) && !targets.has(`clientes/${clienteId}`)) {
       conflicts.push({ path: conversa.path, reason: `Cliente inexistente: ${clienteId}` });
@@ -409,6 +469,16 @@ export function planWhatsappMigration(
     groups.set(key, group);
   }
 
+  retireWithoutCliente(
+    semCliente,
+    documents,
+    descendantsOf,
+    options.maxSemCliente,
+    { conflicts, pending },
+    del,
+    applyRule,
+  );
+
   for (const [key, group] of groups) {
     const clientePath = `clientes/${group.clienteId}`;
     targets.set(clientePath, {
@@ -419,15 +489,17 @@ export function planWhatsappMigration(
     const canonical = group.conversas[0]!;
     const canonicalId = canonical.path.split('/')[1]!;
     const stateSourceId = decisions.estado?.[canonicalId];
+    const statesDiverge = group.conversas.some((c) =>
+      OPERATOR_FIELDS.some((f) => !equal(c.data[f], canonical.data[f])),
+    );
+    const newestState = !stateSourceId && statesDiverge ? newestConversa(group.conversas) : null;
     const stateSource =
-      group.conversas.find((c) => c.path === `chat/${stateSourceId}`) ?? canonical;
+      newestState ?? group.conversas.find((c) => c.path === `chat/${stateSourceId}`) ?? canonical;
     if (stateSourceId && stateSource.path !== `chat/${stateSourceId}`) {
       conflicts.push({ path: canonical.path, reason: 'Origem do estado não pertence ao grupo' });
     }
-    if (
-      !stateSourceId &&
-      group.conversas.some((c) => OPERATOR_FIELDS.some((f) => !equal(c.data[f], canonical.data[f])))
-    ) {
+    if (newestState) applyRule(REGRA.estado, canonical.path, newestState.path);
+    else if (!stateSourceId && statesDiverge) {
       conflicts.push({
         path: canonical.path,
         reason: 'Estados operacionais divergentes; selecionar estado[canonicalId]',
@@ -453,15 +525,23 @@ export function planWhatsappMigration(
         reason: 'Destino telefônico inválido; não adivinhar BSUID a partir de sender_id',
       });
     const root = { ...canonical.data };
+    const autoReply = latestAutoReply(group.conversas);
+    let autoReplyDiverges = false;
     for (const c of group.conversas) {
       paths[c.path] = canonical.path;
       if (c.path !== canonical.path) del.add(c.path);
       for (const [field, value] of Object.entries(c.data)) {
         if (IDENTITY_FIELDS.has(field)) continue;
         if (root[field] === undefined) root[field] = value;
-        else if (!equal(root[field], value))
-          conflicts.push({ path: canonical.path, reason: `Campo não combinável: ${field}` });
+        else if (equal(root[field], value)) continue;
+        else if (field === 'recebido_fora_atendimento' && autoReply !== undefined)
+          autoReplyDiverges = true;
+        else conflicts.push({ path: canonical.path, reason: `Campo não combinável: ${field}` });
       }
+    }
+    if (autoReplyDiverges) {
+      root.recebido_fora_atendimento = autoReply;
+      applyRule(REGRA.foraAtendimento, canonical.path, canonical.path);
     }
     for (const f of OPERATOR_FIELDS) {
       if (stateSource.data[f] !== undefined) root[f] = stateSource.data[f];
@@ -493,6 +573,7 @@ export function planWhatsappMigration(
     const messages = groupDocuments.filter((d) => /^chat\/[^/]+\/mensagem\/[^/]+$/.test(d.path));
     const messageSet = new Set(messages);
     const used = new Map<string, SourceDocument>();
+    const copiesByTarget = new Map<string, SourceDocument[]>();
     for (const message of messages.sort((a, b) => a.path.localeCompare(b.path, 'en'))) {
       const mid = text(message.data.mid);
       const oldId = message.path.split('/')[3]!;
@@ -534,29 +615,43 @@ export function planWhatsappMigration(
       } else {
         data.whatsappIdentidadeId = null;
       }
-      // Historical pending sends must be deliberately resolved before consumers resume.
+      // A historical pending send must never go out when the consumers resume.
       if (
         !mid &&
         (data.estadoEnvio === ESTADO_ENVIO.salva || data.estadoEnvio === ESTADO_ENVIO.enviando) &&
         data.tipo !== 'e' &&
         data.tipo !== '!'
       ) {
-        conflicts.push({
-          path: destination,
-          reason: 'Envio pendente sem mid; reconciliar antes da migração',
-        });
+        // `erro` is terminal: `sendOutbound` and the stale sweep only ever claim
+        // `salva`/`enviando`, and a status callback needs a `mid`.
+        data.estadoEnvio = ESTADO_ENVIO.erro;
+        data.error = text(data.error) ?? 'Mensagem antiga que nunca foi enviada (migração).';
+        applyRule(REGRA.envioPendente, destination, message.path);
       }
-      const accumulated = targets.get(destination);
-      targets.set(
-        destination,
-        accumulated && mid ? mergeMessage(accumulated, data, destination, conflicts) : data,
-      );
+      if (mid) {
+        const copies = copiesByTarget.get(destination);
+        if (copies) copies.push({ path: message.path, data });
+        else copiesByTarget.set(destination, [{ path: message.path, data }]);
+      } else targets.set(destination, data);
       if (mid)
         targets.set(`whatsappMensagens/${providerMessageId(group.integracaoId, mid)}`, {
           integracaoId: group.integracaoId,
           conversaId: canonicalId,
           mensagemId: newId,
         });
+    }
+    for (const [destination, copies] of copiesByTarget) {
+      const verdict = copies.length > 1 ? resolveCopies(copies) : null;
+      if (verdict?.kind === 'conflict')
+        conflicts.push({ path: destination, reason: verdict.reason });
+      if (verdict?.kind === 'resolved') applyRule(verdict.rule, destination, verdict.detail);
+      const agreed = verdict?.kind === 'resolved' ? verdict.copies : copies.map((c) => c.data);
+      targets.set(
+        destination,
+        verdict?.kind === 'conflict'
+          ? agreed[0]!
+          : agreed.reduce((a, b) => mergeMessage(a, b, destination, conflicts)),
+      );
     }
     const ids: string[] = [];
     const idMap: Raw = {};
@@ -753,6 +848,8 @@ export function planWhatsappMigration(
     targets.set(path, data);
     for (let i = conflicts.length - 1; i >= 0; i--)
       if (conflicts[i]!.path === path) conflicts.splice(i, 1);
+    // The reviewed document won: no rule decided its content.
+    rules = rules.filter((r) => r.path !== path || !CONTENT_RULES.has(r.rule));
   }
   const writes = [...targets.entries()]
     .sort(([a], [b]) => a.localeCompare(b, 'en'))
@@ -776,5 +873,6 @@ export function planWhatsappMigration(
     conflicts,
     pending,
     paths,
+    rules,
   };
 }

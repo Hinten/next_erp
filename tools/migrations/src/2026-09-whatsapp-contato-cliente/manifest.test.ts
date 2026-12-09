@@ -47,6 +47,15 @@ describe('JSONL manifest (finding #36)', () => {
     expect(back.plan).toEqual(plan);
     expect(fingerprintStreamed(back.plan)).toBe(fp);
   });
+  it('keeps what each rule decided, and refuses a rule it does not know', () => {
+    const orphan = { path: 'chat/n', data: { ...docs[2]!.data, clienteOuterRef: null } };
+    const ruled = planWhatsappMigration('p', [...docs, orphan], {}, { maxSemCliente: 1 });
+    expect(ruled.rules).toHaveLength(1);
+    const lines = [...manifestLines(ruled, 'f')];
+    expect(roundTrip(lines).plan).toEqual(ruled);
+    const foreign = JSON.stringify({ kind: 'rule', rule: 'outra', path: 'chat/n', detail: 'x' });
+    expect(() => roundTrip([...lines, foreign])).toThrow('linha');
+  });
   it('carries no inventoried document data, only its fingerprint', () => {
     const text = [...manifestLines(plan, 'f')].join('\n');
     // clientes/c is rewritten (telefoneGerenciado) so its AFTER is in the file;

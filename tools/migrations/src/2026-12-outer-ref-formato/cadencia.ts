@@ -34,15 +34,22 @@ export class Cadencia {
   private inicio: number | undefined;
   private proxima = 0;
 
-  constructor(private readonly relogio: Relogio) {}
+  /** `taxa`: writes allowed per second, `ms` after the first one. */
+  constructor(
+    private readonly relogio: Relogio,
+    private readonly taxa: (ms: number) => number = taxaEm,
+  ) {}
 
-  /** Resolves when the next write may start. Slots are handed out in call order. */
-  async vez(): Promise<void> {
+  /**
+   * Resolves when the next `escritas` writes (one, or a whole batch) may start.
+   * Slots are handed out in call order.
+   */
+  async vez(escritas = 1): Promise<void> {
     const agora = this.relogio.agora();
     this.inicio ??= agora;
     // An idle stretch earns no burst: a slot is never earlier than now.
     const quando = Math.max(agora, this.proxima);
-    this.proxima = quando + 1000 / taxaEm(quando - this.inicio);
+    this.proxima = quando + (escritas * 1000) / this.taxa(quando - this.inicio);
     if (quando > agora) await this.relogio.esperar(quando - agora);
   }
 }
