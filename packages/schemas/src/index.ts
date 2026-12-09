@@ -2192,4 +2192,39 @@ export {
   type RespostaVinculoAmazon,
   type ResultadoVinculoAmazon,
 } from './vinculoAmazon';
+
+// What an Amazon product type requires (step 10): the two read routes' strict queries and
+// answers, their own (seventh) closed code set and motivos, and the server-only stored schema
+// (`definicoesAmazon`, NOT in ALL_DOMAINS: no rules block, no client access).
+export {
+  CODIGO_ERRO_DEFINICAO_AMAZON,
+  MAX_BUSCA_TIPOS_AMAZON,
+  MIN_BUSCA_TIPOS_AMAZON,
+  MOTIVO_ERRO_DEFINICAO_AMAZON,
+  PARENTESCO_DEFINICAO_AMAZON,
+  codigoErroDefinicaoAmazonSchema,
+  consultaDefinicaoAmazonSchema,
+  consultaTiposAmazonSchema,
+  conteudoDefinicaoAmazonSchema,
+  definicaoAmazonGuardadaSchema,
+  erroDefinicaoAmazonSchema,
+  esquemaDefinicaoAmazonSchema,
+  grupoDefinicaoAmazonSchema,
+  idDefinicaoAmazon,
+  motivoErroDefinicaoAmazonSchema,
+  parentescoDefinicaoAmazonSchema,
+  respostaDefinicaoAmazonSchema,
+  respostaTiposAmazonSchema,
+  type CodigoErroDefinicaoAmazon,
+  type ConsultaDefinicaoAmazon,
+  type ConsultaTiposAmazon,
+  type ConteudoDefinicaoAmazon,
+  type DefinicaoAmazonGuardada,
+  type ErroDefinicaoAmazon,
+  type GrupoDefinicaoAmazon,
+  type MotivoErroDefinicaoAmazon,
+  type ParentescoDefinicaoAmazon,
+  type RespostaDefinicaoAmazon,
+  type RespostaTiposAmazon,
+} from './definicaoAmazon';
 export * from './tiktokCsv';

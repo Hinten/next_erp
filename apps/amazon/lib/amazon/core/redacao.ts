@@ -1417,12 +1417,12 @@ function modelo(
 export const NOTIFICACAO_ORDER_CHANGE = 'notificacao:ORDER_CHANGE';
 
 /**
- * Every operation of §4.26 and C1–C6, plus the Sellers, Tokens, Application
- * and Notifications paths and the LWA token endpoint. The PATH redactor needs
- * them all (a later write step's URL is logged by this code); body TABLES
- * exist only for the operations this integration calls: orders, the
- * notification, Delivery, Easy Ship and, since step 12a, listings and feeds.
- * A slot is `{name:kind}`.
+ * Every operation of §4.26 and C1–C6, plus the Sellers, Tokens, Application,
+ * Product Type Definitions and Notifications paths and the LWA token endpoint.
+ * The PATH redactor needs them all (a later write step's URL is logged by this
+ * code); body TABLES exist only for the operations this integration calls:
+ * orders, the notification, Delivery, Easy Ship and, since step 12a, listings
+ * and feeds. A slot is `{name:kind}`.
  */
 export const MODELOS_DE_CAMINHO_AMAZON: readonly ModeloDeCaminhoAmazon[] = [
   modelo('searchOrders', '/orders/2026-01-01/orders', 'estrutural', TABELAS_AMAZON.searchOrders),
@@ -1495,6 +1495,15 @@ export const MODELOS_DE_CAMINHO_AMAZON: readonly ModeloDeCaminhoAmazon[] = [
     '/listings/2021-08-01/items/{sellerId:sellerId}/{sku:sku}',
     'estrutural',
     TABELAS_AMAZON.getListingsItem,
+  ),
+  // Product Type Definitions (step 10). The search answers names only: no table, so a log
+  // keeps its keys. The definition answer carries the schema's PRE-SIGNED link, a bearer
+  // credential until it expires: `segredo`, so no line ever excerpts it.
+  modelo('searchDefinitionsProductTypes', '/definitions/2020-09-01/productTypes', 'estrutural'),
+  modelo(
+    'getDefinitionsProductType',
+    '/definitions/2020-09-01/productTypes/{productType:enum}',
+    'segredo',
   ),
   modelo('getMarketplaceParticipations', '/sellers/v1/marketplaceParticipations', 'estrutural'),
   modelo('getAccount', '/sellers/v1/account', 'estrutural'),

@@ -1570,6 +1570,67 @@ describe('mechanics', () => {
   });
 });
 
+describe('the Product Type Definitions paths (step 10)', () => {
+  const DEFINICAO = '/definitions/2020-09-01/productTypes/TIPO_TESTE';
+  const BUSCA_TIPOS = '/definitions/2020-09-01/productTypes';
+  /** An invented pre-signed link, in the shape Amazon's definition answer carries one. */
+  const LINK = 'https://example-bucket.s3.amazonaws.com/esquema?X-Amz-Signature=0000feed';
+  const RESPOSTA = { schema: { link: { resource: LINK, verb: 'GET' }, checksum: 'AbC+/teste==' } };
+
+  it('★ the definition path is `segredo`: its answer, link included, is never excerpted, at any status', () => {
+    expect(classificarCaminho(DEFINICAO)).toEqual({
+      politica: 'segredo',
+      modelo: 'getDefinitionsProductType',
+      tabela: null,
+    });
+    for (const status of [200, 400, 403, 404, 429, 500]) {
+      const r = log(DEFINICAO, status, JSON.stringify(RESPOSTA));
+      expect(r.trecho, String(status)).toBeNull();
+      expect(JSON.stringify(r)).not.toContain('X-Amz-Signature');
+      expect(JSON.stringify(r)).not.toContain('AbC+');
+    }
+    expect(fixture(DEFINICAO, 200, JSON.stringify(RESPOSTA))).toEqual({
+      ok: false,
+      motivo: 'segredo',
+    });
+  });
+
+  it('the search path is `estrutural` with no table: a 2xx keeps its keys, never a name', () => {
+    expect(classificarCaminho(BUSCA_TIPOS)).toEqual({
+      politica: 'estrutural',
+      modelo: 'searchDefinitionsProductTypes',
+      tabela: null,
+    });
+    const trecho = JSON.stringify(
+      logJson(BUSCA_TIPOS, 200, {
+        productTypes: [{ name: 'TIPO_TESTE', displayName: 'Rótulo inventado' }],
+      }),
+    );
+    expect(trecho).toContain('productTypes');
+    expect(trecho).not.toContain('Rótulo inventado');
+  });
+
+  it('the query keeps the marketplace and drops the seller id and the search text; the type segment is kept only when it is one', () => {
+    const r = redigirCaminhoEQuery(
+      BUSCA_TIPOS,
+      [
+        ['sellerId', 'SELLER-TESTE'],
+        ['itemName', 'texto buscado'],
+        ['keywords', 'outro texto'],
+        ['marketplaceIds', 'A2Q3Y263D00KWC'],
+      ],
+      'log',
+    );
+    expect(r.texto).not.toMatch(/SELLER-TESTE|texto buscado|outro texto/);
+    expect(r.texto).toContain('marketplaceIds=A2Q3Y263D00KWC');
+    expect(redigirCaminhoEQuery(DEFINICAO, [], 'log').caminho).toBe(DEFINICAO);
+    // NEAR-MISS: a segment that is not a product type's shape is redacted.
+    expect(
+      redigirCaminhoEQuery('/definitions/2020-09-01/productTypes/tipo-teste', [], 'log').caminho,
+    ).toBe(`/definitions/2020-09-01/productTypes/${SEGMENTO_REDIGIDO}`);
+  });
+});
+
 describe('the bulk REQUEST table (step 2b-b `.req.json`, fixture only)', () => {
   const corpo = JSON.stringify({
     marketplaceId: 'A2Q3Y263D00KWC',

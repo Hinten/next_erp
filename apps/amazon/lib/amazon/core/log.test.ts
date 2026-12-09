@@ -634,6 +634,37 @@ describe('registrarEventoAmazon', () => {
     expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
   });
 
+  it('step 10 adds `definicao`: written as given, with its `conta` and `fluxo`; its near-misses are <invalido>', () => {
+    const { logger, linhas } = loggerEspiao();
+    registrarEventoAmazon(
+      logger,
+      'definicao',
+      'INFO',
+      '[amazon] definicao baixada',
+      { acao: 'definicao', resultado: 'baixada', productType: 'TIPO_TESTE' },
+      { conta: CONTA, fluxo: 'definicao' },
+    );
+    expect(linhas).toEqual([
+      {
+        nivel: 'info',
+        mensagem: '[amazon] definicao baixada',
+        meta: {
+          acao: 'definicao',
+          resultado: 'baixada',
+          productType: 'TIPO_TESTE',
+          evento: 'definicao',
+          conta: CONTA,
+          fluxo: 'definicao',
+        },
+      },
+    ]);
+    const quase = ['definicoes', 'Definicao', 'definição', 'definition', 'definicao ', 'esquema'];
+    for (const evento of quase) {
+      registrarEventoAmazon(logger, evento as never, 'INFO', 'm', {});
+    }
+    expect(linhas.slice(1).map((l) => l.meta?.evento)).toEqual(quase.map(() => INVALIDO));
+  });
+
   it('an evento outside the closed set is <invalido> (near-misses of the step-3, step-4, step-5, step-14, step-15 and step-20 names)', () => {
     const { logger, linhas } = loggerEspiao();
     registrarEventoAmazon(logger, 'tarefas' as never, 'INFO', 'm', {});
