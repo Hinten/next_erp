@@ -549,6 +549,46 @@ export function mensagemAnuncioLi<C extends CodigoAnuncioLi>(
   return TEXTOS_ANUNCIO[codigo](params);
 }
 
+/**
+ * Whether an open `lojaIntegradaAnuncio` row is a status job's: raised by a Pausar or a Reativar
+ * (its `params.acao`) with a code that lost nothing (its `params.codigo`, never `dado-perdido`).
+ * Only such a row may a Pausar or a Reativar overwrite or close; any other, an unreadable one
+ * included, waits for an Enviar.
+ */
+export function avisoAnuncioDeStatusLi(params: unknown): boolean {
+  if (typeof params !== 'object' || params === null) return false;
+  const acao: unknown = Reflect.get(params, 'acao');
+  const codigo: unknown = Reflect.get(params, 'codigo');
+  return (
+    (acao === ACAO_ANUNCIO_LI.pausar || acao === ACAO_ANUNCIO_LI.reativar) &&
+    typeof codigo === 'string' &&
+    codigo !== CODIGO_ANUNCIO_LI.dadoPerdido
+  );
+}
+
+/** The codes whose own sentence already says how a stopped job leaves the store. */
+const DIZEM_COMO_FICOU: ReadonlySet<CodigoAnuncioLi> = new Set<CodigoAnuncioLi>([
+  CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+  CODIGO_ANUNCIO_LI.falhaInterna,
+  CODIGO_ANUNCIO_LI.valvula,
+  CODIGO_ANUNCIO_LI.conferencia,
+]);
+
+/**
+ * How a job of `acao` that ended with `codigo` is told to a person. A Pausar that did not end well
+ * always says the product may still be on sale.
+ */
+export function mensagemDoFimAnuncioLi<C extends CodigoAnuncioLi>(
+  acao: AcaoAnuncioLi,
+  codigo: C,
+  params: ParamsAnuncioLi[C],
+): string {
+  const texto = mensagemAnuncioLi(codigo, params);
+  return acao === ACAO_ANUNCIO_LI.pausar && !DIZEM_COMO_FICOU.has(codigo)
+    ? `${texto} ${COMO_FICOU.pausar.trimEnd()}`
+    : texto;
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                     Notes                                   */
 /* -------------------------------------------------------------------------- */
