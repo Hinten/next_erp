@@ -24,6 +24,7 @@ import { chaveDoAvisoAnuncioLi } from '../anuncio/avisosAnuncio';
 import {
   type DepsAnuncioLi,
   type ResultadoDespachoAnuncioLi,
+  type TabelaDePassosLi,
   despacharAnuncioLi,
 } from '../anuncio/despachoAnuncio';
 import { iniciarStatusAnuncioLi } from '../anuncio/inicioStatus';
@@ -58,6 +59,8 @@ export interface OpcoesRigStatusLi {
   readonly canario?: string;
   /** Every store call takes its whole deadline, and every wait its length, on the rig's clock. */
   readonly cronometrado?: boolean;
+  /** The dispatch's step table (default: the production one). */
+  readonly passos?: TabelaDePassosLi;
 }
 
 /** One dispatch as the queue saw it: its answer or its throw, and how long it took. */
@@ -80,13 +83,17 @@ type LinhaDeLogLi = (mensagem: string, meta?: Record<string, unknown>) => void;
  * A PUT as the store received it, with the reservation the job document held at that moment and the
  * main product's variations the store showed then without a full price above zero.
  */
-interface PutRegistrado {
+export interface PutRegistrado {
   readonly caminho: string;
   readonly corpo: DocData;
   readonly acao: unknown;
   readonly reserva: DocData | null;
   readonly despacho: string | null;
   readonly visiveisSemPreco: readonly number[];
+  /** Every fingerprint the job document held, the job's state, and the product's `ativo` before. */
+  readonly emEscrita: Record<string, DocData>;
+  readonly estado: unknown;
+  readonly ativoNaLoja: unknown;
 }
 
 export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
@@ -169,13 +176,17 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
       const doc = db.ler(caminhoDoc);
       const emEscrita = doc?.emEscrita as Record<string, DocData> | undefined;
       const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      const caminho = new URL(String(input)).pathname;
       registroDosPuts.push({
-        caminho: new URL(String(input)).pathname,
+        caminho,
         corpo: corpo as DocData,
         acao: doc?.acao,
         reserva: emEscrita?.[raiz] ?? null,
         despacho: despachoAtual,
         visiveisSemPreco: visiveisSemPreco(),
+        emEscrita: { ...emEscrita },
+        estado: doc?.estado,
+        ativoNaLoja: p.estado.produtos.get(Number(/\d+$/.exec(caminho)?.[0]))?.ativo,
       });
     }
     return p.fetch(input, init);
@@ -206,6 +217,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
       despachoAtual = `despacho-${String(++despachos)}`;
       return despachoAtual;
     },
+    ...(o.passos === undefined ? {} : { passos: o.passos }),
   });
 
   /** A click: the start core. */

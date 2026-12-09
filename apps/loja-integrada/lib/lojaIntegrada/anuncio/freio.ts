@@ -33,6 +33,8 @@ export function precoAcimaDeZeroLi(v: unknown): boolean {
 }
 
 /** The first 16 hex characters of the SHA-256 of `valor` (UTF-8). `null` stays `null`. */
+export function hashCurtoLi(valor: string): string;
+export function hashCurtoLi(valor: string | null): string | null;
 export function hashCurtoLi(valor: string | null): string | null {
   if (valor === null) return null;
   return createHash('sha256').update(valor, 'utf8').digest('hex').slice(0, 16);

@@ -418,9 +418,10 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
-  it('⚠️ not built — an Enviar under the production table ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
-    const m = montar({ doc: { acao: 'enviar' } });
-    expect(await m.rodar()).toEqual({ desfecho: 'fim', estado: E.erro, etapa: null });
+  it('⚠️ not built — an Enviar step the production table has no executor for (the photos) ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
+    const passo = { produtoId: RAIZ, etapa: P.foto, pausas: 0 };
+    const m = montar({ doc: { acao: 'enviar', seq: 1, passo } });
+    expect(await m.rodar(1)).toEqual({ desfecho: 'fim', estado: E.erro, etapa: P.foto });
     expect(m.lido()).toMatchObject({
       codigo: CODIGO_ANUNCIO_LI.falhaInterna,
       codigoDe: 'enviar',
@@ -428,7 +429,7 @@ describe('ownership and plumbing', () => {
     expect(m.logger.error).toHaveBeenCalledTimes(1);
     expect(m.logger.error).toHaveBeenCalledWith(
       '[loja-integrada/anuncio] passo-nao-construido',
-      expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 0, etapa: null }),
+      expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 1, etapa: P.foto }),
     );
     expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
     expect(m.lido().mensagem).toContain('Clique em Enviar para continuar.');

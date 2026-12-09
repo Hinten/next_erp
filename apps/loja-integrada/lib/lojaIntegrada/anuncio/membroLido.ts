@@ -1,0 +1,109 @@
+/**
+ * One member's deciding read (master plan step 11): the store detail, its identity, then the brake
+ * on the fingerprint a write of this job left on it. Shared by every step that may write a product.
+ *
+ * Identity: the store id asked, and for the main product a family (`atributo`); for a variation an
+ * option (`atributo_opcao`) under the main product's store id. The brake (`conferirFreioLi`): a field
+ * the read does not say ⇒ look again; a first strike ⇒ look again with the strike counted; a second
+ * strike comes back as `perdido` for the caller to end the job with.
+ */
+import {
+  type CampoProdutoLi,
+  RECURSO_URI_LI,
+  TIPO_PRODUTO_LI,
+  idDoRecursoLi,
+} from '@delfrance/schemas';
+
+import {
+  type BaseProdutoAnuncioLi,
+  type LeituraDoDetalheLi,
+  lerBaseAnuncioLi,
+} from '../core/escrita';
+import type { AlvoLi } from '../core/valvulas';
+import type { DesfechoDoPassoLi, EntradaComMotorLi, MotorAbertoLi } from './despachoAnuncio';
+import type { FatoAnuncioLi } from './estadoAnuncio';
+import { type EmEscritaAnuncioLi, conferirFreioLi } from './freio';
+
+/** A member as a step read it, past identity and the brake. */
+export interface MembroLidoLi<L extends LeituraDoDetalheLi> {
+  readonly kind: 'lido';
+  readonly aberto: MotorAbertoLi;
+  readonly base: BaseProdutoAnuncioLi<L>;
+  readonly alvo: AlvoLi;
+  readonly idLi: number;
+  /** The brake's facts for an outcome that sends nothing (a PUT's reservation replaces them). */
+  readonly f0: readonly FatoAnuncioLi[];
+  /** Fields a write of this job sent that the store holds with a third, non-empty value. */
+  readonly naoGuardou: readonly CampoProdutoLi[];
+}
+
+export type LeituraDoMembroLi<L extends LeituraDoDetalheLi> =
+  | MembroLidoLi<L>
+  | { readonly kind: 'ausente'; readonly fatos: readonly FatoAnuncioLi[] }
+  /** Not this store product, or not in this role. */
+  | { readonly kind: 'identidade' }
+  /** The second strike: a field this job wrote was lost. */
+  | {
+      readonly kind: 'perdido';
+      readonly campo: CampoProdutoLi;
+      readonly fatos: readonly FatoAnuncioLi[];
+    }
+  | { readonly kind: 'desfecho'; readonly desfecho: DesfechoDoPassoLi };
+
+export interface MembroALerLi {
+  readonly produtoId: string;
+  readonly idLi: number;
+  /** The main product's store id for a variation; `null` for the main product. */
+  readonly paiIdLi: number | null;
+}
+
+/** The fingerprint a write of this job left on `produtoId`, if any. */
+export function entradaDoMembroLi(
+  e: EntradaComMotorLi,
+  produtoId: string,
+): EmEscritaAnuncioLi | undefined {
+  const { emEscrita } = e.doc;
+  return Object.hasOwn(emEscrita, produtoId) ? emEscrita[produtoId] : undefined;
+}
+
+const olhar = (fatos: readonly FatoAnuncioLi[] = []): DesfechoDoPassoLi => ({
+  kind: 'pausa',
+  fatos,
+  notas: [],
+  olhada: true,
+});
+
+/** The member's deciding GET, then identity, then the brake (module header). */
+export async function lerMembroLi<L extends LeituraDoDetalheLi>(
+  e: EntradaComMotorLi,
+  membro: MembroALerLi,
+  leitura: L,
+): Promise<LeituraDoMembroLi<L>> {
+  const { produtoId, idLi, paiIdLi } = membro;
+  const alvo: AlvoLi = { contaId: e.doc.contaId, recurso: idLi };
+  const entrada = entradaDoMembroLi(e, produtoId);
+  const tirarEntrada: FatoAnuncioLi[] =
+    entrada === undefined ? [] : [{ mapa: 'emEscrita', produtoId, tirar: entrada }];
+  const aberto = await e.abrirMotor();
+  const base = await lerBaseAnuncioLi(aberto.motor, alvo, leitura);
+  if (base.kind === 'ausente') return { kind: 'ausente', fatos: tirarEntrada };
+  const d = base.detalhe;
+  const papel =
+    paiIdLi === null
+      ? d.tipo === TIPO_PRODUTO_LI.atributo
+      : d.tipo === TIPO_PRODUTO_LI.atributoOpcao &&
+        idDoRecursoLi(d.pai, RECURSO_URI_LI.produto) === paiIdLi;
+  if (d.id !== idLi || !papel) return { kind: 'identidade' };
+
+  const freio = conferirFreioLi(entrada, d, idLi);
+  if (freio.kind === 'olhar-de-novo') return { kind: 'desfecho', desfecho: olhar() };
+  if (freio.kind === 'mudou' && entrada !== undefined) {
+    if (freio.vezes === 0) {
+      const por = { ...entrada, vezes: 1 };
+      return { kind: 'desfecho', desfecho: olhar([{ mapa: 'emEscrita', produtoId, por }]) };
+    }
+    return { kind: 'perdido', campo: freio.campo, fatos: tirarEntrada };
+  }
+  const naoGuardou = freio.kind === 'nao-guardou' ? freio.campos : [];
+  return { kind: 'lido', aberto, base, alvo, idLi, f0: tirarEntrada, naoGuardou };
+}

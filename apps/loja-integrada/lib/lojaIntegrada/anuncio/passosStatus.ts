@@ -43,7 +43,6 @@ import {
   MAX_IDS_SET_PRECO_LI,
   type ParamsNotaAnuncioLi,
   RECURSO_URI_LI,
-  TIPO_PRODUTO_LI,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
   preflightStatusLi,
@@ -52,7 +51,6 @@ import {
 } from '@delfrance/schemas';
 
 import {
-  type BaseProdutoAnuncioLi,
   type LeituraDoDetalheLi,
   escreverCorpoProdutoLi,
   lerBaseAnuncioLi,
@@ -67,7 +65,6 @@ import type {
   DesfechoDoPassoLi,
   EntradaComMotorLi,
   EntradaDoPassoLi,
-  MotorAbertoLi,
 } from './despachoAnuncio';
 import { ecoDoPaiLi } from './ecoAnuncio';
 import { lerContaDoPreflightLi, lerProdutoBrutoLi, membroDoStatusLi } from './entradaStatus';
@@ -84,12 +81,8 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import {
-  type EmEscritaAnuncioLi,
-  conferirFreioLi,
-  impressaoDoStatusLi,
-  precoAcimaDeZeroLi,
-} from './freio';
+import { conferirFreioLi, impressaoDoStatusLi, precoAcimaDeZeroLi } from './freio';
+import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi } from './membroLido';
 
 /**
  * The slowest one step of either action, every store call at its whole deadline: the deciding GET
@@ -163,12 +156,6 @@ function idLiDaRaizNaLoja(e: EntradaDoPassoLi): number {
   return idLi;
 }
 
-/** The fingerprint a dead write left on the root, if any. */
-function entradaDaRaiz(e: EntradaDoPassoLi): EmEscritaAnuncioLi | undefined {
-  const { emEscrita, produtoId } = e.doc;
-  return Object.hasOwn(emEscrita, produtoId) ? emEscrita[produtoId] : undefined;
-}
-
 /** The seq-0 check of either action: the status pre-flight over the ERP as it is now. */
 function conferirNoInicioStatus(acao: AcaoDeStatusLi): AcaoConstruidaLi['conferirNoInicio'] {
   return async (e) => {
@@ -218,21 +205,10 @@ function rotuloDoFilhoNaLojaLi(d: ProdutoCompletoDetalheLi, id: number): string 
   return typeof d.sku === 'string' && d.sku.trim() !== '' ? d.sku : String(id);
 }
 
-/** The main product as a step read it, past identity and the brake. */
-interface PaiLidoLi<L extends LeituraDoDetalheLi> {
-  readonly kind: 'lido';
-  readonly aberto: MotorAbertoLi;
-  readonly base: BaseProdutoAnuncioLi<L>;
-  readonly alvo: AlvoLi;
-  readonly idLi: number;
-  /** The brake's facts for an outcome that sends nothing (a PUT's reservation replaces them). */
-  readonly f0: readonly FatoAnuncioLi[];
-}
-
-type LeituraDoPaiLi<L extends LeituraDoDetalheLi> =
-  | PaiLidoLi<L>
-  | { readonly kind: 'ausente'; readonly fatos: readonly FatoAnuncioLi[] }
-  | { readonly kind: 'desfecho'; readonly desfecho: DesfechoDoPassoLi };
+type LeituraDoPaiLi<L extends LeituraDoDetalheLi> = Exclude<
+  LeituraDoMembroLi<L>,
+  { readonly kind: 'identidade' | 'perdido' }
+>;
 
 /** The main product's deciding GET, then identity, then the brake on the stored fingerprint. */
 async function lerPaiLi<L extends LeituraDoDetalheLi>(
@@ -240,33 +216,23 @@ async function lerPaiLi<L extends LeituraDoDetalheLi>(
   idLi: number,
   leitura: L,
 ): Promise<LeituraDoPaiLi<L>> {
-  const raiz = e.doc.produtoId;
-  const alvo: AlvoLi = { contaId: e.doc.contaId, recurso: idLi };
-  const entrada = entradaDaRaiz(e);
-  const tirarEntrada: FatoAnuncioLi[] =
-    entrada === undefined ? [] : [{ mapa: 'emEscrita', produtoId: raiz, tirar: entrada }];
-  const aberto = await e.abrirMotor();
-  const base = await lerBaseAnuncioLi(aberto.motor, alvo, leitura);
-  if (base.kind === 'ausente') return { kind: 'ausente', fatos: tirarEntrada };
-  const d = base.detalhe;
-  if (d.id !== idLi || d.tipo !== TIPO_PRODUTO_LI.atributo) {
-    const params = { rotulo: await rotuloDaRaiz(e), pai: true };
-    const desfecho = fim(erro({ codigo: CODIGO_ANUNCIO_LI.familiaDiferente, params }, []));
-    return { kind: 'desfecho', desfecho };
-  }
-
-  const freio = conferirFreioLi(entrada, d, idLi);
-  if (freio.kind === 'olhar-de-novo') return { kind: 'desfecho', desfecho: olhar() };
-  if (freio.kind === 'mudou' && entrada !== undefined) {
-    if (freio.vezes === 0) {
-      const por = { ...entrada, vezes: 1 };
-      return { kind: 'desfecho', desfecho: olhar([{ mapa: 'emEscrita', produtoId: raiz, por }]) };
+  const r = await lerMembroLi(e, { produtoId: e.doc.produtoId, idLi, paiIdLi: null }, leitura);
+  switch (r.kind) {
+    case 'identidade': {
+      const params = { rotulo: await rotuloDaRaiz(e), pai: true };
+      const desfecho = fim(erro({ codigo: CODIGO_ANUNCIO_LI.familiaDiferente, params }, []));
+      return { kind: 'desfecho', desfecho };
     }
-    const params = { rotulo: await rotuloDaRaiz(e), campo: freio.campo };
-    const desfecho = fim(erro({ codigo: CODIGO_ANUNCIO_LI.dadoPerdido, params }, tirarEntrada));
-    return { kind: 'desfecho', desfecho };
+    case 'perdido': {
+      const params = { rotulo: await rotuloDaRaiz(e), campo: r.campo };
+      const desfecho = fim(erro({ codigo: CODIGO_ANUNCIO_LI.dadoPerdido, params }, r.fatos));
+      return { kind: 'desfecho', desfecho };
+    }
+    case 'ausente':
+    case 'desfecho':
+    case 'lido':
+      return r;
   }
-  return { kind: 'lido', aberto, base, alvo, idLi, f0: tirarEntrada };
 }
 
 /** The main product's own refusals, each with its label. */
@@ -292,7 +258,7 @@ async function erroDoPai(
  */
 async function enviarAtivoLi(
   e: EntradaComMotorLi,
-  pai: PaiLidoLi<'produto-completo'>,
+  pai: MembroLidoLi<'produto-completo'>,
   ativo: boolean,
 ): Promise<DesfechoDoPassoLi> {
   const { acao, contaId, produtoId: raiz } = e.doc;
