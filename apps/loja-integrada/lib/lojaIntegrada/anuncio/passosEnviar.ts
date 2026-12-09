@@ -12,8 +12,8 @@
  * reason for another write. A variation the run created hidden is not edited here.
  *
  * A refusal of the main product ends the job; a variation's is recorded as a problem and the chain
- * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field end the job for either, and every
- * error end carries the problems already recorded.
+ * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field
+ * end the job for either, and every error end carries the problems already recorded.
  *
  * The description is the main product's only: the memory `descricaoNaLoja`, written only after a 2xx
  * of the write that carried the text, tells the store's own form of our text from a person's change
@@ -73,6 +73,14 @@ import {
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
 import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi } from './membroLido';
+
+/**
+ * The slowest one task of the listing queue: the main product's `corpo` that looks a pending
+ * category or brand up, every store call at its whole deadline — the deciding GET (two write pacer
+ * intervals and a read) and one catalogue list at its page ceiling (a read pacer interval and a read
+ * per page). That task sends nothing; a task that writes is held to `PIOR_PASSO_ANUNCIO_LI_MS`.
+ */
+export const PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS = 244_000;
 
 const fim = (f: FimAnuncioLi): DesfechoDoPassoLi => ({ kind: 'fim', fim: f });
 const olhar = (fatos: readonly FatoAnuncioLi[] = []): DesfechoDoPassoLi => ({

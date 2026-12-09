@@ -15,6 +15,8 @@ import {
   CODIGO_RECUSA_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
+  LIMITE_PAGINA_CATALOGO_LI,
+  MAX_PAGINAS_CATALOGO_LI,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
 } from '@delfrance/schemas';
@@ -44,7 +46,8 @@ import {
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
 import { mensagemDoErroLi } from './estadoAnuncio';
-import { ACAO_ENVIAR_LI } from './passosEnviar';
+import { ACAO_ENVIAR_LI, PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS } from './passosEnviar';
+import { PIOR_PASSO_ANUNCIO_LI_MS } from './passosStatus';
 
 beforeEach(() => {
   __resetAllReadCaches();
@@ -633,4 +636,48 @@ describe('Enviar — the end', () => {
     });
     expect(rig.corpoDosPuts().at(-1)).toMatchObject({ nome: 'Produto novo', ativo: false });
   });
+});
+
+describe('Enviar — the slowest task, measured', () => {
+  // Each row runs the real engine's waits on the rig's clock; CI runs it several times slower.
+  it(
+    'a category looked up on a list at its page ceiling takes exactly PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS; the write task PIOR_PASSO_ANUNCIO_LI_MS',
+    { timeout: 30_000 },
+    async () => {
+      const n = MAX_PAGINAS_CATALOGO_LI * LIMITE_PAGINA_CATALOGO_LI;
+      const categorias = Array.from({ length: n }, (_, i) => categoriaLi(i + 1));
+      const rig = ate0Fim({ cronometrado: true, loja: { categorias } });
+      await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, categorias: [n] } });
+      const rodadas = await rig.rodarTudo();
+      expect(rig.invariantesEnviar()).toEqual([]);
+      expect(rig.p.chamadas().filter((c) => c === 'GET /v1/categoria/')).toHaveLength(
+        MAX_PAGINAS_CATALOGO_LI,
+      );
+      const comChamadas = rodadas.map((r) => r.decorridoMs).filter((ms) => ms > 0);
+      expect(comChamadas).toEqual([
+        PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS,
+        PIOR_PASSO_ANUNCIO_LI_MS,
+        24_000,
+      ]);
+      expect(rig.lido()).toMatchObject({ estado: E.concluido });
+      expect(naLoja(rig, 500).categorias).toEqual([`/api/v1/categoria/${String(n)}`]);
+    },
+  );
+
+  it(
+    'neighbour: a list past its page ceiling is not slower, and the write then decides',
+    { timeout: 30_000 },
+    async () => {
+      const n = MAX_PAGINAS_CATALOGO_LI * LIMITE_PAGINA_CATALOGO_LI + 1;
+      const categorias = Array.from({ length: n }, (_, i) => categoriaLi(i + 1));
+      const rig = ate0Fim({ cronometrado: true, loja: { categorias } });
+      await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, categorias: [2] } });
+      const rodadas = await rig.rodarTudo();
+      expect(rig.invariantesEnviar()).toEqual([]);
+      for (const r of rodadas) {
+        expect(r.decorridoMs).toBeLessThanOrEqual(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS);
+      }
+      expect(rig.corpoDosPuts().at(0)).toMatchObject({ categorias: ['/api/v1/categoria/2'] });
+    },
+  );
 });
