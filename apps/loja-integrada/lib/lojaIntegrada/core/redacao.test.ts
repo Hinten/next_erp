@@ -3444,18 +3444,118 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
     { id: 5101, caminho: 'a.jpg', posicao: '0', principal: true },
     { id: 5102, caminho: null },
   ];
+  /** `completo` of `{ ...DETALHE, ...over }`, serialised, as if nothing in it were masked. */
+  const comoLido = (over: Record<string, unknown>) => {
+    const { data_criacao: _d, resource_uri: _u, imagens: _i, ...folhas } = { ...DETALHE, ...over };
+    return JSON.stringify({ ...folhas, imagens: FOTOS });
+  };
 
-  it('`completo`: every listed leaf verbatim, in the table’s order, and the photos projected', () => {
-    const { data_criacao: _data, resource_uri: _uri, imagens: _imagens, ...folhas } = DETALHE;
-    const { descricao_completa, ...resto } = folhas;
-    expect(JSON.stringify(foto({}))).toBe(
-      JSON.stringify({ ...resto, descricao_completa, imagens: FOTOS }),
-    );
+  it('`completo`: every listed leaf as the store holds it but its URL token, in the table’s order, and the photos projected', () => {
+    const descricao = DETALHE.descricao_completa.replace('token=publico', 'token=<redacted>');
+    expect(descricao).not.toBe(DETALHE.descricao_completa);
+    expect(JSON.stringify(foto({}))).toBe(comoLido({ descricao_completa: descricao }));
   });
 
   it('`imagens`: the id and the photos, nothing else', () => {
     expect(foto({}, 'imagens')).toEqual({ id: 1001, imagens: FOTOS });
   });
+
+  it('`imagens` is the same whatever token the leaves it drops carry', () => {
+    const over = {
+      descricao_completa: 'x?token=SEGREDO-1',
+      tags: [{ 'a?token=SEGREDO-2': 1, 'a?token=SEGREDO-3': 2 }],
+    };
+    expect(JSON.stringify(foto(over, 'imagens'))).toBe(
+      JSON.stringify({ id: 1001, imagens: FOTOS }),
+    );
+  });
+
+  it('a URL token in the description is masked in each encoding, and nothing else of it moves', () => {
+    const descricao = [
+      '<p><img src="https://f.invalid/a?alt=media&token=SEGREDO-1"></p>',
+      'https://f.invalid/b%3Falt%3Dmedia%26token%3DSEGREDO-2',
+      'https://f.invalid/c?token\\u003DSEGREDO-3 fim',
+    ].join(' ');
+    const saida = foto({ descricao_completa: descricao });
+    const mascarada = [
+      '<p><img src="https://f.invalid/a?alt=media&token=<redacted>"></p>',
+      'https://f.invalid/b%3Falt%3Dmedia%26token%3D<redacted>',
+      'https://f.invalid/c?token\\u003D<redacted> fim',
+    ].join(' ');
+    expect(JSON.stringify(saida)).toBe(comoLido({ descricao_completa: mascarada }));
+    expect(JSON.stringify(saida)).not.toContain('SEGREDO');
+  });
+
+  it('a token nested in a list or an object, or in another text leaf, is masked too', () => {
+    const saida = foto({
+      tags: ['verão', { nome: 'x?token=SEGREDO-4', filhos: [1, null, 'y&token=SEGREDO-5'] }],
+      seo_description: 'veja https://f.invalid/d?token=SEGREDO-6',
+      url: 'https://loja.invalid/p?token=SEGREDO-7&ref=1',
+    });
+    expect(saida).toHaveProperty('tags', [
+      'verão',
+      { nome: 'x?token=<redacted>', filhos: [1, null, 'y&token=<redacted>'] },
+    ]);
+    expect(saida).toHaveProperty('seo_description', 'veja https://f.invalid/d?token=<redacted>');
+    expect(saida).toHaveProperty('url', 'https://loja.invalid/p?token=<redacted>&ref=1');
+    expect(JSON.stringify(saida)).not.toContain('SEGREDO');
+  });
+
+  it('a token in a KEY is masked where the key stood; an own `__proto__` key stays one', () => {
+    const tags = [
+      { antes: 0, 'a?token=SEGREDO-8': 1, depois: 2 },
+      JSON.parse('{"__proto__": "x?token=SEGREDO-9"}') as unknown,
+    ];
+    const saida = JSON.stringify(foto({ tags }));
+    expect(saida).toContain(
+      '"tags":[{"antes":0,"a?token=<redacted>":1,"depois":2},{"__proto__":"x?token=<redacted>"}]',
+    );
+    expect(saida).not.toContain('SEGREDO');
+  });
+
+  it.each([
+    ['two keys with different tokens', { 'a?token=SEGREDO-1': 1, 'a?token=SEGREDO-2': 2 }],
+    ['a key and its own masked text', { 'a?token=SEGREDO-1': 1, 'a?token=<redacted>': 2 }],
+  ])('%s in ONE object mask alike: no snapshot', (_caso, objeto) => {
+    expect(foto({ tags: [objeto] })).toBeNull();
+    expect(foto({ grades: [{ nivel: objeto }] })).toBeNull();
+  });
+
+  it('near-miss: the same keys in two objects, or masking apart, still make one', () => {
+    const separadas = foto({ tags: [{ 'a?token=SEGREDO-1': 1 }, { 'a?token=SEGREDO-2': 2 }] });
+    expect(separadas).toHaveProperty('tags', [
+      { 'a?token=<redacted>': 1 },
+      { 'a?token=<redacted>': 2 },
+    ]);
+    const distintas = foto({ tags: [{ 'a?token=SEGREDO-1': 1, 'b?token=SEGREDO-2': 2 }] });
+    expect(distintas).toHaveProperty('tags', [
+      { 'a?token=<redacted>': 1, 'b?token=<redacted>': 2 },
+    ]);
+  });
+
+  it.each([
+    [
+      'a file name',
+      'fotos/a.jpg?token=SEGREDO-1',
+      'fotos/a.jpg?token=<redacted>',
+      'fotos/token-a.jpg',
+    ],
+    ['a plural', 'token=SEGREDO-1 e 3', 'token=<redacted> e 3', 'tokens: 3'],
+    ['a longer word', 'meutoken=SEGREDO-1', 'meutoken=<redacted>', 'meutoken de sorte'],
+    [
+      'a plain description',
+      '<p>a?token=SEGREDO-1</p>',
+      '<p>a?token=<redacted></p>',
+      '<p>Camiseta de algodão, "aspas" & mais</p>',
+    ],
+  ])(
+    '%s: a token is masked in every leaf and key, the near-miss stays byte-identical',
+    (_caso, comToken, mascarado, quase) => {
+      const folhas = (t: string) => ({ descricao_completa: t, seo_title: t, tags: [{ [t]: t }] });
+      expect(JSON.stringify(foto(folhas(comToken)))).toBe(comoLido(folhas(mascarado)));
+      expect(JSON.stringify(foto(folhas(quase)))).toBe(comoLido(folhas(quase)));
+    },
+  );
 
   it('an absent key stays absent; `imagens` null stays null, and an empty list empty', () => {
     const { nome: _nome, imagens: _imagens, ...semDuas } = DETALHE;

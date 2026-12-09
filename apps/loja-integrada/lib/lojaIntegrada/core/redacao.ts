@@ -25,10 +25,11 @@
  * 4. **`catalogo`** (produto, estoque, preço, imagem, categoria, marca, grades):
  *    carries no personal data, so the `log` profile keeps a 2xx body's whole text
  *    behind the URL-token mask and the regex layer; the `fixture` profile walks a
- *    keep-list. The write engine's restore snapshots are separate, each faithful
- *    or `null`: the stock detail and a price write's nine leaves
- *    (`corpoDeRestauracaoLi`), and a listing write's product leaves, verbatim and
- *    unmasked, description included, each photo's path without its query
+ *    keep-list. The write engine's restore snapshots are separate, each made from
+ *    the deciding read or `null`: the stock detail and a price write's nine
+ *    leaves, faithful (`corpoDeRestauracaoLi`), and a listing write's product
+ *    leaves, verbatim except that every URL token in them is masked (the
+ *    description and the keys included) and each photo's path loses its query
  *    (`corpoDeRestauracaoProdutoLi`).
  * 5. **`webhook`** (`/webhooks/…`): no excerpt, ever — its body carries the
  *    receiver's secret.
@@ -1928,16 +1929,52 @@ function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
 }
 
 /**
+ * One carried leaf with every URL token in it masked: each string at any depth and each key go
+ * through {@link mascararTokensDeUrlLi}; a number, a boolean and `null` stay as read, and so do the
+ * order of the keys and of an array. `undefined` when two keys of one object mask to the same text
+ * (no line can carry both), or for a value no JSON text holds. The caller's depth check bounds the
+ * recursion.
+ */
+function semTokensDeUrlLi(valor: unknown): ValorJsonLi | undefined {
+  if (typeof valor === 'string') return mascararTokensDeUrlLi(valor).texto;
+  if (Array.isArray(valor)) {
+    const itens: ValorJsonLi[] = [];
+    for (const item of valor as readonly unknown[]) {
+      const mascarado = semTokensDeUrlLi(item);
+      if (mascarado === undefined) return undefined;
+      itens.push(mascarado);
+    }
+    return itens;
+  }
+  if (ehObjeto(valor)) {
+    const saida: Record<string, ValorJsonLi> = {};
+    for (const [chave, item] of Object.entries(valor)) {
+      const mascarada = mascararTokensDeUrlLi(chave).texto;
+      const mascarado = semTokensDeUrlLi(item);
+      if (mascarado === undefined || Object.hasOwn(saida, mascarada)) return undefined;
+      definir(saida, mascarada, mascarado);
+    }
+    return saida;
+  }
+  return ehEscalarJson(valor) ? valor : undefined;
+}
+
+/**
  * The restore snapshot of a LISTING write (master plan step 11), from the product detail it was
  * decided on, or `null` when no faithful one can be made, and then the write is not made.
  *
- *  - `completo`, for an edit: {@link FOLHAS_RESTAURACAO_PRODUTO_LI}, each VERBATIM, and the photos;
+ *  - `completo`, for an edit: {@link FOLHAS_RESTAURACAO_PRODUTO_LI} and the photos;
  *  - `imagens`, for a photo: the product's `id` and the photos. No description, so a huge one never
  *    blocks a photo.
  *
+ * Each carried leaf is the store's own value but for its URL tokens: every string in it, at any
+ * depth, and every key are masked like the call, diff and deriva lines mask them, so a signed link
+ * in the description keeps everything but its token, which reads `<redacted>` where it stood. Each
+ * photo's path is cut at the first `?`, then masked.
+ *
  * An absent key stays absent. `null`: a non-2xx, a path that is not the detail's slash form, a body
- * that is not a JSON object, one nested deeper than the log serialiser writes, or a photo list that
- * does not read. Pure and total.
+ * that is not a JSON object, one nested deeper than the log serialiser writes, a photo list that
+ * does not read, or two keys of one object that mask to the same text. Pure and total.
  */
 export function corpoDeRestauracaoProdutoLi(
   e: EntradaRestauracaoLi,
@@ -1950,8 +1987,10 @@ export function corpoDeRestauracaoProdutoLi(
   const lido = analise.valor;
   const saida: Record<string, ValorJsonLi> = {};
   for (const folha of projecao === 'completo' ? FOLHAS_RESTAURACAO_PRODUTO_LI : ['id']) {
-    // A leaf of a parsed JSON text is a JSON value.
-    if (Object.hasOwn(lido, folha)) saida[folha] = lido[folha] as ValorJsonLi;
+    if (!Object.hasOwn(lido, folha)) continue;
+    const mascarada = semTokensDeUrlLi(lido[folha]);
+    if (mascarada === undefined) return null;
+    saida[folha] = mascarada;
   }
   if (!Object.hasOwn(lido, 'imagens')) return saida;
   const imagens = lido.imagens;
