@@ -164,4 +164,78 @@ describe.skipIf(!EMULATED)('onProdutoMediaChanged — reconcileMediaMarks (emula
     // Already null → no write, counts stay 0 (not an inflated unmarked: 1).
     expect(await reconcileMediaMarks(db, before, after)).toEqual({ marked: 0, unmarked: 0 });
   });
+
+  // ---- The two stored ref forms name ONE arquivo (diff by id, not string) ----
+
+  it('marks a removed photo stored in the canonical `documents/arquivos/<id>` form', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const fotoHash = id();
+    const fotoId = productArquivoId(produtoId, fotoHash);
+    await seedArquivo(db, productOriginalPath(produtoId, fotoHash, 'png'), fotoId, 'image');
+
+    const before = { fotos: [{ arquivoOuterRef: `documents/arquivos/${fotoId}` }] };
+    const after = { fotos: [] };
+
+    expect(await reconcileMediaMarks(db, before, after)).toEqual({ marked: 1, unmarked: 0 });
+    expect(
+      typeof (await db.collection('arquivos').doc(fotoId).get()).data()?.markedForDeletionAt,
+    ).toBe('number');
+  });
+
+  it('⚠️ EQUAL pair: rewriting a kept photo from `arquivos/<id>` to `documents/arquivos/<id>` marks NOTHING', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const fotoHash = id();
+    const fotoId = productArquivoId(produtoId, fotoHash);
+    await seedArquivo(db, productOriginalPath(produtoId, fotoHash, 'png'), fotoId, 'image');
+
+    const bare = { fotos: [{ arquivoOuterRef: `arquivos/${fotoId}` }] };
+    const canonical = { fotos: [{ arquivoOuterRef: `documents/arquivos/${fotoId}` }] };
+
+    // Both directions: the same arquivo is still referenced, so it stays unmarked.
+    expect(await reconcileMediaMarks(db, bare, canonical)).toEqual({ marked: 0, unmarked: 0 });
+    expect(await reconcileMediaMarks(db, canonical, bare)).toEqual({ marked: 0, unmarked: 0 });
+    expect(
+      (await db.collection('arquivos').doc(fotoId).get()).data()?.markedForDeletionAt,
+    ).toBeNull();
+  });
+
+  it('clears the mark when a photo is re-added in the canonical form', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const fotoHash = id();
+    const fotoId = productArquivoId(produtoId, fotoHash);
+    await seedArquivo(db, productOriginalPath(produtoId, fotoHash, 'png'), fotoId, 'image', true);
+
+    const before = { fotos: [] };
+    const after = { fotos: [{ arquivoOuterRef: `documents/arquivos/${fotoId}` }] };
+
+    expect(await reconcileMediaMarks(db, before, after)).toEqual({ marked: 0, unmarked: 1 });
+    expect(
+      (await db.collection('arquivos').doc(fotoId).get()).data()?.markedForDeletionAt,
+    ).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: swapping to a DIFFERENT arquivo in the canonical form still marks the old one', async () => {
+    const db = getDb();
+    const produtoId = `p${id()}`;
+    const oldHash = id();
+    const newHash = id();
+    const oldId = productArquivoId(produtoId, oldHash);
+    const newId = productArquivoId(produtoId, newHash);
+    await seedArquivo(db, productOriginalPath(produtoId, oldHash, 'png'), oldId, 'image');
+    await seedArquivo(db, productOriginalPath(produtoId, newHash, 'png'), newId, 'image', true);
+
+    const before = { fotos: [{ arquivoOuterRef: `arquivos/${oldId}` }] };
+    const after = { fotos: [{ arquivoOuterRef: `documents/arquivos/${newId}` }] };
+
+    expect(await reconcileMediaMarks(db, before, after)).toEqual({ marked: 1, unmarked: 1 });
+    expect(
+      typeof (await db.collection('arquivos').doc(oldId).get()).data()?.markedForDeletionAt,
+    ).toBe('number');
+    expect(
+      (await db.collection('arquivos').doc(newId).get()).data()?.markedForDeletionAt,
+    ).toBeNull();
+  });
 });

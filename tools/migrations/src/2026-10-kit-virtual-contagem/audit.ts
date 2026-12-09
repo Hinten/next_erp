@@ -34,8 +34,8 @@ import {
  * ## One index: the document key
  *
  * The walk is a plain `orderBy(documentId())` key-order scan of `produtos` with
- * the `ehKitVirtual === true` test done in memory — the `2026-08-ml-pedido-pago-audit`
- * shape — riding the DECLARED key index `produtos(__name__ ASC)` (#1895, listed in
+ * the `ehKitVirtual === true` test done in memory — the shape `2026-08-ml-pedido-pago-audit`
+ * used until 2026-12 — riding the DECLARED key index `produtos(__name__ ASC)` (#1895, listed in
  * `key-walks.json`). Enterprise has no implicit key index: without it every page
  * re-scans the collection (staging, #1895: 1,665 index rows read per page of 300
  * on `pedidos`). That key index is the ONLY one the walk needs.

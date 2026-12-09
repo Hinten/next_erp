@@ -54,7 +54,7 @@ export const CONFIG_IA_MODELO_PADRAO = 'gemini-3.5-flash-lite';
  * ConfigIa — one document per AI agent, at `configIa/{agenteId}`.
  *
  * The shape follows `counters`: a singleton keyed by purpose rather than a
- * collection anyone lists. The first (and today only) agent is
+ * collection anyone lists. The first agent was
  * {@link CONFIG_IA_ML_ATRIBUTOS_DOC_ID}, which fills Mercado Livre category
  * attributes from a produto's name, brand, description and one photo.
  *
@@ -148,10 +148,14 @@ export const CONFIG_IA_ML_ATRIBUTOS_DOC_ID = 'ml-atributos';
  */
 export const CONFIG_IA_ML_MEDIDAS_DOC_ID = 'ml-medidas';
 
+/** Independent settings for the ERP product editor assistant. */
+export const CONFIG_IA_PRODUTO_DOC_ID = 'produto-cadastro';
+
 /** Every agent id, so a UI can enumerate them without hardcoding the list. */
 export const CONFIG_IA_AGENTES = [
   CONFIG_IA_ML_ATRIBUTOS_DOC_ID,
   CONFIG_IA_ML_MEDIDAS_DOC_ID,
+  CONFIG_IA_PRODUTO_DOC_ID,
 ] as const;
 
 export type ConfigIaAgenteId = (typeof CONFIG_IA_AGENTES)[number];

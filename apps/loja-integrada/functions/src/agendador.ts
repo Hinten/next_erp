@@ -36,7 +36,7 @@ import { getAdminApp } from './lib/admin';
  * `lib/lojaIntegrada/importacao/agendadorImportacao.ts`); this file only reads
  * the environment and binds the Admin SDK's task queue. Since step 12 (PR
  * 12-h) App Hosting has a root of its own, `lib/firebase/filasLi.ts` (the
- * operator's stock routes), reading the same two variables on that surface
+ * operator's stock and price routes), reading the same two variables there
  * through the same `requireRegion` and {@link valvulaDeTarefasLiFechada}; step
  * 4's inbound webhook will enqueue through it too.
  */

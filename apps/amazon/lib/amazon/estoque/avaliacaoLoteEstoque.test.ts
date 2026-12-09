@@ -764,6 +764,36 @@ describe('the verdict, the quantity and the gate', () => {
     expect(RECUSAS_HUMANAS_ESTOQUE_AMAZON.has('vinculo-ambiguo')).toBe(true);
   });
 
+  it('★ a unit with variations is counted under its own key, never as a human refusal; NEAR-MISS: an ambiguous link counts as one', async () => {
+    const c = cenario();
+    produto(c, 'U2');
+    produto(c, 'U2a', { paiId: 'U2', nome: 'a' });
+    produto(c, 'U2b', { paiId: 'U2', nome: 'b' });
+    vinculo(c, 'U2', 'l1', 'S-VARIACOES');
+    const r = completa(await c.avaliar(['S-VARIACOES']));
+    expect(doSku(r, 'S-VARIACOES')).toMatchObject({
+      enviavel: false,
+      motivo: 'unidade-com-variacoes',
+    });
+    expect(r.contagem).toMatchObject({
+      skus: 1,
+      enviaveis: 0,
+      recusasHumanas: 0,
+      porChave: { 'unidade-com-variacoes': 1 },
+    });
+
+    const quase = cenario();
+    produto(quase, 'A1');
+    produto(quase, 'A2');
+    vinculo(quase, 'A1', 'l1', 'S-AMBIGUO');
+    vinculo(quase, 'A2', 'l1', 'S-AMBIGUO');
+    const ra = completa(await quase.avaliar(['S-AMBIGUO']));
+    expect(ra.contagem).toMatchObject({
+      recusasHumanas: 1,
+      porChave: { 'vinculo-ambiguo': 1 },
+    });
+  });
+
   it('the ERP quantity is the shared core’s: a kit’s component-min, a reservation subtracted', async () => {
     const c = cenario();
     produto(c, 'K', {

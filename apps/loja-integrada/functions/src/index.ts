@@ -92,7 +92,7 @@ import { getDb } from './lib/admin';
  * nothing and enqueues the run's first slice onto the READS queue, which runs
  * each slice (`tipo: estoque-reconcile`) — one chain for every conta — and
  * enqueues the next one by name. With BOTH the stock and the price valve `off`
- * (since PR 13-f1 the run carries the price arm's ERP side too) the schedule
+ * (since step 13 the run carries the price flow too) the schedule
  * enqueues nothing; it never reads the read switch (with it off, the run's ERP
  * phase still runs and its store phase stops at the switch). The conta trigger
  * gains its depósito-change arm (an UPDATE re-pointing a Loja Integrada conta's
@@ -103,10 +103,11 @@ import { getDb } from './lib/admin';
  * ./filaPreco): one price send run of one produto per task, options identical to
  * the stock queue's, a queue of its own so a whole-catalogue reprice never holds
  * the status write-back or a stock send behind it. Its producers today are the
- * price trigger (below) and the run's own `deriva` follow-up, both through
- * ./agendadorPreco; the nightly reconcile and the operator's routes come in later
- * PRs of step 13. Until the window the price valve is unset, so every run returns
- * before any read.
+ * price trigger (below), the run's own `deriva` follow-up and, since PR 13-f3,
+ * the nightly reconcile's price queue phase (only under the price valve exactly
+ * `on` and a canary entry), all through ./agendadorPreco, and since PR 13-g the
+ * operator's manual push, from App Hosting. Until the window the price valve is
+ * unset, or `dry-run` (the one value allowed before it), so no run sends anything.
  *
  * Master plan step 13 (PR 13-e) adds the price TRIGGER, `onPrecoLojaIntegrada`
  * (./onPrecoLojaIntegrada), on every ERP produto write: zero reads for a write
@@ -114,6 +115,12 @@ import { getDb } from './lib/admin';
  * off; then the cached map of the contas' price tabelas, and at most ONE masked
  * parent read for a child or ONE family query per concerned conta for a root. It
  * enqueues named price tasks, writes nothing and makes no Loja Integrada call.
+ *
+ * Master plan step 13 (PR 13-f4) gives the conta trigger its tabela arm
+ * (`preco/gatilhoTabelaPrecoLi.ts`): an UPDATE re-pointing an active Loja
+ * Integrada conta with a depósito at other price tabelas enqueues ONE full
+ * reconcile run at once, zero reads, whenever the price valve is not `off` (a
+ * write that also moves the depósito is the depósito arm's alone).
  *
  * Every export below is a Cloud Function name, and the names are unique across
  * codebases (`functions-export-names.test.js`): keep the exports explicit and

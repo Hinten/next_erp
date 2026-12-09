@@ -78,5 +78,48 @@ describe.skipIf(!EMULATED)(
         ).toBe('number');
       }
     });
+
+    it('marks every photo of a deleted tabela whose refs are in the canonical `documents/arquivos/<id>` form', async () => {
+      const db = getDb();
+      const tabMediId = `tm${id()}`;
+      const fotoId1 = await seedFoto(db, tabMediId, id());
+      const fotoId2 = await seedFoto(db, tabMediId, id());
+
+      const before = {
+        fotos: [
+          { arquivoOuterRef: `documents/arquivos/${fotoId1}` },
+          { arquivoOuterRef: `arquivos/${fotoId2}` },
+        ],
+      };
+      expect(await reconcileMediaMarks(db, before, undefined)).toEqual({ marked: 2, unmarked: 0 });
+      for (const fotoId of [fotoId1, fotoId2]) {
+        expect(
+          typeof (await db.collection('arquivos').doc(fotoId).get()).data()?.markedForDeletionAt,
+        ).toBe('number');
+      }
+    });
+
+    it('⚠️ EQUAL pair: an edit that rewrites a kept ref to the canonical form marks nothing, while a removed sibling IS marked', async () => {
+      const db = getDb();
+      const tabMediId = `tm${id()}`;
+      const keptId = await seedFoto(db, tabMediId, id());
+      const removedId = await seedFoto(db, tabMediId, id());
+
+      const before = {
+        fotos: [
+          { arquivoOuterRef: `arquivos/${keptId}` },
+          { arquivoOuterRef: `arquivos/${removedId}` },
+        ],
+      };
+      const after = { fotos: [{ arquivoOuterRef: `documents/arquivos/${keptId}` }] };
+
+      expect(await reconcileMediaMarks(db, before, after)).toEqual({ marked: 1, unmarked: 0 });
+      expect(
+        (await db.collection('arquivos').doc(keptId).get()).data()?.markedForDeletionAt,
+      ).toBeNull();
+      expect(
+        typeof (await db.collection('arquivos').doc(removedId).get()).data()?.markedForDeletionAt,
+      ).toBe('number');
+    });
   },
 );

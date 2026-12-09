@@ -7,9 +7,15 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Twenty-three dated subfolders live under `src/` today — eighteen that write
+Forty-three dated subfolders live under `src/` today — thirty-two that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
-`audit.ts`) and five read-only audits (`audit.ts` alone). Most
+`audit.ts`), nine read-only audits (`audit.ts` alone), and two read-only
+measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
+the whole-`pedidos` walks and plans the queries proposed to speed them up
+([`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)), and
+`2026-12-medir-leituras-por-pai`, which plans the app's per-parent subcollection
+reads against the migration-only group key indexes
+([`medir-leituras-por-pai.README.md`](medir-leituras-por-pai.README.md)). Most
 carry a runbook beside this file — `telefone-e164.README.md`,
 `historico-estoque-v2.README.md`, and so on — with the reasoning, the target
 ordering and the verification for that one job. This file is only the contract
@@ -24,6 +30,18 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `2026-10-li-int-frete` and `2026-10-amazon-int-frete`, each a thin
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
 (`executar.ts`), so the STOP verdict exists once.
+
+Two one-time Mercado Livre tools follow this contract from OUTSIDE this
+package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
+`reparo:uptin` (#2094, runbook `apps/mercado-livre/lib/marketplace/reparo-uptin/README.md`).
+They need the app's token refresh, its link rules and its in-process stock push,
+none of which this package can import. `reparo:uptin` keeps the whole
+contract: `--project` matched against the service account
+(`getAdminFirestoreDoProjeto` in the app's `lib/firebase/admin.ts`), dry-run by
+default, JSONL evidence in the app's `out/`, and a pure planner with tests.
+⚠️ `backfill:int-frete` predates that helper and only pins
+`FIREBASE_PROJECT_ID`, so a service account of another project with access to
+the target would still pass it.
 
 ## The contract
 
@@ -82,9 +100,11 @@ pnpm --filter @delfrance/migrations migrate:<name> --project <staging-id> --appl
 ### Concurrency
 
 These scripts run inside the cutover freeze, where every minute is downtime, so
-a strictly sequential loop of one round trip per document (≈20–50 ms each) is a
-cost, not a style. `src/runner.ts` has three primitives for it — use them rather
-than hand-rolling a pool:
+a strictly sequential loop of one round trip per document is a cost, not a
+style. And the round trip is long: from a laptop, `pedido-itens-chaves`
+measured ≈0.2–0.3 s per guarded write on the production copy (2026-12-03), not
+the ≈30 ms these notes once assumed. `src/runner.ts` has three primitives for
+it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool:
 
 - `emPiscinaOrdenada(items, limite, fn)` — at most `limite` in flight, results
   in INPUT order, no new item after the first failure, every started item
@@ -97,12 +117,103 @@ than hand-rolling a pool:
 - `BatchWriter.commitAtomic(build)` — one unit's writes in a batch of its own
   (0..500 ops, refused otherwise), for per-unit atomicity under concurrency.
   Never mix it with the shared buffered batch for the same documents.
+- `caminharComEscritas(paginas, planejar, escrever, opcoes)` (`src/caminhada.ts`)
+  — a whole key walk whose reads OVERLAP its writes: page N+1 is read while page
+  N's writes run, and ONE pool (`PiscinaContinua`, the streaming sibling of
+  `emPiscinaOrdenada`) serves every page, so nothing drains at a page boundary.
+  `planejar` returns the page's writes and an `emitir(resultados)` that is
+  called strictly in page order once that page's writes settled — the same
+  `resultados` shape `updateGuardedMany` returns — so the JSONL stays exactly
+  the per-page loop's. Same abort contract: nothing new starts after the first
+  failure, every started write settles, every planned page is logged, then the
+  caller rethrows. Pass a `PiscinaContinua` instead of a number as
+  `escritasEmVoo` and several concurrent walks share one write budget and one
+  abort, taking turns (`outer-ref-formato` walks four collections that way).
+- `caminharEscrevendo(paginas, planejar, escrever, { escritas, andamento, … })`
+  (`src/caminhada.ts`) — the above, finished: it times reads and writes through
+  an `Andamento` (the progress meter), prints the progress line, and rethrows the
+  first failure itself, after every landed write is logged. **This is the shape
+  for a new in-window walk with per-document writes.** The width comes from
+  `escritasDe(ctx)`: `--escritas <n>` is parsed ONCE, by `parseArgs` (an integer
+  1–256, anything else refused), and defaults to `ESCRITAS_PADRAO` (96). Like
+  `--report-only` it is a per-script opt-in — `runMigration(…, { escritas: true })`
+  — so a script with a fixed width refuses the flag instead of ignoring it.
 
-Keep `limite` modest (≈16): the target is a freshly imported database walked in
-key order, so adjacent writes land on one unsplit range (Firestore's 500/50/5
-ramp-up guidance). Concurrency is safe only across disjoint write sets, or for
-writes that guard themselves; and a pass whose writes fire triggers moves its
-bottleneck to the functions fleet.
+- `aplicarAdicoesNaAncora` (`src/ancora/aplicarAdicoes.ts`) — the `--apply` leg
+  of an `integracoesComProduto` anchor census: one guarded, read-derived add per
+  planned (produto, conta), bound by the census to the core's
+  `adicionarContaSeViva` and its channel's survivor read. It carries the abort
+  contract the three runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so each census reuses it rather than copying it
+  ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md),
+  [`amazon-integracoes-com-produto.README.md`](amazon-integracoes-com-produto.README.md)).
+
+**Size the width for the RATE it gives, not by habit.** Throughput is Little's
+law — writes in flight ÷ round trip — so at ≈0.3 s, 16 in flight is ≈50
+writes/s: `pedido-itens-chaves` took 56 min for 170,893 writes that way, and
+the walk now defaults to 96 (`--escritas`). The ceiling to respect is the
+RATE: the target is a freshly imported database walked in key order, so
+adjacent writes land on one range not yet split for load, and Firestore's
+500/50/5 guidance is ≤500 writes/s to start. The same width from a machine
+closer to the region is a higher rate, so read the achieved writes/s off the
+run. Concurrency is safe only across disjoint write sets, or for writes that
+guard themselves; and a pass whose writes fire triggers moves its bottleneck to
+the functions fleet.
+
+**The progress line.** Every walk on `caminharEscrevendo` prints, every 20 pages
+(`pedido-itens-chaves`: every 6 pages of 1000) and on the console only (never the
+JSONL):
+
+```
+[drop-embeddings clientes] 6000 lidos · 5700 escritos · 0 conflitos · 318 escritas/s · escrita p50 301 ms p95 388 ms · leitura 540 ms/página · fila 380 · 0m19s
+```
+
+`escritas/s`, the percentiles and `leitura` cover the time since the previous
+line; `escritas/s` is the number to hold under ≈500 on a fresh import. `fila` is
+writes waiting for a slot: near 0 means the reads bind and a wider `--escritas`
+will not help. `conflitos` is writes that settled without landing (a lost
+precondition, a document deleted under the walk). A completed walk ends with
+`… tempo da caminhada: 9m12s (306 escritas/s, 96 em voo)`.
+
+**Who uses it (2026-12).** The in-window passes that walk a whole collection
+with one write per document, formerly 16 per page unless the row says otherwise:
+
+| pass                                                      | measured before (16/page)    | expected at 96              |
+| --------------------------------------------------------- | ---------------------------- | --------------------------- |
+| `pedido-itens-chaves` (#2303)                             | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
+| `drop-embeddings`                                         | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
+| `cliente-ultima-modificacao`                              | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
+| `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
+| `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
+| `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |
+| `outer-ref-formato` (4 targets at once, 160 wide, ≤450/s) | 40 min 25 s (0 writes)       | 3 min 05 s (measured)       |
+
+Each runbook carries its formula: from a run at the old shape,
+`L = 16 × (T_old − T_dry) / W`, and the new time is `max(T_dry, W × L / escritas)`
+plus a round trip.
+
+**Not moved, and why.**
+
+- `arquivo-url-bucket` — a page's plan reads the previous pages' Storage mint
+  verdicts (`mintPerdido`: a lost mint makes every later document naming that
+  object a skip), and the mints must land before the page's `url` writes.
+  Planning page N+1 while page N's mints are in flight would read that state
+  early. It needs its own design, not this walk.
+- `pedido-pagamento-micros`, `historico-estoque-v2`, `deposito-outer-ref` —
+  blind (tier 0) 400-op `WriteBatch`es committed inline in the walk: one RPC per
+  400 writes, so the width does not apply; only read-ahead would.
+- `kit-dimensoes` pools its whole write phase in one go after the walk, and its
+  write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
+  write per-unit transactions or atomic batches, not one guarded
+  update per document; `claims-remint` writes Auth claims, not Firestore;
+  `whatsapp-contato-cliente` has its own walk (`walk.ts`) and commits atomic
+  100-op batches with a native precondition on every operation, paced by a ramp
+  (`lotes.ts`, `--ritmo`).
+
+Concurrency tests park every fake RPC on `src/agendaVirtual.ts` and release
+them one at a time when the program is idle — never staggered `setTimeout`s,
+whose order collapses under a loaded CI runner (#2266).
 
 ⚠️ **With a `BulkWriter`, never await a write's promise before `flush()` or
 `close()`.** A partial batch is only sent on flush, so that await never resolves

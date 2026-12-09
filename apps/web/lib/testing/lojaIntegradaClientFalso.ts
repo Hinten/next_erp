@@ -36,6 +36,8 @@ export function lojaIntegradaClientFalso(
     rotearEtiqueta: naoEsperado('rotearEtiqueta'),
     conferirPagamento: naoEsperado('conferirPagamento'),
     enviarEstoque: naoEsperado('enviarEstoque'),
+    enviarPrecos: naoEsperado('enviarPrecos'),
+    atualizarPrecos: naoEsperado('atualizarPrecos'),
   };
   return { ...base, ...metodos };
 }

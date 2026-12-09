@@ -6,14 +6,15 @@ import { Anchor, Group, Stack, Title } from '@mantine/core';
 import { deleteDoc } from 'firebase/firestore';
 import { PERM } from '@delfrance/auth';
 import { integracaoSchema } from '@delfrance/schemas';
-import { ObjectView } from '@delfrance/ui';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
-import { validarIntermediador } from '../../_components/integracaoFieldOverrides';
 import { amazonExcludedFields, amazonFields } from '../_components/amazonFieldOverrides';
+import { AtualizacaoPrecosAmazon } from '../_components/AtualizacaoPrecosAmazon';
 import { ContaAmazonPanel } from '../_components/ContaAmazonPanel';
+import { VinculoSkuAmazon } from '../_components/VinculoSkuAmazon';
 
 export default function ContaAmazonPage() {
   const params = useParams<{ id: string }>();
@@ -48,15 +49,21 @@ export default function ContaAmazonPage() {
           per-conta state, and Next reuses the component across a param change. */}
       <ContaAmazonPanel key={params.id} integracaoId={params.id} />
 
-      <ObjectView
+      {/* The conta's price run — "Atualizar preços" sends the conta's prices to
+          Amazon, unlike "Recalcular preços" above, which recalculates the ERP's
+          own produto prices. Gated by its own permission check. `key` as above, but
+          PREFIXED: two siblings under one parent must never share a key. */}
+      <AtualizacaoPrecosAmazon key={`precos-${params.id}`} integracaoId={params.id} />
+
+      <VinculoSkuAmazon key={`vinculo-${params.id}`} integracaoId={params.id} />
+
+      <IntegracaoObjectView
         schema={integracaoSchema}
-        collection={integracaoCollection}
         db={db}
         currentUserUid={user?.uid ?? ''}
         recordId={params.id}
         excludedFields={amazonExcludedFields}
         fields={amazonFields}
-        validate={validarIntermediador}
         saveLabel="Salvar alterações"
         canEdit={canWrite}
         readOnly={!canWrite}

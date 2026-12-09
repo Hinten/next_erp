@@ -825,6 +825,24 @@ describe('a bulk send carries its run’s tabelas', () => {
     expect((await c.rodar(tarefa())).kind).toBe('escrito');
     expect(leiturasDaConta(c)).toBe(1);
   });
+
+  it('⚠️ a MANUAL push never takes the cached copy: a push right after a re-point is priced, and may lower, at the NEW tabela', async () => {
+    const c = cenario({
+      pai: {
+        precos: { [TAB_N]: { valor: 33.33 }, 'tab-nova': { valor: 44.44 } },
+        propagatePriceToChildren: true,
+      },
+    });
+    await lerContaEmCache(asDb(c.db), CONTA);
+    c.db.seed(`integracao/${CONTA}`, {
+      ...CONTA_PADRAO,
+      tabelaNormalOuterRef: 'documents/listaDePrecos/tab-nova',
+    });
+    const manual = tarefa({ origem: ORIGEM_TAREFA_PRECO_LI.manual, baixar: true });
+    expect(await c.rodar(manual)).toEqual({ kind: 'escrito', seguimento: 'nenhum' });
+    expect(leiturasDaConta(c)).toBe(2);
+    expect(c.p.textosDosPuts).toEqual(['{"cheio":44.44,"promocional":null,"sob_consulta":false}']);
+  });
 });
 
 /* -------------------------------------------------------------------------- */

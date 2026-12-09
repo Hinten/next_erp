@@ -110,13 +110,19 @@ const MIN_CODE_COUNT = 5_000;
 const MAX_CODE_COUNT = 5_600;
 
 /**
- * Faixas per município varies wildly (a small town has one, a capital has
- * dozens), so unlike the código count this is only a coarse smoke check — hence
- * the deliberately loose band. Do NOT tighten it to a guess: a guard that cries
- * wolf on a good export just gets disabled. Duplication is already caught
- * exactly by the overlap check, and truncation by the código count above.
+ * Faixas per município varies by source, so unlike the código count this is
+ * only a coarse smoke check — hence the deliberately loose band. Do NOT tighten
+ * it to a guess: a guard that cries wolf on a good export just gets disabled.
+ * Duplication is already caught exactly by the overlap check, and truncation by
+ * the código count above.
+ *
+ * The floor equals the código floor because every município present has at
+ * least one faixa, so faixas >= códigos always holds. It used to be 5.570,
+ * which assumed every município in Brazil is present. The real legacy table
+ * holds about ONE faixa per município and lacks some of them: the 2026-12-03
+ * dump had 5.534 faixas over 5.529 municípios, and that floor refused it.
  */
-const MIN_RANGE_COUNT = 5_570;
+const MIN_RANGE_COUNT = MIN_CODE_COUNT;
 const MAX_RANGE_COUNT = 25_000;
 
 interface ParsedRow extends CMunFaixa {

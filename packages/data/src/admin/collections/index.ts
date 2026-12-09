@@ -129,6 +129,7 @@ export { pedidoReconciliacaoEstoqueAmazonCollection } from './pedidoReconciliaca
 export { divergenciaEstoqueAmazonCollection } from './divergenciaEstoqueAmazonCollection';
 export { precoAmazonCollection } from './precoAmazonCollection';
 export { divergenciaPrecoAmazonCollection } from './divergenciaPrecoAmazonCollection';
+export { definicaoAmazonCollection } from './definicaoAmazonCollection';
 export { clienteCollection } from './clienteCollection';
 export { clienteIdentidadeCollection } from './clienteIdentidadeCollection';
 export { conversaCollection } from './conversaCollection';

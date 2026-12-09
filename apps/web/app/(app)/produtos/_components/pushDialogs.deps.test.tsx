@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   ml: { canal: 'mercado-livre' },
   shopee: { canal: 'shopee' },
   li: { canal: 'loja-integrada' },
+  amazon: { canal: 'amazon' },
   db: { firestore: 'falso' },
   estoque: vi.fn(),
   preco: vi.fn(),
@@ -41,6 +42,10 @@ vi.mock('@/lib/shopee/client', async (importOriginal) => ({
 vi.mock('@/lib/loja-integrada/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/loja-integrada/client')>()),
   useLojaIntegradaClient: () => h.li,
+}));
+vi.mock('@/lib/amazon/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/amazon/client')>()),
+  useAmazonClient: () => h.amazon,
 }));
 vi.mock('@/lib/marketplace/estoque/enviarEstoqueRun', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/marketplace/estoque/enviarEstoqueRun')>()),
@@ -81,7 +86,7 @@ describe('the /produtos push dialogs hand the run every channel client', () => {
       <PausarAnunciosDialog key="s" opened alvos={ALVOS} onClose={() => undefined} />,
     ],
   ] as const)(
-    '%s: deps carry the Mercado Livre, Shopee AND Loja Integrada clients — never a null',
+    '%s: deps carry the Mercado Livre, Shopee, Loja Integrada AND Amazon clients — never a null',
     async (botao, run: ReturnType<typeof vi.fn>, dialogo: ReactElement) => {
       run.mockReset();
       run.mockResolvedValue({ rows: [], cancelado: false });
@@ -95,8 +100,52 @@ describe('the /produtos push dialogs hand the run every channel client', () => {
         mercadoLivre: h.ml,
         shopee: h.shopee,
         lojaIntegrada: h.li,
+        amazon: h.amazon,
       });
       expect((runDeps as { db: unknown }).db).toBe(h.db);
     },
   );
+});
+
+/**
+ * "Enviar preços" never lowers a price nobody asked to lower (owner decision, 2026-12-07): one
+ * tick governs every channel of the run, so it starts OFF.
+ */
+describe('"Enviar preços" on /produtos: the options the dialog opens with', () => {
+  const abrir = () => {
+    h.preco.mockReset();
+    h.preco.mockResolvedValue({ rows: [], cancelado: false });
+    return render(
+      <MantineTestProvider>
+        <EnviarPrecoDialog opened alvos={ALVOS} onClose={() => undefined} />
+      </MantineTestProvider>,
+    );
+  };
+  const baixar = () => screen.getByRole<HTMLInputElement>('checkbox', { name: /^Permitir baixar/ });
+  const enviar = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar preços' }));
+    await waitFor(() => expect(h.preco).toHaveBeenCalledTimes(1));
+    return h.preco.mock.calls[0]?.[1] as unknown;
+  };
+
+  it('opens with lowering OFF and hidden produtos ON, and an untouched run sends exactly that', async () => {
+    abrir();
+    expect(baixar().checked).toBe(false);
+    expect(await enviar()).toStrictEqual({ baixarPreco: false, incluirNaoPublicados: true });
+  });
+
+  it('NEAR MISS — ticked, the run may lower, and only that option changed', async () => {
+    abrir();
+    fireEvent.click(baixar());
+    expect(await enviar()).toStrictEqual({ baixarPreco: true, incluirNaoPublicados: true });
+  });
+
+  it('a tick never leaks into the next run: a fresh mount opens OFF again', () => {
+    const primeira = abrir();
+    fireEvent.click(baixar());
+    expect(baixar().checked).toBe(true);
+    primeira.unmount();
+    abrir();
+    expect(baixar().checked).toBe(false);
+  });
 });

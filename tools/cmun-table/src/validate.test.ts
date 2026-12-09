@@ -143,6 +143,40 @@ describe('validateDump', () => {
       expect(() => validateDump([row()])).toThrow(/banda esperada/);
     });
 
+    /**
+     * `count` municípios with exactly ONE faixa each, the shape of the real
+     * legacy table. The códigos are distinct and carry the SP prefix (35), and
+     * the faixas are disjoint and ascending.
+     */
+    function umaFaixaPorMunicipio(count: number): CmunDumpRow[] {
+      return Array.from({ length: count }, (_, i) =>
+        row({
+          cepInicial: 1_000_000 + i * 1_000,
+          cepFinal: 1_000_000 + i * 1_000 + 999,
+          cMun: `35${String(i).padStart(5, '0')}`,
+          nomeMunicipio: `MUNICIPIO ${i}`,
+        }),
+      );
+    }
+
+    it('accepts the real table shape: one faixa per município, some municípios missing', () => {
+      // The 2026-12-03 dump had 5.534 faixas over 5.529 municípios, below the
+      // old 5.570 faixa floor, which assumed all of Brazil is present.
+      const result = validateDump(umaFaixaPorMunicipio(5_529));
+
+      expect(result.ranges).toHaveLength(5_529);
+      expect(result.codeCount).toBe(5_529);
+    });
+
+    it('still rejects one município below the código floor', () => {
+      // The near miss: the faixa floor tracks the código floor, so the export
+      // that IS truncated keeps failing on both counts.
+      expect(() => validateDump(umaFaixaPorMunicipio(4_999))).toThrow(
+        /municípios distintos fora da banda esperada \[5000, 5600\]: 4999/,
+      );
+      expect(() => validateDump(umaFaixaPorMunicipio(5_000))).not.toThrow();
+    });
+
     it('numbers rows the way a human reads the dump — 1-based', () => {
       // The dump is JSONL; "linha N" has to match the line you open in an
       // editor, not the 0-based array index.

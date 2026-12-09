@@ -162,8 +162,11 @@ describe('createImpostoResolver — o núcleo promovido resolve as cinco camadas
 });
 
 describe('pickByOperacao — o fold do escopo da operação (#222)', () => {
-  it('PAR: dois refs de duas partes terminando no mesmo id casam a MESMA operação — só o ÚLTIMO segmento conta', async () => {
-    for (const ref of [`operacao/${ACTIVE_OPERACAO}`, `regras/${ACTIVE_OPERACAO}`]) {
+  it('PAR: dois refs terminando no mesmo id casam a MESMA operação — só o ÚLTIMO segmento conta', async () => {
+    for (const ref of [
+      `documents/operacao/${ACTIVE_OPERACAO}`,
+      `documents/regras/${ACTIVE_OPERACAO}`,
+    ]) {
       const deps = makeDeps({
         readImpostoProdutoSubcoll: vi
           .fn()
@@ -174,15 +177,15 @@ describe('pickByOperacao — o fold do escopo da operação (#222)', () => {
     }
   });
 
-  it('⛔ ESCOPO: um id NU nunca chega a este fold — idRefSchema recusa "op-active" na escrita', async () => {
+  it('⛔ ESCOPO: um id NU ou um ref sem `documents/` nunca chega a este fold — outerRefSchema recusa os dois', async () => {
     // `trailingSegment` aceita três formas (`p1`, `produtos/p1`,
     // `documents/produtos/p1`), mas nas DUAS camadas de subcoleção o ref de
-    // escopo é `idRefSchema` — exatamente `coleção/id`, nunca um id nu e nunca
-    // com o prefixo `documents/`. Ou seja: a tolerância do fold é MAIOR do que
+    // escopo é `outerRefSchema` — sempre `documents/<coleção>/<id>`, nunca um id
+    // nu e nunca sem o prefixo. Ou seja: a tolerância do fold é MAIOR do que
     // o corpus que o alimenta, e as duas formas extras só são alcançáveis pelos
     // arrays da regra (`z.array(z.string())`), testados abaixo. Um teste que
     // só mostrasse que o fold APLICA não diria onde ele PARA.
-    for (const ref of [ACTIVE_OPERACAO, `documents/operacao/${ACTIVE_OPERACAO}`]) {
+    for (const ref of [ACTIVE_OPERACAO, `operacao/${ACTIVE_OPERACAO}`]) {
       const parsed = impostoProdutoSchema.safeParse({
         id: 'x',
         impostoOpercaoOuterRef: ref,
@@ -203,12 +206,13 @@ describe('pickByOperacao — o fold do escopo da operação (#222)', () => {
     // O default vem PRIMEIRO no array; um `.find()` que aceitasse os dois
     // devolveria ele. A sobreposição por operação tem de ganhar.
     const deps = makeDeps({
-      readImpostoProdutoSubcoll: vi
-        .fn()
-        .mockResolvedValue([
-          impostoProdutoDoc({ id: 'default', impostoOpercaoOuterRef: null, ...BLOB_400 }),
-          impostoProdutoDoc({ id: 'exato', impostoOpercaoOuterRef: `operacao/${ACTIVE_OPERACAO}` }),
-        ]),
+      readImpostoProdutoSubcoll: vi.fn().mockResolvedValue([
+        impostoProdutoDoc({ id: 'default', impostoOpercaoOuterRef: null, ...BLOB_400 }),
+        impostoProdutoDoc({
+          id: 'exato',
+          impostoOpercaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}`,
+        }),
+      ]),
     });
     const out = await createImpostoResolver(deps).resolve('p1', null);
     expect(out?.configuracaoICMS?.csosn).toBe('102');
@@ -223,7 +227,7 @@ describe('pickByOperacao — o fold do escopo da operação (#222)', () => {
         impostoProdutoDoc({ id: 'default', impostoOpercaoOuterRef: null, ...BLOB_400 }),
         impostoProdutoDoc({
           id: 'outra-operacao',
-          impostoOpercaoOuterRef: `operacao/${ACTIVE_OPERACAO}-2`,
+          impostoOpercaoOuterRef: `documents/operacao/${ACTIVE_OPERACAO}-2`,
         }),
       ]),
     });
@@ -235,7 +239,9 @@ describe('pickByOperacao — o fold do escopo da operação (#222)', () => {
     const deps = makeDeps({
       readImpostoProdutoSubcoll: vi
         .fn()
-        .mockResolvedValue([impostoProdutoDoc({ impostoOpercaoOuterRef: 'operacao/op-other' })]),
+        .mockResolvedValue([
+          impostoProdutoDoc({ impostoOpercaoOuterRef: 'documents/operacao/op-other' }),
+        ]),
     });
     expect(await createImpostoResolver(deps).resolve('p1', null)).toBeNull();
   });

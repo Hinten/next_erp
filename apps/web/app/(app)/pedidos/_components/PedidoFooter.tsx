@@ -16,10 +16,12 @@ import {
 import { formatReais } from '@delfrance/core/money';
 import { pagamentoCollection } from '@/lib/data/pagamentoCollection';
 import { OrcamentoShareMenu } from './print/OrcamentoShareMenu';
-import type { FlatItem, PedidoFormState } from './types';
+import { linhaViraItem } from './regroupItens';
+import type { PedidoFormState } from './types';
 import { DecimalInput } from '@delfrance/ui';
 
 const brl = (n: number): string => formatReais(n);
+const totalFields = ['_itensFlat', 'descontoTotal', 'freteInicial', 'itensDevolvidos'] as const;
 
 export interface PedidoFooterProps {
   form: UseFormReturn<PedidoFormState, unknown, Pedido>;
@@ -104,35 +106,20 @@ export function PedidoFooter({
   ehSaida = true,
   onSaveAndContinue,
 }: PedidoFooterProps) {
-  // `useWatch` (not `form.watch`): this is a child component that receives `form`
-  // as a prop, so it must subscribe to the control itself — `form.watch()` only
-  // re-renders the component that called `useForm()`, leaving the footer frozen
-  // on the initial values.
-  const itensFlatRaw = useWatch({ control: form.control, name: '_itensFlat' });
-  const descontoTotal = useWatch({ control: form.control, name: 'descontoTotal' }) ?? 0;
-  const freteInicial = useWatch({ control: form.control, name: 'freteInicial' }) ?? null;
-  const itensDevolvidos = useWatch({ control: form.control, name: 'itensDevolvidos' }) ?? null;
-
-  // Mirror the resolver's row filter (PedidoForm): staged-deleted and in-progress
-  // blank rows are dropped on save, so they must not affect the live totals.
-  const realItens = useMemo(
-    () =>
-      (itensFlatRaw ?? []).filter(
-        (r: FlatItem) => !r._delete && (!!r.produtoUid || !!r.mktplaceId),
-      ),
-    [itensFlatRaw],
-  );
-
-  const totals = useMemo(
-    () =>
+  // Compute totals on each notification because an item edit can reuse the
+  // watched array reference while changing the row's values.
+  const totals = useWatch({
+    control: form.control,
+    name: totalFields,
+    compute: ([itens, descontoTotal, freteInicial, itensDevolvidos]) =>
       derivePedidoTotals({
-        itens: realItens,
-        descontoTotal,
-        freteInicial,
-        itensDevolvidos,
+        itens: (itens ?? []).filter(linhaViraItem),
+        descontoTotal: descontoTotal ?? 0,
+        freteInicial: freteInicial ?? null,
+        itensDevolvidos: itensDevolvidos ?? null,
       }),
-    [realItens, descontoTotal, freteInicial, itensDevolvidos],
-  );
+  });
+  const itensDevolvidos = useWatch({ control: form.control, name: 'itensDevolvidos' }) ?? null;
 
   // Σ paying payments, live (edit mode only). `valorPago` stays hidden in create
   // mode where there is no pedido to attach pagamentos to — but the devolução

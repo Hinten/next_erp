@@ -98,8 +98,8 @@ an unnamed publish of a kit-virtual produto ignores its drafts.
 
 The key index is the only index the walk needs, and no filter index should be
 added. The walk is a plain `orderBy(documentId())` key-order scan of `produtos`,
-with `ehKitVirtual === true` tested in memory — the
-`2026-08-ml-pedido-pago-audit` shape — riding the **declared** key index
+with `ehKitVirtual === true` tested in memory — the shape
+`2026-08-ml-pedido-pago-audit` used until 2026-12 — riding the **declared** key index
 `produtos(__name__ ASC)` (#1895, listed in `key-walks.json`). Enterprise has no
 implicit key index: without it every page re-scans the collection (#1895
 measured 1,665 index rows read per page of 300 on `pedidos`).

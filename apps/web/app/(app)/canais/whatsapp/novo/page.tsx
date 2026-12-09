@@ -4,9 +4,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Anchor, Group, Stack, Title } from '@mantine/core';
 import { INTEGRACAO_TIPO, integracaoSchema } from '@delfrance/schemas';
-import { ObjectView } from '@delfrance/ui';
-import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth } from '@/lib/auth';
 import {
   WHATSAPP_SECTIONS,
@@ -27,9 +26,8 @@ export default function NovoWhatsappPage() {
         </Anchor>
       </Group>
 
-      <ObjectView
+      <IntegracaoObjectView
         schema={integracaoSchema}
-        collection={integracaoCollection}
         db={getFirebaseFirestore()}
         currentUserUid={user?.uid ?? ''}
         defaultValues={{

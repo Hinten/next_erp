@@ -70,6 +70,13 @@ const LINHAS = [
     constante: 'PRAZO_ETIQUETA_AMAZON_MS',
     backend: 'apps/amazon',
   },
+  // The Amazon NF-e re-drive (step 21): a second unnamed enqueue inside Amazon's
+  // read-after-write lag most likely submits the note again.
+  {
+    cliente: 'apps/web/lib/amazon/client.ts',
+    constante: 'PRAZO_REENVIO_NFE_AMAZON_MS',
+    backend: 'apps/amazon',
+  },
 ];
 
 /**
@@ -93,6 +100,13 @@ const LEASES = [
   {
     arquivo: 'apps/nfe/lib/nfe/orchestrator/audit.ts',
     constante: 'ENVIO_EM_CURSO_MS',
+    backend: 'apps/nfe',
+  },
+  // #1676: an `aguardandoEnvio` CC-e reservation younger than this belongs to a
+  // live request; a takeover sends the same sequence again.
+  {
+    arquivo: 'apps/nfe/lib/nfe/orchestrator/carta-correcao-reserva.ts',
+    constante: 'CCE_RESERVA_ORFA_MS',
     backend: 'apps/nfe',
   },
 ];

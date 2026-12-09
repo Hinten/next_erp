@@ -4,7 +4,7 @@ import {
   cleanupProdutoSubcollection,
   e2ePrefix,
   getProdutoData,
-  getProdutoIdByNome,
+  getProdutoPaiIdByNome,
   getProdutoImposto,
   seedOperacaoAtiva,
 } from './_helpers/seed-data';
@@ -66,9 +66,9 @@ test.describe
     await page.getByRole('button', { name: 'Criar', exact: true }).click();
 
     await expect
-      .poll(async () => await getProdutoIdByNome(nome), { timeout: 30_000 })
+      .poll(async () => await getProdutoPaiIdByNome(nome), { timeout: 30_000 })
       .not.toBeNull();
-    produtoId = (await getProdutoIdByNome(nome))!;
+    produtoId = (await getProdutoPaiIdByNome(nome))!;
 
     // The imposto doc id IS the operação id, with the Flutter typo scope key.
     await expect
@@ -77,7 +77,7 @@ test.describe
     const imposto = await getProdutoImposto(produtoId, operacaoId);
     expect(imposto).toMatchObject({
       id: operacaoId,
-      impostoOpercaoOuterRef: `operacao/${operacaoId}`,
+      impostoOpercaoOuterRef: `documents/operacao/${operacaoId}`,
       cfop: '5102',
       NCM: '61091000',
     });

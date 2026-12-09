@@ -22,7 +22,6 @@ export * from './collection/produto'; // produtos
 export * from './collection/extraData'; // produtos/{id}/extraData (singleton)
 export * from './collection/estoque'; // produtos/{id}/estoques
 export * from './collection/historicoEstoque'; // produtos/{id}/estoques/{estId}/historicoEstoque
-export * from './collection/historicos'; // produtos/{id}/historicoDePrecos | historicoDeCusto
 export * from './collection/historicoModificacoes'; // produtos/{id}/historicoDeModificacoes
 export * from './collection/subcollections'; // produtos/{id}/<marketplace link docs>
 export * from './collection/mercadoLivreLink'; // typed ML link-doc write shapes (not DomainSchemas)
@@ -45,9 +44,12 @@ export * from './collection/embedded/anexo'; // produto.anexos[*]
 export * from './pureLogic/precoCalculo'; // price-formula engine, kit cost, precos diff
 export * from './pureLogic/variacoes'; // variation cartesian / reconstruct / reconcile helpers
 export * from './pureLogic/familia'; // parent ⇄ sole-member identity + ehKitVirtualEfetivo (shared by web and the backends)
+export * from './pureLogic/skuExato'; // exact seller SKU candidate selection
 export * from './pureLogic/fotosVariacao'; // per-variant gallery resolution (own → tagged → parent)
 export * from './pureLogic/kitVariacoes'; // "Gerar Variações" kit-component matcher
 export * from './pureLogic/kitEstoque'; // kit available-stock (min over limitarEstoque components)
+export * from './pureLogic/estoqueMarketplace'; // quantities published to sales channels
+export * from './pureLogic/estoqueDeposito'; // choose one stock record at the selected warehouse
 export * from './pureLogic/kitUnidadeVendavel'; // repoint componentesKit at the sellable unit (#1398)
 export * from './pureLogic/dimensoes'; // box/bag estimator + the ProdutoMedidas shape it reads
 export * from './pureLogic/dimensoesKit'; // kit weight + box rollup (the ONE impl client & server share)

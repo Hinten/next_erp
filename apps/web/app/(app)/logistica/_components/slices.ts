@@ -47,6 +47,7 @@ export const SHARED_EXCLUDED = [
   'contaShopeeFreteOuterRef',
   'contaLojaIntegradaEnviosOuterRef',
   'contaAmazonContaFreteAmazonOuterRef',
+  'contaTikTokFreteOuterRef',
 ] as const;
 
 /** Tab names — `intFreteFields` assigns the special editors to them; every

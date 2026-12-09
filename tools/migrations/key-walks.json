@@ -1,5 +1,5 @@
 {
-  "$comment": "Every collection a tools/migrations script walks page by page with orderBy(FieldPath.documentId()) (#1895). Firestore Enterprise has NO implicit document-key index: without a declared `__name__ ASC` index each page scans the whole collection (#1874 measured 313 index rows per page of 100), so a walk costs N²/page instead of N. Each (collection, scope) here has exactly one `__name__ ASC` entry in firestore.indexes.json; src/keyWalks.indexes.test.ts pins the pairing both ways and that every key-walking script is listed. scripts/check-key-walks.mjs proves on a live project that each walk rides its index, except a row with `parent`: that is a per-parent SUBCOLLECTION walk (`<parent>/{id}/<collection>`, COLLECTION scope), which the checker's root `collection(<collection>)` probe cannot plan, so it lists the row as NOT PROBED and its index is confirmed READY instead (amazon-tokenoaut-legado.README.md). These indexes are MIGRATION-ONLY: delete them after the cutover (#1896), except produtolojaintegrada (COLLECTION_GROUP), which is PERMANENT: the Loja Integrada daily stock reconcile walks every link doc by key on it every night (apps/loja-integrada, estoque/reconcile/caminhadaVinculos.ts, step 12), and the anchor census re-runs on it too (li-integracoes-com-produto.README.md). src/keyWalks.indexes.test.ts lists it among the permanent ones.",
+  "$comment": "Every collection a tools/migrations script walks page by page with orderBy(FieldPath.documentId()) (#1895). Firestore Enterprise has NO implicit document-key index: without a declared `__name__ ASC` index each page scans the whole collection (#1874 measured 313 index rows per page of 100), so a walk costs N²/page instead of N. Each (collection, scope) here has exactly one `__name__ ASC` entry in firestore.indexes.json; src/keyWalks.indexes.test.ts pins the pairing both ways and that every key-walking script is listed. scripts/check-key-walks.mjs proves on a live project that each walk rides its index, except a row with `parent`: that is a per-parent SUBCOLLECTION walk (`<parent>/{id}/<collection>`, COLLECTION scope), which the checker's root `collection(<collection>)` probe cannot plan, so it lists the row as NOT PROBED and its index is confirmed READY instead (amazon-tokenoaut-legado.README.md). These indexes are MIGRATION-ONLY: delete them after the cutover (#1896), except produtolojaintegrada (COLLECTION_GROUP), which is PERMANENT: the Loja Integrada daily stock reconcile walks every link doc by key on it every night (apps/loja-integrada, estoque/reconcile/caminhadaVinculos.ts, step 12), and the anchor census re-runs on it too (li-integracoes-com-produto.README.md). src/keyWalks.indexes.test.ts lists it among the permanent ones. ⚠️ The six token-history subcollection indexes (tokenDuravel, token6h, tokenMagalu, actokshopee, token6hmp, tokenDuravelmp) serve 2026-12-token-historico-legado (#2248), which runs AFTER the cutover: #1896 deletes them only once that run is done (token-historico-legado.README.md).",
   "walks": [
     { "script": "2026-06-pedido-pagamento-micros", "collection": "pedidos", "scope": "COLLECTION" },
     {
@@ -64,7 +64,16 @@
       "collection": "orderML",
       "scope": "COLLECTION_GROUP"
     },
-    { "script": "2026-08-ml-pedido-pago-audit", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-08-ml-pedido-pago-audit",
+      "collection": "pagamento",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-08-ml-pedido-pago-audit",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
     { "script": "2026-08-ml-precos-ghost-keys", "collection": "produtos", "scope": "COLLECTION" },
     {
       "script": "2026-08-produto-ultima-modificacao",
@@ -116,6 +125,17 @@
       "collection": "whatsappMensagens",
       "scope": "COLLECTION"
     },
+    { "script": "2026-09-whatsapp-contato-cliente", "collection": "chat", "scope": "COLLECTION" },
+    {
+      "script": "2026-09-whatsapp-contato-cliente",
+      "collection": "mensagem",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-09-whatsapp-contato-cliente",
+      "collection": "resumo",
+      "scope": "COLLECTION_GROUP"
+    },
     {
       "script": "2026-10-amazon-tokenoaut-legado",
       "collection": "tokenoaut",
@@ -138,6 +158,333 @@
       "script": "2026-11-li-estoque-contagens",
       "collection": "estoques",
       "scope": "COLLECTION_GROUP"
-    }
+    },
+    { "script": "2026-12-arquivo-url-bucket", "collection": "arquivos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-integracao-nome-audit",
+      "collection": "integracao",
+      "scope": "COLLECTION"
+    },
+    { "script": "2026-12-pedido-itens-chaves", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-li-pagamento-chave", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-li-pagamento-chave",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-acesso-legado", "collection": "user", "scope": "COLLECTION" },
+    { "script": "2026-12-frete-modalidade-audit", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-frete-modalidade-audit",
+      "collection": "checkout",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-frete-modalidade-audit",
+      "collection": "incidentes",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-integracao-modalidade-frete-audit",
+      "collection": "integracao",
+      "scope": "COLLECTION"
+    },
+    { "script": "2026-12-drop-embeddings", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-drop-embeddings", "collection": "clientes", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "tokenDuravel",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "token6h",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "tokenMagalu",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "actokshopee",
+      "scope": "COLLECTION",
+      "parent": "integracao"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "token6hmp",
+      "scope": "COLLECTION",
+      "parent": "metodo_pgto"
+    },
+    {
+      "script": "2026-12-token-historico-legado",
+      "collection": "tokenDuravelmp",
+      "scope": "COLLECTION",
+      "parent": "metodo_pgto"
+    },
+    {
+      "script": "2026-12-shopee-integracoes-com-produto",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-amazon-integracoes-com-produto",
+      "collection": "prodAmazon",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-amazon-integracoes-com-produto",
+      "collection": "produtos",
+      "scope": "COLLECTION"
+    },
+    { "script": "2026-12-cce-cartacorrecao", "collection": "cce", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-historico-preco-custo-legado",
+      "collection": "historicoDePrecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-historico-preco-custo-legado",
+      "collection": "historicoDeCusto",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-kit-dimensoes", "collection": "produtos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-medir-caminhadas-pedidos",
+      "collection": "pedidos",
+      "scope": "COLLECTION"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "categorias", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "chat", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "clientes", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "integracao", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "pedidos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "tabMedi", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "balanco", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "questionsML", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-formato", "collection": "arquivos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "int_frete",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "checkout",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "historicoEstadoPedido",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "incidentes",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "linkPgtoMercadoPago",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "orderML", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "imposto", "scope": "COLLECTION_GROUP" },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "produtoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "variacaoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "variashopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "prodAmazon",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "produtoMagalu2",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "produtolojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "categorialojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-formato",
+      "collection": "mensagem",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-formato", "collection": "regras", "scope": "COLLECTION_GROUP" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "pedidos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "mensagem",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoEstadoPedido",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "pagamentos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "checkout",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "clientes", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "orderML",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "produtos", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "arquivos", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "variacaoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "chat", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "incidentes",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "prodAmazon",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "produtoMercadoLivre",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "variashopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "prodshopee",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "produtolojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "produtoMagalu2",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "imposto",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "categorialojaintegrada",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "linkPgtoMercadoPago",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "int_frete",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "regras",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "pagamento",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "filiais",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "cce", "scope": "COLLECTION_GROUP" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "categorias", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "integracao", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "tabMedi", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "balanco", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "questionsML", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "metodo_pgto", "scope": "COLLECTION" },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "user", "scope": "COLLECTION" },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "estoques",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "enderecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoEstoque",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoDePrecos",
+      "scope": "COLLECTION_GROUP"
+    },
+    {
+      "script": "2026-12-outer-ref-auditoria",
+      "collection": "historicoDeCusto",
+      "scope": "COLLECTION_GROUP"
+    },
+    { "script": "2026-12-outer-ref-auditoria", "collection": "nfev4", "scope": "COLLECTION_GROUP" }
   ]
 }

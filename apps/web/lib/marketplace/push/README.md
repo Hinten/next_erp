@@ -67,7 +67,8 @@ per-operation READMEs spell it out (`../estoque/README.md`, `../preco/README.md`
 (`run.ts` dispatches to the union of those ids): a conta no selected produto names
 is never called, so that denorm's completeness bounds every run. Each channel's
 link trigger keeps it — Mercado Livre on parent and variação links, Shopee on the
-parent link only.
+parent link only, Amazon on the link's own produto (a family root also lists its
+children's contas, step 9b).
 
 ⚠️ **Known limit (#1529, Q6(v)):** a selection made ONLY of variation children of a family published by THIS app reaches no Shopee conta — the link trigger stamps the conta on the anchor alone, and `run.ts` dispatches to the contas the selection's `integracoesComProduto` names. The default `/produtos` list shows parents only. A child that DOES reach the backend is resolved to its anchor there.
 
@@ -77,9 +78,11 @@ fixed: every channel backend answers in the same five `PushOutcome` values and
 the badge colours mean the same thing whatever the operation.
 
 ⚠️ **`enfileirado` is the fifth, and it is not a success wording.** A backend
-that only QUEUES the work answers it — Loja Integrada's stock push (master plan
-step 12): the route sent nothing, and the channel's queue decides minutes later,
-from fresh reads, whether anything is written. It gets its own badge
+that only QUEUES the work answers it — Loja Integrada's and Amazon's stock pushes
+(master plan step 12) and price pushes (step 13); Amazon's routes say `enviado`,
+and its providers map that to `enfileirado`: the route sent nothing, and the
+channel's queue decides minutes later, from fresh reads, whether anything is
+written. It gets its own badge
 ("Enfileirado", blue) and its own count in the summary, which appears only when
 it is above zero, so a run without queued rows keeps the exact
 `Enviados N · Pulados N · Falhas N` line the e2e specs pin. `rotuloSucesso`

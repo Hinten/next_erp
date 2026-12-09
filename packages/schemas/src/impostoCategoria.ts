@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { millisSinceEpoch } from './shared/datetime';
-import { idRefSchema } from './shared/outerRef';
+import { outerRefSchema } from './shared/outerRef';
 import { indEscalaField, nveField, taxConfigFields } from './imposto/tribute';
 import type { CollectionMetadata } from './types';
 
@@ -21,7 +21,7 @@ const PERM_IMPOSTO_CATEGORIA_DELETE = 1n << 98n;
  * `impostocategoria`, but its collectionId was `'imposto'`), and the scope
  * pointer keeps the legacy key `impostoCategoriaOperacaoOuterRef`: null =
  * any operação; otherwise only matches the specified operação
- * (`operacao/<id>`). Same ROLE as the produto-level pointer, different key —
+ * (`documents/operacao/<id>`). Same ROLE as the produto-level pointer, different key —
  * `impostoProduto` keeps Flutter's typo key `impostoOpercaoOuterRef` (no
  * second "a"). The migrated corpus is keyed that way, so legacy-written docs
  * resolve natively — no migration, no dual-read.
@@ -60,7 +60,7 @@ const PERM_IMPOSTO_CATEGORIA_DELETE = 1n << 98n;
  */
 export const impostoCategoriaSchema = z.object({
   id: z.string().nullable().default(null),
-  impostoCategoriaOperacaoOuterRef: idRefSchema.nullable().default(null),
+  impostoCategoriaOperacaoOuterRef: outerRefSchema.nullable().default(null),
   // Dados Gerais (lenient strings, optional — a categoria override may omit
   // them; the resolver re-validates via the engine `impostoSchema`).
   origem: z.string().nullable().optional(),

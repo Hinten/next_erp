@@ -48,9 +48,39 @@ export const SKIP_REASON = {
    * with its `+`, logged, for an operator to review by hand.
    */
   ambiguousInternational: 'ambiguous-international',
+  /**
+   * A bare 10/11-digit value whose numbering no Brazilian phone can have, so
+   * prefixing it with `55` would invent a number. The legacy corpus carries
+   * such rows: values that already began with the country code and were then
+   * cut to 10/11 digits (`55169811084`). Read as DDD `55` + local `169811084`,
+   * the old plan wrote `5555169811084`, which passes `isValidTelefone` and is
+   * then `already-normalized` forever, so the damage would never surface
+   * again. Logged for a human, like `invalid`. See {@link ehNumeracaoBrPlausivel}.
+   */
+  numeracaoBrInvalida: 'numeracao-br-invalida',
 } as const satisfies Record<string, string>;
 
 export type SkipReason = (typeof SKIP_REASON)[keyof typeof SKIP_REASON];
+
+/**
+ * Whether a raw 10/11-digit value (digits only, no country code) can be a
+ * Brazilian number: a 2-digit DDD with both digits 1–9, then
+ *
+ *  - 9 local digits starting with `9` (a mobile), or
+ *  - 8 local digits starting with 2–9 (a landline, or a pre-2016 8-digit mobile
+ *    such as `3186664267`).
+ *
+ * Deliberately loose on the DDD: it does not check the list of assigned area
+ * codes, only the shape. The point is to reject what cannot be a phone at all,
+ * not to validate one. Genuine DDD-55 numbers (Rio Grande do Sul) pass:
+ * `55982914919` and `5539114078` are real shapes.
+ *
+ * Lives here, not in `normalizeTelefone`, on purpose: the shared normalizer is
+ * on the live write path, and tightening it there needs its own review.
+ */
+export function ehNumeracaoBrPlausivel(digitos: string): boolean {
+  return /^[1-9]{2}(?:9\d{8}|[2-9]\d{7})$/.test(digitos);
+}
 
 export type TelefonePlan =
   | { readonly action: 'change'; readonly from: string; readonly to: string }
@@ -78,6 +108,14 @@ export function planTelefone(
   }
   if (value.includes('*')) {
     return { action: 'skip', reason: SKIP_REASON.masked, value: stored };
+  }
+  // Only where `normalizeTelefone` would prefix `55`: the BR path, no `+`, and
+  // 10/11 digits. An international or `+` value keeps its own country code.
+  if (!options.internacional && !value.startsWith('+')) {
+    const digitos = value.replace(/\D/g, '');
+    if ((digitos.length === 10 || digitos.length === 11) && !ehNumeracaoBrPlausivel(digitos)) {
+      return { action: 'skip', reason: SKIP_REASON.numeracaoBrInvalida, value: stored };
+    }
   }
 
   const normalized = options.internacional

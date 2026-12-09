@@ -10,12 +10,12 @@ source of truth — the Firestore rules generator walks it, the data layer resol
 collection paths from it, and this page is drawn from it. If a diagram here ever
 disagrees with `packages/schemas`, **the schema wins** — update the diagram.
 
-There are **55 registered collection domains** (48 named + the 7 marketplace-link
+There are **63 registered collection domains** (56 named + the 7 marketplace-link
 produto subcollections spread in via `PRODUTO_SUBCOLLECTION_DOMAINS`). This page
 groups them into seven functional areas, each with its own ER diagram, preceded
 by a high-level map.
 
-Four of those 48 are **legacy-grant only** — legacy Mercado Livre collections the
+Four of those 56 are **legacy-grant only** — legacy Mercado Livre collections the
 new app reaches solely through the Admin SDK, registered so the generated ruleset
 does not strip access the legacy Flutter client holds on its own project. ⚠️ Since
 there is no dual run (root `CLAUDE.md` rule 8), that grant buys nothing here and is
@@ -36,11 +36,10 @@ edge is drawn `PARENT ||--o{ CHILD : "sub: <path segment>"`.
 **References are doc-path strings, not native references.** Cross-collection links
 are stored as strings, never Firestore `reference` values — the format the
 migrated corpus stores, and the one every writer in this repo emits (see
-[`shared/outerRef.ts`](https://github.com/)). Two wire forms exist, both string:
-
-- `*OuterRef` / `*OuterReference` → canonical `documents/<col>/<id>`
-  (subcollection paths allowed).
-- imposto scope refs and media `arquivoOuterRef` → bare `<col>/<id>`.
+[`shared/outerRef.ts`](https://github.com/)). Every
+`*OuterRef` / `*OuterReference`, the imposto scope refs and the media
+`arquivoOuterRef` included, holds the canonical `documents/<col>/<id>`
+(subcollection paths allowed).
 
 No `*OuterRef` is ever used in a Firestore `where()` — every consumer dereferences
 the path app-side — so a native reference would buy nothing and only fragment the
@@ -205,9 +204,6 @@ erDiagram
   produtos ||--o{ estoques : "sub: estoques"
   estoques }o--|| depositos : "depositoOuterRef"
   estoques ||--o{ historicoEstoque : "sub: historicoEstoque"
-  produtos ||--o{ historicoDePrecos : "sub"
-  historicoDePrecos }o--|| listaDePrecos : "listaDePrecoHistoricoOuterRef"
-  produtos ||--o{ historicoDeCusto : "sub"
   produtos ||--|| extraData : "sub: extraData (singleton)"
   produtos ||--o{ imposto_produto : "sub: imposto"
 
@@ -533,8 +529,6 @@ subcollection, and its key outgoing references. Subcollection paths use
 | produtoLojaIntegrada | `produtos/{produtoId}/produtolojaintegrada` | sub | pass-through |
 | estoqueProduto | `produtos/{produtoId}/estoques` | sub | `depositoOuterRef` → depositos |
 | historicoEstoque | `produtos/{produtoId}/estoques/{estoqueId}/historicoEstoque` | sub | `pedidoOuterRef`, `usuarioOuterRef` |
-| historicoPreco | `produtos/{produtoId}/historicoDePrecos` | sub | `listaDePrecoHistoricoOuterRef` → listaDePrecos |
-| historicoCusto | `produtos/{produtoId}/historicoDeCusto` | sub | — |
 | produtoExtraData | `produtos/{produtoId}/extraData` | sub | — |
 | impostoProduto | `produtos/{produtoId}/imposto` | sub | `impostoOpercaoOuterRef` → operacao |
 | categoria | `categorias` | top | `categoriaPaiOuterRef` → categorias (self) |

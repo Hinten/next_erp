@@ -6,10 +6,8 @@ name: E2E — Emulator (callables + triggers)
 # validated in CI without a staging deploy. Covers `aplicarEstoque` (estoque tab),
 # `reconciliarPagamentoPedido` (pedido Pagamentos tab, #308) and the produto triggers.
 #
-# Deliberately scoped: these specs run here because they depend on Cloud Functions
-# that are only live once a human deploys them. Every other e2e spec still runs
-# against staging (CLAUDE.md's "app/e2e on staging" decision holds). This lane
-# is OFFLINE — it needs no Firebase secrets, so it also runs on fork PRs.
+# This credential-free lane also runs on fork PRs. Cadastros runs the same
+# emulators in a separate job, and Vendas runs against staging.
 #
 # Machinery mirrors ci-storage.yml (JDK + firebase-tools + emulators:exec) and
 # e2e-reusable.yml (Playwright container + production build + Playwright
@@ -152,11 +150,11 @@ jobs:
     # container's tool cache below, the same way it did on the host.
     #
     # The host release no longer matters, because every step runs in the image's
-    # userland. `-noble` is Ubuntu 24.04, the release Playwright 1.60.0 still ships
+    # userland. `-noble` is Ubuntu 24.04, the release Playwright 1.65.2 ships
     # a Chromium build for (#2076: there is none for 26.04). That is why this job
     # stopped pinning `runs-on: ubuntu-24.04`.
     container:
-      image: mcr.microsoft.com/playwright:v1.60.0-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
       # Docker's default /dev/shm is 64 MB, which can crash Chromium tabs mid-run.
       # Sharing the host IPC namespace is Playwright's recommended CI setting.
       options: --ipc=host
@@ -210,7 +208,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install firebase-tools (pinned)
-        run: npm i -g firebase-tools@15.25.0
+        run: npm i -g firebase-tools@15.38.1
 
       # The image ships Chromium under PLAYWRIGHT_BROWSERS_PATH=/ms-playwright, so
       # this is a no-op while the tag matches the lockfile. It only downloads a

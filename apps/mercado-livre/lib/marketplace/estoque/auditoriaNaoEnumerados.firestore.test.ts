@@ -38,7 +38,7 @@
 import { randomUUID } from 'node:crypto';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/logger';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { escreverAviso, resolverAviso } from '@delfrance/data/admin/avisos';
 import {
   avisoCollection,
@@ -57,8 +57,13 @@ import {
 
 import { getAdminFirestore } from '@/lib/firebase/admin';
 
-import { contaRefForms } from '../anuncios/integracoesComProduto';
+import { adicionarContaSeViva, contaRefForms } from '../anuncios/integracoesComProduto';
 import {
+  CODIGO_NAO_ENUMERADO,
+  type CodigoNaoEnumerado,
+  type LinkNaoEnumerado,
+  type LinksNaoEnumeradosPage,
+  reclassificarProdutoNaoEnumerado,
   type FetchLinksNaoEnumeradosPage,
   fetchLinksNaoEnumeradosPage,
 } from '../anuncios/linksNaoEnumerados';
@@ -72,6 +77,26 @@ import {
   planoDoAviso,
   runAuditoriaNaoEnumerados,
 } from './auditoriaNaoEnumerados';
+
+import {
+  AVISO,
+  AVISOS_ABERTOS,
+  AVISOS_RESOLVIDOS,
+  CAMINHOS_DE_X,
+  FORMAS_DE_X,
+  OUTRA,
+  P,
+  PAGINA,
+  RESOLVIDO_SENTINELA_US,
+  RUN,
+  X,
+  X2,
+  contasDo,
+  limpar,
+  semearAvisos,
+  semearProdutosELinks,
+  sobras,
+} from './auditoriaNaoEnumerados.fixture';
 
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 const TIPO = TIPO_AVISO.anuncioForaDaSincronizacao;
@@ -162,20 +187,20 @@ function walkComGancho(alvo: string, gancho: () => Promise<void>): FetchLinksNao
   };
 }
 
-beforeEach(async () => {
-  process.env[STOCK_SYNC_FLAG_ENV] = '1';
-  vi.spyOn(logger, 'info').mockImplementation(() => {});
-  vi.spyOn(logger, 'warn').mockImplementation(() => {});
-  vi.spyOn(logger, 'error').mockImplementation(() => {});
-  if (EMULATED) await purge();
-});
-
-afterEach(() => {
-  delete process.env[STOCK_SYNC_FLAG_ENV];
-  vi.restoreAllMocks();
-});
-
 describe.skipIf(!EMULATED)('the monthly link audit (Firestore emulator)', () => {
+  beforeEach(async () => {
+    process.env[STOCK_SYNC_FLAG_ENV] = '1';
+    vi.spyOn(logger, 'info').mockImplementation(() => {});
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    vi.spyOn(logger, 'error').mockImplementation(() => {});
+    await purge();
+  });
+
+  afterEach(() => {
+    delete process.env[STOCK_SYNC_FLAG_ENV];
+    vi.restoreAllMocks();
+  });
+
   it('⭐ walks real pages, heals class 2 keeping the array, raises, resolves — and touches no row but its own', async () => {
     const u = randomUUID().replace(/-/g, '');
     const X = `aud${u}`;
@@ -432,5 +457,199 @@ describe.skipIf(!EMULATED)('the monthly link audit (Firestore emulator)', () => 
     const outroCanal = await lerAviso(chaveDoAviso(lojaShopee, 'p2'));
     expect(outroCanal.exists).toBe(true);
     expect(outroCanal.data).toMatchObject({ canal: 'shopee', resolvidoEm: null });
+  });
+});
+
+/** What (a) must find and (b) must re-derive, per produto. `null` = clean / not a finding. */
+const ESPERADO: Readonly<Record<string, CodigoNaoEnumerado | null>> = {
+  [P.derivado]: CODIGO_NAO_ENUMERADO.contaForaDoProduto,
+  [P.filho]: CODIGO_NAO_ENUMERADO.linkEmVariacao,
+  [P.paiVazio]: CODIGO_NAO_ENUMERADO.paiIdInvalido,
+  [P.saudavel]: null,
+  [P.soFechado]: null,
+  [P.nuncaPublicado]: null,
+  [P.orfao]: CODIGO_NAO_ENUMERADO.produtoAusente,
+};
+
+describe.skipIf(!EMULATED)('link audit query behavior on Enterprise Firestore', () => {
+  let db: Firestore;
+  /** (a)'s outcome, for (b) to agree with. */
+  let achadosDaVarredura: LinkNaoEnumerado[] | null = null;
+  let limposDaVarredura: string[] | null = null;
+
+  beforeAll(async () => {
+    db = getAdminFirestore();
+    await semearProdutosELinks(db);
+    await semearAvisos(db);
+    expect((await produtoCollection.docRef(db, {}, P.saudavel).get()).exists).toBe(true);
+  });
+
+  afterAll(async () => {
+    if (db == null) return;
+    await limpar(db);
+    expect(await sobras(db)).toEqual([]);
+  });
+
+  async function exigirDeriva(): Promise<void> {
+    expect(await contasDo(db, P.derivado)).toEqual([OUTRA]);
+  }
+
+  it('(a) drains the audit’s walk — one ref form at a time — over real cursors: every link exactly once, every finding classified', async () => {
+    await exigirDeriva();
+
+    const paginas: LinksNaoEnumeradosPage[] = [];
+    for (const { ref, caminhos } of FORMAS_DE_X) {
+      // Each form from ITS first page: a cursor belongs to the form that made it.
+      const daForma: LinksNaoEnumeradosPage[] = [];
+      let apos: string | null = null;
+      for (let i = 0; i < 20; i += 1) {
+        const pagina = await fetchLinksNaoEnumeradosPage(db, {
+          integracaoId: X,
+          contaRef: ref,
+          pageLimit: PAGINA,
+          afterLinkPath: apos,
+        });
+        daForma.push(pagina);
+        if (pagina.nextAfterLinkPath == null) break;
+        apos = pagina.nextAfterLinkPath;
+      }
+      // The cursors are this form's own sorted paths at every PAGINA-th step — the
+      // walk resumed exactly after each REAL DocumentReference, never from the top,
+      // and never into the other form's links.
+      expect(
+        daForma.map((p) => p.nextAfterLinkPath).filter((c) => c != null),
+        `${ref}: the cursors`,
+      ).toEqual(caminhos.filter((_, i) => (i + 1) % PAGINA === 0));
+      // 4 links at 2 a page: two FULL pages, then the empty one that drains.
+      expect(
+        daForma.map((p) => p.lidos),
+        `${ref}: links read per page`,
+      ).toEqual([2, 2, 0]);
+      paginas.push(...daForma);
+    }
+
+    const lidos = paginas.reduce((s, p) => s + p.lidos, 0);
+    // EXACTLY the seeded count: fewer is a skipped page, more a repeated one —
+    // or another conta's link (X2's sits on the same produto) admitted by `==`.
+    expect(lidos, 'links read across the whole walk').toBe(CAMINHOS_DE_X.length);
+    // The noise guard: the closed and never-published links are read, not inspected.
+    expect(paginas.reduce((s, p) => s + p.inspecionados, 0)).toBe(5);
+    expect(paginas.reduce((s, p) => s + p.produtosLidos, 0)).toBe(5);
+
+    const achados = paginas
+      .flatMap((p) => p.naoEnumerados)
+      .sort((a, b) => (a.produtoId < b.produtoId ? -1 : 1));
+    expect(achados).toEqual([
+      { produtoId: P.derivado, itemId: 'MLB-A', code: CODIGO_NAO_ENUMERADO.contaForaDoProduto },
+      { produtoId: P.filho, itemId: 'MLB-B', code: CODIGO_NAO_ENUMERADO.linkEmVariacao },
+      { produtoId: P.paiVazio, itemId: 'MLB-C', code: CODIGO_NAO_ENUMERADO.paiIdInvalido },
+      { produtoId: P.orfao, itemId: 'MLB-O', code: CODIGO_NAO_ENUMERADO.produtoAusente },
+    ]);
+    const limpos = paginas.flatMap((p) => p.limpos);
+    expect(limpos, 'the healthy anchor is the walk’s only clean produto').toEqual([P.saudavel]);
+
+    achadosDaVarredura = achados;
+    limposDaVarredura = limpos;
+  });
+
+  it('(b) the pre-resolve re-read agrees with the walk, produto by produto', async () => {
+    await exigirDeriva();
+
+    const relidos: Record<string, CodigoNaoEnumerado | null> = {};
+    for (const produtoId of Object.keys(ESPERADO)) {
+      relidos[produtoId] = await reclassificarProdutoNaoEnumerado(db, produtoId, X);
+    }
+    expect(relidos).toEqual(ESPERADO);
+
+    // And with (a)'s OWN output, when (a) ran: same code for every finding,
+    // null for every clean produto.
+    if (achadosDaVarredura != null && limposDaVarredura != null) {
+      for (const achado of achadosDaVarredura) expect(relidos[achado.produtoId]).toBe(achado.code);
+      for (const limpo of limposDaVarredura) expect(relidos[limpo]).toBeNull();
+    }
+  });
+
+  it('(c) the tier-1 heal on a real transaction: adds the conta keeping the array, refuses a closed-only produto without writing, never resurrects', async () => {
+    await exigirDeriva();
+
+    expect(await adicionarContaSeViva(db, P.derivado, X)).toBe(true);
+    expect(await contasDo(db, P.derivado), 'healed — and the other conta’s entry kept').toEqual([
+      OUTRA,
+      X,
+    ]);
+
+    const antes = await produtoCollection.docRef(db, {}, P.soFechado).get();
+    expect(await adicionarContaSeViva(db, P.soFechado, X)).toBe(false);
+    const depois = await produtoCollection.docRef(db, {}, P.soFechado).get();
+    expect(depois.get('integracoesComProduto')).toEqual([OUTRA]);
+    expect(
+      depois.updateTime?.isEqual(antes.updateTime!),
+      'a refused heal must not write at all — the produto’s updateTime moved',
+    ).toBe(true);
+
+    // The orphan's link is live, so the survivor read says yes — and the commit
+    // must still fail NOT_FOUND rather than create a one-field husk.
+    expect(await adicionarContaSeViva(db, P.orfao, X)).toBe(false);
+    expect((await produtoCollection.docRef(db, {}, P.orfao).get()).exists).toBe(false);
+  });
+
+  it('(d) the open-avisos read on real docs: every OPEN row, never a resolved one — and the in-memory filter keeps exactly X’s', async () => {
+    const { linhas, truncada } = await listarAvisosAbertos(db);
+    expect(truncada).toBe(false);
+
+    // This run's rows only — the rest of the bell is not this suite's.
+    const daRodada = linhas.filter((l) => l.chave.includes(RUN));
+    expect(daRodada.map((l) => l.chave).sort()).toEqual([...AVISOS_ABERTOS].sort());
+    // The read PROJECTS what the audit decides on — the stored canal and tipo.
+    expect(daRodada.find((l) => l.chave === AVISO.outroCanal)).toMatchObject({
+      tipo: TIPO,
+      canal: CANAL_AVISO.shopee,
+    });
+    expect(daRodada.find((l) => l.chave === AVISO.outroTipo)).toMatchObject({
+      tipo: TIPO_AVISO.estoqueAcimaDoDisponivel,
+      canal: CANAL_AVISO.mercadoLivre,
+    });
+
+    // The audit's in-memory filter over the real rows. Sorted before comparing:
+    // with no `orderBy` the Enterprise read promises NO order — and gives none
+    // (2026-10-09: X's two rows came back out of key order) — which the audit
+    // never needs.
+    const { doProdutor, foraDoFormato } = classificarAvisosAbertos(daRodada);
+    expect([...avisosDaConta(doProdutor, X)].sort((a, b) => (a.chave < b.chave ? -1 : 1))).toEqual([
+      {
+        chave: AVISO.aberto1,
+        prefixo: chaveDeAviso({ tipo: TIPO, conta: X }),
+        produtoId: P.filho,
+        params: {
+          situacao: SITUACAO_ANUNCIO_FORA_DA_SINCRONIZACAO.linkEmVariacao,
+          anuncio: 'MLB-B',
+          anuncios: 1,
+        },
+      },
+      {
+        chave: AVISO.aberto2,
+        prefixo: chaveDeAviso({ tipo: TIPO, conta: X }),
+        produtoId: P.paiVazio,
+        params: {
+          situacao: SITUACAO_ANUNCIO_FORA_DA_SINCRONIZACAO.paiIdInvalido,
+          anuncio: 'MLB-C',
+          anuncios: 1,
+        },
+      },
+    ]);
+    expect(avisosDaConta(doProdutor, X2).map((a) => a.chave)).toEqual([AVISO.outraConta]);
+    expect([...foraDoFormato].sort()).toEqual([AVISO.semEntidade, AVISO.segmentoExtra].sort());
+
+    // The rows left out EXIST — otherwise their absence above proves nothing.
+    for (const chave of AVISOS_RESOLVIDOS) {
+      const snap = await avisoCollection.docRef(db, {}, chave).get();
+      expect(snap.exists, chave).toBe(true);
+      // Resolved — and at the sentinel EXACTLY: the stale sweep finds a crashed
+      // run's witness by that one point, so a handle that rewrote the value
+      // would leak every witness silently.
+      expect(snap.get('resolvidoEm'), `${chave}: resolved at RESOLVIDO_SENTINELA_US`).toBe(
+        RESOLVIDO_SENTINELA_US,
+      );
+    }
   });
 });

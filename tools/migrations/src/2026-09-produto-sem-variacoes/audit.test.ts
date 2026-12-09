@@ -5,6 +5,7 @@ import {
   CAMPOS_ESTOQUE,
   CAMPOS_PEDIDO_RESERVA,
   CAMPOS_PRODUTO_CENSO,
+  CAMPOS_PRODUTO_FAMILIA_DE_MUITOS,
   CONCORRENCIA_ESTOQUE,
   JANELA_ESTOQUE,
   run,
@@ -391,13 +392,13 @@ describe('produto-sem-variacoes census — the conversion total is flag-independ
     'produtos/familia/estoques': [estoque('familia', 'dep-1', 7)],
   };
 
-  it('reports the same MOVERIA with and without --target residuais', async () => {
+  it('reports the same converted-produto units with and without --target residuais', async () => {
     await run(ctx({ cols: corpus }));
-    const semAlvo = linhaQueContem('MOVERIA para o filho único');
+    const semAlvo = linhaQueContem('a conversão não move estoque');
     expect(semAlvo).toContain(': 20');
 
     await run(ctx({ cols: corpus, targets: ['residuais'] }));
-    const comAlvo = linhaQueContem('MOVERIA para o filho único');
+    const comAlvo = linhaQueContem('a conversão não move estoque');
     expect(comAlvo).toContain(': 20');
   });
 
@@ -571,9 +572,9 @@ describe('produto-sem-variacoes census — kit exposure', () => {
     expect(linhaQueContem('pior fan-out')).toContain('3 kit(s)');
   });
 
-  // ⚠️ The near-miss: a reference to a produto the conversion does NOT touch is
-  // not work the window has to do. Counting every reference would inflate the
-  // number a human sizes the kit phase from.
+  // ⚠️ The near-miss: the line counts references to the produtos the conversion
+  // converts, and only those — a reference to a family that already exists is a
+  // different population (the pointer arm's), and folding it in would blur both.
   it('counts only the references pointing at a produto the conversion converts', async () => {
     const contexto = ctx({
       cols: {
@@ -589,7 +590,9 @@ describe('produto-sem-variacoes census — kit exposure', () => {
 
     await run(contexto);
 
-    expect(linhaQueContem('obriga a reapontar')).toContain('1 referência(s)');
+    expect(linhaQueContem('nomeiam um produto a converter')).toContain(
+      '1 referência(s) — continuam válidas',
+    );
   });
 
   it('says so plainly when no produto is a kit component', async () => {
@@ -848,7 +851,7 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
     expect(invertido).toEqual(emOrdem);
     expect(linhas).toEqual(logEmOrdem);
     // Σ (i + 1) for i in 0..39.
-    expect(linhaQueContem('MOVERIA para o filho único')).toContain(': 820');
+    expect(linhaQueContem('a conversão não move estoque')).toContain(': 820');
     expect(linhaQueContem('pior fan-out')).toContain('r0005');
   });
 
@@ -904,5 +907,117 @@ describe('produto-sem-variacoes census — bounded estoque prefetch', () => {
       ),
     ).rejects.toBe(falha);
     expect(registros.map((r) => r.path)).toEqual(ids(6).map((id) => `produtos/${id}`));
+  });
+});
+
+describe('produto-sem-variacoes census — --target familia-de-muitos', () => {
+  const mapa = (...ids: string[]) => ({
+    componentesKit: Object.fromEntries(ids.map((id) => [id, { quantidade: 2 }])),
+    componentesKitKeys: ids,
+  });
+  const kit = (id: string, data: Record<string, unknown>) => produto(id, { ehKit: true, ...data });
+  const corpus = {
+    produtos: [
+      // Component families: two of many, one of one.
+      produto('camisa'),
+      produto('camisa-p', { paiId: 'camisa' }),
+      produto('camisa-m', { paiId: 'camisa' }),
+      produto('calca'),
+      produto('calca-p', { paiId: 'calca' }),
+      produto('calca-m', { paiId: 'calca' }),
+      produto('bone'),
+      produto('bone-un', { paiId: 'bone' }),
+      // (a) the template, and (d) one of its two children.
+      kit('kit-a', mapa('camisa')),
+      kit('kit-a-1', { paiId: 'kit-a', ...mapa('camisa-p') }),
+      kit('kit-a-2', { paiId: 'kit-a', ...mapa('camisa') }),
+      // (b) a family of one and its sole child, which carry the same map.
+      kit('kit-b', mapa('calca')),
+      kit('kit-b-un', { paiId: 'kit-b', ...mapa('calca') }),
+      // (c) a childless root; the family-of-one component is not a finding.
+      kit('kit-c', { ...mapa('camisa', 'bone'), ehKit: false, ehKitVirtual: true }),
+      // A leftover map on a produto that is not a kit.
+      produto('ex-kit', { ehKit: false, ...mapa('calca') }),
+      // A component that does not bound the kit today.
+      kit('kit-livre', {
+        componentesKit: { calca: { quantidade: 1, limitarEstoque: false } },
+        componentesKitKeys: ['calca'],
+      }),
+    ],
+    'produtos/camisa/estoques': [estoque('camisa', 'dep-1', 9)],
+    'produtos/calca/estoques': [estoque('calca', 'dep-1', 0)],
+  };
+  const ALVO = ['familia-de-muitos'];
+  const doAlvo = (registros: Registro[]) =>
+    registros.filter((r) => r.field === 'kit-com-familia-de-muitos');
+
+  it('lists only the roles to review, with the component parent stock', async () => {
+    const registros: Registro[] = [];
+    const lidas: string[] = [];
+    const summary = await run(ctx({ cols: corpus, registros, lidas, targets: ALVO }));
+
+    const achados = doAlvo(registros).map((r) => r.to as Record<string, unknown>);
+    expect(
+      achados.map((a) => [a.kitId, a.papel, a.componenteId, a.disponivelNoPaiDoComponente]),
+    ).toEqual([
+      ['kit-a-2', 'filho', 'camisa', 9],
+      ['kit-b', 'raiz-de-um', 'calca', 0],
+      ['kit-b-un', 'filho', 'calca', 0],
+      ['kit-c', 'raiz-sem-filhos', 'camisa', 9],
+      ['kit-livre', 'raiz-sem-filhos', 'calca', 0],
+    ]);
+    expect(achados.map((a) => a.kitEhFilhoUnico)).toEqual([false, false, true, false, false]);
+    expect(achados[0]).toMatchObject({ kitSku: 'kit-a-2', componenteSku: 'camisa', quantidade: 2 });
+    expect(summary.docsChanged).toBe(registros.length);
+
+    // One walk, and one estoque read per DISTINCT component parent.
+    expect(lidas.filter((p) => p === 'produtos')).toHaveLength(1);
+    expect(lidas.filter((p) => p === 'produtos/camisa/estoques')).toHaveLength(1);
+    expect(lidas.filter((p) => p === 'produtos/calca/estoques')).toHaveLength(1);
+  });
+
+  it('prints the split and the stock symptom of the rows to review', async () => {
+    await run(ctx({ cols: corpus, targets: ALVO }));
+    expect(linhaQueContem('VÁRIOS filhos')).toContain('7 componente(s)');
+    expect(linhaQueContem('raiz-de-muitos:')).toContain('1 componente(s)');
+    expect(linhaQueContem('nao-kit:')).toContain('1 componente(s)');
+    const revisar = linhaQueContem('a REVISAR: ');
+    expect(revisar).toContain('a REVISAR: 5 componente(s)');
+    expect(revisar).toContain('Em 2 o pai do componente tem unidades');
+    expect(revisar).toContain('em 2 não tem');
+    expect(revisar).toContain('em 1 limitarEstoque=false');
+    expect(linhaQueContem('no filho único de um kit')).toContain('desses, 1 ');
+  });
+
+  it('adds rows only: without the target every other row is the same, and no map is read', async () => {
+    const sem: Registro[] = [];
+    const selecoes = new Map<string, readonly string[]>();
+    const lidas: string[] = [];
+    await run(ctx({ cols: corpus, registros: sem, lidas, obs: { selecoes } }));
+    expect(selecoes.get('produtos')).toEqual(CAMPOS_PRODUTO_CENSO);
+    expect(lidas).not.toContain('produtos/camisa/estoques');
+    expect(linhaQueContem('use --target familia-de-muitos')).not.toBe('');
+
+    const com: Registro[] = [];
+    await run(ctx({ cols: corpus, registros: com, targets: ALVO }));
+    expect(com.filter((r) => r.field !== 'kit-com-familia-de-muitos')).toEqual(sem);
+  });
+
+  it('projects every field it reads', async () => {
+    const acessos = new Map<string, Set<string>>();
+    await run(ctx({ cols: corpus, targets: ALVO, obs: { acessos } }));
+    for (const campo of acessos.get('produtos') ?? []) {
+      expect(CAMPOS_PRODUTO_FAMILIA_DE_MUITOS).toContain(campo);
+    }
+  });
+
+  it('rethrows a failed component-parent read unchanged', async () => {
+    const falha = new TypeError('estoque');
+    const aoLerEstoque = async (path: string) => {
+      if (path === 'produtos/calca/estoques') throw falha;
+    };
+    await expect(run(ctx({ cols: corpus, targets: ALVO, obs: { aoLerEstoque } }))).rejects.toBe(
+      falha,
+    );
   });
 });

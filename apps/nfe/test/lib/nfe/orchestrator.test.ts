@@ -47,10 +47,14 @@ import {
   ESTADO_NFE,
   FORMA_PAGAMENTO,
   IND_INCENTIVO,
+  IND_INTERMED_OPERACAO,
   IND_ISS,
+  INTEGRACAO_TIPO,
   MOD_BC,
+  TIPO_CLIENTE,
   freteDoPedidoSchema,
   pagamentoSchema,
+  type IndIntermedOperacao,
   type NFeConfig,
   type Pagamento,
 } from '@delfrance/schemas';
@@ -657,6 +661,66 @@ describe('emitirPedido — happy paths', () => {
     expect(result.cStat).toBe('103');
     expect(result.nRec).toBe('351000000000123');
     expect(result.chave).toBe(CHAVE);
+  });
+});
+
+describe('emitirPedido — intermediary details in the generated XML', () => {
+  async function emitirXml(indIntermed: IndIntermedOperacao, integracaoPedidoOuterRef: string) {
+    const { fs } = fakeFirestore({
+      events: [],
+      pedido: { ...pedidoComImposto(impostoCsosn102()), integracaoPedidoOuterRef },
+      operacao: { indIntermed },
+      extraDocs: {
+        'clientes/C-1': {
+          tipo: TIPO_CLIENTE.pessoaFisica,
+          nome: 'Cliente Teste',
+          cpf_cnpj: '52998224725',
+        },
+        'integracao/I-1': {
+          nome: 'Conta padrão',
+          tipo: INTEGRACAO_TIPO.mercadoLivre,
+          padrao: true,
+          filialIntegracaoPedidoOuterRef: 'filiais/F-1',
+          cpf_cnpj: '11222333000181',
+          idCadIntTran: 'LOJA-PADRAO',
+        },
+        'integracao/I-2': {
+          nome: 'Conta do pedido',
+          tipo: 4242, // A legacy channel code, unrelated to the intermediary details.
+          filialIntegracaoPedidoOuterRef: 'filiais/F-1',
+          cpf_cnpj: '12ABC34501DE35',
+          idCadIntTran: 'Loja São José',
+        },
+      },
+    });
+    const nfe = await vi.importActual<typeof import('@delfrance/integrations-nfe')>(
+      '@delfrance/integrations-nfe',
+    );
+    vi.mocked(generateNFe).mockImplementationOnce(nfe.generateNFe);
+    vi.mocked(autorizarLote).mockResolvedValueOnce(RET_ENVI_103);
+
+    await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    return vi.mocked(signNFe).mock.calls[0]?.[0];
+  }
+
+  it('writes the exact values from the order account even with an unrelated legacy channel code', async () => {
+    const xml = await emitirXml(
+      IND_INTERMED_OPERACAO.plataformaTerceiros,
+      'documents/integracao/I-2',
+    );
+
+    expect(xml).toContain('<indIntermed>1</indIntermed>');
+    expect(xml).toContain(
+      '<infIntermed><CNPJ>12ABC34501DE35</CNPJ><idCadIntTran>Loja São José</idCadIntTran></infIntermed>',
+    );
+  });
+
+  it('omits the intermediary block for a direct sale even when the order account has the details', async () => {
+    const xml = await emitirXml(IND_INTERMED_OPERACAO.semIntermediador, 'integracao/I-2');
+
+    expect(xml).toContain('<indIntermed>0</indIntermed>');
+    expect(xml).not.toContain('<infIntermed>');
   });
 });
 
@@ -3752,21 +3816,29 @@ describe('buildExporta', () => {
 });
 
 describe('buildInfIntermed', () => {
+  const integracaoPath = 'integracao/I-1';
+  const thirdParty = { indIntermed: IND_INTERMED_OPERACAO.plataformaTerceiros } as const;
+
   it('returns undefined when operacao.indIntermed !== "1"', () => {
-    const out = __internal.buildInfIntermed(null, { indIntermed: '0' } as never);
+    const out = __internal.buildInfIntermed(
+      null,
+      { indIntermed: IND_INTERMED_OPERACAO.semIntermediador },
+      integracaoPath,
+    );
     expect(out).toBeUndefined();
   });
 
   it('throws when indIntermed=1 but no Integracao doc is loaded', () => {
-    expect(() => __internal.buildInfIntermed(null, { indIntermed: '1' } as never)).toThrow(
-      /no Integracao doc resolved/,
+    expect(() => __internal.buildInfIntermed(null, thirdParty, integracaoPath)).toThrow(
+      "cadastro da integração 'integracao/I-1'",
     );
   });
 
   it('returns CNPJ + idCadIntTran when Integracao is loaded', () => {
     const out = __internal.buildInfIntermed(
-      { cpf_cnpj: '99999999000191', idCadIntTran: 'SELLER-123' } as never,
-      { indIntermed: '1' } as never,
+      { cpf_cnpj: '99999999000191', idCadIntTran: 'SELLER-123' },
+      thirdParty,
+      integracaoPath,
     );
     expect(out).toEqual({
       CNPJ: '99999999000191',
@@ -3774,13 +3846,14 @@ describe('buildInfIntermed', () => {
     });
   });
 
-  it('throws when Integracao is missing idCadIntTran', () => {
-    expect(() =>
-      __internal.buildInfIntermed(
-        { cpf_cnpj: '99999999000191', idCadIntTran: null } as never,
-        { indIntermed: '1' } as never,
-      ),
-    ).toThrow(/idCadIntTran/);
+  it.each([
+    { cpf_cnpj: null, idCadIntTran: 'SELLER-123' },
+    { cpf_cnpj: '99999999000191', idCadIntTran: null },
+    { cpf_cnpj: '99999999000191', idCadIntTran: '   ' },
+  ])('names both fields to configure when the pair is incomplete (%j)', (integracao) => {
+    expect(() => __internal.buildInfIntermed(integracao, thirdParty, integracaoPath)).toThrow(
+      'CNPJ do intermediador e o identificador no intermediador',
+    );
   });
 });
 

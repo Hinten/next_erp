@@ -22,6 +22,14 @@ export function amazonClientFalso(metodos: Partial<AmazonClient> = {}): AmazonCl
     conta: naoEsperado('conta'),
     oauthStart: naoEsperado('oauthStart'),
     etiqueta: naoEsperado('etiqueta'),
+    enviarEstoque: naoEsperado('enviarEstoque'),
+    enviarPrecos: naoEsperado('enviarPrecos'),
+    atualizarPrecos: naoEsperado('atualizarPrecos'),
+    statusAtualizacaoPrecos: naoEsperado('statusAtualizacaoPrecos'),
+    cancelarAtualizacaoPrecos: naoEsperado('cancelarAtualizacaoPrecos'),
+    enviarNfe: naoEsperado('enviarNfe'),
+    vincularSku: naoEsperado('vincularSku'),
+    vincularItemPedido: naoEsperado('vincularItemPedido'),
   };
   return { ...base, ...metodos };
 }

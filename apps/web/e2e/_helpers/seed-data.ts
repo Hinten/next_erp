@@ -355,7 +355,7 @@ export async function seedMedidaComMarketplace(prefix: string): Promise<{
       codigo: 'MKT-001',
       descricao: null,
       fotosArquivosIds: [photoId],
-      fotos: [{ arquivoOuterRef: `arquivos/${photoId}` }],
+      fotos: [{ arquivoOuterRef: `documents/arquivos/${photoId}` }],
       tabelasDeMedidasMercadoLivre: mercadoLivre,
       tabelasMedidasShopee: shopee,
       dataCadastro: Date.now(),
@@ -4725,8 +4725,14 @@ export async function getProdutoIdBySku(sku: string): Promise<string | null> {
 }
 
 /** Doc id of the first produto whose `nome` equals `nome`, or null. */
-export async function getProdutoIdByNome(nome: string): Promise<string | null> {
-  const snap = await db().collection('produtos').where('nome', '==', nome).limit(1).get();
+export async function getProdutoPaiIdByNome(nome: string): Promise<string | null> {
+  // Creating a parent also creates its sole child with the same name.
+  const snap = await db()
+    .collection('produtos')
+    .where('nome', '==', nome)
+    .where('paiId', '==', null)
+    .limit(1)
+    .get();
   return snap.docs[0]?.id ?? null;
 }
 
@@ -5713,7 +5719,7 @@ export async function seedPedidoAnexosFixtures(prefix: string): Promise<{
   batch.set(
     db().collection('produtos').doc(parentProdutoId),
     produtoBody(parentProdutoId, skuParent, {
-      anexos: [{ arquivoOuterRef: `arquivos/${arquivoId}` }],
+      anexos: [{ arquivoOuterRef: `documents/arquivos/${arquivoId}` }],
     }),
   );
   batch.set(
@@ -6258,4 +6264,57 @@ export async function cleanupPedidoEtiquetaAmazonFixtures(prefix: string): Promi
   await cleanupPedidoSubcollectionByPrefix('historicoFtIni', prefix);
   await cleanupPedidoSubcollectionByPrefix('historicoEstadoPedido', prefix);
   await cleanupByFieldPrefix('pedidos', 'numero', prefix);
+}
+
+/**
+ * One plain produto (no variations) holding ONE Amazon link, in the field names
+ * the produto's Amazon tab reads. Every value is fake. Pass a conta that is
+ * INACTIVE and has no seller, so no backend job ever picks the link up.
+ *
+ * The ids are deterministic so the teardown can sweep the link subcollection
+ * (`cleanupProdutoSubcollection`) even after a seed that died half-way.
+ */
+export async function seedProdutoAmazonVinculado(
+  prefix: string,
+  integracaoId: string,
+): Promise<{ produtoId: string; linkId: string; sku: string }> {
+  const produtoId = `${prefix}-prod`;
+  const linkId = `${prefix}-link`;
+  const sku = `${prefix}-sku`;
+  const produtoRef = db().collection('produtos').doc(produtoId);
+  const batch = db().batch();
+  batch.set(produtoRef, {
+    ultimaModificacao: Date.now(),
+    nome: produtoId,
+    sku,
+    publicado: false,
+    ehKit: false,
+    ehKitVirtual: false,
+    ofereceFreteGratis: false,
+    permiteVendaSemEstoque: false,
+    fotos: null,
+    videos: null,
+    paiId: null,
+    ordem: null,
+    timestamp: new Date().toISOString(),
+  });
+  batch.set(produtoRef.collection('prodAmazon').doc(linkId), {
+    contaAmazonOuterRef: `documents/integracao/${integracaoId}`,
+    name: `${prefix}-anuncio`,
+    sku,
+    asin: 'B000000000',
+  });
+  await batch.commit();
+  return { produtoId, linkId, sku };
+}
+
+/** Whether a produto's Amazon link doc exists (an Admin read: strongly consistent). */
+export async function vinculoAmazonExiste(produtoId: string, linkId: string): Promise<boolean> {
+  const snap = await db()
+    .collection('produtos')
+    .doc(produtoId)
+    .collection('prodAmazon')
+    .doc(linkId)
+    .get();
+  return snap.exists;
 }

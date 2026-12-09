@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest';
 
 import {
   liCategoriaSchema,
+  liEcoProdutoSchema,
   liEnvelopeSchema,
   liGradeDetalheSchema,
   liGradeSchema,
+  liImagemComIdSchema,
   liMarcaSchema,
   liMetaSchema,
   liOpcaoGradeSchema,
   liPedidoBuscaLinhaSchema,
+  liProdutoCompletoDetalheSchema,
+  liProdutoCriadoSchema,
+  liProdutoPorSkuLinhaSchema,
 } from '../src/types';
 import {
   categoriaSintetica,
@@ -153,6 +158,46 @@ describe('passthrough', () => {
   it('a row missing a declared field fails', () => {
     const { nome: _nome, ...semNome } = categoriaPagina1.objects[0];
     expect(liCategoriaSchema.safeParse(semNome).success).toBe(false);
+  });
+});
+
+describe('the four schemas that STRIP, on purpose', () => {
+  const REPETIDO = { descricao_completa: 'x', imagem_url: 'https://fotos.invalid/a.jpg' };
+
+  it.each([
+    ['liEcoProdutoSchema', liEcoProdutoSchema, { sku: 'A' }],
+    ['liProdutoCriadoSchema', liProdutoCriadoSchema, { id: 1, sku: 'A' }],
+    ['liImagemComIdSchema', liImagemComIdSchema, { id: 1, posicao: '0' }],
+    ['liProdutoPorSkuLinhaSchema', liProdutoPorSkuLinhaSchema, { id: 1, sku: 'A' }],
+  ])('%s keeps its own leaves and drops the description and the photo URL', (_n, schema, corpo) => {
+    expect(schema.parse({ ...corpo, ...REPETIDO })).toEqual(corpo);
+  });
+
+  it('near-miss: the full produto detail keeps them, like every other schema', () => {
+    const detalhe = {
+      id: 1,
+      tipo: 'atributo',
+      ativo: true,
+      bloqueado: false,
+      removido: false,
+      preco_cheio: null,
+      preco_promocional: null,
+      preco_custo: null,
+      preco_sob_consulta: false,
+      ...REPETIDO,
+    };
+    expect(liProdutoCompletoDetalheSchema.parse(detalhe)).toEqual(detalhe);
+  });
+
+  it.each([
+    ['liProdutoCriadoSchema', liProdutoCriadoSchema],
+    ['liImagemComIdSchema', liImagemComIdSchema],
+    ['liProdutoPorSkuLinhaSchema', liProdutoPorSkuLinhaSchema],
+  ])('%s needs a positive id, as a number or its text', (_n, schema) => {
+    for (const id of [7, '7']) expect(schema.parse({ id, sku: null }).id).toBe(7);
+    for (const id of [0, '0', -1, 1.5, '', null, undefined, 'abc', true]) {
+      expect(schema.safeParse({ id, sku: null }).success, JSON.stringify(id)).toBe(false);
+    }
   });
 });
 

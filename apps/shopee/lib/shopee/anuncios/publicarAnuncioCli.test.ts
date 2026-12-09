@@ -996,7 +996,7 @@ describe('tax_info imprime CHAVES e VALORES (C34)', () => {
 
 describe('size_chart_info (passo 18)', () => {
   const SENTINELA_IMAGE_ID_TABELA = 'SENTINELA-IMAGE-ID-DA-FOTO-DA-TABELA';
-  const FOTO_DA_TABELA = fotoSchema.parse({ arquivoOuterRef: 'arquivos/arq-tabela-1' });
+  const FOTO_DA_TABELA = fotoSchema.parse({ arquivoOuterRef: 'documents/arquivos/arq-tabela-1' });
 
   function secao(p: PlanoPublicacao): string {
     const texto = renderizarPlano(p, contexto()).join('\n');

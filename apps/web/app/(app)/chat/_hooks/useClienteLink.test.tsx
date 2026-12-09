@@ -4,14 +4,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 
-const { getDocsMock, getDocMock } = vi.hoisted(() => ({
+const { getDocsMock, getDocMock, whereOpMock } = vi.hoisted(() => ({
   getDocsMock: vi.fn(),
   getDocMock: vi.fn(),
+  whereOpMock: vi.fn(),
 }));
 
 beforeEach(() => {
   getDocsMock.mockReset();
   getDocMock.mockReset();
+  whereOpMock.mockReset();
 });
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => db }));
@@ -23,7 +25,14 @@ vi.mock('@/lib/data/clienteCollection', () => ({
 }));
 vi.mock('@delfrance/data', async (importActual) => {
   const actual = await importActual<typeof import('@delfrance/data')>();
-  return { ...actual, buildQuery: (ref: unknown) => ref };
+  return {
+    ...actual,
+    buildQuery: (ref: unknown) => ref,
+    whereOp: (...args: Parameters<typeof actual.whereOp>) => {
+      whereOpMock(...args);
+      return actual.whereOp(...args);
+    },
+  };
 });
 vi.mock('firebase/firestore', async (importActual) => {
   const actual = await importActual<typeof import('firebase/firestore')>();
@@ -44,19 +53,27 @@ describe('clienteUserRefCandidates', () => {
     expect(clienteUserRefCandidates('')).toBeNull();
   });
 
-  it('extracts the uid and yields both stored userCliente shapes', () => {
-    expect(clienteUserRefCandidates('documents/usuarios/abc123')).toEqual([
-      'documents/usuarios/abc123',
-      'usuarios/abc123',
+  const QUATRO = ['documents/usuarios/U1', 'usuarios/U1', 'documents/user/U1', 'user/U1'];
+
+  it.each(QUATRO)('EQUAL: %s yields all four stored userCliente spellings of U1 (#1173)', (ref) => {
+    expect(clienteUserRefCandidates(ref)).toEqual(QUATRO);
+  });
+
+  it('⚠️ NEAR-MISS: the uid is not case-folded — `user/u1` queries u1, never U1', () => {
+    expect(clienteUserRefCandidates('documents/user/u1')).toEqual([
+      'documents/usuarios/u1',
+      'usuarios/u1',
+      'documents/user/u1',
+      'user/u1',
     ]);
   });
 
-  it('handles a bare usuarios/<uid> ref too (idFromRef takes the last segment)', () => {
-    expect(clienteUserRefCandidates('usuarios/xyz')).toEqual([
-      'documents/usuarios/xyz',
-      'usuarios/xyz',
-    ]);
-  });
+  it.each(['documents/clientes/U1', 'clientes/c1/user/U1', 'U1'])(
+    '⚠️ NEAR-MISS: %s names no usuario ⇒ null (no query)',
+    (ref) => {
+      expect(clienteUserRefCandidates(ref)).toBeNull();
+    },
+  );
 });
 
 function wrapper() {
@@ -92,6 +109,30 @@ describe('useClienteLink', () => {
     });
     await waitFor(() => expect(result.current.status).toBe('found'));
     expect(result.current).toMatchObject({ status: 'found', clienteId: 'cli1', nome: 'Ana' });
+  });
+
+  it('queries a legacy `documents/user/<uid>` thread with every stored spelling and finds its cliente', async () => {
+    getDocsMock.mockResolvedValueOnce({
+      docs: [{ id: 'cli1', data: () => ({ nome: 'Ana' }) }],
+    });
+    const { result } = renderHook(() => useClienteLink(null, 'documents/user/U1'), {
+      wrapper: wrapper(),
+    });
+    await waitFor(() => expect(result.current.status).toBe('found'));
+    expect(whereOpMock).toHaveBeenCalledWith('userCliente', 'in', [
+      'documents/usuarios/U1',
+      'usuarios/U1',
+      'documents/user/U1',
+      'user/U1',
+    ]);
+  });
+
+  it('is "error" — never "no-user" or "not-found" — for a ref that names no usuario', () => {
+    const { result } = renderHook(() => useClienteLink(null, 'documents/clientes/c1/user/U1'), {
+      wrapper: wrapper(),
+    });
+    expect(result.current.status).toBe('error');
+    expect(getDocsMock).not.toHaveBeenCalled();
   });
 
   it('is "no-user" for an anonymous conversa without hitting Firestore', () => {

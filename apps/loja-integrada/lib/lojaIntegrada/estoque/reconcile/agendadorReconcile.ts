@@ -2,9 +2,10 @@
  * The daily stock reconcile's PRODUCER, pure (master plan step 12, PR 12-g): what an enqueue of one
  * reconcile slice onto the READS queue (`filaLeituraLojaIntegrada`) means, with the transport
  * handed in — the import's producer's contract (`importacao/agendadorImportacao.ts`), for the
- * `estoque-reconcile` task. The queue is bound by a composition root in the functions codebase
- * (`functions/src/agendador.ts`), through the reads root's own region and valve readers; nothing
- * here reads the process environment.
+ * `estoque-reconcile` task. The queue is bound by a composition root — the functions codebase's
+ * (`functions/src/agendador.ts`, through the reads root's own region and valve readers) or App
+ * Hosting's (`lib/firebase/filasLi.ts`, the operator's two run requests); nothing here reads the
+ * process environment.
  *
  * ## Every task is NAMED: `idTarefaReconcileEstoqueLi(execucaoId, seq)`
  *
@@ -26,8 +27,9 @@
  * An answered `functions/task-already-exists` is SUCCESS; the closed sweep-only valve is
  * `LiTarefasDesligadasError` (the queue never resolved); a transient Cloud Tasks failure is
  * `LiTarefasTransitoriasError` (the reads producer's own naming); anything else is rethrown as
- * thrown. The payload is `{ tipo: 'estoque-reconcile', execucaoId, seq }`, parsed strict before
- * the queue is resolved; no `uri`.
+ * thrown. The payload is `{ tipo: 'estoque-reconcile', execucaoId, seq }` — plus, on the first
+ * slice of an "Atualizar preços" run alone (`preco/atualizacaoPrecoLi.ts`), its `precoSolicitado` —
+ * parsed strict before the queue is resolved; no `uri`.
  */
 import {
   type TarefaReconcileEstoqueLi,

@@ -128,7 +128,9 @@ export const idDocumentoEstoqueLiSchema = z
 /**
  * The id of one reconcile run: letters, digits, `-` and `_` only, because it names Cloud Tasks
  * tasks (`estoque-reconcile-<AAAAMMDD>` for the scheduled run, `…-manual-<ms>` for an operator's,
- * `…-deposito-<ms>` for a depósito change), and at most 100 characters.
+ * `…-preco-<ms>-<b|n>-<hash>` for an "Atualizar preços" request, `…-deposito-<µs>` and
+ * `…-tabela-<µs>` for a conta's depósito or tabela change, `…-redeposito-<µs>` and
+ * `…-retabela-<µs>` for one a run found when it released), and at most 100 characters.
  */
 export const ID_EXECUCAO_ESTOQUE_LI_REGEX = /^[A-Za-z0-9_-]{1,100}$/;
 

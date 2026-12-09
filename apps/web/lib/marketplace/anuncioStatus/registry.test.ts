@@ -11,7 +11,7 @@ const input = (over: Partial<AnuncioStatusInput> = {}): AnuncioStatusInput => ({
   produtoIds: ['p1', 'p2'],
   nomePorProdutoId: new Map([['p1', 'Camiseta']]),
   acao: 'pausar',
-  deps: { mercadoLivre: null, shopee: null, lojaIntegrada: null },
+  deps: { mercadoLivre: null, shopee: null, lojaIntegrada: null, amazon: null },
   ...over,
 });
 
@@ -32,6 +32,7 @@ const NAO_SUPORTADOS: ReadonlyArray<readonly [IntegracaoTipo, MotivoNaoSuportado
   // claim #815 undid.
   [INTEGRACAO_TIPO.facebook, 'canal-nao-pesquisado'],
   [INTEGRACAO_TIPO.magalu, 'canal-nao-pesquisado'],
+  [INTEGRACAO_TIPO.tiktok, 'canal-nao-pesquisado'],
   // ⚠️ Loja Integrada and Amazon are the near-miss of the lines above, and the
   // only tipos on the other side of them: their Phase 0 surveys answered this
   // capability `'sim'`, so the honest reason is that WE have not built the

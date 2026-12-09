@@ -2,33 +2,55 @@ import { createHash } from 'node:crypto';
 
 import {
   derivarFilhoUnico,
-  montarMembroUnico,
+  espelhoArmazenadoDoMembro,
   type ParentParaMembroUnico,
+  skuPaiDoMembroUnico,
 } from '@delfrance/schemas';
-
-import type { LinhaDeposito, ResumoEstoque } from './predicate';
 
 /**
  * The pure decision behind the #1398 conversion: turn a legacy **Produto
  * Simples** — a root produto with no children, holding its own stock — into a
- * **family of one**: parent + a single child, with the available units on the
- * child.
+ * **family of one**.
+ *
+ * ## ⭐ The existing document BECOMES the sole child; the PARENT is new
+ *
+ * The first version of this script kept the id on the parent and minted a child
+ * at `sha256(parentId)`, then moved the available units onto it. That made the
+ * conversion responsible for every reference to the old id — and on the
+ * 2026-12-03 rehearsal corpus that was **30,480 kit composition references**
+ * (one print produto was a component of 12,192 kits), a reserved remainder
+ * stranded on the parent for a human to move, an estoque ledger left behind on a
+ * document nobody sells any more, and units booked after the conversion swept by
+ * nothing.
+ *
+ * Inverted, every one of those references is already right. The existing
+ * document keeps its id, its estoque rows, their `historicoEstoque` ledger, its
+ * `imposto`/`extraData` subdocs, its channel link subcollections, and every
+ * kit, pedido line and `estoqueAplicado` key that names it — it only gains a
+ * `paiId`. The conversion mints a NEW parent: a wrapper the `/produtos` list
+ * shows (it lists roots only) and the operator edits, whose `filhoUnicoId`
+ * points at the existing document. Nothing moves, so nothing can be lost
+ * between two commits, and a reservation is released from the row it was taken
+ * on.
+ *
+ * ⚠️ Setting `paiId` on an existing document is the ONE documented exception to
+ * the owner's rule that a produto never changes its parent (2026-11-27, #2243).
+ * It is Admin-only (rules do not bind it), it only ever turns a childless ROOT
+ * into the sole child of a parent minted in the same atomic batch, and #2243's
+ * `paiId`-writer inventory must list this file as an `exception`, not as
+ * create-shaped.
  *
  * `migrate.ts` does the Firestore I/O and nothing else. Everything that decides
- * what changes lives here, so it can be unit-tested in `ci.yml` against shapes
- * that are awkward to seed and impossible to rehearse safely: a reserved
- * remainder, an estoque row at a non-canonical doc id, a depósito ref that
- * resolves to nothing.
+ * what changes lives here, so it can be unit-tested in `ci.yml`.
  *
  * ## Why a produto that already sells on Mercado Livre is SKIPPED
  *
  * ⛔ Converting one would break a live listing, in both models.
  *
  * Under **User Products**, publish's `'adotar'` arm is what seeds the sole
- * member's link with the existing item id. Give the produto a child here and
- * publish sees `childrenCount > 0`, answers `'nenhum'`, and the family fan-out
- * finds a member with **no** link — so it POSTs a *second* item, and
- * `sweepRemovedMembers` then confirms the original as an orphan and
+ * member's link with the existing item id. Give the produto a family here and
+ * publish's fan-out runs from a parent with no link — so it POSTs a *second*
+ * item, and `sweepRemovedMembers` then confirms the original as an orphan and
  * pauses-then-closes it. A live, selling listing with its sales history and its
  * ranking, gone, because a backfill was tidy.
  *
@@ -43,6 +65,31 @@ import type { LinhaDeposito, ResumoEstoque } from './predicate';
  * resolves to itself — and publish converts them when it next runs. The count of
  * them is reported, because "the script skipped 300 produtos" must be a number a
  * human reads, not an inference.
+ *
+ * ## Why Shopee- and Loja Integrada-linked produtos are SKIPPED too
+ *
+ * ⛔ The inversion moves the sellable unit under a parent, and both channels
+ * require their link to sit on a ROOT. Converting would strand the link on the
+ * child:
+ *
+ *  - **Shopee** — the product import refuses a link whose owner carries a `paiId`
+ *    (`linkSobFilho`, `apps/shopee/lib/shopee/produtos/resolveProduto.ts`), so a
+ *    re-import would refuse the listing; publish and the draft flow refuse it; and
+ *    the stock/price discovery sweeps enumerate roots only (`paiId == null`,
+ *    `descobertaEstoque.ts`), so the new parent — which owns no `prodshopee` —
+ *    would be found and the listing under the child never pushed.
+ *  - **Loja Integrada** — the import cascade reads an owner with a `paiId` as
+ *    `forma-ilegivel` and refuses it as `forma-diferente`
+ *    (`apps/loja-integrada/lib/lojaIntegrada/importacao/resolucao.ts`): a re-import
+ *    of that store product would stop matching.
+ *
+ * Any link document at all skips the produto — a Shopee draft, a hidden or blocked
+ * LI link included. Those keep the Produto Simples shape every reader still
+ * tolerates (a childless root resolves to itself), and each is counted.
+ *
+ * Amazon is NOT skipped: its links are a collection group keyed by SKU, the owner
+ * is resolved through `unidadeVendavelDaRaiz`, and the sellable unit keeps its id
+ * and its SKU.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -56,52 +103,60 @@ export type MotivoPular =
   /** Carries a `paiId`: it is a child, not a root. */
   | 'nao-e-raiz'
   /** ⛔ Has a Mercado Livre link. See the module header — publish owns this one. */
-  | 'tem-vinculo-mercado-livre';
-
-/** One estoque move: off the parent's row, onto the child's canonical row. */
-export interface MovimentoEstoque {
-  /** The PARENT row to decrement — enumerated, never re-derived (see below). */
-  docIdNoPai: string;
-  depositoId: string;
-  /** The child's canonical row id, `est-<childId>-<depositoId>`. */
-  docIdNoFilho: string;
-  /** Units moved: `max(0, quantidade − reservaEfetiva)`. Always > 0. */
-  quantidade: number;
-}
+  | 'tem-vinculo-mercado-livre'
+  /** ⛔ Has a Shopee link (`prodshopee`). See the module header. */
+  | 'tem-vinculo-shopee'
+  /** ⛔ Has a Loja Integrada link (`produtolojaintegrada`). See the module header. */
+  | 'tem-vinculo-loja-integrada'
+  /**
+   * ⛔ Its own sku ends in the sole-member suffix (`-UN`). Once it carries a
+   * `paiId`, the despacho checkout's `buildScanIndex` reads that suffix as
+   * DERIVED and registers the stripped code for it — `PARAFUSO` for a produto
+   * really called `PARAFUSO-UN`, whose new parent is ALSO `PARAFUSO-UN` — so a
+   * scan of some other produto's code would check this line off. See
+   * {@link skuTerminaNoSufixoDoMembro}.
+   */
+  | 'sku-com-sufixo-de-membro';
 
 export type PlanoDeConversao =
   | { tipo: 'pular'; motivo: MotivoPular }
   | {
       tipo: 'converter';
-      childId: string;
-      /** The child produto document, full. */
-      childDoc: Record<string, unknown>;
-      /** The parent patch — the pointer, and nothing else. */
-      parentPatch: Record<string, unknown>;
-      movimentos: MovimentoEstoque[];
-      /**
-       * Units left on the parent because they are RESERVED. Not a rounding
-       * artefact — see {@link MovimentoEstoque} and the note below.
-       */
-      ficaNoPai: number;
-      /**
-       * Units stranded on a row whose depósito does not resolve — see
-       * {@link unidadesPresasSemDeposito}. Reported separately because they are
-       * neither moved nor reserved, so no other total contains them.
-       */
-      presasSemDeposito: number;
+      /** The NEW parent's id — {@link idDoPaiNovo} of the existing document. */
+      paiId: string;
+      /** The new parent document, full. Written with `create`, never `set`. */
+      paiDoc: Record<string, unknown>;
+      /** The patch on the EXISTING document, which becomes the sole child. */
+      filhoPatch: Record<string, unknown>;
     };
 
 export interface EntradaConversao {
   produtoId: string;
-  /** The parent's stored document, raw. */
+  /** The existing produto's stored document, raw and FULL (not a projection). */
   produto: Record<string, unknown>;
   /** Does it already have at least one child? */
   temFilhos: boolean;
   /** Does it carry any `produtoMercadoLivre` link doc? */
   temVinculoMercadoLivre: boolean;
-  /** The parent's own estoque rows, already summarised by `predicate.ts`. */
-  estoque: ResumoEstoque;
+  /** Does it carry any `prodshopee` link doc (a draft included)? */
+  temVinculoShopee: boolean;
+  /** Does it carry any `produtolojaintegrada` link doc (hidden or blocked included)? */
+  temVinculoLojaIntegrada: boolean;
+}
+
+/**
+ * Would a reader that strips the sole-member suffix from a CHILD's sku invent a
+ * parent code for this one? Exactly the gate `buildScanIndex`
+ * (`apps/web/app/(app)/despacho/checkout/_components/resolveScan.ts`) applies to
+ * a produto with a `paiId`: {@link skuPaiDoMembroUnico} answers something other
+ * than the sku itself. Shared helper, so the two cannot drift on what "ends in
+ * the suffix" means (a bare `-UN` strips to nothing and is answered unchanged —
+ * no alias, no skip).
+ */
+export function skuTerminaNoSufixoDoMembro(sku: unknown): boolean {
+  if (typeof sku !== 'string') return false;
+  const base = skuPaiDoMembroUnico(sku);
+  return base !== null && base !== sku.trim();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -109,87 +164,132 @@ export interface EntradaConversao {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The sole member's produto id.
+ * The new parent's produto id, derived from the existing document's.
  *
- * This is the string publish used to mint before #1398 turned its `'criar'` arm
- * into a refusal (`upSoleMember.ts`'s `membroUnicoChildId`), reproduced here on
- * purpose: a produto publish already converted in production resolves to the
- * SAME document, so this script finds it rather than minting a second one beside
- * it. That is belt-and-braces — the `ja-tem-filho` skip catches it first — but
- * the two agreeing costs nothing and disagreeing would cost a duplicate produto.
+ * Deterministic, so the run is re-runnable without a marker: a second pass finds
+ * the existing document already carrying `paiId` (a child, `nao-e-raiz`) and the
+ * parent a family of one whose pointer is already right (`ja-correto`). The salt
+ * keeps it apart from the id publish's retired `'criar'` arm minted for a sole
+ * MEMBER (`sha256(<id>|up-sole-member)`, `upSoleMember.ts`) — that one named a
+ * child, this one names a parent, and the two must never collide.
  *
  * ⚠️ It is NOT shared through `packages/schemas`, which `apps/web` reaches in the
- * browser: `node:crypto` has no place in that bundle. The equality is pinned by a
- * literal in `transform.test.ts` instead, which is what a reader can check.
+ * browser: `node:crypto` has no place in that bundle. The formula is pinned by a
+ * literal in `transform.test.ts` instead.
  */
-export function idDoMembroUnico(produtoId: string): string {
-  return createHash('sha256').update(`${produtoId}|up-sole-member`).digest('hex');
-}
-
-/** `est-<produtoId>-<depositoId>` — the canonical estoque row id. */
-export function idCanonicoEstoque(produtoId: string, depositoId: string): string {
-  return `est-${produtoId}-${depositoId}`;
+export function idDoPaiNovo(produtoId: string): string {
+  return createHash('sha256').update(`${produtoId}|familia-de-um-pai`).digest('hex');
 }
 
 /* -------------------------------------------------------------------------- */
-/*                                 The decision                               */
+/*                         The new parent's document                          */
 /* -------------------------------------------------------------------------- */
 
+/** A list field, or `null` — the schema's `.nullable().default(null)` shape. */
+const listaOuNull = (v: unknown): unknown[] | null => (Array.isArray(v) ? [...v] : null);
+
 /**
- * Which parent rows have units to move.
+ * The fields the new parent carries that are NOT part of the member mirror — the
+ * ones a family-of-one PARENT owns in a produto born that way (`Novo produto`:
+ * the parent gets the full form, `buildMembroUnicoWriteOps`), copied verbatim
+ * from the existing document. Each has a reader that looks at the PARENT:
  *
- * ⚠️ **The parent row is addressed by its STORED doc id, never re-derived.**
- * `upSoleMember.ts:53-60` records why: the migrated corpus holds rows at auto-ids
- * matched by `depositoOuterRef`, and `.old/…/tasks.dart:92` mints
- * `est-<depositoId>-<produtoId>` with the arguments transposed. Re-deriving would
- * patch a document that does not exist and leave the real row untouched —
- * silently doubling the stock. `predicate.ts` enumerated them; this reads what it
- * found.
- *
- * ⚠️ A row whose `depositoOuterRef` resolves to nothing is skipped: without a
- * depósito id there is no canonical child row to move it TO, and inventing one
- * would attribute stock to a depósito that does not exist. It stays on the parent,
- * visible in the Balanço, and {@link unidadesPresasSemDeposito} is what makes the
- * run REPORT it — those units are neither moved nor reserved, so without their own
- * accumulator they were counted nowhere.
- *
- * ⚠️ It takes only the CHILD id, deliberately. The parent's id was a parameter and
- * was never read — the row id comes from `linha.docId` and the child's from
- * `childId` — and in a module whose central warning is that `.old/…/tasks.dart:92`
- * passed `makeEstoqueUid`'s arguments TRANSPOSED, an unused `produtoId` sitting
- * immediately left of `childId` is that same mistake's shape, waiting.
+ *  - `precos`/`custo`/`propagatePriceToChildren` — a child's price is read
+ *    through `precoDoFilhoNaTabela`, which answers the PARENT's entry while the
+ *    parent propagates. `precos` must be an EXACT copy: P's create fires
+ *    `onProdutoChanged`'s propagation (`paiId == null` and propagating), which
+ *    compares the child's map with `samePrecos` and writes only on a difference
+ *    — an exact copy is what makes that trigger a no-op.
+ *  - `fotos`/`videos`/`anexos`/`fotosArquivosIds` — the `/produtos` `foto`
+ *    column and the editor. The `arquivos` stay OWNED by the existing document
+ *    (ownership is the storage path `produtos/<owner>/…`, and both orphan sweeps
+ *    re-verify against that owner only), so the child must keep its own
+ *    references: that is what protects the bytes, and the parent's copy is a
+ *    second reference, never the only one.
+ *  - `integracoesComProduto` — the per-conta anchor. Root-enumerated sweeps
+ *    (`paiId == null AND integracoesComProduto array-contains <conta>`) and the
+ *    Amazon/Loja Integrada anchors expect a ROOT to list its children's contas,
+ *    and the child keeps its own for the family expansion. A parent with `[]`
+ *    would drop the family out of every root-enumerated sweep.
+ *  - the remaining catalogue fields (`codFornecedor`, `tabelaDeMedidasModaUid`,
+ *    `ofereceFreteGratis`, `permiteVendaSemEstoque`, `crossdocking`), so the
+ *    produto an operator now opens from `/produtos` reads as the one they knew.
  */
-export function movimentosDeEstoque(
-  childId: string,
-  linhas: readonly LinhaDeposito[],
-): MovimentoEstoque[] {
-  const movimentos: MovimentoEstoque[] = [];
-  for (const linha of linhas) {
-    if (linha.depositoId == null) continue; // no depósito ⇒ nowhere to move it
-    if (linha.moveria <= 0) continue;
-    movimentos.push({
-      docIdNoPai: linha.docId,
-      depositoId: linha.depositoId,
-      docIdNoFilho: idCanonicoEstoque(childId, linha.depositoId),
-      quantidade: linha.moveria,
-    });
-  }
-  return movimentos;
+function camposDoPai(p: Record<string, unknown>): Record<string, unknown> {
+  return {
+    precos: p.precos ?? null,
+    custo: p.custo ?? null,
+    // Absent ⇒ the schema default (true). A childless root's flag had no
+    // children to act on, so whatever it stores is carried as it is.
+    propagatePriceToChildren: p.propagatePriceToChildren !== false,
+    fotos: listaOuNull(p.fotos),
+    videos: listaOuNull(p.videos),
+    anexos: listaOuNull(p.anexos),
+    fotosArquivosIds: listaOuNull(p.fotosArquivosIds),
+    integracoesComProduto: listaOuNull(p.integracoesComProduto) ?? [],
+    codFornecedor: p.codFornecedor ?? null,
+    tabelaDeMedidasModaUid: p.tabelaDeMedidasModaUid ?? null,
+    ofereceFreteGratis: p.ofereceFreteGratis === true,
+    permiteVendaSemEstoque: p.permiteVendaSemEstoque === true,
+    crossdocking: p.crossdocking ?? null,
+  };
 }
 
 /**
- * Units the conversion can neither move nor account for as reserved: they sit on a
- * row whose `depositoOuterRef` resolves to no depósito.
+ * The new parent's document, built from the existing produto it will wrap — the
+ * INVERSE of `montarMembroUnico`.
  *
- * ⚠️ They are counted NOWHERE otherwise, and that is the one property the run's
- * summary promises — "every number is either work done or work LEFT". `moveria` is
- * computed from the quantities alone and never consults `depositoId`, so such a row
- * contributes to the census's `moveriaTotal` while `movimentosDeEstoque` drops it,
- * and `ficaNoPai` only ever holds `reservaEfetiva`. The line count in the warning
- * is not a substitute: one unresolvable row can hold any number of units.
+ * ## The mirror fields: `espelhoArmazenadoDoMembro` of the child, so the mirror starts in sync
+ *
+ * After the conversion the parent is the document an operator edits, and
+ * `onProdutoChanged.sincronizarMembroUnico` keeps the member in step with a
+ * THREE-WAY merge: a field moves only while the member still holds
+ * `espelhoDoMembroUnico(paiAntes)[campo]`. Building the parent's mirrored fields
+ * from `espelhoArmazenadoDoMembro(filho)` — the same normalisation the merge
+ * applies to the member — makes `espelhoDoMembroUnico(pai)` equal the member's
+ * stored projection on every plain field and on the four kit fields as a unit,
+ * so the first edit of `nome`, a dimension, the categoria or the kit propagates
+ * instead of reading as an operator divergence that freezes it for good.
+ *
+ * ## ⚠️ `sku`: BOTH documents keep the bare code — the member's is never re-derived
+ *
+ * The existing document is the sellable unit every channel listing, Balanço scan
+ * and pedido line already knows by its SKU, and this script exists to change
+ * nothing they read. So the member keeps `sku` exactly as stored, and the parent
+ * carries the same trimmed code. That is the legacy "verbatim mirror" shape every
+ * reader already folds: the order resolver's root rung (`sku` + `paiId == null`)
+ * matches the parent alone and hops it to the member (`resolveProdutoPorSku.ts`),
+ * the Balanço collapses parent + sole member (`colapsarPaiEFilhoUnico`), and
+ * `ehMembroUnicoImplicito` accepts `sku === raiz.sku`.
+ *
+ * The alternatives are worse. A parent with NO sku leaves the order resolver to
+ * its unscoped rung (a "sem vínculo" warning on every sale, and a KIT binds its
+ * mirror instead of the parent that owns the composition). Renaming the member
+ * to `<sku>-UN` changes the identity of a produto channels already sell.
+ *
+ * The cost is stated, not hidden: `espelhoDoMembroUnico(pai).sku` is `<sku>-UN`,
+ * so the three-way merge reads `sku` as operator-diverged and a later sku edit
+ * on the parent does NOT propagate to the member. That is the safe direction —
+ * the member's sku is the channel identity, edited on the member itself.
+ *
+ * ⚠️ Taxonomy (`grupoDeVariacoesUid`/`variacoesUid`) is null on the parent and
+ * left untouched on the member: a childless legacy root has no variation group
+ * to inherit.
  */
-export function unidadesPresasSemDeposito(linhas: readonly LinhaDeposito[]): number {
-  return linhas.reduce((acc, l) => (l.depositoId == null ? acc + l.moveria : acc), 0);
+export function montarPaiDoMembroUnico(
+  filhoId: string,
+  filho: Record<string, unknown>,
+): Record<string, unknown> {
+  const espelho = espelhoArmazenadoDoMembro(filho as ParentParaMembroUnico);
+  return {
+    ...espelho,
+    ...camposDoPai(filho),
+    paiId: null,
+    filhoUnicoId: filhoId,
+    ordem: null,
+    grupoDeVariacoesUid: null,
+    variacoesUid: null,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -256,17 +356,17 @@ export type PlanoDePonteiro =
  * `onProdutoChanged.reapontarKitsQueReferenciam` answers a pointer move
  * (null/wrong → child) by repointing every kit that names the parent at the
  * child, with no stock check — its docblock assumes the parent's stock has just
- * moved, which holds for the conversion and for publish's `'adotar'` arm but NOT
- * for this arm, which moves nothing. On a family whose parent still holds
- * AVAILABLE units that turns a working kit into a broken one: `bulkEstoquePlan`
- * joins `estoques.parentId equalAny componentesKitKeys`, so the child's missing
- * row scores 0 and the sweep pushes 0 to ML, and `calcularAlteracoesEstoque`
- * keys the sale on the raw map key, booking `0 − qty` on the child.
+ * moved, which holds for publish's `'adotar'` arm but NOT for this arm, which
+ * moves nothing. On a family whose parent still holds AVAILABLE units that turns
+ * a working kit into a broken one: `bulkEstoquePlan` joins
+ * `estoques.parentId equalAny componentesKitKeys`, so the child's missing row
+ * scores 0 and the sweep pushes 0 to ML, and `calcularAlteracoesEstoque` keys
+ * the sale on the raw map key, booking `0 − qty` on the child.
  *
  * Phase 2's own residue guard cannot undo that: it only stops the SCRIPT's
  * rewrite, and runs after the trigger already did the damage. So the decision is
  * taken here, before the write that would fire it — and a dry run, which fires
- * nothing, now reports exactly what `--apply` will do.
+ * nothing, reports exactly what `--apply` will do.
  *
  * Scoped to produtos some kit names: a residue with no kit pointing at it harms
  * nothing through the trigger, and the pointer is still worth having (the
@@ -276,11 +376,12 @@ export type PlanoDePonteiro =
  * RESERVED remainder already satisfies #1398's invariant, matching phase 2's
  * guard and the runbook.
  *
+ * ⚠️ The CONVERSION never reaches this arm for a produto it converts in the same
+ * run: the new parent is minted pointing at the existing document, and a
+ * re-run finds the pointer already right (`ja-correto`).
+ *
  * @param filhos the LIVE child set, re-read rather than taken from pass 1's
- *   snapshot. Pass 1 runs minutes before this and a variation created in the
- *   window would make it say "one child" for a family of two — stamping a pointer
- *   at one arbitrary variation, which is the exact drift `filhoUnicoId` exists to
- *   avoid. Two entries are enough: the answer is only ever "exactly one or not".
+ *   snapshot. Two entries are enough: the answer is only ever "exactly one or not".
  * @param nomeadoPorKit some produto's `componentesKit` names this one.
  * @param disponivelNoPai the parent's `moveriaTotal`, or `null` when it has not
  *   been read — the planner then answers `provar-residuo` instead of guessing.
@@ -316,36 +417,24 @@ export function planejarPonteiro(args: {
 /**
  * Plan one produto's conversion, or say why it is skipped.
  *
- * ## ⚠️ Idempotence is arithmetic, not bookkeeping
+ * ## ⚠️ What the existing document's patch carries — and what it must not
  *
- * There is no "already migrated" flag, and there must not be one — a flag can
- * disagree with the data. `moveria` is `max(0, quantidade − reservaEfetiva)`
- * recomputed from the parent's CURRENT row, so after a successful run the
- * parent's quantidade equals its reserve and the same computation yields **0**:
- * a second pass moves nothing. A delta applied twice is impossible because no
- * delta is ever stored.
+ * `paiId` (the exception above), the stamp, and `filhoUnicoId: null` ONLY when a
+ * stale pointer is stored: a child never points at a child, and `ehFamiliaDeUm`'s
+ * `paiId` guard would ignore it anyway, but a stale value left on the sellable
+ * unit is a denormalisation nothing would ever correct. Everything else —
+ * `sku`, media, `precos`, kit fields, `integracoesComProduto` — is left exactly
+ * as stored: those are what every existing reference reads.
  *
- * ⛔ **What that does NOT buy, though the first version of this comment claimed
- * it did.** After a conversion the produto has a child, so a second run sends
- * it down `migrate.ts`'s family (pointer) arm and logs `ja-correto` BEFORE any
- * estoque row is read: it never reaches this function for that produto at all. Units booked on the parent AFTER the conversion are
- * therefore not swept up by re-running — they stay on a parent whose pointer now
- * routes every availability read to the child, which makes them invisible.
+ * ## ⚠️ Idempotence is structural, not a flag
  *
- * The arithmetic below is genuinely idempotent; the PIPELINE short-circuits above
- * it. Both are correct, and only one of them was written down. Sweeping those
- * residuals is a separate pass over produtos that ALREADY have children — which
- * is exactly the census's `--target residuais` mode, and is a follow-up, not this
- * script's job.
- *
- * ## ⚠️ The reserved remainder STAYS on the parent, deliberately
- *
- * A reservation is keyed on the produto the pedido LINE names — the parent. Move
- * it and the eventual release decrements a document this script emptied, while
- * the child keeps a phantom reserve for ever (`upSoleMember.ts:243-257`). So the
- * invariant #1398 establishes is precisely *"no **available** stock on the
- * parent"*: a parent may hold a reserved remainder until its open pedido ships,
- * and moving it afterwards is a human step the report sizes.
+ * After a successful run the existing document carries `paiId`, so a second pass
+ * skips it as `nao-e-raiz`, and the parent reaches `migrate.ts`'s pointer arm as
+ * a family of one whose pointer already matches (`ja-correto`, no write). The
+ * new parent's id is derived from the child's, so there is nothing to look up.
+ * Unlike the first version, nothing is stranded by that short-circuit: no unit
+ * was ever moved, so a unit booked after the conversion lands on the sellable
+ * unit like any other.
  */
 export function planejarConversao(entrada: EntradaConversao): PlanoDeConversao {
   if (entrada.produto.paiId != null) return { tipo: 'pular', motivo: 'nao-e-raiz' };
@@ -353,19 +442,21 @@ export function planejarConversao(entrada: EntradaConversao): PlanoDeConversao {
   if (entrada.temVinculoMercadoLivre) {
     return { tipo: 'pular', motivo: 'tem-vinculo-mercado-livre' };
   }
+  if (entrada.temVinculoShopee) return { tipo: 'pular', motivo: 'tem-vinculo-shopee' };
+  if (entrada.temVinculoLojaIntegrada) {
+    return { tipo: 'pular', motivo: 'tem-vinculo-loja-integrada' };
+  }
+  if (skuTerminaNoSufixoDoMembro(entrada.produto.sku)) {
+    return { tipo: 'pular', motivo: 'sku-com-sufixo-de-membro' };
+  }
 
-  const childId = idDoMembroUnico(entrada.produtoId);
+  const paiId = idDoPaiNovo(entrada.produtoId);
+  const filhoPatch: Record<string, unknown> = { paiId };
+  if (entrada.produto.filhoUnicoId != null) filhoPatch.filhoUnicoId = null;
   return {
     tipo: 'converter',
-    childId,
-    // ⚠️ The SAME builder the ERP uses when a produto is born a family (#1424),
-    // so a converted produto and a new one are the same shape. Writing the field
-    // list again here is how the two would drift into disagreeing about what a
-    // sole member carries.
-    childDoc: montarMembroUnico(entrada.produtoId, entrada.produto as ParentParaMembroUnico),
-    parentPatch: { filhoUnicoId: childId },
-    movimentos: movimentosDeEstoque(childId, entrada.estoque.linhas),
-    presasSemDeposito: unidadesPresasSemDeposito(entrada.estoque.linhas),
-    ficaNoPai: entrada.estoque.ficariaNoPaiTotal,
+    paiId,
+    paiDoc: montarPaiDoMembroUnico(entrada.produtoId, entrada.produto),
+    filhoPatch,
   };
 }

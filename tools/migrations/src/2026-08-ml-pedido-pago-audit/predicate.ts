@@ -20,7 +20,7 @@ import {
 
 /**
  * The ONLY pedido fields this audit reads — the projection `audit.ts` hands to
- * `select(...)` on the key walk, so a pedido's `itens` / `freteInicial` maps are
+ * `select(...)` on its `pago` read, so a pedido's `itens` / `freteInicial` maps are
  * never transferred.
  *
  * ⚠️ It must list every field {@link candidatoAuditoria} and
@@ -86,15 +86,36 @@ export function detectarPedidoMl(ref: unknown, idsMl: ReadonlySet<string>): Dete
 }
 
 /**
- * The cheap in-memory filters, before any subcollection read: the pedido is at
- * `pago` AND its ref names an ML conta. `null` otherwise — the walk skips it.
+ * The ONE `estado` this audit reads. `audit.ts` hands it to
+ * `where('estado', '==', ESTADO_FILTRO)` and {@link candidatoAuditoria} re-checks it in
+ * memory, so the query and the in-memory test cannot drift apart: `predicate.test.ts` pins
+ * both to this constant. An equality on a stored string is exact, so the query returns
+ * precisely the pedidos the in-memory test would keep (the probe counted 0 rows at another
+ * estado, `medir-caminhadas-pedidos.README.md`).
+ */
+export const ESTADO_FILTRO = ESTADO_PEDIDO.pago;
+
+/**
+ * The in-memory filters, before any payment is joined: the pedido is at `pago` AND its ref
+ * names an ML conta. `null` otherwise — the audit skips it.
  */
 export function candidatoAuditoria(
   pedido: Record<string, unknown>,
   idsMl: ReadonlySet<string>,
 ): DeteccaoMl | null {
-  if (pedido.estado !== ESTADO_PEDIDO.pago) return null;
+  if (pedido.estado !== ESTADO_FILTRO) return null;
   return detectarPedidoMl(pedido.integracaoPedidoOuterRef, idsMl);
+}
+
+/**
+ * Firestore's document-key order for two ids in the same collection: UTF-8 byte order, the
+ * order the backend sorts keys in and the old `orderBy(documentId())` walk emitted. The
+ * `where('estado', …)` read promises no order, so `audit.ts` sorts its candidates with this
+ * to keep the JSONL in the same line order as before. JavaScript's `<` compares UTF-16 code
+ * units, which disagrees with UTF-8 above U+FFFF; hence the bytes.
+ */
+export function compararIdsDeDocumento(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
 /**
@@ -127,6 +148,97 @@ export interface PagamentoResumo {
   status_pagamento: number | null;
   /** Which subcollection path it came from — see `fonte` below. */
   fonte: 'pagamentos' | 'pagamento';
+}
+
+/**
+ * The two subcollections a pedido's payments live in, in the order {@link unirPagamentos}
+ * takes them: legacy Flutter's singular `pagamento` first, this app's plural `pagamentos`
+ * second. `audit.ts` walks one collection group per entry.
+ */
+export const FONTES_DE_PAGAMENTO = [
+  'pagamento',
+  'pagamentos',
+] as const satisfies readonly PagamentoResumo['fonte'][];
+
+/**
+ * The ONLY payment fields this audit reads: the projection `audit.ts` hands to `select(...)`
+ * on both collection-group walks. Same contract as {@link CAMPOS_DO_PEDIDO}: a field missing
+ * here reads `undefined` SILENTLY (a missing `status_pagamento` makes every payment
+ * unapproved), so `predicate.test.ts` pins it against what {@link resumirPagamento} reads,
+ * both ways.
+ */
+export const CAMPOS_DO_PAGAMENTO = ['id', 'valor', 'status_pagamento'] as const;
+
+/**
+ * One stored payment, reduced to what the decision reads. A payment with no string `id`
+ * field is keyed by its document id; a non-numeric `valor` counts as 0, and a non-numeric
+ * status as no status, so it never counts as approved.
+ */
+export function resumirPagamento(
+  docId: string,
+  dados: Record<string, unknown>,
+  fonte: PagamentoResumo['fonte'],
+): PagamentoResumo {
+  return {
+    id: typeof dados.id === 'string' ? dados.id : docId,
+    valor: typeof dados.valor === 'number' ? dados.valor : 0,
+    status_pagamento: typeof dados.status_pagamento === 'number' ? dados.status_pagamento : null,
+    fonte,
+  };
+}
+
+/**
+ * The pedido id of a payment found by a collection-group walk of `fonte`, or `null` when the
+ * document does not sit at a ROOT `pedidos/{id}/<fonte>/{pagId}` path (4 segments). A
+ * collection group reaches every collection of that name at any depth, so the per-pedido
+ * scope the old `pedidos/{id}/<fonte>` read had is re-imposed here. Document ids never
+ * contain `/`, so splitting on it is exact.
+ */
+export function pedidoDoPagamento(path: string, fonte: PagamentoResumo['fonte']): string | null {
+  const seg = path.split('/');
+  if (seg.length !== 4 || seg[0] !== 'pedidos' || seg[2] !== fonte) return null;
+  return seg[1] ?? null;
+}
+
+/**
+ * Files one document from the collection-group walk of `fonte` under its pedido, when that
+ * pedido is a candidate, and says whether it kept it. The walk is in key order, so each
+ * pedido's list stays in document-id order: the order its per-parent `.get()` returned.
+ */
+export function arquivarPagamento(
+  porPedido: Map<string, PagamentoResumo[]>,
+  candidatos: ReadonlySet<string>,
+  fonte: PagamentoResumo['fonte'],
+  doc: { path: string; id: string; dados: Record<string, unknown> },
+): boolean {
+  const pedidoId = pedidoDoPagamento(doc.path, fonte);
+  if (pedidoId === null || !candidatos.has(pedidoId)) return false;
+  const resumo = resumirPagamento(doc.id, doc.dados, fonte);
+  const lista = porPedido.get(pedidoId);
+  if (lista === undefined) porPedido.set(pedidoId, [resumo]);
+  else lista.push(resumo);
+  return true;
+}
+
+/**
+ * One pedido's payments, built exactly as the per-pedido read built them: the singular list
+ * first, then the plural, unioned by pagamento `id`. The plural wins a collision, because it
+ * is the path this app writes. A collision keeps the position of the FIRST sighting (a `Map`
+ * keeps insertion order when a value is replaced), so the row's `pagamentos` array comes out
+ * in the same order as before.
+ *
+ * Each list must arrive in document-key order. A per-parent `.get()` returns that order, and
+ * so does a collection-group key walk: it orders by full path, so one pedido's payments are
+ * contiguous and sorted by document id.
+ */
+export function unirPagamentos(
+  singular: readonly PagamentoResumo[],
+  plural: readonly PagamentoResumo[],
+): PagamentoResumo[] {
+  const porId = new Map<string, PagamentoResumo>();
+  for (const r of singular) porId.set(r.id, r);
+  for (const r of plural) porId.set(r.id, r);
+  return [...porId.values()];
 }
 
 export interface PagoAuditRow {

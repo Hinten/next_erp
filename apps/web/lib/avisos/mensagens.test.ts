@@ -1860,6 +1860,16 @@ describe('MENSAGENS_POR_TIPO.amazonContaPrecisaAtencao', () => {
       );
     });
 
+    it('`estoque-vinculos-recusados` names its four causes, and a produto with variações is not one', () => {
+      const corpo = mensagem.corpo({ motivo: MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados });
+      expect(corpo).toContain(
+        '(o mesmo SKU em mais de um produto, um SKU sem produto, um anúncio filho com o SKU ou o ' +
+          'ASIN do anúncio pai, ou um vínculo com o anúncio pai que não dá para conferir); esses ' +
+          'anúncios continuam vendendo com a última quantidade enviada.',
+      );
+      expect(corpo).not.toContain('variações');
+    });
+
     it('`feed-estoque-falhou` closes on a finished batch send, or on a clean daily check', () => {
       const corpo = mensagem.corpo({ motivo: MOTIVO_CONTA_AMAZON.feedEstoqueFalhou });
       expect(corpo).toContain('quando a Amazon concluir um envio de estoque em lote');

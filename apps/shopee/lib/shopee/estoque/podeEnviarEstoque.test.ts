@@ -650,7 +650,7 @@ function t5SemearKit(db: FakeDb): void {
     larguraCm: 20,
     profundidadeCm: 30,
     precos: { 'tab-normal': { valor: 99.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
   });
   db.seed(`produtos/${T5_K}/extraData/singleton`, { descricao: 'Kit para presente.' });
   db.seed(`grupoDeVariacoes/${T5_GRUPO}`, {

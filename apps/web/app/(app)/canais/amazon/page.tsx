@@ -48,17 +48,16 @@ export default function CanalAmazonPage() {
       </Suspense>
 
       {/*
-        Registering and connecting a conta is all this channel does today, and
-        an operator has no way to tell a channel that is merely quiet from one
-        that is not wired up yet. Saying it here is cheaper than the support
+        An operator has no way to tell a channel that is merely quiet from one
+        whose calls are switched off. Saying it here is cheaper than the support
         ticket that starts with "the Amazon orders never arrived".
       */}
       <Alert color="blue" title="O que esta tela faz hoje" mb="md">
-        Esta tela cadastra a conta da Amazon e, na página de cada conta, faz a conexão com a Amazon
-        (a autorização do vendedor) — e só isso. As chamadas à Amazon ficam desligadas até a virada
-        do sistema: até lá a conexão não pode ser concluída e nada é sincronizado automaticamente
-        com a Amazon, em nenhuma direção. Importar pedidos, enviar estoque, enviar preço e enviar
-        NF-e chegam em passos seguintes da integração.
+        Esta tela cadastra a conta da Amazon. Na página de cada conta ficam a conexão com a Amazon
+        (a autorização do vendedor), o vínculo de anúncios com produtos do ERP e a atualização de
+        preços da conta. As chamadas à Amazon ficam desligadas até a virada do sistema: até lá a
+        conexão não pode ser concluída, os anúncios não podem ser vinculados, os preços não podem
+        ser atualizados e nada é sincronizado automaticamente com a Amazon, em nenhuma direção.
       </Alert>
 
       <TableView<typeof integracaoSchema>

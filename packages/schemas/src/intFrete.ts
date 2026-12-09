@@ -248,6 +248,8 @@ export const intFreteSchema = z
       .nullable()
       .default(null)
       .describe('Conta Amazon'),
+    /** Sales account mirrored by the TikTok freight synchronizer. */
+    contaTikTokFreteOuterRef: outerRefSchema.nullable().default(null).describe('Conta TikTok Shop'),
     enderecoDeOrigem: enderecoSchema
       .passthrough()
       .nullable()
@@ -363,6 +365,13 @@ export const VINCULO_INT_FRETE_CONTA = {
     rotuloLog: '[amazon]',
     // ⇒ `amz-<integracaoId>`.
     prefixoDocId: INTEGRACAO_FRETE.amazon,
+  },
+  tiktok: {
+    tipoConta: INTEGRACAO_TIPO.tiktok,
+    tipoFrete: INTEGRACAO_FRETE.tiktok,
+    campoBackRef: 'contaTikTokFreteOuterRef',
+    rotuloLog: '[tiktok]',
+    prefixoDocId: INTEGRACAO_FRETE.tiktok,
   },
 } as const satisfies Record<string, VinculoIntFreteConta>;
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { millisSinceEpoch } from './shared/datetime';
-import { idFromRefOrNull, idRefSchema } from './shared/outerRef';
+import { idFromRefOrNull, outerRefSchema, toOuterRef, type OuterRef } from './shared/outerRef';
 import { indEscalaField, nveField, taxConfigFields } from './imposto/tribute';
 import type { CollectionMetadata } from './types';
 
@@ -19,7 +19,7 @@ const PERM_IMPOSTO_PRODUTO_DELETE = 1n << 77n;
  * (`packages/produtos/lib/src/models.g.dart:_$ImpostoToJson`):
  *   - `impostoOpercaoOuterRef` — the scope pointer, Flutter's **typo** key
  *     preserved verbatim for legacy parity: `null` = default fallback (any
- *     operação), else `operacao/<id>` (`pathNoDocuments`).
+ *     operação), else `documents/operacao/<id>` ({@link refDaOperacaoDoImposto}).
  *   - the **Dados Gerais** (`origem`, `cfop`, `cfopInterestadual`, `NCM`,
  *     `NVE`, `CEST`, `indEscala`, `CNPJFab`, `cBenef`, `extipi`, `unidade`,
  *     `compoeValorTotalDaNFe`) are typed but lenient — length/format rules
@@ -48,7 +48,7 @@ const PERM_IMPOSTO_PRODUTO_DELETE = 1n << 77n;
  */
 export const impostoProdutoSchema = z.object({
   id: z.string().nullable().default(null),
-  impostoOpercaoOuterRef: idRefSchema.nullable().default(null),
+  impostoOpercaoOuterRef: outerRefSchema.nullable().default(null),
   origem: z.string().nullable().default(null),
   cfop: z.string().nullable().default(null),
   cfopInterestadual: z.string().nullable().default(null),
@@ -67,7 +67,17 @@ export const impostoProdutoSchema = z.object({
 
 export type ImpostoProduto = z.infer<typeof impostoProdutoSchema>;
 
-/** Operação id from an `operacao/<id>` (or `documents/operacao/<id>`) scope ref. */
+/**
+ * The stored operação scope ref of an imposto doc, `documents/operacao/<id>` —
+ * what every writer of `impostoOpercaoOuterRef` and
+ * `impostoCategoriaOperacaoOuterRef` stamps. Inverse of
+ * {@link operacaoIdFromImpostoRef}. Throws on an empty id.
+ */
+export function refDaOperacaoDoImposto(operacaoId: string): OuterRef {
+  return toOuterRef(`operacao/${operacaoId}`);
+}
+
+/** Operação id from a `documents/operacao/<id>` (or bare `operacao/<id>`) scope ref. */
 export function operacaoIdFromImpostoRef(ref: string | null | undefined): string | null {
   return idFromRefOrNull(ref);
 }

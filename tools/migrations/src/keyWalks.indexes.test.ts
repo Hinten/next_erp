@@ -20,8 +20,23 @@ import { describe, expect, it } from 'vitest';
  *     there, in the scope the row claims, and so is the `parent` of a per-parent
  *     subcollection walk (the row `scripts/check-key-walks.mjs` cannot probe);
  *  3. every row has its `__name__ ASC` index, and every key-only index in
- *     `firestore.indexes.json` is either a row or a known PERMANENT one — so the
- *     post-cutover cleanup (#1896) deletes exactly the migration-only set.
+ *     `firestore.indexes.json` is either a row, a known PERMANENT one, or the
+ *     COLLECTION-scope twin of a group one — so the post-cutover cleanup (#1896)
+ *     deletes exactly the migration-only set.
+ *
+ * ⚠️ A COLLECTION_GROUP key index is not free for the app. A per-parent read
+ * (`pedidos/{id}/pagamentos` `.get()`) is implicitly ordered by `__name__`, so
+ * the planner serves it from the group key index with NO range and keeps the
+ * parent in a residual filter: it scans the whole group. Measured on
+ * `migracacao-teste` on 2026-12-04: 13 of 13 such reads did, 189,378 rows for
+ * one `pagamentos` doc. A COLLECTION-scope `__name__ ASC` twin bounds the same
+ * read to the parent (measured 2026-12-05, `medir-leituras-por-pai.README.md`):
+ * the planner prefers the collection scope when both deliver the order. So every
+ * group key index has a twin, for EVERY subcollection, not only the ones with a
+ * runtime reader today — the produto delete walks every subcollection by key
+ * (`deleteSubtree`), and any future `.get()` would scan the group silently.
+ * The twin lives as long as its group index: #1896 deletes both, and a
+ * PERMANENT group index (`produtolojaintegrada`) keeps a permanent twin.
  */
 
 type Escopo = 'COLLECTION' | 'COLLECTION_GROUP';
@@ -165,8 +180,27 @@ describe('migration key walks ↔ key indexes (#1895)', () => {
     }
   });
 
-  it('every key-only index is a migration walk or a known permanent one — nothing unattributed', () => {
-    const conhecidos = new Set([...caminhadas.map(chave), ...PERMANENTES.map(chave)]);
+  it('every COLLECTION_GROUP key index has a COLLECTION-scope twin', () => {
+    const indices = lerIndices().filter(ehSoChave);
+    const semGemeo = indices
+      .filter((i) => i.queryScope === 'COLLECTION_GROUP')
+      .map((i) => i.collectionGroup)
+      .filter(
+        (c) => !indices.some((i) => i.collectionGroup === c && i.queryScope === 'COLLECTION'),
+      );
+    expect(
+      semGemeo,
+      'declare { collectionGroup, queryScope: "COLLECTION", fields: [{ fieldPath: "__name__", ' +
+        'order: "ASCENDING" }] } beside each — without it every per-parent read of that ' +
+        'subcollection scans the whole group (see the ⚠️ at the top of this file)',
+    ).toEqual([]);
+  });
+
+  it('every key-only index is a migration walk, a known permanent one or a group twin — nothing unattributed', () => {
+    const gemeos = lerIndices()
+      .filter((i) => ehSoChave(i) && i.queryScope === 'COLLECTION_GROUP')
+      .map((i) => chave({ collection: i.collectionGroup, scope: 'COLLECTION' }));
+    const conhecidos = new Set([...caminhadas.map(chave), ...PERMANENTES.map(chave), ...gemeos]);
     const orfaos = lerIndices()
       .filter(ehSoChave)
       .map((i) => chave({ collection: i.collectionGroup, scope: i.queryScope }))

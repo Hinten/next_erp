@@ -567,9 +567,8 @@ export interface MercadoLivreClient {
    * `ML_CONTA_SEM_TABELA_NORMAL`.
    *
    * `baixarPreco` allows the send to LOWER a listing's price. The produtos
-   * table defaults it ON, unlike the account-wide job: hand-picking produtos IS
-   * the explicit intent, and it is what the legacy per-produto action did
-   * unconditionally. Unticked, a decrease skips `PRECO_ANTIGO_MAIOR`.
+   * table's dialog starts it OFF, like the account-wide job; the ML tab's button
+   * sends it ON. Without it, a decrease skips `PRECO_ANTIGO_MAIOR`.
    *
    * `incluirNaoPublicados` sends even when the produto is oculto (não
    * publicado) in the ERP. ⚠️ It defaults **TRUE** — the inverse of

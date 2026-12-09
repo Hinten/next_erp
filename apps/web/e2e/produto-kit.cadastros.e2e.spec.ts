@@ -4,7 +4,7 @@ import {
   cleanupProdutoEstoque,
   e2ePrefix,
   getProdutoData,
-  getProdutoIdByNome,
+  getProdutoPaiIdByNome,
   seedComponenteKit,
   seedKitEstoqueFixtures,
   seedKitParaGerar,
@@ -69,9 +69,9 @@ test.describe.serial('Produtos kit e2e — Kit (componentesKit doc field)', () =
     await page.getByRole('button', { name: 'Criar', exact: true }).click();
 
     await expect
-      .poll(async () => await getProdutoIdByNome(nome), { timeout: 30_000 })
+      .poll(async () => await getProdutoPaiIdByNome(nome), { timeout: 30_000 })
       .not.toBeNull();
-    produtoId = (await getProdutoIdByNome(nome))!;
+    produtoId = (await getProdutoPaiIdByNome(nome))!;
 
     const produto = await getProdutoData(produtoId);
     expect(produto?.ehKit).toBe(true);

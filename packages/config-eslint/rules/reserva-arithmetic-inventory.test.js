@@ -82,7 +82,9 @@ const INVENTARIO = {
 
   // ---- Reads it, floors via reservaEfetiva / estoqueDisponivel -----------
   'packages/data/src/admin/estoque/quantidades.ts':
-    'The PROMOTED marketplace quantity core (#1520 R9) — the same sweep math, now shared by Mercado Livre and Shopee. Every availability read goes through `estoqueDisponivel`; `desfazerMovimento` may synthesize a negative reservation on purpose (it is arithmetic, not a stored value) and that floor downstream is the ONLY thing keeping it harmless, pinned by a test.',
+    'The marketplace stock sweep (#1520 R9). Every availability read goes through `estoqueDisponivel` before the shared marketplace quantity calculation. `desfazerMovimento` may synthesize a negative reservation while reconstructing the window start. The downstream floor prevents it from adding stock, as tested in `quantidades.test.ts`.',
+  'packages/schemas/src/produto/pureLogic/estoqueMarketplace.ts':
+    'Comment only. The shared marketplace calculation receives each product and component’s availability after the caller applies `estoqueDisponivel`. It computes kit limits and rounds the result without reading or writing a reservation counter.',
   'packages/data/src/admin/estoque/ledger.ts':
     'Declares `MovimentoDaJanela.dr`, the window ledger’s SIGNED change in the reservation. Types only — no implementation, no arithmetic; each channel supplies its own aggregate and `quantidades.ts` above is what subtracts the value.',
   'apps/mercado-livre/lib/marketplace/importacao/importCore.ts':
@@ -109,6 +111,8 @@ const INVENTARIO = {
     'Movement editor. Local input state only; availability preview goes through `estoqueDisponivel`.',
   'apps/web/lib/reports/productLocation.ts':
     'Product-location report. Displays the stored reservation verbatim and computes availability through `estoqueDisponivel`, so a negative stored value stays visible without inventing stock.',
+  'apps/web/lib/tiktok-stock/stock.ts':
+    'The TikTok workbook export derives availability from the ERP warehouse row through `estoqueDisponivel`. An absent reservation field reads as zero and a malformed value makes availability indeterminate. `stock.test.ts` covers positive reservations reducing availability and a negative reservation leaving ten units at ten. The export performs no stock writes.',
   'apps/shopee/lib/shopee/produtos/mapeamento.ts':
     'Shopee listing import (#1517). Adds the reservation BACK into `quantidade` (Σ `seller_stock[].stock` is the BUYABLE count, i.e. `disponivel`). Floored with `reservaEfetiva` on the one branch that reads it — the overwrite of an existing row — so a stored negative cannot shrink the ERP count below Shopee’s on every re-import (#931); on the create branch the reserve is a literal 0. Pure: it plans the number and writes nothing.',
 
@@ -192,11 +196,11 @@ const INVENTARIO = {
   'tools/migrations/src/2026-08-estoque-reservada-negativa/audit.ts':
     'The audit’s walk. Filters `< 0` in memory and reads each hit’s ledger; writes nothing (`--apply` is rejected).',
   'tools/migrations/src/2026-09-produto-sem-variacoes/predicate.ts':
-    'The #1402 census’s classifier. Uses the reservation TWICE, both read-only: `temEstoque` keys on the RAW counter (a row with 5 in stock and 5 reserved is holding units even though its available reads zero), while `moveria`/`ficaNoPai` split through `reservaEfetiva`, so a stored negative can never increase what the conversion would move. Flags a negative as `reservada-negativa` rather than laundering it — the #931 evidence stays intact.',
+    'The #1402 census’s classifier. Uses the reservation TWICE, both read-only: `temEstoque` keys on the RAW counter (a row with 5 in stock and 5 reserved is holding units even though its available reads zero), while `moveria`/`ficaNoPai` split through `reservaEfetiva`, so a stored negative can never inflate the AVAILABLE count the census reports and the residue proofs decide on (the conversion itself moves no units). Flags a negative as `reservada-negativa` rather than laundering it — the #931 evidence stays intact.',
   'tools/migrations/src/2026-09-produto-sem-variacoes/audit.ts':
     'The census’s walk. Reads each candidate’s estoque rows and hands them to the classifier verbatim; writes nothing (`--apply` is rejected). No arithmetic of its own beyond summing the classifier’s per-row totals.',
   'tools/migrations/src/2026-09-produto-sem-variacoes/migrate.ts':
-    'The #1398 conversion’s I/O half. It never READS the counter to decide anything — `transform.ts` does that through the classifier above, so the split between what moves and what stays is made in exactly one place — and it never WRITES `quantidadeReservada` at all: the reserved units are precisely what stays on the parent, because the release is keyed on the produto the pedido line names. The only counter it touches is `quantidade`, as a signed `FieldValue.increment` pair (−n off the parent’s stored row, +n onto the child’s canonical one) that is deliberately NOT floored — flooring one leg of a transfer would create or destroy units. The field appears here only in the projection handed to `resumirEstoques`. ⚠️ Phase 2 (the kit reaponte) writes no estoque row at all — only `componentesKit` — but it MOVES a reservation indirectly and that is worth recording here: once a kit names the child, the open pedido’s next sync releases the reserve on the parent and takes it on the child, so `q` and `r` stay conserved while the leftover becomes AVAILABLE units on a produto every reader resolves past. They are not lost and not laundered — the reader’s family fallback still finds them and the run reports the total — but they need the same manual move as `ficaNoPai`.',
+    'The #1398 conversion’s I/O half. It moves NO stock and writes no estoque row: the conversion makes the existing produto the sole child, so its rows, their reservations and their ledger stay on the id every pedido line already names, and a reservation is released from the row it was taken on. It never WRITES `quantidadeReservada` and never decides anything from it here; the field appears only in the projection `lerEstoques` hands to `resumirEstoques` (the classifier above), whose `moveriaTotal` (AVAILABLE units, through `reservaEfetiva`) is read for exactly one decision — the residue proofs on families that ALREADY exist (`planejarPonteiro`’s `residuo-disponivel-no-pai` and phase 2’s guard), where a parent still holding available units keeps its pointer and its kits. A stored negative reservation therefore cannot make a residue look empty.',
 };
 
 /** Files matching the pattern, over the index + untracked-but-not-ignored. */

@@ -232,3 +232,56 @@ export function preimagemPedidoLi(contaId: unknown, numero: unknown): string | n
   if (canonico === null) return null;
   return `lojaIntegrada${contaId}-${canonico}`;
 }
+
+/**
+ * The ONE template of a Loja Integrada pagamento preimage. Both exported readers below go
+ * through it, so the string exists exactly once. `contaId` must already be checked.
+ */
+function montarPreimagemPagamentoLi(contaId: string, sufixo: string): string {
+  return `integracao/${contaId}-${sufixo}`;
+}
+
+/**
+ * The preimage of an imported Loja Integrada pagamento's deterministic id —
+ * `` `integracao/${contaId}-${pagamentoId}` ``, whose sha256 (lowercase hex) IS the
+ * `pedidos/{pedidoId}/pagamentos/{id}` document — or `null` when no imported pagamento can carry
+ * these values. The one home of that string: the order importer's `idPagamentoLi`
+ * (`apps/loja-integrada`) is its digest, and so is the `tools/migrations` census of the stored
+ * pagamento keys (#1996, check 3(d)), which cannot import an app.
+ *
+ * - `contaId` must be a usable document id (the `integracao` doc id, never a store id).
+ * - `pagamentoId` goes through `inteiroPositivoCanonicoLi`: a positive safe integer or its
+ *   canonical decimal, so `69291176` and `'69291176'` give the same preimage, and `'069291176'`,
+ *   `'0'`, `0`, `'null'`, `null` give none.
+ *
+ * ⚠️ The corpus's pagamento ids are digests of EXACTLY this string (the legacy
+ * `generateUid(integracaoPath, id.toString())`, `integracaoPath` = `integracao/<id>`): the vector
+ * `('CONTA1', 69291176)` is pinned in the test. Bare `integracao/`, no `documents/`, no leading
+ * slash — the Mercado Livre pagamento spelling (`/documents/integracao/…`) differs on purpose.
+ * Never normalise it through an outer-ref helper.
+ */
+export function preimagemPagamentoLi(contaId: unknown, pagamentoId: unknown): string | null {
+  if (typeof contaId !== 'string' || naoDocId(contaId)) return null;
+  const canonico = inteiroPositivoCanonicoLi(pagamentoId);
+  if (canonico === null) return null;
+  return montarPreimagemPagamentoLi(contaId, canonico);
+}
+
+/**
+ * The preimage of the key the LEGACY Flutter importer gave a Loja Integrada payment that arrived
+ * with NO id — `` `integracao/${contaId}-null` `` — or `null` for a conta id no document can have.
+ *
+ * Legacy built the key from `id.toString()`, and Dart's `null.toString()` is `'null'`, so every
+ * id-less payment of an order landed on this one document, with `id: null` stored. The new
+ * importer refuses an id-less payment and keys every other one by
+ * {@link preimagemPagamentoLi}, so a document at this key is invisible to it: a re-import that now
+ * sees the payment's id creates a second pagamento beside it. The census of #1996 check 3(d)
+ * (`tools/migrations`) recognises the legacy document by this key — the only discriminator, since
+ * an operator-added payment ALSO stores `id: null`, at a 64-hex auto id.
+ *
+ * Distinct from every real key: {@link preimagemPagamentoLi} never answers `'null'` as an id.
+ */
+export function preimagemPagamentoSemIdLegadoLi(contaId: unknown): string | null {
+  if (typeof contaId !== 'string' || naoDocId(contaId)) return null;
+  return montarPreimagemPagamentoLi(contaId, 'null');
+}

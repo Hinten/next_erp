@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { coerceToMicros, coerceToMillis } from '@delfrance/core/datetime';
+import { coerceToMicros, coerceToMillis, somarDiasCivis } from '@delfrance/core/datetime';
 
 /**
  * Schema builders for numeric-epoch datetime fields — the project standard for
@@ -60,3 +60,22 @@ export function microsSinceEpoch(label?: string) {
     .preprocess(tolerant(coerceToMicros), z.number().int())
     .describe(describeJson('us', label));
 }
+
+/**
+ * A civil date `YYYY-MM-DD` that exists on the calendar (`2026-02-30` does
+ * not) — a DAY, with no time and no timezone.
+ *
+ * ⚠️ For a fact that is a date and nothing else (a company's start of
+ * activity, a link's expiry day), never an epoch. An epoch needs a zone to
+ * mean a day: the generic form's date picker stores UTC midnight, which is
+ * 21:00 of the PREVIOUS day in São Paulo — and for a date on the 1st that is
+ * the previous MONTH, the one thing a competência-keyed rule cannot afford.
+ *
+ * Deliberately carries no `.describe()`: callers add their own label/hint, and
+ * it must NOT be tagged `kind: 'date'`, whose table cell parses the value with
+ * `new Date(str)` — UTC again.
+ */
+export const dataCivilSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((data) => somarDiasCivis(data, 0) !== null, 'data inválida');

@@ -1,4 +1,5 @@
 import type { IntegracaoTipo } from '@delfrance/schemas';
+import type { AmazonClient } from '@/lib/amazon/client';
 import type { LojaIntegradaClient } from '@/lib/loja-integrada/client';
 import type { MercadoLivreClient } from '@/lib/mercado-livre/client';
 import type { ShopeeClient } from '@/lib/shopee/client';
@@ -27,11 +28,12 @@ import type { ShopeeClient } from '@/lib/shopee/client';
  * How one listing ended up. Every channel backend answers in these terms.
  *
  * ⚠️ `enfileirado` is NOT a kind of `enviado`. It is the answer of a backend
- * that only QUEUES the work (Loja Integrada's stock push, step 12): the route
- * sent nothing, and the channel's own queue decides minutes later, from fresh
- * reads, whether anything is written. Rendering it as "Enviado" would tell the
- * operator the store already shows the number. The channels that send inline
- * (Mercado Livre, Shopee) never answer it.
+ * that only QUEUES the work (Loja Integrada's and Amazon's stock pushes, step
+ * 12, and price pushes, step 13; Amazon's routes say `enviado` and its providers
+ * map it here): the route sent nothing, and the channel's own queue decides
+ * minutes later, from fresh reads, whether anything is written. Rendering it as
+ * "Enviado" would tell the operator the store already shows the number. The
+ * channels that send inline (Mercado Livre, Shopee) never answer it.
  */
 export type PushOutcome = 'enviado' | 'enfileirado' | 'pulado' | 'falha' | 'nao-tentado';
 
@@ -72,7 +74,8 @@ export interface PushAlvo {
    * called. Once called, the channel's backend is authoritative about its own links
    * and reports the produtos it has none for — but a drifted array makes a run skip a
    * conta silently (#804 S7). Each channel's link trigger keeps it: Mercado Livre on
-   * parent and variação links, Shopee on the parent link only.
+   * parent and variação links, Shopee on the parent link only, Amazon on the link's
+   * own produto (a family root also lists its children's contas, step 9b).
    */
   integracoesComProduto: readonly string[];
 }
@@ -103,6 +106,11 @@ export interface PushDeps {
    * (`useBackendLojaIntegrada`'s `indisponivel`) — same contract (step 12).
    */
   lojaIntegrada: LojaIntegradaClient | null;
+  /**
+   * Null while logged out, or when this build cannot reach the backend safely
+   * (`useBackendAmazon`'s `indisponivel`) — same contract (step 12).
+   */
+  amazon: AmazonClient | null;
 }
 
 /**

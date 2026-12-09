@@ -21,6 +21,7 @@
  *   - `verificar.ts`       — manual re-verification of enviNfe audit msgs
  *   - `cancelar.ts`        — cancelamento (RecepcaoEvento 110111)
  *   - `carta-correcao.ts`  — carta de correção / CC-e (RecepcaoEvento 110110)
+ *   - `carta-correcao-reserva.ts` — the CC-e sequence reservation + guarded outcome writes (#1676)
  *   - `inutilizar.ts`      — inutilização de numeração (NfeInutilizacao4)
  *   - `danfe.ts`           — DANFE artifact rendering (PDF + ZPL) from procNFe
  *   - `sefaz-call.ts`      — tpEmis-aware authorizer routing (home SEFAZ / SVC)
@@ -36,6 +37,7 @@ export * from './consultar';
 export * from './verificar';
 export * from './cancelar';
 export * from './carta-correcao';
+export * from './carta-correcao-reserva';
 export * from './inutilizar';
 export * from './danfe';
 export * from './sefaz-call';

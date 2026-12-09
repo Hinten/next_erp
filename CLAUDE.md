@@ -102,7 +102,7 @@ not "deduplicate" them without changing how required checks are published.
    `5 NOT_FOUND`; and Enterprise omits the implicit trailing `__name__` field,
    so index JSON copied from Standard-edition docs is wrong. Enterprise also
    unlocks the **Pipelines API** (used in `packages/data`). The stable Firestore
-   emulator **1.22.0**, bundled by CI's pinned `firebase-tools@15.25.0`, supports
+   emulator **1.22.0**, bundled by CI's pinned `firebase-tools@15.38.1`, supports
    pipeline queries in **Enterprise mode**; `firebase.e2e.json` opts in. Support
    is partial: search, query explain/index usage and production concurrency still
    need their existing validation. Prove each exact query shape before migrating
@@ -127,18 +127,18 @@ not "deduplicate" them without changing how required checks are published.
    Firebase project (`FIREBASE_PROJECT_ID`; the carve-outs point the same var at
    the offline `demo-erp`), with seed/teardown in `tools/test-fixtures`. The
    carve-outs are `ci-storage.yml`, `ci-rules.yml`, `ci-mercado-livre.yml`
-   (**two** configs: `firebase.mercado-livre.json`, firestore only, for every
+   (**two** configs: `firebase.mercado-livre.json`, Enterprise Firestore only, for every
    `apps/mercado-livre/**/*.firestore.test.ts` — the lane where the ML backend
    meets a real Firestore; and `firebase.mercado-livre.tasks.json`,
    firestore+functions+tasks, which serves the ML functions artifact so
    `*.tasks.test.ts` can drive receiver → enqueue → the real `onTaskDispatched`
    → Firestore), `ci-shopee.yml`/`ci-loja-integrada.yml`/`ci-amazon.yml`
-   (`firebase.<canal>.tasks.json`, the same round trip), and `e2e-emulator.yml`
-   (`firebase.e2e.json`, auth+firestore+storage+functions), which runs **every**
-   `*.emulator.e2e.spec.ts`, including catalog flows whose pipeline shapes are
-   verified on the Enterprise emulator. Every other e2e spec hits staging. Do
+   (`firebase.<canal>.tasks.json`, the same round trip). Both `e2e-emulator.yml`
+   and `e2e-cadastros.yml` use `firebase.e2e.json` (Auth, Enterprise Firestore,
+   Storage and Functions). The former runs every `*.emulator.e2e.spec.ts`, and
+   the latter runs smoke, cadastro CRUD and price recalculation. Vendas uses staging. Do
    **not** add a local-dev emulator mode: `NEXT_PUBLIC_USE_FIREBASE_EMULATOR`
-   exists for that CI lane only and is off by default.
+   is scoped to those CI runs and is off by default.
 5. **`apps/web` is client-first.** Default to `'use client'` — the ERP is behind
    auth, no SEO. Server Components, Server Actions, route handlers and
    **middleware** need PR justification; the one standing exception is
@@ -492,7 +492,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
 - Firebase backend stays. **Node 24 everywhere**, named by `.nvmrc` and
   guarded by `node-runtime-unified.test.js`; App Hosting's runtime is a backend
   setting, recorded in ADR 0013 Phase 3 step 2. Zod is the schema source of truth.
-- **firebase-admin and firebase-functions are pinned EXACT — `14.5.0` and
+- **firebase-admin and firebase-functions are pinned EXACT — `14.5.1` and
   `7.4.0` — in the catalog AND in all nine deploy-artifact manifests, and do not
   lower either below admin v14 / functions 7.3.0.** `apps/functions` needs the v8
   Pipelines API + `FieldValue.maximum/minimum` (a downgrade fails typecheck), and
@@ -647,14 +647,14 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   there ships an untested version (see the firebase pins above);
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` enforces it.
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
-  "one deliberate edit" reason — `next` (`16.2.6`), `firebase-admin` (`14.5.0`)
+  "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.5.1`)
   and `firebase-functions` (`7.4.0`). ⚠️ `next` propagates by **copy**, not by
   reference: the catalog is still where a bump *starts*, but it is **12
   deliberate edits** — the catalog plus the 11 App Hosting app manifests — and
   the guard above fails on drift. ⚠️ `packages/ui`'s devDependency is now its
   **SOLE** remaining `catalog:` consumer — `apps/webchat` was the other, deleted
   with the webchat widget — which makes that one spec load-bearing: literalise it
-  and `cleanupUnusedCatalogs: true` deletes `next: 16.2.6` from the catalog on the
+  and `cleanupUnusedCatalogs: true` deletes `next: 16.5.1` from the catalog on the
   next install, leaving the 11 app pins agreeing with nothing. There is no margin
   left; a change that must touch it adds a replacement keeper in the same commit. Do not bump it with `pnpm add` — under `catalogMode: strict`
   that rewrites the spec back to `catalog:`, the exact string that blocks the

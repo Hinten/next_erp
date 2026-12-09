@@ -19,15 +19,22 @@ outage**: the produto is never selected and nothing logs a reason.
 
 Loja Integrada's stock sync (master plan step 12) reads the links instead: its
 stock trigger and nightly stock reconcile never read the array, so a gap here
-no longer hides a produto from them. Its only reader of the array is the manual
-stock push, which skips a produto whose array lacks the conta silently, never
-with an error. A selected produto answers `sem-vinculo` when another selected
-produto names the conta and gets no Loja Integrada row when none does (the web
-picks the contas to call from the selection's arrays). A child of a selected
-root is never found by the root's expansion, which filters on the array too: it
-is left out, or, when no child of that root names the conta, the root itself
-becomes the target and is usually answered `pai`. Any later flow that pre-filters on the array (step
-13's price sync is not built yet) would miss that produto the same way.
+no longer hides a produto from them. This channel's readers of the array are
+the two manual pushes (stock and, since step 13, price) and the price trigger.
+
+A push skips a produto whose array lacks the conta silently, never with an
+error. A selected produto answers `sem-vinculo` when another selected produto
+names the conta and gets no Loja Integrada row when none does (the web picks the
+contas to call from the selection's arrays). A child of a selected root is never
+found by the root's expansion, which filters on the array too: it is left out,
+or, when no child of that root names the conta, the root itself becomes the
+target and is usually answered `pai`.
+
+The price trigger skips that produto's price events silently too. The nightly
+reconcile reads the links and later sends a raise, but it never lowers a price,
+so a price drop stays unsent until an operator runs "Atualizar preços na loja"
+with "Permitir baixar preços" ticked. That run reads the links as well; the
+manual price push does not help, since it skips the produto.
 
 The Loja Integrada link trigger (`onProdutoLojaIntegradaLinkChanged`, in the
 `loja-integrada` functions codebase) keeps the array in step with the link docs
@@ -153,13 +160,13 @@ then class, so two dry runs over the same data are byte-identical.
 | `li-conta-ilegivel`                 | no      | no      | a counting link whose conta ref reads as no conta at all (malformed, absent, another collection's). Invisible to the trigger, the sweeps and the order import alike: a person reads the ref                                                                          |
 | `li-produto-ausente`                | no      | no      | an orphan link: its produto doc does not exist                                                                                                                                                                                                                       |
 | `li-caminho-inesperado`             | no      | no      | a link doc that is not at `produtos/<id>/produtolojaintegrada/<doc>`                                                                                                                                                                                                 |
-| `li-raiz-sem-vinculo`               | no      | no      | a child holds a counting link of the conta, its root holds none: a manual stock push of the root skips the family (the stock trigger and the nightly reconcile still send its linked children). The product import's link pass (`soVincular`), or a person, fixes it |
+| `li-raiz-sem-vinculo`               | no      | no      | a child holds a counting link of the conta, its root holds none: either manual push of the root skips the family (the stock trigger and the nightly reconcile still reach its linked children). The product import's link pass (`soVincular`), or a person, fixes it |
 | `li-id-texto`                       | no      | no      | a counting link whose `id` is stored as TEXT. It keeps its conta in the anchor, but the order import looks links up by the NUMBER id, and the text matches nothing there                                                                                             |
 | `li-dono-duplicado`                 | no      | no      | two existing produtos hold a link with the same (conta, stored number id), trashed or not: the order import answers "ambiguous" for that store product. One row per store product, naming every produto                                                              |
 | `entrada-em-forma-de-caminho`       | no      | no      | the array holds an `integracao/<id>`-shaped entry. Inert for every sweep, and left in place                                                                                                                                                                          |
 | `ml-ausente`, `ml-variacao-ausente` | no      | no      | a live Mercado Livre link whose conta is missing. Owner: `migrate:ml-integracoes-com-produto`                                                                                                                                                                        |
 | `ml-variacao-sem-conta`             | no      | no      | a counting variation link whose own `contaOuterRef` is absent or unreadable. Owner: the same script's backfill when it is absent (from the parent link, when that still names a conta); a person when it is malformed                                                |
-| `shopee-ausente`                    | no      | no      | a live Shopee listing whose conta is missing. Owner: the Shopee census (#1910)                                                                                                                                                                                       |
+| `shopee-ausente`                    | no      | no      | a live Shopee listing whose conta is missing. Owner: `migrate:shopee-integracoes-com-produto` (#1910)                                                                                                                                                                |
 | `ml-conta-*`, `shopee-conta-*`      | no      | no      | the `-ilegivel`, `-inexistente` and `-de-outro-tipo` classes above, for those channels (for a variation link, the unreadable case is `ml-variacao-sem-conta`)                                                                                                        |
 
 Row shapes (the runner's):

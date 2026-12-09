@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useMemo } from 'react';
+import { useFormContext } from 'react-hook-form';
 import {
+  Badge,
   Fieldset,
   Group,
   Loader,
@@ -69,6 +71,7 @@ export interface ExtraDataManagerProps {
   onChange: (next: ProdutoExtraData) => void;
   errorTree?: unknown;
   disabled?: boolean;
+  aiMarks?: ReadonlySet<string>;
 }
 
 /**
@@ -89,6 +92,7 @@ export function ExtraDataManager({
   onChange,
   errorTree,
   disabled,
+  aiMarks,
 }: ExtraDataManagerProps) {
   const docRef = useMemo(
     () =>
@@ -99,6 +103,7 @@ export function ExtraDataManager({
   );
   const snap = useDocSnapshot(docRef);
   const documents = useObjectViewTransactionDocuments();
+  const resetField = useFormContext()?.resetField;
 
   // Seed once from server truth; subsequent snapshots cannot rebase pending
   // edits or undo a reload/restore. Absence stays null until an operator edits.
@@ -118,7 +123,9 @@ export function ExtraDataManager({
     if (value != null) return;
     const initial = snap.data ? produtoExtraDataSchema.parse(snap.data.data) : null;
     documents?.seedFormField('extraData', initial);
-    if (initial) onChange(initial);
+    // Set the saved data as this field's default so loading keeps the form pristine.
+    if (resetField) resetField('extraData', { defaultValue: initial });
+    else if (initial) onChange(initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     produtoId,
@@ -155,11 +162,22 @@ export function ExtraDataManager({
   const setField = (patch: Partial<ProdutoExtraData>) => onChange({ ...v, ...patch });
   const setGmd = (patch: Partial<GoogleMerchantData>) =>
     onChange({ ...v, googleMerchantData: { ...gmd, ...patch } });
+  const label = (path: string, text: string) =>
+    aiMarks?.has(`extraData.${path}`) ? (
+      <Group component="span" gap={6}>
+        {text}
+        <Badge component="span" size="xs" color="violet" variant="light">
+          Alterado pela IA
+        </Badge>
+      </Group>
+    ) : (
+      text
+    );
 
   return (
     <Stack>
       <Textarea
-        label="Descrição"
+        label={label('descricao', 'Descrição')}
         description="Descrição do produto (aceita HTML). Até 3000 caracteres."
         autosize
         minRows={4}
@@ -170,14 +188,14 @@ export function ExtraDataManager({
         error={tree.descricao?.message}
       />
       <TextInput
-        label="Marca"
+        label={label('marca', 'Marca')}
         value={v.marca ?? ''}
         onChange={(e) => setField({ marca: e.currentTarget.value || null })}
         disabled={disabled}
         error={tree.marca?.message}
       />
       <Textarea
-        label="Meta descrição"
+        label={label('metaDescricao', 'Meta descrição')}
         description="Resumo para SEO. Até 255 caracteres."
         autosize
         minRows={2}
@@ -188,14 +206,14 @@ export function ExtraDataManager({
         error={tree.metaDescricao?.message}
       />
       <TagsInput
-        label="Palavras-chave"
+        label={label('keyWords', 'Palavras-chave')}
         description="Pressione Enter para adicionar."
         value={v.keyWords ?? []}
         onChange={(keyWords) => setField({ keyWords: keyWords.length > 0 ? keyWords : null })}
         disabled={disabled}
       />
       <TextInput
-        label="YouTube"
+        label={label('youtube', 'YouTube')}
         description="URL de um vídeo do produto."
         value={v.youtube ?? ''}
         onChange={(e) => setField({ youtube: e.currentTarget.value || null })}
@@ -203,7 +221,7 @@ export function ExtraDataManager({
         error={tree.youtube?.message}
       />
       <Select
-        label="Condição"
+        label={label('condicao', 'Condição')}
         data={CONDICAO_OPTIONS}
         value={String(v.condicao)}
         onChange={(val) => val && setField({ condicao: Number(val) as CondicaoProduto })}
@@ -211,7 +229,7 @@ export function ExtraDataManager({
         allowDeselect={false}
       />
       <Switch
-        label="Conteúdo adulto"
+        label={label('coteudoAdulto', 'Conteúdo adulto')}
         checked={v.coteudoAdulto}
         onChange={(e) => setField({ coteudoAdulto: e.currentTarget.checked })}
         disabled={disabled}
@@ -219,7 +237,7 @@ export function ExtraDataManager({
       <Fieldset legend="Google Merchant">
         <Stack>
           <TextInput
-            label="ID do Google Merchant"
+            label={label('googleMerchantData.id', 'ID do Google Merchant')}
             description="Identificador do produto no Google Merchant Center."
             value={(gmd.id as string | null) ?? ''}
             onChange={(e) => setGmd({ id: e.currentTarget.value || null })}
@@ -227,28 +245,31 @@ export function ExtraDataManager({
             error={gErr('id')}
           />
           <TextInput
-            label="Título"
+            label={label('googleMerchantData.title', 'Título')}
             value={(gmd.title as string | null) ?? ''}
             onChange={(e) => setGmd({ title: e.currentTarget.value || null })}
             disabled={disabled}
             error={gErr('title')}
           />
           <TextInput
-            label="Categoria de produto do Google"
+            label={label(
+              'googleMerchantData.google_product_category',
+              'Categoria de produto do Google',
+            )}
             description="ID ou caminho da taxonomia do Google Shopping."
             value={(gmd.google_product_category as string | null) ?? ''}
             onChange={(e) => setGmd({ google_product_category: e.currentTarget.value || null })}
             disabled={disabled}
           />
           <TextInput
-            label="Tipo de produto"
+            label={label('googleMerchantData.product_type', 'Tipo de produto')}
             description="Categorização própria (ex.: Página inicial > Mulheres > Vestidos)."
             value={(gmd.product_type as string | null) ?? ''}
             onChange={(e) => setGmd({ product_type: e.currentTarget.value || null })}
             disabled={disabled}
           />
           <Select
-            label="Faixa etária"
+            label={label('googleMerchantData.age_group', 'Faixa etária')}
             data={AGE_GROUP_OPTIONS}
             value={(gmd.age_group as GoogleAgeGroup | null) ?? null}
             onChange={(val) => setGmd({ age_group: (val as GoogleAgeGroup | null) ?? null })}
@@ -256,7 +277,7 @@ export function ExtraDataManager({
             clearable
           />
           <Select
-            label="Gênero"
+            label={label('googleMerchantData.gender', 'Gênero')}
             data={GENDER_OPTIONS}
             value={(gmd.gender as GoogleGender | null) ?? null}
             onChange={(val) => setGmd({ gender: (val as GoogleGender | null) ?? null })}
@@ -264,13 +285,13 @@ export function ExtraDataManager({
             clearable
           />
           <TextInput
-            label="Material"
+            label={label('googleMerchantData.material', 'Material')}
             value={(gmd.material as string | null) ?? ''}
             onChange={(e) => setGmd({ material: e.currentTarget.value || null })}
             disabled={disabled}
           />
           <TextInput
-            label="Padrão"
+            label={label('googleMerchantData.pattern', 'Padrão')}
             description="Ex.: bolinhas, listrado, xadrez."
             value={(gmd.pattern as string | null) ?? ''}
             onChange={(e) => setGmd({ pattern: e.currentTarget.value || null })}
@@ -282,7 +303,7 @@ export function ExtraDataManager({
               now; auto-fill + feed wiring land with the Google Merchant
               integration. */}
           <NumberInput
-            label="Itens no kit (multipack)"
+            label={label('itensNoKit', 'Itens no kit (multipack)')}
             description="Metadado do Google Merchant: quantidade de itens idênticos que compõem o kit/multipack. Preencha manualmente — o preenchimento automático virá com a integração do Google Merchant."
             min={0}
             step={1}

@@ -1,11 +1,8 @@
 name: E2E — Cadastros
 
-# Master-data e2e suite (smoke + crud-cadastros: clientes, enderecos,
-# categorias, depositos, filiais). Triggers on the PR (so it self-tests on the
-# PR that introduces it), then delegates to e2e-reusable.yml, which builds
-# apps/web for production, serves it, and runs the suite concurrently with the
-# offline `CI` workflow (not gated on it). Runs concurrently with E2E — Vendas;
-# its own GITHUB_RUN_ID isolates its Firestore namespace + ephemeral user.
+# Master-data and smoke e2e. The reusable workflow serves the production web
+# build and runs the three Playwright projects against a dedicated demo-erp
+# instance with Auth, Enterprise Firestore, Storage and Functions.
 #
 # ⚠️ There is deliberately NO top-level `paths:` filter here. A `paths:` that does
 # not match means GitHub never instantiates the workflow, so it publishes NO check
@@ -14,7 +11,7 @@ name: E2E — Cadastros
 # still reports. See .github/scripts/e2e-affected.mjs for why the old hand-written
 # path list was wrong as well as invisible.
 on:
-  # Codex branches run the complete staging suite before a PR exists.
+  # Codex branches run the complete suite before a PR exists.
   push:
     branches: ['codex/**']
   pull_request:
@@ -118,7 +115,7 @@ jobs:
         run: |
           if ! node .github/scripts/e2e-affected.mjs \
                  --lane cadastros \
-                 --roots @delfrance/web \
+                 --roots @delfrance/web @delfrance/functions \
                  --self .github/workflows/e2e-cadastros.yml .github/workflows/e2e-reusable.yml \
                  --files "${{ steps.collect.outputs.files }}"
           then
@@ -131,14 +128,7 @@ jobs:
 
   cadastros:
     needs: [changes]
-    # Fork PRs can't see repo secrets, so the run would only fail noisily at
-    # the Firebase steps — skip it. The gate below reports that skip as RED:
-    # unverified is not the same as verified. Push and manual dispatch are
-    # trusted in-repo events and always run.
-    if: >-
-      ${{ needs.changes.outputs.run_e2e == 'true' &&
-          (github.event_name != 'pull_request' ||
-           github.event.pull_request.head.repo.fork == false) }}
+    if: ${{ needs.changes.outputs.run_e2e == 'true' }}
     uses: ./.github/workflows/e2e-reusable.yml
     with:
       # crud-cadastros-recalculo depends on crud-cadastros (playwright.config.ts)
@@ -147,7 +137,7 @@ jobs:
       # write race with the bulk price-recalculation suite (#544).
       projects: smoke crud-cadastros crud-cadastros-recalculo
       slug: cadastros
-    secrets: inherit
+      emulator: true
 
   # THE pinnable check for this lane. Everything above can legitimately be
   # skipped; this cannot.
@@ -180,8 +170,6 @@ jobs:
           SUITE_RESULT: ${{ needs.cadastros.result }}
           RUN_E2E: ${{ needs.changes.outputs.run_e2e }}
           REASON: ${{ needs.changes.outputs.reason }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
           set -uo pipefail
 
@@ -232,13 +220,9 @@ jobs:
             pass "No e2e run was required — $REASON See the \`E2E scope (cadastros)\` job summary for the full path attribution."
           fi
 
-          # (4) Needed, but skipped. On this lane the only `if:` that can do that
-          #     is the fork guard.
+          # (4) The emulator suite also verifies in-scope fork PRs.
           if [ "$SUITE_RESULT" = "skipped" ]; then
-            if [ "$IS_FORK" = "true" ]; then
-              fail "This PR touches code this lane depends on, but the suite was skipped: it comes from a fork, and fork PRs cannot read the staging Firebase secrets. This code has NOT been exercised against staging. A maintainer must re-run it from an in-repo branch — \`gh pr checkout $PR && git push origin HEAD:fix/pr-$PR-verify\` — and merge that instead."
-            fi
-            fail "The scope job said this PR needs e2e, but the suite job was skipped for a reason other than the fork guard. Someone added an \`if:\` to it."
+            fail "The scope job required e2e, but the emulator suite was skipped."
           fi
 
           # (5) Anything other than a clean success is not a pass. `cancelled`

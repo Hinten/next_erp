@@ -28,6 +28,7 @@ import {
   operacaoIdFromImpostoRef,
   type ImpostoProduto,
   type ProdutoExtraData,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { useObjectViewSections, useObjectViewTransactionDocuments } from '@delfrance/ui';
 import {
@@ -59,7 +60,7 @@ import {
 } from '@/lib/produtos/revert';
 
 /**
- * "Modificações" tab — the produto's unified `historicoDeModificacoes` feed with
+ * "Histórico" tab — the produto's unified `historicoDeModificacoes` feed with
  * per-field revert ("Restaurar") for a whitelist of safe fields, plus
  * document-level undelete ("Restaurar documento", #648) for a `delete`-kind
  * entry on the `extraData`/`imposto` subcollections (`@/lib/produtos/revert`).
@@ -116,11 +117,18 @@ interface StagedRevert {
   timestamp: number | null;
 }
 
-/** The produto document itself has no `subcolecao`; its subdocs name themselves. */
+/**
+ * The produto document itself has no `subcolecao`; its subdocs name themselves.
+ * The two `legado` ones are the Flutter-era price/cost rows converted by
+ * `tools/migrations` (#649). They hold ONE lista each, which is why their
+ * `subcolecao` stays off `isRevertible`'s whitelist (see that migration's README).
+ */
 const SUBCOLECAO_LABELS: Record<string, string> = {
   '': 'Produto',
   extraData: 'SEO/Marketing',
   imposto: 'Imposto',
+  historicoDePrecos: 'Preço (legado)',
+  historicoDeCusto: 'Custo (legado)',
 };
 
 const dateFmt = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
@@ -269,8 +277,12 @@ export function ModificacoesManager({ db, produtoId, disabled }: ModificacoesMan
         if (target.subcolecao === 'imposto') {
           const next = impostoProdutoSchema.parse(
             data === null
-              ? { impostoOpercaoOuterRef: `operacao/${target.docId}` }
-              : { ...data, id: target.docId, impostoOpercaoOuterRef: `operacao/${target.docId}` },
+              ? { impostoOpercaoOuterRef: refDaOperacaoDoImposto(target.docId) }
+              : {
+                  ...data,
+                  id: target.docId,
+                  impostoOpercaoOuterRef: refDaOperacaoDoImposto(target.docId),
+                },
           );
           base.impostos =
             base.impostos?.map((row) =>

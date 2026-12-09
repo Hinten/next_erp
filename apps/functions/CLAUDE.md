@@ -45,7 +45,8 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   gotcha #8; a trigger that omits `database` binds to `(default)` and never fires.
 - **`onProdutoMediaChanged`** (`onDocumentUpdated('produtos/{id}')`) — the eager
   produto-**edit** reaper (sibling of the planned produto-**delete** #136). Diffs the
-  edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by `arquivoOuterRef`; a ref
+  edit's `before`/`after` `fotos` + `videos` + `anexos` arrays by **arquivo id**
+  (`arquivoIdDaRefDeMidia`, so `arquivos/<id>` ≡ `documents/arquivos/<id>`); a ref
   that disappeared → stamp `markedForDeletionAt: now` on that `arquivos` doc; a re-added ref
   → clear it (`null`). The mark is a **signal only** — `sweepMarkedForDeletion` does the
   delete after a short grace + owner re-verify, so a buggy/bulk save that drops `fotos`
@@ -67,7 +68,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   cheapest): `arquivos where markedForDeletionAt<cutoff orderBy markedForDeletionAt asc`
   (single-field index `arquivos(markedForDeletionAt)`, short grace
   `ARQUIVO_MARKED_GRACE_HOURS` default 1h) — deletes what `onProdutoMediaChanged`
-  flagged, re-verifying owner refs with `resolveReferencedArquivoRefs` and mensagem refs
+  flagged, re-verifying owner refs with `resolveReferencedArquivoIds` and mensagem refs
   with indexed canonical-mensagem and pending-contact collection-group queries (a live
   ref clears the mark instead). Plain
   Admin queries, no pipeline → emulator-testable. **Phantom-doc sweep** (`sweepPhantomDocs`):
@@ -92,7 +93,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   of long-lived referenced photos could starve newer orphans out of the window
   forever). The reference check is still an **owner-document lookup**, NOT a
   collection scan: a product arquivo encodes its owner `produtoId` in its storage
-  path, so `resolveReferencedArquivoRefs` reads ONLY the produtos owning the candidate
+  path, so `resolveReferencedArquivoIds` reads ONLY the produtos owning the candidate
   batch (one batched `getAll`, field-masked to `fotos`/`videos`/`anexos`) —
   O(distinct produtos), never O(all produtos). Both the page fetch and the owner
   lookup are **seams** (`fetchPage` / `resolveReferenced`) the emulator suite can
@@ -538,7 +539,7 @@ deploy config or `prepare-deploy.mjs`.
    ⚠️ **That artifact carries no lockfile**, so the cloud install resolves each
    spec fresh and a `^` range installs whatever is newest *at deploy time* — a
    version no CI lane ever tested. `firebase-admin` + `firebase-functions` are
-   therefore pinned **exact** (`14.5.0` / `7.4.0`); `firebase-functions@7.3.2`
+   therefore pinned **exact** (`14.5.1` / `7.4.0`); `firebase-functions@7.3.2`
    moved `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
    Express 5 in production against CI on Express 4. Bump them together with
    `pnpm-workspace.yaml`'s catalog and the seven nested artifact manifests —

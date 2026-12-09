@@ -18,7 +18,9 @@
  *    {@link idPedidoLi});
  *  - pagamento: `sha256("integracao/" + contaId + "-" + pagamentoId)` — the bare
  *    collection name, no `documents/`, no leading slash, and never normalised
- *    through an outer-ref helper;
+ *    through an outer-ref helper. The preimage is the SHARED
+ *    `preimagemPagamentoLi` (`@delfrance/schemas`), which the `tools/migrations`
+ *    census of the stored pagamento keys hashes too (#1996, check 3(d));
  *  - item: `ensureUniqueId = String(itens[].id)`, NOT hashed.
  *
  * `contaId` is the `integracao` document id (the conta), never a store id, and
@@ -37,13 +39,14 @@
  * the `mapa` row, the cliente and the endereço of steps 6 and 7 included
  * (`importarPedido.test.ts` pins it on a conta where those steps would write).
  *
- * ⚠️ The helper owns the ALGORITHM (`sha256Hex`); the pedido's PREIMAGE is
- * `preimagemPedidoLi`'s (its template literal lives there), and this file owns
- * the pagamento's. Nothing makes either template literal safe to reformat.
+ * ⚠️ The helper owns the ALGORITHM (`sha256Hex`); both PREIMAGES are
+ * `@delfrance/schemas`' — the pedido's `preimagemPedidoLi`, the pagamento's
+ * `preimagemPagamentoLi` (their template literals live there). Nothing makes
+ * either template literal safe to reformat.
  */
 import { sha256Hex } from '@delfrance/data/admin';
 import { LiSchemaError, type ContextoRequisicaoLi } from '@delfrance/integrations-loja-integrada';
-import { preimagemPedidoLi } from '@delfrance/schemas';
+import { preimagemPagamentoLi, preimagemPedidoLi } from '@delfrance/schemas';
 
 /** A positive safe integer, the only form a numeric preimage part takes. */
 function inteiroPositivo(valor: number): boolean {
@@ -76,15 +79,21 @@ export function idPedidoLi(contaId: string, numero: number): string {
 /**
  * `pedidos/{pedidoId}/pagamentos/{id}` for one of the order's payments — the
  * corpus preimage `sha256(utf8("integracao/" + contaId + "-" + pagamentoId))`.
+ * The preimage is the SHARED one (`preimagemPagamentoLi`, `@delfrance/schemas`).
  *
  * @throws RangeError when `pagamentoId` is not a positive safe integer — run it
- *   through {@link exigirIdPagamentoLi} first.
+ *   through {@link exigirIdPagamentoLi} first — or `contaId` is not an id a
+ *   document can have (a programming error: it is the `integracao` doc's id).
  */
 export function idPagamentoLi(contaId: string, pagamentoId: number): string {
   if (!inteiroPositivo(pagamentoId)) {
     throw new RangeError('idPagamentoLi: o id do pagamento precisa ser um inteiro positivo');
   }
-  return sha256Hex(`integracao/${contaId}-${String(pagamentoId)}`);
+  const preimagem = preimagemPagamentoLi(contaId, pagamentoId);
+  if (preimagem === null) {
+    throw new RangeError('idPagamentoLi: contaId precisa ser um id de documento');
+  }
+  return sha256Hex(preimagem);
 }
 
 /**
