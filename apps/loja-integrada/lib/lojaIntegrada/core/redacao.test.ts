@@ -3332,7 +3332,8 @@ describe('mascararTokensDeUrlLi — the token of a signed URL', () => {
     ['an HTML ampersand', 'a?alt=media&amp;token=SEGREDO-1&amp;x', '&amp;token=<redacted>&amp;x'],
     ['a percent-encoded URL', 'x%3Falt%3Dmedia%26token%3DSEGREDO-1', '%26token%3D<redacted>'],
     ['an encoded value, whole', 'a?token=SEG%2DREDO-1 b', 'token=<redacted> b'],
-    ['another case', 'a?Token=SEGREDO-1', 'token=<redacted>'],
+    ['another case, kept as written', 'a?Token=SEGREDO-1', 'a?Token=<redacted>'],
+    ['a longer name, kept as written', 'a?pageToken%3dSEGREDO-1', 'a?pageToken%3d<redacted>'],
   ])('%s', (_caso, texto, fica) => {
     const m = mascararTokensDeUrlLi(texto);
     expect(m.texto).toContain(fica);
@@ -3501,6 +3502,54 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
     expect(JSON.stringify(saida)).not.toContain('SEGREDO');
   });
 
+  it('a token named in another case is masked and its name keeps its spelling; near-miss: the lowercase one', () => {
+    const over = (t: (segredo: string) => string) => ({
+      descricao_completa: `c Token=${t('1')} e token=${t('2')}`,
+      seo_description: `https://f.invalid/x?X-Security-Token=${t('3')}&X-Date=1`,
+      url: `https://loja.invalid/p?pageToken=${t('4')}`,
+    });
+    const saida = JSON.stringify(foto(over((n) => `SEGREDO-${n}`)));
+    expect(saida).toBe(comoLido(over(() => '<redacted>')));
+    expect(saida).toContain('"c Token=<redacted> e token=<redacted>"');
+    expect(saida).not.toContain('SEGREDO');
+  });
+
+  it('the product id is masked under both projections; near-miss: a number or a plain text id stays', () => {
+    for (const projecao of ['completo', 'imagens'] as const) {
+      expect(foto({ id: 'x?token=SEGREDO-1' }, projecao)).toHaveProperty(
+        'id',
+        'x?token=<redacted>',
+      );
+      expect(foto({ id: 1001 }, projecao)).toHaveProperty('id', 1001);
+      expect(foto({ id: 'meutoken-1001' }, projecao)).toHaveProperty('id', 'meutoken-1001');
+    }
+    expect(JSON.stringify(foto({ id: 'x?token=SEGREDO-1' }, 'imagens'))).toBe(
+      JSON.stringify({ id: 'x?token=<redacted>', imagens: FOTOS }),
+    );
+  });
+
+  it('every string of a photo has its URL token masked, under both projections; near-miss: plain ones stay', () => {
+    const comToken = {
+      id: 'f?token=SEGREDO-1',
+      caminho: 'a.jpg?x=1&token=SEGREDO-2',
+      posicao: 'https://f.invalid/a?token=SEGREDO-3',
+      principal: 'g&Token=SEGREDO-4',
+    };
+    const mascarada = {
+      id: 'f?token=<redacted>',
+      caminho: 'a.jpg',
+      posicao: 'https://f.invalid/a?token=<redacted>',
+      principal: 'g&Token=<redacted>',
+    };
+    const simples = { id: 7, caminho: 'p/token-a.jpg', posicao: '3', principal: true };
+    const palavras = { id: 'meutoken', caminho: 'tokens.jpg', posicao: 'tokens', principal: 'x' };
+    for (const projecao of ['completo', 'imagens'] as const) {
+      const saida = JSON.stringify(foto({ imagens: [comToken, simples, palavras] }, projecao));
+      expect(saida).toContain(`"imagens":${JSON.stringify([mascarada, simples, palavras])}}`);
+      expect(saida).not.toContain('SEGREDO');
+    }
+  });
+
   it('a token in a KEY is masked where the key stood; an own `__proto__` key stays one', () => {
     const tags = [
       { antes: 0, 'a?token=SEGREDO-8': 1, depois: 2 },
@@ -3530,6 +3579,10 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
     const distintas = foto({ tags: [{ 'a?token=SEGREDO-1': 1, 'b?token=SEGREDO-2': 2 }] });
     expect(distintas).toHaveProperty('tags', [
       { 'a?token=<redacted>': 1, 'b?token=<redacted>': 2 },
+    ]);
+    const outraCaixa = foto({ tags: [{ 'a?Token=SEGREDO-1': 1, 'a?token=SEGREDO-2': 2 }] });
+    expect(outraCaixa).toHaveProperty('tags', [
+      { 'a?Token=<redacted>': 1, 'a?token=<redacted>': 2 },
     ]);
   });
 

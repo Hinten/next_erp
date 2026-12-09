@@ -395,17 +395,18 @@ export function redigirTexto(t: string): { texto: string; mascarados: number } {
  * The access token of a URL, after `token` and its `=` as written, percent-encoded or JSON-escaped.
  * No `\b` in front: in `\u0026token=` there is no word boundary.
  */
-const TOKEN_DE_URL = /token(=|%3D|\\u003D)[^&"'\\\s<>]+/gi;
+const TOKEN_DE_URL = /(token)(=|%3D|\\u003D)[^&"'\\\s<>]+/gi;
 
 /**
- * The URL tokens of `t`, masked: `…?alt=media&token=abc` keeps everything but `abc`. A catalogue
- * answer and a product's description may repeat the signed URL of a photo.
+ * The URL tokens of `t`, masked: `…?alt=media&token=abc` keeps everything but `abc`, the name and
+ * its `=` in their own spelling (`pageToken=abc` stays `pageToken=<redacted>`). A catalogue answer
+ * and a product's description may repeat the signed URL of a photo.
  */
 export function mascararTokensDeUrlLi(t: string): { texto: string; mascarados: number } {
   let mascarados = 0;
-  const texto = t.replace(TOKEN_DE_URL, (_achado, igual: string) => {
+  const texto = t.replace(TOKEN_DE_URL, (_achado, nome: string, igual: string) => {
     mascarados += 1;
-    return `token${igual}${REDIGIDO}`;
+    return `${nome}${igual}${REDIGIDO}`;
   });
   return { texto, mascarados };
 }
@@ -1910,8 +1911,8 @@ const ehEscalarJson = (v: unknown): v is string | number | boolean | null =>
   v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
 
 /**
- * One photo, its path cut at the first `?` (a signed URL's query) and any URL token left in it
- * masked, or `null` when it does not read.
+ * One photo, with every URL token in its string leaves masked and its path first cut at the first
+ * `?` (a signed URL's query), or `null` when it does not read.
  */
 function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
   if (!ehObjeto(imagem)) return null;
@@ -1921,8 +1922,8 @@ function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
     const valor = imagem[folha];
     if (!ehEscalarJson(valor)) return null;
     saida[folha] =
-      folha === 'caminho' && typeof valor === 'string'
-        ? mascararTokensDeUrlLi(valor.split('?')[0] ?? '').texto
+      typeof valor === 'string'
+        ? mascararTokensDeUrlLi(folha === 'caminho' ? (valor.split('?')[0] ?? '') : valor).texto
         : valor;
   }
   return saida;
@@ -1960,17 +1961,18 @@ function semTokensDeUrlLi(valor: unknown): ValorJsonLi | undefined {
 }
 
 /**
- * The restore snapshot of a LISTING write (master plan step 11), from the product detail it was
- * decided on, or `null` when no faithful one can be made, and then the write is not made.
+ * The restore snapshot of a LISTING write (master plan step 11), made from the product detail it
+ * was decided on, or `null` when none can be made, and then the write is not made.
  *
  *  - `completo`, for an edit: {@link FOLHAS_RESTAURACAO_PRODUTO_LI} and the photos;
  *  - `imagens`, for a photo: the product's `id` and the photos. No description, so a huge one never
  *    blocks a photo.
  *
  * Each carried leaf is the store's own value but for its URL tokens: every string in it, at any
- * depth, and every key are masked like the call, diff and deriva lines mask them, so a signed link
- * in the description keeps everything but its token, which reads `<redacted>` where it stood. Each
- * photo's path is cut at the first `?`, then masked.
+ * depth, and every key go through {@link mascararTokensDeUrlLi} (the diff and deriva lines mask
+ * only their strings; the call line masks its whole body, keys included), so a signed link in the
+ * description keeps everything but its token, which reads `<redacted>` where it stood. Every string
+ * of a photo is masked the same way, its path first cut at the first `?`.
  *
  * An absent key stays absent. `null`: a non-2xx, a path that is not the detail's slash form, a body
  * that is not a JSON object, one nested deeper than the log serialiser writes, a photo list that

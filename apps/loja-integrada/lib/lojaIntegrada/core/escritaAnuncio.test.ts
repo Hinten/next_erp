@@ -1413,7 +1413,7 @@ describe('the photo URL reaches the store and nothing else', () => {
       'https://x.invalid/a?token=SEGREDO-8',
       'https://x.invalid/fotos/token-a.jpg',
     ].join(' ');
-    // The third goes out JSON-escaped (`=` for `=`), as an encoder may write it.
+    // The third goes out JSON-escaped (`\u003D` for `=`), as an encoder may write it.
     const texto = JSON.stringify({
       id: 500,
       descricao_completa: html,
