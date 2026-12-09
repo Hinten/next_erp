@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { opcaoDoRecursoLi } from '../../catalogoLojaIntegrada';
+import { opcaoDoRecursoLi, type OpcaoDoRecursoLi } from '../../catalogoLojaIntegrada';
 import { idFromRefOrNull } from '../../shared/outerRef';
+import { parseFakePath } from '../pureLogic/variacoes';
 
 /**
  * The `grupoDeVariacoes.linksVariacoesli[]` element: the typed contract of one Loja Integrada
@@ -1196,4 +1197,138 @@ export function decidirAprendizadoLi(entrada: {
       return array === undefined ? [] : [{ grupoId: m.id, linksVariacoesli: array }];
     }),
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*              The publish's helpers (step 11): variante to option            */
+/* -------------------------------------------------------------------------- */
+
+/** The store option of one ERP variante of a child, for one conta — see {@link opcoesDoFilhoErpLi}. */
+export type OpcaoDaVarianteLi = {
+  /** `null` when the child's uid does not read; `varianteId` is then the raw uid. */
+  readonly grupoId: string | null;
+  readonly varianteId: string;
+} & (
+  | { readonly tipo: 'resolvida'; readonly gradeId: number; readonly opcaoId: number }
+  | { readonly tipo: 'sem-opcao' }
+  | { readonly tipo: 'em-duas-opcoes' }
+  | { readonly tipo: 'variante-inexistente' }
+);
+
+/**
+ * The store options an ERP child stands for: one answer per distinct `variacoesUid`, in order. The
+ * other way of {@link resolverOpcoesDoFilhoLi}; only the VALID links of the conta in the variante's
+ * own grupo take part.
+ *
+ *  - `variante-inexistente` first: a uid that does not read, an unknown grupo, or a variante the
+ *    grupo no longer has, even while a link still names it;
+ *  - then no `(grade, option)` ⇒ `sem-opcao`, one ⇒ `resolvida`, two ⇒ `em-duas-opcoes`.
+ */
+export function opcoesDoFilhoErpLi(entrada: {
+  readonly contaId: string;
+  readonly variacoesUid: readonly string[];
+  readonly grupos: readonly GrupoComLinksLi[];
+}): OpcaoDaVarianteLi[] {
+  const saida = new Map<string, OpcaoDaVarianteLi>();
+  for (const uid of entrada.variacoesUid) {
+    const lido = parseFakePath(uid);
+    const alvo = lido ?? { grupoId: null, varianteId: uid };
+    const chave = JSON.stringify([alvo.grupoId, alvo.varianteId]);
+    if (saida.has(chave)) continue;
+    const grupo = entrada.grupos.find((g) => g.id === alvo.grupoId);
+    if (grupo === undefined || !grupo.variantesIds.includes(alvo.varianteId)) {
+      saida.set(chave, { ...alvo, tipo: 'variante-inexistente' });
+      continue;
+    }
+    const pares = new Map<string, OpcaoDoRecursoLi>();
+    for (const link of validasDaConta(grupo, entrada.contaId))
+      for (const opcao of link.variationOptions)
+        if (opcao.arakene_variation_id.includes(alvo.varianteId))
+          pares.set(`${link.grade_id}:${opcao.li_option_id}`, {
+            gradeId: link.grade_id,
+            opcaoId: opcao.li_option_id,
+          });
+    const [par] = pares.values();
+    saida.set(
+      chave,
+      par === undefined
+        ? { ...alvo, tipo: 'sem-opcao' }
+        : pares.size > 1
+          ? { ...alvo, tipo: 'em-duas-opcoes' }
+          : { ...alvo, tipo: 'resolvida', ...par },
+    );
+  }
+  return [...saida.values()];
+}
+
+/** A child's options in the store, or `null` when it has none or one of them is not resolved. */
+export function opcoesResolvidasLi(
+  opcoes: readonly OpcaoDaVarianteLi[],
+): readonly OpcaoDoRecursoLi[] | null {
+  const pares: OpcaoDoRecursoLi[] = [];
+  for (const o of opcoes) {
+    if (o.tipo !== 'resolvida') return null;
+    pares.push({ gradeId: o.gradeId, opcaoId: o.opcaoId });
+  }
+  return pares.length === 0 ? null : pares;
+}
+
+/**
+ * The link conflicts of conta `contaId` over an option THIS family uses, each as the grupos it is in
+ * (ids, in `grupos` order): one, or all that share a grade or an option of the store, the ones the
+ * family does not use included. `opcoes` are the family's, from {@link opcoesDoFilhoErpLi}; `grupos`
+ * are all of them, for the cross-grupo rule. One entry holds every option of a grade, so a repeat
+ * counts only when it is of an option the family uses: another product's problem never stops this
+ * one.
+ *
+ * Conflicts: a variante in two options; a grade linked twice, through an entry that holds one of the
+ * family's variantes; a repeated option, or a grade or option of two grupos, that the family uses.
+ * Not a conflict here: an invalid entry, a variante the grupo lost, one option for several variantes.
+ */
+export function gruposEmConflitoLi(entrada: {
+  readonly contaId: string;
+  readonly grupos: readonly GrupoComLinksLi[];
+  readonly opcoes: readonly OpcaoDaVarianteLi[];
+}): (readonly string[])[] {
+  const { contaId, grupos, opcoes } = entrada;
+  const usa = (gradeId: number | null, opcaoId: number | null): boolean =>
+    opcoes.some(
+      (o) =>
+        o.tipo === 'resolvida' &&
+        (gradeId === null || o.gradeId === gradeId) &&
+        (opcaoId === null || o.opcaoId === opcaoId),
+    );
+
+  const emConflito = (grupo: GrupoComLinksLi): boolean => {
+    const daFamilia = opcoes.filter((o) => o.grupoId === grupo.id);
+    if (daFamilia.some((o) => o.tipo === 'em-duas-opcoes')) return true;
+
+    const variantes = new Set(daFamilia.map((o) => o.varianteId));
+    const { entradas } = lerLinksVariacoesLi(grupo.linksVariacoesli);
+    const temVarianteDaFamilia = (indice: number): boolean => {
+      const e = entradas[indice];
+      return (
+        e?.tipo === TIPO_ENTRADA_LINK_LI.valida &&
+        e.link.variationOptions.some((o) => o.arakene_variation_id.some((v) => variantes.has(v)))
+      );
+    };
+    return conflitosLinksVariacoesLi({
+      variantesIds: grupo.variantesIds,
+      variantesRemovidasNestaGravacao: [],
+      entradas,
+      editadas: new Set(),
+    }).some(
+      (c) =>
+        c.integracaoLiId === contaId &&
+        ((c.tipo === TIPO_CONFLITO_LINK_LI.gradeRepetidaNaConta &&
+          c.indices.some(temVarianteDaFamilia)) ||
+          (c.tipo === TIPO_CONFLITO_LINK_LI.opcaoRepetidaNoVinculo && usa(c.gradeId, c.opcaoId))),
+    );
+  };
+  return [
+    ...grupos.filter(emConflito).map((g) => [g.id]),
+    ...conflitosEntreGruposLi(grupos, contaId)
+      .filter((c) => usa(c.gradeId, c.opcaoId))
+      .map((c) => c.grupoIds),
+  ];
 }
