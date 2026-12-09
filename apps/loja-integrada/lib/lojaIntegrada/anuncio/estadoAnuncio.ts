@@ -47,7 +47,7 @@ import { guardaOPatchLi } from '../importacao/job';
 export const MAX_PAUSAS_ANUNCIO_LI = 10;
 
 /** Attempts of one fact merge before it gives up and throws. */
-export const MAX_TENTATIVAS_FATOS_ANUNCIO_LI = 3;
+const MAX_TENTATIVAS_FATOS_ANUNCIO_LI = 3;
 
 /**
  * How long an `emEscrita` entry of another dispatch holds a step off: a write it reserved may still

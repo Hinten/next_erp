@@ -529,7 +529,7 @@ function naoConstruido(
  * Park the conta on a 401/403 its credential earned. `credencial`: parked (or already, or no
  * usable credential); `null`: the refusal was for an older token or carried no ref — rethrow.
  */
-export async function estacionarContaAnuncioLi(
+async function estacionarContaAnuncioLi(
   e: Pick<EntradaDoPassoLi, 'db' | 'deps'>,
   aberto: MotorAbertoLi,
   err: LiAuthError,
