@@ -253,7 +253,8 @@ export function mesclarNotasLi(
   return saida.slice(-MAX_NOTAS_ANUNCIO_LI);
 }
 
-function mensagemDoErroLi<C extends CodigoAnuncioLi>(e: {
+/** The sentence of an error end. */
+export function mensagemDoErroLi<C extends CodigoAnuncioLi>(e: {
   readonly codigo: C;
   readonly params: ParamsAnuncioLi[C];
 }): string {
@@ -355,10 +356,10 @@ export interface RelogioAnuncioLi {
 }
 
 /**
- * W4, right before a store write is sent: the facts (the fingerprint) and the decision stamp, on
- * `posse.versao`. Lost to the same run and step ⇒ `LiReservaPerdidaError('pausa')`, the posse moved
- * to the fresh version; lost to anything else (a takeover, a deleted document) ⇒ `('parar')`. Either
- * way NOTHING is sent.
+ * The reservation, right before a store write is sent: the facts (the fingerprint) and the
+ * decision stamp, on `posse.versao`. Lost to the same run and step ⇒
+ * `LiReservaPerdidaError('pausa')`, the posse moved to the fresh version; lost to anything else (a
+ * takeover, a deleted document) ⇒ `('parar')`. Either way NOTHING is sent.
  */
 export async function reservarLi(
   db: Firestore,
@@ -446,8 +447,8 @@ async function escreverDecisaoLi(
 export type DesfechoCheckpointLi = 'gravado' | 'sucessor-de-outro' | 'parado';
 
 /**
- * W5: the step's facts and decisions; `montar` must bump `seq` and name the next `passo`. Lost:
- * our own landed write ⇒ `gravado`; the next `seq` already stored ⇒ facts merged,
+ * The checkpoint: the step's facts and decisions; `montar` must bump `seq` and name the next
+ * `passo`. Lost: our own landed write ⇒ `gravado`; the next `seq` already stored ⇒ facts merged,
  * `sucessor-de-outro`; only facts moved ⇒ once more on the fresh version; anything else ⇒ facts
  * merged, `parado`. `aoMontar` sees each patch tried (the last attempt's ownership proof).
  */
@@ -462,7 +463,7 @@ export async function checkpointLi(
   return r === 'seq-seguinte' ? 'sucessor-de-outro' : r;
 }
 
-/** W7: the end stamp, as W5 but nothing follows; not ours ⇒ facts merged, `parado`. */
+/** The end stamp, as the checkpoint but nothing follows; not ours ⇒ facts merged, `parado`. */
 export async function encerrarLi(
   db: Firestore,
   posse: PosseAnuncioLi,
@@ -474,8 +475,8 @@ export async function encerrarLi(
 }
 
 /**
- * W6: facts only, on the writer's own fresh read, at most {@link MAX_TENTATIVAS_FATOS_ANUNCIO_LI}
- * writes. Nothing to change (or our own landed write) ⇒ no write.
+ * The fact merge: facts only, on the writer's own fresh read, at most
+ * {@link MAX_TENTATIVAS_FATOS_ANUNCIO_LI} writes. Nothing to change (or our own landed write) ⇒ no write.
  */
 export async function mesclarFatosLi(
   db: Firestore,
@@ -498,8 +499,8 @@ export async function mesclarFatosLi(
 }
 
 /**
- * W8 / W9: one stamp on the version of the read that judged it, never re-applied. Lost ⇒ ours only
- * when the stored document holds it.
+ * The error stamps (the queue's and the last attempt's): one stamp on the version of the read
+ * that judged it, never re-applied. Lost ⇒ ours only when the stored document holds it.
  */
 export async function carimbarLi(
   db: Firestore,

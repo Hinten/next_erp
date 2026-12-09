@@ -156,7 +156,7 @@ describe('materializarFatosLi', () => {
   });
 });
 
-describe('reservarLi (W4)', () => {
+describe('reservarLi, the reservation before a store write', () => {
   it('lands on the posse’s version; the posse moves to its writeTime and records the fact', async () => {
     const db = montar();
     const posse = await posseDe(db);
@@ -221,7 +221,7 @@ describe('reservarLi (W4)', () => {
   });
 });
 
-describe('checkpointLi (W5)', () => {
+describe('checkpointLi, the step checkpoint', () => {
   const decisao = (fatos: readonly FatoAnuncioLi[] = []) => ({ fatos, montar: proximoPasso });
 
   it('lands: seq + 1, the next step, and the decision stamp; a fact patch carries none', async () => {
@@ -331,7 +331,7 @@ describe('checkpointLi (W5)', () => {
   });
 });
 
-describe('mesclarFatosLi (W6)', () => {
+describe('mesclarFatosLi, the fact merge', () => {
   it('nothing to change ⇒ no write', async () => {
     const db = montar({ ocultos: { [RAIZ]: 500 } });
     const antes = db.escritas.length;
@@ -364,7 +364,7 @@ describe('mesclarFatosLi (W6)', () => {
   });
 });
 
-describe('the end stamp (W7) and what the card keeps', () => {
+describe('the end stamp and what the card keeps', () => {
   const erroStatus: FimAnuncioLi = {
     estado: ESTADO_ANUNCIO_LI.erro,
     codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
