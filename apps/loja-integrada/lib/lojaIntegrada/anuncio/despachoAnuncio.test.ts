@@ -1,0 +1,855 @@
+/**
+ * One listing dispatch (master plan step 11) over the fake Firestore and the fake store, through
+ * the REAL write engine. The steps are test executors defined here: they read the main product,
+ * flip `ativo` with the echo body, reserve before the PUT and read it back, as a status step does.
+ * Every PUT is checked against the reservation the job document holds at that moment. Invented
+ * values only; the global `fetch` throws.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Firestore } from 'firebase-admin/firestore';
+import { LiHttpError } from '@delfrance/integrations-loja-integrada';
+import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import {
+  ACAO_ANUNCIO_LI,
+  type AnuncioLojaIntegrada,
+  CODIGO_ANUNCIO_LI,
+  CODIGO_NOTA_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
+  type EtapaAnuncioLi,
+  TIPO_TAREFA_ANUNCIO_LI,
+  anuncioLojaIntegradaSchema,
+  mensagemNotaAnuncioLi,
+} from '@delfrance/schemas';
+
+import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import { escreverCorpoProdutoLi, lerBaseAnuncioLi, lerCorpoDeVoltaLi } from '../core/escrita';
+import {
+  type AlvoLi,
+  CANARIO_ENV_LI,
+  CHAMADAS_ENV_LI,
+  MODO_LI,
+  VALVULA_ENV_LI,
+} from '../core/valvulas';
+import { falhaDoFunctions } from '../testing/falhaDeEnfileiramento';
+import { type DocData, FakeDb, asDb, grpc, increment } from '../testing/fakeDb';
+import {
+  AGORA_MS,
+  caminhoAviso,
+  caminhoCredencial,
+  gravadorDeLog,
+  seedConta,
+  seedCredencial,
+} from '../testing/fixtures';
+import {
+  ID_PAI_ANUNCIO_LI,
+  type OpcoesLojaAnuncioLi,
+  criarLojaAnuncioLi,
+  edicaoDoPaiLi,
+  filhoNaLojaLi,
+  paiNaLojaLi,
+} from '../testing/lojaAnuncioLi';
+import { criarPlataformaEscritaLi, naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { type OpcoesEnfileiramentoAnuncioLi, criarAgendadorAnuncioLi } from './agendadorAnuncio';
+import { chaveDoAvisoAnuncioLi } from './avisosAnuncio';
+import {
+  type AcaoConstruidaLi,
+  type DepsAnuncioLi,
+  type DesfechoDoPassoLi,
+  type EntradaComMotorLi,
+  type ExecutorDePassoLi,
+  type InicioDaAcaoLi,
+  type TabelaDePassosLi,
+  despacharAnuncioLi,
+  falhaDaEscritaAnuncioLi,
+} from './despachoAnuncio';
+import type { ErroDoFimLi, FimAnuncioLi } from './estadoAnuncio';
+
+const CONTA = 'conta-1';
+const RAIZ = 'prod-pai';
+const EXEC = 'exec-1';
+const DOC = `anunciosLojaIntegrada/${CONTA}:${RAIZ}`;
+const AVISO = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
+const PAI: AlvoLi = { contaId: CONTA, recurso: ID_PAI_ANUNCIO_LI };
+const DETALHE = '/v1/produto/500/';
+const PUT = '/v1/produto/500';
+const RESUMO = { ecoados: {}, enviados: {}, tinhaPreco: true, estoqueGerenciado: true };
+const E = ESTADO_ANUNCIO_LI;
+const P = ETAPA_ANUNCIO_LI;
+
+beforeEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes(() => AGORA_MS);
+  vi.stubGlobal('fetch', () => {
+    throw new Error('despachoAnuncio.test: o fetch global não pode ser chamado');
+  });
+});
+afterEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes();
+  vi.unstubAllGlobals();
+});
+
+function docAnuncio(over: DocData = {}): DocData {
+  return {
+    contaId: CONTA,
+    produtoId: RAIZ,
+    acao: 'pausar',
+    estado: 'executando',
+    execucao: EXEC,
+    seq: 0,
+    pausas: 0,
+    despacho: null,
+    passo: null,
+    atualizadoEm: AGORA_MS - 60_000,
+    ...over,
+  };
+}
+
+const tarefa = (seq: number) => ({
+  tipo: TIPO_TAREFA_ANUNCIO_LI,
+  contaId: CONTA,
+  produtoId: RAIZ,
+  execucao: EXEC,
+  seq,
+});
+
+/* ------------------------------- the steps ------------------------------- */
+
+/**
+ * The status step, through the real engine: GET, nothing to do when the store already shows
+ * `ativo`, else reserve, PUT the echo with `ativo` flipped, read it back.
+ */
+type Feito = Extract<DesfechoDoPassoLi, { kind: 'feito' }>;
+
+function naLoja(ativo: boolean, depois: Partial<Omit<Feito, 'kind'>> = {}): ExecutorDePassoLi {
+  return {
+    async executar(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
+      const aberto = await e.abrirMotor();
+      const base = await lerBaseAnuncioLi(aberto.motor, PAI, 'produto-completo');
+      if (base.kind !== 'lida') throw new TypeError('o produto sumiu');
+      const feito = (fatos: Feito['fatos']): Feito => ({
+        kind: 'feito',
+        fatos,
+        decisoes: {},
+        notas: [],
+        estagioTerminado: true,
+        ...depois,
+      });
+      if (base.detalhe.ativo === ativo) return feito([]);
+      const por = {
+        idLi: ID_PAI_ANUNCIO_LI,
+        resumo: RESUMO,
+        vezes: 1,
+        despacho: e.posse.despacho,
+        em: e.deps.agoraMs(),
+      };
+      let r: Awaited<ReturnType<typeof escreverCorpoProdutoLi>>;
+      try {
+        r = await escreverCorpoProdutoLi(
+          aberto.motor,
+          { familia: RAIZ, alvo: PAI, produto: edicaoDoPaiLi({ ativo }), mudaAtivo: true },
+          base,
+          () => e.reservar([{ mapa: 'emEscrita', produtoId: RAIZ, por }]),
+        );
+      } catch (err) {
+        const f = await falhaDaEscritaAnuncioLi(e, aberto, { alvo: PAI }, err);
+        if (f === null) throw err;
+        const fim: FimAnuncioLi =
+          f.kind === 'recusado'
+            ? erro({
+                codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja,
+                params: { rotulo: 'SKU-A', status: f.status },
+              })
+            : erro({ codigo: CODIGO_ANUNCIO_LI.credencial, params: { conta: CONTA } });
+        return { kind: 'fim', fim };
+      }
+      if (r.kind === 'nao-enviado') {
+        const n = { n: 1 };
+        const nota = {
+          codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao,
+          caso: null,
+          mensagem: mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.simulacao, n),
+          itens: [],
+        };
+        return { kind: 'fim', fim: { estado: E.simulado, fatos: [], notas: [nota] } };
+      }
+      if (r.kind === 'sem-restauracao') throw new TypeError('sem cópia segura');
+      const volta = await lerCorpoDeVoltaLi(aberto.motor, PAI);
+      if (!volta.verificado) {
+        return { kind: 'pausa', fatos: [], notas: [], olhada: true, motivo: 'sem-volta' };
+      }
+      return feito([{ mapa: 'emEscrita', produtoId: RAIZ, tirar: por }]);
+    },
+  };
+}
+
+function erro(e: ErroDoFimLi): FimAnuncioLi {
+  return { estado: E.erro, fatos: [], notas: [], problemas: [], ...e };
+}
+
+const devolve = (d: DesfechoDoPassoLi): ExecutorDePassoLi => ({
+  executar: () => Promise.resolve(d),
+});
+const lanca = (err: Error, antes: () => void = () => undefined): ExecutorDePassoLi => ({
+  executar: () => {
+    antes();
+    return Promise.reject(err);
+  },
+});
+
+const GATE: AnuncioLojaIntegrada['gate'] = { ids: [501], aConferir: [], voltas: 0 };
+const gateFeito = devolve({
+  kind: 'feito',
+  fatos: [],
+  decisoes: { gate: GATE },
+  notas: [],
+  estagioTerminado: true,
+});
+
+/** An action whose start check counts its runs. */
+function acao(
+  passos: Partial<Record<EtapaAnuncioLi, ExecutorDePassoLi>>,
+  o: { inicio?: InicioDaAcaoLi; pausado?: boolean } = {},
+): AcaoConstruidaLi & { readonly conferencias: number[] } {
+  const conferencias: number[] = [];
+  return {
+    conferencias,
+    conferirNoInicio: (e) => {
+      conferencias.push(e.posse.seq);
+      return Promise.resolve(o.inicio ?? { problemas: [], membros: null });
+    },
+    passos,
+    fim: () => ({ estado: E.concluido, fatos: [], notas: [], pausado: o.pausado ?? true }),
+  };
+}
+
+const pausar = (executor: ExecutorDePassoLi = naLoja(false)): TabelaDePassosLi => ({
+  [ACAO_ANUNCIO_LI.pausar]: acao({ [P.pausar]: executor }),
+});
+const reativar = (gate: ExecutorDePassoLi): TabelaDePassosLi => ({
+  [ACAO_ANUNCIO_LI.reativar]: acao({ [P.gate]: gate }, { pausado: false }),
+});
+
+/* -------------------------------- the rig -------------------------------- */
+
+interface OpcoesMontagem {
+  readonly doc?: DocData | null;
+  readonly loja?: OpcoesLojaAnuncioLi;
+  readonly valvula?: string;
+  readonly chamadas?: string;
+  readonly credencial?: DocData;
+  readonly conta?: { readonly ativo: boolean };
+  /** Over the main product's detail. */
+  readonly pai?: DocData;
+  readonly passos?: TabelaDePassosLi;
+}
+
+function montar(o: OpcoesMontagem = {}) {
+  const db = new FakeDb();
+  seedConta(db, CONTA, o.conta);
+  seedCredencial(db, CONTA, o.credencial);
+  if (o.doc !== null) db.seed(DOC, docAnuncio(o.doc));
+  const p = criarPlataformaEscritaLi({
+    produtos: [paiNaLojaLi(o.pai), filhoNaLojaLi()],
+    anuncio: criarLojaAnuncioLi(o.loja),
+  });
+  const gravador = gravadorDeLog();
+  const relogio = { agoraMs: AGORA_MS };
+  const fila = {
+    falha: null as Error | null,
+    chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
+  };
+  const agendador = criarAgendadorAnuncioLi({
+    fila: () => ({
+      enqueue: (payload, opcoes) => {
+        fila.chamadas.push({ payload, opcoes });
+        return fila.falha === null ? Promise.resolve() : Promise.reject(fila.falha);
+      },
+    }),
+    desligado: false,
+  });
+  /** The reservation the job document held at each PUT. */
+  const reservaNoPut: unknown[] = [];
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    if (init?.method === 'PUT') {
+      const emEscrita = db.ler(DOC)?.emEscrita as Record<string, { despacho: string }> | undefined;
+      reservaNoPut.push(emEscrita?.[RAIZ]?.despacho ?? null);
+    }
+    return p.fetch(input, init);
+  };
+  const logger = { warn: vi.fn(), error: vi.fn() };
+  const amb = {
+    [CHAMADAS_ENV_LI]: o.chamadas ?? MODO_LI.on,
+    [VALVULA_ENV_LI.anuncio]: o.valvula ?? MODO_LI.on,
+    [CANARIO_ENV_LI.anuncio]: '*',
+  };
+  let despachos = 0;
+  const deps = (tentativa = 0, passos = o.passos): DepsAnuncioLi => ({
+    ambiente: amb,
+    esperar: p.esperar,
+    inicioDaTarefaMs: relogio.agoraMs,
+    registro: { escrever: gravador.escrever, tentativa, idTarefa: 'tarefa-1' },
+    logger,
+    fetch,
+    agoraMs: () => relogio.agoraMs,
+    increment,
+    tentativa,
+    agendador,
+    novoId: () => `d-${String(++despachos)}`,
+    passos,
+  });
+  const rodar = (seq = 0, tentativa = 0, passos = o.passos) => {
+    relogio.agoraMs += 1_000;
+    return despacharAnuncioLi(asDb(db), tarefa(seq), deps(tentativa, passos));
+  };
+  const lido = () => anuncioLojaIntegradaSchema.parse(db.ler(DOC));
+  const metodos = () => p.requisicoes.map((r) => r.metodo);
+  const puts = () => p.requisicoes.filter((r) => r.metodo === 'PUT');
+  const escritasEm = (caminho: string) => db.escritas.filter((w) => w.caminho === caminho);
+  const leuCredencial = () => db.leituras.includes(caminhoCredencial(CONTA));
+  return {
+    db,
+    p,
+    fila,
+    logger,
+    relogio,
+    deps,
+    rodar,
+    lido,
+    metodos,
+    puts,
+    escritasEm,
+    leuCredencial,
+    reservaNoPut,
+  };
+}
+
+const enfileirada = (seq: number, atraso: 0 | 60) => ({
+  payload: tarefa(seq),
+  opcoes:
+    atraso === 0
+      ? { id: `li-anuncio-${EXEC}-${String(seq)}` }
+      : { id: `li-anuncio-${EXEC}-${String(seq)}`, scheduleDelaySeconds: atraso },
+});
+
+/* ---------------------------- ownership, plumbing ---------------------------- */
+
+describe('ownership and plumbing', () => {
+  it('an unparseable payload is dropped with zero reads', async () => {
+    const semLeitura = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error('despachoAnuncio.test: nenhuma leitura');
+        },
+      },
+    ) as Firestore;
+    const m = montar({ passos: pausar() });
+    expect(await despacharAnuncioLi(semLeitura, { ...tarefa(0), extra: 1 }, m.deps())).toEqual({
+      desfecho: 'payload-invalido',
+      estado: null,
+      etapa: null,
+    });
+  });
+
+  it.each([
+    ['no document', null, 0, 'ausente'],
+    ['another run', { execucao: 'exec-2' }, 0, 'outra-execucao'],
+    ['an ended job', { estado: 'concluido' }, 0, 'encerrado'],
+    ['an older seq', { seq: 3 }, 1, 'outra-execucao'],
+  ] as const)('%s ⇒ `%s`: no call, no write, nothing queued', async (_caso, doc, seq, desfecho) => {
+    const m = montar({ doc, passos: pausar() });
+    const antes = m.db.escritas.length;
+    expect((await m.rodar(seq)).desfecho).toBe(desfecho);
+    expect(m.metodos()).toEqual([]);
+    expect(m.db.escritas).toHaveLength(antes);
+    expect(m.fila.chamadas).toEqual([]);
+  });
+
+  it('the stored seq one ahead ⇒ its task queued again at 60 s, no call, no write', async () => {
+    const m = montar({ doc: { seq: 1 }, passos: pausar() });
+    const antes = m.db.escritas.length;
+    expect((await m.rodar(0)).desfecho).toBe('cortesia');
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
+    expect(m.metodos()).toEqual([]);
+    expect(m.db.escritas).toHaveLength(antes);
+  });
+
+  it('the valve `off` ⇒ `erro valvula`, aviso raised, the credential never read', async () => {
+    const m = montar({ valvula: MODO_LI.off, passos: pausar() });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.valvula });
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.valvula });
+    expect(m.leuCredencial()).toBe(false);
+    expect(m.metodos()).toEqual([]);
+  });
+
+  it('the read switch off ⇒ `erro valvula`, zero calls', async () => {
+    const m = montar({ chamadas: MODO_LI.off, passos: pausar() });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.lido().codigo).toBe(CODIGO_ANUNCIO_LI.valvula);
+    expect(m.metodos()).toEqual([]);
+  });
+
+  it.each([
+    ['the production table (no action built)', undefined, null],
+    ['an action not in the table', reativar(gateFeito), null],
+    ['an action without the step', { [ACAO_ANUNCIO_LI.pausar]: acao({}) }, P.pausar],
+  ] as const)(
+    '⚠️ not built — %s ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read',
+    async (_caso, passos, etapa) => {
+      const m = montar({ passos });
+      expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+      expect(m.lido()).toMatchObject({
+        codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+        codigoDe: 'pausar',
+      });
+      expect(m.logger.error).toHaveBeenCalledTimes(1);
+      expect(m.logger.error).toHaveBeenCalledWith(
+        '[loja-integrada/anuncio] passo-nao-construido',
+        expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 0, etapa }),
+      );
+      expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+      expect(m.leuCredencial()).toBe(false);
+      expect(m.metodos()).toEqual([]);
+    },
+  );
+
+  it('seq 0 runs the start check once; its problems end `erro conferencia` with them', async () => {
+    const problema = { produtoId: RAIZ, codigo: 'sem-vinculo', mensagem: 'Sem vínculo.' };
+    const a = acao(
+      { [P.pausar]: naLoja(false) },
+      { inicio: { problemas: [problema], membros: null } },
+    );
+    const m = montar({ passos: { [ACAO_ANUNCIO_LI.pausar]: a } });
+    await m.rodar();
+    expect(a.conferencias).toEqual([0]);
+    expect(m.lido()).toMatchObject({
+      codigo: CODIGO_ANUNCIO_LI.conferencia,
+      problemas: [problema],
+    });
+    expect(m.metodos()).toEqual([]);
+  });
+
+  it('seq 1 never runs the start check; the members it found ride the first decision', async () => {
+    const membros = [{ produtoId: RAIZ, idLi: 500, feito: false, pular: [] }];
+    const a = acao({ [P.gate]: gateFeito }, { inicio: { problemas: [], membros } });
+    const m = montar({ doc: { acao: 'reativar' }, passos: { [ACAO_ANUNCIO_LI.reativar]: a } });
+    await m.rodar(0);
+    expect(m.lido().membros).toEqual(membros);
+    m.db.seed(DOC, { ...m.db.ler(DOC), passo: { produtoId: RAIZ, etapa: 'gate', pausas: 0 } });
+    await m.rodar(1);
+    expect(a.conferencias).toEqual([0]);
+  });
+
+  it('`feito` ⇒ the next step stored one seq ahead and queued at 0 s', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    expect(await m.rodar()).toEqual({
+      desfecho: 'passo',
+      estado: E.executando,
+      etapa: P.mostrarPai,
+    });
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      estado: E.executando,
+      gate: GATE,
+      passo: { produtoId: RAIZ, etapa: P.mostrarPai, pausas: 0 },
+      despacho: 'd-1',
+    });
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
+  });
+
+  it('the last step ⇒ the end stamped at the SAME seq, nothing queued', async () => {
+    const m = montar({ passos: pausar() });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.concluido });
+    expect(m.lido()).toMatchObject({ estado: E.concluido, seq: 0, pausado: true, emEscrita: {} });
+    expect(m.puts()).toHaveLength(1);
+    expect(m.reservaNoPut).toEqual(['d-1']);
+    expect(m.fila.chamadas).toEqual([]);
+  });
+});
+
+/* -------------------------------- soft pause -------------------------------- */
+
+describe('the soft pause', () => {
+  const olhar = devolve({ kind: 'pausa', fatos: [], notas: [], olhada: true, motivo: 'olhar' });
+
+  it('the same step one seq ahead, both counts up, queued at 60 s; the task resolves', async () => {
+    const m = montar({ passos: pausar(olhar) });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'pausa', etapa: P.pausar });
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      pausas: 1,
+      passo: { produtoId: RAIZ, etapa: P.pausar, pausas: 1 },
+    });
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
+  });
+
+  it.each([
+    [9, 'pausa', 10],
+    [10, 'fim', 10],
+  ] as const)('the run’s cap: stored %i ⇒ `%s`', async (pausas, desfecho, depois) => {
+    const passo = { produtoId: RAIZ, etapa: 'pausar', pausas: 0 };
+    const m = montar({ doc: { pausas, seq: 3, passo }, passos: pausar(olhar) });
+    expect((await m.rodar(3)).desfecho).toBe(desfecho);
+    expect(m.lido().pausas).toBe(depois);
+    if (desfecho === 'fim') expect(m.lido().codigo).toBe(CODIGO_ANUNCIO_LI.lojaNaoRespondeu);
+  });
+
+  it('a 429 on the deciding GET ⇒ a look, no PUT, no attempt spent', async () => {
+    const m = montar({ passos: pausar() });
+    m.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(429, { erro: 'limite' })));
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.puts()).toEqual([]);
+    expect(m.lido().passo).toEqual({ produtoId: RAIZ, etapa: P.pausar, pausas: 1 });
+  });
+
+  it('a 503 on the GET pauses; on the PUT (sent) it is rethrown, the reservation kept', async () => {
+    const leitura = montar({ passos: pausar() });
+    leitura.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(503, { erro: 'x' })));
+    expect((await leitura.rodar()).desfecho).toBe('pausa');
+
+    const escrita = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 503, chegou: false }] } },
+    });
+    await expect(escrita.rodar()).rejects.toBeInstanceOf(LiHttpError);
+    expect(escrita.puts()).toHaveLength(1);
+    expect(escrita.lido()).toMatchObject({ seq: 0, estado: E.executando });
+    expect(escrita.lido().emEscrita[RAIZ]?.despacho).toBe('d-1');
+  });
+
+  it('⚠️ a 429 on the PUT is rethrown, never a refusal', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 429, chegou: false }] } },
+    });
+    await expect(m.rodar()).rejects.toBeInstanceOf(LiHttpError);
+    expect(m.lido().estado).toBe(E.executando);
+  });
+
+  it('⚠️ a failure naming a PUT is rethrown even when this run sent nothing', async () => {
+    const recusa = new LiHttpError({
+      operacao: 'teste',
+      metodo: 'PUT',
+      caminho: PUT,
+      correlationId: 'c-1',
+      refCredencial: null,
+      status: 503,
+    });
+    const m = montar({ passos: pausar(lanca(recusa)) });
+    await expect(m.rodar()).rejects.toBe(recusa);
+    expect(m.lido()).toMatchObject({ seq: 0, pausas: 0 });
+  });
+
+  it('another dispatch’s write under 5 minutes old ⇒ a WAIT, zero calls', async () => {
+    const em = AGORA_MS;
+    const emEscrita = { [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'd-outro', em } };
+    const m = montar({ doc: { emEscrita }, passos: pausar() });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.metodos()).toEqual([]);
+    expect(m.lido()).toMatchObject({ pausas: 1, passo: { pausas: 0 } });
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
+  });
+
+  it('NEAR-MISS: one older than 5 minutes ⇒ the step runs', async () => {
+    const em = AGORA_MS - 300_000;
+    const emEscrita = { [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'd-outro', em } };
+    const m = montar({ doc: { emEscrita }, passos: pausar() });
+    expect((await m.rodar()).desfecho).toBe('fim');
+    expect(m.puts()).toHaveLength(1);
+  });
+});
+
+/* --------------------------------- failures --------------------------------- */
+
+describe('failures', () => {
+  it('a 403 on the PUT while reads work ⇒ `recusado-pela-loja`, nothing parked, aviso', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 403, chegou: false }] } },
+    });
+    const antes = m.db.ler(caminhoCredencial(CONTA));
+    expect((await m.rodar()).estado).toBe(E.erro);
+    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, emEscrita: {} });
+    expect(m.db.ler(caminhoCredencial(CONTA))).toEqual(antes);
+    expect(m.metodos()).toEqual(['GET', 'PUT', 'GET']);
+    expect(m.db.ler(AVISO)?.params).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja });
+  });
+
+  it('a 401 on the PUT and on the confirming read ⇒ parked, `erro credencial`', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 401, chegou: false }] } },
+    });
+    let gets = 0;
+    // Stays at the head of the queue: only the second GET (the confirming read) is refused.
+    m.p.fila.push((r) => {
+      if (r.metodo !== 'GET' || r.caminho !== DETALHE) return null;
+      gets += 1;
+      return gets === 2 ? respostaJson(401, { erro: 'x' }) : null;
+    });
+    expect((await m.rodar()).estado).toBe(E.erro);
+    expect(m.lido().codigo).toBe(CODIGO_ANUNCIO_LI.credencial);
+    expect(m.metodos()).toEqual(['GET', 'PUT', 'GET']);
+    expect(m.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toMatchObject({ status: 401 });
+  });
+
+  it('a 401 on the deciding GET ⇒ parked, `erro credencial`, no PUT', async () => {
+    const m = montar({ passos: pausar() });
+    m.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(401, { erro: 'x' })));
+    expect((await m.rodar()).estado).toBe(E.erro);
+    expect(m.lido().codigo).toBe(CODIGO_ANUNCIO_LI.credencial);
+    expect(m.puts()).toEqual([]);
+    expect(m.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toMatchObject({ status: 401 });
+  });
+
+  it('a 400 on the PUT ⇒ `recusado-pela-loja` {400}, one PUT, our reservation cleared', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 400, chegou: false }] } },
+    });
+    await m.rodar();
+    expect(m.puts()).toHaveLength(1);
+    expect(m.reservaNoPut).toEqual(['d-1']);
+    expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, emEscrita: {} });
+    expect(m.lido().mensagem).toContain('400');
+  });
+
+  it('a parked conta ⇒ `erro credencial`, zero calls', async () => {
+    const parada = montar({
+      passos: pausar(),
+      credencial: { reconexaoPendente: { desdeMs: 1, status: 401, refCredencial: 'a.1' } },
+    });
+    await parada.rodar();
+    expect(parada.lido().codigo).toBe(CODIGO_ANUNCIO_LI.credencial);
+    expect(parada.metodos()).toEqual([]);
+  });
+
+  it('an inactive conta ⇒ `erro conferencia` with its problem, zero calls', async () => {
+    const inativa = montar({ passos: pausar(), conta: { ativo: false } });
+    await inativa.rodar();
+    expect(inativa.lido()).toMatchObject({
+      codigo: CODIGO_ANUNCIO_LI.conferencia,
+      problemas: [{ produtoId: null, codigo: 'conta-inativa' }],
+    });
+    expect(inativa.metodos()).toEqual([]);
+  });
+
+  it('a dry run ⇒ `simulado` with its note, `pausado` unchanged, no PUT, no aviso', async () => {
+    const m = montar({ valvula: MODO_LI.dryRun, passos: pausar() });
+    expect((await m.rodar()).estado).toBe(E.simulado);
+    expect(m.puts()).toEqual([]);
+    expect(m.lido()).toMatchObject({ estado: E.simulado, pausado: false });
+    expect(m.lido().avisos).toMatchObject([
+      { codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao, caso: 'pausar' },
+    ]);
+    expect(m.db.ler(AVISO)).toBeUndefined();
+  });
+});
+
+/* ------------------------- lost replies and overlap ------------------------- */
+
+describe('lost replies and overlapping dispatches', () => {
+  it('the reservation’s reply lost ⇒ recognised as ours: exactly one PUT, the step ends', async () => {
+    const m = montar({ passos: pausar() });
+    m.db.respostaPerdidaNaProximaEscrita(DOC);
+    expect((await m.rodar()).estado).toBe(E.concluido);
+    expect(m.puts()).toHaveLength(1);
+    expect(m.reservaNoPut).toEqual(['d-1']);
+  });
+
+  it('the checkpoint’s reply lost ⇒ the chain goes on with our delay', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    m.db.respostaPerdidaNaProximaEscrita(DOC);
+    expect((await m.rodar()).desfecho).toBe('passo');
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
+  });
+
+  it('⚠️ two dispatches of one seq at once ⇒ one PUT, one successor, the next step stored once', async () => {
+    const m = montar({
+      doc: { acao: 'reativar', pausado: true },
+      pai: { ativo: false },
+      passos: reativar(naLoja(true, { decisoes: { gate: GATE } })),
+    });
+    const segundo: { r?: unknown } = {};
+    m.db.antesDaProximaEscrita(DOC, async () => {
+      segundo.r = await m.rodar(0);
+    });
+    expect((await m.rodar(0)).desfecho).toBe('parado');
+    expect(segundo.r).toMatchObject({ desfecho: 'passo' });
+    expect(m.puts()).toHaveLength(1);
+    expect(m.reservaNoPut).toEqual(['d-2']);
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
+    expect(m.lido()).toMatchObject({ seq: 1, passo: { etapa: P.mostrarPai }, despacho: 'd-2' });
+  });
+
+  it('⚠️ a second dispatch between the first’s reservation and its checkpoint ⇒ one PUT in all', async () => {
+    const m = montar({
+      doc: { acao: 'reativar', pausado: true },
+      pai: { ativo: false },
+      passos: reativar(naLoja(true, { decisoes: { gate: GATE } })),
+    });
+    const segundo: { r?: unknown } = {};
+    m.db.antesDaProximaEscrita(DOC, () => undefined);
+    m.db.antesDaProximaEscrita(DOC, async () => {
+      segundo.r = await m.rodar(0);
+      // The queue refuses the courtesy: the first dispatch stops, it does not rethrow.
+      m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    });
+    expect((await m.rodar(0)).desfecho).toBe('parado');
+    expect(segundo.r).toMatchObject({ desfecho: 'pausa' });
+    expect(m.lido()).toMatchObject({ seq: 1, emEscrita: {}, passo: { etapa: P.gate, pausas: 0 } });
+    m.fila.falha = null;
+    expect((await m.rodar(1)).desfecho).toBe('passo');
+    expect(m.puts()).toHaveLength(1);
+  });
+
+  it('a same-run fact merge before the reservation ⇒ nothing sent, a wait on the fresh version', async () => {
+    const m = montar({ passos: pausar() });
+    m.db.antesDaProximaEscrita(DOC, () => {
+      m.db.seed(DOC, { ...m.db.ler(DOC), ocultos: { 'prod-filho': 501 } });
+    });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.puts()).toEqual([]);
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      pausas: 1,
+      ocultos: { 'prod-filho': 501 },
+      passo: { pausas: 0 },
+    });
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
+  });
+
+  it('a takeover between the deciding read and the reservation ⇒ no PUT, the new run untouched', async () => {
+    const m = montar({ passos: pausar() });
+    let tomado: DocData | undefined;
+    m.db.antesDaProximaEscrita(DOC, () => {
+      m.db.seed(DOC, docAnuncio({ execucao: 'exec-2', seq: 4, despacho: 'd-outro' }));
+      tomado = m.db.ler(DOC);
+    });
+    expect((await m.rodar()).desfecho).toBe('parado');
+    expect(m.puts()).toEqual([]);
+    expect(m.db.ler(DOC)).toEqual(tomado);
+    expect(m.fila.chamadas).toEqual([]);
+  });
+});
+
+/* ------------------------------ the last attempt ------------------------------ */
+
+describe('the queue’s last attempt', () => {
+  const ULTIMA = 2;
+  const ordem = (m: ReturnType<typeof montar>) =>
+    m.db.escritas.map((w) =>
+      w.caminho === DOC ? 'anuncio' : w.caminho === AVISO ? 'aviso' : 'outro',
+    );
+
+  it('a 503 on the PUT ⇒ the aviso, THEN `loja-nao-respondeu` stamped, then rethrown', async () => {
+    const m = montar({
+      passos: pausar(),
+      loja: { putProduto: { uma: [{ status: 503, chegou: false }] } },
+    });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBeInstanceOf(LiHttpError);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu });
+    expect(ordem(m).slice(-2)).toEqual(['aviso', 'anuncio']);
+    // Sent, so maybe in flight: the reservation stays.
+    expect(m.lido().emEscrita[RAIZ]?.despacho).toBe('d-1');
+  });
+
+  it('a TypeError ⇒ `falha-interna`, the same error rethrown', async () => {
+    const bug = new TypeError('defeito');
+    const m = montar({ passos: pausar(lanca(bug)) });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(bug);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+  });
+
+  it('NEAR-MISS: the same TypeError before the last attempt ⇒ rethrown, nothing written', async () => {
+    const bug = new TypeError('defeito');
+    const m = montar({ passos: pausar(lanca(bug)) });
+    const antes = m.db.escritas.length;
+    await expect(m.rodar(0, ULTIMA - 1)).rejects.toBe(bug);
+    expect(m.db.escritas).toHaveLength(antes);
+  });
+
+  it('a Firestore failure of the checkpoint ⇒ the aviso and the error stamp still land', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    const queda = grpc(14, 'indisponivel');
+    m.db.falharEscrita(DOC, queda);
+    m.db.antesDaProximaEscrita(AVISO, () => {
+      m.db.falharEscrita(DOC, null);
+    });
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(queda);
+    expect(m.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+      seq: 0,
+    });
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+  });
+
+  it('our checkpoint landed and the queue refuses ⇒ `erro fila` on seq + 1, not rethrown', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    expect((await m.rodar(0, ULTIMA)).desfecho).toBe('parado');
+    expect(m.lido()).toMatchObject({ seq: 1, estado: E.erro, codigo: CODIGO_ANUNCIO_LI.fila });
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.fila });
+  });
+
+  it('NEAR-MISS: before the last attempt the same refusal is rethrown, the job left running', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    await expect(m.rodar(0, ULTIMA - 1)).rejects.toThrow();
+    expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando });
+  });
+
+  it('⚠️ seq + 1 moved by ANOTHER dispatch: the courtesy, never a stamp, never rethrown', async () => {
+    const bug = new TypeError('defeito');
+    const mover = (m: ReturnType<typeof montar>) => () => {
+      m.db.seed(DOC, docAnuncio({ acao: 'reativar', seq: 1, despacho: 'd-outro' }));
+    };
+    const ok = montar({ doc: { acao: 'reativar' } });
+    expect((await ok.rodar(0, ULTIMA, reativar(lanca(bug, mover(ok))))).desfecho).toBe('cortesia');
+    expect(ok.fila.chamadas).toEqual([enfileirada(1, 60)]);
+
+    const recusada = montar({ doc: { acao: 'reativar' } });
+    recusada.fila.falha = falhaDoFunctions('unknown-error', 503);
+    const r = await recusada.rodar(0, ULTIMA, reativar(lanca(bug, mover(recusada))));
+    expect(r.desfecho).toBe('parado');
+    expect(recusada.lido()).toMatchObject({ seq: 1, estado: E.executando, despacho: 'd-outro' });
+    expect(recusada.db.ler(AVISO)).toBeUndefined();
+  });
+
+  it('the first read finds seq + 1 and the queue refuses ⇒ `erro fila` on it; before: rethrown', async () => {
+    const m = montar({ doc: { seq: 1 }, passos: pausar() });
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    await expect(m.rodar(0, ULTIMA - 1)).rejects.toThrow();
+    expect(m.lido().estado).toBe(E.executando);
+    expect((await m.rodar(0, ULTIMA)).desfecho).toBe('parado');
+    expect(m.lido()).toMatchObject({ seq: 1, estado: E.erro, codigo: CODIGO_ANUNCIO_LI.fila });
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.fila });
+  });
+
+  it('another run took the job ⇒ rethrown, nothing written', async () => {
+    const bug = new TypeError('defeito');
+    const m = montar({});
+    const passos = pausar(
+      lanca(bug, () => {
+        m.db.seed(DOC, docAnuncio({ execucao: 'exec-2' }));
+      }),
+    );
+    const antes = m.db.escritas.length;
+    await expect(m.rodar(0, ULTIMA, passos)).rejects.toBe(bug);
+    expect(m.db.escritas).toHaveLength(antes);
+    expect(m.lido().execucao).toBe('exec-2');
+  });
+
+  it('an unparseable document still ours by its raw fields ⇒ `falha-interna` stamped', async () => {
+    const m = montar({ doc: { pausas: -1 }, passos: pausar() });
+    await expect(m.rodar(0, ULTIMA - 1)).rejects.toBeInstanceOf(TypeError);
+    await expect(m.rodar(0, ULTIMA)).rejects.toBeInstanceOf(TypeError);
+    expect(m.db.ler(DOC)).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.metodos()).toEqual([]);
+  });
+});

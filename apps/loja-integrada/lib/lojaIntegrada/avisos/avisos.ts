@@ -161,6 +161,14 @@ export function relogioDoEnvioDePrecoUs(ms: number): number {
   return agoraUsDe({ nowMs: ms });
 }
 
+/**
+ * The clock of a listing job's aviso (master plan step 11): the ms the job's dispatch read when
+ * it ended. Through {@link agoraUsDe}, so this module still converts at exactly its two sites.
+ */
+export function relogioDoAnuncioUs(ms: number): number {
+  return agoraUsDe({ nowMs: ms });
+}
+
 /** A stored expiry (ms) → the aviso's `prazo` (µs). Copied, never computed. */
 export function prazoUsDe(ms: number): number {
   return millisToMicros(ms);
@@ -315,6 +323,7 @@ export const TIPOS_AVISO_POR_ENTIDADE_LI: ReadonlySet<TipoAviso> = new Set<TipoA
   TIPO_AVISO.lojaIntegradaEstoqueVinculo,
   TIPO_AVISO.lojaIntegradaPrecoRecusado,
   TIPO_AVISO.lojaIntegradaPrecoParado,
+  TIPO_AVISO.lojaIntegradaAnuncio,
 ]);
 
 /**
@@ -332,6 +341,7 @@ export const TIPOS_AVISO_LI: ReadonlySet<string> = new Set([
   ...TIPOS_AVISO_IMPORTACAO_PRODUTOS_LI,
   ...TIPOS_AVISO_ESTOQUE_LI,
   ...TIPOS_AVISO_PRECO_LI,
+  TIPO_AVISO.lojaIntegradaAnuncio,
 ]);
 
 /**
