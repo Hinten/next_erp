@@ -413,6 +413,11 @@ const CODIGOS = [
     { n: 2 },
     'O envio terminou, mas 2 itens não foram atualizados. Veja a lista.',
   ),
+  codigo(
+    C.semCopiaSegura,
+    { rotulo: 'SKU-A', acao: ACAO_ANUNCIO_LI.pausar },
+    'Não foi possível pausar SKU-A sem arriscar apagar dados da loja, e nada foi enviado. Confira o produto no painel da loja.',
+  ),
 ];
 
 const N = CODIGO_NOTA_ANUNCIO_LI;
@@ -670,6 +675,7 @@ describe('how a job’s end is told', () => {
     credencial: { conta: 'Loja 1' },
     conferencia: { acao },
     'com-problemas': { n: 2 },
+    'sem-copia-segura': { rotulo: 'SKU-A', acao },
   });
   const fim = (acao: AcaoAnuncioLi, c: CodigoAnuncioLi) =>
     mensagemDoFimAnuncioLi(acao, c, params(acao)[c]);

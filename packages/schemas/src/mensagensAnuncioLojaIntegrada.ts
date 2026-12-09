@@ -368,6 +368,7 @@ export const codigoAnuncioLiSchema = z.enum([
   'credencial',
   'conferencia',
   'com-problemas',
+  'sem-copia-segura',
 ]);
 export type CodigoAnuncioLi = z.infer<typeof codigoAnuncioLiSchema>;
 
@@ -400,6 +401,7 @@ export const CODIGO_ANUNCIO_LI = {
   credencial: 'credencial',
   conferencia: 'conferencia',
   comProblemas: 'com-problemas',
+  semCopiaSegura: 'sem-copia-segura',
 } as const satisfies Record<string, CodigoAnuncioLi>;
 
 /**
@@ -436,6 +438,8 @@ export interface ParamsAnuncioLi {
   conferencia: { readonly acao: AcaoAnuncioLi };
   /** Only variations that were already in the store failed. */
   'com-problemas': { readonly n: number };
+  /** The main product's body could not be built from the store's own values alone: nothing sent. */
+  'sem-copia-segura': { readonly rotulo: string; readonly acao: AcaoAnuncioLi };
 }
 
 /** How a stopped job leaves the store. */
@@ -540,6 +544,9 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
   'com-problemas': (p) =>
     'O envio terminou, mas ' +
     `${contar(p.n, 'item não foi atualizado', 'itens não foram atualizados')}. Veja a lista.`,
+  'sem-copia-segura': (p) =>
+    `Não foi possível ${ROTULO_ACAO[p.acao].toLowerCase()} ${p.rotulo} sem arriscar apagar dados ` +
+    'da loja, e nada foi enviado. Confira o produto no painel da loja.',
 };
 
 export function mensagemAnuncioLi<C extends CodigoAnuncioLi>(

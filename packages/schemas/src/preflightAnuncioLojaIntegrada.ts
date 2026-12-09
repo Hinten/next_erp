@@ -152,11 +152,11 @@ function emOrdem(recusas: readonly RecusaAnuncioLi[]): RecusaAnuncioLi[] {
 
 const emBranco = (texto: string | null | undefined) => (texto ?? '').trim() === '';
 
-function campo(membro: MembroDoPreflightLi, nome: string): unknown {
+function campo(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): unknown {
   return Object.hasOwn(membro.dados, nome) ? membro.dados[nome] : null;
 }
 
-function texto(membro: MembroDoPreflightLi, nome: string): string {
+function texto(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): string {
   const v = campo(membro, nome);
   return typeof v === 'string' ? v : '';
 }
@@ -171,11 +171,17 @@ function refs(membro: MembroDoPreflightLi, nome: string): string[] {
   return lista.map((ref) => (typeof ref === 'string' ? ref : ''));
 }
 
-/** The SKU, else the name, else the id. */
-function rotulo(membro: MembroDoPreflightLi): string {
-  const nomes = [texto(membro, 'sku'), texto(membro, 'nome')];
-  return nomes.find((n) => !emBranco(n)) ?? membro.id;
+/**
+ * How a sentence names an ERP produto: its SKU, else its name, else its id (a blank text names
+ * nothing). Equal: a `sku` and the same `sku` with another `nome`. Distinct: a blank `sku` falls to
+ * the `nome`, and both blank to the id.
+ */
+export function rotuloDoProdutoErpLi(p: Pick<MembroDoPreflightLi, 'id' | 'dados'>): string {
+  const nomes = [texto(p, 'sku'), texto(p, 'nome')];
+  return nomes.find((n) => !emBranco(n)) ?? p.id;
 }
+
+const rotulo = rotuloDoProdutoErpLi;
 
 /** `nome`, or the id when it has none. */
 const nomeOu = (nome: string | null | undefined, id: string) =>
