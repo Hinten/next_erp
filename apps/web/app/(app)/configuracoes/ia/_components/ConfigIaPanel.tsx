@@ -3,11 +3,8 @@
 /**
  * Settings for ONE AI agent — the `configIa/{agenteId}` document.
  *
- * The panel is agent-agnostic: `agenteId` picks the document, and the heading
- * and blurb come from props. Two agents render it today (attributes and size
- * charts) and they deliberately do NOT share a document — see
- * `CONFIG_IA_ML_MEDIDAS_DOC_ID` for why (different instructions, independent
- * kill switches).
+ * `agenteId` picks the document. Each agent has its own instructions, model
+ * settings and enable switch.
  *
  * ⚠️ **Hand-written, NOT an `ObjectView`.** Every `recordId` in this app is a
  * route param; ObjectView has never been bound to a fixed known id, and its
@@ -67,7 +64,7 @@ import {
 import { usePermission } from '@/lib/auth';
 import { configIaCollection } from '@/lib/data/configIaCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
-import { useMercadoLivreClient } from '@/lib/mercado-livre/client';
+import { useMercadoLivreClient, type MercadoLivreIaModelos } from '@/lib/mercado-livre/client';
 import { isRetryableMercadoLivreError, mercadoLivreQueryRetry } from '@/lib/mercado-livre/errors';
 import { queryRetry } from '@/lib/query/queryRetry';
 import { RetryAlert } from '@/components/feedback/RetryAlert';
@@ -116,12 +113,15 @@ export interface ConfigIaPanelProps {
   agenteId: string;
   titulo: string;
   descricao: string;
+  modelosProduto?: (() => Promise<MercadoLivreIaModelos>) | null;
 }
 
-export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProps) {
+export function ConfigIaPanel({ agenteId, titulo, descricao, modelosProduto }: ConfigIaPanelProps) {
   const db = getFirebaseFirestore();
   const queryClient = useQueryClient();
   const client = useMercadoLivreClient();
+  const ehProduto = modelosProduto !== undefined;
+  const podeConsultarModelos = ehProduto ? modelosProduto != null : client != null;
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
 
   const cfgQuery = useQuery({
@@ -139,17 +139,17 @@ export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProp
     // `promptPadrao` are per-agent — a shared key would show one agent's
     // effective model and default instruction under the other's heading.
     queryKey: ['ia', 'modelos', agenteId],
-    enabled: client != null,
+    enabled: podeConsultarModelos,
     // The catalogue moves when Google ships a model. The backend caches it too;
     // this only avoids re-asking on every tab focus.
     staleTime: 30 * 60 * 1000,
-    queryFn: () => client!.iaModelos(agenteId),
-    retry: mercadoLivreQueryRetry,
+    queryFn: () => modelosProduto?.() ?? client!.iaModelos(agenteId),
+    retry: ehProduto ? false : mercadoLivreQueryRetry,
   });
 
   const modelosRetry = queryRetry(modelosQuery);
   const modelosRetryable =
-    modelosQuery.error != null && isRetryableMercadoLivreError(modelosQuery.error);
+    modelosQuery.error != null && (ehProduto || isRetryableMercadoLivreError(modelosQuery.error));
 
   const cfg = cfgQuery.data ?? null;
   // Defaults come from the schema so a new field cannot be forgotten here.
@@ -287,9 +287,11 @@ export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProp
 
       <EfetivoAlert
         lista={lista}
-        loading={modelosQuery.isPending && client != null}
+        loading={modelosQuery.isPending && podeConsultarModelos}
         onRetry={modelosRetryable ? modelosRetry.retry : undefined}
         retrying={modelosRetry.retrying}
+        servico={ehProduto ? 'do assistente de cadastro' : 'do Mercado Livre'}
+        env={ehProduto ? 'PRODUTO_ASSISTENTE_AI_MODEL' : 'MERCADO_LIVRE_AI_MODEL'}
       />
 
       <Select
@@ -316,8 +318,12 @@ export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProp
 
       <Stack gap={6}>
         <Textarea
-          label="Instrução do sistema"
-          description="Vazio = usar a instrução padrão abaixo, incluindo a regra de omitir o que não for possível determinar."
+          label={ehProduto ? 'Instruções adicionais' : 'Instrução do sistema'}
+          description={
+            ehProduto
+              ? 'Preferências de redação e revisão. O assistente segue também as regras de verificação exibidas abaixo.'
+              : 'Vazio = usar a instrução padrão abaixo, incluindo a regra de omitir o que não for possível determinar.'
+          }
           placeholder="Instrução padrão do sistema"
           value={promptValue}
           onChange={(e) => setPrompt(e.currentTarget.value)}
@@ -328,8 +334,8 @@ export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProp
         />
         <PromptPadrao
           texto={lista?.promptPadrao ?? null}
-          emUso={promptValue.trim() === ''}
-          podeCopiar={canWrite && promptValue.trim() === ''}
+          emUso={ehProduto || promptValue.trim() === ''}
+          podeCopiar={!ehProduto && canWrite && promptValue.trim() === ''}
           onCopiar={() => setPrompt(lista?.promptPadrao ?? '')}
         />
       </Stack>
@@ -341,7 +347,7 @@ export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProp
           value={maxTokensValue}
           onChange={(v) => setMaxTokens(typeof v === 'number' ? v : maxTokensValue)}
           min={256}
-          max={65_536}
+          max={ehProduto ? 8192 : 65_536}
           step={512}
           // `maxOutputTokens` is `z.number().int()`, so a decimal here fails at
           // save time as a raw ZodError in a red toast. This is also what the
@@ -351,7 +357,11 @@ export function ConfigIaPanel({ agenteId, titulo, descricao }: ConfigIaPanelProp
         />
         <DecimalInput
           label="Temperatura"
-          description="0 = determinístico. Isto é extração de dados, não redação."
+          description={
+            ehProduto
+              ? 'Valores menores dão respostas mais consistentes.'
+              : '0 = determinístico. Isto é extração de dados, não redação.'
+          }
           value={temperaturaValue}
           onChange={(n) => setTemperatura(n ?? temperaturaValue)}
           min={0}
@@ -457,6 +467,8 @@ function EfetivoAlert({
   loading,
   onRetry,
   retrying,
+  servico,
+  env,
 }: {
   onRetry?: () => void;
   retrying?: boolean;
@@ -468,13 +480,15 @@ function EfetivoAlert({
       }
     | undefined;
   loading: boolean;
+  servico: string;
+  env: string;
 }) {
   if (loading) return <Loader size="xs" />;
   if (!lista) {
     return (
       <RetryAlert
         color="gray"
-        title="Não foi possível consultar o backend do Mercado Livre"
+        title={`Não foi possível consultar o backend ${servico}`}
         message="A lista de modelos e o valor em uso não puderam ser lidos. As configurações abaixo ainda podem ser salvas."
         onRetry={onRetry}
         retrying={retrying}
@@ -501,8 +515,8 @@ function EfetivoAlert({
         )}
         {efetivo.origem === 'env' && (
           <Text size="sm">
-            Há uma variável de ambiente <Code>MERCADO_LIVRE_AI_MODEL</Code> definida no backend. Ela
-            tem prioridade sobre o padrão do sistema, mas não sobre a escolha desta tela.
+            Há uma variável de ambiente <Code>{env}</Code> definida no backend. Ela tem prioridade
+            sobre o padrão do sistema, mas não sobre a escolha desta tela.
           </Text>
         )}
         {lista.fonte === 'fallback' && (

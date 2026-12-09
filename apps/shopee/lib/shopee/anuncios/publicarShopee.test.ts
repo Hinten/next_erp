@@ -183,7 +183,7 @@ function semearFamilia(db: FakeDb, k: Json = {}): void {
     larguraCm: 20,
     profundidadeCm: 30,
     precos: { 'tab-normal': { valor: 99.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
     ...k,
   });
   db.seed(`produtos/${K}/extraData/singleton`, {
@@ -1688,7 +1688,7 @@ describe('#1911 (P1, D3) — um RASCUNHO nunca é o anúncio vivo, pela entrada'
       larguraCm: 21.4,
       profundidadeCm: 29.2,
       precos: { 'tab-normal': { valor: 49.9 } },
-      fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
       ...produto,
     });
     db.seed(`produtos/${PRODUTO}/extraData/singleton`, {

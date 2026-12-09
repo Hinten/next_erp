@@ -7,7 +7,6 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 import { CnpjInput } from '@/components/inputs/CnpjInput';
 
 import {
-  CAMPOS_INTERMEDIADOR,
   CAMPOS_POR_CANAL,
   type CanalComCampos,
   MAX_ID_CAD_INT_TRAN,
@@ -17,7 +16,6 @@ import {
   integracaoCamposDeSistema,
   integracaoExcludedFields,
   integracaoFieldsCompartilhados,
-  integracaoFieldsIntermediador,
   validarIntermediador,
 } from './integracaoFieldOverrides';
 
@@ -38,20 +36,16 @@ const CAMPOS_GENERICOS = [
   'operacaoOuterRef',
   'operacaoDevolucaoOuterRef',
   'depositoOuterRef',
+  'cpf_cnpj',
+  'idCadIntTran',
 ];
 
 /**
- * The three exclusion arrays EXACTLY as the three channel screens carried them
- * before the extraction (`git show main:…FieldOverrides.tsx`). These literals
- * are the regression test of the refactor: they are not derived from the new
- * module in any way, so a shared list that quietly gains or loses a field
- * fails here rather than in production, where the symptom is a raw number
- * input appearing on a shipped form.
+ * The expected exclusions for channels with distinct account configurations.
+ * These literals catch a shared list that gains or loses a field.
  */
-const ML_EXCLUDED_ANTES = [
+const ML_EXCLUDED = [
   'tipo',
-  'cpf_cnpj',
-  'idCadIntTran',
   'modalidadeFreteImportacao',
   'dataCadastro',
   'ultimaModificacao',
@@ -72,10 +66,8 @@ const ML_EXCLUDED_ANTES = [
   'horario_funcionamento',
 ];
 
-const BALCAO_EXCLUDED_ANTES = [
+const BALCAO_EXCLUDED = [
   'tipo',
-  'cpf_cnpj',
-  'idCadIntTran',
   'modalidadeFreteImportacao',
   'dataCadastro',
   'ultimaModificacao',
@@ -97,10 +89,8 @@ const BALCAO_EXCLUDED_ANTES = [
   'horario_funcionamento',
 ];
 
-const WHATSAPP_EXCLUDED_ANTES = [
+const WHATSAPP_EXCLUDED = [
   'tipo',
-  'cpf_cnpj',
-  'idCadIntTran',
   'modalidadeFreteImportacao',
   'dataCadastro',
   'ultimaModificacao',
@@ -167,78 +157,24 @@ describe('integracaoFieldOverrides — totality over integracaoSchema', () => {
   });
 });
 
-/**
- * The intermediador pair, as a literal for the same reason as
- * `CAMPOS_GENERICOS`: derived from `CAMPOS_INTERMEDIADOR` the assertions below
- * would agree with whatever that constant says.
- */
-const INTERMEDIADOR = ['cpf_cnpj', 'idCadIntTran'];
+describe('integracaoExcludedFields — fields each channel can show', () => {
+  const donos: ReadonlyArray<CanalComCampos | null> = [
+    null,
+    ...(Object.keys(CAMPOS_POR_CANAL) as CanalComCampos[]),
+  ];
 
-const DONOS: ReadonlyArray<CanalComCampos | null> = [
-  null,
-  ...(Object.keys(CAMPOS_POR_CANAL) as CanalComCampos[]),
-];
-
-describe('integracaoExcludedFields — totality with the `intermediador` opt-in', () => {
-  /**
-   * What each form can SHOW, computed from the schema shape: the generic block,
-   * the owner's own fields and — only when opted in — the intermediador pair.
-   * A field leaking onto a form (or an opt-in that surfaces more than the two
-   * fields) is a key in one set and not the other.
-   */
-  it.each(DONOS.flatMap((dono) => [false, true].map((intermediador) => ({ dono, intermediador }))))(
-    'dono $dono, intermediador $intermediador → shows exactly generic + own + the opted-in pair',
-    ({ dono, intermediador }) => {
-      const excluidos = integracaoExcludedFields(dono, [], { intermediador });
-      const visiveis = Object.keys(integracaoSchema.shape).filter((k) => !excluidos.includes(k));
-      const esperado = [
-        ...CAMPOS_GENERICOS,
-        ...(dono === null ? [] : CAMPOS_POR_CANAL[dono]),
-        ...(intermediador ? INTERMEDIADOR : []),
-      ];
-      expect(visiveis.sort()).toEqual([...esperado].sort());
-    },
-  );
-
-  it('names exactly the two NF-e intermediador fields, both system fields by default', () => {
-    expect([...CAMPOS_INTERMEDIADOR].sort()).toEqual([...INTERMEDIADOR].sort());
-    for (const campo of INTERMEDIADOR) expect(integracaoCamposDeSistema).toContain(campo);
-  });
-
-  /**
-   * The near-miss of the opt-in: it surfaces the pair and NOTHING else. In
-   * particular `modalidadeFreteImportacao` — the other marketplace-only system
-   * field, which belongs to the freight milestone — stays hidden.
-   */
-  it('keeps every other system field excluded, modalidadeFreteImportacao included', () => {
-    for (const dono of DONOS) {
-      const excluidos = integracaoExcludedFields(dono, [], { intermediador: true });
-      for (const campo of integracaoCamposDeSistema) {
-        if (INTERMEDIADOR.includes(campo)) expect(excluidos).not.toContain(campo);
-        else expect(excluidos).toContain(campo);
-      }
-      expect(excluidos).toContain('modalidadeFreteImportacao');
-    }
-  });
-
-  it('changes nothing for a form that does not opt in', () => {
-    for (const dono of DONOS) {
-      expectMesmoConjunto(
-        integracaoExcludedFields(dono, [], { intermediador: false }),
-        integracaoExcludedFields(dono),
-      );
-      for (const campo of INTERMEDIADOR) expect(integracaoExcludedFields(dono)).toContain(campo);
-    }
-  });
-
-  it('lets `extra` hide an intermediador field even after the opt-in', () => {
-    const excluidos = integracaoExcludedFields('amazon', ['idCadIntTran'], { intermediador: true });
-    expect(excluidos).toContain('idCadIntTran');
-    expect(excluidos).not.toContain('cpf_cnpj');
+  it.each(donos)('keeps the shared fields and the account fields for %s', (dono) => {
+    const excluidos = integracaoExcludedFields(dono);
+    const visiveis = Object.keys(integracaoSchema.shape).filter((k) => !excluidos.includes(k));
+    expectMesmoConjunto(visiveis, [
+      ...CAMPOS_GENERICOS,
+      ...(dono === null ? [] : CAMPOS_POR_CANAL[dono]),
+    ]);
+    expect(excluidos).toContain('modalidadeFreteImportacao');
   });
 });
 
-describe('integracaoFieldsIntermediador', () => {
+describe('shared intermediary fields', () => {
   const ROTULO = 'Identificador no intermediador';
 
   function props(patch: Partial<FieldRenderProps> = {}): FieldRenderProps {
@@ -254,25 +190,21 @@ describe('integracaoFieldsIntermediador', () => {
   }
 
   function renderIdCadIntTran(patch: Partial<FieldRenderProps> = {}): HTMLInputElement {
-    const { idCadIntTran } = integracaoFieldsIntermediador();
+    const { idCadIntTran } = integracaoFieldsCompartilhados();
     render(idCadIntTran?.renderInput?.(props(patch)), { wrapper: MantineTestProvider });
     const input = screen.getByLabelText(ROTULO);
     if (!(input instanceof HTMLInputElement)) throw new Error('not an <input>');
     return input;
   }
 
-  it('configures exactly the intermediador pair', () => {
-    expect(Object.keys(integracaoFieldsIntermediador()).sort()).toEqual([...INTERMEDIADOR].sort());
-  });
-
   it('renders cpf_cnpj through the shared CnpjInput, labelled as the intermediador', () => {
-    const { cpf_cnpj } = integracaoFieldsIntermediador();
+    const { cpf_cnpj } = integracaoFieldsCompartilhados();
     expect(cpf_cnpj?.label).toBe('CNPJ do intermediador');
     expect(cpf_cnpj?.renderInput).toBe(CnpjInput);
   });
 
   it('labels idCadIntTran and caps its input at the schema max, 60', () => {
-    expect(integracaoFieldsIntermediador().idCadIntTran?.label).toBe(ROTULO);
+    expect(integracaoFieldsCompartilhados().idCadIntTran?.label).toBe(ROTULO);
     expect(MAX_ID_CAD_INT_TRAN).toBe(60);
     expect(renderIdCadIntTran().maxLength).toBe(60);
   });
@@ -308,7 +240,7 @@ describe('integracaoFieldsIntermediador', () => {
   const T_STRING = /^(?:[!-\u00ff][ -\u00ff]*[!-\u00ff]|[!-\u00ff])$/;
 
   it('trims idCadIntTran on save, so the stored value is a valid XSD TString', () => {
-    expect(integracaoFieldsIntermediador().idCadIntTran?.prepareForSave).toBe(aparaIdCadIntTran);
+    expect(integracaoFieldsCompartilhados().idCadIntTran?.prepareForSave).toBe(aparaIdCadIntTran);
     expect(T_STRING.test(' Loja-123 ')).toBe(false);
     expect(aparaIdCadIntTran(' Loja-123 ')).toBe('Loja-123');
     expect(aparaIdCadIntTran('\tLoja-123\n')).toBe('Loja-123');
@@ -414,20 +346,17 @@ describe('validarIntermediador', () => {
   });
 });
 
-describe('integracaoExcludedFields — set-equal to the pre-extraction arrays', () => {
+describe('integracaoExcludedFields — channel exclusions', () => {
   it('reproduces mercadoLivreExcludedFields', () => {
-    expectMesmoConjunto(integracaoExcludedFields('mercadoLivre', ['user_id']), ML_EXCLUDED_ANTES);
+    expectMesmoConjunto(integracaoExcludedFields('mercadoLivre', ['user_id']), ML_EXCLUDED);
   });
 
   it('reproduces balcaoExcludedFields', () => {
-    expectMesmoConjunto(integracaoExcludedFields(null), BALCAO_EXCLUDED_ANTES);
+    expectMesmoConjunto(integracaoExcludedFields(null), BALCAO_EXCLUDED);
   });
 
   it('reproduces whatsappExcludedFields', () => {
-    expectMesmoConjunto(
-      integracaoExcludedFields('whatsapp', ['verificado']),
-      WHATSAPP_EXCLUDED_ANTES,
-    );
+    expectMesmoConjunto(integracaoExcludedFields('whatsapp', ['verificado']), WHATSAPP_EXCLUDED);
   });
 
   /**
@@ -449,7 +378,7 @@ describe('integracaoExcludedFields — set-equal to the pre-extraction arrays', 
       'verificado',
       'modoEnvioMercadoLivre',
     ]);
-    expectMesmoConjunto(comRedundancia, WHATSAPP_EXCLUDED_ANTES);
+    expectMesmoConjunto(comRedundancia, WHATSAPP_EXCLUDED);
   });
 
   it('excludes every channel’s fields when no channel owns the form', () => {

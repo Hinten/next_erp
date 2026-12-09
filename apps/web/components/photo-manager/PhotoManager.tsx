@@ -63,7 +63,7 @@ import {
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { DELETE_MARK } from '@delfrance/ui';
-import { idFromRef } from './arquivoRef';
+import { chaveDeMidia, idFromRef } from './arquivoRef';
 import { FotoViewerModal } from './FotoViewerModal';
 import classes from './PhotoManager.module.css';
 
@@ -75,19 +75,22 @@ type FotoIdParts = Pick<Foto, 'arquivoOuterRef' | 'variantePath'>;
 
 /**
  * Build the dnd/React sortable id for every foto, indexed by global array
- * position. The id is `arquivoOuterRef|variantePath` plus an occurrence ordinal
- * that is **0 for a unique (ref, gallery) pair** — so the common case yields an
+ * position. The id is `chaveDeMidia(arquivoOuterRef)|variantePath` plus an
+ * occurrence ordinal that is **0 for a unique (arquivo, gallery) pair** — so the
+ * common case yields an
  * id that stays STABLE across reorders: it tracks the item's identity, not its
  * position, so a drag doesn't change ids for the cards it passes (no
  * unmount/remount, no thumbnail snapshot re-subscribe). The ordinal only climbs
- * for a duplicated `arquivoOuterRef` within the same gallery (legacy Flutter
- * data, #139) — index is thus a last-resort disambiguator for true duplicates,
- * not the primary key.
+ * for a duplicated arquivo within the same gallery (legacy Flutter data, #139) —
+ * index is thus a last-resort disambiguator for true duplicates, not the primary
+ * key. ⚠️ Keyed by ARQUIVO, not by the raw ref: `arquivos/<id>` and
+ * `documents/arquivos/<id>` are the same photo, so they share a base and the
+ * ordinal tells them apart.
  */
 export function buildSortableIds(fotos: readonly FotoIdParts[]): string[] {
   const seen = new Map<string, number>();
   return fotos.map((f) => {
-    const base = `${f.arquivoOuterRef}|${f.variantePath ?? ''}`;
+    const base = `${chaveDeMidia(f.arquivoOuterRef)}|${f.variantePath ?? ''}`;
     const n = seen.get(base) ?? 0;
     seen.set(base, n + 1);
     return `${base}#${n}`;
@@ -122,8 +125,13 @@ interface SectionList {
   indexes: number[];
 }
 
+/** Whether the gallery already holds this ARQUIVO, in either stored ref spelling. */
 function galleryHasPhoto(fotos: Foto[], indexes: number[], arquivoOuterRef: string): boolean {
-  return indexes.some((index) => fotos[index]?.arquivoOuterRef === arquivoOuterRef);
+  const chave = chaveDeMidia(arquivoOuterRef);
+  return indexes.some((index) => {
+    const foto = fotos[index];
+    return foto !== undefined && chaveDeMidia(foto.arquivoOuterRef) === chave;
+  });
 }
 
 /**
@@ -274,9 +282,10 @@ export function PhotoManager({
     try {
       // Dedup per section: the same image may legitimately appear in both the
       // parent gallery and a variant gallery, but not twice in the same one.
-      // Tags are canonicalized so Flutter-legacy path forms still dedup.
+      // Refs compare by arquivo and tags are canonicalized, so both stored ref
+      // spellings and Flutter-legacy path forms still dedup.
       const dedupKey = (ref: string, variantePath: string | null | undefined) =>
-        `${ref}|${variantePath ? (remakeFakePath(variantePath) ?? variantePath) : ''}`;
+        `${chaveDeMidia(ref)}|${variantePath ? (remakeFakePath(variantePath) ?? variantePath) : ''}`;
       const seen = new Set(fotos.map((f) => dedupKey(f.arquivoOuterRef, f.variantePath)));
       const added: Foto[] = [];
       for (const file of files) {
@@ -335,23 +344,26 @@ export function PhotoManager({
   /**
    * Move every variant-tagged foto to the parent gallery (staged on save).
    * Merging, not duplicating: a tagged copy whose image already exists in the
-   * parent gallery (or in an earlier-stripped copy) is dropped — two untagged
-   * fotos with the same `arquivoOuterRef` would collide React keys + dnd ids.
+   * parent gallery (or in an earlier-stripped copy) is dropped — compared by
+   * arquivo, so a copy whose ref is the other stored spelling merges too.
    */
   function moveAllToParent() {
     if (taggedIndexes.length === 0) {
       notifications.show({ color: 'gray', message: 'As variações não possuem fotos para mover.' });
       return;
     }
-    const inParent = new Set(fotos.filter((f) => !f.variantePath).map((f) => f.arquivoOuterRef));
+    const inParent = new Set(
+      fotos.filter((f) => !f.variantePath).map((f) => chaveDeMidia(f.arquivoOuterRef)),
+    );
     const next: Foto[] = [];
     for (const f of fotos) {
       if (!f.variantePath) {
         next.push(f);
         continue;
       }
-      if (inParent.has(f.arquivoOuterRef)) continue; // already in the parent → merge
-      inParent.add(f.arquivoOuterRef);
+      const chave = chaveDeMidia(f.arquivoOuterRef);
+      if (inParent.has(chave)) continue; // already in the parent → merge
+      inParent.add(chave);
       next.push({ ...f, grupoDeVariacoesOuterRef: null, variantePath: null });
     }
     onChange(next);

@@ -1,0 +1,61 @@
+Execution:
+ results returned: 1
+ query id: <QUERY>
+ request peak memory usage: 13.50 KiB (13,824 B)
+ data bytes read: 12.52 MiB (13,125,296 B)
+ entity row scanned: 1
+ index row scanned: 50,471
+
+Billing:
+ read units: 3,205
+
+Tree:
+• Compute
+|  $out_1: map_set($record_1, "__name__", $__name___1, "__key__", unset)
+|  is query result: true
+|
+|  Execution:
+|   records returned: 1
+|   latency: 154.94 ms (local <1 ms)
+|
+└── • Compute
+    |  $__name___1: $__key___2
+    |
+    |  Execution:
+    |   records returned: 1
+    |   latency: 154.92 ms (local <1 ms)
+    |
+    └── • Fetch
+        |  order: PRESERVE_INPUT_ORDER
+        |  source: **/orderML
+        |  input record id: $rid_3
+        |  output bindings: {$__key___2=row().__key__, $record_1=row()}
+        |  output: [$__key___2, $record_1]
+        |
+        |  Execution:
+        |   records returned: 1
+        |   latency: 154.91 ms (local 3.17 ms)
+        |   peak memory usage: 13.50 KiB (13,824 B)
+        |   data bytes read: 2.77 KiB (2,836 B)
+        |
+        └── • Filter
+            |  expression: (exists($key_6) AND (parent($key_6) == ref(projects/<PROJECT>/databases/default/documents/pedidos/<PEDIDO>)))
+            |
+            |  Execution:
+            |   records returned: 1
+            |   latency: 151.75 ms (local 106.74 ms)
+            |   post-filtered rows: 50,470
+            |
+            └── • SequentialScan
+                   properties: Selection {  }
+                   fields: [$key_6, $rid_3]
+                   index: **/orderML (__key__ ASC)@[id = <INDEX>]
+                   key ordering length: 2
+                   ranges: /
+
+                   Execution:
+                    records returned: 50,471
+                    latency: 45.01 ms
+                    records scanned: 50,471
+                    data bytes read: 12.51 MiB (13,122,460 B)
+

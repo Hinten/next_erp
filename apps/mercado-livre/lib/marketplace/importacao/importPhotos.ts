@@ -21,6 +21,7 @@ import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { highResPictureUrl } from '@delfrance/integrations-mercado-livre';
 import {
   type Foto,
+  arquivoIdDaRefDeMidia,
   buildFotoRefs,
   deriveFotosArquivosIds,
   filetypeFromMime,
@@ -62,8 +63,6 @@ export class PictureDownloadError extends Error {
     this.name = 'PictureDownloadError';
   }
 }
-
-const ARQUIVOS_PREFIX = 'arquivos/';
 
 /** ML serves listing images from `*.mlstatic.com` (e.g. `http2.mlstatic.com`). */
 const MLSTATIC_HOST = /(^|\.)mlstatic\.com$/i;
@@ -218,10 +217,9 @@ async function collectImportedPictureIds(
 
   const arquivoIds = new Set<string>();
   for (const foto of fotos) {
-    const ref = foto?.arquivoOuterRef;
-    if (typeof ref !== 'string') continue;
-    const id = ref.startsWith(ARQUIVOS_PREFIX) ? ref.slice(ARQUIVOS_PREFIX.length) : ref;
-    if (id) arquivoIds.add(id);
+    // By arquivo id: `arquivos/<id>` and `documents/arquivos/<id>` are one doc.
+    const id = arquivoIdDaRefDeMidia(foto?.arquivoOuterRef);
+    if (id !== null) arquivoIds.add(id);
   }
 
   const imported = new Set<string>();

@@ -19,7 +19,7 @@ import {
 import { warmRoutes } from './helpers/warmup';
 
 /**
- * End-to-end coverage for the "Modificações" tab (unified modification
+ * End-to-end coverage for the "Histórico" tab (unified modification
  * history + per-field revert) on the produto edit screen. Where
  * `produto-preco.emulator.e2e.spec.ts` proves the trigger writes the right
  * `historicoDeModificacoes` documents, THIS spec drives the actual revert UI
@@ -104,14 +104,14 @@ test.describe.serial('Produto revert e2e — histórico unificado + restauraçã
   }
 
   /**
-   * Open the produto's Modificações tab on a FRESH navigation, so no staged
+   * Open the produto's Histórico tab on a FRESH navigation, so no staged
    * pre-fill from an earlier scenario is still sitting in the form. (The list
    * itself streams its first page, so a remount is not needed to see new rows —
    * it is the form state a remount clears.)
    */
-  async function openModificacoesTab(page: Page, produtoId: string): Promise<void> {
+  async function openHistoricoTab(page: Page, produtoId: string): Promise<void> {
     await page.goto(`/produtos/${produtoId}/editar`);
-    await page.getByRole('tab', { name: 'Modificações' }).click();
+    await page.getByRole('tab', { name: 'Histórico' }).click();
     await expect(page.getByTestId('modificacao-entry').first()).toBeVisible({ timeout: 30_000 });
   }
 
@@ -203,7 +203,7 @@ test.describe.serial('Produto revert e2e — histórico unificado + restauraçã
     const edited = `${nomeOriginal}-editado`;
     await editNomeAndSave(page, edited);
 
-    await openModificacoesTab(page, produtoAId);
+    await openHistoricoTab(page, produtoAId);
     const { restaurar } = await expandEntryOferecendoRestaurar(
       page,
       'nome',
@@ -214,6 +214,11 @@ test.describe.serial('Produto revert e2e — histórico unificado + restauraçã
     // The click moved the operator to the field's own tab and put the old value
     // in the input — the half that was invisible when the revert wrote directly.
     await expectFieldValue(page, 'Nome', nomeOriginal);
+    await expect(page.getByRole('tab', { name: 'Dados gerais', selected: true })).toBeVisible();
+    const painelAtivo = page.getByRole('tabpanel');
+    for (const label of ['Oferece frete grátis', 'Permite venda sem estoque', 'Produto usado']) {
+      await expect(painelAtivo.getByRole('switch', { name: label, exact: true })).toBeVisible();
+    }
     // …and Firestore still holds the edited value. Nothing is committed until
     // the operator says so.
     expect((await getProdutoData(produtoAId))?.nome).toBe(edited);
@@ -245,7 +250,7 @@ test.describe.serial('Produto revert e2e — histórico unificado + restauraçã
     const thirdValue = `${nomeOriginal}-terceiro`;
     await editNomeAndSave(page, edited);
 
-    await openModificacoesTab(page, produtoAId);
+    await openHistoricoTab(page, produtoAId);
     const expectedTransition = `${nomeOriginal} → ${edited}`;
     const { entry, restaurar } = await expandEntryOferecendoRestaurar(
       page,
@@ -319,7 +324,7 @@ test.describe.serial('Produto revert e2e — histórico unificado + restauraçã
     const edited = `${nomeOriginal}-descartado`;
     await editNomeAndSave(page, edited);
 
-    await openModificacoesTab(page, produtoAId);
+    await openHistoricoTab(page, produtoAId);
     const { restaurar } = await expandEntryOferecendoRestaurar(
       page,
       'nome',
@@ -367,7 +372,7 @@ test.describe.serial('Produto revert e2e — histórico unificado + restauraçã
       .poll(async () => (await getProdutoData(childCId))?.precos, { timeout: 30_000 })
       .toEqual({ [varejoId]: { valor: 30 } });
 
-    await openModificacoesTab(page, parentCId);
+    await openHistoricoTab(page, parentCId);
     const { entry, restaurar } = await expandEntryOferecendoRestaurar(
       page,
       'precos',

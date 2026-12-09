@@ -40,6 +40,10 @@ function zip(entradas: Record<string, Uint8Array | [Uint8Array, ZipOptions]>): U
   return zipSync(entradas);
 }
 
+function rotuloComTamanho(tamanho: number): Uint8Array {
+  return bytes(`^XA${'x'.repeat(tamanho - 6)}^XZ`);
+}
+
 /** A zip whose first bytes are the signature, padded with zeros to `n` bytes. */
 function corpoZip(n: number): Uint8Array {
   const b = new Uint8Array(n);
@@ -560,32 +564,30 @@ describe('extrairEtiquetaZplEasyShip', () => {
     expect(extrairEtiquetaZplEasyShip(zip({ ...outras(63), 'label.zpl': ZPL }))).toEqual(ZPL);
   });
 
-  it('★ a declared originalSize over the cap → zpl-grande-demais, with ZERO inflation', async () => {
-    const z = zip({ 'label.zpl': ZPL.slice().fill(0x41) });
-    const registro = registrosDe(z)[0] ?? -1;
-    poe32(z, registro + 24, MAX_ZPL_EASY_SHIP_BYTES + 1);
-    // The deflate stream is ALSO corrupted: had it been inflated, the answer
+  it('★ a deflated label over the cap → zpl-grande-demais, with ZERO inflation', async () => {
+    const z = zip({ 'label.zpl': rotuloComTamanho(MAX_ZPL_EASY_SHIP_BYTES + 1) });
+    // Keep both headers consistent so fflate reaches the filter. The deflate
+    // stream is corrupted: had it been inflated, the answer
     // would have been fflate's error (zip-invalido), not the filter's.
     z.fill(0xff, dadosDe(z, 0), dadosDe(z, 0) + 2);
     expect(await motivoDe(extrair(z))).toBe('zpl-grande-demais');
   });
 
   it('★ a stored entry whose compressed size is over the cap → zpl-grande-demais', async () => {
-    const z = zip({ 'label.zpl': armazenado(ZPL) });
-    poe32(z, (registrosDe(z)[0] ?? -1) + 20, MAX_ZPL_EASY_SHIP_BYTES + 1);
+    const z = zip({ 'label.zpl': armazenado(rotuloComTamanho(MAX_ZPL_EASY_SHIP_BYTES + 1)) });
     expect(await motivoDe(extrair(z))).toBe('zpl-grande-demais');
   });
 
-  it('NEAR-MISS: a declared size of exactly the cap is not refused by the cap', async () => {
-    const z = zip({ 'label.zpl': ZPL });
-    poe32(z, (registrosDe(z)[0] ?? -1) + 24, MAX_ZPL_EASY_SHIP_BYTES);
-    // It passes the filter and then fails the verification (the stream is short).
-    expect(await motivoDe(extrair(z))).toBe('zip-invalido');
+  it('NEAR-MISS: a label of exactly the cap is accepted', () => {
+    const rotulo = rotuloComTamanho(MAX_ZPL_EASY_SHIP_BYTES);
+    const extraido = extrairEtiquetaZplEasyShip(zip({ 'label.zpl': rotulo }));
+    expect(Buffer.compare(extraido, rotulo)).toBe(0);
   });
 
   it('★ an over-cap entry that is NOT a label is not inflated and not refused', () => {
-    const z = zip({ 'grande.pdf': bytes('%PDF'), 'label.zpl': ZPL });
-    poe32(z, (registrosDe(z)[0] ?? -1) + 24, MAX_ZPL_EASY_SHIP_BYTES + 1);
+    const grande = bytes(`%PDF${'x'.repeat(MAX_ZPL_EASY_SHIP_BYTES)}`);
+    const z = zip({ 'grande.pdf': grande, 'label.zpl': ZPL });
+    z.fill(0xff, dadosDe(z, 0), dadosDe(z, 0) + 2);
     expect(extrairEtiquetaZplEasyShip(z)).toEqual(ZPL);
   });
 
@@ -783,8 +785,7 @@ describe('extrairEtiquetaZplEasyShip', () => {
     const outras = Object.fromEntries(
       Array.from({ length: 65 }, (_, i) => [`f${String(i)}.txt`, bytes('x')]),
     );
-    const grande = zip({ 'label.zpl': ZPL });
-    poe32(grande, (registrosDe(grande)[0] ?? -1) + 24, MAX_ZPL_EASY_SHIP_BYTES + 1);
+    const grande = zip({ 'label.zpl': rotuloComTamanho(MAX_ZPL_EASY_SHIP_BYTES + 1) });
     for (const [z, motivo] of [
       [zip(outras), 'entradas-demais'],
       [grande, 'zpl-grande-demais'],

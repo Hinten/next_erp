@@ -61,7 +61,8 @@ export const TIPO_TAREFA_ESTOQUE_LI = {
  *    `estoque-kits` fan-out;
  *  - `reconcile`: the daily reconcile's diff;
  *  - `manual`: the operator's push from the ERP;
- *  - `publicacao`: a publish (step 11), which computes no stock itself;
+ *  - `publicacao`: a publish (step 11), for the first stock of a child it just created and for the
+ *    stock it queues for a child that is already in the store. It computes no stock itself;
  *  - `deriva`: the ONE follow-up a read-back enqueues when the store's reservation or quantity
  *    moved under the PUT (generation 1, never re-enqueued).
  *

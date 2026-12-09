@@ -20,6 +20,10 @@ describe('produtoSchema', () => {
     expect(produtoSchema.safeParse({ nome: '' }).success).toBe(false);
   });
 
+  it('accepts a nome of exactly 100 chars', () => {
+    expect(produtoSchema.safeParse({ nome: 'x'.repeat(100) }).success).toBe(true);
+  });
+
   it('rejects nome longer than 100 chars', () => {
     expect(produtoSchema.safeParse({ nome: 'x'.repeat(101) }).success).toBe(false);
   });
@@ -82,9 +86,9 @@ describe('produtoSchema', () => {
   it('parses the fotos array against fotoSchema (typed, not pass-through)', () => {
     const parsed = produtoSchema.parse({
       nome: 'Com foto',
-      fotos: [{ arquivoOuterRef: 'arquivos/p1_h' }],
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/p1_h' }],
     });
-    expect(parsed.fotos?.[0]?.arquivoOuterRef).toBe('arquivos/p1_h');
+    expect(parsed.fotos?.[0]?.arquivoOuterRef).toBe('documents/arquivos/p1_h');
     expect(parsed.fotos?.[0]?.arquivo200pxOuterRef).toBeNull();
   });
 

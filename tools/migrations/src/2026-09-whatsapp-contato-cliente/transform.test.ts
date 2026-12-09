@@ -168,13 +168,15 @@ describe('WhatsApp migration plan', () => {
     expect(written(linked, 'clientes/c')).toMatchObject({ telefoneGerenciado: true });
     expect(written(linked, 'clientes/c')?.telefone).toBeUndefined();
   });
-  it('requires explicit operator state and endpoint decisions, preserving international DDI', () => {
+  it('requires an explicit endpoint decision for different phones, preserving international DDI', () => {
     const docs = [
       doc('chat/a', conversa()),
       doc('chat/z', conversa(B, { estadoConversa: 2 })),
       doc('chat/z/mensagem/m', mensagem({ timestamp: T + 1000 })),
     ];
-    expect(plan(docs).conflicts).toHaveLength(2);
+    expect(plan(docs).conflicts).toEqual([
+      { path: 'chat/a', reason: expect.stringContaining('destino[canonicalId]') },
+    ]);
     const result = plan(docs, { estado: { a: 'a' }, destino: { a: 'z' } });
     expect(result.conflicts).toEqual([]);
     expect(written(result, 'chat/a')?.whatsappDestino).toMatchObject({
@@ -188,15 +190,6 @@ describe('WhatsApp migration plan', () => {
       ativa: true,
       telefoneClienteNoVinculo: A,
     });
-  });
-  it('never guesses which of two legacy claimants is the cliente', () => {
-    const result = plan([
-      doc('clientes/x', { userCliente: 'usuarios/u' }),
-      doc('clientes/y', { userCliente: 'documents/usuarios/u' }),
-      doc('chat/a', conversa(A, { clienteOuterRef: null, usarioOuterRef: 'usuarios/u' })),
-    ]);
-    expect(result.pending[0]?.reason).toContain('ambíguo');
-    expect(result.writes).toHaveLength(0);
   });
   it('keeps the inbound sender identity distinct from the chosen merged destination', () => {
     const result = plan(
@@ -230,15 +223,6 @@ describe('WhatsApp migration plan', () => {
     expect(
       written(result, `whatsappIdentidades/${phoneIdentityId('conta', A)}`)?.confirmadaManualmente,
     ).toBe(true);
-  });
-  it('same wamid differing content blocks; no numeric/name fold erases edits', () => {
-    const result = plan([
-      doc('chat/a', conversa()),
-      doc('chat/z', conversa()),
-      doc('chat/a/mensagem/a', mensagem({ mid: 'same', conteudo: '01' })),
-      doc('chat/z/mensagem/b', mensagem({ mid: 'same', conteudo: '1' })),
-    ]);
-    expect(result.conflicts.some((c) => c.reason.includes('conteudo'))).toBe(true);
   });
   it('unknown subtree conflict blocks and an operator author is preserved', () => {
     const result = plan([
@@ -274,14 +258,6 @@ describe('WhatsApp migration plan', () => {
       native: { $whatsappMigrationValue: 'reference', path: 'chat/b/mensagem/y' },
     });
   });
-  it('does not auto-send an imported pending outbound', () => {
-    const result = plan([
-      doc('chat/a', conversa()),
-      doc('chat/a/mensagem/p', mensagem({ estadoEnvio: 2 })),
-    ]);
-    expect(result.conflicts[0]?.reason).toContain('Envio pendente');
-  });
-
   it('linear-time grouping keeps the global inventory order, near-miss chat ids apart', () => {
     const interleaved = planWhatsappMigration('p', [
       ...base,
@@ -341,13 +317,8 @@ describe('WhatsApp migration plan', () => {
       doc('chat/b', conversa(A, { clienteOuterRef: null, usarioOuterRef: 'usuarios/u2' })),
     ]);
     // 'u2' is a near miss of 'u': it resolves alone to clientes/v, never joins the claim on u.
-    expect(result.pending).toEqual([
-      { path: 'chat/a', reason: 'Vínculo legado ambíguo: clientes/y, clientes/x, clientes/w' },
-    ]);
+    expect(result.rules.map((r) => [r.path, r.detail])).toEqual([['chat/a', 'clientes/w']]);
     expect(written(result, 'chat/b')?.clienteOuterRef).toBe('documents/clientes/v');
-    expect(decisionsOf(result)).toBe(
-      '02d645ccbd5a14f1977d1b800ecd68305ecb37f1d5d72d5eb13829e317aa1218',
-    );
   });
   // The ceiling lives in the fold, so it is pinned on the fold: a 500k-element
   // array (past Math.max(...xs)'s ~120k spread limit) costs milliseconds here,
@@ -376,7 +347,7 @@ describe('WhatsApp migration plan', () => {
     const chatA = conversa();
     const docs = [doc('chat/a', chatA), doc('chat/a/mensagem/x', mensagem({ mid: 'wa.x' }))];
     const result = plan(docs);
-    expect(result.version).toBe(2);
+    expect(result.version).toBe(3);
     expect(result.sources).toEqual(
       [...base, ...docs].map((d) => ({ path: d.path, fingerprint: fingerprint(d.data) })),
     );

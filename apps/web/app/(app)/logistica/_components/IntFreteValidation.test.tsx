@@ -266,7 +266,7 @@ describe('logistica form — a stored row the schema refuses as a whole', () => 
     const editor = screen.getByRole('group', { name: legend });
     // Exactly once: on the refused row, and not on the valid row after it.
     expect(
-      within(editor).getAllByText('Tipo inválido: esperado object, recebido string'),
+      within(editor).getAllByText('Entrada inválida: esperava um objeto, recebeu um texto'),
     ).toHaveLength(1);
   });
 });

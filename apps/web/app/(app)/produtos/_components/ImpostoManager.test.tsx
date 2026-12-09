@@ -57,7 +57,10 @@ const PARCIAL_500 = {
 function stored(operacaoId: string, over: Record<string, unknown>) {
   return {
     id: operacaoId,
-    data: impostoProdutoSchema.parse({ impostoOpercaoOuterRef: `operacao/${operacaoId}`, ...over }),
+    data: impostoProdutoSchema.parse({
+      impostoOpercaoOuterRef: `documents/operacao/${operacaoId}`,
+      ...over,
+    }),
   };
 }
 

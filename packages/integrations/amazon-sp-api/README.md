@@ -20,34 +20,39 @@ What ships here:
 | `listings.ts`           | Listings: two reads, `enviarDisponibilidadeAmazon`, `enviarOfertaAmazon`, `ofertaDoListingAmazon`      |
 | `feeds.ts`              | `JSON_LISTINGS_FEED`: the four feed operations, `montarDocumentoListingsFeed`, the report parser       |
 | `documentosFeed.ts`     | The feed document upload (`PUT`) and the bounded, verified report download                             |
+| `definicoes.ts`         | Product types: `buscarTiposProdutoAmazon`, `lerDefinicaoProdutoAmazon`, `PARENTESCO_DEFINICAO`         |
+| `documentoDefinicao.ts` | `baixarEsquemaDefinicaoAmazon`: the bounded download of a product type's JSON schema                   |
 | `prazos.ts`             | `PRAZO_AMAZON_MS`, the per-call deadline keyed on the operation class                                  |
 | `types.ts`              | The LWA token response and error body, the SP-API `errors[]` envelope, the Orders v2026 order          |
 | `errors.ts`             | The typed errors, `lerLimiteTaxa` (`x-amzn-RateLimit-Limit`) and `lerCodigoErroLwa`                    |
 | `transporte.ts`         | Internal (not re-exported): the one deadline-and-catch sequence both callers share; the order-id check |
-| `preAssinada.ts`        | Internal: the ONE pre-signed URL guard both document modules share                                     |
-| `crc32.ts`              | Internal: the CRC-32 and the fflate error predicate both document modules share                        |
+| `preAssinada.ts`        | Internal: the ONE pre-signed URL guard the three document modules share                                |
+| `corpoLimitado.ts`      | Internal: the bounded body reader the three document modules share                                     |
+| `crc32.ts`              | Internal: the CRC-32 and the fflate error predicate (the Easy Ship and feed documents)                 |
 
 ## Operations
 
 Every SP-API operation this package can call, with the model's default usage plan
 (`x-amzn-RateLimit-Limit` reports the one actually applied, when Amazon sends it):
 
-| Operation                           | Helper                        | Path                                           | Query sent                                                                                                                   | Rate (rps)  | Burst |
-| ----------------------------------- | ----------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------- | ----- |
-| `searchOrders`                      | `buscarPedidosAtualizados`    | `/orders/2026-01-01/orders`                    | `lastUpdatedAfter`, `marketplaceIds`, `maxResultsPerPage`, `paginationToken`?                                                | 0.0056      | 20    |
-| `getOrder`                          | `buscarPedido`                | `/orders/2026-01-01/orders/{orderId}`          | `includedData` only: `DADOS_INCLUIDOS_GET_ORDER` joined with `,`                                                             | 0.5         | 30    |
-| `getInvoiceStatus`                  | `consultarStatusNotaFiscal`   | `/delivery/2022-07-01/invoice/status`          | `orderId`, `marketplaceId`, `invoiceType=Outbound`, `programType=EasyShip`                                                   | 1.133       | 25    |
-| `submitInvoice` (POST)              | `enviarNotaFiscal`            | `/delivery/2022-07-01/invoice`                 | `orderId` only; body: `invoiceContent`, `contentMD5Value`, `invoiceType`, `programType`, `marketplaceId`                     | 1.133       | 25    |
-| `createRestrictedDataToken` (POST)  | `criarTokenRestrito`          | `/tokens/2021-03-01/restrictedDataToken`       | none; body: `restrictedResources` (`POST` + the bulk path), no `dataElements`, no `targetApplication`                        | 1           | 10    |
-| `createScheduledPackageBulk` (POST) | `agendarPacotesEasyShip`      | `/easyShip/2022-03-23/packages/bulk`           | none; body: `marketplaceId`, `orderScheduleDetailsList` (one `amazonOrderId`), `labelFormat: 'ZPL'`                          | 1           | 5     |
-| `getListingsItem`                   | `lerListingAmazon`            | `/listings/2021-08-01/items/{sellerId}/{sku}`  | `marketplaceIds`, `includedData` (the closed `DADOS_LISTING_AMAZON`), `issueLocale=pt_BR`                                    | 5           | 10    |
-| `searchListingsItems`               | `buscarListingsAmazon`        | `/listings/2021-08-01/items/{sellerId}`        | `marketplaceIds`, `identifiers` (≤ 20 SKUs, `,`-joined), `identifiersType=SKU`, `includedData`, `pageSize=20`, `issueLocale` | 5           | 5     |
-| `patchListingsItem` (PATCH)         | `enviarDisponibilidadeAmazon` | `/listings/2021-08-01/items/{sellerId}/{sku}`  | `marketplaceIds`, `issueLocale`; body: the stock `merge` (below)                                                             | 5           | 5     |
-| `patchListingsItem` (PATCH)         | `enviarOfertaAmazon`          | `/listings/2021-08-01/items/{sellerId}/{sku}`  | `marketplaceIds`, `issueLocale`, `mode=VALIDATION_PREVIEW` when asked; body: the offer `merge` (below)                       | 5           | 5     |
-| `createFeedDocument` (POST)         | `criarDocumentoFeedAmazon`    | `/feeds/2021-06-30/documents`                  | none; body: `contentType` (`CONTENT_TYPE_FEED_JSON`)                                                                         | 0.5         | 15    |
-| `createFeed` (POST)                 | `criarFeedAmazon`             | `/feeds/2021-06-30/feeds`                      | none; body: `feedType: 'JSON_LISTINGS_FEED'`, `marketplaceIds` (BR only), `inputFeedDocumentId`                              | 0.0083 (\*) | 15    |
-| `getFeed`                           | `lerFeedAmazon`               | `/feeds/2021-06-30/feeds/{feedId}`             | none                                                                                                                         | 2           | 15    |
-| `getFeedDocument`                   | `lerDocumentoFeedAmazon`      | `/feeds/2021-06-30/documents/{feedDocumentId}` | none (never `enableContentEncodingUrlHeader`)                                                                                | 0.0222      | 10    |
+| Operation                           | Helper                        | Path                                                 | Query sent                                                                                                                                           | Rate (rps)  | Burst |
+| ----------------------------------- | ----------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ----- |
+| `searchOrders`                      | `buscarPedidosAtualizados`    | `/orders/2026-01-01/orders`                          | `lastUpdatedAfter`, `marketplaceIds`, `maxResultsPerPage`, `paginationToken`?                                                                        | 0.0056      | 20    |
+| `getOrder`                          | `buscarPedido`                | `/orders/2026-01-01/orders/{orderId}`                | `includedData` only: `DADOS_INCLUIDOS_GET_ORDER` joined with `,`                                                                                     | 0.5         | 30    |
+| `getInvoiceStatus`                  | `consultarStatusNotaFiscal`   | `/delivery/2022-07-01/invoice/status`                | `orderId`, `marketplaceId`, `invoiceType=Outbound`, `programType=EasyShip`                                                                           | 1.133       | 25    |
+| `submitInvoice` (POST)              | `enviarNotaFiscal`            | `/delivery/2022-07-01/invoice`                       | `orderId` only; body: `invoiceContent`, `contentMD5Value`, `invoiceType`, `programType`, `marketplaceId`                                             | 1.133       | 25    |
+| `createRestrictedDataToken` (POST)  | `criarTokenRestrito`          | `/tokens/2021-03-01/restrictedDataToken`             | none; body: `restrictedResources` (`POST` + the bulk path), no `dataElements`, no `targetApplication`                                                | 1           | 10    |
+| `createScheduledPackageBulk` (POST) | `agendarPacotesEasyShip`      | `/easyShip/2022-03-23/packages/bulk`                 | none; body: `marketplaceId`, `orderScheduleDetailsList` (one `amazonOrderId`), `labelFormat: 'ZPL'`                                                  | 1           | 5     |
+| `getListingsItem`                   | `lerListingAmazon`            | `/listings/2021-08-01/items/{sellerId}/{sku}`        | `marketplaceIds`, `includedData` (the closed `DADOS_LISTING_AMAZON`), `issueLocale=pt_BR`                                                            | 5           | 10    |
+| `searchListingsItems`               | `buscarListingsAmazon`        | `/listings/2021-08-01/items/{sellerId}`              | `marketplaceIds`, `identifiers` (≤ 20 SKUs, `,`-joined), `identifiersType=SKU`, `includedData`, `pageSize=20`, `issueLocale`                         | 5           | 5     |
+| `patchListingsItem` (PATCH)         | `enviarDisponibilidadeAmazon` | `/listings/2021-08-01/items/{sellerId}/{sku}`        | `marketplaceIds`, `issueLocale`; body: the stock `merge` (below)                                                                                     | 5           | 5     |
+| `patchListingsItem` (PATCH)         | `enviarOfertaAmazon`          | `/listings/2021-08-01/items/{sellerId}/{sku}`        | `marketplaceIds`, `issueLocale`, `mode=VALIDATION_PREVIEW` when asked; body: the offer `merge` (below)                                               | 5           | 5     |
+| `createFeedDocument` (POST)         | `criarDocumentoFeedAmazon`    | `/feeds/2021-06-30/documents`                        | none; body: `contentType` (`CONTENT_TYPE_FEED_JSON`)                                                                                                 | 0.5         | 15    |
+| `createFeed` (POST)                 | `criarFeedAmazon`             | `/feeds/2021-06-30/feeds`                            | none; body: `feedType: 'JSON_LISTINGS_FEED'`, `marketplaceIds` (BR only), `inputFeedDocumentId`                                                      | 0.0083 (\*) | 15    |
+| `getFeed`                           | `lerFeedAmazon`               | `/feeds/2021-06-30/feeds/{feedId}`                   | none                                                                                                                                                 | 2           | 15    |
+| `getFeedDocument`                   | `lerDocumentoFeedAmazon`      | `/feeds/2021-06-30/documents/{feedDocumentId}`       | none (never `enableContentEncodingUrlHeader`)                                                                                                        | 0.0222      | 10    |
+| `searchDefinitionsProductTypes`     | `buscarTiposProdutoAmazon`    | `/definitions/2020-09-01/productTypes`               | `marketplaceIds`, `locale=pt_BR`, `searchLocale=pt_BR`, `itemName` (never `keywords`)                                                                | 5           | 10    |
+| `getDefinitionsProductType`         | `lerDefinicaoProdutoAmazon`   | `/definitions/2020-09-01/productTypes/{productType}` | `marketplaceIds`, `sellerId`, `productTypeVersion=LATEST`, `requirements=LISTING`, `requirementsEnforced=ENFORCED`, `locale=pt_BR`, `parentageLevel` | 5           | 10    |
 
 (\*) The model says the rate limit of the `JSON_LISTINGS_FEED` feed type differs from the
 `createFeed` operation's: pacing is the caller's, and this package does not pace.
@@ -173,10 +178,45 @@ issueLocale: 'pt_BR' }`, plus `report: { includedData, apiVersion: '2021-08-01' 
   message that never carries the URL, its host or query, or a byte; `fetch` is a required
   option, never the global.
 
+## Product type definitions
+
+`definicoes.ts` and `documentoDefinicao.ts` (master plan step 10) read what Amazon requires of a
+product type. They only read: nothing here writes a listing, stores a schema or checks a product
+against one. No app calls them yet.
+
+- **The search** (`buscarTiposProdutoAmazon`) sends one text, trimmed, as `itemName`, and answers
+  the product types Amazon suggests, in Amazon's order. It never sends `keywords` (the model: not
+  together with `itemName`). An empty or blank text is refused (`AmazonConfigError('definicao')`),
+  because a search with no text asks for every product type. A row whose name is outside
+  `TIPO_PRODUTO_LISTING_REGEX` is dropped: its definition could not be asked for. A list with rows
+  but not one usable row is an `AmazonSchemaError`, never "nothing found".
+- **The definition** (`lerDefinicaoProdutoAmazon`) asks for ONE product type, for one seller and
+  one parentage level (`PARENTESCO_DEFINICAO`: a standalone listing, a parent or a child). Each
+  level has its own schema. A malformed product type (`'tipo-produto'`) or an empty `sellerId`
+  (`'definicao'`) is refused before anything is sent. The answer must name EXACTLY the product type
+  asked for and carry the schema's link and checksum, else it is the client's `AmazonSchemaError`.
+  What is only shown to a person (display names, the version, `propertyGroups`) is tolerated when it
+  is absent or unreadable. Unknown keys are dropped, so `metaSchema` and its own link never reach the
+  caller. `PARAMETROS_DEFINICAO` holds the five query values that never change from one read to the
+  next: a caller that stores a definition builds its key from them.
+- **The schema document** (`baixarEsquemaDefinicaoAmazon`) is behind the pre-signed link of that
+  answer, not inside it: the pre-signed URL guard, then ONE header-free `GET` with
+  `redirect: 'error'`, under `PRAZO_AMAZON_MS.documento`. The body is counted in bytes while it is
+  read and cancelled past 4 MiB, whatever its `Content-Length` says; then strict UTF-8, then JSON
+  whose root is an object. It answers the parsed object and the size.
+- **The link is a credential.** It opens a document with the seller's own values, so the download
+  goes through neither client, and an `AmazonDocumentoDefinicaoError` has a closed `motivo` and a
+  fixed message that never carries the URL, its host or query, or a byte of the document.
+  `ehTransitoriaDocumentoDefinicao` says which motivos may succeed on a fresh attempt of the WHOLE
+  read (a new `getDefinitionsProductType`, then the download). `fetch` is a required option, never
+  the global. Like every SP-API 2xx body outside the Tokens API, the definition answer reaches the
+  observer event's `corpo`, link included: the caller's logger must keep it out of a log line.
+- **The checksum is not computed.** It is an opaque string, compared for equality to see a change.
+
 ## The Easy Ship label document
 
-`documentosEasyShip.ts` is the package's one request that is NOT an SP-API call: a `GET` of
-the pre-signed object behind `printableDocumentsUrl`. It goes through neither client: no
+`documentosEasyShip.ts` makes one request that is NOT an SP-API call: a `GET` of the pre-signed
+object behind `printableDocumentsUrl`. It goes through neither client: no
 credential, no observer event, no `onChamada`.
 
 - **The URL** must be `https:`, with no userinfo and no port, on a host ending in
@@ -283,6 +323,8 @@ anything left is the catch-all.
 | A listings SKU or quantity, or a feed document or id, of the wrong shape (`listings.ts`, `feeds.ts`)           | `AmazonConfigError` (`sku`, `quantidade`, `feed`) — nothing was sent        |
 | An offer patch's price range or product type (`listings.ts`)                                                   | `AmazonConfigError` (`oferta`, `tipo-produto`) — nothing was sent           |
 | A feed document upload or report download (`documentosFeed.ts`, `feeds.ts`)                                    | `AmazonDocumentoFeedError` (`motivo`; `status`, `codigoS3` for an HTTP one) |
+| An empty product type search or `sellerId`, or a malformed product type (`definicoes.ts`)                      | `AmazonConfigError` (`definicao`, `tipo-produto`) — nothing was sent        |
+| A product type's schema download (`documentoDefinicao.ts`)                                                     | `AmazonDocumentoDefinicaoError` (`motivo`; `status` for an HTTP answer)     |
 
 `AmazonAuthError` is the INPUT to the app's parking decision, not the decision: an
 SP-API 403 also means "expired access token" (a refresh fixes it) or "missing role",
@@ -307,9 +349,10 @@ LANDED: the caller never repeats it in the same attempt, it re-reads the provide
   `createScheduledPackageBulk` (`easyShip.ts`), `patchListingsItem` (`listings.ts`),
   `createFeedDocument` and `createFeed` (`feeds.ts`), and the other POST is the LWA token
   exchange. The request body never reaches the observer event.
-- **Two non-SP-API GETs and one PUT** (the Easy Ship label, the feed report, the feed document
-  upload: `documentosEasyShip.ts`, `documentosFeed.ts`), with no credential and no observer
-  event; the GETs send no header at all, the PUT sends `content-type` alone.
+- **Three non-SP-API GETs and one PUT** (the Easy Ship label, the feed report and the product type
+  schema; the feed document upload: `documentosEasyShip.ts`, `documentosFeed.ts`,
+  `documentoDefinicao.ts`), with no credential and no observer event; the GETs send no header at
+  all, the PUT sends `content-type` alone.
 - **No OAuth route, no credential store, no token cache.** The access token is
   supplied by the caller on every call.
 - **No `client_credentials` (grantless) grant yet.** No pre-cutover step calls a
@@ -330,7 +373,7 @@ LANDED: the caller never repeats it in the same attempt, it re-reads the provide
   land in PR 14-a, and nothing calls them until the app's NF-e task (PR 14-c). So does step 15:
   the RDT, bulk and document helpers land in PR 15-a, ahead of the app code that calls them.
   And step 12a: the listings and feeds helpers land in PR 12-a, ahead of the app code that
-  calls them.
+  calls them. And step 10: the definitions helpers land first, and no app calls them yet.
 - **No call to Amazon from the tests** (D11). Every test injects its own `fetch`, and
   `test/_setup/semRede.ts` makes an un-injected one throw.
 - **No `build` script**, deliberately: `ci.yml`'s seven-job split relies on no

@@ -8,7 +8,7 @@
  * A conta names its tabelas by ref (`tabelasDaContaLi`, either stored form). A run prices with them
  * FOLDED: the normal one, and the promotional one — `null` when the conta names none OR names its
  * normal one again ("no promo list": the same pricing, spelled two ways). No normal tabela ⇒ the
- * conta is not priced at all.
+ * conta is not priced at all. Both folds are defined in `preco/tabelasLi.ts` and re-exported here.
  *
  * Equal: `{ N, null }` ≡ `{ N, N }`. Distinct: `{ N, P }`; another normal tabela; no normal one.
  *
@@ -25,17 +25,47 @@
  * its folded tabelas other than the ones the run fixed, and a stamp read: that stamp. A conta the
  * run did not price, created at or after the run's start and never written since, asks nothing
  * (the next night prices it). The queue phase records it in a run counter
- * (`CONTADOR_TABELA_MUDOU_LI`); nothing consumes that counter yet.
+ * (`CONTADOR_TABELA_MUDOU_LI`), and so does the release (below); the release then asks ONE
+ * `retabela` run from it ({@link idExecucaoRetabelaLi}, `despachoReconcile.ts`) unless a depósito
+ * re-run is due, which wins.
  *
- * ONE `getAll` per call, by id (point reads, no index), never `contaCache.ts`: what it decides is
- * an aviso, and later a send. Next-free, `db` a parameter; this module logs nothing.
+ * ## Does a tabela re-point ask for a new run at the release? ({@link revisaoDeTabelaNaLiberacaoLi})
+ *
+ * The conta trigger's tabela arm (`preco/gatilhoTabelaPrecoLi.ts`) enqueues a full run for a
+ * re-pointed conta, and a run holding the lease refuses it (`ocupado`). So a run that still carries
+ * price, with no depósito re-run due (its `depositoMudouEmUs` still 0 — a due `redeposito` wins
+ * and the check is skipped, `despachoReconcile.ts`), checks the contas ONCE at its release — the
+ * depósito check's own listing when that check runs too, never a second one — and asks for ONE
+ * full run after it, named by the newest stamp.
+ * Suspects: an active conta with a depósito, naming a normal tabela, whose folded tabelas are not
+ * the ones the run fixed ({@link tabelasFixadasDoRunLi}: the take's, kept on the conta's price root
+ * until the next run's take) or that the run did not price at all. Only the suspects are read again
+ * by id, for their stamps, through {@link tabelaQuePedeRevisaoLi}.
+ *
+ * Equal (no re-run): `{ N, null }` ≡ `{ N, N }`; `documents/listaDePrecos/X` ≡ `listaDePrecos/X`.
+ * Distinct (a re-run): `N1` against `N2`; `{ N, null }` against `{ N, P }`; `{ N, P }` against
+ * `{ N, Q }`; a conta the run did not price now naming a tabela.
+ *
+ * Point reads by id, ONE `getAll` per call, never `contaCache.ts` — and the release check's one
+ * conta listing (`core/contas.ts`, shared with the depósito check, no new index): what it decides
+ * is an aviso, and later a send. Next-free, `db` a parameter; this module logs nothing.
  */
 import type { Firestore } from 'firebase-admin/firestore';
-import { integracaoCollection } from '@delfrance/data/admin/collections';
-import { INTEGRACAO_TIPO, type TabelasPrecoLi } from '@delfrance/schemas';
+import {
+  integracaoCollection,
+  sincPrecoLojaIntegradaCollection,
+} from '@delfrance/data/admin/collections';
+import {
+  INTEGRACAO_TIPO,
+  type TabelasPrecoLi,
+  execucaoContaPrecoLiSchema,
+} from '@delfrance/schemas';
 
-import { relogioDoDocumentoUs } from '../../avisos/avisos';
-import { type TabelasDaContaLi, tabelasDaContaLi } from '../../preco/tabelasLi';
+import { agoraUsDe, relogioDoDocumentoUs } from '../../avisos/avisos';
+import { type ContasLojaIntegrada, listarContasLojaIntegrada } from '../../core/contas';
+import { mesmasTabelasPrecoLi, tabelasDaContaLi, tabelasDobradasLi } from '../../preco/tabelasLi';
+
+export { mesmasTabelasPrecoLi, tabelasDobradasLi };
 
 /** One conta, as read now, for the price arm. */
 export interface ContaPrecoRevistaLi {
@@ -64,15 +94,9 @@ export const INDISPONIBILIDADE_PRECO_LI = {
   tabelaMudou: 'tabela-mudou',
 } as const satisfies Record<string, IndisponibilidadePrecoLi>;
 
-/** The tabelas a run prices with (module header). Pure. */
-export function tabelasDobradasLi(t: TabelasDaContaLi): TabelasPrecoLi | null {
-  if (t.normal === null) return null;
-  return { normal: t.normal, promocional: t.promocional === t.normal ? null : t.promocional };
-}
-
-/** Two folded pairs are the same pricing: the same normal and the same promotional tabela. */
-export function mesmasTabelasPrecoLi(a: TabelasPrecoLi, b: TabelasPrecoLi): boolean {
-  return a.normal === b.normal && a.promocional === b.promocional;
+/** The id of the run a release asks for after a tabela re-point (module header). */
+export function idExecucaoRetabelaLi(versaoUs: number): string {
+  return `estoque-reconcile-retabela-${String(versaoUs)}`;
 }
 
 /** Every conta of `contaIds`, read now, by id, in ONE `getAll` (module header). */
@@ -149,4 +173,78 @@ export function tabelaQuePedeRevisaoLi(
     revista.criadaUs >= runIniciadoEmUs &&
     revista.criadaUs === revista.versaoUs;
   return criadaNoRun ? 0 : revista.versaoUs;
+}
+
+/**
+ * The tabelas THIS run fixed for each of `contaIds` (module header), read from each conta's price
+ * root `sincPrecoLojaIntegrada/{conta}` in ONE `getAll` masked to `execucaoPreco`. A root that is
+ * absent, off `execucaoContaPrecoLiSchema`, or of another `execucaoId` is absent from the map: the
+ * run did not price that conta. An empty `contaIds` reads nothing.
+ */
+export async function tabelasFixadasDoRunLi(
+  db: Firestore,
+  execucaoId: string,
+  contaIds: readonly string[],
+): Promise<Map<string, TabelasPrecoLi>> {
+  const fixadas = new Map<string, TabelasPrecoLi>();
+  if (contaIds.length === 0) return fixadas;
+  const raizes = await db.getAll(
+    ...contaIds.map((id) => sincPrecoLojaIntegradaCollection.docRef(db, {}, id)),
+    { fieldMask: ['execucaoPreco'] },
+  );
+  contaIds.forEach((contaId, n) => {
+    const snap = raizes[n];
+    if (snap === undefined || !snap.exists) return;
+    const bruto: Readonly<Record<string, unknown>> = snap.data() ?? {};
+    const execucao = execucaoContaPrecoLiSchema.safeParse(
+      Object.hasOwn(bruto, 'execucaoPreco') ? bruto.execucaoPreco : undefined,
+    );
+    if (!execucao.success || execucao.data.execucaoId !== execucaoId) return;
+    fixadas.set(contaId, execucao.data.tabelas);
+  });
+  return fixadas;
+}
+
+/**
+ * The release's tabela check (module header, "Does a tabela re-point ask for a new run at the
+ * release?"): the newest stamp of a conta whose tabelas ask for a new run, or 0. `fixadas` maps
+ * each conta the run priced to the tabelas it fixed. ONE listing (`args.listar`, default: list
+ * now), then the suspects only, read again by id in ONE `getAll`.
+ */
+export async function revisaoDeTabelaNaLiberacaoLi(
+  db: Firestore,
+  args: {
+    readonly fixadas: ReadonlyMap<string, TabelasPrecoLi>;
+    readonly runIniciadoEmMs: number;
+    /** The release's one listing, shared with the depósito check; default: list now. */
+    readonly listar?: () => Promise<ContasLojaIntegrada>;
+  },
+): Promise<number> {
+  const { contas } = await (args.listar ?? (() => listarContasLojaIntegrada(db)))();
+  const suspeitas = contas
+    .filter((c) => {
+      if (!c.ativo || c.depositoId === null) return false;
+      const agora = tabelasDobradasLi({
+        normal: c.tabelaNormalId,
+        promocional: c.tabelaPromocionalId,
+      });
+      if (agora === null) return false;
+      const fixadas = args.fixadas.get(c.integracaoId);
+      return fixadas === undefined || !mesmasTabelasPrecoLi(agora, fixadas);
+    })
+    .map((c) => c.integracaoId);
+  if (suspeitas.length === 0) return 0;
+  const revistas = await reverContasPrecoLi(db, suspeitas);
+  let maior = 0;
+  for (const contaId of suspeitas) {
+    maior = Math.max(
+      maior,
+      tabelaQuePedeRevisaoLi(
+        revistas.get(contaId),
+        args.fixadas.get(contaId),
+        agoraUsDe({ nowMs: args.runIniciadoEmMs }),
+      ),
+    );
+  }
+  return maior;
 }

@@ -5,6 +5,10 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./amazon-ficha": "./src/amazonFicha/index.ts"
+  },
   "scripts": {
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -19,6 +23,7 @@
     "@delfrance/config-eslint": "workspace:*",
     "@delfrance/config-tsconfig": "workspace:*",
     "@types/node": "catalog:",
+    "ajv": "^8.20.0",
     "eslint": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

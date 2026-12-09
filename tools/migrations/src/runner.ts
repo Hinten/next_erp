@@ -78,6 +78,36 @@ export interface MigrationArgs {
    * silently running against a project literally named "--apply".
    */
   targets: string[];
+  /**
+   * `--escritas <n>`: writes in flight across a whole key walk
+   * (`caminharEscrevendo`, `src/caminhada.ts`). `undefined` when the flag was not
+   * passed — read it through {@link escritasDe}, which applies
+   * {@link ESCRITAS_PADRAO}. Per-script OPT-IN like `--report-only`:
+   * `runMigration` refuses the flag unless the script passes `{ escritas: true }`,
+   * so a script whose width is fixed can never silently ignore it.
+   */
+  escritas?: number;
+}
+
+/**
+ * Writes in flight across a key walk when `--escritas` is not passed.
+ *
+ * Throughput ≈ escritas ÷ write round trip (Little's law). From a laptop the
+ * round trip measured ≈0.21–0.30 s on the production copy (2026-12-03), so 96
+ * gives ≈320–460 writes/s: under Firestore's 500 ops/s starting rate for a key
+ * range not yet split for load (its 500/50/5 ramp guidance), which is what a
+ * key-ordered walk of a freshly imported collection writes into. From a machine
+ * CLOSER to the region the same 96 is a higher rate — watch the progress line's
+ * writes/s. `README.md` § Concurrency.
+ */
+export const ESCRITAS_PADRAO = 96;
+
+/** A ceiling, so a typo (`--escritas 960`) cannot stampede one key range. */
+export const ESCRITAS_MAXIMA = 256;
+
+/** The walk width a body should use: `--escritas`, else {@link ESCRITAS_PADRAO}. */
+export function escritasDe(ctx: { args: Pick<MigrationArgs, 'escritas'> }): number {
+  return ctx.args.escritas ?? ESCRITAS_PADRAO;
 }
 
 export class MigrationArgError extends Error {
@@ -99,6 +129,18 @@ function requireValue(next: string | undefined, flag: string): string {
   return next;
 }
 
+/** `--escritas` value: an integer in 1..{@link ESCRITAS_MAXIMA}, nothing else. */
+function lerEscritas(bruto: string | undefined): number {
+  const valor = requireValue(bruto, '--escritas');
+  const n = /^\d+$/.test(valor) ? Number(valor) : Number.NaN;
+  if (!Number.isInteger(n) || n < 1 || n > ESCRITAS_MAXIMA) {
+    throw new MigrationArgError(
+      `--escritas must be an integer between 1 and ${ESCRITAS_MAXIMA}, got "${valor}".`,
+    );
+  }
+  return n;
+}
+
 /**
  * Parse the migration CLI contract (see `tools/migrations/README.md`):
  *   --project <id>   REQUIRED — never defaults, so prod is never touched by accident
@@ -106,6 +148,7 @@ function requireValue(next: string | undefined, flag: string): string {
  *   --report-only    classify + count stored shapes, write nothing
  *   --service-account <path>   optional credential override
  *   --target <a,b>   optional migration-specific selector (see MigrationArgs)
+ *   --escritas <n>   writes in flight across a key walk, 1..256 (see MigrationArgs)
  * Throws `MigrationArgError` on a missing/unknown flag.
  */
 export function parseArgs(argv: readonly string[]): MigrationArgs {
@@ -114,6 +157,7 @@ export function parseArgs(argv: readonly string[]): MigrationArgs {
   let reportOnly = false;
   let serviceAccountPath: string | undefined;
   let targetsRaw: string | undefined;
+  let escritas: number | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -136,6 +180,11 @@ export function parseArgs(argv: readonly string[]): MigrationArgs {
       i += 1;
     } else if (arg.startsWith('--target=')) {
       targetsRaw = arg.slice('--target='.length);
+    } else if (arg === '--escritas') {
+      escritas = lerEscritas(argv[i + 1]);
+      i += 1;
+    } else if (arg.startsWith('--escritas=')) {
+      escritas = lerEscritas(arg.slice('--escritas='.length));
     } else {
       throw new MigrationArgError(`Unknown argument: ${arg}`);
     }
@@ -154,7 +203,14 @@ export function parseArgs(argv: readonly string[]): MigrationArgs {
     .map((t) => t.trim())
     .filter((t) => t !== '');
 
-  return { projectId: projectId.trim(), apply, reportOnly, serviceAccountPath, targets };
+  return {
+    projectId: projectId.trim(),
+    apply,
+    reportOnly,
+    serviceAccountPath,
+    targets,
+    ...(escritas === undefined ? {} : { escritas }),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -218,9 +274,14 @@ export interface ResultadoPiscina<R> {
  *
  * ⚠️ Concurrency is a property of the CALLER's write set, not of this helper:
  * it is safe only when the items touch disjoint documents, or each write is
- * self-guarded (tier 1 `lastUpdateTime`, tier 0 increments). Keep `limite`
- * modest (≈16) on a freshly imported database whose key-ordered ranges have
- * not been split yet — Firestore's 500/50/5 ramp guidance.
+ * self-guarded (tier 1 `lastUpdateTime`, tier 0 increments). Size `limite` for
+ * the RATE it produces — rate ≈ limite ÷ round-trip latency — and keep that
+ * rate under ≈500 writes/s on a freshly imported database whose key-ordered
+ * ranges have not been split yet (Firestore's 500/50/5 ramp guidance). See
+ * `README.md` § Concurrency for the measured latency.
+ *
+ * A walk that pools each PAGE separately drains this pool at every page
+ * boundary; `caminharComEscritas` (`caminhada.ts`) shares one pool across pages.
  */
 export async function emPiscinaOrdenada<T, R>(
   items: readonly T[],
@@ -396,10 +457,13 @@ export class BatchWriter {
    * the caller logs `resultados` in input order BEFORE rethrowing
    * `primeiraFalha.reason` — so the JSONL records exactly what landed.
    *
-   * Keep `limite` modest. These run on a freshly IMPORTED database, walking
-   * keys in order: lexicographically adjacent writes land on one tablet until
-   * Firestore splits it (its 500/50/5 ramp guidance). 16 at ≈30 ms each is
-   * ≈500 writes/s.
+   * Size `limite` for the rate. These run on a freshly IMPORTED database,
+   * walking keys in order: lexicographically adjacent writes land on one tablet
+   * until Firestore splits it (its 500/50/5 ramp guidance: ≤500 writes/s to
+   * start). The rate is `limite` ÷ the round trip — and the round trip is not
+   * ≈30 ms: from a laptop, `pedido-itens-chaves` measured ≈0.2–0.3 s per
+   * guarded write (2026-12-03), and 16 in flight averaged 51 writes/s over the
+   * run — a tenth of the guidance. See `README.md` § Concurrency.
    *
    * Dry-run: every item is `fulfilled` `true` with zero RPCs, as
    * `updateGuarded` alone already is.
@@ -532,6 +596,12 @@ export interface MigrationOptions {
    * `mode=REPORT-ONLY` label.
    */
   reportOnly?: boolean;
+  /**
+   * The body reads `--escritas` (through {@link escritasDe}) — its writes go
+   * through `caminharEscrevendo`. Without this the runner REFUSES the flag
+   * rather than accept a width the script would ignore.
+   */
+  escritas?: boolean;
 }
 
 /**
@@ -565,6 +635,9 @@ export async function runMigration(
   const args = parseArgs(argv);
   if (args.reportOnly && opcoes.reportOnly !== true) {
     throw new MigrationArgError(`${name} does not implement --report-only; run a dry-run instead`);
+  }
+  if (args.escritas !== undefined && opcoes.escritas !== true) {
+    throw new MigrationArgError(`${name} does not take --escritas; its write width is fixed`);
   }
   const db = migrationDb(args.projectId, args.serviceAccountPath);
 

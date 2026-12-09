@@ -18,8 +18,7 @@ export const balcaoFields: Record<string, FieldConfig> = integracaoFieldsCompart
 /**
  * Fields hidden from the Balcão form:
  *  - `tipo` is pinned to 7 (balcao) in defaultValues — never user-pickable.
- *  - `cpf_cnpj`, `idCadIntTran`, `modalidadeFreteImportacao` are marketplace-
- *    oriented and irrelevant for a counter register.
+ *  - `modalidadeFreteImportacao` is specific to imported freight.
  *  - `dataCadastro` is stamped automatically on create.
  *  - EVERY channel's flat account field (#289) — Balcão owns none of them, so
  *    `dono` is `null` and the shared rule excludes them all; left visible they

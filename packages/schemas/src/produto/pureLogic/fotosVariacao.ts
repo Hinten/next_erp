@@ -1,4 +1,3 @@
-import type { Foto } from '../../storage/foto';
 import { parseFakePath } from './variacoes';
 
 /**
@@ -34,12 +33,14 @@ import { parseFakePath } from './variacoes';
  * An untagged photo (`variantePath: null`) never matches a uid, so it reaches a
  * variation only through rung 3 — the legacy's `variacaoPath == null` branch,
  * which no caller here exercises.
+ *
+ * Generic over the photo: `variantePath` is the only field it reads.
  */
-export function fotosForVariacao(
-  ownFotos: readonly Foto[] | null | undefined,
-  parentFotos: readonly Foto[] | null | undefined,
+export function fotosForVariacao<F extends { readonly variantePath?: unknown }>(
+  ownFotos: readonly F[] | null | undefined,
+  parentFotos: readonly F[] | null | undefined,
   variacoesUid: readonly string[] | null | undefined,
-): Foto[] {
+): F[] {
   if (ownFotos?.length) return [...ownFotos];
 
   const parent = parentFotos ?? [];

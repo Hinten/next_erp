@@ -9,7 +9,7 @@ import { runUltimaModificacao } from '../2026-08-produto-ultima-modificacao/migr
  *   pnpm --filter @delfrance/migrations migrate:cliente-ultima-modificacao \
  *     --project <id>                    # dry-run: count + log what would change
  *   pnpm --filter @delfrance/migrations migrate:cliente-ultima-modificacao \
- *     --project <id> --apply            # write
+ *     --project <id> --apply [--escritas 96]   # write
  *
  * Only an entrypoint: the walk, the projection, the guarded write and the pure
  * plan are the produto backfill's (#1213), run over `clientes` — see
@@ -19,10 +19,15 @@ import { runUltimaModificacao } from '../2026-08-produto-ultima-modificacao/migr
  */
 
 if (isMainModule(import.meta.url)) {
-  runMigration('cliente-ultima-modificacao', runUltimaModificacao('clientes')).catch(
-    (err: unknown) => {
-      console.error(err);
-      process.exitCode = 1;
+  runMigration(
+    'cliente-ultima-modificacao',
+    runUltimaModificacao('clientes'),
+    process.argv.slice(2),
+    {
+      escritas: true,
     },
-  );
+  ).catch((err: unknown) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }

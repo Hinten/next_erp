@@ -3,8 +3,9 @@ import type { Raw, SourceDocument } from './transform';
 import {
   camposProjetados,
   readChunked,
-  unknownDescendantPaths,
+  unknownMemberPaths,
   walkTrees,
+  WALK_CONCURRENCY,
   type TreeIo,
 } from './walk';
 
@@ -13,7 +14,10 @@ import {
  * only an ancestor of one of them is a missing parent, which `children` still
  * lists — exactly what listDocuments (showMissing) does.
  */
-function fakeTree(docs: Record<string, Raw>) {
+function fakeTree(
+  docs: Record<string, Raw>,
+  tick: () => Promise<void> = () => new Promise((r) => setTimeout(r, 0)),
+) {
   const reads: string[][] = [];
   const expanded: string[] = [];
   let inFlight = 0;
@@ -23,7 +27,7 @@ function fakeTree(docs: Record<string, Raw>) {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       expanded.push(path);
-      await new Promise((r) => setTimeout(r, 0));
+      await tick();
       inFlight -= 1;
       const prefix = `${path}/`;
       const children = new Set<string>();
@@ -99,6 +103,48 @@ describe('pooled chat-tree walker (findings #33/#34)', () => {
     expect(tree.maxInFlight).toBeLessThanOrEqual(5);
     expect(tree.maxInFlight).toBeGreaterThan(1);
   });
+  it('finds the same documents in the same order at width 1 and at the default width', async () => {
+    const docs = { ...TREE };
+    for (let i = 0; i < 300; i++) docs[`chat/a/mensagem/w${i}/reacoes/r`] = { i };
+    const serial = fakeTree(docs, () => Promise.resolve());
+    const one = await walkTrees(ROOTS, serial.io, { walkConcurrency: 1 });
+    expect(serial.maxInFlight).toBe(1);
+    // Later documents answer first, so completion order is not input order.
+    let calls = 0;
+    const wide = fakeTree(docs, async () => {
+      for (let turns = 300 - (calls++ % 300); turns > 0; turns--) await Promise.resolve();
+    });
+    expect(await walkTrees(ROOTS, wide.io)).toEqual(one);
+    expect(wide.maxInFlight).toBe(WALK_CONCURRENCY);
+    expect(one).toHaveLength(Object.keys(docs).length);
+  });
+  it('starts nothing new after a failure, and lets what was in flight settle', async () => {
+    const roots = Array.from({ length: 10 }, (_, i) => `chat/c${i}`);
+    const tree = fakeTree(Object.fromEntries(roots.map((r) => [r, {}])));
+    let settled = 0;
+    const failing: TreeIo = {
+      ...tree.io,
+      children: async (path) => {
+        if (path === 'chat/c0') throw new Error('DEADLINE_EXCEEDED');
+        const out = await tree.io.children(path);
+        settled += 1;
+        return out;
+      },
+    };
+    await expect(walkTrees(roots, failing, { walkConcurrency: 3 })).rejects.toThrow(
+      'DEADLINE_EXCEEDED',
+    );
+    expect(tree.expanded).toEqual(['chat/c1', 'chat/c2']);
+    expect(settled).toBe(2);
+  });
+  it('visits a root that sits under another root once', async () => {
+    const tree = fakeTree(TREE);
+    const got = await walkTrees(['chat/a', 'chat/a/mensagem/m2'], tree.io);
+    expect(got.map((d) => d.path).sort()).toEqual(
+      Object.keys(TREE).filter((p) => p.startsWith('chat/a')),
+    );
+    expect(tree.expanded.filter((p) => p === 'chat/a/mensagem/m2')).toHaveLength(1);
+  });
   it('lets an I/O failure propagate instead of returning a partial tree', async () => {
     const tree = fakeTree(TREE);
     const failing: TreeIo = {
@@ -115,34 +161,22 @@ describe('pooled chat-tree walker (findings #33/#34)', () => {
   });
 });
 
-describe('known-aware descendant check (finding #34)', () => {
-  it('never fetches a known path but still walks through it', async () => {
-    const tree = fakeTree(TREE);
-    const known = new Set(Object.keys(TREE));
-    expect(await unknownDescendantPaths(['chat/a', 'chat/empty'], known, tree.io)).toEqual([]);
-    const fetched = tree.reads.flat();
-    expect(fetched.filter((p) => known.has(p))).toEqual([]);
-    expect(tree.expanded).toContain('chat/a/mensagem/m2');
-  });
-  it('reports new docs sorted: under a missing parent, and a near-miss id of a known one', async () => {
-    const tree = fakeTree({
-      ...TREE,
-      'chat/b/legacy/gone/deep/new': {},
-      'chat/a/mensagem/m10': {},
-      'chat/a/mensagem/m2/reacoes/r1/z/y': {},
-    });
-    const known = new Set(Object.keys(TREE));
-    expect(await unknownDescendantPaths(ROOTS, known, tree.io)).toEqual([
-      'chat/a/mensagem/m10',
-      'chat/a/mensagem/m2/reacoes/r1/z/y',
-      'chat/b/legacy/gone/deep/new',
+describe('new documents (key walks of the groups)', () => {
+  it('reports unknown ones under the given chats only, sorted, at any depth', async () => {
+    const pages = async function* () {
+      yield ['chat/b/mensagem/new', 'chat/a/mensagem/known', 'chat/a/x/y/mensagem/deep'];
+      yield ['chat/other/mensagem/new', 'webchat/a/mensagem/new', 'mensagem/new'];
+      // Near miss of the root chat/a.
+      yield ['chat/ab/mensagem/new', 'chat/a/mensagem/known2', 'chat/b/resumo/new'];
+    };
+    expect(
+      await unknownMemberPaths(pages(), ['chat/a', 'chat/b'], new Set(['chat/a/mensagem/known'])),
+    ).toEqual([
+      'chat/a/mensagem/known2',
+      'chat/a/x/y/mensagem/deep',
+      'chat/b/mensagem/new',
+      'chat/b/resumo/new',
     ]);
-    // The missing parents themselves were checked and are not reported.
-    expect(tree.reads.flat()).toContain('chat/b/legacy/gone');
-  });
-  it('never reports a root, known or not', async () => {
-    const tree = fakeTree(TREE);
-    expect(await unknownDescendantPaths(['chat/a'], new Set(), tree.io)).not.toContain('chat/a');
   });
 });
 

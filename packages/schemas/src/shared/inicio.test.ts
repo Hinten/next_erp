@@ -172,8 +172,16 @@ describe('sales and channels', () => {
     expect(vendasInicioResultado(0, 0, 1, 2).ticketMedio).toBe(0);
     expect(vendasInicioResultado(100, 3, 1, 2).ticketMedio).toBe(33.33);
   });
-  it('includes all six eligible active tipos and excludes inactive or non-dispatch channels', () => {
-    const eligible = ['mercadoLivre', 'lojaIntegrada', 'magalu', 'shopee', 'amazon', 'balcao'];
+  it('includes eligible active tipos and excludes inactive or non-dispatch channels', () => {
+    const eligible = [
+      'mercadoLivre',
+      'lojaIntegrada',
+      'magalu',
+      'shopee',
+      'amazon',
+      'tiktok',
+      'balcao',
+    ];
     for (const [name, tipo] of Object.entries(INTEGRACAO_TIPO)) {
       expect(canalInicioElegivel({ tipo, ativo: true })).toBe(eligible.includes(name));
       expect(canalInicioElegivel({ tipo, ativo: false })).toBe(false);

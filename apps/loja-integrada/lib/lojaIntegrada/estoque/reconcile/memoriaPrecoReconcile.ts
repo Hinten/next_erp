@@ -31,6 +31,13 @@
  * DROPPED: it has no `mantidos` row, so its row is not kept and its count restarts (the schema's
  * contract taken literally).
  *
+ * ⚠️ `n` counts consecutive runs AT THE SAME TABELAS (PR 13-f4). A conta re-pointed since its
+ * previous price end is handed an EMPTY memory and no `mantidos` — the contract applied to a
+ * memory read as empty, as an unreadable one is (`filaPrecoReconcile.ts`, step 3): its rows count
+ * sends enqueued at the old tabelas, which the send run drops once the conta is re-pointed
+ * (`tabela-mudou`), so counting them could hold a key no send ever reached (two re-points inside
+ * one slot tail). The price: a store that keeps refusing is held at most two sends later.
+ *
  * ## After one batch ({@link memoriaAposLotePrecoLi})
  *
  * An enqueued id's row becomes {@link linhaEnfileiradaPrecoLi} of its CURRENT row: `n + 1` on the
@@ -45,9 +52,12 @@
  * not existed; a drain night or a `dry-run` night restarts the counts of its candidates (no send
  * that night, so the runs are not consecutive). ⚠️ A drained run is not only a night's: a same-day
  * RE-RUN meets the nightly's own sends still ahead on `slot-preco` — the depósito re-run the release
- * enqueues at once, a depósito-arm run, an "Atualizar preços" run once its route lands — and
- * drains. The nightly DID send, and the candidates it sent are candidates again (the store has not
- * changed yet), but the re-run holds none pending, so it drops their rows: the next nightly counts
+ * enqueues at once, a depósito-arm run, a tabela-arm or `retabela` run, an "Atualizar preços" run
+ * for every conta but its own — and drains (a conta re-pointed since its previous end is not
+ * drained, PR 13-f4: `filaPrecoReconcile.ts`, step 4, and its memory reads as empty, above). The
+ * nightly DID
+ * send, and the candidates it sent are candidates again (the store has not changed yet), but the
+ * re-run holds none pending, so it drops their rows: the next nightly counts
  * `n: 1` again, consecutive with the one that sent, and a key is never held while such re-runs
  * recur. The schema's contract read literally; keeping a drained run's candidates' rows unchanged,
  * as the held rows are, would amend that contract's text, not its shape.

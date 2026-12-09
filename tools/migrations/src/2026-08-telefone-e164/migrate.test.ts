@@ -3,8 +3,8 @@ import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { TIPO_CLIENTE } from '@delfrance/schemas';
 import { describe, expect, it } from 'vitest';
 
-import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
-import { CONCORRENCIA, run, TARGETS, type TelefoneTarget } from './migrate';
+import { BatchWriter, ChangeSink, ESCRITAS_PADRAO, type MigrationContext } from '../runner';
+import { run, TARGETS, type TelefoneTarget } from './migrate';
 import { CAMPOS_DE_CONTEXTO, planTelefoneParaAlvo, readNested, SKIP_REASON } from './transform';
 
 /**
@@ -163,7 +163,10 @@ interface Linha {
   reason?: string;
 }
 
-function contexto(mundo: MundoFake, apply: boolean, targets: string[]) {
+/** `--escritas` for the pool tests: below the page size, so the bound binds. */
+const LARGURA = 16;
+
+function contexto(mundo: MundoFake, apply: boolean, targets: string[], escritas?: number) {
   const linhas: Linha[] = [];
   const stream = { write: (s: string) => linhas.push(JSON.parse(s) as Linha) };
   const writer = new BatchWriter(mundo.db, apply);
@@ -173,7 +176,13 @@ function contexto(mundo: MundoFake, apply: boolean, targets: string[]) {
     reportOnly: false,
     sink: new ChangeSink(stream as unknown as WriteStream),
     writer,
-    args: { projectId: 'demo-erp', apply, reportOnly: false, targets },
+    args: {
+      projectId: 'demo-erp',
+      apply,
+      reportOnly: false,
+      targets,
+      ...(escritas === undefined ? {} : { escritas }),
+    },
   };
   return { ctx, linhas, writer };
 }
@@ -193,7 +202,14 @@ describe('projection (finding 21)', () => {
   });
 
   it('the projected document gives the SAME verdict as the full one, for every target', () => {
-    const telefones = ['+1 415 555 2671', '14155552671', '11999998888', '5511999998888', null];
+    const telefones = [
+      '+1 415 555 2671',
+      '14155552671',
+      '4722345678',
+      '11999998888',
+      '5511999998888',
+      null,
+    ];
     const contextos: Dados[] = [
       {},
       { tipo: TIPO_CLIENTE.estrangeiro },
@@ -220,15 +236,17 @@ describe('projection (finding 21)', () => {
   });
 
   it('near-miss: a clientes projection WITHOUT tipo would change a verdict', () => {
-    // Proves the equivalence test above can fail: the field set matters.
-    const cheio = { telefone: '14155552671', tipo: TIPO_CLIENTE.estrangeiro };
+    // Proves the equivalence test above can fail: the field set matters. A
+    // foreign number whose bare digits are ALSO a plausible BR number (`47` is
+    // a real DDD), so the BR path changes it instead of refusing it.
+    const cheio = { telefone: '4722345678', tipo: TIPO_CLIENTE.estrangeiro };
     const semTipo = projetar(cheio, ['telefone', 'telefoneGerenciado']);
     expect(planTelefoneParaAlvo('clientes', cheio, cheio.telefone)).toMatchObject({
       action: 'skip',
     });
     expect(planTelefoneParaAlvo('clientes', semTipo, semTipo.telefone)).toMatchObject({
       action: 'change',
-      to: '5514155552671',
+      to: '554722345678',
     });
   });
 });
@@ -352,19 +370,32 @@ describe('run — writes (finding 19)', () => {
     expect(mundo.docs.get('clientes/c')?.dados).toEqual({ telefone: '11988887777' });
   });
 
-  it(`keeps at most CONCORRENCIA (${CONCORRENCIA}) writes in flight — and does overlap them`, async () => {
+  it(`keeps at most --escritas (${LARGURA}) writes in flight — and does overlap them`, async () => {
     const mundo = new MundoFake();
     for (let i = 0; i < 40; i += 1) {
       mundo.seed(`enderecos/e${String(i).padStart(2, '0')}`, { telefone: '11999998888' });
+    }
+    const { ctx, linhas } = contexto(mundo, true, ['endereco'], LARGURA);
+
+    await run(ctx);
+
+    expect(mundo.pico).toBe(LARGURA);
+    expect(linhas.map((l) => l.path)).toEqual(
+      [...mundo.docs.keys()].sort((a, b) => (a < b ? -1 : 1)),
+    );
+  });
+
+  it(`without --escritas the width is ESCRITAS_PADRAO (${ESCRITAS_PADRAO}), no longer 16`, async () => {
+    const mundo = new MundoFake();
+    for (let i = 0; i < 120; i += 1) {
+      mundo.seed(`enderecos/e${String(i).padStart(3, '0')}`, { telefone: '11999998888' });
     }
     const { ctx, linhas } = contexto(mundo, true, ['endereco']);
 
     await run(ctx);
 
-    expect(mundo.pico).toBe(CONCORRENCIA);
-    expect(linhas.map((l) => l.path)).toEqual(
-      [...mundo.docs.keys()].sort((a, b) => (a < b ? -1 : 1)),
-    );
+    expect(mundo.pico).toBe(ESCRITAS_PADRAO);
+    expect(linhas).toHaveLength(120);
   });
 
   it('a non-precondition fault propagates AFTER the page settles, and is never logged as a change', async () => {
@@ -374,21 +405,21 @@ describe('run — writes (finding 19)', () => {
     }
     const falha = new Error('UNAVAILABLE');
     mundo.comportamento.set('enderecos/e05', falha);
-    const { ctx, linhas, writer } = contexto(mundo, true, ['endereco']);
+    const { ctx, linhas, writer } = contexto(mundo, true, ['endereco'], LARGURA);
 
     await expect(run(ctx)).rejects.toBe(falha);
 
     // e05 fails at once while the first 16 are on the wire: no NEW write starts,
     // every started one settles and is logged, in document order.
     const iniciados = Array.from(
-      { length: CONCORRENCIA },
+      { length: LARGURA },
       (_, i) => `enderecos/e${String(i).padStart(2, '0')}`,
     );
     expect(mundo.updates.map((u) => u.path)).toEqual(iniciados);
     expect(linhas.map((l) => [l.kind, l.path])).toEqual(
       iniciados.filter((p) => p !== 'enderecos/e05').map((p) => ['change', p]),
     );
-    expect(writer.committed).toBe(CONCORRENCIA - 1);
+    expect(writer.committed).toBe(LARGURA - 1);
   });
 });
 

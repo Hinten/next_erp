@@ -5,6 +5,7 @@ import {
   issuesDeEmissaoDasLinhas,
   nveCarriesValue,
   operacaoIdFromImpostoRef,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { nowMillis } from '@delfrance/core/datetime';
 import type {
@@ -111,11 +112,11 @@ export function buildCategoriaImpostoTransactionWrites(
         const rows = (formValue as ImpostoCategoria[] | null) ?? [];
         const next = impostoCategoriaSchema.parse(
           current === null
-            ? { impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}` }
+            ? { impostoCategoriaOperacaoOuterRef: refDaOperacaoDoImposto(operacaoId) }
             : {
                 ...current,
                 id: operacaoId,
-                impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}`,
+                impostoCategoriaOperacaoOuterRef: refDaOperacaoDoImposto(operacaoId),
               },
         );
         const found = rows.some(
@@ -138,7 +139,7 @@ export function buildCategoriaImpostoTransactionWrites(
         data: impostoCategoriaSchema.parse({
           ...imp,
           id: operacaoId,
-          impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}`,
+          impostoCategoriaOperacaoOuterRef: refDaOperacaoDoImposto(operacaoId),
           dataCadastro: imp.dataCadastro ?? nowMillis(),
         }) as Record<string, unknown>,
       });

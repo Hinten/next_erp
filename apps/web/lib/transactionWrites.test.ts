@@ -54,12 +54,12 @@ describe('transactionWrites document bindings', () => {
   it('reloads only the product tax operation identified by the document path after rows reorder', () => {
     const sale = impostoProdutoSchema.parse({
       id: 'venda',
-      impostoOpercaoOuterRef: 'operacao/venda',
+      impostoOpercaoOuterRef: 'documents/operacao/venda',
       cfop: 'local sale',
     });
     const returnRow = impostoProdutoSchema.parse({
       id: 'devolucao',
-      impostoOpercaoOuterRef: 'operacao/devolucao',
+      impostoOpercaoOuterRef: 'documents/operacao/devolucao',
       cfop: 'unsaved return',
     });
     const writes = buildProdutoTransactionWrites(
@@ -81,19 +81,19 @@ describe('transactionWrites document bindings', () => {
     expect(deleted[1]).toMatchObject({
       id: null,
       cfop: null,
-      impostoOpercaoOuterRef: 'operacao/venda',
+      impostoOpercaoOuterRef: 'documents/operacao/venda',
     });
   });
 
   it('reloads only the corresponding category tax row', () => {
     const sale = impostoCategoriaSchema.parse({
       id: 'venda',
-      impostoCategoriaOperacaoOuterRef: 'operacao/venda',
+      impostoCategoriaOperacaoOuterRef: 'documents/operacao/venda',
       cfop: 'local sale',
     });
     const other = impostoCategoriaSchema.parse({
       id: 'outra',
-      impostoCategoriaOperacaoOuterRef: 'operacao/outra',
+      impostoCategoriaOperacaoOuterRef: 'documents/operacao/outra',
       cfop: 'unsaved',
     });
     const writes = buildCategoriaImpostoTransactionWrites(
@@ -117,7 +117,7 @@ describe('transactionWrites document bindings', () => {
   it('provides guards for both configured and cleared category tax rows', () => {
     const row = impostoCategoriaSchema.parse({
       id: 'venda',
-      impostoCategoriaOperacaoOuterRef: 'operacao/venda',
+      impostoCategoriaOperacaoOuterRef: 'documents/operacao/venda',
     });
     const write = buildCategoriaImpostoTransactionWrites(
       db,

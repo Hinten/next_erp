@@ -7,6 +7,7 @@ import { buildQuery, orderByField } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
 import {
   INTEGRACAO_TIPO_LABELS,
+  INTEGRACAO_TIPO,
   type Integracao,
   type IntegracaoTipo,
   marketplaceCapsOrNull,
@@ -26,16 +27,12 @@ export default function CanaisListPage() {
 
   return (
     <Stack>
-      <PageHeader
-        title="Canais de venda"
-        description="Integrações configuradas (Mercado Livre, Shopee, Amazon, Magalu, Loja Integrada, Facebook, WhatsApp, balcão)"
-      />
+      <PageHeader title="Canais de venda" description="Integrações configuradas" />
 
-      <Alert color="blue" title="OAuth + sincronização">
-        Cada canal tem seu próprio backend (<Code mx={4}>apps/&lt;canal&gt;</Code>) com as rotas de
-        OAuth, o receptor de webhooks e os Cloud Functions da sincronização contínua. Esta tela é a
-        visão consolidada das integrações já cadastradas no Firestore. O que cada canal suporta está
-        declarado em <Code>MARKETPLACE_TIPO_CAPS</Code>; {fraseDosCanaisImplementados()}
+      <Alert color="blue" title="Sincronização dos canais">
+        Os canais com integração por API usam backends próprios (
+        <Code mx={4}>apps/&lt;canal&gt;</Code>). As capacidades dessas APIs estão em{' '}
+        <Code>MARKETPLACE_TIPO_CAPS</Code>. {fraseDosCanaisImplementados()}
       </Alert>
 
       {error && <Alert color="red">{error.message}</Alert>}
@@ -89,7 +86,11 @@ function IntegracaoCard({ id, integracao }: { id: string; integracao: Integracao
           </Badge>
         )}
         <Group gap="xs">
-          <StatusCanalBadge caps={caps} />
+          {integracao.tipo === INTEGRACAO_TIPO.tiktok ? (
+            <Badge variant="light">Importação CSV</Badge>
+          ) : (
+            <StatusCanalBadge caps={caps} />
+          )}
         </Group>
         <Text size="xs" c="dimmed">
           ID: {id}

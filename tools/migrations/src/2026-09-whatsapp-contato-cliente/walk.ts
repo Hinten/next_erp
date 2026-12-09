@@ -13,21 +13,31 @@ import { WhatsappMigrationError, type Raw, type SourceDocument } from './transfo
  * Enterprise `recursiveDelete`'s kindless all-descendants query full-scans the
  * whole database (PR #2234); the walk stays per-document `listCollections` +
  * per-collection `listDocuments`, pooled instead of awaited one by one.
+ *
+ * That walk is SLOW and parallelism does not fix it: Firestore tops out near
+ * 28 `listCollections`/s whatever the width (probe of 2026-12-08, README). It
+ * therefore never runs in the freeze, only under the opt-in census flags.
  */
+
+/**
+ * The subcollections the legacy app nests under `chat`, walked by key as
+ * collection groups. Each needs its `__name__` index (`key-walks.json`).
+ */
+export const CHAT_GROUPS = ['mensagem', 'resumo'] as const;
+
+/** Is this document's own collection one of {@link CHAT_GROUPS}? */
+export const isChatGroupMember = (path: string): boolean =>
+  (CHAT_GROUPS as readonly string[]).includes(path.split('/').at(-2) ?? '');
 
 /** `db.getAll` refs per call. */
 export const READ_CHUNK = 300;
 /** getAll calls in flight. */
-export const READ_CONCURRENCY = 8;
-/** listCollections/listDocuments expansions in flight. */
-export const WALK_CONCURRENCY = 32;
+export const READ_CONCURRENCY = 16;
 /**
- * Writes/deletes in flight. Modest on purpose: the target is a freshly imported
- * database whose key ranges have not split yet (runner.ts, Firestore's 500/50/5
- * ramp guidance) — 16 at ≈30 ms is ≈500 ops/s.
+ * listCollections/listDocuments expansions in flight. Measured 2026-12-08: 32 →
+ * 12/s, 64 → 20/s, 256 → 25/s, 512 → 21/s with DEADLINE_EXCEEDED.
  */
-export const WRITE_CONCURRENCY = 16;
-
+export const WALK_CONCURRENCY = 256;
 /** The only `integracao` field the transform reads (`existing.get(…)?.tipo`). */
 export const INTEGRACAO_CAMPOS = ['tipo'] as const;
 
@@ -95,7 +105,8 @@ export interface WalkOptions {
 }
 
 /**
- * Breadth-first over `roots` and every descendant. Returns each node that was
+ * Breadth-first over `roots` and every descendant, each path visited once (a
+ * root may sit under another root). Returns each node that was
  * read AND exists, with its data, in traversal order (callers sort). Same set
  * as the old serial `walkDocument` (get, then recurse into every subcollection
  * of every listed doc, existing or not); only the scheduling changed.
@@ -106,7 +117,8 @@ export async function walkTrees(
   options: WalkOptions = {},
 ): Promise<SourceDocument[]> {
   const out: SourceDocument[] = [];
-  let level: string[] = [...roots];
+  const visited = new Set(roots);
+  let level: string[] = [...visited];
   while (level.length) {
     const toRead = options.shouldRead ? level.filter(options.shouldRead) : level;
     const read = await readChunked(toRead, (chunk) => io.read(chunk), {
@@ -123,33 +135,33 @@ export async function walkTrees(
     const next: string[] = [];
     // A loop, never `next.push(...list)`: one call argument per element
     // overflows the stack past ~10^5 (a chat with that many messages).
-    for (const list of childLists) for (const child of list) next.push(child);
+    for (const list of childLists)
+      for (const child of list) {
+        if (visited.has(child)) continue;
+        visited.add(child);
+        next.push(child);
+      }
     level = next;
   }
   return out;
 }
 
 /**
- * Existing documents under `roots` whose path is NOT in `known`, sorted.
- *
- * Equivalent to the old "walk every root, fetch every descendant, refuse any
- * path not in known" — a known path is either present or already checked by the
- * preflight's source/write pass, so it is expanded but never fetched, which
- * drops one get per message (finding #34). Missing parents are never in `known`
- * (the inventory records existing docs only), so they are still read — and
- * found absent — and still walked through. Sorted so the refusal names the same
- * first path whatever order the pool finished in.
+ * Paths under one of the `chats` roots that are NOT in `known`, sorted. Fed by
+ * key-only walks of {@link CHAT_GROUPS}, which also hold documents under other
+ * parents: those are ignored.
  */
-export async function unknownDescendantPaths(
-  roots: readonly string[],
+export async function unknownMemberPaths(
+  pages: AsyncIterable<readonly string[]>,
+  chats: readonly string[],
   known: ReadonlySet<string>,
-  io: TreeIo,
-  options: Omit<WalkOptions, 'shouldRead'> = {},
 ): Promise<string[]> {
-  const rootSet = new Set(roots);
-  const found = await walkTrees(roots, io, {
-    ...options,
-    shouldRead: (path) => !rootSet.has(path) && !known.has(path),
-  });
-  return found.map((d) => d.path).sort();
+  const roots = new Set(chats);
+  const out: string[] = [];
+  for await (const page of pages)
+    for (const path of page) {
+      const root = path.split('/').slice(0, 2).join('/');
+      if (roots.has(root) && !known.has(path)) out.push(path);
+    }
+  return out.sort();
 }

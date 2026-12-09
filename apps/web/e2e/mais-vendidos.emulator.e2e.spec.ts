@@ -80,7 +80,7 @@ test.describe.serial('Best-selling products — complete quantities and persiste
       write('produtos', parentId, {
         nome: prefix + '-Shirt',
         sku: 'SHIRT',
-        fotos: [{ arquivoOuterRef: 'arquivos/' + photoId }],
+        fotos: [{ arquivoOuterRef: 'documents/arquivos/' + photoId }],
         paiId: null,
         ehKit: false,
       }),

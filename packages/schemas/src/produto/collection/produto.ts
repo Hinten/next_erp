@@ -25,6 +25,12 @@ export const precoSchema = z.strictObject({
 export type Preco = z.infer<typeof precoSchema>;
 
 /**
+ * The longest `produto.nome`. ⚠️ `nomeParaALojaLi` recognises a cut store name by this length, so a
+ * change needs a decision about the names already cut.
+ */
+export const MAX_NOME_PRODUTO = 100;
+
+/**
  * Produto schema. Parity with `packages/produtos/lib/src/models.dart`
  * for the fields this app reads/writes today. `componentesKit`, `anexos`,
  * `fotos` and `videos` are typed against their own schemas.
@@ -39,7 +45,7 @@ export type Preco = z.infer<typeof precoSchema>;
  * `packages/data/src/zodParse.ts`.
  */
 export const produtoSchema = z.object({
-  nome: z.string().min(1).max(100),
+  nome: z.string().min(1).max(MAX_NOME_PRODUTO),
   sku: z.string().max(255).nullable().default(null),
   codPai: z.string().max(255).nullable().default(null),
   paiId: z.string().nullable().default(null),

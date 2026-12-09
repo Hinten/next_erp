@@ -36,8 +36,8 @@
  *  - **The custo.** The ERP custo is never sent (the send run echoes the store's own), so a
  *    custo-only write moves no target.
  *  - **A new counting link** (an anchor-only write): an "only link" import must not become an
- *    unreviewed mass price change. The nightly price phase, "Atualizar preços" or a publish take
- *    those rows (later PRs of step 13).
+ *    unreviewed mass price change. The nightly price phase, the operator's two routes or a publish
+ *    take those rows.
  *  - **A create or a delete**: a created produto has no link yet, and a deleted one has nothing to
  *    price.
  *  - Any other field.

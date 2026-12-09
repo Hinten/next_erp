@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 // Importing the barrel is what wires the pt-BR locale (module side effect) —
 // this test locks that wiring against accidental removal and against a Zod
-// upgrade renaming/removing the `pt` locale.
+// upgrade changing which locale represents Brazilian Portuguese.
 import { clienteSchema } from './index';
 
 describe('Zod pt-BR locale (configured by the schemas barrel)', () => {
@@ -11,7 +11,7 @@ describe('Zod pt-BR locale (configured by the schemas barrel)', () => {
     const result = z.string().min(1).safeParse('');
     expect(result.success).toBe(false);
     if (!result.success) {
-      expect(result.error.issues[0]?.message).toMatch(/^Muito pequeno/);
+      expect(result.error.issues[0]?.message).toMatch(/^Pequeno demais/);
     }
   });
 
@@ -22,7 +22,7 @@ describe('Zod pt-BR locale (configured by the schemas barrel)', () => {
     expect(result.success).toBe(false);
     if (!result.success) {
       const messages = result.error.issues.map((i) => i.message);
-      expect(messages.some((m) => m.startsWith('Tipo inválido'))).toBe(true);
+      expect(messages.some((m) => m.startsWith('Entrada inválida'))).toBe(true);
       // No issue fell back to a Zod English default.
       expect(messages.some((m) => /^(Invalid|Too small|Too big|Required)/.test(m))).toBe(false);
     }

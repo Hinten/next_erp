@@ -117,13 +117,14 @@ export function situacaoValidadeTokenLi(dias: number): SituacaoValidadeTokenLi {
  * The `code` of every error envelope (`{ error, code, issues? }`) the routes of
  * `apps/loja-integrada` answer with: the conta routes (`…/conta/[id]…`), among
  * them the catalogue reads (`GET …/conta/[id]/{categorias,marcas,grades}` and
- * `GET …/conta/[id]/grades/[gradeId]`, step 10), and the pedidos routes
+ * `GET …/conta/[id]/grades/[gradeId]`, step 10), the pedidos routes
  * (`PUT …/pedidos/[pedidoId]/rota-etiqueta`, the label routing, and
- * `GET …/pedidos/[pedidoId]/pagamento`, the paid re-check), and the product
- * import routes (`…/conta/[id]/importacoes…`, step 9), and the stock routes
+ * `GET …/pedidos/[pedidoId]/pagamento`, the paid re-check), the product import
+ * routes (`…/conta/[id]/importacoes…`, step 9), the stock routes
  * (`POST …/enviar-estoque` and `POST …/conta/[id]/estoque/reconciliar`, step
- * 12). The web keys its
- * copy and its decisions on `code`, never on the status alone: a 422 can mean
+ * 12) and the price routes (`POST …/enviar-precos` and
+ * `POST …/conta/[id]/preco/atualizar`, step 13). The web keys its copy and its
+ * decisions on `code`, never on the status alone: a 422 can mean
  * "refused by Loja Integrada" or "malformed, never sent", and a 503 can mean
  * "retry" or "switched off until the cutover" — each needs its own advice.
  */
@@ -240,21 +241,41 @@ export const CODIGO_ERRO_LI = {
   estoqueDesligado: 'LI_ESTOQUE_DESLIGADO',
   /**
    * 503 — the backend's Cloud Tasks valve (`LOJA_INTEGRADA_TASKS_DISABLED=1`) is closed: the stock
-   * routes enqueue nothing. A deployment decision; retrying does not help.
+   * routes and the price routes enqueue nothing. A deployment decision; retrying does not help.
    */
   tarefasDesligadas: 'LI_TAREFAS_DESLIGADAS',
   /**
    * 409 — a stock reconcile run holds its lease; the envelope's `execucaoId` names it. Nothing was
-   * enqueued: the running chain covers every conta.
+   * enqueued: the running chain covers every conta. "Atualizar preços" (step 13) answers it too: its
+   * request needs a run of its own. The running one may be this conta's own earlier request.
    */
   reconcileEmAndamento: 'LI_RECONCILE_EM_ANDAMENTO',
-  /** 409 — the conta names no depósito, so no stock can be sent or reconciled for it. */
+  /**
+   * 409 — the conta names no depósito, so no stock can be sent or reconciled for it — and an
+   * "Atualizar preços" run, which holds only contas with one, would leave it out.
+   */
   contaSemDeposito: 'LI_CONTA_SEM_DEPOSITO',
   /**
-   * 400 — the manual stock push would enqueue more children than one request may (the envelope's
-   * `limite` and `encontrados`). Refused whole, never truncated; nothing was enqueued.
+   * 400 — the manual stock or price push would enqueue more children than one request may (the
+   * envelope's `limite` and `encontrados`). Refused whole, never truncated; nothing was enqueued.
    */
   selecaoExcedeLimite: 'LI_SELECAO_EXCEDE_LIMITE',
+  /**
+   * 503 — the price valve (`LOJA_INTEGRADA_MODO_PRECO`) is `off` on this backend: both price routes
+   * (step 13) enqueue nothing. The state of every environment until the cutover; retrying does not
+   * help.
+   */
+  precoDesligado: 'LI_PRECO_DESLIGADO',
+  /**
+   * 409 — the conta names no NORMAL price tabela, so no price can be derived for it. Nothing was
+   * enqueued.
+   */
+  contaSemTabelaNormal: 'LI_CONTA_SEM_TABELA_NORMAL',
+  /**
+   * 409 — bulk price sends are still queued (the price slot is in the future): "Atualizar preços"
+   * enqueued nothing. It clears by itself when they have left.
+   */
+  precoDrenando: 'LI_PRECO_DRENANDO',
 } as const;
 export type CodigoErroLi = (typeof CODIGO_ERRO_LI)[keyof typeof CODIGO_ERRO_LI];
 
@@ -376,9 +397,13 @@ export type RespostaRemocaoCredencialLi = z.infer<typeof respostaRemocaoCredenci
  *   only, so the web attaches to it instead of starting another;
  * - `execucaoId` — the RUNNING stock reconcile, on `LI_RECONCILE_EM_ANDAMENTO`
  *   only (step 12);
- * - `limite` and `encontrados` — the manual stock push's cap and the children
- *   it found before it stopped looking (a LOWER bound), on
- *   `LI_SELECAO_EXCEDE_LIMITE` only (step 12).
+ * - `limite` and `encontrados` — the manual stock or price push's cap and the
+ *   children it found before it stopped looking (a LOWER bound), on
+ *   `LI_SELECAO_EXCEDE_LIMITE` only (step 12);
+ * - `recusas` — why a listing cannot be sent, one entry per problem, on the 422 of
+ *   `publicar` (step 11);
+ * - `fichaEm` — when that click's card was saved, on every error that saved it
+ *   (step 11).
  *
  * `code` is a plain string rather than {@link CODIGO_ERRO_LI}'s union: a code a
  * newer backend adds must still parse in an older browser.
@@ -395,5 +420,10 @@ export const erroContaLojaIntegradaSchema = z.object({
   execucaoId: z.string().nullable().optional(),
   limite: z.number().int().nullable().optional(),
   encontrados: z.number().int().nullable().optional(),
+  recusas: z
+    .array(z.object({ codigo: z.string(), produtoId: z.string().nullable(), mensagem: z.string() }))
+    .nullable()
+    .optional(),
+  fichaEm: z.number().nullable().optional(),
 });
 export type ErroContaLojaIntegrada = z.infer<typeof erroContaLojaIntegradaSchema>;

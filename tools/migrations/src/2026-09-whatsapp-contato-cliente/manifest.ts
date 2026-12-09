@@ -7,6 +7,7 @@ import {
   type SourceFingerprint,
   type WhatsappMigrationPlan,
 } from './transform';
+import { REGRA, type AppliedRule, type Regra } from './regras';
 
 /**
  * The manifest as JSON Lines (finding #36): one header, then one record per
@@ -32,6 +33,7 @@ type Line =
   | { kind: 'delete'; path: string }
   | ({ kind: 'conflict' } & MigrationConflict)
   | ({ kind: 'pending' } & MigrationConflict)
+  | ({ kind: 'rule' } & AppliedRule)
   | { kind: 'path'; from: string; to: string };
 
 /** Every manifest line, header first. `fingerprint` is the plan's streamed hash. */
@@ -54,10 +56,12 @@ export function* manifestLines(
   for (const path of plan.deletes) yield line({ kind: 'delete', path });
   for (const c of plan.conflicts) yield line({ kind: 'conflict', path: c.path, reason: c.reason });
   for (const c of plan.pending) yield line({ kind: 'pending', path: c.path, reason: c.reason });
+  for (const { rule, path, detail } of plan.rules) yield line({ kind: 'rule', rule, path, detail });
   for (const [from, to] of Object.entries(plan.paths)) yield line({ kind: 'path', from, to });
 }
 
 const isString = (v: unknown): v is string => typeof v === 'string';
+const isRegra = (v: unknown): v is Regra => (Object.values(REGRA) as unknown[]).includes(v);
 const isRaw = (v: unknown): v is Raw => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** Rebuilds the plan line by line; `finish()` refuses a manifest with no header. */
@@ -68,6 +72,7 @@ export class ManifestReader {
   private readonly deletes: string[] = [];
   private readonly conflicts: MigrationConflict[] = [];
   private readonly pending: MigrationConflict[] = [];
+  private readonly rules: AppliedRule[] = [];
   private readonly paths: Record<string, string> = {};
   private lineNumber = 0;
 
@@ -131,6 +136,14 @@ export class ManifestReader {
           reason: record.reason as string,
         });
         return;
+      case 'rule':
+        if (!isRegra(record.rule) || !isString(record.path) || !isString(record.detail)) bad();
+        this.rules.push({
+          rule: record.rule as Regra,
+          path: record.path as string,
+          detail: record.detail as string,
+        });
+        return;
       case 'path':
         if (
           !isString(record.from) ||
@@ -158,6 +171,7 @@ export class ManifestReader {
         conflicts: this.conflicts,
         pending: this.pending,
         paths: this.paths,
+        rules: this.rules,
       },
     };
   }

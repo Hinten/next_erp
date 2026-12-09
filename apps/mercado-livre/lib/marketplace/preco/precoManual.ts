@@ -189,11 +189,10 @@ export interface EnviarPrecoManualArgs {
   integracaoId: string;
   produtoIds: readonly string[];
   /**
-   * Allow the send to LOWER a listing's price (gate 4). The produtos table
-   * defaults this ON — hand-picking produtos IS the explicit intent, and it is
-   * what the legacy per-produto action did unconditionally
-   * (`produtoTableView.dart:607`, `baixarPreco: true`). The account-wide job
-   * keeps the opposite default, where one tick moves every listing at once.
+   * Allow the send to LOWER a listing's price (gate 4). The produtos table's
+   * dialog starts it OFF, like the account-wide job: one tick there governs every
+   * channel of the run. The produto's Mercado Livre tab, which has no dialog,
+   * sends it ON — naming the produto IS the explicit intent.
    */
   baixarPreco?: boolean;
   /**

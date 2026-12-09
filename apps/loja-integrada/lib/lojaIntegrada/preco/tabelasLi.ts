@@ -20,10 +20,25 @@
  * the same pricing, spelled two ways. The send run itself hands the conta's RAW pair to
  * `precoAlvoLi`, so that function's own "promo equals normal" signal is never lost.
  *
+ * ## The run's folded pair ({@link tabelasDobradasLi}, {@link mesmasTabelasPrecoLi})
+ *
+ * {@link tabelasDobradasLi} folds a conta's pair ONCE — the run's take, the release's tabela check,
+ * the conta trigger's tabela arm: the normal tabela, and the promotional one `null` when the conta
+ * names none OR names its normal one again. {@link mesmasTabelasPrecoLi} compares two pairs ALREADY
+ * folded and folds nothing itself, so every caller hands it folded pairs — the stored
+ * `execucaoPreco.tabelas` and `ultimoReconcilePreco.tabelas` are written folded (the take, then the
+ * end's `tabelas: estado.conta.tabelas`, `fimPrecoReconcile.ts`). Equal: `{ N, null }` ≡ `{ N, N }`
+ * (through the fold). Distinct: another normal tabela; `{ N, P }` against `{ N, null }`; `{ N, P }`
+ * against `{ N, Q }`; no normal tabela.
+ *
  * Here, not in `@delfrance/schemas`: the send run, the trigger and the nightly all live in this
  * app. Pure and total: no clock, no network, no Firestore, no environment; own keys only.
  */
-import { idDocumentoEstoqueLiSchema, toOuterRefOrNull } from '@delfrance/schemas';
+import {
+  type TabelasPrecoLi,
+  idDocumentoEstoqueLiSchema,
+  toOuterRefOrNull,
+} from '@delfrance/schemas';
 
 /** The collection a conta's tabela refs name. */
 export const COLECAO_TABELA_PRECO_LI = 'listaDePrecos';
@@ -72,6 +87,17 @@ export function tabelasDaContaLi(conta: {
     normal: idDaTabelaLi(proprio(conta, 'tabelaNormalOuterRef')),
     promocional: idDaTabelaLi(proprio(conta, 'tabelaPromocionalOuterRef')),
   };
+}
+
+/** The tabelas a run prices with (module header). Pure. */
+export function tabelasDobradasLi(t: TabelasDaContaLi): TabelasPrecoLi | null {
+  if (t.normal === null) return null;
+  return { normal: t.normal, promocional: t.promocional === t.normal ? null : t.promocional };
+}
+
+/** Two folded pairs are the same pricing: the same normal and the same promotional tabela. */
+export function mesmasTabelasPrecoLi(a: TabelasPrecoLi, b: TabelasPrecoLi): boolean {
+  return a.normal === b.normal && a.promocional === b.promocional;
 }
 
 /** The promotional tabela with "names the normal one again" folded to `null`. */

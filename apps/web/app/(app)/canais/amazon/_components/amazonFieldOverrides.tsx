@@ -4,7 +4,6 @@ import type { FieldConfig } from '@delfrance/ui';
 import {
   integracaoExcludedFields,
   integracaoFieldsCompartilhados,
-  integracaoFieldsIntermediador,
 } from '../../_components/integracaoFieldOverrides';
 
 /**
@@ -14,12 +13,6 @@ import {
  *   for order import, tabelas de preço for price sync, depósito for stock push)
  *   plus `cor`/`nome`/`ativo`/`padrao` come from `integracaoFieldsCompartilhados`.
  *   `generoCanal: 'f'` makes the hints read "da Amazon" / "à Amazon".
- * - The NF-e intermediador pair (`cpf_cnpj`, `idCadIntTran`) comes from
- *   `integracaoFieldsIntermediador`: `buildInfIntermed` throws without both
- *   whenever the operação flags `indIntermed = '1'`, and the migrated conta
- *   carries them. This is the first channel form that shows them, so both
- *   screens also pass `validarIntermediador` as their `ObjectView` `validate`:
- *   the schema alone accepts a `cpf_cnpj` that is not a CNPJ.
  *
  * ## Why `selling_partner_id` is visible but not editable
  *
@@ -34,7 +27,6 @@ import {
  */
 export const amazonFields: Record<string, FieldConfig> = {
   ...integracaoFieldsCompartilhados({ canal: 'Amazon', generoCanal: 'f' }),
-  ...integracaoFieldsIntermediador(),
   selling_partner_id: {
     label: 'Selling Partner ID',
     editable: false,
@@ -46,8 +38,6 @@ export const amazonFields: Record<string, FieldConfig> = {
  * Fields hidden from the Amazon form: the system stamps and every OTHER
  * channel's flat account field (#289 — left visible each renders as a raw
  * number/text input on a form that has no business writing it). This channel's
- * own `selling_partner_id` stays (read-only, above), and `{ intermediador: true }`
- * keeps the intermediador pair; `modalidadeFreteImportacao` stays hidden until
- * the freight milestone surfaces it.
+ * own `selling_partner_id` stays visible and read-only.
  */
-export const amazonExcludedFields = integracaoExcludedFields('amazon', [], { intermediador: true });
+export const amazonExcludedFields = integracaoExcludedFields('amazon');

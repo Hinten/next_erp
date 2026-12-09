@@ -136,7 +136,7 @@ const K_COMUM: Json = {
   larguraCm: 20,
   profundidadeCm: 30,
   precos: { 'tab-normal': { valor: 99.9 } },
-  fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+  fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
 };
 
 /**

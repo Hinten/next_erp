@@ -180,10 +180,10 @@ Under D11 these split into three kinds:
 5. **Invoice status response keys** (`invoiceStatus` vs `orderInvoicingStatus` vs `invoices[]`) (C2). CAPTURABLE.
 6. **The bulk response shape, the zip layout and the resubmit response** (C3). CAPTURABLE from the legacy reprint. The resubmit behaviour itself is live-proven **[operator]**.
 7. **The `ORDER_CHANGE` envelope as the Pipe forwards it** (C4). CAPTURABLE from a temporary queue or Amazon's sample.
-8. **Listing relationships and the report headers** (C5). CAPTURABLE.
+8. **Listing relationships and the report headers** (C5). CAPTURABLE. *(2026-12-03, D18: no listings report is read before the cutover, so C5 is not needed; relationships come from each live read.)*
 9. **External Fulfillment Returns for BR** (C6): settles `reclamacoes`. CAPTURABLE. GATE for the `implementado` flip.
 10. **Whether `merge` with `lead_time_to_ship_max_days` updates the lead time, and how quickly a patch is visible.** WRITE-ONLY (canary).
-11. **`purchasable_offer` in the BR product-type schema** (`value_with_tax`, min/max allowed). WRITE-ONLY. A `VALIDATION_PREVIEW` dry-run in the window settles it first.
+11. **`purchasable_offer` in the BR product-type schema** (`value_with_tax`, min/max allowed). WRITE-ONLY. A `VALIDATION_PREVIEW` dry-run in the window settles it first. *(2026-12-03, D18: steps 10–11 depend on it too; they are built mock-only before the cutover, so the window's dry run or their own canary settles it.)*
 12. **What bulk answers when the invoice is not yet `ACCEPTED`**, and the full BR `rejectedOrders` code set. WRITE-ONLY. The code never schedules before `ACCEPTED`.
 13. **The actual usage plan** (`x-amzn-RateLimit-Limit`) for this seller and app pair. Observed at the window. Pacing assumes the defaults.
 
@@ -225,7 +225,7 @@ A gap investigation then read every changelog entry and every docs page for Easy
 | # | Decision | Consequence in the plan |
 |---|---|---|
 | D1 | **Scope:** Amazon blocks the cutover, order side only. There is no dual run. | The PRE slice is §4.25. |
-| D2 | **PRE-cutover:** order import, NF-e upload, Easy Ship/DBA pickup + ZPL label, stock sync, LWA conta setup, read-only listing import/link (order items map to produtos; listings created in Seller Central after the cutover stay linkable), and price sync (D9). | Steps 1–9b, 12–15, 20–22. |
+| D2 | **PRE-cutover:** order import, NF-e upload, Easy Ship/DBA pickup + ZPL label, stock sync, LWA conta setup, listing link — a single-SKU link and "Vincular" from an unbound order line (order items map to produtos through those links; listings created in Seller Central after the cutover stay linkable), and price sync (D9). *(Amended 2026-12-03, D18: no bulk listing import before the cutover; whether one is ever built is revisited after W11's rehearsal counts.)* | Steps 1–9b, 12–15, 20–22. |
 | D3 | **POST-cutover:** publishing/editing (product-type schemas), product/listing notifications, returns/claims, everything else. | Steps 10, 11, 17, P1–P3. |
 | D4 | **Order transport:** `ORDER_CHANGE` → SQS → **EventBridge Pipe → API destination (API_KEY Connection)** → receiver. A reconciliation poll exists only as a backstop. The legacy integration polled orders; that is replaced. | Steps 3–4; W2, W5. |
 | D5 | **Receiver:** on `defineNotificationPipeline`. It acks fast and enqueues; it compares the header secret in constant time (unset ⇒ 503, mismatch ⇒ 401); it requires `ApplicationId` to be ours. The task always re-fetches `getOrder` and never maps the payload. | Step 3. |
@@ -241,7 +241,7 @@ A gap investigation then read every changelog entry and every docs page for Easy
 | D15 | **Execution:** every step gets a Phase-3 step plan that Lucas approves before code is written; stacked draft PRs. | §4.25. |
 | D16 | **All AWS-side code lives in this repository, in TypeScript, in a dedicated folder** (Lucas, 2026-10-14: nothing may again exist only in the AWS console, as the old forwarder did). The relay is an **AWS CDK v2 app in TypeScript** at `infra/amazon-relay/`: a workspace package that is typechecked, linted and tested (`aws-cdk-lib/assertions`) like any other. No account id, ARN, URL or secret value is in the code; they arrive as deploy-time context or from Secrets Manager. Agents never deploy it; the owner runs `cdk deploy` in the window (W2). | Step 3; W2. |
 | D17 | **Order items vs sale state.** Amazon zeroes item values and quantities on a cancelled order **[operator]** (undocumented), and Lucas suspects a cancelled, refunded or returned order may also lose its items. Orders v2026 has no refund or return status, so reversal is read from the order data: `CANCELLED`, a line `cancellation` block, a refused/undeliverable/returning/returned/lost/damaged package, or a zeroed `SHIPPED` order. **Reversed ⇒ keep every stored line, quantity and value** (0 never overwrites a stored positive value, no line is deleted); only the estado, status, cancellation info and freight state change, and the reservation is released with the stored lines. **Approved but not yet shipped, with no reversal signal ⇒ the items must match Amazon exactly** (never ship more or fewer): any difference is a blocking divergence (`estado: error` + aviso), never applied silently. **Before approval ⇒ mirror Amazon.** The refund/return part of the reversal detection is an **interim inference**; P4 replaces it with explicit signals after the cutover. | Steps 5–7; §3; P4. |
-| D18 | **⏸ Listings discussion gate.** The legacy listing flows have several known problems that Lucas will describe in person. Before the Phase-3 plan of **any listing step** is written, Lucas walks through those problems and we agree on the best way forward. That covers the pre-cutover link (steps 9 + 9b) and every listing part after the cutover (steps 10, 11, P1, the P3 import mode), plus the link-doc census W11. Everything this plan says about listings is a starting point, not a decision, until that discussion has happened. | Steps 9, 9b, 10, 11, P1, P3; W11; §7. |
+| D18 | **⏸ Listings discussion gate.** The legacy listing flows have several known problems that Lucas will describe in person. Before the Phase-3 plan of **any listing step** is written, Lucas walks through those problems and we agree on the best way forward. That covers the pre-cutover link (steps 9 + 9b) and every listing part after the cutover (steps 10, 11, P1, the P3 import mode), plus the link-doc census W11. Everything this plan says about listings is a starting point, not a decision, until that discussion has happened. *(Held 2026-12-03: every recommended default was taken, with D2 amended; the outcomes are in steps 9–11, §4.23–§4.26 and W11.)* | Steps 9, 9b, 10, 11, P1, P3; W11; §7. |
 
 **Orchestrator calls (vetoable, one line each):**
 - **Stock:** a batch of at most 30 SKUs goes as `patchListingsItem` merges per SKU, 31 or more as one `JSON_LISTINGS_FEED` with a submission record (step 12a) (Lucas, 2026-11-10; was 1,500). A busy 5-minute delta tick (31–3,000 moved SKUs) sends its own delta feed; the daily reconcile's drift (forced, it is the "send all"; under `*`, the window's first push) goes as block feeds of at most 15,000 messages each.
@@ -249,8 +249,8 @@ A gap investigation then read every changelog entry and every docs page for Easy
 - **NF-e upload:** only for `aprovada`, never for an EPEC-only authorization (`'p'`).
 - **NF-e `detPag` for CreditCard/Pix:** carry the BR-only `acquirerId` (CNPJ), `cardBrand` and `authorizationCode`. Amazon added those fields for SEFAZ-compliant invoices.
 - **Reservations:** PENDING orders reserve ERP stock and CANCELLED releases it. A first-seen CANCELLED order is skipped. A first-seen SHIPPED order is imported.
-- **Link docs:** new `prodAmazon` docs get a deterministic id from `(contaId, sku)`; readers always query by fields.
-- **Listing import before the cutover is link-only:** no produto creation, and no import of photos, prices or stock.
+- **Link docs:** new `prodAmazon` docs get a deterministic id, the sha256 hex of `<contaId>|<sku>` (the separator lies outside the conta id grammar; 2026-12-03, D18); readers always query by fields.
+- **Listing linking before the cutover** creates no produto and imports no photos, prices or stock.
 - **Logger, valves, canary lists and the capture sanitizer:** copy LI step 2b's **design**. LI is built in a parallel session; extracting a shared module is a follow-up once both have merged.
 - **`faixaDePrecoAmazon` v1:** `base` = the conta's normal list; `minimo` = the promotional list when > 0, else `base`; `maximo` = `base`.
 
@@ -274,7 +274,7 @@ A gap investigation then read every changelog entry and every docs page for Easy
 - **`produtos/{id}` denorms** written by legacy Amazon code: `marketplace[]`, `marketplaceIds[]` (bare ASINs), `integracoesComProduto[]` (bare contaId) and `statusProdutosMarketplace{'<contaId>_<ASIN>': {enviarEstoque, …}}`.
   - They are read tolerantly. `integracoesComProduto` is maintained by the step-9b trigger. *(Amended 2026-11-19: the step-12 and step-13 backends never read it; the web row providers (21-estoque, 21-preço) ride it after 9b.)*
   - `enviarEstoque === false` is honoured by step 12.
-- **`grupoDeVariacoes/{id}.linksVariacoesAmazon[]`** stays untyped JSON (`z.array(z.json())`) until POST step 11, because publishing is POST.
+- **`grupoDeVariacoes/{id}.linksVariacoesAmazon[]`** stays untyped JSON (`z.array(z.json())`) until POST step 11, because publishing is POST. *(Amended 2026-12-03, D18: variation values are per produto and a family-level registration only pre-fills them, so this field is not read; it stays passthrough. Step 11 defines its own conta-scoped map.)*
 - **Orders:** `pedidos/{digest}` + `pedidos/{digest}/pagamentos/{digest}` + `clientes/{id}/enderecos/{id}`.
   - Items are an embedded map keyed by produto id (or `'NONE'` when unmatched).
   - Item identity is `mktplaceId = OrderItemId`, with **no `ensureUniqueId`**. ⇒ Step 5 matches migrated items by `OrderItemId`.
@@ -608,7 +608,7 @@ Every step gets a Phase-3 step plan that Lucas approves before code is written (
   - **Cliente and endereço:** the IBGE code is NOT resolved or stored at import (the NF-e path resolves it for every channel). The document comes from the `BUYER` tax registration, decided by its digits (11 ⇒ CPF, 14 ⇒ CNPJ, check digits verified), never by its type label; never from the recipient, the phone or the e-mail. The address prefers `extendedFields`, and `addressLine2` is never used as the number or appended to the complement. The `MARKETPLACE` registration check is root-aware (an 8-digit root or 14 digits; absent is never a mismatch) and a mismatch raises a per-conta aviso. A real PENDING read (2026-11-03) carries it as 14 bare digits, so the full-equality arm is the one in use.
   - **`pedido.marketplace`** also carries `invoiceStatus`, `fulfilledBy` and `programs`, verbatim (step 15 decides on the live `getOrder`'s `invoiceStatus`, never this copy). `cancelReason` is never stored (free text a buyer may type).
   - **AFN and unknown logistics:** on CREATE, an order fulfilled by Amazon, or one whose `fulfilledBy` is absent or unknown, is created at estado `error` (no stock effect). On UPDATE a logistics signal never flips a stored estado that has a stock effect: `error` only from a pre-approval estado, otherwise the estado is kept. An Amazon-fulfilled order files a pedido incidente; an unknown `fulfilledBy` raises an aviso. This replaces "AFN: flagged, no stock effect, aviso". Tests pin the lifecycle of a PENDING order created without `fulfilledBy`, the provisional default capture C1 validates (PR 5-f): it is created at `error`, so nothing is reserved while it waits for payment; the first read with an approved status is the approval moment for the lines even when it still lacks `fulfilledBy` (the lines are mirrored there and locked after it); an approved `MERCHANT` read moves it to `pago`, creates the pagamento and resolves the aviso, and while every read lacks `fulfilledBy` it stays at `error` with the aviso open. Settled 2026-11-03: a real PENDING read carries `fulfilledBy: MERCHANT`, so it is created through the status table (`aguardandoConfirmacaoDePagamento`, reserving) and the create arm stays; the default above is only the defensive path for a read without the field.
-  - **Items → produto through the conta's link docs only** (the conta's `prodAmazon` docs by exact `sku`; a read that reaches its limit, or two owners, is ambiguous and binds nothing). No SKU match and no ASIN match until the listings discussion (D18) decides it: an unlinked line stays unbound with an incidente and no stock effect, and is bound when Amazon re-sends the order after a link doc exists.
+  - **Items → produto through the conta's link docs only** (the conta's `prodAmazon` docs by exact `sku`; a read that reaches its limit, or two owners, is ambiguous and binds nothing). No SKU match and no ASIN match (decided 2026-12-03, D18): an unlinked line stays unbound with an incidente and no stock effect. It is bound by the next import of the order whose D17 row rewrites the lines, once a link doc exists — when Amazon re-sends the order, or when a person clicks "Vincular" (step 9), which links the SKU and re-imports that order once unless an operator has edited it.
   - **Money:** the per-line price is `orderItems[].product.price.unitPrice`; the order discount goes to `descontoTotal` (the line discount stays 0); the freight money is SHIPPING minus its discount, `null` when absent (never 0); the pedido total is derived by the shared `derivePedidoFreteTotals`. This replaces "Money from `proceeds.breakdowns`" for the line price (the breakdowns still give the discount and the freight). Two proceeds shapes are never guessed into a split (PR 5-f), because the payment cross-check proves only the total and cannot see either: a DISCOUNT whose shipping part is not stated, on a line that also charges SHIPPING (no `SHIPPING` detail, and no documented non-shipping details adding up to the whole discount: the whole discount goes to the goods and the freight stays gross, so under FOB the note's total is understated with every total agreeing), and a TAX breakdown that is not exactly 0, counted on the lines and on the order level only when no line counts, since that level aggregates the lines (Amazon shows the tax apart, so its other amounts may be tax-exclusive while the line price is read as tax-inclusive). A read Amazon approved that carries either files a pedido incidente asking a person to check the NF-e's values before emission, plus one countable log line per read; the money itself is unchanged and the incidente does not block emission. Capture C1 (CP4) settles whether either shape occurs in BR.
   - **D17, as built:**
     - "or a pedido already invoiced" is NOT read: the pedido does not record an accepted NF-e, the `SHIPPED` and package signals cover a shipped order, and an invoiced, unshipped order that arrives zeroed without a cancellation signal takes the blocking arm, the conservative one;
@@ -678,36 +678,36 @@ Amazon cancels orders whose payment fails. `ORDER_CHANGE` (`OrderStatusChange` t
 
 - **Amendment (2026-10-27, step 5):** step 8 stays dropped. Its one race is closed by a bounded retry: a first-seen order already CANCELLED (or otherwise reversed) is skipped with zero writes, a decision no precondition can guard, so while its change is younger than 15 minutes the import throws a retryable error (every retry re-fetches the order and re-reads the pedido), and the skip happens only once no importer can still hold an older read. Fifteen minutes is above the longest function timeout that runs the import (the reprocess sweep's 540 s; the queue's 120 s) plus a margin, pinned offline against the deployed options.
 
-### Step 9 + 9b: Listing link (read-only) + the anchor trigger — PRE
+### Step 9 + 9b: Listing link + the anchor trigger — PRE
 
-> **⏸ Discussion first (D18).** Before this step's Phase-3 plan, Lucas walks through the known problems of the legacy listing flows and we decide how to handle them. The bullets below are the starting point for that conversation, not a decision.
->
-> *(Amended 2026-11-30: 9b went ahead alone, ahead of D18, with defaults that are safe without the listings discussion; step 9's link job and W11 still wait.)*
+> *(Decided 2026-12-03, D18: link only, one SKU at a time; no bulk job before the cutover (D2 amended). 9b went ahead on 2026-11-30.)*
 
-- **Gate:** `importarAnuncio: 'sim'`. **Trigger:** HTTP + a Cloud Task job; 9b is a Firestore trigger. **Docs:** D:report-type-values-inventory; M:listingsItems_2021-08-01.json; M:reports_2021-06-30.json.
-- **Link job** (`importacoesAmazon/{jobId}`, the ML mass-import job shape: a durable checkpoint, a self-re-enqueuing chain, capped failure detail):
-  1. `createReport GET_MERCHANT_LISTINGS_ALL_DATA` → `getReport` → `getReportDocument`, parsed **by header name**.
-  2. For each SKU not yet linked on the conta: `getListingsItem(includedData = summaries, relationships)`.
-  3. Suggest a produto by SKU, then by EAN/GTIN.
-  4. **The operator confirms** in the web screen.
-  5. Write the `prodAmazon` link doc (`produtoAmazonLinkSchema`; new docs get a deterministic id from `(contaId, sku)`). Parent relationships are recorded.
-- **Scale (~20,000 SKUs, D8):** the report is the only full enumeration (`searchListingsItems` stops at 1,000 results). Detail reads (`getListingsItem`, 5 rps) are made only for SKUs not already linked, and the migrated corpus already links most of the catalogue. A full first pass would be ≈ 20,000 reads ≈ 67 min, so the job is resumable and paced, and interleaves with order intake.
-- **Single-SKU link:** the operator types a SKU (a listing created in Seller Central after the cutover) → `getListingsItem` → confirm → link.
+- **Gate:** `importarAnuncio: 'sim'`. **Trigger:** two HTTP routes on `apps/amazon`; 9b is a Firestore trigger. **Docs:** M:listingsItems_2021-08-01.json.
+- **Single-SKU link** (the conta screen): the operator types a seller SKU; the web suggests the produtos whose own `sku` equals it exactly (`produtos (sku)`), and the operator confirms one. The route:
+  1. reads the conta uncached, then runs the order import's own lookup (both conta-ref forms, limit 10, a link under a gone produto ignored): a live link on the same sellable unit answers "already linked"; a link on another unit refuses, and so do links on two produtos;
+  2. resolves the picked produto's sellable unit (the shared kit guard and family hop; a kit's sole member stands for its kit) and refuses a unit with variations (a ≤ 2-key children seek) before any Amazon call;
+  3. reads the SKU live with `searchListingsItems` (the SKU in the query), a miss confirmed by one `getListingsItem` when the SKU has a path; a SKU a search cannot carry is read with `getListingsItem` alone, and a SKU neither call can carry is refused before any read;
+  4. runs the stock listing gate on that read (not listed, a variation parent, a non-`DEFAULT` channel are refused); a `PACKAGE_HIERARCHY` container linked to a non-kit unit needs a second, confirmed request;
+  5. `create()`s the link under the unit, id = the sha256 hex of `<contaId>|<sku>`, storing the live BR ASIN (ALREADY_EXISTS answers "already linked");
+  6. enqueues one per-SKU stock patch task (step 12's manual task) for a link it created.
+- **"Vincular" on an unbound order line** (the incidente and the pedido screen): the same steps for the line's stored SKU, then ONE re-import of that order through the reads queue (a failed enqueue is persisted for the sweep). The line is bound only if that import's D17 row rewrites the lines; a pedido an operator has edited keeps its lines (D17 row 1), so it is linked but not re-imported. Other orders with the same SKU need their own click.
+- **Unlink** (the produto's Amazon link list): a client delete of the link doc (rules unchanged), refused while another link's parent pointer names it; it never calls Amazon; 9b keeps the anchor.
+- **One link per sellable child SKU**, on its child produto; no parent-listing link and no parent pointer on new links.
 - **9b `onProdutoAmazonLinkChanged`:** maintains `produtos.integracoesComProduto` from link docs, like the existing ML and Shopee link triggers. *(Amended 2026-11-30, built: a link counts when its conta ref reads as a conta and its `sku` is a non-empty string, no status field read; a root stands for its family, so a child's link also lists its conta on the root, and a root keeps it while any family member holds a counting link (≤ 50 children read, "keep" past that); the add is tier 0 (`arrayUnion`), the remove tier 1 inside the shared core's guarded write; decided from the payload before any read, so the step-12/13 write-backs cost nothing.)*
-- **Firestore:** `prodAmazon` (collection-group index `(contaAmazonOuterRef ASC, sku ASC)`), `importacoesAmazon` + `(integracaoId, status)`; both rulesets regenerated for the job collection.
-- **Rule 7:** link writes are operator-driven `create()` on a deterministic id (ALREADY_EXISTS ⇒ already linked); job cancellation versus finalisation is a classified transaction (ML precedent).
-- **Verification:** report parsing by header (capture C5), family grouping, a near-miss on the link key (same SKU, other conta).
-- **Does NOT:** create produtos, import photos, prices or stock (P3), or publish (step 11).
+- **Firestore:** no new collection, index or ruleset: `prodAmazon (contaAmazonOuterRef, sku)` (step 5) and `produtos (sku)` exist.
+- **Rule 7:** lookup then `create()` on the deterministic id, no transaction; two produtos linked at once end `vinculo-ambiguo` with the aviso (tier 3).
+- **Verification:** the id preimage and its near-misses (same SKU, other conta); refusals before any Amazon call; a frozen pedido is not re-imported.
+- **Does NOT:** run a bulk import (no report, no job collection), fall back to SKU or ASIN matching, create produtos, import photos, prices or stock (P3), or publish (step 11).
 
 ### Step 10: Product Type Definitions — POST
 
-> **⏸ Discussion first (D18)**, as for step 9.
+> *(2026-12-03, D18: built before the cutover, mock only (D11), behind an OFF valve with a dry run and a canary, off the cutover path; go-live stays POST (D3). Its own Phase-3 plan.)*
 
 Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed before the cutover: stock and price patches use `productType: PRODUCT`. *(Amended in step 13: stock patches do; a price patch and a price feed message carry the listing's LIVE `summaries[].productType` (`PRODUCT` only when the read has none, a malformed one refused), so neither needs this cache.)*
 
 ### Step 11: Publish / edit / pause + `linksVariacoesAmazon` typing — POST
 
-> **⏸ Discussion first (D18)**, as for step 9. Publishing is where most of the legacy listing problems sit.
+> *(2026-12-03, D18: built before the cutover, mock only (D11), behind an OFF valve with a dry run and a canary, off the cutover path; go-live stays POST (D3). Its own Phase-3 plan. The legacy `linksVariacoesAmazon` is not read and stays passthrough; the title's typing half is superseded by step 11's own conta-scoped map.)*
 
 `putListingsItem` with `VALIDATION_PREVIEW` first; families; pause through `purchasable_offer.end_at`.
 
@@ -747,10 +747,10 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **The manual send** is `POST /api/marketplace/amazon/enviar-estoque` (`PERM.integracao.write`, App Hosting): 1–50 produtos, a variation child hopped to its anchor, more than 30 distinct SKUs refused whole (400, nothing enqueued), then one named patch task per SKU; it never calls Amazon, never computes a quantity and never reads the stock valve (the task decides). Its web provider (21-estoque) waits for 9b.
   - **"Send all"** is the daily reconcile forced from Cloud Scheduler: diff-based, so no force-all feed and no button. This replaces "an operator 'send all' (HTTP → job)".
   - **Quantity:** the shared estoque core with `{ incluirEstoqueProprioDoKit: false, pularKitVirtual: false, estoqueMax: +∞ }`, computed at dispatch (tasks carry identities only); no ledger, no `limiar`, no sweep tiers: every send compares the ERP quantity with Amazon's live one.
-  - **The daily reconcile** (`reconcileAmazonStock`, 03:44 America/Sao_Paulo) walks every link doc of the conta by key (`prodAmazon (contaAmazonOuterRef, __name__)`, 300 a page on the jobs queue) and reads Amazon live with `searchListingsItems`, 20 SKUs per call ≥ 220 ms apart, a miss confirmed by one `getListingsItem`; no `GET_MERCHANT_LISTINGS_ALL_DATA` and no `createReport` (C5 stays step 9's). This replaces the listings report and its stale-data exclusion.
+  - **The daily reconcile** (`reconcileAmazonStock`, 03:44 America/Sao_Paulo) walks every link doc of the conta by key (`prodAmazon (contaAmazonOuterRef, __name__)`, 300 a page on the jobs queue) and reads Amazon live with `searchListingsItems`, 20 SKUs per call ≥ 220 ms apart, a miss confirmed by one `getListingsItem`; no `GET_MERCHANT_LISTINGS_ALL_DATA` and no `createReport` (C5 is not needed: no listings report before the cutover, 2026-12-03, D18). This replaces the listings report and its stale-data exclusion.
   - **Every reconcile send is delayed 20 minutes (1,200 s) after the walk and recomputes at dispatch** (patches for a drift of ≤ 30, block feeds for 31 or more, a canary list's patches), so an Amazon order not yet imported does not re-raise its units.
   - **A misconfigured depósito must not zero the catalogue:** a reconcile run whose depósito answers 0 with no estoque row for ≥ 1,500 SKUs, or for more than half of the run's sendable SKUs, sends nothing and raises the conta's aviso (`estoque-deposito-sem-linhas`).
-  - **The link refusal list:** no write, a count, and a per-conta aviso for the classes a person must fix: two live produtos for one SKU, no live produto, an unreadable parent pointer, a child link doc carrying its parent's SKU or ASIN (the corpus shape §3 names), a unit with variations; also `enviarEstoque === false`, a SKU the patch path cannot carry (`/`, `\`, `..`, `.`: sent only inside a feed), and, from Amazon's live read, not listed, a variation parent, any non-`DEFAULT` fulfillment channel, an ASIN that contradicts the link's.
+  - **The link refusal list:** no write, a count, and a per-conta aviso for the classes a person must fix: two live produtos for one SKU, no live produto, an unreadable parent pointer, a child link doc carrying its parent's SKU or ASIN (the corpus shape §3 names); counted only, with no aviso: a unit with variations *(2026-12-03, D18: a family's parent link sells nothing and is kept; a new link refuses it at link time)*; also `enviarEstoque === false`, a SKU the patch path cannot carry (`/`, `\`, `..`, `.`: sent only inside a feed), and, from Amazon's live read, not listed, a variation parent, any non-`DEFAULT` fulfillment channel, an ASIN that contradicts the link's.
   - **Read-back:** one re-run of the same task 6 min after an `ACCEPTED` patch, never a chain; none for a reconcile patch or a feed (the processing report and the next reconcile are theirs); a live read equal to the ERP quantity within 15 min of our own patch of a different quantity, or of a stock feed's end, is not trusted (the 0–15 min backend lag), so the task patches anyway.
   - **Step 13's own "Bulk (≥ 1,500 SKUs, D8)" is left as written:** step 13's plan decides whether price follows the same 30-SKU switch. *(Decided in step 13 (Lucas, 2026-11-23): it does; see step 13's amendment.)*
 
@@ -876,7 +876,7 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 
 - `/canais/amazon` becomes a TableView (replacing `CanalCapsPanel`).
 - **The conta screen:** connect button (OAuth), status/aviso panel, intermediador fields (`cpf_cnpj`, `idCadIntTran`), freight tab.
-- **Link UI:** job + single SKU.
+- **Link UI (21-link):** a single-SKU link on the conta screen; "Vincular" on an unbound order line (the incidente and the pedido screen); an unlink in the produto's Amazon link list, refused while another link names it as parent. No job and no link editor in the produto form. *(Amended 2026-12-03, D18.)*
 - **Estoque and preço row providers** in `apps/web/lib/marketplace/{estoque,preco}/registry.ts`, gated off the caps row.
 - **The etiqueta provider** is built in step 15 (PR 15-e: `providers/amazon.ts`, its copy over the label route's codes and motivos, and the `amazonClient` dep).
 - `selling_partner_id` is shown read-only (server-owned).
@@ -889,10 +889,10 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 
 ### P1–P3: POST-cutover
 
-- **P1:** (⏸ D18 discussion first) listing and product notifications. EventBridge `LISTINGS_ITEM_STATUS_CHANGE`, `LISTINGS_ITEM_ISSUES_CHANGE` (payload 2023-12-13; 1.0 was removed) and `LISTINGS_ITEM_MFN_QUANTITY_CHANGE` (fires on our own patches too: filter the echo) → a rule → an API destination → the step-3 receiver.
+- **P1:** (2026-12-03, D18: not now; the daily reconcile already finds gone listings) listing and product notifications. EventBridge `LISTINGS_ITEM_STATUS_CHANGE`, `LISTINGS_ITEM_ISSUES_CHANGE` (payload 2023-12-13; 1.0 was removed) and `LISTINGS_ITEM_MFN_QUANTITY_CHANGE` (fires on our own patches too: filter the echo) → a rule → an API destination → the step-3 receiver.
 - **P2:** automated LWA secret rotation (`rotateApplicationClientSecret`, grantless, plus the "Application Client New Secret" SQS row in Developer Central).
 - **P3:**
-  - "create produto from listing" import mode;
+  - "create produto from listing" import mode — not needed (2026-12-03, D18: the catalogue is ERP-first);
   - Finances fees;
   - B2B price;
   - External Fulfillment evaluation (the documented alternative path for BR DBA);
@@ -927,9 +927,11 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 | Full stock push (≈ 20,000 SKUs: the reconcile under `*`, or forced) | its drift as block feeds of ≤ 15,000 messages (two at ≈ 20,000), each: document + upload + `createFeed` + status polls + report, sent one after the other through the lease (vs ≈ 67 min of patches) |
 | Price, per produto (manual) | ≈ 3 calls per SKU *(amended in step 13: one `getListingsItem`, at most one `patchListingsItem`, and one read-back `getListingsItem` 15 min after an `ACCEPTED` patch, with at most one re-send; at most 30 SKUs a push)* |
 | Price, bulk (manual) | 1 listings report + 1 feed *(amended in step 13: the conta's price run instead: ⌈SKUs / 20⌉ `searchListingsItems` (≈ 1,000, ≥ 220 ms apart) + one `getListingsItem` per search miss, then the drift as at most 30 price tasks or as block feeds of at most 9,000 messages each, one after the other through the price lease, each read back by its processing report)* |
-| Listing link job, first pass | 1 report + one `getListingsItem` per unlinked SKU (≤ 20,000 ≈ 67 min, resumable) |
+| Listing link (single SKU or "Vincular") | one `searchListingsItems` per link, plus one `getListingsItem` on a miss (when the SKU has a path) or for a SKU a search cannot carry; one `getOrder` per "Vincular" re-import; no report *(2026-12-03, D18: no link job)* |
 
-**Queues** (starting points; the step plans confirm): a reads queue for intake and the link job; per-operation write queues, one per flow (stock, price, NF-e — `processAmazonNfeUpload`, step 14 — and agendamento — `processAmazonEasyShipSchedule`, step 15, with `minBackoff 60 s`), each with `maxConcurrentDispatches: 1` (Amazon's rate limits are per operation and Cloud Tasks' per queue, so one shared writes queue would let a stock run starve invoices); a feeds queue for the step-12a result polls; `minBackoff 10 s`, `maxBackoff 300 s`. `AmazonThrottleError` throws. Feeds stay below the limit of 5 `JSON_LISTINGS_FEED` per 5 minutes: at most one stock feed and one price feed in flight per conta. *(Amended in step 12: the stock queue is `processAmazonStockPatch` (concurrency 1, 2/s, 300 s); the jobs queue `processAmazonListingsJob` (concurrency 1, 1/s, 540 s, 1 GiB) carries the reconcile's walk pages and every feed send, result rung and recovery; consecutive stock submissions are ≥ 120 s apart, so stock alone stays at most half of the feed limit and step 13's price feeds must keep to the other half.)* *(Amended in step 13 (Lucas, 2026-11-23): price has no queue of its own: its per-SKU tasks, run pages and block batches ride the jobs queue `processAmazonListingsJob`, so the codebase keeps five queues; consecutive price submissions are ≥ 300 s apart.)*
+*Publishing (steps 10–11, built before the cutover behind an OFF valve, 2026-12-03, D18): their rows are added by their own plans.*
+
+**Queues** (starting points; the step plans confirm): a reads queue for intake (and the "Vincular" re-import); per-operation write queues, one per flow (stock, price, NF-e — `processAmazonNfeUpload`, step 14 — and agendamento — `processAmazonEasyShipSchedule`, step 15, with `minBackoff 60 s`), each with `maxConcurrentDispatches: 1` (Amazon's rate limits are per operation and Cloud Tasks' per queue, so one shared writes queue would let a stock run starve invoices); a feeds queue for the step-12a result polls; `minBackoff 10 s`, `maxBackoff 300 s`. `AmazonThrottleError` throws. Feeds stay below the limit of 5 `JSON_LISTINGS_FEED` per 5 minutes: at most one stock feed and one price feed in flight per conta. *(Amended in step 12: the stock queue is `processAmazonStockPatch` (concurrency 1, 2/s, 300 s); the jobs queue `processAmazonListingsJob` (concurrency 1, 1/s, 540 s, 1 GiB) carries the reconcile's walk pages and every feed send, result rung and recovery; consecutive stock submissions are ≥ 120 s apart, so stock alone stays at most half of the feed limit and step 13's price feeds must keep to the other half.)* *(Amended in step 13 (Lucas, 2026-11-23): price has no queue of its own: its per-SKU tasks, run pages and block batches ride the jobs queue `processAmazonListingsJob`, so the codebase keeps five queues; consecutive price submissions are ≥ 300 s apart.)*
 
 ### 4.24 Dropped steps, with the `'nao'` or decision that dropped them
 
@@ -942,7 +944,7 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 | Template step 4 missed-feed replay | no replay feed in SP-API | the cursor + SQS retention + DLQ |
 | Sweep tiering | settled in step 12 (D8) | deltas every 5 minutes + one daily reconcile at 03:44, no tiers and no monthly force-all: every send compares the ERP quantity with Amazon's live one |
 
-**Deferred by decision (POST, D3):** steps 10, 11, 17 (folded into P4) and P1–P4.
+**Deferred by decision (POST, D3):** step 17 (folded into P4) and P1–P4. Steps 10–11 are built before the cutover, mock only, behind an OFF valve, and go live after it *(2026-12-03, D18)*.
 
 ### 4.25 Execution order to reach cutover parity (stacked draft PRs; each step's Phase-3 plan approved first, D15)
 
@@ -953,7 +955,7 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
 5. **Steps 3 + 4** (receiver, pipeline, backstop, CI lane).
 6. **Step 20.**
 7. **Steps 5 + 6 + 7** (captures C1 first). *(Amended 2026-10-27: built and merged without the captures; the capture-dependent defaults are validated later, tracked on #1923; see step 5's amendment.)*
-8. **⏸ The listings discussion (D18)**, then **steps 9 + 9b + 21-link** (order items need links). *(Amended 2026-11-30: 9b built ahead of D18.)*
+8. **The listings discussion (D18, held 2026-12-03)**, then **steps 9 + 9b + 21-link** (order items need links). *(Amended 2026-11-30: 9b built ahead of D18.)*
 9. **Step 14 → step 15 + 21-etiqueta.** *(Amended: no capture gates a merge (the 2026-10-27 precedent), and this item runs before item 8 (Lucas, 2026-11-04).)*
 10. **Step 12a** (feed infrastructure), then **step 12 + 21-estoque.** *(Amended: runs before item 8 and does not depend on 9b (Lucas, 2026-11-10); 21-estoque rides `integracoesComProduto`, so it waits for 9b.)*
     *(Amended 2026-11-30, step 9b: the first per-produto push from `/produtos` against the window's data also waits for W11's missing-anchor census.)*
@@ -961,6 +963,8 @@ The template's `'feed-assincrono'` warning applies: the notification pipeline ha
     *(Amended 2026-11-30, step 9b: the first per-produto push from `/produtos` against the window's data also waits for W11's missing-anchor census.)*
 12. **Step 22** (capture C6).
 13. **The window** (§5).
+
+*Beside the path (2026-12-03, D18): the W11 census (`migrate:amazon-integracoes-com-produto`) and its rehearsal on the production copy; steps 10–11, mock only, behind an OFF valve.*
 
 ### 4.26 Amazon write inventory (every write → valve → dry-run → read-back)
 
@@ -975,6 +979,8 @@ None of these writes is exercised by this code before the window. Each one's fir
 | `submitInvoice` (Delivery by Amazon) | 14 | `AMAZON_MODO_NFE` | `getInvoiceStatus` | `getInvoiceStatus` |
 | `createScheduledPackageBulk` (schedule, and each label fetch) | 15 | `AMAZON_MODO_AGENDAMENTO` | the gates (status, invoice `ACCEPTED`) | `getOrder` PACKAGES (step 7) |
 | `createDestination` / `createSubscription` | W5 | manual, by a person | — | `getSubscription` |
+
+*(2026-12-03, D18: steps 10–11 add `putListingsItem` (creation only) and `patchListingsItem` (edits), each behind its own OFF valve with a `VALIDATION_PREVIEW` dry run; their plans add the rows.)*
 
 ---
 
@@ -1005,10 +1011,11 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
    - **Phase:** 3 step 4.
    - **Action:** set `AMAZON_CHAMADAS=on` and roll out. Connect the conta (OAuth, `version=beta`). Then `createDestination` (the SQS ARN; grantless, scope `sellingpartnerapi::notifications`) and `createSubscription ORDER_CHANGE` (payloadVersion 1.0) and `createSubscription FEED_PROCESSING_FINISHED` (step 12a), both to the same SQS destination.
    - **Verify:** `getSubscription` lists both subscriptions, and the next order change arrives as `origem: 'push'`.
+   - **Links (2026-12-03, D18):** the link routes answer the read switch's 503 until this item; the relinks W11 lists are made right after it.
    - **Why:** a subscription before the legacy is off would deliver orders into a system that must not yet act on them.
 6. **W6: switch off the old product-notification path.**
    - **Phase:** 4.
-   - **Action:** disable the old EventBridge rule and forwarder; delete or keep the old listing subscriptions per P1's plan.
+   - **Action:** disable the old EventBridge rule and forwarder; delete the old listing subscriptions *(2026-12-03, D18)*.
    - **Why:** after the legacy is off, those events fail against a dead endpoint.
 7. **W7: seed the backstop by look-back.**
    - **Phase:** 3.
@@ -1017,7 +1024,7 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
    - **Why:** it is idempotent by the deterministic ids.
 8. **W8: valves.**
    - **Phase:** 4.
-   - **Action:** per flow (estoque, preço, NF-e, agendamento): `dry-run` → canary → `on` → `*`. The first full stock push (≈ 20,000 SKUs) is the first daily reconcile under `*` (its drift as block feeds of ≤ 15,000 messages each, so two, unless the systemic zero guard stops the send), first as a dry-run (each feed document diffed against the reconcile walk's live read, never the listings report) and only then submitted, once the canary list is `*`.
+   - **Action:** per flow (estoque, preço, NF-e, agendamento): `dry-run` → canary → `on` → `*`. The first full stock push (≈ 20,000 SKUs) is the first daily reconcile under `*` (its drift as block feeds of ≤ 15,000 messages each, so two, unless the systemic zero guard stops the send), first as a dry-run (each feed document diffed against the reconcile walk's live read, never the listings report) and only then submitted, once the canary list is `*`. *(Amended 2026-12-08: the stock canary list becomes `*` only after W11's clean second dry run.)*
    - **Verify:** the run-start log line, then the dry-run diffs, then clean read-backs; for the first feed, its processing report (errors per SKU) and the post-feed catch-up count.
    - **Price** *(amended in step 13)*: only after 21-preço's `apps/web` is deployed (its conta button and per-produto dialog are the price routes' only client), each flag or valve change being a functions redeploy: (1) `dry-run` + `*` and a conta run: its page lines, its decision line (the mass-decrease stop included) and every batch's dry-run line; (2) the preview flag `AMAZON_PRECO_SO_VALIDACAO=1` with `on` and a canary LIST of 2–3 SKUs, never `*`: preview tasks only, nothing persisted, the first canary previewed with its live `productType` (previewing it with the `PRODUCT` fallback as well is a one-line code change and a functions redeploy: decide before the window whether to run it); (3) the flag removed, then real canary pushes, each checked by its 15-minute read-back line and the live offer; (4) `*` and the first full run with `baixarPreco: false`, so no decrease goes out unreviewed. Its batch 0 is the first price feed, the first test of a feed message's `productType`: once the status route shows it submitted (`feedEmCurso.estado` `enviado`), cancel the run, which stands every later batch down (batch 1 can otherwise take the lease as soon as batch 0's report frees it), then read batch 0's outcome where the refusals land: its result line, its record `feedsAmazon/{contaId}_{feedId}` (`resultado.invalidas`, `resultado.erros`), the members' `envioPrecoAmazon` (`recusado`) and the conta aviso `preco-recusado-pela-amazon`. The status route shows only each batch's end, and a DONE report is `concluido` however many of its messages were refused. A new run (diff-based) then sends the rest. *(Amended 2026-11-30, step 9b: its per-produto canaries wait for W11's missing-anchor census; the conta-level run does not ride the anchor.)*
    - **Why:** there must be no dual writer to Amazon.
@@ -1028,11 +1035,14 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
 10. **W10: intake smoke + first label.**
     - **Phase:** 4.
     - **Action:** one real order goes SQS → Pipe → receiver → task → pedido (ids, links, payment, `freteInicial`). Then the first DBA NF-e upload and label on a canary order.
-11. **W11: `integracoesComProduto` + link-doc census** (⏸ its repair rules follow the D18 listings discussion).
-    - **Phase:** 4.
-    - **Action:** a read-only census of `prodAmazon` (by field, since doc ids are mixed): missing anchors, duplicates, children carrying the parent's ASIN or SKU. It produces an operator repair list.
+11. **W11: `integracoesComProduto` + link-doc census** (repair rules decided 2026-12-03, D18: link repairs are made by hand with step 9's link and unlink).
+    - **Phase:** 3, after `functions:amazon` (W9) and the Mercado Livre reconcile, before W5.
+    - **Action:** dry run, `--apply` only if its gate says `BLOQUEIA`, dry run again (runbook `tools/migrations/amazon-integracoes-com-produto.README.md`). `--apply` adds the missing Amazon contas to the arrays and writes nothing else. The dry run also produces the operator repair list (duplicates, children carrying the parent's ASIN or SKU, broken parent pointers), worked by hand beside the path:
+      - `pnpm --filter @delfrance/migrations migrate:amazon-integracoes-com-produto --project <new>`
+      - `pnpm --filter @delfrance/migrations migrate:amazon-integracoes-com-produto --project <new> --apply`
+      - `pnpm --filter @delfrance/migrations migrate:amazon-integracoes-com-produto --project <new>`
+    - **Verify:** the second dry run's gate line says `PASSA`. W8's stock `*` waits for it, and so does the first per-produto Amazon push from `/produtos` (21-estoque, 21-preço; step 9b). No repair row gates either; two counts are settled first (the runbook's step 4).
     - **Why:** an import fires no triggers.
-    - *(2026-11-30, step 9b: the missing-anchor half of this census also gates the first per-produto Amazon push from `/produtos` (21-estoque, 21-preço); whether and how it repairs follows D18.)*
 12. **W12: `int_frete` adoption pass** (step-20 script).
     - **Phase:** 2, before the functions deploy.
     - **Order:** after the import; after `int_frete (tipo, contaAmazonContaFreteAmazonOuterRef, ativo, dataCadastro DESC)` is READY (W9's index phase); before `functions:amazon`, which waits for this item's clean second dry run.
@@ -1065,7 +1075,7 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
 - [ ] This plan approved by Lucas (PR review).
 - [ ] Tracker + step issues opened (D14, after approval).
 - [ ] L1 roles confirmed; L4 AWS access; L6 redirect-URI domain.
-- [ ] The listings discussion held (D18) before the step-9 plan.
+- [x] The listings discussion held (D18) before the step-9 plan (2026-12-03).
 
 ---
 
@@ -1074,7 +1084,7 @@ Each item below becomes an issue **only after Lucas says yes to opening it**. Th
 1. **`faixaDePrecoAmazon` v1:** `minimo` = the promotional list when > 0, else the normal price, and `maximo` = the normal price. Is that the range you want until the new price-range model exists? **Answered (Lucas, 2026-11-10): as proposed** (`our_price` = the normal list, `minimo` = the promotional list when > 0 else the normal price, `maximo` = the normal price; only this function changes when the price-range model arrives).
 2. **Reservations:** keep PENDING Amazon orders reserving ERP stock (the current behaviour), or reserve only from UNSHIPPED? **Answered (Lucas, 2026-11-10): PENDING reserves and CANCELLED releases, as step 5 ships** (no code change).
 3. **Pickup rescheduling:** is it acceptable that rescheduling a DBA pickup stays in Seller Central (there is no documented BR API for it)? **Answered: it stays in Seller Central, a default kept on 2026-10-22.**
-4. **Listings (D18):** the known problems of the legacy listing flows, and the best way to handle each one. To be discussed when we reach step 9, before any listing step plan is written.
+4. **Listings (D18):** the known problems of the legacy listing flows, and the best way to handle each one. To be discussed when we reach step 9, before any listing step plan is written. **Answered 2026-12-03:** every recommended default, with D2 amended (no bulk link job before the cutover); steps 10–11 are built now behind an OFF valve and go live after the cutover.
 5. **Refunds and returns (P4):** how the ERP should detect and handle them properly, beyond D17's interim inference. To be explored in depth after the cutover.
 
 ---

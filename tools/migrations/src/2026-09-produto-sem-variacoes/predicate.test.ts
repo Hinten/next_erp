@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   classificarProduto,
+  componentesDeMuitos,
   depositoIdDoRef,
+  linhasDoResumoDeMuitos,
   montarLinha,
+  PAPEIS_A_REVISAR,
+  PAPEIS_DO_KIT,
+  papelDoKit,
+  resumirComponentesDeMuitos,
   resumirEstoques,
   resumirLinha,
+  type DonoDeComposicao,
   type EstoqueBruto,
   type ProdutoBruto,
 } from './predicate';
@@ -335,4 +342,81 @@ describe('montarLinha', () => {
       nPedidosAbertosQueReservam: 1,
     };
   }
+});
+
+describe('papelDoKit — who owns a composition that names a family of many', () => {
+  const papel = (over: Partial<Parameters<typeof papelDoKit>[0]> = {}) =>
+    papelDoKit({ paiId: null, nFilhos: 0, ehKit: true, ehKitVirtual: false, ...over });
+
+  // The near-misses: 0, 1 and 2 children are three different verdicts.
+  it('separates a childless root, a family of one and a family of many', () => {
+    expect(papel({ nFilhos: 0 })).toBe('raiz-sem-filhos');
+    expect(papel({ nFilhos: 1 })).toBe('raiz-de-um');
+    expect(papel({ nFilhos: 2 })).toBe('raiz-de-muitos');
+  });
+
+  it('calls any produto with a paiId a filho, even one that has children', () => {
+    expect(papel({ paiId: 'pai' })).toBe('filho');
+    expect(papel({ paiId: 'pai', nFilhos: 2 })).toBe('filho');
+  });
+
+  it('is nao-kit, whatever the family, unless a kit flag is exactly true', () => {
+    expect(papel({ ehKit: false })).toBe('nao-kit');
+    expect(papel({ ehKit: false, paiId: 'pai' })).toBe('nao-kit');
+    expect(papel({ ehKit: undefined, ehKitVirtual: null, nFilhos: 2 })).toBe('nao-kit');
+  });
+
+  it('accepts ehKitVirtual alone, as the channels do', () => {
+    expect(papel({ ehKit: false, ehKitVirtual: true })).toBe('raiz-sem-filhos');
+  });
+
+  it('asks a human about every role except the template and the non-kit', () => {
+    expect(PAPEIS_DO_KIT.filter((p) => !PAPEIS_A_REVISAR.has(p))).toEqual([
+      'raiz-de-muitos',
+      'nao-kit',
+    ]);
+  });
+});
+
+describe('componentesDeMuitos and its summary', () => {
+  const filhos: Record<string, number> = { zero: 0, um: 1, dois: 2, tres: 3 };
+  const nFilhosDe = (id: string) => filhos[id] ?? 0;
+  const dono = (kitId: string, componentes: string[], over: Partial<DonoDeComposicao> = {}) => ({
+    kitId,
+    paiId: null,
+    nFilhos: 0,
+    ehKit: true,
+    ehKitVirtual: false,
+    componentesKit: Object.fromEntries(componentes.map((c) => [c, { quantidade: 1 }])),
+    ...over,
+  });
+
+  it('keeps a component with two or more children, never one with one or none', () => {
+    const achados = componentesDeMuitos(dono('k', ['zero', 'um', 'dois', 'tres']), nFilhosDe);
+    expect(achados.map((a) => a.componenteId)).toEqual(['dois', 'tres']);
+  });
+
+  it('answers nothing for an absent map', () => {
+    expect(componentesDeMuitos(dono('k', [], { componentesKit: null }), nFilhosDe)).toEqual([]);
+  });
+
+  it('counts pairs, distinct kits and distinct component parents, and the roles add up', () => {
+    const achados = [
+      dono('c1', ['dois', 'tres']),
+      dono('c2', ['dois']),
+      dono('d1', ['dois'], { paiId: 'a1' }),
+      dono('a1', ['dois'], { nFilhos: 2 }),
+      dono('x1', ['tres'], { ehKit: false }),
+    ].flatMap((d) => componentesDeMuitos(d, nFilhosDe));
+    const resumo = resumirComponentesDeMuitos(achados);
+
+    expect(resumo['raiz-sem-filhos']).toEqual({ componentes: 3, kits: 2, pais: 2 });
+    expect(resumo.filho).toEqual({ componentes: 1, kits: 1, pais: 1 });
+    expect(resumo['raiz-de-muitos']).toEqual({ componentes: 1, kits: 1, pais: 1 });
+    expect(resumo['raiz-de-um']).toEqual({ componentes: 0, kits: 0, pais: 0 });
+    expect(resumo['nao-kit']).toEqual({ componentes: 1, kits: 1, pais: 1 });
+    expect(PAPEIS_DO_KIT.reduce((n, p) => n + resumo[p].componentes, 0)).toBe(achados.length);
+    // A zero arm is printed too: an absent role would read as "not measured".
+    expect(linhasDoResumoDeMuitos(achados)).toHaveLength(PAPEIS_DO_KIT.length);
+  });
 });

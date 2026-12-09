@@ -77,7 +77,7 @@ test.describe
     const imposto = await getProdutoImposto(produtoId, operacaoId);
     expect(imposto).toMatchObject({
       id: operacaoId,
-      impostoOpercaoOuterRef: `operacao/${operacaoId}`,
+      impostoOpercaoOuterRef: `documents/operacao/${operacaoId}`,
       cfop: '5102',
       NCM: '61091000',
     });

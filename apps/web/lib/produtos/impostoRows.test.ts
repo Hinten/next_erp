@@ -22,7 +22,7 @@ function impostoDoc(id: string, over: Record<string, unknown> = {}) {
   return {
     id,
     data: {
-      impostoOpercaoOuterRef: `operacao/${id}`,
+      impostoOpercaoOuterRef: `documents/operacao/${id}`,
       origem: '0',
       ...over,
     } as unknown as ImpostoProduto,
@@ -50,7 +50,10 @@ describe('montarLinhasImposto', () => {
   it('emits one row per active operação, in operação order', () => {
     const rows = montarLinhasImposto(operacoes, []);
     expect(rows).toHaveLength(2);
-    expect(rows.map((r) => r.impostoOpercaoOuterRef)).toEqual(['operacao/op1', 'operacao/op2']);
+    expect(rows.map((r) => r.impostoOpercaoOuterRef)).toEqual([
+      'documents/operacao/op1',
+      'documents/operacao/op2',
+    ]);
   });
 
   it('merges a saved doc over the blank entry and stamps its id', () => {
@@ -58,7 +61,7 @@ describe('montarLinhasImposto', () => {
     expect(rows[1]).toMatchObject({
       id: 'op2',
       origem: '3',
-      impostoOpercaoOuterRef: 'operacao/op2',
+      impostoOpercaoOuterRef: 'documents/operacao/op2',
     });
     // The operação with no saved doc still gets a row — the tab renders it.
     expect(rows[0]).toEqual(emptyImposto('op1'));
@@ -66,7 +69,7 @@ describe('montarLinhasImposto', () => {
 
   it('skips a null-scoped imposto so the save leaves that doc untouched', () => {
     // A default-fallback imposto is not a per-operação entry; pulling it into
-    // the form would rewrite its scope to a fake `operacao/<docId>` on save.
+    // the form would rewrite its scope to a fake `documents/operacao/<docId>` on save.
     const rows = montarLinhasImposto(operacoes, [
       { id: 'fallback', data: { impostoOpercaoOuterRef: null, origem: '9' } as ImpostoProduto },
     ]);
@@ -75,6 +78,9 @@ describe('montarLinhasImposto', () => {
 
   it('ignores a saved doc whose operação is no longer active', () => {
     const rows = montarLinhasImposto(operacoes, [impostoDoc('op-removida', { origem: '5' })]);
-    expect(rows.map((r) => r.impostoOpercaoOuterRef)).toEqual(['operacao/op1', 'operacao/op2']);
+    expect(rows.map((r) => r.impostoOpercaoOuterRef)).toEqual([
+      'documents/operacao/op1',
+      'documents/operacao/op2',
+    ]);
   });
 });

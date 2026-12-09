@@ -5,7 +5,7 @@ import { z } from 'zod';
 // integrations route handlers and test fixtures all import from this barrel,
 // so the config runs before any parse. Schema-level custom messages still
 // take precedence; this only replaces Zod's English defaults.
-z.config(z.locales.pt());
+z.config(z.locales.ptBR());
 
 export type {
   CollectionMetadata,
@@ -66,7 +66,6 @@ export { valuesEqual } from '@delfrance/core';
 
 export {
   outerRefSchema,
-  idRefSchema,
   docIdSchema,
   outerRefLooseSchema,
   toOuterRef,
@@ -78,7 +77,6 @@ export {
   contaIdFromRef,
   naoDocId,
   type OuterRef,
-  type IdRef,
   type DocId,
   type OuterRefLoose,
 } from './shared/outerRef';
@@ -320,11 +318,28 @@ export {
   CONFIG_IA_MODELO_PADRAO,
   CONFIG_IA_ML_ATRIBUTOS_DOC_ID,
   CONFIG_IA_ML_MEDIDAS_DOC_ID,
+  CONFIG_IA_PRODUTO_DOC_ID,
   CONFIG_IA_AGENTES,
   type ConfigIa,
   type ConfigIaAgenteId,
   type ProvedorIa,
 } from './configIa';
+
+export {
+  PRODUTO_ASSISTENTE_MAX_FOTOS,
+  PRODUTO_ASSISTENTE_MAX_FOTO_BYTES,
+  produtoAssistenteRequestSchema,
+  produtoAssistenteResponseSchema,
+  produtoAssistentePesquisaRequestSchema,
+  produtoAssistentePesquisaResponseSchema,
+  produtoAssistenteSugestaoSchema,
+  type ProdutoAssistenteRequest,
+  type ProdutoAssistenteResponse,
+  type ProdutoAssistenteAcao,
+  type ProdutoAssistenteSugestao,
+  type ProdutoAssistentePesquisaRequest,
+  type ProdutoAssistentePesquisaResponse,
+} from './produto/assistente';
 
 export {
   conversa,
@@ -967,6 +982,13 @@ export {
   SUPERUSER_MASK,
   type Usuario,
 } from './usuario';
+export {
+  usuarioIdDaRef,
+  refCanonicaDeUsuario,
+  formasArmazenadasDaRefDeUsuario,
+  COLECAO_USUARIOS,
+  COLECAO_USUARIO_LEGADA,
+} from './refDeUsuario';
 
 export { deposito, depositoSchema, depositoMeta, type Deposito } from './deposito';
 
@@ -1436,6 +1458,7 @@ export {
   impostoProdutoSchema,
   impostoProdutoMeta,
   operacaoIdFromImpostoRef,
+  refDaOperacaoDoImposto,
   type ImpostoProduto,
 } from './impostoProduto';
 
@@ -1717,6 +1740,7 @@ export {
   type Filetype,
   type ExternalId,
 } from './storage/arquivo';
+export { arquivoIdDaRefDeMidia } from './storage/refDeMidia';
 
 export {
   STORAGE_ROOT,
@@ -1936,7 +1960,7 @@ export * from './tarefaPrecoLojaIntegrada';
 
 // The Loja Integrada price sync's ONE price function (master plan step 13): the family root, a
 // tabela entry, the child's target, the store-value fold and the no-lower decision. Pure, shared
-// by the send run, the trigger, the reconcile and a `tools/migrations` audit. Not a collection, so
+// by the send run, the trigger, the reconcile and the Loja Integrada package. Not a collection, so
 // no `registry.ts` entry; a star export for the fold-inventory's raw-text reason above.
 export * from './precoErpLojaIntegrada';
 
@@ -1944,6 +1968,27 @@ export * from './precoErpLojaIntegrada';
 // strict body and its answer, and "Atualizar preços"'s body and answer — one wire contract for the
 // backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './precoManualLojaIntegrada';
+
+// What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
+// URL slug; the description with the size chart; the photo list, its record and its decision; and one
+// canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and
+// the web card. Not a collection, so no `registry.ts` entry; star exports for the
+// fold-inventory's raw-text reason above.
+export * from './medidasLojaIntegrada';
+export * from './descricaoLojaIntegrada';
+export * from './fotosLojaIntegrada';
+export * from './comparacaoProdutoLojaIntegrada';
+
+// Admin-only, NOT in ALL_DOMAINS: the state document of one Loja Integrada listing and the payload of
+// its task (master plan step 11, PR 11-b2). Bare schemas, never a `{ schema, meta }` export.
+export * from './anuncioLojaIntegrada';
+export * from './tarefaAnuncioLojaIntegrada';
+
+// The listing routes' wire contract, every sentence a listing says to a person and the pre-flight of a
+// click (PR 11-b2), shared by the backend and `apps/web`. Not a collection, so no `registry.ts` entry.
+export * from './rotasAnuncioLojaIntegrada';
+export * from './mensagensAnuncioLojaIntegrada';
+export * from './preflightAnuncioLojaIntegrada';
 
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
@@ -2130,3 +2175,41 @@ export {
   type TipoFaixaPrecoAmazon,
   type TipoOfertaPrecoAmazon,
 } from './precoAmazon';
+
+// The Amazon listing link's wire contract (step 9): the two link routes' strict bodies, their
+// 200 answer, their own (sixth) closed code set, the motivo slugs and the envelope, and the
+// unbound line's incidente id with its parser. Not a collection: no meta, nothing to register.
+export {
+  CODIGO_ERRO_VINCULO_AMAZON,
+  ESTOQUE_VINCULO_AMAZON,
+  MAX_UNIDADES_SKU_VINCULO_AMAZON,
+  MOTIVO_NAO_ENCONTRADO_VINCULO_AMAZON,
+  MOTIVO_RECUSA_VINCULO_AMAZON,
+  PEDIDO_ID_VINCULO_AMAZON_REGEX,
+  REIMPORTACAO_VINCULO_AMAZON,
+  RESULTADO_VINCULO_AMAZON,
+  codigoErroVinculoAmazonSchema,
+  corpoVinculoItemPedidoAmazonSchema,
+  corpoVinculoSkuAmazonSchema,
+  erroVinculoAmazonSchema,
+  estoqueVinculoAmazonSchema,
+  idIncidenteLinhaAmazon,
+  motivoNaoEncontradoVinculoAmazonSchema,
+  motivoRecusaVinculoAmazonSchema,
+  orderItemIdDoIncidenteLinhaAmazon,
+  reimportacaoVinculoAmazonSchema,
+  respostaVinculoAmazonSchema,
+  resultadoVinculoAmazonSchema,
+  skuVinculoAmazonSchema,
+  type CodigoErroVinculoAmazon,
+  type CorpoVinculoItemPedidoAmazon,
+  type CorpoVinculoSkuAmazon,
+  type ErroVinculoAmazon,
+  type EstoqueVinculoAmazon,
+  type MotivoNaoEncontradoVinculoAmazon,
+  type MotivoRecusaVinculoAmazon,
+  type ReimportacaoVinculoAmazon,
+  type RespostaVinculoAmazon,
+  type ResultadoVinculoAmazon,
+} from './vinculoAmazon';
+export * from './tiktokCsv';

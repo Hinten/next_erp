@@ -9,14 +9,7 @@ import { dimensaoRenderInput, pesoRenderInput } from './PesoField';
 
 /**
  * Shared Produto ObjectView configuration, used by both the create (`novo`)
- * and edit (`[id]/editar`) screens so the tab layout and labels stay in sync.
- *
- * The product screen is large (Flutter parity: fotos, vídeos, variações,
- * estoque, preços, impostos, kit, anexos, marketplace). This config covers the
- * scalar fields (tabbed) plus the Fotos and Vídeos tabs; the remaining
- * variações/marketplace tabs land in follow-up PRs and stay hidden via
- * `PRODUTO_EXCLUDED_FIELDS` until then (the migrated corpus carries them; this
- * app just does not edit them yet).
+ * and edit (`[id]/editar`) screens for field defaults and tab names.
  */
 
 /**
@@ -28,8 +21,7 @@ export const SECTION_MERCADO_LIVRE = 'Mercado Livre';
 /**
  * The Shopee tab (step 21, #1529), named once for the same reason: the section
  * lists and the `shopee` anchor's `section:` must name the identical string.
- * It sits IMMEDIATELY BEFORE Mercado Livre on both screens, so the two channel
- * tabs stay side by side and neither moves when the produto is saved.
+ * Shopee sits immediately before Mercado Livre on both screens.
  */
 export const SECTION_SHOPEE = 'Shopee';
 
@@ -42,19 +34,8 @@ export const SECTION_SHOPEE = 'Shopee';
 export const SECTION_VARIACOES = 'Variações';
 export const SECTION_KIT = 'Kit';
 
-/**
- * Tab order shared by every Produto screen, WITHOUT the channel tabs —
- * Variações before the media tabs.
- *
- * ⚠️ Mercado Livre is deliberately not in here: it must stay the LAST tab on
- * every produto screen, so each page appends `SECTION_MERCADO_LIVRE` itself
- * after whatever screen-specific tabs it adds — with `SECTION_SHOPEE` right
- * before it. A page-specific tab (`Modificações` on the edit screen) therefore
- * slots in BETWEEN this list and the channel tabs — never after them. Appending
- * to `PRODUTO_SECTIONS` instead is what made the tab jump one position to the
- * left the moment a produto was saved.
- */
-export const PRODUTO_SECTIONS_BASE: string[] = [
+/** Tab order for product creation. */
+export const PRODUTO_SECTIONS: string[] = [
   'Dados gerais',
   'Descrição',
   'Dimensões e peso',
@@ -67,40 +48,40 @@ export const PRODUTO_SECTIONS_BASE: string[] = [
   'Fotos',
   'Vídeos',
   'Anexos',
-];
-
-/**
- * The edit-only Modificações tab, named once for the same reason as
- * `SECTION_MERCADO_LIVRE`: the section list and the `modificacoes` field
- * override must name the identical string, and a typo in either silently
- * strands the tab (an empty panel, or a field grouped under a tab nobody
- * renders).
- */
-export const SECTION_MODIFICACOES = 'Modificações';
-
-/** Tab order for the create screen: the shared tabs, then Shopee, then Mercado Livre last. */
-export const PRODUTO_SECTIONS: string[] = [
-  ...PRODUTO_SECTIONS_BASE,
   SECTION_SHOPEE,
   SECTION_MERCADO_LIVRE,
 ];
 
 /**
- * Tab order for the edit screen: the shared tabs, then the edit-only
- * Modificações tab, then the two channel tabs — Shopee, then Mercado Livre.
- *
- * ⚠️ Modificações slots in BEFORE the channel tabs on purpose — Mercado Livre is
- * the last tab on the create screen too, and appending here would shift it one
- * position left the moment the produto is saved, which is exactly the bug this
- * pairing exists to prevent. Lives here beside `PRODUTO_SECTIONS` so the two
- * arms of the invariant sit in one file and `produtoFields.test.ts` can assert
- * both.
+ * The edit-only history tab, shared by the section list and the
+ * `modificacoes` field override.
  */
+export const SECTION_HISTORICO = 'Histórico';
+
+/**
+ * The edit-only Amazon tab (step 9: the produto's linked SKUs and the unlink),
+ * named once for the same reason. Edit-only because a link needs a saved
+ * produto, so it stays OUT of the Shopee + Mercado Livre tail both screens share.
+ */
+export const SECTION_AMAZON = 'Amazon';
+
+/** Tab order for product editing, with history after all channels. */
 export const PRODUTO_SECTIONS_EDITAR: string[] = [
-  ...PRODUTO_SECTIONS_BASE,
-  SECTION_MODIFICACOES,
+  'Dados gerais',
+  'Descrição',
+  'Dimensões e peso',
+  'Preço e custo',
+  'Impostos',
+  SECTION_VARIACOES,
+  SECTION_KIT,
+  'Estoque',
+  'Fotos',
+  'Vídeos',
+  'Anexos',
+  SECTION_AMAZON,
   SECTION_SHOPEE,
   SECTION_MERCADO_LIVRE,
+  SECTION_HISTORICO,
 ];
 
 /**
@@ -171,6 +152,8 @@ export const produtoObjectViewSchema = produtoPageBaseSchema.extend({
  * mounted, so the leave-guard (`extraDirty`) and the `onAfterSave` stop stay
  * armed while another tab shows. Persisting it would keep its listeners alive
  * with no registration to guard.
+ *
+ * Amazon is absent too: it registers no flush and holds no unsaved work.
  */
 export const PRODUTO_PERSISTENT_SECTIONS: string[] = [
   SECTION_MERCADO_LIVRE,

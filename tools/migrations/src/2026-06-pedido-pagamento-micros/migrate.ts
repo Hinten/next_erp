@@ -36,7 +36,17 @@ import { emptyStats, formatReport, record as recordShape, type ShapeStats } from
  *     --project <staging-id> --apply    # write
  */
 
-const PAGE_SIZE = 300;
+/**
+ * Documents per page of each key walk. A walk is latency-bound, about 400 ms a page
+ * whatever its size: `medir:pedidos` read a 30,000-pedido slice in 51.2 s as full
+ * documents 300 a page, and in 12.6 s as a projection 1000 a page, which comes to about
+ * 4.9 min against 72 s for all of `pedidos` (`migracacao-teste`, 2026-12-03,
+ * `medir-caminhadas-pedidos.README.md`). Full documents at 1000 were not measured; a page
+ * of them is about 2 MiB. The rows read, and so the cost, are the same.
+ * Writes are unaffected: the runner's `BatchWriter` commits every 400 writes whatever
+ * the page size.
+ */
+const PAGE_SIZE = 1000;
 
 const SKIP_REASON = 'undeterminable epoch (ms/µs gap or unparseable) — left as-is';
 
@@ -88,10 +98,13 @@ const NOMES_PAGAMENTO = ['pagamento', 'pagamentos'] as const;
  * as ONE collection-group key walk instead of a subcollection read per pedido.
  *
  * The per-pedido shape cost 2 sequential round trips per pedido over the whole
- * corpus — issued for every pedido, paid or not — and neither per-parent read
- * had a declared index behind it on Enterprise. Each group walk rides its
- * declared COLLECTION_GROUP `__name__ ASC` index (`key-walks.json`), so the
- * cost is one page round trip per 300 pagamentos, independent of the pedido
+ * corpus — issued for every pedido, paid or not — and on Enterprise, without a
+ * collection-scope twin of the group key index (#2320), each of those reads
+ * scans the WHOLE group, not one parent (measured 2026-12-03: 189,378 index
+ * rows to return one `pagamentos` document,
+ * `medir-leituras-por-pai.README.md`). Each group walk rides its declared
+ * COLLECTION_GROUP `__name__ ASC` index (`key-walks.json`), so the cost is one
+ * page round trip per {@link PAGE_SIZE} pagamentos, independent of the pedido
  * count. The group reaches the whole database, so {@link classificarPagamento}
  * re-imposes the old scope exactly: a root `pedidos/{id}/<nome>/{pagId}` under a
  * pedido the pedidos walk saw. Orphans and other parents are counted and

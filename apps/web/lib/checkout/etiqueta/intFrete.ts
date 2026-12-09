@@ -1,5 +1,6 @@
 import { getDoc, type Firestore } from 'firebase/firestore';
 import {
+  freightCapsFor,
   isFreteMarketplaceOwned,
   type FreteDoPedido,
   type IntFrete,
@@ -105,6 +106,11 @@ export async function resolverIntFrete(
   frete: FreteDoPedido | null,
 ): Promise<IntFreteResolvido | null> {
   if (frete === null) return null;
+  // Seller Center dispatch uses only the order's ID and remains available to
+  // operators without read access to the account's freight configuration.
+  if (freightCapsFor(frete.externalOptionIntegracao).labelMode === 'externo') {
+    return decidirIntFrete(null, frete.externalOptionIntegracao);
+  }
   const ref = dereferenceOuterRef(db, frete.integracaoFreteOuterRef);
   let doc: { id: string; data: IntFrete } | null = null;
   if (ref !== null) {

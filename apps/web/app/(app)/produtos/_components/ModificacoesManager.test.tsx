@@ -234,7 +234,7 @@ beforeEach(() => {
     key === 'nome' || key === 'extraData' ? 'Dados gerais' : null,
   );
   h.sections.current = {
-    activeSection: 'Modificações',
+    activeSection: 'Histórico',
     goToSection: h.goToSection,
     sectionOfField: h.sectionOfField,
   };

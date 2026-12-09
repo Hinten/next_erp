@@ -4,8 +4,9 @@ import {
   type Query,
   type QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
+import { Andamento, caminharEscrevendo, type Resultado } from '../caminhada';
 import {
-  emPiscinaOrdenada,
+  escritasDe,
   isMainModule,
   type MigrationContext,
   type MigrationSummary,
@@ -36,7 +37,7 @@ import {
  *   pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao \
  *     --project <id>                    # dry-run: count + log what would change
  *   pnpm --filter @delfrance/migrations migrate:produto-ultima-modificacao \
- *     --project <id> --apply            # write
+ *     --project <id> --apply [--escritas 96]   # write
  *
  * ⚠️ This is a FULL collection walk, not a query. Firestore cannot express
  * "field is missing" as a filter — an absent key is simply not in any index —
@@ -61,20 +62,20 @@ import {
  * overwrote such a stamp, failed all 400 ops on one deleted produto, and had
  * already logged a `change` for each of them before the commit.
  *
- * Each page's writes run through a bounded pool ({@link WRITE_CONCURRENCY} in
- * flight); the log rows are written in INPUT order after the pool settles, and
- * only a write that landed gets a `change` row. Dry-run issues no RPC and logs
- * every planned write as a `change`.
+ * ---- Speed: this runs inside the cutover freeze, so its wall-clock time is
+ * downtime. The first version read a page, wrote it 16 at a time, and only
+ * then read the next: on the production copy (2026-12, from a laptop) the
+ * cliente pass took 35 min 14 s for 130,575 guarded writes — ≈62 writes/s,
+ * 16 in flight over a ≈0.25 s round trip. The walk now goes through
+ * `caminharEscrevendo` (`../caminhada.ts`): the next page is read while this
+ * one's writes run, and ONE pool of `--escritas` writes (default 96) serves
+ * every page. Each page's rows are still written in INPUT order once its
+ * writes settled, and only a write that landed gets a `change` row; a fault
+ * is rethrown after that. Dry-run issues no RPC and logs every planned write
+ * as a `change`.
  */
 
 const PAGE_SIZE = 300;
-
-/**
- * Guarded writes in flight per page. Modest on purpose: this runs on a freshly
- * imported database, walking keys in order, so adjacent writes land on one
- * tablet until Firestore splits it (its 500/50/5 ramp guidance).
- */
-const WRITE_CONCURRENCY = 16;
 
 /** Page by document id — a stable cursor with bounded memory. */
 async function* pagesByDocId(
@@ -133,10 +134,12 @@ async function walk(
   const fallbackMs = Date.now();
   log(`${tag} full walk of ${colecao}; fallback stamp ${fallbackMs}`);
 
-  let docsScanned = 0;
-  let docsChanged = 0;
+  // `lidos` / `escritos` are docsScanned / docsChanged; `conflitos` counts the
+  // documents changed or deleted since the read (logged as skips).
+  const andamento = new Andamento({ rotulo: tag.slice(1, -1) });
   let alreadyPresent = 0;
-  let lostToOtherWriter = 0;
+
+  type Pendente = PendingWrite & { doc: QueryDocumentSnapshot };
 
   // The top-level collection only. Variation CHILDREN live in `produtos` too
   // (they carry `paiId != null`), so they are covered by the same walk — and
@@ -147,10 +150,10 @@ async function walk(
   // ⚠️ The projection IS the transform's input: `PLAN_FIELDS` lives next to
   // `planUltimaModificacao` and its test fails if the plan reads anything else.
   // An omitted `ultimaModificacao` would read as absent and WRITE over a stamp.
-  for await (const docs of pagesByDocId(ctx.db.collection(colecao).select(...PLAN_FIELDS))) {
-    const pending: Array<PendingWrite & { doc: QueryDocumentSnapshot }> = [];
+  const planejar = (docs: QueryDocumentSnapshot[]) => {
+    const pending: Pendente[] = [];
     for (const doc of docs) {
-      docsScanned += 1;
+      andamento.lidos += 1;
       const plan = planUltimaModificacao(doc.data() as Record<string, unknown>, fallbackMs);
       if (plan.action === 'skip') {
         // The overwhelming majority once this has run once — logging each would
@@ -160,38 +163,45 @@ async function walk(
       }
       pending.push({ doc, path: doc.ref.path, to: plan.to });
     }
-    if (pending.length === 0) continue;
+    return {
+      escritas: pending,
+      // Log in INPUT order once every started write of the page has settled —
+      // `caminharEscrevendo` rethrows a fault only after this ran, so the JSONL
+      // holds exactly the writes that landed before it.
+      emitir: (resultados: ReadonlyArray<Resultado<WriteVerdict>>) => {
+        for (const row of logRowsInInputOrder(pending, resultados)) {
+          if (row.kind === 'change') {
+            ctx.sink.change(row.path, 'ultimaModificacao', row.from, row.to);
+            andamento.escritos += 1;
+          } else {
+            ctx.sink.skip(row.path, 'ultimaModificacao', row.value, row.reason);
+            andamento.conflitos += 1;
+          }
+        }
+      },
+    };
+  };
 
-    const { resultados, primeiraFalha } = await emPiscinaOrdenada(
-      pending,
-      WRITE_CONCURRENCY,
-      (item): Promise<WriteVerdict> =>
-        ctx.writer
-          .updateGuarded(item.doc.ref, { ultimaModificacao: item.to }, item.doc.updateTime)
-          .then(
-            (landed) => (landed ? WRITE_VERDICT.landed : WRITE_VERDICT.changedSinceRead),
-            (err: unknown) => {
-              // Rule 6: a numeric gRPC code check, everything else rethrown.
-              if (isNotFound(err)) return WRITE_VERDICT.deleted;
-              throw err;
-            },
-          ),
-    );
+  const escrever = (item: Pendente): Promise<WriteVerdict> =>
+    ctx.writer
+      .updateGuarded(item.doc.ref, { ultimaModificacao: item.to }, item.doc.updateTime)
+      .then(
+        (landed) => (landed ? WRITE_VERDICT.landed : WRITE_VERDICT.changedSinceRead),
+        (err: unknown) => {
+          // Rule 6: a numeric gRPC code check, everything else rethrown.
+          if (isNotFound(err)) return WRITE_VERDICT.deleted;
+          throw err;
+        },
+      );
 
-    // Log in INPUT order once every started write has settled, THEN rethrow —
-    // so the JSONL holds exactly the writes that landed before the fault.
-    for (const row of logRowsInInputOrder(pending, resultados)) {
-      if (row.kind === 'change') {
-        ctx.sink.change(row.path, 'ultimaModificacao', row.from, row.to);
-        docsChanged += 1;
-      } else {
-        ctx.sink.skip(row.path, 'ultimaModificacao', row.value, row.reason);
-        lostToOtherWriter += 1;
-      }
-    }
-    if (primeiraFalha !== undefined) throw primeiraFalha.reason;
-  }
+  await caminharEscrevendo(
+    pagesByDocId(ctx.db.collection(colecao).select(...PLAN_FIELDS)),
+    planejar,
+    escrever,
+    { escritas: escritasDe(ctx), andamento, medirEscritas: ctx.apply },
+  );
 
+  const { lidos: docsScanned, escritos: docsChanged, conflitos: lostToOtherWriter } = andamento;
   log(
     `${tag} ${docsChanged} missing the key, ` +
       `${alreadyPresent} already had it (skipped), ` +
@@ -201,7 +211,9 @@ async function walk(
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration('produto-ultima-modificacao', run).catch((err: unknown) => {
+  runMigration('produto-ultima-modificacao', run, process.argv.slice(2), {
+    escritas: true,
+  }).catch((err: unknown) => {
     console.error(err);
     process.exitCode = 1;
   });

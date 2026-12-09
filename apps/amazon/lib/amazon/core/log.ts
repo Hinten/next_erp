@@ -121,7 +121,11 @@ export interface LoggerAmazon {
  * record knows; message and byte counts, ids and closed codes only, never a
  * SKU list, an issue message or a document URL) or the anchor trigger (step 9b:
  * one line per arm and produto written — ids, closed tokens and booleans only,
- * never a link id, a SKU, an ASIN or a name).
+ * never a link id, a SKU, an ASIN or a name) or a listing link (step 9,
+ * request-time on App Hosting: the two link routes' one line per answer — `rota`
+ * the route, `resultado` a code, `criado`, `existente` or `falhou`, closed
+ * tokens, the conta and order ids and the stock task's reference only, never a
+ * SKU, an ASIN, a name, a link id or a produto id).
  */
 export type EventoAmazon =
   | 'chamada'
@@ -138,7 +142,8 @@ export type EventoAmazon =
   | 'estoque'
   | 'preco'
   | 'feed'
-  | 'ancora';
+  | 'ancora'
+  | 'vinculo';
 
 /** What a NON-call line is about: `chamada` is written by the observer alone. */
 export type EventoAvulsoAmazon = Exclude<EventoAmazon, 'chamada'>;
@@ -159,6 +164,7 @@ const EVENTOS_AVULSOS: Readonly<Record<EventoAvulsoAmazon, true>> = {
   preco: true,
   feed: true,
   ancora: true,
+  vinculo: true,
 };
 
 /** The body excerpt's cap, in UTF-8 bytes, applied AFTER the regex layer. */

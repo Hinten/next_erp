@@ -205,12 +205,14 @@ describe('marketplacePedidoSchema — the three Amazon keys (Amazon step 5)', ()
     programs: ['DELIVERY_BY_AMAZON', 'PRIME'],
   };
 
-  it('names the Amazon member (the prefer-schema-enum companion) and labels it', () => {
+  it('names and labels the marketplace order types', () => {
     expect(MARKETPLACE_PEDIDO_TIPO.amazon).toBe('amazon');
-    expect(marketplacePedidoTipoSchema.options).toEqual(['shopee', 'amazon']);
+    expect(MARKETPLACE_PEDIDO_TIPO.tiktok).toBe('tiktok');
+    expect(marketplacePedidoTipoSchema.options).toEqual(['shopee', 'amazon', 'tiktok']);
     expect(marketplacePedidoTipoSchema.meta()?.labels).toEqual({
       shopee: 'Shopee',
       amazon: 'Amazon',
+      tiktok: 'TikTok Shop',
     });
   });
 
