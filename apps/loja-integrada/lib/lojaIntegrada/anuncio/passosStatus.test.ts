@@ -17,10 +17,11 @@ import {
   SEVERIDADE_AVISO,
 } from '@delfrance/schemas';
 
+import { chaveReconexao } from '../avisos/avisos';
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { MODO_LI } from '../core/valvulas';
 import { type DocData, asDb } from '../testing/fakeDb';
-import { AGORA_MS, caminhoCredencial } from '../testing/fixtures';
+import { AGORA_MS, caminhoAviso, caminhoCredencial, seedConta } from '../testing/fixtures';
 import {
   ID_FILHO_ANUNCIO_LI,
   ID_PAI_ANUNCIO_LI,
@@ -127,9 +128,9 @@ describe('Pausar — happy and simple', () => {
       estado: E.concluido,
       pausado: true,
       codigo: null,
-      emEscrita: {},
       avisos: [],
     });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.registroDosPuts[0]?.reserva).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI, vezes: 0 });
     expect(rig.invariantes()).toEqual([]);
   });
@@ -267,22 +268,31 @@ describe('Pausar — failures', () => {
     expect(rig.invariantes()).toEqual([]);
   });
 
-  it('a PUT refused with 401 and a confirming read refused too ⇒ parked, `erro credencial`, aviso raised', async () => {
-    const rig = montarStatusLi();
-    rig.p.fila.push(
-      naProxima(PUT, 'PUT', () => respostaJson(401, {})),
-      naProxima(DETALHE, 'GET', () => respostaJson(401, {})),
-    );
-    await pausarTudo(rig);
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
-    expect(rig.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toMatchObject({
-      status: 401,
-    });
-    expect(rig.db.ler(rig.caminhos.aviso)).toMatchObject({
-      motivo: CODIGO_ANUNCIO_LI.credencial,
-    });
-    expect(rig.invariantes()).toEqual([]);
-  });
+  it.each([
+    ['its name', 'Loja conta-1', 'Loja conta-1'],
+    ['its id when it has no name', '', CONTA],
+  ])(
+    'a PUT refused with 401 and a confirming read refused too ⇒ parked, `erro credencial`, aviso raised; the reconnect aviso names the conta by %s',
+    async (_caso, nome, loja) => {
+      const rig = montarStatusLi();
+      seedConta(rig.db, CONTA, { nome });
+      rig.p.fila.push(
+        naProxima(PUT, 'PUT', () => respostaJson(401, {})),
+        naProxima(DETALHE, 'GET', () => respostaJson(401, {})),
+      );
+      await pausarTudo(rig);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
+      expect(rig.db.ler(caminhoCredencial(CONTA))?.reconexaoPendente).toMatchObject({
+        status: 401,
+      });
+      expect(rig.db.ler(rig.caminhos.aviso)).toMatchObject({
+        motivo: CODIGO_ANUNCIO_LI.credencial,
+      });
+      const reconexao = rig.db.ler(caminhoAviso(chaveReconexao(CONTA)));
+      expect(reconexao?.params).toEqual({ loja, status: 401 });
+      expect(rig.invariantes()).toEqual([]);
+    },
+  );
 
   it('a deciding GET answered 429 ⇒ a look, no queue attempt spent; the next dispatch PUTs once', async () => {
     const rig = montarStatusLi();
@@ -306,7 +316,8 @@ describe('Pausar — failures', () => {
       expect(desfechos(rodadas)).toEqual(['lancou', 'fim']);
       expect(rodadas.map((r) => r.tentativa)).toEqual([0, 1]);
       expect(rig.puts()).toHaveLength(1);
-      expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+      expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+      expect(rig.lido().emEscrita).toEqual({});
       // The pause landed on the first attempt: the retry finds the product already out.
       expect(codigosDasNotas(rig)).toEqual([N.jaForaDaLoja]);
       expect(rig.paiNaLoja().ativo).toBe(false);
@@ -315,13 +326,19 @@ describe('Pausar — failures', () => {
   );
 
   it.each([
-    ['blocked', { bloqueado: true }, CODIGO_ANUNCIO_LI.produtoBloqueado],
-    ['a simple product', { tipo: 'normal' }, CODIGO_ANUNCIO_LI.familiaDiferente],
-  ])('%s ⇒ its error, zero PUT', async (_caso, pai, codigo) => {
+    ['blocked', { bloqueado: true }, CODIGO_ANUNCIO_LI.produtoBloqueado, 'está bloqueado'],
+    [
+      'a simple product',
+      { tipo: 'normal' },
+      CODIGO_ANUNCIO_LI.familiaDiferente,
+      'Na loja, SKU-A não é um produto com variações.',
+    ],
+  ])('%s ⇒ its error naming the main product, zero PUT', async (_caso, pai, codigo, trecho) => {
     const rig = montarStatusLi({ pai });
     await pausarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo });
     expect(rig.lido().mensagem).toContain('SKU-A');
+    expect(rig.lido().mensagem).toContain(trecho);
     expect(rig.puts()).toEqual([]);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -448,8 +465,8 @@ describe('Pausar — the brake', () => {
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
-      emEscrita: {},
     });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.db.ler(rig.caminhos.aviso)).toMatchObject({
       motivo: CODIGO_ANUNCIO_LI.dadoPerdido,
       severidade: SEVERIDADE_AVISO.critico,
@@ -476,7 +493,8 @@ describe('Pausar — the brake', () => {
     const rig = montarStatusLi();
     rig.depoisDoPut(429);
     await pausarTudo(rig);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -510,7 +528,8 @@ describe('Pausar — the brake', () => {
     const rig = montarStatusLi({ loja: { leiturasAtrasadas: 1 } });
     const rodadas = await pausarTudo(rig);
     expect(desfechos(rodadas)).toEqual(['pausa', 'fim']);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -527,7 +546,8 @@ describe('Pausar — the brake', () => {
     expect(desfechos([await rig.rodarProxima()])).toEqual(['pausa']);
     expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ vezes: 0 });
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -537,7 +557,8 @@ describe('Pausar — the brake', () => {
     const velha = { idLi: 999, resumo: RESUMO, vezes: 1, despacho: 'despacho-velho', em: 1 };
     rig.db.seed(rig.caminhos.doc, docComEntrada(velha));
     await pausarTudo(rig);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -561,7 +582,8 @@ describe('Pausar — the brake', () => {
     expect(rig.paiNaLoja().imagens).toEqual([]);
     Object.assign(rig.paiNaLoja(), { imagens: [foto], imagem_principal: foto });
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -657,11 +679,19 @@ const mudarPai = (over: DocData) => (rig: RigStatusLi) => mudarNaLoja(rig, ID_PA
 const mudarFilho = (over: DocData) => (rig: RigStatusLi) =>
   mudarNaLoja(rig, ID_FILHO_ANUNCIO_LI, over);
 
-/** The main product out of sale in the store, three ways, with the error each one ends in. */
+/**
+ * The main product out of sale in the store, three ways, with the error each one ends in and what
+ * its sentence tells the person to do about the main product.
+ */
 const PAI_FORA_DE_VENDA = [
-  ['gone (404)', tirarDaLoja(ID_PAI_ANUNCIO_LI), 'produtoNaoEncontrado'],
-  ['in the trash', mudarPai({ removido: true }), 'produtoRemovido'],
-  ['blocked', mudarPai({ bloqueado: true }), 'produtoBloqueado'],
+  [
+    'gone (404)',
+    tirarDaLoja(ID_PAI_ANUNCIO_LI),
+    'produtoNaoEncontrado',
+    'Desvincule o produto inteiro',
+  ],
+  ['in the trash', mudarPai({ removido: true }), 'produtoRemovido', 'está na lixeira'],
+  ['blocked', mudarPai({ bloqueado: true }), 'produtoBloqueado', 'está bloqueado'],
 ] as const;
 
 /** A Reativar click and every task it queues. */
@@ -730,9 +760,9 @@ describe('Reativar — the gate', () => {
       estado: E.concluido,
       pausado: false,
       codigo: null,
-      emEscrita: {},
       avisos: [],
     });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.invariantes()).toEqual([]);
   });
 
@@ -910,12 +940,13 @@ describe('Reativar — the gate', () => {
 
   it.each(PAI_FORA_DE_VENDA)(
     'the main product %s ⇒ its error, zero price reads, zero PUT',
-    async (_caso, preparar, chave) => {
+    async (_caso, preparar, chave, trecho) => {
       const rig = ocultoStatusLi();
       preparar(rig);
       await reativarTudo(rig);
       expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI[chave] });
       expect(rig.lido().mensagem).toContain('SKU-A: o produto 500');
+      expect(rig.lido().mensagem).toContain(trecho);
       expect(chamadasDePreco(rig)).toEqual([]);
       expect(rig.puts()).toEqual([]);
       expect(rig.invariantes()).toEqual([]);
@@ -1057,12 +1088,13 @@ describe('Reativar — `mostrar-pai`', () => {
 
   it.each(PAI_FORA_DE_VENDA)(
     'the main product %s after the gate ⇒ its error, zero PUT',
-    async (_caso, preparar, chave) => {
+    async (_caso, preparar, chave, trecho) => {
       const rig = ocultoStatusLi();
       await ateOPortao(rig);
       preparar(rig);
       await rig.rodarTudo();
       expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI[chave] });
+      expect(rig.lido().mensagem).toContain(trecho);
       expect(rig.puts()).toEqual([]);
       expect(rig.invariantes()).toEqual([]);
     },
@@ -1174,8 +1206,8 @@ describe('Reativar — the brake', () => {
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
-      emEscrita: {},
     });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -1201,7 +1233,8 @@ describe('Reativar — the brake', () => {
     expect(desfechos([await ateOPortao(rig)])).toEqual(['passo']);
     expect(rig.lido().emEscrita).toEqual({});
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: false });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.corpoDosPuts().map((c) => c.ativo)).toEqual([false, true]);
     expect(rig.invariantes()).toEqual([]);
   });

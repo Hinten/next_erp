@@ -261,8 +261,8 @@ describe('a Pausar over a running job', () => {
       estado: E.concluido,
       pausado: true,
       ocultos: { [FILHO]: ID_FILHO_ANUNCIO_LI, 'prod-filho-2': 502 },
-      emEscrita: {},
     });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(ativosEnviados(rig)).toEqual([false]);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -277,7 +277,8 @@ describe('a Pausar landing inside another run’s write', () => {
     });
     const velha = await rig.rodarProxima();
     expect(desfechoStatusLi(velha)).toBe('parado');
-    expect(rig.lido()).toMatchObject({ acao: pausar, estado: E.executando, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ acao: pausar, estado: E.executando });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.paiNaLoja().ativo).toBe(true);
 
     const depois = rig.p.chamadas().length;
@@ -287,7 +288,8 @@ describe('a Pausar landing inside another run’s write', () => {
       `PUT ${PUT}`,
       `GET ${DETALHE}`,
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(ativosEnviados(rig)).toEqual([true, false]);
     expect(rig.paiNaLoja().ativo).toBe(false);
     expect(rig.invariantes()).toEqual([]);
@@ -315,7 +317,8 @@ describe('a Pausar landing inside another run’s write', () => {
       `PUT ${PUT}`,
       `GET ${DETALHE}`,
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(ativosEnviados(rig)).toEqual([true, false]);
     expect(rig.invariantes()).toEqual([]);
   });
@@ -397,7 +400,8 @@ describe('a Pausar landing inside another run’s write', () => {
       expect(desfechoStatusLi(await rig.rodarProxima())).toBe('parado');
       expect(rig.p.chamadas().slice(antes)).toEqual([`GET ${DETALHE}`]);
       await rig.rodarTudo();
-      expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+      expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+      expect(rig.lido().emEscrita).toEqual({});
       expect(ativosEnviados(rig)).toEqual(ativos);
       expect(rig.paiNaLoja().ativo).toBe(false);
       expect(rig.invariantes()).toEqual([]);

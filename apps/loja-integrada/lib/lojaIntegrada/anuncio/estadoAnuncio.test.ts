@@ -568,10 +568,10 @@ describe('gravarInicioAnuncioLi, the start of a Pausar or a Reativar', () => {
       produtoId: RAIZ,
       codigo: null,
       avisos: [],
-      ocultos: {},
-      emEscrita: {},
       pausado: false,
     });
+    expect(db.ler(CAMINHO)?.ocultos).toEqual({});
+    expect(db.ler(CAMINHO)?.emEscrita).toEqual({});
   });
 
   it('a lost create reply: the document holds our start ⇒ `gravado` on the read’s version', async () => {
