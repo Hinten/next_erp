@@ -119,6 +119,7 @@ export {
   sincPrecoLojaIntegradaCollection,
   snapshotPrecoLiCollection,
 } from './sincPrecoLojaIntegradaCollection';
+export { anuncioLojaIntegradaCollection } from './anuncioLojaIntegradaCollection';
 export { notificacaoAmazonCollection } from './notificacaoAmazonCollection';
 export { pollPedidosAmazonCollection } from './pollPedidosAmazonCollection';
 export { feedAmazonCollection } from './feedAmazonCollection';
