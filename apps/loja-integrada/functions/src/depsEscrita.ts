@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
+
 import { FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 
+import type { DepsAnuncioLi } from '../../lib/lojaIntegrada/anuncio/despachoAnuncio';
 import type { DepsKitsEstoqueLi } from '../../lib/lojaIntegrada/estoque/processarKitsEstoque';
 import type { DepsEstoqueLi } from '../../lib/lojaIntegrada/estoque/processarEstoque';
 import type { DepsPrecoLi } from '../../lib/lojaIntegrada/preco/processarPreco';
@@ -8,6 +11,7 @@ import type {
   DepsEscritaLi,
   RegistroEscritaLi,
 } from '../../lib/lojaIntegrada/rastreio/processarRastreio';
+import { criarAgendadorAnuncioLiDoAmbiente } from './agendadorEscrita';
 import { criarAgendadorEstoqueLiDoAmbiente } from './agendadorEstoque';
 import { criarAgendadorPrecoLiDoAmbiente } from './agendadorPreco';
 
@@ -118,5 +122,30 @@ export function depsDePrecoLi(
     ...depsDeEscritaLi(registro, inicioDaTarefaMs),
     tentativa: registro.tentativa,
     agendador: criarAgendadorPrecoLiDoAmbiente(),
+  };
+}
+
+/**
+ * The dependencies of one LISTING step — an `anuncio` dispatch of the writes queue (master plan
+ * step 11) — bound HERE, beside the status write-back's, by spreading {@link depsDeEscritaLi}: the
+ * two can then never disagree about the environment (the listing valve, its canary list, the read
+ * switch), the clock, the pacer's sleep or the write deadline.
+ *
+ * - `tentativa`: the Cloud Tasks attempt, 0-based — only the queue's LAST one stamps the job with
+ *   an error; every earlier one rethrows so the retry re-derives.
+ * - `agendador`: the listing producer on the WRITES queue, for the next step, a soft pause or a
+ *   courtesy, built from the environment per dispatch.
+ * - `novoId`: the dispatch's own id, stamped on every write it makes to the job document — how a
+ *   later read tells this dispatch's reservation from another's.
+ */
+export function depsDeAnuncioLi(
+  registro: { readonly tentativa: number; readonly idTarefa: string | null },
+  inicioDaTarefaMs: number,
+): DepsAnuncioLi {
+  return {
+    ...depsDeEscritaLi(registro, inicioDaTarefaMs),
+    tentativa: registro.tentativa,
+    agendador: criarAgendadorAnuncioLiDoAmbiente(),
+    novoId: () => randomUUID(),
   };
 }

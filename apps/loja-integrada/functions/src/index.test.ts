@@ -20,6 +20,7 @@ import {
   ORCAMENTO_DESPACHO_IMPORTACAO_LI_MS,
 } from '@delfrance/schemas';
 
+import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/estadoAnuncio';
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
 import { PRAZO_ULTIMA_ESCRITA_MS } from '../../lib/lojaIntegrada/core/escrita';
 import { RITMO_ESCRITA_LI_MS } from '../../lib/lojaIntegrada/core/ritmo';
@@ -821,6 +822,16 @@ describe('filaEscritaLojaIntegrada — the declared options', () => {
       'apphosting@p.iam.gserviceaccount.com',
       '1-compute@developer.gserviceaccount.com',
     ]);
+  });
+
+  it('a listing step waits out another dispatch’s store write until that write can no longer be in flight', () => {
+    // The reservation is stamped by a dispatch that began before it; that dispatch starts no
+    // write later than PRAZO_ULTIMA_ESCRITA_MS after it began, and a write is cut at
+    // PRAZO_LI_MS.escrita. A younger reservation of another dispatch makes the step WAIT.
+    expect(PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS).toBe(300_000);
+    expect(PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS).toBeGreaterThanOrEqual(
+      PRAZO_ULTIMA_ESCRITA_MS + PRAZO_LI_MS.escrita,
+    );
   });
 });
 
