@@ -1405,6 +1405,36 @@ describe('the photo URL reaches the store and nothing else', () => {
     expect(linhas).not.toContain('SEGREDO');
   });
 
+  it("an edit's read writes its restore line with every token of the description masked", async () => {
+    const m = await montar();
+    const html = [
+      'https://x.invalid/a?alt=media&token=SEGREDO-6',
+      'https://x.invalid/a%3Ftoken%3DSEGREDO-7',
+      'https://x.invalid/a?token=SEGREDO-8',
+      'https://x.invalid/fotos/token-a.jpg',
+    ].join(' ');
+    // The third goes out JSON-escaped (`\u003D` for `=`), as an encoder may write it.
+    const texto = JSON.stringify({
+      id: 500,
+      descricao_completa: html,
+      ...paiSemDescricao(),
+    }).replace('token=SEGREDO-8', 'token\\u003DSEGREDO-8');
+    expect(texto).toContain('token\\u003DSEGREDO-8');
+    m.p.fila.push(
+      () => new Response(texto, { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
+    const base = lida(await lerBaseAnuncioLi(m.motor, PAI, 'produto-completo'));
+    expect(base.restauracao).toBe(true);
+    const restauracoes = m.doEvento('restauracao');
+    expect(restauracoes).toHaveLength(1);
+    const corpo = String(restauracoes[0]?.corpo);
+    expect(corpo).toContain('x.invalid/a?alt=media&token=<redacted> ');
+    expect(corpo).toContain('x.invalid/a%3Ftoken%3D<redacted> ');
+    expect(corpo).toContain('x.invalid/a?token=<redacted> ');
+    expect(corpo).toContain('https://x.invalid/fotos/token-a.jpg');
+    expect(JSON.stringify(m.linhas)).not.toContain('SEGREDO');
+  });
+
   function paiSemDescricao(): DocData {
     const { descricao_completa: _html, ...resto } = paiNaLojaLi();
     return resto;
