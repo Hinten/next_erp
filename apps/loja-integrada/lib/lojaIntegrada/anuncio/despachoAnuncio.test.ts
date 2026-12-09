@@ -25,6 +25,7 @@ import {
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { docCredencial } from '../core/credentialStore';
+import { LiChamadasDesligadasError, LiContaInativaError } from '../core/erros';
 import { escreverCorpoProdutoLi, lerBaseAnuncioLi, lerCorpoDeVoltaLi } from '../core/escrita';
 import {
   type AlvoLi,
@@ -436,6 +437,7 @@ describe('ownership and plumbing', () => {
         expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 0, etapa }),
       );
       expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+      expect(m.lido().mensagem).toContain('Clique em Pausar de novo.');
       expect(m.leuCredencial()).toBe(false);
       expect(m.metodos()).toEqual([]);
     },
@@ -684,6 +686,22 @@ describe('the soft pause', () => {
     expect(m.lido().passo).toEqual({ produtoId: RAIZ, etapa: P.pausar, pausas: 1 });
   });
 
+  it('the credential saved again after the deciding GET ⇒ a look, no PUT', async () => {
+    const m = montar({ passos: pausar() });
+    let salva = false;
+    m.p.fila.push((r) => {
+      if (!salva && r.metodo === 'GET' && r.caminho === DETALHE) {
+        salva = true;
+        seedCredencial(m.db, CONTA, { tokenAtualizadoEmMs: AGORA_MS - 1_000 });
+      }
+      return null;
+    });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.metodos()).toEqual(['GET']);
+    expect(m.puts()).toEqual([]);
+    expect(m.lido().passo).toEqual({ produtoId: RAIZ, etapa: P.pausar, pausas: 1 });
+  });
+
   it('a 401 on the PUT whose confirming read answers 503 ⇒ a look, never `recusado-pela-loja`', async () => {
     const m = montar({
       passos: pausar(),
@@ -838,6 +856,49 @@ describe('failures', () => {
       expect(codigo).toBe(CODIGO_ANUNCIO_LI.credencial);
       expect(mensagem?.includes('ainda pode estar à venda')).toBe(naVenda);
       expect(m.db.ler(AVISO)?.params).toMatchObject({ mensagem });
+    },
+  );
+
+  it.each([
+    [
+      'a Pausar, the read switch off at the write context',
+      'pausar',
+      pausar(lanca(new LiChamadasDesligadasError(CONTA))),
+      CODIGO_ANUNCIO_LI.valvula,
+      'desligado no meio. O produto ainda pode estar à venda. Tente',
+      P.pausar,
+    ],
+    [
+      'a Pausar, the conta made inactive',
+      'pausar',
+      pausar(lanca(new LiContaInativaError(CONTA))),
+      CODIGO_ANUNCIO_LI.conferencia,
+      'problemas. O produto ainda pode estar à venda. Corrija os itens da lista e clique em Pausar.',
+      P.pausar,
+    ],
+    [
+      'NEAR-MISS: a Reativar, the read switch off at the write context',
+      'reativar',
+      reativar(lanca(new LiChamadasDesligadasError(CONTA))),
+      CODIGO_ANUNCIO_LI.valvula,
+      'desligado no meio. Tente de novo quando ele voltar.',
+      P.gate,
+    ],
+    [
+      'NEAR-MISS: a Reativar, the conta made inactive',
+      'reativar',
+      reativar(lanca(new LiContaInativaError(CONTA))),
+      CODIGO_ANUNCIO_LI.conferencia,
+      'problemas. Corrija os itens da lista e clique em Reativar.',
+      P.gate,
+    ],
+  ] as const)(
+    '%s mid-step ⇒ told as that action, under the step it ran',
+    async (_caso, acaoDoJob, passos, codigo, trecho, etapa) => {
+      const m = montar({ doc: { acao: acaoDoJob }, passos });
+      expect(await m.rodar()).toEqual({ desfecho: 'fim', estado: E.erro, etapa });
+      expect(m.lido().codigo).toBe(codigo);
+      expect(m.lido().mensagem).toContain(trecho);
     },
   );
 
