@@ -309,7 +309,7 @@ export const ALVOS: readonly Alvo[] = [
     colecao: 'prodAmazon',
     escopo: 'grupo',
     esquemas: [produtoAmazonLinkSchema],
-    campos: [ref('contaAmazonOuterRef')],
+    campos: [ref('contaAmazonOuterRef'), ref('produtoAmazonPaiOuterRef')],
   },
   {
     colecao: 'produtoMagalu2',
@@ -359,6 +359,12 @@ export const ALVOS: readonly Alvo[] = [
 ];
 
 /**
+ * Table paths no schema declares: legacy refs this app still reads off the raw
+ * document. `produtoAmazonPaiOuterRef` is read by `ponteiroPaiDoVinculoAmazon`.
+ */
+export const SO_NO_LEGADO: readonly string[] = ['prodAmazon: produtoAmazonPaiOuterRef'];
+
+/**
  * Ref leaves of a WALKED collection that this pass deliberately leaves alone.
  * `campos.test.ts` requires every ref leaf of an {@link ALVOS} schema to be in
  * the table or here, and every entry here to still name a real leaf.
@@ -395,7 +401,8 @@ export const COLECOES_NAO_CAMINHADAS: Readonly<Record<string, string>> = {
     'the stock ledger: the legacy model had no ref field, and the v2 reshape (#933) and every ' +
     'in-repo writer emit the canonical form — see `deposito-outer-ref` transform.ts',
   'pedidos/{pedidoId}/historicoFtIni':
-    'server-owned audit trail written only by `onPedidoChanged` (canonical); not in the legacy model',
+    'the legacy model has this collection but no ref field in it; `onPedidoChanged`, the only ' +
+    'writer here, emits the canonical form',
   'pedidos/{pedidoId}/historicoDeModificacoes':
     'written only by this app (canonical); not in the legacy model',
   'produtos/{produtoId}/historicoDeModificacoes':

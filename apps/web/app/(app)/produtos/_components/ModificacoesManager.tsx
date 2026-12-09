@@ -28,6 +28,7 @@ import {
   operacaoIdFromImpostoRef,
   type ImpostoProduto,
   type ProdutoExtraData,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { useObjectViewSections, useObjectViewTransactionDocuments } from '@delfrance/ui';
 import {
@@ -276,8 +277,12 @@ export function ModificacoesManager({ db, produtoId, disabled }: ModificacoesMan
         if (target.subcolecao === 'imposto') {
           const next = impostoProdutoSchema.parse(
             data === null
-              ? { impostoOpercaoOuterRef: `operacao/${target.docId}` }
-              : { ...data, id: target.docId, impostoOpercaoOuterRef: `operacao/${target.docId}` },
+              ? { impostoOpercaoOuterRef: refDaOperacaoDoImposto(target.docId) }
+              : {
+                  ...data,
+                  id: target.docId,
+                  impostoOpercaoOuterRef: refDaOperacaoDoImposto(target.docId),
+                },
           );
           base.impostos =
             base.impostos?.map((row) =>

@@ -36,9 +36,9 @@ const grupos = [
     data: grupoDeVariacoesSchema.parse({ nome: 'Cores', permiteFotos: true, variacoes: colors }),
   },
 ];
-const parentPhoto = fotoSchema.parse({ arquivoOuterRef: 'arquivos/parent' });
+const parentPhoto = fotoSchema.parse({ arquivoOuterRef: 'documents/arquivos/parent' });
 const bluePhoto = fotoSchema.parse({
-  arquivoOuterRef: 'arquivos/shared',
+  arquivoOuterRef: 'documents/arquivos/shared',
   grupoDeVariacoesOuterRef: grupoOuterRef(colorGroupId),
   variantePath: bluePath,
 });
@@ -143,8 +143,8 @@ describe('PhotoManager transfer highlights', () => {
   // PAR: the red gallery holds the SAME arquivo under its other stored spelling,
   // so it must refuse the blue photo exactly as it does for an identical ref.
   it('refuses a gallery that holds the dragged arquivo under its other ref spelling', () => {
-    const redCanonica = { ...redPhoto, arquivoOuterRef: 'documents/arquivos/shared' };
-    const { parent, blue, green, red } = renderGalleries([parentPhoto, bluePhoto, redCanonica]);
+    const redSemPrefixo = { ...redPhoto, arquivoOuterRef: 'arquivos/shared' };
+    const { parent, blue, green, red } = renderGalleries([parentPhoto, bluePhoto, redSemPrefixo]);
 
     startDrag(blue);
 
@@ -159,7 +159,7 @@ describe('PhotoManager transfer highlights', () => {
 
   // QUASE-PAR: an id differing only in case is ANOTHER arquivo, so red accepts.
   it('accepts a gallery whose photo id differs from the dragged one only in case', () => {
-    const redOutra = { ...redPhoto, arquivoOuterRef: 'documents/arquivos/SHARED' };
+    const redOutra = { ...redPhoto, arquivoOuterRef: 'arquivos/SHARED' };
     const { parent, blue, green, red } = renderGalleries([parentPhoto, bluePhoto, redOutra]);
 
     startDrag(blue);

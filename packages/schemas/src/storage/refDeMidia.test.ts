@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { toOuterRef } from '../shared/outerRef';
 import { buildFotoRefs, buildFotoRefsFromArquivoId, buildOriginalFotoRef } from './foto';
 import { arquivoIdDaRefDeMidia } from './refDeMidia';
 
@@ -17,16 +16,17 @@ describe('arquivoIdDaRefDeMidia', () => {
     expect(arquivoIdDaRefDeMidia('/documents/arquivos/p1_h/')).toBe('p1_h');
   });
 
-  it('EQUAL pair: every builder ref, bare or canonicalized, reads back to the id it was built from', () => {
+  it('EQUAL pair: every builder ref, canonical or bare, reads back to the id it was built from', () => {
     const refs = [
       ...Object.values(buildFotoRefs('p1', 'h')),
       ...Object.values(buildFotoRefsFromArquivoId('tm1_h')),
       buildOriginalFotoRef('tm1_h').arquivoOuterRef,
     ].filter((r): r is string => typeof r === 'string');
     for (const ref of refs) {
-      const id = ref.slice('arquivos/'.length);
+      expect(ref).toMatch(/^documents\/arquivos\/[^/]+$/);
+      const id = ref.slice('documents/arquivos/'.length);
       expect(arquivoIdDaRefDeMidia(ref)).toBe(id);
-      expect(arquivoIdDaRefDeMidia(toOuterRef(ref))).toBe(id);
+      expect(arquivoIdDaRefDeMidia(`arquivos/${id}`)).toBe(id);
     }
   });
 

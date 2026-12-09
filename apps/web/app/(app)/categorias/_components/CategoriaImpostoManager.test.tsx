@@ -60,7 +60,7 @@ function stored(operacaoId: string, over: Record<string, unknown>) {
   return {
     id: operacaoId,
     data: impostoCategoriaSchema.parse({
-      impostoCategoriaOperacaoOuterRef: `operacao/${operacaoId}`,
+      impostoCategoriaOperacaoOuterRef: `documents/operacao/${operacaoId}`,
       ...over,
     }),
   };

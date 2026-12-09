@@ -174,16 +174,17 @@ describe('lerCaminho / camposLidos', () => {
     expect(() => lerCaminho('a[]b')).toThrow(/encerrar/);
   });
 
-  it('projects a plain path whole and an array path up to its []', () => {
+  it('projects the TOP-LEVEL field of every path, once', () => {
     expect(
       camposLidos([
         { caminho: 'x' },
         { caminho: 'f.y' },
+        { caminho: 'f.z.w' },
         { caminho: 'fotos[].a' },
         { caminho: 'fotos[].b' },
         { caminho: 'ids[]' },
       ]),
-    ).toEqual(['x', 'f.y', 'fotos', 'ids']);
+    ).toEqual(['x', 'f', 'fotos', 'ids']);
   });
 });
 
@@ -314,6 +315,36 @@ describe('planejarDocumento', () => {
       'ausente',
       'ausente',
     ]);
+  });
+
+  it('a parent that is not a map is reported, not read as absent', () => {
+    const campos = [{ caminho: 'audio.audio' }, { caminho: 'resolucao.frete.ref' }];
+    const errado = planejarDocumento(campos, {
+      audio: 'arquivos/A1',
+      resolucao: { frete: ['int_frete/F1'] },
+    });
+    expect(errado.patch).toEqual({});
+    expect(errado.observacoes).toEqual([
+      {
+        campo: 'audio.audio',
+        indice: null,
+        valor: 'arquivos/A1',
+        veredito: { tipo: 'desconhecido', motivo: 'pai-nao-mapa' },
+      },
+      {
+        campo: 'resolucao.frete.ref',
+        indice: null,
+        valor: ['int_frete/F1'],
+        veredito: { tipo: 'desconhecido', motivo: 'pai-nao-mapa' },
+      },
+    ]);
+    // Near-miss: a null or missing parent is still just absent.
+    for (const data of [{}, { audio: null, resolucao: { frete: null } }, { resolucao: null }]) {
+      expect(planejarDocumento(campos, data).observacoes.map((o) => o.veredito.tipo)).toEqual([
+        'ausente',
+        'ausente',
+      ]);
+    }
   });
 
   it('a native reference inside an array element is normalised too', () => {

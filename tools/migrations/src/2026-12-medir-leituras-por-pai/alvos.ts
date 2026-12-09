@@ -224,7 +224,7 @@ export const ALVOS: readonly Alvo[] = [
     sub: 'prodAmazon',
     forma: SEM_ORDEM,
     leitores: [
-      'apps/amazon/lib/amazon/ancora/integracoesComProdutoAmazon.ts:238 — tx.get, link-change anchor denorm',
+      'packages/data/src/admin/produtos/sobreviventesAmazon.ts:51 — tx.get, link-change anchor denorm',
       'apps/amazon/lib/amazon/estoque/descobertaFirestore.ts:244 — Amazon stock discovery sweep',
     ],
   },

@@ -7,9 +7,9 @@ import { MigrationArgError } from '../runner';
  * tested with a fake call.
  */
 
-/** Documents in flight the ladder tries, after the 32 the census uses today. */
+/** Documents in flight the ladder tries, after the 32 the census used until 2026-12-08. */
 export const LARGURAS_PADRAO = [64, 128, 256, 512] as const;
-export const LARGURA_ATUAL = 32;
+export const LARGURA_BASE = 32;
 export const JANELA_PADRAO_S = 20;
 /** The Admin SDK opens one client (one gRPC channel) per 100 requests in flight. */
 export const CHAMADAS_POR_CANAL_SDK = 100;
@@ -28,7 +28,7 @@ const TRANSITORIOS: ReadonlySet<number> = new Set([DEADLINE_EXCEEDED, 13, 14]);
 export const FORMAS = ['sdk', 'simples', 'pagina-1', 'leitura-passada'] as const;
 /**
  * How the subcollections of one document are listed.
- * - `sdk`: `DocumentReference.listCollections()`, what the census calls today.
+ * - `sdk`: `DocumentReference.listCollections()`, what the census calls.
  *   gax retries RESOURCE_EXHAUSTED inside it, so throttling looks like latency.
  * - `simples`: the same RPC on a raw client, no retry.
  * - `pagina-1`: the same with `pageSize: 1` ("is there any?").
@@ -294,7 +294,7 @@ export async function rodarSonda(
 
   for (const forma of FORMAS) {
     // On 2026-12-08 nothing had come back after 15 s: the first step ramps longer.
-    const r = await passo(degrau(forma, LARGURA_ATUAL, forma === 'sdk' ? { rampaMs: 20_000 } : {}));
+    const r = await passo(degrau(forma, LARGURA_BASE, forma === 'sdk' ? { rampaMs: 20_000 } : {}));
     const opcional = forma === 'pagina-1' || forma === 'leitura-passada';
     // Quota always stops the run, even when concurrent calls were also refused.
     const pulavel = opcional && r.medida.recusa !== null && !r.medida.erros.has(RESOURCE_EXHAUSTED);

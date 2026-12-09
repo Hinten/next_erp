@@ -20,7 +20,9 @@ import {
   fotoSchema,
   fotosForVariacao,
   naoDocId,
-  toDocPathOrNull,
+  ARQUIVOS_COLLECTION,
+  arquivoIdDaRefDeMidia,
+  toOuterRef,
   toOuterRefOrNull,
   type ComponentesKit,
   type Foto,
@@ -386,8 +388,8 @@ function readFotos(value: unknown): Foto[] {
   return value.flatMap((raw: unknown) => {
     if (!record(raw)) return [];
     const ref = (value: unknown) => {
-      const path = toDocPathOrNull(value);
-      return path?.startsWith('arquivos/') ? path : null;
+      const id = arquivoIdDaRefDeMidia(value);
+      return id === null ? null : toOuterRef(`${ARQUIVOS_COLLECTION}/${id}`);
     };
     const parsed = fotoSchema.safeParse({
       ...raw,

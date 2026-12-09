@@ -188,7 +188,7 @@ applies the same rule to size-chart photos.
 Deleting a mensagem follows the same mark-first principle. `onMensagemDeleted`
 extracts the six supported fields (`anexoStorage`, `audio.audio`, `image.image`,
 `video.video`, `sticker.sticker`, `genericDocument.genericDocument`), accepts both
-`arquivos/<id>` and legacy `documents/arquivos/<id>`, and marks only files whose
+canonical `documents/arquivos/<id>` and older bare `arquivos/<id>`, and marks only files whose
 `filepath` is exactly `chat` or `whatsapp/<contaId>`. It never deletes directly: the
 same arquivo may still be used by another mensagem or conversa.
 

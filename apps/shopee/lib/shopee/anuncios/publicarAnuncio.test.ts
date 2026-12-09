@@ -133,7 +133,7 @@ function semearCatalogo(db: FakeDb, over: Record<string, unknown> = {}): void {
     larguraCm: 21.4,
     profundidadeCm: 29.2,
     precos: { [TABELA_NORMAL]: { valor: 49.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }],
+    fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-1' }],
     ...over,
   });
   db.seed(`produtos/${PAI}/extraData/singleton`, {
@@ -1351,8 +1351,8 @@ describe('aplicarPublicacao — a retentativa fiscal C13', () => {
   /** Two NCMs that must never be confused: the family's, and a child's. */
   const NCM_DO_PAI = '61091000';
   const NCM_DO_FILHO = '62034200';
-  /** `idRefSchema` refuses the `documents/` prefix on a STORED ref. */
-  const REF_OPERACAO_CURTA = 'operacao/op-1';
+  /** The only form the imposto schemas accept: any other drops the doc. */
+  const REF_DO_ESCOPO = 'documents/operacao/op-1';
 
   function semearImposto(db: FakeDb): void {
     // A operação existe mas o bundle não resolve imposto nenhum: o corpo sai
@@ -1382,12 +1382,12 @@ describe('aplicarPublicacao — a retentativa fiscal C13', () => {
     semearFilho(db);
     semearImposto(db);
     db.seed(`produtos/${PAI}/imposto/imp-pai`, {
-      impostoOpercaoOuterRef: REF_OPERACAO_CURTA,
+      impostoOpercaoOuterRef: REF_DO_ESCOPO,
       origem: '0',
       NCM: NCM_DO_PAI,
     });
     db.seed(`produtos/${FILHO}/imposto/imp-filho`, {
-      impostoOpercaoOuterRef: REF_OPERACAO_CURTA,
+      impostoOpercaoOuterRef: REF_DO_ESCOPO,
       origem: '0',
       NCM: NCM_DO_FILHO,
     });
@@ -2380,7 +2380,7 @@ describe('resolverFotosDaPublicacao — as imagens de opção do tier 1', () => 
   it('sobem com cap 1 e são chaveadas pelo fake path da variante', async () => {
     const db = new FakeDb();
     semearCatalogo(db);
-    semearFilho(db, { fotos: [{ arquivoOuterRef: 'arquivos/arq-filho' }] });
+    semearFilho(db, { fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-filho' }] });
     semearGrupo(db, { permiteFotos: true });
     const fake = clienteFake();
     const fotos = resolvedorFake();
@@ -2417,7 +2417,7 @@ describe('resolverFotosDaPublicacao — as imagens de opção do tier 1', () => 
   it('permiteFotos false não sobe imagem de opção nenhuma', async () => {
     const db = new FakeDb();
     semearCatalogo(db);
-    semearFilho(db, { fotos: [{ arquivoOuterRef: 'arquivos/arq-filho' }] });
+    semearFilho(db, { fotos: [{ arquivoOuterRef: 'documents/arquivos/arq-filho' }] });
     const fake = clienteFake();
     const fotos = resolvedorFake();
 
@@ -2799,8 +2799,8 @@ describe('publicar — size_chart_info (passo 18)', () => {
       tabelasMedidasShopee: { 'int-2': null, [INTEGRACAO]: entradas },
       tabelasDeMedidasMercadoLivre: 'lixo-do-corpus',
       fotos: [
-        { arquivoOuterRef: `arquivos/${ARQ_TABELA}` },
-        { arquivoOuterRef: `arquivos/${ARQ_TABELA_2}` },
+        { arquivoOuterRef: `documents/arquivos/${ARQ_TABELA}` },
+        { arquivoOuterRef: `documents/arquivos/${ARQ_TABELA_2}` },
       ],
     });
   }
@@ -2976,7 +2976,7 @@ describe('publicar — size_chart_info (passo 18)', () => {
       entrada(),
     );
 
-    expect(fotos.daTabela()).toEqual([{ cap: 1, arquivos: [`arquivos/${ARQ_TABELA}`] }]);
+    expect(fotos.daTabela()).toEqual([{ cap: 1, arquivos: [`documents/arquivos/${ARQ_TABELA}`] }]);
     expect(JSON.stringify(fotos.passes)).not.toContain(ARQ_TABELA_2);
     expect(fake.corpos[0]?.size_chart_info).toEqual({ size_chart: IMG_TABELA });
     expect(r?.tabelaDeMedidas).toMatchObject({

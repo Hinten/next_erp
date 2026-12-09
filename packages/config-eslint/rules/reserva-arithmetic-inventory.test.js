@@ -82,7 +82,9 @@ const INVENTARIO = {
 
   // ---- Reads it, floors via reservaEfetiva / estoqueDisponivel -----------
   'packages/data/src/admin/estoque/quantidades.ts':
-    'The PROMOTED marketplace quantity core (#1520 R9) — the same sweep math, now shared by Mercado Livre and Shopee. Every availability read goes through `estoqueDisponivel`; `desfazerMovimento` may synthesize a negative reservation on purpose (it is arithmetic, not a stored value) and that floor downstream is the ONLY thing keeping it harmless, pinned by a test.',
+    'The marketplace stock sweep (#1520 R9). Every availability read goes through `estoqueDisponivel` before the shared marketplace quantity calculation. `desfazerMovimento` may synthesize a negative reservation while reconstructing the window start. The downstream floor prevents it from adding stock, as tested in `quantidades.test.ts`.',
+  'packages/schemas/src/produto/pureLogic/estoqueMarketplace.ts':
+    'Comment only. The shared marketplace calculation receives each product and component’s availability after the caller applies `estoqueDisponivel`. It computes kit limits and rounds the result without reading or writing a reservation counter.',
   'packages/data/src/admin/estoque/ledger.ts':
     'Declares `MovimentoDaJanela.dr`, the window ledger’s SIGNED change in the reservation. Types only — no implementation, no arithmetic; each channel supplies its own aggregate and `quantidades.ts` above is what subtracts the value.',
   'apps/mercado-livre/lib/marketplace/importacao/importCore.ts':
@@ -109,6 +111,8 @@ const INVENTARIO = {
     'Movement editor. Local input state only; availability preview goes through `estoqueDisponivel`.',
   'apps/web/lib/reports/productLocation.ts':
     'Product-location report. Displays the stored reservation verbatim and computes availability through `estoqueDisponivel`, so a negative stored value stays visible without inventing stock.',
+  'apps/web/lib/tiktok-stock/stock.ts':
+    'The TikTok workbook export derives availability from the ERP warehouse row through `estoqueDisponivel`. An absent reservation field reads as zero and a malformed value makes availability indeterminate. `stock.test.ts` covers positive reservations reducing availability and a negative reservation leaving ten units at ten. The export performs no stock writes.',
   'apps/shopee/lib/shopee/produtos/mapeamento.ts':
     'Shopee listing import (#1517). Adds the reservation BACK into `quantidade` (Σ `seller_stock[].stock` is the BUYABLE count, i.e. `disponivel`). Floored with `reservaEfetiva` on the one branch that reads it — the overwrite of an existing row — so a stored negative cannot shrink the ERP count below Shopee’s on every re-import (#931); on the create branch the reserve is a literal 0. Pure: it plans the number and writes nothing.',
 

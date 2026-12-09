@@ -7,8 +7,9 @@
  * the whole request ceiling of an App Hosting backend. Every call opens one of
  * these deadlines (`abrirPrazo` from `@delfrance/core/wire`), reads the body
  * inside it, and a call that outlives it throws `AmazonTimeoutError` (the
- * `'documento'` and `'upload'` classes: `AmazonDocumentoEasyShipError` or
- * `AmazonDocumentoFeedError` with motivo `'prazo'`).
+ * `'documento'` and `'upload'` classes: `AmazonDocumentoEasyShipError`,
+ * `AmazonDocumentoFeedError` or `AmazonDocumentoDefinicaoError` with motivo
+ * `'prazo'`).
  *
  * ## Why the budget is keyed on the operation CLASS, not the endpoint
  *
@@ -34,10 +35,11 @@
  *   caller re-reads the provider's state and decides from that. The budget is
  *   longer than a read's because the body (a whole document) travels up.
  * - `'documento'` — a `GET` of a pre-signed object on a non-SP-API host: the
- *   Easy Ship label document (`documentosEasyShip.ts`) and the feed processing
- *   report (`documentosFeed.ts`). A cut download leaves nothing behind; the
- *   caller may repeat the WHOLE label call (or report read), never the
- *   download alone (the URL may have expired).
+ *   Easy Ship label document (`documentosEasyShip.ts`), the feed processing
+ *   report (`documentosFeed.ts`) and the product type schema
+ *   (`documentoDefinicao.ts`). A cut download leaves nothing behind; the
+ *   caller may repeat the WHOLE label call (or report or definition read),
+ *   never the download alone (the URL may have expired).
  * - `'upload'` — a `PUT` of a feed document to a pre-signed URL
  *   (`documentosFeed.ts`). A cut upload leaves an unused document behind, never
  *   a seller write; the caller repeats the WHOLE submission, never the PUT

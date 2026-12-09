@@ -184,10 +184,12 @@ editor's `PhotoManager` was the only reader that gated on doc existence.
 
 ## 7. Reference (wire) shapes
 
-- **`arquivoOuterRef` is a plain `'arquivos/<id>'` string** (NOT the
-  `documents/<col>/<id>` cross-model form). True for `Foto`, `Video`, `Anexo`.
-  ⚠️ **Readers never compare the raw string**: the imported corpus also carries
-  `documents/arquivos/<id>`, so every comparison, dedup, diff or doc lookup goes
+- **`arquivoOuterRef` is a canonical `'documents/arquivos/<id>'` string**
+  (`outerRefSchema`), the form the imported corpus stores. True for `Foto`,
+  `Video`, `Anexo`; the schemas refuse a bare `arquivos/<id>`, so build refs with
+  `buildFotoRefs` / `buildAnexo` / `toOuterRef`.
+  ⚠️ **Readers never compare the raw string**: a document written before that
+  rule can still hold the bare form, so every comparison, dedup, diff or doc lookup goes
   through `arquivoIdDaRefDeMidia` (`@delfrance/schemas`) and works on the id. The
   sweeps DELETE what they do not recognise as referenced.
 - **`Foto`** (`storage/foto.ts`): `arquivoOuterRef` (required) +
@@ -254,7 +256,7 @@ Wiring files onto, say, `pedidos` or `clientes`:
    owner is recoverable from the path.
 2. **Ref shape.** Add an `arquivoOuterRef` string field (or an array of
    `{ arquivoOuterRef }`, mirroring `anexoSchema`) to the entity's schema in
-   `packages/schemas`. Keep it a plain `'arquivos/<id>'` string.
+   `packages/schemas`. Keep it a canonical `'documents/arquivos/<id>'` string.
 3. **UI.** Reuse `PhotoManager`/`VideoManager` if the entity wants product-style
    galleries, else follow their pattern for a new manager. Wire via `ObjectView`
    `renderInput` + `section` + `prepareForSave: stripMarkedForDeletion`. Upload

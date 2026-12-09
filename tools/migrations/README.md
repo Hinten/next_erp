@@ -7,7 +7,7 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Forty-two dated subfolders live under `src/` today — thirty-one that write
+Forty-three dated subfolders live under `src/` today — thirty-two that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), nine read-only audits (`audit.ts` alone), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
@@ -143,10 +143,11 @@ it, and `src/caminhada.ts` a fourth — use them rather than hand-rolling a pool
   of an `integracoesComProduto` anchor census: one guarded, read-derived add per
   planned (produto, conta), bound by the census to the core's
   `adicionarContaSeViva` and its channel's survivor read. It carries the abort
-  contract both runbooks describe (settle, log in plan order, `ABORTADO …`,
-  rethrow), so a third census reuses it rather than copying it
+  contract the three runbooks describe (settle, log in plan order, `ABORTADO …`,
+  rethrow), so each census reuses it rather than copying it
   ([`li-integracoes-com-produto.README.md`](li-integracoes-com-produto.README.md),
-  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md)).
+  [`shopee-integracoes-com-produto.README.md`](shopee-integracoes-com-produto.README.md),
+  [`amazon-integracoes-com-produto.README.md`](amazon-integracoes-com-produto.README.md)).
 
 **Size the width for the RATE it gives, not by habit.** Throughput is Little's
 law — writes in flight ÷ round trip — so at ≈0.3 s, 16 in flight is ≈50
@@ -186,7 +187,7 @@ with one write per document, formerly 16 per page unless the row says otherwise:
 | `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
 | `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
 | `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |
-| `outer-ref-formato` (4 targets at once, 160 wide, ≤450/s) | 40 min 25 s (0 writes)       | ≈ 5 min (its runbook)       |
+| `outer-ref-formato` (4 targets at once, 160 wide, ≤450/s) | 40 min 25 s (0 writes)       | 3 min 05 s (measured)       |
 
 Each runbook carries its formula: from a run at the old shape,
 `L = 16 × (T_old − T_dry) / W`, and the new time is `max(T_dry, W × L / escritas)`
@@ -206,7 +207,9 @@ plus a round trip.
   write set is kits only; `ml-lastmarketplaceupdate` and `produto-sem-variacoes`
   write per-unit transactions or atomic batches, not one guarded
   update per document; `claims-remint` writes Auth claims, not Firestore;
-  `whatsapp-contato-cliente` has its own walk (`walk.ts`).
+  `whatsapp-contato-cliente` has its own walk (`walk.ts`) and commits atomic
+  100-op batches with a native precondition on every operation, paced by a ramp
+  (`lotes.ts`, `--ritmo`).
 
 Concurrency tests park every fake RPC on `src/agendaVirtual.ts` and release
 them one at a time when the program is idle — never staggered `setTimeout`s,

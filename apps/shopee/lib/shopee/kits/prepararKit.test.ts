@@ -115,7 +115,10 @@ function semearKit(db: FakeDb, over: Json = {}): void {
     larguraCm: 20,
     profundidadeCm: 30,
     precos: { 'tab-normal': { valor: 99.9 } },
-    fotos: [{ arquivoOuterRef: 'arquivos/arq-1' }, { arquivoOuterRef: 'arquivos/arq-2' }],
+    fotos: [
+      { arquivoOuterRef: 'documents/arquivos/arq-1' },
+      { arquivoOuterRef: 'documents/arquivos/arq-2' },
+    ],
     ...over,
   });
   db.seed(`produtos/${K}/extraData/singleton`, {

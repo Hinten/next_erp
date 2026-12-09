@@ -20,6 +20,7 @@ import {
   camposDeKitDoMembroUnico,
   ehKitVirtualEfetivo,
   type ProdutoExtraData,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import type { ProdutoDataPort, ProdutoWriteOp } from './port';
 
@@ -361,7 +362,7 @@ export function buildImpostoWriteOps(
         data: impostoProdutoSchema.parse({
           ...imp,
           id: operacaoId,
-          impostoOpercaoOuterRef: `operacao/${operacaoId}`,
+          impostoOpercaoOuterRef: refDaOperacaoDoImposto(operacaoId),
           timestamp: imp.timestamp ?? now,
         }) as Record<string, unknown>,
       });

@@ -81,7 +81,10 @@ describe('product media document refs', () => {
             db={db}
             storage={storage}
             value={[
-              { ...videoSchema.parse({ arquivoOuterRef: 'arquivos/media' }), arquivoOuterRef },
+              {
+                ...videoSchema.parse({ arquivoOuterRef: 'documents/arquivos/media' }),
+                arquivoOuterRef,
+              },
             ]}
             onChange={() => {}}
             disabled
@@ -151,7 +154,7 @@ describe('product media refs compare by ARQUIVO, never by the raw string', () =>
     await waitFor(() =>
       expect(onChange).toHaveBeenCalledExactlyOnceWith([
         { arquivoOuterRef: 'documents/arquivos/media' },
-        { arquivoOuterRef: 'arquivos/MEDIA' },
+        { arquivoOuterRef: 'documents/arquivos/MEDIA' },
       ]),
     );
   });
@@ -160,7 +163,7 @@ describe('product media refs compare by ARQUIVO, never by the raw string', () =>
   // keys apart, so both cards render and React reports no duplicate key.
   it('renders both stored spellings of one video as two cards without a key collision', () => {
     const erros = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const base = videoSchema.parse({ arquivoOuterRef: 'arquivos/media' });
+    const base = videoSchema.parse({ arquivoOuterRef: 'documents/arquivos/media' });
     render(
       <MantineTestProvider>
         <VideoManager
