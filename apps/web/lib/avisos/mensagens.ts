@@ -1309,6 +1309,14 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
       `preço que já tinha.${fraseAmostra(params)} O aviso se encerra quando a conferência diária ` +
       'de preços não encontrar mais nenhum caso.',
   },
+  // A frase vem pronta do job (`params.mensagem`, o mesmo texto do cartão do produto): o leitor
+  // não a remonta a partir do código.
+  [TIPO_AVISO.lojaIntegradaAnuncio]: {
+    titulo: 'Anúncio na Loja Integrada',
+    corpo: (params) =>
+      `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
+      'O aviso se encerra quando o produto for enviado de novo com sucesso.',
+  },
   // Sem `runbook` nos dois avisos por CONTA da Amazon: o conserto está no app —
   // uma nova autorização pelo painel de conexão da conta (o link do aviso).
   [TIPO_AVISO.amazonReconexaoPendente]: {

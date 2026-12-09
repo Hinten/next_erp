@@ -124,6 +124,7 @@ export const TIPO_AVISO_LABELS = {
   lojaIntegradaPrecoRecusado: 'Preço recusado pela Loja Integrada',
   lojaIntegradaPrecoNaoBaixado: 'Redução de preço não enviada à Loja Integrada',
   lojaIntegradaPrecoParado: 'Envio de preços da Loja Integrada parado',
+  lojaIntegradaAnuncio: 'Anúncio na Loja Integrada',
   amazonReconexaoPendente: 'Autorização da Amazon recusada',
   amazonReautorizacaoExpirando: 'Autorização da Amazon expirando',
   amazonSegredoLwaExpirando: 'Segredo do aplicativo da Amazon expirando',
@@ -1590,6 +1591,22 @@ export const TIPO_AVISO_LABELS = {
  *    queued sends, the read finished or not, or when a finished read left it
  *    nothing to send — never when it had something to send and queued none);
  *    and the orphan pass once the conta is gone.
+ *
+ * **`lojaIntegradaAnuncio`** — a listing job of one ROOT produto in one Loja
+ *    Integrada conta (master plan step 11: Enviar, Pausar or Reativar) ended in
+ *    `erro`. A Pausar or Reativar that fails over a row an Enviar raised, or
+ *    over a `dado-perdido` row, leaves that row as it is: the card carries the
+ *    failure. `critico` for `dado-perdido` and `criacao-incerta`, else `atencao`.
+ *
+ *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: produtoId })`
+ *    — one row per (conta, root produto).
+ *  - **`params`**: `loja`, `produto` (the ERP produto id), `acao`, `codigo` (also
+ *    the `motivo`) and `mensagem` (the job's own sentence).
+ *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
+ *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
+ *    (any open row); a Pausar or Reativar that ends `concluido` (only a row a
+ *    status job raised that is not `dado-perdido`); and the orphan pass once the
+ *    conta is gone.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1629,6 +1646,7 @@ export const tipoAvisoSchema = z
     'lojaIntegradaPrecoRecusado',
     'lojaIntegradaPrecoNaoBaixado',
     'lojaIntegradaPrecoParado',
+    'lojaIntegradaAnuncio',
     'amazonReconexaoPendente',
     'amazonReautorizacaoExpirando',
     'amazonSegredoLwaExpirando',
@@ -1678,6 +1696,7 @@ export const TIPO_AVISO = {
   lojaIntegradaPrecoRecusado: 'lojaIntegradaPrecoRecusado',
   lojaIntegradaPrecoNaoBaixado: 'lojaIntegradaPrecoNaoBaixado',
   lojaIntegradaPrecoParado: 'lojaIntegradaPrecoParado',
+  lojaIntegradaAnuncio: 'lojaIntegradaAnuncio',
   amazonReconexaoPendente: 'amazonReconexaoPendente',
   amazonReautorizacaoExpirando: 'amazonReautorizacaoExpirando',
   amazonSegredoLwaExpirando: 'amazonSegredoLwaExpirando',
