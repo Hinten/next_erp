@@ -63,7 +63,7 @@ import {
   despacharAnuncioLi,
   falhaDaEscritaAnuncioLi,
 } from './despachoAnuncio';
-import type { ErroDoFimLi, FimAnuncioLi } from './estadoAnuncio';
+import { type ErroDoFimLi, type FimAnuncioLi, mesclarFatosLi } from './estadoAnuncio';
 
 const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
@@ -116,12 +116,12 @@ const tarefa = (seq: number) => ({
 
 /* ------------------------------- the steps ------------------------------- */
 
+type Feito = Extract<DesfechoDoPassoLi, { kind: 'feito' }>;
+
 /**
  * The status step, through the real engine: GET, nothing to do when the store already shows
  * `ativo`, else reserve, PUT the echo with `ativo` flipped, read it back.
  */
-type Feito = Extract<DesfechoDoPassoLi, { kind: 'feito' }>;
-
 function naLoja(ativo: boolean, depois: Partial<Omit<Feito, 'kind'>> = {}): ExecutorDePassoLi {
   return {
     async executar(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
@@ -177,7 +177,7 @@ function naLoja(ativo: boolean, depois: Partial<Omit<Feito, 'kind'>> = {}): Exec
       if (r.kind === 'sem-restauracao') throw new TypeError('sem cópia segura');
       const volta = await lerCorpoDeVoltaLi(aberto.motor, PAI);
       if (!volta.verificado) {
-        return { kind: 'pausa', fatos: [], notas: [], olhada: true, motivo: 'sem-volta' };
+        return { kind: 'pausa', fatos: [], notas: [], olhada: true };
       }
       return feito([{ mapa: 'emEscrita', produtoId: RAIZ, tirar: por }]);
     },
@@ -199,13 +199,16 @@ const lanca = (err: Error, antes: () => void = () => undefined): ExecutorDePasso
 });
 
 const GATE: AnuncioLojaIntegrada['gate'] = { ids: [501], aConferir: [], voltas: 0 };
-const gateFeito = devolve({
-  kind: 'feito',
-  fatos: [],
-  decisoes: { gate: GATE },
-  notas: [],
-  estagioTerminado: true,
-});
+const feitoCom = (over: Partial<Omit<Feito, 'kind'>> = {}) =>
+  devolve({ kind: 'feito', fatos: [], decisoes: {}, notas: [], estagioTerminado: true, ...over });
+const gateFeito = feitoCom({ decisoes: { gate: GATE } });
+const olhar = devolve({ kind: 'pausa', fatos: [], notas: [], olhada: true });
+/** Another dispatch's reservation on a produto this job does not step on. */
+const OUTRA = { idLi: 9, resumo: RESUMO, vezes: 1, despacho: 'despacho-morto', em: 1 };
+const tirarOutra = (db: FakeDb) => () =>
+  mesclarFatosLi(asDb(db), CONTA, RAIZ, [
+    { mapa: 'emEscrita', produtoId: 'prod-outro', tirar: OUTRA },
+  ]);
 
 /** An action whose start check counts its runs. */
 function acao(
@@ -259,13 +262,18 @@ function montar(o: OpcoesMontagem = {}) {
   const relogio = { agoraMs: AGORA_MS };
   const fila = {
     falha: null as Error | null,
+    /** Runs inside the next enqueue, before the queue answers (one-shot). */
+    antes: null as (() => Promise<void>) | null,
     chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
   };
   const agendador = criarAgendadorAnuncioLi({
     fila: () => ({
-      enqueue: (payload, opcoes) => {
+      enqueue: async (payload, opcoes) => {
         fila.chamadas.push({ payload, opcoes });
-        return fila.falha === null ? Promise.resolve() : Promise.reject(fila.falha);
+        const antes = fila.antes;
+        fila.antes = null;
+        if (antes !== null) await antes();
+        if (fila.falha !== null) throw fila.falha;
       },
     }),
     desligado: false,
@@ -297,12 +305,18 @@ function montar(o: OpcoesMontagem = {}) {
     increment,
     tentativa,
     agendador,
-    novoId: () => `d-${String(++despachos)}`,
+    novoId: () => `despacho-${String(++despachos)}`,
     passos,
   });
   const rodar = (seq = 0, tentativa = 0, passos = o.passos) => {
     relogio.agoraMs += 1_000;
     return despacharAnuncioLi(asDb(db), tarefa(seq), deps(tentativa, passos));
+  };
+  /** A dispatch of run `execucao`, seq 0, with the listing valve closed: it ends `erro valvula`. */
+  const rodarFechado = (execucao: string) => {
+    const d = deps();
+    const ambiente = { ...d.ambiente, [VALVULA_ENV_LI.anuncio]: MODO_LI.off };
+    return despacharAnuncioLi(asDb(db), { ...tarefa(0), execucao }, { ...d, ambiente });
   };
   const lido = () => anuncioLojaIntegradaSchema.parse(db.ler(DOC));
   const metodos = () => p.requisicoes.map((r) => r.metodo);
@@ -317,6 +331,7 @@ function montar(o: OpcoesMontagem = {}) {
     relogio,
     deps,
     rodar,
+    rodarFechado,
     lido,
     metodos,
     puts,
@@ -355,11 +370,11 @@ describe('ownership and plumbing', () => {
   });
 
   it.each([
-    ['no document', null, 0, 'ausente'],
-    ['another run', { execucao: 'exec-2' }, 0, 'outra-execucao'],
-    ['an ended job', { estado: 'concluido' }, 0, 'encerrado'],
-    ['an older seq', { seq: 3 }, 1, 'outra-execucao'],
-  ] as const)('%s ⇒ `%s`: no call, no write, nothing queued', async (_caso, doc, seq, desfecho) => {
+    ['no document', 'ausente', null, 0],
+    ['another run', 'outra-execucao', { execucao: 'exec-2' }, 0],
+    ['an ended job', 'encerrado', { estado: 'concluido' }, 0],
+    ['an older seq', 'outra-execucao', { seq: 3 }, 1],
+  ] as const)('%s ⇒ `%s`: no call, no write, nothing queued', async (_caso, desfecho, doc, seq) => {
     const m = montar({ doc, passos: pausar() });
     const antes = m.db.escritas.length;
     expect((await m.rodar(seq)).desfecho).toBe(desfecho);
@@ -401,7 +416,7 @@ describe('ownership and plumbing', () => {
     '⚠️ not built — %s ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read',
     async (_caso, passos, etapa) => {
       const m = montar({ passos });
-      expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+      expect(await m.rodar()).toEqual({ desfecho: 'fim', estado: E.erro, etapa });
       expect(m.lido()).toMatchObject({
         codigo: CODIGO_ANUNCIO_LI.falhaInterna,
         codigoDe: 'pausar',
@@ -456,19 +471,19 @@ describe('ownership and plumbing', () => {
       estado: E.executando,
       gate: GATE,
       passo: { produtoId: RAIZ, etapa: P.mostrarPai, pausas: 0 },
-      despacho: 'd-1',
+      despacho: 'despacho-1',
     });
     expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
   });
 
-  it('the last step ⇒ the end stamped at the SAME seq, nothing queued', async () => {
+  it('the last step ⇒ the end stamped at the SAME seq, under its own step, nothing queued', async () => {
     const m = montar({ passos: pausar() });
-    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.concluido });
+    expect(await m.rodar()).toEqual({ desfecho: 'fim', estado: E.concluido, etapa: P.pausar });
     expect(m.lido()).toMatchObject({ estado: E.concluido, seq: 0, pausado: true });
     // `toEqual`: a `toMatchObject` on `{}` matches any map.
     expect(m.lido().emEscrita).toEqual({});
     expect(m.puts()).toHaveLength(1);
-    expect(m.reservaNoPut).toEqual(['d-1']);
+    expect(m.reservaNoPut).toEqual(['despacho-1']);
     expect(m.fila.chamadas).toEqual([]);
   });
 });
@@ -476,8 +491,6 @@ describe('ownership and plumbing', () => {
 /* -------------------------------- soft pause -------------------------------- */
 
 describe('the soft pause', () => {
-  const olhar = devolve({ kind: 'pausa', fatos: [], notas: [], olhada: true, motivo: 'olhar' });
-
   it('the same step one seq ahead, both counts up, queued at 60 s; the task resolves', async () => {
     const m = montar({ passos: pausar(olhar) });
     expect(await m.rodar()).toMatchObject({ desfecho: 'pausa', etapa: P.pausar });
@@ -495,7 +508,7 @@ describe('the soft pause', () => {
   ] as const)('the run’s cap: stored %i ⇒ `%s`', async (pausas, desfecho, depois) => {
     const passo = { produtoId: RAIZ, etapa: 'pausar', pausas: 0 };
     const m = montar({ doc: { pausas, seq: 3, passo }, passos: pausar(olhar) });
-    expect((await m.rodar(3)).desfecho).toBe(desfecho);
+    expect(await m.rodar(3)).toMatchObject({ desfecho, etapa: P.pausar });
     expect(m.lido().pausas).toBe(depois);
     if (desfecho === 'fim') expect(m.lido().codigo).toBe(CODIGO_ANUNCIO_LI.lojaNaoRespondeu);
   });
@@ -520,7 +533,7 @@ describe('the soft pause', () => {
     await expect(escrita.rodar()).rejects.toBeInstanceOf(LiHttpError);
     expect(escrita.puts()).toHaveLength(1);
     expect(escrita.lido()).toMatchObject({ seq: 0, estado: E.executando });
-    expect(escrita.lido().emEscrita[RAIZ]?.despacho).toBe('d-1');
+    expect(escrita.lido().emEscrita[RAIZ]?.despacho).toBe('despacho-1');
   });
 
   it('⚠️ a 429 on the PUT is rethrown, never a refusal', async () => {
@@ -548,7 +561,9 @@ describe('the soft pause', () => {
 
   it('another dispatch’s write under 5 minutes old ⇒ a WAIT, zero calls', async () => {
     const em = AGORA_MS;
-    const emEscrita = { [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'd-outro', em } };
+    const emEscrita = {
+      [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'despacho-outro', em },
+    };
     const m = montar({ doc: { emEscrita }, passos: pausar() });
     expect((await m.rodar()).desfecho).toBe('pausa');
     expect(m.metodos()).toEqual([]);
@@ -558,7 +573,9 @@ describe('the soft pause', () => {
 
   it('NEAR-MISS: one older than 5 minutes ⇒ the step runs', async () => {
     const em = AGORA_MS - 300_000;
-    const emEscrita = { [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'd-outro', em } };
+    const emEscrita = {
+      [RAIZ]: { idLi: 500, resumo: RESUMO, vezes: 1, despacho: 'despacho-outro', em },
+    };
     const m = montar({ doc: { emEscrita }, passos: pausar() });
     expect((await m.rodar()).desfecho).toBe('fim');
     expect(m.puts()).toHaveLength(1);
@@ -616,7 +633,7 @@ describe('failures', () => {
     });
     await m.rodar();
     expect(m.puts()).toHaveLength(1);
-    expect(m.reservaNoPut).toEqual(['d-1']);
+    expect(m.reservaNoPut).toEqual(['despacho-1']);
     expect(m.lido()).toMatchObject({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja });
     expect(m.lido().emEscrita).toEqual({});
     expect(m.lido().mensagem).toContain('400');
@@ -652,6 +669,27 @@ describe('failures', () => {
     expect(sem.metodos()).toEqual([]);
   });
 
+  it.each([
+    ['a Pausar', 'pausar', pausar(), true],
+    [
+      'NEAR-MISS: a Reativar',
+      'reativar',
+      reativar(naLoja(true, { decisoes: { gate: GATE } })),
+      false,
+    ],
+  ] as const)(
+    '%s ended `credencial`: “may still be on sale” on the card and on the aviso ⇒ %s',
+    async (_caso, acaoDoJob, passos, naVenda) => {
+      const m = montar({ doc: { acao: acaoDoJob }, passos });
+      m.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(401, { erro: 'x' })));
+      expect((await m.rodar()).estado).toBe(E.erro);
+      const { codigo, mensagem } = m.lido();
+      expect(codigo).toBe(CODIGO_ANUNCIO_LI.credencial);
+      expect(mensagem?.includes('ainda pode estar à venda')).toBe(naVenda);
+      expect(m.db.ler(AVISO)?.params).toMatchObject({ mensagem });
+    },
+  );
+
   it('a dry run ⇒ `simulado` with its note, `pausado` unchanged, no PUT, no aviso', async () => {
     const m = montar({ valvula: MODO_LI.dryRun, passos: pausar() });
     expect((await m.rodar()).estado).toBe(E.simulado);
@@ -664,6 +702,40 @@ describe('failures', () => {
   });
 });
 
+/* --------------------------- the end and its aviso --------------------------- */
+
+describe('the end stamp and its aviso', () => {
+  it('⚠️ a dead job’s `concluido` after a takeover never closes the aviso the takeover raised', async () => {
+    const m = montar({});
+    const tomada: { r?: unknown } = {};
+    const tomarEFazer: ExecutorDePassoLi = {
+      executar: async () => {
+        // Another run (a Reativar) takes the job over, and its first dispatch ends at once.
+        m.db.seed(DOC, docAnuncio({ acao: 'reativar', execucao: 'exec-2' }));
+        tomada.r = await m.rodarFechado('exec-2');
+        m.relogio.agoraMs += 5_000;
+        return { kind: 'feito', fatos: [], decisoes: {}, notas: [], estagioTerminado: true };
+      },
+    };
+    expect((await m.rodar(0, 0, pausar(tomarEFazer))).desfecho).toBe('parado');
+    expect(tomada.r).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.lido()).toMatchObject({ execucao: 'exec-2', codigo: CODIGO_ANUNCIO_LI.valvula });
+    expect(m.db.ler(AVISO)).toMatchObject({
+      motivo: CODIGO_ANUNCIO_LI.valvula,
+      params: { acao: 'reativar' },
+    });
+    expect(m.db.ler(AVISO)?.resolvidoEm ?? null).toBeNull();
+  });
+
+  it('NEAR-MISS: the job’s own `concluido` closes the aviso an earlier run raised', async () => {
+    const m = montar({ passos: pausar() });
+    expect(await m.rodarFechado(EXEC)).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    m.db.seed(DOC, docAnuncio());
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.concluido });
+    expect(m.db.ler(AVISO)).toMatchObject({ resolucaoMotivo: 'anuncio-concluido' });
+  });
+});
+
 /* ------------------------- lost replies and overlap ------------------------- */
 
 describe('lost replies and overlapping dispatches', () => {
@@ -672,7 +744,7 @@ describe('lost replies and overlapping dispatches', () => {
     m.db.respostaPerdidaNaProximaEscrita(DOC);
     expect((await m.rodar()).estado).toBe(E.concluido);
     expect(m.puts()).toHaveLength(1);
-    expect(m.reservaNoPut).toEqual(['d-1']);
+    expect(m.reservaNoPut).toEqual(['despacho-1']);
   });
 
   it('the checkpoint’s reply lost ⇒ the chain goes on with our delay', async () => {
@@ -680,6 +752,23 @@ describe('lost replies and overlapping dispatches', () => {
     m.db.respostaPerdidaNaProximaEscrita(DOC);
     expect((await m.rodar()).desfecho).toBe('passo');
     expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
+  });
+
+  it('⚠️ the checkpoint’s reply lost and a fact merge before the re-read ⇒ still ours: the chain goes on at 0 s', async () => {
+    const m = montar({
+      doc: { acao: 'reativar', pausado: true, emEscrita: { 'prod-outro': OUTRA } },
+      pai: { ativo: false },
+      passos: reativar(naLoja(true, { decisoes: { gate: GATE } })),
+    });
+    m.db.antesDaProximaEscrita(DOC, () => undefined);
+    m.db.antesDaProximaEscrita(DOC, () => {
+      m.db.respostaPerdidaNaProximaEscrita(DOC);
+      m.db.antesDaProximaLeitura(DOC, tirarOutra(m.db));
+    });
+    expect(await m.rodar()).toMatchObject({ desfecho: 'passo', etapa: P.mostrarPai });
+    expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
+    expect(m.lido()).toMatchObject({ seq: 1, despacho: 'despacho-1' });
+    expect(m.lido().emEscrita).toEqual({});
   });
 
   describe('the checkpoint beaten by another dispatch’s checkpoint of the same step', () => {
@@ -692,7 +781,10 @@ describe('lost replies and overlapping dispatches', () => {
     });
     const outro = { produtoId: RAIZ, etapa: 'mostrar-pai', pausas: 0 };
     const vencer = (m: ReturnType<typeof montar>) => () => {
-      m.db.seed(DOC, docAnuncio({ acao: 'reativar', seq: 1, despacho: 'd-outro', passo: outro }));
+      m.db.seed(
+        DOC,
+        docAnuncio({ acao: 'reativar', seq: 1, despacho: 'despacho-outro', passo: outro }),
+      );
     };
 
     it('⇒ our facts merged, its decisions kept, the courtesy at 60 s, never rethrown', async () => {
@@ -702,7 +794,7 @@ describe('lost replies and overlapping dispatches', () => {
       expect(m.fila.chamadas).toEqual([enfileirada(1, 60)]);
       expect(m.lido()).toMatchObject({
         seq: 1,
-        despacho: 'd-outro',
+        despacho: 'despacho-outro',
         passo: outro,
         ocultos: { 'prod-filho': 501 },
       });
@@ -714,7 +806,7 @@ describe('lost replies and overlapping dispatches', () => {
       m.fila.falha = falhaDoFunctions('unknown-error', 503);
       m.db.antesDaProximaEscrita(DOC, vencer(m));
       expect((await m.rodar(0, 0)).desfecho).toBe('parado');
-      expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando, despacho: 'd-outro' });
+      expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando, despacho: 'despacho-outro' });
       expect(m.db.ler(AVISO)).toBeUndefined();
     });
   });
@@ -732,9 +824,13 @@ describe('lost replies and overlapping dispatches', () => {
     expect((await m.rodar(0)).desfecho).toBe('parado');
     expect(segundo.r).toMatchObject({ desfecho: 'passo' });
     expect(m.puts()).toHaveLength(1);
-    expect(m.reservaNoPut).toEqual(['d-2']);
+    expect(m.reservaNoPut).toEqual(['despacho-2']);
     expect(m.fila.chamadas).toEqual([enfileirada(1, 0)]);
-    expect(m.lido()).toMatchObject({ seq: 1, passo: { etapa: P.mostrarPai }, despacho: 'd-2' });
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      passo: { etapa: P.mostrarPai },
+      despacho: 'despacho-2',
+    });
   });
 
   it('⚠️ a second dispatch between the first’s reservation and its checkpoint ⇒ one PUT in all', async () => {
@@ -779,7 +875,7 @@ describe('lost replies and overlapping dispatches', () => {
     const m = montar({ passos: pausar() });
     let tomado: DocData | undefined;
     m.db.antesDaProximaEscrita(DOC, () => {
-      m.db.seed(DOC, docAnuncio({ execucao: 'exec-2', seq: 4, despacho: 'd-outro' }));
+      m.db.seed(DOC, docAnuncio({ execucao: 'exec-2', seq: 4, despacho: 'despacho-outro' }));
       tomado = m.db.ler(DOC);
     });
     expect((await m.rodar()).desfecho).toBe('parado');
@@ -807,7 +903,7 @@ describe('the queue’s last attempt', () => {
     expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu });
     expect(ordem(m).slice(-2)).toEqual(['aviso', 'anuncio']);
     // Sent, so maybe in flight: the reservation stays.
-    expect(m.lido().emEscrita[RAIZ]?.despacho).toBe('d-1');
+    expect(m.lido().emEscrita[RAIZ]?.despacho).toBe('despacho-1');
   });
 
   it('a TypeError ⇒ `falha-interna`, the same error rethrown', async () => {
@@ -842,12 +938,17 @@ describe('the queue’s last attempt', () => {
     expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
   });
 
-  it('our checkpoint landed and the queue refuses ⇒ `erro fila` on seq + 1, not rethrown', async () => {
+  it('our checkpoint landed and the queue refuses ⇒ `erro falha-interna` on seq + 1, not rethrown', async () => {
     const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
     m.fila.falha = falhaDoFunctions('unknown-error', 503);
     expect((await m.rodar(0, ULTIMA)).desfecho).toBe('parado');
-    expect(m.lido()).toMatchObject({ seq: 1, estado: E.erro, codigo: CODIGO_ANUNCIO_LI.fila });
-    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.fila });
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+      codigoDe: 'reativar',
+    });
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
   });
 
   it('NEAR-MISS: before the last attempt the same refusal is rethrown, the job left running', async () => {
@@ -860,7 +961,7 @@ describe('the queue’s last attempt', () => {
   it('⚠️ seq + 1 moved by ANOTHER dispatch: the courtesy, never a stamp, never rethrown', async () => {
     const bug = new TypeError('defeito');
     const mover = (m: ReturnType<typeof montar>) => () => {
-      m.db.seed(DOC, docAnuncio({ acao: 'reativar', seq: 1, despacho: 'd-outro' }));
+      m.db.seed(DOC, docAnuncio({ acao: 'reativar', seq: 1, despacho: 'despacho-outro' }));
     };
     const ok = montar({ doc: { acao: 'reativar' } });
     expect((await ok.rodar(0, ULTIMA, reativar(lanca(bug, mover(ok))))).desfecho).toBe('cortesia');
@@ -870,18 +971,31 @@ describe('the queue’s last attempt', () => {
     recusada.fila.falha = falhaDoFunctions('unknown-error', 503);
     const r = await recusada.rodar(0, ULTIMA, reativar(lanca(bug, mover(recusada))));
     expect(r.desfecho).toBe('parado');
-    expect(recusada.lido()).toMatchObject({ seq: 1, estado: E.executando, despacho: 'd-outro' });
+    expect(recusada.lido()).toMatchObject({
+      seq: 1,
+      estado: E.executando,
+      despacho: 'despacho-outro',
+    });
     expect(recusada.db.ler(AVISO)).toBeUndefined();
   });
 
-  it('the first read finds seq + 1 and the queue refuses ⇒ `erro fila` on it; before: rethrown', async () => {
+  it('the first read finds seq + 1 and the queue refuses ⇒ `erro falha-interna` on it; before: rethrown', async () => {
     const m = montar({ doc: { seq: 1 }, passos: pausar() });
     m.fila.falha = falhaDoFunctions('unknown-error', 503);
     await expect(m.rodar(0, ULTIMA - 1)).rejects.toThrow();
     expect(m.lido().estado).toBe(E.executando);
     expect((await m.rodar(0, ULTIMA)).desfecho).toBe('parado');
-    expect(m.lido()).toMatchObject({ seq: 1, estado: E.erro, codigo: CODIGO_ANUNCIO_LI.fila });
-    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.fila });
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+      codigoDe: 'pausar',
+    });
+    expect(m.lido().mensagem).toContain('ainda pode estar à venda');
+    expect(m.db.ler(AVISO)).toMatchObject({
+      motivo: CODIGO_ANUNCIO_LI.falhaInterna,
+      params: { acao: 'pausar' },
+    });
   });
 
   it('another run took the job ⇒ rethrown, nothing written', async () => {
@@ -897,6 +1011,83 @@ describe('the queue’s last attempt', () => {
     expect(m.db.escritas).toHaveLength(antes);
     expect(m.lido().execucao).toBe('exec-2');
   });
+
+  it('⚠️ our checkpoint landed, a fact merge rewrote one of its maps, the queue refuses ⇒ still ours: the stamp on seq + 1', async () => {
+    const m = montar({
+      doc: { acao: 'reativar', pausado: true, emEscrita: { 'prod-outro': OUTRA } },
+      pai: { ativo: false },
+      passos: reativar(naLoja(true, { decisoes: { gate: GATE } })),
+    });
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    m.fila.antes = tirarOutra(m.db);
+    expect((await m.rodar(0, ULTIMA)).desfecho).toBe('parado');
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+    });
+    expect(m.lido().emEscrita).toEqual({});
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+  });
+
+  it('a transient Firestore failure of the aviso ⇒ one ERROR line, the stamp still lands, the error rethrown', async () => {
+    const bug = new TypeError('defeito');
+    const m = montar({ passos: pausar(lanca(bug)) });
+    m.db.falharEscrita(AVISO, grpc(14, 'indisponivel'));
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(bug);
+    expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] aviso-falhou',
+      expect.objectContaining({ produtoId: RAIZ, code: 14 }),
+    );
+  });
+
+  it('the queue refused and the aviso fails transiently ⇒ the stamp on seq + 1 still lands', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    m.db.falharEscrita(AVISO, grpc(14, 'indisponivel'));
+    expect((await m.rodar(0, ULTIMA)).desfecho).toBe('parado');
+    expect(m.lido()).toMatchObject({
+      seq: 1,
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+    });
+    expect(m.db.ler(AVISO)).toBeUndefined();
+    expect(m.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] aviso-falhou',
+      expect.objectContaining({ code: 14 }),
+    );
+  });
+
+  it('NEAR-MISS: an aviso failure that is not transient ⇒ that failure thrown, nothing stamped', async () => {
+    const negado = grpc(7, 'negado');
+    const bug = new TypeError('defeito');
+    const m = montar({ passos: pausar(lanca(bug)) });
+    m.db.falharEscrita(AVISO, negado);
+    await expect(m.rodar(0, ULTIMA)).rejects.toBe(negado);
+    expect(m.lido()).toMatchObject({ estado: E.executando, codigo: null });
+
+    const fila = montar({ doc: { acao: 'reativar' }, passos: reativar(gateFeito) });
+    fila.fila.falha = falhaDoFunctions('unknown-error', 503);
+    fila.db.falharEscrita(AVISO, negado);
+    await expect(fila.rodar(0, ULTIMA)).rejects.toBe(negado);
+    expect(fila.lido()).toMatchObject({ seq: 1, estado: E.executando, codigo: null });
+  });
+
+  it.each([
+    [ULTIMA - 1, E.executando, null],
+    [ULTIMA, E.erro, CODIGO_ANUNCIO_LI.recusadoPelaLoja],
+  ] as const)(
+    'a 400 on the deciding GET, attempt %i ⇒ the job `%s`',
+    async (tentativa, estado, codigo) => {
+      const m = montar({ passos: pausar() });
+      m.p.fila.push(naProxima(DETALHE, 'GET', () => respostaJson(400, { erro: 'x' })));
+      await expect(m.rodar(0, tentativa)).rejects.toBeInstanceOf(LiHttpError);
+      expect(m.lido()).toMatchObject({ estado, codigo });
+      expect(m.puts()).toEqual([]);
+      if (codigo !== null) expect(m.lido().mensagem).toContain(`recusou ${RAIZ} (erro 400)`);
+    },
+  );
 
   it('an unparseable document still ours by its raw fields ⇒ `falha-interna` stamped', async () => {
     const m = montar({ doc: { pausas: -1 }, passos: pausar() });

@@ -4,26 +4,36 @@
  *
  * Order: the payload (unparseable ⇒ dropped, zero reads); the valve, FIRST; the job document (a
  * task of another run, an ended job or an older `seq` does nothing; the stored `seq` one ahead is a
- * courtesy enqueue of its task, nothing else); a closed valve ends `erro valvula`; an action or a
- * step with no executor ends `erro falha-interna` with one ERROR line, before any credential read;
- * at `seq` 0 the action's own Firestore check; a write of another dispatch reserved under 5 minutes
- * ago holds the step off (a WAIT); then the step. The write context opens only when the step asks.
+ * courtesy enqueue of its task, nothing else); a closed valve ⇒ `erro valvula`; an action with no
+ * entry ⇒ `erro falha-interna`; at `seq` 0 the action's own Firestore check; a step with no
+ * executor ⇒ `erro falha-interna`; a write of another dispatch reserved under 5 minutes ago holds
+ * the step off (a WAIT); then the step. Every end before the step reads no credential, and the
+ * write context opens only when the step asks.
  *
- * Root rule 7: every write is in `estadoAnuncio.ts` (tier 1 on the version this dispatch read or
- * wrote; a lost reply recognised as ours). A reservation that loses sends NOTHING: to the same
- * step it is a wait, to anything else the dispatch stops with no write. Only one of two dispatches
- * of one `seq` can reserve, so only one sends.
+ * Root rule 7: every write to the job document is in `estadoAnuncio.ts` (tier 1 on the version
+ * this dispatch read or wrote; a lost reply recognised as ours). A reservation that loses sends
+ * NOTHING: to the same step it is a wait, to anything else the dispatch stops with no write. Only
+ * one of two dispatches of one `seq` can reserve, so only one sends.
  *
  * The soft pause: a step that ends with nothing of ours in flight (the executor says so, or a
  * transient failure of a read, the run holding no write) checkpoints the SAME step one `seq` ahead
  * and queues it 60 s later, spending no queue attempt. Every pause counts toward the run's cap; a
  * look (not a wait) also counts toward the step's. Past the cap ⇒ `erro loja-nao-respondeu`.
  *
+ * The end: an `erro` end writes the aviso first, then the stamp (a stamp that fails is retried and
+ * ends the same way). Any other end stamps first and syncs the aviso only once its own stamp
+ * landed, on a clock read before that stamp: a dead job's late end never closes the aviso of the
+ * job that took over. ⚠️ Residuals: an `erro` stamp that loses to a takeover after its aviso landed
+ * leaves an aviso of a job the card no longer shows; a `concluido` whose aviso sync fails after its
+ * stamp landed leaves the aviso open over a `concluido` card.
+ *
  * The queue's last attempt re-reads the job: still ours ⇒ the aviso, then the error stamped, then
- * the error rethrown; one `seq` ahead ⇒ the successor queued again at 60 s, and stamped `erro fila`
- * only when that fails and the checkpoint that moved it was OURS. ⚠️ Residual: an end stamp that
- * loses to a takeover after its aviso landed leaves an aviso of a job the card no longer shows; the
- * next job's end resolves or raises it again.
+ * the error rethrown; one `seq` ahead ⇒ the successor queued again at 60 s, and stamped `erro
+ * falha-interna` only when that fails and the checkpoint that moved it was OURS (told by its
+ * decision fields, which no fact merge rewrites). No retry follows the last attempt, so there a
+ * TRANSIENT Firestore failure of the aviso is logged and the stamp still runs. ⚠️ Residual: the
+ * fresh read failing, an aviso failure that is not transient, or the stamp failing leaves the job
+ * `executando` with nothing queued.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import {
@@ -32,6 +42,7 @@ import {
   LiNetworkError,
   LiThrottleError,
 } from '@delfrance/integrations-loja-integrada';
+import { isGrpcStatusError, isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import {
   ACAO_ANUNCIO_LI,
@@ -98,6 +109,7 @@ import {
   type ProblemaAnuncioLi,
   carimbarLi,
   checkpointLi,
+  decisaoSemFatosLi,
   decisoesDoFimLi,
   encerrarLi,
   lerAnuncioLi,
@@ -174,13 +186,11 @@ export type DesfechoDoPassoLi =
       readonly notas: readonly NotaAnuncioLi[];
       /** A look at the store (counts toward the step's own looks); `false`: a wait. */
       readonly olhada: boolean;
-      readonly motivo: string;
     }
   | { readonly kind: 'fim'; readonly fim: FimAnuncioLi };
 
 export interface ExecutorDePassoLi {
-  /** Firestore only, before the write context: may end or pause the step with zero calls. */
-  readonly antes?: (e: EntradaComMotorLi) => Promise<DesfechoDoPassoLi | null>;
+  /** A step that returns before `abrirMotor` makes no call and reads no credential. */
   readonly executar: (e: EntradaComMotorLi) => Promise<DesfechoDoPassoLi>;
 }
 
@@ -373,7 +383,7 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     return terminar(x, erroFim({ codigo: CODIGO_ANUNCIO_LI.valvula, params: { acao: doc.acao } }));
   }
   const construida = (deps.passos ?? PASSOS_ANUNCIO_LI)[doc.acao];
-  if (construida === undefined) return naoConstruido(x, null);
+  if (construida === undefined) return naoConstruido(x, doc.acao, null);
 
   const vinculosDaRaiz = await lerVinculosDoProdutoLi(db, doc.produtoId);
   const base: EntradaDoPassoLi = { db, doc, posse, vinculosDaRaiz, deps };
@@ -404,18 +414,18 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     membros = marcados;
   }
   const executor = construida.passos[passo.etapa];
-  if (executor === undefined) return naoConstruido(x, passo.etapa);
+  if (executor === undefined) return naoConstruido(x, doc.acao, passo.etapa);
 
   // A write another dispatch reserved may still reach the store: wait it out, with zero calls.
+  // (This dispatch drew its id before its first read, so no stored entry can be its own.)
   const emEscrita = Object.hasOwn(atual.emEscrita, passo.produtoId)
     ? atual.emEscrita[passo.produtoId]
     : undefined;
   if (
     emEscrita !== undefined &&
-    emEscrita.despacho !== x.despacho &&
     deps.agoraMs() - emEscrita.em < PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS
   ) {
-    return pausar(x, atual, passo, membros, espera('escrita-em-voo'));
+    return pausar(x, atual, passo, membros, espera());
   }
 
   const entrada: EntradaComMotorLi = {
@@ -428,19 +438,19 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
   };
   let d: DesfechoDoPassoLi;
   try {
-    d = (await executor.antes?.(entrada)) ?? (await executor.executar(entrada));
+    d = await executor.executar(entrada);
   } catch (err) {
     if (err instanceof LiReservaPerdidaError) {
       if (err.veredito === 'parar') return resultado('parado', null, passo.etapa);
-      return pausar(x, docDoBruto(posse.bruto), passo, membros, espera('reserva'));
+      return pausar(x, docDoBruto(posse.bruto), passo, membros, espera());
     }
-    const classificado = await classificarFalhaDoPassoLi(x, err);
+    const classificado = await classificarFalhaDoPassoLi(x, doc.acao, err);
     if (classificado === null) throw err;
     d = classificado;
   }
   switch (d.kind) {
     case 'fim':
-      return terminar(x, d.fim, membros === null ? {} : { membros });
+      return terminar(x, d.fim, membros === null ? {} : { membros }, passo.etapa);
     case 'pausa':
       return pausar(x, docDoBruto(posse.bruto), passo, membros, d);
     case 'feito':
@@ -449,8 +459,8 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
 }
 
 /** A wait: nothing looked at, so the step's own looks do not move. */
-function espera(motivo: string): Extract<DesfechoDoPassoLi, { kind: 'pausa' }> {
-  return { kind: 'pausa', fatos: [], notas: [], olhada: false, motivo };
+function espera(): Extract<DesfechoDoPassoLi, { kind: 'pausa' }> {
+  return { kind: 'pausa', fatos: [], notas: [], olhada: false };
 }
 
 function concluido(): FimAnuncioLi {
@@ -507,11 +517,12 @@ async function abrirMotor(x: DespachoLi): Promise<MotorAbertoLi> {
 /** A step or an action with no executor: never a silent success. */
 function naoConstruido(
   x: DespachoLi,
+  acao: AcaoAnuncioLi,
   etapa: EtapaAnuncioLi | null,
 ): Promise<ResultadoDespachoAnuncioLi> {
-  const acao = x.doc?.acao ?? ACAO_ANUNCIO_LI.enviar;
   linhaDeErro(x.deps, 'passo-nao-construido', { ...idsDe(x), acao, etapa });
-  return terminar(x, erroFim({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }));
+  const fim = erroFim({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } });
+  return terminar(x, fim, {}, etapa ?? undefined);
 }
 
 /**
@@ -581,9 +592,9 @@ export async function falhaDaEscritaAnuncioLi(
  */
 async function classificarFalhaDoPassoLi(
   x: DespachoLi,
+  acao: AcaoAnuncioLi,
   err: unknown,
 ): Promise<DesfechoDoPassoLi | null> {
-  const acao = x.doc?.acao ?? ACAO_ANUNCIO_LI.enviar;
   const fim = (f: FimAnuncioLi): DesfechoDoPassoLi => ({ kind: 'fim', fim: f });
   if (err instanceof LiChamadasDesligadasError) {
     return fim(erroFim({ codigo: CODIGO_ANUNCIO_LI.valvula, params: { acao } }));
@@ -610,14 +621,21 @@ async function classificarFalhaDoPassoLi(
     if (parque === null) return null;
     return fim(erroFim({ codigo: CODIGO_ANUNCIO_LI.credencial, params: { conta: lojaDe(x) } }));
   }
-  const passageira =
-    err instanceof LiThrottleError ||
+  if (!falhaPassageiraLi(err)) return null;
+  return { kind: 'pausa', fatos: [], notas: [], olhada: true };
+}
+
+/**
+ * Transient: the store busy or down (a 429 or a 5xx, both `transitorio`), a cut connection, the
+ * credential pin, the write deadline.
+ */
+function falhaPassageiraLi(err: unknown): boolean {
+  return (
     (err instanceof LiHttpError && err.transitorio) ||
     err instanceof LiNetworkError ||
     err instanceof LiCredencialTrocadaError ||
-    err instanceof PrazoDeEscritaEsgotadoLiError;
-  if (!passageira) return null;
-  return { kind: 'pausa', fatos: [], notas: [], olhada: true, motivo: 'falha-passageira' };
+    err instanceof PrazoDeEscritaEsgotadoLiError
+  );
 }
 
 /** A step that ended: the next one is decided on the stored document the checkpoint writes over. */
@@ -657,7 +675,7 @@ async function seguir(
       fatos: [...fatos, ...fimDaAcao.fatos],
       notas: [...d.notas, ...fimDaAcao.notas],
     };
-    return terminar(x, fim, { ...d.decisoes, membros: agora.membros });
+    return terminar(x, fim, { ...d.decisoes, membros: agora.membros }, passo.etapa);
   }
   const acao = base.doc.acao;
   const montar = (bruto: BrutoAnuncioLi): Record<string, unknown> => {
@@ -687,7 +705,8 @@ function pausar(
   const fatos = [...d.fatos, ...tirarReservado(x)];
   if (lido.pausas + 1 > MAX_PAUSAS_ANUNCIO_LI) {
     const fim = erroFim({ codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu, params: { acao } });
-    return terminar(x, { ...fim, fatos, notas: d.notas }, membros === null ? {} : { membros });
+    const decisoes = membros === null ? {} : { membros };
+    return terminar(x, { ...fim, fatos, notas: d.notas }, decisoes, passo.etapa);
   }
   const montar = (bruto: BrutoAnuncioLi): Record<string, unknown> => ({
     ...(membros === null ? {} : { membros }),
@@ -743,7 +762,7 @@ async function cortesia(x: DespachoLi): Promise<boolean> {
 
 /**
  * The first read found `seq + 1` still running: the successor queued again, nothing else. A named
- * queue refusal rethrows, but on the last attempt it is stamped `erro fila` on that `seq`.
+ * queue refusal rethrows, but on the last attempt it is stamped on that `seq`.
  */
 async function cortesiaNaLeitura(
   x: DespachoLi,
@@ -760,15 +779,18 @@ async function cortesiaNaLeitura(
   }
 }
 
-/** The queue's error: `erro fila` on `seq + 1`, aviso first, on the version of the read that saw it. */
+/**
+ * The queue refused the successor on the last attempt: `erro falha-interna` on `seq + 1` (a step
+ * already ran, so never the start's `fila`), aviso first, on the version of the read that saw it.
+ */
 async function carimbarFilaNoSeguinte(
   x: DespachoLi,
   bruto: BrutoAnuncioLi,
   versao: PosseAnuncioLi['versao'],
 ): Promise<void> {
   const acao = acaoDoBruto(x, bruto);
-  const fim = erroFim({ codigo: CODIGO_ANUNCIO_LI.fila, params: {} });
-  await avisar(x, acao, fim);
+  const fim = erroFim({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } });
+  await avisarNaUltima(x, acao, fim);
   await carimbarLi(
     x.db,
     { contaId: x.tarefa.contaId, produtoId: x.tarefa.produtoId, versao },
@@ -780,7 +802,12 @@ async function carimbarFilaNoSeguinte(
   );
 }
 
-function avisar(x: DespachoLi, acao: AcaoAnuncioLi, fim: FimAnuncioLi): Promise<unknown> {
+function avisar(
+  x: DespachoLi,
+  acao: AcaoAnuncioLi,
+  fim: FimAnuncioLi,
+  agoraMs: number = x.deps.agoraMs(),
+): Promise<unknown> {
   return avisarFimDoAnuncioLi(
     x.db,
     {
@@ -789,22 +816,40 @@ function avisar(x: DespachoLi, acao: AcaoAnuncioLi, fim: FimAnuncioLi): Promise<
       produtoId: x.tarefa.produtoId,
       acao,
       fim,
-      agoraMs: x.deps.agoraMs(),
+      agoraMs,
     },
     { increment: x.deps.increment, logger: x.deps.logger },
   );
 }
 
-/** The end: the aviso first, then the end stamp. */
+/** The last attempt's aviso: no retry follows, so a TRANSIENT failure is logged, never fatal. */
+async function avisarNaUltima(
+  x: DespachoLi,
+  acao: AcaoAnuncioLi,
+  fim: FimAnuncioLi,
+): Promise<void> {
+  try {
+    await avisar(x, acao, fim);
+  } catch (falha) {
+    if (!isTransientGrpcError(falha)) throw falha;
+    const code = isGrpcStatusError(falha) ? falha.code : null;
+    linhaDeErro(x.deps, 'aviso-falhou', { ...idsDe(x), code });
+  }
+}
+
+/** The end (module header): `erro` ⇒ the aviso, then the stamp; else the stamp, then the aviso. */
 async function terminar(
   x: DespachoLi,
   fim: FimAnuncioLi,
   decisoes: Record<string, unknown> = {},
+  etapa: EtapaAnuncioLi | null = x.doc?.passo?.etapa ?? null,
 ): Promise<ResultadoDespachoAnuncioLi> {
   const posse = x.posse;
   const doc = x.doc;
   if (posse === null || doc === null) throw new TypeError('anuncio: posse ausente');
-  await avisar(x, doc.acao, fim);
+  const agoraMs = x.deps.agoraMs();
+  const erro = fim.estado === ESTADO_ANUNCIO_LI.erro;
+  if (erro) await avisar(x, doc.acao, fim, agoraMs);
   const fatos = [...fim.fatos, ...tirarReservado(x)];
   const r = await encerrarLi(
     x.db,
@@ -812,9 +857,9 @@ async function terminar(
     { fatos, montar: (bruto) => ({ ...decisoes, ...decisoesDoFimLi(bruto, doc.acao, fim) }) },
     relogioDe(x.deps),
   );
-  return r === 'gravado'
-    ? resultado('fim', fim.estado, doc.passo?.etapa ?? null)
-    : resultado('parado');
+  if (r !== 'gravado') return resultado('parado');
+  if (!erro) await avisar(x, doc.acao, fim, agoraMs);
+  return resultado('fim', fim.estado, etapa);
 }
 
 /** The code the last attempt stamps for an error no step concluded on. */
@@ -822,18 +867,13 @@ function erroDaUltimaTentativa(x: DespachoLi, acao: AcaoAnuncioLi, err: unknown)
   if (err instanceof LiAuthError) {
     return erroFim({ codigo: CODIGO_ANUNCIO_LI.credencial, params: { conta: lojaDe(x) } });
   }
-  const passageira =
-    err instanceof LiThrottleError ||
-    (err instanceof LiHttpError && err.transitorio) ||
-    err instanceof LiNetworkError ||
-    err instanceof LiCredencialTrocadaError ||
-    err instanceof PrazoDeEscritaEsgotadoLiError;
-  if (passageira) return erroFim({ codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu, params: { acao } });
+  if (falhaPassageiraLi(err)) {
+    return erroFim({ codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu, params: { acao } });
+  }
   if (err instanceof LiHttpError) {
-    const rotulo = `produto ${x.tarefa.produtoId}`;
     return erroFim({
       codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja,
-      params: { rotulo, status: err.status },
+      params: { rotulo: x.tarefa.produtoId, status: err.status },
     });
   }
   return erroFim({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } });
@@ -847,7 +887,7 @@ async function naUltimaTentativa(x: DespachoLi, err: unknown): Promise<Resultado
   const acao = acaoDoBruto(x, bruto);
   if (mesmoPassoEmExecucaoLi(bruto, x.tarefa)) {
     const fim = erroDaUltimaTentativa(x, acao, err);
-    await avisar(x, acao, fim);
+    await avisarNaUltima(x, acao, fim);
     await carimbarLi(
       x.db,
       { contaId: x.tarefa.contaId, produtoId: x.tarefa.produtoId, versao },
@@ -861,8 +901,8 @@ async function naUltimaTentativa(x: DespachoLi, err: unknown): Promise<Resultado
     throw err;
   }
   if (mesmoPassoEmExecucaoLi(bruto, sucessor(x))) {
-    // Our own hand-off only when the checkpoint that moved it is ours.
-    const nosso = x.patchesDoCheckpoint.some((p) => guardaOPatchLi(bruto, p));
+    // Our own hand-off only when the checkpoint that moved it is ours, judged on its decisions.
+    const nosso = x.patchesDoCheckpoint.some((p) => guardaOPatchLi(bruto, decisaoSemFatosLi(p)));
     if (await cortesia(x)) return resultado('cortesia');
     if (nosso) await carimbarFilaNoSeguinte(x, bruto, versao);
     return resultado('parado');

@@ -3,12 +3,14 @@
  * dispatch (master plan step 11): the reservation before a store write, the checkpoint, the end
  * stamp, the fact merge and the stamp of an error on a step another dispatch named.
  *
- * Root rule 7, tiers 1 and 0 only: every write is `update(patch, { lastUpdateTime })` on the
- * version the writer last read or wrote. No multi-document atomic read-and-write here, so no
- * inventory row. The Admin SDK retries a commit with the same precondition, so a write that LANDED
- * and lost only its reply comes back as a 9: every write re-reads and counts it as written when the
- * stored document holds its whole patch (`guardaOPatchLi`). Each decision patch is unique to its
- * dispatch (`despacho` and its own ms `atualizadoEm`), so "holds the patch" means "we wrote it".
+ * Root rule 7, tier 1 only: every write is `update(patch, { lastUpdateTime })` on the version the
+ * writer last read or wrote. No multi-document atomic read-and-write here, so no inventory row.
+ * The Admin SDK retries a commit with the same precondition, so a write that LANDED and lost only
+ * its reply comes back as a 9: every write re-reads and counts it as written when the stored
+ * document holds its patch (`guardaOPatchLi`). The checkpoint and the end stamp are judged on
+ * their DECISION fields alone ({@link decisaoSemFatosLi}): another dispatch's fact merge may
+ * rewrite a fact map they carried, and their decision fields are unique to the write (`despacho`,
+ * its own ms `atualizadoEm`, and a `seq` or an `estado` no reservation writes).
  *
  * **Facts and decisions.** A FACT (`emEscrita`, `ocultos`, `intencao`, `descricaoNaLoja`, `fotos`)
  * says what the store holds or may hold, and lands for whoever holds the job: a dispatch that lost
@@ -35,7 +37,7 @@ import {
   anuncioLojaIntegradaSchema,
   cabecalhoAnuncioLiSchema,
   idAnuncioLi,
-  mensagemAnuncioLi,
+  mensagemDoFimAnuncioLi,
 } from '@delfrance/schemas';
 
 import { deepEqual } from '../core/igualdadeJsonLi';
@@ -103,6 +105,23 @@ export type LeituraAnuncioLi =
 
 export type MapaDeFatosLi = 'emEscrita' | 'ocultos';
 export type CampoDeFatoLi = 'intencao' | 'descricaoNaLoja' | 'fotos';
+
+const CHAVES_DE_FATO_LI = {
+  emEscrita: true,
+  ocultos: true,
+  intencao: true,
+  descricaoNaLoja: true,
+  fotos: true,
+} as const satisfies Record<MapaDeFatosLi | CampoDeFatoLi, true>;
+
+/** A decision patch without its fact keys: what tells one decision write from every other. */
+export function decisaoSemFatosLi(
+  patch: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(patch).filter(([chave]) => !Object.hasOwn(CHAVES_DE_FATO_LI, chave)),
+  );
+}
 
 /** A fact: lands for whoever holds the job. `tirar` carries the value the step judged. */
 export type FatoAnuncioLi =
@@ -253,16 +272,16 @@ export function mesclarNotasLi(
   return saida.slice(-MAX_NOTAS_ANUNCIO_LI);
 }
 
-/** The sentence of an error end. */
-export function mensagemDoErroLi<C extends CodigoAnuncioLi>(e: {
-  readonly codigo: C;
-  readonly params: ParamsAnuncioLi[C];
-}): string {
-  return mensagemAnuncioLi(e.codigo, e.params);
+/** The sentence of an error end of `acao`'s job: the card's and the aviso's. */
+export function mensagemDoErroLi<C extends CodigoAnuncioLi>(
+  acao: AcaoAnuncioLi,
+  e: { readonly codigo: C; readonly params: ParamsAnuncioLi[C] },
+): string {
+  return mensagemDoFimAnuncioLi(acao, e.codigo, e.params);
 }
 
 /**
- * Pure: the DECISION fields an end stamps (5.4). A status job over an open Enviar error keeps the
+ * Pure: the DECISION fields an end stamps. A status job over an open Enviar error keeps the
  * card's error and adds its own failure as a note; its notes carry `caso: acao`. `seq` is never
  * bumped, `passo` kept, `progresso` cleared. A stored `avisos` that does not read is left as it is.
  */
@@ -284,7 +303,7 @@ export function decisoesDoFimLi(
   }
   const notas: NotaAnuncioLi[] = [...fim.notas];
   if (fim.estado === ESTADO_ANUNCIO_LI.erro) {
-    const mensagem = mensagemDoErroLi(fim);
+    const mensagem = mensagemDoErroLi(acao, fim);
     if (preservar) {
       notas.push({ codigo: fim.codigo, caso: acao, mensagem, itens: [] });
     } else {
@@ -422,7 +441,7 @@ async function escreverDecisaoLi(
     }
     const leitura = await lerAnuncioLi(db, posse.contaId, posse.produtoId);
     if (leitura.kind === 'ausente') return 'parado';
-    if (guardaOPatchLi(leitura.bruto, patch)) {
+    if (guardaOPatchLi(leitura.bruto, decisaoSemFatosLi(patch))) {
       avancar(posse, leitura.versao, leitura.bruto);
       return 'gravado';
     }

@@ -28,6 +28,7 @@ import {
   ROTAS_AVISO,
   SEVERIDADE_AVISO,
   TIPO_AVISO,
+  avisoAnuncioDeStatusLi,
   chaveDeAviso,
 } from '@delfrance/schemas';
 
@@ -80,18 +81,10 @@ function base(e: FimParaAvisoLi): Omit<PlanoAviso, 'relogioEvento'> {
 
 /** A status job may touch the open row only when a status job raised it and nothing was lost. */
 function deUmStatusSemPerda(dados: Readonly<Record<string, unknown>>): boolean {
-  const params: unknown = Object.hasOwn(dados, 'params') ? dados.params : undefined;
-  if (typeof params !== 'object' || params === null) return false;
-  const acao: unknown = Reflect.get(params, 'acao');
-  const codigo: unknown = Reflect.get(params, 'codigo');
-  return (
-    (acao === ACAO_ANUNCIO_LI.pausar || acao === ACAO_ANUNCIO_LI.reativar) &&
-    typeof codigo === 'string' &&
-    codigo !== CODIGO_ANUNCIO_LI.dadoPerdido
-  );
+  return avisoAnuncioDeStatusLi(Object.hasOwn(dados, 'params') ? dados.params : undefined);
 }
 
-/** Syncs the row with how a job ended (the module header's table). Runs BEFORE the end stamp. */
+/** Syncs the row with how a job ended (the module header's table). */
 export async function avisarFimDoAnuncioLi(
   db: Firestore,
   e: FimParaAvisoLi,
@@ -128,7 +121,7 @@ export async function avisarFimDoAnuncioLi(
         severidade: CRITICOS.has(e.fim.codigo)
           ? SEVERIDADE_AVISO.critico
           : SEVERIDADE_AVISO.atencao,
-        params: { ...b.params, codigo: e.fim.codigo, mensagem: mensagemDoErroLi(e.fim) },
+        params: { ...b.params, codigo: e.fim.codigo, mensagem: mensagemDoErroLi(e.acao, e.fim) },
         motivo: e.fim.codigo,
         relogioEvento,
       },

@@ -131,12 +131,10 @@ export function depsDePrecoLi(
  * two can then never disagree about the environment (the listing valve, its canary list, the read
  * switch), the clock, the pacer's sleep or the write deadline.
  *
- * - `tentativa`: the Cloud Tasks attempt, 0-based — only the queue's LAST one stamps the job with
- *   an error; every earlier one rethrows so the retry re-derives.
+ * - `tentativa`: the Cloud Tasks attempt, 0-based.
  * - `agendador`: the listing producer on the WRITES queue, for the next step, a soft pause or a
  *   courtesy, built from the environment per dispatch.
- * - `novoId`: the dispatch's own id, stamped on every write it makes to the job document — how a
- *   later read tells this dispatch's reservation from another's.
+ * - `novoId`: one id per dispatch (`randomUUID`).
  */
 export function depsDeAnuncioLi(
   registro: { readonly tentativa: number; readonly idTarefa: string | null },
