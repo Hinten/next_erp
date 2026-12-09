@@ -13,6 +13,7 @@ export const REGRA = {
   mesmoMidConteudo: 'mesmo-mid-copia-mais-nova',
   estado: 'estado-da-conversa-mais-nova',
   foraAtendimento: 'fora-atendimento-mais-recente',
+  duranteAtendimento: 'durante-atendimento-mais-recente',
   clienteAmbiguo: 'cliente-ambiguo-escolhido',
   semCliente: 'sem-cliente-conversa-excluida',
   semClienteMensagem: 'sem-cliente-mensagem-excluida',
@@ -50,6 +51,7 @@ export const CONTENT_RULES: ReadonlySet<Regra> = new Set([
   REGRA.mesmoMidConteudo,
   REGRA.estado,
   REGRA.foraAtendimento,
+  REGRA.duranteAtendimento,
 ]);
 
 interface Doc {
@@ -105,14 +107,24 @@ export function newestConversa<T extends Doc>(conversas: readonly T[]): T | null
 }
 
 /**
- * `recebido_fora_atendimento` is when the contact last got the out-of-hours
- * auto-reply, and the sender allows one per 24 h. The merged conversa did get
- * the LATEST of them; any earlier value could send the contact a second one.
- * Undefined = an unreadable date, which stays a conflict.
+ * When the contact last got each daily auto-reply (`enviarMsgAutomatica`):
+ * in business hours, and out of them. The sender allows one of each per 24 h.
+ * The merged conversa did get the LATEST of them; any earlier value could send
+ * the contact a second one. Lucas extended rule 5 to the in-hours field on
+ * 2026-12-09.
  */
-export const latestAutoReply = (conversas: readonly Doc[]): unknown =>
+export const AUTO_REPLY_FIELDS = {
+  recebido_fora_atendimento: REGRA.foraAtendimento,
+  recebido_durante_atendimento: REGRA.duranteAtendimento,
+} as const satisfies Record<string, Regra>;
+export type AutoReplyField = keyof typeof AUTO_REPLY_FIELDS;
+export const isAutoReplyField = (field: string): field is AutoReplyField =>
+  Object.hasOwn(AUTO_REPLY_FIELDS, field);
+
+/** The latest value of `field`. Undefined = an unreadable date, which stays a conflict. */
+export const latestAutoReply = (conversas: readonly Doc[], field: AutoReplyField): unknown =>
   pickDate(
-    conversas.map((c) => c.data.recebido_fora_atendimento),
+    conversas.map((c) => c.data[field]),
     'max',
   );
 

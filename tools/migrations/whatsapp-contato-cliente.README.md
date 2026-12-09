@@ -58,15 +58,15 @@ sempre vence. Cada documento decidido gera uma linha `rule` no JSONL e no manife
 (regra, caminho e qual origem venceu, nunca o conteúdo). O resumo imprime uma
 contagem por regra em `rules`, inclusive as que deram zero.
 
-| #   | Caso (contagem de 2026-12-08)                           | Decisão                                                                            | Nome em `rules`                                                                                 |
-| --- | ------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| 1   | Envio antigo `salva`/`enviando` sem `mid` (211)         | Vira `erro` (4), com um texto em `error` se estava vazio                           | `envio-pendente-vira-erro`                                                                      |
-| 2   | Mesmo `mid`, só datas ou `midGroup` diferentes (91)     | Uma cópia, com a data mais antiga; `midGroup` da cópia mais antiga que tem um      | `mesmo-mid-data-mais-antiga`                                                                    |
-| 3   | Mesmo `mid`, conteúdo diferente (4)                     | Uma cópia inteira, a mais nova                                                     | `mesmo-mid-copia-mais-nova`                                                                     |
-| 4   | Duas conversas do cliente com atendimento diferente (8) | Estado da conversa mais nova                                                       | `estado-da-conversa-mais-nova`                                                                  |
-| 5   | `recebido_fora_atendimento` diferente (3)               | O valor mais recente                                                               | `fora-atendimento-mais-recente`                                                                 |
-| 6   | Conversa que casa com 2 ou 3 clientes (41)              | Quem tem CPF/CNPJ válido; entre esses (ou se ninguém tem), o cadastrado por último | `cliente-ambiguo-escolhido`                                                                     |
-| 7   | Conversa sem nenhum cliente (2)                         | Excluída com mensagens e `resumo`, só com `--excluir-sem-cliente <máximo>`         | `sem-cliente-conversa-excluida`, `sem-cliente-mensagem-excluida`, `sem-cliente-resumo-excluido` |
+| #   | Caso (contagem de 2026-12-08)                                                   | Decisão                                                                            | Nome em `rules`                                                                                 |
+| --- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 1   | Envio antigo `salva`/`enviando` sem `mid` (211)                                 | Vira `erro` (4), com um texto em `error` se estava vazio                           | `envio-pendente-vira-erro`                                                                      |
+| 2   | Mesmo `mid`, só datas ou `midGroup` diferentes (91)                             | Uma cópia, com a data mais antiga; `midGroup` da cópia mais antiga que tem um      | `mesmo-mid-data-mais-antiga`                                                                    |
+| 3   | Mesmo `mid`, conteúdo diferente (4)                                             | Uma cópia inteira, a mais nova                                                     | `mesmo-mid-copia-mais-nova`                                                                     |
+| 4   | Duas conversas do cliente com atendimento diferente (8)                         | Estado da conversa mais nova                                                       | `estado-da-conversa-mais-nova`                                                                  |
+| 5   | `recebido_fora_atendimento` ou `recebido_durante_atendimento` diferente (3 + 5) | O valor mais recente                                                               | `fora-atendimento-mais-recente`, `durante-atendimento-mais-recente`                             |
+| 6   | Conversa que casa com 2 ou 3 clientes (41)                                      | Quem tem CPF/CNPJ válido; entre esses (ou se ninguém tem), o cadastrado por último | `cliente-ambiguo-escolhido`                                                                     |
+| 7   | Conversa sem nenhum cliente (2)                                                 | Excluída com mensagens e `resumo`, só com `--excluir-sem-cliente <máximo>`         | `sem-cliente-conversa-excluida`, `sem-cliente-mensagem-excluida`, `sem-cliente-resumo-excluido` |
 
 - **Regra 1.** `erro` é terminal: o envio e a varredura do app novo só pegam `salva`
   e `enviando`, e um status da Meta precisa do `mid`.
@@ -83,8 +83,10 @@ contagem por regra em `rules`, inclusive as que deram zero.
   foi feita antes de um campo ausente numa cópia contar como diferença.
 - **Regra 4.** Relógios: `ultima_modificacao`, `ultimaModificacaoIntegracao`,
   `data_cadastro`. Empate total: a conversa canônica. Nenhuma data: conflito.
-- **Regra 5.** O campo guarda quando o contato recebeu a última resposta automática
-  fora do horário (uma a cada 24 h). Um valor mais antigo poderia mandar outra.
+- **Regra 5.** Os dois campos guardam quando o contato recebeu a última resposta
+  automática, fora e dentro do horário (uma de cada a cada 24 h). Um valor mais antigo
+  poderia mandar outra. Cada campo tem sua contagem; o de dentro do horário entrou em
+  2026-12-09 (decisão de Lucas), quando apareceram 5 conflitos nele.
 - **Regra 6.** "Mais recente" é o `timestamp` do cliente (data de cadastro). Não usa
   `ultimaModificacao`, que uma migração preencheu. Empate: menor ID. O vínculo fica
   com `confirmadaManualmente: false`.

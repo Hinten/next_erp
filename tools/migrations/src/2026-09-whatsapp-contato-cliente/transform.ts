@@ -12,7 +12,10 @@ import {
 import {
   CONTENT_RULES,
   DELIVERY_FIELDS,
+  AUTO_REPLY_FIELDS,
+  isAutoReplyField,
   latestAutoReply,
+  type AutoReplyField,
   newestConversa,
   pickClaimant,
   REGRA,
@@ -525,8 +528,7 @@ export function planWhatsappMigration(
         reason: 'Destino telefônico inválido; não adivinhar BSUID a partir de sender_id',
       });
     const root = { ...canonical.data };
-    const autoReply = latestAutoReply(group.conversas);
-    let autoReplyDiverges = false;
+    const autoReplyDiverges = new Set<AutoReplyField>();
     for (const c of group.conversas) {
       paths[c.path] = canonical.path;
       if (c.path !== canonical.path) del.add(c.path);
@@ -534,14 +536,14 @@ export function planWhatsappMigration(
         if (IDENTITY_FIELDS.has(field)) continue;
         if (root[field] === undefined) root[field] = value;
         else if (equal(root[field], value)) continue;
-        else if (field === 'recebido_fora_atendimento' && autoReply !== undefined)
-          autoReplyDiverges = true;
+        else if (isAutoReplyField(field) && latestAutoReply(group.conversas, field) !== undefined)
+          autoReplyDiverges.add(field);
         else conflicts.push({ path: canonical.path, reason: `Campo não combinável: ${field}` });
       }
     }
-    if (autoReplyDiverges) {
-      root.recebido_fora_atendimento = autoReply;
-      applyRule(REGRA.foraAtendimento, canonical.path, canonical.path);
+    for (const field of autoReplyDiverges) {
+      root[field] = latestAutoReply(group.conversas, field);
+      applyRule(AUTO_REPLY_FIELDS[field], canonical.path, canonical.path);
     }
     for (const f of OPERATOR_FIELDS) {
       if (stateSource.data[f] !== undefined) root[f] = stateSource.data[f];

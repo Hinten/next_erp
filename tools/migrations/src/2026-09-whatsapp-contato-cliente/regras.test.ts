@@ -283,19 +283,37 @@ describe('rules 4 and 5: two conversas of one cliente', () => {
       'Estados operacionais divergentes; selecionar estado[canonicalId]',
     ]);
   });
-  it.each([null, T + 49])('keeps the latest out-of-hours auto-reply, not %s', (older) => {
+  it.each([
+    ['recebido_fora_atendimento', REGRA.foraAtendimento, null],
+    ['recebido_fora_atendimento', REGRA.foraAtendimento, T + 49],
+    ['recebido_durante_atendimento', REGRA.duranteAtendimento, null],
+    ['recebido_durante_atendimento', REGRA.duranteAtendimento, T + 49],
+  ] as const)('keeps the latest %s auto-reply, not %s', (field, rule, older) => {
     // The newest conversa is the one holding the older value.
+    const result = pair({ [field]: T + 50 }, { [field]: older, ultima_modificacao: T + 1 });
+    expect(result.conflicts).toEqual([]);
+    expect(after(result, 'chat/a')?.[field]).toBe(T + 50);
+    expect(result.rules).toEqual([{ rule, path: 'chat/a', detail: 'chat/a' }]);
+  });
+  it('resolves both auto-reply fields independently, one rule record each', () => {
     const result = pair(
-      { recebido_fora_atendimento: T + 50 },
-      { recebido_fora_atendimento: older, ultima_modificacao: T + 1 },
+      { recebido_fora_atendimento: T + 50, recebido_durante_atendimento: T + 1 },
+      { recebido_fora_atendimento: T + 2, recebido_durante_atendimento: T + 60 },
     );
     expect(result.conflicts).toEqual([]);
-    expect(after(result, 'chat/a')?.recebido_fora_atendimento).toBe(T + 50);
-    expect(countRules(result.rules)[REGRA.foraAtendimento]).toBe(1);
+    expect(after(result, 'chat/a')).toMatchObject({
+      recebido_fora_atendimento: T + 50,
+      recebido_durante_atendimento: T + 60,
+    });
+    expect(countRules(result.rules)).toMatchObject({
+      [REGRA.foraAtendimento]: 1,
+      [REGRA.duranteAtendimento]: 1,
+    });
   });
   it.each([
-    ['its sibling field', 'recebido_durante_atendimento', T, T + 1],
-    ['an unreadable date', 'recebido_fora_atendimento', T, 'ontem'],
+    ['an unreadable out-of-hours date', 'recebido_fora_atendimento', T, 'ontem'],
+    ['an unreadable in-hours date', 'recebido_durante_atendimento', T, 'ontem'],
+    ['a similar field outside the rule', 'recebido_atendimento', T, T + 1],
     ['an unknown field', 'custom', '01', '1'],
   ])('still blocks on %s', (_name, field, a, z) => {
     expect(pair({ [field]: a }, { [field]: z }).conflicts).toEqual([
