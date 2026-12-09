@@ -14,7 +14,7 @@ Multi-app Turborepo monorepo split by **persona/runtime**, not by ERP domain:
 | `apps/<channel>/` | External systems (webhooks, OAuth callbacks), one app per channel | SSR API-only    | Firebase App Hosting |
 | `apps/docs/`      | Contributors / users                                              | Astro Starlight | external (TBD)       |
 
-Each channel backend (see [Domain integrations](#domain-integrations)) dispatches heavy work to **Cloud Functions** (Node 24 + the existing Python functions); `apps/functions` also serves the access-administration callables (users, cargos, claims).
+Each channel backend (see [Domain integrations](#domain-integrations)) dispatches heavy work to **Cloud Functions** (Node 24 + the existing Python functions); `apps/functions` also serves the access-administration callables (users, cargos, claims) and the product registration assistant's callables (Vertex AI).
 
 Shared code lives under `packages/`:
 

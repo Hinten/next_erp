@@ -19,7 +19,7 @@ import {
 
 import {
   reconcileMensagemArquivoCandidate,
-  resolveReferencedArquivoRefs,
+  resolveReferencedArquivoIds,
   resolveMensagemArquivoReferences,
   sweepMarkedForDeletion,
   sweepPhantomDocs,
@@ -218,6 +218,77 @@ describe.skipIf(!EMULATED)('arquivo orphan sweeps (emulator)', () => {
     expect((await db.collection('arquivos').doc(missing.id).get()).exists).toBe(false); // owner gone → deleted
   });
 
+  it('⚠️ EQUAL pair: unreferenced sweep KEEPS arquivos an owner references in the canonical `documents/arquivos/<id>` form; a near-miss id is still deleted', async () => {
+    const db = getDb();
+    const bucket = getBucket();
+    const ownerId = `p${randomUUID().replace(/-/g, '')}`;
+    const past = nowMicros() - 10 * DAY_MICROS;
+
+    const seedAt = async (storagePath: string, id: string, filetype: 'image' | 'video') => {
+      const slash = storagePath.lastIndexOf('/');
+      const filepath = storagePath.slice(0, slash);
+      await db
+        .collection('arquivos')
+        .doc(id)
+        .set({
+          filetype,
+          filepath,
+          filename: storagePath.slice(slash + 1),
+          contentType: filetype === 'video' ? 'video/mp4' : 'image/png',
+          url: null,
+          externalIds: [],
+          uploadState: 'finalized',
+          criadoEm: past,
+        });
+      return { id, filepath };
+    };
+
+    const fotoHash = randomUUID().replace(/-/g, '');
+    const vidHash = randomUUID().replace(/-/g, '');
+    const nearHash = randomUUID().replace(/-/g, '');
+    const foto = await seedAt(
+      productOriginalPath(ownerId, fotoHash, 'png'),
+      productArquivoId(ownerId, fotoHash),
+      'image',
+    );
+    const vid = await seedAt(
+      productVideoPath(ownerId, vidHash, 'mp4'),
+      productArquivoId(ownerId, vidHash),
+      'video',
+    );
+    const near = await seedAt(
+      productOriginalPath(ownerId, nearHash, 'png'),
+      productArquivoId(ownerId, nearHash),
+      'image',
+    );
+
+    // Canonical refs for the two kept arquivos; the near-miss is referenced only
+    // under ANOTHER id (case differs) — which names a different arquivo.
+    await db
+      .collection('produtos')
+      .doc(ownerId)
+      .set({
+        fotos: [
+          { arquivoOuterRef: `documents/arquivos/${foto.id}` },
+          { arquivoOuterRef: `documents/arquivos/${near.id.toUpperCase()}` },
+        ],
+        videos: [{ arquivoOuterRef: `documents/arquivos/${vid.id}` }],
+        anexos: [],
+      });
+
+    const candidates = [foto, vid, near].map((c) => ({
+      ref: db.collection('arquivos').doc(c.id),
+      id: c.id,
+      filepath: c.filepath,
+      criadoEm: past,
+    }));
+    await sweepUnreferencedArquivos(db, bucket, async () => candidates);
+
+    expect((await db.collection('arquivos').doc(foto.id).get()).exists).toBe(true); // canonical ref → kept
+    expect((await db.collection('arquivos').doc(vid.id).get()).exists).toBe(true); // canonical ref → kept
+    expect((await db.collection('arquivos').doc(near.id).get()).exists).toBe(false); // other id → deleted
+  });
+
   it('unreferenced sweep persists a round-robin cursor: advances on a full page, wraps on a short one (#234)', async () => {
     const db = getDb();
     const bucket = getBucket();
@@ -283,7 +354,7 @@ describe.skipIf(!EMULATED)('arquivo orphan sweeps (emulator)', () => {
 
     // No seams: exercises the real `fetchArquivoPage` (a classic
     // FieldPath.documentId() query — no pipeline, unlike the old regex scan)
-    // and the real `resolveReferencedRefs`.
+    // and the real `resolveReferencedArquivoIds`.
     await sweepUnreferencedArquivos(db, bucket);
 
     for (const hash of hashes) {
@@ -382,27 +453,38 @@ describe.skipIf(!EMULATED)('arquivo orphan sweeps (emulator)', () => {
     await cursorRef.delete();
   });
 
-  it('resolveReferencedArquivoRefs reads only the named produtos and skips missing ones', async () => {
+  it('resolveReferencedArquivoIds reads only the named produtos, skips missing ones, and yields arquivo ids for both ref forms', async () => {
     const db = getDb();
     const produtoId = `p${randomUUID().replace(/-/g, '')}`;
-    const fotoRef = `arquivos/${productArquivoId(produtoId, 'a'.repeat(16))}`;
-    const videoRef = `arquivos/${productArquivoId(produtoId, 'b'.repeat(16))}`;
-    const anexoRef = `arquivos/anx${randomUUID().replace(/-/g, '')}`;
+    const fotoId = productArquivoId(produtoId, 'a'.repeat(16));
+    const videoId = productArquivoId(produtoId, 'b'.repeat(16));
+    const anexoId = `anx${randomUUID().replace(/-/g, '')}`;
+    const canonicalFotoId = productArquivoId(produtoId, 'c'.repeat(16));
 
     await db
       .collection('produtos')
       .doc(produtoId)
       .set({
-        fotos: [{ arquivoOuterRef: fotoRef }],
-        videos: [{ arquivoOuterRef: videoRef }],
-        anexos: [{ arquivoOuterRef: anexoRef }],
+        fotos: [
+          { arquivoOuterRef: `arquivos/${fotoId}` },
+          { arquivoOuterRef: `documents/arquivos/${canonicalFotoId}` },
+          // Names no arquivo: another collection, a nested path.
+          { arquivoOuterRef: `documents/outra/${fotoId}x` },
+          { arquivoOuterRef: `arquivos/${fotoId}/sub/y` },
+        ],
+        videos: [{ arquivoOuterRef: `arquivos/${videoId}` }],
+        anexos: [{ arquivoOuterRef: `documents/arquivos/${anexoId}` }],
       });
 
     const missingId = `p${randomUUID().replace(/-/g, '')}`;
     // Duplicate id exercises the de-dup; the missing one contributes nothing.
-    const refs = await resolveReferencedArquivoRefs(db, [produtoId, produtoId, missingId]);
+    const ids = await resolveReferencedArquivoIds(db, 'produtos', [
+      produtoId,
+      produtoId,
+      missingId,
+    ]);
 
-    expect(refs).toEqual(new Set([fotoRef, videoRef, anexoRef]));
+    expect(ids).toEqual(new Set([fotoId, canonicalFotoId, videoId, anexoId]));
   });
 
   it('reaps unreferenced whatsapp/chat media, keeps all six ref fields and shared refs', async () => {
@@ -845,7 +927,7 @@ describe.skipIf(!EMULATED)('arquivo orphan sweeps (emulator)', () => {
     await seedMarked(tabMediOriginalPath(tabMediId, goneHash, 'png'), goneId);
     await seedMarked(tabMediOriginalPath(tabMediId, keptHash, 'png'), keptId);
 
-    // The tabela references ONLY keptId — exercises resolveReferencedRefs('tabMedi').
+    // The tabela references ONLY keptId — exercises resolveReferencedArquivoIds('tabMedi').
     await db
       .collection('tabMedi')
       .doc(tabMediId)
@@ -858,4 +940,59 @@ describe.skipIf(!EMULATED)('arquivo orphan sweeps (emulator)', () => {
     expect(kept.exists).toBe(true); // referenced → kept
     expect(kept.data()?.markedForDeletionAt).toBeNull(); // mark cleared
   });
+
+  it.each(['produtos', 'tabMedi'] as const)(
+    '⚠️ EQUAL pair: marked sweep CLEARS (never deletes) an arquivo its %s owner references as `documents/arquivos/<id>`; a near-miss id is still deleted',
+    async (ownerCollection) => {
+      const db = getDb();
+      const ownerId = `${ownerCollection === 'produtos' ? 'p' : 'tm'}${randomUUID().replace(/-/g, '')}`;
+      const keptHash = randomUUID().replace(/-/g, '');
+      const goneHash = randomUUID().replace(/-/g, '');
+      const idOf = ownerCollection === 'produtos' ? productArquivoId : tabMediArquivoId;
+      const pathOf = ownerCollection === 'produtos' ? productOriginalPath : tabMediOriginalPath;
+      const keptId = idOf(ownerId, keptHash);
+      const goneId = idOf(ownerId, goneHash);
+      const past = nowMicros() - DAY_MICROS;
+
+      for (const [hash, docId] of [
+        [keptHash, keptId],
+        [goneHash, goneId],
+      ] as const) {
+        const storagePath = pathOf(ownerId, hash, 'png');
+        const slash = storagePath.lastIndexOf('/');
+        await db
+          .collection('arquivos')
+          .doc(docId)
+          .set({
+            filetype: 'image',
+            filepath: storagePath.slice(0, slash),
+            filename: storagePath.slice(slash + 1),
+            contentType: 'image/png',
+            url: null,
+            externalIds: [],
+            uploadState: 'finalized',
+            criadoEm: past,
+            markedForDeletionAt: past,
+          });
+      }
+
+      // keptId in the canonical form; goneId only under ANOTHER id (case differs).
+      await db
+        .collection(ownerCollection)
+        .doc(ownerId)
+        .set({
+          fotos: [
+            { arquivoOuterRef: `documents/arquivos/${keptId}` },
+            { arquivoOuterRef: `documents/arquivos/${goneId.toUpperCase()}` },
+          ],
+        });
+
+      await sweepMarkedForDeletion(db);
+
+      const kept = await db.collection('arquivos').doc(keptId).get();
+      expect(kept.exists).toBe(true); // canonical ref → kept
+      expect(kept.data()?.markedForDeletionAt).toBeNull(); // mark cleared
+      expect((await db.collection('arquivos').doc(goneId).get()).exists).toBe(false); // other id → deleted
+    },
+  );
 });

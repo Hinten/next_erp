@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_NOME_PRODUTO } from '../collection/produto';
 
 /**
  * Family identity — pure, total, no database.
@@ -322,9 +323,6 @@ export interface ParentParaMembroUnico {
   profundidadeCm?: number | null;
 }
 
-/** Flutter caps a produto name at 100 (`produto.ts:45`); a child's must fit too. */
-const PRODUTO_NOME_MAX = 100;
-
 /** `produtoSchema.sku` is `z.string().max(255)` (`produto.ts:46`). */
 const PRODUTO_SKU_MAX = 255;
 
@@ -582,7 +580,7 @@ function skuTexto(sku: string | null | undefined): string | null {
  */
 function camposComunsDoEspelho(p: ParentParaMembroUnico): Record<string, unknown> {
   return {
-    nome: (p.nome ?? '').slice(0, PRODUTO_NOME_MAX),
+    nome: (p.nome ?? '').slice(0, MAX_NOME_PRODUTO),
     codPai: p.codPai ?? null,
     gtin: p.gtin ?? null,
     publicado: p.publicado === true,

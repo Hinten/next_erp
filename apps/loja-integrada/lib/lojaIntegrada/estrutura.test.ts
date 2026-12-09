@@ -68,9 +68,12 @@
  *    PR 12-h) only enqueue: walked with the stock trigger's rules — the App Hosting producer root
  *    `lib/firebase/filasLi.ts` WALKED, not a leaf — plus a ban on every credential module and
  *    `core/contas.ts`, so they read no credential either;
+ *  - the two operator PRICE routes (`ROTAS_DE_ENFILEIRAMENTO_PRECO_LI`: the manual push
+ *    `POST …/enviar-precos` and "Atualizar preços" `POST …/conta/[id]/preco/atualizar`, step 13, PR
+ *    13-g) only enqueue too: the SAME walk, the price send run banned on top;
  *  - the app's `getFunctions(` callers are exactly its five composition roots, and each binds only
- *    its own queues: the App Hosting root the stock and reads queues, never the writes queue (the
- *    one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
+ *    its own queues: the App Hosting root the stock, price and reads queues, never the writes one
+ *    (the one codebase-wide `TASKS_INVOKER_SA` list grants it enqueue there too, so this pin is what
  *    keeps it off), and the price root (step 13) the price queue alone;
  *  - the write chokepoint (the write engine's requirement 9, step 7), matched by FULL path in
  *    non-test source: only `core/contextoEscrita.ts` builds a write client; only
@@ -84,6 +87,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as pacoteLi from '@delfrance/integrations-loja-integrada';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -623,7 +627,7 @@ const RAIZ_DO_PRODUTOR_DE_ESTOQUE = 'functions/src/agendadorEstoque.ts';
 
 /**
  * The READS queue's producer root (`functions/src/agendador.ts`), a LEAF of the reconcile's
- * schedule and depósito-arm walk for the same reason: it binds the reads pipeline's queue, and
+ * schedule and conta-arms walk for the same reason: it binds the reads pipeline's queue, and
  * walking into it would put the whole reads queue in a closure that enqueues one task.
  */
 const RAIZ_DO_PRODUTOR_DE_LEITURA = 'functions/src/agendador.ts';
@@ -650,15 +654,16 @@ const RAIZ_DO_PRODUTOR_DE_PRECO = 'functions/src/agendadorPreco.ts';
 const MODULOS_FORA_DO_GATILHO_DE_PRECO = ['lib/lojaIntegrada/preco/processarPreco.ts'];
 
 /**
- * The reconcile's NIGHTLY START and its DEPÓSITO-CHANGE arm (step 12, PR 12-g), and the conta
- * trigger that carries the arm: each enqueues ONE reads-queue task and reads nothing, so none may
- * reach what a Loja Integrada call needs — walked with the stock trigger's rules, both producer
- * roots leaves.
+ * The reconcile's NIGHTLY START, its DEPÓSITO-CHANGE arm (step 12, PR 12-g) and its TABELA arm
+ * (step 13, PR 13-f4), and the conta trigger that carries both arms: each enqueues ONE reads-queue
+ * task and reads nothing, so none may reach what a Loja Integrada call needs — walked with the
+ * stock trigger's rules, both producer roots leaves.
  */
 const CAMINHO_DO_INICIO_DO_RECONCILE = [
   'functions/src/reconciliarEstoque.ts',
   'lib/lojaIntegrada/estoque/reconcile/agendamentoReconcile.ts',
   'lib/lojaIntegrada/estoque/reconcile/gatilhoDepositoLi.ts',
+  'lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi.ts',
   'functions/src/onIntegracaoLojaIntegradaChanged.ts',
 ] as const;
 
@@ -668,7 +673,13 @@ const ROTA_ENVIO_ESTOQUE = 'app/api/marketplace/loja-integrada/enviar-estoque/ro
 /** The operator's stock reconcile (step 12, PR 12-h): ONE named first slice on the reads queue. */
 const ROTA_RECONCILIAR_ESTOQUE = `${PASTA_DA_CONTA}/estoque/reconciliar/route.ts`;
 
-/** The App Hosting composition root of both routes' producers: WALKED by their walk, never a leaf. */
+/** The manual price push (step 13, PR 13-g): enqueue-only, through the App Hosting root. */
+const ROTA_ENVIO_PRECO = 'app/api/marketplace/loja-integrada/enviar-precos/route.ts';
+
+/** "Atualizar preços" (step 13, PR 13-g): ONE named first slice, with its request, on the reads queue. */
+const ROTA_ATUALIZAR_PRECO = `${PASTA_DA_CONTA}/preco/atualizar/route.ts`;
+
+/** The App Hosting composition root of those routes' producers: WALKED by their walk, never a leaf. */
 const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
 
 /**
@@ -683,6 +694,16 @@ const RAIZ_DO_APP_HOSTING = 'lib/firebase/filasLi.ts';
 const ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI: readonly (readonly [string, string])[] = [
   [ROTA_ENVIO_ESTOQUE, 'lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts'],
   [ROTA_RECONCILIAR_ESTOQUE, 'lib/lojaIntegrada/estoque/reconcile/reconcileManualLi.ts'],
+];
+
+/**
+ * The operator's price routes (step 13, PR 13-g), with the core each delegates to: enqueue-only,
+ * walked exactly as the stock ones — plus {@link MODULOS_FORA_DO_GATILHO_DE_PRECO}, the price send
+ * run. A new enqueue-only price route joins this list, or its closure goes unwalked.
+ */
+const ROTAS_DE_ENFILEIRAMENTO_PRECO_LI: readonly (readonly [string, string])[] = [
+  [ROTA_ENVIO_PRECO, 'lib/lojaIntegrada/preco/envioManualPrecoLi.ts'],
+  [ROTA_ATUALIZAR_PRECO, 'lib/lojaIntegrada/preco/atualizacaoPrecoLi.ts'],
 ];
 
 /**
@@ -819,6 +840,12 @@ const DONOS_DA_ESCRITA: readonly { readonly nome: RegExp; readonly donos: readon
   { nome: /\bLiEscritaClient\b/, donos: [MODULO_DO_CONTEXTO_DE_ESCRITA, ARQUIVO_DO_MOTOR] },
   // The package's request core sends a write without the write client: nobody here names it.
   { nome: /\bexecutarLi\b/, donos: [] },
+  // The product and photo writes: no owner until the write engine gains them, so nobody names
+  // them yet. The reads and the body builders beside them have none: they cannot write.
+  {
+    nome: /\b(?:criarProdutoPaiLi|criarProdutoFilhoLi|alterarProdutoLi|criarImagemProdutoLi|apagarImagemProdutoLi)\b/,
+    donos: [],
+  },
 ];
 
 /** The package, whose manifest publishes its root alone. */
@@ -1610,17 +1637,25 @@ describe('lib/lojaIntegrada layout', () => {
   );
 
   it(
-    'the reconcile’s nightly start and depósito-change arm (step 12, PR 12-g) call NOTHING outside the ERP: no context, park, pacer, write engine or send run, no client named, no fetch',
+    'the reconcile’s nightly start, depósito-change and tabela arms (steps 12 and 13, PRs 12-g and 13-f4) call NOTHING outside the ERP and read no credential: no context, park, pacer, write engine, send run, credential module or conta listing, no client named, no fetch',
     { timeout: 30_000 },
     () => {
       const folhas = [RAIZ_DO_PRODUTOR_DE_ESTOQUE, RAIZ_DO_PRODUTOR_DE_LEITURA];
       for (const entrada of CAMINHO_DO_INICIO_DO_RECONCILE) {
         expect(lerDoApp(entrada), entrada).not.toBeNull();
       }
-      expect(violacoesDoGatilhoDeEstoque(CAMINHO_DO_INICIO_DO_RECONCILE, lerDoApp, folhas)).toEqual(
-        [],
-      );
-      // Anti-vacuity: the walk entered the valve, the reads producer's pure module and its root.
+      // The start and the arms only enqueue, so none may load the credential either: the operator
+      // routes' ban on top of the trigger's rules.
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          CAMINHO_DO_INICIO_DO_RECONCILE,
+          lerDoApp,
+          folhas,
+          MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE,
+        ),
+      ).toEqual([]);
+      // Anti-vacuity: the walk entered the valve, the reads producer's pure module and its root,
+      // and the tabela arm's folds.
       const ler = leitorDoGatilhoDeEstoque(lerDoApp, folhas);
       const fecho = fechoDeImportacoes(
         CAMINHO_DO_INICIO_DO_RECONCILE,
@@ -1632,6 +1667,7 @@ describe('lib/lojaIntegrada layout', () => {
           ...CAMINHO_DO_INICIO_DO_RECONCILE,
           'lib/lojaIntegrada/core/valvulas.ts',
           'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
+          'lib/lojaIntegrada/preco/tabelasLi.ts',
           RAIZ_DO_PRODUTOR_DE_LEITURA,
         ]),
       );
@@ -1643,48 +1679,102 @@ describe('lib/lojaIntegrada layout', () => {
           folhas,
         ).length,
       ).toBeGreaterThan(0);
+      // And the credential ban bites: the release's tabela check lists the contas through
+      // `core/contas.ts`, so an arm that took its folds from there would go red.
+      expect(
+        violacoesDoGatilhoDeEstoque(
+          ['lib/lojaIntegrada/estoque/reconcile/contasPrecoReconcile.ts'],
+          lerDoApp,
+          folhas,
+          MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE,
+        ),
+      ).toContain('reaches lib/lojaIntegrada/core/contas.ts');
     },
   );
+
+  /** ONE enqueue-only operator route, walked: what it may never reach, and what it must. */
+  function conferirRotaDeEnfileiramento(
+    rota: string,
+    nucleo: string,
+    contaGate: string,
+    /** Banned on top of the trigger's own rules and the credential modules. */
+    proibidosAlem: readonly string[],
+  ): void {
+    expect(lerDoApp(rota), rota).not.toBeNull();
+    expect(
+      violacoesDoGatilhoDeEstoque(
+        [rota],
+        lerDoApp,
+        [],
+        [...MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE, ...proibidosAlem],
+      ),
+    ).toEqual([]);
+    // Anti-vacuity: the walk entered the route's core, the valves, the producer root and its pure
+    // producers, the uncached conta read, the auth and the answers.
+    const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
+    const fecho = fechoDeImportacoes([rota], ler, resolverAliasDoApp(ler));
+    expect(fecho.arquivos).toEqual(
+      expect.arrayContaining([
+        rota,
+        nucleo,
+        contaGate,
+        RAIZ_DO_APP_HOSTING,
+        'lib/lojaIntegrada/core/valvulas.ts',
+        'lib/lojaIntegrada/estoque/agendadorEstoque.ts',
+        'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
+        'lib/lojaIntegrada/preco/agendadorPreco.ts',
+        'lib/lojaIntegrada/notificacoes/agendador.ts',
+        'lib/lojaIntegrada/core/leituraDaConta.ts',
+        'lib/lojaIntegrada/core/respond.ts',
+        'lib/auth/verifyCaller.ts',
+      ]),
+    );
+    expect(fecho.externos).toEqual(
+      expect.arrayContaining(['firebase-admin/functions', '@delfrance/core/region']),
+    );
+    // The reads queue's pipeline (context, park, pacer, package) is never pulled in by its name.
+    expect(fecho.arquivos).not.toContain('lib/lojaIntegrada/notificacoes/notificacao.ts');
+  }
 
   it.each(ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI)(
     'the operator stock route %s (step 12, PR 12-h) only ENQUEUES: no context, park, pacer, write engine, send run, credential or conta guard, no client named, no fetch — the App Hosting root walked',
     { timeout: 30_000 },
     (rota, nucleo) => {
-      expect(lerDoApp(rota), rota).not.toBeNull();
-      expect(
-        violacoesDoGatilhoDeEstoque(
-          [rota],
-          lerDoApp,
-          [],
-          MODULOS_DE_CREDENCIAL_DAS_ROTAS_DE_ESTOQUE,
-        ),
-      ).toEqual([]);
-      // Anti-vacuity: the walk entered the route's core, the valves, the producer root and its pure
-      // producers, the uncached conta read, the auth and the answers.
-      const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
-      const fecho = fechoDeImportacoes([rota], ler, resolverAliasDoApp(ler));
-      expect(fecho.arquivos).toEqual(
-        expect.arrayContaining([
-          rota,
-          nucleo,
-          RAIZ_DO_APP_HOSTING,
-          'lib/lojaIntegrada/core/valvulas.ts',
-          'lib/lojaIntegrada/estoque/agendadorEstoque.ts',
-          'lib/lojaIntegrada/estoque/reconcile/agendadorReconcile.ts',
-          'lib/lojaIntegrada/notificacoes/agendador.ts',
-          'lib/lojaIntegrada/estoque/contaDoEstoqueLi.ts',
-          'lib/lojaIntegrada/core/leituraDaConta.ts',
-          'lib/lojaIntegrada/core/respond.ts',
-          'lib/auth/verifyCaller.ts',
-        ]),
+      conferirRotaDeEnfileiramento(
+        rota,
+        nucleo,
+        'lib/lojaIntegrada/estoque/contaDoEstoqueLi.ts',
+        [],
       );
-      expect(fecho.externos).toEqual(
-        expect.arrayContaining(['firebase-admin/functions', '@delfrance/core/region']),
-      );
-      // The reads queue's pipeline (context, park, pacer, package) is never pulled in by its name.
-      expect(fecho.arquivos).not.toContain('lib/lojaIntegrada/notificacoes/notificacao.ts');
     },
   );
+
+  it.each(ROTAS_DE_ENFILEIRAMENTO_PRECO_LI)(
+    'the operator price route %s (step 13, PR 13-g) only ENQUEUES: the stock routes’ rules, and no price send run',
+    // An import walk of the whole route closure: seconds on a loaded runner.
+    { timeout: 30_000 },
+    (rota, nucleo) => {
+      conferirRotaDeEnfileiramento(
+        rota,
+        nucleo,
+        'lib/lojaIntegrada/preco/contaDoPrecoLi.ts',
+        MODULOS_FORA_DO_GATILHO_DE_PRECO,
+      );
+    },
+  );
+
+  it('the price push reads links through the send run’s own reader, and never the price plan (it loads the package’s client code)', () => {
+    const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
+    const { arquivos } = fechoDeImportacoes([ROTA_ENVIO_PRECO], ler, resolverAliasDoApp(ler));
+    expect(arquivos).toEqual(
+      expect.arrayContaining([
+        'lib/lojaIntegrada/produtos/envioManualLi.ts',
+        'lib/lojaIntegrada/estoque/leituraEstoqueErp.ts',
+        ...CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE,
+      ]),
+    );
+    expect(arquivos).not.toContain('lib/lojaIntegrada/preco/planoPrecoLi.ts');
+  });
 
   it('the push reads links through the send run’s own reader and plan; the reconcile through the run document’s module', () => {
     const ler = leitorDoGatilhoDeEstoque(lerDoApp, []);
@@ -1743,7 +1833,7 @@ describe('lib/lojaIntegrada layout', () => {
   });
 
   it(
-    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock and reads queues, never the writes queue',
+    'the app’s getFunctions( callers are exactly its FIVE composition roots, and each binds only its own queues — the App Hosting root the stock, price and reads queues, never the writes queue',
     { timeout: 30_000 },
     () => {
       const chamaGetFunctions = (texto: string) =>
@@ -1803,7 +1893,7 @@ describe('lib/lojaIntegrada layout', () => {
         'functions/src/agendadorEscrita.ts': ['FILA_ESCRITA_LI'],
         'functions/src/agendadorEstoque.ts': ['FILA_ESTOQUE_LI'],
         'functions/src/agendadorPreco.ts': ['FILA_PRECO_LI'],
-        [RAIZ_DO_APP_HOSTING]: ['FILA_ESTOQUE_LI', 'FILA_LEITURA_LI'],
+        [RAIZ_DO_APP_HOSTING]: ['FILA_ESTOQUE_LI', 'FILA_LEITURA_LI', 'FILA_PRECO_LI'],
       });
       // ⚠️ The App Hosting SA holds enqueue rights on the WRITES queue anyway (`TASKS_INVOKER_SA`
       // is one list): its root names neither that queue nor the writes producer, in any form.
@@ -1853,13 +1943,14 @@ describe('lib/lojaIntegrada layout', () => {
     expect(de(CARREGAM_O_PACOTE_NO_GATILHO_DE_ESTOQUE[0] ?? '')).toEqual([]);
   });
 
-  it('every route file under the conta folder is in ROTAS_DE_LEITURA_LI, ROTAS_SEM_CHAMADA_LI, ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI or one of the credential routes (a new route cannot skip the walk)', () => {
+  it('every route file under the conta folder is in ROTAS_DE_LEITURA_LI, ROTAS_SEM_CHAMADA_LI, one of the two ROTAS_DE_ENFILEIRAMENTO_* lists or one of the credential routes (a new route cannot skip the walk)', () => {
     const naPasta = arquivosTs(RAIZ_APP)
       .map(relApp)
       .filter((p) => p.startsWith(`${PASTA_DA_CONTA}/`) && p.endsWith('/route.ts'));
     const listadas = new Set(ROTAS_DE_LEITURA_LI.map(([rota]) => rota));
     const semChamada = new Set(ROTAS_SEM_CHAMADA_LI.map(([rota]) => rota));
     const deEnfileiramento = new Set(ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI.map(([rota]) => rota));
+    const dePreco = new Set(ROTAS_DE_ENFILEIRAMENTO_PRECO_LI.map(([rota]) => rota));
     // The status route calls nothing, and the credential routes read the conta uncached and
     // validate a candidate token: each has its own guard (`prazos.test.ts`), and none goes
     // through the context loader.
@@ -1874,7 +1965,8 @@ describe('lib/lojaIntegrada layout', () => {
           !listadas.has(p) &&
           !semChamada.has(p) &&
           !daCredencial.has(p) &&
-          !deEnfileiramento.has(p),
+          !deEnfileiramento.has(p) &&
+          !dePreco.has(p),
       ),
     ).toEqual([]);
     // Anti-vacuity: the scan found the four catalogue routes and the import's start, the import's
@@ -1882,8 +1974,23 @@ describe('lib/lojaIntegrada layout', () => {
     expect(naPasta.filter((p) => listadas.has(p))).toHaveLength(5);
     expect(naPasta.filter((p) => semChamada.has(p))).toHaveLength(4);
     expect(naPasta.filter((p) => daCredencial.has(p))).toHaveLength(3);
-    // The operator's stock reconcile (step 12, PR 12-h); the push lives outside the conta folder.
+    // The operator's stock reconcile (step 12, PR 12-h) and "Atualizar preços" (step 13, PR 13-g);
+    // the two pushes live outside the conta folder.
     expect(naPasta.filter((p) => deEnfileiramento.has(p))).toEqual([ROTA_RECONCILIAR_ESTOQUE]);
+    expect(naPasta.filter((p) => dePreco.has(p))).toEqual([ROTA_ATUALIZAR_PRECO]);
+  });
+
+  it('every route that names the App Hosting producer root is on one of the two ROTAS_DE_ENFILEIRAMENTO_* lists, wherever it lives (the two pushes are outside the conta folder)', () => {
+    const produtoras = arquivosTs(RAIZ_APP)
+      .map(relApp)
+      .filter((p) => p.startsWith('app/') && p.endsWith('/route.ts'))
+      .filter((p) => /lib\/firebase\/filasLi['"]/.test(semComentarios(lerDoApp(p) ?? '')));
+    expect(produtoras.sort()).toEqual(
+      [...ROTAS_DE_ENFILEIRAMENTO_ESTOQUE_LI, ...ROTAS_DE_ENFILEIRAMENTO_PRECO_LI]
+        .map(([rota]) => rota)
+        .sort(),
+    );
+    expect(produtoras).toHaveLength(4);
   });
 
   it('the write chokepoint: only core/contextoEscrita.ts builds a write client, only core/escrita.ts calls a write operation or method, no source imports a package subpath', () => {
@@ -2342,6 +2449,16 @@ describe('the guards, on synthetic source', () => {
       "import * as li from '../../../../packages/integrations/loja-integrada';",
     ],
     ['the request core named anywhere', OUTRO, 'await executarLi(opcoes, pedido);'],
+    ['a caller of the parent create', OUTRO, 'await criarProdutoPaiLi(c, pai);'],
+    ['a caller of the variation create', OUTRO, 'await criarProdutoFilhoLi(c, filho);'],
+    ['a caller of the product edit', OUTRO, 'await alterarProdutoLi(c, 1001, produto);'],
+    ['a caller of the photo create', OUTRO, 'await criarImagemProdutoLi(c, foto);'],
+    ['a caller of the photo delete', OUTRO, 'await apagarImagemProdutoLi(c, 5101);'],
+    [
+      'even the ENGINE naming a product write, until it owns one',
+      ARQUIVO_DO_MOTOR,
+      "import { alterarProdutoLi } from '@delfrance/integrations-loja-integrada';",
+    ],
   ])('chokepoint flags %s', (_caso, arquivo, fonte) => {
     expect(violacoesDaEscrita(arquivo, fonte).length).toBeGreaterThan(0);
   });
@@ -2375,6 +2492,9 @@ describe('the guards, on synthetic source', () => {
       violacoesDaEscrita(OUTRO, 'const v = lerAntesDeEscreverLiV2(); enviarEscritaLista();'),
     ).toEqual([]);
     expect(
+      violacoesDaEscrita(OUTRO, 'criarProdutoPaiLista(); montarProdutoAlteradoLi(p);'),
+    ).toEqual([]);
+    expect(
       violacoesDaEscrita(
         OUTRO,
         "import { buscarPedidoLi } from '@delfrance/integrations-loja-integrada';",
@@ -2392,6 +2512,19 @@ describe('the guards, on synthetic source', () => {
     expect(ehFonteDaEscrita('lib/lojaIntegrada/core/escrita.test.ts')).toBe(false);
     expect(ehFonteDaEscrita('lib/lojaIntegrada/testing/fakeDb.ts')).toBe(false);
     expect(ehFonteDaEscrita(OUTRO)).toBe(true);
+  });
+
+  it('the product write names the chokepoint guards are the package’s own exports', () => {
+    const superficie = pacoteLi as Record<string, unknown>;
+    const nomes = [
+      'criarProdutoPaiLi',
+      'criarProdutoFilhoLi',
+      'alterarProdutoLi',
+      'criarImagemProdutoLi',
+      'apagarImagemProdutoLi',
+    ];
+    // A rename in the package must not leave the row above matching nothing.
+    for (const nome of nomes) expect(typeof superficie[nome], nome).toBe('function');
   });
 
   it.each([

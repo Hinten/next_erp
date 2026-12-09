@@ -52,7 +52,7 @@ const asDb = (db: FakeDb) => db as unknown as Firestore;
 
 const OP = 'op-venda';
 const IMPOSTO_PRODUTO = {
-  impostoOpercaoOuterRef: `operacao/${OP}`,
+  impostoOpercaoOuterRef: `documents/operacao/${OP}`,
   origem: '0',
   NCM: '61091000',
   configuracaoICMS: { crt: '1', csosn: '102' },

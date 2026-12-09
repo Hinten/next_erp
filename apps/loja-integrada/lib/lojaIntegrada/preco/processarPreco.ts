@@ -22,7 +22,9 @@
  *     carries the tabelas its run priced at: a cached conta naming others is read once more past
  *     the cache (`invalidarContaEmCache`, this instance), and a conta that still names others drops
  *     the send (`tabela-mudou`, one WARNING) — its prices were computed from tabelas the conta no
- *     longer uses. Every other origin reads the conta's tabelas when it runs.
+ *     longer uses. A MANUAL push (PR 13-g) always reads the conta past the cache: the operator may
+ *     have saved another tabela a moment before, and a price from the old one could stand, lowered
+ *     when the push allows it. Every other origin takes the cached copy (at most 15 min old).
  *  5. The produto (masked to what the price function reads: no custo) and its own links,
  *     together. No produto ⇒ skipped.
  *  6. The links alone (`vinculoDaContaLi`): no counting child link, a parent's, a root with no
@@ -64,7 +66,7 @@
  * context's credential read, one credential re-read per store call, and — only under `on`, and
  * only on an outcome that resolves (reflected, written and read back as written, a landed bulk
  * write) — one read of the refusal aviso (written only when it is OPEN). A refused lowering and a
- * drift read no aviso. No Firestore write on success, ever.
+ * drift read no aviso. No other Firestore write on success, ever.
  *
  * ## Errors (deterministic outcomes RETURN, transient failures THROW — every retry re-derives
  * everything from a fresh read, and the price sent is absolute, never a delta)
@@ -375,6 +377,8 @@ export async function processarTarefaPrecoLi(
 
   // 4. The conta and its tabelas.
   const emLote = origemEmLotePrecoLi(tarefa.origem);
+  // An operator's push: the conta as saved NOW, never the cached copy (module header).
+  if (tarefa.origem === ORIGEM_TAREFA_PRECO_LI.manual) invalidarContaEmCache(tarefa.contaId);
   let conta = await lerContaEmCache(db, tarefa.contaId);
   if (emLote && conta !== null && !mesmasTabelasDoEnvioLi(tabelasDaContaLi(conta), tarefa)) {
     // A bulk send whose cached conta names other tabelas: read once more (module header).

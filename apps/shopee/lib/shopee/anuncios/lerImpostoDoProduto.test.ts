@@ -9,7 +9,7 @@ import { MOTIVO_TAX_INFO_OMITIDO, montarTaxInfo } from './taxInfoPublicacao';
 /* ---------------------------------- fixtures ------------------------------ */
 
 const OPERACAO_ID = 'op-1';
-const REF_OPERACAO = `operacao/${OPERACAO_ID}`;
+const REF_OPERACAO = `documents/operacao/${OPERACAO_ID}`;
 const PRODUTO_PAI = 'pai';
 /** The id the M-90 mutant would reach for — a child of the same family. */
 const PRODUTO_FILHO = `${PRODUTO_PAI}-filho`;

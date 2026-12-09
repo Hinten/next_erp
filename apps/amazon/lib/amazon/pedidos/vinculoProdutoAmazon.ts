@@ -1,8 +1,8 @@
 /**
  * Order line → ERP produto, for the Amazon order import (master plan step 5, PR
  * 5-d): through the conta's LINK DOCS only (`produtos/{produtoId}/prodAmazon`).
- * Reads only — this module writes nothing, and step 5 creates, repairs or binds
- * no link (D18).
+ * Reads only — this module writes nothing: links are created by step 9's routes
+ * (`vinculos/vinculoManual.ts`); no fallback (D18, 2026-12-03).
  *
  * ## The lookup
  *
@@ -42,9 +42,11 @@
  * No link hit, or no `sellerSku` ⇒ UNBOUND (`produtoUid: null` under `'NONE'`,
  * inert for stock) and the importer files an incidente. There is NO SKU
  * fallback (the shared SKU resolver is never called) and no ASIN fallback:
- * binding an unlinked listing by its SKU alone is a link decision, gated by D18.
- * A stored `'NONE'` line is bound by the next import of the order after a link
- * doc appears.
+ * binding an unlinked listing is a link decision, and links are created by step
+ * 9's routes; no fallback (D18, 2026-12-03). A stored unbound line is bound by
+ * the next import of the order whose D17 row rewrites the lines, once a link
+ * doc exists (`vincular-pedido` enqueues one, except for a pedido an operator
+ * has edited).
  *
  * ## One binding, two readers (step 12, PR 12-e1)
  *

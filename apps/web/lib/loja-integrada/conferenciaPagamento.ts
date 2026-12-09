@@ -293,6 +293,9 @@ export const ACAO_HARD_DO_CODIGO_LI = {
   [E.reconcileEmAndamento]: 'confirmar-transitorio',
   [E.contaSemDeposito]: 'confirmar-transitorio',
   [E.selecaoExcedeLimite]: 'confirmar-transitorio',
+  [E.precoDesligado]: 'confirmar-transitorio',
+  [E.contaSemTabelaNormal]: 'confirmar-transitorio',
+  [E.precoDrenando]: 'confirmar-transitorio',
 } as const satisfies Record<CodigoErroLi, AcaoHardDoCodigoLi>;
 
 /**
@@ -337,6 +340,9 @@ export const ACAO_IMPRESSAO_DO_CODIGO_LI = {
   [E.reconcileEmAndamento]: 'confirmar-transitorio',
   [E.contaSemDeposito]: 'confirmar-transitorio',
   [E.selecaoExcedeLimite]: 'confirmar-transitorio',
+  [E.precoDesligado]: 'confirmar-transitorio',
+  [E.contaSemTabelaNormal]: 'confirmar-transitorio',
+  [E.precoDrenando]: 'confirmar-transitorio',
 } as const satisfies Record<CodigoErroLi, AcaoImpressaoDoCodigoLi>;
 
 /**
@@ -381,6 +387,9 @@ const LINHA_DO_CODIGO_LI: Readonly<Record<CodigoErroLi, string>> = {
   [E.reconcileEmAndamento]: 'resposta inesperada do backend',
   [E.contaSemDeposito]: 'resposta inesperada do backend',
   [E.selecaoExcedeLimite]: 'resposta inesperada do backend',
+  [E.precoDesligado]: 'resposta inesperada do backend',
+  [E.contaSemTabelaNormal]: 'resposta inesperada do backend',
+  [E.precoDrenando]: 'resposta inesperada do backend',
 };
 
 /** The `<causa>` of every non-code failure, by its class. */

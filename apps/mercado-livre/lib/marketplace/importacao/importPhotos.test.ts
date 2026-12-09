@@ -119,10 +119,10 @@ describe('importProdutoPhotos', () => {
     const upd = db.updates.find((u) => u.path === 'produtos/prod1');
     expect(upd).toBeDefined();
     const expectedFoto = {
-      arquivoOuterRef: `arquivos/${docId}`,
-      arquivo200pxOuterRef: `arquivos/${docId}_200`,
-      arquivo400pxOuterRef: `arquivos/${docId}_400`,
-      arquivoJpegOuterRef: `arquivos/${docId}_jpeg`,
+      arquivoOuterRef: `documents/arquivos/${docId}`,
+      arquivo200pxOuterRef: `documents/arquivos/${docId}_200`,
+      arquivo400pxOuterRef: `documents/arquivos/${docId}_400`,
+      arquivoJpegOuterRef: `documents/arquivos/${docId}_jpeg`,
       grupoDeVariacoesOuterRef: null,
       variantePath: null,
     };
@@ -154,6 +154,50 @@ describe('importProdutoPhotos', () => {
     expect(res).toEqual({ imported: 0, skipped: 1, failed: 0 });
     expect(fetch).not.toHaveBeenCalled();
     expect(bucket.saved).toHaveLength(0);
+  });
+
+  it('EQUAL pair: a foto stored as `documents/arquivos/<id>` dedups like `arquivos/<id>` (NO fetch, NO upload)', async () => {
+    const db = new FakeDb();
+    const bucket = new FakeBucket();
+    db.seed('produtos', 'prod1', {
+      nome: 'x',
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/prod1_OLD' }],
+    });
+    db.seed('arquivos', 'prod1_OLD', {
+      filetype: 'image',
+      filename: 'x',
+      externalIds: [{ externalId: 'PIC1', integracaoPath: INTEG_REF }],
+    });
+    const fetch = fakeFetch({});
+
+    const res = await importProdutoPhotos(deps(db, bucket, fetch), 'prod1', [
+      { id: 'PIC1', secure_url: 'https://http2.mlstatic.com/PIC1-O.jpg' },
+    ]);
+    expect(res).toEqual({ imported: 0, skipped: 1, failed: 0 });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(bucket.saved).toHaveLength(0);
+  });
+
+  it('⚠️ NEAR-MISS: a ref to ANOTHER collection is not this arquivo — the picture is imported, not skipped', async () => {
+    const db = new FakeDb();
+    const bucket = new FakeBucket();
+    db.seed('produtos', 'prod1', {
+      nome: 'x',
+      fotos: [{ arquivoOuterRef: 'documents/outra/prod1_OLD' }],
+    });
+    db.seed('arquivos', 'prod1_OLD', {
+      filetype: 'image',
+      filename: 'x',
+      externalIds: [{ externalId: 'PIC1', integracaoPath: INTEG_REF }],
+    });
+    const fetch = fakeFetch({
+      'https://http2.mlstatic.com/PIC1-F.jpg': { contentType: 'image/jpeg', body: 'imgbytes-near' },
+    });
+
+    const res = await importProdutoPhotos(deps(db, bucket, fetch), 'prod1', [
+      { id: 'PIC1', secure_url: 'https://http2.mlstatic.com/PIC1-O.jpg' },
+    ]);
+    expect(res).toEqual({ imported: 1, skipped: 0, failed: 0 });
   });
 
   it('best-effort: a 404 picture is skipped, the rest still import', async () => {

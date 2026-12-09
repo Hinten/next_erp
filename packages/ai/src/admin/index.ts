@@ -11,6 +11,8 @@ export {
   AiUnparseableAnswerError,
   createVertexGenerateFn,
   createVertexListModelsFn,
+  pesquisarComVertex,
+  VertexApiError,
   DEFAULT_AI_LOCATION,
   __resetAiClient,
   type GenerateArgs,

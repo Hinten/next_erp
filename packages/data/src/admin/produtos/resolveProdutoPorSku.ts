@@ -45,9 +45,11 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import {
+  paiParaSkuExato,
+  resolverCandidatosSkuExato,
   ehFamiliaDeUm,
   skuPaiDoMembroUnico,
-  unidadeVendavel,
+  unidadeVendavelDaRaiz,
   type ProdutoDeFamilia,
 } from '@delfrance/schemas';
 
@@ -68,8 +70,8 @@ export type SkuMatchKind =
   /**
    * A SKU rung matched a produto that turned out to be the PARENT of a family
    * of one, and the line was bound to its sole member instead — the produto
-   * that owns the stock (#1398). Distinct from the rung that found it, because
-   * "the SKU named a wrapper" is a different fact from "the SKU named this".
+   * that owns the stock (#1398). The catalogue-wide exact lookup also uses
+   * this verdict when the parent and one child share the SKU.
    */
   | 'sku-membro-unico'
   /**
@@ -82,7 +84,7 @@ export type SkuMatchKind =
    */
   | 'sku-pai-do-membro';
 
-/** Why nothing bound. `ambiguous-sku` = the SKU named more than one produto. */
+/** Why nothing bound. `ambiguous-sku` = the SKU named distinct sale candidates. */
 export type SkuMissKind = 'ambiguous-sku' | 'unresolved';
 
 /**
@@ -99,43 +101,7 @@ export type ResolvedProdutoPorSku =
   | { produtoId: string; via: SkuMatchKind }
   | { produtoId: null; via: SkuMissKind };
 
-/**
- * What {@link unidadeVendavelDaRaiz} reads off a ROOT produto that some rung
- * matched: whether it is a kit, its id, and its family fields.
- */
-export interface RaizResolvida {
-  /** `produto.ehKit === true` — a kit is never hopped (see below). */
-  readonly ehKit: boolean;
-  /** The id of the produto the rung matched. */
-  readonly produtoId: string;
-  /**
-   * The family fields `unidadeVendavel` reads. A caller that reads the root by
-   * id (rather than through a `paiId == null` query) SHOULD project `paiId`: it
-   * is the drift guard that keeps a child carrying a stale `filhoUnicoId` on
-   * itself.
-   */
-  readonly familia: ProdutoDeFamilia;
-}
-
-/**
- * The kit guard + the family hop: which produto a matched ROOT means when the
- * question is "what does a sale (or a kit) CONSUME?".
- *
- * A family-of-one PARENT is a wrapper whose stock lives on its sole member
- * (#1398), so it answers the member — **unless it is a KIT**, whose sole member
- * is a mirror of the parent while the parent owns the composition an operator
- * edits (see {@link resolverProdutoPorSku}'s root rung for the whole reasoning).
- *
- * ⚠️ ONE rule, shared and never copied (#1369). The SKU rungs below call it,
- * and so does Shopee's native-kit COMPONENT resolution, whose `prodshopee`
- * listing rung returns the link's OWNER — for a plain listing, exactly such a
- * wrapper — and must reach the same sellable unit (step 19, #1527). It returns
- * the id only: the `via` belongs to the rung, and each caller proved something
- * different to get here.
- */
-export function unidadeVendavelDaRaiz(raiz: RaizResolvida): string {
-  return raiz.ehKit ? raiz.produtoId : unidadeVendavel(raiz.familia);
-}
+export { unidadeVendavelDaRaiz, type RaizResolvida } from '@delfrance/schemas';
 
 export interface ResolverProdutoPorSkuArgs {
   /** The marketplace-supplied seller SKU. Falsy ⇒ the whole stage is skipped. */
@@ -206,10 +172,6 @@ export async function resolverProdutoPorSku(
   /**
    * The kit guard + the family hop: which produto a matched ROOT means —
    * {@link unidadeVendavelDaRaiz}, the ONE exported rule.
-   *
-   * ⚠️ It is only ever handed the result of a `paiId == null` query, which is
-   * what lets `probeSkuUnico` leave `paiId` out of the projected `familia`.
-   * A rung that resolves anything else must project it and bring a test.
    *
    * It returns the id only — the `via` belongs to the RUNG, and the two rungs
    * below reach here having proved different things.
@@ -332,6 +294,19 @@ type SkuProbe =
   | { kind: 'none' }
   | { kind: 'many'; ids: string[] };
 
+/** Exact seller SKU across the catalogue, for channels with no listing links. */
+export async function resolverProdutoPorSkuExato(
+  db: Firestore,
+  sku: string,
+): Promise<ResolvedProdutoPorSku> {
+  // A third hit distinguishes a same-SKU parent/member pair from a collision.
+  const snap = await produtoCollection.ref(db, {}).where('sku', '==', sku).limit(3).get();
+  const acertos = snap.docs.map(projetarProdutoSku);
+  const paiId = paiParaSkuExato(acertos);
+  const pai = paiId === null ? undefined : await produtoCollection.docRef(db, {}, paiId).get();
+  return resolverCandidatosSkuExato(acertos, pai?.exists ? projetarProdutoSku(pai) : undefined);
+}
+
 /**
  * Run one SKU rung under `limit(2)`. The second document is never a candidate,
  * it is the AMBIGUITY SIGNAL: sibling and root SKUs are legally non-unique here
@@ -350,41 +325,20 @@ async function probeSkuUnico(query: FirebaseFirestore.Query): Promise<SkuProbe> 
   const snap = await query.limit(2).get();
   if (snap.docs.length === 0) return { kind: 'none' };
   if (snap.docs.length === 1) {
-    const doc = snap.docs[0]!;
-    const raw = doc.data() as Record<string, unknown>;
-    // Carried, not resolved here: only the `sku-root` rung can match a
-    // family-of-one PARENT, and folding the hop into this helper would read as a
-    // rule the other two rungs obey when it is one they cannot reach.
-    return {
-      kind: 'one',
-      produtoId: doc.id,
-      // ⛔ A KIT is never resolved, and it costs nothing: a kit holds no stock of
-      // its own, so the only thing the line needs from the produto it names is the
-      // COMPOSITION — and the parent is where an operator edits it.
-      //
-      // ⚠️ This used to say the sole member carries `ehKit: true` and no
-      // `componentesKit`. That stopped being true when `planejarMembroUnico` moved
-      // to `montarMembroUnico`: the mirror copies all four kit fields, and
-      // `upSoleMember.ts` records that omitting them once cost a live listing. The
-      // rule survives its old reason for a better one — the member's map is a
-      // MIRROR, and the three-way merge deliberately leaves a field the operator
-      // diverged alone, so parent and member can legitimately disagree. Binding
-      // the parent keeps the line on the document that owns the answer.
-      ehKit: raw.ehKit === true,
-      familia: {
-        id: doc.id,
-        // ⚠️ `paiId` is deliberately NOT projected. `unidadeVendavel`'s drift
-        // guard reads it, and that guard cannot fire here: BOTH rungs that
-        // consume `familia` — `sku-root` and `sku-pai-do-membro` — filter
-        // `.where('paiId', '==', null)`, so the value is null by construction.
-        // (`ehFamiliaDeUm` reads it too, and reaches the same `undefined`.)
-        // Projecting it would look like coverage while being unreachable —
-        // exactly the kind of comment-shaped guarantee this repo pays for. A
-        // future rung that resolves must project it and bring a test that fails
-        // without it.
-        filhoUnicoId: raw.filhoUnicoId as string | null | undefined,
-      },
-    };
+    return { kind: 'one', ...projetarProdutoSku(snap.docs[0]!) };
   }
   return { kind: 'many', ids: snap.docs.map((d) => d.id) };
+}
+
+function projetarProdutoSku(doc: FirebaseFirestore.DocumentSnapshot) {
+  const raw = doc.data() as Record<string, unknown>;
+  return {
+    produtoId: doc.id,
+    ehKit: raw.ehKit === true,
+    familia: {
+      id: doc.id,
+      paiId: raw.paiId as string | null | undefined,
+      filhoUnicoId: raw.filhoUnicoId as string | null | undefined,
+    },
+  };
 }

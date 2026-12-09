@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 
 import { BatchWriter, ChangeSink, MigrationArgError, type MigrationContext } from '../runner';
-import { run } from './audit';
+import { PAGE_SIZE, run } from './audit';
 import { CAMPOS_DO_PAGAMENTO, CAMPOS_DO_PEDIDO } from './predicate';
 
 /**
@@ -132,13 +132,16 @@ function pagamento(pedido: string, docId: string, id: unknown): Doc {
   };
 }
 
-/** 305 clean pedidos (two pages of each walk), plus one of every case. */
+/** Clean pedidos: one full page of each walk and 5 more, so both walks page past one page. */
+const LIMPOS = PAGE_SIZE + 5;
+
+/** {@link LIMPOS} clean pedidos (two pages of each walk), plus one of every case. */
 function corpus(): Doc[] {
   const docs: Doc[] = [
     { path: `integracao/${CONTA}`, data: { tipo: INTEGRACAO_TIPO.lojaIntegrada, nome: 'loja' } },
     { path: 'integracao/ml1', data: { tipo: INTEGRACAO_TIPO.mercadoLivre } },
   ];
-  for (let n = 1; n <= 305; n += 1) {
+  for (let n = 1; n <= LIMPOS; n += 1) {
     docs.push(pedidoLi(n), pagamento(pedidoId(n), pagamentoId(1000 + n), String(1000 + n)));
   }
   // 9001: the legacy importer's id-less payment — a risk, on an open pedido.
@@ -194,7 +197,7 @@ describe('li-pagamento-chave run()', () => {
     for (const r of f.reads.filter((x) => x.alvo === 'group:pagamentos')) {
       expect(r.fields).toEqual([...CAMPOS_DO_PAGAMENTO]);
     }
-    // Both walks page past one page of 300, ordered by the document key.
+    // Both walks page past one full page, ordered by the document key.
     expect(f.reads.filter((r) => r.alvo === 'collection:pedidos')).toHaveLength(2);
     expect(f.reads.filter((r) => r.alvo === 'group:pagamentos')).toHaveLength(2);
     expect(f.orderBys).toHaveLength(4);
@@ -209,9 +212,9 @@ describe('li-pagamento-chave run()', () => {
 
     const resumo = await run(ctx);
 
-    const pedidosDocs = 305 + 4 + 2;
+    const pedidosDocs = LIMPOS + 4 + 2;
     // The two nested paths are group members too; the singular is not.
-    const pagamentosDocs = 305 + 1 + 2 + 1 + 2 + 1 + 1 + 1 + 2;
+    const pagamentosDocs = LIMPOS + 1 + 2 + 1 + 2 + 1 + 1 + 1 + 2;
     expect(resumo).toEqual({ docsScanned: pedidosDocs + pagamentosDocs, docsChanged: 4 });
 
     const porPath = new Map(lines.map((l) => [l.path, l]));
@@ -248,9 +251,9 @@ describe('li-pagamento-chave run()', () => {
     });
 
     const saida = log.mock.calls.map((c) => String(c[0])).join('\n');
-    expect(saida).toContain('pedidos do importador: 309');
+    expect(saida).toContain(`pedidos do importador: ${LIMPOS + 4}`);
     expect(saida).toContain('fora do importador (não reimportados): 1');
-    expect(saida).toContain('canonico=307');
+    expect(saida).toContain(`canonico=${LIMPOS + 2}`);
     expect(saida).toContain('risco-duplicacao: abertos=2, encerrados (finalizado/cancelado)=1');
     log.mockRestore();
   });

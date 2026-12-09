@@ -1,14 +1,17 @@
 /**
  * The App Hosting COMPOSITION ROOT of this backend's Cloud Tasks producers, on
- * four queues: the reads queue (`filaLeituraAmazon`, the push receiver's), the
- * NF-e queue (`processAmazonNfeUpload`, since step 14, PR 14-d: the re-drive
+ * four queues: the reads queue (`filaLeituraAmazon`, the push receiver's and,
+ * since step 9, PR 9-a, the re-import of `POST
+ * /api/marketplace/amazon/vincular-pedido`), the NF-e queue
+ * (`processAmazonNfeUpload`, since step 14, PR 14-d: the re-drive
  * route `POST /api/marketplace/amazon/enviar-nfe`'s), the jobs queue
  * (`processAmazonListingsJob`, since step 12a, PR 12-c: the receiver's
  * `FEED_PROCESSING_FINISHED` wake-up; since step 13, PR 13-g, also the price
  * routes' per-SKU price tasks and a price run's pages, each through its own
  * producer) and the stock queue (`processAmazonStockPatch`, since step 12, PR
  * 12-g: the manual push route `POST /api/marketplace/amazon/enviar-estoque`'s
- * per-SKU tasks). All six producers are bound to the real Cloud Tasks
+ * per-SKU tasks; since step 9, also the ONE task of each link the two link
+ * routes make). All six producers are bound to the real Cloud Tasks
  * transport through the file's ONE `getFunctions(` call
  * ({@link filaDoAppHosting}). Outside `lib/amazon` on
  * purpose — it reads `process.env` and calls `getFunctions(`, and `lib/amazon`
@@ -24,14 +27,15 @@
  *   default region and the task is silently dropped.
  * - The queue valve, the SAME variable for all four: `AMAZON_TASKS_DISABLED`
  *   exactly `'1'` closes it. For the reads queue that is sweep-only mode (the
- *   receiver persists every delivery as `failed` for the reprocess sweep —
- *   never a silent drop). For the NF-e queue there is NO sweep: the re-drive
+ *   receiver persists every delivery as `failed` for the reprocess sweep, and
+ *   `vincular-pedido` its re-import — never a silent drop).
+ *   For the NF-e queue there is NO sweep: the re-drive
  *   route answers 503 `AMAZON_TAREFAS_DESLIGADAS` and enqueues nothing. For the
  *   jobs queue the receiver drops the wake-up with a WARNING: the feed's own
  *   poll chain still reads it. For the stock queue the manual push answers its
- *   listings `nao-tentado` and enqueues nothing (the tick and the daily
- *   reconcile still send what moved). Anything else (`true`, ` 1`, blank)
- *   leaves it open.
+ *   listings `nao-tentado` and a link route its `estoque`, and nothing is
+ *   enqueued (the tick and the daily reconcile still send what moved).
+ *   Anything else (`true`, ` 1`, blank) leaves it open.
  *
  * ⚠️ The enqueuing identity (the App Hosting runtime service account) needs
  * `roles/cloudtasks.enqueuer` on EACH queue and `roles/iam.serviceAccountUser`,
@@ -117,7 +121,8 @@ export function filaLotesDesligadaAmazon(): boolean {
 /**
  * Is the stock queue's valve closed? The SAME variable as the other three
  * queues'. The manual push then reads its selection, answers every listing it
- * would enqueue `nao-tentado` and builds no producer.
+ * would enqueue `nao-tentado` and builds no producer; a link route (step 9)
+ * links, answers `nao-tentado` and builds none either.
  */
 export function filaEstoqueDesligadaAmazon(): boolean {
   return valvulaDasFilasFechada();
@@ -132,8 +137,9 @@ function filaDoAppHosting<T>(caminho: string) {
 }
 
 /**
- * The receiver's producer: the valve read now, the queue resolved per enqueue
- * (so a region error rejects that enqueue instead of failing a module load).
+ * The receiver's producer, and `vincular-pedido`'s (step 9): the valve read
+ * now, the queue resolved per enqueue (so a region error rejects that enqueue
+ * instead of failing a module load).
  */
 export function agendadorDaFilaLeituraAmazon(): AgendadorAmazon {
   return criarAgendadorAmazon({
@@ -173,11 +179,12 @@ export function agendadorDaFilaLotesAmazon(): AgendadorLotesAmazon {
 }
 
 /**
- * The manual push route's producer (step 12, PR 12-g): the stock queue, for
- * ONE NAMED patch task per SKU (`origem: 'manual'`, named by the request's
- * reference and the SKU), at most 16 in flight. The valve read now, the queue —
- * and so the region — resolved per enqueue and never while the valve is
- * closed. What a rejection means and the names are the pure producer's
+ * The manual push route's producer (step 12, PR 12-g) and the two link
+ * routes' (step 9): the stock queue, for ONE NAMED patch task per SKU
+ * (`origem: 'manual'`, named by the request's reference and the SKU), at most
+ * 16 in flight. The valve read now, the queue — and so the region — resolved
+ * per enqueue and never while the valve is closed. What a rejection means and
+ * the names are the pure producer's
  * (`lib/amazon/estoque/produtorEstoque.ts`).
  */
 export function produtorDaFilaEstoqueAmazon(): ProdutorEstoqueAmazon {

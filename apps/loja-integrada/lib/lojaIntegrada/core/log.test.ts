@@ -860,6 +860,41 @@ describe('the observer never throws on a WRITE (PUT) event', () => {
   });
 });
 
+describe('the observer never throws on a product or photo write event (POST, PUT, DELETE)', () => {
+  // The package withholds the answer's text on these four routes, so every one of
+  // their events carries `corpo: null`, whatever the outcome.
+  const casos: readonly [string, Partial<ChamadaLi>][] = [
+    ['a 201', { status: 201, resultado: 'ok' }],
+    ['a 204', { status: 204, resultado: 'ok' }],
+    ['a 2xx cut by the deadline', { status: 200, resultado: 'tempo-esgotado' }],
+    ['a 400', { status: 400, resultado: 'http' }],
+    ['a 403', { status: 403, resultado: 'auth' }],
+    ['a 429', { status: 429, resultado: 'limite', codigoLimite: 633, retryAfterS: 30 }],
+    ['a 503', { status: 503, resultado: 'http' }],
+    ['no answer', { status: null, resultado: 'tempo-esgotado' }],
+  ];
+  const rotas: readonly [ChamadaLi['metodo'], string][] = [
+    ['POST', '/v1/produto'],
+    ['PUT', '/v1/produto/1001'],
+    ['POST', '/v1/produto_imagem'],
+    ['DELETE', '/v1/produto_imagem/5101'],
+  ];
+
+  it.each(casos)('%s: exactly one line, labelled with its verb, and no excerpt', (_caso, over) => {
+    for (const [metodo, caminho] of rotas) {
+      const gravador = gravadorDeLog();
+      const observar = criarObservadorLi({ ...OPCOES, escrever: gravador.escrever });
+      expect(() =>
+        observar(evento({ ...over, metodo, operacao: 'escrita', caminho, query: [], corpo: null })),
+      ).not.toThrow();
+      expect(gravador.linhas).toHaveLength(1);
+      const campos = gravador.linhas[0]?.campos;
+      expect(campos).toMatchObject({ metodo, caminho, status: over.status });
+      expect(campos?.trechoCorpo ?? null).toBeNull();
+    }
+  });
+});
+
 describe('registrarEcoLi — a price write’s PUT echo, judged (step 13)', () => {
   it('each verdict has its severity: WARNING for a deriva only — no echo is never a warning', () => {
     expect(SEVERIDADE_DO_ECO_LI).toEqual({ igual: 'INFO', deriva: 'WARNING', 'sem-eco': 'INFO' });

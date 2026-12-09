@@ -16,10 +16,10 @@ import { idDocumentoEstoqueLiSchema } from './sincEstoqueLojaIntegrada';
  * and when a store promotion reads as that clear having landed
  * ({@link formaPromoLimpaLiSchema}, {@link promocionalLimpoNaFormaLi}), and (PR 13-c) whether the
  * store already shows a target ({@link precoRefletidoLi}). The twin of
- * `estoqueErpLojaIntegrada.ts`, and here for the same
- * reason: the send run, the trigger, the daily reconcile and a `tools/migrations` read-only audit
- * need the identical answer, and an app cannot be imported by the others. One copy of each rule
- * (root `CLAUDE.md`, #1369).
+ * `estoqueErpLojaIntegrada.ts`, and here for a similar
+ * reason: the send run, the trigger, the daily reconcile and the Loja Integrada package (whose wire
+ * judges a price row with {@link valorPrecoLi}) need the identical answer, and a package cannot
+ * import an app. One copy of each rule (root `CLAUDE.md`, #1369).
  *
  * Built ONLY from the shared pieces: `precoDaTabela`, `propagaPrecoAosFilhos` and
  * `precoDoFilhoNaTabela` (`produto/pureLogic/precoCalculo.ts`, the readers and the child rule
@@ -609,8 +609,8 @@ function mesmosCentavosLi(v: unknown, centavos: number): boolean {
 /**
  * Does the store ALREADY SHOW `alvo`? The one "reflected" rule of the price sync, asked of the
  * store's `cheio` and `promocional` as a read or a PUT echo carries them, raw: the write engine's
- * read-back, its echo line and its dry-run `mudou` ask it today, and the send's skip and the
- * nightly diff will ask the same — one copy of the rule (root `CLAUDE.md`, #1369).
+ * read-back, its echo line and its dry-run `mudou`, the send's skip and the nightly diff all ask
+ * it — one copy of the rule (root `CLAUDE.md`, #1369).
  *
  *  - `cheio`: the same centavos as the target's full price ({@link valorPrecoLi});
  *  - a POSITIVE target promotion: the same centavos;

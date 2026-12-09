@@ -6,7 +6,7 @@ import { varianteFakePath } from './variacoes';
 /** A photo, optionally tagged for one variante. */
 function foto(id: string, variantePath: string | null = null): Foto {
   return {
-    arquivoOuterRef: `arquivos/${id}`,
+    arquivoOuterRef: `documents/arquivos/${id}`,
     arquivo200pxOuterRef: null,
     arquivo400pxOuterRef: null,
     arquivoJpegOuterRef: null,

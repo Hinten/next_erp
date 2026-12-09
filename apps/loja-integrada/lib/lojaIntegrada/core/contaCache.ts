@@ -23,9 +23,11 @@
  *  - `negativeTtlMs: 0` — absence is never cached: a conta created a second ago
  *    must be found by the very next call.
  *
- * The one eviction outside tests is a READ's, never a write's: a reconcile stock
- * send that carries its run's depósito and finds a cached copy naming another
- * evicts it here and reads once more (`estoque/processarEstoque.ts`, step 4).
+ * An eviction outside tests is a READ's, never a write's: a bulk send that
+ * carries its run's depósito or tabelas and finds a cached copy naming others
+ * evicts it here and reads once more, and a manual price push always does, before
+ * its first read (step 4 of `estoque/processarEstoque.ts` and of
+ * `preco/processarPreco.ts`).
  *
  * `sampleEvery: 0` — the built-in sampler logs through `console.warn`, the wrong
  * severity for a metric.

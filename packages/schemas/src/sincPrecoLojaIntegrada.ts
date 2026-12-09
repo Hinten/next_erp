@@ -140,10 +140,12 @@ import {
  *
  * Only the reconcile run holding the lease in `reconcileEstoqueLojaIntegrada/atual` writes here,
  * and every document a run writes carries that run's `execucaoId`: a value of another run is read
- * as none. Every write rides the slice's ONE batch, which also updates the run document under its
- * own read's `lastUpdateTime` (tier 1); beside it, each document here is `create`d when absent and
- * otherwise `update`d under the slice's own read of it (whole fields, advance-only). The send
- * runs and the trigger only READ. No transaction.
+ * as none. Every write rides a batch that also updates the run document under its own read's
+ * `lastUpdateTime` (tier 1). A checkpoint too large for one batch sends only buckets ahead: every
+ * root rides its LAST batch. Beside it, each document here is `create`d when absent and otherwise
+ * `update`d under the slice's own read of it (whole fields, advance-only). Nothing outside the
+ * reconcile reads or writes these documents: not the send run, the trigger or the operator's
+ * routes. No transaction.
  *
  * ## Admin-only / default-deny
  *
@@ -238,7 +240,7 @@ export const ultimoReconcilePrecoLiSchema = z.object({
   iniciadoEmMs: millisSinceEpoch(),
   /** MS. */
   concluidoEmMs: millisSinceEpoch(),
-  /** `null` for a run that priced nothing for the conta (no normal tabela). */
+  /** `null` is tolerated, and no writer stores it: the price end runs only for a priced conta. */
   tabelas: tabelasPrecoLiSchema.nullable().default(null),
   /** Ids asked, not found, unanswered, evaluated, candidates, holds, … — named by the run. */
   contadores: contadoresEstoqueLiSchema.default({}),

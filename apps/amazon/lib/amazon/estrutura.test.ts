@@ -2736,47 +2736,64 @@ describe('the step-5 seam guards (5-e)', () => {
     },
   );
 
-  it('★ the App Hosting union walk (every route but the label route, which has its own walk below; the receiver, its producer and root) never reaches the seam, the importer, the write engine or the four scheduling modules, and no app file of it imports the ViaCEP module or node:crypto — type edges and the @/ alias walked', () => {
-    const fecho = fechoDeImportacoes(
-      entradasDaUniaoDoAppHosting(),
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(violacoesDoAppHosting(fecho)).toEqual([]);
-    // Anti-vacuity: the walk entered the routes' aliased modules and reached the
-    // pipeline the receiver persists through — and the step-5 modules it MAY
-    // reach (the error classes the classifier names, the D17 codes by type) —
-    // and, since step 14 (PR 14-d), the NF-e re-drive route, its body and the
-    // NF-e producer it enqueues through.
-    expect(fecho.arquivos).toEqual(
-      expect.arrayContaining([
-        'app/api/marketplace/amazon/enviar-nfe/route.ts',
-        'app/api/webhooks/amazon/route.ts',
-        'lib/amazon/core/respond.ts',
-        'lib/amazon/nfe/agendadorNfe.ts',
-        'lib/amazon/nfe/reenvioNfe.ts',
-        'lib/amazon/notificacoes/notificacao.ts',
-        'lib/amazon/notificacoes/receptor.ts',
-        'lib/amazon/pedidos/erros.ts',
-        'lib/amazon/pedidos/itensAmazon.ts',
-        'lib/firebase/filaLeitura.ts',
-      ]),
-    );
-    expect(fecho.externos).toEqual(expect.arrayContaining(['@/lib/amazon/notificacoes/receptor']));
-    // ★ The step-14 task's own modules stay OUT of the bundle: the upload (the
-    // MD5 builder, the Delivery helpers' one caller) is the queue's alone.
-    for (const proibido of [
-      'lib/amazon/nfe/conteudoNfe.ts',
-      'lib/amazon/nfe/entregaAmazon.ts',
-      'lib/amazon/nfe/processarNfe.ts',
-      MOTOR_DE_ESCRITA,
-    ]) {
-      expect(fecho.arquivos, proibido).not.toContain(proibido);
-    }
-    // ★ …and no file of it names the SP-API write client (the engine is its only namer).
-    expect(fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? ''))).toEqual([]);
-    expect(MOTOR_DE_ESCRITA).toBe(CONSTRUTOR_DO_CLIENTE_DE_ESCRITA);
-  });
+  // A walk of every App Hosting entry: CI headroom, not a budget.
+  it(
+    '★ the App Hosting union walk (every route but the label route, which has its own walk below; the receiver, its producer and root) never reaches the seam, the importer, the write engine or the four scheduling modules, and no app file of it imports the ViaCEP module or node:crypto — type edges and the @/ alias walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        entradasDaUniaoDoAppHosting(),
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(violacoesDoAppHosting(fecho)).toEqual([]);
+      // Anti-vacuity: the walk entered the routes' aliased modules and reached the
+      // pipeline the receiver persists through — and the step-5 modules it MAY
+      // reach (the error classes the classifier names, the D17 codes by type) —
+      // and, since step 14 (PR 14-d), the NF-e re-drive route, its body and the
+      // NF-e producer it enqueues through; and, since step 9 (PR 9-a), the two link
+      // routes, their body, the ONE listings caller (its two reads) and the shared
+      // children seek.
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          'app/api/marketplace/amazon/enviar-nfe/route.ts',
+          'app/api/marketplace/amazon/vincular/route.ts',
+          'app/api/marketplace/amazon/vincular-pedido/route.ts',
+          'app/api/webhooks/amazon/route.ts',
+          'lib/amazon/core/respond.ts',
+          'lib/amazon/listings/listingsAmazon.ts',
+          'lib/amazon/listings/selecaoManual.ts',
+          'lib/amazon/nfe/agendadorNfe.ts',
+          'lib/amazon/nfe/reenvioNfe.ts',
+          'lib/amazon/notificacoes/notificacao.ts',
+          'lib/amazon/notificacoes/receptor.ts',
+          'lib/amazon/pedidos/erros.ts',
+          'lib/amazon/pedidos/itensAmazon.ts',
+          'lib/amazon/vinculos/vinculoManual.ts',
+          'lib/firebase/filaLeitura.ts',
+        ]),
+      );
+      // ★ The link body reads links through the order import's lookup, never through
+      // the stock and price flows' per-SKU reader (`violacoesDoAppHosting` refuses it too).
+      expect(fecho.arquivos).not.toContain('lib/amazon/listings/resolverVinculo.ts');
+      expect(fecho.externos).toEqual(
+        expect.arrayContaining(['@/lib/amazon/notificacoes/receptor']),
+      );
+      // ★ The step-14 task's own modules stay OUT of the bundle: the upload (the
+      // MD5 builder, the Delivery helpers' one caller) is the queue's alone.
+      for (const proibido of [
+        'lib/amazon/nfe/conteudoNfe.ts',
+        'lib/amazon/nfe/entregaAmazon.ts',
+        'lib/amazon/nfe/processarNfe.ts',
+        MOTOR_DE_ESCRITA,
+      ]) {
+        expect(fecho.arquivos, proibido).not.toContain(proibido);
+      }
+      // ★ …and no file of it names the SP-API write client (the engine is its only namer).
+      expect(fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? ''))).toEqual([]);
+      expect(MOTOR_DE_ESCRITA).toBe(CONSTRUTOR_DO_CLIENTE_DE_ESCRITA);
+    },
+  );
 
   it('the functions roots DO reach the importer through the seam (the fill is real, anti-vacuity of the guard above)', () => {
     const fecho = fechoDeImportacoes(['functions/src/depsLeitura.ts'], lerDoApp);
@@ -3135,6 +3152,124 @@ describe('the step-9b anchor trigger guards (D11 by construction)', () => {
     // Anti-vacuity: the binding exists where the list names it.
     expect(lerDoApp(BINDING_DA_ANCORA)).not.toBeNull();
   });
+});
+
+/* --------------------- step 9 (PR 9-a): the link routes --------------------- */
+
+/** The two link routes (step 9, PR 9-a) and their ONE body, relative to the APP root. */
+const ROTAS_DE_VINCULO = [
+  'app/api/marketplace/amazon/vincular/route.ts',
+  'app/api/marketplace/amazon/vincular-pedido/route.ts',
+] as const;
+const CORPO_DOS_VINCULOS = 'lib/amazon/vinculos/vinculoManual.ts';
+
+/**
+ * The listings helpers that WRITE (`listings/listingsAmazon.ts`'s patches). The link routes
+ * read Amazon's live listing and never send one, so neither they nor anything under
+ * `vinculos/` names one, comments included: the first App Hosting module to reach the
+ * listings caller stays a reader.
+ */
+const PATCHES_DOS_LISTINGS =
+  /\b(?:enviarDisponibilidadeNaAmazon|enviarOfertaNaAmazon|enviarOfertaComTaxaNaAmazon)\b/g;
+
+describe('the step-9 link routes guards (9-a)', () => {
+  const vinculos = arquivosTs(join(RAIZ_LIB, 'vinculos')).filter((p) => !ehTeste(p));
+  const contagem = (re: RegExp) =>
+    Object.fromEntries(
+      vinculos
+        .map(
+          (p) =>
+            [rel(p), (semComentarios(readFileSync(p, 'utf8')).match(re) ?? []).length] as const,
+        )
+        .filter(([, n]) => n !== 0),
+    );
+
+  it(
+    '★ under vinculos/, the comment-free code makes exactly ONE `.create(` and no other Firestore write call: the body’s link doc',
+    { timeout: 30_000 },
+    () => {
+      expect(contagem(/\.\s*create\s*\(/g)).toEqual({ 'vinculos/vinculoManual.ts': 1 });
+      expect(contagem(ESCRITA_FIRESTORE_EM_FEEDS)).toEqual({ 'vinculos/vinculoManual.ts': 1 });
+      // Anti-vacuity: the folder holds exactly its two pure modules and the body.
+      expect(vinculos.map(rel).sort()).toEqual([
+        'vinculos/decisaoVinculoAmazon.ts',
+        'vinculos/idVinculoAmazon.ts',
+        'vinculos/vinculoManual.ts',
+      ]);
+      // NEAR-MISS: the id module names the create in its header only, so the count
+      // is of comment-free code.
+      const id = readFileSync(join(RAIZ_LIB, 'vinculos', 'idVinculoAmazon.ts'), 'utf8');
+      expect(id).toMatch(/\.create\s*\(/);
+      expect(semComentarios(id)).not.toMatch(/\.create\s*\(/);
+    },
+  );
+
+  it(
+    '★ neither the two routes nor anything under vinculos/ names a listings patch helper, comments included; the body calls the two reads',
+    { timeout: 30_000 },
+    () => {
+      for (const arquivo of [...ROTAS_DE_VINCULO, ...vinculos.map(relApp)]) {
+        const texto = lerDoApp(arquivo) ?? '';
+        expect(texto, arquivo).not.toBe('');
+        expect(texto.match(PATCHES_DOS_LISTINGS) ?? [], arquivo).toEqual([]);
+      }
+      const corpo = semComentarios(lerDoApp(CORPO_DOS_VINCULOS) ?? '');
+      for (const leitura of ['buscarListingsNaAmazon', 'lerListingNaAmazon']) {
+        expect(corpo, leitura).toMatch(new RegExp(`\\b${leitura}\\s*\\(`));
+      }
+      // The scan flags each patch, and NEAR-MISS: neither read, nor the rate-carrying read.
+      for (const [fonte, achado] of [
+        ['await enviarDisponibilidadeNaAmazon(c, s)', 'enviarDisponibilidadeNaAmazon'],
+        ['await enviarOfertaNaAmazon(c, s)', 'enviarOfertaNaAmazon'],
+        ['await enviarOfertaComTaxaNaAmazon(c, s)', 'enviarOfertaComTaxaNaAmazon'],
+      ] as const) {
+        expect(fonte.match(PATCHES_DOS_LISTINGS), fonte).toEqual([achado]);
+      }
+      expect(
+        'await lerListingNaAmazon(c, s); await buscarListingsNaAmazon(c, b); await lerListingComTaxaNaAmazon(c, s);'.match(
+          PATCHES_DOS_LISTINGS,
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it('the routes verify BOTH bits — produto + integracao, produto + pedido — and are thin, each binding its entry of the ONE body', () => {
+    const [sku, pedido] = ROTAS_DE_VINCULO.map((r) => semComentarios(lerDoApp(r) ?? ''));
+    expect(sku).toContain('verifyCaller(req, PERM.produto.write | PERM.integracao.write)');
+    expect(sku).toContain('vincularSkuAmazon(');
+    expect(sku).not.toMatch(/PERM\.pedido|vincularItemPedidoAmazon/);
+    expect(pedido).toContain('verifyCaller(req, PERM.produto.write | PERM.pedido.write)');
+    expect(pedido).toContain('vincularItemPedidoAmazon(');
+    expect(pedido).not.toMatch(/PERM\.integracao|vincularSkuAmazon/);
+    for (const rota of [sku ?? '', pedido ?? '']) {
+      expect(rota).toMatch(/export async function POST\(/);
+      expect(rota).toMatch(/from\s+["']@\/lib\/amazon\/vinculos\/vinculoManual["']/);
+    }
+  });
+
+  // An app-wide scan: CI headroom, not a budget.
+  it(
+    'the body is imported by exactly the two routes, across lib, app, functions and scripts',
+    { timeout: 30_000 },
+    () => {
+      const alvo = CORPO_DOS_VINCULOS.replace(/\.ts$/, '');
+      const fontes = fontesDeTodoOApp();
+      const importadores = fontes
+        .map((p) => [relApp(p), readFileSync(p, 'utf8')] as const)
+        .filter(([arquivo, texto]) => importaModulo(arquivo, texto, alvo))
+        .map(([arquivo]) => arquivo)
+        .sort();
+      expect(importadores).toEqual([...ROTAS_DE_VINCULO].sort());
+      // Anti-vacuity: the scan read the functions codebase and the scripts.
+      expect(fontes.map(relApp)).toEqual(
+        expect.arrayContaining([
+          'functions/src/index.ts',
+          'scripts/sanitizar.ts',
+          CORPO_DOS_VINCULOS,
+        ]),
+      );
+    },
+  );
 });
 
 describe('the step-14 NF-e re-drive route guards (14-d)', () => {
@@ -3557,24 +3692,28 @@ describe('the step-15 Easy Ship scheduling wiring guards (15-c)', () => {
     ).toEqual([]);
   });
 
-  it('★ (mutation 25) the App Hosting union walk (every entry but the label route) reaches NO agendamento/ module and not the scheduling root — type edges walked', () => {
-    const fecho = fechoDeImportacoes(
-      entradasDaUniaoDoAppHosting(),
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(fecho.arquivos.filter((a) => a.startsWith('lib/amazon/agendamento/'))).toEqual([]);
-    expect(fecho.arquivos).not.toContain(ARQUIVO_RAIZ_DA_FILA_AGENDAMENTO);
-    // Anti-vacuity: the walk DOES reach the module that declares the order
-    // import's deps (its local structural port of the producer) and the NF-e
-    // producer the re-drive route enqueues through.
-    expect(fecho.arquivos).toEqual(
-      expect.arrayContaining([
-        'lib/amazon/notificacoes/notificacao.ts',
-        'lib/amazon/nfe/agendadorNfe.ts',
-      ]),
-    );
-  });
+  it(
+    '★ (mutation 25) the App Hosting union walk (every entry but the label route) reaches NO agendamento/ module and not the scheduling root — type edges walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        entradasDaUniaoDoAppHosting(),
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(fecho.arquivos.filter((a) => a.startsWith('lib/amazon/agendamento/'))).toEqual([]);
+      expect(fecho.arquivos).not.toContain(ARQUIVO_RAIZ_DA_FILA_AGENDAMENTO);
+      // Anti-vacuity: the walk DOES reach the module that declares the order
+      // import's deps (its local structural port of the producer) and the NF-e
+      // producer the re-drive route enqueues through.
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          'lib/amazon/notificacoes/notificacao.ts',
+          'lib/amazon/nfe/agendadorNfe.ts',
+        ]),
+      );
+    },
+  );
 
   it('the scheduling root binds the scheduling queue only, and is read by the NF-e queue, the read deps and the scheduling queue — never by the NF-e trigger’s root', () => {
     const raiz = lerDoApp(ARQUIVO_RAIZ_DA_FILA_AGENDAMENTO) ?? '';
@@ -3649,7 +3788,7 @@ describe('the step-15 label route guards (15-d)', () => {
   );
 
   it(
-    '★ on the union walk, the context is called only by the intake pipeline, and the scheduling run by no file',
+    '★ on the union walk, the context is called only by the intake pipeline and the link routes’ body, and the scheduling run by no file',
     { timeout: 30_000 },
     () => {
       const uniao = fechoDeImportacoes(
@@ -3663,10 +3802,13 @@ describe('the step-15 label route guards (15-d)', () => {
         );
       // `core/contexto.ts` is the declaration. The pipeline sits on this walk for its
       // error classes and its failure persist; `receptor.test.ts` is what pins the
-      // receiver's happy path to no db handle and no Firestore operation.
+      // receiver's happy path to no db handle and no Firestore operation. The link
+      // routes' body (step 9, PR 9-a) reads the conta's live listing, through two
+      // reads and never a write client (the walk's write-client scan above).
       expect(chamam('loadAmazonContext')).toEqual([
         'lib/amazon/core/contexto.ts',
         'lib/amazon/notificacoes/notificacao.ts',
+        'lib/amazon/vinculos/vinculoManual.ts',
       ]);
       expect(chamam('executarAgendamentoAmazon')).toEqual([]);
       // Anti-vacuity: the label route's body holds both calls.
@@ -4003,38 +4145,44 @@ describe('the step-12a feed core guards (12-b, 12-c)', () => {
     }
   });
 
-  it('★ (12-c) the App Hosting union walk reaches, of feeds/, ONLY the jobs producer and its payload contract — no handler, no lease I/O, not the feed helpers’ caller; type edges and the @/ alias walked', () => {
-    const fecho = fechoDeImportacoes(
-      entradasDaUniaoDoAppHosting(),
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(fecho.arquivos.filter((a) => a.startsWith('lib/amazon/feeds/')).sort()).toEqual(
-      [CONTRATO_DE_LOTES, PRODUTOR_DE_LOTES].sort(),
-    );
-    expect(violacoesDoAppHosting(fecho)).toEqual([]);
-    for (const modulo of MODULOS_DE_FEED_FORA_DO_APP_HOSTING) {
-      expect(PROIBIDOS_NO_APP_HOSTING, modulo).toContain(modulo);
-      expect(fecho.arquivos, modulo).not.toContain(modulo);
-    }
-    // Anti-vacuity: the receiver and the App Hosting root are on the walk, and
-    // the root names the jobs producer it binds.
-    expect(fecho.arquivos).toEqual(
-      expect.arrayContaining([
-        'lib/amazon/notificacoes/receptor.ts',
-        ARQUIVO_RAIZ_DA_FILA,
-        PRODUTOR_DE_LOTES,
-      ]),
-    );
-    expect(filasDaRaiz(lerDoApp(ARQUIVO_RAIZ_DA_FILA) ?? '')).toContain('caminhoDaFilaLotesAmazon');
-    // …and the jobs queue's functions root DOES reach every one of them, so the
-    // list above is not vacuous: a bundle importing the queue's body would fail.
-    const fila = fechoDeImportacoes(['functions/src/filaLotes.ts'], lerDoApp);
-    expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_FEED_FORA_DO_APP_HOSTING));
-    expect(violacoesDoAppHosting(fila)).toEqual(
-      expect.arrayContaining(MODULOS_DE_FEED_FORA_DO_APP_HOSTING.map((m) => `reaches ${m}`)),
-    );
-  });
+  it(
+    '★ (12-c) the App Hosting union walk reaches, of feeds/, ONLY the jobs producer and its payload contract — no handler, no lease I/O, not the feed helpers’ caller; type edges and the @/ alias walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        entradasDaUniaoDoAppHosting(),
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(fecho.arquivos.filter((a) => a.startsWith('lib/amazon/feeds/')).sort()).toEqual(
+        [CONTRATO_DE_LOTES, PRODUTOR_DE_LOTES].sort(),
+      );
+      expect(violacoesDoAppHosting(fecho)).toEqual([]);
+      for (const modulo of MODULOS_DE_FEED_FORA_DO_APP_HOSTING) {
+        expect(PROIBIDOS_NO_APP_HOSTING, modulo).toContain(modulo);
+        expect(fecho.arquivos, modulo).not.toContain(modulo);
+      }
+      // Anti-vacuity: the receiver and the App Hosting root are on the walk, and
+      // the root names the jobs producer it binds.
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          'lib/amazon/notificacoes/receptor.ts',
+          ARQUIVO_RAIZ_DA_FILA,
+          PRODUTOR_DE_LOTES,
+        ]),
+      );
+      expect(filasDaRaiz(lerDoApp(ARQUIVO_RAIZ_DA_FILA) ?? '')).toContain(
+        'caminhoDaFilaLotesAmazon',
+      );
+      // …and the jobs queue's functions root DOES reach every one of them, so the
+      // list above is not vacuous: a bundle importing the queue's body would fail.
+      const fila = fechoDeImportacoes(['functions/src/filaLotes.ts'], lerDoApp);
+      expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_FEED_FORA_DO_APP_HOSTING));
+      expect(violacoesDoAppHosting(fila)).toEqual(
+        expect.arrayContaining(MODULOS_DE_FEED_FORA_DO_APP_HOSTING.map((m) => `reaches ${m}`)),
+      );
+    },
+  );
 
   it('(12-c, 12-e1, 12-e2, 12-f) the stock root binds the jobs and the stock queues only, and only those two queues, the stock tick and the daily reconcile’s schedule import it', () => {
     const raiz = lerDoApp(ARQUIVO_RAIZ_DO_AGENDADOR_ESTOQUE) ?? '';
@@ -4398,6 +4546,13 @@ const ESCRITORES_EM_ESTOQUE: Readonly<Record<string, number>> = {
  * - `lib/firebase/filaLeitura.ts` (PR 12-g) — the App Hosting root binds the
  *   stock producer onto its queue for that route (the payload contract by
  *   type). It sits OUTSIDE `lib/amazon`, so the scan reads `lib/` whole.
+ * - `lib/amazon/vinculos/decisaoVinculoAmazon.ts` (step 9) — the link routes'
+ *   pure decisions run the stock flow's listing gate on the live listing (both
+ *   PURE modules of `estoque/`: the gate and its motivo and counter names).
+ * - `lib/amazon/vinculos/vinculoManual.ts` (step 9, PR 9-a) — the link routes'
+ *   body reads the live listing with the gate's own data set, and enqueues the
+ *   new link's ONE named stock task through the pure producer (its payload and
+ *   name: the patch task's contract). All three PURE; it reaches no I/O module.
  */
 const IMPORTADORES_DE_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
   'app/api/marketplace/amazon/enviar-estoque/route.ts': ['estoque/envioManualEstoque'],
@@ -4408,6 +4563,12 @@ const IMPORTADORES_DE_ESTOQUE: Readonly<Record<string, readonly string[]>> = {
   'functions/src/reconciliacaoEstoque.ts': ['estoque/reconciliacaoEstoque'],
   'functions/src/sweepEstoque.ts': ['estoque/sincronizacaoEstoque'],
   'lib/amazon/feeds/destinosLote.ts': ['estoque/produtorEstoque', 'estoque/provedorLoteEstoque'],
+  'lib/amazon/vinculos/decisaoVinculoAmazon.ts': ['estoque/gateListing', 'estoque/motivosEstoque'],
+  'lib/amazon/vinculos/vinculoManual.ts': [
+    'estoque/gateListing',
+    'estoque/produtorEstoque',
+    'estoque/tarefaEstoque',
+  ],
   'lib/firebase/filaLeitura.ts': ['estoque/produtorEstoque', 'estoque/tarefaEstoque'],
 };
 
@@ -4584,50 +4745,55 @@ describe('the step-12 stock core guards (12-d)', () => {
     );
   });
 
-  it('★ (3, 12-e1, 12-e2, 12-g) estoque/ is WIRED by EXACTLY the stock root, the stock queue, the stock tick’s schedule, the functions index, the seam’s root type, the manual push route and the App Hosting root — all of lib, app, functions and scripts', () => {
-    const fora = [
-      ...fontesDoChamadorDeSearchOrders(),
-      // The App Hosting roots outside `lib/amazon` (`lib/firebase`, `lib/auth`).
-      ...arquivosTs(join(RAIZ_APP, 'lib')).filter(
-        (p) => !ehTeste(p) && !relApp(p).startsWith('lib/amazon/'),
-      ),
-      ...(existsSync(join(RAIZ_APP, 'proxy.ts')) ? [join(RAIZ_APP, 'proxy.ts')] : []),
-    ].filter((p) => !relApp(p).startsWith('lib/amazon/estoque/'));
-    const importadores = Object.fromEntries(
-      fora
-        .map((p) => [relApp(p), especificadores(readFileSync(p, 'utf8'))] as const)
-        .map(
-          ([arquivo, especs]) =>
-            [
-              arquivo,
+  // An app-wide scan: CI headroom, not a budget.
+  it(
+    '★ (3, 12-e1, 12-e2, 12-g, 9-a) estoque/ is WIRED by EXACTLY the stock root, the stock queue, the stock tick’s schedule, the functions index, the seam’s root type, the manual push route, the App Hosting root and the link routes’ two modules — all of lib, app, functions and scripts',
+    { timeout: 30_000 },
+    () => {
+      const fora = [
+        ...fontesDoChamadorDeSearchOrders(),
+        // The App Hosting roots outside `lib/amazon` (`lib/firebase`, `lib/auth`).
+        ...arquivosTs(join(RAIZ_APP, 'lib')).filter(
+          (p) => !ehTeste(p) && !relApp(p).startsWith('lib/amazon/'),
+        ),
+        ...(existsSync(join(RAIZ_APP, 'proxy.ts')) ? [join(RAIZ_APP, 'proxy.ts')] : []),
+      ].filter((p) => !relApp(p).startsWith('lib/amazon/estoque/'));
+      const importadores = Object.fromEntries(
+        fora
+          .map((p) => [relApp(p), especificadores(readFileSync(p, 'utf8'))] as const)
+          .map(
+            ([arquivo, especs]) =>
               [
-                ...new Set(
-                  especs
-                    .filter((e) => IMPORTA_ESTOQUE.test(e))
-                    .map((e) => (/estoque\/[^/]+$/.exec(e) ?? [e])[0]),
-                ),
-              ].sort(),
-            ] as const,
-        )
-        .filter(([, nomeados]) => nomeados.length > 0),
-    );
-    expect(importadores).toEqual(IMPORTADORES_DE_ESTOQUE);
-    // The seam's root names the stock producer by TYPE only; its ONE value
-    // import of estoque/ is the stock provider's factory.
-    const seam = readFileSync(join(RAIZ_LIB, 'feeds', 'destinosLote.ts'), 'utf8');
-    expect(importacoesDeValor(seam).filter((e) => IMPORTA_ESTOQUE.test(e))).toEqual([
-      '../estoque/provedorLoteEstoque',
-    ]);
-    // Anti-vacuity: the scan read the functions codebase, the scripts and the
-    // App Hosting root outside `lib/amazon`.
-    expect(fora.map(relApp)).toEqual(
-      expect.arrayContaining([
-        'functions/src/index.ts',
-        'scripts/sanitizar.ts',
-        ARQUIVO_RAIZ_DA_FILA,
-      ]),
-    );
-  });
+                arquivo,
+                [
+                  ...new Set(
+                    especs
+                      .filter((e) => IMPORTA_ESTOQUE.test(e))
+                      .map((e) => (/estoque\/[^/]+$/.exec(e) ?? [e])[0]),
+                  ),
+                ].sort(),
+              ] as const,
+          )
+          .filter(([, nomeados]) => nomeados.length > 0),
+      );
+      expect(importadores).toEqual(IMPORTADORES_DE_ESTOQUE);
+      // The seam's root names the stock producer by TYPE only; its ONE value
+      // import of estoque/ is the stock provider's factory.
+      const seam = readFileSync(join(RAIZ_LIB, 'feeds', 'destinosLote.ts'), 'utf8');
+      expect(importacoesDeValor(seam).filter((e) => IMPORTA_ESTOQUE.test(e))).toEqual([
+        '../estoque/provedorLoteEstoque',
+      ]);
+      // Anti-vacuity: the scan read the functions codebase, the scripts and the
+      // App Hosting root outside `lib/amazon`.
+      expect(fora.map(relApp)).toEqual(
+        expect.arrayContaining([
+          'functions/src/index.ts',
+          'scripts/sanitizar.ts',
+          ARQUIVO_RAIZ_DA_FILA,
+        ]),
+      );
+    },
+  );
 
   it('★ (5, 12-e1, 12-e2) under estoque/, ONLY the listed modules make a Firestore WRITE call — the tick’s lease and final write; the outcome write-back’s one precondition update is the shared one it binds', () => {
     const escritas = Object.fromEntries(
@@ -4995,25 +5161,31 @@ describe('the step-12 patch path guards (12-e1)', () => {
     }
   });
 
-  it('★ (13-b) the App Hosting union walk reaches NOTHING of the shared listings wiring, and the manual selection read and the producer core; the stock functions roots DO reach every one of that wiring', () => {
-    const fecho = fechoDeImportacoes(
-      entradasDaUniaoDoAppHosting(),
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(violacoesDoAppHosting(fecho)).toEqual([]);
-    for (const modulo of MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING) {
-      expect(fecho.arquivos, modulo).not.toContain(modulo);
-    }
-    expect(fecho.arquivos).toEqual(
-      expect.arrayContaining(LISTINGS_NO_APP_HOSTING.map((a) => `lib/amazon/${a}`)),
-    );
-    const fila = fechoDeImportacoes(
-      ['functions/src/filaEstoque.ts', 'functions/src/filaLotes.ts'],
-      lerDoApp,
-    );
-    expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING));
-  });
+  it(
+    '★ (13-b) the App Hosting union walk reaches NOTHING of the shared listings wiring, and the manual selection read and the producer core; the stock functions roots DO reach every one of that wiring',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        entradasDaUniaoDoAppHosting(),
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(violacoesDoAppHosting(fecho)).toEqual([]);
+      for (const modulo of MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING) {
+        expect(fecho.arquivos, modulo).not.toContain(modulo);
+      }
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining(LISTINGS_NO_APP_HOSTING.map((a) => `lib/amazon/${a}`)),
+      );
+      const fila = fechoDeImportacoes(
+        ['functions/src/filaEstoque.ts', 'functions/src/filaLotes.ts'],
+        lerDoApp,
+      );
+      expect(fila.arquivos).toEqual(
+        expect.arrayContaining(MODULOS_DE_LISTINGS_FORA_DO_APP_HOSTING),
+      );
+    },
+  );
 
   it('★ (13-b) a route importing any shared listings wiring is refused by the walk; NEAR-MISS: one importing the manual selection read, the producer core or the pure watermark passes', () => {
     const ROTA = 'app/api/marketplace/amazon/teste-listings/route.ts';
@@ -5233,34 +5405,38 @@ describe('the step-12 patch path guards (12-e1)', () => {
     }
   });
 
-  it('★ the App Hosting union walk reaches NOTHING of the stock wiring — no task, no link read, no family read, no write-back; type edges and the @/ alias walked', () => {
-    const fecho = fechoDeImportacoes(
-      entradasDaUniaoDoAppHosting(),
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(violacoesDoAppHosting(fecho)).toEqual([]);
-    for (const modulo of MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING) {
-      expect(PROIBIDOS_NO_APP_HOSTING, modulo).toContain(modulo);
-      expect(fecho.arquivos, modulo).not.toContain(modulo);
-    }
-    // …and the stock functions roots DO reach every one of them, so the list is
-    // not vacuous: a bundle importing the queue's body, or the tick's, would
-    // fail. The batch evaluator, the reconcile, the stock feed provider and,
-    // through it, the recovery delta are reached through the jobs root (PR 12-f).
-    const fila = fechoDeImportacoes(
-      [
-        'functions/src/filaEstoque.ts',
-        'functions/src/sweepEstoque.ts',
-        'functions/src/filaLotes.ts',
-      ],
-      lerDoApp,
-    );
-    expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING));
-    expect(violacoesDoAppHosting(fila)).toEqual(
-      expect.arrayContaining(MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING.map((m) => `reaches ${m}`)),
-    );
-  });
+  it(
+    '★ the App Hosting union walk reaches NOTHING of the stock wiring — no task, no link read, no family read, no write-back; type edges and the @/ alias walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        entradasDaUniaoDoAppHosting(),
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(violacoesDoAppHosting(fecho)).toEqual([]);
+      for (const modulo of MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING) {
+        expect(PROIBIDOS_NO_APP_HOSTING, modulo).toContain(modulo);
+        expect(fecho.arquivos, modulo).not.toContain(modulo);
+      }
+      // …and the stock functions roots DO reach every one of them, so the list is
+      // not vacuous: a bundle importing the queue's body, or the tick's, would
+      // fail. The batch evaluator, the reconcile, the stock feed provider and,
+      // through it, the recovery delta are reached through the jobs root (PR 12-f).
+      const fila = fechoDeImportacoes(
+        [
+          'functions/src/filaEstoque.ts',
+          'functions/src/sweepEstoque.ts',
+          'functions/src/filaLotes.ts',
+        ],
+        lerDoApp,
+      );
+      expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING));
+      expect(violacoesDoAppHosting(fila)).toEqual(
+        expect.arrayContaining(MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING.map((m) => `reaches ${m}`)),
+      );
+    },
+  );
 
   it('★ the App Hosting list holds EVERY I/O module of estoque/ but the producer and the manual push’s body — derived from E_S_EM_ESTOQUE, never from itself', () => {
     // E_S_EM_ESTOQUE is held to the folder by the purity pins above (a module
@@ -6251,31 +6427,35 @@ describe('the step-13 price core guards (13-c)', () => {
     }
   });
 
-  it('★ (13-d) the App Hosting union walk reaches NOTHING of the price wiring; the jobs root DOES reach it', () => {
-    const fecho = fechoDeImportacoes(
-      entradasDaUniaoDoAppHosting(),
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(violacoesDoAppHosting(fecho)).toEqual([]);
-    for (const modulo of MODULOS_DE_PRECO_FORA_DO_APP_HOSTING) {
-      expect(fecho.arquivos, modulo).not.toContain(modulo);
-    }
-    const fila = fechoDeImportacoes(
-      ['functions/src/filaLotes.ts', 'functions/src/reconciliacaoEstoque.ts'],
-      lerDoApp,
-    );
-    expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_PRECO_FORA_DO_APP_HOSTING));
-    // (PR 13-g) The price routes' bodies are App Hosting's alone: the union walk
-    // reaches them, the jobs root never needs to.
-    const DAS_ROTAS = 'preco/envioManualPreco.ts';
-    expect(fecho.arquivos).toContain(`lib/amazon/${DAS_ROTAS}`);
-    expect(fila.arquivos).toEqual(
-      expect.arrayContaining(
-        PRECO_NO_APP_HOSTING.filter((a) => a !== DAS_ROTAS).map((a) => `lib/amazon/${a}`),
-      ),
-    );
-  });
+  it(
+    '★ (13-d) the App Hosting union walk reaches NOTHING of the price wiring; the jobs root DOES reach it',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        entradasDaUniaoDoAppHosting(),
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(violacoesDoAppHosting(fecho)).toEqual([]);
+      for (const modulo of MODULOS_DE_PRECO_FORA_DO_APP_HOSTING) {
+        expect(fecho.arquivos, modulo).not.toContain(modulo);
+      }
+      const fila = fechoDeImportacoes(
+        ['functions/src/filaLotes.ts', 'functions/src/reconciliacaoEstoque.ts'],
+        lerDoApp,
+      );
+      expect(fila.arquivos).toEqual(expect.arrayContaining(MODULOS_DE_PRECO_FORA_DO_APP_HOSTING));
+      // (PR 13-g) The price routes' bodies are App Hosting's alone: the union walk
+      // reaches them, the jobs root never needs to.
+      const DAS_ROTAS = 'preco/envioManualPreco.ts';
+      expect(fecho.arquivos).toContain(`lib/amazon/${DAS_ROTAS}`);
+      expect(fila.arquivos).toEqual(
+        expect.arrayContaining(
+          PRECO_NO_APP_HOSTING.filter((a) => a !== DAS_ROTAS).map((a) => `lib/amazon/${a}`),
+        ),
+      );
+    },
+  );
 
   it('★ (13-d) a route importing the price task is refused by the walk; NEAR-MISS: one importing the producer or the payload passes', () => {
     const ROTA = 'app/api/marketplace/amazon/teste-preco/route.ts';

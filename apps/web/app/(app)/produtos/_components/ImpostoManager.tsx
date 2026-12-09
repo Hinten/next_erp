@@ -7,6 +7,7 @@ import {
   operacaoIdFromImpostoRef,
   problemasDeEmissaoDoImposto,
   type ImpostoProduto,
+  refDaOperacaoDoImposto,
 } from '@delfrance/schemas';
 import { buildQuery, limit, orderByField } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
@@ -143,7 +144,7 @@ export function ImpostoManager({
   const activeSeed = useObjectViewTransactionDocumentSeed(activeRef, (data) => {
     if (!activeId) return;
     const next = data
-      ? { ...data, id: activeId, impostoOpercaoOuterRef: `operacao/${activeId}` }
+      ? { ...data, id: activeId, impostoOpercaoOuterRef: refDaOperacaoDoImposto(activeId) }
       : emptyImposto(activeId);
     const replace = (list: ImpostoProduto[]) =>
       list.map((row) =>

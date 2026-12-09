@@ -1496,6 +1496,42 @@ describe('★ Close: the avisos, clocked by relogioInicio', () => {
     expect(m.run()?.contagens.recusasHumanas).toBe(1);
     expect(avisoDe(m, MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados)?.resolvidoEm).toBeNull();
   });
+
+  it('★ a run whose only refusal is a unit with variations RESOLVES estoque-vinculos-recusados; NEAR-MISS: a gone produto beside it keeps it raised', async () => {
+    const levantado = async (m: Mundo) => {
+      // The aviso already raised by an earlier run, long ago.
+      await sincronizarAvisoContaEstoqueAmazon(
+        asDb(m.fake),
+        { increment, nowMs: AGORA_MS },
+        {
+          integracaoId: CONTA,
+          motivo: MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados,
+          acao: ACAO_AVISO_CONTA_ESTOQUE_AMAZON.levantar,
+          relogio: { seconds: 1, nanoseconds: 0 },
+        },
+      );
+      expect(avisoDe(m, MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados)?.resolvidoEm).toBeNull();
+    };
+    const comVariacoes = (m: Mundo) => {
+      sku(m, 'SKU-VAR', { produtoId: 'p-var' });
+      m.fake.seed('produtos/p-var-a', { nome: 'a', paiId: 'p-var' });
+    };
+
+    const m = mundo();
+    comVariacoes(m);
+    await levantado(m);
+    await rodar(m);
+    expect(m.run()?.contagens.recusasHumanas).toBe(0);
+    expect(avisoDe(m, MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados)?.resolvidoEm).not.toBeNull();
+
+    const quase = mundo();
+    comVariacoes(quase);
+    fantasma(quase, 'sumido', 'SKU-SUMIDO');
+    await levantado(quase);
+    await rodar(quase);
+    expect(quase.run()?.contagens.recusasHumanas).toBe(1);
+    expect(avisoDe(quase, MOTIVO_CONTA_AMAZON.estoqueVinculosRecusados)?.resolvidoEm).toBeNull();
+  });
 });
 
 describe('★ the breaker’s aviso: a zero drift resolves feed-estoque-falhou only while the feed path is healthy', () => {

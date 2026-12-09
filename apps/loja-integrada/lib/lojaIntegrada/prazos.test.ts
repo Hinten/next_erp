@@ -6,6 +6,7 @@ import { PRAZO_CDN_LI_MS, PRAZO_LI_MS } from '@delfrance/integrations-loja-integ
 import {
   CAUDA_DESPACHO_IMPORTACAO_LI_MS,
   MAX_PAGINAS_CATALOGO_LI,
+  MAX_PRODUTOS_ENVIO_PRECO_LI,
   ORCAMENTO_DESPACHO_IMPORTACAO_LI_MS,
 } from '@delfrance/schemas';
 
@@ -23,6 +24,10 @@ import {
   MAX_ALVOS_ENVIO_ESTOQUE_LI,
   MAX_PRODUTOS_ENVIO_ESTOQUE_LI,
 } from './estoque/envioManualEstoqueLi';
+import {
+  CONCORRENCIA_ENVIO_MANUAL_PRECO_LI,
+  MAX_ALVOS_ENVIO_PRECO_LI,
+} from './preco/envioManualPrecoLi';
 
 /**
  * The credential routes must fit inside this backend's request ceiling.
@@ -138,6 +143,20 @@ const ROTAS_DO_ESTOQUE: readonly (readonly [string, number])[] = [
   ['lib/lojaIntegrada/estoque/envioManualEstoqueLi.ts', 0],
   ['lib/lojaIntegrada/estoque/reconcile/reconcileManualLi.ts', 0],
   ['lib/lojaIntegrada/estoque/contaDoEstoqueLi.ts', 0],
+];
+
+/**
+ * The operator's price routes (step 13, PR 13-g), their cores, and the engine the two pushes
+ * share: no context load either — each only enqueues.
+ */
+const ROTAS_DO_PRECO: readonly (readonly [string, number])[] = [
+  ['app/api/marketplace/loja-integrada/enviar-precos/route.ts', 0],
+  ['app/api/marketplace/loja-integrada/conta/[id]/preco/atualizar/route.ts', 0],
+  ['lib/lojaIntegrada/preco/envioManualPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/preco/atualizacaoPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/preco/contaDoPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/preco/avisosDoPedidoPrecoLi.ts', 0],
+  ['lib/lojaIntegrada/produtos/envioManualLi.ts', 0],
 ];
 
 /** The three conta routes, and how many validating calls and re-drives each may make. */
@@ -291,8 +310,8 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
         /criarClienteLeituraLi|validarPersonalToken|paginarLi|buscarPedidoLi|listarHistoricoSituacaoLi|buscarProdutoPorIdExternoLi|\.get\(\s*\{\s*operacao|fetch\(/,
       );
     }
-    // Complete: every route under the conta folder is a catalogue route, a conta route or an
-    // import route, so a new read route cannot skip every list.
+    // Complete: every route under the conta folder is a catalogue, a conta, an import, a stock or
+    // a price route, so a new read route cannot skip every list.
     const pastaDaConta = 'app/api/marketplace/loja-integrada/conta/[id]';
     const naPasta = readdirSync(path.join(APP_DIR, pastaDaConta), { recursive: true })
       .map((f) => `${pastaDaConta}/${String(f).replaceAll('\\', '/')}`)
@@ -301,15 +320,14 @@ describe('the catalogue routes fit inside the backend ceiling', () => {
     const daConta = new Set(ROTAS.map(([a]) => a));
     const daImportacao = new Set(ROTAS_DA_IMPORTACAO.map(([a]) => a));
     const doEstoque = new Set(ROTAS_DO_ESTOQUE.map(([a]) => a));
-    expect(
-      naPasta.filter(
-        (f) => !doCatalogo.has(f) && !daConta.has(f) && !daImportacao.has(f) && !doEstoque.has(f),
-      ),
-    ).toEqual([]);
+    const doPreco = new Set(ROTAS_DO_PRECO.map(([a]) => a));
+    const listas = [doCatalogo, daConta, daImportacao, doEstoque, doPreco];
+    expect(naPasta.filter((f) => !listas.some((lista) => lista.has(f)))).toEqual([]);
     expect(naPasta.filter((f) => doCatalogo.has(f))).toHaveLength(4);
     expect(naPasta.filter((f) => daConta.has(f))).toHaveLength(3);
     expect(naPasta.filter((f) => daImportacao.has(f))).toHaveLength(5);
     expect(naPasta.filter((f) => doEstoque.has(f))).toHaveLength(1);
+    expect(naPasta.filter((f) => doPreco.has(f))).toHaveLength(1);
     // Anti-vacuity: each route delegates to the core, exactly once.
     for (const [arquivo] of ROTAS_DO_CATALOGO.filter(([a]) => a.startsWith('app/'))) {
       const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
@@ -445,6 +463,51 @@ describe('the stock routes: they call nothing, and fit the ceiling with their ro
       Math.ceil(MAX_PRODUTOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI) +
       2 * Math.ceil(MAX_ALVOS_ENVIO_ESTOQUE_LI / CONCORRENCIA_ENVIO_MANUAL_ESTOQUE_LI);
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoS * 1000);
+    // Today's numbers: (2 + 10 + 2 × 2) rounds × 250 ms + 30 s = 34 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(34_000);
+  });
+});
+
+/**
+ * The operator's price routes (step 13, PR 13-g): as the stock ones, they call nothing outside the
+ * ERP. The push's rounds are the stock push's, from the price's own constants; "Atualizar preços"
+ * makes at most five: the conta, the lease, the slot, one getAll of aviso rows, ONE enqueue.
+ */
+describe('the price routes: they call nothing, and fit the ceiling with their rounds', () => {
+  const tetoMs = () => {
+    const { pinados } = configDoBackend();
+    return (pinados.length > 0 ? Math.min(...pinados) : TETO_APP_HOSTING_PADRAO_S) * 1000;
+  };
+
+  it('no context load and no way out to Loja Integrada in any route, core or engine file', () => {
+    for (const [arquivo, contextos] of ROTAS_DO_PRECO) {
+      const fonte = readFileSync(path.join(APP_DIR, arquivo), 'utf8');
+      expect(contar(fonte, 'loadLojaIntegradaContext('), arquivo).toBe(contextos);
+      expect(fonte, arquivo).not.toMatch(SAIDAS_PARA_A_LOJA);
+    }
+    // Anti-vacuity: each route delegates to its core, exactly once.
+    const [envio, atualizar] = ROTAS_DO_PRECO;
+    for (const [rota, nucleo] of [
+      [envio, 'enviarPrecoManualLi('],
+      [atualizar, 'iniciarAtualizacaoPrecoLi('],
+    ] as const) {
+      expect(contar(readFileSync(path.join(APP_DIR, rota?.[0] ?? ''), 'utf8'), nucleo)).toBe(1);
+    }
+  });
+
+  it('"Atualizar preços"’s worst case — conta, lease, slot, the aviso rows, the enqueue — plus margin ≤ the smallest ceiling', () => {
+    const rodadas = 5;
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
+    // Today's numbers: 5 rounds × 250 ms + 30 s = 31.25 s.
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(31_250);
+  });
+
+  it('the push’s worst case — conta + getAll + the expansion rounds + 2 × the target rounds — plus margin ≤ the smallest ceiling', () => {
+    const rodadas =
+      2 +
+      Math.ceil(MAX_PRODUTOS_ENVIO_PRECO_LI / CONCORRENCIA_ENVIO_MANUAL_PRECO_LI) +
+      2 * Math.ceil(MAX_ALVOS_ENVIO_PRECO_LI / CONCORRENCIA_ENVIO_MANUAL_PRECO_LI);
+    expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBeLessThanOrEqual(tetoMs());
     // Today's numbers: (2 + 10 + 2 × 2) rounds × 250 ms + 30 s = 34 s.
     expect(rodadas * RODADA_FIRESTORE_MS + MARGEM_MS).toBe(34_000);
   });

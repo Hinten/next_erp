@@ -452,9 +452,9 @@ export function MercadoLivreEditor({
    * per-listing outcome instead of a job id, and it cannot collide with a running
    * bulk job the way a second job-doc would.
    *
-   * `baixarPreco: true` matches that rail's own default for a hand-picked
-   * selection: naming the produto IS the explicit intent, and it is what the
-   * legacy per-produto action did unconditionally.
+   * `baixarPreco: true`: naming the produto IS the explicit intent, and it is
+   * what the legacy per-produto action did unconditionally. ⚠️ The produtos
+   * table's dialog starts the same option OFF; here there is no tick to ask for.
    *
    * `incluirNaoPublicados: true` likewise. There is no dialog here — just a
    * button and a toast — so there is nowhere to put the tick, and this is the

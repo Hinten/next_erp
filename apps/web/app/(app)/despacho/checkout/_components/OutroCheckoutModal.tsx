@@ -24,6 +24,9 @@ import {
 } from '@/lib/checkout/reprintCheckout';
 import type { CheckoutDanfeFormat } from '@/lib/checkout/nfeFlow';
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
+import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
+import { NfeStatusTile } from './NfeStatusTile';
+import { TikTokSellerLink } from './TikTokSellerLink';
 import { usePrintInFlight } from './usePrintInFlight';
 import { useConfirm } from './useConfirm';
 import type { OutroCheckoutRow } from './useOutrosCheckouts';
@@ -300,6 +303,7 @@ export function OutroCheckoutModal({
   // (`useOutrosCheckouts.ts`), so an unreadable snapshot must not silently
   // disable the button.
   const canReprintFrete = row !== null && row.frete?.modalidade !== MODALIDADE_FRETE.semTransporte;
+  const tiktokUrl = tiktokSellerOrderUrl(row?.frete ?? null);
 
   return (
     <>
@@ -349,18 +353,23 @@ export function OutroCheckoutModal({
               >
                 Reimprimir NF-e
               </Button>
-              {canReprintFrete && (
-                <Button
-                  variant="light"
-                  color="teal"
-                  leftSection={<IconTruck size={16} />}
-                  loading={printInFlight.inFlight}
-                  onClick={handleReimprimirFrete}
-                >
-                  Reimprimir Frete
-                </Button>
+              {tiktokUrl !== null ? (
+                <TikTokSellerLink href={tiktokUrl} />
+              ) : (
+                canReprintFrete && (
+                  <Button
+                    variant="light"
+                    color="teal"
+                    leftSection={<IconTruck size={16} />}
+                    loading={printInFlight.inFlight}
+                    onClick={handleReimprimirFrete}
+                  >
+                    Reimprimir Frete
+                  </Button>
+                )
               )}
             </Group>
+            {tiktokUrl !== null && <NfeStatusTile db={db} pedidoId={row.pedidoId} mostrarXml />}
           </Stack>
         )}
       </Modal>

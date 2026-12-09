@@ -266,7 +266,7 @@ in Phase 1. Phase 2 **implemented** as
 back half — re-verifies the owner before deleting), the phantom-doc sweep, and the
 unreferenced-arquivo sweep (now the backstop), all oldest-first with the grace window
 excluded in the query. The unreferenced check is an owner-document lookup
-(`resolveReferencedArquivoRefs` reads only the owners in the candidate batch via
+(`resolveReferencedArquivoIds` reads only the owners in the candidate batch via
 `getAll`), which replaced the original full-`produtos` pipeline anti-join. The
 candidate scan is now a persisted round-robin classic query (#234). Mensagem-owned
 media adds the canonical collection-group OR refcount, the pending-contact arquivo-id

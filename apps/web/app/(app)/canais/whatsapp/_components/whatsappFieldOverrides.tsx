@@ -201,8 +201,7 @@ export const whatsappFields: Record<string, FieldConfig> = {
 /**
  * Fields hidden from the WhatsApp form:
  *  - `tipo` is pinned to 6 (whatsapp) in defaultValues — never user-pickable.
- *  - `cpf_cnpj`, `idCadIntTran`, `modalidadeFreteImportacao` are marketplace-
- *    oriented and irrelevant here, mirroring Balcão.
+ *  - `modalidadeFreteImportacao` is specific to imported freight.
  *  - `dataCadastro` is stamped automatically on create.
  *  - `verificado` IS a WhatsApp field, hidden anyway: it is set server-side
  *    once the number completes the Cloud API verification flow (#527/#529) —

@@ -27,15 +27,15 @@
  * `details` is always `{ status, code, operationId }`, so a client still tells
  * 401 from 403 from 409 and can follow a busy operation's id.
  *
- * CORS. `adminOrigins()` — the #821/T5 allow-list the deleted `apps/integrations`
- * enforced in its `proxy.ts`.
+ * CORS. `ADMIN_ORIGINS` (`../lib/adminOrigins.ts`) — the #821/T5 allow-list the
+ * deleted `apps/integrations` enforced in its `proxy.ts`, shared with the product
+ * assistant's callables, which sat behind the same matcher.
  *
  * Never log `request.data`: `criarUsuarioAcesso`'s carries the password.
  */
 import { createHash } from 'node:crypto';
 import { FirebaseAppError } from 'firebase-admin/app';
 import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
-import { logger } from 'firebase-functions';
 import {
   HttpsError,
   onCall,
@@ -67,45 +67,7 @@ import {
   withAccessAuth,
 } from '@delfrance/data/admin/cargo-claims';
 import { getAdminApp, getDb } from '../lib/admin';
-
-/** `apps/web`'s dev origin: `pnpm dev`, and the emulator e2e lane's `next start --port 3000`. */
-const DEV_ORIGIN = 'http://localhost:3000';
-
-/** One origin exactly as a browser sends it: `scheme://host[:port]`, lowercase, nothing after. */
-const EXACT_ORIGIN = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
-
-/**
- * The browser origins allowed to call the access callables: the CSV in
- * `ALLOWED_ADMIN_ORIGINS`, plus `apps/web`'s dev origin ONLY under the
- * functions emulator — where it just keeps the list non-empty, since the
- * emulator's `enableCors` debug feature then reflects ANY origin (an empty list
- * stays CORS-off even there). Unset in a deployed function ⇒ `[]` ⇒ no origin at
- * all (fail closed, as the old HTTP API's `proxy.ts` did in production).
- *
- * Only exact origins pass. `proxy.ts` matched entries literally, but `cors`
- * does not: a lone `*` becomes `Access-Control-Allow-Origin: *`. So `*`,
- * `null`, a path, a trailing slash or uppercase are dropped with a warning —
- * none could ever equal a browser's `Origin` anyway.
- *
- * Read once, at module load, into the `cors` option. That option is not part of
- * the deploy manifest — the installed firebase-functions resolves it per
- * request — so the analysis-time environment is irrelevant; the runtime one
- * arrives through `.env.deploy[.<project-id>]` (DEPLOY.md), and a change needs a
- * redeploy.
- */
-export function adminOrigins(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string[] {
-  const origins: string[] = [];
-  for (const entry of (env.ALLOWED_ADMIN_ORIGINS ?? '').split(',')) {
-    const origin = entry.trim();
-    if (!origin) continue;
-    if (EXACT_ORIGIN.test(origin)) origins.push(origin);
-    else logger.warn('ALLOWED_ADMIN_ORIGINS: entrada ignorada, não é uma origem exata', { origin });
-  }
-  if (env.FUNCTIONS_EMULATOR === 'true' && !origins.includes(DEV_ORIGIN)) origins.push(DEV_ORIGIN);
-  return origins;
-}
+import { ADMIN_ORIGINS } from '../lib/adminOrigins';
 
 /** `verifyIdToken` refusals that mean "this token", not "the Auth service". */
 const TOKEN_ERRORS: ReadonlySet<string> = new Set([
@@ -338,9 +300,6 @@ export function criarUsuarioAcessoHandler(request: CallableRequest<unknown>) {
     return { uid, operationId: op.id, targetId: uid };
   });
 }
-
-// Computed once, so a dropped entry is warned about once per instance.
-const ADMIN_ORIGINS = adminOrigins();
 
 // The export names ARE the deployed names the browser calls through
 // `ACCESS_CALLABLE` (`@delfrance/schemas`): rename one, rename both.

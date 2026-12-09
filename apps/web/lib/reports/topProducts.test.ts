@@ -482,6 +482,28 @@ describe('visible-row decoration', () => {
     ]);
   });
 
+  /** The `arquivos` paths read for a produto whose only foto has this original ref. */
+  async function arquivosLidos(arquivoOuterRef: string) {
+    const { db, pipelines } = database();
+    mocks.execute.mockImplementation(async (pipeline: FakePipeline) =>
+      (pipeline.stages[0]!.args[0] as string[])[0]!.startsWith('produtos/')
+        ? snapshot([{ rowId: 'parent', nome: 'Parent', fotos: [{ arquivoOuterRef }] }])
+        : snapshot([]),
+    );
+    await hydrateTopProductsRows(db, rows);
+    return pipelines.slice(1).map((pipeline) => pipeline.stages[0]!.args[0]);
+  }
+
+  it('EQUAL pair: both spellings of a foto ref read the same arquivo', async () => {
+    expect(await arquivosLidos('documents/arquivos/original')).toEqual([['arquivos/original']]);
+    expect(await arquivosLidos('arquivos/original')).toEqual([['arquivos/original']]);
+  });
+
+  it('⚠️ NEAR-MISS: a ref to another collection or a nested path resolves no photo', async () => {
+    expect(await arquivosLidos('documents/outra/original')).toEqual([]);
+    expect(await arquivosLidos('documents/arquivos/x/sub/original')).toEqual([]);
+  });
+
   it('does not load lower derivatives once the best candidate resolves', async () => {
     const { db, pipelines } = database();
     installReader();

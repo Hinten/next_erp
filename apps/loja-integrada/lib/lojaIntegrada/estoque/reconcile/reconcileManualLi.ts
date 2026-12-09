@@ -32,9 +32,17 @@
  *
  * A transient Cloud Tasks failure, or anything else the producer rejects with, is rethrown: the
  * outcome is unknown (the task may exist), and a repeat inside the minute collides harmlessly.
+ *
+ * Step 1's lease read and step 2's enqueue are {@link execucaoEmAndamentoLi} and
+ * {@link enfileirarPrimeiroSliceLi}, shared with "Atualizar preços" (`preco/atualizacaoPrecoLi.ts`,
+ * step 13), whose first slice carries its request. This button's carries none: its payload has no
+ * `precoSolicitado` key at all.
  */
 import type { Firestore } from 'firebase-admin/firestore';
-import { TIPO_TAREFA_RECONCILE_ESTOQUE_LI } from '@delfrance/schemas';
+import {
+  type PrecoSolicitadoTarefaReconcileLi,
+  TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
+} from '@delfrance/schemas';
 
 import { JANELA_ESTOQUE_LI_MS, janelaEstoqueLi } from '../agendadorEstoque';
 import { PREFIXO_EXECUCAO_RECONCILE_LI } from './agendamentoReconcile';
@@ -83,6 +91,44 @@ export type ResultadoReconcileManualLi =
   /** The run's first slice is queued (or already was, this minute). */
   | { readonly tipo: 'enfileirado'; readonly execucaoId: string };
 
+/**
+ * The run that HOLDS the reconcile lease at `agoraMs`, or `null` (module header, step 1): ONE read,
+ * masked to the four lease fields.
+ */
+export async function execucaoEmAndamentoLi(
+  db: Firestore,
+  agoraMs: number,
+): Promise<string | null> {
+  const { run } = await lerLeaseRunReconcileLi(db);
+  return run !== null && run.execucaoId !== null && leaseReconcileVivoLi(run, agoraMs)
+    ? run.execucaoId
+    : null;
+}
+
+/**
+ * Enqueue a run's FIRST slice (`seq` 0, no delay), carrying `precoSolicitado` only when the caller
+ * gives one. `false`: the sweep-only valve closed under the route's check, nothing enqueued. Every
+ * other rejection is rethrown (module header).
+ */
+export async function enfileirarPrimeiroSliceLi(
+  agendador: () => AgendadorReconcileEstoqueLi,
+  slice: {
+    readonly execucaoId: string;
+    readonly precoSolicitado?: PrecoSolicitadoTarefaReconcileLi;
+  },
+): Promise<boolean> {
+  try {
+    await agendador().enfileirar(
+      { tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, ...slice, seq: 0 },
+      { atrasoS: 0 },
+    );
+  } catch (err) {
+    if (!(err instanceof LiTarefasDesligadasError)) throw err;
+    return false;
+  }
+  return true;
+}
+
 /** The operator's reconcile (module header). */
 export async function iniciarReconcileManualLi(args: {
   readonly db: Firestore;
@@ -90,18 +136,9 @@ export async function iniciarReconcileManualLi(args: {
   readonly agendador: () => AgendadorReconcileEstoqueLi;
   readonly agoraMs: number;
 }): Promise<ResultadoReconcileManualLi> {
-  const { run } = await lerLeaseRunReconcileLi(args.db);
-  if (run !== null && run.execucaoId !== null && leaseReconcileVivoLi(run, args.agoraMs)) {
-    return { tipo: 'em-andamento', execucaoId: run.execucaoId };
-  }
+  const emAndamento = await execucaoEmAndamentoLi(args.db, args.agoraMs);
+  if (emAndamento !== null) return { tipo: 'em-andamento', execucaoId: emAndamento };
   const execucaoId = idExecucaoManualLi(args.agoraMs);
-  try {
-    await args
-      .agendador()
-      .enfileirar({ tipo: TIPO_TAREFA_RECONCILE_ESTOQUE_LI, execucaoId, seq: 0 }, { atrasoS: 0 });
-  } catch (err) {
-    if (!(err instanceof LiTarefasDesligadasError)) throw err;
-    return { tipo: 'tarefas-desligadas', execucaoId };
-  }
-  return { tipo: 'enfileirado', execucaoId };
+  const enfileirado = await enfileirarPrimeiroSliceLi(args.agendador, { execucaoId });
+  return { tipo: enfileirado ? 'enfileirado' : 'tarefas-desligadas', execucaoId };
 }

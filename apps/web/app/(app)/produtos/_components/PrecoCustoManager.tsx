@@ -8,18 +8,17 @@ import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 import { useFormContext } from 'react-hook-form';
 import {
-  type ComponentesKit,
   type ListaDePrecos,
   type PrecosMap,
   calcularPreco,
-  custoDoKit,
   idFromRefOrNull,
   temFormulas,
 } from '@delfrance/schemas';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 import { produtoCollection } from '@/lib/data/produtoCollection';
+import { carregarCustoDoKit } from '@/lib/produtos/kitCusto';
+import { stripKitForSave } from '@/lib/produtos/kitDraft';
 import { CurrencyInput } from './CurrencyInput';
-import { stripKitForSave } from './KitManager';
 import type { PrecoDraft } from './precosDraft';
 import { ProdutoHistoryButton } from './ProdutoHistoryButton';
 
@@ -47,6 +46,7 @@ export interface PrecoCustoManagerProps {
   /** RHF error node for `precos` (per-lista `valor` validation messages). */
   errorTree?: unknown;
   disabled?: boolean;
+  aiMarks?: ReadonlySet<string>;
 }
 
 /**
@@ -67,7 +67,7 @@ export interface PrecoCustoManagerProps {
  * so `custo` can be null/stale if the user recalcs without ever visiting the
  * Kit tab. The recalc handler resolves the kit cost itself on demand instead
  * (legacy parity: `custoProdutoContabilizandoKit` computes on demand rather
- * than trusting a cached field) — see `custoDoKitAgora` below.
+ * than trusting a cached field).
  */
 export function PrecoCustoManager({
   produtoId,
@@ -78,6 +78,7 @@ export function PrecoCustoManager({
   onChange,
   errorTree,
   disabled,
+  aiMarks,
 }: PrecoCustoManagerProps) {
   const precos = useMemo(() => (value ?? {}) as Record<string, PrecoDraft>, [value]);
   const precosErrors = (errorTree ?? {}) as NonNullable<PrecosErrorTree>;
@@ -130,37 +131,6 @@ export function PrecoCustoManager({
     return { custo: custo ?? null, pesoKg, idCategoria };
   }
 
-  /**
-   * Kit cost, resolved on demand (mirrors `KitManager`'s data-access idiom:
-   * a batched `getDocsByIds` read for the components, plus one more for any
-   * component whose own custo is missing and has a `paiId` — a variation
-   * child falling back to its parent's custo, same as `custoDoKit`'s
-   * contract). No cache: this only runs when the recalc button is clicked, so
-   * it works whether or not the Kit tab has ever been mounted.
-   */
-  async function custoDoKitAgora(componentesKit: ComponentesKit) {
-    const ids = Object.keys(componentesKit);
-    const compMap = await getDocsByIds(db, produtoCollection, ids);
-    const custoByProdutoId: Record<string, number | null | undefined> = {};
-    const paiByProdutoId: Record<string, string | null | undefined> = {};
-    for (const [id, data] of compMap) {
-      custoByProdutoId[id] = data.custo;
-      paiByProdutoId[id] = data.paiId;
-    }
-    const paiIds = [
-      ...new Set(
-        ids
-          .filter((id) => (custoByProdutoId[id] ?? null) === null && paiByProdutoId[id])
-          .map((id) => paiByProdutoId[id] as string),
-      ),
-    ];
-    if (paiIds.length > 0) {
-      const paiMap = await getDocsByIds(db, produtoCollection, paiIds);
-      for (const [id, data] of paiMap) custoByProdutoId[id] = data.custo;
-    }
-    return { ...custoDoKit(componentesKit, custoByProdutoId, paiByProdutoId), compMap };
-  }
-
   async function recalcular(lista: ListaComId) {
     const { custo: custoDoForm, pesoKg, idCategoria } = recalcInputs();
     const ehKit = form?.getValues('ehKit') === true;
@@ -170,10 +140,16 @@ export function PrecoCustoManager({
     if (componentesKit) {
       setRecalculandoId(lista.id);
       try {
-        const { custo: custoKit, faltando, compMap } = await custoDoKitAgora(componentesKit);
+        const {
+          custo: custoKit,
+          faltando,
+          produtos,
+        } = await carregarCustoDoKit(componentesKit, (ids) =>
+          getDocsByIds(db, produtoCollection, ids),
+        );
         if (faltando.length > 0) {
           const nomes = faltando.map((id) => {
-            const c = compMap.get(id);
+            const c = produtos.get(id);
             return c ? `${c.sku ?? 'Sem SKU'} - ${c.nome} (${id})` : id;
           });
           notifications.show({
@@ -252,6 +228,11 @@ export function PrecoCustoManager({
               error={rowError}
               style={{ flex: 1, maxWidth: 320 }}
             />
+            {aiMarks?.has(`precos.${lista.id}`) && (
+              <Badge mb={8} variant="light">
+                Alterado pela IA
+              </Badge>
+            )}
             {marked && (
               <Badge color="red" variant="light" mb={8}>
                 Será removida

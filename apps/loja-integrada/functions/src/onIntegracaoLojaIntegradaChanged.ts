@@ -4,6 +4,7 @@ import { integracaoMeta } from '@delfrance/schemas';
 
 import { agendarReconcileDoDepositoLi } from '../../lib/lojaIntegrada/estoque/reconcile/gatilhoDepositoLi';
 import { syncIntFreteLi } from '../../lib/lojaIntegrada/frete/intFrete';
+import { agendarReconcileDaTabelaLi } from '../../lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi';
 import { criarAgendadorReconcileEstoqueLiDoAmbiente } from './agendador';
 import { getDb } from './lib/admin';
 
@@ -36,7 +37,7 @@ import { getDb } from './lib/admin';
  * conta retyped FROM Loja Integrada passes the filter and pays the full reconcile, which
  * deactivates its freight doc.
  *
- * ---- Two arms ----
+ * ---- Three arms ----
  * (1) The freight doc, above. (2) Since master plan step 12 (PR 12-g), the DEPÓSITO change: a Loja
  * Integrada conta re-pointed at another depósito (folded: one depósito in its two stored spellings
  * is no change; a CREATE never fires — the nightly run bootstraps a new conta; a depósito removed
@@ -45,11 +46,26 @@ import { getDb } from './lib/admin';
  * the run carries both flows). Its decision is the payload's
  * and the environment's alone, so it costs ZERO reads, and it calls no Loja Integrada endpoint
  * (`lib/lojaIntegrada/estoque/reconcile/gatilhoDepositoLi.ts`, which also says what happens when a
- * reconcile already runs). The two arms are independent: one write can take both, and each logs at
- * most its own one line. Neither re-drives deferred pushes the way Shopee's second arm does: this
- * channel covers that with the deferred lane (re-driven on its one-day window by
- * `reprocessLojaIntegradaNotifications`, which ticks every 30 minutes) and the credential routes'
- * re-drive on a token save (step 3).
+ * reconcile already runs). (3) Since master plan step 13 (PR 13-f4), the TABELA re-point: an UPDATE
+ * of an active Loja Integrada conta WITH a depósito whose price tabelas, folded as a run folds them,
+ * move (one tabela in its two stored spellings, or a promotional one naming the normal one again,
+ * is no change; a CREATE never fires; a conta without a depósito is outside every run) enqueues ONE
+ * full reconcile at once, `estoque-reconcile-tabela-<µs>` of the after side's update time, with the
+ * PRICE valve not `off` — that valve alone, since a re-point changes nothing a stock-only run sends
+ * (`lib/lojaIntegrada/preco/gatilhoTabelaPrecoLi.ts`, which also says what a running chain does
+ * with a re-point). Zero reads and no Loja Integrada call, like the depósito arm.
+ *
+ * The three arms are independent: each decides from the payload, its own filter and the
+ * environment, never from another arm's result, and each logs at most its own one line. One write
+ * can take the freight arm and ONE of the two enqueue arms, never both of those: a write that moves
+ * the depósito is the depósito arm's alone (the tabela arm returns at its filter), because that
+ * arm's full run carries the price arm whenever the price valve is set and fixes the tabelas current
+ * at its take. So at most one run is enqueued per write, and the sequential awaits below are
+ * equivalent to settling the two enqueue arms side by side: an enqueue arm throws only from its own
+ * enqueue, and on any write that one of them enqueues for, the other has already returned without
+ * one. None re-drives deferred pushes the way Shopee's second arm does: this channel covers that
+ * with the deferred lane (re-driven on its one-day window by `reprocessLojaIntegradaNotifications`,
+ * which ticks every 30 minutes) and the credential routes' re-drive on a token save (step 3).
  *
  * ---- The database binding, and what the build define does and does not do ----
  * ⚠️ `database` is the repo's NAMED `default` database, never the `(default)` sentinel: a trigger
@@ -70,14 +86,14 @@ import { getDb } from './lib/admin';
  * construction, and a lost race (two first syncs contending on `lojaIntegrada-<id>`) is exactly
  * what the retry patches. NO `secrets:` — this trigger never calls Loja Integrada (D17), and a
  * needless binding is one more Secret Manager grant that can fail the deploy. No memory or
- * timeout of its own. The depósito arm's task is NAMED by the write it answers, so a retry (or a
+ * timeout of its own. Each enqueue arm's task is NAMED by the write it answers, so a retry (or a
  * redelivery) re-meets it.
  *
  * LOGS: the conta id and the core's disposition — the action plus field NAMES (`campos`,
  * `faltando`), never a value and never the conta's `nome` (`DisposicaoIntFrete`).
  *
- * No loop: it writes only `int_frete`, which has no trigger in this codebase; the depósito arm
- * writes nothing at all (it enqueues).
+ * No loop: it writes only `int_frete`, which has no trigger in this codebase; neither enqueue arm
+ * writes anything at all (each enqueues).
  */
 export const onIntegracaoLojaIntegradaChanged = onDocumentWritten(
   {
@@ -106,6 +122,19 @@ export const onIntegracaoLojaIntegradaChanged = onDocumentWritten(
 
     // The depósito arm: 0 reads — the payload, then the valve, then at most ONE named enqueue.
     await agendarReconcileDoDepositoLi({
+      integracaoId,
+      before,
+      after,
+      atualizadoEm: event.data?.after.exists ? event.data.after.updateTime : undefined,
+      ambiente: process.env,
+      agendador: criarAgendadorReconcileEstoqueLiDoAmbiente,
+      logger,
+    });
+
+    // The tabela arm (PR 13-f4): 0 reads — the payload, then the PRICE valve, then at most ONE
+    // named enqueue. Disjoint from the depósito arm by its own filter: a write that moves the
+    // depósito is that arm's alone, so at most one of the two enqueues for any write.
+    await agendarReconcileDaTabelaLi({
       integracaoId,
       before,
       after,

@@ -33,6 +33,7 @@ export const integracaoTipoSchema = z.union([
   z.literal(6), // whatsapp
   z.literal(7), // balcao
   z.literal(8), // amazon
+  z.literal(9), // TikTok Shop
 ]);
 export type IntegracaoTipo = z.infer<typeof integracaoTipoSchema>;
 
@@ -46,6 +47,7 @@ export const INTEGRACAO_TIPO = {
   whatsapp: 6,
   balcao: 7,
   amazon: 8,
+  tiktok: 9,
 } as const satisfies Record<string, IntegracaoTipo>;
 
 export const INTEGRACAO_TIPO_LABELS: Record<IntegracaoTipo, string> = {
@@ -58,6 +60,7 @@ export const INTEGRACAO_TIPO_LABELS: Record<IntegracaoTipo, string> = {
   6: 'WhatsApp',
   7: 'Balcão',
   8: 'Amazon',
+  9: 'TikTok Shop',
 };
 
 /**

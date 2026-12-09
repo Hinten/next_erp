@@ -39,6 +39,7 @@ import {
 import { avisoDeEtiquetaAntesDoCheckoutLi } from '@/lib/checkout/conferenciaLojaIntegrada';
 import { runCheckoutPostSave, type PostSaveResult } from '@/lib/checkout/postSave';
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
+import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
 
 import { useCheckoutReducer } from './useCheckoutReducer';
 import { useScanPipeline } from './useScanPipeline';
@@ -52,6 +53,8 @@ import { ScanLogPane } from './ScanLogPane';
 import { ExpectedPane } from './ExpectedPane';
 import { BottomBar } from './BottomBar';
 import { CheckoutSidebar } from './CheckoutSidebar';
+import { NfeStatusTile } from './NfeStatusTile';
+import { TikTokSellerLink } from './TikTokSellerLink';
 import type { CheckoutFixture } from './fixtures';
 
 export interface CheckoutScreenProps {
@@ -80,6 +83,11 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
   // the soft gates (reprint, generic label) of the post-save.
   const lojaIntegradaClient = useLojaIntegradaClient();
   const amazonClient = useAmazonClient();
+  const [tiktokConcluido, setTikTokConcluido] = useState<{
+    pedidoId: string;
+    numero: string | null;
+    url: string;
+  } | null>(null);
 
   const { state, dispatch, bumpEpoch, currentEpoch } = useCheckoutReducer();
   // What Salvar is waiting on, when it is not the save itself (the Loja
@@ -268,6 +276,14 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     const { pedido, pedidoId, engine, itens, existingCheckout, produtos } = snap;
     if (!pedido || !pedidoId || !engine || !user || snap.saving) return;
     dispatch({ type: 'save/start' });
+    // The click may be the last browser gesture before asynchronous checkout
+    // and NF-e requests. Reserve the tab here and navigate only at the label step.
+    const tiktokTab =
+      tiktokSellerOrderUrl(pedido.freteInicial) === null
+        ? null
+        : window.open('about:blank', '_blank');
+    if (tiktokTab) tiktokTab.opener = null;
+    let tiktokTabUtilizada = false;
 
     try {
       // 1. Fresh re-fetch for the gates + tx re-validation baseline.
@@ -398,6 +414,11 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
         color: 'green',
       });
 
+      const tiktokUrl = tiktokSellerOrderUrl(freshData?.freteInicial ?? null);
+      setTikTokConcluido(
+        tiktokUrl === null ? null : { pedidoId, numero: pedido.numero, url: tiktokUrl },
+      );
+
       // 4. Post-save (NF-e DANFE + etiqueta) — best-effort; the checkout is committed.
       try {
         const post = await runCheckoutPostSave({
@@ -408,11 +429,24 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
           shopeeClient,
           lojaIntegradaClient,
           amazonClient,
-          pedido,
+          pedido: tiktokUrl !== null && freshData ? freshData : pedido,
           pedidoId,
           formatoDanfe: snap.formatoDanfe,
           formatoEtiqueta: snap.formatoEtiqueta,
-          ui,
+          ui:
+            tiktokUrl === null
+              ? ui
+              : {
+                  ...ui,
+                  openUrl(url) {
+                    if (url === tiktokUrl && tiktokTab && !tiktokTab.closed) {
+                      tiktokTab.location.replace(url);
+                      tiktokTabUtilizada = true;
+                    } else {
+                      ui.openUrl(url);
+                    }
+                  },
+                },
           conferenciaLi,
         });
         reportPostSave(post);
@@ -430,6 +464,7 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
       dispatch({ type: 'reset', epoch });
       finderRef.current?.focus();
     } finally {
+      if (tiktokTab && !tiktokTabUtilizada && !tiktokTab.closed) tiktokTab.close();
       dispatch({ type: 'save/done' });
     }
   }, [
@@ -489,6 +524,17 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
       {state.status === 'error' && state.message && (
         <Alert color="red" variant="light" title="Erro">
           {state.message}
+        </Alert>
+      )}
+
+      {!loaded && tiktokConcluido && (
+        <Alert
+          title={'TikTok Shop · Pedido ' + (tiktokConcluido.numero ?? tiktokConcluido.pedidoId)}
+        >
+          <Stack gap="xs">
+            <TikTokSellerLink href={tiktokConcluido.url} />
+            <NfeStatusTile db={db} pedidoId={tiktokConcluido.pedidoId} mostrarXml />
+          </Stack>
         </Alert>
       )}
 

@@ -11,6 +11,7 @@ import { createLojaIntegradaRouterProvider } from './providers/lojaIntegrada';
 import { melhorEnviosProvider } from './providers/melhorEnvios';
 import { mercadoLivreProvider } from './providers/mercadoLivre';
 import { shopeeProvider } from './providers/shopee';
+import { tiktokProvider } from './providers/tiktok';
 import { unsupportedMarketplaceProvider } from './providers/unsupportedMarketplace';
 import type { CheckoutEtiquetaProvider, EtiquetaOutcome, EtiquetaProviderInput } from './types';
 
@@ -49,6 +50,7 @@ export const PROVIDERS: Readonly<Partial<Record<IntegracaoFrete, CheckoutEtiquet
     melhorEnviosProvider,
     mercadoLivreProvider,
     shopeeProvider,
+    tiktokProvider,
     amazonProvider,
     lojaIntegradaRouterProvider,
     unsupportedMarketplaceProvider,

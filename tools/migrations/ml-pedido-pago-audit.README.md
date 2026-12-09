@@ -76,33 +76,66 @@ Also on each row:
 
 ## Cost
 
-The key index is the only index this needs, and no filter index should be added.
-The walk is a plain `orderBy(documentId())` key-order scan with filtering done in
-memory, riding the **declared** key index `pedidos(__name__ ASC)` (#1895, listed
-in `key-walks.json`). Enterprise has no implicit key index: without it every page
-re-scans the collection (#1895 measured 1,665 index rows read per page of 300 on
-`pedidos`). The narrower
-`where('estado','==','pago')` form looks cheaper and is not: Firestore
-**Enterprise** never throws `FAILED_PRECONDITION` for a missing index, it
-silently full-scans and bills data scanned, and making it genuinely indexed
-needs a **new composite** (`estado ASC, __name__ ASC` — Enterprise omits the
-implicit trailing `__name__`), i.e. an index deploy and a build wait, for a
-one-off read-only report.
+Three reads, and no per-pedido payment read. The numbers were measured on
+`migracacao-teste` (Enterprise, 171,976 pedidos) on 2026-12-03 by `medir:pedidos`
+([`medir-caminhadas-pedidos.README.md`](medir-caminhadas-pedidos.README.md)).
 
-Only pedidos that pass the two cheap in-memory filters (`estado === 'pago'` and
-an ML `integracaoPedidoOuterRef`) pay for the subcollection reads.
+1. **The `pago` set, once, unpaged:** `where('estado','==','pago')`, projected.
+   56,125 pedidos (14 MiB of fields) in 6.4 s, none at another estado. Its plan
+   was not captured: the probe's plan proxy holds full documents and skips sets
+   over 50,000 rows. So whether it rides the declared `pedidos (estado ASC)` is
+   unmeasured. At worst it scans `pedidos` once, which is what the key walk it
+   replaces did on every run. It is **unpaged on purpose**. Enterprise omits the
+   implicit trailing `__name__`, so no estado index is in key order, and a
+   key-ordered _page_ of this query would re-sort the whole `pago` range on every
+   page. Its limit is Enterprise's 128 MiB per-query memory. The projected read
+   fit, but the probe's full-document plan of a 37,062-row subset was refused
+   (`RESOURCE_EXHAUSTED`). So keep the projection. If this read is ever refused,
+   read it in key ranges.
+2. **One key walk of each payments collection group**, `pagamento` then
+   `pagamentos`, projected to `id`, `valor` and `status_pagamento`, on the
+   declared migration-only collection-group key indexes (listed in
+   [`key-walks.json`](key-walks.json)), joined to the candidates in memory. On
+   `migracacao-teste` the `pagamentos` group holds 189,378 documents. The walk
+   uses pages of 1000, because a walk is latency-bound (the probe measured about
+   400 ms a page at both 300 and 1000).
+3. **`orderML`, for flagged rows only** (61 on `migracacao-teste`).
 
-The walk is **projected** to the five fields the decision reads
-(`CAMPOS_DO_PEDIDO` in `predicate.ts`: `estado`, `integracaoPedidoOuterRef`,
-`valorCobrado`, `lastMarketplaceUpdate`, `ultimaModificacao`), so a pedido's
-`itens` / `freteInicial` maps never cross the wire. The gain is **transfer and
-run time**. Money is cents either way: a read is billed at least one unit per
-document; the legacy Standard project (where the baseline runs) bills per
-document whatever its size; and whether Enterprise bills the projected or the
-stored size above the first 4 KiB has **not been measured**. `predicate.test.ts`
-pins the list against every field the decision reads, both ways — a field
-missing from it would read `undefined` silently and turn a flagged row into
-"covered".
+⚠️ **Do not go back to reading each candidate's payments directly.** On
+Enterprise, a per-pedido read such as `pedidos/{id}/pagamentos` `.get()` is
+**not** bounded by its parent. It rides the collection-group key index and scans
+the whole group: 189,378 index rows (65.4 MiB, 16,738 read units) to return one
+payment. The previous version made two such reads per ML candidate (37,408 of
+them). That is why its run on 2026-12-03 took 2 h 49 min and scanned at least 626
+million read units. A pool of 16 would have cut that to about 13 minutes with
+the same scan. The two walks read every payment once.
+
+Each `orderML` read in step 3 also scans its whole group (50,471 rows, 3,205
+read units). That is acceptable for a few dozen rows. If the row count ever
+reaches the thousands, walk that group too.
+
+**Phase 0 runs on the legacy Standard project.** There, the `pago` read rides
+the automatic single-field index. A collection-group walk ordered only by key is
+believed to be served by Standard's built-in key order, but that is unverified
+here. Standard refuses a missing index loudly with `FAILED_PRECONDITION`, so the
+worst case is a failed run, never a silent scan.
+
+**The output does not change.** Candidates are sorted into document-key order,
+and each pedido's payments are unioned exactly as the per-pedido read did it.
+So on unchanged data the JSONL is identical, byte for byte. The runner's
+`scanned` count now means the documents read: the `pago` set plus both payment
+groups, no longer every pedido. Progress lines print after the `pago` read,
+every 50 pages of each walk, and at the end of each walk.
+
+Both reads are **projected**. The pedido read keeps the five fields the decision
+reads (`CAMPOS_DO_PEDIDO` in `predicate.ts`: `estado`,
+`integracaoPedidoOuterRef`, `valorCobrado`, `lastMarketplaceUpdate`,
+`ultimaModificacao`), so a pedido's `itens` / `freteInicial` maps never cross the
+wire. The payment walks keep `CAMPOS_DO_PAGAMENTO`. `predicate.test.ts` pins both
+lists against every field the decision reads, both ways. A field missing from
+either would read `undefined` silently: a missing `valorCobrado` turns a flagged
+row into "covered", and a missing `status_pagamento` makes every payment
+unapproved.
 
 ## Related
 

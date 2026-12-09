@@ -21,8 +21,8 @@ import {
 import { coerceToMicros } from '@delfrance/core/datetime';
 import {
   ARQUIVO_ORPHAN_SWEEP_STATE_DOC_ID,
-  ARQUIVOS_COLLECTION,
   MENSAGEM_ARQUIVO_REF_FIELDS,
+  arquivoIdDaRefDeMidia,
   WHATSAPP_VINCULO_MENSAGEM_ARQUIVO_FIELD,
   type MediaOwnerCollection,
   mensagemArquivoRefValues,
@@ -135,26 +135,33 @@ export async function sweepPhantomDocs(db: Firestore, bucket: Bucket): Promise<n
 }
 
 /**
- * Collect every `arquivos/<id>` ref the given OWNER docs (`produtos` or
- * `tabMedi`) currently use — across their embedded `fotos` / `videos` / `anexos`
- * arrays. Reads **only** the named owner docs (one batched `getAll`, projected to
- * the three media arrays), NOT the whole collection: an owner arquivo encodes its
- * owner id in its storage path, so the sweep already knows which doc to ask about
- * (tabMedi has only `fotos`; the other masks return nothing — harmless).
+ * Collect the id of every `arquivos` doc the given OWNER docs (`produtos` or
+ * `tabMedi`) currently reference — across their embedded `fotos` / `videos` /
+ * `anexos` arrays. Reads **only** the named owner docs (one batched `getAll`,
+ * projected to the three media arrays), NOT the whole collection: an owner
+ * arquivo encodes its owner id in its storage path, so the sweep already knows
+ * which doc to ask about (tabMedi has only `fotos`; the other masks return
+ * nothing — harmless).
+ *
+ * ⚠️ IDS, never ref strings: each `arquivoOuterRef` goes through
+ * `arquivoIdDaRefDeMidia`, so the bare `arquivos/<id>` and the canonical
+ * `documents/arquivos/<id>` both count as a reference to `<id>`. Both sweeps
+ * DELETE whatever this does not return, so a form it failed to read would reap a
+ * photo its produto still shows.
  *
  * An owner that doesn't exist contributes nothing — its arquivos are orphans.
  * Plain admin SDK reads (no pipeline), so this is fully emulator-testable.
  */
-export async function resolveReferencedRefs(
+export async function resolveReferencedArquivoIds(
   db: Firestore,
   ownerCollection: MediaOwnerCollection,
   ownerIds: string[],
 ): Promise<Set<string>> {
-  const refs = new Set<string>();
+  const referenced = new Set<string>();
   // De-dup — callers may pass repeats; one getAll per DISTINCT owner (avoids
   // redundant reads + keeps the getAll arg list bounded).
   const uniqueIds = [...new Set(ownerIds)];
-  if (uniqueIds.length === 0) return refs;
+  if (uniqueIds.length === 0) return referenced;
 
   // The admin handle's docRef returns a RAW ref (no converter — see
   // defineAdminCollection), so the field-masked partial read below is safe; the
@@ -170,20 +177,14 @@ export async function resolveReferencedRefs(
       const arr = data[key];
       if (!Array.isArray(arr)) continue;
       for (const el of arr) {
-        const ref = (el as { arquivoOuterRef?: unknown } | null)?.arquivoOuterRef;
-        if (typeof ref === 'string' && ref) refs.add(ref);
+        const id = arquivoIdDaRefDeMidia(
+          (el as { arquivoOuterRef?: unknown } | null)?.arquivoOuterRef,
+        );
+        if (id !== null) referenced.add(id);
       }
     }
   }
-  return refs;
-}
-
-/** Produto-only view of {@link resolveReferencedRefs}, kept for its callers + test. */
-export function resolveReferencedArquivoRefs(
-  db: Firestore,
-  produtoIds: string[],
-): Promise<Set<string>> {
-  return resolveReferencedRefs(db, 'produtos', produtoIds);
+  return referenced;
 }
 
 /**
@@ -299,7 +300,7 @@ interface ArquivoPageRow {
  */
 type FetchArquivoPage = (db: Firestore, lastKey: string | null) => Promise<ArquivoPageRow[]>;
 
-/** Resolves the `arquivos/<id>` refs a set of owner docs currently uses. */
+/** Resolves the `arquivos` doc ids a set of owner docs currently references. */
 type ResolveReferenced = (
   ownerCollection: MediaOwnerCollection,
   ownerIds: string[],
@@ -370,7 +371,7 @@ async function fetchArquivoPage(db: Firestore, lastKey: string | null): Promise<
  * (grace window) and ownership (`parseOwnedMediaDir`) scoping now happen on
  * the fetched page, in code — same treatment the owner-reference re-check
  * already got. Each owning produto/tabMedi is then read directly (see {@link
- * resolveReferencedArquivoRefs}) — no full-collection scan there either. Both
+ * resolveReferencedArquivoIds}) — no full-collection scan there either. Both
  * seams (`fetchPage`, `resolveReferenced`) default to the real
  * implementations; the emulator suite can override either, though neither
  * needs a pipeline anymore.
@@ -381,7 +382,7 @@ export async function sweepUnreferencedArquivos(
   // `bucket` is unused (object cleanup is onArquivoDeleted's job) but kept for
   // signature parity with sweepPhantomDocs and the reconcile call site.
   fetchPage: FetchArquivoPage = fetchArquivoPage,
-  resolveReferenced: ResolveReferenced = (coll, ids) => resolveReferencedRefs(db, coll, ids),
+  resolveReferenced: ResolveReferenced = (coll, ids) => resolveReferencedArquivoIds(db, coll, ids),
   resolveMensagemReferenced: ResolveMensagemReferenced = (ids) =>
     resolveMensagemArquivoReferences(db, ids),
 ): Promise<number> {
@@ -398,7 +399,7 @@ export async function sweepUnreferencedArquivos(
 
   // Derive each candidate's owner from its filepath; group distinct ids per
   // owner collection for one batched lookup each.
-  const ownerItems: { ref: DocumentReference; refPath: string }[] = [];
+  const ownerItems: { ref: DocumentReference; id: string }[] = [];
   const mensagemItems: { ref: DocumentReference; id: string }[] = [];
   const idsByOwner = new Map<MediaOwnerCollection, Set<string>>();
   for (const row of page) {
@@ -408,7 +409,7 @@ export async function sweepUnreferencedArquivos(
       if (parseMensagemMediaDir(row.filepath)) mensagemItems.push({ ref: row.ref, id: row.id });
       continue; // derivative, generic media/, or unknown root
     }
-    ownerItems.push({ ref: row.ref, refPath: `${ARQUIVOS_COLLECTION}/${row.id}` });
+    ownerItems.push({ ref: row.ref, id: row.id });
     let set = idsByOwner.get(parsed.ownerCollection);
     if (!set) {
       set = new Set();
@@ -417,9 +418,11 @@ export async function sweepUnreferencedArquivos(
     set.add(parsed.ownerId);
   }
 
-  const referencedRefs = new Set<string>();
+  // Arquivo IDS the owners still reference — compared with each candidate's doc
+  // id, never as a `arquivos/<id>` string (see resolveReferencedArquivoIds).
+  const referencedIds = new Set<string>();
   for (const [coll, ids] of idsByOwner) {
-    for (const r of await resolveReferenced(coll, [...ids])) referencedRefs.add(r);
+    for (const r of await resolveReferenced(coll, [...ids])) referencedIds.add(r);
   }
   const referencedMensagemIds = await resolveMensagemReferenced(mensagemItems.map((i) => i.id));
 
@@ -431,9 +434,9 @@ export async function sweepUnreferencedArquivos(
   let mensagemMissing = 0;
   let mensagemOutOfScope = 0;
   let mensagemFailed = 0;
-  for (const { ref, refPath } of ownerItems) {
+  for (const { ref, id } of ownerItems) {
     try {
-      if (referencedRefs.has(refPath)) {
+      if (referencedIds.has(id)) {
         ownerReferenced += 1;
         continue;
       }
@@ -492,7 +495,7 @@ export async function sweepUnreferencedArquivos(
  * (`where markedForDeletionAt < cutoff orderBy markedForDeletionAt asc`, **no**
  * pipeline → emulator-runnable) over the single-field index
  * `arquivos(markedForDeletionAt ASC)`. Unmarked docs (`null`) are excluded by the
- * range predicate. The owner re-check reuses {@link resolveReferencedArquivoRefs}
+ * range predicate. The owner re-check reuses {@link resolveReferencedArquivoIds}
  * (one batched `getAll`). Bounded by `BATCH_LIMIT`; isolates per-doc failures.
  */
 export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
@@ -514,7 +517,6 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
   // still hold, then delete only the genuinely-unreferenced ones.
   const items: {
     ref: DocumentReference;
-    refPath: string;
     scope: 'owner' | 'mensagem' | 'unknown';
   }[] = [];
   const idsByOwner = new Map<MediaOwnerCollection, Set<string>>();
@@ -532,14 +534,15 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
     }
     items.push({
       ref: doc.ref,
-      refPath: `${ARQUIVOS_COLLECTION}/${doc.id}`,
       scope: parsed ? 'owner' : mensagem ? 'mensagem' : 'unknown',
     });
   }
 
-  const referencedRefs = new Set<string>();
+  // Arquivo IDS the owners still reference — matched against each candidate's
+  // doc id (see resolveReferencedArquivoIds).
+  const referencedIds = new Set<string>();
   for (const [coll, ids] of idsByOwner) {
-    for (const r of await resolveReferencedRefs(db, coll, [...ids])) referencedRefs.add(r);
+    for (const r of await resolveReferencedArquivoIds(db, coll, [...ids])) referencedIds.add(r);
   }
 
   let ownerDeleted = 0;
@@ -548,7 +551,7 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
   let mensagemCleared = 0;
   let unknownCleared = 0;
   let failed = 0;
-  for (const { ref, refPath, scope } of items) {
+  for (const { ref, scope } of items) {
     try {
       if (scope === 'mensagem') {
         const outcome = await reconcileMensagemArquivoCandidate(db, ref);
@@ -576,7 +579,7 @@ export async function sweepMarkedForDeletion(db: Firestore): Promise<number> {
         continue;
       }
       // Referenced again (a re-add whose unmark was missed) → clear + keep.
-      if (referencedRefs.has(refPath)) {
+      if (referencedIds.has(ref.id)) {
         await ref.update({ markedForDeletionAt: null });
         ownerCleared += 1;
         continue;

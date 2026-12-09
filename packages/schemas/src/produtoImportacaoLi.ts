@@ -321,8 +321,8 @@ function objeto(v: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** `posicao` as a sort key: a finite number, or a digit text; anything else sorts LAST. */
-function chavePosicao(posicao: string | number | null): number | null {
+/** An image's `posicao` as a number: a finite number, or a digit text. Anything else: `null`. */
+export function posicaoDaImagemLi(posicao: unknown): number | null {
   if (typeof posicao === 'number') return Number.isFinite(posicao) ? posicao : null;
   if (typeof posicao === 'string' && /^[0-9]{1,15}$/.test(posicao)) return Number(posicao);
   return null;
@@ -373,8 +373,8 @@ function lerImagens(detalhe: LinhaDetalheProdutoLi): {
 
   const ordenadas = [...porId.values()].sort((a, b) => {
     if (a.imagem.principal !== b.imagem.principal) return a.imagem.principal ? -1 : 1;
-    const pa = chavePosicao(a.imagem.posicao);
-    const pb = chavePosicao(b.imagem.posicao);
+    const pa = posicaoDaImagemLi(a.imagem.posicao);
+    const pb = posicaoDaImagemLi(b.imagem.posicao);
     if (pa !== null && pb !== null && pa !== pb) return pa - pb;
     if (pa === null && pb !== null) return 1;
     if (pa !== null && pb === null) return -1;

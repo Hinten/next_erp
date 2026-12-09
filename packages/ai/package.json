@@ -18,7 +18,7 @@
   "dependencies": {
     "@delfrance/data": "workspace:*",
     "@delfrance/schemas": "workspace:*",
-    "@google/genai": "^2.16.0",
+    "@google/genai": "^2.32.0",
     "zod": "catalog:"
   },
   "peerDependencies": {

@@ -572,8 +572,8 @@ describe('Republicar e atualizar preços', () => {
 
     await waitFor(() => expect(enviarPrecos).toHaveBeenCalled());
     expect(publicar).toHaveBeenCalledOnce();
-    // Both flags `true` match the rail's own defaults for a hand-picked
-    // selection — naming the produto IS the explicit intent. There is no dialog
+    // Both flags are `true`: naming the produto IS the explicit intent (the
+    // produtos table's dialog starts `baixarPreco` OFF). There is no dialog
     // on this surface, so neither is togglable here; `incluirNaoPublicados`
     // especially, since this is the screen where a silent `NAO_PUBLICADO` skip
     // would report "nenhum anúncio elegível" about a live, selling listing.

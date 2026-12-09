@@ -15,6 +15,7 @@ import {
   LiSchemaError,
   LiThrottleError,
   LiTimeoutError,
+  type MetodoLi,
 } from '../src/errors';
 import {
   corpo429Aplicacao,
@@ -211,6 +212,7 @@ describe('the class hierarchy', () => {
       'prazo',
       'maxBytes',
       'forma',
+      'sku',
     ] as const) {
       const err = new LiConfigError(motivo, { operacao: 'op', refCredencial: null });
       expect(err.motivo).toBe(motivo);
@@ -279,6 +281,47 @@ describe('the verb in every message — `metodo` is optional and defaults to GET
       expect(err.message, err.name).toContain('(PUT /v1/pedido_envio/69291055)');
       expect(err.message, err.name).not.toContain('GET');
     }
+  });
+
+  it.each(['GET', 'PUT', 'POST', 'DELETE'] as const)(
+    'metodo %s is a FIELD of every class of a request, and the verb of its message',
+    (metodo) => {
+      const erros = todas({ ...ctx, metodo });
+      // Anti-vacuity: the eight classes a request can fail with, each of them here.
+      expect(new Set(erros.map((e) => e.name))).toEqual(
+        new Set([
+          'LiHttpError',
+          'LiAuthError',
+          'LiNotFoundError',
+          'LiThrottleError',
+          'LiSchemaError',
+          'LiPaginacaoError',
+          'LiNetworkError',
+          'LiTimeoutError',
+        ]),
+      );
+      for (const err of erros) {
+        expect((err as LiError & { metodo?: MetodoLi }).metodo, err.name).toBe(metodo);
+        expect(err.message, err.name).toContain(`(${metodo} /v1/categoria/)`);
+      }
+    },
+  );
+
+  it('a context without metodo is a GET in the field too', () => {
+    for (const err of todas(ctx)) {
+      expect((err as LiError & { metodo?: MetodoLi }).metodo, err.name).toBe('GET');
+    }
+  });
+
+  it('near-miss: a config error has no metodo, because nothing was sent', () => {
+    const err = new LiConfigError('corpo', { operacao: 'op', refCredencial: null });
+    expect('metodo' in err).toBe(false);
+  });
+
+  it("a refused search SKU ('sku') says nothing was sent", () => {
+    const err = new LiConfigError('sku', { operacao: 'op', refCredencial: null });
+    expect(err.message).toContain('SKU');
+    expect(err.message).toContain('Nada foi enviado');
   });
 
   it('the write refusals carry their motivo and name the operation, never a value', () => {

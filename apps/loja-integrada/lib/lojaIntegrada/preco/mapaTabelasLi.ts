@@ -29,9 +29,10 @@
  * `createReadCache`. Its answer decides only whether to ENQUEUE a send run, never a write: the run
  * reads the conta again itself. Staleness bound = the TTL, per instance — a conta created,
  * re-pointed to another tabela or deleted is seen within 15 min, and the events in between wait for
- * the produto's next event or the nightly price phase; the re-point's immediate full run belongs
- * to the tabela arm (a later PR of step 13). An EMPTY map is an answer and is cached like any
- * other: a project with no Loja Integrada conta pays one query per TTL, not one per produto write.
+ * the produto's next event or the nightly (which never lowers a price); the re-point's immediate
+ * full run belongs to the tabela arm (`gatilhoTabelaPrecoLi.ts`, PR 13-f4). An EMPTY map is an
+ * answer and is cached like any other: a project with no Loja Integrada conta pays one query per
+ * TTL, not one per produto write.
  *
  * ## Deliberate differences from the depósito map
  *

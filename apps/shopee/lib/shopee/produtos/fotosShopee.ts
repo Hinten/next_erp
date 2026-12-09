@@ -70,6 +70,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import {
   type Foto,
+  arquivoIdDaRefDeMidia,
   buildFotoRefs,
   deriveFotosArquivosIds,
   filetypeFromMime,
@@ -118,8 +119,6 @@ const EXTENSAO_POR_TIPO: Record<string, string> = {
   'image/webp': 'webp',
 };
 
-const PREFIXO_ARQUIVOS = 'arquivos/';
-
 /**
  * Validate the URL before the server-side fetch.
  *
@@ -167,10 +166,9 @@ export async function idsDeImagemJaImportados(
 
   const arquivoIds = new Set<string>();
   for (const foto of fotos) {
-    const ref = foto.arquivoOuterRef;
-    if (typeof ref !== 'string') continue;
-    const id = ref.startsWith(PREFIXO_ARQUIVOS) ? ref.slice(PREFIXO_ARQUIVOS.length) : ref;
-    if (id.length > 0) arquivoIds.add(id);
+    // By arquivo id: `arquivos/<id>` and `documents/arquivos/<id>` are one doc.
+    const id = arquivoIdDaRefDeMidia(foto.arquivoOuterRef);
+    if (id !== null) arquivoIds.add(id);
   }
 
   const importados = new Set<string>();

@@ -271,20 +271,20 @@ test.describe('Produtos — the bulk actions reach a Shopee conta', () => {
     );
     await expect(dialogo.getByText('Enviados 1 · Pulados 0 · Falhas 0')).toBeVisible();
     await expect(dialogo.getByText(NAO_IMPLEMENTADO)).toHaveCount(0);
-    // `baixarPreco` is TRUE: the dialog ticks 'Permitir baixar preços' by default.
+    // `baixarPreco` is FALSE: the dialog opens with 'Permitir baixar preços' unticked.
     // ⚠️ The near-miss: `incluirNaoPublicados` is Mercado Livre's, and the Shopee
     // client rebuilds the body by name — so the key is ABSENT, not false.
     expect(stubs.chamadas).toEqual([
       {
         metodo: 'POST',
         rota: 'enviar-precos',
-        corpo: { integracaoId: conta, produtoIds: [produtoId], baixarPreco: true },
+        corpo: { integracaoId: conta, produtoIds: [produtoId], baixarPreco: false },
       },
     ]);
     expect(stubs.semStub, 'Shopee routes this spec does not stub').toEqual([]);
   });
 
-  test("sends baixarPreco false to the Shopee conta once 'Permitir baixar preços' is unticked", async ({
+  test("sends baixarPreco true to the Shopee conta once 'Permitir baixar preços' is ticked", async ({
     page,
   }) => {
     const stubs = await instalarStubsShopee(page, linkAtivo);
@@ -294,9 +294,9 @@ test.describe('Produtos — the bulk actions reach a Shopee conta', () => {
     // ⚠️ The near-miss of the test above: the option is FORWARDED, never a
     // constant — the tick is the one thing that changes, and the body follows it.
     const baixarPreco = dialogo.getByLabel('Permitir baixar preços');
-    await expect(baixarPreco).toBeChecked();
-    await baixarPreco.uncheck();
     await expect(baixarPreco).not.toBeChecked();
+    await baixarPreco.check();
+    await expect(baixarPreco).toBeChecked();
     expect(stubs.chamadas).toEqual([]);
     await dialogo.getByRole('button', { name: 'Enviar preços' }).click();
 
@@ -308,7 +308,7 @@ test.describe('Produtos — the bulk actions reach a Shopee conta', () => {
       {
         metodo: 'POST',
         rota: 'enviar-precos',
-        corpo: { integracaoId: conta, produtoIds: [produtoId], baixarPreco: false },
+        corpo: { integracaoId: conta, produtoIds: [produtoId], baixarPreco: true },
       },
     ]);
     expect(stubs.semStub, 'Shopee routes this spec does not stub').toEqual([]);

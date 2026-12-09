@@ -1,0 +1,57 @@
+Execution:
+ results returned: 1
+ query id: <QUERY>
+ request peak memory usage: 13.50 KiB (13,824 B)
+ data bytes read: 7.46 KiB (7,637 B)
+ entity row scanned: 1
+
+Billing:
+ read units: 2
+
+Tree:
+• Compute
+|  $out_1: map_set($record_1, "__name__", $__name___1, "__key__", unset)
+|  is query result: true
+|
+|  Execution:
+|   records returned: 1
+|   latency: 3.88 ms (local <1 ms)
+|
+└── • Compute
+    |  $__name___1: $__key___2
+    |
+    |  Execution:
+    |   records returned: 1
+    |   latency: 3.86 ms (local <1 ms)
+    |
+    └── • MajorSort
+        |  fields: [$v_7 DESC, $v_8 DESC]
+        |  output: [$__key___2, $record_1]
+        |  limit: 1
+        |
+        |  Execution:
+        |   records returned: 1
+        |   latency: 3.86 ms (local <1 ms)
+        |   peak memory usage: 13.50 KiB (13,824 B)
+        |
+        └── • Compute
+            |  $v_7: $ultima_modificacao_1
+            |  $v_8: $__key___2
+            |
+            |  Execution:
+            |   records returned: 1
+            |   latency: 3.81 ms (local <1 ms)
+            |
+            └── • TableScan
+                   source: /pedidos/<PEDIDO>/nfev4
+                   order: UNDEFINED
+                   filter: (exists(row().ultima_modificacao) AND exists(row().__key__))
+                   output bindings: {$__key___2=row().__key__, $record_1=row(), $ultima_modificacao_1=row().ultima_modificacao}
+                   output: [$__key___2, $record_1, $ultima_modificacao_1]
+
+                   Execution:
+                    records returned: 1
+                    latency: 3.81 ms
+                    post-filtered rows: 0
+                    records scanned: 1
+                    data bytes read: 7.46 KiB (7,637 B)

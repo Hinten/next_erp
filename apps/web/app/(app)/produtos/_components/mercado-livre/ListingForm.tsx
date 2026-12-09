@@ -169,9 +169,9 @@ export type ListingSaveFn = (mode: 'button' | 'flush') => Promise<ListingSaveOut
 
 /** Where the shown condition came from — the caption names it. */
 const FONTE_CONDICAO_LABEL: Record<FonteCondicaoAnuncio, string> = {
-  produto: 'Definido pelo campo "Produto usado" na aba Configurações do produto.',
+  produto: 'Definido pelo campo "Produto usado" na aba Dados gerais do produto.',
   extraData: 'Definido pelo campo "Condição" na aba Dados extras do produto.',
-  anuncio: 'Definido pelo campo "Produto usado" na aba Configurações do produto.',
+  anuncio: 'Definido pelo campo "Produto usado" na aba Dados gerais do produto.',
 };
 
 /**

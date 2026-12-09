@@ -39,7 +39,6 @@ import {
   type Endereco,
   type Filial,
   type FreteDoPedido,
-  type Integracao,
   type ModalidadeFrete,
   type ModoGruposImposto,
   type Operacao,
@@ -147,11 +146,7 @@ export function ajusteDoItem(bundle: PedidoBundle, it: FiscalItem): AjusteIbsCbs
  * adjustment group is not built yet) says so, instead of surfacing as the
  * first item's tribute error.
  */
-function projetarNota(
-  bundle: PedidoBundle,
-  items: ReadonlyArray<FiscalItem>,
-  emitRtc: boolean,
-): { readonly genItems: GeneratorItem[]; readonly enderecoEntrega: Endereco | null } {
+function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, emitRtc: boolean) {
   const enderecoEntrega = entregaDaOperacao(bundle);
   assertDocumentoEmitivel(bundle, items, emitRtc);
   const genItems = buildGenItems(
@@ -162,7 +157,8 @@ function projetarNota(
     modoGruposFor(bundle),
   );
   if (enderecoEntrega) assertEntregaEmitivel(bundle, enderecoEntrega);
-  return { genItems, enderecoEntrega };
+  const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao, bundle.integracaoPath);
+  return { genItems, enderecoEntrega, infIntermed };
 }
 
 /**
@@ -325,7 +321,7 @@ export function buildGeneratorInput(
   contingencia?: { readonly dhCont: Date | null; readonly xJust: string | null } | null,
   emitRtc?: boolean,
 ): GeneratorInput {
-  const { genItems, enderecoEntrega } = projetarNota(bundle, items, emitRtc === true);
+  const { genItems, enderecoEntrega, infIntermed } = projetarNota(bundle, items, emitRtc === true);
 
   // Compute frete value upfront so it can ride into both the totals
   // aggregator (NF-e level) and onto a det's prod.vFrete (item level)
@@ -514,7 +510,6 @@ export function buildGeneratorInput(
   });
   const infAdic = buildInfAdic(bundle.pedido, bundle.operacao);
   const exporta = buildExporta(bundle.operacao, bundle.filial);
-  const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao);
 
   return {
     ambiente,
@@ -720,8 +715,8 @@ function buildItemImpostoXml(
 }
 
 /**
- * Pre-allocation tribute pre-flight (#506): dry-run the per-item projection
- * and discard it. The batch path needs it because its chunk transaction
+ * Dry-run the shared projection before allocating batch invoice numbers.
+ * The batch path needs it because its chunk transaction
  * commits the nNF and a chave-less placeholder BEFORE generating, so a throw
  * at generation consumes an nNF and leaves a placeholder needing fix +
  * re-emit or inutilização (none in AC/BA/SP from 01/11/2026 — Ajuste SINIEF
@@ -731,13 +726,8 @@ function buildItemImpostoXml(
  * skipped or retransmitted from stored bytes. The single path does not use
  * it: its transaction generates before its first write.
  *
- * It is the SAME projection generation runs — `projetarNota`, with the same
- * `emitRtc`, never a parallel re-implementation — so:
- *   - the error precedence (delivery address → CFOP → NCM → unidade → vDesc →
- *     imposto → `<entrega>` wire checks) and the messages are identical to
- *     generation's;
- *   - a pass guarantees generation's projection cannot throw: it is pure over
- *     the same captured bundle, `items` and `emitRtc`.
+ * Both paths call `projetarNota` with the same captured bundle, `items` and
+ * `emitRtc`, so they report the same errors in the same order.
  */
 export function assertNotaBuildable(
   bundle: PedidoBundle,
@@ -1233,21 +1223,14 @@ export function buildExporta(
  * operator fixes the Integracao record before SEFAZ rejects.
  */
 export function buildInfIntermed(
-  integracao: Integracao | null,
-  operacao: Operacao,
-): { CNPJ: string; idCadIntTran: string } | undefined {
+  integracao: PedidoBundle['integracao'],
+  operacao: Pick<Operacao, 'indIntermed'>,
+  integracaoPath: string,
+): GeneratorInput['infIntermed'] {
   if (operacao.indIntermed !== IND_INTERMED_OPERACAO.plataformaTerceiros) return undefined;
-  if (!integracao) {
+  if (!integracao?.cpf_cnpj || !integracao.idCadIntTran?.trim()) {
     throw new NFeOrchestratorError(
-      `operacao.indIntermed='1' but no Integracao doc resolved — set ` +
-        `pedido.integracaoPedidoOuterRef to a valid Integracao path.`,
-    );
-  }
-  if (!integracao.cpf_cnpj || !integracao.idCadIntTran) {
-    throw new NFeOrchestratorError(
-      `<infIntermed> requires both Integracao.cpf_cnpj and Integracao.idCadIntTran ` +
-        `(SEFAZ NT 2020.006); got cpf_cnpj='${integracao.cpf_cnpj ?? ''}', ` +
-        `idCadIntTran='${integracao.idCadIntTran ?? ''}'`,
+      `Confira o CNPJ do intermediador e o identificador no intermediador no cadastro da integração '${integracaoPath}'.`,
     );
   }
   return {

@@ -217,6 +217,7 @@ describe('parseAccessNodes on real plans', () => {
       line: 59,
       identifier: CG,
       kind: null,
+      source: null,
       partition: null,
       filter: null,
       boundLines: [CONTA_0, CURSOR_K, CONTA_1, CURSOR_K],
@@ -232,6 +233,13 @@ describe('parseAccessNodes on real plans', () => {
       'latency: 28.43 ms',
       'records scanned: 2',
       'data bytes read: 420 B',
+    ]);
+  });
+
+  it('a TableScan names what it reads in `source:` — here a whole collection group, with no partition', () => {
+    const nos = parseAccessNodes(PAGINA_TABLESCAN_DE_GRUPO);
+    expect(nos.map((n) => [n.type, n.identifier, n.source, n.partition])).toEqual([
+      ['TableScan', null, '**/enderecos', null],
     ]);
   });
 

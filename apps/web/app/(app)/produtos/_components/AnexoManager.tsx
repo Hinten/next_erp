@@ -37,6 +37,7 @@ import { arquivoCollection, StorageUploadError, uploadProductAnexo } from '@delf
 import { idFromRefOrNull, type Anexo, buildAnexo } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { DELETE_MARK } from '@delfrance/ui';
+import { chaveDeMidia } from '@/components/photo-manager/arquivoRef';
 import { buildSortableIds } from '@/components/photo-manager/PhotoManager';
 
 // Any file type (the uploader derives `filetype` from the MIME); 25 MB cap to
@@ -99,10 +100,11 @@ export function AnexoManager({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-  // Stable dnd/React ids that disambiguate duplicate refs (legacy/buggy data) via
-  // an occurrence ordinal — reusing PhotoManager's helper. The bare arquivoOuterRef
-  // alone would collide on a repeated ref and break keys + drag-reorder. Anexos have
-  // no variante gallery, so variantePath is always null.
+  // Stable dnd/React ids keyed by ARQUIVO that disambiguate duplicates (legacy/
+  // buggy data, or the two stored spellings of one ref) via an occurrence ordinal
+  // — reusing PhotoManager's helper. The raw arquivoOuterRef alone would collide
+  // on a repeated ref and break keys + drag-reorder. Anexos have no variante
+  // gallery, so variantePath is always null.
   const sortableIds = useMemo(
     () =>
       buildSortableIds(
@@ -127,7 +129,8 @@ export function AnexoManager({
     setError(null);
     setUploading(true);
     try {
-      const seen = new Set(anexos.map((a) => a.arquivoOuterRef));
+      // By arquivo: a stored `documents/arquivos/<id>` is the same attachment.
+      const seen = new Set(anexos.map((a) => chaveDeMidia(a.arquivoOuterRef)));
       const added: Anexo[] = [];
       for (const file of files) {
         const { id } = await uploadProductAnexo({
@@ -139,8 +142,9 @@ export function AnexoManager({
           originalFilename: file.name,
         });
         const anexo = buildAnexo(id);
-        if (seen.has(anexo.arquivoOuterRef)) continue; // dedup identical uploads
-        seen.add(anexo.arquivoOuterRef);
+        const chave = chaveDeMidia(anexo.arquivoOuterRef);
+        if (seen.has(chave)) continue; // dedup identical uploads
+        seen.add(chave);
         added.push(anexo);
       }
       if (added.length > 0) {

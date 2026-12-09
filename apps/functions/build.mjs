@@ -68,6 +68,16 @@ export async function bundle(outfile) {
       'process.env.FUNCTIONS_REGION': JSON.stringify(region),
       'process.env.TASKS_INVOKER_SA': JSON.stringify(tasksInvoker),
     },
+    // ESM output has no `require`, but the CommonJS deps bundled with the product
+    // assistant's `@delfrance/ai` (`@google/genai` → google-auth-library, gaxios,
+    // ws…) call it for Node builtins — at LOAD time, so without a real one every
+    // function of this codebase fails to start ("Dynamic require of
+    // "child_process" is not supported"). `node -e "import(…)"` does not show it:
+    // `-e` puts a global `require` in scope; load the bundle as a module instead.
+    // The nested codebases' build.mjs carry the same banner.
+    banner: {
+      js: "import { createRequire as __fnCreateRequire } from 'node:module';\nconst require = __fnCreateRequire(import.meta.url);",
+    },
   });
   return region;
 }

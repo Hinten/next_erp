@@ -589,9 +589,15 @@ export class AmazonPrecoRegistroPrevioPerdidoError extends Error {
 /*                               the dispatch line                            */
 /* -------------------------------------------------------------------------- */
 
-/** Ends a person must read the log for. */
+/**
+ * Ends a person must read the log for. Every link refusal but a unit with variations
+ * (Amazon step 9, D18): a family's parent link sells nothing of its own and is kept on
+ * purpose, so that refusal logs at INFO, like `pai`.
+ */
 const MOTIVOS_EM_WARNING: ReadonlySet<string> = new Set<string>([
-  ...RECUSAS_VINCULO_PRECO_AMAZON,
+  ...[...RECUSAS_VINCULO_PRECO_AMAZON].filter(
+    (motivo) => motivo !== MOTIVO_PRECO_AMAZON.unidadeComVariacoes,
+  ),
   MOTIVO_PRECO_AMAZON.asinDivergente,
   MOTIVO_PRECO_AMAZON.contaIndisponivel,
   MOTIVO_PRECO_AMAZON.contaSemTabelaNormal,

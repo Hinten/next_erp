@@ -121,7 +121,10 @@ export function lerRetryAfter(valor: string | null | undefined): number | null {
 /* -------------------------------------------------------------------------- */
 
 /** The HTTP verbs this package sends: the read client sends `GET` only. */
-export type MetodoLi = 'GET' | 'PUT';
+export type MetodoLi = 'GET' | 'PUT' | 'POST' | 'DELETE';
+
+/** The verbs of the write client: every one but the `GET`. */
+export type MetodoEscritaLi = Exclude<MetodoLi, 'GET'>;
 
 /** What identifies one request on every error raised after it was built. */
 export interface ContextoRequisicaoLi {
@@ -136,8 +139,9 @@ export interface ContextoRequisicaoLi {
    */
   readonly refCredencial: string | null;
   /**
-   * The verb, printed in every message. The package fills it on every request
-   * it builds; ABSENT reads as `'GET'`.
+   * The verb, printed in every message and kept as `metodo` on every error
+   * built from this context. The package fills it on every request it builds;
+   * ABSENT reads as `'GET'`.
    *
    * ⚠️ Optional on purpose: callers outside this package build this context by
    * hand for their own errors, and every one of those contexts describes a
@@ -146,9 +150,14 @@ export interface ContextoRequisicaoLi {
   readonly metodo?: MetodoLi;
 }
 
-/** `<verb> <path>`, as every message prints it. An absent verb is a `GET`. */
+/** The verb of the request `init` describes. An absent verb is a `GET`. */
+function metodoDe(init: ContextoRequisicaoLi): MetodoLi {
+  return init.metodo ?? 'GET';
+}
+
+/** `<verb> <path>`, as every message prints it. */
 function verboECaminho(init: ContextoRequisicaoLi): string {
-  return `${init.metodo ?? 'GET'} ${init.caminho}`;
+  return `${metodoDe(init)} ${init.caminho}`;
 }
 
 /** Base class for every error this package raises. */
@@ -184,7 +193,8 @@ export type MotivoConfigLi =
   | 'corpo'
   | 'token-no-corpo'
   | 'codigo-nao-permitido'
-  | 'rota-nao-permitida';
+  | 'rota-nao-permitida'
+  | 'sku';
 
 /**
  * OUR input was unusable, and **no request was made**.
@@ -217,25 +227,30 @@ export type MotivoConfigLi =
  *   is above `MAX_BYTES_IMAGEM_LI`.
  * - `'forma'` — a photo asked for in a form that is neither the original nor
  *   `800x800`.
- * - `'rota-nao-permitida'` — a write's path is not one of the package's write
- *   routes (`rotasEscrita.ts`): another resource, or a route's path in another
- *   form (a trailing slash, a non-canonical id). Raised BEFORE the credential
- *   is read.
+ * - `'rota-nao-permitida'` — a write's method and path are not one of the
+ *   package's write routes (`rotasEscrita.ts`): another resource, another verb
+ *   on a route's path, or a route's path in another form (a trailing slash, a
+ *   non-canonical id). Raised BEFORE the credential is read.
  * - `'corpo'` — a write's body failed its ROUTE's schema (a missing, empty,
  *   malformed or extra field; a codigo outside the three on the situação
- *   route; a code that would clear or blank the tracking code). Raised BEFORE
- *   the credential is read.
+ *   route; a code that would clear or blank the tracking code; any body on a
+ *   route that takes none). Raised BEFORE the credential is read, and by the
+ *   product body builders (`produtosEscrita.ts`), which check with the same
+ *   schemas.
  * - `'token-no-corpo'` — the token appears in a write's serialised body, as
  *   written or in its JSON-escaped form. It travels in `Authorization` only.
  * - `'codigo-nao-permitido'` — a situação write asked for a codigo outside the
  *   package's closed write-back set (`pedidosEscrita.ts`).
+ * - `'sku'` — the SKU search (`produtosPublicacao.ts`) was asked for a value
+ *   that is not a string, is blank, or holds a lone surrogate, which URL
+ *   encoding would turn into another SKU.
  *
  * Every motivo is a fact about the input, never about the provider: the same
  * input is refused again, with no request.
  *
  * ⚠️ The message never echoes the offending value: a rejected token is still a
  * token, a rejected `ref` may contain one, a rejected path may carry a query,
- * and a rejected body or codigo is whatever the caller passed.
+ * and a rejected body, codigo or SKU is whatever the caller passed.
  */
 export class LiConfigError extends LiError {
   readonly motivo: MotivoConfigLi;
@@ -285,6 +300,8 @@ function mensagemDeConfig(motivo: MotivoConfigLi, operacao: string): string {
       return `${prefixo} a situação pedida não está entre as três que a integração escreve (pedido_enviado, pedido_entregue, pronto_para_retirada). Nada foi enviado.`;
     case 'rota-nao-permitida':
       return `${prefixo} o caminho não é uma das rotas de escrita da integração. Nada foi enviado.`;
+    case 'sku':
+      return `${prefixo} o SKU da busca está vazio ou tem um caractere que não dá para enviar. Nada foi enviado.`;
   }
 }
 
@@ -304,6 +321,8 @@ export class LiHttpError extends LiError {
   readonly status: number;
   readonly transitorio: boolean;
   readonly operacao: string;
+  /** The verb of the request: a failed read and a failed write share a class. */
+  readonly metodo: MetodoLi;
   readonly caminho: string;
   readonly correlationId: string;
 
@@ -317,6 +336,7 @@ export class LiHttpError extends LiError {
     this.status = init.status;
     this.transitorio = ehTransitorio(init.status);
     this.operacao = init.operacao;
+    this.metodo = metodoDe(init);
     this.caminho = init.caminho;
     this.correlationId = init.correlationId;
   }
@@ -392,6 +412,8 @@ export class LiSchemaError extends LiError {
   readonly motivo: MotivoSchemaLi;
   readonly campos: readonly string[];
   readonly operacao: string;
+  /** The verb of the request. */
+  readonly metodo: MetodoLi;
   readonly caminho: string;
   readonly correlationId: string;
 
@@ -408,6 +430,7 @@ export class LiSchemaError extends LiError {
     this.motivo = init.motivo;
     this.campos = init.campos;
     this.operacao = init.operacao;
+    this.metodo = metodoDe(init);
     this.caminho = init.caminho;
     this.correlationId = init.correlationId;
   }
@@ -450,6 +473,8 @@ export class LiPaginacaoError extends LiError {
   /** How many pages were read before stopping. */
   readonly paginas: number;
   readonly operacao: string;
+  /** The verb of the request. */
+  readonly metodo: MetodoLi;
   readonly caminho: string;
   /** The correlation id of the last page read. */
   readonly correlationId: string;
@@ -465,6 +490,7 @@ export class LiPaginacaoError extends LiError {
     this.motivo = init.motivo;
     this.paginas = init.paginas;
     this.operacao = init.operacao;
+    this.metodo = metodoDe(init);
     this.caminho = init.caminho;
     this.correlationId = init.correlationId;
   }
@@ -491,6 +517,8 @@ function mensagemDePaginacao(
  */
 export class LiNetworkError extends LiError {
   readonly operacao: string;
+  /** The verb of the request: a lost `GET` left nothing behind, a lost write may have landed. */
+  readonly metodo: MetodoLi;
   readonly caminho: string;
   readonly correlationId: string;
 
@@ -502,6 +530,7 @@ export class LiNetworkError extends LiError {
     );
     this.name = 'LiNetworkError';
     this.operacao = init.operacao;
+    this.metodo = metodoDe(init);
     this.caminho = init.caminho;
     this.correlationId = init.correlationId;
   }

@@ -20,7 +20,7 @@
     "@delfrance/schemas": "workspace:*",
     "firebase-admin": "catalog:",
     "firebase-functions": "catalog:",
-    "next": "16.2.6",
+    "next": "16.5.1",
     "react": "catalog:",
     "react-dom": "catalog:",
     "zod": "catalog:"

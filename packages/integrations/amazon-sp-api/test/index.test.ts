@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as cliente from '../src/client';
+import * as corpoLimitado from '../src/corpoLimitado';
 import * as integridade from '../src/crc32';
 import * as barril from '../src/index';
 import * as preAssinada from '../src/preAssinada';
@@ -96,6 +97,20 @@ describe('the constants', () => {
     expect(barril.MAX_RELATORIO_FEED_BYTES).toBe(20 * 1024 * 1024);
     expect(barril.MAX_RELATORIO_JSON_BYTES).toBe(32 * 1024 * 1024);
     expect(barril.VALIDADE_URL_DOCUMENTO_FEED_MS).toBe(5 * 60_000);
+    // Product type definitions (step 10).
+    expect(barril.OPERACAO_BUSCAR_TIPOS_PRODUTO).toBe('searchDefinitionsProductTypes');
+    expect(barril.OPERACAO_LER_DEFINICAO_PRODUTO).toBe('getDefinitionsProductType');
+    expect(barril.CAMINHO_TIPOS_PRODUTO).toBe('/definitions/2020-09-01/productTypes');
+    expect(barril.LOCALIDADE_DEFINICOES).toBe('pt_BR');
+    expect(barril.PARAMETROS_DEFINICAO).toEqual({
+      marketplaceIds: 'A2Q3Y263D00KWC',
+      productTypeVersion: 'LATEST',
+      requirements: 'LISTING',
+      requirementsEnforced: 'ENFORCED',
+      locale: 'pt_BR',
+    });
+    expect(barril.PARENTESCO_DEFINICAO).toEqual({ nenhum: 'NONE', pai: 'PARENT', filho: 'CHILD' });
+    expect(barril.MAX_ESQUEMA_DEFINICAO_BYTES).toBe(4 * 1024 * 1024);
   });
 });
 
@@ -139,6 +154,10 @@ describe('the barrel', () => {
       'lerRelatorioProcessamentoListings',
       'enviarDocumentoFeedAmazon',
       'baixarRelatorioFeedAmazon',
+      'buscarTiposProdutoAmazon',
+      'lerDefinicaoProdutoAmazon',
+      'baixarEsquemaDefinicaoAmazon',
+      'ehTransitoriaDocumentoDefinicao',
     ] as const) {
       expect(typeof barril[nome], nome).toBe('function');
     }
@@ -165,6 +184,8 @@ describe('the barrel', () => {
       'feedAmazonSchema',
       'documentoFeedSchema',
       'relatorioProcessamentoListingsSchema',
+      'buscaTiposProdutoAmazonSchema',
+      'definicaoProdutoAmazonSchema',
     ] as const) {
       expect(typeof barril[nome].safeParse, nome).toBe('function');
     }
@@ -187,6 +208,7 @@ describe('the barrel', () => {
       barril.AmazonTimeoutError,
       barril.AmazonDocumentoEasyShipError,
       barril.AmazonDocumentoFeedError,
+      barril.AmazonDocumentoDefinicaoError,
     ]) {
       expect(typeof classe).toBe('function');
     }
@@ -212,21 +234,23 @@ describe('the barrel', () => {
       'exigirPedidoAmazon',
       'crc32',
       // The path check and its one-segment encoder (`client.ts`), the shared
-      // pre-signed URL guard (`preAssinada.ts`) and the integrity helpers
-      // (`crc32.ts`).
+      // pre-signed URL guard (`preAssinada.ts`), the integrity helpers
+      // (`crc32.ts`) and the shared bounded reader (`corpoLimitado.ts`).
       'caminhoValido',
       'segmentoDeCaminho',
       'urlPreAssinadaAmazon',
       'ehErroDoFflate',
+      'lerCorpoLimitado',
     ]) {
       expect(exportados, interno).not.toContain(interno);
     }
-    // Anti-vacuity: the step-12a internals are real — their modules DO export them.
+    // Anti-vacuity: these internals are real — their modules DO export them.
     expect(typeof cliente.caminhoValido).toBe('function');
     expect(typeof cliente.segmentoDeCaminho).toBe('function');
     expect(typeof preAssinada.urlPreAssinadaAmazon).toBe('function');
     expect(typeof integridade.crc32).toBe('function');
     expect(typeof integridade.ehErroDoFflate).toBe('function');
+    expect(typeof corpoLimitado.lerCorpoLimitado).toBe('function');
   });
 
   it('declares no MarketplaceChannel (ADR 0015)', () => {

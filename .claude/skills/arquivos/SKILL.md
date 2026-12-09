@@ -184,8 +184,14 @@ editor's `PhotoManager` was the only reader that gated on doc existence.
 
 ## 7. Reference (wire) shapes
 
-- **`arquivoOuterRef` is a plain `'arquivos/<id>'` string** (NOT the
-  `documents/<col>/<id>` cross-model form). True for `Foto`, `Video`, `Anexo`.
+- **`arquivoOuterRef` is a canonical `'documents/arquivos/<id>'` string**
+  (`outerRefSchema`), the form the imported corpus stores. True for `Foto`,
+  `Video`, `Anexo`; the schemas refuse a bare `arquivos/<id>`, so build refs with
+  `buildFotoRefs` / `buildAnexo` / `toOuterRef`.
+  ⚠️ **Readers never compare the raw string**: a document written before that
+  rule can still hold the bare form, so every comparison, dedup, diff or doc lookup goes
+  through `arquivoIdDaRefDeMidia` (`@delfrance/schemas`) and works on the id. The
+  sweeps DELETE what they do not recognise as referenced.
 - **`Foto`** (`storage/foto.ts`): `arquivoOuterRef` (required) +
   `arquivo200pxOuterRef`/`arquivo400pxOuterRef`/`arquivoJpegOuterRef` (nullable,
   filled by the resize fn) + `grupoDeVariacoesOuterRef`/`variantePath` (per-variant
@@ -228,7 +234,7 @@ The storage lifecycle functions (codebase `storage`, region `FUNCTIONS_REGION`,
 
 The common case — a photo edited out of a produto — is handled **eagerly**:
 `onProdutoMediaChanged` → `reconcileProdutoMediaMarks` diffs `fotos`+`videos`+`anexos`
-(`MEDIA_FIELDS`) by `arquivoOuterRef` and stamps `markedForDeletionAt`; the
+(`MEDIA_FIELDS`) by arquivo id and stamps `markedForDeletionAt`; the
 **short-grace** `sweepMarkedForDeletion` (default 1h) deletes it after re-verifying
 the owner still doesn't reference it. `onMensagemDeleted` extracts the six supported
 ref fields and marks only exact mensagem-media roots. The 48h
@@ -250,7 +256,7 @@ Wiring files onto, say, `pedidos` or `clientes`:
    owner is recoverable from the path.
 2. **Ref shape.** Add an `arquivoOuterRef` string field (or an array of
    `{ arquivoOuterRef }`, mirroring `anexoSchema`) to the entity's schema in
-   `packages/schemas`. Keep it a plain `'arquivos/<id>'` string.
+   `packages/schemas`. Keep it a canonical `'documents/arquivos/<id>'` string.
 3. **UI.** Reuse `PhotoManager`/`VideoManager` if the entity wants product-style
    galleries, else follow their pattern for a new manager. Wire via `ObjectView`
    `renderInput` + `section` + `prepareForSave: stripMarkedForDeletion`. Upload
@@ -277,7 +283,7 @@ Start from the owner-scoped or globally-shared pattern above; do not mix them.
 - **`getDb()`** (`apps/functions/src/lib/admin.ts`) → the **named `'default'`**
   database (`FIREBASE_DATABASE_ID ?? 'default'`) — Firestore Enterprise, never
   `(default)`.
-- **Reusable cores** (call instead of re-deriving): `resolveReferencedRefs`,
+- **Reusable cores** (call instead of re-deriving): `resolveReferencedArquivoIds`,
   `resolveMensagemArquivoReferences`, `extractMensagemArquivoIds`, the sweep functions, the idempotent
   `processProductOriginal(bucket, db, name)` (shared by the trigger + reconcile),
   `markUploadFinalized`, `arquivoIdForObject`.

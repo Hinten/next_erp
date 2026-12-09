@@ -65,12 +65,28 @@ provider tolerance.
 | contains `*` (provider-redacted)                   | skip `masked` — normalizing would invent digits                                  |
 | already canonical                                  | skip `already-normalized` ⇒ **idempotent**                                       |
 | 10/11 digits, or punctuated                        | **change** → `55…`                                                               |
+| 10/11 digits that no BR number can have (below)    | skip `numeracao-br-invalida` — **review by hand**                                |
 | still fails `isValidTelefone` after normalizing    | skip `invalid`                                                                   |
 | `+` and 10/11 digits, on any target but `clientes` | skip `ambiguous-international`, `+` kept — **review by hand**                    |
 
 The `invalid` skip is deliberate: writing such a value would store something
 `clienteSchema.telefone`'s refine rejects, making the record unsavable from the
 web form — strictly worse than leaving it alone. Those rows want a human.
+
+**Impossible BR numbering.** A bare 10/11-digit value is read as a 2-digit DDD
+(both digits 1–9) plus a local part, and the local part must look like a phone:
+9 digits starting with `9`, or 8 digits starting with 2–9. The legacy corpus
+has values that already began with the country code and were cut to 10/11
+digits (`55169811084`, `5512225731`). Read as DDD `55`, the pass would have
+written `5555169811084`. That wrong number passes `isValidTelefone` and is
+`already-normalized` on every later pass, so the damage would never surface
+again. Those rows are skipped as `numeracao-br-invalida` and logged for an
+operator. Genuine DDD-55 (Rio Grande do Sul) numbers still convert
+(`55982914919` → `5555982914919`, `5539114078` → `555539114078`), and so does
+an old 8-digit mobile (`3186664267` → `553186664267`). The check runs only where
+`55` would be prefixed: never on a `+` value, the international path, or a
+12+-digit value. It lives in the migration's transform; the shared
+`normalizeTelefone` on the live write path does not apply it.
 
 Foreign numbers already carry their own country code (12+ digits), so they take
 the `already-normalized` branch and are never touched.
@@ -109,8 +125,12 @@ pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id>
 Then read the log, confirm the change/skip counts, and only then:
 
 ```bash
-pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id> --apply
+pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <staging-id> --apply [--escritas 96]
 ```
+
+`--escritas` (default 96, allowed 1–256) is the number of guarded writes in
+flight across the whole walk; see "Order of operations" below for the time it
+buys.
 
 Re-run the dry form afterwards — a clean second pass (all `already-normalized`,
 plus the same `ambiguous-international` skips as the first pass, which are
@@ -131,7 +151,8 @@ pnpm --filter @delfrance/migrations migrate:telefone-e164 --project <production-
 1. Dry run on **staging**, read `out/`.
 2. Apply on staging → re-run dry to confirm idempotence.
 3. In #1208's cutover window, dry run **production** with every explicit target,
-   read `out/`, and review the `invalid` skips with an operator.
+   read `out/`, and review the `invalid` and `numeracao-br-invalida` skips with
+   an operator.
 4. Apply the same target set on production — in the Flutter cutover window, not
    before.
 5. Only after step 4 and a clean dry run: consider simplifying
@@ -158,8 +179,20 @@ it lowers billed read units on Enterprise has not been measured.
 
 Writes are one guarded `update(patch, { lastUpdateTime })` per document (rule 7
 tier 1: a document changed since the read is a logged skip, never overwritten),
-**up to 16 in flight per page** rather than one at a time. The `out/` log is
-written after each page settles, in document order, so it has the same lines in
-the same order as a sequential run. On an unexpected error no new write starts,
-the ones already sent settle and are logged, and the run aborts with that
-error; re-running is safe.
+**up to `--escritas` in flight (default 96; it was 16 per page)** across the
+whole walk of a target, through `caminharEscrevendo` (`src/caminhada.ts`): the
+next page is read while this page's writes run. The `out/` log is written after
+each page settles, in document order, so it has the same lines in the same order
+as a sequential run. On an unexpected error no new write starts, the ones
+already sent settle and are logged, and the run aborts with that error;
+re-running is safe.
+
+**Time (unmeasured on this pass).** `T_dry` is a dry-run's time (it reads exactly what `--apply` reads and writes
+nothing), `W` the number of writes it plans, `L` the guarded round trip —
+0.20–0.34 s from a laptop on the 2026-12 rehearsal copy
+(`cliente-ultima-modificacao`, `drop-embeddings`, `pedido-itens-chaves`). The
+old shape cost about `T_dry + W × L / 16`; the new one costs about
+`max(T_dry, W × L / escritas)`, plus a round trip.
+Each target prints a progress line every 20 pages and a closing `tempo da
+caminhada` line (`[telefone-e164 clientes] … escritas/s …`, the shared format of
+`README.md` § Concurrency); keep `escritas/s` under ≈500 on a fresh import.
