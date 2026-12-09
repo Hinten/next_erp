@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
@@ -16,7 +17,7 @@ import {
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { falhaDoFunctions } from '../testing/falhaDeEnfileiramento';
-import type { DocData } from '../testing/fakeDb';
+import { type DocData, asDb } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
 import { ID_FILHO_ANUNCIO_LI, ID_PAI_ANUNCIO_LI } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
@@ -264,6 +265,23 @@ describe('a Pausar over a running job', () => {
     });
     expect(rig.lido().emEscrita).toEqual({});
     expect(ativosEnviados(rig)).toEqual([false]);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: the root unlinked under an Enviar creating a VARIATION ⇒ the pause ends `conferencia` with `nao-vinculado`, never "already out"', async () => {
+    const rig = montarStatusLi();
+    await enviarEmCurso(rig);
+    await produtoLojaIntegradaLinkCollection
+      .docRef(asDb(rig.db), { produtoId: RAIZ }, 'link-500')
+      .delete();
+    expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
+    expect(rig.lido().problemas).toMatchObject([
+      { produtoId: RAIZ, codigo: CODIGO_RECUSA_ANUNCIO_LI.naoVinculado },
+    ]);
+    expect(rig.lido().avisos).toEqual([]);
+    expect(rig.p.chamadas()).toEqual([]);
     expect(rig.invariantes()).toEqual([]);
   });
 });

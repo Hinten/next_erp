@@ -4,6 +4,7 @@
  * a lost race and a failed enqueue. Every value is invented; nothing here may reach a store.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { anuncioLojaIntegradaCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
@@ -87,10 +88,16 @@ function montar(o: { conta?: boolean; link?: boolean; doc?: DocData | null } = {
     },
   });
   let ids = 0;
-  const deps = { agoraMs: () => AGORA_MS, novoId: () => `exec-novo-${String(++ids)}`, agendador };
+  /** The clock, for a row to move between the start and the `fila` stamp. */
+  const relogio = { agoraMs: AGORA_MS };
+  const deps = {
+    agoraMs: () => relogio.agoraMs,
+    novoId: () => `exec-novo-${String(++ids)}`,
+    agendador,
+  };
   const iniciar = (acao: AcaoDeStatus, produtoId = RAIZ) =>
     iniciarStatusAnuncioLi(asDb(db), { contaId: CONTA, produtoId, acao }, deps);
-  return { db, fila, iniciar };
+  return { db, fila, relogio, iniciar };
 }
 
 const codigos = (r: Awaited<ReturnType<ReturnType<typeof montar>['iniciar']>>) =>
@@ -130,6 +137,14 @@ describe('the refusals, in the pre-flight’s order', () => {
     expect(codigos(await m.iniciar(pausar, 'prod-torto'))).toEqual(['nao-e-raiz']);
     expect(m.db.leituras).not.toContain('produtos/a/b');
     expect(m.db.consultas).toEqual([]);
+  });
+
+  it('a resume of an inactive conta over a running job ⇒ conta-inativa, not em-andamento; nothing written', async () => {
+    const m = montar({ doc: {} });
+    seedConta(m.db, CONTA, { ativo: false });
+    expect(codigos(await m.iniciar(reativar))).toEqual(['conta-inativa']);
+    expect(m.db.escritas).toEqual([]);
+    expect(m.fila.chamadas).toEqual([]);
   });
 
   it('another produto linked to the same store id ⇒ id-de-outro-produto, nothing written', async () => {
@@ -329,6 +344,22 @@ describe('the start', () => {
     }
   });
 
+  it('beaten twice ⇒ iniciado under the start’s ONE run id, the one queued', async () => {
+    const m = montar();
+    for (let i = 0; i < 2; i++) {
+      m.db.antesDaProximaEscrita(DOC, () => {
+        m.db.seed(DOC, docAnuncio({ acao: 'pausar', execucao: `exec-outro-${String(i)}` }));
+      });
+    }
+    expect(await m.iniciar(pausar)).toEqual({
+      kind: 'iniciado',
+      execucao: 'exec-novo-1',
+      produtoId: RAIZ,
+    });
+    expect(m.db.ler(DOC)?.execucao).toBe('exec-novo-1');
+    expect(m.fila.chamadas).toMatchObject([{ payload: { execucao: 'exec-novo-1', seq: 0 } }]);
+  });
+
   it('a resume beaten by a running resume ⇒ em-andamento on the second look', async () => {
     const m = montar({ doc: { estado: 'concluido' } });
     m.db.antesDaProximaEscrita(DOC, () => {
@@ -404,6 +435,21 @@ describe('the enqueue fails', () => {
     expect(mensagem.indexOf(so, 1)).toBe(-1);
   });
 
+  it('the `fila` stamp carries its own time; the start’s stays in `iniciadoEm`', async () => {
+    const m = montar();
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    m.fila.antes = () => {
+      m.relogio.agoraMs = AGORA_MS + 5_000;
+    };
+    expect((await m.iniciar(pausar)).kind).toBe('fila');
+    expect(m.db.ler(DOC)).toMatchObject({
+      estado: 'erro',
+      codigo: 'fila',
+      iniciadoEm: AGORA_MS,
+      atualizadoEm: AGORA_MS + 5_000,
+    });
+  });
+
   it('the stamp’s reply lost ⇒ still fila', async () => {
     const m = montar();
     m.fila.falha = falhaDoFunctions('unknown-error', 503);
@@ -437,6 +483,64 @@ describe('the enqueue fails', () => {
     };
     expect((await m.iniciar(pausar)).kind).toBe('iniciado');
     expect(m.db.ler(DOC)).toMatchObject({ ...decisao, estado: 'executando', codigo: null });
+  });
+
+  it('⚠️ NEAR-MISS: the task’s decision landed in the start’s very millisecond ⇒ iniciado, that decision untouched', async () => {
+    const m = montar();
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    const decisao = { despacho: 'despacho-da-tarefa', atualizadoEm: AGORA_MS };
+    m.fila.antes = () => {
+      escreverPorFora(m.db, decisao);
+    };
+    expect((await m.iniciar(pausar)).kind).toBe('iniciado');
+    expect(m.db.ler(DOC)).toMatchObject({ ...decisao, estado: 'executando', codigo: null });
+  });
+
+  it('⚠️ NEAR-MISS: another start landed in the same millisecond ⇒ iniciado, that start untouched', async () => {
+    const m = montar();
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    const outra = {
+      acao: 'reativar',
+      execucao: 'exec-outra',
+      despacho: null,
+      atualizadoEm: AGORA_MS,
+    };
+    m.fila.antes = () => {
+      escreverPorFora(m.db, outra);
+    };
+    expect((await m.iniciar(pausar)).kind).toBe('iniciado');
+    expect(m.db.ler(DOC)).toMatchObject({ ...outra, estado: 'executando', seq: 0, codigo: null });
+  });
+
+  it('the document deleted before the stamp ⇒ iniciado, nothing recreated', async () => {
+    const m = montar();
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    m.fila.antes = () => {
+      m.db.antesDaProximaEscrita(DOC, async () => {
+        await anuncioLojaIntegradaCollection.docRef(asDb(m.db), {}, `${CONTA}:${RAIZ}`).delete();
+      });
+    };
+    expect((await m.iniciar(pausar)).kind).toBe('iniciado');
+    expect(m.db.ler(DOC)).toBeUndefined();
+  });
+
+  it('a fact merged before EVERY stamp attempt ⇒ still fila after the last, the document left running', async () => {
+    const m = montar();
+    m.fila.falha = falhaDoFunctions('unknown-error', 503);
+    m.fila.antes = () => {
+      for (let i = 0; i < 3; i++) {
+        m.db.antesDaProximaEscrita(DOC, () => {
+          escreverPorFora(m.db, { ocultos: { [FILHO]: 501 + i } });
+        });
+      }
+    };
+    expect(await m.iniciar(pausar)).toEqual({ kind: 'fila', produtoId: RAIZ });
+    expect(m.db.ler(DOC)).toMatchObject({
+      estado: 'executando',
+      execucao: 'exec-novo-1',
+      ocultos: { [FILHO]: 503 },
+    });
+    expect(m.fila.chamadas).toHaveLength(1);
   });
 
   it('a coding bug in the producer ⇒ rethrown, the document left running', async () => {

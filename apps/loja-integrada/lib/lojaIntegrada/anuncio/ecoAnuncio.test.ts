@@ -83,6 +83,11 @@ describe('each store value the body carries, and the one it cannot', () => {
     expect(r).toEqual({ kind: 'sem-copia', campo: 'apelido' });
   });
 
+  it('⚠️ NEAR-MISS: `destaque` null beside `usado` absent ⇒ `destaque`, the first in the body’s order', () => {
+    const r = eco({ destaque: null }, { sem: ['usado'] });
+    expect(r).toEqual({ kind: 'sem-copia', campo: 'destaque' });
+  });
+
   it('`gtin` empty or null ⇒ the key left out; a text or a number ⇒ sent as text', () => {
     expect(produto({ gtin: '' })).not.toHaveProperty('gtin');
     expect(produto({ gtin: null })).not.toHaveProperty('gtin');
