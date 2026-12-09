@@ -157,8 +157,9 @@ export const CODIGO_ERRO_DEFINICAO_AMAZON = {
  * Why a 503 was answered, a closed backend slug:
  *
  * - `AMAZON_INDISPONIVEL`: `limite` (throttled), `transitorio` (a 5xx, the network, a deadline),
- *   `http` (another refusal), `resposta-ilegivel` (the answer did not read), `ocupado` (two
- *   schema downloads already run on this instance), and `esquema-<motivo>` for a failed schema
+ *   `http` (another refusal), `resposta-ilegivel` (the answer did not read), `ocupado` (this
+ *   instance already runs two schema downloads, or the definition route already builds four
+ *   answers; ask again), and `esquema-<motivo>` for a failed schema
  *   download, one per motivo of the SP-API package's `AmazonDocumentoDefinicaoError`;
  * - `CONTA_INDISPONIVEL`: `conta-indisponivel` (absent, not connected, no usable credential,
  *   parked), `conta-inativa`, `auth-lwa` (the LWA exchange was refused), `auth-sp-api` (Amazon
