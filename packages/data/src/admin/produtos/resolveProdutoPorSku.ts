@@ -45,10 +45,11 @@
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import {
-  colapsarPaiEFilhoUnico,
+  paiParaSkuExato,
+  resolverCandidatosSkuExato,
   ehFamiliaDeUm,
   skuPaiDoMembroUnico,
-  unidadeVendavel,
+  unidadeVendavelDaRaiz,
   type ProdutoDeFamilia,
 } from '@delfrance/schemas';
 
@@ -100,43 +101,7 @@ export type ResolvedProdutoPorSku =
   | { produtoId: string; via: SkuMatchKind }
   | { produtoId: null; via: SkuMissKind };
 
-/**
- * What {@link unidadeVendavelDaRaiz} reads off a ROOT produto that some rung
- * matched: whether it is a kit, its id, and its family fields.
- */
-export interface RaizResolvida {
-  /** `produto.ehKit === true` — a kit is never hopped (see below). */
-  readonly ehKit: boolean;
-  /** The id of the produto the rung matched. */
-  readonly produtoId: string;
-  /**
-   * The family fields `unidadeVendavel` reads. A caller that reads the root by
-   * id (rather than through a `paiId == null` query) SHOULD project `paiId`: it
-   * is the drift guard that keeps a child carrying a stale `filhoUnicoId` on
-   * itself.
-   */
-  readonly familia: ProdutoDeFamilia;
-}
-
-/**
- * The kit guard + the family hop: which produto a matched ROOT means when the
- * question is "what does a sale (or a kit) CONSUME?".
- *
- * A family-of-one PARENT is a wrapper whose stock lives on its sole member
- * (#1398), so it answers the member — **unless it is a KIT**, whose sole member
- * is a mirror of the parent while the parent owns the composition an operator
- * edits (see {@link resolverProdutoPorSku}'s root rung for the whole reasoning).
- *
- * ⚠️ ONE rule, shared and never copied (#1369). The SKU rungs below call it,
- * and so does Shopee's native-kit COMPONENT resolution, whose `prodshopee`
- * listing rung returns the link's OWNER — for a plain listing, exactly such a
- * wrapper — and must reach the same sellable unit (step 19, #1527). It returns
- * the id only: the `via` belongs to the rung, and each caller proved something
- * different to get here.
- */
-export function unidadeVendavelDaRaiz(raiz: RaizResolvida): string {
-  return raiz.ehKit ? raiz.produtoId : unidadeVendavel(raiz.familia);
-}
+export { unidadeVendavelDaRaiz, type RaizResolvida } from '@delfrance/schemas';
 
 export interface ResolverProdutoPorSkuArgs {
   /** The marketplace-supplied seller SKU. Falsy ⇒ the whole stage is skipped. */
@@ -337,32 +302,9 @@ export async function resolverProdutoPorSkuExato(
   // A third hit distinguishes a same-SKU parent/member pair from a collision.
   const snap = await produtoCollection.ref(db, {}).where('sku', '==', sku).limit(3).get();
   const acertos = snap.docs.map(projetarProdutoSku);
-  const [match, outro] = acertos;
-  if (match === undefined) return { produtoId: null, via: 'unresolved' };
-  if (outro !== undefined) {
-    const membro = colapsarPaiEFilhoUnico(
-      acertos.map(({ familia: { id, paiId } }) => ({ id, paiId })),
-    );
-    if (membro === null) return { produtoId: null, via: 'ambiguous-sku' };
-    const raiz = match.produtoId === membro.paiId ? match : outro;
-    // The root owns a kit's composition. Ordinary stock belongs to the matching member.
-    return raiz.ehKit
-      ? { produtoId: raiz.produtoId, via: 'sku-root' }
-      : { produtoId: membro.id, via: 'sku-membro-unico' };
-  }
-
-  const paiId = match.familia.paiId;
-  if (paiId != null) {
-    if (match.ehKit) {
-      const pai = (await produtoCollection.docRef(db, {}, paiId).get()).data();
-      if (pai?.ehKit === true && pai.filhoUnicoId === match.produtoId) {
-        return { produtoId: paiId, via: 'sku-pai-do-membro' };
-      }
-    }
-    return { produtoId: match.produtoId, via: 'sku-any' };
-  }
-  const produtoId = unidadeVendavelDaRaiz(match);
-  return { produtoId, via: produtoId === match.produtoId ? 'sku-root' : 'sku-membro-unico' };
+  const paiId = paiParaSkuExato(acertos);
+  const pai = paiId === null ? undefined : await produtoCollection.docRef(db, {}, paiId).get();
+  return resolverCandidatosSkuExato(acertos, pai?.exists ? projetarProdutoSku(pai) : undefined);
 }
 
 /**
@@ -388,7 +330,7 @@ async function probeSkuUnico(query: FirebaseFirestore.Query): Promise<SkuProbe> 
   return { kind: 'many', ids: snap.docs.map((d) => d.id) };
 }
 
-function projetarProdutoSku(doc: FirebaseFirestore.QueryDocumentSnapshot) {
+function projetarProdutoSku(doc: FirebaseFirestore.DocumentSnapshot) {
   const raw = doc.data() as Record<string, unknown>;
   return {
     produtoId: doc.id,
