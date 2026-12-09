@@ -12,7 +12,7 @@
  * reason for another write. A variation the run created hidden is not edited here.
  *
  * A refusal of the main product ends the job; a variation's is recorded as a problem and the chain
- * goes on. The credential, an invalid target and a lost field end the job for either, and every
+ * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field end the job for either, and every
  * error end carries the problems already recorded.
  *
  * The description is the main product's only: the memory `descricaoNaLoja`, written only after a 2xx
@@ -557,11 +557,33 @@ async function escreverMembro(
   return feito([tirar, ...memoriaFinal], [...w.notas, ...naoGuardouLi(e, campos)]);
 }
 
-/** Enviar: the main product's catalogue check, then each member's edit. */
+/* -------------------------------------------------------------------------- */
+/*                                   the end                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The problems recorded (the last step's included) ⇒ `com-problemas`; a dry run that would have
+ * changed something ⇒ `simulado`; else `concluido`. An Enviar never says whether it is paused.
+ */
+function fimDoEnviar(e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi): FimAnuncioLi {
+  const problemas = juntarProblemasLi(e.doc.problemas, decisoes.problemas ?? []);
+  if (problemas.length > 0) {
+    const x = { codigo: CODIGO_ANUNCIO_LI.comProblemas, params: { n: problemas.length } };
+    return { estado: ESTADO_ANUNCIO_LI.erro, fatos: [], notas: [], problemas, ...x };
+  }
+  const simulacao = e.doc.avisos.some(
+    (n) => n.codigo === CODIGO_NOTA_ANUNCIO_LI.simulacao && n.caso === null,
+  );
+  if (simulacao) return { estado: ESTADO_ANUNCIO_LI.simulado, fatos: [], notas: [] };
+  return { estado: ESTADO_ANUNCIO_LI.concluido, fatos: [], notas: [] };
+}
+
+/** Enviar: the main product's catalogue check, then each member's edit, then its end. */
 export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
   conferirNoInicio: conferirInicioDoEnviarLi,
   passos: {
     [ETAPA_ANUNCIO_LI.conferirCadastro]: { executar: executarConferirCadastro },
     [ETAPA_ANUNCIO_LI.corpo]: { executar: executarCorpo },
   },
+  fim: fimDoEnviar,
 };

@@ -30,16 +30,21 @@ import {
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import type { TabelaDePassosLi } from './despachoAnuncio';
 import {
   FICHA_ENVIAR_LI,
+  FILHO_2_ENVIAR_LI,
   FILHO_ENVIAR_LI,
   GRUPO_ENVIAR_LI,
+  ID_FILHO_2_ENVIAR_LI,
   PASSOS_COM_FOTOS_LI,
+  RAIZ_ENVIAR_LI,
   type OpcoesRigEnviarLi,
   type RigEnviarLi,
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
 import { mensagemDoErroLi } from './estadoAnuncio';
+import { ACAO_ENVIAR_LI } from './passosEnviar';
 
 beforeEach(() => {
   __resetAllReadCaches();
@@ -295,12 +300,13 @@ describe('Enviar — the main product', () => {
     expect(rig.lido()).toMatchObject({ estado: E.concluido, cadastro: { marcas: [] } });
   });
 
-  it('ERP fields left empty keep the store’s values ⇒ no PUT, ONE `vazio-no-erp` note naming them', async () => {
+  it('ERP fields left empty keep the store’s values ⇒ no PUT, ONE `vazio-no-erp` note naming them, `concluido`', async () => {
     const rig = ate0Fim({
       familia: { raiz: { pesoBrutoKg: null, alturaCm: 0 }, descricao: null },
     });
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
     const campos = [C.descricao, C.peso, C.altura];
     expect(rig.lido().avisos).toEqual([
       {
@@ -514,5 +520,117 @@ describe('Enviar — a linked variation', () => {
         { produtoId: FILHO_ENVIAR_LI, codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) },
       ],
     });
+  });
+});
+
+describe('Enviar — the end', () => {
+  const comProblemas = (n: number) =>
+    mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, {
+      codigo: CODIGO_ANUNCIO_LI.comProblemas,
+      params: { n },
+    });
+
+  it('a variation refused ⇒ `erro com-problemas` counting the problems, not the members; the list kept', async () => {
+    const rig = ate0Fim({ filho: { sku: 'SKU-Z' } });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.comProblemas,
+      mensagem: comProblemas(1),
+      problemas: [{ produtoId: FILHO_ENVIAR_LI, codigo: CODIGO_ANUNCIO_LI.skuDiferente }],
+    });
+  });
+
+  it('two variations refused ⇒ both listed, in the members’ order, and counted', async () => {
+    const rig = ate0Fim({ filho: { sku: 'SKU-Z' }, familia: { segundoFilho: {} } });
+    Object.assign(rig.p.estado.produtos.get(ID_FILHO_2_ENVIAR_LI) ?? {}, { removido: true });
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO, 'GET /v1/produto/502/']);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, mensagem: comProblemas(2) });
+    expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+      [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
+      [FILHO_2_ENVIAR_LI, CODIGO_ANUNCIO_LI.produtoRemovido],
+    ]);
+  });
+
+  it('neighbour: a second variation with nothing wrong ⇒ edited, and only the first is listed', async () => {
+    const rig = ate0Fim({
+      filho: { sku: 'SKU-Z' },
+      familia: { segundoFilho: { nome: 'Produto 502 novo' } },
+    });
+    await enviarTudo(rig);
+    expect(rig.p.chamadas().slice(-3)).toEqual([
+      'GET /v1/produto/502/',
+      'PUT /v1/produto/502',
+      'GET /v1/produto/502/',
+    ]);
+    expect(rig.lido().problemas.map((p) => p.produtoId)).toEqual([FILHO_ENVIAR_LI]);
+  });
+
+  it('a problem the LAST step records counts too', async () => {
+    const problema = { produtoId: RAIZ_ENVIAR_LI, codigo: 'foto-x', mensagem: 'Uma foto.' };
+    const passos: TabelaDePassosLi = {
+      ...PASSOS_COM_FOTOS_LI,
+      [ACAO_ANUNCIO_LI.enviar]: {
+        ...ACAO_ENVIAR_LI,
+        passos: {
+          ...PASSOS_COM_FOTOS_LI[ACAO_ANUNCIO_LI.enviar]?.passos,
+          [ETAPA.apagarFoto]: {
+            executar: () =>
+              Promise.resolve({
+                kind: 'feito',
+                fatos: [],
+                decisoes: { problemas: [problema] },
+                notas: [],
+                estagioTerminado: true,
+              }),
+          },
+        },
+      },
+    };
+    const rig = montarEnviarLi({ passos });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      mensagem: comProblemas(1),
+      problemas: [problema],
+    });
+  });
+
+  it('the production table: the photo step’s `falha-interna` replaces a variation’s problem (until the photos are built)', async () => {
+    const rig = montarEnviarLi({ filho: { sku: 'SKU-Z' } });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+      problemas: [],
+    });
+  });
+
+  it('a dry run that would change something ⇒ `simulado`, its note on the card', async () => {
+    const rig = ate0Fim({ valvula: MODO_LI.dryRun, familia: { raiz: { nome: 'Produto novo' } } });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, codigo: null, problemas: [] });
+    expect(rig.lido().avisos.map((n) => n.codigo)).toEqual([N.simulacao]);
+  });
+
+  it('neighbour: a dry run with nothing to change ⇒ `concluido`', async () => {
+    const rig = ate0Fim({ valvula: MODO_LI.dryRun });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+  });
+
+  it('an Enviar over a paused product ends `concluido` and leaves it paused', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    expect((await rig.iniciar(ACAO_ANUNCIO_LI.pausar)).kind).toBe('iniciado');
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      acao: ACAO_ANUNCIO_LI.enviar,
+      estado: E.concluido,
+      pausado: true,
+    });
+    expect(rig.corpoDosPuts().at(-1)).toMatchObject({ nome: 'Produto novo', ativo: false });
   });
 });
