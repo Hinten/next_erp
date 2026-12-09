@@ -24,9 +24,12 @@
  *    a keep-list per resource, at the root (detail) and under `objects.*` (list).
  * 4. **`catalogo`** (produto, estoque, preço, imagem, categoria, marca, grades):
  *    carries no personal data, so the `log` profile keeps a 2xx body's whole text
- *    behind the regex layer; the `fixture` profile walks a keep-list. The write
- *    engine's restore snapshot of ONE catalogue path, the stock detail, is a
- *    keep-list walk too — byte-faithful or `null` (`corpoDeRestauracaoLi`).
+ *    behind the URL-token mask and the regex layer; the `fixture` profile walks a
+ *    keep-list. The write engine's restore snapshots are separate, each faithful
+ *    or `null`: the stock detail and a price write's nine leaves
+ *    (`corpoDeRestauracaoLi`), and a listing write's product leaves, verbatim and
+ *    unmasked, description included, each photo's path without its query
+ *    (`corpoDeRestauracaoProdutoLi`).
  * 5. **`webhook`** (`/webhooks/…`): no excerpt, ever — its body carries the
  *    receiver's secret.
  * 6. **Non-2xx JSON bodies** get an error walk (`percorrerErro`) that keeps
@@ -1770,7 +1773,8 @@ export interface EntradaRestauracaoLi {
  *     included: only the `fixture` profile fakes it), else `null`.
  *
  *   Every other catalogue path stays `null` until its own write builds a branch,
- *   so such a write cannot run before it has one.
+ *   so such a write cannot run before it has one. A listing write has its own
+ *   function, {@link corpoDeRestauracaoProdutoLi}.
  * - **`webhook`**, **`configuracao`**: `null` — no write of either restores from here.
  * - A non-2xx answer, an empty or non-JSON body, a body over
  *   `LIMITE_ANALISE_BYTES.log` or nested deeper than `PROFUNDIDADE_MAXIMA_JSON`:
@@ -1858,6 +1862,7 @@ const FOLHAS_RESTAURACAO_PRODUTO_LI = [
   'sku',
   'nome',
   'apelido',
+  'url',
   'mpn',
   'ncm',
   'gtin',
@@ -1873,10 +1878,13 @@ const FOLHAS_RESTAURACAO_PRODUTO_LI = [
   'pai',
   'grades',
   'variacoes',
+  'filhos',
   'categorias',
   'destaque',
   'usado',
   'id_externo',
+  'produto_id_anymarket',
+  'produto_id_sku_anymarket',
   'tags',
   'seo',
   'seo_title',
@@ -1900,7 +1908,10 @@ const FOLHAS_RESTAURACAO_IMAGEM_LI = ['id', 'caminho', 'posicao', 'principal'] a
 const ehEscalarJson = (v: unknown): v is string | number | boolean | null =>
   v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
 
-/** One photo, its path cut at the first `?` (a signed URL's query), or `null` when it does not read. */
+/**
+ * One photo, its path cut at the first `?` (a signed URL's query) and any URL token left in it
+ * masked, or `null` when it does not read.
+ */
 function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
   if (!ehObjeto(imagem)) return null;
   const saida: Record<string, ValorJsonLi> = {};
@@ -1909,7 +1920,9 @@ function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
     const valor = imagem[folha];
     if (!ehEscalarJson(valor)) return null;
     saida[folha] =
-      folha === 'caminho' && typeof valor === 'string' ? (valor.split('?')[0] ?? '') : valor;
+      folha === 'caminho' && typeof valor === 'string'
+        ? mascararTokensDeUrlLi(valor.split('?')[0] ?? '').texto
+        : valor;
   }
   return saida;
 }

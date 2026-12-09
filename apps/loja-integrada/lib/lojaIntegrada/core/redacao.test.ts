@@ -3350,6 +3350,30 @@ describe('mascararTokensDeUrlLi — the token of a signed URL', () => {
     expect(saida.trecho).toBe('{"id":1,"descricao_completa":"x?token=<redacted>&y"}');
     expect(saida.mascarados).toBe(1);
   });
+
+  it.each([
+    ['a single quote', "<img src='a?token=SEGREDO-1'>texto", "<img src='a?token=<redacted>'>texto"],
+    ['a tag', 'a?token=SEGREDO-1<br>texto', 'a?token=<redacted><br>texto'],
+    ['a backslash', 'a?token=SEGREDO-1\\nmais', 'a?token=<redacted>\\nmais'],
+  ])('the token ends at %s: what follows it stays', (_caso, texto, fica) => {
+    expect(mascararTokensDeUrlLi(texto)).toEqual({ texto: fica, mascarados: 1 });
+  });
+
+  it('a token holding a run the digit layer masks is masked whole, before that layer', () => {
+    const corpo = JSON.stringify({ id: 1, descricao_completa: 'x?token=AB12345-678CD&y' });
+    const saida = log('/v1/produto/1/', 200, corpo);
+    expect(saida.trecho).toBe('{"id":1,"descricao_completa":"x?token=<redacted>&y"}');
+    expect(saida.mascarados).toBe(1);
+  });
+
+  it('near-miss: the same run outside a token is still masked by the digit layer', () => {
+    const corpo = JSON.stringify({ id: 1, descricao_completa: 'cep 12345-678 x?token=AB&y' });
+    const saida = log('/v1/produto/1/', 200, corpo);
+    expect(saida.trecho).toBe(
+      '{"id":1,"descricao_completa":"cep <redacted:cep> x?token=<redacted>&y"}',
+    );
+    expect(saida.mascarados).toBe(2);
+  });
 });
 
 describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the product detail', () => {
@@ -3362,6 +3386,7 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
     sku: 'SKU-A',
     nome: 'Camiseta inventada',
     apelido: 'camiseta-inventada',
+    url: 'https://loja.invalid/camiseta-inventada',
     mpn: null,
     ncm: 61091000,
     gtin: '',
@@ -3377,10 +3402,13 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
     pai: null,
     grades: ['/api/v1/grades/7'],
     variacoes: [],
+    filhos: ['/api/v1/produto/1002'],
     categorias: ['/api/v1/categoria/3'],
     destaque: false,
     usado: false,
     id_externo: 'ext-1',
+    produto_id_anymarket: null,
+    produto_id_sku_anymarket: 'am-1',
     tags: ['verão', { nome: 'estranha', filhos: [1, null] }],
     seo: '/api/v1/seo/None',
     seo_title: 'Título só da loja',
@@ -3395,12 +3423,12 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
     estoque_quantidade: 3,
     estoque_situacao_em_estoque: 0,
     estoque_situacao_sem_estoque: -1,
-    descricao_completa: '<p>fone 1234-5678, "aspas" e https://f.invalid/a?token=publico</p>',
+    descricao_completa: `<p>fone ${PII_FALSA.telefone}, "aspas" e https://f.invalid/a?token=publico</p>`,
     imagens: [
       { id: 5101, caminho: 'a.jpg?alt=media&token=x', posicao: '0', principal: true, grande: 'g' },
       { id: 5102, caminho: null },
     ],
-    filhos: ['/api/v1/produto/1002'],
+    resource_uri: '/api/v1/produto/1001',
   };
   const foto = (
     over: Record<string, unknown>,
@@ -3418,7 +3446,7 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
   ];
 
   it('`completo`: every listed leaf verbatim, in the table’s order, and the photos projected', () => {
-    const { data_criacao: _data, filhos: _filhos, imagens: _imagens, ...folhas } = DETALHE;
+    const { data_criacao: _data, resource_uri: _uri, imagens: _imagens, ...folhas } = DETALHE;
     const { descricao_completa, ...resto } = folhas;
     expect(JSON.stringify(foto({}))).toBe(
       JSON.stringify({ ...resto, descricao_completa, imagens: FOTOS }),
@@ -3448,6 +3476,32 @@ describe('corpoDeRestauracaoProdutoLi — a listing write’s snapshot of the pr
   ])('%s: null, under both projections', (_caso, over) => {
     expect(foto(over)).toBeNull();
     expect(foto(over, 'imagens')).toBeNull();
+  });
+
+  it.each([
+    [
+      'a percent-encoded query',
+      'fotos/a.jpg%3Falt%3Dmedia%26token%3DSEGREDO-1',
+      'fotos/a.jpg%3Falt%3Dmedia%26token%3D<redacted>',
+    ],
+    ['a bare parameter', 'fotos/a.jpg&token=SEGREDO-1', 'fotos/a.jpg&token=<redacted>'],
+    ['near-miss: an ordinary name', 'fotos/token-a.jpg', 'fotos/token-a.jpg'],
+  ])('a photo path with %s keeps everything but a token', (_caso, caminho, fica) => {
+    for (const projecao of ['completo', 'imagens'] as const) {
+      expect(foto({ imagens: [{ id: 5101, caminho }] }, projecao)).toMatchObject({
+        imagens: [{ id: 5101, caminho: fica }],
+      });
+    }
+  });
+
+  it('a 300 KB description: the photos alone still make a snapshot, and the whole product too', () => {
+    const grande = { descricao_completa: 'a'.repeat(300_000) };
+    expect(foto(grande, 'imagens')).toEqual({ id: 1001, imagens: FOTOS });
+    expect(foto(grande)).not.toBeNull();
+  });
+
+  it('near-miss: a body over the analysis limit makes none', () => {
+    expect(foto({ descricao_completa: 'a'.repeat(1_100_000) }, 'imagens')).toBeNull();
   });
 
   it.each([
