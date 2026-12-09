@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { DocumentReference } from 'firebase-admin/firestore';
 
 /**
@@ -5,7 +6,8 @@ import { DocumentReference } from 'firebase-admin/firestore';
  * its field is called, and count what looks like a document reference.
  *
  * Independent on purpose: it imports nothing from `2026-12-outer-ref-formato`,
- * whose zero it exists to check. No field table, no schema.
+ * whose zero it exists to check. No field table and no schema object: the
+ * schemas' SOURCE is read only for the words a map key may be printed as.
  *
  * ⚠️ It only ever keeps COUNTS, field names and collection names. A map key
  * that could be an id becomes `{*}` ({@link ehNomeDeCampo}), and a collection
@@ -118,17 +120,44 @@ export function classificarTexto(texto: string): Achado | null {
 }
 
 /**
- * Whether a map key can be printed as a field name. Ids, phones, CPFs, names
- * and paths are not: only ASCII identifiers with few digits and the capital
- * letters of a camelCase word. Random 20-letter ids have about ten capitals.
+ * Every identifier written as an object key in `packages/schemas/src` (tests
+ * excluded): words this repository already publishes, so printing one leaks
+ * nothing. Read as TEXT, so no schema object is involved.
+ */
+function lerVocabulario(): ReadonlySet<string> {
+  const dir = new URL('../../../../packages/schemas/src/', import.meta.url);
+  const palavras = new Set<string>();
+  for (const arquivo of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+    if (!arquivo.endsWith('.ts') || arquivo.endsWith('.test.ts')) continue;
+    const texto = readFileSync(new URL(arquivo.replaceAll('\\', '/'), dir), 'utf8');
+    // An indented `key:` line, lower-case first: comments (`Maria: R$…`) and
+    // inline example ids (`{p1: 12}`) stay out. A digit needs six characters.
+    for (const m of texto.matchAll(/^\s+([a-z][A-Za-z0-9_]*)\??:\s/gm)) {
+      const palavra = m[1] ?? '';
+      if (palavra.length >= 6 || !/[0-9]/.test(palavra)) palavras.add(palavra);
+    }
+  }
+  return palavras;
+}
+
+const VOCABULARIO = lerVocabulario();
+
+/** `camelCase` or `snake_case` of TWO words or more, lower-case first. */
+const VARIAS_PALAVRAS = /^(?:[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)$/;
+
+/**
+ * Whether a map key can be printed as a field name. A data-keyed map (pedido
+ * `itens`, `precos`) is keyed by ids, and a short id (`p1`) or a name (`Maria`)
+ * looks like a field. So a key is printed only when the schemas use it, or when
+ * it is a multi-word identifier — the shape of a legacy field the schemas do
+ * not know — that is not 20 or 28 long (Firestore auto-ids, Auth uids), has at
+ * most three digits and no run of three capitals.
  */
 export function ehNomeDeCampo(chave: string): boolean {
-  if (!/^[A-Za-z_][A-Za-z0-9_]{0,49}$/.test(chave)) return false;
-  const digitos = chave.replace(/[^0-9]/g, '').length;
-  if (digitos > 4 || (digitos > 0 && /^[A-Z]/.test(chave))) return false;
-  if (chave.length < 16) return true;
-  const maiusculas = chave.replace(/[^A-Z]/g, '').length;
-  return digitos <= 3 && maiusculas <= chave.length / 4 && !/[A-Z]{3}/.test(chave);
+  if (VOCABULARIO.has(chave)) return true;
+  if (chave.length > 50 || chave.length === 20 || chave.length === 28) return false;
+  if (!VARIAS_PALAVRAS.test(chave) || /[A-Z]{3}/.test(chave)) return false;
+  return chave.replace(/[^0-9]/g, '').length <= 3;
 }
 
 /** A map with more distinct keys than this is keyed by data, not by field names. */

@@ -56,17 +56,17 @@ describe('Inventario', () => {
       contar({
         clientePedidoOuterRef: 'clientes/C1',
         campoDesconhecido: {
-          lista: [{ fundo: 'documents/produtos/P1' }, { fundo: 'produtos/P2' }],
+          listaDeItens: [{ refFundo: 'documents/produtos/P1' }, { refFundo: 'produtos/P2' }],
         },
-        nativo: db0.doc('clientes/C2'),
-        listas: [['clientes/C3']],
+        refNativa: db0.doc('clientes/C2'),
+        listaDeListas: [['clientes/C3']],
       }).linhas,
     ).toEqual({
       'clientePedidoOuterRef | nua → clientes': 1,
-      'campoDesconhecido.lista[].fundo | canonica → produtos': 1,
-      'campoDesconhecido.lista[].fundo | nua → produtos': 1,
-      'nativo | nativa → clientes': 1,
-      'listas[][] | nua → clientes': 1,
+      'campoDesconhecido.listaDeItens[].refFundo | canonica → produtos': 1,
+      'campoDesconhecido.listaDeItens[].refFundo | nua → produtos': 1,
+      'refNativa | nativa → clientes': 1,
+      'listaDeListas[][] | nua → clientes': 1,
     });
   });
 
@@ -74,6 +74,18 @@ describe('Inventario', () => {
     expect(contar({ itens: { 'produtos/P1': { qtd: 1 }, P2: { qtd: 2 } } }).linhas).toEqual({
       'itens | chave:nua → produtos': 1,
     });
+  });
+
+  it('a canonical map key is reported as canonical, not off-format', () => {
+    const inventario = new Inventario();
+    inventario.somarDocumento({ itens: { 'documents/produtos/P1': {} } });
+    const texto = relatorio([
+      { alvo: { colecao: 'pedidos', leitura: 'raiz' }, inventario, amostra: false, ms: 0 },
+    ]).join('\n');
+    expect(texto).toContain(
+      '=== 3. CANÔNICAS, por campo\n  pedidos  itens  chave:canonica → produtos  1',
+    );
+    expect(texto).toContain('1 documento(s) lidos, 0 valor(es)');
   });
 
   it('a ref-named field with no path in it is counted; null and absent are not', () => {
@@ -109,8 +121,11 @@ describe('Inventario', () => {
       porId('5511999990000'),
       porId('MLB123'),
       porId('Maria da Silva'),
+      porId('p1'),
+      porId('Maria'),
+      porId('camisetaAzulKkLmNoPqRs'.slice(0, 20)),
     );
-    expect(linhas).toEqual({ 'mapa.{*}.ref | canonica → <outra>/clientes': 4 });
+    expect(linhas).toEqual({ 'mapa.{*}.ref | canonica → <outra>/clientes': 7 });
   });
 
   it('a map with hundreds of distinct keys collapses even when each looks like a field', () => {
@@ -132,8 +147,15 @@ describe('Inventario', () => {
       'contaMagaluContaFreteaMagaluOuterRef',
       'freteNoMomentoDoCheckout',
       'arakene_variation_id',
+      // single words this repo's schemas declare
+      'audio',
+      'fotos',
+      'itens',
     ]) {
       expect(ehNomeDeCampo(nome), nome).toBe(true);
+    }
+    for (const id of ['p1', 'Maria', 'kXbQzRtYwPmLnVcDfGhJ', 'MLB123']) {
+      expect(ehNomeDeCampo(id), id).toBe(false);
     }
   });
 });
@@ -192,6 +214,7 @@ describe('the CLI', () => {
       '../runner',
       './inventario',
       'firebase-admin/firestore',
+      'node:fs',
     ]);
   });
 });
@@ -217,9 +240,11 @@ describe.runIf(process.env.FIRESTORE_EMULATOR_HOST)('against the Enterprise emul
     await lote.commit();
     // Last in key order: only a second page of 500 reaches the last one.
     await db.doc('clientes/zz1').set({ userCliente: 'user/SEGREDO1' });
-    await db.doc('clientes/zz2').set({ nativa: db.doc('user/SEGREDO2') });
-    await db.doc('pedidos/P1/checkin/X1').set({ naoListado: [{ ref: 'produtos/SEGREDO3' }] });
-    expect((await db.doc('clientes/zz2').get()).get('nativa')).toBeInstanceOf(DocumentReference);
+    await db.doc('clientes/zz2').set({ refNativa: db.doc('user/SEGREDO2') });
+    await db
+      .doc('pedidos/P1/checkin/X1')
+      .set({ campoNaoListado: [{ refProduto: 'produtos/SEGREDO3' }] });
+    expect((await db.doc('clientes/zz2').get()).get('refNativa')).toBeInstanceOf(DocumentReference);
 
     const texto = relatorio(
       await auditar(db, [
@@ -229,8 +254,8 @@ describe.runIf(process.env.FIRESTORE_EMULATOR_HOST)('against the Enterprise emul
     ).join('\n');
     expect(texto).toContain('clientes  userCliente  canonica → user  499');
     expect(texto).toContain('clientes  userCliente  nua → user  1');
-    expect(texto).toContain('clientes  nativa  nativa → user  1');
-    expect(texto).toContain('checkin  naoListado[].ref  nua → produtos  1');
+    expect(texto).toContain('clientes  refNativa  nativa → user  1');
+    expect(texto).toContain('checkin  campoNaoListado[].refProduto  nua → produtos  1');
     expect(texto).toContain('502 documento(s) lidos, 3 valor(es)');
     expect(texto).not.toContain('SEGREDO');
     await db.terminate();

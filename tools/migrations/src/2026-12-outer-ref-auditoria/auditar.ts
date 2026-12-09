@@ -157,8 +157,9 @@ export function relatorio(resultados: readonly Resultado[]): string[] {
     const { linhas, misturas: ms } = inventario.resultado();
     for (const l of linhas.sort((a, b) => a.campo.localeCompare(b.campo))) {
       const texto = `  ${alvo.colecao}  ${l.campo}  ${l.rotulo}  ${l.n}`;
-      if (l.rotulo.includes('outro-caminho')) outros.push(texto);
-      else if (l.rotulo.startsWith('canonica')) canonicas.push(texto);
+      const formaDaLinha = l.rotulo.replace(/^chave:/, '');
+      if (formaDaLinha.startsWith('outro-caminho')) outros.push(texto);
+      else if (formaDaLinha.startsWith('canonica')) canonicas.push(texto);
       else {
         fora.push(texto);
         total += l.n;

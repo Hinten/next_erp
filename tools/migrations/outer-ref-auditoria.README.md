@@ -11,8 +11,12 @@ This audit does not know which fields are references. It reads **whole**
 documents, visits every value and every map key, and counts what looks like a
 document path. It shares no code with the migration (a test pins the imports).
 
-It prints counts, field paths and known collection names only. A map key that
-could be an id is printed as `{*}`, an unknown collection as `<outra>`. It writes
+It prints counts, field paths and known collection names only. A map key is
+printed only when `packages/schemas` uses it as a key, or when it is a
+multi-word identifier (`fooBarOuterRef`, `foo_bar`) that is not the length of a
+Firestore id. Every other key, such as a produto id in pedido `itens` or a name,
+is printed as `{*}`. An unknown collection is printed as `<outra>`. So an
+unlisted legacy field whose name is one word shows as `{*}` too. It writes
 nothing to Firestore or to disk, and it refuses a service account that names
 another project or none.
 
