@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
-import { estoqueCollection } from '@delfrance/data/admin/collections';
+import { estoqueCollection, produtoCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
@@ -255,6 +255,20 @@ describe('Enviar — the price and stock of an edited variation', () => {
     ]);
   });
 
+  it('the price canary naming only the second variation ⇒ its price note counts ONE, the stock note two: each flow keeps its own', async () => {
+    const rig = abertas({
+      familia: { segundoFilho: {} },
+      ambiente: { [CANARIO_ENV_LI.preco]: `${CONTA_ENVIAR_LI}:${String(ID_FILHO_2_ENVIAR_LI)}` },
+    });
+    await enviarTudo(rig);
+    expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_2_ENVIAR_LI]);
+    expect(rig.lido().avisos).toEqual([
+      naoEnviado('preco', 'desligado', [SKU_1]),
+      naFilaEstoque([SKU_1, SKU_2]),
+      naFilaPreco([SKU_2]),
+    ]);
+  });
+
   it.each([
     [
       'only a promotional tabela',
@@ -295,6 +309,16 @@ describe('Enviar — the price and stock of an edited variation', () => {
     expect(rig.filaEstoque.chamadas).toEqual([]);
     expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_ENVIAR_LI]);
     expect(rig.lido().avisos).toEqual([naFilaPreco([SKU_1]), semEstoque([SKU_1])]);
+  });
+
+  it('the variation deleted from the ERP while its price was queued ⇒ no stock task and no stock note', async () => {
+    const rig = abertas();
+    rig.filaPreco.antes = () =>
+      produtoCollection.docRef(asDb(rig.db), {}, FILHO_ENVIAR_LI).delete();
+    await enviarTudo(rig);
+    expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_ENVIAR_LI]);
+    expect(rig.filaEstoque.chamadas).toEqual([]);
+    expect(rig.lido().avisos).toEqual([naFilaPreco([SKU_1])]);
   });
 
   it('neighbour: a stock record at ANOTHER depósito ⇒ the stock task queued', async () => {

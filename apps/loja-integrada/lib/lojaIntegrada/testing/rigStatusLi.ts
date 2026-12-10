@@ -88,6 +88,8 @@ export interface FilaGravadaLi<T> {
   }[];
   /** The next enqueue throws this (one-shot). */
   falha: Error | null;
+  /** The next enqueue first awaits this, then queues (one-shot). */
+  antes: (() => Promise<unknown>) | null;
 }
 
 /** A queue that keeps one task per name: a name already queued answers as Cloud Tasks does. */
@@ -100,19 +102,18 @@ function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
   };
 } {
   const nomes = new Set<string>();
-  const gravada: FilaGravadaLi<T> = { chamadas: [], falha: null };
+  const gravada: FilaGravadaLi<T> = { chamadas: [], falha: null, antes: null };
   return Object.assign(gravada, {
     fila: () => ({
-      enqueue: (payload: T, opcoes: { readonly id: string; readonly scheduleTime: Date }) => {
-        const falha = gravada.falha;
+      enqueue: async (payload: T, opcoes: { readonly id: string; readonly scheduleTime: Date }) => {
+        const { falha, antes } = gravada;
         gravada.falha = null;
-        if (falha !== null) return Promise.reject(falha);
-        if (nomes.has(opcoes.id)) {
-          return Promise.reject(falhaDoFunctions('task-already-exists', 409));
-        }
+        gravada.antes = null;
+        if (antes !== null) await antes();
+        if (falha !== null) throw falha;
+        if (nomes.has(opcoes.id)) throw falhaDoFunctions('task-already-exists', 409);
         nomes.add(opcoes.id);
         gravada.chamadas.push({ payload, ...opcoes, depoisDe: requisicoes() });
-        return Promise.resolve();
       },
     }),
   });
