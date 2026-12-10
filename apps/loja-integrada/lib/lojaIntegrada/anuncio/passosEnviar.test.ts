@@ -1797,6 +1797,17 @@ describe('Enviar — a card field its PUT changed in the store', () => {
     expect(trocados(rig)).toEqual([trocado(C.marca, '1', '2')]);
   });
 
+  it('a variation whose brand the store holds otherwise ⇒ its PUT changes it, and no note', async () => {
+    const rig = ate0Fim({ loja: { marcas: [marcaLi(1), marcaLi(3)] } });
+    Object.assign(rig.p.estado.produtos.get(ID_FILHO_ANUNCIO_LI) ?? {}, {
+      marca: '/api/v1/marca/3',
+    });
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO, PUT_FILHO, GET_FILHO]);
+    expect(naLoja(rig, ID_FILHO_ANUNCIO_LI)).toMatchObject({ marca: '/api/v1/marca/1' });
+    expect(trocados(rig)).toEqual([]);
+  });
+
   it('neighbour: a changed name ⇒ ONE PUT and no note', async () => {
     const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
     await enviarTudo(rig);
