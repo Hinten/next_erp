@@ -5,6 +5,7 @@ import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Alert, Button, Checkbox, Group, PasswordInput, Stack, TextInput } from '@mantine/core';
 import { z } from 'zod';
+import { AdminClientHttpError } from '@/lib/admin/users';
 import { CargoMultiSelect } from './CargoMultiSelect';
 
 const createUserInputSchema = z.object({
@@ -50,8 +51,11 @@ export function UsuarioCreateForm({ onSubmit, callerIsSuperUser }: UsuarioCreate
     setSubmitError(null);
     try {
       await onSubmit(values);
-      // eslint-disable-next-line delfrance/no-error-as-sole-instanceof -- form submit boundary: every failure is shown to the operator; a rethrow is an unhandled rejection with no message
     } catch (err) {
+      if (err instanceof AdminClientHttpError && err.code === 'auth/email-already-exists') {
+        form.setError('email', { type: 'server', message: err.message }, { shouldFocus: true });
+        return;
+      }
       setSubmitError(err instanceof Error ? err.message : 'Falha ao criar usuário.');
     }
   }

@@ -30,6 +30,9 @@ import {
   usuarioAccessSchema,
 } from './claims';
 
+const EMAIL_ALREADY_EXISTS = 'auth/email-already-exists';
+const EMAIL_ALREADY_EXISTS_MESSAGE = 'Este e-mail já está em uso. Informe outro e-mail.';
+
 export function snapshotVersion(doc: DocumentSnapshot): string | null {
   return doc.exists && doc.updateTime
     ? `${doc.updateTime.seconds}:${doc.updateTime.nanoseconds}`
@@ -534,9 +537,56 @@ export async function retryAccessOperation(
   });
 }
 
+function isRejectedForDuplicateEmail(op: AccessOperation) {
+  return op.phase === P.rejected && op.errorCode === EMAIL_ALREADY_EXISTS;
+}
+
+function duplicateEmailError(id: string) {
+  return new AccessError(409, EMAIL_ALREADY_EXISTS, EMAIL_ALREADY_EXISTS_MESSAGE, id);
+}
+
+async function rejectDuplicateEmail(db: Firestore, id: string) {
+  const opRef = accessOperations.docRef(db, {}, id);
+  const controlRef = accessControl.docRef(db, {}, 'current');
+  return db.runTransaction(async (tx) => {
+    const doc = await tx.get(opRef);
+    if (!doc.exists) return false;
+    const op = accessOperations.parse(doc.data());
+    if (isRejectedForDuplicateEmail(op)) return true;
+    const control = await tx.get(controlRef);
+    if (
+      !control.exists ||
+      accessControl.parse(control.data()).activeId !== id ||
+      op.phase !== P.provisioning ||
+      op.committed
+    )
+      return false;
+
+    const now = Date.now();
+    tx.update(opRef, {
+      phase: P.rejected,
+      errorCode: EMAIL_ALREADY_EXISTS,
+      errorMessage: EMAIL_ALREADY_EXISTS_MESSAGE,
+      errorTarget: op.command.targetId,
+      finishedAt: now,
+      progressAt: now,
+      leaseOwner: null,
+      leaseUntil: 0,
+    });
+    tx.set(controlRef, { activeId: null, lastId: id });
+    return true;
+  });
+}
+
 // The API never persists a password. Reserve a deterministic Auth UID before
 // provisioning; a crashed response is recoverable by the watchdog's UID lookup.
-export async function provisionAccessUser(auth: Auth, op: AccessOperation, password: string) {
+export async function provisionAccessUser(
+  db: Firestore,
+  auth: Auth,
+  op: AccessOperation,
+  password: string,
+) {
+  if (isRejectedForDuplicateEmail(op)) throw duplicateEmailError(op.id);
   if (op.phase !== P.provisioning) return;
   const user = op.command.usuario!;
   const existing = await getAuthUser(auth, op.command.targetId);
@@ -556,7 +606,11 @@ export async function provisionAccessUser(auth: Auth, op: AccessOperation, passw
       password,
     });
   } catch (err) {
-    if (err instanceof auth.errorType && err.code === 'auth/uid-already-exists') return;
-    throw err;
+    if (!(err instanceof auth.errorType)) throw err;
+    if (err.code === 'auth/uid-already-exists') return;
+    if (err.code !== EMAIL_ALREADY_EXISTS) throw err;
+    // A concurrent retry can create this operation's account after the first lookup.
+    if (await getAuthUser(auth, op.command.targetId)) return;
+    if (await rejectDuplicateEmail(db, op.id)) throw duplicateEmailError(op.id);
   }
 }

@@ -263,13 +263,14 @@ export function criarUsuarioAcessoHandler(request: CallableRequest<unknown>) {
   return accessCall(async () => {
     const caller = await accessCaller(request);
     const { operationId, senha, ...perfil } = criarUsuarioAcessoRequestSchema.parse(request.data);
+    const db = getDb();
     // Deterministic per (actor, operation): a lost answer is reconciled by uid.
     const uid =
       'access-' +
       createHash('sha256')
         .update(caller.uid + ':' + operationId)
         .digest('hex');
-    const op = await startAccessOperation(getDb(), {
+    const op = await startAccessOperation(db, {
       id: operationId,
       actorId: caller.uid,
       tokenBits: caller.bits,
@@ -283,6 +284,7 @@ export function criarUsuarioAcessoHandler(request: CallableRequest<unknown>) {
     });
     try {
       await provisionAccessUser(
+        db,
         withAccessAuth(getAuth(getAdminApp()), FirebaseAuthError),
         op,
         senha,
