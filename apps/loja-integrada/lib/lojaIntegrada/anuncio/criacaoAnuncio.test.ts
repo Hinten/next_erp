@@ -47,6 +47,7 @@ import {
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
 import { type RodadaStatusLi, desfechoStatusLi } from '../testing/rigStatusLi';
+import { PIOR_PASSO_CRIAR_ANUNCIO_LI_MS } from './criacaoAnuncio';
 import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS, mensagemDoErroLi } from './estadoAnuncio';
 
 beforeEach(() => {
@@ -1080,4 +1081,43 @@ describe('Enviar — an open intent naming a member the store already lists, at 
     expect(rig.lido().ocultos).toEqual({});
     expect(rig.lido().passo).not.toMatchObject({ produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.corpo });
   });
+});
+
+describe('Enviar — the slowest create task, measured', () => {
+  // Each row runs the real engine's waits on the rig's clock; CI runs it several times slower.
+  it(
+    'a variation’s POST refused 401, confirmed by the search, takes exactly PIOR_PASSO_CRIAR_ANUNCIO_LI_MS',
+    { timeout: 30_000 },
+    async () => {
+      const rig = novaFamilia({ cronometrado: true });
+      await rig.iniciarEnviar();
+      await ateCriar(rig, FILHO_ENVIAR_LI);
+      rig.p.fila.push(
+        naProxima('/v1/produto', 'POST', () => respostaJson(401, {})),
+        naProxima('/v1/produto/', 'GET', () => respostaJson(401, {})),
+      );
+      const antes = rig.p.chamadas().length;
+      const r = await rig.rodarProxima();
+      expect(rig.p.chamadas().slice(antes)).toEqual([BUSCA, GET_RAIZ, POST, BUSCA]);
+      expect(r.decorridoMs).toBe(PIOR_PASSO_CRIAR_ANUNCIO_LI_MS);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.credencial });
+      conferir(rig);
+    },
+  );
+
+  it(
+    'NEIGHBOUR: every task of a whole create run, a lost answer included, fits the bound',
+    { timeout: 30_000 },
+    async () => {
+      const rig = novaFamilia({
+        cronometrado: true,
+        loja: { postProduto: { uma: [{ perdida: true, chegou: true }] } },
+      });
+      const rodadas = await enviar(rig);
+      expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+      for (const r of rodadas)
+        expect(r.decorridoMs).toBeLessThanOrEqual(PIOR_PASSO_CRIAR_ANUNCIO_LI_MS);
+      expect(rodadas.some((r) => r.decorridoMs === PIOR_PASSO_CRIAR_ANUNCIO_LI_MS)).toBe(false);
+    },
+  );
 });

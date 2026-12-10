@@ -113,6 +113,13 @@ import {
 } from './falhaDaEscritaAnuncio';
 import { idsDosFilhosLi, olharLi } from './membroLido';
 
+/**
+ * The slowest create task, every store call at its whole deadline: the SKU search and, for a
+ * variation, its main product's detail (two pacer intervals and a read each), the `POST`, and
+ * after a `POST` refused with 401/403 the confirming search (the same as a search).
+ */
+export const PIOR_PASSO_CRIAR_ANUNCIO_LI_MS = 92_000;
+
 /** A create that may have reached the store and was not found: the task is retried. */
 class LiCriacaoIncertaError extends Error {
   constructor() {

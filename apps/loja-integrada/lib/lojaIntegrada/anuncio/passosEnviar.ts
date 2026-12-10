@@ -92,7 +92,7 @@ import { type DesfechoDoFluxoLi, tarefasDoFilhoLi } from './tarefasDoFilho';
  * category or brand up, every store call at its whole deadline — the deciding GET (two write pacer
  * intervals and a read) and one catalogue list at its page ceiling (a read pacer interval and a read
  * per page). That task sends nothing; a task that edits is held to `PIOR_PASSO_ANUNCIO_LI_MS`, and the
- * create (`criar`) to its own bound in `criacaoAnuncio.ts`.
+ * create (`criar`) to `PIOR_PASSO_CRIAR_ANUNCIO_LI_MS` (`criacaoAnuncio.ts`).
  */
 export const PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS = 244_000;
 
