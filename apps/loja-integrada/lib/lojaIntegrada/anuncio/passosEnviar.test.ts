@@ -802,7 +802,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     });
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
       [N.lojaNaoGuardou, [C.nome]],
     ]);
@@ -868,9 +869,9 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.dadoPerdido,
-      emEscrita: {},
       descricaoNaLoja: { idLi: ID_PAI_ANUNCIO_LI, devolvida: null },
     });
+    expect(rig.lido().emEscrita).toEqual({});
     // The read-back's strike, then ONE more look.
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI]);
   });
@@ -889,8 +890,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
         params: { rotulo: ROTULO_FILHO, campo: C.nome },
       }),
       problemas: [],
-      emEscrita: {},
     });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.p.chamadas().filter((c) => c === PUT_FILHO)).toHaveLength(1);
   });
 
@@ -909,7 +910,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     rig.depoisDoPut(503);
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   const TRES_MUDADOS = {
@@ -950,7 +952,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     rig.depoisDoPut(503);
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
   });
 
@@ -967,7 +970,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido().emEscrita[RAIZ_ENVIAR_LI]).toMatchObject({ vezes: 0 });
     await enviarRestante(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('a main product whose detail is over the restore cap ⇒ `sem-copia-segura`, nothing sent', async () => {
@@ -981,8 +985,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.semCopiaSegura,
-      emEscrita: {},
     });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('a variation’s PUT refused with 400 ⇒ its problem, the chain goes on ⇒ `com-problemas`', async () => {
@@ -992,9 +996,9 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.comProblemas,
-      emEscrita: {},
       problemas: [{ produtoId: FILHO_ENVIAR_LI, codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja }],
     });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('a variation’s PUT refused with 401, the confirming read too ⇒ the job stops `credencial`, no problem', async () => {
@@ -1008,8 +1012,8 @@ describe('Enviar — a store that misbehaves during an edit', () => {
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.credencial,
       problemas: [],
-      emEscrita: {},
     });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('the category list answered 503 ⇒ a look; read again ⇒ the PUT', async () => {
@@ -1044,7 +1048,8 @@ describe('Enviar — lost replies', () => {
     expect(rig.invariantesEnviar()).toEqual([]);
     expect(desfechos(rodadas).slice(0, 3)).toEqual(['passo', 'lancou', 'passo']);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('⚠️ NEAR-MISS: the same PUT cut before it landed ⇒ the retry finds the old name ⇒ the same PUT again, read back', async () => {
@@ -1054,7 +1059,8 @@ describe('Enviar — lost replies', () => {
     });
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.paiNaLoja().nome).toBe('Produto novo');
   });
 
@@ -1079,7 +1085,8 @@ describe('Enviar — lost replies', () => {
     await rig.rodarTudo();
     expect(rig.invariantesEnviar()).toEqual([]);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().emEscrita).toEqual({});
   });
 
   it('the checkpoint after a description PUT lands behind a lost reply ⇒ judged by a fresh read; the memory kept', async () => {
@@ -1092,7 +1099,8 @@ describe('Enviar — lost replies', () => {
     expect(rig.invariantesEnviar()).toEqual([]);
     expect(desfechos(rodadas)[0]).toBe('passo');
     expect(rig.puts()).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().emEscrita).toEqual({});
     const memoria = rig.lido().descricaoNaLoja;
     expect(memoria).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI });
     expect(memoria?.devolvida).toBe(memoria?.enviada);
@@ -1134,7 +1142,8 @@ describe('Enviar — lost replies', () => {
     });
     await enviarRestante(rig);
     expect(rig.puts()).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, descricaoNaLoja: null, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, descricaoNaLoja: null });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
       [N.lojaNaoGuardou, [C.descricao]],
     ]);
@@ -1222,7 +1231,8 @@ describe('Enviar — a Pausar takes over', () => {
     expect(rig.p.chamadas()).toEqual([GET_PAI, GET_PAI, PUT_PAI, GET_PAI]);
     expect(putsDe(rig)).toEqual([ESCONDE]);
     expect(rig.paiNaLoja()).toMatchObject({ nome: 'Produto 500', ativo: false });
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.invariantesEnviar()).toEqual([]);
   });
 
@@ -1233,13 +1243,18 @@ describe('Enviar — a Pausar takes over', () => {
     rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
       rig.db.antesDaProximaLeitura(CREDENCIAL, () => assumir(rig));
     });
-    const velhas = await rodarSeparando(rig, velha);
-    expect(velhas.map((v) => [v.desfecho, v.chamadas])).toEqual([['parado', 3]]);
+    const r = await rig.rodarProxima();
+    expect([execucaoDe(r), desfechoStatusLi(r)]).toEqual([velha, 'parado']);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI]);
+    // The Enviar's own end removed its fingerprint, before the Pausar ran.
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(await rodarSeparando(rig, velha)).toEqual([]);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, PUT_PAI, GET_PAI]);
     expect(putsDe(rig)).toEqual([EDITA, ESCONDE]);
     expect(rig.corpoDosPuts()[0]).toMatchObject({ nome: 'Produto novo' });
     expect(rig.paiNaLoja()).toMatchObject({ nome: 'Produto novo', ativo: false });
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.invariantesEnviar()).toEqual([]);
   });
 
@@ -1263,7 +1278,8 @@ describe('Enviar — a Pausar takes over', () => {
     expect(rig.p.chamadas().slice(depois)).toEqual([GET_PAI, PUT_PAI, GET_PAI]);
     expect(putsDe(rig)).toEqual([EDITA, ESCONDE]);
     expect(rig.paiNaLoja()).toMatchObject({ nome: 'Produto novo', ativo: false });
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, emEscrita: {} });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
     expect(rig.invariantesEnviar()).toEqual([]);
   });
 
