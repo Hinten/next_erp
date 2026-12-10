@@ -11,7 +11,7 @@ import { MENSAGENS_POR_TIPO } from './mensagens';
 
 const mensagem = MENSAGENS_POR_TIPO[TIPO_AVISO.lojaIntegradaAnuncio];
 
-describe('the listing aviso', () => {
+describe('the Enviar aviso', () => {
   it('is titled like its label and carries no runbook — the fix is on the produto page', () => {
     expect(mensagem.titulo).toBe(TIPO_AVISO_LABELS[TIPO_AVISO.lojaIntegradaAnuncio]);
     expect(mensagem.runbook).toBeUndefined();
@@ -21,7 +21,7 @@ describe('the listing aviso', () => {
     const corpo = mensagem.corpo({
       loja: 'Loja A',
       produto: 'prod-pai',
-      acao: 'pausar',
+      acao: 'enviar',
       codigo: 'loja-nao-respondeu',
       mensagem: 'A Loja Integrada não respondeu.',
     });
@@ -33,8 +33,6 @@ describe('the listing aviso', () => {
   });
 
   describe('what closes it', () => {
-    const STATUS =
-      'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.';
     const ENVIAR = 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
     const corpo = (acao: string, codigo: string) =>
       mensagem.corpo({
@@ -46,8 +44,13 @@ describe('the listing aviso', () => {
       });
 
     it.each([
-      ['a Pausar’s row', 'pausar', 'loja-nao-respondeu', STATUS],
-      ['a Reativar’s row', 'reativar', 'credencial', STATUS],
+      [
+        'NEAR-MISS: an Enviar row whose params name a Pausar',
+        'pausar',
+        'loja-nao-respondeu',
+        ENVIAR,
+      ],
+      ['NEAR-MISS: an Enviar row whose params name a Reativar', 'reativar', 'credencial', ENVIAR],
       ['an Enviar’s row', 'enviar', 'loja-nao-respondeu', ENVIAR],
       ['NEAR-MISS: a Pausar’s lost value', 'pausar', 'dado-perdido', ENVIAR],
       ['NEAR-MISS: a Pausar’s row with no code', 'pausar', '', ENVIAR],
