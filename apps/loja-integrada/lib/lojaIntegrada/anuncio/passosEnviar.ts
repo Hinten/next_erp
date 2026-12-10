@@ -34,7 +34,6 @@ import {
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   type FichaAnuncioLi,
-  MAX_VARIACOES_LI,
   type ParamsNotaAnuncioLi,
   RECURSO_URI_LI,
   campoProdutoLiSchema,
@@ -63,6 +62,7 @@ import {
   type FimAnuncioLi,
   type NotaAnuncioLi,
   type ProblemaAnuncioLi,
+  juntarProblemasLi,
   mensagemDoErroLi,
 } from './estadoAnuncio';
 import {
@@ -96,32 +96,13 @@ const feito = (
   estagioTerminado = true,
 ): DesfechoDoPassoLi => ({ kind: 'feito', fatos, decisoes, notas, estagioTerminado });
 
-/** The stored problems and `novos`, one per member and code. */
-function juntarProblemasLi(
-  guardados: readonly ProblemaAnuncioLi[],
-  novos: readonly ProblemaAnuncioLi[],
-): ProblemaAnuncioLi[] {
-  const saida = [...guardados];
-  for (const p of novos) {
-    if (!saida.some((g) => g.produtoId === p.produtoId && g.codigo === p.codigo)) saida.push(p);
-  }
-  return saida.slice(0, MAX_VARIACOES_LI + 1);
-}
-
-/** An error end of the Enviar: the problems already recorded go with it. */
+/** An error end of the Enviar with its own problems; the end stamp keeps those already recorded. */
 function erro(
-  e: EntradaDoPassoLi,
   x: ErroDoFimLi,
   fatos: readonly FatoAnuncioLi[],
   problemas: readonly ProblemaAnuncioLi[] = [],
 ): FimAnuncioLi {
-  return {
-    estado: ESTADO_ANUNCIO_LI.erro,
-    fatos,
-    notas: [],
-    problemas: juntarProblemasLi(e.doc.problemas, problemas),
-    ...x,
-  };
+  return { estado: ESTADO_ANUNCIO_LI.erro, fatos, notas: [], problemas, ...x };
 }
 
 /**
@@ -181,7 +162,7 @@ async function executarConferirCadastro(e: EntradaComMotorLi): Promise<DesfechoD
     case 'lido':
       return feito([], [], { cadastro: c.cadastro }, false);
     case 'inexistente':
-      return fim(erro(e, c.erro, []));
+      return fim(erro(c.erro, []));
     case 'olhar':
       return olhar();
   }
@@ -211,7 +192,7 @@ async function executarCorpo(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   if (e.crencas.ocultosCridos.has(produtoId)) {
     const ids = { contaId, produtoId: raiz, execucao, seq, acao, etapa, membro: produtoId };
     linhaDeErroAnuncioLi(e.deps, 'passo-nao-construido', ids);
-    return fim(erro(e, { codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, []));
+    return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, []));
   }
   return produtoId === raiz ? corpoDoPai(e, ficha) : corpoDoFilho(e, produtoId, ficha);
 }
@@ -221,7 +202,7 @@ function ausenteNoErp(e: EntradaDoPassoLi, produtoId: string): DesfechoDoPassoLi
   const codigo = CODIGO_RECUSA_ANUNCIO_LI.produtoAusente;
   const problema = { produtoId, codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) };
   const x = { codigo: CODIGO_ANUNCIO_LI.conferencia, params: { acao: e.doc.acao } };
-  return fim(erro(e, x, [], [problema]));
+  return fim(erro(x, [], [problema]));
 }
 
 /** A variation's refusal, recorded; the chain goes on. */
@@ -254,7 +235,7 @@ function conferirMembro(
       );
     case 'perdido': {
       const params = { rotulo, campo: m.campo };
-      return fim(erro(e, { codigo: CODIGO_ANUNCIO_LI.dadoPerdido, params }, m.fatos));
+      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.dadoPerdido, params }, m.fatos));
     }
     case 'desfecho':
       return m.desfecho;
@@ -345,7 +326,7 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
     rotulo: lido.rotulo,
     sku: lido.sku,
     pai: true,
-    recusar: (x, fatos) => fim(erro(e, x, fatos)),
+    recusar: (x, fatos) => fim(erro(x, fatos)),
   };
   const r = conferirMembro(
     e,
@@ -380,7 +361,7 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
       case 'lido':
         return feito([], [], { cadastro: c.cadastro }, false);
       case 'inexistente':
-        return fim(erro(e, c.erro, m.f0));
+        return fim(erro(c.erro, m.f0));
       case 'olhar':
         return olhar();
       case 'pronto':
@@ -502,7 +483,7 @@ async function escreverMembro(
     if (f === null) throw err;
     if (f.kind === 'credencial') {
       const params = { conta: nomeDaLojaAnuncioLi(aberto, contaId) };
-      return fim(erro(e, { codigo: CODIGO_ANUNCIO_LI.credencial, params }, []));
+      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.credencial, params }, []));
     }
     const params = { rotulo: quem.rotulo, status: f.status };
     return quem.recusar({ codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja, params }, []);
@@ -511,7 +492,7 @@ async function escreverMembro(
     case 'nao-enviado': {
       if (r.motivo === 'alvo-invalido') {
         linhaDeErroAnuncioLi(e.deps, 'alvo-invalido', { contaId, produtoId });
-        return fim(erro(e, { codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
+        return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
       }
       const simulacao = notaAcumuladaLi(
         e,

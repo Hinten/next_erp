@@ -624,13 +624,54 @@ describe('Enviar — the end', () => {
     ]);
   });
 
-  it('the production table: the photo step’s `falha-interna` replaces a variation’s problem (until the photos are built)', async () => {
+  it('the production table: the photo step’s `falha-interna` keeps a variation’s problem', async () => {
     const rig = montarEnviarLi({ filho: { sku: 'SKU-Z' } });
     await enviarTudo(rig);
-    expect(rig.lido()).toMatchObject({
-      estado: E.erro,
-      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
-      problemas: [],
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+      [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
+    ]);
+  });
+
+  describe('a variation’s problem, then the next variation stops the job', () => {
+    const SKU_Z = [[FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente]];
+    const problemaEOutro = (o: OpcoesRigEnviarLi = {}) =>
+      ate0Fim({ ...o, filho: { sku: 'SKU-Z' }, familia: { segundoFilho: {}, ...o.familia } });
+
+    it('its read past the pause cap ⇒ `loja-nao-respondeu`, the problem still listed', async () => {
+      const rig = problemaEOutro();
+      for (let i = 0; i <= MAX_PAUSAS_ANUNCIO_LI; i++) {
+        rig.p.fila.push(naProxima('/v1/produto/502/', 'GET', () => respostaJson(503, {})));
+      }
+      await enviarTudo(rig);
+      expect(rig.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+      });
+      expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual(SKU_Z);
+    });
+
+    it('its read refused 401 ⇒ `credencial`, the problem still listed', async () => {
+      const rig = problemaEOutro();
+      for (let i = 0; i < 2; i++) {
+        rig.p.fila.push(naProxima('/v1/produto/502/', 'GET', () => respostaJson(401, {})));
+      }
+      await enviarTudo(rig);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.credencial });
+      expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual(SKU_Z);
+    });
+
+    it('its PUT cut before it landed on every attempt ⇒ the last attempt’s `loja-nao-respondeu`, the problem still listed', async () => {
+      const rig = problemaEOutro({
+        familia: { segundoFilho: { nome: 'Produto 502 novo' } },
+        loja: { putProduto: { sempre: { perdida: true, chegou: false } } },
+      });
+      await enviarTudo(rig);
+      expect(rig.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+      });
+      expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual(SKU_Z);
     });
   });
 

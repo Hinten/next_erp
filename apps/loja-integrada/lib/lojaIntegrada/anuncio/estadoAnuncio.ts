@@ -297,10 +297,40 @@ function preservaCartaoDoEnviarLi(bruto: BrutoAnuncioLi): boolean {
   );
 }
 
+/** The stored problems and `novos`, one per member and code, at most the schema's count. */
+export function juntarProblemasLi(
+  guardados: readonly ProblemaAnuncioLi[],
+  novos: readonly ProblemaAnuncioLi[],
+): ProblemaAnuncioLi[] {
+  const saida = [...guardados];
+  for (const p of novos) {
+    if (!saida.some((g) => g.produtoId === p.produtoId && g.codigo === p.codigo)) saida.push(p);
+  }
+  return saida.slice(0, MAX_VARIACOES_LI + 1);
+}
+
+/**
+ * An error end's list: an Enviar's keeps the problems its run recorded (its start cleared the list),
+ * unless they do not read; a status job's is its own.
+ */
+function problemasDoFimLi(
+  bruto: BrutoAnuncioLi,
+  acao: AcaoAnuncioLi,
+  novos: readonly ProblemaAnuncioLi[],
+): ProblemaAnuncioLi[] {
+  const proprios = novos.slice(0, MAX_VARIACOES_LI + 1);
+  if (acao !== ACAO_ANUNCIO_LI.enviar) return proprios;
+  const guardados = anuncioLojaIntegradaSchema.shape.problemas.safeParse(
+    proprio(bruto, 'problemas'),
+  );
+  return guardados.success ? juntarProblemasLi(guardados.data, novos) : proprios;
+}
+
 /**
  * Pure: the DECISION fields an end stamps. A status job over an open Enviar error keeps the
- * card's error and adds its own failure as a note; its notes carry `caso: acao`. `seq` is never
- * bumped, `passo` kept, `progresso` cleared. A stored `avisos` that does not read is left as it is.
+ * card's error and adds its own failure as a note; its notes carry `caso: acao`. An Enviar's error
+ * end keeps the problems already recorded. `seq` is never bumped, `passo` kept, `progresso`
+ * cleared. A stored `avisos` that does not read is left as it is.
  */
 export function decisoesDoFimLi(
   bruto: BrutoAnuncioLi,
@@ -322,7 +352,7 @@ export function decisoesDoFimLi(
       patch.codigo = fim.codigo;
       patch.codigoDe = acao;
       patch.mensagem = mensagem;
-      patch.problemas = fim.problemas.slice(0, MAX_VARIACOES_LI + 1);
+      patch.problemas = problemasDoFimLi(bruto, acao, fim.problemas);
     }
   } else if (!preservar) {
     patch.codigo = null;

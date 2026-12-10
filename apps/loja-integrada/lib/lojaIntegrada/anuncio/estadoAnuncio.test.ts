@@ -5,7 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { anuncioLojaIntegradaCollection } from '@delfrance/data/admin/collections';
-import { ACAO_ANUNCIO_LI, CODIGO_ANUNCIO_LI, ESTADO_ANUNCIO_LI } from '@delfrance/schemas';
+import {
+  ACAO_ANUNCIO_LI,
+  type AcaoAnuncioLi,
+  CODIGO_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+} from '@delfrance/schemas';
 
 import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
@@ -13,6 +18,7 @@ import {
   type BrutoAnuncioLi,
   type FatoAnuncioLi,
   type FimAnuncioLi,
+  type ProblemaAnuncioLi,
   LiAnuncioConcorrenteError,
   LiReservaPerdidaError,
   MAX_NOTAS_ANUNCIO_LI,
@@ -451,6 +457,41 @@ describe('the end stamp and what the card keeps', () => {
     expect(decisoesDoFimLi({}, ACAO_ANUNCIO_LI.pausar, { ...ok, pausado: true }).pausado).toBe(
       true,
     );
+  });
+
+  describe('the problems an error end writes', () => {
+    const A = { produtoId: 'prod-filho-1', codigo: 'sku-diferente', mensagem: 'frase A' };
+    const B = { produtoId: 'prod-filho-2', codigo: 'sku-diferente', mensagem: 'frase B' };
+    const C = { produtoId: 'prod-filho-1', codigo: 'produto-removido', mensagem: 'frase C' };
+    const fimDe = (acao: AcaoAnuncioLi, problemas: ProblemaAnuncioLi[]): FimAnuncioLi => ({
+      ...erroStatus,
+      params: { acao },
+      problemas,
+    });
+
+    it('an Enviar’s keeps those its run recorded, each member and code once, and adds its own', () => {
+      const p = decisoesDoFimLi(
+        { problemas: [A] },
+        ACAO_ANUNCIO_LI.enviar,
+        fimDe(ACAO_ANUNCIO_LI.enviar, [A, B, C]),
+      );
+      expect(p.problemas).toEqual([A, B, C]);
+    });
+
+    it('⚠️ NEAR-MISS: an Enviar’s over a stored list that does not read ⇒ only its own', () => {
+      const p = decisoesDoFimLi(
+        { problemas: 'x' },
+        ACAO_ANUNCIO_LI.enviar,
+        fimDe(ACAO_ANUNCIO_LI.enviar, [B]),
+      );
+      expect(p.problemas).toEqual([B]);
+    });
+
+    it('⚠️ NEAR-MISS: a status job’s replaces the stored list with its own', () => {
+      const fim = fimDe(ACAO_ANUNCIO_LI.reativar, [B]);
+      const p = decisoesDoFimLi({ problemas: [A] }, ACAO_ANUNCIO_LI.reativar, fim);
+      expect(p.problemas).toEqual([B]);
+    });
   });
 
   it('the end never bumps `seq`', async () => {
