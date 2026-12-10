@@ -8,6 +8,7 @@ import {
   descreverViolacaoDocumento,
   GRUPO_AJUSTE_RTC,
   grupoDeAjusteDoTipo,
+  grupoExigeCompetencia,
   nomeDoItem,
   REGRA_DOCUMENTO,
   tipoAindaNaoEmitido,
@@ -110,7 +111,8 @@ export function AjusteRtcSection({ form, db, disabled }: AjusteRtcSectionProps) 
   const limparTodos = () => {
     for (const { item, index } of linhas) if (item.ajusteRtc != null) setAjuste(index, null);
   };
-  const comCompetencia = grupo === GRUPO_AJUSTE_RTC.ajusteCompet;
+  // gAjusteCompet (UB113) and, since NT 2025.002 v1.60, gTransfCred (UB106a).
+  const comCompetencia = grupoExigeCompetencia(grupo);
 
   const erroPageModel = (form.formState.errors as Record<string, { message?: string } | undefined>)
     .ajusteRtc?.message;

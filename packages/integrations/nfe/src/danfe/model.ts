@@ -357,8 +357,9 @@ function mapModel(infNFe: TNFe_infNFe, prot: DanfeProtocolo | null): DanfeModel 
       refNFes: (ide.NFref ?? []).map((r) => r.refNFe).filter((c): c is string => Boolean(c)),
       refDFes: [
         ...new Set(
+          // A list since PL_010i: VC01 repeats on the nota de débito de perda.
           (infNFe.det ?? [])
-            .map((d) => d.DFeReferenciado?.chaveAcesso)
+            .flatMap((d) => (d.DFeReferenciado ?? []).map((r) => r.chaveAcesso))
             .filter((c): c is string => Boolean(c)),
         ),
       ],

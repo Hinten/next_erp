@@ -1723,6 +1723,7 @@ export {
   cClassTribDoTipo,
   cClassTribVinculadoATipoDeNota,
   grupoDeAjusteDoTipo,
+  grupoExigeCompetencia,
   modoGruposImposto,
   type GrupoAjusteRtc,
   type ModoGruposImposto,

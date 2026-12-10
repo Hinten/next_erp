@@ -177,7 +177,7 @@ export interface TNFe_infNFe_ide {
   cDV: string;
   tpAmb: '1' | '2';
   finNFe: '1' | '2' | '3' | '4' | '5' | '6';
-  tpNFDebito?: '01' | '02' | '03' | '04' | '05' | '06' | '07' | '08';
+  tpNFDebito?: '01' | '02' | '03' | '04' | '05' | '06' | '07' | '08' | '09';
   tpNFCredito?: '01' | '02' | '03' | '04' | '05' | '06';
   indFinal: '0' | '1';
   indPres: '0' | '1' | '2' | '3' | '4' | '5' | '9';
@@ -206,6 +206,15 @@ export interface TEnderEmi {
   fone?: string;
 }
 
+export interface TIdentificacaoAdicional {
+  CPFAdicional?: string;
+  CNPJAdicional?: string;
+}
+
+export interface TNFe_infNFe_emit_gContranotaPR {
+  cIndOpCN: '1' | '2' | '3' | '4' | '5';
+}
+
 export interface TNFe_infNFe_emit {
   CNPJ?: string;
   CPF?: string;
@@ -217,7 +226,10 @@ export interface TNFe_infNFe_emit {
   IM?: string;
   CNAE?: string;
   CRT: '1' | '2' | '3' | '4';
+  tpRegimeIBSCBS?: '1' | '2' | '3' | '4';
   ISUFEmit?: string;
+  gIdentificacaoAdicional?: TIdentificacaoAdicional;
+  gContranotaPR?: TNFe_infNFe_emit_gContranotaPR;
 }
 
 export interface TNFe_infNFe_avulsa {
@@ -259,6 +271,8 @@ export interface TNFe_infNFe_dest {
   ISUF?: string;
   IM?: string;
   email?: string;
+  cCIBObra?: string;
+  gIdentificacaoAdicional?: TIdentificacaoAdicional;
 }
 
 export interface TLocal {
@@ -421,6 +435,12 @@ export interface TNFe_infNFe_det_prod_comb {
   origComb?: Array<TNFe_infNFe_det_prod_comb_origComb>;
 }
 
+export interface TNFe_infNFe_det_prod_identProd {
+  tpIdentProd?: '01' | '02' | '03' | '04' | '05' | '90' | '91' | '99';
+  cIdentProd?: string;
+  indAutomotor?: '0' | '1';
+}
+
 export interface TNFe_infNFe_det_prod {
   cProd: string;
   cEAN: string;
@@ -435,11 +455,14 @@ export interface TNFe_infNFe_det_prod {
   gCred?: Array<TNFe_infNFe_det_prod_gCred>;
   tpCredPresIBSZFM?: '0' | '1' | '2' | '3' | '4';
   EXTIPI?: string;
+  nDPI?: string;
   CFOP: string;
   uCom: string;
   qCom: string;
   vUnCom: string;
   vProd: string;
+  vUnComLiq?: string;
+  vProdLiq?: string;
   cEANTrib: string;
   cBarraTrib?: string;
   uTrib: string;
@@ -450,7 +473,8 @@ export interface TNFe_infNFe_det_prod {
   vDesc?: string;
   vOutro?: string;
   indTot: '0' | '1';
-  indBemMovelUsado?: '1';
+  indBemMovelUsado?: '1' | '2' | '3';
+  cAtivSN?: '01' | '02' | '03' | '04' | '90';
   DI?: Array<TNFe_infNFe_det_prod_DI>;
   detExport?: Array<TNFe_infNFe_det_prod_detExport>;
   xPed?: string;
@@ -464,6 +488,7 @@ export interface TNFe_infNFe_det_prod {
   arma?: Array<TNFe_infNFe_det_prod_arma>;
   comb?: TNFe_infNFe_det_prod_comb;
   nRECOPI?: string;
+  identProd?: TNFe_infNFe_det_prod_identProd;
 }
 
 export interface TNFe_infNFe_det_imposto_ICMS_ICMS00 {
@@ -801,6 +826,10 @@ export interface TNFe_infNFe_det_imposto_ICMS_ICMSSN900 {
   vCredICMSSN?: string;
 }
 
+export interface TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip {
+  vICMSPrevisto: string;
+}
+
 export interface TNFe_infNFe_det_imposto_ICMS {
   ICMS00?: TNFe_infNFe_det_imposto_ICMS_ICMS00;
   ICMS02?: TNFe_infNFe_det_imposto_ICMS_ICMS02;
@@ -823,6 +852,7 @@ export interface TNFe_infNFe_det_imposto_ICMS {
   ICMSSN202?: TNFe_infNFe_det_imposto_ICMS_ICMSSN202;
   ICMSSN500?: TNFe_infNFe_det_imposto_ICMS_ICMSSN500;
   ICMSSN900?: TNFe_infNFe_det_imposto_ICMS_ICMSSN900;
+  ICMSPrevistoPagtoAntecip?: TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip;
 }
 
 export interface TIpi_IPITrib {
@@ -982,6 +1012,11 @@ export interface TIS {
   vIS?: string;
 }
 
+export interface TCIBS_NFe_gRedBC {
+  vRedBCIBS?: string;
+  vRedBCCBS?: string;
+}
+
 export interface TDif {
   pDif: string;
   vDif: string;
@@ -1022,6 +1057,7 @@ export interface TALCZFMCBS_NFe {
 
 export interface TCIBS_NFe_gCBS {
   pCBS: string;
+  indTransicao408?: '1';
   gDif?: TDif;
   gDevTrib?: TDevTrib;
   gRed?: TRed;
@@ -1051,6 +1087,7 @@ export interface TTribCompraGov {
 
 export interface TCIBS_NFe {
   vBC: string;
+  gRedBC?: TCIBS_NFe_gRedBC;
   gIBSUF: TCIBS_NFe_gIBSUF;
   gIBSMun: TCIBS_NFe_gIBSMun;
   vIBS: string;
@@ -1184,6 +1221,7 @@ export interface TMonofasia {
 }
 
 export interface TTransfCred {
+  competApur: string;
   vIBS: string;
   vCBS: string;
 }
@@ -1194,9 +1232,25 @@ export interface TAjusteCompet {
   vCBS: string;
 }
 
-export interface TEstornoCred {
+export interface TTribSN_gIBSSN {
+  pIBSSN: string;
+  vIBSSN: string;
+}
+
+export interface TTribSN_gCBSSN {
+  pCBSSN: string;
+  vCBSSN: string;
+}
+
+export interface TTribSN {
+  gIBSSN?: TTribSN_gIBSSN;
+  gCBSSN: TTribSN_gCBSSN;
+}
+
+export interface TEstornoCred_NFe {
   vIBSEstCred: string;
   vCBSEstCred: string;
+  dPerda?: string;
 }
 
 export interface TCredPres {
@@ -1208,6 +1262,7 @@ export interface TCredPres {
 export interface TCredPresOper {
   vBCCredPres: string;
   cCredPres: string;
+  xDecPag?: 'Declaro, para fins de apropriação do crédito presumido solicitado, relativo à operação registrada no documento fiscal eletrônico: I - já ter efetuado o pagamento integral do valor da operação ao fornecedor, nos termos do art. 126, § 5º, II, da Lei Complementar nº 214, de 16 de janeiro de 2025; II - estar ciente de que a prestação de declaração falsa sujeita-me às penalidades administrativas e sanções penais previstas na legislação, sem prejuízo do estorno do crédito indevidamente apropriado com os acréscimos legais.' | 'Declaro, para fins de apropriacao do credito presumido solicitado, relativo a operacao registrada no documento fiscal eletronico: I - ja ter efetuado o pagamento integral do valor da operacao ao fornecedor, nos termos do art. 126, paragrafo 5o, II, da Lei Complementar no 214, de 16 de janeiro de 2025; II - estar ciente de que a prestacao de declaracao falsa sujeita-me as penalidades administrativas e sancoes penais previstas na legislacao, sem prejuizo do estorno do credito indevidamente apropriado com os acrescimos legais.';
   gIBSCredPres?: TCredPres;
   gCBSCredPres?: TCredPres;
 }
@@ -1226,7 +1281,8 @@ export interface TTribNFe {
   gIBSCBSMono?: TMonofasia;
   gTransfCred?: TTransfCred;
   gAjusteCompet?: TAjusteCompet;
-  gEstornoCred?: TEstornoCred;
+  gTribSN?: TTribSN;
+  gEstornoCred?: TEstornoCred_NFe;
   gCredPresOper?: TCredPresOper;
   gCredPresIBSZFM?: TCredPresIBSZFM;
 }
@@ -1273,6 +1329,15 @@ export interface TNFe_infNFe_det_obsItem {
 export interface TNFe_infNFe_det_DFeReferenciado {
   chaveAcesso: string;
   nItem?: string;
+  indRefPerda?: '1' | '2' | '3';
+}
+
+export interface TNFe_infNFe_det_gPagAntecipado_gRefNFe {
+  refNFe: string;
+}
+
+export interface TNFe_infNFe_det_gPagAntecipado {
+  gRefNFe: Array<TNFe_infNFe_det_gPagAntecipado_gRefNFe>;
 }
 
 export interface TNFe_infNFe_det {
@@ -1282,7 +1347,8 @@ export interface TNFe_infNFe_det {
   infAdProd?: string;
   obsItem?: TNFe_infNFe_det_obsItem;
   vItem?: string;
-  DFeReferenciado?: TNFe_infNFe_det_DFeReferenciado;
+  DFeReferenciado?: Array<TNFe_infNFe_det_DFeReferenciado>;
+  gPagAntecipado?: TNFe_infNFe_det_gPagAntecipado;
   nItem: string;
 }
 
@@ -1389,15 +1455,22 @@ export interface TIBSCBSMonoTot_gEstornoCred {
   vCBSEstCred: string;
 }
 
+export interface TIBSCBSMonoTot_gTribSN {
+  vIBSSN: string;
+  vCBSSN: string;
+}
+
 export interface TIBSCBSMonoTot {
   vBCIBSCBS: string;
   gIBS?: TIBSCBSMonoTot_gIBS;
   gCBS?: TIBSCBSMonoTot_gCBS;
   gMono?: TIBSCBSMonoTot_gMono;
   gEstornoCred?: TIBSCBSMonoTot_gEstornoCred;
+  gTribSN?: TIBSCBSMonoTot_gTribSN;
 }
 
 export interface TNFe_infNFe_total {
+  vProdLiqTot?: string;
   ICMSTot: TNFe_infNFe_total_ICMSTot;
   ISSQNtot?: TNFe_infNFe_total_ISSQNtot;
   retTrib?: TNFe_infNFe_total_retTrib;
@@ -1502,6 +1575,18 @@ export interface TNFe_infNFe_pag {
 export interface TNFe_infNFe_infIntermed {
   CNPJ: string;
   idCadIntTran: string;
+}
+
+export interface TPgtoVinc_gPgto {
+  tpMeioPgto: string;
+  CNPJReceb: string;
+  CNPJBasePSP: string;
+  nPag: string;
+  idTransacao: string;
+}
+
+export interface TPgtoVinc {
+  gPgto: Array<TPgtoVinc_gPgto>;
 }
 
 export interface TNFe_infNFe_infAdic_obsCont {
@@ -1617,6 +1702,7 @@ export interface TNFe_infNFe {
   cobr?: TNFe_infNFe_cobr;
   pag: TNFe_infNFe_pag;
   infIntermed?: TNFe_infNFe_infIntermed;
+  gPgtoVinc?: TPgtoVinc;
   infAdic?: TNFe_infNFe_infAdic;
   exporta?: TNFe_infNFe_exporta;
   compra?: TNFe_infNFe_compra;
@@ -2014,6 +2100,13 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'xPais', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'fone', kind: 'element', type: '#string', optional: true, list: false },
   ],
+  TIdentificacaoAdicional: [
+    { name: 'CPFAdicional', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 6 },
+    { name: 'CNPJAdicional', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 6 },
+  ],
+  TNFe_infNFe_emit_gContranotaPR: [
+    { name: 'cIndOpCN', kind: 'element', type: '#string', optional: false, list: false },
+  ],
   TNFe_infNFe_emit: [
     { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 5 },
     { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 5 },
@@ -2025,7 +2118,10 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'IM', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'CNAE', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'CRT', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'tpRegimeIBSCBS', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'ISUFEmit', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'gIdentificacaoAdicional', kind: 'element', type: 'TIdentificacaoAdicional', optional: true, list: false },
+    { name: 'gContranotaPR', kind: 'element', type: 'TNFe_infNFe_emit_gContranotaPR', optional: true, list: false },
   ],
   TNFe_infNFe_avulsa: [
     { name: 'CNPJ', kind: 'element', type: '#string', optional: false, list: false },
@@ -2054,9 +2150,9 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'fone', kind: 'element', type: '#string', optional: true, list: false },
   ],
   TNFe_infNFe_dest: [
-    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 6 },
-    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 6 },
-    { name: 'idEstrangeiro', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 6 },
+    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 7 },
+    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 7 },
+    { name: 'idEstrangeiro', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 7 },
     { name: 'xNome', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'enderDest', kind: 'element', type: 'TEndereco', optional: true, list: false },
     { name: 'indIEDest', kind: 'element', type: '#string', optional: false, list: false },
@@ -2064,10 +2160,12 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'ISUF', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'IM', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'email', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'cCIBObra', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'gIdentificacaoAdicional', kind: 'element', type: 'TIdentificacaoAdicional', optional: true, list: false },
   ],
   TLocal: [
-    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 7 },
-    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 7 },
+    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 8 },
+    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 8 },
     { name: 'xNome', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'xLgr', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'nro', kind: 'element', type: '#string', optional: false, list: false },
@@ -2084,8 +2182,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'IE', kind: 'element', type: '#string', optional: true, list: false },
   ],
   TNFe_infNFe_autXML: [
-    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 8 },
-    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 8 },
+    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 9 },
+    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 9 },
   ],
   TNFe_infNFe_det_prod_gCred: [
     { name: 'cCredPresumido', kind: 'element', type: '#string', optional: false, list: false },
@@ -2108,8 +2206,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'tpViaTransp', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vAFRMM', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'tpIntermedio', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 9 },
-    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 9 },
+    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 10 },
+    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 10 },
     { name: 'UFTerceiro', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'cExportador', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'adi', kind: 'element', type: 'TNFe_infNFe_det_prod_DI_adi', optional: false, list: true },
@@ -2208,6 +2306,11 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'pBio', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'origComb', kind: 'element', type: 'TNFe_infNFe_det_prod_comb_origComb', optional: true, list: true },
   ],
+  TNFe_infNFe_det_prod_identProd: [
+    { name: 'tpIdentProd', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'cIdentProd', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'indAutomotor', kind: 'element', type: '#string', optional: true, list: false },
+  ],
   TNFe_infNFe_det_prod: [
     { name: 'cProd', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'cEAN', kind: 'element', type: '#string', optional: false, list: false },
@@ -2222,11 +2325,14 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'gCred', kind: 'element', type: 'TNFe_infNFe_det_prod_gCred', optional: true, list: true },
     { name: 'tpCredPresIBSZFM', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'EXTIPI', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'nDPI', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'CFOP', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'uCom', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'qCom', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vUnCom', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vProd', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'vUnComLiq', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'vProdLiq', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'cEANTrib', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'cBarraTrib', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'uTrib', kind: 'element', type: '#string', optional: false, list: false },
@@ -2238,6 +2344,7 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'vOutro', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'indTot', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'indBemMovelUsado', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'cAtivSN', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'DI', kind: 'element', type: 'TNFe_infNFe_det_prod_DI', optional: true, list: true },
     { name: 'detExport', kind: 'element', type: 'TNFe_infNFe_det_prod_detExport', optional: true, list: true },
     { name: 'xPed', kind: 'element', type: '#string', optional: true, list: false },
@@ -2246,11 +2353,12 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'rastro', kind: 'element', type: 'TNFe_infNFe_det_prod_rastro', optional: true, list: true },
     { name: 'infProdNFF', kind: 'element', type: 'TNFe_infNFe_det_prod_infProdNFF', optional: true, list: false },
     { name: 'infProdEmb', kind: 'element', type: 'TNFe_infNFe_det_prod_infProdEmb', optional: true, list: false },
-    { name: 'veicProd', kind: 'element', type: 'TNFe_infNFe_det_prod_veicProd', optional: true, list: false, choiceGroup: 10 },
-    { name: 'med', kind: 'element', type: 'TNFe_infNFe_det_prod_med', optional: true, list: false, choiceGroup: 10 },
-    { name: 'arma', kind: 'element', type: 'TNFe_infNFe_det_prod_arma', optional: true, list: true, choiceGroup: 10 },
-    { name: 'comb', kind: 'element', type: 'TNFe_infNFe_det_prod_comb', optional: true, list: false, choiceGroup: 10 },
-    { name: 'nRECOPI', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 10 },
+    { name: 'veicProd', kind: 'element', type: 'TNFe_infNFe_det_prod_veicProd', optional: true, list: false, choiceGroup: 11 },
+    { name: 'med', kind: 'element', type: 'TNFe_infNFe_det_prod_med', optional: true, list: false, choiceGroup: 11 },
+    { name: 'arma', kind: 'element', type: 'TNFe_infNFe_det_prod_arma', optional: true, list: true, choiceGroup: 11 },
+    { name: 'comb', kind: 'element', type: 'TNFe_infNFe_det_prod_comb', optional: true, list: false, choiceGroup: 11 },
+    { name: 'nRECOPI', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 11 },
+    { name: 'identProd', kind: 'element', type: 'TNFe_infNFe_det_prod_identProd', optional: true, list: false, choiceGroup: 11 },
   ],
   TNFe_infNFe_det_imposto_ICMS_ICMS00: [
     { name: 'orig', kind: 'element', type: '#string', optional: false, list: false },
@@ -2566,35 +2674,39 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'pCredSN', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'vCredICMSSN', kind: 'element', type: '#string', optional: true, list: false },
   ],
+  TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip: [
+    { name: 'vICMSPrevisto', kind: 'element', type: '#string', optional: false, list: false },
+  ],
   TNFe_infNFe_det_imposto_ICMS: [
-    { name: 'ICMS00', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS00', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS02', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS02', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS10', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS10', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS15', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS15', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS20', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS20', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS30', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS30', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS40', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS40', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS51', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS51', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS53', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS53', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS60', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS60', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS61', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS61', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS70', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS70', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMS90', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS90', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSPart', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSPart', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSST', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSST', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSSN101', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN101', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSSN102', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN102', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSSN201', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN201', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSSN202', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN202', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSSN500', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN500', optional: true, list: false, choiceGroup: 12 },
-    { name: 'ICMSSN900', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN900', optional: true, list: false, choiceGroup: 12 },
+    { name: 'ICMS00', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS00', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS02', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS02', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS10', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS10', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS15', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS15', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS20', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS20', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS30', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS30', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS40', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS40', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS51', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS51', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS53', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS53', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS60', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS60', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS61', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS61', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS70', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS70', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMS90', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMS90', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSPart', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSPart', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSST', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSST', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSSN101', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN101', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSSN102', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN102', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSSN201', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN201', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSSN202', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN202', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSSN500', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN500', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSSN900', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSSN900', optional: true, list: false, choiceGroup: 13 },
+    { name: 'ICMSPrevistoPagtoAntecip', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip', optional: true, list: false, choiceGroup: 13 },
   ],
   TIpi_IPITrib: [
     { name: 'CST', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 14 },
-    { name: 'pIPI', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 14 },
-    { name: 'qUnid', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 14 },
-    { name: 'vUnid', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 14 },
+    { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 15 },
+    { name: 'pIPI', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 15 },
+    { name: 'qUnid', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 15 },
+    { name: 'vUnid', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 15 },
     { name: 'vIPI', kind: 'element', type: '#string', optional: false, list: false },
   ],
   TIpi_IPINT: [
@@ -2605,8 +2717,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'cSelo', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'qSelo', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'cEnq', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'IPITrib', kind: 'element', type: 'TIpi_IPITrib', optional: true, list: false, choiceGroup: 13 },
-    { name: 'IPINT', kind: 'element', type: 'TIpi_IPINT', optional: true, list: false, choiceGroup: 13 },
+    { name: 'IPITrib', kind: 'element', type: 'TIpi_IPITrib', optional: true, list: false, choiceGroup: 14 },
+    { name: 'IPINT', kind: 'element', type: 'TIpi_IPINT', optional: true, list: false, choiceGroup: 14 },
   ],
   TNFe_infNFe_det_imposto_II: [
     { name: 'vBC', kind: 'element', type: '#string', optional: false, list: false },
@@ -2649,23 +2761,23 @@ export const META: Record<string, readonly FieldDef[]> = {
   ],
   TNFe_infNFe_det_imposto_PIS_PISOutr: [
     { name: 'CST', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 16 },
-    { name: 'pPIS', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 16 },
-    { name: 'qBCProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 16 },
-    { name: 'vAliqProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 16 },
-    { name: 'vPIS', kind: 'element', type: '#string', optional: false, list: false },
-  ],
-  TNFe_infNFe_det_imposto_PIS: [
-    { name: 'PISAliq', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISAliq', optional: true, list: false, choiceGroup: 15 },
-    { name: 'PISQtde', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISQtde', optional: true, list: false, choiceGroup: 15 },
-    { name: 'PISNT', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISNT', optional: true, list: false, choiceGroup: 15 },
-    { name: 'PISOutr', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISOutr', optional: true, list: false, choiceGroup: 15 },
-  ],
-  TNFe_infNFe_det_imposto_PISST: [
     { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 17 },
     { name: 'pPIS', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 17 },
     { name: 'qBCProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 17 },
     { name: 'vAliqProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 17 },
+    { name: 'vPIS', kind: 'element', type: '#string', optional: false, list: false },
+  ],
+  TNFe_infNFe_det_imposto_PIS: [
+    { name: 'PISAliq', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISAliq', optional: true, list: false, choiceGroup: 16 },
+    { name: 'PISQtde', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISQtde', optional: true, list: false, choiceGroup: 16 },
+    { name: 'PISNT', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISNT', optional: true, list: false, choiceGroup: 16 },
+    { name: 'PISOutr', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS_PISOutr', optional: true, list: false, choiceGroup: 16 },
+  ],
+  TNFe_infNFe_det_imposto_PISST: [
+    { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 18 },
+    { name: 'pPIS', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 18 },
+    { name: 'qBCProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 18 },
+    { name: 'vAliqProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 18 },
     { name: 'vPIS', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'indSomaPISST', kind: 'element', type: '#string', optional: true, list: false },
   ],
@@ -2686,23 +2798,23 @@ export const META: Record<string, readonly FieldDef[]> = {
   ],
   TNFe_infNFe_det_imposto_COFINS_COFINSOutr: [
     { name: 'CST', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 19 },
-    { name: 'pCOFINS', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 19 },
-    { name: 'qBCProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 19 },
-    { name: 'vAliqProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 19 },
-    { name: 'vCOFINS', kind: 'element', type: '#string', optional: false, list: false },
-  ],
-  TNFe_infNFe_det_imposto_COFINS: [
-    { name: 'COFINSAliq', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSAliq', optional: true, list: false, choiceGroup: 18 },
-    { name: 'COFINSQtde', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSQtde', optional: true, list: false, choiceGroup: 18 },
-    { name: 'COFINSNT', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSNT', optional: true, list: false, choiceGroup: 18 },
-    { name: 'COFINSOutr', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSOutr', optional: true, list: false, choiceGroup: 18 },
-  ],
-  TNFe_infNFe_det_imposto_COFINSST: [
     { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 20 },
     { name: 'pCOFINS', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 20 },
     { name: 'qBCProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 20 },
     { name: 'vAliqProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 20 },
+    { name: 'vCOFINS', kind: 'element', type: '#string', optional: false, list: false },
+  ],
+  TNFe_infNFe_det_imposto_COFINS: [
+    { name: 'COFINSAliq', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSAliq', optional: true, list: false, choiceGroup: 19 },
+    { name: 'COFINSQtde', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSQtde', optional: true, list: false, choiceGroup: 19 },
+    { name: 'COFINSNT', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSNT', optional: true, list: false, choiceGroup: 19 },
+    { name: 'COFINSOutr', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS_COFINSOutr', optional: true, list: false, choiceGroup: 19 },
+  ],
+  TNFe_infNFe_det_imposto_COFINSST: [
+    { name: 'vBC', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 21 },
+    { name: 'pCOFINS', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 21 },
+    { name: 'qBCProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 21 },
+    { name: 'vAliqProd', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 21 },
     { name: 'vCOFINS', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'indSomaCOFINSST', kind: 'element', type: '#string', optional: true, list: false },
   ],
@@ -2726,6 +2838,10 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'uTrib', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'qTrib', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'vIS', kind: 'element', type: '#string', optional: true, list: false },
+  ],
+  TCIBS_NFe_gRedBC: [
+    { name: 'vRedBCIBS', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'vRedBCCBS', kind: 'element', type: '#string', optional: true, list: false },
   ],
   TDif: [
     { name: 'pDif', kind: 'element', type: '#string', optional: false, list: false },
@@ -2761,6 +2877,7 @@ export const META: Record<string, readonly FieldDef[]> = {
   ],
   TCIBS_NFe_gCBS: [
     { name: 'pCBS', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'indTransicao408', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'gDif', kind: 'element', type: 'TDif', optional: true, list: false },
     { name: 'gDevTrib', kind: 'element', type: 'TDevTrib', optional: true, list: false },
     { name: 'gRed', kind: 'element', type: 'TRed', optional: true, list: false },
@@ -2787,6 +2904,7 @@ export const META: Record<string, readonly FieldDef[]> = {
   ],
   TCIBS_NFe: [
     { name: 'vBC', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'gRedBC', kind: 'element', type: 'TCIBS_NFe_gRedBC', optional: true, list: false },
     { name: 'gIBSUF', kind: 'element', type: 'TCIBS_NFe_gIBSUF', optional: false, list: false },
     { name: 'gIBSMun', kind: 'element', type: 'TCIBS_NFe_gIBSMun', optional: false, list: false },
     { name: 'vIBS', kind: 'element', type: '#string', optional: false, list: false },
@@ -2890,14 +3008,15 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'gpBioDiferenca', kind: 'element', type: 'TMonofasia_gCBSMonoAdValorem_gpBioDiferenca', optional: true, list: false },
   ],
   TMonofasia: [
-    { name: 'gIBSMonoAdRem', kind: 'element', type: 'TMonofasia_gIBSMonoAdRem', optional: true, list: false, choiceGroup: 22 },
-    { name: 'gIBSMonoAdValorem', kind: 'element', type: 'TMonofasia_gIBSMonoAdValorem', optional: true, list: false, choiceGroup: 22 },
-    { name: 'gCBSMonoAdRem', kind: 'element', type: 'TMonofasia_gCBSMonoAdRem', optional: true, list: false, choiceGroup: 23 },
-    { name: 'gCBSMonoAdValorem', kind: 'element', type: 'TMonofasia_gCBSMonoAdValorem', optional: true, list: false, choiceGroup: 23 },
+    { name: 'gIBSMonoAdRem', kind: 'element', type: 'TMonofasia_gIBSMonoAdRem', optional: true, list: false, choiceGroup: 23 },
+    { name: 'gIBSMonoAdValorem', kind: 'element', type: 'TMonofasia_gIBSMonoAdValorem', optional: true, list: false, choiceGroup: 23 },
+    { name: 'gCBSMonoAdRem', kind: 'element', type: 'TMonofasia_gCBSMonoAdRem', optional: true, list: false, choiceGroup: 24 },
+    { name: 'gCBSMonoAdValorem', kind: 'element', type: 'TMonofasia_gCBSMonoAdValorem', optional: true, list: false, choiceGroup: 24 },
     { name: 'vTotIBSMonoItem', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vTotCBSMonoItem', kind: 'element', type: '#string', optional: false, list: false },
   ],
   TTransfCred: [
+    { name: 'competApur', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vIBS', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vCBS', kind: 'element', type: '#string', optional: false, list: false },
   ],
@@ -2906,18 +3025,32 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'vIBS', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vCBS', kind: 'element', type: '#string', optional: false, list: false },
   ],
-  TEstornoCred: [
+  TTribSN_gIBSSN: [
+    { name: 'pIBSSN', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'vIBSSN', kind: 'element', type: '#string', optional: false, list: false },
+  ],
+  TTribSN_gCBSSN: [
+    { name: 'pCBSSN', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'vCBSSN', kind: 'element', type: '#string', optional: false, list: false },
+  ],
+  TTribSN: [
+    { name: 'gIBSSN', kind: 'element', type: 'TTribSN_gIBSSN', optional: true, list: false },
+    { name: 'gCBSSN', kind: 'element', type: 'TTribSN_gCBSSN', optional: false, list: false },
+  ],
+  TEstornoCred_NFe: [
     { name: 'vIBSEstCred', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vCBSEstCred', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'dPerda', kind: 'element', type: '#string', optional: true, list: false },
   ],
   TCredPres: [
     { name: 'pCredPres', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'vCredPres', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 25 },
-    { name: 'vCredPresCondSus', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 25 },
+    { name: 'vCredPres', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 26 },
+    { name: 'vCredPresCondSus', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 26 },
   ],
   TCredPresOper: [
     { name: 'vBCCredPres', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'cCredPres', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'xDecPag', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'gIBSCredPres', kind: 'element', type: 'TCredPres', optional: true, list: false },
     { name: 'gCBSCredPres', kind: 'element', type: 'TCredPres', optional: true, list: false },
   ],
@@ -2930,20 +3063,21 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'CST', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'cClassTrib', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'indDoacao', kind: 'element', type: '#string', optional: true, list: false },
-    { name: 'gIBSCBS', kind: 'element', type: 'TCIBS_NFe', optional: true, list: false, choiceGroup: 21 },
-    { name: 'gIBSCBSMono', kind: 'element', type: 'TMonofasia', optional: true, list: false, choiceGroup: 21 },
-    { name: 'gTransfCred', kind: 'element', type: 'TTransfCred', optional: true, list: false, choiceGroup: 21 },
-    { name: 'gAjusteCompet', kind: 'element', type: 'TAjusteCompet', optional: true, list: false, choiceGroup: 21 },
-    { name: 'gEstornoCred', kind: 'element', type: 'TEstornoCred', optional: true, list: false },
-    { name: 'gCredPresOper', kind: 'element', type: 'TCredPresOper', optional: true, list: false, choiceGroup: 24 },
-    { name: 'gCredPresIBSZFM', kind: 'element', type: 'TCredPresIBSZFM', optional: true, list: false, choiceGroup: 24 },
+    { name: 'gIBSCBS', kind: 'element', type: 'TCIBS_NFe', optional: true, list: false, choiceGroup: 22 },
+    { name: 'gIBSCBSMono', kind: 'element', type: 'TMonofasia', optional: true, list: false, choiceGroup: 22 },
+    { name: 'gTransfCred', kind: 'element', type: 'TTransfCred', optional: true, list: false, choiceGroup: 22 },
+    { name: 'gAjusteCompet', kind: 'element', type: 'TAjusteCompet', optional: true, list: false, choiceGroup: 22 },
+    { name: 'gTribSN', kind: 'element', type: 'TTribSN', optional: true, list: false },
+    { name: 'gEstornoCred', kind: 'element', type: 'TEstornoCred_NFe', optional: true, list: false },
+    { name: 'gCredPresOper', kind: 'element', type: 'TCredPresOper', optional: true, list: false, choiceGroup: 25 },
+    { name: 'gCredPresIBSZFM', kind: 'element', type: 'TCredPresIBSZFM', optional: true, list: false, choiceGroup: 25 },
   ],
   TNFe_infNFe_det_imposto: [
     { name: 'vTotTrib', kind: 'element', type: '#string', optional: true, list: false },
-    { name: 'ICMS', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS', optional: true, list: false, choiceGroup: 11 },
-    { name: 'IPI', kind: 'element', type: 'TIpi', optional: true, list: false, choiceGroup: 11 },
-    { name: 'II', kind: 'element', type: 'TNFe_infNFe_det_imposto_II', optional: true, list: false, choiceGroup: 11 },
-    { name: 'ISSQN', kind: 'element', type: 'TNFe_infNFe_det_imposto_ISSQN', optional: true, list: false, choiceGroup: 11 },
+    { name: 'ICMS', kind: 'element', type: 'TNFe_infNFe_det_imposto_ICMS', optional: true, list: false, choiceGroup: 12 },
+    { name: 'IPI', kind: 'element', type: 'TIpi', optional: true, list: false, choiceGroup: 12 },
+    { name: 'II', kind: 'element', type: 'TNFe_infNFe_det_imposto_II', optional: true, list: false, choiceGroup: 12 },
+    { name: 'ISSQN', kind: 'element', type: 'TNFe_infNFe_det_imposto_ISSQN', optional: true, list: false, choiceGroup: 12 },
     { name: 'PIS', kind: 'element', type: 'TNFe_infNFe_det_imposto_PIS', optional: true, list: false },
     { name: 'PISST', kind: 'element', type: 'TNFe_infNFe_det_imposto_PISST', optional: true, list: false },
     { name: 'COFINS', kind: 'element', type: 'TNFe_infNFe_det_imposto_COFINS', optional: true, list: false },
@@ -2974,6 +3108,13 @@ export const META: Record<string, readonly FieldDef[]> = {
   TNFe_infNFe_det_DFeReferenciado: [
     { name: 'chaveAcesso', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'nItem', kind: 'element', type: '#string', optional: true, list: false },
+    { name: 'indRefPerda', kind: 'element', type: '#string', optional: true, list: false },
+  ],
+  TNFe_infNFe_det_gPagAntecipado_gRefNFe: [
+    { name: 'refNFe', kind: 'element', type: '#string', optional: false, list: false },
+  ],
+  TNFe_infNFe_det_gPagAntecipado: [
+    { name: 'gRefNFe', kind: 'element', type: 'TNFe_infNFe_det_gPagAntecipado_gRefNFe', optional: false, list: true },
   ],
   TNFe_infNFe_det: [
     { name: 'prod', kind: 'element', type: 'TNFe_infNFe_det_prod', optional: false, list: false },
@@ -2982,7 +3123,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'infAdProd', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'obsItem', kind: 'element', type: 'TNFe_infNFe_det_obsItem', optional: true, list: false },
     { name: 'vItem', kind: 'element', type: '#string', optional: true, list: false },
-    { name: 'DFeReferenciado', kind: 'element', type: 'TNFe_infNFe_det_DFeReferenciado', optional: true, list: false },
+    { name: 'DFeReferenciado', kind: 'element', type: 'TNFe_infNFe_det_DFeReferenciado', optional: true, list: true },
+    { name: 'gPagAntecipado', kind: 'element', type: 'TNFe_infNFe_det_gPagAntecipado', optional: true, list: false },
     { name: 'nItem', kind: 'attribute', type: '#string', optional: false, list: false },
   ],
   TNFe_infNFe_total_ICMSTot: [
@@ -3078,14 +3220,20 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'vIBSEstCred', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'vCBSEstCred', kind: 'element', type: '#string', optional: false, list: false },
   ],
+  TIBSCBSMonoTot_gTribSN: [
+    { name: 'vIBSSN', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'vCBSSN', kind: 'element', type: '#string', optional: false, list: false },
+  ],
   TIBSCBSMonoTot: [
     { name: 'vBCIBSCBS', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'gIBS', kind: 'element', type: 'TIBSCBSMonoTot_gIBS', optional: true, list: false },
     { name: 'gCBS', kind: 'element', type: 'TIBSCBSMonoTot_gCBS', optional: true, list: false },
     { name: 'gMono', kind: 'element', type: 'TIBSCBSMonoTot_gMono', optional: true, list: false },
     { name: 'gEstornoCred', kind: 'element', type: 'TIBSCBSMonoTot_gEstornoCred', optional: true, list: false },
+    { name: 'gTribSN', kind: 'element', type: 'TIBSCBSMonoTot_gTribSN', optional: true, list: false },
   ],
   TNFe_infNFe_total: [
+    { name: 'vProdLiqTot', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'ICMSTot', kind: 'element', type: 'TNFe_infNFe_total_ICMSTot', optional: false, list: false },
     { name: 'ISSQNtot', kind: 'element', type: 'TNFe_infNFe_total_ISSQNtot', optional: true, list: false },
     { name: 'retTrib', kind: 'element', type: 'TNFe_infNFe_total_retTrib', optional: true, list: false },
@@ -3094,8 +3242,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'vNFTot', kind: 'element', type: '#string', optional: true, list: false },
   ],
   TNFe_infNFe_transp_transporta: [
-    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 26 },
-    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 26 },
+    { name: 'CNPJ', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 27 },
+    { name: 'CPF', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 27 },
     { name: 'xNome', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'IE', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'xEnder', kind: 'element', type: '#string', optional: true, list: false },
@@ -3131,10 +3279,10 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'modFrete', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'transporta', kind: 'element', type: 'TNFe_infNFe_transp_transporta', optional: true, list: false },
     { name: 'retTransp', kind: 'element', type: 'TNFe_infNFe_transp_retTransp', optional: true, list: false },
-    { name: 'veicTransp', kind: 'element', type: 'TVeiculo', optional: true, list: false, choiceGroup: 27 },
-    { name: 'reboque', kind: 'element', type: 'TVeiculo', optional: true, list: true, choiceGroup: 27 },
-    { name: 'vagao', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 27 },
-    { name: 'balsa', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 27 },
+    { name: 'veicTransp', kind: 'element', type: 'TVeiculo', optional: true, list: false, choiceGroup: 28 },
+    { name: 'reboque', kind: 'element', type: 'TVeiculo', optional: true, list: true, choiceGroup: 28 },
+    { name: 'vagao', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 28 },
+    { name: 'balsa', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 28 },
     { name: 'vol', kind: 'element', type: 'TNFe_infNFe_transp_vol', optional: true, list: true },
   ],
   TNFe_infNFe_cobr_fat: [
@@ -3177,6 +3325,16 @@ export const META: Record<string, readonly FieldDef[]> = {
   TNFe_infNFe_infIntermed: [
     { name: 'CNPJ', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'idCadIntTran', kind: 'element', type: '#string', optional: false, list: false },
+  ],
+  TPgtoVinc_gPgto: [
+    { name: 'tpMeioPgto', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'CNPJReceb', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'CNPJBasePSP', kind: 'element', type: '#string', optional: false, list: false },
+    { name: 'nPag', kind: 'attribute', type: '#string', optional: false, list: false },
+    { name: 'idTransacao', kind: 'attribute', type: '#string', optional: false, list: false },
+  ],
+  TPgtoVinc: [
+    { name: 'gPgto', kind: 'element', type: 'TPgtoVinc_gPgto', optional: false, list: true },
   ],
   TNFe_infNFe_infAdic_obsCont: [
     { name: 'xTexto', kind: 'element', type: '#string', optional: false, list: false },
@@ -3250,8 +3408,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'nGuia', kind: 'element', type: '#string', optional: false, list: false },
   ],
   TNFe_infNFe_agropecuario: [
-    { name: 'defensivo', kind: 'element', type: 'TNFe_infNFe_agropecuario_defensivo', optional: true, list: true, choiceGroup: 28 },
-    { name: 'guiaTransito', kind: 'element', type: 'TNFe_infNFe_agropecuario_guiaTransito', optional: true, list: false, choiceGroup: 28 },
+    { name: 'defensivo', kind: 'element', type: 'TNFe_infNFe_agropecuario_defensivo', optional: true, list: true, choiceGroup: 29 },
+    { name: 'guiaTransito', kind: 'element', type: 'TNFe_infNFe_agropecuario_guiaTransito', optional: true, list: false, choiceGroup: 29 },
   ],
   TNFe_infNFe_infPAA_PAASignature: [
     { name: 'SignatureValue', kind: 'element', type: '#string', optional: false, list: false },
@@ -3275,6 +3433,7 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'cobr', kind: 'element', type: 'TNFe_infNFe_cobr', optional: true, list: false },
     { name: 'pag', kind: 'element', type: 'TNFe_infNFe_pag', optional: false, list: false },
     { name: 'infIntermed', kind: 'element', type: 'TNFe_infNFe_infIntermed', optional: true, list: false },
+    { name: 'gPgtoVinc', kind: 'element', type: 'TPgtoVinc', optional: true, list: false },
     { name: 'infAdic', kind: 'element', type: 'TNFe_infNFe_infAdic', optional: true, list: false },
     { name: 'exporta', kind: 'element', type: 'TNFe_infNFe_exporta', optional: true, list: false },
     { name: 'compra', kind: 'element', type: 'TNFe_infNFe_compra', optional: true, list: false },
@@ -3330,8 +3489,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'xEvento', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'nSeqEvento', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'cOrgaoAutor', kind: 'element', type: '#string', optional: true, list: false },
-    { name: 'CNPJDest', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 29 },
-    { name: 'CPFDest', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 29 },
+    { name: 'CNPJDest', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 30 },
+    { name: 'CPFDest', kind: 'element', type: '#string', optional: true, list: false, choiceGroup: 30 },
     { name: 'emailDest', kind: 'element', type: '#string', optional: true, list: false },
     { name: 'dhRegEvento', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'nProt', kind: 'element', type: '#string', optional: true, list: false },
@@ -3471,8 +3630,8 @@ export const META: Record<string, readonly FieldDef[]> = {
     { name: 'xMotivo', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'cUF', kind: 'element', type: '#string', optional: false, list: false },
     { name: 'dhRecbto', kind: 'element', type: '#string', optional: false, list: false },
-    { name: 'infRec', kind: 'element', type: 'TRetEnviNFe_infRec', optional: true, list: false, choiceGroup: 30 },
-    { name: 'protNFe', kind: 'element', type: 'TProtNFe', optional: true, list: false, choiceGroup: 30 },
+    { name: 'infRec', kind: 'element', type: 'TRetEnviNFe_infRec', optional: true, list: false, choiceGroup: 31 },
+    { name: 'protNFe', kind: 'element', type: 'TProtNFe', optional: true, list: false, choiceGroup: 31 },
     { name: 'versao', kind: 'attribute', type: '#string', optional: false, list: false },
   ],
 };
