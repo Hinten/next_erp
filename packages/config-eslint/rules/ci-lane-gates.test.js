@@ -89,9 +89,8 @@ const LANES = {
   '.github/workflows/e2e-vendas.yml': {
     gate: 'E2E gate (vendas)',
     scope: 'E2E scope (vendas)',
-    // This lane also builds and serves apps/integrations on :3001 for the
-    // configuracoes suite, so a change there can break it.
-    roots: ['@delfrance/web', '@delfrance/integrations-app'],
+    // apps/web alone: the functions it calls are staging's deployed ones.
+    roots: ['@delfrance/web'],
     // ⚠️ The two jobs are a PARTITION of one suite (`--shard=i/2`), not two
     // independent suites — same relationship as ci.yml's `CI test web 1of2|2of2`.
     // Certifying either alone would report a lane where half the specs ran
@@ -911,11 +910,10 @@ describe('CI lanes always report', () => {
         'gate then reports as green, because from its point of view the scope job',
         'answered honestly.',
         '',
-        'Three roots are non-obvious and must not be dropped:',
-        '  - vendas needs @delfrance/integrations-app (it serves apps/integrations',
-        '    on :3001 for the configuracoes suite)',
+        'Two roots are non-obvious and must not be dropped:',
         '  - e2e-emulator needs @delfrance/functions (firebase.e2e.json serves that',
-        '    codebase from source; no other lane exercises those triggers)',
+        '    codebase from source; no other lane exercises those triggers, nor the',
+        '    access callables the configuracoes suite drives)',
         '  - ci-storage needs both @delfrance/storage and @delfrance/functions',
         '',
         'Exactly one occurrence is required: a second, silently-ignored `--roots`',
@@ -1299,8 +1297,8 @@ describe('CI lanes always report', () => {
       //      computes `--shard=i/N` over whatever the projects resolve to, so two
       //      shards given different `projects:` partition different corpora —
       //      specs fall out of both halves, or run in both. Tempting to get wrong:
-      //      only shard 1 actually needs the `configuracoes` project, and dropping
-      //      it from shard 2 to skip a build would silently reshape the partition.
+      //      trimming a project from one shard to skip a build only it needs
+      //      silently reshapes the partition.
       const selections = [...new Set(specs.map((x) => x.projects))];
       expect(
         selections,

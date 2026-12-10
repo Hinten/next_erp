@@ -45,6 +45,7 @@ export {
 // notification collection. Exported so a NEW channel's schema can spread the same
 // block the pipeline in `@delfrance/data/admin/notifications` writes/reads blind.
 export * from './accessOperation';
+export * from './accessApi';
 export * from './shared/accessRead';
 
 export * from './whatsappContato';
@@ -326,6 +327,7 @@ export {
 } from './configIa';
 
 export {
+  PRODUTO_ASSISTENTE_CALLABLE,
   PRODUTO_ASSISTENTE_MAX_FOTOS,
   PRODUTO_ASSISTENTE_MAX_FOTO_BYTES,
   produtoAssistenteRequestSchema,
@@ -336,6 +338,7 @@ export {
   type ProdutoAssistenteRequest,
   type ProdutoAssistenteResponse,
   type ProdutoAssistenteAcao,
+  type ProdutoAssistenteCallable,
   type ProdutoAssistenteSugestao,
   type ProdutoAssistentePesquisaRequest,
   type ProdutoAssistentePesquisaResponse,

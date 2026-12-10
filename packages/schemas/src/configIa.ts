@@ -22,11 +22,12 @@ const PERM_INTEGRACAO_DELETE = 1n << 58n;
 /**
  * Which backend serves the model.
  *
- * `vertex` is what ships and what the IAM grant covers (ADC on the App Hosting
- * compute service account, no key anywhere). `googleai` exists because the same
- * `@google/genai` client speaks both and a future deployment might not have a
- * Vertex-enabled project — it is NOT wired today, and the suggestion route
- * ignores anything but `vertex`.
+ * `vertex` is what ships and what the IAM grant covers (ADC on the runtime
+ * service account — App Hosting's for the Mercado Livre agents, the `storage`
+ * Functions runtime's for the product assistant — no key anywhere). `googleai`
+ * exists because the same `@google/genai` client speaks both and a future
+ * deployment might not have a Vertex-enabled project — it is NOT wired today,
+ * and every caller ignores anything but `vertex`.
  */
 export const provedorIaSchema = z.enum(['vertex', 'googleai']);
 export type ProvedorIa = z.infer<typeof provedorIaSchema>;

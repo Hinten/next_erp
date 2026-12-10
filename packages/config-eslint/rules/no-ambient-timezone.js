@@ -78,7 +78,6 @@ const SERVER_PATHS = [
   '/apps/loja-integrada/',
   '/apps/amazon/',
   '/apps/whatsapp/',
-  '/apps/integrations/',
   '/packages/integrations/',
   '/packages/data/src/admin/',
   '/packages/data/src/server/',

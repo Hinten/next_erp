@@ -1,9 +1,11 @@
 /**
  * The access-administration API as callables (#2264) — the synchronous half of
  * the coordinator whose asynchronous half (trigger, worker, watchdog) is
- * `processAccessOperation.ts` beside it. Ported from the seven
- * `apps/integrations/app/api/admin/**` routes (`lib/accessRoutes.ts`); the
- * coordinator's design is `apps/integrations/ACCESS_OPERATIONS.md`.
+ * `processAccessOperation.ts` beside it. Ported from the seven `/api/admin/*`
+ * routes of the deleted `apps/integrations`; the coordinator's design is
+ * `ACCESS_OPERATIONS.md` beside this file. The request schemas and callable
+ * names are shared with the browser client through `@delfrance/schemas`
+ * (`accessApi.ts`), so a payload the client types is one this file parses.
  *
  * | Callable             | data                                        | was                                          |
  * | -------------------- | ------------------------------------------- | -------------------------------------------- |
@@ -25,27 +27,31 @@
  * `details` is always `{ status, code, operationId }`, so a client still tells
  * 401 from 403 from 409 and can follow a busy operation's id.
  *
- * CORS. `adminOrigins()` — the #821/T5 allow-list of `apps/integrations/proxy.ts`.
+ * CORS. `ADMIN_ORIGINS` (`../lib/adminOrigins.ts`) — the #821/T5 allow-list the
+ * deleted `apps/integrations` enforced in its `proxy.ts`, shared with the product
+ * assistant's callables, which sat behind the same matcher.
  *
  * Never log `request.data`: `criarUsuarioAcesso`'s carries the password.
  */
 import { createHash } from 'node:crypto';
 import { FirebaseAppError } from 'firebase-admin/app';
 import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
-import { logger } from 'firebase-functions';
 import {
   HttpsError,
   onCall,
   type CallableRequest,
   type FunctionsErrorCode,
 } from 'firebase-functions/v2/https';
-import { z, ZodError } from 'zod';
+import { ZodError } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
   ACCESS_ACTION as A,
-  accessIdSchema,
+  TIPO_COMANDO_ACESSO,
+  TIPO_LEITURA_ACESSO,
   cargoEditorReadSchema,
-  cargoSchema,
+  comandarAcessoRequestSchema,
+  criarUsuarioAcessoRequestSchema,
+  lerAcessoRequestSchema,
   usuarioEditorReadSchema,
   usuarioSchema,
 } from '@delfrance/schemas';
@@ -61,43 +67,7 @@ import {
   withAccessAuth,
 } from '@delfrance/data/admin/cargo-claims';
 import { getAdminApp, getDb } from '../lib/admin';
-
-/** `apps/web`'s dev origin: `pnpm dev`, and the emulator e2e lane's `next start --port 3000`. */
-const DEV_ORIGIN = 'http://localhost:3000';
-
-/** One origin exactly as a browser sends it: `scheme://host[:port]`, lowercase, nothing after. */
-const EXACT_ORIGIN = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
-
-/**
- * The browser origins allowed to call the access callables: the CSV in
- * `ALLOWED_ADMIN_ORIGINS`, plus `apps/web`'s dev origin ONLY under the
- * functions emulator. Unset in a deployed function ⇒ `[]` ⇒ no origin at all
- * (fail closed, as `proxy.ts` does in production).
- *
- * Only exact origins pass. `proxy.ts` matched entries literally, but `cors`
- * does not: a lone `*` becomes `Access-Control-Allow-Origin: *`. So `*`,
- * `null`, a path, a trailing slash or uppercase are dropped with a warning —
- * none could ever equal a browser's `Origin` anyway.
- *
- * Read once, at module load, into the `cors` option. That option is not part of
- * the deploy manifest — the installed firebase-functions resolves it per
- * request — so the analysis-time environment is irrelevant; the runtime one
- * arrives through `.env.deploy[.<project-id>]` (DEPLOY.md), and a change needs a
- * redeploy.
- */
-export function adminOrigins(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string[] {
-  const origins: string[] = [];
-  for (const entry of (env.ALLOWED_ADMIN_ORIGINS ?? '').split(',')) {
-    const origin = entry.trim();
-    if (!origin) continue;
-    if (EXACT_ORIGIN.test(origin)) origins.push(origin);
-    else logger.warn('ALLOWED_ADMIN_ORIGINS: entrada ignorada, não é uma origem exata', { origin });
-  }
-  if (env.FUNCTIONS_EMULATOR === 'true' && !origins.includes(DEV_ORIGIN)) origins.push(DEV_ORIGIN);
-  return origins;
-}
+import { ADMIN_ORIGINS } from '../lib/adminOrigins';
 
 /** `verifyIdToken` refusals that mean "this token", not "the Auth service". */
 const TOKEN_ERRORS: ReadonlySet<string> = new Set([
@@ -203,17 +173,12 @@ export async function accessCall<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-const lerAcessoSchema = z.object({
-  tipo: z.enum(['cargo', 'usuario', 'operacao']),
-  id: accessIdSchema,
-});
-
 export function lerAcessoHandler(request: CallableRequest<unknown>) {
   return accessCall(async () => {
     const caller = await accessCaller(request);
-    const { tipo, id } = lerAcessoSchema.parse(request.data);
+    const { tipo, id } = lerAcessoRequestSchema.parse(request.data);
     const db = getDb();
-    if (tipo === 'operacao') {
+    if (tipo === TIPO_LEITURA_ACESSO.operacao) {
       const op = await getAccessOperation(db, id);
       // A self-demoted actor can still observe an already accepted operation.
       if (op.actorId !== caller.uid && (caller.bits & PERM.configuracoes.read) === 0n)
@@ -226,7 +191,7 @@ export function lerAcessoHandler(request: CallableRequest<unknown>) {
     }
     if ((caller.bits & PERM.configuracoes.read) === 0n)
       throw new AccessError(403, 'READ_PERMISSION', 'Sem permissão para consultar configurações.');
-    const cargo = tipo === 'cargo';
+    const cargo = tipo === TIPO_LEITURA_ACESSO.cargo;
     const snap = await (cargo ? cargoCollection : usuarioCollection).docRef(db, {}, id).get();
     if (!snap.exists) throw new AccessError(404, 'NOT_FOUND', 'Registro não encontrado.');
     return {
@@ -238,34 +203,13 @@ export function lerAcessoHandler(request: CallableRequest<unknown>) {
   });
 }
 
-const comandarAcessoSchema = z.discriminatedUnion('tipo', [
-  z.object({
-    tipo: z.literal('editar'),
-    action: z.enum([A.createCargo, A.updateCargo, A.deleteCargo, A.updateUser]),
-    targetId: accessIdSchema.nullable(),
-    operationId: accessIdSchema,
-    expectedVersion: z.string().nullable(),
-    cargo: cargoSchema.nullable().default(null),
-    usuario: usuarioSchema.nullable().default(null),
-  }),
-  z.object({
-    tipo: z.literal('recalcularClaims'),
-    uid: accessIdSchema,
-    operationId: accessIdSchema,
-  }),
-  z.object({
-    tipo: z.literal('retomar'),
-    operationId: accessIdSchema,
-  }),
-]);
-
 export function comandarAcessoHandler(request: CallableRequest<unknown>) {
   return accessCall(async () => {
     const caller = await accessCaller(request);
-    const data = comandarAcessoSchema.parse(request.data);
+    const data = comandarAcessoRequestSchema.parse(request.data);
     const db = getDb();
     switch (data.tipo) {
-      case 'editar': {
+      case TIPO_COMANDO_ACESSO.editar: {
         // A creation targets its own operation id (the old `POST /cargos`); every
         // other edit names its target (the old URL segment).
         if ((data.action === A.createCargo) !== (data.targetId === null))
@@ -285,7 +229,7 @@ export function comandarAcessoHandler(request: CallableRequest<unknown>) {
         });
         return { operationId: op.id, targetId };
       }
-      case 'recalcularClaims': {
+      case TIPO_COMANDO_ACESSO.recalcularClaims: {
         await actorCeiling(db, caller.uid, caller.bits);
         const snap = await usuarioCollection.docRef(db, {}, data.uid).get();
         if (!snap.exists) throw new AccessError(404, 'NOT_FOUND', 'Usuário não encontrado.');
@@ -303,7 +247,7 @@ export function comandarAcessoHandler(request: CallableRequest<unknown>) {
         });
         return { uid: data.uid, operationId: op.id, targetId: data.uid };
       }
-      case 'retomar': {
+      case TIPO_COMANDO_ACESSO.retomar: {
         await retryAccessOperation(db, data.operationId, caller.uid, caller.bits);
         const op = await getAccessOperation(db, data.operationId);
         return { operationId: data.operationId, targetId: op.command.targetId };
@@ -312,23 +256,13 @@ export function comandarAcessoHandler(request: CallableRequest<unknown>) {
   });
 }
 
-// `accessRoutes.ts`'s `createSchema`, verbatim. ⚠️ The callable SDK sends an
-// `undefined` value as `null` (JSON dropped it), and `.default()` fills only
-// `undefined`: a client must omit undefined keys, here and in `editar`'s cargo/usuario.
-const criarUsuarioAcessoSchema = z.object({
-  operationId: accessIdSchema,
-  email: z.string().email().max(255),
-  nome: z.string().min(1).max(255),
-  senha: z.string().min(6).max(128),
-  cargos: z.array(accessIdSchema).default([]),
-  colaborador: z.boolean().default(false),
-  isSuperUser: z.boolean().default(false),
-});
-
+// ⚠️ The callable SDK sends an `undefined` value as `null` (JSON dropped it), and
+// `.default()` fills only `undefined`: a client must omit undefined keys, here and
+// in `editar`'s cargo/usuario (the note on `@delfrance/schemas`' `accessApi.ts`).
 export function criarUsuarioAcessoHandler(request: CallableRequest<unknown>) {
   return accessCall(async () => {
     const caller = await accessCaller(request);
-    const { operationId, senha, ...perfil } = criarUsuarioAcessoSchema.parse(request.data);
+    const { operationId, senha, ...perfil } = criarUsuarioAcessoRequestSchema.parse(request.data);
     // Deterministic per (actor, operation): a lost answer is reconciled by uid.
     const uid =
       'access-' +
@@ -367,14 +301,15 @@ export function criarUsuarioAcessoHandler(request: CallableRequest<unknown>) {
   });
 }
 
-// Computed once, so a dropped entry is warned about once per instance.
-const ADMIN_ORIGINS = adminOrigins();
+// The export names ARE the deployed names the browser calls through
+// `ACCESS_CALLABLE` (`@delfrance/schemas`): rename one, rename both.
 
 export const lerAcesso = onCall({ cors: ADMIN_ORIGINS }, lerAcessoHandler);
 export const comandarAcesso = onCall({ cors: ADMIN_ORIGINS }, comandarAcessoHandler);
 // The old route's `maxDuration`; provisioning stops starting at 80 s (`provisionAccessUser`).
-// Past the client SDK's 70 s default: call it with `{ timeout: 120_000 }`, or a slow
-// creation reaches the browser as `deadline-exceeded`, with no operation id.
+// Past the client SDK's 70 s default: call it with `{ timeout: 130_000 }` (a margin past
+// these 120 s), or a slow creation reaches the browser as `deadline-exceeded`, with no
+// operation id.
 export const criarUsuarioAcesso = onCall(
   { timeoutSeconds: 120, cors: ADMIN_ORIGINS },
   criarUsuarioAcessoHandler,

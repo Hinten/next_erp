@@ -2,24 +2,15 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Activity } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProdutoAssistentePesquisaResponse } from '@delfrance/schemas';
+import { AdminClientHttpError } from '@/lib/firebase/callable';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { AssistentePesquisa } from './AssistentePesquisa';
 
 const h = vi.hoisted(() => ({
-  call: vi.fn<
-    (
-      path: string,
-      schema: unknown,
-      init: RequestInit,
-      token: string,
-    ) => Promise<ProdutoAssistentePesquisaResponse>
-  >(),
+  pesquisar: vi.fn<(dados: { consulta: string }) => Promise<ProdutoAssistentePesquisaResponse>>(),
 }));
 
-vi.mock('@/lib/admin/users', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/admin/users')>()),
-  call: h.call,
-}));
+vi.mock('@/lib/produtos/assistente/client', () => ({ pesquisarProdutoPublico: h.pesquisar }));
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({ user: { getIdToken: () => Promise.resolve('id-token') } }),
 }));
@@ -37,22 +28,14 @@ function resposta(resposta: string): ProdutoAssistentePesquisaResponse {
 }
 
 describe('AssistentePesquisa', () => {
-  it('allows a new search after switching tabs and ignores the previous response', async () => {
-    let concluirAnterior: (result: ProdutoAssistentePesquisaResponse) => void = () => {};
-    let concluirAtual: (result: ProdutoAssistentePesquisaResponse) => void = () => {};
-    h.call
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            concluirAnterior = resolve;
-          }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            concluirAtual = resolve;
-          }),
-      );
+  it('⭐ keeps a search across a tab switch and shows its answer, never starting a second one', async () => {
+    let concluir: (result: ProdutoAssistentePesquisaResponse) => void = () => {};
+    h.pesquisar.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          concluir = resolve;
+        }),
+    );
 
     // MantineTestProvider skips the tabs' Activity, so drive its lifecycle directly.
     const painel = (mode: 'visible' | 'hidden') => (
@@ -69,22 +52,48 @@ describe('AssistentePesquisa', () => {
       target: { value: 'camiseta azul' },
     });
     fireEvent.click(pesquisar());
-    await waitFor(() => expect(h.call).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(h.pesquisar).toHaveBeenCalledTimes(1));
+    expect(h.pesquisar).toHaveBeenCalledWith({ consulta: 'camiseta azul' });
     expect(pesquisar().disabled).toBe(true);
 
+    // A callable cannot be cancelled: the server finishes the search and holds the
+    // operator's search slot meanwhile. Hiding the panel (Activity runs the effect
+    // cleanups) must therefore NOT free the button for a second search the server
+    // would refuse with AI_JA_EM_ANDAMENTO.
     rerender(painel('hidden'));
-    expect(h.call.mock.calls[0]?.[2].signal?.aborted).toBe(true);
     rerender(painel('visible'));
-    expect(pesquisar().disabled).toBe(false);
-    fireEvent.click(pesquisar());
-    await waitFor(() => expect(h.call).toHaveBeenCalledTimes(2));
-
-    await act(async () => concluirAnterior(resposta('Resultado cancelado')));
-    expect(screen.queryByText('Resultado cancelado')).toBeNull();
     expect(pesquisar().disabled).toBe(true);
+    fireEvent.click(pesquisar());
+    expect(h.pesquisar).toHaveBeenCalledTimes(1);
 
-    await act(async () => concluirAtual(resposta('Resultado atual')));
-    expect(screen.getByText('Resultado atual')).toBeTruthy();
+    // The answer that arrives while the panel is hidden is there when it returns.
+    rerender(painel('hidden'));
+    await act(async () => concluir(resposta('Resultado da pesquisa')));
+    rerender(painel('visible'));
+    expect(screen.getByText('Resultado da pesquisa')).toBeTruthy();
     expect(pesquisar().disabled).toBe(false);
+  });
+
+  it('shows the server’s refusal and frees the button for another search', async () => {
+    h.pesquisar
+      .mockRejectedValueOnce(
+        new AdminClientHttpError('A pesquisa não encontrou resultados.', 502, 'X'),
+      )
+      .mockResolvedValueOnce(resposta('Segunda pesquisa'));
+    render(<AssistentePesquisa produtoId={null} />, { wrapper: MantineTestProvider });
+    fireEvent.click(screen.getByRole('tab', { name: 'Pesquisa pública' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Consulta pública' }), {
+      target: { value: 'camiseta azul' },
+    });
+    const pesquisar = () =>
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Pesquisar na web' });
+    fireEvent.click(pesquisar());
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'A pesquisa não encontrou resultados.',
+    );
+    await waitFor(() => expect(pesquisar().disabled).toBe(false));
+    fireEvent.click(pesquisar());
+    expect(await screen.findByText('Segunda pesquisa')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

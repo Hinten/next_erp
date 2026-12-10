@@ -482,7 +482,12 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   Only `firebase-admin`, `firebase-functions`, `@google-cloud/firestore` (the
   balanço aggregate imports builders from `@google-cloud/firestore/pipelines`),
   and `sharp` are `external`; everything else (incl. `@delfrance/data`,
-  `@delfrance/schemas`) is inlined.
+  `@delfrance/schemas`, `@delfrance/ai` and its `@google/genai`) is inlined.
+  ⚠️ `build.mjs` prepends a `createRequire` banner because some inlined CommonJS
+  (`google-auth-library`) calls `require('child_process')`, which esbuild's ESM
+  output cannot serve: without it the bundle dies at LOAD with `Dynamic require of
+  "child_process" is not supported`, taking every function of the codebase with
+  it. `node -e "import(...)"` hides this; check with `node --input-type=module`.
 - The function **region is inlined at build time** (`build.mjs`, esbuild
   `define`), and REQUIRED — there is no default, so an unset value stops the
   build. It must equal the Storage bucket region, which the gen2
@@ -492,7 +497,7 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
 ## Access administration (`src/access/`)
 
 The cargo/usuario authorization coordinator (#559; design:
-`apps/integrations/ACCESS_OPERATIONS.md`). Every transaction lives in
+`apps/functions/src/access/ACCESS_OPERATIONS.md`). Every transaction lives in
 `@delfrance/data/admin/cargo-claims`; these files never name the transaction API
 (`firestore-transaction-inventory.test.js`).
 
@@ -505,10 +510,10 @@ The cargo/usuario authorization coordinator (#559; design:
   `recoverAccessOperations` (every 5 min) re-enqueues the operation that
   `accessControl/current` names when it is not `failed`, its lease has expired and
   it has made no progress for a minute. No enqueue under `FIRESTORE_EMULATOR_HOST`
-  (no Cloud Tasks emulator). One of `DEPLOY.md`'s three Cloud Tasks targets: same
-  `TASKS_INVOKER_SA` treatment.
-- **Sync half** (`accessApi.ts`, #2264): three `onCall`s replacing the
-  `apps/integrations` `/api/admin/*` routes. The un-wrapped `*Handler`s are exported
+  (the lanes drive the worker core themselves). One of `DEPLOY.md`'s three Cloud
+  Tasks targets: same `TASKS_INVOKER_SA` treatment.
+- **Sync half** (`accessApi.ts`, #2264): three `onCall`s, ported from the `/api/admin/*`
+  routes of the deleted `apps/integrations`. The un-wrapped `*Handler`s are exported
   for tests.
   - `lerAcesso` `{ tipo: 'cargo' | 'usuario' | 'operacao', id }` → `{ value, version }`
     (needs `configuracoes.read`), or the `AccessOperation` (its own actor, or
@@ -524,9 +529,9 @@ The cargo/usuario authorization coordinator (#559; design:
     `{ operationId, email, nome, senha, cargos, colaborador, isSuperUser }` →
     `{ uid, operationId, targetId }`, uid `access-<sha256(actor:operationId)>`.
     `senha` goes only to `auth.createUser`: never log `request.data`. The client SDK
-    gives up at 70 s by default, so call it with `{ timeout: 120_000 }`; otherwise a
-    slow creation surfaces as `deadline-exceeded`, with no `operationId`, while the
-    server keeps provisioning.
+    gives up at 70 s by default, so call it with `{ timeout: 130_000 }` (a margin past
+    the 120 s); otherwise a slow creation surfaces as `deadline-exceeded`, with no
+    `operationId`, while the server keeps provisioning.
   - ⚠️ **Transport.** The callable SDK sends an `undefined` value as `null` (the old
     `JSON.stringify` body dropped it), and a `.default()` fills only `undefined`. The
     client must therefore omit undefined keys, in the creation body and in `editar`'s
@@ -544,15 +549,64 @@ The cargo/usuario authorization coordinator (#559; design:
     refusals carry none: an invalid or EXPIRED token (`onCall` checks it before
     the handler, so only a revoked or disabled one reaches the detailed 401), a
     malformed request (`invalid-argument`), and anything unclassified (`internal`).
-    The client derives the status from the code and reads `code`/`operationId` as null.
-  - **CORS.** `cors: adminOrigins()` = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
+    Without `details`, the web client maps `internal` / `unavailable` /
+    `deadline-exceeded` to `AdminClientNetworkError` (the screen keeps its operation
+    id for a resend), and any other code to `AdminClientHttpError` with the status
+    derived from the code (else 500), `code` = the SDK's `functions/…` code and
+    `operationId` null. That mapping is shared with the assistant's client
+    (`apps/web/lib/firebase/callable.ts`), which also strips the ` [409]` the SDK
+    appends to a mapped error's message, so the operator reads the server's
+    sentence.
+  - **CORS.** `cors: ADMIN_ORIGINS` (`src/lib/adminOrigins.ts`, the one list the
+    assistant callables below also use) = the CSV `ALLOWED_ADMIN_ORIGINS`, exact
     origins only (an entry with `*`, a path, a trailing slash or uppercase is dropped
     with a warning, because `cors` reads a lone `*` as any origin), plus
-    `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`. Unset in a
+    `http://localhost:3000` only when `FUNCTIONS_EMULATOR === 'true'`, which just keeps
+    the list non-empty: the emulator's `enableCors` debug feature reflects ANY origin
+    for a non-empty list, so no emulator run tests the allow-list. Unset in a
     deployed function ⇒ every browser origin is refused (the installed
     firebase-functions turns `[]` into "no CORS headers"; `accessApi.test.ts` drives
     a preflight through it). Read at module load, so a change needs a redeploy; how it
     reaches the runtime: `DEPLOY.md`.
+
+## Product registration assistant (`src/produtos/assistente/`)
+
+Ported from the `/api/produtos/assistente` routes of the deleted `apps/integrations`
+(#2264). Three `onCall`s, named by `PRODUTO_ASSISTENTE_CALLABLE` in
+`@delfrance/schemas` (the export name IS the deployed name the browser calls);
+client: `apps/web/lib/produtos/assistente/client.ts`. Both paid callables read
+`configIa/<CONFIG_IA_PRODUTO_DOC_ID>` (`ativo`, `provedor: 'vertex'`), call Vertex AI with the
+runtime service account's Application Default Credentials, and write nothing.
+
+- `sugerirProdutoAssistente` — reviews the draft (photos included) and returns
+  proposals to stage; `memory: '512MiB'`, `concurrency: 4` (measured in the file).
+- `pesquisarProdutoAssistente` — sends ONLY the operator's query to Google Search
+  grounding and returns the answer with its Search Suggestions for display.
+- `modelosProdutoAssistente` — the settings page's model list and effective model.
+- **Auth** = the old routes' `verifyCaller`: `produto.read | produto.write` for the
+  two paid ones, `integracao.read` for `modelos`, from the verified token's
+  `permissions`; no `su` short-circuit, no revocation re-check (nothing is written).
+- **Errors** keep the routes' codes and Portuguese messages: `HttpsError` with
+  `details: { status, code }`, code by meaning (400/413 invalid-argument, 409
+  failed-precondition, `AI_JA_EM_ANDAMENTO` aborted, 502/503 unavailable, 504
+  deadline-exceeded). Unclassified errors propagate.
+- **Limits** (9 MiB / 2048 bytes) are measured on `rawRequest.rawBody` before any
+  work. The callable body parser accepts far more (deployed: 1024mb; emulator:
+  32mb), so the check here is the limit; above 32 MiB Cloud Run itself refuses.
+- **Time**: the provider call aborts at 45 s or when the client disconnects
+  (`CallableResponse.signal`); `timeoutSeconds: 60`; the web waits 70 s. A browser
+  callable cannot be cancelled, so a screen that gives up ignores the late answer
+  while the server finishes it (and holds that operator's single-flight slot).
+- **Single flight** is per operator AND per callable
+  (`produto-assistente:<callable>:<uid>`), per instance. ⚠️ The routes shared one
+  key across review and search inside one Next process; deployed, each callable is
+  its own Cloud Run service, so a shared key could only hold in a test — a search
+  no longer waits for that operator's review.
+- **Never log `request.data`**: it carries the operator's prompt, draft and photos.
+- **Deploy**: the Vertex AI API enabled and `roles/aiplatform.user` on the
+  Functions runtime service account; optionally `PRODUTO_ASSISTENTE_AI_MODEL`, a
+  FALLBACK used only while `configIa` names no `modelo` (a model chosen on the
+  settings page wins) — `DEPLOY.md`.
 
 ## Testing
 
@@ -651,7 +705,7 @@ deploy config or `prepare-deploy.mjs`.
    `'default'`, overridable via `FIREBASE_DATABASE_ID` — never call `getFirestore()` without the
    id, or it targets the non-existent `(default)` database and every operation fails with
    `5 NOT_FOUND`. The emulator suite must read the same id (see the storage test's `getDb`). The
-   convention is repo-wide (apps/web, apps/integrations, apps/nfe, tools/test-fixtures,
+   convention is repo-wide (apps/web, apps/nfe, tools/test-fixtures,
    `.env.example`).
 
 ## Build notes

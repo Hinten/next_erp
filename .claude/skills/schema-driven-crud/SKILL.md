@@ -351,8 +351,8 @@ test user (`e2e-user-<runId>@example.com`, Admin SDK, deleted by
 - `pnpm --filter @delfrance/web build` — no Suspense/SSR error.
 - `pnpm --filter @delfrance/web exec playwright test --list --project=crud-cadastros`
   (or `--project=crud-vendas`) — lists the new spec's tests alongside its suite.
-- e2e against staging: needs `FIREBASE_PROJECT_ID` + `FIREBASE_SERVICE_ACCOUNT`
-  (and `E2E_SU_*` for the configuracoes suite). The test user is ephemeral —
+- e2e against staging: needs `FIREBASE_PROJECT_ID` + `FIREBASE_SERVICE_ACCOUNT`.
+  The test user is ephemeral —
   `globalSetup` mints it via the Admin SDK; there are no `E2E_USER_*` secrets.
   Without the Firebase Admin secrets `globalSetup` writes an empty storage
   state and the auth-requiring specs fail fast at `/login`.

@@ -129,9 +129,9 @@ export const STATUS_PAGAMENTO_LABELS: Record<StatusPagamento, string> = {
 
 /**
  * Map a payment status to the corresponding pedido state. Mirrors
- * Flutter's `STATUS_PAGAMENTO.toEstadoPedido()`. Used by webhook
- * handlers in apps/integrations and by the manual status-change UI to
- * propose a pedido state transition alongside the payment status.
+ * Flutter's `STATUS_PAGAMENTO.toEstadoPedido()`. Used by the channel
+ * backends' payment imports (e.g. apps/mercado-livre `orderPaymentImport.ts`)
+ * to propose a pedido state transition alongside the payment status.
  */
 export function statusToEstadoPedido(status: StatusPagamento): EstadoPedido {
   switch (status) {

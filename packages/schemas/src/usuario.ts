@@ -19,7 +19,7 @@ export const usuarioSchema = z.object({
   // Nullable: sem-auth external-channel contacts (see `externalId` below) are
   // never real Firebase Auth accounts, so they carry no email at all — only
   // a `usuarios` doc identified by `externalId`. Every collaborator/admin
-  // account created through `/api/admin/users` still requires a real email
+  // account created through `criarUsuarioAcesso` still requires a real email
   // at the Firebase Auth layer; this field just stops rejecting the docs
   // that legitimately have none.
   email: z.string().email().max(255).nullable().default(null),

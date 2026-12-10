@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthErrorCode, FirebaseAuthError } from 'firebase-admin/auth';
 import { AppErrorCode, FirebaseAppError } from 'firebase-admin/app';
@@ -8,12 +8,14 @@ import { z } from 'zod';
 import { PERM } from '@delfrance/auth';
 import {
   ACCESS_ACTION as A,
+  ACCESS_CALLABLE,
   ACCESS_PHASE as P,
   accessAcceptedSchema,
   accessOperationSchema,
-  cargoEditorReadSchema,
+  accessUidResultSchema,
+  cargoEditorResultSchema,
   cargoSchema,
-  usuarioEditorReadSchema,
+  usuarioEditorResultSchema,
 } from '@delfrance/schemas';
 
 // Two origins, so the installed `cors` REFLECTS an allowed origin instead of
@@ -59,9 +61,10 @@ vi.mock('@delfrance/data/admin/cargo-claims', async (importOriginal) => ({
   actorCeiling: m.ceiling,
 }));
 import { AccessError } from '@delfrance/data/admin/cargo-claims';
+import { adminOrigins } from '../lib/adminOrigins';
+import { preflight } from '../testing/callablePreflight';
 import {
   accessCall,
-  adminOrigins,
   comandarAcesso,
   comandarAcessoHandler,
   criarUsuarioAcesso,
@@ -645,45 +648,6 @@ describe('adminOrigins', () => {
   });
 });
 
-/** Minimal Express-ish response: what `cors` and the callable wrapper touch. */
-class RespostaFalsa extends EventEmitter {
-  statusCode = 200;
-  readonly headers = new Map<string, unknown>();
-  setHeader(name: string, value: unknown) {
-    this.headers.set(name.toLowerCase(), value);
-    return this;
-  }
-  getHeader(name: string) {
-    return this.headers.get(name.toLowerCase());
-  }
-  status(code: number) {
-    this.statusCode = code;
-    return this;
-  }
-  send() {
-    return this.end();
-  }
-  write() {
-    return true;
-  }
-  end() {
-    this.emit('finish');
-    return this;
-  }
-}
-/** A browser preflight through the INSTALLED firebase-functions + cors, answering its ACAO header. */
-async function preflight(callable: unknown, origin: string) {
-  const headers: Record<string, string> = {
-    origin,
-    'access-control-request-method': 'POST',
-    'access-control-request-headers': 'authorization,content-type',
-  };
-  const request = { method: 'OPTIONS', headers, header: (name: string) => headers[name] };
-  const response = new RespostaFalsa();
-  await (callable as (req: unknown, res: unknown) => Promise<void>)(request, response);
-  return response.headers.get('access-control-allow-origin');
-}
-
 describe('the callables', () => {
   it('answers a preflight only for a listed origin', async () => {
     expect(await preflight(lerAcesso, ORIGENS[0]!)).toBe(ORIGENS[0]);
@@ -744,6 +708,16 @@ describe('the callables', () => {
     }
     expect(criarUsuarioAcesso.__endpoint.timeoutSeconds).toBe(120);
   });
+
+  it('are deployed under the names the browser calls (ACCESS_CALLABLE)', async () => {
+    const nomes = Object.values(ACCESS_CALLABLE);
+    expect(Object.keys(await import('./accessApi'))).toEqual(expect.arrayContaining(nomes));
+    // The deployed name is the key `src/index.ts` exports, so an alias there
+    // (`lerAcesso as …`) would strand the client just the same.
+    const indice = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+    const reexport = /export\s*\{([^}]*)\}\s*from\s*'\.\/access\/accessApi'/.exec(indice);
+    expect(reexport?.[1]?.split(',').map((nome) => nome.trim())).toEqual(nomes);
+  });
 });
 
 describe('results', () => {
@@ -759,9 +733,6 @@ describe('results', () => {
     'usuarios/target': { nome: 'Target', ativo: true },
     'accessOperations/op': operacaoArmazenada,
   };
-  const editorRead = (value: z.ZodType) => z.object({ value, version: z.string() });
-  // apps/web/lib/admin/users.ts's createUserResultSchema / refreshClaimsResultSchema.
-  const uidResult = z.object({ uid: z.string(), operationId: z.string(), targetId: z.string() });
 
   it('are plain JSON the callable encoder passes through, in the shapes the web client parses', async () => {
     const real = await vi.importActual<typeof import('@delfrance/data/admin/cargo-claims')>(
@@ -777,14 +748,8 @@ describe('results', () => {
       );
     });
     const casos: [z.ZodType, unknown][] = [
-      [
-        editorRead(cargoEditorReadSchema),
-        await lerAcessoHandler(req({ tipo: 'cargo', id: 'role' })),
-      ],
-      [
-        editorRead(usuarioEditorReadSchema),
-        await lerAcessoHandler(req({ tipo: 'usuario', id: 'u' })),
-      ],
+      [cargoEditorResultSchema, await lerAcessoHandler(req({ tipo: 'cargo', id: 'role' }))],
+      [usuarioEditorResultSchema, await lerAcessoHandler(req({ tipo: 'usuario', id: 'u' }))],
       [accessOperationSchema, await lerAcessoHandler(req({ tipo: 'operacao', id: 'op' }))],
       [
         accessAcceptedSchema,
@@ -793,7 +758,7 @@ describe('results', () => {
         ),
       ],
       [
-        uidResult,
+        accessUidResultSchema,
         await comandarAcessoHandler(
           req({ tipo: 'recalcularClaims', uid: 'target', operationId: 'op' }),
         ),
@@ -802,7 +767,7 @@ describe('results', () => {
         accessAcceptedSchema,
         await comandarAcessoHandler(req({ tipo: 'retomar', operationId: 'op' })),
       ],
-      [uidResult, await criarUsuarioAcessoHandler(req(corpo))],
+      [accessUidResultSchema, await criarUsuarioAcessoHandler(req(corpo))],
     ];
     expect(casos[2]?.[1]).toStrictEqual(operation);
     for (const [schema, result] of casos) {

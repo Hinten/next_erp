@@ -2,6 +2,23 @@ import { z } from 'zod';
 import { produtoExtraDataSchema } from './collection/extraData';
 import { produtoSchema } from './collection/produto';
 
+/**
+ * The deployed callable names (#2264) — each is an export key of
+ * `apps/functions/src/index.ts` (`src/produtos/assistente/assistente.ts`), and the
+ * browser calls them through `apps/web/lib/produtos/assistente/client.ts`. One
+ * constant for both sides: rename one and the other moves with it.
+ */
+export const PRODUTO_ASSISTENTE_CALLABLE = {
+  /** `produtoAssistenteRequestSchema` → `produtoAssistenteResponseSchema`. */
+  sugerir: 'sugerirProdutoAssistente',
+  /** `produtoAssistentePesquisaRequestSchema` → `produtoAssistentePesquisaResponseSchema`. */
+  pesquisar: 'pesquisarProdutoAssistente',
+  /** No data → the settings page's model list (`apps/web`'s `iaModelosSchema`). */
+  modelos: 'modelosProdutoAssistente',
+} as const;
+export type ProdutoAssistenteCallable =
+  (typeof PRODUTO_ASSISTENTE_CALLABLE)[keyof typeof PRODUTO_ASSISTENTE_CALLABLE];
+
 export const PRODUTO_ASSISTENTE_MAX_FOTOS = 3;
 export const PRODUTO_ASSISTENTE_MAX_FOTO_BYTES = 2 * 1024 * 1024;
 

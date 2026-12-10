@@ -13,7 +13,7 @@
  *     `FIREBASE_SERVICE_ACCOUNT_PATH` (filesystem path)
  *
  * These are the same names used by the rest of the repo (`.env.example`,
- * `apps/integrations`, `apps/nfe`); CI maps the staging GitHub secret
+ * `apps/nfe` and the other channel backends); CI maps the staging GitHub secret
  * `FIREBASE_PROJECT_ID_STAGING` onto `FIREBASE_PROJECT_ID` at the workflow
  * level — see `e2e.yml` and `ci-nfe.yml`.
  *

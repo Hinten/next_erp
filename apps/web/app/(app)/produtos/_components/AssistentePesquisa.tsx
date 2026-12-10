@@ -5,13 +5,13 @@ import { Alert, Anchor, Button, List, Paper, Stack, Tabs, Text, TextInput } from
 import { FirebaseError } from 'firebase/app';
 import {
   produtoAssistentePesquisaRequestSchema,
-  produtoAssistentePesquisaResponseSchema,
   type ProdutoAssistentePesquisaResponse,
 } from '@delfrance/schemas';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
-import { AdminClientHttpError, AdminClientNetworkError, call } from '@/lib/admin/users';
 import { useAuth } from '@/lib/auth';
 import { produtoCollection } from '@/lib/data/produtoCollection';
+import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
+import { pesquisarProdutoPublico } from '@/lib/produtos/assistente/client';
 import { sugestoesDoGoogleValidas } from '@/lib/produtos/assistente/sugestoesGoogle';
 
 export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) {
@@ -21,46 +21,34 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
   const [resultado, setResultado] = useState<ProdutoAssistentePesquisaResponse | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const req = useRef<AbortController | null>(null);
-
-  useEffect(
-    () => () => {
-      const controller = req.current;
-      if (!controller) return;
-      // Activity can hide this panel while preserving its state.
-      req.current = null;
-      controller.abort();
-      setBusy(false);
-    },
-    [],
-  );
+  /**
+   * A search is out. ⚠️ Deliberately NOT dropped when the panel is hidden (the
+   * assistant's tabs are `keepMounted`, i.e. React `<Activity>`, which runs effect
+   * cleanups on every tab switch). A callable cannot be cancelled: the server
+   * finishes the search anyway and holds this operator's search slot until it
+   * does (≤ 45 s), so abandoning it here would only let the operator start a
+   * second search the server then refuses. Activity preserves state, so the late
+   * answer lands and is waiting when the panel is shown again; on a real unmount
+   * React drops the state updates.
+   */
+  const emCurso = useRef(false);
 
   async function pesquisar() {
-    if (!user || req.current) return;
+    if (!user || emCurso.current) return;
     const body = produtoAssistentePesquisaRequestSchema.safeParse({ consulta });
     if (!body.success) return;
-    const controller = new AbortController();
-    req.current = controller;
+    emCurso.current = true;
     setBusy(true);
     setResultado(null);
     setErro(null);
     try {
-      const token = await user.getIdToken();
-      if (controller.signal.aborted) return;
-      const result = await call(
-        '/api/produtos/assistente/pesquisa',
-        produtoAssistentePesquisaResponseSchema,
-        { method: 'POST', signal: controller.signal, body: JSON.stringify(body.data) },
-        token,
-      );
-      if (controller.signal.aborted) return;
+      const result = await pesquisarProdutoPublico(body.data);
       if (!sugestoesDoGoogleValidas(result.sugestoesHtml)) {
         setErro('A apresentação da pesquisa não está disponível. Tente outra consulta.');
         return;
       }
       setResultado(result);
     } catch (err) {
-      if (controller.signal.aborted) return;
       if (
         err instanceof AdminClientHttpError ||
         err instanceof AdminClientNetworkError ||
@@ -69,10 +57,8 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
         setErro(err.message);
       else throw err;
     } finally {
-      if (req.current === controller) {
-        req.current = null;
-        setBusy(false);
-      }
+      emCurso.current = false;
+      setBusy(false);
     }
   }
 

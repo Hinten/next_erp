@@ -7,6 +7,12 @@ export {
   recoverAccessOperations,
 } from './access/processAccessOperation';
 export { lerAcesso, comandarAcesso, criarUsuarioAcesso } from './access/accessApi';
+// The product registration assistant (#2264), ported from `apps/integrations`.
+export {
+  sugerirProdutoAssistente,
+  pesquisarProdutoAssistente,
+  modelosProdutoAssistente,
+} from './produtos/assistente/assistente';
 
 /**
  * Cloud Functions entrypoint (gen2). Firebase deploys each exported trigger.
