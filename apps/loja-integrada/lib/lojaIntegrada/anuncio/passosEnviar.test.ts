@@ -793,6 +793,28 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.paiNaLoja().nome).toBe('Produto 500');
   });
 
+  it('⚠️ NEAR-MISS: one member’s looks across its own steps share one count ⇒ a category list answered 503, then a store keeping the old name ⇒ `loja-nao-respondeu` at the 10th pause', async () => {
+    const rig = ate0Fim({
+      familia: { raiz: { nome: 'Produto novo' } },
+      loja: { categorias: [categoriaLi(1), categoriaLi(2)], gravacaoProduto: gravarMenos('nome') },
+    });
+    rig.p.fila.push(naProxima('/v1/categoria/', 'GET', () => respostaJson(503, {})));
+    await rig.iniciarEnviar({ ficha: { ...FICHA_ENVIAR_LI, categorias: [2] } });
+    const rodadas = await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(desfechos(rodadas)).toEqual([
+      'passo',
+      'pausa',
+      'passo',
+      ...Array.from({ length: MAX_PAUSAS_ANUNCIO_LI - 1 }, () => 'pausa'),
+      'fim',
+    ]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+    });
+  });
+
   it('empties the description it was sent ⇒ a strike; still empty at the next look ⇒ `dado-perdido`, ONE PUT', async () => {
     const rig = ate0Fim({
       familia: { descricao: '<p>novo</p>' },
