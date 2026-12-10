@@ -52,7 +52,7 @@ import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../c
 import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
-import { executarCriarLi } from './criacaoAnuncio';
+import { executarCriarLi, intencaoNoCorpoLi } from './criacaoAnuncio';
 import { ausenteNoErp, erro, feito, fim, notaAcumuladaLi } from './desfechoEnviar';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
 import type {
@@ -268,6 +268,8 @@ async function executarCorpo(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao, contaId, execucao, seq, ficha, produtoId: raiz } = e.doc;
   const { produtoId, etapa } = e.passo;
   if (ficha === null) throw new TypeError('anuncio: envio sem ficha');
+  const intencao = await intencaoNoCorpoLi(e);
+  if (intencao !== null) return intencao;
   if (e.crencas.ocultosCridos.has(produtoId)) {
     const ids = { contaId, produtoId: raiz, execucao, seq, acao, etapa, membro: produtoId };
     linhaDeErroAnuncioLi(e.deps, 'passo-nao-construido', ids);

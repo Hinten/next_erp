@@ -366,6 +366,16 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     );
   }
 
+  /** Cloud Tasks may deliver a task twice: a copy of the task due first, queued beside it. */
+  function duplicarProxima(): void {
+    const proxima = pendentes.reduce<TarefaNaFila | undefined>(
+      (a, t) => (a === undefined || t.prontaEm < a.prontaEm ? t : a),
+      undefined,
+    );
+    if (proxima === undefined) throw new Error('rigStatusLi: a fila está vazia');
+    pendentes.push({ ...proxima });
+  }
+
   /** Every task until the queue is empty; more than `max` dispatches is a loop. */
   async function rodarTudo(max = 40): Promise<RodadaStatusLi[]> {
     const rodadas: RodadaStatusLi[] = [];
@@ -440,6 +450,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     iniciar,
     rodarProxima,
     rodarTudo,
+    duplicarProxima,
     depoisDoPut,
     pendentes: () => pendentes.length,
     lido,

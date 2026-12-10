@@ -76,6 +76,14 @@ describe('invariantesPublicacao', () => {
     expect(outro.invariantesPublicacao()).toEqual([]);
   });
 
+  it('a POST leaving after a Pausar took the job counts under its intent’s run', () => {
+    const rig = montarEnviarLi({ familia: { semVinculos: true } });
+    rig.registroDosPosts.push(post({ execucao: 'exec-pausar' }));
+    expect(rig.invariantesPublicacao()).toEqual([]);
+    rig.registroDosPosts.push(post());
+    expect(rig.invariantesPublicacao()).toEqual(['exec-1 SKU-A: 2 POSTs']);
+  });
+
   it.each([
     ['no intent', post({ intencao: null }), 'POST 1: sem a intenção deste despacho'],
     [

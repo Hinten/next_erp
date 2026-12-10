@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
@@ -23,9 +24,10 @@ import {
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { MODO_LI } from '../core/valvulas';
-import { type DocData, asDb } from '../testing/fakeDb';
-import { AGORA_MS } from '../testing/fixtures';
+import { type DocData, asDb, grpc } from '../testing/fakeDb';
+import { AGORA_MS, caminhoCredencial } from '../testing/fixtures';
 import {
+  ID_FILHO_ANUNCIO_LI,
   type RespostaRoteirizadaLi,
   detalheFilhoDaLojaLi,
   detalhePaiDaLojaLi,
@@ -812,27 +814,200 @@ describe('Enviar — a new variation beside a main product already in the store'
     expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
   });
 
-  it('an intent naming the store-listed variation, the product hidden and ours ⇒ recorded hidden; the new one created', async () => {
-    const rig = await comFilhoNovo({ filho: { ativo: false } });
+  /** The store's family (500 with 502), and `prod-filho-1` new: no link, not in the store. */
+  async function comPrimeiroFilhoNovo(): Promise<RigEnviarLi> {
+    const rig = montarEnviarLi({
+      filas: 'abertas',
+      familia: { segundoFilho: {}, raiz: COM_PRECO },
+    });
+    await produtoLojaIntegradaLinkCollection
+      .docRef(asDb(rig.db), { produtoId: FILHO_ENVIAR_LI }, 'link-501')
+      .delete();
+    rig.p.estado.produtos.delete(ID_FILHO_ANUNCIO_LI);
+    const pai = rig.paiNaLoja();
+    pai.filhos = (pai.filhos as unknown[]).filter((u) => u !== uriProdutoLi(ID_FILHO_ANUNCIO_LI));
+    return rig;
+  }
+  /** An earlier run's intent naming `prod-filho-2`, which the store lists; then the whole run. */
+  async function comIntencaoNoSegundo(rig: RigEnviarLi): Promise<RigEnviarLi> {
     await rig.iniciarEnviar();
-    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
-    sobreODoc(rig, { intencao: i });
+    sobreODoc(rig, {
+      intencao: intencaoAntiga(rig, { produtoId: FILHO_2_ENVIAR_LI, sku: 'SKU-A-2' }),
+    });
     await rig.rodarTudo();
     conferir(rig);
-    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
-    expect(rig.lido()).toMatchObject({ intencao: null });
-    expect(rig.lido().ocultos).toMatchObject({ [FILHO_ENVIAR_LI]: 501 });
+    return rig;
+  }
+
+  it('an intent naming a later variation the store lists, its product hidden and ours ⇒ the first variation’s create records it hidden, then sends ONE POST', async () => {
+    const rig = await comPrimeiroFilhoNovo();
+    const d = rig.p.estado.produtos.get(ID_FILHO_2_ENVIAR_LI);
+    if (d === undefined) throw new Error('a loja não tem a segunda variação');
+    d.ativo = false;
+    d.imagens = [];
+    await comIntencaoNoSegundo(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, intencao: null });
+    expect(rig.lido().ocultos).toMatchObject({ [FILHO_2_ENVIAR_LI]: ID_FILHO_2_ENVIAR_LI });
   });
 
-  it('NEIGHBOUR: the same intent, the product visible ⇒ not ours, the intent dropped; nothing recorded', async () => {
-    const rig = await comFilhoNovo();
+  it('NEIGHBOUR: the same intent, that product visible ⇒ not ours: the intent dropped, nothing recorded for it; the first variation created', async () => {
+    const rig = await comIntencaoNoSegundo(await comPrimeiroFilhoNovo());
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, intencao: null });
+    expect(rig.lido().ocultos).not.toHaveProperty(FILHO_2_ENVIAR_LI);
+  });
+});
+
+describe('Enviar — races, ends and deaths around a create', () => {
+  const CREDENCIAL = caminhoCredencial(CONTA_ENVIAR_LI);
+  const LINK_RAIZ = `produtos/${RAIZ_ENVIAR_LI}/produtolojaintegrada/${String(ID_RAIZ)}`;
+  const pausar = ACAO_ANUNCIO_LI.pausar;
+
+  it('a POST the store never answers, nothing found on any retry ⇒ the queue’s last attempt ends `criacao-incerta` for its SKU; ONE POST, the intent kept', async () => {
+    const rig = novaFamilia({ loja: { postProduto: { uma: [{ status: 503, chegou: false }] } } });
+    const rodadas = await enviar(rig);
+    expect(rodadas.filter((r) => desfechoStatusLi(r) === 'lancou')).toHaveLength(TASK_MAX_ATTEMPTS);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.criacaoIncerta,
+      intencao: { produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A' },
+    });
+    expect(rig.lido().mensagem).toBe(
+      mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, {
+        codigo: C.criacaoIncerta,
+        params: { sku: 'SKU-A' },
+      }),
+    );
+  });
+
+  it('NEIGHBOUR: the store found the product on a retry ⇒ adopted, never `criacao-incerta`', async () => {
+    const rig = novaFamilia({ loja: { postProduto: { uma: [{ status: 503, chegou: true }] } } });
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, intencao: null });
+  });
+
+  it('the same task dispatched twice at once ⇒ ONE POST; the dispatch that lost sends nothing', async () => {
+    const rig = novaFamilia();
     await rig.iniciarEnviar();
-    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
-    sobreODoc(rig, { intencao: i });
+    await ateCriar(rig);
+    rig.duplicarProxima();
+    let segunda: RodadaStatusLi | null = null;
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, async () => {
+      segunda = await rig.rodarProxima();
+    });
+    const primeira = await rig.rodarProxima();
+    expect(segunda).not.toBeNull();
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(desfechoStatusLi(primeira)).not.toBe('feito');
     await rig.rodarTudo();
     conferir(rig);
-    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
+  });
+
+  it('a Pausar lands between the reservation and the POST ⇒ the POST goes, its product linked and recorded hidden as facts; the Pausar ends; the next Enviar goes on from it: ONE POST of that SKU', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      rig.db.antesDaProximaLeitura(CREDENCIAL, async () => {
+        expect((await rig.iniciar(pausar)).kind).toBe('iniciado');
+      });
+    });
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('parado');
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({ id: ID_RAIZ, ativo: false });
+    expect(rig.p.estado.produtos.get(ID_RAIZ)).toMatchObject({ ativo: false });
+    expect(rig.lido()).toMatchObject({
+      acao: pausar,
+      estado: E.concluido,
+      intencao: null,
+      ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ },
+    });
+
+    expect(await rig.clicarEnviar()).toMatchObject({ kind: 'iniciado' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({
+      ...NO_PRECO,
+      acao: ACAO_ANUNCIO_LI.enviar,
+      ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ, [FILHO_ENVIAR_LI]: ID_FILHO },
+    });
+  });
+
+  it('the link write fails after the POST landed ⇒ the task throws; the retry adopts the product: ONE POST', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.db.falharEscrita(LINK_RAIZ, grpc(14, 'indisponivel'));
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    expect(rig.lido().intencao).toMatchObject({ produtoId: RAIZ_ENVIAR_LI });
+    rig.db.falharEscrita(LINK_RAIZ, null);
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
+  });
+
+  it('the checkpoint fails after the link landed ⇒ the task throws; the retry finds the product through its own link and adopts it: ONE POST', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.db.antesDaProximaEscrita(LINK_RAIZ, () => {
+      rig.db.falharEscrita(rig.caminhos.doc, grpc(14, 'indisponivel'));
+    });
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    expect(rig.lido()).toMatchObject({ ocultos: {}, intencao: { produtoId: RAIZ_ENVIAR_LI } });
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({ id: ID_RAIZ });
+    rig.db.falharEscrita(rig.caminhos.doc, null);
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
+  });
+});
+
+describe('Enviar — an open intent naming a member the store already lists, at its own step', () => {
+  /** The store's family, `prod-filho-1` hidden as a create of ours leaves it; an earlier run's intent names it. */
+  async function comIntencaoNoFilho(filho: DocData): Promise<RigEnviarLi> {
+    const rig = montarEnviarLi({ filas: 'abertas', filho, familia: { raiz: COM_PRECO } });
+    await rig.iniciarEnviar();
+    sobreODoc(rig, {
+      intencao: intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' }),
+    });
+    await rig.rodarTudo();
+    conferir(rig);
+    return rig;
+  }
+
+  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; the hidden variation’s edit is not built yet', async () => {
+    const rig = await comIntencaoNoFilho({ ativo: false, imagens: [] });
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.puts().filter((p) => p.caminho.endsWith('/501'))).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.falhaInterna,
+      intencao: null,
+      ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI },
+      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.corpo },
+    });
+    expect(rig.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] passo-nao-construido',
+      expect.objectContaining({ membro: FILHO_ENVIAR_LI, etapa: ETAPA.corpo }),
+    );
+  });
+
+  it('NEIGHBOUR: visible in the store ⇒ not ours: the intent dropped, nothing recorded; the edit runs as usual', async () => {
+    const rig = await comIntencaoNoFilho({});
+    expect(rig.registroDosPosts).toEqual([]);
     expect(rig.lido().intencao).toBeNull();
-    expect(rig.lido().ocultos).not.toHaveProperty(FILHO_ENVIAR_LI);
+    expect(rig.lido().ocultos).toEqual({});
+    expect(rig.lido().passo).not.toMatchObject({ produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.corpo });
   });
 });

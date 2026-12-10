@@ -426,14 +426,11 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         continue;
       }
       const { corpo, intencao } = post;
-      const chave = `${String(post.execucao)} ${String(corpo.sku)}`;
+      // The run that sent it is its intent's: a Pausar may own the job by the time the POST leaves
+      // (the same window an edit's PUT has after its reservation).
+      const chave = `${String(intencao?.execucao ?? post.execucao)} ${String(corpo.sku)}`;
       porSku.set(chave, (porSku.get(chave) ?? 0) + 1);
-      if (
-        intencao === null ||
-        intencao.sku !== corpo.sku ||
-        intencao.execucao !== post.execucao ||
-        intencao.despacho !== post.despacho
-      ) {
+      if (intencao === null || intencao.sku !== corpo.sku || intencao.despacho !== post.despacho) {
         quebras.push(`${onde}: sem a intenção deste despacho`);
       }
       if (post.estado !== 'executando') quebras.push(`${onde}: o trabalho já tinha acabado`);

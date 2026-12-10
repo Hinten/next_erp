@@ -544,6 +544,19 @@ async function intencaoVinculadaLi(
   return feito([tirar, oculto], [], {}, false);
 }
 
+/**
+ * At a member's `corpo`: an open intent naming that member, which the store already lists, is
+ * resolved first, in a task of its own (`intencaoVinculadaLi`), so no edit runs beside a create
+ * that may have landed. `null`: no such intent.
+ */
+export async function intencaoNoCorpoLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi | null> {
+  const i = e.doc.intencao;
+  const { produtoId } = e.passo;
+  if (i === null || i.produtoId !== produtoId) return null;
+  const idLi = e.doc.membros.find((m) => m.produtoId === produtoId)?.idLi ?? null;
+  return idLi === null ? null : intencaoVinculadaLi(e, i, idLi);
+}
+
 /** What a created member's product must show, from its ERP side (no measure is needed). */
 async function esperadoDoErpLi(
   e: EntradaDoPassoLi,
