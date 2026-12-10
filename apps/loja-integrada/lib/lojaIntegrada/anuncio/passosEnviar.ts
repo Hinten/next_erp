@@ -223,8 +223,8 @@ const CAMPOS_DA_FICHA_LI = [
 /**
  * The card's fields a landed, verified PUT of the main product changed in the store: one note each,
  * with the deciding read's value and ours. A field the store did not keep, or one our body leaves
- * empty, changed nothing. A PUT whose read-back did not verify is looked at again, and that look
- * finds nothing different: no note then.
+ * empty, changed nothing. A step looked at again after its PUT landed (a read-back that did not
+ * verify, or a retry) finds nothing different and raises no note.
  */
 function trocadosNaLojaLi(
   d: ProdutoCompletoDetalheLi,

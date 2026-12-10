@@ -4,15 +4,10 @@
  * task. No store call and no credential read; the caller answers the listing valve, the credential
  * and the conta's own errors before it calls.
  *
- * The answers, for the route: `iniciado` (202, with the stored card's stamp), `recusado` (the
- * pre-flight's refusals), `em-andamento` and `ficha-desatualizada` (409, the latter with the stored
- * stamp), `fila` and `em-conflito` (503).
- *
  * In order: the pre-flight, decided once (nothing it reads is in the listing document); a running
- * job, which an Enviar never takes over (a Pausar still takes an Enviar over); a stale card — the
- * page was opened on another stamp and the stored card differs, so a repeated click after a lost
- * answer passes and an old tab does not. A card or stamp that does not read is judged as not
- * stored, as the listing read shows it.
+ * job, which an Enviar never takes over; a stale card — the page was opened on another stamp and
+ * the stored card differs, so a repeated click after a lost answer passes and an old tab does not.
+ * A card or stamp that does not read is judged as not stored, as the listing read shows it.
  *
  * Races. The start write is tier 0 on a new document and tier 1 otherwise (`gravarInicioAnuncioLi`);
  * a loss re-reads and decides the running job and the card again, at most three attempts. Two

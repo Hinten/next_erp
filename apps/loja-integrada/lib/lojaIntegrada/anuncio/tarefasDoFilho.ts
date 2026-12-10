@@ -32,7 +32,7 @@ import { lerContaDoPreflightLi } from './entradaStatus';
 
 /**
  * What happened to one flow of one variation. `sumiu`: the produto was deleted from the ERP during
- * the step; nothing is queued and the next step's ERP read reports it.
+ * the step; no stock task is queued, and nothing reports the deletion.
  */
 export type DesfechoDoFluxoLi =
   | 'na-fila'

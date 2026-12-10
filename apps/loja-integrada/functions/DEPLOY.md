@@ -869,8 +869,10 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # drops the rest of a conta's list with one WARNING, the conta trigger's tabela
 # arm and a release's `retabela` re-run (PR 13-f4) log one WARNING each. The
 # next event re-covers and, except for a lowering, so does the next `on` night.
-# It closes the listing Enviar's price and stock enqueues too: each refusal is a
-# note on the product's card, and the edit goes on.
+# It closes the listing job's own producer too (on the WRITES queue), so a
+# running Enviar stops at its next enqueue: the job ends `erro` (falha interna)
+# on that step's last attempt. A price or stock enqueue of a variation refused
+# before that is a note on the product's card.
 # LOJA_INTEGRADA_TASKS_DISABLED=1
 
 # How far back, in HOURS, the poller's first window reaches for a conta with no
