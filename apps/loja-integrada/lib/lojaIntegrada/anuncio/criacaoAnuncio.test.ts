@@ -1,0 +1,838 @@
+/**
+ * An Enviar over a family the store does not have yet (master plan step 11): the `criar` step,
+ * through the start write, then the REAL dispatch over the fake Firestore and the fake listing
+ * store. Every run ends by checking what every create and every edit keeps
+ * (`invariantesPublicacao`): above all, never two POSTs for one SKU. Invented
+ * values only; the global `fetch` throws.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
+import {
+  ACAO_ANUNCIO_LI,
+  CAMPO_PRODUTO_LI,
+  CODIGO_ANUNCIO_LI,
+  CODIGO_NOTA_ANUNCIO_LI,
+  CODIGO_RECUSA_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
+  apelidoLi,
+  mensagemNotaAnuncioLi,
+  varianteFakePath,
+} from '@delfrance/schemas';
+
+import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import { MODO_LI } from '../core/valvulas';
+import { type DocData, asDb } from '../testing/fakeDb';
+import { AGORA_MS } from '../testing/fixtures';
+import {
+  type RespostaRoteirizadaLi,
+  detalheFilhoDaLojaLi,
+  detalhePaiDaLojaLi,
+} from '../testing/lojaAnuncioLi';
+import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { uriOpcaoLi, uriProdutoLi } from '../testing/produtosLi';
+import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
+import {
+  CONTA_ENVIAR_LI,
+  FILHO_2_ENVIAR_LI,
+  FILHO_ENVIAR_LI,
+  GRUPO_ENVIAR_LI,
+  ID_FILHO_2_ENVIAR_LI,
+  type OpcoesRigEnviarLi,
+  RAIZ_ENVIAR_LI,
+  type RigEnviarLi,
+  montarEnviarLi,
+} from '../testing/rigEnviarLi';
+import { type RodadaStatusLi, desfechoStatusLi } from '../testing/rigStatusLi';
+import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS, mensagemDoErroLi } from './estadoAnuncio';
+
+beforeEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes(() => AGORA_MS);
+  vi.stubGlobal('fetch', () => {
+    throw new Error('criacaoAnuncio.test: o fetch global não pode ser chamado');
+  });
+});
+afterEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes();
+  vi.unstubAllGlobals();
+});
+
+const E = ESTADO_ANUNCIO_LI;
+const ETAPA = ETAPA_ANUNCIO_LI;
+const C = CODIGO_ANUNCIO_LI;
+const N = CODIGO_NOTA_ANUNCIO_LI;
+/** The ids the store gives the main product and the first variation it creates. */
+const ID_RAIZ = 70_001;
+const ID_FILHO = 70_002;
+const BUSCA = 'GET /v1/produto/';
+const POST = 'POST /v1/produto';
+const GET_RAIZ = `GET /v1/produto/${String(ID_RAIZ)}/`;
+const GET_FILHO = `GET /v1/produto/${String(ID_FILHO)}/`;
+
+/** Every variation takes the main product's price, so the start's price check passes. */
+const COM_PRECO = { precos: { 'tab-1': { valor: 50 } }, propagatePriceToChildren: true };
+
+/** A family the store does not have: the main product and two variations, the queues open. */
+function novaFamilia(o: OpcoesRigEnviarLi = {}): RigEnviarLi {
+  return montarEnviarLi({
+    ...o,
+    filas: 'abertas',
+    familia: {
+      semVinculos: true,
+      segundoFilho: {},
+      ...o.familia,
+      raiz: { ...COM_PRECO, ...o.familia?.raiz },
+    },
+  });
+}
+
+/** What every create and every edit keeps, after any run (the edit-only check refuses any POST). */
+function conferir(rig: RigEnviarLi): void {
+  expect(rig.invariantesPublicacao()).toEqual([]);
+}
+
+/** A click on Enviar and every task it queues. */
+async function enviar(rig: RigEnviarLi): Promise<RodadaStatusLi[]> {
+  await rig.iniciarEnviar();
+  const rodadas = await rig.rodarTudo();
+  conferir(rig);
+  return rodadas;
+}
+
+/** Run until the job waits at `produtoId`'s `criar` (its task not yet run). */
+async function ateCriar(rig: RigEnviarLi, produtoId: string = RAIZ_ENVIAR_LI): Promise<void> {
+  const esperando = () => {
+    const d = rig.lido();
+    return d.passo?.produtoId === produtoId && d.passo.etapa === ETAPA.criar && d.seq > 0;
+  };
+  while (!esperando()) {
+    if (rig.pendentes() === 0) throw new Error(`a fila acabou antes do criar de ${produtoId}`);
+    await rig.rodarProxima();
+  }
+}
+
+/** The SKU of each POST, in order. */
+const skusDosPosts = (rig: RigEnviarLi) => rig.registroDosPosts.map((p) => p.corpo.sku);
+
+/** Where this run stops in this PR: the first variation's price step has no executor yet. */
+const NO_PRECO = {
+  estado: E.erro,
+  codigo: C.falhaInterna,
+  passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.preco },
+};
+
+const vinculoEm = (rig: RigEnviarLi, produtoId: string, id: number) =>
+  rig.db.ler(`produtos/${produtoId}/produtolojaintegrada/${String(id)}`);
+const vinculosDe = (rig: RigEnviarLi, produtoId: string) =>
+  rig.db.idsEm(`produtos/${produtoId}/produtolojaintegrada`);
+
+/** An intent another run left: `em` long before this run started, unless said otherwise. */
+function intencaoAntiga(
+  rig: RigEnviarLi,
+  over: Partial<{ produtoId: string; sku: string; execucao: string; em: number }> = {},
+) {
+  return {
+    produtoId: RAIZ_ENVIAR_LI,
+    sku: 'SKU-A',
+    execucao: 'exec-anterior',
+    despacho: 'despacho-anterior',
+    em: rig.relogio.agoraMs - PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS - 1,
+    ...over,
+  };
+}
+
+/** Over the job document as it stands (a fact another run left, a person's confirmation). */
+function sobreODoc(rig: RigEnviarLi, over: DocData): void {
+  rig.db.seed(rig.caminhos.doc, { ...rig.db.ler(rig.caminhos.doc), ...over });
+}
+
+describe('Enviar — a family the store does not have', () => {
+  it('the main product, then its first variation: ONE POST each, their links, both hidden; it stops at the price step', async () => {
+    const rig = novaFamilia();
+    await enviar(rig);
+    expect(rig.p.chamadas()).toEqual([
+      'GET /v1/categoria/',
+      'GET /v1/marca/',
+      BUSCA,
+      POST,
+      BUSCA,
+      GET_RAIZ,
+      POST,
+    ]);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    const [raiz, filho] = rig.registroDosPosts.map((p) => p.corpo);
+    expect(raiz).toMatchObject({
+      sku: 'SKU-A',
+      nome: 'Produto 500',
+      apelido: apelidoLi('Produto 500', 'SKU-A'),
+      tipo: 'atributo',
+      ativo: false,
+    });
+    expect(filho).toMatchObject({
+      sku: 'SKU-A-1',
+      tipo: 'atributo_opcao',
+      ativo: false,
+      pai: uriProdutoLi(ID_RAIZ),
+      variacoes: [uriOpcaoLi(8946, 501)],
+    });
+    // The package's builder sends no category for a variation.
+    expect(filho).toHaveProperty('categorias', null);
+    expect(rig.lido()).toMatchObject({
+      ...NO_PRECO,
+      ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ, [FILHO_ENVIAR_LI]: ID_FILHO },
+      intencao: null,
+      orfaos: {},
+      problemas: [],
+    });
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({
+      contaLojaIntegrada: `documents/integracao/${CONTA_ENVIAR_LI}`,
+      id: ID_RAIZ,
+      sku: 'SKU-A',
+      ativo: false,
+      removido: false,
+    });
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)?.paiProdutoIntegradaId ?? null).toBeNull();
+    expect(vinculoEm(rig, FILHO_ENVIAR_LI, ID_FILHO)).toMatchObject({
+      id: ID_FILHO,
+      sku: 'SKU-A-1',
+      paiProdutoIntegradaId: ID_RAIZ,
+    });
+    expect(rig.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] passo-nao-construido',
+      expect.objectContaining({ etapa: ETAPA.preco }),
+    );
+  });
+
+  it('NEIGHBOUR under a dry run: no POST, no link, no read of a main product nobody created', async () => {
+    const rig = novaFamilia({ valvula: MODO_LI.dryRun });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.p.chamadas()).toEqual(['GET /v1/categoria/', 'GET /v1/marca/', BUSCA, BUSCA]);
+    expect(vinculosDe(rig, RAIZ_ENVIAR_LI)).toEqual([]);
+    expect(vinculosDe(rig, FILHO_ENVIAR_LI)).toEqual([]);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: {}, intencao: null });
+    expect(rig.lido().avisos).toContainEqual(
+      expect.objectContaining({
+        codigo: N.simulacao,
+        mensagem: mensagemNotaAnuncioLi(N.simulacao, { n: 2 }),
+      }),
+    );
+  });
+
+  it('a main product the store answers 404 right after its create ⇒ one look, then the variation', async () => {
+    const rig = novaFamilia({ loja: { novoInvisivelPor: 1 } });
+    const rodadas = await enviar(rig);
+    expect(rodadas.map(desfechoStatusLi)).toContain('pausa');
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject(NO_PRECO);
+  });
+});
+
+describe('Enviar — every answer to the main product’s POST', () => {
+  it.each<[string, RespostaRoteirizadaLi | null, number]>([
+    ['201 with the new id', null, 0],
+    ['202 with the new id', '202', 0],
+    ['202 with no id ⇒ looked up, adopted', '202-sem-id', 1],
+    ['a 2xx with no id ⇒ looked up, adopted', 'sem-id', 1],
+    ['a 2xx whose body breaks ⇒ looked up, adopted', 'corpo-cortado', 1],
+    ['no answer, kept ⇒ looked up, adopted', { perdida: true, chegou: true }, 1],
+    ['409, kept ⇒ looked up, adopted', { status: 409, chegou: true }, 1],
+    ['301, kept ⇒ looked up, adopted', { status: 301, chegou: true }, 1],
+    ['408, kept ⇒ looked up, adopted', { status: 408, chegou: true }, 1],
+    ['429, kept ⇒ looked up, adopted', { status: 429, chegou: true }, 1],
+    ['500, kept ⇒ looked up, adopted', { status: 500, chegou: true }, 1],
+    ['503, kept ⇒ looked up, adopted', { status: 503, chegou: true }, 1],
+  ])('%s: ONE POST of the SKU, the product hidden and linked', async (_r, resposta, lancou) => {
+    const rig = novaFamilia(
+      resposta === null ? {} : { loja: { postProduto: { uma: [resposta] } } },
+    );
+    const rodadas = await enviar(rig);
+    expect(rodadas.filter((r) => desfechoStatusLi(r) === 'lancou')).toHaveLength(lancou);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({
+      ...NO_PRECO,
+      ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ },
+      intencao: null,
+    });
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({ id: ID_RAIZ });
+  });
+
+  it('a 201 showing the product visible ⇒ linked and recorded, then `dado-perdido` (ativo)', async () => {
+    const rig = novaFamilia({ loja: { postIgnoraAtivo: true } });
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.dadoPerdido,
+      ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ },
+      intencao: null,
+    });
+    expect(rig.lido().mensagem).toBe(
+      mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, {
+        codigo: C.dadoPerdido,
+        params: { rotulo: 'SKU-A', campo: CAMPO_PRODUTO_LI.ativo },
+      }),
+    );
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({ id: ID_RAIZ });
+  });
+
+  it.each([400, 404, 405, 413, 415, 422])(
+    '%i ⇒ `recusado-pela-loja`, the intent taken back, nothing linked',
+    async (status) => {
+      const rig = novaFamilia({ loja: { postProduto: { uma: [{ status, chegou: false }] } } });
+      await enviar(rig);
+      expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+      expect(rig.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: C.recusadoPelaLoja,
+        intencao: null,
+        ocultos: {},
+      });
+      expect(vinculosDe(rig, RAIZ_ENVIAR_LI)).toEqual([]);
+    },
+  );
+
+  it('401, and the confirming search refused too ⇒ the conta parks, `credencial`, the intent taken back', async () => {
+    const rig = novaFamilia();
+    rig.p.fila.push(
+      naProxima('/v1/produto', 'POST', () => respostaJson(401, {})),
+      naProxima('/v1/produto/', 'GET', () => respostaJson(401, {})),
+    );
+    await enviar(rig);
+    expect(rig.p.chamadas()).toContain(POST);
+    expect(rig.p.chamadas().slice(-2)).toEqual([POST, BUSCA]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.credencial, intencao: null });
+  });
+
+  it('403, and the confirming search reads ⇒ `recusado-pela-loja` 403, the intent taken back', async () => {
+    const rig = novaFamilia();
+    rig.p.fila.push(naProxima('/v1/produto', 'POST', () => respostaJson(403, {})));
+    await enviar(rig);
+    expect(rig.p.chamadas().slice(-2)).toEqual([POST, BUSCA]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.recusadoPelaLoja,
+      intencao: null,
+    });
+    expect(rig.lido().mensagem).toContain('403');
+  });
+
+  it('401, and the confirming search fails on its own ⇒ the task throws with the intent kept', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.p.fila.push(
+      naProxima('/v1/produto', 'POST', () => respostaJson(401, {})),
+      naProxima('/v1/produto/', 'GET', () => respostaJson(503, {})),
+    );
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    expect(rig.lido().intencao).toMatchObject({ produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A' });
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    conferir(rig);
+  });
+
+  it('the reservation lost to a takeover ⇒ nothing sent, the old run stops', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      sobreODoc(rig, { execucao: 'exec-outra' });
+    });
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('parado');
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido().intencao).toBeNull();
+  });
+
+  it('the reservation lost to the same run ⇒ nothing sent, a wait; the next task sends ONE POST', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      sobreODoc(rig, { atualizadoEm: rig.relogio.agoraMs });
+    });
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.registroDosPosts).toEqual([]);
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+  });
+});
+
+describe('Enviar — what the look-up before a create finds', () => {
+  /** A product of the store at `id`, outside the family. */
+  const naLoja = (rig: RigEnviarLi, id: number, over: DocData) => {
+    rig.p.estado.produtos.set(id, detalhePaiDaLojaLi(id, [], over));
+  };
+
+  it.each<[string, DocData, string]>([
+    ['a longer SKU (`SKU-A-X`)', { sku: 'SKU-A-X' }, 'prefixo'],
+    ['the SKU in another case', { sku: 'sku-a' }, 'outra-caixa'],
+    ['the SKU with a trailing space', { sku: 'SKU-A ' }, 'prefixo'],
+  ])('NEAR-MISS, not the same SKU: %s ⇒ the POST goes', async (_r, over, modo) => {
+    const rig = novaFamilia({ loja: { buscaSku: { sempre: modo as 'prefixo' } } });
+    naLoja(rig, 900, over);
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toContain('SKU-A');
+  });
+
+  it('the exact SKU, live ⇒ `sku-ja-existe` naming it, no POST', async () => {
+    const rig = novaFamilia();
+    naLoja(rig, 900, { sku: 'SKU-A' });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.skuJaExiste });
+    expect(rig.lido().mensagem).toContain('900');
+  });
+
+  it('the exact SKU, in the trash ⇒ `sku-na-lixeira`, no POST', async () => {
+    const rig = novaFamilia();
+    naLoja(rig, 900, { sku: 'SKU-A', removido: true });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.skuNaLixeira });
+  });
+
+  it.each(['mais-paginas', 'sem-total', 'linha-ilegivel'] as const)(
+    'a search that does not come back whole (%s) ⇒ `busca-inconclusiva`, no POST',
+    async (modo) => {
+      const rig = novaFamilia({ loja: { buscaSku: { sempre: modo } } });
+      await enviar(rig);
+      expect(rig.registroDosPosts).toEqual([]);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.buscaInconclusiva });
+    },
+  );
+
+  it('a draft link of this conta on the main product ⇒ `vinculo-ilegivel`, no POST', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(`produtos/${RAIZ_ENVIAR_LI}/produtolojaintegrada/rascunho`, {
+      contaLojaIntegrada: `documents/integracao/${CONTA_ENVIAR_LI}`,
+      id: null,
+    });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.conferencia,
+      problemas: [{ produtoId: RAIZ_ENVIAR_LI, codigo: CODIGO_RECUSA_ANUNCIO_LI.vinculoIlegivel }],
+    });
+  });
+
+  it('NEIGHBOUR: another conta’s draft ⇒ the POST goes', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(`produtos/${RAIZ_ENVIAR_LI}/produtolojaintegrada/rascunho`, {
+      contaLojaIntegrada: 'documents/integracao/conta-2',
+      id: null,
+    });
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+  });
+});
+
+describe('Enviar — a lost create is adopted only when the product is ours', () => {
+  /** The main product's POST kept and unanswered; `mudar` runs on the store's copy before the retry. */
+  async function perdidaNaRaiz(mudar: (d: DocData) => void): Promise<RigEnviarLi> {
+    const rig = novaFamilia({ loja: { postProduto: { uma: [{ perdida: true, chegou: true }] } } });
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    const d = rig.p.estado.produtos.get(ID_RAIZ);
+    if (d === undefined) throw new Error('a loja não guardou o produto');
+    mudar(d);
+    await rig.rodarTudo();
+    conferir(rig);
+    return rig;
+  }
+
+  const adotada = (rig: RigEnviarLi) => {
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
+  };
+  const recusada = (rig: RigEnviarLi, codigo: string = C.skuJaExiste) => {
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo, ocultos: {} });
+    // The product found is not ours: ours may still be out there.
+    expect(rig.lido().intencao).toMatchObject({ produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A' });
+  };
+
+  it('untouched ⇒ adopted', async () => {
+    adotada(await perdidaNaRaiz(() => undefined));
+  });
+
+  it.each<[string, (d: DocData) => void]>([
+    ['its kind is not a main product with variations', (d) => (d.tipo = 'normal')],
+    ['it shows in the store', (d) => (d.ativo = true)],
+    ['it has a photo', (d) => (d.imagens = [{ id: 77, caminho: 'x.jpg', principal: true }])],
+    ['its photo list is absent', (d) => delete d.imagens],
+    ['its photo list is null', (d) => (d.imagens = null)],
+    ['another grade', (d) => (d.grades = ['/api/v1/grades/9999'])],
+    ['a variation already', (d) => (d.filhos = [uriProdutoLi(79_999)])],
+  ])('not ours: %s ⇒ `sku-ja-existe`, the intent kept', async (_r, mudar) => {
+    recusada(await perdidaNaRaiz(mudar));
+  });
+
+  it('not ours: in the trash ⇒ `sku-na-lixeira`', async () => {
+    recusada(await perdidaNaRaiz((d) => (d.removido = true)), C.skuNaLixeira);
+  });
+
+  it('not ours: another ERP produto links that id ⇒ `sku-ja-existe`', async () => {
+    const rig = novaFamilia({ loja: { postProduto: { uma: [{ perdida: true, chegou: true }] } } });
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    await rig.rodarProxima();
+    seedLinkFilho(rig.db, 'prod-outro', String(ID_RAIZ), CONTA_ENVIAR_LI, ID_RAIZ, {
+      paiProdutoIntegradaId: null,
+    });
+    await rig.rodarTudo();
+    conferir(rig);
+    recusada(rig);
+  });
+
+  /** The first variation's POST kept and unanswered; `mudar` runs on its copy before the retry. */
+  async function perdidaNoFilho(
+    mudar: (d: DocData) => void,
+    o: OpcoesRigEnviarLi = {},
+  ): Promise<RigEnviarLi> {
+    const uma: RespostaRoteirizadaLi[] = [];
+    const rig = novaFamilia({ ...o, loja: { postProduto: { uma } } });
+    await rig.iniciarEnviar();
+    await ateCriar(rig, FILHO_ENVIAR_LI);
+    uma.push({ perdida: true, chegou: true });
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    const d = rig.p.estado.produtos.get(ID_FILHO);
+    if (d === undefined) throw new Error('a loja não guardou a variação');
+    mudar(d);
+    await rig.rodarTudo();
+    conferir(rig);
+    return rig;
+  }
+
+  it('a variation untouched ⇒ looked at as the main product’s unknown variation first, then adopted', async () => {
+    const rig = await perdidaNoFilho(() => undefined);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({
+      ...NO_PRECO,
+      ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO },
+      orfaos: {},
+      intencao: null,
+    });
+    expect(rig.p.chamadas().filter((c) => c === GET_FILHO).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('NEIGHBOUR: its main product named in the store’s other URI form ⇒ ours, adopted', async () => {
+    const rig = await perdidaNoFilho((d) => (d.pai = `/v1/produto/${String(ID_RAIZ)}/`));
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO } });
+  });
+
+  it.each<[string, (d: DocData) => void]>([
+    ['another main product', (d) => (d.pai = uriProdutoLi(79_999))],
+    ['another option', (d) => (d.variacoes = [uriOpcaoLi(8946, 599)])],
+  ])('a variation, not ours: %s ⇒ `sku-ja-existe`, the intent kept', async (_r, mudar) => {
+    const rig = await perdidaNoFilho(mudar);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.skuJaExiste });
+    expect(rig.lido().intencao).toMatchObject({ produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
+  });
+
+  it('NEIGHBOUR: the same two options in another order ⇒ ours, adopted', async () => {
+    const duasOpcoes = (variacao: string) => ({
+      variacoesUid: [
+        varianteFakePath(GRUPO_ENVIAR_LI, variacao),
+        varianteFakePath('grupo-2', 'var-x'),
+      ],
+    });
+    const inverter = (d: DocData) => (d.variacoes = [...(d.variacoes as unknown[])].reverse());
+    const rig = await perdidaNoFilho(inverter, {
+      familia: {
+        segundoGrupo: true,
+        filho: duasOpcoes('var-1'),
+        segundoFilho: duasOpcoes('var-2'),
+      },
+    });
+    expect(rig.registroDosPosts[1]?.corpo.variacoes).toHaveLength(2);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO } });
+  });
+});
+
+describe('Enviar — a product this run created counts only while its link names it', () => {
+  it('a hidden id recorded with no link naming it ⇒ not created: the look-up, then ONE POST', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { ocultos: { [RAIZ_ENVIAR_LI]: 79_999 } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido().ocultos).toMatchObject({ [RAIZ_ENVIAR_LI]: ID_RAIZ });
+  });
+
+  it('NEIGHBOUR: the link names it ⇒ created: no POST for it; its variation goes under it', async () => {
+    const rig = novaFamilia();
+    rig.p.estado.produtos.set(600, detalhePaiDaLojaLi(600, [], { sku: 'SKU-A', ativo: false }));
+    await rig.iniciarEnviar();
+    await rig.rodarProxima();
+    // Recorded after the start's own read of the links: the member is still a new one.
+    seedLinkFilho(rig.db, RAIZ_ENVIAR_LI, '600', CONTA_ENVIAR_LI, 600, {
+      paiProdutoIntegradaId: null,
+    });
+    sobreODoc(rig, { ocultos: { [RAIZ_ENVIAR_LI]: 600 } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-1']);
+    expect(rig.registroDosPosts[0]?.corpo).toMatchObject({ pai: uriProdutoLi(600) });
+  });
+});
+
+describe('Enviar — an open intent of another produto', () => {
+  it('not a member of this run ⇒ dropped with a note; the run creates as usual', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig, { produtoId: 'prod-outro', sku: 'SKU-Z' });
+    sobreODoc(rig, { intencao: i });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido().intencao).toBeNull();
+    expect(rig.lido().avisos).toContainEqual(
+      expect.objectContaining({
+        codigo: N.podeExistirOculto,
+        mensagem: mensagemNotaAnuncioLi(N.podeExistirOculto, { sku: 'SKU-Z' }),
+      }),
+    );
+  });
+
+  it('a later member of this run ⇒ `criacao-incerta` for its SKU, nothing sent, the intent kept', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
+    sobreODoc(rig, { intencao: i });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.criacaoIncerta, intencao: i });
+    expect(rig.lido().mensagem).toContain('SKU-A-1');
+  });
+
+  it('a later member, its SKU confirmed absent by a person ⇒ dropped, no note; the run creates', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
+    sobreODoc(rig, { intencao: i, ausenciaConfirmada: 'SKU-A-1' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido().avisos.map((n) => n.codigo)).not.toContain(N.podeExistirOculto);
+  });
+
+  it.each<[string, Partial<{ execucao: string; em: number }>]>([
+    ['by this very run', { execucao: 'exec-enviar-1' }],
+    ['less than a write’s flight before this run', { em: AGORA_MS }],
+  ])(
+    'NEAR-MISS, a confirmation that does not count: an intent left %s ⇒ `criacao-incerta`',
+    async (_r, over) => {
+      const rig = novaFamilia();
+      await rig.iniciarEnviar();
+      const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1', ...over });
+      sobreODoc(rig, { intencao: i, ausenciaConfirmada: 'SKU-A-1' });
+      await rig.rodarTudo();
+      conferir(rig);
+      expect(rig.registroDosPosts).toEqual([]);
+      expect(rig.lido()).toMatchObject({ codigo: C.criacaoIncerta, intencao: i });
+    },
+  );
+
+  it('NEAR-MISS: a confirmation of another SKU ⇒ `criacao-incerta`', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
+    sobreODoc(rig, { intencao: i, ausenciaConfirmada: 'SKU-A-2' });
+    await rig.rodarTudo();
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ codigo: C.criacaoIncerta });
+  });
+});
+
+describe('Enviar — the main product’s own intent from an earlier run', () => {
+  it('nothing found, not confirmed ⇒ no POST, the task throws (it is retried)', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig);
+    sobreODoc(rig, { intencao: i });
+    await ateCriar(rig);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido().intencao).toEqual(i);
+    conferir(rig);
+  });
+
+  it('nothing found, confirmed ⇒ ONE POST, its own intent replacing the old one', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { intencao: intencaoAntiga(rig), ausenciaConfirmada: 'SKU-A' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, intencao: null });
+  });
+
+  it('confirmed, and our POST refused 400 ⇒ the older intent is back, not cleared', async () => {
+    const rig = novaFamilia({ loja: { postProduto: { uma: [{ status: 400, chegou: false }] } } });
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig);
+    sobreODoc(rig, { intencao: i, ausenciaConfirmada: 'SKU-A' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.lido()).toMatchObject({ codigo: C.recusadoPelaLoja, intencao: i });
+  });
+
+  it('confirmed, and the reservation landed past the last write’s deadline ⇒ nothing sent, the older intent is back', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig);
+    sobreODoc(rig, { intencao: i, ausenciaConfirmada: 'SKU-A' });
+    await ateCriar(rig);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      rig.relogio.agoraMs += 300_000;
+    });
+    await rig.rodarProxima();
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido().intencao).toEqual(i);
+  });
+
+  it('its SKU changed in the ERP, the product found under the old one is ours ⇒ adopted, then `sku-diferente`', async () => {
+    const rig = novaFamilia();
+    rig.p.estado.produtos.set(
+      ID_RAIZ,
+      detalhePaiDaLojaLi(ID_RAIZ, [], { sku: 'SKU-A-VELHO', ativo: false, imagens: [] }),
+    );
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { intencao: intencaoAntiga(rig, { sku: 'SKU-A-VELHO' }) });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.skuDiferente,
+      ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ },
+      intencao: null,
+    });
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({ id: ID_RAIZ });
+  });
+
+  it('its SKU changed in the ERP, nothing found, the old SKU confirmed ⇒ the intent dropped, the ERP’s SKU looked up and created', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    sobreODoc(rig, {
+      intencao: intencaoAntiga(rig, { sku: 'SKU-A-VELHO' }),
+      ausenciaConfirmada: 'SKU-A-VELHO',
+    });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, intencao: null });
+  });
+});
+
+describe('Enviar — a new variation beside a main product already in the store', () => {
+  /** The store's family (500 with 501), and `prod-filho-2` new: no link, not in the store. */
+  async function comFilhoNovo(o: OpcoesRigEnviarLi = {}): Promise<RigEnviarLi> {
+    const rig = montarEnviarLi({
+      ...o,
+      filas: 'abertas',
+      familia: { segundoFilho: {}, raiz: COM_PRECO, ...o.familia },
+    });
+    await produtoLojaIntegradaLinkCollection
+      .docRef(asDb(rig.db), { produtoId: FILHO_2_ENVIAR_LI }, 'link-502')
+      .delete();
+    rig.p.estado.produtos.delete(ID_FILHO_2_ENVIAR_LI);
+    const pai = rig.paiNaLoja();
+    pai.filhos = (pai.filhos as unknown[]).filter((u) => u !== uriProdutoLi(ID_FILHO_2_ENVIAR_LI));
+    return rig;
+  }
+  /** The store's main product also lists `id`, a variation no member names. */
+  const comOrfao = (rig: RigEnviarLi, id: number, over: DocData) => {
+    const pai = rig.paiNaLoja();
+    pai.filhos = [...(pai.filhos as unknown[]), uriProdutoLi(id)];
+    rig.p.estado.produtos.set(id, detalheFilhoDaLojaLi(id, 500, over));
+  };
+
+  it('the census finds nothing unknown ⇒ ONE POST under the store’s main product', async () => {
+    const rig = await comFilhoNovo();
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
+    expect(rig.registroDosPosts[0]?.corpo).toMatchObject({ pai: uriProdutoLi(500) });
+    expect(rig.lido().ocultos).toEqual({ [FILHO_2_ENVIAR_LI]: 70_001 });
+    expect(rig.lido().orfaos).toEqual({});
+  });
+
+  it('an unknown variation with the same option ⇒ `opcao-ja-existe` naming it, no POST', async () => {
+    const rig = await comFilhoNovo();
+    comOrfao(rig, 777, { sku: 'SKU-OUTRO', variacoes: [uriOpcaoLi(8946, 502)] });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.opcaoJaExiste });
+    expect(rig.lido().mensagem).toContain('777');
+    expect(rig.lido().orfaos).toEqual({
+      '777': { sku: 'SKU-OUTRO', removido: false, opcoes: [{ gradeId: 8946, opcaoId: 502 }] },
+    });
+  });
+
+  it('NEIGHBOUR: the same option, in the trash, another SKU ⇒ the POST goes', async () => {
+    const rig = await comFilhoNovo();
+    comOrfao(rig, 777, { sku: 'SKU-OUTRO', removido: true, variacoes: [uriOpcaoLi(8946, 502)] });
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
+  });
+
+  it('another option, the same SKU ⇒ `sku-ja-existe`, no POST', async () => {
+    const rig = await comFilhoNovo();
+    comOrfao(rig, 777, { sku: 'SKU-A-2', variacoes: [uriOpcaoLi(8946, 599)] });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.skuJaExiste });
+  });
+
+  it('an unknown variation whose options do not read ⇒ `busca-inconclusiva`, no POST', async () => {
+    const rig = await comFilhoNovo();
+    comOrfao(rig, 777, { sku: 'SKU-OUTRO', variacoes: 'x' });
+    await enviar(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.buscaInconclusiva });
+  });
+
+  it('an unknown variation answering 404 once ⇒ a look, then read and judged', async () => {
+    const rig = await comFilhoNovo();
+    comOrfao(rig, 777, { sku: 'SKU-OUTRO', variacoes: [uriOpcaoLi(8946, 599)] });
+    rig.p.fila.push(naProxima('/v1/produto/777/', 'GET', () => respostaJson(404, {})));
+    const rodadas = await enviar(rig);
+    expect(rodadas.map(desfechoStatusLi)).toContain('pausa');
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
+  });
+
+  it('an intent naming the store-listed variation, the product hidden and ours ⇒ recorded hidden; the new one created', async () => {
+    const rig = await comFilhoNovo({ filho: { ativo: false } });
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
+    sobreODoc(rig, { intencao: i });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
+    expect(rig.lido()).toMatchObject({ intencao: null });
+    expect(rig.lido().ocultos).toMatchObject({ [FILHO_ENVIAR_LI]: 501 });
+  });
+
+  it('NEIGHBOUR: the same intent, the product visible ⇒ not ours, the intent dropped; nothing recorded', async () => {
+    const rig = await comFilhoNovo();
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' });
+    sobreODoc(rig, { intencao: i });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-2']);
+    expect(rig.lido().intencao).toBeNull();
+    expect(rig.lido().ocultos).not.toHaveProperty(FILHO_ENVIAR_LI);
+  });
+});

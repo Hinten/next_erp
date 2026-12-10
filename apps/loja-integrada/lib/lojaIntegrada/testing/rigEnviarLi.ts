@@ -429,7 +429,8 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
       const chave = `${String(post.execucao)} ${String(corpo.sku)}`;
       porSku.set(chave, (porSku.get(chave) ?? 0) + 1);
       if (
-        intencao?.sku !== corpo.sku ||
+        intencao === null ||
+        intencao.sku !== corpo.sku ||
         intencao.execucao !== post.execucao ||
         intencao.despacho !== post.despacho
       ) {
