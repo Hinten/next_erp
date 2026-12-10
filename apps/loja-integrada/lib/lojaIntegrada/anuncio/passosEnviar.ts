@@ -9,7 +9,9 @@
  * task, the stage then runs again); the body (`corpoEdicao.ts`); then, only when a field differs,
  * the reservation, the PUT and its read-back, judged by the brake on the fingerprint just reserved.
  * A field the store holds with a third, non-empty value is noted (`loja-nao-guardou`) and is no
- * reason for another write. A variation the run created hidden is not edited here.
+ * reason for another write. A variation the run created hidden is not edited here. After the
+ * deciding GET and after a verified read-back, the member's link documents mirror what the store
+ * showed (`produtos/espelhoVinculoLi.ts`), except under a dry run.
  *
  * A refusal of the main product ends the job; a variation's is recorded as a problem and the chain
  * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field
@@ -19,6 +21,7 @@
  * of the write that carried the text, tells the store's own form of our text from a person's change
  * (`compararDescricaoLi`). The store's own form is repeated, never sent over.
  */
+import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
   type ProdutoAlteradoLi,
   type ProdutoCompletoDetalheLi,
@@ -46,6 +49,8 @@ import {
 
 import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
 import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../core/escrita';
+import { MODO_LI } from '../core/valvulas';
+import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
 import type {
@@ -55,7 +60,12 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import { conferirInicioDoEnviarLi, lerErpDoFilhoLi, lerErpDoPaiLi } from './entradaEnviar';
+import {
+  conferirInicioDoEnviarLi,
+  lerErpDoFilhoLi,
+  lerErpDoPaiLi,
+  modoDoEnviarLi,
+} from './entradaEnviar';
 import {
   type ErroDoFimLi,
   type FatoAnuncioLi,
@@ -210,6 +220,30 @@ function problemaDoFilho(
   return feito(fatos, [], { problemas: juntarProblemasLi(e.doc.problemas, [problema]) });
 }
 
+/**
+ * The member's link documents mirror what the store just showed (`espelharVinculoLi`), never under
+ * a dry run. A lost precondition, or a transient Firestore failure, is one line and no retry.
+ */
+async function espelharMembroLi(
+  e: EntradaComMotorLi,
+  quem: QuemLi,
+  d: ProdutoCompletoDetalheLi,
+): Promise<void> {
+  const { contaId, produtoId: raiz } = e.doc;
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) return;
+  const { produtoId, idLi, pai } = quem;
+  const ids = { contaId, produtoId: raiz, membro: produtoId, idLi };
+  try {
+    const r = await espelharVinculoLi(e.db, { contaId, produtoId, idLi, pai }, d);
+    if (r.perdidos.length > 0) {
+      linhaDeAvisoAnuncioLi(e.deps, 'espelho-perdido', { ...ids, docIds: r.perdidos });
+    }
+  } catch (err) {
+    if (!isTransientGrpcError(err)) throw err;
+    linhaDeAvisoAnuncioLi(e.deps, 'espelho-nao-gravado', ids);
+  }
+}
+
 /** Past the read: the trash, the block and the SKU. */
 function conferirMembro(
   e: EntradaComMotorLi,
@@ -322,11 +356,13 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
     pai: true,
     recusar: (x, fatos) => fim(erro(x, fatos)),
   };
-  const r = conferirMembro(
+  const leitura = await lerMembroLi(
     e,
-    await lerMembroLi(e, { produtoId: raiz, idLi, paiIdLi: null }, 'produto-completo'),
-    quem,
+    { produtoId: raiz, idLi, paiIdLi: null },
+    'produto-completo',
   );
+  if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
+  const r = conferirMembro(e, leitura, quem);
   if (r.kind !== 'lido') return r;
   const { m } = r;
   const d = m.base.detalhe;
@@ -416,11 +452,9 @@ async function corpoDoFilho(
     pai: false,
     recusar: (x, fatos) => problemaDoFilho(e, produtoId, x, fatos),
   };
-  const r = conferirMembro(
-    e,
-    await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo'),
-    quem,
-  );
+  const leitura = await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo');
+  if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
+  const r = conferirMembro(e, leitura, quem);
   if (r.kind !== 'lido') return r;
   const ed = edicaoErpDoFilhoLi(r.m.base.detalhe, idLi, lido.erp);
   if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, r.m.f0);
@@ -511,6 +545,7 @@ async function escreverMembro(
   const memoria = enviada === null ? w.memoria : [memoriaDescricaoLi(idLi, enviada, null)];
   const volta = await lerCorpoDeVoltaLi(aberto.motor, alvo);
   if (!volta.verificado) return olharLi(memoria);
+  await espelharMembroLi(e, quem, volta.detalhe);
   const v = conferirFreioLi(impressao, volta.detalhe, idLi);
   if (v.kind === 'olhar-de-novo') return olharLi(memoria);
   if (v.kind === 'mudou') {

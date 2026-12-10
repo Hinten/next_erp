@@ -4,7 +4,9 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { difereDoArmazenadoLi } from './espelhoVinculoLi';
+import { FakeDb, asDb } from '../testing/fakeDb';
+import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
+import { difereDoArmazenadoLi, espelharVinculoLi } from './espelhoVinculoLi';
 
 type Linha = readonly [
   string,
@@ -69,5 +71,80 @@ describe('difereDoArmazenadoLi', () => {
   it('a herdada não é guardada: um ativo false no protótipo lê true', () => {
     const armazenado = Object.create({ ativo: false }) as Record<string, unknown>;
     expect(difereDoArmazenadoLi(armazenado, 'ativo', true)).toBe(false);
+  });
+});
+
+const BASE = 'produtos/prod-filho-1/produtolojaintegrada';
+const DETALHE = {
+  sku: 'SKU-A-1',
+  nome: 'Produto 501',
+  ativo: true,
+  bloqueado: false,
+  removido: false,
+  categorias: ['/api/v1/categoria/1'],
+  marca: '/api/v1/marca/1',
+  destaque: true,
+  usado: false,
+};
+
+async function espelhar(detalhe: Record<string, unknown>, pai = false) {
+  const db = new FakeDb();
+  seedLinkFilho(db, 'prod-filho-1', 'link-501', 'conta-1', 501);
+  const r = await espelharVinculoLi(
+    asDb(db),
+    { contaId: 'conta-1', produtoId: 'prod-filho-1', idLi: 501, pai },
+    detalhe as Parameters<typeof espelharVinculoLi>[2],
+  );
+  return { db, r, escrito: db.escritasEm(`${BASE}/link-501`)[0]?.dados ?? null };
+}
+
+describe('espelharVinculoLi', () => {
+  it('uma variação: só sku e nome mudam; nada da ficha, nem os iguais', async () => {
+    const { r, escrito } = await espelhar(DETALHE);
+    expect(escrito).toEqual({ sku: 'SKU-A-1', nome: 'Produto 501' });
+    expect(r).toEqual({ gravados: 1, perdidos: [] });
+  });
+
+  it('o principal: também categorias, marca, destaque e usado, verbatim', async () => {
+    const { escrito } = await espelhar(DETALHE, true);
+    expect(escrito).toEqual({
+      sku: 'SKU-A-1',
+      nome: 'Produto 501',
+      categorias: ['/api/v1/categoria/1'],
+      marca: '/api/v1/marca/1',
+      destaque: true,
+      usado: false,
+    });
+  });
+
+  it.each([
+    ['ausente', {}],
+    ['null', { sku: null, nome: null, removido: null, categorias: null, marca: null, usado: null }],
+    ['número', { sku: 5, nome: 5, removido: 0, categorias: 5, marca: 5, usado: 0 }],
+    ['vazio', { sku: '', nome: '', categorias: [], marca: '' }],
+    ['lista com um número', { categorias: ['/api/v1/categoria/1', 1] }],
+  ])('um valor vivo %s não escreve nada', async (_t, detalhe) => {
+    const { r, escrito } = await espelhar(detalhe, true);
+    expect(escrito).toBeNull();
+    expect(r).toEqual({ gravados: 0, perdidos: [] });
+  });
+
+  it('dois documentos do mesmo id na conta: os dois; outra conta e id em texto: nenhum', async () => {
+    const db = new FakeDb();
+    seedLinkFilho(db, 'prod-filho-1', 'link-501', 'conta-1', 501);
+    seedLinkFilho(db, 'prod-filho-1', 'link-501-b', 'conta-1', 501);
+    seedLinkFilho(db, 'prod-filho-1', 'link-outra', 'conta-2', 501);
+    seedLinkFilho(db, 'prod-filho-1', 'link-texto', 'conta-1', '501');
+    seedLinkFilho(db, 'prod-filho-1', 'link-502', 'conta-1', 502);
+    const r = await espelharVinculoLi(
+      asDb(db),
+      { contaId: 'conta-1', produtoId: 'prod-filho-1', idLi: 501, pai: false },
+      DETALHE as Parameters<typeof espelharVinculoLi>[2],
+    );
+    expect(r).toEqual({ gravados: 2, perdidos: [] });
+    const escritos = ['link-501', 'link-501-b', 'link-outra', 'link-texto', 'link-502'].map(
+      (id) => db.escritasEm(`${BASE}/${id}`).length,
+    );
+    expect(escritos).toEqual([1, 1, 0, 0, 0]);
   });
 });
