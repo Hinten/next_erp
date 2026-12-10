@@ -279,6 +279,14 @@ function fraseDeEncerramentoAnuncioLi(params: Aviso['params']): string {
     : 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
 }
 
+/** The body both listing avisos share: the store, the produto, the job's own sentence, the end. */
+function corpoDoAnuncioLi(params: Aviso['params'], encerramento: string): string {
+  return (
+    `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
+    encerramento
+  );
+}
+
 /**
  * pt-BR of what became of a refused price — TOTAL over the code (`params.motivo`, a
  * {@link MOTIVO_PRECO_RECUSADO_LI}), with the refused status when the producer stored one.
@@ -1318,12 +1326,14 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
       'de preços não encontrar mais nenhum caso.',
   },
   // A frase vem pronta do job (`params.mensagem`, o mesmo texto do cartão do produto): o leitor
-  // não a remonta a partir do código.
+  // não a remonta a partir do código. Vale para os dois avisos do anúncio.
   [TIPO_AVISO.lojaIntegradaAnuncio]: {
     titulo: 'Anúncio na Loja Integrada',
-    corpo: (params) =>
-      `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
-      fraseDeEncerramentoAnuncioLi(params),
+    corpo: (params) => corpoDoAnuncioLi(params, fraseDeEncerramentoAnuncioLi(params)),
+  },
+  [TIPO_AVISO.lojaIntegradaAnuncioStatus]: {
+    titulo: 'Pausa ou reativação do anúncio na Loja Integrada',
+    corpo: (params) => corpoDoAnuncioLi(params, fraseDeEncerramentoAnuncioLi(params)),
   },
   // Sem `runbook` nos dois avisos por CONTA da Amazon: o conserto está no app —
   // uma nova autorização pelo painel de conexão da conta (o link do aviso).
