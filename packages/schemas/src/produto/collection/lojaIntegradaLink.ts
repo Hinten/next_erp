@@ -280,3 +280,17 @@ export function vinculoPublicadoLi(contaId: string, links: readonly unknown[]): 
 export function vinculoNomeiaLi(vinculo: VinculoPublicadoLi, idLi: number): boolean {
   return vinculo.tipo === 'vinculado' && vinculo.idLi === idLi;
 }
+
+/**
+ * A draft of this conta: a document whose conta reads as `contaId` and whose `id` is `null` or
+ * absent — the document {@link vinculoPublicadoLi} skips. A link with any other `id` (a number, or an
+ * unreadable value) is not a draft, and neither is another conta's draft.
+ */
+export function rascunhoLiDaConta(link: unknown, contaId: string): boolean {
+  if (!ehObjeto(link)) return false;
+  const id = proprio(link, 'id');
+  return (
+    (id === null || id === undefined) &&
+    contaIdFromRef(proprio(link, 'contaLojaIntegrada')) === contaId
+  );
+}
