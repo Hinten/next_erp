@@ -656,6 +656,27 @@ describe('Enviar — a product this run created counts only while its link names
     expect(skusDosPosts(rig)).toEqual(['SKU-A-1']);
     expect(rig.registroDosPosts[0]?.corpo).toMatchObject({ pai: uriProdutoLi(600) });
   });
+
+  it('a variation’s hidden id recorded with no link naming it ⇒ known to the look-up, never read as an unknown variation: `sku-ja-existe` naming it, no POST for it', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    await ateCriar(rig, FILHO_ENVIAR_LI);
+    rig.p.estado.produtos.set(650, detalheFilhoDaLojaLi(650, ID_RAIZ, { sku: 'SKU-A-1' }));
+    const pai = rig.p.estado.produtos.get(ID_RAIZ);
+    if (pai === undefined) throw new Error('a loja não tem o produto principal');
+    pai.filhos = [uriProdutoLi(650)];
+    sobreODoc(rig, { ocultos: { ...rig.lido().ocultos, [FILHO_ENVIAR_LI]: 650 } });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.p.chamadas()).not.toContain('GET /v1/produto/650/');
+    expect(Object.keys(rig.lido().orfaos ?? {})).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.skuJaExiste,
+      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.criar },
+    });
+  });
 });
 
 describe('Enviar — an open intent of another produto', () => {
@@ -759,6 +780,25 @@ describe('Enviar — the main product’s own intent from an earlier run', () =>
     conferir(rig);
     expect(skusDosPosts(rig)).toEqual(['SKU-A']);
     expect(rig.lido()).toMatchObject({ codigo: C.recusadoPelaLoja, intencao: i });
+  });
+
+  it('confirmed, and another dispatch of the task reserved first ⇒ nothing sent here, and the older intent is NOT put back over the other’s', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { intencao: intencaoAntiga(rig), ausenciaConfirmada: 'SKU-A' });
+    await ateCriar(rig);
+    const outra = {
+      ...intencaoAntiga(rig),
+      execucao: rig.lido().execucao,
+      despacho: 'despacho-outro',
+      em: rig.relogio.agoraMs,
+    };
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      sobreODoc(rig, { intencao: outra, despacho: 'despacho-outro' });
+    });
+    await rig.rodarProxima();
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido().intencao).toEqual(outra);
   });
 
   it('confirmed, and the reservation landed past the last write’s deadline ⇒ nothing sent, the older intent is back', async () => {
