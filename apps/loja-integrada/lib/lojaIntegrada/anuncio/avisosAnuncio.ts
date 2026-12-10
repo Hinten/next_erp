@@ -13,10 +13,10 @@
  * | `simulado` | — | — |
  *
  * ⚠️ Residuals. An Enviar's close that fails on the Enviar row leaves the status row open until a
- * later Enviar ends well. Each write decides on the read just before it, so two dispatches of one
- * job that overlap (a takeover) can raise again, with its old text, a status row an Enviar just
- * closed, and can overwrite (a status failure) or close (a status success) a loss written a moment
- * earlier.
+ * later end closes it (the table says which). Each write decides on the read just before it, so
+ * two dispatches of one job that overlap (a takeover) can raise again, with its old text, a status
+ * row an Enviar just closed, and can overwrite (a status failure) or close (a status success) a
+ * loss written a moment earlier.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { avisoCollection } from '@delfrance/data/admin/collections';
