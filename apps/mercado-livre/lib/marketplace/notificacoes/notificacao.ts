@@ -98,7 +98,8 @@ import {
 } from '../importacao/importMigration';
 import { lastSegment, parseItemIdFromResource } from '../core/linkRefs';
 import { loadMercadoLivreContext } from '../core/mercadoLivre';
-import { type OrderImportResult, importPedidoMercadoLivre } from '../pedidos/orderImport';
+import type { OrderImportResult } from '../pedidos/orderImport';
+import { runOrderImport } from '../pedidos/runOrderImport';
 import {
   type PaymentImportResult,
   importPagamentoMercadoLivre,
@@ -727,25 +728,9 @@ export type OrderImportRunner = (
   resourceId: number,
 ) => Promise<OrderImportResult>;
 
-/**
- * The production Step 9 order importer: loads the account's live ML API (same
- * seller-token path as `resolveItemsApiFromContext` / `runUptinMigration`) and
- * calls A3's `importPedidoMercadoLivre` with ONE clock read for the whole
- * operation (µs + ms threaded together from a single `Date.now()`, never
- * re-read downstream). Wired as `processNotificationPayload`'s default for
- * `orders_v2`/`orders` so an ordinary notification needs no caller change;
- * tests inject their own runner.
- */
-const runOrderImport: OrderImportRunner = async (db, integracaoId, resourceId) => {
+const runNotificationOrderImport: OrderImportRunner = async (db, integracaoId, resourceId) => {
   const ctx = await loadMercadoLivreContext(db, integracaoId);
-  const channelCtx = await ctx.resolveChannelContext();
-  const api = createMercadoLivreApi({
-    getAccessToken: channelCtx.getAccessToken,
-    onAccessTokenRejected: channelCtx.invalidateAccessToken,
-  });
-  const nowMs = Date.now();
-  const nowUs = millisToMicros(nowMs);
-  return importPedidoMercadoLivre({ db, api, integracaoId, nowUs, nowMs }, resourceId);
+  return runOrderImport(db, ctx, resourceId);
 };
 
 /**
@@ -1262,7 +1247,7 @@ export async function processNotificationPayload(
 ): Promise<ProcessOutcome> {
   const resolveItemsApi = runners.resolveItemsApi ?? resolveItemsApiFromContext;
   const migrationRunner = runners.migrationRunner ?? runUptinMigration;
-  const orderImportRunner = runners.orderImportRunner ?? runOrderImport;
+  const orderImportRunner = runners.orderImportRunner ?? runNotificationOrderImport;
   const paymentImportRunner = runners.paymentImportRunner ?? runPaymentImport;
   const bootstrapRunner = runners.pendingOrderBootstrapRunner ?? runPendingOrderBootstrap;
   const shipmentImportRunner = runners.shipmentImportRunner ?? runShipmentImport;

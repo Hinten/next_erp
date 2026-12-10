@@ -1913,6 +1913,12 @@ export {
   mercadoLivreRastreioResultSchema,
   type MercadoLivreRastreioResult,
 } from './rastreioMercadoLivre';
+export {
+  mercadoLivreImportarPedidoInputSchema,
+  mercadoLivreImportarPedidoResultSchema,
+  type MercadoLivreImportarPedidoInput,
+  type MercadoLivreImportarPedidoResult,
+} from './importarPedidoMercadoLivre';
 
 // The ONE copy of the Shopee `return_sn` shape (step 17, #1525) — the push
 // parser, the reclamação routes and the web mount all read it. Not a collection,
