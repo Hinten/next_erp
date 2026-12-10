@@ -266,6 +266,20 @@ describe('the main product', () => {
     expect(Object.keys(montarProdutoAlteradoLi(r.produto))).not.toContain('imagens');
   });
 
+  it('the GTIN is echoed', () => {
+    const r = corpoDoPai({ gtin: '7890000000017' }, erpDoPai({ nome: 'Produto novo' }));
+    expect(r.produto.gtin).toBe('7890000000017');
+  });
+
+  it('a store value the package refuses to send back (a fractional height the ERP leaves empty) ⇒ sem-copia `corpo`, never a throw', () => {
+    const r = edicaoErpDoPaiLi(
+      lido(paiNaLojaLi({ altura: '10.5' })),
+      ID_PAI_ANUNCIO_LI,
+      erpDoPai({ medidas: { ...MEDIDAS, altura: null } }),
+    );
+    expect(r).toEqual({ kind: 'sem-copia', campo: 'corpo' });
+  });
+
   it('a store id other than the one asked ⇒ sem-copia', () => {
     const r = edicaoErpDoPaiLi(lido(paiNaLojaLi()), ID_PAI_ANUNCIO_LI + 1, erpDoPai());
     expect(r).toEqual({ kind: 'sem-copia', campo: 'id' });
@@ -372,6 +386,15 @@ describe('a variation', () => {
       erpDoFilho(),
     );
     expect(semOpcoes).toEqual({ kind: 'sem-copia', campo: 'variacoes' });
+  });
+
+  it('one whose `ativo` does not read ⇒ sem-copia `ativo`', () => {
+    const r = edicaoErpDoFilhoLi(
+      lido(filhoNaLojaLi({ ativo: 'sim' })),
+      ID_FILHO_ANUNCIO_LI,
+      erpDoFilho(),
+    );
+    expect(r).toEqual({ kind: 'sem-copia', campo: 'ativo' });
   });
 
   it('a hidden variation stays hidden', () => {

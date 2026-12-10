@@ -60,6 +60,8 @@ export interface OpcoesFamiliaEnviarLi {
   readonly descricao?: string | null;
   /** A second variation (`SKU-A-2`, linked to 502), over its document; absent: none. */
   readonly segundoFilho?: DocData;
+  /** A second grupo, `grupo-2`: grade 8947, its option 3 standing for `var-x`. */
+  readonly segundoGrupo?: boolean;
 }
 
 /** The ERP family, its links, its grupo and the root's description. */
@@ -125,6 +127,20 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
       },
     ],
   });
+  if (o.segundoGrupo === true) {
+    db.seed('grupoDeVariacoes/grupo-2', {
+      nome: 'Tamanho',
+      variacoes: [{ id: 'var-x', nome: 'P' }],
+      linksVariacoesli: [
+        {
+          name: null,
+          grade_id: 8947,
+          integracaoLiId: CONTA_ENVIAR_LI,
+          variationOptions: [opcao(3, 'var-x')],
+        },
+      ],
+    });
+  }
   const descricao = o.descricao === undefined ? '<p>texto</p>' : o.descricao;
   if (descricao !== null) {
     db.seed(`produtos/${RAIZ_ENVIAR_LI}/extraData/singleton`, { descricao });

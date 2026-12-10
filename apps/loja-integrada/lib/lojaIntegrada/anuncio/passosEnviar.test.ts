@@ -17,8 +17,10 @@ import {
   ETAPA_ANUNCIO_LI,
   LIMITE_PAGINA_CATALOGO_LI,
   MAX_PAGINAS_CATALOGO_LI,
+  MAX_VARIACOES_LI,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
+  varianteFakePath,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
@@ -35,6 +37,7 @@ import {
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { uriOpcaoLi } from '../testing/produtosLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import type { TabelaDePassosLi } from './despachoAnuncio';
 import {
@@ -50,7 +53,7 @@ import {
   type RigEnviarLi,
   montarEnviarLi,
 } from '../testing/rigEnviarLi';
-import { type RodadaStatusLi, desfechoStatusLi } from '../testing/rigStatusLi';
+import { type RodadaStatusLi, desfechoStatusLi, montarStatusLi } from '../testing/rigStatusLi';
 import {
   MAX_PAUSAS_ANUNCIO_LI,
   PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
@@ -114,6 +117,17 @@ async function enviarAte(rig: RigEnviarLi, etapa: string, c?: Clique): Promise<v
   await enviarAteEm(rig, etapa);
   expect(rig.invariantesEnviar()).toEqual([]);
 }
+
+/** Run until the job waits at `produtoId`'s `corpo` (its task not yet run). */
+async function enviarAteOCorpoDe(rig: RigEnviarLi, produtoId: string): Promise<void> {
+  while (rig.lido().passo?.produtoId !== produtoId || rig.lido().passo?.etapa !== ETAPA.corpo) {
+    if (rig.pendentes() === 0) throw new Error(`a fila acabou antes do corpo de ${produtoId}`);
+    await rig.rodarProxima();
+  }
+}
+
+/** The store keeps our description with `<br/>` written its own way. */
+const reescreverBr = () => gravarProdutoReescrevendoHtmlLi((h) => h.replace('<br/>', '<br />'));
 
 const MEDIDAS = ['peso', 'altura', 'largura', 'profundidade'] as const;
 
@@ -464,10 +478,47 @@ describe('Enviar — the main product', () => {
     },
   );
 
+  it('a grade it cannot read ⇒ ONE WARN line naming the field', async () => {
+    const rig = ate0Fim({ pai: { grades: ['/api/v1/grade/8946'] } });
+    await enviarTudo(rig);
+    expect(rig.logger.warn).toHaveBeenCalledWith('[loja-integrada/anuncio] sem-copia-segura', {
+      contaId: CONTA_ENVIAR_LI,
+      produtoId: RAIZ_ENVIAR_LI,
+      idLi: ID_PAI_ANUNCIO_LI,
+      campo: 'grades',
+    });
+  });
+
+  it('neighbour: two grades the store lists in descending order are the family’s two grades ⇒ the edit goes on', async () => {
+    const rig = ate0Fim({
+      pai: { grades: ['/api/v1/grades/8947', '/api/v1/grades/8946'] },
+      filho: { variacoes: [uriOpcaoLi(8946, ID_FILHO_ANUNCIO_LI), uriOpcaoLi(8947, 3)] },
+      familia: {
+        segundoGrupo: true,
+        filho: {
+          variacoesUid: [
+            varianteFakePath(GRUPO_ENVIAR_LI, 'var-1'),
+            varianteFakePath('grupo-2', 'var-x'),
+          ],
+        },
+      },
+    });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [], problemas: [] });
+  });
+
   it('neighbour: the family’s grade listed twice by the store ⇒ the same grades, the edit goes on', async () => {
     const rig = ate0Fim({ pai: { grades: ['/api/v1/grades/8946', '/api/v1/grades/8946'] } });
     await enviarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.concluido });
+  });
+
+  it('the card’s own description is the one sent', async () => {
+    const rig = ate0Fim();
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, descricao: 'Texto do anúncio' } });
+    expect(rig.corpoDosPuts()[0]?.descricao_completa).toEqual(
+      expect.stringContaining('Texto do anúncio'),
+    );
   });
 
   it('dry run ⇒ nothing sent and no read-back; ONE `simulacao` note counting every product it would change', async () => {
@@ -608,6 +659,51 @@ describe('Enviar — a linked variation', () => {
       ],
     });
   });
+
+  it('the store shows it as a main product ⇒ its `familia-diferente` problem, nothing sent for it', async () => {
+    const rig = montarEnviarLi({
+      filho: { tipo: 'atributo' },
+      familia: { filho: { nome: 'Produto 501 novo' } },
+    });
+    await enviarAte(rig, ETAPA.foto);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+      [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.familiaDiferente],
+    ]);
+  });
+
+  it('its detail over the restore cap ⇒ its `sem-copia-segura` problem, the chain goes on', async () => {
+    const rig = ate0Fim({
+      filho: { descricao_completa: `<p>${'a'.repeat(210_000)}</p>` },
+      familia: { filho: { nome: 'Produto 501 novo' } },
+    });
+    await enviarTudo(rig);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.comProblemas,
+      problemas: [{ produtoId: FILHO_ENVIAR_LI, codigo: CODIGO_ANUNCIO_LI.semCopiaSegura }],
+    });
+  });
+
+  it('its options stop resolving after the first task ⇒ the family’s grades unknown, no stop; its note', async () => {
+    const rig = ate0Fim();
+    await enviarAte(rig, ETAPA.corpo);
+    const grupo = rig.db.ler(`grupoDeVariacoes/${GRUPO_ENVIAR_LI}`) ?? {};
+    rig.db.seed(`grupoDeVariacoes/${GRUPO_ENVIAR_LI}`, { ...grupo, linksVariacoesli: [] });
+    await enviarRestante(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, problemas: [] });
+    expect(rig.lido().avisos.map((n) => n.codigo)).toEqual([N.opcoesDiferentes]);
+  });
+
+  it('its grupo named by one ref, not a list ⇒ its options resolve: no note, nothing sent', async () => {
+    const rig = ate0Fim({
+      familia: { filho: { variacoesUid: varianteFakePath(GRUPO_ENVIAR_LI, 'var-1') } },
+    });
+    await enviarTudo(rig);
+    expect(rig.puts()).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+  });
 });
 
 describe('Enviar — the end', () => {
@@ -637,6 +733,17 @@ describe('Enviar — the end', () => {
     expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
       [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
       [FILHO_2_ENVIAR_LI, CODIGO_ANUNCIO_LI.produtoRemovido],
+    ]);
+  });
+
+  it('two variations with the same refusal ⇒ both listed, counted 2', async () => {
+    const rig = ate0Fim({ filho: { sku: 'SKU-Z' }, familia: { segundoFilho: {} } });
+    Object.assign(rig.p.estado.produtos.get(ID_FILHO_2_ENVIAR_LI) ?? {}, { sku: 'SKU-Y' });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, mensagem: comProblemas(2) });
+    expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+      [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
+      [FILHO_2_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
     ]);
   });
 
@@ -683,6 +790,86 @@ describe('Enviar — the end', () => {
       [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
       [RAIZ_ENVIAR_LI, 'foto-x'],
     ]);
+  });
+
+  /** The production table, its last step adding `novos` to the list. */
+  const ultimoPassoAcrescenta = (
+    novos: readonly { produtoId: string; codigo: string; mensagem: string }[],
+  ): TabelaDePassosLi => ({
+    ...PASSOS_COM_FOTOS_LI,
+    [ACAO_ANUNCIO_LI.enviar]: {
+      ...ACAO_ENVIAR_LI,
+      passos: {
+        ...PASSOS_COM_FOTOS_LI[ACAO_ANUNCIO_LI.enviar]?.passos,
+        [ETAPA.apagarFoto]: {
+          executar: (e) =>
+            Promise.resolve({
+              kind: 'feito',
+              fatos: [],
+              decisoes: { problemas: [...e.doc.problemas, ...novos] },
+              notas: [],
+              estagioTerminado: true,
+            }),
+        },
+      },
+    },
+  });
+
+  it('one variation with two problems of different codes ⇒ both kept', async () => {
+    const foto = { produtoId: FILHO_ENVIAR_LI, codigo: 'foto-x', mensagem: 'Uma foto.' };
+    const rig = montarEnviarLi({ passos: ultimoPassoAcrescenta([foto]), filho: { sku: 'SKU-Z' } });
+    await enviarTudo(rig);
+    expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+      [FILHO_ENVIAR_LI, CODIGO_ANUNCIO_LI.skuDiferente],
+      [FILHO_ENVIAR_LI, 'foto-x'],
+    ]);
+  });
+
+  it('more problems than the schema holds ⇒ the end keeps and counts the first ones only', async () => {
+    const novos = Array.from({ length: MAX_VARIACOES_LI + 2 }, (_, i) => ({
+      produtoId: `prod-filho-${String(i + 1)}`,
+      codigo: 'codigo-x',
+      mensagem: 'Um problema.',
+    }));
+    const rig = montarEnviarLi({ passos: ultimoPassoAcrescenta(novos) });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.comProblemas,
+      mensagem: comProblemas(MAX_VARIACOES_LI + 1),
+    });
+    expect(rig.lido().problemas.map((p) => p.produtoId)).toEqual(
+      novos.slice(0, MAX_VARIACOES_LI + 1).map((p) => p.produtoId),
+    );
+  });
+
+  it('a main product id outside the family grammar ⇒ `falha-interna`, ONE `alvo-invalido` ERROR line, no PUT', async () => {
+    const raiz = 'prod pai';
+    const rig = montarStatusLi({ raiz, passos: PASSOS_COM_FOTOS_LI });
+    const db = asDb(rig.db);
+    const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: raiz };
+    const g = await gravarInicioAnuncioLi(db, alvo, await lerAnuncioLi(db, CONTA_ENVIAR_LI, raiz), {
+      acao: ACAO_ANUNCIO_LI.enviar,
+      execucao: 'exec-1',
+      agoraMs: rig.relogio.agoraMs,
+      ficha: FICHA_ENVIAR_LI,
+      fichaEm: rig.relogio.agoraMs,
+      opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: null,
+    });
+    expect(g.kind).toBe('gravado');
+    await rig.agendador.enfileirar(
+      { tipo: 'anuncio', ...alvo, execucao: 'exec-1', seq: 0 },
+      { atrasoS: 0 },
+    );
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(rig.logger.error).toHaveBeenCalledTimes(1);
+    expect(rig.logger.error).toHaveBeenCalledWith('[loja-integrada/anuncio] alvo-invalido', {
+      contaId: CONTA_ENVIAR_LI,
+      produtoId: raiz,
+    });
+    expect(rig.puts()).toEqual([]);
   });
 
   it('the production table: the photo step’s `falha-interna` keeps a variation’s problem', async () => {
@@ -733,6 +920,19 @@ describe('Enviar — the end', () => {
         codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
       });
       expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual(SKU_Z);
+    });
+
+    it('gone from the ERP at its turn ⇒ `conferencia`, both problems listed', async () => {
+      const rig = problemaEOutro();
+      await rig.iniciarEnviar();
+      await enviarAteOCorpoDe(rig, FILHO_2_ENVIAR_LI);
+      await produtoCollection.docRef(asDb(rig.db), {}, FILHO_2_ENVIAR_LI).delete();
+      await enviarRestante(rig);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.conferencia });
+      expect(rig.lido().problemas.map((p) => [p.produtoId, p.codigo])).toEqual([
+        ...SKU_Z,
+        [FILHO_2_ENVIAR_LI, CODIGO_RECUSA_ANUNCIO_LI.produtoAusente],
+      ]);
     });
   });
 
@@ -1018,6 +1218,53 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
   });
 
+  it('the store’s own form of our description first seen after a read-back that could not read a field ⇒ remembered, no note, ONE PUT', async () => {
+    const rig = ate0Fim({
+      familia: { descricao: '<p>a<br/>b</p>' },
+      loja: { gravacaoProduto: reescreverBr() },
+    });
+    let putou = false;
+    rig.p.fila.push((r) => {
+      if (r.metodo === 'PUT') putou = true;
+      if (!putou || r.metodo !== 'GET') return null;
+      return respostaJson(200, { ...rig.paiNaLoja(), categorias: ['nao-e-uma-uri'] });
+    });
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
+  });
+
+  it('a store that keeps our description in its own form ⇒ the main product settled in ONE task, no look', async () => {
+    const rig = ate0Fim({
+      familia: { descricao: '<p>a<br/>b</p>' },
+      loja: { gravacaoProduto: reescreverBr() },
+    });
+    await rig.iniciarEnviar();
+    const rodadas = await rig.rodarTudo();
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(desfechos(rodadas)).not.toContain('pausa');
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+  });
+
+  it('the first look that recognises the store’s form, then a PUT of another field ⇒ that form remembered', async () => {
+    const rig = ate0Fim({
+      familia: { descricao: '<p>a<br/>b</p>' },
+      loja: { gravacaoProduto: reescreverBr() },
+    });
+    rig.depoisDoPut(503);
+    await enviarAte(rig, ETAPA.corpo);
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    const caminho = `produtos/${RAIZ_ENVIAR_LI}`;
+    rig.db.seed(caminho, { ...(rig.db.ler(caminho) ?? {}), nome: 'Produto novo' });
+    await enviarRestante(rig);
+    expect(rig.corpoDosPuts().map((c) => c.nome)).toEqual(['Produto 500', 'Produto novo']);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
+  });
+
   it('a read-back that cannot read a fingerprinted field ⇒ a look, no strike; read again ⇒ confirmed', async () => {
     const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
     let putou = false;
@@ -1060,6 +1307,23 @@ describe('Enviar — a store that misbehaves during an edit', () => {
       problemas: [{ produtoId: FILHO_ENVIAR_LI, codigo: CODIGO_ANUNCIO_LI.recusadoPelaLoja }],
     });
     expect(rig.lido().emEscrita).toEqual({});
+  });
+
+  it('a variation’s PUT and its confirming read refused 401 ⇒ the credential sentence names the store', async () => {
+    const rig = ate0Fim({ familia: { filho: { nome: 'Produto 501 novo' } } });
+    rig.p.fila.push(
+      naProxima('/v1/produto/501', 'PUT', () => respostaJson(401, {})),
+      naProxima('/v1/produto/501/', 'GET', () => respostaJson(401, {})),
+    );
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.credencial,
+      mensagem: mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, {
+        codigo: CODIGO_ANUNCIO_LI.credencial,
+        params: { conta: 'Loja conta-1' },
+      }),
+    });
   });
 
   it('a variation’s PUT refused with 401, the confirming read too ⇒ the job stops `credencial`, no problem', async () => {
@@ -1214,6 +1478,35 @@ describe('Enviar — lost replies', () => {
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(2);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+  });
+
+  it('a field not kept behind a lost reply, then another not kept on the next PUT ⇒ the note lists both in the fields’ order', async () => {
+    /** A store that keeps a changed name with a suffix and a changed height one more than sent. */
+    const gravacao: GravacaoProdutoLi = (corpo, detalhe, estoque) => {
+      const antes = { nome: detalhe.nome, altura: detalhe.altura };
+      gravarProdutoInteiroLi(corpo, detalhe, estoque);
+      if (detalhe.nome !== antes.nome) detalhe.nome = `${String(detalhe.nome)} (loja)`;
+      if (detalhe.altura !== antes.altura) detalhe.altura = Number(detalhe.altura) + 1;
+    };
+    const rig = ate0Fim({
+      familia: { raiz: { alturaCm: 20 } },
+      loja: { gravacaoProduto: gravacao, putProduto: { uma: [{ perdida: true, chegou: true }] } },
+    });
+    await rig.iniciarEnviar();
+    while (rig.puts().length < 1) await rig.rodarProxima();
+    const caminho = `produtos/${RAIZ_ENVIAR_LI}`;
+    rig.db.seed(caminho, { ...(rig.db.ler(caminho) ?? {}), nome: 'Produto novo' });
+    await enviarRestante(rig);
+    expect(rig.corpoDosPuts().map((c) => [c.nome, c.altura])).toEqual([
+      ['Produto 500', 20],
+      ['Produto novo', 20],
+      ['Produto 501', 20],
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
+      [N.lojaNaoGuardou, [C.nome, C.altura]],
+    ]);
   });
 });
 
