@@ -70,7 +70,7 @@ describe('the listing tipo (Loja Integrada step 11)', () => {
       params: {
         loja: 'Loja A',
         produto: 'prod-pai',
-        acao: 'pausar',
+        acao: 'enviar',
         codigo: 'loja-nao-respondeu',
         mensagem: 'A loja não respondeu.',
       },
@@ -80,7 +80,7 @@ describe('the listing tipo (Loja Integrada step 11)', () => {
       atualizadoEm: AGORA_US,
     });
     expect(linha.tipo).toBe('lojaIntegradaAnuncio');
-    expect(linha.params).toMatchObject({ acao: 'pausar', codigo: 'loja-nao-respondeu' });
+    expect(linha.params).toMatchObject({ acao: 'enviar', codigo: 'loja-nao-respondeu' });
   });
 });
 

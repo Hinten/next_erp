@@ -1593,21 +1593,18 @@ export const TIPO_AVISO_LABELS = {
  *    nothing to send — never when it had something to send and queued none);
  *    and the orphan pass once the conta is gone.
  *
- * **`lojaIntegradaAnuncio`** — a listing job of one ROOT produto in one Loja
- *    Integrada conta (master plan step 11: Enviar, Pausar or Reativar) ended in
- *    `erro`. A Pausar or Reativar that fails over a row an Enviar raised, or
- *    over a `dado-perdido` row, leaves that row as it is: the card carries the
- *    failure. `critico` for `dado-perdido` and `criacao-incerta`, else `atencao`.
+ * **`lojaIntegradaAnuncio`** — an Enviar of one ROOT produto in one Loja
+ *    Integrada conta (master plan step 11) ended in `erro`. Pausar and Reativar
+ *    never touch this row: their failures are `lojaIntegradaAnuncioStatus`.
+ *    `critico` for `dado-perdido` and `criacao-incerta`, else `atencao`.
  *
  *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: produtoId })`
  *    — one row per (conta, root produto).
  *  - **`params`**: `loja`, `produto` (the ERP produto id), `acao`, `codigo` (also
  *    the `motivo`) and `mensagem` (the job's own sentence).
  *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
- *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
- *    (any open row); a Pausar or Reativar that ends `concluido` (only a row a
- *    status job raised that is not `dado-perdido`); and the orphan pass once the
- *    conta is gone.
+ *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`;
+ *    and the orphan pass once the conta is gone.
  *
  * **`lojaIntegradaAnuncioStatus`** — a Pausar or a Reativar of one ROOT produto
  *    in one Loja Integrada conta (master plan step 11) ended in `erro`. `critico`

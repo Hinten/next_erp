@@ -25,7 +25,7 @@ import {
   type OpcoesEnfileiramentoAnuncioLi,
   criarAgendadorAnuncioLi,
 } from '../anuncio/agendadorAnuncio';
-import { chaveDoAvisoAnuncioLi } from '../anuncio/avisosAnuncio';
+import { chaveDoAvisoStatusAnuncioLi } from '../anuncio/avisosAnuncio';
 import {
   type DepsAnuncioLi,
   type ResultadoDespachoAnuncioLi,
@@ -398,7 +398,10 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     relogio,
     agendador,
     ambiente,
-    caminhos: { doc: caminhoDoc, aviso: caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, raiz)) },
+    caminhos: {
+      doc: caminhoDoc,
+      avisoStatus: caminhoAviso(chaveDoAvisoStatusAnuncioLi(CONTA, raiz)),
+    },
     iniciar,
     rodarProxima,
     rodarTudo,
