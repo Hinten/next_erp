@@ -118,10 +118,10 @@ import {
   type ModoImportacaoLi,
   PENDENCIA_IMPORTACAO_LI,
   RELACAO_VINCULO_LI,
-  produtoLojaIntegradaLinkSchema,
   vinculoLiDaContaEId,
 } from '@delfrance/schemas';
 
+import { difereDoArmazenadoLi } from '../produtos/espelhoVinculoLi';
 import type { PlanoDaFamiliaLi, VinculoPlanejadoLi } from './plano';
 import {
   type DepsResolucaoLi,
@@ -208,20 +208,6 @@ export function vinculoConfirmadoLi(desfecho: DesfechoDoVinculoLi): boolean {
 /* -------------------------------------------------------------------------- */
 
 /**
- * A stored mirror field read by the LINK SCHEMA's own field (its `.default()` for an absent one),
- * never a copy of its defaults here; `null` when the schema refuses the stored value (`null`, a
- * string, a number): there is no value to compare, so the live one is written over it.
- */
-function espelhoArmazenado(
-  armazenado: Readonly<Record<string, unknown>>,
-  chave: 'ativo' | 'bloqueado' | 'removido',
-): boolean | null {
-  const bruto = Object.hasOwn(armazenado, chave) ? armazenado[chave] : undefined;
-  const lido = produtoLojaIntegradaLinkSchema.shape[chave].safeParse(bruto);
-  return lido.success ? lido.data : null;
-}
-
-/**
  * The refresh patch of ONE stored link (module header): the mirror where it differs from the
  * stored value as the link schema reads it — or where the schema cannot read one —, every other
  * planned field where the stored one is `null` or absent. Pure.
@@ -234,7 +220,7 @@ export function patchDoVinculoLi(
   for (const chave of ['ativo', 'bloqueado', 'removido'] as const) {
     const vivo = vinculo.espelho[chave];
     if (vivo === undefined) continue;
-    if (espelhoArmazenado(armazenado, chave) !== vivo) patch[chave] = vivo;
+    if (difereDoArmazenadoLi(armazenado, chave, vivo)) patch[chave] = vivo;
   }
   for (const [chave, valor] of Object.entries(vinculo.preencher)) {
     if (valor === undefined) continue;
