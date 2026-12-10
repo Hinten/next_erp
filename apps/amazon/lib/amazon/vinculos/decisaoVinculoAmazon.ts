@@ -12,6 +12,8 @@
  * that parent ({@link detentorDoMembroDeKitVinculoAmazon}); when the parent is a kit
  * family-of-one root whose `filhoUnicoId` is the picked id, the holder is the parent (the kit
  * root every other channel binds to). A kit-variation child of a family of many stays itself.
+ * Both steps live in `packages/schemas` (`produto/pureLogic/unidadeVinculoAmazon.ts`), moved
+ * there unchanged so the web reads the same rule, and are re-exported here.
  *
  * ## The SKU's existing links ({@link desfechoDosDonosVinculoAmazon})
  *
@@ -30,8 +32,9 @@
  *
  * ## Refusal 4 ({@link recusaDeVariacoesVinculoAmazon})
  *
- * The listings flows' own rule (`listings/vinculoListing.ts`): a unit with a child other than a
- * kit root's sole member sells nothing of its own. Checked before any Amazon call.
+ * The listings flows' rule (`unidadeComVariacoesAmazon`, `packages/schemas`, which
+ * `listings/vinculoListing.ts` re-exports): a unit with a child other than a kit root's sole
+ * member sells nothing of its own. Checked before any Amazon call.
  *
  * ## Amazon's live listing
  *
@@ -56,9 +59,10 @@
 import { type ListingAmazon, MARKETPLACE_ID_BR } from '@delfrance/integrations-amazon-sp-api';
 import {
   MOTIVO_RECUSA_VINCULO_AMAZON,
+  type PassoDetentorVinculoAmazon,
   type ProdutoAmazonLink,
-  ehFamiliaDeUm,
-  naoDocId,
+  detentorDoMembroDeKitVinculoAmazon,
+  passoDoDetentorVinculoAmazon,
   produtoAmazonLinkSchema,
   toOuterRef,
 } from '@delfrance/schemas';
@@ -66,11 +70,10 @@ import {
 import { avaliarListingEstoqueAmazon } from '../estoque/gateListing';
 import { CONTADOR_ESTOQUE_AMAZON, MOTIVO_ESTOQUE_AMAZON } from '../estoque/motivosEstoque';
 import { unidadeComVariacoesListingAmazon } from '../listings/vinculoListing';
-import {
-  type DocVinculoAmazon,
-  type DonoLidoAmazon,
-  type LeituraVinculosDoSkuAmazon,
-  unidadeDoDonoAmazon,
+import type {
+  DocVinculoAmazon,
+  DonoLidoAmazon,
+  LeituraVinculosDoSkuAmazon,
 } from '../pedidos/vinculoProdutoAmazon';
 
 /** A produto document as read (masked or whole). */
@@ -80,53 +83,17 @@ type Raw = Readonly<Record<string, unknown>>;
 /*                                  the holder                                */
 /* -------------------------------------------------------------------------- */
 
-/** The holder, or the one parent read the kit-member hop needs first (module header). */
-export type PassoDetentorVinculoAmazon =
-  | { readonly tipo: 'detentor'; readonly detentorId: string }
-  | { readonly tipo: 'ler-pai'; readonly paiId: string };
-
 /**
- * The first step of the holder (module header): a picked kit with a parent other than itself
- * asks for that parent's read (`ler-pai`); anything else is decided here, with no read — a
- * `paiId` that is no document id included: it names no parent that can be read.
- * `raw` holds at least `ehKit`, `paiId` and `filhoUnicoId`.
+ * The holder (module header): its first step, the kit-member hop's answer once the parent was
+ * read, and their result type. All three live in `packages/schemas`
+ * (`produto/pureLogic/unidadeVinculoAmazon.ts`), moved there unchanged; re-exported here so the
+ * link routes' body keeps its import.
  */
-export function passoDoDetentorVinculoAmazon(
-  produtoId: string,
-  raw: Raw,
-): PassoDetentorVinculoAmazon {
-  const paiId = raw.paiId;
-  if (raw.ehKit === true && typeof paiId === 'string' && !naoDocId(paiId) && paiId !== produtoId) {
-    return { tipo: 'ler-pai', paiId };
-  }
-  return { tipo: 'detentor', detentorId: unidadeDoDonoAmazon(produtoId, raw) };
-}
-
-/**
- * The holder of a picked kit whose parent was read (`pai`: its document, or `null` when gone):
- * the parent when it is a kit family-of-one root whose sole member is the picked produto, else
- * the picked produto's own unit.
- */
-export function detentorDoMembroDeKitVinculoAmazon(
-  produtoId: string,
-  raw: Raw,
-  paiId: string,
-  pai: Raw | null,
-): string {
-  if (
-    pai !== null &&
-    pai.ehKit === true &&
-    ehFamiliaDeUm({
-      id: paiId,
-      paiId: pai.paiId as string | null | undefined,
-      filhoUnicoId: pai.filhoUnicoId as string | null | undefined,
-    }) &&
-    pai.filhoUnicoId === produtoId
-  ) {
-    return paiId;
-  }
-  return unidadeDoDonoAmazon(produtoId, raw);
-}
+export {
+  detentorDoMembroDeKitVinculoAmazon,
+  passoDoDetentorVinculoAmazon,
+  type PassoDetentorVinculoAmazon,
+};
 
 /* -------------------------------------------------------------------------- */
 /*                           the SKU's existing links                         */

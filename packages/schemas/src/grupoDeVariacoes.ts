@@ -64,7 +64,6 @@ export type Variante = z.infer<typeof varianteSchema>;
 
 /**
  * GrupoDeVariacoes — collection of variation groups (Tamanho, Cor, etc).
- * Mirrors `GrupoDeVariacoes` in `packages/produtos/lib/src/models.dart`.
  *
  * The marketplace link arrays:
  *  - Shopee links are typed here, field and element. They are authored by the
@@ -78,7 +77,10 @@ export type Variante = z.infer<typeof varianteSchema>;
  *    on every save, so a typed field would let one half-made stored link block
  *    renaming the grupo or adding a size — the trap the Loja Integrada conta
  *    screen already hit. Read it only through `lerLinksVariacoesLi`.
- *  - Amazon remains legacy JSON until that channel defines its own contract.
+ *  - Amazon has two fields: `linksVariacoesAmazon` stays untyped and unread, and
+ *    `vinculosVariacoesAmazon` is the Amazon family page's pre-fill of a family's
+ *    axis values, per conta (master plan step 11), tolerant on purpose for the
+ *    same reason as the Loja Integrada field.
  */
 export const grupoDeVariacoesSchema = z.object({
   nome: z.string().min(1),
@@ -101,6 +103,9 @@ export const grupoDeVariacoesSchema = z.object({
   linksVariacoesShopee: z.array(linkVariacoesShopeeSchema).nullable().optional(),
   linksVariacoesli: z.array(z.json()).nullable().optional(),
   linksVariacoesAmazon: z.array(z.json()).nullable().optional(),
+  // Amazon (step 11): the conta-scoped pre-fill of a family's axis values. Tolerant ON PURPOSE,
+  // as `linksVariacoesli`: its element contract comes with its first reader.
+  vinculosVariacoesAmazon: z.array(z.json()).nullable().optional(),
 });
 
 export type GrupoDeVariacoes = z.infer<typeof grupoDeVariacoesSchema>;

@@ -27,7 +27,9 @@ import {
 import {
   CAMPOS_VINCULO_ANCORA_AMAZON,
   CONTA_ID_AMAZON_REGEX,
+  FONTE_VALOR_FICHA_AMAZON,
   INTEGRACAO_TIPO,
+  PAPEL_FICHA_AMAZON,
   contaDoLinkAmazon as contaDoLinkAmazonCompartilhado,
   raizDoTitularAmazon as raizDoTitularAmazonCompartilhado,
   vinculoAmazonConta,
@@ -723,6 +725,15 @@ describe('★ the bare survivor reads are add-safe: no by-id read of a produto o
 /* -------------------------------------------------------------------------- */
 
 describe('★ parity with skusDaConta (the backends’ reach) as CONTAINMENT', () => {
+  /** A stored sku ficha (master plan step 11), raw. Invented values. */
+  const FICHA_SKU = {
+    papel: PAPEL_FICHA_AMAZON.sku,
+    versao: 1,
+    productType: 'TIPO_TESTE',
+    valores: {
+      item_name: { valor: '"Azul"', fonte: FONTE_VALOR_FICHA_AMAZON.editado, base: null },
+    },
+  };
   /** Conta ids inside CONTA_ID_AMAZON_REGEX (`skusDaConta` throws outside it). */
   const CONTAS = [C1, 'conta_Amazon-2'];
   /** Every body the schemas tables use, under a conta ref the case fills in. */
@@ -738,11 +749,13 @@ describe('★ parity with skusDaConta (the backends’ reach) as CONTAINMENT', (
     ['marketplaceIds empty', { sku: 'X', marketplaceIds: [] }],
     ['a sku of one space', { sku: ' ' }],
     ['a sku that looks like a path', { sku: 'a/b' }],
+    ['a published link carrying its ficha (master plan step 11)', { sku: 'X', ficha: FICHA_SKU }],
     ['an empty sku', { sku: '' }],
     ['no sku', {}],
     ['a null sku', { sku: null }],
     ['a numeric sku', { sku: 123 }],
     ['a sku in an array', { sku: ['X'] }],
+    ['a draft carrying a ficha (master plan step 11: sku null)', { sku: null, ficha: FICHA_SKU }],
   ];
 
   async function contaNoAnchor(dados: DocData, conta: string): Promise<boolean> {
@@ -769,8 +782,8 @@ describe('★ parity with skusDaConta (the backends’ reach) as CONTAINMENT', (
       }
     }
     // ÂNCORA: both halves of the table are exercised.
-    expect(alcancados).toBe(2 * 2 * 8);
-    expect(fora).toBe(2 * 2 * 5);
+    expect(alcancados).toBe(2 * 2 * 9);
+    expect(fora).toBe(2 * 2 * 6);
   });
 
   it.each([

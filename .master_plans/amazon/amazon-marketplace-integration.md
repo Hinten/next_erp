@@ -721,6 +721,16 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
 
 `putListingsItem` with `VALIDATION_PREVIEW` first; families; pause through `purchasable_offer.end_at`.
 
+- **Amendment (2026-12-10, PR 11-a: the data contracts only; no writer, screen, route or Amazon call yet, and no check of a value's JSON or of a grupo entry's shape: each comes with its first caller in a later PR of this step):**
+  - **Three kinds of doc under `produtos/{id}/prodAmazon`:** a link (any id; step 9 creates it at the sha256 hex of the conta and the SKU), a draft at `rascunho-<contaId>` and a family doc at `familia-<contaId>` (the parent listing). The link schema's `sku` may now be `null`; drafts and family docs always carry `null`, so no backend counts them or sends to them (every reader already skipped a doc with no SKU; tests now pin it). `classificarDocAmazon` (`packages/schemas`) is the one reader that tells the kinds apart, and a doc the backends count is a link whatever its id. `docRascunhoAmazon` and `docFamiliaAmazon` are the only builders of the new kinds; their write schema refuses a `sku`, a parent pointer and a `publicacao`.
+  - **Two optional maps, absent on every step-9 link:** `ficha`, the listing draft the browser writes (a header, `valores`, and a family's `modelo`), read entry by entry so one bad attribute never hides the others; and `publicacao`, what the publish tasks write (the preview, the send lock, the issues, the pause).
+  - **A value is stored as canonical JSON text** (sorted keys, no spaces), and a JSON `null` only as the field `null`, so equal text means equal value. The package root checks only the text's size.
+  - **Size caps:** 64 KiB per text, 512 KiB per `ficha`, 256 KiB per `publicacao`, 100 issues per `publicacao` list, 736 bytes per attribute key (so its deepest field path stays under Firestore's 1,500 bytes). A writer of either map must size the whole doc against 1 MiB less a 128 KiB reserve, so the stock and price outcomes always keep room to grow. Open before the first writer: the anchor trigger receives each write's doc before and after it, and the Cloud Functions quotas page lists 512 KB for a 2nd-gen Eventarc event; not measured yet.
+  - **The order import** now reads a SKU's link docs as keys alone (`select()`), so a link's `ficha` never adds to its read.
+  - **The grupo** gains `vinculosVariacoesAmazon`, the per-conta pre-fill of a family's axis values: an untyped array, tolerant like the Loja Integrada field. The web's grupo form hides it, and a copied grupo starts with `null`. The older `linksVariacoesAmazon` field is unchanged.
+  - **The unit rule** (a link's holder, the unit a dono stands for, refusal 4) moved unchanged from `apps/amazon` to `packages/schemas`, so the web can use it; the app re-exports it under the old names, and its `estrutura.test.ts` refuses any use of the family helpers there.
+  - **No rules, index, TTL or migration change:** `prodAmazon` stays a loose pass-through domain, and every new field is optional, so a stored doc without one still parses.
+
 ### Step 12: Stock sync — PRE
 
 - **Gate:** `estoque.suporte: 'sim'`, `protocolo: 'feed-assincrono'` (31 SKUs or more) with per-SKU patches for a batch of at most 30. **Trigger:**

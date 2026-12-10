@@ -33,6 +33,8 @@ export * from './collection/vinculosShopee'; // pure link folds: a prodshopee's 
 export * from './collection/shopeeLinkVariacoes'; // typed grupoDeVariacoes.linksVariacoesShopee[] element (bare const)
 export * from './collection/lojaIntegradaLinkVariacoes'; // typed grupoDeVariacoes.linksVariacoesli[] element + its reader and validator (bare const)
 export * from './collection/amazonLink'; // typed Amazon link-doc write shapes (not DomainSchemas)
+export * from './collection/amazonLinkFicha'; // the step-11 `ficha` map of an Amazon doc (draft, family, link)
+export * from './collection/amazonLinkDocs'; // the Amazon doc kinds: fixed ids, the ONE classifier, the new-doc builders
 export * from './collection/magaluLink'; // typed Magalu link-doc write shapes (not DomainSchemas)
 export * from './collection/lojaIntegradaLink'; // typed Loja Integrada link-doc write shapes (not DomainSchemas)
 
@@ -45,6 +47,7 @@ export * from './pureLogic/precoCalculo'; // price-formula engine, kit cost, pre
 export * from './pureLogic/variacoes'; // variation cartesian / reconstruct / reconcile helpers
 export * from './pureLogic/familia'; // parent ⇄ sole-member identity + ehKitVirtualEfetivo (shared by web and the backends)
 export * from './pureLogic/skuExato'; // exact seller SKU candidate selection
+export * from './pureLogic/unidadeVinculoAmazon'; // the Amazon unit rule: a link's holder, its unit, refusal 4
 export * from './pureLogic/fotosVariacao'; // per-variant gallery resolution (own → tagged → parent)
 export * from './pureLogic/kitVariacoes'; // "Gerar Variações" kit-component matcher
 export * from './pureLogic/kitEstoque'; // kit available-stock (min over limitarEstoque components)
