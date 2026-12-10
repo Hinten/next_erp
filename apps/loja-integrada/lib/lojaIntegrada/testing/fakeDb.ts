@@ -23,7 +23,9 @@
  *    stamp (`WriteBatch.update` in `@google-cloud/firestore`), so the server
  *    only ever sees an update-time precondition, and a document that is gone
  *    fails it;
- *  - `doc.delete()` — idempotent, like the real one;
+ *  - `doc.delete()` — idempotent, like the real one; `doc.delete({ lastUpdateTime })` rejects 9
+ *    on a stale stamp AND on a missing doc, as the update does (the stamp is the only
+ *    precondition the server sees);
  *  - `doc.set(data, { merge: true })` — an upsert of FLAT fields (step 3: the
  *    shared notification store's `mark` is a merge-set). Exactly that option:
  *    any other option throws, and so does a nested map in the patch, whose
@@ -511,6 +513,24 @@ interface PrecondicaoFake {
   readonly lastUpdateTime?: unknown;
 }
 
+/**
+ * A single delete's precondition: none, or exactly `{ lastUpdateTime }` (module header); any other
+ * shape is not modelled and throws before anything is written.
+ */
+function carimboDaPrecondicaoDeRemocao(precondicao: unknown): unknown {
+  if (precondicao === undefined) return undefined;
+  if (
+    typeof precondicao === 'object' &&
+    precondicao !== null &&
+    Object.keys(precondicao).length === 1 &&
+    'lastUpdateTime' in precondicao &&
+    precondicao.lastUpdateTime !== undefined
+  ) {
+    return precondicao.lastUpdateTime;
+  }
+  throw new Error('FakeDb: delete com precondição não é modelado');
+}
+
 /** The refusals a `create` payload meets when it is handed over (module header). */
 function validarCriacao(caminho: string, data: DocData): void {
   recusarIndefinido(data, caminho);
@@ -845,10 +865,14 @@ export class FakeDb {
         return { writeTime };
       },
       delete: async (precondicao?: unknown) => {
-        if (precondicao !== undefined) {
-          throw new Error('FakeDb: delete com precondição não é modelado');
-        }
+        const carimbo = carimboDaPrecondicaoDeRemocao(precondicao);
         await this.antesDeEscrever(caminho);
+        if (carimbo !== undefined) {
+          const atual = this.store.get(caminho);
+          if (atual === undefined || !atual.updateTime.isEqual(carimbo)) {
+            throw grpc(9, 'FAILED_PRECONDITION');
+          }
+        }
         const writeTime = this.registrar('delete', caminho, null);
         this.store.delete(caminho);
         return { writeTime };

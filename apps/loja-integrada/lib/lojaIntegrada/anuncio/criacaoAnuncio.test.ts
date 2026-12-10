@@ -131,6 +131,11 @@ const vinculoEm = (rig: RigEnviarLi, produtoId: string, id: number) =>
 const vinculosDe = (rig: RigEnviarLi, produtoId: string) =>
   rig.db.idsEm(`produtos/${produtoId}/produtolojaintegrada`);
 
+/** A link document of this conta with no store id yet: a draft. */
+const RASCUNHO = { contaLojaIntegrada: `documents/integracao/${CONTA_ENVIAR_LI}`, id: null };
+const RASCUNHO_RAIZ = `produtos/${RAIZ_ENVIAR_LI}/produtolojaintegrada/rascunho`;
+const RASCUNHO_FILHO = `produtos/${FILHO_ENVIAR_LI}/produtolojaintegrada/rascunho`;
+
 /** An intent another run left: `em` long before this run started, unless said otherwise. */
 function intencaoAntiga(
   rig: RigEnviarLi,
@@ -407,13 +412,13 @@ describe('Enviar — what the look-up before a create finds', () => {
     },
   );
 
-  it('a draft link of this conta on the main product ⇒ `vinculo-ilegivel`, no POST', async () => {
+  it('a draft of this conta appearing on the main product after the start ⇒ `vinculo-ilegivel`, no POST', async () => {
     const rig = novaFamilia();
-    rig.db.seed(`produtos/${RAIZ_ENVIAR_LI}/produtolojaintegrada/rascunho`, {
-      contaLojaIntegrada: `documents/integracao/${CONTA_ENVIAR_LI}`,
-      id: null,
-    });
-    await enviar(rig);
+    await rig.iniciarEnviar();
+    await rig.rodarProxima();
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    await rig.rodarTudo();
+    conferir(rig);
     expect(rig.registroDosPosts).toEqual([]);
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
@@ -422,13 +427,78 @@ describe('Enviar — what the look-up before a create finds', () => {
     });
   });
 
-  it('NEIGHBOUR: another conta’s draft ⇒ the POST goes', async () => {
+  it('NEIGHBOUR: another conta’s draft ⇒ kept, and the POST goes', async () => {
     const rig = novaFamilia();
-    rig.db.seed(`produtos/${RAIZ_ENVIAR_LI}/produtolojaintegrada/rascunho`, {
-      contaLojaIntegrada: 'documents/integracao/conta-2',
-      id: null,
+    const outra = { ...RASCUNHO, contaLojaIntegrada: 'documents/integracao/conta-2' };
+    rig.db.seed(RASCUNHO_RAIZ, outra);
+    await enviar(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toEqual(outra);
+  });
+});
+
+describe('Enviar — the drafts of this conta on a new member, at the start', () => {
+  it('removed before anything is sent; the creates go: ONE POST each', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    rig.db.seed(RASCUNHO_FILHO, RASCUNHO);
+    await enviar(rig);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toBeUndefined();
+    expect(rig.db.ler(RASCUNHO_FILHO)).toBeUndefined();
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject(NO_PRECO);
+    expect(rig.logger.warn).not.toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] rascunho-mudou',
+      expect.anything(),
+    );
+  });
+
+  it('NEIGHBOUR: a draft beside a member the store lists ⇒ kept (only a new member loses its drafts)', async () => {
+    const rig = montarEnviarLi({ filas: 'abertas', familia: { raiz: COM_PRECO } });
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    await enviar(rig);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toEqual(RASCUNHO);
+    expect(rig.registroDosPosts).toEqual([]);
+  });
+
+  it('under a dry run ⇒ kept, and the simulation answers as the real run would', async () => {
+    const rig = novaFamilia({ valvula: MODO_LI.dryRun });
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    await enviar(rig);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toEqual(RASCUNHO);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, problemas: [] });
+  });
+
+  it('changed between its read and its delete, still a draft ⇒ kept with ONE WARNING; its create refuses it', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    rig.db.antesDaProximaEscrita(RASCUNHO_RAIZ, () => {
+      rig.db.seed(RASCUNHO_RAIZ, { ...RASCUNHO, nome: 'outro nome' });
     });
     await enviar(rig);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toEqual({ ...RASCUNHO, nome: 'outro nome' });
+    expect(rig.logger.warn).toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] rascunho-mudou',
+      expect.objectContaining({ membro: RAIZ_ENVIAR_LI, docId: 'rascunho' }),
+    );
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
+  });
+
+  it('NEIGHBOUR: removed by someone else meanwhile ⇒ no warning; the create goes', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    rig.db.antesDaProximaEscrita(RASCUNHO_RAIZ, async () => {
+      await produtoLojaIntegradaLinkCollection
+        .docRef(asDb(rig.db), { produtoId: RAIZ_ENVIAR_LI }, 'rascunho')
+        .delete();
+    });
+    await enviar(rig);
+    expect(rig.logger.warn).not.toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] rascunho-mudou',
+      expect.anything(),
+    );
     expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
   });
 });

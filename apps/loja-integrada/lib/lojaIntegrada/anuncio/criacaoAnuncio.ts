@@ -34,6 +34,8 @@
  * pieces (`planejarVinculoLi`, `vincularProdutoLi`), before the checkpoint that clears the intent.
  */
 import { Timestamp } from 'firebase-admin/firestore';
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
+import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import {
   LiHttpError,
   type ProdutoCompletoDetalheLi,
@@ -85,9 +87,15 @@ import type {
   DesfechoDoPassoLi,
   EntradaComMotorLi,
   EntradaDoPassoLi,
+  InicioDaAcaoLi,
   MotorAbertoLi,
 } from './despachoAnuncio';
-import { lerErpDoFilhoLi, lerErpDoPaiLi, modoDoEnviarLi } from './entradaEnviar';
+import {
+  conferirInicioDoEnviarLi,
+  lerErpDoFilhoLi,
+  lerErpDoPaiLi,
+  modoDoEnviarLi,
+} from './entradaEnviar';
 import { lerProdutoBrutoLi } from './entradaStatus';
 import {
   type ErroDoFimLi,
@@ -99,6 +107,7 @@ import {
 } from './estadoAnuncio';
 import {
   falhaDaEscritaAnuncioLi,
+  linhaDeAvisoAnuncioLi,
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
@@ -586,6 +595,41 @@ function incertaLi(dryRun: boolean, sku: string): DesfechoDoPassoLi {
 }
 
 /**
+ * The Enviar's `seq` 0 check (`conferirInicioDoEnviarLi`), then, under `on` and with no problem,
+ * every draft of this conta on a NEW member removed: a draft would refuse the new id's link at the
+ * member's `criar`. Tier 1: each delete is preconditioned on the read that judged it; one that lost
+ * is read again, and a draft still standing is kept, with one WARNING (its `criar` refuses it).
+ */
+export async function inicioDaPublicacaoLi(e: EntradaDoPassoLi): Promise<InicioDaAcaoLi> {
+  const r = await conferirInicioDoEnviarLi(e);
+  const { contaId, produtoId: raiz } = e.doc;
+  if (r.problemas.length > 0 || r.membros === null) return r;
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) return r;
+  for (const m of r.membros) {
+    if (m.idLi === null) await apagarRascunhosLi(e, m.produtoId);
+  }
+  return r;
+}
+
+/** One new member's drafts of this conta, each deleted on its own read's stamp. */
+async function apagarRascunhosLi(e: EntradaDoPassoLi, produtoId: string): Promise<void> {
+  const { contaId, produtoId: raiz, execucao, seq, acao } = e.doc;
+  const snap = await produtoLojaIntegradaLinkCollection.ref(e.db, { produtoId }).get();
+  for (const d of snap.docs) {
+    if (!rascunhoLiDaConta(d.data(), contaId)) continue;
+    try {
+      await d.ref.delete({ lastUpdateTime: d.updateTime });
+    } catch (err) {
+      if (!isGrpcStatusError(err) || (err.code !== 9 && err.code !== 5)) throw err;
+      const depois = await d.ref.get();
+      if (!depois.exists || !rascunhoLiDaConta(depois.data(), contaId)) continue;
+      const ids = { contaId, produtoId: raiz, execucao, seq, acao, membro: produtoId };
+      linhaDeAvisoAnuncioLi(e.deps, 'rascunho-mudou', { ...ids, docId: d.id });
+    }
+  }
+}
+
+/**
  * The member's own link documents, read before anything is sent: a draft of this conta, or a store
  * id the run did not create, would refuse the new id's link — so nothing is created beside them.
  * `null`: the member may be created; with an open intent, the id its link names is a candidate.
@@ -595,13 +639,15 @@ async function vinculoDoNovoLi(
   aberto: MotorAbertoLi,
   quem: NovoLi,
   intencao: IntencaoLi | null,
+  dryRun: boolean,
 ): Promise<{ readonly idLi: number | null } | DesfechoDoPassoLi> {
   const { contaId, produtoId: raiz } = e.doc;
   const { produtoId, rotulo } = quem;
   const links =
     produtoId === raiz ? e.vinculosDaRaiz : await lerVinculosDoProdutoLi(e.db, produtoId);
   const vinculo = vinculoPublicadoLi(contaId, links);
-  const rascunho = links.some((l) => rascunhoLiDaConta(l, contaId));
+  // A draft is removed at `seq` 0 under `on`; a dry run answers as if it had been.
+  const rascunho = !dryRun && links.some((l) => rascunhoLiDaConta(l, contaId));
   if (vinculo.tipo === 'novo' && !rascunho) return { idLi: null };
   if (vinculo.tipo === 'vinculado' && !rascunho && intencao !== null) return { idLi: vinculo.idLi };
   const codigo = CODIGO_RECUSA_ANUNCIO_LI.vinculoIlegivel;
@@ -628,7 +674,7 @@ export async function executarCriarLi(e: EntradaComMotorLi): Promise<DesfechoDoP
   if ('kind' in quem) return quem;
 
   const aberto = await e.abrirMotor();
-  const proprio = await vinculoDoNovoLi(e, aberto, quem, intencao);
+  const proprio = await vinculoDoNovoLi(e, aberto, quem, intencao, dryRun);
   if ('kind' in proprio) return proprio;
   const comPai = quem.paiIdLi === null ? null : { ...quem, paiIdLi: quem.paiIdLi };
   if (comPai !== null) {

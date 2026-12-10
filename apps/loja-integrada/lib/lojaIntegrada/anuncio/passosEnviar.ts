@@ -52,7 +52,7 @@ import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../c
 import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
-import { executarCriarLi, intencaoNoCorpoLi } from './criacaoAnuncio';
+import { executarCriarLi, inicioDaPublicacaoLi, intencaoNoCorpoLi } from './criacaoAnuncio';
 import { ausenteNoErp, erro, feito, fim, notaAcumuladaLi } from './desfechoEnviar';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
 import type {
@@ -62,12 +62,7 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import {
-  conferirInicioDoEnviarLi,
-  lerErpDoFilhoLi,
-  lerErpDoPaiLi,
-  modoDoEnviarLi,
-} from './entradaEnviar';
+import { lerErpDoFilhoLi, lerErpDoPaiLi, modoDoEnviarLi } from './entradaEnviar';
 import {
   type ErroDoFimLi,
   type FatoAnuncioLi,
@@ -674,7 +669,7 @@ function fimDoEnviar(e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi): FimAnunc
 
 /** Enviar: the main product's catalogue check, then each member's edit, then its end. */
 export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
-  conferirNoInicio: conferirInicioDoEnviarLi,
+  conferirNoInicio: inicioDaPublicacaoLi,
   passos: {
     [ETAPA_ANUNCIO_LI.conferirCadastro]: { executar: executarConferirCadastro },
     [ETAPA_ANUNCIO_LI.corpo]: { executar: executarCorpo },
