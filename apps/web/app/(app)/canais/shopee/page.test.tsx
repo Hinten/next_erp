@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { Integracao } from '@delfrance/schemas';
+import type { ActionConfig } from '@delfrance/ui';
 import type { ReactNode } from 'react';
 
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -12,18 +14,23 @@ import { shopeeClientFalso } from '@/lib/testing/shopeeClientFalso';
  * the page hands it: which actions exist, and whether the jobs panel is mounted.
  */
 const h = vi.hoisted(() => ({
-  permissoes: { write: true, delete: true },
+  permissoes: { write: true, delete: true, importarPedido: true },
   tableViewProps: null as null | Record<string, unknown>,
 }));
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/auth', async () => {
-  const { PERM } = await import('@delfrance/auth');
+  const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } = await import('@delfrance/auth');
+  const permissoes = new Map([
+    [PERM.integracao.write, 'write'],
+    [PERM.integracao.delete, 'delete'],
+    [PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE, 'importarPedido'],
+  ] as const);
   return {
-    usePermission: (bit: bigint) => ({
-      allowed: bit === PERM.integracao.write ? h.permissoes.write : h.permissoes.delete,
-      loading: false,
-    }),
+    usePermission: (bit: bigint) => {
+      const permissao = permissoes.get(bit);
+      return { allowed: permissao !== undefined && h.permissoes[permissao], loading: false };
+    },
   };
 });
 vi.mock('@/lib/shopee/client', async (importOriginal) => {
@@ -54,8 +61,10 @@ function renderPage() {
     </MantineTestProvider>,
   );
   const props = h.tableViewProps!;
+  const actions = props.actions as ActionConfig<Integracao>[];
   return {
-    actionIds: (props.actions as Array<{ id: string }>).map((a) => a.id),
+    actions,
+    actionIds: actions.map((a) => a.id),
     painel: props.renderActionsPanelExtra as
       | ((ctx: { collapsed: boolean }) => ReactNode)
       | undefined,
@@ -67,28 +76,55 @@ const FRASE_PRODUTOS =
   /Enviar estoque, enviar preços e pausar ou reativar anúncios pela lista de produtos ainda não atendem a Shopee\./;
 
 beforeEach(() => {
-  h.permissoes = { write: true, delete: true };
+  h.permissoes = { write: true, delete: true, importarPedido: true };
   h.tableViewProps = null;
 });
 
 describe('/canais/shopee', () => {
   it('a writer gets both job actions in the rail, with the jobs panel under them', () => {
     const { actionIds, painel, actionsPanel } = renderPage();
-    expect(actionIds).toEqual(['shopee-importar-todos', 'shopee-atualizar-precos', 'delete']);
+    expect(actionIds).toEqual([
+      'shopee-importar-todos',
+      'shopee-atualizar-precos',
+      'shopee-importar-pedido',
+      'delete',
+    ]);
     expect(actionsPanel).toEqual({ width: 300 });
     expect(painel).toBeTypeOf('function');
   });
 
   it('⭐ a viewer without integracao.write gets neither the actions NOR the panel — its reads are .write routes', () => {
-    h.permissoes = { write: false, delete: true };
+    h.permissoes = { write: false, delete: true, importarPedido: false };
     const { actionIds, painel } = renderPage();
     expect(actionIds).toEqual(['delete']);
     expect(painel).toBeUndefined();
   });
 
   it('the delete stays gated on its own bit', () => {
-    h.permissoes = { write: true, delete: false };
+    h.permissoes = { write: true, delete: false, importarPedido: false };
     expect(renderPage().actionIds).toEqual(['shopee-importar-todos', 'shopee-atualizar-precos']);
+  });
+
+  it('opens manual import for exactly one selected account with the marketplace order mask', () => {
+    h.permissoes = { write: false, delete: false, importarPedido: true };
+    const { actions, actionIds } = renderPage();
+    expect(actionIds).toEqual(['shopee-importar-pedido']);
+    const [action] = actions;
+    expect(action).toMatchObject({ requiresSelection: true, maxSelection: 1 });
+    const conta = { id: 'a', path: 'integracao/a', data: { nome: 'Loja A' } as Integracao };
+    const outra = { ...conta, id: 'b', path: 'integracao/b' };
+
+    act(() => {
+      void action!.run([]);
+      void action!.run([conta, outra]);
+    });
+    expect(screen.queryByRole('dialog', { name: 'Importar pedido manualmente' })).toBeNull();
+
+    act(() => {
+      void action!.run([conta]);
+    });
+    expect(screen.getByRole('dialog', { name: 'Importar pedido manualmente' })).toBeTruthy();
+    expect(screen.getByText('Loja A')).toBeTruthy();
   });
 
   it('says what the screen does, with no deployment claim', () => {
