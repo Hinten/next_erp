@@ -1,8 +1,10 @@
 # Reforma Tributária do Consumo (RTC) — IBS / CBS / IS
 
 Source of truth: **NT 2025.002 v1.51** (Jul/2026), `references/sources/nt/2025/`, with
-the XSD pack **PL_010f_v1.04** vendored (see “PL_010f” below). The v1.40 PDF
-stays beside it for provenance.
+the XSD pack **PL_010i_v1.02** vendored (NT 2025.002 v1.60 — see “PL_010i” and
+“PL_010f” below). The v1.40 PDF stays beside it for provenance; the **v1.60 PDF
+is NOT vendored** — only its `gTransfCred/competApur` change was read and
+applied (#2381's follow-up), so the rest of v1.60 is not distilled here yet.
 Legal basis: **Lei Complementar 214/2025** + **EC 132/2023**, regulated by
 **Ajuste SINIEF 49/2025**. This NT supersedes RT NT 2024.002.
 
@@ -79,6 +81,9 @@ det/imposto/
     │   ├── gTribCompraGov (0-1) UB82a  compras governamentais
     │   ├── gIBSCBSMono (0-1)   UB84  monofásica combustíveis
     │   ├── gTransfCred (0-1)   UB106 transferência de crédito
+    │   │   ├── competApur      UB106a AAAA-MM, 1-1 desde a v1.60 (PL_010i) — PRIMEIRO filho
+    │   │   ├── vIBS            UB107
+    │   │   └── vCBS            UB108
     │   ├── gAjusteCompet (0-1) UB112 ajuste de competência
     │   ├── gEstornoCred (0-1)  UB116 estorno de crédito
     │   └── gCredPresOper (0-1) UB120 crédito presumido
@@ -283,7 +288,7 @@ tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
 
   | Tipo | cClassTrib | Grupo | Regras |
   |---|---|---|---|
-  | débito 01 / 05 | 800002 / 800001 | `gTransfCred {vIBS, vCBS}` | 1129: IBS ou CBS > 0 |
+  | débito 01 / 05 | 800002 / 800001 | `gTransfCred {competApur, vIBS, vCBS}` (competApur desde a v1.60) | 1129: IBS ou CBS > 0; `competApur` AAAA-MM, mês da emissão ou anterior (UB106a) |
   | débito 02 / 03 / 08 | 811001 / 811002 / 811003 | `gAjusteCompet {competApur, vIBS, vCBS}` | 1171: IBS ou CBS > 0; `competApur` AAAA-MM, mês da emissão ou anterior (UB113) |
   | débito 07 | 410030 | `gEstornoCred {vIBSEstCred, vCBSEstCred}` + modo `completo` | valores podem ser zero (exceção da UB116-30) |
 
@@ -582,6 +587,32 @@ Categorização por área. Lista completa no PDF (~150 RVs novas).
 Quando este projeto regenerar tipos TypeScript a partir dos XSDs (vide
 `codegen.md`), incluir esses schemas — eles ainda não estão sob
 `packages/integrations/nfe/generated/`.
+
+## PL_010i_v1.02 (NT 2025.002 v1.60 + NT 2026.011) — o que o pacote mudou
+
+Publicado no Portal em **07/12/2026**; implantação “até 07/12/2026” na
+homologação e **14/12/2026** na produção (1ª etapa da v1.60). Vendorizado sobre
+o PL_010f do mesmo jeito: só `leiauteNFe_v4.00.xsd` e `DFeTiposBasicos_v1.00.xsd`
+mudaram de conteúdo. É **cumulativo** — traz também o PL_010g/PL_010h (NT
+2026.006 `gPgtoVinc`; NT 2026.008 `vUnComLiq`/`vProdLiq`/`vProdLiqTot`), que
+nunca foram vendorizados sozinhos. A pasta `Evento/` do zip (eventos da RTC, NT
+2026.011) **não** foi vendorizada. Proveniência e sha256 em `MANIFEST.json`;
+pinado por `test/xsd/pl010i.test.ts`, que falha contra o PL_010f (verificado).
+
+- ⚠️ **`gTransfCred/competApur` (UB106a, `TCompetApur`, 1-1) é o PRIMEIRO
+  filho do grupo.** A homologação da SEFAZ-SP passou a exigir em **08/12/2026**:
+  o débito 05 sem o campo voltou **cStat 225** (“Falha no Schema XML do lote”)
+  com um `protNFe` **sem `chNFe`** — o `NFeAutorizacao` quebrava na validação
+  da resposta até o #2381 (`validateRetEnviNFe`) tornar o cStat legível.
+  Débito 01 e 05 agora exigem a competência como o `gAjusteCompet`:
+  `grupoExigeCompetencia` (`@delfrance/schemas`) é a regra única que o
+  `buildIBSCBSAjuste`, a `violacoesDoDocumento` e a aba Fiscal leem.
+- **`det/DFeReferenciado` repete** (`maxOccurs` 99, débito de perda): o `parse`
+  devolve lista; o DANFE junta as chaves de todas.
+- Opcionais novos que não emitimos: `tpNFDebito` 09, `indBemMovelUsado` 2/3,
+  `gEstornoCred/dPerda`, `xDecPag`, `gRedBC`, `indTransicao408`, `gTribSN`,
+  `gIdentificacaoAdicional` (emit/dest), `gContranotaPR`, `identProd`,
+  `gPagAntecipado`/`gRefNFe` no item, `cCIBObra`, `nDPI`.
 
 ## PL_010f_v1.04 (NT 2025.002 v1.50/v1.51) — o que o pacote mudou
 
