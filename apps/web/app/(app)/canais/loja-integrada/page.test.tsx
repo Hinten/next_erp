@@ -1,16 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { isValidElement, type ReactNode } from 'react';
 import {
   ACAO_ITEM_IMPORTACAO_LI,
+  INTEGRACAO_TIPO,
   MODO_IMPORTACAO_LI,
   SITUACAO_ERP_ITEM_LI,
   STATUS_IMPORTACAO_LI,
+  STATUS_PEDIDO_MANUAL_LI,
+  integracaoSchema,
+  type Integracao,
   TIPO_PRODUTO_LI,
 } from '@delfrance/schemas';
+import type { ActionConfig } from '@delfrance/ui';
 
-import type { LojaIntegradaClient } from '@/lib/loja-integrada/client';
+import {
+  LojaIntegradaClientHttpError,
+  type LojaIntegradaClient,
+} from '@/lib/loja-integrada/client';
 import { respostaImportacaoLiFalsa } from '@/lib/testing/importacaoLiFalsa';
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
 import { MantineTestProvider } from '@/lib/testing/mantine';
@@ -23,6 +31,7 @@ import type { AlvoResultadoImportacaoLi } from './_components/CartaoImportacaoLi
  * mounted.
  */
 const h = vi.hoisted(() => ({
+  podeImportarPedidos: false,
   permissoes: { read: true, write: true, delete: true },
   tableViewProps: null as null | Record<string, unknown>,
   client: null as LojaIntegradaClient | null,
@@ -30,15 +39,17 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/auth', async () => {
-  const { PERM } = await import('@delfrance/auth');
+  const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_CANAL } = await import('@delfrance/auth');
   return {
     usePermission: (bit: bigint) => ({
       allowed:
-        bit === PERM.integracao.read
-          ? h.permissoes.read
-          : bit === PERM.integracao.write
-            ? h.permissoes.write
-            : h.permissoes.delete,
+        bit === PERMISSOES_IMPORTAR_PEDIDOS_CANAL
+          ? h.podeImportarPedidos
+          : bit === PERM.integracao.read
+            ? h.permissoes.read
+            : bit === PERM.integracao.write
+              ? h.permissoes.write
+              : h.permissoes.delete,
       loading: false,
     }),
   };
@@ -66,6 +77,23 @@ vi.mock('@delfrance/ui', async (importOriginal) => {
 
 const { default: CanalLojaIntegradaPage } = await import('./page');
 
+const CONTA_MANUAL = {
+  id: 'conta-loja',
+  path: 'integracao/conta-loja',
+  data: integracaoSchema.parse({
+    tipo: INTEGRACAO_TIPO.lojaIntegrada,
+    nome: 'Loja selecionada',
+    ativo: true,
+  }),
+};
+
+function acaoPedidoManual(): ActionConfig<Integracao> {
+  const actions = h.tableViewProps?.actions as ActionConfig<Integracao>[];
+  const action = actions.find((a) => a.id === 'loja-integrada-importar-pedido-manual');
+  if (!action) throw new Error('ação de importação manual ausente');
+  return action;
+}
+
 function renderPage() {
   const qc = new QueryClient();
   render(
@@ -76,8 +104,9 @@ function renderPage() {
     </MantineTestProvider>,
   );
   const props = h.tableViewProps!;
+  const actions = props.actions as Array<ActionConfig<Integracao>>;
   return {
-    actionIds: (props.actions as Array<{ id: string }>).map((a) => a.id),
+    actionIds: actions.map((a) => a.id),
     painel: props.renderActionsPanelExtra as
       | ((ctx: { collapsed: boolean }) => ReactNode)
       | undefined,
@@ -86,6 +115,7 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  h.podeImportarPedidos = false;
   h.permissoes = { read: true, write: true, delete: true };
   h.tableViewProps = null;
   h.client = null;
@@ -141,6 +171,87 @@ function clientComUmItem() {
 }
 
 describe('/canais/loja-integrada', () => {
+  it('requires the order-import permissions and exactly one selected account', async () => {
+    h.podeImportarPedidos = true;
+    const { actionIds } = renderPage();
+    expect(actionIds).toContain('loja-integrada-importar-pedido-manual');
+    const action = acaoPedidoManual();
+    expect(action.requiresSelection).toBe(true);
+    expect(action.maxSelection).toBe(1);
+    await act(async () => action.run([CONTA_MANUAL, { ...CONTA_MANUAL, id: 'outra-conta' }]));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('validates the number, prevents double submission, and resumes the same request', async () => {
+    h.podeImportarPedidos = true;
+    let confirmarEnvio: () => void = () => undefined;
+    const envio = new Promise<void>((resolve) => {
+      confirmarEnvio = resolve;
+    });
+    const importar = vi.fn<LojaIntegradaClient['importarPedidoManual']>(async (_, corpo) => {
+      await envio;
+      return { solicitacaoId: corpo.solicitacaoId };
+    });
+    const consulta = vi
+      .fn<LojaIntegradaClient['pedidoManual']>()
+      .mockResolvedValueOnce({ status: STATUS_PEDIDO_MANUAL_LI.pendente, criadoEmMs: 123 })
+      .mockResolvedValue({ status: STATUS_PEDIDO_MANUAL_LI.sincronizado, criadoEmMs: 123 });
+    h.client = lojaIntegradaClientFalso({ importarPedidoManual: importar, pedidoManual: consulta });
+    renderPage();
+    await act(async () => acaoPedidoManual().run([CONTA_MANUAL]));
+    expect(screen.getByText('Loja selecionada')).toBeTruthy();
+    const numero = screen.getByRole('textbox', { name: 'Número do pedido' });
+    fireEvent.change(numero, { target: { value: '1e3' } });
+    const form = numero.closest('form')!;
+    fireEvent.submit(form);
+    expect(screen.getByText(/Informe um número de pedido válido/)).toBeTruthy();
+    expect(importar).not.toHaveBeenCalled();
+
+    fireEvent.change(numero, { target: { value: ' 123 ' } });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(importar).toHaveBeenCalledExactlyOnceWith(CONTA_MANUAL.id, {
+      numero: '123',
+      solicitacaoId: expect.any(String),
+    });
+    confirmarEnvio();
+    expect(await screen.findByText('Em andamento')).toBeTruthy();
+    await waitFor(() => expect(consulta).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    await act(async () => acaoPedidoManual().run([CONTA_MANUAL]));
+    expect(await screen.findByText('Pedido sincronizado com o ERP.')).toBeTruthy();
+    expect(importar).toHaveBeenCalledTimes(1);
+    expect(consulta.mock.calls[1]?.slice(0, 2)).toEqual(consulta.mock.calls[0]?.slice(0, 2));
+  });
+
+  it('reuses the request ID after an ambiguous submission response', async () => {
+    h.podeImportarPedidos = true;
+    const importar = vi.fn<LojaIntegradaClient['importarPedidoManual']>(async (_, corpo) => ({
+      solicitacaoId: corpo.solicitacaoId,
+    }));
+    importar.mockRejectedValueOnce(
+      new LojaIntegradaClientHttpError('Fila indisponível', 503, null),
+    );
+    h.client = lojaIntegradaClientFalso({
+      importarPedidoManual: importar,
+      pedidoManual: vi
+        .fn()
+        .mockResolvedValue({ status: STATUS_PEDIDO_MANUAL_LI.semMudanca, criadoEmMs: 123 }),
+    });
+    renderPage();
+    await act(async () => acaoPedidoManual().run([CONTA_MANUAL]));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Número do pedido' }), {
+      target: { value: '123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Importar' }));
+    expect(await screen.findByText(/Não foi possível confirmar o envio/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Importar' }));
+    expect(await screen.findByText('O pedido já está atualizado no ERP.')).toBeTruthy();
+    expect(importar.mock.calls).toHaveLength(2);
+    expect(importar.mock.calls[1]).toEqual(importar.mock.calls[0]);
+  });
+
   it('a writer gets the import action in the rail, with the imports panel under it', () => {
     const { actionIds, painel, actionsPanel } = renderPage();
     expect(actionIds).toEqual(['loja-integrada-importar-produtos', 'delete']);

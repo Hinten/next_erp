@@ -98,7 +98,7 @@ describe('notificacaoLojaIntegradaSchema', () => {
   it('tipo and origem are closed enums with named members', () => {
     expect(tipoTarefaLiSchema.options).toEqual([TIPO_TAREFA_LI.pedido]);
     expect([...origemNotificacaoLiSchema.options].sort()).toEqual(
-      [ORIGEM_NOTIFICACAO_LI.poll, ORIGEM_NOTIFICACAO_LI.webhook].sort(),
+      Object.values(ORIGEM_NOTIFICACAO_LI).sort(),
     );
     for (const [nome, valor] of Object.entries(ORIGEM_NOTIFICACAO_LI)) expect(valor).toBe(nome);
     expect(notificacaoLojaIntegradaSchema.safeParse({ ...minimo, tipo: 'produto' }).success).toBe(

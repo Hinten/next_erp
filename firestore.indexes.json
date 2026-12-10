@@ -3487,6 +3487,12 @@
       "fieldPath": "expiraEm",
       "ttl": true,
       "indexes": []
+    },
+    {
+      "collectionGroup": "importacoesManuaisPedidoLojaIntegrada",
+      "fieldPath": "expiraEm",
+      "ttl": true,
+      "indexes": []
     }
   ]
 }

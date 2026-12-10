@@ -27,6 +27,8 @@ export function lojaIntegradaClientFalso(
     removerCredencial: naoEsperado('removerCredencial'),
     grades: naoEsperado('grades'),
     grade: naoEsperado('grade'),
+    importarPedidoManual: naoEsperado('importarPedidoManual'),
+    pedidoManual: naoEsperado('pedidoManual'),
     iniciarImportacao: naoEsperado('iniciarImportacao'),
     importacoes: naoEsperado('importacoes'),
     importacao: naoEsperado('importacao'),

@@ -162,6 +162,7 @@ import {
   type CorpoAtualizacaoPrecoLi,
   type CorpoEnvioEstoqueLi,
   type CorpoEnvioPrecoLi,
+  type CorpoPedidoManualLi,
   type CorpoRenovarValidadeLi,
   type CorpoRotaEtiquetaLi,
   type CorpoSalvarCredencialLi,
@@ -177,7 +178,9 @@ import {
   type RespostaImportacaoLi,
   type RespostaImportacoesLi,
   type RespostaInicioImportacaoLi,
+  type RespostaInicioPedidoManualLi,
   type RespostaItensImportacaoLi,
+  type RespostaPedidoManualLi,
   type RespostaRemocaoCredencialLi,
   type RespostaRevisaoFiscalLi,
   type RespostaRotaEtiquetaLi,
@@ -185,6 +188,7 @@ import {
   corpoAtualizacaoPrecoLiSchema,
   corpoEnvioEstoqueLiSchema,
   corpoEnvioPrecoLiSchema,
+  corpoPedidoManualLiSchema,
   erroContaLojaIntegradaSchema,
   opcoesImportacaoLiSchema,
   respostaAtualizacaoPrecoLiSchema,
@@ -197,7 +201,9 @@ import {
   respostaImportacaoLiSchema,
   respostaImportacoesLiSchema,
   respostaInicioImportacaoLiSchema,
+  respostaInicioPedidoManualLiSchema,
   respostaItensImportacaoLiSchema,
+  respostaPedidoManualLiSchema,
   respostaRemocaoCredencialLiSchema,
   respostaRevisaoFiscalLiSchema,
   respostaRotaEtiquetaLiSchema,
@@ -499,6 +505,16 @@ export function corpoInicioImportacaoLi(opcoes: EntradaOpcoesImportacaoLi): Opco
 }
 
 export interface LojaIntegradaClient {
+  importarPedidoManual(
+    integracaoId: string,
+    corpo: CorpoPedidoManualLi,
+  ): Promise<RespostaInicioPedidoManualLi>;
+  pedidoManual(
+    integracaoId: string,
+    solicitacaoId: string,
+    opcoes?: OpcoesLeituraImportacaoLi,
+  ): Promise<RespostaPedidoManualLi>;
+
   /** The conta's credential status (`PERM.integracao.read`). Never the token. */
   conta(integracaoId: string): Promise<StatusContaLojaIntegrada>;
   /**
@@ -922,6 +938,22 @@ export function createLojaIntegradaClient(config: {
         'DELETE',
         `${caminhoDaConta(integracaoId)}/credencial`,
         respostaRemocaoCredencialLiSchema,
+      ),
+    importarPedidoManual: async (integracaoId, corpo) =>
+      call(
+        'POST',
+        `${caminhoDaConta(integracaoId)}/pedidos/importar`,
+        respostaInicioPedidoManualLiSchema,
+        corpoPedidoManualLiSchema.parse(corpo),
+        { prazoMs: PRAZO_IMPORTACAO_LI_MS },
+      ),
+    pedidoManual: (integracaoId, solicitacaoId, opcoes) =>
+      call(
+        'GET',
+        `${caminhoDaConta(integracaoId)}/pedidos/importar/${encodeURIComponent(solicitacaoId)}`,
+        respostaPedidoManualLiSchema,
+        undefined,
+        limitesComSinal(PRAZO_IMPORTACAO_LI_MS, opcoes),
       ),
     // The body is parsed BEFORE the token is asked for, so a contradictory body
     // throws with no request at all.

@@ -42,14 +42,15 @@ export const TIPO_TAREFA_LI = {
   pedido: 'pedido',
 } as const satisfies Record<string, TipoTarefaLi>;
 
-/** Who produced the notification: the 5-minute poller, or (step 4) the order webhook. */
-export const origemNotificacaoLiSchema = z.enum(['poll', 'webhook']);
+/** Source of the import request: the poller, the order webhook, or an operator. */
+export const origemNotificacaoLiSchema = z.enum(['poll', 'webhook', 'manual']);
 export type OrigemNotificacaoLi = z.infer<typeof origemNotificacaoLiSchema>;
 
 /** Named members of {@link origemNotificacaoLiSchema} — see `delfrance/prefer-schema-enum`. */
 export const ORIGEM_NOTIFICACAO_LI = {
   poll: 'poll',
   webhook: 'webhook',
+  manual: 'manual',
 } as const satisfies Record<string, OrigemNotificacaoLi>;
 
 /** A conta id as every Loja Integrada surface accepts it (the canary grammar of step 2b). */

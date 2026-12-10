@@ -126,6 +126,17 @@ work is `lib/lojaIntegrada/catalogo/catalogo.ts`.
   `[loja-integrada/catalogo]` with ids and counts only (rows the projection could not read,
   once per load). No write of its own (only the park's), no ruleset, index or env change.
 
+### Manual order import
+
+`POST …/conta/[id]/pedidos/importar` registers the operator's request and enqueues a named
+`pedido-manual` task on the existing reads queue. The dispatcher runs the real order notification
+pipeline, then records the request's outcome. `GET …/pedidos/importar/[solicitacaoId]` returns
+only the submitting user's status for that account. Both routes require the marketplace order
+import permission bundle. The request ID is reused after an ambiguous enqueue reply.
+
+Deploy the reads worker before exposing the App Hosting route and web action. Status documents
+expire after seven days under the TTL policy in the existing Firestore cutover deploy.
+
 ### The product import (step 9)
 
 `POST …/importacoes` start (`PERM.integracao.write`), `GET …/importacoes` the conta's newest 10,

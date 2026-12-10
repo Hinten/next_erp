@@ -93,7 +93,7 @@ const COLECAO = 'notificacoesLojaIntegrada';
 const STAMP = '2026-10-13T08:15:58.123456';
 
 /** The id grammar the plan pins (step-3 plan §4), written out here on purpose. */
-const ID_PINADO = /^[A-Za-z0-9_-]{1,128}:[1-9][0-9]{0,15}:(poll|webhook):([0-9]{20}|-)$/;
+const ID_PINADO = /^[A-Za-z0-9_-]{1,128}:[1-9][0-9]{0,15}:(poll|webhook|manual):([0-9]{20}|-)$/;
 
 beforeEach(() => {
   __resetAllReadCaches();
