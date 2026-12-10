@@ -487,6 +487,24 @@ describe('Enviar — the drafts of this conta on a new member, at the start', ()
     expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.conferencia });
   });
 
+  it('a delete failing for another reason ⇒ the start throws (it is retried), the draft kept, nothing sent; the retry removes it', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    rig.db.falharEscrita(RASCUNHO_RAIZ, grpc(14, 'UNAVAILABLE'));
+    await rig.iniciarEnviar();
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toEqual(RASCUNHO);
+    expect(rig.logger.warn).not.toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] rascunho-mudou',
+      expect.anything(),
+    );
+    rig.db.falharEscrita(RASCUNHO_RAIZ, null);
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toBeUndefined();
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+  });
+
   it('NEIGHBOUR: removed by someone else meanwhile ⇒ no warning; the create goes', async () => {
     const rig = novaFamilia();
     rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
@@ -718,6 +736,19 @@ describe('Enviar — an open intent of another produto', () => {
     conferir(rig);
     expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
     expect(rig.lido().avisos.map((n) => n.codigo)).not.toContain(N.podeExistirOculto);
+  });
+
+  it('NEIGHBOUR: an intent left EXACTLY a write’s flight before this run ⇒ the confirmation counts; the run creates', async () => {
+    const rig = novaFamilia();
+    await rig.iniciarEnviar();
+    const inicio = rig.lido().iniciadoEm;
+    if (typeof inicio !== 'number') throw new Error('o trabalho não guardou o início');
+    const em = inicio - PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS;
+    const i = intencaoAntiga(rig, { produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1', em });
+    sobreODoc(rig, { intencao: i, ausenciaConfirmada: 'SKU-A-1' });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
   });
 
   it.each<[string, Partial<{ execucao: string; em: number }>]>([
