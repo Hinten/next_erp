@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Alert, Badge, Button, Stack, Text } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
+import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
   type Integracao,
@@ -20,6 +20,7 @@ import type { AlvoResultadoImportacaoLi } from './_components/CartaoImportacaoLi
 import { DialogoImportacaoLi } from './_components/DialogoImportacaoLi';
 import { ImportacoesLiPanel } from './_components/ImportacoesLiPanel';
 import { ResultadoImportacaoLi } from './_components/ResultadoImportacaoLi';
+import { useImportarPedidoManualLiAction } from './_components/useImportarPedidoManualLiAction';
 import { useImportarProdutosLiAction } from './_components/useImportarProdutosLiAction';
 
 /**
@@ -46,7 +47,9 @@ export default function CanalLojaIntegradaPage() {
   const { allowed: canRead } = usePermission(PERM.integracao.read);
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canImportOrders } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarProdutosLiAction();
+  const pedidoManual = useImportarPedidoManualLiAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
   // The ended job whose result is open, or `null`. Set from a card's "Ver resultado".
   const [resultado, setResultado] = useState<AlvoResultadoImportacaoLi | null>(null);
@@ -167,6 +170,7 @@ export default function CanalLojaIntegradaPage() {
         }
         actions={[
           ...(canWrite ? [importacao.action] : []),
+          ...(canImportOrders ? [pedidoManual.action] : []),
           ...(canDelete
             ? [
                 {
@@ -198,6 +202,7 @@ export default function CanalLojaIntegradaPage() {
       {/* Portalled — its position in the tree is irrelevant, but it must stay
           mounted unconditionally: the action opens it. */}
       <DialogoImportacaoLi state={importacao.state} />
+      {canImportOrders && pedidoManual.dialogo}
       {/* Same: opened from a card in the rail. "Importar selecionados" starts
           through the action's own state, so only a writer gets it. */}
       <ResultadoImportacaoLi

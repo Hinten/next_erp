@@ -4,6 +4,7 @@ import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import {
   TIPO_TAREFA_IMPORTACAO_LI,
   TIPO_TAREFA_LI,
+  TIPO_TAREFA_PEDIDO_MANUAL_LI,
   TIPO_TAREFA_RECONCILE_ESTOQUE_LI,
 } from '@delfrance/schemas';
 
@@ -22,6 +23,7 @@ import {
   camposDoRegistroDaTarefaLi,
   tratarTarefaLeituraLi,
 } from '../../lib/lojaIntegrada/notificacoes/notificacao';
+import { despacharPedidoManualLi } from '../../lib/lojaIntegrada/pedidos/despacharPedidoManualLi';
 import { depsDeImportacaoLi } from './depsImportacao';
 import { depsDeLeituraLi } from './depsLeitura';
 import { depsDeReconcileEstoqueLi } from './depsReconcileEstoque';
@@ -74,7 +76,8 @@ async function despacharNotificacao(
  * slice of a product import (master plan step 9, `importacao/despacho.ts`), and
  * `estoque-reconcile` one slice of the daily stock reconcile (step 12, PR 12-g,
  * `estoque/reconcile/despachoReconcile.ts`) — both budgeted from `inicioMs`, and
- * neither ever a member of the persisted notification `tipo`; any other `tipo` —
+ * neither ever a member of the persisted notification `tipo`. `pedido-manual`
+ * runs the order pipeline and records the result on the operator's request. Any other `tipo` —
  * a payload with none, or one a later step will add — is dropped.
  */
 async function despachar(
@@ -83,6 +86,15 @@ async function despachar(
   idTarefa: string | null,
   inicioMs: number,
 ): Promise<CamposDoRegistroLi> {
+  if (tipoDaTarefa(dados) === TIPO_TAREFA_PEDIDO_MANUAL_LI) {
+    const resultado = await despacharPedidoManualLi(
+      getDb(),
+      dados,
+      retryCount,
+      depsDeLeituraLi({ fluxo: 'pedido-manual', tentativa: retryCount, idTarefa }),
+    );
+    return { tipo: TIPO_TAREFA_PEDIDO_MANUAL_LI, ...resultado };
+  }
   if (tipoDaTarefa(dados) === TIPO_TAREFA_IMPORTACAO_LI) {
     const r = await despacharImportacaoLi(
       getDb(),

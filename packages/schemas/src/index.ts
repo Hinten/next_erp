@@ -528,6 +528,7 @@ export * from './catalogoLojaIntegrada';
 export * from './produtoImportacaoLi';
 export * from './categoriaLojaIntegrada';
 export * from './importacaoLojaIntegrada';
+export * from './pedidoManualLojaIntegrada';
 
 // THE Loja Integrada situação table (master plan step 5, #1817): codigo →
 // create estado and payment status, the capture sets, the contest motivo — the
@@ -739,6 +740,7 @@ export {
   notificacaoLojaIntegradaSchema,
   numeroPedidoLiSchema,
   origemNotificacaoLiSchema,
+  solicitacaoPedidoManualLiIdSchema,
   tipoTarefaLiSchema,
   type NotificacaoLojaIntegrada,
   type OrigemNotificacaoLi,

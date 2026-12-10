@@ -42,7 +42,12 @@ import type { z } from 'zod';
 import { formatIsoNoFuso } from '@delfrance/core/datetime';
 import { camposInvalidos, resumirCampos } from '@delfrance/core/wire';
 import type { ValidacaoTokenLi } from '@delfrance/integrations-loja-integrada';
-import { CODIGO_ERRO_LI, type CodigoErroLi, FUSO_FISCAL } from '@delfrance/schemas';
+import {
+  CODIGO_ERRO_LI,
+  type CodigoErroLi,
+  type CodigoErroPedidoManualLi,
+  FUSO_FISCAL,
+} from '@delfrance/schemas';
 
 import type { ValidadeRecusada } from '../conta/validade';
 import type { ContaDoEstoqueLi } from '../estoque/contaDoEstoqueLi';
@@ -148,7 +153,7 @@ export interface ExtrasDoEnvelopeLi {
 /** One envelope. Every refusal below goes through here. */
 export function respostaLi(
   httpStatus: number,
-  code: CodigoErroLi,
+  code: CodigoErroLi | CodigoErroPedidoManualLi,
   error: string,
   extras: ExtrasDoEnvelopeLi = {},
 ): NextResponse {
