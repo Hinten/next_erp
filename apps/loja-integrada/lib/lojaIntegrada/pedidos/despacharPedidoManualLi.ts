@@ -61,6 +61,7 @@ export async function despacharPedidoManualLi(
       numero: solicitacao.numero,
       origem: ORIGEM_NOTIFICACAO_LI.manual,
       dataModificacaoLi: null,
+      solicitacaoId,
     },
     tentativa,
   );

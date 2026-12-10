@@ -112,7 +112,7 @@ describe('notificacaoLojaIntegradaSchema', () => {
   it('the wire fields are a fresh object per call, shared with the persisted schema', () => {
     expect(camposNotificacaoLi()).not.toBe(camposNotificacaoLi());
     expect(Object.keys(camposNotificacaoLi()).sort()).toEqual(
-      ['contaId', 'dataModificacaoLi', 'numero', 'origem', 'tipo'].sort(),
+      ['contaId', 'dataModificacaoLi', 'numero', 'origem', 'solicitacaoId', 'tipo'].sort(),
     );
   });
 });

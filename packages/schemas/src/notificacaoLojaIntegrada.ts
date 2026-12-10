@@ -13,7 +13,7 @@ import { notificationResilienceFields } from './shared/notificationResilience';
  * ## The payload is IDS ONLY, and unknown keys are STRIPPED
  *
  * A notification names an order; the importer re-fetches it (D13). So the
- * wire fields are four identifiers and LI's own modification stamp, and the
+ * wire fields are identifiers and LI's own modification stamp, and the
  * object STRIPS anything else instead of passing it through: a field nobody
  * declared is a field nobody reviewed for what it may carry.
  *
@@ -23,8 +23,8 @@ import { notificationResilienceFields } from './shared/notificationResilience';
  *
  * ## Every segment of the document id is validated here
  *
- * The id is `<contaId>:<numero>:<origem>:<digits of the stamp | ->` (built in
- * `apps/loja-integrada/lib/lojaIntegrada/notificacoes/notificacao.ts`). Each
+ * The id is `<contaId>:<numero>:<origem>:<digits of the stamp | ->`. Manual
+ * requests append `:<solicitacaoId>` when present. Each
  * part is constrained by the regex below, which is what makes every refusal a
  * doc-id guard exists for — `/`, `.`, `..`, `__x__`, an empty segment, a
  * 1 500-byte id — unreachable by construction.
@@ -81,6 +81,7 @@ export const numeroPedidoLiSchema = z
   .refine((v) => Number.isSafeInteger(Number(v)), { message: 'numero acima de 2^53 - 1' });
 
 export const dataModificacaoLiSchema = z.string().regex(DATA_MODIFICACAO_LI_REGEX);
+export const solicitacaoPedidoManualLiIdSchema = z.uuidv4();
 
 /**
  * The wire fields, shared by the persisted document and the task payload (the
@@ -95,6 +96,7 @@ export function camposNotificacaoLi() {
     numero: numeroPedidoLiSchema,
     origem: origemNotificacaoLiSchema,
     dataModificacaoLi: dataModificacaoLiSchema.nullable().default(null),
+    solicitacaoId: solicitacaoPedidoManualLiIdSchema.nullable().optional(),
   };
 }
 

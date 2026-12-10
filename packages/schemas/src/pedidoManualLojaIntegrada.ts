@@ -1,8 +1,11 @@
 import { z } from 'zod';
-import { contaIdLiSchema, numeroPedidoLiSchema } from './notificacaoLojaIntegrada';
+import {
+  contaIdLiSchema,
+  numeroPedidoLiSchema,
+  solicitacaoPedidoManualLiIdSchema,
+} from './notificacaoLojaIntegrada';
 import { ttlExpiry } from './shared/ttl';
 
-export const solicitacaoPedidoManualLiIdSchema = z.uuidv4();
 export const corpoPedidoManualLiSchema = z.strictObject({
   numero: numeroPedidoLiSchema,
   solicitacaoId: solicitacaoPedidoManualLiIdSchema,

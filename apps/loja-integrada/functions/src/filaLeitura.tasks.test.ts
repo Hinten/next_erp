@@ -235,6 +235,11 @@ describe.skipIf(!EMULATED || !TASKS)(
             },
           )
           .toBe(STATUS_PEDIDO_MANUAL_LI.chamadasDesligadas);
+        const doc = await aguardarDocumento(`${CONTA_ID}:424200:manual:-:${solicitacaoId}`);
+        expect(doc).toMatchObject({
+          solicitacaoId,
+          status: NOTIFICACAO_RESILIENCIA_STATUS.deferred,
+        });
       } finally {
         await ref.delete();
       }

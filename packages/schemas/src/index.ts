@@ -739,6 +739,7 @@ export {
   notificacaoLojaIntegradaSchema,
   numeroPedidoLiSchema,
   origemNotificacaoLiSchema,
+  solicitacaoPedidoManualLiIdSchema,
   tipoTarefaLiSchema,
   type NotificacaoLojaIntegrada,
   type OrigemNotificacaoLi,

@@ -3,10 +3,15 @@ import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { LiNotFoundError } from '@delfrance/integrations-loja-integrada';
 import {
   COLECAO_PEDIDOS_MANUAIS_LI,
+  NOTIFICACAO_RESILIENCIA_STATUS,
   STATUS_PEDIDO_MANUAL_LI,
   TIPO_TAREFA_PEDIDO_MANUAL_LI,
 } from '@delfrance/schemas';
-import { TASK_MAX_ATTEMPTS, type DepsTarefaLi } from '../notificacoes/notificacao';
+import {
+  TASK_MAX_ATTEMPTS,
+  reprocessarNotificacoesLi,
+  type DepsTarefaLi,
+} from '../notificacoes/notificacao';
 import { FakeDb, arrayUnion, asDb, grpc, increment } from '../testing/fakeDb';
 import {
   AGORA_MS,
@@ -16,6 +21,7 @@ import {
   seedConta,
   seedCredencial,
 } from '../testing/fixtures';
+import { COLECAO_NOTIFICACOES_LI } from '../testing/notificacoes';
 import { despacharPedidoManualLi } from './despacharPedidoManualLi';
 import { idPedidoLi } from './orderIdsLi';
 import { registrarPedidoManualLi } from './solicitacaoPedidoManualLi';
@@ -98,6 +104,62 @@ describe('manual order task', () => {
     const ultima = TASK_MAX_ATTEMPTS - 1;
     await despacharPedidoManualLi(db, TAREFA, ultima, deps(importar, ultima));
     expect(fake.ler(PATH)?.status).toBe(STATUS_PEDIDO_MANUAL_LI.tentativasEsgotadas);
+  });
+
+  it('re-drives a later request even when a previous request for the same order was parked', async () => {
+    const { db, fake } = await bancoComSolicitacao();
+    const novoId = '1ab4a591-4d63-4e29-b917-d659fc8a7685';
+    await registrarPedidoManualLi(
+      db,
+      CONTA,
+      'operador',
+      { solicitacaoId: novoId, numero: '123' },
+      AGORA_MS,
+    );
+    const importar = vi
+      .fn<NonNullable<DepsTarefaLi['importador']>>()
+      .mockRejectedValueOnce(
+        new LiNotFoundError({
+          status: 404,
+          operacao: 'buscarPedido',
+          caminho: '/v1/pedido/123/',
+          correlationId: 'correlacao',
+          refCredencial: 'a.1',
+        }),
+      )
+      .mockRejectedValueOnce(grpc(14, 'Firestore temporariamente indisponível'))
+      .mockResolvedValue({ kind: 'importado' });
+
+    await despacharPedidoManualLi(db, TAREFA, 0, deps(importar, 0));
+    const ultima = TASK_MAX_ATTEMPTS - 1;
+    await despacharPedidoManualLi(
+      db,
+      { ...TAREFA, solicitacaoId: novoId },
+      ultima,
+      deps(importar, ultima),
+    );
+
+    const notificacaoAntiga = `${CONTA}:123:manual:-:${SOLICITACAO}`;
+    const notificacaoNova = `${CONTA}:123:manual:-:${novoId}`;
+    expect(fake.idsEm(COLECAO_NOTIFICACOES_LI)).toEqual([notificacaoAntiga, notificacaoNova]);
+    expect(fake.ler(`${COLECAO_NOTIFICACOES_LI}/${notificacaoNova}`)).toMatchObject({
+      status: NOTIFICACAO_RESILIENCIA_STATUS.failed,
+      solicitacaoId: novoId,
+    });
+
+    const sweep = await reprocessarNotificacoesLi(
+      db,
+      { now: Date.now() + 1_000, olderThanMs: 0 },
+      deps(importar, 0),
+    );
+    expect(sweep.processed).toBe(1);
+    expect(importar).toHaveBeenLastCalledWith(
+      db,
+      expect.objectContaining({ integracaoId: CONTA }),
+      expect.objectContaining({ solicitacaoId: novoId }),
+      expect.anything(),
+    );
+    expect(fake.idsEm(COLECAO_NOTIFICACOES_LI)).toEqual([notificacaoAntiga]);
   });
 
   it('preserves a terminal result written by another dispatch', async () => {
