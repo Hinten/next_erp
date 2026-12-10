@@ -293,7 +293,10 @@ export const anuncioLojaIntegradaSchema = z.object({
   /** One id per start. A task of another run stops. `null` = never ran. */
   execucao: idExecucaoEstoqueLiSchema.nullable().default(null),
   seq: contagemSchema.default(0),
-  /** Short waits of this run, over all its steps. Only a start sets it back to 0. */
+  /**
+   * Short waits of this run, over all its steps. A start sets it back to 0, and so does an Enviar
+   * moving on to another member.
+   */
   pausas: contagemSchema.default(0),
   /** A random id per task patch, so a write whose reply was lost is recognised as ours. */
   despacho: z.string().nullable().default(null),

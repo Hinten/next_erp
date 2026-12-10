@@ -49,7 +49,7 @@ import {
 import { deepEqual } from '../core/igualdadeJsonLi';
 import { guardaOPatchLi } from '../importacao/job';
 
-/** Soft pauses per run: past it, the job ends `loja-nao-respondeu`. */
+/** Soft pauses per run, an Enviar's per member: past it, the job ends `loja-nao-respondeu`. */
 export const MAX_PAUSAS_ANUNCIO_LI = 10;
 
 /** Attempts of one fact merge before it gives up and throws. */

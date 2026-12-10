@@ -17,8 +17,9 @@
  *
  * The soft pause: a step that ends with nothing of ours in flight (the executor says so, or a
  * transient failure of a read, the run holding no write) checkpoints the SAME step one `seq` ahead
- * and queues it 60 s later, spending no queue attempt. Every pause counts toward the run's cap; a
- * look (not a wait) also counts toward the step's. Past the cap ⇒ `erro loja-nao-respondeu`.
+ * and queues it 60 s later, spending no queue attempt. Every pause counts toward the run's cap (an
+ * Enviar's starts again at each member); a look (not a wait) also counts toward the step's. Past
+ * the cap ⇒ `erro loja-nao-respondeu`.
  *
  * The end: an `erro` end writes the aviso first, then the stamp (a stamp that fails is retried and
  * ends the same way). Any other end stamps first and syncs the aviso only once its own stamp
@@ -620,11 +621,15 @@ async function seguir(
   const montar = (bruto: BrutoAnuncioLi): Record<string, unknown> => {
     const r = decidir(bruto);
     if (r.proximo.kind !== 'passo') throw new LiAnuncioConcorrenteError('o passo seguinte mudou');
+    // An Enviar's pauses count per member: the next member starts from none.
+    const outroMembro =
+      acao === ACAO_ANUNCIO_LI.enviar && r.proximo.passo.produtoId !== passo.produtoId;
     return {
       ...d.decisoes,
       membros: r.membros,
       seq: x.tarefa.seq + 1,
       passo: { ...r.proximo.passo, pausas: 0 },
+      ...(outroMembro ? { pausas: 0 } : {}),
       ...comNotas(bruto, acao, d.notas),
     };
   };

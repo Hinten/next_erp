@@ -849,6 +849,34 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido()).toMatchObject({ estado: E.concluido, emEscrita: {}, avisos: [] });
   });
 
+  const TRES_MUDADOS = {
+    raiz: { nome: 'Produto novo' },
+    filho: { nome: 'Produto 501 novo' },
+    segundoFilho: { nome: 'Produto 502 novo' },
+  };
+
+  it.each([
+    ['a store one read behind', { loja: { leiturasAtrasadas: 1 } }, 0],
+    ['every read-back answered 503', {}, 3],
+  ] as const)(
+    '%s on the main product and two variations ⇒ each member waits out its own look; past the run’s first 10 pauses ⇒ `concluido`, ONE PUT each',
+    async (_caso, o, recusas) => {
+      const rig = ate0Fim({ ...o, familia: TRES_MUDADOS });
+      for (let i = 0; i < recusas; i++) rig.depoisDoPut(503);
+      await rig.iniciarEnviar();
+      const rodadas = await rig.rodarTudo();
+      expect(rig.invariantesEnviar()).toEqual([]);
+      expect(desfechos(rodadas).filter((d) => d === 'pausa')).toHaveLength(15);
+      expect(rig.putsPorId().map((p) => p.id)).toEqual([
+        ID_PAI_ANUNCIO_LI,
+        ID_FILHO_ANUNCIO_LI,
+        ID_FILHO_2_ENVIAR_LI,
+      ]);
+      expect(rig.lido()).toMatchObject({ estado: E.concluido, codigo: null });
+      expect(rig.lido().emEscrita).toEqual({});
+    },
+  );
+
   it('the store’s own form of our description first seen at the look after an unanswered read-back ⇒ remembered then, no note, ONE PUT', async () => {
     const rig = ate0Fim({
       familia: { descricao: '<p>a<br/>b</p>' },
