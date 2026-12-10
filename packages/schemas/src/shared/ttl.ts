@@ -212,4 +212,8 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
       'apps/amazon price run: each part, 7 days after the page that wrote it (past the 48-hour ' +
       'wait of its feed batches). The run document (precosAmazon) is never stamped.',
   },
+  {
+    collectionGroup: 'importacoesManuaisAmazon',
+    motivo: 'apps/amazon manual order import: each request receipt, 24 hours after submission.',
+  },
 ];

@@ -44,7 +44,13 @@
  * granted from here.
  */
 import { requireRegion } from '@delfrance/core/region';
+import type { TarefaImportacaoManualAmazon } from '@delfrance/schemas';
 import { getFunctions } from 'firebase-admin/functions';
+
+import {
+  ehTarefaJaExistenteAmazon,
+  enfileirarNomeandoFalhaTransitoriaAmazon,
+} from '../amazon/core/filaTarefas';
 
 import {
   type AgendadorAmazon,
@@ -146,6 +152,20 @@ export function agendadorDaFilaLeituraAmazon(): AgendadorAmazon {
     desligado: filaLeituraDesligadaAmazon(),
     fila: () =>
       filaDoAppHosting<PayloadNotificacaoAmazon>(caminhoDaFilaAmazon(regiaoDaFilaLeituraAmazon())),
+  });
+}
+
+/** Reuse the reads queue, with a task name scoped to this operator request. */
+export async function enfileirarImportacaoManualAmazon(tarefa: TarefaImportacaoManualAmazon) {
+  const fila = filaDoAppHosting<TarefaImportacaoManualAmazon>(
+    caminhoDaFilaAmazon(regiaoDaFilaLeituraAmazon()),
+  );
+  await enfileirarNomeandoFalhaTransitoriaAmazon(async () => {
+    try {
+      await fila.enqueue(tarefa, { id: tarefa.solicitacaoId });
+    } catch (err) {
+      if (!ehTarefaJaExistenteAmazon(err)) throw err;
+    }
   });
 }
 

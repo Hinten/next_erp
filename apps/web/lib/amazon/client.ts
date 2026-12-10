@@ -128,6 +128,9 @@ import {
   CODIGO_ERRO_PRECO_AMAZON,
   type EnvioEstoqueManualAmazon,
   type EnvioPrecoManualAmazon,
+  type ImportacaoManualAmazonAceita,
+  type PedidoImportacaoManualAmazon,
+  type RespostaImportacaoManualAmazon,
   type RespostaCancelamentoExecucaoPrecoAmazon,
   type RespostaEnvioNfeAmazon,
   type RespostaInicioExecucaoPrecoAmazon,
@@ -142,6 +145,7 @@ import {
   erroEtiquetaAmazonSchema,
   erroPrecoAmazonSchema,
   erroVinculoAmazonSchema,
+  importacaoManualAmazonAceitaSchema,
   respostaCancelamentoExecucaoPrecoAmazonSchema,
   respostaEnvioNfeAmazonSchema,
   respostaInicioExecucaoPrecoAmazonSchema,
@@ -149,6 +153,7 @@ import {
   respostaVinculoAmazonSchema,
   resumoExecucaoPrecoAmazonSchema,
   statusContaAmazonSchema,
+  statusImportacaoManualAmazonSchema,
 } from '@delfrance/schemas';
 import { lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 
@@ -170,6 +175,8 @@ export const DEFAULT_AMAZON_URL = 'http://localhost:3011';
 
 /** Every conta route hangs off this prefix (`apps/amazon/proxy.ts` covers `/api/marketplace/*`). */
 const CONTA_PATH = '/api/marketplace/amazon/conta';
+
+export const IMPORTACAO_PEDIDO_AMAZON_PATH = '/api/marketplace/amazon/importar-pedido';
 
 /** The Easy Ship label route (step 15, PR 15-d), under the same proxy matcher. */
 export const ETIQUETA_AMAZON_PATH = '/api/marketplace/amazon/etiqueta';
@@ -469,6 +476,11 @@ export interface AmazonClient {
    * the re-drive's own status sentence.
    */
   enviarNfe(pedido: PedidoEnvioNfeAmazon): Promise<RespostaEnvioNfeAmazon>;
+  importarPedidoManual(pedido: PedidoImportacaoManualAmazon): Promise<ImportacaoManualAmazonAceita>;
+  statusImportacaoPedidoManual(
+    solicitacaoId: string,
+    signal?: AbortSignal,
+  ): Promise<RespostaImportacaoManualAmazon>;
   /**
    * Link ONE seller SKU of a conta to a produto
    * (`PERM.produto.write | PERM.integracao.write`, both). The answer's
@@ -1153,6 +1165,28 @@ export function criarClienteAmazon(
         signal,
       ),
     enviarNfe,
+    importarPedidoManual: async ({ integracaoId, amazonOrderId, solicitacaoId }) => {
+      const path = IMPORTACAO_PEDIDO_AMAZON_PATH;
+      const { status, ok, texto } = await chamarComPrazo(
+        path,
+        { method: 'POST', corpo: { integracaoId, amazonOrderId, solicitacaoId } },
+        30_000,
+        undefined,
+      );
+      if (!ok) throw erroHttp(path, status, texto);
+      return lerCorpoJson(path, status, texto, importacaoManualAmazonAceitaSchema);
+    },
+    statusImportacaoPedidoManual: async (solicitacaoId, signal) => {
+      const path = `${IMPORTACAO_PEDIDO_AMAZON_PATH}/status`;
+      const { status, ok, texto } = await chamarComPrazo(
+        `${path}?solicitacaoId=${encodeURIComponent(solicitacaoId)}`,
+        { method: 'GET' },
+        15_000,
+        signal,
+      );
+      if (!ok) throw erroHttp(path, status, texto);
+      return lerCorpoJson(path, status, texto, statusImportacaoManualAmazonSchema);
+    },
     vincularSku: ({ integracaoId, sku, produtoId, confirmarPacote, signal }) =>
       vincular(
         VINCULO_SKU_AMAZON_PATH,
