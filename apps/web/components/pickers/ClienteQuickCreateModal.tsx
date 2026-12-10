@@ -39,7 +39,7 @@ import { saveRecord } from '@delfrance/ui';
 import { formatCNPJ, formatCPF, validateCNPJ } from '@delfrance/core/documents';
 import { formatTelefone } from '@delfrance/core/phone';
 import { CpfCnpjTextInput } from '@/components/inputs/CpfCnpjInput';
-import { deriveClienteTelefonePatch } from '@/lib/clientes/formFields';
+import { deriveClienteTransactionPatch } from '@/lib/clientes/formFields';
 import {
   TelefonesAdicionaisInput,
   prepareForSaveTelefonesAdicionais,
@@ -358,7 +358,7 @@ export function ClienteQuickCreateForm({
           dirtyFields: {},
           currentUserUid: user?.uid ?? '',
           stampUnit: 'ms',
-          deriveTransactionPatch: deriveClienteTelefonePatch,
+          deriveTransactionPatch: deriveClienteTransactionPatch,
         });
     // Hand the created cliente + its resolved address up; the modal opens the
     // endereço review in place (no more new-tab relay).

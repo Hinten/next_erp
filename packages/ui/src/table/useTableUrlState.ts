@@ -60,6 +60,7 @@ export const MAX_RESTORED_PAGES = 3;
 const FILTER_OPS = new Set<ColumnFilterOp>([
   'contains',
   'startsWith',
+  'endsWith',
   'eq',
   'lt',
   'lte',

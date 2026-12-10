@@ -134,6 +134,13 @@ export {
   type ClienteTelefoneState,
   type ClienteTelefoneChange,
 } from './clienteTelefone';
+export {
+  buildClienteBuscaPatch,
+  fragmentoNomeBusca,
+  normalizarNomeBusca,
+  normalizarTelefoneBusca,
+  termoTelefoneBusca,
+} from './clienteBusca';
 
 // The shared "is this provider value usable, or is it a redaction?" rule.
 // Provider-neutral on purpose: every marketplace that hides buyer data outside

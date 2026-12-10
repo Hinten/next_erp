@@ -5,7 +5,7 @@ import { ActionIcon, Button, Group, Popover, Select, Stack, TextInput } from '@m
 import { DateTimePicker } from '@mantine/dates';
 import { IconFilter, IconFilterFilled } from '@tabler/icons-react';
 import type { PipelineFilterOp } from '@delfrance/data';
-import type { ColumnFilterValue, FilterableField } from '../schema/types';
+import type { ColumnFilterValue, FilterableField, TextColumnFilterOptions } from '../schema/types';
 import { type EpochUnit, epochToPickerString, pickerStringToEpoch } from '../object/datetimeField';
 import { DecimalInput } from '../inputs/DecimalInput';
 
@@ -19,6 +19,7 @@ export interface ColumnFilterProps {
   descriptor: FilterableField;
   value: ColumnFilterValue | undefined;
   onChange: (next: ColumnFilterValue | undefined) => void;
+  text?: TextColumnFilterOptions;
 }
 
 export interface FilterPopoverProps {
@@ -76,7 +77,7 @@ export function FilterPopover({ active, label, children }: FilterPopoverProps) {
  *
  * Other kinds (date, reference, array, object, unknown) render no affordance.
  */
-export function ColumnFilter({ descriptor, value, onChange }: ColumnFilterProps) {
+export function ColumnFilter({ descriptor, value, onChange, text }: ColumnFilterProps) {
   if (!isFilterable(descriptor)) return null;
 
   return (
@@ -85,6 +86,7 @@ export function ColumnFilter({ descriptor, value, onChange }: ColumnFilterProps)
         <FilterBody
           descriptor={descriptor}
           value={value}
+          text={text}
           onApply={(next) => {
             onChange(next);
             close();
@@ -122,6 +124,7 @@ interface FilterBodyProps {
   value: ColumnFilterValue | undefined;
   onApply: (next: ColumnFilterValue) => void;
   onClear: () => void;
+  text?: TextColumnFilterOptions;
 }
 
 /**
@@ -144,7 +147,7 @@ interface FilterBodyProps {
  * rely on; the portal opt-out itself is guarded only by this comment and by the
  * staging e2e lanes.
  */
-function FilterBody({ descriptor, value, onApply, onClear }: FilterBodyProps) {
+function FilterBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps) {
   const { kind } = descriptor;
 
   if (kind === 'enum') {
@@ -195,13 +198,24 @@ function FilterBody({ descriptor, value, onApply, onClear }: FilterBodyProps) {
   }
 
   // string-ish: TextInput → contains (regex similarity)
-  return <TextBody descriptor={descriptor} value={value} onApply={onApply} onClear={onClear} />;
+  return (
+    <TextBody
+      descriptor={descriptor}
+      value={value}
+      onApply={onApply}
+      onClear={onClear}
+      text={text}
+    />
+  );
 }
 
-function TextBody({ descriptor, value, onApply, onClear }: FilterBodyProps) {
+function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps) {
   const [local, setLocal] = useState((value?.value as string) ?? '');
-  const apply = () => onApply({ op: 'contains', value: local.trim() });
-  const disabled = local.trim() === '';
+  const [op, setOp] = useState<'contains' | 'endsWith'>(
+    text?.allowSuffix && value?.op === 'endsWith' ? 'endsWith' : 'contains',
+  );
+  const apply = () => onApply({ op, value: local.trim() });
+  const disabled = text ? !text.isValid(local) : local.trim() === '';
   return (
     <FilterShell
       onClear={() => {
@@ -211,8 +225,22 @@ function TextBody({ descriptor, value, onApply, onClear }: FilterBodyProps) {
       onApply={apply}
       applyDisabled={disabled}
     >
+      {text?.allowSuffix && (
+        <Select
+          label="Modo de busca"
+          data={[
+            { value: 'contains', label: 'Contém' },
+            { value: 'endsWith', label: 'Termina com' },
+          ]}
+          value={op}
+          onChange={(value) => setOp(value === 'endsWith' ? 'endsWith' : 'contains')}
+          allowDeselect={false}
+          comboboxProps={{ withinPortal: false }}
+        />
+      )}
       <TextInput
-        label={`${descriptor.label} contém`}
+        label={`${descriptor.label} ${op === 'endsWith' ? 'termina com' : 'contém'}`}
+        description={text?.description}
         value={local}
         onChange={(e) => setLocal(e.currentTarget.value)}
         onKeyDown={(e) => {

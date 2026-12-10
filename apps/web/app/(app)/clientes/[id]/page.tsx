@@ -9,7 +9,7 @@ import { PERM } from '@delfrance/auth';
 import { clienteFormSchema } from '@delfrance/schemas';
 import { ObjectView } from '@delfrance/ui';
 import { CnpjLookupConfigProvider } from '@/components/inputs/CnpjLookupField';
-import { CLIENTE_FORM_FIELDS, deriveClienteTelefonePatch } from '@/lib/clientes/formFields';
+import { CLIENTE_FORM_FIELDS, deriveClienteTransactionPatch } from '@/lib/clientes/formFields';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
@@ -73,7 +73,7 @@ export default function ClientePage() {
             'idEstrangeiro',
           ]}
           fields={CLIENTE_FORM_FIELDS}
-          deriveTransactionPatch={deriveClienteTelefonePatch}
+          deriveTransactionPatch={deriveClienteTransactionPatch}
           saveLabel="Salvar alterações"
           canEdit={canWrite}
           readOnly={!canWrite}

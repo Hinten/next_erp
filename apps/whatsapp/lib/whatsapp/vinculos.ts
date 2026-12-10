@@ -12,6 +12,7 @@ import {
   whatsappVinculoMensagemCollection,
 } from '@delfrance/data/admin/collections';
 import {
+  buildClienteBuscaPatch,
   clienteSchema,
   INTEGRACAO_TIPO,
   ORIGEM_CONVERSA,
@@ -280,6 +281,10 @@ export async function confirmarVinculoWhatsapp(
       input.choice.kind === 'create'
         ? clienteCollection.parse({
             ...input.choice.cliente,
+            ...buildClienteBuscaPatch({
+              nome: input.choice.cliente.nome,
+              telefone: input.choice.cliente.telefone,
+            }),
             telefoneGerenciado: true,
             timestamp: Date.now(),
             ultimaModificacao: Date.now(),

@@ -23,7 +23,12 @@ import {
   clienteMeta,
   clienteSchema,
 } from '@delfrance/schemas';
-import { TableView } from '@delfrance/ui';
+import { TableView, type FieldConfig } from '@delfrance/ui';
+import {
+  correspondeBuscaCliente,
+  filtrosBuscaCliente,
+  type ClienteBuscaModo,
+} from '@/lib/clientes/busca';
 import { formatCpfCnpj, formatTelefone, obscure } from '@/lib/pedido-print/format';
 import { usePermission } from '@/lib/auth';
 import { clienteCollection } from '@/lib/data/clienteCollection';
@@ -34,6 +39,27 @@ import { ENDERECO_SEARCH_LIMIT, searchClienteIdsByEndereco } from './_lib/buscaP
 // Stable empty reference so the `queryOverride` memo doesn't churn while no
 // search results exist.
 const NO_IDS: string[] = [];
+
+function filtroCliente(field: 'nome' | 'telefone'): NonNullable<FieldConfig['tableFilter']> {
+  const modo = (op: string): ClienteBuscaModo =>
+    field === 'nome' ? 'nome' : op === 'endsWith' ? 'telefoneFim' : 'telefone';
+  return {
+    text: {
+      allowSuffix: field === 'telefone',
+      description:
+        field === 'nome' ? 'Digite pelo menos 2 caracteres.' : 'Digite de 3 a 15 dígitos.',
+      isValid: (term) => filtrosBuscaCliente(modo('contains'), term).length > 0,
+    },
+    toFilters: ({ op, value }) => {
+      const filters = filtrosBuscaCliente(modo(op), value);
+      return filters.length > 0 ? filters : [{ field, op: 'array-contains-any', value: [] }];
+    },
+    matches: (stored, { op, value }) => correspondeBuscaCliente(modo(op), stored, value),
+  };
+}
+
+const FILTRO_NOME = filtroCliente('nome');
+const FILTRO_TELEFONE = filtroCliente('telefone');
 
 export default function ClientesPage() {
   const db = getFirebaseFirestore();
@@ -156,6 +182,10 @@ export default function ClientesPage() {
           )}
           copyHref="/clientes/novo"
           fields={{
+            nome: { tableFilter: FILTRO_NOME },
+            nomeBusca: { hidden: true },
+            nomeBuscaFragmentos: { hidden: true },
+            telefoneBuscaTermos: { hidden: true },
             telefoneGerenciado: { hidden: true },
             tipo: {
               renderCell: (value) =>
@@ -172,6 +202,7 @@ export default function ClientesPage() {
               renderCell: (value) => (value ? obscure(formatCpfCnpj(String(value))) : '—'),
             },
             telefone: {
+              tableFilter: FILTRO_TELEFONE,
               renderCell: (value) => (value ? formatTelefone(String(value)) : '—'),
             },
           }}
