@@ -34,6 +34,7 @@ import {
   type AmbienteLi,
   FLUXO_LI,
   MODO_LI,
+  type ModoLi,
   decidirFamiliaLi,
   lerValvula,
   valvulaLigadaParaContaLi,
@@ -78,10 +79,6 @@ export async function lerEntradaEnviarLi(
   const filhos = dados === null ? [] : await lerFilhosLi(db, contaId, produtoId);
   const precoAberto = valvulaLigadaParaContaLi(lerValvula(FLUXO_LI.preco, o.ambiente), contaId);
   const estoqueAberto = valvulaLigadaParaContaLi(lerValvula(FLUXO_LI.estoque, o.ambiente), contaId);
-  const familia = decidirFamiliaLi(lerValvula(FLUXO_LI.anuncio, o.ambiente), {
-    contaId,
-    familia: produtoId,
-  });
   return {
     conta,
     credencial: 'nao-lida',
@@ -92,8 +89,14 @@ export async function lerEntradaEnviarLi(
     descricaoErp: await lerDescricaoErpLi(db, produtoId),
     tabela: dados === null ? { tipo: 'sem-tabela' } : await lerTabelaDaDescricaoLi(db, dados),
     fluxosAbertos: { preco: precoAberto, estoque: estoqueAberto },
-    simulacao: familia.modo !== MODO_LI.on,
+    simulacao: modoDoEnviarLi(o.ambiente, contaId, produtoId) !== MODO_LI.on,
   };
+}
+
+/** What the listing valve allows this family: anything but `on` is a dry run of the Enviar. */
+export function modoDoEnviarLi(ambiente: AmbienteLi, contaId: string, raizId: string): ModoLi {
+  return decidirFamiliaLi(lerValvula(FLUXO_LI.anuncio, ambiente), { contaId, familia: raizId })
+    .modo;
 }
 
 /** The produtos naming the root as parent, in `ordem` (a missing one last), then by id. */

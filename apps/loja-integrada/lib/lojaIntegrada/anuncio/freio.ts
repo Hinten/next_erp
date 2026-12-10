@@ -43,7 +43,9 @@ export function hashCurtoLi(valor: string | null): string | null {
 /**
  * The fingerprint a PUT of `produto` to store product `idLi` leaves: every field the body carries,
  * as the store holds it when the body repeats it, else as it was and as sent; whether the store had a
- * price and managed stock (stored, never judged, for either member).
+ * price and managed stock (stored, never judged, for either member). A variation's price and stock
+ * tasks send both again; one that gets no stock task keeps whatever the store did to its stock
+ * management, and one whose price flow is closed keeps a wiped price until the flow opens.
  */
 export function impressaoDoCorpoLi(
   detalhe: ProdutoCompletoDetalheLi,

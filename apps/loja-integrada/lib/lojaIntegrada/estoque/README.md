@@ -65,12 +65,13 @@ short list in [`apps/loja-integrada/CLAUDE.md`](../../../CLAUDE.md), "Stock sync
 | A send run's read-back                                           | functions runtime SA   | stock | `estoque` (`deriva`, generation 1)               | the clock's minute window                  |
 | The reconcile's queue phase                                      | functions runtime SA   | stock | `estoque` (`reconcile`, with the run's depósito) | the RUN's window, at slot instants         |
 | The manual push (`POST …/enviar-estoque`)                        | App Hosting runtime SA | stock | `estoque` (`manual`)                             | the clock's minute window                  |
+| The listing Enviar's step of an existing variation (step 11)     | functions runtime SA   | stock | `estoque` (`publicacao`)                         | the clock's minute window                  |
 | The nightly start, either conta arm, a release                   | functions runtime SA   | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 | A slice's hand-off                                               | functions runtime SA   | reads | `estoque-reconcile` seq + 1                      | `li-<execucaoId>-<seq>`                    |
 | The operator's reconcile route, and "Atualizar preços" (step 13) | App Hosting runtime SA | reads | `estoque-reconcile` seq 0                        | `li-<execucaoId>-<seq>`                    |
 
-The `publicacao` origin is reserved for a publish (step 11, not built), which will enqueue a send
-and compute no stock of its own.
+The `publicacao` origin is the listing Enviar's (step 11): a variation its edit settled, unless the ERP
+never stocked it; it computes no stock of its own.
 
 ## 2. Files
 

@@ -315,6 +315,10 @@ function montar(o: OpcoesMontagem = {}) {
     increment,
     tentativa,
     agendador,
+    agendadorPreco: { enfileirar: () => Promise.reject(new Error('fila de preço não esperada')) },
+    agendadorEstoque: {
+      enfileirar: () => Promise.reject(new Error('fila de estoque não esperada')),
+    },
     novoId: () => `despacho-${String(++despachos)}`,
     passos,
   });

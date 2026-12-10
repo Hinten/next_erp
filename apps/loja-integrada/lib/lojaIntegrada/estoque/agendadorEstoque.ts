@@ -7,7 +7,8 @@
  * (an `estoque` task per kit, paced on the global slot), the daily reconcile's queue phase (PR
  * 12-g: an `estoque` task per candidate, paced on the same slot), and the manual push (PR 12-h:
  * `POST …/enviar-estoque`, an `estoque` task per linked child, `origem: manual`, named by the
- * clock like an event's).
+ * clock like an event's), and the listing Enviar's step of an existing variation
+ * (`anuncio/tarefasDoFilho.ts`, step 11: `origem: publicacao`, named by the clock).
  *
  * The queue itself is bound by a composition root, never here — the functions codebase's
  * (`functions/src/agendadorEstoque.ts`) and, for the manual push, App Hosting's

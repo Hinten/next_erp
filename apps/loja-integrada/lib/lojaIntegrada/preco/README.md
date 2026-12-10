@@ -51,14 +51,14 @@ it from the ERP when it runs.
 
 **Who enqueues a price send** (one task on the price queue):
 
-| origin        | who                                                                                                      | surface     | named by               | may lower a price                  |
-| ------------- | -------------------------------------------------------------------------------------------------------- | ----------- | ---------------------- | ---------------------------------- |
-| `evento`      | the trigger `onPrecoLojaIntegrada`: a tabela price, the propagation flag or the parent moved (section 7) | functions   | the enqueue's minute   | yes; a parent move, no             |
-| `deriva`      | a send run whose read-back differs or could not be made (section 5); never a second one                  | functions   | the enqueue's minute   | as the send it follows             |
-| `manual`      | the operator's "Enviar preços" (section 21), at most 30 children a request                               | App Hosting | the enqueue's minute   | only if the operator ticks the box |
-| `reconcile`   | the reconcile's queue phase (section 19), one send every 8 s                                             | functions   | the run's start minute | never                              |
-| `atualizacao` | the same phase, for the conta an "Atualizar preços" run names                                            | functions   | the run's start minute | only if the operator ticks the box |
-| `publicacao`  | a publish (master plan step 11): no producer yet                                                         | —           | the enqueue's minute   | yes                                |
+| origin        | who                                                                                                                                      | surface                | named by               | may lower a price                  |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------- | ---------------------------------- |
+| `evento`      | the trigger `onPrecoLojaIntegrada`: a tabela price, the propagation flag or the parent moved (section 7)                                 | functions              | the enqueue's minute   | yes; a parent move, no             |
+| `deriva`      | a send run whose read-back differs or could not be made (section 5); never a second one                                                  | functions              | the enqueue's minute   | as the send it follows             |
+| `manual`      | the operator's "Enviar preços" (section 21), at most 30 children a request; the listing Enviar's step of an existing variation (step 11) | App Hosting; functions | the enqueue's minute   | only if the operator ticks the box |
+| `reconcile`   | the reconcile's queue phase (section 19), one send every 8 s                                                                             | functions              | the run's start minute | never                              |
+| `atualizacao` | the same phase, for the conta an "Atualizar preços" run names                                                                            | functions              | the run's start minute | only if the operator ticks the box |
+| `publicacao`  | a publish (master plan step 11): no producer yet                                                                                         | —                      | the enqueue's minute   | yes                                |
 
 The task name is a hash of the origin, the conta, the produto, "may lower" and that minute, so a
 repeat inside the minute is the same task (section 6).
