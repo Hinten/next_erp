@@ -133,21 +133,23 @@ not "deduplicate" them without changing how required checks are published.
    firestore+functions+tasks, which serves the ML functions artifact so
    `*.tasks.test.ts` can drive receiver → enqueue → the real `onTaskDispatched`
    → Firestore), `ci-shopee.yml`/`ci-loja-integrada.yml`/`ci-amazon.yml`
-   (`firebase.<canal>.tasks.json`, the same round trip). Both `e2e-emulator.yml`
-   and `e2e-cadastros.yml` use `firebase.e2e.json` (Auth, Enterprise Firestore,
-   Storage and Functions). The former runs every `*.emulator.e2e.spec.ts`, and
-   the latter runs smoke, cadastro CRUD and price recalculation. Vendas uses staging. Do
+   (`firebase.<canal>.tasks.json`, the same round trip). `e2e-emulator.yml`
+   (every `*.emulator.e2e.spec.ts`) and `e2e-cadastros.yml` (smoke, cadastro
+   CRUD, price recalculation) use `firebase.e2e.json` (Auth, Enterprise
+   Firestore, Storage, Functions); vendas uses staging. Do
    **not** add a local-dev emulator mode: `NEXT_PUBLIC_USE_FIREBASE_EMULATOR`
    is scoped to those CI runs and is off by default.
 5. **`apps/web` is client-first.** Default to `'use client'` — the ERP is behind
    auth, no SEO. Server Components, Server Actions, route handlers and
-   **middleware** need PR justification. Two standing exceptions: the thin root
-   `app/layout.tsx` (Next requires `export const metadata` there) and the static
+   **middleware** need PR justification. Three standing exceptions: the thin root
+   `app/layout.tsx` (Next requires `export const metadata` there), the static
    `app/(legal)/` pages, prerendered at build with `export const dynamic = 'error'`
    and no Firebase/auth/query/Mantine (backstops:
    `packages/config-eslint/rules/legal-pages-isolated.test.js`,
-   `apps/web/e2e/legal-publico.smoke.spec.ts`). **No app has a `middleware.ts`**
-   — the auth guard is `useRequireAuth()` and security lives in Firestore rules.
+   `apps/web/e2e/legal-publico.smoke.spec.ts`), and the
+   `app/recuperar-carregamento/` route handler — a site-data reset page that
+   loads even when the client bundle fails. **No app has a `middleware.ts`** — the
+   auth guard is `useRequireAuth()` and security lives in Firestore rules.
    Server compute belongs in the API-only sibling apps and `apps/functions`,
    never in `apps/web`. See `apps/web/CLAUDE.md`.
 6. **No generic `catch`.** Narrow with `err instanceof <SpecificError>`
@@ -240,8 +242,7 @@ not "deduplicate" them without changing how required checks are published.
 
 - `web` (:3000) — internal ERP UI, client-first, plus the public Terms of Use and
   Privacy Policy in `app/(legal)/`. Only app with Playwright e2e.
-- `docs` (:3003) Astro Starlight (hosts the ADRs) — the only app left in this
-  bullet, because **both of its former neighbours are gone**. Nothing serves
+- `docs` (:3003) Astro Starlight (hosts the ADRs). Nothing serves
   :3002: `legal` was folded into `web` (#2264), and `webchat`, the widget, was
   **dropped on 2026-09-07**, never to be ported (#153, #558). The `site` origem it
   produced STAYS in `conversaSchema` — the imported legacy corpus carries `site`
@@ -256,7 +257,7 @@ not "deduplicate" them without changing how required checks are published.
 - `functions` — **not** a Next app: gen2 Cloud Functions, codebase `storage`;
   also the access-admin callables (`src/access/`, #2264).
 
-The seven `apps/*/functions/` are **nested**
+The eight `apps/*/functions/` are **nested**
 Functions codebases deployed via `firebase.<name>.deploy.json`. They are **not**
 pnpm workspace members — the parent app's tsconfig/eslint/vitest cover them.
 
@@ -299,12 +300,12 @@ re-adding an interface fails nothing.
 **tools/** — `test-fixtures` (Admin SDK seed/teardown, `create-super-user`) ·
 `migrations` · `cmun-table` (moves the legacy `CMUN` CEP-faixa → IBGE table
 between projects, #785) · `deploy-env` (**the** source of truth for which `.env*`
-files a Functions deploy artifact may contain — shared by all eight
+files a Functions deploy artifact may contain — shared by all nine
 `prepare-deploy.mjs`, and what keeps `.env.secrets` out of `gcf-sources-*`).
 Firebase configs: `firebase.json` (prod), `firebase.staging.json`,
 emulator-only `firebase.{functions,rules,e2e}.json` plus
 `firebase.mercado-livre{,.tasks}.json` and
-`firebase.{shopee,loja-integrada}.tasks.json`, and eight deploy-isolated
+`firebase.{shopee,loja-integrada,amazon}.tasks.json`, and nine deploy-isolated
 `firebase.<codebase>.deploy.json`. ⚠️ **Three** `firebase.mercado-livre*.json`
 now sit one dot apart, and only one of them deploys:
 `firebase.mercado-livre.json` (emulator, firestore only) and
@@ -525,7 +526,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   `noUnusedLocals` in `packages/config-tsconfig/base.json`, with core
   `no-unused-vars` re-enabled for `.js`/`.mjs` only — `typeAware`'s glob is
   TS-only, which would silently exclude every rule and backstop in
-  `packages/config-eslint/rules` and the eight `prepare-deploy.mjs`. Before #1445
+  `packages/config-eslint/rules` and the nine `prepare-deploy.mjs`. Before #1445
   all three mechanisms were off at once and a dead import was invisible
   repo-wide: #1442 orphaned a `useQuery` import that survived typecheck 28/28,
   lint 30/30 and 3013 web tests. ⚠️ The severity is not cosmetic — **no lint
@@ -620,7 +621,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   cataloged and referenced as `catalog:`; single-consumer deps stay literal.
   `catalogMode: strict` routes `pnpm add` through the catalog. **Five** things
   NEVER use `catalog:`, and all five are ONE rule — an **external resolver
-  reads the manifest without our lockfile or workspace context**: the 7 nested
+  reads the manifest without our lockfile or workspace context**: the 8 nested
   `apps/*/functions` manifests (not workspace members), `apps/functions`'
   runtime `dependencies` (every `prepare-deploy.mjs` copies `dependencies`
   verbatim into an artifact that plain cloud `npm install` must resolve), all
@@ -640,7 +641,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   fixed this once (with `^16.2.6`); the catalog migration silently undid it and
   nothing failed until a human tried to deploy months later —
   `packages/config-eslint/rules/apphosting-next-pinned.test.js` is that missing
-  signal. ⚠️ Those eight artifact
+  signal. ⚠️ Those nine artifact
   `dependencies` blocks are literal **and**, for `firebase-admin` +
   `firebase-functions`, **exact** — no lockfile reaches the cloud, so a range
   there ships an untested version (see the firebase pins above);

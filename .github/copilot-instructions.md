@@ -63,7 +63,7 @@ against a read taken *outside* the transaction; and cross-unit timestamp compari
 `ultimaModificacao` is µs on pedido/pagamento but **ms** on produto and the ML links, and
 `historicoFtIni.data` is ms while `historicoEstadoPedido.data` is µs. See ADR 0011.
 
-**Version pins.** `firebase-admin` (`14.5.0`) and `firebase-functions` (`7.4.0`) are pinned
+**Version pins.** `firebase-admin` (`14.5.1`) and `firebase-functions` (`7.4.0`) are pinned
 **exact** in the pnpm catalog *and* in all nine deploy-artifact manifests — deploy artifacts
 ship no lockfile, so a `^` range installs an untested version in production. `next` must be
 an exact literal (never `catalog:`, never a range) in the 9 `apps/*/package.json` that have
@@ -72,12 +72,14 @@ an `apphosting.yaml`, or the App Hosting buildpack blocks the deploy. Flag any r
 
 **Client-first `apps/web`.** Default to `'use client'`. A new Server Component, Server
 Action, route handler or `middleware.ts` in `apps/web` needs explicit justification.
-Two standing exceptions: the thin root `app/layout.tsx` (metadata only, no providers) and
+Three standing exceptions: the thin root `app/layout.tsx` (metadata only, no providers),
 the static public `app/(legal)/` pages — prerendered at build with
 `export const dynamic = 'error'`, and never importing Firebase, auth, TanStack Query or
-Mantine. Flag a `(legal)` import of any of those, or a dynamic API there. Server compute
-belongs in the API-only sibling apps (`apps/nfe`, `apps/mercado-livre`, …) or
-`apps/functions`.
+Mantine — and the `app/recuperar-carregamento/route.ts` handler, served outside the client
+bundle so its cache and site-data reset still works when that bundle fails. Flag a
+`(legal)` import of Firebase, auth, TanStack Query or Mantine, or a dynamic API there.
+Server compute belongs in the API-only sibling apps (`apps/nfe`, `apps/mercado-livre`, …)
+or `apps/functions`.
 
 **CI lane wiring.** Never add a top-level `paths:` to an e2e lane and never pin a check
 that can be skipped: a non-matching `paths:` publishes *no check at all*, and a job skipped

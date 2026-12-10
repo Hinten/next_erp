@@ -105,6 +105,24 @@ async function expectAuditDates(page: Page, dated: string, undated: string) {
 }
 
 /**
+ * Budget for a gate that waits on a `lerAcesso` read after a navigation (the
+ * editor's form mounts only once that read resolves), instead of the 5 s expect
+ * default. The Functions emulator hands each worker ONE request at a time, so a
+ * read that overlaps another `lerAcesso` call cold-starts a worker that loads
+ * the whole `apps/functions` bundle: ~3 s with this spec alone, past 5 s while
+ * the whole emulator project shares the machine (measured locally). Reopening a
+ * cargo after a save overlaps — the editor reads the cargo while the remembered
+ * operation panel reads the operation. The other gates make one read but wait
+ * on the same callable, so they share the budget. The pool never retires an
+ * idle worker, so only a job's first overlap pays the cold start (why a retry
+ * always passed). 30 s is the emulator's own worker-start ceiling. Like the
+ * 120 s completion waits it is a ceiling, and the ceilings do not add up: a run
+ * that slow fails on the 180 s test timeout instead. Production gen2 serves
+ * concurrent requests on one instance; this is emulator timing only.
+ */
+const LER_ACESSO_TIMEOUT = 30_000;
+
+/**
  * Coordinated access changes end to end on the Firebase Emulator Suite: the
  * browser calls the real `comandarAcesso` / `criarUsuarioAcesso` callables, which
  * `firebase.e2e.json` serves from THIS branch's `apps/functions` source, over the
@@ -221,7 +239,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     // the collapsed `/editar` routes), and the persisted bits come back as
     // ticked checkboxes — which also proves the doc round-tripped Firestore.
     await expect(page.getByRole('heading', { name: 'Cargo' })).toBeVisible();
-    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome);
+    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome, { timeout: LER_ACESSO_TIMEOUT });
     await expect(clientesCard.getByLabel('Ler')).toBeChecked();
     await expect(clientesCard.getByLabel('Editar')).toBeChecked();
   });
@@ -232,7 +250,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     await expect(page.getByRole('heading', { name: 'Cargo' })).toBeVisible();
     // The form only mounts once the versioned editor request resolves (a Skeleton renders
     // until then), so gate on the loaded name before touching a checkbox.
-    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome);
+    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome, { timeout: LER_ACESSO_TIMEOUT });
 
     // Scope to the card: an unscoped `Excluir` would also match the red delete
     // button this page renders for callers holding configuracoes.write.
@@ -254,7 +272,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
 
     // Re-open the record to assert the new bit actually persisted.
     await page.goto(`/configuracoes/cargos/${cargoId}`);
-    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome);
+    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome, { timeout: LER_ACESSO_TIMEOUT });
     await expect(clientesCard.getByLabel('Excluir')).toBeChecked();
   });
 
@@ -296,7 +314,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
 
   test('editar cargo atualiza automaticamente as claims do usuário atribuído', async ({ page }) => {
     await page.goto(`/configuracoes/cargos/${cargoId}`);
-    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome);
+    await expect(page.getByLabel('Nome')).toHaveValue(cargoNome, { timeout: LER_ACESSO_TIMEOUT });
     const card = page.locator('.mantine-Card-root').filter({ hasText: 'Clientes' }).first();
     await card.getByLabel('Editar').uncheck();
     await card.getByLabel('Excluir').uncheck();
@@ -318,7 +336,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
     expect(userUid).not.toBe('');
     await page.goto(`/configuracoes/usuarios/${userUid}`);
     await expect(page.getByRole('heading', { name: 'Usuário' })).toBeVisible();
-    await expect(page.getByLabel('Nome')).toHaveValue(userNome);
+    await expect(page.getByLabel('Nome')).toHaveValue(userNome, { timeout: LER_ACESSO_TIMEOUT });
 
     // Deselect the cargo by toggling its option back off in the dropdown —
     // Mantine's MultiSelect treats a click on an already-selected option as a
@@ -371,7 +389,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
       await expectListCell(page, first, 'Permissões', '2 permissões');
       await page.getByRole('link', { name: last, exact: true }).click();
       await expect(page).toHaveURL(`/configuracoes/cargos/${last}`);
-      await expect(page.getByLabel('Nome')).toHaveValue(last);
+      await expect(page.getByLabel('Nome')).toHaveValue(last, { timeout: LER_ACESSO_TIMEOUT });
     });
   });
 
@@ -451,7 +469,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
         await expectListCell(page, current, 'Cargos', role.nome);
         await page.getByRole('link', { name: current, exact: true }).click();
         await expect(page).toHaveURL(`/configuracoes/usuarios/${current}`);
-        await expect(page.getByLabel('Nome')).toHaveValue(current);
+        await expect(page.getByLabel('Nome')).toHaveValue(current, { timeout: LER_ACESSO_TIMEOUT });
       },
     );
   });
