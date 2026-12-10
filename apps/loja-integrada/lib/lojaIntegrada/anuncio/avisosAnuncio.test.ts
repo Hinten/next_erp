@@ -485,6 +485,31 @@ describe('the status row', () => {
     expect(outro.escritas).toHaveLength(antes);
   });
 
+  // NEAR-MISS, above: the same rows still OPEN are raised again as they stand, critico.
+  it.each([
+    ['a loss', false],
+    ['params that do not read', true],
+  ] as const)(
+    '⚠️ a status row with %s that an Enviar closed: a later status failure reopens it with its own text, atencao',
+    async (_caso, semParams) => {
+      const db = new FakeDb();
+      await fim(db, A.pausar, perdido, AGORA_MS - 2);
+      if (semParams) {
+        const { params: _escritos, ...resto } = db.ler(CAMINHO_STATUS) ?? {};
+        db.seed(CAMINHO_STATUS, resto);
+      }
+      expect(await fim(db, A.enviar, concluido, AGORA_MS - 1)).toBe('resolvido');
+      const criadoEm = db.ler(CAMINHO_STATUS)?.criadoEm;
+      expect(await fim(db, A.reativar, naoRespondeu(A.reativar))).toBe('levantado');
+      const row = db.ler(CAMINHO_STATUS);
+      expect(row?.params).toEqual(paramsDe(A.reativar, naoRespondeu(A.reativar)));
+      expect(row?.motivo).toBe(CODIGO_ANUNCIO_LI.lojaNaoRespondeu);
+      expect(row?.severidade).toBe(SEVERIDADE_AVISO.atencao);
+      expect(row?.resolvidoEm ?? null).toBeNull();
+      expect(row?.criadoEm).not.toBe(criadoEm);
+    },
+  );
+
   it('NEAR-MISS: a status end that finds no status row writes nothing', async () => {
     const db = new FakeDb();
     expect(await fim(db, A.pausar, concluido)).toBe('nada');
