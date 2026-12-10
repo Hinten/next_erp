@@ -163,10 +163,10 @@ describe('the raise', () => {
   });
 
   it.each([
-    ['a Pausar’s `dado-perdido`', A.pausar, perdido, SEVERIDADE_AVISO.critico],
+    ['a Pausar’s `dado-perdido`', SEVERIDADE_AVISO.critico, A.pausar, perdido],
     // NEAR-MISS: a refused credential lost nothing.
-    ['a Reativar’s `credencial`', A.reativar, credencial, SEVERIDADE_AVISO.atencao],
-  ] as const)('on the status row %s is %s', async (_caso, acao, f, severidade) => {
+    ['a Reativar’s `credencial`', SEVERIDADE_AVISO.atencao, A.reativar, credencial],
+  ] as const)('on the status row %s is %s', async (_caso, severidade, acao, f) => {
     const db = new FakeDb();
     await fim(db, acao, f);
     expect(db.ler(CAMINHO_STATUS)?.severidade).toBe(severidade);
