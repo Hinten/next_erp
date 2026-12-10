@@ -311,10 +311,10 @@ export const TIPOS_AVISO_PRECO_LI: ReadonlySet<TipoAviso> = new Set<TipoAviso>([
 
 /**
  * The tipos that hold MANY rows per conta, one per entity — the order-import ones
- * (a pedido, a shipping-method key), the product import's per-category one and
- * the stock and price syncs' per-produto and per-motivo ones — so the orphan pass
- * matches a row to a listed conta by its key PREFIX ({@link prefixoDaContaNoAvisoLi}),
- * never by one chave per conta.
+ * (a pedido, a shipping-method key), the product import's per-category one, the
+ * stock and price syncs' per-produto and per-motivo ones and the listing job's two
+ * per-produto ones — so the orphan pass matches a row to a listed conta by its key
+ * PREFIX ({@link prefixoDaContaNoAvisoLi}), never by one chave per conta.
  */
 export const TIPOS_AVISO_POR_ENTIDADE_LI: ReadonlySet<TipoAviso> = new Set<TipoAviso>([
   ...TIPOS_AVISO_PEDIDO_LI,
@@ -324,6 +324,7 @@ export const TIPOS_AVISO_POR_ENTIDADE_LI: ReadonlySet<TipoAviso> = new Set<TipoA
   TIPO_AVISO.lojaIntegradaPrecoRecusado,
   TIPO_AVISO.lojaIntegradaPrecoParado,
   TIPO_AVISO.lojaIntegradaAnuncio,
+  TIPO_AVISO.lojaIntegradaAnuncioStatus,
 ]);
 
 /**
@@ -342,6 +343,7 @@ export const TIPOS_AVISO_LI: ReadonlySet<string> = new Set([
   ...TIPOS_AVISO_ESTOQUE_LI,
   ...TIPOS_AVISO_PRECO_LI,
   TIPO_AVISO.lojaIntegradaAnuncio,
+  TIPO_AVISO.lojaIntegradaAnuncioStatus,
 ]);
 
 /**
