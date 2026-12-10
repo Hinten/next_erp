@@ -98,14 +98,14 @@ describe('the status aviso', () => {
   });
 
   it.each([
-    ['a Pausar’s row', { acao: 'pausar', codigo: 'loja-nao-respondeu' }, STATUS],
-    ['a Reativar’s row', { acao: 'reativar', codigo: 'credencial' }, STATUS],
-    ['NEAR-MISS: a lost value', { acao: 'pausar', codigo: 'dado-perdido' }, ENVIAR],
-    ['NEAR-MISS: no code', { acao: 'pausar' }, ENVIAR],
-    ['NEAR-MISS: a code that is not text', { acao: 'pausar', codigo: 1 }, ENVIAR],
-    ['NEAR-MISS: an Enviar’s action', { acao: 'enviar', codigo: 'loja-nao-respondeu' }, ENVIAR],
-    ['NEAR-MISS: no action', { codigo: 'loja-nao-respondeu' }, ENVIAR],
-  ] as const)('what closes it: %s ⇒ %s', (_caso, lidos, frase) => {
+    ['a Pausar’s row', STATUS, { acao: 'pausar', codigo: 'loja-nao-respondeu' }],
+    ['a Reativar’s row', STATUS, { acao: 'reativar', codigo: 'credencial' }],
+    ['NEAR-MISS: a lost value', ENVIAR, { acao: 'pausar', codigo: 'dado-perdido' }],
+    ['NEAR-MISS: no code', ENVIAR, { acao: 'pausar' }],
+    ['NEAR-MISS: a code that is not text', ENVIAR, { acao: 'pausar', codigo: 1 }],
+    ['NEAR-MISS: an Enviar’s action', ENVIAR, { acao: 'enviar', codigo: 'loja-nao-respondeu' }],
+    ['NEAR-MISS: no action', ENVIAR, { codigo: 'loja-nao-respondeu' }],
+  ] as const)('what closes it: %s ⇒ %s', (_caso, frase, lidos) => {
     const corpo = status.corpo({
       loja: 'Loja A',
       produto: 'prod-pai',
