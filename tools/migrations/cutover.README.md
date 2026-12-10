@@ -164,7 +164,7 @@ the deploy.
 
 1. Project, APIs, the `default` **Enterprise** database, and the deploy of indexes, rules and TTL (#1208 Phase 1). Wait until every index is READY.
 2. Buckets: `bucketExport`, `bucketImport` in the new region, and the seeded STS job.
-3. Real secrets and IAM; the 9 App Hosting backends with their env and secret grants; the `.env.deploy.<id>` files.
+3. Real secrets and IAM; the 9 App Hosting backends with their env and secret grants; the `.env.deploy.<id>` files, **including the four order catch-up switches** ([Catch up on the night](#catch-up-on-the-night)).
 4. Inputs: the hash parameters, the CMUN dump, the accountant's filial map, the WhatsApp decisions file, and the #1234 cargo list.
 5. Fix in legacy what the censuses flagged on the rehearsal (the 25 kits, the `ambiguo` items).
 6. `cutover --preflight` until it is all ✅. It checks:
@@ -200,7 +200,7 @@ If the PC restarts in the night, run the same command again when you see it.
 ### Morning
 
 1. Read `RELATORIO.md`. For each held step, fix its cause and run `--refazer <passo> --fase noite`. The report prints the exact command.
-2. Deploy the functions (the 9 codebases, #1208).
+2. Deploy the functions (the 9 codebases, #1208), **with the four order catch-up switches on** (see [Catch up on the night](#catch-up-on-the-night)).
 3. `cutover --fase manha`. It refuses to run while no function is deployed.
 4. Roll out the web app and the App Hosting backends.
 5. CORS and the `storage.rules` publish; turn PITR and backups on.
@@ -209,7 +209,40 @@ If the PC restarts in the night, run the same command again when you see it.
 8. **Catch up on the night** (see below).
 9. Open the valves.
 
-<!-- GAP-BACKFILL: filled in once the per-channel mechanism is verified. -->
+### Catch up on the night
+
+Overnight the legacy receivers answered **200** to every provider event, so
+each provider counts those events as delivered. That changes which replays can
+help:
+
+- **Not the delivery replays.** Mercado Livre's `missed_feeds` and Shopee's lost-push queue hold only deliveries that _failed_, so they will **not** contain the gap.
+- **The order pollers can.** They re-read orders by update time, so the four marketplaces recover the gap's orders by themselves, once their switch is on.
+
+ADR 0013 rejected "keep the webhooks live and reconcile afterwards". It
+assumed a short freeze behind a drain valve (#910), which is not built. A
+roughly 12-hour night with the receivers up is this trade-off, and the table
+is what it costs.
+
+| Channel                                 | What catches up                                                                                                                                    | What you do                                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Mercado Livre orders                    | `importMercadoLivreOrders`, every 15 min. Its first run looks back **24 h** by `date_last_updated` (a constant).                                   | `MERCADO_LIVRE_ORDER_BACKFILL_ENABLED=1` in its `.env.deploy` **before** the deploy.     |
+| Shopee orders                           | `backfillShopeeOrders`, every 15 min. Its first run looks back **24 h** by `update_time` (a constant).                                             | `SHOPEE_ORDER_BACKFILL_ENABLED=1` before the deploy.                                     |
+| Loja Integrada orders                   | `pollLojaIntegradaPedidos`, every 5 min. Its first lease looks back `LOJA_INTEGRADA_POLL_LOOKBACK_H` (default **72 h**).                           | `LOJA_INTEGRADA_CHAMADAS=on`.                                                            |
+| Amazon orders                           | `pollAmazonOrders`, every 15 min. It looks back `AMAZON_POLL_LOOKBACK_H` (default **24 h**), anchored at the **first lease** and fixed after that. | `AMAZON_CHAMADAS=on`, after pausing the legacy poll (`apps/amazon/functions/DEPLOY.md`). |
+| Mercado Pago                            | Nothing in bulk. The pedido's **Sincronizar com Mercado Pago** button re-reads one pedido at a time.                                               | Sync the pedidos paid overnight.                                                         |
+| Melhor Envio                            | **Nothing.** A label-status webhook from the night is gone (ADR 0013).                                                                             | Check by hand the labels that moved overnight.                                           |
+| WhatsApp                                | **Nothing.** Messages received overnight stay only in legacy.                                                                                      | Accepted (decision of 2026-12-10).                                                       |
+| ML / Shopee questions, messages, claims | Nothing. Exception: `sweepShopeeReturns` re-reads recent Shopee returns.                                                                           | Answer them in the provider's own panel.                                                 |
+
+For the pollers:
+
+- **The 24-hour look-backs count from the first _successful_ tick of each conta.** Deploy well within 24 hours of the export. A conta whose first ticks fail stores no cursor; once it does succeed more than 24 hours after the export, the start of the gap is lost, and for Mercado Livre and Shopee no variable widens it.
+- **Re-imports are safe.** All four write to the legacy document id, so an order already in the export is updated, never duplicated.
+
+⚠️ **Not verified: OAuth tokens.** Legacy kept running overnight. If it
+refreshed a channel's token, the refresh token in the export may already be
+spent; Mercado Livre's refresh tokens are single-use. So if a conta's first
+poll fails on auth, reconnect that conta in the new app.
 
 ### After go-live
 
