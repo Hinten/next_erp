@@ -2,8 +2,7 @@
 
 **Status: TOOLING BUILT, NOT YET EXECUTED.** Script:
 `src/2026-12-variacoes-uid-repetidas/`. `transform.ts` holds the decision and the
-census, `migrate.ts` the I/O. Window issue: none yet (ask Lucas before opening
-one, and before commenting on #1208).
+census, `migrate.ts` the I/O. Window issue: #2366 (folded into #1208, Phase 2b).
 
 ## Why
 
