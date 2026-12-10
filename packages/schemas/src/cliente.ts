@@ -147,6 +147,11 @@ export function refineClienteTipoDocumento(
 export const clienteSchema = z.object({
   tipo: tipoClienteSchema.nullable().default(null).describe('Tipo'),
   nome: z.string().max(255).nullable().default(null).describe('Nome'),
+  // Derived alongside the source fields by each writer. They are optional for
+  // the initial import and hidden from the cadastro form and table.
+  nomeBusca: z.string().nullable().optional(),
+  nomeBuscaFragmentos: z.array(z.string()).nullable().optional(),
+  telefoneBuscaTermos: z.array(z.string()).max(104).nullable().optional(),
   // Letters allowed: the alphanumeric CNPJ (IN RFB 2.229/2024) has 12
   // alphanumeric positions + 2 numeric check digits. CPF stays numeric.
   cpf_cnpj: z

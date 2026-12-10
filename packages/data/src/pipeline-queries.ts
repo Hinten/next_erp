@@ -15,6 +15,7 @@ import {
   documentMatches,
   equal,
   equalAny,
+  endsWith,
   field,
   greaterThan,
   greaterThanOrEqual,
@@ -23,6 +24,7 @@ import {
   or,
   regexContains,
   startsWith,
+  stringContains,
 } from 'firebase/firestore/pipelines';
 import { mapQueryPredicate, type QueryPredicate } from '@delfrance/schemas';
 
@@ -66,7 +68,9 @@ export interface PipelineOrderSpec {
 
 export type PipelineFilterOp =
   | 'contains'
+  | 'literalContains'
   | 'startsWith'
+  | 'endsWith'
   | 'eq'
   | 'lt'
   | 'lte'
@@ -307,6 +311,10 @@ function filterExpr(f: PipelineFieldFilter): BooleanExpression {
       const pattern = buildSimilarityPattern(String(f.value));
       return regexContains(f.field, pattern || '(?i)');
     }
+    case 'literalContains':
+      return stringContains(f.field, String(f.value));
+    case 'endsWith':
+      return endsWith(f.field, String(f.value));
     case 'startsWith':
       return startsWith(f.field, String(f.value));
     case 'eq':

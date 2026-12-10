@@ -1,4 +1,4 @@
-import { buildClienteTelefonePatch } from '@delfrance/schemas';
+import { buildClienteBuscaPatch, buildClienteTelefonePatch } from '@delfrance/schemas';
 import { CnpjLookupField } from '@/components/inputs/CnpjLookupField';
 import { ClienteTelefoneField, prepareForSaveTelefone } from '@/components/inputs/TelefoneInput';
 import {
@@ -17,13 +17,17 @@ export const CLIENTE_FORM_FIELDS = {
     renderInput: TelefonesAdicionaisField,
     prepareForSave: prepareForSaveTelefonesAdicionais,
   },
+  nomeBusca: { hidden: true },
+  nomeBuscaFragmentos: { hidden: true },
+  telefoneBuscaTermos: { hidden: true },
 };
 
-export function deriveClienteTelefonePatch(
+export function deriveClienteTransactionPatch(
   current: Record<string, unknown> | null,
   patch: Record<string, unknown>,
 ) {
-  return buildClienteTelefonePatch(current, { tipo: 'manual', patch });
+  const phone = buildClienteTelefonePatch(current, { tipo: 'manual', patch });
+  return { ...phone, ...buildClienteBuscaPatch({ ...patch, ...phone }) };
 }
 
 /** The cutover phone migration normalizes ALL stored clientes before runtime, including unmanaged ones. Copy contact details as editable input, excluding the source history and identity. */
