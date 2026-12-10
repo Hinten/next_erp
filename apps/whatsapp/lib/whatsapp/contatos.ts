@@ -17,6 +17,7 @@ import {
   type Cliente,
   type Integracao,
   type WhatsappDestino,
+  buildClienteBuscaPatch,
   buildClienteTelefonePatch,
   ClienteTelefoneConflitoError,
 } from '@delfrance/schemas';
@@ -476,7 +477,11 @@ export async function aplicarTransicaoWhatsapp(
     const oldPhone = oldPhoneRef ? await tx.get(oldPhoneRef) : null;
     await validarReplay?.(tx, { clienteId: old.clienteId, conversaId: prepared.conversaId });
     if (Object.keys(phonePatch).length)
-      tx.update(clienteRef, { ...phonePatch, ultimaModificacao: Date.now() });
+      tx.update(clienteRef, {
+        ...phonePatch,
+        ...buildClienteBuscaPatch(phonePatch),
+        ultimaModificacao: Date.now(),
+      });
     if (!newSpecs.some((spec) => spec.id === oldRef.id))
       tx.update(oldRef, {
         ativa: false,

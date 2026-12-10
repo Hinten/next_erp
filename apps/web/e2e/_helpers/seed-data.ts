@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   CANAL_AVISO,
+  buildClienteBuscaPatch,
   clienteSchema,
   ESTADO_ENVIO,
   ESTADO_FRETE,
@@ -209,25 +210,34 @@ export function fixtureClienteCnpj(): string {
  * the orderBy field). The increment also makes the default order deterministic —
  * the highest `i` sorts first.
  */
-export async function seedClientes(prefix: string, n: number): Promise<void> {
+export async function seedClientes(
+  prefix: string,
+  n: number,
+  registro?: (i: number) => { nome?: string; telefone?: string; telefonesAdicionais?: string[] },
+): Promise<void> {
   const tipos = ['0', '1', '2'] as const;
   const col = db().collection('clientes');
   const batch = db().batch();
   for (let i = 1; i <= n; i += 1) {
+    const overrides = registro?.(i);
+    const nome = overrides?.nome ?? `${prefix}-${pad(i)}`;
+    const telefone = overrides?.telefone ?? null;
     batch.set(col.doc(`${prefix}-${pad(i)}`), {
       tipo: tipos[i % tipos.length],
-      nome: `${prefix}-${pad(i)}`,
+      nome,
       cpf_cnpj: validTestCpf(i),
       idEstrangeiro: null,
       ie: null,
       imun: null,
       isUF: null,
       email: i % 2 === 0 ? `${prefix}-${pad(i)}@example.com` : null,
-      telefone: null,
+      telefone,
       observacoesInternas: null,
       timestamp: Date.now(),
       ultimaModificacao: Date.now() + i,
       userCliente: null,
+      ...overrides,
+      ...buildClienteBuscaPatch({ nome, telefone }),
     });
   }
   await batch.commit();

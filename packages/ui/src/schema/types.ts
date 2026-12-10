@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { MantineColor } from '@mantine/core';
 import type { z, ZodTypeAny } from 'zod';
-import type { PipelineFilterOp } from '@delfrance/data';
+import type { PipelineFieldFilter, PipelineFilterOp } from '@delfrance/data';
 import type { SnapshotRow } from '@delfrance/data/hooks';
 
 /**
@@ -213,6 +213,12 @@ export interface FieldConfig<TValue = unknown> {
   editable?: boolean;
   renderCell?: (value: TValue, row: unknown) => ReactNode;
   renderInput?: (props: FieldRenderProps) => ReactNode;
+  /** TableView filter backed by search fields derived from this column. */
+  tableFilter?: {
+    toFilters: (filter: ColumnFilterValue) => readonly PipelineFieldFilter[];
+    matches: (value: unknown, filter: ColumnFilterValue) => boolean;
+    text?: TextColumnFilterOptions;
+  };
   /**
    * Transform this field's value immediately before it is written on save
    * (create or update). The app convention is staged deletion: an editor field
@@ -290,6 +296,12 @@ export interface FieldConfig<TValue = unknown> {
    * what this save changed) now compares against the version just accepted.
    */
   rebaseOnConflict?: ConflictRebase;
+}
+
+export interface TextColumnFilterOptions {
+  allowSuffix?: boolean;
+  description: string;
+  isValid: (value: string) => boolean;
 }
 
 /** What a field's {@link ConflictRebase} merges. */

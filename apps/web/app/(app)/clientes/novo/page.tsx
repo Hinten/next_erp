@@ -11,7 +11,7 @@ import { ObjectView } from '@delfrance/ui';
 import { CnpjLookupConfigProvider } from '@/components/inputs/CnpjLookupField';
 import {
   CLIENTE_FORM_FIELDS,
-  deriveClienteTelefonePatch,
+  deriveClienteTransactionPatch,
   prepareClienteCopy,
 } from '@/lib/clientes/formFields';
 import { clienteCollection } from '@/lib/data/clienteCollection';
@@ -155,7 +155,7 @@ function NovoClienteForm() {
           ]}
           fields={CLIENTE_FORM_FIELDS}
           transformCopiedValues={prepareClienteCopy}
-          deriveTransactionPatch={deriveClienteTelefonePatch}
+          deriveTransactionPatch={deriveClienteTransactionPatch}
           saveLabel="Criar"
           canEdit={canWrite}
           readOnly={!canWrite}
