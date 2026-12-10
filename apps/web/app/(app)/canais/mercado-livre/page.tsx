@@ -4,7 +4,7 @@ import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Badge, Button } from '@mantine/core';
-import { PERM, PERMISSOES_IMPORTAR_PEDIDO_MARKETPLACE } from '@delfrance/auth';
+import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
   type Integracao,
@@ -33,7 +33,7 @@ export default function CanalMercadoLivrePage() {
   // so the buttons appear a beat after mount.
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete } = usePermission(PERM.integracao.delete);
-  const { allowed: canImportOrder } = usePermission(PERMISSOES_IMPORTAR_PEDIDO_MARKETPLACE);
+  const { allowed: canImportOrder } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const massImport = useMassImportAction();
   const priceSync = usePriceSyncAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);

@@ -892,13 +892,13 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // selected" means — so this is the backstop for the one that doesn't: an
   // empty list reaches `buildPipeline` as a THROW, which blanks the screen with
   // an uncaught error instead of rendering zero rows.
-  const columnFilterEmpty = useMemo(
-    () =>
-      Object.values(serverFilters).some(
-        (f) => f.op === 'array-contains-any' && Array.isArray(f.value) && f.value.length === 0,
-      ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- serverFiltersSerial stands in for serverFilters: a value key, not an identity
-    [serverFiltersSerial],
+  const columnPipelineFilters = Object.entries(serverFilters).flatMap(
+    ([field, filter]) =>
+      fieldOverrides[field]?.tableFilter?.toFilters(filter) ?? expandColumnFilter(field, filter),
+  );
+  const columnPipelineFiltersSerial = JSON.stringify(columnPipelineFilters);
+  const columnFilterEmpty = columnPipelineFilters.some(
+    (f) => f.op === 'array-contains-any' && Array.isArray(f.value) && f.value.length === 0,
   );
   const extraEmpty =
     columnFilterEmpty ||
@@ -1144,7 +1144,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
           // `flatMap`, not `map`: a `between` filter is ONE piece of UI state
           // that expands to TWO predicates (`expandColumnFilter`). The query
           // builder never learns about the UI op.
-          ...Object.entries(serverFilters).flatMap(([field, v]) => expandColumnFilter(field, v)),
+          ...columnPipelineFilters,
         ],
         // Constrain to the parent ids a subcollection lookup resolved (NF
         // by numero/chave). Undefined when no such filter is active.
@@ -1175,7 +1175,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     baseFiltersSerial,
     extraFiltersSerial,
     extraEmpty,
-    serverFiltersSerial,
+    columnPipelineFiltersSerial,
     idInSerial,
     lookupLoading,
     lookupEmpty,
@@ -1189,7 +1189,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     if (resolvedPresets.error) return null;
     if (queryOverride && resolvedPresets.predicate)
       throw new Error('TableView presets cannot be combined with queryOverride.');
-    if (queryOverride) return queryOverride;
+    if (queryOverride) return extraEmpty ? null : queryOverride;
     if (pipeline) return null;
     // An id restriction resolves via `idIn` (pipeline-only) — a subcollection
     // lookup or an async search term. On the classic fallback we can't honor
@@ -1240,7 +1240,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
           constraints.push(whereOp(f.field, 'array-contains-any', f.value));
           break;
         case 'contains':
+        case 'literalContains':
         case 'startsWith':
+        case 'endsWith':
           throw new Error(
             `TableView: extraFilters op "${f.op}" on "${f.field}" is pipeline-only ` +
               `and has no classic-query fallback.`,
@@ -1287,11 +1289,19 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       // an empty candidate list → no rows (no query ran).
       if (lookupEmpty || extraEmpty) return [];
       if (pipeline || !snap.data) return snap.data;
-      return applyColumnFilters(snap.data, serverFilters);
+      return applyColumnFilters(snap.data, serverFilters, fieldOverrides);
     },
     // serverFiltersSerial stands in for the `serverFilters` object content.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serverFiltersSerial stands in for serverFilters: a value key, not an identity
-    [pipeline, snap.data, serverFiltersSerial, lookupEmpty, extraEmpty, presetSerial],
+    [
+      pipeline,
+      snap.data,
+      serverFiltersSerial,
+      fieldOverrides,
+      lookupEmpty,
+      extraEmpty,
+      presetSerial,
+    ],
   );
 
   // The window the rows `snap` currently holds were fetched at.
@@ -1389,11 +1399,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
         // search's own `toFilters` output — the very prefix range that just
         // returned nothing — and re-applying it would guarantee this query
         // returns nothing too, silently, forever.
-        filters: [
-          ...baseFilters,
-          ...(extraFilters ?? []),
-          ...Object.entries(serverFilters).flatMap(([field, v]) => expandColumnFilter(field, v)),
-        ],
+        filters: [...baseFilters, ...(extraFilters ?? []), ...columnPipelineFilters],
         idIn,
         select: selectFields,
         orderBy: effectiveOrderBy,
@@ -1415,7 +1421,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     baseFiltersSerial,
     extraFiltersSerial,
     extraEmpty,
-    serverFiltersSerial,
+    columnPipelineFiltersSerial,
     idInSerial,
     lookupLoading,
     lookupEmpty,
@@ -2278,6 +2284,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                             </Group>
                             <ColumnFilter
                               descriptor={d}
+                              text={fieldOverrides[d.key]?.tableFilter?.text}
                               value={filters[d.key]}
                               onChange={(next) => setColumnFilter(d.key, next)}
                             />

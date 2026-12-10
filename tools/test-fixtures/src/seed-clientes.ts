@@ -24,6 +24,7 @@
  *   # remove the seeded data again
  *   pnpm --filter @delfrance/test-fixtures seed-clientes --clean
  */
+import { buildClienteBuscaPatch } from '@delfrance/schemas';
 import { db } from './admin';
 
 /**
@@ -218,6 +219,7 @@ export async function seedClientesComEnderecos(): Promise<SeedClientesResult> {
       // query orders by `ultimaModificacao desc` (docs missing it are skipped).
       ultimaModificacao: now,
       userCliente: null,
+      ...buildClienteBuscaPatch({ nome: sample.nome, telefone: null }),
     });
     for (const [index, endereco] of sample.enderecos.entries()) {
       batch.set(clienteRef.collection('enderecos').doc(seedEnderecoId(index)), {

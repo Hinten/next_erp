@@ -46,7 +46,15 @@ test.describe.serial('Clientes e2e — TableView / ObjectView', () => {
     // Compiling 3 cold routes can outlast the default 60s hook budget.
     test.setTimeout(240_000);
     await Promise.all([
-      seedClientes(prefix, 7),
+      seedClientes(prefix, 7, (i) =>
+        i === 1
+          ? { telefone: '5511987689123' }
+          : i === 2
+            ? { telefone: '5511999987689' }
+            : i === 3
+              ? { telefonesAdicionais: ['5511999987689'] }
+              : {},
+      ),
       // Pre-compile the routes this suite drives so the Next dev cold-compile
       // cost isn't charged to the first assertion (was flaking on 5s expects).
       warmRoutes(browser, ['/clientes', '/clientes/novo', '/clientes/__aquecimento__']),
@@ -88,6 +96,21 @@ test.describe.serial('Clientes e2e — TableView / ObjectView', () => {
     await applySelectFilter(page, 'Tipo', 'Pessoa Física');
     await expectRowVisible(page, row(3));
     await expectRowHidden(page, row(1));
+  });
+
+  test('distinguishes a primary-phone fragment from a primary-phone suffix', async ({ page }) => {
+    await page.goto('/clientes');
+    await applyTextFilter(page, 'Nome', prefix);
+    await applyTextFilter(page, 'Telefone', '876-89', 'Contém');
+    await expectRowVisible(page, row(1));
+    await expectRowVisible(page, row(2));
+    await expectRowHidden(page, row(3));
+    await applyTextFilter(page, 'Telefone', '876-89', 'Termina com');
+    await expect(page).toHaveURL((url) => url.searchParams.get('telefone') === 'endsWith:876-89');
+    await page.reload();
+    await expectRowVisible(page, row(2));
+    await expectRowHidden(page, row(1));
+    await expectRowHidden(page, row(3));
   });
 
   test('shows the empty state when a filter matches nothing', async ({ page }) => {

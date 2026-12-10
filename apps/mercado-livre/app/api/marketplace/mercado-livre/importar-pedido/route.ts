@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { PERMISSOES_IMPORTAR_PEDIDO_MARKETPLACE } from '@delfrance/auth';
+import { PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import { MercadoLivreHttpError } from '@delfrance/integrations-mercado-livre';
 import {
   mercadoLivreImportarPedidoInputSchema,
@@ -18,7 +18,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function POST(req: Request): Promise<NextResponse> {
-  const auth = await verifyCaller(req, PERMISSOES_IMPORTAR_PEDIDO_MARKETPLACE);
+  const auth = await verifyCaller(req, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   if ('error' in auth) return auth.error;
 
   let json: unknown;

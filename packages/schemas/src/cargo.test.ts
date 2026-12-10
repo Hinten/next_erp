@@ -9,6 +9,7 @@ describe('cargoSchema', () => {
       descricao: null,
       permissoes: '0',
       timestamp: null,
+      ultimaModificacao: null,
     });
   });
 

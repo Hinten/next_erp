@@ -160,6 +160,7 @@
       "scope": "COLLECTION_GROUP"
     },
     { "script": "2026-12-arquivo-url-bucket", "collection": "arquivos", "scope": "COLLECTION" },
+    { "script": "2026-12-cliente-busca", "collection": "clientes", "scope": "COLLECTION" },
     {
       "script": "2026-12-integracao-nome-audit",
       "collection": "integracao",

@@ -118,6 +118,7 @@ export function describeFilter(
 
   if (op === 'contains') return `${label} contém "${String(value)}"`;
   if (op === 'startsWith') return `${label} começa com "${String(value)}"`;
+  if (op === 'endsWith') return `${label} termina com "${String(value)}"`;
   if (op === 'array-contains') return `${label}: ${String(value)}`;
 
   const symbol = OP_SYMBOL[op];

@@ -134,6 +134,13 @@ export {
   type ClienteTelefoneState,
   type ClienteTelefoneChange,
 } from './clienteTelefone';
+export {
+  buildClienteBuscaPatch,
+  fragmentoNomeBusca,
+  normalizarNomeBusca,
+  normalizarTelefoneBusca,
+  termoTelefoneBusca,
+} from './clienteBusca';
 
 // The shared "is this provider value usable, or is it a redaction?" rule.
 // Provider-neutral on purpose: every marketplace that hides buyer data outside
@@ -836,6 +843,15 @@ export {
   type ShopeeImportacaoFalha,
   type ImportacaoShopee,
 } from './importacaoShopee';
+export {
+  importarPedidoShopeeInputSchema,
+  orderSnImportacaoShopeeSchema,
+  respostaImportarPedidoShopeeSchema,
+  SHOPEE_PEDIDO_NAO_ENCONTRADO,
+  STATUS_IMPORTACAO_PEDIDO_SHOPEE,
+  type ImportarPedidoShopeeInput,
+  type RespostaImportarPedidoShopee,
+} from './importarPedidoShopeeDto';
 export * from './importacaoAnuncioShopeeDto';
 
 export {
