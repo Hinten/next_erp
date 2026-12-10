@@ -418,8 +418,25 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
+  it('⚠️ not built — an Enviar under the production table ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
+    const m = montar({ doc: { acao: 'enviar' } });
+    expect(await m.rodar()).toEqual({ desfecho: 'fim', estado: E.erro, etapa: null });
+    expect(m.lido()).toMatchObject({
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+      codigoDe: 'enviar',
+    });
+    expect(m.logger.error).toHaveBeenCalledTimes(1);
+    expect(m.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] passo-nao-construido',
+      expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 0, etapa: null }),
+    );
+    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.lido().mensagem).toContain('Clique em Enviar para continuar.');
+    expect(m.leuCredencial()).toBe(false);
+    expect(m.metodos()).toEqual([]);
+  });
+
   it.each([
-    ['the production table (no action built)', undefined, null],
     ['an action not in the table', reativar(gateFeito), null],
     ['an action without the step', { [ACAO_ANUNCIO_LI.pausar]: acao({}) }, P.pausar],
   ] as const)(
