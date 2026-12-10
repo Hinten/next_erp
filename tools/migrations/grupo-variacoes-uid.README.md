@@ -138,7 +138,10 @@ The readers, checked 2026-12-09:
   `reconcileStagedChildren` would stop recognizing that child. The census prints
   `variacoesUid — produtos com variante repetida` (one variant named twice after
   `remakeFakePath`, e.g. the canonical and the `documents/`-less spelling side
-  by side). If that is not 0, it needs a pass of its own.
+  by side). If that is not 0, it needs a pass of its own:
+  `migrate:variacoes-uid-repetidas`
+  ([its runbook](variacoes-uid-repetidas.README.md)). The 2026-12-10 census on
+  the production copy found 29.
 
 ## When: the timing matters
 
