@@ -39,11 +39,11 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/auth', async () => {
-  const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_CANAL } = await import('@delfrance/auth');
+  const { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } = await import('@delfrance/auth');
   return {
     usePermission: (bit: bigint) => ({
       allowed:
-        bit === PERMISSOES_IMPORTAR_PEDIDOS_CANAL
+        bit === PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE
           ? h.podeImportarPedidos
           : bit === PERM.integracao.read
             ? h.permissoes.read

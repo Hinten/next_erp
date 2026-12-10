@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { PERMISSOES_IMPORTAR_PEDIDOS_CANAL } from '@delfrance/auth';
+import { PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   CODIGO_ERRO_PEDIDO_MANUAL_LI,
   CONTA_ID_LI_REGEX,
@@ -19,7 +19,7 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string; solicitacaoId: string }> },
 ): Promise<NextResponse> {
-  const auth = await verifyCaller(req, PERMISSOES_IMPORTAR_PEDIDOS_CANAL);
+  const auth = await verifyCaller(req, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   if ('error' in auth) return auth.error;
   const { id, solicitacaoId } = await params;
   if (

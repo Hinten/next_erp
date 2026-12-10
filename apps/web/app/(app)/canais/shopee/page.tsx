@@ -4,19 +4,20 @@ import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Alert, Badge, Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
+import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
   type Integracao,
   integracaoMeta,
   integracaoSchema,
 } from '@delfrance/schemas';
-import { TableView } from '@delfrance/ui';
+import { TableView, type ActionConfig } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { type ContaRef, contaRefFromRow } from '@/lib/marketplace/contaJobs/types';
 import { AtualizarPrecosShopeeDialog } from './_components/AtualizarPrecosShopeeDialog';
+import { ImportarPedidoShopeeDialog } from './_components/ImportarPedidoShopeeDialog';
 import { ImportarTodosShopeeDialog } from './_components/ImportarTodosShopeeDialog';
 import { ShopeeCallbackToast } from './_components/ShopeeCallbackToast';
 import { ShopeeJobsPanel } from './_components/ShopeeJobsPanel';
@@ -45,9 +46,11 @@ export default function CanalShopeePage() {
   // resolve, so the buttons appear a beat after mount.
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canImportarPedido } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarTodosShopeeAction();
   const precos = useAtualizarPrecosShopeeAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
+  const [contaParaImportarPedido, setContaParaImportarPedido] = useState<ContaRef | null>(null);
 
   // The `integracao` collection holds every channel type; the Shopee screen is
   // one slice. `integracaoMeta.defaultQuery` declares the `tipo` param + `nome`
@@ -73,7 +76,8 @@ export default function CanalShopeePage() {
         Esta tela cadastra a conta, faz a conexão OAuth com a Shopee e, para a conta selecionada,
         inicia duas tarefas longas: importar todos os anúncios e atualizar os preços. O andamento de
         cada uma aparece no painel ao lado da lista; uma tarefa que o servidor não conseguir iniciar
-        mostra ali o motivo.
+        mostra ali o motivo. Para importar um pedido manualmente, selecione a conta e informe o
+        número do pedido da Shopee.
       </Alert>
 
       <TableView<typeof integracaoSchema>
@@ -144,6 +148,22 @@ export default function CanalShopeePage() {
         }
         actions={[
           ...(canWrite ? [importacao.action, precos.action] : []),
+          ...(canImportarPedido
+            ? [
+                {
+                  id: 'shopee-importar-pedido',
+                  label: 'Importar pedido manualmente',
+                  requiresSelection: true,
+                  maxSelection: 1,
+                  run: (rows) => {
+                    const [row] = rows;
+                    if (rows.length === 1 && row !== undefined) {
+                      setContaParaImportarPedido(contaRefFromRow(row));
+                    }
+                  },
+                } satisfies ActionConfig<Integracao>,
+              ]
+            : []),
           ...(canDelete
             ? [
                 {
@@ -176,6 +196,12 @@ export default function CanalShopeePage() {
           stay mounted unconditionally: the actions open them. */}
       <ImportarTodosShopeeDialog state={importacao.state} />
       <AtualizarPrecosShopeeDialog state={precos.state} />
+      {canImportarPedido && contaParaImportarPedido !== null && (
+        <ImportarPedidoShopeeDialog
+          conta={contaParaImportarPedido}
+          onClose={() => setContaParaImportarPedido(null)}
+        />
+      )}
     </>
   );
 }

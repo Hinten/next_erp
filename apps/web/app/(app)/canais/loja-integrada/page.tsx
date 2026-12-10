@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Alert, Badge, Button, Stack, Text } from '@mantine/core';
-import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_CANAL } from '@delfrance/auth';
+import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
   type Integracao,
@@ -47,7 +47,7 @@ export default function CanalLojaIntegradaPage() {
   const { allowed: canRead } = usePermission(PERM.integracao.read);
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete } = usePermission(PERM.integracao.delete);
-  const { allowed: canImportOrders } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_CANAL);
+  const { allowed: canImportOrders } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const importacao = useImportarProdutosLiAction();
   const pedidoManual = useImportarPedidoManualLiAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);

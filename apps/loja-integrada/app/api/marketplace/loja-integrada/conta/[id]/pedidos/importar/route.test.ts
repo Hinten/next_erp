@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_CANAL } from '@delfrance/auth';
+import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   CODIGO_ERRO_PEDIDO_MANUAL_LI,
   COLECAO_PEDIDOS_MANUAIS_LI,
@@ -55,7 +55,7 @@ beforeEach(() => {
   seedConta(db, OUTRA_CONTA);
   h.auth.mockResolvedValue({
     uid: 'operador',
-    permissions: PERMISSOES_IMPORTAR_PEDIDOS_CANAL.toString(),
+    permissions: PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE.toString(),
   });
   h.adminDb.mockReturnValue(asDb(db));
   h.enqueue.mockResolvedValue(undefined);
@@ -126,7 +126,7 @@ describe('manual order import routes', () => {
     expect((await get(OUTRA_CONTA)).status).toBe(404);
     h.auth.mockResolvedValue({
       uid: 'outro-operador',
-      permissions: PERMISSOES_IMPORTAR_PEDIDOS_CANAL.toString(),
+      permissions: PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE.toString(),
     });
     expect((await get()).status).toBe(404);
     expect((await post()).status).toBe(409);

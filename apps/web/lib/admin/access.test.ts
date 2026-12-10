@@ -179,13 +179,15 @@ describe('commands go through comandarAcesso', () => {
     expect(comandarAcessoRequestSchema.safeParse(enviado().dados).success).toBe(true);
   });
 
-  it('⭐ omits an undefined stamp inside the document instead of sending it as null', async () => {
-    // A form value can carry `ultimaModificacao: undefined`, which the SDK would
-    // send as null. The old JSON body dropped it, and any `.default()` field
-    // inside the document (`ativo`, `colaborador`, …) rejects that null.
+  it('⭐ omits undefined document properties and preserves null stamps', async () => {
+    // The Firebase SDK would encode undefined as null without the client cleanup.
+    const usuario = { ...USUARIO, optionalField: undefined };
     m.callable.mockResolvedValue({ data: ACEITO });
-    await saveUsuario('u', { ...USUARIO, ultimaModificacao: undefined }, '1:2', 'op');
-    expect((enviado().dados as { usuario: unknown }).usuario).toStrictEqual(USUARIO);
+    await saveUsuario('u', usuario, '1:2', 'op');
+    expect((enviado().dados as { usuario: unknown }).usuario).toStrictEqual({
+      ...USUARIO,
+      ultimaModificacao: null,
+    });
   });
 
   it('validates the acceptance before the screen remembers its operation', async () => {
