@@ -2,55 +2,108 @@
 
 import { useMemo } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import {
-  Alert,
-  Anchor,
-  Badge,
-  Button,
-  Group,
-  Skeleton,
-  Stack,
-  Table,
-  Text,
-  Title,
-} from '@mantine/core';
+import { Badge, Button, Group, Select, Text } from '@mantine/core';
 import { PERM } from '@delfrance/auth';
-import { buildQuery, limit, orderByField } from '@delfrance/data';
+import { buildQuery, orderByField } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
+import { usuarioMeta, usuarioSchema, type Usuario } from '@delfrance/schemas';
+import { TableView, type FieldConfig, type VirtualColumn } from '@delfrance/ui';
 import { cargoCollection } from '@/lib/data/cargoCollection';
 import { usuarioCollection } from '@/lib/data/usuarioCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { PermGate } from '../_components/PermGate';
 
-const PAGE_SIZE = 50;
+function renderCollaborator(value: unknown) {
+  return value === true ? 'Sim' : 'Não';
+}
+
+const fields: Record<string, FieldConfig> = {
+  cargos: { hidden: true },
+  ativo: {
+    renderCell: (value) =>
+      value === false ? (
+        <Badge color="gray" variant="light">
+          Inativo
+        </Badge>
+      ) : (
+        <Badge color="green" variant="light">
+          Ativo
+        </Badge>
+      ),
+  },
+  colaborador: { renderCell: renderCollaborator },
+  jaFoiColaborador: { renderCell: renderCollaborator },
+};
 
 export default function UsuariosPage() {
-  const router = useRouter();
-
-  const usuariosQuery = useMemo(() => {
-    const base = usuarioCollection.ref(getFirebaseFirestore(), {});
-    return buildQuery(base, [orderByField('nome'), limit(PAGE_SIZE)]);
-  }, []);
-
-  const cargosQuery = useMemo(() => {
-    const base = cargoCollection.ref(getFirebaseFirestore(), {});
-    return buildQuery(base, []);
-  }, []);
-
-  const { data: usuarios, loading, error } = useSnapshot(usuariosQuery);
+  const db = getFirebaseFirestore();
+  const cargosQuery = useMemo(
+    () => buildQuery(cargoCollection.ref(db, {}), [orderByField('nome')]),
+    [db],
+  );
   const { data: cargos } = useSnapshot(cargosQuery);
-
-  const cargoNameById = useMemo(() => {
-    const m = new Map<string, string>();
-    cargos?.forEach(({ id, data: c }) => m.set(id, c.nome));
-    return m;
+  const columns = useMemo<VirtualColumn<Usuario>[]>(() => {
+    const options = cargos?.map(({ id, data }) => ({ value: id, label: data.nome })) ?? [];
+    const cargoNameById = new Map(options.map(({ value, label }) => [value, label]));
+    return [
+      {
+        key: 'cargosExibidos',
+        label: 'Cargos',
+        dependsOn: ['cargos', 'isSuperUser'],
+        renderCell: ({ data }) => {
+          const ids = Array.isArray(data.cargos)
+            ? data.cargos.filter((id) => typeof id === 'string')
+            : [];
+          return (
+            <Group gap={4}>
+              {ids.length === 0 && <Text c="dimmed">—</Text>}
+              {ids.map((id) => (
+                <Badge key={id} variant="light">
+                  {cargoNameById.get(id) ?? id.slice(0, 6)}
+                </Badge>
+              ))}
+              {data.isSuperUser === true && (
+                <Badge color="red" variant="filled">
+                  SU
+                </Badge>
+              )}
+            </Group>
+          );
+        },
+        filter: {
+          field: 'cargos',
+          kind: 'enum',
+          options,
+          renderFilter: ({ value, onChange }) => (
+            <Select
+              label="Cargos"
+              placeholder="Todos os cargos"
+              data={options}
+              value={typeof value?.value === 'string' ? value.value : null}
+              onChange={(id) => onChange(id ? { op: 'array-contains', value: id } : undefined)}
+              searchable
+              clearable
+              nothingFoundMessage="Nenhum cargo encontrado"
+              comboboxProps={{ withinPortal: false }}
+            />
+          ),
+        },
+      },
+    ];
   }, [cargos]);
 
   return (
-    <Stack>
-      <Group justify="space-between" align="flex-end">
-        <Title order={2}>Usuários</Title>
+    <TableView
+      title="Usuários"
+      schema={usuarioSchema}
+      collection={usuarioCollection}
+      db={db}
+      meta={usuarioMeta}
+      fields={fields}
+      virtualColumns={columns}
+      rowHref={(id) => `/configuracoes/usuarios/${id}`}
+      rowLinkColumn="nome"
+      renderNewButton={() => (
         <PermGate
           bit={PERM.configuracoes.write}
           tooltipLabel="Sem permissão para criar usuários (requer configurações.write)."
@@ -60,83 +113,7 @@ export default function UsuariosPage() {
             Novo usuário
           </Button>
         </PermGate>
-      </Group>
-
-      {error && (
-        <Alert color="red" title="Erro ao carregar usuários">
-          {error.message}
-        </Alert>
       )}
-
-      {loading && (
-        <Stack>
-          <Skeleton height={36} />
-          <Skeleton height={36} />
-          <Skeleton height={36} />
-        </Stack>
-      )}
-
-      {!loading && usuarios && (
-        <Table striped highlightOnHover>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Nome</Table.Th>
-              <Table.Th>E-mail</Table.Th>
-              <Table.Th>Cargos</Table.Th>
-              <Table.Th>Status</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {usuarios.length === 0 && (
-              <Table.Tr>
-                <Table.Td colSpan={4} align="center">
-                  Nenhum usuário cadastrado.
-                </Table.Td>
-              </Table.Tr>
-            )}
-            {usuarios.map(({ id, data: u }) => (
-              <Table.Tr
-                key={id}
-                style={{ cursor: 'pointer' }}
-                onClick={() => router.push(`/configuracoes/usuarios/${id}`)}
-              >
-                <Table.Td>
-                  <Anchor component={Link} href={`/configuracoes/usuarios/${id}`}>
-                    {u.nome}
-                  </Anchor>
-                </Table.Td>
-                <Table.Td>{u.email}</Table.Td>
-                <Table.Td>
-                  <Group gap={4}>
-                    {u.cargos.length === 0 && <Text c="dimmed">—</Text>}
-                    {u.cargos.map((cid) => (
-                      <Badge key={cid} variant="light">
-                        {cargoNameById.get(cid) ?? cid.slice(0, 6)}
-                      </Badge>
-                    ))}
-                    {u.isSuperUser && (
-                      <Badge color="red" variant="filled">
-                        SU
-                      </Badge>
-                    )}
-                  </Group>
-                </Table.Td>
-                <Table.Td>
-                  {u.ativo ? (
-                    <Badge color="green" variant="light">
-                      Ativo
-                    </Badge>
-                  ) : (
-                    <Badge color="gray" variant="light">
-                      Inativo
-                    </Badge>
-                  )}
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      )}
-    </Stack>
+    />
   );
 }

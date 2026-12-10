@@ -46,25 +46,26 @@
  */
 import { useMemo } from 'react';
 import type { z } from 'zod';
-import type {
-  AcaoStatusAnuncio,
-  AlvoEdicaoShopee,
-  AtributoShopeeRequisicao,
-  CamposRascunhoShopee,
-  ConteudoRascunhoShopee,
-  corpoAtualizarRascunhoShopeeSchema,
-  corpoCriarRascunhoShopeeSchema,
-  corpoDescartarEdicoesAnuncioShopeeSchema,
-  corpoDescartarRascunhoShopeeSchema,
-  importacaoShopeeOptionsSchema,
-  MarcaRascunhoShopee,
-  ModoBuscaAnuncioShopee,
-  RespostaBuscaAnunciosShopee,
-  RespostaImportarAnuncioShopee,
-} from '@delfrance/schemas';
 import {
   respostaBuscaAnunciosShopeeSchema,
   respostaImportarAnuncioShopeeSchema,
+  respostaImportarPedidoShopeeSchema,
+  type AcaoStatusAnuncio,
+  type AlvoEdicaoShopee,
+  type AtributoShopeeRequisicao,
+  type CamposRascunhoShopee,
+  type ConteudoRascunhoShopee,
+  type corpoAtualizarRascunhoShopeeSchema,
+  type corpoCriarRascunhoShopeeSchema,
+  type corpoDescartarEdicoesAnuncioShopeeSchema,
+  type corpoDescartarRascunhoShopeeSchema,
+  type importacaoShopeeOptionsSchema,
+  type ImportarPedidoShopeeInput,
+  type MarcaRascunhoShopee,
+  type ModoBuscaAnuncioShopee,
+  type RespostaBuscaAnunciosShopee,
+  type RespostaImportarAnuncioShopee,
+  type RespostaImportarPedidoShopee,
 } from '@delfrance/schemas';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
@@ -542,6 +543,7 @@ export interface DescartarRascunhoShopeeInput {
 }
 
 export interface ShopeeClient {
+  importarPedido(input: ImportarPedidoShopeeInput): Promise<RespostaImportarPedidoShopee>;
   buscarAnuncios(input: {
     integracaoId: string;
     modo: ModoBuscaAnuncioShopee;
@@ -976,6 +978,7 @@ const REVERIFICAR_ANUNCIO_PATH = '/api/marketplace/shopee/reverificar-anuncio';
 /** The two account-wide jobs (#1529, step 21): the mass import and the price update. */
 const BUSCA_ANUNCIOS_PATH = '/api/marketplace/shopee/anuncios/busca';
 const IMPORTAR_PATH = '/api/marketplace/shopee/importar';
+const IMPORTAR_PEDIDO_PATH = '/api/marketplace/shopee/importar-pedido';
 const IMPORTAR_TODOS_PATH = '/api/marketplace/shopee/importar-todos';
 const IMPORTAR_TODOS_STATUS_PATH = '/api/marketplace/shopee/importar-todos/status';
 const IMPORTAR_TODOS_CANCELAR_PATH = '/api/marketplace/shopee/importar-todos/cancelar';
@@ -1688,6 +1691,8 @@ export function createShopeeClient(config: {
       ),
     importarAnuncio: ({ integracaoId, itemId, options }) =>
       call(IMPORTAR_PATH, respostaImportarAnuncioShopeeSchema, { integracaoId, itemId, options }),
+    importarPedido: ({ integracaoId, orderSn }) =>
+      call(IMPORTAR_PEDIDO_PATH, respostaImportarPedidoShopeeSchema, { integracaoId, orderSn }),
     startMassImport: (input) =>
       call(IMPORTAR_TODOS_PATH, jobIdShopeeSchema, {
         integracaoId: input.integracaoId,

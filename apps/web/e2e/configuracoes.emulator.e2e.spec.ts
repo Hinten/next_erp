@@ -1,9 +1,16 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { PERM } from '@delfrance/auth';
-import { ACCESS_ACTION, ACCESS_CALLABLE, TIPO_COMANDO_ACESSO } from '@delfrance/schemas';
+import {
+  ACCESS_ACTION,
+  ACCESS_CALLABLE,
+  TIPO_COMANDO_ACESSO,
+  cargoSchema,
+  usuarioSchema,
+} from '@delfrance/schemas';
 import {
   createAccessTestActor,
   cleanupAccessTestActor,
+  db,
   type AccessTestActor,
 } from '@delfrance/test-fixtures';
 import { submitAccessOperation } from './_helpers/access-operations';
@@ -15,6 +22,87 @@ import {
 } from './_helpers/admin-cleanup';
 import { getRunId, workerIndex } from './_helpers/run-id';
 import { e2ePrefix } from './_helpers/seed-data';
+import { readEmulatorAccessConfig } from './_helpers/verify-emulator-access';
+import {
+  activeFilterChip,
+  applySelectFilter,
+  applyTextFilter,
+  clearColumnFilter,
+  expectRowHidden,
+  expectRowVisible,
+} from './helpers/table-view';
+
+const LIST_PAGE_SIZE = 50;
+const LIST_AUDIT_DATES = {
+  timestamp: Date.UTC(2025, 0, 14, 12, 34),
+  ultimaModificacao: Date.UTC(2025, 0, 16, 16, 45),
+};
+
+function listNames(prefix: string): string[] {
+  return Array.from(
+    { length: LIST_PAGE_SIZE + 1 },
+    (_, index) => `${prefix}-${String(index + 1).padStart(2, '0')}`,
+  );
+}
+
+async function withListFixtures(
+  fixtures: ReadonlyArray<{
+    collection: 'cargos' | 'usuarios';
+    data: { nome: string };
+    id?: string;
+  }>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const firestore = db();
+  const seed = firestore.batch();
+  const refs = fixtures.map(({ collection, data, id }) => {
+    const ref = firestore.collection(collection).doc(id ?? data.nome);
+    seed.set(ref, data);
+    return ref;
+  });
+  try {
+    await seed.commit();
+    await run();
+  } finally {
+    const cleanup = firestore.batch();
+    refs.forEach((ref) => cleanup.delete(ref));
+    await cleanup.commit();
+  }
+}
+
+async function filterAndLoadSecondPage(page: Page, prefix: string, first: string, last: string) {
+  await applyTextFilter(page, 'Nome', prefix);
+  await expect(page).toHaveURL((url) => url.searchParams.get('nome') === `contains:${prefix}`);
+  await expectRowVisible(page, first);
+  const rows = page.getByRole('table').locator('tbody').getByRole('row');
+  await expect(rows).toHaveCount(LIST_PAGE_SIZE);
+  await expectRowHidden(page, last);
+  await page.getByRole('button', { name: 'Carregar mais', exact: true }).click();
+  await expectRowVisible(page, last);
+  await expect(rows).toHaveCount(LIST_PAGE_SIZE + 1);
+}
+
+async function expectListCell(page: Page, rowName: string, columnLabel: string, value: string) {
+  const header = page.getByRole('columnheader').filter({
+    has: page.getByText(columnLabel, { exact: true }),
+  });
+  const columnIndex = await header.evaluate((cell) => (cell as HTMLTableCellElement).cellIndex);
+  const row = page.getByRole('row').filter({
+    has: page.getByRole('link', { name: rowName, exact: true }),
+  });
+  await expect(row.getByRole('cell').nth(columnIndex)).toHaveText(value);
+}
+
+async function expectAuditDates(page: Page, dated: string, undated: string) {
+  const dates = await page.evaluate(({ timestamp, ultimaModificacao }) => {
+    const formatter = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+    return { created: formatter.format(timestamp), modified: formatter.format(ultimaModificacao) };
+  }, LIST_AUDIT_DATES);
+  await expectListCell(page, dated, 'Data de cadastro', dates.created);
+  await expectListCell(page, dated, 'Última modificação', dates.modified);
+  await expectListCell(page, undated, 'Data de cadastro', '—');
+  await expectListCell(page, undated, 'Última modificação', '—');
+}
 
 /**
  * Budget for a gate that waits on a `lerAcesso` read after a navigation (the
@@ -65,8 +153,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
   const runId = getRunId();
   // Names carry the standard worker-scoped `e2e-<runId>-` prefix (#712). The
   // emulators live for the whole job, so a retry's cargo/usuario shares them with
-  // the attempt it replaces; the prefix keeps the two apart. Both list pages are
-  // ordered by `nome` and capped at 50 rows.
+  // the attempt it replaces; the prefix keeps the two apart.
   const prefix = e2ePrefix('cfg');
   const cargoNome = `${prefix}-cargo`;
   const userNome = `${prefix}-user`;
@@ -81,6 +168,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
   const userPassword = 'E2EpasswordTest!1';
   let actor: AccessTestActor;
   test.beforeAll(async () => {
+    readEmulatorAccessConfig();
     actor = await createAccessTestActor(
       `e2e-user-${runId}-access-w${workerIndex()}@delfrance.test`,
       userPassword,
@@ -275,5 +363,114 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
 
     const perms = await getUserPermissionsClaim(userEmail);
     expect(perms).toBe('0');
+  });
+
+  test('filtra e carrega mais cargos, mostra as datas e abre o registro pelo nome', async ({
+    page,
+  }) => {
+    const listPrefix = e2ePrefix('cfg-list-cargos');
+    const names = listNames(listPrefix);
+    const first = names[0]!;
+    const last = names[LIST_PAGE_SIZE]!;
+    const roles = names.map((nome, index) => ({
+      collection: 'cargos' as const,
+      data: cargoSchema.parse({
+        nome,
+        descricao: null,
+        permissoes: initialBits.toString(),
+        ...(index === 0 ? LIST_AUDIT_DATES : {}),
+      }),
+    }));
+
+    await withListFixtures(roles, async () => {
+      await page.goto('/configuracoes/cargos');
+      await filterAndLoadSecondPage(page, listPrefix, first, last);
+      await expectAuditDates(page, first, last);
+      await expectListCell(page, first, 'Permissões', '2 permissões');
+      await page.getByRole('link', { name: last, exact: true }).click();
+      await expect(page).toHaveURL(`/configuracoes/cargos/${last}`);
+      await expect(page.getByLabel('Nome')).toHaveValue(last);
+    });
+  });
+
+  test('filtra usuários por cargo e histórico de colaborador, com paginação e datas', async ({
+    page,
+  }) => {
+    const listPrefix = e2ePrefix('cfg-list-usuarios');
+    const names = listNames(listPrefix);
+    const current = names[0]!;
+    const former = names[1]!;
+    const never = names[2]!;
+    const last = names[LIST_PAGE_SIZE]!;
+    const roleId = `${listPrefix}-cargo-id`;
+    const role = cargoSchema.parse({ nome: `${listPrefix}-cargo-nome`, descricao: null });
+    const otherUser = e2ePrefix('cfg-other-usuario');
+    const users = [...names, otherUser].map((nome, index) => ({
+      collection: 'usuarios' as const,
+      data: usuarioSchema.parse({
+        nome,
+        cargos: index === 0 || nome === otherUser ? [roleId] : [],
+        colaborador: index === 0,
+        jaFoiColaborador: index < 2,
+        ...(index === 0 ? LIST_AUDIT_DATES : {}),
+      }),
+    }));
+
+    await withListFixtures(
+      [{ collection: 'cargos', data: role, id: roleId }, ...users],
+      async () => {
+        await page.goto('/configuracoes/usuarios');
+        await filterAndLoadSecondPage(page, listPrefix, current, last);
+        await expectAuditDates(page, current, last);
+        await expectListCell(page, current, 'Colaborador', 'Sim');
+        await expectListCell(page, current, 'Já foi colaborador', 'Sim');
+        await expectListCell(page, former, 'Colaborador', 'Não');
+        await expectListCell(page, former, 'Já foi colaborador', 'Sim');
+        await expectListCell(page, never, 'Já foi colaborador', 'Não');
+
+        await applySelectFilter(page, 'Colaborador', 'Sim');
+        await expect(page).toHaveURL((url) => url.searchParams.get('colaborador') === 'eq:true');
+        await expectRowVisible(page, current);
+        await expectRowHidden(page, former);
+        await expectRowHidden(page, never);
+        await applySelectFilter(page, 'Colaborador', 'Não');
+        await expect(page).toHaveURL((url) => url.searchParams.get('colaborador') === 'eq:false');
+        await expectRowVisible(page, former);
+        await expectRowVisible(page, never);
+        await expectRowHidden(page, current);
+        await clearColumnFilter(page, 'Colaborador');
+
+        await applySelectFilter(page, 'Já foi colaborador', 'Sim');
+        await expect(page).toHaveURL(
+          (url) => url.searchParams.get('jaFoiColaborador') === 'eq:true',
+        );
+        await expectRowVisible(page, current);
+        await expectRowVisible(page, former);
+        await expectRowHidden(page, never);
+        await applySelectFilter(page, 'Já foi colaborador', 'Não');
+        await expectRowVisible(page, never);
+        await expectRowHidden(page, current);
+        await expectRowHidden(page, former);
+        await clearColumnFilter(page, 'Já foi colaborador');
+
+        await applySelectFilter(page, 'Cargos', role.nome);
+        await expect(page).toHaveURL(
+          (url) =>
+            url.searchParams.get('nome') === `contains:${listPrefix}` &&
+            url.searchParams.get('cargos') === `array-contains:${roleId}`,
+        );
+        await page.reload();
+        await expect(activeFilterChip(page, `Nome contém "${listPrefix}"`)).toBeVisible();
+        await expect(activeFilterChip(page, `Cargos: ${role.nome}`)).toBeVisible();
+        await expectRowVisible(page, current);
+        await expectRowHidden(page, former);
+        await expectRowHidden(page, never);
+        await expectRowHidden(page, otherUser);
+        await expectListCell(page, current, 'Cargos', role.nome);
+        await page.getByRole('link', { name: current, exact: true }).click();
+        await expect(page).toHaveURL(`/configuracoes/usuarios/${current}`);
+        await expect(page.getByLabel('Nome')).toHaveValue(current);
+      },
+    );
   });
 });

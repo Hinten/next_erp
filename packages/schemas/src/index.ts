@@ -843,6 +843,15 @@ export {
   type ShopeeImportacaoFalha,
   type ImportacaoShopee,
 } from './importacaoShopee';
+export {
+  importarPedidoShopeeInputSchema,
+  orderSnImportacaoShopeeSchema,
+  respostaImportarPedidoShopeeSchema,
+  SHOPEE_PEDIDO_NAO_ENCONTRADO,
+  STATUS_IMPORTACAO_PEDIDO_SHOPEE,
+  type ImportarPedidoShopeeInput,
+  type RespostaImportarPedidoShopee,
+} from './importarPedidoShopeeDto';
 export * from './importacaoAnuncioShopeeDto';
 
 export {
