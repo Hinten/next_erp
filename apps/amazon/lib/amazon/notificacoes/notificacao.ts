@@ -103,7 +103,7 @@
  * ⚠️ The process environment is never read here (`estrutura.test.ts`):
  * `deps.ambiente` is the environment, passed in by the composition root.
  */
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, WriteBatch } from 'firebase-admin/firestore';
 import { ZodError } from 'zod';
 import { notificacaoAmazonCollection } from '@delfrance/data/admin/collections';
 import {
@@ -148,7 +148,7 @@ import {
 } from '../pedidos/erros';
 import type { AcaoItensAmazon } from '../pedidos/itensAmazon';
 import { invalidarContaEmCache } from '../core/contaCache';
-import { contasPorSellingPartnerId } from '../core/contas';
+import { contasPorSellingPartnerId, lerContaAmazon } from '../core/contas';
 import { type ContextoAmazon, type ContextoAmazonDeps, loadAmazonContext } from '../core/contexto';
 import {
   ChamadasAmazonDesligadasError,
@@ -201,6 +201,20 @@ export type FluxoLeituraAmazon = (typeof FLUXO_LEITURA_AMAZON)[keyof typeof FLUX
 
 /** The reads-queue payload (module header): `tarefaAmazonSchema`, one variant per producer. */
 export type PayloadNotificacaoAmazon = TarefaAmazon;
+
+export interface EntradaManualAmazon {
+  readonly origem: 'manual';
+  readonly solicitacaoId: string;
+  readonly contaId: string;
+  readonly sellerId: string;
+  readonly amazonOrderId: string;
+  readonly registrarGravacao: (
+    lote: WriteBatch,
+    gravacao: import('@delfrance/schemas').GravacaoImportacaoManualAmazon,
+  ) => void;
+}
+
+export type EntradaImportacaoPedidoAmazon = PayloadNotificacaoAmazon | EntradaManualAmazon;
 
 /**
  * The failure document's id (step-3 plan §3 decision 34):
@@ -338,12 +352,12 @@ export type ResultadoImportacaoAmazon =
   | { readonly kind: 'obsoleto' }
   | { readonly kind: 'cancelado-nao-importado' }
   | { readonly kind: 'reversao-nao-importada' }
+  | { readonly kind: 'vendedor-mudou' }
   | { readonly kind: 'marketplace-estrangeiro' };
 
 export type ResultadoNotificacaoAmazon =
   | ResultadoImportacaoAmazon
   | { readonly kind: 'conta-inexistente' }
-  | { readonly kind: 'vendedor-mudou' }
   | { readonly kind: 'adiado'; readonly motivo: MotivoAdiamentoAmazon }
   | { readonly kind: 'pedido-inexistente' }
   | {
@@ -361,7 +375,7 @@ export type ResultadoNotificacaoAmazon =
 export type ImportadorPedidoAmazon = (
   db: Firestore,
   contexto: ContextoAmazon,
-  payload: PayloadNotificacaoAmazon,
+  payload: EntradaImportacaoPedidoAmazon,
   deps: DepsImportadorAmazon,
 ) => Promise<ResultadoImportacaoAmazon>;
 
@@ -757,7 +771,7 @@ interface RelatorioDaExecucaoAmazon {
  */
 export async function processarNotificacaoAmazon(
   db: Firestore,
-  payload: PayloadNotificacaoAmazon,
+  payload: EntradaImportacaoPedidoAmazon,
   deps: DepsExecucaoAmazon,
   relatorio: RelatorioDaExecucaoAmazon = { contaId: null },
 ): Promise<ResultadoNotificacaoAmazon> {
@@ -770,7 +784,10 @@ export async function processarNotificacaoAmazon(
     return adiado(MOTIVO_ADIAMENTO_AMAZON.chamadasDesligadas);
   }
 
-  const idNotificacao = docIdNotificacaoAmazon(payload);
+  const idNotificacao =
+    payload.origem === 'manual'
+      ? `manual:${payload.solicitacaoId}`
+      : docIdNotificacaoAmazon(payload);
   let contexto: ContextoAmazon | null = null;
   try {
     // 2. Route.
@@ -801,6 +818,14 @@ export async function processarNotificacaoAmazon(
     }
     relatorio.contaId = integracaoId;
 
+    if (payload.origem === 'manual') {
+      // The selected seller must still be bound before we make a provider read.
+      const atual = await lerContaAmazon(db, integracaoId);
+      if (atual === null) return { kind: 'conta-inexistente' };
+      if (atual.conta.ativo === false) return adiado(MOTIVO_ADIAMENTO_AMAZON.contaInativa);
+      if (atual.conta.selling_partner_id !== payload.sellerId) return { kind: 'vendedor-mudou' };
+    }
+
     // 3. The context.
     const depsDoContexto: ContextoAmazonDeps = {
       ambiente: deps.ambiente,
@@ -817,7 +842,7 @@ export async function processarNotificacaoAmazon(
     };
     contexto = await loadAmazonContext(db, integracaoId, depsDoContexto);
     if (
-      payload.origem === ORIGEM_NOTIFICACAO_AMAZON.poll &&
+      payload.origem !== ORIGEM_NOTIFICACAO_AMAZON.push &&
       contexto.conta.selling_partner_id !== payload.sellerId
     ) {
       // ⚠️ That conta is the CACHED copy (`core/contaCache.ts`): after a

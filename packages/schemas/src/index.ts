@@ -642,6 +642,7 @@ export {
   type TarefaAmazon,
   type TipoTarefaAmazon,
 } from './notificacaoAmazon';
+export * from './importacaoPedidoAmazon';
 
 // The per-attempt OAuth connect record (#821, #1034) — ONE shape shared by
 // Mercado Livre, Melhor Envio and Mercado Pago. Admin-only and default-deny like

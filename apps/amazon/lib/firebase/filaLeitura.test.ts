@@ -365,12 +365,14 @@ describe('produtorDaFilaEstoqueAmazon (step 12, PR 12-g: the manual push route�
     expect(h.chamadas).toEqual([]);
   });
 
-  it('★ the file still has ONE `getFunctions(` call, now behind SIX producers', () => {
+  it('★ seven producers share one `getFunctions(` call and the manual import uses the reads queue', () => {
     const fonte = readFileSync(new URL('./filaLeitura.ts', import.meta.url), 'utf8');
     const codigo = fonte.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     expect(codigo.match(/\bgetFunctions\s*\(/g)).toHaveLength(1);
-    // Its six CALLS (the declaration aside), one per producer.
-    expect(codigo.match(/(?<!function )\bfilaDoAppHosting<\w+>\(/g)).toHaveLength(6);
+    expect(codigo.match(/(?<!function )\bfilaDoAppHosting<\w+>\(/g)).toHaveLength(7);
+    expect(codigo).toMatch(
+      /filaDoAppHosting<TarefaImportacaoManualAmazon>\(\s*caminhoDaFilaAmazon\(regiaoDaFilaLeituraAmazon\(\)\)/,
+    );
     expect(codigo).toMatch(/caminhoDaFilaEstoqueAmazon\(regiaoDaFilaLeituraAmazon\(\)\)/);
   });
 });

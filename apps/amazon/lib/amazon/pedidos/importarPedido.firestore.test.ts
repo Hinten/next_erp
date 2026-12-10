@@ -47,9 +47,17 @@
  * the file leaves nothing behind.
  */
 import { FieldValue } from 'firebase-admin/firestore';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
-import { INTEGRACAO_TIPO, MOTIVO_CONTA_AMAZON, STATUS_PAGAMENTO } from '@delfrance/schemas';
+import { importacaoManualAmazonCollection } from '@delfrance/data/admin/collections';
+import {
+  INTEGRACAO_TIPO,
+  MOTIVO_CONTA_AMAZON,
+  STATUS_IMPORTACAO_MANUAL_AMAZON as STATUS_MANUAL,
+  STATUS_PAGAMENTO,
+  TIPO_IMPORTACAO_MANUAL_AMAZON,
+  type TarefaImportacaoManualAmazon,
+} from '@delfrance/schemas';
 
 import { getAdminFirestore } from '@/lib/firebase/admin';
 
@@ -57,7 +65,7 @@ import { agoraUsDe, chaveContaPrecisaAtencao } from '../avisos/avisos';
 import { loadAmazonContext } from '../core/contexto';
 import type { AmbienteAmazon } from '../env';
 import { chaveAvisoNfeAmazon } from '../nfe/avisoNfe';
-import type { DepsImportadorAmazon } from '../notificacoes/notificacao';
+import type { DepsExecucaoAmazon, DepsImportadorAmazon } from '../notificacoes/notificacao';
 import { gerarCpf } from '../testing/documentos';
 import {
   AMBIENTE_LIGADO,
@@ -85,6 +93,11 @@ import { gravarPedidoAmazon, lerPedidoEPagamentoAmazon } from './escritaPedido';
 import { importarPedidoAmazon } from './importarPedido';
 import { makePedidoIdAmazon } from './orderIds';
 import { mapearPedidoAmazon } from './pedidoMapeamento';
+import { processarImportacaoManualAmazon } from './processarImportacaoManual';
+import {
+  lerStatusImportacaoManualAmazon,
+  solicitarImportacaoManualAmazon,
+} from './solicitarImportacaoManual';
 
 const EMULATED = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 
@@ -209,6 +222,153 @@ describe.skipIf(!EMULATED)('the Amazon order import on real Firestore (emulator)
 
   afterAll(async () => {
     await limpar();
+  });
+
+  describe('manual import receipts', () => {
+    const ids: string[] = [];
+    const uid = 'operador-amazon-manual';
+
+    afterEach(async () => {
+      await Promise.all(
+        ids.splice(0).map((id) => importacaoManualAmazonCollection.docRef(db(), {}, id).delete()),
+      );
+    });
+
+    async function solicitar() {
+      const solicitacaoId = crypto.randomUUID();
+      ids.push(solicitacaoId);
+      const enfileirar = vi
+        .fn<(tarefa: TarefaImportacaoManualAmazon) => Promise<void>>()
+        .mockResolvedValue(undefined);
+      const deps = {
+        db,
+        agora: Date.now,
+        ambiente: AMBIENTE_LIGADO_NO_PROCESSO,
+        filaDesligada: false,
+        enfileirar,
+      };
+      const postar = (integracaoId = CONTA) =>
+        solicitarImportacaoManualAmazon(
+          new Request('http://localhost/importar-pedido', {
+            method: 'POST',
+            body: JSON.stringify({ integracaoId, amazonOrderId: ` ${ORDER} `, solicitacaoId }),
+          }),
+          uid,
+          deps,
+        );
+      const tarefa = { tipo: TIPO_IMPORTACAO_MANUAL_AMAZON, solicitacaoId } as const;
+      expect((await postar()).status).toBe(202);
+      expect(enfileirar).toHaveBeenCalledWith(tarefa);
+      return { tarefa, postar, enfileirar };
+    }
+
+    function depsDaTarefa(resposta: Response, tentativa = 0): DepsExecucaoAmazon {
+      const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+        expect(new URL(String(input)).pathname).toBe(`/orders/2026-01-01/orders/${ORDER}`);
+        return resposta;
+      });
+      return {
+        ambiente: AMBIENTE_LIGADO_NO_PROCESSO,
+        agora: Date.now,
+        logger: loggerEspiao().logger,
+        increment: (by) => FieldValue.increment(by),
+        viaCep: { buscarCep: () => Promise.resolve(null) },
+        agendamento: filaAgendamentoDeTeste().produtor,
+        registro: registroTeste(tentativa),
+        importador: importarPedidoAmazon,
+        fetch,
+      };
+    }
+
+    const respostaPedido = (opcoes: OpcoesPedidoTeste = {}) =>
+      respostaJson(200, {
+        order: { ...pedidoAmazon({ status: 'PENDING', ...opcoes }), orderId: ORDER },
+      });
+
+    it('creates, updates, and reports unchanged or older observations without rewriting the order', async () => {
+      const primeira = await solicitar();
+      await expect(
+        processarImportacaoManualAmazon(db(), primeira.tarefa, depsDaTarefa(respostaPedido())),
+      ).resolves.toMatchObject({ status: STATUS_MANUAL.criado, pedidoId: PEDIDO });
+      const primeiraVersao = (await db().doc(CAMINHO).get()).updateTime;
+      expect(primeiraVersao).toBeDefined();
+
+      const seguinte = await solicitar();
+      await expect(
+        processarImportacaoManualAmazon(
+          db(),
+          seguinte.tarefa,
+          depsDaTarefa(respostaPedido({ atualizadoEm: depois(60) })),
+        ),
+      ).resolves.toMatchObject({ status: STATUS_MANUAL.atualizado, pedidoId: PEDIDO });
+      const ultimaVersao = (await db().doc(CAMINHO).get()).updateTime;
+      expect(ultimaVersao).not.toEqual(primeiraVersao);
+
+      for (const atualizadoEm of [depois(60), depois(30)]) {
+        const { tarefa } = await solicitar();
+        await expect(
+          processarImportacaoManualAmazon(
+            db(),
+            tarefa,
+            depsDaTarefa(respostaPedido({ atualizadoEm })),
+          ),
+        ).resolves.toMatchObject({ status: STATUS_MANUAL.semMudanca, pedidoId: PEDIDO });
+        expect((await db().doc(CAMINHO).get()).updateTime).toEqual(ultimaVersao);
+      }
+    });
+
+    it('keeps the create result after a post-commit failure and scopes status to the requester', async () => {
+      const { tarefa, postar, enfileirar } = await solicitar();
+      const falhaDepoisDoCommit = new Error('dispatch interrupted after commit');
+      const deps = depsDaTarefa(respostaPedido());
+      await expect(
+        processarImportacaoManualAmazon(db(), tarefa, {
+          ...deps,
+          importador: async (...args) => {
+            await importarPedidoAmazon(...args);
+            throw falhaDepoisDoCommit;
+          },
+        }),
+      ).rejects.toThrow(falhaDepoisDoCommit);
+      const ref = importacaoManualAmazonCollection.docRef(db(), {}, tarefa.solicitacaoId);
+      expect((await ref.get()).data()).toMatchObject({
+        gravacao: STATUS_MANUAL.criado,
+        resultado: null,
+      });
+
+      expect((await postar()).status).toBe(202);
+      expect(enfileirar).toHaveBeenCalledTimes(1);
+      const consulta = new Request(`http://localhost/status?solicitacaoId=${tarefa.solicitacaoId}`);
+      expect(
+        (await lerStatusImportacaoManualAmazon(consulta, 'outro-uid', { db, agora: Date.now }))
+          .status,
+      ).toBe(404);
+      await expect(
+        processarImportacaoManualAmazon(db(), tarefa, depsDaTarefa(respostaPedido(), 1)),
+      ).resolves.toEqual({ status: STATUS_MANUAL.criado, pedidoId: PEDIDO, motivo: null });
+      const status = await lerStatusImportacaoManualAmazon(consulta, uid, { db, agora: Date.now });
+      expect(status.status).toBe(200);
+      await expect(status.json()).resolves.toEqual({
+        status: STATUS_MANUAL.criado,
+        pedidoId: PEDIDO,
+        motivo: null,
+      });
+    });
+
+    it('reports a missing order and refuses a request for a seller that changed', async () => {
+      const primeira = await solicitar();
+      await expect(
+        processarImportacaoManualAmazon(db(), primeira.tarefa, depsDaTarefa(respostaJson(404, {}))),
+      ).resolves.toMatchObject({ status: STATUS_MANUAL.falhou, motivo: 'pedido-inexistente' });
+      const seguinte = await solicitar();
+      await db().doc(caminhoConta(CONTA)).update({ selling_partner_id: 'A1234567899999' });
+      const deps = depsDaTarefa(respostaPedido());
+      await expect(
+        processarImportacaoManualAmazon(db(), seguinte.tarefa, deps),
+      ).resolves.toMatchObject({ status: STATUS_MANUAL.falhou, motivo: 'vendedor-mudou' });
+      expect(deps.fetch).not.toHaveBeenCalled();
+      expect((await db().doc(CAMINHO).get()).exists).toBe(false);
+    });
   });
 
   describe('the batch, as the server applies it', () => {

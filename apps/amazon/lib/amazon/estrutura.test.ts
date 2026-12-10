@@ -2550,6 +2550,8 @@ describe('the step-4 backstop poll guards (4-a)', () => {
       'pedidos/pagamentoAmazon.ts',
       'pedidos/pedidoMapeamento.ts',
       'pedidos/pollPedidos.ts',
+      'pedidos/processarImportacaoManual.ts',
+      'pedidos/solicitarImportacaoManual.ts',
       'pedidos/vendaAmazon.ts',
       'pedidos/vinculoProdutoAmazon.ts',
     ]);
