@@ -1370,6 +1370,18 @@ describe('the queue’s last attempt', () => {
       expect(m.db.ler(AVISO_ENVIAR)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.criacaoIncerta });
     });
 
+    it('an intent an EARLIER run left at this step counts too ⇒ `criacao-incerta`, the intent kept', async () => {
+      const bug = new TypeError('defeito');
+      const antiga = { ...intencaoDe(RAIZ), execucao: 'exec-anterior' };
+      const m = criando({ intencao: antiga });
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: antiga,
+      });
+    });
+
     it.each<[string, { etapa?: EtapaAnuncioLi; intencao?: DocData | null }]>([
       ['no intent', { intencao: null }],
       ['an intent naming another produto', { intencao: intencaoDe('prod-filho-1') }],

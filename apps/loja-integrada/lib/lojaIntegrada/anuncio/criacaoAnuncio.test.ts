@@ -782,6 +782,39 @@ describe('Enviar — the main product’s own intent from an earlier run', () =>
     expect(rig.lido()).toMatchObject({ codigo: C.recusadoPelaLoja, intencao: i });
   });
 
+  it('two products in the store under its SKU, one of them ours ⇒ `busca-inconclusiva`: neither adopted, nothing sent, the intent kept', async () => {
+    const rig = novaFamilia();
+    rig.p.estado.produtos.set(
+      ID_RAIZ,
+      detalhePaiDaLojaLi(ID_RAIZ, [], { sku: 'SKU-A', ativo: false, imagens: [] }),
+    );
+    rig.p.estado.produtos.set(600, detalhePaiDaLojaLi(600, [], { sku: 'SKU-A' }));
+    await rig.iniciarEnviar();
+    const i = intencaoAntiga(rig);
+    sobreODoc(rig, { intencao: i });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.buscaInconclusiva, intencao: i });
+    expect(rig.lido().ocultos).not.toHaveProperty(RAIZ_ENVIAR_LI);
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toBeUndefined();
+  });
+
+  it('NEIGHBOUR: the same two, only ours under its SKU ⇒ adopted', async () => {
+    const rig = novaFamilia();
+    rig.p.estado.produtos.set(
+      ID_RAIZ,
+      detalhePaiDaLojaLi(ID_RAIZ, [], { sku: 'SKU-A', ativo: false, imagens: [] }),
+    );
+    rig.p.estado.produtos.set(600, detalhePaiDaLojaLi(600, [], { sku: 'SKU-B' }));
+    await rig.iniciarEnviar();
+    sobreODoc(rig, { intencao: intencaoAntiga(rig) });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A-1']);
+    expect(rig.lido().ocultos).toMatchObject({ [RAIZ_ENVIAR_LI]: ID_RAIZ });
+  });
+
   it('confirmed, and another dispatch of the task reserved first ⇒ nothing sent here, and the older intent is NOT put back over the other’s', async () => {
     const rig = novaFamilia();
     await rig.iniciarEnviar();
