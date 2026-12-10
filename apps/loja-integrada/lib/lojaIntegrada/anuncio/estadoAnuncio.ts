@@ -636,6 +636,7 @@ function decisoesDoInicioLi(
     iniciadoEm: inicio.agoraMs,
     atualizadoEm: inicio.agoraMs,
   };
+  const cartaoLimpo = { codigo: null, codigoDe: null, mensagem: null, problemas: [], avisos: [] };
   if (inicio.acao === ACAO_ANUNCIO_LI.enviar) {
     return {
       ...patch,
@@ -643,16 +644,10 @@ function decisoesDoInicioLi(
       fichaEm: inicio.fichaEm,
       opcoes: inicio.opcoes,
       ausenciaConfirmada: inicio.ausenciaConfirmada,
-      codigo: null,
-      codigoDe: null,
-      mensagem: null,
-      problemas: [],
-      avisos: [],
+      ...cartaoLimpo,
     };
   }
-  if (bruto === null || !preservaCartaoDoEnviarLi(bruto)) {
-    return { ...patch, codigo: null, codigoDe: null, mensagem: null, problemas: [], avisos: [] };
-  }
+  if (bruto === null || !preservaCartaoDoEnviarLi(bruto)) return { ...patch, ...cartaoLimpo };
   const guardadas = anuncioLojaIntegradaSchema.shape.avisos.safeParse(proprio(bruto, 'avisos'));
   if (!guardadas.success) return patch;
   const doEnviar = guardadas.data.filter(

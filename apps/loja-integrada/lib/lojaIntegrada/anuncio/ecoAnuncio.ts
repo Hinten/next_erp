@@ -84,7 +84,7 @@ function todosLidos<T extends Readonly<Record<string, unknown>>>(o: T): o is T &
 }
 
 /** The store's own values, by detail key, or the first key whose value no body can carry. */
-export type CopiaLidaLi<T> =
+type CopiaLidaLi<T> =
   | { readonly kind: 'copia'; readonly copia: Definidos<T> }
   | { readonly kind: 'sem-copia'; readonly campo: string };
 

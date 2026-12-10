@@ -154,17 +154,14 @@ function grupoDoPreflightLi(id: string, dados: DadosLi): GrupoDoPreflightLi {
 }
 
 /** The produto's own description; `null` when it has none. Any other shape is thrown. */
-export async function lerDescricaoErpLi(db: Firestore, produtoId: string): Promise<string | null> {
+async function lerDescricaoErpLi(db: Firestore, produtoId: string): Promise<string | null> {
   const ref = produtoExtraDataCollection.docRef(db, { produtoId }, PRODUTO_EXTRA_DATA_DOC_ID);
   const snap = await ref.get();
   return textoOuNuloLi(snap.exists ? (snap.data() as DadosLi).descricao : null, 'descricao');
 }
 
 /** The size chart the produto names, as the description composer takes it. */
-export async function lerTabelaDaDescricaoLi(
-  db: Firestore,
-  dados: DadosLi,
-): Promise<TabelaDaDescricaoLi> {
+async function lerTabelaDaDescricaoLi(db: Firestore, dados: DadosLi): Promise<TabelaDaDescricaoLi> {
   const ref = lerRefTabelaDeMedidas(dados.tabelaDeMedidasModaUid);
   if (ref.tipo === 'sem-tabela') return { tipo: 'sem-tabela' };
   if (ref.tipo === 'ref-invalida') return { tipo: 'nao-encontrada' };

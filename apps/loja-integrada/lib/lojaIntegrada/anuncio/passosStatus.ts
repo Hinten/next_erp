@@ -82,7 +82,7 @@ import {
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, impressaoDoStatusLi, precoAcimaDeZeroLi } from './freio';
-import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi } from './membroLido';
+import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi, olharLi } from './membroLido';
 
 /**
  * The slowest one step of either action, every store call at its whole deadline: the deciding GET
@@ -98,15 +98,8 @@ const MAX_OLHADAS_STATUS_LI = 3;
 const MAX_VOLTAS_GATE_LI = 3;
 
 type AcaoDeStatusLi = typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
-type Pausa = Extract<DesfechoDoPassoLi, { kind: 'pausa' }>;
 
 const fim = (f: FimAnuncioLi): DesfechoDoPassoLi => ({ kind: 'fim', fim: f });
-const olhar = (fatos: readonly FatoAnuncioLi[] = []): Pausa => ({
-  kind: 'pausa',
-  fatos,
-  notas: [],
-  olhada: true,
-});
 
 function nota<C extends CodigoNotaAnuncioLi>(
   codigo: C,
@@ -313,21 +306,21 @@ async function enviarAtivoLi(
 
   // The read-back, judged by the brake on the fingerprint just reserved.
   const volta = await lerCorpoDeVoltaLi(aberto.motor, alvo);
-  if (!volta.verificado) return olhar();
+  if (!volta.verificado) return olharLi();
   const tirarImpressao: FatoAnuncioLi = { mapa: 'emEscrita', produtoId: raiz, tirar: impressao };
   const deVolta = conferirFreioLi(impressao, volta.detalhe, idLi);
   switch (deVolta.kind) {
     case 'olhar-de-novo':
-      return olhar();
+      return olharLi();
     case 'mudou':
-      return olhar([{ mapa: 'emEscrita', produtoId: raiz, por: { ...impressao, vezes: 1 } }]);
+      return olharLi([{ mapa: 'emEscrita', produtoId: raiz, por: { ...impressao, vezes: 1 } }]);
     case 'livre':
     case 'conferido':
     case 'nao-guardou':
       if (volta.detalhe.ativo === ativo) return fim(concluido(acao, [tirarImpressao], []));
       // Not applied yet: the next look decides. A show may still appear, so its fingerprint stays
       // and a Pausar taking the job over waits it out before it reads; a hide is only sent again.
-      return ativo ? olhar() : olhar([tirarImpressao]);
+      return ativo ? olharLi() : olharLi([tirarImpressao]);
   }
 }
 
@@ -397,7 +390,7 @@ async function executarGate(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   if (d.bloqueado === true) return erroDoPai(e, CODIGO_ANUNCIO_LI.produtoBloqueado, idLi, f0);
   if (d.ativo === true) return fim(concluido(acao, f0, []));
   const ids = idsDosFilhosLi(d);
-  if (ids === null) return olhar(f0);
+  if (ids === null) return olharLi(f0);
 
   const naLoja = (await filhosVinculadosLi(e)).filter((c) => ids.includes(c.idLi));
   const crido = (c: FilhoVinculadoLi) =>

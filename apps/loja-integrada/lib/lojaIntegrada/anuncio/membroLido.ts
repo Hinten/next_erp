@@ -58,7 +58,7 @@ export interface MembroALerLi {
 }
 
 /** The fingerprint a write of this job left on `produtoId`, if any. */
-export function entradaDoMembroLi(
+function entradaDoMembroLi(
   e: EntradaComMotorLi,
   produtoId: string,
 ): EmEscritaAnuncioLi | undefined {
@@ -66,7 +66,10 @@ export function entradaDoMembroLi(
   return Object.hasOwn(emEscrita, produtoId) ? emEscrita[produtoId] : undefined;
 }
 
-const olhar = (fatos: readonly FatoAnuncioLi[] = []): DesfechoDoPassoLi => ({
+/** A look: the same step again after a short wait, counted toward the step's looks. */
+export const olharLi = (
+  fatos: readonly FatoAnuncioLi[] = [],
+): Extract<DesfechoDoPassoLi, { kind: 'pausa' }> => ({
   kind: 'pausa',
   fatos,
   notas: [],
@@ -96,11 +99,11 @@ export async function lerMembroLi<L extends LeituraDoDetalheLi>(
   if (d.id !== idLi || !papel) return { kind: 'identidade' };
 
   const freio = conferirFreioLi(entrada, d, idLi);
-  if (freio.kind === 'olhar-de-novo') return { kind: 'desfecho', desfecho: olhar() };
+  if (freio.kind === 'olhar-de-novo') return { kind: 'desfecho', desfecho: olharLi() };
   if (freio.kind === 'mudou' && entrada !== undefined) {
     if (freio.vezes === 0) {
       const por = { ...entrada, vezes: 1 };
-      return { kind: 'desfecho', desfecho: olhar([{ mapa: 'emEscrita', produtoId, por }]) };
+      return { kind: 'desfecho', desfecho: olharLi([{ mapa: 'emEscrita', produtoId, por }]) };
     }
     return { kind: 'perdido', campo: freio.campo, fatos: tirarEntrada };
   }

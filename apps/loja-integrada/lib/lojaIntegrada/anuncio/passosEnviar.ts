@@ -72,7 +72,7 @@ import {
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
-import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi } from './membroLido';
+import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi, olharLi } from './membroLido';
 
 /**
  * The slowest one task of the listing queue: the main product's `corpo` that looks a pending
@@ -83,12 +83,6 @@ import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi } from './membro
 export const PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS = 244_000;
 
 const fim = (f: FimAnuncioLi): DesfechoDoPassoLi => ({ kind: 'fim', fim: f });
-const olhar = (fatos: readonly FatoAnuncioLi[] = []): DesfechoDoPassoLi => ({
-  kind: 'pausa',
-  fatos,
-  notas: [],
-  olhada: true,
-});
 const feito = (
   fatos: readonly FatoAnuncioLi[],
   notas: readonly NotaAnuncioLi[],
@@ -164,7 +158,7 @@ async function executarConferirCadastro(e: EntradaComMotorLi): Promise<DesfechoD
     case 'inexistente':
       return fim(erro(c.erro, []));
     case 'olhar':
-      return olhar();
+      return olharLi();
   }
 }
 
@@ -363,7 +357,7 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
       case 'inexistente':
         return fim(erro(c.erro, m.f0));
       case 'olhar':
-        return olhar();
+        return olharLi();
       case 'pronto':
         break;
     }
@@ -516,14 +510,14 @@ async function escreverMembro(
   const enviada = w.descricao === null ? null : hashCurtoLi(w.descricao);
   const memoria = enviada === null ? w.memoria : [memoriaDescricaoLi(idLi, enviada, null)];
   const volta = await lerCorpoDeVoltaLi(aberto.motor, alvo);
-  if (!volta.verificado) return olhar(memoria);
+  if (!volta.verificado) return olharLi(memoria);
   const v = conferirFreioLi(impressao, volta.detalhe, idLi);
-  if (v.kind === 'olhar-de-novo') return olhar(memoria);
+  if (v.kind === 'olhar-de-novo') return olharLi(memoria);
   if (v.kind === 'mudou') {
-    return olhar([{ mapa: 'emEscrita', produtoId, por: { ...impressao, vezes: 1 } }, ...memoria]);
+    return olharLi([{ mapa: 'emEscrita', produtoId, por: { ...impressao, vezes: 1 } }, ...memoria]);
   }
   const c = conferirCorpoLi(aberto.motor, alvo, w.produto, volta.detalhe);
-  if (c.desconhecidos.length > 0) return olhar(memoria);
+  if (c.desconhecidos.length > 0) return olharLi(memoria);
   let naoGuardados = [...naoGuardou, ...(v.kind === 'nao-guardou' ? v.campos : [])];
   let pendentes = c.diferentes;
   let memoriaFinal = memoria;
@@ -540,7 +534,7 @@ async function escreverMembro(
       memoriaFinal = [memoriaDescricaoLi(idLi, enviada, olhada.devolvida)];
     }
   }
-  if (pendentes.some((campo) => !naoGuardados.includes(campo))) return olhar(memoriaFinal);
+  if (pendentes.some((campo) => !naoGuardados.includes(campo))) return olharLi(memoriaFinal);
   const tirar: FatoAnuncioLi = { mapa: 'emEscrita', produtoId, tirar: impressao };
   const campos = camposDosItens(naoGuardados);
   return feito([tirar, ...memoriaFinal], [...w.notas, ...naoGuardouLi(e, campos)]);

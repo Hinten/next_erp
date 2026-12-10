@@ -147,7 +147,7 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
   }
 }
 
-/** A photo step that has nothing to do: the photos have no executor yet. */
+/** A photo step that has nothing to do: the production table has no executor for it. */
 const SEM_FOTOS: ExecutorDePassoLi = {
   executar: () =>
     Promise.resolve({
@@ -203,9 +203,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
   let execucoes = 0;
 
   /** A click on Enviar: the start write, then the first task. */
-  async function iniciarEnviar(
-    c: { readonly ficha?: FichaAnuncioLi; readonly mostrar?: boolean } = {},
-  ): Promise<string> {
+  async function iniciarEnviar(c: { readonly ficha?: FichaAnuncioLi } = {}): Promise<string> {
     const db = asDb(rig.db);
     const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI };
     const execucao = `exec-enviar-${String(++execucoes)}`;
@@ -220,7 +218,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         agoraMs,
         ficha: c.ficha ?? FICHA_ENVIAR_LI,
         fichaEm: agoraMs,
-        opcoes: { mostrar: c.mostrar ?? false, baixarPreco: false },
+        opcoes: { mostrar: false, baixarPreco: false },
         ausenciaConfirmada: null,
       },
     );
