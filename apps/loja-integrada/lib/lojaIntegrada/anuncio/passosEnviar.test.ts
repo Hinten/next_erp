@@ -13,6 +13,7 @@ import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   CODIGO_RECUSA_ANUNCIO_LI,
+  type CampoProdutoLi,
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   LIMITE_PAGINA_CATALOGO_LI,
@@ -37,7 +38,7 @@ import {
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
-import { uriOpcaoLi } from '../testing/produtosLi';
+import { uriOpcaoLi, uriProdutoLi } from '../testing/produtosLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import type { TabelaDePassosLi } from './despachoAnuncio';
 import {
@@ -1699,5 +1700,126 @@ describe('Enviar — a Pausar takes over', () => {
     expect(putsDe(rig)).toEqual([ESCONDE]);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true, cadastro: null });
     expect(rig.invariantesEnviar()).toEqual([]);
+  });
+});
+
+describe('Enviar — the store’s variations no member names', () => {
+  /** The store's main product lists `ids` as its variations, after the family's own. */
+  const comSobras = (rig: RigEnviarLi, ...ids: number[]) => {
+    const pai = rig.paiNaLoja();
+    const filhos = Array.isArray(pai.filhos) ? pai.filhos : [];
+    pai.filhos = [...filhos, ...ids.map((id) => uriProdutoLi(id))];
+  };
+  const sobras = (ids: readonly number[]) => ({
+    codigo: N.sobrasNaLoja,
+    caso: null,
+    mensagem: mensagemNotaAnuncioLi(N.sobrasNaLoja, { ids }),
+    itens: ids.map(String),
+  });
+
+  it('the store lists 501 and 777, the members name 501 ⇒ ONE note naming 777, nothing sent', async () => {
+    const rig = ate0Fim();
+    comSobras(rig, 777);
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(0);
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      avisos: [sobras([777]), ...NOTAS_FLUXOS_FECHADOS_LI],
+    });
+  });
+
+  it('two linked variations and 777, 778 listed out of order ⇒ only those two, ascending', async () => {
+    const rig = ate0Fim({ familia: { segundoFilho: {} } });
+    comSobras(rig, 778, 777);
+    await enviarTudo(rig);
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.sobrasNaLoja)).toEqual([
+      sobras([777, 778]),
+    ]);
+  });
+
+  it('neighbour: the store lists only the members ⇒ no note', async () => {
+    const rig = ate0Fim();
+    await enviarTudo(rig);
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.sobrasNaLoja)).toEqual([]);
+  });
+
+  it.each([
+    ['not a list', 'nao-e-uma-lista'],
+    ['a list with an entry that is no product', [uriProdutoLi(ID_FILHO_ANUNCIO_LI), 'x']],
+  ])(
+    'near-miss: the store’s list of variations %s ⇒ no note, never “all” nor “none”',
+    async (_c, filhos) => {
+      const rig = ate0Fim();
+      rig.paiNaLoja().filhos = filhos;
+      await enviarTudo(rig);
+      expect(rig.lido().avisos.filter((n) => n.codigo === N.sobrasNaLoja)).toEqual([]);
+    },
+  );
+
+  it('a PUT of the main product looked at again ⇒ still ONE note naming 777', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    comSobras(rig, 777);
+    rig.depoisDoPut(503);
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.sobrasNaLoja)).toEqual([sobras([777])]);
+  });
+});
+
+describe('Enviar — a card field its PUT changed in the store', () => {
+  const trocado = (campo: CampoProdutoLi, antes: string | null, depois: string) => ({
+    codigo: N.trocadoNaLoja,
+    caso: campo,
+    mensagem: mensagemNotaAnuncioLi(N.trocadoNaLoja, { campo, antes, depois }),
+    itens: [],
+  });
+  const trocados = (rig: RigEnviarLi) =>
+    rig.lido().avisos.filter((n) => n.codigo === N.trocadoNaLoja);
+
+  it('the card’s category 2 over the store’s 1 ⇒ ONE note with both', async () => {
+    const rig = ate0Fim({ loja: { categorias: [categoriaLi(1), categoriaLi(2)] } });
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, categorias: [2] } });
+    expect(trocados(rig)).toEqual([trocado(C.categorias, '1', '2')]);
+    expect(trocados(rig)[0]?.mensagem).toBe('Trocado na loja: Categoria, de 1 para 2.');
+  });
+
+  it('`destaque` from no to yes ⇒ “de não para sim”', async () => {
+    const rig = ate0Fim();
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, destaque: true } });
+    expect(trocados(rig)).toEqual([trocado(C.destaque, 'false', 'true')]);
+    expect(trocados(rig)[0]?.mensagem).toBe('Trocado na loja: Destaque, de não para sim.');
+  });
+
+  it('a new brand on the main product and its variation ⇒ ONE note, the main product’s', async () => {
+    const rig = ate0Fim({ loja: { marcas: [marcaLi(1), marcaLi(2)] } });
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, marca: 2 } });
+    expect(rig.puts()).toHaveLength(2);
+    expect(trocados(rig)).toEqual([trocado(C.marca, '1', '2')]);
+  });
+
+  it('neighbour: a changed name ⇒ ONE PUT and no note', async () => {
+    const rig = ate0Fim({ familia: { raiz: { nome: 'Produto novo' } } });
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(1);
+    expect(trocados(rig)).toEqual([]);
+  });
+
+  it('a category the store keeps as a third one ⇒ `loja-nao-guardou` for it, and no note of a swap', async () => {
+    const rig = ate0Fim({
+      loja: {
+        categorias: [categoriaLi(1), categoriaLi(2)],
+        gravacaoProduto: gravarMenos('categorias', ['/api/v1/categoria/3']),
+      },
+    });
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, categorias: [2] } });
+    expect(rig.lido().avisos.map((n) => n.codigo)).toContain(N.lojaNaoGuardou);
+    expect(trocados(rig)).toEqual([]);
+  });
+
+  it('under a dry run ⇒ no note', async () => {
+    const rig = ate0Fim({ valvula: MODO_LI.dryRun });
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, destaque: true } });
+    expect(rig.puts()).toHaveLength(0);
+    expect(trocados(rig)).toEqual([]);
   });
 });

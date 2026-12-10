@@ -13,6 +13,8 @@
  * deciding GET and after a verified read-back, the member's link documents mirror what the store
  * showed (`produtos/espelhoVinculoLi.ts`), except under a dry run. A variation whose edit settled
  * with no problem then gets its price and stock tasks (`tarefasDoFilho.ts`), before the checkpoint.
+ * The main product's notes name the store's variations no member names, and each card field its
+ * landed PUT changed in the store.
  *
  * A refusal of the main product ends the job; a variation's is recorded as a problem and the chain
  * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field
@@ -83,7 +85,13 @@ import {
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
-import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi, olharLi } from './membroLido';
+import {
+  type LeituraDoMembroLi,
+  type MembroLidoLi,
+  idsDosFilhosLi,
+  lerMembroLi,
+  olharLi,
+} from './membroLido';
 import { type DesfechoDoFluxoLi, tarefasDoFilhoLi } from './tarefasDoFilho';
 
 /**
@@ -188,6 +196,58 @@ async function filasDoFilhoLi(e: EntradaComMotorLi, quem: QuemLi): Promise<NotaA
     ...notaDoFluxoLi(e, FLUXO_LI.preco, t.preco, quem.sku),
     ...notaDoFluxoLi(e, FLUXO_LI.estoque, t.estoque, quem.sku),
   ];
+}
+
+/**
+ * The store's variations under the main product that no member names, by store id; none when the
+ * detail's list of variations does not read.
+ */
+function sobrasNaLojaLi(e: EntradaDoPassoLi, d: ProdutoCompletoDetalheLi): NotaAnuncioLi[] {
+  const naLoja = idsDosFilhosLi(d);
+  if (naLoja === null) return [];
+  const membros = new Set(e.doc.membros.map((m) => m.idLi));
+  const sobras = [...new Set(naLoja)].filter((id) => !membros.has(id)).sort((a, b) => a - b);
+  if (sobras.length === 0) return [];
+  const N = CODIGO_NOTA_ANUNCIO_LI;
+  return [notaAcumuladaLi(e, N.sobrasNaLoja, sobras.map(String), (t) => ({ ids: t.map(Number) }))];
+}
+
+/** The card's fields whose comparison an Enviar's PUT may change on the main product. */
+const CAMPOS_DA_FICHA_LI = [
+  CAMPO_PRODUTO_LI.categorias,
+  CAMPO_PRODUTO_LI.marca,
+  CAMPO_PRODUTO_LI.destaque,
+  CAMPO_PRODUTO_LI.usado,
+] as const;
+
+/**
+ * The card's fields a landed, verified PUT of the main product changed in the store: one note each,
+ * with the deciding read's value and ours. A field the store did not keep, or one our body leaves
+ * empty, changed nothing. A PUT whose read-back did not verify is looked at again, and that look
+ * finds nothing different: no note then.
+ */
+function trocadosNaLojaLi(
+  d: ProdutoCompletoDetalheLi,
+  produto: ProdutoAlteradoLi,
+  mudados: readonly CampoProdutoLi[],
+): NotaAnuncioLi[] {
+  const naLoja = valoresDoProdutoLi(d);
+  const corpo = valoresDoCorpoLi(produto);
+  return CAMPOS_DA_FICHA_LI.flatMap((campo) => {
+    const antes = naLoja[campo];
+    const depois = corpo[campo];
+    if (!mudados.includes(campo) || antes === undefined || depois == null) return [];
+    const params = { campo, antes, depois };
+    const N = CODIGO_NOTA_ANUNCIO_LI;
+    return [
+      {
+        codigo: N.trocadoNaLoja,
+        caso: campo,
+        mensagem: mensagemNotaAnuncioLi(N.trocadoNaLoja, params),
+        itens: [],
+      },
+    ];
+  });
 }
 
 /** The member a step names, and the store id the run's first task found it with. */
@@ -455,7 +515,7 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
 
   const ed = edicaoErpDoPaiLi(d, idLi, lido.erp);
   if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, m.f0);
-  const notas = notasDaEdicaoLi(e, quem, ed.notas);
+  const notas = [...notasDaEdicaoLi(e, quem, ed.notas), ...sobrasNaLojaLi(e, d)];
   if (ed.descricao === null) {
     return escreverMembro(e, m, quem, { produto: ed.produto, notas, memoria: [], descricao: null });
   }
@@ -628,7 +688,12 @@ async function escreverMembro(
   const tirar: FatoAnuncioLi = { mapa: 'emEscrita', produtoId, tirar: impressao };
   const campos = camposDosItens(naoGuardados);
   const filas = await filasDoFilhoLi(e, quem);
-  return feito([tirar, ...memoriaFinal], [...w.notas, ...naoGuardouLi(e, campos), ...filas]);
+  const mudados = diferentes.filter((c) => !naoGuardados.includes(c));
+  const trocados = quem.pai ? trocadosNaLojaLi(d, w.produto, mudados) : [];
+  return feito(
+    [tirar, ...memoriaFinal],
+    [...w.notas, ...naoGuardouLi(e, campos), ...trocados, ...filas],
+  );
 }
 
 /* -------------------------------------------------------------------------- */
