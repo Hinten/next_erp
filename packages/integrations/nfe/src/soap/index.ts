@@ -28,7 +28,7 @@ import { HttpClient } from 'soap';
 
 import type { NFeCertificate } from '../cert';
 import { assertSafeEndpointForTransport, assertSafeTpAmbForTransport, type TpAmb } from '../safety';
-import { validateRetInutNFe, validateXsd, type XsdRootKey } from '../xsd';
+import { validateRetEnviNFe, validateRetInutNFe, validateXsd, type XsdRootKey } from '../xsd';
 
 const NFE_WSDL_BASE = 'http://www.portalfiscal.inf.br/nfe/wsdl';
 
@@ -378,6 +378,8 @@ const CONTRACTS: Record<string, OperationContract> = {
     soapOp: 'NFeAutorizacao',
     requestRoot: 'enviNFe',
     responseRoot: 'retEnviNFe',
+    // A rejection's protNFe may arrive without chNFe (SEFAZ-SP, 2026-12-08).
+    validateResponse: validateRetEnviNFe,
   },
   nfeRetAutorizacao: {
     soapOp: 'NFeRetAutorizacao',
