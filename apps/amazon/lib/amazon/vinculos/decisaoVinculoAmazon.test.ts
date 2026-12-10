@@ -1,7 +1,9 @@
 /**
- * The link decisions (master plan step 9), each guard with its near-miss: the holder (the
- * kit-member hop), the SKU's existing links, refusal 4, the exact search hit, the gate and the
- * container rule, and the link doc.
+ * The link decisions (master plan step 9), each guard with its near-miss: the SKU's existing
+ * links, refusal 4, the exact search hit, the gate and the container rule, and the link doc. The
+ * holder (the kit-member hop) and the unit rule moved to `packages/schemas` with their cases
+ * (`produto/pureLogic/unidadeVinculoAmazon.test.ts`); this suite pins that the names this app
+ * keeps are those very functions.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,14 +11,31 @@ import {
   MARKETPLACE_ID_BR,
   listingAmazonSchema,
 } from '@delfrance/integrations-amazon-sp-api';
-import { produtoAmazonLinkSchema } from '@delfrance/schemas';
+import {
+  CAMPOS_UNIDADE_DO_DONO_AMAZON as CAMPOS_UNIDADE_DO_DONO_COMPARTILHADOS,
+  LIMITE_FILHOS_UNIDADE_AMAZON,
+  detentorDoMembroDeKitVinculoAmazon as detentorDoMembroDeKitCompartilhado,
+  passoDoDetentorVinculoAmazon as passoDoDetentorCompartilhado,
+  produtoAmazonLinkSchema,
+  unidadeComVariacoesAmazon,
+  unidadeDoDonoAmazon as unidadeDoDonoCompartilhada,
+} from '@delfrance/schemas';
 
+import { unidadeComVariacoesEstoqueAmazon } from '../estoque/vinculoEstoque';
+import {
+  CAMPOS_UNIDADE_VINCULO_LISTING_AMAZON,
+  LIMITE_FILHOS_UNIDADE_LISTING_AMAZON,
+  unidadeComVariacoesListingAmazon,
+} from '../listings/vinculoListing';
 import type {
   DocVinculoAmazon,
   DonoLidoAmazon,
   LeituraVinculosDoSkuAmazon,
 } from '../pedidos/vinculoProdutoAmazon';
-import { unidadeDoDonoAmazon } from '../pedidos/vinculoProdutoAmazon';
+import {
+  CAMPOS_UNIDADE_DO_DONO_AMAZON,
+  unidadeDoDonoAmazon,
+} from '../pedidos/vinculoProdutoAmazon';
 import {
   decisaoDoListingVinculoAmazon,
   decisaoDoPacoteVinculoAmazon,
@@ -80,67 +99,46 @@ describe('the fixtures', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/*                                  the holder                                */
+/*                        the holder and the unit rule                        */
 /* -------------------------------------------------------------------------- */
 
-describe('★ the holder', () => {
-  it('a plain family-of-one root ⇒ its member, with no read', () => {
-    expect(passoDoDetentorVinculoAmazon('R', { paiId: null, filhoUnicoId: 'M' })).toEqual({
-      tipo: 'detentor',
-      detentorId: 'M',
-    });
+describe('★ the holder and the unit rule are the schemas package’s, re-exported, never copied', () => {
+  it('the holder’s two steps, from this module', () => {
+    expect(passoDoDetentorVinculoAmazon).toBe(passoDoDetentorCompartilhado);
+    expect(detentorDoMembroDeKitVinculoAmazon).toBe(detentorDoMembroDeKitCompartilhado);
   });
 
-  it('a kit root ⇒ itself, with no read', () => {
-    expect(
-      passoDoDetentorVinculoAmazon('K', { ehKit: true, paiId: null, filhoUnicoId: 'KM' }),
-    ).toEqual({ tipo: 'detentor', detentorId: 'K' });
+  it('the unit a dono stands for and its fields, from the order binding', () => {
+    expect(unidadeDoDonoAmazon).toBe(unidadeDoDonoCompartilhada);
+    expect(CAMPOS_UNIDADE_DO_DONO_AMAZON).toBe(CAMPOS_UNIDADE_DO_DONO_COMPARTILHADOS);
   });
 
-  it('a plain member ⇒ itself, with no read; NEAR-MISS: a picked kit with a parent asks for ONE read', () => {
-    expect(passoDoDetentorVinculoAmazon('M', { paiId: 'R' })).toEqual({
-      tipo: 'detentor',
-      detentorId: 'M',
-    });
-    expect(passoDoDetentorVinculoAmazon('KM', { ehKit: true, paiId: 'K' })).toEqual({
-      tipo: 'ler-pai',
-      paiId: 'K',
-    });
+  it('refusal 4, its seek limit and its fields, from the listings verdict', () => {
+    expect(unidadeComVariacoesListingAmazon).toBe(unidadeComVariacoesAmazon);
+    expect(LIMITE_FILHOS_UNIDADE_LISTING_AMAZON).toBe(LIMITE_FILHOS_UNIDADE_AMAZON);
+    expect(CAMPOS_UNIDADE_VINCULO_LISTING_AMAZON).toBe(CAMPOS_UNIDADE_DO_DONO_COMPARTILHADOS);
   });
 
-  it.each([
-    ['itself', 'K'],
-    ['an empty id', ''],
-    ['a PATH, which no document id can be', 'produtos/x'],
-    ['a relative name', '..'],
-  ])('★ NEAR-MISS a kit whose `paiId` is %s ⇒ itself, with no read', (_nome, paiId) => {
-    expect(passoDoDetentorVinculoAmazon('K', { ehKit: true, paiId })).toEqual({
-      tipo: 'detentor',
-      detentorId: 'K',
-    });
-  });
-
-  it('★ the kit sole member picked ⇒ the kit root', () => {
-    const raw = { ehKit: true, paiId: 'K' };
-    expect(
-      detentorDoMembroDeKitVinculoAmazon('KM', raw, 'K', {
-        ehKit: true,
-        paiId: null,
-        filhoUnicoId: 'KM',
-      }),
-    ).toBe('K');
-  });
-
-  it.each<[string, Record<string, unknown> | null]>([
-    ['a kit-variation child of a family of two (no filhoUnicoId)', { ehKit: true, paiId: null }],
-    ['a kit parent whose sole member is ANOTHER produto', { ehKit: true, filhoUnicoId: 'X' }],
-    ['a NON-kit parent naming it as its sole member', { filhoUnicoId: 'KM' }],
-    ['a kit parent that is itself a child', { ehKit: true, paiId: 'P', filhoUnicoId: 'KM' }],
-    ['the parent gone', null],
-  ])('NEAR-MISS: %s ⇒ itself', (_nome, pai) => {
-    expect(detentorDoMembroDeKitVinculoAmazon('KM', { ehKit: true, paiId: 'K' }, 'K', pai)).toBe(
-      'KM',
+  it('the alias chain holds: the stock binding’s refusal 4 is the same object too; the route’s wrapper answers the route’s motivo exactly where the shared rule refuses', () => {
+    expect(unidadeComVariacoesEstoqueAmazon).toBe(unidadeComVariacoesAmazon);
+    const kit = { ehKit: true, paiId: null, filhoUnicoId: 'KM' };
+    const casos: [string, Record<string, unknown>, string[]][] = [
+      ['P', {}, ['F']],
+      ['P', {}, []],
+      ['K', kit, ['KM']],
+      ['K', kit, ['KM', 'X']],
+      ['K', { ...kit, paiId: 'R' }, ['KM']],
+    ];
+    const recusas = casos.map(([id, raw, filhosIds]) =>
+      unidadeComVariacoesAmazon(id, { raw, filhosIds }),
     );
+    // Both answers occur, so the comparison below can fail either way.
+    expect(recusas).toEqual([true, false, false, true, true]);
+    for (const [i, [id, raw, filhosIds]] of casos.entries()) {
+      expect(recusaDeVariacoesVinculoAmazon(id, raw, filhosIds), id).toBe(
+        recusas[i] === true ? 'unidade-com-variacoes' : null,
+      );
+    }
   });
 });
 

@@ -33,9 +33,10 @@
  *    counts toward no ambiguity (binding a deleted produto would move stock
  *    nowhere);
  *  - two live owners ⇒ ambiguous ⇒ unbound;
- *  - one owner ⇒ `unidadeVendavelDaRaiz` — the shared kit guard and family hop,
- *    never a copy: a kit stays on itself, a família-de-um parent answers its
- *    sole member (the produto that owns the stock), anything else itself.
+ *  - one owner ⇒ `unidadeDoDonoAmazon` (`packages/schemas`), over the shared
+ *    kit guard and family hop `unidadeVendavelDaRaiz`, never a copy: a kit
+ *    stays on itself, a família-de-um parent answers its sole member (the
+ *    produto that owns the stock), anything else itself.
  *
  * ## No fallback
  *
@@ -57,25 +58,29 @@
  *  - {@link lerVinculosDoSkuAmazon} holds THE query and the ambiguity detector.
  *    Its `campos` option projects the docs with a classic `select` (a link doc
  *    carries a whole product payload, and Enterprise bills the data a read
- *    returns); the order import passes none, so its read is the one above;
+ *    returns); the order import passes `[]`, the keys alone (a dono is read
+ *    off the path);
  *  - {@link lerDonosAmazon} holds the by-id read of the donos and the
  *    gone-dono rule; its `campos` option masks that read (the hop's own fields,
  *    {@link CAMPOS_UNIDADE_DO_DONO_AMAZON}, are always among them);
  *  - {@link unidadeDoDonoAmazon} is the hop, {@link resolucaoPorUnidadesAmazon}
- *    the dono count ("gone dropped, two live ⇒ ambiguous").
+ *    the dono count ("gone dropped, two live ⇒ ambiguous"). The hop and its
+ *    fields live in `packages/schemas`
+ *    (`produto/pureLogic/unidadeVinculoAmazon.ts`), so the web reads the same
+ *    rule; this module re-exports both under the same names.
  *
  * The import's own answers ({@link vinculoDoSkuAmazon},
  * {@link unidadesDosDonosAmazon}, {@link criarResolvedorDeVinculosAmazon}) are
- * built from those pieces and unchanged.
+ * built from those pieces.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { produtoAmazonLinkCollection, produtoCollection } from '@delfrance/data/admin/collections';
+import { contaRefForms, type SkuMissKind } from '@delfrance/data/admin/produtos';
 import {
-  contaRefForms,
-  unidadeVendavelDaRaiz,
-  type SkuMissKind,
-} from '@delfrance/data/admin/produtos';
-import { CAMPOS_INDICE_VINCULO_AMAZON } from '@delfrance/schemas';
+  CAMPOS_INDICE_VINCULO_AMAZON,
+  CAMPOS_UNIDADE_DO_DONO_AMAZON,
+  unidadeDoDonoAmazon,
+} from '@delfrance/schemas';
 
 /**
  * Link docs read per lookup — and the ambiguity detector: a read that REACHES
@@ -124,7 +129,7 @@ export type LeituraVinculosDoSkuAmazon =
 export interface OpcoesLeituraVinculosAmazon {
   /**
    * Project each doc to these fields (a classic `select`; `[]` = the keys
-   * alone). Absent = the whole doc: the order import's read.
+   * alone, the order import's read). Absent = the whole doc.
    */
   readonly campos?: readonly string[];
 }
@@ -165,40 +170,29 @@ export function donosDosVinculosAmazon(docs: readonly DocVinculoAmazon[]): strin
   return [...new Set(docs.map((d) => d.donoId))].sort();
 }
 
-/** The link docs of `sku` for this conta: the distinct donos, or the limit reached. */
+/**
+ * The link docs of `sku` for this conta: the distinct donos, or the limit reached. Read as keys
+ * alone: a dono comes from the path, and a link doc may carry a step-11 `ficha` and `publicacao`.
+ */
 export async function vinculoDoSkuAmazon(
   db: Firestore,
   contaId: string,
   sku: string,
 ): Promise<VinculoDoSkuAmazon> {
-  const leitura = await lerVinculosDoSkuAmazon(db, contaId, sku);
+  const leitura = await lerVinculosDoSkuAmazon(db, contaId, sku, { campos: [] });
   if (leitura.tipo === 'limite') return { tipo: 'limite' };
   const donos = donosDosVinculosAmazon(leitura.docs);
   return donos.length === 0 ? { tipo: 'nenhum' } : { tipo: 'donos', donoIds: donos };
 }
 
-/** Everything {@link unidadeDoDonoAmazon} reads off a dono: the kit guard and the family fields. */
-export const CAMPOS_UNIDADE_DO_DONO_AMAZON = ['ehKit', 'paiId', 'filhoUnicoId'] as const;
-
 /**
- * The SELLABLE UNIT a dono stands for (module header): the shared kit guard
- * and family hop, `unidadeVendavelDaRaiz`, over the dono's id and its raw doc
- * (at least {@link CAMPOS_UNIDADE_DO_DONO_AMAZON}). Pure.
+ * The SELLABLE UNIT a dono stands for (module header), and everything it reads
+ * off a dono (the kit guard and the family fields). Both live in
+ * `packages/schemas` (`produto/pureLogic/unidadeVinculoAmazon.ts`), moved
+ * there unchanged so the web reads the same rule; re-exported here so every
+ * caller keeps its import.
  */
-export function unidadeDoDonoAmazon(
-  donoId: string,
-  raw: Readonly<Record<string, unknown>>,
-): string {
-  return unidadeVendavelDaRaiz({
-    ehKit: raw.ehKit === true,
-    produtoId: donoId,
-    familia: {
-      id: donoId,
-      paiId: raw.paiId as string | null | undefined,
-      filhoUnicoId: raw.filhoUnicoId as string | null | undefined,
-    },
-  });
-}
+export { CAMPOS_UNIDADE_DO_DONO_AMAZON, unidadeDoDonoAmazon };
 
 /** A live dono, as {@link lerDonosAmazon} read it. */
 export interface DonoLidoAmazon {

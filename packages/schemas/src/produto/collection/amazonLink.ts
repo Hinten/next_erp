@@ -1,34 +1,46 @@
 import { z } from 'zod';
-import { FEED_ID_REGISTRO_AMAZON_REGEX } from '../../feedAmazon';
+import { FEED_ID_REGISTRO_AMAZON_REGEX, ID_LOTE_FEED_AMAZON_REGEX } from '../../feedAmazon';
 import { faixaPrecoAmazonSchema } from '../../precoAmazon';
 import { contaIdFromRef, naoDocId, outerRefSchema } from '../../shared/outerRef';
 import { millisSinceEpoch } from '../../shared/datetime';
+import {
+  bytesArmazenadosAmazon,
+  fichaAmazonSchema,
+  versaoFichaAmazonSchema,
+} from './amazonLinkFicha';
 
 /**
- * Typed write-side schema for the Amazon listing link doc —
- * `produtos/{id}/prodAmazon/{docId}` — in the EXACT old Flutter wire shape
- * (`ProdutoAmazon`, amazon `models.dart`): the migrated corpus is stored in
- * exactly this shape, so it has to be read and written that way.
+ * The Amazon doc under a produto: `produtos/{id}/prodAmazon/{docId}`.
  *
- * This is deliberately NOT a DomainSchema and NOT in `ALL_DOMAINS`: the loose
- * pass-through subcollection domain in `subcollections.ts` (leaf name
- * `prodAmazon` — verified against the compiled `models.odm.g.dart`, #289)
- * already covers the Firestore rules (client reads, parent produto
- * permissions); this typed shape exists for the Admin-SDK writer (the future
- * apps/amazon publish flow + notification processor, #363), which bypasses
- * rules but must not drift from the Flutter wire format.
+ * A LINK doc ties one produto (its sellable unit) to one seller SKU of one Amazon conta: its
+ * `sku` is that SKU and `contaAmazonOuterRef` names the conta. Every backend reads it by those
+ * two fields and never by the doc id: the anchor's readers {@link contaDoLinkAmazon} and
+ * {@link vinculoAmazonConta}, the stock and price walks, and the `(contaAmazonOuterRef, sku)`
+ * query of the order import ({@link CAMPOS_INDICE_VINCULO_AMAZON}).
  *
- * Wire notes (from the parity audit, #289 + #363):
- *  - `submitStatus` / `listingStatus` use the raw SP-API uppercase codes
- *    (`SUBMIT_STATUS.fromJson` / `LISTING_STATUS.fromJson`) — `ACCEPTED` |
- *    `INVALID` | `VALID` and `BUYABLE` | `DISCOVERABLE` respectively;
- *  - `issues` are raw SP-API issue objects (`code`, `message`, `severity`,
- *    `attributeNames`, `categories`, #363) — typed loosely here (extra keys
- *    pass through) since the audit didn't need the full SP-API issue schema;
- *  - on a 404 from `getListingsItem` the notification processor resets the
- *    child doc to `asin: null, retrySubmitDate: null, issues: null,
- *    submitStatus: null, listingStatus: []` (#363), so every optional field
- *    below must stay nullable to represent that reset.
+ * Since master plan step 11 two more kinds of doc sit beside the links, each at a fixed id: a
+ * draft (`rascunho-<contaId>`) and a family doc (`familia-<contaId>`). Both have `sku: null`, so
+ * no backend counts them or sends to them. `amazonLinkDocs.ts` holds their ids, the one reader
+ * that tells the kinds apart, and their builders.
+ *
+ * This is NOT a DomainSchema and NOT in `ALL_DOMAINS`: the loose pass-through subcollection
+ * domain in `subcollections.ts` (leaf `prodAmazon`) covers the Firestore rules (client reads,
+ * the parent produto's permissions). This typed shape is for the code that writes and reads it.
+ *
+ * Stored values:
+ *  - `submitStatus` / `listingStatus` hold the raw SP-API upper-case codes: `ACCEPTED` |
+ *    `INVALID` | `VALID` and `BUYABLE` | `DISCOVERABLE`;
+ *  - `issues` holds raw SP-API issue objects (`code`, `message`, `severity`, `attributeNames`,
+ *    `categories`), typed loosely: extra keys pass through;
+ *  - a 404 from `getListingsItem` resets a doc to `asin: null, retrySubmitDate: null,
+ *    issues: null, submitStatus: null, listingStatus: []` (#363), so every optional field stays
+ *    nullable to hold that reset.
+ *
+ * Step 11 adds two optional maps, absent on every link step 9 creates: `ficha`, the listing draft
+ * the browser writes (`amazonLinkFicha.ts`), and `publicacao`, what the publish tasks wrote
+ * ({@link publicacaoAmazonSchema}). Each has its own size cap, and a writer of either sizes the
+ * whole doc against {@link MAX_BYTES_DOC_VINCULO_AMAZON}, so the stock and price outcomes always
+ * keep room to grow.
  */
 
 /** Amazon `SUBMIT_STATUS` wire codes (models.dart). */
@@ -231,14 +243,137 @@ export const envioPrecoAmazonSchema = envioGuardadoListingAmazonSchema({
 });
 export type EnvioPrecoAmazon = z.infer<typeof envioPrecoAmazonSchema>;
 
-/** `produtos/{id}/prodAmazon/{docId}` — the Amazon listing link doc. */
+/* -------------------------------------------------------------------------- */
+/*              The publish map and the doc budget (master plan step 11)       */
+/* -------------------------------------------------------------------------- */
+
+/** The most issues one list of `publicacao` keeps. */
+export const MAX_PROBLEMAS_PUBLICACAO_AMAZON = 100;
+/** The most a whole `publicacao` may weigh, as Firestore sizes it (256 KiB). */
+export const MAX_BYTES_PUBLICACAO_AMAZON = 262_144;
+
+/**
+ * What the stock and price outcomes (steps 12 and 13) may still grow by after a `ficha` or
+ * `publicacao` write. Their writer replaces them in place, and over Firestore's 1 MiB the write
+ * fails with a size error on every retry, so a `ficha` or `publicacao` write never takes this room.
+ */
+export const RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON = 131_072;
+
+/**
+ * The most a whole doc of this collection may weigh after a `ficha` or `publicacao` write, sized
+ * with `bytesDoDocumentoFirestore`: 1 MiB less {@link RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON}. A
+ * writer that would pass it refuses the write itself, with a reason it can show, instead of
+ * meeting the server's size error.
+ *
+ * ⚠️ Sized against the document limit only. The anchor trigger (`onProdutoAmazonLinkChanged`, a
+ * 2nd-gen function) gets each write's doc before AND after it, and the Cloud Functions quotas page
+ * lists 512 KB as the most a 2nd-gen Eventarc event carries. Not measured yet: the first writer
+ * of a `ficha` or a `publicacao` settles it before relying on these caps.
+ */
+export const MAX_BYTES_DOC_VINCULO_AMAZON = 1_048_576 - RESERVA_BYTES_RESULTADOS_VINCULO_AMAZON;
+
+/**
+ * One send of a listing: the send lock below and the send's claim row name it with the same five
+ * states. The moves between states belong to the publish run, not to this file.
+ */
+export const estadoEnvioAnuncioAmazonSchema = z.enum([
+  'reservado',
+  'enviando',
+  'incerto',
+  'aceito',
+  'concluido',
+]);
+export type EstadoEnvioAnuncioAmazon = z.infer<typeof estadoEnvioAnuncioAmazonSchema>;
+
+/** Named members of {@link estadoEnvioAnuncioAmazonSchema}: see `delfrance/prefer-schema-enum`. */
+export const ESTADO_ENVIO_ANUNCIO_AMAZON = {
+  reservado: 'reservado',
+  enviando: 'enviando',
+  incerto: 'incerto',
+  aceito: 'aceito',
+  concluido: 'concluido',
+} as const satisfies Record<string, EstadoEnvioAnuncioAmazon>;
+
+const problemasPublicacaoAmazonSchema = z
+  .array(amazonIssueWireSchema)
+  .max(MAX_PROBLEMAS_PUBLICACAO_AMAZON)
+  .default(() => []);
+
+/** The last preview: when it ran, which ficha version it read, Amazon's issues. */
+export const previaPublicacaoAmazonSchema = z
+  .object({
+    quandoMs: inteiroSeguro(),
+    versao: versaoFichaAmazonSchema,
+    problemas: problemasPublicacaoAmazonSchema,
+    // What the preview computed (price, package, photos): its shape comes with the preview task.
+    calculados: z.object({}).passthrough().nullable().default(null),
+  })
+  .passthrough();
+
+/**
+ * The send lock, as the screen sees it. `emMs` is when the lock was TAKEN; a state change never
+ * moves it, so the lock's age is read from it. `submissionId` is set only once Amazon answered
+ * (`aceito` or `concluido`), and may be `null` there too: an accepted answer can carry none.
+ */
+export const envioPublicacaoAmazonSchema = z
+  .object({
+    estado: estadoEnvioAnuncioAmazonSchema,
+    execucaoId: z.string().regex(ID_LOTE_FEED_AMAZON_REGEX),
+    versao: versaoFichaAmazonSchema,
+    emMs: inteiroSeguro(),
+    // No length bound of its own, as the stock outcome's: the map's cap holds it.
+    submissionId: z.string().min(1).nullable().default(null),
+  })
+  .passthrough()
+  .refine(
+    (e) =>
+      e.submissionId === null ||
+      e.estado === ESTADO_ENVIO_ANUNCIO_AMAZON.aceito ||
+      e.estado === ESTADO_ENVIO_ANUNCIO_AMAZON.concluido,
+    { path: ['submissionId'], message: 'só um envio com resposta guarda o submissionId' },
+  );
+
+/** A pause the ERP set. `endAt` is the exact text sent as `purchasable_offer.end_at`. */
+export const pausaPublicacaoAmazonSchema = z
+  .object({ porErp: z.boolean(), emMs: inteiroSeguro(), endAt: z.string().min(1).max(64) })
+  .passthrough();
+
+/**
+ * `publicacao`: what the publish tasks of `apps/amazon` wrote on a doc of this collection. Only
+ * that server code writes it, after validating it, so a reader reads it whole
+ * (`lerPublicacaoAmazon`). Unknown keys pass through. At most
+ * {@link MAX_BYTES_PUBLICACAO_AMAZON} as Firestore sizes it (`bytesArmazenadosAmazon`).
+ */
+export const publicacaoAmazonSchema = z
+  .object({
+    versaoEnviada: versaoFichaAmazonSchema.nullable().default(null),
+    previa: previaPublicacaoAmazonSchema.nullable().default(null),
+    envio: envioPublicacaoAmazonSchema.nullable().default(null),
+    problemas: problemasPublicacaoAmazonSchema,
+    verificadoEmMs: inteiroSeguro().nullable().default(null),
+    pausa: pausaPublicacaoAmazonSchema.nullable().default(null),
+  })
+  .passthrough()
+  .superRefine((p, ctx) => {
+    if (bytesArmazenadosAmazon(p) > MAX_BYTES_PUBLICACAO_AMAZON) {
+      ctx.addIssue({ code: 'custom', message: 'publicacao acima de 256 KiB' });
+    }
+  });
+export type PublicacaoAmazon = z.infer<typeof publicacaoAmazonSchema>;
+
+/**
+ * `produtos/{id}/prodAmazon/{docId}`: a link, a draft or a family doc (header). No refinement on
+ * the object itself: `parseMergePatch` calls `.partial()`, which throws on a refined object, and
+ * the stock and price outcome writes go through it.
+ */
 export const produtoAmazonLinkSchema = z
   .object({
     // Required account link — the `(contaAmazonOuterRef, sku)` lookup key of
     // the #363 notification processors (legacy required ctor param).
     contaAmazonOuterRef: outerRefSchema,
     name: z.string().min(1),
-    sku: z.string().min(1),
+    // null: a draft or a family doc, which no flow counts or sends to.
+    sku: z.string().min(1).nullable().default(null),
     asin: z.string().nullable().default(null),
     marketplaceIds: z.array(z.string()).default(['A2Q3Y263D00KWC']),
     productType: z.string().nullable().default(null),
@@ -254,6 +389,10 @@ export const produtoAmazonLinkSchema = z
     envioEstoqueAmazon: envioEstoqueAmazonSchema.nullable().default(null),
     // The last price outcome (Amazon step 13); null on every link it never reached.
     envioPrecoAmazon: envioPrecoAmazonSchema.nullable().default(null),
+    // Step 11: the listing draft (the browser writes it). Absent on every link step 9 creates.
+    ficha: fichaAmazonSchema.nullable().optional(),
+    // Step 11: what the publish tasks of apps/amazon wrote. Absent likewise.
+    publicacao: publicacaoAmazonSchema.nullable().optional(),
   })
   .passthrough();
 export type ProdutoAmazonLink = z.infer<typeof produtoAmazonLinkSchema>;

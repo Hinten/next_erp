@@ -2,7 +2,16 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { produtoAmazonLinkCollection } from '@delfrance/data/admin/collections';
-import { produtoAmazon } from '@delfrance/schemas';
+import {
+  type DocNovoAmazon,
+  FONTE_VALOR_FICHA_AMAZON,
+  PAPEL_FICHA_AMAZON,
+  docFamiliaAmazon,
+  docRascunhoAmazon,
+  fichaFamiliaAmazonSchema,
+  fichaSkuAmazonSchema,
+  produtoAmazon,
+} from '@delfrance/schemas';
 
 import type { TitularAmazon } from '../../lib/amazon/ancora/integracoesComProdutoAmazon';
 import type { DocData } from '../../lib/amazon/testing/fakeDb';
@@ -102,6 +111,23 @@ function link(over: DocData = {}): DocData {
     ...over,
   };
 }
+
+/** A sku ficha and a family ficha (master plan step 11). Invented values. */
+const FICHA_SKU = fichaSkuAmazonSchema.parse({
+  papel: PAPEL_FICHA_AMAZON.sku,
+  versao: 1,
+  productType: 'TIPO_TESTE',
+  valores: { item_name: { valor: '"Azul"', fonte: FONTE_VALOR_FICHA_AMAZON.editado } },
+});
+const FICHA_FAMILIA = fichaFamiliaAmazonSchema.parse({
+  papel: PAPEL_FICHA_AMAZON.familia,
+  versao: 1,
+  productType: 'TIPO_TESTE',
+});
+
+/** A draft and a family doc of conta {@link C1}, each built by its one builder: `sku: null`. */
+const RASCUNHO = docRascunhoAmazon({ contaId: C1, nome: NOME, ficha: FICHA_SKU });
+const FAMILIA = docFamiliaAmazon({ contaId: C1, nome: NOME, ficha: FICHA_FAMILIA });
 
 /** Write-back shapes: opaque to the trigger, which reads neither field. */
 const ENVIO_ESTOQUE = { via: 'patch', resultado: 'aceito', emMs: 1_700_000_000_000 };
@@ -295,6 +321,8 @@ describe('onProdutoAmazonLinkChanged — the zero-read fast path', () => {
     ],
     // A SKU changed but still non-empty: the conta counts on both sides.
     ['sku A → B', link({ sku: 'A' }), link({ sku: 'B' })],
+    // A published link gaining its step-11 maps: it counts on both sides.
+    ['a link gaining a ficha', link(), link({ ficha: FICHA_SKU })],
     // Non-counting docs, created and deleted.
     ['a create with sku ""', null, link({ sku: '' })],
     ['a delete with sku ""', link({ sku: '' }), null],
@@ -323,6 +351,32 @@ describe('onProdutoAmazonLinkChanged — the zero-read fast path', () => {
     await run(antes, depois);
 
     esperarCustoZero();
+  });
+
+  it.each<[string, DocNovoAmazon]>([
+    ['a draft', RASCUNHO],
+    ['a family doc', FAMILIA],
+  ])(
+    '★ %s (master plan step 11: sku null, a ficha) costs ZERO reads and ZERO writes, created, re-saved or deleted',
+    async (_caso, doc) => {
+      expect(doc.dados.sku).toBeNull();
+      expect(doc.dados.contaAmazonOuterRef).toBe(`documents/integracao/${C1}`);
+
+      await run(null, doc.dados, doc.id);
+      await run(doc.dados, { ...doc.dados, name: 'Outro nome' }, doc.id);
+      await run(doc.dados, null, doc.id);
+
+      esperarCustoZero();
+    },
+  );
+
+  it('NEAR-MISS: the same draft with its SKU filled (published) is not free — it reads the holder and adds', async () => {
+    await run(RASCUNHO.dados, { ...RASCUNHO.dados, sku: SKU }, RASCUNHO.id);
+
+    expect(ordem()).toEqual([
+      `lerTitularAmazon:${PRODUTO}`,
+      `adicionarContaAmazon:${PRODUTO}:${C1}`,
+    ]);
   });
 
   it('⛔ an unreadable document never throws: the redelivery cannot get stuck on it', async () => {

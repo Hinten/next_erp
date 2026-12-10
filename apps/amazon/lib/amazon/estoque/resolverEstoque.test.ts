@@ -165,10 +165,12 @@ describe('★ the masks: every read carries only its listed fields', () => {
     vinculo('P', 'l1');
     const ref = produtoAmazonLinkCollection.docRef(asDb(db), { produtoId: 'P' }, 'l1');
     expect(() => db.getAll(ref)).toThrow(/sem máscara/);
-    // …and the order import's own read (whole docs) is exactly what the opt-in refuses.
+    // …and the order import's own dono read (whole docs) is exactly what the opt-in refuses. Its
+    // link query passes: since step 11 it reads the keys alone.
     await expect(criarResolvedorDeVinculosAmazon(asDb(db), CONTA).resolver(SKU)).rejects.toThrow(
-      /sem select/,
+      /sem máscara/,
     );
+    expect(db.consultas.map((c) => c.selecao)).toEqual([[]]);
   });
 });
 
