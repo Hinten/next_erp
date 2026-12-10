@@ -936,6 +936,22 @@ describe('Enviar — the end', () => {
     });
   });
 
+  it('⚠️ NEAR-MISS: a new Enviar’s error end lists none of the problems an earlier run recorded', async () => {
+    const rig = ate0Fim({ filho: { sku: 'SKU-Z' } });
+    await enviarTudo(rig);
+    expect(rig.lido().problemas.map((p) => p.codigo)).toEqual([CODIGO_ANUNCIO_LI.skuDiferente]);
+    Object.assign(rig.p.estado.produtos.get(ID_FILHO_ANUNCIO_LI) ?? {}, { sku: 'SKU-A-1' });
+    for (let i = 0; i <= MAX_PAUSAS_ANUNCIO_LI; i++) {
+      rig.p.fila.push(naProxima('/v1/produto/500/', 'GET', () => respostaJson(503, {})));
+    }
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+    });
+    expect(rig.lido().problemas).toEqual([]);
+  });
+
   it('a dry run that would change something ⇒ `simulado`, its note on the card', async () => {
     const rig = ate0Fim({ valvula: MODO_LI.dryRun, familia: { raiz: { nome: 'Produto novo' } } });
     await enviarTudo(rig);
