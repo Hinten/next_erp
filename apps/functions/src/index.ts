@@ -6,6 +6,7 @@ export {
   processarOperacaoAcesso,
   recoverAccessOperations,
 } from './access/processAccessOperation';
+export { lerAcesso, comandarAcesso, criarUsuarioAcesso } from './access/accessApi';
 
 /**
  * Cloud Functions entrypoint (gen2). Firebase deploys each exported trigger.
