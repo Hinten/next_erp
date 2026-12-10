@@ -75,6 +75,22 @@ bounded so that the rest of this decision still stands:
 Cost accepted: the providers now remount when navigation crosses the `(auth)` ↔
 `(app)` boundary (login → `/inicio`), since each group mounts its own copy.
 
+## Amendment — 2026-12-10: the load-recovery route handler (#2368)
+
+The root `error.tsx` and `global-error.tsx` boundaries offer a way out of a broken
+load: `app/recuperar-carregamento/route.ts`. It has to be a route handler, not a page,
+because what failed may be the Next client bundle itself, and a page would need that
+bundle to render. `GET` returns a standalone confirmation page with no script; a
+same-origin `POST` (checked through `Sec-Fetch-Site`, otherwise `403`) returns
+`Clear-Site-Data: "cache", "storage"` and one CSP-hashed script that clears
+`sessionStorage` and returns to the sanitised path it came from. On the server it
+only checks that header and sanitises the return path; it imports neither Firebase
+nor auth and touches no data, so server compute stays near-zero. A successful `POST`
+signs the operator out, since `"storage"` clears the IndexedDB that holds the Firebase
+Auth session. It is the third standing exception, and like the legal pages it is not
+a precedent.
+
 ## Status
 
-Accepted. Amended 2026-12-03 (#2264): the public static `app/(legal)/` pages.
+Accepted. Amended 2026-12-03 (#2264): the public static `app/(legal)/` pages. Amended
+2026-12-10 (#2368): the load-recovery route handler.
