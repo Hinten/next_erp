@@ -13,12 +13,14 @@ import {
   COMPETENCIA_AAAA_MM,
   GRUPO_AJUSTE_RTC,
   MODO_GRUPOS_IMPOSTO,
+  TP_NF_DEBITO_BLOQUEADOS,
   cClassTribCompativelComTipo,
   cClassTribDoTipo,
   cClassTribVinculadoATipoDeNota,
   grupoDeAjusteDoTipo,
   grupoExigeCompetencia,
   modoGruposImposto,
+  tpNFDebitoBloqueadoPelaSefaz,
 } from './notaCreditoDebito';
 
 /**
@@ -200,5 +202,18 @@ describe('COMPETENCIA_AAAA_MM', () => {
     ]) {
       expect(COMPETENCIA_AAAA_MM.test(bad), bad).toBe(false);
     }
+  });
+});
+
+describe('TP_NF_DEBITO_BLOQUEADOS — B25.1-30 (1289, NT 2025.002 v1.60)', () => {
+  it('blocks exactly 03 and 08; every other tipo, and no tipo at all, passes', () => {
+    expect([...TP_NF_DEBITO_BLOQUEADOS].sort()).toEqual([
+      TP_NF_DEBITO.debitoNotaNaoProcessada,
+      TP_NF_DEBITO.desenquadramentoSimples,
+    ]);
+    for (const tp of ['01', '02', '04', '05', '06', '07'] as const) {
+      expect(tpNFDebitoBloqueadoPelaSefaz(tp), tp).toBe(false);
+    }
+    expect(tpNFDebitoBloqueadoPelaSefaz(null)).toBe(false);
   });
 });

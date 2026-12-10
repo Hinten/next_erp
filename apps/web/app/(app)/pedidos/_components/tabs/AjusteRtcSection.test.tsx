@@ -162,4 +162,14 @@ describe('AjusteRtcSection (#330)', () => {
     expect(screen.queryByLabelText('IBS do ajuste do item 1')).toBeNull();
     expect(screen.queryByText(/ajuste|Limpar valores/i)).toBeNull();
   });
+
+  it.each(['03', '08'])(
+    'débito %s is blocked by SEFAZ (1289), so no editor is offered for it',
+    (tp) => {
+      operacao = debito(tp);
+      render(<Host itens={[linha('a', 'Débito')]} />);
+      expect(screen.queryByLabelText('IBS do ajuste do item 1')).toBeNull();
+      expect(screen.queryByText(/ajuste|Limpar valores/i)).toBeNull();
+    },
+  );
 });
