@@ -104,4 +104,11 @@ describe('renderCell', () => {
     wrap(renderCell(us, datetimeUsDesc));
     expect(within(screen.getByTestId('cell')).getByText(/\//)).toBeTruthy();
   });
+
+  it('formats a raw legacy microsecond value in a millisecond column', () => {
+    const millis = Date.parse('2026-01-15T10:30:00.000Z');
+    const formatter = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+    wrap(renderCell(millis * 1000, { ...datetimeUsDesc, dateUnit: 'ms' }));
+    expect(cellText()).toBe(formatter.format(millis));
+  });
 });
