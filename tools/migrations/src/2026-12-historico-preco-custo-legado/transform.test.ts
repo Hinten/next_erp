@@ -5,6 +5,7 @@ import {
   alvoIdDe,
   decidir,
   type EntradaLegada,
+  ehListaFantasma,
   listaIdDe,
   planLinha,
   type PlanoLinha,
@@ -132,6 +133,63 @@ describe('planLinha — historicoDePrecos', () => {
   });
 });
 
+describe('planLinha — the doubled #803 ghost-key ref (lista-fantasma)', () => {
+  const comRef = (ref: unknown) =>
+    planLinha('historicoDePrecos', PRECO, linhaPreco({ listaDePrecoHistoricoOuterRef: ref }));
+
+  it('the exact doubled shape is skipped as lista-fantasma, never converted', () => {
+    expect(motivo(comRef('documents/listaDePrecos/documents/listaDePrecos/L1'))).toBe(
+      'lista-fantasma',
+    );
+    expect(ehListaFantasma('documents/listaDePrecos/documents/listaDePrecos/L1')).toBe(true);
+  });
+
+  it('wins over every value check: a ghost row is never reported as something else', () => {
+    const ref = 'documents/listaDePrecos/documents/listaDePrecos/L1';
+    for (const over of [{ valorFinal: 10 }, { valorFinal: '12' }, { timestamp: null }]) {
+      expect(
+        motivo(
+          planLinha(
+            'historicoDePrecos',
+            PRECO,
+            linhaPreco({ ...over, listaDePrecoHistoricoOuterRef: ref }),
+          ),
+        ),
+      ).toBe('lista-fantasma');
+    }
+  });
+
+  it('⚠️ NEAR-MISS: only the exact doubled shape is a ghost — the rest stay lista-invalida', () => {
+    for (const ref of [
+      'documents/listaDePrecos/documents/listaDePrecos/documents/listaDePrecos/L1', // tripled
+      'documents/listaDePrecos/documents/produtos/L1', // another collection in between
+      'documents/listaDePrecos/documents/listaDePrecos/', // empty id
+      'documents/listaDePrecos/documents/listaDePrecos/L1/x', // a deeper path
+      'listaDePrecos/documents/listaDePrecos/L1', // no leading documents/
+      'documents/listaDePrecos/listaDePrecos/L1', // the inner documents/ missing
+      'listaDePrecos/L1/listaDePrecos/L2/x',
+    ]) {
+      expect(ehListaFantasma(ref)).toBe(false);
+      expect(motivo(comRef(ref))).toBe('lista-invalida');
+    }
+  });
+
+  it('⚠️ NEAR-MISS: the single-prefix refs still convert, keyed by the lista id', () => {
+    for (const ref of ['documents/listaDePrecos/L1', 'listaDePrecos/L1']) {
+      expect(ehListaFantasma(ref)).toBe(false);
+      expect(converter(comRef(ref)).entrada.changes.precos).toEqual({
+        old: { L1: { valor: 10 } },
+        new: { L1: { valor: 12.5 } },
+      });
+    }
+  });
+
+  it('a non-string ref is no ghost', () => {
+    for (const ref of [undefined, null, 42, { path: 'x' }])
+      expect(ehListaFantasma(ref)).toBe(false);
+  });
+});
+
 describe('planLinha — historicoDeCusto', () => {
   it('a cost row keeps only the NEW value; old stays null (nothing inferred)', () => {
     const plano = converter(planLinha('historicoDeCusto', CUSTO, { valor: 7.9, timestamp: MS }));
@@ -233,6 +291,8 @@ describe('planLinha — shared guards', () => {
     expect(listaIdDe('listaDePrecos/L1')).toBe('L1');
     expect(listaIdDe('documents/listaDePrecos/')).toBeNull();
     expect(listaIdDe('documents/listaDePrecosX/L1')).toBeNull();
+    // The doubled ghost shape names no lista here — `ehListaFantasma` owns it.
+    expect(listaIdDe('documents/listaDePrecos/documents/listaDePrecos/L1')).toBeNull();
   });
 });
 

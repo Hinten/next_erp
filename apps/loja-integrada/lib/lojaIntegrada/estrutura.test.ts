@@ -840,11 +840,11 @@ const DONOS_DA_ESCRITA: readonly { readonly nome: RegExp; readonly donos: readon
   { nome: /\bLiEscritaClient\b/, donos: [MODULO_DO_CONTEXTO_DE_ESCRITA, ARQUIVO_DO_MOTOR] },
   // The package's request core sends a write without the write client: nobody here names it.
   { nome: /\bexecutarLi\b/, donos: [] },
-  // The product and photo writes: no owner until the write engine gains them, so nobody names
-  // them yet. The reads and the body builders beside them have none: they cannot write.
+  // The product and photo writes. The reads and the body builders beside them have no row: they
+  // cannot write.
   {
     nome: /\b(?:criarProdutoPaiLi|criarProdutoFilhoLi|alterarProdutoLi|criarImagemProdutoLi|apagarImagemProdutoLi)\b/,
-    donos: [],
+    donos: [ARQUIVO_DO_MOTOR],
   },
 ];
 
@@ -2010,6 +2010,11 @@ describe('lib/lojaIntegrada layout', () => {
     expect(motor).toContain('atualizarObjetoEnvioLi(');
     expect(motor).toContain('alterarSituacaoPedidoLi(');
     expect(motor).toContain('.lerAntesDeEscreverLi(');
+    expect(motor).toContain('criarProdutoPaiLi(');
+    expect(motor).toContain('criarProdutoFilhoLi(');
+    expect(motor).toContain('alterarProdutoLi(');
+    expect(motor).toContain('criarImagemProdutoLi(');
+    expect(motor).toContain('apagarImagemProdutoLi(');
     expect(lerDoApp(MODULO_DO_CONTEXTO_DE_ESCRITA)).toContain('criarClienteEscritaLi({');
   });
 
@@ -2455,8 +2460,8 @@ describe('the guards, on synthetic source', () => {
     ['a caller of the photo create', OUTRO, 'await criarImagemProdutoLi(c, foto);'],
     ['a caller of the photo delete', OUTRO, 'await apagarImagemProdutoLi(c, 5101);'],
     [
-      'even the ENGINE naming a product write, until it owns one',
-      ARQUIVO_DO_MOTOR,
+      'the module beside the engine naming a product write',
+      'lib/lojaIntegrada/core/corpoAnuncioLi.ts',
       "import { alterarProdutoLi } from '@delfrance/integrations-loja-integrada';",
     ],
   ])('chokepoint flags %s', (_caso, arquivo, fonte) => {
@@ -2471,6 +2476,11 @@ describe('the guards, on synthetic source', () => {
           "await alterarSituacaoPedidoLi(c, 1, 'pedido_enviado');\n" +
           'await atualizarEstoqueProdutoLi(c, 1001, 5);\n' +
           'await atualizarPrecoProdutoLi(c, 1001, corpo);\n' +
+          'await criarProdutoPaiLi(c, pai);\n' +
+          'await criarProdutoFilhoLi(c, filho);\n' +
+          'await alterarProdutoLi(c, 1001, produto);\n' +
+          'await criarImagemProdutoLi(c, foto);\n' +
+          'await apagarImagemProdutoLi(c, 5101);\n' +
           'await contexto.escrita.lerAntesDeEscreverLi(p);\n' +
           'type C = LiEscritaClient;',
       ),

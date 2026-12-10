@@ -2,7 +2,7 @@
  * The Loja Integrada WRITE ENGINE (master plan step 7, PR 7-b): the ONE module
  * of this app that sends a write. Every write flow (the status write-back
  * first, the stock writes of step 12, the price writes of step 13, the
- * catalogue writes later) goes through it, and `estrutura.test.ts` refuses a
+ * listing writes of step 11) goes through it, and `estrutura.test.ts` refuses a
  * package write operation or a write-client method named anywhere else.
  *
  * It decides NOTHING about a flow's data — whether a write is due, safe or
@@ -153,21 +153,51 @@
  * An order with more rows than a page holds comes back unverified
  * (`LiPaginacaoError`, contained), never as a read that outlives the task.
  *
+ * ## The listing kinds (master plan step 11)
+ *
+ * Create a product, edit one, add a photo, delete one. They have a table
+ * ({@link ESCRITA_ANUNCIO_LI}), readers and one function per kind of their own,
+ * at the end of this file: a create has no product to read, and its canary key
+ * is the ERP family. The run, the base registry, the pin, the deadline and the
+ * sending step ({@link enviarUmaVez}) are the ones above. What differs:
+ *
+ *  - **The hook.** The caller's reservation is stored right before the request
+ *    ({@link AntesDeEnviarLi}): after the restore line, never in a dry run. A
+ *    hook that throws means nothing was sent.
+ *  - **Never two `POST`s in a run.** A create sent twice is two products, so a
+ *    `POST` reopens the run only when no request went out. One that did keeps
+ *    it closed whatever the answer, a 400 and a 409 included, and
+ *    {@link classificarFalhaDeCriacaoLi} says what its throw means.
+ *  - **An edit never empties a field it compares.** A body that would change
+ *    what it must repeat, or leave empty what the store holds, is refused
+ *    (`core/corpoAnuncioLi.ts`). One exception: a variation's `categorias`,
+ *    always sent as `null`.
+ *  - **The canary key is not the target.** Nothing here ties `alvo`, or a new
+ *    variation's `paiId`, to `familia`: that is the caller's.
+ *  - **A photo's URL carries a token.** No line and no message holds it.
+ *
  * ⚠️ This module must never name the Admin SDK's multi-document read-and-write
  * call — not even in a comment (`estrutura.test.ts`) — and never builds a client:
  * the write context does.
  */
 import {
+  type BuscaPorSkuLi,
   CAMINHO_ESTOQUE_LI,
   CAMINHO_PRODUTOS_LI,
   type CodigoSituacaoEscritaLi,
+  type CriacaoLi,
   ESTOQUE_FIXO_ESCRITA_LI,
   type EcoEstoqueProdutoLi,
   type EcoPedidoEnvioLi,
   type EcoPrecoProdutoLi,
+  type EcoProdutoLi,
   type EcoSituacaoPedidoLi,
   type EntradaPrecoProdutoLi,
   type EstoqueProdutoDetalheLi,
+  type ExclusaoLi,
+  type IdLi,
+  type ImagemComIdLi,
+  type ImagemNovaLi,
   LiAuthError,
   LiConfigError,
   LiHttpError,
@@ -177,24 +207,53 @@ import {
   LiSchemaError,
   LiThrottleError,
   LiTimeoutError,
+  type LinhaPorSkuLi,
   type PedidoLi,
+  type ProdutoAlteradoLi,
   type ProdutoComPrecoDetalheLi,
+  type ProdutoCompletoDetalheLi,
+  type ProdutoFilhoNovoLi,
+  type ProdutoPaiNovoLi,
   type RespostaEscritaLi,
   type RespostaLeituraEscritaLi,
+  type RespostaProdutoCriadoLi,
   type SituacaoHistoricoLinhaLi,
+  alterarProdutoLi,
   alterarSituacaoPedidoLi,
+  apagarImagemProdutoLi,
   atualizarEstoqueProdutoLi,
   atualizarObjetoEnvioLi,
   atualizarPrecoProdutoLi,
   corpoPrecoProdutoLi,
+  criarImagemProdutoLi,
+  criarProdutoFilhoLi,
+  criarProdutoPaiLi,
+  lerImagensDaListaLi,
+  lerProdutosPorSkuLi,
   liEstoqueProdutoDetalheSchema,
   liPedidoSchema,
   liProdutoComPrecoDetalheSchema,
+  liProdutoCompletoDetalheSchema,
   listarHistoricoSituacaoLi,
+  montarProdutoFilhoNovoLi,
+  montarProdutoPaiNovoLi,
 } from '@delfrance/integrations-loja-integrada';
-import { precoRefletidoLi } from '@delfrance/schemas';
+import {
+  CAMPO_PRODUTO_LI,
+  type CampoProdutoLi,
+  camposDiferentesLi,
+  mesmoSkuLi,
+  precoRefletidoLi,
+} from '@delfrance/schemas';
 
 import type { ContextoEscritaLojaIntegrada } from './contextoEscrita';
+import {
+  escolherCamposLi,
+  recusasDoCorpoLi,
+  valoresDoCorpoLi,
+  valoresDoProdutoLi,
+  valorParaLinhaLi,
+} from './corpoAnuncioLi';
 import {
   LiContaParadaError,
   LiCredencialAusenteError,
@@ -203,6 +262,7 @@ import {
 } from './erros';
 import { deepEqual } from './igualdadeJsonLi';
 import {
+  type EscritaLogLi,
   type OpcoesRegistroLi,
   type PoliticaCampoLi,
   type ResultadoEcoLi,
@@ -212,7 +272,7 @@ import {
   registrarEscritaLi,
   registrarRestauracaoLi,
 } from './log';
-import { corpoDeRestauracaoLi } from './redacao';
+import { corpoDeRestauracaoLi, corpoDeRestauracaoProdutoLi } from './redacao';
 import {
   type AlvoLi,
   type AmbienteLi,
@@ -223,6 +283,7 @@ import {
   type ValvulaLi,
   chaveDoAlvo,
   decidirAlvo,
+  decidirFamiliaLi,
   lerValvula,
   registrarValvulaLi,
 } from './valvulas';
@@ -466,7 +527,9 @@ export interface MotorEscritaLi {
 
 /** The write a run sent (requirement 6). */
 interface EscritaDaExecucaoLi {
-  readonly destino: DestinoEscritaLi;
+  readonly tipo: TipoEscritaLi | TipoAnuncioLi;
+  /** `null`: a product create, which has no store product yet. */
+  readonly alvo: AlvoLi | null;
   /** A 2xx arrived. `false` while it is in flight, and after a failure that does not prove it never landed. */
   aplicada: boolean;
 }
@@ -583,9 +646,7 @@ function verificarPrazoDaEscrita(e: EstadoMotorLi): void {
 
 /** Whether `alvo` is the target of the write this run landed. */
 function ehAlvoDaEscrita(escrita: EscritaDaExecucaoLi, alvo: AlvoLi): boolean {
-  return (
-    escrita.destino.alvo.contaId === alvo.contaId && escrita.destino.alvo.recurso === alvo.recurso
-  );
+  return escrita.alvo?.contaId === alvo.contaId && escrita.alvo.recurso === alvo.recurso;
 }
 
 /**
@@ -779,8 +840,14 @@ export type BaseEscritaEstoqueLi = BaseLidaEstoqueLi | BaseAusenteLi;
 /** The produto-detail reader's deciding read (the price kinds). */
 export type BaseEscritaPrecoLi = BaseLidaPrecoLi | BaseAusenteLi;
 
+/** Who read a base, and whether it already decided a write attempt. */
+interface BaseDoMotorLi {
+  readonly motor: MotorEscritaLi;
+  gasta: boolean;
+}
+
 /** The bases this module read; each decides at most ONE write attempt. */
-const basesLidas = new WeakMap<BaseLidaLi, { readonly motor: MotorEscritaLi; gasta: boolean }>();
+const basesLidas = new WeakMap<object, BaseDoMotorLi>();
 
 /** The base of a read that found its target, in the arm of the reader that read it. */
 function baseDaLeitura(alvo: AlvoLi, lido: LeituraDoRecursoLi, restauracao: boolean): BaseLidaLi {
@@ -1199,6 +1266,74 @@ function enviar(
   throw new TypeError('escrita: o campo não é o do tipo de escrita');
 }
 
+/** Requirement 6: nothing follows a write that landed or may have landed. */
+function recusarSegundaEscrita(e: EstadoMotorLi): void {
+  if (e.escrita !== null) {
+    throw new TypeError(
+      'escrita: esta execução já enviou uma escrita que chegou ou pode ter chegado — nenhuma outra',
+    );
+  }
+}
+
+/**
+ * Sends ONE write, for every kind: the base spent, the run closed, the caller's
+ * hook (a listing write's), the deadline armed, the request. `post`: a create,
+ * which reopens the run only when no request went out.
+ */
+async function enviarUmaVez<R>(
+  e: EstadoMotorLi,
+  lidaPor: BaseDoMotorLi,
+  escrita: EscritaDaExecucaoLi,
+  o: { readonly post: boolean; readonly antesDeEnviar?: AntesDeEnviarLi },
+  mandar: () => Promise<R>,
+): Promise<R> {
+  if (lidaPor.gasta) {
+    throw new TypeError('escrita: esta leitura decisória já decidiu uma escrita — leia de novo');
+  }
+  verificarPrazoDaEscrita(e);
+
+  // Spent BEFORE sending: whatever happens to this attempt, the next write is
+  // decided by a fresh read.
+  lidaPor.gasta = true;
+  // The run is closed BEFORE the first `await`: a write started alongside this
+  // one is refused, and a write that may have landed keeps it closed.
+  e.escrita = escrita;
+  if (o.antesDeEnviar !== undefined) {
+    let guardada = false;
+    try {
+      await o.antesDeEnviar();
+      guardada = true;
+    } finally {
+      // The hook threw: nothing was sent, and its own error goes out as it is.
+      if (!guardada) e.escrita = null;
+    }
+  }
+  // The deadline again, inside the write client's credential re-read — after
+  // it, before the request — for THIS write only. Armed after the hook, or a
+  // read the hook makes would take it. `liberado`: the check passed; after it,
+  // only the package's own `LiConfigError` still means nothing was sent.
+  const pedido = { liberado: false };
+  e.contexto.verificacaoDaEscrita.armar(() => {
+    verificarPrazoDaEscrita(e);
+    pedido.liberado = true;
+  });
+  let resposta: R;
+  try {
+    resposta = await mandar();
+  } catch (err) {
+    // Reopened only when nothing can have landed; rethrown as-is either way.
+    const naoChegou = o.post
+      ? !pedido.liberado || err instanceof LiConfigError
+      : provaQueNaoChegou(err);
+    if (naoChegou) e.escrita = null;
+    throw err;
+  } finally {
+    e.contexto.verificacaoDaEscrita.desarmar();
+  }
+  escrita.aplicada = true;
+  return resposta;
+}
+
 /**
  * The write — or, where the valve or the canary keeps this target from
  * writing, its diff. In order, refusing as a `TypeError` (a programming error,
@@ -1240,11 +1375,7 @@ export async function escreverLi(
   base: BaseLidaLi,
 ): Promise<ResultadoEscritaLi> {
   const e = estadoDe(motor);
-  if (e.escrita !== null) {
-    throw new TypeError(
-      'escrita: esta execução já enviou uma escrita que chegou ou pode ter chegado — nenhuma outra',
-    );
-  }
+  recusarSegundaEscrita(e);
   if (FLUXO_DO_TIPO_ESCRITA_LI[destino.tipo] !== e.valvula.fluxo) {
     throw new TypeError(
       'escrita: este tipo de escrita é de outro fluxo que o da válvula da execução',
@@ -1307,36 +1438,15 @@ export async function escreverLi(
   }
 
   if (!base.restauracao) return { kind: 'sem-restauracao' };
-  if (lidaPor.gasta) {
-    throw new TypeError('escrita: esta leitura decisória já decidiu uma escrita — leia de novo');
-  }
-  verificarPrazoDaEscrita(e);
-
-  // Spent BEFORE sending: whatever happens to this attempt, the next write is
-  // decided by a fresh read.
-  lidaPor.gasta = true;
-  // The run is closed BEFORE the first `await`: a write started alongside this
-  // one is refused above, and a write that may have landed keeps it closed.
-  const enviada: EscritaDaExecucaoLi = { destino, aplicada: false };
-  e.escrita = enviada;
-  // The deadline again, inside the write client's credential re-read — after
-  // it, before the request — for THIS write only.
-  e.contexto.verificacaoDaEscrita.armar(() => {
-    verificarPrazoDaEscrita(e);
-  });
-  let resposta: RespostaEscritaLi<EcoEscritaLi>;
-  try {
-    resposta = await enviar(e, destino, payload, id);
-  } catch (err) {
-    // Reopened only when nothing can have landed; rethrown as-is either way.
-    if (provaQueNaoChegou(err)) e.escrita = null;
-    throw err;
-  } finally {
-    e.contexto.verificacaoDaEscrita.desarmar();
-  }
+  const resposta = await enviarUmaVez(
+    e,
+    lidaPor,
+    { tipo: destino.tipo, alvo: destino.alvo, aplicada: false },
+    { post: false },
+    () => enviar(e, destino, payload, id),
+  );
 
   // The write LANDED: from here on nothing may throw (requirement 6).
-  enviada.aplicada = true;
   registrarEscritaLi(
     {
       recurso: destino.alvo.recurso,
@@ -1516,7 +1626,7 @@ export async function lerDeVoltaLi(
 ): Promise<LeituraDeVoltaLi> {
   const e = estadoDe(motor);
   const escrita = escritaAplicadaPara(e, alvo);
-  if (escrita.destino.tipo !== tipo) {
+  if (escrita.tipo !== tipo) {
     throw new TypeError('escrita: o tipo não é o da escrita que chegou nesta execução');
   }
   const id = idDoAlvo(e, alvo);
@@ -1593,7 +1703,7 @@ export async function lerHistoricoSituacaoParaConferenciaLi(
 ): Promise<HistoricoParaConferenciaLi> {
   const e = estadoDe(motor);
   const escrita = escritaAplicadaPara(e, alvo);
-  if (LEITURA_PREVIA_LI[escrita.destino.tipo].leitura !== 'pedido') {
+  if (escrita.tipo !== 'objeto-envio' && escrita.tipo !== 'situacao-pedido') {
     throw new TypeError('escrita: o histórico de situação só segue uma escrita de pedido');
   }
   const numero = idDoAlvo(e, alvo);
@@ -1637,4 +1747,552 @@ export async function confirmarCredencialLi(motor: MotorEscritaLi, alvo: AlvoLi)
     caminho: caminhoDoPedido(numero),
     schema: liPedidoSchema,
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/*                        The listing kinds (master plan step 11)              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The listing kinds: create ONE product (a main one or a variation), edit, show or hide one, add
+ * ONE photo, delete one. All under the `anuncio` flow.
+ */
+export type TipoAnuncioLi = 'produto-criar' | 'produto-corpo' | 'imagem-criar' | 'imagem-apagar';
+
+/**
+ * Their readers: `busca-sku`, the store's products with a SKU, `GET /v1/produto/?sku=`; the other
+ * two read the same detail, `GET /v1/produto/{id}/`, and differ in their restore line (the whole
+ * product, or its photos alone).
+ */
+type LeituraAnuncioLi = 'busca-sku' | LeituraDoDetalheLi;
+export type LeituraDoDetalheLi = 'produto-completo' | 'produto-imagens';
+
+/** One row per listing kind. A `POST` is never sent twice in a run (module header). */
+export const ESCRITA_ANUNCIO_LI = {
+  'produto-criar': { metodo: 'POST', leitura: 'busca-sku', campo: 'produto' },
+  'produto-corpo': { metodo: 'PUT', leitura: 'produto-completo', campo: 'produto' },
+  'imagem-criar': { metodo: 'POST', leitura: 'produto-imagens', campo: 'imagem' },
+  'imagem-apagar': { metodo: 'DELETE', leitura: 'produto-imagens', campo: 'imagem' },
+} as const satisfies Record<
+  TipoAnuncioLi,
+  { metodo: 'POST' | 'PUT' | 'DELETE'; leitura: LeituraAnuncioLi; campo: 'produto' | 'imagem' }
+>;
+
+interface BaseAnuncioComumLi {
+  readonly kind: 'lida';
+  readonly status: number;
+  /** The credential this read used: the run's pin. */
+  readonly refCredencial: string;
+  /** The restore line was written. `false` ⇒ no write from this base. */
+  readonly restauracao: boolean;
+}
+
+/** The read a create is decided on: which products of the store hold the SKU. */
+export interface BaseCriacaoLi extends BaseAnuncioComumLi {
+  readonly leitura: 'busca-sku';
+  /** The SKU asked for. */
+  readonly sku: string;
+  readonly busca: BuscaPorSkuLi['busca'];
+  readonly linhas: readonly LinhaPorSkuLi[];
+}
+
+/** The read every other listing write is decided on: the product's full detail. */
+export interface BaseProdutoAnuncioLi<
+  L extends LeituraDoDetalheLi = LeituraDoDetalheLi,
+> extends BaseAnuncioComumLi {
+  readonly leitura: L;
+  readonly alvo: AlvoLi;
+  readonly detalhe: ProdutoCompletoDetalheLi;
+}
+
+/**
+ * The deciding read of a create: two pacer intervals, the SKU search through the write client, the
+ * pin, the restore line (the search's own answer: there is no product to restore). A 404 on this
+ * LIST is thrown, never read as "no such product".
+ */
+export async function lerBaseCriacaoLi(motor: MotorEscritaLi, sku: string): Promise<BaseCriacaoLi> {
+  const e = estadoDe(motor);
+  await esperarIntervalos(e, 2);
+  // The search's answer carries no status: kept as its one request passes.
+  let status = 0;
+  const lida = await lerProdutosPorSkuLi(
+    {
+      get: async (p) => {
+        const resposta = await e.contexto.escrita.lerAntesDeEscreverLi(p);
+        status = resposta.status;
+        return resposta;
+      },
+    },
+    sku,
+  );
+  const { busca, linhas, refCredencial } = lida;
+  e.contexto.credencial.fixar(refCredencial);
+  const corpo = { sku, busca, linhas: linhas.map((l) => ({ id: l.id, sku: l.sku })) };
+  const restauracao = registrarRestauracaoLi(
+    { recurso: null, caminho: CAMINHO_PRODUTOS_LI, status, corpo },
+    e.registro,
+  ).escrita;
+  const base: BaseCriacaoLi = {
+    kind: 'lida',
+    leitura: 'busca-sku',
+    sku,
+    busca,
+    linhas,
+    status,
+    refCredencial,
+    restauracao,
+  };
+  basesLidas.set(base, { motor, gasta: false });
+  return base;
+}
+
+function lerDetalheCompletoLi(
+  e: EstadoMotorLi,
+  alvo: AlvoLi,
+  operacao: 'lerAnuncioParaEscrita' | 'lerAnuncioDeVolta',
+): Promise<RespostaLeituraEscritaLi<ProdutoCompletoDetalheLi>> {
+  return e.contexto.escrita.lerAntesDeEscreverLi({
+    operacao,
+    caminho: caminhoDoProdutoDetalhe(idDoAlvo(e, alvo)),
+    schema: liProdutoCompletoDetalheSchema,
+  });
+}
+
+/**
+ * The deciding read of an edit or of a photo write: two pacer intervals, the product detail, the
+ * pin, the restore line `leitura` names. A 404 is `ausente`. A read that writes nothing may use
+ * `produto-imagens`: its line is small.
+ */
+export async function lerBaseAnuncioLi<L extends LeituraDoDetalheLi>(
+  motor: MotorEscritaLi,
+  alvo: AlvoLi,
+  leitura: L,
+): Promise<BaseProdutoAnuncioLi<L> | BaseAusenteLi> {
+  const e = estadoDe(motor);
+  const caminho = caminhoDoProdutoDetalhe(idDoAlvo(e, alvo));
+  await esperarIntervalos(e, 2);
+  let resposta: RespostaLeituraEscritaLi<ProdutoCompletoDetalheLi>;
+  try {
+    resposta = await lerDetalheCompletoLi(e, alvo, 'lerAnuncioParaEscrita');
+  } catch (err) {
+    if (err instanceof LiNotFoundError) return { kind: 'ausente', alvo };
+    throw err;
+  }
+  const { status, refCredencial, texto } = resposta;
+  e.contexto.credencial.fixar(refCredencial);
+  const corpo = corpoDeRestauracaoProdutoLi(
+    { caminho, status, texto },
+    leitura === 'produto-completo' ? 'completo' : 'imagens',
+  );
+  const restauracao =
+    corpo !== null &&
+    registrarRestauracaoLi({ recurso: alvo.recurso, caminho, status, corpo }, e.registro).escrita;
+  const base: BaseProdutoAnuncioLi<L> = {
+    kind: 'lida',
+    leitura,
+    alvo,
+    detalhe: resposta.dados,
+    status,
+    refCredencial,
+    restauracao,
+  };
+  basesLidas.set(base, { motor, gasta: false });
+  return base;
+}
+
+/**
+ * Stores the caller's reservation (the intent of a create, the fingerprint of an edit): awaited
+ * after the restore line and right before the request, only when the write is really going out. Its
+ * throw reaches the caller untouched, and then nothing was sent.
+ */
+export type AntesDeEnviarLi = () => Promise<void>;
+
+/** What one listing write did. Only `enviado` carries an answer. */
+export type ResultadoAnuncioLi<R> =
+  | { readonly kind: 'nao-enviado'; readonly motivo: MotivoDryRunLi }
+  | { readonly kind: 'sem-restauracao' }
+  | { readonly kind: 'enviado'; readonly resposta: R };
+
+/** A listing write, checked against its base: what its lines show and how it is sent. */
+interface PreparoAnuncioLi<R> {
+  readonly antes: unknown;
+  readonly depois: unknown;
+  readonly mudou: boolean;
+  /** `null`: only a dry run may hold it. */
+  readonly mandar: (() => Promise<R>) | null;
+  /** The `escrita` line's outcome fields for this answer. */
+  readonly desfecho: (
+    resposta: R,
+  ) => Pick<EscritaLogLi, 'resultado' | 'leituraEco'> & { readonly idCriado?: number };
+}
+
+/**
+ * Every listing write, in this order. A `TypeError` is a programming error: nothing sent, nothing
+ * logged, the run as it was and the base unspent, in a dry run too.
+ *
+ *  1. a write this run already sent; a motor of another flow; a base of another motor, reader or
+ *     product;
+ *  2. `preparar`: the kind's own fences, then its body (a bad input is the package's `LiConfigError`);
+ *  3. the canary, by FAMILY: not `on` ⇒ one `diff` line, `nao-enviado`;
+ *  4. no restore line ⇒ `sem-restauracao`;
+ *  5. {@link enviarUmaVez}, then one `escrita` line.
+ */
+async function escreverAnuncioLi<R extends { status: number; aplicada: string }>(
+  motor: MotorEscritaLi,
+  o: {
+    readonly tipo: TipoAnuncioLi;
+    readonly familia: string;
+    readonly alvo: AlvoLi | null;
+    readonly base: BaseCriacaoLi | BaseProdutoAnuncioLi;
+    readonly antesDeEnviar: AntesDeEnviarLi | undefined;
+    readonly preparar: (e: EstadoMotorLi) => PreparoAnuncioLi<R>;
+  },
+): Promise<ResultadoAnuncioLi<R>> {
+  const e = estadoDe(motor);
+  const { tipo, alvo, base } = o;
+  const { metodo, leitura, campo } = ESCRITA_ANUNCIO_LI[tipo];
+  recusarSegundaEscrita(e);
+  if (e.valvula.fluxo !== FLUXO_LI.anuncio) {
+    throw new TypeError('escrita: uma escrita de anúncio só sai com a válvula de anúncio');
+  }
+  const lidaPor = basesLidas.get(base);
+  if (lidaPor === undefined || lidaPor.motor !== motor) {
+    throw new TypeError('escrita: a base não é uma leitura decisória deste motor');
+  }
+  if (base.leitura !== leitura) {
+    throw new TypeError('escrita: a base não foi lida pela leitura prévia deste tipo de escrita');
+  }
+  if (alvo !== null) {
+    idDoAlvo(e, alvo);
+    if (base.leitura === 'busca-sku' || base.alvo.recurso !== alvo.recurso) {
+      throw new TypeError('escrita: a base é de outro alvo');
+    }
+  }
+  const { antes, depois, mudou, mandar, desfecho } = o.preparar(e);
+
+  const recurso = alvo?.recurso ?? null;
+  const decisao = decidirFamiliaLi(e.valvula, { contaId: e.integracaoId, familia: o.familia });
+  if (decisao.modo === MODO_LI.off) {
+    throw new TypeError('escrita: um motor nunca roda com a válvula desligada');
+  }
+  if (decisao.modo === MODO_LI.dryRun) {
+    registrarDiffLi(
+      {
+        recurso,
+        tipo,
+        campo,
+        politica: 'valor',
+        antes: valorParaLinhaLi(antes),
+        depois: valorParaLinhaLi(depois),
+        mudou,
+        motivo: decisao.motivo,
+      },
+      e.registro,
+    );
+    return { kind: 'nao-enviado', motivo: decisao.motivo };
+  }
+  if (mandar === null) {
+    throw new TypeError('escrita: a variação ainda não tem o produto principal na loja');
+  }
+  if (!base.restauracao) return { kind: 'sem-restauracao' };
+
+  const resposta = await enviarUmaVez(
+    e,
+    lidaPor,
+    { tipo, alvo, aplicada: false },
+    { post: metodo === 'POST', antesDeEnviar: o.antesDeEnviar },
+    mandar,
+  );
+  const { status, aplicada } = resposta;
+  registrarEscritaLi({ recurso, tipo, campo, status, aplicada, ...desfecho(resposta) }, e.registro);
+  return { kind: 'enviado', resposta };
+}
+
+/** A create's outcome: an answer with no usable id is `incerta`, never "created". */
+function desfechoDaCriacao(r: CriacaoLi<{ readonly id: number }>) {
+  if (r.criacao === 'incerta') return { resultado: 'incerta', leituraEco: r.leitura } as const;
+  const resultado = r.aplicada === 'sim' ? 'aplicada' : 'pendente';
+  return { resultado, leituraEco: 'ok', idCriado: r.dados.id } as const;
+}
+
+/** The product to create. */
+export type ProdutoNovoLi =
+  | { readonly papel: 'pai'; readonly produto: ProdutoPaiNovoLi }
+  /** `paiId: null`: a dry run whose main product does not exist yet. Never sent. */
+  | {
+      readonly papel: 'filho';
+      readonly produto: Omit<ProdutoFilhoNovoLi, 'paiId'> & { readonly paiId: IdLi | null };
+    };
+
+/** A create's body, as its line shows it, and its call. */
+function corpoEEnvioDoNovo(
+  e: EstadoMotorLi,
+  novo: ProdutoNovoLi,
+): Pick<PreparoAnuncioLi<CriacaoLi<RespostaProdutoCriadoLi>>, 'depois' | 'mandar'> {
+  const cliente = e.contexto.escrita;
+  if (novo.papel === 'pai') {
+    const { produto } = novo;
+    return {
+      depois: montarProdutoPaiNovoLi(produto),
+      mandar: () => criarProdutoPaiLi(cliente, produto),
+    };
+  }
+  const { paiId, ...resto } = novo.produto;
+  if (paiId === null) {
+    // Built over an invented id, so everything else is still checked, and shown without it.
+    const corpo = montarProdutoFilhoNovoLi({ ...resto, paiId: 1 });
+    return { depois: { ...corpo, pai: '<produto principal>' }, mandar: null };
+  }
+  const produto = { ...resto, paiId };
+  return {
+    depois: montarProdutoFilhoNovoLi(produto),
+    mandar: () => criarProdutoFilhoLi(cliente, produto),
+  };
+}
+
+/**
+ * `POST /v1/produto`: create ONE product, hidden. Refused unless the search was made for this very
+ * SKU, came back whole, and lists no product with it (one in the trash counts). What a throw means
+ * is {@link classificarFalhaDeCriacaoLi}'s.
+ */
+export function escreverProdutoNovoLi(
+  motor: MotorEscritaLi,
+  o: { readonly familia: string; readonly novo: ProdutoNovoLi },
+  base: BaseCriacaoLi,
+  antesDeEnviar: AntesDeEnviarLi,
+): Promise<ResultadoAnuncioLi<CriacaoLi<RespostaProdutoCriadoLi>>> {
+  return escreverAnuncioLi(motor, {
+    tipo: 'produto-criar',
+    familia: o.familia,
+    alvo: null,
+    base,
+    antesDeEnviar,
+    preparar: (e) => {
+      const { sku } = o.novo.produto;
+      if (base.sku !== sku) throw new TypeError('escrita: a busca foi feita por outro SKU');
+      if (base.busca !== 'completa') {
+        throw new TypeError('escrita: a busca pelo SKU não veio inteira');
+      }
+      if (base.linhas.some((linha) => mesmoSkuLi(linha.sku, sku))) {
+        throw new TypeError('escrita: a loja já tem um produto com este SKU');
+      }
+      return {
+        ...corpoEEnvioDoNovo(e, o.novo),
+        antes: null,
+        mudou: true,
+        desfecho: desfechoDaCriacao,
+      };
+    },
+  });
+}
+
+/**
+ * `PUT /v1/produto/{id}`: edit, show or hide ONE product with a full echo. Refused when
+ * {@link recusasDoCorpoLi} finds anything. `mudaAtivo`: only a show, a pause and a resume pass
+ * `true`.
+ */
+export function escreverCorpoProdutoLi(
+  motor: MotorEscritaLi,
+  o: {
+    readonly familia: string;
+    readonly alvo: AlvoLi;
+    readonly produto: ProdutoAlteradoLi;
+    readonly mudaAtivo: boolean;
+  },
+  base: BaseProdutoAnuncioLi<'produto-completo'>,
+  antesDeEnviar: AntesDeEnviarLi,
+): Promise<ResultadoAnuncioLi<RespostaEscritaLi<EcoProdutoLi>>> {
+  const { alvo, produto } = o;
+  return escreverAnuncioLi(motor, {
+    tipo: 'produto-corpo',
+    familia: o.familia,
+    alvo,
+    base,
+    antesDeEnviar,
+    preparar: (e) => {
+      const recusas = recusasDoCorpoLi(base.detalhe, alvo.recurso, produto, o);
+      if (recusas.length > 0) {
+        const quais = recusas.map((r) => `${r.campo} ${r.motivo}`).join(', ');
+        throw new TypeError(`escrita: este corpo não serve para o produto lido (${quais})`);
+      }
+      const corpo = valoresDoCorpoLi(produto);
+      const naLoja = valoresDoProdutoLi(base.detalhe);
+      const campos = camposDiferentesLi(corpo, naLoja);
+      return {
+        antes: escolherCamposLi(naLoja, campos),
+        depois: escolherCamposLi(corpo, campos),
+        mudou: campos.length > 0,
+        mandar: () => alterarProdutoLi(e.contexto.escrita, alvo.recurso, produto),
+        desfecho: (r) => ({
+          resultado: r.aplicada === 'sim' ? 'aplicada' : 'pendente',
+          leituraEco: r.leituraEco,
+        }),
+      };
+    },
+  });
+}
+
+/** The photos of a base that names the target, or a `TypeError`: a photo write never acts blind. */
+function fotosDaBase(base: BaseProdutoAnuncioLi, alvo: AlvoLi): readonly ImagemComIdLi[] {
+  const lista = lerImagensDaListaLi(base.detalhe.imagens);
+  if (base.detalhe.id !== alvo.recurso || lista.leitura !== 'ok') {
+    throw new TypeError('escrita: a leitura não mostra as fotos deste produto');
+  }
+  return lista.itens;
+}
+
+/** `POST /v1/produto_imagem`: add ONE photo. Its URL carries a token and never reaches a line. */
+export function escreverImagemNovaLi(
+  motor: MotorEscritaLi,
+  o: {
+    readonly familia: string;
+    readonly alvo: AlvoLi;
+    /** The ERP's file, for the lines. */
+    readonly arquivoId: string;
+    readonly imagem: Omit<ImagemNovaLi, 'produtoId'>;
+  },
+  base: BaseProdutoAnuncioLi<'produto-imagens'>,
+  antesDeEnviar: AntesDeEnviarLi,
+): Promise<ResultadoAnuncioLi<CriacaoLi<ImagemComIdLi>>> {
+  const { alvo, arquivoId, imagem } = o;
+  return escreverAnuncioLi(motor, {
+    tipo: 'imagem-criar',
+    familia: o.familia,
+    alvo,
+    base,
+    antesDeEnviar,
+    preparar: (e) => {
+      fotosDaBase(base, alvo);
+      const { mime, principal, posicao } = imagem;
+      return {
+        antes: null,
+        depois: { arquivoId, mime, principal, posicao },
+        mudou: true,
+        mandar: () =>
+          criarImagemProdutoLi(e.contexto.escrita, { ...imagem, produtoId: alvo.recurso }),
+        desfecho: desfechoDaCriacao,
+      };
+    },
+  });
+}
+
+/**
+ * `DELETE /v1/produto_imagem/{id}`: delete ONE photo, only one the deciding read lists. The hook is
+ * optional here: a delete sent twice deletes once.
+ */
+export function escreverImagemApagadaLi(
+  motor: MotorEscritaLi,
+  o: { readonly familia: string; readonly alvo: AlvoLi; readonly imagemId: number },
+  base: BaseProdutoAnuncioLi<'produto-imagens'>,
+  antesDeEnviar?: AntesDeEnviarLi,
+): Promise<ResultadoAnuncioLi<ExclusaoLi>> {
+  const { alvo, imagemId } = o;
+  return escreverAnuncioLi(motor, {
+    tipo: 'imagem-apagar',
+    familia: o.familia,
+    alvo,
+    base,
+    antesDeEnviar,
+    preparar: (e) => {
+      if (!fotosDaBase(base, alvo).some((foto) => foto.id === imagemId)) {
+        throw new TypeError('escrita: a foto não está na leitura decisória do produto');
+      }
+      return {
+        antes: { imagemId },
+        depois: null,
+        mudou: true,
+        mandar: () => apagarImagemProdutoLi(e.contexto.escrita, imagemId),
+        desfecho: (r) => ({
+          resultado: r.exclusao === 'aceita' ? 'aplicada' : 'incerta',
+          leituraEco: null,
+        }),
+      };
+    },
+  });
+}
+
+/** The read-back of a product edit: the detail as read, or a contained failure. */
+export type CorpoDeVoltaLi =
+  | {
+      readonly verificado: true;
+      readonly detalhe: ProdutoCompletoDetalheLi;
+      readonly status: number;
+    }
+  | ({ readonly verificado: false } & FalhaContidaLi);
+
+/**
+ * The read-back of the `produto-corpo` this run landed on `alvo` (anything else is a `TypeError`):
+ * two pacer intervals, then the product detail, contained like {@link lerDeVoltaLi}. The other
+ * listing kinds have none: a new product or photo may take a while to show, so the next deciding
+ * read is their check.
+ */
+export async function lerCorpoDeVoltaLi(
+  motor: MotorEscritaLi,
+  alvo: AlvoLi,
+): Promise<CorpoDeVoltaLi> {
+  const e = estadoDe(motor);
+  if (escritaAplicadaPara(e, alvo).tipo !== 'produto-corpo') {
+    throw new TypeError('escrita: o tipo não é o da escrita que chegou nesta execução');
+  }
+  await esperarIntervalos(e, 2);
+  try {
+    const { dados, status } = await lerDetalheCompletoLi(e, alvo, 'lerAnuncioDeVolta');
+    return { verificado: true, detalhe: dados, status };
+  } catch (err) {
+    const falha = falhaContida(err);
+    if (falha === null) throw err;
+    return { verificado: false, ...falha };
+  }
+}
+
+/**
+ * An edit's body against a verified read-back, field by field. A field the read-back does not say is
+ * in `desconhecidos`, never in `diferentes`. One WARNING `deriva` line when a field other than the
+ * description differs, or the description came back empty: a store may keep its own version of an
+ * HTML text, never none.
+ */
+export function conferirCorpoLi(
+  motor: MotorEscritaLi,
+  alvo: AlvoLi,
+  produto: ProdutoAlteradoLi,
+  detalhe: ProdutoCompletoDetalheLi,
+): { readonly diferentes: CampoProdutoLi[]; readonly desconhecidos: CampoProdutoLi[] } {
+  const e = estadoDe(motor);
+  const corpo = valoresDoCorpoLi(produto);
+  const lido = valoresDoProdutoLi(detalhe);
+  const campos = camposDiferentesLi(corpo, lido);
+  const diferentes = campos.filter((campo) => lido[campo] !== undefined);
+  if (diferentes.some((campo) => campo !== CAMPO_PRODUTO_LI.descricao || lido[campo] === null)) {
+    registrarDerivaLi(
+      {
+        recurso: alvo.recurso,
+        tipo: 'produto-corpo',
+        campo: ESCRITA_ANUNCIO_LI['produto-corpo'].campo,
+        politica: 'valor',
+        escrito: valorParaLinhaLi(escolherCamposLi(corpo, diferentes)),
+        lido: valorParaLinhaLi(escolherCamposLi(lido, diferentes)),
+      },
+      e.registro,
+    );
+  }
+  return { diferentes, desconhecidos: campos.filter((campo) => lido[campo] === undefined) };
+}
+
+/**
+ * What a throw from a `POST` (a product or a photo) means: `nao-enviada`, no request went out;
+ * `credencial`, refused with 401/403; `recusada`, the store said no; `incerta`, it MAY exist.
+ */
+export type FalhaDeCriacaoLi = 'nao-enviada' | 'credencial' | 'recusada' | 'incerta';
+
+/** The answers that say "not created". A 409 or a 3xx does not. */
+const STATUS_DE_RECUSA_LI: readonly number[] = [400, 404, 405, 413, 415, 422];
+
+/** Ask it right after the throw, on the same motor, before any other call. */
+export function classificarFalhaDeCriacaoLi(motor: MotorEscritaLi, err: unknown): FalhaDeCriacaoLi {
+  const { escrita } = estadoDe(motor);
+  if (escrita === null) return 'nao-enviada';
+  // A `POST` that landed, or the error of another call: neither says the create was refused.
+  if (escrita.aplicada || !(err instanceof LiHttpError) || err.metodo !== 'POST') return 'incerta';
+  if (err instanceof LiAuthError) return 'credencial';
+  return STATUS_DE_RECUSA_LI.includes(err.status) ? 'recusada' : 'incerta';
 }

@@ -487,15 +487,15 @@ export const MAX_LINHA_RESTAURACAO_BYTES = 200 * 1024;
 
 /** One restore snapshot: the read a write is decided on, as `redacao.ts` lets it out. */
 export interface RestauracaoLi {
-  /** The target resource: an order `numero`, or a produto id. */
-  readonly recurso: number;
+  /** The target resource: an order `numero`, or a produto id. `null`: no store product yet. */
+  readonly recurso: number | null;
   /**
    * The REQUEST path of the deciding read; it is redacted before it reaches the
    * line, and the line's `politica` is the path's (`classificarCaminho`).
    */
   readonly caminho: string;
   readonly status: number;
-  /** `corpoDeRestauracaoLi`'s walk of the response. */
+  /** What `redacao.ts` lets out of the response; for a product create, its SKU search. */
   readonly corpo: ValorJsonLi;
 }
 
@@ -545,7 +545,8 @@ export type PoliticaCampoLi = 'valor' | 'so-mudou';
 
 /** One field a run that may not write would have written (`evento: 'diff'`). */
 export interface DiffLi {
-  readonly recurso: number;
+  /** `null`: no store product yet. */
+  readonly recurso: number | null;
   /** The write kind (`core/escrita.ts`). */
   readonly tipo: string;
   readonly campo: string;
@@ -593,7 +594,8 @@ export function registrarDiffLi(d: DiffLi, o: OpcoesRegistroLi): void {
  * LI's own move seen after a tracking-code write (`efeito-observado`) or not
  * yet (`efeito-pendente`); a code stored without that move (`objeto-sem-efeito`);
  * a stored code deliberately not sent (`objeto-nao-enviado`); a write refused
- * while the token still reads, to be retried (`recusada-retentativa`).
+ * while the token still reads, to be retried (`recusada-retentativa`). `incerta`
+ * is a create or a photo delete whose 2xx does not say it was done.
  */
 export type ResultadoEscritaLogLi =
   | 'aplicada'
@@ -602,7 +604,8 @@ export type ResultadoEscritaLogLi =
   | 'efeito-pendente'
   | 'objeto-sem-efeito'
   | 'objeto-nao-enviado'
-  | 'recusada-retentativa';
+  | 'recusada-retentativa'
+  | 'incerta';
 
 export const SEVERIDADE_DA_ESCRITA_LI = {
   aplicada: 'INFO',
@@ -612,11 +615,13 @@ export const SEVERIDADE_DA_ESCRITA_LI = {
   'objeto-sem-efeito': 'WARNING',
   'objeto-nao-enviado': 'INFO',
   'recusada-retentativa': 'WARNING',
+  incerta: 'WARNING',
 } as const satisfies Record<ResultadoEscritaLogLi, SeveridadeLi>;
 
 /** One `escrita` line: ids, the outcome, the status — never an echo body. */
 export interface EscritaLogLi {
-  readonly recurso: number;
+  /** `null`: a product create, which had no store product to name. */
+  readonly recurso: number | null;
   readonly tipo: string;
   readonly campo: string;
   readonly resultado: ResultadoEscritaLogLi;
@@ -625,6 +630,8 @@ export interface EscritaLogLi {
   readonly aplicada: string | null;
   /** How the echo read (`ok`, `vazio`, `nao-json`, `formato`, `falhou`), when there was one. */
   readonly leituraEco: string | null;
+  /** The id a create answered. No campo unless given. */
+  readonly idCriado?: number;
 }
 
 export function registrarEscritaLi(e: EscritaLogLi, o: OpcoesRegistroLi): void {
@@ -639,6 +646,7 @@ export function registrarEscritaLi(e: EscritaLogLi, o: OpcoesRegistroLi): void {
       status: e.status,
       aplicada: e.aplicada,
       leituraEco: e.leituraEco,
+      ...(e.idCriado === undefined ? {} : { idCriado: e.idCriado }),
     },
     o,
   );

@@ -8,19 +8,22 @@ test.use({ storageState: { cookies: [], origins: [] } });
 
 test.describe('Auth guard', () => {
   test('redirects unauthenticated user from /inicio to /login', async ({ page }) => {
-    // The (app) layout uses useRequireAuth(): when onAuthStateChanged
-    // resolves to null (no signed-in user) it calls router.replace('/login').
     // Wait for the URL to change rather than asserting the response code,
     // since the initial GET is a 200 from Next that then runs client logic.
     await page.goto('/inicio');
-    await page.waitForURL('**/login', { timeout: 5000 });
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/login' && url.searchParams.get('next') === '/inicio',
+    );
     await expect(page.getByRole('heading', { name: 'Delfrance' })).toBeVisible();
     await expect(page.getByLabel('E-mail')).toBeVisible();
   });
 
-  test('redirects unauthenticated user from /clientes to /login', async ({ page }) => {
-    await page.goto('/clientes');
-    await page.waitForURL('**/login', { timeout: 5000 });
+  test('preserves the protected URL, including its query and fragment', async ({ page }) => {
+    const destination = '/clientes?q=Ana%20Maria&tipo=pf#lista';
+    await page.goto(destination);
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/login' && url.searchParams.get('next') === destination,
+    );
     await expect(page.getByLabel('Senha')).toBeVisible();
   });
 });

@@ -95,6 +95,12 @@ export type MotivoPulo =
   | 'sem-dados'
   /** `listaDePrecoHistoricoOuterRef` names no lista (`[documents/]listaDePrecos/<id>`). */
   | 'lista-invalida'
+  /**
+   * The ref is the doubled `documents/listaDePrecos/documents/listaDePrecos/<id>`:
+   * the row records a change to a #803 GHOST `precos` key, a price nothing read.
+   * See {@link ehListaFantasma}. Kept, never converted (owner decision 2026-12-10).
+   */
+  | 'lista-fantasma'
   /** A value is present but not a finite number (a string, NaN, a map…). */
   | 'valor-invalido'
   /** No value at all: both price sides null, or a cost row without `valor`. */
@@ -151,6 +157,35 @@ export function listaIdDe(raw: unknown): string | null {
   return m?.[1] ?? null;
 }
 
+/**
+ * Whether the ref is EXACTLY `documents/listaDePrecos/documents/listaDePrecos/<id>`.
+ *
+ * Where it comes from (`.old`): `Produto.save()` writes one history row per
+ * changed `precos` KEY, with the ref `ListaDePrecos.documents
+ * .getReferenceFromId(<key>).docId!.path!` serialised by `pathWithDocuments`
+ * (`models.dart:2078-2125`, `database_all/lib/src/types.dart:146-179`). A bare-id
+ * key gives the normal `documents/listaDePrecos/<id>`; a key that is itself the
+ * path `documents/listaDePrecos/<id>` gives this doubled shape. The one writer of
+ * path keys is the Mercado Livre `items_prices` handler
+ * (`mercado_livre/lib/src/tasks.dart:2179-2186`, `precos[tabelanormal_path]`) —
+ * the #803 ghost key (`2026-08-ml-precos-ghost-keys`), which every legacy reader
+ * skipped (`getPrecoPath` reads `precos[path.split('/').last]`).
+ *
+ * So the last segment does name the lista, but the VALUE is the price ML
+ * reported, written only when it differed from the ERP's own price for that lista,
+ * onto a key nothing read: it never was that lista's price, and `valorOriginal` is
+ * the previous ghost value. Converting it would put ML-reported "changes" into the
+ * lista's history beside the real ones, so it is skipped and kept (owner decision
+ * 2026-12-10). ⚠️ Exact shape only: a tripled prefix, another collection in
+ * between or an empty id matches no known writer and stays `lista-invalida`.
+ */
+export function ehListaFantasma(raw: unknown): boolean {
+  return (
+    typeof raw === 'string' &&
+    /^documents\/listaDePrecos\/documents\/listaDePrecos\/[^/]+$/.test(raw)
+  );
+}
+
 /** `undefined`/`null` → `null`; a finite number → itself; anything else → `'invalido'`. */
 function lerValor(raw: unknown): number | null | 'invalido' {
   if (raw === undefined || raw === null) return null;
@@ -186,7 +221,9 @@ export function planLinha(colecao: ColecaoLegada, path: string, data: unknown): 
   let campo: string;
   let mudanca: { old: unknown; new: unknown };
   if (colecao === 'historicoDePrecos') {
-    const listaId = listaIdDe(data.listaDePrecoHistoricoOuterRef);
+    const ref = data.listaDePrecoHistoricoOuterRef;
+    if (ehListaFantasma(ref)) return pular('lista-fantasma');
+    const listaId = listaIdDe(ref);
     if (listaId === null) return pular('lista-invalida');
     const original = lerValor(data.valorOriginal);
     const final = lerValor(data.valorFinal);
