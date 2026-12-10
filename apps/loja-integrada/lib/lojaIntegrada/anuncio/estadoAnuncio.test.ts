@@ -5,7 +5,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { anuncioLojaIntegradaCollection } from '@delfrance/data/admin/collections';
-import { ACAO_ANUNCIO_LI, CODIGO_ANUNCIO_LI, ESTADO_ANUNCIO_LI } from '@delfrance/schemas';
+import {
+  ACAO_ANUNCIO_LI,
+  type AcaoAnuncioLi,
+  CODIGO_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+} from '@delfrance/schemas';
 
 import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
@@ -13,6 +18,7 @@ import {
   type BrutoAnuncioLi,
   type FatoAnuncioLi,
   type FimAnuncioLi,
+  type ProblemaAnuncioLi,
   LiAnuncioConcorrenteError,
   LiReservaPerdidaError,
   MAX_NOTAS_ANUNCIO_LI,
@@ -453,6 +459,41 @@ describe('the end stamp and what the card keeps', () => {
     );
   });
 
+  describe('the problems an error end writes', () => {
+    const A = { produtoId: 'prod-filho-1', codigo: 'sku-diferente', mensagem: 'frase A' };
+    const B = { produtoId: 'prod-filho-2', codigo: 'sku-diferente', mensagem: 'frase B' };
+    const C = { produtoId: 'prod-filho-1', codigo: 'produto-removido', mensagem: 'frase C' };
+    const fimDe = (acao: AcaoAnuncioLi, problemas: ProblemaAnuncioLi[]): FimAnuncioLi => ({
+      ...erroStatus,
+      params: { acao },
+      problemas,
+    });
+
+    it('an Enviar’s keeps those its run recorded, each member and code once, and adds its own', () => {
+      const p = decisoesDoFimLi(
+        { problemas: [A] },
+        ACAO_ANUNCIO_LI.enviar,
+        fimDe(ACAO_ANUNCIO_LI.enviar, [A, B, C]),
+      );
+      expect(p.problemas).toEqual([A, B, C]);
+    });
+
+    it('⚠️ NEAR-MISS: an Enviar’s over a stored list that does not read ⇒ only its own', () => {
+      const p = decisoesDoFimLi(
+        { problemas: 'x' },
+        ACAO_ANUNCIO_LI.enviar,
+        fimDe(ACAO_ANUNCIO_LI.enviar, [B]),
+      );
+      expect(p.problemas).toEqual([B]);
+    });
+
+    it('⚠️ NEAR-MISS: a status job’s replaces the stored list with its own', () => {
+      const fim = fimDe(ACAO_ANUNCIO_LI.reativar, [B]);
+      const p = decisoesDoFimLi({ problemas: [A] }, ACAO_ANUNCIO_LI.reativar, fim);
+      expect(p.problemas).toEqual([B]);
+    });
+  });
+
   it('the end never bumps `seq`', async () => {
     const db = montar();
     const posse = await posseDe(db);
@@ -727,5 +768,90 @@ describe('gravarInicioAnuncioLi, the start of a Pausar or a Reativar', () => {
       expect(db.escritas[0]?.dados).not.toHaveProperty('avisos');
       expect(db.ler(CAMINHO)?.avisos).toBe('quebrado');
     });
+  });
+});
+
+describe('gravarInicioAnuncioLi, the start of an Enviar', () => {
+  const ALVO = { contaId: CONTA, produtoId: RAIZ };
+  const FICHA = { categorias: [1], marca: 1, destaque: false, usado: false, descricao: null };
+  const ENVIAR = {
+    acao: ACAO_ANUNCIO_LI.enviar,
+    execucao: 'exec-2',
+    agoraMs: AGORA_MS,
+    ficha: FICHA,
+    fichaEm: AGORA_MS - 60_000,
+    opcoes: { mostrar: false, baixarPreco: false },
+    ausenciaConfirmada: null,
+  };
+  const FATOS = {
+    ocultos: { 'prod-filho-1': 501 },
+    emEscrita: { [RAIZ]: entrada('despacho-anterior') },
+  };
+  const ler = (db: FakeDb) => lerAnuncioLi(asDb(db), CONTA, RAIZ);
+
+  it('absent ⇒ ONE create carrying the card, the two choices as clicked and no confirmed absence', async () => {
+    const db = new FakeDb();
+    const r = await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), ENVIAR);
+    expect(r.kind).toBe('gravado');
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['create']);
+    expect(db.ler(CAMINHO)).toMatchObject({
+      acao: 'enviar',
+      estado: 'executando',
+      execucao: 'exec-2',
+      seq: 0,
+      passo: null,
+      membros: [],
+      cadastro: null,
+      ficha: FICHA,
+      fichaEm: AGORA_MS - 60_000,
+      opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: null,
+      codigo: null,
+      problemas: [],
+      avisos: [],
+    });
+  });
+
+  it('over an open Enviar error: the card is cleared, the facts stay, both choices are written as clicked', async () => {
+    const db = montar({
+      ...FATOS,
+      acao: 'enviar',
+      estado: 'erro',
+      codigo: 'sku-ja-existe',
+      codigoDe: 'enviar',
+      mensagem: 'frase do envio',
+      problemas: [{ produtoId: RAIZ, codigo: 'sku-ja-existe', mensagem: 'frase' }],
+      avisos: [{ codigo: 'fluxo-nao-enviado', caso: 'preco', mensagem: 'nota', itens: [] }],
+      cadastro: { categorias: [{ id: 1, nome: 'Categoria' }], marcas: null },
+      opcoes: { mostrar: false, baixarPreco: false },
+      ausenciaConfirmada: 'SKU-A',
+    });
+    const inicio = { ...ENVIAR, opcoes: { mostrar: true, baixarPreco: true } };
+    const r = await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), inicio);
+    expect(r.kind).toBe('gravado');
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['update']);
+    expect(db.ler(CAMINHO)).toMatchObject({
+      ...FATOS,
+      acao: 'enviar',
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+      avisos: [],
+      cadastro: null,
+      opcoes: { mostrar: true, baixarPreco: true },
+    });
+  });
+
+  it('⚠️ NEAR-MISS: a stored confirmed absence is never kept by a start that confirms none', async () => {
+    const db = montar({ ausenciaConfirmada: 'SKU-A' });
+    await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), ENVIAR);
+    expect(db.ler(CAMINHO)?.ausenciaConfirmada).toBeNull();
+    const confirmada = montar();
+    await gravarInicioAnuncioLi(asDb(confirmada), ALVO, await ler(confirmada), {
+      ...ENVIAR,
+      ausenciaConfirmada: 'SKU-A',
+    });
+    expect(confirmada.ler(CAMINHO)?.ausenciaConfirmada).toBe('SKU-A');
   });
 });

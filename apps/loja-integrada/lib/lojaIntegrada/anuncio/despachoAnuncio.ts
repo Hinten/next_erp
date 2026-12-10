@@ -17,8 +17,9 @@
  *
  * The soft pause: a step that ends with nothing of ours in flight (the executor says so, or a
  * transient failure of a read, the run holding no write) checkpoints the SAME step one `seq` ahead
- * and queues it 60 s later, spending no queue attempt. Every pause counts toward the run's cap; a
- * look (not a wait) also counts toward the step's. Past the cap ⇒ `erro loja-nao-respondeu`.
+ * and queues it 60 s later, spending no queue attempt. Every pause counts toward the run's cap (an
+ * Enviar's starts again at each member); a look (not a wait) also counts toward the step's. Past
+ * the cap ⇒ `erro loja-nao-respondeu`.
  *
  * The end: an `erro` end writes the aviso first, then the stamp (a stamp that fails is retried and
  * ends the same way). Any other end stamps first and syncs the aviso only once its own stamp
@@ -119,6 +120,7 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
+import { ACAO_ENVIAR_LI } from './passosEnviar';
 import { ACAO_PAUSAR_LI, ACAO_REATIVAR_LI } from './passosStatus';
 
 /** Also importable from here. */
@@ -170,7 +172,7 @@ export interface EntradaComMotorLi extends EntradaDoPassoLi {
 
 /** The decision fields a finished step may set. */
 export type DecisoesDoPassoLi = Partial<
-  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url'>
+  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas'>
 >;
 
 export type DesfechoDoPassoLi =
@@ -206,14 +208,18 @@ export interface AcaoConstruidaLi {
   /** Firestore only, once, at `seq` 0, before the write context. */
   readonly conferirNoInicio: (e: EntradaDoPassoLi) => Promise<InicioDaAcaoLi>;
   readonly passos: Partial<Record<EtapaAnuncioLi, ExecutorDePassoLi>>;
-  /** How the job ends when no step is left (default `concluido`). */
-  readonly fim?: (e: EntradaDoPassoLi) => FimAnuncioLi;
+  /**
+   * How the job ends when no step is left (default `concluido`), given the last step's decisions
+   * (`{}` when no step ran): `e.doc` is the document as this dispatch read it, before them.
+   */
+  readonly fim?: (e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi) => FimAnuncioLi;
 }
 
 export type TabelaDePassosLi = Partial<Record<AcaoAnuncioLi, AcaoConstruidaLi>>;
 
-/** The actions built so far. Enviar is not one of them yet: its jobs end `erro falha-interna`. */
+/** Every action. A step its entry has no executor for ends the job `erro falha-interna`. */
 export const PASSOS_ANUNCIO_LI: TabelaDePassosLi = {
+  [ACAO_ANUNCIO_LI.enviar]: ACAO_ENVIAR_LI,
   [ACAO_ANUNCIO_LI.pausar]: ACAO_PAUSAR_LI,
   [ACAO_ANUNCIO_LI.reativar]: ACAO_REATIVAR_LI,
 };
@@ -402,7 +408,7 @@ async function executar(x: DespachoLi): Promise<ResultadoDespachoAnuncioLi> {
     const primeiro = decidirPassoLi(atual, null, crencas);
     const marcados = marcarFeitos(atual.membros, primeiro.concluidos);
     if (primeiro.kind === 'fim') {
-      return terminar(x, construida.fim?.(base) ?? concluido(), { membros: marcados });
+      return terminar(x, construida.fim?.(base, {}) ?? concluido(), { membros: marcados });
     }
     passo = primeiro.passo;
     membros = marcados;
@@ -603,7 +609,7 @@ async function seguir(
   const agora = decidir(posse.bruto);
   const fatos = [...d.fatos, ...tirarReservado(x)];
   if (agora.proximo.kind === 'fim') {
-    const fimDaAcao = construida.fim?.(base) ?? concluido();
+    const fimDaAcao = construida.fim?.(base, d.decisoes) ?? concluido();
     const fim = {
       ...fimDaAcao,
       fatos: [...fatos, ...fimDaAcao.fatos],
@@ -615,11 +621,15 @@ async function seguir(
   const montar = (bruto: BrutoAnuncioLi): Record<string, unknown> => {
     const r = decidir(bruto);
     if (r.proximo.kind !== 'passo') throw new LiAnuncioConcorrenteError('o passo seguinte mudou');
+    // An Enviar's pauses count per member: the next member starts from none.
+    const outroMembro =
+      acao === ACAO_ANUNCIO_LI.enviar && r.proximo.passo.produtoId !== passo.produtoId;
     return {
       ...d.decisoes,
       membros: r.membros,
       seq: x.tarefa.seq + 1,
       passo: { ...r.proximo.passo, pausas: 0 },
+      ...(outroMembro ? { pausas: 0 } : {}),
       ...comNotas(bruto, acao, d.notas),
     };
   };

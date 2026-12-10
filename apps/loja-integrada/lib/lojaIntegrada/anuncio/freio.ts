@@ -1,24 +1,27 @@
 /**
- * The write brake of a pause or a resume (master plan step 11): a short fingerprint of what the main
- * product's PUT echoes, kept with the reservation right before it, and the check of a later read
- * against it. A field the store no longer holds as it was echoed is a strike: the job looks again,
- * and a second strike on a later read stops it before any further write.
+ * The write brake of a listing write (master plan step 11): a short fingerprint of what a product PUT
+ * carries, kept with the reservation right before it, and the check of a later read against it. A
+ * field the store no longer holds as it was echoed, or a sent field the store now holds empty, is a
+ * strike: the job looks again, and a second strike on a later read stops it before any further write.
+ * A sent field the store holds with a third, non-empty value was not kept as sent, which is no strike.
  *
- * Only the fields the PUT carries are fingerprinted, as the shared comparable texts; photos, the URL,
- * the parent and the options are not (no PUT here touches them). A field the read does not say is
- * never judged changed nor equal: the job looks again.
+ * Only the fields the PUT carries are fingerprinted, as the shared comparable texts; photos and the
+ * URL are not (no PUT here touches them). A field the read does not say is never judged changed nor
+ * equal: the job looks again.
  */
 import { createHash } from 'node:crypto';
-import type { ProdutoCompletoDetalheLi } from '@delfrance/integrations-loja-integrada';
+import type {
+  ProdutoAlteradoLi,
+  ProdutoCompletoDetalheLi,
+} from '@delfrance/integrations-loja-integrada';
 import {
   type AnuncioLojaIntegrada,
-  CAMPO_PRODUTO_LI,
   type CampoProdutoLi,
   campoProdutoLiSchema,
   valorPrecoLi,
 } from '@delfrance/schemas';
 
-import { valoresDoProdutoLi } from '../core/corpoAnuncioLi';
+import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
 import type { EcoProntoLi } from './ecoAnuncio';
 
 export type EmEscritaAnuncioLi = AnuncioLojaIntegrada['emEscrita'][string];
@@ -30,37 +33,39 @@ export function precoAcimaDeZeroLi(v: unknown): boolean {
 }
 
 /** The first 16 hex characters of the SHA-256 of `valor` (UTF-8). `null` stays `null`. */
+export function hashCurtoLi(valor: string): string;
+export function hashCurtoLi(valor: string | null): string | null;
 export function hashCurtoLi(valor: string | null): string | null {
   if (valor === null) return null;
   return createHash('sha256').update(valor, 'utf8').digest('hex').slice(0, 16);
 }
 
 /**
- * The fingerprint a PUT of `eco` to store product `idLi` leaves: every field the body carries but
- * `ativo`, as the store holds it; `ativo` as it was and as sent; whether the store had a price and
- * managed stock (kept, never judged for a main product).
+ * The fingerprint a PUT of `produto` to store product `idLi` leaves: every field the body carries,
+ * as the store holds it when the body repeats it, else as it was and as sent; whether the store had a
+ * price and managed stock (stored, never judged, for either member).
  */
-export function impressaoDoStatusLi(
+export function impressaoDoCorpoLi(
   detalhe: ProdutoCompletoDetalheLi,
-  eco: EcoProntoLi,
+  produto: ProdutoAlteradoLi,
   o: { readonly idLi: number; readonly despacho: string; readonly agoraMs: number },
 ): EmEscritaAnuncioLi {
+  const naLoja = valoresDoProdutoLi(detalhe);
+  const corpo = valoresDoCorpoLi(produto);
   const ecoados: Record<string, string | null> = {};
+  const enviados: Record<string, { antes: string | null; enviado: string | null }> = {};
   for (const campo of campoProdutoLiSchema.options) {
-    const valor = eco.valores[campo];
-    if (campo !== CAMPO_PRODUTO_LI.ativo && valor !== undefined)
-      ecoados[campo] = hashCurtoLi(valor);
+    const enviado = corpo[campo];
+    if (enviado === undefined) continue;
+    const antes = naLoja[campo] ?? null;
+    if (antes === enviado) ecoados[campo] = hashCurtoLi(enviado);
+    else enviados[campo] = { antes: hashCurtoLi(antes), enviado: hashCurtoLi(enviado) };
   }
   return {
     idLi: o.idLi,
     resumo: {
       ecoados,
-      enviados: {
-        [CAMPO_PRODUTO_LI.ativo]: {
-          antes: hashCurtoLi(valoresDoProdutoLi(detalhe).ativo ?? null),
-          enviado: hashCurtoLi(eco.valores.ativo ?? null),
-        },
-      },
+      enviados,
       tinhaPreco: precoAcimaDeZeroLi(detalhe.preco_cheio),
       estoqueGerenciado: detalhe.estoque_gerenciado === true,
     },
@@ -70,6 +75,15 @@ export function impressaoDoStatusLi(
   };
 }
 
+/** The fingerprint of a pause or a resume: the echo's body, which changes `ativo` alone. */
+export function impressaoDoStatusLi(
+  detalhe: ProdutoCompletoDetalheLi,
+  eco: EcoProntoLi,
+  o: { readonly idLi: number; readonly despacho: string; readonly agoraMs: number },
+): EmEscritaAnuncioLi {
+  return impressaoDoCorpoLi(detalhe, eco.produto, o);
+}
+
 export type VeredictoFreioLi =
   /** No fingerprint of this store product. */
   | { readonly kind: 'livre' }
@@ -77,9 +91,15 @@ export type VeredictoFreioLi =
   /** The read does not say what the store holds in `campo`. */
   | { readonly kind: 'olhar-de-novo'; readonly campo: CampoProdutoLi }
   /** `vezes`: the strikes the fingerprint already had. */
-  | { readonly kind: 'mudou'; readonly campo: CampoProdutoLi; readonly vezes: number };
+  | { readonly kind: 'mudou'; readonly campo: CampoProdutoLi; readonly vezes: number }
+  /** Sent fields the store holds with a third, non-empty value: not kept as sent, nothing lost. */
+  | { readonly kind: 'nao-guardou'; readonly campos: readonly CampoProdutoLi[] };
 
-/** `detalhe` (store product `idLi`) against `entrada`; the first match wins, fields in enum order. */
+/**
+ * `detalhe` (store product `idLi`) against `entrada`, fields in enum order: a field the read does not
+ * say, then an echoed field changed, then a sent field now empty — the first match wins. A sent field
+ * as it was or as sent is kept; any other value is collected as not kept.
+ */
 export function conferirFreioLi(
   entrada: EmEscritaAnuncioLi | undefined,
   detalhe: ProdutoCompletoDetalheLi,
@@ -100,13 +120,16 @@ export function conferirFreioLi(
       return { kind: 'mudou', campo, vezes: entrada.vezes };
     }
   }
+  const naoGuardados: CampoProdutoLi[] = [];
   for (const campo of guardados) {
     const enviado = Object.hasOwn(enviados, campo) ? enviados[campo] : undefined;
     if (enviado === undefined) continue;
     const agora = hashCurtoLi(valores[campo] ?? null);
-    if (agora !== enviado.antes && agora !== enviado.enviado) {
-      return { kind: 'mudou', campo, vezes: entrada.vezes };
-    }
+    if (agora === enviado.antes || agora === enviado.enviado) continue;
+    if (agora === null) return { kind: 'mudou', campo, vezes: entrada.vezes };
+    naoGuardados.push(campo);
   }
-  return { kind: 'conferido' };
+  return naoGuardados.length > 0
+    ? { kind: 'nao-guardou', campos: naoGuardados }
+    : { kind: 'conferido' };
 }

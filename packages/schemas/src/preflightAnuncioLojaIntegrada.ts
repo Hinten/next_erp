@@ -165,7 +165,7 @@ function texto(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): string
  * A stored list of refs. What is no text stays in the list as `''`, a ref that names nothing: dropped,
  * a child would go to the store with one option less.
  */
-function refs(membro: MembroDoPreflightLi, nome: string): string[] {
+function refs(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): string[] {
   const v = campo(membro, nome) ?? [];
   const lista: readonly unknown[] = Array.isArray(v) ? v : [v];
   return lista.map((ref) => (typeof ref === 'string' ? ref : ''));
@@ -182,6 +182,15 @@ export function rotuloDoProdutoErpLi(p: Pick<MembroDoPreflightLi, 'id' | 'dados'
 }
 
 const rotulo = rotuloDoProdutoErpLi;
+
+/** A variation's options as every check reads them: its `variacoesUid` against `grupos`. */
+export function opcoesDoMembroErpLi(
+  contaId: string,
+  membro: Pick<MembroDoPreflightLi, 'dados'>,
+  grupos: readonly GrupoComLinksLi[],
+): OpcaoDaVarianteLi[] {
+  return opcoesDoFilhoErpLi({ contaId, variacoesUid: refs(membro, 'variacoesUid'), grupos });
+}
 
 /** `nome`, or the id when it has none. */
 const nomeOu = (nome: string | null | undefined, id: string) =>
@@ -299,13 +308,7 @@ function julgarMembro(
   const { conta, raiz, membro, grupos } = e;
   const filho = membro.id !== raiz.id;
   const vinculo = vinculoPublicadoLi(conta.id, membro.links);
-  const opcoes = filho
-    ? opcoesDoFilhoErpLi({
-        contaId: conta.id,
-        variacoesUid: refs(membro, 'variacoesUid'),
-        grupos,
-      })
-    : [];
+  const opcoes = filho ? opcoesDoMembroErpLi(conta.id, membro, grupos) : [];
   const recusas = recusasDoVinculo(e, vinculo);
   const quem = { rotulo: rotulo(membro) };
 

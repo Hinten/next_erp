@@ -418,9 +418,10 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
-  it('⚠️ not built — an Enviar under the production table ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
-    const m = montar({ doc: { acao: 'enviar' } });
-    expect(await m.rodar()).toEqual({ desfecho: 'fim', estado: E.erro, etapa: null });
+  it('⚠️ not built — an Enviar step the production table has no executor for (the photos) ⇒ `erro falha-interna`, one ERROR line, aviso, no credential read', async () => {
+    const passo = { produtoId: RAIZ, etapa: P.foto, pausas: 0 };
+    const m = montar({ doc: { acao: 'enviar', seq: 1, passo } });
+    expect(await m.rodar(1)).toEqual({ desfecho: 'fim', estado: E.erro, etapa: P.foto });
     expect(m.lido()).toMatchObject({
       codigo: CODIGO_ANUNCIO_LI.falhaInterna,
       codigoDe: 'enviar',
@@ -428,7 +429,7 @@ describe('ownership and plumbing', () => {
     expect(m.logger.error).toHaveBeenCalledTimes(1);
     expect(m.logger.error).toHaveBeenCalledWith(
       '[loja-integrada/anuncio] passo-nao-construido',
-      expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 0, etapa: null }),
+      expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 1, etapa: P.foto }),
     );
     expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
     expect(m.lido().mensagem).toContain('Clique em Enviar para continuar.');
@@ -562,6 +563,31 @@ describe('ownership and plumbing', () => {
     expect(m.lido().avisos).toMatchObject([
       { codigo: CODIGO_NOTA_ANUNCIO_LI.simulacao, caso: 'reativar' },
     ]);
+  });
+
+  const PROBLEMA = { produtoId: 'prod-filho-1', codigo: 'produto-removido', mensagem: 'frase' };
+
+  it('a finished step’s problems ride its checkpoint as a decision', async () => {
+    const m = montar({
+      doc: { acao: 'reativar' },
+      passos: reativar(feitoCom({ decisoes: { gate: GATE, problemas: [PROBLEMA] } })),
+    });
+    expect((await m.rodar()).desfecho).toBe('passo');
+    expect(m.lido().problemas).toEqual([PROBLEMA]);
+  });
+
+  it('the action’s end is handed the last step’s decisions, beside the document it started from', async () => {
+    const vistos: unknown[] = [];
+    const a: AcaoConstruidaLi = {
+      ...acao({ [P.pausar]: feitoCom({ decisoes: { problemas: [PROBLEMA] } }) }),
+      fim: (e, decisoes) => {
+        vistos.push({ guardados: e.doc.problemas, decisoes });
+        return { estado: E.concluido, fatos: [], notas: [] };
+      },
+    };
+    const m = montar({ passos: { [ACAO_ANUNCIO_LI.pausar]: a } });
+    expect((await m.rodar()).desfecho).toBe('fim');
+    expect(vistos).toEqual([{ guardados: [], decisoes: { problemas: [PROBLEMA] } }]);
   });
 });
 
