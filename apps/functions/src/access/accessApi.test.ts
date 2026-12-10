@@ -539,6 +539,14 @@ describe('criarUsuarioAcesso', () => {
     expect(m.start).not.toHaveBeenCalled();
   });
 
+  it('reports a superuser authorization refusal before provisioning', async () => {
+    m.start.mockRejectedValue(new AccessError(403, 'SUPERUSER_PERMISSION', 'Sem permissão'));
+    const err = await rejeicao(criarUsuarioAcessoHandler(req({ ...corpo, isSuperUser: true })));
+    expect(err.code).toBe('permission-denied');
+    expect(err.details).toEqual({ status: 403, code: 'SUPERUSER_PERMISSION', operationId: null });
+    expect(m.provision).not.toHaveBeenCalled();
+  });
+
   it('reports an Auth refusal during provisioning with the operation to follow', async () => {
     m.provision.mockRejectedValue(
       new FirebaseAuthError({ code: AuthErrorCode.EMAIL_ALREADY_EXISTS, message: 'taken' }),

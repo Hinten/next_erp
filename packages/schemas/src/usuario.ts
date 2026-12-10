@@ -89,10 +89,8 @@ export const usuario = { schema: usuarioSchema, meta: usuarioMeta };
 export const SUPERUSER_MASK = (1n << 128n) - 1n;
 
 /**
- * Detector for superuser identity from a raw bitmask: a superuser claim
- * carries every `SUPERUSER_MASK` bit. Used by both UI (toggle visibility)
- * and the backend cascade-guard (to gate creation/promotion of other
- * superusers).
+ * Check whether a bitmask includes every `SUPERUSER_MASK` bit. Superuser
+ * authorization also requires the current user's explicit `isSuperUser` flag.
  *
  * The previous heuristic (`bits >= 2^60`) broke once PERM domains crossed
  * bit 60 — any user holding estoque/fiscal/arquivo/frete bits was
