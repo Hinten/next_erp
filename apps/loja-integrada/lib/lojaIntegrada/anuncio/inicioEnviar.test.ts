@@ -4,6 +4,7 @@
  * enqueue. Every value is invented; nothing here may reach a store.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
@@ -12,12 +13,13 @@ import {
   type FichaAnuncioLi,
 } from '@delfrance/schemas';
 
-import type { DocData } from '../testing/fakeDb';
+import { type DocData, asDb } from '../testing/fakeDb';
 import { falhaDoFunctions } from '../testing/falhaDeEnfileiramento';
 import { AGORA_MS, caminhoConta } from '../testing/fixtures';
 import {
   CONTA_ENVIAR_LI,
   FICHA_ENVIAR_LI,
+  FILHO_2_ENVIAR_LI,
   FILHO_ENVIAR_LI,
   PASSOS_COM_FOTOS_LI,
   RAIZ_ENVIAR_LI,
@@ -126,6 +128,38 @@ describe('the pre-flight refuses', () => {
     expect(rig.db.escritas).toEqual([]);
     expect(rig.fila.chamadas).toEqual([]);
   });
+
+  it('an Enviar running AND an inactive conta ⇒ recusado: the pre-flight is answered first', async () => {
+    const rig = montar();
+    expect((await rig.clicarEnviar()).kind).toBe('iniciado');
+    const conta = caminhoConta(CONTA_ENVIAR_LI);
+    rig.db.seed(conta, { ...rig.db.ler(conta), ativo: false });
+    const r = await rig.clicarEnviar();
+    expect(r.kind === 'recusado' ? r.recusas.map((x) => x.codigo) : r).toEqual([
+      CODIGO_RECUSA_ANUNCIO_LI.contaInativa,
+    ]);
+    expect(rig.fila.chamadas).toHaveLength(1);
+  });
+
+  it.each([
+    ['closed (the rig’s default)', undefined, [CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado]],
+    ['open', 'abertas' as const, []],
+  ])(
+    'a variation not yet in the store, the price and stock flows %s ⇒ `fluxo-fechado` as they say',
+    async (_c, filas, codigos) => {
+      const rig = montarEnviarLi({
+        passos: PASSOS_COM_FOTOS_LI,
+        familia: { segundoFilho: {} },
+        ...(filas === undefined ? {} : { filas }),
+      });
+      await produtoLojaIntegradaLinkCollection
+        .docRef(asDb(rig.db), { produtoId: FILHO_2_ENVIAR_LI }, 'link-502')
+        .delete();
+      const r = await rig.clicarEnviar();
+      const recusas = r.kind === 'recusado' ? r.recusas.map((x) => x.codigo) : [];
+      expect(recusas.filter((c) => c === CODIGO_RECUSA_ANUNCIO_LI.fluxoFechado)).toEqual(codigos);
+    },
+  );
 });
 
 describe('over a running job', () => {
