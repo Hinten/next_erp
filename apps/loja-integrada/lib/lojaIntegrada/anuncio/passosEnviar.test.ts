@@ -47,6 +47,7 @@ import {
   FILHO_ENVIAR_LI,
   GRUPO_ENVIAR_LI,
   ID_FILHO_2_ENVIAR_LI,
+  NOTAS_FLUXOS_FECHADOS_LI,
   PASSOS_COM_FOTOS_LI,
   RAIZ_ENVIAR_LI,
   type OpcoesRigEnviarLi,
@@ -147,7 +148,11 @@ describe('Enviar — an untouched family', () => {
     const rig = ate0Fim();
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [], problemas: [] });
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      avisos: NOTAS_FLUXOS_FECHADOS_LI,
+      problemas: [],
+    });
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().membros.map((m) => m.feito)).toEqual([true, true]);
   });
@@ -185,7 +190,7 @@ describe('Enviar — the main product', () => {
       await enviarTudo(rig);
       expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_FILHO]);
       expect(naLoja(rig, ID_PAI_ANUNCIO_LI)).toEqual({ ...antes, ...mudou });
-      expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+      expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
       expect(rig.lido().emEscrita).toEqual({});
     },
   );
@@ -233,10 +238,10 @@ describe('Enviar — the main product', () => {
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(1);
     expect(naLoja(rig, ID_PAI_ANUNCIO_LI).descricao_completa).toBe('<p>linha<br />outra</p>');
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
   });
 
   it.each([
@@ -416,6 +421,7 @@ describe('Enviar — the main product', () => {
         mensagem: mensagemNotaAnuncioLi(N.vazioNoErp, { campos }),
         itens: campos,
       },
+      ...NOTAS_FLUXOS_FECHADOS_LI,
     ]);
   });
 
@@ -504,7 +510,11 @@ describe('Enviar — the main product', () => {
       },
     });
     await enviarTudo(rig);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [], problemas: [] });
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      avisos: NOTAS_FLUXOS_FECHADOS_LI,
+      problemas: [],
+    });
   });
 
   it('neighbour: the family’s grade listed twice by the store ⇒ the same grades, the edit goes on', async () => {
@@ -585,6 +595,7 @@ describe('Enviar — a linked variation', () => {
         mensagem: mensagemNotaAnuncioLi(N.opcoesDiferentes, { rotulos: [ROTULO_FILHO] }),
         itens: [ROTULO_FILHO],
       },
+      ...NOTAS_FLUXOS_FECHADOS_LI,
     ]);
   });
 
@@ -693,7 +704,10 @@ describe('Enviar — a linked variation', () => {
     rig.db.seed(`grupoDeVariacoes/${GRUPO_ENVIAR_LI}`, { ...grupo, linksVariacoesli: [] });
     await enviarRestante(rig);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, problemas: [] });
-    expect(rig.lido().avisos.map((n) => n.codigo)).toEqual([N.opcoesDiferentes]);
+    expect(rig.lido().avisos.map((n) => n.codigo)).toEqual([
+      N.opcoesDiferentes,
+      ...NOTAS_FLUXOS_FECHADOS_LI.map((n) => n.codigo),
+    ]);
   });
 
   it('its grupo named by one ref, not a list ⇒ its options resolve: no note, nothing sent', async () => {
@@ -702,7 +716,7 @@ describe('Enviar — a linked variation', () => {
     });
     await enviarTudo(rig);
     expect(rig.puts()).toEqual([]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
   });
 });
 
@@ -1083,6 +1097,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
       [N.lojaNaoGuardou, [C.nome]],
+      ...NOTAS_FLUXOS_FECHADOS_LI.map((n) => [n.codigo, n.itens]),
     ]);
   });
 
@@ -1183,7 +1198,11 @@ describe('Enviar — a store that misbehaves during an edit', () => {
       nome: 'Produto 501 novo',
       preco_cheio: null,
     });
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, codigo: null, avisos: [] });
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      codigo: null,
+      avisos: NOTAS_FLUXOS_FECHADOS_LI,
+    });
     expect(rig.lido().emEscrita).toEqual({});
   });
 
@@ -1202,7 +1221,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     rig.depoisDoPut(503);
     await enviarTudo(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
     expect(rig.lido().emEscrita).toEqual({});
   });
 
@@ -1244,7 +1263,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     rig.depoisDoPut(503);
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
   });
@@ -1262,7 +1281,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     });
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
   });
@@ -1276,7 +1295,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     const rodadas = await rig.rodarTudo();
     expect(rig.invariantesEnviar()).toEqual([]);
     expect(desfechos(rodadas)).not.toContain('pausa');
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
   });
 
   it('the first look that recognises the store’s form, then a PUT of another field ⇒ that form remembered', async () => {
@@ -1291,7 +1310,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     rig.db.seed(caminho, { ...(rig.db.ler(caminho) ?? {}), nome: 'Produto novo' });
     await enviarRestante(rig);
     expect(rig.corpoDosPuts().map((c) => c.nome)).toEqual(['Produto 500', 'Produto novo']);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().descricaoNaLoja?.devolvida).toBe(hashCurtoLi('<p>a<br />b</p>'));
   });
@@ -1309,7 +1328,7 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.lido().emEscrita[RAIZ_ENVIAR_LI]).toMatchObject({ vezes: 0 });
     await enviarRestante(rig);
     expect(rig.p.chamadas()).toEqual([GET_PAI, PUT_PAI, GET_PAI, GET_PAI, GET_FILHO]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
     expect(rig.lido().emEscrita).toEqual({});
   });
 
@@ -1502,13 +1521,14 @@ describe('Enviar — lost replies', () => {
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
       [N.lojaNaoGuardou, [C.descricao]],
+      ...NOTAS_FLUXOS_FECHADOS_LI.map((n) => [n.codigo, n.itens]),
     ]);
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(2);
     expect(rig.lido().descricaoNaLoja).toMatchObject({ idLi: ID_PAI_ANUNCIO_LI });
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(2);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: [] });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, avisos: NOTAS_FLUXOS_FECHADOS_LI });
   });
 
   it('a field not kept behind a lost reply, then another not kept on the next PUT ⇒ the note lists both in the fields’ order', async () => {
@@ -1537,6 +1557,7 @@ describe('Enviar — lost replies', () => {
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.lido().avisos.map((n) => [n.codigo, n.itens])).toEqual([
       [N.lojaNaoGuardou, [C.nome, C.altura]],
+      ...NOTAS_FLUXOS_FECHADOS_LI.map((n) => [n.codigo, n.itens]),
     ]);
   });
 });

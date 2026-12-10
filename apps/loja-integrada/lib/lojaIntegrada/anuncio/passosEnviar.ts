@@ -11,7 +11,8 @@
  * A field the store holds with a third, non-empty value is noted (`loja-nao-guardou`) and is no
  * reason for another write. A variation the run created hidden is not edited here. After the
  * deciding GET and after a verified read-back, the member's link documents mirror what the store
- * showed (`produtos/espelhoVinculoLi.ts`), except under a dry run.
+ * showed (`produtos/espelhoVinculoLi.ts`), except under a dry run. A variation whose edit settled
+ * with no problem then gets its price and stock tasks (`tarefasDoFilho.ts`), before the checkpoint.
  *
  * A refusal of the main product ends the job; a variation's is recorded as a problem and the chain
  * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field
@@ -49,7 +50,7 @@ import {
 
 import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
 import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../core/escrita';
-import { MODO_LI } from '../core/valvulas';
+import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
@@ -83,6 +84,7 @@ import {
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
 import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi, olharLi } from './membroLido';
+import { type DesfechoDoFluxoLi, tarefasDoFilhoLi } from './tarefasDoFilho';
 
 /**
  * The slowest one task of the listing queue: the main product's `corpo` that looks a pending
@@ -110,20 +112,21 @@ function erro(
 }
 
 /**
- * A note whose sentence names every item the card holds under its code and `itens`; the dispatch
- * merges the items.
+ * A note whose sentence names every item the card holds under its code, `caso` and `itens`; the
+ * dispatch merges the items.
  */
 function notaAcumuladaLi<C extends CodigoNotaAnuncioLi>(
   e: EntradaDoPassoLi,
   codigo: C,
   itens: readonly string[],
   params: (todos: readonly string[]) => ParamsNotaAnuncioLi[C],
+  caso: string | null = null,
 ): NotaAnuncioLi {
-  const guardada = e.doc.avisos.find((n) => n.codigo === codigo && n.caso === null);
+  const guardada = e.doc.avisos.find((n) => n.codigo === codigo && n.caso === caso);
   const todos = [...new Set([...(guardada?.itens ?? []), ...itens])];
   return {
     codigo,
-    caso: null,
+    caso,
     mensagem: mensagemNotaAnuncioLi(codigo, params(todos)),
     itens: [...itens],
   };
@@ -135,6 +138,57 @@ const camposDosItens = (itens: readonly string[]): CampoProdutoLi[] =>
 
 const tirarCampo = (campos: readonly CampoProdutoLi[], campo: CampoProdutoLi) =>
   campos.filter((c) => c !== campo);
+
+type FluxoDaTarefaLi = typeof FLUXO_LI.preco | typeof FLUXO_LI.estoque;
+
+/** What the card says of one flow of one variation; one note per flow and outcome. */
+function notaDoFluxoLi(
+  e: EntradaDoPassoLi,
+  fluxo: FluxoDaTarefaLi,
+  desfecho: DesfechoDoFluxoLi,
+  sku: string,
+): NotaAnuncioLi[] {
+  const N = CODIGO_NOTA_ANUNCIO_LI;
+  switch (desfecho) {
+    case 'na-fila': {
+      const { baixarPreco: baixar } = e.doc.opcoes;
+      const params = (t: readonly string[]): ParamsNotaAnuncioLi['na-fila'] =>
+        fluxo === FLUXO_LI.preco ? { fluxo, n: t.length, baixar } : { fluxo, n: t.length };
+      return [notaAcumuladaLi(e, N.naFila, [sku], params, fluxo)];
+    }
+    case 'desligado':
+    case 'sem-tabela':
+    case 'sem-deposito': {
+      const motivo = desfecho;
+      return [
+        notaAcumuladaLi(
+          e,
+          N.fluxoNaoEnviado,
+          [sku],
+          () => ({ fluxo, motivo }),
+          `${fluxo}:${motivo}`,
+        ),
+      ];
+    }
+    case 'fila-recusou':
+      return [notaAcumuladaLi(e, N.filaRecusou, [sku], (t) => ({ fluxo, skus: t }), fluxo)];
+    case 'sem-estoque-no-erp':
+      return [notaAcumuladaLi(e, N.semEstoqueNoErp, [sku], (t) => ({ skus: t }))];
+    case 'sumiu':
+      return [];
+  }
+}
+
+/** A variation whose edit settled: its price and stock tasks (`tarefasDoFilho.ts`) and their notes. */
+async function filasDoFilhoLi(e: EntradaComMotorLi, quem: QuemLi): Promise<NotaAnuncioLi[]> {
+  if (quem.pai) return [];
+  const t = await tarefasDoFilhoLi(e, quem);
+  if (t === null) return [];
+  return [
+    ...notaDoFluxoLi(e, FLUXO_LI.preco, t.preco, quem.sku),
+    ...notaDoFluxoLi(e, FLUXO_LI.estoque, t.estoque, quem.sku),
+  ];
+}
 
 /** The member a step names, and the store id the run's first task found it with. */
 function idLiDoMembro(e: EntradaDoPassoLi, produtoId: string): number {
@@ -490,7 +544,8 @@ async function escreverMembro(
     (c) => !naoGuardou.includes(c),
   );
   if (diferentes.length === 0) {
-    return feito([...f0, ...w.memoria], [...w.notas, ...naoGuardouLi(e, naoGuardou)]);
+    const filas = await filasDoFilhoLi(e, quem);
+    return feito([...f0, ...w.memoria], [...w.notas, ...naoGuardouLi(e, naoGuardou), ...filas]);
   }
 
   const impressao = impressaoDoCorpoLi(d, w.produto, {
@@ -572,7 +627,8 @@ async function escreverMembro(
   if (pendentes.some((campo) => !naoGuardados.includes(campo))) return olharLi(memoriaFinal);
   const tirar: FatoAnuncioLi = { mapa: 'emEscrita', produtoId, tirar: impressao };
   const campos = camposDosItens(naoGuardados);
-  return feito([tirar, ...memoriaFinal], [...w.notas, ...naoGuardouLi(e, campos)]);
+  const filas = await filasDoFilhoLi(e, quem);
+  return feito([tirar, ...memoriaFinal], [...w.notas, ...naoGuardouLi(e, campos), ...filas]);
 }
 
 /* -------------------------------------------------------------------------- */

@@ -10,8 +10,10 @@
  */
 import {
   ACAO_ANUNCIO_LI,
+  CODIGO_NOTA_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   type FichaAnuncioLi,
+  mensagemNotaAnuncioLi,
   varianteFakePath,
 } from '@delfrance/schemas';
 
@@ -20,10 +22,11 @@ import {
   PASSOS_ANUNCIO_LI,
   type TabelaDePassosLi,
 } from '../anuncio/despachoAnuncio';
-import { gravarInicioAnuncioLi, lerAnuncioLi } from '../anuncio/estadoAnuncio';
+import { type NotaAnuncioLi, gravarInicioAnuncioLi, lerAnuncioLi } from '../anuncio/estadoAnuncio';
 import { ACAO_ENVIAR_LI } from '../anuncio/passosEnviar';
+import { CANARIO_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
 import { type DocData, type FakeDb, asDb } from './fakeDb';
-import { seedConta } from './fixtures';
+import { caminhoConta, seedConta } from './fixtures';
 import {
   GRADE_ANUNCIO_LI,
   ID_FILHO_ANUNCIO_LI,
@@ -31,7 +34,7 @@ import {
   detalheFilhoDaLojaLi,
 } from './lojaAnuncioLi';
 import { uriProdutoLi } from './produtosLi';
-import { seedLinkFilho } from './reconcileEstoqueLi';
+import { refDeposito, seedLinkFilho, seedRegistro } from './reconcileEstoqueLi';
 import { type OpcoesRigStatusLi, montarStatusLi } from './rigStatusLi';
 
 export const CONTA_ENVIAR_LI = 'conta-1';
@@ -50,6 +53,26 @@ export const FICHA_ENVIAR_LI: FichaAnuncioLi = {
   usado: false,
   descricao: null,
 };
+
+/**
+ * The card's notes of variations whose edit settled while the price and stock valves are unset
+ * (the rig's default): neither flow is sent.
+ */
+export function notasFluxosFechadosLi(...skus: readonly string[]): NotaAnuncioLi[] {
+  const nota = (fluxo: 'preco' | 'estoque'): NotaAnuncioLi => ({
+    codigo: CODIGO_NOTA_ANUNCIO_LI.fluxoNaoEnviado,
+    caso: `${fluxo}:desligado`,
+    mensagem: mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fluxoNaoEnviado, {
+      fluxo,
+      motivo: 'desligado',
+    }),
+    itens: [...skus],
+  });
+  return [nota('preco'), nota('estoque')];
+}
+
+/** {@link notasFluxosFechadosLi} of the family's one variation. */
+export const NOTAS_FLUXOS_FECHADOS_LI = notasFluxosFechadosLi('SKU-A-1');
 
 export interface OpcoesFamiliaEnviarLi {
   /** Over the root's document. */
@@ -175,6 +198,34 @@ export const PASSOS_COM_FOTOS_LI: TabelaDePassosLi = {
 
 export interface OpcoesRigEnviarLi extends OpcoesRigStatusLi {
   readonly familia?: OpcoesFamiliaEnviarLi;
+  /**
+   * `abertas`: the price and stock valves `on` for every target, the conta with a normal tabela
+   * and a depósito, and each variation with one stock record there.
+   */
+  readonly filas?: 'abertas';
+}
+
+/** The conta's normal tabela and depósito under `filas: 'abertas'`. */
+export const TABELA_ENVIAR_LI = 'tab-1';
+export const DEPOSITO_ENVIAR_LI = 'dep-1';
+
+const FILAS_ABERTAS_LI: Readonly<Record<string, string>> = {
+  [VALVULA_ENV_LI.preco]: MODO_LI.on,
+  [CANARIO_ENV_LI.preco]: '*',
+  [VALVULA_ENV_LI.estoque]: MODO_LI.on,
+  [CANARIO_ENV_LI.estoque]: '*',
+};
+
+/** The conta's tabela and depósito, and a stock record of each variation the family seeded. */
+function abrirFilasEnviarLi(db: FakeDb, familia: OpcoesFamiliaEnviarLi | undefined): void {
+  db.seed(caminhoConta(CONTA_ENVIAR_LI), {
+    ...db.ler(caminhoConta(CONTA_ENVIAR_LI)),
+    tabelaNormalOuterRef: `documents/listaDePrecos/${TABELA_ENVIAR_LI}`,
+    depositoOuterRef: refDeposito(DEPOSITO_ENVIAR_LI),
+  });
+  seedRegistro(db, FILHO_ENVIAR_LI, DEPOSITO_ENVIAR_LI, 3);
+  if (familia?.segundoFilho !== undefined)
+    seedRegistro(db, FILHO_2_ENVIAR_LI, DEPOSITO_ENVIAR_LI, 3);
 }
 
 /** The ERP produto behind each store id of the family. */
@@ -186,8 +237,12 @@ const ERP_DO_ID: Readonly<Record<number, string>> = {
 
 /** The Pausar rig with the ERP family of this module; `passos` default: the production table. */
 export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
-  const rig = montarStatusLi(o);
+  const abertas = o.filas === 'abertas';
+  const rig = montarStatusLi(
+    abertas ? { ...o, ambiente: { ...FILAS_ABERTAS_LI, ...o.ambiente } } : o,
+  );
   seedFamiliaEnviarLi(rig.db, o.familia);
+  if (abertas) abrirFilasEnviarLi(rig.db, o.familia);
   if (o.familia?.segundoFilho !== undefined) {
     const pai = rig.paiNaLoja();
     const filhos = Array.isArray(pai.filhos) ? pai.filhos : [];
@@ -203,7 +258,9 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
   let execucoes = 0;
 
   /** A click on Enviar: the start write, then the first task. */
-  async function iniciarEnviar(c: { readonly ficha?: FichaAnuncioLi } = {}): Promise<string> {
+  async function iniciarEnviar(
+    c: { readonly ficha?: FichaAnuncioLi; readonly baixarPreco?: boolean } = {},
+  ): Promise<string> {
     const db = asDb(rig.db);
     const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI };
     const execucao = `exec-enviar-${String(++execucoes)}`;
@@ -218,7 +275,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         agoraMs,
         ficha: c.ficha ?? FICHA_ENVIAR_LI,
         fichaEm: agoraMs,
-        opcoes: { mostrar: false, baixarPreco: false },
+        opcoes: { mostrar: false, baixarPreco: c.baixarPreco ?? false },
         ausenciaConfirmada: null,
       },
     );
@@ -273,7 +330,30 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     return quebras;
   }
 
-  return { ...rig, iniciarEnviar, putsPorId, invariantesEnviar };
+  /**
+   * What every recorded price and stock task keeps: it names a variation of the family, never the
+   * root; the price's origin is `manual`, the stock's `publicacao`, both generation 0; no two
+   * recorded tasks share a name.
+   */
+  function invariantesFilas(): readonly string[] {
+    const quebras: string[] = [];
+    const variacoes = new Set([FILHO_ENVIAR_LI, FILHO_2_ENVIAR_LI]);
+    const nomes = new Set<string>();
+    const conferir = (fluxo: string, id: string, t: Record<string, unknown>, origem: string) => {
+      if (typeof t.produtoId !== 'string' || !variacoes.has(t.produtoId)) {
+        quebras.push(`${fluxo}: ${String(t.produtoId)}`);
+      }
+      if (t.origem !== origem) quebras.push(`${fluxo}: origem ${String(t.origem)}`);
+      if (t.geracao !== 0) quebras.push(`${fluxo}: geração ${String(t.geracao)}`);
+      if (nomes.has(id)) quebras.push(`${fluxo}: ${id} repetido`);
+      nomes.add(id);
+    };
+    for (const c of rig.filaPreco.chamadas) conferir('preço', c.id, c.payload, 'manual');
+    for (const c of rig.filaEstoque.chamadas) conferir('estoque', c.id, c.payload, 'publicacao');
+    return quebras;
+  }
+
+  return { ...rig, iniciarEnviar, putsPorId, invariantesEnviar, invariantesFilas };
 }
 
 export type RigEnviarLi = ReturnType<typeof montarEnviarLi>;

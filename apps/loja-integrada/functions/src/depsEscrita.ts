@@ -134,6 +134,8 @@ export function depsDePrecoLi(
  * - `tentativa`: the Cloud Tasks attempt, 0-based.
  * - `agendador`: the listing producer on the WRITES queue, for the next step, a soft pause or a
  *   courtesy, built from the environment per dispatch.
+ * - `agendadorPreco` / `agendadorEstoque`: the price and stock queues' producers, for the tasks
+ *   of the variations an Enviar edited, built from the environment per dispatch like the send runs'.
  * - `novoId`: one id per dispatch (`randomUUID`).
  */
 export function depsDeAnuncioLi(
@@ -144,6 +146,8 @@ export function depsDeAnuncioLi(
     ...depsDeEscritaLi(registro, inicioDaTarefaMs),
     tentativa: registro.tentativa,
     agendador: criarAgendadorAnuncioLiDoAmbiente(),
+    agendadorPreco: criarAgendadorPrecoLiDoAmbiente(),
+    agendadorEstoque: criarAgendadorEstoqueLiDoAmbiente(),
     novoId: () => randomUUID(),
   };
 }
