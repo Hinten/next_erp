@@ -185,6 +185,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const fila = {
     /** The next enqueue throws this (one-shot). */
     falha: null as Error | null,
+    /** The tasks valve of the listing queue: closed while `true`. */
+    desligado: false,
     chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
   };
   const agendador = criarAgendadorAnuncioLi({
@@ -206,7 +208,9 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         return Promise.resolve();
       },
     }),
-    desligado: false,
+    get desligado() {
+      return fila.desligado;
+    },
   });
 
   const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length);
@@ -393,6 +397,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     gravador,
     relogio,
     agendador,
+    ambiente,
     caminhos: { doc: caminhoDoc, aviso: caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, raiz)) },
     iniciar,
     rodarProxima,

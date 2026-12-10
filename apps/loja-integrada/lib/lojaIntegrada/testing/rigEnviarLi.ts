@@ -23,6 +23,7 @@ import {
   type TabelaDePassosLi,
 } from '../anuncio/despachoAnuncio';
 import { type NotaAnuncioLi, gravarInicioAnuncioLi, lerAnuncioLi } from '../anuncio/estadoAnuncio';
+import { iniciarEnviarAnuncioLi } from '../anuncio/inicioEnviar';
 import { ACAO_ENVIAR_LI } from '../anuncio/passosEnviar';
 import { CANARIO_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
 import { type DocData, type FakeDb, asDb } from './fakeDb';
@@ -284,6 +285,36 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     return execucao;
   }
 
+  let cliques = 0;
+
+  /** A click on Enviar through the start core; `fichaVistaEm` default: the card never saved. */
+  const clicarEnviar = (
+    c: {
+      readonly ficha?: FichaAnuncioLi;
+      readonly fichaVistaEm?: number | null;
+      readonly opcoes?: { readonly mostrar: boolean; readonly baixarPreco: boolean };
+      readonly ausenciaConfirmada?: string | null;
+      readonly produtoId?: string;
+    } = {},
+  ) =>
+    iniciarEnviarAnuncioLi(
+      asDb(rig.db),
+      {
+        contaId: CONTA_ENVIAR_LI,
+        produtoId: c.produtoId ?? RAIZ_ENVIAR_LI,
+        ficha: c.ficha ?? FICHA_ENVIAR_LI,
+        fichaVistaEm: c.fichaVistaEm ?? null,
+        opcoes: c.opcoes ?? { mostrar: false, baixarPreco: false },
+        ausenciaConfirmada: c.ausenciaConfirmada ?? null,
+      },
+      {
+        agoraMs: () => rig.relogio.agoraMs,
+        novoId: () => `exec-clique-${String(++cliques)}`,
+        agendador: rig.agendador,
+        ambiente: rig.ambiente,
+      },
+    );
+
   /** Each PUT: its store id and body. */
   const putsPorId = () =>
     rig.registroDosPuts.map((put) => ({
@@ -353,7 +384,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     return quebras;
   }
 
-  return { ...rig, iniciarEnviar, putsPorId, invariantesEnviar, invariantesFilas };
+  return { ...rig, iniciarEnviar, clicarEnviar, putsPorId, invariantesEnviar, invariantesFilas };
 }
 
 export type RigEnviarLi = ReturnType<typeof montarEnviarLi>;
