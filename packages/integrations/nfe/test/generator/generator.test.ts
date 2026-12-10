@@ -678,15 +678,17 @@ describe('generateNFe — nota de débito with an IBS/CBS adjustment group (#330
 
     [TP_NF_DEBITO.transferenciaCreditoSucessao, '800', '800001'],
   ] as const)(
-    'débito %s: CST %s / %s + gTransfCred alone, XSD-valid',
+    'débito %s: CST %s / %s + gTransfCred alone, competApur first (v1.60), XSD-valid',
     async (tp, cst, cClassTrib) => {
-      const input = debito(tp, { vIBS: 12.34, vCBS: 56.78 });
+      const input = debito(tp, { vIBS: 12.34, vCBS: 56.78, competApur: '2026-11' });
 
       const xml = generateNFe(input).nfeXml;
 
+      // UB106a is the group's FIRST child and 1-1 since NT 2025.002 v1.60 (PL_010i).
       expect(xml).toContain(
         `<IBSCBS><CST>${cst}</CST><cClassTrib>${cClassTrib}</cClassTrib>` +
-          '<gTransfCred><vIBS>12.34</vIBS><vCBS>56.78</vCBS></gTransfCred></IBSCBS>',
+          '<gTransfCred><competApur>2026-11</competApur><vIBS>12.34</vIBS><vCBS>56.78</vCBS>' +
+          '</gTransfCred></IBSCBS>',
       );
 
       // The produto's own classification and rates never reach the wire.
@@ -751,7 +753,11 @@ describe('generateNFe — nota de débito with an IBS/CBS adjustment group (#330
 
   it('adjustment amounts never enter IBSCBSTot vIBS/vCBS (W47/W56 sum gIBSCBS only)', () => {
     const xml = generateNFe(
-      debito(TP_NF_DEBITO.transferenciaCreditoSucessao, { vIBS: 10, vCBS: 90 }),
+      debito(TP_NF_DEBITO.transferenciaCreditoSucessao, {
+        vIBS: 10,
+        vCBS: 90,
+        competApur: '2026-11',
+      }),
     ).nfeXml;
 
     expect(xml).toMatch(/<IBSCBSTot><vBCIBSCBS>0\.00<\/vBCIBSCBS>/);
@@ -780,6 +786,34 @@ describe('generateNFe — nota de débito with an IBS/CBS adjustment group (#330
       expect(() =>
         buildImpostoXml(IMPOSTO, { vProd: 1 }, { ...somente, ajuste: { ...ajuste, competApur } }),
       ).toThrow(/competApur as AAAA-MM/);
+    }
+
+    // gTransfCred without one: 1-1 since NT 2025.002 v1.60 (UB106a) — SEFAZ answers 225.
+
+    const sucessao = {
+      finNFe: 6,
+      tpNFDebito: TP_NF_DEBITO.transferenciaCreditoSucessao,
+      tpNFCredito: null,
+    };
+
+    for (const competApur of [null, '2026-13']) {
+      expect(() =>
+        buildImpostoXml(
+          IMPOSTO,
+          { vProd: 1 },
+          {
+            emitRtc: true,
+            grupos: modoGruposImposto(sucessao),
+            ajuste: {
+              cClassTrib: '800001',
+              grupo: grupoDeAjusteDoTipo(sucessao)!,
+              vIBS: 1,
+              vCBS: 1,
+              competApur,
+            },
+          },
+        ),
+      ).toThrow(/gTransfCred requires competApur as AAAA-MM/);
     }
 
     // The RTC off.

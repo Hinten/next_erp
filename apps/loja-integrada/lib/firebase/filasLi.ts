@@ -4,7 +4,7 @@
  * …/enviar-estoque`), the PRICE queue (`filaPrecoLojaIntegrada`, the manual price push `POST
  * …/enviar-precos`) and the READS queue (`filaLeituraLojaIntegrada`, a reconcile run's first slice:
  * the operator's `POST …/conta/[id]/estoque/reconciliar` and "Atualizar preços", `POST
- * …/conta/[id]/preco/atualizar`). All three are bound to the real Cloud Tasks transport through
+ * …/conta/[id]/preco/atualizar`, and manual order import). All three are bound to Cloud Tasks through
  * this file's ONE `getFunctions(` call ({@link filaDoAppHosting}); the WRITES queue is never bound
  * here (`estrutura.test.ts` pins the queue set of every root). Outside `lib/lojaIntegrada` on
  * purpose: it reads `process.env`, which nothing under that folder may.
@@ -18,7 +18,7 @@
  *   dropped. Set in THIS backend's App Hosting console only, never as an `apphosting.yaml` row.
  * - The sweep-only valve, the SAME variable on both surfaces: `LOJA_INTEGRADA_TASKS_DISABLED`
  *   exactly `'1'` closes every producer here (the pure modules' one rule,
- *   `valvulaDeTarefasLiFechada`); the four routes then answer 503 `LI_TAREFAS_DESLIGADAS` before any
+ *   `valvulaDeTarefasLiFechada`); the routes then answer 503 `LI_TAREFAS_DESLIGADAS` before any
  *   read. Anything else (`true`, ` 1`, blank) leaves it open.
  * - No `oidcToken` option: the Admin SDK stamps the ENQUEUER's own identity on the task.
  *
@@ -33,6 +33,7 @@ import { getFunctions } from 'firebase-admin/functions';
 
 import type {
   TarefaFilaEstoqueLi,
+  TarefaPedidoManualLi,
   TarefaPrecoLi,
   TarefaReconcileEstoqueLi,
 } from '@delfrance/schemas';
@@ -48,6 +49,8 @@ import {
 } from '../lojaIntegrada/estoque/reconcile/agendadorReconcile';
 import {
   FILA_LEITURA_LI,
+  enfileirarNomeandoFalhaTransitoriaLi,
+  tarefaJaExisteLi,
   valvulaDeTarefasLiFechada,
 } from '../lojaIntegrada/notificacoes/agendador';
 import {
@@ -112,4 +115,18 @@ export function agendadorReconcileLiDoAppHosting(): AgendadorReconcileEstoqueLi 
     fila: () => filaDoAppHosting<TarefaReconcileEstoqueLi>(FILA_LEITURA_LI),
     desligado: tarefasLiDesligadasNoAppHosting(),
   });
+}
+
+export async function enfileirarPedidoManualLiAppHosting(
+  tarefa: TarefaPedidoManualLi,
+): Promise<void> {
+  try {
+    await enfileirarNomeandoFalhaTransitoriaLi(() =>
+      filaDoAppHosting<TarefaPedidoManualLi>(FILA_LEITURA_LI).enqueue(tarefa, {
+        id: `pedido-manual-${tarefa.solicitacaoId}`,
+      }),
+    );
+  } catch (err) {
+    if (!tarefaJaExisteLi(err)) throw err;
+  }
 }

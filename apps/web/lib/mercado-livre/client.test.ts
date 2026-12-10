@@ -78,6 +78,27 @@ describe('shipment tracking client', () => {
   });
 });
 
+describe('manual order import client', () => {
+  const input = { integracaoId: 'conta-a', orderId: '2000018144679512' };
+
+  it('sends the order ID as text and reads the import result', async () => {
+    const result = { pedidoId: 'pedido-1', created: true };
+    const fetchImpl = vi.fn().mockResolvedValue(Response.json(result));
+    expect(await client(fetchImpl).importarPedido(input)).toEqual(result);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'http://localhost:3006/api/marketplace/mercado-livre/importar-pedido',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) }),
+    );
+  });
+
+  it('rejects a malformed success body', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(
+      client(async () => Response.json({ pedidoId: 'pedido-1' })).importarPedido(input),
+    ).rejects.toBeInstanceOf(MercadoLivreClientRespostaInvalidaError);
+  });
+});
+
 describe('non-JSON error bodies', () => {
   it('never leaks an HTML 404 page into the error message', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

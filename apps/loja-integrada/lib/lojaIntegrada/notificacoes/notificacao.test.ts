@@ -93,7 +93,8 @@ const COLECAO = 'notificacoesLojaIntegrada';
 const STAMP = '2026-10-13T08:15:58.123456';
 
 /** The id grammar the plan pins (step-3 plan §4), written out here on purpose. */
-const ID_PINADO = /^[A-Za-z0-9_-]{1,128}:[1-9][0-9]{0,15}:(poll|webhook):([0-9]{20}|-)$/;
+const ID_PINADO =
+  /^[A-Za-z0-9_-]{1,128}:[1-9][0-9]{0,15}:(?:(?:poll|webhook):(?:[0-9]{20}|-)|manual:(?:[0-9]{20}|-)(?::[0-9a-fA-F-]{36})?)$/;
 
 beforeEach(() => {
   __resetAllReadCaches();
@@ -261,6 +262,11 @@ describe('the doc id — built from validated parts', () => {
     for (const p of [
       pedido({ dataModificacaoLi: null }),
       pedido({ origem: ORIGEM_NOTIFICACAO_LI.webhook }),
+      pedido({
+        origem: ORIGEM_NOTIFICACAO_LI.manual,
+        dataModificacaoLi: null,
+        solicitacaoId: '1ab4a591-4d63-4e29-b917-d659fc8a7684',
+      }),
       pedido({ contaId: 'A'.repeat(128), numero: '9007199254740991' }),
       pedido({ contaId: 'a_b-C9', numero: '1' }),
     ]) {
@@ -285,6 +291,9 @@ describe('the doc id — built from validated parts', () => {
     const forjado = { ...pedido(), contaId: 'a/b' };
     expect(() => docIdNotificacaoLi(forjado)).toThrow(TypeError);
     expect(() => docIdNotificacaoLi({ ...pedido(), numero: '01' })).toThrow(TypeError);
+    expect(() =>
+      docIdNotificacaoLi(pedido({ origem: ORIGEM_NOTIFICACAO_LI.manual, solicitacaoId: 'a/b' })),
+    ).toThrow(TypeError);
   });
 
   it('the task schema strips unknown keys and refuses a malformed id part', () => {

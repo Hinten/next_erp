@@ -859,7 +859,7 @@ describe('violacoesDoDocumento — the adjustment amounts (gTransfCred / gAjuste
     const v = violacoesDoDocumento({
       ...BASE,
       ...debito(TP_NF_DEBITO.transferenciaCreditoCooperativa),
-      itens: [item(ajuste(1, 9)), item(null, 2), item(undefined, 3)],
+      itens: [item(ajuste(1, 9, '2026-09')), item(null, 2), item(undefined, 3)],
     });
     expect(v).toEqual([
       expect.objectContaining({ regra: REGRA_DOCUMENTO.ajusteAusente, nItem: 2 }),
@@ -870,7 +870,7 @@ describe('violacoesDoDocumento — the adjustment amounts (gTransfCred / gAjuste
     expect(
       regras({
         ...debito(TP_NF_DEBITO.transferenciaCreditoSucessao),
-        itens: [{ ...item(ajuste(0, 5)), cClassTrib: null }],
+        itens: [{ ...item(ajuste(0, 5, '2026-09')), cClassTrib: null }],
       }),
     ).toEqual([]);
   });
@@ -880,12 +880,31 @@ describe('violacoesDoDocumento — the adjustment amounts (gTransfCred / gAjuste
       TP_NF_DEBITO.transferenciaCreditoCooperativa,
       TP_NF_DEBITO.transferenciaCreditoSucessao,
     ]) {
-      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0))] })).toEqual([
+      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0, '2026-09'))] })).toEqual([
         REGRA_DOCUMENTO.ajusteTransfCredZerado,
       ]);
       // Near-miss: one of the two is enough.
-      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0.01))] })).toEqual([]);
+      expect(regras({ ...debito(tp), itens: [item(ajuste(0, 0.01, '2026-09'))] })).toEqual([]);
     }
+  });
+
+  it('competApur — gTransfCred carries it too since NT 2025.002 v1.60 (UB106a, débito 01 and 05)', () => {
+    for (const tp of [
+      TP_NF_DEBITO.transferenciaCreditoCooperativa,
+      TP_NF_DEBITO.transferenciaCreditoSucessao,
+    ]) {
+      const com = (competApur: string | null) =>
+        regras({ ...debito(tp), itens: [item(ajuste(1, 9, competApur))] });
+      expect(com('2026-09')).toEqual([]);
+      expect(com('2025-12')).toEqual([]);
+      expect(com(null)).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+      expect(com('2026-13')).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaInvalida]);
+      expect(com('2026-10')).toEqual([REGRA_DOCUMENTO.ajusteCompetenciaFutura]);
+    }
+    // Near-miss: gEstornoCred (débito 07) has no competApur and asks for none.
+    expect(
+      regras({ ...debito(TP_NF_DEBITO.perdaEstoque), itens: [item(ajuste(1, 9, null))] }),
+    ).toEqual([]);
   });
 
   it('1171 + competApur — gAjusteCompet (débito 02)', () => {

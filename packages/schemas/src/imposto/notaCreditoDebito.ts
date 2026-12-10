@@ -185,5 +185,19 @@ export function grupoDeAjusteDoTipo(t: TipoNotaAjuste): GrupoAjusteRtc | null {
   return null;
 }
 
-/** `competApur` (UB113 / UB132): the apuração month, `AAAA-MM`. */
+/** `competApur` (UB106a / UB113 / UB132): the apuração month, `AAAA-MM`. */
 export const COMPETENCIA_AAAA_MM = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Whether an item's adjustment group carries `competApur`, the apuração month
+ * (1-1, "período atual ou retroativo"). Two groups this ERP emits do:
+ * `gAjusteCompet` (UB113) and, since NT 2025.002 v1.60 (PL_010i, homologação
+ * 07/12/2026, produção 14/12/2026), `gTransfCred` (UB106a, the group's FIRST
+ * child). Without it SEFAZ refuses the whole lote with 225.
+ *
+ * `gCredPresIBSZFM` has its own `competApur` (UB132) too, but crédito 02 is
+ * never emitted (`tipoAindaNaoEmitido`), so it is left out on purpose.
+ */
+export function grupoExigeCompetencia(grupo: GrupoAjusteRtc | null): boolean {
+  return grupo === GRUPO_AJUSTE_RTC.transfCred || grupo === GRUPO_AJUSTE_RTC.ajusteCompet;
+}

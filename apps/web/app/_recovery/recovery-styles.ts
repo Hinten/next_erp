@@ -1,5 +1,10 @@
 // The standalone recovery document and the error boundaries share these styles.
+// The body rule is for the root `error.tsx` boundary on a (legal) route: those
+// pages load no Mantine CSS, and legal.css's `body:has(.legal-root)` reset stops
+// matching once the boundary replaces the subtree, so without it the
+// full-height screen keeps the browser's 8px body margin and scrolls.
 export const recoveryStyles = `
+  body:has(.erp-recovery) { margin: 0; }
   .erp-recovery {
     color-scheme: light dark;
     --recovery-surface: light-dark(#f8f9fa, #1a1b1e);

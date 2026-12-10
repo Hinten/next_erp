@@ -194,7 +194,7 @@ import { escolherNfeParaEnvioAmazon } from '../nfe/pedidoNfe';
 import type {
   DepsImportadorAmazon,
   DetalheImportacaoAmazon,
-  PayloadNotificacaoAmazon,
+  EntradaImportacaoPedidoAmazon,
   ResultadoImportacaoAmazon,
 } from '../notificacoes/notificacao';
 import {
@@ -758,7 +758,7 @@ function naoImportado(
 export async function importarPedidoAmazon(
   db: Firestore,
   contexto: ContextoAmazon,
-  payload: PayloadNotificacaoAmazon,
+  payload: EntradaImportacaoPedidoAmazon,
   deps: DepsImportadorAmazon,
 ): Promise<ResultadoImportacaoAmazon> {
   // 0. Now, ONCE.
@@ -788,6 +788,9 @@ export async function importarPedidoAmazon(
   const contaLida = await lerContaAmazon(db, contaId);
   if (contaLida === null) throw new ContaAmazonNaoEncontradaError(contaId);
   const { conta } = contaLida;
+  if (payload.origem === 'manual' && conta.selling_partner_id !== payload.sellerId) {
+    return { kind: 'vendedor-mudou' };
+  }
 
   // 3. S, and the decisions that write nothing at all.
   const pedidoId = makePedidoIdAmazon(contaId, orderId);
@@ -846,6 +849,7 @@ export async function importarPedidoAmazon(
     pedidoId,
     primeiraLeitura,
     nowUs,
+    ...(payload.origem === 'manual' ? { registrarGravacao: payload.registrarGravacao } : {}),
     mapear: (armazenado) => {
       const par = parClienteEnderecoAmazon(armazenado, resolvido);
       return mapearPedidoAmazon(order, {

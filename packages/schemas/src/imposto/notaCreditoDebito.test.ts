@@ -18,6 +18,7 @@ import {
   cClassTribDoTipo,
   cClassTribVinculadoATipoDeNota,
   grupoDeAjusteDoTipo,
+  grupoExigeCompetencia,
   modoGruposImposto,
   tpNFDebitoBloqueadoPelaSefaz,
 } from './notaCreditoDebito';
@@ -169,6 +170,20 @@ describe('grupoDeAjusteDoTipo — derived from the Anexo III indicators', () => 
     [1, null, null, null],
   ] as const)('finNFe %s débito %s crédito %s → %s', (finNFe, tpNFDebito, tpNFCredito, grupo) => {
     expect(grupoDeAjusteDoTipo({ finNFe, tpNFDebito, tpNFCredito })).toBe(grupo);
+  });
+});
+
+describe('grupoExigeCompetencia — which emitted groups carry competApur', () => {
+  it.each([
+    // NT 2025.002 v1.60 (PL_010i): UB106a is 1-1 inside gTransfCred.
+    [GRUPO_AJUSTE_RTC.transfCred, true],
+    [GRUPO_AJUSTE_RTC.ajusteCompet, true],
+    // Near-misses: no competApur in gEstornoCred; crédito 02 (ZFM) is never emitted.
+    [GRUPO_AJUSTE_RTC.estornoCred, false],
+    [GRUPO_AJUSTE_RTC.credPresIBSZFM, false],
+    [null, false],
+  ] as const)('%s → %s', (grupo, exige) => {
+    expect(grupoExigeCompetencia(grupo)).toBe(exige);
   });
 });
 

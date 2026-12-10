@@ -159,6 +159,7 @@ import {
 } from '@delfrance/integrations-loja-integrada';
 import {
   NOTIFICACAO_RESILIENCIA_STATUS,
+  ORIGEM_NOTIFICACAO_LI,
   TIPO_TAREFA_LI,
   type TipoTarefaLi,
   camposNotificacaoLi,
@@ -223,10 +224,14 @@ export const CONCORRENCIA_REDRIVE_LI = 20;
 export const tarefaLeituraLiSchema = z.object(camposNotificacaoLi());
 export type PayloadNotificacaoLi = z.infer<typeof tarefaLeituraLiSchema>;
 
+function idSolicitacaoManual(p: PayloadNotificacaoLi): string | null {
+  return p.origem === ORIGEM_NOTIFICACAO_LI.manual ? (p.solicitacaoId ?? null) : null;
+}
+
 /**
  * The failure document's id: `<contaId>:<numero>:<origem>:<digits | ->`, where
- * the last segment is the canonical stamp with every non-digit removed (20
- * digits), or `-` without one.
+ * the stamp contains only digits, or `-` when absent. A manual request appends
+ * its UUID so a failure from another submission cannot hide it from the sweep.
  *
  * Every part is validated by the task schema, so no doc-id guard is needed: a
  * `/`, a `.`, a reserved `__x__` or an oversized id cannot be built. The stamp
@@ -241,7 +246,9 @@ export function docIdNotificacaoLi(p: PayloadNotificacaoLi): string {
     throw new TypeError('docIdNotificacaoLi: o payload não passou pelo schema da tarefa');
   }
   const digitos = p.dataModificacaoLi === null ? '-' : p.dataModificacaoLi.replace(/[^0-9]/g, '');
-  return `${p.contaId}:${p.numero}:${p.origem}:${digitos}`;
+  const base = `${p.contaId}:${p.numero}:${p.origem}:${digitos}`;
+  const solicitacaoId = idSolicitacaoManual(p);
+  return solicitacaoId === null ? base : `${base}:${solicitacaoId}`;
 }
 
 /** The sweep's in-run dedup key: the ORDER, whatever stamp or origin named it. */
@@ -251,12 +258,14 @@ export function dedupKeyLi(p: PayloadNotificacaoLi): string {
 
 /** The wire fields written onto a failure document — named one by one, never a spread. */
 function camposDoDocumentoLi(p: PayloadNotificacaoLi): Record<string, unknown> {
+  const solicitacaoId = idSolicitacaoManual(p);
   return {
     tipo: p.tipo,
     contaId: p.contaId,
     numero: p.numero,
     origem: p.origem,
     dataModificacaoLi: p.dataModificacaoLi,
+    ...(solicitacaoId === null ? {} : { solicitacaoId }),
   };
 }
 

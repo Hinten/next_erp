@@ -72,8 +72,8 @@ describe('AjusteRtcSection (#330)', () => {
     render(<Host itens={[linha('a', 'Crédito A'), linha('b', 'Crédito B')]} />);
 
     expect(screen.getByText('Transferência de crédito (gTransfCred)')).toBeTruthy();
-    // No competência outside gAjusteCompet.
-    expect(screen.queryByLabelText('Competência do ajuste do item 1')).toBeNull();
+    // gTransfCred carries competApur since NT 2025.002 v1.60 (UB106a, 1-1).
+    expect(screen.getByLabelText('Competência do ajuste do item 1')).toBeTruthy();
     // Both items still lack amounts: the emission would refuse them.
     expect(
       screen.getByText(
@@ -111,11 +111,32 @@ describe('AjusteRtcSection (#330)', () => {
     });
   });
 
+  it('débito 05: the transfer group asks for the competência too (UB106a)', () => {
+    operacao = debito('05');
+    render(
+      <Host
+        itens={[linha('a', 'Sucessão', { ajusteRtc: { vIBS: 1, vCBS: 9, competApur: null } })]}
+      />,
+    );
+
+    expect(screen.getByText('Transferência de crédito (gTransfCred)')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Competência do ajuste do item 1'), {
+      target: { value: '2026-11' },
+    });
+    expect(formRef.getValues('_itensFlat.0.ajusteRtc')).toEqual({
+      vIBS: 1,
+      vCBS: 9,
+      competApur: '2026-11',
+    });
+  });
+
   it('removing an adjustment stores null — never an empty object', () => {
     operacao = debito('07');
     render(
       <Host itens={[linha('a', 'Perda', { ajusteRtc: { vIBS: 1, vCBS: 9, competApur: null } })]} />,
     );
+    // gEstornoCred has no competApur: the near-miss of the two groups above.
+    expect(screen.queryByLabelText('Competência do ajuste do item 1')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Remover ajuste do item 1' }));
     expect(formRef.getValues('_itensFlat.0.ajusteRtc')).toBeNull();
   });
