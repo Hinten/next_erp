@@ -213,6 +213,10 @@ export const TTL_POLICIES: readonly TtlPolicy[] = [
       'wait of its feed batches). The run document (precosAmazon) is never stamped.',
   },
   {
+    collectionGroup: 'importacoesManuaisAmazon',
+    motivo: 'apps/amazon manual order import: each request receipt, 24 hours after submission.',
+  },
+  {
     collectionGroup: 'importacoesManuaisPedidoLojaIntegrada',
     motivo: 'Loja Integrada manual order import: each request, seven days after submission.',
   },

@@ -37,6 +37,7 @@ const CORPO_DA_ETIQUETA = 'lib/amazon/agendamento/etiquetaAmazon.ts';
 /** The manual stock push route (step 12, PR 12-g), and its body: enqueue-only. */
 const ROTA_ENVIO_MANUAL_ESTOQUE = 'app/api/marketplace/amazon/enviar-estoque/route.ts';
 const CORPO_DO_ENVIO_MANUAL_ESTOQUE = 'lib/amazon/estoque/envioManualEstoque.ts';
+const CORPO_DA_IMPORTACAO_MANUAL = 'lib/amazon/pedidos/solicitarImportacaoManual.ts';
 
 /**
  * The four price routes (step 13, PR 13-g) — the manual push and the conta
@@ -101,6 +102,10 @@ const ROTAS: readonly (readonly [string, number])[] = [
   ...ROTAS_DE_VINCULO.map((rota) => [rota, 0] as const),
   // The two definition routes (step 10, PR 10-c2 — reads only, through the service, below).
   ...ROTAS_DE_DEFINICAO.map((rota) => [rota, 0] as const),
+  // Manual imports enqueue or read a receipt. The reads worker calls Amazon.
+  ['app/api/marketplace/amazon/importar-pedido/route.ts', 0],
+  ['app/api/marketplace/amazon/importar-pedido/status/route.ts', 0],
+  [CORPO_DA_IMPORTACAO_MANUAL, 0],
   // The callback's body lives in `conectar.ts`; the ONE exchange is counted there.
   ['lib/amazon/conta/conectar.ts', 1],
 ];
@@ -118,6 +123,7 @@ const CORPOS_SEM_CONTEXTO = [
   CORPO_DO_ENVIO_MANUAL_ESTOQUE,
   CORPO_DAS_ROTAS_DE_PRECO,
   CORPO_DA_EXECUCAO_DE_PRECO,
+  CORPO_DA_IMPORTACAO_MANUAL,
 ];
 
 /**
@@ -218,11 +224,11 @@ describe('the OAuth routes fit inside the backend ceiling', () => {
   );
 
   it(
-    '★ the fourteen route files are thin (no context, no client, no raw fetch); the seven other bodies call neither the context nor the run, the label route’s body calls each once, the link routes’ body the context once and never the run or a client, and the definition routes’ body reaches the context only through its service, which loads it once',
+    '★ routes are thin and their bodies keep their declared paths to the context and scheduling',
     { timeout: 30_000 },
     () => {
       const rotas = ROTAS.map(([arquivo]) => arquivo).filter((a) => a.startsWith('app/'));
-      expect(rotas).toHaveLength(14);
+      expect(rotas).toHaveLength(16);
       expect(rotas).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
       expect(rotas).toContain(ROTA_ETIQUETA);
       expect(rotas).toEqual(expect.arrayContaining([...ROTAS_DE_VINCULO]));

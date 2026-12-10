@@ -121,6 +121,7 @@ export {
   snapshotPrecoLiCollection,
 } from './sincPrecoLojaIntegradaCollection';
 export { notificacaoAmazonCollection } from './notificacaoAmazonCollection';
+export { importacaoManualAmazonCollection } from './importacaoManualAmazonCollection';
 export { pollPedidosAmazonCollection } from './pollPedidosAmazonCollection';
 export { feedAmazonCollection } from './feedAmazonCollection';
 export { vezFeedAmazonCollection } from './vezFeedAmazonCollection';

@@ -1,6 +1,10 @@
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 
-import { TIPO_TAREFA_AMAZON } from '@delfrance/schemas';
+import {
+  STATUS_IMPORTACAO_MANUAL_AMAZON,
+  tarefaImportacaoManualAmazonSchema,
+  TIPO_TAREFA_AMAZON,
+} from '@delfrance/schemas';
 
 import {
   LOGGER_STDOUT_AMAZON,
@@ -17,6 +21,7 @@ import {
   tratarTarefaLeituraAmazon,
 } from '../../lib/amazon/notificacoes/notificacao';
 import { ACAO_ITENS_AMAZON } from '../../lib/amazon/pedidos/itensAmazon';
+import { processarImportacaoManualAmazon } from '../../lib/amazon/pedidos/processarImportacaoManual';
 import { SEGREDOS_DE_LEITURA_AMAZON, depsDeLeituraAmazon } from './depsLeitura';
 import { getDb } from './lib/admin';
 import { tasksInvokerOptions } from './tasksInvoker';
@@ -159,6 +164,26 @@ export const filaLeituraAmazon = onTaskDispatched(
     const dados: unknown = req.data;
     const tentativa = req.retryCount ?? 0;
     const idTarefa = req.id ?? null;
+    const manual = tarefaImportacaoManualAmazonSchema.safeParse(dados);
+    if (manual.success) {
+      const resultado = await processarImportacaoManualAmazon(getDb(), manual.data, {
+        ...depsDeLeituraAmazon(),
+        registro: { fluxo: FLUXO_LEITURA_AMAZON.intake, tentativa, idTarefa },
+      });
+      registrarEventoAmazon(
+        LOGGER_STDOUT_AMAZON,
+        'tarefa',
+        resultado?.status === STATUS_IMPORTACAO_MANUAL_AMAZON.falhou ? 'WARNING' : 'INFO',
+        '[amazon] importação manual de pedido',
+        {
+          tipo: manual.data.tipo,
+          solicitacaoId: manual.data.solicitacaoId,
+          resultado: resultado?.status ?? null,
+        },
+        { fluxo: FLUXO_LEITURA_AMAZON.intake, tentativa, idTarefa },
+      );
+      return;
+    }
     const r = await despachar(dados, tentativa, idTarefa);
     // ONE line per dispatch (a transient failure that rethrows for the queue's
     // retry writes none: the runtime logs the throw, already sanitized by the

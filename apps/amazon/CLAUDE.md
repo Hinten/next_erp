@@ -65,6 +65,18 @@ string; no web caller yet). The stock and price sets':
 `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the price run's
 `AtualizacaoPrecosAmazon`.
 
+## Operator order imports
+
+`POST /api/marketplace/amazon/importar-pedido` starts one request for the selected
+account. `GET /api/marketplace/amazon/importar-pedido/status` returns that
+request's result to its owner. Both require `PERM.integracao.read | PERM.pedido.write`.
+The request UUID names the task on `filaLeituraAmazon`. Its Admin-only receipt
+expires after 24 hours and records successful order writes in the same batch.
+
+Release the Functions worker with support for `importar-pedido-manual` before
+releasing the Amazon API and the web action. The existing cutover deploy of
+`firestore.indexes.json` applies the receipt's expiration policy.
+
 ## Receiver (step 3)
 
 - `POST /api/webhooks/amazon` (= `CAMINHO_RECEPTOR_AMAZON`, the relay contract in

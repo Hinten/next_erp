@@ -295,6 +295,7 @@ describe('the importer binding and the final attempt', () => {
   it('passes the importer the REAL seam table hands back, read per dispatch: importado ⇒ done, no row', async () => {
     const importados: PayloadNotificacaoAmazon[] = [];
     const sentinela: ImportadorPedidoAmazon = (_db, _contexto, payload) => {
+      if (payload.origem === 'manual') throw new Error('esperava uma notificação');
       importados.push(payload);
       return Promise.resolve({ kind: 'importado' });
     };
