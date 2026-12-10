@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { CRT, CSOSN, ORIGEM } from '@delfrance/schemas';
 import type { FieldRenderProps } from '@delfrance/ui';
@@ -91,5 +91,52 @@ describe('operação Impostos (padrão) tab — the editor problems (#1655)', ()
 
     expect(renderizouOForm).toHaveBeenCalledTimes(antes);
     expect(screen.getByText(TITULO)).toBeTruthy();
+  });
+});
+
+/** The tipo-de-débito picker, rendered the way ObjectView hands it its props. */
+function renderTipoDebito(value: string | null, onChange = vi.fn()) {
+  const renderInput = operacaoStaticFields.tpNFDebito?.renderInput;
+  if (!renderInput) throw new Error('tpNFDebito has no renderInput');
+  const p = {
+    name: 'tpNFDebito',
+    label: 'Tipo de nota de débito',
+    value,
+    onChange,
+    onBlur: vi.fn(),
+  } as unknown as FieldRenderProps;
+  render(<Host values={{ finNFe: 6, tpNFDebito: value }}>{renderInput(p)}</Host>);
+  return onChange;
+}
+
+describe('operação tipo de débito picker — 03/08 blocked by SEFAZ (1289)', () => {
+  const disabled = (o: HTMLElement) => o.hasAttribute('data-combobox-disabled');
+
+  it('lists 03 and 08 disabled with the reason; every other tipo stays selectable', () => {
+    const onChange = renderTipoDebito(null);
+    fireEvent.click(screen.getByRole('combobox', { name: 'Tipo de nota de débito' }));
+    const opcoes = within(screen.getByRole('listbox')).getAllByRole('option');
+    expect(opcoes.filter(disabled).map((o) => o.textContent)).toEqual([
+      '03 — Débitos de notas fiscais não processadas na apuração — bloqueado pela SEFAZ (1289)',
+      '08 — Desenquadramento do Simples Nacional — bloqueado pela SEFAZ (1289)',
+    ]);
+    // Near-miss: the other six are offered as before.
+    expect(opcoes.filter((o) => !disabled(o)).map((o) => o.textContent?.slice(0, 2))).toEqual([
+      '01',
+      '02',
+      '04',
+      '05',
+      '06',
+      '07',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: /^07 — / }));
+    expect(onChange).toHaveBeenCalledWith('07');
+  });
+
+  it('an operação already holding 08 still shows it, so the 1289 error has a visible value', () => {
+    renderTipoDebito('08');
+    expect(
+      (screen.getByRole('combobox', { name: 'Tipo de nota de débito' }) as HTMLInputElement).value,
+    ).toBe('08 — Desenquadramento do Simples Nacional — bloqueado pela SEFAZ (1289)');
   });
 });

@@ -11,6 +11,7 @@ import {
   nomeDoItem,
   REGRA_DOCUMENTO,
   tipoAindaNaoEmitido,
+  tpNFDebitoBloqueadoPelaSefaz,
   violacoesDoDocumento,
   type AjusteRtcItem,
   type GrupoAjusteRtc,
@@ -72,7 +73,11 @@ export function AjusteRtcSection({ form, db, disabled }: AjusteRtcSectionProps) 
     tpNFDebito: operacaoDoc?.data.tpNFDebito ?? null,
     tpNFCredito: operacaoDoc?.data.tpNFCredito ?? null,
   };
-  const grupo = tipoAindaNaoEmitido(tipo) ? null : grupoDeAjusteDoTipo(tipo);
+  // No editor for a tipo that cannot be emitted: crédito 02/05 (this ERP's
+  // policy) and débito 03/08 (SEFAZ blocks them, 1289 — the operação form and
+  // the emission say so).
+  const semEmissao = tipoAindaNaoEmitido(tipo) || tpNFDebitoBloqueadoPelaSefaz(tipo.tpNFDebito);
+  const grupo = semEmissao ? null : grupoDeAjusteDoTipo(tipo);
 
   const linhas = itensFlat
     .map((item, index) => ({ item, index }))

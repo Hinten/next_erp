@@ -231,6 +231,13 @@ conforme a finalidade.
 7. Perda em estoque (Perecimento, Perda, Furto, Roubo)
 8. Desenquadramento do SN
 
+⚠️ **v1.60 (dez/2026) bloqueia os tipos 3 e 8**: RV **B25.1-30** →
+**cStat 1289** "Rejeição: Tipo de nota de débito bloqueado" para `finNFe=6`
+com `tpNFDebito` 03 ou 08 — homologação até 07/12/2026, produção 14/12/2026.
+Os valores continuam no enum do XSD (e o ERP mantém 811002/811003 reservados
+a eles, pela UB14-60), mas nenhuma nota assim é autorizada; a NT não dá data
+de liberação. Os outros seis tipos (01, 02, 04, 05, 06, 07) seguem valendo.
+
 **`tpNFCredito` valores:**
 1. Multa e Juros
 2. Apropriação de crédito presumido de IBS sobre o saldo devedor na ZFM
@@ -252,7 +259,11 @@ tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
 
 - **Operação**: `finNFe` 5/6 + `tpNFDebito`/`tpNFCredito` (`operacao.ts`); o
   formulário valida B25-110/120, B25.1 e B25.2 com as MESMAS regras do pré-voo
-  (`violacoesDaOperacao`). `tpNFCredito` 06 (retorno por recusa parcial) entrou
+  (`violacoesDaOperacao`). Débito 03/08 (`TP_NF_DEBITO_BLOQUEADOS`,
+  `imposto/notaCreditoDebito.ts`) é a violação `tpNFDebitoBloqueado` (1289):
+  o formulário não salva a operação, o gerador (`ide.ts`) e o pré-voo do
+  `apps/nfe` recusam antes de consumir número, e o painel de ajuste do pedido
+  não oferece editor — como crédito 02/05, que o ERP não emite por política. `tpNFCredito` 06 (retorno por recusa parcial) entrou
   com o PL_010f: modo `completo` (exceção da B25-80), referência por item
   permitida (exceção da 1042) e exigida (1038), cClassTrib “não limitar”.
 - **Grupos do item** (`modoGruposImposto`, `imposto/notaCreditoDebito.ts`):
@@ -284,7 +295,7 @@ tipo 2 (ZFM)** só pode ser emitida a partir de **janeiro/2029** (RV B25.2-30).
   | Tipo | cClassTrib | Grupo | Regras |
   |---|---|---|---|
   | débito 01 / 05 | 800002 / 800001 | `gTransfCred {vIBS, vCBS}` | 1129: IBS ou CBS > 0 |
-  | débito 02 / 03 / 08 | 811001 / 811002 / 811003 | `gAjusteCompet {competApur, vIBS, vCBS}` | 1171: IBS ou CBS > 0; `competApur` AAAA-MM, mês da emissão ou anterior (UB113) |
+  | débito 02 / 03 / 08 | 811001 / 811002 / 811003 | `gAjusteCompet {competApur, vIBS, vCBS}` | 1171: IBS ou CBS > 0; `competApur` AAAA-MM, mês da emissão ou anterior (UB113). 03/08 bloqueados desde a v1.60 (1289) |
   | débito 07 | 410030 | `gEstornoCred {vIBSEstCred, vCBSEstCred}` + modo `completo` | valores podem ser zero (exceção da UB116-30) |
 
   **Totais**: `IBSCBSTot` vBC/vIBS/vCBS somam SÓ `gIBSCBS` (W35/W47/W56), então
@@ -519,6 +530,7 @@ Categorização por área. Lista completa no PDF (~150 RVs novas).
 | `B25-100` | 1003 | NF-e de Crédito referenciando modelo ≠ 55 (crédito 03 aceita 65) |
 | `B25-110` / `B25-120` | 1161 / 1162 | crédito que não é entrada / débito que não é saída |
 | `B25.1-10` / `B25.1-20` | 1139 / 1009 | `tpNFDebito` sem finNFe=6 / finNFe=6 sem `tpNFDebito` |
+| `B25.1-30` | 1289 | finNFe=6 com `tpNFDebito` 03 ou 08 — tipo bloqueado (v1.60; homologação até 07/12/2026, produção 14/12/2026) |
 | `B25.2-10` / `B25.2-20` | 1163 / 1164 | `tpNFCredito` sem finNFe=5 / finNFe=5 sem `tpNFCredito` |
 | `B25.2-30` | 1145 | NF-e de Crédito tipo 2 (ZFM) com ano emissão < 2029 |
 | `B25.2-40` | 1152 | crédito 03 (retorno) que não é entrada |

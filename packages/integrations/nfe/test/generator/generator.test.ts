@@ -703,10 +703,8 @@ describe('generateNFe — nota de débito with an IBS/CBS adjustment group (#330
 
   it.each([
     [TP_NF_DEBITO.anulacaoCreditoSaidaImuneIsenta, '811001'],
-
-    [TP_NF_DEBITO.debitoNotaNaoProcessada, '811002'],
-
-    [TP_NF_DEBITO.desenquadramentoSimples, '811003'],
+    // 03 → 811002 and 08 → 811003 bind the same group, but SEFAZ blocks both
+    // tipos since NT 2025.002 v1.60 (1289): see the refusal below.
   ] as const)(
     'débito %s: CST 811 / %s + gAjusteCompet with competApur, XSD-valid',
     async (tp, cClassTrib) => {
@@ -718,6 +716,17 @@ describe('generateNFe — nota de débito with an IBS/CBS adjustment group (#330
       );
 
       await xsdValid(input);
+    },
+  );
+
+  it.each([TP_NF_DEBITO.debitoNotaNaoProcessada, TP_NF_DEBITO.desenquadramentoSimples] as const)(
+    'débito %s is refused before any XML — SEFAZ blocks it (B25.1-30, 1289)',
+    (tp) => {
+      const input = debito(tp, { vIBS: 1, vCBS: 9, competApur: '2026-04' });
+
+      expect(() => generateNFe(input)).toThrow(NFeIdeError);
+
+      expect(() => generateNFe(input)).toThrow(/bloqueou este tipo de nota de débito.*1289/);
     },
   );
 

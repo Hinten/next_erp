@@ -52,6 +52,7 @@ import {
   GRUPO_AJUSTE_RTC,
   cClassTribCompativelComTipo,
   grupoDeAjusteDoTipo,
+  tpNFDebitoBloqueadoPelaSefaz,
   type TipoNotaAjuste,
 } from './notaCreditoDebito';
 
@@ -126,6 +127,11 @@ export const REGRA_DOCUMENTO = {
   tpNFDebitoIndevido: 'tpNFDebitoIndevido',
   /** 1009 (B25.1-20) — a nota de débito without its `tpNFDebito`. */
   tpNFDebitoAusente: 'tpNFDebitoAusente',
+  /**
+   * 1289 (B25.1-30, NT 2025.002 v1.60) — débito 03 or 08, which SEFAZ blocks:
+   * see `TP_NF_DEBITO_BLOQUEADOS`.
+   */
+  tpNFDebitoBloqueado: 'tpNFDebitoBloqueado',
   /** 1163 (B25.2-10) — `tpNFCredito` on a nota that is not de crédito. */
   tpNFCreditoIndevido: 'tpNFCreditoIndevido',
   /** 1164 (B25.2-20) — a nota de crédito without its `tpNFCredito`. */
@@ -304,6 +310,12 @@ export const REGRAS_DOCUMENTO = {
     cStat: '1009',
     severidade: B,
     texto: 'Informe o tipo da nota de débito.',
+  },
+  tpNFDebitoBloqueado: {
+    cStat: '1289',
+    severidade: B,
+    texto:
+      'A SEFAZ bloqueou este tipo de nota de débito (NT 2025.002 v1.60): os tipos 03 (débitos de notas não processadas na apuração) e 08 (desenquadramento do Simples Nacional) não podem ser emitidos.',
   },
   tpNFCreditoIndevido: {
     cStat: '1163',
@@ -573,6 +585,9 @@ export function violacoesDaOperacao(e: EntradaRegrasOperacao): ViolacaoDocumento
     out.push(violacao(REGRA_DOCUMENTO.tpNFDebitoIndevido, null));
   }
   if (debito && e.tpNFDebito == null) out.push(violacao(REGRA_DOCUMENTO.tpNFDebitoAusente, null));
+  if (debito && tpNFDebitoBloqueadoPelaSefaz(e.tpNFDebito)) {
+    out.push(violacao(REGRA_DOCUMENTO.tpNFDebitoBloqueado, null));
+  }
   if (e.tpNFCredito != null && !credito) {
     out.push(violacao(REGRA_DOCUMENTO.tpNFCreditoIndevido, null));
   }
@@ -635,6 +650,11 @@ function violacoesDaNotaDeAjuste(e: EntradaRegrasDocumento): ViolacaoDocumento[]
   if (!e.emitRtc) out.push(violacao(REGRA_DOCUMENTO.notaAjusteSemReformaTributaria, null));
   if (tipoAindaNaoEmitido(e)) {
     out.push(violacao(REGRA_DOCUMENTO.notaAjusteTipoNaoSuportado, null));
+    return out;
+  }
+  // B25.1-30 (1289) is violacoesDaOperacao's; the amounts of a tipo SEFAZ
+  // refuses outright are moot, so they raise nothing of their own.
+  if (e.finNFe === FIN_NFE_OPERACAO.debito && tpNFDebitoBloqueadoPelaSefaz(e.tpNFDebito)) {
     return out;
   }
   if (grupo == null) {

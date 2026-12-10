@@ -287,6 +287,7 @@ CRT=3; em produção ela segue "implementação futura", v1.53):
 | 1001 | Nota de crédito/débito com ICMS/PIS/COFINS/IPI (só IBS/CBS) | B25-80 |
 | 1003 | Nota de crédito referenciando documento que não é NF-e 55 | B25-100 |
 | 1009 / 1139 | Nota de débito sem `tpNFDebito` / `tpNFDebito` sem finNFe=6 | B25.1-20 / B25.1-10 |
+| 1289 | Tipo de nota de débito bloqueado — `tpNFDebito` 03 ou 08 (NT 2025.002 v1.60) | B25.1-30 |
 | 1164 / 1163 | Nota de crédito sem `tpNFCredito` / `tpNFCredito` sem finNFe=5 | B25.2-20 / B25.2-10 |
 | 1161 / 1162 / 1152 | Crédito não-entrada / débito não-saída / crédito 03 não-entrada | B25-110 / B25-120 / B25.2-40 |
 | 254 / 255 / 269 / 678 / 1027 | NF referenciada do crédito: ausente / várias / outro CNPJ / outra UF / indevida (ZFM) | B25-30…65 |
