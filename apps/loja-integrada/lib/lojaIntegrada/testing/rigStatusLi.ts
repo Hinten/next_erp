@@ -57,6 +57,8 @@ export interface OpcoesRigStatusLi {
   /** The listing valve (default `on`) and its canary (default `*`). */
   readonly valvula?: string;
   readonly canario?: string;
+  /** More of the environment, over the rest (other flows' valves). */
+  readonly ambiente?: Readonly<Record<string, string>>;
   /** Every store call takes its whole deadline, and every wait its length, on the rig's clock. */
   readonly cronometrado?: boolean;
   /** The dispatch's step table (default: the production one). */
@@ -199,6 +201,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     [CHAMADAS_ENV_LI]: MODO_LI.on,
     [VALVULA_ENV_LI.anuncio]: o.valvula ?? MODO_LI.on,
     [CANARIO_ENV_LI.anuncio]: o.canario ?? '*',
+    ...o.ambiente,
   };
   let despachos = 0;
   let execucoes = 0;

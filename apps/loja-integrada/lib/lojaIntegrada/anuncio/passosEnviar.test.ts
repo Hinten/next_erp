@@ -22,10 +22,10 @@ import {
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
-import { MODO_LI } from '../core/valvulas';
+import { CANARIO_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
 import { categoriaLi, marcaLi } from '../testing/catalogoLi';
 import { type DocData, asDb, grpc } from '../testing/fakeDb';
-import { AGORA_MS, caminhoCredencial } from '../testing/fixtures';
+import { AGORA_MS, caminhoConta, caminhoCredencial } from '../testing/fixtures';
 import {
   type GravacaoProdutoLi,
   ID_FILHO_ANUNCIO_LI,
@@ -35,6 +35,7 @@ import {
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
 import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import type { TabelaDePassosLi } from './despachoAnuncio';
 import {
   CONTA_ENVIAR_LI,
@@ -315,6 +316,66 @@ describe('Enviar — the main product', () => {
     expect(rig.lido()).toMatchObject({
       estado: E.erro,
       codigo: CODIGO_ANUNCIO_LI.categoriaInexistente,
+    });
+  });
+
+  describe('a family this conta’s store does not have', () => {
+    /**
+     * The family's links name another conta, so nothing of it is in this conta's store; the conta
+     * names a price table and a depósito, and both flows a new product needs are open.
+     */
+    const semVinculo = () => {
+      const rig = ate0Fim({
+        familia: { raiz: { precos: { 'tab-n': { valor: 50 } } } },
+        ambiente: {
+          [VALVULA_ENV_LI.preco]: MODO_LI.on,
+          [CANARIO_ENV_LI.preco]: '*',
+          [VALVULA_ENV_LI.estoque]: MODO_LI.on,
+          [CANARIO_ENV_LI.estoque]: '*',
+        },
+      });
+      const conta = rig.db.ler(caminhoConta(CONTA_ENVIAR_LI)) ?? {};
+      rig.db.seed(caminhoConta(CONTA_ENVIAR_LI), {
+        ...conta,
+        depositoOuterRef: 'documents/depositos/dep-1',
+        tabelaNormalOuterRef: 'documents/listaDePrecos/tab-n',
+      });
+      seedLinkFilho(rig.db, RAIZ_ENVIAR_LI, 'link-500', 'conta-2', ID_PAI_ANUNCIO_LI);
+      seedLinkFilho(rig.db, FILHO_ENVIAR_LI, 'link-501', 'conta-2', ID_FILHO_ANUNCIO_LI);
+      return rig;
+    };
+
+    it('its category and brand to check ⇒ one list each, then `falha-interna` at the create, nothing sent', async () => {
+      const rig = semVinculo();
+      await enviarTudo(rig);
+      expect(rig.p.chamadas()).toEqual(['GET /v1/categoria/', 'GET /v1/marca/']);
+      expect(rig.lido().membros.map((m) => [m.produtoId, m.idLi])).toEqual([
+        [RAIZ_ENVIAR_LI, null],
+        [FILHO_ENVIAR_LI, null],
+      ]);
+      expect(rig.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+        passo: { produtoId: RAIZ_ENVIAR_LI, etapa: ETAPA.criar },
+        cadastro: { categorias: [{ id: 1 }], marcas: [{ id: 1 }] },
+      });
+      expect(rig.logger.error).toHaveBeenCalledWith(
+        '[loja-integrada/anuncio] passo-nao-construido',
+        expect.objectContaining({ etapa: ETAPA.criar }),
+      );
+      expect(rig.puts()).toEqual([]);
+    });
+
+    it('a category the store does not have ⇒ `categoria-inexistente`, nothing else read or sent', async () => {
+      const rig = semVinculo();
+      await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, categorias: [7] } });
+      expect(rig.p.chamadas()).toEqual(['GET /v1/categoria/']);
+      expect(rig.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.categoriaInexistente,
+      });
+      expect(rig.lido().mensagem).toContain('Loja conta-1');
+      expect(rig.puts()).toEqual([]);
     });
   });
 
