@@ -1,9 +1,25 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { rem } from '@mantine/core';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Firestore } from 'firebase/firestore';
-import type { EngineProduto, ExpectedItem } from '@delfrance/schemas';
+import {
+  buildFotoRefsFromArquivoId,
+  type EngineProduto,
+  type ExpectedItem,
+} from '@delfrance/schemas';
+import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
+
+const { getDocMock } = vi.hoisted(() => ({ getDocMock: vi.fn() }));
+
+vi.mock('firebase/firestore', () => ({ getDoc: getDocMock }));
+vi.mock('@delfrance/storage', () => ({
+  arquivoCollection: { docRef: (_db: Firestore, _ctx: object, id: string) => `arquivos/${id}` },
+}));
+vi.mock('@/lib/data/produtoCollection', () => ({
+  produtoCollection: { docRef: (_db: Firestore, _ctx: object, id: string) => `produtos/${id}` },
+}));
 
 vi.mock('@/components/virtual-rows/useVirtualRows', () => ({
   useVirtualRows: (count: number) => ({
@@ -13,6 +29,28 @@ vi.mock('@/components/virtual-rows/useVirtualRows', () => ({
 }));
 
 import { ExpectedPane, flattenExpected } from './ExpectedPane';
+
+const db = {} as Firestore;
+const cover = (id: string, variantePath: string | null = null) => ({
+  ...buildFotoRefsFromArquivoId(id),
+  variantePath,
+  grupoDeVariacoesOuterRef: null,
+});
+
+function mockDocs(docs: Record<string, unknown>) {
+  getDocMock.mockImplementation((path: string) => Promise.resolve({ data: () => docs[path] }));
+}
+
+function renderWithPhotos(children: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MantineTestProvider>{children}</MantineTestProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => getDocMock.mockReset());
 
 function nonKit(pos: number, concluido: boolean): ExpectedItem {
   return {
@@ -74,18 +112,17 @@ describe('ExpectedPane', () => {
     fotos: null,
   });
 
-  function renderPane(expected: ExpectedItem[]) {
-    const produtos = new Map<string, EngineProduto>([
-      ['c1', produto('c1')],
-      ['c2', produto('c2')],
-    ]);
-    return render(
-      <QueryClientProvider client={new QueryClient()}>
-        <MantineTestProvider>
-          <ExpectedPane db={{} as Firestore} expected={expected} produtos={produtos} />
-        </MantineTestProvider>
-      </QueryClientProvider>,
+  function renderPane(
+    expected: ExpectedItem[],
+    overrides: Record<string, Partial<EngineProduto>> = {},
+  ) {
+    const produtos = new Map(
+      ['k0', 'k1', 'c1', 'c2'].map((id) => [
+        id,
+        { ...produto(id), nome: id.startsWith('k') ? null : `Produto ${id}`, ...overrides[id] },
+      ]),
     );
+    return renderWithPhotos(<ExpectedPane db={db} expected={expected} produtos={produtos} />);
   }
 
   it('renders kit component rows and hides completed items', () => {
@@ -100,5 +137,83 @@ describe('ExpectedPane', () => {
   it('shows the all-done message when nothing remains', () => {
     const { container } = renderPane([nonKit(0, true)]);
     expect(container.textContent).toContain('Todos os produtos já foram lançados');
+  });
+
+  it('shows the parent cover for a kit, a matching parent photo for its component, and a placeholder for a family without photos', async () => {
+    const white = 'grupoDeVariacoes/CORES/variacoes/branco';
+    const blue = 'grupoDeVariacoes/CORES/variacoes/azul';
+    mockDocs({
+      'produtos/family': { fotos: [cover('family'), cover('blue', blue), cover('white', white)] },
+      'produtos/empty-family': { fotos: [] },
+      'arquivos/family_200': { url: 'https://example.test/family.jpg' },
+      'arquivos/white_200': { url: 'https://example.test/white.jpg' },
+    });
+
+    renderPane([kit(0)], {
+      k0: { nome: 'Produto kit', paiId: 'family' },
+      c1: { paiId: 'family', variacoesUid: [white] },
+      c2: { paiId: 'empty-family' },
+    });
+
+    const kitImage = await screen.findByRole('img', { name: 'Produto kit' });
+    const componentImage = await screen.findByRole('img', { name: 'Produto c1' });
+    const placeholder = await screen.findByRole('img', { name: 'Sem foto' });
+
+    expect(kitImage.getAttribute('src')).toBe('https://example.test/family.jpg');
+    expect(kitImage.style.width).toBe(rem(62));
+    expect(componentImage.getAttribute('src')).toBe('https://example.test/white.jpg');
+    expect(componentImage.style.width).toBe(rem(52));
+    expect(placeholder.style.width).toBe(rem(52));
+    expect(getDocMock.mock.calls.filter(([path]) => path === 'produtos/family')).toHaveLength(1);
+    expect(getDocMock).not.toHaveBeenCalledWith('arquivos/blue_200');
+  });
+
+  it('uses the variant’s own cover and skips missing thumbnails', async () => {
+    mockDocs({
+      'arquivos/own_400': { url: ' ' },
+      'arquivos/own': { url: 'https://example.test/own.jpg' },
+    });
+    renderWithPhotos(
+      <ProdutoFotoCell
+        db={db}
+        produto={{ fotos: [cover('own')], paiId: 'family' }}
+        alt="Produto"
+      />,
+    );
+
+    const image = await screen.findByRole('img', { name: 'Produto' });
+    expect(image.getAttribute('src')).toBe('https://example.test/own.jpg');
+    expect(image.style.width).toBe(rem(40));
+    expect(getDocMock.mock.calls).toEqual([
+      ['arquivos/own_200'],
+      ['arquivos/own_400'],
+      ['arquivos/own'],
+    ]);
+  });
+
+  it('tries the next size when the image fails to load and shows a placeholder when all fail', async () => {
+    mockDocs({
+      'arquivos/own_200': { url: 'https://example.test/200.jpg' },
+      'arquivos/own_400': { url: 'https://example.test/400.jpg' },
+      'arquivos/own': { url: 'https://example.test/original.jpg' },
+    });
+    renderWithPhotos(<ProdutoFotoCell db={db} produto={{ fotos: [cover('own')] }} alt="Produto" />);
+
+    for (const filename of ['200.jpg', '400.jpg', 'original.jpg']) {
+      const src = `https://example.test/${filename}`;
+      const image = await waitFor(() => {
+        const current = screen.getByRole('img', { name: 'Produto' });
+        expect(current.getAttribute('src')).toBe(src);
+        return current;
+      });
+      fireEvent.error(image);
+    }
+
+    expect(await screen.findByRole('img', { name: 'Sem foto' })).toBeTruthy();
+    expect(getDocMock.mock.calls).toEqual([
+      ['arquivos/own_200'],
+      ['arquivos/own_400'],
+      ['arquivos/own'],
+    ]);
   });
 });

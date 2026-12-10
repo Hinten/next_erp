@@ -3,9 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getDoc, onSnapshot, type Firestore } from 'firebase/firestore';
 import { useQuery } from '@tanstack/react-query';
-import type { Produto } from '@delfrance/schemas';
 import { arquivoCollection } from '@delfrance/storage';
-import { coverArquivoIds } from './fotoRefs';
 
 /**
  * Lazy cover-photo URL resolution for produto rows. A produto's `fotos` carry
@@ -20,9 +18,7 @@ import { coverArquivoIds } from './fotoRefs';
  * two produtos sharing a photo share one fetch, and `enabled` gates the query
  * so produtos WITHOUT a photo never read at all.
  *
- * Shared home (#159): the checkout panes and the /produtos Foto column both use
- * it. Typed structurally on `fotos` so `Produto` and the checkout engine's
- * `EngineProduto` (whose `fotos` is `Produto['fotos'] | null`) both fit.
+ * The shared photo cell uses this in checkout and the /produtos Foto column.
  *
  * ⚠️ Which documents to try, and why the ladder is on document EXISTENCE rather
  * than on a non-null ref string, lives in the React-free `./fotoRefs` — the
@@ -159,34 +155,28 @@ export function useFirstExistingArquivoUrl(
 }
 
 /**
- * The public URL of a produto's cover photo. Keyed by the candidate ids so two
- * rows sharing a photo share one fetch; `enabled` gates the query so produtos
- * without a foto never read.
+ * Resolve the first candidate with a download URL. Return its id so the caller
+ * can resume after that file if the browser cannot load it.
  *
- * Returns `{ url, resolved }` rather than a bare `string | null` because a
- * caller has to tell PENDING from RESOLVED-TO-NOTHING. `url` is null in four
- * different situations — still fetching, the produto has no foto at all, every
- * arquivo doc it names is gone, and none of them carries a `url` — and a list
- * cell that reads null as "loading" skeletons forever on the last three.
- * `resolved` is true once there is nothing left to wait for.
+ * `resolved` distinguishes a pending lookup from a finished or empty one,
+ * so the cell can stop showing a skeleton when every candidate is unavailable.
  */
 export function useProdutoFotoUrl(
   db: Firestore,
-  produto: Pick<Produto, 'fotos'> | null | undefined,
-): { url: string | null; resolved: boolean } {
-  const arquivoIds = useMemo(() => coverArquivoIds(produto), [produto]);
+  arquivoIds: readonly string[],
+): { photo: { id: string; url: string } | null; resolved: boolean } {
   const query = useQuery({
     queryKey: ['produto-foto-capa', arquivoIds],
     enabled: arquivoIds.length > 0,
     // Photos are immutable within a session — cache aggressively.
     staleTime: Infinity,
-    queryFn: async (): Promise<string | null> => {
+    queryFn: async () => {
       // Best first, stopping at the first candidate that actually resolves — a
       // missing derivative degrades to the original instead of to nothing.
       for (const id of arquivoIds) {
         const snap = await getDoc(arquivoCollection.docRef(db, {}, id));
-        const url = snap.exists() ? (snap.data().url ?? null) : null;
-        if (url !== null) return url;
+        const url = snap.data()?.url;
+        if (typeof url === 'string' && url.trim() !== '') return { id, url };
       }
       return null;
     },
@@ -194,5 +184,5 @@ export function useProdutoFotoUrl(
   // No refs to resolve → already settled. Otherwise wait for success OR error:
   // a failed read is a resolved absence, not a permanent pending state.
   const resolved = arquivoIds.length === 0 || query.isSuccess || query.isError;
-  return { url: query.data ?? null, resolved };
+  return { photo: query.data ?? null, resolved };
 }
