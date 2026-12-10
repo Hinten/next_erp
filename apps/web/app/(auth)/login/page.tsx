@@ -18,6 +18,25 @@ import {
 import { getFirebaseAuth } from '@/lib/firebase/client';
 import { LegalLinks } from './LegalLinks';
 
+function resolveLoginDestination(search: string, origin: string): string {
+  const next = new URLSearchParams(search).get('next');
+  if (!next?.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) {
+    return '/inicio';
+  }
+
+  const destination = URL.canParse(next, origin) ? new URL(next, origin) : null;
+  if (!destination || destination.origin !== origin || destination.pathname.startsWith('//')) {
+    return '/inicio';
+  }
+
+  const pathname = destination.pathname.replace(/\/+$/, '');
+  if (pathname === '' || pathname === '/login' || pathname === '/recuperar') {
+    return '/inicio';
+  }
+
+  return `${destination.pathname}${destination.search}${destination.hash}`;
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
@@ -31,7 +50,8 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await signInWithEmailAndPassword(getFirebaseAuth(), email, password);
-      router.replace('/inicio');
+      const { search, origin } = window.location;
+      router.replace(resolveLoginDestination(search, origin));
     } catch (err) {
       if (err instanceof FirebaseError) {
         setError(err.message);
