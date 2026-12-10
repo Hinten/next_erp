@@ -1790,6 +1790,13 @@ describe('Enviar — a card field its PUT changed in the store', () => {
     expect(trocados(rig)[0]?.mensagem).toBe('Trocado na loja: Destaque, de não para sim.');
   });
 
+  it('`usado` from no to yes ⇒ “de não para sim”', async () => {
+    const rig = ate0Fim();
+    await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, usado: true } });
+    expect(trocados(rig)).toEqual([trocado(C.usado, 'false', 'true')]);
+    expect(trocados(rig)[0]?.mensagem).toBe('Trocado na loja: Produto usado, de não para sim.');
+  });
+
   it('a new brand on the main product and its variation ⇒ ONE note, the main product’s', async () => {
     const rig = ate0Fim({ loja: { marcas: [marcaLi(1), marcaLi(2)] } });
     await enviarTudo(rig, { ficha: { ...FICHA_ENVIAR_LI, marca: 2 } });

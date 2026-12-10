@@ -31,6 +31,7 @@ import {
   ID_FILHO_2_ENVIAR_LI,
   NOTAS_FLUXOS_FECHADOS_LI,
   PASSOS_COM_FOTOS_LI,
+  RAIZ_ENVIAR_LI,
   type OpcoesRigEnviarLi,
   type RigEnviarLi,
   montarEnviarLi,
@@ -58,6 +59,7 @@ const SKU_1 = 'SKU-A-1';
 const SKU_2 = 'SKU-A-2';
 const GET_FILHO = 'GET /v1/produto/501/';
 const PUT_FILHO = 'PUT /v1/produto/501';
+const LINK_PAI = 'produtos/prod-pai/produtolojaintegrada/link-500';
 
 /** The family with the photo steps stubbed and both flows open. */
 const abertas = (o: OpcoesRigEnviarLi = {}): RigEnviarLi =>
@@ -173,6 +175,36 @@ describe('Enviar — the price and stock of an edited variation', () => {
     });
   });
 
+  it('the variation’s read-back fails once ⇒ the look settles it; ONE task of each flow', async () => {
+    const rig = abertas({ familia: { filho: { nome: 'Produto 501 novo' } } });
+    rig.depoisDoPut(503);
+    await enviarTudo(rig);
+    expect(rig.puts()).toHaveLength(1);
+    expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_ENVIAR_LI]);
+    expect(produtosNaFila(rig.filaEstoque)).toEqual([FILHO_ENVIAR_LI]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+  });
+
+  it('the store applies the PUT only after its read-back ⇒ no task until the look settles it; then ONE of each flow', async () => {
+    const rig = abertas({
+      familia: { filho: { nome: 'Produto 501 novo' } },
+      loja: { gravacaoProduto: () => undefined },
+    });
+    await rig.iniciarEnviar();
+    while (rig.puts().length === 0) await rig.rodarProxima();
+    expect(rig.filaPreco.chamadas).toEqual([]);
+    expect(rig.filaEstoque.chamadas).toEqual([]);
+    Object.assign(rig.p.estado.produtos.get(ID_FILHO_ANUNCIO_LI) ?? {}, {
+      nome: 'Produto 501 novo',
+    });
+    await rig.rodarTudo();
+    expect(rig.invariantesFilas()).toEqual([]);
+    expect(rig.puts()).toHaveLength(1);
+    expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_ENVIAR_LI]);
+    expect(produtosNaFila(rig.filaEstoque)).toEqual([FILHO_ENVIAR_LI]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+  });
+
   it.each([
     [true, 'pode baixar preço'],
     [false, 'não baixa preço'],
@@ -206,6 +238,20 @@ describe('Enviar — the price and stock of an edited variation', () => {
     expect(rig.filaEstoque.chamadas).toEqual([]);
     expect(rig.lido().avisos).toEqual([]);
   });
+
+  it.each([
+    [`${CONTA_ENVIAR_LI}:erp:${RAIZ_ENVIAR_LI}`, [FILHO_ENVIAR_LI], 1],
+    [`${CONTA_ENVIAR_LI}:erp:prod-outro`, [], 0],
+  ])(
+    'the listing canary `%s` ⇒ the tasks of %j, %i write of the main product’s link',
+    async (canario, fila, escritas) => {
+      const rig = abertas({ canario });
+      await enviarTudo(rig);
+      expect(produtosNaFila(rig.filaPreco)).toEqual(fila);
+      expect(produtosNaFila(rig.filaEstoque)).toEqual(fila);
+      expect(rig.db.escritasEm(LINK_PAI)).toHaveLength(escritas);
+    },
+  );
 
   it('the rig’s default (both flows unset) ⇒ zero tasks; one `fluxo-nao-enviado` per flow', async () => {
     const rig = montarEnviarLi({ passos: PASSOS_COM_FOTOS_LI });
@@ -311,7 +357,18 @@ describe('Enviar — the price and stock of an edited variation', () => {
     expect(rig.lido().avisos).toEqual([naFilaPreco([SKU_1]), semEstoque([SKU_1])]);
   });
 
-  it('the variation deleted from the ERP while its price was queued ⇒ no stock task and no stock note', async () => {
+  it('two variations the ERP never stocked ⇒ ONE `sem-estoque-no-erp` whose sentence names both', async () => {
+    const rig = abertas({ familia: { segundoFilho: {} } });
+    await semRegistro(rig, FILHO_ENVIAR_LI);
+    await semRegistro(rig, FILHO_2_ENVIAR_LI);
+    await enviarTudo(rig);
+    expect(rig.filaEstoque.chamadas).toEqual([]);
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.semEstoqueNoErp)).toEqual([
+      semEstoque([SKU_1, SKU_2]),
+    ]);
+  });
+
+  it('the variation deleted from the ERP while its price was queued ⇒ no stock task and no stock note; the job ends `concluido` with no problem', async () => {
     const rig = abertas();
     rig.filaPreco.antes = () =>
       produtoCollection.docRef(asDb(rig.db), {}, FILHO_ENVIAR_LI).delete();
@@ -319,6 +376,8 @@ describe('Enviar — the price and stock of an edited variation', () => {
     expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_ENVIAR_LI]);
     expect(rig.filaEstoque.chamadas).toEqual([]);
     expect(rig.lido().avisos).toEqual([naFilaPreco([SKU_1])]);
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.lido().problemas).toEqual([]);
   });
 
   it('neighbour: a stock record at ANOTHER depósito ⇒ the stock task queued', async () => {
@@ -349,7 +408,7 @@ describe('Enviar — the price and stock of an edited variation', () => {
     },
   );
 
-  it('the tasks valve closed ⇒ `fila-recusou` for both flows; the PUT landed and the job ends `concluido`', async () => {
+  it('only the price and stock producers closed ⇒ `fila-recusou` for both flows; the PUT landed and the job ends `concluido`', async () => {
     const rig = abertas({
       tarefasDesligadas: true,
       familia: { filho: { nome: 'Produto 501 novo' } },
@@ -363,6 +422,39 @@ describe('Enviar — the price and stock of an edited variation', () => {
       codigo: null,
       avisos: [recusou('preco', [SKU_1]), recusou('estoque', [SKU_1])],
     });
+  });
+
+  it('the listing producer closed too, as one valve closes all three, before the variation’s step ⇒ its notes stay, its next enqueue is refused and the job ends `erro` on the last attempt', async () => {
+    const rig = abertas({
+      tarefasDesligadas: true,
+      familia: { filho: { nome: 'Produto 501 novo' } },
+    });
+    await rig.iniciarEnviar();
+    while (
+      rig.lido().passo?.produtoId !== FILHO_ENVIAR_LI ||
+      rig.lido().passo?.etapa !== ETAPA_ANUNCIO_LI.corpo
+    ) {
+      await rig.rodarProxima();
+    }
+    rig.fila.desligado = true;
+    const rodadas = await rig.rodarTudo();
+    expect(rodadas.map(desfechoStatusLi)).toEqual(['lancou', 'lancou', 'parado']);
+    expect(rig.invariantesEnviar()).toEqual([]);
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+      avisos: [recusou('preco', [SKU_1]), recusou('estoque', [SKU_1])],
+    });
+  });
+
+  it('two variations, the price and stock producers closed ⇒ ONE `fila-recusou` per flow whose sentence names both', async () => {
+    const rig = abertas({ tarefasDesligadas: true, familia: { segundoFilho: {} } });
+    await enviarTudo(rig);
+    expect(rig.lido().avisos).toEqual([
+      recusou('preco', [SKU_1, SKU_2]),
+      recusou('estoque', [SKU_1, SKU_2]),
+    ]);
   });
 
   it('the price enqueue fails transiently ⇒ `fila-recusou` for the price; the stock task queued; `concluido`', async () => {
@@ -395,7 +487,7 @@ describe('Enviar — the price and stock of an edited variation', () => {
 
   it.each([
     ['in the same minute', 1, 0],
-    ['a minute later', 2, 300_000],
+    ['in a later minute', 2, 300_000],
   ])(
     'the step retried %s after its tasks were queued ⇒ the queue keeps %i task of each flow per name',
     async (_c, n, backoffMs) => {
@@ -443,6 +535,21 @@ describe('Enviar — the price and stock of an edited variation', () => {
     await enviarTudo(rig);
     expect(rig.puts()).toHaveLength(1);
     expect(produtosNaFila(rig.filaPreco)).toEqual([FILHO_ENVIAR_LI]);
+    expect(produtosNaFila(rig.filaEstoque)).toEqual([FILHO_ENVIAR_LI]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, codigo: null });
+  });
+
+  it('managed stock ON in the store, turned off by the PUT ⇒ `concluido`, ONE PUT, and the stock task that turns it on again', async () => {
+    const rig = abertas({
+      familia: { filho: { nome: 'Produto 501 novo' } },
+      filho: { estoque_gerenciado: true },
+      loja: { gravacaoProduto: gravarProdutoApagandoLi(['estoque_gerenciado']) },
+    });
+    const naLoja = () => rig.p.estado.produtos.get(ID_FILHO_ANUNCIO_LI)?.estoque_gerenciado;
+    expect(naLoja()).toBe(true);
+    await enviarTudo(rig);
+    expect(naLoja()).toBe(false);
+    expect(rig.puts()).toHaveLength(1);
     expect(produtosNaFila(rig.filaEstoque)).toEqual([FILHO_ENVIAR_LI]);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, codigo: null });
   });
