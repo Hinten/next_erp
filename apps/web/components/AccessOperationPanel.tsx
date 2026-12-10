@@ -28,7 +28,7 @@ export function AccessOperationPanel({
   const [retryError, setRetryError] = useState<string | null>(null);
   const query = useQuery({
     queryKey: ['access-operation', id, user?.uid],
-    queryFn: async () => readAccessOperation(id, await user!.getIdToken()),
+    queryFn: () => readAccessOperation(id),
     enabled: !!user,
     refetchInterval: (query) => {
       const phase = query.state.data?.phase;
@@ -50,7 +50,7 @@ export function AccessOperationPanel({
     if (!user) return;
     setRetryError(null);
     try {
-      await retryAccessOperation(id, await user.getIdToken());
+      await retryAccessOperation(id);
       reported.current = null;
       await query.refetch();
     } catch (err) {

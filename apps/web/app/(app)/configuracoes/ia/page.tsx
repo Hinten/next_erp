@@ -7,8 +7,7 @@ import {
   CONFIG_IA_PRODUTO_DOC_ID,
 } from '@delfrance/schemas';
 import { useAuth } from '@/lib/auth/useAuth';
-import { call } from '@/lib/admin/users';
-import { iaModelosSchema } from '@/lib/mercado-livre/wire';
+import { modelosProdutoAssistente } from '@/lib/produtos/assistente/client';
 
 import { ConfigIaPanel } from './_components/ConfigIaPanel';
 
@@ -33,17 +32,7 @@ export default function ConfiguracoesIaPage() {
         agenteId={CONFIG_IA_PRODUTO_DOC_ID}
         titulo="Assistente de cadastro de produtos"
         descricao="Revisa o cadastro geral e propõe alterações para conferir antes de salvar. A pesquisa pública usa o modelo padrão do sistema."
-        modelosProduto={
-          user == null
-            ? null
-            : async () =>
-                call(
-                  '/api/produtos/assistente/modelos',
-                  iaModelosSchema,
-                  { method: 'GET' },
-                  await user.getIdToken(),
-                )
-        }
+        modelosProduto={user == null ? null : modelosProdutoAssistente}
       />
 
       <Divider my="md" />

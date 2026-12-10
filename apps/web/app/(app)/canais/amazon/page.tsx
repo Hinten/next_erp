@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Alert, Badge, Button } from '@mantine/core';
@@ -11,11 +11,13 @@ import {
   integracaoMeta,
   integracaoSchema,
 } from '@delfrance/schemas';
-import { TableView } from '@delfrance/ui';
+import { TableView, type ActionConfig } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { contaRefFromRow, type ContaRef } from '@/lib/marketplace/contaJobs/types';
 import { AmazonCallbackToast } from './_components/AmazonCallbackToast';
+import { ImportarPedidoAmazonDialog } from './_components/ImportarPedidoAmazonDialog';
 
 /**
  * `/canais/amazon`: the Amazon contas list (master plan step 21-conta).
@@ -33,6 +35,21 @@ export default function CanalAmazonPage() {
   // (same shape as /canais/shopee). `usePermission` reports `false` while claims
   // resolve, so the button appears a beat after mount.
   const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: podeImportar } = usePermission(PERM.integracao.read | PERM.pedido.write);
+  const [contaParaImportar, setContaParaImportar] = useState<ContaRef | null>(null);
+
+  const importarPedido: ActionConfig<Integracao> = {
+    id: 'amazon-importar-pedido-manual',
+    label: 'Importar pedido manualmente',
+    requiresSelection: true,
+    maxSelection: 1,
+    rowEligibilityFields: ['ativo'],
+    rowIneligibleReason: ({ data }) =>
+      data.ativo === false ? 'A conta Amazon está inativa.' : null,
+    run: ([conta]) => {
+      if (conta !== undefined) setContaParaImportar(contaRefFromRow(conta));
+    },
+  };
 
   // The `integracao` collection holds every channel type; this screen is one
   // slice. `integracaoMeta.defaultQuery` declares the `tipo` param + `nome`
@@ -55,9 +72,11 @@ export default function CanalAmazonPage() {
       <Alert color="blue" title="O que esta tela faz hoje" mb="md">
         Esta tela cadastra a conta da Amazon. Na página de cada conta ficam a conexão com a Amazon
         (a autorização do vendedor), o vínculo de anúncios com produtos do ERP e a atualização de
-        preços da conta. As chamadas à Amazon ficam desligadas até a virada do sistema: até lá a
-        conexão não pode ser concluída, os anúncios não podem ser vinculados, os preços não podem
-        ser atualizados e nada é sincronizado automaticamente com a Amazon, em nenhuma direção.
+        preços da conta. A lista também permite importar um pedido pela conta selecionada. As
+        chamadas à Amazon ficam desligadas até a virada do sistema: até lá a conexão não pode ser
+        concluída, os anúncios não podem ser vinculados, os preços não podem ser atualizados, os
+        pedidos não podem ser importados manualmente e nada é sincronizado automaticamente com a
+        Amazon, em nenhuma direção.
       </Alert>
 
       <TableView<typeof integracaoSchema>
@@ -103,8 +122,9 @@ export default function CanalAmazonPage() {
           },
         }}
         selectable
-        actions={
-          canDelete
+        actions={[
+          ...(podeImportar ? [importarPedido] : []),
+          ...(canDelete
             ? [
                 {
                   id: 'delete',
@@ -128,9 +148,15 @@ export default function CanalAmazonPage() {
                   },
                 },
               ]
-            : []
-        }
+            : []),
+        ]}
       />
+      {podeImportar && contaParaImportar !== null && (
+        <ImportarPedidoAmazonDialog
+          conta={contaParaImportar}
+          onClose={() => setContaParaImportar(null)}
+        />
+      )}
     </>
   );
 }

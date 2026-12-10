@@ -73,8 +73,10 @@ export const GRUPO_PERSISTENT_SECTIONS_EDICAO: readonly string[] = VINCULADOR_SH
 /**
  * Fields hidden from the grupo ObjectView: audit stamps, the denormalized id
  * list (`variacoesIds` is derived on save), and the marketplace link arrays no
- * tab of THIS screen authors. Amazon's only the legacy app ever authored. Shopee's
- * is authored by the product import and by the edit page's tab
+ * tab of THIS screen authors. Amazon has two fields and this screen authors
+ * neither: `linksVariacoesAmazon` is stored and unread, and
+ * `vinculosVariacoesAmazon` belongs to the Amazon family page. Shopee's is
+ * authored by the product import and by the edit page's tab
  * ({@link GRUPO_EXCLUDED_FIELDS_EDICAO}). The Loja Integrada array is authored by
  * its tab.
  */
@@ -85,6 +87,7 @@ export const GRUPO_EXCLUDED_FIELDS: string[] = [
   'linksVariacoesShopee',
   ...(VINCULADOR_LI_VISIVEL ? [] : ['linksVariacoesli']),
   'linksVariacoesAmazon',
+  'vinculosVariacoesAmazon',
 ];
 
 /** The edit page's: {@link GRUPO_EXCLUDED_FIELDS} minus the array its Shopee tab authors. */
@@ -120,6 +123,7 @@ export function copiarGrupoSemVinculos(
     linksVariacoesli: null,
     linksVariacoesShopee: null,
     linksVariacoesAmazon: null,
+    vinculosVariacoesAmazon: null,
   };
 }
 

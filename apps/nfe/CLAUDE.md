@@ -19,7 +19,7 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    what is derived from the proc's own bytes: `totais` (#1491) and
    `data_autorizacao`, the protocol's `dhRecbto` in ms (#1743). Each one is
    omitted, never `null`, when it cannot be read.
-2. **No UI code.** Same shape as `apps/integrations`. The placeholder
+2. **No UI code.** Same shape as the other channel backends. The placeholder
    `page.tsx` exists only because Next requires a root route.
 3. **Auth is Bearer `idToken` from Firebase Auth — every route, no
    exception.** Single guard: `lib/nfe/auth.ts:verifyCaller`. Required perm:
@@ -205,7 +205,7 @@ app/
       verificar/route.ts           POST — re-verify enviNfe audit msgs against SEFAZ
       certificado/route.ts         POST/DELETE — per-filial A1 upload/remove
 lib/
-  firebase/admin.ts                Admin SDK singletons (same as apps/integrations)
+  firebase/admin.ts                Admin SDK singletons (same as the channel backends)
   nfe/
     runtime.ts                     Process-level cert-OPTIONAL base (endpoints + chain cache + lazy envRuntime)
     tasks.ts                       Task-queue producer: RECONCILE_FUNCTION + payload schemas + enqueue seam
@@ -235,7 +235,7 @@ pnpm dev                           # all apps from the repo root
 curl http://localhost:3004/api/health
 ```
 
-Port: **3004** (3000 = web, 3001 = integrations, 3002 = legal). The
+Port: **3004** (3000 = web, 3003 = docs). The
 homologação chain at `packages/integrations/nfe/ca/sefaz-sp-homologacao.pem`
 must exist — `pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca`
 captures it on first setup. Exercising **contingência** needs its transport's

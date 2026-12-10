@@ -2,7 +2,7 @@
  * The App Hosting COMPOSITION ROOT of this backend's Cloud Tasks producers, on
  * four queues: the reads queue (`filaLeituraAmazon`, the push receiver's and,
  * since step 9, PR 9-a, the re-import of `POST
- * /api/marketplace/amazon/vincular-pedido`), the NF-e queue
+ * /api/marketplace/amazon/vincular-pedido`, plus the operator's `importar-pedido`), the NF-e queue
  * (`processAmazonNfeUpload`, since step 14, PR 14-d: the re-drive
  * route `POST /api/marketplace/amazon/enviar-nfe`'s), the jobs queue
  * (`processAmazonListingsJob`, since step 12a, PR 12-c: the receiver's
@@ -11,7 +11,7 @@
  * producer) and the stock queue (`processAmazonStockPatch`, since step 12, PR
  * 12-g: the manual push route `POST /api/marketplace/amazon/enviar-estoque`'s
  * per-SKU tasks; since step 9, also the ONE task of each link the two link
- * routes make). All six producers are bound to the real Cloud Tasks
+ * routes make). All seven producers are bound to the real Cloud Tasks
  * transport through the file's ONE `getFunctions(` call
  * ({@link filaDoAppHosting}). Outside `lib/amazon` on
  * purpose — it reads `process.env` and calls `getFunctions(`, and `lib/amazon`
@@ -44,7 +44,13 @@
  * granted from here.
  */
 import { requireRegion } from '@delfrance/core/region';
+import type { TarefaImportacaoManualAmazon } from '@delfrance/schemas';
 import { getFunctions } from 'firebase-admin/functions';
+
+import {
+  ehTarefaJaExistenteAmazon,
+  enfileirarNomeandoFalhaTransitoriaAmazon,
+} from '../amazon/core/filaTarefas';
 
 import {
   type AgendadorAmazon,
@@ -146,6 +152,20 @@ export function agendadorDaFilaLeituraAmazon(): AgendadorAmazon {
     desligado: filaLeituraDesligadaAmazon(),
     fila: () =>
       filaDoAppHosting<PayloadNotificacaoAmazon>(caminhoDaFilaAmazon(regiaoDaFilaLeituraAmazon())),
+  });
+}
+
+/** Reuse the reads queue, with a task name scoped to this operator request. */
+export async function enfileirarImportacaoManualAmazon(tarefa: TarefaImportacaoManualAmazon) {
+  const fila = filaDoAppHosting<TarefaImportacaoManualAmazon>(
+    caminhoDaFilaAmazon(regiaoDaFilaLeituraAmazon()),
+  );
+  await enfileirarNomeandoFalhaTransitoriaAmazon(async () => {
+    try {
+      await fila.enqueue(tarefa, { id: tarefa.solicitacaoId });
+    } catch (err) {
+      if (!ehTarefaJaExistenteAmazon(err)) throw err;
+    }
   });
 }
 

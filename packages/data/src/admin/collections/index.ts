@@ -80,6 +80,7 @@ export {
   paginaImportacaoLiCollection,
   revisaoFiscalImportacaoLiCollection,
 } from './importacaoLojaIntegradaCollection';
+export { pedidoManualLojaIntegradaCollection } from './pedidoManualLojaIntegradaCollection';
 export { pedidoCollection } from './pedidoCollection';
 export {
   COMPRA_ETIQUETA_DOC_ID,
@@ -120,6 +121,7 @@ export {
   snapshotPrecoLiCollection,
 } from './sincPrecoLojaIntegradaCollection';
 export { notificacaoAmazonCollection } from './notificacaoAmazonCollection';
+export { importacaoManualAmazonCollection } from './importacaoManualAmazonCollection';
 export { pollPedidosAmazonCollection } from './pollPedidosAmazonCollection';
 export { feedAmazonCollection } from './feedAmazonCollection';
 export { vezFeedAmazonCollection } from './vezFeedAmazonCollection';

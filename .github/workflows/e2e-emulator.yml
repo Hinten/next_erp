@@ -4,7 +4,10 @@ name: E2E — Emulator (callables + triggers)
 # (Auth + Firestore + Storage + Functions), where the `storage`-codebase functions
 # are served LOCALLY from source — so each UI → callable/trigger → Firestore flow is
 # validated in CI without a staging deploy. Covers `aplicarEstoque` (estoque tab),
-# `reconciliarPagamentoPedido` (pedido Pagamentos tab, #308) and the produto triggers.
+# `reconciliarPagamentoPedido` (pedido Pagamentos tab, #308), the produto triggers
+# and the access callables behind /configuracoes (#2264). Not their CORS
+# allow-list: the Functions emulator's `enableCors` debug feature reflects every
+# origin for any non-empty list (see configuracoes.emulator.e2e.spec.ts).
 #
 # This credential-free lane also runs on fork PRs. Cadastros runs the same
 # emulators in a separate job, and Vendas runs against staging.

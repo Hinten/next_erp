@@ -136,9 +136,15 @@ export async function applyTextFilter(
   page: Page,
   columnLabel: string,
   value: string,
+  mode?: 'Contém' | 'Termina com',
 ): Promise<void> {
   const popover = await openColumnFilter(page, columnLabel);
-  await popover.getByLabel(`${columnLabel} contém`, { exact: true }).fill(value);
+  if (mode) {
+    await popover.getByRole('combobox', { name: 'Modo de busca', exact: true }).click();
+    await popover.getByRole('option', { name: mode, exact: true }).click();
+  }
+  const operator = mode === 'Termina com' ? 'termina com' : 'contém';
+  await popover.getByLabel(`${columnLabel} ${operator}`, { exact: true }).fill(value);
   await popover.getByRole('button', { name: 'Aplicar', exact: true }).click();
 }
 

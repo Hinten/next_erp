@@ -4,8 +4,9 @@ import { defineAdminCollection } from '../defineAdminCollection';
 
 /**
  * Admin-SDK handle for the Amazon listing link doc,
- * `produtos/{produtoId}/prodAmazon/{docId}`, stored in the EXACT old Flutter wire
- * shape the migrated corpus carries (`produtoAmazonLinkSchema`). Client-side
+ * `produtos/{produtoId}/prodAmazon/{docId}`: the link doc of
+ * `produtoAmazonLinkSchema`, which also carries the two step-11 maps (`ficha`,
+ * the listing draft, and `publicacao`, what the publish tasks wrote). Client-side
  * reads go through the loose pass-through subcollection domain
  * (`subcollections.ts`, leaf name `prodAmazon`); this typed handle exists so
  * server reads cannot drift from that wire format.
@@ -26,8 +27,10 @@ import { defineAdminCollection } from '../defineAdminCollection';
  * and is billed by data scanned (root `CLAUDE.md` rule 1); DEPLOYING the index is
  * migration-window work, and agents never run it.
  *
- * Steps 5, 12 and 13 READ link docs. The one code writer is the step-12/13
- * outcome write-back (`apps/amazon/lib/amazon/listings/envioListingFirestore.ts`:
+ * Steps 5, 12 and 13 READ link docs. Two code paths write them: the step-9
+ * link routes' `create` (`apps/amazon/lib/amazon/vinculos/vinculoManual.ts`)
+ * and the step-12/13 outcome write-back
+ * (`apps/amazon/lib/amazon/listings/envioListingFirestore.ts`:
  * `envioEstoqueAmazon` / `envioPrecoAmazon`, under a `lastUpdateTime`
  * precondition). Since step 9b the anchor trigger
  * (`apps/amazon/functions/src/onProdutoAmazonLinkChanged.ts`) reads every

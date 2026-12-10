@@ -2550,6 +2550,8 @@ describe('the step-4 backstop poll guards (4-a)', () => {
       'pedidos/pagamentoAmazon.ts',
       'pedidos/pedidoMapeamento.ts',
       'pedidos/pollPedidos.ts',
+      'pedidos/processarImportacaoManual.ts',
+      'pedidos/solicitarImportacaoManual.ts',
       'pedidos/vendaAmazon.ts',
       'pedidos/vinculoProdutoAmazon.ts',
     ]);
@@ -3291,6 +3293,75 @@ describe('the step-9 link routes guards (9-a)', () => {
       );
     },
   );
+});
+
+/* ---------------------- step 11 (PR 11-a): the unit rule ---------------------- */
+
+/**
+ * ANY use of one of the three family helpers, `ehFamiliaDeUm`, `unidadeVendavel` or
+ * `unidadeVendavelDaRaiz`, by its whole name: a call, an import (aliased too), a value passed on
+ * (`.map(ehFamiliaDeUm)`), an optional call. Each needs the name, so a ban on the name leaves no
+ * way around it. The Amazon unit rule (a link's holder, the unit a dono stands for, refusal 4)
+ * lives in `packages/schemas` (`produto/pureLogic/unidadeVinculoAmazon.ts`), so the web reads the
+ * same answers. This app re-exports it and names none of the three itself, so a second copy of the
+ * rule cannot grow here.
+ */
+const NOME_DE_HELPER_DE_FAMILIA = /\b(?:ehFamiliaDeUm|unidadeVendavel|unidadeVendavelDaRaiz)\b/;
+const usaHelperDeFamilia = (texto: string) => NOME_DE_HELPER_DE_FAMILIA.test(semComentarios(texto));
+
+describe('the step-11 unit rule guard (11-a)', () => {
+  // An app-wide scan: CI headroom, not a budget.
+  it(
+    '★ no comment-free production file of the app names ehFamiliaDeUm, unidadeVendavel or unidadeVendavelDaRaiz: the unit rule lives in packages/schemas',
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDeTodoOApp();
+      expect(fontes.filter((p) => usaHelperDeFamilia(readFileSync(p, 'utf8'))).map(relApp)).toEqual(
+        [],
+      );
+      // Anti-vacuity: the scan read the three files that re-export the rule, the functions
+      // codebase and the App Hosting files outside `lib/amazon`.
+      expect(fontes.map(relApp)).toEqual(
+        expect.arrayContaining([
+          'lib/amazon/listings/vinculoListing.ts',
+          'lib/amazon/pedidos/vinculoProdutoAmazon.ts',
+          'lib/amazon/vinculos/decisaoVinculoAmazon.ts',
+          'functions/src/index.ts',
+          ...FORA_DE_LIB_AMAZON,
+        ]),
+      );
+      // NEAR-MISS: test files do name the helpers, and the scan leaves them out.
+      expect(fontes.some(ehTeste)).toBe(false);
+      const testes = arquivosTs(RAIZ_APP).filter(ehTeste);
+      expect(testes.some((p) => usaHelperDeFamilia(readFileSync(p, 'utf8')))).toBe(true);
+    },
+  );
+
+  it('the scan catches a call, an import (aliased too), a value passed on, an optional call and an object key; NEAR-MISS: a comment or a longer name passes', () => {
+    for (const fonte of [
+      'return ehFamiliaDeUm(x);',
+      'return ehFamiliaDeUm (x);',
+      'return unidadeVendavel(f);',
+      'return unidadeVendavelDaRaiz({ ehKit, produtoId, familia });',
+      'const u = schemas.unidadeVendavelDaRaiz(r);',
+      "import { ehFamiliaDeUm } from '@delfrance/schemas';",
+      "import { unidadeVendavelDaRaiz as salto } from '@delfrance/data/admin/produtos';",
+      'const unidades = raizes.map(unidadeVendavel);',
+      'return ehFamiliaDeUm?.(x);',
+      'const campos = { ehFamiliaDeUm: true };',
+    ]) {
+      expect(usaHelperDeFamilia(fonte), fonte).toBe(true);
+    }
+    for (const fonte of [
+      '// ehFamiliaDeUm(x) was here\nconst a = 1;',
+      '/** `unidadeVendavelDaRaiz(r)` is the hop. */\nconst a = 1;',
+      'return ehFamiliaDeUmX(x);',
+      'return unidadeVendavelDaRaizX(r);',
+      'const unidadeVendavelAmazon = 1;',
+    ]) {
+      expect(usaHelperDeFamilia(fonte), fonte).toBe(false);
+    }
+  });
 });
 
 describe('the step-14 NF-e re-drive route guards (14-d)', () => {
@@ -5481,56 +5552,60 @@ describe('the step-12 patch path guards (12-e1)', () => {
     expect([...MODULOS_DE_ESTOQUE_FORA_DO_APP_HOSTING].sort()).toEqual(esperado);
   });
 
-  it('★ (12-g) the manual push route reaches the stock PRODUCER, its payload and its own body — never the task, the engine, the tick, the reconcile, the recovery delta or the feed provider; type edges and the @/ alias walked', () => {
-    const fecho = fechoDeImportacoes(
-      [ROTA_ENVIO_MANUAL_ESTOQUE],
-      lerDoApp,
-      resolverAliasDoApp(lerDoApp),
-    );
-    expect(violacoesDoAppHosting(fecho)).toEqual([]);
-    // It is on the union walk, not the label route's own.
-    expect(entradasDaUniaoDoAppHosting()).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
-    // Anti-vacuity: the walk entered the body, the producer, the payload and
-    // the App Hosting root that binds the producer…
-    expect(fecho.arquivos).toEqual(
-      expect.arrayContaining([
-        ROTA_ENVIO_MANUAL_ESTOQUE,
-        `lib/amazon/${ARQUIVO_ENVIO_MANUAL_ESTOQUE}`,
-        'lib/amazon/estoque/produtorEstoque.ts',
-        'lib/amazon/estoque/tarefaEstoque.ts',
-        ARQUIVO_RAIZ_DA_FILA,
-      ]),
-    );
-    // …and reached none of the stock wiring, nor the engine, nor any feed
-    // handler (both already in the shared list, named here so a change to the
-    // list cannot silently drop them for this route).
-    for (const proibido of [
-      'lib/amazon/estoque/processarEstoque.ts',
-      'lib/amazon/estoque/sincronizacaoEstoque.ts',
-      'lib/amazon/estoque/reconciliacaoEstoque.ts',
-      'lib/amazon/estoque/deltaEstoque.ts',
-      'lib/amazon/estoque/provedorLoteEstoque.ts',
-      'lib/amazon/estoque/familiaEstoqueFirestore.ts',
-      'lib/amazon/feeds/enviarFeed.ts',
-      MOTOR_DE_ESCRITA,
-    ]) {
-      expect(PROIBIDOS_NO_APP_HOSTING, proibido).toContain(proibido);
-      expect(fecho.arquivos, proibido).not.toContain(proibido);
-    }
-    // No file it reaches names the SP-API write client, or calls the listings or
-    // feed helpers (the redactor only NAMES their operations, as exempted above).
-    expect(fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? ''))).toEqual([]);
-    expect(
-      fecho.arquivos
-        .filter((a) => nomeiaOsListings(lerDoApp(a) ?? ''))
-        .filter((a) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(a)),
-    ).toEqual([]);
-    expect(
-      fecho.arquivos
-        .filter((a) => nomeiaOsFeeds(lerDoApp(a) ?? ''))
-        .filter((a) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(a)),
-    ).toEqual([]);
-  });
+  it(
+    '★ (12-g) the manual push route reaches the stock PRODUCER, its payload and its own body — never the task, the engine, the tick, the reconcile, the recovery delta or the feed provider; type edges and the @/ alias walked',
+    { timeout: 30_000 },
+    () => {
+      const fecho = fechoDeImportacoes(
+        [ROTA_ENVIO_MANUAL_ESTOQUE],
+        lerDoApp,
+        resolverAliasDoApp(lerDoApp),
+      );
+      expect(violacoesDoAppHosting(fecho)).toEqual([]);
+      // It is on the union walk, not the label route's own.
+      expect(entradasDaUniaoDoAppHosting()).toContain(ROTA_ENVIO_MANUAL_ESTOQUE);
+      // Anti-vacuity: the walk entered the body, the producer, the payload and
+      // the App Hosting root that binds the producer…
+      expect(fecho.arquivos).toEqual(
+        expect.arrayContaining([
+          ROTA_ENVIO_MANUAL_ESTOQUE,
+          `lib/amazon/${ARQUIVO_ENVIO_MANUAL_ESTOQUE}`,
+          'lib/amazon/estoque/produtorEstoque.ts',
+          'lib/amazon/estoque/tarefaEstoque.ts',
+          ARQUIVO_RAIZ_DA_FILA,
+        ]),
+      );
+      // …and reached none of the stock wiring, nor the engine, nor any feed
+      // handler (both already in the shared list, named here so a change to the
+      // list cannot silently drop them for this route).
+      for (const proibido of [
+        'lib/amazon/estoque/processarEstoque.ts',
+        'lib/amazon/estoque/sincronizacaoEstoque.ts',
+        'lib/amazon/estoque/reconciliacaoEstoque.ts',
+        'lib/amazon/estoque/deltaEstoque.ts',
+        'lib/amazon/estoque/provedorLoteEstoque.ts',
+        'lib/amazon/estoque/familiaEstoqueFirestore.ts',
+        'lib/amazon/feeds/enviarFeed.ts',
+        MOTOR_DE_ESCRITA,
+      ]) {
+        expect(PROIBIDOS_NO_APP_HOSTING, proibido).toContain(proibido);
+        expect(fecho.arquivos, proibido).not.toContain(proibido);
+      }
+      // No file it reaches names the SP-API write client, or calls the listings or
+      // feed helpers (the redactor only NAMES their operations, as exempted above).
+      expect(fecho.arquivos.filter((a) => nomeiaClienteDeEscrita(lerDoApp(a) ?? ''))).toEqual([]);
+      expect(
+        fecho.arquivos
+          .filter((a) => nomeiaOsListings(lerDoApp(a) ?? ''))
+          .filter((a) => !NOMEIAM_LISTINGS_SEM_CHAMAR.includes(a)),
+      ).toEqual([]);
+      expect(
+        fecho.arquivos
+          .filter((a) => nomeiaOsFeeds(lerDoApp(a) ?? ''))
+          .filter((a) => !NOMEIAM_FEEDS_SEM_CHAMAR.includes(a)),
+      ).toEqual([]);
+    },
+  );
 });
 
 /** The tick (step 12, PR 12-e2), relative to `lib/amazon`. */

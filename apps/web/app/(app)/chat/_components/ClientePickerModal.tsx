@@ -2,16 +2,28 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Loader, Modal, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
-import { FirebaseError } from 'firebase/app';
-import { getDocs } from 'firebase/firestore';
-import { buildQuery, limit, orderByField, whereOp } from '@delfrance/data';
-import { formatTelefone, telefoneQueryShapes } from '@delfrance/core/phone';
+import {
+  Alert,
+  Loader,
+  Modal,
+  Select,
+  Stack,
+  Text,
+  TextInput,
+  UnstyledButton,
+} from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { getDocs, limit, query, where } from 'firebase/firestore';
+import { execute } from 'firebase/firestore/pipelines';
+import { buildPipeline, PIPELINE_ID_FIELD } from '@delfrance/data/pipeline-queries';
+import { formatCPF, normalizeDocumento } from '@delfrance/core/documents';
+import { formatTelefone } from '@delfrance/core/phone';
+import { filtrosBuscaCliente } from '@/lib/clientes/busca';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 
-/** Firestore prefix-range upper sentinel. */
-const PREFIX_MAX = String.fromCharCode(0xffff);
+const LIMITE_CLIENTES = 15;
+type Modo = 'auto' | 'telefoneFim' | 'cpf';
 
 interface ClienteHit {
   id: string;
@@ -32,41 +44,59 @@ function clienteOuterRefFor(clienteId: string): string {
   return `documents/clientes/${clienteId}`;
 }
 
-async function searchClientes(term: string): Promise<ClienteHit[]> {
+function buscaCliente(modo: Modo, term: string) {
+  if (modo === 'cpf') {
+    const cpf = normalizeDocumento(term);
+    return /^\d{11}$/.test(cpf) ? { cpf } : null;
+  }
+  const field = modo === 'telefoneFim' ? modo : /^\+?[\d\s().-]+$/.test(term) ? 'telefone' : 'nome';
+  const filters = filtrosBuscaCliente(field, term);
+  return filters.length > 0 ? { filters } : null;
+}
+
+function clienteHit(id: string, nome: unknown, telefone: unknown): ClienteHit {
+  return {
+    id,
+    nome: typeof nome === 'string' && nome.trim() ? nome : '(sem nome)',
+    telefone: typeof telefone === 'string' && telefone ? telefone : null,
+  };
+}
+
+async function searchClientes(
+  busca: NonNullable<ReturnType<typeof buscaCliente>>,
+): Promise<ClienteHit[]> {
   const db = getFirebaseFirestore();
-  const trimmed = term.trim();
-  const digits = trimmed.replace(/\D/g, '');
-  const isPhone = digits.length >= 3 && digits === trimmed;
-
-  const constraints = isPhone
-    ? (() => {
-        const shapes = telefoneQueryShapes(trimmed);
-        return shapes.length > 0 ? [whereOp('telefone', 'in', shapes), limit(15)] : null;
-      })()
-    : [
-        whereOp('nome', '>=', trimmed),
-        whereOp('nome', '<', `${trimmed}${PREFIX_MAX}`),
-        orderByField('nome', 'asc'),
-        limit(15),
-      ];
-
-  if (!constraints) return [];
-
-  const snap = await getDocs(buildQuery(clienteCollection.ref(db, {}), constraints));
-  return snap.docs.map((d) => {
-    const c = d.data();
-    return {
-      id: d.id,
-      nome: c.nome ?? '(sem nome)',
-      telefone: c.telefone,
-    };
+  if (busca.cpf !== undefined) {
+    const snap = await getDocs(
+      query(
+        // A raw snapshot preserves the legacy masked spelling accepted by this lookup.
+        clienteCollection.ref(db, {}).withConverter(null),
+        where('cpf_cnpj', 'in', [busca.cpf, formatCPF(busca.cpf)]),
+        limit(LIMITE_CLIENTES),
+      ),
+    );
+    return snap.docs.map((d) => clienteHit(d.id, d.get('nome'), d.get('telefone')));
+  }
+  const snap = await execute(
+    buildPipeline(db, {
+      collection: clienteCollection.resolvePath({}),
+      filters: busca.filters,
+      orderBy: [
+        { field: 'ultimaModificacao', direction: 'desc' },
+        { field: '__name__', direction: 'asc' },
+      ],
+      select: ['nome', 'telefone'],
+      limit: LIMITE_CLIENTES,
+    }),
+  );
+  return snap.results.flatMap((row) => {
+    const id = row.get(PIPELINE_ID_FIELD);
+    return typeof id === 'string' ? [clienteHit(id, row.get('nome'), row.get('telefone'))] : [];
   });
 }
 
 /**
- * Cliente search modal for the inbox "Cliente" filter: a small prefix search on
- * `nome` (or exact `telefone` when the term is all digits), using the existing
- * query builders (no vector search).
+ * Cliente search modal for the inbox "Cliente" filter.
  *
  * Picking a cliente emits `documents/clientes/<id>` — the value
  * `conversa.clienteOuterRef` carries — and EVERY hit is selectable. The old
@@ -85,28 +115,65 @@ export function ClientePickerModal({
   onSelect: (clienteRef: string, nome: string) => void;
 }) {
   const [term, setTerm] = useState('');
-  const enabled = opened && term.trim().length >= 2;
+  const [modo, setModo] = useState<Modo>('auto');
+  const trimmed = term.trim();
+  const [debounced] = useDebouncedValue(trimmed, 300);
+  const busca = opened && trimmed === debounced ? buscaCliente(modo, debounced) : null;
+  const enabled = busca !== null;
 
-  const { data, isFetching, error } = useQuery({
-    queryKey: ['clientePicker', term.trim()],
-    queryFn: () => searchClientes(term),
+  const { data, isFetching, isError } = useQuery({
+    queryKey: ['clientePicker', modo, busca],
+    queryFn: () => (busca === null ? Promise.resolve([]) : searchClientes(busca)),
     enabled,
-    staleTime: 30_000,
+    staleTime: modo === 'cpf' ? 0 : 30_000,
+    gcTime: modo === 'cpf' ? 0 : 5 * 60_000,
   });
 
+  function fechar() {
+    setTerm('');
+    setModo('auto');
+    onClose();
+  }
+
   return (
-    <Modal opened={opened} onClose={onClose} title="Filtrar por cliente" size="md">
+    <Modal opened={opened} onClose={fechar} title="Filtrar por cliente" size="md">
       <Stack gap="sm">
+        <Select
+          label="Buscar por"
+          data={[
+            { value: 'auto', label: 'Nome ou telefone' },
+            { value: 'telefoneFim', label: 'Telefone termina com' },
+            { value: 'cpf', label: 'CPF' },
+          ]}
+          allowDeselect={false}
+          value={modo}
+          onChange={(value) => {
+            if (value === 'cpf' || modo === 'cpf') setTerm('');
+            setModo(value === 'cpf' || value === 'telefoneFim' ? value : 'auto');
+          }}
+        />
         <TextInput
           data-autofocus
-          placeholder="Nome ou telefone…"
+          label="Termo da busca"
+          placeholder={
+            modo === 'cpf'
+              ? 'CPF completo'
+              : modo === 'telefoneFim'
+                ? 'Últimos dígitos'
+                : 'Nome ou telefone…'
+          }
+          description={
+            modo === 'cpf'
+              ? 'Digite os 11 dígitos do CPF.'
+              : modo === 'telefoneFim'
+                ? 'Digite de 3 a 15 dígitos.'
+                : 'Digite pelo menos 2 caracteres do nome ou 3 dígitos do telefone.'
+          }
           value={term}
           onChange={(e) => setTerm(e.currentTarget.value)}
         />
 
-        {error instanceof FirebaseError && (
-          <Alert color="red">Erro na busca: {error.message}</Alert>
-        )}
+        {enabled && isError && <Alert color="red">Não foi possível buscar clientes.</Alert>}
 
         {enabled && isFetching && (
           <Text c="dimmed" size="sm" ta="center">
@@ -114,34 +181,36 @@ export function ClientePickerModal({
           </Text>
         )}
 
-        {enabled && !isFetching && (data?.length ?? 0) === 0 && (
+        {enabled && !isFetching && !isError && data?.length === 0 && (
           <Text c="dimmed" size="sm" ta="center" py="sm">
             Nenhum cliente encontrado.
           </Text>
         )}
 
         <Stack gap={2}>
-          {data?.map((hit) => (
-            <UnstyledButton
-              key={hit.id}
-              onClick={() => {
-                onSelect(clienteOuterRefFor(hit.id), hit.nome);
-                onClose();
-              }}
-              p="xs"
-              style={(theme) => ({
-                borderRadius: theme.radius.sm,
-                cursor: 'pointer',
-              })}
-            >
-              <Text size="sm" fw={500} lineClamp={1}>
-                {hit.nome}
-              </Text>
-              <Text size="xs" c="dimmed">
-                {hit.telefone ? formatTelefone(hit.telefone) : 'sem telefone'}
-              </Text>
-            </UnstyledButton>
-          ))}
+          {enabled &&
+            !isError &&
+            data?.map((hit) => (
+              <UnstyledButton
+                key={hit.id}
+                onClick={() => {
+                  onSelect(clienteOuterRefFor(hit.id), hit.nome);
+                  fechar();
+                }}
+                p="xs"
+                style={(theme) => ({
+                  borderRadius: theme.radius.sm,
+                  cursor: 'pointer',
+                })}
+              >
+                <Text size="sm" fw={500} lineClamp={1}>
+                  {hit.nome}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {hit.telefone ? formatTelefone(hit.telefone) : 'sem telefone'}
+                </Text>
+              </UnstyledButton>
+            ))}
         </Stack>
       </Stack>
     </Modal>

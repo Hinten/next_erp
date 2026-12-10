@@ -350,7 +350,8 @@ after indexes reach `READY`.
 
 - **#135 — reference cascade (Phase 3, blocked).** Replace the produto delete-*block* with
   a confirmed cascade (kit entries, marketplace variation links, remote delist) — blocked
-  on the `apps/integrations` remote-delist design.
+  on the remote-delist design, which belongs to each channel's backend (`apps/<channel>`
+  and its Functions codebase).
 
 ## See also
 

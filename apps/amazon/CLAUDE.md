@@ -65,6 +65,18 @@ string; no web caller yet). The stock and price sets':
 `apps/web/lib/marketplace/{estoque,preco}/providers/amazon.ts` and the price run's
 `AtualizacaoPrecosAmazon`.
 
+## Operator order imports
+
+`POST /api/marketplace/amazon/importar-pedido` starts one request for the selected
+account. `GET /api/marketplace/amazon/importar-pedido/status` returns that
+request's result to its owner. Both require `PERM.integracao.read | PERM.pedido.write`.
+The request UUID names the task on `filaLeituraAmazon`. Its Admin-only receipt
+expires after 24 hours and records successful order writes in the same batch.
+
+Release the Functions worker with support for `importar-pedido-manual` before
+releasing the Amazon API and the web action. The existing cutover deploy of
+`firestore.indexes.json` applies the receipt's expiration policy.
+
 ## Receiver (step 3)
 
 - `POST /api/webhooks/amazon` (= `CAMINHO_RECEPTOR_AMAZON`, the relay contract in
@@ -352,6 +364,11 @@ string; no web caller yet). The stock and price sets':
   writes Firestore (`ESCRITORES_EM_LISTINGS`); nothing reaches `estoque/`. The fake db models a
   two-segment `FieldPath` mask (logged `[mapa, chave]`), so the `precos.<tabela>` masks run
   offline too.
+- The unit rule (a link's holder, a dono's unit, refusal 4) lives in `packages/schemas`
+  (`produto/pureLogic/unidadeVinculoAmazon.ts`), so the web can use it; `vinculoListing.ts`,
+  `pedidos/vinculoProdutoAmazon.ts` and `vinculos/decisaoVinculoAmazon.ts` re-export it under
+  their old names, and `estrutura.test.ts` refuses any use (call, import, value) of
+  `ehFamiliaDeUm`, `unidadeVendavel` or `unidadeVendavelDaRaiz` in the app's production code.
 
 ## Price (step 13)
 
@@ -381,6 +398,9 @@ string; no web caller yet). The stock and price sets':
   `prodAmazon` doc counts when `contaDoLinkAmazon` reads its conta and its `sku` is non-empty;
   a root also lists its children's contas. Decided from the payload before `getDb()`;
   `evento: 'ancora'`, no link id.
+- Step 11's draft (`rascunho-<contaId>`) and family doc (`familia-<contaId>`) have `sku: null`:
+  neither counts, nothing sends to one, and their writes cost the trigger no read. Tell the kinds
+  apart only with `classificarDocAmazon` (`packages/schemas`), which asks this count first.
 
 ## Product type definitions (step 10)
 

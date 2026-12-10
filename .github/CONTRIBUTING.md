@@ -42,9 +42,9 @@ pnpm dev
   alone does not rewrite files already on disk; `git add --renormalize` only
   updates the index. No global Git configuration change is needed.
 - TypeScript strict — no `any`, no `as` casts without comment, no `// @ts-ignore`.
-- React 19. **`apps/web` is client-first** (per ADR-0002): default to `'use client'`. Server Components, Server Actions, route handlers, and middleware are exceptions that need PR justification.
+- React 19. **`apps/web` is client-first** (per ADR-0002): default to `'use client'`. Server Components, Server Actions, route handlers, and middleware are exceptions that need PR justification. The three standing exceptions are the thin root `app/layout.tsx` (Next requires `metadata` there), the public Terms of Use / Privacy Policy in `app/(legal)/` — Server Components prerendered at build (`export const dynamic = 'error'`) that never import Firebase, auth, TanStack Query or Mantine — and the `app/recuperar-carregamento/route.ts` handler (a cache and site-data reset served outside the client bundle, so it works when that bundle fails). Server compute still never goes in `apps/web`.
 - Forms: react-hook-form + Zod via `@hookform/resolvers/zod`.
-- Validation at boundaries: route handlers in `apps/integrations` `safeParse` Zod schemas.
+- Validation at boundaries: route handlers in the channel apps (`apps/<channel>`) and the callables in `apps/functions` `safeParse` Zod schemas.
 - Mantine via `Controller` for form inputs.
 - No barrel re-exports across package boundaries (slows tree-shaking).
 

@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   CANAL_AVISO,
+  buildClienteBuscaPatch,
   clienteSchema,
   ESTADO_ENVIO,
   ESTADO_FRETE,
@@ -209,25 +210,34 @@ export function fixtureClienteCnpj(): string {
  * the orderBy field). The increment also makes the default order deterministic —
  * the highest `i` sorts first.
  */
-export async function seedClientes(prefix: string, n: number): Promise<void> {
+export async function seedClientes(
+  prefix: string,
+  n: number,
+  registro?: (i: number) => { nome?: string; telefone?: string; telefonesAdicionais?: string[] },
+): Promise<void> {
   const tipos = ['0', '1', '2'] as const;
   const col = db().collection('clientes');
   const batch = db().batch();
   for (let i = 1; i <= n; i += 1) {
+    const overrides = registro?.(i);
+    const nome = overrides?.nome ?? `${prefix}-${pad(i)}`;
+    const telefone = overrides?.telefone ?? null;
     batch.set(col.doc(`${prefix}-${pad(i)}`), {
       tipo: tipos[i % tipos.length],
-      nome: `${prefix}-${pad(i)}`,
+      nome,
       cpf_cnpj: validTestCpf(i),
       idEstrangeiro: null,
       ie: null,
       imun: null,
       isUF: null,
       email: i % 2 === 0 ? `${prefix}-${pad(i)}@example.com` : null,
-      telefone: null,
+      telefone,
       observacoesInternas: null,
       timestamp: Date.now(),
       ultimaModificacao: Date.now() + i,
       userCliente: null,
+      ...overrides,
+      ...buildClienteBuscaPatch({ nome, telefone }),
     });
   }
   await batch.commit();
@@ -5858,13 +5868,12 @@ export async function resetAvisosLeitura(uid: string): Promise<void> {
   // Refuse an empty uid loudly. Firestore's own error for `.doc('')` is
   // "Value for argument \"documentPath\" is not a valid resource path", which
   // says nothing about WHERE the uid went missing — and that is precisely how
-  // this helper first failed, masking the real cause (an unset `E2E_SU_EMAIL`
-  // two frames up).
+  // this helper first failed, masking the real cause (a lookup of an unset
+  // superuser email two frames up — that superuser login no longer exists).
   if (!uid) {
     throw new Error(
       'resetAvisosLeitura: empty uid. The signed-in identity in the e2e lanes is ' +
-        'the ephemeral test user from `e2eUserEmail()`, not the SU — `E2E_SU_EMAIL` ' +
-        'is only set for the `configuracoes` project.',
+        'the ephemeral test user from `e2eUserEmail()`; resolve its uid from that email.',
     );
   }
   await db().collection('avisosLeitura').doc(uid).delete();

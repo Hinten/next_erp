@@ -18,7 +18,10 @@ import type { z } from 'zod';
 
 import { envelopeDeErro, lerRespostaJson, resumirCampos } from '@delfrance/core/wire';
 import {
+  mercadoLivreImportarPedidoResultSchema,
   mercadoLivreRastreioResultSchema,
+  type MercadoLivreImportarPedidoInput,
+  type MercadoLivreImportarPedidoResult,
   type MercadoLivreRastreioResult,
 } from '@delfrance/schemas';
 
@@ -476,6 +479,7 @@ export interface MercadoLivreClient {
    * call while one is already running comes back as a 409
    * `MercadoLivreClientHttpError` with `code: 'ML_MASS_IMPORT_RUNNING'`.
    */
+  importarPedido(input: MercadoLivreImportarPedidoInput): Promise<MercadoLivreImportarPedidoResult>;
   startMassImport(input: {
     integracaoId: string;
     options?: MercadoLivreMassImportOptions;
@@ -1123,6 +1127,12 @@ export function createMercadoLivreClient(config: {
       call('/api/marketplace/mercado-livre/link-anuncio', wire.urlSchema, input),
     importar: (input) =>
       call('/api/marketplace/mercado-livre/importar', wire.importarResultSchema, input),
+    importarPedido: (input) =>
+      call(
+        '/api/marketplace/mercado-livre/importar-pedido',
+        mercadoLivreImportarPedidoResultSchema,
+        input,
+      ),
     startMassImport: (input) =>
       call('/api/marketplace/mercado-livre/importar-todos', wire.jobIdSchema, {
         integracaoId: input.integracaoId,

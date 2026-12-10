@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import { PAPEL_FICHA_AMAZON } from '@delfrance/schemas';
 
 import { sobrevivemVinculosDoProdutoAmazon } from './sobreviventesAmazon';
 
@@ -92,6 +93,14 @@ function semearLink(db: FakeDb, id: string, over: DocData = {}, produto = PRODUT
   });
 }
 
+/** A stored sku ficha (master plan step 11), raw. Invented values. */
+const FICHA_SKU = {
+  papel: PAPEL_FICHA_AMAZON.sku,
+  versao: 1,
+  productType: 'TIPO_TESTE',
+  valores: {},
+};
+
 const sobrevive = (db: FakeDb, conta = 'C1', produto = PRODUTO): Promise<boolean> =>
   sobrevivemVinculosDoProdutoAmazon(asDb(db), produto, conta)(txLeitura());
 
@@ -103,6 +112,7 @@ describe('sobrevivemVinculosDoProdutoAmazon: what survives', () => {
     ['in the bare ref form', { contaAmazonOuterRef: 'integracao/C1' }],
     ['with a leading slash in the ref', { contaAmazonOuterRef: '/documents/integracao/C1' }],
     ['with no status field at all', { asin: undefined, listingStatus: [], submitStatus: null }],
+    ['carrying its ficha (master plan step 11)', { ficha: FICHA_SKU }],
   ])('EQUAL: a link %s survives', async (_caso, over) => {
     const db = new FakeDb();
     semearLink(db, 'l1', over);
@@ -113,6 +123,14 @@ describe('sobrevivemVinculosDoProdutoAmazon: what survives', () => {
     ['of another conta', { contaAmazonOuterRef: 'documents/integracao/C2' }],
     ['of a conta differing in case only', { contaAmazonOuterRef: 'documents/integracao/c1' }],
     ['with an empty sku', { sku: '' }],
+    ['with a null sku', { sku: null }],
+    [
+      'that is a draft or a family doc (master plan step 11: sku null, a ficha)',
+      {
+        sku: null,
+        ficha: FICHA_SKU,
+      },
+    ],
     ['with a numeric sku', { sku: 123 }],
     [
       'with only another conta field',

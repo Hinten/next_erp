@@ -1,70 +1,72 @@
-import { z } from 'zod';
 import {
+  ACCESS_ACTION as A,
+  ACCESS_CALLABLE,
+  TIPO_COMANDO_ACESSO,
+  TIPO_LEITURA_ACESSO,
   accessAcceptedSchema,
   accessOperationSchema,
-  cargoEditorReadSchema,
-  usuarioEditorReadSchema,
+  cargoEditorResultSchema,
+  usuarioEditorResultSchema,
   type Cargo,
   type Usuario,
 } from '@delfrance/schemas';
-import { call } from './users';
+import { callAccess } from './users';
 
-export const readCargo = (id: string, token: string) =>
-  call(
-    `/api/admin/cargos/${encodeURIComponent(id)}`,
-    z.object({ value: cargoEditorReadSchema, version: z.string() }),
-    { method: 'GET' },
-    token,
+export const readCargo = (id: string) =>
+  callAccess(ACCESS_CALLABLE.ler, { tipo: TIPO_LEITURA_ACESSO.cargo, id }, cargoEditorResultSchema);
+export const readUsuario = (id: string) =>
+  callAccess(
+    ACCESS_CALLABLE.ler,
+    { tipo: TIPO_LEITURA_ACESSO.usuario, id },
+    usuarioEditorResultSchema,
   );
-export const readUsuario = (id: string, token: string) =>
-  call(
-    `/api/admin/users/${encodeURIComponent(id)}`,
-    z.object({ value: usuarioEditorReadSchema, version: z.string() }),
-    { method: 'GET' },
-    token,
-  );
-export const readAccessOperation = (id: string, token: string) =>
-  call(
-    `/api/admin/access-operations/${encodeURIComponent(id)}`,
+export const readAccessOperation = (id: string) =>
+  callAccess(
+    ACCESS_CALLABLE.ler,
+    { tipo: TIPO_LEITURA_ACESSO.operacao, id },
     accessOperationSchema,
-    { method: 'GET' },
-    token,
   );
-export const retryAccessOperation = (id: string, token: string) =>
-  call(
-    `/api/admin/access-operations/${encodeURIComponent(id)}/retry`,
+export const retryAccessOperation = (id: string) =>
+  callAccess(
+    ACCESS_CALLABLE.comandar,
+    { tipo: TIPO_COMANDO_ACESSO.retomar, operationId: id },
     accessAcceptedSchema,
-    { method: 'POST' },
-    token,
   );
+
+/**
+ * Create (`id` null), update (`id` + `cargo`) or delete (`id`, `cargo` null) a
+ * cargo. A creation names no target: the server targets its `operationId`.
+ */
 export function saveCargo(
   id: string | null,
   cargo: Cargo | null,
   version: string | null,
   operationId: string,
-  token: string,
 ) {
-  return call(
-    `/api/admin/cargos${id ? '/' + encodeURIComponent(id) : ''}`,
-    accessAcceptedSchema,
+  return callAccess(
+    ACCESS_CALLABLE.comandar,
     {
-      method: id ? (cargo ? 'PATCH' : 'DELETE') : 'POST',
-      body: JSON.stringify({ operationId, expectedVersion: version, cargo }),
+      tipo: TIPO_COMANDO_ACESSO.editar,
+      action: id === null ? A.createCargo : cargo ? A.updateCargo : A.deleteCargo,
+      targetId: id,
+      operationId,
+      expectedVersion: version,
+      cargo,
     },
-    token,
+    accessAcceptedSchema,
   );
 }
-export function saveUsuario(
-  id: string,
-  usuario: Usuario,
-  version: string,
-  operationId: string,
-  token: string,
-) {
-  return call(
-    `/api/admin/users/${encodeURIComponent(id)}`,
+export function saveUsuario(id: string, usuario: Usuario, version: string, operationId: string) {
+  return callAccess(
+    ACCESS_CALLABLE.comandar,
+    {
+      tipo: TIPO_COMANDO_ACESSO.editar,
+      action: A.updateUser,
+      targetId: id,
+      operationId,
+      expectedVersion: version,
+      usuario,
+    },
     accessAcceptedSchema,
-    { method: 'PATCH', body: JSON.stringify({ operationId, expectedVersion: version, usuario }) },
-    token,
   );
 }

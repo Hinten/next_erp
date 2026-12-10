@@ -565,6 +565,8 @@ describe('findOrCreateCliente — cascade and stamps', () => {
     expect(fake.storedDoc(CLIENTES, 'cli-a')).toEqual({
       tipo: TIPO_CLIENTE.pessoaFisica,
       nome: 'Ana Maria Souza',
+      nomeBusca: 'ana maria souza',
+      nomeBuscaFragmentos: expect.arrayContaining(['mar', 'sou']),
       cpf_cnpj: CPF_A,
       observacoesInternas: 'cliente antigo',
       ultimaModificacao: NOW_MS,

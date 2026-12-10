@@ -53,6 +53,26 @@ on:
       # trail's fields at all.
       - 'packages/schemas/src/pedido/collection/historicoEstadoPedido.ts'
       - 'packages/data/src/admin/collections/historicoEstadoPedidoCollection.ts'
+      # The callables `apps/web` calls (#2264) — the access administration
+      # (`src/access/accessApi.ts`) and the product assistant
+      # (`src/produtos/assistente/`). Their route tests ran in `ci.yml` while they
+      # lived in `apps/integrations`; in @delfrance/functions they run only here, so
+      # every input outside `apps/functions` must be listed or a push editing it
+      # alone runs them nowhere: the permission bits, the AI runtime, the request
+      # and answer schemas (globbed — `produto/assistente.ts` parses through
+      # `produto/collection/**`) and the claims coordinator.
+      - 'packages/auth/**'
+      - 'packages/ai/**'
+      - 'packages/schemas/src/produto/**'
+      - 'packages/schemas/src/configIa.ts'
+      - 'packages/schemas/src/accessApi.ts'
+      - 'packages/schemas/src/accessOperation.ts'
+      - 'packages/schemas/src/cargo.ts'
+      - 'packages/schemas/src/usuario.ts'
+      - 'packages/schemas/src/shared/accessRead.ts'
+      - 'packages/data/src/admin/cargoClaims/**'
+      - 'packages/data/src/admin/collections/cargoCollection.ts'
+      - 'packages/data/src/admin/collections/usuarioCollection.ts'
       - 'storage.rules'
       # `cors.json` was here but no step in this repo reads it — grep finds it only
       # in this file and one ADR sentence. It cost a full lane run and validated

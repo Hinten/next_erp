@@ -4,17 +4,18 @@ import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { deleteDoc } from 'firebase/firestore';
 import { Badge, Button } from '@mantine/core';
-import { PERM } from '@delfrance/auth';
+import { PERM, PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE } from '@delfrance/auth';
 import {
   INTEGRACAO_TIPO,
   type Integracao,
   integracaoMeta,
   integracaoSchema,
 } from '@delfrance/schemas';
-import { TableView } from '@delfrance/ui';
+import { TableView, type ActionConfig } from '@delfrance/ui';
 import { usePermission } from '@/lib/auth';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { ImportarPedidoDialog } from './_components/ImportarPedidoDialog';
 import { MassImportDialog } from './_components/MassImportDialog';
 import { MercadoLivreCallbackToast } from './_components/MercadoLivreCallbackToast';
 import { MercadoLivreJobsPanel } from './_components/MercadoLivreJobsPanel';
@@ -32,9 +33,24 @@ export default function CanalMercadoLivrePage() {
   // so the buttons appear a beat after mount.
   const { allowed: canWrite } = usePermission(PERM.integracao.write);
   const { allowed: canDelete } = usePermission(PERM.integracao.delete);
+  const { allowed: canImportOrder } = usePermission(PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE);
   const massImport = useMassImportAction();
   const priceSync = usePriceSyncAction();
   const [selecionadas, setSelecionadas] = useState<readonly ContaRef[]>([]);
+  const [contaImportacao, setContaImportacao] = useState<ContaRef | null>(null);
+  const importOrderAction: ActionConfig<Integracao> = {
+    id: 'ml-importar-pedido',
+    label: 'Importar pedido manualmente',
+    requiresSelection: true,
+    maxSelection: 1,
+    rowEligibilityFields: ['ativo', 'nome'],
+    rowIneligibleReason: (row) =>
+      row.data.ativo ? null : 'Selecione uma conta Mercado Livre ativa.',
+    run: (rows) => {
+      const [row] = rows;
+      if (rows.length === 1 && row?.data.ativo) setContaImportacao(contaRefFromRow(row));
+    },
+  };
 
   // The `integracao` collection holds every channel type; the Mercado Livre
   // screen is one slice. integracaoMeta.defaultQuery declares the `tipo` param
@@ -104,6 +120,7 @@ export default function CanalMercadoLivrePage() {
           />
         )}
         actions={[
+          ...(canImportOrder ? [importOrderAction] : []),
           ...(canWrite ? [massImport.action, priceSync.action] : []),
           ...(canDelete
             ? [
@@ -138,6 +155,9 @@ export default function CanalMercadoLivrePage() {
           stay mounted unconditionally: the action opens them. */}
       <MassImportDialog state={massImport.state} />
       <PriceSyncDialog state={priceSync.state} />
+      {contaImportacao && canImportOrder && (
+        <ImportarPedidoDialog conta={contaImportacao} onClose={() => setContaImportacao(null)} />
+      )}
     </>
   );
 }

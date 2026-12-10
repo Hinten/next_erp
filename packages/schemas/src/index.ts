@@ -45,6 +45,7 @@ export {
 // notification collection. Exported so a NEW channel's schema can spread the same
 // block the pipeline in `@delfrance/data/admin/notifications` writes/reads blind.
 export * from './accessOperation';
+export * from './accessApi';
 export * from './shared/accessRead';
 
 export * from './whatsappContato';
@@ -133,6 +134,13 @@ export {
   type ClienteTelefoneState,
   type ClienteTelefoneChange,
 } from './clienteTelefone';
+export {
+  buildClienteBuscaPatch,
+  fragmentoNomeBusca,
+  normalizarNomeBusca,
+  normalizarTelefoneBusca,
+  termoTelefoneBusca,
+} from './clienteBusca';
 
 // The shared "is this provider value usable, or is it a redaction?" rule.
 // Provider-neutral on purpose: every marketplace that hides buyer data outside
@@ -326,6 +334,7 @@ export {
 } from './configIa';
 
 export {
+  PRODUTO_ASSISTENTE_CALLABLE,
   PRODUTO_ASSISTENTE_MAX_FOTOS,
   PRODUTO_ASSISTENTE_MAX_FOTO_BYTES,
   produtoAssistenteRequestSchema,
@@ -336,6 +345,7 @@ export {
   type ProdutoAssistenteRequest,
   type ProdutoAssistenteResponse,
   type ProdutoAssistenteAcao,
+  type ProdutoAssistenteCallable,
   type ProdutoAssistenteSugestao,
   type ProdutoAssistentePesquisaRequest,
   type ProdutoAssistentePesquisaResponse,
@@ -518,6 +528,7 @@ export * from './catalogoLojaIntegrada';
 export * from './produtoImportacaoLi';
 export * from './categoriaLojaIntegrada';
 export * from './importacaoLojaIntegrada';
+export * from './pedidoManualLojaIntegrada';
 
 // THE Loja Integrada situação table (master plan step 5, #1817): codigo →
 // create estado and payment status, the capture sets, the contest motivo — the
@@ -632,6 +643,7 @@ export {
   type TarefaAmazon,
   type TipoTarefaAmazon,
 } from './notificacaoAmazon';
+export * from './importacaoPedidoAmazon';
 
 // The per-attempt OAuth connect record (#821, #1034) — ONE shape shared by
 // Mercado Livre, Melhor Envio and Mercado Pago. Admin-only and default-deny like
@@ -728,6 +740,7 @@ export {
   notificacaoLojaIntegradaSchema,
   numeroPedidoLiSchema,
   origemNotificacaoLiSchema,
+  solicitacaoPedidoManualLiIdSchema,
   tipoTarefaLiSchema,
   type NotificacaoLojaIntegrada,
   type OrigemNotificacaoLi,
@@ -833,6 +846,15 @@ export {
   type ShopeeImportacaoFalha,
   type ImportacaoShopee,
 } from './importacaoShopee';
+export {
+  importarPedidoShopeeInputSchema,
+  orderSnImportacaoShopeeSchema,
+  respostaImportarPedidoShopeeSchema,
+  SHOPEE_PEDIDO_NAO_ENCONTRADO,
+  STATUS_IMPORTACAO_PEDIDO_SHOPEE,
+  type ImportarPedidoShopeeInput,
+  type RespostaImportarPedidoShopee,
+} from './importarPedidoShopeeDto';
 export * from './importacaoAnuncioShopeeDto';
 
 export {
@@ -1891,6 +1913,12 @@ export {
   mercadoLivreRastreioResultSchema,
   type MercadoLivreRastreioResult,
 } from './rastreioMercadoLivre';
+export {
+  mercadoLivreImportarPedidoInputSchema,
+  mercadoLivreImportarPedidoResultSchema,
+  type MercadoLivreImportarPedidoInput,
+  type MercadoLivreImportarPedidoResult,
+} from './importarPedidoMercadoLivre';
 
 // The ONE copy of the Shopee `return_sn` shape (step 17, #1525) — the push
 // parser, the reclamação routes and the web mount all read it. Not a collection,

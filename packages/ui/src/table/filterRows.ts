@@ -1,6 +1,7 @@
 import type { SnapshotRow } from '@delfrance/data/hooks';
 import { buildSimilarityRegExp } from '@delfrance/data/pipeline-queries';
 import type { ColumnFilterValue } from './ColumnFilter';
+import type { FieldConfig } from '../schema/types';
 
 /**
  * Apply per-column filters to already-fetched rows, matching the Pipeline
@@ -16,13 +17,20 @@ import type { ColumnFilterValue } from './ColumnFilter';
 export function applyColumnFilters<T>(
   rows: SnapshotRow<T>[],
   filters: Record<string, ColumnFilterValue>,
+  fields?: Readonly<Record<string, FieldConfig>>,
 ): SnapshotRow<T>[] {
   const entries = Object.entries(filters);
   if (entries.length === 0) return rows;
   // Compile each filter to a value predicate ONCE per pass: a `contains` filter
   // builds a similarity RegExp that depends only on the filter value, not the
   // row, so compiling it per row (over a whole page) is wasted work.
-  const predicates = entries.map(([field, f]) => [field, compileFilter(f)] as const);
+  const predicates = entries.map(([field, filter]) => {
+    const override = fields?.[field]?.tableFilter;
+    const test = override
+      ? (value: unknown) => override.matches(value, filter)
+      : compileFilter(filter);
+    return [field, test] as const;
+  });
   return rows.filter((row) =>
     predicates.every(([field, test]) => test(getByPath(row.data, field))),
   );
@@ -73,6 +81,14 @@ function compileFilter(f: ColumnFilterValue): (value: unknown) => boolean {
     case 'startsWith': {
       const prefix = String(f.value);
       return (value) => value != null && String(value).startsWith(prefix);
+    }
+    case 'literalContains': {
+      const term = String(f.value);
+      return (value) => typeof value === 'string' && value.includes(term);
+    }
+    case 'endsWith': {
+      const term = String(f.value);
+      return (value) => typeof value === 'string' && value.endsWith(term);
     }
     case 'eq':
       // eq null matches missing/null; otherwise strict equality.

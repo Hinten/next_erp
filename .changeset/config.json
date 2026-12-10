@@ -9,7 +9,6 @@
   "updateInternalDependencies": "patch",
   "ignore": [
     "@delfrance/web",
-    "@delfrance/integrations-app",
     "@delfrance/docs",
     "@delfrance/test-fixtures",
     "@delfrance/config-eslint",

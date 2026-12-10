@@ -26,13 +26,13 @@ export function AccessEditor({ id, cargo }: { id: string; cargo: boolean }) {
   const cargoQuery = useQuery({
     queryKey: ['cargo-editor', id, user?.uid],
     enabled: cargo && !!user,
-    queryFn: async () => readCargo(id, await user!.getIdToken()),
+    queryFn: () => readCargo(id),
     refetchOnWindowFocus: false,
   });
   const userQuery = useQuery({
     queryKey: ['usuario-editor', id, user?.uid],
     enabled: !cargo && !!user,
-    queryFn: async () => readUsuario(id, await user!.getIdToken()),
+    queryFn: () => readUsuario(id),
     refetchOnWindowFocus: false,
   });
   const currentQuery = cargo ? cargoQuery : userQuery;
@@ -58,20 +58,8 @@ export function AccessEditor({ id, cargo }: { id: string; cargo: boolean }) {
     commandId.current = operation;
     try {
       const result = cargo
-        ? await saveCargo(
-            id,
-            value as Cargo | null,
-            currentQuery.data.version,
-            operation,
-            await user.getIdToken(),
-          )
-        : await saveUsuario(
-            id,
-            value as Usuario,
-            currentQuery.data.version,
-            operation,
-            await user.getIdToken(),
-          );
+        ? await saveCargo(id, value as Cargo | null, currentQuery.data.version, operation)
+        : await saveUsuario(id, value as Usuario, currentQuery.data.version, operation);
       remember(result.operationId);
       setPending(true);
     } catch (err) {

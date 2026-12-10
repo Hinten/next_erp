@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { formatCPF } from '@delfrance/core/documents';
 import {
   CHAT_ETIQUETA_RED,
   cleanupByNamePrefix,
@@ -7,6 +8,7 @@ import {
   seedClientes,
   seedConversas,
   seedSearchMessages,
+  validTestCpf,
   type SeededChat,
   type SeededSearchMessages,
 } from './_helpers/seed-data';
@@ -26,6 +28,7 @@ test.describe.serial('Chat inbox — list pane', () => {
   const prefix = e2ePrefix('chat');
   const clientePrefix = `${prefix}-sem-conversas`;
   const clienteNome = `${clientePrefix}-001`;
+  const clienteBuscaNome = `${clientePrefix} Açucena-002`;
   let seeded: SeededChat;
   let searchSeed: SeededSearchMessages;
 
@@ -33,7 +36,9 @@ test.describe.serial('Chat inbox — list pane', () => {
     test.setTimeout(240_000);
     seeded = await seedConversas(prefix);
     // userCliente is null; no conversa references this run/worker-scoped cliente.
-    await seedClientes(clientePrefix, 1);
+    await seedClientes(clientePrefix, 2, (i) =>
+      i === 2 ? { nome: clienteBuscaNome, telefone: '5511987689123' } : {},
+    );
     // Two token-bearing messages (old in BLUE, recent in RED) for global search.
     searchSeed = await seedSearchMessages(prefix, seeded);
     await warmRoutes(browser, ['/chat', '/chat/__aquecimento__', '/whatsapp']);
@@ -61,6 +66,33 @@ test.describe.serial('Chat inbox — list pane', () => {
     await expect(page.getByText(seeded.vermelha.nome)).toBeVisible({ timeout: 20_000 });
     // The preview is fetched one-shot per tile (orderBy timestamp desc, limit 1).
     await expect(page.getByText(seeded.vermelha.previewText)).toBeVisible({ timeout: 20_000 });
+  });
+
+  test('finds a client by a name fragment, phone fragment, suffix and formatted CPF', async ({
+    page,
+  }) => {
+    await page.goto('/chat?tab=todas');
+    await page.getByRole('button', { name: 'Filtrar por cliente', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Filtrar por cliente' });
+    const input = picker.getByRole('textbox', { name: 'Termo da busca', exact: true });
+    const hit = picker.getByRole('button', { name: new RegExp(clienteBuscaNome) });
+    await input.fill('cucena-002');
+    await expect(hit).toBeVisible();
+    await input.fill('876-89');
+    await expect(hit).toBeVisible();
+    await picker.getByRole('combobox', { name: 'Buscar por', exact: true }).click();
+    await page.getByRole('option', { name: 'Telefone termina com', exact: true }).click();
+    await input.fill('689-123');
+    await expect(hit).toBeVisible();
+    await picker.getByRole('combobox', { name: 'Buscar por', exact: true }).click();
+    await page.getByRole('option', { name: 'CPF', exact: true }).click();
+    const cpf = validTestCpf(2);
+    await input.fill(formatCPF(cpf));
+    await hit.click();
+    await expect(page).toHaveURL(
+      (url) => url.searchParams.get('cliente') === `documents/clientes/${clientePrefix}-002`,
+    );
+    await expect(page).not.toHaveURL(new RegExp(cpf));
   });
 
   test('selecting a cliente without conversations clears the inbox and finishes loading', async ({

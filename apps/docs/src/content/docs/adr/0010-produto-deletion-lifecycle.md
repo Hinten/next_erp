@@ -200,13 +200,14 @@ Replace the delete-block with a confirmed cascade:
    `variacaoMercadoLivre`/`variashopee`/… docs that point at the deleted child.
 3. **Remote marketplace state** — unlinking locally is not enough: the listing
    variation still exists on the channel. A real cascade needs a delist/update
-   call per channel, which belongs in `apps/integrations` / Cloud Functions, not
-   the client. **Open design questions:** ordering (remote delist *before* local
-   unlink?) and partial-failure handling (marketplace API down mid-cascade).
+   call per channel, which belongs in that channel's backend (`apps/<channel>` and
+   its Functions codebase), not the client. **Open design questions:** ordering
+   (remote delist *before* local unlink?) and partial-failure handling
+   (marketplace API down mid-cascade).
 
 **Until the remote-delist path exists, keep today's block.** Removing it while
 only local unlink is implemented would leave dangling remote listings — worse
-than blocking. Phase 3 lands only once the `apps/integrations` delist design is
+than blocking. Phase 3 lands only once the per-channel delist design is
 settled.
 
 ### Deployment
@@ -272,5 +273,6 @@ media adds the canonical collection-group OR refcount, the pending-contact arqui
 refcount, seven declared indexes, the eager
 `onMensagemDeleted` marker and a transactional final decision. All sweep paths are
 emulator-testable; Query Explain validates index use in the Enterprise environment.
-Phase 3 remains blocked on the `apps/integrations` remote-delist design. Refs #136,
+Phase 3 remains blocked on the per-channel remote-delist design (`apps/<channel>` and
+its Functions codebase; `apps/integrations` was deleted in #2264). Refs #136,
 #95, #135, #202, #234.

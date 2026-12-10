@@ -61,6 +61,7 @@ import {
   type ClienteIdentidadeTipo,
   type ClienteMatchKey,
   type ClienteResolveFields,
+  buildClienteBuscaPatch,
   buildClienteTelefonePatch,
   emailLookupShapes,
   identityValue,
@@ -655,12 +656,22 @@ async function findOrCreateClienteTx(
       outroDono == null ? null : { outroCliente: outroDono, carimboRecusado: vaiCarimbar };
     if (outroDono != null && vaiCarimbar) delete patch.idMercadoLivre;
 
+    const searchPatch = buildClienteBuscaPatch(patch);
     if (Object.keys(patch).length > 0) {
-      const parsed = clienteCollection.parseMerge({ ...patch, ultimaModificacao: nowMs });
+      const parsed = clienteCollection.parseMerge({
+        ...patch,
+        ...searchPatch,
+        ultimaModificacao: nowMs,
+      });
       tx.update(clienteCollection.docRef(db, {}, alvo.id), parsed as DocumentData);
     }
     selectedId = alvo.id;
-    selectedCliente = { ...alvo.data, ...patch, ultimaModificacao: nowMs } as Cliente;
+    selectedCliente = {
+      ...alvo.data,
+      ...patch,
+      ...searchPatch,
+      ultimaModificacao: nowMs,
+    } as Cliente;
     created = false;
   } else {
     if (identidadeSpecs.length === 0) throw new ClienteSemIdentidadeForteError();
@@ -673,15 +684,17 @@ async function findOrCreateClienteTx(
     idMercadoLivreConflito =
       outroDonoNoCreate == null ? null : { outroCliente: outroDonoNoCreate, carimboRecusado: true };
 
+    const nome = normalizeNome(fields.nome);
     selectedCliente = clienteCollection.parse({
       tipo: fields.tipo,
-      nome: normalizeNome(fields.nome),
+      nome,
       cpf_cnpj: documentoNormalizado(fields.cpf_cnpj),
       idEstrangeiro:
         documentoNormalizado(fields.idEstrangeiro) == null ? null : fields.idEstrangeiro,
       idMercadoLivre: outroDonoNoCreate == null ? idMlNovo : null,
       ie: fields.ie,
       telefone,
+      ...buildClienteBuscaPatch({ nome, telefone }),
       email: identityValue(fields.email),
       timestamp: nowMs,
       ultimaModificacao: nowMs,

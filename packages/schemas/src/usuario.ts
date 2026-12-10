@@ -15,26 +15,26 @@ const PERM_CONFIG_WRITE = 1n << 41n;
  * `cargo: List<String>` which stored doc IDs as plain strings).
  */
 export const usuarioSchema = z.object({
-  nome: z.string().min(1).max(255),
+  nome: z.string().min(1).max(255).describe('Nome'),
   // Nullable: sem-auth external-channel contacts (see `externalId` below) are
   // never real Firebase Auth accounts, so they carry no email at all — only
   // a `usuarios` doc identified by `externalId`. Every collaborator/admin
-  // account created through `/api/admin/users` still requires a real email
+  // account created through `criarUsuarioAcesso` still requires a real email
   // at the Firebase Auth layer; this field just stops rejecting the docs
   // that legitimately have none.
-  email: z.string().email().max(255).nullable().default(null),
-  cargos: z.array(z.string()).default([]),
-  colaborador: z.boolean().default(false),
-  ativo: z.boolean().default(true),
+  email: z.string().email().max(255).nullable().default(null).describe('E-mail'),
+  cargos: z.array(z.string()).default([]).describe('Cargos'),
+  colaborador: z.boolean().default(false).describe('Colaborador'),
+  ativo: z.boolean().default(true).describe('Status'),
   isSuperUser: z.boolean().default(false),
-  jaFoiColaborador: z.boolean().default(false),
+  jaFoiColaborador: z.boolean().default(false).describe('Já foi colaborador'),
   jaFoiSuperUser: z.boolean().default(false),
   // Datetime fields — millisecondsSinceEpoch INT wire format (#484/#486, legacy
   // `maybeDateTimeToJson` parity); reads tolerate a stray ISO/µs value via the codec.
   ultimoAcesso: millisSinceEpoch().nullable().default(null),
   // System stamps — create-only `timestamp` and last-modified on every write.
-  timestamp: millisSinceEpoch().nullable().default(null),
-  ultimaModificacao: millisSinceEpoch('Última modificação').nullable().optional(),
+  timestamp: millisSinceEpoch('Data de cadastro').nullable().default(null),
+  ultimaModificacao: millisSinceEpoch('Última modificação').nullable().default(null),
   /**
    * Sem-auth external-channel contact key — legacy `generateExternalId`:
    * `sha256('<canal>-<externalId>')` (e.g. `'whatsapp-5511999999999'`),
@@ -56,6 +56,20 @@ export const usuarioMeta: CollectionMetadata = {
     read: PERM_CONFIG_READ,
     write: PERM_CONFIG_WRITE,
     delete: PERM_CONFIG_WRITE,
+  },
+  defaultQuery: {
+    orderBy: [{ field: 'nome', direction: 'asc' }],
+    limit: 50,
+    columns: [
+      'nome',
+      'email',
+      'cargosExibidos',
+      'ativo',
+      'colaborador',
+      'jaFoiColaborador',
+      'timestamp',
+      'ultimaModificacao',
+    ],
   },
 };
 

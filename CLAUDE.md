@@ -133,27 +133,32 @@ not "deduplicate" them without changing how required checks are published.
    firestore+functions+tasks, which serves the ML functions artifact so
    `*.tasks.test.ts` can drive receiver → enqueue → the real `onTaskDispatched`
    → Firestore), `ci-shopee.yml`/`ci-loja-integrada.yml`/`ci-amazon.yml`
-   (`firebase.<canal>.tasks.json`, the same round trip). Both `e2e-emulator.yml`
-   and `e2e-cadastros.yml` use `firebase.e2e.json` (Auth, Enterprise Firestore,
-   Storage and Functions). The former runs every `*.emulator.e2e.spec.ts`, and
-   the latter runs smoke, cadastro CRUD and price recalculation. Vendas uses staging. Do
+   (`firebase.<canal>.tasks.json`, the same round trip). `e2e-emulator.yml`
+   (every `*.emulator.e2e.spec.ts`) and `e2e-cadastros.yml` (smoke, cadastro
+   CRUD, price recalculation) use `firebase.e2e.json` (Auth, Enterprise
+   Firestore, Storage, Functions); vendas uses staging. Do
    **not** add a local-dev emulator mode: `NEXT_PUBLIC_USE_FIREBASE_EMULATOR`
    is scoped to those CI runs and is off by default.
 5. **`apps/web` is client-first.** Default to `'use client'` — the ERP is behind
    auth, no SEO. Server Components, Server Actions, route handlers and
-   **middleware** need PR justification; the one standing exception is
-   `app/layout.tsx`, which must stay a Server Component because Next requires
-   `export const metadata` there. **No app has a `middleware.ts`** — the auth
-   guard is `useRequireAuth()` and security lives in Firestore rules. Server
-   compute belongs in the API-only sibling apps and `apps/functions`, never in
-   `apps/web`. See `apps/web/CLAUDE.md`.
+   **middleware** need PR justification. Three standing exceptions: the thin root
+   `app/layout.tsx` (Next requires `export const metadata` there), the static
+   `app/(legal)/` pages, prerendered at build with `export const dynamic = 'error'`
+   and no Firebase/auth/query/Mantine (backstops:
+   `packages/config-eslint/rules/legal-pages-isolated.test.js`,
+   `apps/web/e2e/legal-publico.smoke.spec.ts`), and the
+   `app/recuperar-carregamento/` route handler — a site-data reset page that
+   loads even when the client bundle fails. **No app has a `middleware.ts`** — the
+   auth guard is `useRequireAuth()` and security lives in Firestore rules.
+   Server compute belongs in the API-only sibling apps and `apps/functions`,
+   never in `apps/web`. See `apps/web/CLAUDE.md`.
 6. **No generic `catch`.** Narrow with `err instanceof <SpecificError>`
    (`FirebaseError`, `ZodError`, an in-repo class) and `throw err` for anything
    else. `err instanceof Error` does **not** count — it is the parent of every
    exception. ESLint blocks the mechanical part (`no-empty` + two
    `no-restricted-syntax` selectors); which class sits on the RHS is convention.
    ⚠️ Flat config **replaces** a rule by name instead of merging, so a workspace
-   that redeclares `no-restricted-syntax` drops the base selectors. Eight apps
+   that redeclares `no-restricted-syntax` drops the base selectors. Seven apps
    re-spread them; **`apps/nfe`** and **`packages/integrations/nfe`**
    deliberately opt out (the nfe package via an explicit `'no-restricted-syntax': 'off'`
    block) — there the catch rule is OFF and the convention is on you, which is
@@ -235,28 +240,24 @@ not "deduplicate" them without changing how required checks are published.
 
 **apps/** — dev port in parens, all Next.js unless noted.
 
-- `web` (:3000) — internal ERP UI, client-first. Only app with Playwright e2e.
-- `integrations` (:3001) — generic webhook/OAuth scaffolding; per-channel routes
-  have moved out to their own apps.
-- `legal` (:3002) — public Terms of Use and Privacy Policy, server-rendered without
-  auth or Firebase SDKs. Canonical PT-BR text and runtime public identity config.
-- `docs` (:3003) Astro Starlight (hosts the ADRs) — the only app left in this
-  bullet, because **both of its former neighbours are gone**. :3002 now serves
-  `legal`; it was `webchat`, the embeddable widget, **dropped on 2026-09-07** and never to be
-  ported (#153, #558 closed as not planned). The `site` origem it produced STAYS in
-  `conversaSchema` — the imported legacy corpus carries `site` conversas and `origem`
-  defaults to it, so the writer went and the reader stayed. ⚠️ `apps/example` (the OSS
-  demo) was **deleted** in #1444 — it demoed the plugin registry, and nothing ever ran
-  it, so the rest of it had silently drifted out of sync with the schemas. A
-  replacement is planned.
+- `web` (:3000) — internal ERP UI, client-first, plus the public Terms of Use and
+  Privacy Policy in `app/(legal)/`. Only app with Playwright e2e.
+- `docs` (:3003) Astro Starlight (hosts the ADRs). Nothing serves
+  :3002: `legal` was folded into `web` (#2264), and `webchat`, the widget, was
+  **dropped on 2026-09-07**, never to be ported (#153, #558). The `site` origem it
+  produced STAYS in `conversaSchema` — the imported legacy corpus carries `site`
+  conversas and `origem` defaults to it, so the writer went and the reader stayed.
+  ⚠️ `apps/example` (the OSS demo) was **deleted** in #1444 — it had drifted out of
+  sync with the schemas. A replacement is planned.
 - `nfe` (:3004) · `melhor-envio` (:3005) · `mercado-livre` (:3006) ·
   `mercado-pago` (:3007) · `whatsapp` (:3008) · `shopee` (:3009) ·
   `loja-integrada` (:3010) · `amazon` (:3011) — API-only App
   Hosting backends, **one deployable per channel**, each importing its logic
   from the matching `packages/integrations/<channel>`.
-- `functions` — **not** a Next app: gen2 Cloud Functions, codebase `storage`.
+- `functions` — **not** a Next app: gen2 Cloud Functions, codebase `storage`;
+  also the access-admin callables (`src/access/`, #2264).
 
-The seven `apps/*/functions/` are **nested**
+The eight `apps/*/functions/` are **nested**
 Functions codebases deployed via `firebase.<name>.deploy.json`. They are **not**
 pnpm workspace members — the parent app's tsconfig/eslint/vitest cover them.
 
@@ -299,12 +300,12 @@ re-adding an interface fails nothing.
 **tools/** — `test-fixtures` (Admin SDK seed/teardown, `create-super-user`) ·
 `migrations` · `cmun-table` (moves the legacy `CMUN` CEP-faixa → IBGE table
 between projects, #785) · `deploy-env` (**the** source of truth for which `.env*`
-files a Functions deploy artifact may contain — shared by all eight
+files a Functions deploy artifact may contain — shared by all nine
 `prepare-deploy.mjs`, and what keeps `.env.secrets` out of `gcf-sources-*`).
 Firebase configs: `firebase.json` (prod), `firebase.staging.json`,
 emulator-only `firebase.{functions,rules,e2e}.json` plus
 `firebase.mercado-livre{,.tasks}.json` and
-`firebase.{shopee,loja-integrada}.tasks.json`, and eight deploy-isolated
+`firebase.{shopee,loja-integrada,amazon}.tasks.json`, and nine deploy-isolated
 `firebase.<codebase>.deploy.json`. ⚠️ **Three** `firebase.mercado-livre*.json`
 now sit one dot apart, and only one of them deploys:
 `firebase.mercado-livre.json` (emulator, firestore only) and
@@ -321,7 +322,7 @@ can push nothing.
 ```bash
 pnpm install                                # per worktree too; apps read ../../.env.local
 pnpm --filter @delfrance/web dev            # ONE app — prefer this
-pnpm dev                                    # WARNING: 12 dev servers, :3000-:3011
+pnpm dev                                    # WARNING: 10 dev servers, :3000 + :3003-:3011
 pnpm turbo run lint typecheck               # before commits
 pnpm format:check                           # a CI gate; `pnpm format` fixes
 pnpm turbo run test
@@ -380,10 +381,9 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   skill. **New page or form in `apps/web`** → `apps/web/CLAUDE.md`.
 - **New channel webhook or OAuth callback** → its **own app**,
   `apps/<channel>/app/api/{webhooks,oauth}/<channel>/…` — one App Hosting
-  backend per channel. Never in `apps/web`, and no longer in
-  `apps/integrations`. Heavy work dispatches to a Cloud Function; the route
-  handler responds 200 fast. For an **inbound notification receiver**, build on
-  the shared pipeline (`defineNotificationPipeline` in
+  backend per channel. Never in `apps/web`. Heavy work dispatches to a Cloud
+  Function; the route handler responds 200 fast. For an **inbound notification
+  receiver**, build on the shared pipeline (`defineNotificationPipeline` in
   `@delfrance/data/admin/notifications`) via the `webhook-notifications` skill —
   never hand-roll the persistence/retry/sweep triad again.
 - **A whole new MARKETPLACE channel** (Shopee, Magalu, Amazon…) → the
@@ -517,7 +517,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   core, `./react` adds the `react-hooks` warns (plugin supplied by
   `eslint-config-next`, or registered locally as in `packages/ui`), and
   `typeAware(...)` layers the async-correctness rules scoped to the workspace's
-  tsconfig `include`. The 11 Next apps spread base + react + `eslint-config-next`
+  tsconfig `include`. The 9 Next apps spread base + react + `eslint-config-next`
   + `typeAware(...)` with `prettier` LAST; libraries spread base + `typeAware(scoped)`
   + `prettier`. Only `apps/docs` (Astro) and `packages/config-tsconfig` (JSON-only)
   are not linted.
@@ -526,7 +526,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   `noUnusedLocals` in `packages/config-tsconfig/base.json`, with core
   `no-unused-vars` re-enabled for `.js`/`.mjs` only — `typeAware`'s glob is
   TS-only, which would silently exclude every rule and backstop in
-  `packages/config-eslint/rules` and the eight `prepare-deploy.mjs`. Before #1445
+  `packages/config-eslint/rules` and the nine `prepare-deploy.mjs`. Before #1445
   all three mechanisms were off at once and a dead import was invisible
   repo-wide: #1442 orphaned a `useQuery` import that survived typecheck 28/28,
   lint 30/30 and 3013 web tests. ⚠️ The severity is not cosmetic — **no lint
@@ -607,11 +607,11 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   type — never by the member set, which is not an identity: `'1' | '2'` is both
   `IndIncentivo` and the NF-e engine's `TpAmb`, and matching on the set once
   rewrote `tpImp: '1'` (DANFE layout) to `MOD_BCST.listaNegativa`.
-- Firebase App Hosting deploys **every** Next app — 11 `apphosting.yaml` files, 11
-  Next apps, no exception since `webchat` (the one static export, served by
-  `firebase.json` hosting) was dropped on 2026-09-07; `firebase.json` no longer
-  has a `hosting` key at all. Heavy work goes to Cloud Functions. Public legal
-  pages live in `apps/legal`; broader public portal pages remain deferred.
+- Firebase App Hosting deploys **every** Next app — 9 `apphosting.yaml` files for
+  9 Next apps; `firebase.json` has no `hosting` key since `webchat` (the one
+  static export) was dropped on 2026-09-07. Heavy work goes to Cloud Functions.
+  Public legal pages live in `apps/web`'s `app/(legal)/`; broader public portal
+  pages remain deferred.
   ⚠️ An `apphosting.yaml` carries only `runConfig` +
   `env` — no build-root and no build command — so anything the **buildpack**
   gets wrong has to be fixed in the manifest itself (see the `next` pin under
@@ -621,12 +621,12 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   cataloged and referenced as `catalog:`; single-consumer deps stay literal.
   `catalogMode: strict` routes `pnpm add` through the catalog. **Five** things
   NEVER use `catalog:`, and all five are ONE rule — an **external resolver
-  reads the manifest without our lockfile or workspace context**: the 7 nested
+  reads the manifest without our lockfile or workspace context**: the 8 nested
   `apps/*/functions` manifests (not workspace members), `apps/functions`'
   runtime `dependencies` (every `prepare-deploy.mjs` copies `dependencies`
   verbatim into an artifact that plain cloud `npm install` must resolve), all
   `peerDependencies` (libraries keep broad ranges), `workspace:*` specs, and
-  **`next` in the 11 `apps/*/package.json` that have an `apphosting.yaml`** —
+  **`next` in the 9 `apps/*/package.json` that have an `apphosting.yaml`** —
   an exact literal there, never `catalog:` and never a `^` range. The App
   Hosting buildpack `google.nodejs.firebasenextjs` derives `FRAMEWORK_VERSION`
   from a lockfile it cannot read (`pnpm-lock.yaml`), silently falls back to the
@@ -641,7 +641,7 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   fixed this once (with `^16.2.6`); the catalog migration silently undid it and
   nothing failed until a human tried to deploy months later —
   `packages/config-eslint/rules/apphosting-next-pinned.test.js` is that missing
-  signal. ⚠️ Those eight artifact
+  signal. ⚠️ Those nine artifact
   `dependencies` blocks are literal **and**, for `firebase-admin` +
   `firebase-functions`, **exact** — no lockfile reaches the cloud, so a range
   there ships an untested version (see the firebase pins above);
@@ -649,13 +649,13 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
   "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.5.1`)
   and `firebase-functions` (`7.4.0`). ⚠️ `next` propagates by **copy**, not by
-  reference: the catalog is still where a bump *starts*, but it is **12
-  deliberate edits** — the catalog plus the 11 App Hosting app manifests — and
+  reference: the catalog is still where a bump *starts*, but it is **10
+  deliberate edits** — the catalog plus the 9 App Hosting app manifests — and
   the guard above fails on drift. ⚠️ `packages/ui`'s devDependency is now its
   **SOLE** remaining `catalog:` consumer — `apps/webchat` was the other, deleted
   with the webchat widget — which makes that one spec load-bearing: literalise it
   and `cleanupUnusedCatalogs: true` deletes `next: 16.5.1` from the catalog on the
-  next install, leaving the 11 app pins agreeing with nothing. There is no margin
+  next install, leaving the 9 app pins agreeing with nothing. There is no margin
   left; a change that must touch it adds a replacement keeper in the same commit. Do not bump it with `pnpm add` — under `catalogMode: strict`
   that rewrites the spec back to `catalog:`, the exact string that blocks the
   deploy. **`packageManager` is the sole authority for pnpm *in CI*** — corepack

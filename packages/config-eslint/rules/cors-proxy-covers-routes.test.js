@@ -154,9 +154,11 @@ describe('CORS proxies admit every verb their routes export (#1680)', () => {
       expect(p.rotas.length, `${p.proxy}: routes under its matcher`).toBeGreaterThan(0);
     const todos = proxies.flatMap((p) => p.verbos.map((v) => v.verbo));
     // Anchors: the verbs that NEED a preflight exist somewhere, so a broken
-    // verb regex cannot pass by finding only GETs and POSTs.
+    // verb regex cannot pass by finding only GETs and POSTs. No route exports
+    // PATCH any more (apps/integrations, its only exporter, was deleted in
+    // #2264); PUT is apps/loja-integrada's, under its `/api/marketplace` matcher.
     expect(todos).toContain('DELETE');
-    expect(todos).toContain('PATCH');
+    expect(todos).toContain('PUT');
   });
 
   it.each(proxies.map((p) => [p.proxy, p]))('%s admits every non-safelisted verb', (_nome, p) => {

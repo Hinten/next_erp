@@ -72,6 +72,7 @@ import type {
   DocumentSnapshot,
   Firestore,
   Timestamp,
+  WriteBatch,
 } from 'firebase-admin/firestore';
 import { pagamentoCollection, pedidoCollection } from '@delfrance/data/admin/collections';
 import {
@@ -135,6 +136,10 @@ export type DecidirPagamentosAmazon = (
 ) => readonly EscritaPagamentoAmazon[];
 
 export interface EntradaEscritaPedidoAmazon {
+  readonly registrarGravacao?: (
+    lote: WriteBatch,
+    gravacao: import('@delfrance/schemas').GravacaoImportacaoManualAmazon,
+  ) => void;
   /** For the conflict error (ids only). */
   readonly contaId: string;
   readonly orderId: string;
@@ -334,6 +339,8 @@ export async function gravarPedidoAmazon(
       if (p.tipo === 'criar') lote.create(p.ref, p.dados);
       else lote.update(p.ref, p.dados, { lastUpdateTime: p.lastUpdateTime });
     }
+    // Keep the operator's result through a timeout or a failure after commit.
+    entrada.registrarGravacao?.(lote, escrita.tipo === 'criar' ? 'criado' : 'atualizado');
 
     let resultados: Awaited<ReturnType<typeof lote.commit>>;
     try {
