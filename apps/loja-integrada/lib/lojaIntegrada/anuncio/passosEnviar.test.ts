@@ -1156,6 +1156,21 @@ describe('Enviar — a store that misbehaves during an edit', () => {
     expect(rig.p.chamadas().filter((c) => c === PUT_FILHO)).toHaveLength(1);
   });
 
+  it('wipes a variation’s price and stock flag, which the body never carries ⇒ not judged: `concluido`, ONE PUT', async () => {
+    const rig = ate0Fim({
+      familia: { filho: { nome: 'Produto 501 novo' } },
+      loja: { gravacaoProduto: gravarProdutoApagandoLi(['preco_cheio', 'estoque_gerenciado']) },
+    });
+    await enviarTudo(rig);
+    expect(rig.p.chamadas()).toEqual([GET_PAI, GET_FILHO, PUT_FILHO, GET_FILHO]);
+    expect(naLoja(rig, ID_FILHO_ANUNCIO_LI)).toMatchObject({
+      nome: 'Produto 501 novo',
+      preco_cheio: null,
+    });
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, codigo: null, avisos: [] });
+    expect(rig.lido().emEscrita).toEqual({});
+  });
+
   it('a person changes a repeated field after our PUT, before its read-back ⇒ a strike; still changed ⇒ `dado-perdido`, ONE PUT', async () => {
     const rig = ate0Fim({
       familia: { raiz: { nome: 'Produto novo' } },
