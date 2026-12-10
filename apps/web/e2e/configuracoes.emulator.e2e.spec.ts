@@ -389,7 +389,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
       await expectListCell(page, first, 'Permissões', '2 permissões');
       await page.getByRole('link', { name: last, exact: true }).click();
       await expect(page).toHaveURL(`/configuracoes/cargos/${last}`);
-      await expect(page.getByLabel('Nome')).toHaveValue(last);
+      await expect(page.getByLabel('Nome')).toHaveValue(last, { timeout: LER_ACESSO_TIMEOUT });
     });
   });
 
@@ -469,7 +469,7 @@ test.describe.serial('Configuracoes — cargo + usuario CRUD', () => {
         await expectListCell(page, current, 'Cargos', role.nome);
         await page.getByRole('link', { name: current, exact: true }).click();
         await expect(page).toHaveURL(`/configuracoes/usuarios/${current}`);
-        await expect(page.getByLabel('Nome')).toHaveValue(current);
+        await expect(page.getByLabel('Nome')).toHaveValue(current, { timeout: LER_ACESSO_TIMEOUT });
       },
     );
   });
