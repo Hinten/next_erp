@@ -6,6 +6,7 @@ import { cauda } from './guardas';
 import {
   FalhaDoPassoError,
   type Comando,
+  type ContextoInterno,
   type Saida,
   type SubComando,
   type SubEspera,
@@ -73,17 +74,48 @@ interface OperacaoFirestore {
   };
 }
 
-function parseJson<T>(texto: string): T | null {
+/** JSON from a command's stdout; `null` when there is none or it does not parse. */
+function parseJson<T>(saida: Saida): T | null {
+  const texto = saida.stdout ?? saida.texto;
   const inicio = texto.search(/[[{]/);
   if (inicio < 0) return null;
-  return JSON.parse(texto.slice(inicio)) as T;
+  try {
+    return JSON.parse(texto.slice(inicio)) as T;
+  } catch (err) {
+    if (err instanceof SyntaxError) return null;
+    throw err;
+  }
 }
+
+/**
+ * Before starting a long operation AGAIN, list what is already running.
+ * `null` means the list could not be READ (after three tries) — and that is
+ * never read as "none": starting blind could launch a second import.
+ */
+async function listarParaRetomar<T>(
+  ctx: ContextoInterno,
+  comando: Comando,
+  limiteMin: number,
+): Promise<T[] | null> {
+  for (let tentativa = 1; tentativa <= 3; tentativa += 1) {
+    if (tentativa > 1) await ctx.esperar(30_000 * (tentativa - 1));
+    const lista = await ctx.rodar(comando, limiteMin);
+    const ops = lista.codigo === 0 ? parseJson<T[]>(lista) : null;
+    if (Array.isArray(ops)) return ops;
+    ctx.anotar(`não consegui ler a lista de operações (tentativa ${tentativa}/3)`);
+  }
+  return null;
+}
+
+const NAO_INICIO_AS_CEGAS =
+  'não consegui listar as operações para saber se a tentativa anterior já iniciou esta — ' +
+  'não inicio outra às cegas. Confira no console e rode de novo.';
 
 /** Pure: one `operations describe --format=json` → still running, or the verdict. */
 export function lerOperacaoFirestore(
   saida: Saida,
 ): { fim: false; progresso?: string } | { fim: true; veredito: Veredito } {
-  const op = parseJson<OperacaoFirestore>(saida.texto);
+  const op = parseJson<OperacaoFirestore>(saida);
   if (op === null) return { fim: false };
   const estado = op.metadata?.operationState ?? '?';
   const feito = op.metadata?.progressDocuments?.completedWork ?? '0';
@@ -126,25 +158,23 @@ function iniciarOperacaoFirestore(opcoes: {
       const uri = opcoes.uri(ctx.variaveis);
       if (ctx.tentativa > 1) {
         ctx.anotar(`retomada: procurando uma operação já iniciada para ${uri}`);
-        const lista = await ctx.rodar(opcoes.listar, 10);
-        if (lista.codigo === 0) {
-          const ops = parseJson<OperacaoFirestore[]>(lista.texto) ?? [];
-          const existente = ops.find(
-            (op) =>
-              op.metadata?.[opcoes.campoUri]?.replace(/\/$/, '') === uri &&
-              !(op.done === true && op.error !== undefined),
-          );
-          if (existente?.name !== undefined) {
-            return {
-              estado: 'ok',
-              motivo: `reaproveitada a operação já iniciada (${idDaOperacao(existente.name)})`,
-              variaveis: { [opcoes.variavel]: existente.name },
-            };
-          }
+        const ops = await listarParaRetomar<OperacaoFirestore>(ctx, opcoes.listar, 10);
+        if (ops === null) return { estado: 'falhou', motivo: NAO_INICIO_AS_CEGAS };
+        const existente = ops.find(
+          (op) =>
+            op.metadata?.[opcoes.campoUri]?.replace(/\/$/, '') === uri &&
+            !(op.done === true && op.error !== undefined),
+        );
+        if (existente?.name !== undefined) {
+          return {
+            estado: 'ok',
+            motivo: `reaproveitada a operação já iniciada (${idDaOperacao(existente.name)})`,
+            variaveis: { [opcoes.variavel]: existente.name },
+          };
         }
       }
       const saida = await ctx.rodar(opcoes.iniciar(uri), 15);
-      const op = saida.codigo === 0 ? parseJson<OperacaoFirestore>(saida.texto) : null;
+      const op = saida.codigo === 0 ? parseJson<OperacaoFirestore>(saida) : null;
       if (op?.name === undefined) {
         return {
           estado: 'falhou',
@@ -328,7 +358,7 @@ interface OperacaoSts {
 export function lerOperacaoSts(
   saida: Saida,
 ): { fim: false; progresso?: string } | { fim: true; veredito: Veredito } {
-  const op = parseJson<OperacaoSts>(saida.texto);
+  const op = parseJson<OperacaoSts>(saida);
   if (op === null) return { fim: false };
   const status = op.metadata?.status ?? '?';
   const c = op.metadata?.counters ?? {};
@@ -365,8 +395,8 @@ export function subsSts(config: CutoverConfig): { iniciar: SubInterno; esperar: 
           '--format=json',
         ]);
         if (ctx.tentativa > 1) {
-          const lista = await ctx.rodar(listar, 5);
-          const ops = lista.codigo === 0 ? (parseJson<OperacaoSts[]>(lista.texto) ?? []) : [];
+          const ops = await listarParaRetomar<OperacaoSts>(ctx, listar, 5);
+          if (ops === null) return { estado: 'falhou', motivo: NAO_INICIO_AS_CEGAS };
           const viva = ops.find((op) => op.name !== undefined);
           if (viva?.name !== undefined) {
             return {
@@ -403,11 +433,11 @@ export function subsSts(config: CutoverConfig): { iniciar: SubInterno; esperar: 
         if (rodar.codigo !== 0) {
           return { estado: 'falhou', motivo: 'jobs run falhou', detalhes: cauda(rodar.texto) };
         }
-        let nome = parseJson<OperacaoSts>(rodar.texto)?.name;
+        let nome = parseJson<OperacaoSts>(rodar)?.name;
         if (nome === undefined) {
           // Some gcloud versions print nothing useful for `jobs run`: find it.
           const lista = await ctx.rodar(listar, 5);
-          nome = (parseJson<OperacaoSts[]>(lista.texto) ?? []).find((op) => op.name)?.name;
+          nome = (parseJson<OperacaoSts[]>(lista) ?? []).find((op) => op.name)?.name;
         }
         if (nome === undefined) {
           return { estado: 'falhou', motivo: 'transferência iniciada, mas sem nome de operação' };

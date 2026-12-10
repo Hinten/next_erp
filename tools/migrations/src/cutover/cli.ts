@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { uptime } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isMainModule, MigrationArgError } from '../runner';
 import { manterAcordado } from './acordado';
@@ -17,9 +18,9 @@ import {
   RefazerRecusadoError,
   refazerPasso,
   salvarEstado,
-  TravaOcupadaError,
+  TravaError,
 } from './estado';
-import { executorReal } from './executar';
+import { encerrarFilhos, executorReal, observarFilhos, processoVivo } from './executar';
 import { VAR } from './gcloud';
 import { estadoDoPasso, formatarDuracao, rodarPassos, type ResultadoFase } from './orquestrador';
 import { montarPlano } from './plano';
@@ -270,8 +271,47 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  const liberarTrava = adquirirTrava(join(dirEstado, '.lock'));
   let pararAcordado = (): void => undefined;
+  const escreverRelatorioFinal = (paradoEm: string | null): void => {
+    const final = lerEstado(caminhoEstado);
+    if (final === null) return;
+    escreverRelatorio(
+      caminhoRelatorio,
+      gerarRelatorio(final, plano, { comandoBase, agora: new Date(), paradoEm }),
+    );
+  };
+  /**
+   * Ctrl-C, a closed window, a lost lock: kill the running command's tree
+   * BEFORE exiting, so no apply keeps writing behind a resume. Its record
+   * stays `rodando`, which the next run re-runs from the start.
+   */
+  let encerrando = false;
+  const encerrar = (motivo: string, codigo: number): void => {
+    if (encerrando) return;
+    encerrando = true;
+    const mortos = encerrarFilhos();
+    log(
+      `■ ${motivo}${mortos.length > 0 ? ` — comando em andamento encerrado (pid ${mortos.join(', ')})` : ''}. ` +
+        'Rode o mesmo comando para retomar.',
+    );
+    pararAcordado();
+    escreverRelatorioFinal(null);
+    trava.liberar();
+    process.exit(codigo);
+  };
+  const trava = adquirirTrava(join(dirEstado, '.lock'), {
+    processoVivo,
+    inicioDoSistemaMs: Date.now() - uptime() * 1000,
+    aoPerder: () => encerrar('outro orquestrador assumiu a trava', 1),
+  });
+  observarFilhos((pids) => trava.registrarFilhos(pids));
+  for (const sinal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
+    process.on(sinal, () => encerrar(`interrompido (${sinal})`, 130));
+  }
+  // A crash (an exception nobody narrows) must not orphan a command either.
+  process.on('exit', () => {
+    encerrarFilhos();
+  });
   let resultado: ResultadoFase | null = null;
   try {
     const agora = new Date();
@@ -332,18 +372,9 @@ async function main(argv: readonly string[]): Promise<void> {
     );
   } finally {
     pararAcordado();
-    const final = lerEstado(caminhoEstado);
-    if (final !== null) {
-      escreverRelatorio(
-        caminhoRelatorio,
-        gerarRelatorio(final, plano, {
-          comandoBase,
-          agora: new Date(),
-          paradoEm: resultado?.paradoEm ?? null,
-        }),
-      );
-    }
-    liberarTrava();
+    escreverRelatorioFinal(resultado?.paradoEm ?? null);
+    observarFilhos(null);
+    trava.liberar();
   }
 }
 
@@ -354,7 +385,7 @@ if (isMainModule(import.meta.url)) {
     if (
       !(err instanceof MigrationArgError) &&
       !(err instanceof ConfigInvalidaError) &&
-      !(err instanceof TravaOcupadaError) &&
+      !(err instanceof TravaError) &&
       !(err instanceof RefazerRecusadoError)
     ) {
       throw err;

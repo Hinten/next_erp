@@ -36,10 +36,12 @@ const falha = (nome: string, detalhe: string): ResultadoCheck => ({
 
 function jsonDe<T>(saida: Saida): T | null {
   if (saida.codigo !== 0) return null;
-  const inicio = saida.texto.search(/[[{]/);
+  // stdout alone: a gcloud warning on stderr may land after the JSON.
+  const texto = saida.stdout ?? saida.texto;
+  const inicio = texto.search(/[[{]/);
   if (inicio < 0) return null;
   try {
-    return JSON.parse(saida.texto.slice(inicio)) as T;
+    return JSON.parse(texto.slice(inicio)) as T;
   } catch (err) {
     if (err instanceof SyntaxError) return null;
     throw err;

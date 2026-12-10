@@ -233,6 +233,7 @@ async function executarSubSemProtecao(
       anotarArquivo(arquivo, linha);
       deps.log(`   ${linha}`);
     },
+    esperar: (ms) => deps.dormir(ms),
   });
   return { veredito, saida: null, arquivo };
 }

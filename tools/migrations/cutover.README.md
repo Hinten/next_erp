@@ -70,7 +70,11 @@ Everything lives in `tools/migrations/out/cutover/<novo-projeto>/` (git-ignored)
 - `estado.json`: one record per sub-run, rewritten atomically (temp file + rename) **before and after** every command.
 - `RELATORIO.md`: regenerated after every sub-run. **This is what you read in the morning.**
 - `logs/<passo>--<sub>.log`: the full output of each command. `logs/orquestrador.log` holds the timeline.
-- `.lock`: holds pid, host and a heartbeat every 30 s. A second start is refused while the first is alive, and a lock whose heartbeat is more than 3 minutes old is taken over.
+- `.lock`: one orchestrator per project.
+  - **Taking it:** the lock is created atomically, so of two simultaneous starts exactly one wins.
+  - **Heartbeat:** every 30 s. A lock whose heartbeat is more than 3 minutes old is taken over, under a short-lived `.lock.tomada`. If a start dies in that instant and leaves the file behind, the next start refuses and tells you to delete it.
+  - **Running commands:** the lock records them. If the previous orchestrator was killed outright (Task Manager) and its command is **still running**, the next start refuses until that command ends. Otherwise the same pass would run twice at once. A reboot since the last heartbeat clears that check.
+- **Ctrl-C, closing the window, or losing the lock** stops the running command (its whole process tree) before the orchestrator exits. Its record stays `rodando`, so the next run re-runs it.
 - `auth/users.json`: the Auth export. **It holds password hashes.** It is deleted as soon as the imported count matches. If the count does not match, it stays for you to inspect, and **then you delete it by hand**.
 
 **After any interruption** (crash, reboot, Ctrl-C, power cut), run the same

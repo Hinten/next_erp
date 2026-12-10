@@ -1,8 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { citarParaCmd, comandoLegivel, executorReal } from './executar';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import {
+  citarParaCmd,
+  comandoLegivel,
+  encerrarFilhos,
+  executorReal,
+  observarFilhos,
+  processoVivo,
+} from './executar';
 
 const tmp = mkdtempSync(join(tmpdir(), 'cutover-exec-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -74,6 +81,54 @@ describe('executorReal', () => {
     expect(saida.estourouTempo).toBe(true);
     expect(saida.codigo).not.toBe(0);
   }, 30_000);
+
+  it('keeps stdout apart from stderr, for machine output', async () => {
+    const saida = await executor.rodar(
+      {
+        programa: 'node',
+        cwd: 'repo',
+        args: ['-e', "process.stdout.write('[1]'); process.stderr.write('aviso')"],
+      },
+      join(tmp, 'stdout.log'),
+      1,
+    );
+    expect(saida.stdout).toBe('[1]');
+    expect(saida.texto).toContain('aviso');
+  });
+
+  it('an interruption kills the whole tree it started, and the lock hears of it', async () => {
+    const vistos: number[][] = [];
+    observarFilhos((pids) => vistos.push([...pids]));
+    const arquivoPid = join(tmp, 'neto.pid');
+    try {
+      const andamento = executor.rodar(
+        {
+          programa: 'node',
+          cwd: 'repo',
+          args: [
+            '-e',
+            "require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000)",
+            arquivoPid,
+          ],
+        },
+        join(tmp, 'arvore.log'),
+        5,
+      );
+      // The command itself (on Windows, through cmd.exe) — wait for it to be up.
+      await vi.waitFor(() => expect(existsSync(arquivoPid)).toBe(true), { timeout: 15_000 });
+      const neto = Number(readFileSync(arquivoPid, 'utf8'));
+      expect(vistos.at(-1)).toHaveLength(1);
+      expect(processoVivo(neto)).toBe(true);
+
+      expect(encerrarFilhos()).toEqual(vistos.at(-1));
+      const saida = await andamento;
+      expect(saida.codigo).not.toBe(0);
+      expect(vistos.at(-1)).toEqual([]);
+      await vi.waitFor(() => expect(processoVivo(neto)).toBe(false), { timeout: 10_000 });
+    } finally {
+      observarFilhos(null);
+    }
+  }, 40_000);
 
   it('never logs a secret', () => {
     expect(

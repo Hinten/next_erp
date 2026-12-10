@@ -64,10 +64,59 @@ function executavel(programa: Comando['programa']): string {
 /** Kill the whole process tree (cmd.exe → pnpm → tsx → node on Windows). */
 function matarArvore(pid: number): void {
   if (EH_WINDOWS) {
-    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
-  } else {
-    process.kill(-pid, 'SIGKILL');
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return;
   }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (err) {
+    // The group already exited (between its last output and `close`).
+    const codigo = typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+    if (codigo !== 'ESRCH') throw err;
+  }
+}
+
+/** Is this pid alive? Both probes exit 0 either way, so the answer is in the output. */
+export function processoVivo(pid: number): boolean {
+  if (EH_WINDOWS) {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/NH', '/FO', 'CSV'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    // "No tasks" is localized; a match always carries the pid as a quoted CSV cell.
+    return r.status === 0 && r.stdout.includes(`"${pid}"`);
+  }
+  return spawnSync('ps', ['-p', String(pid)], { stdio: 'ignore' }).status === 0;
+}
+
+/**
+ * The commands running right now, process-wide (the loop runs one at a time;
+ * preflight's quick reads are the other source). An interrupted orchestrator
+ * must not leave one behind still writing — {@link encerrarFilhos} — and the
+ * lock records them for a holder that was killed outright.
+ */
+const filhosAtivos = new Set<number>();
+let ouvinteDeFilhos: ((pids: readonly number[]) => void) | null = null;
+
+/** Be told whenever a command starts or ends (the lock records the pids). */
+export function observarFilhos(ouvinte: ((pids: readonly number[]) => void) | null): void {
+  ouvinteDeFilhos = ouvinte;
+}
+
+/** Kill every running command's tree; returns the pids it killed. */
+export function encerrarFilhos(): number[] {
+  const pids = [...filhosAtivos];
+  for (const pid of pids) matarArvore(pid);
+  return pids;
+}
+
+function mudarFilhos(pid: number, ativo: boolean): void {
+  if (ativo) filhosAtivos.add(pid);
+  else filhosAtivos.delete(pid);
+  ouvinteDeFilhos?.([...filhosAtivos]);
 }
 
 export function executorReal(ambiente: Ambiente): Executor {
@@ -92,20 +141,27 @@ export function executorReal(ambiente: Ambiente): Executor {
           })
         : spawn(executavel(comando.programa), valores, { cwd, env, detached: true });
 
+      const pid = filho.pid;
+      if (pid !== undefined) mudarFilhos(pid, true);
+
       let texto = '';
+      let stdout = '';
       const receber = (pedaco: Buffer): void => {
         const s = pedaco.toString('utf8');
         texto += s;
         arquivo.write(s);
         ambiente.eco(s);
       };
-      filho.stdout?.on('data', receber);
+      filho.stdout?.on('data', (pedaco: Buffer) => {
+        stdout += pedaco.toString('utf8');
+        receber(pedaco);
+      });
       filho.stderr?.on('data', receber);
 
       let estourouTempo = false;
       const timer = setTimeout(() => {
         estourouTempo = true;
-        if (filho.pid !== undefined) matarArvore(filho.pid);
+        if (pid !== undefined) matarArvore(pid);
       }, limiteMin * 60_000);
 
       return new Promise<Saida>((resolver) => {
@@ -115,6 +171,7 @@ export function executorReal(ambiente: Ambiente): Executor {
           if (terminado) return;
           terminado = true;
           clearTimeout(timer);
+          if (pid !== undefined) mudarFilhos(pid, false);
           const duracaoMs = Date.now() - inicio;
           arquivo.write(
             `\n# fim código=${String(codigo)} duração=${Math.round(duracaoMs / 1000)}s\n`,
@@ -123,6 +180,7 @@ export function executorReal(ambiente: Ambiente): Executor {
             resolver({
               codigo,
               texto,
+              stdout,
               logJsonl: lerCaminhoJsonl(texto),
               duracaoMs,
               estourouTempo,

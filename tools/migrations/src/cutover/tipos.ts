@@ -53,6 +53,12 @@ export interface Saida {
   codigo: number | null;
   /** stdout + stderr, interleaved as they arrived. */
   texto: string;
+  /**
+   * stdout alone. Machine output (gcloud `--format=json`) is parsed from here:
+   * a warning or an update notice on stderr can land after the JSON in
+   * `texto` and make it unparseable. The real executor always sets it.
+   */
+  stdout?: string;
   /** The JSONL path a migration printed on its first line (`→ <path>`), if any. */
   logJsonl: string | null;
   duracaoMs: number;
@@ -122,6 +128,8 @@ export interface ContextoInterno extends Contexto {
   tentativa: number;
   /** Append a line to this sub-run's log and the console. */
   anotar: (linha: string) => void;
+  /** Wait before a retry (the loop's own clock, instant in tests). */
+  esperar: (ms: number) => Promise<void>;
 }
 
 /**

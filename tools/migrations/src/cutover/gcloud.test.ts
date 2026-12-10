@@ -117,6 +117,7 @@ describe('starting the import', () => {
         variaveis: { [VAR.carimbo]: '202612110100' },
         tentativa,
         anotar: () => undefined,
+        esperar: () => Promise.resolve(),
         rodar: (comando) => {
           rodados.push(comando.args.map(valorDoArgumento).slice(0, 3).join(' '));
           return Promise.resolve(respostas[Math.min(i++, respostas.length - 1)]!);
@@ -161,5 +162,37 @@ describe('starting the import', () => {
       'firestore import gs://imp/cutover-202612110100',
     ]);
     expect(v.variaveis).toEqual({ [VAR.importOperacao]: 'ops/OP2' });
+  });
+
+  it('a retry that cannot READ the list fails — it never starts a second import blind', async () => {
+    const { ctx, rodados } = contexto(2, [saida('ERROR: (gcloud) network unreachable', 1)]);
+    const v = await subsImportacao(config).iniciar.executar(ctx);
+    expect(v.estado).toBe('falhou');
+    expect(rodados).toEqual([
+      'firestore operations list',
+      'firestore operations list',
+      'firestore operations list',
+    ]);
+  });
+
+  it('an unreadable list counts as unread, and a later good read is used', async () => {
+    const boa = JSON.stringify([
+      { name: 'ops/OP1', metadata: { inputUriPrefix: 'gs://imp/cutover-202612110100/' } },
+    ]);
+    const { ctx, rodados } = contexto(2, [saida('[{"name": "trunc'), saida(boa)]);
+    const v = await subsImportacao(config).iniciar.executar(ctx);
+    expect(v).toMatchObject({ estado: 'ok', variaveis: { [VAR.importOperacao]: 'ops/OP1' } });
+    expect(rodados).toEqual(['firestore operations list', 'firestore operations list']);
+  });
+
+  it('parses stdout alone: a stderr notice after the JSON does not break it', async () => {
+    const comAviso: Saida = {
+      ...saida('[]\nUpdates are available for some Google Cloud CLI components.'),
+      stdout: '[]\n',
+    };
+    const { ctx, rodados } = contexto(2, [comAviso, saida('{"name":"ops/OP3"}')]);
+    const v = await subsImportacao(config).iniciar.executar(ctx);
+    expect(v.variaveis).toEqual({ [VAR.importOperacao]: 'ops/OP3' });
+    expect(rodados).toHaveLength(2);
   });
 });

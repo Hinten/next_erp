@@ -1,6 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { registroDe } from './estado';
+import { escreverAtomico, registroDe } from './estado';
 import { estadoDoPasso, formatarDuracao, motivoDeBloqueio } from './orquestrador';
 import type { ArquivoEstado, Fase, Passo } from './tipos';
 
@@ -213,8 +211,5 @@ export function gerarRelatorio(
 
 /** Atomic, like the state file: a crash mid-write never leaves half a report. */
 export function escreverRelatorio(caminho: string, texto: string): void {
-  mkdirSync(dirname(caminho), { recursive: true });
-  const temporario = `${caminho}.tmp`;
-  writeFileSync(temporario, texto, 'utf8');
-  renameSync(temporario, caminho);
+  escreverAtomico(caminho, texto);
 }
