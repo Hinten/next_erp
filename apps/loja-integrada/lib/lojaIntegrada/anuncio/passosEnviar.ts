@@ -206,7 +206,7 @@ function sobrasNaLojaLi(e: EntradaDoPassoLi, d: ProdutoCompletoDetalheLi): NotaA
   const naLoja = idsDosFilhosLi(d);
   if (naLoja === null) return [];
   const membros = new Set(e.doc.membros.map((m) => m.idLi));
-  const sobras = [...new Set(naLoja)].filter((id) => !membros.has(id)).sort((a, b) => a - b);
+  const sobras = naLoja.filter((id) => !membros.has(id));
   if (sobras.length === 0) return [];
   const N = CODIGO_NOTA_ANUNCIO_LI;
   return [notaAcumuladaLi(e, N.sobrasNaLoja, sobras.map(String), (t) => ({ ids: t.map(Number) }))];
