@@ -2,8 +2,7 @@
 
 **Status: TOOLING BUILT, NOT YET EXECUTED.** Script:
 `src/2026-12-grupo-variacoes-uid/`. `transform.ts` holds the decision and the
-census, `migrate.ts` the I/O. No tracking issue yet: opening one is Lucas's call
-(root `CLAUDE.md` rule 8).
+census, `migrate.ts` the I/O. Window issue: #2363 (folded into #1208, Phase 2b).
 
 ## Why
 
