@@ -83,10 +83,17 @@ export interface OpcoesFamiliaEnviarLi {
   readonly segundoFilho?: DocData;
   /** A second grupo, `grupo-2`: grade 8947, its option 3 standing for `var-x`. */
   readonly segundoGrupo?: boolean;
+  /**
+   * The family is not in the store yet: no link documents, no anchor field, and the store holds
+   * none of its products.
+   */
+  readonly semVinculos?: true;
 }
 
 /** The ERP family, its links, its grupo and the root's description. */
 export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): void {
+  const vinculos = o.semVinculos !== true;
+  const ancora = vinculos ? { integracoesComProduto: [CONTA_ENVIAR_LI] } : {};
   seedConta(db, CONTA_ENVIAR_LI);
   db.seed(`produtos/${RAIZ_ENVIAR_LI}`, {
     sku: 'SKU-A',
@@ -104,15 +111,17 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
     paiId: RAIZ_ENVIAR_LI,
     ordem: 1,
     variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-1')],
-    integracoesComProduto: [CONTA_ENVIAR_LI],
+    ...ancora,
     ...o.filho,
   });
-  seedLinkFilho(db, RAIZ_ENVIAR_LI, 'link-500', CONTA_ENVIAR_LI, ID_PAI_ANUNCIO_LI, {
-    paiProdutoIntegradaId: null,
-  });
-  seedLinkFilho(db, FILHO_ENVIAR_LI, 'link-501', CONTA_ENVIAR_LI, ID_FILHO_ANUNCIO_LI, {
-    paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
-  });
+  if (vinculos) {
+    seedLinkFilho(db, RAIZ_ENVIAR_LI, 'link-500', CONTA_ENVIAR_LI, ID_PAI_ANUNCIO_LI, {
+      paiProdutoIntegradaId: null,
+    });
+    seedLinkFilho(db, FILHO_ENVIAR_LI, 'link-501', CONTA_ENVIAR_LI, ID_FILHO_ANUNCIO_LI, {
+      paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+    });
+  }
   const dois = o.segundoFilho !== undefined;
   if (dois) {
     db.seed(`produtos/${FILHO_2_ENVIAR_LI}`, {
@@ -121,12 +130,14 @@ export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): 
       paiId: RAIZ_ENVIAR_LI,
       ordem: 2,
       variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-2')],
-      integracoesComProduto: [CONTA_ENVIAR_LI],
+      ...ancora,
       ...o.segundoFilho,
     });
-    seedLinkFilho(db, FILHO_2_ENVIAR_LI, 'link-502', CONTA_ENVIAR_LI, ID_FILHO_2_ENVIAR_LI, {
-      paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
-    });
+    if (vinculos) {
+      seedLinkFilho(db, FILHO_2_ENVIAR_LI, 'link-502', CONTA_ENVIAR_LI, ID_FILHO_2_ENVIAR_LI, {
+        paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+      });
+    }
   }
   const opcao = (id: number, variacao: string) => ({
     li_option_id: id,
@@ -236,12 +247,15 @@ const ERP_DO_ID: Readonly<Record<number, string>> = {
 /** The Pausar rig with the ERP family of this module; `passos` default: the production table. */
 export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
   const abertas = o.filas === 'abertas';
-  const rig = montarStatusLi(
-    abertas ? { ...o, ambiente: { ...FILAS_ABERTAS_LI, ...o.ambiente } } : o,
-  );
+  const semVinculos = o.familia?.semVinculos === true;
+  const rig = montarStatusLi({
+    ...o,
+    ...(abertas ? { ambiente: { ...FILAS_ABERTAS_LI, ...o.ambiente } } : {}),
+    ...(semVinculos ? { semFamiliaNaLoja: true } : {}),
+  });
   seedFamiliaEnviarLi(rig.db, o.familia);
   if (abertas) abrirFilasEnviarLi(rig.db, o.familia);
-  if (o.familia?.segundoFilho !== undefined) {
+  if (o.familia?.segundoFilho !== undefined && !semVinculos) {
     const pai = rig.paiNaLoja();
     const filhos = Array.isArray(pai.filhos) ? pai.filhos : [];
     pai.filhos = [...filhos, uriProdutoLi(ID_FILHO_2_ENVIAR_LI)];
@@ -381,7 +395,94 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     return quebras;
   }
 
-  return { ...rig, iniciarEnviar, clicarEnviar, putsPorId, invariantesEnviar, invariantesFilas };
+  /** The ERP produto behind each store id, as the link documents say now (created ids too). */
+  function erpDosIdsLi(): Map<number, string> {
+    const erp = new Map<number, string>();
+    for (const produtoId of rig.db.idsEm('produtos')) {
+      const links = `produtos/${produtoId}/produtolojaintegrada`;
+      for (const linkId of rig.db.idsEm(links)) {
+        const id = rig.db.ler(`${links}/${linkId}`)?.id;
+        if (typeof id === 'number') erp.set(id, produtoId);
+      }
+    }
+    return erp;
+  }
+
+  /**
+   * What every publish keeps. A POST: at most one per SKU in a run, each under an intent of its own
+   * dispatch naming that SKU while the job runs, hidden, with no photos, a variation's with no
+   * categories. A product PUT of an Enviar: under a fingerprint of its dispatch for that very
+   * product (the ids the links name now, created ones included), with no photos; the main product's
+   * `ativo` changed only by `mostrar-pai`, a variation's only by `mostrar`. One PUT per dispatch.
+   * Nothing but GET, PUT and POST.
+   */
+  function invariantesPublicacao(): readonly string[] {
+    const quebras: string[] = [];
+    const porSku = new Map<string, number>();
+    for (const [n, post] of rig.registroDosPosts.entries()) {
+      const onde = `POST ${String(n + 1)}`;
+      if (post.caminho !== '/v1/produto') {
+        quebras.push(`${onde}: ${post.caminho}`);
+        continue;
+      }
+      const { corpo, intencao } = post;
+      const chave = `${String(post.execucao)} ${String(corpo.sku)}`;
+      porSku.set(chave, (porSku.get(chave) ?? 0) + 1);
+      if (
+        intencao?.sku !== corpo.sku ||
+        intencao.execucao !== post.execucao ||
+        intencao.despacho !== post.despacho
+      ) {
+        quebras.push(`${onde}: sem a intenção deste despacho`);
+      }
+      if (post.estado !== 'executando') quebras.push(`${onde}: o trabalho já tinha acabado`);
+      if (corpo.ativo !== false) quebras.push(`${onde}: ativo ${String(corpo.ativo)}`);
+      if (Object.hasOwn(corpo, 'imagens')) quebras.push(`${onde}: mandou fotos`);
+      if (corpo.tipo === 'atributo_opcao' && corpo.categorias !== null) {
+        quebras.push(`${onde}: uma variação com categorias`);
+      }
+    }
+    for (const [chave, n] of porSku) {
+      if (n > 1) quebras.push(`${chave}: ${String(n)} POSTs`);
+    }
+    const erp = erpDosIdsLi();
+    const porDespacho = new Map<string | null, number>();
+    for (const [n, put] of rig.registroDosPuts.entries()) {
+      if (put.acao !== ACAO_ANUNCIO_LI.enviar) continue;
+      porDespacho.set(put.despacho, (porDespacho.get(put.despacho) ?? 0) + 1);
+      const m = /^\/v1\/produto\/(\d+)$/.exec(put.caminho);
+      if (m === null) continue;
+      const onde = `PUT ${String(n + 1)}`;
+      const id = Number(m[1]);
+      const produtoId = erp.get(id);
+      const reserva = produtoId === undefined ? undefined : put.emEscrita[produtoId];
+      if (reserva?.idLi !== id || reserva.despacho !== put.despacho) {
+        quebras.push(`${onde}: sem a reserva deste despacho`);
+      }
+      if (Object.hasOwn(put.corpo, 'imagens')) quebras.push(`${onde}: mandou fotos`);
+      if (put.corpo.ativo !== put.ativoNaLoja) {
+        const pode =
+          produtoId === RAIZ_ENVIAR_LI ? ETAPA_ANUNCIO_LI.mostrarPai : ETAPA_ANUNCIO_LI.mostrar;
+        if (put.etapa !== pode) quebras.push(`${onde}: mudou o ativo em ${String(put.etapa)}`);
+      }
+    }
+    for (const [despacho, n] of porDespacho) {
+      if (n > 1) quebras.push(`${String(despacho)}: ${String(n)} PUTs`);
+    }
+    const outras = rig.p.requisicoes.filter((r) => !['GET', 'PUT', 'POST'].includes(r.metodo));
+    for (const r of outras) quebras.push(`${r.metodo} ${r.caminho}`);
+    return quebras;
+  }
+
+  return {
+    ...rig,
+    iniciarEnviar,
+    clicarEnviar,
+    putsPorId,
+    invariantesEnviar,
+    invariantesFilas,
+    invariantesPublicacao,
+  };
 }
 
 export type RigEnviarLi = ReturnType<typeof montarEnviarLi>;
