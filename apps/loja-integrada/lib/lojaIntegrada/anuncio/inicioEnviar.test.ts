@@ -221,6 +221,17 @@ describe('an unreadable listing document', () => {
     });
   });
 
+  it('⚠️ NEAR-MISS: another field does not read, the card does and is the click’s, from an older page ⇒ iniciado', async () => {
+    const rig = montar();
+    const guardadaEm = await enviadoAntes(rig, FICHA_ENVIAR_LI);
+    escreverPorFora(rig, { pausas: 'nao-e-um-numero' });
+    const r = await rig.clicarEnviar({
+      ficha: FICHA_ENVIAR_LI,
+      fichaVistaEm: guardadaEm - MINUTO_MS,
+    });
+    expect(r.kind).toBe('iniciado');
+  });
+
   it.each([
     ['the stored stamp', 'iniciado'],
     ['an older one', 'ficha-desatualizada'],
