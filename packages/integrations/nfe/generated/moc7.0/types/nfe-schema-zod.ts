@@ -25,6 +25,8 @@ import type {
   TNFe_infNFe_ide_gPagAntecipado,
   TNFe_infNFe_ide,
   TEnderEmi,
+  TIdentificacaoAdicional,
+  TNFe_infNFe_emit_gContranotaPR,
   TNFe_infNFe_emit,
   TNFe_infNFe_avulsa,
   TEndereco,
@@ -46,6 +48,7 @@ import type {
   TNFe_infNFe_det_prod_comb_encerrante,
   TNFe_infNFe_det_prod_comb_origComb,
   TNFe_infNFe_det_prod_comb,
+  TNFe_infNFe_det_prod_identProd,
   TNFe_infNFe_det_prod,
   TNFe_infNFe_det_imposto_ICMS_ICMS00,
   TNFe_infNFe_det_imposto_ICMS_ICMS02,
@@ -68,6 +71,7 @@ import type {
   TNFe_infNFe_det_imposto_ICMS_ICMSSN202,
   TNFe_infNFe_det_imposto_ICMS_ICMSSN500,
   TNFe_infNFe_det_imposto_ICMS_ICMSSN900,
+  TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip,
   TNFe_infNFe_det_imposto_ICMS,
   TIpi_IPITrib,
   TIpi_IPINT,
@@ -88,6 +92,7 @@ import type {
   TNFe_infNFe_det_imposto_COFINSST,
   TNFe_infNFe_det_imposto_ICMSUFDest,
   TIS,
+  TCIBS_NFe_gRedBC,
   TDif,
   TDevTrib,
   TRed,
@@ -121,7 +126,10 @@ import type {
   TMonofasia,
   TTransfCred,
   TAjusteCompet,
-  TEstornoCred,
+  TTribSN_gIBSSN,
+  TTribSN_gCBSSN,
+  TTribSN,
+  TEstornoCred_NFe,
   TCredPres,
   TCredPresOper,
   TCredPresIBSZFM,
@@ -133,6 +141,8 @@ import type {
   TNFe_infNFe_det_obsItem_obsFisco,
   TNFe_infNFe_det_obsItem,
   TNFe_infNFe_det_DFeReferenciado,
+  TNFe_infNFe_det_gPagAntecipado_gRefNFe,
+  TNFe_infNFe_det_gPagAntecipado,
   TNFe_infNFe_det,
   TNFe_infNFe_total_ICMSTot,
   TNFe_infNFe_total_ISSQNtot,
@@ -144,6 +154,7 @@ import type {
   TIBSCBSMonoTot_gCBS,
   TIBSCBSMonoTot_gMono,
   TIBSCBSMonoTot_gEstornoCred,
+  TIBSCBSMonoTot_gTribSN,
   TIBSCBSMonoTot,
   TNFe_infNFe_total,
   TNFe_infNFe_transp_transporta,
@@ -159,6 +170,8 @@ import type {
   TNFe_infNFe_pag_detPag,
   TNFe_infNFe_pag,
   TNFe_infNFe_infIntermed,
+  TPgtoVinc_gPgto,
+  TPgtoVinc,
   TNFe_infNFe_infAdic_obsCont,
   TNFe_infNFe_infAdic_obsFisco,
   TNFe_infNFe_infAdic_procRef,
@@ -364,7 +377,7 @@ export const TNFe_infNFe_ideSchema: z.ZodType<TNFe_infNFe_ide> = z.lazy(() => z.
   cDV: z.string(),
   tpAmb: z.enum(['1', '2']),
   finNFe: z.enum(['1', '2', '3', '4', '5', '6']),
-  tpNFDebito: z.enum(['01', '02', '03', '04', '05', '06', '07', '08']).optional(),
+  tpNFDebito: z.enum(['01', '02', '03', '04', '05', '06', '07', '08', '09']).optional(),
   tpNFCredito: z.enum(['01', '02', '03', '04', '05', '06']).optional(),
   indFinal: z.enum(['0', '1']),
   indPres: z.enum(['0', '1', '2', '3', '4', '5', '9']),
@@ -393,6 +406,15 @@ export const TEnderEmiSchema: z.ZodType<TEnderEmi> = z.lazy(() => z.object({
   fone: z.string().optional(),
 })) as z.ZodType<TEnderEmi>;
 
+export const TIdentificacaoAdicionalSchema: z.ZodType<TIdentificacaoAdicional> = z.lazy(() => z.object({
+  CPFAdicional: z.string().optional(),
+  CNPJAdicional: z.string().optional(),
+})) as z.ZodType<TIdentificacaoAdicional>;
+
+export const TNFe_infNFe_emit_gContranotaPRSchema: z.ZodType<TNFe_infNFe_emit_gContranotaPR> = z.lazy(() => z.object({
+  cIndOpCN: z.enum(['1', '2', '3', '4', '5']),
+})) as z.ZodType<TNFe_infNFe_emit_gContranotaPR>;
+
 export const TNFe_infNFe_emitSchema: z.ZodType<TNFe_infNFe_emit> = z.lazy(() => z.object({
   CNPJ: z.string().optional(),
   CPF: z.string().optional(),
@@ -404,7 +426,10 @@ export const TNFe_infNFe_emitSchema: z.ZodType<TNFe_infNFe_emit> = z.lazy(() => 
   IM: z.string().optional(),
   CNAE: z.string().optional(),
   CRT: z.enum(['1', '2', '3', '4']),
+  tpRegimeIBSCBS: z.enum(['1', '2', '3', '4']).optional(),
   ISUFEmit: z.string().optional(),
+  gIdentificacaoAdicional: z.lazy(() => TIdentificacaoAdicionalSchema).optional(),
+  gContranotaPR: z.lazy(() => TNFe_infNFe_emit_gContranotaPRSchema).optional(),
 })) as z.ZodType<TNFe_infNFe_emit>;
 
 export const TNFe_infNFe_avulsaSchema: z.ZodType<TNFe_infNFe_avulsa> = z.lazy(() => z.object({
@@ -446,6 +471,8 @@ export const TNFe_infNFe_destSchema: z.ZodType<TNFe_infNFe_dest> = z.lazy(() => 
   ISUF: z.string().optional(),
   IM: z.string().optional(),
   email: z.string().optional(),
+  cCIBObra: z.string().optional(),
+  gIdentificacaoAdicional: z.lazy(() => TIdentificacaoAdicionalSchema).optional(),
 })) as z.ZodType<TNFe_infNFe_dest>;
 
 export const TLocalSchema: z.ZodType<TLocal> = z.lazy(() => z.object({
@@ -608,6 +635,12 @@ export const TNFe_infNFe_det_prod_combSchema: z.ZodType<TNFe_infNFe_det_prod_com
   origComb: z.array(z.lazy(() => TNFe_infNFe_det_prod_comb_origCombSchema)).optional(),
 })) as z.ZodType<TNFe_infNFe_det_prod_comb>;
 
+export const TNFe_infNFe_det_prod_identProdSchema: z.ZodType<TNFe_infNFe_det_prod_identProd> = z.lazy(() => z.object({
+  tpIdentProd: z.enum(['01', '02', '03', '04', '05', '90', '91', '99']).optional(),
+  cIdentProd: z.string().optional(),
+  indAutomotor: z.enum(['0', '1']).optional(),
+})) as z.ZodType<TNFe_infNFe_det_prod_identProd>;
+
 export const TNFe_infNFe_det_prodSchema: z.ZodType<TNFe_infNFe_det_prod> = z.lazy(() => z.object({
   cProd: z.string(),
   cEAN: z.string(),
@@ -622,11 +655,14 @@ export const TNFe_infNFe_det_prodSchema: z.ZodType<TNFe_infNFe_det_prod> = z.laz
   gCred: z.array(z.lazy(() => TNFe_infNFe_det_prod_gCredSchema)).optional(),
   tpCredPresIBSZFM: z.enum(['0', '1', '2', '3', '4']).optional(),
   EXTIPI: z.string().optional(),
+  nDPI: z.string().optional(),
   CFOP: z.string(),
   uCom: z.string(),
   qCom: z.string(),
   vUnCom: z.string(),
   vProd: z.string(),
+  vUnComLiq: z.string().optional(),
+  vProdLiq: z.string().optional(),
   cEANTrib: z.string(),
   cBarraTrib: z.string().optional(),
   uTrib: z.string(),
@@ -637,7 +673,8 @@ export const TNFe_infNFe_det_prodSchema: z.ZodType<TNFe_infNFe_det_prod> = z.laz
   vDesc: z.string().optional(),
   vOutro: z.string().optional(),
   indTot: z.enum(['0', '1']),
-  indBemMovelUsado: z.enum(['1']).optional(),
+  indBemMovelUsado: z.enum(['1', '2', '3']).optional(),
+  cAtivSN: z.enum(['01', '02', '03', '04', '90']).optional(),
   DI: z.array(z.lazy(() => TNFe_infNFe_det_prod_DISchema)).optional(),
   detExport: z.array(z.lazy(() => TNFe_infNFe_det_prod_detExportSchema)).optional(),
   xPed: z.string().optional(),
@@ -651,6 +688,7 @@ export const TNFe_infNFe_det_prodSchema: z.ZodType<TNFe_infNFe_det_prod> = z.laz
   arma: z.array(z.lazy(() => TNFe_infNFe_det_prod_armaSchema)).optional(),
   comb: z.lazy(() => TNFe_infNFe_det_prod_combSchema).optional(),
   nRECOPI: z.string().optional(),
+  identProd: z.lazy(() => TNFe_infNFe_det_prod_identProdSchema).optional(),
 })) as z.ZodType<TNFe_infNFe_det_prod>;
 
 export const TNFe_infNFe_det_imposto_ICMS_ICMS00Schema: z.ZodType<TNFe_infNFe_det_imposto_ICMS_ICMS00> = z.lazy(() => z.object({
@@ -988,6 +1026,10 @@ export const TNFe_infNFe_det_imposto_ICMS_ICMSSN900Schema: z.ZodType<TNFe_infNFe
   vCredICMSSN: z.string().optional(),
 })) as z.ZodType<TNFe_infNFe_det_imposto_ICMS_ICMSSN900>;
 
+export const TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecipSchema: z.ZodType<TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip> = z.lazy(() => z.object({
+  vICMSPrevisto: z.string(),
+})) as z.ZodType<TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecip>;
+
 export const TNFe_infNFe_det_imposto_ICMSSchema: z.ZodType<TNFe_infNFe_det_imposto_ICMS> = z.lazy(() => z.object({
   ICMS00: z.lazy(() => TNFe_infNFe_det_imposto_ICMS_ICMS00Schema).optional(),
   ICMS02: z.lazy(() => TNFe_infNFe_det_imposto_ICMS_ICMS02Schema).optional(),
@@ -1010,6 +1052,7 @@ export const TNFe_infNFe_det_imposto_ICMSSchema: z.ZodType<TNFe_infNFe_det_impos
   ICMSSN202: z.lazy(() => TNFe_infNFe_det_imposto_ICMS_ICMSSN202Schema).optional(),
   ICMSSN500: z.lazy(() => TNFe_infNFe_det_imposto_ICMS_ICMSSN500Schema).optional(),
   ICMSSN900: z.lazy(() => TNFe_infNFe_det_imposto_ICMS_ICMSSN900Schema).optional(),
+  ICMSPrevistoPagtoAntecip: z.lazy(() => TNFe_infNFe_det_imposto_ICMS_ICMSPrevistoPagtoAntecipSchema).optional(),
 })) as z.ZodType<TNFe_infNFe_det_imposto_ICMS>;
 
 export const TIpi_IPITribSchema: z.ZodType<TIpi_IPITrib> = z.lazy(() => z.object({
@@ -1169,6 +1212,11 @@ export const TISSchema: z.ZodType<TIS> = z.lazy(() => z.object({
   vIS: z.string().optional(),
 })) as z.ZodType<TIS>;
 
+export const TCIBS_NFe_gRedBCSchema: z.ZodType<TCIBS_NFe_gRedBC> = z.lazy(() => z.object({
+  vRedBCIBS: z.string().optional(),
+  vRedBCCBS: z.string().optional(),
+})) as z.ZodType<TCIBS_NFe_gRedBC>;
+
 export const TDifSchema: z.ZodType<TDif> = z.lazy(() => z.object({
   pDif: z.string(),
   vDif: z.string(),
@@ -1209,6 +1257,7 @@ export const TALCZFMCBS_NFeSchema: z.ZodType<TALCZFMCBS_NFe> = z.lazy(() => z.ob
 
 export const TCIBS_NFe_gCBSSchema: z.ZodType<TCIBS_NFe_gCBS> = z.lazy(() => z.object({
   pCBS: z.string(),
+  indTransicao408: z.enum(['1']).optional(),
   gDif: z.lazy(() => TDifSchema).optional(),
   gDevTrib: z.lazy(() => TDevTribSchema).optional(),
   gRed: z.lazy(() => TRedSchema).optional(),
@@ -1238,6 +1287,7 @@ export const TTribCompraGovSchema: z.ZodType<TTribCompraGov> = z.lazy(() => z.ob
 
 export const TCIBS_NFeSchema: z.ZodType<TCIBS_NFe> = z.lazy(() => z.object({
   vBC: z.string(),
+  gRedBC: z.lazy(() => TCIBS_NFe_gRedBCSchema).optional(),
   gIBSUF: z.lazy(() => TCIBS_NFe_gIBSUFSchema),
   gIBSMun: z.lazy(() => TCIBS_NFe_gIBSMunSchema),
   vIBS: z.string(),
@@ -1371,6 +1421,7 @@ export const TMonofasiaSchema: z.ZodType<TMonofasia> = z.lazy(() => z.object({
 })) as z.ZodType<TMonofasia>;
 
 export const TTransfCredSchema: z.ZodType<TTransfCred> = z.lazy(() => z.object({
+  competApur: z.string(),
   vIBS: z.string(),
   vCBS: z.string(),
 })) as z.ZodType<TTransfCred>;
@@ -1381,10 +1432,26 @@ export const TAjusteCompetSchema: z.ZodType<TAjusteCompet> = z.lazy(() => z.obje
   vCBS: z.string(),
 })) as z.ZodType<TAjusteCompet>;
 
-export const TEstornoCredSchema: z.ZodType<TEstornoCred> = z.lazy(() => z.object({
+export const TTribSN_gIBSSNSchema: z.ZodType<TTribSN_gIBSSN> = z.lazy(() => z.object({
+  pIBSSN: z.string(),
+  vIBSSN: z.string(),
+})) as z.ZodType<TTribSN_gIBSSN>;
+
+export const TTribSN_gCBSSNSchema: z.ZodType<TTribSN_gCBSSN> = z.lazy(() => z.object({
+  pCBSSN: z.string(),
+  vCBSSN: z.string(),
+})) as z.ZodType<TTribSN_gCBSSN>;
+
+export const TTribSNSchema: z.ZodType<TTribSN> = z.lazy(() => z.object({
+  gIBSSN: z.lazy(() => TTribSN_gIBSSNSchema).optional(),
+  gCBSSN: z.lazy(() => TTribSN_gCBSSNSchema),
+})) as z.ZodType<TTribSN>;
+
+export const TEstornoCred_NFeSchema: z.ZodType<TEstornoCred_NFe> = z.lazy(() => z.object({
   vIBSEstCred: z.string(),
   vCBSEstCred: z.string(),
-})) as z.ZodType<TEstornoCred>;
+  dPerda: z.string().optional(),
+})) as z.ZodType<TEstornoCred_NFe>;
 
 export const TCredPresSchema: z.ZodType<TCredPres> = z.lazy(() => z.object({
   pCredPres: z.string(),
@@ -1395,6 +1462,7 @@ export const TCredPresSchema: z.ZodType<TCredPres> = z.lazy(() => z.object({
 export const TCredPresOperSchema: z.ZodType<TCredPresOper> = z.lazy(() => z.object({
   vBCCredPres: z.string(),
   cCredPres: z.string(),
+  xDecPag: z.enum(['Declaro, para fins de apropriação do crédito presumido solicitado, relativo à operação registrada no documento fiscal eletrônico: I - já ter efetuado o pagamento integral do valor da operação ao fornecedor, nos termos do art. 126, § 5º, II, da Lei Complementar nº 214, de 16 de janeiro de 2025; II - estar ciente de que a prestação de declaração falsa sujeita-me às penalidades administrativas e sanções penais previstas na legislação, sem prejuízo do estorno do crédito indevidamente apropriado com os acréscimos legais.', 'Declaro, para fins de apropriacao do credito presumido solicitado, relativo a operacao registrada no documento fiscal eletronico: I - ja ter efetuado o pagamento integral do valor da operacao ao fornecedor, nos termos do art. 126, paragrafo 5o, II, da Lei Complementar no 214, de 16 de janeiro de 2025; II - estar ciente de que a prestacao de declaracao falsa sujeita-me as penalidades administrativas e sancoes penais previstas na legislacao, sem prejuizo do estorno do credito indevidamente apropriado com os acrescimos legais.']).optional(),
   gIBSCredPres: z.lazy(() => TCredPresSchema).optional(),
   gCBSCredPres: z.lazy(() => TCredPresSchema).optional(),
 })) as z.ZodType<TCredPresOper>;
@@ -1413,7 +1481,8 @@ export const TTribNFeSchema: z.ZodType<TTribNFe> = z.lazy(() => z.object({
   gIBSCBSMono: z.lazy(() => TMonofasiaSchema).optional(),
   gTransfCred: z.lazy(() => TTransfCredSchema).optional(),
   gAjusteCompet: z.lazy(() => TAjusteCompetSchema).optional(),
-  gEstornoCred: z.lazy(() => TEstornoCredSchema).optional(),
+  gTribSN: z.lazy(() => TTribSNSchema).optional(),
+  gEstornoCred: z.lazy(() => TEstornoCred_NFeSchema).optional(),
   gCredPresOper: z.lazy(() => TCredPresOperSchema).optional(),
   gCredPresIBSZFM: z.lazy(() => TCredPresIBSZFMSchema).optional(),
 })) as z.ZodType<TTribNFe>;
@@ -1460,7 +1529,16 @@ export const TNFe_infNFe_det_obsItemSchema: z.ZodType<TNFe_infNFe_det_obsItem> =
 export const TNFe_infNFe_det_DFeReferenciadoSchema: z.ZodType<TNFe_infNFe_det_DFeReferenciado> = z.lazy(() => z.object({
   chaveAcesso: z.string(),
   nItem: z.string().optional(),
+  indRefPerda: z.enum(['1', '2', '3']).optional(),
 })) as z.ZodType<TNFe_infNFe_det_DFeReferenciado>;
+
+export const TNFe_infNFe_det_gPagAntecipado_gRefNFeSchema: z.ZodType<TNFe_infNFe_det_gPagAntecipado_gRefNFe> = z.lazy(() => z.object({
+  refNFe: z.string(),
+})) as z.ZodType<TNFe_infNFe_det_gPagAntecipado_gRefNFe>;
+
+export const TNFe_infNFe_det_gPagAntecipadoSchema: z.ZodType<TNFe_infNFe_det_gPagAntecipado> = z.lazy(() => z.object({
+  gRefNFe: z.array(z.lazy(() => TNFe_infNFe_det_gPagAntecipado_gRefNFeSchema)),
+})) as z.ZodType<TNFe_infNFe_det_gPagAntecipado>;
 
 export const TNFe_infNFe_detSchema: z.ZodType<TNFe_infNFe_det> = z.lazy(() => z.object({
   prod: z.lazy(() => TNFe_infNFe_det_prodSchema),
@@ -1469,7 +1547,8 @@ export const TNFe_infNFe_detSchema: z.ZodType<TNFe_infNFe_det> = z.lazy(() => z.
   infAdProd: z.string().optional(),
   obsItem: z.lazy(() => TNFe_infNFe_det_obsItemSchema).optional(),
   vItem: z.string().optional(),
-  DFeReferenciado: z.lazy(() => TNFe_infNFe_det_DFeReferenciadoSchema).optional(),
+  DFeReferenciado: z.array(z.lazy(() => TNFe_infNFe_det_DFeReferenciadoSchema)).optional(),
+  gPagAntecipado: z.lazy(() => TNFe_infNFe_det_gPagAntecipadoSchema).optional(),
   nItem: z.string(),
 })) as z.ZodType<TNFe_infNFe_det>;
 
@@ -1576,15 +1655,22 @@ export const TIBSCBSMonoTot_gEstornoCredSchema: z.ZodType<TIBSCBSMonoTot_gEstorn
   vCBSEstCred: z.string(),
 })) as z.ZodType<TIBSCBSMonoTot_gEstornoCred>;
 
+export const TIBSCBSMonoTot_gTribSNSchema: z.ZodType<TIBSCBSMonoTot_gTribSN> = z.lazy(() => z.object({
+  vIBSSN: z.string(),
+  vCBSSN: z.string(),
+})) as z.ZodType<TIBSCBSMonoTot_gTribSN>;
+
 export const TIBSCBSMonoTotSchema: z.ZodType<TIBSCBSMonoTot> = z.lazy(() => z.object({
   vBCIBSCBS: z.string(),
   gIBS: z.lazy(() => TIBSCBSMonoTot_gIBSSchema).optional(),
   gCBS: z.lazy(() => TIBSCBSMonoTot_gCBSSchema).optional(),
   gMono: z.lazy(() => TIBSCBSMonoTot_gMonoSchema).optional(),
   gEstornoCred: z.lazy(() => TIBSCBSMonoTot_gEstornoCredSchema).optional(),
+  gTribSN: z.lazy(() => TIBSCBSMonoTot_gTribSNSchema).optional(),
 })) as z.ZodType<TIBSCBSMonoTot>;
 
 export const TNFe_infNFe_totalSchema: z.ZodType<TNFe_infNFe_total> = z.lazy(() => z.object({
+  vProdLiqTot: z.string().optional(),
   ICMSTot: z.lazy(() => TNFe_infNFe_total_ICMSTotSchema),
   ISSQNtot: z.lazy(() => TNFe_infNFe_total_ISSQNtotSchema).optional(),
   retTrib: z.lazy(() => TNFe_infNFe_total_retTribSchema).optional(),
@@ -1690,6 +1776,18 @@ export const TNFe_infNFe_infIntermedSchema: z.ZodType<TNFe_infNFe_infIntermed> =
   CNPJ: z.string(),
   idCadIntTran: z.string(),
 })) as z.ZodType<TNFe_infNFe_infIntermed>;
+
+export const TPgtoVinc_gPgtoSchema: z.ZodType<TPgtoVinc_gPgto> = z.lazy(() => z.object({
+  tpMeioPgto: z.string(),
+  CNPJReceb: z.string(),
+  CNPJBasePSP: z.string(),
+  nPag: z.string(),
+  idTransacao: z.string(),
+})) as z.ZodType<TPgtoVinc_gPgto>;
+
+export const TPgtoVincSchema: z.ZodType<TPgtoVinc> = z.lazy(() => z.object({
+  gPgto: z.array(z.lazy(() => TPgtoVinc_gPgtoSchema)),
+})) as z.ZodType<TPgtoVinc>;
 
 export const TNFe_infNFe_infAdic_obsContSchema: z.ZodType<TNFe_infNFe_infAdic_obsCont> = z.lazy(() => z.object({
   xTexto: z.string(),
@@ -1804,6 +1902,7 @@ export const TNFe_infNFeSchema: z.ZodType<TNFe_infNFe> = z.lazy(() => z.object({
   cobr: z.lazy(() => TNFe_infNFe_cobrSchema).optional(),
   pag: z.lazy(() => TNFe_infNFe_pagSchema),
   infIntermed: z.lazy(() => TNFe_infNFe_infIntermedSchema).optional(),
+  gPgtoVinc: z.lazy(() => TPgtoVincSchema).optional(),
   infAdic: z.lazy(() => TNFe_infNFe_infAdicSchema).optional(),
   exporta: z.lazy(() => TNFe_infNFe_exportaSchema).optional(),
   compra: z.lazy(() => TNFe_infNFe_compraSchema).optional(),

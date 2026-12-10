@@ -52,6 +52,7 @@ import {
   GRUPO_AJUSTE_RTC,
   cClassTribCompativelComTipo,
   grupoDeAjusteDoTipo,
+  grupoExigeCompetencia,
   type TipoNotaAjuste,
 } from './notaCreditoDebito';
 
@@ -174,9 +175,12 @@ export const REGRA_DOCUMENTO = {
   ajusteTransfCredZerado: 'ajusteTransfCredZerado',
   /** 1171 (UB112-30) — gAjusteCompet with neither IBS nor CBS above zero. */
   ajusteCompetZerado: 'ajusteCompetZerado',
-  /** gAjusteCompet without a valid `competApur` (UB113, AAAA-MM). */
+  /**
+   * gAjusteCompet (UB113) or gTransfCred (UB106a, NT 2025.002 v1.60) without a
+   * valid `competApur` (AAAA-MM) — see `grupoExigeCompetencia`.
+   */
   ajusteCompetenciaInvalida: 'ajusteCompetenciaInvalida',
-  /** UB113 — `competApur` is "período atual ou retroativo", never a later month. */
+  /** UB106a / UB113 — `competApur` is "período atual ou retroativo", never a later month. */
   ajusteCompetenciaFutura: 'ajusteCompetenciaFutura',
   /** Amounts on an item of a nota whose tipo has no adjustment group: ignored. */
   ajusteIndevido: 'ajusteIndevido',
@@ -664,8 +668,10 @@ function violacoesDaNotaDeAjuste(e: EntradaRegrasDocumento): ViolacaoDocumento[]
     if (grupo === GRUPO_AJUSTE_RTC.transfCred && !algumPositivo) {
       out.push(violacao(REGRA_DOCUMENTO.ajusteTransfCredZerado, item.nItem));
     }
-    if (grupo === GRUPO_AJUSTE_RTC.ajusteCompet) {
-      if (!algumPositivo) out.push(violacao(REGRA_DOCUMENTO.ajusteCompetZerado, item.nItem));
+    if (grupo === GRUPO_AJUSTE_RTC.ajusteCompet && !algumPositivo) {
+      out.push(violacao(REGRA_DOCUMENTO.ajusteCompetZerado, item.nItem));
+    }
+    if (grupoExigeCompetencia(grupo)) {
       if (a.competApur == null || !COMPETENCIA_AAAA_MM.test(a.competApur)) {
         out.push(violacao(REGRA_DOCUMENTO.ajusteCompetenciaInvalida, item.nItem));
       } else if (competenciaPosterior(a.competApur, e.anoEmissao, e.mesEmissao)) {
