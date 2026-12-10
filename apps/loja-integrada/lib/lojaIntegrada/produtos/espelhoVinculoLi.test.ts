@@ -59,6 +59,27 @@ const LINHAS: readonly Linha[] = [
     ['/v1/categoria/1'],
     true,
   ],
+  [
+    'uma categoria contra outra: diferem',
+    { categorias: ['/v1/categoria/1'] },
+    'categorias',
+    ['/v1/categoria/2'],
+    true,
+  ],
+  [
+    'só a primeira de duas mudou: diferem',
+    { categorias: CATEGORIAS },
+    'categorias',
+    ['/v1/categoria/3', '/v1/categoria/2'],
+    true,
+  ],
+  [
+    'a mesma categoria sozinha: iguais',
+    { categorias: ['/v1/categoria/1'] },
+    'categorias',
+    ['/v1/categoria/1'],
+    false,
+  ],
   ['categorias ausentes leem null: diferem', {}, 'categorias', CATEGORIAS, true],
   ['categorias com um número não se leem', { categorias: [1, 2] }, 'categorias', ['1', '2'], true],
 ];
@@ -127,6 +148,31 @@ describe('espelharVinculoLi', () => {
     const { r, escrito } = await espelhar(detalhe, true);
     expect(escrito).toBeNull();
     expect(r).toEqual({ gravados: 0, perdidos: [] });
+  });
+
+  it.each([
+    ['ativo false sobre um ausente (que lê true)', {}, { ativo: false }, { ativo: false }],
+    ['bloqueado false sobre um true guardado', { bloqueado: true }, {}, { bloqueado: false }],
+    ['vizinho: ativo true sobre um ausente, nada', {}, {}, null],
+  ])('um booleano que a loja mostra: %s', async (_t, guardado, vivo, escrito) => {
+    const db = new FakeDb();
+    seedLinkFilho(db, 'prod-filho-1', 'link-501', 'conta-1', 501, {
+      sku: 'SKU-A-1',
+      nome: 'Produto 501',
+      ...guardado,
+    });
+    await espelharVinculoLi(
+      asDb(db),
+      { contaId: 'conta-1', produtoId: 'prod-filho-1', idLi: 501, pai: false },
+      {
+        sku: 'SKU-A-1',
+        nome: 'Produto 501',
+        ativo: true,
+        bloqueado: false,
+        ...vivo,
+      } as Parameters<typeof espelharVinculoLi>[2],
+    );
+    expect(db.escritasEm(`${BASE}/link-501`)[0]?.dados ?? null).toEqual(escrito);
   });
 
   it('dois documentos do mesmo id na conta: os dois; outra conta e id em texto: nenhum', async () => {

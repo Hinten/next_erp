@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
-import { ESTADO_ANUNCIO_LI } from '@delfrance/schemas';
+import { CODIGO_ANUNCIO_LI, ESTADO_ANUNCIO_LI } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { MODO_LI } from '../core/valvulas';
@@ -124,6 +124,29 @@ describe('o espelho do vínculo', () => {
     expect(rig.db.ler(LINK_FILHO)).toMatchObject({ removido: false });
   });
 
+  it.each([
+    ['na lixeira', { removido: true }, CODIGO_ANUNCIO_LI.produtoRemovido],
+    ['bloqueada', { bloqueado: true }, CODIGO_ANUNCIO_LI.produtoBloqueado],
+  ])(
+    'a variação %s na loja: o passo a recusa e o vínculo dela espelha o que a loja mostra',
+    async (_t, filho, codigo) => {
+      const rig = montar({ filho });
+      await enviarTudo(rig);
+      expect(rig.lido().problemas.map((p) => p.codigo)).toEqual([codigo]);
+      expect(rig.db.ler(LINK_FILHO)).toMatchObject(filho);
+    },
+  );
+
+  it('o principal na lixeira da loja: o trabalho termina e o vínculo dele espelha `removido: true`', async () => {
+    const rig = montar({ pai: { removido: true } });
+    await enviarTudo(rig);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.produtoRemovido,
+    });
+    expect(rig.db.ler(LINK_PAI)).toMatchObject({ removido: true });
+  });
+
   it('o documento de outra conta com o mesmo id não é tocado', async () => {
     const rig = montar();
     seedLinkFilho(rig.db, FILHO_ENVIAR_LI, 'link-outra', 'conta-2', 501);
@@ -173,6 +196,23 @@ describe('o espelho que perde', () => {
     expect(rig.lido().estado).toBe(E.concluido);
     expect(rig.db.ler(LINK_FILHO)).toBeUndefined();
     expect(avisos(rig, 'espelho-perdido')).toHaveLength(1);
+  });
+
+  it('a escrita responde NOT_FOUND: pulado, UMA linha com o id do documento, o trabalho conclui', async () => {
+    const rig = montar();
+    rig.db.falharEscrita(LINK_FILHO, grpc(5, 'NOT_FOUND'));
+    const rodadas = await enviarTudo(rig);
+    expect(rodadas.map(desfechoStatusLi)).not.toContain('lancou');
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(avisos(rig, 'espelho-perdido').map(([, meta]) => meta)).toEqual([
+      {
+        contaId: CONTA_ENVIAR_LI,
+        produtoId: 'prod-pai',
+        membro: FILHO_ENVIAR_LI,
+        idLi: 501,
+        docIds: ['link-501'],
+      },
+    ]);
   });
 
   it('a resposta perdida da nossa própria escrita não é uma perda', async () => {
