@@ -971,8 +971,9 @@ the wipe. Create `apps/loja-integrada/functions/.env.deploy` (gitignored):
 # LOJA_INTEGRADA_MODO_WEBHOOK_REGISTRO=
 # Which targets an `on` valve really writes to; every other target dry-runs.
 # Unset/blank = NO target, exactly `*` = every target, else `<contaId>:<n>,…`
-# (the Loja Integrada produto id for estoque, preco and anuncio; the pedido
-# numero for rastreio). The webhook registration has no list.
+# (the Loja Integrada produto id for estoque and preco; the pedido numero for
+# rastreio). The anuncio list names ERP products: `<contaId>:erp:<ERP id of the
+# main product>,…`. The webhook registration has no list.
 # LOJA_INTEGRADA_CANARIO_ESTOQUE=
 # LOJA_INTEGRADA_CANARIO_PRECO=
 # LOJA_INTEGRADA_CANARIO_ANUNCIO=

@@ -57,6 +57,10 @@
  *    unproven until the first canary write; no engine outcome depends on it, as
  *    the engine never compares the custo.
  *
+ * And, only when `anuncio` is given, a store that takes products and photos
+ * (`testing/lojaAnuncioLi.ts`, master plan step 11) over the same produto details
+ * and stock rows: it answers its own routes first, and nothing above changes.
+ *
  * Every request is recorded, and so is every pacer wait, on ONE timeline; the raw
  * text of every PUT body too (`textosDosPuts`), so a test can pin unquoted numbers.
  * A one-shot override queue (`fila`) answers the next request it claims. Nothing
@@ -64,6 +68,7 @@
  * (D17), and any route it does not model answers 500.
  */
 import type { DocData, FakeDb } from './fakeDb';
+import type { LojaAnuncioLi } from './lojaAnuncioLi';
 import { carimboLi, pedidoLiBruto, ID_ENVIO_LI, ID_PRODUTO_LI, NUMERO_LI } from './pedidosLi';
 import { idDaLinhaDePrecoLi, uriLinhaPrecoLi, uriProdutoPrecoLi } from './precoLi';
 
@@ -213,6 +218,8 @@ export interface OpcoesPlataformaEscritaLi {
   readonly gravacaoPreco?: (corpo: DocData, detalhe: DocData) => void;
   /** What a price PUT answers, after it is stored (default {@link ecoPrecoPadraoLi}). */
   readonly ecoPreco?: (detalhe: DocData) => Response;
+  /** The product and photo routes (`criarLojaAnuncioLi`); none unless given. */
+  readonly anuncio?: LojaAnuncioLi;
 }
 
 export function criarPlataformaEscritaLi(o: OpcoesPlataformaEscritaLi = {}) {
@@ -387,7 +394,9 @@ export function criarPlataformaEscritaLi(o: OpcoesPlataformaEscritaLi = {}) {
       if (sobrescrita instanceof Error) return Promise.reject(sobrescrita);
       return Promise.resolve(sobrescrita);
     }
-    return Promise.resolve(padrao(r));
+    const doAnuncio = o.anuncio?.responder(r, estado) ?? null;
+    if (doAnuncio instanceof Error) return Promise.reject(doAnuncio);
+    return Promise.resolve(doAnuncio ?? padrao(r));
   };
 
   const esperas: number[] = [];
@@ -420,6 +429,11 @@ export function criarPlataformaEscritaLi(o: OpcoesPlataformaEscritaLi = {}) {
     estado.lista = estado.lista.filter((l) => l !== linha);
   }
   const puts = () => requisicoes.filter((r) => r.metodo === 'PUT');
+  /** Every request received with this method (and path), answered or not. */
+  const enviados = (metodo: string, caminho?: string) =>
+    requisicoes.filter(
+      (r) => r.metodo === metodo && (caminho === undefined || r.caminho === caminho),
+    );
 
   return {
     estado,
@@ -435,6 +449,7 @@ export function criarPlataformaEscritaLi(o: OpcoesPlataformaEscritaLi = {}) {
     inserirNaListaLi,
     removerDaLojaLi,
     puts,
+    enviados,
     mover,
     codigoAtual,
   };

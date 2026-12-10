@@ -748,7 +748,26 @@ describe('registrarEscritaLi and registrarDerivaLi', () => {
       'objeto-sem-efeito': 'WARNING',
       'objeto-nao-enviado': 'INFO',
       'recusada-retentativa': 'WARNING',
+      incerta: 'WARNING',
     });
+  });
+
+  it('a create’s line has no store product yet, and carries the id it answered', () => {
+    const gravador = gravadorDeLog();
+    registrarEscritaLi(
+      {
+        recurso: null,
+        tipo: 'produto-criar',
+        campo: 'produto',
+        resultado: 'aplicada',
+        status: 201,
+        aplicada: 'sim',
+        leituraEco: 'ok',
+        idCriado: 2001,
+      },
+      { ...REGISTRO, escrever: gravador.escrever },
+    );
+    expect(gravador.linhas[0]?.campos).toMatchObject({ recurso: null, idCriado: 2001 });
   });
 
   it('an escrita line carries ids, the outcome and the status — never an echo body', () => {

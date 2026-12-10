@@ -24,9 +24,13 @@
  *    a keep-list per resource, at the root (detail) and under `objects.*` (list).
  * 4. **`catalogo`** (produto, estoque, preço, imagem, categoria, marca, grades):
  *    carries no personal data, so the `log` profile keeps a 2xx body's whole text
- *    behind the regex layer; the `fixture` profile walks a keep-list. The write
- *    engine's restore snapshot of ONE catalogue path, the stock detail, is a
- *    keep-list walk too — byte-faithful or `null` (`corpoDeRestauracaoLi`).
+ *    behind the URL-token mask and the regex layer; the `fixture` profile walks a
+ *    keep-list. The write engine's restore snapshots are separate, each made from
+ *    the deciding read or `null`: the stock detail and a price write's nine
+ *    leaves, faithful (`corpoDeRestauracaoLi`), and a listing write's product
+ *    leaves, verbatim except that every URL token in them is masked (the
+ *    description and the keys included) and each photo's path loses its query
+ *    (`corpoDeRestauracaoProdutoLi`).
  * 5. **`webhook`** (`/webhooks/…`): no excerpt, ever — its body carries the
  *    receiver's secret.
  * 6. **Non-2xx JSON bodies** get an error walk (`percorrerErro`) that keeps
@@ -385,6 +389,26 @@ export function fimDeTrechoDaCamadaDeDigitosLi(t: string): number | null {
 /** `redigirTexto` is the regex layer as the plan names it: always with the digit check. */
 export function redigirTexto(t: string): { texto: string; mascarados: number } {
   return mascararTexto(t, { digitos: true });
+}
+
+/**
+ * The access token of a URL, after `token` and its `=` as written, percent-encoded or JSON-escaped.
+ * No `\b` in front: in `\u0026token=` there is no word boundary.
+ */
+const TOKEN_DE_URL = /(token)(=|%3D|\\u003D)[^&"'\\\s<>]+/gi;
+
+/**
+ * The URL tokens of `t`, masked: `…?alt=media&token=abc` keeps everything but `abc`, the name and
+ * its `=` in their own spelling (`pageToken=abc` stays `pageToken=<redacted>`). A catalogue answer
+ * and a product's description may repeat the signed URL of a photo.
+ */
+export function mascararTokensDeUrlLi(t: string): { texto: string; mascarados: number } {
+  let mascarados = 0;
+  const texto = t.replace(TOKEN_DE_URL, (_achado, nome: string, igual: string) => {
+    mascarados += 1;
+    return `${nome}${igual}${REDIGIDO}`;
+  });
+  return { texto, mascarados };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1624,8 +1648,10 @@ function corpoParaLog(e: EntradaCorpoLi): CorpoParaLogLi {
   if (e.status === 401 || e.status === 403) return nada(analise.forma);
 
   const textoMascarado = (): CorpoParaLogLi => {
-    const m = mascararTexto(e.corpo ?? '', { digitos: true });
-    return { politica, forma: analise.forma, bytes, trecho: m.texto, mascarados: m.mascarados };
+    const semTokens = mascararTokensDeUrlLi(e.corpo ?? '');
+    const m = mascararTexto(semTokens.texto, { digitos: true });
+    const mascarados = semTokens.mascarados + m.mascarados;
+    return { politica, forma: analise.forma, bytes, trecho: m.texto, mascarados };
   };
 
   // A catalogue 2xx carries no personal data: its whole text, masked.
@@ -1749,7 +1775,8 @@ export interface EntradaRestauracaoLi {
  *     included: only the `fixture` profile fakes it), else `null`.
  *
  *   Every other catalogue path stays `null` until its own write builds a branch,
- *   so such a write cannot run before it has one.
+ *   so such a write cannot run before it has one. A listing write has its own
+ *   function, {@link corpoDeRestauracaoProdutoLi}.
  * - **`webhook`**, **`configuracao`**: `null` — no write of either restores from here.
  * - A non-2xx answer, an empty or non-JSON body, a body over
  *   `LIMITE_ANALISE_BYTES.log` or nested deeper than `PROFUNDIDADE_MAXIMA_JSON`:
@@ -1825,6 +1852,159 @@ function restauracaoDoProdutoPrecoLi(texto: string): ValorJsonLi | null {
   if (!ehObjeto(saida)) return null;
   for (const folha of folhas.keys()) if (saida[folha] !== lido[folha]) return null;
   return saida;
+}
+
+/**
+ * The leaves of a product detail a listing edit's restore line carries, in this order: what the
+ * edit sends, and what only the store holds (a PUT that replaces the whole product could wipe it).
+ */
+const FOLHAS_RESTAURACAO_PRODUTO_LI = [
+  'id',
+  'tipo',
+  'sku',
+  'nome',
+  'apelido',
+  'url',
+  'mpn',
+  'ncm',
+  'gtin',
+  'url_video_youtube',
+  'ativo',
+  'removido',
+  'bloqueado',
+  'peso',
+  'altura',
+  'largura',
+  'profundidade',
+  'marca',
+  'pai',
+  'grades',
+  'variacoes',
+  'filhos',
+  'categorias',
+  'destaque',
+  'usado',
+  'id_externo',
+  'produto_id_anymarket',
+  'produto_id_sku_anymarket',
+  'tags',
+  'seo',
+  'seo_title',
+  'seo_description',
+  'production_type',
+  'icms_origin_code',
+  'preco_cheio',
+  'preco_promocional',
+  'preco_custo',
+  'preco_sob_consulta',
+  'estoque_gerenciado',
+  'estoque_quantidade',
+  'estoque_situacao_em_estoque',
+  'estoque_situacao_sem_estoque',
+  'descricao_completa',
+] as const;
+
+/** What a photo's restore entry keeps of it. */
+const FOLHAS_RESTAURACAO_IMAGEM_LI = ['id', 'caminho', 'posicao', 'principal'] as const;
+
+const ehEscalarJson = (v: unknown): v is string | number | boolean | null =>
+  v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+
+/**
+ * One photo, with every URL token in its string leaves masked and its path first cut at the first
+ * `?` (a signed URL's query), or `null` when it does not read.
+ */
+function imagemDeRestauracaoLi(imagem: unknown): ValorJsonLi | null {
+  if (!ehObjeto(imagem)) return null;
+  const saida: Record<string, ValorJsonLi> = {};
+  for (const folha of FOLHAS_RESTAURACAO_IMAGEM_LI) {
+    if (!Object.hasOwn(imagem, folha)) continue;
+    const valor = imagem[folha];
+    if (!ehEscalarJson(valor)) return null;
+    saida[folha] =
+      typeof valor === 'string'
+        ? mascararTokensDeUrlLi(folha === 'caminho' ? (valor.split('?')[0] ?? '') : valor).texto
+        : valor;
+  }
+  return saida;
+}
+
+/**
+ * One carried leaf with every URL token in it masked: each string at any depth and each key go
+ * through {@link mascararTokensDeUrlLi}; a number, a boolean and `null` stay as read, and so do the
+ * order of the keys and of an array. `undefined` when two keys of one object mask to the same text
+ * (no line can carry both), or for a value no JSON text holds. The caller's depth check bounds the
+ * recursion.
+ */
+function semTokensDeUrlLi(valor: unknown): ValorJsonLi | undefined {
+  if (typeof valor === 'string') return mascararTokensDeUrlLi(valor).texto;
+  if (Array.isArray(valor)) {
+    const itens: ValorJsonLi[] = [];
+    for (const item of valor as readonly unknown[]) {
+      const mascarado = semTokensDeUrlLi(item);
+      if (mascarado === undefined) return undefined;
+      itens.push(mascarado);
+    }
+    return itens;
+  }
+  if (ehObjeto(valor)) {
+    const saida: Record<string, ValorJsonLi> = {};
+    for (const [chave, item] of Object.entries(valor)) {
+      const mascarada = mascararTokensDeUrlLi(chave).texto;
+      const mascarado = semTokensDeUrlLi(item);
+      if (mascarado === undefined || Object.hasOwn(saida, mascarada)) return undefined;
+      definir(saida, mascarada, mascarado);
+    }
+    return saida;
+  }
+  return ehEscalarJson(valor) ? valor : undefined;
+}
+
+/**
+ * The restore snapshot of a LISTING write (master plan step 11), made from the product detail it
+ * was decided on, or `null` when none can be made, and then the write is not made.
+ *
+ *  - `completo`, for an edit: {@link FOLHAS_RESTAURACAO_PRODUTO_LI} and the photos;
+ *  - `imagens`, for a photo: the product's `id` and the photos. No description, so a huge one never
+ *    blocks a photo.
+ *
+ * Each carried leaf is the store's own value but for its URL tokens: every string in it, at any
+ * depth, and every key go through {@link mascararTokensDeUrlLi} (the diff and deriva lines mask
+ * only their strings; the call line masks its whole body, keys included), so a signed link in the
+ * description keeps everything but its token, which reads `<redacted>` where it stood. Every string
+ * of a photo is masked the same way, its path first cut at the first `?`.
+ *
+ * An absent key stays absent. `null`: a non-2xx, a path that is not the detail's slash form, a body
+ * that is not a JSON object, one nested deeper than the log serialiser writes, a photo list that
+ * does not read, or two keys of one object that mask to the same text. Pure and total.
+ */
+export function corpoDeRestauracaoProdutoLi(
+  e: EntradaRestauracaoLi,
+  projecao: 'completo' | 'imagens',
+): ValorJsonLi | null {
+  if (!ehSucesso(e.status) || !CAMINHO_RESTAURACAO_PRODUTO_PRECO_LI.test(e.caminho)) return null;
+  if (profundidadeJson(e.texto) > PROFUNDIDADE_MAXIMA_PERCURSO) return null;
+  const analise = analisar(e.texto, bytesUtf8(e.texto), LIMITE_ANALISE_BYTES.log);
+  if (analise.forma !== 'json' || !ehObjeto(analise.valor)) return null;
+  const lido = analise.valor;
+  const saida: Record<string, ValorJsonLi> = {};
+  for (const folha of projecao === 'completo' ? FOLHAS_RESTAURACAO_PRODUTO_LI : ['id']) {
+    if (!Object.hasOwn(lido, folha)) continue;
+    const mascarada = semTokensDeUrlLi(lido[folha]);
+    if (mascarada === undefined) return null;
+    saida[folha] = mascarada;
+  }
+  if (!Object.hasOwn(lido, 'imagens')) return saida;
+  const imagens = lido.imagens;
+  if (imagens === null) return { ...saida, imagens };
+  if (!Array.isArray(imagens)) return null;
+  const fotos: ValorJsonLi[] = [];
+  for (const imagem of imagens as readonly unknown[]) {
+    const foto = imagemDeRestauracaoLi(imagem);
+    if (foto === null) return null;
+    fotos.push(foto);
+  }
+  return { ...saida, imagens: fotos };
 }
 
 /* -------------------------------------------------------------------------- */
