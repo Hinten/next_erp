@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import { ErpProviders } from '../ErpProviders';
 import { AppShell, Burger, Center, Group, Loader, ScrollArea, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { useRequireAuth } from '@/lib/auth';
@@ -10,7 +11,21 @@ import { ColorSchemeToggle } from './_components/ColorSchemeToggle';
 import { AvisosBell } from './_components/AvisosBell';
 import { UserMenu } from './_components/UserMenu';
 
+/**
+ * Mounts the ERP providers for every authenticated screen (#2264: they left the
+ * root layout so the public `(legal)` pages never load them). `ErpProviders`
+ * stays the first runtime import — it carries the Mantine CSS — and the shell
+ * is a separate component because `useRequireAuth()` must run INSIDE it.
+ */
 export default function AppLayout({ children }: { children: ReactNode }) {
+  return (
+    <ErpProviders>
+      <AuthenticatedShell>{children}</AuthenticatedShell>
+    </ErpProviders>
+  );
+}
+
+function AuthenticatedShell({ children }: { children: ReactNode }) {
   const { user, loading } = useRequireAuth();
   const [opened, { toggle }] = useDisclosure(false);
 

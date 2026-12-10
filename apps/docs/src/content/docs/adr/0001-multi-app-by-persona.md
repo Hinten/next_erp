@@ -19,6 +19,16 @@ and one fewer persona.
 conversas the inbox must still render). The widget was the writer; the reader stays.
 :::
 
+:::note[Public legal persona merged into apps/web — 2026-12-03 (#2264)]
+`apps/legal`, added after this ADR for the public PT-BR Terms of Use and Privacy Policy
+(#560), no longer exists as an app. App Hosting caps a project at 10 backends per
+region, so it was folded into `apps/web` as the static `app/(legal)/` route group:
+prerendered at build and isolated from the ERP's providers, so it still never
+initialises Firebase Auth. The persona survives, sharing a deployable with the internal
+ERP. Why that does not break `apps/web`'s client-first rule is recorded in the
+[ADR 0002 amendment](/adr/0002-client-first-web/).
+:::
+
 ## Context
 
 The Flutter app being rewritten covers ERP UI, customer-facing chat widget, marketplace webhooks, and OAuth flows in one codebase. In Next.js, we considered keeping it as one app, splitting by ERP domain (clients, products, orders), or splitting by persona/runtime.

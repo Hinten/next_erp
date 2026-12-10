@@ -1,7 +1,8 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { readLegalConfig } from './config';
 
-describe('request-time legal identity', () => {
+describe('legal identity from the environment', () => {
   it('reads configured values and trims surrounding whitespace', () => {
     expect(
       readLegalConfig({

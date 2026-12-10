@@ -10,8 +10,7 @@ Multi-app Turborepo monorepo split by **persona/runtime**, not by ERP domain:
 
 | App               | Persona                                                           | Runtime         | Hosting              |
 | ----------------- | ----------------------------------------------------------------- | --------------- | -------------------- |
-| `apps/web/`       | Internal staff (auth)                                             | SSR             | Firebase App Hosting |
-| `apps/legal/`     | Public Terms of Use and Privacy Policy (no auth)                  | SSR             | Firebase App Hosting |
+| `apps/web/`       | Internal staff (auth) + the public legal pages, `app/(legal)/`    | SSR             | Firebase App Hosting |
 | `apps/<channel>/` | External systems (webhooks, OAuth callbacks), one app per channel | SSR API-only    | Firebase App Hosting |
 | `apps/docs/`      | Contributors / users                                              | Astro Starlight | external (TBD)       |
 
@@ -45,15 +44,12 @@ pnpm install
 pnpm dev
 ```
 
-Boots all apps, including `apps/web` on :3000 and `apps/legal` on :3002. To run
-only the public legal documents:
-
-```bash
-pnpm --filter @delfrance/legal dev
-```
-
-See [legal app configuration](apps/legal/README.md) for public identity variables
-and the login links.
+Boots all apps, including `apps/web` on :3000. The public legal documents are
+part of `apps/web` — `/governanca`, `/termos-de-uso` and `/politica-privacidade`,
+the static `app/(legal)/` route group, prerendered at build with no auth — so
+`pnpm --filter @delfrance/web dev` serves them too. See
+[the legal pages' README](<apps/web/app/(legal)/README.md>) for the public identity
+variables.
 
 ## Domain integrations
 

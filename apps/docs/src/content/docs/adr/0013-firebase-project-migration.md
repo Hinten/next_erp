@@ -36,7 +36,7 @@ What makes this hard is not the data. Google's managed export/import moves
 documents reliably. What is hard is everything an export **does not** carry, and
 the order the rest has to happen in: indexes, TTL policies, PITR and backup
 schedules do not travel; Cloud Tasks queues are created by a functions deploy;
-`NEXT_PUBLIC_*` values are inlined at build time, so ten App Hosting backends
+`NEXT_PUBLIC_*` values are inlined at build time, so nine App Hosting backends
 need rebuilding rather than reconfiguring; and four providers hold webhook URLs
 that carry the project id.
 
@@ -137,8 +137,12 @@ inter-region data-transfer charge is **structural**. Only the new project can en
 
 Verified against Google's own location tables (August 2026). The binding constraint
 is **Firebase App Hosting, which exists in six regions worldwide** — `us-central1`,
-`us-east4`, `us-east5`, `asia-east1`, `asia-southeast1`, `europe-west4` — and ten
-backends need it.
+`us-east4`, `us-east5`, `asia-east1`, `asia-southeast1`, `europe-west4` — and nine
+backends need it. It also caps a project at **10 backends per region**, a quota that
+cannot be raised (`NOT_SUPPORTED`, measured 2026-12-01, #2264): retiring
+`apps/integrations` and folding `apps/legal` into `apps/web` brought the count from
+eleven to nine, so every backend fits in a single region — `us-central1` under the
+direction below — with one to spare.
 
 The full service matrix across the realistic candidates. Every row here is an
 **availability** fact checked against Google's location tables — these are what decide
@@ -146,7 +150,7 @@ the shortlist, and they are not estimates:
 
 | | `us-central1` Iowa | `us-east1` S. Carolina | `us-east4` N. Virginia | `us-east5` Columbus | `southamerica-east1` São Paulo |
 |---|---|---|---|---|---|
-| **App Hosting** — 10 backends | ✅ | ❌ | ✅ | ✅ | ❌ |
+| **App Hosting** — 9 backends | ✅ | ❌ | ✅ | ✅ | ❌ |
 | **Cloud Tasks** — 10 queues | ✅ | ✅ | ✅ | ❌ | ✅ |
 | **Cloud Scheduler** — 12 jobs | ✅ | ✅ | ✅ | ❌ | ✅ |
 | **Firestore Enterprise + Pipelines** | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -168,7 +172,7 @@ the US East Coast, so its latency to Brazil is comparable to `us-east4`'s; and i
 one of the three **baseline-priced** US regions (with `us-central1` and `us-west1` — the
 trio Google's Always Free quotas apply to), so it does **not** carry `us-east4`'s ~15%
 premium. On every axis that matters it is `us-east4`'s equal or better — it is simply
-not an App Hosting region, and ten backends need one. That is also where most of the
+not an App Hosting region, and nine backends need one. That is also where most of the
 functions already run today, which is why the current layout looks so nearly right.
 **If App Hosting ever reaches `us-east1`, this decision should be reopened.**
 
@@ -337,8 +341,10 @@ The order is load-bearing.
    the product assistant's callables, which also need the Vertex AI API enabled
    and `roles/aiplatform.user` on the new project's Functions runtime service
    account (same file).
-2. **Rebuild and deploy all ten App Hosting backends** (one per
-   `apps/*/apphosting.yaml`). `NEXT_PUBLIC_*` values
+2. **Rebuild and deploy all nine App Hosting backends** (one per
+   `apps/*/apphosting.yaml`), all in the single region #1115 settles
+   (direction: `us-central1`) — the quota is 10 per region, so one is spare.
+   `NEXT_PUBLIC_*` values
    are inlined by Next at build time, so this is a rebuild, not an env swap.
    `turbo.json`'s `globalEnv` lists them and should bust the cache; confirm it
    did rather than assuming.
@@ -353,6 +359,12 @@ The order is load-bearing.
    them, this line included). Unlike the region, the runtime can be changed
    later in the backend's Settings tab. The functions in step 1 need nothing
    extra: each `firebase.<codebase>.deploy.json` already says `nodejs24`.
+   ⚠️ **The web backend also serves the public legal pages** (#2264): set
+   `LEGAL_CONTROLLER_NAME` / `LEGAL_CONTROLLER_CNPJ` / `LEGAL_PRIVACY_EMAIL` on it,
+   available at build, **before its first build** — the pages are prerendered, so a
+   value set later is unseen until the next rollout — then re-point every provider's
+   Terms of Use / Privacy Policy URL to the web origin's `/termos-de-uso` and
+   `/politica-privacidade`.
 3. **Storage CORS.** `cors.json` carries localhost origins only today.
 4. **Re-register webhook and OAuth URLs** with each provider — or repoint DNS, if
    Phase 0 step 7 landed.

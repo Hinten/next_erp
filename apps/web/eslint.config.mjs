@@ -38,6 +38,74 @@ const restrictedImportPaths = [
   ...baseRestrictedImportPaths,
 ];
 
+/**
+ * The `no-restricted-imports` patterns every file of APP code gets (the block
+ * scoped to `app/`, `lib/`, `components/` below). Hoisted for the same reason as
+ * `restrictedImportPaths`: the `(legal)` block narrows the rule further, which
+ * REPLACES its value for those files, so it must restate these by reference.
+ */
+const appRestrictedImportPatterns = [
+  {
+    group: ['firebase-admin', 'firebase-admin/*'],
+    message:
+      'The Firebase Admin SDK must never reach the browser bundle. apps/web is client-first: read and write with the client SDK through a defineCollection() handle, and put server compute in the API-only sibling app for that channel or in apps/functions.',
+  },
+];
+
+/**
+ * What the public `(legal)` pages may never import (#2264).
+ *
+ * The Privacy Policy (section 7) tells the public these pages "não inicializam
+ * o serviço de autenticação do ERP", and they are prerendered static HTML with
+ * their own scoped stylesheet; the same section says they carry no analytics
+ * tools. So an import of the Firebase SDK, the ERP's auth, firebase or query
+ * modules, `ErpProviders`, Mantine or TanStack — or a workspace package that
+ * carries one of them, or a third-party script loader — makes the published
+ * text false or leaks the ERP's global CSS onto them. Direct imports only: the
+ * transitive backstop is `packages/config-eslint/rules/legal-pages-isolated.test.js`.
+ */
+const LEGAL_ISOLATION_MESSAGE =
+  'The public (legal) pages must not load the ERP or third-party scripts: no Firebase, auth, query, ErpProviders, Mantine, TanStack, next/script or @next/third-parties — the Privacy Policy (section 7) states that these pages have no analytics tools and do not initialize the ERP authentication service. See apps/web/app/(legal)/README.md.';
+const legalIsolationPatterns = [
+  {
+    group: [
+      'firebase',
+      'firebase/*',
+      '@mantine/*',
+      '@tanstack/*',
+      '@delfrance/auth',
+      '@delfrance/auth/*',
+      '@delfrance/data',
+      '@delfrance/data/*',
+      '@delfrance/storage',
+      '@delfrance/storage/*',
+      '@delfrance/ui',
+      '@delfrance/ui/*',
+      '@/lib/auth',
+      '@/lib/auth/*',
+      '@/lib/firebase',
+      '@/lib/firebase/*',
+      '@/lib/query',
+      '@/lib/query/*',
+      '@/app/ErpProviders',
+      '@/app/MantineAppProvider',
+      // How a tag manager or analytics snippet usually arrives in Next.
+      'next/script',
+      '@next/third-parties',
+      '@next/third-parties/*',
+    ],
+    message: LEGAL_ISOLATION_MESSAGE,
+  },
+  {
+    // The same modules spelled relatively — `../../../lib/auth` from a page,
+    // `../auth` from `lib/legal/`, `../ErpProviders` from the group layout,
+    // `../../app/ErpProviders` from `lib/legal/`.
+    regex:
+      '^\\.\\.?/(?:\\.\\./)*(?:(?:lib/)?(?:auth|firebase|query)|(?:app/)?(?:ErpProviders|MantineAppProvider))(?:/|$)',
+    message: LEGAL_ISOLATION_MESSAGE,
+  },
+];
+
 const config = [
   ...base,
   ...react,
@@ -76,15 +144,22 @@ const config = [
     rules: {
       'no-restricted-imports': [
         'error',
+        { paths: restrictedImportPaths, patterns: appRestrictedImportPatterns },
+      ],
+    },
+  },
+
+  // The public `(legal)` pages: see `legalIsolationPatterns` above. ⚠️ This
+  // block REPLACES the rule for these files, so it restates every path and
+  // pattern the app block above applies to them, by reference — never by copy.
+  {
+    files: ['app/(legal)/**/*.{ts,tsx,js,jsx,mjs,cjs}', 'lib/legal/**/*.{ts,tsx,js,jsx,mjs,cjs}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
         {
           paths: restrictedImportPaths,
-          patterns: [
-            {
-              group: ['firebase-admin', 'firebase-admin/*'],
-              message:
-                'The Firebase Admin SDK must never reach the browser bundle. apps/web is client-first: read and write with the client SDK through a defineCollection() handle, and put server compute in the API-only sibling app for that channel or in apps/functions.',
-            },
-          ],
+          patterns: [...appRestrictedImportPatterns, ...legalIsolationPatterns],
         },
       ],
     },

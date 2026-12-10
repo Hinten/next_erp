@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { LegalLinks } from './LegalLinks';
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
 
 function renderLinks() {
   return render(
@@ -16,39 +12,19 @@ function renderLinks() {
 }
 
 describe('login legal links', () => {
-  it('links to both documents at the configured origin without submitting the login form', () => {
-    vi.stubEnv('NODE_ENV', 'production');
-    vi.stubEnv('NEXT_PUBLIC_PORTAL_URL', ' https://legal.example.com/ ');
+  it('links to both documents on this origin, in a new tab, without a submit control', () => {
     renderLinks();
-    expect(screen.getByRole('link', { name: 'Termos de Uso' }).getAttribute('href')).toBe(
-      'https://legal.example.com/termos-de-uso',
-    );
-    expect(screen.getByRole('link', { name: 'Política de Privacidade' }).getAttribute('href')).toBe(
-      'https://legal.example.com/politica-privacidade',
-    );
-    expect(screen.getByRole('link', { name: 'Termos de Uso' }).getAttribute('rel')).toBe(
-      'noopener noreferrer',
-    );
+    expect(screen.getByRole('navigation', { name: 'Governança' })).toBeTruthy();
+    for (const [name, href] of [
+      ['Termos de Uso', '/termos-de-uso'],
+      ['Política de Privacidade', '/politica-privacidade'],
+    ] as const) {
+      const link = screen.getByRole('link', { name });
+      expect(link.getAttribute('href')).toBe(href);
+      // A new tab keeps whatever is typed into the login form.
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    }
     expect(screen.queryByRole('button')).toBeNull();
   });
-
-  it('shows local links in development without configuration', () => {
-    vi.stubEnv('NODE_ENV', 'development');
-    vi.stubEnv('NEXT_PUBLIC_PORTAL_URL', undefined);
-    renderLinks();
-    expect(screen.getByRole('link', { name: 'Termos de Uso' }).getAttribute('href')).toBe(
-      'http://localhost:3002/termos-de-uso',
-    );
-  });
-
-  it.each([undefined, '', ' ', 'javascript:alert(1)'])(
-    'hides links in production for an absent or invalid URL: %s',
-    (value) => {
-      vi.stubEnv('NODE_ENV', 'production');
-      vi.stubEnv('NEXT_PUBLIC_PORTAL_URL', value);
-      renderLinks();
-      expect(screen.queryByRole('navigation', { name: 'Governança' })).toBeNull();
-      expect(screen.queryByRole('link')).toBeNull();
-    },
-  );
 });

@@ -1,6 +1,9 @@
 import Link from 'next/link';
 
-export default function HomePage() {
+/** Prerendered at build; any dynamic API here fails `next build` (README.md). */
+export const dynamic = 'error';
+
+export default function GovernancaPage() {
   return (
     <div className="home">
       <h1>Governança</h1>
