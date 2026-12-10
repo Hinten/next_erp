@@ -580,19 +580,28 @@ it('rejects an actor demoted between validation pages and source commit', async 
   expect(write).not.toHaveBeenCalled();
 });
 
-it('recovers provisioned creation without persisting a password', async () => {
-  await startAccessOperation(store.db, {
+function startUserCreation(
+  usuario = user({ email: 'new@example.test' }),
+  tokenBits = SUPERUSER_MASK,
+) {
+  return startAccessOperation(store.db, {
     id: 'op',
     actorId: 'actor',
-    tokenBits: SUPERUSER_MASK,
+    tokenBits,
     command: {
       action: A.createUser,
       targetId: 'new',
       expectedVersion: null,
       cargo: null,
-      usuario: user({ email: 'new@example.test' }),
+      usuario,
     },
   });
+}
+
+it('recovers a regular user creation by a role administrator without persisting a password', async () => {
+  store.seed('cargos/admin', role(CONFIG | PERM.cliente.read));
+  store.seed('usuarios/actor', user({ cargos: ['admin'] }));
+  await startUserCreation(undefined, CONFIG | PERM.cliente.read);
   expect((await tick()).phase).toBe(P.provisioning);
   expect(store.get('usuarios/new')).toBeUndefined();
   accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
@@ -601,19 +610,59 @@ it('recovers provisioned creation without persisting a password', async () => {
   expect(accounts.get('new')?.customClaims.permissions).toBe('1');
   expect(store.get('accessOperations/op')?.command).not.toHaveProperty('senha');
 });
-it('releases an unprovisioned operation only after its creation window expired', async () => {
-  await startAccessOperation(store.db, {
-    id: 'op',
-    actorId: 'actor',
-    tokenBits: SUPERUSER_MASK,
-    command: {
-      action: A.createUser,
-      targetId: 'new',
-      expectedVersion: null,
-      cargo: null,
-      usuario: user({ email: 'new@example.test' }),
-    },
+
+it('allows an active superuser with the full token mask to create a superuser', async () => {
+  const newUser = user({ email: 'new@example.test', colaborador: false, isSuperUser: true });
+  await expect(startUserCreation(newUser, CONFIG)).rejects.toMatchObject({
+    code: 'SUPERUSER_PERMISSION',
   });
+  await startUserCreation(newUser);
+  accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
+  expect((await finish()).phase).toBe(P.completed);
+  expect(store.get('usuarios/new')?.isSuperUser).toBe(true);
+  expect(accounts.get('new')?.customClaims).toMatchObject({
+    permissions: SUPERUSER_MASK.toString(),
+    su: true,
+  });
+});
+
+it('requires an explicit superuser profile to reserve superuser creation', async () => {
+  store.seed('cargos/admin', role(SUPERUSER_MASK));
+  store.seed('usuarios/actor', user({ cargos: ['admin'] }));
+  await expect(startUserCreation(user({ isSuperUser: true }))).rejects.toMatchObject({
+    status: 403,
+    code: 'SUPERUSER_PERMISSION',
+  });
+  expect(store.get('accessOperations/op')).toBeUndefined();
+  expect(store.get('accessControl/current')).toBeUndefined();
+});
+
+it('keeps role-derived permissions without issuing a superuser claim', async () => {
+  store.seed('cargos/admin', role(SUPERUSER_MASK));
+  await startUserCreation(user({ cargos: ['admin'] }));
+  accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
+  expect((await finish()).phase).toBe(P.completed);
+  expect(accounts.get('new')?.customClaims).toMatchObject({
+    permissions: SUPERUSER_MASK.toString(),
+    su: false,
+  });
+});
+
+it('checks superuser status again during provisioning retries and before commit', async () => {
+  const newUser = user({ email: 'new@example.test', isSuperUser: true });
+  await startUserCreation(newUser);
+  store.seed('cargos/admin', role(SUPERUSER_MASK));
+  store.seed('usuarios/actor', user({ cargos: ['admin'] }));
+  await expect(startUserCreation(newUser)).rejects.toMatchObject({ code: 'SUPERUSER_PERMISSION' });
+
+  accounts.set('new', { uid: 'new', disabled: false, customClaims: {} });
+  expect(await finish()).toMatchObject({ phase: P.rejected, errorCode: 'SUPERUSER_PERMISSION' });
+  expect(store.get('usuarios/new')).toBeUndefined();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('releases an unprovisioned operation only after its creation window expired', async () => {
+  await startUserCreation();
   clock += LEASE_MS + 1;
   expect((await tick()).errorCode).toBe('PROVISIONING_INCOMPLETE');
   expect(store.get('accessControl/current')?.activeId).toBeNull();

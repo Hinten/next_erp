@@ -6,7 +6,6 @@ import {
   ACCESS_ACTION as A,
   ACCESS_PHASE as P,
   accessCommandSchema,
-  isSuperUserBits,
   type AccessCommand,
   type AccessOperation,
 } from '@delfrance/schemas';
@@ -42,6 +41,9 @@ function targetRef(db: Firestore, command: AccessCommand) {
     {},
     command.targetId,
   );
+}
+function currentUserAccess(command: AccessCommand, target: DocumentSnapshot) {
+  return !isCargo({ command }) && target.exists ? usuarioAccessSchema.parse(target.data()) : null;
 }
 function fingerprint(command: AccessCommand) {
   return createHash('sha256')
@@ -102,6 +104,9 @@ export async function startAccessOperation(
           'Identificador já utilizado com outro comando.',
         );
       }
+      if (op.phase === P.provisioning && command.usuario?.isSuperUser) {
+        await actorCeiling(db, input.actorId, input.tokenBits, { tx, requireSuperUser: true });
+      }
       return op;
     }
     const control = await tx.get(controlRef);
@@ -114,7 +119,11 @@ export async function startAccessOperation(
         'VERSION_CONFLICT',
         'O registro foi alterado. Recarregue a página.',
       );
-    const ceiling = await actorCeiling(db, input.actorId, input.tokenBits, tx);
+    const old = currentUserAccess(command, current);
+    const ceiling = await actorCeiling(db, input.actorId, input.tokenBits, {
+      tx,
+      requireSuperUser: old?.isSuperUser === true || command.usuario?.isSuperUser === true,
+    });
     if ((BigInt(command.cargo?.permissoes ?? '0') & ~ceiling) !== 0n) {
       throw new AccessError(
         403,
@@ -123,14 +132,6 @@ export async function startAccessOperation(
       );
     }
     if (!isCargo({ command })) {
-      const old = current.exists ? usuarioAccessSchema.parse(current.data()) : null;
-      if ((old?.isSuperUser || command.usuario?.isSuperUser) && !isSuperUserBits(ceiling)) {
-        throw new AccessError(
-          403,
-          'SUPERUSER_PERMISSION',
-          'Apenas superusuários podem alterar superusuários.',
-        );
-      }
       if (command.usuario && command.action === A.createUser) {
         const roles = await readCargos(db, command.usuario.cargos, tx);
         prepareClaims(command.usuario, roles, { disabled: false, customClaims: {} }, ceiling);
@@ -288,7 +289,12 @@ async function commitMutation(db: Firestore, op: AccessOperation) {
       throw new AccessError(409, 'VERSION_CONFLICT', 'O registro mudou durante a validação.');
     // All supported permission writers remain excluded by the global slot.
     // Re-read actor data nonetheless; no stale token can authorize the commit.
-    const currentCeiling = await actorCeiling(db, op.actorId, BigInt(op.ceiling), tx);
+    const currentAccess = currentUserAccess(op.command, target);
+    const currentCeiling = await actorCeiling(db, op.actorId, BigInt(op.ceiling), {
+      tx,
+      requireSuperUser:
+        currentAccess?.isSuperUser === true || op.command.usuario?.isSuperUser === true,
+    });
     if ((BigInt(op.ceiling) & ~currentCeiling) !== 0n)
       throw new AccessError(
         403,
@@ -509,7 +515,7 @@ export async function retryAccessOperation(
     // a new mutation. Preserve the original actor's accepted authorization,
     // including self-demotion; other actors must cover the original ceiling.
     if (actorId !== op.actorId) {
-      const ceiling = await actorCeiling(db, actorId, tokenBits, tx);
+      const ceiling = await actorCeiling(db, actorId, tokenBits, { tx });
       if ((BigInt(op.ceiling) & ~ceiling) !== 0n)
         throw new AccessError(
           403,

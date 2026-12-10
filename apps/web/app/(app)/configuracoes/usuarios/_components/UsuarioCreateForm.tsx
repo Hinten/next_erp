@@ -42,6 +42,11 @@ export function UsuarioCreateForm({ onSubmit, callerIsSuperUser }: UsuarioCreate
   });
 
   async function handleSubmit(values: CreateUserValues) {
+    if (values.isSuperUser && !callerIsSuperUser) {
+      form.resetField('isSuperUser');
+      setSubmitError('Sua permissão de superusuário mudou. Revise o cadastro e tente novamente.');
+      return;
+    }
     setSubmitError(null);
     try {
       await onSubmit(values);
