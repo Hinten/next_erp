@@ -74,8 +74,9 @@ export default function CanalAmazonPage() {
         (a autorização do vendedor), o vínculo de anúncios com produtos do ERP e a atualização de
         preços da conta. A lista também permite importar um pedido pela conta selecionada. As
         chamadas à Amazon ficam desligadas até a virada do sistema: até lá a conexão não pode ser
-        concluída, os anúncios não podem ser vinculados, os preços não podem ser atualizados e os
-        pedidos não podem ser importados.
+        concluída, os anúncios não podem ser vinculados, os preços não podem ser atualizados, os
+        pedidos não podem ser importados manualmente e nada é sincronizado automaticamente com a
+        Amazon, em nenhuma direção.
       </Alert>
 
       <TableView<typeof integracaoSchema>
