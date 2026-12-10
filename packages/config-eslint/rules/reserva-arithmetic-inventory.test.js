@@ -189,6 +189,8 @@ const INVENTARIO = {
     'Displays `movimentoReservada` as a signed delta. No arithmetic.',
   'apps/mercado-livre/scripts/check-stock-indexes.mjs':
     'Index-verification script mirroring the sweep pipelines. Projections and seed fixtures only.',
+  'tools/migrations/src/cutover/plano.ts':
+    'The cutover runbook as data. Names the #931 audit only as a step id and the script it runs (`audit:estoque-reservada-negativa`), and orders `historico-estoque-v2` after it. Reads and writes no reservation; no arithmetic.',
 
   // ---- Reads it in order to REPORT on it ---------------------------------
   'tools/migrations/src/2026-08-estoque-reservada-negativa/predicate.ts':

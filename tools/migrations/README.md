@@ -25,11 +25,14 @@ they share.
 `2026-08-ml-precos-ghost-keys` has no runbook. It is the exception, not the
 pattern.
 
-One undated folder sits beside them: `src/intFreteAdocao/`, the `int_frete`
+Two undated folders sit beside them. `src/intFreteAdocao/` is the `int_frete`
 adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `2026-10-li-int-frete` and `2026-10-amazon-int-frete`, each a thin
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
-(`executar.ts`), so the STOP verdict exists once.
+(`executar.ts`), so the STOP verdict exists once. `src/cutover/` is not a
+migration at all: it is the `cutover` command that runs the data move and every
+pass of the window overnight, in order, behind guards, and resumably after a
+crash — [`cutover.README.md`](cutover.README.md).
 
 Two one-time Mercado Livre tools follow this contract from OUTSIDE this
 package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
