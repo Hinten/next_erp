@@ -114,8 +114,15 @@ Exit 0 does **not** mean "clean" for these scripts: a `GATE … BLOQUEIA` or a
   - CMUN ids outside `cmunDocId`;
   - an empty collection in the probe that is not in `sondaVaziasPermitidas`;
   - `integracao-nome` ≠ 0, which holds only that channel's int_frete pass.
-- **`aviso`**: applied, and listed for review. These are the skip reasons the scripts already handle safely (phone `invalid`, `ambiguo`, …), the ML int_frete `incompleto`/`nao-encontrado` counts, and a grown `never-covered` count in the morning.
+- **`aviso`**: applied, and listed for review. These are:
+  - the skip reasons the scripts already handle safely (phone `invalid`, `ambiguo`, …);
+  - the ML int_frete `incompleto`/`nao-encontrado` counts;
+  - a grown `never-covered` count in the morning;
+  - the `historicoEstoque` rows `historico-estoque-v2` deliberately leaves: `movimento-desconhecido`, `sem-chaves` and `sem-dados`.
 - **`falhou`**: a non-zero exit, a timeout (each sub-run is capped at 4× its estimate, and never less than 20 min), or a **convergence check that still plans changes**. A failed check is never answered with a blind re-apply.
+  - The convergence check is the script's dry-run, which must plan 0 changes.
+  - `historico-estoque-v2` is the exception. A balanço with no recoverable delta is written **without** `movimento` on purpose, so its dry-run never reads 0. Its check is `--report-only`, and it passes when `migrado` is 0.
+- **Dependencies**: a step that depends on another waits for it to finish `ok` or `aviso`, and is held otherwise. For example, `acesso-legado` and `claims-remint` read users from the new project's Auth, so they wait for the `auth` step. `acesso-legado` stores a null email for a user it cannot find there, and never rewrites a `usuarios` doc it already created.
 - **Critical steps** (export, copy, import, the index probe, and in the morning "functions deployed") stop the phase. Nothing runs on a half-imported or unindexed database.
 
 Transient errors (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, `ECONNRESET`, …) are

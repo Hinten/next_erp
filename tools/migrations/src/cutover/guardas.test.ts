@@ -11,6 +11,7 @@ import {
   avaliarConvergencia,
   avaliarFuncoesImplantadas,
   avaliarGhostKeysGuarda,
+  avaliarHistoricoEstoqueV2,
   avaliarIntFreteMl,
   avaliarIntegracaoNome,
   avaliarLeitura,
@@ -25,6 +26,7 @@ import {
   lerCaminhoJsonl,
   lerGate,
   lerIntFreteMl,
+  lerRelatorioHistoricoV2,
   lerLinhaDone,
   lerNeverCovered,
   lerVaziasDaSonda,
@@ -103,6 +105,15 @@ describe('the producers still print what the guards read', () => {
     expect(fonte('intFreteAdocao/plano.ts')).toContain(
       '`⛔ STOP — --apply recusado antes de qualquer escrita',
     );
+  });
+  it('historico-estoque-v2: the report lines', () => {
+    const h = fonte('2026-08-historico-estoque-v2/migrate.ts');
+    expect(h).toContain(
+      '`[historico-estoque-v2] REPORT — ${docsScanned} linha(s) de historicoEstoque`',
+    );
+    expect(h).toContain('`  ${k.padEnd(24)} ${String(n).padStart(8)}`');
+    expect(h).toContain('`  motivos de "${titulo}":`');
+    expect(h).toContain('`    ${String(n).padStart(8)}  ${motivo}`');
   });
   it('ghost keys: the change field', () => {
     expect(fonte('2026-08-ml-precos-ghost-keys/migrate.ts')).toContain('`precos.${key}`');
@@ -247,6 +258,71 @@ describe('standard verdicts', () => {
 });
 
 describe('step verdicts', () => {
+  /** The report exactly as `runReport` prints it (same padding). */
+  const relatorioHistorico = (
+    vereditos: Record<string, number>,
+    motivos: Record<string, Record<string, number>> = {},
+  ): string => {
+    const total = Object.values(vereditos).reduce((a, b) => a + b, 0);
+    const linhas = [
+      `[historico-estoque-v2] REPORT — ${total} linha(s) de historicoEstoque`,
+      ...Object.entries(vereditos).map(([k, n]) => `  ${k.padEnd(24)} ${String(n).padStart(8)}`),
+    ];
+    for (const [titulo, m] of Object.entries(motivos)) {
+      linhas.push(`  motivos de "${titulo}":`);
+      for (const [motivo, n] of Object.entries(m)) {
+        linhas.push(`    ${String(n).padStart(8)}  ${motivo}`);
+      }
+    }
+    linhas.push(
+      '[historico-estoque-v2] done: scanned 9 docs, 0 with changes (0 field changes, 0 skipped, 0 writes)',
+    );
+    return linhas.join('\n');
+  };
+
+  it('historico-estoque-v2 report: verdict counts and reasons', () => {
+    const r = lerRelatorioHistoricoV2(
+      relatorioHistorico(
+        { 'ja-migrado': 120, 'movimento-desconhecido': 7 },
+        { 'movimento-desconhecido': { 'balanço sem quantidadeAntes — x (fail-open)': 7 } },
+      ),
+    )!;
+    expect(r.linhas).toBe(127);
+    expect(Object.fromEntries(r.porVeredito)).toEqual({
+      'ja-migrado': 120,
+      'movimento-desconhecido': 7,
+    });
+    expect(Object.fromEntries(r.motivos.get('movimento-desconhecido')!)).toEqual({
+      'balanço sem quantidadeAntes — x (fail-open)': 7,
+    });
+    expect(lerRelatorioHistoricoV2('[historico-estoque-v2] done: scanned 0 docs')).toBeNull();
+  });
+
+  it('historico-estoque-v2 converges with unknown movements left — only convertible rows fail', () => {
+    const avaliar = avaliarHistoricoEstoqueV2();
+    // The case a dry-run can never pass: every unknown balanço re-plans forever.
+    const deixadas = avaliar(
+      saida(
+        relatorioHistorico(
+          { 'ja-migrado': 120, 'movimento-desconhecido': 7, 'sem-chaves': 2 },
+          { 'movimento-desconhecido': { 'balanço sem quantidade contada': 7 } },
+        ),
+      ),
+    );
+    expect(deixadas.estado).toBe('aviso');
+    expect(deixadas.motivo).toContain('movimento-desconhecido=7');
+    expect(deixadas.motivo).toContain('sem-chaves=2');
+    expect(deixadas.detalhes).toContain(
+      'movimento-desconhecido: 7 × balanço sem quantidade contada',
+    );
+    expect(avaliar(saida(relatorioHistorico({ 'ja-migrado': 120 }))).estado).toBe('ok');
+    const restante = avaliar(saida(relatorioHistorico({ 'ja-migrado': 100, migrado: 3 })));
+    expect(restante.estado).toBe('falhou');
+    expect(restante.motivo).toContain('3 linha(s) ainda conversíveis');
+    expect(avaliar(saida('[historico-estoque-v2] done: x')).estado).toBe('falhou');
+    expect(avaliar(saida(relatorioHistorico({ 'ja-migrado': 1 }), 1)).estado).toBe('falhou');
+  });
+
   it('probe: 0 ok, 2 with allowed empties aviso, 2 otherwise retido, 1 falhou', () => {
     const avaliar = avaliarSonda(['vazia']);
     expect(avaliar(saida('ok', 0)).estado).toBe('ok');

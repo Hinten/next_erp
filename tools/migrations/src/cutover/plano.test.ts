@@ -143,6 +143,7 @@ describe('the plan', () => {
     antes('auditoria-estoque-reservada', 'historico-estoque-v2');
     antes('telefone-e164', 'whatsapp');
     antes('acesso-legado', 'claims-remint');
+    antes('auth', 'acesso-legado');
     antes('auth', 'claims-remint');
     antes('censo-pagamento-micros', 'pedido-pagamento-micros');
     antes('censo-integracao-nome', 'int-frete-li');
@@ -150,6 +151,24 @@ describe('the plan', () => {
     antes('sts-aguardar', 'arquivo-url-bucket');
     antes('grupo-variacoes-uid', 'variacoes-uid-repetidas');
     antes('auditoria-ml-pedido-pago', 'pedido-pagamento-micros');
+  });
+
+  it('every step that reads the imported Auth users waits for the Auth import', () => {
+    // auth is not critical, so the loop carries on past a failed import; a
+    // step reading emails from Auth must be held then, not run on empty Auth.
+    for (const id of ['acesso-legado', 'claims-remint']) {
+      expect(noite[indice(noite, id)]!.dependeDe, id).toContain('auth');
+    }
+  });
+
+  it('historico-estoque-v2 converges on its --report-only, not on a dry-run', () => {
+    const historico = noite[indice(noite, 'historico-estoque-v2')]!;
+    const conferir = historico.subs.find((s) => s.id === 'conferir')!;
+    expect(conferir.tipo).toBe('comando');
+    const [comando] = comandos({ ...historico, subs: [conferir] });
+    const args = comando!.args.map(valorDoArgumento);
+    expect(args).toContain('--report-only');
+    expect(args).not.toContain('--apply');
   });
 
   it('outer-ref-formato is the LAST Phase 2b write', () => {

@@ -279,6 +279,92 @@ export function avaliarAplicacao(opcoes: OpcoesAplicacao = {}) {
   };
 }
 
+/** `historico-estoque-v2 --report-only`: rows per verdict, and the reasons per section. */
+export interface RelatorioHistoricoV2 {
+  linhas: number;
+  porVeredito: Map<string, number>;
+  /** `motivos de "<veredito>":` sections: reason → rows. */
+  motivos: Map<string, Map<string, number>>;
+}
+
+export function lerRelatorioHistoricoV2(texto: string): RelatorioHistoricoV2 | null {
+  const linhasTexto = texto.split(/\r?\n/);
+  const inicio = linhasTexto.findIndex((l) =>
+    /\[historico-estoque-v2\] REPORT — \d+ linha\(s\) de historicoEstoque/.test(l),
+  );
+  if (inicio < 0) return null;
+  const relatorio: RelatorioHistoricoV2 = {
+    linhas: Number(/REPORT — (\d+)/.exec(linhasTexto[inicio]!)![1]),
+    porVeredito: new Map(),
+    motivos: new Map(),
+  };
+  let secao: Map<string, number> | null = null;
+  for (const linha of linhasTexto.slice(inicio + 1)) {
+    const veredito = /^ {2}([a-z-]+)\s+(\d+)$/.exec(linha);
+    const titulo = /^ {2}motivos de "([^"]+)":$/.exec(linha);
+    const motivo = /^ {4}\s*(\d+) {2}(.+)$/.exec(linha);
+    if (titulo !== null) {
+      secao = new Map();
+      relatorio.motivos.set(titulo[1]!, secao);
+    } else if (motivo !== null && secao !== null) {
+      secao.set(motivo[2]!.trim(), Number(motivo[1]));
+    } else if (veredito !== null && secao === null) {
+      relatorio.porVeredito.set(veredito[1]!, Number(veredito[2]));
+    } else {
+      break;
+    }
+  }
+  return relatorio;
+}
+
+/**
+ * Convergence of `historico-estoque-v2`, read from its `--report-only`.
+ *
+ * Its dry-run can never read zero: a balanço whose signed delta is not
+ * recoverable is written WITHOUT `movimento` on purpose (fail-open: the sweep
+ * sends rather than skips), so every later run classifies it as
+ * `movimento-desconhecido` again and counts its identical patch as a change.
+ * The script's own check is `--report-only` with `migrado` at 0 — no row left
+ * that the transform knows how to convert. The rows it deliberately leaves
+ * (no recoverable delta, no join keys, no recognizable shape) are counted for
+ * the morning review, never failed.
+ */
+export function avaliarHistoricoEstoqueV2() {
+  return (saida: Saida): Veredito => {
+    const falha = falhaDoProcesso(saida);
+    if (falha !== null) return falha;
+    const relatorio = lerRelatorioHistoricoV2(saida.texto);
+    if (relatorio === null) {
+      return {
+        estado: 'falhou',
+        motivo: 'sem o relatório "[historico-estoque-v2] REPORT"',
+        detalhes: cauda(saida.texto),
+      };
+    }
+    const n = (veredito: string): number => relatorio.porVeredito.get(veredito) ?? 0;
+    const resumo = [...relatorio.porVeredito.entries()].map(([k, v]) => `${k}=${v}`).join(', ');
+    if (n('migrado') > 0) {
+      return {
+        estado: 'falhou',
+        motivo: `não convergiu: ${n('migrado')} linha(s) ainda conversíveis`,
+        detalhes: [resumo],
+      };
+    }
+    const deixadas = ['movimento-desconhecido', 'sem-chaves', 'sem-dados'].filter((k) => n(k) > 0);
+    if (deixadas.length === 0)
+      return { estado: 'ok', motivo: 'convergiu: 0 conversíveis', detalhes: [resumo] };
+    const detalhes = [resumo];
+    for (const [titulo, motivos] of relatorio.motivos) {
+      for (const [motivo, quantas] of motivos) detalhes.push(`${titulo}: ${quantas} × ${motivo}`);
+    }
+    return {
+      estado: 'aviso',
+      motivo: `convergiu (0 conversíveis); revisar: ${deixadas.map((k) => `${k}=${n(k)}`).join(', ')}`,
+      detalhes,
+    };
+  };
+}
+
 /**
  * Verdict of the dry-run after an apply: it must plan ZERO changes. A non-zero
  * plan is `falhou` — never a blind second apply: something is writing, or the

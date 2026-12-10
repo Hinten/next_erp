@@ -7,6 +7,7 @@ import {
   avaliarCmun,
   avaliarConvergencia,
   avaliarFuncoesImplantadas,
+  avaliarHistoricoEstoqueV2,
   avaliarGhostKeysGuarda,
   avaliarIntFreteMl,
   avaliarIntegracaoNome,
@@ -127,6 +128,15 @@ interface DefinicaoMigracao {
   guarda?: SubExecucao;
   /** Extra checks after the convergence run (an audit that reads the result). */
   depois?: SubExecucao[];
+  /**
+   * A convergence check other than "the dry-run plans 0 changes", for a
+   * script whose dry-run never reads 0 by design.
+   */
+  conferencia?: {
+    args: Argumento[];
+    rotulo: string;
+    avaliar: (saida: Saida, ctx: Contexto) => Veredito | Promise<Veredito>;
+  };
   env?: Record<string, string>;
   pularPorque?: string;
 }
@@ -185,12 +195,13 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
       limiteMin: limite(d.aplicarMin),
     });
     if (conferir) {
+      const propria = d.conferencia;
       subs.push({
         tipo: 'comando',
         id: 'conferir',
-        rotulo: `${d.script} (dry-run: deve planejar 0 mudanças)`,
-        comando: () => pnpmScript(pacote, d.script, P, args, d.env),
-        avaliar: avaliarConvergencia({ revisar: d.revisar }),
+        rotulo: propria?.rotulo ?? `${d.script} (dry-run: deve planejar 0 mudanças)`,
+        comando: () => pnpmScript(pacote, d.script, P, [...args, ...(propria?.args ?? [])], d.env),
+        avaliar: propria?.avaliar ?? avaliarConvergencia({ revisar: d.revisar }),
         limiteMin: limite(conferirMin),
       });
     }
@@ -373,6 +384,10 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
       referencia: '#173 · #2282',
       aplicarMin: 3,
       script: 'migrate:acesso-legado',
+      // It reads each user's email from the NEW project's Auth and stores null
+      // for one not found there, and never overwrites a usuarios doc it made:
+      // run before the Auth import lands, it would keep those nulls for good.
+      dependeDe: ['auth'],
       revisar: [
         'codigo-desconhecido',
         'perm-invalida',
@@ -473,6 +488,13 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
       aplicarMin: 31,
       script: 'migrate:historico-estoque-v2',
       dependeDe: ['auditoria-estoque-reservada'],
+      // Its dry-run never reads 0: rows with no recoverable delta stay
+      // without `movimento` on purpose and re-plan on every run.
+      conferencia: {
+        args: ['--report-only'],
+        rotulo: 'migrate:historico-estoque-v2 --report-only (migrado deve ser 0)',
+        avaliar: avaliarHistoricoEstoqueV2(),
+      },
     }),
     migracao({
       id: 'deposito-outer-ref',
