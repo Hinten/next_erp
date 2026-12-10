@@ -250,6 +250,21 @@
  *    forbidden list ({@link PROIBIDOS_NO_GATILHO_ANCORA}: the conta trigger's,
  *    plus every flow folder, the write engine and the task-SDK helpers), and
  *    the binding sits on the App Hosting forbidden list.
+ *  - (step 10, PR 10-c1) `definicoes/` is Next-free, reads no process
+ *    environment and never imports the `@/` alias;
+ *    {@link CHAMADOR_DAS_DEFINICOES} is the ONE caller of the package's three
+ *    Product Type Definitions helpers (the pre-signed schema link never leaves
+ *    it); the stored-schema handle is named by {@link ESCRITOR_DAS_DEFINICOES}
+ *    alone; the editor switch is named by the valves' module and read by the
+ *    service's authorization alone; and both triggers' forbidden lists refuse
+ *    `definicoes/`.
+ *  - (step 10, PR 10-c2) the listing editor's two read routes are thin, ask
+ *    for BOTH permission bits in one call before the body, and bind ONE body
+ *    ({@link CORPO_DAS_ROTAS_DE_DEFINICAO}), imported by those two routes
+ *    alone across the app, as the service is by the body alone; the body opens
+ *    the editor through `autorizarPeloEditor` alone (never the switch's name or
+ *    reader, never the read switch), keeps ONE module-scope read cache and
+ *    never copies a kept answer; the union walk above reaches both routes.
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
@@ -1327,7 +1342,7 @@ const ehDoPacoteSpApi = (espec: string) =>
 const PROIBIDOS_NO_GATILHO = [
   /^lib\/amazon\/core\/(?:contexto|contas|valvulas|estacionamento|credentialStore|renovacaoUnica|agente|contaCache)\.ts$/,
   /^lib\/amazon\/env\.ts$/,
-  /^lib\/amazon\/(?:notificacoes|pedidos|conta)\//,
+  /^lib\/amazon\/(?:notificacoes|pedidos|conta|definicoes)\//,
   /^lib\/firebase\//,
   /^functions\/src\/(?:depsLeitura|agendador|filaLeitura|pollPedidos|options)\.ts$/,
 ];
@@ -1481,7 +1496,7 @@ const ENTRADAS_DO_GATILHO_NFE = [
 const PROIBIDOS_NO_GATILHO_NFE = [
   /^lib\/amazon\/core\/(?:contexto|contas|valvulas|estacionamento|credentialStore|renovacaoUnica|agente|contaCache|escrita)\.ts$/,
   /^lib\/amazon\/env\.ts$/,
-  /^lib\/amazon\/(?:notificacoes|conta)\//,
+  /^lib\/amazon\/(?:notificacoes|conta|definicoes)\//,
   /^lib\/firebase\//,
   /^lib\/amazon\/pedidos\/(?!orderIds\.ts$)/,
   /^lib\/amazon\/nfe\/(?:processarNfe|entregaAmazon|carimboFreteNfe|conteudoNfe|decisaoNfe|statusNfe|gatesPedidoNfe)\.ts$/,
@@ -2753,14 +2768,20 @@ describe('the step-5 seam guards (5-e)', () => {
       // and, since step 14 (PR 14-d), the NF-e re-drive route, its body and the
       // NF-e producer it enqueues through; and, since step 9 (PR 9-a), the two link
       // routes, their body, the ONE listings caller (its two reads) and the shared
-      // children seek.
+      // children seek; and, since step 10 (PR 10-c2), the listing editor's two read
+      // routes, their body, the definitions service and its ONE client.
       expect(fecho.arquivos).toEqual(
         expect.arrayContaining([
+          'app/api/marketplace/amazon/definicao-produto/route.ts',
           'app/api/marketplace/amazon/enviar-nfe/route.ts',
+          'app/api/marketplace/amazon/tipos-de-produto/route.ts',
           'app/api/marketplace/amazon/vincular/route.ts',
           'app/api/marketplace/amazon/vincular-pedido/route.ts',
           'app/api/webhooks/amazon/route.ts',
           'lib/amazon/core/respond.ts',
+          'lib/amazon/definicoes/clienteDefinicoes.ts',
+          'lib/amazon/definicoes/corpoDefinicao.ts',
+          'lib/amazon/definicoes/obterDefinicao.ts',
           'lib/amazon/listings/listingsAmazon.ts',
           'lib/amazon/listings/selecaoManual.ts',
           'lib/amazon/nfe/agendadorNfe.ts',
@@ -3788,7 +3809,7 @@ describe('the step-15 label route guards (15-d)', () => {
   );
 
   it(
-    '★ on the union walk, the context is called only by the intake pipeline and the link routes’ body, and the scheduling run by no file',
+    '★ on the union walk, the context is called only by the intake pipeline, the link routes’ body and the definitions service, and the scheduling run by no file',
     { timeout: 30_000 },
     () => {
       const uniao = fechoDeImportacoes(
@@ -3804,9 +3825,13 @@ describe('the step-15 label route guards (15-d)', () => {
       // error classes and its failure persist; `receptor.test.ts` is what pins the
       // receiver's happy path to no db handle and no Firestore operation. The link
       // routes' body (step 9, PR 9-a) reads the conta's live listing, through two
-      // reads and never a write client (the walk's write-client scan above).
+      // reads and never a write client (the walk's write-client scan above). The
+      // definitions service (step 10, PR 10-c2: on the walk through the editor's two read
+      // routes and their body, which names no context itself) reads a product type's
+      // definition or searches the types, reads only as well.
       expect(chamam('loadAmazonContext')).toEqual([
         'lib/amazon/core/contexto.ts',
+        'lib/amazon/definicoes/obterDefinicao.ts',
         'lib/amazon/notificacoes/notificacao.ts',
         'lib/amazon/vinculos/vinculoManual.ts',
       ]);
@@ -8433,4 +8458,285 @@ describe('the guards, on synthetic source', () => {
       }
     },
   );
+});
+
+/* --------------------- step 10 (PR 10-c1): the product type definitions --------------------- */
+
+/**
+ * The ONE module that may call the SP-API package's Product Type Definitions helpers: the
+ * search, the definition read and the pre-signed schema download. A second caller would spend
+ * those operations' small rates outside the service's download places, and a second reader of
+ * the pre-signed link (a credential) would sit outside the service's log rules.
+ */
+const CHAMADOR_DAS_DEFINICOES = 'lib/amazon/definicoes/clienteDefinicoes.ts';
+
+/** The package's three helpers that call Amazon or the pre-signed link, by name. */
+const AJUDANTES_DAS_DEFINICOES: readonly string[] = [
+  'buscarTiposProdutoAmazon',
+  'lerDefinicaoProdutoAmazon',
+  'baixarEsquemaDefinicaoAmazon',
+];
+
+/**
+ * Production files that NAME a definitions operation without calling it, each with why: the
+ * log and fixture redactor keys its tables by the two operations and their path (its closure
+ * is pinned to `zod` and `@delfrance/core/*`), and the service's class ladder reads the
+ * definition read's operation constant ONLY to tell its 404 (an unknown product type) from
+ * another operation's, on the error's `operacao`.
+ */
+const NOMEIAM_DEFINICOES_SEM_CHAMAR = [
+  'lib/amazon/core/redacao.ts',
+  'lib/amazon/definicoes/decisaoDefinicao.ts',
+];
+
+/**
+ * A definitions call site, in comment-free code: a helper, an operation constant, the path
+ * constant, an answer schema, an operation name as a WHOLE string, or the API's path in a
+ * string.
+ */
+const CHAMADA_DAS_DEFINICOES = new RegExp(
+  `\\b(?:${[
+    ...AJUDANTES_DAS_DEFINICOES,
+    'OPERACAO_LER_DEFINICAO_PRODUTO',
+    'OPERACAO_BUSCAR_TIPOS_PRODUTO',
+    'CAMINHO_TIPOS_PRODUTO',
+    'definicaoProdutoAmazonSchema',
+    'buscaTiposProdutoAmazonSchema',
+  ].join(
+    '|',
+  )})\\b|['"\`](?:getDefinitionsProductType|searchDefinitionsProductTypes)['"\`]|\\/definitions\\/2020-09-01\\/`,
+);
+
+/** The ONE production file naming the stored-schema handle: the store's two writes and its read. */
+const ESCRITOR_DAS_DEFINICOES = 'lib/amazon/definicoes/armazemDefinicoes.ts';
+
+describe('the step-10 product type definitions guards (10-c1)', () => {
+  const definicoes = arquivosTs(join(RAIZ_LIB, 'definicoes')).filter((p) => !ehTeste(p));
+
+  it('★ definicoes/ is Next-free, reads no process environment and never imports the @/ alias', () => {
+    expect(definicoes.map(rel).sort()).toEqual([
+      'definicoes/armazemDefinicoes.ts',
+      'definicoes/clienteDefinicoes.ts',
+      'definicoes/corpoDefinicao.ts',
+      'definicoes/decisaoDefinicao.ts',
+      'definicoes/obterDefinicao.ts',
+    ]);
+    for (const arquivo of definicoes) {
+      const texto = readFileSync(arquivo, 'utf8');
+      expect(texto, rel(arquivo)).not.toMatch(/process\s*\.\s*env/);
+      for (const espec of especificadores(texto)) {
+        expect(espec, rel(arquivo)).not.toMatch(/^(?:next(?:\/|$)|@\/)/);
+      }
+    }
+  });
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    `★ the package’s definitions helpers have exactly ONE caller module under lib/amazon, app/, functions/src and scripts/: ${CHAMADOR_DAS_DEFINICOES}`,
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDoChamadorDeSearchOrders();
+      const nomeiam = fontes
+        .filter((p) => CHAMADA_DAS_DEFINICOES.test(semComentarios(readFileSync(p, 'utf8'))))
+        .map(relApp)
+        .sort();
+      expect(nomeiam.filter((p) => !NOMEIAM_DEFINICOES_SEM_CHAMAR.includes(p))).toEqual([
+        CHAMADOR_DAS_DEFINICOES,
+      ]);
+      // Anti-vacuity: the scan sees every exempt mention, and the one caller calls every helper.
+      expect(nomeiam).toEqual(expect.arrayContaining(NOMEIAM_DEFINICOES_SEM_CHAMAR));
+      const chamador = semComentarios(lerDoApp(CHAMADOR_DAS_DEFINICOES) ?? '');
+      for (const ajudante of AJUDANTES_DAS_DEFINICOES) {
+        expect(chamador, ajudante).toMatch(new RegExp(`\\b${ajudante}\\s*\\(`));
+      }
+      const decisao = semComentarios(lerDoApp('lib/amazon/definicoes/decisaoDefinicao.ts') ?? '');
+      expect(decisao).not.toMatch(new RegExp(`\\b(?:${AJUDANTES_DAS_DEFINICOES.join('|')})\\b`));
+      expect(fontes.map(relApp)).toEqual(
+        expect.arrayContaining(['functions/src/index.ts', 'scripts/sanitizar.ts']),
+      );
+    },
+  );
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    `★ the stored-schema handle is named by ONE production file of the app: ${ESCRITOR_DAS_DEFINICOES}`,
+    { timeout: 30_000 },
+    () => {
+      const nomeiam = fontesDoChamadorDeSearchOrders()
+        .filter((p) =>
+          /\bdefinicaoAmazonCollection\b/.test(semComentarios(readFileSync(p, 'utf8'))),
+        )
+        .map(relApp);
+      expect(nomeiam).toEqual([ESCRITOR_DAS_DEFINICOES]);
+      // Anti-vacuity: it really imports the handle from the shared barrel.
+      expect(
+        nomesImportadosDe(
+          lerDoApp(ESCRITOR_DAS_DEFINICOES) ?? '',
+          '@delfrance/data/admin/collections',
+        ),
+      ).toEqual(['definicaoAmazonCollection']);
+    },
+  );
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    '★ the editor switch is read in ONE place: its name by the valves’ module alone, its reader by the authorization alone',
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDoChamadorDeSearchOrders();
+      const nomeiam = (re: RegExp) =>
+        fontes
+          .filter((p) => re.test(semComentarios(readFileSync(p, 'utf8'))))
+          .map(relApp)
+          .sort();
+      expect(nomeiam(/\bAMAZON_EDITOR_ANUNCIOS\b|\bCHAVE_EDITOR_ANUNCIOS_ENV_AMAZON\b/)).toEqual([
+        'lib/amazon/core/valvulas.ts',
+      ]);
+      expect(nomeiam(/\blerEditorDeAnunciosAmazon\b/)).toEqual([
+        'lib/amazon/core/valvulas.ts',
+        'lib/amazon/definicoes/obterDefinicao.ts',
+      ]);
+    },
+  );
+
+  it('★ both triggers’ forbidden lists refuse every module of definicoes/', () => {
+    for (const arquivo of definicoes.map((p) => `lib/amazon/${rel(p)}`)) {
+      expect(
+        PROIBIDOS_NO_GATILHO.some((re) => re.test(arquivo)),
+        arquivo,
+      ).toBe(true);
+      expect(
+        PROIBIDOS_NO_GATILHO_NFE.some((re) => re.test(arquivo)),
+        arquivo,
+      ).toBe(true);
+      expect(
+        PROIBIDOS_NO_GATILHO_ANCORA.some((re) => re.test(arquivo)),
+        arquivo,
+      ).toBe(true);
+    }
+  });
+});
+
+/* --------------------- step 10 (PR 10-c2): the listing editor's read routes --------------------- */
+
+/** The listing editor's two read routes, relative to the APP root. */
+const ROTAS_DE_DEFINICAO = [
+  'app/api/marketplace/amazon/definicao-produto/route.ts',
+  'app/api/marketplace/amazon/tipos-de-produto/route.ts',
+] as const;
+/** Their ONE body: the strict query, the editor switch, the read cache, then the service. */
+const CORPO_DAS_ROTAS_DE_DEFINICAO = 'lib/amazon/definicoes/corpoDefinicao.ts';
+/** The service behind it, which a later functions caller would reach with no read cache. */
+const SERVICO_DAS_DEFINICOES = 'lib/amazon/definicoes/obterDefinicao.ts';
+
+/** The ONE permission check of each route: both bits in one call (each bit alone is a 403). */
+const AMBOS_OS_BITS_DA_DEFINICAO =
+  /\bverifyCaller\(\s*req\s*,\s*PERM\.produto\.read\s*\|\s*PERM\.integracao\.read\s*\)/g;
+
+/**
+ * What the body may never NAME in code (comments aside): the editor switch's variable and
+ * reader (the authorization is the ONE way in, `autorizarPeloEditor`), the read switch and its
+ * reader (the context checks it, so a fresh stored copy still answers with calls off), and the
+ * context itself (the service loads it).
+ */
+const PROIBIDOS_NO_CORPO_DAS_DEFINICOES =
+  /\b(?:AMAZON_EDITOR_ANUNCIOS|CHAVE_EDITOR_ANUNCIOS_ENV_AMAZON|lerEditorDeAnunciosAmazon|AMAZON_CHAMADAS|CHAMADAS_ENV_AMAZON|CHAMADAS_LIGADAS|lerChaveDeChamadasAmazon|registrarChamadaBloqueadaAmazon|loadAmazonContext)\b/g;
+
+/** A copy of a whole value: what a kept schema of several MiB must never get per request. */
+const COPIA_DE_VALOR = /\bstructuredClone\s*\(|JSON\s*\.\s*parse\s*\(\s*JSON\s*\.\s*stringify/g;
+
+describe('the step-10 definition routes guards (10-c2)', () => {
+  const corpo = () => semComentarios(lerDoApp(CORPO_DAS_ROTAS_DE_DEFINICAO) ?? '');
+
+  it('★ the body opens the editor through `autorizarPeloEditor` alone, once per route, and names neither switch nor the context', () => {
+    const codigo = corpo();
+    expect(codigo.match(/\bautorizarPeloEditor\s*\(/g) ?? []).toHaveLength(2);
+    expect(codigo.match(PROIBIDOS_NO_CORPO_DAS_DEFINICOES) ?? []).toEqual([]);
+    // NEAR-MISS: the scan sees each name in code, and not a longer identifier.
+    expect('lerEditorDeAnunciosAmazon(a)'.match(PROIBIDOS_NO_CORPO_DAS_DEFINICOES)).toEqual([
+      'lerEditorDeAnunciosAmazon',
+    ]);
+    expect('AMAZON_CHAMADAS_DESLIGADAS'.match(PROIBIDOS_NO_CORPO_DAS_DEFINICOES)).toBeNull();
+  });
+
+  it('★ ONE read cache, at module scope, never a copy of a kept answer — in the body, the routes and the service', () => {
+    const codigo = corpo();
+    expect(codigo.match(/\bcreateReadCache\s*</g) ?? []).toHaveLength(1);
+    // Module scope: the one call is a top-level `const`, never inside a function.
+    expect(codigo).toMatch(/^const cacheDefinicoes = createReadCache</m);
+    for (const arquivo of [
+      ...ROTAS_DE_DEFINICAO,
+      CORPO_DAS_ROTAS_DE_DEFINICAO,
+      'lib/amazon/definicoes/obterDefinicao.ts',
+    ]) {
+      expect(semComentarios(lerDoApp(arquivo) ?? '').match(COPIA_DE_VALOR) ?? [], arquivo).toEqual(
+        [],
+      );
+    }
+    // NEAR-MISS: both copy shapes are seen.
+    expect('structuredClone(r)'.match(COPIA_DE_VALOR)).toHaveLength(1);
+    expect('JSON.parse(JSON.stringify(r))'.match(COPIA_DE_VALOR)).toHaveLength(1);
+  });
+
+  // An app-wide parse: CI headroom, not a budget.
+  it(
+    '★ across lib, app, functions and scripts, the body is imported by exactly the two routes, and the service by the body alone',
+    { timeout: 30_000 },
+    () => {
+      const fontes = fontesDeTodoOApp().map((p) => [relApp(p), readFileSync(p, 'utf8')] as const);
+      const importadoresDe = (alvo: string) =>
+        fontes
+          .filter(([arquivo, texto]) => importaModulo(arquivo, texto, alvo.replace(/\.ts$/, '')))
+          .map(([arquivo]) => arquivo)
+          .sort();
+      expect(importadoresDe(CORPO_DAS_ROTAS_DE_DEFINICAO)).toEqual([...ROTAS_DE_DEFINICAO].sort());
+      expect(importadoresDe(SERVICO_DAS_DEFINICOES)).toEqual([CORPO_DAS_ROTAS_DE_DEFINICAO]);
+      // Anti-vacuity: the scan read the functions codebase, the scripts and the body itself.
+      expect(fontes.map(([arquivo]) => arquivo)).toEqual(
+        expect.arrayContaining([
+          'functions/src/index.ts',
+          'scripts/sanitizar.ts',
+          CORPO_DAS_ROTAS_DE_DEFINICAO,
+          SERVICO_DAS_DEFINICOES,
+        ]),
+      );
+    },
+  );
+
+  it('★ each route asks for BOTH bits in ONE call, before its body (NEAR-MISS: one bit alone is not that call)', () => {
+    for (const rota of ROTAS_DE_DEFINICAO) {
+      const codigo = semComentarios(lerDoApp(rota) ?? '');
+      expect(codigo.match(AMBOS_OS_BITS_DA_DEFINICAO) ?? [], rota).toHaveLength(1);
+      expect(codigo.match(/\bverifyCaller\(/g) ?? [], rota).toHaveLength(1);
+      const chamadaDoCorpo = codigo.search(/\bresponder(?:Definicao|Tipos)Amazon\(/);
+      expect(chamadaDoCorpo, rota).toBeGreaterThan(-1);
+      expect(codigo.search(AMBOS_OS_BITS_DA_DEFINICAO), rota).toBeLessThan(chamadaDoCorpo);
+    }
+    for (const umBit of [
+      'verifyCaller(req, PERM.produto.read)',
+      'verifyCaller(req, PERM.integracao.read)',
+      'verifyCaller(req, PERM.produto.read | PERM.integracao.write)',
+    ]) {
+      expect(umBit.match(AMBOS_OS_BITS_DA_DEFINICAO), umBit).toBeNull();
+    }
+  });
+
+  it('★ the two route files are thin: they import the body (one export each) and nothing else of definicoes/', () => {
+    const esperado: Readonly<Record<string, string>> = {
+      'app/api/marketplace/amazon/definicao-produto/route.ts': 'responderDefinicaoAmazon',
+      'app/api/marketplace/amazon/tipos-de-produto/route.ts': 'responderTiposAmazon',
+    };
+    for (const rota of ROTAS_DE_DEFINICAO) {
+      const texto = lerDoApp(rota) ?? '';
+      expect(texto, rota).not.toBe('');
+      expect(
+        especificadores(texto).filter((e) => e.includes('/definicoes/')),
+        rota,
+      ).toEqual(['@/lib/amazon/definicoes/corpoDefinicao']);
+      expect(nomesImportadosDe(texto, '@/lib/amazon/definicoes/corpoDefinicao'), rota).toEqual([
+        esperado[rota],
+      ]);
+      expect(semComentarios(texto), rota).not.toMatch(/createReadCache|autorizarPeloEditor/);
+    }
+  });
 });

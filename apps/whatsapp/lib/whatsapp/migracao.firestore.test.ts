@@ -10,6 +10,7 @@ import {
   executePlan,
   verifyPlan,
 } from '../../../../tools/migrations/src/2026-09-whatsapp-contato-cliente/execute';
+import type { WriteOperation } from '../../../../tools/migrations/src/2026-09-whatsapp-contato-cliente/execute';
 import { encodeFirestore } from '../../../../tools/migrations/src/2026-09-whatsapp-contato-cliente/codec';
 import {
   fingerprint,
@@ -162,7 +163,10 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     expect(JSON.stringify(plan)).not.toContain(ROOT_SENTINEL);
     const store = firestoreStore(db);
     // The adapter reads the integracao root through the same projection.
-    expect((await store.read('integracao/migration-i'))?.data).toEqual({ tipo: 6 });
+    expect((await store.readMany(['integracao/migration-i']))[0]).toMatchObject({
+      fingerprint: fingerprint({ tipo: 6 }),
+      fields: ['tipo'],
+    });
     // A credential cleanup (li-token-legado) landing between manifest and apply
     // no longer trips the preflight: the root is compared on `tipo` alone.
     await ref('integracao/migration-i').update({ token_id: 'rotated-by-another-window-step' });
@@ -246,20 +250,35 @@ describe('one-time WhatsApp migration with real Firestore storage', () => {
     await document.create({ 'literal.key': 'old', omitted: true, preserved: { a: 1 } });
     await ref('chat/adapter/unknown/child').create({ keep: true });
     const store = firestoreStore(db);
-    const initial = (await store.read(document.path))!;
-    await document.update({ operator: 'won' });
-    await expect(store.remove(document.path, initial.version)).rejects.toMatchObject({ code: 9 });
-    await expect(
-      store.replace(document.path, { shouldNotOverwrite: true }, initial.version),
-    ).rejects.toThrow('Documento mudou');
-    const current = (await store.read(document.path))!;
+    const stored = async () => (await store.readMany([document.path]))[0]!;
     const after = encodeFirestore({
       'literal.key': 'new',
       time: new Timestamp(123, 456000),
       bytes: Buffer.from([255]),
     }) as Raw;
-    await store.replace(document.path, after, current.version);
-    expect((await store.read(document.path))?.data).toEqual(after);
+    const initial = await stored();
+    await document.update({ operator: 'won' });
+    const replace = (from: typeof initial): WriteOperation => ({
+      kind: 'replace',
+      path: document.path,
+      data: after,
+      version: from.version,
+      fields: from.fields,
+    });
+    const innocent: WriteOperation = { kind: 'create', path: 'chat/innocent', data: { a: 1 } };
+    // One stale operation fails its whole batch: the create beside it never lands.
+    for (const stale of [
+      replace(initial),
+      { kind: 'remove', path: document.path, version: initial.version } as const,
+    ])
+      await expect(store.commit([innocent, stale])).rejects.toMatchObject({ code: 9 });
+    await expect(
+      store.commit([innocent, { kind: 'create', path: document.path, data: {} }]),
+    ).rejects.toMatchObject({ code: 6 });
+    expect((await ref('chat/innocent').get()).exists).toBe(false);
+    await store.commit([innocent, replace(await stored())]);
+    expect((await ref('chat/innocent').get()).data()).toEqual({ a: 1 });
+    expect((await stored()).fingerprint).toBe(fingerprint(after));
     expect((await document.get()).data()).not.toHaveProperty('literal');
     expect((await document.get()).data()).not.toHaveProperty('omitted');
     expect((await ref('chat/adapter/unknown/child').get()).data()).toEqual({ keep: true });

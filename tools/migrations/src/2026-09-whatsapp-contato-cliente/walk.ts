@@ -32,19 +32,12 @@ export const isChatGroupMember = (path: string): boolean =>
 /** `db.getAll` refs per call. */
 export const READ_CHUNK = 300;
 /** getAll calls in flight. */
-export const READ_CONCURRENCY = 8;
+export const READ_CONCURRENCY = 16;
 /**
  * listCollections/listDocuments expansions in flight. Measured 2026-12-08: 32 →
  * 12/s, 64 → 20/s, 256 → 25/s, 512 → 21/s with DEADLINE_EXCEEDED.
  */
 export const WALK_CONCURRENCY = 256;
-/**
- * Writes/deletes in flight. Modest on purpose: the target is a freshly imported
- * database whose key ranges have not split yet (runner.ts, Firestore's 500/50/5
- * ramp guidance) — 16 at ≈30 ms is ≈500 ops/s.
- */
-export const WRITE_CONCURRENCY = 16;
-
 /** The only `integracao` field the transform reads (`existing.get(…)?.tipo`). */
 export const INTEGRACAO_CAMPOS = ['tipo'] as const;
 

@@ -1,4 +1,5 @@
 import { SILENT, type Progress } from './progress';
+import type { RuleOptions } from './regras';
 import {
   planWhatsappMigration,
   type MigrationDecisions,
@@ -109,6 +110,7 @@ export async function inventoryAndPlan(
   decisions: MigrationDecisions = {},
   progress: Progress = SILENT,
   census = false,
+  rules: RuleOptions = {},
 ): Promise<InventoryResult> {
   const { documentos, ...discovery } = decisions;
   const documents = await io.roots();
@@ -129,7 +131,7 @@ export async function inventoryAndPlan(
   for (;;) {
     sortDocuments(documents);
     const plan = await progress.phase('planejamento', documents.length, async (advance) => {
-      const result = planWhatsappMigration(projectId, documents, discovery);
+      const result = planWhatsappMigration(projectId, documents, discovery, rules);
       advance(documents.length);
       return result;
     });
@@ -176,7 +178,9 @@ export async function inventoryAndPlan(
     }
 
     if (!found.length) {
-      const final = documentos ? planWhatsappMigration(projectId, documents, decisions) : plan;
+      const final = documentos
+        ? planWhatsappMigration(projectId, documents, decisions, rules)
+        : plan;
       return { documents, plan: final, membersOutsideChat, censused: listed.size };
     }
     for (const doc of found) documents.push(doc);

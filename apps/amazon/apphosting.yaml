@@ -94,6 +94,14 @@ runConfig:
 #                                routes answer it too, having read nothing. Set it
 #                                on BOTH surfaces (this console and the functions
 #                                codebase).
+#   AMAZON_EDITOR_ANUNCIOS       The LISTING EDITOR SWITCH (master plan step 10,
+#                                `lib/amazon/core/valvulas.ts`). UNSET until the
+#                                editor is cleared for use: only the exact `on`
+#                                lets this backend serve what a product type
+#                                requires; `ON`, `on `, `true` and `dry-run` are
+#                                off. It sits above AMAZON_CHAMADAS: with it off
+#                                nothing is read, not even a stored schema. This
+#                                backend only; the functions codebase never reads it.
 #   AMAZON_RELAY_SECRET          Secret Manager. The push receiver's relay key: what
 #                                the AWS relay sends in `x-erp-relay-key` (the SAME
 #                                value lives in AWS Secrets Manager). 32 to 512

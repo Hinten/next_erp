@@ -1969,6 +1969,27 @@ export * from './precoErpLojaIntegrada';
 // backend and `apps/web`. Not a collection, so no `registry.ts` entry.
 export * from './precoManualLojaIntegrada';
 
+// What a Loja Integrada publish SENDS (master plan step 11, PR 11-b1): the weight, the sizes and the
+// URL slug; the description with the size chart; the photo list, its record and its decision; and one
+// canonical text per product field, for the ERP's side and the store's. Pure, for the publish task and
+// the web card. Not a collection, so no `registry.ts` entry; star exports for the
+// fold-inventory's raw-text reason above.
+export * from './medidasLojaIntegrada';
+export * from './descricaoLojaIntegrada';
+export * from './fotosLojaIntegrada';
+export * from './comparacaoProdutoLojaIntegrada';
+
+// Admin-only, NOT in ALL_DOMAINS: the state document of one Loja Integrada listing and the payload of
+// its task (master plan step 11, PR 11-b2). Bare schemas, never a `{ schema, meta }` export.
+export * from './anuncioLojaIntegrada';
+export * from './tarefaAnuncioLojaIntegrada';
+
+// The listing routes' wire contract, every sentence a listing says to a person and the pre-flight of a
+// click (PR 11-b2), shared by the backend and `apps/web`. Not a collection, so no `registry.ts` entry.
+export * from './rotasAnuncioLojaIntegrada';
+export * from './mensagensAnuncioLojaIntegrada';
+export * from './preflightAnuncioLojaIntegrada';
+
 // The machine-readable next step of a Shopee publish refusal (step 21, #1529):
 // the refusal sites in `apps/shopee` produce it, the web's wire parses it per row
 // and maps it to a button — one vocabulary, never a second copy (#1369). Also the
@@ -2191,4 +2212,39 @@ export {
   type RespostaVinculoAmazon,
   type ResultadoVinculoAmazon,
 } from './vinculoAmazon';
+
+// What an Amazon product type requires (step 10): the two read routes' strict queries and
+// answers, their own (seventh) closed code set and motivos, and the server-only stored schema
+// (`definicoesAmazon`, NOT in ALL_DOMAINS: no rules block, no client access).
+export {
+  CODIGO_ERRO_DEFINICAO_AMAZON,
+  MAX_BUSCA_TIPOS_AMAZON,
+  MIN_BUSCA_TIPOS_AMAZON,
+  MOTIVO_ERRO_DEFINICAO_AMAZON,
+  PARENTESCO_DEFINICAO_AMAZON,
+  codigoErroDefinicaoAmazonSchema,
+  consultaDefinicaoAmazonSchema,
+  consultaTiposAmazonSchema,
+  conteudoDefinicaoAmazonSchema,
+  definicaoAmazonGuardadaSchema,
+  erroDefinicaoAmazonSchema,
+  esquemaDefinicaoAmazonSchema,
+  grupoDefinicaoAmazonSchema,
+  idDefinicaoAmazon,
+  motivoErroDefinicaoAmazonSchema,
+  parentescoDefinicaoAmazonSchema,
+  respostaDefinicaoAmazonSchema,
+  respostaTiposAmazonSchema,
+  type CodigoErroDefinicaoAmazon,
+  type ConsultaDefinicaoAmazon,
+  type ConsultaTiposAmazon,
+  type ConteudoDefinicaoAmazon,
+  type DefinicaoAmazonGuardada,
+  type ErroDefinicaoAmazon,
+  type GrupoDefinicaoAmazon,
+  type MotivoErroDefinicaoAmazon,
+  type ParentescoDefinicaoAmazon,
+  type RespostaDefinicaoAmazon,
+  type RespostaTiposAmazon,
+} from './definicaoAmazon';
 export * from './tiktokCsv';

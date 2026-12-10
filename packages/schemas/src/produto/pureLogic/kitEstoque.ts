@@ -25,6 +25,15 @@ export function componentesKitEntries(
   );
 }
 
+export function componentesQueLimitamEstoque(
+  componentes: ComponentesKit | null | undefined,
+): Array<[string, Kit]> {
+  return componentesKitEntries(componentes).filter(
+    ([, kit]) =>
+      kit.limitarEstoque !== false && Number.isFinite(kit.quantidade) && kit.quantidade > 0,
+  );
+}
+
 /**
  * How many kits the components allow building: the **min** over components with
  * `limitarEstoque !== false` of `disponivel / quantidade` — plain division,
@@ -58,9 +67,7 @@ export function kitEstoqueDisponivel(
   disponivelByProdutoId: Record<string, number | null | undefined>,
 ): number | null {
   let min: number | null = null;
-  for (const [produtoId, kit] of componentesKitEntries(componentes)) {
-    if (kit.limitarEstoque === false) continue;
-    if (!Number.isFinite(kit.quantidade) || kit.quantidade <= 0) continue;
+  for (const [produtoId, kit] of componentesQueLimitamEstoque(componentes)) {
     const raw = disponivelByProdutoId[produtoId];
     const disponivel = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
     const candidate = disponivel / kit.quantidade;
