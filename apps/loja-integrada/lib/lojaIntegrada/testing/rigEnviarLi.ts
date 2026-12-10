@@ -55,25 +55,22 @@ export const FICHA_ENVIAR_LI: FichaAnuncioLi = {
   descricao: null,
 };
 
-/**
- * The card's notes of variations whose edit settled while the price and stock valves are unset
- * (the rig's default): neither flow is sent.
- */
-export function notasFluxosFechadosLi(...skus: readonly string[]): NotaAnuncioLi[] {
-  const nota = (fluxo: 'preco' | 'estoque'): NotaAnuncioLi => ({
-    codigo: CODIGO_NOTA_ANUNCIO_LI.fluxoNaoEnviado,
-    caso: `${fluxo}:desligado`,
-    mensagem: mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fluxoNaoEnviado, {
-      fluxo,
-      motivo: 'desligado',
-    }),
-    itens: [...skus],
-  });
-  return [nota('preco'), nota('estoque')];
-}
+/** One flow's note of a variation whose edit settled while its valve is unset (the rig's default). */
+const notaFluxoFechadoLi = (fluxo: 'preco' | 'estoque'): NotaAnuncioLi => ({
+  codigo: CODIGO_NOTA_ANUNCIO_LI.fluxoNaoEnviado,
+  caso: `${fluxo}:desligado`,
+  mensagem: mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fluxoNaoEnviado, {
+    fluxo,
+    motivo: 'desligado',
+  }),
+  itens: ['SKU-A-1'],
+});
 
-/** {@link notasFluxosFechadosLi} of the family's one variation. */
-export const NOTAS_FLUXOS_FECHADOS_LI = notasFluxosFechadosLi('SKU-A-1');
+/** The card's notes of the family's one variation under the rig's default: neither flow is sent. */
+export const NOTAS_FLUXOS_FECHADOS_LI = [
+  notaFluxoFechadoLi('preco'),
+  notaFluxoFechadoLi('estoque'),
+];
 
 export interface OpcoesFamiliaEnviarLi {
   /** Over the root's document. */
@@ -207,7 +204,7 @@ export interface OpcoesRigEnviarLi extends OpcoesRigStatusLi {
 }
 
 /** The conta's normal tabela and depósito under `filas: 'abertas'`. */
-export const TABELA_ENVIAR_LI = 'tab-1';
+const TABELA_ENVIAR_LI = 'tab-1';
 export const DEPOSITO_ENVIAR_LI = 'dep-1';
 
 const FILAS_ABERTAS_LI: Readonly<Record<string, string>> = {

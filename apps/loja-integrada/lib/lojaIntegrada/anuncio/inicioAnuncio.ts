@@ -35,7 +35,7 @@ export interface DepsInicioAnuncioLi {
 export const MAX_TENTATIVAS_INICIO_LI = 3;
 
 /** The job's first task, or the `fila` stamp in its place. `produtoId` is the ROOT. */
-export type InicioEnfileiradoLi =
+type InicioEnfileiradoLi =
   | { readonly kind: 'iniciado'; readonly execucao: string; readonly produtoId: string }
   | { readonly kind: 'fila'; readonly produtoId: string };
 
