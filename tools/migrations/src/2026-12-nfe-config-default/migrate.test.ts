@@ -1,0 +1,264 @@
+import { DEFAULT_NFE_CONFIG_DOC_ID } from '@delfrance/integrations-nfe';
+import { nfeConfigSchema } from '@delfrance/schemas';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { BatchWriter, ChangeSink, type MigrationContext } from '../runner';
+import { migrar } from './migrate';
+import { DOC_ID, JANELA_ABAIXO, LIMITE_NOTAS } from './transform';
+
+/**
+ * The reads and the one kind of write, driven against a fake Firestore.
+ * `transform.test.ts` covers the decisions; this covers what it cannot see: that
+ * a dry run writes nothing, that the write is a `create()` (never a `set`, which
+ * would overwrite a counter already in use), and that the cross-check runs
+ * BEFORE the write and can stop it. Every value is invented.
+ */
+
+type Dados = Record<string, unknown>;
+interface Corpus {
+  /** filialId → nfeconfig docs by id. */
+  configs: Record<string, Record<string, Dados>>;
+  notas?: Array<{ filialId: string; numeracao: number; serie: number }>;
+  createError?: unknown;
+}
+
+const LEGADO = { serie: 7, numeracao_atual: 4321, idLote: 88, ambiente: '1' };
+
+function fakeDb(corpus: Corpus) {
+  const creates: Array<{ path: string; data: Dados }> = [];
+  const consultas: Array<{
+    filialId: unknown;
+    acimaDe: unknown;
+    limite: number;
+    campos: string[];
+  }> = [];
+  const snapshot = (id: string, data: Dados) => ({
+    id,
+    data: () => data,
+    get: (c: string) => data[c],
+  });
+
+  const db = {
+    collection: (path: string) => {
+      if (path === 'filiais') {
+        const docs = Object.keys(corpus.configs).map((id) =>
+          snapshot(id, { razaoSocial: `Empresa ${id}`, cnpj: '00000000000000' }),
+        );
+        return { select: () => ({ get: async () => ({ docs }) }) };
+      }
+      const filialId = /^filiais\/([^/]+)\/nfeconfig$/.exec(path)?.[1];
+      if (filialId === undefined) throw new Error(`unexpected collection ${path}`);
+      return {
+        get: async () => ({
+          docs: Object.entries(corpus.configs[filialId]!).map(([id, d]) => snapshot(id, d)),
+        }),
+      };
+    },
+    collectionGroup: (name: string) => {
+      expect(name).toBe('nfev4');
+      const filtros: Record<string, unknown> = {};
+      let campos: string[] = [];
+      let limite = Infinity;
+      const q = {
+        where: (campo: string, op: string, valor: unknown) => {
+          filtros[`${campo} ${op}`] = valor;
+          return q;
+        },
+        orderBy: (campo: string, dir: string) => {
+          expect([campo, dir]).toEqual(['numeracao', 'asc']);
+          return q;
+        },
+        select: (...c: string[]) => {
+          campos = c;
+          return q;
+        },
+        limit: (n: number) => {
+          limite = n;
+          return q;
+        },
+        get: async () => {
+          const filialId = filtros['filialId =='];
+          const acimaDe = filtros['numeracao >'] as number;
+          consultas.push({ filialId, acimaDe, limite, campos });
+          const docs = (corpus.notas ?? [])
+            .filter((n) => n.filialId === filialId && n.numeracao > acimaDe)
+            .sort((a, b) => a.numeracao - b.numeracao)
+            .slice(0, limite)
+            .map((n) => snapshot('nota', { ...n }));
+          return { docs };
+        },
+      };
+      return q;
+    },
+    doc: (path: string) => ({
+      create: async (data: Dados) => {
+        if (corpus.createError !== undefined) throw corpus.createError;
+        creates.push({ path, data });
+        const [, filialId, , id] = path.split('/');
+        corpus.configs[filialId!]![id!] = data;
+      },
+    }),
+  };
+  return { db: db as never, creates, consultas };
+}
+
+function ctxFor(db: never, apply: boolean) {
+  const lines: Array<Record<string, unknown>> = [];
+  const stream = {
+    write: (s: string) => {
+      lines.push(JSON.parse(s) as Record<string, unknown>);
+      return true;
+    },
+  };
+  const ctx: MigrationContext = {
+    db,
+    apply,
+    reportOnly: false,
+    sink: new ChangeSink(stream as never),
+    writer: new BatchWriter(db, apply),
+    args: {} as never,
+  };
+  return { ctx, lines };
+}
+
+const code = (n: number) => Object.assign(new Error(`grpc ${n}`), { code: n });
+
+describe('nfe-config-default migration', () => {
+  const impresso: string[] = [];
+  beforeEach(() => {
+    impresso.length = 0;
+    vi.spyOn(console, 'log').mockImplementation((m: string) => void impresso.push(m));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const umaNota = [{ filialId: 'f1', numeracao: 4321, serie: 7 }];
+
+  it('writes the doc id the NF-e services read', () => {
+    expect(DOC_ID).toBe(DEFAULT_NFE_CONFIG_DOC_ID);
+  });
+
+  it('dry-run: reports the copy and writes NOTHING', async () => {
+    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota });
+    const { ctx, lines } = ctxFor(f.db, false);
+    const r = await migrar(ctx);
+
+    expect(f.creates).toEqual([]);
+    expect(r.docsChanged).toBe(1);
+    expect(lines.map((l) => [l.kind, l.path, l.field, l.to])).toEqual(
+      Object.entries(LEGADO).map(([campo, valor]) => [
+        'change',
+        'filiais/f1/nfeconfig/default',
+        campo,
+        valor,
+      ]),
+    );
+    const texto = impresso.join('\n');
+    expect(texto).toContain('serie=7 numeracao_atual=4321');
+    expect(texto).toContain('next invoice: série 7, number 4322');
+  });
+
+  it('apply: creates `default`, keeps the legacy doc, and the services can parse it', async () => {
+    const corpus: Corpus = {
+      configs: { f1: { auto1: { ...LEGADO, docId: 'auto1' } } },
+      notas: umaNota,
+    };
+    const f = fakeDb(corpus);
+    const { ctx } = ctxFor(f.db, true);
+    await migrar(ctx);
+
+    expect(f.creates).toEqual([{ path: 'filiais/f1/nfeconfig/default', data: LEGADO }]);
+    expect(Object.keys(corpus.configs.f1!).sort()).toEqual(['auto1', 'default']);
+    expect(nfeConfigSchema.parse(f.creates[0]!.data)).toMatchObject(LEGADO);
+    expect(ctx.writer.committed).toBe(1);
+  });
+
+  it('a second pass after the apply plans zero changes', async () => {
+    const corpus: Corpus = { configs: { f1: { auto1: LEGADO } }, notas: umaNota };
+    const f = fakeDb(corpus);
+    await migrar(ctxFor(f.db, true).ctx);
+    const segunda = ctxFor(f.db, true);
+    const r = await migrar(segunda.ctx);
+
+    expect(r.docsChanged).toBe(0);
+    expect(f.creates).toHaveLength(1);
+    expect(segunda.lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'ja-igual']]);
+  });
+
+  it('an invoice above the counter stops THAT filial and no other', async () => {
+    const f = fakeDb({
+      configs: { f1: { auto1: LEGADO }, f2: { auto2: { ...LEGADO, numeracao_atual: 10 } } },
+      notas: [...umaNota, { filialId: 'f2', numeracao: 11, serie: 7 }],
+    });
+    const { ctx, lines } = ctxFor(f.db, true);
+    const r = await migrar(ctx);
+
+    expect(r.docsChanged).toBe(1);
+    expect(f.creates.map((c) => c.path)).toEqual(['filiais/f1/nfeconfig/default']);
+    expect(lines.filter((l) => l.kind === 'skip')).toMatchObject([
+      { path: 'filiais/f2/nfeconfig/default', reason: 'contador-atrasado' },
+    ]);
+    expect(impresso.join('\n')).toContain('COUNTER BEHIND: invoice 11');
+  });
+
+  it('copies when the invoices cannot confirm, and says NOT VERIFIED for a person', async () => {
+    const f = fakeDb({ configs: { f1: { auto1: LEGADO } } });
+    await migrar(ctxFor(f.db, true).ctx);
+
+    expect(f.creates).toHaveLength(1);
+    const texto = impresso.join('\n');
+    expect(texto).toContain('NOT VERIFIED');
+    expect(texto).toMatch(/for a person to look at:\n\s+f1 \(copiar, nao-verificado\)/);
+  });
+
+  it('bounds the cross-check: one filial, just below the counter, limited, projected', async () => {
+    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota });
+    await migrar(ctxFor(f.db, false).ctx);
+    expect(f.consultas).toEqual([
+      {
+        filialId: 'f1',
+        acimaDe: 4321 - JANELA_ABAIXO,
+        limite: LIMITE_NOTAS,
+        campos: ['numeracao', 'serie'],
+      },
+    ]);
+  });
+
+  it('touches nothing for a filial that needs a person, and lists it', async () => {
+    const f = fakeDb({
+      configs: {
+        dois: { a: LEGADO, b: LEGADO },
+        homo: { a: { ...LEGADO, ambiente: '2' } },
+        vazia: {},
+        quebrada: { a: { serie: 7 } },
+      },
+    });
+    const { ctx, lines } = ctxFor(f.db, true);
+    const r = await migrar(ctx);
+
+    expect(f.creates).toEqual([]);
+    expect(r.docsChanged).toBe(0);
+    expect(lines.map((l) => l.reason)).toEqual([
+      'varios-legados',
+      'ambiente-nao-producao',
+      'sem-config',
+      'legado-invalido',
+    ]);
+    for (const id of ['dois', 'homo', 'vazia', 'quebrada']) {
+      expect(impresso.join('\n')).toMatch(new RegExp(`^\\s+${id} \\(`, 'm'));
+    }
+  });
+
+  it('a `default` created in between wins, and is never logged as a change', async () => {
+    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(6) });
+    const { ctx, lines } = ctxFor(f.db, true);
+    const r = await migrar(ctx);
+    expect(r.docsChanged).toBe(0);
+    expect(ctx.writer.committed).toBe(0);
+    expect(lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'criado-por-outro']]);
+  });
+
+  it('any other fault aborts the run instead of becoming a verdict', async () => {
+    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(14) });
+    await expect(migrar(ctxFor(f.db, true).ctx)).rejects.toThrow('grpc 14');
+  });
+});
