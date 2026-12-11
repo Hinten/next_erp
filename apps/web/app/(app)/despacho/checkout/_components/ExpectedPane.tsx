@@ -12,7 +12,7 @@ import {
   type ExpectedComponent,
   type ExpectedItem,
 } from '@delfrance/schemas';
-import { ProdutoFoto } from './ProdutoFoto';
+import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
 import { useVirtualRows } from '@/components/virtual-rows/useVirtualRows';
 
 const ROW_HEIGHT = 76;
@@ -68,7 +68,7 @@ const ItemRow = memo(function ItemRow({
     const produto = produtos.get(component.produtoId) ?? null;
     return (
       <Group gap="sm" wrap="nowrap" h={ROW_HEIGHT} pl={40} pr="xs">
-        <ProdutoFoto db={db} produto={produto} size={40} />
+        <ProdutoFotoCell db={db} produto={produto} size={52} alt={produto?.nome ?? ''} />
         <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
           <Text size="sm" truncate="end">
             {nomeDoItem({ produtoUid: component.produtoId }, produto)}
@@ -95,7 +95,7 @@ const ItemRow = memo(function ItemRow({
           <IconAlertCircle size={40} color="var(--mantine-color-red-6)" />
         </Tooltip>
       ) : (
-        <ProdutoFoto db={db} produto={produto} size={48} />
+        <ProdutoFotoCell db={db} produto={produto} size={62} alt={produto?.nome ?? ''} />
       )}
       <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
         <Group gap={6} wrap="nowrap">

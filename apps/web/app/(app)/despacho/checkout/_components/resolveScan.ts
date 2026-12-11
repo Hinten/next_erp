@@ -58,6 +58,7 @@ function toEngineProduto(id: string, p: Produto): EngineProduto {
     ehKit: p.ehKit,
     componentesKit: p.componentesKit,
     fotos: p.fotos,
+    variacoesUid: p.variacoesUid,
     // Only a MEMBER may contribute a parent-form sku to the scan index.
     paiId: p.paiId ?? null,
   };
