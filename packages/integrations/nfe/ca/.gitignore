@@ -1,4 +1,10 @@
 # Captured SEFAZ TLS chains. Run `pnpm --filter @delfrance/integrations-nfe
-# fetch:sefaz-ca` to populate. Not checked in — each environment / contributor
-# captures its own (TOFU model; see scripts/fetch-sefaz-chain.mjs).
+# fetch:sefaz-ca` to populate.
+#
+# HOMOLOGACAO is not checked in: each environment / contributor captures its own
+# (TOFU model; see scripts/fetch-sefaz-chain.mjs).
 sefaz-*.pem
+# PRODUCAO is checked in: App Hosting builds from a clean clone and nothing there
+# runs the fetch, so an ignored chain is a 503 on every route. Verify a bundle by
+# hand before committing it: the steps and the verified values are in README.md.
+!sefaz-*-producao.pem

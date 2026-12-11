@@ -50,11 +50,14 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    `ca/sefaz-{svc-an,svc-rs,an}-<ambiente>.pem` only on **first use** — so a
    deploy or a CI job missing one boots green, passes every unit test, and
    throws `NFeRuntimeConfigError` (ENOENT) the first time contingency is
-   actually activated. Nothing is checked in (`ca/.gitignore` ignores every
-   `sefaz-*.pem`), so each slot must be fetched explicitly:
-   `fetch:sefaz-ca --uf=AN --ambiente=homologacao`. That gap cost the
-   monthly EPEC live lane every run it ever had (#1393); the guard is
-   `packages/config-eslint/rules/sefaz-chain-fetch-coverage.test.js`.
+   actually activated. **Produção chains are committed, homologação ones are
+   not** (`ca/.gitignore`): App Hosting builds from a clean clone and runs no
+   fetch, so an uncommitted produção chain is a 503 on every route
+   (`packages/integrations/nfe/ca/README.md`: fingerprints, how to verify,
+   what a SEFAZ renewal needs). Each homologação slot must be fetched
+   explicitly: `fetch:sefaz-ca --uf=AN --ambiente=homologacao`. That gap cost
+   the monthly EPEC live lane every run it ever had (#1393); the guard for
+   both is `packages/config-eslint/rules/sefaz-chain-fetch-coverage.test.js`.
    **Every SEFAZ call signs with the FILIAL's own A1**: orchestrator entry
    points take the base and call
    `lib/nfe/filial-cert.ts:resolveFilialRuntime(fs, baseRt, filialId)`, which

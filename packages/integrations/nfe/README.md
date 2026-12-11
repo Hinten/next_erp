@@ -56,10 +56,10 @@ in a route handler) reach for `loadCertificateFromPath(path, pwd)` or
       The script connects to SEFAZ-SP homologação (TOFU — trust on first
       use), captures the chain it serves, and writes a PEM bundle to
       `packages/integrations/nfe/ca/sefaz-sp-homologacao.pem`. The
-      homologação smoke test auto-loads that file. The `ca/` folder is
-      gitignored — each contributor / CI environment captures its own,
-      since hand-verification against ICP-Brasil's published roots is
-      the right step before trusting in **produção**.
+      homologação smoke test auto-loads that file. Homologação chains are
+      gitignored: each contributor / CI environment captures its own. The
+      **produção** chains are committed, verified by hand against the
+      published roots ([`ca/README.md`](ca/README.md)).
 
       ⚠️ **One file per transport — the bare call fetches only the home
       SEFAZ.** `--uf=` defaults to `SP`, and each contingency transport
