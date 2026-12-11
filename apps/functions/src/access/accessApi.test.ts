@@ -501,7 +501,7 @@ describe('criarUsuarioAcesso', () => {
     expect(command.usuario).toMatchObject({ nome: 'User', email: 'u@example.com', ativo: true });
     expect(command.usuario).not.toHaveProperty('senha');
     expect(command.usuario).not.toHaveProperty('operationId');
-    expect(m.provision.mock.calls[0]?.[2]).toBe('secret123');
+    expect(m.provision.mock.calls[0]?.[3]).toBe('secret123');
   });
 
   it('carries every profile field of the body into the command', async () => {
@@ -549,13 +549,26 @@ describe('criarUsuarioAcesso', () => {
 
   it('reports an Auth refusal during provisioning with the operation to follow', async () => {
     m.provision.mockRejectedValue(
-      new FirebaseAuthError({ code: AuthErrorCode.EMAIL_ALREADY_EXISTS, message: 'taken' }),
+      new FirebaseAuthError({ code: AuthErrorCode.INTERNAL_ERROR, message: 'unavailable' }),
     );
     const err = await rejeicao(criarUsuarioAcessoHandler(req(corpo)));
     expect(err.code).toBe('unavailable');
     expect(err.message).toBe('A criação da conta não foi concluída. Acompanhe a operação.');
     expect(err.details).toEqual({
       status: 502,
+      code: 'auth/internal-error',
+      operationId: 'op',
+    });
+  });
+
+  it('returns a duplicate email as a conflict with the rejected operation ID', async () => {
+    const message = 'Este e-mail já está em uso. Informe outro e-mail.';
+    m.provision.mockRejectedValue(new AccessError(409, 'auth/email-already-exists', message, 'op'));
+    const err = await rejeicao(criarUsuarioAcessoHandler(req(corpo)));
+    expect(err.code).toBe('aborted');
+    expect(err.message).toBe(message);
+    expect(err.details).toEqual({
+      status: 409,
       code: 'auth/email-already-exists',
       operationId: 'op',
     });
