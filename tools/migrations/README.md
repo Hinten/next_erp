@@ -187,6 +187,7 @@ with one write per document, formerly 16 per page unless the row says otherwise:
 | `pedido-itens-chaves` (#2303)                             | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
 | `drop-embeddings`                                         | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
 | `cliente-ultima-modificacao`                              | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
+| `cliente-busca` (the pool drains at each page)            | not measured                 | ≈ 12 min                    |
 | `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
 | `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
 | `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |

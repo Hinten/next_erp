@@ -1,5 +1,5 @@
 import { FieldPath, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
-import { isMainModule, runMigration, type MigrationContext } from '../runner';
+import { escritasDe, isMainModule, runMigration, type MigrationContext } from '../runner';
 import { CLIENTE_BUSCA_FIELDS, planClienteBusca } from './transform';
 
 const PAGE_SIZE = 300;
@@ -23,7 +23,10 @@ export async function run(ctx: MigrationContext) {
       ctx.sink.skip(doc.ref.path, 'buscaCliente', null, 'termos atualizados');
       return [];
     });
-    const { resultados, primeiraFalha } = await ctx.writer.updateGuardedMany(writes);
+    const { resultados, primeiraFalha } = await ctx.writer.updateGuardedMany(
+      writes,
+      escritasDe(ctx),
+    );
     resultados.forEach((result, index) => {
       if (result?.status !== 'fulfilled') return;
       const path = writes[index]!.ref.path;
@@ -43,7 +46,9 @@ export async function run(ctx: MigrationContext) {
 }
 
 if (isMainModule(import.meta.url)) {
-  runMigration('cliente-busca', run).catch((err: unknown) => {
+  runMigration('cliente-busca', run, process.argv.slice(2), {
+    escritas: true,
+  }).catch((err: unknown) => {
     console.error(err);
     process.exitCode = 1;
   });

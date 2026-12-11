@@ -174,6 +174,16 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
   const ml = (script: string, args: Argumento[] = []): Comando =>
     pnpmScript(PACOTE_ML, script, P, args);
 
+  /**
+   * For a step that rewrites documents the WhatsApp manifest fingerprints
+   * (`clientes`, `integracao`, `chat`). A WhatsApp apply that stopped halfway
+   * resumes only while those still match its inventory, so this step must wait
+   * until WhatsApp FINISHED, not merely come after it. Once WhatsApp is fixed
+   * in the morning, the next run picks the held step up by itself. With
+   * `whatsapp` in `config.pular` there is no manifest to protect.
+   */
+  const aposWhatsapp = config.pular.includes('whatsapp') ? [] : ['whatsapp'];
+
   /** Ids whose convergence dry-run `pularConferencia` may drop. */
   const comConferencia = new Set<string>();
   /** apply → convergence dry-run (the dry-run is dropped by `pularConferencia`). */
@@ -751,6 +761,19 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
       ],
     },
 
+    migracao({
+      id: 'cliente-busca',
+      titulo: 'Campos de busca dos clientes (nome e telefone)',
+      referencia: '#2373',
+      aplicarMin: 15,
+      conferirMin: 5,
+      script: 'migrate:cliente-busca',
+      // The fields derive from the client's final `nome` and `telefone`.
+      // telefone-e164 rewrites the phone, and WhatsApp decisions may replace
+      // the main phone or create clients, so it runs after both.
+      dependeDe: ['telefone-e164', ...aposWhatsapp],
+    }),
+
     /* --------------------------- Storage + URLs --------------------------- */
     {
       id: 'sts-aguardar',
@@ -796,6 +819,7 @@ export function montarPlano(opcoes: OpcoesPlano): Passo[] {
       referencia: '#2307 · #2309',
       aplicarMin: 10,
       script: 'migrate:outer-ref-formato',
+      dependeDe: aposWhatsapp,
       depois: [leitura('auditar', 'audit:outer-ref (deve dar zero)', mig('audit:outer-ref'), 3)],
     }),
 

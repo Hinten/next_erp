@@ -142,6 +142,7 @@ describe('the plan', () => {
       expect(indice(noite, a), `${a} antes de ${b}`).toBeLessThan(indice(noite, b));
     antes('auditoria-estoque-reservada', 'historico-estoque-v2');
     antes('telefone-e164', 'whatsapp');
+    antes('whatsapp', 'cliente-busca');
     antes('acesso-legado', 'claims-remint');
     antes('auth', 'acesso-legado');
     antes('auth', 'claims-remint');
@@ -159,6 +160,19 @@ describe('the plan', () => {
     for (const id of ['acesso-legado', 'claims-remint']) {
       expect(noite[indice(noite, id)]!.dependeDe, id).toContain('auth');
     }
+  });
+
+  it('a step that rewrites what the WhatsApp manifest fingerprints waits for WhatsApp to FINISH', () => {
+    // Coming later in the list is not enough: the night goes on past a WhatsApp
+    // apply that failed halfway, and its retry refuses documents that changed.
+    for (const id of ['cliente-busca', 'outer-ref-formato']) {
+      expect(noite[indice(noite, id)]!.dependeDe, id).toContain('whatsapp');
+    }
+    expect(noite[indice(noite, 'cliente-busca')]!.dependeDe).toContain('telefone-e164');
+    // A WhatsApp pass skipped on purpose leaves no manifest, and holds nothing.
+    const sem = plano(configBase({ pular: ['whatsapp'] }));
+    expect(sem[indice(sem, 'cliente-busca')]!.dependeDe).toEqual(['telefone-e164']);
+    expect(sem[indice(sem, 'outer-ref-formato')]!.dependeDe).toEqual([]);
   });
 
   it('historico-estoque-v2 converges on its --report-only, not on a dry-run', () => {
@@ -186,6 +200,7 @@ describe('the plan', () => {
       'ml-precos-ghost-keys',
       'pedido-pagamento-micros',
       'whatsapp',
+      'cliente-busca',
       'arquivo-url-bucket',
       'grupo-variacoes-uid',
       'variacoes-uid-repetidas',
