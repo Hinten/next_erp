@@ -93,6 +93,12 @@ command again:
 once the apply has run, the inventory (and its manifest) is kept and the redo
 starts at the apply.
 
+That redo is refused if a document in the manifest changed after the inventory.
+So `cliente-busca` and `outer-ref-formato`, which rewrite `clientes`,
+`integracao` and `chat`, **wait until WhatsApp has finished**: if it is held or
+fails, they are held too. Fix WhatsApp, run the redo, and the same run
+picks them up. With `whatsapp` in `pular` they do not wait.
+
 **Starting over from zero** means deleting the state directory. Before the
 import started that is harmless. After it, the next run exports and imports
 again under a new timestamp, over a database that already holds migrated
@@ -134,8 +140,8 @@ retried twice before a sub-run counts as failed.
 
 | Plan                                                      | Estimate    |
 | --------------------------------------------------------- | ----------- |
-| Night, every convergence check on                         | **~10h53m** |
-| Night, with the 8 long checks below in `pularConferencia` | **~8h42m**  |
+| Night, every convergence check on                         | **~11h13m** |
+| Night, with the 8 long checks below in `pularConferencia` | **~9h02m**  |
 | Morning                                                   | ~17 min     |
 | After go-live                                             | ~16 min     |
 
@@ -268,6 +274,5 @@ These are decisions and blockers that sit outside the code:
 - **#1115** region.
 - **#910** drain valve.
 - **#1234** cargos: the morning claims re-mint assumes the grant is done.
-- **#2373**: `migrate:cliente-busca` does not exist on `main` yet. Add its step to `plano.ts` when it lands.
 - `acesso-legado` and `claims-remint` have **never run on a rehearsal**. The dress rehearsal is their first run.
 - Mercado Livre disables a topic after roughly an hour of non-200 answers, so point its webhook only at a backend that is already up.
