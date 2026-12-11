@@ -7,7 +7,7 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Forty-six dated subfolders live under `src/` today — thirty-four that write
+Forty-eight dated subfolders live under `src/` today — thirty-six that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), ten read-only audits (`audit.ts` alone, or `auditar.ts`), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
@@ -32,7 +32,11 @@ adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 (`executar.ts`), so the STOP verdict exists once. `src/cutover/` is not a
 migration at all: it is the `cutover` command that runs the data move and every
 pass of the window overnight, in order, behind guards, and resumably after a
-crash — [`cutover.README.md`](cutover.README.md).
+crash — [`cutover.README.md`](cutover.README.md). One migration of the window is
+deliberately not in it: `2026-12-nfe-config-default` copies each filial's legacy
+NF-e numbering to the document the services read, and a person runs it after the
+night and compares the numbers before the first invoice
+([`nfe-config-default.README.md`](nfe-config-default.README.md)).
 
 Two one-time Mercado Livre tools follow this contract from OUTSIDE this
 package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and

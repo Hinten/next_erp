@@ -219,6 +219,7 @@ If the PC restarts in the night, run the same command again when you see it.
 1. Read `RELATORIO.md`. For each held step, fix its cause and run `--refazer <passo> --fase noite`. The report prints the exact command.
 2. Deploy the functions (the 9 codebases, #1208), **with the four order catch-up switches on** (see [Catch up on the night](#catch-up-on-the-night)).
 3. `cutover --fase manha`. It refuses to run while no function is deployed.
+   **By hand, before the first invoice:** `migrate:nfe-config-default`, which copies each filial's legacy NF-e numbering to the document the services read. It is not a step of this script, because a person has to compare its numbers with the last legacy invoice ([`nfe-config-default.README.md`](nfe-config-default.README.md)).
 4. Roll out the web app and the App Hosting backends.
 5. CORS and the `storage.rules` publish; turn PITR and backups on.
 6. Test.
