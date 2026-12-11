@@ -3,10 +3,13 @@
 import { useMemo } from 'react';
 import Link from 'next/link';
 import { Alert, Anchor, Card, Group, Skeleton, Stack, Text } from '@mantine/core';
+import { hasPerm } from '@delfrance/auth';
 import { PageHeader } from '@delfrance/ui';
 import { formatReais } from '@delfrance/core/money';
 import { ESTADO_BUCKET_LABELS } from '@delfrance/schemas';
 import { useRecentPedidos } from './_components/useRecentPedidos';
+import { useTenant } from '@/lib/auth';
+import { accessibleReports, SALES_OVERVIEW_PERMISSION } from '@/lib/reports/access';
 import { overview, porBucket } from '@/lib/reports/aggregations';
 
 function brl(value: number): string {
@@ -14,6 +17,35 @@ function brl(value: number): string {
 }
 
 export default function RelatoriosIndexPage() {
+  const { claims, loading } = useTenant();
+  const permissions = claims?.permissions ?? undefined;
+  if (loading) return null;
+  const reports = accessibleReports(permissions);
+  const canReadSales = hasPerm(permissions, SALES_OVERVIEW_PERMISSION);
+
+  return (
+    <Stack>
+      <PageHeader
+        title="Relatórios"
+        description={
+          canReadSales
+            ? 'Visão consolidada dos últimos 500 pedidos (atualiza em tempo real)'
+            : undefined
+        }
+      />
+      {canReadSales && <SalesOverview />}
+      <Group>
+        {reports.map(({ href, label }) => (
+          <Anchor key={href} component={Link} href={href}>
+            → {label}
+          </Anchor>
+        ))}
+      </Group>
+    </Stack>
+  );
+}
+
+function SalesOverview() {
   const { data, loading, error } = useRecentPedidos();
 
   const stats = useMemo(() => {
@@ -25,12 +57,7 @@ export default function RelatoriosIndexPage() {
   }, [data]);
 
   return (
-    <Stack>
-      <PageHeader
-        title="Relatórios"
-        description="Visão consolidada dos últimos 500 pedidos (atualiza em tempo real)"
-      />
-
+    <>
       {error && <Alert color="red">{error.message}</Alert>}
 
       {loading || !stats ? (
@@ -61,19 +88,7 @@ export default function RelatoriosIndexPage() {
           </Group>
         </>
       )}
-
-      <Group>
-        <Anchor component={Link} href="/relatorios/produtos">
-          → Vendas por produto
-        </Anchor>
-        <Anchor component={Link} href="/relatorios/vendas">
-          → Vendas por estado
-        </Anchor>
-        <Anchor component={Link} href="/relatorios/vendas-estampas">
-          → Vendas por estampa
-        </Anchor>
-      </Group>
-    </Stack>
+    </>
   );
 }
 
