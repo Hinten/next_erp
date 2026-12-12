@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { FirebaseAuthError } from 'firebase-admin/auth';
 import { migrationAuth } from '../admin';
 import type { CutoverConfig, ParametrosHash } from './config';
@@ -509,24 +508,19 @@ export function subsAuth(
       id: 'exportar',
       rotulo: 'firebase auth:export (legado)',
       limiteMin: 30,
-      comando: () => {
-        // `auth:export` never creates its folder: on a fresh state directory it
-        // failed with ENOENT behind "An unexpected error has occurred".
-        mkdirSync(dirname(arquivoUsuarios), { recursive: true });
-        return {
-          programa: 'firebase',
-          cwd: 'repo',
-          args: [
-            'auth:export',
-            arquivoUsuarios,
-            '--format=json',
-            '--project',
-            legado.projeto,
-            '--account',
-            legado.conta,
-          ],
-        };
-      },
+      comando: () => ({
+        programa: 'firebase',
+        cwd: 'repo',
+        args: [
+          'auth:export',
+          arquivoUsuarios,
+          '--format=json',
+          '--project',
+          legado.projeto,
+          '--account',
+          legado.conta,
+        ],
+      }),
       avaliar: (saida) => {
         if (saida.codigo !== 0 || !existsSync(arquivoUsuarios)) {
           return { estado: 'falhou', motivo: 'auth:export falhou', detalhes: cauda(saida.texto) };

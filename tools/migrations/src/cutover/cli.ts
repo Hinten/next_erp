@@ -198,6 +198,26 @@ export function ambienteFilhos(
   return env;
 }
 
+/** Every path the orchestrator keeps under one project's state folder. */
+export function caminhosDoEstado(dirEstado: string) {
+  return {
+    caminhoEstado: join(dirEstado, 'estado.json'),
+    caminhoRelatorio: join(dirEstado, 'RELATORIO.md'),
+    dirLogs: join(dirEstado, 'logs'),
+    arquivoUsuarios: join(dirEstado, 'auth', 'users.json'),
+  };
+}
+
+/**
+ * Create the folders a run writes into. `firebase auth:export` never creates
+ * its own: on the first real night it failed with ENOENT, which the CLI reports
+ * only as "An unexpected error has occurred".
+ */
+export function criarPastasDoEstado(caminhos: ReturnType<typeof caminhosDoEstado>): void {
+  mkdirSync(caminhos.dirLogs, { recursive: true });
+  mkdirSync(dirname(caminhos.arquivoUsuarios), { recursive: true });
+}
+
 function carimbo(agora: Date): string {
   return agora.toISOString().slice(0, 16).replace(/[-:T]/g, '');
 }
@@ -206,13 +226,12 @@ async function main(argv: readonly string[]): Promise<void> {
   const args = lerArgs(argv);
   const config = carregarConfig(args.config);
   const dirEstado = join(RAIZ_MIGRATIONS, 'out', 'cutover', config.novo.projeto);
-  const caminhoEstado = join(dirEstado, 'estado.json');
-  const caminhoRelatorio = join(dirEstado, 'RELATORIO.md');
-  const dirLogs = join(dirEstado, 'logs');
+  const caminhos = caminhosDoEstado(dirEstado);
+  const { caminhoEstado, caminhoRelatorio, dirLogs, arquivoUsuarios } = caminhos;
   const comandoBase = `pnpm --filter @delfrance/migrations cutover --config ${resolve(args.config)}`;
   const plano = montarPlano({
     config,
-    arquivoUsuarios: join(dirEstado, 'auth', 'users.json'),
+    arquivoUsuarios,
     parametrosHash: () => carregarParametrosHash(config.auth.parametrosHash),
   });
 
@@ -230,7 +249,7 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  mkdirSync(dirLogs, { recursive: true });
+  criarPastasDoEstado(caminhos);
   const arquivoLog = join(dirLogs, 'orquestrador.log');
   const log = (linha: string): void => {
     const carimbada = `[${new Date().toLocaleTimeString('pt-BR')}] ${linha}`;

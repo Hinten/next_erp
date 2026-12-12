@@ -1,6 +1,3 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { validarConfig } from './config';
 import { comandoLegivel, valorDoArgumento } from './executar';
@@ -8,7 +5,6 @@ import {
   argumentosHash,
   lerOperacaoFirestore,
   lerOperacaoSts,
-  subsAuth,
   subsImportacao,
   uriExportacao,
   uriImportacao,
@@ -198,22 +194,5 @@ describe('starting the import', () => {
     const v = await subsImportacao(config).iniciar.executar(ctx);
     expect(v.variaveis).toEqual({ [VAR.importOperacao]: 'ops/OP3' });
     expect(rodados).toHaveLength(2);
-  });
-});
-
-describe('subsAuth', () => {
-  it('the export creates the folder `auth:export` writes into (it never does itself)', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'cutover-auth-'));
-    const arquivo = join(dir, 'estado', 'auth', 'users.json');
-    const [exportar] = subsAuth(config, arquivo, () => {
-      throw new Error('the export never reads the hash parameters');
-    });
-    expect(existsSync(dirname(arquivo))).toBe(false);
-
-    const cmd = exportar.comando({ variaveis: {} });
-
-    expect(existsSync(dirname(arquivo))).toBe(true);
-    expect(cmd.args.slice(0, 2)).toEqual(['auth:export', arquivo]);
-    rmSync(dir, { recursive: true, force: true });
   });
 });
