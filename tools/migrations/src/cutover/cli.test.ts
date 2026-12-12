@@ -1,9 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { MigrationArgError } from '../runner';
-import { ambienteFilhos, lerArgs, selecionarPassos } from './cli';
+import {
+  ambienteFilhos,
+  caminhosDoEstado,
+  criarPastasDoEstado,
+  lerArgs,
+  selecionarPassos,
+} from './cli';
 import { carregarConfig, ConfigInvalidaError, validarConfig, type CutoverConfig } from './config';
 import type { Passo } from './tipos';
 
@@ -136,5 +142,18 @@ describe('config', () => {
     expect(config.entradas.filialMapa).toBe(join(tmp, 'entradas', 'mapa.json'));
     expect(config.entradas.cmunDump).toBeNull();
     expect(config.pularConferencia).toEqual([]);
+  });
+});
+
+describe('criarPastasDoEstado', () => {
+  it('creates the folder `firebase auth:export` writes into (it never does itself)', () => {
+    const caminhos = caminhosDoEstado(join(tmp, 'estado-novo'));
+    expect(existsSync(dirname(caminhos.arquivoUsuarios))).toBe(false);
+
+    criarPastasDoEstado(caminhos);
+
+    expect(existsSync(dirname(caminhos.arquivoUsuarios))).toBe(true);
+    expect(existsSync(caminhos.dirLogs)).toBe(true);
+    expect(caminhos.arquivoUsuarios).toBe(join(tmp, 'estado-novo', 'auth', 'users.json'));
   });
 });
