@@ -255,9 +255,12 @@ So a key walk needs exactly one index, and it must be declared:
    when a key-only index has no listed reader.
 3. After the index deploy, prove the planner uses it:
    `node --env-file=../../.env.local scripts/check-key-walks.mjs --project <id>`
-   (exit 1 = a page that scans, or a usage error such as an unknown flag or an
-   `--only` naming no collection in `key-walks.json`; 2 = an empty collection it
-   couldn't plan; 0 = every probed walk seeks). A row with `parent` is not probed: the checker
+   (exit 1 = a page that scans, a page whose rows came back with no plan at any
+   limit tried (`PLAN LOST` — unproven, not proven bad; the SDK drops explain
+   stats sent in a row-less message, see the script's header), or a usage error
+   such as an unknown flag or an `--only` naming no collection in
+   `key-walks.json`; 2 = a collection whose page 1 returned 0 rows; 0 = every
+   probed walk seeks). A row with `parent` is not probed: the checker
    builds a root `collection(<collection>)`, which plans nothing for a per-parent
    subcollection walk. It prints that row as `NOT PROBED`, counts it toward no
    exit code, and its index is confirmed **READY** in the project's index list

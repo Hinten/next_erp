@@ -118,7 +118,7 @@ Exit 0 does **not** mean "clean" for these scripts: a `GATE … BLOQUEIA` or a
   - WhatsApp `pending`/`conflicts`;
   - a ghost key that is not a `listaDePrecos/…` path;
   - CMUN ids outside `cmunDocId`;
-  - an empty collection in the probe that is not in `sondaVaziasPermitidas`;
+  - an empty collection in the probe (page 1 returned 0 rows) that is not in `sondaVaziasPermitidas`. A page with rows and no plan is `PLAN LOST`, a `falhou` the allow-list cannot wave through;
   - `integracao-nome` ≠ 0, which holds only that channel's int_frete pass.
 - **`aviso`**: applied, and listed for review. These are:
   - the skip reasons the scripts already handle safely (phone `invalid`, `ambiguo`, …);
