@@ -363,6 +363,8 @@ describe('the import-stopped tipo (step 3) in the orphan pass', () => {
         TIPO_AVISO.lojaIntegradaPrecoRecusado,
         TIPO_AVISO.lojaIntegradaPrecoNaoBaixado,
         TIPO_AVISO.lojaIntegradaPrecoParado,
+        // The listing job (step 11): one row per root produto (by key PREFIX).
+        TIPO_AVISO.lojaIntegradaAnuncio,
       ].sort(),
     );
     const { chave } = await raise(new FakeDb(), 1_000);

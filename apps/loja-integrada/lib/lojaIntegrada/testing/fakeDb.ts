@@ -46,6 +46,8 @@
  *    path rejects, the one after it reads normally — a re-read that failed transiently once;
  *  - a hook BEFORE a query is answered ({@link FakeDb.antesDaProximaConsulta}, step 9): the
  *    one-shot window a concurrent writer lands in while a reader pages a collection;
+ *  - a hook BEFORE a document read ({@link FakeDb.antesDaProximaLeitura}, step 11): the one-shot
+ *    window a concurrent writer lands in between a write whose reply was lost and its re-read;
  *  - the `{ __increment: n }` sentinel ({@link increment}), APPLIED on write,
  *    because `escreverAviso` writes `deps.increment(1)`;
  *  - the `{ __arrayUnion: [...] }` sentinel ({@link arrayUnion}), APPLIED on
@@ -613,6 +615,7 @@ export class FakeDb {
   private readonly respostasPerdidas = new Map<string, Error>();
   private readonly falhasDeLeituraUnicas = new Map<string, Error[]>();
   private readonly ganchosDeConsulta = new Map<string, (() => Promise<void> | void)[]>();
+  private readonly ganchosDeLeitura = new Map<string, (() => Promise<void> | void)[]>();
   private lotes = 0;
   private idsAutomaticos = 0;
 
@@ -691,6 +694,14 @@ export class FakeDb {
    */
   antesDaProximaConsulta(colecao: string, fn: () => Promise<void> | void): void {
     this.ganchosDeConsulta.set(colecao, [...(this.ganchosDeConsulta.get(colecao) ?? []), fn]);
+  }
+
+  /**
+   * Run `fn` right before the NEXT `get()` on `caminho` reads (one-shot; queue several to
+   * intercept several reads). `fn` may write and read through this same fake.
+   */
+  antesDaProximaLeitura(caminho: string, fn: () => Promise<void> | void): void {
+    this.ganchosDeLeitura.set(caminho, [...(this.ganchosDeLeitura.get(caminho) ?? []), fn]);
   }
 
   /** Every query on `colecao` rejects with `err` until cleared with `null`. */
@@ -774,29 +785,36 @@ export class FakeDb {
   }
 
   private docRef(caminho: string, id: string) {
+    const ler = () => {
+      this.leituras.push(caminho);
+      const falha = this.falhasDeLeitura.get(caminho);
+      if (falha) return Promise.reject(falha);
+      const unica = this.falhasDeLeituraUnicas.get(caminho)?.shift();
+      if (this.falhasDeLeituraUnicas.get(caminho)?.length === 0) {
+        this.falhasDeLeituraUnicas.delete(caminho);
+      }
+      if (unica !== undefined) return Promise.reject(unica);
+      const atual = this.store.get(caminho);
+      const dados = atual === undefined ? undefined : structuredClone(atual.data);
+      return Promise.resolve({
+        id,
+        exists: atual !== undefined,
+        createTime: atual?.createTime,
+        updateTime: atual?.updateTime,
+        readTime: this.carimboDeLeitura(),
+        data: () => dados,
+      });
+    };
     return {
       id,
       path: caminho,
       parent: paiDoCaminho(caminho),
       get: () => {
-        this.leituras.push(caminho);
-        const falha = this.falhasDeLeitura.get(caminho);
-        if (falha) return Promise.reject(falha);
-        const unica = this.falhasDeLeituraUnicas.get(caminho)?.shift();
-        if (this.falhasDeLeituraUnicas.get(caminho)?.length === 0) {
-          this.falhasDeLeituraUnicas.delete(caminho);
-        }
-        if (unica !== undefined) return Promise.reject(unica);
-        const atual = this.store.get(caminho);
-        const dados = atual === undefined ? undefined : structuredClone(atual.data);
-        return Promise.resolve({
-          id,
-          exists: atual !== undefined,
-          createTime: atual?.createTime,
-          updateTime: atual?.updateTime,
-          readTime: this.carimboDeLeitura(),
-          data: () => dados,
-        });
+        const fila = this.ganchosDeLeitura.get(caminho);
+        const gancho = fila?.shift();
+        if (fila !== undefined && fila.length === 0) this.ganchosDeLeitura.delete(caminho);
+        if (gancho === undefined) return ler();
+        return Promise.resolve(gancho()).then(ler);
       },
       create: async (data: DocData) => {
         recusarIndefinido(data, caminho);

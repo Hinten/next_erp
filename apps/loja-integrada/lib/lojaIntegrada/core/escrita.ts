@@ -2296,3 +2296,11 @@ export function classificarFalhaDeCriacaoLi(motor: MotorEscritaLi, err: unknown)
   if (err instanceof LiAuthError) return 'credencial';
   return STATUS_DE_RECUSA_LI.includes(err.status) ? 'recusada' : 'incerta';
 }
+
+/**
+ * Whether this run holds no write that landed or may have landed: nothing sent yet, or only a
+ * failure that proves nothing landed. Ask it right after a throw, on the same motor.
+ */
+export function nadaEnviadoLi(motor: MotorEscritaLi): boolean {
+  return estadoDe(motor).escrita === null;
+}
