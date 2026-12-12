@@ -128,9 +128,10 @@ describe('the producers still print what the guards read', () => {
       '`[cmun-import] alvo: ${noAlvo} doc(s) em CMUN, ${estrangeiros.length} fora de cmunDocId`',
     );
   });
-  it('key-walk probe: the EMPTY line and its exit codes', () => {
+  it('key-walk probe: the EMPTY and PLAN LOST lines and its exit codes', () => {
     const sonda = fonteRepo('tools/migrations/scripts/check-key-walks.mjs');
     expect(sonda).toContain('`EMPTY ${rotulo}: ');
+    expect(sonda).toContain('`FAIL  ${rotulo} ${nome}: PLAN LOST — ${');
     expect(sonda).toContain('process.exit(2)');
   });
 });
@@ -331,6 +332,22 @@ describe('step verdicts', () => {
       avaliar(saida('EMPTY collection(vazia): x\nEMPTY collectionGroup(outra): x', 2)).estado,
     ).toBe('retido');
     expect(avaliar(saida('FAIL  collection(x)', 1)).estado).toBe('falhou');
+  });
+  it('probe: a lost plan fails with its own motive, never as an index verdict or an EMPTY', () => {
+    const avaliar = avaliarSonda(['prodshopee']);
+    const perdido =
+      'FAIL  collectionGroup(prodshopee) page 1: PLAN LOST — 300 row(s) came back but no plan did';
+    const r = avaliar(saida(`PASS  collection(a) page 1: x\n${perdido}`, 1));
+    expect(r.estado).toBe('falhou');
+    expect(r.motivo).toContain('PLAN LOST');
+    expect(r.motivo).not.toContain('não usa o índice');
+    expect(r.detalhes).toEqual([perdido]);
+    expect(lerVaziasDaSonda(perdido)).toEqual([]);
+    const misturado = avaliar(saida(`${perdido}\nFAIL  collection(b) page 1: rides x`, 1));
+    expect(misturado.motivo).toContain('não usa o índice');
+    expect(
+      avaliar(saida('FAIL  collection(b) page 1: rows 3; PLAN LOST-ish, not the marker', 1)).motivo,
+    ).toContain('não usa o índice');
   });
   it('pagamento-micros census: STOP holds, OK passes, silence fails', () => {
     expect(

@@ -433,9 +433,11 @@ export function avaliarSucesso(motivoOk = 'ok') {
 
 /**
  * `check-key-walks.mjs` after the import: exit 0 → ok; exit 2 (some walked
- * collection is EMPTY, so unverified) → `aviso` when every empty one is on the
- * config's allow-list, else `retido`; exit 1 (a walk does not ride its index —
- * every pass over it would full-scan and bill) → `falhou`.
+ * collection is EMPTY — 0 rows, so unverified) → `aviso` when every empty one is
+ * on the config's allow-list, else `retido`; exit 1 → `falhou`, either because a
+ * walk does not ride its index (every pass over it would full-scan and bill) or
+ * because a page came back with rows and NO plan (`PLAN LOST`: the SDK dropped
+ * the explain stats — unproven, not proven bad; the motive says which).
  */
 export function avaliarSonda(permitidas: readonly string[]) {
   return (saida: Saida): Veredito => {
@@ -458,13 +460,15 @@ export function avaliarSonda(permitidas: readonly string[]) {
         detalhes: cauda(saida.texto),
       };
     }
+    const falhas = saida.texto.split(/\r?\n/).filter((l) => l.startsWith('FAIL'));
+    const perdidos = falhas.filter((l) => l.includes(': PLAN LOST — '));
     return {
       estado: 'falhou',
-      motivo: 'uma caminhada de chave não usa o índice (FAIL) — índices incompletos?',
-      detalhes: saida.texto
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith('FAIL'))
-        .slice(0, 10),
+      motivo:
+        perdidos.length > 0 && perdidos.length === falhas.length
+          ? 'a sonda perdeu o plano de página(s) com linhas (PLAN LOST) — caminhada não provada, não é veredito de índice'
+          : 'uma caminhada de chave não usa o índice (FAIL) — índices incompletos?',
+      detalhes: falhas.slice(0, 10),
     };
   };
 }
