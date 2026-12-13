@@ -107,14 +107,16 @@ env:
   # functions codebase; `node tools/deploy-env/preflight.mjs mercado-livre` prints
   # the value being baked in so the two can be compared. See #1108 / #1121.
   #
-  # ⚠️ Still us-east1, NOT the us-central1 the rest of the repo now targets. This
-  # value configures a LIVE backend: it must name the region the ML queues
-  # actually exist in today. It moves when the functions themselves move, in the
-  # migration window (ADR 0013 / #1115) — changing it earlier points the enqueuer
-  # at a region with no queue, which is now a throw rather than a silent drop, but
-  # is still a broken backend.
+  # ⚠️ us-central1 since the cutover (ADR 0013 / #1115): the production
+  # project's ML functions, queues included, were deployed there. App Hosting
+  # gives this row precedence over a console value, so it names ONE region for
+  # every backend built from this commit. The staging ML functions still sit in
+  # us-east1, so a staging ML backend rolled out from here throws on its first
+  # enqueue until those functions are redeployed with
+  # MERCADO_LIVRE_TASKS_REGION=us-central1. Before the cutover this read us-east1
+  # for exactly that reason.
   - variable: MERCADO_LIVRE_TASKS_REGION
-    value: us-east1
+    value: us-central1
     availability:
       - RUNTIME
 
