@@ -1,5 +1,9 @@
-import type { Firestore } from 'firebase-admin/firestore';
-import { isAlreadyExists } from '@delfrance/data/admin/grpcErrors';
+import type { DocumentReference, Firestore, Timestamp } from 'firebase-admin/firestore';
+import {
+  isAlreadyExists,
+  isFailedPrecondition,
+  isNotFound,
+} from '@delfrance/data/admin/grpcErrors';
 import { AMBIENTE_NFE, type NFeConfig } from '@delfrance/schemas';
 
 import {
@@ -9,6 +13,8 @@ import {
   type MigrationSummary,
 } from '../runner';
 import {
+  COLECAO_DEFAULT,
+  COLECAO_LEGADA,
   conferir,
   CONFERENCIA,
   DOC_ID,
@@ -24,8 +30,8 @@ import {
 } from './transform';
 
 /**
- * Copy each filial's legacy NF-e numbering to `filiais/{id}/nfeconfig/default`,
- * the only document the NF-e services read. Runbook:
+ * Copy each filial's legacy NF-e numbering, stored under `filiais/{id}/nfe`, to
+ * `filiais/{id}/nfeconfig/default`, the only document the NF-e services read. Runbook:
  * `tools/migrations/nfe-config-default.README.md`.
  *
  *   pnpm --filter @delfrance/migrations migrate:nfe-config-default \
@@ -40,7 +46,9 @@ import {
  *
  * ---- Rule 7: tier 1, the native kind. `create()` fails when the document is
  * already there, so a `default` written between the read and the write wins and
- * becomes a logged `criado-por-outro`. Nothing here ever updates or deletes.
+ * becomes a logged `criado-por-outro`. The one delete is the legacy source, in the
+ * same batch and preconditioned on the `updateTime` read (`legado-alterado`
+ * otherwise). Nothing here ever updates.
  */
 
 function log(message: string): void {
@@ -80,24 +88,60 @@ function descreverConferencia(config: NFeConfig, { resultado, maior }: Resultado
   }
 }
 
-/** Create `default`; losing to another writer is a verdict, any other fault throws. */
-async function criar(
+/** Where a document read here lives, and the version that was read. */
+interface Origem {
+  readonly ref: DocumentReference;
+  readonly updateTime: Timestamp;
+}
+
+/**
+ * ONE atomic write: create `default` (unless it is already there) and delete the
+ * legacy document it came from. Both or neither, so no state ever holds the counter
+ * twice or not at all. Rule 7, tier 1 twice over: `create()` fails when `default`
+ * exists, and the delete carries the `updateTime` that was read, so a legacy
+ * document that changed in between is never deleted. Losing either race is a
+ * verdict; any other fault throws.
+ */
+async function mover(
   ctx: MigrationContext,
-  path: string,
-  conteudo: Record<string, unknown>,
-): Promise<boolean> {
+  criar: { readonly path: string; readonly conteudo: Record<string, unknown> } | null,
+  origem: Origem,
+): Promise<Veredito | null> {
+  const lote = ctx.db.batch();
+  if (criar !== null) lote.create(ctx.db.doc(criar.path), criar.conteudo);
+  lote.delete(origem.ref, { lastUpdateTime: origem.updateTime });
   try {
-    await ctx.db.doc(path).create(conteudo);
+    await lote.commit();
   } catch (err) {
-    if (isAlreadyExists(err)) return false;
+    if (isAlreadyExists(err)) return VEREDITO.criadoPorOutro;
+    if (isFailedPrecondition(err) || isNotFound(err)) return VEREDITO.legadoAlterado;
     throw err;
   }
   ctx.writer.registrarCommitExterno();
-  return true;
+  return null;
+}
+
+/** Every document of one of the filial's two numbering subcollections. */
+async function lerColecao(
+  db: Firestore,
+  filialId: string,
+  colecao: string,
+  origens: Map<DocLido, Origem>,
+): Promise<DocLido[]> {
+  const snap = await db.collection(`filiais/${filialId}/${colecao}`).get();
+  return snap.docs.map((d) => {
+    const lido: DocLido = { colecao, id: d.id, dados: d.data() as Record<string, unknown> };
+    origens.set(lido, { ref: d.ref, updateTime: d.updateTime });
+    return lido;
+  });
 }
 
 /** Verdicts that leave nothing for a person to resolve. */
-const RESOLVIDOS: ReadonlySet<Veredito> = new Set([VEREDITO.copiar, VEREDITO.jaIgual]);
+const RESOLVIDOS: ReadonlySet<Veredito> = new Set([
+  VEREDITO.copiar,
+  VEREDITO.jaIgual,
+  VEREDITO.migrado,
+]);
 
 export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
   // The whole collection in one read: filiais are a handful, and with no
@@ -111,17 +155,18 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
 
   // One filial at a time: a handful of documents, and a report in reading order.
   for (const filial of filiais) {
-    const path = `filiais/${filial.id}/nfeconfig/${DOC_ID}`;
-    const snap = await ctx.db.collection(`filiais/${filial.id}/nfeconfig`).get();
-    const docs: DocLido[] = snap.docs.map((d) => ({
-      id: d.id,
-      dados: d.data() as Record<string, unknown>,
-    }));
+    const path = `filiais/${filial.id}/${COLECAO_DEFAULT}/${DOC_ID}`;
+    // Both places: `default` (written here or by the app) and the legacy auto-id docs.
+    const origens = new Map<DocLido, Origem>();
+    const docs: DocLido[] = [
+      ...(await lerColecao(ctx.db, filial.id, COLECAO_DEFAULT, origens)),
+      ...(await lerColecao(ctx.db, filial.id, COLECAO_LEGADA, origens)),
+    ];
     docsScanned += docs.length;
 
     log(`\n[${NOME}] ${String(filial.get('razaoSocial') ?? '-')}`);
     log(`    filial    ${filial.id}  CNPJ ${String(filial.get('cnpj') ?? '-')}`);
-    for (const d of docs) log(`    stored    nfeconfig/${d.id}: ${resumo(d.dados)}`);
+    for (const d of docs) log(`    stored    ${d.colecao}/${d.id}: ${resumo(d.dados)}`);
 
     const plano = planejar(docs);
     let veredito: Veredito = plano.veredito;
@@ -132,7 +177,7 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
       conferencia = conferir(plano.emVigor, notas);
       log(`    invoices  ${descreverConferencia(plano.emVigor, conferencia)}`);
       if (plano.emVigor.ambiente !== AMBIENTE_NFE.producao) {
-        log(`    ⚠️ nfeconfig/${DOC_ID} is set to homologação`);
+        log(`    ⚠️ ${COLECAO_DEFAULT}/${DOC_ID} is set to homologação`);
       }
       // The copy is refused; a `default` already in place is only reported.
       if (plano.acao === 'copiar' && conferencia.resultado === CONFERENCIA.atrasado) {
@@ -140,30 +185,43 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
       }
     }
 
-    if (plano.acao === 'copiar' && veredito === VEREDITO.copiar) {
-      if (plano.naoCopiados.length > 0) {
+    // A planned write that reached the log; everything else is one `skip` line.
+    let mudou = false;
+    const copia = plano.acao === 'copiar' && veredito === VEREDITO.copiar;
+    if (copia || plano.acao === 'remover-legado') {
+      const origem = origens.get(plano.origem)!;
+      const origemPath = origem.ref.path;
+      if (plano.acao === 'copiar' && plano.naoCopiados.length > 0) {
         log(`    left out  ${plano.naoCopiados.join(', ')} (not part of the model)`);
       }
-      if (ctx.apply && !(await criar(ctx, path, plano.conteudo))) {
-        veredito = VEREDITO.criadoPorOutro;
+      const criar = plano.acao === 'copiar' ? { path, conteudo: plano.conteudo } : null;
+      const perdeu = ctx.apply ? await mover(ctx, criar, origem) : null;
+      if (perdeu !== null) {
+        veredito = perdeu;
       } else {
-        for (const [campo, valor] of Object.entries(plano.conteudo)) {
-          ctx.sink.change(path, campo, null, valor);
-        }
+        mudou = true;
         docsChanged += 1;
-        log(
-          `    ${ctx.apply ? 'CREATED ' : 'TO CREATE'} ${path}; next invoice: ` +
-            `série ${plano.emVigor.serie}, number ${plano.emVigor.numeracao_atual + 1}`,
-        );
+        if (criar !== null) {
+          for (const [campo, valor] of Object.entries(criar.conteudo)) {
+            ctx.sink.change(path, campo, null, valor);
+          }
+          log(
+            `    ${ctx.apply ? 'CREATED  ' : 'TO CREATE'} ${path}; next invoice: ` +
+              `série ${plano.emVigor.serie}, number ${plano.emVigor.numeracao_atual + 1}`,
+          );
+        }
+        // The deleted document's values, whole, in the JSONL log.
+        ctx.sink.change(origemPath, '(document)', plano.origem.dados, null);
+        log(`    ${ctx.apply ? 'DELETED  ' : 'TO DELETE'} ${origemPath} (the legacy copy)`);
       }
     }
 
     contagem.set(veredito, (contagem.get(veredito) ?? 0) + 1);
-    if (veredito !== VEREDITO.copiar) {
+    if (!mudou) {
       ctx.sink.skip(
         path,
         '(document)',
-        { armazenados: docs.map((d) => `${d.id}: ${resumo(d.dados)}`), conferencia },
+        { armazenados: docs.map((d) => `${d.colecao}/${d.id}: ${resumo(d.dados)}`), conferencia },
         veredito,
       );
       const detalhe = plano.acao === 'nada' ? `: ${plano.detalhe}` : '';

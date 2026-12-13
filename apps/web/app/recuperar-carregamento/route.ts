@@ -3,20 +3,23 @@ import { recoveryStyles } from '../_recovery/recovery-styles';
 import { readRecoveryTarget, recoveryHref } from '../_recovery/recovery-url';
 
 // Some browsers leave sessionStorage in the current tab after Clear-Site-Data.
-const resumeScript = `
+const clearSession = `
   try {
     window.sessionStorage.clear();
   } catch (error) {
     if (!(error instanceof DOMException && error.name === 'SecurityError')) throw error;
   }
-  window.location.replace(document.getElementById('continuar').href);
 `;
+const resumeScript = "window.location.replace(document.getElementById('continuar').href);";
+const fullResetScript = clearSession + resumeScript;
 
-const scriptHash = createHash('sha256').update(resumeScript).digest('base64');
+function scriptHash(script: string) {
+  return createHash('sha256').update(script).digest('base64');
+}
 const headers = {
   'Cache-Control': 'private, no-store',
   'Content-Type': 'text/html; charset=utf-8',
-  'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptHash}'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+  'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptHash(resumeScript)}' 'sha256-${scriptHash(fullResetScript)}'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
   'Referrer-Policy': 'no-referrer',
 };
 
@@ -73,13 +76,16 @@ export function POST(request: Request): Response {
     );
   }
 
+  // Existing standalone recovery forms omit modo and always confirm a full reset.
+  const mode = new URL(request.url).searchParams.get('modo');
+  const full = mode === null || mode === 'completo';
   const target = escapeAttribute(readRecoveryTarget(request.url));
   return new Response(
     page(
       'Reabrindo o ERP',
       `<p><a id="continuar" href="${target}">Voltar à página</a></p>
-        <script>${resumeScript}</script>`,
+        <script>${full ? fullResetScript : resumeScript}</script>`,
     ),
-    { headers: { ...headers, 'Clear-Site-Data': '"cache", "storage"' } },
+    { headers: { ...headers, 'Clear-Site-Data': full ? '"cache", "storage"' : '"cache"' } },
   );
 }

@@ -24,9 +24,10 @@
  *  - **No token store, no refresh scheduling, no lease.** `refreshAccessToken`
  *    is a pure wire call; persisting the rotation, serialising it per id class,
  *    and the weekly authorization-expiry sweep are step 2.
- *  - **No proxy and no `undici`.** `fetch` is injected on every config, so
- *    `apps/shopee` can compose a static-egress fetch when the IP whitelist
- *    lands (P2 of the master plan).
+ *  - **No proxy and no `undici`.** `fetch` is a REQUIRED field of every config
+ *    (#1531): `apps/shopee` composes the static-egress fetch, and the compiler
+ *    is what proves no client is built on a transport nobody chose — once the
+ *    PII Necessity Declaration is ON, Shopee refuses an undeclared IP.
  *  - **No retry, no backoff.** `ShopeeRateLimitError` carries `kind` and
  *    `retryAfterSeconds`; durable retry is the Cloud Tasks pipeline.
  *  - **No merchant flows** beyond `merchantBaseString` existing.

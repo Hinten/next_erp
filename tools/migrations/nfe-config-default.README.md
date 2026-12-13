@@ -1,10 +1,19 @@
 # Migration: NF-e numbering to `nfeconfig/default` (`2026-12-nfe-config-default`)
 
-Copies each filial's NF-e counters from the legacy document to
-`filiais/{id}/nfeconfig/default`, and touches nothing else.
+Moves each filial's NF-e counters from the legacy document to
+`filiais/{id}/nfeconfig/default` (create it, delete the legacy one, in one atomic
+write), and touches nothing else.
 
 The legacy app saved the counters in a document with an **auto-generated id**
-under `filiais/{id}/nfeconfig`, and read them with `documents.first()`. The new
+under `filiais/{id}/nfe`, and read them with `documents.first()`.
+
+⚠️ **The collection is `nfe`, not `nfeconfig`.** The Dart accessor is named
+`nfeconfig`, but `NFE_CONFIG_COLLECTION` in
+`.old/packages/nfe_client/lib/src/models.dart` points at `nfe` (so does
+`legacy-rules-coverage.md`). The first version of this script read only
+`nfeconfig` and reported every real filial `sem-config` on 2026-12-13.
+
+The new
 services read one path only, `nfeconfig/default`
 (`packages/integrations/nfe/src/numeracao/firestore-adapter.ts`, the NF-e config
 panel in `apps/web`). So after the import every filial looks unconfigured and
@@ -30,27 +39,38 @@ the run is that someone reads the numbers and compares them.
 
 ## What it decides
 
-| stored under `filiais/{id}/nfeconfig`                      | verdict                 | effect                                                                      |
-| ---------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------- |
-| no `default`, exactly one valid produção document          | `copiar`                | **create** `default` with the same stored fields; the legacy document stays |
-| `default`, same four values as the legacy document         | `ja-igual`              | nothing. This is the idempotence                                            |
-| `default`, different values                                | `diverge-do-legado`     | nothing, and it names the fields. Normal once the app has issued invoices   |
-| `default`, with no legacy document or with several         | `sem-comparacao`        | nothing                                                                     |
-| `default` that does not validate                           | `default-invalido`      | nothing. The services cannot read it: fix it by hand                        |
-| no `default`, several legacy documents                     | `varios-legados`        | nothing. It prints all of them; a person says which one counted             |
-| no `default`, a missing or invalid field                   | `legado-invalido`       | nothing, and it names the field                                             |
-| no `default`, `ambiente` is not produção (`'1'`)           | `ambiente-nao-producao` | nothing                                                                     |
-| nothing at all                                             | `sem-config`            | nothing. A filial that issues no invoices looks like this too               |
-| an imported invoice of the same série is above the counter | `contador-atrasado`     | nothing. Copying it would repeat a used number                              |
-| someone created `default` between the read and the write   | `criado-por-outro`      | nothing. The other writer wins; run again to see what it wrote              |
+| stored under `nfeconfig` (`default`) and `nfe` (legacy)                                         | verdict                 | effect                                                                                                   |
+| ----------------------------------------------------------------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| no `default`, exactly one valid produção document                                               | `copiar`                | **create** `default` with the same stored fields and **delete** the legacy document, in one atomic write |
+| `default`, same four values as the legacy document                                              | `ja-igual`              | **delete** the legacy document only                                                                      |
+| `default`, different values                                                                     | `diverge-do-legado`     | nothing, and it names the fields. Normal once the app has issued invoices                                |
+| `default` and no legacy document left                                                           | `migrado`               | nothing. This is the finished move, and the idempotence                                                  |
+| `default`, with several legacy documents                                                        | `sem-comparacao`        | nothing                                                                                                  |
+| `default` that does not validate                                                                | `default-invalido`      | nothing. The services cannot read it: fix it by hand                                                     |
+| no `default`, several legacy documents (a stray non-`default` doc in `nfeconfig` counts as one) | `varios-legados`        | nothing. It prints all of them; a person says which one counted                                          |
+| no `default`, a missing or invalid field                                                        | `legado-invalido`       | nothing, and it names the field                                                                          |
+| no `default`, `ambiente` is not produção (`'1'`)                                                | `ambiente-nao-producao` | nothing                                                                                                  |
+| nothing at all                                                                                  | `sem-config`            | nothing. A filial that issues no invoices looks like this too                                            |
+| an imported invoice of the same série is above the counter                                      | `contador-atrasado`     | nothing. Copying it would repeat a used number                                                           |
+| someone created `default` between the read and the write                                        | `criado-por-outro`      | nothing. The other writer wins; run again to see what it wrote                                           |
+| the legacy document changed or vanished after the read                                          | `legado-alterado`       | nothing. Run again                                                                                       |
 
 "The same stored fields" means the ones `nfeConfigSchema` models. A field the
 document does not have is not invented: the schema's defaults keep deciding it at
 read time. A key the model does not have (the legacy ODM stored its own `docId`)
 is listed as `left out`.
 
-**Race tier 1** (root `CLAUDE.md` rule 7), the native kind: the only write is
-`create()`, which fails when the document exists. It never updates or deletes.
+**It is a move.** The legacy document is deleted in the same atomic batch that
+creates `default`, so nobody can later read an older number from it by mistake.
+A legacy document that DIFFERS from an existing `default` is never deleted: which
+number is right is a person's call. The deleted document's values are written
+whole to the run's JSONL log, and the legacy project still holds the original.
+
+**Race tier 1** (root `CLAUDE.md` rule 7), the native kind, twice: `create()`
+fails when `default` exists (`criado-por-outro`), and the delete carries the
+`updateTime` that was read, so a legacy document that changed in between is
+never deleted (`legado-alterado`). The batch is atomic: either both happen or
+neither does. It never updates.
 
 ## The cross-check
 
@@ -75,7 +95,7 @@ What it cannot see:
   filial with bigger numbers. That reads `NOT VERIFIED`.
 
 **Cost.** One query per filial on the existing `nfev4 (filialId, numeracao)`
-index, bounded to 200 documents, plus one small read of `nfeconfig`. Firestore
+index, bounded to 200 documents, plus one small read each of `nfeconfig` and `nfe`. Firestore
 Enterprise bills the data scanned, and projection does not reduce it, so the
 bound is what matters. ⚠️ Not measured on the real data. If that index were not
 READY the query would still answer, by scanning the whole `nfev4` collection
@@ -106,18 +126,20 @@ Dry run by default. Agents never run it against production.
    pnpm --filter @delfrance/migrations migrate:nfe-config-default --project <new-project-id> --service-account <path-to-its-key.json> --apply
    ```
 
-4. **Run step 1 again.** It must say `0 with changes`, and every filial copied in
-   step 3 must read `ja-igual`.
+4. **Run step 1 again.** It must say `0 with changes`, and every filial moved in
+   step 3 must read `migrado`.
 
 Each run writes its JSONL log to `tools/migrations/out/` (gitignored).
 
 ## Verification
 
-- The second dry run reports 0 changes.
+- The second dry run reports 0 changes, and `migrado` for every moved filial.
+- `filiais/{id}/nfe` is empty for every moved filial.
 - The filial's "Configurações NFe" tab no longer says that the filial has no
   `nfeconfig/default` document.
 - The first invoice takes `numeracao_atual + 1` in the same série.
 
-There is nothing to undo: the legacy document is never changed. To reverse a
-wrong copy **before any invoice was issued**, a person deletes
-`filiais/{id}/nfeconfig/default`. After the first invoice, never delete it.
+To reverse a wrong move **before any invoice was issued**, a person corrects
+`filiais/{id}/nfeconfig/default` in the app's NF-e config, using the values the
+JSONL log recorded for the deleted document (its `change` line with field
+`(document)`). After the first invoice, never delete `default`.

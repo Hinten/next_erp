@@ -265,6 +265,7 @@ async function main(): Promise<void> {
         partnerId: ctx.config.partnerId,
         partnerKey: ctx.config.partnerKey,
         hosts: ctx.config.hosts,
+        fetch: ctx.config.fetch,
       }),
     integracaoId: ctx.integracaoId,
     tabelaNormalOuterRef: ctx.conta.tabelaNormalOuterRef,

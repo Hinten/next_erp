@@ -41,6 +41,7 @@
     "next": "16.5.1",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "undici": "^7.25.0",
     "zod": "catalog:"
   },
   "devDependencies": {
