@@ -16,7 +16,8 @@ description: >-
 The NF-e is a digitally-signed XML fiscal document. It is only valid once SEFAZ
 (the state tax authority) grants an **Autorização de Uso**. This skill distills
 the SEFAZ **MOC 7.0** baseline and the Notas Técnicas that amended it through
-**NT 2025.001** (sync mode) and **NT 2025.002 v1.51** (Reforma Tributária — XSD pack PL_010f_v1.04),
+**NT 2025.001** (sync mode) and **NT 2025.002 v1.51** (Reforma Tributária — rules; the vendored XSD pack is
+PL_010i_v1.02, NT 2025.002 v1.60's schema),
 so NF-e code can be written without re-reading thousands of PDF pages.
 
 **Upcoming authorization transition — NT 2023.002 v1.02 (Oct/2026):**

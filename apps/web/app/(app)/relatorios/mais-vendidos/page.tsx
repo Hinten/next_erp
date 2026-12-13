@@ -16,7 +16,6 @@ import {
   TextInput,
 } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { PERM } from '@delfrance/auth';
 import {
   ESTADO_PEDIDO,
   ESTADO_PEDIDO_LABELS,
@@ -24,7 +23,7 @@ import {
   type EstadoPedido,
 } from '@delfrance/schemas';
 import { PageHeader } from '@delfrance/ui';
-import { RequirePerm, useAuth, useTenant } from '@/lib/auth';
+import { useAuth, useTenant } from '@/lib/auth';
 import {
   getFirebaseApp,
   getFirebaseFirestore,
@@ -37,7 +36,6 @@ import { topProductsCacheKey, topProductsRunner } from '@/lib/reports/topProduct
 import type { ReportCacheScope } from '@/lib/reports/reportCache';
 import { TopProductsResults, formatQuantity } from './_components/TopProductsResults';
 
-const REPORT_PERMISSIONS = PERM.pedido.read | PERM.produto.read | PERM.integracao.read;
 const STATES = Object.entries(ESTADO_PEDIDO_LABELS).map(([value, label]) => ({ value, label }));
 
 interface Submission {
@@ -298,9 +296,5 @@ export default function BestSellingProductsPage() {
     userId: user.uid,
     permissions: claims?.permissions ?? '',
   };
-  return (
-    <RequirePerm bit={REPORT_PERMISSIONS}>
-      <ReportContent key={JSON.stringify(scope)} scope={scope} />
-    </RequirePerm>
-  );
+  return <ReportContent key={JSON.stringify(scope)} scope={scope} />;
 }

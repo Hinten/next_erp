@@ -8,6 +8,7 @@ import {
   FIN_NFE_OPERACAO_LABELS,
   REGRA_DOCUMENTO,
   TP_NF_CREDITO_LABELS,
+  TP_NF_DEBITO_BLOQUEADOS,
   TP_NF_DEBITO_LABELS,
   descreverViolacaoDocumento,
   tpNFCreditoSchema,
@@ -67,6 +68,7 @@ const CAMPO_DA_REGRA: Partial<Record<RegraDocumento, string>> = {
   [REGRA_DOCUMENTO.creditoRetornoNaoEhEntrada]: 'tipo',
   [REGRA_DOCUMENTO.tpNFDebitoIndevido]: 'tpNFDebito',
   [REGRA_DOCUMENTO.tpNFDebitoAusente]: 'tpNFDebito',
+  [REGRA_DOCUMENTO.tpNFDebitoBloqueado]: 'tpNFDebito',
   [REGRA_DOCUMENTO.tpNFCreditoIndevido]: 'tpNFCredito',
   [REGRA_DOCUMENTO.tpNFCreditoAusente]: 'tpNFCredito',
 };
@@ -96,15 +98,21 @@ export function validarOperacao(values: Record<string, unknown>): ValidationIssu
  * The tipo of a nota de débito/crédito — shown only for its finalidade, or
  * while it still holds a value (so a stale one stays visible and clearable
  * next to the error `validarOperacao` puts on it).
+ *
+ * A tipo in `bloqueados` (débito 03/08, which SEFAZ refuses with 1289 since NT
+ * 2025.002 v1.60) stays listed but disabled, its reason in the label — so an
+ * operação that already holds one still shows it beside that error.
  */
 function TipoNotaAjusteSelect({
   p,
   finalidade,
   labels,
+  bloqueados,
 }: {
   p: FieldRenderProps;
   finalidade: FinNFeOperacao;
   labels: Record<string, string>;
+  bloqueados?: ReadonlySet<string>;
 }) {
   const finNFe = useWatch({ name: 'finNFe' }) as unknown;
   if (finNFe !== finalidade && p.value == null) return null;
@@ -114,10 +122,14 @@ function TipoNotaAjusteSelect({
       description={p.hint}
       error={p.error}
       disabled={p.disabled}
-      data={Object.entries(labels).map(([value, label]) => ({
-        value,
-        label: `${value} — ${label}`,
-      }))}
+      data={Object.entries(labels).map(([value, label]) => {
+        const bloqueado = bloqueados?.has(value) ?? false;
+        return {
+          value,
+          label: `${value} — ${label}${bloqueado ? ' — bloqueado pela SEFAZ (1289)' : ''}`,
+          disabled: bloqueado,
+        };
+      })}
       value={(p.value as string | null) ?? null}
       onChange={(v) => p.onChange(v)}
       onBlur={p.onBlur}
@@ -296,6 +308,7 @@ export const operacaoStaticFields: Record<string, FieldConfig> = {
         p={p}
         finalidade={FIN_NFE_OPERACAO.debito}
         labels={TP_NF_DEBITO_LABELS}
+        bloqueados={TP_NF_DEBITO_BLOQUEADOS}
       />
     ),
   },

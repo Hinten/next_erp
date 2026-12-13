@@ -31,7 +31,7 @@ export async function actorCeiling(
   db: Firestore,
   uid: string,
   tokenBits: bigint,
-  tx?: Transaction,
+  { tx, requireSuperUser }: { tx?: Transaction; requireSuperUser?: boolean } = {},
 ) {
   const ref = usuarioCollection.docRef(db, {}, uid);
   const doc = tx ? await tx.get(ref) : await ref.get();
@@ -40,6 +40,13 @@ export async function actorCeiling(
   const user = usuarioAccessSchema.parse(doc.data());
   const cargos = await readCargos(db, user.cargos, tx);
   const ceiling = effectiveUsuarioPermissoes(user, cargos) & tokenBits;
+  if (requireSuperUser && (!user.isSuperUser || !isSuperUserBits(ceiling))) {
+    throw new AccessError(
+      403,
+      'SUPERUSER_PERMISSION',
+      'Apenas superusuários podem criar ou alterar superusuários.',
+    );
+  }
   if ((ceiling & PERM.configuracoes.write) === 0n)
     throw new AccessError(403, 'ACTOR_PERMISSION', 'Sem permissão atual para alterar acessos.');
   return ceiling;
@@ -61,7 +68,7 @@ export function prepareClaims(
   }
   const projected: Record<string, unknown> = {
     permissions: bits.toString(),
-    su: isSuperUserBits(bits),
+    su: user.isSuperUser && isSuperUserBits(bits),
     ...rulesClaimsFromBits(bits),
   };
   const old: Record<string, unknown> = account.customClaims ?? {};

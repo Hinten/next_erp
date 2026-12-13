@@ -1878,11 +1878,13 @@ describe('nota de débito with an IBS/CBS adjustment (#330, part 3)', () => {
   });
 
   it('débito 05: the det carries 800001 + gTransfCred, not the produto classification', () => {
-    const input = gerar('05', { vIBS: 10, vCBS: 90, competApur: null });
+    const input = gerar('05', { vIBS: 10, vCBS: 90, competApur: '2026-04' });
     const det = input.itens[0]!.impostoXml;
+    // competApur (UB106a) leads the group since NT 2025.002 v1.60 (PL_010i).
     expect(det).toBe(
       '<imposto><IBSCBS><CST>800</CST><cClassTrib>800001</cClassTrib>' +
-        '<gTransfCred><vIBS>10.00</vIBS><vCBS>90.00</vCBS></gTransfCred></IBSCBS></imposto>',
+        '<gTransfCred><competApur>2026-04</competApur><vIBS>10.00</vIBS><vCBS>90.00</vCBS>' +
+        '</gTransfCred></IBSCBS></imposto>',
     );
     // W47/W56: IBSCBSTot sums gIBSCBS only — the transfer never enters vIBS/vCBS.
     expect(input.totalXml).toContain('<vBCIBSCBS>0.00</vBCIBSCBS>');
@@ -1915,7 +1917,7 @@ describe('nota de débito with an IBS/CBS adjustment (#330, part 3)', () => {
       orchestratorMessage(() =>
         assertNotaBuildable(
           bundleWith(debito('01')),
-          comAjuste({ vIBS: 0, vCBS: 0, competApur: null }),
+          comAjuste({ vIBS: 0, vCBS: 0, competApur: '2026-04' }),
           true,
         ),
       ),
@@ -1923,7 +1925,7 @@ describe('nota de débito with an IBS/CBS adjustment (#330, part 3)', () => {
     expect(
       assertNotaBuildable(
         bundleWith(debito('01')),
-        comAjuste({ vIBS: 0, vCBS: 0.01, competApur: null }),
+        comAjuste({ vIBS: 0, vCBS: 0.01, competApur: '2026-04' }),
         true,
       ),
     ).toBeUndefined();
@@ -1934,10 +1936,21 @@ describe('nota de débito with an IBS/CBS adjustment (#330, part 3)', () => {
     expect(
       assertNotaBuildable(
         bundleWith(debito('05')),
-        comAjuste({ vIBS: 1, vCBS: 1, competApur: null }),
+        comAjuste({ vIBS: 1, vCBS: 1, competApur: '2026-04' }),
         true,
       ),
     ).toBeUndefined();
+  });
+
+  it('pre-flight: a transfer without its competApur is refused (UB106a, v1.60) — before any número', () => {
+    const msg = orchestratorMessage(() =>
+      assertNotaBuildable(
+        bundleWith(debito('05')),
+        comAjuste({ vIBS: 1, vCBS: 1, competApur: null }),
+        true,
+      ),
+    );
+    expect(msg).toContain('formato AAAA-MM');
   });
 
   it('pre-flight: a future competApur on gAjusteCompet is refused', () => {

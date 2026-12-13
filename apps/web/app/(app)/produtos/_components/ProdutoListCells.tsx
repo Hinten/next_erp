@@ -1,20 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import {
-  ActionIcon,
-  Badge,
-  Center,
-  Group,
-  Image,
-  Modal,
-  Skeleton,
-  Table,
-  Text,
-  Tooltip,
-} from '@mantine/core';
-import { IconCurrencyReal, IconPhotoOff } from '@tabler/icons-react';
-import type { Firestore } from 'firebase/firestore';
+import { ActionIcon, Badge, Group, Modal, Skeleton, Table, Text, Tooltip } from '@mantine/core';
+import { IconCurrencyReal } from '@tabler/icons-react';
 import { formatReais } from '@delfrance/core';
 import {
   INTEGRACAO_TIPO_LABELS,
@@ -25,63 +13,6 @@ import {
 import type { ListaDePrecosRow } from '@/lib/data/useListasDePrecos';
 import type { IntegracoesStatus } from '@/lib/data/useIntegracoes';
 import { integracaoBadgeStyle } from '@/lib/integracoes/cor';
-import { coverArquivoId, useProdutoFotoUrl } from '@/lib/produtos/fotoCapa';
-
-/** Edge of the square thumbnail rendered in the Foto column, in px. */
-const THUMB_PX = 40;
-
-/**
- * Cover photo for a produto row. `fotos` carries only `arquivos/<id>` refs, so
- * the URL comes from {@link useProdutoFotoUrl} — a one-shot cached read keyed by
- * arquivo id, deliberately not a per-row listener (see that module).
- *
- * Three states, all sized identically so rows never reflow: no photo at all →
- * a muted placeholder icon; ref present but URL still resolving → a skeleton;
- * resolved → the 200px derivative.
- */
-export function ProdutoFotoCell({ db, produto }: { db: Firestore; produto: Produto }) {
-  const { url, resolved } = useProdutoFotoUrl(db, produto);
-  // A URL that resolved and then failed to LOAD is a fourth state the ref
-  // cannot predict — the arquivo doc still points at an object storage has
-  // since lost, or the download URL expired. Without this the row renders the
-  // browser's own broken-image glyph at whatever size it likes, which is the
-  // one variant that also breaks the fixed row height.
-  const [loadFailed, setLoadFailed] = useState(false);
-  // `resolved && url === null` is a produto whose ref went nowhere (deleted
-  // arquivo, or one with no `url`); render the placeholder, never a skeleton
-  // that would spin for the life of the page.
-  const hasFoto = coverArquivoId(produto) !== null && !(resolved && url === null) && !loadFailed;
-
-  if (!hasFoto) {
-    return (
-      <Center
-        w={THUMB_PX}
-        h={THUMB_PX}
-        bg="var(--mantine-color-default-hover)"
-        role="img"
-        aria-label="Sem foto"
-        style={{ borderRadius: 'var(--mantine-radius-sm)' }}
-      >
-        <IconPhotoOff size={Math.round(THUMB_PX * 0.5)} color="var(--mantine-color-dimmed)" />
-      </Center>
-    );
-  }
-  if (!resolved || url === null) return <Skeleton w={THUMB_PX} h={THUMB_PX} radius="sm" />;
-  return (
-    <Image
-      src={url}
-      alt=""
-      w={THUMB_PX}
-      h={THUMB_PX}
-      fit="cover"
-      radius="sm"
-      // Mantine's own `fallbackSrc` would need a second image to fetch; the
-      // placeholder above is already the right answer, so re-render into it.
-      fallbackSrc={undefined}
-      onError={() => setLoadFailed(true)}
-    />
-  );
-}
 
 /**
  * The produto's price in the default lista de preços, plus a button opening

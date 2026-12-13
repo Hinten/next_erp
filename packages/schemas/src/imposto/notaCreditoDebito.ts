@@ -9,6 +9,8 @@
  *    a third time; `notaCreditoDebito.test.ts` pins that claim row by row.
  *  - Which tax groups an item may carry (RV B25-80, cStat 1001): IBS/CBS only,
  *    except the tipos whose goods physically move (crédito 03, débito 07).
+ *  - Which tipos de débito SEFAZ refuses outright (RV B25.1-30, cStat 1289,
+ *    NT 2025.002 v1.60): 03 and 08.
  */
 import {
   FIN_NFE_OPERACAO,
@@ -20,9 +22,30 @@ import {
 import { IND_CCLASSTRIB, IND_CST_IBSCBS, cClassTribEntry, cstIbsCbsEntry } from './cclasstrib';
 
 /**
+ * B25.1-30 (cStat 1289 "Tipo de nota de débito bloqueado", NT 2025.002 v1.60,
+ * Dec/2026 — homologação by 07/12/2026, produção 14/12/2026): SEFAZ rejects a
+ * nota de débito (finNFe 6) of tipo 03 (débitos de notas não processadas na
+ * apuração) or 08 (desenquadramento do Simples Nacional). Both stay in the XSD
+ * enum and in the UB14-60/70 cClassTrib tables below (811002 / 811003), but no
+ * such nota can be authorized; the NT names no date to lift the block. Every
+ * other tipo (01, 02, 04, 05, 06, 07) is unaffected.
+ */
+export const TP_NF_DEBITO_BLOQUEADOS: ReadonlySet<TpNFDebito> = new Set<TpNFDebito>([
+  TP_NF_DEBITO.debitoNotaNaoProcessada,
+  TP_NF_DEBITO.desenquadramentoSimples,
+]);
+
+/** `true` for a tipo de débito SEFAZ refuses (B25.1-30, 1289); `false` for `null`. */
+export function tpNFDebitoBloqueadoPelaSefaz(tpNFDebito: TpNFDebito | null): boolean {
+  return tpNFDebito != null && TP_NF_DEBITO_BLOQUEADOS.has(tpNFDebito);
+}
+
+/**
  * UB14-70 (cStat 1200) — the cClassTrib every item of a nota de débito must
  * carry. A tipo missing here is "Não limitar" in the NT (04 multa e juros, 06
- * pagamento antecipado).
+ * pagamento antecipado). 03 and 08 are kept although SEFAZ now blocks them
+ * ({@link TP_NF_DEBITO_BLOQUEADOS}): the UB14-60 reservation derived from this
+ * table is what keeps 811002 / 811003 off every other nota (1202).
  */
 export const CCLASSTRIB_DO_TP_NF_DEBITO: Readonly<Partial<Record<TpNFDebito, string>>> = {
   [TP_NF_DEBITO.transferenciaCreditoCooperativa]: '800002',
@@ -162,5 +185,19 @@ export function grupoDeAjusteDoTipo(t: TipoNotaAjuste): GrupoAjusteRtc | null {
   return null;
 }
 
-/** `competApur` (UB113 / UB132): the apuração month, `AAAA-MM`. */
+/** `competApur` (UB106a / UB113 / UB132): the apuração month, `AAAA-MM`. */
 export const COMPETENCIA_AAAA_MM = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Whether an item's adjustment group carries `competApur`, the apuração month
+ * (1-1, "período atual ou retroativo"). Two groups this ERP emits do:
+ * `gAjusteCompet` (UB113) and, since NT 2025.002 v1.60 (PL_010i, homologação
+ * 07/12/2026, produção 14/12/2026), `gTransfCred` (UB106a, the group's FIRST
+ * child). Without it SEFAZ refuses the whole lote with 225.
+ *
+ * `gCredPresIBSZFM` has its own `competApur` (UB132) too, but crédito 02 is
+ * never emitted (`tipoAindaNaoEmitido`), so it is left out on purpose.
+ */
+export function grupoExigeCompetencia(grupo: GrupoAjusteRtc | null): boolean {
+  return grupo === GRUPO_AJUSTE_RTC.transfCred || grupo === GRUPO_AJUSTE_RTC.ajusteCompet;
+}

@@ -37,8 +37,8 @@ schemas. The schema list page:
    after unzipping.
 3. **Re-vendor `generated/moc7.0/schemas/`.** A full pack replaces the base
    set; a leiaute delta overlays its files on top of the current base (newer
-   leiaute wins). The current set = `PL_009i` base + `PL_010c` leiaute
-   overlay, 28 `.xsd` files on disk (the generator reads 27 —
+   leiaute wins). The current set = `PL_009i` base + the leiaute overlays
+   `MANIFEST.json` lists, newest `PL_010i_v1.02`, 28 `.xsd` files on disk (the generator reads 27 —
    `xmldsig-core-schema` is excluded, see below). `MANIFEST.json` shares the
    directory; every reader filters on `.xsd`, so it is inert.
 4. **Verify imports resolve** — every `xs:include`/`xs:import`

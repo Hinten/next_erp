@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
-import { PERM } from '@delfrance/auth';
 import { ESTADO_PEDIDO, INTEGRACAO_TIPO } from '@delfrance/schemas';
 import type { TopProductsResult } from '@/lib/reports/topProductsSession';
 import BestSellingProductsPage from './page';
@@ -11,15 +10,12 @@ import BestSellingProductsPage from './page';
 const mocks = vi.hoisted(() => ({
   run: vi.fn(),
   integrations: vi.fn(),
-  permission: vi.fn(),
   uid: 'operator',
   permissions: '12345',
 }));
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({ user: { uid: mocks.uid }, loading: false }),
   useTenant: () => ({ claims: { permissions: mocks.permissions }, loading: false }),
-  RequirePerm: ({ children, bit }: { children: import('react').ReactNode; bit: bigint }) =>
-    mocks.permission(bit) ? children : <div>Sem permissão</div>,
 }));
 vi.mock('@/lib/firebase/client', () => ({
   getFirebaseApp: () => ({ options: { projectId: 'demo-erp' } }),
@@ -145,7 +141,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.uid = 'operator';
   mocks.permissions = '12345';
-  mocks.permission.mockReturnValue(true);
   mocks.integrations.mockReturnValue({
     status: 'success',
     rows: [
@@ -194,9 +189,6 @@ describe('best-selling products page', () => {
     );
     expect(screen.getByRole('img', { name: 'Participação por produto pai' })).toBeTruthy();
     expect(screen.getByRole('table', { name: 'Variações de Camisa' })).toBeTruthy();
-    expect(mocks.permission).toHaveBeenCalledWith(
-      PERM.pedido.read | PERM.produto.read | PERM.integracao.read,
-    );
   });
 
   it('blocks incomplete ranges and empty states without sending a request', () => {
@@ -315,13 +307,5 @@ describe('best-selling products page', () => {
     view.redraw();
     expect(screen.getByText('Selecione os filtros e clique em Gerar relatório.')).toBeTruthy();
     expect(mocks.run).toHaveBeenCalledTimes(1);
-  });
-
-  it('gates the report and cache access on the required current permissions', () => {
-    mocks.permission.mockReturnValue(false);
-    mount();
-    expect(screen.getByText('Sem permissão')).toBeTruthy();
-    expect(mocks.integrations).not.toHaveBeenCalled();
-    expect(mocks.run).not.toHaveBeenCalled();
   });
 });

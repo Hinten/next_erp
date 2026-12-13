@@ -19,9 +19,8 @@
  * **Trust model — TOFU (Trust On First Use):** the script connects with
  * `rejectUnauthorized: false` to fetch the chain, which means the first
  * fetch is vulnerable to a MITM. For **homologação** (test data, no
- * fiscal value) this is acceptable; for **produção** you should hand-
- * verify the captured chain against ICP-Brasil's published roots before
- * trusting it.
+ * fiscal value) this is acceptable; a **produção** bundle is committed, so
+ * hand-verify it against the published roots first (`ca/README.md`).
  *
  * Usage:
  *   pnpm --filter @delfrance/integrations-nfe fetch:sefaz-ca
@@ -484,7 +483,7 @@ socket.once('secureConnect', async () => {
   mkdirSync(dirname(outFile), { recursive: true });
   writeFileSync(outFile, trustBundle, 'utf8');
   console.log(`\nWrote ${chain.length - 1} CA cert(s) to:\n  ${outFile}`);
-  console.log('\nVerify the captured chain against ICP-Brasil before trusting in produção.');
+  console.log('\nProdução: verify the bundle as ca/README.md describes before committing it.');
 
   captured = true;
   process.exit(0);

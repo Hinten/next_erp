@@ -228,6 +228,17 @@ export const PERM = {
     write: 1n << 113n,
     delete: 1n << 114n,
   },
+  // Byte 15 holds the read-only report groups. They gate the report pages and
+  // exports. The source collections still use their operational permissions.
+  relatoriosVendas: {
+    read: 1n << 120n,
+  },
+  relatoriosCheckouts: {
+    read: 1n << 121n,
+  },
+  relatoriosLocalizacao: {
+    read: 1n << 122n,
+  },
 } as const;
 
 export const PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE =

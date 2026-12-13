@@ -7,17 +7,14 @@ import { TableView, type VirtualColumn } from '@delfrance/ui';
 import type { PipelineFieldFilter } from '@delfrance/data';
 import { PERM } from '@delfrance/auth';
 import { type Produto, produtoMeta, produtoSchema } from '@delfrance/schemas';
+import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
 import { usePermission } from '@/lib/auth';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useListasDePrecos } from '@/lib/data/useListasDePrecos';
 import { resolveProdutoIdsPorTermo } from '@/lib/produtos/buscaProduto';
-import {
-  ProdutoFotoCell,
-  ProdutoIntegracoesCell,
-  ProdutoPrecoCell,
-} from './_components/ProdutoListCells';
+import { ProdutoIntegracoesCell, ProdutoPrecoCell } from './_components/ProdutoListCells';
 import { IntegracoesColumnFilter } from './_components/IntegracoesColumnFilter';
 import { ImportarMercadoLivreModal } from './_components/ImportarMercadoLivreModal';
 import { ImportarShopeeModal } from './_components/ImportarShopeeModal';
@@ -209,7 +206,7 @@ export default function ProdutosPage() {
         label: '',
         dependsOn: ['fotos'],
         width: 56,
-        renderCell: (row) => <ProdutoFotoCell db={db} produto={row.data} />,
+        renderCell: (row) => <ProdutoFotoCell db={db} produto={{ fotos: row.data.fotos }} />,
       },
       nomeColumn,
       {

@@ -4,8 +4,12 @@ The client directory and chat inbox search use indexed fragments generated from 
 
 Track the operation in [#2373](https://github.com/Hinten/next_erp/issues/2373).
 
+On the cutover night the [`cutover`](cutover.README.md) command runs this pass, after both the phone normalization and the WhatsApp merge: a WhatsApp decision can replace a client's main phone or create a client. If you run it by hand, keep that order. It never runs between a WhatsApp apply that stopped halfway and its retry, because the retry refuses clients that changed.
+
+`--apply` keeps 96 writes in flight by default. `--escritas <n>` (1–256) changes that.
+
 1. In the destination Enterprise project, follow Phase 0 of [the cutover tracker](https://github.com/Hinten/next_erp/issues/1208) to deploy the two `clientes` indexes and generated rules. Confirm both indexes are `READY` on database `default`.
-2. During Phase 2b, after the client phone normalization pass and before enabling the updated apps, run the commands below with a service account for the destination project.
+2. During Phase 2b, after the client phone normalization pass and the WhatsApp merge, and before enabling the updated apps, run the commands below with a service account for the destination project.
 
    ```sh
    pnpm --filter @delfrance/migrations migrate:cliente-busca --project <NEW>

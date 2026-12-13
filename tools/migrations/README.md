@@ -7,7 +7,7 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Forty-six dated subfolders live under `src/` today — thirty-four that write
+Forty-eight dated subfolders live under `src/` today — thirty-six that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), ten read-only audits (`audit.ts` alone, or `auditar.ts`), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
@@ -25,11 +25,18 @@ they share.
 `2026-08-ml-precos-ghost-keys` has no runbook. It is the exception, not the
 pattern.
 
-One undated folder sits beside them: `src/intFreteAdocao/`, the `int_frete`
+Two undated folders sit beside them. `src/intFreteAdocao/` is the `int_frete`
 adoption pass that three dated folders bind — `2026-10-shopee-int-frete`,
 `2026-10-li-int-frete` and `2026-10-amazon-int-frete`, each a thin
 `transform.ts` + `backfill.ts` over the same plan (`plano.ts`) and I/O
-(`executar.ts`), so the STOP verdict exists once.
+(`executar.ts`), so the STOP verdict exists once. `src/cutover/` is not a
+migration at all: it is the `cutover` command that runs the data move and every
+pass of the window overnight, in order, behind guards, and resumably after a
+crash — [`cutover.README.md`](cutover.README.md). One migration of the window is
+deliberately not in it: `2026-12-nfe-config-default` copies each filial's legacy
+NF-e numbering to the document the services read, and a person runs it after the
+night and compares the numbers before the first invoice
+([`nfe-config-default.README.md`](nfe-config-default.README.md)).
 
 Two one-time Mercado Livre tools follow this contract from OUTSIDE this
 package, in `apps/mercado-livre/scripts/`: `backfill:int-frete` (#1888) and
@@ -184,6 +191,7 @@ with one write per document, formerly 16 per page unless the row says otherwise:
 | `pedido-itens-chaves` (#2303)                             | 56 min (170,893 writes)      | ≈ 9 min (its runbook)       |
 | `drop-embeddings`                                         | 60 min 26 s (168,906 writes) | ≈ 9–15 min (its runbook)    |
 | `cliente-ultima-modificacao`                              | 35 min 14 s (130,575 writes) | ≈ 5–8 min (its runbook)     |
+| `cliente-busca` (the pool drains at each page)            | not measured                 | ≈ 12 min                    |
 | `conversa-cliente-outer-ref`                              | 3 min 55 s (1,580 writes)    | ≈ 3.5 min (the reads bind)  |
 | `nfe-totais` (was 400-op batches)                         | not measured                 | ≈ 9–27 min (the reads bind) |
 | `produto-ultima-modificacao`, `telefone-e164`             | not measured                 | `max(T_dry, W × L / 96)`    |
@@ -247,9 +255,12 @@ So a key walk needs exactly one index, and it must be declared:
    when a key-only index has no listed reader.
 3. After the index deploy, prove the planner uses it:
    `node --env-file=../../.env.local scripts/check-key-walks.mjs --project <id>`
-   (exit 1 = a page that scans, or a usage error such as an unknown flag or an
-   `--only` naming no collection in `key-walks.json`; 2 = an empty collection it
-   couldn't plan; 0 = every probed walk seeks). A row with `parent` is not probed: the checker
+   (exit 1 = a page that scans, a page whose rows came back with no plan at any
+   limit tried (`PLAN LOST` — unproven, not proven bad; the SDK drops explain
+   stats sent in a row-less message, see the script's header), or a usage error
+   such as an unknown flag or an `--only` naming no collection in
+   `key-walks.json`; 2 = a collection whose page 1 returned 0 rows; 0 = every
+   probed walk seeks). A row with `parent` is not probed: the checker
    builds a root `collection(<collection>)`, which plans nothing for a per-parent
    subcollection walk. It prints that row as `NOT PROBED`, counts it toward no
    exit code, and its index is confirmed **READY** in the project's index list

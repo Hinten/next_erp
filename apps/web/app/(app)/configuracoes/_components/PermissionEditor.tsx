@@ -26,6 +26,9 @@ const DOMAIN_LABELS: Record<keyof typeof PERM, string> = {
   cmun: 'Tabela de municípios (CEP → IBGE)',
   incidenteResolucao: 'Resolução de reclamações (marketplace)',
   aviso: 'Avisos',
+  relatoriosVendas: 'Relatórios de vendas',
+  relatoriosCheckouts: 'Relatórios de checkouts',
+  relatoriosLocalizacao: 'Relatórios de localização de produtos',
 };
 
 const ACTION_LABELS: Record<string, string> = {

@@ -129,6 +129,17 @@ async function emitir(
   return { cStat, xMotivo, chave: out.chave };
 }
 
+/**
+ * The month before `agora`, as `AAAA-MM` — a `competApur` that is "período
+ * retroativo" in ANY timezone: the current UTC month could still be a future
+ * month in São Paulo for the first three hours of the 1st.
+ */
+function mesAnteriorUtc(agora: Date): string {
+  const ano = agora.getUTCFullYear();
+  const mes = agora.getUTCMonth(); // 0-based, so this IS the previous month 1-based…
+  return mes === 0 ? `${ano - 1}-12` : `${ano}-${String(mes).padStart(2, '0')}`; // …except January.
+}
+
 /** Build the typed SefazCall context for one operation URL (tpAmb=2). */
 function buildCall(url: string, cert: NFeCertificate): SefazCall {
   assertCertNotExpired(cert);
@@ -219,13 +230,16 @@ describeOrSkip('SEFAZ-SP homologação — Reforma Tributária (IBS/CBS/IS) emis
         grupo: grupoDeAjusteDoTipo(tipo)!,
         vIBS: 1.5,
         vCBS: 13.5,
-        competApur: null,
+        // UB106a — 1-1 since NT 2025.002 v1.60 (PL_010i, homologação 07/12/2026);
+        // without it the lote failed the schema (225) and the reply had no chNFe.
+        competApur: mesAnteriorUtc(new Date()),
       },
     });
     const { cStat, xMotivo } = await emitir(fixture, 'rtc-debito05');
     // A rejection names what the v1.40/v1.51 reading got wrong: 1131/1132
     // (gTransfCred vs the CST 800 indicator), 1133/1168 (finalidade / tipo),
-    // 1129 (amounts), 1021 (a gIBSCBS the CST forbids), 1200/1202 (cClassTrib).
+    // 1129 (amounts), 1021 (a gIBSCBS the CST forbids), 1200/1202 (cClassTrib),
+    // 225 (a gTransfCred shape the vendored pack no longer matches).
     expect(
       cStat,
       `SEFAZ rejected the nota de débito 05 — ${descreverSefaz('rtc-debito05 protNFe', { cStat, xMotivo })}`,

@@ -23,6 +23,17 @@ describe('validarOperacao', () => {
     ]);
   });
 
+  it('débito 03 and 08, which SEFAZ blocks (1289), point at tpNFDebito; 07 does not', () => {
+    for (const tp of ['03', '08']) {
+      expect(validarOperacao({ tipo: 1, finNFe: 6, tpNFDebito: tp })).toEqual([
+        { path: 'tpNFDebito', message: expect.stringMatching(/bloqueou.*\(SEFAZ 1289\)$/) },
+      ]);
+    }
+    // Near-miss: the neighbouring tipos stay clean.
+    expect(validarOperacao({ tipo: 1, finNFe: 6, tpNFDebito: '07' })).toEqual([]);
+    expect(validarOperacao({ tipo: 1, finNFe: 6, tpNFDebito: '02' })).toEqual([]);
+  });
+
   it('a stale tipo after switching the finalidade points at that tipo', () => {
     expect(paths({ tipo: 1, finNFe: 1, tpNFDebito: '04', tpNFCredito: '01' })).toEqual([
       'tpNFDebito',

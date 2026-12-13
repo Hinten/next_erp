@@ -1,0 +1,37 @@
+{
+  "novo": {
+    "projeto": "<novo-projeto>",
+    "conta": "<conta-gcloud-do-projeto-novo>",
+    "serviceAccount": "./<novo-projeto>-service-account.json",
+    "bucketStorage": "<novo-projeto>.firebasestorage.app"
+  },
+  "legado": {
+    "projeto": "<projeto-legado>",
+    "conta": "<conta-gcloud-com-acesso-ao-legado>",
+    "databaseId": "(default)"
+  },
+  "exportacao": {
+    "bucketExport": "<bucket-do-export-no-legado>",
+    "bucketImport": "<bucket-de-import-na-regiao-do-projeto-novo>"
+  },
+  "auth": {
+    "parametrosHash": "./auth-hash-legado.json"
+  },
+  "sts": {
+    "job": "transferJobs/<id-do-job-semeado>",
+    "apagarNoDestinoSeUnico": true
+  },
+  "entradas": {
+    "cmunDump": null,
+    "filialMapa": null,
+    "whatsappDecisoes": null
+  },
+  "telefoneTargets": "clientes,endereco,filial,intFrete,cheque",
+  "whatsappExcluirSemCliente": 2,
+  "sondaVaziasPermitidas": [],
+  "pular": [],
+  "pularConferencia": [],
+  "censoAmazon": false,
+  "purgarHistoricoLegado": false,
+  "podarTokenHistorico": false
+}

@@ -126,7 +126,8 @@ export type DfeReferenciadoItem = z.infer<typeof dfeReferenciadoItemSchema>;
 /**
  * The IBS/CBS amounts one item of a nota de débito carries when its tipo binds
  * a fixed cClassTrib (NT 2025.002 UB14-70): débito 01/05 carry them in
- * `gTransfCred`, 02/03/08 in `gAjusteCompet` (with `competApur`, AAAA-MM),
+ * `gTransfCred`, 02/03/08 in `gAjusteCompet` — both with `competApur`,
+ * AAAA-MM (`grupoExigeCompetencia`; gTransfCred since v1.60) — and
  * 07 in `gEstornoCred`. They are AMOUNTS the operator states, never rates — no
  * alíquota applies to a transfer, an adjustment or a reversal of credit.
  *
