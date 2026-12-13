@@ -9,6 +9,8 @@ import {
   type MigrationSummary,
 } from '../runner';
 import {
+  COLECAO_DEFAULT,
+  COLECAO_LEGADA,
   conferir,
   CONFERENCIA,
   DOC_ID,
@@ -24,8 +26,8 @@ import {
 } from './transform';
 
 /**
- * Copy each filial's legacy NF-e numbering to `filiais/{id}/nfeconfig/default`,
- * the only document the NF-e services read. Runbook:
+ * Copy each filial's legacy NF-e numbering, stored under `filiais/{id}/nfe`, to
+ * `filiais/{id}/nfeconfig/default`, the only document the NF-e services read. Runbook:
  * `tools/migrations/nfe-config-default.README.md`.
  *
  *   pnpm --filter @delfrance/migrations migrate:nfe-config-default \
@@ -96,6 +98,12 @@ async function criar(
   return true;
 }
 
+/** Every document of one of the filial's two numbering subcollections. */
+async function lerColecao(db: Firestore, filialId: string, colecao: string): Promise<DocLido[]> {
+  const snap = await db.collection(`filiais/${filialId}/${colecao}`).get();
+  return snap.docs.map((d) => ({ colecao, id: d.id, dados: d.data() as Record<string, unknown> }));
+}
+
 /** Verdicts that leave nothing for a person to resolve. */
 const RESOLVIDOS: ReadonlySet<Veredito> = new Set([VEREDITO.copiar, VEREDITO.jaIgual]);
 
@@ -111,17 +119,17 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
 
   // One filial at a time: a handful of documents, and a report in reading order.
   for (const filial of filiais) {
-    const path = `filiais/${filial.id}/nfeconfig/${DOC_ID}`;
-    const snap = await ctx.db.collection(`filiais/${filial.id}/nfeconfig`).get();
-    const docs: DocLido[] = snap.docs.map((d) => ({
-      id: d.id,
-      dados: d.data() as Record<string, unknown>,
-    }));
+    const path = `filiais/${filial.id}/${COLECAO_DEFAULT}/${DOC_ID}`;
+    // Both places: `default` (written here or by the app) and the legacy auto-id docs.
+    const docs: DocLido[] = [
+      ...(await lerColecao(ctx.db, filial.id, COLECAO_DEFAULT)),
+      ...(await lerColecao(ctx.db, filial.id, COLECAO_LEGADA)),
+    ];
     docsScanned += docs.length;
 
     log(`\n[${NOME}] ${String(filial.get('razaoSocial') ?? '-')}`);
     log(`    filial    ${filial.id}  CNPJ ${String(filial.get('cnpj') ?? '-')}`);
-    for (const d of docs) log(`    stored    nfeconfig/${d.id}: ${resumo(d.dados)}`);
+    for (const d of docs) log(`    stored    ${d.colecao}/${d.id}: ${resumo(d.dados)}`);
 
     const plano = planejar(docs);
     let veredito: Veredito = plano.veredito;
@@ -132,7 +140,7 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
       conferencia = conferir(plano.emVigor, notas);
       log(`    invoices  ${descreverConferencia(plano.emVigor, conferencia)}`);
       if (plano.emVigor.ambiente !== AMBIENTE_NFE.producao) {
-        log(`    ⚠️ nfeconfig/${DOC_ID} is set to homologação`);
+        log(`    ⚠️ ${COLECAO_DEFAULT}/${DOC_ID} is set to homologação`);
       }
       // The copy is refused; a `default` already in place is only reported.
       if (plano.acao === 'copiar' && conferencia.resultado === CONFERENCIA.atrasado) {
@@ -163,7 +171,7 @@ export async function migrar(ctx: MigrationContext): Promise<MigrationSummary> {
       ctx.sink.skip(
         path,
         '(document)',
-        { armazenados: docs.map((d) => `${d.id}: ${resumo(d.dados)}`), conferencia },
+        { armazenados: docs.map((d) => `${d.colecao}/${d.id}: ${resumo(d.dados)}`), conferencia },
         veredito,
       );
       const detalhe = plano.acao === 'nada' ? `: ${plano.detalhe}` : '';

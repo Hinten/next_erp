@@ -16,8 +16,10 @@ import { DOC_ID, JANELA_ABAIXO, LIMITE_NOTAS } from './transform';
 
 type Dados = Record<string, unknown>;
 interface Corpus {
-  /** filialId → nfeconfig docs by id. */
-  configs: Record<string, Record<string, Dados>>;
+  /** filialId → the LEGACY auto-id docs, under `filiais/{id}/nfe`. */
+  nfe: Record<string, Record<string, Dados>>;
+  /** filialId → docs under `filiais/{id}/nfeconfig`, where `default` lives. */
+  nfeconfig?: Record<string, Record<string, Dados>>;
   notas?: Array<{ filialId: string; numeracao: number; serie: number }>;
   createError?: unknown;
 }
@@ -41,16 +43,18 @@ function fakeDb(corpus: Corpus) {
   const db = {
     collection: (path: string) => {
       if (path === 'filiais') {
-        const docs = Object.keys(corpus.configs).map((id) =>
+        const ids = new Set([...Object.keys(corpus.nfe), ...Object.keys(corpus.nfeconfig ?? {})]);
+        const docs = [...ids].map((id) =>
           snapshot(id, { razaoSocial: `Empresa ${id}`, cnpj: '00000000000000' }),
         );
         return { select: () => ({ get: async () => ({ docs }) }) };
       }
-      const filialId = /^filiais\/([^/]+)\/nfeconfig$/.exec(path)?.[1];
-      if (filialId === undefined) throw new Error(`unexpected collection ${path}`);
+      const m = /^filiais\/([^/]+)\/(nfe|nfeconfig)$/.exec(path);
+      if (m === null) throw new Error(`unexpected collection ${path}`);
+      const [, filialId, colecao] = m as unknown as [string, string, 'nfe' | 'nfeconfig'];
       return {
         get: async () => ({
-          docs: Object.entries(corpus.configs[filialId]!).map(([id, d]) => snapshot(id, d)),
+          docs: Object.entries(corpus[colecao]?.[filialId] ?? {}).map(([id, d]) => snapshot(id, d)),
         }),
       };
     },
@@ -94,8 +98,10 @@ function fakeDb(corpus: Corpus) {
       create: async (data: Dados) => {
         if (corpus.createError !== undefined) throw corpus.createError;
         creates.push({ path, data });
-        const [, filialId, , id] = path.split('/');
-        corpus.configs[filialId!]![id!] = data;
+        const [, filialId, colecao, id] = path.split('/');
+        expect(colecao).toBe('nfeconfig');
+        corpus.nfeconfig ??= {};
+        (corpus.nfeconfig[filialId!] ??= {})[id!] = data;
       },
     }),
   };
@@ -138,7 +144,7 @@ describe('nfe-config-default migration', () => {
   });
 
   it('dry-run: reports the copy and writes NOTHING', async () => {
-    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota });
+    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } }, notas: umaNota });
     const { ctx, lines } = ctxFor(f.db, false);
     const r = await migrar(ctx);
 
@@ -159,7 +165,7 @@ describe('nfe-config-default migration', () => {
 
   it('apply: creates `default`, keeps the legacy doc, and the services can parse it', async () => {
     const corpus: Corpus = {
-      configs: { f1: { auto1: { ...LEGADO, docId: 'auto1' } } },
+      nfe: { f1: { auto1: { ...LEGADO, docId: 'auto1' } } },
       notas: umaNota,
     };
     const f = fakeDb(corpus);
@@ -167,13 +173,39 @@ describe('nfe-config-default migration', () => {
     await migrar(ctx);
 
     expect(f.creates).toEqual([{ path: 'filiais/f1/nfeconfig/default', data: LEGADO }]);
-    expect(Object.keys(corpus.configs.f1!).sort()).toEqual(['auto1', 'default']);
+    expect(Object.keys(corpus.nfe.f1!)).toEqual(['auto1']);
+    expect(Object.keys(corpus.nfeconfig!.f1!)).toEqual(['default']);
     expect(nfeConfigSchema.parse(f.creates[0]!.data)).toMatchObject(LEGADO);
     expect(ctx.writer.committed).toBe(1);
   });
 
+  it('reads the legacy counter from `filiais/{id}/nfe`, where the Flutter app stored it', async () => {
+    // The Dart accessor is named `nfeconfig`, but its collection is `nfe`. Reading
+    // only `nfeconfig` reported every real filial `sem-config` (2026-12-13).
+    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } }, notas: umaNota });
+    const { ctx, lines } = ctxFor(f.db, true);
+    await migrar(ctx);
+
+    expect(f.creates).toEqual([{ path: 'filiais/f1/nfeconfig/default', data: LEGADO }]);
+    expect(lines.filter((l) => l.kind === 'skip')).toEqual([]);
+    expect(impresso.join('\n')).toContain('stored    nfe/auto1: serie=7 numeracao_atual=4321');
+  });
+
+  it('a `default` already in `nfeconfig` is compared, never overwritten', async () => {
+    const f = fakeDb({
+      nfe: { f1: { auto1: LEGADO } },
+      nfeconfig: { f1: { default: { ...LEGADO, numeracao_atual: 4400 } } },
+    });
+    const { ctx, lines } = ctxFor(f.db, true);
+    const r = await migrar(ctx);
+
+    expect(f.creates).toEqual([]);
+    expect(r.docsChanged).toBe(0);
+    expect(lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'diverge-do-legado']]);
+  });
+
   it('a second pass after the apply plans zero changes', async () => {
-    const corpus: Corpus = { configs: { f1: { auto1: LEGADO } }, notas: umaNota };
+    const corpus: Corpus = { nfe: { f1: { auto1: LEGADO } }, notas: umaNota };
     const f = fakeDb(corpus);
     await migrar(ctxFor(f.db, true).ctx);
     const segunda = ctxFor(f.db, true);
@@ -186,7 +218,7 @@ describe('nfe-config-default migration', () => {
 
   it('an invoice above the counter stops THAT filial and no other', async () => {
     const f = fakeDb({
-      configs: { f1: { auto1: LEGADO }, f2: { auto2: { ...LEGADO, numeracao_atual: 10 } } },
+      nfe: { f1: { auto1: LEGADO }, f2: { auto2: { ...LEGADO, numeracao_atual: 10 } } },
       notas: [...umaNota, { filialId: 'f2', numeracao: 11, serie: 7 }],
     });
     const { ctx, lines } = ctxFor(f.db, true);
@@ -201,7 +233,7 @@ describe('nfe-config-default migration', () => {
   });
 
   it('copies when the invoices cannot confirm, and says NOT VERIFIED for a person', async () => {
-    const f = fakeDb({ configs: { f1: { auto1: LEGADO } } });
+    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } } });
     await migrar(ctxFor(f.db, true).ctx);
 
     expect(f.creates).toHaveLength(1);
@@ -211,7 +243,7 @@ describe('nfe-config-default migration', () => {
   });
 
   it('bounds the cross-check: one filial, just below the counter, limited, projected', async () => {
-    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota });
+    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } }, notas: umaNota });
     await migrar(ctxFor(f.db, false).ctx);
     expect(f.consultas).toEqual([
       {
@@ -225,7 +257,7 @@ describe('nfe-config-default migration', () => {
 
   it('touches nothing for a filial that needs a person, and lists it', async () => {
     const f = fakeDb({
-      configs: {
+      nfe: {
         dois: { a: LEGADO, b: LEGADO },
         homo: { a: { ...LEGADO, ambiente: '2' } },
         vazia: {},
@@ -249,7 +281,7 @@ describe('nfe-config-default migration', () => {
   });
 
   it('a `default` created in between wins, and is never logged as a change', async () => {
-    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(6) });
+    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(6) });
     const { ctx, lines } = ctxFor(f.db, true);
     const r = await migrar(ctx);
     expect(r.docsChanged).toBe(0);
@@ -258,7 +290,7 @@ describe('nfe-config-default migration', () => {
   });
 
   it('any other fault aborts the run instead of becoming a verdict', async () => {
-    const f = fakeDb({ configs: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(14) });
+    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(14) });
     await expect(migrar(ctxFor(f.db, true).ctx)).rejects.toThrow('grpc 14');
   });
 });

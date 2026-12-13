@@ -3,9 +3,13 @@
  * does the IO, and `tools/migrations/nfe-config-default.README.md` is the runbook.
  *
  * The legacy app saved each filial's counters in an AUTO-ID document under
- * `filiais/{id}/nfeconfig` and read them back with `documents.first()`. The new
- * services read exactly one path, `nfeconfig/default`. So after the import every
- * filial looks unconfigured, although its numbering is right there.
+ * `filiais/{id}/nfe` and read them back with `documents.first()`. ⚠️ Its Dart
+ * accessor is NAMED `nfeconfig`, but the collection it reads and writes is `nfe`
+ * (`NFE_CONFIG_COLLECTION` in `.old/packages/nfe_client/lib/src/models.dart`
+ * names the filial collection, a wildcard and `nfe`). This script first read
+ * `nfeconfig` and found nothing on the real import. The new services read exactly
+ * one path, `nfeconfig/default`. So after the import every filial looks
+ * unconfigured, although its numbering is right there.
  *
  * ⚠️ **This module never chooses a fiscal number.** It copies the one stored
  * value or it refuses. Two candidates, a field that does not validate, another
@@ -23,13 +27,24 @@ export const NOME = 'nfe-config-default';
  */
 export const DOC_ID = 'default';
 
+/** Where `default` lives: the one collection the new services read. */
+export const COLECAO_DEFAULT = 'nfeconfig';
+
+/** Where the legacy app stored its counters (auto-id documents). */
+export const COLECAO_LEGADA = 'nfe';
+
 /** The four fields that decide what the next invoice looks like, in print order. */
 export const CAMPOS_FISCAIS = ['serie', 'numeracao_atual', 'idLote', 'ambiente'] as const;
 
 type Dados = Record<string, unknown>;
 
-/** One stored `nfeconfig` document. */
+/**
+ * One stored numbering document. Only `nfeconfig/default` is the one the services
+ * read; every other document, in either collection, is a legacy candidate.
+ */
 export interface DocLido {
+  /** The subcollection under the filial: `COLECAO_DEFAULT` or `COLECAO_LEGADA`. */
+  readonly colecao: string;
   readonly id: string;
   readonly dados: Dados;
 }
@@ -113,10 +128,16 @@ function conteudoDe(dados: Dados, config: NFeConfig): { conteudo: Dados; naoCopi
   return { conteudo, naoCopiados: naoCopiados.sort() };
 }
 
-/** Decide one filial from every document stored under its `nfeconfig`. */
+/**
+ * Decide one filial from every document stored under its `nfeconfig` and its
+ * legacy `nfe`. A document other than `nfeconfig/default` is a candidate wherever
+ * it sits: a stray one in `nfeconfig` was written by nobody this repo knows, so it
+ * makes the choice a person's (`varios-legados`) rather than being ignored.
+ */
 export function planejar(docs: readonly DocLido[]): Plano {
-  const atual = docs.find((d) => d.id === DOC_ID);
-  const legados = docs.filter((d) => d.id !== DOC_ID);
+  const ehDefault = (d: DocLido) => d.colecao === COLECAO_DEFAULT && d.id === DOC_ID;
+  const atual = docs.find(ehDefault);
+  const legados = docs.filter((d) => !ehDefault(d));
   const legado = legados.length === 1 ? legados[0]! : null;
 
   if (atual !== undefined) return compararComDefault(atual, legado, legados.length);

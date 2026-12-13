@@ -13,7 +13,28 @@ import {
 
 /** Invented numbers: no value here comes from a real filial. */
 const LEGADO = { serie: 7, numeracao_atual: 4321, idLote: 88, ambiente: '1' };
-const doc = (id: string, dados: Record<string, unknown>): DocLido => ({ id, dados });
+/** `default` sits in `nfeconfig`; every other id defaults to the legacy `nfe`. */
+const doc = (
+  id: string,
+  dados: Record<string, unknown>,
+  colecao = id === 'default' ? 'nfeconfig' : 'nfe',
+): DocLido => ({ colecao, id, dados });
+
+describe('planejar: which document is `default`', () => {
+  it('a LEGACY document whose id happens to be `default` is a candidate, not the current one', () => {
+    expect(planejar([doc('default', LEGADO, 'nfe')])).toMatchObject({
+      acao: 'copiar',
+      veredito: VEREDITO.copiar,
+    });
+  });
+
+  it('a stray non-default document in `nfeconfig` is a candidate too, so a person decides', () => {
+    expect(planejar([doc('solto', LEGADO, 'nfeconfig'), doc('auto1', LEGADO)])).toMatchObject({
+      acao: 'nada',
+      veredito: VEREDITO.variosLegados,
+    });
+  });
+});
 
 describe('planejar without a default document', () => {
   it('copies the one valid produção document, value for value', () => {

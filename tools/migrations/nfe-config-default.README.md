@@ -4,7 +4,15 @@ Copies each filial's NF-e counters from the legacy document to
 `filiais/{id}/nfeconfig/default`, and touches nothing else.
 
 The legacy app saved the counters in a document with an **auto-generated id**
-under `filiais/{id}/nfeconfig`, and read them with `documents.first()`. The new
+under `filiais/{id}/nfe`, and read them with `documents.first()`.
+
+⚠️ **The collection is `nfe`, not `nfeconfig`.** The Dart accessor is named
+`nfeconfig`, but `NFE_CONFIG_COLLECTION` in
+`.old/packages/nfe_client/lib/src/models.dart` points at `nfe` (so does
+`legacy-rules-coverage.md`). The first version of this script read only
+`nfeconfig` and reported every real filial `sem-config` on 2026-12-13.
+
+The new
 services read one path only, `nfeconfig/default`
 (`packages/integrations/nfe/src/numeracao/firestore-adapter.ts`, the NF-e config
 panel in `apps/web`). So after the import every filial looks unconfigured and
@@ -30,19 +38,19 @@ the run is that someone reads the numbers and compares them.
 
 ## What it decides
 
-| stored under `filiais/{id}/nfeconfig`                      | verdict                 | effect                                                                      |
-| ---------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------- |
-| no `default`, exactly one valid produção document          | `copiar`                | **create** `default` with the same stored fields; the legacy document stays |
-| `default`, same four values as the legacy document         | `ja-igual`              | nothing. This is the idempotence                                            |
-| `default`, different values                                | `diverge-do-legado`     | nothing, and it names the fields. Normal once the app has issued invoices   |
-| `default`, with no legacy document or with several         | `sem-comparacao`        | nothing                                                                     |
-| `default` that does not validate                           | `default-invalido`      | nothing. The services cannot read it: fix it by hand                        |
-| no `default`, several legacy documents                     | `varios-legados`        | nothing. It prints all of them; a person says which one counted             |
-| no `default`, a missing or invalid field                   | `legado-invalido`       | nothing, and it names the field                                             |
-| no `default`, `ambiente` is not produção (`'1'`)           | `ambiente-nao-producao` | nothing                                                                     |
-| nothing at all                                             | `sem-config`            | nothing. A filial that issues no invoices looks like this too               |
-| an imported invoice of the same série is above the counter | `contador-atrasado`     | nothing. Copying it would repeat a used number                              |
-| someone created `default` between the read and the write   | `criado-por-outro`      | nothing. The other writer wins; run again to see what it wrote              |
+| stored under `nfeconfig` (`default`) and `nfe` (legacy)                                         | verdict                 | effect                                                                      |
+| ----------------------------------------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------- |
+| no `default`, exactly one valid produção document                                               | `copiar`                | **create** `default` with the same stored fields; the legacy document stays |
+| `default`, same four values as the legacy document                                              | `ja-igual`              | nothing. This is the idempotence                                            |
+| `default`, different values                                                                     | `diverge-do-legado`     | nothing, and it names the fields. Normal once the app has issued invoices   |
+| `default`, with no legacy document or with several                                              | `sem-comparacao`        | nothing                                                                     |
+| `default` that does not validate                                                                | `default-invalido`      | nothing. The services cannot read it: fix it by hand                        |
+| no `default`, several legacy documents (a stray non-`default` doc in `nfeconfig` counts as one) | `varios-legados`        | nothing. It prints all of them; a person says which one counted             |
+| no `default`, a missing or invalid field                                                        | `legado-invalido`       | nothing, and it names the field                                             |
+| no `default`, `ambiente` is not produção (`'1'`)                                                | `ambiente-nao-producao` | nothing                                                                     |
+| nothing at all                                                                                  | `sem-config`            | nothing. A filial that issues no invoices looks like this too               |
+| an imported invoice of the same série is above the counter                                      | `contador-atrasado`     | nothing. Copying it would repeat a used number                              |
+| someone created `default` between the read and the write                                        | `criado-por-outro`      | nothing. The other writer wins; run again to see what it wrote              |
 
 "The same stored fields" means the ones `nfeConfigSchema` models. A field the
 document does not have is not invented: the schema's defaults keep deciding it at
@@ -75,7 +83,7 @@ What it cannot see:
   filial with bigger numbers. That reads `NOT VERIFIED`.
 
 **Cost.** One query per filial on the existing `nfev4 (filialId, numeracao)`
-index, bounded to 200 documents, plus one small read of `nfeconfig`. Firestore
+index, bounded to 200 documents, plus one small read each of `nfeconfig` and `nfe`. Firestore
 Enterprise bills the data scanned, and projection does not reduce it, so the
 bound is what matters. ⚠️ Not measured on the real data. If that index were not
 READY the query would still answer, by scanning the whole `nfev4` collection
