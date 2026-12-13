@@ -7,7 +7,8 @@
  * `enviando` / `aguardandoResposta` / `epecAprovado`, then: transmits approved
  * EPECs once the filial leaves contingency, reconciles due lotes by receipt
  * (`reconcileByRecibo`, deduped by `nRec`), and consults legacy (no-`nRec`) docs
- * by chave.
+ * by chave. A doc whose send got no answer from SEFAZ (`envioSemResposta`) is
+ * left alone: it waits for the operator to re-send it.
  *
  * Per-item failures of a KNOWN class (`descreverFalhaConhecida`, the one table
  * in `orchestrator/falhas.ts`) are accumulated in `errors` and the run goes on;
@@ -29,6 +30,7 @@ import {
 import {
   type CartaCorrecao,
   ESTADO_ENVI_NFE_MSG,
+  envioSemResposta,
   ESTADO_NFE,
   type EstadoNFe,
   type NotaFiscalEletronica,
@@ -89,6 +91,11 @@ interface PendingDoc {
   readonly proximaConsultaEm: number | null;
   /** The persist-before-send anchor — feeds `buildNFeProc` when the consult recovers `autorizada`. */
   readonly xml_assinado: string | null;
+  /**
+   * On an in-flight doc with no `nRec`, the mark of a send SEFAZ never
+   * answered (`envioSemResposta`). The RAW stored value — any type.
+   */
+  readonly error: string | null;
 }
 
 /**
@@ -310,6 +317,16 @@ export async function runProcessarPendentes(args: {
         if (falha == null) throw e;
         errors.push({ chave: data.chave, error: falha.mensagem });
       }
+      continue;
+    }
+
+    // A send SEFAZ never answered waits for the operator, by design (Lucas,
+    // 2026-12-13: no automatic retry). The re-send ("Emitir NF-e") retransmits
+    // the stored bytes and recovers it; a consult here would only turn a 217
+    // into `rejeitada`, and the next emit would regenerate over bytes SEFAZ may
+    // still hold. No SEFAZ call, nothing written.
+    if (envioSemResposta(data)) {
+      stillPending++;
       continue;
     }
 

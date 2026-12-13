@@ -38,6 +38,7 @@ import {
 import { z } from 'zod';
 
 import { ID_DEST, IND_IE_DEST, type DestinatarioNFe, type IdDest } from './destinatarioNFe';
+import { CODIGO_ENVIO_SEM_RESPOSTA } from './envioSemResposta';
 import { isRuntimeNotReadyBeforeSend } from './withNFeRetry';
 
 /** An in-app route the notification offers under its message. */
@@ -456,6 +457,13 @@ export function notificationForNFeError(
       color: 'red',
     };
   }
+  // SEFAZ never answered the send (apps/nfe's `NFeEnvioSemRespostaError`): the
+  // NF-e is saved and nothing retries it, so the server's own pt-BR text says
+  // what to do. Yellow, like every unknown outcome — never the red that invites
+  // a re-click while SEFAZ is still down.
+  if (envioSemRespostaDoServidor(err)) {
+    return { title: 'Sem resposta da SEFAZ', message: err.message, color: 'yellow' };
+  }
   if (err instanceof NFeServerError) {
     return {
       title: 'Erro no servidor de NF-e',
@@ -490,6 +498,21 @@ const alvoRejeicaoSchema = z.object({
   nfeId: z.string().min(1),
 });
 
+/**
+ * True for apps/nfe's answer to a send SEFAZ never answered: a 5xx whose body
+ * carries `code: 'NFeEnvioSemRespostaError'`. The NF-e is saved in flight with
+ * its signed XML and an `error` mark; the operator re-sends it later.
+ */
+function envioSemRespostaDoServidor(err: unknown): err is NFeServerError {
+  return (
+    err instanceof NFeServerError &&
+    err.body !== null &&
+    typeof err.body === 'object' &&
+    'code' in err.body &&
+    (err.body as { code: unknown }).code === CODIGO_ENVIO_SEM_RESPOSTA
+  );
+}
+
 function notificationForUnknownEmitOutcome(diagnostic: string): NotificationShape {
   return {
     title: 'Resultado da emissão desconhecido',
@@ -512,6 +535,9 @@ export async function notificationForNFeErrorComContexto(
   carregar: CarregarContextoRejeicao,
 ): Promise<NotificationShape> {
   if (err instanceof NFeTimeoutError) return notificationForNFeError(err);
+  // Not an unknown outcome to the server: it KNOWS SEFAZ did not answer and
+  // already recorded it — its message says what to do.
+  if (envioSemRespostaDoServidor(err)) return notificationForNFeError(err);
   if (err instanceof NFeNetworkError) {
     return notificationForUnknownEmitOutcome('Falha de comunicação com a integração fiscal.');
   }

@@ -41,6 +41,43 @@ export class NFeDocAusenteError extends NFeOrchestratorError {
   }
 }
 /**
+ * What the operator reads when a send got no answer from SEFAZ — the text of
+ * {@link NFeEnvioSemRespostaError} and of the `error` mark on the NF-e
+ * (`marcarEnvioSemResposta`). pt-BR, since apps/web shows it as is.
+ */
+export const MENSAGEM_ENVIO_SEM_RESPOSTA =
+  'A SEFAZ não respondeu ao envio desta NF-e (tempo esgotado ou falha de comunicação). ' +
+  'A NF-e ficou salva com o mesmo XML assinado e nada será reenviado automaticamente. ' +
+  'Quando a SEFAZ voltar, clique em Emitir NF-e: o reenvio usa o mesmo XML e recupera ' +
+  'a nota se a SEFAZ já a tiver recebido.';
+
+/**
+ * The send of an NF-e lote to SEFAZ got no answer: `autorizarLote` failed at
+ * the transport (`NFeTransportError` — a timeout, a dropped connection, an
+ * HTTP error, a SOAP Fault) AFTER the persist-before-send anchor was written,
+ * so SEFAZ may or may not hold the NF-e.
+ *
+ * By the time this is thrown the failure is recorded: an `enviNfe` audit row
+ * (estado `'e'`, the transport message in `error`) and the `error` mark on
+ * each anchor the send still owns (`marcarEnvioSemResposta`). Nothing retries
+ * it (Lucas, 2026-12-13): the operator re-sends with "Emitir NF-e", which
+ * retransmits the stored bytes (#396), and that recovers it — see
+ * `envioSemResposta` in `@delfrance/schemas`.
+ *
+ * `POST /emitir` answers it 500 with `code: 'NFeEnvioSemRespostaError'`; a
+ * batch member reports that code (`falhas.ts`). `cause` is the transport
+ * error — never log or serialize it raw (rule 9: it carries `responseBody`).
+ */
+export class NFeEnvioSemRespostaError extends Error {
+  constructor(
+    message: string,
+    public override readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = 'NFeEnvioSemRespostaError';
+  }
+}
+/**
  * Pre-check abort: a número in the requested inutilização range belongs to an
  * already-authorized NF-e (aprovada / EPEC aprovado / cancelada). Inutilizing
  * it would be consumo indevido, so the event is never sent. The route maps

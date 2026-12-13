@@ -143,6 +143,44 @@ export function buildEnviNFeMsgFromLote(params: {
 }
 
 /**
+ * The audit row of a lote send that got NO answer (`autorizarLote` threw
+ * `NFeTransportError` — a timeout, a dropped connection, an HTTP error, a SOAP
+ * Fault). Same row as {@link buildEnviNFeMsgFromLote}, minus everything a
+ * reply would carry: estado `error` (`'e'`), `error` = the transport's own
+ * message. The `xml_enviado` is what was sent, so the comunicações screen can
+ * show it and "Verificar novamente" can find the chave from this row — before
+ * this row existed, a send that died left no trace there at all.
+ *
+ * `erro` is the error's MESSAGE only — never its `responseBody` (rule 9: a
+ * SOAP reply can echo the signed XML).
+ */
+export function buildEnviNFeMsgSemResposta(params: {
+  chave: string;
+  idLote: number;
+  tpEmis: TpEmis;
+  signedXml: string;
+  indSinc: '0' | '1';
+  erro: string;
+}): Record<string, unknown> {
+  const now = new Date().toISOString();
+  return enviNfeMsgCollection.parse({
+    targetsChnfe: [params.chave],
+    idLote: params.idLote,
+    indSinc: params.indSinc,
+    xml_enviado: params.signedXml,
+    xml_retorno: null,
+    nRec: null,
+    cStat: null,
+    xMotivo: null,
+    error: params.erro,
+    tpEmis: params.tpEmis,
+    estado: ESTADO_ENVI_NFE_MSG.error,
+    timestamp: now,
+    ultima_modificacao: now,
+  });
+}
+
+/**
  * Build a typed write payload for a `consReciNFe` (preferred — has
  * the lote receipt) or `consSitNFe` (fallback — by chave) round-trip.
  * The `nRec` is carried forward from the originating lote message so
@@ -714,6 +752,62 @@ export async function gravarAncoraDoLote(
       return recusa(current);
     }
     tx.set(nfeRef, docData);
+    return { written: true };
+  });
+}
+
+/**
+ * Mark an anchor whose send got NO answer from SEFAZ (`autorizarLote` threw
+ * `NFeTransportError`): writes `error` = `mensagem` and the modification
+ * stamp, and nothing else. The doc stays the #396 anchor it was — estado,
+ * chave, `xml_assinado`, no `nRec` — so the operator's re-send ("Emitir NF-e")
+ * retransmits the same bytes, and that recovers it. `envioSemResposta` in
+ * `@delfrance/schemas` reads the mark: the backstop sweep skips the doc, and
+ * a consult answering 217 leaves it in flight instead of `rejeitada`.
+ *
+ * The send reservation (`proximaConsultaEm`) is deliberately KEPT: SEFAZ may
+ * still be processing a lote whose reply was lost (the MOC's pendente-de-retorno
+ * caution), so a re-send waits until it expires, as before this mark existed.
+ *
+ * Class A (root `CLAUDE.md` rule 7), decided on the `tx.get` snapshot only:
+ * written while the doc is still THIS run's claim — not final, the same
+ * `idLote`, in flight, no `nRec`. A doc another run claimed or answered since
+ * is left alone and its live truth returned. A missing doc throws
+ * `NFeDocAusenteError` (the run anchored it before the send, so a merge would
+ * only mint a partial doc).
+ */
+export async function marcarEnvioSemResposta(
+  fs: Firestore,
+  nfeRef: FirebaseFirestore.DocumentReference,
+  idLote: number,
+  mensagem: string,
+): Promise<GuardedPersistResult> {
+  return await fs.runTransaction(async (tx): Promise<GuardedPersistResult> => {
+    const snap = await tx.get(nfeRef);
+    if (!snap.exists) {
+      throw new NFeDocAusenteError(
+        nfeRef.path,
+        `nfev4 ${nfeRef.path} ausente ao registrar o envio sem resposta do lote ${idLote} — ` +
+          'nada gravado',
+      );
+    }
+    const current = nfev4Collection.parseRead(snap.data(), nfeRef.path);
+    if (
+      isEstadoFinalNFe(current.estado) ||
+      current.nRec != null ||
+      !guardHolds(
+        { expectedIdLote: String(idLote), requireInFlight: true },
+        current,
+        snap.updateTime,
+      )
+    ) {
+      return recusa(current);
+    }
+    tx.set(
+      nfeRef,
+      nfev4Collection.parseMerge({ error: mensagem, ultima_modificacao: new Date().toISOString() }),
+      { merge: true },
+    );
     return { written: true };
   });
 }

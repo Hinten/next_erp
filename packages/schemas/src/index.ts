@@ -1400,6 +1400,7 @@ export {
   ESTADOS_FINAIS_NFE,
   isEstadoFinalNFe,
   nfeImprimivel,
+  envioSemResposta,
   CHAVE_NFE_REGEX,
   nfeTotaisSchema,
   nfeTotaisRtcSchema,

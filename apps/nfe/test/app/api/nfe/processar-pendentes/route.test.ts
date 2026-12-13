@@ -1638,3 +1638,65 @@ describe('POST /api/nfe/processar-pendentes — a send in progress (#1675)', () 
     expect(docs[pathDe(64)]).toMatchObject({ estado: ESTADO_NFE.aprovada, xml_assinado: null });
   });
 });
+
+describe('POST /api/nfe/processar-pendentes — a send SEFAZ never answered waits for the operator (2026-12-13)', () => {
+  const MARCA = 'A SEFAZ não respondeu ao envio desta NF-e. Detalhe: tempo esgotado';
+
+  beforeEach(() => {
+    vi.mocked(consultarSituacaoNFe).mockImplementation(async (_call, body) =>
+      autorizadaPara(body.chave),
+    );
+  });
+
+  it('a marked anchor whose reservation passed is NOT consulted and NOT written, tick after tick; an unmarked one beside it is', async () => {
+    const marcado = {
+      ...anchorDoc(71, Date.now() - 3 * HOUR_MS),
+      proximaConsultaEm: nowMicros() - 1,
+      error: MARCA,
+    };
+    const semMarca = {
+      ...anchorDoc(72, Date.now() - 3 * HOUR_MS),
+      proximaConsultaEm: nowMicros() - 1,
+    };
+    const { fs, docs, writes } = fakeFirestore({ [pathDe(71)]: marcado, [pathDe(72)]: semMarca });
+    vi.mocked(getAdminFirestore).mockReturnValue(fs);
+
+    for (let tick = 0; tick < 2; tick++) {
+      const res = await POST(req());
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ stillPending: 1, errors: [] });
+    }
+
+    expect(consultedChaves()).toEqual([chaveDe(72)]);
+    expect(writes.some((w) => w.path === pathDe(71))).toBe(false);
+    expect(docs[pathDe(71)]).toMatchObject({ estado: ESTADO_NFE.enviando, error: MARCA });
+    // Near-miss: the unmarked anchor is recovered exactly as before.
+    expect(docs[pathDe(72)]).toMatchObject({ estado: ESTADO_NFE.aprovada });
+  });
+
+  it('near-miss: a doc in flight on a RECEIPT is reconciled as before even if it carries an error text', async () => {
+    const comRecibo = {
+      ...anchorDoc(73, Date.now() - 3 * HOUR_MS),
+      estado: ESTADO_NFE.aguardandoResposta,
+      nRec: '351000000000731',
+      proximaConsultaEm: nowMicros() - 1,
+      error: MARCA,
+    };
+    const { fs } = fakeFirestore({ [pathDe(73)]: comRecibo });
+    vi.mocked(getAdminFirestore).mockReturnValue(fs);
+    vi.mocked(consultarLote).mockResolvedValue({
+      tpAmb: '2',
+      verAplic: 'SP',
+      nRec: '351000000000731',
+      cStat: '105',
+      xMotivo: 'Lote em processamento',
+      cUF: '35',
+      dhRecbto: '2026-12-13T10:30:00-03:00',
+      versao: '4.00',
+    } as never);
+
+    await POST(req());
+
+    expect(vi.mocked(consultarLote)).toHaveBeenCalledTimes(1);
+  });
+});
