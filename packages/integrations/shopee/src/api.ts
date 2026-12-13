@@ -1041,7 +1041,15 @@ export interface ShopeePartnerConfig {
   readonly partnerId: number;
   readonly partnerKey: string;
   readonly hosts: ShopeeHosts;
-  readonly fetch?: typeof globalThis.fetch;
+  /**
+   * The transport, REQUIRED (#1531). Once the app's PII Necessity Declaration
+   * is ON, Shopee refuses every OpenAPI call from an IP the app did not
+   * declare, so the caller has to choose the transport on purpose:
+   * `apps/shopee` passes the static-egress fetch from `shopeeConfig()`. A
+   * default of `globalThis.fetch` here would let a forgotten call site leave
+   * from Cloud Run's rotating pool and fail at Shopee instead of at compile time.
+   */
+  readonly fetch: typeof globalThis.fetch;
   /** Injected clock, milliseconds. Defaults to `Date.now`. */
   readonly now?: () => number;
   /** Called on a SUCCESSFUL call that carried a `warning`. Never on a failure. */
@@ -2693,7 +2701,7 @@ function transportFrom(c: ShopeePartnerConfig): ShopeeTransport {
     partnerId: c.partnerId,
     partnerKey: c.partnerKey,
     apiHost: c.hosts.apiHost,
-    fetch: c.fetch ?? globalThis.fetch,
+    fetch: c.fetch,
     now: c.now ?? (() => Date.now()),
   };
   return c.onWarning === undefined ? base : { ...base, onWarning: c.onWarning };

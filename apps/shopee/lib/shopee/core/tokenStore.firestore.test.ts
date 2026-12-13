@@ -102,6 +102,9 @@ const CONFIG: ShopeeOAuthConfig = {
   partnerId: 1234567,
   partnerKey: 'chave-de-teste',
   hosts: resolveShopeeHosts({ sandbox: true }),
+  // Required by the package since #1531. Every case injects `refresh`, so a
+  // call reaching this transport is a test bug — and must never hit the network.
+  fetch: () => Promise.reject(new Error('fetch não deveria ser chamado: o refresh é injetado')),
 };
 
 /**

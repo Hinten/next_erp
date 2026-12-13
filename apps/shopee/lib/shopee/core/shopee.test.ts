@@ -201,6 +201,10 @@ describe('getAccessToken', () => {
         partnerId: 1234567,
         partnerKey: 'chave-de-teste',
         hosts: ctx.config.hosts,
+        // #1531: the refresh is an OpenAPI call too, so it leaves through the
+        // SAME egress transport as every other Shopee call — a refresh from an
+        // undeclared IP is refused once the PII declaration is ON.
+        fetch: ctx.config.fetch,
       },
       // ⚠️ The REFRESH subject, whose union has no `main_account` arm.
       subject: { kind: 'shop', shopId: 111 },

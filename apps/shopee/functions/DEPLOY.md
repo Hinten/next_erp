@@ -29,7 +29,8 @@ backend's console.
 first deploy — this codebase, the IAM below, the backend's console env (the real
 `SHOPEE_TASKS_REGION`; `SHOPEE_SANDBOX` UNSET) and the valves under "Runtime
 env" — is a migration-window operation (#1998, a phase step of #1208), never an
-agent's and never part of a PR. Static egress (`vpcAccess`) is #1531.
+agent's and never part of a PR. Static egress is #1531 — the runbook is
+`../EGRESS.md`, and the three build variables are under **Prerequisites**.
 
 Nothing here is blocked on that rollout: until the queue exists the receiver
 falls back to persisting each push as `failed` and the 30-minute sweep drains it,
@@ -69,6 +70,19 @@ the bundle, proven before the first deploy.
   console once this codebase is deployed there (production: #1998).
   Never as a `value: ''` row — App Hosting rejects the whole manifest
   (`fah/invalid-apphosting-yaml`) before the build starts.
+- **Static egress — production only** (#1531, runbook `../EGRESS.md`). Three
+  BUILD-time variables, inlined by `build.mjs`, **all three or none** (the
+  build refuses one or two):
+  `SHOPEE_EGRESS_PROXY_URL` (the proxy VM's internal origin,
+  `http://10.8.4.2:3128`), `SHOPEE_VPC_NETWORK` (`shopee-egress`) and
+  `SHOPEE_VPC_SUBNET` (`shopee-egress-run`). With them, `src/options.ts` sets
+  `networkInterface` + `vpcEgress: 'PRIVATE_RANGES_ONLY'` on all twenty
+  functions and every Shopee call goes through the proxy, whose static IP is
+  the one declared at Shopee. Without them, every call leaves from Cloud Run's
+  rotating pool — right for staging's sandbox app, and REFUSED by Shopee in
+  production once the app's "PII Necessity Declaration" is ON. The preflight
+  table prints all three. Build the VPC and the VM first: a `networkInterface`
+  naming a network that does not exist fails the deploy.
 - **One-time IAM** (see below) — required before the callback URL cutover
   (#1534) so the receiver can enqueue.
 
