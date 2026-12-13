@@ -28,7 +28,8 @@ export interface ShopeeOAuthConfig {
   readonly partnerId: number;
   readonly partnerKey: string;
   readonly hosts: ShopeeHosts;
-  readonly fetch?: typeof globalThis.fetch;
+  /** The transport, REQUIRED — see `ShopeePartnerConfig.fetch` (#1531). */
+  readonly fetch: typeof globalThis.fetch;
   /** Injected clock, milliseconds. Defaults to `Date.now`. */
   readonly now?: () => number;
 }
@@ -198,7 +199,7 @@ function transportFrom(c: ShopeeOAuthConfig): ShopeeTransport {
     partnerId: c.partnerId,
     partnerKey: c.partnerKey,
     apiHost: c.hosts.apiHost,
-    fetch: c.fetch ?? globalThis.fetch,
+    fetch: c.fetch,
     now: c.now ?? (() => Date.now()),
   };
 }

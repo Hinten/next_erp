@@ -73,10 +73,11 @@ runConfig:
 # Everything else here is still short, and `get_brand_list` is still the next
 # candidate to page a slow endpoint itself (the caller loops today, deliberately).
 #
-# No `runConfig.vpcAccess` — Shopee's IP allow-list (master plan P2 option D:
-# a static-egress VPC connector + reserved IP) is migration-window
-# infrastructure (root CLAUDE.md rule 8) — #1531, a #1208 phase step — and
-# this block lands only in a code PR after that infrastructure exists.
+# No `runConfig.vpcAccess` HERE, on purpose: the Shopee static egress (#1531)
+# lives in `apphosting.production.yaml`, which App Hosting merges over this file
+# only on a backend whose Environment name is `production`. A vpcAccess here
+# would reach staging too, which has no such VPC and needs none (the sandbox
+# test app declares no IP). Infrastructure and order: apps/shopee/EGRESS.md.
 #
 # Env (set per-environment in the Firebase console → App Hosting → Environment
 # variables, or via Cloud Secret Manager for secrets; required unless marked

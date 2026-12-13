@@ -128,6 +128,7 @@ export async function GET(req: Request): Promise<NextResponse> {
       partnerId: ctx.config.partnerId,
       partnerKey: ctx.config.partnerKey,
       hosts: ctx.config.hosts,
+      fetch: ctx.config.fetch,
     });
     const shop = await findAuthorizedShop(partnerClient, shopId);
     if (shop === null) {

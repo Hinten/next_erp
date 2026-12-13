@@ -1526,7 +1526,7 @@ step (root CLAUDE.md rule 8, #1998).
 and the redirect URL's **domain** is registered per app in the Shopee console —
 `https://<this-app>/api/oauth/shopee/callback`.
 
-⚠️ **Static egress is a prerequisite, not a step here.** Shopee's IP allow-list
-(master plan P2, option D: a VPC connector, a subnet, a firewall rule, a reserved
-IP and a proxy VM) is migration-window infrastructure (root CLAUDE.md rule 8,
-#1531); `apphosting.yaml` gains no `vpcAccess` before it exists.
+⚠️ **Static egress (#1531, `EGRESS.md`).** With the PII declaration ON, Shopee
+refuses EVERY call from an undeclared IP, so each Shopee client takes
+`shopeeConfig().fetch` (`core/egressoShopee.ts`): a proxy VM via
+`apphosting.production.yaml` + three functions build vars. Infra: rule 8.

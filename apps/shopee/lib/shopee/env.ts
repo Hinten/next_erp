@@ -68,6 +68,7 @@ import {
   type ShopeeHosts,
   resolveShopeeHosts,
 } from '@delfrance/integrations-shopee';
+import { fetchDeEgressoShopee } from './core/egressoShopee';
 
 /**
  * ⚠️ ONE class, re-exported rather than redeclared.
@@ -101,6 +102,13 @@ export interface ShopeeConfig {
    * See {@link shopeeVariationsPath}.
    */
   readonly variationsPath: string | null;
+  /**
+   * The transport for EVERY Shopee call, already bound to the static-egress
+   * proxy when {@link shopeeEgressProxyUrl} is set (#1531). Pass it on to every
+   * package config: the package makes `fetch` required, so a config that drops
+   * it does not compile.
+   */
+  readonly fetch: typeof globalThis.fetch;
 }
 
 /**
@@ -251,7 +259,47 @@ export function shopeeConfig(): ShopeeConfig {
     redirectUri: shopeeRedirectUri(),
     sandbox: shopeeSandbox(),
     variationsPath: shopeeVariationsPath(),
+    fetch: fetchDeEgressoShopee(shopeeEgressProxyUrl()),
   };
+}
+
+/**
+ * The static-egress forward proxy every Shopee call goes through, as a
+ * normalised origin (`http://10.8.4.2:3128`), or `null` when unset or blank —
+ * the direct path (#1531, runbook `apps/shopee/EGRESS.md`).
+ *
+ * ⚠️ Read by DOT ACCESS, not through `envValue`: the functions bundle INLINES
+ * this value at build time (`functions/build.mjs` `define`, together with the
+ * VPC network and subnet it must agree with), and esbuild can only replace a
+ * static member expression. On App Hosting it is a plain runtime read.
+ *
+ * ⚠️ A value that is not a bare `http(s)://host[:port]` origin THROWS rather
+ * than falling back to the direct path: with the PII Necessity Declaration ON,
+ * the direct path is refused by Shopee anyway, and a typo should name the
+ * variable here instead of surfacing as Shopee errors on every call. The
+ * messages never echo the value, which may carry proxy credentials.
+ */
+export function shopeeEgressProxyUrl(): string | null {
+  const raw = process.env.SHOPEE_EGRESS_PROXY_URL?.trim();
+  if (raw == null || raw.length === 0) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch (err) {
+    if (err instanceof TypeError) {
+      throw new ShopeeConfigError('SHOPEE_EGRESS_PROXY_URL não é uma URL válida.');
+    }
+    throw err;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new ShopeeConfigError('SHOPEE_EGRESS_PROXY_URL deve usar http:// ou https://.');
+  }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+    throw new ShopeeConfigError(
+      'SHOPEE_EGRESS_PROXY_URL deve ser só a origem do proxy (esquema, host e porta), sem caminho nem consulta.',
+    );
+  }
+  return url.href.replace(/\/$/, '');
 }
 
 /**

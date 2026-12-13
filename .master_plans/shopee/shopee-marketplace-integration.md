@@ -184,6 +184,8 @@ So the real cost of scale-to-zero is a five-minute delay on the first push after
 
 ### 2.2 P2 — static egress for the Shopee IP whitelist: options, costs, recommendation
 
+> **2026-12-13 — option D implemented (#1531); runbook `apps/shopee/EGRESS.md`.** Shopee replaced the IP Address Whitelist with the **PII Necessity Declaration** on 2026-10-16 (announcements 1594/1596): ON still means every OpenAPI call from an undeclared IP is refused. Announcement 1591 answers §7 q2: a static IPv4 or a CIDR from /24 to /32, at most 3 CIDR ranges, no IPv6 — so Google's published ranges stay impossible and one declared IPv4 is the whole requirement. The prices below were re-checked that day and still hold.
+
 Research of 2026-09-03 (134 agents: 3 readers, 122 price/claim checks held, 8 refuted); full brief with every URL in `gcp-egress-research.md`. USD list prices, 730 h/month, us-central1 or us-east1 (the only regions that are both Cloud Run Tier 1 and free-tier eligible), Shopee traffic under 1 GiB/month. Only the Shopee HTTP client needs the fixed IP.
 
 | # | Option | Fixed $/month | Realistic total $/month | Verdict |

@@ -51,6 +51,27 @@ export async function bundle(outfile) {
         'the manual gcloud grants in DEPLOY.md.',
     );
   }
+  // Static egress (#1531, runbook apps/shopee/EGRESS.md): the proxy every
+  // Shopee call goes through, and the VPC network + subnet that make its
+  // INTERNAL address reachable. All three are inlined — the network and subnet
+  // because `setGlobalOptions` runs during codebase analysis, before any env
+  // exists, and the proxy URL so the bundle can never carry one without the
+  // other two. ALL THREE OR NONE: a proxy without the subnet is unreachable
+  // (every Shopee call fails), and a subnet without the proxy sends every call
+  // from the rotating pool, which the PII Necessity Declaration refuses.
+  const egresso = {
+    SHOPEE_EGRESS_PROXY_URL: (process.env.SHOPEE_EGRESS_PROXY_URL || '').trim(),
+    SHOPEE_VPC_NETWORK: (process.env.SHOPEE_VPC_NETWORK || '').trim(),
+    SHOPEE_VPC_SUBNET: (process.env.SHOPEE_VPC_SUBNET || '').trim(),
+  };
+  const definidas = Object.entries(egresso).filter(([, v]) => v !== '');
+  if (definidas.length !== 0 && definidas.length !== 3) {
+    const faltam = Object.keys(egresso).filter((k) => egresso[k] === '');
+    throw new Error(
+      `[build] static egress is all-or-nothing: ${faltam.join(', ')} unset while ` +
+        `${definidas.map(([k]) => k).join(', ')} set. See apps/shopee/EGRESS.md.`,
+    );
+  }
   await build({
     entryPoints: [join(pkgDir, 'src/index.ts')],
     bundle: true,
@@ -76,6 +97,9 @@ export async function bundle(outfile) {
       'process.env.FUNCTIONS_REGION': JSON.stringify(region),
       'process.env.FIREBASE_DATABASE_ID': JSON.stringify(databaseId),
       'process.env.TASKS_INVOKER_SA': JSON.stringify(tasksInvoker),
+      'process.env.SHOPEE_EGRESS_PROXY_URL': JSON.stringify(egresso.SHOPEE_EGRESS_PROXY_URL),
+      'process.env.SHOPEE_VPC_NETWORK': JSON.stringify(egresso.SHOPEE_VPC_NETWORK),
+      'process.env.SHOPEE_VPC_SUBNET': JSON.stringify(egresso.SHOPEE_VPC_SUBNET),
     },
     // ESM output has no `require`, but bundled CommonJS deps may call it
     // dynamically → inject a real `require` via createRequire so those resolve.

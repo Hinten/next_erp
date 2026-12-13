@@ -69,7 +69,14 @@ export interface ShopeeContext {
 
 /** The package's OAuth config, from ours. Kept in one place so it cannot drift. */
 function oauthConfigFrom(config: ShopeeConfig): ShopeeOAuthConfig {
-  return { partnerId: config.partnerId, partnerKey: config.partnerKey, hosts: config.hosts };
+  return {
+    partnerId: config.partnerId,
+    partnerKey: config.partnerKey,
+    hosts: config.hosts,
+    // The token exchange and the refresh are OpenAPI calls too: with the PII
+    // Necessity Declaration ON they must leave from the declared IP (#1531).
+    fetch: config.fetch,
+  };
 }
 
 export async function loadShopeeContext(
@@ -144,6 +151,7 @@ export async function loadShopeeContext(
         partnerId: config.partnerId,
         partnerKey: config.partnerKey,
         hosts: config.hosts,
+        fetch: config.fetch,
         shopId: subject.shopId,
         getAccessToken,
         // ⚠️ The key is OMITTED when there is no override, never sent as an

@@ -9,6 +9,7 @@ import {
 
 import {
   shopeeConfig,
+  shopeeEgressProxyUrl,
   shopeeHosts,
   shopeePushCallbackUrl,
   shopeeRedirectUri,
@@ -29,6 +30,7 @@ beforeEach(() => {
   vi.stubEnv('SHOPEE_VARIATIONS_PATH', '');
   vi.stubEnv('WEB_APP_URL', '');
   vi.stubEnv('SHOPEE_PUSH_CALLBACK_URL', '');
+  vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', '');
 });
 
 afterEach(() => {
@@ -242,5 +244,79 @@ describe('shopeePushCallbackUrl — a URL do HMAC do push, sem normalização', 
   it('não mexe no esquema nem na porta', () => {
     vi.stubEnv('SHOPEE_PUSH_CALLBACK_URL', 'http://localhost:3009/api/webhooks/shopee');
     expect(shopeePushCallbackUrl()).toBe('http://localhost:3009/api/webhooks/shopee');
+  });
+});
+
+describe('shopeeEgressProxyUrl — o proxy de IP fixo (#1531)', () => {
+  it.each([undefined, '', '   '])('%j é o caminho direto (null)', (valor) => {
+    vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', valor);
+    expect(shopeeEgressProxyUrl()).toBeNull();
+  });
+
+  it.each([
+    ['http://10.8.0.2:3128', 'http://10.8.0.2:3128'],
+    ['  http://10.8.0.2:3128/  ', 'http://10.8.0.2:3128'],
+    ['https://proxy.interno:8443', 'https://proxy.interno:8443'],
+  ])('aceita a origem %j e devolve %j', (valor, esperado) => {
+    vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', valor);
+    expect(shopeeEgressProxyUrl()).toBe(esperado);
+  });
+
+  // A typo must name the variable, never fall back to the direct path: with
+  // the PII Necessity Declaration ON, the direct path is refused by Shopee too.
+  it.each([
+    'não é url',
+    '10.8.0.2:3128',
+    'socks5://10.8.0.2:1080',
+    'http://10.8.0.2:3128/caminho',
+    'http://10.8.0.2:3128/?x=1',
+    'http://10.8.0.2:3128/#frag',
+  ])('recusa %j com ShopeeConfigError nomeando a variável', (valor) => {
+    vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', valor);
+    expect(() => shopeeEgressProxyUrl()).toThrow(ShopeeConfigError);
+    expect(() => shopeeEgressProxyUrl()).toThrow('SHOPEE_EGRESS_PROXY_URL');
+  });
+
+  it('nunca ecoa o valor, que pode carregar credenciais do proxy', () => {
+    vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', 'http://usuario:s3cr3t0@10.8.0.2:3128/x');
+    try {
+      shopeeEgressProxyUrl();
+      expect.unreachable('deveria ter lançado');
+    } catch (err) {
+      if (!(err instanceof ShopeeConfigError)) throw err;
+      expect(err.message).not.toContain('s3cr3t0');
+      expect(err.message).not.toContain('usuario');
+    }
+  });
+});
+
+describe('shopeeConfig().fetch — o transporte de TODA chamada à Shopee', () => {
+  it('sem proxy, delega ao globalThis.fetch do momento da chamada', async () => {
+    const config = shopeeConfig();
+    const falso = vi.fn(async () => new Response('direto'));
+    vi.stubGlobal('fetch', falso);
+    try {
+      const resposta = await config.fetch('https://openplatform.shopee.com.br/x');
+      expect(await resposta.text()).toBe('direto');
+      expect(falso).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // NEAR-MISS: com o proxy configurado, o transporte NÃO é o caminho direto —
+  // um shopeeConfig que ignorasse a variável passaria no caso acima.
+  it('com proxy, NÃO delega ao globalThis.fetch', () => {
+    const direto = shopeeConfig().fetch;
+    vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', 'http://10.8.0.2:3128');
+    const peloProxy = shopeeConfig().fetch;
+    expect(peloProxy).not.toBe(direto);
+    // The same URL reuses one agent (one connection pool per process).
+    expect(shopeeConfig().fetch).toBe(peloProxy);
+  });
+
+  it('um proxy malformado derruba shopeeConfig, nomeando a variável', () => {
+    vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', 'http://10.8.0.2:3128/x');
+    expect(() => shopeeConfig()).toThrow('SHOPEE_EGRESS_PROXY_URL');
   });
 });

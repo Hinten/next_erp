@@ -85,6 +85,11 @@ export const BUILD_ENV_KEYS = new Set([
   'FUNCTIONS_REGION',
   'FIREBASE_DATABASE_ID',
   'MERCADO_LIVRE_TASKS_REGION',
+  // The Shopee static egress (#1531): inlined by apps/shopee/functions/build.mjs
+  // only, all three or none. A proxy URL is an internal address, not a secret.
+  'SHOPEE_EGRESS_PROXY_URL',
+  'SHOPEE_VPC_NETWORK',
+  'SHOPEE_VPC_SUBNET',
 ]);
 
 /**

@@ -170,7 +170,19 @@ const CODEBASES = {
     // `lists EVERY build.mjs default` test makes a new `define` that this table
     // omits an error — the table would otherwise print the old two rows on
     // every deploy, green.
-    inlined: { FUNCTIONS_REGION: null, FIREBASE_DATABASE_ID: 'default' },
+    // The three SHOPEE_* keys are the static egress (#1531, apps/shopee/EGRESS.md):
+    // blank = OFF (every Shopee call leaves from Cloud Run's rotating pool, which
+    // is right for staging's sandbox app), and `build.mjs` refuses one or two
+    // set without the third. Listed so the table shows which way this deploy
+    // goes — a production bundle built without them is refused by Shopee once
+    // the PII Necessity Declaration is ON.
+    inlined: {
+      FUNCTIONS_REGION: null,
+      FIREBASE_DATABASE_ID: 'default',
+      SHOPEE_EGRESS_PROXY_URL: '',
+      SHOPEE_VPC_NETWORK: '',
+      SHOPEE_VPC_SUBNET: '',
+    },
     tasksRegionVar: 'FUNCTIONS_REGION',
     backendVar: 'SHOPEE_TASKS_REGION',
     backendManifest: 'apps/shopee/apphosting.yaml',
@@ -465,7 +477,10 @@ export function preflight(codebase, env = process.env, fromFile = new Set()) {
 /** Fixed-width table so the values are readable, not buried in deploy output. */
 export function formatRows(rows) {
   const width = Math.max(...rows.map((r) => r.name.length));
-  return rows.map((r) => `  ${r.name.padEnd(width)}  ${r.value}  [${r.source}]`).join('\n');
+  // A blank default (the Shopee egress keys) would otherwise print as nothing.
+  return rows
+    .map((r) => `  ${r.name.padEnd(width)}  ${r.value === '' ? "''" : r.value}  [${r.source}]`)
+    .join('\n');
 }
 
 /**
