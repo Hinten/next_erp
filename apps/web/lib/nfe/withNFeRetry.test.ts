@@ -118,6 +118,14 @@ const SEM_A_MARCA_DO_NFE: ReadonlyArray<readonly [string, () => Response]> = [
 ];
 
 describe('withNFeRetry', () => {
+  it('leaves a failed availability check to the operator even on a transient error', async () => {
+    const error = new NFeNetworkError('reset');
+    const statusServico = vi.fn().mockRejectedValue(error);
+    const client = withNFeRetry(fakeClient({ statusServico }));
+    await expect(client.statusServico('svc', 'F-1')).rejects.toBe(error);
+    expect(statusServico).toHaveBeenCalledOnce();
+  });
+
   // #1654 §3 — REWRITTEN on purpose: this used to pin that emitir retried a
   // 5xx. A re-POST is not deduped for a rejeitada/error member (the server
   // regenerates and re-sends it), and a bug now answers 500 by design.

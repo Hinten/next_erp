@@ -425,8 +425,9 @@ export interface NFeHttpClient {
  * observes a client abort — the server keeps running, possibly mid-SOAP with
  * SEFAZ — so a deadline is only harmless where a RE-SEND is harmless:
  *
+ *  - `status` (15 s) — an interactive probe, including token acquisition.
  *  - `curto` (90 s) — the route writes nothing a repeat could duplicate: a
- *    consult, a status probe, a Consulta Cadastro, a DANFE/CC-e render (whose
+ *    consult, a Consulta Cadastro, a DANFE/CC-e render (whose
  *    print or save runs only AFTER it resolves). 90 s covers one SEFAZ call
  *    (the SOAP transport's 60 s) plus a cold start.
  *  - `longo` — a repeat could overlap a live run: an emission retransmits the
@@ -441,7 +442,7 @@ export interface NFeHttpClient {
  * window would reopen. The ceiling invariant is pinned by
  * `packages/config-eslint/rules/http-client-timeout-ceiling.test.js`.
  */
-export const NFE_PRAZO_MS = { curto: 90_000, longo: 360_000 } as const;
+export const NFE_PRAZO_MS = { status: 15_000, curto: 90_000, longo: 360_000 } as const;
 
 type Nivel = keyof typeof NFE_PRAZO_MS;
 type Operacao = keyof NFeHttpClient;
@@ -461,7 +462,7 @@ export const NFE_NIVEL_POR_OPERACAO = {
   cartaCorrecao: 'longo',
   danfe: 'curto',
   cartaCorrecaoDanfe: 'curto',
-  statusServico: 'curto',
+  statusServico: 'status',
   consultaCadastro: 'curto',
   uploadCertificado: 'longo',
   deleteCertificado: 'longo',
@@ -664,15 +665,17 @@ export function createNFeHttpClient(config: NFeHttpClientConfig): NFeHttpClient 
     path: string,
     schema: S,
     init: {
+      prazo?: PrazoDeTransporte;
       body?: unknown;
       context?: { pedidoId?: string };
       /** Override the default status→error mapping (cert endpoints use this). */
       mapError?: (status: number, body: unknown) => NFeHttpError;
     } = {},
   ): Promise<z.infer<S>> {
-    // Outside the deadline: Firebase Auth bounds its own token refresh, and the
-    // window measures the ROUTE, not the SDK.
     const token = await config.getAuthToken();
+    // A late Firebase token must never start a stale availability probe.
+    init.prazo?.signal.throwIfAborted();
+    const timeoutMs = NFE_PRAZO_MS[NFE_NIVEL_POR_OPERACAO[operacao]];
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
@@ -683,8 +686,7 @@ export function createNFeHttpClient(config: NFeHttpClientConfig): NFeHttpClient 
       requestInit.body = JSON.stringify(init.body);
     }
 
-    const timeoutMs = NFE_PRAZO_MS[NFE_NIVEL_POR_OPERACAO[operacao]];
-    const prazo = abrirPrazo(timeoutMs);
+    const prazo = init.prazo ?? abrirPrazo(timeoutMs);
     requestInit.signal = prazo.signal;
 
     // ⚠️ The body read is INSIDE the window and the mapping: a route that sends
@@ -878,13 +880,33 @@ export function createNFeHttpClient(config: NFeHttpClientConfig): NFeHttpClient 
         { pedidoId },
       );
     },
-    statusServico: (target, filialId) =>
-      call(
-        'statusServico',
-        'GET',
-        `/api/nfe/status-servico?target=${encodeURIComponent(target)}&filialId=${encodeURIComponent(filialId)}`,
-        nfeStatusServicoResultSchema,
-      ),
+    statusServico: async (target, filialId) => {
+      // One deadline for the entire click. Firebase Auth cannot be aborted,
+      // so settle the caller even when token acquisition never finishes.
+      const ms = NFE_PRAZO_MS.status;
+      const prazo = abrirPrazo(ms);
+      const expired = new Promise<never>((_, reject) => {
+        prazo.signal.addEventListener(
+          'abort',
+          () => reject(erroDeTransporte(prazo.signal.reason, prazo, 'statusServico', ms)),
+          { once: true },
+        );
+      });
+      try {
+        return await Promise.race([
+          expired,
+          call(
+            'statusServico',
+            'GET',
+            `/api/nfe/status-servico?target=${encodeURIComponent(target)}&filialId=${encodeURIComponent(filialId)}`,
+            nfeStatusServicoResultSchema,
+            { prazo },
+          ),
+        ]);
+      } finally {
+        prazo.liberar();
+      }
+    },
     consultaCadastro: (cnpj, uf, filialId) =>
       // POST (not GET) so the queried CNPJ travels in the body, never in a URL
       // that would land in access logs / proxies / browser history.

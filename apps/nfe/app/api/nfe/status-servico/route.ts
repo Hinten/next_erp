@@ -92,7 +92,10 @@ export async function GET(req: Request): Promise<NextResponse> {
       query.target === 'svc' ? (authorizer === 'svc-an' ? 6 : 7) : 1,
       'NfeStatusServico',
     );
-    const ret = await consultarStatusServico(call, { cUF: cUFFromUF(uf) as CUFCode });
+    const ret = await consultarStatusServico(
+      { ...call, timeoutMs: 12_000 },
+      { cUF: cUFFromUF(uf) as CUFCode },
+    );
     return NextResponse.json({
       target: query.target,
       authorizer,
@@ -104,6 +107,15 @@ export async function GET(req: Request): Promise<NextResponse> {
     });
   } catch (e) {
     if (e instanceof NFeTransportError) {
+      const cause = e.cause;
+      if (
+        cause &&
+        typeof cause === 'object' &&
+        'code' in cause &&
+        (cause.code === 'ECONNABORTED' || cause.code === 'ETIMEDOUT')
+      ) {
+        return authError(504, { error: 'Tempo limite excedido ao consultar o serviço fiscal.' });
+      }
       // Unreachable IS an answer for this endpoint — surface it as a typed
       // "down" payload instead of a generic 500.
       return authError(502, {

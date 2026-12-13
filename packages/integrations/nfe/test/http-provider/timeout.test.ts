@@ -119,11 +119,11 @@ const NIVEL_ESPERADO = {
   cartaCorrecao: 'longo',
   danfe: 'curto',
   cartaCorrecaoDanfe: 'curto',
-  statusServico: 'curto',
+  statusServico: 'status',
   consultaCadastro: 'curto',
   uploadCertificado: 'longo',
   deleteCertificado: 'longo',
-} as const satisfies Record<keyof NFeHttpClient, 'curto' | 'longo'>;
+} as const satisfies Record<keyof NFeHttpClient, 'status' | 'curto' | 'longo'>;
 
 describe('NFeHttpClient deadlines (#1094)', () => {
   beforeEach(() => {
@@ -149,11 +149,11 @@ describe('NFeHttpClient deadlines (#1094)', () => {
     // ⚠️ `curto` fires BEFORE the platform gives up, so only a method whose repeat
     // is harmless may have it: a CC-e, an inutilização or an emission may not.
     expect(NFE_NIVEL_POR_OPERACAO).toEqual(NIVEL_ESPERADO);
-    expect(NFE_PRAZO_MS).toEqual({ curto: 90_000, longo: 360_000 });
+    expect(NFE_PRAZO_MS).toEqual({ status: 15_000, curto: 90_000, longo: 360_000 });
   });
 
   describe.each(Object.entries(NIVEL_ESPERADO))('%s (%s)', (operacao, nivel) => {
-    const budget = { curto: 90_000, longo: 360_000 }[nivel];
+    const budget = { status: 15_000, curto: 90_000, longo: 360_000 }[nivel];
 
     it(`is pending at ${String(budget - 1)} ms, times out at ${String(budget)} ms, never retryable`, async () => {
       const { estado, pronto } = observar(
@@ -188,8 +188,41 @@ describe('NFeHttpClient deadlines (#1094)', () => {
     expect(msg).not.toMatch(/tente novamente/i);
   });
 
+  it('expires during authentication without dispatching a late request', async () => {
+    const fetch = fetchQueNuncaResponde();
+    const client = createNFeHttpClient({
+      baseUrl: 'http://localhost:3004',
+      getAuthToken: () =>
+        new Promise<string>((resolve) => setTimeout(() => resolve('late'), 16_000)),
+      fetch,
+    });
+    const { estado } = observar(client.statusServico('svc', 'F-1'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(estado.valor).toBeInstanceOf(NFeTimeoutError);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('shares the 15 seconds between auth and a stalled SVC body', async () => {
+    const fetch = fetchQueTravaNoCorpo();
+    const client = createNFeHttpClient({
+      baseUrl: 'http://localhost:3004',
+      getAuthToken: () =>
+        new Promise<string>((resolve) => setTimeout(() => resolve('token'), 5000)),
+      fetch,
+    });
+    const { estado } = observar(client.statusServico('svc', 'F-1'));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(estado.settled).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(estado.valor).toBeInstanceOf(NFeTimeoutError);
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
+
   it('a read timeout says to try again, naming the window', async () => {
-    const { estado, pronto } = observar(INVOCAR.statusServico(makeClient(fetchQueNuncaResponde())));
+    const { estado, pronto } = observar(INVOCAR.consultar(makeClient(fetchQueNuncaResponde())));
     await vi.advanceTimersByTimeAsync(NFE_PRAZO_MS.curto);
     await pronto;
     expect((estado.valor as Error).message).toBe(

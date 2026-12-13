@@ -10,7 +10,7 @@
  * would overlap the live run and triple a wait whose budget is already spent.
  *
  * Policy:
- *   - Read-only / idempotent (`consultar`, `statusServico`, `danfe`,
+ *   - Read-only / idempotent (`consultar`, `danfe`,
  *     `cartaCorrecaoDanfe`, and `consultaCadastro` — a read-only POST,
  *     body-carried so the CNPJ stays out of the URL) → full transient set
  *     (`isRetryableNFeHttpError`: network / 5xx / 503). An XSD failure is NOT in
@@ -121,8 +121,8 @@ export function withNFeRetry(client: NFeHttpClient): NFeHttpClient {
       retryTransient(() => client.danfe(pedidoId, nfeId, format, dpi)),
     cartaCorrecaoDanfe: (pedidoId, nfeId, cceId) =>
       retryTransient(() => client.cartaCorrecaoDanfe(pedidoId, nfeId, cceId)),
-    statusServico: (target, filialId) =>
-      retryTransient(() => client.statusServico(target, filialId)),
+    // One availability probe per click, even on a network error or 502.
+    statusServico: (target, filialId) => client.statusServico(target, filialId),
     consultaCadastro: (cnpj, uf, filialId) =>
       retryTransient(() => client.consultaCadastro(cnpj, uf, filialId)),
     uploadCertificado: (filialId, pfxBase64, password, filename) =>

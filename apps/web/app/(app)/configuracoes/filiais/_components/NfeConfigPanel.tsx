@@ -40,6 +40,7 @@ import { PERM } from '@delfrance/auth';
 import {
   NFeHttpError,
   NFeNetworkError,
+  NFeTimeoutError,
   type NFeStatusServicoResult,
 } from '@delfrance/integrations-nfe/http-provider';
 import {
@@ -70,7 +71,7 @@ const MODO_LABELS: Record<ContingenciaModo, string> = {
 };
 
 /** One status-servico row: target label + check button + result badge. */
-function StatusRow({
+export function StatusRow({
   target,
   label,
   filialId,
@@ -87,15 +88,19 @@ function StatusRow({
   async function check() {
     if (!client) return;
     setBusy(true);
+    setResult(null);
     setError(null);
     try {
       // The status check signs with this filial's own cert (the server signs
       // per-filial — it doesn't require a shared env cert).
       setResult(await client.statusServico(target, filialId));
     } catch (err) {
-      if (err instanceof NFeHttpError || err instanceof NFeNetworkError) {
+      if (err instanceof NFeTimeoutError) {
+        setError(
+          `Tempo limite excedido ao consultar ${target === 'svc' ? 'o SVC' : 'a SEFAZ'}. Tente novamente.`,
+        );
+      } else if (err instanceof NFeHttpError || err instanceof NFeNetworkError) {
         // Unreachable / 5xx IS the answer the operator is looking for here.
-        setResult(null);
         setError(err.message);
       } else {
         throw err;
@@ -125,7 +130,7 @@ function StatusRow({
         </Text>
       )}
       {error && (
-        <Text size="xs" c="red" style={{ flex: 1 }} truncate>
+        <Text role="alert" size="xs" c="red" style={{ flex: 1 }}>
           {error}
         </Text>
       )}

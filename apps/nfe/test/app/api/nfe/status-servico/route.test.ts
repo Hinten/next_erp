@@ -142,7 +142,7 @@ describe('GET /api/nfe/status-servico', () => {
     expect(body.cStat).toBe('107');
     expect(body.category).toBe('servico-em-operacao');
     expect(vi.mocked(consultarStatusServico)).toHaveBeenCalledWith(
-      expect.objectContaining({ url: 'https://example/sefaz/sta' }),
+      expect.objectContaining({ timeoutMs: 12_000, url: 'https://example/sefaz/sta' }),
       { cUF: '35' },
     );
     // The status check resolves + signs with the named filial's runtime.
@@ -160,7 +160,7 @@ describe('GET /api/nfe/status-servico', () => {
     expect(body.target).toBe('svc');
     expect(body.authorizer).toBe('svc-an');
     expect(vi.mocked(consultarStatusServico)).toHaveBeenCalledWith(
-      expect.objectContaining({ url: 'https://example/svc-an/sta' }),
+      expect.objectContaining({ timeoutMs: 12_000, url: 'https://example/svc-an/sta' }),
       { cUF: '35' },
     );
   });
@@ -175,6 +175,13 @@ describe('GET /api/nfe/status-servico', () => {
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.cStat).toBe('114');
     expect(body.category).toBe('servico-paralisado');
+  });
+
+  it.each(['ECONNABORTED', 'ETIMEDOUT'])('returns 504 for SOAP timeout %s', async (code) => {
+    vi.mocked(consultarStatusServico).mockRejectedValue(
+      new NFeTransportError('timeout', undefined, undefined, { code }),
+    );
+    expect((await GET(req(`target=normal&filialId=${FILIAL}`))).status).toBe(504);
   });
 
   it('502 when the authorizer is unreachable (NFeTransportError)', async () => {
