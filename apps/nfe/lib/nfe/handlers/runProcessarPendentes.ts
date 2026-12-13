@@ -8,7 +8,8 @@
  * EPECs once the filial leaves contingency, reconciles due lotes by receipt
  * (`reconcileByRecibo`, deduped by `nRec`), and consults legacy (no-`nRec`) docs
  * by chave. A doc whose send got no answer from SEFAZ (`envioSemResposta`) is
- * left alone: it waits for the operator to re-send it.
+ * left alone: it waits for the operator to re-send it, and takes no slot of
+ * `batchSize` while it does (`LEITURAS_POR_VAGA`).
  *
  * Per-item failures of a KNOWN class (`descreverFalhaConhecida`, the one table
  * in `orchestrator/falhas.ts`) are accumulated in `errors` and the run goes on;
@@ -55,6 +56,18 @@ import type { BloqueioConsSit, DisjuntorConsSit } from '../orchestrator/lote-sem
 import { extrasDaTrocaDeChave, recover539IfNeeded } from '../orchestrator/recover539';
 import { reconcileByRecibo } from '../orchestrator/reconcile';
 import { autorizadorDe, sefazCallFor } from '../orchestrator/sefaz-call';
+
+/**
+ * How many in-flight `nfev4` docs one run READS per doc it may ACT on
+ * (`batchSize`). A send SEFAZ never answered (`envioSemResposta`) stays in the
+ * queried estados until the operator re-sends it, so it must not hold a slot:
+ * with a read limit of `batchSize`, that many marked docs at the head of the
+ * query would hide every other pending doc — receipts, legacy anchors, approved
+ * EPECs — for as long as they wait. The read keeps the SAME query shape (only
+ * its limit grows), so it needs no new index; a marked doc costs one read and
+ * no SEFAZ call, and the run still acts on at most `batchSize` docs.
+ */
+export const LEITURAS_POR_VAGA = 10;
 
 export interface ProcessarPendentesParams {
   readonly batchSize?: number;
@@ -254,10 +267,12 @@ export async function runProcessarPendentes(args: {
       ESTADO_NFE.aguardandoResposta,
       ESTADO_NFE.epecAprovado,
     ])
-    .limit(batchSize)
+    .limit(batchSize * LEITURAS_POR_VAGA)
     .get();
 
   let scanned = 0;
+  // Docs this run may still act on; a marked doc does not take one.
+  let vagas = batchSize;
   let recovered = 0;
   let stillPending = 0;
   const errors: { chave: string | null; error: string }[] = [];
@@ -270,8 +285,21 @@ export async function runProcessarPendentes(args: {
   const dueLotes = new Map<string, { filialId: string; tpEmis: number }>();
 
   for (const doc of snap.docs) {
-    scanned++;
     const data = doc.data() as PendingDoc;
+
+    // A send SEFAZ never answered waits for the operator, by design (Lucas,
+    // 2026-12-13: no automatic retry). The re-send ("Emitir NF-e") retransmits
+    // the stored bytes and recovers it; a consult here would only turn a 217
+    // into `rejeitada`, and the next emit would regenerate over bytes SEFAZ may
+    // still hold. No SEFAZ call, nothing written, and no slot taken.
+    if (envioSemResposta(data)) {
+      scanned++;
+      stillPending++;
+      continue;
+    }
+    if (vagas <= 0) break; // the rest waits for the next tick
+    vagas--;
+    scanned++;
 
     // Approved EPECs (estado 'p'): the pendência is the mandatory pós-EPEC
     // full transmission to the home SEFAZ, not a lost-response recovery.
@@ -317,16 +345,6 @@ export async function runProcessarPendentes(args: {
         if (falha == null) throw e;
         errors.push({ chave: data.chave, error: falha.mensagem });
       }
-      continue;
-    }
-
-    // A send SEFAZ never answered waits for the operator, by design (Lucas,
-    // 2026-12-13: no automatic retry). The re-send ("Emitir NF-e") retransmits
-    // the stored bytes and recovers it; a consult here would only turn a 217
-    // into `rejeitada`, and the next emit would regenerate over bytes SEFAZ may
-    // still hold. No SEFAZ call, nothing written.
-    if (envioSemResposta(data)) {
-      stillPending++;
       continue;
     }
 

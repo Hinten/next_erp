@@ -548,9 +548,11 @@ and the transport message, and an `error` mark on each anchor the run still owns
 (`marcarEnvioSemResposta`, guarded on its idLote). The doc stays the #396 anchor,
 reservation kept. `POST /emitir` answers 500 `code: 'NFeEnvioSemRespostaError'`;
 a batch member reports that code. `envioSemResposta` (`@delfrance/schemas`)
-reads the mark: the sweep skips the doc, and a consult answering 217 writes
-nothing (never `rejeitada`, which would regenerate). The operator re-sends with
-"Emitir NF-e": the claim clears the mark and retransmits the stored bytes.
+reads the mark: the sweep skips the doc without spending a `batchSize` slot (it
+reads `LEITURAS_POR_VAGA` = 10× that many, so marked docs hide others only past
+nine per slot), and a consult answering 217 writes nothing (never `rejeitada`,
+which would regenerate). The operator re-sends with "Emitir NF-e": the claim
+clears the mark and retransmits the stored bytes.
 apps/web shows "Sem resposta da SEFAZ". The pós-EPEC transmission is unchanged.
 
 **CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,

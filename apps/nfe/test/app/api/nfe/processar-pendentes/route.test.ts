@@ -177,13 +177,16 @@ function fakeFirestore(
     // Any other `field == value` (reconcileByRecibo's `nRec == …`): without it
     // every lote's query would return every seeded member.
     const iguais: Array<readonly [string, unknown]> = [];
+    // Honoured like the SDK: the sweep's read window is part of its contract.
+    let limite = Number.POSITIVE_INFINITY;
     const q = {
       where(field: string, op: string, value: unknown) {
         if (field === 'estado') estados = value as unknown[];
         else if (op === '==') iguais.push([field, value]);
         return q;
       },
-      limit(_n: number) {
+      limit(n: number) {
+        limite = n;
         return q;
       },
       async get() {
@@ -199,7 +202,8 @@ function fakeFirestore(
             data: () => v,
             exists: true,
             updateTime: updateTime(k),
-          }));
+          }))
+          .slice(0, limite);
         return { docs: items, size: items.length, empty: items.length === 0 };
       },
     };
@@ -1672,6 +1676,45 @@ describe('POST /api/nfe/processar-pendentes — a send SEFAZ never answered wait
     expect(docs[pathDe(71)]).toMatchObject({ estado: ESTADO_NFE.enviando, error: MARCA });
     // Near-miss: the unmarked anchor is recovered exactly as before.
     expect(docs[pathDe(72)]).toMatchObject({ estado: ESTADO_NFE.aprovada });
+  });
+
+  it('marked docs take no slot of batchSize: three of them ahead of an unmarked due anchor, batchSize 2 — the anchor is still consulted', async () => {
+    const vencido = (n: number) => ({
+      ...anchorDoc(n, Date.now() - 3 * HOUR_MS),
+      proximaConsultaEm: nowMicros() - 1,
+    });
+    const { fs } = fakeFirestore({
+      [pathDe(81)]: { ...vencido(81), error: MARCA },
+      [pathDe(82)]: { ...vencido(82), error: MARCA },
+      [pathDe(83)]: { ...vencido(83), error: MARCA },
+      [pathDe(84)]: vencido(84),
+    });
+    vi.mocked(getAdminFirestore).mockReturnValue(fs);
+
+    const res = await POST(req('{"batchSize":2}'));
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(consultedChaves()).toEqual([chaveDe(84)]);
+    expect(body).toEqual({ scanned: 4, recovered: 1, stillPending: 3, errors: [] });
+  });
+
+  it('near-miss: unmarked docs still each take a slot — three due anchors, batchSize 2, exactly the first two consulted', async () => {
+    const vencido = (n: number) => ({
+      ...anchorDoc(n, Date.now() - 3 * HOUR_MS),
+      proximaConsultaEm: nowMicros() - 1,
+    });
+    const { fs } = fakeFirestore({
+      [pathDe(85)]: vencido(85),
+      [pathDe(86)]: vencido(86),
+      [pathDe(87)]: vencido(87),
+    });
+    vi.mocked(getAdminFirestore).mockReturnValue(fs);
+
+    const res = await POST(req('{"batchSize":2}'));
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(consultedChaves()).toEqual([chaveDe(85), chaveDe(86)]);
+    expect(body).toEqual({ scanned: 2, recovered: 2, stillPending: 0, errors: [] });
   });
 
   it('near-miss: a doc in flight on a RECEIPT is reconciled as before even if it carries an error text', async () => {
