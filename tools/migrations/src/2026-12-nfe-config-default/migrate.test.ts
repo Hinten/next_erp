@@ -22,20 +22,26 @@ interface Corpus {
   nfeconfig?: Record<string, Record<string, Dados>>;
   notas?: Array<{ filialId: string; numeracao: number; serie: number }>;
   createError?: unknown;
+  /** Thrown by a batch that deletes, as a changed legacy document would. */
+  deleteError?: unknown;
 }
 
 const LEGADO = { serie: 7, numeracao_atual: 4321, idLote: 88, ambiente: '1' };
 
 function fakeDb(corpus: Corpus) {
   const creates: Array<{ path: string; data: Dados }> = [];
+  const deletes: Array<{ path: string; precondicao: unknown }> = [];
+  const commits: Array<string[]> = [];
   const consultas: Array<{
     filialId: unknown;
     acimaDe: unknown;
     limite: number;
     campos: string[];
   }> = [];
-  const snapshot = (id: string, data: Dados) => ({
+  const snapshot = (id: string, data: Dados, path = id) => ({
     id,
+    ref: { path },
+    updateTime: `lido:${path}`,
     data: () => data,
     get: (c: string) => data[c],
   });
@@ -54,7 +60,9 @@ function fakeDb(corpus: Corpus) {
       const [, filialId, colecao] = m as unknown as [string, string, 'nfe' | 'nfeconfig'];
       return {
         get: async () => ({
-          docs: Object.entries(corpus[colecao]?.[filialId] ?? {}).map(([id, d]) => snapshot(id, d)),
+          docs: Object.entries(corpus[colecao]?.[filialId] ?? {}).map(([id, d]) =>
+            snapshot(id, d, `${path}/${id}`),
+          ),
         }),
       };
     },
@@ -94,18 +102,48 @@ function fakeDb(corpus: Corpus) {
       };
       return q;
     },
-    doc: (path: string) => ({
-      create: async (data: Dados) => {
-        if (corpus.createError !== undefined) throw corpus.createError;
-        creates.push({ path, data });
-        const [, filialId, colecao, id] = path.split('/');
-        expect(colecao).toBe('nfeconfig');
-        corpus.nfeconfig ??= {};
-        (corpus.nfeconfig[filialId!] ??= {})[id!] = data;
-      },
-    }),
+    doc: (path: string) => ({ path }),
+    // Atomic like Firestore's: a failure applies NONE of the batch's operations.
+    batch: () => {
+      const ops: Array<
+        | { op: 'create'; path: string; data: Dados }
+        | { op: 'delete'; path: string; precondicao: unknown }
+      > = [];
+      const lote = {
+        create: (ref: { path: string }, data: Dados) => {
+          ops.push({ op: 'create', path: ref.path, data });
+          return lote;
+        },
+        delete: (ref: { path: string }, precondicao: unknown) => {
+          ops.push({ op: 'delete', path: ref.path, precondicao });
+          return lote;
+        },
+        commit: async () => {
+          if (ops.some((o) => o.op === 'create') && corpus.createError !== undefined) {
+            throw corpus.createError;
+          }
+          if (ops.some((o) => o.op === 'delete') && corpus.deleteError !== undefined) {
+            throw corpus.deleteError;
+          }
+          commits.push(ops.map((o) => `${o.op} ${o.path}`));
+          for (const o of ops) {
+            const [, filialId, colecao, id] = o.path.split('/') as [string, string, string, string];
+            if (o.op === 'create') {
+              expect(colecao).toBe('nfeconfig');
+              creates.push({ path: o.path, data: o.data });
+              corpus.nfeconfig ??= {};
+              (corpus.nfeconfig[filialId] ??= {})[id] = o.data;
+            } else {
+              deletes.push({ path: o.path, precondicao: o.precondicao });
+              delete corpus[colecao as 'nfe' | 'nfeconfig']![filialId]![id];
+            }
+          }
+        },
+      };
+      return lote;
+    },
   };
-  return { db: db as never, creates, consultas };
+  return { db: db as never, creates, deletes, commits, consultas };
 }
 
 function ctxFor(db: never, apply: boolean) {
@@ -149,21 +187,27 @@ describe('nfe-config-default migration', () => {
     const r = await migrar(ctx);
 
     expect(f.creates).toEqual([]);
+    expect(f.deletes).toEqual([]);
+    expect(f.commits).toEqual([]);
     expect(r.docsChanged).toBe(1);
-    expect(lines.map((l) => [l.kind, l.path, l.field, l.to])).toEqual(
-      Object.entries(LEGADO).map(([campo, valor]) => [
+    expect(lines.map((l) => [l.kind, l.path, l.field, l.from, l.to])).toEqual([
+      ...Object.entries(LEGADO).map(([campo, valor]) => [
         'change',
         'filiais/f1/nfeconfig/default',
         campo,
+        null,
         valor,
       ]),
-    );
+      // The deleted document, whole: the log is the record of what it held.
+      ['change', 'filiais/f1/nfe/auto1', '(document)', LEGADO, null],
+    ]);
     const texto = impresso.join('\n');
     expect(texto).toContain('serie=7 numeracao_atual=4321');
     expect(texto).toContain('next invoice: série 7, number 4322');
+    expect(texto).toContain('TO DELETE filiais/f1/nfe/auto1 (the legacy copy)');
   });
 
-  it('apply: creates `default`, keeps the legacy doc, and the services can parse it', async () => {
+  it('apply: creates `default` and deletes the legacy doc in ONE batch, preconditioned on the read', async () => {
     const corpus: Corpus = {
       nfe: { f1: { auto1: { ...LEGADO, docId: 'auto1' } } },
       notas: umaNota,
@@ -173,7 +217,16 @@ describe('nfe-config-default migration', () => {
     await migrar(ctx);
 
     expect(f.creates).toEqual([{ path: 'filiais/f1/nfeconfig/default', data: LEGADO }]);
-    expect(Object.keys(corpus.nfe.f1!)).toEqual(['auto1']);
+    expect(f.commits).toEqual([
+      ['create filiais/f1/nfeconfig/default', 'delete filiais/f1/nfe/auto1'],
+    ]);
+    expect(f.deletes).toEqual([
+      {
+        path: 'filiais/f1/nfe/auto1',
+        precondicao: { lastUpdateTime: 'lido:filiais/f1/nfe/auto1' },
+      },
+    ]);
+    expect(corpus.nfe.f1).toEqual({});
     expect(Object.keys(corpus.nfeconfig!.f1!)).toEqual(['default']);
     expect(nfeConfigSchema.parse(f.creates[0]!.data)).toMatchObject(LEGADO);
     expect(ctx.writer.committed).toBe(1);
@@ -213,7 +266,8 @@ describe('nfe-config-default migration', () => {
 
     expect(r.docsChanged).toBe(0);
     expect(f.creates).toHaveLength(1);
-    expect(segunda.lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'ja-igual']]);
+    expect(segunda.lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'migrado']]);
+    expect(impresso.join('\n')).not.toContain('for a person to look at');
   });
 
   it('an invoice above the counter stops THAT filial and no other', async () => {
@@ -280,13 +334,45 @@ describe('nfe-config-default migration', () => {
     }
   });
 
-  it('a `default` created in between wins, and is never logged as a change', async () => {
-    const f = fakeDb({ nfe: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(6) });
+  it('a `default` created in between wins, and the legacy doc is NOT deleted', async () => {
+    const corpus: Corpus = { nfe: { f1: { auto1: LEGADO } }, notas: umaNota, createError: code(6) };
+    const f = fakeDb(corpus);
     const { ctx, lines } = ctxFor(f.db, true);
     const r = await migrar(ctx);
     expect(r.docsChanged).toBe(0);
     expect(ctx.writer.committed).toBe(0);
+    expect(Object.keys(corpus.nfe.f1!)).toEqual(['auto1']);
     expect(lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'criado-por-outro']]);
+  });
+
+  it('a legacy doc changed or gone since the read stops THAT filial, writing nothing', async () => {
+    for (const erro of [code(9), code(5)]) {
+      const corpus: Corpus = { nfe: { f1: { auto1: LEGADO } }, notas: umaNota, deleteError: erro };
+      const f = fakeDb(corpus);
+      const { ctx, lines } = ctxFor(f.db, true);
+      const r = await migrar(ctx);
+      expect(r.docsChanged).toBe(0);
+      expect(f.creates).toEqual([]);
+      expect(Object.keys(corpus.nfe.f1!)).toEqual(['auto1']);
+      expect(lines.map((l) => [l.kind, l.reason])).toEqual([['skip', 'legado-alterado']]);
+      expect(impresso.join('\n')).toMatch(/for a person to look at:\n\s+f1 \(legado-alterado\)/);
+      impresso.length = 0;
+    }
+  });
+
+  it('a `default` already equal to the legacy doc: deletes only the legacy copy', async () => {
+    const corpus: Corpus = {
+      nfe: { f1: { auto1: LEGADO } },
+      nfeconfig: { f1: { default: LEGADO } },
+      notas: umaNota,
+    };
+    const f = fakeDb(corpus);
+    const { ctx, lines } = ctxFor(f.db, true);
+    const r = await migrar(ctx);
+    expect(r.docsChanged).toBe(1);
+    expect(f.commits).toEqual([['delete filiais/f1/nfe/auto1']]);
+    expect(corpus.nfeconfig!.f1!.default).toBe(LEGADO);
+    expect(lines.map((l) => [l.kind, l.path])).toEqual([['change', 'filiais/f1/nfe/auto1']]);
   });
 
   it('any other fault aborts the run instead of becoming a verdict', async () => {

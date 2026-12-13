@@ -11,6 +11,11 @@
  * one path, `nfeconfig/default`. So after the import every filial looks
  * unconfigured, although its numbering is right there.
  *
+ * It is a MOVE, not a copy (Lucas, 2026-12-13): the legacy document is deleted in
+ * the same atomic write that creates `default`, so no one can later read an older
+ * number from it by mistake. Its values stay in the run's JSONL log and in the
+ * legacy project, which the cutover never changes.
+ *
  * ⚠️ **This module never chooses a fiscal number.** It copies the one stored
  * value or it refuses. Two candidates, a field that does not validate, another
  * ambiente, an invoice numbered above the counter: each of those is a person's
@@ -57,7 +62,9 @@ export const VEREDITO = {
   jaIgual: 'ja-igual',
   /** `default` is there and differs. Normal once the app has issued invoices. */
   divergeDoLegado: 'diverge-do-legado',
-  /** `default` is there, and there is no single legacy document to compare it with. */
+  /** `default` is there and no legacy document is left: the move is complete. */
+  migrado: 'migrado',
+  /** `default` is there, and there are several legacy documents to compare it with. */
   semComparacao: 'sem-comparacao',
   /** `default` is there, but the services would refuse to read it. */
   defaultInvalido: 'default-invalido',
@@ -73,6 +80,8 @@ export const VEREDITO = {
   contadorAtrasado: 'contador-atrasado',
   /** Someone created `default` between the read and the write. */
   criadoPorOutro: 'criado-por-outro',
+  /** The legacy document changed or vanished between the read and the write. */
+  legadoAlterado: 'legado-alterado',
 } as const;
 export type Veredito = (typeof VEREDITO)[keyof typeof VEREDITO];
 
@@ -87,6 +96,15 @@ export type Plano =
       readonly conteudo: Dados;
       /** Stored keys the model does not know, left behind. */
       readonly naoCopiados: readonly string[];
+      /** The legacy document copied: deleted in the SAME write that creates `default`. */
+      readonly origem: DocLido;
+    }
+  | {
+      /** `default` already holds the same four values: only the legacy copy is left. */
+      readonly acao: 'remover-legado';
+      readonly veredito: typeof VEREDITO.jaIgual;
+      readonly emVigor: NFeConfig;
+      readonly origem: DocLido;
     }
   | {
       readonly acao: 'nada';
@@ -171,6 +189,7 @@ export function planejar(docs: readonly DocLido[]): Plano {
     veredito: VEREDITO.copiar,
     emVigor: config,
     ...conteudoDe(legado.dados, config),
+    origem: legado,
   };
 }
 
@@ -186,6 +205,14 @@ function compararComDefault(atual: DocLido, legado: DocLido | null, quantos: num
     };
   }
   const emVigor = nfeConfigSchema.parse(atual.dados);
+  if (quantos === 0) {
+    return {
+      acao: 'nada',
+      veredito: VEREDITO.migrado,
+      emVigor,
+      detalhe: 'no legacy document left',
+    };
+  }
   if (legado === null) {
     return {
       acao: 'nada',
@@ -195,8 +222,9 @@ function compararComDefault(atual: DocLido, legado: DocLido | null, quantos: num
     };
   }
   const diferentes = CAMPOS_FISCAIS.filter((c) => atual.dados[c] !== legado.dados[c]);
+  // A legacy copy that DIFFERS stays: which number is right is a person's call.
   return diferentes.length === 0
-    ? { acao: 'nada', veredito: VEREDITO.jaIgual, emVigor, detalhe: 'same as the legacy document' }
+    ? { acao: 'remover-legado', veredito: VEREDITO.jaIgual, emVigor, origem: legado }
     : {
         acao: 'nada',
         veredito: VEREDITO.divergeDoLegado,

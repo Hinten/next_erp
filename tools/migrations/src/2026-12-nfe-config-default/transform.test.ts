@@ -37,14 +37,16 @@ describe('planejar: which document is `default`', () => {
 });
 
 describe('planejar without a default document', () => {
-  it('copies the one valid produção document, value for value', () => {
-    const plano = planejar([doc('auto1', LEGADO)]);
+  it('copies the one valid produção document, value for value, and names it as the source', () => {
+    const legado = doc('auto1', LEGADO);
+    const plano = planejar([legado]);
     expect(plano).toMatchObject({
       acao: 'copiar',
       veredito: VEREDITO.copiar,
       conteudo: LEGADO,
       naoCopiados: [],
     });
+    expect(plano.acao === 'copiar' && plano.origem).toBe(legado);
   });
 
   it('writes only what is stored: no defaulted field is invented', () => {
@@ -112,7 +114,7 @@ describe('planejar without a default document', () => {
 });
 
 describe('planejar with a default document', () => {
-  it('never writes, whatever the legacy side holds', () => {
+  it('never copies over it, whatever the legacy side holds', () => {
     for (const legados of [
       [],
       [doc('auto1', LEGADO)],
@@ -120,18 +122,28 @@ describe('planejar with a default document', () => {
       [doc('auto1', LEGADO), doc('auto2', LEGADO)],
     ]) {
       for (const dados of [LEGADO, { ...LEGADO, ambiente: '2' }, {}]) {
-        expect(planejar([doc('default', dados), ...legados]).acao).toBe('nada');
+        expect(planejar([doc('default', dados), ...legados]).acao).not.toBe('copiar');
       }
     }
   });
 
-  it('agrees when the four fiscal fields match, whatever else differs', () => {
-    expect(
-      planejar([
-        doc('auto1', { ...LEGADO, docId: 'auto1' }),
-        doc('default', { ...LEGADO, timestamp: 1 }),
-      ]),
-    ).toMatchObject({ veredito: VEREDITO.jaIgual });
+  it('agrees when the four fiscal fields match, and only the legacy copy is left to delete', () => {
+    const legado = doc('auto1', { ...LEGADO, docId: 'auto1' });
+    expect(planejar([legado, doc('default', { ...LEGADO, timestamp: 1 })])).toEqual({
+      acao: 'remover-legado',
+      veredito: VEREDITO.jaIgual,
+      emVigor: expect.objectContaining(LEGADO),
+      origem: legado,
+    });
+  });
+
+  it("a legacy copy that DIFFERS is kept: which number is right is a person's call", () => {
+    for (const dados of [
+      { ...LEGADO, numeracao_atual: 4322 },
+      { ...LEGADO, serie: 8 },
+    ]) {
+      expect(planejar([doc('default', dados), doc('auto1', LEGADO)]).acao).toBe('nada');
+    }
   });
 
   it('names exactly the fields that differ', () => {
@@ -143,8 +155,14 @@ describe('planejar with a default document', () => {
     expect(plano.acao === 'nada' && plano.detalhe).toMatch(/in numeracao_atual, idLote$/);
   });
 
-  it('says so when there is no single document to compare with', () => {
-    expect(planejar([doc('default', LEGADO)])).toMatchObject({ veredito: VEREDITO.semComparacao });
+  it('a default with no legacy document left is the finished move', () => {
+    expect(planejar([doc('default', LEGADO)])).toMatchObject({
+      acao: 'nada',
+      veredito: VEREDITO.migrado,
+    });
+  });
+
+  it('says so when there are several documents to compare with', () => {
     expect(planejar([doc('default', LEGADO), doc('a', LEGADO), doc('b', LEGADO)])).toMatchObject({
       veredito: VEREDITO.semComparacao,
     });
