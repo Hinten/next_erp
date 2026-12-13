@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { GrupoDeVariacoes, ItemDoPedido, Produto } from '@delfrance/schemas';
+import { varianteFakePath } from '@delfrance/schemas';
 
 import {
   countTotalItens,
   isDispatchOverdue,
   itemsSubtotal,
   kitComponentQuantidade,
+  parentIdForCover,
   pickCoverFotoIds,
   resolveVariacoesText,
   stockText,
@@ -100,6 +102,68 @@ describe('pickCoverFotoIds', () => {
   it('returns nothing when there is no photo', () => {
     expect(pickCoverFotoIds({ fotos: null })).toEqual([]);
     expect(pickCoverFotoIds(null)).toEqual([]);
+  });
+
+  describe('a variation child and its parent', () => {
+    const AZUL = varianteFakePath('g-cor', 'v-azul');
+    const foto = (id: string, variantePath: string | null = null) => ({
+      arquivoOuterRef: `documents/arquivos/${id}`,
+      variantePath,
+    });
+    const pai = {
+      fotos: [foto('pai-geral'), foto('pai-azul', AZUL)],
+    } as unknown as Produto;
+
+    it('takes the parent photo tagged for the child’s variante', () => {
+      const filho = { fotos: null, variacoesUid: [AZUL] } as unknown as Produto;
+      expect(pickCoverFotoIds(filho, pai)).toEqual(['pai-azul']);
+    });
+
+    it('takes the parent’s first photo when none is tagged for the child', () => {
+      const filho = { fotos: [], variacoesUid: [] } as unknown as Produto;
+      expect(pickCoverFotoIds(filho, pai)).toEqual(['pai-geral']);
+    });
+
+    it('keeps the child’s own photo over every parent photo', () => {
+      const filho = { fotos: [foto('propria')], variacoesUid: [AZUL] } as unknown as Produto;
+      expect(pickCoverFotoIds(filho, pai)).toEqual(['propria']);
+    });
+
+    it('returns nothing when neither has a photo', () => {
+      const filho = { fotos: null, variacoesUid: [AZUL] } as unknown as Produto;
+      expect(pickCoverFotoIds(filho, { fotos: null })).toEqual([]);
+      expect(pickCoverFotoIds(filho, null)).toEqual([]);
+    });
+  });
+});
+
+describe('parentIdForCover', () => {
+  const semFoto = (paiId: string | null) => ({ fotos: null, paiId }) as Produto;
+
+  it('names the parent of a child without photos', () => {
+    expect(parentIdForCover('filho', semFoto('pai'))).toBe('pai');
+    expect(parentIdForCover('filho', { fotos: [], paiId: 'pai' } as unknown as Produto)).toBe(
+      'pai',
+    );
+  });
+
+  it('needs no parent for a child that has its own photo', () => {
+    const comFoto = {
+      fotos: [{ arquivoOuterRef: 'documents/arquivos/x' }],
+      paiId: 'pai',
+    } as unknown as Produto;
+    expect(parentIdForCover('filho', comFoto)).toBeNull();
+  });
+
+  it('needs no parent for a root or a missing produto', () => {
+    expect(parentIdForCover('raiz', semFoto(null))).toBeNull();
+    expect(parentIdForCover('x', null)).toBeNull();
+  });
+
+  it('refuses a paiId that cannot name another produto', () => {
+    expect(parentIdForCover('filho', semFoto(''))).toBeNull();
+    expect(parentIdForCover('filho', semFoto('filho'))).toBeNull();
+    expect(parentIdForCover('filho', semFoto('produtos/pai'))).toBeNull();
   });
 });
 
