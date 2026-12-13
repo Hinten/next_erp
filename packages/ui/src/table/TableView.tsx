@@ -618,7 +618,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   );
   const filterableFields = useMemo<FilterableField[]>(
     () => [
-      ...descriptors,
+      ...descriptors.map((d) => ({ ...d, smart: fieldOverrides[d.key]?.textFilter?.smart })),
       ...virtualFilterFields,
       ...presetFilters.map((p) => ({
         key: p.key,
@@ -627,7 +627,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
         preset: true,
       })),
     ],
-    [descriptors, virtualFilterFields, presetFilters],
+    [descriptors, virtualFilterFields, presetFilters, fieldOverrides],
   );
 
   // URL-synced per-column filters + sort + search term (hydrated from the query
@@ -1011,9 +1011,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       : undefined);
 
   // --- Transport: live stream vs static snapshot ---------------------------
-  // LIVE is permitted only when the query about to be issued is byte-for-byte
-  // the declared `meta.defaultQuery`. See `resolveListMode` for why the rule is
-  // this strict, and what must ship before it can be widened.
+  // Live query shapes must be covered by deriveLiveIndexes.
   const orderBySerial = useMemo(() => JSON.stringify(effectiveOrderBy ?? []), [effectiveOrderBy]);
   const declaredOrderBySerial = useMemo(
     () =>
@@ -1022,22 +1020,26 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       ),
     [defaultQuery],
   );
-  // `resolveListMode` reads only the two COUNTS, so the memo keys on them.
-  // ⚠️ Keying on the arrays themselves let their identity leak into the
-  // pipeline memo (which depends on this object): `effectiveExtraFilters` is
-  // rebuilt whenever the `extraFilters` / `search` props are, so a caller
-  // passing either unmemoised re-executed the pipeline — a billed query — on
-  // every parent render. Both callers today pass stable values; this keeps it
-  // that way for the next one (#1704).
   const columnFilterCount =
     Object.keys(serverFilters).length + presetFilters.filter((p) => filters[p.key]).length;
   const extraFilterCount = effectiveExtraFilters?.length ?? 0;
+  const candidate = columnPipelineFilters.length === 1 ? columnPipelineFilters[0] : undefined;
+  const indexedEquality =
+    candidate?.op === 'eq' &&
+    typeof candidate.value === 'string' &&
+    candidate.value.length > 0 &&
+    serverFilters[candidate.field]?.op === 'eq' &&
+    defaultQuery?.liveEqualityFields?.includes(candidate.field)
+      ? candidate
+      : undefined;
+  const hasIndexedEquality = !!indexedEquality;
   const listMode = useMemo(
     () =>
       resolveListMode({
         hasQueryOverride: !!queryOverride,
         hasDeclaredQuery: !!defaultQuery,
         columnFilterCount,
+        hasIndexedEquality,
         extraFilterCount,
         searchTerm,
         idRestrictionActive,
@@ -1048,6 +1050,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       queryOverride,
       defaultQuery,
       columnFilterCount,
+      hasIndexedEquality,
       extraFilterCount,
       searchTerm,
       idRestrictionActive,
@@ -1118,9 +1121,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // try Pipelines first; fall back to buildQuery when unsupported by the SDK.
   const pipeline: Pipeline | null = useMemo(() => {
     if (resolvedPresets.error) return null;
-    // The declared query streams instead. Returning null here routes it to
-    // `fallbackQuery` below, which builds exactly `where(base) + orderBy(declared)
-    // + limit` — the shape both index guards already assert an index for.
+    // fallbackQuery streams the default shape or a declared indexed equality.
     if (listMode.mode === 'live') return null;
     if (queryOverride) return null;
     if (!isPipelineSupported(db)) return null;
@@ -1203,6 +1204,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // Base equality filters first (same as the pipeline path) — these must
     // never be dropped. equality + orderBy is a legal classic query.
     for (const f of baseFilters) constraints.push(whereEqual(f.field, f.value));
+    if (listMode.mode === 'live' && indexedEquality) {
+      constraints.push(whereEqual(indexedEquality.field, indexedEquality.value));
+    }
     // Page-owned extraFilters stay server-side on the classic path too. The
     // pipeline-only ops degrade: `array-contains-any` maps to the classic
     // operator, which caps the candidate list at 30 values (Firestore limit —
@@ -1266,6 +1270,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     idRestrictionActive,
     effectiveLimit,
     effectiveOrderBy,
+    listMode,
+    indexedEquality?.field,
+    indexedEquality?.value,
     baseFiltersSerial,
     extraFiltersSerial,
     extraEmpty,
@@ -2284,7 +2291,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                             </Group>
                             <ColumnFilter
                               descriptor={d}
-                              text={fieldOverrides[d.key]?.tableFilter?.text}
+                              text={
+                                fieldOverrides[d.key]?.textFilter ??
+                                fieldOverrides[d.key]?.tableFilter?.text
+                              }
                               value={filters[d.key]}
                               onChange={(next) => setColumnFilter(d.key, next)}
                             />

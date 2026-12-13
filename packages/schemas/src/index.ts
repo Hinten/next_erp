@@ -2279,3 +2279,5 @@ export {
   type RespostaTiposAmazon,
 } from './definicaoAmazon';
 export * from './tiktokCsv';
+
+export { buscaNumeroPedido } from './pedido/buscaNumero';

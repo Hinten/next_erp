@@ -57,6 +57,8 @@ export const RECENCY_SORT: ReadonlyArray<DefaultQueryOrderBy> = [
 export interface CollectionDefaultQuery {
   /** Equality filters, AND-combined, applied before `orderBy`. */
   where?: ReadonlyArray<DefaultQueryWhere>;
+  /** Individually indexed equality filters allowed with the default sort. */
+  liveEqualityFields?: readonly string[];
   /** Sort clauses, at least one. */
   orderBy: ReadonlyArray<DefaultQueryOrderBy>;
   /** Initial page size. */

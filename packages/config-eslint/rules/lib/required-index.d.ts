@@ -15,6 +15,7 @@ export interface RequiredIndex {
 }
 
 export interface DerivableDefaultQuery {
+  liveEqualityFields?: readonly string[];
   where?: ReadonlyArray<{ field: string }>;
   orderBy: ReadonlyArray<{ field: string; direction: 'asc' | 'desc' }>;
 }
@@ -25,6 +26,11 @@ export function deriveRequiredIndex(
   collectionPath: string,
   defaultQuery: DerivableDefaultQuery,
 ): RequiredIndex;
+
+export function deriveLiveIndexes(
+  collectionPath: string,
+  defaultQuery: DerivableDefaultQuery,
+): RequiredIndex[];
 
 export function indexSatisfies(candidate: unknown, required: RequiredIndex): boolean;
 

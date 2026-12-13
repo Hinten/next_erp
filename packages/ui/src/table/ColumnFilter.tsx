@@ -211,10 +211,25 @@ function FilterBody({ descriptor, value, onApply, onClear, text }: FilterBodyPro
 
 function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps) {
   const [local, setLocal] = useState((value?.value as string) ?? '');
-  const [op, setOp] = useState<'contains' | 'endsWith'>(
-    text?.allowSuffix && value?.op === 'endsWith' ? 'endsWith' : 'contains',
-  );
-  const apply = () => onApply({ op, value: local.trim() });
+  type TextMode = 'smart' | 'eq' | 'contains' | 'endsWith';
+  const [op, setOp] = useState<TextMode>(() => {
+    if (text?.smart && (!value || value.smart)) return 'smart';
+    if (text?.smart && value?.op === 'eq') return 'eq';
+    return text?.allowSuffix && value?.op === 'endsWith' ? 'endsWith' : 'contains';
+  });
+  const apply = () => {
+    if (op === 'smart') {
+      if (text?.smart) onApply({ ...text.smart(local.trim()), smart: true });
+      return;
+    }
+    onApply({ op, value: local.trim() });
+  };
+  const labels = {
+    smart: 'busca inteligente',
+    eq: 'igual a',
+    contains: 'contém',
+    endsWith: 'termina com',
+  };
   const disabled = text ? !text.isValid(local) : local.trim() === '';
   return (
     <FilterShell
@@ -225,21 +240,30 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
       onApply={apply}
       applyDisabled={disabled}
     >
-      {text?.allowSuffix && (
+      {(text?.allowSuffix || text?.smart) && (
         <Select
           label="Modo de busca"
           data={[
+            ...(text?.smart
+              ? [
+                  { value: 'smart', label: 'Inteligente' },
+                  { value: 'eq', label: 'Igual a' },
+                ]
+              : []),
             { value: 'contains', label: 'Contém' },
-            { value: 'endsWith', label: 'Termina com' },
+            ...(text?.allowSuffix ? [{ value: 'endsWith', label: 'Termina com' }] : []),
           ]}
           value={op}
-          onChange={(value) => setOp(value === 'endsWith' ? 'endsWith' : 'contains')}
+          onChange={(value) => {
+            if (value === 'smart' || value === 'eq' || value === 'endsWith' || value === 'contains')
+              setOp(value);
+          }}
           allowDeselect={false}
           comboboxProps={{ withinPortal: false }}
         />
       )}
       <TextInput
-        label={`${descriptor.label} ${op === 'endsWith' ? 'termina com' : 'contém'}`}
+        label={`${descriptor.label} ${labels[op]}`}
         description={text?.description}
         value={local}
         onChange={(e) => setLocal(e.currentTarget.value)}
