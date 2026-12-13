@@ -3,8 +3,10 @@ export const RECOVERY_PATH = '/recuperar-carregamento';
 const RETURN_PARAM = 'retorno';
 const BASE_URL = 'https://erp.invalid';
 
-export function recoveryHref(returnTo: string): string {
-  return `${RECOVERY_PATH}?${new URLSearchParams({ [RETURN_PARAM]: returnTo })}`;
+export function recoveryHref(returnTo: string, mode?: 'cache' | 'completo'): string {
+  const params = new URLSearchParams({ [RETURN_PARAM]: returnTo });
+  if (mode) params.set('modo', mode);
+  return `${RECOVERY_PATH}?${params}`;
 }
 
 export function readRecoveryTarget(requestUrl: string): string {

@@ -6,6 +6,7 @@ import { AppShell, Burger, Center, Group, Loader, ScrollArea, Title } from '@man
 import { useDisclosure } from '@mantine/hooks';
 import { useRequireAuth } from '@/lib/auth';
 import { SidebarNav } from './_components/SidebarNav';
+import { ClearCacheButton } from './_components/ClearCacheButton';
 import { TenantBadge } from './_components/TenantBadge';
 import { ColorSchemeToggle } from './_components/ColorSchemeToggle';
 import { AvisosBell } from './_components/AvisosBell';
@@ -60,6 +61,12 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
       <AppShell.Navbar p="xs">
         <AppShell.Section grow component={ScrollArea}>
           <SidebarNav />
+        </AppShell.Section>
+        <AppShell.Section
+          pt="xs"
+          style={{ borderTop: '1px solid var(--mantine-color-default-border)' }}
+        >
+          <ClearCacheButton />
         </AppShell.Section>
       </AppShell.Navbar>
       <AppShell.Main>{children}</AppShell.Main>
