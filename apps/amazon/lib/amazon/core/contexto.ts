@@ -60,6 +60,7 @@ import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
   type CredencialSpApi,
   type SpApiLeituraClient,
+  type TokenAcessoLwa,
   criarClienteSpApi,
   trocarRefreshToken,
 } from '@delfrance/integrations-amazon-sp-api';
@@ -171,20 +172,7 @@ export async function obterCredencialAmazon(
     return { accessToken: credencial.access_token, ref };
   }
 
-  const token = await trocarRefreshToken({
-    aplicacao: deps.aplicacao,
-    ref,
-    refreshToken: credencial.refresh_token,
-    userAgent: AGENTE_USUARIO_AMAZON,
-    fetch: deps.fetch,
-    onChamada: criarObservadorAmazon({
-      ...deps.registro,
-      logger: deps.logger,
-      conta: integracaoId,
-    }),
-    gerarCorrelationId: deps.gerarCorrelationId,
-    agora: deps.agora,
-  });
+  const token = await trocarRefreshTokenAmazon(integracaoId, credencial.refresh_token, ref, deps);
   await persistirAcesso(db, integracaoId, {
     access_token: token.accessToken,
     expirationDate: token.obtidoEmMs + token.expiraEmS * 1000,
@@ -249,9 +237,29 @@ export async function loadAmazonContext(
   const obterAcesso = (opts?: OpcoesDeAcesso): Promise<CredencialSpApi> =>
     obterCredencialAmazon(db, integracaoId, credencialDeps, opts);
 
-  const cliente = criarClienteSpApi({
-    // Re-read every time — never the copy read above (module header).
-    obterCredencial: () => obterAcesso(),
+  // Re-read every time — never the copy read above (module header).
+  const cliente = criarLeitorSpApiAmazon(integracaoId, () => obterAcesso(), deps);
+
+  return { integracaoId, conta, cliente, obterAcesso };
+}
+
+/**
+ * ONE LWA refresh exchange, its call line written by the conta's observer —
+ * one of this module's two observer sites. The getter above and the
+ * self-authorization check (`conta/autorizacaoManual.ts`, which validates a
+ * pasted token BEFORE anything is stored) both go through it, so a refresh is
+ * logged the same way whoever asks for it. Nothing is read or written here.
+ */
+export function trocarRefreshTokenAmazon(
+  integracaoId: string,
+  refreshToken: string,
+  ref: string,
+  deps: CredencialDeps,
+): Promise<TokenAcessoLwa> {
+  return trocarRefreshToken({
+    aplicacao: deps.aplicacao,
+    ref,
+    refreshToken,
     userAgent: AGENTE_USUARIO_AMAZON,
     fetch: deps.fetch,
     onChamada: criarObservadorAmazon({
@@ -262,6 +270,30 @@ export async function loadAmazonContext(
     gerarCorrelationId: deps.gerarCorrelationId,
     agora: deps.agora,
   });
+}
 
-  return { integracaoId, conta, cliente, obterAcesso };
+/**
+ * The read-only SP-API client of a conta, its call lines written by the
+ * conta's observer — this module's other observer site. `obterCredencial` is
+ * called on EVERY request (the package keeps nothing): {@link loadAmazonContext}
+ * hands it the uncached getter; the self-authorization check hands it the
+ * access token its own exchange just minted.
+ */
+export function criarLeitorSpApiAmazon(
+  integracaoId: string,
+  obterCredencial: () => Promise<CredencialSpApi>,
+  deps: ContextoAmazonDeps,
+): SpApiLeituraClient {
+  return criarClienteSpApi({
+    obterCredencial,
+    userAgent: AGENTE_USUARIO_AMAZON,
+    fetch: deps.fetch,
+    onChamada: criarObservadorAmazon({
+      ...deps.registro,
+      logger: deps.logger,
+      conta: integracaoId,
+    }),
+    gerarCorrelationId: deps.gerarCorrelationId,
+    agora: deps.agora,
+  });
 }

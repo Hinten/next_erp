@@ -24,7 +24,9 @@
  * (`documentosFeed.ts`, step 12a), the two product type reads,
  * `searchDefinitionsProductTypes` and `getDefinitionsProductType`
  * (`definicoes.ts`, step 10), the download of a product type's JSON schema
- * (`documentoDefinicao.ts`, step 10), the per-call deadlines, the typed errors,
+ * (`documentoDefinicao.ts`, step 10), the Sellers read that validates a
+ * self-authorized refresh token, `getMarketplaceParticipations`
+ * (`vendedores.ts`), the per-call deadlines, the typed errors,
  * and the wire schemas those consume.
  * Everything stateful (the credential store, the OAuth routes, the access-token
  * cache, the sweeps) is driven by the App Hosting backend `apps/amazon`, which
@@ -127,3 +129,4 @@ export * from './feeds';
 export * from './documentosFeed';
 export * from './definicoes';
 export * from './documentoDefinicao';
+export * from './vendedores';
