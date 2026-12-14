@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { db } from '@delfrance/test-fixtures';
-import { dvChaveAcesso } from '@delfrance/schemas';
+import { dvChaveAcesso, integracaoSchema } from '@delfrance/schemas';
 import {
   cleanupByFieldPrefix,
   cleanupDevolucoesLinkedTo,
@@ -114,7 +114,13 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     await db()
       .collection('pedidos')
       .doc(originId)
-      .set(pedidoBody({ estado: 'pago', numero: originNumero }));
+      .set(
+        pedidoBody({
+          estado: 'pago',
+          numero: originNumero,
+          listaDePrecosOuterRef: `documents/${fixtures.listaPath}`,
+        }),
+      );
 
     // #488/#551 fixtures: an entrada devolução operação (fiscal, finNFe 4),
     // an APROVADA NF-e on the paid origin whose proc XML carries the origin
@@ -254,10 +260,24 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     // integração (required), lista (enables the item picker) and one item.
     await page.getByRole('combobox', { name: 'Operação fiscal', exact: true }).click();
     await page.getByRole('option', { name: fixtures.operacaoNome }).click();
-    await page.getByRole('combobox', { name: 'Integração', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.integracaoNome }).click();
-    await page.getByRole('combobox', { name: 'Lista de preços', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.listaNome }).click();
+    // Shared staging may have zero or several active defaults.
+    const defaults = (await db().collection('integracao').orderBy('nome').get()).docs
+      .map((doc) => {
+        // Match the picker’s soft read when unrelated legacy references fail validation.
+        const raw = doc.data();
+        const parsed = integracaoSchema.safeParse(raw);
+        return parsed.success ? parsed.data : raw;
+      })
+      .filter((row) => row.ativo && row.padrao);
+    const integracao = page.getByRole('combobox', { name: 'Integração', exact: true });
+    await expect(integracao).toBeEnabled();
+    await expect(integracao).toHaveValue(defaults.length === 1 ? defaults[0]!.nome : '');
+    const lista = page.getByRole('combobox', { name: 'Lista de preços', exact: true });
+    await expect(lista).toHaveValue(fixtures.listaNome);
+    if ((await integracao.inputValue()) !== fixtures.integracaoNome) {
+      await integracao.click();
+      await page.getByRole('option', { name: fixtures.integracaoNome }).click();
+    }
     await page.getByRole('button', { name: 'Adicionar produto' }).click();
     await page.getByPlaceholder('Buscar produto…').fill(fixtures.produtoNome);
     await page
@@ -278,6 +298,10 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       },
     );
 
+    await expect(page.getByRole('link', { name: `SKU: ${fixtures.produtoSku}` })).toBeVisible();
+    await page.getByRole('tab', { name: 'Principal' }).click();
+    await expect(integracao).toHaveValue(fixtures.integracaoNome);
+    await expect(lista).toHaveValue(fixtures.listaNome);
     await page.getByRole('button', { name: 'Criar' }).click();
 
     // #488 dialog chain. A Playwright retry can find the origin already linked
