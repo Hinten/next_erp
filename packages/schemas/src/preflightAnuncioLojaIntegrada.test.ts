@@ -10,6 +10,7 @@ import {
   preflightEnviarLi,
   preflightStatusLi,
   recusasDoMembroAnuncioLi,
+  rotuloDoProdutoErpLi,
   varianteFakePath,
   type CodigoRecusaAnuncioLi,
   type ContaDoPreflightLi,
@@ -1238,6 +1239,19 @@ describe('what has no name goes by its id', () => {
     expect(enviar({ grupos: [cor], filhos: [AZUL, semNome] }).map((r) => r.params)).toEqual([
       { grupo: 'cor', variante: 'constructor', conta: 'Loja Teste' },
     ]);
+  });
+});
+
+describe('rotuloDoProdutoErpLi', () => {
+  it.each([
+    ['the SKU', { sku: 'SKU-A', nome: 'Produto A' }, 'SKU-A'],
+    ['a blank SKU ⇒ the name', { sku: ' ', nome: 'Produto A' }, 'Produto A'],
+    ['no SKU ⇒ the name', { nome: 'Produto A' }, 'Produto A'],
+    ['a SKU that is no text ⇒ the name', { sku: 1001, nome: 'Produto A' }, 'Produto A'],
+    ['both blank ⇒ the id', { sku: '', nome: ' ' }, 'prod-pai'],
+    ['nothing ⇒ the id', {}, 'prod-pai'],
+  ])('%s', (_caso, dados, esperado) => {
+    expect(rotuloDoProdutoErpLi({ id: 'prod-pai', dados })).toBe(esperado);
   });
 });
 

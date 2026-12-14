@@ -6352,29 +6352,37 @@ describe('the step-13 price core guards (13-c)', () => {
     ).toEqual([]);
   });
 
-  it('★ every price comparison lives in preco/planoPreco.ts: the ONE file of the app naming the fold, the ONE of preco/ loading the money helpers, and no other module of preco/ compares a price field', () => {
-    const fold = /\bmesmoPrecoEmReais\b/;
-    expect(
-      fontesDoChamadorDeSearchOrders()
-        .filter((p) => fold.test(readFileSync(p, 'utf8')))
-        .map(relApp),
-    ).toEqual(['lib/amazon/preco/planoPreco.ts']);
-    const outros = preco.filter((p) => rel(p) !== 'preco/planoPreco.ts');
-    expect(outros).toHaveLength(14);
-    for (const arquivo of outros) {
-      const texto = readFileSync(arquivo, 'utf8');
-      expect(especificadores(texto), rel(arquivo)).not.toContain('@delfrance/core/money');
-      expect(COMPARACAO_DE_PRECO.exec(semComentarios(texto))?.[0] ?? null, rel(arquivo)).toBeNull();
-    }
-    // Anti-vacuity: the plan compares through the fold and the centavo, and
-    // the other modules do read price fields (they only never compare one).
-    const plano = semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'planoPreco.ts'), 'utf8'));
-    expect(plano).toMatch(/\bmesmoPrecoEmReais\(/);
-    expect(plano).toMatch(/\bcentavosDeReais\(/);
-    expect(semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'paginaPreco.ts'), 'utf8'))).toMatch(
-      /\.faixa\.base\b/,
-    );
-  });
+  // An app-wide directory walk (like the getFunctions( scan): CI headroom, not a budget.
+  it(
+    '★ every price comparison lives in preco/planoPreco.ts: the ONE file of the app naming the fold, the ONE of preco/ loading the money helpers, and no other module of preco/ compares a price field',
+    { timeout: 30_000 },
+    () => {
+      const fold = /\bmesmoPrecoEmReais\b/;
+      expect(
+        fontesDoChamadorDeSearchOrders()
+          .filter((p) => fold.test(readFileSync(p, 'utf8')))
+          .map(relApp),
+      ).toEqual(['lib/amazon/preco/planoPreco.ts']);
+      const outros = preco.filter((p) => rel(p) !== 'preco/planoPreco.ts');
+      expect(outros).toHaveLength(14);
+      for (const arquivo of outros) {
+        const texto = readFileSync(arquivo, 'utf8');
+        expect(especificadores(texto), rel(arquivo)).not.toContain('@delfrance/core/money');
+        expect(
+          COMPARACAO_DE_PRECO.exec(semComentarios(texto))?.[0] ?? null,
+          rel(arquivo),
+        ).toBeNull();
+      }
+      // Anti-vacuity: the plan compares through the fold and the centavo, and
+      // the other modules do read price fields (they only never compare one).
+      const plano = semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'planoPreco.ts'), 'utf8'));
+      expect(plano).toMatch(/\bmesmoPrecoEmReais\(/);
+      expect(plano).toMatch(/\bcentavosDeReais\(/);
+      expect(
+        semComentarios(readFileSync(join(RAIZ_LIB, 'preco', 'paginaPreco.ts'), 'utf8')),
+      ).toMatch(/\.faixa\.base\b/);
+    },
+  );
 
   it('the price-comparison scan sees a raw comparison on either side, and not a presence check, an arrow or a copy (near-misses)', () => {
     for (const visto of [
@@ -6404,52 +6412,57 @@ describe('the step-13 price core guards (13-c)', () => {
     }
   });
 
-  it('★ preco/ is imported by exactly IMPORTADORES_DE_PRECO — the dispatcher (the payload), the jobs root (the task), the stock root (the producer) — across all of lib, app, functions and scripts (the price message cap sits beside the block cap)', () => {
-    const fora = [
-      ...fontesDoChamadorDeSearchOrders(),
-      ...arquivosTs(join(RAIZ_APP, 'lib')).filter(
-        (p) => !ehTeste(p) && !relApp(p).startsWith('lib/amazon/'),
-      ),
-      ...(existsSync(join(RAIZ_APP, 'proxy.ts')) ? [join(RAIZ_APP, 'proxy.ts')] : []),
-    ].filter((p) => !relApp(p).startsWith('lib/amazon/preco/'));
-    const importadores = Object.fromEntries(
-      fora
-        .map((p) => {
-          const texto = readFileSync(p, 'utf8');
-          return [relApp(p), [...especificadores(texto), ...importacoesDeValor(texto)]] as const;
-        })
-        .map(
-          ([arquivo, especs]) =>
-            [arquivo, [...new Set(especs.filter((e) => IMPORTA_PRECO.test(e)))]] as const,
-        )
-        .filter(([, nomeados]) => nomeados.length > 0),
-    );
-    expect(importadores).toEqual(IMPORTADORES_DE_PRECO);
-    // Anti-vacuity: the scan read the feed core, the functions codebase and the
-    // App Hosting root outside lib/amazon; and it would see an import of preco/.
-    expect(fora.map(relApp)).toEqual(
-      expect.arrayContaining([
-        'lib/amazon/feeds/tarefaLote.ts',
-        'functions/src/index.ts',
-        'lib/firebase/filaLeitura.ts',
-        'proxy.ts',
-      ]),
-    );
-    expect(IMPORTA_PRECO.test('../preco/planoPreco')).toBe(true);
-    expect(IMPORTA_PRECO.test('@/lib/amazon/preco/tarefaPreco')).toBe(true);
-    expect(IMPORTA_PRECO.test('../../lib/amazon/preco/processarPreco')).toBe(true);
-    expect(IMPORTA_PRECO.test('../precos/x')).toBe(false);
-    // (13-d) The feed core still never imports it: only the dispatcher, for the payload,
-    // and (13-f) the seam table, for the price row.
-    expect(
-      Object.keys(importadores).filter(
-        (a) =>
-          a.startsWith('lib/amazon/feeds/') &&
-          a !== 'lib/amazon/feeds/processarLote.ts' &&
-          a !== 'lib/amazon/feeds/destinosLote.ts',
-      ),
-    ).toEqual([]);
-  });
+  // An app-wide directory walk (like the getFunctions( scan): CI headroom, not a budget.
+  it(
+    '★ preco/ is imported by exactly IMPORTADORES_DE_PRECO — the dispatcher (the payload), the jobs root (the task), the stock root (the producer) — across all of lib, app, functions and scripts (the price message cap sits beside the block cap)',
+    { timeout: 30_000 },
+    () => {
+      const fora = [
+        ...fontesDoChamadorDeSearchOrders(),
+        ...arquivosTs(join(RAIZ_APP, 'lib')).filter(
+          (p) => !ehTeste(p) && !relApp(p).startsWith('lib/amazon/'),
+        ),
+        ...(existsSync(join(RAIZ_APP, 'proxy.ts')) ? [join(RAIZ_APP, 'proxy.ts')] : []),
+      ].filter((p) => !relApp(p).startsWith('lib/amazon/preco/'));
+      const importadores = Object.fromEntries(
+        fora
+          .map((p) => {
+            const texto = readFileSync(p, 'utf8');
+            return [relApp(p), [...especificadores(texto), ...importacoesDeValor(texto)]] as const;
+          })
+          .map(
+            ([arquivo, especs]) =>
+              [arquivo, [...new Set(especs.filter((e) => IMPORTA_PRECO.test(e)))]] as const,
+          )
+          .filter(([, nomeados]) => nomeados.length > 0),
+      );
+      expect(importadores).toEqual(IMPORTADORES_DE_PRECO);
+      // Anti-vacuity: the scan read the feed core, the functions codebase and the
+      // App Hosting root outside lib/amazon; and it would see an import of preco/.
+      expect(fora.map(relApp)).toEqual(
+        expect.arrayContaining([
+          'lib/amazon/feeds/tarefaLote.ts',
+          'functions/src/index.ts',
+          'lib/firebase/filaLeitura.ts',
+          'proxy.ts',
+        ]),
+      );
+      expect(IMPORTA_PRECO.test('../preco/planoPreco')).toBe(true);
+      expect(IMPORTA_PRECO.test('@/lib/amazon/preco/tarefaPreco')).toBe(true);
+      expect(IMPORTA_PRECO.test('../../lib/amazon/preco/processarPreco')).toBe(true);
+      expect(IMPORTA_PRECO.test('../precos/x')).toBe(false);
+      // (13-d) The feed core still never imports it: only the dispatcher, for the payload,
+      // and (13-f) the seam table, for the price row.
+      expect(
+        Object.keys(importadores).filter(
+          (a) =>
+            a.startsWith('lib/amazon/feeds/') &&
+            a !== 'lib/amazon/feeds/processarLote.ts' &&
+            a !== 'lib/amazon/feeds/destinosLote.ts',
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it('★ (13-d) preco/ is partitioned: every production module is PURE or on the I/O roster — exactly one — and each I/O module loads EXACTLY its listed modules as values', () => {
     const arquivos = preco.map(rel);

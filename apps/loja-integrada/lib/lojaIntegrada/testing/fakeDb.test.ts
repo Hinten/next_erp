@@ -176,6 +176,22 @@ describe('FakeDb', () => {
     expect((await refDe(db, 'a').get()).data()).toEqual({ x: 1 });
   });
 
+  it('antesDaProximaLeitura runs ONCE before the next get of that document, and the get sees its write', async () => {
+    const db = new FakeDb();
+    db.seed('integracao/a', { x: 1 });
+    db.seed('integracao/b', { x: 2 });
+    db.antesDaProximaLeitura('integracao/a', async () => {
+      await refDe(db, 'a').update({ x: 99 });
+    });
+    // ⚠️ NEAR-MISS: a get of ANOTHER document never runs it.
+    expect((await refDe(db, 'b').get()).data()).toEqual({ x: 2 });
+    expect(db.ler('integracao/a')).toEqual({ x: 1 });
+    expect((await refDe(db, 'a').get()).data()).toEqual({ x: 99 });
+    // One-shot: the next get runs no hook.
+    db.seed('integracao/a', { x: 3 });
+    expect((await refDe(db, 'a').get()).data()).toEqual({ x: 3 });
+  });
+
   it('antesDaProximaConsulta runs ONCE before the next query on that collection, and the query sees its write', async () => {
     const db = new FakeDb();
     db.seed('integracao/a', { tipo: 3 });

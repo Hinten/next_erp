@@ -55,6 +55,15 @@ describe('situacaoValidadeTokenLi', () => {
     expect(LIMIAR_AVISO_TOKEN_LI_DIAS).toBe(30);
     expect(VALIDADE_TOKEN_LI_MAX_DIAS).toBe(120);
   });
+
+  it('never answers nao-expira from a day count — only a stored null means it', () => {
+    expect(SITUACAO_VALIDADE_TOKEN_LI.naoExpira).toBe('nao-expira');
+    for (const dias of [Number.MAX_SAFE_INTEGER, 10_000, 31, 0, -10_000]) {
+      expect(situacaoValidadeTokenLi(dias), String(dias)).not.toBe(
+        SITUACAO_VALIDADE_TOKEN_LI.naoExpira,
+      );
+    }
+  });
 });
 
 const STATUS = {
@@ -80,6 +89,16 @@ describe('statusContaLojaIntegradaSchema', () => {
       reconexaoPendente: null,
     };
     expect(statusContaLojaIntegradaSchema.parse(vazio)).toEqual(vazio);
+  });
+
+  it('parses a configured token that does not expire: no date, no count, nao-expira', () => {
+    const semValidade = {
+      ...STATUS,
+      expiraEm: null,
+      diasParaExpirar: null,
+      situacaoValidade: 'nao-expira',
+    };
+    expect(statusContaLojaIntegradaSchema.parse(semValidade)).toEqual(semValidade);
   });
 
   it('tolerates an unknown key (a later field is additive) and strips it', () => {
@@ -185,6 +204,18 @@ describe('corpoSalvarCredencialLiSchema', () => {
       true,
     );
   });
+
+  it('expiraEm null is "o token não expira", kept as null', () => {
+    expect(corpoSalvarCredencialLiSchema.parse({ ...corpo, expiraEm: null }).expiraEm).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: a body that FORGETS expiraEm is refused, never read as "não expira"', () => {
+    const { expiraEm: _omitida, ...semData } = corpo;
+    expect(corpoSalvarCredencialLiSchema.safeParse(semData).success).toBe(false);
+    expect(corpoSalvarCredencialLiSchema.safeParse({ ...corpo, expiraEm: undefined }).success).toBe(
+      false,
+    );
+  });
 });
 
 describe('corpoRenovarValidadeLiSchema', () => {
@@ -196,6 +227,13 @@ describe('corpoRenovarValidadeLiSchema', () => {
       corpoRenovarValidadeLiSchema.safeParse({ expiraEm: '2026-12-31', versaoEsperada: null })
         .success,
     ).toBe(false);
+  });
+
+  it('expiraEm null switches the stored token to "não expira"; a forgotten one is refused', () => {
+    expect(
+      corpoRenovarValidadeLiSchema.parse({ expiraEm: null, versaoEsperada: 7 }).expiraEm,
+    ).toBeNull();
+    expect(corpoRenovarValidadeLiSchema.safeParse({ versaoEsperada: 7 }).success).toBe(false);
   });
 
   it('is strict: a token in a renewal body is refused, never ignored', () => {

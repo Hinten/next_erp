@@ -35,10 +35,8 @@ consent URL / code exchange / refresh here (no `oauth` routes, no `state.ts`).
 - `app/api/whatsapp/health` — `PERM.integracao.read`. **GET** `?integracaoId=` →
   the account-health aggregation (`lib/whatsapp/health.ts`) behind the "Saúde da
   conta" card. See the "PIN registration + account health" section below.
-- `app/api/whatsapp/template-message` — `PERM.chat.write` (bit 49). **POST**
-  `{ conversaId, whatsappDestino, whatsappIntegracaoId }` queues the standard "reabertura de conversa" template
-  (`reabertura_conversa`) to a WhatsApp conversa and records it as an outbound
-  `mensagem`. See the "Template message (mensagem padrão)" section below.
+- GET /api/whatsapp/templates?conversaId=… and POST /api/whatsapp/template-message
+  require PERM.chat.write. See “Approved WhatsApp templates” below.
 - `app/api/webhooks/whatsapp` — the inbound webhook receiver (#527). **GET** is
   Meta's verify handshake (`hub.mode`/`hub.verify_token`/`hub.challenge`); **POST**
   verifies the `X-Hub-Signature-256` HMAC over the raw body, then enqueues one lean
@@ -361,21 +359,14 @@ auto-reply through the Cloud API. Port of `_enviarMensagensWhatsapp` +
    composer reports a clear retry/re-attach error and retains the draft content;
    if the mensagem wins, the sweep transaction retries and preserves the file.
 
-## Template message (mensagem padrão) (#PR-C4)
+## Approved WhatsApp templates
 
-`app/api/whatsapp/template-message` ports legacy `addMensagemPadraoWhatsapp`
-(`.old/lib/chat/providers/conversaProvider.dart:1015-1042`): the inbox's "Enviar
-mensagem padrão" action. A **template** is the only message shape Meta allows
-OUTSIDE the 24h customer-service window, so this is a separate route rather than
-a plain outbound text (the composer's `salva`/`mid: null` write would be rejected
-by the 24h rule when the window has closed). It gates on `PERM.chat.write` (bit
-49); the `mensagem` doc is written server-side with the Admin SDK, so
-`PERM.mensagem.write` (bit 52) would ALSO be defensible — `chat.write` is chosen
-because the action is a conversa-level operation surfaced from the conversa
-header. The client method is `WhatsAppClient.sendTemplate({ to, templateName,
-languageCode='pt_BR' })` (`packages/integrations/whatsapp-cloud-api`), mirroring
-`sendText`; the wire body carries `recipient_type: 'individual'` + `template: {
-name, language: { code } }` (byte-for-byte legacy parity).
+The picker loads approved static templates from the conversation’s WABA using
+whatsapp_business_management. The POST adds modelo { id, nome, versao } to the
+conversation, destination and integration snapshot. It checks the account catalog
+again outside the transaction and rejects a changed preview or approval. The
+outbox holds the approved content, language and WABA for trigger and sweep retries.
+Only inbound customer activity renews the 24-hour free-form window.
 
 **Persist before sending.** The route compares the operator's destination and
 integration snapshot against the current chat in a transaction, then creates an
@@ -436,8 +427,7 @@ trigger + the `reprocessStaleOutbound` `onSchedule` backstop (both in `functions
 delegating to `lib/whatsapp/outbound.ts`) — see "Outbound sender + trigger" above.
 Deploy of the new functions + the `mensagem(estadoEnvio, timestamp)` index is
 manual/coordinated — see root `CLAUDE.md`, Critical rules. The **template message** route
-(`/api/whatsapp/template-message`, #PR-C4) is now **live** — see the "Template
-message (mensagem padrão)" section.
+(`/api/whatsapp/template-message`, #PR-C4) is now **live** — see “Approved WhatsApp templates”.
 
 ## Env
 

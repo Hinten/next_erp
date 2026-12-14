@@ -7,8 +7,9 @@
  *
  * It shows what WE stored, never live health: whether a Personal Token is saved,
  * the expiry date the operator copied from Loja Integrada's painel (with the
- * days left and the 30-day warning the expiry aviso also uses), and whether Loja
- * Integrada refused the stored token (the "reconexão pendente" park). Three
+ * days left and the 30-day warning the expiry aviso also uses) or that the token
+ * does not expire, and whether Loja Integrada refused the stored token (the
+ * "reconexão pendente" park). Three
  * writes: save a token (validated against Loja Integrada first), renew only the
  * expiry (the painel's "Renovar" keeps the SAME token, which is never shown
  * again), and remove the token.
@@ -23,6 +24,15 @@
  * ATTRIBUTE, where anything that serialises the DOM reads it. The field is
  * cleared after every submit except where sending the SAME token again is the
  * point (`lib/loja-integrada/erros.ts` decides which).
+ *
+ * ## The expiry is a date or an explicit "O token não expira"
+ *
+ * A painel can show a token with no expiry. The operator ticks "O token não
+ * expira", which disables and empties the date field, and the write sends
+ * `expiraEm: null`. An empty date field is never taken for it: with neither,
+ * both writes stay disabled (`lib/loja-integrada/credencialForm.ts`). Both writes
+ * accept either, so a stored token moves between a date and no expiry, either
+ * way — "Só atualizar a validade" does it without pasting the token again.
  *
  * ## Every write carries the version the operator saw
  *
@@ -47,6 +57,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   Group,
   Loader,
   Modal,
@@ -63,6 +74,7 @@ import {
   CODIGO_ERRO_LI,
   type JanelaDeValidadeTokenLi,
   type RespostaCredencialLojaIntegrada,
+  SITUACAO_VALIDADE_TOKEN_LI,
   type StatusContaLojaIntegrada,
   janelaDeValidadeTokenLi,
 } from '@delfrance/schemas';
@@ -95,7 +107,7 @@ import {
   dataCivilParaExibicao,
   diaEMesNoFuso,
   orientacaoValidadeLi,
-  textoValidadeLi,
+  textoDaSituacaoValidadeLi,
 } from '@/lib/loja-integrada/expiracao';
 
 /** The status query's key — one cache entry per conta. */
@@ -112,7 +124,12 @@ const DICA_TOKEN =
   'API). Nunca é exibido depois de salvo.';
 
 const DICA_VALIDADE =
-  'A data em que o token vence, como aparece no painel da Loja Integrada (o token dura três meses).';
+  'A data em que o token vence, como aparece no painel da Loja Integrada (Configurações > Chave ' +
+  'para API > Personal token). Se o painel mostra o token sem vencimento, marque "O token não ' +
+  'expira".';
+
+const DICA_NAO_EXPIRA =
+  'Marque só se o painel da Loja Integrada mostra este token sem data de vencimento.';
 
 /** The header badge: the most urgent state wins its colour. */
 function BadgeDaCredencial({ status }: { status: StatusContaLojaIntegrada }) {
@@ -142,6 +159,7 @@ function SituacaoDaCredencial({ status }: { status: StatusContaLojaIntegrada }) 
     );
   }
   const validadeAte = status.expiraEm === null ? null : dataCivilParaExibicao(status.expiraEm);
+  const naoExpira = status.situacaoValidade === SITUACAO_VALIDADE_TOKEN_LI.naoExpira;
   const parada = status.reconexaoPendente;
   if (parada !== null) {
     const desde = diaEMesNoFuso(parada.desdeMs);
@@ -158,6 +176,11 @@ function SituacaoDaCredencial({ status }: { status: StatusContaLojaIntegrada }) 
             Validade informada: {validadeAte}
           </Text>
         )}
+        {naoExpira && (
+          <Text size="xs" c="dimmed">
+            Validade informada: o token não expira
+          </Text>
+        )}
       </Stack>
     );
   }
@@ -167,7 +190,7 @@ function SituacaoDaCredencial({ status }: { status: StatusContaLojaIntegrada }) 
     <Stack gap={4}>
       <Group gap="xs" align="center">
         <Badge color={cor} variant="light">
-          {textoValidadeLi(status.diasParaExpirar)}
+          {textoDaSituacaoValidadeLi(status.situacaoValidade, status.diasParaExpirar)}
         </Badge>
         {validadeAte !== null && (
           <Text size="xs" c="dimmed">
@@ -231,6 +254,9 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
   const campoToken = useRef<HTMLInputElement>(null);
   const [bloqueioDoToken, setBloqueioDoToken] = useState<BloqueioDoTokenLi | null>('sem-token');
   const [expiraEm, setExpiraEm] = useState<string | null>(null);
+  // "O token não expira": always the operator's explicit tick, never inferred
+  // from an empty date field or prefilled from the stored status.
+  const [naoExpira, setNaoExpira] = useState(false);
   const [resultado, setResultado] = useState<Resultado | null>(null);
   const [confirmarRemocao, modalRemocao] = useDisclosure(false);
 
@@ -241,6 +267,17 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
   async function aplicarResposta(resposta: RespostaCredencialLojaIntegrada): Promise<void> {
     await queryClient.cancelQueries({ queryKey });
     queryClient.setQueryData(queryKey, statusDaResposta(resposta));
+  }
+
+  /** Empty the expiry part of the form: no date, "não expira" unticked. */
+  function limparValidade(): void {
+    setExpiraEm(null);
+    setNaoExpira(false);
+  }
+
+  /** A refused date's message belongs to the date it refused. */
+  function esquecerErroDaData(): void {
+    if (resultado?.tipo === 'falha' && resultado.falha.campo === 'expiraEm') setResultado(null);
   }
 
   /** Empty the token field (and its verdict, which no `onChange` reports). */
@@ -271,13 +308,15 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
     // in the mutation's state (or in the query devtools).
     mutationFn: async (): Promise<RespostaCredencialLojaIntegrada | null> => {
       const token = campoToken.current?.value ?? '';
-      if (client === null || dados === undefined || expiraEm === null) return null;
-      return client.salvarCredencial(integracaoId, montarCorpoSalvar(token, expiraEm, dados));
+      if (client === null || dados === undefined) return null;
+      const corpo = montarCorpoSalvar(token, { naoExpira, expiraEm }, dados);
+      if (corpo === null) return null;
+      return client.salvarCredencial(integracaoId, corpo);
     },
     onSuccess: async (resposta) => {
       limparToken();
       if (resposta === null) return;
-      setExpiraEm(null);
+      limparValidade();
       await aplicarResposta(resposta);
       setResultado({ tipo: 'sucesso', mensagem: mensagemSalvo(resposta) });
     },
@@ -287,14 +326,14 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
   const renovar = useMutation({
     gcTime: 0,
     mutationFn: async (): Promise<RespostaCredencialLojaIntegrada | null> => {
-      if (client === null || dados === undefined || expiraEm === null) return null;
-      const corpo = montarCorpoRenovar(expiraEm, dados);
+      if (client === null || dados === undefined) return null;
+      const corpo = montarCorpoRenovar({ naoExpira, expiraEm }, dados);
       if (corpo === null) return null;
       return client.renovarValidade(integracaoId, corpo);
     },
     onSuccess: async (resposta) => {
       if (resposta === null) return;
-      setExpiraEm(null);
+      limparValidade();
       await aplicarResposta(resposta);
       setResultado({ tipo: 'sucesso', mensagem: mensagemRenovado(resposta) });
     },
@@ -320,7 +359,7 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
 
   const ocupado = salvar.isPending || renovar.isPending || remover.isPending;
   const desabilitado = !podeEscrever || client === null;
-  const entrada = { bloqueioDoToken, expiraEm, janela, status: dados };
+  const entrada = { bloqueioDoToken, naoExpira, expiraEm, janela, status: dados };
   const podeSalvar = !desabilitado && !ocupado && bloqueioAoSalvar(entrada) === null;
   const podeRenovar = !desabilitado && !ocupado && bloqueioAoRenovar(entrada) === null;
   // A corrupt stored credential fails the status read itself; removing it is
@@ -383,7 +422,7 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
           <DatePickerInput
             label="Validade do token"
             description={DICA_VALIDADE}
-            placeholder="Escolha a data"
+            placeholder={naoExpira ? 'O token não expira' : 'Escolha a data'}
             valueFormat="DD/MM/YYYY"
             value={expiraEm}
             minDate={janela.desde}
@@ -392,14 +431,24 @@ export function ContaLojaIntegradaPanel({ integracaoId }: { integracaoId: string
             getDayAriaLabel={dataCivilParaExibicao}
             onChange={(valor) => {
               setExpiraEm(valor);
-              // A refused date's message belongs to the date it refused.
-              if (resultado?.tipo === 'falha' && resultado.falha.campo === 'expiraEm') {
-                setResultado(null);
-              }
+              esquecerErroDaData();
             }}
             error={erroDaData(resultado, expiraEm, janela)}
-            disabled={desabilitado}
+            disabled={desabilitado || naoExpira}
             clearable
+          />
+          <Checkbox
+            label="O token não expira"
+            description={DICA_NAO_EXPIRA}
+            checked={naoExpira}
+            onChange={(e) => {
+              const marcado = e.currentTarget.checked;
+              setNaoExpira(marcado);
+              // Ticked, the date plays no part: empty it so no stale date shows.
+              if (marcado) setExpiraEm(null);
+              esquecerErroDaData();
+            }}
+            disabled={desabilitado}
           />
           <Group gap="sm">
             <Button

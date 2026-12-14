@@ -258,6 +258,39 @@ describe('pass (a): the expiry threshold', () => {
     expect(r.erros).toEqual([]);
   });
 
+  it('a token with NO expiry (null) is never warned about; a row its old date opened closes', async () => {
+    const db = new FakeDb();
+    seedConta(db, 'sem-validade');
+    seedCredencial(db, 'sem-validade', { tokenExpiraEmMs: null });
+    seedConta(db, 'sem-validade-nova');
+    seedCredencial(db, 'sem-validade-nova', { tokenExpiraEmMs: null });
+    // The first conta had a date before the operator switched it to "não expira".
+    await avisarExpiracaoToken(
+      asDb(db),
+      { integracaoId: 'sem-validade', lojaNome: 'x', tokenExpiraEmMs: expiraEm(10) },
+      { increment, nowMs: AGORA_MS - DIA_MS },
+    );
+
+    const r = await sweep(db);
+    expect(aviso(db, chaveExpiracao('sem-validade'))).toMatchObject({
+      resolucaoMotivo: 'token-sem-validade',
+    });
+    expect(aviso(db, chaveExpiracao('sem-validade'))?.resolvidoEm).not.toBeNull();
+    const nova = aviso(db, chaveExpiracao('sem-validade-nova'));
+    expect(nova === undefined || nova.resolvidoEm !== null).toBe(true);
+    expect(r.expiracao).toEqual({
+      avisados: 0,
+      resolvidos: 1,
+      resultados: { criado: 0, repetido: 0, reaberto: 0, ignorado: 0 },
+    });
+    expect(r.erros).toEqual([]);
+
+    // A second tick changes nothing: the closed row stays closed.
+    const r2 = await sweep(db);
+    expect(r2.expiracao.avisados).toBe(0);
+    expect(aviso(db, chaveExpiracao('sem-validade'))?.resolvidoEm).not.toBeNull();
+  });
+
   it('an INACTIVE conta at 20 days raises (deactivation does not stop the clock)', async () => {
     const db = new FakeDb();
     seedConta(db, 'inativa', { ativo: false, nome: 'Loja Inativa' });

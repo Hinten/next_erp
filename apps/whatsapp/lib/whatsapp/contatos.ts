@@ -14,6 +14,7 @@ import {
   ESTADO_ENVIO,
   ORIGEM_CONVERSA,
   TIPO_MENSAGEM,
+  prazoWhatsapp,
   type Cliente,
   type Integracao,
   type WhatsappDestino,
@@ -182,8 +183,7 @@ export async function prepararConversa(
             data_cadastro: contato.timestamp,
             ultima_modificacao: contato.timestamp,
             ultimaModificacaoIntegracao: contato.timestamp,
-            prazo_resposta:
-              destino.ultimaMensagemEm == null ? null : destino.ultimaMensagemEm + 86400000,
+            prazo_resposta: prazoWhatsapp(destino.ultimaMensagemEm),
             whatsappDestino: destino,
             cor_etiqueta: corToEtiquetaArgb(conta.cor) ?? 0,
             externalLink:
@@ -211,8 +211,7 @@ export async function prepararConversa(
             destino.tipo === 'telefone'
               ? 'https://api.whatsapp.com/send?phone=' + destino.valor
               : null,
-          prazo_resposta:
-            destino.ultimaMensagemEm == null ? null : destino.ultimaMensagemEm + 86400000,
+          prazo_resposta: prazoWhatsapp(destino.ultimaMensagemEm),
         });
       }
     },

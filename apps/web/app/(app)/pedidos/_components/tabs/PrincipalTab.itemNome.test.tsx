@@ -209,9 +209,13 @@ describe('item row — the produto was deleted (produtoUid set, doc absent)', ()
     expect(screen.getByRole('link', { name: 'SKU: BAN-1' })).toBeTruthy();
   });
 
-  it('prefers the live produto and keeps the link when the doc is there', () => {
+  it.each([
+    [null, 'p1'],
+    ['parent', 'parent'],
+    ['produtos/parent', 'p1'],
+  ])('keeps the live SKU and links to the edit page for paiId %s', (paiId, target) => {
     produtoSnapshot = {
-      data: { id: 'p1', data: { nome: 'Bandeja Nova', sku: 'BAN-2' } },
+      data: { id: 'p1', data: { nome: 'Bandeja Nova', sku: 'BAN-2', paiId } },
       loading: false,
       error: undefined,
     };
@@ -219,6 +223,8 @@ describe('item row — the produto was deleted (produtoUid set, doc absent)', ()
 
     expect(screen.getByText('Bandeja Nova')).toBeTruthy();
     expect(screen.queryByText('Produto removido')).toBeNull();
-    expect(screen.getByRole('link', { name: 'SKU: BAN-2' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'SKU: BAN-2' }).getAttribute('href')).toBe(
+      `/produtos/${target}/editar`,
+    );
   });
 });

@@ -558,7 +558,12 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
               <ScanInput key={state.epoch} ref={scanRef} onScan={enqueueScan} />
               <SimpleGrid cols={2} spacing="md" style={{ flex: 1, minHeight: 0 }}>
                 <ScanLogPane log={state.engine.log} onDelete={handleDelete} />
-                <ExpectedPane db={db} expected={state.engine.expected} produtos={state.produtos} />
+                <ExpectedPane
+                  db={db}
+                  expected={state.engine.expected}
+                  produtos={state.produtos}
+                  onRestoreFocus={() => scanRef.current?.focus()}
+                />
               </SimpleGrid>
               <BottomBar
                 onClear={handleClear}

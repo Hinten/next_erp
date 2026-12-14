@@ -112,12 +112,9 @@ export function inicioCheckoutJanela(now: Date) {
 }
 export type InicioCheckoutJanela = ReturnType<typeof inicioCheckoutJanela>;
 
-const DISPATCHED = [
-  ESTADO_FRETE.empacotado,
-  ESTADO_FRETE.checkFinalizado,
-  ESTADO_FRETE.aguardandoPostagem,
-  ESTADO_FRETE.aguardandoRetirada,
-];
+// salvarCheckoutTransacao writes checkFinalizado. Only a completed checkout
+// can advance to aguardandoRetirada (avancaParaRetirada).
+const DISPATCHED = [ESTADO_FRETE.checkFinalizado, ESTADO_FRETE.aguardandoRetirada];
 const prazo = (op: 'lt' | 'lte' | 'gt' | 'gte', value: number): QueryPredicate => ({
   field: 'freteInicial.prazoDespacho',
   op,
@@ -126,7 +123,8 @@ const prazo = (op: 'lt' | 'lte' | 'gt' | 'gte', value: number): QueryPredicate =
 const pending: QueryPredicate = {
   field: 'freteInicial.estado',
   op: 'in',
-  value: [...ESTADOS_FRETE_NAO_POSTADO],
+  // A purchased label can precede warehouse checkout.
+  value: [...ESTADOS_FRETE_NAO_POSTADO, ESTADO_FRETE.aguardandoPostagem],
 };
 
 /** These conditions are shared by conditional counts and every destination link. */
@@ -135,19 +133,20 @@ export function inicioDespachoCondicao({
   inicioUs,
   fimUs,
 }: InicioDespacho): QueryPredicate {
+  const outstanding: QueryPredicate = { and: [pending, prazo('lte', fimUs)] };
   const dispatched: QueryPredicate = {
     and: [{ field: 'freteInicial.estado', op: 'in', value: DISPATCHED }, prazo('gte', inicioUs)],
   };
   switch (metrica) {
     case 'faltam':
-      return { and: [pending, prazo('gte', inicioUs), prazo('lte', fimUs)] };
+      return outstanding;
     case 'atrasados':
       return { and: [pending, prazo('lt', inicioUs)] };
     case 'despachados':
       return dispatched;
     case 'faltaImprimir':
       return {
-        and: [pending, prazo('lte', fimUs), { field: 'foiImpresso', op: 'eq', value: false }],
+        and: [outstanding, { field: 'foiImpresso', op: 'eq', value: false }],
       };
     case 'proximosDias':
       return { and: [pending, prazo('gt', fimUs)] };
@@ -156,7 +155,7 @@ export function inicioDespachoCondicao({
         and: [pending, prazo('gt', fimUs), { field: 'foiImpresso', op: 'eq', value: false }],
       };
     case 'total':
-      return { or: [{ and: [pending, prazo('lte', fimUs)] }, dispatched] };
+      return { or: [outstanding, dispatched] };
   }
 }
 export function inicioDespachoBase(canalId: string): QueryPredicate {

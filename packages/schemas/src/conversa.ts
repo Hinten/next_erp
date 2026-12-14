@@ -348,6 +348,8 @@ export const TIPO_MENSAGEM = {
 export const mensagemSchema = z.object({
   whatsappIdentidadeId: z.string().nullable().optional(),
   whatsappTemplate: z.string().nullable().optional(),
+  whatsappTemplateIdioma: z.string().nullable().optional(),
+  whatsappTemplateWabaId: z.string().nullable().optional(),
   whatsappEnvioClaimId: z.string().nullable().optional(),
   whatsappIntegracaoId: z.string().nullable().default(null),
   whatsappDestino: whatsappDestinoSchema.nullable().default(null),
@@ -519,7 +521,13 @@ export type Mensagem = z.infer<typeof mensagemSchema>;
 
 export const mensagemMeta: CollectionMetadata = {
   collectionPath: 'chat/{conversaId}/mensagem',
-  serverOwnedFields: ['whatsappIdentidadeId', 'whatsappTemplate', 'whatsappEnvioClaimId'],
+  serverOwnedFields: [
+    'whatsappIdentidadeId',
+    'whatsappTemplate',
+    'whatsappTemplateIdioma',
+    'whatsappTemplateWabaId',
+    'whatsappEnvioClaimId',
+  ],
   permissions: {
     read: PERM_MENSAGEM_READ,
     write: PERM_MENSAGEM_WRITE,

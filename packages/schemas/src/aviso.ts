@@ -124,6 +124,7 @@ export const TIPO_AVISO_LABELS = {
   lojaIntegradaPrecoRecusado: 'Preço recusado pela Loja Integrada',
   lojaIntegradaPrecoNaoBaixado: 'Redução de preço não enviada à Loja Integrada',
   lojaIntegradaPrecoParado: 'Envio de preços da Loja Integrada parado',
+  lojaIntegradaAnuncio: 'Anúncio na Loja Integrada',
   amazonReconexaoPendente: 'Autorização da Amazon recusada',
   amazonReautorizacaoExpirando: 'Autorização da Amazon expirando',
   amazonSegredoLwaExpirando: 'Segredo do aplicativo da Amazon expirando',
@@ -532,8 +533,10 @@ export const TIPO_AVISO_LABELS = {
  * **`lojaIntegradaTokenExpirando`** (Loja Integrada step 2, #1829 — producers in
  * `apps/loja-integrada/lib/lojaIntegrada/avisos/avisos.ts`) — the conta's
  * Personal Token nears the expiry date the operator copied from the Loja
- * Integrada painel. The token lasts three months unless the store owner renews
- * it there, and an unrenewed token is revoked for good.
+ * Integrada painel. The help documents three months unless the store owner
+ * renews it there, and an unrenewed token is revoked for good. A token stored
+ * with NO expiry (the operator's explicit "o token não expira",
+ * `tokenExpiraEmMs: null`) never raises it.
  *
  *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId })` — deliberately **no
  *    `janela` and no `entidade`**: a new expiry date must refresh the SAME row,
@@ -550,10 +553,12 @@ export const TIPO_AVISO_LABELS = {
  *  - **Raised for every Loja Integrada conta holding a token, active or not**:
  *    deactivating a conta in the ERP does not stop the token's clock.
  *  - **Machine resolvers** (this docblock's own rule, above): a validated save
- *    or renewal whose new date is more than 30 days away; the removal of the
- *    token (`credencial-removida`); the daily sweep when more than 30 days
- *    remain or the conta holds no token (`credencial-removida`), and when the
- *    conta no longer exists as a Loja Integrada conta (`conta-removida`).
+ *    or renewal whose new date is more than 30 days away; a save, renewal or
+ *    sweep that finds the token stored with no expiry (`token-sem-validade`);
+ *    the removal of the token (`credencial-removida`); the daily sweep when
+ *    more than 30 days remain or the conta holds no token
+ *    (`credencial-removida`), and when the conta no longer exists as a Loja
+ *    Integrada conta (`conta-removida`).
  *
  * ---
  *
@@ -1590,6 +1595,22 @@ export const TIPO_AVISO_LABELS = {
  *    queued sends, the read finished or not, or when a finished read left it
  *    nothing to send — never when it had something to send and queued none);
  *    and the orphan pass once the conta is gone.
+ *
+ * **`lojaIntegradaAnuncio`** — a listing job of one ROOT produto in one Loja
+ *    Integrada conta (master plan step 11: Enviar, Pausar or Reativar) ended in
+ *    `erro`. A Pausar or Reativar that fails over a row an Enviar raised, or
+ *    over a `dado-perdido` row, leaves that row as it is: the card carries the
+ *    failure. `critico` for `dado-perdido` and `criacao-incerta`, else `atencao`.
+ *
+ *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId, entidade: produtoId })`
+ *    — one row per (conta, root produto).
+ *  - **`params`**: `loja`, `produto` (the ERP produto id), `acao`, `codigo` (also
+ *    the `motivo`) and `mensagem` (the job's own sentence).
+ *  - **Route**: the produto page (`ROTAS_AVISO.produto`).
+ *  - **Machine resolvers**: a later Enviar of that produto that ends `concluido`
+ *    (any open row); a Pausar or Reativar that ends `concluido` (only a row a
+ *    status job raised that is not `dado-perdido`); and the orphan pass once the
+ *    conta is gone.
  */
 export const tipoAvisoSchema = z
   .enum([
@@ -1629,6 +1650,7 @@ export const tipoAvisoSchema = z
     'lojaIntegradaPrecoRecusado',
     'lojaIntegradaPrecoNaoBaixado',
     'lojaIntegradaPrecoParado',
+    'lojaIntegradaAnuncio',
     'amazonReconexaoPendente',
     'amazonReautorizacaoExpirando',
     'amazonSegredoLwaExpirando',
@@ -1678,6 +1700,7 @@ export const TIPO_AVISO = {
   lojaIntegradaPrecoRecusado: 'lojaIntegradaPrecoRecusado',
   lojaIntegradaPrecoNaoBaixado: 'lojaIntegradaPrecoNaoBaixado',
   lojaIntegradaPrecoParado: 'lojaIntegradaPrecoParado',
+  lojaIntegradaAnuncio: 'lojaIntegradaAnuncio',
   amazonReconexaoPendente: 'amazonReconexaoPendente',
   amazonReautorizacaoExpirando: 'amazonReautorizacaoExpirando',
   amazonSegredoLwaExpirando: 'amazonSegredoLwaExpirando',

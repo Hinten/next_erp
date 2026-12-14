@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useCallback, useMemo, useRef } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Badge, Group, Stack, Text, Tooltip } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { useQueries } from '@tanstack/react-query';
@@ -13,8 +13,10 @@ import {
   type EngineProduto,
   type ExpectedComponent,
   type ExpectedItem,
+  type Foto,
 } from '@delfrance/schemas';
 import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
+import { FotoViewerModal } from '@/components/photo-manager/FotoViewerModal';
 import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { useVirtualRows } from '@/components/virtual-rows/useVirtualRows';
 
@@ -90,7 +92,9 @@ const ItemRow = memo(function ItemRow({
   db,
   row,
   produtos,
+  onPreview,
 }: {
+  onPreview: (foto: Foto) => void;
   db: Firestore;
   row: ExpectedRow;
   produtos: ReadonlyMap<string, EngineProduto>;
@@ -100,7 +104,13 @@ const ItemRow = memo(function ItemRow({
     const produto = produtos.get(component.produtoId) ?? null;
     return (
       <Group gap="sm" wrap="nowrap" mih={MIN_ROW_HEIGHT} pl={40} pr="xs">
-        <ProdutoFotoCell db={db} produto={produto} size={52} alt={produto?.nome ?? ''} />
+        <ProdutoFotoCell
+          db={db}
+          produto={produto}
+          size={52}
+          alt={nomeDoItem({ produtoUid: component.produtoId }, produto)}
+          onPreview={onPreview}
+        />
         <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
           <Text size="sm" truncate="end">
             {nomeDoItem({ produtoUid: component.produtoId }, produto)}
@@ -128,7 +138,13 @@ const ItemRow = memo(function ItemRow({
           <IconAlertCircle size={40} color="var(--mantine-color-red-6)" />
         </Tooltip>
       ) : (
-        <ProdutoFotoCell db={db} produto={produto} size={62} alt={produto?.nome ?? ''} />
+        <ProdutoFotoCell
+          db={db}
+          produto={produto}
+          size={62}
+          alt={nomeDoItem(item, produto)}
+          onPreview={onPreview}
+        />
       )}
       <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
         <Group gap={6} wrap="nowrap">
@@ -159,6 +175,7 @@ const ItemRow = memo(function ItemRow({
 });
 
 export interface ExpectedPaneProps {
+  onRestoreFocus?: () => void;
   db: Firestore;
   expected: readonly ExpectedItem[];
   produtos: ReadonlyMap<string, EngineProduto>;
@@ -170,7 +187,8 @@ export interface ExpectedPaneProps {
  * are memoed on their `ExpectedItem` reference — a scan replaces exactly one
  * item (the engine structurally shares the rest), so only that row re-renders.
  */
-export function ExpectedPane({ db, expected, produtos }: ExpectedPaneProps) {
+export function ExpectedPane({ db, expected, produtos, onRestoreFocus }: ExpectedPaneProps) {
+  const [preview, setPreview] = useState<Foto | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => flattenExpected(expected), [expected]);
   const getItemKey = useCallback((index: number) => rows[index]!.key, [rows]);
@@ -216,13 +234,22 @@ export function ExpectedPane({ db, expected, produtos }: ExpectedPaneProps) {
                     transform: `translateY(${vr.start}px)`,
                   }}
                 >
-                  <ItemRow db={db} row={row} produtos={produtos} />
+                  <ItemRow db={db} row={row} produtos={produtos} onPreview={setPreview} />
                 </div>
               );
             })}
           </div>
         )}
       </div>
+      <FotoViewerModal
+        db={db}
+        foto={preview}
+        pos={0}
+        total={1}
+        onNavigate={() => undefined}
+        onClose={() => setPreview(null)}
+        onRestoreFocus={onRestoreFocus}
+      />
     </Stack>
   );
 }

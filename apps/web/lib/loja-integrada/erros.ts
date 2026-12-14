@@ -150,10 +150,14 @@ function falhaPorCodigo(err: LojaIntegradaClientHttpError): FalhaCredencialLi | 
         manterToken: true,
       });
     case CODIGO_ERRO_LI.validadeDistante:
-      return falha('A validade passa do máximo aceito a partir de hoje: confira o ano.', {
-        campo: 'expiraEm',
-        manterToken: true,
-      });
+      return falha(
+        'A validade passa do máximo aceito a partir de hoje: confira o ano. Se o painel da ' +
+          'Loja Integrada mostra o token sem vencimento, marque "O token não expira".',
+        {
+          campo: 'expiraEm',
+          manterToken: true,
+        },
+      );
     case CODIGO_ERRO_LI.credencialAlterada:
       return falha(
         'A credencial desta conta mudou depois que esta tela a leu: outro operador salvou ou ' +
