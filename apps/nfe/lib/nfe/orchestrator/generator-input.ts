@@ -383,7 +383,7 @@ export function buildGeneratorInput(
   // A freight the nota does not carry (FOB) is not paid by this nota either —
   // drop its payment BEFORE the guard and the troco decision below, so it is
   // neither a 866 nor turned into change. `<cobr>` reads the same list.
-  const { pagamentos: pagamentosDaNota, freteForaDaNota } = excluirFreteForaDaNota(
+  const { pagamentos: pagamentosDaNota, freteForaDaNota } = separarPagamentoDeFreteFob(
     bundle.pagamentos,
     { vNF: totals.vNF, frete: bundle.frete },
   );
@@ -816,7 +816,7 @@ export function apportionDescontos(
   });
 }
 
-/** What {@link excluirFreteForaDaNota} decided about the freight. */
+/** What {@link separarPagamentoDeFreteFob} decided about the freight. */
 export interface FreteForaDaNota {
   /** The freight outside the nota (`frete.valorCobrado`, rounded); 0 when not applicable. */
   readonly valor: number;
@@ -865,7 +865,7 @@ export interface FreteForaDaNota {
  * Amounts are compared through `roundReais`, the same rounding
  * `buildPaymentsFromPagamentos` and the Σ guard apply. Pure.
  */
-export function excluirFreteForaDaNota(
+export function separarPagamentoDeFreteFob(
   pagamentos: ReadonlyArray<Pagamento>,
   ctx: { vNF: number; frete: FreteDoPedido | null },
 ): { pagamentos: ReadonlyArray<Pagamento>; freteForaDaNota: FreteForaDaNota } {
