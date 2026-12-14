@@ -262,7 +262,12 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     await page.getByRole('option', { name: fixtures.operacaoNome }).click();
     // Shared staging may have zero or several active defaults.
     const defaults = (await db().collection('integracao').orderBy('nome').get()).docs
-      .map((doc) => integracaoSchema.parse(doc.data()))
+      .map((doc) => {
+        // Match the picker’s soft read when unrelated legacy references fail validation.
+        const raw = doc.data();
+        const parsed = integracaoSchema.safeParse(raw);
+        return parsed.success ? parsed.data : raw;
+      })
       .filter((row) => row.ativo && row.padrao);
     const integracao = page.getByRole('combobox', { name: 'Integração', exact: true });
     await expect(integracao).toBeEnabled();
