@@ -716,9 +716,27 @@ export async function dispatchOutbound(
 /** 10 minutes — a `salva`/`enviando` outbound older than this is considered stuck. */
 const STALE_OUTBOUND_MS = 10 * 60 * 1000;
 
+/**
+ * 24 hours — the oldest send the sweep still re-drives: WhatsApp's
+ * customer-service window. Past it a text reply can only fail
+ * (`janela encerrada`), and an automatic send a day late is not a recovery —
+ * the operator resends by hand. The floor also keeps the imported corpus's
+ * never-sent legacy rows out of every run.
+ */
+const STALE_OUTBOUND_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+/** Page size of each sweep query. */
+const STALE_OUTBOUND_PAGE = 50;
+
+/** Most candidates one pass dispatches in a run — bounds a pathological backlog. */
+const STALE_OUTBOUND_MAX_PER_PASS = 500;
+
 export interface SweepOptions {
   olderThanMs?: number;
+  /** Page size of each query (default {@link STALE_OUTBOUND_PAGE}). */
   limit?: number;
+  /** Candidates per pass per run (default {@link STALE_OUTBOUND_MAX_PER_PASS}). */
+  maxPerPass?: number;
   now?: number;
 }
 
@@ -732,7 +750,8 @@ export interface SweepResult {
  * The `reprocessStaleOutbound` backstop core (the `onSchedule` sweep): re-drive
  * outbound mensagens stuck past the window — a trigger that never fired, threw
  * before patching, or lost its ack. TWO collection-group passes, both older than
- * the cutoff:
+ * the cutoff and no older than {@link STALE_OUTBOUND_LOOKBACK_MS}, each paged
+ * through the whole window up to {@link STALE_OUTBOUND_MAX_PER_PASS}:
  *   - `estadoEnvio == salva`  — a send that never got claimed;
  *   - `estadoEnvio == enviando` — a claim that CRASHED before re-anchoring (left
  *     `enviando`/`mid == null`); re-driven with `claimEnviando` so the claim
@@ -757,7 +776,9 @@ export async function sweepStaleOutbound(
   // (#484/#486). A string (ISO) range bound against a numeric field matches ZERO
   // docs in Firestore, silently killing the sweep, so the cutoff MUST be a number.
   const cutoff = now - (opts.olderThanMs ?? STALE_OUTBOUND_MS);
-  const max = opts.limit ?? 50;
+  const floor = now - STALE_OUTBOUND_LOOKBACK_MS;
+  const page = opts.limit ?? STALE_OUTBOUND_PAGE;
+  const maxPerPass = opts.maxPerPass ?? STALE_OUTBOUND_MAX_PER_PASS;
 
   const outcomes: Record<string, number> = {};
   const errors: Array<{ docId: string; message: string }> = [];
@@ -779,22 +800,36 @@ export async function sweepStaleOutbound(
     claimEnviando: boolean;
   }> = [];
   for (const pass of passes) {
-    const snap = await mensagemCollection
+    const base = mensagemCollection
       .groupQuery(db)
       .where('estadoEnvio', '==', pass.estado)
+      .where('timestamp', '>=', floor)
       .where('timestamp', '<', cutoff)
       .orderBy('timestamp')
-      .limit(max)
-      .get();
-    for (const d of snap.docs) {
-      const conversaId = d.ref.parent.parent?.id;
-      if (!conversaId) continue;
-      candidates.push({
-        conversaId,
-        docId: d.id,
-        data: d.data(),
-        claimEnviando: pass.claimEnviando,
-      });
+      .limit(page);
+    // Page through the whole window. One page is NOT enough: chat events (tipo
+    // 'e') are written `salva` and never sent, so they stay candidates until they
+    // age out of the window — read oldest-first, a single page of them used to
+    // fill every run and starve any newer stuck send behind it.
+    type Pagina = Awaited<ReturnType<typeof base.get>>;
+    let cursor: Pagina['docs'][number] | null = null;
+    let taken = 0;
+    while (taken < maxPerPass) {
+      const snap: Pagina = await (cursor === null ? base : base.startAfter(cursor)).get();
+      for (const d of snap.docs) {
+        if (taken >= maxPerPass) break;
+        taken += 1;
+        const conversaId = d.ref.parent.parent?.id;
+        if (!conversaId) continue;
+        candidates.push({
+          conversaId,
+          docId: d.id,
+          data: d.data(),
+          claimEnviando: pass.claimEnviando,
+        });
+      }
+      if (snap.docs.length < page) break;
+      cursor = snap.docs[snap.docs.length - 1] ?? null;
     }
   }
 

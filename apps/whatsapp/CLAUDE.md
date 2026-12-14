@@ -338,10 +338,15 @@ auto-reply through the Cloud API. Port of `_enviarMensagensWhatsapp` +
    rarely duplicate (same at-least-once tail as legacy).
 5. **`reprocessStaleOutbound`** (`functions/src/index.ts`, `onSchedule` every 15
    min) → `sweepStaleOutbound`: **two** collection-group queries on `mensagem`
-   (`estadoEnvio == salva` and `estadoEnvio == enviando`, both `timestamp <
-   now-10min`, snapshotted up front), each re-run through the disposition
+   (`estadoEnvio == salva` and `estadoEnvio == enviando`, both `now-24h <=
+   timestamp < now-10min`, snapshotted up front), each re-run through the disposition
    (non-WhatsApp conversas + already-anchored `enviando`/`mid != null` docs drop on
-   the fast-path; only `enviando`/`mid == null` crashed claims are re-driven). The
+   the fast-path; only `enviando`/`mid == null` crashed claims are re-driven).
+   ⚠️ Each pass PAGES through the whole window (cap 500): chat events (`tipo 'e'`)
+   are written `salva` and never sent, so they stay candidates until they age out —
+   with one oldest-first page of 50 they filled every run in production and no
+   newer stuck send was ever reached. Past 24 h a send is left to the operator
+   (the customer-service window has closed). The
    composite collection-group index `mensagem(estadoEnvio, timestamp)` is declared
    in `firestore.indexes.json` (Enterprise runs it unindexed as a scan otherwise —
    the index is a cost/latency guard).
