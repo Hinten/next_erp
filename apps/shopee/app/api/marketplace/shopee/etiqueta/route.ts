@@ -70,10 +70,13 @@
  * `SHOPEE_REAUTH_REQUIRED`, 503 on the network, 502 on a schema drift, …), and
  * anything else rethrows (rule 6).
  *
- * ⚠️ PII: ONE log line here, and only for a `recusa-desconhecida` that carries
+ * ⚠️ PII: two log lines here. One for a `recusa-desconhecida` that carries
  * a `shopeeCode` — `{ op, code }`, the op slug and the token-gated canonical
  * code (review 1, R3-F1), which the 409 body also carries as the optional
- * `shopeeCode`. No answer and no log carries the access key, a tracking
+ * `shopeeCode`. And `[shopee/etiqueta] diagnostico`, once per call that reached
+ * the runner: the result's slugs and counts plus every step and classified
+ * Shopee answer as tokens (`diagnosticoEtiqueta.ts`, 2026-12-14). No answer and
+ * no log carries the access key, a tracking
  * number, an address, Shopee's sentence or the bytes of anything but the label
  * itself. The filename carries the pedido's `numero` under Mercado Livre's
  * guard and a package's POSITION — never a package number
@@ -94,6 +97,7 @@ import {
   avaliarPedidoParaEtiquetaShopee,
 } from '@/lib/shopee/etiqueta/alvoEtiqueta';
 import { TAMANHO_MAX_PACOTE } from '@/lib/shopee/etiqueta/constantesEtiqueta';
+import { coletorDiagnosticoEtiqueta } from '@/lib/shopee/etiqueta/diagnosticoEtiqueta';
 import {
   executarEtiquetaShopee,
   type ResultadoEtiqueta,
@@ -293,6 +297,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (!conta.ok) return recusar(conta.motivo);
 
   // ---- the runner. ----
+  const diagnostico = coletorDiagnosticoEtiqueta();
   let r: ResultadoEtiqueta;
   try {
     const client = (await loadShopeeContext(db, prova.contaId)).createShopClient();
@@ -302,13 +307,17 @@ export async function POST(req: Request): Promise<NextResponse> {
         agora: () => Date.now(),
         dormir,
         podeProgramar: podeDespacharNoMarketplace(permissoes),
+        diagnostico: diagnostico.registrar,
       },
       { orderSn: prova.orderSn, formato, pacote: pacote.valor, envio: envio.valor },
     );
   } catch (err) {
+    console.warn(`[shopee/etiqueta] diagnostico ${JSON.stringify(diagnostico.linha(null))}`);
     if (isShopeeError(err)) return shopeeErrorResponse(err);
     throw err;
   }
+  // The call's steps and Shopee's classified answers, ONE line (tokens only).
+  console.warn(`[shopee/etiqueta] diagnostico ${JSON.stringify(diagnostico.linha(r))}`);
 
   // The dry run is the CLI's alone; the route never asks for it, so a
   // `simulado` here is a defect — a 500, never a 2xx with nothing in it.

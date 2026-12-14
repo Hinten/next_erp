@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SHOPEE_SURFACE,
   ShopeeArquivoVazioError,
+  ShopeeHttpError,
   ShopeeNetworkError,
   ShopeeRateLimitError,
   shopeeErrorFromEnvelope,
@@ -42,6 +43,7 @@ import {
 import {
   executarEtiquetaShopee,
   type EntradaEtiqueta,
+  type EventoDiagnosticoEtiqueta,
   type ResultadoEtiqueta,
 } from './executarEtiqueta';
 import {
@@ -374,7 +376,12 @@ function montar(m: Mundo) {
 
   const rodar = (
     e: Partial<EntradaEtiqueta> = {},
-    deps: { orcamentoMs?: number; somenteLeitura?: boolean; podeProgramar?: boolean } = {},
+    deps: {
+      orcamentoMs?: number;
+      somenteLeitura?: boolean;
+      podeProgramar?: boolean;
+      diagnostico?: (evento: EventoDiagnosticoEtiqueta) => void;
+    } = {},
   ): Promise<ResultadoEtiqueta> =>
     executarEtiquetaShopee(
       {
@@ -384,6 +391,7 @@ function montar(m: Mundo) {
         podeProgramar: deps.podeProgramar ?? true,
         ...(deps.orcamentoMs === undefined ? {} : { orcamentoMs: deps.orcamentoMs }),
         ...(deps.somenteLeitura === undefined ? {} : { somenteLeitura: deps.somenteLeitura }),
+        ...(deps.diagnostico === undefined ? {} : { diagnostico: deps.diagnostico }),
       },
       { orderSn: ORDER_SN, formato: 'pdf', pacote: null, envio: null, ...e },
     );
@@ -1802,5 +1810,113 @@ describe('executarEtiquetaShopee — RT6: a fase do runner É a da projeção (1
     const { r, s } = await runnerSobre(null, [], null);
     respostaEsperada(previsto, r);
     expect(s.getPackageDetail).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------------------- the diagnostic hook (2026-12-14) ------------------------ */
+
+describe('executarEtiquetaShopee — o gancho de diagnóstico', () => {
+  /** A create that Shopee refuses for the package, creating nothing. */
+  function criarRecusado(s: ReturnType<typeof montar>, codigo: string): void {
+    s.createShippingDocument.mockImplementation(async () =>
+      lote([
+        shopeeLinhaDeLoteSchema.parse({
+          order_sn: ORDER_SN,
+          package_number: P1,
+          fail_error: codigo,
+          fail_message: `recusado ${ORDER_SN} ${P1} ${RASTREIO}`,
+        }),
+      ]),
+    );
+  }
+
+  it('o caso de 2026-12-14: o create recusado DUAS vezes ⇒ 202 gerando-documento, e o gancho diz qual resposta foi', async () => {
+    const s = montar(mundo([pacote(P1)]));
+    criarRecusado(s, 'logistics.tracking_number_invalid');
+    const eventos: EventoDiagnosticoEtiqueta[] = [];
+    const r = await s.rodar({}, { diagnostico: (e) => eventos.push(e) });
+    expect(pendente(r)).toMatchObject({
+      acao: 'aguardar',
+      fase: 'gerando-documento',
+      tentarEmMs: TENTAR_EM_SHOPEE_MS,
+    });
+    const recusasDoCriar = eventos.filter((e) => e.tipo === 'falha' && e.op === 'criar-documento');
+    expect(recusasDoCriar).toHaveLength(2);
+    expect(recusasDoCriar[0]).toStrictEqual({
+      tipo: 'falha',
+      op: 'criar-documento',
+      origem: 'linha',
+      code: expect.stringContaining('tracking_number_invalid') as unknown as string,
+      httpStatus: null,
+      veredito: 'fase-desatualizada',
+    });
+    // The steps around it: the arrange, the type decision, the create.
+    expect(eventos).toContainEqual({ tipo: 'acao', acao: 'programar' });
+    expect(eventos).toContainEqual({ tipo: 'acao', acao: 'criar-documento' });
+    expect(eventos).toContainEqual({ tipo: 'tipo-documento', tipoDocumento: 'NORMAL_AIR_WAYBILL' });
+  });
+
+  it('PAR: o caminho feliz registra o status do documento e termina em bytes', async () => {
+    const s = montar(mundo([pacote(P1)]));
+    const eventos: EventoDiagnosticoEtiqueta[] = [];
+    await expect(s.rodar({}, { diagnostico: (e) => eventos.push(e) })).resolves.toMatchObject({
+      tipo: 'bytes',
+    });
+    expect(eventos).toContainEqual({ tipo: 'documento', status: 'READY' });
+    expect(eventos).toContainEqual({ tipo: 'acao', acao: 'baixar' });
+    // The ONE failure of a normal first print: the result read before any
+    // create answers "nothing created yet", and the create follows ONCE.
+    expect(eventos.filter((e) => e.tipo === 'falha')).toStrictEqual([
+      {
+        tipo: 'falha',
+        op: 'resultado-documento',
+        origem: 'linha',
+        code: 'shipping_document_should_print_first',
+        httpStatus: null,
+        veredito: 'fase-desatualizada',
+      },
+    ]);
+    expect(eventos.filter((e) => e.tipo === 'acao' && e.acao === 'criar-documento')).toHaveLength(
+      1,
+    );
+  });
+
+  it('uma falha LANÇADA sem envelope registra a origem e o status HTTP, sem código', async () => {
+    const s = montar(mundo([pacote(P1)]));
+    s.createShippingDocument.mockRejectedValue(
+      new ShopeeHttpError('html do proxy', { httpStatus: 502, path: '/api/v2/logistics/x' }),
+    );
+    const eventos: EventoDiagnosticoEtiqueta[] = [];
+    await s.rodar({}, { diagnostico: (e) => eventos.push(e) });
+    expect(eventos).toContainEqual({
+      tipo: 'falha',
+      op: 'criar-documento',
+      origem: 'http',
+      code: null,
+      httpStatus: 502,
+      veredito: 'aguardar',
+    });
+  });
+
+  it('⚠️ PII: nenhum evento carrega o pedido, o pacote, o rastreio ou a frase da Shopee', async () => {
+    const eventos: EventoDiagnosticoEtiqueta[] = [];
+    const registrar = (e: EventoDiagnosticoEtiqueta) => eventos.push(e);
+    await montar(mundo([pacote(P1), pacote(P2)])).rodar({}, { diagnostico: registrar });
+    const recusado = montar(mundo([pacote(P1)]));
+    criarRecusado(recusado, 'logistics.tracking_number_invalid');
+    await recusado.rodar({}, { diagnostico: registrar });
+    expect(eventos.length).toBeGreaterThan(10);
+    const texto = JSON.stringify(eventos);
+    for (const proibido of [ORDER_SN, P1, P2, RASTREIO, 'recusado']) {
+      expect(texto, proibido).not.toContain(proibido);
+    }
+  });
+
+  it('near-miss: sem o gancho, a mesma chamada responde igual', async () => {
+    const com = montar(mundo([pacote(P1)]));
+    criarRecusado(com, 'logistics.tracking_number_invalid');
+    const sem = montar(mundo([pacote(P1)]));
+    criarRecusado(sem, 'logistics.tracking_number_invalid');
+    expect(await sem.rodar()).toStrictEqual(await com.rodar({}, { diagnostico: () => undefined }));
   });
 });

@@ -110,12 +110,21 @@
  * fulfilment TOKENS, each through {@link tokenParaLog}). An unknown REFUSAL is
  * not logged here: it rides the result (`shopeeCode`, `operacao`) to the
  * surface that logs it.
+ *
+ * A third channel is the optional `deps.diagnostico` hook: every step the call
+ * took and every Shopee answer it classified, as {@link EventoDiagnosticoEtiqueta}
+ * tokens (2026-12-14: the first real BR order stalled at the document step
+ * behind a 202, and no line said which answer Shopee gave). The route turns
+ * them into ONE line per call. The same rule holds there: tokens, slugs and
+ * counts only.
  */
 import {
   SHOPEE_SHIPPING_DOCUMENT_MAX_ORDERS,
   SHOPEE_SHIPPING_DOCUMENT_STATUS,
   ShopeeApiError,
   ShopeeArquivoVazioError,
+  ShopeeHttpError,
+  ShopeeNetworkError,
   classificarArquivoDeEnvio,
   falhaDaLinha,
   type ShopeeAlvoDePacote,
@@ -130,6 +139,7 @@ import {
 } from '@delfrance/integrations-shopee';
 
 import { codigoCanonicoShopee } from '../core/recusaShopee';
+import { ShopeeRefreshEmAndamentoError } from '../core/tokenStore';
 import { codigoSeguro } from '../nfe/redacaoNfe';
 import { textoShopeeUtilizavel } from '../pedidos/orderMapping';
 import {
@@ -185,7 +195,49 @@ export interface DepsExecucaoEtiqueta {
   readonly somenteLeitura?: boolean;
   /** `podeDespacharNoMarketplace(perms)` (`pedido.write` or `frete.write`) — only an ARRANGE needs it (R-h). */
   readonly podeProgramar: boolean;
+  /**
+   * Receives each step and each classified Shopee answer of this call, in order
+   * (the module docblock). Absent ⇒ nothing is recorded.
+   */
+  readonly diagnostico?: (evento: EventoDiagnosticoEtiqueta) => void;
 }
+
+/**
+ * Where a classified failure came from: Shopee's envelope (`api`), one batch
+ * row (`linha`), no envelope at all (`rede` / `http`), an empty download, the
+ * token-refresh lease, or anything else.
+ */
+export type OrigemDaFalhaEtiqueta =
+  | 'api'
+  | 'linha'
+  | 'rede'
+  | 'http'
+  | 'arquivo-vazio'
+  | 'renovacao'
+  | 'outro';
+
+/**
+ * One step of a call, for the route's diagnostic line. Tokens only: never an
+ * order number, a package number, a tracking number, an address, a byte or
+ * Shopee's sentence. `code` is the canonical code through `codigoSeguro` (a
+ * token with fewer than seven digits, or `null`); `status` and `tipoDocumento`
+ * go through {@link tokenParaLog}.
+ */
+export type EventoDiagnosticoEtiqueta =
+  | {
+      readonly tipo: 'acao';
+      readonly acao: AcaoEtiqueta['tipo'] | 'ler-tudo' | 'reler-pacotes';
+    }
+  | {
+      readonly tipo: 'falha';
+      readonly op: OperacaoEtiqueta;
+      readonly origem: OrigemDaFalhaEtiqueta;
+      readonly code: string | null;
+      readonly httpStatus: number | null;
+      readonly veredito: VereditoDeErro['tipo'] | 'nao-classificado';
+    }
+  | { readonly tipo: 'tipo-documento'; readonly tipoDocumento: string }
+  | { readonly tipo: 'documento'; readonly status: string };
 
 export interface EntradaEtiqueta {
   readonly orderSn: string;
@@ -291,6 +343,19 @@ function codigoDoErro(err: unknown): string | null {
   return err instanceof ShopeeApiError ? codigoParaOperador(err.code) : null;
 }
 
+/** The {@link OrigemDaFalhaEtiqueta} of a THROWN failure. */
+function origemDoErro(err: unknown): OrigemDaFalhaEtiqueta {
+  if (err instanceof ShopeeArquivoVazioError) return 'arquivo-vazio';
+  if (err instanceof ShopeeApiError) return 'api';
+  if (err instanceof ShopeeNetworkError) return 'rede';
+  if (err instanceof ShopeeHttpError) return 'http';
+  if (err instanceof ShopeeRefreshEmAndamentoError) return 'renovacao';
+  return 'outro';
+}
+
+/** The placeholder for a document type left to Shopee's default. */
+const TIPO_OMITIDO_LOGADO = '<omitido>';
+
 /** An upper-case `LOGISTICS_*`-shaped fulfilment token. */
 const TOKEN_DE_STATUS = /^[A-Z][A-Z0-9_]{1,40}$/;
 /** The `codigoSeguro` rule: seven digits make an identifier, never a token. */
@@ -390,8 +455,10 @@ class ChamadaDeEtiqueta {
     for (;;) {
       let passo: Passo;
       if (this.precisaLerTudo) {
+        this.registrar({ tipo: 'acao', acao: 'ler-tudo' });
         passo = await this.lerTudo();
       } else if (this.aReler.size > 0) {
+        this.registrar({ tipo: 'acao', acao: 'reler-pacotes' });
         const leitura = await this.lerPacotes([...this.aReler], 'aguardando-rastreio');
         // Only what was READ leaves the set: a lot a wait interrupted is read
         // again on the next iteration (M1).
@@ -401,10 +468,34 @@ class ChamadaDeEtiqueta {
         const acao = decidirProximaAcao(this.ordem, [...this.pacotes.values()], {
           pacote: this.e.pacote,
         });
+        this.registrar({ tipo: 'acao', acao: acao.tipo });
         passo = await this.executarAcao(acao);
       }
       if (passo.fim) return passo.resultado;
     }
+  }
+
+  /** Hands one {@link EventoDiagnosticoEtiqueta} to `deps.diagnostico`, when present. */
+  private registrar(evento: EventoDiagnosticoEtiqueta): void {
+    this.deps.diagnostico?.(evento);
+  }
+
+  /** A classified failure, as a `falha` event. */
+  private registrarFalha(
+    op: OperacaoEtiqueta,
+    origem: OrigemDaFalhaEtiqueta,
+    code: string | null,
+    httpStatus: number | null,
+    v: VereditoDeErro | null,
+  ): void {
+    this.registrar({
+      tipo: 'falha',
+      op,
+      origem,
+      code,
+      httpStatus,
+      veredito: v === null ? 'nao-classificado' : v.tipo,
+    });
   }
 
   /* ------------------------------ the answers ------------------------------ */
@@ -497,6 +588,13 @@ class ChamadaDeEtiqueta {
       this.arquivoVazioVisto = true;
     }
     const v = classificarErroDeEtiqueta(op, err, this.deps.agora());
+    this.registrarFalha(
+      op,
+      origemDoErro(err),
+      codigoDoErro(err),
+      err instanceof ShopeeHttpError ? err.httpStatus : null,
+      v,
+    );
     return v === null ? null : this.tratarVeredito(v, op, codigoDoErro(err), fase, afetados);
   }
 
@@ -509,6 +607,7 @@ class ChamadaDeEtiqueta {
   ): Promise<Passo> {
     const codigo = codigoParaOperador(falha.code);
     const v = classificarFalhaDeLinha(op, falha, this.deps.agora());
+    this.registrarFalha(op, 'linha', codigo, null, v);
     if (v === null) return fim(recusaDesconhecida(op, codigo));
     return this.tratarVeredito(v, op, codigo, fase, afetados);
   }
@@ -924,6 +1023,10 @@ class ChamadaDeEtiqueta {
         this.sugeridos.set(numero, sugerido);
         // No row at all is no information: Shopee's default, which is a decision.
         const tipo = selecionaveis.includes(pedido) ? pedido : (sugerido ?? TIPO_OMITIDO);
+        this.registrar({
+          tipo: 'tipo-documento',
+          tipoDocumento: tipo === TIPO_OMITIDO ? TIPO_OMITIDO_LOGADO : tokenParaLog(tipo),
+        });
         this.atualizar(numero, { tipoDocumento: tipo });
       }
     }
@@ -958,10 +1061,12 @@ class ChamadaDeEtiqueta {
         const row = porPacote.get(numero);
         if (row === undefined) {
           // No row: not proven to exist, not proven absent — read it again later.
+          this.registrar({ tipo: 'documento', status: SEM_LINHA });
           this.atualizar(numero, { documento: 'processando' });
           continue;
         }
         const status = aparado(row.status);
+        this.registrar({ tipo: 'documento', status: tokenParaLog(status) });
         // The TASK failed: re-created once, then `documento-falhou` (the
         // decision's rule 10) — whatever `fail_error` rides beside it.
         if (status === SHOPEE_SHIPPING_DOCUMENT_STATUS.falhou) {
@@ -973,6 +1078,7 @@ class ChamadaDeEtiqueta {
           const op = 'resultado-documento';
           const codigo = codigoParaOperador(falha.code);
           const v = classificarFalhaDeLinha(op, falha, this.deps.agora());
+          this.registrarFalha(op, 'linha', codigo, null, v);
           if (v === null) return fim(recusaDesconhecida(op, codigo));
           // `shipping_document_should_print_first`: nothing was created yet.
           if (v.tipo === 'fase-desatualizada') {

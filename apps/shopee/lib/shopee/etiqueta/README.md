@@ -60,7 +60,9 @@ is a named constant (§14).
   (`pedidos/arranjoAutomatico.ts`) calls it from the step-7 push arm, with the
   `ENVIO_AUTOMATICO` sentinel. `executarEtiqueta.ts` is the runner: the loop,
   the reads, the document steps, the download and the budget (§8).
-- **The answers.** `pendenteEtiqueta.ts` holds the 202 body type, the frozen
+- **The answers.** `diagnosticoEtiqueta.ts` builds the route's diagnostic
+  line from the runner's events (§2); pure, and it logs nothing itself.
+  `pendenteEtiqueta.ts` holds the 202 body type, the frozen
   pt-BR phase sentences, the NF-e outcome type and the filename; it is pure,
   so the runner that reads its sentences stays Next-free.
   `respostaEtiqueta.ts` is the ONE mapper from the runner's result to an HTTP
@@ -149,9 +151,25 @@ A refusal the table does not know (`recusa-desconhecida`) carries Shopee's
 canonical code as the optional `shopeeCode`, through `codigoSeguro` (a token of
 at most 64 characters with fewer than seven digits, so an order or package
 number can never ride it), and the route logs it ONCE as
-`[shopee/etiqueta] recusa-desconhecida { op, code }` — the route's one log line
-of its own. That code is the datum the table needs to learn the refusal;
-Shopee's sentence is never logged or answered.
+`[shopee/etiqueta] recusa-desconhecida { op, code }`. That code is the datum
+the table needs to learn the refusal; Shopee's sentence is never logged or
+answered.
+
+**The diagnostic line** (2026-12-14). The route also logs ONE
+`[shopee/etiqueta] diagnostico <json>` per call that reached the runner: the
+result's slugs and counts (`resultado`, `acao`, `fase`, `tentarEmMs`,
+`progresso`, the refusal's `motivo`/`operacao`/`shopeeCode`, a file's `formato`
+and byte LENGTH) plus up to `MAX_EVENTOS_DIAGNOSTICO` events — each step the
+call took (`acao:criar-documento`), each classified Shopee answer
+(`falha:<op>:<origem>:<code>=>veredito`), each document type and status token.
+The runner hands them to the optional `deps.diagnostico`, and
+`diagnosticoEtiqueta.ts` (pure) builds the line. It exists because the first
+real BR order answered 202 `gerando-documento` for minutes and nothing said
+which answer Shopee gave. The same rule as above: tokens through `codigoSeguro`
+and `tokenParaLog`, never an order, package or tracking number, an address, a
+byte or Shopee's sentence. A normal first print logs ONE
+`falha:resultado-documento:linha:shipping_document_should_print_first`: the
+result read before the create; that is not an error.
 
 **The 202 body** has three shapes, told apart by `acao`:
 
