@@ -864,7 +864,7 @@ export function createNFeHttpClient(config: NFeHttpClientConfig): NFeHttpClient 
     danfe: (pedidoId, nfeId, format, dpi) => {
       const params = new URLSearchParams({ pedidoId, nfeId, format });
       if (dpi != null) params.set('dpi', String(dpi));
-      const ext = format === 'zpl2' ? 'txt' : 'pdf';
+      const ext = format === 'zpl2' ? 'zpl2' : 'pdf';
       return fetchArtifact('danfe', `/api/nfe/danfe?${params.toString()}`, `danfe.${ext}`, {
         pedidoId,
       });

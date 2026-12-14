@@ -107,7 +107,7 @@ export function pareceCorpoJson(bytes: Uint8Array): boolean {
 export type ShopeeFormatoDeArquivo =
   | { readonly formato: 'pdf'; readonly contentType: 'application/pdf'; readonly extensao: 'pdf' }
   | { readonly formato: 'zip'; readonly contentType: 'application/zip'; readonly extensao: 'zip' }
-  | { readonly formato: 'zpl'; readonly contentType: 'text/plain'; readonly extensao: 'txt' }
+  | { readonly formato: 'zpl'; readonly contentType: 'text/plain'; readonly extensao: 'zpl2' }
   | { readonly formato: 'desconhecido' };
 
 /** `%PDF-` */
@@ -126,7 +126,7 @@ const ASSINATURA_ZPL = [0x5e, 0x58, 0x41] as const;
  *   ZIP holds no label, and the agent would "print" it without a sheet.
  * - **ZPL** = `^XA` after ASCII whitespace. Undocumented for BR (the guide says
  *   ZIP for the thermal label), accepted because the agent prints a bare
- *   `text/plain` raw; served as EXACTLY `text/plain` (`.txt`).
+ *   `text/plain` raw; served as EXACTLY `text/plain` (`.zpl2`).
  * - Anything else — HTML, an octet stream, JSON that slipped past the transport —
  *   is `desconhecido`, and the caller REFUSES it rather than serving it.
  *
@@ -141,7 +141,7 @@ export function classificarArquivoDeEnvio(bytes: Uint8Array): ShopeeFormatoDeArq
     return { formato: 'zip', contentType: 'application/zip', extensao: 'zip' };
   }
   if (comecaCom(bytes, ASSINATURA_ZPL, pularEspacos(bytes, 0))) {
-    return { formato: 'zpl', contentType: 'text/plain', extensao: 'txt' };
+    return { formato: 'zpl', contentType: 'text/plain', extensao: 'zpl2' };
   }
   return { formato: 'desconhecido' };
 }

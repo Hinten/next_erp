@@ -1147,7 +1147,7 @@ function essenciaDoTipo(contentType: string): string {
 const EXTENSAO_DA_ETIQUETA: ReadonlyMap<string, string> = new Map([
   ['application/pdf', 'pdf'],
   ['application/zip', 'zip'],
-  ['text/plain', 'txt'],
+  ['text/plain', 'zpl2'],
 ]);
 
 /**

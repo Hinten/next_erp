@@ -699,21 +699,21 @@ describe('as respostas — o mapeamento de `respostaEtiqueta.ts`, na rota', () =
     expect(res.headers.get('cache-control')).toBe('no-store');
   });
 
-  it('200 ZPL: `text/plain` NU (sem charset) e a extensão `.txt`', async () => {
+  it('200 ZPL: `text/plain` NU (sem charset) e a extensão `.zpl2`', async () => {
     cenario();
     h.executar.mockResolvedValue(
       bytes({
         bytes: new TextEncoder().encode('^XA^FO50,50^FDteste^FS^XZ'),
         formato: 'zpl',
         contentType: 'text/plain',
-        extensao: 'txt',
+        extensao: 'zpl2',
       }),
     );
     const res = await POST(req(corpo({ formato: 'zpl2' })));
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/plain');
     expect(res.headers.get('content-disposition')).toBe(
-      `attachment; filename="etiqueta-shopee-${ORDER_SN}.txt"`,
+      `attachment; filename="etiqueta-shopee-${ORDER_SN}.zpl2"`,
     );
   });
 

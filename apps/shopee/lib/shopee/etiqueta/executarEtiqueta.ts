@@ -202,7 +202,7 @@ export type ResultadoEtiqueta =
       bytes: Uint8Array;
       formato: 'pdf' | 'zip' | 'zpl';
       contentType: 'application/pdf' | 'application/zip' | 'text/plain';
-      extensao: 'pdf' | 'zip' | 'txt';
+      extensao: 'pdf' | 'zip' | 'zpl2';
       /** The package's 1-based POSITION on a per-package download of a split order, else `null`. */
       indice: number | null;
       /** How many packages the order has. */

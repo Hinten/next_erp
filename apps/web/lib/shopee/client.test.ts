@@ -648,8 +648,8 @@ describe('etiqueta — 200: the label bytes', () => {
 
   it.each([
     ['application/zip', 'etiqueta-ped-1.zip'],
-    ['text/plain', 'etiqueta-ped-1.txt'],
-    ['text/plain; charset=utf-8', 'etiqueta-ped-1.txt'],
+    ['text/plain', 'etiqueta-ped-1.zpl2'],
+    ['text/plain; charset=utf-8', 'etiqueta-ped-1.zpl2'],
     ['Application/PDF', 'etiqueta-ped-1.pdf'],
   ])(
     'the three types the route serves each name their own extension — %s ⇒ %s, whatever was requested',

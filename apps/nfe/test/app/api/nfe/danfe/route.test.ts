@@ -75,12 +75,13 @@ describe('GET /api/nfe/danfe', () => {
   it('200 text/plain for the ZPL label', async () => {
     vi.mocked(danfeArtifactService).mockResolvedValue({
       contentType: 'text/plain; charset=utf-8',
-      filename: 'danfe-7.txt',
+      filename: 'danfe-7.zpl2',
       body: '^XA^XZ',
     });
     const res = await GET(req('pedidoId=PED-1&nfeId=s1&format=zpl2'));
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="danfe-7.zpl2"');
     expect(await res.text()).toBe('^XA^XZ');
   });
 
