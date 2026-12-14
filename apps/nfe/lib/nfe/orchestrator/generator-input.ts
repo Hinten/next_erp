@@ -380,7 +380,14 @@ export function buildGeneratorInput(
     { vFrete, vDesc },
     { emitRtc: emitRtc === true, grupos: modoGruposFor(bundle) },
   );
-  const payments = buildPaymentsFromPagamentos(bundle.pagamentos, {
+  // A freight the nota does not carry (FOB) is not paid by this nota either —
+  // drop its payment BEFORE the guard and the troco decision below, so it is
+  // neither a 866 nor turned into change. `<cobr>` reads the same list.
+  const { pagamentos: pagamentosDaNota, freteForaDaNota } = separarPagamentoDeFreteFob(
+    bundle.pagamentos,
+    { vNF: totals.vNF, frete: bundle.frete },
+  );
+  const payments = buildPaymentsFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
     frete: bundle.frete,
   });
@@ -465,10 +472,19 @@ export function buildGeneratorInput(
         // both correct, with no route to the real explanation.
         const freteEmitente =
           bundle.frete?.modalidade === MODALIDADE_FRETE.cif && (bundle.frete.valorCobrado ?? 0) > 0;
-        const pista =
-          freteEmitente && bundle.pagamentos.length > 1
-            ? ` O frete é por conta do emitente (R$ ${(bundle.frete?.valorCobrado ?? 0).toFixed(2)}) e o pedido tem ${bundle.pagamentos.length} pagamentos — o ajuste que soma o frete ao pagamento só se aplica quando há UM único pagamento.`
-            : '';
+        let pista = '';
+        if (freteEmitente && bundle.pagamentos.length > 1) {
+          pista = ` O frete é por conta do emitente (R$ ${(bundle.frete?.valorCobrado ?? 0).toFixed(2)}) e o pedido tem ${bundle.pagamentos.length} pagamentos — o ajuste que soma o frete ao pagamento só se aplica quando há UM único pagamento.`;
+        } else if (freteForaDaNota.naoCasou != null) {
+          // The FOB freight explains the excess to the cent, but no pagamento
+          // could be identified as paying it — say so, or the operator reads
+          // "fix the pagamentos" with no route to the freight.
+          const motivo =
+            freteForaDaNota.naoCasou === 'ambiguo'
+              ? 'mais de um pagamento tem o valor do frete e não dá para saber qual deles é o frete'
+              : 'nenhum pagamento corresponde a ele';
+          pista = ` O frete (R$ ${freteForaDaNota.valor.toFixed(2)}) não é por conta do emitente e fica fora da nota, mas ${motivo} — confira os pagamentos.`;
+        }
         // On an over-payment, say WHY troco was not the answer — otherwise "fix
         // the pagamentos" reads as nonsense next to a footer showing a Troco.
         let pistaTroco = '';
@@ -502,7 +518,7 @@ export function buildGeneratorInput(
   // ONE instant for the nota and for the forecast window judged against it.
   const dhEmi = new Date();
   const rtc = emitRtc === true ? rtcDaNota(bundle, dhEmi, transpOpts.modFrete) : null;
-  const cobr = buildCobrFromPagamentos(bundle.pagamentos, {
+  const cobr = buildCobrFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
     frete: bundle.frete,
     // dVenc is a calendar date — read it in the issuer's legal time (#395).
@@ -802,6 +818,120 @@ export function apportionDescontos(
     }
     return roundReais(unitDesc + orderShare);
   });
+}
+
+/** What {@link separarPagamentoDeFreteFob} decided about the freight. */
+export interface FreteForaDaNota {
+  /** The freight outside the nota (`frete.valorCobrado`, rounded); 0 when not applicable. */
+  readonly valor: number;
+  /** A pagamento was dropped, or the lone one reduced, by exactly {@link valor}. */
+  readonly excluido: boolean;
+  /**
+   * The freight explains Σ vPag − vNF to the cent, yet no pagamento could be
+   * identified as paying it — `'nenhum'`: several pagamentos, none equal to
+   * it; `'ambiguo'`: several equal to it that the nota would tell apart.
+   * Nothing was changed; the caller's guard still throws and names the freight.
+   * `null` otherwise.
+   */
+  readonly naoCasou: 'nenhum' | 'ambiguo' | null;
+}
+
+/**
+ * Leave a freight the nota does not carry OUT of `<pag>` (and `<cobr>`).
+ *
+ * Under any modalidade but CIF (`'0'`) the freight is not in vNF — only CIF
+ * stamps `vFrete` (see `buildGeneratorInput`). But a channel can still have
+ * collected it from the buyer: Mercado Livre imports as FOB (`'1'`) and
+ * registers the shipment's own payment (`GET /shipments/{id}/payments`) as a
+ * second pagamento beside the order's, or folds `shipping_cost` into the
+ * order payment's `valor`. Both stay on the pedido on purpose — `valorCobrado`
+ * carries the freight under every modalidade and drives `pago` — so the fix
+ * lives HERE, in the nota's projection: a payment for a freight outside the
+ * nota is not a payment of the nota. Without it Σ vPag > vNF, and on a
+ * marketplace (no troco) that is cStat 866 on every order whose buyer paid
+ * shipping. Legacy Flutter hid it as a `<vTroco>` on every channel
+ * (`pedido_nfe_base.dart:1858`); a troco on a card payment is fiction.
+ *
+ * ⚠️ SCOPE — the fold is deliberately narrow; each bound is pinned by a test:
+ *  - Only when the freight is outside the nota (`modalidade !== cif`) AND was
+ *    charged (`valorCobrado > 0`).
+ *  - Only when Σ vPag − vNF equals that freight **to the cent**. An excess of
+ *    10.01 against a 10.00 freight, or of TWICE the freight (the order payment
+ *    already folded `shipping_cost` in AND the shipment payment was registered
+ *    too — a real duplicate), changes nothing: the guard keeps throwing.
+ *  - A pagamento whose rounded `valor` equals the freight is dropped. When
+ *    SEVERAL match, one is dropped only if they are indistinguishable on the
+ *    nota — the same `<detPag>` and the same duplicata fields `<cobr>` reads
+ *    (`duplicata`, `vencimento`, `nFat`). Equal amounts alone do not make
+ *    them interchangeable: with `[dinheiro 10, duplicata 90, duplicata 10]`
+ *    dropping the wrong 10 keeps the freight's cash and cuts the merchandise
+ *    fatura to 90 (Codex, PR #2449). Otherwise nothing changes (`'ambiguo'`).
+ *  - Otherwise a LONE pagamento is reduced by the freight (it folded
+ *    `shipping_cost`), mirroring the CIF single-payment override.
+ *  - Otherwise (several pagamentos, none equal to the freight) nothing is
+ *    invented: `naoCasou: 'nenhum'` lets the guard name the freight.
+ * Channel-agnostic, and run BEFORE the troco decision, so a FOB freight is
+ * never turned into change on a cash sale either.
+ *
+ * Amounts are compared through `roundReais`, the same rounding
+ * `buildPaymentsFromPagamentos` and the Σ guard apply. Pure.
+ */
+export function separarPagamentoDeFreteFob(
+  pagamentos: ReadonlyArray<Pagamento>,
+  ctx: { vNF: number; frete: FreteDoPedido | null },
+): { pagamentos: ReadonlyArray<Pagamento>; freteForaDaNota: FreteForaDaNota } {
+  const nada = (valor: number, naoCasou: FreteForaDaNota['naoCasou'] = null) => ({
+    pagamentos,
+    freteForaDaNota: { valor, excluido: false, naoCasou },
+  });
+  const frete = ctx.frete;
+  if (frete == null || frete.modalidade === MODALIDADE_FRETE.cif) return nada(0);
+  const valorFrete = roundReais(frete.valorCobrado ?? 0);
+  if (!(valorFrete > 0)) return nada(0);
+
+  const pagantes = pagamentos.filter((p) => p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento);
+  const soma = roundReais(pagantes.reduce((sum, p) => sum + roundReais(p.valor), 0));
+  if (roundReais(soma - ctx.vNF) !== valorFrete) return nada(valorFrete);
+
+  const candidatos: number[] = [];
+  pagamentos.forEach((p, i) => {
+    if (
+      p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento &&
+      roundReais(p.valor) === valorFrete
+    ) {
+      candidatos.push(i);
+    }
+  });
+  if (candidatos.length > 1) {
+    const naNota = (p: Pagamento) =>
+      JSON.stringify({
+        pag: buildPaymentsFromPagamentos([p])[0],
+        duplicata: p.duplicata,
+        vencimento: p.vencimento ?? null,
+        nFat: p.nFat ?? null,
+      });
+    const primeiro = naNota(pagamentos[candidatos[0]!]!);
+    if (candidatos.some((i) => naNota(pagamentos[i]!) !== primeiro)) {
+      return nada(valorFrete, 'ambiguo');
+    }
+  }
+  const doFrete = candidatos.length > 0 ? candidatos[candidatos.length - 1]! : -1;
+  if (doFrete !== -1) {
+    return {
+      pagamentos: pagamentos.filter((_, i) => i !== doFrete),
+      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
+    };
+  }
+  if (pagantes.length === 1) {
+    const unico = pagantes[0]!;
+    return {
+      pagamentos: pagamentos.map((p) =>
+        p === unico ? { ...p, valor: roundReais(roundReais(p.valor) - valorFrete) } : p,
+      ),
+      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
+    };
+  }
+  return nada(valorFrete, 'nenhum');
 }
 
 /**
