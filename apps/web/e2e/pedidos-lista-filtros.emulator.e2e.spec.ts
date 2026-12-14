@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { db } from '@delfrance/test-fixtures';
 import {
   cleanupPedidoFiltroFixtures,
   e2ePrefix,
@@ -57,6 +58,41 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await applyTextFilter(page, 'Número', prefix);
     await expectRowVisible(page, fixtures.comClienteCanalA);
   }
+
+  test('smart search follows a matching marketplace order across updates and reloads', async ({
+    page,
+  }) => {
+    const numero = '2000018144679512';
+    const ref = db().collection('pedidos').doc(fixtures.comClienteCanalA);
+    await page.goto('/pedidos');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
+    await applyTextFilter(page, 'Número', numero);
+    const exact = activeFilterChip(page, `Número igual a "${numero}"`);
+    await expect(exact).toBeVisible();
+    await expect(page.locator('[data-list-mode="live"]')).toBeVisible();
+    await expectRowHidden(page, fixtures.comClienteCanalA);
+    try {
+      await ref.update({ numero });
+      await expectRowVisible(page, numero);
+      await page.reload();
+      await expect(exact).toBeVisible();
+      await expectRowVisible(page, numero);
+    } finally {
+      await ref.update({ numero: fixtures.comClienteCanalA });
+    }
+    await expectRowHidden(page, numero);
+  });
+
+  test('switches between a live exact number and a partial search', async ({ page }) => {
+    await openList(page);
+    await applyTextFilter(page, 'Número', fixtures.comClienteCanalA, 'Igual a');
+    await expect(page.locator('[data-list-mode="live"]')).toBeVisible();
+    await expectRowVisible(page, fixtures.comClienteCanalA);
+    await expectRowHidden(page, fixtures.comClienteCanalB);
+    await applyTextFilter(page, 'Número', prefix, 'Contém');
+    await expectRowVisible(page, fixtures.comClienteCanalB);
+    await expect(page.locator('[data-list-mode="static"]')).toBeVisible();
+  });
 
   test('the Canal column names the pedido channel', async ({ page }) => {
     await openList(page);

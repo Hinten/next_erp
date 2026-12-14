@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resetControlLabel, resolveListMode, type ResolveListModeInput } from './resolveListMode';
 
-/** The one input that yields `live` — every case below perturbs exactly one field. */
+/** The default input that yields `live` — every case below perturbs exactly one field. */
 const LIVE: ResolveListModeInput = {
   hasQueryOverride: false,
   hasDeclaredQuery: true,
@@ -18,6 +18,20 @@ const mode = (over: Partial<ResolveListModeInput> = {}) => resolveListMode({ ...
 describe('resolveListMode', () => {
   it('streams the declared query', () => {
     expect(mode()).toEqual({ mode: 'live', reason: null });
+  });
+
+  it('streams one indexed equality with the default sort only', () => {
+    const filter = { columnFilterCount: 1, hasIndexedEquality: true };
+    expect(mode(filter).mode).toBe('live');
+    for (const extra of [
+      { columnFilterCount: 2 },
+      { extraFilterCount: 1 },
+      { orderBySerial: 'nome:asc' },
+      { searchTerm: 'x' },
+      { idRestrictionActive: true },
+    ]) {
+      expect(mode({ ...filter, ...extra }).mode).toBe('static');
+    }
   });
 
   // Each of these is a shape the index guards do NOT assert an index for, so
@@ -52,13 +66,7 @@ describe('resolveListMode', () => {
    * full-scans and bills data scanned, so nothing else in this repo would say a
    * word. `/clientes` has eight indexes and none on `tipo`.
    *
-   * Before loosening this, `deriveRequiredIndex`
-   * (`packages/config-eslint/rules/lib/required-index.js`) must first learn to
-   * derive one index per DECLARED filter and per DECLARED sort — plural — and
-   * those must be declared on `CollectionDefaultQuery` so
-   * `defaultQuery.indexes.test.ts` can assert them. Only shapes that guard can
-   * see may stream. `764c77fd` is the precedent: hand-written composites went
-   * orphaned precisely because that test derives only the base where/orderBy.
+   * deriveLiveIndexes covers individual declared equalities with the default sort only.
    */
   it('refuses to stream a sort the index guard has not seen', () => {
     expect(mode({ orderBySerial: 'nome:asc' }).mode).toBe('static');

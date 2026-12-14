@@ -26,6 +26,7 @@ all and records the cross-theme edges. There is deliberately **no barrel
 | `importacao/` | product import, ML → ERP |
 | `mass-import/` | the resumable "importar todos os anúncios" job |
 | `reparo-uptin/` | #2094 one-time repair of inherited UPtin links (`reparo:uptin` CLI) — its `README.md` is the runbook |
+| `pedidos-a-despachar/` | cutover catch-up of paid orders still to ship (`pedidos:a-despachar` CLI) — its `README.md` is the runbook |
 | `anuncios/` | publishing & listing lifecycle, ERP → ML |
 | `estoque/` | stock sync |
 | `preco/` | price sync |

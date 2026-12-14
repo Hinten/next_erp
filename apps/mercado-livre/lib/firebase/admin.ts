@@ -4,6 +4,7 @@ import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { type Auth, getAuth } from 'firebase-admin/auth';
 import { type Firestore, getFirestore } from 'firebase-admin/firestore';
 import { type Storage, getStorage } from 'firebase-admin/storage';
+import { ProjetoDaCredencialError, motivoParaRecusarProjeto } from '@delfrance/data/admin/cli';
 
 let app: App | undefined;
 
@@ -155,49 +156,12 @@ export function getAdminFirestore(): Firestore {
   return getFirestore(getAdminApp(), databaseId);
 }
 
-/** The credentials cannot be proven to belong to the project a script was told to touch. */
-export class ProjetoDaCredencialError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ProjetoDaCredencialError';
-  }
-}
-
 /**
- * Why a one-time script must NOT run against `projectId` with these
- * credentials — or `null` when it may. Pure; exported for unit tests.
- *
- * The `tools/migrations` contract (`--project` "matched against the service
- * account", `src/admin.ts`) for scripts that live in this app. Pinning
- * `FIREBASE_PROJECT_ID` alone — what `backfill-int-frete.ts` does — is not that
- * check: a service account of ANOTHER project that holds IAM on the target
- * would still pass, and application default credentials name no project at all.
+ * The project check of a one-time CLI script (`--project` matched against the
+ * service account). The rule lives in `@delfrance/data/admin/cli`, shared with
+ * the other channel apps' scripts; re-exported here for this app's callers.
  */
-export function motivoParaRecusarProjeto(
-  projectId: string,
-  serviceAccount: Record<string, unknown> | null,
-  projetoDoAppExistente: string | null,
-): string | null {
-  if (!serviceAccount) {
-    return (
-      'Defina FIREBASE_SERVICE_ACCOUNT ou FIREBASE_SERVICE_ACCOUNT_PATH: este script não aceita ' +
-      'credenciais padrão do ambiente, porque elas não dizem de qual projeto são.'
-    );
-  }
-  if (serviceAccount.project_id !== projectId) {
-    return (
-      `A credencial é do projeto ${JSON.stringify(serviceAccount.project_id)}, ` +
-      `mas --project pede ${JSON.stringify(projectId)}.`
-    );
-  }
-  if (projetoDoAppExistente != null && projetoDoAppExistente !== projectId) {
-    return (
-      `O Firebase Admin já foi inicializado para ${JSON.stringify(projetoDoAppExistente)} ` +
-      `neste processo; --project pede ${JSON.stringify(projectId)}.`
-    );
-  }
-  return null;
-}
+export { ProjetoDaCredencialError, motivoParaRecusarProjeto };
 
 /**
  * The Firestore handle a one-time CLI script uses — bound to `projectId` and

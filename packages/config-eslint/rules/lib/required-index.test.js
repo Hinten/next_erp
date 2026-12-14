@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   collectionGroupOf,
+  deriveLiveIndexes,
   deriveRequiredIndex,
   formatIndexJson,
   indexSatisfies,
@@ -177,4 +178,18 @@ describe('formatIndexJson', () => {
     });
     expect(json).toContain('\n');
   });
+});
+
+it('requires separate indexes for the base query and each allowed equality', () => {
+  const indexes = deriveLiveIndexes('pedidos', {
+    where: [{ field: 'ehSaida' }],
+    liveEqualityFields: ['numero', 'estado'],
+    orderBy: [{ field: 'timestamp', direction: 'desc' }],
+  });
+  expect(indexes.map((i) => i.fields.map((f) => f.fieldPath))).toEqual([
+    ['ehSaida', 'timestamp'],
+    ['ehSaida', 'numero', 'timestamp'],
+    ['ehSaida', 'estado', 'timestamp'],
+  ]);
+  expect(indexSatisfies(indexes[0], indexes[1])).toBe(false);
 });

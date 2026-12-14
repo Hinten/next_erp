@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   type RequiredIndex,
+  deriveLiveIndexes,
   deriveRequiredIndex,
   formatIndexJson,
   indexSatisfies,
@@ -91,8 +92,9 @@ describe('firestore.indexes.json coverage', () => {
     const missing: RequiredIndex[] = [];
     for (const { meta } of bundles) {
       if (!meta.defaultQuery) continue;
-      const required = deriveRequiredIndex(meta.collectionPath, meta.defaultQuery);
-      if (!indexes.some((idx) => indexSatisfies(idx, required))) missing.push(required);
+      for (const required of deriveLiveIndexes(meta.collectionPath, meta.defaultQuery)) {
+        if (!indexes.some((idx) => indexSatisfies(idx, required))) missing.push(required);
+      }
     }
     if (missing.length > 0) failWithPasteable(missing, 'declared defaultQuery entries');
   });
@@ -144,7 +146,7 @@ describe('firestore.indexes.json coverage', () => {
         required.push(deriveRequiredIndex(meta.collectionPath, { orderBy: RECENCY_SORT }));
       }
       if (!meta.defaultQuery) continue;
-      required.push(deriveRequiredIndex(meta.collectionPath, meta.defaultQuery));
+      required.push(...deriveLiveIndexes(meta.collectionPath, meta.defaultQuery));
       const field = monitorField(schema);
       if (field) {
         required.push(

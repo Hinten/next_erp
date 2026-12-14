@@ -8,6 +8,7 @@ import {
   ESTADO_PEDIDO_LABELS,
   type EstadoPedido,
   type Pedido,
+  buscaNumeroPedido,
   pedidoMeta,
   pedidoSchema,
 } from '@delfrance/schemas';
@@ -331,6 +332,14 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             presetFilters={presetFilters}
             virtualColumns={virtualColumns}
             fields={{
+              numero: {
+                textFilter: {
+                  smart: buscaNumeroPedido,
+                  isValid: (value) => value.trim().length > 0,
+                  description:
+                    'Busca inteligente usa o número exato para formatos reconhecidos de Mercado Livre, Shopee e Amazon. Nos demais casos, busca por trecho.',
+                },
+              },
               estado: {
                 label: 'Pagamento',
                 renderCell: (value) => (

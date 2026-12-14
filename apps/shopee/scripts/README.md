@@ -20,6 +20,7 @@ runs them, from this worktree, against the project the environment points at.
 | `reverificar-anuncio.ts` | re-reads ONE listing, how a Seller-Centre delete is learned (19)             | the READING — no modes                          |
 | `reproduzir-pedido.ts`   | replays CAPTURED real order bodies through step 5, fully offline             | in-memory only — never                          |
 | `capturar-pedido.ts`     | captures those two raw bodies from the PRODUCTION BR shop, read-only (§19.1) | two NEW local files — never Shopee or Firestore |
+| `pedidos-a-despachar.ts` | imports the orders still to ship (cutover); runbook: its own `.README.md`    | only with `--apply`                             |
 
 ⚠️ No `--` separator in any command below: pnpm forwards that token into the
 script, which parses `process.argv` itself and rejects it.
