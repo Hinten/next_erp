@@ -112,7 +112,7 @@ function recusada(
 
 /** The 403 sentence: the caller may print, but not ARRANGE (R-h). */
 export const MENSAGEM_SEM_PERMISSAO_PROGRAMAR =
-  'Você não tem permissão para organizar o envio na Shopee — a primeira impressão da etiqueta organiza o envio, e isso exige a permissão de alterar o frete. Peça a quem a tem para imprimir esta etiqueta.';
+  'Você não tem permissão para organizar o envio na Shopee — a primeira impressão da etiqueta organiza o envio, e isso exige a permissão de editar pedidos (ou de alterar o frete). Peça a quem a tem para imprimir esta etiqueta.';
 
 /** The 502 sentence for a file whose signature the ERP does not recognise. */
 export const MENSAGEM_FORMATO_DESCONHECIDO =

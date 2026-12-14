@@ -1292,7 +1292,7 @@ One stateless POST route; every call re-derives the phase from Shopee
   `freteInicial.estado === 'error'`, never `INVOICE_PENDING`. Ownership is
   `provaDeIdentidadeShopee`, NOT the NF-e predicate (it refuses every SG
   order).
-- `frete.read` reprints; an arrange needs `frete.write` (403 before
+- `frete.read` reprints; an arrange needs `pedido.write` or `frete.write` (403 before
   `get_shipping_parameter`); `nfe-pendente` re-drives the NF-e through
   `nfe/reenvioNfe.ts` only with `pedido.write`, and is a TERMINAL 409.
 - Downloads go through `shopeeCallArquivo` (bytes; the first byte decides). An

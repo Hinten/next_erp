@@ -183,7 +183,7 @@ export interface DepsExecucaoEtiqueta {
   readonly orcamentoMs?: number;
   /** The CLI dry run: every read, and NO ship / create / download. */
   readonly somenteLeitura?: boolean;
-  /** `hasPerm(perms, PERM.frete.write)` — only an ARRANGE needs it (R-h). */
+  /** `podeDespacharNoMarketplace(perms)` (`pedido.write` or `frete.write`) — only an ARRANGE needs it (R-h). */
   readonly podeProgramar: boolean;
 }
 

@@ -400,7 +400,7 @@ export interface AmazonClient {
   oauthStart(contaId: string): Promise<RespostaInicioOAuthAmazon>;
   /**
    * The Easy Ship label of ONE pedido (`PERM.frete.read`; a first schedule also
-   * needs `PERM.frete.write`), by the ERP pedido DOCUMENT id. The route asks
+   * needs `PERM.pedido.write` or `PERM.frete.write`), by the ERP pedido DOCUMENT id. The route asks
    * Amazon inside the request: for an order not scheduled yet the same call
    * schedules the pickup. `signal` aborts it; once it aborted, the call rejects
    * with what the transport rejected with (normally the abort itself), never

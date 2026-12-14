@@ -78,6 +78,15 @@ const SO_ESCRITA_DE_FRETE = {
   permissions: PERM.frete.write.toString(),
 };
 const EXPEDICAO = { uid: 'u-sentinela-expedicao', permissions: PERM.pedido.write.toString() };
+/** The packer cargo: Frete → Ler and Pedidos → Editar, no frete.write. */
+const EMPACOTADOR = {
+  uid: 'u-sentinela-empacotador',
+  permissions: (PERM.frete.read | PERM.pedido.write).toString(),
+};
+const LEITOR_DE_PEDIDO = {
+  uid: 'u-sentinela-leitor-pedido',
+  permissions: (PERM.frete.read | PERM.pedido.read).toString(),
+};
 
 let db: FakeDb;
 let stdout: ReturnType<typeof espiarStdout>;
@@ -241,6 +250,25 @@ describe('POST /api/marketplace/amazon/etiqueta', () => {
     const res = await post({ pedidoId: PEDIDO_ID });
     expect(res.status).toBe(403);
     cabecalhosOk(res);
+    expect(erroEtiquetaAmazonSchema.parse(await res.json()).code).toBe(
+      CODIGO_ERRO_ETIQUETA_AMAZON.SEM_PERMISSAO,
+    );
+    expect(chamadas).toEqual([GET_ORDER]);
+  });
+
+  it('★ a packer (frete.read + pedido.write) on a first schedule ⇒ schedules and prints: two POSTs and one document GET', async () => {
+    semear();
+    h.verifyIdToken.mockResolvedValue(EMPACOTADOR);
+    const res = await post({ pedidoId: PEDIDO_ID });
+    expect(res.status).toBe(200);
+    expect(chamadas).toEqual([GET_ORDER, POST_MINT, POST_BULK, GET_DOCUMENTO]);
+  });
+
+  it('★ NEAR-MISS: frete.read + pedido.read on a first schedule ⇒ 403 SEM_PERMISSAO, zero POSTs', async () => {
+    semear();
+    h.verifyIdToken.mockResolvedValue(LEITOR_DE_PEDIDO);
+    const res = await post({ pedidoId: PEDIDO_ID });
+    expect(res.status).toBe(403);
     expect(erroEtiquetaAmazonSchema.parse(await res.json()).code).toBe(
       CODIGO_ERRO_ETIQUETA_AMAZON.SEM_PERMISSAO,
     );
