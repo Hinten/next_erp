@@ -360,6 +360,28 @@ describe('notificationForNFeError', () => {
     expect(n.message).toBe('transport failed');
   });
 
+  it('a 500 with code NFeEnvioSemRespostaError → yellow "Sem resposta da SEFAZ" with the server’s own guidance', () => {
+    const guia =
+      'A SEFAZ não respondeu ao envio desta NF-e (tempo esgotado ou falha de comunicação). Quando a SEFAZ voltar, clique em Emitir NF-e.';
+    const err = new NFeServerError(guia, 500, { error: guia, code: 'NFeEnvioSemRespostaError' });
+    expect(notificationForNFeError(err)).toStrictEqual({
+      title: 'Sem resposta da SEFAZ',
+      message: guia,
+      color: 'yellow',
+    });
+  });
+
+  it('near-miss: a 500 with any other code keeps the red server-error toast', () => {
+    const err = new NFeServerError('SOAP request failed', 500, {
+      error: 'SOAP request failed',
+      code: 'NFeTransportError',
+    });
+    expect(notificationForNFeError(err)).toMatchObject({
+      title: 'Erro no servidor de NF-e',
+      color: 'red',
+    });
+  });
+
   it('keeps the direct schema error mapping used outside single emission', () => {
     const err = new NFeSchemaError('Campos inválidos: estado.', 200, ['estado']);
     expect(notificationForNFeError(err)).toStrictEqual({
@@ -695,6 +717,19 @@ describe('notificationForNFeErrorComContexto', () => {
     );
     expect(n.message).toContain(detail);
     expect(n.message).not.toMatch(/tente novamente|<html>|não chegou à rota/i);
+    expect(carregar).not.toHaveBeenCalled();
+  });
+
+  it('a send SEFAZ never answered is NOT an unknown outcome: the server says what happened and what to do', async () => {
+    const carregar = loader();
+    const guia =
+      'A SEFAZ não respondeu ao envio desta NF-e (tempo esgotado ou falha de comunicação). Quando a SEFAZ voltar, clique em Emitir NF-e.';
+    const err = new NFeServerError(guia, 500, { error: guia, code: 'NFeEnvioSemRespostaError' });
+    await expect(notificationForNFeErrorComContexto(err, carregar)).resolves.toStrictEqual({
+      title: 'Sem resposta da SEFAZ',
+      message: guia,
+      color: 'yellow',
+    });
     expect(carregar).not.toHaveBeenCalled();
   });
 

@@ -58,6 +58,7 @@ import { NFeTasksConfigError, NFeTasksEnqueueError } from '../tasks';
 import {
   NFeBlockedError,
   NFeCartaCorrecaoError,
+  NFeEnvioSemRespostaError,
   NFeMissingImpostoError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
@@ -95,7 +96,10 @@ export const FALHAS_CONHECIDAS: ReadonlyArray<readonly [ClasseDeFalha, string]> 
   [TributeFormatError, 'TributeFormatError'],
   [NFeSignatureError, 'NFeSignatureError'],
   [NFeProductionGuardError, 'NFeProductionGuardError'],
-  // SEFAZ transport and wire.
+  // SEFAZ transport and wire. `NFeEnvioSemRespostaError` is the emit's own
+  // record of a failed `autorizarLote` (the anchor marked, the failure audited):
+  // a batch member reports it so the operator knows to re-send that NF-e.
+  [NFeEnvioSemRespostaError, 'NFeEnvioSemRespostaError'],
   [NFeTransportError, 'NFeTransportError'],
   [NFeXsdValidationError, 'NFeXsdValidationError'],
   [NFeXmlError, 'NFeXmlError'],

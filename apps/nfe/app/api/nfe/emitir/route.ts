@@ -28,6 +28,7 @@ import { safeLog } from '@/lib/nfe/log';
 import {
   emitirPedido,
   NFeBlockedError,
+  NFeEnvioSemRespostaError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
 } from '@/lib/nfe/orchestrator';
@@ -91,6 +92,15 @@ export async function POST(req: Request): Promise<NextResponse> {
     }
     if (e instanceof NFeOrchestratorError) {
       return authError(400, { error: e.message });
+    }
+    if (e instanceof NFeEnvioSemRespostaError) {
+      // SEFAZ never answered the send. Already recorded (the anchor marked, an
+      // enviNfe audit row) and deliberately NOT retried: the operator re-sends.
+      // Still a 5xx — the outcome is unknown, not a rejection — with a `code`
+      // apps/web reads to say exactly that. `e.message` is the pt-BR guidance;
+      // the transport detail stays in the log and on the doc, never `cause`.
+      safeLog('warn', '[nfe/emitir]', e.message);
+      return authError(500, { error: e.message, code: e.name });
     }
     if (e instanceof NFeCertError) {
       // No SEFAZ contact — a per-filial cert pre-flight failure (no stored cert /

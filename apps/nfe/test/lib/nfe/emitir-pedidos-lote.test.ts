@@ -45,6 +45,7 @@ import {
   nextConsultaDelayMs,
   NFeConsumoIndevidoError,
   NFeGeneratorError,
+  NFeTransportError,
   RECONCILE_SWEEP_GRACE_MS,
   signNFe,
   type CStatCategory,
@@ -56,6 +57,8 @@ import {
   CRT,
   CSOSN,
   CST_PIS_COFINS,
+  envioSemResposta,
+  ESTADO_ENVI_NFE_MSG,
   ESTADO_NFE,
   IND_INCENTIVO,
   IND_INTERMED_OPERACAO,
@@ -70,6 +73,7 @@ import {
   CONSUMO_INDEVIDO_ESPERA_MS,
   emitirPedido,
   emitirPedidosLote,
+  MENSAGEM_ENVIO_SEM_RESPOSTA,
   NFeDocAusenteError,
   NFeOrchestratorError,
   patchForLoteSemRecibo,
@@ -1845,6 +1849,84 @@ describe('emitirPedidosLote — partial-failure aggregation', () => {
     expect('reused' in fresh ? fresh.reused : null).toBe(false);
     // Only ONE entry in the autorizarLote NFe[] — bloqueada didn't ride.
     expect(vi.mocked(autorizarLote).mock.calls[0]?.[1].NFe).toHaveLength(1);
+  });
+});
+
+describe('emitirPedidosLote — a lote send SEFAZ never answers (2026-12-13)', () => {
+  it('every member SENT is marked and reported NFeEnvioSemRespostaError; a member that never rode the lote keeps its own result; nothing retried or enqueued', async () => {
+    const existingApproved = {
+      numeracao: 5,
+      serie: 1,
+      tpEmis: '1',
+      estado: ESTADO_NFE.aprovada,
+      chave: '35260514200166000187550010000000005100000001',
+      idLote: '1',
+      cStat: '100',
+      xMotivo: 'Autorizado o uso da NF-e',
+      nRec: 'OLD-NREC',
+      retries: 0,
+      data_emissao: new Date().toISOString(),
+      data_autorizacao: new Date().toISOString(),
+      xml_assinado: '<signed/>',
+    };
+    const { fs, docs, writes } = fakeFirestore({
+      events: [],
+      pedidos: [
+        { pedidoId: 'PED-A', filialId: 'F-1' },
+        { pedidoId: 'PED-B', filialId: 'F-1' },
+        { pedidoId: 'PED-DONE', filialId: 'F-1', existingNFe: existingApproved },
+      ],
+    });
+    const { scheduler, enqueued } = recordingScheduler();
+    vi.mocked(autorizarLote).mockRejectedValue(
+      new NFeTransportError(
+        'SOAP request to https://sefaz.example/ws/NFeAutorizacao4.asmx failed: ' +
+          'ECONNABORTED — timeout of 60000ms exceeded',
+        0,
+        '<soap:Envelope>corpo-bruto-da-sefaz</soap:Envelope>',
+      ),
+    );
+
+    const out = await emitirPedidosLote(
+      fs as never,
+      fakeRuntime(),
+      ['PED-A', 'PED-B', 'PED-DONE'],
+      scheduler,
+    );
+
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(consultarSituacaoNFe)).not.toHaveBeenCalled();
+    expect(enqueued).toEqual([]);
+    for (const pedidoId of ['PED-A', 'PED-B']) {
+      expect(out.results.find((r) => r.pedidoId === pedidoId)).toEqual({
+        pedidoId,
+        errorCode: 'NFeEnvioSemRespostaError',
+        errorMessage: MENSAGEM_ENVIO_SEM_RESPOSTA,
+      });
+      const doc = docs[`pedidos/${pedidoId}/nfev4/s1`]!;
+      expect(doc).toMatchObject({ estado: ESTADO_NFE.enviando, nRec: null, cStat: null });
+      expect(typeof doc.xml_assinado).toBe('string');
+      expect(envioSemResposta(doc as never)).toBe(true);
+      expect(doc.error).not.toContain('corpo-bruto');
+    }
+    // Near-miss: the member that never rode the lote is NOT smeared with the
+    // lote's failure (a rejected chunk used to report every member alike).
+    expect(out.results.find((r) => r.pedidoId === 'PED-DONE')).toMatchObject({
+      estado: ESTADO_NFE.aprovada,
+      reused: true,
+    });
+    expect(docs['pedidos/PED-DONE/nfev4/s1']).toMatchObject({ estado: ESTADO_NFE.aprovada });
+    expect(docs['pedidos/PED-DONE/nfev4/s1']!.error).toBeUndefined();
+
+    const linhas = writes.filter(
+      (w) =>
+        w.path.startsWith('filiais/F-1/enviNfe/') && w.data.estado === ESTADO_ENVI_NFE_MSG.error,
+    );
+    expect(linhas).toHaveLength(2);
+    for (const l of linhas) {
+      expect(l.data).toMatchObject({ indSinc: '0', nRec: null, cStat: null, xml_retorno: null });
+      expect(l.data.error).toMatch(/^NFeTransportError: .*timeout of 60000ms exceeded$/);
+    }
   });
 });
 

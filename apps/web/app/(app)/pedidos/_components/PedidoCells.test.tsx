@@ -305,6 +305,38 @@ describe('NFCell — Firestore snapshot-driven cell', () => {
     expect(screen.getByText(label)).toBeTruthy();
   });
 
+  it.each<[string, NotaFiscalEletronica['estado']]>([
+    ['enviando', ESTADO_NFE.enviando],
+    ['aguardando resposta', ESTADO_NFE.aguardandoResposta],
+  ])(
+    'a send SEFAZ never answered (%s, no nRec, error set) reads "Sem resposta da SEFAZ", with the guidance under Erro',
+    async (_caso, estado) => {
+      const marca = 'A SEFAZ não respondeu ao envio desta NF-e. Clique em Emitir NF-e.';
+      setSnap({
+        data: [rowFromNFe(makeNFe(estado, { chave: '3'.repeat(44), error: marca }))],
+      });
+      const { container } = wrap(<NFCell pedidoId="p1" />);
+
+      expect(screen.getByText('Sem resposta da SEFAZ')).toBeTruthy();
+      expect(screen.queryByText('Enviando')).toBeNull();
+      expect(container.querySelector('[data-variant]')?.getAttribute('style') ?? '').toContain(
+        'orange',
+      );
+      fireEvent.mouseEnter(container.querySelector('[data-variant]')!);
+      expect(await screen.findByText(marca)).toBeTruthy();
+    },
+  );
+
+  it.each<[string, Partial<NotaFiscalEletronica>, string]>([
+    ['no error', { error: null }, 'Enviando'],
+    ['a receipt in flight', { error: 'x', nRec: '351000000000001' }, 'Enviando'],
+  ])('near-miss: an in-flight NF-e with %s keeps its estado label', (_caso, over, label) => {
+    setSnap({ data: [rowFromNFe(makeNFe(ESTADO_NFE.enviando, over))] });
+    wrap(<NFCell pedidoId="p1" />);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.queryByText('Sem resposta da SEFAZ')).toBeNull();
+  });
+
   it('updates the badge text when the snapshot mutates (no remount)', () => {
     // The load-bearing assertion for the listener-per-row design: when
     // useSnapshot's state changes (which `onSnapshot` will do in

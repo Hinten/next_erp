@@ -477,9 +477,10 @@ writes were last-writer-wins. Now:
   is (`reused: true`, HTTP 200; apps/web says "NF-e em processamento"), with no
   SOAP call and no número consumed. The run's own outcome write releases it
   (`buildPersistData` always rewrites the field); a thrown SOAP/transport error
-  releases nothing — the reservation expires, after which a crashed run's anchor
-  is a crash window again and a re-emit retransmits it (the MOC's
-  pendente-de-retorno caution: SEFAZ may still be processing). The same gate
+  marks the anchor (see below) but releases nothing — the reservation expires,
+  after which a crashed run's anchor is a crash window again and a re-emit
+  retransmits it (the MOC's pendente-de-retorno caution: SEFAZ may still be
+  processing). The same gate
   holds a re-emit of a paced no-receipt `aguardandoResposta` anchor until it is
   due — about 2 min, one hour after a 656 (the consumo-indevido wait).
 - **The idLote is the claim token.** Every write an emit run makes in answer to
@@ -539,6 +540,20 @@ another `s1`/`s4`/`s6`/`s7` slot) are a separate follow-up (#1806), and so is th
 sweep consulting an in-flight EPEC anchor at the home SEFAZ (#1807). Deploy the App
 Hosting backend and `functions:nfe` in the SAME window: an old sweep transmits
 a `'p'` doc without claiming it.
+
+**A send SEFAZ never answers (2026-12-13).** When `autorizarLote` throws
+`NFeTransportError` (timeout, dropped connection, HTTP error, SOAP Fault), the
+emit records it and stops — no retry (Lucas): an `enviNfe` row with estado `'e'`
+and the transport message, and an `error` mark on each anchor the run still owns
+(`marcarEnvioSemResposta`, guarded on its idLote). The doc stays the #396 anchor,
+reservation kept. `POST /emitir` answers 500 `code: 'NFeEnvioSemRespostaError'`;
+a batch member reports that code. `envioSemResposta` (`@delfrance/schemas`)
+reads the mark: the sweep skips the doc without spending a `batchSize` slot (it
+reads `LEITURAS_POR_VAGA` = 10× that many, so marked docs hide others only past
+nine per slot), and a consult answering 217 writes nothing (never `rejeitada`,
+which would regenerate). The operator re-sends with "Emitir NF-e": the claim
+clears the mark and retransmits the stored bytes.
+apps/web shows "Sem resposta da SEFAZ". The pós-EPEC transmission is unchanged.
 
 **CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,
 nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.
