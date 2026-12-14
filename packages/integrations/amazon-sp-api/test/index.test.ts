@@ -126,6 +126,7 @@ describe('the barrel', () => {
       'credencialLwaValida',
       'applicationIdValido',
       'buscarPedidosAtualizados',
+      'buscarPedidosADespachar',
       'buscarPedido',
       'caminhoGetOrder',
       'criarClienteEscritaSpApi',

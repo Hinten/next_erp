@@ -929,6 +929,16 @@ const CRIPTO_LOCAL =
 const CHAMADOR_DE_SEARCH_ORDERS = 'lib/amazon/pedidos/pollPedidos.ts';
 
 /**
+ * The ONE other module allowed to call `searchOrders`: the operator's read-only
+ * "pedidos a despachar" report (`scripts/pedidos-a-despachar.ts`). Allowed
+ * because it cannot take the poll's tokens or move anything: it reads a conta
+ * only when that conta has NO `pollPedidosAmazon` document (`poll-ativo`
+ * otherwise, zero calls), and it makes no Firestore write call (both pinned
+ * below). Any third caller still reds.
+ */
+const RELATORIO_DE_SEARCH_ORDERS = 'lib/amazon/pedidos/pedidosADespacharRelatorio.ts';
+
+/**
  * Files that NAME `searchOrders` without calling it, each with why: the log and
  * fixture redactor keys its allow-list tables by the operation and its path
  * (its import closure is pinned to `zod` and `@delfrance/core/*` above, so it
@@ -945,7 +955,7 @@ const NOMEIAM_SEARCH_ORDERS_SEM_CHAMAR = ['lib/amazon/core/redacao.ts'];
  * and seller, so a second caller makes the poll throttle itself.
  */
 const CHAMADA_DE_SEARCH_ORDERS =
-  /\bbuscarPedidosAtualizados\b|\bCAMINHO_SEARCH_ORDERS\b|\bOPERACAO_SEARCH_ORDERS\b|\brespostaSearchOrdersSchema\b|['"`]\/orders\/2026-01-01\/orders['"`]|['"`]searchOrders['"`]/;
+  /\bbuscarPedidosAtualizados\b|\bbuscarPedidosADespachar\b|\bCAMINHO_SEARCH_ORDERS\b|\bOPERACAO_SEARCH_ORDERS\b|\brespostaSearchOrdersSchema\b|['"`]\/orders\/2026-01-01\/orders['"`]|['"`]searchOrders['"`]/;
 
 /**
  * What the single-caller scan reads: every production file of the app PLUS its
@@ -2549,6 +2559,8 @@ describe('the step-4 backstop poll guards (4-a)', () => {
       'pedidos/pacotesAmazon.ts',
       'pedidos/pagamentoAmazon.ts',
       'pedidos/pedidoMapeamento.ts',
+      'pedidos/pedidosADespachar.ts',
+      'pedidos/pedidosADespacharRelatorio.ts',
       'pedidos/pollPedidos.ts',
       'pedidos/processarImportacaoManual.ts',
       'pedidos/solicitarImportacaoManual.ts',
@@ -2562,7 +2574,7 @@ describe('the step-4 backstop poll guards (4-a)', () => {
 
   // An app-wide parse (≈ 0.2–0.4 s locally, more on a CI runner): CI headroom, not a budget.
   it(
-    `searchOrders has exactly ONE caller module under lib/amazon, app/, functions/src and scripts/: ${CHAMADOR_DE_SEARCH_ORDERS}`,
+    `searchOrders has exactly TWO caller modules under lib/amazon, app/, functions/src and scripts/: ${CHAMADOR_DE_SEARCH_ORDERS} and the read-only report ${RELATORIO_DE_SEARCH_ORDERS}`,
     { timeout: 30_000 },
     () => {
       const fontes = fontesDoChamadorDeSearchOrders();
@@ -2570,9 +2582,9 @@ describe('the step-4 backstop poll guards (4-a)', () => {
         .filter((p) => nomeiaSearchOrders(readFileSync(p, 'utf8')))
         .map(relApp)
         .sort();
-      expect(nomeiam.filter((p) => !NOMEIAM_SEARCH_ORDERS_SEM_CHAMAR.includes(p))).toEqual([
-        CHAMADOR_DE_SEARCH_ORDERS,
-      ]);
+      expect(nomeiam.filter((p) => !NOMEIAM_SEARCH_ORDERS_SEM_CHAMAR.includes(p))).toEqual(
+        [CHAMADOR_DE_SEARCH_ORDERS, RELATORIO_DE_SEARCH_ORDERS].sort(),
+      );
       // Anti-vacuity: the scan sees the redactor's table (exempt, by name) and
       // reads the functions codebase and the app's scripts too.
       expect(nomeiam).toEqual(expect.arrayContaining(NOMEIAM_SEARCH_ORDERS_SEM_CHAMAR));
@@ -2596,6 +2608,26 @@ describe('the step-4 backstop poll guards (4-a)', () => {
       especs.filter((e) => e === 'firebase-admin/functions' || e === 'firebase-admin/app'),
     ).toEqual([]);
     expect(especs).toContain('../notificacoes/agendador');
+  });
+
+  it('the read-only report — searchOrders’ second caller — checks the poll document before the context, and makes no Firestore write call', () => {
+    const codigo = semComentarios(lerDoApp(RELATORIO_DE_SEARCH_ORDERS) ?? '');
+    // The poll check: the poll handle read, its `poll-ativo` answer, BEFORE the context loads.
+    const poll = codigo.search(/\bpollPedidosAmazonCollection\.docRef\(/);
+    const contexto = codigo.search(/\bloadAmazonContext\(/);
+    expect(poll).toBeGreaterThan(-1);
+    expect(contexto).toBeGreaterThan(poll);
+    expect(codigo).toMatch(/\bmotivo:\s*["']poll-ativo["']/);
+    // Read-only: neither the report nor its pure half writes (the context's own
+    // access-token persist is the guarded token path's, outside both).
+    for (const arquivo of [RELATORIO_DE_SEARCH_ORDERS, 'lib/amazon/pedidos/pedidosADespachar.ts']) {
+      const fonte = semComentarios(lerDoApp(arquivo) ?? '');
+      expect(fonte.length, arquivo).toBeGreaterThan(0);
+      expect(fonte.match(ESCRITA_FIRESTORE_NO_AGENDAMENTO) ?? [], arquivo).toEqual([]);
+    }
+    // Anti-vacuity: the report DOES read (keys only) and DOES call the helper.
+    expect(codigo).toMatch(/\bdb\.getAll\(/);
+    expect(codigo).toMatch(/\bbuscarPedidosADespachar\(/);
   });
 });
 
@@ -7582,6 +7614,7 @@ describe('the guards, on synthetic source', () => {
   it('the searchOrders caller scan finds every call shape, and nothing alike', () => {
     for (const fonte of [
       'await buscarPedidosAtualizados(contexto.cliente, filtro);',
+      'await buscarPedidosADespachar(contexto.cliente, filtro);',
       'cliente.get({ operacao: x, caminho: CAMINHO_SEARCH_ORDERS, schema });',
       "cliente.get({ operacao: x, caminho: '/orders/2026-01-01/orders', schema });",
       'cliente.get({ operacao: `searchOrders`, caminho: c, schema });',
@@ -7598,6 +7631,7 @@ describe('the guards, on synthetic source', () => {
       'const caminho = `/orders/2026-01-01/orders/${id}`;',
       'const corpo = searchOrdersBr();',
       'buscarPedidosAtualizadosV2(cliente);',
+      'buscarPedidosADespacharAmazon(cliente);',
       'const op = OPERACAO_SEARCH_ORDERS_V2;',
       'respostaSearchOrdersSchemaAntiga.parse(corpo);',
     ]) {

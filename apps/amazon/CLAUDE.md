@@ -214,9 +214,12 @@ releasing the Amazon API and the web action. The existing cutover deploy of
 - A per-conta DEADLINE, checked before every page and every enqueue: a slow Cloud Tasks ends the
   run `orcamento-esgotado` with what it handed off written, never killed by the timeout with
   nothing written. Never remove it.
-- `searchOrders` has exactly ONE caller module (`pedidos/pollPedidos.ts`), across `lib/`,
-  `app/`, `functions/src` and `scripts/` (`estrutura.test.ts`): a second caller spends the
-  poll's ~5 tokens per tick. A W7 verification script must never call it while the poll runs.
+- `searchOrders` has exactly TWO caller modules (`pedidos/pollPedidos.ts` and the read-only
+  report `pedidos/pedidosADespacharRelatorio.ts`), across `lib/`, `app/`, `functions/src` and
+  `scripts/` (`estrutura.test.ts`): another caller spends the poll's ~5 tokens per tick. The
+  report may only because it skips every conta that HAS a poll document (`poll-ativo`, zero
+  calls) and writes nothing (`scripts/pedidos-a-despachar.README.md`). A W7 verification
+  script must never call it while the poll runs.
 - `amazonImportacaoParada` is raised only after the final write that stored its count LANDED,
   resolved by the next clean run, and closed by the expiry sweep's orphan pass once the conta
   is gone (clocked by the conta list's read time; a deactivated conta's row is a residue).

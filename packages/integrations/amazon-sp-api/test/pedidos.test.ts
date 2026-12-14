@@ -11,11 +11,15 @@ import { MARKETPLACE_ID_BR, type SpApiLeituraClient, criarClienteSpApi } from '.
 import { AmazonConfigError, AmazonError, AmazonHttpError, AmazonSchemaError } from '../src/errors';
 import {
   CAMINHO_SEARCH_ORDERS,
+  CUMPRIDO_POR_A_DESPACHAR_AMAZON,
+  DADOS_INCLUIDOS_A_DESPACHAR_AMAZON,
   DADOS_INCLUIDOS_GET_ORDER,
   OPERACAO_GET_ORDER,
   OPERACAO_SEARCH_ORDERS,
   type OpcoesGetOrder,
+  STATUS_A_DESPACHAR_AMAZON,
   buscarPedido,
+  buscarPedidosADespachar,
   buscarPedidosAtualizados,
   caminhoGetOrder,
   respostaGetOrderSchema,
@@ -208,6 +212,99 @@ describe('buscarPedidosAtualizados', () => {
     });
     await buscarPedidosAtualizados(c, FILTRO);
     expect(operacoes).toEqual([OPERACAO_SEARCH_ORDERS]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*               searchOrders for the "pedidos a despachar" report            */
+/* -------------------------------------------------------------------------- */
+
+const FILTRO_A_DESPACHAR = {
+  createdAfter: '2027-01-01T00:00:00Z',
+  marketplaceIds: MARKETPLACE_ID_BR,
+  maxResultsPerPage: 100,
+} as const;
+
+describe('buscarPedidosADespachar', () => {
+  it('pins the filter constants, spelled out', () => {
+    expect([...STATUS_A_DESPACHAR_AMAZON]).toEqual(['UNSHIPPED', 'PARTIALLY_SHIPPED']);
+    expect(CUMPRIDO_POR_A_DESPACHAR_AMAZON).toBe('MERCHANT');
+    expect([...DADOS_INCLUIDOS_A_DESPACHAR_AMAZON]).toEqual(['FULFILLMENT']);
+  });
+
+  it('GETs the SAME list path and operation as the poll, with exactly the six named keys', async () => {
+    const operacoes: string[] = [];
+    const f = mockFetch(() => json(searchOrders200));
+    const c = criarClienteSpApi({
+      obterCredencial: () => ({ accessToken: ACCESS_TOKEN, ref: 'ref-A' }),
+      userAgent: USER_AGENT,
+      fetch: f,
+      gerarCorrelationId: () => 'corr-1',
+      agora: () => 1_000,
+      onChamada: (e) => operacoes.push(e.operacao),
+    });
+    const r = await buscarPedidosADespachar(c, FILTRO_A_DESPACHAR);
+    expect(r.dados.orders).toHaveLength(1);
+    expect(operacoes).toEqual([OPERACAO_SEARCH_ORDERS]);
+    const alvo = requisicao(f).url;
+    expect(alvo.pathname).toBe(CAMINHO_SEARCH_ORDERS);
+    expect([...alvo.searchParams.keys()].sort()).toEqual(
+      [
+        'createdAfter',
+        'fulfilledBy',
+        'fulfillmentStatuses',
+        'includedData',
+        'marketplaceIds',
+        'maxResultsPerPage',
+      ].sort(),
+    );
+    expect(alvo.searchParams.get('createdAfter')).toBe(FILTRO_A_DESPACHAR.createdAfter);
+    expect(alvo.searchParams.get('marketplaceIds')).toBe(MARKETPLACE_ID_BR);
+    expect(alvo.searchParams.get('maxResultsPerPage')).toBe('100');
+    // Each list is ONE comma-separated value, encoded as %2C (client.ts).
+    expect(alvo.searchParams.getAll('fulfillmentStatuses')).toEqual([
+      'UNSHIPPED,PARTIALLY_SHIPPED',
+    ]);
+    expect(alvo.href).toContain('fulfillmentStatuses=UNSHIPPED%2CPARTIALLY_SHIPPED');
+    expect(alvo.searchParams.getAll('fulfilledBy')).toEqual(['MERCHANT']);
+    expect(alvo.searchParams.getAll('includedData')).toEqual(['FULFILLMENT']);
+  });
+
+  it('sends the token on a later page, and only then', async () => {
+    const f = mockFetch(() => json(searchOrders200));
+    await buscarPedidosADespachar(cliente(f), { ...FILTRO_A_DESPACHAR, paginationToken: 't+/=2' });
+    expect(requisicao(f).url.searchParams.get('paginationToken')).toBe('t+/=2');
+    const g = mockFetch(() => json(searchOrders200));
+    await buscarPedidosADespachar(cliente(g), { ...FILTRO_A_DESPACHAR, paginationToken: null });
+    expect(requisicao(g).url.searchParams.has('paginationToken')).toBe(false);
+  });
+
+  it('NEVER sends lastUpdated*, a buyer block or the caller’s own filters — even when its object carries them', async () => {
+    const f = mockFetch(() => json(searchOrders200));
+    const comExtras = {
+      ...FILTRO_A_DESPACHAR,
+      lastUpdatedAfter: '2027-01-15T09:50:00Z',
+      lastUpdatedBefore: '2027-01-15T10:00:00Z',
+      createdBefore: '2027-01-15T10:00:00Z',
+      includedData: 'BUYER,RECIPIENT',
+      fulfilledBy: 'AMAZON',
+      fulfillmentStatuses: 'SHIPPED',
+    };
+    await buscarPedidosADespachar(cliente(f), comExtras);
+    const params = requisicao(f).url.searchParams;
+    for (const proibida of ['lastUpdatedAfter', 'lastUpdatedBefore', 'createdBefore']) {
+      expect(params.has(proibida), proibida).toBe(false);
+    }
+    // The named constants win over whatever the caller's object carried.
+    expect(params.get('includedData')).toBe('FULFILLMENT');
+    expect(params.get('fulfilledBy')).toBe('MERCHANT');
+    expect(params.get('fulfillmentStatuses')).toBe('UNSHIPPED,PARTIALLY_SHIPPED');
+  });
+
+  it('a page outside the schema is the client’s AmazonSchemaError', async () => {
+    const f = mockFetch(() => json({ pedidos: [] }));
+    const err = await falha(buscarPedidosADespachar(cliente(f), FILTRO_A_DESPACHAR));
+    expect(err).toBeInstanceOf(AmazonSchemaError);
   });
 });
 

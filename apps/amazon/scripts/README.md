@@ -1,5 +1,8 @@
 # `sanitizar`: the offline capture sanitizer
 
+> The other script here, `pedidos:a-despachar` (a read-only report of the Amazon orders still
+> to ship), has its own runbook: [`pedidos-a-despachar.README.md`](pedidos-a-despachar.README.md).
+
 No code in this repository calls Amazon before the cutover (master plan D11, "mock only").
 When a step needs a real response, the owner captures it by hand, keeps it **outside every
 repository checkout**, and this script turns it into a committed fixture under

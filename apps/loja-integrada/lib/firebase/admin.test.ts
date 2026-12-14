@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveProjectId } from './admin';
 
-const h = vi.hoisted(() => ({ getFirestore: vi.fn(), app: { name: 'fake-app' } }));
+const h = vi.hoisted(() => ({
+  getFirestore: vi.fn(),
+  app: { name: 'fake-app', options: { projectId: 'projeto-do-app' } },
+}));
 
 // Only the Firestore factory and the app registry are faked, so the database id
 // that `getAdminFirestore` passes can be read off the call.
@@ -92,5 +95,52 @@ describe('getAdminFirestore', () => {
     const { getAdminFirestore } = await import('./admin');
     getAdminFirestore();
     expect(h.getFirestore).toHaveBeenCalledWith(h.app, 'outra-base');
+  });
+});
+
+/**
+ * The one-time CLI script's handle (`scripts/pedidos-a-despachar.ts`): the
+ * service account must be `--project`'s own, application default credentials
+ * are refused, and so is an app the process already holds for another project —
+ * all BEFORE `FIREBASE_PROJECT_ID` is touched or a database is opened. The rule
+ * itself is `@delfrance/data/admin/cli`'s (tested there); this pins the wiring.
+ */
+describe('getAdminFirestoreDoProjeto', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    h.getFirestore.mockReset();
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', '');
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT_PATH', '');
+    vi.stubEnv('FIREBASE_PROJECT_ID', '');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('refuses application default credentials and a service account of another project', async () => {
+    const { ProjetoDaCredencialError, getAdminFirestoreDoProjeto } = await import('./admin');
+    expect(() => getAdminFirestoreDoProjeto('projeto-do-app')).toThrow(ProjetoDaCredencialError);
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', JSON.stringify({ project_id: 'outro' }));
+    expect(() => getAdminFirestoreDoProjeto('projeto-do-app')).toThrow(ProjetoDaCredencialError);
+    expect(process.env.FIREBASE_PROJECT_ID).toBe('');
+    expect(h.getFirestore).not.toHaveBeenCalled();
+  });
+
+  it('⚠️ NEAR-MISS: the right service account, but the process already holds an app of another project', async () => {
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', JSON.stringify({ project_id: 'alvo' }));
+    const { ProjetoDaCredencialError, getAdminFirestoreDoProjeto } = await import('./admin');
+    expect(() => getAdminFirestoreDoProjeto('alvo')).toThrow(ProjetoDaCredencialError);
+    expect(process.env.FIREBASE_PROJECT_ID).toBe('');
+    expect(h.getFirestore).not.toHaveBeenCalled();
+  });
+
+  it("opens the database 'default' of the matching project", async () => {
+    vi.stubEnv('FIREBASE_SERVICE_ACCOUNT', JSON.stringify({ project_id: 'projeto-do-app' }));
+    vi.stubEnv('FIREBASE_DATABASE_ID', undefined);
+    const { getAdminFirestoreDoProjeto } = await import('./admin');
+    getAdminFirestoreDoProjeto('projeto-do-app');
+    expect(process.env.FIREBASE_PROJECT_ID).toBe('projeto-do-app');
+    expect(h.getFirestore).toHaveBeenCalledWith(h.app, 'default');
   });
 });
