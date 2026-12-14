@@ -443,6 +443,11 @@ class ChamadaDeEtiqueta {
   private arquivoVazioVisto = false;
   /** A ship WITHOUT `package_number` succeeded in this call: the ORDER is arranged (R2-2). */
   private ordemProgramadaSemPacote = false;
+  /**
+   * Packages whose `create_shipping_document` Shopee ACCEPTED in this call. A
+   * re-derive keeps them: the create really happened. See {@link semDocumentoAinda}.
+   */
+  private readonly criadosNestaChamada = new Set<string>();
 
   constructor(
     private readonly deps: DepsExecucaoEtiqueta,
@@ -1044,7 +1049,26 @@ class ChamadaDeEtiqueta {
           documentos: lote.map((n) => this.alvoComTipo(n)),
         });
       } catch (err: unknown) {
-        const passo = await this.tratarErro('resultado-documento', err, 'gerando-documento', lote);
+        const op = 'resultado-documento';
+        const v = classificarErroDeEtiqueta(op, err, this.deps.agora());
+        if (v?.tipo === 'fase-desatualizada') {
+          // ⚠️ BR production (2026-12-14) answers "nothing created yet"
+          // (`shipping_document_should_print_first`) as an ENVELOPE error, not
+          // as a row. It means what the row form below means — never a
+          // re-derive, which re-read the same answer and never sent the create.
+          this.registrarFalha(op, origemDoErro(err), codigoDoErro(err), null, v);
+          if (lote.length === 1) {
+            for (const numero of lote) this.semDocumentoAinda(numero);
+            continue;
+          }
+          // An envelope names no package: on a split lot, ask each one alone.
+          for (const numero of lote) {
+            const passo = await this.lerResultado([numero]);
+            if (passo.fim) return passo;
+          }
+          continue;
+        }
+        const passo = await this.tratarErro(op, err, 'gerando-documento', lote);
         if (passo === null) throw err;
         return passo;
       }
@@ -1082,7 +1106,7 @@ class ChamadaDeEtiqueta {
           if (v === null) return fim(recusaDesconhecida(op, codigo));
           // `shipping_document_should_print_first`: nothing was created yet.
           if (v.tipo === 'fase-desatualizada') {
-            this.atualizar(numero, { documento: 'inexistente' });
+            this.semDocumentoAinda(numero);
             continue;
           }
           return this.tratarVeredito(v, op, codigo, 'gerando-documento', [numero]);
@@ -1142,6 +1166,7 @@ class ChamadaDeEtiqueta {
           continue;
         }
         // Accepted ⇒ processing; no row ⇒ unknown, the result read decides.
+        if (row !== undefined) this.criadosNestaChamada.add(numero);
         this.atualizar(numero, { documento: row === undefined ? 'desconhecido' : 'processando' });
       }
       if (primeiraFalha !== null) {
@@ -1151,6 +1176,17 @@ class ChamadaDeEtiqueta {
       }
     }
     return SEGUIR;
+  }
+
+  /**
+   * The result read says Shopee holds no document for the package. Created in
+   * THIS call ⇒ Shopee has not caught up yet: wait and read again, never a
+   * second create (whose answer nobody has seen). Otherwise ⇒ create it.
+   */
+  private semDocumentoAinda(numero: string): void {
+    this.atualizar(numero, {
+      documento: this.criadosNestaChamada.has(numero) ? 'processando' : 'inexistente',
+    });
   }
 
   /** Every task still processing: one poll interval, then read the result again. */
