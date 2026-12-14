@@ -11,6 +11,11 @@
  *  - `amz-cliente-sem-identidade` — an APPROVED order whose pedido, as the
  *    winning attempt leaves it, holds no cliente (the buyer's document or name
  *    is not usable — without the Tax Invoicing role, every approved order);
+ *  - `amz-endereco-fiscal-ausente` — an APPROVED order whose pedido, as the
+ *    winning attempt leaves it, holds no `enderecoFiscalOuterRef`: Amazon sent
+ *    no delivery address with a usable CEP, the pedido has no cliente to store
+ *    one under, or the pairing refused it. The NF-e refuses such a pedido, so
+ *    the operator is told before trying, and picks the address on the pedido;
  *  - `amz-<code>` — one per informational code the winning decision derived
  *    (plan §3 decisions 26–27): `logistica-amazon`, `valor-zerado`,
  *    `possivel-reembolso`, `cancelado-apos-envio`, `pagamento-divergente`,
@@ -66,6 +71,9 @@ export { idIncidenteLinhaAmazon };
 /** The incidente id (and `subtipo`) of an approved pedido with no cliente. */
 export const ID_INCIDENTE_CLIENTE_SEM_IDENTIDADE_AMAZON = 'amz-cliente-sem-identidade';
 
+/** The incidente id (and `subtipo`) of an approved pedido with no fiscal endereço. */
+export const ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON = 'amz-endereco-fiscal-ausente';
+
 /**
  * The incidente id (and `subtipo`) of a cancelled sale with an authorized NF-e
  * (step 14, PR 14-c; module header).
@@ -89,6 +97,7 @@ export interface IncidentesDoPedidoAmazon {
   readonly orderId: string;
   readonly linhasSemProduto: readonly LinhaSemProdutoAmazon[];
   readonly clienteSemIdentidade: boolean;
+  readonly enderecoFiscalAusente: boolean;
   readonly codigos: readonly IncidentePedidoAmazon[];
   /** The importer's ONE clock read, µs. */
   readonly nowUs: number;
@@ -145,6 +154,14 @@ function textoClienteSemIdentidade(orderId: string): string {
   return (
     `[Amazon] O comprador do pedido ${orderId} não tem CPF ou CNPJ (ou nome) utilizável nos ` +
     'dados da Amazon, então o pedido ficou sem cliente. Vincule o cliente manualmente no pedido.'
+  );
+}
+
+function textoEnderecoFiscalAusente(orderId: string): string {
+  return (
+    `[Amazon] O pedido ${orderId} ficou sem endereço fiscal: a Amazon não enviou um endereço ` +
+    'de entrega com CEP utilizável, ou o pedido não tem um cliente ao qual vinculá-lo. A NF-e ' +
+    'não pode ser emitida sem ele. Vincule o cliente (se faltar) e escolha o endereço fiscal no pedido.'
   );
 }
 
@@ -238,6 +255,14 @@ export async function registrarIncidentesDoPedidoAmazon(
       id: ID_INCIDENTE_CLIENTE_SEM_IDENTIDADE_AMAZON,
       subtipo: ID_INCIDENTE_CLIENTE_SEM_IDENTIDADE_AMAZON,
       motivo: textoClienteSemIdentidade(orderId),
+      externalId: null,
+    });
+  }
+  if (entrada.enderecoFiscalAusente) {
+    planos.push({
+      id: ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON,
+      subtipo: ID_INCIDENTE_ENDERECO_FISCAL_AUSENTE_AMAZON,
+      motivo: textoEnderecoFiscalAusente(orderId),
       externalId: null,
     });
   }

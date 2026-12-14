@@ -431,6 +431,7 @@ describe.skipIf(!EMULATED)('the Amazon order import on real Firestore (emulator)
           operacaoPedidoOuterRef: null,
           clientePedidoOuterRef: null,
           enderecoFreteOuterReference: null,
+          enderecoFiscalOuterRef: null,
           integracaoFreteOuterRef: null,
           modalidadeFreteImportacao: null,
           vinculos: new Map(),
@@ -503,9 +504,19 @@ describe.skipIf(!EMULATED)('the Amazon order import on real Firestore (emulator)
     expect(enderecoDoc.exists).toBe(true);
     // The recipient's name for the endereço only — never the cliente's.
     expect(enderecoDoc.data()?.nome).toBe('Compradora Ficticia Um');
+    // The NF-e's <dest> address is the SAME endereço.
+    expect(pedido.enderecoFiscalOuterRef).toBe(endereco);
     // A redelivery converges: nothing changes, nothing new is created.
     expect((await importar(order)).kind).toBe('sem-mudanca');
     expect((await db().collection('clientes').get()).size).toBe(1);
+    // A pedido imported before the fiscal ref was written: its re-import fills it
+    // with the SAME endereço (the real create meets ALREADY_EXISTS, nothing forks).
+    await db().doc(`pedidos/${pedidoId}`).update({ enderecoFiscalOuterRef: null });
+    expect((await importar(order)).kind).toBe('importado');
+    expect((await db().doc(`pedidos/${pedidoId}`).get()).data()?.enderecoFiscalOuterRef).toBe(
+      endereco,
+    );
+    expect((await db().collection(`clientes/${clienteId}/enderecos`).get()).size).toBe(1);
   });
 
   it('a line with no link doc stays unbound with its incidente, on the real server', async () => {
@@ -522,6 +533,7 @@ describe.skipIf(!EMULATED)('the Amazon order import on real Firestore (emulator)
     operacaoPedidoOuterRef: null,
     clientePedidoOuterRef: null,
     enderecoFreteOuterReference: null,
+    enderecoFiscalOuterRef: null,
     integracaoFreteOuterRef: null,
     modalidadeFreteImportacao: null,
     vinculos: new Map<string, string>(),
