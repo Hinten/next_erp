@@ -472,6 +472,12 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
    * fires at all.
    */
   onRowsChange?: (rows: SnapshotRow<z.infer<S>>[]) => void;
+  /** Below the table when exactly one filtered row is visible, independent of selection.
+   * Declare its inputs up front: the pipeline projects fields before the count is known. */
+  singleRowDetails?: {
+    dependsOn: readonly (keyof z.infer<S> & string)[];
+    render: (row: SnapshotRow<z.infer<S>>) => ReactNode;
+  };
 }
 
 /**
@@ -514,6 +520,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   renderActionsPanelExtra,
   onSelectionChange,
   onRowsChange,
+  singleRowDetails,
 }: TableViewProps<S>) {
   // Derive once per schema identity.
   const descriptors = useMemo(() => extractFieldsFromSchema(schema), [schema]);
@@ -1075,13 +1082,13 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // behind a plausible tooltip.
     const eligibilityActions = actions.filter((a) => a.rowIneligibleReason);
     if (eligibilityActions.some((a) => a.rowEligibilityFields === undefined)) return undefined;
-    if (visibleVirtuals.length === 0 && eligibilityActions.length === 0) return schemaKeys;
     if (visibleVirtuals.some((v) => v.dependsOn === undefined)) return undefined;
     const union = new Set(schemaKeys);
     for (const v of visibleVirtuals) for (const f of v.dependsOn ?? []) union.add(f);
     for (const a of eligibilityActions) for (const f of a.rowEligibilityFields ?? []) union.add(f);
+    for (const f of singleRowDetails?.dependsOn ?? []) union.add(f);
     return [...union];
-  }, [visibleKeys, descriptors, virtualColumns, actions]);
+  }, [visibleKeys, descriptors, virtualColumns, actions, singleRowDetails]);
   const selectFieldsSerial = useMemo(
     () => (selectFields ? selectFields.join('|') : '*'),
     [selectFields],
@@ -2444,6 +2451,18 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
               </Table>
             </Box>
           )}
+
+          {singleRowDetails &&
+            !showSkeleton &&
+            !pendingGrowth &&
+            !snap.error &&
+            !subLookup.error &&
+            !searchResolve.error &&
+            rows?.length === 1 && (
+              <Box key={rows[0]!.id} style={{ minWidth: 0 }}>
+                {singleRowDetails.render(rows[0]!)}
+              </Box>
+            )}
 
           {/* A full page implies there may be more — offer to grow the window.
               Gauge "page was full" on the *fetched* window (`fetchedWindow` —

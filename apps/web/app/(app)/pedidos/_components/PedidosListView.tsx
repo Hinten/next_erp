@@ -39,6 +39,7 @@ import { IntegracaoColumnFilter } from './IntegracaoColumnFilter';
 import { formatIntegracaoFilterValue, type IntegracaoLookup } from './integracaoLookup';
 import { NfColumnFilter } from './NfColumnFilter';
 import { PedidoRowReadsContext, usePedidoRowReadPrefetch } from './rowReadPrefetch';
+import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
 import { PrintComumDialog } from './print/PrintComumDialog';
 import { usePrintComumAction } from './print/usePrintComumAction';
 import { useConfirmarEntregaAction } from './useConfirmarEntregaAction';
@@ -317,6 +318,10 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
           <ContingenciaBanner />
           <TableView
             onRowsChange={rowReads.onRows}
+            singleRowDetails={{
+              dependsOn: ['itens', 'observacoesInternas'],
+              render: ({ id, data }) => <PedidoSingleRowDetails pedidoId={id} pedido={data} />,
+            }}
             title={
               direcao === 'entrada' ? (
                 <Group gap="xs" align="center">
