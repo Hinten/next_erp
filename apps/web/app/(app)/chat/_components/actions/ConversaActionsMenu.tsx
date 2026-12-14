@@ -19,7 +19,6 @@ import {
   IconLogout2,
   IconMessageForward,
   IconPencilCog,
-  IconSend2,
   IconTag,
   IconTrash,
   IconUserOff,
@@ -43,11 +42,6 @@ import {
   transferConversa,
   type ActionActor,
 } from '@/lib/chat/conversaActions';
-import {
-  useWhatsappClient,
-  WhatsappClientHttpError,
-  WhatsappClientNetworkError,
-} from '@/lib/whatsapp/client';
 import {
   MercadoLivreClientHttpError,
   MercadoLivreClientNetworkError,
@@ -90,7 +84,6 @@ export function ConversaActionsMenu({
   conversa: Conversa;
 }) {
   const { user } = useAuth();
-  const whatsappClient = useWhatsappClient();
   const mlClient = useMercadoLivreClient();
   // Transferir / Incluir are gated on the usuario-read permission, matching
   // legacy `has_perm(UsuarioPerms().read)` — which maps to PERM.configuracoes.read
@@ -106,7 +99,6 @@ export function ConversaActionsMenu({
   const uid = user?.uid ?? null;
   const usuarios = conversa.usuarios ?? [];
   const participant = uid != null && usuarios.includes(uid);
-  const isWhatsapp = conversa.origem === ORIGEM_CONVERSA.whatsapp;
   const isEmResposta = conversa.estadoConversa === ESTADO_CONVERSA.emResposta;
   /**
    * The two moderation actions ML offers on a PRE-SALE question, and only there
@@ -139,43 +131,6 @@ export function ConversaActionsMenu({
     } catch (err) {
       if (err instanceof FirebaseError) {
         notifications.show({ color: 'red', title: 'Falha na ação', message: err.message });
-      } else {
-        throw err;
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function sendTemplateMessage(): Promise<void> {
-    if (!whatsappClient) {
-      // Logged out / backend URL unset → the client hook returns null. Surface it
-      // instead of silently no-op'ing the confirmed action.
-      notifications.show({
-        color: 'red',
-        title: 'Envio indisponível',
-        message: 'Backend WhatsApp não configurado.',
-      });
-      closeAll();
-      return;
-    }
-    setBusy(true);
-    try {
-      await whatsappClient.templateMessage(conversaId, {
-        whatsappDestino: conversa.whatsappDestino ?? null,
-        whatsappIntegracaoId: conversa.integracaoOuterRef
-          ? idFromRef(conversa.integracaoOuterRef)
-          : null,
-      });
-      notifications.show({
-        color: 'teal',
-        title: 'Mensagem padrão enviada',
-        message: 'O template de reabertura foi enviado.',
-      });
-      closeAll();
-    } catch (err) {
-      if (err instanceof WhatsappClientHttpError || err instanceof WhatsappClientNetworkError) {
-        notifications.show({ color: 'red', title: 'Falha ao enviar', message: err.message });
       } else {
         throw err;
       }
@@ -276,23 +231,6 @@ export function ConversaActionsMenu({
             Renomear
           </Menu.Item>
 
-          {isWhatsapp && (
-            <Menu.Item
-              leftSection={<IconSend2 size={16} />}
-              onClick={() =>
-                setConfirm({
-                  title: 'Mensagem padrão',
-                  message:
-                    'Enviar a mensagem padrão "Olá, podemos dar continuidade no seu atendimento?" via WhatsApp?',
-                  confirmLabel: 'Enviar',
-                  run: () => sendTemplateMessage(),
-                })
-              }
-            >
-              Enviar mensagem padrão
-            </Menu.Item>
-          )}
-
           {canManageAtendentes && (
             <>
               <Menu.Item
@@ -391,7 +329,7 @@ export function ConversaActionsMenu({
         </Menu.Dropdown>
       </Menu>
 
-      {/* Generic confirm dialog (entrar / encerrar / deixar / mensagem padrão). */}
+      {/* Generic confirm dialog (entrar / encerrar / deixar). */}
       <Modal
         opened={confirm !== null}
         onClose={() => !busy && setConfirm(null)}

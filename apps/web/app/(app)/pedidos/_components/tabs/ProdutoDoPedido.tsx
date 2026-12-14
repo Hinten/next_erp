@@ -85,6 +85,7 @@ export function ProdutoDoPedido({
   // The live produto wins, but a line whose produto is gone still knows its own
   // SKU. Reading `produto?.sku` alone printed "Sem SKU" over a stored one.
   const skuDoItem = produto?.sku ?? item?.sku ?? null;
+  const editId = produto?.paiId && !produto.paiId.includes('/') ? produto.paiId : produtoUid;
   // `id: produtoUid` immediately (own-badge starts before the doc lands); kit
   // fields fill in from the produto doc, so kits become kit-aware a beat later.
   const produtoParaEstoque = useMemo(
@@ -138,7 +139,7 @@ export function ProdutoDoPedido({
         ) : (
           <Anchor
             component={Link}
-            href={`/produtos/${produtoUid}/editar`}
+            href={`/produtos/${editId}/editar`}
             target="_blank"
             rel="noopener noreferrer"
             size="xs"

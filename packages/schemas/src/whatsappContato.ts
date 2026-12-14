@@ -136,6 +136,28 @@ export const whatsappVinculoResultadoSchema = z.object({
   replayPending: z.boolean(),
 });
 
+export function prazoWhatsapp(ultimaMensagemEm: number | null | undefined): number | null {
+  return ultimaMensagemEm == null ? null : ultimaMensagemEm + 86_400_000;
+}
+
+/** Only inbound customer activity opens the WhatsApp service window. */
+export function janelaWhatsappAberta(
+  ultimaMensagemEm: number | null | undefined,
+  agora: number,
+): boolean {
+  const prazo = prazoWhatsapp(ultimaMensagemEm);
+  return prazo != null && prazo > agora;
+}
+
+export const whatsappModeloSchema = z.object({
+  id: z.string().min(1),
+  nome: z.string().min(1),
+  idioma: z.string().min(1),
+  conteudo: z.string().min(1),
+  versao: z.string().min(1),
+});
+export type WhatsappModelo = z.infer<typeof whatsappModeloSchema>;
+
 /** Equality used both before browser writes and inside the outbound claim. */
 export function mesmoDestinoWhatsapp(
   a: WhatsappDestino | null | undefined,
