@@ -1830,7 +1830,7 @@ describe('executarEtiquetaShopee — o gancho de diagnóstico', () => {
     );
   }
 
-  it('o caso de 2026-12-14: o create recusado DUAS vezes ⇒ 202 gerando-documento, e o gancho diz qual resposta foi', async () => {
+  it('o create recusado DUAS vezes (tracking_number_invalid) ⇒ 202 gerando-documento, e o gancho diz qual resposta foi', async () => {
     const s = montar(mundo([pacote(P1)]));
     criarRecusado(s, 'logistics.tracking_number_invalid');
     const eventos: EventoDiagnosticoEtiqueta[] = [];
@@ -1918,5 +1918,117 @@ describe('executarEtiquetaShopee — o gancho de diagnóstico', () => {
     const sem = montar(mundo([pacote(P1)]));
     criarRecusado(sem, 'logistics.tracking_number_invalid');
     expect(await sem.rodar()).toStrictEqual(await com.rodar({}, { diagnostico: () => undefined }));
+  });
+});
+
+/* ----------- "nothing created yet" as an ENVELOPE on the result read (2026-12-14) ----------- */
+
+describe('executarEtiquetaShopee — "nada criado ainda" no ENVELOPE da leitura do resultado', () => {
+  const NADA_CRIADO = 'logistics.shipping_document_should_print_first';
+
+  /** A row saying nothing was created for the package — the documented form. */
+  function linhaNadaCriado(numero: string) {
+    return shopeeResultadoDeDocumentoSchema.parse({
+      order_sn: ORDER_SN,
+      package_number: numero,
+      fail_error: NADA_CRIADO,
+      fail_message: 'print first',
+    });
+  }
+
+  /**
+   * BR production's form: the WHOLE result read throws while any package it
+   * names has no document. `atrasoAposCriar` more reads throw after the create
+   * (Shopee catching up), before the world's own answer resumes.
+   */
+  function resultadoNoEnvelope(m: Mundo, s: ReturnType<typeof montar>, atrasoAposCriar = 0) {
+    const real = s.getShippingDocumentResult.getMockImplementation();
+    if (real === undefined) throw new Error('sem implementação do resultado');
+    let atraso = atrasoAposCriar;
+    s.getShippingDocumentResult.mockImplementation(async (p: DocumentoParams) => {
+      const docs = p.documentos.map((d) => m.pacotes.find((x) => x.numero === d.packageNumber));
+      if (docs.some((x) => x?.criado !== true)) throw envelope(NADA_CRIADO, 'print first');
+      if (atraso > 0) {
+        atraso -= 1;
+        throw envelope(NADA_CRIADO, 'print first');
+      }
+      return real(p);
+    });
+  }
+
+  it('o caso de 2026-12-14: o envelope "nada criado" ⇒ CRIA a etiqueta e entrega o arquivo (nunca o loop de re-derivar)', async () => {
+    const m = mundo([pronto(P1, { criado: false })]);
+    const s = montar(m);
+    resultadoNoEnvelope(m, s);
+    const eventos: EventoDiagnosticoEtiqueta[] = [];
+    await expect(s.rodar({}, { diagnostico: (e) => eventos.push(e) })).resolves.toMatchObject({
+      tipo: 'bytes',
+    });
+    expect(s.createShippingDocument).toHaveBeenCalledTimes(1);
+    const falha = eventos.findIndex((e) => e.tipo === 'falha' && e.op === 'resultado-documento');
+    expect(eventos[falha]).toStrictEqual({
+      tipo: 'falha',
+      op: 'resultado-documento',
+      origem: 'api',
+      code: 'shipping_document_should_print_first',
+      httpStatus: null,
+      veredito: 'fase-desatualizada',
+    });
+    expect(eventos[falha + 1]).toStrictEqual({ tipo: 'acao', acao: 'criar-documento' });
+    // No re-derive: the order was read ONCE.
+    expect(s.getOrderDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Shopee atrasada APÓS o create (envelope) ⇒ espera e relê, e cria UMA vez só', async () => {
+    const m = mundo([pronto(P1, { criado: false })]);
+    const s = montar(m);
+    resultadoNoEnvelope(m, s, 2);
+    await expect(s.rodar()).resolves.toMatchObject({ tipo: 'bytes' });
+    expect(s.createShippingDocument).toHaveBeenCalledTimes(1);
+    expect(s.dormir).toHaveBeenCalledWith(INTERVALO_DOCUMENTO_MS);
+  });
+
+  it('PAR: a mesma Shopee atrasada na forma de LINHA ⇒ também cria UMA vez só', async () => {
+    const m = mundo([pronto(P1, { criado: false })]);
+    const s = montar(m);
+    const real = s.getShippingDocumentResult.getMockImplementation();
+    if (real === undefined) throw new Error('sem implementação do resultado');
+    let atraso = 2;
+    s.getShippingDocumentResult.mockImplementation(async (p: DocumentoParams) => {
+      if (m.pacotes[0]?.criado === true && atraso > 0) {
+        atraso -= 1;
+        return lote([linhaNadaCriado(P1)]);
+      }
+      return real(p);
+    });
+    await expect(s.rodar()).resolves.toMatchObject({ tipo: 'bytes' });
+    expect(s.createShippingDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('near-miss: um envelope TRANSITÓRIO na leitura do resultado espera — nunca cria', async () => {
+    const m = mundo([pronto(P1, { criado: false })]);
+    const s = montar(m);
+    s.getShippingDocumentResult.mockRejectedValue(envelope('logistics.error_server', 'down'));
+    expect(pendente(await s.rodar())).toMatchObject({
+      acao: 'aguardar',
+      fase: 'gerando-documento',
+    });
+    expect(s.createShippingDocument).not.toHaveBeenCalled();
+  });
+
+  it('pedido dividido: o envelope não diz QUAL pacote ⇒ relê um a um e cria só o que não tem', async () => {
+    const m = mundo([pronto(P1, { criado: false }), pronto(P2)]);
+    const s = montar(m);
+    resultadoNoEnvelope(m, s);
+    await s.rodar();
+    expect(s.createShippingDocument).toHaveBeenCalledTimes(1);
+    expect(
+      s.createShippingDocument.mock.calls[0]?.[0].documentos.map((d) => d.packageNumber),
+    ).toStrictEqual([P1]);
+    // The lot of two, then each package alone.
+    const leituras = s.getShippingDocumentResult.mock.calls.map((c) =>
+      c[0].documentos.map((d) => d.packageNumber),
+    );
+    expect(leituras.slice(0, 3)).toStrictEqual([[P1, P2], [P1], [P2]]);
   });
 });
