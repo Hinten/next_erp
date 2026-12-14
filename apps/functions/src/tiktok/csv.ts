@@ -174,19 +174,26 @@ export function prazoDespachoTikTok(nowMs: number): number {
   return prazo;
 }
 
-function formaPagamento(metodo: string): FormaPagamento {
+const DESCRICAO_LOJA = 'TikTok Shop';
+
+/** The pagamento's forma and `descricaoPagamento` (the NF-e `xPag` when forma is 99). */
+function formaPagamento(metodo: string): { forma: FormaPagamento; descricao: string } {
   switch (metodo) {
     case 'Pix':
-      return FORMA_PAGAMENTO.pix;
+      return { forma: FORMA_PAGAMENTO.pix, descricao: DESCRICAO_LOJA };
     case 'Parcelamento de cartão de crédito':
     case 'Cartão de crédito':
-    // The export does not say which of the two the buyer used. Credit, like
-    // Shopee's "Credit Card/Debit Card" in `formaPagamentoDeShopee`.
+      return { forma: FORMA_PAGAMENTO.cartao_credito, descricao: DESCRICAO_LOJA };
+    // The export does not say whether the card was credit or debit, so 03 and
+    // 04 would both be a guess: "outros", named by its description (owner call).
     case 'Cartão de crédito/débito':
-      return FORMA_PAGAMENTO.cartao_credito;
+      return { forma: FORMA_PAGAMENTO.outros, descricao: 'TikTok Cartão' };
     case 'Apple Pay':
     case 'Google Pay':
-      return FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria;
+      return {
+        forma: FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria,
+        descricao: DESCRICAO_LOJA,
+      };
     default:
       // The label is TikTok's payment-method name, not buyer data; quoting it
       // (JSON-escaped, so an empty or control-character value stays visible)
@@ -246,6 +253,7 @@ export function lerPedidoTikTok(linhas: readonly Linha[]) {
       'O total do CSV diverge dos itens e do frete. Confira no TikTok Shop.',
     );
   }
+  const { forma, descricao: descricaoPagamento } = formaPagamento(metodo);
 
   return {
     criadoEm,
@@ -254,7 +262,8 @@ export function lerPedidoTikTok(linhas: readonly Linha[]) {
     valorCentavos,
     freteExcluidoCentavos,
     diferencaExcluidaCentavos,
-    forma: formaPagamento(metodo),
+    forma,
+    descricaoPagamento,
     cpf: primeira['CPF Number'],
     nomeFiscal: primeira['CPF Name'],
     destinatario: primeira.Recipient,

@@ -236,19 +236,22 @@ describe('TikTok Shop CSV', () => {
           ORDER,
         )!,
       );
-    const formas: [string, FormaPagamento][] = [
-      ['Pix', FORMA_PAGAMENTO.pix],
-      ['Cartão de crédito', FORMA_PAGAMENTO.cartao_credito],
-      ['Parcelamento de cartão de crédito', FORMA_PAGAMENTO.cartao_credito],
-      ['Cartão de crédito/débito', FORMA_PAGAMENTO.cartao_credito],
-      ['Apple Pay', FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria],
-      ['Google Pay', FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria],
+    const carteira = FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria;
+    const formas: [string, FormaPagamento, string][] = [
+      ['Pix', FORMA_PAGAMENTO.pix, 'TikTok Shop'],
+      ['Cartão de crédito', FORMA_PAGAMENTO.cartao_credito, 'TikTok Shop'],
+      ['Parcelamento de cartão de crédito', FORMA_PAGAMENTO.cartao_credito, 'TikTok Shop'],
+      ['Cartão de crédito/débito', FORMA_PAGAMENTO.outros, 'TikTok Cartão'],
+      ['Apple Pay', carteira, 'TikTok Shop'],
+      ['Google Pay', carteira, 'TikTok Shop'],
     ];
-    for (const [metodo, forma] of formas) expect(ler(metodo).forma, metodo).toBe(forma);
+    for (const [metodo, forma, descricaoPagamento] of formas) {
+      expect(ler(metodo), metodo).toMatchObject({ forma, descricaoPagamento });
+    }
 
     // Near-misses stay unrecognised: the match is exact, with no case or
     // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels), and
-    // a debit-only label is not folded into the combined one's credit answer.
+    // a debit-only label is not folded into the combined label's answer.
     for (const metodo of [
       'PIX',
       'Cartao de credito',
@@ -349,7 +352,9 @@ describe('TikTok Shop CSV', () => {
     const pagamento = docs.get(pagamentoPath);
     expect(pagamento).toMatchObject({
       valor: 61.33,
+      forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito,
       status_pagamento: STATUS_PAGAMENTO.aprovado,
+      descricaoPagamento: 'TikTok Shop',
     });
     expect(await importarCsvTikTok(db, 'conta', csv({}), NOW + 86_400_000)).toMatchObject({
       pedidos: [{ status: 'existente' }],
@@ -357,6 +362,24 @@ describe('TikTok Shop CSV', () => {
     expect(docs.get('pedidos/' + pedidoId)).toBe(order);
     expect(docs.get(pagamentoPath)).toBe(pagamento);
     expect([...docs.keys()].filter((path) => path.startsWith('pedidos/'))).toHaveLength(2);
+  });
+
+  it('saves a credit-or-debit card order as an "outros" payment named TikTok Cartão', async () => {
+    const { db, docs } = firestore();
+    const arquivo = csv({
+      'Payment Method': 'Cartão de crédito/débito',
+      'Order Amount': 'BRL 61,33',
+    });
+    expect(await importarCsvTikTok(db, 'conta', arquivo, NOW)).toMatchObject({
+      pedidos: [{ status: 'importado', diferencaExcluidaCentavos: 0 }],
+    });
+    const pedidoId = 'tiktok-' + ORDER;
+    expect(docs.get('pedidos/' + pedidoId + '/pagamentos/' + pedidoId)).toMatchObject({
+      valor: 61.33,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      status_pagamento: STATUS_PAGAMENTO.aprovado,
+      descricaoPagamento: 'TikTok Cartão',
+    });
   });
 
   it('provisions freight on a duplicate-only upload and preserves the existing order and payment', async () => {
