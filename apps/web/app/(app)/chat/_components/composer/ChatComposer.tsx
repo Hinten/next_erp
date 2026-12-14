@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActionIcon,
   Alert,
@@ -21,6 +21,8 @@ import {
   ORIGEM_CONVERSA,
   ORIGEM_RULES,
   WHATSAPP_ANEXO_LIMITS,
+  janelaWhatsappAberta,
+  prazoWhatsapp,
   type Conversa,
   type Filetype,
   idFromRef,
@@ -36,6 +38,7 @@ import {
   persistWhatsappMensagens,
   WhatsappArquivoIndisponivelError,
   WhatsappDestinoAlteradoError,
+  WhatsappJanelaEncerradaError,
 } from '@/lib/chat/whatsappMensagemWrite';
 import { composerGate } from '@/lib/chat/composerGate';
 import { confirmacaoEnvio } from '@/lib/chat/confirmacaoEnvio';
@@ -57,6 +60,7 @@ import { AttachmentChips, type PendingAttachment } from './AttachmentChips';
 const DRAFT_SAVE_DEBOUNCE_MS = 400;
 
 export interface ChatComposerProps {
+  abrirModelos?: (() => void) | undefined;
   conversaId: string;
   conversa: Conversa;
   addOptimistic: (entry: OptimisticMensagem) => void;
@@ -75,6 +79,7 @@ function whatsappCap(contentType: string): number {
 }
 
 export function ChatComposer({
+  abrirModelos,
   conversaId,
   conversa,
   addOptimistic,
@@ -82,6 +87,26 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const { user } = useAuth();
   const uid = user?.uid ?? null;
+  const ultima = conversa.whatsappDestino?.ultimaMensagemEm;
+  const whatsapp = conversa.origem === ORIGEM_CONVERSA.whatsapp;
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const prazo = prazoWhatsapp(ultima);
+      if (!whatsapp || prazo == null || prazo <= Date.now()) return () => undefined;
+      const timer = setTimeout(notify, prazo - Date.now());
+      window.addEventListener('focus', notify);
+      return () => {
+        clearTimeout(timer);
+        window.removeEventListener('focus', notify);
+      };
+    },
+    [whatsapp, ultima],
+  );
+  const encerrada = useSyncExternalStore(
+    subscribe,
+    () => whatsapp && !janelaWhatsappAberta(ultima, Date.now()),
+    () => false,
+  );
   const gate = composerGate({
     usuarios: conversa.usuarios,
     estadoConversa: conversa.estadoConversa,
@@ -97,17 +122,35 @@ export function ChatComposer({
   if (gate.kind === 'somente-leitura') {
     return <SomenteLeitura motivo={gate.motivo} />;
   }
-  if (gate.kind === 'enter') {
-    return <EntrarNaConversa conversaId={conversaId} />;
-  }
   return (
-    <ComposerInput
-      conversaId={conversaId}
-      conversa={conversa}
-      uid={uid}
-      addOptimistic={addOptimistic}
-      markOptimisticError={markOptimisticError}
-    />
+    <>
+      {encerrada && (
+        <Alert color="orange" title="Janela de atendimento encerrada">
+          <Group justify="space-between" gap="xs">
+            <Text size="sm">
+              Envie um modelo aprovado pelo WhatsApp para retomar o atendimento.
+            </Text>
+            {abrirModelos && (
+              <Button size="xs" onClick={abrirModelos}>
+                Enviar modelo
+              </Button>
+            )}
+          </Group>
+        </Alert>
+      )}
+      {gate.kind === 'enter' ? (
+        <EntrarNaConversa conversaId={conversaId} />
+      ) : (
+        <ComposerInput
+          encerrada={encerrada}
+          conversaId={conversaId}
+          conversa={conversa}
+          uid={uid}
+          addOptimistic={addOptimistic}
+          markOptimisticError={markOptimisticError}
+        />
+      )}
+    </>
   );
 }
 
@@ -184,12 +227,14 @@ function EntrarNaConversa({ conversaId }: { conversaId: string }) {
 /* ------------------------------ full composer ----------------------------- */
 
 function ComposerInput({
+  encerrada,
   conversaId,
   conversa,
   uid,
   addOptimistic,
   markOptimisticError,
 }: {
+  encerrada: boolean;
   conversaId: string;
   conversa: Conversa;
   uid: string | null;
@@ -231,7 +276,7 @@ function ComposerInput({
    * then silently drops — the exact #817 failure mode, one layer down.
    * Post-sale attachment upload is tracked separately.
    */
-  const podeAnexar = rules.permiteAnexo && !porRota;
+  const podeAnexar = rules.permiteAnexo && !porRota && !encerrada;
   const [sendError, setSendError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [sendKey, setSendKeyState] = useState<SendKey>('ctrlEnter');
@@ -258,7 +303,11 @@ function ComposerInput({
   // so an over-limit body never reaches the outbound write (Copilot, PR #584).
   const overLimit = text.length > rules.limiteCaracteres;
   const canSend =
-    !sending && !uploading && !overLimit && (text.trim() !== '' || doneAttachments.length > 0);
+    !encerrada &&
+    !sending &&
+    !uploading &&
+    !overLimit &&
+    (text.trim() !== '' || doneAttachments.length > 0);
   // The Graph API drops audio captions (outbound.ts `performSend`), so a typed
   // caption alongside an audio attachment won't reach WhatsApp — only the thread.
   const audioCaptionDropped = attachments.some((a) => a.filetype === 'audio') && text.trim() !== '';
@@ -354,6 +403,11 @@ function ComposerInput({
 
   async function handleSend() {
     if (!canSend) return;
+    if (
+      conversa.origem === ORIGEM_CONVERSA.whatsapp &&
+      !janelaWhatsappAberta(conversa.whatsappDestino?.ultimaMensagemEm, Date.now())
+    )
+      return;
     const body = text.trim();
     const attachmentsToSend = doneAttachments;
     const db = getFirebaseFirestore();
@@ -485,6 +539,7 @@ function ComposerInput({
       } else if (
         err instanceof FirebaseError ||
         err instanceof WhatsappDestinoAlteradoError ||
+        err instanceof WhatsappJanelaEncerradaError ||
         err instanceof WhatsappArquivoIndisponivelError
       ) {
         setSendError(err.message);
@@ -566,7 +621,7 @@ function ComposerInput({
           </FileButton>
         )}
 
-        <EmojiButton onSelect={insertAtCursor} disabled={sending} />
+        <EmojiButton onSelect={insertAtCursor} disabled={sending || encerrada} />
 
         <Textarea
           ref={textareaRef}
@@ -579,7 +634,7 @@ function ComposerInput({
           maxRows={10}
           maxLength={rules.limiteCaracteres}
           style={{ flex: 1, minWidth: 0 }}
-          disabled={sending}
+          disabled={sending || encerrada}
           error={overLimit}
         />
 

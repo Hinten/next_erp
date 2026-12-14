@@ -7,10 +7,11 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import {
   Alert,
   Anchor,
-  Badge,
+  Divider,
   Button,
   Group,
   Paper,
+  Progress,
   SegmentedControl,
   SimpleGrid,
   Skeleton,
@@ -21,6 +22,7 @@ import {
 import { PieChart } from '@mantine/charts';
 import {
   DESPACHO_METRICAS,
+  type DespachoMetrica,
   inicioCheckoutJanela,
   inicioDespachoHref,
   inicioDespachoJanela,
@@ -28,7 +30,6 @@ import {
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import {
   CHECKOUT_PERIODOS,
-  DESPACHO_KEYS,
   INICIO_CACHE_MS,
   loadCanaisInicio,
   loadCheckoutInicio,
@@ -115,7 +116,7 @@ function Card<T>({
   );
 }
 
-function DespachoCard({
+export function DespachoCard({
   uid,
   canalId,
   nome,
@@ -134,22 +135,60 @@ function DespachoCard({
   });
   return (
     <Card title={nome} query={query}>
-      {(counts) => (
-        <Stack gap={4}>
-          <Text size="xs" c="dimmed">
-            {new Date(window.inicioUs / 1000).toLocaleDateString('pt-BR')} a{' '}
-            {new Date(window.fimUs / 1000).toLocaleDateString('pt-BR')}
-          </Text>
-          {DESPACHO_KEYS.map((metrica) => (
-            <Group key={metrica} justify="space-between">
-              <Anchor component={Link} href={inicioDespachoHref({ ...window, metrica }) as Route}>
-                {DESPACHO_METRICAS[metrica]}
-              </Anchor>
-              <Badge variant="light">{counts[metrica]}</Badge>
+      {(counts) => {
+        const { total, despachados, faltam } = counts;
+        const progress = total ? (despachados / total) * 100 : 0;
+        const metric = (metrica: DespachoMetrica, color?: string, primary = false) => (
+          <Anchor
+            component={Link}
+            href={inicioDespachoHref({ ...window, metrica }) as Route}
+            aria-label={DESPACHO_METRICAS[metrica]}
+            aria-description={String(counts[metrica])}
+            c={counts[metrica] ? (color ?? 'text') : 'dimmed'}
+            size="sm"
+            fw={500}
+            style={{
+              display: 'flex',
+              flexDirection: primary ? 'column' : 'row',
+              justifyContent: 'space-between',
+              alignItems: primary ? 'flex-start' : 'center',
+              gap: 4,
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {DESPACHO_METRICAS[metrica]}
+            <Text component="span" inherit fw={700} fz={primary ? 28 : 'md'} lh={1.15}>
+              {counts[metrica]}
+            </Text>
+          </Anchor>
+        );
+        return (
+          <Stack gap="xs">
+            <Text size="xs" c="dimmed">
+              {new Date(window.inicioUs / 1000).toLocaleDateString('pt-BR')} a{' '}
+              {new Date(window.fimUs / 1000).toLocaleDateString('pt-BR')}
+            </Text>
+            <Group justify="space-between" gap="xs">
+              {metric('faltam', 'orange', true)}
+              {metric('despachados', 'teal', true)}
+              {metric('total', 'text', true)}
             </Group>
-          ))}
-        </Stack>
-      )}
+            <Progress aria-label="Progresso do despacho" value={progress} color="teal" size="sm" />
+            <Text size="xs" fw={600} c={faltam ? 'dimmed' : total ? 'teal' : 'dimmed'}>
+              {faltam
+                ? 'Checkout pendente, incluindo atrasados'
+                : total
+                  ? 'Todos os checkouts concluídos'
+                  : 'Nenhum pedido no período'}
+            </Text>
+            {metric('atrasados', 'red')}
+            {metric('faltaImprimir', 'orange')}
+            <Divider />
+            {metric('proximosDias')}
+            {metric('proximosDiasSemImpressao')}
+          </Stack>
+        );
+      }}
     </Card>
   );
 }

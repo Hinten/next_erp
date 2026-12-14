@@ -7,6 +7,8 @@ import {
   DESPACHO_METRICAS,
   inicioCheckoutJanela,
   inicioDespachoJanela,
+  inicioDespachoFonte,
+  inicioDespachoCondicao,
   inicioDespachoPredicado,
   inicioDespachoHref,
   inicioVendasPredicado,
@@ -86,6 +88,9 @@ describe('dispatch counters and destination sets', () => {
     row('overdue', 999, ESTADO_FRETE.emSeparacao),
     row('start', 1000, ESTADO_FRETE.iniciado),
     row('packed', 1500, ESTADO_FRETE.empacotado),
+    row('label', 1500, ESTADO_FRETE.aguardandoPostagem, true),
+    row('checkout', 1500, ESTADO_FRETE.checkFinalizado),
+    row('pickup', 1500, ESTADO_FRETE.aguardandoRetirada),
     row('end', 2000, ESTADO_FRETE.iniciado, true),
     row('future', 2001, ESTADO_FRETE.iniciado),
     row('future-printed', 2001, ESTADO_FRETE.iniciado, true),
@@ -100,13 +105,13 @@ describe('dispatch counters and destination sets', () => {
     }),
   ];
   const expected: Record<DespachoMetrica, string[]> = {
-    faltam: ['start', 'packed', 'end'],
+    faltam: ['overdue', 'start', 'packed', 'label', 'end'],
     atrasados: ['overdue'],
-    despachados: ['packed', 'future-ready', 'future-packed'],
+    despachados: ['checkout', 'pickup', 'future-ready'],
     faltaImprimir: ['overdue', 'start', 'packed'],
     proximosDias: ['future', 'future-printed', 'future-packed'],
     proximosDiasSemImpressao: ['future', 'future-packed'],
-    total: ['overdue', 'start', 'packed', 'end', 'future-ready', 'future-packed'],
+    total: ['overdue', 'start', 'packed', 'label', 'checkout', 'pickup', 'end', 'future-ready'],
   };
   it.each(Object.keys(DESPACHO_METRICAS) as DespachoMetrica[])(
     '%s links match their counter, including exact bounds and future prepared orders',
@@ -118,6 +123,14 @@ describe('dispatch counters and destination sets', () => {
           .slice(3),
       );
       expect(decoded).toEqual(value);
+      expect(
+        rows
+          .filter(
+            (r) =>
+              matches(inicioDespachoFonte(window), r) && matches(inicioDespachoCondicao(value), r),
+          )
+          .map((r) => r.id),
+      ).toEqual(expected[metrica]);
       expect(
         rows.filter((r) => matches(inicioDespachoPredicado(decoded!), r)).map((r) => r.id),
       ).toEqual(expected[metrica]);

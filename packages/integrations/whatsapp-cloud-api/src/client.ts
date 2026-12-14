@@ -14,6 +14,7 @@
  * lands with #529 for the operator-reply pipeline.
  */
 
+import { staticTemplate, templatePage, type StaticTemplate } from './templates';
 import {
   mediaMetadataSchema,
   phoneNumberStatusSchema,
@@ -601,6 +602,47 @@ export class WhatsAppClient {
     }
     const parsed = subscribedAppsResponseSchema.parse(await res.json());
     return parsed.data ?? [];
+  }
+
+  /** Never follow paging.next with credentials. Rebuild each request at the same WABA. */
+  async listStaticTemplates(wabaId: string, name?: string): Promise<StaticTemplate[]> {
+    const operation = 'listStaticTemplates';
+    const url = new URL(
+      `${GRAPH_BASE}/${this.version}/${encodeURIComponent(wabaId)}/message_templates`,
+    );
+    url.searchParams.set('fields', 'id,name,language,status,components');
+    url.searchParams.set('status', '["APPROVED"]');
+    if (name) url.searchParams.set('name', name);
+    const seen = new Set<string>();
+    const result = new Map<string, StaticTemplate>();
+    for (;;) {
+      const res = await this.doFetch(operation, url.href, {
+        headers: { authorization: `Bearer ${this.cfg.accessToken}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new WhatsAppHttpError(operation, res.status, await res.text());
+      let raw: unknown;
+      try {
+        raw = await res.json();
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+        throw new WhatsAppHttpError(operation, res.status, 'Invalid template response');
+      }
+      const page = templatePage.safeParse(raw);
+      if (!page.success)
+        throw new WhatsAppHttpError(operation, res.status, 'Invalid template page');
+      for (const entry of page.data.data) {
+        const eligible = staticTemplate(entry);
+        if (eligible) result.set(eligible.id, eligible);
+      }
+      const paging = page.data.paging;
+      if (!paging?.next) return [...result.values()];
+      const after = paging.cursors?.after;
+      if (!after || seen.has(after))
+        throw new WhatsAppHttpError(operation, res.status, 'Invalid template cursor');
+      seen.add(after);
+      url.searchParams.set('after', after);
+    }
   }
 }
 

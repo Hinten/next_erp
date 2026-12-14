@@ -65,6 +65,7 @@ import {
   ESTADO_ENVIO,
   INTEGRACAO_TIPO,
   ORIGEM_CONVERSA,
+  janelaWhatsappAberta,
   decodeHorarioMs,
   podeReabrirConversa,
   toOuterRef,
@@ -1051,7 +1052,7 @@ async function enviarMsgAutomatica(
     if (!conv.exists || message.exists) return;
     const current = conversaCollection.parseRead(conv.data());
     if (!mesmoDestinoWhatsapp(current.whatsappDestino, destino)) return;
-    if ((current.whatsappDestino?.ultimaMensagemEm ?? 0) + DAY_MS <= now.getTime()) return;
+    if (!janelaWhatsappAberta(current.whatsappDestino?.ultimaMensagemEm, now.getTime())) return;
     const last = toEpochMs(current[field]);
     if (last != null && now.getTime() - last < DAY_MS) return;
     tx.create(
