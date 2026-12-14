@@ -9,7 +9,8 @@ import { db } from './admin';
  *
  * It crafts the exact envelope ME sends (`{ event, data: { id, status,
  * tracking } }`), signs it with `X-ME-Signature = HMAC-SHA256(rawBody,
- * MELHOR_ENVIO_CLIENT_SECRET)` (hex — the same the route's `verifyHmac` checks),
+ * MELHOR_ENVIO_CLIENT_SECRET)` (base64, the shape of the example in ME's webhook
+ * doc; the route tries base64 first and still accepts hex as a fallback),
  * POSTs it to the running app, then reads the targeted pedido back so you can see
  * `freteInicial.estado` / `codRastreio` change. The route's guards still apply
  * (terminal estados never regress; unmapped status → no-op).
@@ -127,7 +128,7 @@ async function main(): Promise<void> {
     data: { id: labelId, status: STATUS, tracking: TRACKING },
   };
   const raw = JSON.stringify(body);
-  const signature = createHmac('sha256', SECRET).update(raw).digest('hex');
+  const signature = createHmac('sha256', SECRET).update(raw).digest('base64');
 
   console.log(`[webhook-smoke] POST ${url}  (status=${STATUS}, tracking=${TRACKING})`);
   const res = await fetch(url, {
