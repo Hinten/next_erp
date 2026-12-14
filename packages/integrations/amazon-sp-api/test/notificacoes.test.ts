@@ -17,6 +17,7 @@ import {
 import {
   ARN_FILA_SQS_AMAZON_REGEX,
   arnFilaSqsAmazonValido,
+  assinaturaComFiltroAmazon,
   CAMINHO_ASSINATURAS,
   CAMINHO_DESTINOS,
   criarAssinaturaAmazon,
@@ -319,6 +320,56 @@ describe('lerAssinaturaAmazon', () => {
     );
     expect(err).toBeInstanceOf(AmazonConfigError);
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it('a processingDirective is kept exactly as Amazon answered it', async () => {
+    const diretiva = {
+      eventFilter: { eventFilterType: 'ORDER_CHANGE', orderChangeTypes: ['BuyerRequestedChange'] },
+    };
+    const f = mockFetch(() =>
+      json({
+        payload: {
+          subscriptionId: 's',
+          payloadVersion: '1.0',
+          destinationId: ID_DESTINO,
+          processingDirective: diretiva,
+        },
+      }),
+    );
+    const a = await lerAssinaturaAmazon(leitor(f).c, 'ORDER_CHANGE');
+    registrar(f);
+    expect(a?.processingDirective).toEqual(diretiva);
+  });
+});
+
+describe('assinaturaComFiltroAmazon', () => {
+  const base = { subscriptionId: 's', payloadVersion: '1.0', destinationId: ID_DESTINO };
+
+  it.each([
+    [
+      'an eventFilter',
+      { eventFilter: { eventFilterType: 'ORDER_CHANGE', orderChangeTypes: ['OrderStatusChange'] } },
+    ],
+    ['a filterExpression', { filterExpression: 'has(x) && x == 1' }],
+    // Coarse on purpose: a filter listing every change type still needs a person's reading.
+    [
+      'a filter listing every change type',
+      {
+        eventFilter: {
+          eventFilterType: 'ORDER_CHANGE',
+          orderChangeTypes: ['BuyerRequestedChange', 'DeliveryTipChange', 'OrderStatusChange'],
+        },
+      },
+    ],
+    ['an empty object', {}],
+  ])('%s is a filter', (_c, processingDirective) => {
+    expect(assinaturaComFiltroAmazon({ ...base, processingDirective })).toBe(true);
+  });
+
+  it('NEAR-MISS: an absent or null directive is NOT a filter', () => {
+    expect(assinaturaComFiltroAmazon(base)).toBe(false);
+    expect(assinaturaComFiltroAmazon({ ...base, processingDirective: null })).toBe(false);
+    expect(assinaturaComFiltroAmazon({ ...base, processingDirective: undefined })).toBe(false);
   });
 });
 

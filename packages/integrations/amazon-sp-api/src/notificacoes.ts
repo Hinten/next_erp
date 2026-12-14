@@ -29,7 +29,8 @@
  *   (a `.fifo` name is refused: SP-API does not deliver to FIFO), the `aws`
  *   partition, a 12-digit account. Stricter than the model's `^arn:aws:sqs:\S+:\S+:\S+`.
  * - No `processingDirective` is ever sent: every `ORDER_CHANGE` is delivered
- *   (the receiver re-fetches the order whatever changed).
+ *   (the receiver re-fetches the order whatever changed). One READ back on an
+ *   existing subscription is reported by {@link assinaturaComFiltroAmazon}.
  *
  * ## What this module does NOT decide
  *
@@ -130,16 +131,38 @@ export const destinoCriadoAmazonSchema = z
   .object({ payload: destinoNotificacaoSchema })
   .passthrough();
 
-/** One `Subscription`, tolerant; its three required fields required. */
+/**
+ * One `Subscription`, tolerant; its three required fields required. Its
+ * optional `processingDirective` is READ, never sent, and kept exactly as
+ * Amazon answered it: only its presence is decided on
+ * ({@link assinaturaComFiltroAmazon}).
+ */
 const assinaturaNotificacaoSchema = z
   .object({
     subscriptionId: z.string().min(1),
     payloadVersion: z.string().min(1),
     destinationId: z.string().min(1),
+    processingDirective: z.unknown().nullish(),
   })
   .passthrough();
 
 export type AssinaturaNotificacaoAmazon = z.infer<typeof assinaturaNotificacaoSchema>;
+
+/**
+ * Whether a subscription carries a `processingDirective`: any value other than
+ * absent or `null`. A directive is a filter (an `eventFilter`, e.g.
+ * `orderChangeTypes: ['BuyerRequestedChange']`, or a CEL `filterExpression`), so
+ * the subscription delivers only PART of its type's events. This package never
+ * sends one (module header), so a subscription that has one was made elsewhere,
+ * and the caller must not count it as "every event is pushed".
+ *
+ * Deliberately coarse: ANY directive counts, even `{}` or a filter that happens
+ * to list every change type. Whether a filter is equivalent to "everything" is a
+ * person's reading, not this package's.
+ */
+export function assinaturaComFiltroAmazon(a: AssinaturaNotificacaoAmazon): boolean {
+  return a.processingDirective !== undefined && a.processingDirective !== null;
+}
 
 /** `GetSubscriptionResponse` / `CreateSubscriptionResponse`: the subscription in `payload`. */
 export const assinaturaNotificacaoAmazonSchema = z

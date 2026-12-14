@@ -45,6 +45,10 @@ const TOKEN_SEM_CONCESSAO = 'tok|TESTE-sem-concessao-sintetico-naoreal-77';
 const DESTINO_1 = '00000000-0000-4000-8000-000000000001';
 const DESTINO_2 = '00000000-0000-4000-8000-000000000002';
 const ASSINATURA_1 = '00000000-0000-4000-8000-0000000000a1';
+/** A filter some other tool may have set: only buyer-requested changes. */
+const FILTRO = {
+  eventFilter: { eventFilterType: 'ORDER_CHANGE', orderChangeTypes: ['BuyerRequestedChange'] },
+};
 const PEDIDO = TIPO_NOTIFICACAO_AMAZON.pedido;
 const FEED = TIPO_NOTIFICACAO_AMAZON.resultadoFeed;
 
@@ -60,6 +64,7 @@ interface Assinatura {
   subscriptionId: string;
   payloadVersion: string;
   destinationId: string;
+  processingDirective?: unknown;
 }
 interface Requisicao {
   readonly url: URL;
@@ -280,6 +285,45 @@ describe('planejarAssinaturaNotificacoes', () => {
     });
   });
 
+  it('a FILTERED subscription on THIS destination is filtrada; NEAR-MISS: a null directive is kept', () => {
+    const filtrada = planejarAssinaturaNotificacoes(
+      [destinoNaFila()],
+      1,
+      new Map([[PEDIDO, { ...sub(DESTINO_1), processingDirective: FILTRO }]]),
+    );
+    expect(filtrada).toMatchObject({
+      plano: {
+        assinaturas: [
+          {
+            tipo: PEDIDO,
+            acao: 'filtrada',
+            subscriptionId: ASSINATURA_1,
+            destinationIdAtual: DESTINO_1,
+          },
+        ],
+      },
+    });
+    const semFiltro = planejarAssinaturaNotificacoes(
+      [destinoNaFila()],
+      1,
+      new Map([[PEDIDO, { ...sub(DESTINO_1), processingDirective: null }]]),
+    );
+    expect(semFiltro).toMatchObject({
+      plano: { assinaturas: [{ tipo: PEDIDO, acao: 'existente' }] },
+    });
+  });
+
+  it('a filtered subscription on ANOTHER destination is filtrada too (the filter is named first)', () => {
+    const d = planejarAssinaturaNotificacoes(
+      [destinoNaFila()],
+      2,
+      new Map([[PEDIDO, { ...sub(DESTINO_2), processingDirective: FILTRO }]]),
+    );
+    expect(d).toMatchObject({
+      plano: { assinaturas: [{ acao: 'filtrada', destinationIdAtual: DESTINO_2 }] },
+    });
+  });
+
   it('no destination on the queue but a subscription exists: it points elsewhere by construction', () => {
     const d = planejarAssinaturaNotificacoes([], 1, new Map([[PEDIDO, sub(DESTINO_2)]]));
     expect(d).toMatchObject({ plano: { assinaturas: [{ acao: 'outro-destino' }] } });
@@ -467,6 +511,51 @@ describe('executarAssinaturaNotificacoesAmazon — --apply', () => {
     expect(resultadoAssinaturaOk(r)).toBe(false);
   });
 
+  it('a FILTERED subscription on this destination stops the run: nothing written, never JÁ CONFIGURADA', async () => {
+    contaPronta();
+    const amazon = amazonFalsa({
+      destinos: [destinoNaFila()],
+      assinaturas: {
+        ORDER_CHANGE: {
+          subscriptionId: ASSINATURA_1,
+          payloadVersion: '1.0',
+          destinationId: DESTINO_1,
+          processingDirective: FILTRO,
+        },
+      },
+    });
+    const r = await rodar(amazon, { apply: true }).promessa;
+    expect(r).toMatchObject({
+      tipo: 'recusada',
+      motivo: 'assinatura-filtrada',
+      plano: { assinaturas: [{ acao: 'filtrada', subscriptionId: ASSINATURA_1 }] },
+    });
+    expect(posts(amazon)).toHaveLength(0);
+    expect(resultadoAssinaturaOk(r)).toBe(false);
+    const linhas = linhasDoResultadoAssinatura(r);
+    expect(linhas.join('\n')).toContain('COM filtro');
+    expect(linhas.at(-1)).toContain('processingDirective');
+  });
+
+  it('NEAR-MISS: the same subscription with a null directive is JÁ CONFIGURADA', async () => {
+    contaPronta();
+    const amazon = amazonFalsa({
+      destinos: [destinoNaFila()],
+      assinaturas: {
+        ORDER_CHANGE: {
+          subscriptionId: ASSINATURA_1,
+          payloadVersion: '1.0',
+          destinationId: DESTINO_1,
+          processingDirective: null,
+        },
+      },
+    });
+    const r = await rodar(amazon, { apply: true }).promessa;
+    expect(r.tipo).toBe('ja-configurada');
+    expect(posts(amazon)).toHaveLength(0);
+    expect(resultadoAssinaturaOk(r)).toBe(true);
+  });
+
   it('two destinations on the queue: refused, nothing written', async () => {
     contaPronta();
     const amazon = amazonFalsa({ destinos: [destinoNaFila(DESTINO_1), destinoNaFila(DESTINO_2)] });
@@ -495,6 +584,36 @@ describe('executarAssinaturaNotificacoesAmazon — --apply', () => {
                 subscriptionId: ASSINATURA_1,
                 payloadVersion: '1.0',
                 destinationId: DESTINO_2,
+              },
+            });
+          }
+          return null;
+        },
+      },
+    );
+    const r = await rodar(amazon, { apply: true }).promessa;
+    expect(r).toMatchObject({
+      tipo: 'aplicada',
+      confirmacao: { destinoConfirmado: true, assinaturas: [{ confirmada: false }] },
+    });
+    expect(resultadoAssinaturaOk(r)).toBe(false);
+  });
+
+  it('a read-back that answers a FILTERED subscription on the right destination is NOT confirmed', async () => {
+    contaPronta();
+    let apos = false;
+    const amazon = amazonFalsa(
+      { destinos: [destinoNaFila()] },
+      {
+        sobrescrever: (r) => {
+          if (r.metodo === 'POST' && r.url.href !== URL_TOKEN_LWA) apos = true;
+          if (apos && r.metodo === 'GET' && r.url.pathname.includes('/subscriptions/')) {
+            return respostaJson(200, {
+              payload: {
+                subscriptionId: ASSINATURA_1,
+                payloadVersion: '1.0',
+                destinationId: DESTINO_1,
+                processingDirective: FILTRO,
               },
             });
           }

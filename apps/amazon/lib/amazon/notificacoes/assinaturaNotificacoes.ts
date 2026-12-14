@@ -28,14 +28,17 @@
  *  5. **The plan** ({@link planejarAssinaturaNotificacoes}, pure): the
  *     destination on this queue is reused or created; a subscription already
  *     on it is kept; a subscription on ANOTHER destination stops the run with
- *     nothing written (only a person decides to move it); two destinations on
- *     this queue stop it too.
+ *     nothing written (only a person decides to move it); so does one carrying
+ *     a `processingDirective`, wherever it delivers: a filter delivers only
+ *     part of the order changes, and a subscription cannot be edited, only
+ *     deleted and re-created (a person's call); two destinations on this queue
+ *     stop it too.
  *  6. **The writes** (`--apply` only): the destination (grantless), then each
  *     missing subscription (seller), each ONCE. A write's error propagates: a
  *     cut or 5xx MAY HAVE LANDED, so the operator re-runs the dry run, which
  *     reads what is there and plans only what is still missing.
  *  7. **The read-back**: the destinations and every subscription are read
- *     again; each must name the destination the run settled on.
+ *     again; each must name the destination the run settled on, unfiltered.
  *
  * Idempotent: a second run plans nothing and writes nothing (`ja-configurada`).
  *
@@ -58,6 +61,7 @@ import {
   type TipoNotificacaoAmazon,
   type TokenAcessoLwa,
   arnFilaSqsAmazonValido,
+  assinaturaComFiltroAmazon,
   criarAssinaturaAmazon,
   criarDestinoSqsAmazon,
   destinosDaFilaAmazon,
@@ -136,6 +140,16 @@ export type PlanoAssinaturaTipoAmazon =
       readonly acao: 'outro-destino';
       readonly subscriptionId: string;
       readonly destinationIdAtual: string;
+    }
+  /**
+   * Subscribed WITH a `processingDirective` (a filter), on any destination:
+   * only part of the changes would be pushed. The run stops, nothing written.
+   */
+  | {
+      readonly tipo: TipoNotificacaoAmazon;
+      readonly acao: 'filtrada';
+      readonly subscriptionId: string;
+      readonly destinationIdAtual: string;
     };
 
 export interface PlanoAssinaturaNotificacoesAmazon {
@@ -172,6 +186,13 @@ export function planejarAssinaturaNotificacoes(
   for (const [tipo, assinatura] of assinaturas) {
     if (assinatura === null) {
       planos.push({ tipo, acao: 'criar' });
+    } else if (assinaturaComFiltroAmazon(assinatura)) {
+      planos.push({
+        tipo,
+        acao: 'filtrada',
+        subscriptionId: assinatura.subscriptionId,
+        destinationIdAtual: assinatura.destinationId,
+      });
     } else if (destino.acao === 'existente' && assinatura.destinationId === destino.destinationId) {
       planos.push({ tipo, acao: 'existente', subscriptionId: assinatura.subscriptionId });
     } else {
@@ -225,6 +246,7 @@ export type MotivoRecusaAssinaturaAmazon =
   | 'credencial-invalida'
   | 'conta-parada'
   | 'destinos-duplicados'
+  | 'assinatura-filtrada'
   | 'assinatura-em-outro-destino';
 
 /** Each requested type, read back after the writes (step 7). */
@@ -232,7 +254,7 @@ export interface ConfirmacaoTipoAmazon {
   readonly tipo: TipoNotificacaoAmazon;
   /** The subscription Amazon answers now, or `null` when it answers none. */
   readonly subscriptionId: string | null;
-  /** Whether it names the destination the run settled on. */
+  /** Whether it names the destination the run settled on, with no filter. */
   readonly confirmada: boolean;
 }
 
@@ -253,7 +275,7 @@ export type ResultadoAssinaturaNotificacoesAmazon =
   | {
       readonly tipo: 'recusada';
       readonly motivo: MotivoRecusaAssinaturaAmazon;
-      /** The plan, when the refusal came from it (`assinatura-em-outro-destino`). */
+      /** The plan, when the refusal came from it (`assinatura-filtrada`, `assinatura-em-outro-destino`). */
       readonly plano: PlanoAssinaturaNotificacoesAmazon | null;
       /** `destinos-duplicados`: how many destinations sit on the queue. */
       readonly quantos: number | null;
@@ -390,6 +412,9 @@ export async function executarAssinaturaNotificacoesAmazon(
     return recusada('destinos-duplicados', null, decisao.quantos);
   }
   const { plano } = decisao;
+  if (plano.assinaturas.some((a) => a.acao === 'filtrada')) {
+    return recusada('assinatura-filtrada', plano);
+  }
   if (plano.assinaturas.some((a) => a.acao === 'outro-destino')) {
     return recusada('assinatura-em-outro-destino', plano);
   }
@@ -433,7 +458,10 @@ export async function executarAssinaturaNotificacoesAmazon(
         return {
           tipo,
           subscriptionId: lida?.subscriptionId ?? null,
-          confirmada: lida !== null && lida.destinationId === destinationId,
+          confirmada:
+            lida !== null &&
+            lida.destinationId === destinationId &&
+            !assinaturaComFiltroAmazon(lida),
         };
       }),
     },
@@ -467,6 +495,10 @@ const RECUSA: Readonly<Record<MotivoRecusaAssinaturaAmazon, string>> = {
     'a Amazon recusou a credencial e a conta está parada: conecte-a de novo antes de assinar.',
   'destinos-duplicados':
     'há mais de um destino da Amazon nesta fila. Apague os excedentes (deleteDestination) e rode de novo.',
+  'assinatura-filtrada':
+    'a conta já tem assinatura COM filtro (processingDirective): só parte das mudanças de pedido ' +
+    'chegaria por push. Uma assinatura não se edita: decida e apague-a (deleteSubscriptionById); ' +
+    'a próxima execução a cria sem filtro.',
   'assinatura-em-outro-destino':
     'a conta já tem assinatura apontando para OUTRO destino. Este script não a move: decida e apague-a ' +
     '(deleteSubscriptionById) antes de rodar de novo.',
@@ -485,7 +517,9 @@ function linhasDoPlano(p: PlanoAssinaturaNotificacoesAmazon): string[] {
         ? `${a.tipo}: já assinada neste destino (subscriptionId ${a.subscriptionId})`
         : a.acao === 'criar'
           ? `${a.tipo}: sem assinatura → criar`
-          : `${a.tipo}: assinada em OUTRO destino (subscriptionId ${a.subscriptionId}, destinationId ${a.destinationIdAtual})`,
+          : a.acao === 'filtrada'
+            ? `${a.tipo}: assinada COM filtro (subscriptionId ${a.subscriptionId}, destinationId ${a.destinationIdAtual})`
+            : `${a.tipo}: assinada em OUTRO destino (subscriptionId ${a.subscriptionId}, destinationId ${a.destinationIdAtual})`,
     );
   }
   return linhas;

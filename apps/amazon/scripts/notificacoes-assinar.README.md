@@ -21,6 +21,11 @@ Amazon's side:
   on it is kept, and a configured conta answers `JÁ CONFIGURADA` and creates nothing.
 - **It never moves anything.** A subscription that points to ANOTHER destination, or two
   destinations on the queue, stop the run with nothing created.
+- **It never accepts a filtered subscription.** A subscription that carries a
+  `processingDirective` (an `eventFilter` such as `orderChangeTypes`, or a `filterExpression`)
+  pushes only part of the order changes, so it stops the run too, wherever it delivers. A
+  subscription cannot be edited: a person deletes it (`deleteSubscriptionById`), and the next run
+  creates it without a filter.
 - **It writes no Firestore document.** The only Firestore write it can cause is the context's
   routine refresh of the conta's access token, the same one every flow makes.
 
