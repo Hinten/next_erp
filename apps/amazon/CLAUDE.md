@@ -477,6 +477,12 @@ releasing the Amazon API and the web action. The existing cutover deploy of
   structural port in `notificacoes/notificacao.ts` (`ProdutorAgendamentoAmazon`): that module
   sits on the App Hosting union walk, which reaches nothing under `agendamento/` — never import
   the producer's type there.
+- ⚠️ **`SHIPPED` does not mean the goods left.** Amazon marks a Delivery-by-Amazon order `SHIPPED`
+  once its pickup is scheduled, while its package still waits at `PENDING_PICK_UP` /
+  `PENDING_DROP_OFF` (production, 2026-12-14). Only a package says the goods are out (the fold in
+  `frete/estadoFreteAmazon.ts`). In the scheduling decision, a `SHIPPED` order is `ja-agendado`
+  exactly where its packages would answer that on `UNSHIPPED`, and `ja-enviado` otherwise: it is
+  never scheduled (`decisaoAgendamento.ts`, row 5).
 - ⚠️ The label route's body `agendamento/etiquetaAmazon.ts` is the ONE production file naming
   `baixarDocumentosEasyShip` and `extrairEtiquetaZplEasyShip`, comments included
   (`estrutura.test.ts`, the whole app): a second reader of the pre-signed link would sit behind no

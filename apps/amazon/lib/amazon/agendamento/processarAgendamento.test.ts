@@ -716,6 +716,25 @@ describe('A5–A6 — the run and a plan that writes nothing', () => {
     expect(aviso(c, MOTIVO_PEDIDO_AMAZON.dimensoesAusentes)?.resolvidoEm).not.toBeNull();
   });
 
+  it('★ a SHIPPED order whose package waits at PENDING_DROP_OFF or PENDING_PICK_UP (Amazon marks a DBA order SHIPPED at scheduling) ⇒ ja-agendado, ZERO POSTs, the open rows resolve (NEAR-MISS: SHIPPED at PENDING_SCHEDULE stays descartado ja-enviado, ZERO POSTs: a SHIPPED order is never scheduled)', async () => {
+    for (const detalhe of ['PENDING_DROP_OFF', 'PENDING_PICK_UP']) {
+      const c = cenario({ getOrder: [ordem(detalhe, { status: 'SHIPPED' })] });
+      await abrirAviso(c, MOTIVO_PEDIDO_AMAZON.dimensoesAusentes);
+      const r = await c.rodar();
+      expect(r, detalhe).toMatchObject({ acao: 'ja-agendado', decisao: 'ja-agendado' });
+      expect(posts(c), detalhe).toEqual([]);
+      expect(aviso(c, MOTIVO_PEDIDO_AMAZON.dimensoesAusentes)?.resolvidoEm, detalhe).not.toBeNull();
+    }
+
+    const aAgendar = cenario({ getOrder: [ordem('PENDING_SCHEDULE', { status: 'SHIPPED' })] });
+    await expect(aAgendar.rodar()).resolves.toMatchObject({
+      acao: 'descartado',
+      motivo: 'ja-enviado',
+      decisao: 'recusar',
+    });
+    expect(posts(aAgendar)).toEqual([]);
+  });
+
   it('★ aceite-pendente from the acceptance: an UNNAMED re-enqueue at 120 s with espera 1; at espera 3 the WARNING aceite-nao-espelhado and no re-enqueue', async () => {
     const processando = () => ordem('PENDING_SCHEDULE', { invoiceStatus: 'PROCESSING' });
     const c = cenario({ getOrder: [processando()] });
