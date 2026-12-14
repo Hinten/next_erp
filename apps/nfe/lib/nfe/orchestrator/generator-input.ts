@@ -36,9 +36,11 @@ import {
   violacoesDoDocumento,
   ehMarketplace,
   gtinFiscal,
+  pagamentoSchema,
   type Endereco,
   type Filial,
   type FreteDoPedido,
+  type IntegracaoTipo,
   type ModalidadeFrete,
   type ModoGruposImposto,
   type Operacao,
@@ -381,11 +383,11 @@ export function buildGeneratorInput(
     { emitRtc: emitRtc === true, grupos: modoGruposFor(bundle) },
   );
   // A freight the nota does not carry (FOB) is not paid by this nota either —
-  // drop its payment BEFORE the guard and the troco decision below, so it is
-  // neither a 866 nor turned into change. `<cobr>` reads the same list.
+  // take it out of the payments BEFORE the guard and the troco decision below,
+  // so it is neither a 866 nor turned into change. `<cobr>` reads the same list.
   const { pagamentos: pagamentosDaNota, freteForaDaNota } = separarPagamentoDeFreteFob(
     bundle.pagamentos,
-    { vNF: totals.vNF, frete: bundle.frete },
+    { vNF: totals.vNF, frete: bundle.frete, integracaoTipo: bundle.integracaoTipo },
   );
   const payments = buildPaymentsFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
@@ -820,11 +822,21 @@ export function apportionDescontos(
   });
 }
 
+/**
+ * `<xPag>` of the single tPag=99 payment {@link separarPagamentoDeFreteFob}
+ * sends for a marketplace pedido whose payments include a FOB freight.
+ */
+export const DESCRICAO_PAGAMENTO_MARKETPLACE = 'Pagamento via marketplace';
+
 /** What {@link separarPagamentoDeFreteFob} decided about the freight. */
 export interface FreteForaDaNota {
   /** The freight outside the nota (`frete.valorCobrado`, rounded); 0 when not applicable. */
   readonly valor: number;
-  /** A pagamento was dropped, or the lone one reduced, by exactly {@link valor}. */
+  /**
+   * The payments were adjusted: on a marketplace, replaced by one tPag=99
+   * payment of vNF; elsewhere, a pagamento dropped or the lone one reduced by
+   * exactly {@link valor}.
+   */
   readonly excluido: boolean;
   /**
    * The freight explains Σ vPag − vNF to the cent, yet no pagamento could be
@@ -852,9 +864,20 @@ export interface FreteForaDaNota {
  * shipping. Legacy Flutter hid it as a `<vTroco>` on every channel
  * (`pedido_nfe_base.dart:1858`); a troco on a card payment is fiction.
  *
- * ⚠️ SCOPE — the fold is deliberately narrow; each bound is pinned by a test:
- *  - Only when the freight is outside the nota (`modalidade !== cif`) AND was
- *    charged (`valorCobrado > 0`).
+ * ⚠️ SCOPE — each bound is pinned by a test. Always: only when the freight is
+ * outside the nota (`modalidade !== cif`) AND was charged (`valorCobrado > 0`).
+ *
+ * **Marketplace** (`integracaoTipo` known and `ehMarketplace`, Lucas
+ * 2026-12-14): when `0 < Σ vPag − vNF ≤ freight`, the recorded payments are
+ * replaced by ONE payment — tPag=99, vPag = vNF, xPag
+ * {@link DESCRICAO_PAGAMENTO_MARKETPLACE}, à vista, no `<card>`, no duplicata.
+ * The marketplace settles the money, so which recorded leg paid the freight
+ * does not need to be guessed. A surplus ABOVE the freight is not explained by
+ * it (a duplicated payment) and keeps the 866. A null tipo is not a
+ * marketplace here: the description would claim one. Decided knowing the real
+ * card/PIX type stops reaching SEFAZ for these notas.
+ *
+ * **Every other channel** — the exact rule below:
  *  - Only when Σ vPag − vNF equals that freight **to the cent**. An excess of
  *    10.01 against a 10.00 freight, or of TWICE the freight (the order payment
  *    already folded `shipping_cost` in AND the shipment payment was registered
@@ -878,7 +901,7 @@ export interface FreteForaDaNota {
  */
 export function separarPagamentoDeFreteFob(
   pagamentos: ReadonlyArray<Pagamento>,
-  ctx: { vNF: number; frete: FreteDoPedido | null },
+  ctx: { vNF: number; frete: FreteDoPedido | null; integracaoTipo?: IntegracaoTipo | null },
 ): { pagamentos: ReadonlyArray<Pagamento>; freteForaDaNota: FreteForaDaNota } {
   const nada = (valor: number, naoCasou: FreteForaDaNota['naoCasou'] = null) => ({
     pagamentos,
@@ -891,7 +914,27 @@ export function separarPagamentoDeFreteFob(
 
   const pagantes = pagamentos.filter((p) => p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento);
   const soma = roundReais(pagantes.reduce((sum, p) => sum + roundReais(p.valor), 0));
-  if (roundReais(soma - ctx.vNF) !== valorFrete) return nada(valorFrete);
+  const excesso = roundReais(soma - ctx.vNF);
+
+  const marketplace = ctx.integracaoTipo != null && ehMarketplace(ctx.integracaoTipo);
+  if (marketplace) {
+    if (excesso > 0 && excesso <= valorFrete) {
+      const unico = pagamentoSchema.parse({
+        valor: roundReais(ctx.vNF),
+        forma_de_pagamento: FORMA_PAGAMENTO.outros,
+        descricaoPagamento: DESCRICAO_PAGAMENTO_MARKETPLACE,
+        aVista: true,
+        duplicata: false,
+      });
+      return {
+        pagamentos: [unico],
+        freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
+      };
+    }
+    return nada(valorFrete);
+  }
+
+  if (excesso !== valorFrete) return nada(valorFrete);
 
   const candidatos: number[] = [];
   pagamentos.forEach((p, i) => {
