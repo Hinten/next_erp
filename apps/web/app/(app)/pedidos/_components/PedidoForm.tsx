@@ -75,7 +75,11 @@ export interface PedidoFormProps {
   defaultValues?: Pedido;
   trocaDefaults?: Pick<
     Pedido,
-    'clientePedidoOuterRef' | 'enderecoFiscalOuterRef' | 'itensDevolvidos'
+    | 'clientePedidoOuterRef'
+    | 'enderecoFiscalOuterRef'
+    | 'itensDevolvidos'
+    | 'listaDePrecosOuterRef'
+    | 'integracaoPedidoOuterRef'
   >;
   /**
    * Firestore id of the pedido being edited. Absent in create mode.

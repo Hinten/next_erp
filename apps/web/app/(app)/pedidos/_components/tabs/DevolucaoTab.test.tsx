@@ -19,11 +19,18 @@ import type { PedidoFormState } from '../types';
 // stops seeding `rows` from the form (reintroducing the state-loss bug class)
 // fails in CI instead of shipping silently.
 
-// The pickers reach Firestore; the re-hydration guard never opens them (all
-// seeded rows are origin rows with a bound produto, so no ProdutoPicker
-// renders), so stub them out to keep the test offline.
+const live = vi.hoisted(() =>
+  vi.fn<() => { data: unknown; fromCache: boolean }>(() => ({ data: undefined, fromCache: false })),
+);
+vi.mock('@delfrance/data/hooks', () => ({
+  useDocSnapshot: (ref: unknown) => (ref ? live() : { data: undefined }),
+}));
+vi.mock('@/lib/data/produtoCollection', () => ({ produtoCollection: { docRef: () => ({}) } }));
+vi.mock('../useEstoqueDisponivel', () => ({ useEstoqueDisponivel: () => 7 }));
+vi.mock('@/components/ProdutoThumbnail', () => ({ ProdutoThumbnail: () => <span>Foto</span> }));
+vi.mock('../ProdutoVariacaoLabel', () => ({ ProdutoVariacaoLabel: () => <span>Variação</span> }));
 vi.mock('@/components/pickers/ProdutoPicker', () => ({
-  ProdutoPicker: () => null,
+  ProdutoPicker: () => <span>Buscar produto avulso</span>,
 }));
 vi.mock('./OrigemPedidoPicker', () => ({
   OrigemPedidoPicker: () => null,
@@ -83,6 +90,47 @@ function switchTo(value: 'devolucao' | 'outra') {
 }
 
 describe('DevolucaoTab — state survives a tab switch (#473)', () => {
+  it('shows the catalog identity without changing the sale snapshot', () => {
+    live.mockReturnValue({ data: { data: { nome: 'Atual', sku: 'Novo' } }, fromCache: false });
+    try {
+      render(<Host initialItensDevolvidos={{ origin1: { p1: [item()] } }} />);
+      expect(screen.getByText('Foto')).toBeTruthy();
+      expect(screen.getByText('Variação')).toBeTruthy();
+      expect(screen.getByText('7 em estoque')).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'SKU: Novo' }).getAttribute('href')).toBe(
+        '/produtos/p1/editar',
+      );
+      expect(screen.getByLabelText('Quantidade devolvida de Atual')).toBeTruthy();
+      expect(formRef.getValues('itensDevolvidos')?.origin1?.p1?.[0]).toMatchObject({
+        sku: 'SKU1',
+        nomeDeVenda: 'Produto Teste',
+      });
+    } finally {
+      live.mockReset();
+    }
+  });
+  it('distinguishes offline misses from server-confirmed deletions', () => {
+    live.mockReturnValue({ data: null, fromCache: true });
+    try {
+      render(<Host initialItensDevolvidos={{ origin1: { p1: [item()] } }} />);
+      expect(screen.queryByText('Produto removido')).toBeNull();
+      switchTo('outra');
+      live.mockReturnValue({ data: null, fromCache: false });
+      switchTo('devolucao');
+      expect(screen.getByText('Produto removido')).toBeTruthy();
+      expect(screen.getByText('SKU: SKU1')).toBeTruthy();
+      expect(screen.queryByRole('link')).toBeNull();
+    } finally {
+      live.mockReset();
+    }
+  });
+  it('keeps unlinked origin details and allows a standalone product', () => {
+    render(<Host initialItensDevolvidos={{ origin1: { NONE: [item({ produtoUid: null })] } }} />);
+    expect(screen.getByText('Não cadastrado')).toBeTruthy();
+    expect(screen.getByText('SKU: SKU1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Produto avulso/ }));
+    expect(screen.getByText('Buscar produto avulso')).toBeTruthy();
+  });
   it('re-hydrates seeded returns after a real unmount/remount', () => {
     render(<Host initialItensDevolvidos={{ origin1: { p1: [item()] } }} />);
 

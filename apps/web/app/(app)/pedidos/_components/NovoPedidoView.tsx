@@ -38,7 +38,13 @@ import { useAuth } from '@/lib/auth/useAuth';
 import { useNFeClient } from '@/lib/nfe/client';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
 import { usePedidoEnderecoCopyPreparation } from './usePedidoEnderecoCopyPreparation';
-import { carregarTroca, trocaAlterada, type NovaTrocaSeed } from './novaTroca';
+import { useIntegracoes } from '@/lib/data/useIntegracoes';
+import {
+  integracaoPadraoTroca,
+  carregarTroca,
+  trocaAlterada,
+  type NovaTrocaSeed,
+} from './novaTroca';
 
 // Fills the AppShell main area so the form's flex layout can pin the sticky
 // footer to the bottom regardless of how short a tab's content is.
@@ -248,6 +254,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 }
 
 function NovaTroca({ ids }: { ids: string[] }) {
+  const integracoes = useIntegracoes(getFirebaseFirestore());
   const { data, error } = useQuery({
     queryKey: ['nova-troca', ids],
     queryFn: () => carregarTroca(createClientPedidoPort(getFirebaseFirestore()), ids),
@@ -265,11 +272,28 @@ function NovaTroca({ ids }: { ids: string[] }) {
         </Anchor>
       </Alert>
     );
-  if (!data) return <Skeleton height={400} />;
-  return <NovoPedidoCreate direcao="saida" troca={data} />;
+  if (!data || integracoes.status === 'pending') return <Skeleton height={400} />;
+  // React Hook Form consumes these defaults only on mount.
+  const integracaoPedidoOuterRef =
+    integracoes.status === 'success' ? integracaoPadraoTroca(integracoes.rows) : null;
+  return (
+    <NovoPedidoCreate
+      direcao="saida"
+      troca={data}
+      integracaoPedidoOuterRef={integracaoPedidoOuterRef}
+    />
+  );
 }
 
-function NovoPedidoCreate({ direcao, troca }: { direcao: Direcao; troca?: NovaTrocaSeed }) {
+function NovoPedidoCreate({
+  direcao,
+  troca,
+  integracaoPedidoOuterRef = null,
+}: {
+  direcao: Direcao;
+  troca?: NovaTrocaSeed;
+  integracaoPedidoOuterRef?: string | null;
+}) {
   const cfg = DIRECAO[direcao];
   const {
     handleSubmit,
@@ -294,7 +318,7 @@ function NovoPedidoCreate({ direcao, troca }: { direcao: Direcao; troca?: NovaTr
         {emitirPromptElement}
         {enderecoCopyPromptElement}
         <PedidoForm
-          trocaDefaults={troca?.defaults}
+          trocaDefaults={troca ? { ...troca.defaults, integracaoPedidoOuterRef } : undefined}
           ehSaida={cfg.ehSaida}
           submitLabel="Criar"
           prepareSubmit={prepareEnderecoCopy}

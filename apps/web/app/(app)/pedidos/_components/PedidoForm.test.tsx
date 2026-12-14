@@ -73,6 +73,23 @@ vi.mock('./tabs', () => {
       };
     }) => (
       <>
+        <span data-testid="exchange-fields">
+          {String(form.getValues('integracaoPedidoOuterRef'))}|
+          {String(form.getValues('listaDePrecosOuterRef'))}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            form.setValue('integracaoPedidoOuterRef', 'documents/integracao/manual', {
+              shouldDirty: true,
+            });
+            form.setValue('listaDePrecosOuterRef', 'documents/listaDePrecos/manual', {
+              shouldDirty: true,
+            });
+          }}
+        >
+          Alterar seleção
+        </button>
         <span data-testid="principal-lock" hidden>
           {String(disabled)}:{String(podeVincularItemTikTok)}
         </span>
@@ -266,6 +283,33 @@ import {
   type Pedido,
 } from '@delfrance/schemas';
 import { PedidoForm } from './PedidoForm';
+
+it('keeps manual exchange selections across a refresh and tab switch', () => {
+  const draft = (id: string) => (
+    <MantineTestProvider>
+      <PedidoForm
+        ehSaida
+        onSubmit={async () => {}}
+        trocaDefaults={{
+          clientePedidoOuterRef: null,
+          enderecoFiscalOuterRef: null,
+          itensDevolvidos: null,
+          integracaoPedidoOuterRef: `documents/integracao/${id}`,
+          listaDePrecosOuterRef: `documents/listaDePrecos/${id}`,
+        }}
+      />
+    </MantineTestProvider>
+  );
+  const { rerender } = render(draft('initial'));
+  const fields = () => screen.getByTestId('exchange-fields').textContent;
+  expect(fields()).toBe('documents/integracao/initial|documents/listaDePrecos/initial');
+  fireEvent.click(screen.getByText('Alterar seleção'));
+  rerender(draft('refreshed'));
+  expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
+  fireEvent.click(screen.getByRole('tab', { name: /Devolução/ }));
+  fireEvent.click(screen.getByRole('tab', { name: /Principal/ }));
+  expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
+});
 
 function renderCreateForm(ehSaida: boolean) {
   return render(
