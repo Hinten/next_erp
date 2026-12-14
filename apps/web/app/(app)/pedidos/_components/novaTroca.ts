@@ -1,4 +1,6 @@
-import { idFromRefOrNull, type Pedido } from '@delfrance/schemas';
+import { listaDePrecosCollection } from '@/lib/data/listaDePrecosCollection';
+import { integracaoCollection } from '@/lib/data/integracaoCollection';
+import { idFromRefOrNull, type Integracao, type Pedido } from '@delfrance/schemas';
 import {
   remotelyChangedFields,
   type DevolucaoSavePrepared,
@@ -12,6 +14,15 @@ import {
 } from './tabs/devolucaoForm';
 
 export class TrocaInvalidaError extends Error {}
+
+export function integracaoPadraoTroca(
+  rows: readonly { id: string; data: Pick<Integracao, 'ativo' | 'padrao'> }[],
+) {
+  const defaults = rows.filter(({ data }) => data.ativo && data.padrao);
+  return defaults.length === 1
+    ? `documents/${integracaoCollection.resolvePath({})}/${defaults[0]!.id}`
+    : null;
+}
 
 function clientesIncompativeis(refs: unknown[]) {
   const first = idFromRefOrNull(refs[0]);
@@ -50,6 +61,12 @@ export async function carregarTroca(
     }),
   );
   const first = origins[0]!.pedido;
+  const listaId = idFromRefOrNull(first.listaDePrecosOuterRef);
+  const listaDePrecosOuterRef =
+    listaId &&
+    origins.every(({ pedido }) => idFromRefOrNull(pedido.listaDePrecosOuterRef) === listaId)
+      ? `documents/${listaDePrecosCollection.resolvePath({})}/${listaId}`
+      : null;
   const cliente = first.clientePedidoOuterRef;
   if (clientesIncompativeis(origins.map(({ pedido }) => pedido.clientePedidoOuterRef))) {
     throw new TrocaInvalidaError(
@@ -60,6 +77,7 @@ export async function carregarTroca(
     title: `Nova troca — ${origins.map((o) => o.label).join(', ')}`,
     originals: new Map(origins.map((o) => [o.id, o.pedido])),
     defaults: {
+      listaDePrecosOuterRef,
       clientePedidoOuterRef: cliente,
       enderecoFiscalOuterRef: cliente
         ? (first.enderecoFiscalOuterRef ?? first.freteInicial?.enderecoFreteOuterReference ?? null)
@@ -95,6 +113,7 @@ export function trocaAlterada(
           'ehSaida',
           'estado',
           'itens',
+          'listaDePrecosOuterRef',
           'clientePedidoOuterRef',
           'enderecoFiscalOuterRef',
           'freteInicial',

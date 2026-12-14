@@ -24,6 +24,12 @@ import {
   valuesEqual,
   type Pedido,
 } from '@delfrance/schemas';
+import {
+  ProdutoDoPedido,
+  ProdutoSemVinculo,
+  useIntegracaoPedido,
+  useProdutoDoPedido,
+} from './ProdutoDoPedido';
 import { ProdutoPicker } from '@/components/pickers/ProdutoPicker';
 import { CurrencyInput } from '@/app/(app)/produtos/_components/CurrencyInput';
 import type { PedidoFormState } from '../types';
@@ -75,6 +81,7 @@ export interface DevolucaoTabProps {
 }
 
 export function DevolucaoTab({ form, db, disabled, pedidoId }: DevolucaoTabProps) {
+  const { depositoId } = useIntegracaoPedido(db, form.watch('integracaoPedidoOuterRef'));
   // Seed editable rows from the current form value. The tab remounts on every tab
   // switch (Tabs `keepMounted={false}`), so this re-reads prior edits each time.
   const [rows, setRows] = useState<DevolucaoEditRow[]>(() =>
@@ -181,6 +188,7 @@ export function DevolucaoTab({ form, db, disabled, pedidoId }: DevolucaoTabProps
                     <DevolucaoRowEditor
                       key={row.rowId}
                       row={row}
+                      depositoId={depositoId}
                       db={db}
                       disabled={disabled}
                       onUpdate={updateRow}
@@ -215,12 +223,14 @@ export function DevolucaoTab({ form, db, disabled, pedidoId }: DevolucaoTabProps
 }
 
 function DevolucaoRowEditor({
+  depositoId,
   row,
   db,
   disabled,
   onUpdate,
   onToggleDelete,
 }: {
+  depositoId: string | null;
   row: DevolucaoEditRow;
   db: Firestore;
   disabled?: boolean;
@@ -234,10 +244,9 @@ function DevolucaoRowEditor({
   // data" constraint on `DevolucaoEditRow` does not reach it; naming the inputs
   // from the raw `row.nome` instead collapses every nameless row in the table
   // onto the same accessible name and disagrees with what the cell shows.
-  const nomeExibido = nomeDoItem(
-    { produtoUid: row.produtoUid, nomeDeVenda: row.nome, sku: row.sku },
-    null,
-  );
+  const preview = useProdutoDoPedido(db, row.produtoUid);
+  const item = { ...row.source, produtoUid: row.produtoUid, nomeDeVenda: row.nome, sku: row.sku };
+  const nomeExibido = nomeDoItem(item, preview.produto);
   return (
     <Table.Tr style={dimmed}>
       <Table.Td>
@@ -261,8 +270,17 @@ function DevolucaoRowEditor({
             placeholder="Buscar produto avulso…"
             disabled={disabled || row._delete}
           />
+        ) : row.produtoUid ? (
+          <ProdutoDoPedido
+            db={db}
+            produtoUid={row.produtoUid}
+            {...preview}
+            item={item}
+            marked={row._delete}
+            depositoId={depositoId}
+          />
         ) : (
-          <Text size="sm">{nomeExibido}</Text>
+          <ProdutoSemVinculo item={item} marked={row._delete} />
         )}
       </Table.Td>
       <Table.Td>

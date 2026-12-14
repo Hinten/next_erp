@@ -2007,6 +2007,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
   integracaoNome: string;
   produtoNome: string;
   produtoSku: string;
+  listaPath: string;
   listaNome: string;
   listaPreco: number;
 }> {
@@ -2154,6 +2155,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     integracaoNome,
     produtoNome,
     produtoSku,
+    listaPath: `listaDePrecos/${listaId}`,
     listaNome,
     listaPreco,
   };
