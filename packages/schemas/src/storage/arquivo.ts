@@ -172,6 +172,19 @@ export const arquivoSchema = z
       .nullable()
       .default(null)
       .describe('Marcado para exclusão em'),
+    // Pixel size of THIS file's stored bytes. Written by the resize function on the
+    // 200 / 400 / jpeg DERIVATIVES only, straight from the encoder's output (orientation
+    // applied, after any downscale): never the source header, never the target width.
+    // The resize function always writes both; the schema does not pair them. ABSENT on
+    // originals, non-images and every derivative rendered before these fields existed.
+    // Such a derivative was also rendered before the flatten onto white, so where a
+    // non-JPEG original was transparent it may hold black. There is no backfill.
+    // Server-stamped: no client writes them, but no rule blocks a client write either,
+    // so read them as the resize function's report, not a guarantee. `.optional()`
+    // keeps the key absent through every other writer's full parse; `.nullable()` is
+    // the repo's server-stamped shape, though the resize function never writes `null`.
+    larguraPx: z.number().int().positive().nullable().optional().describe('Largura (px)'),
+    alturaPx: z.number().int().positive().nullable().optional().describe('Altura (px)'),
   })
   .passthrough();
 

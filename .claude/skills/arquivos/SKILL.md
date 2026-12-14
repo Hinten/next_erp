@@ -65,7 +65,7 @@ arquivos either (`freight-integrations` skill).
 | **Schema + paths + ref shapes** | `packages/schemas/src/storage/{arquivo,storagePaths,foto,video}.ts`, `mensagemArquivoRefs.ts` + produto anexo | `arquivoSchema`, path/id builders/parsers, the six mensagem fields/extractor, `Foto`/`Video`/`Anexo`, `buildFotoRefs` |
 | **Admin handles** | `@delfrance/data/admin/collections` | `arquivoCollection`, `produtoCollection` (Admin SDK, converter-less) |
 | **Server (functions)** | `apps/functions/src/{arquivos,product-images}` | finalize/resize, doc-anchored deletion, eager owner/mensagem marks, and 48h sweeps |
-| **Produto UI** | `apps/web/app/(app)/produtos/_components/{PhotoManager,VideoManager}.tsx` | the canonical media editors (dropzone, reorder, thumbnails, staged delete) |
+| **Produto UI** | `apps/web/components/photo-manager/PhotoManager.tsx`, `apps/web/app/(app)/produtos/_components/VideoManager.tsx` | the canonical media editors (dropzone, reorder, thumbnails, staged delete) |
 
 ## 4. Client: upload a file
 
@@ -128,7 +128,7 @@ it sits in `PRODUTO_EXCLUDED_FIELDS`.
 
 ## 6. Reusable UI components
 
-`PhotoManager` (`apps/web/app/(app)/produtos/_components/PhotoManager.tsx`) and
+`PhotoManager` (`apps/web/components/photo-manager/PhotoManager.tsx`) and
 `VideoManager` are the canonical editors. Both take
 `{ produtoId, db, storage, value, onChange, disabled }` (PhotoManager also
 `grupos` for per-variation galleries). They render a Mantine **Dropzone**,
@@ -213,6 +213,18 @@ editor's `PhotoManager` was the only reader that gated on doc existence.
     it).
   - `markedForDeletionAt` µs or `null` (default) — set by eager owner-media
     triggers and `onMensagemDeleted`, cleared on re-add or any live global ref.
+  - `larguraPx`/`alturaPx` — pixel size of the file's own bytes, stamped by the
+    resize function on the 200/400/jpeg **derivatives only**, from the encoder's
+    output (orientation applied, after any downscale). Server-stamped,
+    `.nullable().optional()`. The resize function always writes both, but neither
+    the schema nor the rules pair them or block a client write, so read them as
+    its report, not a guarantee. Absent on originals and on derivatives rendered
+    before these fields existed; such a derivative was also rendered before the
+    flatten onto white, so it may hold black where a non-JPEG original was
+    transparent. No backfill. The test is per derivative doc: the resize (trigger
+    or the 48 h sweep) renders only a missing derivative, so one photo can mix new
+    and old ones; read the
+    doc of the exact derivative you use (the `jpeg` for a send).
 
 ## 8. Delete signals & maintenance
 
@@ -297,7 +309,9 @@ Start from the owner-scoped or globally-shared pattern above; do not mix them.
   Deploy is a coordinated human operation; verify live with
   `scripts/check-sweep-indexes.mjs` Query Explain before functions deployment.
 - **`.nullable().default(null)`, never bare `.optional()`** — Firebase JS SDK v12
-  rejects `undefined` in `setDoc`/`addDoc`.
+  rejects `undefined` in `setDoc`/`addDoc`. Server-stamped fields use
+  `.nullable().optional()` (`larguraPx`/`alturaPx`), so every other writer's full
+  parse keeps the key absent.
 - **Rules**: the `arquivos` rules block carries no field validator over its
   `.passthrough()` schema — adding an arquivo field causes **no rules-gen drift**.
   It DOES carry a write guard (`packages/rules-gen/src/writeGuards.ts`): a
