@@ -5,8 +5,9 @@
  * The VERDICT is the server's: the status route answers `situacaoValidade`
  * (`ok` / `expirando` / `vencido`) from the same `situacaoValidadeTokenLi`
  * threshold the expiry aviso uses, so the panel's colour and the inbox can never
- * disagree about one conta. This module only maps it to a colour and turns
- * `diasParaExpirar` into words; it recomputes nothing.
+ * disagree about one conta — or `nao-expira`, for a token the operator saved as
+ * "o token não expira", which no aviso ever warns about. This module only maps
+ * it to a colour and turns `diasParaExpirar` into words; it recomputes nothing.
  *
  * ⚠️ The expiry is a date the operator COPIED from Loja Integrada's painel, not
  * a clock we observe. A one-time validation at save time is not live health, so
@@ -62,6 +63,9 @@ export function corValidadeLi(situacao: SituacaoValidadeTokenLi | null): CorVali
       return 'yellow';
     case SITUACAO_VALIDADE_TOKEN_LI.vencido:
       return 'red';
+    // An explicit, known state the operator chose — not an unknown date.
+    case SITUACAO_VALIDADE_TOKEN_LI.naoExpira:
+      return 'green';
     case null:
       return 'gray';
   }
@@ -83,6 +87,19 @@ export function textoValidadeLi(dias: number | null): string {
   if (dias === 0) return 'vence hoje';
   if (dias === -1) return 'venceu há 1 dia';
   return `venceu há ${String(-dias)} dias`;
+}
+
+/**
+ * The expiry badge's words: `não expira` for a token saved with no expiry —
+ * never "validade desconhecida", which its `null` day count would otherwise read
+ * as — else {@link textoValidadeLi} of the days left.
+ */
+export function textoDaSituacaoValidadeLi(
+  situacao: SituacaoValidadeTokenLi | null,
+  dias: number | null,
+): string {
+  if (situacao === SITUACAO_VALIDADE_TOKEN_LI.naoExpira) return 'não expira';
+  return textoValidadeLi(dias);
 }
 
 /**

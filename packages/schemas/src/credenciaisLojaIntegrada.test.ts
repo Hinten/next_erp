@@ -49,6 +49,26 @@ describe('credenciaisLojaIntegradaSchema', () => {
     expect(aceita({ ...PRIMEIRO_SAVE, reconexaoPendente: { ...RECONEXAO, extra: 1 } })).toBe(false);
   });
 
+  it('an older doc with a date still parses, the date unchanged (no migration)', () => {
+    expect(credenciaisLojaIntegradaSchema.parse(PRIMEIRO_SAVE).tokenExpiraEmMs).toBe(
+      1_790_000_000_000,
+    );
+  });
+
+  it('tokenExpiraEmMs null is "o token não expira": kept null, never coerced to a date', () => {
+    const parsed = credenciaisLojaIntegradaSchema.parse({
+      ...PRIMEIRO_SAVE,
+      tokenExpiraEmMs: null,
+    });
+    expect(parsed.tokenExpiraEmMs).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: an ABSENT tokenExpiraEmMs is refused — absence is corruption, not "não expira"', () => {
+    const { tokenExpiraEmMs: _ausente, ...semValidade } = PRIMEIRO_SAVE;
+    expect(aceita(semValidade)).toBe(false);
+    expect(aceita({ ...PRIMEIRO_SAVE, tokenExpiraEmMs: undefined })).toBe(false);
+  });
+
   it('requires every token field', () => {
     for (const campo of Object.keys(PRIMEIRO_SAVE)) {
       const sem: Record<string, unknown> = { ...PRIMEIRO_SAVE };

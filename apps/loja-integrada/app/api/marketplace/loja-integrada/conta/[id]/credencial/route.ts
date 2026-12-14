@@ -16,6 +16,8 @@
  *  1. the body (`{ token, expiraEm, versaoEsperada }`; the
  *     token is trimmed at both ends by the schema, once);
  *  2. the expiry date: a real date, today..today + 120 days in São Paulo (422);
+ *     `null` — the operator's "o token não expira" — skips this check and is
+ *     stored as `tokenExpiraEmMs: null` (no expiry aviso is ever raised for it);
  *  3. the conta, read UNCACHED; only `tipo === 3` is required (404), so an
  *     inactive or parked conta can still be fixed;
  *  4. the stored credential, read ONCE, before any call: no document and

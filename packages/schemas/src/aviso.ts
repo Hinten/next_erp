@@ -532,8 +532,10 @@ export const TIPO_AVISO_LABELS = {
  * **`lojaIntegradaTokenExpirando`** (Loja Integrada step 2, #1829 — producers in
  * `apps/loja-integrada/lib/lojaIntegrada/avisos/avisos.ts`) — the conta's
  * Personal Token nears the expiry date the operator copied from the Loja
- * Integrada painel. The token lasts three months unless the store owner renews
- * it there, and an unrenewed token is revoked for good.
+ * Integrada painel. The help documents three months unless the store owner
+ * renews it there, and an unrenewed token is revoked for good. A token stored
+ * with NO expiry (the operator's explicit "o token não expira",
+ * `tokenExpiraEmMs: null`) never raises it.
  *
  *  - **Key**: `chaveDeAviso({ tipo, conta: integracaoId })` — deliberately **no
  *    `janela` and no `entidade`**: a new expiry date must refresh the SAME row,
@@ -550,10 +552,12 @@ export const TIPO_AVISO_LABELS = {
  *  - **Raised for every Loja Integrada conta holding a token, active or not**:
  *    deactivating a conta in the ERP does not stop the token's clock.
  *  - **Machine resolvers** (this docblock's own rule, above): a validated save
- *    or renewal whose new date is more than 30 days away; the removal of the
- *    token (`credencial-removida`); the daily sweep when more than 30 days
- *    remain or the conta holds no token (`credencial-removida`), and when the
- *    conta no longer exists as a Loja Integrada conta (`conta-removida`).
+ *    or renewal whose new date is more than 30 days away; a save, renewal or
+ *    sweep that finds the token stored with no expiry (`token-sem-validade`);
+ *    the removal of the token (`credencial-removida`); the daily sweep when
+ *    more than 30 days remain or the conta holds no token
+ *    (`credencial-removida`), and when the conta no longer exists as a Loja
+ *    Integrada conta (`conta-removida`).
  *
  * ---
  *

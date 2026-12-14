@@ -17,7 +17,7 @@
  * unindexed query does not throw, it silently full-scans and bills the data
  * scanned (root rule 1), so a third clause needs its own index in the same
  * commit. And it is deliberately NOT filtered on `ativo`: an inactive conta's
- * token keeps its three-month clock, and a browser can reactivate the conta
+ * token keeps its expiry clock, and a browser can reactivate the conta
  * without passing through any route.
  *
  * ⚠️ **A tipo-3 conta with NO `nome` field is outside the enumeration.** A
