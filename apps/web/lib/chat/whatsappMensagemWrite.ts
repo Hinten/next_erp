@@ -2,6 +2,7 @@ import { runTransaction, type Firestore } from 'firebase/firestore';
 import {
   extractMensagemArquivoIds,
   idFromRef,
+  janelaWhatsappAberta,
   mesmoDestinoWhatsapp,
   ORIGEM_CONVERSA,
   type Conversa,
@@ -16,6 +17,13 @@ export class WhatsappDestinoAlteradoError extends Error {
       'O destinatário do WhatsApp foi alterado. Confira o contato e envie novamente. Seu rascunho foi preservado.',
     );
     this.name = 'WhatsappDestinoAlteradoError';
+  }
+}
+
+export class WhatsappJanelaEncerradaError extends Error {
+  constructor() {
+    super('Janela de atendimento encerrada. Seu rascunho foi preservado.');
+    this.name = 'WhatsappJanelaEncerradaError';
   }
 }
 
@@ -69,6 +77,8 @@ export async function persistWhatsappMensagens(
       throw new WhatsappArquivoIndisponivelError();
     }
 
+    if (!janelaWhatsappAberta(current.whatsappDestino?.ultimaMensagemEm, Date.now()))
+      throw new WhatsappJanelaEncerradaError();
     for (const message of messages)
       tx.set(mensagemCollection.docRef(db, { conversaId }, message.id), {
         ...message.data,

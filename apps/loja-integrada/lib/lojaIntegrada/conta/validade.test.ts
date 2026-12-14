@@ -62,6 +62,28 @@ describe('validarDataDeValidade', () => {
     });
   });
 
+  it('null ("o token não expira") is accepted with no window, and stays null', () => {
+    expect(validarDataDeValidade(null, MEIO_DIA_SP)).toEqual({
+      ok: true,
+      expiraEm: null,
+      tokenExpiraEmMs: null,
+    });
+    // At any instant: no window applies to a token with no expiry.
+    expect(validarDataDeValidade(null, Date.UTC(2099, 11, 31, 12, 0, 0)).ok).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: an EMPTY date is refused as invalid, never read as "não expira"', () => {
+    expect(validarDataDeValidade('', MEIO_DIA_SP)).toMatchObject({
+      ok: false,
+      code: CODIGO_ERRO_LI.validadeInvalida,
+    });
+  });
+
+  it('the far-date refusal points at "O token não expira" for a token with no expiry', () => {
+    const r = validarDataDeValidade('2027-05-16', MEIO_DIA_SP);
+    expect(r.ok === false && r.motivo).toContain('O token não expira');
+  });
+
   it('the refusal sentence never echoes an unvalidated input', () => {
     const lixo = 'li-token-sentinela-colado-no-campo-errado';
     const r = validarDataDeValidade(lixo, MEIO_DIA_SP);

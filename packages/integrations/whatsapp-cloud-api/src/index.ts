@@ -1,3 +1,4 @@
+export type { StaticTemplate } from './templates';
 export {
   WhatsAppClient,
   WhatsAppHttpError,

@@ -44,9 +44,11 @@ function scrollIntoView(el: HTMLElement | undefined) {
 export function MensagemThread({
   conversaId,
   conversa,
+  abrirModelos,
 }: {
   conversaId: string;
   conversa: Conversa;
+  abrirModelos?: (() => void) | undefined;
 }) {
   const { user } = useAuth();
 
@@ -384,6 +386,7 @@ export function MensagemThread({
         />
       ) : (
         <ChatComposer
+          abrirModelos={abrirModelos}
           conversaId={conversaId}
           conversa={conversa}
           addOptimistic={addOptimistic}

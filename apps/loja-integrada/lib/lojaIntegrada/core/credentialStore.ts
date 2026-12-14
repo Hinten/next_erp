@@ -148,8 +148,11 @@ export async function lerCredencial(
 export interface SalvarCredencialEntrada {
   /** The VALIDATED token, exactly as the route trimmed it. */
   readonly personalToken: string;
-  /** ms — 23:59:59 São Paulo on the date the operator entered. */
-  readonly tokenExpiraEmMs: number;
+  /**
+   * ms — 23:59:59 São Paulo on the date the operator entered, or `null` for
+   * "o token não expira". Written as given, `null` included: never left out.
+   */
+  readonly tokenExpiraEmMs: number | null;
   /** ms — now; becomes `tokenAtualizadoEmMs`, and so part of the new ref. */
   readonly agoraMs: number;
   /**
@@ -215,8 +218,12 @@ export async function salvarCredencial(
 }
 
 export interface AtualizarValidadeEntrada {
-  /** ms — the new expiry the operator copied from the painel. */
-  readonly tokenExpiraEmMs: number;
+  /**
+   * ms — the new expiry the operator copied from the painel, or `null` for "o
+   * token não expira" (either way round: a dated token can become one with no
+   * expiry and back).
+   */
+  readonly tokenExpiraEmMs: number | null;
   /** ms — now; the stored token was re-validated just now. */
   readonly agoraMs: number;
   /** The `updateTime` of the credential the caller read and re-validated. */

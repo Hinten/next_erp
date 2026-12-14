@@ -299,6 +299,53 @@ describe('PUT …/credencial/validade — aceito', () => {
       params: { loja: 'Loja Um', dias: 20, expiraEm: '2027-02-04' },
     });
   });
+
+  it('date → null → date on the STORED token: each re-validated once, the token never moves', async () => {
+    const chamadas = stubFetch(() => respostaJson(200, ENVELOPE_VAZIO));
+    let versao = relogioDoDocumentoUs(seedCredencial(db, ID));
+
+    // A near date opens the expiry row…
+    const perto = await renovar({ expiraEm: '2027-02-04', versaoEsperada: versao });
+    expect(perto.status).toBe(200);
+    versao = respostaCredencialLojaIntegradaSchema.parse(await corpoDe(perto)).versaoCredencialUs!;
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).toBeNull();
+
+    // …"não expira" stores null, answers nao-expira and closes it…
+    const semValidade = await renovar({ expiraEm: null, versaoEsperada: versao });
+    expect(semValidade.status).toBe(200);
+    const corpo = respostaCredencialLojaIntegradaSchema.parse(await corpoDe(semValidade));
+    expect(corpo).toMatchObject({
+      configurado: true,
+      expiraEm: null,
+      diasParaExpirar: null,
+      situacaoValidade: 'nao-expira',
+    });
+    expect(db.ler(CAMINHO)?.tokenExpiraEmMs).toBeNull();
+    expect(db.escritasEm(CAMINHO).at(-1)?.dados).toEqual({
+      tokenExpiraEmMs: null,
+      tokenAtualizadoEmMs: AGORA_MS,
+      reconexaoPendente: null,
+    });
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))).toMatchObject({
+      resolucaoMotivo: 'token-sem-validade',
+    });
+    expect(db.ler(caminhoAviso(chaveExpiracao(ID)))?.resolvidoEm).not.toBeNull();
+
+    // …and a far date brings the date back, with nothing to warn about.
+    const longe = await renovar({
+      expiraEm: NOVA_VALIDADE,
+      versaoEsperada: corpo.versaoCredencialUs,
+    });
+    expect(longe.status).toBe(200);
+    expect(db.ler(CAMINHO)?.tokenExpiraEmMs).toBe(NOVA_VALIDADE_MS);
+    expect(respostaCredencialLojaIntegradaSchema.parse(await corpoDe(longe))).toMatchObject({
+      expiraEm: NOVA_VALIDADE,
+      situacaoValidade: 'ok',
+    });
+
+    expect(chamadas).toHaveLength(3);
+    expect(db.ler(CAMINHO)?.personalToken).toBe(TOKEN_A);
+  });
 });
 
 describe('PUT …/credencial/validade — refusals before any call', () => {
@@ -318,6 +365,19 @@ describe('PUT …/credencial/validade — refusals before any call', () => {
     expect(res.status).toBe(400);
     expect(await corpoDe(res)).toMatchObject({ code: CODIGO_ERRO_LI.corpoInvalido });
     expect(chamadas).toHaveLength(0);
+  });
+
+  it('⚠️ a body that FORGETS expiraEm is a 400 with no call — never a silent "não expira"', async () => {
+    const chamadas = stubFetch(() => respostaJson(200, ENVELOPE_VAZIO));
+    const versao = seedParada();
+    const res = await renovar({ versaoEsperada: versao });
+    expect(res.status).toBe(400);
+    expect(await corpoDe(res)).toMatchObject({
+      code: CODIGO_ERRO_LI.corpoInvalido,
+      issues: ['expiraEm'],
+    });
+    expect(chamadas).toHaveLength(0);
+    expect(db.escritasEm(CAMINHO)).toEqual([]);
   });
 
   it('a past date is 422 with no call', async () => {

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import type { Firestore } from 'firebase/firestore';
-import type { Produto } from '@delfrance/schemas';
+import { varianteFakePath, type Produto } from '@delfrance/schemas';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { SnapshotState } from '@delfrance/data/hooks';
 
 type Snap = SnapshotState<{ id: string; data: { url: string | null } } | null>;
@@ -24,10 +25,16 @@ const { subs, docs, cacheFirst } = vi.hoisted(() => ({
   cacheFirst: { current: false },
 }));
 
+const getParent = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/data/produtoCollection', () => ({
+  produtoCollection: { docRef: (_db: unknown, _scope: unknown, id: string) => ({ id }) },
+}));
+
 vi.mock('firebase/firestore', async () => {
   const actual = await vi.importActual<typeof import('firebase/firestore')>('firebase/firestore');
   return {
     ...actual,
+    getDoc: getParent,
     // Signature is `onSnapshot(ref, options, onNext, onError)` — the hook must
     // pass `SnapshotListenOptions`, so `options` is asserted, not ignored.
     onSnapshot: (
@@ -111,7 +118,14 @@ function produtoWithFoto(): Produto {
 }
 
 function wrap(node: React.ReactNode) {
-  return render(<MantineTestProvider>{node}</MantineTestProvider>);
+  const client = new QueryClient();
+  return render(node, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <MantineTestProvider>{children}</MantineTestProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 /** Render and let the hook's deferred rung advances drain. */
@@ -130,6 +144,55 @@ afterEach(() => {
 });
 
 describe('ProdutoThumbnail', () => {
+  const blue = varianteFakePath('g-cor', 'v-azul');
+  const variant = { ...produtoWithFoto(), paiId: 'parent', fotos: null, variacoesUid: [blue] };
+
+  it('uses the variant cover without reading its parent', async () => {
+    setDocs({ deriv1: { url: 'https://cdn/own.jpg' } });
+    await renderThumb(
+      <ProdutoThumbnail db={db} produto={{ ...produtoWithFoto(), paiId: 'parent' }} />,
+    );
+    expect(screen.getByRole('img', { name: 'Camiseta' }).getAttribute('src')).toBe(
+      'https://cdn/own.jpg',
+    );
+    expect(getParent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [blue, 'blue'],
+    [varianteFakePath('g-cor', 'v-verde'), 'default'],
+  ])('selects and zooms the parent cover for %s', async (uid, expected) => {
+    getParent.mockResolvedValueOnce({
+      data: () => ({
+        fotos: [
+          { arquivo400pxOuterRef: 'arquivos/default', arquivoOuterRef: 'arquivos/full-default' },
+          {
+            arquivo400pxOuterRef: 'arquivos/blue',
+            arquivoOuterRef: 'arquivos/full-blue',
+            variantePath: blue,
+          },
+        ],
+      }),
+    });
+    setDocs({ [expected]: { url: 'https://cdn/thumb.jpg' } });
+    snapById.current = { [`full-${expected}`]: loaded('https://cdn/full.jpg') };
+    wrap(<ProdutoThumbnail db={db} produto={{ ...variant, variacoesUid: [uid] }} />);
+    expect(screen.getByTestId('produto-thumbnail-loading')).toBeTruthy();
+    const image = await screen.findByRole('img', { name: 'Camiseta' });
+    expect(image.getAttribute('src')).toBe('https://cdn/thumb.jpg');
+    expect(getParent).toHaveBeenCalledWith({ id: 'parent' });
+    fireEvent.click(screen.getByRole('button', { name: 'Ampliar foto de Camiseta' }));
+    const zoom = within(screen.getByRole('dialog')).getByRole('img', { name: 'Camiseta' });
+    expect(zoom.getAttribute('src')).toBe('https://cdn/full.jpg');
+  });
+
+  it('shows the placeholder when the parent also has no photos', async () => {
+    getParent.mockResolvedValueOnce({ data: () => ({ fotos: null }) });
+    wrap(<ProdutoThumbnail db={db} produto={variant} />);
+    expect(await screen.findByLabelText('Foto indisponível')).toBeTruthy();
+    expect(allSubs()).toEqual([]);
+  });
+
   it('renders the broken-image placeholder when the produto has no foto', async () => {
     await renderThumb(
       <ProdutoThumbnail db={db} produto={{ nome: 'X', fotos: null } as unknown as Produto} />,
@@ -251,11 +314,7 @@ describe('ProdutoThumbnail', () => {
       ],
     } as unknown as Produto;
     await act(async () => {
-      rerender(
-        <MantineTestProvider>
-          <ProdutoThumbnail db={db} produto={other} zoomable={false} />
-        </MantineTestProvider>,
-      );
+      rerender(<ProdutoThumbnail db={db} produto={other} zoomable={false} />);
     });
     const img = screen.getByRole('img', { name: 'Boné' });
     expect(img.getAttribute('src')).toBe('https://cdn/deriv2.jpg');

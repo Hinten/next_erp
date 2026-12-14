@@ -15,6 +15,7 @@ import {
   PENDENCIA_RECLAMACAO,
   SITUACAO_ANUNCIO_FORA_DA_SINCRONIZACAO,
   TIPO_AVISO,
+  avisoAnuncioDeStatusLi,
   motivoCategoriaSemVinculoLiSchema,
   motivoContaAmazonSchema,
   motivoEstoqueVinculoLiSchema,
@@ -269,6 +270,13 @@ function fraseMotivoPrecoParado(valor: Aviso['params'][string] | undefined): str
   return codigo.success
     ? FRASE_MOTIVO_PRECO_PARADO_LI[codigo.data]
     : 'confira os preços desses produtos no ERP e na loja';
+}
+
+/** What closes a listing aviso: the producer's own rule ({@link avisoAnuncioDeStatusLi}). */
+function fraseDeEncerramentoAnuncioLi(params: Aviso['params']): string {
+  return avisoAnuncioDeStatusLi(params)
+    ? 'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.'
+    : 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
 }
 
 /**
@@ -1308,6 +1316,14 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
       `preço: ${fraseMotivoPrecoParado(params.motivo)}. Enquanto isso a Loja Integrada mantém o ` +
       `preço que já tinha.${fraseAmostra(params)} O aviso se encerra quando a conferência diária ` +
       'de preços não encontrar mais nenhum caso.',
+  },
+  // A frase vem pronta do job (`params.mensagem`, o mesmo texto do cartão do produto): o leitor
+  // não a remonta a partir do código.
+  [TIPO_AVISO.lojaIntegradaAnuncio]: {
+    titulo: 'Anúncio na Loja Integrada',
+    corpo: (params) =>
+      `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
+      fraseDeEncerramentoAnuncioLi(params),
   },
   // Sem `runbook` nos dois avisos por CONTA da Amazon: o conserto está no app —
   // uma nova autorização pelo painel de conexão da conta (o link do aviso).

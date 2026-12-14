@@ -3,10 +3,9 @@
 import { memo, useState } from 'react';
 import { Center, Image, Skeleton, UnstyledButton } from '@mantine/core';
 import { IconPhotoOff } from '@tabler/icons-react';
-import { skipToken, useQuery } from '@tanstack/react-query';
-import { getDoc, type Firestore } from 'firebase/firestore';
-import { fotosForVariacao, type Foto, type Produto } from '@delfrance/schemas';
-import { produtoCollection } from '@/lib/data/produtoCollection';
+import type { Firestore } from 'firebase/firestore';
+import type { Foto, Produto } from '@delfrance/schemas';
+import { useProdutoCover } from '@/lib/produtos/useProdutoCover';
 import { useProdutoFotoUrl } from '@/lib/produtos/fotoCapa';
 import { fotoArquivoIdCandidates } from '@/lib/produtos/fotoRefs';
 
@@ -26,22 +25,9 @@ export const ProdutoFotoCell = memo(function ProdutoFotoCell({
   alt = '',
   onPreview,
 }: ProdutoFotoCellProps) {
-  const ownCover = produto?.fotos?.[0];
-  const paiId = !ownCover && produto?.paiId && !produto.paiId.includes('/') ? produto.paiId : null;
-  const parent = useQuery({
-    queryKey: ['produto-foto-pai', paiId],
-    queryFn:
-      paiId === null
-        ? skipToken
-        : async () => {
-            const snap = await getDoc(produtoCollection.docRef(db, {}, paiId));
-            return snap.data()?.fotos ?? null;
-          },
-  });
-
-  const cover = ownCover ?? fotosForVariacao(null, parent.data, produto?.variacoesUid)[0];
+  const { cover, pending } = useProdutoCover(db, produto);
   const arquivoIds = fotoArquivoIdCandidates(cover);
-  if (paiId !== null && parent.isPending) {
+  if (pending) {
     return <Skeleton w={size} h={size} radius="sm" style={{ flexShrink: 0 }} />;
   }
 

@@ -86,6 +86,11 @@ export const MOTIVO_AVISO_LI = {
   tokenValidado: 'token-validado',
   /** The sweep found the stored expiry further out than the threshold. */
   validadeEmDia: 'validade-em-dia',
+  /**
+   * The token is stored with NO expiry (the operator's "o token não expira"):
+   * a save, a renewal or the sweep found nothing left to warn about.
+   */
+  tokenSemValidade: 'token-sem-validade',
   /** The sweep found the credential not parked. */
   semReconexaoPendente: 'sem-reconexao-pendente',
   /** The token was removed, or the conta holds none. */
@@ -158,6 +163,14 @@ export function relogioDoEnvioDeEstoqueUs(ms: number): number {
  * converts at exactly its two sites.
  */
 export function relogioDoEnvioDePrecoUs(ms: number): number {
+  return agoraUsDe({ nowMs: ms });
+}
+
+/**
+ * The clock of a listing job's aviso (master plan step 11): the ms the job's dispatch read when
+ * it ended. Through {@link agoraUsDe}, so this module still converts at exactly its two sites.
+ */
+export function relogioDoAnuncioUs(ms: number): number {
   return agoraUsDe({ nowMs: ms });
 }
 
@@ -315,6 +328,7 @@ export const TIPOS_AVISO_POR_ENTIDADE_LI: ReadonlySet<TipoAviso> = new Set<TipoA
   TIPO_AVISO.lojaIntegradaEstoqueVinculo,
   TIPO_AVISO.lojaIntegradaPrecoRecusado,
   TIPO_AVISO.lojaIntegradaPrecoParado,
+  TIPO_AVISO.lojaIntegradaAnuncio,
 ]);
 
 /**
@@ -332,6 +346,7 @@ export const TIPOS_AVISO_LI: ReadonlySet<string> = new Set([
   ...TIPOS_AVISO_IMPORTACAO_PRODUTOS_LI,
   ...TIPOS_AVISO_ESTOQUE_LI,
   ...TIPOS_AVISO_PRECO_LI,
+  TIPO_AVISO.lojaIntegradaAnuncio,
 ]);
 
 /**
@@ -468,10 +483,16 @@ export function resolverAvisoDeContaRemovida(
   return resolverAviso(db, chave, MOTIVO_AVISO_LI.contaRemovida, agora, semente);
 }
 
-/** What {@link sincronizarAvisoDeExpiracao} did. */
+/** What {@link sincronizarAvisoDeExpiracao} did. `dias` is `null` for a token with no expiry. */
 export type SincroniaExpiracao =
   | { readonly acao: 'avisado'; readonly dias: number; readonly resultado: ResultadoAviso }
-  | { readonly acao: 'resolvido'; readonly dias: number; readonly fechou: boolean };
+  | { readonly acao: 'resolvido'; readonly dias: number | null; readonly fechou: boolean };
+
+/** The stored expiry as the sync reads it: `null` is "o token não expira". */
+export interface ValidadeArmazenadaLi extends Omit<ExpiracaoLi, 'tokenExpiraEmMs'> {
+  /** ms — the stored `tokenExpiraEmMs`; `null` for a token with no expiry. */
+  readonly tokenExpiraEmMs: number | null;
+}
 
 /**
  * The ONE threshold decision: raise at or below `LIMIAR_AVISO_TOKEN_LI_DIAS`
@@ -480,16 +501,31 @@ export type SincroniaExpiracao =
  *
  * `motivoSeResolver` names WHY a far-away date closes the row: a validated
  * write says `token-validado`, the sweep `validade-em-dia`.
+ *
+ * A token stored with NO expiry (`tokenExpiraEmMs: null`, the operator's "o
+ * token não expira") is never warned about: the row is resolved as
+ * `token-sem-validade` whoever asks — so switching a dated token to "não
+ * expira" closes a row its date had opened, and the sweep never reopens it.
  */
 export async function sincronizarAvisoDeExpiracao(
   db: Firestore,
-  evento: ExpiracaoLi,
+  evento: ValidadeArmazenadaLi,
   motivoSeResolver: MotivoAvisoLi,
   deps: AvisoDepsLi,
 ): Promise<SincroniaExpiracao> {
-  const dias = diasParaExpirarLi(evento.tokenExpiraEmMs, deps.nowMs);
+  const { tokenExpiraEmMs } = evento;
+  if (tokenExpiraEmMs === null) {
+    const fechou = await resolverExpiracaoToken(
+      db,
+      evento.integracaoId,
+      MOTIVO_AVISO_LI.tokenSemValidade,
+      deps,
+    );
+    return { acao: 'resolvido', dias: null, fechou };
+  }
+  const dias = diasParaExpirarLi(tokenExpiraEmMs, deps.nowMs);
   if (dias <= LIMIAR_AVISO_TOKEN_LI_DIAS) {
-    const { resultado } = await avisarExpiracaoToken(db, evento, deps);
+    const { resultado } = await avisarExpiracaoToken(db, { ...evento, tokenExpiraEmMs }, deps);
     return { acao: 'avisado', dias, resultado };
   }
   const fechou = await resolverExpiracaoToken(db, evento.integracaoId, motivoSeResolver, deps);
@@ -725,8 +761,8 @@ async function semDerrubarAEscrita(
 export interface EscritaValidadaLi {
   readonly integracaoId: string;
   readonly lojaNome: string;
-  /** ms — the expiry just stored. */
-  readonly tokenExpiraEmMs: number;
+  /** ms — the expiry just stored; `null` for "o token não expira". */
+  readonly tokenExpiraEmMs: number | null;
   /** µs — the write's commit time: the reconexão aviso's clock. */
   readonly versaoUs: number;
 }
@@ -738,7 +774,8 @@ export interface EscritaValidadaLi {
  *    late raise from an older park is then dropped by `escreverAviso`;
  *  - the expiry aviso goes through the ONE threshold decision
  *    ({@link sincronizarAvisoDeExpiracao}): raised with fresh params at or
- *    below 30 days, resolved above.
+ *    below 30 days, resolved above — and resolved as `token-sem-validade` when
+ *    the token was saved with no expiry.
  */
 export function sincronizarAvisosAposValidacao(
   db: Firestore,

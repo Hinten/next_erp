@@ -1,0 +1,279 @@
+/**
+ * An Enviar end to end, **for tests only** (the `fakeDb.ts` rule: nothing outside a `*.test.ts`
+ * imports this) — master plan step 11. The ERP side of the family the store of `lojaAnuncioLi.ts`
+ * holds: the root `prod-pai` (SKU `SKU-A`) and its variation `prod-filho-1` (`SKU-A-1`), linked for
+ * `conta-1` to 500 and 501, with the values `paiNaLojaLi` and `filhoNaLojaLi` show, so an
+ * Enviar over an untouched family changes nothing. Every value is invented.
+ *
+ * {@link montarEnviarLi} runs it over the Pausar rig (`rigStatusLi.ts`: one store, one Firestore,
+ * one queue), started by the real start write.
+ */
+import {
+  ACAO_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
+  type FichaAnuncioLi,
+  varianteFakePath,
+} from '@delfrance/schemas';
+
+import {
+  type ExecutorDePassoLi,
+  PASSOS_ANUNCIO_LI,
+  type TabelaDePassosLi,
+} from '../anuncio/despachoAnuncio';
+import { gravarInicioAnuncioLi, lerAnuncioLi } from '../anuncio/estadoAnuncio';
+import { ACAO_ENVIAR_LI } from '../anuncio/passosEnviar';
+import { type DocData, type FakeDb, asDb } from './fakeDb';
+import { seedConta } from './fixtures';
+import {
+  GRADE_ANUNCIO_LI,
+  ID_FILHO_ANUNCIO_LI,
+  ID_PAI_ANUNCIO_LI,
+  detalheFilhoDaLojaLi,
+} from './lojaAnuncioLi';
+import { uriProdutoLi } from './produtosLi';
+import { seedLinkFilho } from './reconcileEstoqueLi';
+import { type OpcoesRigStatusLi, montarStatusLi } from './rigStatusLi';
+
+export const CONTA_ENVIAR_LI = 'conta-1';
+export const RAIZ_ENVIAR_LI = 'prod-pai';
+export const FILHO_ENVIAR_LI = 'prod-filho-1';
+export const FILHO_2_ENVIAR_LI = 'prod-filho-2';
+/** The store id of the second variation, when there is one. */
+export const ID_FILHO_2_ENVIAR_LI = 502;
+export const GRUPO_ENVIAR_LI = 'grupo-1';
+
+/** The card that repeats the store's main product. */
+export const FICHA_ENVIAR_LI: FichaAnuncioLi = {
+  categorias: [1],
+  marca: 1,
+  destaque: false,
+  usado: false,
+  descricao: null,
+};
+
+export interface OpcoesFamiliaEnviarLi {
+  /** Over the root's document. */
+  readonly raiz?: DocData;
+  /** Over the variation's document. */
+  readonly filho?: DocData;
+  /** The root's own description; `null`: no extra document. */
+  readonly descricao?: string | null;
+  /** A second variation (`SKU-A-2`, linked to 502), over its document; absent: none. */
+  readonly segundoFilho?: DocData;
+  /** A second grupo, `grupo-2`: grade 8947, its option 3 standing for `var-x`. */
+  readonly segundoGrupo?: boolean;
+}
+
+/** The ERP family, its links, its grupo and the root's description. */
+export function seedFamiliaEnviarLi(db: FakeDb, o: OpcoesFamiliaEnviarLi = {}): void {
+  seedConta(db, CONTA_ENVIAR_LI);
+  db.seed(`produtos/${RAIZ_ENVIAR_LI}`, {
+    sku: 'SKU-A',
+    nome: 'Produto 500',
+    paiId: null,
+    pesoBrutoKg: 0.2,
+    alturaCm: 10,
+    larguraCm: 12,
+    profundidadeCm: 14,
+    ...o.raiz,
+  });
+  db.seed(`produtos/${FILHO_ENVIAR_LI}`, {
+    sku: 'SKU-A-1',
+    nome: 'Produto 501',
+    paiId: RAIZ_ENVIAR_LI,
+    ordem: 1,
+    variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-1')],
+    integracoesComProduto: [CONTA_ENVIAR_LI],
+    ...o.filho,
+  });
+  seedLinkFilho(db, RAIZ_ENVIAR_LI, 'link-500', CONTA_ENVIAR_LI, ID_PAI_ANUNCIO_LI, {
+    paiProdutoIntegradaId: null,
+  });
+  seedLinkFilho(db, FILHO_ENVIAR_LI, 'link-501', CONTA_ENVIAR_LI, ID_FILHO_ANUNCIO_LI, {
+    paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+  });
+  const dois = o.segundoFilho !== undefined;
+  if (dois) {
+    db.seed(`produtos/${FILHO_2_ENVIAR_LI}`, {
+      sku: 'SKU-A-2',
+      nome: 'Produto 502',
+      paiId: RAIZ_ENVIAR_LI,
+      ordem: 2,
+      variacoesUid: [varianteFakePath(GRUPO_ENVIAR_LI, 'var-2')],
+      integracoesComProduto: [CONTA_ENVIAR_LI],
+      ...o.segundoFilho,
+    });
+    seedLinkFilho(db, FILHO_2_ENVIAR_LI, 'link-502', CONTA_ENVIAR_LI, ID_FILHO_2_ENVIAR_LI, {
+      paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+    });
+  }
+  const opcao = (id: number, variacao: string) => ({
+    li_option_id: id,
+    li_option_name: null,
+    arakene_variation_id: [variacao],
+  });
+  db.seed(`grupoDeVariacoes/${GRUPO_ENVIAR_LI}`, {
+    nome: 'Cor',
+    variacoes: [{ id: 'var-1', nome: 'Azul' }, ...(dois ? [{ id: 'var-2', nome: 'Verde' }] : [])],
+    linksVariacoesli: [
+      {
+        name: null,
+        grade_id: GRADE_ANUNCIO_LI,
+        integracaoLiId: CONTA_ENVIAR_LI,
+        variationOptions: [
+          opcao(ID_FILHO_ANUNCIO_LI, 'var-1'),
+          ...(dois ? [opcao(ID_FILHO_2_ENVIAR_LI, 'var-2')] : []),
+        ],
+      },
+    ],
+  });
+  if (o.segundoGrupo === true) {
+    db.seed('grupoDeVariacoes/grupo-2', {
+      nome: 'Tamanho',
+      variacoes: [{ id: 'var-x', nome: 'P' }],
+      linksVariacoesli: [
+        {
+          name: null,
+          grade_id: 8947,
+          integracaoLiId: CONTA_ENVIAR_LI,
+          variationOptions: [opcao(3, 'var-x')],
+        },
+      ],
+    });
+  }
+  const descricao = o.descricao === undefined ? '<p>texto</p>' : o.descricao;
+  if (descricao !== null) {
+    db.seed(`produtos/${RAIZ_ENVIAR_LI}/extraData/singleton`, { descricao });
+  }
+}
+
+/** A photo step that has nothing to do: the production table has no executor for it. */
+const SEM_FOTOS: ExecutorDePassoLi = {
+  executar: () =>
+    Promise.resolve({
+      kind: 'feito',
+      fatos: [],
+      decisoes: {},
+      notas: [],
+      estagioTerminado: true,
+    }),
+};
+
+/** The production table, with the photo steps answering `feito`, so an Enviar reaches its end. */
+export const PASSOS_COM_FOTOS_LI: TabelaDePassosLi = {
+  ...PASSOS_ANUNCIO_LI,
+  [ACAO_ANUNCIO_LI.enviar]: {
+    ...ACAO_ENVIAR_LI,
+    passos: {
+      ...ACAO_ENVIAR_LI.passos,
+      [ETAPA_ANUNCIO_LI.foto]: SEM_FOTOS,
+      [ETAPA_ANUNCIO_LI.conferirFotos]: SEM_FOTOS,
+      [ETAPA_ANUNCIO_LI.apagarFoto]: SEM_FOTOS,
+    },
+  },
+};
+
+export interface OpcoesRigEnviarLi extends OpcoesRigStatusLi {
+  readonly familia?: OpcoesFamiliaEnviarLi;
+}
+
+/** The ERP produto behind each store id of the family. */
+const ERP_DO_ID: Readonly<Record<number, string>> = {
+  [ID_PAI_ANUNCIO_LI]: RAIZ_ENVIAR_LI,
+  [ID_FILHO_ANUNCIO_LI]: FILHO_ENVIAR_LI,
+  [ID_FILHO_2_ENVIAR_LI]: FILHO_2_ENVIAR_LI,
+};
+
+/** The Pausar rig with the ERP family of this module; `passos` default: the production table. */
+export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
+  const rig = montarStatusLi(o);
+  seedFamiliaEnviarLi(rig.db, o.familia);
+  if (o.familia?.segundoFilho !== undefined) {
+    const pai = rig.paiNaLoja();
+    const filhos = Array.isArray(pai.filhos) ? pai.filhos : [];
+    pai.filhos = [...filhos, uriProdutoLi(ID_FILHO_2_ENVIAR_LI)];
+    rig.p.estado.produtos.set(
+      ID_FILHO_2_ENVIAR_LI,
+      detalheFilhoDaLojaLi(ID_FILHO_2_ENVIAR_LI, ID_PAI_ANUNCIO_LI, {
+        sku: 'SKU-A-2',
+        marca: '/api/v1/marca/1',
+      }),
+    );
+  }
+  let execucoes = 0;
+
+  /** A click on Enviar: the start write, then the first task. */
+  async function iniciarEnviar(c: { readonly ficha?: FichaAnuncioLi } = {}): Promise<string> {
+    const db = asDb(rig.db);
+    const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI };
+    const execucao = `exec-enviar-${String(++execucoes)}`;
+    const agoraMs = rig.relogio.agoraMs;
+    const g = await gravarInicioAnuncioLi(
+      db,
+      alvo,
+      await lerAnuncioLi(db, CONTA_ENVIAR_LI, RAIZ_ENVIAR_LI),
+      {
+        acao: ACAO_ANUNCIO_LI.enviar,
+        execucao,
+        agoraMs,
+        ficha: c.ficha ?? FICHA_ENVIAR_LI,
+        fichaEm: agoraMs,
+        opcoes: { mostrar: false, baixarPreco: false },
+        ausenciaConfirmada: null,
+      },
+    );
+    if (g.kind !== 'gravado') throw new Error('rigEnviarLi: o início perdeu');
+    await rig.agendador.enfileirar({ tipo: 'anuncio', ...alvo, execucao, seq: 0 }, { atrasoS: 0 });
+    return execucao;
+  }
+
+  /** Each PUT: its store id and body. */
+  const putsPorId = () =>
+    rig.registroDosPuts.map((put) => ({
+      id: Number(/\d+$/.exec(put.caminho)?.[0]),
+      corpo: put.corpo,
+    }));
+
+  /**
+   * What every edit keeps (an Enviar's PUTs): one PUT per dispatch at most, each after a reservation
+   * of that dispatch for that very product, while the job runs; no photos in a body; no main
+   * product's `ativo` changed; no categories in a variation's body.
+   */
+  function invariantesEnviar(): readonly string[] {
+    const quebras: string[] = [];
+    const porDespacho = new Map<string | null, number>();
+    for (const [n, put] of rig.registroDosPuts.entries()) {
+      if (put.acao !== ACAO_ANUNCIO_LI.enviar) continue;
+      const onde = `PUT ${String(n + 1)}`;
+      const id = Number(/^\/v1\/produto\/(\d+)$/.exec(put.caminho)?.[1]);
+      const erp = ERP_DO_ID[id];
+      porDespacho.set(put.despacho, (porDespacho.get(put.despacho) ?? 0) + 1);
+      if (erp === undefined) {
+        quebras.push(`${onde}: ${put.caminho}`);
+        continue;
+      }
+      const reserva = put.emEscrita[erp];
+      if (reserva?.idLi !== id || reserva.despacho !== put.despacho) {
+        quebras.push(`${onde}: sem a reserva deste despacho`);
+      }
+      if (put.estado !== 'executando') quebras.push(`${onde}: o trabalho já tinha acabado`);
+      if (Object.hasOwn(put.corpo, 'imagens')) quebras.push(`${onde}: mandou fotos`);
+      if (id === ID_PAI_ANUNCIO_LI && put.corpo.ativo !== put.ativoNaLoja) {
+        quebras.push(`${onde}: mudou o ativo do produto principal`);
+      }
+      if (id !== ID_PAI_ANUNCIO_LI && (put.corpo.categorias ?? null) !== null) {
+        quebras.push(`${onde}: uma variação com categorias`);
+      }
+    }
+    for (const [despacho, n] of porDespacho) {
+      if (n > 1) quebras.push(`${String(despacho)}: ${String(n)} PUTs`);
+    }
+    const outras = rig.p.requisicoes.filter((r) => r.metodo !== 'GET' && r.metodo !== 'PUT');
+    for (const r of outras) quebras.push(`${r.metodo} ${r.caminho}`);
+    return quebras;
+  }
+
+  return { ...rig, iniciarEnviar, putsPorId, invariantesEnviar };
+}
+
+export type RigEnviarLi = ReturnType<typeof montarEnviarLi>;

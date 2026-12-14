@@ -98,7 +98,7 @@ const conversaEnter: Conversa = conversaSchema.parse({
     valor: '5511999998888',
     identidadeId: 'wa-contact',
     revision: 1,
-    ultimaMensagemEm: 1,
+    ultimaMensagemEm: Date.now(),
   },
   nome: 'Cliente',
 });
@@ -114,7 +114,7 @@ const conversaFull: Conversa = conversaSchema.parse({
     valor: '5511999998888',
     identidadeId: 'wa-contact',
     revision: 1,
-    ultimaMensagemEm: 1,
+    ultimaMensagemEm: Date.now(),
   },
   nome: 'Cliente',
 });
@@ -144,6 +144,52 @@ afterEach(() => {
     mensagemId: 'm1',
     respostaBloqueada: null,
   });
+});
+
+it('closes at the deadline without losing the draft and reopens on customer reply', () => {
+  vi.useFakeTimers();
+  try {
+    const abrir = vi.fn();
+    const queryClient = new QueryClient();
+    const view = (ultimaMensagemEm: number) => (
+      <QueryClientProvider client={queryClient}>
+        <MantineTestProvider>
+          <ChatComposer
+            conversaId="window"
+            conversa={{
+              ...conversaFull,
+              whatsappDestino: { ...conversaFull.whatsappDestino!, ultimaMensagemEm },
+            }}
+            addOptimistic={vi.fn()}
+            markOptimisticError={vi.fn()}
+            abrirModelos={abrir}
+          />
+        </MantineTestProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(Date.now() - 86_399_000));
+    const input = screen.getByPlaceholderText(/Digite uma mensagem/);
+    fireEvent.change(input, { target: { value: 'Meu rascunho' } });
+    expect(screen.getByLabelText('Enviar')).toHaveProperty('disabled', false);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByText('Janela de atendimento encerrada')).toBeTruthy();
+    expect(input).toHaveProperty('disabled', true);
+    expect(screen.queryByLabelText('Anexar')).toBeNull();
+    expect(screen.getByLabelText('Enviar')).toHaveProperty('disabled', true);
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(setDocMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar modelo' }));
+    expect(abrir).toHaveBeenCalledOnce();
+    rerender(view(Date.now()));
+    expect(input).toHaveProperty('disabled', false);
+    expect(input).toHaveProperty('value', 'Meu rascunho');
+    expect(screen.getByLabelText('Anexar')).toBeTruthy();
+    expect(screen.queryByText('Janela de atendimento encerrada')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe('ChatComposer — attachment upload + audio caption hint', () => {

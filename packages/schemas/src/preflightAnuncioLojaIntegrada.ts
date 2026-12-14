@@ -152,11 +152,11 @@ function emOrdem(recusas: readonly RecusaAnuncioLi[]): RecusaAnuncioLi[] {
 
 const emBranco = (texto: string | null | undefined) => (texto ?? '').trim() === '';
 
-function campo(membro: MembroDoPreflightLi, nome: string): unknown {
+function campo(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): unknown {
   return Object.hasOwn(membro.dados, nome) ? membro.dados[nome] : null;
 }
 
-function texto(membro: MembroDoPreflightLi, nome: string): string {
+function texto(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): string {
   const v = campo(membro, nome);
   return typeof v === 'string' ? v : '';
 }
@@ -165,16 +165,31 @@ function texto(membro: MembroDoPreflightLi, nome: string): string {
  * A stored list of refs. What is no text stays in the list as `''`, a ref that names nothing: dropped,
  * a child would go to the store with one option less.
  */
-function refs(membro: MembroDoPreflightLi, nome: string): string[] {
+function refs(membro: Pick<MembroDoPreflightLi, 'dados'>, nome: string): string[] {
   const v = campo(membro, nome) ?? [];
   const lista: readonly unknown[] = Array.isArray(v) ? v : [v];
   return lista.map((ref) => (typeof ref === 'string' ? ref : ''));
 }
 
-/** The SKU, else the name, else the id. */
-function rotulo(membro: MembroDoPreflightLi): string {
-  const nomes = [texto(membro, 'sku'), texto(membro, 'nome')];
-  return nomes.find((n) => !emBranco(n)) ?? membro.id;
+/**
+ * How a sentence names an ERP produto: its SKU, else its name, else its id (a blank text names
+ * nothing). Equal: a `sku` and the same `sku` with another `nome`. Distinct: a blank `sku` falls to
+ * the `nome`, and both blank to the id.
+ */
+export function rotuloDoProdutoErpLi(p: Pick<MembroDoPreflightLi, 'id' | 'dados'>): string {
+  const nomes = [texto(p, 'sku'), texto(p, 'nome')];
+  return nomes.find((n) => !emBranco(n)) ?? p.id;
+}
+
+const rotulo = rotuloDoProdutoErpLi;
+
+/** A variation's options as every check reads them: its `variacoesUid` against `grupos`. */
+export function opcoesDoMembroErpLi(
+  contaId: string,
+  membro: Pick<MembroDoPreflightLi, 'dados'>,
+  grupos: readonly GrupoComLinksLi[],
+): OpcaoDaVarianteLi[] {
+  return opcoesDoFilhoErpLi({ contaId, variacoesUid: refs(membro, 'variacoesUid'), grupos });
 }
 
 /** `nome`, or the id when it has none. */
@@ -293,13 +308,7 @@ function julgarMembro(
   const { conta, raiz, membro, grupos } = e;
   const filho = membro.id !== raiz.id;
   const vinculo = vinculoPublicadoLi(conta.id, membro.links);
-  const opcoes = filho
-    ? opcoesDoFilhoErpLi({
-        contaId: conta.id,
-        variacoesUid: refs(membro, 'variacoesUid'),
-        grupos,
-      })
-    : [];
+  const opcoes = filho ? opcoesDoMembroErpLi(conta.id, membro, grupos) : [];
   const recusas = recusasDoVinculo(e, vinculo);
   const quem = { rotulo: rotulo(membro) };
 
