@@ -26,7 +26,9 @@
  * (`definicoes.ts`, step 10), the download of a product type's JSON schema
  * (`documentoDefinicao.ts`, step 10), the Sellers read that validates a
  * self-authorized refresh token, `getMarketplaceParticipations`
- * (`vendedores.ts`), the per-call deadlines, the typed errors,
+ * (`vendedores.ts`), the Notifications API's destination and subscription
+ * reads and writes (`notificacoes.ts`, master plan W5) with the grantless LWA
+ * exchange they need (`lwa.ts`), the per-call deadlines, the typed errors,
  * and the wire schemas those consume.
  * Everything stateful (the credential store, the OAuth routes, the access-token
  * cache, the sweeps) is driven by the App Hosting backend `apps/amazon`, which
@@ -49,8 +51,10 @@
  *    construction; the SP-API writes are `submitInvoice` (`entrega.ts`),
  *    `createRestrictedDataToken` (`tokens.ts`), `createScheduledPackageBulk`
  *    (`easyShip.ts`), `patchListingsItem` (`listings.ts`), `createFeedDocument`
- *    and `createFeed` (`feeds.ts`), and nothing writes to the provider before
- *    the cutover (D11). The other POST is the LWA token exchange.
+ *    and `createFeed` (`feeds.ts`), `createDestination` and
+ *    `createSubscription` (`notificacoes.ts`, a person's W5 script only), and
+ *    nothing writes to the provider before the cutover (D11). The other POST is
+ *    the LWA token exchange.
  *  - **Three non-SP-API GETs and one PUT**: the Easy Ship label download
  *    (`documentosEasyShip.ts`), the feed report download and the feed document
  *    upload (`documentosFeed.ts`), and the product type schema download
@@ -59,10 +63,11 @@
  *    header at all; the upload sends `content-type` alone.
  *  - **No OAuth route, no credential store, no token cache.** The access token
  *    is supplied per call by the caller and never kept here.
- *  - **No `client_credentials` (grantless) grant yet.** No pre-cutover step
- *    calls a grantless operation from code (`createDestination` /
- *    `createSubscription` are a manual action, master plan §4.26); the first
- *    planned consumer is P2's secret rotation, and it arrives with that step.
+ *  - **One `client_credentials` (grantless) grant, one scope.**
+ *    `trocarCredenciaisCliente` asks only for `sellingpartnerapi::notifications`
+ *    (a closed type, the form reads the constant), and its one consumer is the
+ *    person-run W5 script (§4.26: `createDestination` is "manual, by a
+ *    person"). No flow, task or route calls a grantless operation.
  *  - **No retry, no backoff, no rate limiter.** The rate-limit error carries
  *    `x-amzn-RateLimit-Limit` when Amazon sent it; durable retry belongs to the
  *    app.
@@ -130,3 +135,4 @@ export * from './documentosFeed';
 export * from './definicoes';
 export * from './documentoDefinicao';
 export * from './vendedores';
+export * from './notificacoes';

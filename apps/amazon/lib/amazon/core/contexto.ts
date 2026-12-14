@@ -48,8 +48,9 @@
  *
  * ## The call log (step 2b)
  *
- * Both package calls made here — the LWA refresh and every SP-API request —
- * get the logger's observer (`log.ts`), built from `deps.registro` (step 3's
+ * Every package call made here — the LWA refresh, the grantless exchange
+ * ({@link trocarCredenciaisClienteAmazon}, the W5 script's only) and every
+ * SP-API request — gets the logger's observer (`log.ts`), built from `deps.registro` (step 3's
  * flow, attempt and ids) with `deps.logger` and THIS loader's conta id written
  * LAST, so a `registro` can never relabel a line. One SP-API `get` can emit two
  * lines: the refresh, then the request. A caller cannot hand the package an
@@ -59,9 +60,11 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
   type CredencialSpApi,
+  ESCOPO_NOTIFICACOES_LWA,
   type SpApiLeituraClient,
   type TokenAcessoLwa,
   criarClienteSpApi,
+  trocarCredenciaisCliente,
   trocarRefreshToken,
 } from '@delfrance/integrations-amazon-sp-api';
 import { INTEGRACAO_TIPO, type Integracao } from '@delfrance/schemas';
@@ -81,7 +84,7 @@ import {
   CredencialAmazonAusenteError,
 } from './erros';
 import { type LoggerAmazon, type RegistroDeChamadaAmazon, criarObservadorAmazon } from './log';
-import { refDaCredencial } from './refCredencial';
+import { REF_SEM_CONCESSAO, refDaCredencial } from './refCredencial';
 import {
   CHAMADAS_ENV_AMAZON,
   lerChaveDeChamadasAmazon,
@@ -245,7 +248,7 @@ export async function loadAmazonContext(
 
 /**
  * ONE LWA refresh exchange, its call line written by the conta's observer —
- * one of this module's two observer sites. The getter above and the
+ * one of this module's three observer sites. The getter above and the
  * self-authorization check (`conta/autorizacaoManual.ts`, which validates a
  * pasted token BEFORE anything is stored) both go through it, so a refresh is
  * logged the same way whoever asks for it. Nothing is read or written here.
@@ -273,8 +276,41 @@ export function trocarRefreshTokenAmazon(
 }
 
 /**
+ * ONE GRANTLESS LWA exchange (`grant_type=client_credentials`, the
+ * Notifications API's scope), its call line written by the conta's observer —
+ * the third of this module's observer sites. The app's own pair is exchanged:
+ * no seller, no stored credential, nothing read or written here. The ref is
+ * {@link REF_SEM_CONCESSAO}, so its line says `lwa-sem-concessao`, and every
+ * SP-API call sent with the token it mints carries no ref version (no excerpt).
+ *
+ * Its ONE caller is the person-run W5 script's module
+ * (`notificacoes/assinaturaNotificacoes.ts`; master plan §4.26:
+ * `createDestination` is grantless). The conta id only labels the line: the
+ * token is the APP's, never the conta's.
+ */
+export function trocarCredenciaisClienteAmazon(
+  integracaoId: string,
+  deps: CredencialDeps,
+): Promise<TokenAcessoLwa> {
+  return trocarCredenciaisCliente({
+    aplicacao: deps.aplicacao,
+    ref: REF_SEM_CONCESSAO,
+    escopo: ESCOPO_NOTIFICACOES_LWA,
+    userAgent: AGENTE_USUARIO_AMAZON,
+    fetch: deps.fetch,
+    onChamada: criarObservadorAmazon({
+      ...deps.registro,
+      logger: deps.logger,
+      conta: integracaoId,
+    }),
+    gerarCorrelationId: deps.gerarCorrelationId,
+    agora: deps.agora,
+  });
+}
+
+/**
  * The read-only SP-API client of a conta, its call lines written by the
- * conta's observer — this module's other observer site. `obterCredencial` is
+ * conta's observer — the last of this module's three observer sites. `obterCredencial` is
  * called on EVERY request (the package keeps nothing): {@link loadAmazonContext}
  * hands it the uncached getter; the self-authorization check hands it the
  * access token its own exchange just minted.

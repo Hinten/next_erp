@@ -617,6 +617,8 @@ export {
   CAMINHO_RECEPTOR_AMAZON,
   CAMPO_CORPO_RELAY_AMAZON,
   MODELO_ENTRADA_RELAY_AMAZON,
+  NOME_DLQ_RELAY_AMAZON,
+  NOME_FILA_RELAY_AMAZON,
 } from './relayAmazon';
 
 // Admin-only / default-deny (NOT in ALL_DOMAINS) — the failures-only backlog of

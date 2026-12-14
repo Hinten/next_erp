@@ -103,6 +103,20 @@
  * event map: a batch fluxo type-checks here whether or not it also has a
  * single-target writer.
  *
+ * ## The manual entry (W5)
+ *
+ * {@link executarEscritaManualAmazon} is the engine's THIRD entry: a write a
+ * PERSON asked for from a script, where the master plan says the write is
+ * "manual, by a person" (§4.26: `createDestination` / `createSubscription`).
+ * It reads NO valve and plans nothing: the script is a dry run by default, its
+ * `--apply` is the gate, and it reads Amazon's state before and after. Its ONE
+ * caller is the W5 module `notificacoes/assinaturaNotificacoes.ts`, which only
+ * the `notificacoes:assinar` script imports (`estrutura.test.ts` keeps a roster
+ * of its own, apart from the other two). It reaches the write client through
+ * the same private helper, so the builder keeps its three places and the
+ * engine its one observer site. Never call it from a flow: a flow's write is
+ * gated by its valve, and this entry has none.
+ *
  * ⚠️ D11: nothing here runs while the read switch is off — the flow builds its
  * context first (`loadAmazonContext` refuses before any read), and this engine
  * takes that context. Before the window no flow calls it at all.
@@ -544,4 +558,36 @@ export async function executarLoteEscritaAmazon<
   if (plano.mensagens === 0) return { tipo: 'sem-escrita', plano, contagem };
   const resposta = await escreverUmaVez(e, (cliente) => e.escrever(cliente, plano));
   return { tipo: 'escrito', plano, resposta, contagem };
+}
+
+/* ------------------------------------------------------------------------------ */
+/*                     The manual entry (W5: a person-run script)                 */
+/* ------------------------------------------------------------------------------ */
+
+/** What a person-run script hands the engine (module header, "The manual entry"). */
+export interface EntradaEscritaManualAmazon<R> {
+  /**
+   * The credential getter the write is sent with, and the conta id that
+   * labels its call lines: a loaded context, or the W5 script's GRANTLESS one
+   * (the app's own token, minted by `trocarCredenciaisClienteAmazon`).
+   */
+  readonly contexto: Pick<ContextoAmazon, 'integracaoId' | 'obterAcesso'>;
+  readonly deps: DepsEscritaAmazon;
+  /** What the call lines say about the run (the script's flow). */
+  readonly registro?: RegistroDeChamadaAmazon;
+  /** The ONE write, through the client the engine built. */
+  readonly escrever: (cliente: SpApiEscritaClient) => Promise<R>;
+}
+
+/**
+ * One write a PERSON asked for (module header, "The manual entry"): no valve
+ * and no plan, because the operator's `--apply` is the gate and the caller
+ * has already read Amazon's state and passed the read switch. The write runs
+ * ONCE through the same helper as the other two entries — the same client
+ * builder, observer and forced-refresh-once rule — and its error propagates
+ * untouched: a cut or 5xx MAY HAVE LANDED, so the caller re-reads, never
+ * re-sends.
+ */
+export async function executarEscritaManualAmazon<R>(e: EntradaEscritaManualAmazon<R>): Promise<R> {
+  return escreverUmaVez(e, (cliente) => e.escrever(cliente));
 }
