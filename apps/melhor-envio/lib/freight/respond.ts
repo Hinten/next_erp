@@ -192,6 +192,27 @@ export function desfechoPagoIncertoResponse(etapa: 'checkout' | 'generate'): Nex
   );
 }
 
+export const ME_CODIGO_COMPRA_SEM_PERMISSAO = 'ME_COMPRA_SEM_PERMISSAO';
+
+/**
+ * The caller may read the freight (`frete.read` let it in, so it can quote and
+ * print) but may not BUY a label: it holds neither `pedido.write` nor
+ * `frete.write` (`podeComprarEtiqueta`). Answered before any read or Melhor
+ * Envio call. The browser shows the `error` text as is (a 403 is its
+ * `FreightAuthError`), so it names the permission to ask for.
+ */
+export function compraSemPermissaoResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      error:
+        'Você não tem permissão para comprar etiquetas: é preciso poder editar pedidos ' +
+        '(Pedidos → Editar) ou o frete (Frete → Editar). Peça a quem tem essa permissão.',
+      code: ME_CODIGO_COMPRA_SEM_PERMISSAO,
+    },
+    { status: 403 },
+  );
+}
+
 /**
  * The comprar claim's own refusals (#1677). The copy never says more than is
  * known: the paid window can close BEFORE `checkout` (nothing paid by this

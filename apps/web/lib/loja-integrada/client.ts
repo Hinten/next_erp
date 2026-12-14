@@ -604,7 +604,8 @@ export interface LojaIntegradaClient {
   ): Promise<RespostaRevisaoFiscalLi>;
   /**
    * Route a pedido still on its conta's Loja Integrada freight doc to its label
-   * target (`PERM.frete.write`): `escolha` is the operator's pick, `null` lets the
+   * target (`frete.read` + `pedido.write` or `frete.write`, the Melhor Envio buy's
+   * permission): `escolha` is the operator's pick, `null` lets the
    * stored override or the conta's `mapa` decide. A refusal is a 200
    * (`tipo: 'recusado'`), never an error. Bounded by
    * {@link PRAZO_ROTA_ETIQUETA_LI_MS}.
