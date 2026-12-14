@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CODIGO_ERRO_LI,
   ESTADO_FRETE,
@@ -16,7 +16,7 @@ import { showErrorNotification } from '@/lib/notifications/showErrorNotification
 import { lojaIntegradaClientFalso } from '@/lib/testing/lojaIntegradaClientFalso';
 
 import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
-import type { CheckoutData } from '@/lib/checkout/loadPedidoCheckout';
+import type { CheckoutData, FindPedidoResult } from '@/lib/checkout/loadPedidoCheckout';
 import type { PostSaveResult } from '@/lib/checkout/postSave';
 
 /**
@@ -161,13 +161,59 @@ describe("CheckoutScreen — the post-save gets the SCREEN's Shopee client (#152
   });
 });
 
-function renderTela() {
+function renderTela(fixture = staticFixture(DADOS)) {
   return render(
     <MantineTestProvider>
-      <CheckoutScreen fixture={staticFixture(DADOS)} />
+      <CheckoutScreen fixture={fixture} />
     </MantineTestProvider>,
   );
 }
+
+describe('CheckoutScreen — Limpar and Reiniciar', () => {
+  it('Limpar returns to the empty finder and ignores a pending lookup', async () => {
+    const fixture = staticFixture(DADOS);
+    let finishLookup!: (result: FindPedidoResult) => void;
+    const pending = new Promise<FindPedidoResult>((resolve) => {
+      finishLookup = resolve;
+    });
+    const load = vi.fn(fixture.load);
+    const find = vi.fn((text: string) => (text === 'pending' ? pending : fixture.find!(text)));
+    renderTela({ load, find });
+    const clear = await screen.findByRole('button', { name: 'Limpar' });
+    const finder = screen.getByPlaceholderText('Bipe ou digite o pedido') as HTMLInputElement;
+    fireEvent.change(finder, { target: { value: 'pending' } });
+    fireEvent.keyDown(finder, { key: 'Enter' });
+    expect(find).toHaveBeenLastCalledWith('pending');
+    fireEvent.click(clear);
+    await act(async () => {
+      finishLookup({ kind: 'one', candidate: { id: 'PED-2', numero: '5678' } });
+      await pending;
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(finder.value).toBe('');
+    expect(document.activeElement).toBe(finder);
+    expect(screen.queryByLabelText('Escanear produto')).toBeNull();
+    fireEvent.change(finder, { target: { value: 'PED-1' } });
+    fireEvent.keyDown(finder, { key: 'Enter' });
+    expect(await screen.findByLabelText('Escanear produto')).toBe(document.activeElement);
+    expect(h.salvar).not.toHaveBeenCalled();
+  });
+
+  it('Reiniciar reloads the selected order and focuses a blank scanner', async () => {
+    const fixture = staticFixture(DADOS);
+    const load = vi.fn(fixture.load);
+    renderTela({ ...fixture, load });
+    const scanner = await screen.findByLabelText('Escanear produto');
+    fireEvent.change(scanner, { target: { value: 'partial' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reiniciar' }));
+    const fresh = (await screen.findByLabelText('Escanear produto')) as HTMLInputElement;
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenLastCalledWith('PED-1');
+    expect(fresh.value).toBe('');
+    expect(document.activeElement).toBe(fresh);
+    expect(h.salvar).not.toHaveBeenCalled();
+  });
+});
 
 async function salvar() {
   const botao = (await screen.findByRole('button', { name: /Salvar/ })) as HTMLButtonElement;

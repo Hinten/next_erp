@@ -145,13 +145,14 @@ describe('checkoutReducer', () => {
     expect(deleted.engine!.log[0]!.excluidoMs).toBe(2000);
   });
 
-  it('clear wipes scans, keeps the pedido, and bumps the epoch', () => {
+  it('reloading the same pedido starts with every item pending again', () => {
     const scanned = reduceAll([
       { type: 'load/start', epoch: 1, pedidoId: 'ped1' },
       { type: 'load/success', epoch: 1, data: makeData() },
       { type: 'scan/apply', epoch: 1, produto: produto('p1'), meta: meta('s1') },
     ]);
-    const cleared = checkoutReducer(scanned, { type: 'clear', epoch: 2 });
+    const loading = checkoutReducer(scanned, { type: 'load/start', epoch: 2, pedidoId: 'ped1' });
+    const cleared = checkoutReducer(loading, { type: 'load/success', epoch: 2, data: makeData() });
     expect(cleared.epoch).toBe(2);
     expect(cleared.status).toBe('loaded');
     expect(cleared.engine!.log).toHaveLength(0);
@@ -167,6 +168,8 @@ describe('checkoutReducer', () => {
     const reset = checkoutReducer(scanned, { type: 'reset', epoch: 2 });
     expect(reset.status).toBe('empty');
     expect(reset.pedido).toBeNull();
+    expect(reset.pedidoId).toBeNull();
+    expect(reset.engine).toBeNull();
     expect(reset.epoch).toBe(2);
     expect(reset.formatoEtiqueta).toBe('zpl2');
   });

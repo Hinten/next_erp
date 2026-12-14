@@ -19,7 +19,7 @@ export interface BottomBarProps {
 }
 
 /**
- * The action bar under the panes: Limpar (wipe scans, keep pedido), Reiniciar
+ * The action bar under the panes: Limpar (return to order search), Reiniciar
  * (reload the same pedido fresh), Salvar (run the gate → transaction → post-save
  * sequence). Salvar is mutex'd by `saving` so a double-click can't double-commit.
  */
