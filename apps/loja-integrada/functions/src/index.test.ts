@@ -20,6 +20,12 @@ import {
   ORCAMENTO_DESPACHO_IMPORTACAO_LI_MS,
 } from '@delfrance/schemas';
 
+import { ATRASO_PAUSA_ANUNCIO_LI_S } from '../../lib/lojaIntegrada/anuncio/agendadorAnuncio';
+import {
+  PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
+  PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS,
+} from '../../lib/lojaIntegrada/anuncio/estadoAnuncio';
+import { PIOR_PASSO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosStatus';
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
 import { PRAZO_ULTIMA_ESCRITA_MS } from '../../lib/lojaIntegrada/core/escrita';
 import { RITMO_ESCRITA_LI_MS } from '../../lib/lojaIntegrada/core/ritmo';
@@ -821,6 +827,31 @@ describe('filaEscritaLojaIntegrada — the declared options', () => {
       'apphosting@p.iam.gserviceaccount.com',
       '1-compute@developer.gserviceaccount.com',
     ]);
+  });
+
+  it('a listing step waits out another dispatch’s store write until that write can no longer be in flight', () => {
+    // The reservation is stamped by a dispatch that began before it; that dispatch starts no
+    // write later than PRAZO_ULTIMA_ESCRITA_MS after it began, and a write is cut at
+    // PRAZO_LI_MS.escrita. A younger reservation of another dispatch makes the step WAIT.
+    expect(PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS).toBe(300_000);
+    expect(PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS).toBeGreaterThanOrEqual(
+      PRAZO_ULTIMA_ESCRITA_MS + PRAZO_LI_MS.escrita,
+    );
+  });
+
+  it('a listing step’s worst case fits one attempt, and a job reads as stalled only after a whole retry ladder', () => {
+    // One dispatch runs one step; its slowest step, every call at its whole deadline.
+    expect(PIOR_PASSO_ANUNCIO_LI_MS).toBe(68_000);
+    expect(PIOR_PASSO_ANUNCIO_LI_MS).toBeLessThanOrEqual(timeoutMs);
+    // 30 min covers one task's whole retry ladder plus the pause delay; a chain stalled longer may be
+    // taken over, which is safe because a stale chain's decisions and reservations lose.
+    const tentativas = fila.retryConfig.maxAttempts ?? 0;
+    const backoffMs = (fila.retryConfig.maxBackoffSeconds ?? 0) * 1000;
+    const escadaMs = tentativas * timeoutMs + Math.max(tentativas - 1, 0) * backoffMs;
+    expect(PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS).toBe(1_800_000);
+    expect(PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS).toBeGreaterThanOrEqual(
+      escadaMs + ATRASO_PAUSA_ANUNCIO_LI_S * 1000,
+    );
   });
 });
 

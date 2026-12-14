@@ -368,6 +368,7 @@ export const codigoAnuncioLiSchema = z.enum([
   'credencial',
   'conferencia',
   'com-problemas',
+  'sem-copia-segura',
 ]);
 export type CodigoAnuncioLi = z.infer<typeof codigoAnuncioLiSchema>;
 
@@ -400,6 +401,7 @@ export const CODIGO_ANUNCIO_LI = {
   credencial: 'credencial',
   conferencia: 'conferencia',
   comProblemas: 'com-problemas',
+  semCopiaSegura: 'sem-copia-segura',
 } as const satisfies Record<string, CodigoAnuncioLi>;
 
 /**
@@ -436,6 +438,8 @@ export interface ParamsAnuncioLi {
   conferencia: { readonly acao: AcaoAnuncioLi };
   /** Only variations that were already in the store failed. */
   'com-problemas': { readonly n: number };
+  /** The main product's body could not be built from the store's own values alone: nothing sent. */
+  'sem-copia-segura': { readonly rotulo: string; readonly acao: AcaoAnuncioLi };
 }
 
 /** How a stopped job leaves the store. */
@@ -540,6 +544,9 @@ const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C])
   'com-problemas': (p) =>
     'O envio terminou, mas ' +
     `${contar(p.n, 'item não foi atualizado', 'itens não foram atualizados')}. Veja a lista.`,
+  'sem-copia-segura': (p) =>
+    `Não foi possível ${ROTULO_ACAO[p.acao].toLowerCase()} ${p.rotulo} sem arriscar apagar dados ` +
+    'da loja, e nada foi enviado. Confira o produto no painel da loja.',
 };
 
 export function mensagemAnuncioLi<C extends CodigoAnuncioLi>(
@@ -547,6 +554,46 @@ export function mensagemAnuncioLi<C extends CodigoAnuncioLi>(
   params: ParamsAnuncioLi[C],
 ): string {
   return TEXTOS_ANUNCIO[codigo](params);
+}
+
+/**
+ * Whether an open `lojaIntegradaAnuncio` row is a status job's: raised by a Pausar or a Reativar
+ * (its `params.acao`) with a code that lost nothing (its `params.codigo`, never `dado-perdido`).
+ * Only such a row may a Pausar or a Reativar overwrite or close; any other, an unreadable one
+ * included, waits for an Enviar.
+ */
+export function avisoAnuncioDeStatusLi(params: unknown): boolean {
+  if (typeof params !== 'object' || params === null) return false;
+  const acao: unknown = Reflect.get(params, 'acao');
+  const codigo: unknown = Reflect.get(params, 'codigo');
+  return (
+    (acao === ACAO_ANUNCIO_LI.pausar || acao === ACAO_ANUNCIO_LI.reativar) &&
+    typeof codigo === 'string' &&
+    codigo !== CODIGO_ANUNCIO_LI.dadoPerdido
+  );
+}
+
+/** The codes whose own sentence already says how a stopped job leaves the store. */
+const DIZEM_COMO_FICOU: ReadonlySet<CodigoAnuncioLi> = new Set<CodigoAnuncioLi>([
+  CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+  CODIGO_ANUNCIO_LI.falhaInterna,
+  CODIGO_ANUNCIO_LI.valvula,
+  CODIGO_ANUNCIO_LI.conferencia,
+]);
+
+/**
+ * How a job of `acao` that ended with `codigo` is told to a person. A Pausar that did not end well
+ * always says the product may still be on sale.
+ */
+export function mensagemDoFimAnuncioLi<C extends CodigoAnuncioLi>(
+  acao: AcaoAnuncioLi,
+  codigo: C,
+  params: ParamsAnuncioLi[C],
+): string {
+  const texto = mensagemAnuncioLi(codigo, params);
+  return acao === ACAO_ANUNCIO_LI.pausar && !DIZEM_COMO_FICOU.has(codigo)
+    ? `${texto} ${COMO_FICOU.pausar.trimEnd()}`
+    : texto;
 }
 
 /* -------------------------------------------------------------------------- */

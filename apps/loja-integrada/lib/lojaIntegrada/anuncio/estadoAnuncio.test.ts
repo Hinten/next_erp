@@ -1,0 +1,731 @@
+/**
+ * Every write a listing dispatch makes to its document (master plan step 11), against the fake
+ * Firestore and its precondition model: what lands, what a lost reply is, and who wins a race.
+ * Every value is invented.
+ */
+import { describe, expect, it } from 'vitest';
+import { anuncioLojaIntegradaCollection } from '@delfrance/data/admin/collections';
+import { ACAO_ANUNCIO_LI, CODIGO_ANUNCIO_LI, ESTADO_ANUNCIO_LI } from '@delfrance/schemas';
+
+import { type DocData, FakeDb, asDb } from '../testing/fakeDb';
+import { AGORA_MS } from '../testing/fixtures';
+import {
+  type BrutoAnuncioLi,
+  type FatoAnuncioLi,
+  type FimAnuncioLi,
+  LiAnuncioConcorrenteError,
+  LiReservaPerdidaError,
+  MAX_NOTAS_ANUNCIO_LI,
+  PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS,
+  type PosseAnuncioLi,
+  carimbarLi,
+  checkpointLi,
+  decisaoSemFatosLi,
+  decisoesDoFimLi,
+  emAndamentoAnuncioLi,
+  encerrarLi,
+  gravarInicioAnuncioLi,
+  lerAnuncioLi,
+  marcaDoBrutoLi,
+  materializarFatosLi,
+  mesclarFatosLi,
+  mesclarNotasLi,
+  reservarLi,
+} from './estadoAnuncio';
+
+const CONTA = 'conta-1';
+const RAIZ = 'prod-pai';
+const CAMINHO = `anunciosLojaIntegrada/${CONTA}:${RAIZ}`;
+const relogio = { agoraMs: () => AGORA_MS };
+
+function docAnuncio(over: DocData = {}): DocData {
+  return {
+    contaId: CONTA,
+    produtoId: RAIZ,
+    acao: 'pausar',
+    estado: 'executando',
+    execucao: 'exec-1',
+    seq: 2,
+    pausas: 0,
+    despacho: 'despacho-anterior',
+    passo: { produtoId: RAIZ, etapa: 'pausar', pausas: 0 },
+    atualizadoEm: AGORA_MS - 1_000,
+    ...over,
+  };
+}
+
+function entrada(despacho: string, idLi = 500): DocData {
+  return {
+    idLi,
+    resumo: { ecoados: {}, enviados: {}, tinhaPreco: true, estoqueGerenciado: true },
+    vezes: 1,
+    despacho,
+    em: AGORA_MS,
+  };
+}
+
+function montar(over: DocData = {}) {
+  const db = new FakeDb();
+  db.seed(CAMINHO, docAnuncio(over));
+  return db;
+}
+
+async function posseDe(db: FakeDb, despacho = 'despacho-novo'): Promise<PosseAnuncioLi> {
+  const l = await lerAnuncioLi(asDb(db), CONTA, RAIZ);
+  if (l.kind === 'ausente') throw new TypeError('posseDe: ausente');
+  return {
+    contaId: CONTA,
+    produtoId: RAIZ,
+    execucao: 'exec-1',
+    seq: 2,
+    despacho,
+    versao: l.versao,
+    bruto: l.bruto,
+    marca: marcaDoBrutoLi(l.bruto),
+    reservado: [],
+  };
+}
+
+/** Another writer's write on the document, as a whole stored replacement. */
+function escreverPorFora(db: FakeDb, over: DocData) {
+  db.seed(CAMINHO, { ...db.ler(CAMINHO), ...over });
+}
+
+const reserva = (despacho: string): FatoAnuncioLi => ({
+  mapa: 'emEscrita',
+  produtoId: RAIZ,
+  por: entrada(despacho),
+});
+
+const proximoPasso = (bruto: BrutoAnuncioLi) => ({
+  seq: (bruto.seq as number) + 1,
+  passo: { produtoId: RAIZ, etapa: 'pausar', pausas: 0 },
+});
+
+describe('lerAnuncioLi', () => {
+  it('absent, parsed with its updateTime, and unparseable kept raw with its version', async () => {
+    const db = new FakeDb();
+    expect(await lerAnuncioLi(asDb(db), CONTA, RAIZ)).toEqual({ kind: 'ausente' });
+    const carimbo = db.seed(CAMINHO, docAnuncio());
+    const lido = await lerAnuncioLi(asDb(db), CONTA, RAIZ);
+    expect(lido.kind).toBe('lido');
+    if (lido.kind === 'lido') expect(lido.versao).toEqual(carimbo);
+    db.seed(CAMINHO, docAnuncio({ passo: 'quebrado' }));
+    const ilegivel = await lerAnuncioLi(asDb(db), CONTA, RAIZ);
+    expect(ilegivel.kind).toBe('ilegivel');
+    if (ilegivel.kind === 'ilegivel') {
+      expect(ilegivel.bruto.passo).toBe('quebrado');
+      expect(ilegivel.cabecalho?.execucao).toBe('exec-1');
+    }
+  });
+
+  it('⚠️ NEAR-MISS: a document whose stored key is another produto’s never reads `lido`', async () => {
+    const db = montar({ produtoId: 'prod-outro' });
+    const l = await lerAnuncioLi(asDb(db), CONTA, RAIZ);
+    expect(l.kind).toBe('ilegivel');
+    if (l.kind === 'ilegivel') expect(l.cabecalho).toBeNull();
+  });
+});
+
+describe('materializarFatosLi', () => {
+  const bruto = {
+    emEscrita: { [RAIZ]: entrada('despacho-1'), 'prod-filho': entrada('despacho-1', 501) },
+    intencao: { produtoId: RAIZ, sku: 'SKU-A', execucao: 'exec-1', despacho: 'despacho-1', em: 1 },
+  };
+
+  it('`por` sets the entry; the output is the WHOLE map, rebuilt from the stored one', () => {
+    const saida = materializarFatosLi(bruto, [
+      { mapa: 'ocultos', produtoId: RAIZ, por: 500 },
+      { mapa: 'emEscrita', produtoId: 'prod-x', por: entrada('despacho-2', 502) },
+    ]);
+    expect(saida.ocultos).toEqual({ [RAIZ]: 500 });
+    expect(Object.keys(saida.emEscrita as object).sort()).toEqual(['prod-filho', RAIZ, 'prod-x']);
+  });
+
+  it('`tirar` removes the judged value, and a whole field becomes null', () => {
+    const saida = materializarFatosLi(bruto, [
+      { mapa: 'emEscrita', produtoId: RAIZ, tirar: entrada('despacho-1') },
+      { campo: 'intencao', tirar: bruto.intencao },
+    ]);
+    expect(saida.emEscrita).toEqual({ 'prod-filho': entrada('despacho-1', 501) });
+    expect(saida.intencao).toBeNull();
+  });
+
+  it('⚠️ NEAR-MISS: a `tirar` of an entry another dispatch replaced keeps it, field untouched', () => {
+    const saida = materializarFatosLi(bruto, [
+      { mapa: 'emEscrita', produtoId: RAIZ, tirar: entrada('despacho-outro') },
+      { campo: 'intencao', tirar: { ...bruto.intencao, despacho: 'despacho-outro' } },
+    ]);
+    expect(saida).toEqual({});
+  });
+});
+
+describe('reservarLi, the reservation before a store write', () => {
+  it('lands on the posse’s version; the posse moves to its writeTime and records the fact', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    await reservarLi(asDb(db), posse, [reserva('despacho-novo')], relogio);
+    expect(db.ler(CAMINHO)?.emEscrita).toEqual({ [RAIZ]: entrada('despacho-novo') });
+    expect(db.ler(CAMINHO)?.despacho).toBe('despacho-novo');
+    expect(posse.versao).toEqual(db.carimboDe(CAMINHO));
+    expect(posse.reservado).toEqual([reserva('despacho-novo')]);
+  });
+
+  it('a lost reply is our own landed write: resolves, nothing thrown', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.respostaPerdidaNaProximaEscrita(CAMINHO);
+    await reservarLi(asDb(db), posse, [reserva('despacho-novo')], relogio);
+    expect(posse.versao).toEqual(db.carimboDe(CAMINHO));
+    expect(posse.reservado).toHaveLength(1);
+  });
+
+  it('beaten by a fact merge of the same run and step ⇒ `pausa`, posse on the fresh version', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { ocultos: { [RAIZ]: 500 } });
+    });
+    const err = await reservarLi(asDb(db), posse, [reserva('despacho-novo')], relogio).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(LiReservaPerdidaError);
+    expect((err as LiReservaPerdidaError).veredito).toBe('pausa');
+    expect(posse.versao).toEqual(db.carimboDe(CAMINHO));
+    expect(posse.reservado).toEqual([]);
+    expect(db.ler(CAMINHO)?.emEscrita).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'a takeover',
+      (db: FakeDb) => {
+        escreverPorFora(db, { execucao: 'exec-2', seq: 0 });
+        return Promise.resolve();
+      },
+    ],
+    [
+      'a deleted document',
+      async (db: FakeDb) => {
+        await anuncioLojaIntegradaCollection.docRef(asDb(db), {}, `${CONTA}:${RAIZ}`).delete();
+      },
+    ],
+  ])('beaten by %s ⇒ `parar`', async (_caso, fora) => {
+    const db = montar();
+    const posse = await posseDe(db);
+    const versao = posse.versao;
+    db.antesDaProximaEscrita(CAMINHO, async () => {
+      await fora(db);
+    });
+    const err = await reservarLi(asDb(db), posse, [reserva('despacho-novo')], relogio).catch(
+      (e: unknown) => e,
+    );
+    expect((err as LiReservaPerdidaError).veredito).toBe('parar');
+    expect(posse.versao).toBe(versao);
+  });
+});
+
+describe('checkpointLi, the step checkpoint', () => {
+  const decisao = (fatos: readonly FatoAnuncioLi[] = []) => ({ fatos, montar: proximoPasso });
+
+  it('lands: seq + 1, the next step, and the decision stamp; a fact patch carries none', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    expect(await checkpointLi(asDb(db), posse, decisao(), relogio)).toBe('gravado');
+    expect(db.ler(CAMINHO)).toMatchObject({
+      seq: 3,
+      despacho: 'despacho-novo',
+      atualizadoEm: AGORA_MS,
+    });
+    await mesclarFatosLi(asDb(db), CONTA, RAIZ, [{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }]);
+    const ultima = db.escritasEm(CAMINHO).at(-1)?.dados ?? {};
+    expect(Object.keys(ultima)).toEqual(['ocultos']);
+  });
+
+  it('a lost reply ⇒ `gravado`', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.respostaPerdidaNaProximaEscrita(CAMINHO);
+    expect(await checkpointLi(asDb(db), posse, decisao(), relogio)).toBe('gravado');
+    expect(db.ler(CAMINHO)?.seq).toBe(3);
+  });
+
+  it('beaten by another dispatch’s checkpoint (seq + 1) ⇒ `sucessor-de-outro`, our facts merged', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { seq: 3, despacho: 'despacho-outro' });
+    });
+    const r = await checkpointLi(
+      asDb(db),
+      posse,
+      decisao([{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }]),
+      relogio,
+    );
+    expect(r).toBe('sucessor-de-outro');
+    expect(db.ler(CAMINHO)).toMatchObject({
+      seq: 3,
+      despacho: 'despacho-outro',
+      ocultos: { [RAIZ]: 500 },
+    });
+  });
+
+  it('beaten by a fact merge ⇒ once more, re-derived from the FRESH document; the other fact kept', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { ocultos: { 'prod-filho': 501 } });
+    });
+    const vistos: unknown[] = [];
+    const r = await checkpointLi(
+      asDb(db),
+      posse,
+      {
+        fatos: [{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }],
+        montar: (b) => {
+          vistos.push(b.ocultos);
+          return proximoPasso(b);
+        },
+      },
+      relogio,
+    );
+    expect(r).toBe('gravado');
+    expect(vistos).toEqual([undefined, { 'prod-filho': 501 }]);
+    expect(db.ler(CAMINHO)?.ocultos).toEqual({ 'prod-filho': 501, [RAIZ]: 500 });
+  });
+
+  it('beaten twice by fact merges ⇒ LiAnuncioConcorrenteError', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { ocultos: { a: 1 } });
+    });
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { ocultos: { a: 2 } });
+    });
+    await expect(checkpointLi(asDb(db), posse, decisao(), relogio)).rejects.toBeInstanceOf(
+      LiAnuncioConcorrenteError,
+    );
+  });
+
+  it('⚠️ NEAR-MISS: beaten at the same seq by another DECISION (the stamp moved) ⇒ no retry', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { despacho: 'despacho-outro', atualizadoEm: AGORA_MS });
+    });
+    await expect(checkpointLi(asDb(db), posse, decisao(), relogio)).rejects.toBeInstanceOf(
+      LiAnuncioConcorrenteError,
+    );
+    expect(db.ler(CAMINHO)?.seq).toBe(2);
+  });
+
+  it('beaten by a takeover ⇒ `parado`: facts merged, no decision field moved', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { execucao: 'exec-2', seq: 0, despacho: 'despacho-novo-run' });
+    });
+    const antes = { execucao: 'exec-2', seq: 0, despacho: 'despacho-novo-run' };
+    const r = await checkpointLi(
+      asDb(db),
+      posse,
+      decisao([{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }]),
+      relogio,
+    );
+    expect(r).toBe('parado');
+    expect(db.ler(CAMINHO)).toMatchObject({ ...antes, ocultos: { [RAIZ]: 500 } });
+    expect(db.ler(CAMINHO)?.passo).toEqual(docAnuncio().passo);
+  });
+});
+
+describe('decisaoSemFatosLi, what tells one decision write from another', () => {
+  it('drops the five fact keys and keeps every decision key', () => {
+    const decisao = {
+      seq: 3,
+      passo: null,
+      membros: [],
+      gate: null,
+      avisos: [],
+      despacho: 'despacho-novo',
+      atualizadoEm: AGORA_MS,
+    };
+    const fatos = {
+      emEscrita: {},
+      ocultos: {},
+      intencao: null,
+      descricaoNaLoja: null,
+      fotos: null,
+    };
+    expect(decisaoSemFatosLi({ ...fatos, ...decisao })).toEqual(decisao);
+  });
+});
+
+describe('mesclarFatosLi, the fact merge', () => {
+  it('nothing to change ⇒ no write', async () => {
+    const db = montar({ ocultos: { [RAIZ]: 500 } });
+    const antes = db.escritas.length;
+    await mesclarFatosLi(asDb(db), CONTA, RAIZ, [{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }]);
+    await mesclarFatosLi(asDb(db), CONTA, RAIZ, []);
+    expect(db.escritas.length).toBe(antes);
+  });
+
+  it('three losses ⇒ throws', async () => {
+    const db = montar();
+    for (let i = 0; i < 3; i++) {
+      db.antesDaProximaEscrita(CAMINHO, () => {
+        escreverPorFora(db, { pausas: i + 1 });
+      });
+    }
+    await expect(
+      mesclarFatosLi(asDb(db), CONTA, RAIZ, [{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }]),
+    ).rejects.toBeInstanceOf(LiAnuncioConcorrenteError);
+  });
+
+  it('⚠️ NEAR-MISS: two losses, then it lands', async () => {
+    const db = montar();
+    for (let i = 0; i < 2; i++) {
+      db.antesDaProximaEscrita(CAMINHO, () => {
+        escreverPorFora(db, { pausas: i + 1 });
+      });
+    }
+    await mesclarFatosLi(asDb(db), CONTA, RAIZ, [{ mapa: 'ocultos', produtoId: RAIZ, por: 500 }]);
+    expect(db.ler(CAMINHO)?.ocultos).toEqual({ [RAIZ]: 500 });
+  });
+});
+
+describe('the end stamp and what the card keeps', () => {
+  const erroStatus: FimAnuncioLi = {
+    estado: ESTADO_ANUNCIO_LI.erro,
+    codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+    params: { acao: ACAO_ANUNCIO_LI.pausar },
+    problemas: [],
+    fatos: [],
+    notas: [],
+  };
+  const erroEnviar = {
+    codigo: 'sku-ja-existe',
+    codigoDe: 'enviar',
+    mensagem: 'frase do envio',
+    problemas: [{ produtoId: RAIZ, codigo: 'sku-ja-existe', mensagem: 'frase' }],
+  };
+
+  it('a status error over an open Enviar error keeps the card and adds ONE note with `caso`', () => {
+    const p = decisoesDoFimLi(erroEnviar, ACAO_ANUNCIO_LI.pausar, erroStatus);
+    expect(p).not.toHaveProperty('codigo');
+    expect(p).not.toHaveProperty('codigoDe');
+    expect(p).not.toHaveProperty('mensagem');
+    expect(p).not.toHaveProperty('problemas');
+    expect(p.avisos).toEqual([
+      expect.objectContaining({ codigo: 'loja-nao-respondeu', caso: 'pausar', itens: [] }),
+    ]);
+    const segunda = decisoesDoFimLi(
+      { ...erroEnviar, avisos: p.avisos },
+      ACAO_ANUNCIO_LI.pausar,
+      erroStatus,
+    );
+    expect(segunda.avisos).toHaveLength(1);
+  });
+
+  it('⚠️ NEAR-MISS: over an Enviar with no open code, the status error is written', () => {
+    const p = decisoesDoFimLi({ ...erroEnviar, codigo: null }, ACAO_ANUNCIO_LI.pausar, erroStatus);
+    expect(p).toMatchObject({ codigo: 'loja-nao-respondeu', codigoDe: 'pausar', problemas: [] });
+    expect(p).not.toHaveProperty('avisos');
+  });
+
+  it('an Enviar error over an open Enviar error replaces it; a `concluido` clears the card', () => {
+    const fim: FimAnuncioLi = { ...erroStatus, params: { acao: ACAO_ANUNCIO_LI.enviar } };
+    expect(decisoesDoFimLi(erroEnviar, ACAO_ANUNCIO_LI.enviar, fim)).toMatchObject({
+      codigo: 'loja-nao-respondeu',
+      codigoDe: 'enviar',
+    });
+    const ok: FimAnuncioLi = { estado: ESTADO_ANUNCIO_LI.concluido, fatos: [], notas: [] };
+    expect(decisoesDoFimLi({}, ACAO_ANUNCIO_LI.reativar, ok)).toEqual({
+      estado: 'concluido',
+      progresso: null,
+      codigo: null,
+      codigoDe: null,
+      mensagem: null,
+      problemas: [],
+    });
+    expect(decisoesDoFimLi({}, ACAO_ANUNCIO_LI.pausar, { ...ok, pausado: true }).pausado).toBe(
+      true,
+    );
+  });
+
+  it('the end never bumps `seq`', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    const r = await encerrarLi(
+      asDb(db),
+      posse,
+      { fatos: [], montar: (b) => decisoesDoFimLi(b, ACAO_ANUNCIO_LI.pausar, erroStatus) },
+      relogio,
+    );
+    expect(r).toBe('gravado');
+    expect(db.ler(CAMINHO)).toMatchObject({ seq: 2, estado: 'erro', despacho: 'despacho-novo' });
+  });
+
+  it('a stamp on a read’s version: lost to another writer ⇒ `parado`, never re-applied', async () => {
+    const db = montar();
+    const posse = await posseDe(db);
+    escreverPorFora(db, { pausas: 1 });
+    const r = await carimbarLi(asDb(db), posse, { estado: 'erro', codigo: 'fila' });
+    expect(r).toBe('parado');
+    expect(db.ler(CAMINHO)?.estado).toBe('executando');
+  });
+});
+
+describe('mesclarNotasLi', () => {
+  const nota = (caso: string | null, mensagem: string, itens: string[]) => ({
+    codigo: 'sem-fotos',
+    caso,
+    mensagem,
+    itens,
+  });
+
+  it('EQUAL: one (codigo, caso) ⇒ one note, the newer sentence, the items of both once', () => {
+    expect(
+      mesclarNotasLi([nota('a', 'velha', ['x', 'y'])], [nota('a', 'nova', ['y', 'z'])]),
+    ).toEqual([nota('a', 'nova', ['x', 'y', 'z'])]);
+  });
+
+  it('⚠️ NEAR-MISS: another `caso` is another note; past the cap, the oldest go', () => {
+    expect(mesclarNotasLi([nota('a', 'm', [])], [nota('b', 'm', [])])).toHaveLength(2);
+    const muitas = Array.from({ length: MAX_NOTAS_ANUNCIO_LI }, (_, i) =>
+      nota(`c${String(i)}`, 'm', []),
+    );
+    const saida = mesclarNotasLi(muitas, [nota('nova', 'm', [])]);
+    expect(saida).toHaveLength(MAX_NOTAS_ANUNCIO_LI);
+    expect(saida[0]?.caso).toBe('c1');
+    expect(saida.at(-1)?.caso).toBe('nova');
+  });
+});
+
+describe('emAndamentoAnuncioLi, a job that still runs', () => {
+  const executando = { estado: ESTADO_ANUNCIO_LI.executando };
+  it('EQUAL: running, stamped 1 ms inside the window, or never stamped ⇒ still runs', () => {
+    const quase = AGORA_MS - PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS + 1;
+    expect(emAndamentoAnuncioLi({ ...executando, atualizadoEm: quase }, AGORA_MS)).toBe(true);
+    expect(emAndamentoAnuncioLi({ ...executando, atualizadoEm: null }, AGORA_MS)).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: stamped exactly 30 minutes ago, or ended with a fresh stamp ⇒ not running', () => {
+    const limite = AGORA_MS - PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS;
+    expect(PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS).toBe(1_800_000);
+    expect(emAndamentoAnuncioLi({ ...executando, atualizadoEm: limite }, AGORA_MS)).toBe(false);
+    const fim = { estado: ESTADO_ANUNCIO_LI.concluido, atualizadoEm: AGORA_MS };
+    expect(emAndamentoAnuncioLi(fim, AGORA_MS)).toBe(false);
+  });
+});
+
+describe('gravarInicioAnuncioLi, the start of a Pausar or a Reativar', () => {
+  const ALVO = { contaId: CONTA, produtoId: RAIZ };
+  const INICIO = { acao: ACAO_ANUNCIO_LI.pausar, execucao: 'exec-2', agoraMs: AGORA_MS };
+  const DECISOES = {
+    acao: 'pausar',
+    estado: 'executando',
+    execucao: 'exec-2',
+    seq: 0,
+    pausas: 0,
+    passo: null,
+    despacho: null,
+    membros: [],
+    gate: null,
+    orfaos: null,
+    cadastro: null,
+    ausenciaConfirmada: null,
+    progresso: null,
+    iniciadoEm: AGORA_MS,
+    atualizadoEm: AGORA_MS,
+  };
+  const FATOS = {
+    ocultos: { 'prod-filho-1': 501 },
+    emEscrita: { [RAIZ]: entrada('despacho-anterior') },
+    intencao: {
+      produtoId: RAIZ,
+      sku: 'SKU-A',
+      execucao: 'exec-1',
+      despacho: 'despacho-anterior',
+      em: AGORA_MS - 5_000,
+    },
+  };
+  const ler = (db: FakeDb) => lerAnuncioLi(asDb(db), CONTA, RAIZ);
+  const iniciar = async (db: FakeDb, inicio = INICIO) =>
+    gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), inicio);
+
+  it('absent ⇒ ONE create of the whole parsed document, on its writeTime', async () => {
+    const db = new FakeDb();
+    const r = await iniciar(db);
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['create']);
+    expect(r.kind).toBe('gravado');
+    if (r.kind === 'gravado') expect(r.versao).toEqual(db.carimboDe(CAMINHO));
+    const lido = await ler(db);
+    expect(lido.kind).toBe('lido');
+    expect(db.ler(CAMINHO)).toMatchObject({
+      ...DECISOES,
+      contaId: CONTA,
+      produtoId: RAIZ,
+      codigo: null,
+      avisos: [],
+      pausado: false,
+    });
+    expect(db.ler(CAMINHO)?.ocultos).toEqual({});
+    expect(db.ler(CAMINHO)?.emEscrita).toEqual({});
+  });
+
+  it('a lost create reply: the document holds our start ⇒ `gravado` on the read’s version', async () => {
+    const db = new FakeDb();
+    const nossa = new FakeDb();
+    await gravarInicioAnuncioLi(asDb(nossa), ALVO, { kind: 'ausente' }, INICIO);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      db.seed(CAMINHO, nossa.ler(CAMINHO) ?? {});
+    });
+    const r = await iniciar(db);
+    expect(r.kind).toBe('gravado');
+    if (r.kind === 'gravado') expect(r.versao).toEqual(db.carimboDe(CAMINHO));
+    expect(db.escritas).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: the create met ANOTHER start ⇒ `perdido`, with that read', async () => {
+    const db = new FakeDb();
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      db.seed(CAMINHO, docAnuncio({ execucao: 'exec-9', seq: 0, passo: null }));
+    });
+    const r = await iniciar(db);
+    expect(r.kind).toBe('perdido');
+    if (r.kind === 'perdido' && r.leitura.kind === 'lido') {
+      expect(r.leitura.doc.execucao).toBe('exec-9');
+    } else {
+      throw new TypeError('esperava uma leitura do outro início');
+    }
+  });
+
+  it('stored ⇒ ONE guarded update: decisions reset, facts and the card’s own fields as stored', async () => {
+    const ficha = { categorias: [1], marca: null, destaque: null, usado: null, descricao: null };
+    const db = montar({
+      ...FATOS,
+      acao: 'reativar',
+      seq: 4,
+      pausas: 3,
+      despacho: 'despacho-anterior',
+      membros: [{ produtoId: RAIZ, idLi: 500, feito: false, pular: [] }],
+      gate: { ids: [501], aConferir: [], voltas: 1 },
+      opcoes: { mostrar: true, baixarPreco: false },
+      pausado: true,
+      url: 'https://loja.invalid/produto-500',
+      ficha,
+    });
+    const antes = db.ler(CAMINHO) ?? {};
+    const versao = db.carimboDe(CAMINHO);
+    expect((await ler(db)).kind).toBe('lido');
+    const r = await iniciar(db);
+    expect(r.kind).toBe('gravado');
+    const [escrita] = db.escritas;
+    expect(db.escritas).toHaveLength(1);
+    expect(escrita?.verbo).toBe('update');
+    expect(escrita?.dados).not.toHaveProperty('ocultos');
+    expect(escrita?.dados).not.toHaveProperty('emEscrita');
+    expect(escrita?.dados).not.toHaveProperty('intencao');
+    const depois = db.ler(CAMINHO) ?? {};
+    expect(depois).toMatchObject(DECISOES);
+    for (const chave of ['ocultos', 'emEscrita', 'intencao', 'opcoes', 'pausado', 'url', 'ficha']) {
+      expect(depois[chave]).toEqual(antes[chave]);
+    }
+    if (r.kind === 'gravado') {
+      expect(r.versao).toEqual(db.carimboDe(CAMINHO));
+      expect(r.versao).not.toEqual(versao);
+      expect(r.bruto).toEqual(depois);
+    }
+  });
+
+  it('an unreadable document with a header ⇒ ONE guarded update; it reads after, facts kept', async () => {
+    const db = montar({ ...FATOS, passo: { produtoId: RAIZ, etapa: 'etapa-futura', pausas: 0 } });
+    const leitura = await ler(db);
+    expect(leitura.kind).toBe('ilegivel');
+    const r = await gravarInicioAnuncioLi(asDb(db), ALVO, leitura, INICIO);
+    expect(r.kind).toBe('gravado');
+    expect(db.escritas.map((e) => e.verbo)).toEqual(['update']);
+    const depois = await ler(db);
+    expect(depois.kind).toBe('lido');
+    expect(db.ler(CAMINHO)).toMatchObject({ ...DECISOES, ...FATOS });
+  });
+
+  it('a lost update reply ⇒ `gravado`; a fact merge landing before the re-read changes nothing', async () => {
+    for (const comFato of [false, true]) {
+      const db = montar(FATOS);
+      db.respostaPerdidaNaProximaEscrita(CAMINHO);
+      if (comFato) {
+        db.antesDaProximaLeitura(CAMINHO, () => {});
+        db.antesDaProximaLeitura(CAMINHO, () => {
+          escreverPorFora(db, { ocultos: { 'prod-filho-1': 501, 'prod-filho-2': 502 } });
+        });
+      }
+      const r = await iniciar(db);
+      expect(r.kind).toBe('gravado');
+      if (r.kind === 'gravado') expect(r.versao).toEqual(db.carimboDe(CAMINHO));
+      expect(db.ler(CAMINHO)).toMatchObject(DECISOES);
+    }
+  });
+
+  it('⚠️ NEAR-MISS: another start’s DECISION landed first ⇒ `perdido` with the fresh read', async () => {
+    const db = montar(FATOS);
+    db.antesDaProximaEscrita(CAMINHO, () => {
+      escreverPorFora(db, { execucao: 'exec-9', seq: 0, passo: null, atualizadoEm: AGORA_MS });
+    });
+    const r = await iniciar(db);
+    expect(r.kind).toBe('perdido');
+    if (r.kind === 'perdido' && r.leitura.kind === 'lido') {
+      expect(r.leitura.doc.execucao).toBe('exec-9');
+    } else {
+      throw new TypeError('esperava a leitura fresca');
+    }
+    expect(db.ler(CAMINHO)?.execucao).toBe('exec-9');
+  });
+
+  it('the document deleted before our update ⇒ `perdido`, absent', async () => {
+    const db = montar(FATOS);
+    db.antesDaProximaEscrita(CAMINHO, async () => {
+      await anuncioLojaIntegradaCollection.docRef(asDb(db), {}, `${CONTA}:${RAIZ}`).delete();
+    });
+    expect(await iniciar(db)).toEqual({ kind: 'perdido', leitura: { kind: 'ausente' } });
+  });
+
+  describe('the card', () => {
+    const notaEnviar = { codigo: 'fluxo-nao-enviado', caso: 'preco', mensagem: 'nota', itens: [] };
+    const notaPausar = { codigo: 'ja-fora-da-loja', caso: 'pausar', mensagem: 'nota', itens: [] };
+    const notaReativar = { codigo: 'simulacao', caso: 'reativar', mensagem: 'nota', itens: [] };
+    const erroEnviar = {
+      codigo: 'sku-ja-existe',
+      codigoDe: 'enviar',
+      mensagem: 'frase do envio',
+      problemas: [{ produtoId: RAIZ, codigo: 'sku-ja-existe', mensagem: 'frase' }],
+    };
+
+    it('over an open Enviar error: the error kept, the status notes dropped, the Enviar’s kept', async () => {
+      const db = montar({ ...erroEnviar, avisos: [notaEnviar, notaPausar, notaReativar] });
+      await iniciar(db);
+      expect(db.ler(CAMINHO)).toMatchObject({ ...erroEnviar, avisos: [notaEnviar] });
+    });
+
+    it('⚠️ NEAR-MISS: over an Enviar that ended well, the card is cleared, notes too', async () => {
+      const db = montar({ ...erroEnviar, codigo: null, avisos: [notaEnviar, notaPausar] });
+      await iniciar(db);
+      expect(db.ler(CAMINHO)).toMatchObject({
+        codigo: null,
+        codigoDe: null,
+        mensagem: null,
+        problemas: [],
+        avisos: [],
+      });
+    });
+
+    it('stored notes that do not read, under an open Enviar error, are left as stored', async () => {
+      const db = montar({ ...erroEnviar, avisos: 'quebrado' });
+      const r = await gravarInicioAnuncioLi(asDb(db), ALVO, await ler(db), INICIO);
+      expect(r.kind).toBe('gravado');
+      expect(db.escritas[0]?.dados).not.toHaveProperty('avisos');
+      expect(db.ler(CAMINHO)?.avisos).toBe('quebrado');
+    });
+  });
+});

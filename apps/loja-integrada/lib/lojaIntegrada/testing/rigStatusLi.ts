@@ -1,0 +1,342 @@
+/**
+ * A Pausar or a Reativar end to end, **for tests only** (the `fakeDb.ts` rule: nothing outside a
+ * `*.test.ts` imports this) — master plan step 11. The start core and the REAL dispatch with the
+ * production table, over the fake Firestore and the listing store of `lojaAnuncioLi.ts`.
+ *
+ * The ERP holds one family — the root (`prod-pai` unless asked otherwise, SKU `SKU-A`) and its
+ * variation `prod-filho-1` — each linked for `conta-1` to the store's 500 and 501. The store holds
+ * {@link paiNaLojaLi} and a priced {@link filhoNaLojaLi}. Valve and read switch `on`, canary `*`.
+ *
+ * The queue keeps every task by name (a name already queued is not queued again), runs the one due
+ * first, and answers a failed dispatch as Cloud Tasks does: the same task again 300 s later, up to
+ * the queue's attempts. Every value is invented.
+ */
+import { type Mock, vi } from 'vitest';
+import { PRAZO_LI_MS } from '@delfrance/integrations-loja-integrada';
+import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
+import { ACAO_ANUNCIO_LI, anuncioLojaIntegradaSchema } from '@delfrance/schemas';
+
+import {
+  type OpcoesEnfileiramentoAnuncioLi,
+  criarAgendadorAnuncioLi,
+} from '../anuncio/agendadorAnuncio';
+import { chaveDoAvisoAnuncioLi } from '../anuncio/avisosAnuncio';
+import {
+  type DepsAnuncioLi,
+  type ResultadoDespachoAnuncioLi,
+  despacharAnuncioLi,
+} from '../anuncio/despachoAnuncio';
+import { iniciarStatusAnuncioLi } from '../anuncio/inicioStatus';
+import { CANARIO_ENV_LI, CHAMADAS_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
+import { type DocData, FakeDb, asDb, increment } from './fakeDb';
+import { AGORA_MS, caminhoAviso, gravadorDeLog, seedConta, seedCredencial } from './fixtures';
+import {
+  ID_FILHO_ANUNCIO_LI,
+  ID_PAI_ANUNCIO_LI,
+  type OpcoesLojaAnuncioLi,
+  criarLojaAnuncioLi,
+  filhoNaLojaLi,
+  paiNaLojaLi,
+} from './lojaAnuncioLi';
+import { criarPlataformaEscritaLi, respostaJson } from './plataformaEscritaLi';
+import { seedLinkFilho } from './reconcileEstoqueLi';
+
+const CONTA = 'conta-1';
+const FILHO = 'prod-filho-1';
+/** The queue's backoff between two attempts of one task. */
+const BACKOFF_MS = 300_000;
+
+export interface OpcoesRigStatusLi {
+  /** The ERP root's id (default `prod-pai`). */
+  readonly raiz?: string;
+  readonly loja?: OpcoesLojaAnuncioLi;
+  /** Over the store's main product and its variation. */
+  readonly pai?: DocData;
+  readonly filho?: DocData;
+  /** The listing valve (default `on`) and its canary (default `*`). */
+  readonly valvula?: string;
+  readonly canario?: string;
+  /** Every store call takes its whole deadline, and every wait its length, on the rig's clock. */
+  readonly cronometrado?: boolean;
+}
+
+/** One dispatch as the queue saw it: its answer or its throw, and how long it took. */
+export type RodadaStatusLi = {
+  readonly tarefa: unknown;
+  readonly tentativa: number;
+  readonly decorridoMs: number;
+} & ({ readonly resultado: ResultadoDespachoAnuncioLi } | { readonly erro: unknown });
+
+interface TarefaNaFila {
+  readonly payload: unknown;
+  readonly id: string;
+  readonly prontaEm: number;
+  readonly tentativa: number;
+}
+
+type LinhaDeLogLi = (mensagem: string, meta?: Record<string, unknown>) => void;
+
+/**
+ * A PUT as the store received it, with the reservation the job document held at that moment and the
+ * main product's variations the store showed then without a full price above zero.
+ */
+interface PutRegistrado {
+  readonly caminho: string;
+  readonly corpo: DocData;
+  readonly acao: unknown;
+  readonly reserva: DocData | null;
+  readonly despacho: string | null;
+  readonly visiveisSemPreco: readonly number[];
+}
+
+export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
+  const raiz = o.raiz ?? 'prod-pai';
+  const caminhoDoc = `anunciosLojaIntegrada/${CONTA}:${raiz}`;
+  const db = new FakeDb();
+  seedConta(db, CONTA);
+  seedCredencial(db, CONTA);
+  db.seed(`produtos/${raiz}`, { sku: 'SKU-A', nome: 'Produto A' });
+  db.seed(`produtos/${FILHO}`, {
+    sku: 'SKU-A-1',
+    nome: 'Produto A 1',
+    paiId: raiz,
+    integracoesComProduto: [CONTA],
+  });
+  seedLinkFilho(db, raiz, 'link-500', CONTA, ID_PAI_ANUNCIO_LI, { paiProdutoIntegradaId: null });
+  seedLinkFilho(db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
+    paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+  });
+  const p = criarPlataformaEscritaLi({
+    produtos: [paiNaLojaLi(o.pai), filhoNaLojaLi({ preco_cheio: '10.00', ...o.filho })],
+    anuncio: criarLojaAnuncioLi(o.loja),
+  });
+  const relogio = { agoraMs: AGORA_MS };
+  const gravador = gravadorDeLog();
+  const logger: { readonly warn: Mock<LinhaDeLogLi>; readonly error: Mock<LinhaDeLogLi> } = {
+    warn: vi.fn(),
+    error: vi.fn(),
+  };
+
+  const pendentes: TarefaNaFila[] = [];
+  const nomes = new Set<string>();
+  const fila = {
+    /** The next enqueue throws this (one-shot). */
+    falha: null as Error | null,
+    chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
+  };
+  const agendador = criarAgendadorAnuncioLi({
+    fila: () => ({
+      enqueue: (payload, opcoes) => {
+        fila.chamadas.push({ payload, opcoes });
+        const falha = fila.falha;
+        fila.falha = null;
+        if (falha !== null) return Promise.reject(falha);
+        if (nomes.has(opcoes.id)) return Promise.resolve();
+        nomes.add(opcoes.id);
+        const atrasoMs = (opcoes.scheduleDelaySeconds ?? 0) * 1000;
+        pendentes.push({
+          payload,
+          id: opcoes.id,
+          prontaEm: relogio.agoraMs + atrasoMs,
+          tentativa: 0,
+        });
+        return Promise.resolve();
+      },
+    }),
+    desligado: false,
+  });
+
+  let despachoAtual: string | null = null;
+  const registroDosPuts: PutRegistrado[] = [];
+  /** The variations the store lists under the main product, visible, with no price above zero. */
+  const visiveisSemPreco = (): number[] => {
+    const filhos = p.estado.produtos.get(ID_PAI_ANUNCIO_LI)?.filhos;
+    const ids = (Array.isArray(filhos) ? filhos : []).map((uri) =>
+      Number(/\d+$/.exec(String(uri))?.[0]),
+    );
+    return ids.filter((id) => {
+      const filho = p.estado.produtos.get(id);
+      if (filho === undefined || filho.ativo === false || filho.removido === true) return false;
+      return !(Number(filho.preco_cheio ?? 0) > 0);
+    });
+  };
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const metodo = init?.method ?? 'GET';
+    if (o.cronometrado === true) {
+      relogio.agoraMs += metodo === 'GET' ? PRAZO_LI_MS.leitura : PRAZO_LI_MS.escrita;
+    }
+    if (metodo === 'PUT') {
+      const doc = db.ler(caminhoDoc);
+      const emEscrita = doc?.emEscrita as Record<string, DocData> | undefined;
+      const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      registroDosPuts.push({
+        caminho: new URL(String(input)).pathname,
+        corpo: corpo as DocData,
+        acao: doc?.acao,
+        reserva: emEscrita?.[raiz] ?? null,
+        despacho: despachoAtual,
+        visiveisSemPreco: visiveisSemPreco(),
+      });
+    }
+    return p.fetch(input, init);
+  };
+  const esperar = async (ms: number) => {
+    await p.esperar(ms);
+    if (o.cronometrado === true) relogio.agoraMs += ms;
+  };
+  const ambiente = {
+    [CHAMADAS_ENV_LI]: MODO_LI.on,
+    [VALVULA_ENV_LI.anuncio]: o.valvula ?? MODO_LI.on,
+    [CANARIO_ENV_LI.anuncio]: o.canario ?? '*',
+  };
+  let despachos = 0;
+  let execucoes = 0;
+  const deps = (t: TarefaNaFila): DepsAnuncioLi => ({
+    ambiente,
+    esperar,
+    inicioDaTarefaMs: relogio.agoraMs,
+    registro: { escrever: gravador.escrever, tentativa: t.tentativa, idTarefa: t.id },
+    logger,
+    fetch,
+    agoraMs: () => relogio.agoraMs,
+    increment,
+    tentativa: t.tentativa,
+    agendador,
+    novoId: () => {
+      despachoAtual = `despacho-${String(++despachos)}`;
+      return despachoAtual;
+    },
+  });
+
+  /** A click: the start core. */
+  const iniciar = (
+    acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar,
+    produtoId: string = raiz,
+  ) =>
+    iniciarStatusAnuncioLi(
+      asDb(db),
+      { contaId: CONTA, produtoId, acao },
+      {
+        agoraMs: () => relogio.agoraMs,
+        novoId: () => `exec-${String(++execucoes)}`,
+        agendador,
+      },
+    );
+
+  /** The task due first, dispatched 1 s after it is due. */
+  async function rodarProxima(): Promise<RodadaStatusLi> {
+    const proxima = pendentes.reduce<TarefaNaFila | undefined>(
+      (a, t) => (a === undefined || t.prontaEm < a.prontaEm ? t : a),
+      undefined,
+    );
+    if (proxima === undefined) throw new Error('rigStatusLi: a fila está vazia');
+    pendentes.splice(pendentes.indexOf(proxima), 1);
+    relogio.agoraMs = Math.max(relogio.agoraMs, proxima.prontaEm) + 1_000;
+    const inicio = relogio.agoraMs;
+    const base = { tarefa: proxima.payload, tentativa: proxima.tentativa };
+    // The queue sees every failure of a dispatch: it retries the task, whatever was thrown.
+    return despacharAnuncioLi(asDb(db), proxima.payload, deps(proxima)).then(
+      (resultado) => ({ ...base, resultado, decorridoMs: relogio.agoraMs - inicio }),
+      (erro: unknown) => {
+        if (proxima.tentativa + 1 < TASK_MAX_ATTEMPTS) {
+          pendentes.push({
+            ...proxima,
+            tentativa: proxima.tentativa + 1,
+            prontaEm: relogio.agoraMs + BACKOFF_MS,
+          });
+        }
+        return { ...base, erro, decorridoMs: relogio.agoraMs - inicio };
+      },
+    );
+  }
+
+  /** Every task until the queue is empty; more than `max` dispatches is a loop. */
+  async function rodarTudo(max = 40): Promise<RodadaStatusLi[]> {
+    const rodadas: RodadaStatusLi[] = [];
+    while (pendentes.length > 0) {
+      if (rodadas.length >= max) throw new Error('rigStatusLi: despachos demais');
+      rodadas.push(await rodarProxima());
+    }
+    return rodadas;
+  }
+
+  /** The next GET after a PUT answers `status` (one-shot). */
+  function depoisDoPut(status: number): void {
+    let putou = false;
+    p.fila.push((r) => {
+      if (r.metodo === 'PUT') putou = true;
+      return putou && r.metodo === 'GET' ? respostaJson(status, {}) : null;
+    });
+  }
+
+  const bruto = () => db.ler(caminhoDoc);
+  /** The store's main product, as stored (writes to it change the store). */
+  const paiNaLoja = () => p.estado.produtos.get(ID_PAI_ANUNCIO_LI) ?? {};
+  const lido = () => anuncioLojaIntegradaSchema.parse(bruto());
+  const puts = () => p.puts();
+  const metodos = () => p.requisicoes.map((r) => r.metodo);
+  const corpoDosPuts = () => p.puts().map((r) => r.corpo as DocData);
+
+  /**
+   * What every pause and resume keeps: each PUT is on the main product, after a reservation of the
+   * dispatch that sent it for that very product; a Pausar never sends `ativo: true`; no PUT shows the
+   * main product while a visible variation has no price above zero; nothing else is written to the
+   * store.
+   */
+  function invariantes(): readonly string[] {
+    const quebras: string[] = [];
+    for (const [n, put] of registroDosPuts.entries()) {
+      const onde = `PUT ${String(n + 1)}`;
+      if (put.caminho !== `/v1/produto/${String(ID_PAI_ANUNCIO_LI)}`) {
+        quebras.push(`${onde}: ${put.caminho}`);
+      }
+      const reserva = put.reserva;
+      if (reserva?.idLi !== ID_PAI_ANUNCIO_LI || reserva.despacho !== put.despacho) {
+        quebras.push(`${onde}: sem a reserva deste despacho`);
+      }
+      if (put.acao === ACAO_ANUNCIO_LI.pausar && put.corpo.ativo !== false) {
+        quebras.push(`${onde}: um Pausar mandou ativo ${String(put.corpo.ativo)}`);
+      }
+      if (put.corpo.ativo === true && put.visiveisSemPreco.length > 0) {
+        quebras.push(`${onde}: mostrou com ${put.visiveisSemPreco.join(', ')} sem preço`);
+      }
+    }
+    const outras = p.requisicoes.filter((r) => r.metodo !== 'GET' && r.metodo !== 'PUT');
+    for (const r of outras) quebras.push(`${r.metodo} ${r.caminho}`);
+    return quebras;
+  }
+
+  return {
+    db,
+    p,
+    fila,
+    logger,
+    gravador,
+    relogio,
+    agendador,
+    caminhos: { doc: caminhoDoc, aviso: caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, raiz)) },
+    iniciar,
+    rodarProxima,
+    rodarTudo,
+    depoisDoPut,
+    pendentes: () => pendentes.length,
+    lido,
+    bruto,
+    paiNaLoja,
+    puts,
+    metodos,
+    corpoDosPuts,
+    registroDosPuts,
+    invariantes,
+  };
+}
+
+export type RigStatusLi = ReturnType<typeof montarStatusLi>;
+
+/** The rig with the main product hidden in the store. */
+export const ocultoStatusLi = (o: OpcoesRigStatusLi = {}): RigStatusLi =>
+  montarStatusLi({ ...o, pai: { ativo: false, ...o.pai } });
+
+/** What a dispatch answered, or `lancou` when it threw. */
+export const desfechoStatusLi = (r: RodadaStatusLi): string =>
+  'resultado' in r ? r.resultado.desfecho : 'lancou';
