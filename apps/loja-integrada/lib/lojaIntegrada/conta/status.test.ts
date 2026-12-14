@@ -83,6 +83,60 @@ describe('statusDaCredencial', () => {
     expect(em(0)).toMatchObject({ diasParaExpirar: 0, situacaoValidade: 'expirando' });
     expect(em(-1)).toMatchObject({ diasParaExpirar: -1, situacaoValidade: 'vencido' });
   });
+
+  it('a token with no expiry (null) is configured and nao-expira: no date, no count', () => {
+    const s = statusDaCredencial(
+      { tokenExpiraEmMs: null, tokenAtualizadoEmMs: AGORA_MS, reconexaoPendente: null },
+      7,
+      AGORA_MS,
+    );
+    expect(s).toEqual({
+      configurado: true,
+      expiraEm: null,
+      diasParaExpirar: null,
+      situacaoValidade: 'nao-expira',
+      atualizadoEmMs: AGORA_MS,
+      versaoCredencialUs: 7,
+      reconexaoPendente: null,
+    });
+    expect(statusContaLojaIntegradaSchema.parse(s)).toEqual(s);
+  });
+
+  it('⚠️ NEAR-MISS: nao-expira is never the "sem token" null, nor a far date’s ok', () => {
+    const sem = statusDaCredencial(
+      { tokenExpiraEmMs: null, tokenAtualizadoEmMs: 1, reconexaoPendente: null },
+      1,
+      AGORA_MS,
+    );
+    const longe = statusDaCredencial(
+      {
+        tokenExpiraEmMs: AGORA_MS + 10_000 * DIA_MS,
+        tokenAtualizadoEmMs: 1,
+        reconexaoPendente: null,
+      },
+      1,
+      AGORA_MS,
+    );
+    expect(sem.situacaoValidade).not.toBe(statusNaoConfigurado().situacaoValidade);
+    expect(longe.situacaoValidade).toBe('ok');
+    expect(sem.situacaoValidade).not.toBe(longe.situacaoValidade);
+  });
+
+  it('a PARKED token with no expiry still shows the park', () => {
+    const s = statusDaCredencial(
+      {
+        tokenExpiraEmMs: null,
+        tokenAtualizadoEmMs: AGORA_MS,
+        reconexaoPendente: { desdeMs: AGORA_MS, status: 401, refCredencial: REF_PARADA },
+      },
+      1,
+      AGORA_MS,
+    );
+    expect(s).toMatchObject({
+      situacaoValidade: 'nao-expira',
+      reconexaoPendente: { desdeMs: AGORA_MS, status: 401 },
+    });
+  });
 });
 
 describe('lerStatusDaConta', () => {
@@ -112,6 +166,18 @@ describe('lerStatusDaConta', () => {
       configurado: true,
       expiraEm: '2027-03-01',
       versaoCredencialUs: relogioDoDocumentoUs(carimbo),
+    });
+  });
+
+  it('a stored null reads as nao-expira through the strict read', async () => {
+    const db = new FakeDb();
+    seedConta(db, ID);
+    seedCredencial(db, ID, { tokenExpiraEmMs: null });
+    expect(await lerStatusDaConta(asDb(db), ID, AGORA_MS)).toMatchObject({
+      configurado: true,
+      expiraEm: null,
+      diasParaExpirar: null,
+      situacaoValidade: 'nao-expira',
     });
   });
 

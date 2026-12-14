@@ -6,6 +6,7 @@ import {
   dataCivilParaExibicao,
   diaEMesNoFuso,
   orientacaoValidadeLi,
+  textoDaSituacaoValidadeLi,
   textoValidadeLi,
 } from './expiracao';
 
@@ -24,6 +25,10 @@ describe('corValidadeLi — the server verdict, mapped', () => {
 
   it('null is gray — unknown is never green', () => {
     expect(corValidadeLi(null)).toBe('gray');
+  });
+
+  it('nao-expira is green: a token stated never to expire is healthy', () => {
+    expect(corValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.naoExpira)).toBe('green');
   });
 
   it('⭐ the shared threshold reaches the colour: 31 days green, 30 yellow; 0 yellow, -1 red', () => {
@@ -59,6 +64,25 @@ describe('textoValidadeLi — the words', () => {
   });
 });
 
+describe('textoDaSituacaoValidadeLi — the badge words', () => {
+  it('nao-expira says "não expira" — no day count exists to print', () => {
+    expect(textoDaSituacaoValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.naoExpira, null)).toBe(
+      'não expira',
+    );
+  });
+
+  it('⭐ the near miss: no verdict and no day count is still "unknown", never "não expira"', () => {
+    expect(textoDaSituacaoValidadeLi(null, null)).toBe('validade desconhecida');
+  });
+
+  it('a dated verdict defers to the day count', () => {
+    expect(textoDaSituacaoValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.ok, 31)).toBe('vence em 31 dias');
+    expect(textoDaSituacaoValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.vencido, -1)).toBe(
+      'venceu há 1 dia',
+    );
+  });
+});
+
 describe('orientacaoValidadeLi — what to DO', () => {
   it('expirando: renew in the painel, then update the date here', () => {
     expect(orientacaoValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.expirando)).toContain(
@@ -75,6 +99,10 @@ describe('orientacaoValidadeLi — what to DO', () => {
   it('ok and null say nothing — the panel must not narrate a healthy token', () => {
     expect(orientacaoValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.ok)).toBeNull();
     expect(orientacaoValidadeLi(null)).toBeNull();
+  });
+
+  it('nao-expira says nothing either: there is nothing to renew', () => {
+    expect(orientacaoValidadeLi(SITUACAO_VALIDADE_TOKEN_LI.naoExpira)).toBeNull();
   });
 });
 

@@ -319,6 +319,66 @@ describe('atualizarValidade (versioned)', () => {
   });
 });
 
+describe('a token that does not expire (tokenExpiraEmMs null)', () => {
+  it('a create stores the KEY with a raw null — never absent, never a date', async () => {
+    const db = new FakeDb();
+    await salvarCredencial(asDb(db), ID, {
+      personalToken: TOKEN_A,
+      tokenExpiraEmMs: null,
+      agoraMs: AGORA_MS,
+    });
+    const doc = db.ler(CAMINHO);
+    expect(doc !== undefined && Object.hasOwn(doc, 'tokenExpiraEmMs')).toBe(true);
+    expect(doc?.tokenExpiraEmMs).toBeNull();
+    expect((await lerCredencial(asDb(db), ID))?.credencial.tokenExpiraEmMs).toBeNull();
+  });
+
+  it('a re-save with null writes the null in the same five-key patch', async () => {
+    const db = new FakeDb();
+    seedCredencial(db, ID, { tokenExpiraEmMs: null });
+    const lida = await lerCredencial(asDb(db), ID);
+    expect(lida?.credencial.tokenExpiraEmMs).toBeNull();
+    await salvarCredencial(asDb(db), ID, {
+      personalToken: TOKEN_B,
+      tokenExpiraEmMs: null,
+      agoraMs: AGORA_MS,
+      versaoEsperada: lida!.updateTime,
+    });
+    const [escrita] = db.escritasEm(CAMINHO);
+    expect(escrita?.verbo).toBe('update');
+    expect(Object.keys(escrita?.dados ?? {}).sort()).toEqual([
+      'personalToken',
+      'reconexaoPendente',
+      'tokenAtualizadoEmMs',
+      'tokenExpiraEmMs',
+      'tokenFingerprint',
+    ]);
+    expect(escrita?.dados?.tokenExpiraEmMs).toBeNull();
+    expect(db.ler(CAMINHO)).toMatchObject({ personalToken: TOKEN_B, tokenExpiraEmMs: null });
+  });
+
+  it('a renewal switches date → null → date, each under the version it read', async () => {
+    const db = new FakeDb();
+    seedCredencial(db, ID, { tokenExpiraEmMs: EXPIRA_MS });
+    for (const [i, alvo] of [null, EXPIRA_MS + DIA_MS].entries()) {
+      const lida = await lerCredencial(asDb(db), ID);
+      await atualizarValidade(asDb(db), ID, {
+        tokenExpiraEmMs: alvo,
+        agoraMs: AGORA_MS + i,
+        versaoEsperada: lida!.updateTime,
+      });
+      expect(db.ler(CAMINHO)?.tokenExpiraEmMs, String(alvo)).toBe(alvo);
+      expect((await lerCredencial(asDb(db), ID))?.credencial.tokenExpiraEmMs).toBe(alvo);
+    }
+    // The token itself never moved.
+    expect(db.ler(CAMINHO)?.personalToken).toBe(TOKEN_A);
+    expect(db.escritasEm(CAMINHO).map((e) => e.dados?.tokenExpiraEmMs)).toEqual([
+      null,
+      EXPIRA_MS + DIA_MS,
+    ]);
+  });
+});
+
 describe('removerCredencial', () => {
   it('deletes, is idempotent, and reports a strictly newer commit stamp each time', async () => {
     const db = new FakeDb();
