@@ -133,7 +133,7 @@ The imports themselves run on the reads queue `filaLeituraAmazon`, one `evento: 
 per order:
 
 ```powershell
-gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=filaleituraamazon AND jsonPayload.evento=pedido' --project <project-id> --account <your-gcloud-account> --freshness 2h --limit 50 --format 'table(timestamp, jsonPayload.conta, jsonPayload.codigo, jsonPayload.orderId)'
+gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=filaleituraamazon AND jsonPayload.evento=pedido' --project <project-id> --account <your-gcloud-account> --freshness 2h --limit 50 --format 'table(timestamp, jsonPayload.conta, jsonPayload.codigo, jsonPayload.pedido)'
 ```
 
 The poll's `amazonImportacaoParada` aviso for "sem credencial" resolves on its next clean run.
