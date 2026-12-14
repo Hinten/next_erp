@@ -1257,6 +1257,7 @@ describe('★ C1 item 3 — what the freight and the pedido never read', () => {
       operacaoPedidoOuterRef: null,
       clientePedidoOuterRef: null,
       enderecoFreteOuterReference: null,
+      enderecoFiscalOuterRef: null,
       integracaoFreteOuterRef: null,
       modalidadeFreteImportacao: null,
       vinculos: new Map<string, string>(),

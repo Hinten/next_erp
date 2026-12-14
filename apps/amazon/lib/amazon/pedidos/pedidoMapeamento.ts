@@ -150,13 +150,24 @@
  * D17's approval of our own error and the resurrection discriminator both read
  * the stored status.
  *
+ * ## The fiscal endereço
+ *
+ * `enderecoFiscalOuterRef` is in the fill-once group: written on a create, and
+ * on an update only while the stored value is empty (absent, `null`, `''`), so
+ * an operator's pick is never replaced. Its value is the importer's
+ * ({@link EntradasPedidoAmazon.enderecoFiscalOuterRef}): the endereço built
+ * from Amazon's delivery address, paired with the cliente the pedido will
+ * carry, or `null` — then nothing is written and the NF-e refuses the pedido
+ * for want of it (the importer files `amz-endereco-fiscal-ausente`), never an
+ * address guessed from elsewhere.
+ *
  * ## Never written
  *
  * `historicoEstadoPedido`, `historicoFtIni`, `historicoDeModificacoes`,
  * `estoqueAplicado`, `dataIndisponivelEstoque`, `dataRemocaoEstoque`,
  * `disputaAbertaEm`, `devolucaoAbertaEm`, `bloqueiosLiberados`,
  * `hasUserInteraction`, `foiImpresso`, `dtImpressao`, `vendedorPedidoOuterRef`,
- * `enderecoFiscalOuterRef`, `listaDePrecosOuterRef`, `observacoesInternas`,
+ * `listaDePrecosOuterRef`, `observacoesInternas`,
  * `infCpl`, `bloquearEmissaoNFe`, `itensDevolvidos`, the NF-e keys, the label
  * ids (step 15), the removed money caches, `capturaComprador`, and on the
  * marketplace block `cancelReason` (free text a buyer may type), `pendingTerms`
@@ -287,6 +298,13 @@ export interface EntradasPedidoAmazon {
   readonly clientePedidoOuterRef: string | null;
   /** The delivery endereço under that cliente (fill-once, on the freight block). */
   readonly enderecoFreteOuterReference: string | null;
+  /**
+   * The FISCAL endereço (`<dest><enderDest>` of the NF-e), fill-once at the
+   * pedido's top level: the endereço built from Amazon's delivery address
+   * under the cliente the pedido will carry — Amazon sends no other address.
+   * Paired per attempt by the importer, like the freight one.
+   */
+  readonly enderecoFiscalOuterRef: string | null;
   /** The conta's active `amz` freight doc (fill-once, on the freight block). */
   readonly integracaoFreteOuterRef: string | null;
   /** The conta's `modalidadeFreteImportacao` (`null` ⇒ FOB). */
@@ -1169,6 +1187,7 @@ export function montarEscritaPedidoAmazon(
       integracaoPedidoOuterRef: entradas.integracaoPedidoOuterRef,
       operacaoPedidoOuterRef: entradas.operacaoPedidoOuterRef,
       clientePedidoOuterRef: entradas.clientePedidoOuterRef,
+      enderecoFiscalOuterRef: entradas.enderecoFiscalOuterRef,
       // "When we first saw it" is the honest fallback: a pedido without a
       // timestamp sorts to the bottom of the list for ever.
       timestamp: mapeado.criadoUs ?? opcoes.nowUs,
@@ -1235,6 +1254,10 @@ export function montarEscritaPedidoAmazon(
     ['integracaoPedidoOuterRef', entradas.integracaoPedidoOuterRef],
     ['operacaoPedidoOuterRef', entradas.operacaoPedidoOuterRef],
     ['clientePedidoOuterRef', entradas.clientePedidoOuterRef],
+    // Fill-once like the rest: a stored value (an operator's pick included) is
+    // never replaced, and a pedido imported before this field was written gets
+    // it on its next import (`importarPedido.ts`, step 6).
+    ['enderecoFiscalOuterRef', entradas.enderecoFiscalOuterRef],
     ['timestamp', mapeado.criadoUs],
   ];
   for (const [campo, valor] of preencher) {
