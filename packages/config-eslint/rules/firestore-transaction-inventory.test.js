@@ -143,7 +143,7 @@ const INVENTARIO = {
   'apps/whatsapp/lib/whatsapp/processStatus.ts':
     'B — immutable provider status is applied against the message mapping and current delivery watermark read inside the transaction. Watermark advances with max and the existing stale-transition matrix guards older updates.',
   'apps/whatsapp/app/api/whatsapp/template-message/route.ts':
-    'B — operator destination/revision and integration are compared with the conversation read inside the transaction before the outbound template is created. The shared sender repeats identity validation immediately before Graph.',
+    'B — the operator destination/revision and integration are checked against the conversation, and the WABA and sending number used for the approved preview are checked against the integration in the same transaction. The sender rechecks identity and WABA before Graph.',
   'apps/web/lib/chat/whatsappMensagemWrite.ts':
     'B — browser reads current conversation and compares the rendered destination revision and integration before atomically creating the outgoing message snapshots; conflicts preserve the operator draft. Every attached arquivo anchor is also read inside the transaction, serializing against the orphan sweep delete so a dangling media ref cannot commit.',
   'packages/data/src/admin/cargoClaims/service.ts':

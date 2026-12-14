@@ -5,6 +5,7 @@ import {
   persistWhatsappMensagens,
   WhatsappArquivoIndisponivelError,
   WhatsappDestinoAlteradoError,
+  WhatsappJanelaEncerradaError,
 } from './whatsappMensagemWrite';
 
 const { transaction, current, missingArquivoIds } = vi.hoisted(() => ({
@@ -31,7 +32,7 @@ const destino = {
   valor: '5511999998888',
   identidadeId: 'identity',
   revision: 1,
-  ultimaMensagemEm: 10,
+  ultimaMensagemEm: Date.now(),
 } as const;
 const conversa = conversaSchema.parse({
   origem: 'whatsapp',
@@ -84,9 +85,23 @@ describe('WhatsApp destination accepted by the operator', () => {
     },
   );
   it('accepts a newer message on the same identity without changing the accepted destination', async () => {
-    current.value = { ...conversa, whatsappDestino: { ...destino, ultimaMensagemEm: 20 } };
+    current.value = {
+      ...conversa,
+      whatsappDestino: { ...destino, ultimaMensagemEm: destino.ultimaMensagemEm + 10 },
+    };
     await persistWhatsappMensagens(db, 'c1', conversa, messages);
     expect(transaction.set).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects expiry during the transaction without writing any part of the draft', async () => {
+    current.value = {
+      ...conversa,
+      whatsappDestino: { ...destino, ultimaMensagemEm: Date.now() - 86400000 },
+    };
+    await expect(persistWhatsappMensagens(db, 'c1', conversa, messages)).rejects.toBeInstanceOf(
+      WhatsappJanelaEncerradaError,
+    );
+    expect(transaction.set).not.toHaveBeenCalled();
   });
 
   it('reads each distinct arquivo anchor and rejects a missing attachment before writing', async () => {

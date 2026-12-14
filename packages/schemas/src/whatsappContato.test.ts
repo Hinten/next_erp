@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { mesmoDestinoWhatsapp, whatsappDestinoSchema } from './whatsappContato';
+import {
+  janelaWhatsappAberta,
+  mesmoDestinoWhatsapp,
+  whatsappDestinoSchema,
+} from './whatsappContato';
+
+it('closes the service window exactly 24 hours after the last inbound message', () => {
+  expect(janelaWhatsappAberta(100, 86_400_099)).toBe(true);
+  expect(janelaWhatsappAberta(100, 86_400_100)).toBe(false);
+  expect(janelaWhatsappAberta(null, 100)).toBe(false);
+});
 
 describe('WhatsApp destination revision', () => {
   const base = whatsappDestinoSchema.parse({

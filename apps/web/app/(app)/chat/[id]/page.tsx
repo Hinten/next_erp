@@ -1,8 +1,12 @@
 'use client';
 
-import { Suspense, useMemo } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { Alert, Badge, Box, Group, Skeleton, Stack, Text, Title } from '@mantine/core';
+import { Alert, Badge, Box, Button, Group, Skeleton, Stack, Text, Title } from '@mantine/core';
+import { PERM } from '@delfrance/auth';
+import { usePermission } from '@/lib/auth';
+import { ORIGEM_CONVERSA, type Conversa } from '@delfrance/schemas';
+import { WhatsappModelosModal } from '../_components/WhatsappModelosModal';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { ESTADO_CONVERSA_LABELS, ORIGEM_LABELS } from '@delfrance/schemas';
 import { conversaCollection } from '@/lib/data/conversaCollection';
@@ -22,6 +26,12 @@ export default function ConversaDetailPage() {
   );
 
   const { data, loading, error } = useDocSnapshot(docRef);
+  const { allowed } = usePermission(PERM.chat.write);
+  const [picker, setPicker] = useState<{ id: string; conversa: Conversa } | null>(null);
+  const abrirModelos =
+    allowed && data?.data.origem === ORIGEM_CONVERSA.whatsapp
+      ? () => setPicker({ id: data.id, conversa: data.data })
+      : undefined;
 
   return (
     <ChatInboxShell
@@ -75,14 +85,34 @@ export default function ConversaDetailPage() {
                     )}
                   </Group>
                 </Stack>
-                <ConversaActionsMenu conversaId={data.id} conversa={data.data} />
+                <Group gap="xs" wrap="nowrap">
+                  {abrirModelos && (
+                    <Button size="compact-sm" variant="light" onClick={abrirModelos}>
+                      Enviar modelo
+                    </Button>
+                  )}
+                  <ConversaActionsMenu conversaId={data.id} conversa={data.data} />
+                </Group>
               </Group>
             </Box>
             <Box style={{ flex: 1, minHeight: 0 }}>
               {/* key by conversa id: switching conversa remounts the thread so
                   its paged/optimistic window state resets cleanly. */}
-              <MensagemThread key={data.id} conversaId={data.id} conversa={data.data} />
+              <MensagemThread
+                key={data.id}
+                conversaId={data.id}
+                conversa={data.data}
+                abrirModelos={abrirModelos}
+              />
             </Box>
+            {abrirModelos && picker?.id === data.id && (
+              <WhatsappModelosModal
+                conversaId={picker.id}
+                conversa={picker.conversa}
+                atual={data.data}
+                onClose={() => setPicker(null)}
+              />
+            )}
           </>
         )}
       </Stack>
