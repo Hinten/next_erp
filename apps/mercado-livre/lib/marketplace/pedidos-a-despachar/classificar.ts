@@ -8,6 +8,8 @@
 import {
   MercadoLivreHttpError,
   MercadoLivreReauthRequiredError,
+  type MlShipment,
+  shipmentLogisticType,
 } from '@delfrance/integrations-mercado-livre';
 import type { DecisaoDespacho } from '@delfrance/data/admin/cli';
 
@@ -44,6 +46,20 @@ export interface PedidoMlParaClassificar {
    * read (see {@link precisaLerEnvio}) or could not be read.
    */
   readonly envio: { readonly status: string | null; readonly logisticType: string | null } | null;
+}
+
+/** What the classifier needs from one shipment. */
+export type EnvioParaClassificar = NonNullable<PedidoMlParaClassificar['envio']>;
+
+/**
+ * Read a shipment for {@link classificarPedidoMl}. The logistics type goes
+ * through `shipmentLogisticType`, which also reads the LEGACY top-level
+ * `logistic_type`: which format the production seller receives is not
+ * confirmed (`shipmentFields.ts`), and reading only `logistic.type` would turn
+ * a legacy-format Full order into `null` — and dispatch it.
+ */
+export function envioParaClassificar(shipment: MlShipment): EnvioParaClassificar {
+  return { status: shipment.status ?? null, logisticType: shipmentLogisticType(shipment) };
 }
 
 /** The decision before any shipment is read — `null` when only the shipment can decide. */

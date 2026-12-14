@@ -51,8 +51,10 @@ import { runOrderImport } from '../pedidos/runOrderImport';
 import {
   AplicacaoMercadoLivreRecusadaError,
   ORDER_STATUS_PAGO_ML,
+  type EnvioParaClassificar,
   classificarPedidoMl,
   ehAplicacaoMlRecusada,
+  envioParaClassificar,
   precisaLerEnvio,
 } from './classificar';
 
@@ -169,7 +171,7 @@ async function listarPedidosDaConta(
 ): Promise<ListagemConta> {
   const pedidos: PedidoDoProvedor[] = [];
   // The orders of one cart share a shipment: read it once.
-  const envios = new Map<number, { status: string | null; logisticType: string | null }>();
+  const envios = new Map<number, EnvioParaClassificar>();
   let enviosNaoLidos = 0;
   let offset = 0;
   for (let pagina = 1; ; pagina += 1) {
@@ -191,13 +193,13 @@ async function listarPedidosDaConta(
         tags: order.tags ?? [],
         temEnvio: shippingId != null,
       };
-      let envio: { status: string | null; logisticType: string | null } | null = null;
+      let envio: EnvioParaClassificar | null = null;
       if (precisaLerEnvio(linha) && shippingId != null) {
         try {
           envio = envios.get(shippingId) ?? null;
           if (envio === null) {
             const s = await api.getShipment(shippingId);
-            envio = { status: s.status ?? null, logisticType: s.logistic?.type ?? null };
+            envio = envioParaClassificar(s);
             envios.set(shippingId, envio);
           }
         } catch (err) {

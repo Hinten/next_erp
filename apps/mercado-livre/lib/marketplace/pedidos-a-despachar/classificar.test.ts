@@ -3,11 +3,13 @@ import {
   MercadoLivreHttpError,
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
+  mlShipmentSchema,
 } from '@delfrance/integrations-mercado-livre';
 
 import {
   classificarPedidoMl,
   ehAplicacaoMlRecusada,
+  envioParaClassificar,
   precisaLerEnvio,
   type PedidoMlParaClassificar,
 } from './classificar';
@@ -161,5 +163,41 @@ describe('ehAplicacaoMlRecusada', () => {
     expect(ehAplicacaoMlRecusada(new MercadoLivreNetworkError('ECONNRESET'))).toBe(false);
     // Only ML's own error classes are read: a plain Error saying the words is not evidence.
     expect(ehAplicacaoMlRecusada(new Error('invalid_client'))).toBe(false);
+  });
+});
+
+describe('envioParaClassificar', () => {
+  it('reads the logistics type in the current format', () => {
+    const shipment = mlShipmentSchema.parse({
+      id: 1,
+      status: 'ready_to_ship',
+      logistic: { mode: 'me2', type: 'fulfillment' },
+    });
+    expect(envioParaClassificar(shipment)).toEqual({
+      status: 'ready_to_ship',
+      logisticType: 'fulfillment',
+    });
+  });
+
+  it('reads a LEGACY top-level logistic_type, so a legacy Full order is not dispatched', () => {
+    const shipment = mlShipmentSchema.parse({
+      id: 1,
+      status: 'ready_to_ship',
+      logistic_type: 'fulfillment',
+    });
+    const envio = envioParaClassificar(shipment);
+    expect(envio.logisticType).toBe('fulfillment');
+    expect(classificarPedidoMl(pedido(envio))).toEqual({ despachar: false, motivo: 'fulfillment' });
+  });
+
+  it('near miss: a legacy non-Full shipment still dispatches', () => {
+    const shipment = mlShipmentSchema.parse({
+      id: 1,
+      status: 'handling',
+      logistic_type: 'xd_drop_off',
+    });
+    expect(classificarPedidoMl(pedido(envioParaClassificar(shipment)))).toEqual({
+      despachar: true,
+    });
   });
 });
