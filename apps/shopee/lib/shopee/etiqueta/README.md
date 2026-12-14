@@ -135,7 +135,7 @@ ignored key. Then the ladder reads the clock ONCE, for the NF-e re-drive's
 | 200    | the label                                            | the bytes, under the EXACT sniffed `Content-Type`, `attachment` with our filename, `no-store` |
 | 202    | a wait or a question                                 | `EtiquetaPendente`, `no-store`                                                                |
 | 400    | a body rung                                          | `{ error }`                                                                                   |
-| 403    | an arrange is due and the caller lacks `frete.write` | `SHOPEE_ETIQUETA_SEM_PERMISSAO`, `motivo: 'programar-envio'`                                  |
+| 403    | arrange due without `pedido.write` and `frete.write` | `SHOPEE_ETIQUETA_SEM_PERMISSAO`, `motivo: 'programar-envio'`                                  |
 | 404    | no pedido document                                   | `SHOPEE_ETIQUETA_PEDIDO_NAO_ENCONTRADO`                                                       |
 | 409    | a refusal, `nfe-pendente` included                   | `SHOPEE_ETIQUETA_RECUSADA`, `motivo`, `mensagem`, `nfe?`, `tentarApos?`, `shopeeCode?`        |
 | 502    | a file whose signature we do not know                | `SHOPEE_ETIQUETA_FORMATO_DESCONHECIDO`                                                        |
@@ -189,8 +189,13 @@ The house split already exists: Mercado Livre's `etiqueta` and Melhor Envio's
 
 - the base bit is **`PERM.frete.read`**, and an operator with it alone still
   prints an ARRANGED package;
-- the runner receives `podeProgramar = hasPerm(perms, PERM.frete.write)`, and an
-  arrange that is due without it answers **403 BEFORE `get_shipping_parameter`**;
+- the runner receives `podeProgramar = podeDespacharNoMarketplace(perms)`
+  (`@delfrance/auth`): **`pedido.write` or `frete.write`**, and an arrange that is
+  due without both answers **403 BEFORE `get_shipping_parameter`**. Until
+  2026-12-14 it was `frete.write` alone, which shut the packers out: their cargo
+  holds Frete → Ler and Pedidos → Editar, and `frete.write` would also have let
+  them buy Melhor Envio labels, edit the `int_frete` configs and read the Melhor
+  Envio tokens. Amazon's first Easy Ship schedule uses the same rule;
 - the NF-e re-drive needs **`PERM.pedido.write`**, the `enviar-nfe` route's own
   bit (§7).
 
@@ -590,7 +595,7 @@ print and prints nothing. An empty download is waited out once per call; the
 second one is the 502 of `respond.ts`'s schema arm. The only log line in the
 folder counts the bytes of an unknown file and names Shopee's header and status.
 
-**The filename** is `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|txt>`.
+**The filename** is `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|zpl2>`.
 `numero` is the pedido's display number — on this channel, Shopee's order
 number — under Mercado Livre's `[\w.-]+` guard (a failing one falls back to the
 bare name). The `-p<i>de<n>` suffix is the package's POSITION on a per-package

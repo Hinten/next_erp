@@ -96,7 +96,7 @@ export async function danfeArtifactService(
   if (opts.format === 'zpl2') {
     return {
       contentType: 'text/plain; charset=utf-8',
-      filename: `danfe-${nota.numeracao}.txt`,
+      filename: `danfe-${nota.numeracao}.zpl2`,
       body: renderDanfeZpl(xml, { dpi: opts.dpi }),
     };
   }

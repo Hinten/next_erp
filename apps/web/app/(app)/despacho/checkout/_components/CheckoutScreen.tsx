@@ -116,6 +116,9 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
 
   const finderRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  // The finder's text: screen state (not the reducer), so the post-save reset
+  // can empty it for the next pedido.
+  const [finderText, setFinderText] = useState('');
 
   // ── Load ──────────────────────────────────────────────────────────────────
   const loadPedido = useCallback(
@@ -458,10 +461,11 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
         }
       }
 
-      // 5. Reset the screen + focus the finder for the next pedido.
+      // 5. Reset the screen + empty and focus the finder for the next pedido.
       const epoch = bumpEpoch();
       resetQueue(epoch);
       dispatch({ type: 'reset', epoch });
+      setFinderText('');
       finderRef.current?.focus();
     } finally {
       if (tiktokTab && !tiktokTabUtilizada && !tiktokTab.closed) tiktokTab.close();
@@ -508,6 +512,8 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     <Stack gap="md" h="calc(100vh - 120px)">
       <PedidoFinder
         ref={finderRef}
+        value={finderText}
+        onChange={setFinderText}
         onFind={handleFind}
         busy={state.finderBusy}
         manyCandidates={state.manyCandidates}
@@ -515,71 +521,75 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
         onDismiss={() => dispatch({ type: 'finder/dismiss' })}
       />
 
-      {state.status === 'loading' && (
-        <Center flex={1}>
-          <Loader />
-        </Center>
-      )}
+      <Group align="stretch" gap="md" style={{ flex: 1, minHeight: 0 }} wrap="nowrap">
+        <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
+          {state.status === 'loading' && (
+            <Center flex={1}>
+              <Loader />
+            </Center>
+          )}
 
-      {state.status === 'error' && state.message && (
-        <Alert color="red" variant="light" title="Erro">
-          {state.message}
-        </Alert>
-      )}
+          {state.status === 'error' && state.message && (
+            <Alert color="red" variant="light" title="Erro">
+              {state.message}
+            </Alert>
+          )}
 
-      {!loaded && tiktokConcluido && (
-        <Alert
-          title={'TikTok Shop · Pedido ' + (tiktokConcluido.numero ?? tiktokConcluido.pedidoId)}
-        >
-          <Stack gap="xs">
-            <TikTokSellerLink href={tiktokConcluido.url} />
-            <NfeStatusTile db={db} pedidoId={tiktokConcluido.pedidoId} mostrarXml />
-          </Stack>
-        </Alert>
-      )}
+          {!loaded && tiktokConcluido && (
+            <Alert
+              title={'TikTok Shop · Pedido ' + (tiktokConcluido.numero ?? tiktokConcluido.pedidoId)}
+            >
+              <Stack gap="xs">
+                <TikTokSellerLink href={tiktokConcluido.url} />
+                <NfeStatusTile db={db} pedidoId={tiktokConcluido.pedidoId} mostrarXml />
+              </Stack>
+            </Alert>
+          )}
 
-      {loaded && state.pedido && state.pedidoId && state.engine && (
-        <Group align="stretch" gap="md" style={{ flex: 1, minHeight: 0 }} wrap="nowrap">
-          <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
-            <PedidoHeader pedido={state.pedido} pedidoId={state.pedidoId} />
-            <CheckoutBanners
-              observacoesInternas={state.pedido.observacoesInternas}
-              existingCheckout={state.existingCheckout}
-              incidentes={state.incidentes}
-            />
-            <ScanInput ref={scanRef} onScan={enqueueScan} />
-            <SimpleGrid cols={2} spacing="md" style={{ flex: 1, minHeight: 0 }}>
-              <ScanLogPane log={state.engine.log} onDelete={handleDelete} />
-              <ExpectedPane db={db} expected={state.engine.expected} produtos={state.produtos} />
-            </SimpleGrid>
-            <BottomBar
-              onClear={handleClear}
-              onReload={handleReload}
-              onSave={handleSave}
-              saving={state.saving}
-              status={statusSalvar}
-              canSave={user !== null && canWrite}
-            />
-          </Stack>
-          <CheckoutSidebar
-            db={db}
-            pedido={state.pedido}
-            pedidoId={state.pedidoId}
-            uid={user?.uid ?? null}
-            nfeClient={nfeClient}
-            freightClient={freightClient}
-            mercadoLivreClient={mercadoLivreClient}
-            shopeeClient={shopeeClient}
-            lojaIntegradaClient={lojaIntegradaClient}
-            amazonClient={amazonClient}
-            formatoDanfe={state.formatoDanfe}
-            onFormatoDanfe={(v) => dispatch({ type: 'format/danfe', value: v })}
-            formatoEtiqueta={state.formatoEtiqueta}
-            onFormatoEtiqueta={(v) => dispatch({ type: 'format/etiqueta', value: v })}
-            onReload={handleReload}
-          />
-        </Group>
-      )}
+          {loaded && state.pedido && state.pedidoId && state.engine && (
+            <>
+              <PedidoHeader pedido={state.pedido} pedidoId={state.pedidoId} />
+              <CheckoutBanners
+                observacoesInternas={state.pedido.observacoesInternas}
+                existingCheckout={state.existingCheckout}
+                incidentes={state.incidentes}
+              />
+              <ScanInput ref={scanRef} onScan={enqueueScan} />
+              <SimpleGrid cols={2} spacing="md" style={{ flex: 1, minHeight: 0 }}>
+                <ScanLogPane log={state.engine.log} onDelete={handleDelete} />
+                <ExpectedPane db={db} expected={state.engine.expected} produtos={state.produtos} />
+              </SimpleGrid>
+              <BottomBar
+                onClear={handleClear}
+                onReload={handleReload}
+                onSave={handleSave}
+                saving={state.saving}
+                status={statusSalvar}
+                canSave={user !== null && canWrite}
+              />
+            </>
+          )}
+        </Stack>
+        {/* Always mounted: the "Outros checkouts" history stays visible between
+            pedidos, which is exactly when a reprint is most likely. */}
+        <CheckoutSidebar
+          db={db}
+          pedido={loaded ? state.pedido : null}
+          pedidoId={loaded ? state.pedidoId : null}
+          uid={user?.uid ?? null}
+          nfeClient={nfeClient}
+          freightClient={freightClient}
+          mercadoLivreClient={mercadoLivreClient}
+          shopeeClient={shopeeClient}
+          lojaIntegradaClient={lojaIntegradaClient}
+          amazonClient={amazonClient}
+          formatoDanfe={state.formatoDanfe}
+          onFormatoDanfe={(v) => dispatch({ type: 'format/danfe', value: v })}
+          formatoEtiqueta={state.formatoEtiqueta}
+          onFormatoEtiqueta={(v) => dispatch({ type: 'format/etiqueta', value: v })}
+          onReload={handleReload}
+        />
+      </Group>
 
       {confirmDialog.element}
       {comprarBridge.element}

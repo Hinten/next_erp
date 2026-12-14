@@ -261,3 +261,20 @@ export function hasPerm(grantedClaim: string | undefined, requiredBit: bigint): 
     throw err;
   }
 }
+
+/**
+ * May the caller make the marketplace dispatch act that the FIRST print of a
+ * marketplace label performs — Shopee's arrange (`ship_order`) and Amazon's
+ * first Easy Ship pickup schedule? Either `pedido.write` or `frete.write`.
+ *
+ * The label routes still require `frete.read` to be called at all; this only
+ * decides the dispatch step inside them. It is NOT `frete.write` alone because
+ * that bit also buys Melhor Envio labels (spends the balance), edits the
+ * `int_frete` configs and reads the Melhor Envio OAuth tokens — none of which a
+ * packer needs to dispatch an order sold on a marketplace. Dispatching an order
+ * is order work, so `pedido.write` (the bit the Shopee NF-e re-send already
+ * uses) qualifies as well.
+ */
+export function podeDespacharNoMarketplace(grantedClaim: string | undefined): boolean {
+  return hasPerm(grantedClaim, PERM.pedido.write) || hasPerm(grantedClaim, PERM.frete.write);
+}

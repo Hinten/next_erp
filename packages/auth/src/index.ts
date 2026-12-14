@@ -3,5 +3,6 @@ export {
   PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE,
   PERMISSOES_IMPORTAR_TIKTOK,
   hasPerm,
+  podeDespacharNoMarketplace,
 } from './permissions';
 export { ACTION_K, rulesCheckForBit, rulesClaimsFromBits, type RulesClaimKey } from './rulesClaims';

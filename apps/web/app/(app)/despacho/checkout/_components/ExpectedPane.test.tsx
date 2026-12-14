@@ -14,6 +14,11 @@ import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
 const { getDocMock } = vi.hoisted(() => ({ getDocMock: vi.fn() }));
 
 vi.mock('firebase/firestore', () => ({ getDoc: getDocMock }));
+vi.mock('@/lib/data/grupoDeVariacoesCollection', () => ({
+  grupoDeVariacoesCollection: {
+    docRef: (_db: Firestore, _ctx: object, id: string) => `grupoDeVariacoes/${id}`,
+  },
+}));
 vi.mock('@delfrance/storage', () => ({
   arquivoCollection: { docRef: (_db: Firestore, _ctx: object, id: string) => `arquivos/${id}` },
 }));
@@ -117,13 +122,58 @@ describe('ExpectedPane', () => {
     overrides: Record<string, Partial<EngineProduto>> = {},
   ) {
     const produtos = new Map(
-      ['k0', 'k1', 'c1', 'c2'].map((id) => [
+      ['p0', 'p1', 'k0', 'k1', 'c1', 'c2'].map((id) => [
         id,
         { ...produto(id), nome: id.startsWith('k') ? null : `Produto ${id}`, ...overrides[id] },
       ]),
     );
     return renderWithPhotos(<ExpectedPane db={db} expected={expected} produtos={produtos} />);
   }
+
+  it('shows ordered variations below the SKU and shares reads with kit components', async () => {
+    const color = 'grupoDeVariacoes/cores/variacoes/azul';
+    const size = 'grupoDeVariacoes/tamanhos/variacoes/4';
+    mockDocs({
+      'grupoDeVariacoes/cores': {
+        nome: 'Cor',
+        ordem: 2,
+        variacoes: [{ id: 'azul', nome: 'Azul' }],
+      },
+      'grupoDeVariacoes/tamanhos': {
+        nome: 'Tamanho',
+        ordem: 1,
+        variacoes: [{ id: '4', nome: '04' }],
+      },
+    });
+    renderPane([nonKit(0, false), kit(1)], {
+      p0: { variacoesUid: [color, size] },
+      c1: { variacoesUid: [color, 'grupoDeVariacoes/tamanhos/variacoes/unknown'] },
+    });
+
+    const line = await screen.findByText('Tamanho: 04, Cor: Azul');
+    expect(line.previousElementSibling).toBe(screen.getByText('SKU-0'));
+    expect((await screen.findByText('Cor: Azul')).previousElementSibling).toBe(
+      screen.getByText('SKU-c1'),
+    );
+    expect(getDocMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('wraps long values without a SKU and omits unresolved or absent variations', async () => {
+    const value = 'Azul'.repeat(50);
+    mockDocs({
+      'grupoDeVariacoes/cores': { nome: 'Cor', ordem: 1, variacoes: [{ id: 'azul', nome: value }] },
+    });
+    renderPane([{ ...nonKit(0, false), sku: null }, nonKit(1, false), kit(2)], {
+      p0: { variacoesUid: ['grupoDeVariacoes/cores/variacoes/azul'] },
+      p1: { variacoesUid: ['invalid', 'grupoDeVariacoes/missing/variacoes/x'] },
+    });
+
+    const line = await screen.findByText(`Cor: ${value}`);
+    expect(line.style.overflowWrap).toBe('anywhere');
+    expect(screen.getByText('SKU-1').nextElementSibling).toBeNull();
+    expect(screen.getByText('SKU-c2').nextElementSibling).toBeNull();
+    expect(getDocMock).toHaveBeenCalledTimes(2);
+  });
 
   it('renders kit component rows and hides completed items', () => {
     const { container } = renderPane([nonKit(0, true), kit(1)]);

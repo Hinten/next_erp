@@ -1992,7 +1992,7 @@ describe('the sentence of every code, row by row', () => {
         c.podeAgendar = false;
         return c.rodar();
       },
-      /agendar exige permissão de escrita de frete/,
+      /agendar exige permissão de editar pedidos \(ou de escrita de frete\)/,
       ESPERA_OU_SELLER,
     ],
     [

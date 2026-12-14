@@ -7,7 +7,7 @@
  * The label is never stored, so every print asks Amazon for it: the live order
  * decides, and the scheduling bulk answers a fresh pre-signed link to a zip. For
  * an order not scheduled yet that same call schedules it, which is why a first
- * schedule needs `podeAgendar` (the caller's `frete.write`) and a reprint does
+ * schedule needs `podeAgendar` (the caller's `pedido.write` or `frete.write`) and a reprint does
  * not (step-15 plan §3 decisions 7 and 18). This module is the ONE production
  * file naming the two document helpers, so the link has one reader.
  *
@@ -161,7 +161,7 @@ export interface DepsEtiquetaAmazon {
   /** Resolved LAZILY: a refusal before R5 never builds the handle. */
   readonly db: () => Firestore;
   readonly logger: LoggerAmazon;
-  /** Whether the caller may make a FIRST schedule (`frete.write`). */
+  /** Whether the caller may make a FIRST schedule (`podeDespacharNoMarketplace`: `pedido.write` or `frete.write`). */
   readonly podeAgendar: boolean;
   /**
    * Test seam, resolved ONCE and handed to BOTH the context and the download, so
@@ -221,8 +221,8 @@ const RESPOSTAS: Readonly<Record<CodigoRespostaEtiqueta, RespostaDoCodigo>> = {
     status: 403,
     comMotivo: false,
     error:
-      'A coleta deste pedido ainda não foi agendada, e agendar exige permissão de escrita de ' +
-      'frete; nada foi enviado à Amazon.',
+      'A coleta deste pedido ainda não foi agendada, e agendar exige permissão de editar ' +
+      'pedidos (ou de escrita de frete); nada foi enviado à Amazon.',
   },
   [CODIGO_ERRO_ETIQUETA_AMAZON.NAO_ELEGIVEL]: {
     status: 409,

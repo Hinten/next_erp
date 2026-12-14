@@ -11,15 +11,17 @@
  * IS the resume path and nothing is stored between calls (R-o: this route
  * writes ZERO documents).
  *
- * ## Auth — `PERM.frete.read`, and `frete.write` only to ARRANGE (R-h)
+ * ## Auth — `PERM.frete.read`, and `pedido.write` or `frete.write` to ARRANGE (R-h)
  *
  * A reprint is a read (ML's `etiqueta` and Melhor Envio's `imprimir` are
- * `frete.read`); `ship_order` is an irreversible act (Melhor Envio's `comprar`
- * is `frete.write`). This route is both, so the base bit is `frete.read` and
- * the runner receives `podeProgramar = hasPerm(perms, PERM.frete.write)`: it
- * answers `sem-permissao` (403) BEFORE `get_shipping_parameter` when an
- * arrange is due and the caller lacks it. A caller with `frete.read` alone
- * still prints an ARRANGED package (S37).
+ * `frete.read`); `ship_order` is an irreversible act. This route is both, so
+ * the base bit is `frete.read` and the runner receives
+ * `podeProgramar = podeDespacharNoMarketplace(perms)` — `pedido.write` or
+ * `frete.write` (`@delfrance/auth`; `frete.write` alone shut the packers out,
+ * since it also buys Melhor Envio labels and reads its tokens). It answers
+ * `sem-permissao` (403) BEFORE `get_shipping_parameter` when an arrange is due
+ * and the caller lacks both. A caller with `frete.read` alone still prints an
+ * ARRANGED package (S37).
  *
  * ## The ladder — every body rung before any read
  *
@@ -78,7 +80,7 @@
  * (`pendenteEtiqueta.ts`).
  */
 import { NextResponse } from 'next/server';
-import { hasPerm } from '@delfrance/auth';
+import { hasPerm, podeDespacharNoMarketplace } from '@delfrance/auth';
 import { pedidoCollection } from '@delfrance/data/admin/collections';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
@@ -299,7 +301,7 @@ export async function POST(req: Request): Promise<NextResponse> {
         client,
         agora: () => Date.now(),
         dormir,
-        podeProgramar: hasPerm(permissoes, PERM.frete.write),
+        podeProgramar: podeDespacharNoMarketplace(permissoes),
       },
       { orderSn: prova.orderSn, formato, pacote: pacote.valor, envio: envio.valor },
     );
