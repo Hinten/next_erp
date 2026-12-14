@@ -85,15 +85,25 @@ export async function membroDoStatusLi(
 ): Promise<MembroDoPreflightLi> {
   const membro = { id: raiz.id, dados: raiz.dados, links, estoquesAmbiguos: [] };
   if (paiDoProdutoErp(raiz.dados, raiz.id) !== null) return { ...membro, outroDono: null };
+  return { ...membro, outroDono: await outroDonoLi(db, contaId, raiz.id, links) };
+}
+
+/**
+ * Another ERP produto whose link names the same store id for this conta as `produtoId`'s links do,
+ * asked only when they name exactly one id; its name read from its own document.
+ */
+export async function outroDonoLi(
+  db: Firestore,
+  contaId: string,
+  produtoId: string,
+  links: readonly unknown[],
+): Promise<MembroDoPreflightLi['outroDono']> {
   const vinculo = vinculoPublicadoLi(contaId, links);
-  if (vinculo.tipo !== 'vinculado') return { ...membro, outroDono: null };
+  if (vinculo.tipo !== 'vinculado') return null;
   const donos = await vinculoDoProdutoLi(db, contaId, String(vinculo.idLi));
   const ids = donos.tipo === 'um' ? [donos.donoId] : donos.tipo === 'ambiguo' ? donos.donoIds : [];
-  const outro = ids.find((id) => id !== raiz.id);
-  if (outro === undefined) return { ...membro, outroDono: null };
+  const outro = ids.find((id) => id !== produtoId);
+  if (outro === undefined) return null;
   const nome = (await lerProdutoBrutoLi(db, outro))?.nome;
-  return {
-    ...membro,
-    outroDono: { id: outro, nome: typeof nome === 'string' && nome.trim() !== '' ? nome : null },
-  };
+  return { id: outro, nome: typeof nome === 'string' && nome.trim() !== '' ? nome : null };
 }

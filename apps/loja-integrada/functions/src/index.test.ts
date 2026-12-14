@@ -25,6 +25,7 @@ import {
   PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
   PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS,
 } from '../../lib/lojaIntegrada/anuncio/estadoAnuncio';
+import { PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosEnviar';
 import { PIOR_PASSO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosStatus';
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
 import { PRAZO_ULTIMA_ESCRITA_MS } from '../../lib/lojaIntegrada/core/escrita';
@@ -852,6 +853,13 @@ describe('filaEscritaLojaIntegrada — the declared options', () => {
     expect(PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS).toBeGreaterThanOrEqual(
       escadaMs + ATRASO_PAUSA_ANUNCIO_LI_S * 1000,
     );
+  });
+
+  it('a listing task that looks a category or brand up on a whole list fits one attempt too', () => {
+    // The deciding GET and one catalogue list at its page ceiling, every call at its whole
+    // deadline; that task sends nothing, so the last-write bound does not apply to it.
+    expect(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS).toBe(244_000);
+    expect(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS).toBeLessThanOrEqual(timeoutMs);
   });
 });
 

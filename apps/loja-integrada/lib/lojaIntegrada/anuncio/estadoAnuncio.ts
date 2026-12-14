@@ -37,6 +37,7 @@ import {
   type CabecalhoAnuncioLi,
   type CodigoAnuncioLi,
   ESTADO_ANUNCIO_LI,
+  type FichaAnuncioLi,
   MAX_VARIACOES_LI,
   type ParamsAnuncioLi,
   anuncioLojaIntegradaSchema,
@@ -48,7 +49,7 @@ import {
 import { deepEqual } from '../core/igualdadeJsonLi';
 import { guardaOPatchLi } from '../importacao/job';
 
-/** Soft pauses per run: past it, the job ends `loja-nao-respondeu`. */
+/** Soft pauses per run, an Enviar's per member: past it, the job ends `loja-nao-respondeu`. */
 export const MAX_PAUSAS_ANUNCIO_LI = 10;
 
 /** Attempts of one fact merge before it gives up and throws. */
@@ -296,10 +297,40 @@ function preservaCartaoDoEnviarLi(bruto: BrutoAnuncioLi): boolean {
   );
 }
 
+/** The stored problems and `novos`, one per member and code, at most the schema's count. */
+export function juntarProblemasLi(
+  guardados: readonly ProblemaAnuncioLi[],
+  novos: readonly ProblemaAnuncioLi[],
+): ProblemaAnuncioLi[] {
+  const saida = [...guardados];
+  for (const p of novos) {
+    if (!saida.some((g) => g.produtoId === p.produtoId && g.codigo === p.codigo)) saida.push(p);
+  }
+  return saida.slice(0, MAX_VARIACOES_LI + 1);
+}
+
+/**
+ * An error end's list: an Enviar's keeps the problems its run recorded (its start cleared the list),
+ * unless they do not read; a status job's is its own.
+ */
+function problemasDoFimLi(
+  bruto: BrutoAnuncioLi,
+  acao: AcaoAnuncioLi,
+  novos: readonly ProblemaAnuncioLi[],
+): ProblemaAnuncioLi[] {
+  const proprios = novos.slice(0, MAX_VARIACOES_LI + 1);
+  if (acao !== ACAO_ANUNCIO_LI.enviar) return proprios;
+  const guardados = anuncioLojaIntegradaSchema.shape.problemas.safeParse(
+    proprio(bruto, 'problemas'),
+  );
+  return guardados.success ? juntarProblemasLi(guardados.data, novos) : proprios;
+}
+
 /**
  * Pure: the DECISION fields an end stamps. A status job over an open Enviar error keeps the
- * card's error and adds its own failure as a note; its notes carry `caso: acao`. `seq` is never
- * bumped, `passo` kept, `progresso` cleared. A stored `avisos` that does not read is left as it is.
+ * card's error and adds its own failure as a note; its notes carry `caso: acao`. An Enviar's error
+ * end keeps the problems already recorded. `seq` is never bumped, `passo` kept, `progresso`
+ * cleared. A stored `avisos` that does not read is left as it is.
  */
 export function decisoesDoFimLi(
   bruto: BrutoAnuncioLi,
@@ -321,7 +352,7 @@ export function decisoesDoFimLi(
       patch.codigo = fim.codigo;
       patch.codigoDe = acao;
       patch.mensagem = mensagem;
-      patch.problemas = fim.problemas.slice(0, MAX_VARIACOES_LI + 1);
+      patch.problemas = problemasDoFimLi(bruto, acao, fim.problemas);
     }
   } else if (!preservar) {
     patch.codigo = null;
@@ -559,20 +590,34 @@ export function emAndamentoAnuncioLi(
   );
 }
 
+/** A job's start: a Pausar's or a Reativar's, or an Enviar's with its card and the click's choices. */
+export type InicioDeAnuncioLi =
+  | {
+      readonly acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
+      readonly execucao: string;
+      readonly agoraMs: number;
+    }
+  | {
+      readonly acao: typeof ACAO_ANUNCIO_LI.enviar;
+      readonly execucao: string;
+      readonly agoraMs: number;
+      readonly ficha: FichaAnuncioLi;
+      readonly fichaEm: number;
+      readonly opcoes: AnuncioLojaIntegrada['opcoes'];
+      readonly ausenciaConfirmada: string | null;
+    };
+
 /** A Pausar's or a Reativar's start. */
-export interface InicioDeStatusLi {
-  readonly acao: typeof ACAO_ANUNCIO_LI.pausar | typeof ACAO_ANUNCIO_LI.reativar;
-  readonly execucao: string;
-  readonly agoraMs: number;
-}
+export type InicioDeStatusLi = Exclude<InicioDeAnuncioLi, { acao: typeof ACAO_ANUNCIO_LI.enviar }>;
 
 /**
  * Pure: the DECISION fields a start writes; every fact stays as stored. A status start over an open
- * Enviar error keeps the card and drops only the status notes; any other start clears the card.
+ * Enviar error keeps the card and drops only the status notes; any other start clears the card. An
+ * Enviar start also writes its card, its two choices and the absence the operator confirmed.
  */
 function decisoesDoInicioLi(
   bruto: BrutoAnuncioLi | null,
-  inicio: InicioDeStatusLi,
+  inicio: InicioDeAnuncioLi,
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {
     acao: inicio.acao,
@@ -591,9 +636,18 @@ function decisoesDoInicioLi(
     iniciadoEm: inicio.agoraMs,
     atualizadoEm: inicio.agoraMs,
   };
-  if (bruto === null || !preservaCartaoDoEnviarLi(bruto)) {
-    return { ...patch, codigo: null, codigoDe: null, mensagem: null, problemas: [], avisos: [] };
+  const cartaoLimpo = { codigo: null, codigoDe: null, mensagem: null, problemas: [], avisos: [] };
+  if (inicio.acao === ACAO_ANUNCIO_LI.enviar) {
+    return {
+      ...patch,
+      ficha: inicio.ficha,
+      fichaEm: inicio.fichaEm,
+      opcoes: inicio.opcoes,
+      ausenciaConfirmada: inicio.ausenciaConfirmada,
+      ...cartaoLimpo,
+    };
   }
+  if (bruto === null || !preservaCartaoDoEnviarLi(bruto)) return { ...patch, ...cartaoLimpo };
   const guardadas = anuncioLojaIntegradaSchema.shape.avisos.safeParse(proprio(bruto, 'avisos'));
   if (!guardadas.success) return patch;
   const doEnviar = guardadas.data.filter(
@@ -608,7 +662,7 @@ export type InicioGravadoLi =
   | { readonly kind: 'perdido'; readonly leitura: LeituraAnuncioLi };
 
 /**
- * The start of a Pausar or a Reativar. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
+ * The start of a job. Absent ⇒ tier 0 `create` of the whole document; stored ⇒
  * tier 1 on the read's version, an unreadable document included (its decisions are reset, its facts
  * stay). Lost ⇒ ours only when the fresh document holds our decisions (a lost reply; a fact merge
  * landing meanwhile does not count against it), otherwise `perdido` with that read. A transient
@@ -619,7 +673,7 @@ export async function gravarInicioAnuncioLi(
   db: Firestore,
   alvo: { readonly contaId: string; readonly produtoId: string },
   leitura: LeituraAnuncioLi,
-  inicio: InicioDeStatusLi,
+  inicio: InicioDeAnuncioLi,
 ): Promise<InicioGravadoLi> {
   let decisoes: Record<string, unknown>;
   let passageira: { readonly err: unknown } | null = null;

@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { liProdutoCompletoDetalheSchema } from '@delfrance/integrations-loja-integrada';
 import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
@@ -26,6 +27,7 @@ import {
   ID_FILHO_ANUNCIO_LI,
   ID_PAI_ANUNCIO_LI,
   detalheFilhoDaLojaLi,
+  edicaoDoPaiLi,
   gravarProdutoApagandoLi,
   gravarProdutoInteiroLi,
   paiNaLojaLi,
@@ -42,6 +44,7 @@ import {
 } from '../testing/rigStatusLi';
 import { CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI } from '../produtos/envioManualLi';
 import { PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS } from './estadoAnuncio';
+import { impressaoDoCorpoLi } from './freio';
 import { PIOR_PASSO_ANUNCIO_LI_MS } from './passosStatus';
 
 beforeEach(() => {
@@ -652,6 +655,21 @@ describe('Pausar — the brake', () => {
     expect(desfechos([await rig.rodarProxima()])).toEqual(['pausa']);
     expect(rig.lido().emEscrita[RAIZ]).toMatchObject({ vezes: 1 });
     await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
+    expect(rig.lido().emEscrita).toEqual({});
+    expect(rig.puts()).toHaveLength(1);
+    expect(rig.invariantes()).toEqual([]);
+  });
+
+  it('an Enviar’s fingerprint whose sent name the store holds as a third, non-empty value ⇒ not kept, no strike: the Pausar goes on', async () => {
+    const rig = montarStatusLi();
+    const edicao = impressaoDoCorpoLi(
+      liProdutoCompletoDetalheSchema.parse(paiNaLojaLi({ nome: 'Produto 499' })),
+      edicaoDoPaiLi({ nome: 'Produto novo' }),
+      { idLi: ID_PAI_ANUNCIO_LI, despacho: 'despacho-x', agoraMs: 1 },
+    );
+    rig.db.seed(rig.caminhos.doc, docComEntrada({ ...edicao }));
+    await pausarTudo(rig);
     expect(rig.lido()).toMatchObject({ estado: E.concluido, pausado: true });
     expect(rig.lido().emEscrita).toEqual({});
     expect(rig.puts()).toHaveLength(1);

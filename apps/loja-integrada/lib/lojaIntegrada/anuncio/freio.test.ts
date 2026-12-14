@@ -7,12 +7,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { DocData } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
-import { ID_PAI_ANUNCIO_LI, paiNaLojaLi } from '../testing/lojaAnuncioLi';
+import { ID_PAI_ANUNCIO_LI, edicaoDoPaiLi, paiNaLojaLi } from '../testing/lojaAnuncioLi';
+import { valoresDoProdutoLi } from '../core/corpoAnuncioLi';
 import { ecoDoPaiLi } from './ecoAnuncio';
 import {
   type EmEscritaAnuncioLi,
   conferirFreioLi,
   hashCurtoLi,
+  impressaoDoCorpoLi,
   impressaoDoStatusLi,
 } from './freio';
 
@@ -148,5 +150,92 @@ describe('conferirFreioLi', () => {
     const i = impressao();
     const entrada = { ...i, resumo: { ...i.resumo, ecoados: { ...i.resumo.ecoados, nada: 'x' } } };
     expect(conferir(entrada)).toEqual({ kind: 'conferido' });
+  });
+});
+
+describe('impressaoDoCorpoLi', () => {
+  const detalhe = lido(paiNaLojaLi());
+  const o = { idLi: ID, despacho: 'despacho-1', agoraMs: AGORA_MS };
+  const naLoja = valoresDoProdutoLi(detalhe);
+
+  it('a field the body changes is kept as it was and as sent; every other one as echoed', () => {
+    const i = impressaoDoCorpoLi(detalhe, edicaoDoPaiLi({ nome: 'Produto novo', altura: 11 }), o);
+    expect(i.resumo.enviados).toEqual({
+      nome: { antes: hashCurtoLi('Produto 500'), enviado: hashCurtoLi('Produto novo') },
+      altura: { antes: hashCurtoLi(naLoja.altura ?? null), enviado: hashCurtoLi('11') },
+    });
+    expect(Object.keys(i.resumo.ecoados)).not.toContain('nome');
+    expect(i.resumo.ecoados).toMatchObject({
+      ativo: hashCurtoLi('true'),
+      sku: hashCurtoLi('SKU-A'),
+    });
+    expect(i).toMatchObject({ idLi: ID, vezes: 0, despacho: 'despacho-1', em: AGORA_MS });
+  });
+
+  it('⚠️ NEAR-MISS: a body that repeats the store sends nothing of its own', () => {
+    const i = impressaoDoCorpoLi(detalhe, edicaoDoPaiLi(), o);
+    expect(i.resumo.enviados).toEqual({});
+    expect(Object.keys(i.resumo.ecoados)).toContain('descricao');
+  });
+
+  it('a pause fingerprints exactly as the general builder does with the echo’s body', () => {
+    const eco = ecoDoPaiLi(detalhe, ID, false);
+    if (eco.kind !== 'eco') throw new TypeError('sem eco');
+    expect(impressaoDoStatusLi(detalhe, eco, o)).toEqual(
+      impressaoDoCorpoLi(detalhe, eco.produto, o),
+    );
+  });
+});
+
+describe('conferirFreioLi over an edit', () => {
+  /** An edit renaming the product and writing a new description over a store with `antes`. */
+  function edicao(antes: DocData = {}): EmEscritaAnuncioLi {
+    const produto = edicaoDoPaiLi({ nome: 'Produto novo', descricaoCompleta: '<p>novo</p>' });
+    const o = { idLi: ID, despacho: 'despacho-1', agoraMs: AGORA_MS };
+    return impressaoDoCorpoLi(lido(paiNaLojaLi(antes)), produto, o);
+  }
+  const ler = (entrada: EmEscritaAnuncioLi, over: DocData) =>
+    conferirFreioLi(entrada, lido(paiNaLojaLi(over)), ID);
+
+  it('a sent field as sent, or still as it was ⇒ conferido', () => {
+    const novo = { nome: 'Produto novo', descricao_completa: '<p>novo</p>' };
+    expect(ler(edicao(), novo)).toEqual({ kind: 'conferido' });
+    expect(ler(edicao(), {})).toEqual({ kind: 'conferido' });
+  });
+
+  it('a third, non-empty value ⇒ nao-guardou with every such field, in enum order', () => {
+    expect(ler(edicao(), { nome: 'Produto outro' })).toEqual({
+      kind: 'nao-guardou',
+      campos: ['nome'],
+    });
+    const dois = { nome: 'Produto outro', descricao_completa: '<p>outro</p>' };
+    expect(ler(edicao(), dois)).toEqual({ kind: 'nao-guardou', campos: ['nome', 'descricao'] });
+  });
+
+  it('⚠️ NEAR-MISS: a sent field now empty ⇒ mudou, never “not kept”', () => {
+    expect(ler(edicao(), { descricao_completa: '' })).toEqual({
+      kind: 'mudou',
+      campo: 'descricao',
+      vezes: 0,
+    });
+  });
+
+  it('⚠️ NEAR-MISS: empty before the write and empty now is the store as it was ⇒ conferido', () => {
+    const entrada = edicao({ descricao_completa: null });
+    expect(entrada.resumo.enviados.descricao?.antes).toBeNull();
+    expect(ler(entrada, { descricao_completa: null })).toEqual({ kind: 'conferido' });
+  });
+
+  it('a strike wins over a field not kept: an echoed change, or a sent field emptied', () => {
+    expect(ler(edicao(), { nome: 'Produto outro', altura: 11 })).toEqual({
+      kind: 'mudou',
+      campo: 'altura',
+      vezes: 0,
+    });
+    expect(ler(edicao(), { nome: 'Produto outro', descricao_completa: '' })).toEqual({
+      kind: 'mudou',
+      campo: 'descricao',
+      vezes: 0,
+    });
   });
 });
