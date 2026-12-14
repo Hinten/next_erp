@@ -602,6 +602,12 @@ proxy rewrites the host. **UNKNOWN — docs do not say.** Practical guidance: us
 configured as the callback URL**, and log the header alongside your computed value on first
 integration so the discrepancy is visible. Note the same partner_key signs both API calls and pushes.
 
+> ⚠️ **CORRECTED 2026-12-13 (BR production): that last sentence is WRONG for a live app.** The live
+> app's Push Mechanism page shows a separate **Live Push Partner Key**, and the receiver verifying
+> with `partner_key` answered the console's Verify with 401 while the configured url matched the
+> registered one byte for byte. Pushes are keyed by the Push Partner Key (`SHOPEE_PUSH_PARTNER_KEY`);
+> API calls and OAuth keep `partner_key`. See `apps/shopee/CLAUDE.md` § Inbound push.
+
 Verification is described as "technically optional, but we strongly recommend".
 
 ### 5.3 Body envelope

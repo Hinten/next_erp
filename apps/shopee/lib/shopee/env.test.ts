@@ -12,6 +12,7 @@ import {
   shopeeEgressProxyUrl,
   shopeeHosts,
   shopeePushCallbackUrl,
+  shopeePushPartnerKey,
   shopeeRedirectUri,
   shopeeSandbox,
   shopeeStateSecret,
@@ -30,6 +31,7 @@ beforeEach(() => {
   vi.stubEnv('SHOPEE_VARIATIONS_PATH', '');
   vi.stubEnv('WEB_APP_URL', '');
   vi.stubEnv('SHOPEE_PUSH_CALLBACK_URL', '');
+  vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', '');
   vi.stubEnv('SHOPEE_EGRESS_PROXY_URL', '');
 });
 
@@ -244,6 +246,31 @@ describe('shopeePushCallbackUrl — a URL do HMAC do push, sem normalização', 
   it('não mexe no esquema nem na porta', () => {
     vi.stubEnv('SHOPEE_PUSH_CALLBACK_URL', 'http://localhost:3009/api/webhooks/shopee');
     expect(shopeePushCallbackUrl()).toBe('http://localhost:3009/api/webhooks/shopee');
+  });
+});
+
+describe('shopeePushPartnerKey — a chave do HMAC do push, separada da chave de API', () => {
+  it('devolve o valor aparado de SHOPEE_PUSH_PARTNER_KEY', () => {
+    vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', '  chave-de-push-de-teste  ');
+    expect(shopeePushPartnerKey()).toBe('chave-de-push-de-teste');
+  });
+
+  it('devolve null quando a variável está em branco', () => {
+    vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', '   ');
+    expect(shopeePushPartnerKey()).toBeNull();
+  });
+
+  // ⚠️ SEM fallback: o beforeEach deixa SHOPEE_PARTNER_KEY preenchida, e ela
+  // NÃO pode vazar para cá. Em produção a chave de API respondeu 401 ao push.
+  it('NÃO cai para SHOPEE_PARTNER_KEY quando ausente', () => {
+    expect(process.env.SHOPEE_PARTNER_KEY).toBe('chave-de-teste');
+    expect(shopeePushPartnerKey()).toBeNull();
+  });
+
+  it('as duas chaves são lidas de variáveis diferentes', () => {
+    vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', 'chave-de-push-de-teste');
+    expect(shopeePushPartnerKey()).toBe('chave-de-push-de-teste');
+    expect(shopeeConfig().partnerKey).toBe('chave-de-teste');
   });
 });
 

@@ -88,6 +88,17 @@ runConfig:
 #   FIREBASE_DATABASE_ID    Firestore database id (default: "default")
 #   SHOPEE_PARTNER_ID       Shopee Open Platform partner id       (Secret Manager)
 #   SHOPEE_PARTNER_KEY      Shopee Open Platform partner key      (Secret Manager)
+#                           — signs every API call and the OAuth exchange. It
+#                           does NOT verify inbound pushes (next row).
+#   SHOPEE_PUSH_PARTNER_KEY the console's Push Partner Key        (Secret Manager)
+#                           (live app → Push Mechanism → "Live Push Partner
+#                           Key"; the sandbox test app's "Test Push Partner
+#                           Key" on staging). The ONLY key the push receiver
+#                           verifies `Authorization` with, and it is NOT the
+#                           partner key: verifying with SHOPEE_PARTNER_KEY
+#                           answered 401 to BR production's Verify push on
+#                           2026-12-13 with the callback URL byte-exact. No
+#                           fallback to the partner key — unset ⇒ 503.
 #   SHOPEE_STATE_SECRET     HMAC key for the OAuth state          (Secret Manager)
 #   SHOPEE_SANDBOX          OPTIONAL — exactly "1" selects the Shopee sandbox
 #                           hosts; unset/anything else means PRODUCTION. This
@@ -246,6 +257,19 @@ env:
 
   - variable: SHOPEE_PARTNER_KEY
     secret: SHOPEE_PARTNER_KEY
+    availability:
+      - RUNTIME
+
+  # The push receiver's HMAC key — a DIFFERENT value from SHOPEE_PARTNER_KEY
+  # (the console's Push Partner Key; see the Env list above). ⚠️ A `secret:`
+  # row whose secret does not exist in the project FAILS the build, and this
+  # file reaches every project's backend: create it in each project
+  # (`firebase apphosting:secrets:set SHOPEE_PUSH_PARTNER_KEY --project <id>`,
+  # granting the `shopee` backend access) BEFORE that project's next rollout.
+  # Only App Hosting reads it — the nested functions never verify a push, so
+  # they do not bind it.
+  - variable: SHOPEE_PUSH_PARTNER_KEY
+    secret: SHOPEE_PUSH_PARTNER_KEY
     availability:
       - RUNTIME
 
