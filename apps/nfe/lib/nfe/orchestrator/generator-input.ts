@@ -475,11 +475,15 @@ export function buildGeneratorInput(
         let pista = '';
         if (freteEmitente && bundle.pagamentos.length > 1) {
           pista = ` O frete é por conta do emitente (R$ ${(bundle.frete?.valorCobrado ?? 0).toFixed(2)}) e o pedido tem ${bundle.pagamentos.length} pagamentos — o ajuste que soma o frete ao pagamento só se aplica quando há UM único pagamento.`;
-        } else if (freteForaDaNota.naoCasou) {
+        } else if (freteForaDaNota.naoCasou != null) {
           // The FOB freight explains the excess to the cent, but no pagamento
           // could be identified as paying it — say so, or the operator reads
           // "fix the pagamentos" with no route to the freight.
-          pista = ` O frete (R$ ${freteForaDaNota.valor.toFixed(2)}) não é por conta do emitente e fica fora da nota, mas nenhum pagamento corresponde a ele — confira os pagamentos.`;
+          const motivo =
+            freteForaDaNota.naoCasou === 'ambiguo'
+              ? 'mais de um pagamento tem o valor do frete e não dá para saber qual deles é o frete'
+              : 'nenhum pagamento corresponde a ele';
+          pista = ` O frete (R$ ${freteForaDaNota.valor.toFixed(2)}) não é por conta do emitente e fica fora da nota, mas ${motivo} — confira os pagamentos.`;
         }
         // On an over-payment, say WHY troco was not the answer — otherwise "fix
         // the pagamentos" reads as nonsense next to a footer showing a Troco.
@@ -824,10 +828,12 @@ export interface FreteForaDaNota {
   readonly excluido: boolean;
   /**
    * The freight explains Σ vPag − vNF to the cent, yet no pagamento could be
-   * identified as paying it (several, none equal to it). Nothing was changed;
-   * the caller's guard still throws and names the freight.
+   * identified as paying it — `'nenhum'`: several pagamentos, none equal to
+   * it; `'ambiguo'`: several equal to it that the nota would tell apart.
+   * Nothing was changed; the caller's guard still throws and names the freight.
+   * `null` otherwise.
    */
-  readonly naoCasou: boolean;
+  readonly naoCasou: 'nenhum' | 'ambiguo' | null;
 }
 
 /**
@@ -853,12 +859,17 @@ export interface FreteForaDaNota {
  *    10.01 against a 10.00 freight, or of TWICE the freight (the order payment
  *    already folded `shipping_cost` in AND the shipment payment was registered
  *    too — a real duplicate), changes nothing: the guard keeps throwing.
- *  - A pagamento whose rounded `valor` equals the freight is dropped (the last
- *    one when several match — equal amounts, so `<pag>` sums the same).
+ *  - A pagamento whose rounded `valor` equals the freight is dropped. When
+ *    SEVERAL match, one is dropped only if they are indistinguishable on the
+ *    nota — the same `<detPag>` and the same duplicata fields `<cobr>` reads
+ *    (`duplicata`, `vencimento`, `nFat`). Equal amounts alone do not make
+ *    them interchangeable: with `[dinheiro 10, duplicata 90, duplicata 10]`
+ *    dropping the wrong 10 keeps the freight's cash and cuts the merchandise
+ *    fatura to 90 (Codex, PR #2449). Otherwise nothing changes (`'ambiguo'`).
  *  - Otherwise a LONE pagamento is reduced by the freight (it folded
  *    `shipping_cost`), mirroring the CIF single-payment override.
  *  - Otherwise (several pagamentos, none equal to the freight) nothing is
- *    invented: `naoCasou` lets the guard name the freight.
+ *    invented: `naoCasou: 'nenhum'` lets the guard name the freight.
  * Channel-agnostic, and run BEFORE the troco decision, so a FOB freight is
  * never turned into change on a cash sale either.
  *
@@ -869,7 +880,7 @@ export function separarPagamentoDeFreteFob(
   pagamentos: ReadonlyArray<Pagamento>,
   ctx: { vNF: number; frete: FreteDoPedido | null },
 ): { pagamentos: ReadonlyArray<Pagamento>; freteForaDaNota: FreteForaDaNota } {
-  const nada = (valor: number, naoCasou = false) => ({
+  const nada = (valor: number, naoCasou: FreteForaDaNota['naoCasou'] = null) => ({
     pagamentos,
     freteForaDaNota: { valor, excluido: false, naoCasou },
   });
@@ -882,21 +893,33 @@ export function separarPagamentoDeFreteFob(
   const soma = roundReais(pagantes.reduce((sum, p) => sum + roundReais(p.valor), 0));
   if (roundReais(soma - ctx.vNF) !== valorFrete) return nada(valorFrete);
 
-  let doFrete = -1;
-  for (let i = pagamentos.length - 1; i >= 0; i--) {
-    const p = pagamentos[i]!;
+  const candidatos: number[] = [];
+  pagamentos.forEach((p, i) => {
     if (
       p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento &&
       roundReais(p.valor) === valorFrete
     ) {
-      doFrete = i;
-      break;
+      candidatos.push(i);
+    }
+  });
+  if (candidatos.length > 1) {
+    const naNota = (p: Pagamento) =>
+      JSON.stringify({
+        pag: buildPaymentsFromPagamentos([p])[0],
+        duplicata: p.duplicata,
+        vencimento: p.vencimento ?? null,
+        nFat: p.nFat ?? null,
+      });
+    const primeiro = naNota(pagamentos[candidatos[0]!]!);
+    if (candidatos.some((i) => naNota(pagamentos[i]!) !== primeiro)) {
+      return nada(valorFrete, 'ambiguo');
     }
   }
+  const doFrete = candidatos.length > 0 ? candidatos[candidatos.length - 1]! : -1;
   if (doFrete !== -1) {
     return {
       pagamentos: pagamentos.filter((_, i) => i !== doFrete),
-      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: false },
+      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
     };
   }
   if (pagantes.length === 1) {
@@ -905,10 +928,10 @@ export function separarPagamentoDeFreteFob(
       pagamentos: pagamentos.map((p) =>
         p === unico ? { ...p, valor: roundReais(roundReais(p.valor) - valorFrete) } : p,
       ),
-      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: false },
+      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
     };
   }
-  return nada(valorFrete, true);
+  return nada(valorFrete, 'nenhum');
 }
 
 /**

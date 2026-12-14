@@ -725,6 +725,51 @@ describe('buildGeneratorInput — frete FOB fora da nota', () => {
     expect(out.pagXml).not.toContain('vTroco');
   });
 
+  it('⚠️ several payments equal the freight but DIFFER on the nota → nothing dropped, 866 names it', () => {
+    // Codex, PR #2449: [cash 10 (freight), duplicata 90, duplicata 10] on a 100
+    // nota. "Drop the last 10" removed a merchandise duplicata, kept the
+    // freight's cash in <pag> and cut the fatura to 90 — while the Σ guard
+    // passed. Equal amounts are not interchangeable payments.
+    const duplicata = (valor: number) => ({
+      valor,
+      forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario,
+      duplicata: true,
+      aVista: false,
+    });
+    const bundle = fullBundle({
+      pagamentos: [
+        { valor: 10, forma_de_pagamento: FORMA_PAGAMENTO.dinheiro },
+        duplicata(90),
+        duplicata(10),
+      ],
+      frete: FRETE_FOB_10,
+      // A marketplace, so the untouched excess cannot fall into the (pre-existing)
+      // cash-troco path and the refusal is what this test observes.
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+    expect(() => build(bundle)).toThrow(/mais de um pagamento tem o valor do frete/);
+  });
+
+  it('several payments equal the freight and are IDENTICAL on the nota → one is dropped', () => {
+    // The near-miss of the case above: which of two indistinguishable 10s is
+    // dropped cannot show on the nota, so refusing would block a valid sale.
+    const out = build(
+      fullBundle({
+        pagamentos: [
+          { valor: 10, forma_de_pagamento: FORMA_PAGAMENTO.pix },
+          { valor: 90, forma_de_pagamento: FORMA_PAGAMENTO.pix },
+          { valor: 10, forma_de_pagamento: FORMA_PAGAMENTO.pix },
+        ],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml.match(/<vPag>/g)).toHaveLength(2);
+    expect(out.pagXml).toContain('<vPag>90.00</vPag>');
+    expect(out.pagXml).toContain('<vPag>10.00</vPag>');
+  });
+
   it('a freight duplicata leaves <cobr> too, so <cobr> agrees with <pag>', () => {
     const boleto = (valor: number) => ({
       valor,
