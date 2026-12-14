@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Group, Loader, Modal, Progress, Stack, Text } from '@mantine/core';
 import { useReactToPrint } from 'react-to-print';
+import { FirebaseError } from 'firebase/app';
 
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { buildModelsInWaves, markPedidosPrinted } from '@/lib/pedido-print/batch';
@@ -29,6 +30,7 @@ export interface PrintComumDialogProps {
   /** How many of the selected pedidos were already printed (`foiImpresso`). */
   readonly alreadyPrintedCount: number;
   readonly onClose: () => void;
+  readonly onEmit?: ((ids: readonly string[]) => Promise<void>) | undefined;
 }
 
 type Phase =
@@ -38,6 +40,10 @@ type Phase =
   | 'preparing'
   | 'ready'
   | 'printing'
+  | 'confirmEmit'
+  | 'saving'
+  | 'saveFailed'
+  | 'emitting'
   | 'done'
   | 'error';
 
@@ -45,10 +51,13 @@ export function PrintComumDialog({
   opened,
   pedidoIds,
   alreadyPrintedCount,
+  onEmit,
   onClose,
 }: PrintComumDialogProps) {
   const contentRef = useRef<HTMLDivElement>(null);
   const modelsRef = useRef<PedidoPrintModel[]>([]);
+  const submitting = useRef(false);
+  const printedAt = useRef<number | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [models, setModels] = useState<PedidoPrintModel[]>([]);
@@ -61,7 +70,16 @@ export function PrintComumDialog({
     contentRef,
     documentTitle: 'Pedidos',
     pageStyle: '@page { size: A4; margin: 10mm; }',
+    onPrintError: (_location, error) => {
+      setMessage(error.message);
+      setPhase('error');
+    },
     onAfterPrint: () => {
+      // The browser also fires this callback on cancel.
+      if (onEmit) {
+        setPhase('confirmEmit');
+        return;
+      }
       const ids = modelsRef.current.map((m) => m.pedidoId);
       if (ids.length > 0) {
         void markPedidosPrinted(getFirebaseFirestore(), ids, Date.now() * 1000).catch(
@@ -71,6 +89,30 @@ export function PrintComumDialog({
       setPhase('done');
     },
   });
+
+  async function confirmEmission() {
+    if (!onEmit || submitting.current || !models.length) return;
+    submitting.current = true;
+    const ids = models.map((model) => model.pedidoId);
+    printedAt.current ??= Date.now() * 1000;
+    setPhase('saving');
+    try {
+      await markPedidosPrinted(getFirebaseFirestore(), ids, printedAt.current);
+    } catch (err) {
+      if (!(err instanceof FirebaseError)) throw err;
+      submitting.current = false;
+      setMessage(err.message);
+      setPhase('saveFailed');
+      return;
+    }
+    // Issuance owns its own results. Never retry it as a print write.
+    setPhase('emitting');
+    try {
+      await onEmit(ids);
+    } finally {
+      onClose();
+    }
+  }
 
   // On open — reset, then either ask to confirm reprinting (some pedidos were
   // already printed) or go straight to building.
@@ -88,6 +130,8 @@ export function PrintComumDialog({
     setPhase(alreadyPrintedCount > 0 ? 'confirm' : 'building');
     /* eslint-enable react-hooks/set-state-in-effect */
     modelsRef.current = [];
+    submitting.current = false;
+    printedAt.current = null;
   }, [opened, pedidoIds, alreadyPrintedCount]);
 
   // Build models once the 'building' phase is entered — directly, or after the
@@ -142,7 +186,7 @@ export function PrintComumDialog({
 
   const total = pedidoIds.length;
   const loaded = models.length;
-  const closable = phase !== 'building' && phase !== 'preparing' && phase !== 'printing';
+  const closable = !['building', 'preparing', 'printing', 'saving', 'emitting'].includes(phase);
 
   return (
     <>
@@ -229,6 +273,40 @@ export function PrintComumDialog({
             <Group justify="center" gap="sm">
               <Loader size="sm" />
               <Text size="sm">Abrindo a impressão…</Text>
+            </Group>
+          )}
+
+          {(phase === 'confirmEmit' || phase === 'saveFailed') && (
+            <>
+              {phase === 'saveFailed' ? (
+                <Alert color="red">
+                  Falha ao registrar a impressão. A emissão não foi iniciada. {message}
+                </Alert>
+              ) : (
+                <Text size="sm">
+                  Confirme a impressão de {loaded} {loaded === 1 ? 'pedido' : 'pedidos'} para emitir
+                  NF-e. Se cancelou ou imprimiu apenas parte do lote, clique em Cancelar.
+                </Text>
+              )}
+              <Group justify="flex-end">
+                <Button variant="subtle" onClick={onClose}>
+                  Cancelar
+                </Button>
+                <Button onClick={() => void confirmEmission()}>
+                  {phase === 'saveFailed'
+                    ? 'Tentar registrar e emitir NF-e'
+                    : 'Imprimi, emitir NF-e'}
+                </Button>
+              </Group>
+            </>
+          )}
+
+          {(phase === 'saving' || phase === 'emitting') && (
+            <Group gap="sm">
+              <Loader size="sm" />
+              <Text size="sm">
+                {phase === 'saving' ? 'Registrando impressão…' : 'Emitindo NF-e…'}
+              </Text>
             </Group>
           )}
 

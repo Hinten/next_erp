@@ -266,7 +266,11 @@ export interface PedidosListViewProps {
 export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewProps) {
   const cfg = DIRECAO[direcao];
   const { action: emitNFeAction, loteModal } = useEmitirNFeAction();
-  const { action: printAction, printModal } = usePrintComumAction();
+  const {
+    action: printAction,
+    printAndEmitAction,
+    printModal,
+  } = usePrintComumAction(emitNFeAction);
   const { action: downloadAnexosAction } = useDownloadAnexosAction();
   const { action: duplicarAction } = useDuplicarPedidoAction(direcao);
   const { action: confirmarEntregaAction } = useConfirmarEntregaAction();
@@ -367,14 +371,15 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               </Button>
             )}
             selectable
-            // 6 actions on saída (emit + print + download anexos + duplicar +
+            // 7 actions on saída (emit + print + print/emit + download anexos + duplicar +
             // confirmar entrega + devolução integral). Default ActionBar
             // threshold is 3 → overflow menu, which hid labeled buttons and
             // broke every pedidos bulk-action e2e.
-            overflowThreshold={6}
+            overflowThreshold={7}
             actions={[
               emitNFeAction,
               printAction,
+              printAndEmitAction,
               downloadAnexosAction,
               duplicarAction,
               confirmarEntregaAction,
@@ -390,6 +395,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             opened={printModal.opened}
             pedidoIds={printModal.pedidoIds}
             alreadyPrintedCount={printModal.alreadyPrintedCount}
+            onEmit={printModal.onEmit}
             onClose={printModal.close}
           />
         </DirecaoSurface>
