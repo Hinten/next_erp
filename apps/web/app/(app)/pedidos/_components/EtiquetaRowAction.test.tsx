@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
+import { HoverCard } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FirebaseError } from 'firebase/app';
 import {
@@ -55,6 +56,15 @@ const {
 
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => firestoreDb }));
 vi.mock('@/lib/freight/client', () => ({ useFreightClient: () => clientes.freight }));
+vi.mock('./etiquetaActions', async (importActual) => ({
+  ...(await importActual<typeof import('./etiquetaActions')>()),
+  resolveEtiquetaCartInput: vi.fn(async () => ({
+    ok: true,
+    intFreteId: 'if-me',
+    payload: { service: 1 },
+    remetente: { estado: null, cidade: null },
+  })),
+}));
 vi.mock('@/lib/mercado-livre/client', () => ({ useMercadoLivreClient: () => clientes.ml }));
 vi.mock('@/lib/shopee/client', () => ({ useShopeeClient: () => clientes.shopee }));
 vi.mock('@/lib/amazon/client', async (importActual) => ({
@@ -120,6 +130,7 @@ vi.mock('@delfrance/schemas', async () => {
 });
 
 import { EtiquetaAcaoHost, useEtiquetaAcao, type RotaRegistrada } from './EtiquetaAcaoHost';
+import { resolveEtiquetaCartInput } from './etiquetaActions';
 import { EtiquetaRowAction } from './EtiquetaRowAction';
 
 const SHOPEE_CLIENT = { __shopee: true };
@@ -572,6 +583,96 @@ function respostaLi(veredito: 'pago' | 'nao-pago'): RespostaConferenciaPagamento
 function docsPorId(docs: Record<string, Record<string, unknown>>) {
   getDocMock.mockImplementation(async (ref: { id: string }) => snap(ref.id, docs[ref.id] ?? null));
 }
+
+describe('EtiquetaRowAction — Melhor Envio purchase', () => {
+  const pedido = pedidoCom({
+    integracaoFreteOuterRef: 'documents/int_frete/if-me',
+    externalOptionId: '1',
+    estado: ESTADO_FRETE.postado,
+  });
+  const comprar = vi.fn();
+  const conta = vi.fn();
+  const nome = 'Comprar etiqueta';
+
+  beforeEach(() => {
+    docsPorId({ 'if-me': { tipo: INTEGRACAO_FRETE.melhorEnvios } });
+    conta.mockResolvedValue({ balance: { balance: 500 } });
+    comprar.mockResolvedValue({ printUrl: 'https://example.com/label', tracking: 'ME123' });
+    clientes.freight = { conta, comprar };
+  });
+
+  it('keeps the purchase and print controls usable when the mouse leaves the dropdown', async () => {
+    const abrir = vi.spyOn(window, 'open').mockReturnValue(null);
+    render(
+      <Providers>
+        <EtiquetaAcaoHost>
+          <HoverCard>
+            <HoverCard.Target>
+              <button>Frete</button>
+            </HoverCard.Target>
+            <HoverCard.Dropdown>
+              <EtiquetaRowAction pedido={pedido} pedidoId="p1" />
+            </HoverCard.Dropdown>
+          </HoverCard>
+        </EtiquetaAcaoHost>
+      </Providers>,
+    );
+    const badge = botao('Frete');
+    fireEvent.mouseEnter(badge);
+    const card = await screen.findByRole('dialog', { name: 'Frete' });
+    fireEvent.mouseLeave(badge);
+    fireEvent.mouseEnter(card);
+    const acao = await screen.findByRole('button', { name: nome });
+    expect(resolveEtiquetaCartInput).not.toHaveBeenCalled();
+    fireEvent.click(acao);
+    const modal = await screen.findByRole('dialog', { name: nome });
+    fireEvent.mouseLeave(card);
+    await waitFor(() => expect(card.isConnected).toBe(false));
+    expect(modal.isConnected).toBe(true);
+    expect(conta).toHaveBeenCalledWith('if-me');
+    expect(resolveEtiquetaCartInput).toHaveBeenCalledWith(firestoreDb, pedido, 'p1');
+
+    const confirmar = within(modal).getByRole('button', { name: nome });
+    expect(confirmar).toHaveProperty('disabled', true);
+    fireEvent.click(within(modal).getByLabelText('Estou ciente do risco'));
+    await waitFor(() => expect(confirmar).toHaveProperty('disabled', false));
+    fireEvent.click(confirmar);
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir etiqueta' }));
+    expect(comprar).toHaveBeenCalledTimes(1);
+    expect(comprar).toHaveBeenCalledWith('if-me', 'p1', { service: 1 }, null);
+    expect(abrir).toHaveBeenCalledWith(
+      'https://example.com/label',
+      '_blank',
+      'noopener,noreferrer',
+    );
+    fireEvent.click(botao('Fechar'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('guards the remounted row until cancellation and reopens with a fresh acknowledgement', async () => {
+    renderComHost(pedido);
+    fireEvent.click(await screen.findByRole('button', { name: nome }));
+    const modal = await screen.findByRole('dialog', { name: nome });
+    fireEvent.click(within(modal).getByLabelText('Estou ciente do risco'));
+    fireEvent.click(screen.getByText('alternar hovercard'));
+    fireEvent.click(screen.getByText('alternar hovercard'));
+    await waitFor(() => {
+      const rowButton = screen
+        .getAllByRole('button', { name: nome })
+        .find((el) => !modal.contains(el));
+      expect(rowButton).toHaveProperty('disabled', true);
+    });
+    fireEvent.click(within(modal).getByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(botao(nome).disabled).toBe(false));
+    fireEvent.click(botao(nome));
+    const reaberto = await screen.findByRole('dialog', { name: nome });
+    expect(within(reaberto).getByLabelText('Estou ciente do risco')).toHaveProperty(
+      'checked',
+      false,
+    );
+    expect(comprar).not.toHaveBeenCalled();
+  });
+});
 
 describe('EtiquetaRowAction — the routed freight the host keeps across HoverCard remounts', () => {
   const PEDIDO_NO_DOC_LI = pedidoCom({
