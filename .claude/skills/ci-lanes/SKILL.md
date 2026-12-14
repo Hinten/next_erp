@@ -263,6 +263,31 @@ Verdict table:
 The gate writes to `$GITHUB_STEP_SUMMARY` and emits `::notice`/`::error`. It must
 **not** comment on the PR — the `report-*` jobs own that, and doubling up spams.
 
+### ⚠️ `nfe-live` can conclude `success` having verified NOTHING — by design
+
+Since SEFAZ-SP's 2026-12-13 outage blocked every NF-e PR, `nfe-live`'s first step
+is a **status probe** (`id: sefaz-probe`) with three verdicts, classified in
+`packages/integrations/nfe/test/helpers/sefaz-status-probe.ts`:
+
+| probe | job | `CI gate (nfe)` |
+| --- | --- | --- |
+| `available` (cStat 107) | live suites run; any later failure fails as always | certified as before |
+| `unavailable` (108/109, timeout, refused/reset/unroutable, DNS, HTTP 502–504) | later live steps skipped, `::warning::` + summary | **green + `::warning::`**, heading "passed with a WARNING — live NOT verified" |
+| `failed` (TLS/cert, 4xx, SOAP Fault, other cStat, non-transport throw) | fails | **red** |
+
+So `needs.nfe-live.result == 'success'` no longer means "verified live": the gate
+reads `needs.nfe-live.outputs.sefaz` and goes **red** when a successful live job
+recorded no verdict. `workflow_dispatch` fails on `unavailable` (a human asked for
+a live answer). Every live step after the probe carries exactly
+`if: ${{ success() && steps.sefaz-probe.outputs.sefaz == 'available' }}`.
+`ci-nfe-sefaz-probe.test.js` pins the wiring and **executes** the gate body under
+bash with synthetic job results; touch either and run it.
+
+⚠️ The detection lives in the PR **head**'s status suite, so a branch older than the
+probe gets the YAML but not the verdict: its old suite still fails on a timeout.
+Such a branch needs `main` merged in to benefit. The workflow degrades a missing
+verdict file toward **running** the live suites, never toward skipping them.
+
 ## Traps
 
 ⚠️ **A job-level `if:` REPLACES the implicit `success()`.** Adding

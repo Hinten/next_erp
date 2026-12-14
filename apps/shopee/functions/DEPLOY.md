@@ -53,7 +53,8 @@ the bundle, proven before the first deploy.
   the twelfth). ⚠️ The exceptions are the three Firestore triggers — step 11's
   `onProdutoShopeeLinkChanged`, step 14's `onNfeAprovadaShopee` and step 20's
   `onIntegracaoShopeeChanged` — and they bind **none** of them, because none
-  calls Shopee).
+  calls Shopee). ⚠️ `SHOPEE_PUSH_PARTNER_KEY` is App Hosting's alone — no
+  function binds it (see **Secrets**).
 - **Region match**: the App Hosting backend must enqueue onto the queue in the
   function's region. The enqueuer resolves it from
   `SHOPEE_TASKS_REGION ?? FUNCTIONS_REGION`, and there is **no default** — an
@@ -250,6 +251,18 @@ arms as the original delivery. `src/index.test.ts` asserts the EXACT set on
 every schedule (a third name that drifts in deploys fine and then 403s the
 function at startup) and, since step 4, that no exported schedule escapes that
 loop at all.
+
+⚠️ **`SHOPEE_PUSH_PARTNER_KEY` is NOT bound here, and must not be.** It is the
+push receiver's HMAC key — the console's **Live Push Partner Key**, a DIFFERENT
+value from `SHOPEE_PARTNER_KEY` (BR production, 2026-12-13: verifying pushes
+with the partner key answered the console's Verify with 401 while the url was
+byte-exact; `apps/shopee/CLAUDE.md` **Inbound push** has the evidence). The
+receiver runs on App Hosting, and nothing in this codebase verifies a push
+signature: the reprocess sweep re-drives a payload that was verified on
+arrival, and the lost-push sweep reads its entries back through the
+Public-signed `get_lost_push_message`, which carries no `Authorization` header.
+The secret is created with `firebase apphosting:secrets:set` and bound to the
+`shopee` backend only — no `functions` deploy is needed for it.
 
 ### Durability & the residual loss window
 

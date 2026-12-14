@@ -18,7 +18,8 @@ import type { Produto } from '@delfrance/schemas';
  */
 type DocFixture =
   | { url: string | null }
-  | { quantidade: number; quantidadeReservada: number; localizacao: string };
+  | { quantidade: number; quantidadeReservada: number; localizacao: string }
+  | Produto;
 
 const { reads, docs } = vi.hoisted(() => ({
   reads: { current: [] as string[] },
@@ -49,6 +50,13 @@ vi.mock('@delfrance/storage', () => ({
   },
 }));
 
+vi.mock('@/lib/data/produtoCollection', () => ({
+  produtoCollection: {
+    docRef: (_db: unknown, _scope: unknown, id: string) => ({ id }),
+  },
+}));
+
+import { varianteFakePath } from '@delfrance/schemas';
 import { buildFotoResolver, buildStockResolver } from './assemble';
 
 const db = {} as Firestore;
@@ -142,6 +150,140 @@ describe('buildFotoResolver', () => {
     expect(resolve('p1')).toBeNull();
     expect(resolve('desconhecido')).toBeNull();
     expect(resolve(null)).toBeNull();
+    expect(reads.current).toEqual([]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                 a variation without photos prints its parent's             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A pedido line names the CHILD (the variation that was sold), and a family's
+ * photos usually live on the parent. The legacy print fell back to the parent
+ * (`Produto.tumbnailCapa`); without that every such line printed "sem foto"
+ * while the produto screens showed a photo.
+ *
+ * ⚠️ The near-miss matters as much: a child WITH its own photo must keep it,
+ * and must not pay for a parent read it does not need.
+ */
+describe('buildFotoResolver — a variation without photos prints its parent’s', () => {
+  const AZUL = varianteFakePath('g-cor', 'v-azul');
+  const PRETO = varianteFakePath('g-cor', 'v-preto');
+
+  /** A legacy-shaped photo (original only), optionally tagged for a variante. */
+  const foto = (id: string, variantePath: string | null = null) => ({
+    arquivoOuterRef: `documents/arquivos/${id}`,
+    arquivo200pxOuterRef: null,
+    arquivo400pxOuterRef: null,
+    arquivoJpegOuterRef: null,
+    grupoDeVariacoesOuterRef: variantePath ? 'documents/grupoDeVariacoes/g-cor' : null,
+    variantePath,
+  });
+
+  const filho = (over: Partial<Produto> = {}): Produto =>
+    ({ nome: 'filho', paiId: 'pai', variacoesUid: [AZUL], fotos: null, ...over }) as Produto;
+
+  const pai = (fotos: ReturnType<typeof foto>[]): Produto =>
+    ({ nome: 'pai', paiId: null, variacoesUid: null, fotos }) as unknown as Produto;
+
+  it('prints the parent photo tagged for the child’s variante', async () => {
+    docs.current = {
+      pai: pai([foto('geral'), foto('preto', PRETO), foto('azul', AZUL)]),
+      azul: { url: 'https://cdn/azul.jpg' },
+      geral: { url: 'https://cdn/geral.jpg' },
+    };
+    const resolve = await buildFotoResolver(db, new Map([['filho', filho()]]));
+    expect(resolve('filho')).toBe('https://cdn/azul.jpg');
+    // One read for the parent, one for its photo — nothing else.
+    expect(reads.current).toEqual(['pai', 'azul']);
+  });
+
+  it('falls back to the parent’s first photo when none is tagged for the child', async () => {
+    // A family of one: the sole member has no variantes at all.
+    docs.current = {
+      pai: pai([foto('primeira'), foto('segunda')]),
+      primeira: { url: 'https://cdn/primeira.jpg' },
+    };
+    const resolve = await buildFotoResolver(db, new Map([['filho', filho({ variacoesUid: [] })]]));
+    expect(resolve('filho')).toBe('https://cdn/primeira.jpg');
+  });
+
+  it('keeps the child’s OWN photo and never reads the parent', async () => {
+    docs.current = {
+      pai: pai([foto('azul', AZUL)]),
+      azul: { url: 'https://cdn/azul.jpg' },
+      propria: { url: 'https://cdn/propria.jpg' },
+    };
+    const resolve = await buildFotoResolver(
+      db,
+      new Map([['filho', filho({ fotos: [foto('propria')] } as Partial<Produto>)]]),
+    );
+    expect(resolve('filho')).toBe('https://cdn/propria.jpg');
+    expect(reads.current).toEqual(['propria']);
+  });
+
+  it('keeps the child’s own photo even when its documents are gone', async () => {
+    // The decision is on the refs, like the Dart and the produto screen: a
+    // child that has a photo does not borrow the parent's.
+    docs.current = { pai: pai([foto('azul', AZUL)]), azul: { url: 'https://cdn/azul.jpg' } };
+    const resolve = await buildFotoResolver(
+      db,
+      new Map([['filho', filho({ fotos: [foto('sumiu')] } as Partial<Produto>)]]),
+    );
+    expect(resolve('filho')).toBeNull();
+    expect(reads.current).toEqual(['sumiu']);
+  });
+
+  it('reuses a parent already on the sheet, and reads a shared parent once', async () => {
+    docs.current = {
+      pai: pai([foto('azul', AZUL), foto('preto', PRETO)]),
+      azul: { url: 'https://cdn/azul.jpg' },
+      preto: { url: 'https://cdn/preto.jpg' },
+    };
+    const comPai = await buildFotoResolver(
+      db,
+      new Map([
+        ['pai', pai([foto('azul', AZUL), foto('preto', PRETO)])],
+        ['filho', filho()],
+      ]),
+    );
+    expect(comPai('filho')).toBe('https://cdn/azul.jpg');
+    expect(reads.current).not.toContain('pai');
+
+    reads.current = [];
+    const irmaos = await buildFotoResolver(
+      db,
+      new Map([
+        ['filho-azul', filho()],
+        ['filho-preto', filho({ variacoesUid: [PRETO] })],
+      ]),
+    );
+    expect(irmaos('filho-azul')).toBe('https://cdn/azul.jpg');
+    expect(irmaos('filho-preto')).toBe('https://cdn/preto.jpg');
+    expect(reads.current.filter((id) => id === 'pai')).toHaveLength(1);
+  });
+
+  it('prints no photo when the parent document does not exist', async () => {
+    docs.current = {};
+    const resolve = await buildFotoResolver(db, new Map([['filho', filho()]]));
+    expect(resolve('filho')).toBeNull();
+    expect(reads.current).toEqual(['pai']);
+  });
+
+  it('reads nothing for a paiId that cannot name another produto', async () => {
+    docs.current = { pai: pai([foto('azul', AZUL)]), azul: { url: 'https://cdn/azul.jpg' } };
+    const resolve = await buildFotoResolver(
+      db,
+      new Map([
+        ['vazio', filho({ paiId: '' })],
+        ['proprio', filho({ paiId: 'proprio' })],
+        ['caminho', filho({ paiId: 'produtos/pai' })],
+      ]),
+    );
+    expect(resolve('vazio')).toBeNull();
+    expect(resolve('proprio')).toBeNull();
+    expect(resolve('caminho')).toBeNull();
     expect(reads.current).toEqual([]);
   });
 });

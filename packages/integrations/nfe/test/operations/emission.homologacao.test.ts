@@ -22,7 +22,7 @@
  * orchestrator's anti-loss path relies on.
  *
  * SEFAZ-status pre-flight lives in `ci-nfe.yml`'s "SEFAZ-SP HOM
- * status gate" step (runs `operations.homologacao.test.ts` once,
+ * status probe" step (runs `operations.homologacao.test.ts` once,
  * before any emission). This file no longer pings the status endpoint
  * itself — each CI run makes a single status call total instead of
  * one per emission test, keeping us well below the cStat=656
@@ -173,9 +173,10 @@ describeOrSkip('SEFAZ-SP homologação — library duplicidade-recovery contract
   // (see `recoverFrom539` in `apps/nfe/lib/nfe/orchestrator.ts`).
   it('duplicidade recovery — second emission returns 204, consSitNFe resolves to original 100', async () => {
     // SEFAZ status pre-flight intentionally removed — the ci-nfe.yml
-    // "SEFAZ-SP HOM status gate" step runs operations.homologacao
-    // immediately before this test and short-circuits the whole job
-    // on cStat ≠ 107/108/109, so re-pinging the status endpoint here
+    // "SEFAZ-SP HOM status probe" step runs operations.homologacao
+    // immediately before this test, which runs only when SEFAZ answered
+    // cStat=107 (an outage skips it with a warning; any other probe
+    // failure fails the job), so re-pinging the status endpoint here
     // would just feed the 656 throttle for no extra signal.
     const numeracao = seedNNF();
     const fixture = buildFixture(numeracao);

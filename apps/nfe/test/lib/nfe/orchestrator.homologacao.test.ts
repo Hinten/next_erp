@@ -595,9 +595,10 @@ describeOrSkip('orchestrator — SEFAZ-SP homologação', () => {
     expect(rt.ambiente).toBe('homologacao');
     expect(rt.tpAmb).toBe('2');
     // SEFAZ status pre-flight intentionally removed — the ci-nfe.yml
-    // "SEFAZ-SP HOM status gate" step runs operations.homologacao
-    // immediately before this suite and short-circuits the whole job
-    // on cStat ≠ 107/108/109, so re-pinging the status endpoint here
+    // "SEFAZ-SP HOM status probe" step runs operations.homologacao
+    // immediately before this suite, which runs only when SEFAZ answered
+    // cStat=107 (an outage skips it with a warning; any other probe
+    // failure fails the job), so re-pinging the status endpoint here
     // would just feed the 656 throttle for no extra signal.
   }, 60_000);
 

@@ -27,16 +27,32 @@ describe('load recovery', () => {
     expect(html).not.toContain('<script>');
   });
 
-  it('requests origin cache and storage cleanup and resumes the full URL', async () => {
-    const response = POST(request(recoveryHref(RETURN_TO), 'same-origin'));
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Clear-Site-Data')).toBe('"cache", "storage"');
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
-    expect(await response.text()).toContain(
+  it('refreshes browser resources without clearing persistent or session storage', async () => {
+    const response = POST(request(recoveryHref(RETURN_TO, 'cache'), 'same-origin'));
+    expect(response.headers.get('Clear-Site-Data')).toBe('"cache"');
+    const html = await response.text();
+    expect(html).not.toContain('sessionStorage');
+    expect(html).toContain('window.location.replace');
+    expect(html).toContain(
       'id="continuar" href="/pedidos/123/editar?aba=frete&amp;visao=lista#etiqueta"',
     );
   });
+
+  it.each([undefined, 'completo'] as const)(
+    'requests cache and storage cleanup for mode %s',
+    async (mode) => {
+      const response = POST(request(recoveryHref(RETURN_TO, mode), 'same-origin'));
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Clear-Site-Data')).toBe('"cache", "storage"');
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      const html = await response.text();
+      expect(html).toContain('sessionStorage.clear()');
+      expect(html).toContain(
+        'id="continuar" href="/pedidos/123/editar?aba=frete&amp;visao=lista#etiqueta"',
+      );
+    },
+  );
 
   it.each([undefined, 'none', 'same-site', 'cross-site'])(
     'rejects a POST with Sec-Fetch-Site %s',

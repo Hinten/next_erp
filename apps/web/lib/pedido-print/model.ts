@@ -9,9 +9,9 @@
  * builders (`.old/packages/pedido_impressao`).
  */
 import type { GrupoDeVariacoes, ItemDoPedido, Produto } from '@delfrance/schemas';
-import { itemSubtotal, parseFakePath } from '@delfrance/schemas';
+import { fotosForVariacao, itemSubtotal, parseFakePath } from '@delfrance/schemas';
 
-import { coverArquivoIds } from '../produtos/fotoRefs';
+import { fotoArquivoIdCandidates } from '../produtos/fotoRefs';
 import { formatQuantidade, microsToDate } from './format';
 
 /* -------------------------------------------------------------------------- */
@@ -135,9 +135,55 @@ export interface PedidoPrintModel {
  * all for every produto whose derivatives are missing — silently, since a print
  * has no placeholder. The caller falls through on document existence; see
  * `buildFotoResolver` in `./assemble.ts`.
+ *
+ * ⚠️ A variation child with no photos of its own prints its PARENT's — pass the
+ * parent as `pai`. The photos of a family usually live on the parent, and a
+ * pedido line names the child (the variation that was sold), so without this
+ * every such line printed "sem foto" while the produto screens showed a photo.
+ * Port of Flutter's `Produto.tumbnailCapa`
+ * (`.old/packages/produtos/lib/src/models.dart:1903`), which the legacy print
+ * (`pdf_formato.dart:131`) read: the child's own first photo, else a parent
+ * photo tagged for one of the child's variantes, else the parent's first photo.
+ *
+ * The cover is the first element of the shared `fotosForVariacao`, the same rule
+ * the produto table and checkout thumbnail (`ProdutoFotoCell`) use, so the print
+ * shows the photo the operator sees on screen. One narrowing difference from the
+ * Dart: among several tagged parent photos it takes the first in the PARENT's
+ * order (the operator's display order), where the Dart walked the child's
+ * `variacoesUid` order. The grupo must match too (see `fotosForVariacao`).
+ *
+ * The decision is made on the REFS, never on whether their documents exist: a
+ * child that has its own photo keeps it even if its `arquivos` docs are gone,
+ * exactly like the Dart and the screen.
  */
-export function pickCoverFotoIds(produto: Pick<Produto, 'fotos'> | null | undefined): string[] {
-  return coverArquivoIds(produto);
+export function pickCoverFotoIds(
+  produto: (Pick<Produto, 'fotos'> & Partial<Pick<Produto, 'variacoesUid'>>) | null | undefined,
+  pai?: Pick<Produto, 'fotos'> | null,
+): string[] {
+  const capa = fotosForVariacao(produto?.fotos, pai?.fotos, produto?.variacoesUid)[0];
+  return fotoArquivoIdCandidates(capa);
+}
+
+/**
+ * The parent whose photos a produto's cover falls back to, or `null` when no
+ * parent read is needed: the produto has a photo of its own, is a root, or
+ * carries a `paiId` that cannot name another produto document.
+ *
+ * ⚠️ The legacy corpus holds `paiId` shapes that are not a parent: an empty
+ * string and a produto naming ITSELF (both must stay readable), and a value with
+ * a `/`, which `ProdutoFotoCell` refuses for the same reason — it is not a bare
+ * doc id. Each of those is treated as "no parent", so it costs no read and can
+ * never loop.
+ */
+export function parentIdForCover(
+  produtoId: string,
+  produto: Pick<Produto, 'fotos' | 'paiId'> | null | undefined,
+): string | null {
+  if (!produto || (produto.fotos?.length ?? 0) > 0) return null;
+  const paiId = produto.paiId;
+  if (typeof paiId !== 'string' || paiId === '' || paiId === produtoId) return null;
+  if (paiId.includes('/')) return null;
+  return paiId;
 }
 
 /**
