@@ -399,6 +399,14 @@ describe.skipIf(!BASH)('CI gate (nfe) — the SEFAZ verdict, executed with synth
     expect(r.out).toMatch(/did not run/);
     expect(r.out).not.toMatch(/SEFAZ-SP unavailable/);
   });
+
+  // The documented one-line stopgap for an outage on a branch that predates the
+  // probe: switch the repo variable off. Pinned here so the claim stays true.
+  it('NFE_CI_LIVE_ENABLED switched off → green + a warning naming the variable', () => {
+    const r = runGate({ RESULT_LIVE: 'skipped', LIVE_SEFAZ: '', GUARD_LIVE_ENABLED: 'false' });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/::warning title=CI gate \(nfe\)::.*NFE_CI_LIVE_ENABLED.*is not `true`/);
+  });
 });
 
 it('a bash for the gate harness exists wherever CI runs this suite', () => {
