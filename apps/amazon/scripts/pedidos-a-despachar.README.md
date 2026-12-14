@@ -14,10 +14,12 @@ orders. The Amazon one only reports them. The reasons are below.
   deployed, and the read switch `AMAZON_CHAMADAS` is off in production.
 - **Nothing deployed could move an imported pedido forward.** The label, the NF-e upload and
   the Easy Ship scheduling are not live yet. An import now would create pedidos that sit there.
-- **The LWA credential belongs to this integration alone (D10).** Only the OAuth callback
-  writes it, and that callback is not deployed. So in production the report will most likely
-  stop at **"no credential"** for every conta (`conta-indisponivel [CredencialAmazonAusenteError]`).
-  That answer is expected and correct.
+- **The LWA credential belongs to this integration alone (D10).** Two paths write it, both
+  through `lib/amazon/conta/gravarAutorizacao.ts`: the OAuth callback (a public app) and
+  `conta:autorizacao-manual` (a private app; see
+  [`conta-autorizacao-manual.README.md`](conta-autorizacao-manual.README.md)). Until one of them
+  has run for a conta, the report stops at **"no credential"** for it
+  (`conta-indisponivel [CredencialAmazonAusenteError]`). That answer is expected and correct.
 - **Until the channel is live, ship from Seller Central's "Unshipped" view.**
 
 The report itself writes no document. One write can still happen, on the channel's own guarded
