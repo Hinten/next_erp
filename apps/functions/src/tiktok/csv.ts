@@ -180,8 +180,12 @@ function formaPagamento(metodo: string): FormaPagamento {
       return FORMA_PAGAMENTO.pix;
     case 'Parcelamento de cartão de crédito':
     case 'Cartão de crédito':
+    // The export does not say which of the two the buyer used. Credit, like
+    // Shopee's "Credit Card/Debit Card" in `formaPagamentoDeShopee`.
+    case 'Cartão de crédito/débito':
       return FORMA_PAGAMENTO.cartao_credito;
     case 'Apple Pay':
+    case 'Google Pay':
       return FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria;
     default:
       // The label is TikTok's payment-method name, not buyer data; quoting it

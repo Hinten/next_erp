@@ -229,7 +229,7 @@ describe('TikTok Shop CSV', () => {
     expect(() => lerPedidoTikTok(pix)).toThrow('diverge');
   });
 
-  it('maps each exact TikTok payment label and quotes an unknown one in the rejection', () => {
+  it('maps each exact TikTok payment label and names an unknown one in the rejection', () => {
     const ler = (metodo: string) =>
       lerPedidoTikTok(
         agruparCsvTikTok(csv({ 'Payment Method': metodo, 'Order Amount': 'BRL 61,33' })).get(
@@ -240,13 +240,21 @@ describe('TikTok Shop CSV', () => {
       ['Pix', FORMA_PAGAMENTO.pix],
       ['Cartão de crédito', FORMA_PAGAMENTO.cartao_credito],
       ['Parcelamento de cartão de crédito', FORMA_PAGAMENTO.cartao_credito],
+      ['Cartão de crédito/débito', FORMA_PAGAMENTO.cartao_credito],
       ['Apple Pay', FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria],
+      ['Google Pay', FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria],
     ];
     for (const [metodo, forma] of formas) expect(ler(metodo).forma, metodo).toBe(forma);
 
     // Near-misses stay unrecognised: the match is exact, with no case or
-    // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels).
-    for (const metodo of ['PIX', 'Cartao de credito', 'Cartão de crédito'.normalize('NFD')]) {
+    // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels), and
+    // a debit-only label is not folded into the combined one's credit answer.
+    for (const metodo of [
+      'PIX',
+      'Cartao de credito',
+      'Cartão de crédito'.normalize('NFD'),
+      'Cartão de débito',
+    ]) {
       expect(() => ler(metodo), metodo).toThrow(
         new PedidoTikTokInvalido(
           'Forma de pagamento não reconhecida no CSV: ' + JSON.stringify(metodo) + '.',
