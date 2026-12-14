@@ -491,6 +491,14 @@ jobs:
       # fixture rather than mistaken for a real partner account.
       SHOPEE_PARTNER_ID: '1000001'
       SHOPEE_PARTNER_KEY: dummy-partner-key-not-a-credential
+      # The push receiver's HMAC key — read by the route the three round trips
+      # POST to IN THE VITEST PROCESS, never by the dispatched functions (they
+      # do not verify pushes and do not bind it). Unset ⇒ the receiver answers
+      # 503 and `expectedPushSignature` throws before the POST. ⚠️ Deliberately
+      # NOT the partner key's value: a live app signs pushes with a separate
+      # "Live Push Partner Key" (BR production, 2026-12-13), and two different
+      # invented values keep a regression back to the API key from passing here.
+      SHOPEE_PUSH_PARTNER_KEY: dummy-push-partner-key-not-a-credential
       # ⚠️ Load-bearing, and its absence has a specific symptom. It is INSIDE the
       # push HMAC base string (`callback_url + "|" + raw_body`), so an unset
       # value makes the receiver answer 503 and a wrong one 401 — never a queue

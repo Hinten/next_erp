@@ -406,8 +406,9 @@ the three transactions — is the `tokenStore.ts` header. The rules:
 ## Inbound push (`app/api/webhooks/shopee/`, `lib/shopee/notificacoes/`, step 3)
 
 The receiver reads the raw body **once**, verifies the `Authorization` header —
-a bare lowercase hex HMAC-SHA256 over `SHOPEE_PUSH_CALLBACK_URL + "|" + rawBody`
-— and enqueues onto the `processShopeeNotification` Cloud Tasks queue. It writes
+a bare lowercase hex HMAC-SHA256 over `SHOPEE_PUSH_CALLBACK_URL + "|" + rawBody`,
+keyed with **`SHOPEE_PUSH_PARTNER_KEY`** (below) — and enqueues onto the
+`processShopeeNotification` Cloud Tasks queue. It writes
 **no Firestore document on the happy path**. The resilience behaviour itself
 (retry disposition, failures-only persistence to `notificacoesShopee`, the
 durable-cursor sweep) is the SHARED core in `@delfrance/data/admin/notifications`
@@ -438,8 +439,29 @@ answered it on 2026-09-09**: Shopee signs the url EXACTLY as configured in the
 console, and every push verified while the request-side url — the app behind a
 tunnel — read as a different string entirely, the real host arriving only in
 `x-forwarded-host`. So a received url is never a substitute for the configured
-one, on any proxy. The log stays until the first App Hosting delivery says the
-same on the real host, and then it goes.
+one, on any proxy. BR production's first delivery (2026-12-13) said the same on
+the real host and failed on the KEY instead (below); the log stays until a
+verified delivery there, and then it goes.
+
+⚠️⚠️ **The push key is NOT the partner key — a doc contradiction, settled on BR
+production (2026-12-13).** `guide 18` says "Retrieve your partner key from your
+App details", and this receiver read that as `SHOPEE_PARTNER_KEY`. The live
+app's Push Mechanism page shows a separate **Live Push Partner Key**. Evidence:
+the console's Verify got **401**, and the log read `urlConfigurada` equal to the
+registered url, the real `forwardedHost`/`forwardedProto`, `assinaturaOk:
+false` — url right, key wrong — while API calls and OAuth with that same
+partner key worked the same day. So:
+
+1. The receiver verifies with `SHOPEE_PUSH_PARTNER_KEY` ONLY (`env.ts`
+   `shopeePushPartnerKey`; `PushSignatureConfig.pushPartnerKey`), never
+   `shopeeConfig()` — it no longer reads the API config at all.
+2. **No fallback** to `SHOPEE_PARTNER_KEY`: unset ⇒ 503 naming the push key.
+   A fallback would answer 401 to every genuine push and read as a url problem.
+3. Secret Manager, App Hosting only. The nested functions never verify a push
+   and do not bind it.
+4. Staging: the test app most likely shows a **Test Push Partner Key**. Its
+   2026-09-09 pushes verified with the test app's partner key, so if that page
+   shows none, set the push variable to that value — explicitly.
 
 ⚠️ **Keyed on the push CODE, never `push_api_id`.** They differ, and not by a
 constant: `shop_penalty_update_push` is code **28** and push_api_id **31**. The
@@ -1397,15 +1419,17 @@ Depth, registers 270–306 and 330–333: `kits/README.md`.
 1. **No UI code** beyond the placeholder root page. Thin route handlers.
 2. **Auth is per-endpoint**: Firebase ID token (`verifyCaller`) for
    `/api/marketplace/shopee/*`; the signed OAuth `state` for the callback; the
-   `Authorization` HMAC over `callback_url` + raw body for the push receiver. No
+   `Authorization` HMAC over `callback_url` + raw body, keyed with the Push
+   Partner Key (`SHOPEE_PUSH_PARTNER_KEY`), for the push receiver. No
    Firebase Auth user sessions, and no `verifyCaller` on the receiver — it is a
    server→server call from Shopee.
 3. **All Firestore access via `@delfrance/data/admin/collections` handles** —
    raw `.collection()`/`.doc()`/`.collectionGroup()` is lint-banned (except the
    `lib/firebase/admin.ts` singleton).
 4. **Secrets in Cloud Secret Manager** (`SHOPEE_PARTNER_KEY`,
-   `SHOPEE_STATE_SECRET`). Never committed, and **never logged** — the partner
-   key signs every call, and a `code` is a live credential until it is exchanged.
+   `SHOPEE_PUSH_PARTNER_KEY`, `SHOPEE_STATE_SECRET`). Never committed, and
+   **never logged** — the partner key signs every call, the push key every push,
+   and a `code` is a live credential until it is exchanged.
    A schema failure logs field PATHS, never the body: on the token endpoint that
    body IS the credential (#1015).
 5. **CORS** is handled by `proxy.ts` (Next 16 middleware) for
@@ -1425,11 +1449,13 @@ Depth, registers 270–306 and 330–333: `kits/README.md`.
 
 Every non-secret variable is documented in the repo-root `.env.example` (one
 template set, #730), and the functions-only ones also in `functions/DEPLOY.md`;
-the two secrets are in `.env.secrets.example` (rule 4). The rules:
+the three secrets are in `.env.secrets.example` (rule 4). The rules:
 
 - `SHOPEE_PUSH_CALLBACK_URL` is the EXACT url registered in the Shopee console,
   used byte for byte inside the HMAC base string; blank ⇒ the receiver answers
-  503.
+  503. So does a blank `SHOPEE_PUSH_PARTNER_KEY`, which never falls back to
+  `SHOPEE_PARTNER_KEY` (**Inbound push**). Its `secret:` row in
+  `apphosting.yaml` fails the build of any project whose Secret Manager lacks it.
 - `SHOPEE_TASKS_REGION` falls back to `FUNCTIONS_REGION` and has no default —
   both unset THROWS on the first enqueue rather than dropping the task behind a
   204 (#1108) — and `apphosting.yaml` has NO row for it. ⚠️ Never a `value: ''` row in `apphosting.yaml`: App

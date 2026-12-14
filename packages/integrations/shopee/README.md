@@ -248,7 +248,10 @@ response schemas in `types.ts` (`shopeeKitItemWriteSchema`,
 - **No retry or backoff.** `ShopeeRateLimitError` carries `kind` (`'burst'` vs
   `'daily'`) and `retryAfterSeconds`; durable retry is the Cloud Tasks pipeline.
 - **No push/webhook verification.** That signature is a _different_ base string (with
-  a `|` separator) and belongs with the receiver.
+  a `|` separator) **and a different key** — the console's Push Partner Key, not the
+  partner key every config here takes (BR production answered 401 to a push verified
+  with the partner key, 2026-12-13). It belongs with the receiver
+  (`apps/shopee/lib/shopee/notificacoes/pushSignature.ts`, `SHOPEE_PUSH_PARTNER_KEY`).
 - **No merchant flows** beyond `merchantBaseString` existing.
 - **No `build` script**, deliberately: `ci.yml`'s seven-job split relies on no
   `packages/*` workspace defining one.

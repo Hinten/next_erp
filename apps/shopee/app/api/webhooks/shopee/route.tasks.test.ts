@@ -50,7 +50,7 @@ import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { getAdminFirestore } from '@/lib/firebase/admin';
-import { shopeeConfig, shopeePushCallbackUrl } from '@/lib/shopee/env';
+import { shopeePushCallbackUrl, shopeePushPartnerKey } from '@/lib/shopee/env';
 import { expectedPushSignature } from '@/lib/shopee/notificacoes/pushSignature';
 
 import { POST, __resetContadorDeEntregasParaTestes } from './route';
@@ -128,10 +128,10 @@ describe.skipIf(!EMULATED || !TASKS)('webhook Shopee → Cloud Tasks → onTaskD
     });
 
     // Signed with the SAME configuration the route reads, so a lane that forgot
-    // SHOPEE_PUSH_CALLBACK_URL or SHOPEE_PARTNER_KEY fails here (or at the 204
+    // SHOPEE_PUSH_CALLBACK_URL or SHOPEE_PUSH_PARTNER_KEY fails here (or at the 204
     // assertion below) instead of looking like a queue problem.
     const assinatura = expectedPushSignature(raw, {
-      partnerKey: shopeeConfig().partnerKey,
+      pushPartnerKey: shopeePushPartnerKey(),
       callbackUrl: shopeePushCallbackUrl(),
     });
 
@@ -144,7 +144,7 @@ describe.skipIf(!EMULATED || !TASKS)('webhook Shopee → Cloud Tasks → onTaskD
     );
 
     // ⚠️ ASSERTED BEFORE ANY POLLING, and that order is the point. A 503 (no
-    // callback url / no partner key) or a 401 (the wrong url string signed)
+    // callback url / no push partner key) or a 401 (the wrong url string signed)
     // enqueues NOTHING, so the poll below would spend 45 seconds and then blame
     // the region — the one message that would send the reader to the wrong
     // place. `204` with an EMPTY body is also the only ack Shopee counts.
@@ -227,7 +227,7 @@ describe.skipIf(!EMULATED || !TASKS)('webhook Shopee → Cloud Tasks → onTaskD
     });
 
     const assinatura = expectedPushSignature(raw, {
-      partnerKey: shopeeConfig().partnerKey,
+      pushPartnerKey: shopeePushPartnerKey(),
       callbackUrl: shopeePushCallbackUrl(),
     });
 
@@ -295,7 +295,7 @@ describe.skipIf(!EMULATED || !TASKS)('webhook Shopee → Cloud Tasks → onTaskD
     });
 
     const assinatura = expectedPushSignature(raw, {
-      partnerKey: shopeeConfig().partnerKey,
+      pushPartnerKey: shopeePushPartnerKey(),
       callbackUrl: shopeePushCallbackUrl(),
     });
 

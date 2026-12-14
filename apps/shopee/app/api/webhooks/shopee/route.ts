@@ -4,8 +4,10 @@
  * The raw body is read ONCE (`req.text()`) and its `Authorization` HMAC is
  * verified over those exact bytes BEFORE anything else — byte-for-byte, never a
  * re-serialized JSON (`guide 18`: "json.loads(response.content) … is not
- * recommended"). Verification is MANDATORY: unconfigured → 503, a mismatch →
- * 401 before any enqueue. The receiver then answers **204 with an EMPTY body**
+ * recommended"). The HMAC key is the console's **Push Partner Key**
+ * (`SHOPEE_PUSH_PARTNER_KEY`), never the API partner key — see
+ * `lerConfigDeAssinatura`. Verification is MANDATORY: unconfigured → 503, a
+ * mismatch → 401 before any enqueue. The receiver then answers **204 with an EMPTY body**
  * and ENQUEUEs the lean payload onto the `processShopeeNotification` Cloud
  * Tasks queue — NO Firestore write on the happy path.
  *
@@ -31,7 +33,7 @@ import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 
 import { getAdminFirestore } from '@/lib/firebase/admin';
-import { ShopeeConfigError, shopeeConfig, shopeePushCallbackUrl } from '@/lib/shopee/env';
+import { shopeePushCallbackUrl, shopeePushPartnerKey } from '@/lib/shopee/env';
 import {
   mensagemDoErro,
   parseNotificationBody,
@@ -65,40 +67,39 @@ export function __resetContadorDeEntregasParaTestes(): void {
 }
 
 /**
- * The two values the push HMAC needs.
+ * The two values the push HMAC needs — and nothing else.
  *
- * ⚠️ ANY `ShopeeConfigError` degrades to `partnerKey: null` rather than
- * propagating — no partner id, a malformed one, no partner key, and also a
- * malformed `SHOPEE_API_HOST`/`SHOPEE_AUTH_HOST` override, which
- * `shopeeConfig()` validates AFTER the partner key. The verifier then raises
- * the ONE error class this route maps to 503, so an unconfigured backend has
- * exactly one exit instead of two that could drift apart.
+ * ⚠️⚠️ **The key is `SHOPEE_PUSH_PARTNER_KEY`, never `shopeeConfig().partnerKey`.**
+ * A live Shopee app signs its pushes with the console's **Live Push Partner
+ * Key**, which differs from the partner key that signs API calls: BR production
+ * answered the console's Verify push with 401 on 2026-12-13 while
+ * `urlConfigurada` equalled the registered url byte for byte (`env.ts`
+ * `shopeePushPartnerKey` carries the evidence). There is deliberately NO
+ * fallback to the API key: a backend that lacks the push key answers 503
+ * naming it, instead of 401 on every genuine push.
  *
- * ⚠️ Which means `err.variavel` on that 503 always reads `SHOPEE_PARTNER_KEY`
- * and is NOT necessarily the variable at fault: the caught message rides along
- * as `detalhe` and is the one that names it. No message raised inside
- * `shopeeConfig()` itself carries a value; the two host overrides quote theirs,
- * and neither of those is a credential.
+ * The receiver therefore no longer reads `shopeeConfig()` at all. It used to,
+ * only because the key came from there — so a missing `SHOPEE_PARTNER_ID` or a
+ * malformed host override answered 503 here, and that 503's `variavel` named
+ * the wrong variable. Verifying and enqueueing needs neither; the dispatched
+ * function's own Shopee calls are where those values are read, and fail.
  */
-function lerConfigDeAssinatura(): { config: PushSignatureConfig; detalhe: string | null } {
-  let partnerKey: string | null = null;
-  let detalhe: string | null = null;
-  try {
-    partnerKey = shopeeConfig().partnerKey;
-  } catch (err) {
-    if (!(err instanceof ShopeeConfigError)) throw err;
-    detalhe = err.message;
-  }
-  return { config: { partnerKey, callbackUrl: shopeePushCallbackUrl() }, detalhe };
+function lerConfigDeAssinatura(): PushSignatureConfig {
+  return { pushPartnerKey: shopeePushPartnerKey(), callbackUrl: shopeePushCallbackUrl() };
 }
 
 /**
  * The configured-vs-received evidence line.
  *
- * ⚠️ **Never the body, never `data`, never the full header, never the partner
- * key.** The digests are truncated to 8 characters: that is enough to tell two
- * digests apart at a glance and useless as a forgery, while a full digest IS a
- * valid credential for that one body.
+ * ⚠️ **Never the body, never `data`, never the full header, never a key.** The
+ * digests are truncated to 8 characters: that is enough to tell two digests
+ * apart at a glance and useless as a forgery, while a full digest IS a valid
+ * credential for that one body.
+ *
+ * `chaveDeAssinatura` names the VARIABLE `digestEsperado` was computed from —
+ * a constant, never a value. It is there because the 2026-12-13 401 was a
+ * wrong-KEY failure that this line could not show: a log read across the
+ * rollout tells an old revision (no field, API key) from a new one at a glance.
  */
 function registrarEntrega(
   req: Request,
@@ -121,6 +122,7 @@ function registrarEntrega(
     contentType: req.headers.get('content-type'),
     bytes: Buffer.byteLength(raw, 'utf8'),
     assinaturaOk,
+    chaveDeAssinatura: 'SHOPEE_PUSH_PARTNER_KEY',
     digestRecebido: header == null ? null : header.trim().toLowerCase().slice(0, 8),
     digestEsperado: expectedPushSignature(raw, config).slice(0, 8),
   });
@@ -135,7 +137,7 @@ function registrarEntrega(
 export async function POST(req: Request): Promise<NextResponse> {
   const raw = await req.text();
 
-  const { config, detalhe } = lerConfigDeAssinatura();
+  const config = lerConfigDeAssinatura();
 
   // Signature gate over the RAW body. Unconfigured → 503 (mandatory policy):
   // an unconfigured verifier must never silently accept an unsigned push.
@@ -146,7 +148,6 @@ export async function POST(req: Request): Promise<NextResponse> {
     if (err instanceof ShopeePushConfigError) {
       console.error('[shopee/webhook] verificação de push não configurada — 503', {
         variavel: err.variavel,
-        detalhe,
       });
       return new NextResponse(null, { status: 503 });
     }
