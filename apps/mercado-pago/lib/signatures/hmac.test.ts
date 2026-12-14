@@ -114,10 +114,52 @@ describe('verifyMpSignature', () => {
     expect(verifyMpSignature(req)).toBe(true);
   });
 
-  it('falls back to the ?id= query param when data.id is absent', () => {
+  /* --- absent fields: MP's doc says REMOVE the part, never keep it empty --- */
+
+  /** HMAC of an exact manifest string, for the absent-field cases. */
+  function hmacOf(manifest: string, secret = WEBHOOK_SECRET): string {
+    return createHmac('sha256', secret).update(manifest).digest('hex');
+  }
+
+  it('drops the id part when data.id is absent, and rejects the empty-part near miss', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
-    const v1 = mpManifestHmac(DATA_ID, REQUEST_ID, TS, WEBHOOK_SECRET);
-    const req = mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${v1}`, useQueryId: true });
-    expect(verifyMpSignature(req)).toBe(true);
+    const sem = hmacOf(`request-id:${REQUEST_ID};ts:${TS};`);
+    expect(verifyMpSignature(mpRequest({ signature: `ts=${TS},v1=${sem}` }))).toBe(true);
+    // Near miss: the part kept with an empty value hashes differently.
+    const vazio = hmacOf(`id:;request-id:${REQUEST_ID};ts:${TS};`);
+    expect(verifyMpSignature(mpRequest({ signature: `ts=${TS},v1=${vazio}` }))).toBe(false);
+  });
+
+  it('drops the request-id part when x-request-id is absent, and rejects the empty-part near miss', () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    const sem = hmacOf(`id:${DATA_ID.toLowerCase()};ts:${TS};`);
+    const req = (v1: string) =>
+      mpRequest({ dataId: DATA_ID, requestId: null, signature: `ts=${TS},v1=${v1}` });
+    expect(verifyMpSignature(req(sem))).toBe(true);
+    const vazio = hmacOf(`id:${DATA_ID.toLowerCase()};request-id:;ts:${TS};`);
+    expect(verifyMpSignature(req(vazio))).toBe(false);
+  });
+
+  it('keeps every part when it is present: a manifest that omits one is rejected', () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    const semId = hmacOf(`request-id:${REQUEST_ID};ts:${TS};`);
+    const semRid = hmacOf(`id:${DATA_ID.toLowerCase()};ts:${TS};`);
+    expect(
+      verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${semId}` })),
+    ).toBe(false);
+    expect(
+      verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${semRid}` })),
+    ).toBe(false);
+  });
+
+  it('does not read the IPN ?id= param into the manifest (only data.id is in the template)', () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    // An IPN-shaped URL carries `?id=` and no `data.id`: the id part is absent.
+    const sem = hmacOf(`request-id:${REQUEST_ID};ts:${TS};`);
+    const comId = mpManifestHmac(DATA_ID, REQUEST_ID, TS, WEBHOOK_SECRET);
+    const req = (v1: string) =>
+      mpRequest({ dataId: DATA_ID, useQueryId: true, signature: `ts=${TS},v1=${v1}` });
+    expect(verifyMpSignature(req(sem))).toBe(true);
+    expect(verifyMpSignature(req(comId))).toBe(false);
   });
 });

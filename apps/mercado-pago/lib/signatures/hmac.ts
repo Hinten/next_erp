@@ -30,6 +30,13 @@ function parseXSignature(header: string): { ts: string | null; v1: string | null
  * hashed HMAC-SHA256 with the app's webhook secret, hex-encoded, compared
  * against the header's `v1` part.
  *
+ * Per MP's Webhooks doc ("Validate notification origin", re-read 2026-12-14):
+ * when `data.id` or `x-request-id` is absent, its part is REMOVED from the
+ * manifest — not kept with an empty value (`id:;` hashes to a different
+ * digest). Only the `data.id` query param counts: the legacy IPN form's `?id=`
+ * is not part of the template, and MP states IPN cannot be validated with the
+ * secret at all.
+ *
  * Policy (mirrors the ML route's "obscure URL + refetch" stance, hardened one
  * notch): validate ONLY when `MERCADO_PAGO_WEBHOOK_SECRET` is configured. When
  * it is set and the signature is missing/invalid → reject (`false`). When it is
@@ -47,16 +54,14 @@ export function verifyMpSignature(req: Request, _rawBody?: string): boolean {
   const { ts, v1 } = parseXSignature(header);
   if (!ts || !v1) return false;
 
-  const requestId = req.headers.get('x-request-id') ?? '';
-  const url = new URL(req.url);
-  // MP puts the resource id in the `data.id` query param (falls back to `id`);
-  // an alphanumeric value must be lowercased before hashing.
-  const dataId = (
-    url.searchParams.get('data.id') ??
-    url.searchParams.get('id') ??
-    ''
-  ).toLowerCase();
-  const manifest = `id:${dataId};request-id:${requestId};ts:${ts};`;
+  const requestId = req.headers.get('x-request-id') || null;
+  // MP puts the resource id in the `data.id` query param; an alphanumeric value
+  // must be lowercased before hashing.
+  const dataId = new URL(req.url).searchParams.get('data.id')?.toLowerCase() || null;
+  const manifest =
+    (dataId === null ? '' : `id:${dataId};`) +
+    (requestId === null ? '' : `request-id:${requestId};`) +
+    `ts:${ts};`;
 
   return verifyHmac({
     payload: manifest,
