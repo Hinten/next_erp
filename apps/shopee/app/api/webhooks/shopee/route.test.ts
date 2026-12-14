@@ -33,8 +33,15 @@ vi.mock('@/lib/shopee/notificacoes/notificacao', async (importOriginal) => ({
 
 const { POST, __resetContadorDeEntregasParaTestes } = await import('./route');
 
-/** Invented — never a real credential. */
-const CHAVE = 'chave-de-teste-nao-e-credencial';
+/**
+ * Invented — never a real credential. TWO keys, deliberately different: a live
+ * Shopee app signs its pushes with the console's Push Partner Key, which is NOT
+ * the partner key that signs API calls (BR production answered 401 on
+ * 2026-12-13 while the url matched byte for byte). Equal values here would let
+ * a regression back to the API key pass every test in this file.
+ */
+const CHAVE_PUSH = 'chave-de-push-de-teste-nao-e-credencial';
+const CHAVE_API = 'chave-de-api-de-teste-nao-e-credencial';
 const CALLBACK = 'https://erp.example/api/webhooks/shopee';
 
 const CORPO = '{"code":1,"timestamp":1660616278,"data":{"shop_id":987654}}';
@@ -45,7 +52,7 @@ const PAYLOAD = {
   data: { shop_id: 987654 },
 };
 
-function assinar(body: string, url = CALLBACK, chave = CHAVE): string {
+function assinar(body: string, url = CALLBACK, chave = CHAVE_PUSH): string {
   return createHmac('sha256', chave).update(`${url}|${body}`, 'utf8').digest('hex');
 }
 
@@ -71,7 +78,8 @@ beforeEach(() => {
   __resetContadorDeEntregasParaTestes();
   h.parse.mockImplementation(() => PAYLOAD);
   vi.stubEnv('SHOPEE_PARTNER_ID', '1000001');
-  vi.stubEnv('SHOPEE_PARTNER_KEY', CHAVE);
+  vi.stubEnv('SHOPEE_PARTNER_KEY', CHAVE_API);
+  vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', CHAVE_PUSH);
   vi.stubEnv('SHOPEE_PUSH_CALLBACK_URL', CALLBACK);
   vi.stubEnv('SHOPEE_SANDBOX', '1');
 });
@@ -163,8 +171,8 @@ describe('a porta da assinatura', () => {
     expect(ok.status).toBe(204);
   });
 
-  it('SHOPEE_PARTNER_KEY ausente ⇒ 503, sem enfileirar', async () => {
-    vi.stubEnv('SHOPEE_PARTNER_KEY', '');
+  it('SHOPEE_PUSH_PARTNER_KEY ausente ⇒ 503, sem enfileirar', async () => {
+    vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', '');
     const res = await POST(push(CORPO));
     expect(res.status).toBe(503);
     expect(h.enqueue).not.toHaveBeenCalled();
@@ -179,9 +187,58 @@ describe('a porta da assinatura', () => {
   });
 
   it('503 vence 401: não configurado responde 503 mesmo sem header', async () => {
-    vi.stubEnv('SHOPEE_PARTNER_KEY', '   ');
+    vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', '   ');
     const res = await POST(push(CORPO, null));
     expect(res.status).toBe(503);
+  });
+});
+
+/**
+ * ⚠️ A live Shopee app signs its pushes with the console's **Live Push Partner
+ * Key**, a DIFFERENT value from the partner key that signs API calls. BR
+ * production proved it on 2026-12-13: the console's Verify push answered 401
+ * while the configured url equalled the registered one byte for byte. These
+ * four cases pin the key choice from both sides, and the no-fallback rule.
+ */
+describe('a chave do push é SHOPEE_PUSH_PARTNER_KEY, nunca SHOPEE_PARTNER_KEY', () => {
+  it('um push assinado com a chave de PUSH ⇒ 204 e enfileira', async () => {
+    const res = await POST(push(CORPO, assinar(CORPO, CALLBACK, CHAVE_PUSH)));
+    expect(res.status).toBe(204);
+    await esperarCorpoVazio(res);
+    expect(h.enqueue).toHaveBeenCalledWith(PAYLOAD);
+  });
+
+  // O 401 de produção, reproduzido: URL idêntica, chave errada.
+  it('um push assinado com a chave de API (SHOPEE_PARTNER_KEY) ⇒ 401, ZERO enqueues', async () => {
+    const res = await POST(push(CORPO, assinar(CORPO, CALLBACK, CHAVE_API)));
+    expect(res.status).toBe(401);
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  // ⚠️ SEM fallback. Assinado com a chave de API de propósito: um fallback para
+  // SHOPEE_PARTNER_KEY aceitaria este push (204), e é exatamente esse silêncio
+  // que o 503 existe para impedir — o log tem de nomear a variável que falta.
+  it('SHOPEE_PUSH_PARTNER_KEY ausente ⇒ 503 nomeando-a, mesmo com SHOPEE_PARTNER_KEY presente', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('SHOPEE_PUSH_PARTNER_KEY', '');
+    const res = await POST(push(CORPO, assinar(CORPO, CALLBACK, CHAVE_API)));
+    expect(res.status).toBe(503);
+    expect(h.enqueue).not.toHaveBeenCalled();
+
+    const linha = errorSpy.mock.calls.find((c) => String(c[0]).includes('não configurada'));
+    expect(linha?.[1]).toEqual({ variavel: 'SHOPEE_PUSH_PARTNER_KEY' });
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(CHAVE_API);
+  });
+
+  // Verificar e enfileirar não precisam da config da API: quem lê
+  // SHOPEE_PARTNER_ID/KEY é a função despachada, nas chamadas à Shopee.
+  it('o receptor não lê a config da API: SHOPEE_PARTNER_ID e SHOPEE_PARTNER_KEY ausentes ⇒ ainda 204', async () => {
+    vi.stubEnv('SHOPEE_PARTNER_ID', '');
+    vi.stubEnv('SHOPEE_PARTNER_KEY', '');
+    const res = await POST(push(CORPO));
+    expect(res.status).toBe(204);
+    expect(h.enqueue).toHaveBeenCalledWith(PAYLOAD);
   });
 });
 
@@ -244,12 +301,15 @@ describe('o log das primeiras entregas', () => {
     expect(meta.bytes).toBe(Buffer.byteLength(CORPO, 'utf8'));
     expect(String(meta.digestRecebido)).toHaveLength(8);
     expect(String(meta.digestEsperado)).toHaveLength(8);
+    // O NOME da variável da chave, nunca o valor.
+    expect(meta.chaveDeAssinatura).toBe('SHOPEE_PUSH_PARTNER_KEY');
 
-    // ⚠️ Nem o corpo, nem o header inteiro, nem a chave.
+    // ⚠️ Nem o corpo, nem o header inteiro, nem nenhuma das duas chaves.
     const serializado = JSON.stringify(entregas(warnSpy)[0]);
     expect(serializado).not.toContain('987654');
     expect(serializado).not.toContain(header);
-    expect(serializado).not.toContain(CHAVE);
+    expect(serializado).not.toContain(CHAVE_PUSH);
+    expect(serializado).not.toContain(CHAVE_API);
   });
 
   // ⚠️ `bytes` descreve os BYTES que entraram no HMAC (`update(base, 'utf8')`),

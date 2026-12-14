@@ -224,6 +224,33 @@ export function shopeePushCallbackUrl(): string | null {
 }
 
 /**
+ * The HMAC key behind every inbound push's `Authorization` header — the
+ * console's **Push Partner Key** — or `null` when unset/blank (the receiver
+ * answers 503).
+ *
+ * ⚠️⚠️ **It is NOT `SHOPEE_PARTNER_KEY`, and it must never fall back to it.**
+ * `guide 18` says "Retrieve your partner key from your App details", but the
+ * live app's Push Mechanism page shows a separate **Live Push Partner Key**,
+ * and BR production proved the difference on 2026-12-13: with the callback url
+ * byte-exact (`urlConfigurada` equal to the registered url), the console's
+ * Verify push answered **401** — the digest computed with the API partner key
+ * did not match. The API partner key still signs every API call and the OAuth
+ * exchange (`shopeeConfig().partnerKey`); this one only verifies pushes.
+ *
+ * Why no fallback: a backend missing this value must say so (503 naming
+ * `SHOPEE_PUSH_PARTNER_KEY`), not verify against the wrong key and answer 401
+ * to every genuine push — that 401 reads as a URL or signature problem, the
+ * exact misdirection this variable exists to remove. If an app's push key ever
+ * equals its partner key (the sandbox test app verified pushes with the test
+ * partner key on 2026-09-09), set this variable to that value explicitly.
+ *
+ * ⚠️ Never logged and never quoted in an error message: it is a credential.
+ */
+export function shopeePushPartnerKey(): string | null {
+  return envValue('SHOPEE_PUSH_PARTNER_KEY');
+}
+
+/**
  * The partner credentials plus the resolved hosts and redirect URI.
  *
  * ⚠️ `partnerId` is parsed with `/^\d+$/` **and** `Number.isSafeInteger`, never
@@ -232,7 +259,8 @@ export function shopeePushCallbackUrl(): string | null {
  * on every call, with nothing in the message pointing at the env var.
  *
  * ⚠️ The messages name the VARIABLE and never its value: `SHOPEE_PARTNER_KEY`
- * is the HMAC secret.
+ * is the HMAC secret of every API call. It does NOT verify inbound pushes —
+ * that is {@link shopeePushPartnerKey}.
  */
 export function shopeeConfig(): ShopeeConfig {
   const partnerIdRaw = envValue('SHOPEE_PARTNER_ID');

@@ -169,7 +169,7 @@ import { POST, __resetContadorDeEntregasParaTestes } from '../../../app/api/webh
 import { getAdminFirestore } from '../../firebase/admin';
 import { SHOPEE_CREDENCIAL_DOC_ID } from '../core/credentialStore';
 import { ShopeeSemCredencialError } from '../core/tokenStore';
-import { shopeeConfig, shopeePushCallbackUrl } from '../env';
+import { shopeePushCallbackUrl, shopeePushPartnerKey } from '../env';
 import { FIXTURE_RETURN_DETAIL_DOC, lerDevolucaoDetalhe } from '../fixtures/wireCorpus';
 import {
   dedupKeyOf,
@@ -383,10 +383,10 @@ describe.skipIf(!EMULATED || !TASKS)(
       });
 
       // Signed with the SAME configuration the route reads, so a lane that forgot
-      // SHOPEE_PUSH_CALLBACK_URL or SHOPEE_PARTNER_KEY fails at the 204 below
+      // SHOPEE_PUSH_CALLBACK_URL or SHOPEE_PUSH_PARTNER_KEY fails at the 204 below
       // instead of looking like a queue problem.
       const assinatura = expectedPushSignature(raw, {
-        partnerKey: shopeeConfig().partnerKey,
+        pushPartnerKey: shopeePushPartnerKey(),
         callbackUrl: shopeePushCallbackUrl(),
       });
       const res = await POST(
