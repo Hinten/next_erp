@@ -2,16 +2,54 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MantineTestProvider } from '@/lib/testing/mantine';
-const mocks = vi.hoisted(() => ({ checkout: vi.fn() }));
+const mocks = vi.hoisted(() => ({ checkout: vi.fn(), dispatch: vi.fn() }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 vi.mock('@/lib/inicio/queries', async (original) => ({
   ...(await original<typeof import('@/lib/inicio/queries')>()),
   loadCheckoutInicio: mocks.checkout,
+  loadDespachoInicio: mocks.dispatch,
 }));
 vi.mock('@mantine/charts', () => ({
   PieChart: ({ data }: { data: unknown }) => <div data-testid="pie">{JSON.stringify(data)}</div>,
 }));
-import { CheckoutCard } from './InicioDashboard';
+import { CheckoutCard, DespachoCard } from './InicioDashboard';
+
+describe('dispatch card', () => {
+  it.each([
+    [3, 1, 25, 'Checkout pendente, incluindo atrasados'],
+    [0, 2, 100, 'Todos os checkouts concluídos'],
+    [0, 0, 0, 'Nenhum pedido no período'],
+  ] as const)(
+    'shows %i pending and %i dispatched',
+    async (faltam, despachados, progress, message) => {
+      mocks.dispatch.mockResolvedValue({
+        faltam,
+        despachados,
+        total: faltam + despachados,
+        atrasados: faltam ? 1 : 0,
+        faltaImprimir: 0,
+        proximosDias: 5,
+        proximosDiasSemImpressao: 2,
+      });
+      const client = new QueryClient();
+      const view = render(
+        <MantineTestProvider>
+          <QueryClientProvider client={client}>
+            <DespachoCard uid="u" day={Date.now()} canalId="a" nome="Balcão" />
+          </QueryClientProvider>
+        </MantineTestProvider>,
+      );
+      await screen.findByText(message);
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(progress));
+      expect(screen.getAllByRole('link')).toHaveLength(7);
+      const pending = screen.getByRole('link', { name: 'Faltam' });
+      expect(pending.textContent).toBe('Faltam' + faltam);
+      expect(decodeURIComponent(pending.getAttribute('href')!)).toContain('"metrica":"faltam"');
+      view.unmount();
+      client.clear();
+    },
+  );
+});
 
 describe('checkout card', () => {
   it('switches chart periods using loaded counts and keeps unknown users', async () => {
