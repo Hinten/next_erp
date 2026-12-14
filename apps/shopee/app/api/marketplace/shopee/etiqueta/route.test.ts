@@ -321,7 +321,7 @@ afterEach(() => {
 
 /* ---------------------------------- auth ---------------------------------- */
 
-describe('auth — base `frete.read`; `frete.write` só para ORGANIZAR (R-h)', () => {
+describe('auth — base `frete.read`; `pedido.write` ou `frete.write` só para ORGANIZAR (R-h)', () => {
   it('401 sem bearer, antes de qualquer leitura', async () => {
     const db = cenario();
     const { status } = await responder(corpo(), {});
@@ -345,6 +345,31 @@ describe('auth — base `frete.read`; `frete.write` só para ORGANIZAR (R-h)', (
     expect((await POST(req(corpo()))).status).toBe(200);
     expect(chamadaDoExecutor().deps.podeProgramar).toBe(true);
   });
+
+  it('PAR: `frete.read` + `pedido.write` (o cargo do empacotador) ⇒ `podeProgramar: true`', async () => {
+    cenario();
+    autorizar(perms(PERM.frete.read, PERM.pedido.write));
+    expect((await POST(req(corpo()))).status).toBe(200);
+    expect(chamadaDoExecutor().deps.podeProgramar).toBe(true);
+  });
+
+  it.each<[string, string]>([
+    ['`pedido.read` — ler pedidos não é despachá-los', perms(PERM.frete.read, PERM.pedido.read)],
+    ['`pedido.delete` sem `pedido.write`', perms(PERM.frete.read, PERM.pedido.delete)],
+    ['`frete.delete` sem `frete.write`', perms(PERM.frete.read, PERM.frete.delete)],
+    [
+      '`integracao.write` (o bit das outras rotas Shopee)',
+      perms(PERM.frete.read, PERM.integracao.write),
+    ],
+  ])(
+    'QUASE-MISS do organizar: `frete.read` + %s ⇒ 200 do reprint, `podeProgramar: false`',
+    async (_rotulo, claim) => {
+      cenario();
+      autorizar(claim);
+      expect((await POST(req(corpo()))).status).toBe(200);
+      expect(chamadaDoExecutor().deps.podeProgramar).toBe(false);
+    },
+  );
 
   it('S38 (metade da rota): o executor responde `sem-permissao` ⇒ 403 SHOPEE_ETIQUETA_SEM_PERMISSAO, corpo exato', async () => {
     cenario();

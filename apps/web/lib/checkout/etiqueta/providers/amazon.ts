@@ -29,7 +29,7 @@ import type {
  * The route decides everything from the pedido and the LIVE Amazon order: for
  * an order whose pickup is scheduled it answers that schedule's label; for one
  * not scheduled yet, with the NF-e accepted, the same call schedules the pickup
- * first (the caller then needs the frete write permission). Nothing is stored,
+ * first (the caller then needs the pedido or frete write permission). Nothing is stored,
  * so every print asks Amazon. This provider holds no flow state, no NF-e logic
  * (no resend, no wait loop) and no retry.
  *

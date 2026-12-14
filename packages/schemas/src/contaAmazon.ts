@@ -412,7 +412,7 @@ export const CODIGO_ERRO_ETIQUETA_AMAZON = {
   CORPO_INVALIDO: 'AMAZON_ETIQUETA_CORPO_INVALIDO',
   /** 404 — no pedido with this id. */
   PEDIDO_NAO_ENCONTRADO: 'AMAZON_ETIQUETA_PEDIDO_NAO_ENCONTRADO',
-  /** 403 — the order is not scheduled yet, and the caller may not schedule it (`frete.write`). */
+  /** 403 — the order is not scheduled yet, and the caller may not schedule it (`pedido.write` or `frete.write`). */
   SEM_PERMISSAO: 'AMAZON_ETIQUETA_SEM_PERMISSAO',
   /** 409 — the pedido or the live order cannot be printed; `motivo` is a {@link MOTIVO_ETIQUETA_AMAZON} refusal. */
   NAO_ELEGIVEL: 'AMAZON_ETIQUETA_NAO_ELEGIVEL',

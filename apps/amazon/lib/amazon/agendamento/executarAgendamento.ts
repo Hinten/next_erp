@@ -109,7 +109,7 @@ export interface EntradaAgendamentoAmazon {
    */
   readonly registro: RegistroDeChamadaAmazon & { readonly tentativa: number | null };
   readonly modo: ModoAgendamentoAmazon;
-  /** Whether the caller may make a FIRST schedule (the route's `frete.write`; the task: always). */
+  /** Whether the caller may make a FIRST schedule (the route's `pedido.write` or `frete.write`; the task: always). */
   readonly podeAgendar: boolean;
   /** The NF-e gate over the caller's one `nfev4` listing. */
   readonly notas: GateNotasAgendamentoAmazon;

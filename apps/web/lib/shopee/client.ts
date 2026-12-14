@@ -561,8 +561,8 @@ export interface ShopeeClient {
   /** Connection status — the two clocks. Always 200 (PERM.integracao.read). */
   conta(integracaoId: string): Promise<ShopeeContaStatus>;
   /**
-   * ONE call of the label flow (PERM.frete.read; an arrange needs frete.write,
-   * answered as a 403 otherwise). Stateless on both sides: the caller loops on
+   * ONE call of the label flow (PERM.frete.read; an arrange needs pedido.write
+   * or frete.write, answered as a 403 otherwise). Stateless on both sides: the caller loops on
    * the 202s, and re-calling IS the resume path.
    *
    * ⚠️ An abort through `opts.signal` surfaces like every other transport
