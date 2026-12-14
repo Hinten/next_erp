@@ -229,14 +229,24 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       .toEqual({ quantidade: 1, precoDeVenda: 10 });
   });
 
-  test('#488 — new saída with devolução rows creates the entrada pedido + troca incident', async ({
+  test('#488 — Nova troca creates the saída, entrada and troca incident from the selected order', async ({
     page,
   }) => {
     // Many real staging round-trips (form fill + dialog chain + transaction).
     test.setTimeout(120_000);
 
-    await page.goto('/pedidos/novo');
-    await expect(page.getByRole('heading', { name: 'Novo pedido' })).toBeVisible({
+    await page.goto('/pedidos');
+    await expect(page.getByRole('table')).toBeVisible({ timeout: 15_000 });
+    const troca = page.getByRole('button', { name: 'Nova troca', exact: true });
+    await expect(troca).toBeDisabled();
+    await applyTextFilter(page, 'Número', originNumero);
+    await expectRowVisible(page, originNumero);
+    await selectRowByText(page, originNumero);
+    await troca.click();
+    await page.waitForURL(
+      (url) => url.pathname === '/pedidos/novo' && url.searchParams.get('trocaDe') === originId,
+    );
+    await expect(page.getByRole('heading', { name: `Nova troca — ${originNumero}` })).toBeVisible({
       timeout: 15_000,
     });
 
@@ -259,16 +269,14 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
       timeout: 15_000,
     });
 
-    // Devolução tab: add the paid origin (mode A) and keep the cloned row at
-    // the full sold quantity (2).
+    // The selected origin is already present at the full sold quantity.
     await page.getByRole('tab', { name: 'Devolução' }).click();
-    await page.getByRole('button', { name: '+ Adicionar pedido' }).click();
-    await page.getByLabel('Buscar por número').fill(originNumero);
-    await page.getByRole('button', { name: `Adicionar ${originNumero}` }).click();
-    await page.getByRole('button', { name: 'Fechar' }).click();
-    await expect(page.getByLabel(`Quantidade devolvida de ${fixtures.produtoNome}`)).toBeVisible({
-      timeout: 15_000,
-    });
+    await expect(page.getByLabel(`Quantidade devolvida de ${fixtures.produtoNome}`)).toHaveValue(
+      /^2([.,]0+)?$/,
+      {
+        timeout: 15_000,
+      },
+    );
 
     await page.getByRole('button', { name: 'Criar' }).click();
 
@@ -650,6 +658,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
 
     // The shared bulk actions stay; the saída-only action is not wired in.
     await expect(page.getByRole('button', { name: 'Emitir NF-e', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Nova troca', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Devolução integral', exact: true })).toHaveCount(
       0,
     );

@@ -38,6 +38,7 @@ import { useAuth } from '@/lib/auth/useAuth';
 import { useNFeClient } from '@/lib/nfe/client';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
 import { usePedidoEnderecoCopyPreparation } from './usePedidoEnderecoCopyPreparation';
+import { carregarTroca, trocaAlterada, type NovaTrocaSeed } from './novaTroca';
 
 // Fills the AppShell main area so the form's flex layout can pin the sticky
 // footer to the bottom regardless of how short a tab's content is.
@@ -71,6 +72,10 @@ function NovoPedidoInner({ direcao }: { direcao: Direcao }) {
   const searchParams = useSearchParams();
   const devolucaoDe = searchParams.get('devolucaoDe');
   const copiarDe = searchParams.get('copiarDe');
+  const trocaDe = searchParams.getAll('trocaDe');
+  if (direcao === 'saida' && trocaDe.length) {
+    return <NovaTroca key={JSON.stringify(trocaDe)} ids={trocaDe} />;
+  }
   if (direcao === 'entrada' && devolucaoDe) {
     return <NovaEntradaDevolucaoIntegral originId={devolucaoDe} />;
   }
@@ -88,7 +93,7 @@ function NovoPedidoInner({ direcao }: { direcao: Direcao }) {
  * is always stripped by {@link buildDuplicarPedidoSeed}, so
  * `prepareDevolucaoSave` naturally falls through to the plain create for it).
  */
-function useCreatePedidoSubmit(direcao: Direcao) {
+function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
   const cfg = DIRECAO[direcao];
   const router = useRouter();
   const nfeClient = useNFeClient();
@@ -199,6 +204,13 @@ function useCreatePedidoSubmit(direcao: Direcao) {
     const port = createClientPedidoPort(db);
     const prepared = await prepareDevolucaoSave(port, { values });
     if (prepared !== null) {
+      if (troca && trocaAlterada(troca, prepared)) {
+        showErrorNotification({
+          title: 'Pedido de origem alterado',
+          message: 'Confira os pedidos de origem e inicie a troca novamente.',
+        });
+        return false;
+      }
       return handleSaidaComDevolucao(port, values, prepared, opts.preparation);
     }
     // Allocate a human-readable, unique `numero` atomically with the create.
@@ -235,8 +247,29 @@ function useCreatePedidoSubmit(direcao: Direcao) {
   };
 }
 
-/** The plain create view — no pre-fill. */
-function NovoPedidoCreate({ direcao }: { direcao: Direcao }) {
+function NovaTroca({ ids }: { ids: string[] }) {
+  const { data, error } = useQuery({
+    queryKey: ['nova-troca', ids],
+    queryFn: () => carregarTroca(createClientPedidoPort(getFirebaseFirestore()), ids),
+    // Keep the origin baseline fixed for the lifetime of this draft.
+    staleTime: 'static',
+    gcTime: 0,
+    retry: false,
+  });
+  if (error)
+    return (
+      <Alert color="red" title="Não foi possível iniciar a troca">
+        {error.message}{' '}
+        <Anchor component={Link} href="/pedidos">
+          Voltar para pedidos
+        </Anchor>
+      </Alert>
+    );
+  if (!data) return <Skeleton height={400} />;
+  return <NovoPedidoCreate direcao="saida" troca={data} />;
+}
+
+function NovoPedidoCreate({ direcao, troca }: { direcao: Direcao; troca?: NovaTrocaSeed }) {
   const cfg = DIRECAO[direcao];
   const {
     handleSubmit,
@@ -244,13 +277,13 @@ function NovoPedidoCreate({ direcao }: { direcao: Direcao }) {
     emitirPromptElement,
     prepareEnderecoCopy,
     enderecoCopyPromptElement,
-  } = useCreatePedidoSubmit(direcao);
+  } = useCreatePedidoSubmit(direcao, troca);
 
   return (
     <DirecaoSurface direcao={direcao}>
       <Stack mih={PAGE_MIN_HEIGHT}>
         <PageHeader
-          title={cfg.novoTitle}
+          title={troca?.title ?? cfg.novoTitle}
           actions={
             <Button component={Link} href={cfg.listPath} variant="subtle">
               Voltar
@@ -261,6 +294,7 @@ function NovoPedidoCreate({ direcao }: { direcao: Direcao }) {
         {emitirPromptElement}
         {enderecoCopyPromptElement}
         <PedidoForm
+          trocaDefaults={troca?.defaults}
           ehSaida={cfg.ehSaida}
           submitLabel="Criar"
           prepareSubmit={prepareEnderecoCopy}
