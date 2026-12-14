@@ -371,11 +371,11 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
               </Button>
             )}
             selectable
-            // 7 actions on saída (emit + print + print/emit + download anexos + duplicar +
-            // confirmar entrega + devolução integral). Default ActionBar
+            // 8 actions on saída (emit + print + print/emit + download anexos + duplicar +
+            // confirmar entrega + nova troca + devolução integral). Default ActionBar
             // threshold is 3 → overflow menu, which hid labeled buttons and
             // broke every pedidos bulk-action e2e.
-            overflowThreshold={7}
+            overflowThreshold={8}
             actions={[
               emitNFeAction,
               printAction,
