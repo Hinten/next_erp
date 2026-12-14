@@ -578,6 +578,172 @@ describe('buildGeneratorInput — <vTroco> channel gate', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// A freight OUTSIDE the nota (any modalidade but CIF) is not paid by the nota.
+// Mercado Livre imports as FOB and registers the shipment's own payment as a
+// second pagamento (or folds `shipping_cost` into the order's), so Σ vPag
+// exceeded vNF by exactly the freight → cStat 866 on every ML order whose buyer
+// paid shipping (pedido 2000016595003031: 36.11 + 10.99 on a 36.11 nota).
+//
+// ⚠️ Each "excluded" case is paired with a near-miss that must STAY a 866:
+// the fold applies only when the excess equals the freight to the cent.
+// ---------------------------------------------------------------------------
+
+/** vNF = 100 (ITEM_100); FOB freight of 10 charged to the buyer. */
+const FRETE_FOB_10 = { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 10 } as FreteDoPedido;
+
+describe('buildGeneratorInput — frete FOB fora da nota', () => {
+  it('order payment + freight payment → the freight one leaves <pag>', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [
+          { valor: 100, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+          {
+            valor: 10,
+            forma_de_pagamento: FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria,
+          },
+        ],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).not.toContain('<vPag>10.00</vPag>');
+    expect(out.pagXml).not.toContain('<tPag>18</tPag>');
+    expect(out.pagXml).not.toContain('vTroco');
+  });
+
+  it('the real shape: 36.11 + 10.99 on a 36.11 nota', () => {
+    const bundle = fullBundle({
+      pagamentos: [
+        { valor: 36.11, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+        { valor: 10.99, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+      ],
+      frete: { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 10.99 } as FreteDoPedido,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    const out = buildGeneratorInput(
+      bundle,
+      [item({ precoDeVenda: 36.11, quantidade: 1 })],
+      7,
+      1,
+      'homologacao',
+    );
+    expect(out.pagXml).toContain('<vPag>36.11</vPag>');
+    expect(out.pagXml).not.toContain('<vPag>10.99</vPag>');
+  });
+
+  it('a lone payment that folded the freight in → reduced to vNF', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [{ valor: 110, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito }],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).not.toContain('110.00');
+  });
+
+  it('⚠️ near-miss: an excess one cent off the freight → still throws 866', () => {
+    const bundle = fullBundle({
+      pagamentos: [
+        { valor: 100, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+        { valor: 10.01, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+      ],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+  });
+
+  it('⚠️ near-miss: TWICE the freight (folded in AND registered apart) → still throws 866', () => {
+    // A real duplicate: the order payment carries shipping_cost and the
+    // shipment payment was registered too. Dropping one freight would hide it.
+    const bundle = fullBundle({
+      pagamentos: [
+        { valor: 110, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+        { valor: 10, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+      ],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/120\.00.*100\.00.*866/s);
+  });
+
+  it('several payments, none equal to the freight → throws 866 and NAMES the freight', () => {
+    const bundle = fullBundle({
+      pagamentos: [
+        { valor: 60, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+        { valor: 50, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+      ],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+    expect(() => build(bundle)).toThrow(/frete \(R\$ 10\.00\) não é por conta do emitente/);
+  });
+
+  it('the freight hint stays silent when the excess is NOT the freight', () => {
+    const bundle = fullBundle({
+      pagamentos: [
+        { valor: 60, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+        { valor: 55, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+      ],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+    expect(() => build(bundle)).not.toThrow(/fica fora da nota/);
+  });
+
+  it('CIF is untouched: the freight is IN the nota, so its payment stays', () => {
+    // vNF = 100 + 10 vFrete = 110; both payments sum to it.
+    const out = build(
+      fullBundle({
+        pagamentos: [
+          { valor: 100, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+          { valor: 10, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito },
+        ],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).toContain('<vPag>10.00</vPag>');
+  });
+
+  it('⚠️ a FOB freight is excluded BEFORE the troco decision: no change on a cash sale', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: PAGO_110,
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).not.toContain('vTroco');
+  });
+
+  it('a freight duplicata leaves <cobr> too, so <cobr> agrees with <pag>', () => {
+    const boleto = (valor: number) => ({
+      valor,
+      forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario,
+      duplicata: true,
+      aVista: false,
+    });
+    const out = build(
+      fullBundle({
+        pagamentos: [boleto(100), boleto(10)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['100.00']);
+    expect(out.cobr?.fat?.vLiq).toBe('100.00');
+  });
+});
+
 describe('buildGeneratorInput — guard uses the WIRE (rounded) vPag values', () => {
   it('sub-cent valor is rounded before the comparison, matching what SEFAZ sums', () => {
     // 10.005 → wire <vPag>10.01</vPag> (roundReais at source). vNF = 10.00 →
