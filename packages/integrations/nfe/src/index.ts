@@ -104,12 +104,15 @@ export { NFeSignatureError, signEvento, signInutilizacao, signNFe } from './sign
 // SOAP transport (low-level — most callers reach for src/operations)
 export {
   NFeTransportError,
+  SEFAZ_SOAP_TIMEOUT_MS,
+  comPrazoSefaz,
   createSefazAgent,
   nfeAutorizacaoLote,
   nfeConsultaCadastro,
   nfeConsultaProtocolo,
   nfeRetAutorizacao,
   nfeStatusServico,
+  timeoutDaChamadaSefaz,
   type PostResult,
   type SefazAgentOptions,
   type SefazCall,

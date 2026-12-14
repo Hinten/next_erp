@@ -21,6 +21,7 @@
  * Ports `.old/packages/nfe_client/lib/src/client.dart` — call sites,
  * `https.Agent`, and the operation list match one-for-one.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import { rootCertificates } from 'node:tls';
 
@@ -151,6 +152,48 @@ export function createSefazAgent(
  */
 export const SEFAZ_SOAP_TIMEOUT_MS = 240_000;
 
+/**
+ * The epoch-ms instant by which every SEFAZ call of the current unit of work
+ * must be done — one `apps/nfe` route request, set by `comPrazoSefaz`.
+ */
+const prazoSefaz = new AsyncLocalStorage<number>();
+
+/**
+ * Run `fn` with every SEFAZ SOAP call inside it sharing ONE deadline, `ateMs`
+ * (epoch ms).
+ *
+ * **Why.** {@link SEFAZ_SOAP_TIMEOUT_MS} bounds ONE call, but one request can
+ * make several in a row, each of which would otherwise get the full budget on
+ * its own: the emit's inline duplicidade recovery (cStat 204/539 → a
+ * `consSitNFe` read-back), a cancelamento or CC-e answered 573 that reads the
+ * events back, the `verificar` loops. 180 s on the send plus 150 s on the
+ * read-back runs past the 300 s App Hosting ceiling, where the platform cuts the
+ * request and its outcome writes never land. Under a deadline each call waits
+ * only for what is left of it (`timeoutDaChamadaSefaz`), and a call that would
+ * start with nothing left is refused before anything goes on the wire.
+ *
+ * Code that runs outside any deadline — the `functions:nfe` reconciler and
+ * sweep, the live homologação suites — keeps the plain per-call timeout.
+ */
+export function comPrazoSefaz<T>(ateMs: number, fn: () => Promise<T>): Promise<T> {
+  return prazoSefaz.run(ateMs, fn);
+}
+
+/**
+ * The timeout to give the next SEFAZ call: its own budget `proprioMs`, capped
+ * by what is left of the enclosing `comPrazoSefaz` deadline. `null` when that
+ * deadline is already spent — the call must not be made at all.
+ *
+ * Outside any deadline (the reconciler, the sweep, the live suites) it is
+ * `proprioMs` unchanged.
+ */
+export function timeoutDaChamadaSefaz(proprioMs: number, agoraMs = Date.now()): number | null {
+  const ateMs = prazoSefaz.getStore();
+  if (ateMs === undefined) return proprioMs;
+  const restanteMs = ateMs - agoraMs;
+  return restanteMs > 0 ? Math.min(proprioMs, restanteMs) : null;
+}
+
 interface PostInput {
   readonly url: string;
   readonly operation: SoapOperation;
@@ -253,6 +296,16 @@ function sanitizeTransportError(err: unknown): {
  * would risk losing CDATA boundaries and is unnecessary.
  */
 async function postSoap(input: PostInput): Promise<PostResult> {
+  // Before anything is built or sent: a request whose SEFAZ deadline is spent
+  // puts nothing on the wire (see `comPrazoSefaz`).
+  const timeoutMs = timeoutDaChamadaSefaz(input.timeoutMs ?? SEFAZ_SOAP_TIMEOUT_MS);
+  if (timeoutMs === null) {
+    throw new NFeTransportError(
+      `SOAP request to ${input.url} not sent: this request's SEFAZ deadline is spent`,
+      0,
+      '',
+    );
+  }
   const envelope = buildEnvelope(input.operation, input.dadosMsg, input.cabec);
   const client = new HttpClient();
   const action = soapActionFor(input.operation);
@@ -310,7 +363,7 @@ async function postSoap(input: PostInput): Promise<PostResult> {
         },
         {
           httpsAgent: input.agent,
-          timeout: input.timeoutMs ?? SEFAZ_SOAP_TIMEOUT_MS,
+          timeout: timeoutMs,
           responseType: 'text',
           // Never follow redirects with a signed fiscal payload — SEFAZ
           // services don't redirect a valid POST, so a 3xx (observed from

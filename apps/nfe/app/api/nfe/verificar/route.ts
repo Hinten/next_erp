@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { NFeCertError, NFeTransportError } from '@delfrance/integrations-nfe';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
+import { comPrazoSefazDaRequisicao } from '@/lib/nfe/prazo-sefaz';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { safeLog } from '@/lib/nfe/log';
 import { verificarEnviNfeMsgs } from '@/lib/nfe/orchestrator/verificar';
@@ -39,7 +40,7 @@ const bodySchema = z.object({
   enviNfeMsgIds: z.array(pathSegment).min(1).max(10),
 });
 
-export async function POST(req: Request): Promise<NextResponse> {
+async function tratarPost(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.fiscal.write);
   if ('error' in auth) return auth.error;
 
@@ -85,3 +86,5 @@ export async function POST(req: Request): Promise<NextResponse> {
     throw e;
   }
 }
+
+export const POST = comPrazoSefazDaRequisicao(tratarPost);

@@ -32,6 +32,7 @@ import {
 import type { UF } from '@delfrance/schemas';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
+import { comPrazoSefazDaRequisicao } from '@/lib/nfe/prazo-sefaz';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { safeLog } from '@/lib/nfe/log';
 import { resolveFilialRuntime } from '@/lib/nfe/filial-cert';
@@ -48,7 +49,7 @@ const querySchema = z.object({
   filialId: z.string().min(1).max(200),
 });
 
-export async function GET(req: Request): Promise<NextResponse> {
+async function tratarGet(req: Request): Promise<NextResponse> {
   const auth = await verifyCaller(req, PERM.fiscal.read);
   if ('error' in auth) return auth.error;
 
@@ -118,3 +119,5 @@ export async function GET(req: Request): Promise<NextResponse> {
     });
   }
 }
+
+export const GET = comPrazoSefazDaRequisicao(tratarGet);
