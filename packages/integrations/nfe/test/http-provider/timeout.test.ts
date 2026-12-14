@@ -149,11 +149,11 @@ describe('NFeHttpClient deadlines (#1094)', () => {
     // ⚠️ `curto` fires BEFORE the platform gives up, so only a method whose repeat
     // is harmless may have it: a CC-e, an inutilização or an emission may not.
     expect(NFE_NIVEL_POR_OPERACAO).toEqual(NIVEL_ESPERADO);
-    expect(NFE_PRAZO_MS).toEqual({ curto: 90_000, longo: 360_000 });
+    expect(NFE_PRAZO_MS).toEqual({ curto: 300_000, longo: 360_000 });
   });
 
   describe.each(Object.entries(NIVEL_ESPERADO))('%s (%s)', (operacao, nivel) => {
-    const budget = { curto: 90_000, longo: 360_000 }[nivel];
+    const budget = { curto: 300_000, longo: 360_000 }[nivel];
 
     it(`is pending at ${String(budget - 1)} ms, times out at ${String(budget)} ms, never retryable`, async () => {
       const { estado, pronto } = observar(
@@ -193,7 +193,7 @@ describe('NFeHttpClient deadlines (#1094)', () => {
     await vi.advanceTimersByTimeAsync(NFE_PRAZO_MS.curto);
     await pronto;
     expect((estado.valor as Error).message).toBe(
-      'A integração fiscal não respondeu em 90 s. Tente novamente.',
+      'A integração fiscal não respondeu em 300 s. Tente novamente.',
     );
   });
 

@@ -135,6 +135,22 @@ export function createSefazAgent(
   });
 }
 
+/**
+ * How long one SEFAZ SOAP call waits for an answer when the caller passes no
+ * `timeoutMs`. Was 60 s; raised to 240 s (Lucas, 2026-12-14) after SEFAZ-SP
+ * produção left emissions unanswered at 60 s.
+ *
+ * ⚠️ Bounded by the `apps/nfe` App Hosting request ceiling (300 s, and the
+ * service runs with CPU throttled outside a request): the wait must END with
+ * room left for the run to record its outcome — the "Sem resposta da SEFAZ"
+ * mark included — before the platform gives up on the request. A wait that
+ * reaches the ceiling turns a clean `NFeTransportError` into a platform 504
+ * with nothing recorded. The browser's `curto` deadline (`NFE_PRAZO_MS`) must
+ * in turn outlast this wait. Both inequalities are pinned by
+ * `packages/config-eslint/rules/http-client-timeout-ceiling.test.js`.
+ */
+export const SEFAZ_SOAP_TIMEOUT_MS = 240_000;
+
 interface PostInput {
   readonly url: string;
   readonly operation: SoapOperation;
@@ -294,7 +310,7 @@ async function postSoap(input: PostInput): Promise<PostResult> {
         },
         {
           httpsAgent: input.agent,
-          timeout: input.timeoutMs ?? 60_000,
+          timeout: input.timeoutMs ?? SEFAZ_SOAP_TIMEOUT_MS,
           responseType: 'text',
           // Never follow redirects with a signed fiscal payload — SEFAZ
           // services don't redirect a valid POST, so a 3xx (observed from
