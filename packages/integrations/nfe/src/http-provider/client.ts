@@ -425,10 +425,12 @@ export interface NFeHttpClient {
  * observes a client abort — the server keeps running, possibly mid-SOAP with
  * SEFAZ — so a deadline is only harmless where a RE-SEND is harmless:
  *
- *  - `curto` (90 s) — the route writes nothing a repeat could duplicate: a
+ *  - `curto` (300 s) — the route writes nothing a repeat could duplicate: a
  *    consult, a status probe, a Consulta Cadastro, a DANFE/CC-e render (whose
- *    print or save runs only AFTER it resolves). 90 s covers one SEFAZ call
- *    (the SOAP transport's 60 s) plus a cold start.
+ *    print or save runs only AFTER it resolves). It covers one SEFAZ call (the
+ *    SOAP transport's `SEFAZ_SOAP_TIMEOUT_MS`, 240 s since 2026-12-14) plus a
+ *    cold start, so the browser never gives up on a consult the server is still
+ *    waiting on.
  *  - `longo` — a repeat could overlap a live run: an emission retransmits the
  *    stored bytes, a CC-e registers a second sequence, `verificar` and
  *    `processarPendentes` are sequential SEFAZ loops (cStat 656), and the
@@ -441,7 +443,7 @@ export interface NFeHttpClient {
  * window would reopen. The ceiling invariant is pinned by
  * `packages/config-eslint/rules/http-client-timeout-ceiling.test.js`.
  */
-export const NFE_PRAZO_MS = { curto: 90_000, longo: 360_000 } as const;
+export const NFE_PRAZO_MS = { curto: 300_000, longo: 360_000 } as const;
 
 type Nivel = keyof typeof NFE_PRAZO_MS;
 type Operacao = keyof NFeHttpClient;

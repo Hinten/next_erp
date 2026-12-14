@@ -546,7 +546,9 @@ a `'p'` doc without claiming it.
 emit records it and stops — no retry (Lucas): an `enviNfe` row with estado `'e'`
 and the transport message, and an `error` mark on each anchor the run still owns
 (`marcarEnvioSemResposta`, guarded on its idLote). The doc stays the #396 anchor,
-reservation kept. `POST /emitir` answers 500 `code: 'NFeEnvioSemRespostaError'`;
+and the same write RELEASES the send reservation — the run's call is over, and
+keeping it swallowed every re-click for ~5 min as "em processamento" (lote
+26698, 2026-12-14); a re-send is the same bytes and chave, never a second NF-e. `POST /emitir` answers 500 `code: 'NFeEnvioSemRespostaError'`;
 a batch member reports that code. `envioSemResposta` (`@delfrance/schemas`)
 reads the mark: the sweep skips the doc without spending a `batchSize` slot (it
 reads `LEITURAS_POR_VAGA` = 10× that many, so marked docs hide others only past

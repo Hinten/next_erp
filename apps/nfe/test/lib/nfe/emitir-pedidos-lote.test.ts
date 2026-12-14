@@ -1908,6 +1908,8 @@ describe('emitirPedidosLote — a lote send SEFAZ never answers (2026-12-13)', (
       expect(typeof doc.xml_assinado).toBe('string');
       expect(envioSemResposta(doc as never)).toBe(true);
       expect(doc.error).not.toContain('corpo-bruto');
+      // Released with the mark: a re-emit right away is not held as in flight.
+      expect(doc.proximaConsultaEm).toBeNull();
     }
     // Near-miss: the member that never rode the lote is NOT smeared with the
     // lote's failure (a rejected chunk used to report every member alike).
