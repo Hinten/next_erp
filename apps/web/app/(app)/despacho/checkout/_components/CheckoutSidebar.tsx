@@ -15,18 +15,7 @@ import { FreteSummary } from './FreteSummary';
 import { OutrosCheckoutsPane } from './OutrosCheckoutsPane';
 import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
 import { TikTokSellerLink } from './TikTokSellerLink';
-
-const DANFE_OPTIONS: { value: CheckoutDanfeFormat; label: string }[] = [
-  { value: 'simplificadoPdf', label: 'Simplificado PDF' },
-  { value: 'simplificadoZpl2', label: 'Simplificado ZPL2' },
-  { value: 'retrato', label: 'Retrato PDF' },
-  { value: 'paisagem', label: 'Paisagem PDF' },
-];
-
-const ETIQUETA_OPTIONS: { value: 'pdf' | 'zpl2'; label: string }[] = [
-  { value: 'pdf', label: 'PDF' },
-  { value: 'zpl2', label: 'ZPL2' },
-];
+import { DANFE_OPTIONS, ETIQUETA_OPTIONS } from './printPreferences';
 
 export interface CheckoutSidebarProps {
   db: Firestore;

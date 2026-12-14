@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   CODIGO_ERRO_LI,
@@ -31,6 +31,7 @@ import type { PostSaveResult } from '@/lib/checkout/postSave';
  * `?pedido=` deep link, the gates answer ok and the transaction resolves.
  */
 const h = vi.hoisted(() => ({
+  user: { uid: 'u1' } as { uid: string } | null,
   SHOPEE_SENTINEL: { __sentinela: 'shopee' },
   LI_SENTINEL: { __sentinela: 'loja-integrada' },
   AMAZON_SENTINEL: { __sentinela: 'amazon' },
@@ -51,7 +52,7 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({ __db: true }) }));
 vi.mock('@/lib/auth', () => ({
-  useAuth: () => ({ user: { uid: 'u1' } }),
+  useAuth: () => ({ user: h.user }),
   usePermission: () => ({ allowed: true }),
 }));
 vi.mock('@/lib/nfe/client', () => ({ useNFeClient: () => null }));
@@ -168,6 +169,84 @@ function renderTela(fixture = staticFixture(DADOS)) {
     </MantineTestProvider>,
   );
 }
+
+describe('CheckoutScreen — print preferences', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    h.user = { uid: 'u1' };
+  });
+
+  function choose(label: string, option: string) {
+    fireEvent.click(screen.getByRole('combobox', { name: label }));
+    fireEvent.click(screen.getByRole('option', { name: option }));
+  }
+
+  function expectFormats(danfe: string, etiqueta: string) {
+    const value = (name: string) =>
+      (screen.getByRole('combobox', { name }) as HTMLInputElement).value;
+    expect(value('Formato do DANFE')).toBe(danfe);
+    expect(value('Formato da etiqueta')).toBe(etiqueta);
+  }
+
+  it('remembers choices before saving and uses them for reprints and post-save', async () => {
+    const first = renderTela();
+    await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Simplificado PDF', 'PDF');
+    choose('Formato do DANFE', 'Retrato PDF');
+    choose('Formato da etiqueta', 'ZPL2');
+    first.unmount();
+
+    renderTela();
+    const save = await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Retrato PDF', 'ZPL2');
+    const formats = expect.objectContaining({ formatoDanfe: 'retrato', formatoEtiqueta: 'zpl2' });
+    expect(h.outroCheckoutModal).toHaveBeenLastCalledWith(formats);
+    fireEvent.click(save);
+    await waitFor(() => expect(h.runCheckoutPostSave).toHaveBeenCalledWith(formats));
+    expectFormats('Retrato PDF', 'ZPL2');
+  });
+
+  it('restores only valid choices for the current operator as auth changes', async () => {
+    localStorage.setItem('delfrance:checkout:u1:formatoDanfe', 'obsolete');
+    localStorage.setItem('delfrance:checkout:u1:formatoEtiqueta', 'zpl2');
+    h.user = null;
+    const fixture = staticFixture(DADOS);
+    const view = renderTela(fixture);
+    await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Simplificado PDF', 'PDF');
+    function switchUser(uid: string) {
+      h.user = { uid };
+      view.rerender(
+        <MantineTestProvider>
+          <CheckoutScreen fixture={fixture} />
+        </MantineTestProvider>,
+      );
+    }
+    switchUser('u1');
+    expectFormats('Simplificado PDF', 'ZPL2');
+    switchUser('u2');
+    expectFormats('Simplificado PDF', 'PDF');
+    choose('Formato do DANFE', 'Paisagem PDF');
+    switchUser('u1');
+    expectFormats('Simplificado PDF', 'ZPL2');
+    switchUser('u2');
+    expectFormats('Paisagem PDF', 'PDF');
+  });
+
+  it('keeps the selectors usable when storage is blocked', async () => {
+    const blocked = () => {
+      throw new DOMException('Blocked', 'SecurityError');
+    };
+    vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked });
+    renderTela();
+    await screen.findByRole('button', { name: /Salvar/ });
+    expectFormats('Simplificado PDF', 'PDF');
+    choose('Formato do DANFE', 'Simplificado ZPL2');
+    choose('Formato da etiqueta', 'ZPL2');
+    expectFormats('Simplificado ZPL2', 'ZPL2');
+  });
+});
 
 describe('CheckoutScreen — Limpar and Reiniciar', () => {
   it('Limpar returns to the empty finder and ignores a pending lookup', async () => {

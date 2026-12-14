@@ -42,6 +42,7 @@ import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
 import { tiktokSellerOrderUrl } from '@/lib/checkout/etiqueta/providers/tiktok';
 
 import { useCheckoutReducer } from './useCheckoutReducer';
+import { readPrintFormats, savePrintFormat } from './printPreferences';
 import { useScanPipeline } from './useScanPipeline';
 import { useConfirm } from './useConfirm';
 import { useComprarEtiquetaBridge } from './useComprarEtiquetaBridge';
@@ -90,6 +91,12 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
   } | null>(null);
 
   const { state, dispatch, bumpEpoch, currentEpoch } = useCheckoutReducer();
+  const uid = user?.uid ?? null;
+  useEffect(() => {
+    const formats = readPrintFormats(uid);
+    dispatch({ type: 'format/danfe', value: formats.formatoDanfe });
+    dispatch({ type: 'format/etiqueta', value: formats.formatoEtiqueta });
+  }, [uid, dispatch]);
   // What Salvar is waiting on, when it is not the save itself (the Loja
   // Integrada paid re-check can take a cold start plus a paced read).
   const [statusSalvar, setStatusSalvar] = useState<string | null>(null);
@@ -577,7 +584,7 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
           db={db}
           pedido={loaded ? state.pedido : null}
           pedidoId={loaded ? state.pedidoId : null}
-          uid={user?.uid ?? null}
+          uid={uid}
           nfeClient={nfeClient}
           freightClient={freightClient}
           mercadoLivreClient={mercadoLivreClient}
@@ -585,9 +592,15 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
           lojaIntegradaClient={lojaIntegradaClient}
           amazonClient={amazonClient}
           formatoDanfe={state.formatoDanfe}
-          onFormatoDanfe={(v) => dispatch({ type: 'format/danfe', value: v })}
+          onFormatoDanfe={(value) => {
+            dispatch({ type: 'format/danfe', value });
+            savePrintFormat(uid, 'formatoDanfe', value);
+          }}
           formatoEtiqueta={state.formatoEtiqueta}
-          onFormatoEtiqueta={(v) => dispatch({ type: 'format/etiqueta', value: v })}
+          onFormatoEtiqueta={(value) => {
+            dispatch({ type: 'format/etiqueta', value });
+            savePrintFormat(uid, 'formatoEtiqueta', value);
+          }}
           onReload={handleReload}
         />
       </Group>
