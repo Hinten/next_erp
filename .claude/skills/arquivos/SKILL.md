@@ -208,7 +208,10 @@ editor's `PhotoManager` was the only reader that gated on doc existence.
     a watched owner** (`produtos/` and `tabMedi/`); `null` otherwise. ⚠️ Also
     `null` on size-chart photos uploaded before that owner was watched — they
     have no derivatives until a backfill stamps `'pending'` and lets
-    `reconcileProductImages` pick them up.
+    `reconcileProductImages` pick them up. `failed` = sharp could not decode the
+    original (HEVC-coded HEIC, corrupt): stamped instead of throwing, so it leaves
+    the sweep's queue; `PhotoManager` converts HEIC to JPEG in the browser (decoder
+    lazy-loaded, `components/photo-manager/heic.ts`), so this is the backstop.
   - `criadoEm` µs-since-epoch, required, default `nowMicros()` (sweeps range-query
     it).
   - `markedForDeletionAt` µs or `null` (default) — set by eager owner-media
@@ -226,7 +229,7 @@ The storage lifecycle functions (codebase `storage`, region `FUNCTIONS_REGION`,
 | Function | Trigger | Job |
 | --- | --- | --- |
 | `resizeProductImage` | `onObjectFinalized` | `uploadState→'finalized'` + generate 200/400/jpeg derivatives |
-| `reconcileProductImages` | `onSchedule` 48h | backfill derivatives the trigger missed (`where resizeState=='pending'`) |
+| `reconcileProductImages` | `onSchedule` 48h | backfill derivatives the trigger missed (`where resizeState=='pending'`); an undecodable original becomes `'failed'` instead of aborting the run |
 | `onArquivoDeleted` | `onDocumentDeleted('arquivos/{id}')` | free the object + cascade derivatives (with a dedup-resurrection guard) |
 | `onProdutoMediaChanged` / `onTabMediMediaChanged` | owner updates | eagerly mark removed owner media (clear on re-add) |
 | `onMensagemDeleted` | mensagem delete | mark governed `whatsapp/` / `chat/` media; never delete shared media directly |

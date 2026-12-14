@@ -557,6 +557,19 @@ which would regenerate). The operator re-sends with "Emitir NF-e": the claim
 clears the mark and retransmits the stored bytes.
 apps/web shows "Sem resposta da SEFAZ". The pós-EPEC transmission is unchanged.
 
+**One SEFAZ deadline per request.** `SEFAZ_SOAP_TIMEOUT_MS` (240 s) bounds a
+single SOAP call, but a request can make several in a row — the emit's inline
+duplicidade recovery, a 573 cancelamento/CC-e read back by consSit, the
+`verificar` loops — and 240 s each runs past the 300 s ceiling, where the
+platform cuts the request (CPU throttled) and its outcome writes never land. So
+every route that reaches SEFAZ is wrapped in `comPrazoSefazDaRequisicao`
+(`lib/nfe/prazo-sefaz.ts`): ONE 240 s deadline from request entry, each call
+waits only for what is left, and a call with nothing left throws
+`NFeTransportError` before anything is sent (`comPrazoSefaz` /
+`timeoutDaChamadaSefaz` in the transport). A new SEFAZ route must be wrapped
+the same way. The `functions:nfe` reconciler and sweep run outside any deadline
+and keep the per-call timeout.
+
 **CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,
 nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.
 `orchestrator/carta-correcao-reserva.ts` reserves it in a transaction BEFORE the

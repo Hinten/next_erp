@@ -59,29 +59,28 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await expectRowVisible(page, fixtures.comClienteCanalA);
   }
 
-  test('smart search follows a matching marketplace order across updates and reloads', async ({
-    page,
-  }) => {
-    const numero = '2000018144679512';
-    const ref = db().collection('pedidos').doc(fixtures.comClienteCanalA);
-    await page.goto('/pedidos');
-    await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
-    await applyTextFilter(page, 'Número', numero);
-    const exact = activeFilterChip(page, `Número igual a "${numero}"`);
-    await expect(exact).toBeVisible();
-    await expect(page.locator('[data-list-mode="live"]')).toBeVisible();
-    await expectRowHidden(page, fixtures.comClienteCanalA);
-    try {
-      await ref.update({ numero });
-      await expectRowVisible(page, numero);
-      await page.reload();
+  for (const numero of ['2000018144679512', 'NUL-000002', '52345']) {
+    test(`smart search follows order ${numero} across updates and reloads`, async ({ page }) => {
+      const ref = db().collection('pedidos').doc(fixtures.comClienteCanalA);
+      await page.goto('/pedidos');
+      await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
+      await applyTextFilter(page, 'Número', numero.toLowerCase());
+      const exact = activeFilterChip(page, `Número igual a "${numero}"`);
       await expect(exact).toBeVisible();
-      await expectRowVisible(page, numero);
-    } finally {
-      await ref.update({ numero: fixtures.comClienteCanalA });
-    }
-    await expectRowHidden(page, numero);
-  });
+      await expect(page.locator('[data-list-mode="live"]')).toBeVisible();
+      await expectRowHidden(page, fixtures.comClienteCanalA);
+      try {
+        await ref.update({ numero });
+        await expectRowVisible(page, numero);
+        await page.reload();
+        await expect(exact).toBeVisible();
+        await expectRowVisible(page, numero);
+      } finally {
+        await ref.update({ numero: fixtures.comClienteCanalA });
+      }
+      await expectRowHidden(page, numero);
+    });
+  }
 
   test('switches between a live exact number and a partial search', async ({ page }) => {
     await openList(page);

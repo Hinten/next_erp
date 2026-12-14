@@ -144,7 +144,20 @@ vi.mock('./tabs', () => {
     FreteTab: Empty,
     DevolucaoTab: Empty,
     CheckoutTab: Empty,
-    EstadoHistoricoTab: Empty,
+    EstadoHistoricoTab: ({
+      disabled,
+      form,
+    }: {
+      disabled: boolean;
+      form: { getValues: (name: string) => string };
+    }) => (
+      <input
+        aria-label="Estado"
+        readOnly
+        disabled={disabled}
+        value={form.getValues('estado') ?? ''}
+      />
+    ),
     EstoqueSyncTab: Empty,
     ModificacoesTab: Empty,
   };
@@ -383,6 +396,27 @@ describe('PedidoForm — the vendedor is stamped on create, never on edit', () =
     expect(screen.getByText('vendedor:documents/usuarios/u-maria')).toBeTruthy();
   });
 });
+
+it.each([true, false])(
+  'keeps the seeded status locked only for a cancelled full return (fixed=%s)',
+  (fixed) => {
+    const estado = fixed ? ESTADO_PEDIDO.cancelado : ESTADO_PEDIDO.iniciado;
+    render(
+      <MantineTestProvider>
+        <PedidoForm
+          defaultValues={pedidoSalvo({ ehSaida: false, estado })}
+          ehSaida={false}
+          estadoFixo={fixed}
+          onSubmit={async () => {}}
+        />
+      </MantineTestProvider>,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Estado/Histórico' }));
+    const field = screen.getByLabelText<HTMLInputElement>('Estado');
+    expect(field.value).toBe(estado);
+    expect(field.disabled).toBe(fixed);
+  },
+);
 
 describe('PedidoForm — Pagamento tab in create mode', () => {
   // The same shared form backs both directions (pedido / entrada), so the

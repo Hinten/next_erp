@@ -66,6 +66,8 @@ export {
   buildDevolucaoPedido,
   criarEntradaDevolucaoIntegral,
   criarSaidaComDevolucao,
+  estadoInicialDevolucaoIntegral,
+  lerOperacaoDevolucao,
   novosOriginsDeTroca,
   prepareDevolucaoSave,
   registrarIncidenteDeDevolucaoIntegral,

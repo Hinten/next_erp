@@ -1,15 +1,19 @@
 import {
+  ESTADO_PEDIDO,
+  FIN_NFE_OPERACAO,
   ORIGEM_INCIDENTE,
   TIPO_INCIDENTE,
   derivePedidoTotals,
+  estadoPedidoSchema,
   idFromRef,
+  pedidoMeta,
   pedidoSchema,
+  podeTrocar,
   toOuterRef,
   type DfeReferenciadoItem,
   type ItemDoPedido,
   type Pedido,
 } from '@delfrance/schemas';
-import { CAMPOS_ESTOQUE_SYNC } from './estoquePlan';
 import {
   aplicarPlanoDeCopiaDeEndereco,
   buildEnderecoCopyOps,
@@ -80,8 +84,16 @@ function toOperacaoInfo(id: string, operacao: Record<string, unknown>): Devoluca
     outerRef: toOuterRef(`operacao/${id}`),
     id,
     nome: typeof operacao.nome === 'string' ? operacao.nome : null,
-    fiscalCapable: operacao.ehFiscal !== false && operacao.finNFe === 4,
+    fiscalCapable: operacao.ehFiscal !== false && operacao.finNFe === FIN_NFE_OPERACAO.devolucao,
   };
+}
+
+/** Read the selected operation once for both numbering and the invoice prompt. */
+export async function lerOperacaoDevolucao(port: PedidoDevolucaoDataPort, ref: unknown) {
+  const id = refIdOf(ref);
+  if (id === null) return null;
+  const operacao = await port.getOperacao(id);
+  return operacao === null ? null : toOperacaoInfo(id, operacao);
 }
 
 /**
@@ -99,11 +111,8 @@ export async function resolveDevolucaoOperacao(
   const integracaoId = refIdOf(args.integracaoOuterRef);
   if (integracaoId !== null) {
     const integracao = await port.getIntegracao(integracaoId);
-    const operacaoId = refIdOf(integracao?.operacaoDevolucaoOuterRef);
-    if (operacaoId !== null) {
-      const operacao = await port.getOperacao(operacaoId);
-      if (operacao !== null) return toOperacaoInfo(operacaoId, operacao);
-    }
+    const operacao = await lerOperacaoDevolucao(port, integracao?.operacaoDevolucaoOuterRef);
+    if (operacao !== null) return operacao;
   }
   const padrao = await port.findOperacaoEntradaPadrao();
   if (padrao === null) return { outerRef: null, id: null, nome: null, fiscalCapable: false };
@@ -510,6 +519,14 @@ export async function registrarIncidentesDeTroca(
 // Devolução integral (#551): seed + atomic create + incidente
 // ---------------------------------------------------------------------------
 
+/** A cancelled sale can still need a fiscal return, but never an exchange. */
+export function estadoInicialDevolucaoIntegral(origin: Record<string, unknown>) {
+  if (origin.ehSaida !== true) return null;
+  if (origin.estado === ESTADO_PEDIDO.cancelado) return ESTADO_PEDIDO.cancelado;
+  const estado = estadoPedidoSchema.safeParse(origin.estado);
+  return estado.success && podeTrocar(estado.data) ? ESTADO_PEDIDO.iniciado : null;
+}
+
 /**
  * Origin fields the integral-devolução clone must NOT inherit: state/print/
  * marketplace/error/notes metadata that belongs to the SAÍDA, not the new
@@ -522,7 +539,6 @@ export const DEVOLUCAO_INTEGRAL_STRIP_KEYS = [
   'estado',
   'dtImpressao',
   'foiImpresso',
-  'lastMarketplaceUpdate',
   'ultimaModificacao',
   'timestamp',
   'error',
@@ -532,20 +548,16 @@ export const DEVOLUCAO_INTEGRAL_STRIP_KEYS = [
   // referenced notas really are débito 06), so the same prepayment would be
   // abated twice. `duplicar` strips it for the same reason.
   'chNFePagamentoAntecipado',
-  // ⚠️ SPREAD, never hand-listed — same reason `duplicar` does it. This list
-  // hand-listed 8 keys and nulled `estoqueAplicado` alone further down, which
-  // was survivable only while the two legacy markers were client-writable.
-  // They are `serverOwnedFields` now, so a clone carrying either is a
-  // PERMISSION_DENIED on the create — the whole devolução integral flow, for
-  // any origin pedido the estoque sync had touched.
-  ...CAMPOS_ESTOQUE_SYNC,
+  // Stock, marketplace timestamps and incident flags belong to the sale.
+  // Firestore rejects a client create carrying any non-null server-owned field.
+  ...(pedidoMeta.serverOwnedFields ?? []),
 ] as const;
 
 /**
  * Build the pre-seeded form values for a devolução integral (#551): the origin
  * pedido cloned with the {@link DEVOLUCAO_INTEGRAL_STRIP_KEYS} removed and
- * re-parsed so defaults refill (`estado` has no schema default, so it is reset
- * to `'iniciado'` explicitly — the entrada restarts the flow), `ehSaida: false`,
+ * re-parsed so defaults refill (cancelled sales stay cancelled, other eligible
+ * sales restart at `iniciado`), `ehSaida: false`,
  * the devolução operação resolved from the origin's integração and the current
  * user as vendedor. Items are copied as-is, except that each one's
  * `dfeReferenciado` is replaced by the reference to the line it returns in the
@@ -557,10 +569,9 @@ export const DEVOLUCAO_INTEGRAL_STRIP_KEYS = [
  * Deliberate divergence-safe cleanup beyond the strip keys: the clone also
  * nulls `entradasRelacionadas` / `saidasRelacionadas` / `itensDevolvidos` /
  * `numero` — the seed must not carry the origin's links or numero; the entrada
- * gets its own at save. The stock fields are handled by the strip list itself
- * (`...CAMPOS_ESTOQUE_SYNC`), which is why they no longer appear here.
+ * gets its own at save.
  *
- * Throws `PedidoConflictError(null)` when the origin no longer exists.
+ * Throws `PedidoConflictError` for a missing or ineligible origin.
  */
 export async function buildDevolucaoIntegralSeed(
   port: PedidoDevolucaoDataPort,
@@ -572,6 +583,8 @@ export async function buildDevolucaoIntegralSeed(
 }> {
   const origin = await port.getPedido(args.originId);
   if (origin === null) throw new PedidoConflictError(null);
+  const estado = estadoInicialDevolucaoIntegral(origin);
+  if (estado === null) throw new PedidoConflictError(origin);
   const originNumero = typeof origin.numero === 'string' ? origin.numero : null;
 
   const clone: Record<string, unknown> = { ...origin };
@@ -587,7 +600,7 @@ export async function buildDevolucaoIntegralSeed(
   const parsed = pedidoSchema.parse({
     ...clone,
     ehSaida: false,
-    estado: 'iniciado',
+    estado,
     operacaoPedidoOuterRef: operacao.outerRef,
     chNFeReferenciadas: null,
     vendedorPedidoOuterRef: args.usuarioRef,
@@ -633,9 +646,8 @@ function comReferencias(
  * Create the entrada devolução integral (#551) in ONE transaction: mint its
  * numero, write the entrada with `saidasRelacionadas: [originId]`, and
  * link-update the origin (`entradasRelacionadas` union from the tx-read value —
- * race-free, so no prepare-time drift baseline is needed in this flow; the
- * origin merely gains a link). Origin missing in the tx →
- * `PedidoConflictError(null)`. The entrada doc is prepared exactly like
+ * race-free). Recheck eligibility and the cancellation status shown to the
+ * operator on every attempt. The entrada doc is prepared exactly like
  * `createPedidoWithNumero` (values spread + `numero`; the adapter's converter
  * validates on set).
  */
@@ -644,6 +656,7 @@ export async function criarEntradaDevolucaoIntegral(
   args: {
     values: Pedido;
     originId: string;
+    origemCancelada: boolean;
     operacaoNome: string | null;
     enderecoCopyPlan?: PedidoEnderecoCopyPlan | null;
   },
@@ -663,6 +676,10 @@ export async function criarEntradaDevolucaoIntegral(
     apply: (docs) => {
       const txOrigin = docs.get(PEDIDO_PATH(args.originId)) ?? null;
       if (txOrigin === null) throw new PedidoConflictError(null);
+      const inicial = estadoInicialDevolucaoIntegral(txOrigin);
+      if (inicial === null || (inicial === ESTADO_PEDIDO.cancelado) !== args.origemCancelada) {
+        throw new PedidoConflictError(txOrigin);
+      }
       const { numeros, counterOp } = mintNumeros(docs.get(PEDIDO_COUNTER_PATH) ?? null, [prefix]);
       numero = numeros[0] ?? '';
       return [
@@ -673,6 +690,8 @@ export async function criarEntradaDevolucaoIntegral(
           path: PEDIDO_PATH(entradaId),
           data: {
             ...(values as unknown as Record<string, unknown>),
+            ehSaida: false,
+            estado: inicial === ESTADO_PEDIDO.cancelado ? inicial : values.estado,
             saidasRelacionadas: [args.originId],
             numero: numeros[0],
             // See the sibling stamp in `criarSaidaComDevolucao`: `args.values`

@@ -1683,6 +1683,70 @@ describe('emitirPedido — cStat=539 (duplicidade with different chave)', () => 
 });
 
 describe('emitirPedido — guards', () => {
+  function retornoCancelado(
+    operacao: Record<string, unknown> = {},
+    pedido: Record<string, unknown> = {},
+  ) {
+    const base = pedidoComImposto({
+      ...impostoCsosn102(),
+      cfop: '1202',
+      cfopInterestadual: '2202',
+    });
+    const itens = base.itens as Record<string, Record<string, unknown>[]>;
+    itens['P-1']![0]!.dfeReferenciado = { chaveAcesso: OTHER_CHAVE, nItem: 1 };
+    const fake = fakeFirestore({
+      events: [],
+      pedido: {
+        ...base,
+        ehSaida: false,
+        estado: 'cancelado',
+        saidasRelacionadas: ['VEN'],
+        ...pedido,
+      },
+      operacao: { tipo: 0, finNFe: 4, naturezaDaOperacao: 'Devolução de venda', ...operacao },
+    });
+    fake.docs['pedidos/VEN'] = {
+      ehSaida: true,
+      estado: 'cancelado',
+      entradasRelacionadas: ['PED-1'],
+    };
+    return fake;
+  }
+
+  it('allows a cancelled fiscal return linked to its cancelled sale', async () => {
+    const { fs } = retornoCancelado();
+    vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+    await emitirPedido(fs, fakeRuntime(), 'PED-1');
+    expect(autorizarLote).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['regular entrada', { finNFe: 1 }, {}],
+    ['non-fiscal operation', { ehFiscal: false }, {}],
+    ['outbound operation', { tipo: 1 }, {}],
+    ['manual block', {}, { bloquearEmissaoNFe: true }],
+    ['open dispute', {}, { disputaAbertaEm: 123 }],
+    ['missing link', {}, { saidasRelacionadas: null }],
+    ['multiple sales', {}, { saidasRelacionadas: ['VEN', 'OTHER'] }],
+    ['unrelated sale', {}, { saidasRelacionadas: ['OTHER'] }],
+    ['fraud', {}, { estado: 'fraude' }],
+  ] as const)('still blocks a cancelled return with %s', async (_, operacao, pedido) => {
+    const { fs, writes } = retornoCancelado(operacao, pedido);
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(NFeBlockedError);
+    expect(writes).toHaveLength(0);
+  });
+
+  it.each([
+    { ehSaida: true, estado: 'pago', entradasRelacionadas: ['PED-1'] },
+    { ehSaida: false, estado: 'cancelado', entradasRelacionadas: ['PED-1'] },
+    { ehSaida: true, estado: 'cancelado', entradasRelacionadas: ['OTHER'] },
+  ])('requires the cancelled sale to link back to the return (%j)', async (origem) => {
+    const { fs, docs, writes } = retornoCancelado();
+    docs['pedidos/VEN'] = origem;
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(NFeBlockedError);
+    expect(writes).toHaveLength(0);
+  });
+
   it('throws NFePedidoNotFoundError when the pedido is missing', async () => {
     const events: string[] = [];
     const { fs } = fakeFirestore({ events, pedido: null });

@@ -399,10 +399,10 @@ carries the continuation `seq`, the cursors or the selection's ids.
 
 ## Routes (`/api/marketplace/loja-integrada/pedidos/[pedidoId]…`, step 15)
 
-`PUT …/rota-etiqueta` (`PERM.frete.write`, the Melhor Envio buy's own permission: whoever can
-buy a label can route one; pedido write is not needed) re-points a pedido that still names its
-conta's Loja Integrada `int_frete` doc at the label target the conta's `mapa`, a stored override
-or the operator's `escolha` resolves. The work is `lib/lojaIntegrada/pedidos/rotaEtiqueta.ts`.
+`PUT …/rota-etiqueta` (`PERM.frete.read` plus `podeComprarEtiqueta`, i.e. `pedido.write` or
+`frete.write`: the Melhor Envio buy's own permission, since whoever can buy a label can route
+one) re-points a pedido that still names its conta's Loja Integrada `int_frete` doc at the label
+target the conta's `mapa`, a stored override or the operator's `escolha` resolves. The work is `lib/lojaIntegrada/pedidos/rotaEtiqueta.ts`.
 
 - **No call to Loja Integrada, and none of its machinery.** No package client, no credential,
   no context loader, no pacer, no read switch: routing works while the switch is off (D17).

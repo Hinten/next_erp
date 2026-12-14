@@ -120,9 +120,52 @@ describe('POST /api/freight/melhor-envio/comprar', () => {
     expect((await POST(req(VALID_BODY))).status).toBe(401);
   });
 
-  it('returns 403 for a caller without frete.write', async () => {
-    h.verifyIdToken.mockResolvedValue({ uid: 'u1', permissions: PERM.frete.read.toString() });
-    expect((await comprar()).status).toBe(403);
+  describe('who may buy (podeComprarEtiqueta)', () => {
+    const comPermissoes = (...bits: bigint[]) =>
+      h.verifyIdToken.mockResolvedValue({
+        uid: 'u1',
+        permissions: bits.reduce((a, b) => a | b, 0n).toString(),
+      });
+
+    it('⭐ the packer cargo (Frete Ler + Pedidos Editar, no Frete Editar) buys the label', async () => {
+      comPermissoes(PERM.frete.read, PERM.pedido.read, PERM.pedido.write);
+      const res = await comprar();
+      expect(res.status).toBe(200);
+      expect(h.checkout).toHaveBeenCalledTimes(1);
+      expect(frete()).toMatchObject({ printLabelId: 'new-label' });
+    });
+
+    it('frete.write still buys, as before', async () => {
+      comPermissoes(PERM.frete.read, PERM.frete.write);
+      expect((await comprar()).status).toBe(200);
+    });
+
+    it.each<[string, bigint[]]>([
+      ['frete.read alone (quote and print only)', [PERM.frete.read]],
+      ['frete.read + pedido.read', [PERM.frete.read, PERM.pedido.read]],
+      ['frete.read + pedido.delete', [PERM.frete.read, PERM.pedido.delete]],
+      ['frete.read + frete.delete', [PERM.frete.read, PERM.frete.delete]],
+    ])(
+      'NEAR-MISS: %s ⇒ 403 ME_COMPRA_SEM_PERMISSAO before any read, claim or Melhor Envio call',
+      async (_rotulo, bits) => {
+        comPermissoes(...bits);
+        const res = await comprar();
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({ code: 'ME_COMPRA_SEM_PERMISSAO' });
+        expect(h.loadCtx).not.toHaveBeenCalled();
+        expect(h.addToCart).not.toHaveBeenCalled();
+        expect(fake.dados(CLAIM)).toBeUndefined();
+        expect(frete()).toEqual({});
+      },
+    );
+
+    it('NEAR-MISS: pedido.write WITHOUT frete.read is refused at the door (the generic 403)', async () => {
+      comPermissoes(PERM.pedido.write);
+      const res = await comprar();
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Sem permissão para esta operação.' });
+      expect(h.addToCart).not.toHaveBeenCalled();
+    });
   });
 
   it('returns 400 when the body is missing pedidoId', async () => {

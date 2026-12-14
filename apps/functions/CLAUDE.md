@@ -22,7 +22,9 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   `'done'`, and the sweep queries ONLY `where resizeState == 'pending'` — a filtered
   query (O(missing)), never a full catalog scan. Both share the idempotent
   `processProductOriginal` (`src/product-images/processOriginal.ts`), which writes
-  only missing derivatives and skips the download when complete.
+  only missing derivatives and skips the download when complete. Both call it via
+  `resizeOriginalIsolated`: an original sharp cannot decode (HEVC HEIC, corrupt) is
+  stamped `resizeState: 'failed'` and leaves the queue — it used to abort every sweep.
   ⚠️ **Live diagnostic for "some produtos show no thumbnail":**
   `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded — the
   `resizeState` query is NOT index-backed, and Enterprise bills data scanned).
