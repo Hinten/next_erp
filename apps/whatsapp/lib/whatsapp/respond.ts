@@ -65,7 +65,7 @@ interface GraphErrorBody {
  * error RESPONSE body snippet. The snippet may be truncated (500-char cap) or
  * non-JSON — a parse failure degrades to all-null rather than throwing.
  */
-function parseGraphErrorBody(body: string): GraphErrorBody {
+export function parseGraphErrorBody(body: string): GraphErrorBody {
   try {
     const parsed = JSON.parse(body) as {
       error?: { code?: unknown; message?: unknown; error_user_msg?: unknown };

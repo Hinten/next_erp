@@ -260,8 +260,8 @@ service cloud.firestore {
 
     match /chat/{conversaId}/mensagem/{docId} {
       allow read: if isSuperUser() || p('d_mensagem', 1);
-      allow create: if (isSuperUser() || p('d_mensagem', 2)) && (!request.resource.data.keys().hasAny(['whatsappEnvioClaimId']) || request.resource.data.get('whatsappEnvioClaimId', null) == null) && (!request.resource.data.keys().hasAny(['whatsappIdentidadeId']) || request.resource.data.get('whatsappIdentidadeId', null) == null) && (!request.resource.data.keys().hasAny(['whatsappTemplate']) || request.resource.data.get('whatsappTemplate', null) == null);
-      allow update: if (isSuperUser() || p('d_mensagem', 2)) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['whatsappEnvioClaimId', 'whatsappIdentidadeId', 'whatsappTemplate']);
+      allow create: if (isSuperUser() || p('d_mensagem', 2)) && (!request.resource.data.keys().hasAny(['whatsappEnvioClaimId']) || request.resource.data.get('whatsappEnvioClaimId', null) == null) && (!request.resource.data.keys().hasAny(['whatsappIdentidadeId']) || request.resource.data.get('whatsappIdentidadeId', null) == null) && (!request.resource.data.keys().hasAny(['whatsappTemplate']) || request.resource.data.get('whatsappTemplate', null) == null) && (!request.resource.data.keys().hasAny(['whatsappTemplateIdioma']) || request.resource.data.get('whatsappTemplateIdioma', null) == null) && (!request.resource.data.keys().hasAny(['whatsappTemplateWabaId']) || request.resource.data.get('whatsappTemplateWabaId', null) == null);
+      allow update: if (isSuperUser() || p('d_mensagem', 2)) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['whatsappEnvioClaimId', 'whatsappIdentidadeId', 'whatsappTemplate', 'whatsappTemplateIdioma', 'whatsappTemplateWabaId']);
       allow delete: if isSuperUser() || p('d_mensagem', 4);
     }
 
