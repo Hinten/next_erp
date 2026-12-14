@@ -453,6 +453,7 @@ function ItemRow({
   // The live produto wins, but a line whose produto is gone still knows its own
   // SKU. Reading `produto?.sku` alone printed "Sem SKU" over a stored one.
   const skuDoItem = produto?.sku ?? item?.sku ?? null;
+  const editId = produto?.paiId && !produto.paiId.includes('/') ? produto.paiId : produtoUid;
   const linhaAmazon = ehAmazon && item && !marked ? linhaSemProdutoAmazon(item) : null;
 
   // `id: produtoUid` immediately (own-badge starts before the doc lands); kit
@@ -626,7 +627,7 @@ function ItemRow({
               ) : (
                 <Anchor
                   component={Link}
-                  href={`/produtos/${produtoUid}/editar`}
+                  href={`/produtos/${editId}/editar`}
                   target="_blank"
                   rel="noopener noreferrer"
                   size="xs"

@@ -8,6 +8,7 @@ import type { Produto } from '@delfrance/schemas';
 import { arquivoCollection } from '@delfrance/storage';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { useFirstExistingArquivoUrl } from '@/lib/produtos/fotoCapa';
+import { useProdutoCover } from '@/lib/produtos/useProdutoCover';
 import {
   type FotoVariante,
   arquivoIdFromRef,
@@ -73,7 +74,7 @@ export function ProdutoThumbnail({
   size = 40,
   zoomable = true,
 }: ProdutoThumbnailProps) {
-  const foto = produto?.fotos?.[0] ?? null;
+  const { cover: foto, pending } = useProdutoCover(db, produto);
   const alt = produto?.nome ?? 'Produto';
   // Track failed loads BY url, not a single boolean: the component instance is
   // reused across produto swaps (pedido item rows), so a boolean would leave a
@@ -109,7 +110,7 @@ export function ProdutoThumbnail({
   // Broken means EVERY candidate resolved to nothing — the produto has no foto,
   // or none of its arquivo docs exists. While a candidate is still being read,
   // `resolved` is false and the skeleton shows instead.
-  const missing = foto === null || (thumb.resolved && url === null);
+  const missing = !pending && (foto === null || (thumb.resolved && url === null));
   const thumbErrored = url !== null && erroredUrls.has(url);
 
   let content: React.ReactNode;
