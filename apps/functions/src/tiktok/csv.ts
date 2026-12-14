@@ -184,7 +184,12 @@ function formaPagamento(metodo: string): FormaPagamento {
     case 'Apple Pay':
       return FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria;
     default:
-      throw new PedidoTikTokInvalido('Forma de pagamento não reconhecida no CSV.');
+      // The label is TikTok's payment-method name, not buyer data; quoting it
+      // (JSON-escaped, so an empty or control-character value stays visible)
+      // lets the operator report a new label without an investigation.
+      throw new PedidoTikTokInvalido(
+        'Forma de pagamento não reconhecida no CSV: ' + JSON.stringify(metodo) + '.',
+      );
   }
 }
 

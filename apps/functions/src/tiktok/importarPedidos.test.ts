@@ -1,16 +1,24 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FORMA_PAGAMENTO,
   INTEGRACAO_FRETE,
   INTEGRACAO_TIPO,
   MODALIDADE_FRETE,
   STATUS_PAGAMENTO,
   pedidoSchema,
+  type FormaPagamento,
 } from '@delfrance/schemas';
 import { calcularAlteracoesEstoque } from '@delfrance/data/pedido';
 import { OccEngine } from '@delfrance/data/testing';
 import { getDb } from '../lib/admin';
-import { CsvTikTokInvalido, agruparCsvTikTok, lerPedidoTikTok, prazoDespachoTikTok } from './csv';
+import {
+  CsvTikTokInvalido,
+  PedidoTikTokInvalido,
+  agruparCsvTikTok,
+  lerPedidoTikTok,
+  prazoDespachoTikTok,
+} from './csv';
 import { importarCsvTikTok } from './importarPedidos';
 import { onIntegracaoTikTokChanged } from './intFrete';
 
@@ -219,6 +227,36 @@ describe('TikTok Shop CSV', () => {
     });
     const pix = agruparCsvTikTok(csv({ 'Payment Method': 'Pix' })).get(ORDER)!;
     expect(() => lerPedidoTikTok(pix)).toThrow('diverge');
+  });
+
+  it('maps each exact TikTok payment label and quotes an unknown one in the rejection', () => {
+    const ler = (metodo: string) =>
+      lerPedidoTikTok(
+        agruparCsvTikTok(csv({ 'Payment Method': metodo, 'Order Amount': 'BRL 61,33' })).get(
+          ORDER,
+        )!,
+      );
+    const formas: [string, FormaPagamento][] = [
+      ['Pix', FORMA_PAGAMENTO.pix],
+      ['Cartão de crédito', FORMA_PAGAMENTO.cartao_credito],
+      ['Parcelamento de cartão de crédito', FORMA_PAGAMENTO.cartao_credito],
+      ['Apple Pay', FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria],
+    ];
+    for (const [metodo, forma] of formas) expect(ler(metodo).forma, metodo).toBe(forma);
+
+    // Near-misses stay unrecognised: the match is exact, with no case or
+    // Unicode-normalisation fold (NFD "ã"/"é" differ from the NFC labels).
+    for (const metodo of ['PIX', 'Cartao de credito', 'Cartão de crédito'.normalize('NFD')]) {
+      expect(() => ler(metodo), metodo).toThrow(
+        new PedidoTikTokInvalido(
+          'Forma de pagamento não reconhecida no CSV: ' + JSON.stringify(metodo) + '.',
+        ),
+      );
+    }
+    expect(() => ler('Pagamento Exemplo')).toThrow(
+      'Forma de pagamento não reconhecida no CSV: "Pagamento Exemplo".',
+    );
+    expect(() => ler('')).toThrow('Forma de pagamento não reconhecida no CSV: "".');
   });
 
   it('rejects broken files and computes the deadline on the import date in São Paulo', () => {
