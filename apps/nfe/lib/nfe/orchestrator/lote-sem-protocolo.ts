@@ -93,7 +93,7 @@ const CSTAT_AGUARDANDO_PROCESSAMENTO = '635';
  * 217 — "NF-e não consta na base de dados da SEFAZ" (MOC 7.0 p.84 Tabela 5-16,
  * J03): SEFAZ holds no NF-e for this chave.
  */
-const CSTAT_NFE_NAO_CONSTA_NA_BASE = '217';
+export const CSTAT_NFE_NAO_CONSTA_NA_BASE = '217';
 
 /** One `protNFe` element of a `retConsReciNFe`. */
 type ProtNFeDoLote = NonNullable<TRetConsReciNFe['protNFe']>[number];

@@ -36,19 +36,15 @@
  *     single-use; a cut exchange may have spent it), with the IDENTICAL
  *     `redirect_uri` string the consent URL carried. Failures map most-derived
  *     first (see {@link motivoDaFalhaDeTroca}).
- * 10. **`gravarVendedor`** — the guard's COMMIT point, before the credential
- *     write, so a refusal leaves nothing to undo (tier 1; `conflito` after three
- *     lost preconditions). `mesmo-vendedor` skips the write.
- * 11. **`salvarConsentimento`** — a FULL `set` of the new grant (tier 0).
- * 12. **Re-read the conta** (uncached): deleted, or no longer an Amazon conta →
- *     `removerCredencial` and CONTA, `conta`. The delete cascade walks
- *     subcollections ONCE, so a credential landing after it would stay forever.
- * 13. **Avisos**, best effort: resolve the reconexão (clocked by step 11's
- *     `writeTime`), the reauthorization (365 days out again) and the secret
- *     refusal (the secret just worked). A TRANSIENT gRPC failure is logged and
- *     the redirect stays `connected`; anything else rethrows.
- * 14. **`invalidarContaEmCache`** on this instance (others wait out the TTL, and
- *     `isFresh` already refuses a copy without a seller id).
+ * 10–14. **`gravarAutorizacaoAmazon`** (`gravarAutorizacao.ts`), the write the
+ *     self-authorization script shares, whose header holds each step's
+ *     argument: 10 `gravarVendedor`, the guard's COMMIT point before the
+ *     credential write (tier 1; `conflito` after three lost preconditions;
+ *     `mesmo-vendedor` skips the write); 11 `salvarConsentimento`, a FULL `set`
+ *     of the new grant (tier 0); 12 the conta re-read uncached — gone ⇒
+ *     `removerCredencial` and CONTA, `conta`; 13 the avisos, best effort (a
+ *     TRANSIENT gRPC failure is logged and the redirect stays `connected`);
+ *     14 `invalidarContaEmCache` on this instance.
  * 15. **`connected`**.
  *
  * ⚠️ **Never logged, answered or put in a URL**: the code, any token, the client
@@ -88,19 +84,11 @@ import {
   sellingPartnerIdValido,
 } from '@delfrance/schemas';
 
-import {
-  MOTIVO_AVISO_AMAZON,
-  avisarSegredoLwaRecusado,
-  resolverReautorizacao,
-  resolverReconexaoPendente,
-  resolverSegredoLwaRecusado,
-} from '../avisos/avisos';
+import { avisarSegredoLwaRecusado } from '../avisos/avisos';
 import { AGENTE_USUARIO_AMAZON } from '../core/agente';
-import { invalidarContaEmCache } from '../core/contaCache';
-import { idDeContaValido, lerContaAmazon } from '../core/contas';
-import { removerCredencial, salvarConsentimento } from '../core/credentialStore';
+import { idDeContaValido } from '../core/contas';
 import { type CamposLogAmazon, type LoggerAmazon, criarObservadorAmazon } from '../core/log';
-import { REF_CONSENTIMENTO, fingerprintDoRefreshToken, montarRef } from '../core/refCredencial';
+import { REF_CONSENTIMENTO } from '../core/refCredencial';
 import {
   CHAMADAS_ENV_AMAZON,
   lerChaveDeChamadasAmazon,
@@ -113,14 +101,10 @@ import {
   lerConfigAmazon,
   lerWebAppUrl,
 } from '../env';
-import {
-  type DecisaoVinculoVendedor,
-  type ResultadoVinculo,
-  gravarVendedor,
-  lerVinculo,
-} from './vinculoVendedor';
+import { gravarAutorizacaoAmazon } from './gravarAutorizacao';
+import { type DecisaoVinculoVendedor, type ResultadoVinculo, lerVinculo } from './vinculoVendedor';
 
-/** The operation name the read switch's refusal line carries. */
+/** The operation name the read switch's refusal line carries, and the shared write's origin. */
 export const ROTA_CALLBACK_OAUTH = 'oauth-callback';
 
 /**
@@ -379,59 +363,30 @@ export async function tratarCallbackAmazon(
     return naConta(integracaoId, erro(motivo));
   }
 
-  // 10. The guard's commit point — before the credential write.
-  const vinculo = await gravarVendedor(db, integracaoId, sellingPartnerId);
-  if (vinculo !== 'gravado' && vinculo !== 'mesmo-vendedor') {
-    logger.warn('[amazon/oauth-callback] vínculo de vendedor recusado na gravação', {
-      integracaoId,
-      decisao: vinculo,
-    });
+  // 10–14. The shared write (`gravarAutorizacao.ts`): the guard's commit point,
+  // the full set of the new grant, the undo, the avisos and the cache — the
+  // same code the self-authorization script runs.
+  const gravacao = await gravarAutorizacaoAmazon(
+    db,
+    integracaoId,
+    {
+      sellingPartnerId,
+      refreshToken: tokens.refreshToken,
+      accessToken: tokens.accessToken,
+      obtidoEmMs: tokens.obtidoEmMs,
+      expiraEmS: tokens.expiraEmS,
+    },
+    { agora: deps.agora, logger, origem: ROTA_CALLBACK_OAUTH },
+  );
+  if (gravacao.tipo === 'vinculo-recusado') {
     return naConta(
       integracaoId,
-      erro(motivoDoVinculo(vinculo) ?? MOTIVO_RETORNO_OAUTH_AMAZON.conflito),
+      erro(motivoDoVinculo(gravacao.decisao) ?? MOTIVO_RETORNO_OAUTH_AMAZON.conflito),
     );
   }
-
-  // 11. The new grant: a full set.
-  const autorizadoEmMs = tokens.obtidoEmMs;
-  const gravada = await salvarConsentimento(db, integracaoId, {
-    access_token: tokens.accessToken,
-    refresh_token: tokens.refreshToken,
-    expirationDate: tokens.obtidoEmMs + tokens.expiraEmS * 1000,
-    autorizadoEmMs,
-    acessoRef: montarRef(fingerprintDoRefreshToken(tokens.refreshToken), autorizadoEmMs),
-  });
-
-  // 12. Undo when the conta vanished while the consent landed.
-  const depois = await lerContaAmazon(db, integracaoId);
-  if (depois === null) {
-    await removerCredencial(db, integracaoId);
-    logger.warn('[amazon/oauth-callback] conta removida durante a conexão; credencial desfeita', {
-      integracaoId,
-    });
+  if (gravacao.tipo === 'conta-removida') {
     return naConta(integracaoId, erro(MOTIVO_RETORNO_OAUTH_AMAZON.conta));
   }
-
-  // 13. Avisos, best effort.
-  const nowMs = deps.agora();
-  await semDerrubar(logger, integracaoId, 'reconexao', () =>
-    resolverReconexaoPendente(
-      db,
-      integracaoId,
-      MOTIVO_AVISO_AMAZON.consentimento,
-      { nowMs },
-      { relogioUs: gravada.versaoUs, lojaNome: depois.conta.nome },
-    ),
-  );
-  await semDerrubar(logger, integracaoId, 'reautorizacao', () =>
-    resolverReautorizacao(db, integracaoId, MOTIVO_AVISO_AMAZON.consentimento, { nowMs }),
-  );
-  await semDerrubar(logger, integracaoId, 'segredo-recusado', () =>
-    resolverSegredoLwaRecusado(db, { nowMs }),
-  );
-
-  // 14. This instance's cached copy predates the seller id.
-  invalidarContaEmCache(integracaoId);
 
   // 15.
   return naConta(integracaoId, { amazon: 'connected' });

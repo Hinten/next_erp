@@ -53,6 +53,7 @@ const ENTRADAS: EntradasPedidoAmazon = {
   operacaoPedidoOuterRef: 'documents/operacao/op-teste',
   clientePedidoOuterRef: null,
   enderecoFreteOuterReference: null,
+  enderecoFiscalOuterRef: null,
   integracaoFreteOuterRef: 'documents/int_frete/amz-conta-teste',
   modalidadeFreteImportacao: null,
   vinculos: new Map(),
@@ -234,6 +235,58 @@ describe('create', () => {
       decisao(montar(null, { status: 'PENDING', linhas: [linhaAmazon('L1', { qtd: 1 })] }))
         .incidentes,
     ).toEqual([]);
+  });
+});
+
+describe('★ the fiscal endereço (enderecoFiscalOuterRef) — fill-once, never an overwrite', () => {
+  const FISCAL = 'documents/clientes/cli-1/enderecos/e-1';
+  const DO_OPERADOR = 'documents/clientes/cli-1/enderecos/do-operador';
+  const comFiscal = { entradas: { enderecoFiscalOuterRef: FISCAL } };
+
+  it('a create writes the input, and an explicit null when there is none', () => {
+    const r = montar(null, { linhas: DUAS }, comFiscal);
+    expect(r.tipo === 'criar' ? r.corpo.enderecoFiscalOuterRef : 'nao-criou').toBe(FISCAL);
+    const sem = montar(null, { linhas: DUAS });
+    expect(sem.tipo === 'criar' ? Object.hasOwn(sem.corpo, 'enderecoFiscalOuterRef') : false).toBe(
+      true,
+    );
+    expect(sem.tipo === 'criar' ? sem.corpo.enderecoFiscalOuterRef : 'nao-criou').toBeNull();
+  });
+
+  it('★ an update FILLS an empty stored ref — the only change at an equal clock (a pedido imported before the field existed)', () => {
+    const r = montar(PAGO(), { linhas: DUAS }, comFiscal);
+    expect(r.tipo).toBe('atualizar');
+    expect(patchDe(r)).toEqual({ enderecoFiscalOuterRef: FISCAL, ultimaModificacao: NOW_US });
+    expect(r.tipo === 'atualizar' ? r.grupos : []).toEqual(['preencher-uma-vez']);
+  });
+
+  it('★ a stored ref (an operator’s pick) is NEVER replaced; NEAR-MISS: an absent key and an empty string are empty, so they ARE filled', () => {
+    expect(
+      montar(PAGO({ enderecoFiscalOuterRef: DO_OPERADOR }), { linhas: DUAS }, comFiscal).tipo,
+    ).toBe('sem-mudanca');
+    expect(
+      patchDe(montar(PAGO({ enderecoFiscalOuterRef: '' }), { linhas: DUAS }, comFiscal))
+        .enderecoFiscalOuterRef,
+    ).toBe(FISCAL);
+    const semChave = PAGO();
+    delete semChave.enderecoFiscalOuterRef;
+    expect(patchDe(montar(semChave, { linhas: DUAS }, comFiscal)).enderecoFiscalOuterRef).toBe(
+      FISCAL,
+    );
+  });
+
+  it('NEAR-MISS: no input ⇒ nothing written, and a stored ref is never cleared', () => {
+    expect(montar(PAGO(), { linhas: DUAS }).tipo).toBe('sem-mudanca');
+    expect(montar(PAGO({ enderecoFiscalOuterRef: DO_OPERADOR }), { linhas: DUAS }).tipo).toBe(
+      'sem-mudanca',
+    );
+  });
+
+  it('★ an operator-edited pedido (hasUserInteraction ⇒ congeladas) still gets the empty ref filled; its lines stay', () => {
+    const r = montar(PAGO({ hasUserInteraction: true }), { linhas: DUAS }, comFiscal);
+    expect(decisao(r).itens).toBe('congeladas');
+    expect(patchDe(r).enderecoFiscalOuterRef).toBe(FISCAL);
+    expect(Object.hasOwn(patchDe(r), 'itens')).toBe(false);
   });
 });
 

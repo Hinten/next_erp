@@ -111,7 +111,7 @@ export const NFE_MEMO_MAX = 400;
  */
 export type NfeBadge = Pick<
   NotaFiscalEletronica,
-  'estado' | 'tpEmis' | 'cStat' | 'xMotivo' | 'numeracao' | 'chave' | 'error'
+  'estado' | 'tpEmis' | 'cStat' | 'xMotivo' | 'numeracao' | 'chave' | 'error' | 'nRec'
 > & { readonly destinatario: DestinatarioNFe | null };
 
 function toBadge(doc: NotaFiscalEletronica): NfeBadge {
@@ -123,6 +123,8 @@ function toBadge(doc: NotaFiscalEletronica): NfeBadge {
     numeracao: doc.numeracao,
     chave: doc.chave,
     error: doc.error,
+    // With `estado` and `error`, what `envioSemResposta` reads (the badge label).
+    nRec: doc.nRec,
     // A DOMParser pass — hence gated on the cStat, and called only from the
     // `settledBadge` memo in `useLatestNfe`, once per snapshot.
     destinatario: rejeicaoPrecisaContexto(doc.cStat) ? lerDestinatarioDoNfev4(doc) : null,

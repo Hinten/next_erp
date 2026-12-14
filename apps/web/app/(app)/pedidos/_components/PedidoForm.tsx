@@ -73,6 +73,10 @@ interface ConfirmedPedidoSubmitPreparation {
 
 export interface PedidoFormProps {
   defaultValues?: Pedido;
+  trocaDefaults?: Pick<
+    Pedido,
+    'clientePedidoOuterRef' | 'enderecoFiscalOuterRef' | 'itensDevolvidos'
+  >;
   /**
    * Firestore id of the pedido being edited. Absent in create mode.
    * When present, the Pagamento tab renders the real `PagamentosSection` and the
@@ -329,6 +333,7 @@ function buildDefaults(
 
 export function PedidoForm({
   defaultValues,
+  trocaDefaults,
   pedidoId,
   submitLabel = 'Salvar',
   liveEstado,
@@ -365,8 +370,8 @@ export function PedidoForm({
   const usuarioRef = user ? `documents/usuarios/${user.uid}` : null;
 
   const initial = useMemo(
-    () => buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef),
-    [defaultValues, pedidoId, ehSaida, usuarioRef],
+    () => ({ ...buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef), ...trocaDefaults }),
+    [defaultValues, pedidoId, ehSaida, usuarioRef, trocaDefaults],
   );
 
   // From the LIVE stored pedido, not the form: the link route acts on the stored

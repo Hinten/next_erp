@@ -47,6 +47,7 @@ const ENTRADAS: EntradasPedidoAmazon = {
   operacaoPedidoOuterRef: null,
   clientePedidoOuterRef: null,
   enderecoFreteOuterReference: null,
+  enderecoFiscalOuterRef: null,
   integracaoFreteOuterRef: null,
   modalidadeFreteImportacao: null,
   vinculos: new Map(),

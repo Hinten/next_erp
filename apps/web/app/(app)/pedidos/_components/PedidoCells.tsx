@@ -20,7 +20,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ESTADO_FRETE_LABELS,
   ESTADO_NFE,
-  ESTADO_NFE_LABELS,
+  envioSemResposta,
   type EstadoNFe,
   INTEGRACAO_TIPO_LABELS,
   type IntegracaoFrete,
@@ -71,6 +71,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { cadastroClienteRejeicao } from '@/lib/nfe/contextoRejeicao';
 import type { DestinatarioNFe } from '@/lib/nfe/destinatarioNFe';
 import { downloadNfeXml, selectNfeXml } from '@/lib/nfe/downloadXml';
+import { COR_ENVIO_SEM_RESPOSTA, rotuloEstadoNfe } from '@/lib/nfe/envioSemResposta';
 import { orientacaoRejeicaoNFe, rejeicaoPrecisaContexto } from '@/lib/nfe/errors';
 import { DanfeMenu } from '@/components/DanfeMenu';
 import { EtiquetaRowAction } from './EtiquetaRowAction';
@@ -176,8 +177,12 @@ export function NFCell({
   // document, and `xml_assinado` is nulled by the same write that persists
   // `xml_nfe_proc`, so a remembered copy can disagree about which XML exists.
   const hasXml = doc != null && selectNfeXml(doc) != null;
-  const color = NFE_STATE_COLOR[latest.estado] ?? 'gray';
-  const label = ESTADO_NFE_LABELS[latest.estado] ?? latest.estado;
+  // A send SEFAZ never answered reads "Sem resposta da SEFAZ" in orange, not
+  // "Enviando" in yellow: nothing is in progress, it waits for the operator to
+  // re-send (`envioSemResposta`). Its `error` row below carries the guidance.
+  const semResposta = envioSemResposta(latest);
+  const color = semResposta ? COR_ENVIO_SEM_RESPOSTA : (NFE_STATE_COLOR[latest.estado] ?? 'gray');
+  const label = rotuloEstadoNfe(latest);
   // tpEmis === 1 is the normal (SEFAZ síncrono) path. Anything else
   // (4 EPEC, 6 SVC-AN, 7 SVC-RS, 2/5 FS) is a contingência variant — use
   // the outline variant so the operator can tell at a glance.
@@ -190,7 +195,7 @@ export function NFCell({
       withinPortal
       shadow="md"
       openDelay={150}
-      closeDelay={100}
+      closeDelay={600}
       position="bottom-start"
       width={360}
     >
@@ -280,7 +285,10 @@ export function NFCell({
 
           {doc != null && latestId && (canPrintDanfe || hasXml) && (
             <Group gap="xs" mt="xs">
-              {canPrintDanfe && <DanfeMenu pedidoId={pedidoId} nfeId={latestId} />}
+              {/* Keep the format list inside the card so hovering it keeps the card open. */}
+              {canPrintDanfe && (
+                <DanfeMenu pedidoId={pedidoId} nfeId={latestId} withinPortal={false} />
+              )}
               {hasXml && (
                 <Button
                   color="gray"

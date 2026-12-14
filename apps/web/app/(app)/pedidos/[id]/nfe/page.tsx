@@ -24,8 +24,8 @@ import {
 import { PERM } from '@delfrance/auth';
 import { useDocSnapshot, useSnapshot } from '@delfrance/data/hooks';
 import {
+  envioSemResposta,
   ESTADO_NFE,
-  ESTADO_NFE_LABELS,
   type EstadoNFe,
   type Integracao,
   nfeImprimivel,
@@ -39,6 +39,11 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { nfeCollection } from '@/lib/data/nfeCollection';
 import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import {
+  COR_ENVIO_SEM_RESPOSTA,
+  ORIENTACAO_ENVIO_SEM_RESPOSTA,
+  rotuloEstadoNfe,
+} from '@/lib/nfe/envioSemResposta';
 
 import { NfeHistory } from './_components/NfeHistory';
 import { CancelarNFeForm } from './_components/CancelarNFeForm';
@@ -113,12 +118,16 @@ function PedidoNfeContent() {
       {(nfes ?? []).map((row) => {
         const nfe = row.data;
         const estado = nfe.estado as EstadoNFe;
+        // A send SEFAZ never answered waits for the operator, not for SEFAZ.
+        const semResposta = envioSemResposta(nfe);
         return (
           <Card key={row.id} withBorder>
             <Stack gap="sm">
               <Group justify="space-between" align="center" wrap="nowrap">
                 <Group gap="sm" wrap="nowrap">
-                  <Badge color={estadoColor(estado)}>{ESTADO_NFE_LABELS[estado] ?? estado}</Badge>
+                  <Badge color={semResposta ? COR_ENVIO_SEM_RESPOSTA : estadoColor(estado)}>
+                    {rotuloEstadoNfe(nfe)}
+                  </Badge>
                   <Text fw={500}>
                     NF-e nº {nfe.numeracao} · série {nfe.serie}
                   </Text>
@@ -135,6 +144,12 @@ function PedidoNfeContent() {
               ) : (
                 <Text size="sm" c="dimmed">
                   Sem chave — histórico de comunicações indisponível.
+                </Text>
+              )}
+
+              {semResposta && (
+                <Text size="sm" c="orange">
+                  {ORIENTACAO_ENVIO_SEM_RESPOSTA}
                 </Text>
               )}
 

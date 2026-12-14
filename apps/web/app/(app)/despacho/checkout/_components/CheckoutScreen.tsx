@@ -146,11 +146,14 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
   // ── Finder ──────────────────────────────────────────────────────────────────
   const handleFind = useCallback(
     async (text: string) => {
+      const epoch = currentEpoch();
       dispatch({ type: 'finder/busy', busy: true });
       try {
         const result = fixture?.find
           ? await fixture.find(text)
           : await findPedidoCandidates(db, text);
+        // A reset or reload supersedes searches that could reopen the old order.
+        if (epoch !== currentEpoch()) return;
         if (result.kind === 'none') {
           dispatch({ type: 'finder/busy', busy: false });
           showErrorNotification({
@@ -164,15 +167,13 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
           dispatch({ type: 'finder/many', candidates: result.candidates });
         }
       } catch (err) {
-        dispatch({ type: 'finder/busy', busy: false });
-        if (err instanceof FirebaseError) {
-          showErrorNotification({ title: 'Erro ao buscar', message: err.message });
-        } else {
-          throw err;
-        }
+        const active = epoch === currentEpoch();
+        if (active) dispatch({ type: 'finder/busy', busy: false });
+        if (!(err instanceof FirebaseError)) throw err;
+        if (active) showErrorNotification({ title: 'Erro ao buscar', message: err.message });
       }
     },
-    [db, fixture, loadPedido, dispatch],
+    [db, fixture, loadPedido, dispatch, currentEpoch],
   );
 
   const handlePick = useCallback(
@@ -189,12 +190,17 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     [dispatch],
   );
 
-  const handleClear = useCallback(() => {
+  const resetCheckout = useCallback(() => {
     const epoch = bumpEpoch();
     resetQueue(epoch);
-    dispatch({ type: 'clear', epoch });
-    scanRef.current?.focus();
+    dispatch({ type: 'reset', epoch });
+    setFinderText('');
   }, [bumpEpoch, resetQueue, dispatch]);
+
+  const handleClear = useCallback(() => {
+    setTikTokConcluido(null);
+    resetCheckout();
+  }, [resetCheckout]);
 
   const handleReload = useCallback(() => {
     const { pedidoId } = stateRef.current;
@@ -462,11 +468,7 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
       }
 
       // 5. Reset the screen + empty and focus the finder for the next pedido.
-      const epoch = bumpEpoch();
-      resetQueue(epoch);
-      dispatch({ type: 'reset', epoch });
-      setFinderText('');
-      finderRef.current?.focus();
+      resetCheckout();
     } finally {
       if (tiktokTab && !tiktokTabUtilizada && !tiktokTab.closed) tiktokTab.close();
       dispatch({ type: 'save/done' });
@@ -483,8 +485,7 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
     ui,
     confirmDialog,
     reportPostSave,
-    bumpEpoch,
-    resetQueue,
+    resetCheckout,
     dispatch,
   ]);
 
@@ -554,7 +555,7 @@ export function CheckoutScreen({ fixture }: CheckoutScreenProps) {
                 existingCheckout={state.existingCheckout}
                 incidentes={state.incidentes}
               />
-              <ScanInput ref={scanRef} onScan={enqueueScan} />
+              <ScanInput key={state.epoch} ref={scanRef} onScan={enqueueScan} />
               <SimpleGrid cols={2} spacing="md" style={{ flex: 1, minHeight: 0 }}>
                 <ScanLogPane log={state.engine.log} onDelete={handleDelete} />
                 <ExpectedPane db={db} expected={state.engine.expected} produtos={state.produtos} />

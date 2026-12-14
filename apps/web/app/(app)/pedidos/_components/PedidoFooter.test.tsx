@@ -270,6 +270,19 @@ describe('PedidoFooter — troca devolução credit', () => {
     expect(screen.getByTestId('footer-total').textContent).toBe(formatReais(50));
   });
 
+  it('reduces and removes the initial exchange credit as returned items change', () => {
+    render(<Host itens={venda} itensDevolvidos={devolucao(devolvido(60, 2, 10))} />);
+    expect(screen.getByTestId('footer-total').textContent).toBe(formatReais(50));
+    act(() => {
+      formRef.setValue('itensDevolvidos', devolucao(devolvido(60, 1, 10)));
+    });
+    expect(screen.getByTestId('footer-total').textContent).toBe(formatReais(100));
+    act(() => {
+      formRef.setValue('itensDevolvidos', null);
+    });
+    expect(screen.getByTestId('footer-total').textContent).toBe(formatReais(150));
+  });
+
   it('CREATE mode: a credit above the gross total shows Troco (legacy parity)', () => {
     // No pedido yet ⇒ no pagamentos: the credit is the only thing counted.
     const vendaMenor = [item({ precoDeVenda: 100 })];

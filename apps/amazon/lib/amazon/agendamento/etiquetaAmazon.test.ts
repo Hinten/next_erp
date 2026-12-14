@@ -1562,6 +1562,39 @@ describe('R10 — an agendar print, by the outcome’s token', () => {
   });
 });
 
+describe('R9 — Amazon marks a DBA order SHIPPED once its pickup is scheduled (production 2026-12-14)', () => {
+  it.each(['PENDING_DROP_OFF', 'PENDING_PICK_UP'])(
+    '★ SHIPPED with its one package at %s ⇒ the label, through the bulk over the existing schedule — and the caller needs no permission to schedule',
+    async (detalhe) => {
+      const c = cenario({ getOrder: [ordem(detalhe, { status: 'SHIPPED' })] });
+      c.podeAgendar = false;
+      esperarEtiqueta(c, await c.rodar());
+      expect(c.chamadas).toEqual([GET_ORDER, POST_MINT, POST_BULK, GET_DOCUMENTO]);
+      expect(linhasDaRota(c)[0]?.meta).toMatchObject({ acao: 'ja-agendado', motivo: null });
+    },
+  );
+
+  it.each<[string, () => Roteiro]>([
+    ['a package still at PENDING_SCHEDULE', () => ordem('PENDING_SCHEDULE', { status: 'SHIPPED' })],
+    ['no packages', () => ordem('PENDING_SCHEDULE', { status: 'SHIPPED', pacotesBrutos: [] })],
+    ['the goods out (PICKED_UP)', () => ordem('PICKED_UP', { status: 'SHIPPED' })],
+    ['an unknown package token', () => ordem('PENDING_CARRIER_SCAN', { status: 'SHIPPED' })],
+    ['LABEL_CANCELLED', () => ordem('LABEL_CANCELLED', { status: 'SHIPPED' })],
+  ])(
+    '★ NEAR-MISS: SHIPPED with %s ⇒ 409 ja-enviado, ZERO POSTs, even for a caller who may schedule',
+    async (_titulo, order) => {
+      const c = cenario({ getOrder: [order()] });
+      expect(c.podeAgendar).toBe(true);
+      esperarResposta(c, await c.rodar(), {
+        status: 409,
+        code: CODIGO.NAO_ELEGIVEL,
+        motivo: 'ja-enviado',
+      });
+      expect(c.chamadas).toEqual([GET_ORDER]);
+    },
+  );
+});
+
 describe('R10 — a print over an EXISTING schedule: the pickup exists, so it is never RECUSADA', () => {
   it.each<[string, Roteiro]>([
     ['scheduled with a URL', BULK_OK],

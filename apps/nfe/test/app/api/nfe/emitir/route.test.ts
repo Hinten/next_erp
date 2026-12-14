@@ -7,6 +7,7 @@
  *   - 200 happy path
  *   - 422 when SEFAZ rejected
  *   - 503 if the runtime is misconfigured; any other boot failure is rethrown
+ *   - 500 + `code: 'NFeEnvioSemRespostaError'` when SEFAZ never answered the send
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -35,11 +36,13 @@ import { ESTADO_NFE } from '@delfrance/schemas';
 import { verifyCaller } from '@/lib/nfe/auth';
 import {
   emitirPedido,
+  MENSAGEM_ENVIO_SEM_RESPOSTA,
   NFeBlockedError,
+  NFeEnvioSemRespostaError,
   NFeOrchestratorError,
   NFePedidoNotFoundError,
 } from '@/lib/nfe/orchestrator';
-import { NFeEndpointError } from '@delfrance/integrations-nfe';
+import { NFeEndpointError, NFeTransportError } from '@delfrance/integrations-nfe';
 import { getNFeRuntime, NFeRuntimeConfigError } from '@/lib/nfe/runtime';
 
 import { POST } from '../../../../../app/api/nfe/emitir/route';
@@ -174,6 +177,22 @@ describe('POST /api/nfe/emitir', () => {
     });
     const res = await POST(req({ pedidoId: 'PED-1' }));
     expect(res.status).toBe(422);
+  });
+
+  it('500 with code NFeEnvioSemRespostaError when SEFAZ never answered — the pt-BR guidance, never the transport body', async () => {
+    vi.mocked(emitirPedido).mockRejectedValue(
+      new NFeEnvioSemRespostaError(
+        MENSAGEM_ENVIO_SEM_RESPOSTA,
+        new NFeTransportError('timeout of 60000ms exceeded', 0, '<soap>corpo-bruto</soap>'),
+      ),
+    );
+
+    const res = await POST(req({ pedidoId: 'PED-1' }));
+
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({ error: MENSAGEM_ENVIO_SEM_RESPOSTA, code: 'NFeEnvioSemRespostaError' });
+    expect(JSON.stringify(body)).not.toContain('corpo-bruto');
   });
 
   it('500 on unexpected library errors', async () => {
