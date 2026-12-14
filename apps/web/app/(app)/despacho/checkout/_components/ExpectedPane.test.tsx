@@ -14,6 +14,15 @@ import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
 const { getDocMock } = vi.hoisted(() => ({ getDocMock: vi.fn() }));
 
 vi.mock('firebase/firestore', () => ({ getDoc: getDocMock }));
+vi.mock('@delfrance/data/hooks', () => ({
+  useDocSnapshot: (path: string | null) => ({
+    loading: false,
+    data:
+      path && path !== 'arquivos/missing'
+        ? { data: { url: `https://example.test/${path}.jpg` } }
+        : undefined,
+  }),
+}));
 vi.mock('@/lib/data/grupoDeVariacoesCollection', () => ({
   grupoDeVariacoesCollection: {
     docRef: (_db: Firestore, _ctx: object, id: string) => `grupoDeVariacoes/${id}`,
@@ -120,6 +129,7 @@ describe('ExpectedPane', () => {
   function renderPane(
     expected: ExpectedItem[],
     overrides: Record<string, Partial<EngineProduto>> = {},
+    onRestoreFocus?: () => void,
   ) {
     const produtos = new Map(
       ['p0', 'p1', 'k0', 'k1', 'c1', 'c2'].map((id) => [
@@ -127,7 +137,14 @@ describe('ExpectedPane', () => {
         { ...produto(id), nome: id.startsWith('k') ? null : `Produto ${id}`, ...overrides[id] },
       ]),
     );
-    return renderWithPhotos(<ExpectedPane db={db} expected={expected} produtos={produtos} />);
+    return renderWithPhotos(
+      <ExpectedPane
+        db={db}
+        expected={expected}
+        produtos={produtos}
+        onRestoreFocus={onRestoreFocus}
+      />,
+    );
   }
 
   it('shows ordered variations below the SKU and shares reads with kit components', async () => {
@@ -214,8 +231,46 @@ describe('ExpectedPane', () => {
     expect(componentImage.getAttribute('src')).toBe('https://example.test/white.jpg');
     expect(componentImage.style.width).toBe(rem(52));
     expect(placeholder.style.width).toBe(rem(52));
+    expect(placeholder.closest('button')).toBeNull();
+    fireEvent.click(kitImage);
+    expect(screen.getByAltText('Foto 1').getAttribute('src')).toBe(
+      'https://example.test/arquivos/family.jpg',
+    );
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    fireEvent.click(componentImage);
+    expect(screen.getByAltText('Foto 1').getAttribute('src')).toBe(
+      'https://example.test/arquivos/white.jpg',
+    );
     expect(getDocMock.mock.calls.filter(([path]) => path === 'produtos/family')).toHaveLength(1);
     expect(getDocMock).not.toHaveBeenCalledWith('arquivos/blue_200');
+  });
+
+  it('opens a single original and restores scanner focus on Escape', async () => {
+    mockDocs({ 'arquivos/own_200': { url: 'https://example.test/thumb.jpg' } });
+    const scanner = document.createElement('input');
+    document.body.append(scanner);
+    try {
+      renderPane([nonKit(0, false)], { p0: { fotos: [cover('own')] } }, () => scanner.focus());
+      const button = await screen.findByRole('button', { name: 'Ampliar foto de Produto p0' });
+      button.focus();
+      fireEvent.click(button);
+      expect(screen.getByAltText('Foto 1').getAttribute('src')).toBe(
+        'https://example.test/arquivos/own.jpg',
+      );
+      expect(screen.queryByRole('button', { name: 'Próxima foto' })).toBeNull();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(scanner));
+    } finally {
+      scanner.remove();
+    }
+  });
+
+  it('shows the unavailable state if only the thumbnail exists', async () => {
+    mockDocs({ 'arquivos/missing_200': { url: 'https://example.test/thumb.jpg' } });
+    renderPane([nonKit(0, false)], { p0: { fotos: [cover('missing')] } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Ampliar foto de Produto p0' }));
+    expect(screen.getByRole('img', { name: 'Foto indisponível' })).toBeTruthy();
   });
 
   it('uses the variant’s own cover and skips missing thumbnails', async () => {
@@ -234,6 +289,7 @@ describe('ExpectedPane', () => {
     const image = await screen.findByRole('img', { name: 'Produto' });
     expect(image.getAttribute('src')).toBe('https://example.test/own.jpg');
     expect(image.style.width).toBe(rem(40));
+    expect(image.closest('button')).toBeNull();
     expect(getDocMock.mock.calls).toEqual([
       ['arquivos/own_200'],
       ['arquivos/own_400'],

@@ -1,10 +1,10 @@
 'use client';
 
 import { memo, useState } from 'react';
-import { Center, Image, Skeleton } from '@mantine/core';
+import { Center, Image, Skeleton, UnstyledButton } from '@mantine/core';
 import { IconPhotoOff } from '@tabler/icons-react';
 import type { Firestore } from 'firebase/firestore';
-import type { Produto } from '@delfrance/schemas';
+import type { Foto, Produto } from '@delfrance/schemas';
 import { useProdutoCover } from '@/lib/produtos/useProdutoCover';
 import { useProdutoFotoUrl } from '@/lib/produtos/fotoCapa';
 import { fotoArquivoIdCandidates } from '@/lib/produtos/fotoRefs';
@@ -14,6 +14,7 @@ interface ProdutoFotoCellProps {
   produto: (Pick<Produto, 'fotos'> & Partial<Pick<Produto, 'paiId' | 'variacoesUid'>>) | null;
   size?: number;
   alt?: string;
+  onPreview?: (foto: Foto) => void;
 }
 
 /** The product table and checkout share the same thumbnail, at different sizes. */
@@ -22,6 +23,7 @@ export const ProdutoFotoCell = memo(function ProdutoFotoCell({
   produto,
   size = 40,
   alt = '',
+  onPreview,
 }: ProdutoFotoCellProps) {
   const { cover, pending } = useProdutoCover(db, produto);
   const arquivoIds = fotoArquivoIdCandidates(cover);
@@ -36,6 +38,7 @@ export const ProdutoFotoCell = memo(function ProdutoFotoCell({
       arquivoIds={arquivoIds}
       size={size}
       alt={alt}
+      onPreview={cover && onPreview ? () => onPreview(cover) : undefined}
     />
   );
 });
@@ -45,11 +48,13 @@ function CoverImage({
   arquivoIds,
   size,
   alt,
+  onPreview,
 }: {
   db: Firestore;
   arquivoIds: readonly string[];
   size: number;
   alt: string;
+  onPreview: (() => void) | undefined;
 }) {
   const [startAt, setStartAt] = useState(0);
   const { photo, resolved } = useProdutoFotoUrl(db, arquivoIds.slice(startAt));
@@ -77,7 +82,7 @@ function CoverImage({
     );
   }
 
-  return (
+  const image = (
     <Image
       key={photo.id}
       w={size}
@@ -92,5 +97,18 @@ function CoverImage({
         setStartAt((current) => Math.max(current, next));
       }}
     />
+  );
+
+  if (!onPreview) return image;
+  return (
+    <UnstyledButton
+      type="button"
+      aria-label={alt ? `Ampliar foto de ${alt}` : 'Ampliar foto'}
+      aria-haspopup="dialog"
+      style={{ flexShrink: 0, cursor: 'zoom-in' }}
+      onClick={onPreview}
+    >
+      {image}
+    </UnstyledButton>
   );
 }
