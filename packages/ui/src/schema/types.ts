@@ -63,7 +63,7 @@ export interface FieldDescriptor {
 export type FilterableField = Pick<
   FieldDescriptor,
   'key' | 'kind' | 'label' | 'enumValues' | 'dateUnit'
-> & { preset?: boolean };
+> & { preset?: boolean; smart?: TextColumnFilterOptions['smart'] };
 
 /**
  * A single column filter — the value emitted by a ColumnFilter / virtual
@@ -103,6 +103,8 @@ export type FilterableField = Pick<
 export type ColumnFilterOp = PipelineFilterOp | 'between' | 'isNull';
 
 export interface ColumnFilterValue {
+  /** Preserve the selected mode separately from the resolved query operator. */
+  smart?: boolean;
   op: ColumnFilterOp;
   value: string | number | boolean | null | ReadonlyArray<string>;
   /**
@@ -213,6 +215,8 @@ export interface FieldConfig<TValue = unknown> {
   editable?: boolean;
   renderCell?: (value: TValue, row: unknown) => ReactNode;
   renderInput?: (props: FieldRenderProps) => ReactNode;
+  /** Text modes for a column using the standard query and row predicates. */
+  textFilter?: TextColumnFilterOptions;
   /** TableView filter backed by search fields derived from this column. */
   tableFilter?: {
     toFilters: (filter: ColumnFilterValue) => readonly PipelineFieldFilter[];
@@ -299,6 +303,7 @@ export interface FieldConfig<TValue = unknown> {
 }
 
 export interface TextColumnFilterOptions {
+  smart?: (input: string) => { op: 'eq' | 'contains'; value: string };
   allowSuffix?: boolean;
   description: string;
   isValid: (value: string) => boolean;

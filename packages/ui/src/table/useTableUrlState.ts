@@ -136,6 +136,11 @@ export function parseFiltersFromParams(
     }
     const sep = raw.indexOf(':');
     if (sep < 0) continue;
+    if (raw.startsWith('smart:') && descriptor.smart) {
+      const term = raw.slice(6).trim();
+      if (term) out[key] = { ...descriptor.smart(term), smart: true };
+      continue;
+    }
     const op = raw.slice(0, sep) as ColumnFilterOp;
     if (!FILTER_OPS.has(op)) continue;
     const rawValue = raw.slice(sep + 1);
@@ -285,7 +290,7 @@ export function encodeTableState(
 ): string {
   const params = new URLSearchParams();
   for (const [field, v] of Object.entries(filters)) {
-    params.set(field, `${v.op}:${encodeFilterValue(v)}`);
+    params.set(field, `${v.smart ? 'smart' : v.op}:${encodeFilterValue(v)}`);
   }
   if (sort) params.set(SORT_PARAM, `${sort.field}:${sort.direction}`);
   if (search !== '') params.set(SEARCH_PARAM, search);

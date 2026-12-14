@@ -136,6 +136,7 @@ vi.mock('@delfrance/data', async () => {
     // Bypass real query construction — the TableView calls these but the
     // returned object only matters as a stable identity for useSnapshot deps.
     buildQuery: buildQuerySpy,
+    whereEqual: (field: string, value: unknown) => ({ field, value }),
     orderByField: () => ({ __c: 'orderBy' }),
     limit: () => ({ __c: 'limit' }),
     whereOp: whereOpSpy,
@@ -1198,15 +1199,58 @@ describe('TableView', () => {
       );
     });
 
-    it('STREAMS the declared query, and drops to the pipeline for anything else', () => {
-      // The #40 fix, pinned at the seam. The declared query — no filter, no
-      // search, declared sort — is the ONLY shape both index guards already
-      // assert an index for, so it is the only shape allowed to hold an open
-      // listener. Everything else must fall back to the one-shot pipeline.
-      //
-      // Without this case the gate could be deleted and every other test here
-      // would still pass: they assert what the PIPELINE is built with, and
-      // removing the gate simply routes everything back through it.
+    it('restores smart mode and moves the equality before the limit when the number changes', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:Alice');
+      buildPipelineSpy.mockClear();
+      const meta = {
+        ...metaBase,
+        defaultQuery: {
+          where: [{ field: 'tipo', value: '0' }],
+          liveEqualityFields: ['nome'],
+          orderBy: [{ field: 'observacoes', direction: 'desc' as const }],
+          limit: 25,
+        },
+      };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          meta={meta}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value }),
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      const check = (value: string) => {
+        expect(buildQuerySpy).toHaveBeenLastCalledWith(
+          expect.anything(),
+          [
+            { field: 'tipo', value: '0' },
+            { field: 'nome', value },
+            { __c: 'orderBy' },
+            { __c: 'limit' },
+          ],
+          undefined,
+        );
+        expect(buildPipelineSpy).not.toHaveBeenCalled();
+      };
+      check('Alice');
+      fireEvent.click(screen.getByRole('button', { name: 'Filtrar Nome' }));
+      fireEvent.change(screen.getByLabelText('Nome busca inteligente'), {
+        target: { value: 'Bob' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }));
+      check('Bob');
+    });
+
+    it('streams the default query and switches to a pipeline for undeclared filters', () => {
       const meta = {
         ...metaBase,
         defaultQuery: { orderBy: [{ field: 'nome', direction: 'asc' as const }], limit: 25 },

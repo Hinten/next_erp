@@ -104,3 +104,16 @@ export function indexSatisfies(candidate, required) {
 export function formatIndexJson(required) {
   return JSON.stringify(required, null, 2);
 }
+
+/** Each allowed extra equality is a separate query, never a combination. */
+export function deriveLiveIndexes(collectionPath, defaultQuery) {
+  return [
+    deriveRequiredIndex(collectionPath, defaultQuery),
+    ...(defaultQuery.liveEqualityFields ?? []).map((field) =>
+      deriveRequiredIndex(collectionPath, {
+        where: [...(defaultQuery.where ?? []), { field }],
+        orderBy: defaultQuery.orderBy,
+      }),
+    ),
+  ];
+}

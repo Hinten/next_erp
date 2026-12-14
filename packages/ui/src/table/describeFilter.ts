@@ -116,6 +116,7 @@ export function describeFilter(
     return `${label}: ${when}`;
   }
 
+  if (op === 'eq' && field.smart) return `${label} igual a "${String(value)}"`;
   if (op === 'contains') return `${label} contém "${String(value)}"`;
   if (op === 'startsWith') return `${label} começa com "${String(value)}"`;
   if (op === 'endsWith') return `${label} termina com "${String(value)}"`;

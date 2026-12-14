@@ -626,6 +626,7 @@ export const pedidoMeta: CollectionMetadata = {
     // Direction slice: one collection serves both /pedidos (saídas) and
     // /pedidos/entradas — each list binds `ehSaida` via TableView queryParams.
     where: [{ field: 'ehSaida', param: true }],
+    liveEqualityFields: ['numero'],
     // Most-recent-first, matching legacy, which closed EVERY pedido query with
     // `orderBy__timestamp(false)` (`.old/lib/pedido/pages/pedidoTableView.dart:237`).
     //
