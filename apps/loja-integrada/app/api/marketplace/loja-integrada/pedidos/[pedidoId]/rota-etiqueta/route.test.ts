@@ -66,6 +66,16 @@ const EDITOR_PEDIDO = {
   uid: 'u-editor-pedido',
   permissions: (PERM.pedido.read | PERM.pedido.write).toString(),
 };
+/** The packing cargo: reads freight and edits pedidos, no frete.write — it buys labels. */
+const EMPACOTADOR = {
+  uid: 'u-empacotador',
+  permissions: (PERM.frete.read | PERM.pedido.read | PERM.pedido.write).toString(),
+};
+/** Reads freight and pedidos, edits neither. */
+const LEITOR_FRETE_E_PEDIDO = {
+  uid: 'u-leitor-frete-pedido',
+  permissions: (PERM.frete.read | PERM.pedido.read).toString(),
+};
 
 function frete(over: DocData = {}): DocData {
   return {
@@ -165,19 +175,29 @@ afterEach(() => {
 });
 
 describe('PUT …/pedidos/[pedidoId]/rota-etiqueta — the caller', () => {
-  it('401 without a bearer token; 403 for frete.read only and for pedido.write without frete.write — none of them reads anything', async () => {
+  it('401 without a bearer token; 403 for frete.read only, for frete.read + pedido.read, and for pedido.write without frete.read — none of them reads anything', async () => {
     semear(db);
 
     expect((await put(PEDIDO, { semAuth: true })).status).toBe(401);
     h.verifyIdToken.mockResolvedValue(LEITOR_FRETE);
+    expect((await put(PEDIDO)).status).toBe(403);
+    h.verifyIdToken.mockResolvedValue(LEITOR_FRETE_E_PEDIDO);
     expect((await put(PEDIDO)).status).toBe(403);
     h.verifyIdToken.mockResolvedValue(EDITOR_PEDIDO);
     expect((await put(PEDIDO)).status).toBe(403);
     expect(db.leituras).toEqual([]);
     expect(db.escritas).toEqual([]);
 
-    // The near-miss: frete.write is exactly what routes.
+    // The near-miss: frete.write routes, as before.
     h.verifyIdToken.mockResolvedValue(ROTEADOR);
+    expect((await put(PEDIDO)).status).toBe(200);
+    expect(db.escritasEm(CAMINHO)).toHaveLength(1);
+  });
+
+  it('⭐ the packing cargo (frete.read + pedido.write, no frete.write) routes — the Melhor Envio buy accepts it too', async () => {
+    semear(db);
+    h.verifyIdToken.mockResolvedValue(EMPACOTADOR);
+
     expect((await put(PEDIDO)).status).toBe(200);
     expect(db.escritasEm(CAMINHO)).toHaveLength(1);
   });

@@ -30,9 +30,16 @@
  * The anchor comes from the pedido document only. The body's `printLabelId` is
  * still accepted (older tabs send it) and ignored: a value the pedido does not
  * hold could only resume a label from a frete that was cleared or changed.
+ *
+ * Who may buy: `frete.read` to call the route, plus `pedido.write` or
+ * `frete.write` (`podeComprarEtiqueta`) — a 403 `ME_COMPRA_SEM_PERMISSAO` before
+ * anything is read otherwise. It used to be `frete.write` alone, which the
+ * packing cargo does not hold after the cutover, so packers could quote but not
+ * buy. In the legacy app they bought labels without editing the freight configs.
  */
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { podeComprarEtiqueta } from '@delfrance/auth';
 import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
 import {
   cartInsertRequestSchema,
@@ -59,6 +66,7 @@ import { loadMelhorEnvioContext } from '@/lib/freight/melhorEnvio';
 import {
   compraEmAndamentoResponse,
   compraEtiquetaErrorResponse,
+  compraSemPermissaoResponse,
   desfechoPagoIncertoResponse,
   etiquetaDesvinculadaResponse,
   isMelhorEnvioError,
@@ -79,8 +87,11 @@ const bodySchema = z.object({
 export async function POST(req: Request): Promise<NextResponse> {
   // The paid window counts from ARRIVAL: the platform's request ceiling does.
   const inicioMs = Date.now();
-  const auth = await verifyCaller(req, PERM.frete.write);
+  // `frete.read` to call the route (the account and its quotes); buying needs
+  // `pedido.write` or `frete.write` on top — legacy parity, see `podeComprarEtiqueta`.
+  const auth = await verifyCaller(req, PERM.frete.read);
   if ('error' in auth) return auth.error;
+  if (!podeComprarEtiqueta(auth.caller.permissions)) return compraSemPermissaoResponse();
 
   let json: unknown;
   try {

@@ -129,7 +129,7 @@ function mensagemDeSucesso(alvo: Roteado['alvo']): string {
 
 /** Why the call produced no decision. */
 export type CausaErroRotaEtiquetaLi =
-  /** 401/403: the operator lacks `frete.write` (or the session is gone). */
+  /** 401/403: the operator may not buy a label (`podeComprarEtiqueta`), or the session is gone. */
   | 'sem-permissao'
   /** The route answered 404 `pedidoNaoEncontrado`. */
   | 'nao-encontrado'
