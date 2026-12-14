@@ -582,7 +582,7 @@ describe('createNFeHttpClient — danfe', () => {
       }),
     );
     const art = await makeClient(fetch as never).danfe('PED-1', 's1', 'zpl2', 300);
-    expect(art.filename).toBe('danfe.txt'); // no Content-Disposition → fallback
+    expect(art.filename).toBe('danfe.zpl2'); // no Content-Disposition → fallback
     const [url] = fetch.mock.calls[0] as [string];
     expect(url).toContain('format=zpl2');
     expect(url).toContain('dpi=300');

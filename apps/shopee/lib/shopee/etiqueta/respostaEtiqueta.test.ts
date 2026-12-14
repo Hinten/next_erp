@@ -59,8 +59,8 @@ describe('nomeDoArquivoDeEtiqueta', () => {
     expect(nomeDoArquivoDeEtiqueta('260910KJBHUJDM', 'zip', null, 1)).toBe(
       'etiqueta-shopee-260910KJBHUJDM.zip',
     );
-    expect(nomeDoArquivoDeEtiqueta('260910KJBHUJDM', 'txt', null, 1)).toBe(
-      'etiqueta-shopee-260910KJBHUJDM.txt',
+    expect(nomeDoArquivoDeEtiqueta('260910KJBHUJDM', 'zpl2', null, 1)).toBe(
+      'etiqueta-shopee-260910KJBHUJDM.zpl2',
     );
   });
 
@@ -102,12 +102,12 @@ describe('respostaDaEtiqueta — 200 bytes', () => {
 
   it('ZPL sai como text/plain PURO — sem charset (o agente compara a string)', () => {
     const res = respostaDaEtiqueta(
-      bytes({ formato: 'zpl', contentType: 'text/plain', extensao: 'txt' }),
+      bytes({ formato: 'zpl', contentType: 'text/plain', extensao: 'zpl2' }),
       { numero: 'N1', nfe: null },
     );
     expect(res.headers.get('Content-Type')).toBe('text/plain');
     expect(res.headers.get('Content-Disposition')).toBe(
-      'attachment; filename="etiqueta-shopee-N1.txt"',
+      'attachment; filename="etiqueta-shopee-N1.zpl2"',
     );
   });
 

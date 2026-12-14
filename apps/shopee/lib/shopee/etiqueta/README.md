@@ -595,7 +595,7 @@ print and prints nothing. An empty download is waited out once per call; the
 second one is the 502 of `respond.ts`'s schema arm. The only log line in the
 folder counts the bytes of an unknown file and names Shopee's header and status.
 
-**The filename** is `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|txt>`.
+**The filename** is `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|zpl2>`.
 `numero` is the pedido's display number — on this channel, Shopee's order
 number — under Mercado Livre's `[\w.-]+` guard (a failing one falls back to the
 bare name). The `-p<i>de<n>` suffix is the package's POSITION on a per-package

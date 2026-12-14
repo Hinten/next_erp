@@ -121,7 +121,7 @@ export type DesfechoNfe = {
 const NUMERO_SEGURO = /^[\w.-]+$/;
 
 /**
- * `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|txt>`.
+ * `etiqueta-shopee-<numero>[-p<i>de<n>].<pdf|zip|zpl2>`.
  *
  * - `numero` is the PEDIDO's number; one that fails `[\w.-]+` (or `null`) ⇒
  *   `etiqueta-shopee`.
@@ -131,7 +131,7 @@ const NUMERO_SEGURO = /^[\w.-]+$/;
  */
 export function nomeDoArquivoDeEtiqueta(
   numero: string | null,
-  extensao: 'pdf' | 'zip' | 'txt',
+  extensao: 'pdf' | 'zip' | 'zpl2',
   indice: number | null,
   total: number,
 ): string {
