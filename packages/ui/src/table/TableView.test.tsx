@@ -278,6 +278,57 @@ describe('TableView', () => {
     widenState.current = { data: [], loading: false, error: undefined };
   });
 
+  it('shows details for the sole visible row, independently of selection, and projects its fields', () => {
+    const original = snapState.current;
+    const list = () => (
+      <MantineTestProvider>
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          defaultColumns={['nome']}
+          selectable
+          singleRowDetails={{
+            dependsOn: ['nome', 'observacoes'],
+            render: (row) => <div>Details {row.data.nome}</div>,
+          }}
+        />
+      </MantineTestProvider>
+    );
+    buildPipelineSpy.mockClear();
+    const view = render(list());
+    expect(buildPipelineSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ select: ['nome', 'observacoes'] }),
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar 1' }));
+    expect(screen.queryByText(/Details/)).toBeNull();
+
+    function show(ids: string[], loading = false) {
+      snapState.current = {
+        ...original,
+        data: original.data?.filter((row) => ids.includes(row.id)),
+        loading,
+      };
+      view.rerender(list());
+    }
+    try {
+      show(['2']);
+      expect(screen.getByText('Details Bob').closest('table')).toBeNull();
+      show(['2'], true);
+      expect(screen.queryByText(/Details/)).toBeNull();
+      show(['1']);
+      expect(screen.getByText('Details Alice')).toBeTruthy();
+      show(['2']);
+      expect(screen.queryByText('Details Alice')).toBeNull();
+      expect(screen.getByText('Details Bob')).toBeTruthy();
+      show([]);
+      expect(screen.queryByText(/Details/)).toBeNull();
+    } finally {
+      snapState.current = original;
+    }
+  });
+
   it('renders one header per non-unknown field by default', () => {
     wrap(<TableView schema={testSchema} collection={fakeCollection()} db={{} as never} />);
     const headers = screen.getAllByRole('columnheader').map((th) => th.textContent);
