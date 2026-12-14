@@ -269,6 +269,41 @@ describe('CheckoutScreen — the reprint pane and the pickup question (#1523)', 
   });
 });
 
+describe('CheckoutScreen — ready for the next pedido after Salvar', () => {
+  it('empties the pedido finder when the screen resets after a save', async () => {
+    renderTela();
+    const finder = screen.getByPlaceholderText<HTMLInputElement>('Bipe ou digite o pedido');
+    // The deep link loads without writing into the field — type the number an
+    // operator would have scanned, so an un-cleared field is observable.
+    fireEvent.change(finder, { target: { value: '1234' } });
+    expect(finder.value).toBe('1234');
+
+    await salvar();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull());
+    expect(finder.value).toBe('');
+  });
+
+  it('keeps "Outros checkouts" (and its reprint clients) on screen with no pedido loaded', async () => {
+    renderTela();
+    await salvar();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Salvar/ })).toBeNull());
+
+    expect(screen.getByText('Outros checkouts')).toBeTruthy();
+    const depoisDoReset = h.outroCheckoutModal.mock.calls.length;
+    // The pane is still mounted after the reset: it re-renders with the
+    // pedido gone, and the reprint chain still carries the screen's client.
+    fireEvent.change(screen.getByPlaceholderText('Bipe ou digite o pedido'), {
+      target: { value: '9' },
+    });
+    await waitFor(() =>
+      expect(h.outroCheckoutModal.mock.calls.length).toBeGreaterThan(depoisDoReset),
+    );
+    for (const [props] of h.outroCheckoutModal.mock.calls.slice(depoisDoReset)) {
+      expect(props).toEqual(expect.objectContaining({ shopeeClient: h.SHOPEE_SENTINEL }));
+    }
+  });
+});
+
 describe('CheckoutScreen — the Amazon label client (step 15)', () => {
   it('Salvar hands runCheckoutPostSave the screen useAmazonClient(), never null', async () => {
     renderTela();
