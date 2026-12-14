@@ -1,11 +1,14 @@
 'use client';
 
-import { forwardRef, useState } from 'react';
+import { forwardRef } from 'react';
 import { ActionIcon, Button, Modal, Stack, Text, TextInput } from '@mantine/core';
 import { IconSearch } from '@tabler/icons-react';
 import type { PedidoCandidate } from '@/lib/checkout/loadPedidoCheckout';
 
 export interface PedidoFinderProps {
+  /** The field's text — owned by the screen, which empties it after a save. */
+  value: string;
+  onChange: (text: string) => void;
   /** Resolve typed/scanned text to a pedido (id or número). */
   onFind: (text: string) => void;
   busy: boolean;
@@ -17,17 +20,16 @@ export interface PedidoFinderProps {
 
 /**
  * The "load a pedido" entry point — the number/id field at the top of the
- * screen (own local state, so typing here doesn't touch the reducer) plus the
- * disambiguation modal shown when `findPedidoCandidates` returns `many`.
+ * screen (its text is plain screen state, never the reducer, so typing here
+ * doesn't touch the checkout state) plus the disambiguation modal shown when
+ * `findPedidoCandidates` returns `many`.
  */
 export const PedidoFinder = forwardRef<HTMLInputElement, PedidoFinderProps>(function PedidoFinder(
-  { onFind, busy, manyCandidates, onPick, onDismiss },
+  { value, onChange, onFind, busy, manyCandidates, onPick, onDismiss },
   ref,
 ) {
-  const [text, setText] = useState('');
-
   const submit = () => {
-    const t = text.trim();
+    const t = value.trim();
     if (t) onFind(t);
   };
 
@@ -37,9 +39,9 @@ export const PedidoFinder = forwardRef<HTMLInputElement, PedidoFinderProps>(func
         ref={ref}
         label="Número do pedido / ID interno"
         placeholder="Bipe ou digite o pedido"
-        value={text}
+        value={value}
         autoComplete="off"
-        onChange={(e) => setText(e.currentTarget.value)}
+        onChange={(e) => onChange(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key !== 'Enter') return;
           if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
