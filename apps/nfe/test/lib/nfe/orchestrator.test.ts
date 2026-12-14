@@ -4867,12 +4867,11 @@ describe('a send SEFAZ never answers — saved, never retried', () => {
     );
   }
 
-  it('a fresh emit whose send times out: ONE send, the anchor kept and marked, its reservation kept, one audit row, nothing enqueued', async () => {
+  it('a fresh emit whose send times out: ONE send, the anchor kept and marked, its reservation released, one audit row, nothing enqueued', async () => {
     const { fs, docs, writes } = fakeFirestore({ events: [] });
     const janelas = janelasDeTransacao(fs, writes);
     const { scheduler, enfileirados } = schedulerGravador();
     vi.mocked(autorizarLote).mockRejectedValueOnce(tempoEsgotado());
-    const antes = nowMicros();
 
     const erro = await emitirPedido(fs, fakeRuntime(), 'PED-1', scheduler).catch((e: unknown) => e);
 
@@ -4899,8 +4898,9 @@ describe('a send SEFAZ never answers — saved, never retried', () => {
     expect(doc.error).toContain('timeout of 60000ms exceeded');
     expect(doc.error).not.toContain('corpo-bruto');
     expect(envioSemResposta(doc as never)).toBe(true);
-    // The send reservation stays: SEFAZ may still be processing the lost lote.
-    expect(doc.proximaConsultaEm as number).toBeGreaterThan(antes);
+    // The send reservation is released: this run's SOAP call is over, so an
+    // operator re-send must not be held (2026-12-14, lote 26698).
+    expect(doc.proximaConsultaEm).toBeNull();
     // The mark is a guarded (transactional) write.
     const marca = writes.findIndex((w) => w.path === NFE && typeof w.data.error === 'string');
     expect(marca).toBeGreaterThanOrEqual(0);
@@ -4948,6 +4948,28 @@ describe('a send SEFAZ never answers — saved, never retried', () => {
 
     expect(docs[NFE]!.error).toBeNull();
     expect(linhasDeErro(writes)).toEqual([]);
+  });
+
+  it('regression (lote 26698): a re-send RIGHT AFTER a timeout reaches SEFAZ with the STORED bytes — it is not swallowed as "send in progress"', async () => {
+    const { fs, docs } = fakeFirestore({ events: [] });
+    vi.mocked(autorizarLote).mockRejectedValueOnce(tempoEsgotado());
+    await expect(emitirPedido(fs, fakeRuntime(), 'PED-1')).rejects.toBeInstanceOf(
+      NFeEnvioSemRespostaError,
+    );
+    const enviado = vi.mocked(autorizarLote).mock.calls[0]![1].NFe;
+    const assinado = docs[NFE]!.xml_assinado;
+    vi.mocked(generateNFe).mockClear();
+    vi.mocked(autorizarLote).mockResolvedValueOnce(RET_ENVI_103);
+
+    // No clock advance: the operator clicks "Emitir NF-e" at once.
+    const r = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(autorizarLote).mock.calls[1]![1].NFe).toEqual(enviado);
+    expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+    expect(docs[NFE]!.xml_assinado).toBe(assinado);
+    expect(r).toMatchObject({ estado: ESTADO_NFE.aguardandoResposta, reused: false });
+    expect(envioSemResposta(docs[NFE] as never)).toBe(false);
   });
 
   it('the operator re-sends once the reservation expired: the STORED bytes go out and the mark is cleared', async () => {
