@@ -137,6 +137,10 @@ import permission bundle. The request ID is reused after an ambiguous enqueue re
 Deploy the reads worker before exposing the App Hosting route and web action. Status documents
 expire after seven days under the TTL policy in the existing Firestore cutover deploy.
 
+The one-time post-cutover script `scripts/pedidos-a-despachar.ts` (runbook beside it) runs the
+same pipeline in-process for every paid, not-yet-shipped order of the search window
+(`origem: manual`, no request id, attempt 0): the importer stays the only pedido writer.
+
 ### The product import (step 9)
 
 `POST …/importacoes` start (`PERM.integracao.write`), `GET …/importacoes` the conta's newest 10,
