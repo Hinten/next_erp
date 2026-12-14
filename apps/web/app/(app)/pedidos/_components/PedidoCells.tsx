@@ -190,7 +190,7 @@ export function NFCell({
       withinPortal
       shadow="md"
       openDelay={150}
-      closeDelay={100}
+      closeDelay={600}
       position="bottom-start"
       width={360}
     >
@@ -280,7 +280,10 @@ export function NFCell({
 
           {doc != null && latestId && (canPrintDanfe || hasXml) && (
             <Group gap="xs" mt="xs">
-              {canPrintDanfe && <DanfeMenu pedidoId={pedidoId} nfeId={latestId} />}
+              {/* Keep the format list inside the card so hovering it keeps the card open. */}
+              {canPrintDanfe && (
+                <DanfeMenu pedidoId={pedidoId} nfeId={latestId} withinPortal={false} />
+              )}
               {hasXml && (
                 <Button
                   color="gray"
