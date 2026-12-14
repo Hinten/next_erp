@@ -280,7 +280,7 @@ async function importarPedido(
     valor: totais.valorCobrado,
     forma_de_pagamento: pedido.forma,
     status_pagamento: STATUS_PAGAMENTO.aprovado,
-    descricaoPagamento: 'TikTok Shop',
+    descricaoPagamento: pedido.descricaoPagamento,
     vencimento: pedido.pagoEm,
     ultimaModificacao: nowUs,
   });
