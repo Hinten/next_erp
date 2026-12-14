@@ -8,13 +8,14 @@ import { notifications } from '@mantine/notifications';
 import { FirebaseError } from 'firebase/app';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader } from '@delfrance/ui';
-import type { Pedido } from '@delfrance/schemas';
+import { ESTADO_PEDIDO, type Pedido } from '@delfrance/schemas';
 import {
   aplicarQuitacaoNaCriacao,
   buildDevolucaoIntegralSeed,
   buildDuplicarPedidoSeed,
   criarEntradaDevolucaoIntegral,
   criarSaidaComDevolucao,
+  lerOperacaoDevolucao,
   PedidoConflictError,
   PedidoEnderecoOrigemAusenteError,
   prepareDevolucaoSave,
@@ -451,10 +452,14 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
     isPending,
   } = useQuery({
     queryKey: ['pedidos', 'devolucaoIntegralSeed', originId, usuarioRef],
-    // A missing origin is definitive — don't retry it.
+    // Keep the cancellation baseline paired with the mounted form's defaults.
+    // A new visit gets a fresh seed. The transaction catches changes in between.
+    staleTime: 'static',
+    gcTime: 0,
     retry: (failureCount, err) => !(err instanceof PedidoConflictError) && failureCount < 2,
     queryFn: () => buildDevolucaoIntegralSeed(port, { originId, usuarioRef }),
   });
+  const origemCancelada = seed?.values.estado === ESTADO_PEDIDO.cancelado;
 
   async function handleSubmit(
     values: Pedido,
@@ -465,24 +470,22 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
 
     // The numero prefix follows the operação SELECTED at submit time — the
     // user may have changed it from the seeded devolução operação.
-    const operacaoNome = await resolveOperacaoNome(
-      getFirebaseFirestore(),
-      values.operacaoPedidoOuterRef,
-    );
+    const operacao = await lerOperacaoDevolucao(port, values.operacaoPedidoOuterRef);
 
     let created: { entradaId: string; numero: string };
     try {
       created = await criarEntradaDevolucaoIntegral(port, {
         values,
         originId,
-        operacaoNome,
+        origemCancelada,
+        operacaoNome: operacao?.nome ?? null,
         enderecoCopyPlan: opts.preparation.enderecoCopyPlan,
       });
     } catch (err) {
       if (err instanceof PedidoConflictError) {
         showErrorNotification({
           title: 'Pedido alterado',
-          message: 'O pedido de origem não existe mais — a devolução não foi criada.',
+          message: err.message,
         });
         return false;
       }
@@ -513,15 +516,17 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
       }
     }
 
-    await promptEmitirEntrada({
-      pedidoId: created.entradaId,
-      estado: values.estado,
-      operacaoOuterRef: values.operacaoPedidoOuterRef,
-      // Pre-resolved: eligibility = fiscalCapable (finNFe 4), no NF-e probe.
-      operacao: seed.operacao,
-      // The SAVED items — the operator may have filled or cleared references.
-      referenciasPendentes: referenciasPendentes(Object.values(values.itens ?? {}).flat()),
-    });
+    if (operacao) {
+      await promptEmitirEntrada({
+        pedidoId: created.entradaId,
+        estado: origemCancelada ? ESTADO_PEDIDO.cancelado : values.estado,
+        operacaoOuterRef: values.operacaoPedidoOuterRef,
+        operacao,
+        origemCancelada,
+        // The SAVED items — the operator may have filled or cleared references.
+        referenciasPendentes: referenciasPendentes(Object.values(values.itens ?? {}).flat()),
+      });
+    }
     router.replace(cfg.editarPath(created.entradaId));
   }
 
@@ -543,14 +548,21 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
         />
         {emitirPromptElement}
         {enderecoCopyPromptElement}
+        {origemCancelada && (
+          <Alert color="blue">
+            O pedido de origem foi cancelado. A devolução também será criada no estado Cancelado.
+          </Alert>
+        )}
         {isPending ? (
           <Stack>
             <Skeleton height={32} width={240} />
             <Skeleton height={400} />
           </Stack>
         ) : error instanceof PedidoConflictError ? (
-          <Alert color="yellow" title="Pedido de origem não encontrado">
-            O pedido de origem desta devolução não existe mais.{' '}
+          <Alert color="yellow" title="Pedido de origem indisponível">
+            {error.current === null
+              ? 'O pedido de origem desta devolução não existe mais.'
+              : 'O pedido de origem não permite devolução integral.'}{' '}
             <Anchor component={Link} href={cfg.listPath}>
               Voltar para as entradas
             </Anchor>
@@ -561,6 +573,7 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
           <PedidoForm
             defaultValues={seed.values as Pedido}
             ehSaida={false}
+            estadoFixo={origemCancelada}
             submitLabel="Criar"
             prepareSubmit={prepareEnderecoCopy}
             onSubmit={handleSubmit}

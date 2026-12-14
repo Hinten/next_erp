@@ -30,6 +30,7 @@ import {
   ESTADO_FRETE,
   ESTADO_PEDIDO_LABELS,
   emissaoNFeBloqueadaPorEstado,
+  origemDevolucaoCancelada,
 } from '@delfrance/schemas';
 import type { ActionConfig } from '@delfrance/ui';
 
@@ -158,6 +159,9 @@ export function useEmitirNFeAction(): {
      */
     rowIneligibleReason: (row) => {
       const p = row.data;
+      // A fiscal return can carry the cancelled sale's freight. The API
+      // checks its linked sale and finNFe before issuing anything.
+      if (origemDevolucaoCancelada(p) !== null) return null;
       if (p.estado && emissaoNFeBloqueadaPorEstado(p.estado)) {
         return `${p.numero ?? row.id}: pedido ${ESTADO_PEDIDO_LABELS[p.estado] ?? p.estado}`;
       }
@@ -168,7 +172,7 @@ export function useEmitirNFeAction(): {
     },
     // Read by the predicate above, so they must survive the Pipelines
     // `select()` projection — see `ActionConfig.rowEligibilityFields`.
-    rowEligibilityFields: ['estado', 'numero', 'freteInicial'],
+    rowEligibilityFields: ['estado', 'numero', 'freteInicial', 'ehSaida', 'saidasRelacionadas'],
     // No `refreshOnComplete`: the NF column (`NFCell`) is a live `onSnapshot` on
     // `pedidos/{id}/nfev4`, so it reflects the new estado on its own. A table-wide
     // re-query here would only flash the list to skeletons and drop the selection

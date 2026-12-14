@@ -47,6 +47,25 @@ afterEach(() => {
 });
 
 describe('useEmitirEntradaPrompt — devolução references (VC02-14, #1683)', () => {
+  it('offers NF-e only for a cancelled full return with a fiscal operation and complete references', async () => {
+    const args = {
+      ...BASE,
+      estado: 'cancelado',
+      origemCancelada: true,
+      operacao: { outerRef: BASE.operacaoOuterRef, id: 'op1', nome: 'Dev', fiscalCapable: true },
+    };
+    const emitir = prompt();
+    await emitir({ ...args, origemCancelada: false });
+    await emitir({ ...args, operacao: { ...args.operacao, fiscalCapable: false } });
+    await emitir({ ...args, referenciasPendentes: 1 });
+    expect(mocks.notificar).toHaveBeenCalledOnce();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.emitir).not.toHaveBeenCalled();
+    await emitir(args);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(mocks.emitir).toHaveBeenCalledWith(expect.anything(), 'e1');
+  });
+
   it('a devolução with items still unreferenced: warns, never asks, never emits', async () => {
     mocks.operacao = { ehFiscal: true, finNFe: 4 };
     await prompt()({ ...BASE, referenciasPendentes: 2 });

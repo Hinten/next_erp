@@ -8,12 +8,12 @@
  * saída page only.
  */
 import { useRouter } from 'next/navigation';
+import { estadoInicialDevolucaoIntegral } from '@delfrance/data/pedido';
 import type { Pedido } from '@delfrance/schemas';
 import type { ActionConfig } from '@delfrance/ui';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
-import { isReturnableOrigin } from './tabs/devolucaoForm';
 
 export function useDevolucaoIntegralAction(): ActionConfig<Pedido> {
   const router = useRouter();
@@ -34,10 +34,10 @@ export function useDevolucaoIntegralAction(): ActionConfig<Pedido> {
       // its `dependsOn` fields (`ehSaida`/`estado`), which would falsely reject
       // every row — eligibility runs on a fresh read of the full doc.
       const pedido = await createClientPedidoPort(getFirebaseFirestore()).getPedido(row.id);
-      if (pedido === null || !isReturnableOrigin(pedido as Pedido, row.id, new Set())) {
+      if (pedido === null || estadoInicialDevolucaoIntegral(pedido) === null) {
         showErrorNotification({
           title: 'Devolução integral',
-          message: 'Apenas pedidos de saída com estado elegível podem gerar devolução integral.',
+          message: 'Selecione uma saída paga, estornada parcialmente, finalizada ou cancelada.',
         });
         return;
       }
