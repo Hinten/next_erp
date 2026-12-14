@@ -1,21 +1,53 @@
 'use client';
 
-import { memo, useMemo, useRef } from 'react';
+import { memo, useCallback, useMemo, useRef } from 'react';
 import { Badge, Group, Stack, Text, Tooltip } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
-import type { Firestore } from 'firebase/firestore';
+import { useQueries } from '@tanstack/react-query';
+import { getDoc, type Firestore } from 'firebase/firestore';
 import {
   componentProgress,
   kitEquivalents,
   nomeDoItem,
+  parseFakePath,
   type EngineProduto,
   type ExpectedComponent,
   type ExpectedItem,
 } from '@delfrance/schemas';
 import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
+import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { useVirtualRows } from '@/components/virtual-rows/useVirtualRows';
 
-const ROW_HEIGHT = 76;
+const MIN_ROW_HEIGHT = 76;
+
+function VariationLine({ db, uids }: { db: Firestore; uids: EngineProduto['variacoesUid'] }) {
+  const refs = (uids ?? []).map(parseFakePath).filter((ref) => ref !== null);
+  const ids = [...new Set(refs.map((ref) => ref.grupoId))];
+  const groups = useQueries({
+    queries: ids.map((id) => ({
+      queryKey: ['grupoDeVariacoes', id],
+      staleTime: 5 * 60_000,
+      queryFn: async () => {
+        const snap = await getDoc(grupoDeVariacoesCollection.docRef(db, {}, id));
+        return snap.data() ?? null;
+      },
+    })),
+  });
+  const labels = refs.flatMap(({ grupoId, varianteId }) => {
+    const group = groups[ids.indexOf(grupoId)]?.data;
+    const value = group?.variacoes?.find((variant) => variant.id === varianteId)?.nome;
+    return group && value ? [{ order: group.ordem, text: `${group.nome}: ${value}` }] : [];
+  });
+  if (!labels.length) return null;
+  return (
+    <Text size="sm" style={{ overflowWrap: 'anywhere' }}>
+      {labels
+        .sort((a, b) => a.order - b.order)
+        .map(({ text }) => text)
+        .join(', ')}
+    </Text>
+  );
+}
 
 /**
  * A flattened render row. A kit's component sub-rows are lifted into the SAME
@@ -67,7 +99,7 @@ const ItemRow = memo(function ItemRow({
     const { item, component } = row;
     const produto = produtos.get(component.produtoId) ?? null;
     return (
-      <Group gap="sm" wrap="nowrap" h={ROW_HEIGHT} pl={40} pr="xs">
+      <Group gap="sm" wrap="nowrap" mih={MIN_ROW_HEIGHT} pl={40} pr="xs">
         <ProdutoFotoCell db={db} produto={produto} size={52} alt={produto?.nome ?? ''} />
         <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
           <Text size="sm" truncate="end">
@@ -78,6 +110,7 @@ const ItemRow = memo(function ItemRow({
               {produto.sku}
             </Text>
           )}
+          <VariationLine db={db} uids={produto?.variacoesUid} />
         </Stack>
         <ProgressBadge done={componentProgress(item, component)} total={component.requiredTotal} />
       </Group>
@@ -89,7 +122,7 @@ const ItemRow = memo(function ItemRow({
   const done = item.ehKit ? kitEquivalents(item) : item.launched;
 
   return (
-    <Group gap="sm" wrap="nowrap" h={ROW_HEIGHT} px="xs">
+    <Group gap="sm" wrap="nowrap" mih={MIN_ROW_HEIGHT} px="xs">
       {item.error !== null ? (
         <Tooltip label={item.error} withArrow>
           <IconAlertCircle size={40} color="var(--mantine-color-red-6)" />
@@ -113,6 +146,7 @@ const ItemRow = memo(function ItemRow({
             {item.sku}
           </Text>
         )}
+        <VariationLine db={db} uids={produto?.variacoesUid} />
         {item.error !== null && (
           <Text size="xs" c="red">
             {item.error}
@@ -139,7 +173,12 @@ export interface ExpectedPaneProps {
 export function ExpectedPane({ db, expected, produtos }: ExpectedPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => flattenExpected(expected), [expected]);
-  const { rows: virtualRows, totalSize } = useVirtualRows(rows.length, scrollRef, ROW_HEIGHT);
+  const getItemKey = useCallback((index: number) => rows[index]!.key, [rows]);
+  const {
+    rows: virtualRows,
+    totalSize,
+    measureElement,
+  } = useVirtualRows(rows.length, scrollRef, MIN_ROW_HEIGHT, getItemKey);
 
   return (
     <Stack gap={4} h="100%" style={{ minHeight: 0 }}>
@@ -167,6 +206,8 @@ export function ExpectedPane({ db, expected, produtos }: ExpectedPaneProps) {
               return (
                 <div
                   key={row.key}
+                  data-index={vr.index}
+                  ref={measureElement}
                   style={{
                     position: 'absolute',
                     top: 0,
