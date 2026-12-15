@@ -103,8 +103,11 @@ takes the fresh `ensureUniqueId` and `mktplaceId`, keeps its `produtoUid`,
 `custo`, `imposto` and `timestamp`, and gets the same Shopee-owned refresh as a
 line matched by id. It is strict by design: a missing id on one side never
 falls back to the position, because an operator's line (`apps/web`) is id-less
-too. A pedido doubled BEFORE the fix stays as it is (no more growth). Removing
-its extra copy is a repair, not an import, because removing it moves stock.
+too. A pedido doubled BEFORE the fix stays as it is (no more growth); the
+stock sync had read its growth as a pack merge (#795) and deducted the copies a
+second time. Removing the copies is the one-time `reparar:linhas-legadas` CLI
+(`reparoLinhasLegadas.ts`, runbook in `scripts/README.md`), never the importer;
+the stock sync then gives the units back.
 The import log `linhas sem ensureUniqueId no pedido armazenado` counts both
 populations (`adotadas`, `legadasRestantes`).
 

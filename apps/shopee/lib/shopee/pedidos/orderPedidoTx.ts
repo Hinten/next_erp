@@ -241,7 +241,7 @@ function mesmoFrete(armazenado: FreteDoPedido | null | undefined, novo: FreteDoP
 }
 
 /** The item fields Shopee owns — the ones a re-read could disagree on. */
-const CAMPOS_ITEM_DA_SHOPEE = [
+export const CAMPOS_ITEM_DA_SHOPEE = [
   'quantidade',
   'precoDeVenda',
   'descontoUnitario',

@@ -3,24 +3,25 @@
 Dev-only CLIs. **Never run by an agent** (root `CLAUDE.md` rule 8) — a human
 runs them, from this worktree, against the project the environment points at.
 
-| script                   | what it does                                                                 | writes?                                         |
-| ------------------------ | ---------------------------------------------------------------------------- | ----------------------------------------------- |
-| `oauth-url.ts`           | mints a Shopee consent URL without the web UI                                | one `oauthState` document                       |
-| `importar-pedido.ts`     | imports ONE order through the real step-5 path                               | only with `--live`                              |
-| `liquidar-pagamentos.ts` | rehearses the weekly escrow settlement (step 6)                              | only with `--live`                              |
-| `rastrear-pedido.ts`     | rehearses the shipment merge of ONE order (step 7)                           | only with `--live`                              |
-| `varrer-reservas.ts`     | rehearses the weekly stuck-reservation sweep (step 8)                        | only with `--live`                              |
-| `importar-anuncio.ts`    | imports ONE anúncio through the real step-9 path                             | only with `--live`                              |
-| `publicar-anuncio.ts`    | publishes ONE produto (step 11), or as a native kit (step 19)                | only with `--live`                              |
-| `enviar-estoque.ts`      | sends the stock of up to 50 produtos through the real step-12 path           | only with `--live`                              |
-| `enviar-precos.ts`       | sends the price of up to 50 produtos through the real step-13 path           | only with `--live`                              |
-| `enviar-nfe.ts`          | uploads the approved NF-e of up to 50 pedidos (step 14)                      | only with `--live`                              |
-| `etiqueta.ts`            | downloads the label of ONE pedido, arranging it first (step 15)              | only with `--live`                              |
-| `importar-devolucao.ts`  | rehearses the import of ONE return (step 17) — dry run ONLY                  | never — there is no live                        |
-| `reverificar-anuncio.ts` | re-reads ONE listing, how a Seller-Centre delete is learned (19)             | the READING — no modes                          |
-| `reproduzir-pedido.ts`   | replays CAPTURED real order bodies through step 5, fully offline             | in-memory only — never                          |
-| `capturar-pedido.ts`     | captures those two raw bodies from the PRODUCTION BR shop, read-only (§19.1) | two NEW local files — never Shopee or Firestore |
-| `pedidos-a-despachar.ts` | imports the orders still to ship (cutover); runbook: its own `.README.md`    | only with `--apply`                             |
+| script                      | what it does                                                                 | writes?                                         |
+| --------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------- |
+| `oauth-url.ts`              | mints a Shopee consent URL without the web UI                                | one `oauthState` document                       |
+| `importar-pedido.ts`        | imports ONE order through the real step-5 path                               | only with `--live`                              |
+| `liquidar-pagamentos.ts`    | rehearses the weekly escrow settlement (step 6)                              | only with `--live`                              |
+| `rastrear-pedido.ts`        | rehearses the shipment merge of ONE order (step 7)                           | only with `--live`                              |
+| `varrer-reservas.ts`        | rehearses the weekly stuck-reservation sweep (step 8)                        | only with `--live`                              |
+| `importar-anuncio.ts`       | imports ONE anúncio through the real step-9 path                             | only with `--live`                              |
+| `publicar-anuncio.ts`       | publishes ONE produto (step 11), or as a native kit (step 19)                | only with `--live`                              |
+| `enviar-estoque.ts`         | sends the stock of up to 50 produtos through the real step-12 path           | only with `--live`                              |
+| `enviar-precos.ts`          | sends the price of up to 50 produtos through the real step-13 path           | only with `--live`                              |
+| `enviar-nfe.ts`             | uploads the approved NF-e of up to 50 pedidos (step 14)                      | only with `--live`                              |
+| `etiqueta.ts`               | downloads the label of ONE pedido, arranging it first (step 15)              | only with `--live`                              |
+| `importar-devolucao.ts`     | rehearses the import of ONE return (step 17) — dry run ONLY                  | never — there is no live                        |
+| `reverificar-anuncio.ts`    | re-reads ONE listing, how a Seller-Centre delete is learned (19)             | the READING — no modes                          |
+| `reproduzir-pedido.ts`      | replays CAPTURED real order bodies through step 5, fully offline             | in-memory only — never                          |
+| `capturar-pedido.ts`        | captures those two raw bodies from the PRODUCTION BR shop, read-only (§19.1) | two NEW local files — never Shopee or Firestore |
+| `pedidos-a-despachar.ts`    | imports the orders still to ship (cutover); runbook: its own `.README.md`    | only with `--apply`                             |
+| `reparar-linhas-legadas.ts` | removes the copied lines the importer appended to legacy pedidos             | only with `--apply`                             |
 
 ⚠️ No `--` separator in any command below: pnpm forwards that token into the
 script, which parses `process.argv` itself and rejects it.
@@ -2857,3 +2858,55 @@ real buyer's CPF, name, phone and address.
 | `1`  | a bad command line, a relative path or one inside a checkout, a missing file, an existing `--saida` |
 | `1`  | a capture that is not a Shopee envelope, has no order, or pairs two different orders                |
 | `1`  | a WITHHELD report (residue found), or any throw — described by CLASS and field PATHS, never a value |
+
+---
+
+## `reparar:linhas-legadas` — removing the lines the importer doubled (one-time)
+
+Before `lib/shopee/pedidos/linhasLegadas.ts`, the first post-cutover delivery of
+a legacy (Flutter-era) pedido appended a COPY of each of its lines, because the
+legacy lines carry no `ensureUniqueId`. On a legacy-marker pedido the stock sync
+(#795) then read the growth as a pack merge and deducted the copied units a
+second time. This script removes the copies; the stock sync gives the units
+back. The design, the pairing rule and its refusals are in
+`lib/shopee/pedidos/reparoLinhasLegadas.ts`'s header.
+
+```bash
+pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id>
+pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id> --pedido <id>
+pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id> --apply
+```
+
+| flag                 | meaning                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `--project <id>`     | REQUIRED, and must be the service account's own project                                   |
+| `--apply`            | writes; without it nothing is written anywhere but the evidence file                      |
+| `--desde AAAA-MM-DD` | scans the pedidos modified since that day, 00:00 São Paulo (default `2026-12-12`)         |
+| `--pedido <id>`      | only that pedido (repeatable, up to 50) — no scan; try ONE this way before the whole scan |
+
+**Order of operations.**
+
+1. Roll out the importer fix first (the Shopee functions codebase AND the App
+   Hosting backend). Until then every new delivery of a legacy pedido doubles
+   it again.
+2. Dry run. Read every `⏸` line: `ambiguo`, `quantidade-divergente`, `revisar`
+   and `interacao-humana` are never written, and each one is a pedido for a
+   person to open.
+3. `--apply` with one `--pedido`, then open that pedido: one line per item, and
+   in its stock history a `devolucao` for the copied units when the dry run said
+   `o estoque volta`.
+4. `--apply` for the whole scan.
+5. Run the dry run again: the expected result is `a reparar 0` (the idempotence
+   check). A `conflito` (exit code 1) only means another write landed between
+   the read and the write; the re-run picks it up.
+
+**What it writes, and what it does not.** Per pedido: `itens`, `itensIds` and
+`ultimaModificacao`, guarded by the snapshot's `updateTime`. It moves no stock
+itself and calls nothing at Shopee. An NF-e already issued with the doubled
+quantities is not touched: check whether any repaired pedido was invoiced after
+the cutover.
+
+| exit | when                                                                     |
+| ---- | ------------------------------------------------------------------------ |
+| `0`  | every planned write landed (or a dry run), refused pedidos included      |
+| `1`  | a bad command line, a `conflito` (re-run), or any throw (safe to repeat) |
