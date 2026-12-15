@@ -5,8 +5,10 @@
  * Identity: the store id asked, and for the main product a family (`atributo`); for a variation an
  * option (`atributo_opcao`) under the main product's store id. The brake (`conferirFreioLi`): a field
  * the read does not say ⇒ look again; a first strike ⇒ look again with the strike counted; a second
- * strike comes back as `perdido` for the caller to end the job with.
+ * strike comes back as `perdido` for the caller to end the job with. After a read, the member's link
+ * documents mirror what the store showed (`espelharMembroLi`).
  */
+import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
   type ProdutoCompletoDetalheLi,
   lerIdsDaListaLi,
@@ -23,9 +25,12 @@ import {
   type LeituraDoDetalheLi,
   lerBaseAnuncioLi,
 } from '../core/escrita';
-import type { AlvoLi } from '../core/valvulas';
+import { type AlvoLi, MODO_LI } from '../core/valvulas';
+import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
 import type { DesfechoDoPassoLi, EntradaComMotorLi, MotorAbertoLi } from './despachoAnuncio';
+import { modoDoEnviarLi } from './entradaEnviar';
 import type { FatoAnuncioLi } from './estadoAnuncio';
+import { linhaDeAvisoAnuncioLi } from './falhaDaEscritaAnuncio';
 import { type EmEscritaAnuncioLi, conferirFreioLi } from './freio';
 
 /** A member as a step read it, past identity and the brake. */
@@ -127,4 +132,35 @@ export function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
   if (lista.leitura === 'nulo') return [];
   if (lista.leitura !== 'ok') return null;
   return [...new Set(lista.itens)].sort((a, b) => a - b);
+}
+
+/** The member a mirror writes: its ERP id, its store id, and whether it is the main product. */
+export interface MembroDoEspelhoLi {
+  readonly produtoId: string;
+  readonly idLi: number;
+  readonly pai: boolean;
+}
+
+/**
+ * The member's link documents mirror what the store just showed (`espelharVinculoLi`), never under
+ * a dry run. A lost precondition, or a transient Firestore failure, is one line and no retry.
+ */
+export async function espelharMembroLi(
+  e: EntradaComMotorLi,
+  quem: MembroDoEspelhoLi,
+  d: ProdutoCompletoDetalheLi,
+): Promise<void> {
+  const { contaId, produtoId: raiz } = e.doc;
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) return;
+  const { produtoId, idLi, pai } = quem;
+  const ids = { contaId, produtoId: raiz, membro: produtoId, idLi };
+  try {
+    const r = await espelharVinculoLi(e.db, { contaId, produtoId, idLi, pai }, d);
+    if (r.perdidos.length > 0) {
+      linhaDeAvisoAnuncioLi(e.deps, 'espelho-perdido', { ...ids, docIds: r.perdidos });
+    }
+  } catch (err) {
+    if (!isTransientGrpcError(err)) throw err;
+    linhaDeAvisoAnuncioLi(e.deps, 'espelho-nao-gravado', ids);
+  }
 }

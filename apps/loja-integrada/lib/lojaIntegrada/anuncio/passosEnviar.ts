@@ -24,7 +24,6 @@
  * of the write that carried the text, tells the store's own form of our text from a person's change
  * (`compararDescricaoLi`). The store's own form is repeated, never sent over.
  */
-import { isTransientGrpcError } from '@delfrance/data/admin/grpcErrors';
 import {
   type ProdutoAlteradoLi,
   type ProdutoCompletoDetalheLi,
@@ -35,7 +34,6 @@ import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
   type CampoProdutoLi,
-  ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   type FichaAnuncioLi,
   type ParamsNotaAnuncioLi,
@@ -49,24 +47,21 @@ import {
 
 import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
 import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../core/escrita';
-import { FLUXO_LI, MODO_LI } from '../core/valvulas';
-import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
+import { FLUXO_LI } from '../core/valvulas';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
 import { executarCriarLi, inicioDaPublicacaoLi, intencaoNoCorpoLi } from './criacaoAnuncio';
-import { ausenteNoErp, erro, feito, fim, notaAcumuladaLi } from './desfechoEnviar';
+import { ausenteNoErp, erro, feito, fim, fimDoEnviar, notaAcumuladaLi } from './desfechoEnviar';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
 import type {
   AcaoConstruidaLi,
-  DecisoesDoPassoLi,
   DesfechoDoPassoLi,
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import { lerErpDoFilhoLi, lerErpDoPaiLi, modoDoEnviarLi } from './entradaEnviar';
+import { lerErpDoFilhoLi, lerErpDoPaiLi } from './entradaEnviar';
 import {
   type ErroDoFimLi,
   type FatoAnuncioLi,
-  type FimAnuncioLi,
   type NotaAnuncioLi,
   juntarProblemasLi,
   mensagemDoErroLi,
@@ -81,6 +76,7 @@ import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
+  espelharMembroLi,
   gradesDaLojaLi,
   idsDosFilhosLi,
   lerMembroLi,
@@ -283,30 +279,6 @@ function problemaDoFilho(
 ): DesfechoDoPassoLi {
   const problema = { produtoId, codigo: x.codigo, mensagem: mensagemDoErroLi(e.doc.acao, x) };
   return feito(fatos, [], { problemas: juntarProblemasLi(e.doc.problemas, [problema]) });
-}
-
-/**
- * The member's link documents mirror what the store just showed (`espelharVinculoLi`), never under
- * a dry run. A lost precondition, or a transient Firestore failure, is one line and no retry.
- */
-async function espelharMembroLi(
-  e: EntradaComMotorLi,
-  quem: QuemLi,
-  d: ProdutoCompletoDetalheLi,
-): Promise<void> {
-  const { contaId, produtoId: raiz } = e.doc;
-  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) return;
-  const { produtoId, idLi, pai } = quem;
-  const ids = { contaId, produtoId: raiz, membro: produtoId, idLi };
-  try {
-    const r = await espelharVinculoLi(e.db, { contaId, produtoId, idLi, pai }, d);
-    if (r.perdidos.length > 0) {
-      linhaDeAvisoAnuncioLi(e.deps, 'espelho-perdido', { ...ids, docIds: r.perdidos });
-    }
-  } catch (err) {
-    if (!isTransientGrpcError(err)) throw err;
-    linhaDeAvisoAnuncioLi(e.deps, 'espelho-nao-gravado', ids);
-  }
 }
 
 /** Past the read: the trash, the block and the SKU. */
@@ -642,27 +614,6 @@ async function escreverMembro(
     [tirar, ...memoriaFinal],
     [...w.notas, ...naoGuardouLi(e, campos), ...trocados, ...filas],
   );
-}
-
-/* -------------------------------------------------------------------------- */
-/*                                   the end                                  */
-/* -------------------------------------------------------------------------- */
-
-/**
- * The problems recorded (the last step's included) ⇒ `com-problemas`; a dry run that would have
- * changed something ⇒ `simulado`; else `concluido`. An Enviar never says whether it is paused.
- */
-function fimDoEnviar(e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi): FimAnuncioLi {
-  const problemas = juntarProblemasLi(e.doc.problemas, decisoes.problemas ?? []);
-  if (problemas.length > 0) {
-    const x = { codigo: CODIGO_ANUNCIO_LI.comProblemas, params: { n: problemas.length } };
-    return { estado: ESTADO_ANUNCIO_LI.erro, fatos: [], notas: [], problemas, ...x };
-  }
-  const simulacao = e.doc.avisos.some(
-    (n) => n.codigo === CODIGO_NOTA_ANUNCIO_LI.simulacao && n.caso === null,
-  );
-  if (simulacao) return { estado: ESTADO_ANUNCIO_LI.simulado, fatos: [], notas: [] };
-  return { estado: ESTADO_ANUNCIO_LI.concluido, fatos: [], notas: [] };
 }
 
 /** Enviar: the main product's catalogue check, then each member's edit, then its end. */
