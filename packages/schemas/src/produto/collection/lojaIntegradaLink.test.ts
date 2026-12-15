@@ -483,6 +483,10 @@ describe('rascunhoLiDaConta: a draft of this conta', () => {
     ['an unreadable id', { contaLojaIntegrada: conta, id: '1001' }],
     ['a zero id', { contaLojaIntegrada: conta, id: 0 }],
     ['another conta’s draft', { contaLojaIntegrada: 'documents/integracao/conta-2', id: null }],
+    [
+      'a conta whose id merely ends with ours',
+      { contaLojaIntegrada: 'documents/integracao/outra-conta-1', id: null },
+    ],
     ['a conta ref that does not read', { contaLojaIntegrada: 7, id: null }],
     ['no conta', { id: null }],
     ['not a document', null],

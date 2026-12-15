@@ -1370,6 +1370,17 @@ describe('the queue’s last attempt', () => {
       expect(m.db.ler(AVISO_ENVIAR)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.criacaoIncerta });
     });
 
+    it('a credential refusal counts too ⇒ `criacao-incerta` before `credencial`, the intent kept', async () => {
+      const recusa = new LiAuthError({ ...CONTEXTO_HTTP, metodo: 'POST', status: 401 });
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(recusa)))).rejects.toBe(recusa);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: intencaoDe(RAIZ),
+      });
+    });
+
     it('an intent an EARLIER run left at this step counts too ⇒ `criacao-incerta`, the intent kept', async () => {
       const bug = new TypeError('defeito');
       const antiga = { ...intencaoDe(RAIZ), execucao: 'exec-anterior' };
