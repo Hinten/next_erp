@@ -18,6 +18,7 @@ import { IconInfoCircle, IconLogin2, IconPaperclip, IconSend } from '@tabler/ico
 import { FirebaseError } from 'firebase/app';
 import { setDoc, writeBatch } from 'firebase/firestore';
 import {
+  FILETYPE,
   ORIGEM_CONVERSA,
   ORIGEM_RULES,
   WHATSAPP_ANEXO_LIMITS,
@@ -294,7 +295,6 @@ function ComposerInput({
     return () => clearTimeout(t);
   }, [conversaId, text]);
 
-  const uploading = attachments.some((a) => a.status === 'uploading');
   const doneAttachments = attachments.filter(
     (a) => a.status === 'done' && a.arquivoRef && a.filetype,
   );
@@ -305,12 +305,12 @@ function ComposerInput({
   const canSend =
     !encerrada &&
     !sending &&
-    !uploading &&
+    // Never send a partial batch and clear the failed files along with it.
+    doneAttachments.length === attachments.length &&
     !overLimit &&
     (text.trim() !== '' || doneAttachments.length > 0);
-  // The Graph API drops audio captions (outbound.ts `performSend`), so a typed
-  // caption alongside an audio attachment won't reach WhatsApp — only the thread.
-  const audioCaptionDropped = attachments.some((a) => a.filetype === 'audio') && text.trim() !== '';
+  // Only the first attachment carries the caption. WhatsApp omits it for audio.
+  const audioCaptionDropped = attachments[0]?.filetype === FILETYPE.audio && text.trim() !== '';
 
   function insertAtCursor(insert: string) {
     const el = textareaRef.current;
@@ -331,6 +331,9 @@ function ComposerInput({
   }
 
   function validateAndAdd(files: File[]) {
+    // Allow reselecting the same files even after a rejected selection.
+    resetFileRef.current?.();
+    if (sending) return;
     if (!podeAnexar) {
       notifications.show({ color: 'red', message: 'Este canal não permite anexos.' });
       return;
@@ -339,7 +342,7 @@ function ComposerInput({
     if (files.length > remaining) {
       notifications.show({
         color: 'red',
-        message: `Limite de ${rules.maximoAnexos} anexo(s) para este canal.`,
+        message: `Você pode enviar até ${rules.maximoAnexos} anexos por vez.`,
       });
       return;
     }
@@ -360,7 +363,6 @@ function ComposerInput({
       }
       void startUpload(file);
     }
-    resetFileRef.current?.();
   }
 
   async function startUpload(file: File) {
@@ -601,7 +603,7 @@ function ComposerInput({
         </Alert>
       )}
 
-      <AttachmentChips attachments={attachments} onRemove={removeAttachment} />
+      <AttachmentChips attachments={attachments} onRemove={removeAttachment} disabled={sending} />
 
       <Group align="flex-end" gap="xs" wrap="nowrap">
         {podeAnexar && (
@@ -612,8 +614,14 @@ function ComposerInput({
             onChange={(files) => files.length > 0 && validateAndAdd(files)}
           >
             {(props) => (
-              <Tooltip label="Anexar arquivo">
-                <ActionIcon {...props} variant="subtle" color="gray" aria-label="Anexar">
+              <Tooltip label={`Anexar até ${rules.maximoAnexos} arquivos`}>
+                <ActionIcon
+                  {...props}
+                  disabled={sending}
+                  variant="subtle"
+                  color="gray"
+                  aria-label="Anexar"
+                >
                   <IconPaperclip size={20} />
                 </ActionIcon>
               </Tooltip>
