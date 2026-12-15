@@ -1119,6 +1119,8 @@ export type PaymentImportOutcome =
   | 'pedido-nao-encontrado-expirado'
   /** #1087 — no pedido, and the payment is terminally dead. Nothing to reserve. */
   | 'pedido-nao-encontrado-pagamento-morto'
+  /** No pedido, and ML has no order or pack by the payment's key (e.g. a shipment id). */
+  | 'pedido-nao-encontrado-order-inexistente'
   | 'stale';
 
 /**
@@ -1130,6 +1132,7 @@ export type PaymentImportOutcome =
 const PAYMENT_OUTCOMES_DROP: ReadonlySet<PaymentImportOutcome> = new Set([
   'pedido-nao-encontrado-expirado',
   'pedido-nao-encontrado-pagamento-morto',
+  'pedido-nao-encontrado-order-inexistente',
 ]);
 
 /**
@@ -1367,8 +1370,9 @@ export async function processNotificationPayload(
     // `orders_v2` will ever arrive for it and the pedido would never exist,
     // leaving the unit unreserved while the buyer holds it. Ask the order topic
     // to import it. `orderImport.ts` stays the only pedido creator; this only
-    // addresses it. The two refusal arms (`-expirado`, `-pagamento-morto`) never
-    // reach here — they carry their own skip value and dispose as `drop`.
+    // addresses it. The three refusal arms (`-expirado`, `-pagamento-morto`,
+    // `-order-inexistente`) never reach here — they carry their own skip value
+    // and dispose as `drop`.
     if (result.skipped === 'pedido-nao-encontrado' && result.orderId != null) {
       const agendamento = await bootstrapRunner({
         orderId: result.orderId,
