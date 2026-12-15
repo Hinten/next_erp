@@ -414,6 +414,17 @@ export async function resolverContatoWhatsapp(
       clienteId = bsuid.clienteId;
       criarTelefone = !cadastro.length || noCadastro(clienteId);
     } else if (telefone?.ativa) {
+      // A number handed to a new owner after its previous one changed number keeps
+      // that change as its ownership boundary (`sucessoraId` + `ultimaTransicaoEm`,
+      // kept when re-pointed below). A late message from before it — a sweep
+      // re-drive, a retry — is the previous owner's history, never the new one's.
+      // A transition TARGET carries the stamp too but no `sucessoraId`: a late
+      // message from a number that was already that cliente's stays theirs.
+      if (telefone.sucessoraId && contato.timestamp <= (telefone.ultimaTransicaoEm ?? -Infinity))
+        return {
+          kind: 'pending',
+          motivo: 'Mensagem anterior à troca de dono deste número. Confirme o cliente.',
+        };
       clienteId = telefone.clienteId;
       if (
         automatico &&
@@ -544,6 +555,8 @@ export async function resolverContatoWhatsapp(
           ref,
           whatsappIdentidadeCollection.parse({
             ...claim,
+            // The previous owner's departure is this claim's ownership boundary.
+            sucessoraId: stored?.sucessoraId ?? null,
             ultimaTransicaoEm: stored?.ultimaTransicaoEm ?? null,
           }),
         );
@@ -596,6 +609,25 @@ export async function resolverContatoWhatsapp(
 }
 
 /** Provider transitions are conditional on BOTH their event clock and the predecessor. */
+/**
+ * The predecessor phone the cadastro guard compares against. The resolver matches
+ * and stores a Brazilian mobile in its 9th-digit form (`telefoneCanonicoWhatsapp`)
+ * while Meta's wa_id may keep the old 8-digit one, and the shared guard compares
+ * by shape only — so when the cliente's main phone IS the provider's number in its
+ * other spelling, hand the guard the stored spelling. A different number still
+ * fails it: the guard exists to catch a cadastro that moved since identification.
+ */
+function telefoneAnteriorDaTransicao(
+  telefoneCliente: string | null | undefined,
+  contato: ContatoWhatsapp,
+  old: { telefoneClienteNoVinculo?: string | null },
+): string | null {
+  const anterior = contato.telefone ?? old.telefoneClienteNoVinculo ?? null;
+  return contato.telefone && telefoneCorrespondeWhatsapp(telefoneCliente, contato.telefone)
+    ? (telefoneCliente ?? anterior)
+    : anterior;
+}
+
 export async function aplicarTransicaoWhatsapp(
   db: Firestore,
   contato: ContatoWhatsapp,
@@ -684,7 +716,7 @@ export async function aplicarTransicaoWhatsapp(
           : buildClienteTelefonePatch(cliente, {
               tipo: 'whatsapp',
               telefone: newPhone,
-              telefoneAnterior: contato.telefone ?? old.telefoneClienteNoVinculo,
+              telefoneAnterior: telefoneAnteriorDaTransicao(cliente.telefone, contato, old),
             });
     } catch (error) {
       if (!(error instanceof ClienteTelefoneConflitoError)) throw error;

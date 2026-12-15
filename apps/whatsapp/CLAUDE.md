@@ -462,7 +462,10 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
      and another cliente does, an automatic claim follows the cadastro; a
      `confirmadaManualmente` one never moves). Routing through it re-stamps
      `telefoneClienteNoVinculo`, the proof the outbound guard asks for. A number retired by
-     a transition is a new owner for messages after the change; an older one stays pending;
+     a transition is a new owner for messages after the change; an older one stays pending,
+     also once the number is handed over (the claim keeps `sucessoraId` + `ultimaTransicaoEm`
+     as its ownership boundary; a transition TARGET has no `sucessoraId`, so it is unaffected).
+     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
   2. `clientes.telefone` in every shape, both 9th-digit spellings included
      (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
   3. nobody → a cliente created in the same transaction under `clienteAutomaticoWhatsappId`
