@@ -67,6 +67,7 @@ import {
   identityValue,
   isSameCliente,
   isSameEmail,
+  nomeDoContato,
   normalizeNome,
   sanitizeTelefone,
   shouldUpdateName,
@@ -97,8 +98,10 @@ export interface FindOrCreateClienteInput {
 
 /**
  * A marketplace observation cannot mint a cliente from weak signals alone.
- * Manual web creation and WhatsApp confirmation use different flows and are
- * deliberately unaffected by this server-side importer guard.
+ * Manual web creation and WhatsApp use different flows and are deliberately
+ * unaffected by this server-side importer guard: a WhatsApp contact creates its
+ * cliente from its phone (`resolverContatoWhatsapp` in `apps/whatsapp`), where
+ * the number is the identity the channel itself verified.
  */
 export class ClienteSemIdentidadeForteError extends Error {
   constructor() {
@@ -684,7 +687,9 @@ async function findOrCreateClienteTx(
     idMercadoLivreConflito =
       outroDonoNoCreate == null ? null : { outroCliente: outroDonoNoCreate, carimboRecusado: true };
 
-    const nome = normalizeNome(fields.nome);
+    // A placeholder name (empty, `Anônimo`, one character) is stored as the
+    // formatted phone instead — the rule the WhatsApp resolver applies too.
+    const nome = nomeDoContato([fields.nome], telefone);
     selectedCliente = clienteCollection.parse({
       tipo: fields.tipo,
       nome,

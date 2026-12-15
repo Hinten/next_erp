@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { telefoneQueryShapes } from '@delfrance/core/phone';
+import { telefoneShapesWhatsapp } from '@delfrance/core/phone';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   arquivoCollection,
@@ -198,11 +198,18 @@ export async function confirmarVinculoWhatsapp(
       nome: pending.nome,
       timestamp: pending.ultimaMensagemEm,
     };
-    if (contato.bsuid && !contato.portfolioId)
+    // Without a portfolio the BSUID is skipped and the phone identifies the contact,
+    // exactly as in the automatic resolver; only a phoneless contact needs one.
+    if (contato.bsuid && !contato.portfolioId && !contato.telefone)
       throw new WhatsappVinculoConflitoError(
         'Configure o ID do portfólio empresarial na integração.',
       );
-    if (contato.bsuid && pending.portfolioId != null && pending.portfolioId !== conta.portfolioId)
+    if (
+      contato.bsuid &&
+      contato.portfolioId &&
+      pending.portfolioId != null &&
+      pending.portfolioId !== conta.portfolioId
+    )
       throw new WhatsappVinculoConflitoError(
         'O portfólio empresarial mudou. Reprocesse o contato e revise a identificação.',
       );
@@ -403,7 +410,7 @@ export async function detalheVinculoWhatsapp(db: Firestore, id: string, cursor?:
   const candidates = pendencia.telefone
     ? await clienteCollection
         .ref(db, {})
-        .where('telefone', 'in', telefoneQueryShapes('+' + pendencia.telefone))
+        .where('telefone', 'in', telefoneShapesWhatsapp(pendencia.telefone))
         .limit(20)
         .get()
     : null;
