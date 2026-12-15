@@ -287,6 +287,13 @@ export const clienteMeta: CollectionMetadata = {
     // `cpf_cnpj` and `telefone` render masked/formatted (LGPD) at the page.
     columns: ['nome', 'tipo', 'cpf_cnpj', 'email', 'telefone', 'ultimaModificacao'],
   },
+  // ClientePicker (new pedido, Frete tab, WhatsApp links) and the /pedidos
+  // Cliente column filter open a CollectionSelect ordered by RECENCY_SORT
+  // (`ultimaModificacao desc, timestamp desc`). Both pickers used to re-declare
+  // that sort locally with this flag unset, so the meta-test never asked for
+  // the composite and none was declared: on Enterprise every picker opening
+  // was a full `clientes` scan (2026-12 read-cost audit).
+  pickerRecencySort: true,
 };
 
 export const cliente = { schema: clienteSchema, meta: clienteMeta };
