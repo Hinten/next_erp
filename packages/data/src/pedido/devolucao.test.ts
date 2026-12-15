@@ -663,6 +663,7 @@ describe('buildDevolucaoIntegralSeed', () => {
     error: 'boom',
     dtImpressao: 111,
     lastMarketplaceUpdate: 222,
+    notaShopee: { erro: 'invoice_values inválido' },
     ultimaModificacao: 333,
     timestamp: 444,
     foiImpresso: true,

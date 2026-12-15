@@ -54,6 +54,7 @@ describe('buildDuplicarPedidoSeed', () => {
     error: 'boom',
     dtImpressao: 111,
     lastMarketplaceUpdate: 222,
+    notaShopee: { erro: 'invoice_values inválido' },
     dataIndisponivelEstoque: 333,
     dataRemocaoEstoque: 444,
     ultimaModificacao: 555,
@@ -126,6 +127,7 @@ describe('buildDuplicarPedidoSeed', () => {
     // notice a key being DELETED from it.
     expect(values.dtImpressao).toBeNull();
     expect(values.lastMarketplaceUpdate).toBeNull();
+    expect(values.notaShopee).toBeNull();
     expect(values.ultimaModificacao).toBeNull();
     expect(values.timestamp).toBeNull();
     expect(values.error).toBeNull();

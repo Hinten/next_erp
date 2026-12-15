@@ -366,6 +366,29 @@ export const capturaCompradorSchema = z.strictObject({
 });
 export type CapturaComprador = z.infer<typeof capturaCompradorSchema>;
 
+// Server-owned fiscal snapshot. A failed reconciliation is retained so the
+// issuer can explain the block without persisting the raw marketplace payload.
+export const notaShopeeSchema = z.union([
+  z.strictObject({ erro: z.string().min(1) }),
+  z.strictObject({
+    vProd: z.number().nonnegative(),
+    vDesc: z.number().nonnegative(),
+    vFrete: z.number().nonnegative(),
+    vOutro: z.number().nonnegative(),
+    vNF: z.number().nonnegative(),
+    itens: z
+      .array(
+        z.strictObject({
+          id: z.string().min(1),
+          quantidade: z.number().int().positive(),
+          unitario: z.number().nonnegative(),
+        }),
+      )
+      .min(1),
+  }),
+]);
+export type NotaShopee = z.infer<typeof notaShopeeSchema>;
+
 /**
  * Pedido schema — aligned with the legacy Flutter `Pedido` class
  * (`.old/packages/pedido/lib/src/models.dart:2537–3498`). Every field
@@ -500,6 +523,7 @@ export const pedidoSchema = z.object({
   // unindexed field is a silent full scan billed by the byte (rule 1).
   valorCobrado: z.number().nullable().default(null).describe('Valor cobrado'),
   descontoTotal: z.number().default(0).describe('Desconto total'),
+  notaShopee: notaShopeeSchema.nullable().default(null).describe('Valores fiscais da Shopee (CIF)'),
 
   // Timestamps — all stored as µs since epoch ----------------------------
   timestamp: microsSinceEpoch('Criação').nullable().default(null),
@@ -767,6 +791,8 @@ export const pedidoMeta: CollectionMetadata = {
     // Provider event-clock watermark. Client creates may omit/seed null, but
     // only server importers may advance, change or remove it afterwards.
     'lastMarketplaceUpdate',
+    // Only the importer can supply or clear the amounts used for issuance.
+    'notaShopee',
   ],
 };
 

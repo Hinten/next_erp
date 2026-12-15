@@ -38,10 +38,12 @@ import {
   type ItemDoPedido,
   type MarketplacePedido,
   type ModalidadeFrete,
+  type NotaShopee,
 } from '@delfrance/schemas';
 import type { ShopeeOrderDetailRow } from '@delfrance/integrations-shopee';
 
 import type { CapturaComprador } from './comprador';
+import { calcularNotaShopee } from './notaShopee';
 import { estadoPedidoDeOrderStatus, type AlvoEstadoShopee } from './orderStatusMaps';
 
 /* -------------------------------------------------------------------------- */
@@ -267,6 +269,7 @@ export interface GrupoSempreShopee {
 
 /** Written only while `hasUserInteraction !== true`. */
 export interface GrupoDadosShopee {
+  readonly notaShopee?: NotaShopee | null;
   readonly itens: readonly ItemDoPedido[];
   readonly valorCobrado: number | null;
   /**
@@ -441,6 +444,7 @@ export function mapearPedidoShopee(args: MapearPedidoShopeeArgs): PedidoMapeadoS
           : { tipo: 'limpar-se-nosso' },
     },
     dados: {
+      notaShopee: calcularNotaShopee(detalhe, itens, frete.modalidade),
       itens,
       valorCobrado: valorCobradoDoPedido(itens, descontoTotal, frete),
       // ⚠️ The money model's ORDER-level slot, never `descontoDasLinhas`. Each

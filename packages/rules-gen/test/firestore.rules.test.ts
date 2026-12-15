@@ -385,6 +385,7 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
 
     it('denies changing, clearing or removing either watermark while normal fields remain writable', async () => {
       await seed('pedidos/wm-upd', {
+        notaShopee: { erro: 'invoice_values inválido' },
         estado: 'iniciado',
         ehSaida: true,
         lastMarketplaceUpdate: 1_700_000_000_000_000,
@@ -399,6 +400,9 @@ describe.skipIf(!EMULATED)('generated firestore.rules', () => {
         await assertFails(updateDoc(ref, { lastMarketplaceUpdate: 1_800_000_000_000_000 }));
         await assertFails(updateDoc(ref, { lastMarketplaceUpdate: null }));
         await assertFails(updateDoc(ref, { lastMarketplaceUpdate: deleteField() }));
+        await assertFails(updateDoc(ref, { notaShopee: { vNF: 1 } }));
+        await assertFails(updateDoc(ref, { notaShopee: null }));
+        await assertFails(updateDoc(ref, { notaShopee: deleteField() }));
       }
       for (const client of [pagamentoWriter(), su()]) {
         const ref = doc(client, 'pedidos/wm-upd/pagamentos/p1');

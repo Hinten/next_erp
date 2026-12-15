@@ -1277,6 +1277,9 @@ export const shopeeOrderDetailRowSchema = z
     total_amount: wireNumber().nullable().default(null),
     package_list: z.array(shopeePackageSchema).nullable().default(null),
     invoice_data: shopeeInvoiceDataSchema.nullable().default(null),
+    // Brazil, CIF imports only. Validate separately so an incomplete fiscal
+    // breakdown can block invoicing without dropping the order or its shipment.
+    invoice_values: z.unknown().nullable().optional(),
     actual_shipping_fee: wireNumber().nullable().default(null),
     estimated_shipping_fee: wireNumber().nullable().default(null),
     shipping_carrier: z.string().nullable().default(null),

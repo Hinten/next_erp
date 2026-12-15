@@ -44,6 +44,7 @@ import { observadoDoPacoteDetalhe, type PacoteObservadoShopee } from './fretePus
 import { salvarFreteShopee } from './freteTx';
 import { SUBTIPO_PAGAMENTO_DIVERGENTE } from './incidentesProduto';
 import { mapearItensShopee } from './itens';
+import { calcularNotaShopee } from './notaShopee';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee, makePedidoIdShopee } from './orderIds';
 import { microsDeSegundosShopee } from './orderMapping';
 
@@ -904,6 +905,147 @@ function escrowSGCom(
 }
 
 const INCIDENTE_DIVERGENTE_PATH = `${PEDIDO_PATH}/incidentes/${SUBTIPO_PAGAMENTO_DIVERGENTE}`;
+
+describe('Shopee CIF — invoice_values', () => {
+  const exemplo = {
+    original_price: 100,
+    seller_discount: 10,
+    shopee_discount: 8,
+    voucher_from_seller: 5,
+    voucher_from_shopee: 6,
+    pix_discount_seller: 2,
+    pix_discount_shopee: 4,
+    buyer_paid_shipping_fee: 10,
+    buyer_transaction_fee: 3,
+    buyer_service_fee: 1.5,
+    coins: 5,
+    payment_promotion: 2,
+    buyer_total_amount: 72.5,
+    Comission_service_fee: 15,
+    commision_fee: 12,
+    service_fee: 3,
+    Invoice_expected_value: 81,
+  };
+  const detalhe = (invoice_values: unknown) =>
+    detalheBR({
+      invoice_values,
+      item_list: [
+        {
+          ...detalheSG().item_list![0],
+          model_quantity_purchased: 2,
+          model_original_price: 50,
+          model_discounted_price: 15,
+        },
+      ],
+    });
+  it('CIF requests the breakdown, stores the fiscal amount and keeps settlement separate', async () => {
+    const c = cenario({ detalhe: detalhe([exemplo]), escrow: escrowSGCom() });
+    c.db.seed(`${INTEGRACAO_PATH}/${INT}`, {
+      ...c.db.store[`${INTEGRACAO_PATH}/${INT}`]!.data,
+      modalidadeFreteImportacao: MODALIDADE_FRETE.cif,
+    });
+    __resetAllReadCaches();
+    await importar(c);
+    expect(c.getOrderDetail.mock.calls[0]![0].responseOptionalFields).toContain('invoice_values');
+    expect(c.db.store[PEDIDO_PATH]!.data.notaShopee).toMatchObject({
+      vProd: 100,
+      vDesc: 32,
+      vFrete: 10,
+      vOutro: 3,
+      vNF: 81,
+      itens: [{ quantidade: 2, unitario: 50 }],
+    });
+    expect(c.db.store[`${PAGAMENTOS_PATH}/${PAGAMENTO_ID}`]!.data.valor).toBe(31.99);
+    expect((await importar(c)).acao).toBe('ignorado-sem-mudanca');
+    c.getOrderDetail.mockResolvedValue({
+      order_list: [detalhe([{ ...exemplo, Invoice_expected_value: 81.01 }])],
+    });
+    await importar(c);
+    expect(c.db.store[PEDIDO_PATH]!.data.notaShopee).toMatchObject({
+      erro: expect.stringContaining('invoice_expected_value'),
+    });
+  });
+
+  it('retries without the field only if the provider explicitly rejects invoice_values', async () => {
+    const c = cenario();
+    c.db.seed(`${INTEGRACAO_PATH}/${INT}`, {
+      ...c.db.store[`${INTEGRACAO_PATH}/${INT}`]!.data,
+      modalidadeFreteImportacao: MODALIDADE_FRETE.cif,
+    });
+    __resetAllReadCaches();
+    c.getOrderDetail.mockRejectedValueOnce(
+      new ShopeeApiError('invalid field', {
+        code: 'order.error_param',
+        kind: 'other',
+        httpStatus: 200,
+        path: '/api/v2/order/get_order_detail',
+        providerMessage: 'unsupported field invoice_values',
+      }),
+    );
+    await importar(c);
+    expect(c.getOrderDetail).toHaveBeenCalledTimes(2);
+    expect(c.getOrderDetail.mock.calls[1]![0]).not.toHaveProperty('responseOptionalFields');
+    expect(c.db.store[PEDIDO_PATH]!.data.notaShopee ?? null).toBeNull();
+    const erro = erroApi('order.error_param');
+    c.getOrderDetail.mockRejectedValueOnce(erro);
+    await expect(importar(c)).rejects.toBe(erro);
+    expect(c.getOrderDetail).toHaveBeenCalledTimes(3);
+  });
+
+  it('FOB keeps the default request and ignores even an unsolicited breakdown', async () => {
+    const c = cenario({ detalhe: detalhe([exemplo]), escrow: escrowSGCom() });
+    await importar(c);
+    expect(c.getOrderDetail.mock.calls[0]![0]).not.toHaveProperty('responseOptionalFields');
+    expect(c.db.store[PEDIDO_PATH]!.data.notaShopee ?? null).toBeNull();
+  });
+
+  const calcular = (dados: unknown) =>
+    calcularNotaShopee(
+      detalhe(dados),
+      [{ ensureUniqueId: 'a', quantidade: 2 }],
+      MODALIDADE_FRETE.cif,
+    );
+  it('caps 40 at 34 and accepts quoted values and the formula spelling', () => {
+    expect(
+      calcular([
+        {
+          ...exemplo,
+          seller_discount: 0,
+          pix_discount_seller: 0,
+          shopee_discount: 15,
+          voucher_from_shopee: 10,
+          pix_discount_shopee: 15,
+          commission_fee: 24,
+          service_fee: 10,
+          commision_fee: undefined,
+          Comission_service_fee: undefined,
+          buyer_paid_shipping_fee: '60.00',
+          buyer_transaction_fee: 10,
+          Invoice_expected_value: undefined,
+          invoice_expected_value: 131,
+        },
+      ]),
+    ).toMatchObject({ vDesc: 39, vNF: 131 });
+  });
+  it('uses explicit zero freight and uncapped discounts below the limit', () => {
+    expect(
+      calcular([
+        { ...exemplo, buyer_paid_shipping_fee: 0, shopee_discount: 0, Invoice_expected_value: 76 },
+      ]),
+    ).toMatchObject({ vFrete: 0, vDesc: 27, vNF: 76 });
+  });
+  it('rejects ambiguous, incomplete or inconsistent breakdowns', () => {
+    for (const dados of [
+      [],
+      [exemplo, exemplo],
+      [{ ...exemplo, buyer_paid_shipping_fee: undefined }],
+      [{ ...exemplo, original_price: 99, Invoice_expected_value: 80 }],
+      [{ ...exemplo, commission_fee: 11 }],
+    ]) {
+      expect(calcular(dados)).toHaveProperty('erro');
+    }
+  });
+});
 
 describe('importarPedidoShopee — o dinheiro da ordem (paridade com o legado)', () => {
   it('a modalidade da CONTA semeia o bloco no CREATE; CIF põe o frete na nota e no pagamento', async () => {

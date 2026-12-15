@@ -536,6 +536,7 @@ export function estadoInicialDevolucaoIntegral(origin: Record<string, unknown>) 
  * entrada as printed.
  */
 export const DEVOLUCAO_INTEGRAL_STRIP_KEYS = [
+  'notaShopee',
   'estado',
   'dtImpressao',
   'foiImpresso',

@@ -82,6 +82,8 @@ export interface GeneratorItem {
    * onto the NF-e (`pedido_nfe_base.dart:932`).
    */
   readonly vFrete?: number;
+  /** Other operation charges, including buyer installment fees. */
+  readonly vOutro?: number;
   /**
    * Pre-built `<imposto>...</imposto>` XML for this det. The generator splices
    * it in as-is; tributary computation lives in the caller (Phase D follow-up).
