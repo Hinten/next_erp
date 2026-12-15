@@ -9,6 +9,7 @@ import {
   reprocessDeferredNotifications,
   reprocessNotifications,
 } from '../../lib/freight/notificacao';
+import { rastrearEtiquetasPendentes } from '../../lib/freight/rastreioPeriodico';
 import { getDb } from './lib/admin';
 import * as notificationHandlers from './processNotification';
 
@@ -55,6 +56,41 @@ export const reprocessMelhorEnvioNotifications = onSchedule(
     if (deferred.errors.length > 0) {
       logger.warn('[melhor-envio] deferred reprocess sweep had per-doc failures', {
         errors: deferred.errors.slice(0, 10),
+      });
+    }
+  },
+);
+
+/**
+ * The legacy `rastreioMelhorEnvios` poll: catches up every label whose status
+ * change the webhook never delivered (see `lib/freight/rastreioPeriodico.ts`).
+ * Its own function, so a slow or failing Melhor Envio tracking call never
+ * starves the notification sweep above.
+ */
+export const rastrearEtiquetasMelhorEnvio = onSchedule(
+  {
+    schedule: 'every 30 minutes',
+    timeZone: 'America/Sao_Paulo',
+    secrets: ['MELHOR_ENVIO_CLIENT_ID', 'MELHOR_ENVIO_CLIENT_SECRET'],
+    timeoutSeconds: 540,
+    // Two overlapping ticks would only race each other's preconditions.
+    maxInstances: 1,
+  },
+  async () => {
+    const cacheMark = readCacheMark();
+    const result = await rastrearEtiquetasPendentes(getDb());
+    logger.info('[melhor-envio] tracking poll', {
+      candidatos: result.candidatos,
+      consultados: result.consultados,
+      limiteAtingido: result.limiteAtingido,
+      contagem: result.contagem,
+      aplicados: result.aplicados,
+      readCache: readCacheDelta(cacheMark),
+    });
+    if (result.falhas.length > 0 || result.limiteAtingido) {
+      logger.warn('[melhor-envio] tracking poll needs attention', {
+        falhas: result.falhas.slice(0, 10),
+        limiteAtingido: result.limiteAtingido,
       });
     }
   },

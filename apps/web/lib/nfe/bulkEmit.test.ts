@@ -13,7 +13,13 @@ import {
   type NFeEmitResult,
   type NFeHttpClient,
 } from '@delfrance/integrations-nfe/http-provider';
-import { ESTADO_NFE, IE_SENTINELA, TIPO_CLIENTE } from '@delfrance/schemas';
+import {
+  ESTADO_FRETE,
+  ESTADO_NFE,
+  ESTADO_PEDIDO,
+  IE_SENTINELA,
+  TIPO_CLIENTE,
+} from '@delfrance/schemas';
 import type { Pedido } from '@delfrance/schemas';
 
 const h = vi.hoisted(() => ({
@@ -327,6 +333,23 @@ describe('dispatchEmitirNFe', () => {
 });
 
 describe('useEmitirNFeAction — single-row run', () => {
+  it('passes a cancelled return to the API even with cancelled freight, but blocks the sale', () => {
+    const { result } = renderHook(() => useEmitirNFeAction());
+    const { rowIneligibleReason, rowEligibilityFields } = result.current.action;
+    expect(rowEligibilityFields).toEqual(
+      expect.arrayContaining(['estado', 'ehSaida', 'saidasRelacionadas']),
+    );
+    const row = { ...fakeRow('e1'), path: 'pedidos/e1' };
+    row.data.estado = ESTADO_PEDIDO.cancelado;
+    row.data.ehSaida = false;
+    row.data.freteInicial = { estado: ESTADO_FRETE.cancelado } as Pedido['freteInicial'];
+    expect(rowIneligibleReason?.(row)).toMatch(/cancelado/i);
+    row.data.saidasRelacionadas = ['o1'];
+    expect(rowIneligibleReason?.(row)).toBeNull();
+    row.data.ehSaida = true;
+    expect(rowIneligibleReason?.(row)).toMatch(/cancelado/i);
+  });
+
   it('wires the Firestore-backed loader, built from getFirebaseFirestore(), into the dispatcher', async () => {
     const carregar = loaderMock();
     h.carregadorContextoRejeicao.mockReturnValue(carregar);

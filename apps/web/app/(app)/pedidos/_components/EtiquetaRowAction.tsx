@@ -41,7 +41,7 @@
  * click on the next hover (a Melhor Envio buy shows its saldo first). They
  * print nothing, so no paid re-check runs on them.
  */
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import Link from 'next/link';
 import { Anchor, Button, Stack, Text } from '@mantine/core';
 import {
@@ -83,7 +83,6 @@ import type { EtiquetaProviderUi } from '@/lib/checkout/etiqueta/types';
 import { printJob } from '@/lib/print-agent/printJob';
 import { useShopeeClient } from '@/lib/shopee/client';
 import { etiquetaMismatch, etiquetaRowState } from './etiquetaActions';
-import { EtiquetaComprarModal } from './EtiquetaComprarModal';
 import { MercadoLivreRastrearAction } from './MercadoLivreRastrearAction';
 import {
   freteComRotaConhecida,
@@ -150,7 +149,6 @@ export function EtiquetaRowAction({
   const tipo = tipoDeDespacho(docTipo, blocoTipo);
 
   const emAndamento = acao.emAndamento(pedidoId);
-  const [comprarOpen, setComprarOpen] = useState(false);
 
   const printLabelId = frete?.printLabelId ?? null;
   // The generic-label tipos (motoboy/outros) share the 'imprimir' action with
@@ -554,22 +552,20 @@ export function EtiquetaRowAction({
   if (action === 'comprar') {
     return (
       <>
+        {dialogosLocais}
         <Button
           size="xs"
           leftSection={<IconShoppingCart size={14} />}
-          onClick={() => setComprarOpen(true)}
-          disabled={!client}
+          onClick={() =>
+            iniciar('comprar', () =>
+              acao.abrirCompra({ pedido, pedidoId, intFreteId, needsPostedConfirm }),
+            )
+          }
+          loading={emAndamento === 'comprar'}
+          disabled={!client || emAndamento !== null}
         >
           Comprar etiqueta
         </Button>
-        <EtiquetaComprarModal
-          opened={comprarOpen}
-          onClose={() => setComprarOpen(false)}
-          pedido={pedido}
-          pedidoId={pedidoId}
-          intFreteId={intFreteId}
-          needsPostedConfirm={needsPostedConfirm}
-        />
       </>
     );
   }

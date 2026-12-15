@@ -14,10 +14,15 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { IconAlertCircle, IconCheck, IconChecks, IconClock, IconPencil } from '@tabler/icons-react';
-import { ESTADO_ENVIO, type Conversa, type EstadoEnvioMensagem } from '@delfrance/schemas';
+import {
+  ESTADO_ENVIO,
+  idFromRef,
+  type Conversa,
+  type EstadoEnvioMensagem,
+} from '@delfrance/schemas';
 import { etiquetaTint } from '@/lib/chat/etiquetaCores';
 import { lastMensagemPreview } from '@/lib/chat/preview';
-import { mensagemEhNossa } from '@/lib/chat/direcao';
+import { apresentacaoMensagem } from '@/lib/chat/direcao';
 import { hasDraft } from '@/lib/chat/draft';
 import { useLastMensagem } from '../_hooks/useLastMensagem';
 
@@ -48,16 +53,16 @@ function formatTime(ms: number | null | undefined): string {
 function DeliveryTick({
   estado,
   visualizado,
-  nossa,
+  showStatus,
   foreground,
 }: {
   estado: EstadoEnvioMensagem | undefined;
   visualizado: number | null | undefined;
   /** Whether WE sent the last message — the tile is not a receipt for theirs. */
-  nossa: boolean;
+  showStatus: boolean;
   foreground?: string;
 }) {
-  if (estado == null || !nossa) return null;
+  if (estado == null || !showStatus) return null;
   // ⚠️ The SECOND check means READ, matching `MensagemStatusIcon` in the thread,
   // and it is gated on `visualizado` ALONE for the same reason that component is.
   // Adding `estado === enviado` made it unreachable on WhatsApp, where the read
@@ -224,9 +229,15 @@ export function ConversaTile({
                   estado={lastMsg?.estadoEnvio}
                   foreground={tint?.color}
                   visualizado={lastMsg?.visualizado}
-                  nossa={
+                  showStatus={
                     lastMsg != null &&
-                    mensagemEhNossa(lastMsg, { myUid: meuUid, origem: conversa.origem })
+                    apresentacaoMensagem(lastMsg, {
+                      myUid: meuUid,
+                      origem: conversa.origem,
+                      customerUid: conversa.usarioOuterRef
+                        ? idFromRef(conversa.usarioOuterRef)
+                        : null,
+                    }).showStatus
                   }
                 />
               </Group>

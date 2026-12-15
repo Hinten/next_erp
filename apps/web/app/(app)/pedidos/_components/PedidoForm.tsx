@@ -97,6 +97,8 @@ export interface PedidoFormProps {
    * unless the user is editing estado manually.
    */
   liveEstado?: EstadoPedido;
+  /** A full return of a cancelled sale must be created cancelled. */
+  estadoFixo?: boolean;
   /**
    * Direction seed, consumed ONLY in create mode (`buildDefaults` starts the
    * form at `{ ...EMPTY_DEFAULTS, ehSaida }`). In edit mode the loaded doc's
@@ -341,6 +343,7 @@ export function PedidoForm({
   pedidoId,
   submitLabel = 'Salvar',
   liveEstado,
+  estadoFixo = false,
   ehSaida = true,
   fromCache,
   onSeeded,
@@ -928,7 +931,7 @@ export function PedidoForm({
           <Tabs.Panel value="estado" pt="md">
             <EstadoHistoricoTab
               form={form}
-              disabled={disabled}
+              disabled={disabled || estadoFixo}
               pedidoId={pedidoId}
               bloqueio={defaultValues ?? undefined}
             />

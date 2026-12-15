@@ -1,8 +1,8 @@
 'use client';
 
 /**
- * Post-save NF-e prompt for a paid entrada (#551, legacy decision 4): after an
- * entrada is saved with `estado === 'pago'`, has no NF-e yet and its operação
+ * Post-save NF-e prompt for a paid entrada or the full return of a cancelled
+ * sale. When the entrada has no NF-e yet and its operação
  * is fiscal, offer to emit the NF-e right away. Eligibility read failures skip
  * the prompt silently — the pedido is already saved, so this must never break
  * the save flow.
@@ -10,7 +10,7 @@
 import type { ReactNode } from 'react';
 import { FirebaseError } from 'firebase/app';
 import { notifications } from '@mantine/notifications';
-import { FIN_NFE_OPERACAO, idFromRef } from '@delfrance/schemas';
+import { ESTADO_PEDIDO, FIN_NFE_OPERACAO, idFromRef } from '@delfrance/schemas';
 import type { DevolucaoOperacaoInfo } from '@delfrance/data/pedido';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { createClientPedidoPort } from '@/lib/pedidos/clientPort';
@@ -20,13 +20,15 @@ import { useConfirmDialog } from './ConfirmDialog';
 
 export interface EmitirEntradaPromptArgs {
   pedidoId: string;
-  /** The just-saved estado — only `'pago'` triggers the prompt. */
+  /** The just-saved estado. */
   estado: unknown;
+  /** Only set when creating a full return of a cancelled sale. */
+  origemCancelada?: boolean;
   /** The just-saved `operacaoPedidoOuterRef` — the operação must be fiscal. */
   operacaoOuterRef: unknown;
   /**
    * Pre-resolved devolução operação (the #551 integral flow passes
-   * `seed.operacao`). When provided, eligibility is `operacao.fiscalCapable`
+   * the selected operação). When provided, eligibility is `operacao.fiscalCapable`
    * (a devolução entrada must be able to emit a finNFe 4 NF-e) and the
    * no-NFe probe is skipped — the entrada was created milliseconds ago.
    */
@@ -93,7 +95,11 @@ export function useEmitirEntradaPrompt(): UseEmitirEntradaPromptResult {
   const nfeClient = useNFeClient();
 
   async function promptEmitirEntrada(args: EmitirEntradaPromptArgs): Promise<void> {
-    if (args.estado !== 'pago') return;
+    const retornoFiscal =
+      args.estado === ESTADO_PEDIDO.cancelado &&
+      args.origemCancelada &&
+      args.operacao?.fiscalCapable;
+    if (args.estado !== ESTADO_PEDIDO.pago && !retornoFiscal) return;
     const { elegivel, devolucao } = await elegibilidade(args);
     if (!elegivel) return;
 

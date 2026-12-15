@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ESTADO_PEDIDO,
   itemDoPedidoSchema,
   pedidoSchema,
   type ItemDoPedido,
@@ -20,6 +21,7 @@ import {
   buildDevolucaoPedido,
   criarEntradaDevolucaoIntegral,
   criarSaidaComDevolucao,
+  estadoInicialDevolucaoIntegral,
   novosOriginsDeTroca,
   prepareDevolucaoSave,
   registrarIncidenteDeDevolucaoIntegral,
@@ -623,6 +625,19 @@ describe('the clone strip lists cover every server-owned estoque field', () => {
   });
 });
 
+describe('estadoInicialDevolucaoIntegral', () => {
+  it('adds only cancelled sales to the exchange states', () => {
+    for (const estado of Object.values(ESTADO_PEDIDO)) {
+      const inicial = estadoInicialDevolucaoIntegral({ ehSaida: true, estado });
+      if (estado === ESTADO_PEDIDO.cancelado) expect(inicial).toBe(ESTADO_PEDIDO.cancelado);
+      else if (['pago', 'estornadoParcialmente', 'finalizado'].includes(estado)) {
+        expect(inicial).toBe(ESTADO_PEDIDO.iniciado);
+      } else expect(inicial).toBeNull();
+      expect(estadoInicialDevolucaoIntegral({ ehSaida: false, estado })).toBeNull();
+    }
+  });
+});
+
 describe('buildDevolucaoIntegralSeed', () => {
   const origin = {
     ehSaida: true,
@@ -636,6 +651,9 @@ describe('buildDevolucaoIntegralSeed', () => {
     saidasRelacionadas: ['y'],
     itensDevolvidos: { o0: { p1: [item('p1', 1, 25)] } },
     estoqueAplicado: { depositoId: 'd1', ehSaida: true },
+    devolucaoAbertaEm: NOW,
+    disputaAbertaEm: NOW,
+    bloqueiosLiberados: [],
     // ⚠️ Both legacy markers, set. An origin the estoque sync has touched is
     // the ordinary case, and until #1168 they rode through into the clone —
     // survivable only while they were client-writable.
@@ -653,10 +671,10 @@ describe('buildDevolucaoIntegralSeed', () => {
     chNFePagamentoAntecipado: ['35260514200166000187550010000000071000000011'],
   };
 
-  function setup() {
+  function setup(estado = origin.estado) {
     return createFakeDevolucaoPort({
       docs: {
-        'pedidos/o1': origin,
+        'pedidos/o1': { ...origin, estado },
         'integracao/i1': { operacaoDevolucaoOuterRef: 'documents/operacao/opDev' },
         'operacao/opDev': OPERACAO_DEVOLUCAO,
       },
@@ -665,6 +683,41 @@ describe('buildDevolucaoIntegralSeed', () => {
       },
     });
   }
+
+  it('keeps the sale and return cancelled and preserves the fiscal reference at save', async () => {
+    const { port, docs } = setup(ESTADO_PEDIDO.cancelado);
+    const { values } = await buildDevolucaoIntegralSeed(port, { originId: 'o1', usuarioRef: null });
+    expect(values.estado).toBe(ESTADO_PEDIDO.cancelado);
+    const { entradaId } = await criarEntradaDevolucaoIntegral(port, {
+      originId: 'o1',
+      origemCancelada: true,
+      values: pedidoSchema.parse({ ...values, estado: ESTADO_PEDIDO.pago }),
+      operacaoNome: 'Devolução',
+    });
+    expect(docs.get(PEDIDO_PATH(entradaId))).toMatchObject({
+      ehSaida: false,
+      estado: ESTADO_PEDIDO.cancelado,
+      devolucaoAbertaEm: null,
+      disputaAbertaEm: null,
+      bloqueiosLiberados: null,
+      saidasRelacionadas: ['o1'],
+      itens: { p1: [{ quantidade: 3, dfeReferenciado: { chaveAcesso: chaveFake(2), nItem: 2 } }] },
+    });
+    expect(docs.get('pedidos/o1')).toMatchObject({
+      estado: ESTADO_PEDIDO.cancelado,
+      devolucaoAbertaEm: NOW,
+      disputaAbertaEm: NOW,
+      bloqueiosLiberados: [],
+      entradasRelacionadas: ['x', entradaId],
+    });
+  });
+
+  it('rejects an ineligible origin even through a direct link', async () => {
+    const { port } = setup(ESTADO_PEDIDO.fraude);
+    await expect(
+      buildDevolucaoIntegralSeed(port, { originId: 'o1', usuarioRef: null }),
+    ).rejects.toBeInstanceOf(PedidoConflictError);
+  });
 
   it('strips the state/print/error/notes metadata back to defaults', async () => {
     const { port } = setup();
@@ -747,15 +800,43 @@ describe('criarEntradaDevolucaoIntegral', () => {
   const entradaValues = (): Pedido =>
     saidaValues({ ehSaida: false, estado: 'iniciado', itensDevolvidos: null });
 
+  it.each([
+    [false, ESTADO_PEDIDO.cancelado],
+    [true, ESTADO_PEDIDO.pago],
+    [false, ESTADO_PEDIDO.fraude],
+  ] as const)(
+    'rejects a stale cancellation flag (%s) or ineligible state (%s) before minting',
+    async (origemCancelada, estado) => {
+      const { port, txWrites } = createFakeDevolucaoPort({
+        docs: { 'pedidos/o1': { ehSaida: true, estado } },
+      });
+      await expect(
+        criarEntradaDevolucaoIntegral(port, {
+          originId: 'o1',
+          origemCancelada,
+          values: entradaValues(),
+          operacaoNome: 'Devolução',
+        }),
+      ).rejects.toBeInstanceOf(PedidoConflictError);
+      expect(txWrites).toHaveLength(0);
+    },
+  );
+
   it('mints the numero, writes the entrada and union-updates the origin atomically', async () => {
     const { port, docs, txWrites } = createFakeDevolucaoPort({
       docs: {
         'counters/pedido': { value: 5 },
-        'pedidos/o1': { numero: 'VEN-000001', entradasRelacionadas: ['prev'] },
+        'pedidos/o1': {
+          ehSaida: true,
+          estado: 'pago',
+          numero: 'VEN-000001',
+          entradasRelacionadas: ['prev'],
+        },
       },
     });
     const { entradaId, numero } = await criarEntradaDevolucaoIntegral(port, {
       values: entradaValues(),
+      origemCancelada: false,
       originId: 'o1',
       operacaoNome: 'Devolução',
     });
@@ -782,7 +863,7 @@ describe('criarEntradaDevolucaoIntegral', () => {
     const { port, docs } = createFakeDevolucaoPort({
       docs: {
         'counters/pedido': { value: 5 },
-        'pedidos/o1': { numero: 'VEN-000001' },
+        'pedidos/o1': { ehSaida: true, estado: 'pago', numero: 'VEN-000001' },
         'clientes/c1/enderecos/e1': { nome: 'Origem', timestamp: 1, ultimaModificacao: 2 },
       },
     });
@@ -795,6 +876,7 @@ describe('criarEntradaDevolucaoIntegral', () => {
     const enderecoCopyPlan = planejarCopiasDeEndereco(changed, () => 'copy');
     const result = await criarEntradaDevolucaoIntegral(port, {
       values: changed,
+      origemCancelada: false,
       originId: 'o1',
       operacaoNome: 'Devolução',
       enderecoCopyPlan,
@@ -813,6 +895,7 @@ describe('criarEntradaDevolucaoIntegral', () => {
     await expect(
       criarEntradaDevolucaoIntegral(port, {
         values: entradaValues(),
+        origemCancelada: false,
         originId: 'o1',
         operacaoNome: 'Devolução',
       }),

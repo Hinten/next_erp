@@ -15,6 +15,13 @@ Hosting backend and retries persisted failures on a 30-minute schedule.
   `processMelhorEnvioNotification` queue.
 - `reprocessMelhorEnvioNotifications`: scheduled sweep for `failed` and
   `deferred` notification rows.
+- `rastrearEtiquetasMelhorEnvio`: 30-minute tracking poll (the port of the
+  legacy `rastreioMelhorEnvios`). It asks Melhor Envio for the tracking of every
+  labelled pedido whose freight state can still move, and updates the ones the
+  webhook missed. Its query needs the
+  `pedidos (freteInicial.estado, freteInicial.printLabelId)` index: deploy the
+  indexes BEFORE this function, or each tick full-scans `pedidos` (Enterprise
+  runs an unindexed query and bills the scan).
 
 ## Required configuration
 

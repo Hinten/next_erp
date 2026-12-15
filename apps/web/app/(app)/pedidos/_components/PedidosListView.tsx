@@ -346,7 +346,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
                   smart: buscaNumeroPedido,
                   isValid: (value) => value.trim().length > 0,
                   description:
-                    'Busca inteligente usa o número exato para formatos reconhecidos de Mercado Livre, Shopee e Amazon. Nos demais casos, busca por trecho.',
+                    'A busca inteligente usa o número exato para pedidos do ERP (ex. VEN-000042), da Loja Integrada (5 dígitos iniciados por 2 ou 5) e para formatos reconhecidos do Mercado Livre, da Shopee e da Amazon. Nos demais casos, busca por trecho.',
                 },
               },
               estado: {

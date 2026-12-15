@@ -1,6 +1,10 @@
 import type { Firestore } from 'firebase-admin/firestore';
 
-import { nfeConfigCollection, nfev4Collection } from '@delfrance/data/admin/collections';
+import {
+  nfeConfigCollection,
+  nfev4Collection,
+  pedidoCollection,
+} from '@delfrance/data/admin/collections';
 import {
   applyOutcome,
   autorizarLote,
@@ -32,7 +36,10 @@ import {
   CONTINGENCIA_MODO,
   emissaoNFeBloqueadaPorEstado,
   ESTADO_NFE,
+  ESTADO_PEDIDO,
+  FIN_NFE_OPERACAO,
   nfeConfigSchema,
+  origemDevolucaoCancelada,
   TIPO_NFE,
   type ContingenciaModo,
   type EstadoPedido,
@@ -156,6 +163,24 @@ export type TxOutcome =
  */
 export type OrigemDosBytes = 'gerados' | 'armazenados' | 'pos-epec';
 
+/** Only the return may emit. Verify both ends of the link written at creation. */
+async function devolucaoDeVendaCancelada(fs: Firestore, bundle: PedidoBundle, pedidoId: string) {
+  const origemId = origemDevolucaoCancelada(bundle.pedido);
+  if (
+    origemId === null ||
+    bundle.operacao.finNFe !== FIN_NFE_OPERACAO.devolucao ||
+    bundle.operacao.tipo !== TIPO_NFE.entrada
+  )
+    return false;
+  const origem = (await pedidoCollection.docRef(fs, {}, origemId).get()).data();
+  return (
+    origem?.ehSaida === true &&
+    origem.estado === ESTADO_PEDIDO.cancelado &&
+    Array.isArray(origem.entradasRelacionadas) &&
+    origem.entradasRelacionadas.includes(pedidoId)
+  );
+}
+
 /**
  * Phase 1 of the emit cycle: load + resolve + validate + compute the
  * stable nfev4 doc id. Pure (no SOAP, no Firestore writes). Throws
@@ -184,7 +209,11 @@ export async function prepareEmission(
   // — issuing one creates an undue tax liability. Blocks both the single-emit
   // route (→ 409) and the batch (→ "não emitidas" bucket).
   const estado = (bundle.pedido as { estado?: EstadoPedido }).estado;
-  if (estado != null && emissaoNFeBloqueadaPorEstado(estado)) {
+  if (
+    estado != null &&
+    emissaoNFeBloqueadaPorEstado(estado) &&
+    !(await devolucaoDeVendaCancelada(fs, bundle, pedidoId))
+  ) {
     throw new NFeBlockedError(
       pedidoId,
       `estado '${estado}' não permite emissão de NF-e (venda cancelada/estornada/fraude)`,

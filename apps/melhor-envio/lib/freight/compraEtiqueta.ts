@@ -390,8 +390,11 @@ export type ResultadoFinalizarCompraEtiqueta =
 /**
  * FINALIZE — class C (provider status and tracking come from Melhor Envio).
  * Re-derives the state from the transaction's pedido while it is STILL anchored
- * on this label, preserving terminal states and posted progress. Deletes the
- * claim in the same commit when it is still ours.
+ * on this label, preserving terminal states, posted progress and a saved
+ * checkout (`checkFinalizado` / `aguardandoRetirada` stay put when Melhor
+ * Envio has not posted yet: `resolverEstadoFinalCompraEtiqueta`). An estado it
+ * keeps is left out of the patch. Deletes the claim in the same commit when it
+ * is still ours.
  *
  * A `desvinculada` result means a bought label the pedido no longer points at.
  * The route must report it loudly rather than invite another purchase.

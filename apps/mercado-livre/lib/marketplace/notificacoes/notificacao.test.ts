@@ -2736,7 +2736,7 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
   ];
 
   /**
-   * #1087's other half. These two arms DECIDE something and then deliberately do
+   * #1087's other half. These three arms DECIDE something and then deliberately do
    * NOTHING, and reporting them as `done` is the failure mode the whole issue is
    * about: an outcome indistinguishable from work performed. They must report
    * `dropped` — the `ack` vs `ignore` distinction #813 turned on — and each must
@@ -2745,6 +2745,8 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
   const PAYMENT_DROP_CASES: ReadonlyArray<PaymentImportResult['skipped']> = [
     'pedido-nao-encontrado-expirado',
     'pedido-nao-encontrado-pagamento-morto',
+    // The key named no ML order or pack (a shipment id, measured 2026-12-14).
+    'pedido-nao-encontrado-order-inexistente',
   ];
 
   it.each(PAYMENT_DROP_CASES)('payments: a refused bootstrap (%s) reports DROPPED', async (s) => {
@@ -2796,13 +2798,14 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
       expect(r).toMatchObject({ outcome: 'done', detail: 'pedido-bootstrap-agendado' });
     });
 
-    it.each(['pedido-nao-encontrado-expirado', 'pedido-nao-encontrado-pagamento-morto'] as const)(
-      'never enqueues when the guard refused (%s)',
-      async (skipped) => {
-        const { pendingOrderBootstrapRunner } = await runComBootstrap(skipped, 424242);
-        expect(pendingOrderBootstrapRunner).not.toHaveBeenCalled();
-      },
-    );
+    it.each([
+      'pedido-nao-encontrado-expirado',
+      'pedido-nao-encontrado-pagamento-morto',
+      'pedido-nao-encontrado-order-inexistente',
+    ] as const)('never enqueues when the guard refused (%s)', async (skipped) => {
+      const { pendingOrderBootstrapRunner } = await runComBootstrap(skipped, 424242);
+      expect(pendingOrderBootstrapRunner).not.toHaveBeenCalled();
+    });
 
     it.each(['payment-404', 'marketplace-none', 'sem-order-key', 'stale', null] as const)(
       'never enqueues for an unrelated skip (%s)',

@@ -65,6 +65,7 @@ import { useDocSnapshot } from '@delfrance/data/hooks';
 import { DELETE_MARK } from '@delfrance/ui';
 import { chaveDeMidia, idFromRef } from './arquivoRef';
 import { FotoViewerModal } from './FotoViewerModal';
+import { ConversaoHeicError, prepararFotoParaEnvio } from './heic';
 import classes from './PhotoManager.module.css';
 
 /** A `Foto` plus the transient staged-deletion marker (keyed by `DELETE_MARK`). */
@@ -102,6 +103,19 @@ export function buildSortableIds(fotos: readonly FotoIdParts[]): string[] {
  * served from a public tokened URL), so the picker must not offer it.
  */
 export const PHOTO_MIME = IMAGE_MIME_TYPE.filter((t) => t !== MIME_TYPES.svg);
+
+/**
+ * The dropzone's `accept`: every {@link PHOTO_MIME} type, plus HEIC/HEIF by
+ * EXTENSION — Windows often hands a `.heic` over with an empty MIME type, and a
+ * type-only list would refuse it. A HEIC is converted to JPG in the browser
+ * before upload (`prepararFotoParaEnvio`), because the resize function cannot
+ * decode it.
+ */
+export const PHOTO_ACCEPT: Record<string, string[]> = {
+  ...Object.fromEntries(PHOTO_MIME.map((t) => [t, [] as string[]])),
+  [MIME_TYPES.heic]: ['.heic'],
+  [MIME_TYPES.heif]: ['.heif'],
+};
 
 /** Mirrors the 20 MiB photo cap in `storage.rules`. */
 export const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
@@ -167,7 +181,7 @@ export interface PhotoManagerProps {
    * create mode (nothing saved yet) → the manager renders `emptyOwnerMessage`
    * instead of a dead dropzone.
    */
-  uploadFoto?: (file: FileWithPath) => Promise<FotoRefs>;
+  uploadFoto?: (file: File) => Promise<FotoRefs>;
   /** Save-first message shown when `uploadFoto` is absent. */
   emptyOwnerMessage?: string;
   db: Firestore;
@@ -287,8 +301,14 @@ export function PhotoManager({
       const dedupKey = (ref: string, variantePath: string | null | undefined) =>
         `${chaveDeMidia(ref)}|${variantePath ? (remakeFakePath(variantePath) ?? variantePath) : ''}`;
       const seen = new Set(fotos.map((f) => dedupKey(f.arquivoOuterRef, f.variantePath)));
+      // HEIC → JPG first, for EVERY file before ANY upload: a photo that cannot
+      // be converted aborts the whole drop with nothing written to Storage.
+      // Non-HEIC files come back untouched, and the decoder chunk is only
+      // fetched when one of them really is HEIC.
+      const ready: File[] = [];
+      for (const file of files) ready.push(await prepararFotoParaEnvio(file, MAX_PHOTO_BYTES));
       const added: Foto[] = [];
-      for (const file of files) {
+      for (const file of ready) {
         const refs = await upload(file);
         const key = dedupKey(refs.arquivoOuterRef, section?.uid ?? null);
         if (seen.has(key)) continue; // dedup identical uploads in the same gallery
@@ -311,7 +331,7 @@ export function PhotoManager({
       console.error('[PhotoManager] upload failed', err);
       if (err instanceof FirebaseError) {
         setError(`Falha ao enviar a foto (${err.code}). ${err.message}`);
-      } else if (err instanceof StorageUploadError) {
+      } else if (err instanceof StorageUploadError || err instanceof ConversaoHeicError) {
         setError(err.message);
       } else {
         // Unexpected (non-Firebase) error: already logged above; rethrow so it
@@ -500,7 +520,7 @@ export function PhotoManager({
         <Dropzone
           onDrop={(files) => handleDrop(files)}
           onReject={notifyRejected}
-          accept={PHOTO_MIME}
+          accept={PHOTO_ACCEPT}
           maxSize={MAX_PHOTO_BYTES}
           loading={uploading}
           multiple
@@ -510,7 +530,7 @@ export function PhotoManager({
             <div>
               <Text size="sm">Arraste imagens aqui ou clique para selecionar</Text>
               <Text size="xs" c="dimmed">
-                JPG, PNG, GIF, WEBP, AVIF ou HEIC · até 20 MB
+                JPG, PNG, GIF, WEBP, AVIF ou HEIC (convertido para JPG) · até 20 MB
               </Text>
             </div>
           </Group>
@@ -575,7 +595,7 @@ export function PhotoManager({
                 <Dropzone
                   onDrop={(files) => handleDrop(files, section)}
                   onReject={notifyRejected}
-                  accept={PHOTO_MIME}
+                  accept={PHOTO_ACCEPT}
                   maxSize={MAX_PHOTO_BYTES}
                   loading={uploading}
                   multiple
