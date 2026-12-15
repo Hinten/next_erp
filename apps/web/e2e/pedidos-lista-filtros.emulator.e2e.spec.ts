@@ -11,8 +11,10 @@ import {
   applySelectFilter,
   applyTextFilter,
   closeColumnFilter,
+  deselectRowByText,
   expectRowHidden,
   expectRowVisible,
+  selectRowByText,
 } from './helpers/table-view';
 import { warmRoutes } from './helpers/warmup';
 
@@ -44,7 +46,7 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     // First-load route compilation can outlast the default 60s hook budget.
     test.setTimeout(240_000);
     fixtures = await seedPedidoFiltroFixtures(prefix);
-    await warmRoutes(browser, ['/pedidos']);
+    await warmRoutes(browser, ['/pedidos', '/clientes']);
   });
 
   test.afterAll(async () => {
@@ -177,5 +179,41 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await expectRowVisible(page, fixtures.anonimoCanalA);
     await expectRowHidden(page, fixtures.comClienteCanalA);
     await expectRowHidden(page, fixtures.comClienteCanalB);
+  });
+
+  test('Ver pedidos do cliente opens only the selected customer’s orders in a new tab', async ({
+    page,
+    context,
+  }) => {
+    const other = await seedPedidoFiltroFixtures(`${prefix}-outro`);
+    await page.goto('/clientes');
+    await applyTextFilter(page, 'Nome', prefix);
+    await expectRowVisible(page, fixtures.clienteId);
+    const action = page.getByRole('button', { name: 'Ver pedidos do cliente' });
+    await expect(action).toBeDisabled();
+    await selectRowByText(page, fixtures.clienteId);
+    await expect(action).toBeEnabled();
+    await selectRowByText(page, other.clienteId);
+    await expect(action).toBeDisabled();
+    await deselectRowByText(page, other.clienteId);
+
+    const originalUrl = page.url();
+    const newTab = context.waitForEvent('page');
+    await action.click();
+    const orders = await newTab;
+    const checkOrders = async () => {
+      await expect(activeFilterChip(orders, `Cliente: ${fixtures.clienteId}`)).toBeVisible();
+      await expectRowVisible(orders, fixtures.comClienteCanalA);
+      await expectRowVisible(orders, fixtures.comClienteCanalB);
+      await expectRowHidden(orders, fixtures.anonimoCanalA);
+      await expectRowHidden(orders, other.comClienteCanalA);
+    };
+    await checkOrders();
+    await orders.reload();
+    await checkOrders();
+    await expect(page).toHaveURL(originalUrl);
+    await expect(
+      page.getByRole('row', { name: new RegExp(fixtures.clienteId) }).getByRole('checkbox'),
+    ).toBeChecked();
   });
 });
