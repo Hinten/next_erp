@@ -652,6 +652,25 @@ describe('Enviar — the drafts of this conta on a new member, at the start', ()
     expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
   });
 
+  it('NEIGHBOUR: the delete answered NOT_FOUND, the draft gone ⇒ no warning; the create goes', async () => {
+    const rig = novaFamilia();
+    rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    rig.db.falharEscrita(RASCUNHO_RAIZ, grpc(5, 'NOT_FOUND'));
+    rig.db.antesDaProximaLeitura(RASCUNHO_RAIZ, async () => {
+      rig.db.falharEscrita(RASCUNHO_RAIZ, null);
+      await produtoLojaIntegradaLinkCollection
+        .docRef(asDb(rig.db), { produtoId: RAIZ_ENVIAR_LI }, 'rascunho')
+        .delete();
+    });
+    await enviar(rig);
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toBeUndefined();
+    expect(rig.logger.warn).not.toHaveBeenCalledWith(
+      '[loja-integrada/anuncio] rascunho-mudou',
+      expect.anything(),
+    );
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+  });
+
   it('NEIGHBOUR: a start with problems ⇒ the draft kept', async () => {
     const rig = novaFamilia({ familia: { raiz: { alturaCm: null } } });
     rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
