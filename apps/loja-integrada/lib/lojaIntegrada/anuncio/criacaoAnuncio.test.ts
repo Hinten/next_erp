@@ -1083,6 +1083,44 @@ describe('Enviar — races, ends and deaths around a create', () => {
     expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
   });
 
+  it.each<[string, 'releitura' | 'escrita']>([
+    ['its re-read failing on a transient error', 'releitura'],
+    ['its write failing on a deadline, not landed', 'escrita'],
+  ])(
+    'the same task dispatched twice over an earlier run’s confirmed intent, the second reservation lost and %s ⇒ the first dispatch’s intent stays: ONE POST of the SKU, then `criacao-incerta`',
+    async (_r, falha) => {
+      const rig = novaFamilia({
+        loja: {
+          postProduto: { uma: [{ perdida: true, chegou: true }] },
+          buscaSku: { sempre: 'vazia' },
+        },
+      });
+      await rig.iniciarEnviar();
+      sobreODoc(rig, { intencao: intencaoAntiga(rig), ausenciaConfirmada: 'SKU-A' });
+      await ateCriar(rig);
+      rig.duplicarProxima();
+      rig.db.antesDaProximaEscrita(rig.caminhos.doc, async () => {
+        expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+        if (falha === 'releitura') {
+          rig.db.falharProximaLeitura(rig.caminhos.doc, grpc(14, 'indisponivel'));
+          return;
+        }
+        throw grpc(4, 'prazo');
+      });
+      expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+      expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+      expect(rig.lido().intencao).toMatchObject({ execucao: rig.lido().execucao, sku: 'SKU-A' });
+      await rig.rodarTudo();
+      conferir(rig);
+      expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+      expect(rig.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: C.criacaoIncerta,
+        intencao: { produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A' },
+      });
+    },
+  );
+
   it('a Pausar lands between the reservation and the POST ⇒ the POST goes, its product linked and recorded hidden as facts; the Pausar ends; the next Enviar goes on from it: ONE POST of that SKU', async () => {
     const rig = novaFamilia();
     await rig.iniciarEnviar();

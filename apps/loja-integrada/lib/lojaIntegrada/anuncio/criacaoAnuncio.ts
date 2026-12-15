@@ -770,20 +770,34 @@ async function criarLi(
     despacho: e.posse.despacho,
     em: e.deps.agoraMs(),
   };
-  // A refusal gives back the intent the reservation replaced.
+  // A refusal after the reservation landed gives back the intent it replaced.
   const devolver: FatoAnuncioLi[] = [
     antes === null ? { campo: 'intencao', tirar: minha } : { campo: 'intencao', por: antes },
   ];
+  let reservada = false;
   let r: Awaited<ReturnType<typeof escreverProdutoNovoLi>>;
   try {
-    r = await escreverProdutoNovoLi(aberto.motor, { familia: raiz, novo: quem.novo }, base, () =>
-      e.reservar([{ campo: 'intencao', por: minha }]),
+    r = await escreverProdutoNovoLi(
+      aberto.motor,
+      { familia: raiz, novo: quem.novo },
+      base,
+      async () => {
+        await e.reservar([{ campo: 'intencao', por: minha }]);
+        reservada = true;
+      },
     );
   } catch (err) {
     if (err instanceof LiReservaPerdidaError) throw err;
     switch (classificarFalhaDeCriacaoLi(aberto.motor, err)) {
       case 'nao-enviada':
-        await mesclarFatosLi(e.db, contaId, raiz, devolver);
+        // A reservation that failed on its own may still have landed: only our intent is taken
+        // back, never put back over another dispatch's, whose create may be in flight.
+        await mesclarFatosLi(
+          e.db,
+          contaId,
+          raiz,
+          reservada ? devolver : [{ campo: 'intencao', tirar: minha }],
+        );
         throw err;
       case 'incerta':
         throw err;
