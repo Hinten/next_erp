@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MercadoLivreHttpError, MercadoLivreReauthRequiredError } from '../src/errors';
+import {
+  MercadoLivreHttpError,
+  MercadoLivreReauthRequiredError,
+  MercadoLivreValidationError,
+} from '../src/errors';
 import { type MercadoLivreApiConfig, createMercadoLivreApi } from '../src/api';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -140,6 +144,47 @@ describe('createMercadoLivreApi — missed feeds (#812)', () => {
     const api = createMercadoLivreApi(cfg(fetchMock));
 
     await expect(api.getMissedFeeds({ appId: '42' })).resolves.toEqual({ messages: [] });
+  });
+
+  it('reads the LIVE empty feed, `{"messages":null}`, as an empty page', async () => {
+    // The exact production body (2026-12-15), as raw text rather than a re-encoded
+    // object, on all three query shapes the sweep sends. Before this, the null failed
+    // the parse and the daily sweep stopped at access discovery with ML_BAD_RESPONSE.
+    const fetchMock = vi.fn(
+      async () =>
+        new Response('{"messages":null}', {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+
+    await expect(
+      api.getMissedFeeds({ appId: '42', topic: 'items', siteId: 'MLB', limit: 50, offset: 0 }),
+    ).resolves.toEqual({ messages: [] });
+    await expect(api.getMissedFeeds({ appId: '42', limit: 50, offset: 0 })).resolves.toEqual({
+      messages: [],
+    });
+    await expect(
+      api.getMissedFeeds({ appId: '42', topic: 'orders_v2', limit: 50, offset: 0 }),
+    ).resolves.toEqual({ messages: [] });
+  });
+
+  it.each([
+    ['an object', '{"messages":{}}'],
+    ['a string', '{"messages":"none"}'],
+    ['a number', '{"messages":0}'],
+    ['a null root', 'null'],
+    ['an array root', '[]'],
+  ])('still REJECTS %s — only null/absent folds to an empty page', async (_label, body) => {
+    // Near-misses for the fold above. An unreadable answer must not become "nothing
+    // was missed": that would advance `lastSuccessAtUs` over a blind spot.
+    const fetchMock = vi.fn(async () => new Response(body, { status: 200 }));
+    const api = createMercadoLivreApi(cfg(fetchMock));
+
+    await expect(api.getMissedFeeds({ appId: '42' })).rejects.toBeInstanceOf(
+      MercadoLivreValidationError,
+    );
   });
 
   it('passthrough: unknown keys survive at BOTH the page and the entry level', async () => {

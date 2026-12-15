@@ -17,7 +17,10 @@ export class NFeBlockedError extends Error {
   }
 }
 export class NFeOrchestratorError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code?: 'OPERACAO_FISCAL_AUSENTE',
+  ) {
     super(message);
     this.name = 'NFeOrchestratorError';
   }

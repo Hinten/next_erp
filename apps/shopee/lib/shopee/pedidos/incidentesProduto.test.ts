@@ -12,7 +12,10 @@ import {
 import { FakeDb, asDb, grpc } from '../testing/fakeDb';
 import {
   SUBTIPO_NAO_VINCULADO,
+  SUBTIPO_PAGAMENTO_DIVERGENTE,
   SUBTIPO_SKU_AMBIGUO,
+  ehIncidenteDeLinhaSemProdutoAberto,
+  idsDeLinhasVinculadas,
   registrarLinhasSemProduto,
   type LinhaSemProdutoShopee,
 } from './incidentesProduto';
@@ -234,5 +237,49 @@ describe('o log', () => {
     info.mockClear();
     await registrar(db, [linha()]);
     expect(info).not.toHaveBeenCalled();
+  });
+});
+
+describe('idsDeLinhasVinculadas — a regra ÚNICA de "esta linha tem produto"', () => {
+  const linha = (patch: Record<string, unknown>) =>
+    ({ ordem: 0, ensureUniqueId: 'id-a', produtoUid: null, ...patch }) as never;
+
+  it('vinculada pela chave do grupo, ou pelo próprio produtoUid', () => {
+    expect(idsDeLinhasVinculadas({ 'prod-a': [linha({})] } as never)).toEqual(new Set(['id-a']));
+    expect(idsDeLinhasVinculadas({ NONE: [linha({ produtoUid: 'prod-b' })] } as never)).toEqual(
+      new Set(['id-a']),
+    );
+  });
+
+  it('⚠️ NEAR-MISS: no grupo NONE sem produtoUid, ou sem ensureUniqueId, não conta', () => {
+    expect(idsDeLinhasVinculadas({ NONE: [linha({})] } as never)).toEqual(new Set());
+    expect(idsDeLinhasVinculadas({ 'prod-a': [linha({ ensureUniqueId: null })] } as never)).toEqual(
+      new Set(),
+    );
+    expect(idsDeLinhasVinculadas(null)).toEqual(new Set());
+  });
+});
+
+describe('ehIncidenteDeLinhaSemProdutoAberto — só os NOSSOS, só os abertos', () => {
+  it('os dois subtipos deste módulo, sem resolucao', () => {
+    expect(
+      ehIncidenteDeLinhaSemProdutoAberto({ subtipo: SUBTIPO_NAO_VINCULADO, resolucao: null }),
+    ).toBe(true);
+    expect(ehIncidenteDeLinhaSemProdutoAberto({ subtipo: SUBTIPO_SKU_AMBIGUO })).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: resolvido, outro subtipo, sem subtipo, ou não-objeto ⇒ false', () => {
+    expect(
+      ehIncidenteDeLinhaSemProdutoAberto({
+        subtipo: SUBTIPO_NAO_VINCULADO,
+        resolucao: { tipo: 6 },
+      }),
+    ).toBe(false);
+    expect(ehIncidenteDeLinhaSemProdutoAberto({ subtipo: SUBTIPO_PAGAMENTO_DIVERGENTE })).toBe(
+      false,
+    );
+    expect(ehIncidenteDeLinhaSemProdutoAberto({ resolucao: null })).toBe(false);
+    expect(ehIncidenteDeLinhaSemProdutoAberto(null)).toBe(false);
+    expect(ehIncidenteDeLinhaSemProdutoAberto(undefined)).toBe(false);
   });
 });

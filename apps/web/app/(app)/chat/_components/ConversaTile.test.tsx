@@ -160,6 +160,43 @@ describe('ConversaTile', () => {
     expect(screen.queryByLabelText('Erro no envio')).toBeNull();
   });
 
+  it.each([
+    [ESTADO_ENVIO.enviado, null, 'Enviado'],
+    [ESTADO_ENVIO.erro, null, 'Erro no envio'],
+    [ESTADO_ENVIO.recebido, 123, 'Visualizado'],
+  ] as const)('shows a teammate’s delivery status %s', (estadoEnvio, visualizado, label) => {
+    lastMsgRef.current = {
+      data: mensagem({ user_id: 'op2', estadoEnvio, visualizado }),
+      loading: false,
+    };
+    wrap(
+      <ConversaTile id="c1" conversa={conversa()} active={false} href="/chat/c1" meuUid="op1" />,
+    );
+    expect(screen.getByLabelText(label)).toBeTruthy();
+  });
+
+  it.each([
+    { tipo: TIPO_MENSAGEM.evento },
+    { tipo: TIPO_MENSAGEM.erro },
+    { clienteMensagemOuterRef: 'documents/clientes/c1' },
+    { user_id: 'cust' },
+  ])('hides delivery indicators for system and customer messages %o', (fields) => {
+    lastMsgRef.current = {
+      data: mensagem({ user_id: 'op2', estadoEnvio: ESTADO_ENVIO.enviado, ...fields }),
+      loading: false,
+    };
+    wrap(
+      <ConversaTile
+        id="c1"
+        conversa={conversa({ usarioOuterRef: 'usuarios/cust' })}
+        active={false}
+        href="/chat/c1"
+        meuUid="op1"
+      />,
+    );
+    expect(screen.queryByLabelText('Enviado')).toBeNull();
+  });
+
   it('reserves the SECOND check for a message the contact actually read', () => {
     // The tile used to draw the double check for merely `enviado`, so it claimed
     // the customer had seen a message the thread itself only called delivered.

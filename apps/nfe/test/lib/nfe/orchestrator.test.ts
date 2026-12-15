@@ -1824,6 +1824,21 @@ describe('emitirPedido — guards', () => {
     );
   });
 
+  it('emits under a legacy operação that has NO infCpl key (2026-12-15)', async () => {
+    // The Flutter app wrote `infCpl` only when it saved an operação, so an
+    // imported one never re-saved after the field joined its model lacks the
+    // key. A strict read failed every emission under it — the first operator to
+    // hit it was a devolução integral ("infCpl … recebeu undefined").
+    const { fs, docs, writes } = fakeFirestore({ events: [] });
+    delete docs['operacao/O-1']!.infCpl;
+    vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+
+    await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(autorizarLote).toHaveBeenCalledOnce();
+    expect(writes.some((w) => w.path.startsWith('pedidos/PED-1/nfev4/'))).toBe(true);
+  });
+
   it('throws NFeOrchestratorError BEFORE allocation when natOp sanitizes to empty (#515)', async () => {
     // '@#%' is all SEFAZ-restricted chars: it passes operacaoSchema's
     // `naturezaDaOperacao: z.string().min(1)` (length 3) but sanitizeNFeText
