@@ -126,6 +126,9 @@ The per-surface notes below stay the authority on behaviour.
   `probe:missed-feeds --project <id>` reports sanitized live contract evidence
   without enqueueing; token refresh may persist a fresh credential. Live provider
   verification remains required before acceptance; agents do not deploy.
+  ⚠️ The first live answer (2026-12-15) was an EMPTY feed sent as
+  `{"messages":null}`, not `[]` — it failed discovery as `ML_BAD_RESPONSE` until
+  `mlMissedFeedsSchema` folded null to empty; a non-empty page is still unobserved.
 - `lib/marketplace/core/mercadoLivre.ts` — resolves an `integracao` account into a
   `ChannelContext` (newest valid token or a concurrency-safe refresh) + the plugin channel.
 - `lib/marketplace/core/tokenStore.ts` — the durable-token store over the admin-only
