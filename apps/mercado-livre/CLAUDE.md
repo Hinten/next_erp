@@ -584,7 +584,7 @@ matters:
 | `messages` | `handled` | post-sale pack thread → chat conversa/mensagem import (#532) |
 | `items_prices` | `ack` | **permanent no-op** (#803) — persists nothing |
 | `orders_feedback`, `stock-location`, `stock-locations` | `ack` | nothing to do; persists nothing |
-| `public_offers`, `public_candidates`, `user-products-families` | `ignore` | never enqueued, never persisted (#813) |
+| `public_offers`, `public_candidates`, `user-products-families` + `user_products_families` | `ignore` | never enqueued, never persisted (#813); live traffic sends the underscore spelling |
 
 ⚠️ **The ERP owns `estado` on the link doc — for User-Products listings too.**
 `itemsStatusSync` used to defer on `isUserProductModel` and on `estado === 'am'`,

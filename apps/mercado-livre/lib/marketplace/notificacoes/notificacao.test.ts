@@ -531,6 +531,18 @@ describe('TOPIC_DISPOSITION', () => {
     expect(isIgnoredTopic('user-products-families')).toBe(true);
   });
 
+  it('ignores the family topic under the UNDERSCORE spelling live traffic sends', () => {
+    // Production, 2026-12-14/15: every family delivery arrived as
+    // `user_products_families` and parked a document because only the hyphenated
+    // key existed. Both must stay — dropping either re-opens one of the two leaks.
+    expect(isIgnoredTopic('user_products_families')).toBe(true);
+    expect(isIgnoredTopic('user-products-families')).toBe(true);
+    // Near-miss: the fold is EXACT spellings, not a normaliser — a genuinely new
+    // topic that merely resembles it must still park and stay visible.
+    expect(isIgnoredTopic('user_products_family')).toBe(false);
+    expect(isKnownTopic('user_products_family')).toBe(false);
+  });
+
   it('never ignores a data-bearing or handled topic', () => {
     for (const [topic, disposition] of Object.entries(TOPIC_DISPOSITION)) {
       expect(isIgnoredTopic(topic)).toBe(disposition === 'ignore');
@@ -1202,6 +1214,25 @@ describe('handleNotificationTask', () => {
     );
     expect(r).toMatchObject({ kind: 'ignored-topic' });
     expect(r.detail).toBeUndefined();
+  });
+
+  it('drops the UNDERSCORE family topic as ignored — never parks it (live spelling)', async () => {
+    // The task-side half: a delivery already queued (or a `missed_feeds` replay)
+    // must settle as `ignored-topic`, not `unknown-topic`, which is what parked
+    // ~150 documents on the first day of live traffic.
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({
+        id: 'N10e',
+        resource: '/user-products-families/MLBU1',
+        topic: 'user_products_families',
+      }),
+      0,
+      {},
+    );
+    expect(r).toMatchObject({ kind: 'ignored-topic' });
   });
 });
 
