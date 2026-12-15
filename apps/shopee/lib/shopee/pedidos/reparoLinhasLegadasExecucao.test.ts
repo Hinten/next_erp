@@ -172,7 +172,8 @@ describe('executarReparoLinhasLegadas — a varredura', () => {
     const doc = db.store[`pedidos/${id}`]!.data;
     const linhasGravadas = (doc.itens as Record<string, Record<string, unknown>[]>)['prod-a']!;
     expect(linhasGravadas).toHaveLength(1);
-    expect(linhasGravadas[0]).toMatchObject({ custo: 7, mktplaceId: '12984093', precoDeVenda: 28 });
+    // the legacy money stays (30), never the copy's possibly provisional 28
+    expect(linhasGravadas[0]).toMatchObject({ custo: 7, mktplaceId: '12984093', precoDeVenda: 30 });
     expect(doc.ultimaModificacao).toBe(NOW_US);
     // stock is the trigger's job: the snapshot is untouched here
     expect(doc.estoqueAplicado).toEqual({ depositoId: 'dep', removido: { 'prod-a': 4 } });

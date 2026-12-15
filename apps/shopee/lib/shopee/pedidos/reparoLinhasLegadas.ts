@@ -19,9 +19,17 @@
  * ## What the repair does, and why that is enough for the stock
  *
  * Per pair it keeps the LEGACY line where it is — its `produtoUid`, `custo`,
- * `imposto`, `timestamp` — gives it the copy's identity and the Shopee-owned
- * fields ({@link CAMPOS_ITEM_DA_SHOPEE}), and REMOVES the copy. That is exactly
- * the state `linhasLegadas.ts` produces on a pedido that was never doubled.
+ * `imposto`, `timestamp` and its MONEY — gives it the copy's identity and the
+ * copy's non-money Shopee fields ({@link CAMPOS_ITEM_SEM_DINHEIRO}: quantity,
+ * name, SKU), and REMOVES the copy. That is the state `linhasLegadas.ts`
+ * produces on a pedido that was never doubled, from a delivery whose money it
+ * does not trust.
+ *
+ * ⚠️ Never the copy's `precoDeVenda` / `descontoUnitario`: if the delivery that
+ * appended it could not read the escrow (`dinheiroProvisorio`), its money is
+ * the detail's, not net of the vouchers, and the stored line carries no marker
+ * saying so. The legacy money stays until the importer's next delivery WITH the
+ * escrow re-takes it, recognising the line by the id it now carries.
  *
  * It writes no stock. The stock sync owns that, and converges by itself:
  * - a pedido WITH the reconstructed `estoqueAplicado` now diffs fewer units than
@@ -62,7 +70,7 @@ import type { Pedido } from '@delfrance/schemas';
 
 import { idIncidenteLinhaSemProduto, idsDeLinhasVinculadas } from './incidentesProduto';
 import { makeItemEnsureUniqueId } from './orderIds';
-import { CAMPOS_ITEM_DA_SHOPEE } from './orderPedidoTx';
+import { CAMPOS_ITEM_SEM_DINHEIRO } from './orderPedidoTx';
 
 type LinhaBruta = Record<string, unknown>;
 
@@ -136,14 +144,14 @@ function semId(linha: LinhaBruta): boolean {
   return linha.ensureUniqueId === null || linha.ensureUniqueId === undefined;
 }
 
-/** The legacy line with the copy's identity and Shopee-owned fields; nothing else changes. */
+/** The legacy line with the copy's identity and non-money Shopee fields; its money stays. */
 function adotar(legada: LinhaBruta, copia: LinhaBruta): LinhaBruta {
   const adotada: LinhaBruta = {
     ...legada,
     ensureUniqueId: copia.ensureUniqueId,
     mktplaceId: copia.mktplaceId,
   };
-  for (const campo of CAMPOS_ITEM_DA_SHOPEE) {
+  for (const campo of CAMPOS_ITEM_SEM_DINHEIRO) {
     if (campo in copia) adotada[campo] = copia[campo];
   }
   return adotada;

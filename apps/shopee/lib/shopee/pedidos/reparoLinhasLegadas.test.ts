@@ -53,7 +53,7 @@ function copia(ordem: number, patch: Linha = {}): Linha {
 }
 
 describe('planejarReparoLinhasLegadas — o que é reparado', () => {
-  it('um par no mesmo grupo: mantém a legada com a identidade e os campos da Shopee, tira a cópia', () => {
+  it('⚠️ um par: mantém a legada E o dinheiro dela, com a identidade e os campos não monetários da cópia', () => {
     const plano = planejarReparoLinhasLegadas(ORDER_SN, {
       itens: { 'prod-0': [legada(0), copia(0)] },
       itensIds: ['prod-0'],
@@ -67,13 +67,15 @@ describe('planejarReparoLinhasLegadas — o que é reparado', () => {
           ...legada(0),
           ensureUniqueId: copia(0).ensureUniqueId,
           mktplaceId: '129840',
-          // the Shopee-owned fields come from the copy…
+          // the non-money Shopee fields come from the copy…
           quantidade: 1,
-          precoDeVenda: 45,
-          descontoUnitario: 2,
           nomeDeVenda: 'nome Shopee',
           sku: 'SKU-SHOPEE',
-          // …and produto, custo, imposto and timestamp stay the legacy ones.
+          // …and produto, custo, imposto, timestamp AND the money stay the
+          // legacy ones: ⚠️ the copy's 45 / 2 may be provisional (no escrow),
+          // and nothing stored says so.
+          precoDeVenda: 50,
+          descontoUnitario: 0,
         },
       ],
     });

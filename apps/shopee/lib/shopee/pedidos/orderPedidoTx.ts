@@ -245,7 +245,7 @@ function mesmoFrete(armazenado: FreteDoPedido | null | undefined, novo: FreteDoP
 }
 
 /** The item fields Shopee owns — the ones a re-read could disagree on. */
-export const CAMPOS_ITEM_DA_SHOPEE = [
+const CAMPOS_ITEM_DA_SHOPEE = [
   'quantidade',
   'precoDeVenda',
   'descontoUnitario',
@@ -257,9 +257,11 @@ export const CAMPOS_ITEM_DA_SHOPEE = [
  * {@link CAMPOS_ITEM_DA_SHOPEE} minus the line's MONEY — what a delivery with
  * PROVISIONAL money (`dados.dinheiroProvisorio`: a paid order whose escrow did
  * not answer) may still refresh. The quantity stays: both readings take it from
- * the detail.
+ * the detail. Also all the doubled-lines repair (`reparoLinhasLegadas.ts`) takes
+ * from a stored copy, whose money may have been provisional: nothing stored
+ * says which.
  */
-const CAMPOS_ITEM_SEM_DINHEIRO = CAMPOS_ITEM_DA_SHOPEE.filter(
+export const CAMPOS_ITEM_SEM_DINHEIRO = CAMPOS_ITEM_DA_SHOPEE.filter(
   (c) => c !== 'precoDeVenda' && c !== 'descontoUnitario',
 );
 
