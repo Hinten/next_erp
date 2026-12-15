@@ -773,7 +773,7 @@ async function criarLi(
   const devolver: FatoAnuncioLi[] = [
     antes === null ? { campo: 'intencao', tirar: minha } : { campo: 'intencao', por: antes },
   ];
-  let reservada = false;
+  let reservou = false;
   let r: Awaited<ReturnType<typeof escreverProdutoNovoLi>>;
   try {
     r = await escreverProdutoNovoLi(
@@ -782,7 +782,7 @@ async function criarLi(
       base,
       async () => {
         await e.reservar([{ campo: 'intencao', por: minha }]);
-        reservada = true;
+        reservou = true;
       },
     );
   } catch (err) {
@@ -795,7 +795,7 @@ async function criarLi(
           e.db,
           contaId,
           raiz,
-          reservada ? devolver : [{ campo: 'intencao', tirar: minha }],
+          reservou ? devolver : [{ campo: 'intencao', tirar: minha }],
         );
         throw err;
       case 'incerta':
