@@ -612,6 +612,81 @@ export function mensagemDoFimAnuncioLi<C extends CodigoAnuncioLi>(
     : texto;
 }
 
+/**
+ * Why the price or the stock of a variation a publish holds hidden did not arrive: the `motivo` of
+ * `preco-nao-chegou` and `estoque-nao-chegou`, written by {@link motivoNaoChegouLi}.
+ */
+export const motivoNaoChegouLiSchema = z.enum([
+  'desligado',
+  'configuracao',
+  'sem-tabela',
+  'sem-deposito',
+  'conta-mudou',
+  'conta',
+  'credencial',
+  'chamadas-desligadas',
+  'vinculo',
+  'sem-preco-no-erp',
+  'estoque-indeciso',
+  'leitura',
+  'sem-copia',
+  'removido-ou-bloqueado',
+  'recusado',
+  'preco-zerado',
+  'estoque-sem-controle',
+]);
+export type MotivoNaoChegouLi = z.infer<typeof motivoNaoChegouLiSchema>;
+
+/** Named members of {@link motivoNaoChegouLiSchema} — see `delfrance/prefer-schema-enum`. */
+export const MOTIVO_NAO_CHEGOU_LI = {
+  desligado: 'desligado',
+  configuracao: 'configuracao',
+  semTabela: 'sem-tabela',
+  semDeposito: 'sem-deposito',
+  contaMudou: 'conta-mudou',
+  conta: 'conta',
+  credencial: 'credencial',
+  chamadasDesligadas: 'chamadas-desligadas',
+  vinculo: 'vinculo',
+  semPrecoNoErp: 'sem-preco-no-erp',
+  estoqueIndeciso: 'estoque-indeciso',
+  leitura: 'leitura',
+  semCopia: 'sem-copia',
+  removidoOuBloqueado: 'removido-ou-bloqueado',
+  recusado: 'recusado',
+  precoZerado: 'preco-zerado',
+  estoqueSemControle: 'estoque-sem-controle',
+} as const satisfies Record<string, MotivoNaoChegouLi>;
+
+const CLAUSULA_NAO_CHEGOU: {
+  readonly [M in MotivoNaoChegouLi]: (fluxo: FluxoDoAnuncioLi) => string;
+} = {
+  desligado: (fluxo) => `${ENVIO_DO_FLUXO[fluxo]} está desligado ou em teste`,
+  configuracao: () => 'a configuração do envio não pôde ser lida',
+  'sem-tabela': () => `a conta não tem tabela de preços; escolha uma em ${CONTA_LI}`,
+  'sem-deposito': () => `a conta não tem depósito; escolha um em ${CONTA_LI}`,
+  'conta-mudou': () => 'a tabela de preços ou o depósito da conta mudou durante o envio',
+  conta: () => 'a conta da Loja Integrada não existe mais ou está inativa',
+  credencial: () => 'a credencial da conta precisa ser revista',
+  'chamadas-desligadas': () => 'as chamadas à Loja Integrada estão desligadas',
+  vinculo: () => 'o produto no ERP ou o vínculo dele com a loja mudou',
+  'sem-preco-no-erp': () => 'o ERP não tem um preço que a loja possa mostrar',
+  'estoque-indeciso': () => 'o estoque do ERP não pôde ser decidido',
+  leitura: () => 'a loja não deixou ler o produto',
+  'sem-copia': () =>
+    'não foi possível guardar uma cópia do que a loja tem antes de enviar; ' +
+    'confira o produto no painel da loja',
+  'removido-ou-bloqueado': () => 'o produto foi removido ou bloqueado na loja',
+  recusado: () => 'a loja recusou o envio',
+  'preco-zerado': () => 'a loja mostra a variação sem preço',
+  'estoque-sem-controle': () => 'a loja não controla o estoque da variação',
+};
+
+/** The `motivo` clause of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`. */
+export function motivoNaoChegouLi(fluxo: FluxoDoAnuncioLi, motivo: MotivoNaoChegouLi): string {
+  return CLAUSULA_NAO_CHEGOU[motivo](fluxo);
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                     Notes                                   */
 /* -------------------------------------------------------------------------- */

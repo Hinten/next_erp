@@ -368,8 +368,8 @@ export const anuncioLojaIntegradaSchema = z.object({
   // The facts.
   pausado: z.boolean().default(false),
   /**
-   * What we created and have not finished: ERP id to store id. The main product leaves when an
-   * Enviar reaches its end, shown or not.
+   * What we created and have not shown yet: ERP id to store id. A variation leaves when its own step
+   * shows it; the main product leaves when an Enviar shows it.
    */
   ocultos: z.record(idDocumentoEstoqueLiSchema, idLiSchema).default({}),
   /** A create whose answer we may have lost. */
