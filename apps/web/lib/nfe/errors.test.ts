@@ -321,6 +321,16 @@ describe('notificationForNFeError', () => {
     expect(n.message).toContain('certificado, chain TLS ou runtime');
   });
 
+  it('names the missing fiscal operation and preserves the guidance', () => {
+    const message = 'O pedido nº 12345 está sem operação fiscal.';
+    const err = new NFeBadRequestError(message, { code: 'OPERACAO_FISCAL_AUSENTE' });
+    expect(notificationForNFeError(err)).toEqual({
+      title: 'Operação fiscal não informada',
+      message,
+      color: 'red',
+    });
+  });
+
   it('NFeBadRequestError → red with the underlying message', () => {
     const err = new NFeBadRequestError('pedidoId deve ser uma string', {});
     const n = notificationForNFeError(err);

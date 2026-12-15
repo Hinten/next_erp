@@ -38,7 +38,11 @@ import { ESTADO_NFE } from '@delfrance/schemas';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useNFeClient } from '@/lib/nfe/client';
 import { carregadorContextoRejeicao } from '@/lib/nfe/contextoRejeicao';
-import { orientacaoRejeicaoNFe, rejeicaoPrecisaContexto } from '@/lib/nfe/errors';
+import {
+  orientacaoRejeicaoNFe,
+  rejeicaoPrecisaContexto,
+  tituloErroEmissao,
+} from '@/lib/nfe/errors';
 import { isRuntimeNotReadyBeforeSend } from '@/lib/nfe/withNFeRetry';
 
 import { BUCKET_META, BUCKET_ORDER, classifyEmitResult } from './emitirLoteBuckets';
@@ -205,6 +209,19 @@ export function EmitirLoteDialog({ opened, pedidoIds, onClose }: EmitirLoteDialo
 
 function ResultRow({ result }: { readonly result: NFeEmitResult | NFeEmitError }) {
   const color = BUCKET_META[classifyEmitResult(result)].color;
+  if (isNFeEmitError(result)) {
+    const title = tituloErroEmissao(result.errorCode);
+    if (title) {
+      return (
+        <Stack gap={2}>
+          <Text size="sm" fw={500} c={color}>
+            {title}
+          </Text>
+          <Text size="sm">{result.errorMessage}</Text>
+        </Stack>
+      );
+    }
+  }
   return (
     <Stack gap={2}>
       <Group justify="space-between" wrap="nowrap" gap="xs">

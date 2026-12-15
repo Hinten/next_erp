@@ -2194,7 +2194,7 @@ export async function processChunk(
 /**
  * A batch member's failure as a JSON-safe EmitError — only when its class is a
  * KNOWN failure (`descreverFalhaConhecida`, the one table in `./falhas`, #1654
- * §3): the code is the table's literal, the message the error's own. Anything
+ * §3): a specific validation code takes precedence over the class code. Anything
  * else is a bug and is rethrown as it came (rule 6), so `emitirPedidosLote`
  * rejects and `POST /emitir-lote` answers 500 instead of filing a bug as an
  * ordinary per-pedido error. The price is every other member's report in that
@@ -2203,7 +2203,9 @@ export async function processChunk(
 export function toEmitError(pedidoId: string, reason: unknown): EmitError {
   const falha = descreverFalhaConhecida(reason);
   if (falha == null) throw reason;
-  return { pedidoId, errorCode: falha.codigo, errorMessage: falha.mensagem };
+  const errorCode =
+    reason instanceof NFeOrchestratorError ? (reason.code ?? falha.codigo) : falha.codigo;
+  return { pedidoId, errorCode, errorMessage: falha.mensagem };
 }
 
 /* cStat=539 recovery moved to `./recover539` (keeps the heavy emit graph out of
