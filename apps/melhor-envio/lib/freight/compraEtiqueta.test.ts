@@ -543,6 +543,46 @@ describe('finalization state guards (#1801)', () => {
     });
   });
 
+  it.each([ESTADO_FRETE.checkFinalizado, ESTADO_FRETE.aguardandoRetirada])(
+    'a label bought after the checkout keeps %s: no estado in the patch, tracking and agency written',
+    async (estado) => {
+      semearPedido({ printLabelId: 'lbl-1', estado, externalOptionData: { id: 3 } });
+      semearClaim('eu', T0 + 60_000);
+      const patches: Record<string, unknown>[] = [];
+      fake.occ.beforeCommit = ({ writes }) => {
+        for (const write of writes) {
+          if (write.path === PEDIDO && write.kind === 'update') patches.push(write.data);
+        }
+      };
+      expect(await finalizarCompraEtiqueta(db(), posse('eu'), RESULTADO)).toEqual({
+        kind: 'vinculada',
+        estado,
+      });
+      expect(patches).toEqual([
+        { 'freteInicial.codRastreio': 'ME1BR', 'freteInicial.externalOptionData.agency': 195 },
+      ]);
+      expect(fake.dados(PEDIDO)?.freteInicial).toEqual({
+        printLabelId: 'lbl-1',
+        estado,
+        codRastreio: 'ME1BR',
+        externalOptionData: { id: 3, agency: 195 },
+      });
+      expect(fake.dados(CLAIM)).toBeUndefined();
+    },
+  );
+
+  it('⚠️ NEAR-MISS: a label bought BEFORE the checkout still lands on aguardandoPostagem', async () => {
+    semearPedido({ printLabelId: 'lbl-1', estado: ESTADO_FRETE.despachoAutorizado });
+    semearClaim('eu', T0 + 60_000);
+    expect(await finalizarCompraEtiqueta(db(), posse('eu'), RESULTADO)).toEqual({
+      kind: 'vinculada',
+      estado: ESTADO_FRETE.aguardandoPostagem,
+    });
+    expect(fake.dados(PEDIDO)?.freteInicial).toMatchObject({
+      estado: ESTADO_FRETE.aguardandoPostagem,
+    });
+  });
+
   it('returns the current provider state for an anchored label', async () => {
     semearPedido({ printLabelId: 'lbl-1' });
     semearClaim('eu', T0 + 60_000);
