@@ -115,6 +115,12 @@ export async function lerMembroLi<L extends LeituraDoDetalheLi>(
   return { kind: 'lido', aberto, base, alvo, idLi, f0: tirarEntrada, naoGuardou };
 }
 
+/** The store's grade ids on a main product, sorted and once each; `null` when unreadable. */
+export function gradesDaLojaLi(d: ProdutoCompletoDetalheLi): number[] | null {
+  const lista = lerIdsDaListaLi(d.grades, RECURSO_URI_LI.grades);
+  return lista.leitura === 'ok' ? [...new Set(lista.itens)].sort((a, b) => a - b) : null;
+}
+
 /** The store's variation ids under the main product, sorted and once each; `null` when unreadable. */
 export function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
   const lista = lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto);

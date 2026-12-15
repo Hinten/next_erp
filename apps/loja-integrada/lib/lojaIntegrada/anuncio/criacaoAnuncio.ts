@@ -35,7 +35,7 @@
  */
 import { Timestamp } from 'firebase-admin/firestore';
 import { produtoLojaIntegradaLinkCollection } from '@delfrance/data/admin/collections';
-import { isGrpcStatusError } from '@delfrance/data/admin/grpcErrors';
+import { isFailedPrecondition, isNotFound } from '@delfrance/data/admin/grpcErrors';
 import {
   LiHttpError,
   type ProdutoCompletoDetalheLi,
@@ -62,10 +62,10 @@ import {
   idDoRecursoLi,
   lerDetalheProdutoLi,
   mensagemNotaAnuncioLi,
+  medidasFaltandoLi,
   mensagemRecusaAnuncioLi,
   mesmoSkuLi,
   rascunhoLiDaConta,
-  rotuloDoProdutoErpLi,
   vinculoNomeiaLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
@@ -96,7 +96,7 @@ import {
   lerErpDoPaiLi,
   modoDoEnviarLi,
 } from './entradaEnviar';
-import { lerProdutoBrutoLi } from './entradaStatus';
+import { rotuloDaRaizLi } from './entradaStatus';
 import {
   type ErroDoFimLi,
   type FatoAnuncioLi,
@@ -111,7 +111,7 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import { idsDosFilhosLi, olharLi } from './membroLido';
+import { gradesDaLojaLi, idsDosFilhosLi, olharLi } from './membroLido';
 
 /**
  * The slowest create task, every store call at its whole deadline: the SKU search and, for a
@@ -194,13 +194,10 @@ function medidasDoNovo(
   if (peso !== null && altura !== null && largura !== null && profundidade !== null) {
     return { peso, altura, largura, profundidade };
   }
-  const campos = (['peso', 'altura', 'largura', 'profundidade'] as const).filter(
-    (c) => m[c] === null,
-  );
   const codigo = CODIGO_RECUSA_ANUNCIO_LI.medidaFaltando;
   return recusaNoErp(e, produtoId, {
     codigo,
-    mensagem: mensagemRecusaAnuncioLi(codigo, { rotulo, campos }),
+    mensagem: mensagemRecusaAnuncioLi(codigo, { rotulo, campos: medidasFaltandoLi(m) }),
   });
 }
 
@@ -295,9 +292,7 @@ async function filhosDoPaiLi(
   if (base.kind === 'ausente') {
     // Created by this run: a new product may answer 404 for a while.
     if (membros.find((m) => m.produtoId === raiz)?.idLi === null) return olharLi();
-    const dados = await lerProdutoBrutoLi(e.db, raiz);
-    const rotulo = dados === null ? raiz : rotuloDoProdutoErpLi({ id: raiz, dados });
-    const params = { rotulo, id: paiIdLi, pai: true };
+    const params = { rotulo: await rotuloDaRaizLi(e.db, raiz), id: paiIdLi, pai: true };
     return recusa({ codigo: CODIGO_ANUNCIO_LI.produtoNaoEncontrado, params });
   }
   const ids = idsDosFilhosLi(base.detalhe);
@@ -383,10 +378,6 @@ function skuNaLoja(sku: string, id: number, removido: unknown): DesfechoDoPassoL
 /*                               "Is it ours?"                                */
 /* -------------------------------------------------------------------------- */
 
-const mesmoConjuntoLi = (a: readonly number[], b: readonly number[]): boolean =>
-  [...new Set(a)].sort((x, y) => x - y).join(',') ===
-  [...new Set(b)].sort((x, y) => x - y).join(',');
-
 /** The detail is what our create sent, still untouched (module header). Pure. */
 function ehNossoCriadoLi(d: ProdutoCompletoDetalheLi, x: EsperadoDoCriadoLi): boolean {
   const imagens = lerImagensDaListaLi(d.imagens);
@@ -400,12 +391,12 @@ function ehNossoCriadoLi(d: ProdutoCompletoDetalheLi, x: EsperadoDoCriadoLi): bo
     return false;
   }
   if (x.pai) {
-    const grades = lerIdsDaListaLi(d.grades, RECURSO_URI_LI.grades);
+    const grades = gradesDaLojaLi(d);
     const filhos = lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto);
     return (
       d.tipo === TIPO_PRODUTO_LI.atributo &&
-      grades.leitura === 'ok' &&
-      mesmoConjuntoLi(grades.itens, x.gradeIds) &&
+      grades !== null &&
+      grades.join(',') === x.gradeIds.join(',') &&
       filhos.leitura === 'ok' &&
       filhos.itens.length === 0
     );
@@ -628,7 +619,7 @@ async function apagarRascunhosLi(e: EntradaDoPassoLi, produtoId: string): Promis
     try {
       await d.ref.delete({ lastUpdateTime: d.updateTime });
     } catch (err) {
-      if (!isGrpcStatusError(err) || (err.code !== 9 && err.code !== 5)) throw err;
+      if (!isFailedPrecondition(err) && !isNotFound(err)) throw err;
       const depois = await d.ref.get();
       if (!depois.exists || !rascunhoLiDaConta(depois.data(), contaId)) continue;
       const ids = { contaId, produtoId: raiz, execucao, seq, acao, membro: produtoId };

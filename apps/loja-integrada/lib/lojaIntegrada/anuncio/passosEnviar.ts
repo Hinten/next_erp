@@ -81,6 +81,7 @@ import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
+  gradesDaLojaLi,
   idsDosFilhosLi,
   lerMembroLi,
   olharLi,
@@ -431,12 +432,9 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
   const { m } = r;
   const d = m.base.detalhe;
 
-  const grades = lerIdsDaListaLi(d.grades, RECURSO_URI_LI.grades);
-  if (lido.grades !== null && grades.leitura === 'ok') {
-    const naLoja = [...new Set(grades.itens)].sort((a, b) => a - b);
-    if (naLoja.join(',') !== lido.grades.join(',')) {
-      return quem.recusar({ codigo: CODIGO_ANUNCIO_LI.gradesDiferentes, params: {} }, m.f0);
-    }
+  const grades = gradesDaLojaLi(d);
+  if (lido.grades !== null && grades !== null && grades.join(',') !== lido.grades.join(',')) {
+    return quem.recusar({ codigo: CODIGO_ANUNCIO_LI.gradesDiferentes, params: {} }, m.f0);
   }
 
   const categorias = lerIdsDaListaLi(d.categorias, RECURSO_URI_LI.categoria);
