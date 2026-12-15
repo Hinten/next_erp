@@ -4,7 +4,11 @@
  * pair that advances, and the near-misses one field away that must not.
  */
 import { describe, expect, it } from 'vitest';
-import { avancaParaRetirada } from './faseRetirada';
+import {
+  avancaParaRetirada,
+  ESTADOS_FRETE_CHECKOUT_CONCLUIDO,
+  freteComCheckoutConcluido,
+} from './faseRetirada';
 import {
   ESTADO_FRETE,
   INTEGRACAO_FRETE,
@@ -52,5 +56,57 @@ describe('avancaParaRetirada', () => {
 
   it('is exported by the barrel', () => {
     expect(barrel.avancaParaRetirada).toBe(avancaParaRetirada);
+  });
+});
+
+describe('ESTADOS_FRETE_CHECKOUT_CONCLUIDO / freteComCheckoutConcluido', () => {
+  it('holds exactly the two estados the checkout writes', () => {
+    expect([...ESTADOS_FRETE_CHECKOUT_CONCLUIDO].sort()).toEqual(
+      [ESTADO_FRETE.aguardandoRetirada, ESTADO_FRETE.checkFinalizado].sort(),
+    );
+  });
+
+  it('every estado the retirada phase can reach from a checkout is in the set', () => {
+    // Phase 2 advances only FROM a member, and lands on a member.
+    for (const estado of estadoFreteSchema.options) {
+      if (avancaParaRetirada(estado, INTEGRACAO_FRETE.retiradaNaLoja)) {
+        expect(freteComCheckoutConcluido(estado), estado).toBe(true);
+      }
+    }
+    expect(freteComCheckoutConcluido(ESTADO_FRETE.aguardandoRetirada)).toBe(true);
+  });
+
+  it('⚠️ NEAR-MISS: `aguardandoPostagem` (a label bought BEFORE the checkout sits there too) ⇒ false', () => {
+    expect(freteComCheckoutConcluido(ESTADO_FRETE.aguardandoPostagem)).toBe(false);
+  });
+
+  it('answers every other estado false', () => {
+    for (const estado of estadoFreteSchema.options) {
+      expect(freteComCheckoutConcluido(estado), estado).toBe(
+        estado === ESTADO_FRETE.checkFinalizado || estado === ESTADO_FRETE.aguardandoRetirada,
+      );
+    }
+  });
+
+  it('compares exactly — no trim, no case fold — and never throws', () => {
+    for (const lixo of [
+      'checkFinalizado ',
+      ' checkFinalizado',
+      'CheckFinalizado',
+      'aguardandoretirada',
+      null,
+      undefined,
+      5,
+      {},
+      [],
+      [ESTADO_FRETE.checkFinalizado],
+    ]) {
+      expect(freteComCheckoutConcluido(lixo)).toBe(false);
+    }
+  });
+
+  it('is exported by the barrel', () => {
+    expect(barrel.ESTADOS_FRETE_CHECKOUT_CONCLUIDO).toBe(ESTADOS_FRETE_CHECKOUT_CONCLUIDO);
+    expect(barrel.freteComCheckoutConcluido).toBe(freteComCheckoutConcluido);
   });
 });

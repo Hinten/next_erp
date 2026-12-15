@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { roundReais } from '@delfrance/core/money';
 import { INTEGRACAO_TIPO, type Integracao } from '../integracao';
 import { ESTADO_PEDIDO } from '../pedido/collection/pedido';
+import { ESTADOS_FRETE_CHECKOUT_CONCLUIDO } from '../faseRetirada';
 import { ESTADO_FRETE, ESTADOS_FRETE_NAO_POSTADO } from './frete';
 
 export type QueryScalar = string | number | boolean | null;
@@ -112,9 +113,11 @@ export function inicioCheckoutJanela(now: Date) {
 }
 export type InicioCheckoutJanela = ReturnType<typeof inicioCheckoutJanela>;
 
-// salvarCheckoutTransacao writes checkFinalizado. Only a completed checkout
-// can advance to aguardandoRetirada (avancaParaRetirada).
-const DISPATCHED = [ESTADO_FRETE.checkFinalizado, ESTADO_FRETE.aguardandoRetirada];
+// The checkout's own estados (checkFinalizado, then aguardandoRetirada for a
+// pickup). They mean "checked out" only because no label write moves a pedido
+// back from them to aguardandoPostagem: the Melhor Envio purchase reads the
+// SAME set for that guard. Shopee and Amazon have their own ladders.
+const DISPATCHED = [...ESTADOS_FRETE_CHECKOUT_CONCLUIDO];
 const prazo = (op: 'lt' | 'lte' | 'gt' | 'gte', value: number): QueryPredicate => ({
   field: 'freteInicial.prazoDespacho',
   op,
