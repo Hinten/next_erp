@@ -342,4 +342,11 @@ describe('invariantesFilas, the direct runs’ follow-ups', () => {
     tarefaPreco(oculto, 'manual-1');
     expect(oculto.invariantesFilas()).toEqual([`preço: ${FILHO_ENVIAR_LI} criado ou oculto`]);
   });
+
+  it('an `ocultos` entry naming another store id than the link ⇒ not held hidden, no finding', () => {
+    const rig = montarEnviarLi();
+    rig.db.seed(rig.caminhos.doc, { ocultos: { [FILHO_ENVIAR_LI]: 999 } });
+    tarefaPreco(rig, 'manual-1');
+    expect(rig.invariantesFilas()).toEqual([]);
+  });
 });

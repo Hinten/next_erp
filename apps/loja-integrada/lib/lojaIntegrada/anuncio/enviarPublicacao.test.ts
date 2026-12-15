@@ -1,11 +1,13 @@
 /**
  * The `mostrar` step of a variation a publish holds hidden, through the Enviar rig: a variation new
- * beside a main product the store already has, created, priced and stocked, then shown. Every run ends
- * by checking what every publish keeps and what every queued task keeps (`conferir`). Invented
- * values only; the global `fetch` throws.
+ * beside a main product the store already has, created, priced and stocked, then shown; and a
+ * variation an earlier run left hidden, finished by this one. Every run ends by checking what every
+ * publish keeps and what every queued task keeps (`conferir`). Invented values only; the global
+ * `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { estoqueCollection } from '@delfrance/data/admin/collections';
 import {
   ACAO_ANUNCIO_LI,
   CODIGO_ANUNCIO_LI,
@@ -14,23 +16,33 @@ import {
   ETAPA_ANUNCIO_LI,
   MOTIVO_NAO_CHEGOU_LI,
   type MotivoNaoChegouLi,
+  makeEstoqueUid,
   motivoNaoChegouLi,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
-import { MODO_LI } from '../core/valvulas';
-import type { DocData } from '../testing/fakeDb';
+import { MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
+import { type DocData, asDb } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
-import { GRADE_ANUNCIO_LI, gravarProdutoApagandoLi } from '../testing/lojaAnuncioLi';
-import { respostaJson } from '../testing/plataformaEscritaLi';
+import {
+  GRADE_ANUNCIO_LI,
+  ID_FILHO_ANUNCIO_LI,
+  gravarProdutoApagandoLi,
+} from '../testing/lojaAnuncioLi';
+import { linhaEstoqueLi, respostaJson } from '../testing/plataformaEscritaLi';
 import { uriOpcaoLi } from '../testing/produtosLi';
 import {
+  DEPOSITO_ENVIAR_LI,
   FILHO_2_ENVIAR_LI,
+  FILHO_ENVIAR_LI,
   ID_NOVO_ENVIAR_LI,
   type OpcoesRigEnviarLi,
+  PASSOS_COM_FOTOS_LI,
+  PRECO_DA_RAIZ_ENVIAR_LI,
   type RigEnviarLi,
   ateOPassoLi,
   montarComFilhoNovoLi,
+  montarEnviarLi,
 } from '../testing/rigEnviarLi';
 import { desfechoStatusLi } from '../testing/rigStatusLi';
 import { mensagemDoErroLi } from './estadoAnuncio';
@@ -83,12 +95,17 @@ const shows = (rig: RigEnviarLi) => rig.p.enviados('PUT', PRODUTO).length;
 const vinculo = (rig: RigEnviarLi) =>
   rig.db.ler(`produtos/${FILHO_2_ENVIAR_LI}/produtolojaintegrada/${String(NOVO)}`);
 
-/** The new variation's error end, as the card says it. */
-function naoChegou(fluxo: 'preco' | 'estoque', motivo: MotivoNaoChegouLi) {
+/** A hidden variation's error end, as the card says it (default: the new one). */
+function naoChegou(
+  fluxo: 'preco' | 'estoque',
+  motivo: MotivoNaoChegouLi,
+  rotulo = 'SKU-A-2',
+  ocultos: DocData = OCULTO,
+) {
   const codigo = fluxo === 'preco' ? C.precoNaoChegou : C.estoqueNaoChegou;
-  const params = { rotulo: 'SKU-A-2', motivo: motivoNaoChegouLi(fluxo, motivo) };
+  const params = { rotulo, motivo: motivoNaoChegouLi(fluxo, motivo) };
   const mensagem = mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, { codigo, params });
-  return { estado: E.erro, codigo, mensagem, ocultos: OCULTO };
+  return { estado: E.erro, codigo, mensagem, ocultos };
 }
 
 /** Where a show the store answered with a variation shown with its price and stock ends. */
@@ -249,6 +266,174 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     ]);
     expect(rig.p.chamadas().filter((c) => /produto_(preco|estoque)/.test(c))).toEqual([]);
     expect(rig.registroDosPosts).toEqual([]);
+    conferir(rig);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                 A variation an earlier run left hidden                      */
+/* -------------------------------------------------------------------------- */
+
+const FILHO = FILHO_ENVIAR_LI;
+const DETALHE_FILHO = `/v1/produto/${String(ID_FILHO_ANUNCIO_LI)}/`;
+const PRODUTO_FILHO = `/v1/produto/${String(ID_FILHO_ANUNCIO_LI)}`;
+const ESTOQUE_FILHO = `/v1/produto_estoque/${String(ID_FILHO_ANUNCIO_LI)}`;
+const ANTES = { [FILHO]: ID_FILHO_ANUNCIO_LI };
+
+interface OpcoesOculto {
+  /** Over the store's stock row of `prod-filho-1` (default: unmanaged, quantity 0). */
+  readonly linha?: DocData;
+  /** Over the store's detail of `prod-filho-1` (default: hidden). */
+  readonly filho?: DocData;
+  /** The id the earlier run's `ocultos` entry names (default: the one its link names). */
+  readonly idOculto?: number;
+  readonly ambiente?: Readonly<Record<string, string>>;
+  /** No ERP stock record of `prod-filho-1`. */
+  readonly semRegistro?: true;
+}
+
+/** The store's family with `prod-filho-1` hidden, `ocultos` naming it as an earlier run left it, and a click on Enviar. */
+async function comOcultoAnterior(o: OpcoesOculto = {}): Promise<RigEnviarLi> {
+  const rig = montarEnviarLi({
+    passos: PASSOS_COM_FOTOS_LI,
+    filas: 'abertas',
+    filho: { ativo: false, ...o.filho },
+    familia: { raiz: PRECO_DA_RAIZ_ENVIAR_LI },
+    ...(o.ambiente === undefined ? {} : { ambiente: o.ambiente }),
+  });
+  const id = ID_FILHO_ANUNCIO_LI;
+  rig.p.estado.estoque.set(id, linhaEstoqueLi(id, { gerenciado: false, ...o.linha }));
+  if (o.semRegistro === true) {
+    const registro = makeEstoqueUid(FILHO, DEPOSITO_ENVIAR_LI);
+    await estoqueCollection.docRef(asDb(rig.db), { produtoId: FILHO }, registro).delete();
+  }
+  await rig.iniciarEnviar();
+  rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos: { [FILHO]: o.idOculto ?? id } });
+  return rig;
+}
+
+const doFilho = (chamadas: readonly { readonly payload: object }[]) =>
+  chamadas.map((c) => c.payload).filter((t) => 'produtoId' in t && t.produtoId === FILHO);
+
+const diretas = (rig: RigEnviarLi) =>
+  rig.p.chamadas().filter((c) => /\/produto_(preco|estoque)\//.test(c));
+
+describe('a variation an earlier run left hidden, finished by this Enviar', () => {
+  it('hidden, its stock unmanaged ⇒ `corpo` reads it and sends nothing; its price, its stock and its show follow; no POST', async () => {
+    const rig = await comOcultoAnterior();
+    await ateOPassoLi(rig, FILHO, ETAPA_ANUNCIO_LI.corpo);
+    const antes = rig.p.chamadas().length;
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    expect(rig.p.chamadas().slice(antes)).toEqual([`GET ${DETALHE_FILHO}`]);
+    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO, etapa: ETAPA_ANUNCIO_LI.preco });
+    await rig.rodarTudo();
+    const doMembro = rig.registroDosPuts.filter((p) => p.membro === FILHO);
+    expect(doMembro.map((p) => [p.caminho, p.etapa])).toEqual([
+      [`/v1/produto_preco/${String(ID_FILHO_ANUNCIO_LI)}`, ETAPA_ANUNCIO_LI.preco],
+      [ESTOQUE_FILHO, ETAPA_ANUNCIO_LI.estoque],
+      [PRODUTO_FILHO, ETAPA_ANUNCIO_LI.mostrar],
+    ]);
+    expect(doMembro[1]?.corpo).toMatchObject({ gerenciado: true, quantidade: 3 });
+    expect(rig.registroDosPosts).toEqual([]);
+    expect(rig.lido()).toMatchObject(MOSTRADA);
+    conferir(rig);
+  });
+
+  it.each([
+    [
+      'managed, never stocked in the ERP ⇒ its stock kept: no stock call, the never-stocked note',
+      { gerenciado: true, quantidade: 5, quantidade_disponivel: 5 },
+      true,
+      [],
+      0,
+      [N.semEstoqueNoErp],
+    ],
+    [
+      'NEAR-MISS managed, stocked in the ERP ⇒ the stock run writes 3',
+      { gerenciado: true, quantidade: 5, quantidade_disponivel: 5 },
+      undefined,
+      [3],
+      3,
+      [],
+    ],
+    [
+      'NEAR-MISS unmanaged, never stocked in the ERP ⇒ the stock run writes 0, the zero note',
+      {},
+      true,
+      [0],
+      3,
+      [N.novasComZero],
+    ],
+  ] as const)('hidden, %s', async (_, linha, semRegistro, quantidades, chamadas, notas) => {
+    const rig = await comOcultoAnterior({
+      linha,
+      ...(semRegistro === undefined ? {} : { semRegistro }),
+    });
+    await rig.rodarTudo();
+    const puts = rig.registroDosPuts.filter((p) => p.caminho === ESTOQUE_FILHO);
+    expect(puts.map((p) => p.corpo.quantidade)).toEqual(quantidades);
+    expect(rig.p.chamadas().filter((c) => c.includes('/produto_estoque/'))).toHaveLength(chamadas);
+    const ditas = rig
+      .lido()
+      .avisos.filter((n) => n.codigo === N.semEstoqueNoErp || n.codigo === N.novasComZero);
+    expect(ditas).toEqual(
+      notas.map((codigo) => expect.objectContaining({ codigo, itens: ['SKU-A-1'] })),
+    );
+    expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toHaveLength(1);
+    expect(rig.lido()).toMatchObject(MOSTRADA);
+    conferir(rig);
+  });
+
+  it('shown in the store since ⇒ edited as a visible variation: its queue tasks, no direct run, no show; it leaves `ocultos`', async () => {
+    const rig = await comOcultoAnterior({ filho: { ativo: true } });
+    await rig.rodarTudo();
+    expect(diretas(rig)).toEqual([]);
+    expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
+    expect(doFilho(rig.filaPreco.chamadas)).toEqual([
+      expect.objectContaining({ origem: 'manual', geracao: 0 }),
+    ]);
+    expect(doFilho(rig.filaEstoque.chamadas)).toEqual([
+      expect.objectContaining({ origem: 'publicacao', geracao: 0 }),
+    ]);
+    expect(rig.lido()).toMatchObject(MOSTRADA);
+    conferir(rig);
+  });
+
+  it.each([
+    ['removed', { removido: true }, C.produtoRemovido],
+    ['under another SKU', { sku: 'SKU-X' }, C.skuDiferente],
+  ])(
+    'hidden and %s in the store ⇒ ONE problem for it, no price, stock or show call; it stays in `ocultos`',
+    async (_, filho, codigo) => {
+      const rig = await comOcultoAnterior({ filho: { ativo: false, ...filho } });
+      await rig.rodarTudo();
+      expect(diretas(rig)).toEqual([]);
+      expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
+      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.comProblemas, ocultos: ANTES });
+      expect(rig.lido().problemas).toEqual([expect.objectContaining({ produtoId: FILHO, codigo })]);
+      conferir(rig);
+    },
+  );
+
+  it('NEAR-MISS: `ocultos` naming another store id than its link ⇒ not believed hidden: the plain edit and its queue tasks; the entry left as it is', async () => {
+    const rig = await comOcultoAnterior({ idOculto: 999 });
+    await rig.rodarTudo();
+    expect(diretas(rig)).toEqual([]);
+    expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
+    expect(doFilho(rig.filaPreco.chamadas)).toEqual([
+      expect.objectContaining({ origem: 'manual', geracao: 0 }),
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: { [FILHO]: 999 } });
+    conferir(rig);
+  });
+
+  it('hidden, with the price valve off ⇒ the main product and the variation read, nothing sent; `preco-nao-chegou` "desligado"', async () => {
+    const rig = await comOcultoAnterior({ ambiente: { [VALVULA_ENV_LI.preco]: MODO_LI.off } });
+    await rig.rodarTudo();
+    expect(rig.p.chamadas()).toEqual(['GET /v1/produto/500/', `GET ${DETALHE_FILHO}`]);
+    expect(rig.lido()).toMatchObject(
+      naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', ANTES),
+    );
     conferir(rig);
   });
 });

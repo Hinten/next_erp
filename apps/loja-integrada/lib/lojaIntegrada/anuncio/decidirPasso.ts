@@ -118,6 +118,25 @@ function portao(
     : passo(raiz, E.mostrarPai, concluidos);
 }
 
+/**
+ * `membros` with `etapas` added to `produtoId`'s `pular`, in the order the steps run, each once; every
+ * other member is the same object. The one writer of a non-empty `pular`.
+ */
+export function pularNoMembroLi(
+  membros: readonly Membro[],
+  produtoId: string,
+  etapas: readonly EtapaAnuncioLi[],
+): Membro[] {
+  if (!membros.some((m) => m.produtoId === produtoId)) {
+    throw new TypeError('decidirPasso: membro desconhecido');
+  }
+  return membros.map((m) =>
+    m.produtoId !== produtoId
+      ? m
+      : { ...m, pular: RANK_DO_MEMBRO.filter((x) => m.pular.includes(x) || etapas.includes(x)) },
+  );
+}
+
 /** A member's own steps, by its class for the run, minus `pular`. */
 function etapasDoMembro(
   membro: Membro,

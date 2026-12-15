@@ -1685,7 +1685,7 @@ describe('Enviar — an open intent naming a member the store already lists, at 
     return rig;
   }
 
-  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; then the hidden variation’s `corpo` has no executor (`passo-nao-construido`)', async () => {
+  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; then the hidden variation’s `corpo` reads it and sends nothing, and its `preco` has no executor (`passo-nao-construido`)', async () => {
     const rig = await comIntencaoNoFilho({ ativo: false, imagens: [] });
     expect(rig.registroDosPosts).toEqual([]);
     expect(rig.puts().filter((p) => p.caminho.endsWith('/501'))).toEqual([]);
@@ -1694,11 +1694,11 @@ describe('Enviar — an open intent naming a member the store already lists, at 
       codigo: C.falhaInterna,
       intencao: null,
       ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI },
-      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.corpo },
+      passo: { produtoId: FILHO_ENVIAR_LI, etapa: ETAPA.preco },
     });
     expect(rig.logger.error).toHaveBeenCalledWith(
       '[loja-integrada/anuncio] passo-nao-construido',
-      expect.objectContaining({ membro: FILHO_ENVIAR_LI, etapa: ETAPA.corpo }),
+      expect.objectContaining({ etapa: ETAPA.preco }),
     );
   });
 

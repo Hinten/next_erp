@@ -188,7 +188,10 @@ export interface EntradaComMotorLi extends EntradaDoPassoLi {
 
 /** The decision fields a finished step may set. */
 export type DecisoesDoPassoLi = Partial<
-  Pick<AnuncioLojaIntegrada, 'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas'>
+  Pick<
+    AnuncioLojaIntegrada,
+    'gate' | 'cadastro' | 'orfaos' | 'progresso' | 'url' | 'problemas' | 'membros'
+  >
 >;
 
 export type DesfechoDoPassoLi =
@@ -606,6 +609,9 @@ async function seguir(
 ): Promise<ResultadoDespachoAnuncioLi> {
   const posse = x.posse;
   if (posse === null) throw new TypeError('anuncio: posse ausente');
+  if (membros !== null && d.decisoes.membros !== undefined) {
+    throw new TypeError('anuncio: membros decididos duas vezes');
+  }
   const terminado = {
     etapa: passo.etapa,
     produtoId: passo.produtoId,

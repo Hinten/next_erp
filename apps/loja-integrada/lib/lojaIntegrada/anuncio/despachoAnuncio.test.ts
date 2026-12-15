@@ -1642,3 +1642,28 @@ describe('the queue’s last attempt', () => {
     expect(m.metodos()).toEqual([]);
   });
 });
+
+describe('a step that decides the members', () => {
+  const comInicio = (decisoes: Feito['decisoes']) => ({
+    [ACAO_ANUNCIO_LI.reativar]: acao(
+      { [P.gate]: feitoCom({ decisoes }) },
+      { inicio: { problemas: [], membros: MEMBROS }, pausado: false },
+    ),
+  });
+
+  it('at `seq` 0, where the start decided them ⇒ `TypeError` on the last attempt: `falha-interna`, no checkpoint', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: comInicio({ membros: MEMBROS }) });
+    await expect(m.rodar(0, 2)).rejects.toThrow('anuncio: membros decididos duas vezes');
+    expect(m.lido()).toMatchObject({
+      seq: 0,
+      estado: E.erro,
+      codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+    });
+  });
+
+  it('NEAR-MISS: the same start and a step that decides none ⇒ checkpointed at `seq` 1', async () => {
+    const m = montar({ doc: { acao: 'reativar' }, passos: comInicio({ gate: GATE }) });
+    await m.rodar(0, 2);
+    expect(m.lido()).toMatchObject({ seq: 1, estado: E.executando });
+  });
+});

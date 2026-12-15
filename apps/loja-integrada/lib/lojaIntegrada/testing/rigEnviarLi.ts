@@ -391,9 +391,10 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
   /**
    * What every recorded price and stock task keeps: it names a variation of the family, never the
    * root; the price's origin is `manual`, the stock's `publicacao`, both generation 0, and never for
-   * a variation the run created (a POST for it) or the job holds hidden; no two recorded tasks share
-   * a name. A direct run's follow-up (`deriva`): generation 1, a price one with `baixar`, only for a
-   * variation a direct run of that flow wrote, and at most one price follow-up per variation.
+   * a variation the run created (a POST for it) or the job holds hidden (an `ocultos` entry naming
+   * the store id its link names); no two recorded tasks share a name. A direct run's follow-up
+   * (`deriva`): generation 1, a price one with `baixar`, only for a variation a direct run of that
+   * flow wrote, and at most one price follow-up per variation.
    */
   function invariantesFilas(): readonly string[] {
     const quebras: string[] = [];
@@ -426,7 +427,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         if (t.origem !== origem) quebras.push(`${fluxo}: origem ${String(t.origem)}`);
         if (t.geracao !== 0) quebras.push(`${fluxo}: geração ${String(t.geracao)}`);
         const p = String(t.produtoId);
-        if (criados.has(p) || Object.hasOwn(ocultos, p)) {
+        if (criados.has(p) || (Object.hasOwn(ocultos, p) && erp.get(Number(ocultos[p])) === p)) {
           quebras.push(`${fluxo}: ${p} criado ou oculto`);
         }
       }
