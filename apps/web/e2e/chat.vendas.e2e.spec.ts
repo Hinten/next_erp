@@ -168,7 +168,10 @@ test.describe.serial('Chat inbox — list pane', () => {
     await page.getByRole('button', { name: 'Buscar em todas as conversas' }).click();
     await expect(page.getByRole('textbox', { name: 'Buscar em todas as conversas' })).toBeVisible();
 
+    const menu = page.getByRole('button', { name: 'Alternar menu', exact: true });
+    await menu.click();
     await page.getByRole('link', { name: 'Início', exact: true }).click();
+    await expect(page).toHaveURL(/\/inicio$/);
     await page.getByRole('link', { name: 'Atendimento', exact: true }).click();
     await expect(page.getByRole('tab', { name: 'Todas' })).toHaveAttribute('aria-selected', 'true');
     await expect(red).toHaveAttribute('aria-pressed', 'true');
@@ -176,6 +179,7 @@ test.describe.serial('Chat inbox — list pane', () => {
       0,
     );
 
+    await menu.click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByText(seeded.vermelha.nome, { exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/chat/${seeded.vermelha.id}\\?.*etiqueta=`));
