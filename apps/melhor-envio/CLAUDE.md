@@ -22,7 +22,13 @@ Runs on `:3005` in dev; deploys to its own Firebase App Hosting backend.
   that makes it single-use; it runs BEFORE the exchange and fails as `bad_state`.
 - `app/api/webhooks/melhor-envio/route.ts` — ME status webhook (HMAC-signed; no Bearer).
 - `functions/` — isolated task processor + 30-minute resilience sweep for the
-  enqueue-first notification pipeline. See `functions/DEPLOY.md`.
+  enqueue-first notification pipeline, and the 30-minute tracking poll
+  (`lib/freight/rastreioPeriodico.ts`, the port of the legacy
+  `rastreioMelhorEnvios`). ⚠️ The webhook alone is not enough: Melhor Envio
+  sends a status change once, only to the webhook registered at that moment,
+  and drops it after 5 failed attempts. The poll is what catches those up, and
+  it writes through the webhook's own `processMelhorEnvioNotification`. See
+  `functions/DEPLOY.md`.
 - `lib/freight/*` — `loadMelhorEnvioContext`, the Firestore token store, the
   signed-state HMAC, and the error→HTTP mapper.
   ⚠️ **Every Melhor Envio call is bounded (#1679)** — `PRAZO_ME_MS` in the

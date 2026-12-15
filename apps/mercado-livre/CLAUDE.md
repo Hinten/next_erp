@@ -1137,12 +1137,14 @@ re-drives, then `parked`), and because it carries `id: null` the pipeline keys i
 failure doc on `orders_v2:_orders_<id>` — the **order**, not the payment, of which
 ML sends several per order. The `orders_v2` handler cannot re-enter the payments
 branch, so no cycle exists.
-⚠️ Two guards refuse the bootstrap and each reports **`dropped`, not `done`**: a
+⚠️ Three guards refuse the bootstrap and each reports **`dropped`, not `done`**: a
 payment older than `MERCADO_LIVRE_PEDIDO_BOOTSTRAP_MAX_AGE_H` (default 72h — the
 hot sweep re-drives hour-old payloads and `missed_feeds` replays up to 48h, and
-neither may reserve stock for a long-closed order), and a terminally dead payment
-status. The age bound ships with a FUTURE-SKEW half; without it a forward-dated
-`date_created` keeps `now - created` negative and can never expire.
+neither may reserve stock for a long-closed order), a terminally dead payment
+status, and a key ML knows as neither an order nor a pack (404 on both — some
+payments carry a SHIPMENT id there; transient errors still retry). The age bound
+ships with a FUTURE-SKEW half; without it a forward-dated `date_created` keeps
+`now - created` negative and can never expire.
 
 ⚠️ **A pedido created before payment needs the estado PROMOTION arm, or it is a
 dead end.** `estado` is written only on pedido CREATE (`orderPedidoTx.ts`) and

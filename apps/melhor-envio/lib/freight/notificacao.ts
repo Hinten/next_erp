@@ -277,7 +277,8 @@ export type MelhorEnvioProcessOutcome =
       providerStatusEfetivo?: null;
     };
 
-function readFrete(data: unknown): {
+/** Tolerant read of the stored freight fields every status writer compares against. */
+export function readFrete(data: unknown): {
   estado: string | null;
   codRastreio: string | null;
   integracaoFreteOuterRef: string | null;
@@ -291,7 +292,8 @@ function readFrete(data: unknown): {
   };
 }
 
-function intFreteIdFromOuterRef(outerRef: string | null): string | null {
+/** The `int_frete` id a pedido's stored outerRef names, or null for any other shape. */
+export function intFreteIdFromOuterRef(outerRef: string | null): string | null {
   const canonical = toOuterRefOrNull(outerRef);
   if (!canonical) return null;
   const { collection, id } = parseRef(canonical);
