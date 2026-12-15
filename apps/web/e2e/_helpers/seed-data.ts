@@ -2614,6 +2614,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   batch.set(db().collection('clientes').doc(clienteId), {
     tipo: '1',
     nome: clienteId,
+    ...buildClienteBuscaPatch({ nome: clienteId, telefone: null }),
     cpf_cnpj: fixtureClienteCnpj(),
     idEstrangeiro: null,
     ie: null,
