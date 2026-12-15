@@ -16,11 +16,13 @@ import { GlobalSearchResults } from './GlobalSearchResults';
  */
 export function GlobalSearchPane({
   initialTerm,
+  queryString,
   onTermChange,
   onClose,
   activeConversaId,
 }: {
   initialTerm: string;
+  queryString: string;
   onTermChange: (term: string) => void;
   onClose: () => void;
   activeConversaId?: string;
@@ -84,7 +86,12 @@ export function GlobalSearchPane({
         </Tooltip>
       </Group>
 
-      <GlobalSearchResults search={search} term={term} activeConversaId={activeConversaId} />
+      <GlobalSearchResults
+        search={search}
+        term={term}
+        queryString={queryString}
+        activeConversaId={activeConversaId}
+      />
     </Stack>
   );
 }
