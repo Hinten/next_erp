@@ -3,12 +3,17 @@
  * step, at most ONE `POST` per product per run, and never a second one for a create whose answer
  * was lost.
  *
- * The intent (`intencao`, a fact) is reserved right before the `POST` and cleared only by the
- * checkpoint that records the new id (`ocultos`) beside the member's link document. While it stands,
- * a task never sends: it looks the product up and either adopts the one it finds (when it proves to
- * be ours), refuses, or throws (`LiCriacaoIncertaError`, retried). Only a person's confirmation that
- * the product is not in the store (`ausenciaConfirmada`, written by a later Enviar's start) lets a
- * task send again, and only for an intent an earlier run left before this run started.
+ * The intent (`intencao`, a fact) is reserved right before the `POST`. It is cleared by the
+ * checkpoint that records the new id (`ocultos`) beside the member's link document; taken back when
+ * the `POST` was refused or never sent (an older run's intent it replaced is put back); and dropped
+ * when the product it names proves not ours, when its member is already created, or when a person
+ * confirmed its SKU absent and no `POST` under that SKU follows (another produto's intent, or this
+ * member's under a SKU the ERP has changed since). Anything else keeps it, a refused link of the new
+ * id included. While it stands, a task never sends: it looks the product up and either adopts
+ * the one it finds (when it proves to be ours), refuses, or throws (`LiCriacaoIncertaError`,
+ * retried). Only a person's confirmation that the product is not in the store
+ * (`ausenciaConfirmada`, written by a later Enviar's start) lets a task send again, and only for an
+ * intent an earlier run left before this run started.
  *
  * An open intent of ANOTHER produto: not a member of the run ⇒ dropped with a note; a member the
  * store already lists ⇒ its product is judged by "is it ours?"; a member still to create ⇒ the job
@@ -631,7 +636,8 @@ async function apagarRascunhosLi(e: EntradaDoPassoLi, produtoId: string): Promis
 /**
  * The member's own link documents, read before anything is sent: a draft of this conta, or a store
  * id the run did not create, would refuse the new id's link — so nothing is created beside them.
- * `null`: the member may be created; with an open intent, the id its link names is a candidate.
+ * `{ idLi: null }`: the member may be created; with an open intent, the id its link names is a
+ * candidate (`{ idLi }`).
  */
 async function vinculoDoNovoLi(
   e: EntradaComMotorLi,

@@ -120,7 +120,10 @@ async function ateCriar(rig: RigEnviarLi, produtoId: string = RAIZ_ENVIAR_LI): P
 /** The SKU of each POST, in order. */
 const skusDosPosts = (rig: RigEnviarLi) => rig.registroDosPosts.map((p) => p.corpo.sku);
 
-/** Where this run stops in this PR: the first variation's price step has no executor yet. */
+/**
+ * Where the run stops: the first variation’s `preco` has no executor (`passo-nao-construido`), and
+ * the job ends `falha-interna` there.
+ */
 const NO_PRECO = {
   estado: E.erro,
   codigo: C.falhaInterna,
@@ -1253,7 +1256,7 @@ describe('Enviar — an open intent naming a member the store already lists, at 
     return rig;
   }
 
-  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; the hidden variation’s edit is not built yet', async () => {
+  it('ours ⇒ recorded hidden and the intent cleared, no edit sent; then the hidden variation’s `corpo` has no executor (`passo-nao-construido`)', async () => {
     const rig = await comIntencaoNoFilho({ ativo: false, imagens: [] });
     expect(rig.registroDosPosts).toEqual([]);
     expect(rig.puts().filter((p) => p.caminho.endsWith('/501'))).toEqual([]);
