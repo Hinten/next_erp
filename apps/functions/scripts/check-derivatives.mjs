@@ -28,12 +28,14 @@ import { getFirestore } from 'firebase-admin/firestore';
 // Targets the named `default` database (Firestore Enterprise; see deploy gotcha
 // #8 in apps/functions/CLAUDE.md), overridable via FIREBASE_DATABASE_ID.
 //
-// ⚠️ COST. This Enterprise edition auto-creates NO index and bills DATA SCANNED,
-// and `arquivos(resizeState)` is NOT declared in firestore.indexes.json — so the
-// pending query below SCANS the whole arquivos collection on every run. Its
-// `limit()` bounds the RESULTS, not the data scanned: it stops the scan early
-// only once PENDING_SAMPLE matches are found, and in the normal case (a backlog
-// below the cap) every run reads all of arquivos. Its `select()` trims what comes
+// ⚠️ COST. This Enterprise edition auto-creates NO index and bills DATA SCANNED.
+// `arquivos(resizeState)` is declared in firestore.indexes.json (since the
+// 2026-12 read-cost audit), so once that index is DEPLOYED the pending query
+// below is an index seek over the 'pending' and 'failed' entries only. On a
+// project where it is not deployed yet, the query SCANS the whole arquivos
+// collection on every run: its `limit()` bounds the RESULTS, not the data
+// scanned. Prove which one you have with check-sweep-indexes.mjs (section 6).
+// Its `select()` trims what comes
 // back over the wire, not what is billed. The produto sample is index-backed
 // (implicit key order over the declared `produtos(__name__ ASC)`), projected to
 // the two fields read, and its arquivo lookups are point reads batched into at
