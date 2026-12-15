@@ -543,6 +543,16 @@ describe('TOPIC_DISPOSITION', () => {
     expect(isKnownTopic('user_products_family')).toBe(false);
   });
 
+  it('keeps BOTH family-topic spellings on ONE disposition, whatever #1179 decides', () => {
+    // #1179 may turn this topic into a real handler (ML regroups families; the
+    // family-member mapping is load-bearing since #1142). ML already switched
+    // spellings once — hyphen in 2025, underscore on 2026-12-14 — so a handler
+    // wired to one key would silently miss the other. Move them together.
+    expect(TOPIC_DISPOSITION.user_products_families).toBe(
+      TOPIC_DISPOSITION['user-products-families'],
+    );
+  });
+
   it('never ignores a data-bearing or handled topic', () => {
     for (const [topic, disposition] of Object.entries(TOPIC_DISPOSITION)) {
       expect(isIgnoredTopic(topic)).toBe(disposition === 'ignore');
