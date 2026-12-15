@@ -10,7 +10,13 @@ import { listMissedFeedsCandidates } from './missedFeedsAccess';
 export interface MissedFeedsProbeRow {
   query: 'unfiltered' | 'items-without-site' | 'items-with-site';
   status: number;
-  shape: 'invalid-json' | 'non-object' | 'missing-messages' | 'invalid-messages' | 'messages-array';
+  shape:
+    | 'invalid-json'
+    | 'non-object'
+    | 'missing-messages'
+    | 'invalid-messages'
+    | 'messages-null'
+    | 'messages-array';
   count: number | null;
   topics: Record<string, number>;
 }
@@ -61,7 +67,13 @@ export async function probeMissedFeeds(
     else {
       const messages = (body as Record<string, unknown>).messages;
       if (messages === undefined) row.shape = 'missing-messages';
-      else if (!Array.isArray(messages)) row.shape = 'invalid-messages';
+      // ML's live EMPTY feed (production, 2026-12-15) — a 200 carrying exactly
+      // `{"messages":null}`. Its own shape, so the evidence stays visible, but it
+      // is a healthy empty page: counted 0 and selectable, like `[]`.
+      else if (messages === null) {
+        row.shape = 'messages-null';
+        row.count = 0;
+      } else if (!Array.isArray(messages)) row.shape = 'invalid-messages';
       else {
         row.shape = 'messages-array';
         row.count = messages.length;
@@ -126,7 +138,11 @@ export async function probeMissedFeedsAccounts(
       );
       result.attempts.push({ integracaoId, rows });
       const items = rows.find((row) => row.query === 'items-with-site')!;
-      if (items.status >= 200 && items.status < 300 && items.shape === 'messages-array') {
+      if (
+        items.status >= 200 &&
+        items.status < 300 &&
+        (items.shape === 'messages-array' || items.shape === 'messages-null')
+      ) {
         result.selectedIntegracaoId = integracaoId;
         break;
       }
