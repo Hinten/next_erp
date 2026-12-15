@@ -90,6 +90,24 @@ an escrow-backed delivery that no longer maps it RETIRES it (`estornado`,
 retired comes back only with the PRIMARY leaving `estornado` (a reversed
 cancellation) (`pagamentoTx.ts`'s header; the import log's `movimentoCupom`).
 
+## Legacy lines (`linhasLegadas.ts`, 2026-12-15)
+
+The line merge in `orderPedidoTx.ts` is append-only by `ensureUniqueId`, and
+the Flutter Shopee importer never set that field: every pre-cutover line is
+stored with `ensureUniqueId: null` and `mktplaceId = order_item_id`. Before
+this module, the first post-cutover delivery of a legacy pedido matched nothing
+and appended a second copy of every line (46 pedidos on 2026-12-14). Since then,
+an incoming line that matches no id ADOPTS the id-less stored line at the same
+`ordem` whose `mktplaceId` equals its `order_item_id` exactly. The stored line
+takes the fresh `ensureUniqueId` and `mktplaceId`, keeps its `produtoUid`,
+`custo`, `imposto` and `timestamp`, and gets the same Shopee-owned refresh as a
+line matched by id. It is strict by design: a missing id on one side never
+falls back to the position, because an operator's line (`apps/web`) is id-less
+too. A pedido doubled BEFORE the fix stays as it is (no more growth). Removing
+its extra copy is a repair, not an import, because removing it moves stock.
+The import log `linhas sem ensureUniqueId no pedido armazenado` counts both
+populations (`adotadas`, `legadasRestantes`).
+
 ## Payments and settlement (`lib/shopee/pedidos/pagamento*.ts` + `liquida*.ts`, step 6)
 
 **There is no payment event.** Shopee ships no payment push and no payment

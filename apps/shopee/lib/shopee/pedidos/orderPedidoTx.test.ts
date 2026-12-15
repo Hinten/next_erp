@@ -536,6 +536,116 @@ describe('salvarPedidoShopee — os grupos de campos', () => {
     expect(avisos.some((c) => String(c[0]).includes('campos atualizados'))).toBe(false);
   });
 
+  describe('linhas LEGADAS — gravadas pelo importador Flutter sem ensureUniqueId', () => {
+    // The Flutter Shopee importer never set `ensureUniqueId` and stored
+    // `order_item_id` as `mktplaceId`. Before the adoption arm, every legacy
+    // pedido's first post-cutover delivery APPENDED a second copy of each line
+    // (46 pedidos on 2026-12-14), and `onPedidoEstoqueSync` (#795) moves stock
+    // for a legacy pedido whose lines grow.
+    const ORDER_ITEM_ID_DO_FIXTURE = '846056136';
+
+    function linhaLegada(patch: Partial<ItemDoPedido> = {}): ItemDoPedido {
+      return {
+        ...itemDe(0, 'prod-legado'),
+        ensureUniqueId: null,
+        mktplaceId: ORDER_ITEM_ID_DO_FIXTURE,
+        precoDeVenda: 99,
+        custo: 7,
+        ...patch,
+      };
+    }
+
+    function avisoDeLegadas(): Record<string, unknown> | undefined {
+      const chamada = avisos.find((c) => String(c[0]).includes('linhas sem ensureUniqueId'));
+      return chamada?.[1] as Record<string, unknown> | undefined;
+    }
+
+    it('⚠️ a linha legada é ADOTADA, nunca duplicada — uma linha só, com a identidade nova', async () => {
+      const legada = linhaLegada();
+      const db = pedidoArmazenado({
+        itens: { 'prod-legado': [legada] },
+        itensIds: ['prod-legado'],
+      });
+
+      await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      const doc = db.store[PEDIDO_PATH]!.data as Record<string, unknown>;
+      expect(doc.itens).toEqual({
+        'prod-legado': [
+          {
+            ...legada,
+            // the fresh identity…
+            ensureUniqueId: itemDe(0).ensureUniqueId,
+            mktplaceId: '12984093',
+            // …and the Shopee-owned refresh a line recognised by id gets.
+            precoDeVenda: 15,
+          },
+        ],
+      });
+      expect(doc.itensIds).toEqual(['prod-legado']);
+      expect(avisoDeLegadas()).toEqual({ orderSn: ORDER_SN, adotadas: 1, legadasRestantes: 0 });
+    });
+
+    it('a entrega SEGUINTE reconhece a linha adotada pelo id — nada muda, nada é anexado', async () => {
+      const db = pedidoArmazenado({
+        itens: { 'prod-legado': [linhaLegada()] },
+        itensIds: ['prod-legado'],
+      });
+      await salvar(db, mapear({ itens: [itemDe(0)] }));
+      const depoisDaPrimeira = structuredClone(db.store[PEDIDO_PATH]!.data.itens);
+      avisos.length = 0;
+
+      await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      expect(db.store[PEDIDO_PATH]!.data.itens).toEqual(depoisDaPrimeira);
+      expect(avisoDeLegadas()).toBeUndefined();
+    });
+
+    it('⚠️ NEAR-MISS: order_item_id diferente na mesma ordem NÃO é adotada — anexa e avisa', async () => {
+      const outra = linhaLegada({ mktplaceId: '999' });
+      const db = pedidoArmazenado({ itens: { 'prod-legado': [outra] }, itensIds: ['prod-legado'] });
+
+      await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      const doc = db.store[PEDIDO_PATH]!.data as Record<string, Record<string, ItemDoPedido[]>>;
+      expect(doc.itens!['prod-legado']).toEqual([outra]);
+      expect(doc.itens!['NONE']).toHaveLength(1);
+      expect(avisoDeLegadas()).toEqual({ orderSn: ORDER_SN, adotadas: 0, legadasRestantes: 1 });
+    });
+
+    it('⚠️ NEAR-MISS: uma linha sem mktplaceId (de operador) não é adotada por posição', async () => {
+      const doOperador = linhaLegada({ mktplaceId: null });
+      const db = pedidoArmazenado({
+        itens: { 'prod-legado': [doOperador] },
+        itensIds: ['prod-legado'],
+      });
+
+      await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      const doc = db.store[PEDIDO_PATH]!.data as Record<string, Record<string, ItemDoPedido[]>>;
+      expect(doc.itens!['prod-legado']).toEqual([doOperador]);
+      expect(doc.itens!['NONE']).toHaveLength(1);
+    });
+
+    it('um pedido JÁ duplicado antes da correção não piora — e o log o conta para o reparo', async () => {
+      // The fix stops NEW duplication; removing a copy already stored is the
+      // repair's job, because a removal moves stock (`onPedidoEstoqueSync`).
+      const legada = linhaLegada();
+      const anexada = itemDe(0, 'prod-legado');
+      const db = pedidoArmazenado({
+        itens: { 'prod-legado': [legada, anexada] },
+        itensIds: ['prod-legado'],
+      });
+
+      await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      const doc = db.store[PEDIDO_PATH]!.data as Record<string, Record<string, ItemDoPedido[]>>;
+      expect(doc.itens!['prod-legado']).toHaveLength(2);
+      expect(doc.itens!['NONE']).toBeUndefined();
+      expect(avisoDeLegadas()).toEqual({ orderSn: ORDER_SN, adotadas: 0, legadasRestantes: 1 });
+    });
+  });
+
   it('hasUserInteraction ainda congela o dinheiro da linha', async () => {
     // The refresh lives INSIDE the `!congelado` block, so an operator who edited
     // the pedido keeps their numbers.

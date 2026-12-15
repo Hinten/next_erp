@@ -82,6 +82,7 @@ import {
 } from '@delfrance/schemas';
 
 import { validationPaths } from '../core/validationIssues';
+import { adotarLinhaLegada, linhaLegadaCorrespondente } from './linhasLegadas';
 import { mesclarFreteInicialShopee } from './orderFreteMapping';
 import { maiorUs, vazio, type PedidoMapeadoShopee } from './orderMapping';
 import {
@@ -592,6 +593,13 @@ export async function salvarPedidoShopee(
       );
       const merged = [...plano];
       let itensMudaram = false;
+      // ⚠️ Pre-cutover lines carry NO `ensureUniqueId` (the Flutter importer never
+      // set it), so the id test below can never recognise them. Without the
+      // adoption arm every legacy pedido's first post-cutover delivery appended
+      // a second copy of each line — and `onPedidoEstoqueSync` reads a legacy
+      // pedido whose lines GROW as a pack merge and moves stock for them (#795).
+      // See `linhasLegadas.ts`.
+      const adotadas = new Set<ItemDoPedido>();
       for (const item of mapeado.dados.itens) {
         if (item.ensureUniqueId != null && vistos.has(item.ensureUniqueId)) {
           // The line SET is append-only — nothing is added and nothing removed —
@@ -608,9 +616,44 @@ export async function salvarPedidoShopee(
           }
           continue;
         }
+        const legada = linhaLegadaCorrespondente(
+          plano,
+          item,
+          mapeado.dados.mktplaceIdsLegados[item.ordem] ?? null,
+          adotadas,
+        );
+        if (legada != null) {
+          // ADOPT, never append: the stored line takes the fresh identity, then
+          // gets the same Shopee-owned refresh a line recognised by id gets.
+          adotadas.add(legada);
+          const adotada = refrescarLinhaDaShopee(
+            orderSn,
+            adotarLinhaLegada(legada, item),
+            item,
+            camposDaLinha,
+          );
+          const posicao = merged.indexOf(legada);
+          if (posicao >= 0) merged[posicao] = adotada;
+          if (item.ensureUniqueId != null) vistos.add(item.ensureUniqueId);
+          itensMudaram = true;
+          continue;
+        }
         if (item.ensureUniqueId != null) vistos.add(item.ensureUniqueId);
         merged.push(item);
         itensMudaram = true;
+      }
+      const legadasRestantes = plano.filter((i) => i.ensureUniqueId == null).length - adotadas.size;
+      if (adotadas.size > 0 || legadasRestantes > 0) {
+        // One line per pedido, ids and counts only. `adotadas` counts the legacy
+        // pedidos converging; `legadasRestantes > 0` is the one to read — an
+        // id-less line still stored beside ours: a pedido doubled before this
+        // fix (the repair's population), an operator's line, or a legacy line
+        // whose `order_item_id` did not match (`linhasLegadas.ts`).
+        console.warn('[shopee/pedidos] linhas sem ensureUniqueId no pedido armazenado', {
+          orderSn,
+          adotadas: adotadas.size,
+          legadasRestantes,
+        });
       }
       if (itensMudaram) {
         const agrupado = agruparItens(merged);
