@@ -20,6 +20,13 @@ type Bucket = ReturnType<Storage['bucket']>;
  * this queries ONLY the stragglers (`where resizeState == 'pending'`) and
  * reconciles each through {@link resizeOriginalIsolated}, which wraps the
  * shared, idempotent `processProductOriginal`.
+ *
+ * ⚠️ "Filtered" holds only because `arquivos(resizeState)` is DECLARED in
+ * `firestore.indexes.json`. Enterprise creates no single-field index, and
+ * without that entry this equality silently table-scanned every arquivo on each
+ * run — `limit` bounds the results, not the scan. Pinned by
+ * `reconcileSweep.indexes.test.ts`; proven live by
+ * `scripts/check-sweep-indexes.mjs` (section 6).
  */
 // Bound each run so a large backlog (resize down for a while) can't blow the
 // function's time/memory budget — the every-48h schedule drains it over several runs.

@@ -1705,6 +1705,16 @@
       ]
     },
     {
+      "collectionGroup": "arquivos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "resizeState",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "actokshopee",
       "queryScope": "COLLECTION",
       "fields": [
