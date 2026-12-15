@@ -302,25 +302,34 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   };
   let despachos = 0;
   let execucoes = 0;
-  const deps = (t: TarefaNaFila): DepsAnuncioLi => ({
-    ambiente,
-    esperar,
-    inicioDaTarefaMs: relogio.agoraMs,
-    registro: { escrever: gravador.escrever, tentativa: t.tentativa, idTarefa: t.id },
-    logger,
-    fetch,
-    agoraMs: () => relogio.agoraMs,
-    increment,
-    tentativa: t.tentativa,
-    agendador,
-    agendadorPreco,
-    agendadorEstoque,
-    novoId: () => {
-      despachoAtual = `despacho-${String(++despachos)}`;
-      return despachoAtual;
-    },
-    ...(o.passos === undefined ? {} : { passos: o.passos }),
-  });
+  const deps = (t: TarefaNaFila): DepsAnuncioLi => {
+    const base = {
+      ambiente,
+      esperar,
+      inicioDaTarefaMs: relogio.agoraMs,
+      registro: { escrever: gravador.escrever, tentativa: t.tentativa, idTarefa: t.id },
+      logger,
+      fetch,
+      agoraMs: () => relogio.agoraMs,
+      increment,
+    };
+    return {
+      ...base,
+      tentativa: t.tentativa,
+      agendador,
+      agendadorPreco,
+      agendadorEstoque,
+      publicacao: {
+        preco: { ...base, tentativa: t.tentativa, agendador: agendadorPreco },
+        estoque: { ...base, tentativa: t.tentativa, agendador: agendadorEstoque },
+      },
+      novoId: () => {
+        despachoAtual = `despacho-${String(++despachos)}`;
+        return despachoAtual;
+      },
+      ...(o.passos === undefined ? {} : { passos: o.passos }),
+    };
+  };
 
   /** A click: the start core. */
   const iniciar = (

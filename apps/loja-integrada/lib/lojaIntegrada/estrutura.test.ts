@@ -2048,6 +2048,7 @@ describe('lib/lojaIntegrada layout', () => {
     const fontes = arquivosTs(RAIZ_APP).filter((p) => !ehTeste(p));
     const comOpcao = fontes.filter((p) => readFileSync(p, 'utf8').includes(opcao)).map(relApp);
     expect(comOpcao.sort()).toEqual([
+      'lib/lojaIntegrada/anuncio/publicacaoFilho.ts',
       'lib/lojaIntegrada/estoque/planoEstoqueLi.ts',
       'lib/lojaIntegrada/estoque/processarEstoque.ts',
     ]);

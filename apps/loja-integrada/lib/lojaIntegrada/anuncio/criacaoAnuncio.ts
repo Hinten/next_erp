@@ -163,7 +163,7 @@ interface NovoLi {
  * The store id of a member, as this run knows it: the one its first task found, else the one this
  * run created (`ocultos`) while the member's link document still names it; `null`: none.
  */
-async function idLiCriadoLi(e: EntradaDoPassoLi, produtoId: string): Promise<number | null> {
+export async function idLiCriadoLi(e: EntradaDoPassoLi, produtoId: string): Promise<number | null> {
   const { membros, ocultos, contaId, produtoId: raiz } = e.doc;
   const idLi = membros.find((m) => m.produtoId === produtoId)?.idLi ?? null;
   if (idLi !== null) return idLi;

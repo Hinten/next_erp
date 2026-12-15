@@ -307,7 +307,7 @@ function montar(o: OpcoesMontagem = {}) {
     [CANARIO_ENV_LI.anuncio]: '*',
   };
   let despachos = 0;
-  const deps = (tentativa = 0, passos = o.passos): DepsAnuncioLi => ({
+  const depsDaTarefa = (tentativa = 0, passos = o.passos) => ({
     ambiente: amb,
     esperar: p.esperar,
     inicioDaTarefaMs: relogio.agoraMs,
@@ -325,6 +325,15 @@ function montar(o: OpcoesMontagem = {}) {
     novoId: () => `despacho-${String(++despachos)}`,
     passos,
   });
+  /** The send runs' deps carry this suite's rejecting producers: no step here runs one. */
+  const deps = (tentativa = 0, passos = o.passos): DepsAnuncioLi => {
+    const d = depsDaTarefa(tentativa, passos);
+    const publicacao = {
+      preco: { ...d, agendador: d.agendadorPreco },
+      estoque: { ...d, agendador: d.agendadorEstoque },
+    };
+    return { ...d, publicacao };
+  };
   const rodar = (seq = 0, tentativa = 0, passos = o.passos) => {
     relogio.agoraMs += 1_000;
     return despacharAnuncioLi(asDb(db), tarefa(seq), deps(tentativa, passos));
