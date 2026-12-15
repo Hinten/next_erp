@@ -287,7 +287,11 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
 
   /** A click on Enviar: the start write, then the first task. */
   async function iniciarEnviar(
-    c: { readonly ficha?: FichaAnuncioLi; readonly baixarPreco?: boolean } = {},
+    c: {
+      readonly ficha?: FichaAnuncioLi;
+      readonly baixarPreco?: boolean;
+      readonly mostrar?: boolean;
+    } = {},
   ): Promise<string> {
     const db = asDb(rig.db);
     const alvo = { contaId: CONTA_ENVIAR_LI, produtoId: RAIZ_ENVIAR_LI };
@@ -303,7 +307,7 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         agoraMs,
         ficha: c.ficha ?? FICHA_ENVIAR_LI,
         fichaEm: agoraMs,
-        opcoes: { mostrar: false, baixarPreco: c.baixarPreco ?? false },
+        opcoes: { mostrar: c.mostrar ?? false, baixarPreco: c.baixarPreco ?? false },
         ausenciaConfirmada: null,
       },
     );
@@ -391,8 +395,8 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
   /**
    * What every recorded price and stock task keeps: it names a variation of the family, never the
    * root; the price's origin is `manual`, the stock's `publicacao`, both generation 0, and never for
-   * a variation the run created (a POST for it) or the job holds hidden (an `ocultos` entry naming
-   * the store id its link names); no two recorded tasks share a name. A direct run's follow-up
+   * a variation the task's run created (a POST for it in that run) or the job holds hidden (an
+   * `ocultos` entry naming the store id its link names); no two recorded tasks share a name. A direct run's follow-up
    * (`deriva`): generation 1, a price one with `baixar`, only for a variation a direct run of that
    * flow wrote, and at most one price follow-up per variation.
    */
@@ -408,11 +412,24 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
           : [`${m[1] === 'preco' ? 'preço' : 'estoque'} ${String(erp.get(Number(m[2])))}`];
       }),
     );
-    const criados = new Set(rig.registroDosPosts.map((post) => post.intencao?.produtoId));
+    const criados = new Set(
+      rig.registroDosPosts.map(
+        (post) => `${String(post.execucao)} ${String(post.intencao?.produtoId)}`,
+      ),
+    );
     const ocultos = (rig.db.ler(rig.caminhos.doc)?.ocultos ?? {}) as DocData;
     const nomes = new Set<string>();
     const derivas = new Map<unknown, number>();
-    const conferir = (fluxo: string, id: string, t: Record<string, unknown>, origem: string) => {
+    const conferir = (
+      fluxo: string,
+      c: {
+        readonly id: string;
+        readonly payload: Record<string, unknown>;
+        readonly execucao: unknown;
+      },
+      origem: string,
+    ) => {
+      const { id, payload: t } = c;
       if (typeof t.produtoId !== 'string' || !variacoes.has(t.produtoId)) {
         quebras.push(`${fluxo}: ${String(t.produtoId)}`);
       }
@@ -427,15 +444,16 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
         if (t.origem !== origem) quebras.push(`${fluxo}: origem ${String(t.origem)}`);
         if (t.geracao !== 0) quebras.push(`${fluxo}: geração ${String(t.geracao)}`);
         const p = String(t.produtoId);
-        if (criados.has(p) || (Object.hasOwn(ocultos, p) && erp.get(Number(ocultos[p])) === p)) {
+        const oculto = Object.hasOwn(ocultos, p) && erp.get(Number(ocultos[p])) === p;
+        if (criados.has(`${String(c.execucao)} ${p}`) || oculto) {
           quebras.push(`${fluxo}: ${p} criado ou oculto`);
         }
       }
       if (nomes.has(id)) quebras.push(`${fluxo}: ${id} repetido`);
       nomes.add(id);
     };
-    for (const c of rig.filaPreco.chamadas) conferir('preço', c.id, c.payload, 'manual');
-    for (const c of rig.filaEstoque.chamadas) conferir('estoque', c.id, c.payload, 'publicacao');
+    for (const c of rig.filaPreco.chamadas) conferir('preço', c, 'manual');
+    for (const c of rig.filaEstoque.chamadas) conferir('estoque', c, 'publicacao');
     for (const [produtoId, n] of derivas) {
       if (n > 1) quebras.push(`preço: ${String(n)} derivas de ${String(produtoId)}`);
     }

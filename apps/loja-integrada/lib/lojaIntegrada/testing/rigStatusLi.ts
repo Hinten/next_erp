@@ -81,12 +81,16 @@ export interface OpcoesRigStatusLi {
 
 /** A price or stock queue as the rig records it: every enqueue, and the next one's failure. */
 export interface FilaGravadaLi<T> {
-  /** `depoisDe`: how many store requests the rig had seen when the task was queued. */
+  /**
+   * `depoisDe`: how many store requests the rig had seen when the task was queued; `execucao`: the
+   * job document's run then.
+   */
   readonly chamadas: {
     readonly payload: T;
     readonly id: string;
     readonly scheduleTime: Date;
     readonly depoisDe: number;
+    readonly execucao: unknown;
   }[];
   /** The next enqueue throws this (one-shot). */
   falha: Error | null;
@@ -95,7 +99,10 @@ export interface FilaGravadaLi<T> {
 }
 
 /** A queue that keeps one task per name: a name already queued answers as Cloud Tasks does. */
-function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
+function filaGravadaLi<T>(
+  requisicoes: () => number,
+  execucao: () => unknown,
+): FilaGravadaLi<T> & {
   readonly fila: () => {
     enqueue: (
       payload: T,
@@ -115,7 +122,12 @@ function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
         if (falha !== null) throw falha;
         if (nomes.has(opcoes.id)) throw falhaDoFunctions('task-already-exists', 409);
         nomes.add(opcoes.id);
-        gravada.chamadas.push({ payload, ...opcoes, depoisDe: requisicoes() });
+        gravada.chamadas.push({
+          payload,
+          ...opcoes,
+          depoisDe: requisicoes(),
+          execucao: execucao(),
+        });
       },
     }),
   });
@@ -233,8 +245,9 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     },
   });
 
-  const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length);
-  const filaEstoque = filaGravadaLi<TarefaFilaEstoqueLi>(() => p.requisicoes.length);
+  const execucaoDoDoc = () => db.ler(caminhoDoc)?.execucao;
+  const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length, execucaoDoDoc);
+  const filaEstoque = filaGravadaLi<TarefaFilaEstoqueLi>(() => p.requisicoes.length, execucaoDoDoc);
   const desligado = o.tarefasDesligadas === true;
   const agendadorPreco = criarAgendadorPrecoLi({ fila: filaPreco.fila, desligado });
   const agendadorEstoque = criarAgendadorEstoqueLi({ fila: filaEstoque.fila, desligado });

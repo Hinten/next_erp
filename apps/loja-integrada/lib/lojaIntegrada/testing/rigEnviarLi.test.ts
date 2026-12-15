@@ -80,7 +80,13 @@ function tarefaPreco(rig: RigEnviarLi, id: string, over: DocData = {}, cru = fal
     ...over,
   };
   const payload = cru ? (dados as unknown as TarefaPrecoLi) : tarefaPrecoLiSchema.parse(dados);
-  rig.filaPreco.chamadas.push({ payload, id, scheduleTime: new Date(0), depoisDe: 0 });
+  rig.filaPreco.chamadas.push({
+    payload,
+    id,
+    scheduleTime: new Date(0),
+    depoisDe: 0,
+    execucao: 'exec-1',
+  });
 }
 
 describe('the Enviar rig, a family not in the store yet', () => {
@@ -341,6 +347,14 @@ describe('invariantesFilas, the direct runs’ follow-ups', () => {
     oculto.db.seed(oculto.caminhos.doc, { ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI } });
     tarefaPreco(oculto, 'manual-1');
     expect(oculto.invariantesFilas()).toEqual([`preço: ${FILHO_ENVIAR_LI} criado ou oculto`]);
+  });
+
+  it('NEAR-MISS: a variation an earlier run created ⇒ a later run’s task for it is no finding', () => {
+    const rig = montarEnviarLi();
+    const intencao = { ...INTENCAO, produtoId: FILHO_ENVIAR_LI, sku: 'SKU-A-1' };
+    rig.registroDosPosts.push(post({ intencao, execucao: 'exec-0' }, { sku: 'SKU-A-1' }));
+    tarefaPreco(rig, 'manual-1');
+    expect(rig.invariantesFilas()).toEqual([]);
   });
 
   it('an `ocultos` entry naming another store id than the link ⇒ not held hidden, no finding', () => {

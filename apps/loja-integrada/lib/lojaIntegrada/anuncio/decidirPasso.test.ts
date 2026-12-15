@@ -209,6 +209,21 @@ describe('Enviar: the order contract', () => {
     ]);
   });
 
+  it('`mostrar-pai` sent back by a changed list goes through the gate rows; every other open step runs again', () => {
+    const d = (ids: number[], mostrar = true) =>
+      doc(ACAO_ANUNCIO_LI.enviar, {
+        membros: [membro(RAIZ, 500, { feito: true })],
+        opcoes: { mostrar, baixarPreco: false },
+        gate: { ids, aConferir: [], voltas: 1 },
+      });
+    const oculta: CrencasAnuncioLi = { raizOculta: true, ocultosCridos: new Set() };
+    expect(nome(decidirPassoLi(d([]), meio(E.mostrarPai), oculta))).toBe(`${RAIZ}/gate`);
+    expect(nome(decidirPassoLi(d([1]), meio(E.mostrarPai), oculta))).toBe(`${RAIZ}/mostrar-pai`);
+    expect(nome(decidirPassoLi(d([]), meio(E.gate), oculta))).toBe(`${RAIZ}/gate`);
+    expect(nome(decidirPassoLi(d([]), meio(E.corpo), oculta))).toBe(`${RAIZ}/corpo`);
+    expect(nome(decidirPassoLi(d([], false), meio(E.mostrarPai), oculta))).toBe('fim');
+  });
+
   it('a `criar` whose stage is open is named again, never passed over', () => {
     const d = doc(ACAO_ANUNCIO_LI.enviar, {
       membros: [

@@ -160,7 +160,10 @@ function enviar(
   const raiz = doc.produtoId;
   const concluidos: string[] = [];
   if (terminado === null) return passo(raiz, E.conferirCadastro, concluidos);
-  if (!terminado.estagioTerminado) return passo(terminado.produtoId, terminado.etapa, concluidos);
+  // `mostrar-pai` sent back by a changed variation list goes through the gate rows.
+  if (!terminado.estagioTerminado && terminado.etapa !== E.mostrarPai) {
+    return passo(terminado.produtoId, terminado.etapa, concluidos);
+  }
 
   const doMembro = RANK_DO_MEMBRO.includes(terminado.etapa);
   if (doMembro && !doc.membros.some((m) => m.produtoId === terminado.produtoId)) programacao();

@@ -67,6 +67,7 @@ import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../c
 import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
 import { pularNoMembroLi } from './decidirPasso';
+import { ACAO_REATIVAR_LI } from './passosStatus';
 import {
   executarCriarLi,
   idLiCriadoLi,
@@ -792,7 +793,7 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
 
 /**
  * Enviar: the main product's catalogue check, then each member's edit, or its create, price, stock
- * and show, then its end.
+ * and show, then (with "Mostrar na loja") the gate and the main product's show, then its end.
  */
 export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
   conferirNoInicio: inicioDaPublicacaoLi,
@@ -803,6 +804,8 @@ export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
     [ETAPA_ANUNCIO_LI.preco]: { executar: executarPrecoDoFilhoLi },
     [ETAPA_ANUNCIO_LI.estoque]: { executar: executarEstoqueDoFilhoLi },
     [ETAPA_ANUNCIO_LI.mostrar]: { executar: executarMostrarLi },
+    // With "Mostrar na loja": the gate and the main product's show, as a Reativar's.
+    ...ACAO_REATIVAR_LI.passos,
   },
   fim: fimDoEnviar,
 };

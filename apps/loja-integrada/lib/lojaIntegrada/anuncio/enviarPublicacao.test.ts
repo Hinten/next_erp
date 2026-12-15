@@ -1,9 +1,10 @@
 /**
  * The `mostrar` step of a variation a publish holds hidden, through the Enviar rig: a variation new
  * beside a main product the store already has, created, priced and stocked, then shown; and a
- * variation an earlier run left hidden, finished by this one. Every run ends by checking what every
- * publish keeps and what every queued task keeps (`conferir`). Invented values only; the global
- * `fetch` throws.
+ * variation an earlier run left hidden, finished by this one; then a whole family created by one
+ * Enviar, and the gate that shows its main product. Every run ends by checking what every publish
+ * keeps and what every queued task keeps (`conferir`). Invented values only; the global `fetch`
+ * throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -14,6 +15,7 @@ import {
   CODIGO_NOTA_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
+  type EtapaAnuncioLi,
   MOTIVO_NAO_CHEGOU_LI,
   type MotivoNaoChegouLi,
   makeEstoqueUid,
@@ -22,7 +24,7 @@ import {
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
-import { type DocData, asDb } from '../testing/fakeDb';
+import { type DocData, asDb, grpc } from '../testing/fakeDb';
 import { AGORA_MS } from '../testing/fixtures';
 import {
   GRADE_ANUNCIO_LI,
@@ -30,7 +32,7 @@ import {
   gravarProdutoApagandoLi,
 } from '../testing/lojaAnuncioLi';
 import { linhaEstoqueLi, respostaJson } from '../testing/plataformaEscritaLi';
-import { uriOpcaoLi } from '../testing/produtosLi';
+import { uriOpcaoLi, uriProdutoLi } from '../testing/produtosLi';
 import {
   DEPOSITO_ENVIAR_LI,
   FILHO_2_ENVIAR_LI,
@@ -39,6 +41,7 @@ import {
   type OpcoesRigEnviarLi,
   PASSOS_COM_FOTOS_LI,
   PRECO_DA_RAIZ_ENVIAR_LI,
+  RAIZ_ENVIAR_LI,
   type RigEnviarLi,
   ateOPassoLi,
   montarComFilhoNovoLi,
@@ -58,6 +61,7 @@ afterEach(() => {
   __resetAllReadCaches();
   __setRelogioDoCacheParaTestes();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const E = ESTADO_ANUNCIO_LI;
@@ -434,6 +438,276 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     expect(rig.lido()).toMatchObject(
       naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', ANTES),
     );
+    conferir(rig);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*            A whole family created by one Enviar, and the gate               */
+/* -------------------------------------------------------------------------- */
+
+const RAIZ = RAIZ_ENVIAR_LI;
+const FILHO_2 = FILHO_2_ENVIAR_LI;
+/** The ids the store gives the family's creates, in order. */
+const [ID_RAIZ, ID_1, ID_2] = [70_001, 70_002, 70_003];
+const PUT_RAIZ = `/v1/produto/${String(ID_RAIZ)}`;
+const FOTOS = [`${RAIZ}/foto`, `${RAIZ}/conferir-fotos`, `${RAIZ}/apagar-foto`];
+const PORTAO = [`${RAIZ}/gate`, `${RAIZ}/mostrar-pai`];
+
+/** A family the store does not have: the main product and two variations, the queues open. */
+function familiaNova(): RigEnviarLi {
+  return montarEnviarLi({
+    passos: PASSOS_COM_FOTOS_LI,
+    filas: 'abertas',
+    familia: { semVinculos: true, segundoFilho: {}, raiz: PRECO_DA_RAIZ_ENVIAR_LI },
+  });
+}
+
+/**
+ * Every task still queued, and the steps the job named, in order, a step named again listed once:
+ * `primeiro`, then each step the job queued while it ran.
+ */
+async function passosAteOFim(rig: RigEnviarLi, primeiro: string): Promise<string[]> {
+  const passos = [primeiro];
+  while (rig.pendentes() > 0) {
+    await rig.rodarProxima();
+    const { estado, passo } = rig.lido();
+    const nome = passo === null ? null : `${passo.produtoId}/${passo.etapa}`;
+    if (estado === E.executando && nome !== null && passos.at(-1) !== nome) passos.push(nome);
+  }
+  return passos;
+}
+
+/** A click on Enviar (`mostrar`: its "Mostrar na loja") and every task it queues. */
+async function publicar(rig: RigEnviarLi, mostrar: boolean): Promise<string[]> {
+  await rig.iniciarEnviar({ mostrar });
+  // An Enviar's first step, run by its `seq` 0 task.
+  return passosAteOFim(rig, `${RAIZ}/${ETAPA_ANUNCIO_LI.conferirCadastro}`);
+}
+
+/** A click on Enviar with Mostrar, run until the main product's `etapa` waits. */
+async function ateORaiz(rig: RigEnviarLi, etapa: EtapaAnuncioLi): Promise<void> {
+  await rig.iniciarEnviar({ mostrar: true });
+  await ateOPassoLi(rig, RAIZ, etapa);
+}
+
+const naLoja = (rig: RigEnviarLi, id: number): DocData => {
+  const d = rig.p.estado.produtos.get(id);
+  if (d === undefined) throw new Error(`a loja não tem ${String(id)}`);
+  return d;
+};
+const ativos = (rig: RigEnviarLi) => [ID_RAIZ, ID_1, ID_2].map((id) => naLoja(rig, id).ativo);
+const publicado = (rig: RigEnviarLi) => rig.db.ler(`produtos/${RAIZ}`)?.publicado;
+const vinculoAtivo = (rig: RigEnviarLi, produtoId: string, id: number) =>
+  rig.db.ler(`produtos/${produtoId}/produtolojaintegrada/${String(id)}`)?.ativo;
+const PUBLICACAO = (id: string) => [`${id}/criar`, `${id}/preco`, `${id}/estoque`, `${id}/mostrar`];
+
+describe('a whole family created by one Enviar', () => {
+  it('Mostrar marked ⇒ each variation created, priced, stocked and shown, then the gate shows the main product; published', async () => {
+    const rig = familiaNova();
+    expect(await publicar(rig, true)).toEqual([
+      `${RAIZ}/conferir-cadastro`,
+      `${RAIZ}/criar`,
+      ...PUBLICACAO(FILHO),
+      ...PUBLICACAO(FILHO_2),
+      ...FOTOS,
+      ...PORTAO,
+    ]);
+    expect(ativos(rig)).toEqual([true, true, true]);
+    expect(
+      [ID_1, ID_2].map((id) => [naLoja(rig, id).preco_cheio, rig.p.estado.estoque.get(id)]),
+    ).toEqual([
+      [50, expect.objectContaining({ gerenciado: true, quantidade: 3 })],
+      [50, expect.objectContaining({ gerenciado: true, quantidade: 3 })],
+    ]);
+    expect(rig.lido()).toMatchObject({
+      estado: E.concluido,
+      ocultos: {},
+      emEscrita: {},
+      problemas: [],
+    });
+    expect(publicado(rig)).toBe(true);
+    expect([
+      vinculoAtivo(rig, RAIZ, ID_RAIZ),
+      vinculoAtivo(rig, FILHO, ID_1),
+      vinculoAtivo(rig, FILHO_2, ID_2),
+    ]).toEqual([true, true, true]);
+    expect(rig.registroDosPosts.map((p) => p.corpo.sku)).toEqual(['SKU-A', 'SKU-A-1', 'SKU-A-2']);
+    expect(rig.registroDosPuts.map((p) => p.caminho)).toEqual([
+      `/v1/produto_preco/${String(ID_1)}`,
+      `/v1/produto_estoque/${String(ID_1)}`,
+      `/v1/produto/${String(ID_1)}`,
+      `/v1/produto_preco/${String(ID_2)}`,
+      `/v1/produto_estoque/${String(ID_2)}`,
+      `/v1/produto/${String(ID_2)}`,
+      PUT_RAIZ,
+    ]);
+    expect([rig.filaPreco.chamadas, rig.filaEstoque.chamadas]).toEqual([[], []]);
+    conferir(rig);
+  });
+
+  it('Mostrar unmarked ⇒ both variations shown, the main product left hidden and in `ocultos`; no gate, not published', async () => {
+    const rig = familiaNova();
+    const antes = publicado(rig);
+    expect((await publicar(rig, false)).slice(-3)).toEqual(FOTOS);
+    expect(ativos(rig)).toEqual([false, true, true]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: { [RAIZ]: ID_RAIZ } });
+    expect(publicado(rig)).toEqual(antes);
+    conferir(rig);
+  });
+
+  it('`prod-filho-2` with no ERP stock ⇒ its stock goes with zero, ONE zero note names it', async () => {
+    const rig = familiaNova();
+    const registro = makeEstoqueUid(FILHO_2, DEPOSITO_ENVIAR_LI);
+    await estoqueCollection.docRef(asDb(rig.db), { produtoId: FILHO_2 }, registro).delete();
+    await publicar(rig, true);
+    expect(rig.p.estado.estoque.get(ID_2)).toMatchObject({ gerenciado: true, quantidade: 0 });
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.novasComZero)).toEqual([
+      expect.objectContaining({ itens: ['SKU-A-2'] }),
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('a second Enviar ⇒ no POST, no direct run, no show: each member’s edit, the queue tasks of both variations', async () => {
+    const rig = familiaNova();
+    await publicar(rig, true);
+    const puts = rig.registroDosPuts.length;
+    expect(await publicar(rig, true)).toEqual([
+      `${RAIZ}/conferir-cadastro`,
+      `${RAIZ}/corpo`,
+      `${FILHO}/corpo`,
+      `${FILHO_2}/corpo`,
+      ...FOTOS,
+    ]);
+    expect(rig.registroDosPosts).toHaveLength(3);
+    expect(rig.registroDosPuts.slice(puts)).toEqual([]);
+    const tarefas = (c: readonly { readonly payload: Record<string, unknown> }[]) =>
+      c.map((t) => [t.payload.produtoId, t.payload.origem]);
+    expect(tarefas(rig.filaPreco.chamadas)).toEqual([
+      [FILHO, 'manual'],
+      [FILHO_2, 'manual'],
+    ]);
+    expect(tarefas(rig.filaEstoque.chamadas)).toEqual([
+      [FILHO, 'publicacao'],
+      [FILHO_2, 'publicacao'],
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    conferir(rig);
+  });
+
+  it('after a run with Mostrar unmarked, an Enviar with it ⇒ the gate shows the main product; published', async () => {
+    const rig = familiaNova();
+    await publicar(rig, false);
+    expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
+    expect(ativos(rig)).toEqual([true, true, true]);
+    expect(publicado(rig)).toBe(true);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    expect(rig.registroDosPosts).toHaveLength(3);
+    conferir(rig);
+  });
+});
+
+describe('the gate under an Enviar', () => {
+  it('the store’s variation list changed before the show ⇒ the gate again, then ONE show of the main product', async () => {
+    const rig = familiaNova();
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.mostrarPai);
+    const pai = naLoja(rig, ID_RAIZ);
+    pai.filhos = [...(Array.isArray(pai.filhos) ? pai.filhos : []), uriProdutoLi(999)];
+    expect(await passosAteOFim(rig, `${RAIZ}/mostrar-pai`)).toEqual([
+      `${RAIZ}/mostrar-pai`,
+      `${RAIZ}/gate`,
+      `${RAIZ}/conferir-filho`,
+      `${RAIZ}/mostrar-pai`,
+    ]);
+    expect(rig.p.enviados('PUT', PUT_RAIZ)).toHaveLength(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('the main product shown by someone before the gate ⇒ no PUT of it: mirrored, published, out of `ocultos`', async () => {
+    const rig = familiaNova();
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.gate);
+    naLoja(rig, ID_RAIZ).ativo = true;
+    await rig.rodarTudo();
+    expect(rig.p.enviados('PUT', PUT_RAIZ)).toEqual([]);
+    expect(vinculoAtivo(rig, RAIZ, ID_RAIZ)).toBe(true);
+    expect(publicado(rig)).toBe(true);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('a variation’s problem recorded during the run ⇒ the main product still shown; the job ends `com-problemas` naming it', async () => {
+    const rig = familiaNova();
+    const show = `/v1/produto/${String(ID_2)}`;
+    rig.p.fila.push((r) =>
+      r.metodo === 'PUT' && r.caminho === show ? respostaJson(400, {}) : null,
+    );
+    await publicar(rig, true);
+    expect(ativos(rig)).toEqual([true, true, false]);
+    expect(publicado(rig)).toBe(true);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.comProblemas,
+      ocultos: { [FILHO_2]: ID_2 },
+    });
+    expect(rig.lido().problemas).toEqual([
+      expect.objectContaining({ produtoId: FILHO_2, codigo: C.recusadoPelaLoja }),
+    ]);
+    conferir(rig);
+  });
+
+  it.each([
+    ['⇒ `simulado`, its note naming the main product', {}, { estado: E.simulado }],
+    [
+      'NEAR-MISS and a variation in the store’s trash ⇒ `com-problemas`',
+      { removido: true },
+      { estado: E.erro, codigo: C.comProblemas },
+    ],
+  ])(
+    'a listing dry run, with Mostrar, over a main product an earlier run left hidden %s; nothing sent',
+    async (_, filho2, fim) => {
+      const rig = familiaNova();
+      await publicar(rig, false);
+      Object.assign(naLoja(rig, ID_2), filho2);
+      rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.dryRun;
+      const puts = rig.registroDosPuts.length;
+      expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
+      expect(rig.registroDosPuts.slice(puts)).toEqual([]);
+      expect(rig.lido()).toMatchObject(fim);
+      expect(rig.lido().avisos.filter((n) => n.codigo === N.simulacao)).toEqual(
+        fim.estado === E.simulado ? [expect.objectContaining({ itens: ['SKU-A'] })] : [],
+      );
+      expect(naLoja(rig, ID_RAIZ).ativo).toBe(false);
+      conferir(rig);
+    },
+  );
+
+  it('the publish mark failing once (transient) ⇒ the task retries; the retry ends `concluido`, published, ONE show PUT', async () => {
+    const rig = familiaNova();
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.mostrarPai);
+    rig.db.falharEscrita(`produtos/${RAIZ}`, grpc(14, 'UNAVAILABLE'));
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('lancou');
+    rig.db.falharEscrita(`produtos/${RAIZ}`, null);
+    await rig.rodarTudo();
+    expect(rig.p.enviados('PUT', PUT_RAIZ)).toHaveLength(1);
+    expect(publicado(rig)).toBe(true);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('the produto changed between the mark’s read and its write ⇒ ONE warning, not marked; the job `concluido`', async () => {
+    const rig = familiaNova();
+    const avisos = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.mostrarPai);
+    const antes = publicado(rig);
+    rig.db.antesDaProximaEscrita(`produtos/${RAIZ}`, () => {
+      rig.db.seed(`produtos/${RAIZ}`, { ...rig.db.ler(`produtos/${RAIZ}`), nome: 'Outro nome' });
+    });
+    await rig.rodarTudo();
+    expect(avisos).toHaveBeenCalledTimes(1);
+    expect(publicado(rig)).toEqual(antes);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 });
