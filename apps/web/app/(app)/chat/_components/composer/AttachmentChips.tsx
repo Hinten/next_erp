@@ -31,9 +31,11 @@ function humanSize(bytes: number): string {
 export function AttachmentChips({
   attachments,
   onRemove,
+  disabled,
 }: {
   attachments: PendingAttachment[];
   onRemove: (id: string) => void;
+  disabled: boolean;
 }) {
   if (attachments.length === 0) return null;
   return (
@@ -57,6 +59,7 @@ export function AttachmentChips({
               </Text>
             </Stack>
             <ActionIcon
+              disabled={disabled}
               variant="subtle"
               color="gray"
               size="sm"

@@ -14,13 +14,14 @@ import type { OrigemConversa } from './conversa';
  * type is nullable); `maxTamanhoAnexoBytes` — a required `number` — falls back
  * to the 25 MB cap the four implemented channels use.
  *
- * ⚠️ **Three deliberate divergences from the legacy source**, each marked at its
+ * ⚠️ **Four deliberate divergences from the legacy source**, each marked at its
  * line. Parity is not the goal where the legacy was factually wrong about ML's
  * API: `mlped.limiteCaracteres` was 300 (ML says 350, and returns the live value
  * per thread), and `mlclaims` attachments were the post-sale limits (25 MB, plus
  * `txt`) applied to a different endpoint that actually accepts 5 MB and no `txt`.
  * The third addition, `temEnvio`, has no legacy counterpart at all — the legacy
  * chat could reply on every origem it modelled, so it never had to ask.
+ * WhatsApp now allows five files per send, each in its own message.
  */
 export interface OrigemRule {
   /** `limite_characteres` (models.dart:1003-1020). */
@@ -154,12 +155,12 @@ export const ORIGEM_RULES: Record<OrigemConversa, OrigemRule> = {
     entradaSemAutor: false,
     temEnvio: false, // no Facebook-comment sender ported
   },
-  // limite 2000 (L1010); permiteAnexo true (default); maximoAnexos 1 (L1075);
+  // limite 2000 (L1010); permiteAnexo true (default); up from 1 file (L1075);
   // formats L1091; size 25 MB (L1107); isHtml false (default).
   whatsapp: {
     limiteCaracteres: 2000,
     permiteAnexo: true,
-    maximoAnexos: 1,
+    maximoAnexos: 5,
     formatosAnexo: FORMATS_FB_WA,
     maxTamanhoAnexoBytes: CAP_25MB,
     isHtml: false,
