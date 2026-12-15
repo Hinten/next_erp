@@ -2,7 +2,8 @@
  * The `mostrar` step of a variation a publish holds hidden, through the Enviar rig: a variation new
  * beside a main product the store already has, created, priced and stocked, then shown; and a
  * variation an earlier run left hidden, finished by this one; then a whole family created by one
- * Enviar, and the gate that shows its main product. Every run ends by checking what every publish
+ * Enviar, the gate that shows its main product, a Pausar taking each new step over, and what each
+ * step costs at its worst. Every run ends by checking what every publish
  * keeps and what every queued task keeps (`conferir`). Invented values only; the global `fetch`
  * throws.
  */
@@ -49,6 +50,7 @@ import {
 } from '../testing/rigEnviarLi';
 import { desfechoStatusLi } from '../testing/rigStatusLi';
 import { mensagemDoErroLi } from './estadoAnuncio';
+import { PIOR_PASSO_ANUNCIO_LI_MS } from './passosStatus';
 
 beforeEach(() => {
   __resetAllReadCaches();
@@ -710,4 +712,128 @@ describe('the gate under an Enviar', () => {
     expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
+});
+
+describe('a Pausar takes over a running Enviar at each new step', () => {
+  const E2 = ETAPA_ANUNCIO_LI;
+
+  /**
+   * Run the Enviar until it waits at `produtoId`'s `etapa`, start a Pausar, run every task; each of
+   * the Enviar's tasks after the takeover as `desfecho calls`, and every PUT after it.
+   */
+  async function tomada(rig: RigEnviarLi, produtoId: string, etapa: EtapaAnuncioLi) {
+    await ateOPassoLi(rig, produtoId, etapa);
+    const { execucao } = rig.lido();
+    const puts = rig.registroDosPuts.length;
+    expect((await rig.iniciar(ACAO_ANUNCIO_LI.pausar)).kind).toBe('iniciado');
+    const doEnviar: string[] = [];
+    while (rig.pendentes() > 0) {
+      const antes = rig.p.chamadas().length;
+      const r = await rig.rodarProxima();
+      const t = r.tarefa as { readonly execucao?: unknown };
+      if (t.execucao === execucao) {
+        doEnviar.push(`${desfechoStatusLi(r)} ${String(rig.p.chamadas().length - antes)}`);
+      }
+    }
+    return { doEnviar, puts: rig.registroDosPuts.slice(puts) };
+  }
+
+  /** What every takeover leaves: the Enviar stopped at zero calls, nothing priced, stocked or shown. */
+  function tomadaLimpa(rig: RigEnviarLi, t: Awaited<ReturnType<typeof tomada>>): void {
+    expect(t.doEnviar).toEqual(['outra-execucao 0']);
+    expect(t.puts.filter((p) => /\/produto_(preco|estoque)\//.test(p.caminho))).toEqual([]);
+    expect(t.puts.filter((p) => p.corpo.ativo === true)).toEqual([]);
+    expect(rig.lido()).toMatchObject({ acao: ACAO_ANUNCIO_LI.pausar, estado: E.concluido });
+    conferir(rig);
+  }
+
+  it.each([
+    ['a variation’s create and its price', FILHO, E2.preco],
+    ['its price and its stock', FILHO, E2.estoque],
+    ['its stock and its show', FILHO, E2.mostrar],
+    ['its show and the next variation’s create', FILHO_2, E2.criar],
+    ['the last variation’s show and the photos', RAIZ, E2.foto],
+    ['the photos and the gate', RAIZ, E2.gate],
+    ['the gate and the show of the main product', RAIZ, E2.mostrarPai],
+  ] as const)(
+    'between %s ⇒ the Enviar stops at zero calls; the Pausar ends',
+    async (_, produtoId, etapa) => {
+      const rig = familiaNova();
+      await rig.iniciarEnviar({ mostrar: true });
+      const t = await tomada(rig, produtoId, etapa);
+      tomadaLimpa(rig, t);
+      expect(naLoja(rig, ID_RAIZ).ativo).toBe(false);
+    },
+  );
+
+  it('between a hidden variation’s `corpo` and its price ⇒ the Enviar stops at zero calls; the Pausar ends', async () => {
+    const rig = await comOcultoAnterior();
+    tomadaLimpa(rig, await tomada(rig, FILHO, E2.preco));
+    expect(rig.registroDosPuts.filter((p) => p.membro === FILHO)).toEqual([]);
+  });
+
+  it('a new Enviar after a takeover between the price and the stock ⇒ the variation finished as a hidden one: no second price PUT, ONE POST per SKU', async () => {
+    const rig = familiaNova();
+    await rig.iniciarEnviar({ mostrar: true });
+    tomadaLimpa(rig, await tomada(rig, FILHO, E2.estoque));
+    const precoDoFilho = `/v1/produto_preco/${String(ID_1)}`;
+    expect(rig.p.enviados('PUT', precoDoFilho)).toHaveLength(1);
+    expect(rig.lido().ocultos).toMatchObject({ [FILHO]: ID_1 });
+    await rig.iniciarEnviar({ mostrar: true });
+    await ateOPassoLi(rig, FILHO, E2.corpo);
+    const antes = rig.p.chamadas().length;
+    await rig.rodarProxima();
+    expect(rig.p.chamadas().slice(antes)).toEqual([`GET /v1/produto/${String(ID_1)}/`]);
+    await passosAteOFim(rig, `${FILHO}/corpo`);
+    expect(rig.p.enviados('PUT', precoDoFilho)).toHaveLength(1);
+    expect(rig.registroDosPuts.filter((p) => p.membro === FILHO).map((p) => p.etapa)).toEqual([
+      E2.preco,
+      E2.estoque,
+      E2.mostrar,
+    ]);
+    expect(rig.registroDosPosts.map((p) => p.corpo.sku)).toEqual(['SKU-A', 'SKU-A-1', 'SKU-A-2']);
+    expect(ativos(rig)).toEqual([true, true, true]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+});
+
+describe('what each publish step costs', () => {
+  // Every dispatch runs the real engine's waits on the rig's clock; CI runs it several times slower.
+  it(
+    'a whole family with Mostrar: each price, stock, show and main-product show fits PIOR_PASSO_ANUNCIO_LI_MS',
+    { timeout: 30_000 },
+    async () => {
+      const rig = montarEnviarLi({
+        passos: PASSOS_COM_FOTOS_LI,
+        filas: 'abertas',
+        cronometrado: true,
+        familia: { semVinculos: true, segundoFilho: {}, raiz: PRECO_DA_RAIZ_ENVIAR_LI },
+      });
+      await rig.iniciarEnviar({ mostrar: true });
+      const medidos = new Map<string, number[]>();
+      while (rig.pendentes() > 0) {
+        const { passo, seq } = rig.lido();
+        const r = await rig.rodarProxima();
+        if (passo !== null && seq > 0)
+          medidos.set(passo.etapa, [...(medidos.get(passo.etapa) ?? []), r.decorridoMs]);
+      }
+      expect(rig.lido()).toMatchObject({ estado: E.concluido });
+      const etapas = [
+        ETAPA_ANUNCIO_LI.preco,
+        ETAPA_ANUNCIO_LI.estoque,
+        ETAPA_ANUNCIO_LI.mostrar,
+        ETAPA_ANUNCIO_LI.mostrarPai,
+      ];
+      for (const etapa of etapas) {
+        const ms = medidos.get(etapa) ?? [];
+        expect(ms.length, etapa).toBeGreaterThan(0);
+        expect(
+          ms.every((m) => m > 0 && m <= PIOR_PASSO_ANUNCIO_LI_MS),
+          `${etapa}: ${ms.join(', ')}`,
+        ).toBe(true);
+      }
+      conferir(rig);
+    },
+  );
 });
