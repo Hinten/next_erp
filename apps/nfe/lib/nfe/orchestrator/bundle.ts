@@ -372,8 +372,16 @@ export async function loadPedidoBundle(
     );
   if (!clientePath)
     throw new NFeOrchestratorError(`pedido '${pedidoId}': clientePedidoOuterRef missing`);
-  if (!operacaoPath)
-    throw new NFeOrchestratorError(`pedido '${pedidoId}': operacaoPedidoOuterRef missing`);
+  if (!operacaoPath) {
+    const numero = getField(pedido, 'numero');
+    const identificacao =
+      typeof numero === 'string' && numero.trim() ? `nº ${numero.trim()}` : pedidoId;
+    throw new NFeOrchestratorError(
+      `O pedido ${identificacao} está sem operação fiscal. Abra o pedido, acesse a aba “Principal”, ` +
+        'selecione a “Operação fiscal”, salve e tente emitir a NF-e novamente.',
+      'OPERACAO_FISCAL_AUSENTE',
+    );
+  }
   if (!enderecoPath)
     throw new NFeOrchestratorError(`pedido '${pedidoId}': enderecoFiscalOuterRef missing`);
 

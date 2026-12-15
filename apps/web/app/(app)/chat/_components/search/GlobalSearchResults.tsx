@@ -6,6 +6,7 @@ import { HighlightedText } from '@/lib/chat/highlight';
 import { buildSnippet } from '@/lib/chat/globalSearch';
 import { formatMensagemTime } from '@/lib/chat/mensagemTime';
 import type { ConversaGroup, GlobalMatchRow } from '@/lib/chat/globalSearch';
+import { conversaListParams } from '../../_hooks/useConversaFilters';
 import type { GlobalSearch } from '../../_hooks/useGlobalSearch';
 import { useConversaNome } from '../../_hooks/useConversaNome';
 
@@ -20,14 +21,19 @@ import { useConversaNome } from '../../_hooks/useConversaNome';
 export function GlobalSearchResults({
   search,
   term,
+  queryString = '',
   activeConversaId,
 }: {
   search: GlobalSearch;
   term: string;
+  queryString?: string;
   activeConversaId?: string;
 }) {
   const { groups, regex, checkedCount, matchCount, loading, loadingMore, error, exhausted } =
     search;
+  const params = conversaListParams(new URLSearchParams(queryString));
+  params.set('busca', term);
+  const listQuery = params.toString();
 
   return (
     <Stack gap="xs" style={{ flex: 1, minHeight: 0 }}>
@@ -77,7 +83,7 @@ export function GlobalSearchResults({
                 key={group.conversaId}
                 group={group}
                 regex={regex}
-                term={term}
+                listQuery={listQuery}
                 active={group.conversaId === activeConversaId}
               />
             ))}
@@ -109,12 +115,12 @@ export function GlobalSearchResults({
 function ConversaGroupBlock({
   group,
   regex,
-  term,
+  listQuery,
   active,
 }: {
   group: ConversaGroup;
   regex: RegExp;
-  term: string;
+  listQuery: string;
   active: boolean;
 }) {
   const nome = useConversaNome(group.conversaId);
@@ -131,27 +137,32 @@ function ConversaGroupBlock({
         {nome}
       </Text>
       {group.matches.map((match) => (
-        <MatchRow key={match.mensagemId} match={match} regex={regex} term={term} />
+        <MatchRow key={match.mensagemId} match={match} regex={regex} listQuery={listQuery} />
       ))}
     </Stack>
   );
 }
 
-function MatchRow({ match, regex, term }: { match: GlobalMatchRow; regex: RegExp; term: string }) {
+function MatchRow({
+  match,
+  regex,
+  listQuery,
+}: {
+  match: GlobalMatchRow;
+  regex: RegExp;
+  listQuery: string;
+}) {
   const snippet = buildSnippet(match.text, regex);
   const time = formatMensagemTime(match.timestamp);
 
-  const params = new URLSearchParams();
+  const params = new URLSearchParams(listQuery);
   // Target-window mode needs BOTH msg and a finite ts (MensagemThread ignores a
-  // lone msg param) — a null-timestamp match links to the plain conversa
-  // instead of minting a dead-end deep link.
+  // lone msg param).
   if (match.timestamp != null) {
     params.set('msg', match.mensagemId);
     params.set('ts', String(match.timestamp));
   }
-  if (term.trim() !== '') params.set('busca', term);
-  const qs = params.toString();
-  const href = qs ? `/chat/${match.conversaId}?${qs}` : `/chat/${match.conversaId}`;
+  const href = `/chat/${match.conversaId}?${params.toString()}`;
 
   return (
     <Box

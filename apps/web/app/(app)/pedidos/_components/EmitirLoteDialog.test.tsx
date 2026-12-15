@@ -150,6 +150,16 @@ afterEach(() => {
 });
 
 describe('EmitirLoteDialog — cStat 805 guidance per row (#852)', () => {
+  it('shows the missing operation guidance without the technical code', async () => {
+    const errorCode = 'OPERACAO_FISCAL_AUSENTE';
+    const errorMessage = 'O pedido nº 12345 está sem operação fiscal. Abra o pedido.';
+    h.emitirLote.mockResolvedValue({ results: [{ pedidoId: 'p3', errorCode, errorMessage }] });
+    renderDialog();
+    await screen.findByText('Operação fiscal não informada');
+    expect(screen.getByText(errorMessage)).toBeTruthy();
+    expect(screen.queryByText(errorCode)).toBeNull();
+  });
+
   it('explains the 805 row with the cadastro link; the 226 and EmitError rows stay raw', async () => {
     renderDialog();
 

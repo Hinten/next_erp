@@ -9,8 +9,11 @@
  * (`.old/lib/chat/providers/conversaProvider.dart:340-404`) tab/ordering
  * matrix, minus its `orderBy__origem()` tie-breaker (Firestore Enterprise runs
  * unindexed queries as scans, so the extra ordering — and its composite-index
- * cost — buys nothing here). The three hot default combos are backed by the
- * `chat` composite indexes in `firestore.indexes.json`.
+ * cost — buys nothing here). Each tab's default ordering, and the cliente
+ * filter, are backed by `chat` indexes in `firestore.indexes.json`, paired by
+ * `conversaConstraints.indexes.test.ts`. ⚠️ Until the 2026-12 read-cost audit
+ * this line claimed that for all three defaults while `todas` (`ultima_modificacao
+ * desc`, no filter) had none, so every "Todas" listener full-scanned `chat`.
  *
  * ⚠️ INVARIANT: the cliente filter only ever coexists with the `todas` tab, and
  * `useConversaFilters` enforces it in both directions. The filter STACKS on the

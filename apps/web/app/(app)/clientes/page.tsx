@@ -23,7 +23,7 @@ import {
   clienteMeta,
   clienteSchema,
 } from '@delfrance/schemas';
-import { TableView, type FieldConfig } from '@delfrance/ui';
+import { TableView, type ActionConfig, type FieldConfig } from '@delfrance/ui';
 import {
   correspondeBuscaCliente,
   filtrosBuscaCliente,
@@ -64,6 +64,7 @@ const FILTRO_TELEFONE = filtroCliente('telefone');
 export default function ClientesPage() {
   const db = getFirebaseFirestore();
   const { allowed: canDelete } = usePermission(PERM.cliente.delete);
+  const { allowed: canReadOrders } = usePermission(PERM.pedido.read);
   // `enderecoInput` is the live text field; `enderecoTerm` is the committed
   // term (set on submit) that actually drives the search query.
   //
@@ -106,6 +107,39 @@ export default function ClientesPage() {
   function clearSearch() {
     setEnderecoInput('');
     setEnderecoTerm('');
+  }
+
+  const actions: ActionConfig<Cliente>[] = [];
+  if (canReadOrders) {
+    actions.push({
+      id: 'ver-pedidos',
+      label: 'Ver pedidos do cliente',
+      requiresSelection: true,
+      maxSelection: 1,
+      run: ([cliente]) => {
+        if (!cliente) return;
+        const params = new URLSearchParams({
+          clientePedidoOuterRef: `eq:documents/clientes/${cliente.id}`,
+        });
+        window.open(`/pedidos?${params}`, '_blank', 'noopener,noreferrer');
+      },
+    });
+  }
+  if (canDelete) {
+    actions.push({
+      id: 'delete',
+      label: 'Excluir',
+      color: 'red',
+      requiresSelection: true,
+      refreshOnComplete: true,
+      confirm: {
+        title: 'Excluir clientes',
+        message: 'Clientes excluídos não podem ser restaurados. Confirmar exclusão?',
+      },
+      run: async (rows) => {
+        await Promise.all(rows.map((r) => deleteDoc(clienteCollection.docRef(db, {}, r.id))));
+      },
+    });
   }
 
   return (
@@ -207,34 +241,7 @@ export default function ClientesPage() {
             },
           }}
           selectable
-          // Hiding, not disabling: `ActionConfig` has no `hidden` flag, so the
-          // gate filters the array (same shape as /canais/whatsapp). Firestore
-          // already refuses the write — this stops the button promising what
-          // the rules reject.
-          actions={
-            canDelete
-              ? [
-                  {
-                    id: 'delete',
-                    label: 'Excluir',
-                    color: 'red',
-                    requiresSelection: true,
-                    refreshOnComplete: true,
-                    confirm: {
-                      title: 'Excluir clientes',
-                      message: 'Clientes excluídos não podem ser restaurados. Confirmar exclusão?',
-                    },
-                    run: async (rows) => {
-                      await Promise.all(
-                        rows.map((r: { id: string; data: Cliente }) =>
-                          deleteDoc(clienteCollection.docRef(db, {}, r.id)),
-                        ),
-                      );
-                    },
-                  },
-                ]
-              : []
-          }
+          actions={actions}
         />
       )}
     </Stack>

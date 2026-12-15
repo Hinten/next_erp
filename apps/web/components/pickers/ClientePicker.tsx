@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Anchor, Button, Stack } from '@mantine/core';
 import { IconExternalLink } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
+import { RECENCY_SORT } from '@delfrance/schemas';
 import { clientePhoneSearchQuery, describeClienteOption } from './clientePhoneSearch';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
@@ -33,10 +34,6 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
  */
 
 const INITIAL_LIMIT = 5;
-const RECENCY_ORDER: Array<{ field: string; direction: 'desc' }> = [
-  { field: 'ultimaModificacao', direction: 'desc' },
-  { field: 'timestamp', direction: 'desc' },
-];
 const SEARCH_FIELDS = ['nome', 'cpf_cnpj', 'idEstrangeiro', 'email', 'telefone'];
 
 export interface ClientePickerProps {
@@ -93,7 +90,7 @@ export function ClientePicker({
         disabled={disabled}
         error={error}
         limit={INITIAL_LIMIT}
-        orderBy={RECENCY_ORDER}
+        orderBy={RECENCY_SORT}
       />
       {clienteRef && (
         <Button

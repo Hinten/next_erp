@@ -291,15 +291,52 @@ function payment(over: Record<string, unknown> = {}): MlPayment {
   } as unknown as MlPayment;
 }
 
-function makeApi(payments: Record<number, MlPayment>): MercadoLivreApi {
+/**
+ * What ML answers on the bootstrap guard's two reads. The DEFAULT is "the order
+ * exists", so every pre-existing bootstrap case keeps reaching
+ * `pedido-nao-encontrado` and the guard is exercised only where a test says so.
+ * A thrown value is THROWN, so a test can stage an outage.
+ */
+interface MlOrderReads {
+  order?: 'existe' | 'nao-existe' | Error;
+  pack?: 'existe' | 'nao-existe' | Error;
+}
+
+function makeApi(
+  payments: Record<number, MlPayment>,
+  reads: MlOrderReads = {},
+): MercadoLivreApi & { orderCalls: number[]; packCalls: number[] } {
+  const orderCalls: number[] = [];
+  const packCalls: number[] = [];
+  const answer = (r: MlOrderReads['order'], id: number, body: unknown) => {
+    if (r instanceof Error) throw r;
+    if (r === 'nao-existe') throw new MercadoLivreHttpError('order_not_found', 404, null);
+    return body ?? { id };
+  };
   return {
+    orderCalls,
+    packCalls,
     getPayment: async (id: number | string) => {
       const key = typeof id === 'string' ? Number(id) : id;
       const p = payments[key];
       if (!p) throw new MercadoLivreHttpError('not found', 404, null);
       return p;
     },
-  } as unknown as MercadoLivreApi;
+    getOrderResponse: async (id: number | string) => {
+      orderCalls.push(Number(id));
+      return answer(reads.order ?? 'existe', Number(id), {
+        order: { id: Number(id) },
+        complete: true,
+      });
+    },
+    getPack: async (id: number | string) => {
+      packCalls.push(Number(id));
+      return answer(reads.pack ?? 'nao-existe', Number(id), {
+        id: Number(id),
+        orders: [{ id: 1 }],
+      });
+    },
+  } as unknown as MercadoLivreApi & { orderCalls: number[]; packCalls: number[] };
 }
 
 function baseDeps(
@@ -623,6 +660,113 @@ describe('importPagamentoMercadoLivre — pedido bootstrap guards (#1087)', () =
     delete process.env.MERCADO_LIVRE_PEDIDO_BOOTSTRAP_MAX_AGE_H;
     expect(PEDIDO_BOOTSTRAP_MAX_FUTURE_SKEW_MS).toBe(5 * 60 * 1000);
   });
+});
+
+/**
+ * The third bootstrap guard: the payment's order key must name an ORDER or a
+ * PACK at ML. Measured on production (2026-12-14): a `MELI` payment can carry a
+ * SHIPMENT id in both key fields, and the synthetic `orders_v2` it scheduled
+ * failed on every attempt until it parked. The ids below are placeholders.
+ */
+describe('importPagamentoMercadoLivre — the key must name an ML order or pack', () => {
+  const SHIPMENT_LIKE = 40000000001; // 11 digits, the shape observed
+
+  it('refuses the bootstrap when ML has neither an order nor a pack by that key', async () => {
+    const db = makeDb();
+    const api = makeApi(
+      {
+        740: payment({
+          id: 740,
+          external_reference: String(SHIPMENT_LIKE),
+          order_id: SHIPMENT_LIKE,
+          payment_type: 'account_money',
+        }),
+      },
+      { order: 'nao-existe', pack: 'nao-existe' },
+    );
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 740);
+    expect(res).toEqual({
+      pedidoId: null,
+      orderId: SHIPMENT_LIKE,
+      skipped: 'pedido-nao-encontrado-order-inexistente',
+    });
+    // It asked exactly what the bootstrap's import would have asked.
+    expect(api.orderCalls).toEqual([SHIPMENT_LIKE]);
+    expect(api.packCalls).toEqual([SHIPMENT_LIKE]);
+    expect(escritas(db)).toEqual([]);
+  });
+
+  it('still bootstraps when the key is a PACK — the import has the same pack fallback', async () => {
+    // Near-miss of the case above: the order read 404s too, and the only thing
+    // that differs is the pack answer. Refusing here would drop a real cart sale.
+    const db = makeDb();
+    const api = makeApi(
+      { 741: payment({ id: 741, order_id: 2000000000000001 }) },
+      { order: 'nao-existe', pack: 'existe' },
+    );
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 741);
+    expect(res).toEqual({
+      pedidoId: null,
+      orderId: 2000000000000001,
+      skipped: 'pedido-nao-encontrado',
+    });
+  });
+
+  it('still bootstraps when the order exists, without reading the pack', async () => {
+    const db = makeDb();
+    const api = makeApi({ 742: payment({ id: 742, order_id: 2000000000000002 }) });
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 742);
+    expect(res.skipped).toBe('pedido-nao-encontrado');
+    expect(api.orderCalls).toEqual([2000000000000002]);
+    expect(api.packCalls).toEqual([]);
+  });
+
+  it.each([
+    ['the order read', { order: new MercadoLivreHttpError('boom', 500, null) }],
+    ['the order read (403)', { order: new MercadoLivreHttpError('forbidden', 403, null) }],
+    ['the pack read', { order: 'nao-existe', pack: new MercadoLivreHttpError('boom', 503, null) }],
+    ['the pack read (network)', { order: 'nao-existe', pack: new Error('ECONNRESET') }],
+  ] as const)(
+    'PROPAGATES a non-404 failure of %s — an outage is not a verdict',
+    async (_, reads) => {
+      const db = makeDb();
+      const api = makeApi({ 743: payment({ id: 743, order_id: 2000000000000003 }) }, reads);
+      await expect(importPagamentoMercadoLivre(baseDeps(db, api), 743)).rejects.toBeInstanceOf(
+        Error,
+      );
+      expect(escritas(db)).toEqual([]);
+    },
+  );
+
+  it('costs NO extra ML call when the pedido already exists', async () => {
+    // The ordinary payment — the overwhelming majority — must not pay for a
+    // guard that only the bootstrap path needs.
+    const db = makeDb();
+    seedPedido(db, 'PED-OK');
+    seedOrderMl(db, 'PED-OK', '7001', { id: 7001 });
+    const api = makeApi({ 744: payment({ id: 744, order_id: 7001 }) }, { order: 'nao-existe' });
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 744);
+    expect(res.pedidoId).toBe('PED-OK');
+    expect(api.orderCalls).toEqual([]);
+    expect(api.packCalls).toEqual([]);
+  });
+
+  it.each([
+    ['expired', { date_created: '2026-01-01T00:00:00.000Z' }, 'pedido-nao-encontrado-expirado'],
+    ['dead', { status: 'cancelled' }, 'pedido-nao-encontrado-pagamento-morto'],
+  ] as const)(
+    'the pure guards run FIRST — a %s payment never reaches ML',
+    async (_, over, skipped) => {
+      const db = makeDb();
+      const api = makeApi(
+        { 745: payment({ id: 745, order_id: SHIPMENT_LIKE, ...over }) },
+        { order: 'nao-existe', pack: 'nao-existe' },
+      );
+      const res = await importPagamentoMercadoLivre(baseDeps(db, api), 745);
+      expect(res.skipped).toBe(skipped);
+      expect(api.orderCalls).toEqual([]);
+    },
+  );
 });
 
 describe('importPagamentoMercadoLivre — create + staleness', () => {

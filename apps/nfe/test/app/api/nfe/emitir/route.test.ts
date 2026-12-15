@@ -132,6 +132,15 @@ describe('POST /api/nfe/emitir', () => {
     expect(res.status).toBe(409);
   });
 
+  it('returns the missing operation code and guidance with HTTP 400', async () => {
+    const error = 'O pedido nº 12345 está sem operação fiscal.';
+    const code = 'OPERACAO_FISCAL_AUSENTE';
+    vi.mocked(emitirPedido).mockRejectedValue(new NFeOrchestratorError(error, code));
+    const res = await POST(req({ pedidoId: 'PED-1' }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error, code });
+  });
+
   it('400 when emitirPedido throws NFeOrchestratorError, message passed through', async () => {
     // A contract pin on the ROUTE only: the NFeOrchestratorError → 400 mapping
     // predates #506, and the #506 fix relies on it to answer an unbuildable tax

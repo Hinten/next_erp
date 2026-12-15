@@ -146,6 +146,20 @@ function seed(
 const frete = (ref: unknown) => ({ freteInicial: { enderecoFreteOuterReference: ref } });
 
 describe('loadPedidoBundle — canonical refs and the delivery address (#422)', () => {
+  it.each([
+    [' 00123 ', 'nº 00123'],
+    [null, 'PED-1'],
+    ['   ', 'PED-1'],
+  ])('explains the missing operation for order number %j', async (numero, identificacao) => {
+    const fs = fakeFs(seed({ numero, operacaoPedidoOuterRef: null }), []);
+    await expect(loadPedidoBundle(fs, 'PED-1')).rejects.toMatchObject({
+      code: 'OPERACAO_FISCAL_AUSENTE',
+      message:
+        `O pedido ${identificacao} está sem operação fiscal. Abra o pedido, acesse a aba “Principal”, ` +
+        'selecione a “Operação fiscal”, salve e tente emitir a NF-e novamente.',
+    });
+  });
+
   it('loads a pedido whose every ref is canonical', async () => {
     const reads: string[] = [];
     const bundle = await loadPedidoBundle(fakeFs(seed({}), reads), 'PED-1');

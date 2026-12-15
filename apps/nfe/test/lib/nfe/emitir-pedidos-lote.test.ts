@@ -3474,6 +3474,16 @@ describe('#1654 §3 — toEmitError reports only known failure classes', () => {
   }
 
   describe('toEmitError (direct)', () => {
+    it('preserves the missing operation code and guidance for the affected order', () => {
+      const errorMessage = 'O pedido nº 12345 está sem operação fiscal.';
+      const errorCode = 'OPERACAO_FISCAL_AUSENTE';
+      expect(toEmitError('PED-1', new NFeOrchestratorError(errorMessage, errorCode))).toEqual({
+        pedidoId: 'PED-1',
+        errorCode,
+        errorMessage,
+      });
+    });
+
     it('reports a known class by its literal code and its own message', () => {
       const e = new NFeConsumoIndevidoError({
         cStat: '656',

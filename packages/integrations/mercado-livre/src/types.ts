@@ -1718,9 +1718,30 @@ export type MlMissedFeed = z.infer<typeof mlMissedFeedSchema>;
  * `results` envelope most ML searches use, nor the `data` one claims use).
  * There is **no documented `paging` envelope**, which is why the sweep pages
  * until an EMPTY page rather than treating a short page as drained.
+ *
+ * ⚠️ **An empty feed arrives as `{"messages":null}`, not `[]`.** Measured on the
+ * production application on 2026-12-15: the items query (with `site_id`), the
+ * unfiltered query and a `topic=orders_v2` query each answered HTTP 200 with
+ * exactly those 17 characters, which is how Go encodes a nil slice. While this
+ * schema read only an ABSENT key as empty, every one of those answers failed the
+ * parse as `ML_BAD_RESPONSE` inside access discovery, so the daily sweep never
+ * completed a single run in production (2026-12-14 and 12-15, `lastSuccessAtUs`
+ * still null).
+ *
+ * The fold's SCOPE is exactly `null`/absent ≡ `[]`. Any other non-array value (an
+ * object, a string) still REJECTS: an answer we cannot read is not "nothing was
+ * missed", and accepting it would report complete coverage over a blind spot.
+ * That this null is the feed's own empty answer, not a hidden refusal, rests on
+ * the refusal having its own shape: a token that is not the app owner's gets a
+ * 401 ("You must be the owner of the app…"), never a 200.
  */
 export const mlMissedFeedsSchema = z
-  .object({ messages: z.array(mlMissedFeedSchema).default([]) })
+  .object({
+    messages: z
+      .array(mlMissedFeedSchema)
+      .nullish()
+      .transform((messages) => messages ?? []),
+  })
   .passthrough();
 export type MlMissedFeeds = z.infer<typeof mlMissedFeedsSchema>;
 
