@@ -194,13 +194,19 @@ export const operacaoSchema = z.object({
   indPres: indPresOperacaoSchema.default(IND_PRES_OPERACAO.naoPresencialInternet),
   indIntermed: indIntermedOperacaoSchema.default(IND_INTERMED_OPERACAO.plataformaTerceiros),
 
-  cfop: z.string().nullable(),
-  cfopInterestadual: z.string().nullable(),
+  // `.default(null)` on every nullable string below, `infCpl` included: the
+  // Flutter model read each one as `String?` and wrote the key only on a save,
+  // so a legacy operação never re-saved after a field joined the model has NO
+  // key at all — and a strict read failed NF-e emission for every pedido under
+  // it ("infCpl … recebeu undefined", 2026-12-15). A missing CFOP/NCM/unidade
+  // still fails loudly at emission (`generator-input.ts` names pedido + item).
+  cfop: z.string().nullable().default(null),
+  cfopInterestadual: z.string().nullable().default(null),
   origem: origemSchema.nullable().optional(),
 
-  NCM: z.string().max(8).nullable(),
-  CEST: z.string().max(7).nullable(),
-  unidade: z.string().max(6).nullable(),
+  NCM: z.string().max(8).nullable().default(null),
+  CEST: z.string().max(7).nullable().default(null),
+  unidade: z.string().max(6).nullable().default(null),
 
   estadosDestino: z.array(ufSchema).nullable().optional(),
   estados: z.array(ufSchema).nullable().optional(),
@@ -208,7 +214,7 @@ export const operacaoSchema = z.object({
   // Sub-objetos fiscais — tipados (default tier do resolver de imposto).
   ...taxConfigFields,
 
-  infCpl: z.string().max(5000).nullable(),
+  infCpl: z.string().max(5000).nullable().default(null),
 
   // System stamps — create-only `timestamp` (nullish coalesce) and
   // `ultimaModificacao` on every write; both stamped by `saveRecord`.
