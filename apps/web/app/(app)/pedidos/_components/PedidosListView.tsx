@@ -350,8 +350,11 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
                   smart: buscaNumeroPedido,
                   containsLabel: 'Contém (lento: lê todos os pedidos)',
                   isValid: (value) => value.trim().length > 0,
+                  // ⚠️ Keep this short: the popover opens under the column header,
+                  // and a taller one pushed "Aplicar" under the fixed AppShell
+                  // header, failing every /pedidos e2e that filters Número.
                   description:
-                    'A busca inteligente procura o número exato de pedidos do ERP (ex. VEN-000042 ou VEN-42), da Loja Integrada, do Mercado Livre, da Shopee, da Amazon e do TikTok. Nos demais casos, procura pelo início do número (ex. VEN-0004 ou 2000123). Para achar um trecho do meio, use "Contém", que lê todos os pedidos e é lento.',
+                    'Número exato do ERP (VEN-000042 ou VEN-42), Loja Integrada, Mercado Livre, Shopee, Amazon e TikTok; nos demais casos, busca pelo início do número. Para um trecho do meio, use Contém (lento).',
                 },
               },
               estado: {
