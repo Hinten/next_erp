@@ -2,9 +2,11 @@
 
 import { Suspense, type ReactNode } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { Box, Button, Group, Skeleton, Stack } from '@mantine/core';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { PageHeader } from '@delfrance/ui';
+import { conversaListParams } from '../_hooks/useConversaFilters';
 import { WhatsappVinculosButton } from './WhatsappVinculosButton';
 import { ConversaListPane } from './ConversaListPane';
 
@@ -40,17 +42,9 @@ export function ChatInboxShell({
         </Group>
       </Group>
       {activeId && (
-        <Button
-          component={Link}
-          href="/chat?tab=todas"
-          variant="subtle"
-          leftSection={<IconArrowLeft size={16} />}
-          hiddenFrom="lg"
-          size="xs"
-          style={{ alignSelf: 'flex-start' }}
-        >
-          Voltar às conversas
-        </Button>
+        <Suspense fallback={null}>
+          <BackToConversations />
+        </Suspense>
       )}
       <Group align="stretch" gap="md" style={{ flex: 1, minHeight: 0 }} wrap="nowrap">
         <Box
@@ -80,6 +74,24 @@ export function ChatInboxShell({
         )}
       </Group>
     </Stack>
+  );
+}
+
+function BackToConversations() {
+  const params = useSearchParams();
+  const queryString = conversaListParams(params).toString();
+  return (
+    <Button
+      component={Link}
+      href={queryString ? `/chat?${queryString}` : '/chat'}
+      variant="subtle"
+      leftSection={<IconArrowLeft size={16} />}
+      hiddenFrom="lg"
+      size="xs"
+      style={{ alignSelf: 'flex-start' }}
+    >
+      Voltar às conversas
+    </Button>
   );
 }
 
