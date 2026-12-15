@@ -17,7 +17,6 @@ function post(over: Partial<PostRegistrado> = {}, corpo: DocData = {}): PostRegi
   return {
     caminho: '/v1/produto',
     corpo: { sku: 'SKU-A', tipo: 'atributo', ativo: false, ...corpo },
-    acao: 'enviar',
     execucao: 'exec-1',
     despacho: 'd-1',
     estado: 'executando',
@@ -124,6 +123,42 @@ describe('invariantesPublicacao', () => {
       put(ID_FILHO_ANUNCIO_LI, FILHO_ENVIAR_LI, { despacho: 'd-3', emEscrita: {} }),
     );
     expect(rig.invariantesPublicacao()).toEqual(['PUT 2: sem a reserva deste despacho']);
+  });
+
+  it.each([
+    ['an ended job', { estado: 'erro' }, 'PUT 1: o trabalho já tinha acabado'],
+    ['photos', { corpo: { ativo: false, imagens: [] } }, 'PUT 1: mandou fotos'],
+    [
+      'a variation with categories',
+      { corpo: { ativo: false, categorias: ['/api/v1/categoria/1'] } },
+      'PUT 1: uma variação com categorias',
+    ],
+  ])('flags a product PUT with %s', (_caso, over, quebra) => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(put(ID_FILHO_ANUNCIO_LI, FILHO_ENVIAR_LI, over));
+    expect(rig.invariantesPublicacao()).toEqual([quebra]);
+  });
+
+  it('the main product’s PUT may carry its categories; a variation’s may say none', () => {
+    const rig = montarEnviarLi();
+    const emEscrita = { [RAIZ_ENVIAR_LI]: { idLi: ID_PAI_ANUNCIO_LI, despacho: 'd-3' } };
+    rig.registroDosPuts.push(
+      put(ID_PAI_ANUNCIO_LI, RAIZ_ENVIAR_LI, {
+        corpo: { ativo: false, categorias: ['/api/v1/categoria/1'] },
+        despacho: 'd-3',
+        emEscrita,
+      }),
+      put(ID_FILHO_ANUNCIO_LI, FILHO_ENVIAR_LI, { corpo: { ativo: false, categorias: null } }),
+    );
+    expect(rig.invariantesPublicacao()).toEqual([]);
+  });
+
+  it('flags an Enviar’s PUT to anything but a product', () => {
+    const rig = montarEnviarLi();
+    rig.registroDosPuts.push(
+      put(ID_FILHO_ANUNCIO_LI, FILHO_ENVIAR_LI, { caminho: '/v1/produto_preco/501' }),
+    );
+    expect(rig.invariantesPublicacao()).toEqual(['PUT 1: /v1/produto_preco/501']);
   });
 
   it('flags two PUTs of one dispatch', () => {

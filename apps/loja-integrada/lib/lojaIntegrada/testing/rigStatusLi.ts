@@ -160,7 +160,6 @@ export interface PutRegistrado {
 export interface PostRegistrado {
   readonly caminho: string;
   readonly corpo: DocData;
-  readonly acao: unknown;
   readonly execucao: unknown;
   readonly despacho: string | null;
   readonly estado: unknown;
@@ -265,7 +264,6 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
       registroDosPosts.push({
         caminho: new URL(String(input)).pathname,
         corpo: corpo as DocData,
-        acao: doc?.acao,
         execucao: doc?.execucao,
         despacho: despachoAtual,
         estado: doc?.estado,

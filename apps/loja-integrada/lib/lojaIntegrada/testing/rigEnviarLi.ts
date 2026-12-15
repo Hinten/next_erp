@@ -411,10 +411,10 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
   /**
    * What every publish keeps. A POST: at most one per SKU in a run, each under an intent of its own
    * dispatch naming that SKU while the job runs, hidden, with no photos, a variation's with no
-   * categories. A product PUT of an Enviar: under a fingerprint of its dispatch for that very
-   * product (the ids the links name now, created ones included), with no photos; the main product's
-   * `ativo` changed only by `mostrar-pai`, a variation's only by `mostrar`. One PUT per dispatch.
-   * Nothing but GET, PUT and POST.
+   * categories. A PUT of an Enviar: to a product, under a fingerprint of its dispatch for that very
+   * product (the ids the links name now, created ones included), while the job runs, with no photos,
+   * a variation's with no categories; the main product's `ativo` changed only by `mostrar-pai`, a
+   * variation's only by `mostrar`. One PUT per dispatch. Nothing but GET, PUT and POST.
    */
   function invariantesPublicacao(): readonly string[] {
     const quebras: string[] = [];
@@ -448,16 +448,23 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
     for (const [n, put] of rig.registroDosPuts.entries()) {
       if (put.acao !== ACAO_ANUNCIO_LI.enviar) continue;
       porDespacho.set(put.despacho, (porDespacho.get(put.despacho) ?? 0) + 1);
-      const m = /^\/v1\/produto\/(\d+)$/.exec(put.caminho);
-      if (m === null) continue;
       const onde = `PUT ${String(n + 1)}`;
+      const m = /^\/v1\/produto\/(\d+)$/.exec(put.caminho);
+      if (m === null) {
+        quebras.push(`${onde}: ${put.caminho}`);
+        continue;
+      }
       const id = Number(m[1]);
       const produtoId = erp.get(id);
       const reserva = produtoId === undefined ? undefined : put.emEscrita[produtoId];
       if (reserva?.idLi !== id || reserva.despacho !== put.despacho) {
         quebras.push(`${onde}: sem a reserva deste despacho`);
       }
+      if (put.estado !== 'executando') quebras.push(`${onde}: o trabalho já tinha acabado`);
       if (Object.hasOwn(put.corpo, 'imagens')) quebras.push(`${onde}: mandou fotos`);
+      if (produtoId !== RAIZ_ENVIAR_LI && (put.corpo.categorias ?? null) !== null) {
+        quebras.push(`${onde}: uma variação com categorias`);
+      }
       if (put.corpo.ativo !== put.ativoNaLoja) {
         const pode =
           produtoId === RAIZ_ENVIAR_LI ? ETAPA_ANUNCIO_LI.mostrarPai : ETAPA_ANUNCIO_LI.mostrar;
