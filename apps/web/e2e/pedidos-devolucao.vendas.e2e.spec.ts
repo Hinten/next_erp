@@ -118,6 +118,13 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
         pedidoBody({
           estado: 'pago',
           numero: originNumero,
+          freteInicial: {
+            estado: 'iniciado',
+            modalidade: '1',
+            valorCobrado: 7.5,
+            codRastreio: 'ORIGINAL',
+          },
+          valorCobrado: 27.5,
           listaDePrecosOuterRef: `documents/${fixtures.listaPath}`,
         }),
       );
@@ -356,7 +363,15 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     expect(devolucoes.docs.map((d) => d.id)).toContain(devolucaoId);
     const dev = devolucoes.docs.find((d) => d.id === devolucaoId)!.data();
     expect(dev.ehSaida).toBe(false);
-    expect(dev.estado).toBe('pago');
+    // Paid, but with no physical removal on this sale. Still offered its NF-e.
+    expect(dev.estado).toBe('iniciado');
+    expect(dev).toMatchObject({
+      integracaoPedidoOuterRef: `documents/${fixtures.integracaoPath}`,
+      operacaoPedidoOuterRef: `documents/operacao/${entradaOp.id}`,
+      listaDePrecosOuterRef: `documents/${fixtures.listaPath}`,
+      freteInicial: { modalidade: '1', valorCobrado: 7.5, ehReverso: true, codRastreio: null },
+      valorCobrado: 27.5,
+    });
     // Per item, never per nota (VC02-14 + 1010, #1683): the returned item
     // references the origin's SECOND det, read from the seeded proc XML.
     expect(dev.chNFeReferenciadas).toBeNull();
@@ -447,6 +462,12 @@ test.describe.serial('Pedidos e2e — Devolução', () => {
     await expect(page.getByRole('combobox', { name: 'Operação fiscal', exact: true })).toHaveValue(
       entradaOp.nome,
       { timeout: 15_000 },
+    );
+    await expect(page.getByRole('combobox', { name: 'Integração', exact: true })).toHaveValue(
+      fixtures.integracaoNome,
+    );
+    await expect(page.getByRole('combobox', { name: 'Lista de preços', exact: true })).toHaveValue(
+      fixtures.listaNome,
     );
     // …and the item already references its line in the origin NF-e — the
     // SECOND det of the seeded proc XML (VC02-14, #1683).

@@ -61,6 +61,7 @@ export {
 } from './enderecoCopy';
 export {
   DEVOLUCAO_INTEGRAL_STRIP_KEYS,
+  DevolucaoInvalidaError,
   PEDIDO_PATH,
   buildDevolucaoIntegralSeed,
   buildDevolucaoPedido,

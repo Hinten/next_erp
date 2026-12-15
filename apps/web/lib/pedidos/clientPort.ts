@@ -40,6 +40,12 @@ function refForPath(db: Firestore, path: string): DocumentReference {
     if (col === 'pedidos') {
       return pedidoCollection.docRef(db, {}, id) as DocumentReference;
     }
+    if (col === 'operacao') {
+      return operacaoCollection.docRef(db, {}, id) as DocumentReference;
+    }
+    if (col === 'integracao') {
+      return integracaoCollection.docRef(db, {}, id) as DocumentReference;
+    }
     if (col === 'counters') {
       return counterCollection.docRef(db, {}, id) as DocumentReference;
     }
