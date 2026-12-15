@@ -343,10 +343,15 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             fields={{
               numero: {
                 textFilter: {
+                  // Never a substring scan: an unrecognised number becomes a
+                  // prefix range on `pedidos(ehSaida, numero DESC)`. "Contém"
+                  // reads the whole ehSaida slice (~163k pedidos, ~16 s), so
+                  // it is offered only as an explicit, labelled choice.
                   smart: buscaNumeroPedido,
+                  containsLabel: 'Contém (lento: lê todos os pedidos)',
                   isValid: (value) => value.trim().length > 0,
                   description:
-                    'A busca inteligente usa o número exato para pedidos do ERP (ex. VEN-000042), da Loja Integrada (5 dígitos iniciados por 2 ou 5) e para formatos reconhecidos do Mercado Livre, da Shopee e da Amazon. Nos demais casos, busca por trecho.',
+                    'A busca inteligente procura o número exato de pedidos do ERP (ex. VEN-000042 ou VEN-42), da Loja Integrada, do Mercado Livre, da Shopee, da Amazon e do TikTok. Nos demais casos, procura pelo início do número (ex. VEN-0004 ou 2000123). Para achar um trecho do meio, use "Contém", que lê todos os pedidos e é lento.',
                 },
               },
               estado: {
