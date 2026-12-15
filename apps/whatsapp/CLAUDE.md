@@ -467,7 +467,9 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
      (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
   3. nobody → a cliente created in the same transaction under `clienteAutomaticoWhatsappId`
      (one per canonical phone, else per portfolio BSUID), so concurrent first messages
-     converge on one.
+     converge on one. ⚠️ The id names the number the cliente was created FROM: an
+     existing doc is reused only while its main phone is still this number. A cliente
+     that moved away (number change, operator edit) leaves a recycled number to the queue.
 
   Every automatic choice but a plain match writes an `evento_vinculo_<identity>` chat event.
   An operator-decided replay (`validarReplay`) decides nothing automatically.

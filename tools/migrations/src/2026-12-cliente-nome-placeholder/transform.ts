@@ -8,6 +8,7 @@ import {
   buildClienteBuscaPatch,
   nomePlaceholder,
   normalizeNome,
+  sanitizeTelefone,
 } from '@delfrance/schemas';
 
 /**
@@ -38,8 +39,22 @@ export function categoriaNome(nome: unknown): CategoriaNome | null {
   return minusculo === 'anônimo' || minusculo === 'anonimo' ? 'anonimo' : 'um-caractere';
 }
 
-/** The stored phone a placeholder name becomes, in the resolver's canonical form. */
-function telefoneParaNome(telefone: unknown): string | null {
+/**
+ * The cadastro phone a placeholder name becomes, in the resolver's canonical form.
+ *
+ * ⚠️ A CADASTRO phone, read the cadastro's way: a legacy row stores the local
+ * 10/11-digit shape (`11987654321`), which `sanitizeTelefone` reads as Brazilian —
+ * as `formatTelefone` masks it on screen and `findOrCreateCliente` names a new
+ * cliente. The provider normalizer would take its DDD for a country code and
+ * write `+11987654321`, a name no later run revisits (it is phone-shaped).
+ */
+function telefoneCadastroParaNome(telefone: unknown): string | null {
+  const digits = sanitizeTelefone(telefone);
+  return digits ? telefoneCanonicoWhatsapp(digits) : null;
+}
+
+/** A conversa's `whatsappDestino` phone: Meta's wa_id, always international. */
+function telefoneDestinoParaNome(telefone: unknown): string | null {
   if (typeof telefone !== 'string') return null;
   const digits = normalizeTelefoneInternacional(telefone);
   return digits ? telefoneCanonicoWhatsapp(digits) : null;
@@ -59,7 +74,7 @@ export interface PlanoNome {
 export function planNomeCliente(data: Readonly<Record<string, unknown>>): PlanoNome | null {
   const categoria = categoriaNome(data.nome);
   if (categoria == null) return null;
-  const telefone = telefoneParaNome(data.telefone);
+  const telefone = telefoneCadastroParaNome(data.telefone);
   if (!telefone) return null;
   const nome = formatTelefoneInternacional(telefone);
   if (nome === data.nome) return null;
@@ -84,7 +99,7 @@ export function planNomeConversa(
   const categoria = categoriaNome(data.nome);
   if (categoria == null) return null;
   const destino = data.whatsappDestino as { tipo?: unknown; valor?: unknown } | null | undefined;
-  const telefone = destino?.tipo === 'telefone' ? telefoneParaNome(destino.valor) : null;
+  const telefone = destino?.tipo === 'telefone' ? telefoneDestinoParaNome(destino.valor) : null;
   const real = normalizeNome(clienteNome);
   const nome =
     real != null && !nomePlaceholder(real)

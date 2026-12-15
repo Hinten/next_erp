@@ -41,6 +41,18 @@ describe('planNomeCliente', () => {
     );
   });
 
+  it('reads a legacy local cadastro phone as Brazilian, as the cadastro itself does', () => {
+    const nome = (telefone: string) => planNomeCliente({ nome: '.', telefone })?.patch.nome;
+    expect(nome('11987654321')).toBe('+55 (11) 98765-4321');
+    // A 10-digit mobile from before the 9th digit gets it, like the resolver's.
+    expect(nome('1187654321')).toBe('+55 (11) 98765-4321');
+    // Near-misses: a landline never gains a 9, an explicit `+` keeps its own
+    // country code, and a masked marketplace phone is not a phone.
+    expect(nome('1132654321')).toBe('+55 (11) 3265-4321');
+    expect(nome('+14155552671')).toBe('+14155552671');
+    expect(planNomeCliente({ nome: '.', telefone: '11*****4321' })).toBeNull();
+  });
+
   it('does nothing without a usable phone or with a real name', () => {
     expect(planNomeCliente({ nome: '.', telefone: null })).toBeNull();
     expect(planNomeCliente({ nome: '.', telefone: '123' })).toBeNull();

@@ -413,6 +413,44 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     expect((await cliente!.ref.get()).data()?.nome).toBe('Maria');
   });
 
+  it('a recycled number never goes back to the auto-created cliente that left it', async () => {
+    const first = contato();
+    expect((await processMessagesField(db, payload('wamid.first', first), deps)).kind).toBe(
+      'processed',
+    );
+    const autoId = clienteAutomaticoWhatsappId(first);
+    if (!autoId) throw new Error('Fixture contact has no automatic id.');
+    expect(
+      (
+        await aplicarTransicaoWhatsapp(
+          db,
+          { ...first, timestamp: T + 1000 },
+          { type: 'user_changed_number', wa_id: B },
+        )
+      ).kind,
+    ).toBe('resolved');
+    const autoRef = clienteCollection.docRef(db, {}, autoId);
+    expect((await autoRef.get()).data()?.telefone).toBe(B);
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const retired = (await phoneA.get()).data();
+    expect(retired).toMatchObject({ clienteId: autoId, ativa: false });
+
+    // Someone else now writes from A: its id still names A, but it is not theirs.
+    expect(
+      await resolverContatoWhatsapp(db, contato({ nome: 'Pessoa nova', timestamp: T + 2000 })),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'Este número já pertenceu a outro cliente, que mudou de número. Confirme o cliente.',
+    });
+    expect((await phoneA.get()).data()).toEqual(retired);
+    expect((await autoRef.get()).data()?.telefone).toBe(B);
+    expect((await clienteCollection.ref(db, {}).get()).size).toBe(1);
+  });
+
   it('an old 9th-digit-less wa_id finds the cliente registered with the 9', async () => {
     await seedCliente('cliente-a', '5511987654321');
     const resolved = await resolverContatoWhatsapp(db, contato({ telefone: '551187654321' }));

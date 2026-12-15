@@ -12,6 +12,7 @@ import {
   formatTelefoneInternacional,
   normalizeTelefoneInternacional,
   telefoneCanonicoWhatsapp,
+  telefoneCorrespondeWhatsapp,
   telefoneShapesWhatsapp,
 } from '@delfrance/core/phone';
 import { corToEtiquetaArgb } from '@delfrance/core/cor';
@@ -477,9 +478,22 @@ export async function resolverContatoWhatsapp(
             motivo: 'Nenhum cliente identificado. Escolha um cliente ou confirme um novo cadastro.',
           };
         const existente = await tx.get(clienteCollection.docRef(db, {}, autoId));
+        if (existente.exists) {
+          // The id names the number the cliente was created FROM, not its owner
+          // today. Step 2 already found every cliente whose main phone IS this
+          // number, so one found here has moved to another number since (a
+          // provider number change, an operator edit) — and this number may now
+          // be someone else's, recycled. Never hand it back automatically.
+          const atual = clienteCollection.parseRead(existente.data()).telefone;
+          if (!contato.telefone || !telefoneCorrespondeWhatsapp(atual, contato.telefone))
+            return {
+              kind: 'pending',
+              motivo:
+                'Este número já pertenceu a outro cliente, que mudou de número. Confirme o cliente.',
+            };
+          clienteSnap = existente;
+        } else novo = novoClienteWhatsapp(contato, Date.now());
         clienteId = autoId;
-        if (existente.exists) clienteSnap = existente;
-        else novo = novoClienteWhatsapp(contato, Date.now());
       }
     }
     const cliente = novo ?? clienteCollection.parseRead(clienteSnap!.data());
