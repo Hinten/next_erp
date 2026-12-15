@@ -325,6 +325,28 @@ const diretas = (rig: RigEnviarLi) =>
   rig.p.chamadas().filter((c) => /\/produto_(preco|estoque)\//.test(c));
 
 describe('a variation an earlier run left hidden, finished by this Enviar', () => {
+  it('NEAR-MISS: a linked variation at its `preco` step that the hidden map no longer names ⇒ `falha-interna`, no call', async () => {
+    const rig = await comOcultoAnterior();
+    await ateOPassoLi(rig, FILHO, ETAPA_ANUNCIO_LI.preco);
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos: {} });
+    const antes = rig.p.chamadas().length;
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.falhaInterna });
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+    conferir(rig);
+  });
+
+  it('a listing dry run ⇒ only reads: `simulado`, the show’s note naming the hidden variation, no price, stock or show call', async () => {
+    const rig = await comOcultoAnterior({ ambiente: { [VALVULA_ENV_LI.anuncio]: MODO_LI.dryRun } });
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.simulado, ocultos: ANTES });
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.simulacao)).toEqual([
+      expect.objectContaining({ itens: ['SKU-A-1'] }),
+    ]);
+    expect(rig.p.chamadas().filter((c) => !c.startsWith('GET '))).toEqual([]);
+    conferir(rig);
+  });
+
   it('hidden, its stock unmanaged ⇒ `corpo` reads it and sends nothing; its price, its stock and its show follow; no POST', async () => {
     const rig = await comOcultoAnterior();
     await ateOPassoLi(rig, FILHO, ETAPA_ANUNCIO_LI.corpo);

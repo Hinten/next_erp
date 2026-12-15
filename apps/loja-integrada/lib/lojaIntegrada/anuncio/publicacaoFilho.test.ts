@@ -456,6 +456,11 @@ describe('preco and estoque of a new variation, through the rig', () => {
     expect(
       rig.db.ler(caminhoAviso(chaveDoAvisoPrecoRecusadoLi('conta-1', FILHO_2_ENVIAR_LI))),
     ).toBeDefined();
+    // The price run's own line says which flow sent it: the publish, never the manual push.
+    expect(rig.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/preco] recusado',
+      expect.objectContaining({ produtoId: FILHO_2_ENVIAR_LI, origem: 'publicacao', baixar: true }),
+    );
     conferir(rig);
   });
 
