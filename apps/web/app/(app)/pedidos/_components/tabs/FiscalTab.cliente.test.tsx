@@ -71,25 +71,24 @@ describe('FiscalTab customer gate and address guidance', () => {
       expect(h.subscribe).toHaveBeenCalledWith(null);
       expect(h.subscribe.mock.calls.every(([target]) => target === null)).toBe(true);
       expect(screen.getByTestId('destinatario').textContent).toBe('');
-      expect(
-        screen.getByText(
-          'Selecione um cliente na aba Principal e depois um endereço fiscal dele, obrigatório para emitir a NF-e.',
-        ),
-      ).toBeTruthy();
+      expect(screen.getByText('Selecione um cliente na aba Principal.')).toBeTruthy();
     },
   );
 
   it.each(['clientes/x', 'documents/clientes/x'])(
-    'uses the loaded customer at %j and requires choosing an address',
+    'uses the loaded customer at %j and explains the domestic delivery fallback',
     (ref) => {
       loadedCustomer();
       render(<Host clienteRef={ref} />);
       expect(h.subscribe.mock.calls[0]?.[0].path).toBe('clientes/x');
       expect(h.subscribe.mock.calls[0]?.[0].converter).not.toBeNull();
       expect(screen.getByTestId('destinatario').textContent).toBe('12345678901');
-      expect(screen.getByText(/Sem endereço fiscal definido/).textContent).toBe(
-        'Sem endereço fiscal definido. A emissão da NF-e exige um endereço fiscal. Selecione um endereço do cliente Ana.',
+      expect(screen.getByText('Ana')).toBeTruthy();
+      expect(screen.getByText(/Se nenhum endereço fiscal/).textContent).toContain(
+        'Se nenhum endereço fiscal for informado, a NF-e utilizará o endereço de entrega do pedido. Para operações de exportação, informe o endereço fiscal.',
       );
+      act(() => formRef.setValue('enderecoFiscalOuterRef', 'documents/clientes/x/enderecos/e'));
+      expect(screen.queryByText(/Se nenhum endereço fiscal/)).toBeNull();
     },
   );
 

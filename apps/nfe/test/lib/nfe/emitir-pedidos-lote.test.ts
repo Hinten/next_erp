@@ -1564,6 +1564,45 @@ describe('emitirPedidosLote — bulk numeração (PR-δ win #5)', () => {
 // #422 — a delivery address the nota cannot carry is refused by the SAME
 // pre-flight, before a número is allocated.
 describe('emitirPedidosLote — the delivery address is judged before allocation (#422)', () => {
+  it('counts only usable addresses and shares the fallback read with fiscal orders', async () => {
+    const events: string[] = [];
+    const ids = ['FISCAL', 'DELIVERY', 'INVALID', 'MISSING'];
+    const { fs, docs } = fakeFirestore({
+      events,
+      pedidos: ids.map((pedidoId) => ({ pedidoId, filialId: 'F-1' })),
+      extraDocs: {
+        'clientes/C-1/enderecos/BAD': { ...enderecoDoc(), logradouro: '  ' },
+      },
+    });
+    for (const id of ['DELIVERY', 'INVALID', 'MISSING']) {
+      const order = docs[`pedidos/${id}`]!;
+      order.enderecoFiscalOuterRef = null;
+      if (id !== 'MISSING') {
+        order.freteInicial = {
+          enderecoFreteOuterReference: `documents/clientes/C-1/enderecos/${id === 'INVALID' ? 'BAD' : 'E-1'}`,
+        };
+      }
+    }
+    autorizarLoteAsync('RECIBO-1');
+    consultarLoteAutorizaGerados();
+    const out = await emitirPedidosLote(fs as never, fakeRuntime(), ids);
+    expect(
+      out.results
+        .filter((r) => 'estado' in r)
+        .map((r) => r.pedidoId)
+        .sort(),
+    ).toEqual(['DELIVERY', 'FISCAL']);
+    for (const id of ['INVALID', 'MISSING']) {
+      expect(out.results.find((r) => r.pedidoId === id)).toMatchObject({
+        errorCode: 'NFeOrchestratorError',
+      });
+      expect(docs[`pedidos/${id}/nfev4/s1`]).toBeUndefined();
+    }
+    expect(docs['filiais/F-1/nfeconfig/default']?.numeracao_atual).toBe(2);
+    expect(vi.mocked(autorizarLote).mock.calls[0]![1].NFe).toHaveLength(2);
+    expect(events.filter((e) => e === 'get:clientes/C-1/enderecos/E-1')).toHaveLength(1);
+  });
+
   it('refuses an unresolvable or uncarriable delivery address — no nNF, no placeholder', async () => {
     const events: string[] = [];
     const ENTREGA_RJ = {
