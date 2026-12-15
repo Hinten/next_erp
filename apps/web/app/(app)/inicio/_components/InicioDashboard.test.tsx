@@ -65,6 +65,9 @@ describe('checkout card', () => {
         </QueryClientProvider>
       </MantineTestProvider>,
     );
+    expect(screen.getByRole('link', { name: 'Checkout' }).getAttribute('href')).toBe(
+      '/despacho/checkout',
+    );
     await waitFor(() => expect(screen.getByTestId('pie').textContent).toContain('"value":1'));
     fireEvent.click(screen.getByText('Semana', { selector: 'span' }));
     expect(screen.getByTestId('pie').textContent).toContain('"value":3');

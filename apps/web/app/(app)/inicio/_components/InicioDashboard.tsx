@@ -74,10 +74,12 @@ function useLocalCalendar() {
 
 function Card<T>({
   title,
+  titleHref,
   query,
   children,
 }: {
   title: string;
+  titleHref?: Route;
   query: UseQueryResult<T>;
   children: (data: T) => ReactNode;
 }) {
@@ -85,7 +87,15 @@ function Card<T>({
     <Paper component="section" aria-label={title} withBorder radius="md" p="md">
       <Stack gap="sm">
         <Group justify="space-between">
-          <Title order={4}>{title}</Title>
+          <Title order={4}>
+            {titleHref ? (
+              <Anchor component={Link} href={titleHref} inherit>
+                {title}
+              </Anchor>
+            ) : (
+              title
+            )}
+          </Title>
           <Button
             variant="subtle"
             size="compact-xs"
@@ -201,7 +211,7 @@ export function CheckoutCard({ uid, day }: { uid: string; day: number }) {
     queryFn: () => loadCheckoutInicio(getFirebaseFirestore(), inicioCheckoutJanela(new Date())),
   });
   return (
-    <Card title="Checkout" query={query}>
+    <Card title="Checkout" titleHref="/despacho/checkout" query={query}>
       {(data) => (
         <Stack>
           <SimpleGrid cols={3}>
