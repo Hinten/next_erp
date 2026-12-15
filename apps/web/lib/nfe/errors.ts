@@ -319,6 +319,10 @@ export function notificationForNFeResult(result: NFeEmitResult): NotificationSha
   };
 }
 
+export function tituloErroEmissao(code: unknown): string | null {
+  return code === 'OPERACAO_FISCAL_AUSENTE' ? 'Operação fiscal não informada' : null;
+}
+
 /**
  * Map a thrown NF-e client error to a notification.
  * Narrows via `instanceof` on the typed error classes exported from
@@ -426,8 +430,10 @@ export function notificationForNFeError(
     };
   }
   if (err instanceof NFeBadRequestError) {
+    const code =
+      err.body && typeof err.body === 'object' && 'code' in err.body ? err.body.code : null;
     return {
-      title: 'Requisição inválida',
+      title: tituloErroEmissao(code) ?? 'Requisição inválida',
       message: err.message,
       color: 'red',
     };

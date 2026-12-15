@@ -92,7 +92,7 @@ async function tratarPost(req: Request): Promise<NextResponse> {
       return authError(409, { error: e.message });
     }
     if (e instanceof NFeOrchestratorError) {
-      return authError(400, { error: e.message });
+      return authError(400, { error: e.message, ...(e.code && { code: e.code }) });
     }
     if (e instanceof NFeEnvioSemRespostaError) {
       // SEFAZ never answered the send. Already recorded (the anchor marked, an
