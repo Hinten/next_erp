@@ -22,6 +22,7 @@ import {
 } from './orderMapping';
 import { MOTIVO_ESTADO_SHOPEE } from './orderStatusMaps';
 import { salvarPedidoShopee } from './orderPedidoTx';
+import { registrarLinhasSemProduto } from './incidentesProduto';
 
 const CONTA = 'int-1';
 const ORDER_SN = '260910KJBHUJDM';
@@ -599,6 +600,47 @@ describe('salvarPedidoShopee — os grupos de campos', () => {
 
       expect(db.store[PEDIDO_PATH]!.data.itens).toEqual(depoisDaPrimeira);
       expect(avisoDeLegadas()).toBeUndefined();
+    });
+
+    /** The import's next step, fed what the transaction returned (Codex P2 on #2471). */
+    async function incidentesDe(db: FakeDb, itensGravados: unknown): Promise<string[]> {
+      const item = itemDe(0);
+      await registrarLinhasSemProduto(asDb(db), {
+        pedidoId: PEDIDO_ID,
+        orderSn: ORDER_SN,
+        linhas: [{ item, itemId: 1, modelId: null, via: null }],
+        itensGravados: itensGravados as never,
+        nowUs: NOW_US,
+      });
+      return Object.keys(db.store).filter((k) => k.startsWith(`${PEDIDO_PATH}/incidentes/`));
+    }
+
+    it('⚠️ a linha ADOTADA mantém o produto legado ⇒ nenhum incidente "não vinculado"', async () => {
+      // The resolver answered nothing (`itemDe(0)` has no produto) but the legacy
+      // line was bound: the adopted line is bound, so nothing is to be raised.
+      const db = pedidoArmazenado({
+        itens: { 'prod-legado': [linhaLegada()] },
+        itensIds: ['prod-legado'],
+      });
+
+      const r = await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      expect(r.acao).toBe('atualizado');
+      expect(r.itensGravados).toEqual(db.store[PEDIDO_PATH]!.data.itens);
+      expect(await incidentesDe(db, r.itensGravados)).toEqual([]);
+    });
+
+    it('⚠️ NEAR-MISS: uma linha ANEXADA sem produto ainda levanta o incidente', async () => {
+      const db = pedidoArmazenado({
+        itens: { 'prod-legado': [linhaLegada({ mktplaceId: '999' })] },
+        itensIds: ['prod-legado'],
+      });
+
+      const r = await salvar(db, mapear({ itens: [itemDe(0)] }));
+
+      expect(await incidentesDe(db, r.itensGravados)).toEqual([
+        `${PEDIDO_PATH}/incidentes/shopee-prod-${itemDe(0).ensureUniqueId!}`,
+      ]);
     });
 
     it('⚠️ NEAR-MISS: order_item_id diferente na mesma ordem NÃO é adotada — anexa e avisa', async () => {

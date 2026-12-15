@@ -73,7 +73,9 @@ export interface RegistrarLinhasSemProdutoArgs {
   readonly orderSn: string;
   readonly linhas: readonly LinhaSemProdutoShopee[];
   /**
-   * The STORED pedido's `itens` map, or `null` for a pedido this run created.
+   * The STORED pedido's `itens` map as this run's transaction LEFT it (its own
+   * line merge and legacy adoption included), or `null` for a pedido this run
+   * created.
    * A line already stored WITH a produto is not a problem, whoever bound it —
    * the migrated corpus may already hold this order, bound by the legacy
    * importer, and the item merge is append-only, so raising an incidente for it

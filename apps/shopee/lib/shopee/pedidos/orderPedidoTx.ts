@@ -120,9 +120,13 @@ export interface ResultadoPedidoShopee {
   readonly watermarkUs: number;
   readonly gruposAplicados: readonly GrupoAplicadoShopee[];
   /**
-   * The pedido's `itens` as this transaction FOUND them (`null` on a create) —
-   * handed to the incidente writer so a line already stored WITH a produto,
-   * whoever bound it, raises nothing.
+   * The pedido's `itens` as this transaction LEFT them — what it found, plus
+   * its own line merge on `atualizado` (`null` on a create) — handed to the
+   * incidente writer so a line already stored WITH a produto, whoever bound it,
+   * raises nothing. ⚠️ After the merge, not before: an ADOPTED legacy line
+   * keeps its legacy `produtoUid` but only gains its `ensureUniqueId` here, so
+   * the found snapshot would raise a false "não vinculado" for a bound line
+   * (`linhasLegadas.ts`).
    */
   readonly itensGravados: Pedido['itens'] | null;
 }
@@ -790,7 +794,7 @@ export async function salvarPedidoShopee(
       estadoRessuscitado: veredito.escrever && veredito.ressuscitado,
       watermarkUs,
       gruposAplicados: [...grupos],
-      itensGravados,
+      itensGravados: (patch.itens as Pedido['itens'] | undefined) ?? itensGravados,
     } satisfies ResultadoPedidoShopee;
   });
 }
