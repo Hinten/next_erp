@@ -90,11 +90,41 @@ describe('operacaoSchema', () => {
     expect(operacaoSchema.safeParse({ ...MINIMAL, estados: ['ZZ'] }).success).toBe(false);
   });
 
-  // Regression: Firebase JS SDK v12 rejects `undefined` in addDoc/setDoc.
-  it('rejects missing cfop (must be string | null, not undefined)', () => {
-    const { cfop, ...without } = MINIMAL;
-    void cfop;
-    expect(operacaoSchema.safeParse(without).success).toBe(false);
+  // A legacy operação never re-saved after a field joined the Flutter model has
+  // NO key for it — `infCpl` missing failed every NF-e emitted under one
+  // (2026-12-15). Each key must come out `null`, never `undefined`: Firebase JS
+  // SDK v12 rejects `undefined` in addDoc/setDoc.
+  it('reads a legacy operação with the nullable strings absent as null', () => {
+    const { cfop, cfopInterestadual, NCM, CEST, unidade, infCpl, ...legado } = MINIMAL;
+    void [cfop, cfopInterestadual, NCM, CEST, unidade, infCpl];
+    const out = operacaoSchema.parse(legado);
+    expect(out).toMatchObject({
+      cfop: null,
+      cfopInterestadual: null,
+      NCM: null,
+      CEST: null,
+      unidade: null,
+      infCpl: null,
+    });
+  });
+
+  it('reads an explicitly undefined infCpl as null (the production error shape)', () => {
+    expect(operacaoSchema.parse({ ...MINIMAL, infCpl: undefined }).infCpl).toBeNull();
+  });
+
+  it('keeps a stored infCpl and cfop as they are', () => {
+    const out = operacaoSchema.parse({ ...MINIMAL, infCpl: 'Devolução ref. NF 123' });
+    expect(out.infCpl).toBe('Devolução ref. NF 123');
+    expect(out.cfop).toBe('5102');
+  });
+
+  // Near-miss: the tolerance is for an ABSENT key only, never a wrong type.
+  it.each([
+    ['infCpl', 123],
+    ['cfop', 5102],
+    ['NCM', false],
+  ])('still rejects a non-string %s (%j)', (campo, valor) => {
+    expect(operacaoSchema.safeParse({ ...MINIMAL, [campo]: valor }).success).toBe(false);
   });
 });
 
