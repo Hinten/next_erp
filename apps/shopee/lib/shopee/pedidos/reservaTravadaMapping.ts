@@ -82,7 +82,6 @@
 import { coerceToMicros } from '@delfrance/core/datetime';
 import { ESTADO_PEDIDO } from '@delfrance/schemas';
 
-import { makePedidoIdShopee } from './orderIds';
 import { segundosShopeeUtilizaveis } from './orderMapping';
 import {
   ALVO_ESTADO_SHOPEE,
@@ -385,56 +384,7 @@ function vereditoDoAlvo(
 /*                             ownership and age                               */
 /* -------------------------------------------------------------------------- */
 
-/**
- * `integracaoPedidoOuterRef` → the integração doc id, or `null`.
- *
- * The field is an `outerRefSchema`, `documents/<col>/<id>`
- * (`packages/schemas/src/shared/outerRef.ts`), written by step 5 as
- * `toOuterRef(integracaoCollection.docPath({}, integracaoId))`
- * (`importarPedido.ts:539`), so the last non-empty segment is exact.
- *
- * ⚠️ This is a deliberate COPY of Mercado Livre's `integracaoIdDoPedido`
- * (`apps/mercado-livre/lib/marketplace/pedidos/pedidoTravadoSweep.ts:234-239`),
- * not an import: `apps/shopee` has no dependency edge to any other `apps/*` and
- * none is possible. A THIRD copy is the one to promote to `@delfrance/data`,
- * not the second (root `CLAUDE.md`, "extract it to a shared package instead" —
- * whose own test is "pure and total", which this is).
- */
-export function integracaoIdDoPedidoShopee(raw: Record<string, unknown>): string | null {
-  const ref = raw.integracaoPedidoOuterRef;
-  if (typeof ref !== 'string' || ref.length === 0) return null;
-  const id = ref.split('/').filter(Boolean).pop() ?? null;
-  return id != null && id.length > 0 ? id : null;
-}
-
-/**
- * Does this document PROVE the Shopee importer created it?
- *
- * The proof is recomputable from the document alone: the pedido id is the
- * deterministic digest of `(contaId, order_sn)`, so
- * `makePedidoIdShopee(contaId, numero) === docId` can only hold for a document
- * this channel wrote — no editor can author it, and no other channel's id
- * collides with it. `marketplace.tipo === 'shopee'` is a separate, unindexed,
- * positive marker the TICK uses to tell "adopted" from "not ours"; it is not
- * part of the proof.
- *
- * ⚠️ `makePedidoIdShopee` is IMPORTED, never re-derived here. Its preimage is
- * the legacy-exact `sha256("<contaId>-<orderSn>")`, and the issue's
- * `<contaId>|shopee|<order_sn>` spelling is on record as REJECTED
- * (`orderIds.ts:8-24`): a re-derivation that drifted to it would refuse every
- * migrated Shopee pedido and report an empty, confident, wrong tick.
- */
-export function provaDeIdentidadeShopee(
-  docId: string,
-  raw: Record<string, unknown>,
-): { readonly contaId: string; readonly orderSn: string } | null {
-  const contaId = integracaoIdDoPedidoShopee(raw);
-  if (contaId == null) return null;
-  const numero = raw.numero;
-  if (typeof numero !== 'string' || numero.length === 0) return null;
-  if (makePedidoIdShopee(contaId, numero) !== docId) return null;
-  return { contaId, orderSn: numero };
-}
+export { integracaoIdDoPedidoShopee, provaDeIdentidadeShopee } from '@delfrance/data/admin';
 
 /**
  * How many whole days a STORED stamp is behind `nowUs`, or `null` when the

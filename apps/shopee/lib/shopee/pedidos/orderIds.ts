@@ -53,9 +53,7 @@ import type { ShopeeOrderItem } from '@delfrance/integrations-shopee';
  * `shop_id`: two contas may point at one shop over time, and the ERP's owner of
  * a pedido is the conta.
  */
-export function makePedidoIdShopee(contaId: string, orderSn: string): string {
-  return sha256Hex(`${contaId}-${orderSn}`);
-}
+export { makePedidoIdShopee } from '@delfrance/data/admin';
 
 /**
  * Deterministic `pedidos/{pedidoId}/pagamentos/{id}` doc id — the LEGACY

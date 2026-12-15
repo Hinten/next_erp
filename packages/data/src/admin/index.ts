@@ -27,6 +27,11 @@ export {
 } from './grpcErrors';
 export { sha256Hex } from './hash';
 export {
+  integracaoIdDoPedidoShopee,
+  makePedidoIdShopee,
+  provaDeIdentidadeShopee,
+} from './pedidoShopee';
+export {
   CodigoMunicipioNaoResolvidoError,
   resolveCodigoMunicipio,
   type EnderecoCMunInput,

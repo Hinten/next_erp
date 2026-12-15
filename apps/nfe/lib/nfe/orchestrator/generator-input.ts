@@ -21,6 +21,7 @@ import {
 } from '@delfrance/integrations-nfe';
 import { microsToMillis, parseIsoToMillis } from '@delfrance/core/datetime';
 import { roundReais } from '@delfrance/core/money';
+import { provaDeIdentidadeShopee } from '@delfrance/data/admin';
 import {
   MODALIDADE_FRETE,
   INTEGRACAO_TIPO,
@@ -187,7 +188,10 @@ function aplicarNotaShopee(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem
         bundle.pedido.marketplace?.tipo === MARKETPLACE_PEDIDO_TIPO.shopee
       )) ||
     bundle.pedido.ehSaida === false ||
-    (bundle.operacao.finNFe ?? 1) !== 1
+    (bundle.operacao.finNFe ?? 1) !== 1 ||
+    // Match the upload flow's ownership check, including legacy imports.
+    // An independent copy can keep the account and modality.
+    provaDeIdentidadeShopee(bundle.pedidoId, bundle.pedido) === null
   )
     return comum;
 

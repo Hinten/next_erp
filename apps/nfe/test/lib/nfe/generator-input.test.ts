@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { roundReais } from '@delfrance/core/money';
+import { makePedidoIdShopee } from '@delfrance/data/admin';
 import {
   CRT,
   CSOSN,
@@ -271,6 +272,7 @@ function build(bundle: PedidoBundle) {
 }
 
 describe('Shopee CIF fiscal projection', () => {
+  const orderSn = '261215ABC';
   const nota = {
     vProd: 100,
     vDesc: 32,
@@ -280,23 +282,28 @@ describe('Shopee CIF fiscal projection', () => {
     itens: [{ id: 'a', quantidade: 1, unitario: 100 }],
   };
   const pedido = {
+    numero: orderSn,
+    integracaoPedidoOuterRef: 'documents/integracao/I-1',
     itens: { 'prod-1': [{ ensureUniqueId: 'a' }] },
     descontoTotal: 15,
     notaShopee: nota,
   };
-  const base = fullBundle({
-    pedido,
-    integracaoTipo: INTEGRACAO_TIPO.shopee,
-    frete: freteDoPedidoSchema.parse({
-      estado: 'iniciado',
-      modalidade: MODALIDADE_FRETE.cif,
-      valorCobrado: 50,
+  const base = {
+    ...fullBundle({
+      pedido,
+      integracaoTipo: INTEGRACAO_TIPO.shopee,
+      frete: freteDoPedidoSchema.parse({
+        estado: 'iniciado',
+        modalidade: MODALIDADE_FRETE.cif,
+        valorCobrado: 50,
+      }),
+      pagamentos: [
+        { valor: 60, forma_de_pagamento: FORMA_PAGAMENTO.outros },
+        { valor: 5, forma_de_pagamento: FORMA_PAGAMENTO.outros },
+      ],
     }),
-    pagamentos: [
-      { valor: 60, forma_de_pagamento: FORMA_PAGAMENTO.outros },
-      { valor: 5, forma_de_pagamento: FORMA_PAGAMENTO.outros },
-    ],
-  });
+    pedidoId: makePedidoIdShopee('I-1', orderSn),
+  };
 
   it('zero freight overrides the estimate and multiple settlement legs stay untouched', () => {
     const out = build(base);
@@ -329,6 +336,11 @@ describe('Shopee CIF fiscal projection', () => {
       expect(build(b).totalXml).toContain('<vNF>135.00</vNF>');
       vi.setSystemTime(new Date('2027-01-01T03:00:00Z'));
       expect(() => build(b)).toThrow(/invoice_values/);
+      // Even with the same Shopee account, CIF mode and order number, a
+      // different document ID is ineligible for Shopee upload and validation.
+      const copy = { ...b, pedidoId: 'independent-copy' };
+      expect(() => assertNotaBuildable(copy, ITEM_100, false)).not.toThrow();
+      expect(build(copy).totalXml).toContain('<vNF>135.00</vNF>');
       expect(
         build({ ...b, frete: { ...base.frete!, modalidade: MODALIDADE_FRETE.fob } }).totalXml,
       ).toContain('<vNF>85.00</vNF>');
@@ -1784,8 +1796,10 @@ describe('CFOP ↔ idDest ↔ <entrega> on the generated XML (#422)', () => {
 
   it('Shopee CIF serializes the original lines, discounts, freight and surcharge exactly once in each sum', () => {
     const b = completo('SP', { tipo: 'enderecoFiscal' });
+    const orderSn = '261215XYZ';
     const bundle = {
       ...b,
+      pedidoId: makePedidoIdShopee('I-1', orderSn),
       integracaoTipo: INTEGRACAO_TIPO.shopee,
       frete: freteDoPedidoSchema.parse({
         estado: 'iniciado',
@@ -1797,6 +1811,8 @@ describe('CFOP ↔ idDest ↔ <entrega> on the generated XML (#422)', () => {
       ],
       pedido: {
         ...b.pedido,
+        numero: orderSn,
+        integracaoPedidoOuterRef: 'documents/integracao/I-1',
         itens: {
           'prod-1': [
             itemDoPedidoSchema.parse({ ensureUniqueId: 'a', quantidade: 3, precoDeVenda: 15 }),
