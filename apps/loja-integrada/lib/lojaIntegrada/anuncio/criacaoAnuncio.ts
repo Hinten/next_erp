@@ -467,7 +467,8 @@ function podeExistirOcultoLi(sku: string): NotaAnuncioLi {
 
 /**
  * Our product `id` is in the store: its link first, then the checkpoint that records it and clears
- * the intent. `fimSe`: an end the product's own state calls for, carrying the same facts.
+ * the intent. A refused link records nothing and keeps the intent, so a later run looks the product
+ * up before any POST. `fimSe`: an end the product's own state calls for, carrying the same facts.
  */
 async function registrarCriadoLi(
   e: EntradaComMotorLi,
@@ -484,7 +485,7 @@ async function registrarCriadoLi(
   const v = await vincularCriadoLi(e, quem, detalhe);
   if (v === 'recusado') {
     const x = { codigo: CODIGO_ANUNCIO_LI.skuJaExiste, params: { sku, id } };
-    return fim({ ...erro(x, [tirar]), notas: [podeExistirOcultoLi(sku)] });
+    return fim({ ...erro(x, []), notas: [podeExistirOcultoLi(sku)] });
   }
   if (v !== 'ok') {
     const ids = { contaId, produtoId: raiz, execucao, membro: produtoId, idLi: id, campos: v };

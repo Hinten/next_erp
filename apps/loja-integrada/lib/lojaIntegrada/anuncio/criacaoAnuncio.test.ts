@@ -1168,6 +1168,52 @@ describe('Enviar — races, ends and deaths around a create', () => {
     expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
   });
 
+  /**
+   * A draft of this conta lands on the main product while its create is in flight, so the new id's
+   * link is refused; then a person clicks Enviar again and every task runs.
+   */
+  async function vinculoRecusadoEOutroEnviar(o: OpcoesRigEnviarLi = {}): Promise<RigEnviarLi> {
+    const rig = novaFamilia(o);
+    await rig.iniciarEnviar();
+    await ateCriar(rig);
+    rig.db.antesDaProximaEscrita(rig.caminhos.doc, () => {
+      rig.db.seed(RASCUNHO_RAIZ, RASCUNHO);
+    });
+    await rig.rodarTudo();
+    conferir(rig);
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.skuJaExiste,
+      intencao: { produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A' },
+    });
+    expect(rig.lido().mensagem).toContain(String(ID_RAIZ));
+    expect(rig.lido().ocultos).toEqual({});
+    expect(rig.lido().avisos.map((n) => n.codigo)).toContain(N.podeExistirOculto);
+    expect(await rig.clicarEnviar()).toMatchObject({ kind: 'iniciado' });
+    await rig.rodarTudo();
+    conferir(rig);
+    return rig;
+  }
+
+  it('the new id’s link refused ⇒ `sku-ja-existe` naming it, the intent kept; the next Enviar finds the product by its SKU and adopts it: ONE POST', async () => {
+    const rig = await vinculoRecusadoEOutroEnviar();
+    expect(rig.db.ler(RASCUNHO_RAIZ)).toBeUndefined();
+    expect(skusDosPosts(rig)).toEqual(['SKU-A', 'SKU-A-1']);
+    expect(rig.lido()).toMatchObject({ ...NO_PRECO, ocultos: { [RAIZ_ENVIAR_LI]: ID_RAIZ } });
+    expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toMatchObject({ id: ID_RAIZ });
+  });
+
+  it('the new id’s link refused, the store’s search not listing the product ⇒ the next Enviar sends no second POST: `criacao-incerta`', async () => {
+    const rig = await vinculoRecusadoEOutroEnviar({ loja: { buscaSku: { sempre: 'vazia' } } });
+    expect(skusDosPosts(rig)).toEqual(['SKU-A']);
+    expect(rig.lido()).toMatchObject({
+      estado: E.erro,
+      codigo: C.criacaoIncerta,
+      intencao: { produtoId: RAIZ_ENVIAR_LI, sku: 'SKU-A' },
+    });
+  });
+
   it('the checkpoint fails after the link landed ⇒ the task throws; the retry finds the product through its own link and adopts it: ONE POST', async () => {
     const rig = novaFamilia();
     await rig.iniciarEnviar();
