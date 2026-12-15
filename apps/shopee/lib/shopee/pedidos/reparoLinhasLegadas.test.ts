@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { idIncidenteLinhaSemProduto } from './incidentesProduto';
 import { makeItemEnsureUniqueId } from './orderIds';
 import {
   ArgumentoReparoInvalidoError,
@@ -136,6 +137,45 @@ describe('planejarReparoLinhasLegadas — o que é reparado', () => {
       motivo: 'sem-duplicata',
       ordens: [],
     });
+  });
+});
+
+describe('planejarReparoLinhasLegadas — os incidentes a fechar', () => {
+  const semProduto = { produtoUid: null };
+
+  it('a cópia SEM produto e a legada vinculada ⇒ o incidente da cópia está na lista', () => {
+    const plano = planejarReparoLinhasLegadas(ORDER_SN, {
+      itens: { 'prod-0': [legada(0)], NONE: [copia(0, semProduto)] },
+      itensIds: ['prod-0', 'NONE'],
+    });
+
+    expect(plano.acao === 'reparar' && plano.incidentes).toEqual([
+      idIncidenteLinhaSemProduto(copia(0).ensureUniqueId as string),
+    ]);
+  });
+
+  it('vários pares: um id por par cuja linha fica vinculada, na ordem dos pares', () => {
+    const plano = planejarReparoLinhasLegadas(ORDER_SN, {
+      itens: {
+        'prod-1': [legada(1)],
+        'prod-0': [legada(0)],
+        NONE: [copia(1, semProduto), copia(0, semProduto)],
+      },
+    });
+
+    expect(plano.acao === 'reparar' && plano.incidentes).toEqual([
+      idIncidenteLinhaSemProduto(copia(0).ensureUniqueId as string),
+      idIncidenteLinhaSemProduto(copia(1).ensureUniqueId as string),
+    ]);
+  });
+
+  it('⚠️ NEAR-MISS: a legada TAMBÉM sem produto ⇒ a linha segue sem produto, nada a fechar', () => {
+    const plano = planejarReparoLinhasLegadas(ORDER_SN, {
+      itens: { NONE: [legada(0, semProduto), copia(0, semProduto)] },
+    });
+
+    expect(plano.acao).toBe('reparar');
+    expect(plano.acao === 'reparar' && plano.incidentes).toEqual([]);
   });
 });
 

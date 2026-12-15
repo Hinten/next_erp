@@ -107,7 +107,9 @@ too. A pedido doubled BEFORE the fix stays as it is (no more growth); the
 stock sync had read its growth as a pack merge (#795) and deducted the copies a
 second time. Removing the copies is the one-time `reparar:linhas-legadas` CLI
 (`reparoLinhasLegadas.ts`, runbook in `scripts/README.md`), never the importer;
-the stock sync then gives the units back.
+the stock sync then gives the units back. The same batch closes the "não
+vinculado" incidente the importer raised on a copy whose legacy twin was bound
+(the importer now reads lines as it LEFT them, so an adoption raises none).
 The import log `linhas sem ensureUniqueId no pedido armazenado` counts both
 populations (`adotadas`, `legadasRestantes`).
 

@@ -56,6 +56,39 @@ export const SUBTIPO_NAO_VINCULADO = 'shopee-produto-nao-vinculado';
 /** `subtipo` for a line whose SKU named more than one produto. */
 export const SUBTIPO_SKU_AMBIGUO = 'shopee-produto-sku-ambiguo';
 
+/** The deterministic id of a line's produto-less incidente: one per `ensureUniqueId`. */
+export function idIncidenteLinhaSemProduto(ensureUniqueId: string): string {
+  return `shopee-prod-${ensureUniqueId}`;
+}
+
+/**
+ * The `ensureUniqueId`s of the lines of `itens` that carry a produto: the lines
+ * that must have no open "não vinculado" incidente, whoever bound them. ONE
+ * rule, read by {@link registrarLinhasSemProduto} (raise nothing for them) and
+ * by the doubled-lines repair (`reparoLinhasLegadas.ts`, close the one the
+ * importer raised against a copy whose legacy twin was bound).
+ */
+export function idsDeLinhasVinculadas(itens: Pedido['itens'] | null): Set<string> {
+  return new Set(
+    flattenPedidoItens(itens ?? {})
+      .filter((item) => item.produtoUid != null && item.ensureUniqueId != null)
+      .map((item) => item.ensureUniqueId!),
+  );
+}
+
+/**
+ * Whether a stored incidente is one THIS module wrote for a produto-less line
+ * (either `subtipo`) and nobody has resolved yet. The repair closes only these:
+ * a resolved row, or any other row that happens to sit at the id, is left alone.
+ */
+export function ehIncidenteDeLinhaSemProdutoAberto(raw: unknown): boolean {
+  if (raw === null || typeof raw !== 'object') return false;
+  const { subtipo, resolucao } = raw as Record<string, unknown>;
+  return (
+    (subtipo === SUBTIPO_NAO_VINCULADO || subtipo === SUBTIPO_SKU_AMBIGUO) && resolucao == null
+  );
+}
+
 export interface LinhaSemProdutoShopee {
   /** The mapped line, exactly as it will be (or was) stored. */
   readonly item: ItemDoPedido;
@@ -101,11 +134,7 @@ export async function registrarLinhasSemProduto(
 ): Promise<number> {
   const { pedidoId, orderSn, linhas, itensGravados, nowUs } = args;
 
-  const jaVinculados = new Set(
-    flattenPedidoItens(itensGravados ?? {})
-      .filter((item) => item.produtoUid != null && item.ensureUniqueId != null)
-      .map((item) => item.ensureUniqueId!),
-  );
+  const jaVinculados = idsDeLinhasVinculadas(itensGravados);
 
   const criados: string[] = [];
   for (const linha of linhas) {
@@ -120,7 +149,7 @@ export async function registrarLinhasSemProduto(
     // the verdict can flip between two deliveries of the same order, and a
     // second id namespace would leave two rows for one line.
     const ambiguo = linha.via === 'ambiguous-sku';
-    const id = `shopee-prod-${item.ensureUniqueId}`;
+    const id = idIncidenteLinhaSemProduto(item.ensureUniqueId);
     try {
       await incidenteCollection.docRef(db, { pedidoId }, id).create(
         incidenteCollection.parse({

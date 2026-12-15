@@ -19,28 +19,38 @@
  * never skipped. A pedido ANOTHER writer moves above the cursor mid-scan is
  * missed by this run; the re-run (the idempotence check) reaches it.
  *
- * ## The write — rule 7, tier 1
+ * ## The write — rule 7, tier 1, in ONE atomic batch
  *
- * The plan is derived from the snapshot the scan read, so the write is
- * `update(patch, { lastUpdateTime: snap.updateTime })`: a concurrent write (a
- * Shopee delivery, an operator) fails it `FAILED_PRECONDITION` instead of being
- * overwritten, and the pedido is reported `conflito` for the next run. No
- * transaction, so no entry in the transaction inventory. The patch names three
- * fields — `itens`, `itensIds`, `ultimaModificacao` — and `update()` masks at the
- * top-level key, so nothing else on the pedido is touched. Bumping
- * `ultimaModificacao` is what makes an editor holding the OLD lines see a
- * conflict instead of writing the copy back.
+ * The plan is derived from the snapshots pass 1 read — the pedido, and each
+ * incidente the plan lists (only an open one of ours is kept) — so every write
+ * carries `{ lastUpdateTime }` from its own snapshot, and they go in ONE
+ * `WriteBatch`: a concurrent write to any of them (a Shopee delivery, an
+ * operator) fails the WHOLE batch `FAILED_PRECONDITION`, nothing lands, and the
+ * pedido is reported `conflito` for the next run. All-or-nothing is what keeps
+ * the run re-runnable: a pedido repaired without its incidentes would leave
+ * them open for ever, because the re-run finds nothing doubled to re-plan.
+ * No transaction, so no entry in the transaction inventory.
+ *
+ * The pedido patch names three fields — `itens`, `itensIds`,
+ * `ultimaModificacao` — and `update()` masks at the top-level key, so nothing
+ * else on the pedido is touched. Bumping `ultimaModificacao` is what makes an
+ * editor holding the OLD lines see a conflict instead of writing the copy back.
+ * An incidente gets `resolucao` + `ultimaModificacao` only, the shape Mercado
+ * Livre's importer uses to close its own incidente.
  */
 import type {
+  DocumentData,
   DocumentSnapshot,
   Firestore,
   Query,
   QueryDocumentSnapshot,
 } from 'firebase-admin/firestore';
-import { pedidoCollection } from '@delfrance/data/admin/collections';
+import { TIPO_RESOLUCAO } from '@delfrance/schemas';
+import { incidenteCollection, pedidoCollection } from '@delfrance/data/admin/collections';
 import { isFailedPrecondition, isNotFound } from '@delfrance/data/admin/grpcErrors';
 import { ZodError } from 'zod';
 
+import { ehIncidenteDeLinhaSemProdutoAberto } from './incidentesProduto';
 import {
   MOTIVOS_SEM_REPARO,
   planejarReparoLinhasLegadas,
@@ -51,6 +61,11 @@ import {
 import { provaDeIdentidadeShopee } from './reservaTravadaMapping';
 
 export const PAGINA_REPARO = 200;
+
+/** The `comentarios` of a closed incidente — what the operator reads in the Incidentes tab. */
+export const COMENTARIO_INCIDENTE_FECHADO =
+  'Encerrado automaticamente pelo reparo das linhas duplicadas da Shopee ' +
+  '(reparar:linhas-legadas): a linha está vinculada a um produto.';
 
 /**
  * `invalido`: the repaired lines failed the pedido schema, so nothing was written
@@ -78,6 +93,11 @@ export type EventoReparo =
        * repair will make it GIVE BACK the copies' units.
        */
       readonly devolveEstoque: boolean;
+      /**
+       * The open "não vinculado" incidentes closed with the pedido (dry run:
+       * that would be). Ids only.
+       */
+      readonly incidentes: readonly string[];
       readonly desfecho: DesfechoReparo;
     }
   | {
@@ -104,6 +124,8 @@ export interface ResumoReparo {
   readonly inexistentes: number;
   /** Pairs repaired (or that would be). */
   readonly pares: number;
+  /** False "não vinculado" incidentes closed (or that would be). */
+  readonly incidentes: number;
   readonly porMotivo: Readonly<Record<MotivoSemReparo, number>>;
 }
 
@@ -131,6 +153,8 @@ interface AlvoReparo {
   readonly raw: Record<string, unknown>;
   readonly plano: Extract<PlanoReparo, { acao: 'reparar' }>;
   readonly base: { pedidoId: string; orderSn: string; integracaoId: string };
+  /** The plan's incidentes that exist and are still open ones of ours, as read. */
+  readonly incidentes: readonly { readonly id: string; readonly snap: DocumentSnapshot }[];
 }
 
 export async function executarReparoLinhasLegadas(
@@ -145,6 +169,7 @@ export async function executarReparoLinhasLegadas(
   let invalidos = 0;
   let inexistentes = 0;
   let pares = 0;
+  let incidentesFechados = 0;
   const porMotivo = Object.fromEntries(MOTIVOS_SEM_REPARO.map((m) => [m, 0])) as Record<
     MotivoSemReparo,
     number
@@ -153,7 +178,7 @@ export async function executarReparoLinhasLegadas(
   const aReparar: AlvoReparo[] = [];
 
   // Pass 1 — read and plan. Writes nothing.
-  const planejar = (pedidoId: string, snap: DocumentSnapshot): void => {
+  const planejar = async (pedidoId: string, snap: DocumentSnapshot): Promise<void> => {
     lidos += 1;
     const raw = snap.data() as Record<string, unknown>;
     const prova = provaDeIdentidadeShopee(pedidoId, raw);
@@ -174,10 +199,17 @@ export async function executarReparoLinhasLegadas(
       }
       return;
     }
-    aReparar.push({ snap, raw, plano, base });
+    const incidentes: { id: string; snap: DocumentSnapshot }[] = [];
+    for (const id of plano.incidentes) {
+      const incidente = await incidenteCollection.docRef(db, { pedidoId }, id).get();
+      if (incidente.exists && ehIncidenteDeLinhaSemProdutoAberto(incidente.data())) {
+        incidentes.push({ id, snap: incidente });
+      }
+    }
+    aReparar.push({ snap, raw, plano, base, incidentes });
   };
 
-  const escrever = async ({ snap, raw, plano, base }: AlvoReparo): Promise<void> => {
+  const escrever = async ({ snap, raw, plano, base, incidentes }: AlvoReparo): Promise<void> => {
     let desfecho: DesfechoReparo = 'dry-run';
     try {
       // Parsed in BOTH modes, so a dry run already reports what apply would refuse.
@@ -186,10 +218,29 @@ export async function executarReparoLinhasLegadas(
         itensIds: plano.itensIds,
         ultimaModificacao: opcoes.nowUs,
       });
+      const fechamento = incidenteCollection.parseMerge({
+        resolucao: {
+          data: opcoes.nowUs,
+          valor: 0,
+          tipo: TIPO_RESOLUCAO.outro,
+          comentarios: COMENTARIO_INCIDENTE_FECHADO,
+        },
+        ultimaModificacao: opcoes.nowUs,
+      });
       if (opcoes.apply) {
-        await pedidoCollection
-          .docRef(db, {}, base.pedidoId)
-          .update(patch as Record<string, unknown>, { lastUpdateTime: snap.updateTime });
+        // ONE batch: all of it lands or none of it does (see the header).
+        const lote = db.batch();
+        lote.update(pedidoCollection.docRef(db, {}, base.pedidoId), patch as DocumentData, {
+          lastUpdateTime: snap.updateTime,
+        });
+        for (const incidente of incidentes) {
+          lote.update(
+            incidenteCollection.docRef(db, { pedidoId: base.pedidoId }, incidente.id),
+            fechamento as DocumentData,
+            { lastUpdateTime: incidente.snap.updateTime },
+          );
+        }
+        await lote.commit();
         desfecho = 'reparado';
       }
     } catch (err) {
@@ -202,6 +253,7 @@ export async function executarReparoLinhasLegadas(
     else {
       reparados += 1;
       pares += plano.pares.length;
+      incidentesFechados += incidentes.length;
     }
     opcoes.aoEvento({
       kind: 'reparo',
@@ -211,6 +263,7 @@ export async function executarReparoLinhasLegadas(
       pares: plano.pares,
       ordensARevisar: plano.ordensARevisar,
       devolveEstoque: raw.estoqueAplicado != null,
+      incidentes: incidentes.map((i) => i.id),
       desfecho,
     });
   };
@@ -223,7 +276,7 @@ export async function executarReparoLinhasLegadas(
         opcoes.aoEvento({ kind: 'inexistente', pedidoId });
         continue;
       }
-      planejar(pedidoId, snap);
+      await planejar(pedidoId, snap);
     }
   } else {
     const tamanho = opcoes.tamanhoPagina ?? PAGINA_REPARO;
@@ -238,7 +291,7 @@ export async function executarReparoLinhasLegadas(
       const pagina = await consulta.get();
       paginas += 1;
       opcoes.aoEvento({ kind: 'pagina', numero: paginas, lidos: pagina.docs.length });
-      for (const doc of pagina.docs) planejar(doc.id, doc);
+      for (const doc of pagina.docs) await planejar(doc.id, doc);
       if (pagina.docs.length < tamanho) break;
       ultimo = pagina.docs[pagina.docs.length - 1]!;
     }
@@ -256,6 +309,7 @@ export async function executarReparoLinhasLegadas(
     invalidos,
     inexistentes,
     pares,
+    incidentes: incidentesFechados,
     porMotivo,
   };
 }

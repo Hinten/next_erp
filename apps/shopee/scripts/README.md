@@ -2867,8 +2867,10 @@ Before `lib/shopee/pedidos/linhasLegadas.ts`, the first post-cutover delivery of
 a legacy (Flutter-era) pedido appended a COPY of each of its lines, because the
 legacy lines carry no `ensureUniqueId`. On a legacy-marker pedido the stock sync
 (#795) then read the growth as a pack merge and deducted the copied units a
-second time. This script removes the copies; the stock sync gives the units
-back. The design, the pairing rule and its refusals are in
+second time. And when a copy resolved to no produto, the importer raised a
+"produto não vinculado" incidente for it, although its legacy twin was bound.
+This script removes the copies and closes those incidentes; the stock sync
+gives the units back. The design, the pairing rule and its refusals are in
 `lib/shopee/pedidos/reparoLinhasLegadas.ts`'s header.
 
 ```bash
@@ -2892,17 +2894,23 @@ pnpm --filter @delfrance/shopee-app reparar:linhas-legadas --project <project-id
 2. Dry run. Read every `⏸` line: `ambiguo`, `quantidade-divergente`, `revisar`
    and `interacao-humana` are never written, and each one is a pedido for a
    person to open.
-3. `--apply` with one `--pedido`, then open that pedido: one line per item, and
-   in its stock history a `devolucao` for the copied units when the dry run said
-   `o estoque volta`.
+3. `--apply` with one `--pedido`, then open that pedido: one line per item, in
+   its stock history a `devolucao` for the copied units when the dry run said
+   `o estoque volta`, and in its Incidentes tab the "não vinculado" row closed
+   when the dry run said `fecha … incidente(s)`.
 4. `--apply` for the whole scan.
 5. Run the dry run again: the expected result is `a reparar 0` (the idempotence
    check). A `conflito` (exit code 1) only means another write landed between
    the read and the write; the re-run picks it up.
 
-**What it writes, and what it does not.** Per pedido: `itens`, `itensIds` and
-`ultimaModificacao`, guarded by the snapshot's `updateTime`. It moves no stock
-itself and calls nothing at Shopee. An NF-e already issued with the doubled
+**What it writes, and what it does not.** Per pedido, in ONE batch: `itens`,
+`itensIds` and `ultimaModificacao`, plus `resolucao` + `ultimaModificacao` on
+each false "não vinculado" incidente — only an open one, and only where the
+line carries a produto after the repair (an incidente on a line that is still
+unbound is true and stays). Every write is guarded by its own snapshot's
+`updateTime`, so a concurrent change to any of them refuses the whole batch
+(`conflito`) and the re-run redoes it. It moves no stock itself and calls
+nothing at Shopee. An NF-e already issued with the doubled
 quantities is not touched: check whether any repaired pedido was invoiced after
 the cutover.
 

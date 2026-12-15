@@ -45,9 +45,22 @@
  * copy, which may be an operator's line (`revisar`); a pedido a human has
  * touched (`interacao-humana`). None of those is written: a refused pedido is a
  * question for a person, never a guess.
+ *
+ * ## The incidentes the bug raised
+ *
+ * When a copy resolved to NO produto, the importer also raised a "produto não
+ * vinculado" incidente for it: its suppression check reads a line as bound by
+ * `ensureUniqueId`, and the bound legacy twin had none. After the repair that
+ * line carries the legacy produto, so the plan lists the incidente of every
+ * pair whose line is bound by the importer's OWN rule (`idsDeLinhasVinculadas`)
+ * and the run closes it, in the same atomic write as the pedido. A pair whose
+ * legacy line is unbound too keeps its incidente: that one is true.
  */
 import { parseIsoToMillis } from '@delfrance/core/datetime';
 
+import type { Pedido } from '@delfrance/schemas';
+
+import { idIncidenteLinhaSemProduto, idsDeLinhasVinculadas } from './incidentesProduto';
 import { makeItemEnsureUniqueId } from './orderIds';
 import { CAMPOS_ITEM_DA_SHOPEE } from './orderPedidoTx';
 
@@ -85,6 +98,12 @@ export type PlanoReparo =
       readonly ordensARevisar: readonly number[];
       readonly itens: Record<string, unknown>;
       readonly itensIds: string[];
+      /**
+       * Ids of the produto-less incidentes to close, by pair `ordem`: one per
+       * pair whose line carries a produto after the repair (see the header). The
+       * run closes each only if it is still an open one of ours.
+       */
+      readonly incidentes: readonly string[];
     }
   | {
       readonly acao: 'nada';
@@ -131,6 +150,15 @@ function adotar(legada: LinhaBruta, copia: LinhaBruta): LinhaBruta {
 }
 
 const chaveDaPosicao = (p: Pick<Posicao, 'grupo' | 'indice'>): string => `${p.grupo}#${p.indice}`;
+
+/** Only the array groups and record lines: the shape `flattenPedidoItens` reads. */
+function soLinhas(itens: Record<string, unknown>): Pedido['itens'] {
+  const out: Record<string, LinhaBruta[]> = {};
+  for (const [grupo, lista] of Object.entries(itens)) {
+    if (Array.isArray(lista)) out[grupo] = lista.filter(ehRegistro);
+  }
+  return out as unknown as Pedido['itens'];
+}
 
 /**
  * The repair plan for ONE stored pedido, from its raw document alone.
@@ -228,6 +256,14 @@ export function planejarReparoLinhasLegadas(
     : [];
   const itensIds = [...idsArmazenados, ...gruposNovos.filter((g) => !idsArmazenados.includes(g))];
 
+  // Bound AFTER the repair, by the importer's own rule (the header says why).
+  const vinculadas = idsDeLinhasVinculadas(soLinhas(novos));
+  const incidentes = [...pares]
+    .sort((a, b) => a.ordem - b.ordem)
+    .map(({ copia }) => copia.linha.ensureUniqueId as string)
+    .filter((id) => vinculadas.has(id))
+    .map(idIncidenteLinhaSemProduto);
+
   return {
     acao: 'reparar',
     pares: pares
@@ -240,6 +276,7 @@ export function planejarReparoLinhasLegadas(
     ordensARevisar: ordenar(aRevisar),
     itens: novos,
     itensIds,
+    incidentes,
   };
 }
 

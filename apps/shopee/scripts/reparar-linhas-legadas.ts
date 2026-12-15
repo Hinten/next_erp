@@ -10,8 +10,10 @@
  *
  * DRY-RUN by default: it reads the pedidos modified since `--desde`, plans each
  * one, and writes nothing anywhere but its own evidence file. `--apply` writes
- * the plans: per pedido, `itens` + `itensIds` + `ultimaModificacao`, guarded by
- * the snapshot's `updateTime` (a concurrent write is reported `conflito`, never
+ * the plans: per pedido, `itens` + `itensIds` + `ultimaModificacao`, and closes
+ * the false "produto não vinculado" incidentes the bug raised on its copies —
+ * all in ONE batch, each write guarded by its own snapshot's `updateTime` (a
+ * concurrent write fails the whole batch, reported `conflito`, never
  * overwritten). It moves NO stock: `onPedidoEstoqueSync` reacts to the new
  * `itens` and gives back what it had deducted twice (`devolveEstoque` in the
  * evidence). Calls nothing at Shopee.
@@ -150,6 +152,9 @@ async function main(): Promise<void> {
             log(
               `  ${marca} ${evento.orderSn} [${evento.statusShopee ?? 'status?'}] (${evento.pedidoId}): ${String(evento.pares.length)} linha(s) duplicada(s), ` +
                 `${String(unidades)} unidade(s) — ${evento.devolveEstoque ? 'o estoque volta' : 'sem estoque a devolver'}` +
+                (evento.incidentes.length > 0
+                  ? ` · fecha ${String(evento.incidentes.length)} incidente(s) "não vinculado"`
+                  : '') +
                 (evento.ordensARevisar.length > 0
                   ? ` · revisar ordem ${evento.ordensARevisar.join(', ')}`
                   : '') +
@@ -179,6 +184,7 @@ async function main(): Promise<void> {
   log(
     `lidos ${String(resumo.lidos)} · da Shopee ${String(resumo.shopee)} · ` +
       `${args.apply ? 'reparados' : 'a reparar'} ${String(resumo.reparados)} (${String(resumo.pares)} linha(s))` +
+      ` · incidentes ${args.apply ? 'fechados' : 'a fechar'} ${String(resumo.incidentes)}` +
       (args.apply ? ` · conflitos ${String(resumo.conflitos)}` : '') +
       (resumo.invalidos > 0 ? ` · inválidos ${String(resumo.invalidos)}` : '') +
       (recusados.length > 0 ? ` · para revisar: ${recusados.join(', ')}` : ''),
