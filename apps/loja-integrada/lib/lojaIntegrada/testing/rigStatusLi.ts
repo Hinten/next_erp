@@ -152,8 +152,9 @@ export interface PutRegistrado {
   readonly emEscrita: Record<string, DocData>;
   readonly estado: unknown;
   readonly ativoNaLoja: unknown;
-  /** The step the job document named when the PUT went out. */
+  /** The step the job document named when the PUT went out, and that step's member. */
   readonly etapa: unknown;
+  readonly membro: unknown;
 }
 
 /** A POST as the store received it, with the job document's run, state and intent at that moment. */
@@ -286,6 +287,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         estado: doc?.estado,
         ativoNaLoja: p.estado.produtos.get(Number(/\d+$/.exec(caminho)?.[0]))?.ativo,
         etapa: (doc?.passo as DocData | null | undefined)?.etapa,
+        membro: (doc?.passo as DocData | null | undefined)?.produtoId,
       });
     }
     return p.fetch(input, init);
@@ -294,7 +296,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     await p.esperar(ms);
     if (o.cronometrado === true) relogio.agoraMs += ms;
   };
-  const ambiente = {
+  /** Mutable: a test may switch a valve mid-run. */
+  const ambiente: Record<string, string> = {
     [CHAMADAS_ENV_LI]: MODO_LI.on,
     [VALVULA_ENV_LI.anuncio]: o.valvula ?? MODO_LI.on,
     [CANARIO_ENV_LI.anuncio]: o.canario ?? '*',

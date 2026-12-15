@@ -1,7 +1,9 @@
 /**
- * The Enviar's steps over products already in the store (master plan step 11): `conferir-cadastro`
- * and the `corpo` of the main product and of each linked variation. A step the Enviar reaches that
- * has no executor here ends the job in the dispatch (`passo-nao-construido`).
+ * The Enviar's steps (master plan step 11): `conferir-cadastro`, the `corpo` of the main product and
+ * of each linked variation, and the `mostrar` of a variation this run holds hidden. Its table also
+ * names the create (`criacaoAnuncio.ts`) and a hidden variation's `preco` and `estoque`
+ * (`publicacaoFilho.ts`). A step the Enviar reaches that has no executor ends the job in the
+ * dispatch (`passo-nao-construido`).
  *
  * `corpo`, at most ONE store write per task: the member's ERP side, read at the task; its deciding
  * GET, identity and the brake (`lerMembroLi`); the trash and the block; the SKU, exactly; for the
@@ -12,7 +14,14 @@
  * reason for another write. A variation the run created hidden is not edited here. After the
  * deciding GET and after a verified read-back, the member's link documents mirror what the store
  * showed (`produtos/espelhoVinculoLi.ts`), except under a dry run. A variation whose edit settled
- * with no problem then gets its price and stock tasks (`tarefasDoFilho.ts`), before the checkpoint.
+ * with no problem then gets its price and stock tasks (`tarefasDoFilho.ts`), before the checkpoint;
+ * a variation this run created never does (a `TypeError`).
+ *
+ * `mostrar`, at most ONE store write per task: the same deciding GET and refusals as a variation's
+ * `corpo`; then a price above zero and a managed stock in the store, or the job ends
+ * `preco-nao-chegou` / `estoque-nao-chegou`; then the edit with `ativo: true`, and the variation
+ * leaves `ocultos` once a verified read-back shows it with both. A read-back that does not show it
+ * is a look.
  * The main product's notes name the store's variations no member names, and each card field its
  * landed PUT changed in the store.
  *
@@ -36,6 +45,7 @@ import {
   type CampoProdutoLi,
   ETAPA_ANUNCIO_LI,
   type FichaAnuncioLi,
+  MOTIVO_NAO_CHEGOU_LI,
   type ParamsNotaAnuncioLi,
   RECURSO_URI_LI,
   campoProdutoLiSchema,
@@ -43,13 +53,19 @@ import {
   compararDescricaoLi,
   idDoRecursoLi,
   mensagemNotaAnuncioLi,
+  motivoNaoChegouLi,
 } from '@delfrance/schemas';
 
 import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
 import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../core/escrita';
-import { FLUXO_LI } from '../core/valvulas';
+import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
-import { executarCriarLi, inicioDaPublicacaoLi, intencaoNoCorpoLi } from './criacaoAnuncio';
+import {
+  executarCriarLi,
+  idLiCriadoLi,
+  inicioDaPublicacaoLi,
+  intencaoNoCorpoLi,
+} from './criacaoAnuncio';
 import { ausenteNoErp, erro, feito, fim, fimDoEnviar, notaAcumuladaLi } from './desfechoEnviar';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
 import type {
@@ -58,7 +74,8 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import { lerErpDoFilhoLi, lerErpDoPaiLi } from './entradaEnviar';
+import { lerErpDoFilhoLi, lerErpDoPaiLi, modoDoEnviarLi } from './entradaEnviar';
+import { rotuloDaRaizLi } from './entradaStatus';
 import {
   type ErroDoFimLi,
   type FatoAnuncioLi,
@@ -72,7 +89,7 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
+import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi, precoAcimaDeZeroLi } from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
@@ -82,6 +99,11 @@ import {
   lerMembroLi,
   olharLi,
 } from './membroLido';
+import {
+  executarEstoqueDoFilhoLi,
+  executarPrecoDoFilhoLi,
+  idLiDoOcultoLi,
+} from './publicacaoFilho';
 import { type DesfechoDoFluxoLi, tarefasDoFilhoLi } from './tarefasDoFilho';
 
 /**
@@ -140,9 +162,15 @@ function notaDoFluxoLi(
   }
 }
 
-/** A variation whose edit settled: its price and stock tasks (`tarefasDoFilho.ts`) and their notes. */
+/**
+ * A variation whose edit settled: its price and stock tasks (`tarefasDoFilho.ts`) and their notes.
+ * Never a variation this run created: its price and stock are its own steps.
+ */
 async function filasDoFilhoLi(e: EntradaComMotorLi, quem: QuemLi): Promise<NotaAnuncioLi[]> {
   if (quem.pai) return [];
+  if ((e.doc.membros.find((m) => m.produtoId === quem.produtoId)?.idLi ?? null) === null) {
+    throw new TypeError('anuncio: filas de um membro criado nesta execução');
+  }
   const t = await tarefasDoFilhoLi(e, quem);
   if (t === null) return [];
   return [
@@ -504,6 +532,8 @@ interface EscritaDoMembroLi {
   readonly memoria: readonly FatoAnuncioLi[];
   /** The description this body brings over the store's, `null` when it repeats the store's. */
   readonly descricao: string | null;
+  /** The variation's show (`mostrar`): the body carries `ativo: true`, and no queue task follows. */
+  readonly mostrar?: true;
 }
 
 /**
@@ -524,7 +554,7 @@ async function escreverMembro(
     (c) => !naoGuardou.includes(c),
   );
   if (diferentes.length === 0) {
-    const filas = await filasDoFilhoLi(e, quem);
+    const filas = w.mostrar === true ? [] : await filasDoFilhoLi(e, quem);
     return feito([...f0, ...w.memoria], [...w.notas, ...naoGuardouLi(e, naoGuardou), ...filas]);
   }
 
@@ -537,7 +567,7 @@ async function escreverMembro(
   try {
     r = await escreverCorpoProdutoLi(
       aberto.motor,
-      { familia: raiz, alvo, produto: w.produto, mudaAtivo: false },
+      { familia: raiz, alvo, produto: w.produto, mudaAtivo: w.mostrar === true },
       base,
       () => e.reservar([{ mapa: 'emEscrita', produtoId, por: impressao }]),
     );
@@ -607,6 +637,13 @@ async function escreverMembro(
   if (pendentes.some((campo) => !naoGuardados.includes(campo))) return olharLi(memoriaFinal);
   const tirar: FatoAnuncioLi = { mapa: 'emEscrita', produtoId, tirar: impressao };
   const campos = camposDosItens(naoGuardados);
+  if (w.mostrar === true) {
+    if (volta.detalhe.ativo !== true) return olharLi(memoriaFinal);
+    const falta = semPrecoOuEstoqueLi(quem, volta.detalhe, [tirar, ...memoriaFinal]);
+    if (falta !== null) return falta;
+    const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId, tirar: idLi };
+    return feito([tirar, ...memoriaFinal, mostrado], [...w.notas, ...naoGuardouLi(e, campos)]);
+  }
   const filas = await filasDoFilhoLi(e, quem);
   const mudados = diferentes.filter((c) => !naoGuardados.includes(c));
   const trocados = quem.pai ? trocadosNaLojaLi(d, w.produto, mudados) : [];
@@ -616,13 +653,93 @@ async function escreverMembro(
   );
 }
 
-/** Enviar: the main product's catalogue check, then each member's edit, then its end. */
+/* -------------------------------------------------------------------------- */
+/*                                   mostrar                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `null` when the store holds a price above zero and a managed stock for the variation; otherwise
+ * the end that names the one missing. A variation is never shown without both.
+ */
+function semPrecoOuEstoqueLi(
+  quem: QuemLi,
+  d: ProdutoCompletoDetalheLi,
+  fatos: readonly FatoAnuncioLi[],
+): DesfechoDoPassoLi | null {
+  const M = MOTIVO_NAO_CHEGOU_LI;
+  if (!precoAcimaDeZeroLi(d.preco_cheio)) {
+    const motivo = motivoNaoChegouLi(FLUXO_LI.preco, M.precoZerado);
+    const params = { rotulo: quem.rotulo, motivo };
+    return fim(erro({ codigo: CODIGO_ANUNCIO_LI.precoNaoChegou, params }, fatos));
+  }
+  if (d.estoque_gerenciado !== true) {
+    const motivo = motivoNaoChegouLi(FLUXO_LI.estoque, M.estoqueSemControle);
+    const params = { rotulo: quem.rotulo, motivo };
+    return fim(erro({ codigo: CODIGO_ANUNCIO_LI.estoqueNaoChegou, params }, fatos));
+  }
+  return null;
+}
+
+/**
+ * The `mostrar` step: a variation this run holds hidden, once its price and stock steps settled. Its
+ * deciding GET, identity, the trash, the block and the SKU, as `corpo`'s; then a price above zero and
+ * a managed stock in the store; then, unless the store already shows it, e1's edit with
+ * `ativo: true`. It leaves `ocultos` only when the store shows it with both.
+ */
+async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
+  const { contaId, ficha, produtoId: raiz } = e.doc;
+  const { produtoId } = e.passo;
+  if (ficha === null) throw new TypeError('anuncio: envio sem ficha');
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) {
+    const rotulo = await rotuloDaRaizLi(e.db, produtoId);
+    const N = CODIGO_NOTA_ANUNCIO_LI;
+    return feito([], [notaAcumuladaLi(e, N.simulacao, [rotulo], (t) => ({ n: t.length }))]);
+  }
+  const idLi = await idLiDoOcultoLi(e, produtoId);
+  const paiIdLi = await idLiCriadoLi(e, raiz);
+  if (paiIdLi === null) throw new TypeError('anuncio: variação oculta sem produto principal');
+  const lido = await lerErpDoFilhoLi(e.db, { contaId, raizId: raiz, produtoId, ficha });
+  if (lido === null) return ausenteNoErp(e, produtoId);
+  const quem: QuemLi = {
+    produtoId,
+    idLi,
+    rotulo: lido.rotulo,
+    sku: lido.sku,
+    pai: false,
+    recusar: (x, fatos) => problemaDoFilho(e, produtoId, x, fatos),
+  };
+  const leitura = await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo');
+  if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
+  const r = conferirMembro(e, leitura, quem);
+  if (r.kind !== 'lido') return r;
+  const d = r.m.base.detalhe;
+  const falta = semPrecoOuEstoqueLi(quem, d, r.m.f0);
+  if (falta !== null) return falta;
+  if (d.ativo === true) return feito([...r.m.f0, { mapa: 'ocultos', produtoId, tirar: idLi }], []);
+  const ed = edicaoErpDoFilhoLi(d, idLi, lido.erp);
+  if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, r.m.f0);
+  return escreverMembro(e, r.m, quem, {
+    produto: { ...ed.produto, ativo: true },
+    notas: notasDaEdicaoLi(e, quem, ed.notas),
+    memoria: [],
+    descricao: null,
+    mostrar: true,
+  });
+}
+
+/**
+ * Enviar: the main product's catalogue check, then each member's edit, or its create, price, stock
+ * and show, then its end.
+ */
 export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
   conferirNoInicio: inicioDaPublicacaoLi,
   passos: {
     [ETAPA_ANUNCIO_LI.conferirCadastro]: { executar: executarConferirCadastro },
     [ETAPA_ANUNCIO_LI.corpo]: { executar: executarCorpo },
     [ETAPA_ANUNCIO_LI.criar]: { executar: executarCriarLi },
+    [ETAPA_ANUNCIO_LI.preco]: { executar: executarPrecoDoFilhoLi },
+    [ETAPA_ANUNCIO_LI.estoque]: { executar: executarEstoqueDoFilhoLi },
+    [ETAPA_ANUNCIO_LI.mostrar]: { executar: executarMostrarLi },
   },
   fim: fimDoEnviar,
 };

@@ -1,29 +1,77 @@
+/**
+ * The `preco` and `estoque` steps of a variation a publish holds hidden: the maps of the runs'
+ * answers (pure), then the steps through the Enviar rig over a variation new beside a main product
+ * the store already has. Invented values only; the global `fetch` throws.
+ */
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
+import { estoqueCollection } from '@delfrance/data/admin/collections';
+import {
+  ACAO_ANUNCIO_LI,
+  CODIGO_ANUNCIO_LI,
+  CODIGO_NOTA_ANUNCIO_LI,
+  ESTADO_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
+  MOTIVO_NAO_CHEGOU_LI,
+  ORIGEM_TAREFA_ESTOQUE_LI,
+  TIPO_TAREFA_ESTOQUE_LI,
+  type MotivoNaoChegouLi,
+  makeEstoqueUid,
+  motivoNaoChegouLi,
+} from '@delfrance/schemas';
 
-import type { MotivoDryRunLi } from '../core/valvulas';
-import type {
-  MotivoDescarteEstoqueLi,
-  MotivoPuloEstoqueLi,
-  ResultadoEstoqueLi,
+import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
+import {
+  CANARIO_ENV_LI,
+  FLUXO_LI,
+  MODO_LI,
+  type MotivoDryRunLi,
+  VALVULA_ENV_LI,
+} from '../core/valvulas';
+import { criarAgendadorEstoqueLi } from '../estoque/agendadorEstoque';
+import {
+  type MotivoDescarteEstoqueLi,
+  type MotivoPuloEstoqueLi,
+  type ResultadoEstoqueLi,
+  processarTarefaEstoqueLi,
 } from '../estoque/processarEstoque';
+import { chaveDoAvisoPrecoRecusadoLi } from '../preco/avisosPreco';
 import type {
   MotivoDescartePrecoLi,
   MotivoPuloPrecoLi,
   ResultadoPrecoLi,
 } from '../preco/processarPreco';
+import { type DocData, asDb, increment } from '../testing/fakeDb';
+import { AGORA_MS, caminhoAviso, caminhoConta } from '../testing/fixtures';
+import { gravarPrecoPadraoLi, respostaJson } from '../testing/plataformaEscritaLi';
+import {
+  DEPOSITO_ENVIAR_LI,
+  FILHO_2_ENVIAR_LI,
+  ID_NOVO_ENVIAR_LI,
+  RAIZ_ENVIAR_LI,
+  type RigEnviarLi,
+  ateOPassoLi,
+  montarComFilhoNovoLi,
+} from '../testing/rigEnviarLi';
+import { desfechoStatusLi } from '../testing/rigStatusLi';
+import { chaveDoAvisoAnuncioLi } from './avisosAnuncio';
+import { mensagemDoErroLi } from './estadoAnuncio';
 import {
   type DesfechoDaPublicacaoLi,
   desfechoDoEstoqueLi,
   desfechoDoPrecoLi,
 } from './publicacaoFilho';
 
-// Per file: nothing here may reach the global `fetch` (the maps are pure).
 beforeEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes(() => AGORA_MS);
   vi.stubGlobal('fetch', () => {
     throw new Error('publicacaoFilho.test: o fetch global não pode ser chamado');
   });
 });
 afterEach(() => {
+  __resetAllReadCaches();
+  __setRelogioDoCacheParaTestes();
   vi.unstubAllGlobals();
 });
 
@@ -248,5 +296,284 @@ describe('near-misses between the two maps and within each', () => {
     expect(ler(desfechoDoPrecoLi(semCopia))).toBe('nao-chegou sem-copia');
     expect(ler(desfechoDoEstoqueLi(semCopia))).toBe('nao-chegou sem-copia');
     expect(ler(desfechoDoPrecoLi(ilegivel))).toBe('nao-chegou leitura');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                           The steps through the rig                         */
+/* -------------------------------------------------------------------------- */
+
+const E = ESTADO_ANUNCIO_LI;
+const ETAPA = ETAPA_ANUNCIO_LI;
+const NOVO = ID_NOVO_ENVIAR_LI;
+const DETALHE = `/v1/produto/${String(NOVO)}/`;
+const PRECO = `/v1/produto_preco/${String(NOVO)}`;
+const ESTOQUE = `/v1/produto_estoque/${String(NOVO)}`;
+
+/** Both invariants of the rig, after every run. */
+function conferir(rig: RigEnviarLi): void {
+  expect(rig.invariantesPublicacao()).toEqual([]);
+  expect(rig.invariantesFilas()).toEqual([]);
+}
+
+/** The store's answers to a direct run's path, by method. */
+const enviados = (rig: RigEnviarLi, metodo: string, caminho: string) =>
+  rig.p.enviados(metodo, caminho).length;
+
+/** The tasks a queue recorded for `prod-filho-2`. */
+const doNovo = (chamadas: readonly { readonly payload: object }[]) =>
+  chamadas
+    .map((c) => c.payload)
+    .filter((t) => 'produtoId' in t && t.produtoId === FILHO_2_ENVIAR_LI);
+
+/** The new variation's error end, as the card says it. */
+function naoChegou(fluxo: 'preco' | 'estoque', motivo: MotivoNaoChegouLi) {
+  const codigo =
+    fluxo === 'preco' ? CODIGO_ANUNCIO_LI.precoNaoChegou : CODIGO_ANUNCIO_LI.estoqueNaoChegou;
+  const params = { rotulo: 'SKU-A-2', motivo: motivoNaoChegouLi(fluxo, motivo) };
+  return {
+    estado: E.erro,
+    codigo,
+    mensagem: mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, { codigo, params }),
+  };
+}
+
+/** A new variation and a click on Enviar, run until its `etapa` waits. */
+async function ate(etapa: typeof ETAPA.preco | typeof ETAPA.estoque, o = {}): Promise<RigEnviarLi> {
+  const rig = await montarComFilhoNovoLi(o);
+  await rig.iniciarEnviar();
+  await ateOPassoLi(rig, FILHO_2_ENVIAR_LI, etapa);
+  return rig;
+}
+
+/** The ERP holds no stock record of `prod-filho-2`. */
+async function semEstoqueNoErp(rig: RigEnviarLi): Promise<void> {
+  const id = makeEstoqueUid(FILHO_2_ENVIAR_LI, DEPOSITO_ENVIAR_LI);
+  await estoqueCollection.docRef(asDb(rig.db), { produtoId: FILHO_2_ENVIAR_LI }, id).delete();
+  expect(rig.db.idsEm(`produtos/${FILHO_2_ENVIAR_LI}/estoques`)).toEqual([]);
+}
+
+describe('preco and estoque of a new variation, through the rig', () => {
+  it('the price run sends the ERP price and the stock run the ERP stock; the variation is then shown', async () => {
+    const rig = await ate(ETAPA.preco);
+    const antes = rig.p.chamadas().length;
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    expect(rig.p.chamadas().slice(antes)).toEqual([
+      `GET ${DETALHE}`,
+      `PUT ${PRECO}`,
+      `GET ${DETALHE}`,
+    ]);
+    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO_2_ENVIAR_LI, etapa: ETAPA.estoque });
+    // The run's own valve line: under this listing task, at its attempt.
+    const valvulas = rig.gravador.linhas.filter((l) => l.campos.evento === 'valvula');
+    const i = valvulas.findIndex((l) => l.campos.fluxo === FLUXO_LI.preco);
+    expect(valvulas[i - 1]?.campos).toMatchObject({ fluxo: 'anuncio', tentativa: 0 });
+    expect(valvulas[i]?.campos.idTarefa).toBe(valvulas[i - 1]?.campos.idTarefa);
+    expect(valvulas[i]?.campos.idTarefa).toMatch(/^li-anuncio-/);
+
+    await rig.rodarTudo();
+    const corpos = rig.registroDosPuts.map((p) => [p.caminho, p.corpo]);
+    expect(corpos.slice(0, 2)).toEqual([
+      [PRECO, { cheio: 50, promocional: null, sob_consulta: false }],
+      [
+        ESTOQUE,
+        { gerenciado: true, quantidade: 3, situacao_em_estoque: 0, situacao_sem_estoque: -1 },
+      ],
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    expect(rig.lido().avisos.map((n) => n.codigo)).not.toContain(
+      CODIGO_NOTA_ANUNCIO_LI.novasComZero,
+    );
+    expect(doNovo(rig.filaPreco.chamadas)).toEqual([]);
+    expect(doNovo(rig.filaEstoque.chamadas)).toEqual([]);
+    conferir(rig);
+  });
+
+  it('a price the store already shows ⇒ one read, no PUT, the step done', async () => {
+    const rig = await ate(ETAPA.preco);
+    const detalhe = rig.p.estado.produtos.get(NOVO);
+    if (detalhe === undefined) throw new Error('sem o produto criado');
+    detalhe.preco_cheio = '50.00';
+    const antes = rig.p.chamadas().length;
+    await rig.rodarProxima();
+    expect(rig.p.chamadas().slice(antes)).toEqual([`GET ${DETALHE}`]);
+    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO_2_ENVIAR_LI, etapa: ETAPA.estoque });
+    conferir(rig);
+  });
+
+  it('a price read back differently ⇒ ONE PUT, ONE generation-1 follow-up, the step done with no look', async () => {
+    const rig = await ate(ETAPA.preco);
+    rig.p.fila.push((r) =>
+      r.metodo === 'GET' && r.caminho === DETALHE && enviados(rig, 'PUT', PRECO) > 0
+        ? respostaJson(200, { ...rig.p.estado.produtos.get(NOVO), preco_cheio: '49.00' })
+        : null,
+    );
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO_2_ENVIAR_LI, etapa: ETAPA.estoque });
+    await rig.rodarTudo();
+    expect(enviados(rig, 'PUT', PRECO)).toBe(1);
+    expect(doNovo(rig.filaPreco.chamadas)).toEqual([
+      expect.objectContaining({ origem: 'deriva', geracao: 1, baixar: true }),
+    ]);
+    conferir(rig);
+  });
+
+  it('a stock read back differently ⇒ a look; the next run reads it as written, with no second PUT', async () => {
+    const rig = await ate(ETAPA.estoque);
+    rig.p.fila.push((r) =>
+      r.metodo === 'GET' && r.caminho === ESTOQUE && enviados(rig, 'PUT', ESTOQUE) > 0
+        ? respostaJson(200, {
+            ...rig.p.estado.estoque.get(NOVO),
+            quantidade: 2,
+            quantidade_disponivel: 2,
+          })
+        : null,
+    );
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO_2_ENVIAR_LI, etapa: ETAPA.estoque });
+    await rig.rodarTudo();
+    expect(enviados(rig, 'PUT', ESTOQUE)).toBe(1);
+    expect(doNovo(rig.filaEstoque.chamadas)).toEqual([
+      expect.objectContaining({ origem: 'deriva', geracao: 1 }),
+    ]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('the price PUT refused (400) ⇒ `preco-nao-chegou`, still hidden, ONE PUT, both avisos raised', async () => {
+    const rig = await ate(ETAPA.preco);
+    rig.p.fila.push((r) =>
+      r.metodo === 'PUT' && r.caminho === PRECO ? respostaJson(400, {}) : null,
+    );
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.recusado));
+    expect(rig.lido().mensagem).toContain('a loja recusou o envio');
+    expect(rig.lido().ocultos).toEqual({ [FILHO_2_ENVIAR_LI]: NOVO });
+    expect(enviados(rig, 'PUT', PRECO)).toBe(1);
+    expect(
+      rig.db.ler(caminhoAviso(chaveDoAvisoAnuncioLi('conta-1', RAIZ_ENVIAR_LI))),
+    ).toBeDefined();
+    expect(
+      rig.db.ler(caminhoAviso(chaveDoAvisoPrecoRecusadoLi('conta-1', FILHO_2_ENVIAR_LI))),
+    ).toBeDefined();
+    conferir(rig);
+  });
+
+  it('a price PUT that landed and answered 503 ⇒ the step again reads it as written, with no second PUT', async () => {
+    const rig = await ate(ETAPA.preco);
+    rig.p.fila.push((r) => {
+      const detalhe = rig.p.estado.produtos.get(NOVO);
+      if (r.metodo !== 'PUT' || r.caminho !== PRECO || detalhe === undefined) return null;
+      gravarPrecoPadraoLi(r.corpo as DocData, detalhe);
+      return respostaJson(503, {});
+    });
+    expect(desfechoStatusLi(await rig.rodarProxima())).not.toBe('passo');
+    await rig.rodarTudo();
+    expect(enviados(rig, 'PUT', PRECO)).toBe(1);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+
+  it('the new variation outside the price canary ⇒ `preco-nao-chegou` "desligado ou em teste", no price PUT', async () => {
+    const rig = await ate(ETAPA.preco, { ambiente: { [CANARIO_ENV_LI.preco]: 'conta-1:500' } });
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado));
+    expect(rig.lido().mensagem).toContain('desligado ou em teste');
+    expect(enviados(rig, 'PUT', PRECO)).toBe(0);
+    conferir(rig);
+  });
+
+  it('the price valve switched off after the start ⇒ `preco-nao-chegou` "desligado", no call at all', async () => {
+    const rig = await ate(ETAPA.preco);
+    rig.ambiente[VALVULA_ENV_LI.preco] = MODO_LI.off;
+    const antes = rig.p.chamadas().length;
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado));
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+    conferir(rig);
+  });
+
+  it('the conta re-pointed to another tabela while cached ⇒ the run sends the new tabela’s price', async () => {
+    const rig = await ate(ETAPA.preco);
+    rig.db.seed(caminhoConta('conta-1'), {
+      ...rig.db.ler(caminhoConta('conta-1')),
+      tabelaNormalOuterRef: 'documents/listaDePrecos/tab-2',
+    });
+    rig.db.seed(`produtos/${RAIZ_ENVIAR_LI}`, {
+      ...rig.db.ler(`produtos/${RAIZ_ENVIAR_LI}`),
+      precos: { 'tab-1': { valor: 50 }, 'tab-2': { valor: 60 } },
+    });
+    await rig.rodarProxima();
+    expect(rig.registroDosPuts.map((p) => [p.caminho, p.corpo.cheio])).toEqual([[PRECO, 60]]);
+    conferir(rig);
+  });
+
+  it('no ERP stock record ⇒ the stock goes with zero and ONE note names the SKU; the stock queue’s own run holds it', async () => {
+    const rig = await montarComFilhoNovoLi();
+    await semEstoqueNoErp(rig);
+    await rig.iniciarEnviar();
+    await rig.rodarTudo();
+    expect(rig.registroDosPuts.find((p) => p.caminho === ESTOQUE)?.corpo).toMatchObject({
+      gerenciado: true,
+      quantidade: 0,
+    });
+    expect(
+      rig.lido().avisos.filter((n) => n.codigo === CODIGO_NOTA_ANUNCIO_LI.novasComZero),
+    ).toEqual([expect.objectContaining({ itens: ['SKU-A-2'] })]);
+    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    conferir(rig);
+
+    // The neighbour: the same db through the stock queue's run, which has no zero option.
+    const antes = rig.p.chamadas().length;
+    const r = await processarTarefaEstoqueLi(
+      asDb(rig.db),
+      {
+        tipo: TIPO_TAREFA_ESTOQUE_LI.estoque,
+        contaId: 'conta-1',
+        produtoId: FILHO_2_ENVIAR_LI,
+        origem: ORIGEM_TAREFA_ESTOQUE_LI.publicacao,
+        janela: 1,
+        estoqueId: null,
+        apagado: false,
+        estoqueIds: null,
+        geracao: 0,
+      },
+      {
+        ambiente: rig.ambiente,
+        esperar: rig.p.esperar,
+        inicioDaTarefaMs: rig.relogio.agoraMs,
+        registro: { escrever: rig.gravador.escrever, tentativa: 0, idTarefa: 'estoque-1' },
+        logger: rig.logger,
+        fetch: rig.p.fetch,
+        agoraMs: () => rig.relogio.agoraMs,
+        increment,
+        tentativa: 0,
+        agendador: criarAgendadorEstoqueLi({ fila: rig.filaEstoque.fila, desligado: false }),
+      },
+    );
+    expect(r).toMatchObject({ kind: 'pulado', motivo: 'retido' });
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+  });
+
+  it('the stock depósito removed from the conta after the start ⇒ `estoque-nao-chegou` "sem depósito"', async () => {
+    const rig = await ate(ETAPA.estoque);
+    rig.db.seed(caminhoConta('conta-1'), {
+      ...rig.db.ler(caminhoConta('conta-1')),
+      depositoOuterRef: null,
+    });
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.semDeposito));
+    expect(enviados(rig, 'PUT', ESTOQUE)).toBe(0);
+    conferir(rig);
+  });
+
+  it('a `preco` step for a member the store does not hold hidden ⇒ `falha-interna`, no call', async () => {
+    const rig = await ate(ETAPA.preco);
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos: {} });
+    const antes = rig.p.chamadas().length;
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+    conferir(rig);
   });
 });
