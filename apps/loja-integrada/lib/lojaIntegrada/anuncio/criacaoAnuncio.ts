@@ -721,8 +721,9 @@ export async function executarCriarLi(e: EntradaComMotorLi): Promise<DesfechoDoP
     if (o !== null && mesmoSkuLi(o.sku, intencao.sku)) candidatos.add(Number(id));
   }
   if (proprio.idLi !== null) candidatos.add(proprio.idLi);
+  // Two products under the SKU, one of them maybe ours: no retry and no confirmation can tell.
   if (candidatos.size > 1) {
-    return recusa({ codigo: CODIGO_ANUNCIO_LI.buscaInconclusiva, params: { sku } });
+    return recusa({ codigo: CODIGO_ANUNCIO_LI.criacaoIncerta, params: { sku } });
   }
   const [candidato] = candidatos;
   if (candidato === undefined) {

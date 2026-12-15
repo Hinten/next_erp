@@ -813,7 +813,7 @@ describe('Enviar — the main product’s own intent from an earlier run', () =>
     expect(rig.lido()).toMatchObject({ codigo: C.recusadoPelaLoja, intencao: i });
   });
 
-  it('two products in the store under its SKU, one of them ours ⇒ `busca-inconclusiva`: neither adopted, nothing sent, the intent kept', async () => {
+  it('two products in the store under its SKU, one of them ours ⇒ `criacao-incerta` (the panel decides): neither adopted, nothing sent, the intent kept', async () => {
     const rig = novaFamilia();
     rig.p.estado.produtos.set(
       ID_RAIZ,
@@ -823,10 +823,18 @@ describe('Enviar — the main product’s own intent from an earlier run', () =>
     await rig.iniciarEnviar();
     const i = intencaoAntiga(rig);
     sobreODoc(rig, { intencao: i });
-    await rig.rodarTudo();
+    const rodadas = await rig.rodarTudo();
     conferir(rig);
+    // At once: a retry would find the same two.
+    expect(rodadas.map(desfechoStatusLi)).not.toContain('lancou');
     expect(rig.registroDosPosts).toEqual([]);
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.buscaInconclusiva, intencao: i });
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.criacaoIncerta, intencao: i });
+    expect(rig.lido().mensagem).toBe(
+      mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, {
+        codigo: C.criacaoIncerta,
+        params: { sku: 'SKU-A' },
+      }),
+    );
     expect(rig.lido().ocultos).not.toHaveProperty(RAIZ_ENVIAR_LI);
     expect(vinculoEm(rig, RAIZ_ENVIAR_LI, ID_RAIZ)).toBeUndefined();
   });
