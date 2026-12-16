@@ -2049,6 +2049,16 @@
       ]
     },
     {
+      "collectionGroup": "whatsappConversas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "clienteId",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "whatsappIdentidades",
       "queryScope": "COLLECTION",
       "fields": [

@@ -16,7 +16,12 @@ import {
   idFromRefOrNull,
   nomeDoContato,
 } from '@delfrance/schemas';
-import { conversaWhatsappKey, telefoneAtual, WhatsappVinculoConflitoError } from './contatos';
+import {
+  conversaWhatsappKey,
+  identidadeRoteiaCliente,
+  telefoneAtual,
+  WhatsappVinculoConflitoError,
+} from './contatos';
 
 const docId = z
   .string()
@@ -37,11 +42,17 @@ export const LIMITE_IDENTIDADES_TROCA = 50;
 /**
  * Moves a WhatsApp conversation from the cliente it was linked to (often one
  * created automatically) to the one the operator says it is, in one
- * transaction: the canonical reservation, every ACTIVE identity of the old
- * cliente that routes into this conversation (its phones in this integration,
- * its BSUIDs in this portfolio) and the conversation itself. The identities
- * become operator decisions (`confirmadaManualmente`), which the automatic
- * resolver never moves again and which clear any `vinculadaDesde` boundary.
+ * transaction: the canonical reservation, every identity of the old cliente
+ * whose messages the resolver files into this conversation (its active phones
+ * in this integration; its BSUIDs in this portfolio, a retired one with a
+ * successor included — `identidadeRoteiaCliente`) and the conversation itself.
+ * The identities become operator decisions (`confirmadaManualmente`), which the
+ * automatic resolver never moves again and which clear any `vinculadaDesde`
+ * boundary.
+ *
+ * A BSUID is portfolio-wide: moving it also reroutes the contact in every other
+ * integration of the portfolio. When the old cliente has a conversation in one
+ * of those, the switch is refused instead of splitting the contact in two.
  *
  * Past messages keep the `clienteMensagemOuterRef` they were received with:
  * history, which the inbox reads only to tell inbound from outbound. The old
@@ -130,15 +141,50 @@ export async function trocarClienteWhatsapp(
     const nomeAnterior = nomeDoContato([anterior?.nome], telefoneDestino) ?? 'o cliente anterior';
 
     // Everything that routes into this conversation: the old cliente's phones in
-    // this integration and its BSUIDs in this portfolio. Retired claims stay
-    // where they are; they are history of the old cliente's numbers.
-    identidades.docs.forEach((snap) => {
-      const identidade = whatsappIdentidadeCollection.parseRead(snap.data());
-      const roteiaAqui =
-        identidade.tipo === 'telefone'
-          ? identidade.escopo === integracaoId
-          : identidade.escopo === conta.portfolioId;
-      if (!identidade.ativa || !roteiaAqui) return;
+    // this integration and its BSUIDs in this portfolio, as the resolver reads
+    // them. A retired phone stays: it routes nowhere by itself.
+    const mover = identidades.docs
+      .map((snap) => ({ snap, identidade: whatsappIdentidadeCollection.parseRead(snap.data()) }))
+      .filter(
+        ({ identidade }) =>
+          identidadeRoteiaCliente(identidade) &&
+          (identidade.tipo === 'telefone'
+            ? identidade.escopo === integracaoId
+            : identidade.escopo === conta.portfolioId),
+      );
+    if (mover.some(({ identidade }) => identidade.tipo === 'bsuid')) {
+      const reservas = await tx.get(
+        whatsappConversaCollection
+          .ref(db, {})
+          .where('clienteId', '==', atualId)
+          .limit(LIMITE_IDENTIDADES_TROCA),
+      );
+      if (reservas.size >= LIMITE_IDENTIDADES_TROCA)
+        throw new WhatsappVinculoConflitoError(
+          'O cliente atual tem conversas WhatsApp demais para trocar automaticamente.',
+        );
+      const outras = reservas.docs
+        .map((snap) => whatsappConversaCollection.parseRead(snap.data()))
+        .filter((reserva) => reserva.integracaoId !== integracaoId);
+      const integracoes = await Promise.all(
+        outras.map((reserva) => tx.get(integracaoCollection.docRef(db, {}, reserva.integracaoId))),
+      );
+      const mesmoPortfolio = outras.find((_, i) => {
+        const snap = integracoes[i]!;
+        return (
+          snap.exists &&
+          integracaoCollection.parseRead(snap.data()).portfolioId === conta.portfolioId
+        );
+      });
+      if (mesmoPortfolio)
+        throw new WhatsappVinculoConflitoError(
+          'O cliente atual também conversa com este contato por outra integração do mesmo portfólio do WhatsApp. Trocar só aqui separaria o contato entre dois clientes.',
+          atualId,
+          mesmoPortfolio.conversaId,
+        );
+    }
+
+    mover.forEach(({ snap, identidade }) => {
       tx.set(
         snap.ref,
         whatsappIdentidadeCollection.parse({

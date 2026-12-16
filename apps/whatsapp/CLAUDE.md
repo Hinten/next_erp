@@ -508,11 +508,13 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
 - `GET /api/whatsapp/conversas/[id]/alias` requires chat.read and preserves old chat/message links.
 - **Trocar cliente** (`trocarCliente.ts`, `POST /api/whatsapp/conversas/[id]/cliente`, chat.read +
   chat.write + cliente.read; the side panel's button): one transaction moves a conversa linked to
-  the wrong cliente — its canonical reservation, the old cliente's ACTIVE phones in this integration
-  and BSUIDs in this portfolio (as `confirmadaManualmente`, boundary cleared) and the conversa's
-  `clienteOuterRef`/`nome` — and writes an operator event. 409 when the conversa's cliente is no
-  longer the one the operator saw, when it is not the canonical conversa, or when the new cliente
-  already has a conversa here (never a merge). Past messages keep their `clienteMensagemOuterRef`;
+  the wrong cliente — its canonical reservation, every identity of the old cliente the resolver
+  routes into it (`identidadeRoteiaCliente`: active phones in this integration, BSUIDs in this
+  portfolio including a retired one with a successor; as `confirmadaManualmente`, boundary cleared)
+  and the conversa's `clienteOuterRef`/`nome` — and writes an operator event. 409 when the conversa's
+  cliente is no longer the one the operator saw, when it is not the canonical conversa, when the new
+  cliente already has a conversa here (never a merge), or when a moving BSUID would also reroute the
+  old cliente's conversa in another integration of the same portfolio. Past messages keep their `clienteMensagemOuterRef`;
   the old cliente stays. ⚠️ A moved conversa keeps its id, which was derived from the OLD cliente,
   so `prepararConversa` gives that cliente's next conversa the next id in a fixed sequence.
 - Inbound messages carry clienteMensagemOuterRef and their original whatsappIdentidadeId;

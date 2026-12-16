@@ -138,6 +138,19 @@ export function nomeIdentificado(
 export function telefoneDoNome(contato: Pick<ContatoWhatsapp, 'telefone'>): string | null {
   return contato.telefone ? telefoneCanonicoWhatsapp(contato.telefone) : null;
 }
+/**
+ * Whether the resolver files a STORED claim's messages under its `clienteId`:
+ * an active claim, or a retired BSUID that has a successor (its late messages
+ * are still that contact's). A retired phone never routes on its own: an older
+ * message waits for an operator, a newer one is a new owner. "Trocar cliente"
+ * moves exactly these, so a late message never re-creates the old cliente's chat.
+ */
+export function identidadeRoteiaCliente(
+  identidade: Pick<WhatsappIdentidadeLida, 'tipo' | 'ativa' | 'sucessoraId'>,
+): boolean {
+  return identidade.ativa || (identidade.tipo === 'bsuid' && Boolean(identidade.sucessoraId));
+}
+type WhatsappIdentidadeLida = ReturnType<typeof whatsappIdentidadeCollection.parseRead>;
 export function telefoneAtual(cliente: Pick<Cliente, 'telefone'>): string | null {
   return normalizeTelefoneInternacional(cliente.telefone ?? '');
 }
@@ -430,7 +443,7 @@ export async function resolverContatoWhatsapp(
     const reapontar = new Set<number>();
     /** A phone the cadastro gives to someone else is not claimed for a BSUID's cliente. */
     let criarTelefone = true;
-    if (bsuid && (bsuid.ativa || bsuid.sucessoraId)) {
+    if (bsuid && identidadeRoteiaCliente(bsuid)) {
       clienteId = bsuid.clienteId;
       criarTelefone = !cadastro.length || noCadastro(clienteId);
     } else if (telefone?.ativa) {
