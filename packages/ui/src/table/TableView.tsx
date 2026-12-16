@@ -34,7 +34,7 @@ import {
   whereEqual,
   whereOp,
 } from '@delfrance/data';
-import type { CollectionMetadata } from '@delfrance/schemas';
+import type { CollectionMetadata, QueryPredicate } from '@delfrance/schemas';
 import {
   type SnapshotRow,
   type SnapshotState,
@@ -702,12 +702,14 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     [searchConfig, searchTerm, db],
   );
   // Pagination extends the successful stage. Filters, term and refresh restart it.
-  const smartColumn =
-    !searchTerm && isPipelineSupported(db)
-      ? Object.keys(filters).find(
-          (field) => filters[field]?.smart && fieldOverrides[field]?.textFilter?.smartFallbacks,
-        )
-      : undefined;
+  const smartColumn = !searchTerm
+    ? Object.keys(filters).find(
+        (field) =>
+          filters[field]?.smart &&
+          fieldOverrides[field]?.textFilter?.smartFallbacks &&
+          (isPipelineSupported(db) || filters[field]?.predicate),
+      )
+    : undefined;
   const columnFallbacks = smartColumn
     ? (fieldOverrides[smartColumn]?.textFilter?.smartFallbacks?.(
         String(filters[smartColumn]!.value),
@@ -717,7 +719,15 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     stages.length || smartColumn ? JSON.stringify([searchTerm, filtersSerial, refreshKey]) : '';
   const [progress, setProgress] = useState({ key, index: 0 });
   if (key !== progress.key) setProgress({ key, index: 0 });
-  const stageIndex = key === progress.key ? progress.index : 0;
+  // Classic snapshots have no pipeline settlement signal. Use the inclusive
+  // predicate directly there, so a missed exact lookup cannot hide a match.
+  const stageIndex =
+    smartColumn && !isPipelineSupported(db)
+      ? columnFallbacks.length
+      : key === progress.key
+        ? progress.index
+        : 0;
+  const columnFallback = columnFallbacks[stageIndex - 1];
   const stage = stages[stageIndex];
   const searchResolve = useSearchIdResolution(
     stage?.resolveIds ?? searchConfig?.resolveIds,
@@ -770,7 +780,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   const activeFilterChips = useMemo(
     () =>
       buildFilterChips({
-        filters,
+        filters:
+          smartColumn && columnFallback?.smartLabel
+            ? { ...filters, [smartColumn]: columnFallback }
+            : filters,
         fields: filterableFields,
         labelFor: (f) => fieldOverrides[f.key]?.label ?? f.label,
         formatters: filterValueFormatters,
@@ -778,7 +791,15 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       }),
     // filtersSerial stands in for the `filters` object content.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filtersSerial stands in for filters: a value key, not an identity
-    [filtersSerial, filterableFields, fieldOverrides, filterValueFormatters, searchTerm],
+    [
+      filtersSerial,
+      filterableFields,
+      fieldOverrides,
+      filterValueFormatters,
+      searchTerm,
+      smartColumn,
+      stageIndex,
+    ],
   );
 
   // Apply/clear a single column filter (shared by schema + virtual columns).
@@ -875,7 +896,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     const active = Object.fromEntries(
       Object.entries(filters).filter(([k]) => !subLookupKeys.has(k) && !presetKeys.has(k)),
     );
-    if (smartColumn && stageIndex > 0) active[smartColumn] = columnFallbacks[stageIndex - 1]!;
+    if (smartColumn && columnFallback) active[smartColumn] = columnFallback;
     return active;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fallbacks derive from filtersSerial
   }, [filtersSerial, subLookupKeys, presetFilters, smartColumn, stageIndex]);
@@ -884,7 +905,16 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serialized filter values
     [presetFilters, filtersSerial],
   );
-  const presetSerial = JSON.stringify(resolvedPresets);
+  // A compound column replaces its scalar filter on both Firestore paths.
+  // In particular, rechecking the scalar locally would drop shipping matches.
+  const predicates: QueryPredicate[] = resolvedPresets.predicate ? [resolvedPresets.predicate] : [];
+  const scalarFilters: Record<string, ColumnFilterValue> = {};
+  for (const [field, filter] of Object.entries(serverFilters)) {
+    if (filter.predicate) predicates.push(filter.predicate);
+    else scalarFilters[field] = filter;
+  }
+  const predicate = predicates.length > 1 ? { and: predicates } : predicates[0];
+  const presetSerial = JSON.stringify([resolvedPresets, predicate]);
   const serverFiltersSerial = useMemo(
     () =>
       JSON.stringify(
@@ -942,7 +972,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // selected" means — so this is the backstop for the one that doesn't: an
   // empty list reaches `buildPipeline` as a THROW, which blanks the screen with
   // an uncaught error instead of rendering zero rows.
-  const columnPipelineFilters = Object.entries(serverFilters).flatMap(
+  const columnPipelineFilters = Object.entries(scalarFilters).flatMap(
     ([field, filter]) =>
       fieldOverrides[field]?.tableFilter?.toFilters(filter) ?? expandColumnFilter(field, filter),
   );
@@ -1009,7 +1039,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
         direction:
           sort?.field === rangeFilterField
             ? sort.direction
-            : rangeFilterField === smartColumn
+            : rangeFilterField === smartColumn && !serverFilters[rangeFilterField]?.predicate
               ? ('asc' as const)
               : ('desc' as const),
       }
@@ -1192,7 +1222,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       return buildPipeline(db, {
         ...(stage?.search && { search: stage.search }),
         ...(stage?.textSearch && { textSearch: stage.textSearch }),
-        predicate: resolvedPresets.predicate,
+        predicate,
         collection: collection.resolvePath(pathContext),
         // Base equality filters (from meta.defaultQuery), the page-owned
         // extraFilters, AND the user's per-column filters (minus
@@ -1248,7 +1278,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
 
   const fallbackQuery: Query<z.infer<S>> | null = useMemo(() => {
     if (resolvedPresets.error) return null;
-    if (queryOverride && resolvedPresets.predicate)
+    if (queryOverride && predicate)
       throw new Error('TableView presets cannot be combined with queryOverride.');
     if (queryOverride) return extraEmpty ? null : queryOverride;
     if (pipeline) return null;
@@ -1315,7 +1345,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     }
     for (const o of effectiveOrderBy ?? []) constraints.push(orderByField(o.field, o.direction));
     constraints.push(fsLimit(effectiveLimit));
-    return buildQuery(base, constraints, resolvedPresets.predicate);
+    return buildQuery(base, constraints, predicate);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on value serials (base/extra filters) and pathContext is untracked: an identity dep here reopens the listener on every render
   }, [
     db,
@@ -1356,7 +1386,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       // an empty candidate list → no rows (no query ran).
       if (lookupEmpty || extraEmpty) return [];
       if (pipeline || !snap.data) return snap.data;
-      return applyColumnFilters(snap.data, serverFilters, fieldOverrides);
+      return applyColumnFilters(snap.data, scalarFilters, fieldOverrides);
     },
     // serverFiltersSerial stands in for the `serverFilters` object content.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serverFiltersSerial stands in for serverFilters: a value key, not an identity
@@ -1472,7 +1502,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       return buildPipeline(db, {
         collection: collection.resolvePath(pathContext),
         textSearch: { query: textQuery },
-        predicate: resolvedPresets.predicate,
+        predicate,
         // ⚠️ `extraFilters`, NOT `effectiveExtraFilters`. The latter carries the
         // search's own `toFilters` output — the very prefix range that just
         // returned nothing — and re-applying it would guarantee this query
@@ -2200,12 +2230,16 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
           {/* The widening has to SAY it widened. Without this the operator reads
               rows that do not start with what they typed and concludes the
               search is broken — the results are correct, the surprise is not. */}
-          {smartColumn && stageIndex > 0 && !showSkeleton && !!rows?.length && (
-            <Text c="dimmed" size="sm">
-              Exibindo correspondências parciais de{' '}
-              {fieldOverrides[smartColumn]?.label ?? smartColumn}.
-            </Text>
-          )}
+          {smartColumn &&
+            stageIndex > 0 &&
+            !serverFilters[smartColumn]?.smartLabel &&
+            !showSkeleton &&
+            !!rows?.length && (
+              <Text c="dimmed" size="sm">
+                Exibindo correspondências parciais de{' '}
+                {fieldOverrides[smartColumn]?.label ?? smartColumn}.
+              </Text>
+            )}
           {stage?.notice && !showSkeleton && !!rows?.length && (
             <Text c="dimmed" size="sm">
               {stage.notice}

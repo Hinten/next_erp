@@ -67,6 +67,7 @@ export function describeFilter(
   options?: DescribeFilterOptions,
 ): string {
   const { op, value } = filter;
+  if (filter.smartLabel) return `${filter.smartLabel}: "${String(value)}"`;
 
   if (options?.formatValue) return `${label}: ${options.formatValue(value)}`;
 

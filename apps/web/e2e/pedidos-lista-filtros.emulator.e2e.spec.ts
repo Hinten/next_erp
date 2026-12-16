@@ -84,6 +84,51 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     });
   }
 
+  test('finds exact shipments and tracking codes, then broadens an empty lookup', async ({
+    page,
+  }) => {
+    const pedidos = db().collection('pedidos');
+    const a = pedidos.doc(fixtures.comClienteCanalA);
+    const b = pedidos.doc(fixtures.comClienteCanalB);
+    const envio = '41602594503';
+    const codigo = 'AB123456789BR';
+    try {
+      await a.update({
+        freteInicial: { externalOptionIntegracao: 'mercadoLivre', externalId: envio },
+      });
+      await b.update({
+        freteInicial: {
+          externalOptionIntegracao: 'lojaIntegrada',
+          externalId: envio,
+          codRastreio: codigo,
+        },
+      });
+      await page.goto('/pedidos');
+      await applyTextFilter(page, 'Número', envio);
+      await expectRowVisible(page, a.id);
+      await expectRowHidden(page, b.id);
+      await applyTextFilter(page, 'Número', codigo.toLowerCase());
+      await expectRowVisible(page, b.id);
+      await expectRowHidden(page, a.id);
+      await page.reload();
+      await expectRowVisible(page, b.id);
+      await a.update({ freteInicial: null, numero: envio + '-fallback' });
+      await applyTextFilter(page, 'Número', envio);
+      await expectRowVisible(page, envio + '-fallback');
+      await expectRowHidden(page, b.id);
+      // One row matches both number and tracking. Another matches only tracking.
+      await a.update({ numero: a.id, freteInicial: { codRastreio: a.id } });
+      await b.update({ 'freteInicial.codRastreio': a.id });
+      await applyTextFilter(page, 'Número', a.id);
+      await expectRowVisible(page, a.id);
+      await expectRowVisible(page, b.id);
+      await expectRowHidden(page, fixtures.anonimoCanalA);
+    } finally {
+      await a.update({ numero: a.id, freteInicial: null });
+      await b.update({ freteInicial: null });
+    }
+  });
+
   test('switches between a live exact number and a partial search', async ({ page }) => {
     await openList(page);
     await applyTextFilter(page, 'Número', fixtures.comClienteCanalA, 'Igual a');

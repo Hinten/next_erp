@@ -8,7 +8,8 @@ import {
   ESTADO_PEDIDO_LABELS,
   type EstadoPedido,
   type Pedido,
-  buscaNumeroPedido,
+  alternativasBuscaPedido,
+  buscaInteligentePedido,
   pedidoMeta,
   pedidoSchema,
 } from '@delfrance/schemas';
@@ -347,14 +348,15 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
                   // prefix range on `pedidos(ehSaida, numero DESC)`. "Contém"
                   // reads the whole ehSaida slice (~163k pedidos, ~16 s), so
                   // it is offered only as an explicit, labelled choice.
-                  smart: buscaNumeroPedido,
+                  smart: buscaInteligentePedido,
+                  smartFallbacks: alternativasBuscaPedido,
                   containsLabel: 'Contém (lento: lê todos os pedidos)',
                   isValid: (value) => value.trim().length > 0,
                   // ⚠️ Keep this short: the popover opens under the column header,
                   // and a taller one pushed "Aplicar" under the fixed AppShell
                   // header, failing every /pedidos e2e that filters Número.
                   description:
-                    'Número exato do ERP (VEN-000042 ou VEN-42), Loja Integrada, Mercado Livre, Shopee, Amazon e TikTok; nos demais casos, busca pelo início do número. Para um trecho do meio, use Contém (lento).',
+                    'Número do pedido (VEN-42 ou início do número), ID de envio do Mercado Livre ou código de rastreio. Para envio e rastreio, digite o código completo.',
                 },
               },
               estado: {

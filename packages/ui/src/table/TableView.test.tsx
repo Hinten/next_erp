@@ -3161,6 +3161,48 @@ describe('TableView', () => {
         />,
       );
     }
+    it('replaces a scalar smart filter with a predicate and broadens only on an empty page', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:123');
+      buildPipelineSpy.mockClear();
+      snapState.current = { data: [], error: undefined, loading: false };
+      const exact = { field: 'shipping.id', op: 'eq' as const, value: '123' };
+      const combined = { or: [exact, { field: 'nome', op: 'gte' as const, value: '123' }] };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value, predicate: exact, smartLabel: 'Envio' }),
+                smartFallbacks: (value) => [
+                  {
+                    op: 'between',
+                    value,
+                    valueTo: value + '\uf8ff',
+                    predicate: combined,
+                    smartLabel: 'Nome ou envio',
+                  },
+                ],
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      expect(buildPipelineSpy.mock.calls.map(([, spec]) => spec)).toEqual([
+        expect.objectContaining({ filters: [], predicate: exact }),
+        expect.objectContaining({
+          filters: [],
+          predicate: combined,
+          orderBy: [{ field: 'nome', direction: 'desc' }],
+        }),
+      ]);
+      expect(screen.getByText('Nome ou envio: "123"')).toBeTruthy();
+    });
+
     it('tries an opted-in smart SKU equality, then prefix, then contains on empty responses', () => {
       searchParamsRef.current = new URLSearchParams('nome=smart:00a');
       buildPipelineSpy.mockClear();

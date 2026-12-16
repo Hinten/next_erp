@@ -37,6 +37,24 @@ const parsed = JSON.parse(readFileSync(resolve(repoRoot, 'firestore.indexes.json
 const indexes = Array.isArray(parsed.indexes) ? parsed.indexes : [];
 
 describe('/pedidos number search index', () => {
+  for (const fields of [
+    ['freteInicial.codRastreio'],
+    ['freteInicial.externalId', 'freteInicial.externalOptionIntegracao'],
+  ]) {
+    it.each(['timestamp', 'numero'])('serves ' + fields.join(' + ') + ' sorted by %s', (field) => {
+      const required = deriveRequiredIndex('pedidos', {
+        where: [
+          ...(pedidoMeta.defaultQuery?.where ?? []),
+          ...fields.map((field) => ({ field, value: 'test' })),
+        ],
+        orderBy: [{ field, direction: 'desc' }],
+      });
+      expect(
+        indexes.some((index) => indexSatisfies(index, required)),
+        formatIndexJson(required),
+      ).toBe(true);
+    });
+  }
   it('is served by a declared index for every answer the search gives', () => {
     // `defaultQuery.where` is equality-only by type, so `numero` can lead.
     const where = pedidoMeta.defaultQuery?.where ?? [];
