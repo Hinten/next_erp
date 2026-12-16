@@ -238,13 +238,13 @@ export async function idLiDoOcultoLi(e: EntradaDoPassoLi, produtoId: string): Pr
  */
 export const PULAR_DO_VISIVEL_SEM_CONTROLE_LI: readonly EtapaAnuncioLi[] = [ETAPA_ANUNCIO_LI.preco];
 
-/** Whether `corpo` found the step's member visible with its stock unmanaged (its `pular`). */
+/**
+ * Whether `corpo` found the step's member visible with its stock unmanaged, read from its `pular`
+ * (only its `estoque` step can then run, so no other skip needs ruling out).
+ */
 function visivelSemControleLi(e: EntradaComMotorLi): boolean {
   const pular = e.doc.membros.find((m) => m.produtoId === e.passo.produtoId)?.pular ?? [];
-  return (
-    PULAR_DO_VISIVEL_SEM_CONTROLE_LI.every((x) => pular.includes(x)) &&
-    !pular.includes(ETAPA_ANUNCIO_LI.estoque)
-  );
+  return PULAR_DO_VISIVEL_SEM_CONTROLE_LI.every((x) => pular.includes(x));
 }
 
 /** The dry-run and hidden-member checks (module header): `false` under a listing dry run. */
