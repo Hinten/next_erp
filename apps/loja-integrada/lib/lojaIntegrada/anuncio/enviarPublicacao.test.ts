@@ -19,7 +19,7 @@ import {
   MOTIVO_NAO_CHEGOU_LI,
   type MotivoNaoChegouLi,
   makeEstoqueUid,
-  motivoNaoChegouLi,
+  paramsNaoChegouLi,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
@@ -100,18 +100,23 @@ const shows = (rig: RigEnviarLi) => rig.p.enviados('PUT', PRODUTO).length;
 const vinculo = (rig: RigEnviarLi) =>
   rig.db.ler(`produtos/${FILHO_2_ENVIAR_LI}/produtolojaintegrada/${String(NOVO)}`);
 
-/** A hidden variation's error end, as the card says it (default: the new one). */
+/** A hidden variation's error end, as the card says it (default: the new one, read hidden). */
 function naoChegou(
   fluxo: 'preco' | 'estoque',
   motivo: MotivoNaoChegouLi,
   rotulo = 'SKU-A-2',
   ocultos: DocData = OCULTO,
+  visivel = false,
 ) {
   const codigo = fluxo === 'preco' ? C.precoNaoChegou : C.estoqueNaoChegou;
-  const params = { rotulo, motivo: motivoNaoChegouLi(fluxo, motivo) };
+  const params = paramsNaoChegouLi(fluxo, motivo, rotulo, visivel);
   const mensagem = mensagemDoErroLi(ACAO_ANUNCIO_LI.enviar, { codigo, params });
   return { estado: E.erro, codigo, mensagem, ocultos };
 }
+
+/** The new variation's error end when the store's read showed it. */
+const naoChegouVisivel = (fluxo: 'preco' | 'estoque', motivo: MotivoNaoChegouLi) =>
+  naoChegou(fluxo, motivo, 'SKU-A-2', OCULTO, true);
 
 /** Where a show the store answered with a variation shown with its price and stock ends. */
 const MOSTRADA = { estado: E.concluido, ocultos: {} };
@@ -185,11 +190,12 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     conferir(rig);
   });
 
-  it('a price zero on a variation the store already shows ⇒ the price end, never taken as shown', async () => {
+  it('a price zero on a variation the store already shows ⇒ the price end saying it is shown, never taken as shown', async () => {
     const rig = await ateMostrar();
     Object.assign(novoNaLoja(rig), { ativo: true, preco_cheio: '0.00' });
     await rig.rodarTudo();
-    lidoComo(rig, naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado));
+    lidoComo(rig, naoChegouVisivel('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado));
+    expect(rig.lido().mensagem).toContain('SKU-A-2 foi criado e está visível na loja.');
     conferir(rig);
   });
 
@@ -261,8 +267,8 @@ describe('mostrar: a created variation, once priced and stocked', () => {
   });
 
   it.each([
-    ['preco_cheio', naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado)],
-    ['estoque_gerenciado', naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.estoqueSemControle)],
+    ['preco_cheio', naoChegouVisivel('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado)],
+    ['estoque_gerenciado', naoChegouVisivel('estoque', MOTIVO_NAO_CHEGOU_LI.estoqueSemControle)],
     ['seo_title', MOSTRADA],
   ])('a store that empties `%s` on a product PUT ⇒ %o', async (campo, fim) => {
     const rig = await ateMostrar({ loja: { gravacaoProduto: gravarProdutoApagandoLi([campo]) } });

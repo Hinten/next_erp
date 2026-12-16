@@ -60,7 +60,7 @@ import {
   compararDescricaoLi,
   idDoRecursoLi,
   mensagemNotaAnuncioLi,
-  motivoNaoChegouLi,
+  paramsNaoChegouLi,
 } from '@delfrance/schemas';
 
 import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
@@ -725,7 +725,8 @@ async function escreverMembro(
 
 /**
  * `null` when the store holds a price above zero and a managed stock for the variation; otherwise
- * the end that names the one missing. A variation is never shown without both.
+ * the end that names the one missing, and says whether the read showed the variation. A variation
+ * is never shown without both.
  */
 function semPrecoOuEstoqueLi(
   quem: QuemLi,
@@ -733,15 +734,19 @@ function semPrecoOuEstoqueLi(
   fatos: readonly FatoAnuncioLi[],
 ): DesfechoDoPassoLi | null {
   const M = MOTIVO_NAO_CHEGOU_LI;
+  const visivel = d.ativo === true;
   switch (faltaParaMostrarLi(d)) {
     case 'preco': {
-      const motivo = motivoNaoChegouLi(FLUXO_LI.preco, M.precoZerado);
-      const params = { rotulo: quem.rotulo, motivo };
+      const params = paramsNaoChegouLi(FLUXO_LI.preco, M.precoZerado, quem.rotulo, visivel);
       return fim(erro({ codigo: CODIGO_ANUNCIO_LI.precoNaoChegou, params }, fatos));
     }
     case 'estoque': {
-      const motivo = motivoNaoChegouLi(FLUXO_LI.estoque, M.estoqueSemControle);
-      const params = { rotulo: quem.rotulo, motivo };
+      const params = paramsNaoChegouLi(
+        FLUXO_LI.estoque,
+        M.estoqueSemControle,
+        quem.rotulo,
+        visivel,
+      );
       return fim(erro({ codigo: CODIGO_ANUNCIO_LI.estoqueNaoChegou, params }, fatos));
     }
     case null:

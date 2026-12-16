@@ -17,7 +17,7 @@ import {
   TIPO_TAREFA_ESTOQUE_LI,
   type MotivoNaoChegouLi,
   makeEstoqueUid,
-  motivoNaoChegouLi,
+  paramsNaoChegouLi,
 } from '@delfrance/schemas';
 
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
@@ -330,7 +330,7 @@ const doNovo = (chamadas: readonly { readonly payload: object }[]) =>
 function naoChegou(fluxo: 'preco' | 'estoque', motivo: MotivoNaoChegouLi) {
   const codigo =
     fluxo === 'preco' ? CODIGO_ANUNCIO_LI.precoNaoChegou : CODIGO_ANUNCIO_LI.estoqueNaoChegou;
-  const params = { rotulo: 'SKU-A-2', motivo: motivoNaoChegouLi(fluxo, motivo) };
+  const params = paramsNaoChegouLi(fluxo, motivo, 'SKU-A-2', false);
   return {
     estado: E.erro,
     codigo,
@@ -497,6 +497,7 @@ describe('preco and estoque of a new variation, through the rig', () => {
     const antes = rig.p.chamadas().length;
     await rig.rodarTudo();
     expect(rig.lido()).toMatchObject(naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado));
+    expect(rig.lido().mensagem).toMatch(/Tente de novo quando o envio voltar\.$/);
     expect(rig.p.chamadas().slice(antes)).toEqual([]);
     conferir(rig);
   });

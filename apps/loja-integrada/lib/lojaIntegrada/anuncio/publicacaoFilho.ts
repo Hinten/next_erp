@@ -36,7 +36,7 @@ import {
   ORIGEM_TAREFA_PRECO_LI,
   TIPO_TAREFA_ESTOQUE_LI,
   TIPO_TAREFA_PRECO_LI,
-  motivoNaoChegouLi,
+  paramsNaoChegouLi,
   tarefaEstoqueLiSchema,
   tarefaPrecoLiSchema,
 } from '@delfrance/schemas';
@@ -256,7 +256,7 @@ async function passoDaPublicacaoLi(
       return olharLi();
     case 'nao-chegou': {
       const rotulo = await rotuloDaRaizLi(e.db, e.passo.produtoId);
-      const params = { rotulo, motivo: motivoNaoChegouLi(fluxo, d.motivo) };
+      const params = paramsNaoChegouLi(fluxo, d.motivo, rotulo, false);
       return fluxo === FLUXO_LI.preco
         ? fim(erro({ codigo: CODIGO_ANUNCIO_LI.precoNaoChegou, params }, []))
         : fim(erro({ codigo: CODIGO_ANUNCIO_LI.estoqueNaoChegou, params }, []));
