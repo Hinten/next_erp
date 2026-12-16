@@ -129,6 +129,8 @@ test.describe.serial('Clientes e2e — CNPJ lookup', () => {
     await page.getByRole('button', { name: 'Buscar por CPF ou CNPJ' }).click();
     const link = page.getByRole('link', { name: 'Abrir cadastro existente' });
     await expect(link).toHaveAttribute('href', path);
+    // Typing the CPF dirties the new form. Confirm leaving it for the existing record.
+    page.once('dialog', (dialog) => void dialog.accept());
     await link.click();
     await expect(page).toHaveURL((url) => url.pathname === path);
     expect(calls).toBe(0);
