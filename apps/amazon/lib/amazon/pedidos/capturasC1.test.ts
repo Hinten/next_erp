@@ -768,11 +768,13 @@ describe('★ C1 item 2 — the payment', () => {
     expect(formaDePagamentoAmazon('CreditCard')).toEqual({
       forma: FORMA_PAGAMENTO.cartao_credito,
       conhecida: true,
+      alertar: false,
       descricao: null,
     });
     expect(formaDePagamentoAmazon('Pix')).toEqual({
       forma: FORMA_PAGAMENTO.pix,
       conhecida: true,
+      alertar: false,
       descricao: null,
     });
     expect(formaDePagamentoAmazon('PIX')).toMatchObject({
