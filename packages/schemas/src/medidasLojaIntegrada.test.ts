@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apelidoLi, medidasDoMembroLi } from './medidasLojaIntegrada';
+import { apelidoLi, medidasDoMembroLi, medidasFaltandoLi } from './medidasLojaIntegrada';
 
 const VAZIAS = { peso: null, altura: null, largura: null, profundidade: null };
 
@@ -67,5 +67,19 @@ describe('apelidoLi', () => {
     expect(apelidoLi('', 'AB-1')).toBe('ab-1');
     expect(apelidoLi('!!!', '??')).toBe('produto');
     expect(apelidoLi('', '')).toBe('produto');
+  });
+});
+
+describe('medidasFaltandoLi', () => {
+  it('every measure present ⇒ none missing', () => {
+    expect(medidasFaltandoLi({ peso: 0.2, altura: 10, largura: 12, profundidade: 14 })).toEqual([]);
+  });
+
+  it('the missing ones, in a fixed order, whatever the others hold', () => {
+    expect(medidasFaltandoLi({ peso: null, altura: 10, largura: null, profundidade: 14 })).toEqual([
+      'peso',
+      'largura',
+    ]);
+    expect(medidasFaltandoLi(VAZIAS)).toEqual(['peso', 'altura', 'largura', 'profundidade']);
   });
 });

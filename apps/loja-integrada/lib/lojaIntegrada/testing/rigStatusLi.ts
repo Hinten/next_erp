@@ -75,6 +75,8 @@ export interface OpcoesRigStatusLi {
   readonly tarefasDesligadas?: boolean;
   /** How long a failed task waits before its retry (default: the queue's 300 s). */
   readonly backoffMs?: number;
+  /** No link documents, and the store holds neither product: a family not published yet. */
+  readonly semFamiliaNaLoja?: boolean;
 }
 
 /** A price or stock queue as the rig records it: every enqueue, and the next one's failure. */
@@ -150,6 +152,18 @@ export interface PutRegistrado {
   readonly emEscrita: Record<string, DocData>;
   readonly estado: unknown;
   readonly ativoNaLoja: unknown;
+  /** The step the job document named when the PUT went out. */
+  readonly etapa: unknown;
+}
+
+/** A POST as the store received it, with the job document's run, state and intent at that moment. */
+export interface PostRegistrado {
+  readonly caminho: string;
+  readonly corpo: DocData;
+  readonly execucao: unknown;
+  readonly despacho: string | null;
+  readonly estado: unknown;
+  readonly intencao: DocData | null;
 }
 
 export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
@@ -158,19 +172,24 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const db = new FakeDb();
   seedConta(db, CONTA);
   seedCredencial(db, CONTA);
+  const naLoja = o.semFamiliaNaLoja !== true;
   db.seed(`produtos/${raiz}`, { sku: 'SKU-A', nome: 'Produto A' });
   db.seed(`produtos/${FILHO}`, {
     sku: 'SKU-A-1',
     nome: 'Produto A 1',
     paiId: raiz,
-    integracoesComProduto: [CONTA],
+    ...(naLoja ? { integracoesComProduto: [CONTA] } : {}),
   });
-  seedLinkFilho(db, raiz, 'link-500', CONTA, ID_PAI_ANUNCIO_LI, { paiProdutoIntegradaId: null });
-  seedLinkFilho(db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
-    paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
-  });
+  if (naLoja) {
+    seedLinkFilho(db, raiz, 'link-500', CONTA, ID_PAI_ANUNCIO_LI, { paiProdutoIntegradaId: null });
+    seedLinkFilho(db, FILHO, 'link-501', CONTA, ID_FILHO_ANUNCIO_LI, {
+      paiProdutoIntegradaId: ID_PAI_ANUNCIO_LI,
+    });
+  }
   const p = criarPlataformaEscritaLi({
-    produtos: [paiNaLojaLi(o.pai), filhoNaLojaLi({ preco_cheio: '10.00', ...o.filho })],
+    produtos: naLoja
+      ? [paiNaLojaLi(o.pai), filhoNaLojaLi({ preco_cheio: '10.00', ...o.filho })]
+      : [],
     anuncio: criarLojaAnuncioLi(o.loja),
   });
   const relogio = { agoraMs: AGORA_MS };
@@ -221,6 +240,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
 
   let despachoAtual: string | null = null;
   const registroDosPuts: PutRegistrado[] = [];
+  const registroDosPosts: PostRegistrado[] = [];
   /** The variations the store lists under the main product, visible, with no price above zero. */
   const visiveisSemPreco = (): number[] => {
     const filhos = p.estado.produtos.get(ID_PAI_ANUNCIO_LI)?.filhos;
@@ -238,6 +258,18 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     if (o.cronometrado === true) {
       relogio.agoraMs += metodo === 'GET' ? PRAZO_LI_MS.leitura : PRAZO_LI_MS.escrita;
     }
+    if (metodo === 'POST') {
+      const doc = db.ler(caminhoDoc);
+      const corpo: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      registroDosPosts.push({
+        caminho: new URL(String(input)).pathname,
+        corpo: corpo as DocData,
+        execucao: doc?.execucao,
+        despacho: despachoAtual,
+        estado: doc?.estado,
+        intencao: (doc?.intencao ?? null) as DocData | null,
+      });
+    }
     if (metodo === 'PUT') {
       const doc = db.ler(caminhoDoc);
       const emEscrita = doc?.emEscrita as Record<string, DocData> | undefined;
@@ -253,6 +285,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         emEscrita: { ...emEscrita },
         estado: doc?.estado,
         ativoNaLoja: p.estado.produtos.get(Number(/\d+$/.exec(caminho)?.[0]))?.ativo,
+        etapa: (doc?.passo as DocData | null | undefined)?.etapa,
       });
     }
     return p.fetch(input, init);
@@ -331,6 +364,16 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     );
   }
 
+  /** Cloud Tasks may deliver a task twice: a copy of the task due first, queued beside it. */
+  function duplicarProxima(): void {
+    const proxima = pendentes.reduce<TarefaNaFila | undefined>(
+      (a, t) => (a === undefined || t.prontaEm < a.prontaEm ? t : a),
+      undefined,
+    );
+    if (proxima === undefined) throw new Error('rigStatusLi: a fila está vazia');
+    pendentes.push({ ...proxima });
+  }
+
   /** Every task until the queue is empty; more than `max` dispatches is a loop. */
   async function rodarTudo(max = 40): Promise<RodadaStatusLi[]> {
     const rodadas: RodadaStatusLi[] = [];
@@ -405,6 +448,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     iniciar,
     rodarProxima,
     rodarTudo,
+    duplicarProxima,
     depoisDoPut,
     pendentes: () => pendentes.length,
     lido,
@@ -414,6 +458,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     metodos,
     corpoDosPuts,
     registroDosPuts,
+    registroDosPosts,
     invariantes,
   };
 }

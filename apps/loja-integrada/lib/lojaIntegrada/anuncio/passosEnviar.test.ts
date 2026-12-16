@@ -365,25 +365,27 @@ describe('Enviar — the main product', () => {
       return rig;
     };
 
-    it('its category and brand to check ⇒ one list each, then `falha-interna` at the create, nothing sent', async () => {
+    it('its category and brand to check ⇒ one list each, then the create’s search finds the SKU taken ⇒ `sku-ja-existe`, nothing sent', async () => {
       const rig = semVinculo();
       await enviarTudo(rig);
-      expect(rig.p.chamadas()).toEqual(['GET /v1/categoria/', 'GET /v1/marca/']);
+      expect(rig.p.chamadas()).toEqual([
+        'GET /v1/categoria/',
+        'GET /v1/marca/',
+        'GET /v1/produto/',
+      ]);
       expect(rig.lido().membros.map((m) => [m.produtoId, m.idLi])).toEqual([
         [RAIZ_ENVIAR_LI, null],
         [FILHO_ENVIAR_LI, null],
       ]);
       expect(rig.lido()).toMatchObject({
         estado: E.erro,
-        codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+        codigo: CODIGO_ANUNCIO_LI.skuJaExiste,
         passo: { produtoId: RAIZ_ENVIAR_LI, etapa: ETAPA.criar },
         cadastro: { categorias: [{ id: 1 }], marcas: [{ id: 1 }] },
       });
-      expect(rig.logger.error).toHaveBeenCalledWith(
-        '[loja-integrada/anuncio] passo-nao-construido',
-        expect.objectContaining({ etapa: ETAPA.criar }),
-      );
+      expect(rig.logger.error).not.toHaveBeenCalled();
       expect(rig.puts()).toEqual([]);
+      expect(rig.registroDosPosts).toEqual([]);
     });
 
     it('a category the store does not have ⇒ `categoria-inexistente`, nothing else read or sent', async () => {

@@ -5,7 +5,7 @@ import {
   descricaoGrandeDemaisLi,
   type TabelaDaDescricaoLi,
 } from './descricaoLojaIntegrada';
-import { medidasDoMembroLi } from './medidasLojaIntegrada';
+import { medidasDoMembroLi, medidasFaltandoLi } from './medidasLojaIntegrada';
 import {
   CODIGO_RECUSA_ANUNCIO_LI,
   codigoRecusaAnuncioLiSchema,
@@ -321,9 +321,7 @@ function julgarMembro(
 
   if (vinculo.tipo === 'novo') {
     const medidas = medidasDoMembroLi(membro.dados, filho ? raiz.dados : null);
-    const campos = (['peso', 'altura', 'largura', 'profundidade'] as const).filter(
-      (c) => medidas[c] === null,
-    );
+    const campos = medidasFaltandoLi(medidas);
     if (campos.length > 0) recusas.push(recusa(R.medidaFaltando, membro.id, { ...quem, campos }));
 
     const nomeDaConta = { conta: nomeOu(conta.nome, conta.id) };

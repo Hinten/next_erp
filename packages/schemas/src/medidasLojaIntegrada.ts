@@ -43,6 +43,11 @@ export function medidasDoMembroLi(proprias: DocumentoCru, doPai: DocumentoCru | 
   };
 }
 
+/** The measures a create needs that `m` lacks, in a fixed order; empty when none is missing. */
+export function medidasFaltandoLi(m: MedidasLi): (keyof MedidasLi)[] {
+  return (['peso', 'altura', 'largura', 'profundidade'] as const).filter((c) => m[c] === null);
+}
+
 function slug(texto: string): string {
   return texto
     .normalize('NFD')

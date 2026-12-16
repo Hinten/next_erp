@@ -1334,6 +1334,101 @@ describe('the queue’s last attempt', () => {
     expect(recusada.db.ler(AVISO)).toBeUndefined();
   });
 
+  describe('an Enviar standing at a create whose intent is open', () => {
+    const NOVO = [{ produtoId: RAIZ, idLi: null, feito: false, pular: [] }];
+    const intencaoDe = (produtoId: string, despacho = 'despacho-anterior') => ({
+      produtoId,
+      sku: 'SKU-A',
+      execucao: EXEC,
+      despacho,
+      em: AGORA_MS - 120_000,
+    });
+    const criando = (o: { etapa?: EtapaAnuncioLi; intencao?: DocData | null } = {}) =>
+      montar({
+        doc: {
+          acao: 'enviar',
+          seq: 1,
+          membros: NOVO,
+          passo: { produtoId: RAIZ, etapa: o.etapa ?? P.criar, pausas: 0 },
+          intencao: o.intencao === undefined ? intencaoDe(RAIZ) : o.intencao,
+        },
+      });
+    const enviarCom = (executor: ExecutorDePassoLi): TabelaDePassosLi => ({
+      [ACAO_ANUNCIO_LI.enviar]: acao({ [P.criar]: executor, [P.corpo]: executor }),
+    });
+
+    it('any error on the last attempt ⇒ `criacao-incerta` naming its SKU, the intent kept', async () => {
+      const bug = new TypeError('defeito');
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: intencaoDe(RAIZ),
+      });
+      expect(m.lido().mensagem).toContain('SKU-A');
+      expect(m.db.ler(AVISO_ENVIAR)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.criacaoIncerta });
+    });
+
+    it('a credential refusal counts too ⇒ `criacao-incerta` before `credencial`, the intent kept', async () => {
+      const recusa = new LiAuthError({ ...CONTEXTO_HTTP, metodo: 'POST', status: 401 });
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(recusa)))).rejects.toBe(recusa);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: intencaoDe(RAIZ),
+      });
+    });
+
+    it('an intent an EARLIER run left at this step counts too ⇒ `criacao-incerta`, the intent kept', async () => {
+      const bug = new TypeError('defeito');
+      const antiga = { ...intencaoDe(RAIZ), execucao: 'exec-anterior' };
+      const m = criando({ intencao: antiga });
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.criacaoIncerta,
+        intencao: antiga,
+      });
+    });
+
+    it.each<[string, { etapa?: EtapaAnuncioLi; intencao?: DocData | null }]>([
+      ['no intent', { intencao: null }],
+      ['an intent naming another produto', { intencao: intencaoDe('prod-filho-1') }],
+      ['the intent standing at another step', { etapa: P.corpo }],
+    ])('NEAR-MISS: %s ⇒ the usual `falha-interna`', async (_caso, o) => {
+      const bug = new TypeError('defeito');
+      const m = criando(o);
+      await expect(m.rodar(1, ULTIMA, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    });
+
+    it('NEAR-MISS: an intent this very dispatch reserved, nothing sent ⇒ taken back, the usual `falha-interna`', async () => {
+      const bug = new TypeError('defeito');
+      const m = criando({ intencao: null });
+      const reservaELanca: ExecutorDePassoLi = {
+        async executar(e) {
+          await e.reservar([{ campo: 'intencao', por: intencaoDe(RAIZ, e.posse.despacho) }]);
+          throw bug;
+        },
+      };
+      await expect(m.rodar(1, ULTIMA, enviarCom(reservaELanca))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({
+        estado: E.erro,
+        codigo: CODIGO_ANUNCIO_LI.falhaInterna,
+        intencao: null,
+      });
+    });
+
+    it('NEAR-MISS: before the last attempt ⇒ rethrown, the job left running', async () => {
+      const bug = new TypeError('defeito');
+      const m = criando();
+      await expect(m.rodar(1, ULTIMA - 1, enviarCom(lanca(bug)))).rejects.toBe(bug);
+      expect(m.lido()).toMatchObject({ estado: E.executando, intencao: intencaoDe(RAIZ) });
+    });
+  });
+
   it('the first read finds seq + 1 and the queue refuses ⇒ `erro falha-interna` on it; before: rethrown', async () => {
     const m = montar({ doc: { seq: 1 }, passos: pausar() });
     m.fila.falha = falhaDoFunctions('unknown-error', 503);
