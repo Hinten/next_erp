@@ -21,6 +21,7 @@ import { DateTimePicker } from '@mantine/dates';
 import { IconArrowBackUp, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
 import {
+  operacoesFreteIncidente,
   ORIGEM_INCIDENTE,
   ORIGEM_INCIDENTE_LABELS,
   TIPO_INCIDENTE_LABELS,
@@ -31,7 +32,11 @@ import {
 import { epochToPickerString, pickerStringToEpoch, useServerTruthSeed } from '@delfrance/ui';
 import { buildQuery, orderByField } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
-import { deleteIncidente, saveIncidente } from '@delfrance/data/pedido';
+import {
+  FreteIncidenteProtegidoError,
+  deleteIncidente,
+  saveIncidente,
+} from '@delfrance/data/pedido';
 import { nowMicros } from '@delfrance/core/datetime';
 import { valuesEqual } from '@delfrance/core/equality';
 import { incidenteCollection } from '@/lib/data/incidenteCollection';
@@ -55,6 +60,7 @@ import {
   type IncidenteFormState,
 } from './incidenteForm';
 import { ehIncidenteImportado, opcoesDeOrigem, returnSnDoIncidente } from './incidenteCanal';
+import { FreteIncidente } from './frete/FreteIncidente';
 import { IncidenteConflictModal } from './IncidenteConflictModal';
 import { ReclamacaoMlPanel } from '../ReclamacaoMlPanel';
 import { ReclamacaoShopeePanel } from '../ReclamacaoShopeePanel';
@@ -73,6 +79,7 @@ function formatMicros(micros: number | null | undefined): string {
 }
 
 export interface IncidentesTabProps {
+  pedidoDirty?: boolean;
   disabled?: boolean;
   /** Absent in create mode — there is no subcollection yet. */
   pedidoId?: string;
@@ -120,6 +127,7 @@ function claimIdDoIncidente(inc: {
 }
 
 export function IncidentesTab({
+  pedidoDirty,
   disabled,
   pedidoId,
   integracaoId,
@@ -136,6 +144,7 @@ export function IncidentesTab({
   }
   return (
     <IncidentesManager
+      pedidoDirty={pedidoDirty}
       pedidoId={pedidoId}
       disabled={disabled}
       integracaoId={integracaoId}
@@ -147,6 +156,7 @@ export function IncidentesTab({
 }
 
 function IncidentesManager({
+  pedidoDirty,
   pedidoId,
   disabled,
   integracaoId,
@@ -154,6 +164,7 @@ function IncidentesManager({
   onDirtyChange,
   flushRef,
 }: {
+  pedidoDirty?: boolean;
   pedidoId: string;
   disabled?: boolean;
   integracaoId?: string | null;
@@ -213,7 +224,7 @@ function IncidentesManager({
   const rowDeleted = editingId !== null && !loading && live === null;
 
   // The resolução is read-only once its return shipping is in progress (legacy
-  // `bloquear`); the frete sub-editor itself is deferred (see incidenteForm.ts).
+  // `bloquear`); the freight purchase is a separate action on the saved card.
   // Derived from `live`, so the lock ARMS while the form is open — the fields go
   // read-only under the operator with their typed text intact, and the guarded
   // save refuses rather than dropping their resolução edits silently.
@@ -433,6 +444,10 @@ function IncidentesManager({
       // Successfully deleted rows leave the staged set even if a later delete
       // fails, so retrying cannot present already-committed work as pending.
       setPendingDeleteIds(new Set(remaining));
+      if (err instanceof FreteIncidenteProtegidoError) {
+        setSaveError(err.message);
+        return false;
+      }
       if (err instanceof FirebaseError) {
         setSaveError(`Não foi possível excluir um incidente: ${err.message}`);
         return false;
@@ -515,7 +530,7 @@ function IncidentesManager({
                 data={origemOptions}
                 value={form.origem}
                 onChange={(v) => setForm((f) => ({ ...f, origem: v ?? '' }))}
-                disabled={disabled || importado}
+                disabled={disabled || importado || !!live?.resolucao?.frete?.printLabelId}
                 description={importado ? 'Definida pela importação do canal' : undefined}
               />
             </SimpleGrid>
@@ -609,8 +624,7 @@ function IncidentesManager({
                 />
                 {hasFrete && (
                   <Text size="xs" c="dimmed">
-                    Esta resolução possui um frete de devolução. A edição do frete da resolução
-                    ainda não foi portada; o registro existente é preservado.
+                    Consulte o frete no cartão do incidente.
                   </Text>
                 )}
               </Stack>
@@ -755,7 +769,7 @@ function IncidentesManager({
                         color="red"
                         leftSection={<IconTrash size={14} />}
                         onClick={() => togglePendingDelete(id)}
-                        disabled={disabled || editing !== null || saving}
+                        disabled={disabled || editing !== null || saving || isResolucaoLocked(inc)}
                       >
                         Excluir
                       </Button>
@@ -763,6 +777,16 @@ function IncidentesManager({
                   )}
                 </Group>
               </Group>
+              {!markedForDeletion &&
+                (operacoesFreteIncidente(inc).length > 0 || inc.resolucao?.frete?.printLabelId) && (
+                  <FreteIncidente
+                    key={id}
+                    pedidoId={pedidoId}
+                    incidenteId={id}
+                    incidente={inc}
+                    disabled={disabled || saving || hasPendingChanges || pedidoDirty || fromCache}
+                  />
+                )}
               {!markedForDeletion && claimId != null && integracaoId ? (
                 <ReclamacaoMlPanel claimId={claimId} integracaoId={integracaoId} />
               ) : null}

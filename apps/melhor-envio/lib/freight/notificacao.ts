@@ -2,11 +2,14 @@
  * Melhor Envio webhook processing bound to the shared failures-only
  * notification pipeline (#681).
  */
+import { nowMicros } from '@delfrance/core/datetime';
 import { createHash } from 'node:crypto';
 import type { Firestore, Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { notificationResilienceFields, parseRef, toOuterRefOrNull } from '@delfrance/schemas';
 import {
+  incidenteCollection,
+  etiquetaIncidenteCollection,
   notificacaoMelhorEnvioCollection,
   pedidoCollection,
 } from '@delfrance/data/admin/collections';
@@ -163,6 +166,8 @@ export function notificationDocId(payload: MelhorEnvioNotificationPayload): stri
 }
 
 export interface PedidoMatch {
+  incidenteId?: string;
+  codigo?: boolean;
   id: string;
   data: unknown;
   updateTime: Timestamp;
@@ -200,6 +205,31 @@ export function requireMelhorEnvioNotificationRuntimeConfig(): void {
 
 const defaultProcessDeps: MelhorEnvioProcessDeps = {
   async findPedidoByLabel(db, labelId) {
+    if (!labelId.includes('/') && labelId.length <= 500) {
+      const vinculo = await etiquetaIncidenteCollection.docRef(db, {}, labelId).get();
+      if (vinculo.exists) {
+        const { pedidoId, incidenteId, intFreteId, operacao } = etiquetaIncidenteCollection.parse(
+          vinculo.data(),
+        );
+        const snap = await incidenteCollection.docRef(db, { pedidoId }, incidenteId).get();
+        const freight = snap.exists
+          ? incidenteCollection.parseRead(snap.data()).resolucao?.frete
+          : null;
+        if (
+          !snap.updateTime ||
+          freight?.printLabelId !== labelId ||
+          intFreteIdFromOuterRef(freight.integracaoFreteOuterRef) !== intFreteId
+        )
+          return null;
+        return {
+          id: pedidoId,
+          incidenteId,
+          codigo: operacao === 'codigo',
+          data: { freteInicial: freight },
+          updateTime: snap.updateTime,
+        };
+      }
+    }
     const snap = await pedidoCollection
       .ref(db, {})
       .where('freteInicial.printLabelId', '==', labelId)
@@ -215,6 +245,16 @@ const defaultProcessDeps: MelhorEnvioProcessDeps = {
     return ctx.api.getOrder(labelId);
   },
   async updatePedido(db, pedido, patch) {
+    if (pedido.incidenteId) {
+      const campos: Record<string, unknown> = { ultimaModificacao: nowMicros() };
+      for (const [key, value] of Object.entries(patch))
+        campos[key.replace('freteInicial.', 'resolucao.frete.')] = value;
+      // All incident-only fields above are scoped to the bound resolution.
+      await incidenteCollection
+        .docRef(db, { pedidoId: pedido.id }, pedido.incidenteId)
+        .update(campos, { lastUpdateTime: pedido.updateTime });
+      return;
+    }
     await pedidoCollection.docRef(db, {}, pedido.id).update(patch, {
       lastUpdateTime: pedido.updateTime,
     });
@@ -425,7 +465,21 @@ export async function processMelhorEnvioNotification(
   const isTerminal = ehEstadoFreteTerminal(frete.estado);
   const patch: Record<string, unknown> = {};
   if (!isTerminal && frete.estado !== target) patch['freteInicial.estado'] = target;
-  const tracking = asString(currentLabel.order.tracking) ?? payload.tracking;
+  const order = currentLabel.order;
+  // A retried webhook can carry an older tracking value. Only trust the
+  // current order for incident shipments, especially the customer-facing code.
+  const tracking = asString(order.tracking) ?? (pedido.incidenteId ? null : payload.tracking);
+  if (pedido.incidenteId) {
+    if (order.id !== payload.labelId) throw new MelhorEnvioRemoteStateUnavailableError(null);
+    const stored = objectValue(objectValue(pedido.data)?.freteInicial);
+    if (order.generated_at && stored?.geradoEm !== order.generated_at)
+      patch['freteInicial.geradoEm'] = order.generated_at;
+    if (order.generated_at && stored?.compraPendente) patch['freteInicial.compraPendente'] = false;
+    if (pedido.codigo && order.expired_at && stored?.validadeCodigo !== order.expired_at)
+      patch['freteInicial.validadeCodigo'] = order.expired_at;
+    if (pedido.codigo && tracking && stored?.codigoDevolucao !== tracking)
+      patch['freteInicial.codigoDevolucao'] = tracking;
+  }
   if (tracking != null && frete.codRastreio !== tracking) {
     patch['freteInicial.codRastreio'] = tracking;
   }

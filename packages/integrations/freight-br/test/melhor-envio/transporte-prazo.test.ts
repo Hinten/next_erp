@@ -112,6 +112,17 @@ const INVOCAR = {
   calculate: (a: MelhorEnvioApi) =>
     a.calculate({ from: { postal_code: '01001000' }, to: { postal_code: '20040002' } }),
   print: (a: MelhorEnvioApi) => a.print(['lbl-1']),
+  dace: (a: MelhorEnvioApi) => a.dace('id'),
+  addReverse: (a: MelhorEnvioApi) =>
+    a.addReverse({
+      service: 1,
+      order_id: 'original',
+      new_sender_mail: 'a@example.com',
+      new_sender_phone: '11999999999',
+      insurance_value: 1,
+      package: { width: 20, height: 20, length: 20, weight: 1 },
+      options: { own_hand: false, receipt: false },
+    }),
   addToCart: (a: MelhorEnvioApi) => a.addToCart({ service: 3 }),
   checkout: (a: MelhorEnvioApi) => a.checkout(['lbl-1']),
   generate: (a: MelhorEnvioApi) => a.generate(['lbl-1']),
@@ -127,6 +138,8 @@ const PRAZO_ESPERADO = {
   tracking: 10_000,
   calculate: 20_000,
   print: 15_000,
+  addReverse: 30_000,
+  dace: 15_000,
   addToCart: 30_000,
   checkout: 60_000,
   generate: 45_000,
@@ -181,6 +194,8 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
         const corpo: Record<OperacaoMelhorEnvio, unknown> = {
           listServices: [{ id: 3, company: { id: 2, name: 'Jadlog' } }],
           listAgencies: [{ id: 195 }],
+          addReverse: { id: 'r' },
+          dace: { url: 'https://example.com' },
           addToCart: { id: 'lbl-1' },
           checkout: {},
           generate: {},
@@ -308,7 +323,7 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
   ];
   it.each(TODAS)('%s: "nada foi pago" iff it is the cart insert', (operacao) => {
     const msg = mensagemDeTempoEsgotadoMe(operacao, 10_000);
-    expect(/nada foi pago/i.test(msg)).toBe(operacao === 'addToCart');
+    expect(/nada foi pago/i.test(msg)).toBe(operacao === 'addToCart' || operacao === 'addReverse');
   });
 
   it('generate says the label is ALREADY paid and the buy resumes without paying again', () => {

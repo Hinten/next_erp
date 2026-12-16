@@ -2,6 +2,7 @@
  * Browser-safe entry — the typed client for the `apps/melhor-envio`
  * Melhor Envio freight routes. Imported by `apps/web`. No server deps.
  */
+export * from '../melhor-envio/incidente';
 export {
   createFreightHttpClient,
   FREIGHT_NIVEL_POR_OPERACAO,
