@@ -888,6 +888,7 @@ export function PedidoForm({
             <Tabs.Panel value="incidentes" pt="md" keepMounted>
               {incidentesOpened && (
                 <LazyIncidentesTab
+                  pedidoDirty={form.formState.isDirty}
                   pedidoId={pedidoId}
                   disabled={disabled}
                   onDirtyChange={handleIncidenteDirtyChange}
