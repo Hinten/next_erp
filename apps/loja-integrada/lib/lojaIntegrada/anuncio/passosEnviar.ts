@@ -11,10 +11,11 @@
  * task, the stage then runs again); the body (`corpoEdicao.ts`); then, only when a field differs,
  * the reservation, the PUT and its read-back, judged by the brake on the fingerprint just reserved.
  * A field the store holds with a third, non-empty value is noted (`loja-nao-guardou`) and is no
- * reason for another write. After the deciding GET and after a verified read-back, the member's link documents mirror what the store
- * showed (`produtos/espelhoVinculoLi.ts`), except under a dry run. A variation whose edit settled
- * with no problem then gets its price and stock tasks (`tarefasDoFilho.ts`), before the checkpoint;
- * a variation this run created never does (a `TypeError`).
+ * reason for another write. After the deciding GET and after a verified read-back, the member's link
+ * documents mirror what the store showed (`produtos/espelhoVinculoLi.ts`), except under a dry run. A
+ * variation whose edit settled with no problem then gets its price and stock tasks
+ * (`tarefasDoFilho.ts`), before the checkpoint; a variation this run created never does (a
+ * `TypeError`).
  *
  * `corpo` of a variation an earlier run left hidden (`ocultos`, still naming its store id): the same
  * deciding GET and refusals. Shown in the store since, it is edited as any visible variation, and
@@ -748,12 +749,7 @@ function semPrecoOuEstoqueLi(
   }
 }
 
-/**
- * The `mostrar` step: a variation this run holds hidden, once its price and stock steps settled. Its
- * deciding GET, identity, the trash, the block and the SKU, as `corpo`'s; then a price above zero and
- * a managed stock in the store; then, unless the store already shows it, e1's edit with
- * `ativo: true`. It leaves `ocultos` only when the store shows it with both.
- */
+/** The `mostrar` step (module header). */
 async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { contaId, ficha, produtoId: raiz } = e.doc;
   const { produtoId } = e.passo;

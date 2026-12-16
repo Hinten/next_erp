@@ -3,9 +3,8 @@
  * beside a main product the store already has, created, priced and stocked, then shown; and a
  * variation an earlier run left hidden, finished by this one; then a whole family created by one
  * Enviar, the gate that shows its main product, a Pausar taking each new step over, and what each
- * step costs at its worst. Every run ends by checking what every publish
- * keeps and what every queued task keeps (`conferir`). Invented values only; the global `fetch`
- * throws.
+ * step costs at its worst. Every run ends by checking what every publish keeps and what every queued
+ * task keeps (`conferir`). Invented values only; the global `fetch` throws.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
@@ -298,7 +297,10 @@ interface OpcoesOculto {
   readonly semRegistro?: true;
 }
 
-/** The store's family with `prod-filho-1` hidden, `ocultos` naming it as an earlier run left it, and a click on Enviar. */
+/**
+ * The store's family with `prod-filho-1` hidden, `ocultos` naming it as an earlier run left it, and
+ * a click on Enviar.
+ */
 async function comOcultoAnterior(o: OpcoesOculto = {}): Promise<RigEnviarLi> {
   const rig = montarEnviarLi({
     passos: PASSOS_COM_FOTOS_LI,

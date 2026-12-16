@@ -29,8 +29,8 @@
  * the run's own variations its index query does not return yet; a main product already shown at the
  * gate goes on to `mostrar-pai`; and a shown main product's end mirrors its link documents, marks the
  * produto published, takes it out of `ocultos`, and is the Enviar's own end (`com-problemas` when a
- * variation's problem was recorded). Under a dry run that end is `simulado`, with the run's problems
- * kept.
+ * variation's problem was recorded). Under a dry run that end is `simulado`, or `com-problemas` when a
+ * problem was recorded.
  */
 import { produtoCollection } from '@delfrance/data/admin/collections';
 import { marcarProdutoPublicado } from '@delfrance/data/admin/produtos';

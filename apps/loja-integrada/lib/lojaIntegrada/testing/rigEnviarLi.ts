@@ -396,9 +396,9 @@ export function montarEnviarLi(o: OpcoesRigEnviarLi = {}) {
    * What every recorded price and stock task keeps: it names a variation of the family, never the
    * root; the price's origin is `manual`, the stock's `publicacao`, both generation 0, and never for
    * a variation the task's run created (a POST for it in that run) or the job holds hidden (an
-   * `ocultos` entry naming the store id its link names); no two recorded tasks share a name. A direct run's follow-up
-   * (`deriva`): generation 1, a price one with `baixar`, only for a variation a direct run of that
-   * flow wrote, and at most one price follow-up per variation.
+   * `ocultos` entry naming the store id its link names); no two recorded tasks share a name. A
+   * direct run's follow-up (`deriva`): generation 1, a price one with `baixar`, only for a variation
+   * a direct run of that flow wrote, and at most one price follow-up per variation.
    */
   function invariantesFilas(): readonly string[] {
     const quebras: string[] = [];

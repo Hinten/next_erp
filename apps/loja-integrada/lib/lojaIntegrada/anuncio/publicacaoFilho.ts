@@ -6,9 +6,9 @@
  * is shown only after its price and its stock arrived.
  *
  * Under a listing dry run neither step runs anything: the price and stock valves are their own, and
- * a run there would write under a dry-run listing. Otherwise, per step: the member must be one this
- * run created and still holds hidden (`ocultos`), else a `TypeError`; the payload is spelled out and
- * parsed; the conta's cached copy is dropped on this instance, so the run reads the tabela or the
+ * a run there would write under a dry-run listing. Otherwise, per step: the member must be one the
+ * job holds hidden (`ocultos`), created by this run or an earlier one, else a `TypeError`; the
+ * payload is spelled out and parsed; the conta's cached copy is dropped on this instance, so the run reads the tabela or the
  * depósito as they are now; then the run, with its attempt set to the queue's LAST one (a write
  * refused for good concludes `recusado` at once: no price or stock queue retries this run), the
  * price allowed to go down (`baixar`: a first price lowers nothing the buyer saw) and the stock
@@ -215,7 +215,10 @@ export function desfechoDoEstoqueLi(r: ResultadoEstoqueLi): DesfechoDaPublicacao
   }
 }
 
-/** The store id of a member this run created and still holds hidden; anything else is a bug. */
+/**
+ * The store id of a member the job holds hidden (`ocultos`), created by this run or an earlier one;
+ * anything else is a bug.
+ */
 export async function idLiDoOcultoLi(e: EntradaDoPassoLi, produtoId: string): Promise<number> {
   const idLi = await idLiCriadoLi(e, produtoId);
   if (idLi === null || !Object.hasOwn(e.doc.ocultos, produtoId)) {
@@ -224,7 +227,7 @@ export async function idLiDoOcultoLi(e: EntradaDoPassoLi, produtoId: string): Pr
   return idLi;
 }
 
-/** Steps 1 and 2 (module header): `false` under a listing dry run, which runs nothing. */
+/** The dry-run and hidden-member checks (module header): `false` under a listing dry run. */
 async function podeEnviarLi(e: EntradaComMotorLi): Promise<boolean> {
   const { ambiente } = e.deps;
   if (modoDoEnviarLi(ambiente, e.doc.contaId, e.doc.produtoId) !== MODO_LI.on) return false;
