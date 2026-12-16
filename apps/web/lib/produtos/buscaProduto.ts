@@ -1,12 +1,6 @@
 import { FirebaseError } from 'firebase/app';
 import { getDoc, getDocs, type Firestore } from 'firebase/firestore';
-import {
-  buildQuery,
-  groupQuery,
-  limit as limitConstraint,
-  whereEqual,
-  whereOp,
-} from '@delfrance/data';
+import { buildQuery, groupQuery, limit as limitConstraint, whereEqual } from '@delfrance/data';
 import {
   type Produto,
   gtinFiscal,
@@ -18,6 +12,7 @@ import { produtoCollection } from '@/lib/data/produtoCollection';
 import { produtoMercadoLivreLinkCollection } from '@/lib/data/produtoMercadoLivreLinkCollection';
 import { variacaoMercadoLivreLinkCollection } from '@/lib/data/variacaoMercadoLivreLinkCollection';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 
 /**
  * Ceiling on how many produtos one search term may resolve to.
@@ -399,27 +394,60 @@ export async function consultarVinculos(
   const semOuterRef: string[] = [];
   const consultas: Promise<(string | undefined)[]>[] = [];
   function buscar(field: string, variationField: string, value: string | string[]) {
-    const constraint = (key: string) =>
-      typeof value === 'string' ? whereEqual(key, value) : whereOp(key, 'in', value);
+    if (typeof value !== 'string') {
+      buscarCandidatos(field, variationField, value);
+      return;
+    }
     consultas.push(
-      getDocs(buildQuery(pml, [constraint(field), limitConstraint(limit)])).then((snap) =>
+      getDocs(buildQuery(pml, [whereEqual(field, value), limitConstraint(limit)])).then((snap) =>
         snap.docs.map((d) => d.ref.parent.parent?.id),
       ),
     );
-    buscarVariacao(constraint(variationField));
+    buscarVariacao(whereEqual(variationField, value));
   }
   function buscarVariacao(filter: ReturnType<typeof whereEqual>) {
     consultas.push(
       getDocs(buildQuery(variacao, [filter, limitConstraint(limit)])).then((snap) =>
-        snap.docs.map((d) => {
-          const child = d.ref.parent.parent?.id;
-          if (!parents) return child;
-          const ref = parseProdutoMercadoLivreOuterRef(d.data().produtoMercadoLivreOuterRef);
-          if (!ref && child) semOuterRef.push(child);
-          return ref?.produtoId;
-        }),
+        snap.docs.map((d) => idDaVariacao(d.ref, () => d.data().produtoMercadoLivreOuterRef)),
       ),
     );
+  }
+  /**
+   * An item id is looked up under EVERY site prefix it could carry — an `in`,
+   * and on Firestore Enterprise a Listen `in` walks the whole collection group
+   * whatever index exists (see `lookupByValue`). So these two run as one-shot
+   * pipelines; the `==` lookups above stay Listens, rescued by their
+   * `(field, __name__)` indexes.
+   */
+  function buscarCandidatos(field: string, variationField: string, candidates: string[]) {
+    consultas.push(
+      lookupByValue(db, {
+        source: { group: 'produtoMercadoLivre', handle: produtoMercadoLivreLinkCollection },
+        where: { field, op: 'in', value: candidates },
+        limit,
+      }).then((rows) => rows.map((r) => r.ref.parent.parent?.id)),
+      lookupByValue(db, {
+        source: { group: 'variacaoMercadoLivre', handle: variacaoMercadoLivreLinkCollection },
+        where: { field: variationField, op: 'in', value: candidates },
+        limit,
+      }).then((rows) =>
+        rows.map((r) => idDaVariacao(r.ref, () => r.data.produtoMercadoLivreOuterRef)),
+      ),
+    );
+  }
+  /**
+   * A variation link lives under the CHILD; with `parents` its outer ref names
+   * the anchor. The ref is read only then — a picker never needs the data.
+   */
+  function idDaVariacao(
+    ref: { parent: { parent: { id: string } | null } },
+    lerOuterRef: () => unknown,
+  ) {
+    const child = ref.parent.parent?.id;
+    if (!parents) return child;
+    const anchor = parseProdutoMercadoLivreOuterRef(lerOuterRef());
+    if (!anchor && child) semOuterRef.push(child);
+    return anchor?.produtoId;
   }
   if (etapa === 'links') buscar('sku', 'sku', codigo);
   if (item) {

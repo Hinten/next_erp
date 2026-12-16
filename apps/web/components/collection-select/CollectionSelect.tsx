@@ -11,7 +11,7 @@ import {
   type ComboboxProps,
 } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
-import type { Firestore, Query, WhereFilterOp } from 'firebase/firestore';
+import type { Firestore, WhereFilterOp } from 'firebase/firestore';
 import type { ZodObject, ZodRawShape, z } from 'zod';
 import {
   type CollectionHandle,
@@ -90,8 +90,16 @@ export interface CollectionSelectProps<S extends ZodObject<ZodRawShape>> {
    * entries cache just the label.
    */
   optionHintField?: string;
-  /** Additional exact-match search (for array fields, for example). Always bounded by its caller. */
-  extraSearchQuery?: (db: Firestore, term: string) => Query<z.infer<S>> | null;
+  /**
+   * Additional exact-match search (for array fields, for example), merged by id
+   * into the options. Always bounded by its caller, and must be a STABLE
+   * reference (a module-level function), since it keys the effect that runs it.
+   *
+   * ⚠️ One-shot, not a `Query`: a live `onSnapshot` is a Listen, and on
+   * Firestore Enterprise a Listen `in` / `OR` walks the whole collection
+   * whatever index exists (`lib/data/lookupByValue.ts`).
+   */
+  extraSearch?: (db: Firestore, term: string) => Promise<Array<{ id: string; data: z.infer<S> }>>;
   /** Richer option description; receives the debounced term to identify a historical match. */
   optionDescription?: (data: z.infer<S>, term: string) => string | undefined;
   /**
@@ -203,7 +211,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   limit = DEFAULT_LIMIT,
   orderBy,
   optionHintField,
-  extraSearchQuery,
+  extraSearch,
   optionDescription,
   filters,
   excludeIds,
@@ -309,18 +317,41 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   // the active one receives a non-null argument.
   const fromPipeline = usePipelineSnapshot<z.infer<S>>(pipeline);
   const fromQuery = useSnapshot<z.infer<S>>(fallbackQuery);
-  const extraQuery = useMemo(
-    () => (term && !locked ? (extraSearchQuery?.(db, term) ?? null) : null),
-    [db, term, locked, extraSearchQuery],
-  );
-  const fromExtra = useSnapshot<z.infer<S>>(extraQuery);
+  // The extra search is one-shot too: each debounced term runs it once, and an
+  // answer that arrives for an older term is never merged.
+  const extraTerm = extraSearch && term && !locked ? term : null;
+  const [extraAnswer, setExtraAnswer] = useState<{
+    term: string;
+    rows?: { id: string; data: z.infer<S> }[];
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!extraTerm || !extraSearch) return;
+    let cancelled = false;
+    void extraSearch(db, extraTerm).then(
+      (rows) => {
+        if (!cancelled) setExtraAnswer({ term: extraTerm, rows });
+      },
+      (err: unknown) => {
+        if (!cancelled)
+          setExtraAnswer({
+            term: extraTerm,
+            error: err instanceof Error ? err.message : String(err),
+          });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [db, extraTerm, extraSearch]);
+  const extra = extraTerm !== null && extraAnswer?.term === extraTerm ? extraAnswer : undefined;
   const primaryData = custom ? current?.rows : (pipeline ? fromPipeline : fromQuery).data;
   const listData = useMemo(() => {
-    if (!extraQuery) return primaryData;
+    if (!extraTerm) return primaryData;
     const unique = new Map((primaryData ?? []).map((row) => [row.id, row]));
-    for (const row of fromExtra.loading ? [] : (fromExtra.data ?? [])) unique.set(row.id, row);
+    for (const row of extra?.rows ?? []) unique.set(row.id, row);
     return [...unique.values()];
-  }, [primaryData, extraQuery, fromExtra.data, fromExtra.loading]);
+  }, [primaryData, extraTerm, extra]);
 
   // The saved value may point to a doc outside the limited list — fetch it
   // directly so its label still renders.
@@ -433,7 +464,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
       onBlur={onBlur}
       required={required}
       disabled={disabled}
-      error={error ?? current?.error ?? fromExtra.error?.message}
+      error={error ?? current?.error ?? extra?.error}
       searchable
       searchValue={searchValue}
       onSearchChange={setSearchValue}

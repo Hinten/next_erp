@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   pipelineSupported: true,
   primaryRows: [] as Array<{ id: string; data: unknown }>,
   phoneRows: [] as Array<{ id: string; data: unknown }>,
-  query: vi.fn(),
+  lookup: vi.fn(),
   pipeline: vi.fn(),
   clientePermissions: 0n,
 }));
@@ -28,14 +28,16 @@ vi.mock('./ClienteQuickCreateModal', () => ({ ClienteQuickCreateModal: () => nul
 vi.mock('@/lib/data/clienteCollection', () => ({
   clienteCollection: { ref: () => ({ collection: 'clientes' }), resolvePath: () => 'clientes' },
 }));
-vi.mock('firebase/firestore', async (load) => ({
-  ...(await load<typeof import('firebase/firestore')>()),
-  where: (field: string, op: string, value: unknown) => ({ field, op, value }),
-  or: (...filters: unknown[]) => ({ or: filters }),
-  limit: (value: number) => ({ limit: value }),
-  query: (...args: unknown[]) => {
-    mocks.query(...args);
-    return { kind: 'phones' };
+// The phone matches: the history lookup answers with `phoneRows`, the
+// principal-phone lookup with nothing — the case the search exists for.
+vi.mock('@/lib/data/lookupByValue', () => ({
+  lookupByValue: (
+    _db: unknown,
+    spec: { source: { collection: { resolvePath: () => string } }; where: { field: string } },
+  ) => {
+    // Recorded with the collection's PATH, so the assertion reads as the query.
+    mocks.lookup({ ...spec, source: spec.source.collection.resolvePath() });
+    return Promise.resolve(spec.where.field === 'telefonesAdicionais' ? mocks.phoneRows : []);
   },
 }));
 vi.mock('@delfrance/data', async (load) => ({
@@ -53,10 +55,7 @@ vi.mock('@delfrance/data', async (load) => ({
 vi.mock('@delfrance/data/hooks', () => ({
   useDocSnapshot: () => ({ data: undefined }),
   usePipelineSnapshot: () => ({ data: mocks.primaryRows }),
-  useSnapshot: (query: { kind?: string } | null) => ({
-    data: query?.kind === 'phones' ? mocks.phoneRows : mocks.primaryRows,
-    loading: false,
-  }),
+  useSnapshot: () => ({ data: mocks.primaryRows, loading: false }),
 }));
 
 beforeEach(() => {
@@ -230,23 +229,28 @@ describe('manual cliente phone search', () => {
       // Mantine treats changes to an unfocused Select as autofill.
       act(() => input.focus());
       fireEvent.change(input, { target: { value: '(11) 99999-8888' } });
-      await waitFor(() =>
-        expect(mocks.query).toHaveBeenCalledWith(
-          { collection: 'clientes' },
-          {
-            or: [
-              { field: 'telefone', op: 'in', value: ['11999998888', '5511999998888'] },
-              {
-                field: 'telefonesAdicionais',
-                op: 'array-contains-any',
-                value: ['11999998888', '5511999998888'],
-              },
-            ],
+      // Two one-shot lookups, one per field: an OR across the two fields
+      // full-scans `clientes` on Firestore Enterprise, even as a pipeline.
+      await waitFor(() => expect(mocks.lookup).toHaveBeenCalledTimes(2));
+      expect(mocks.lookup.mock.calls.map(([spec]) => spec as unknown)).toEqual([
+        {
+          source: 'clientes',
+          where: { field: 'telefone', op: 'in', value: ['11999998888', '5511999998888'] },
+          limit: 15,
+        },
+        {
+          source: 'clientes',
+          where: {
+            field: 'telefonesAdicionais',
+            op: 'array-contains-any',
+            value: ['11999998888', '5511999998888'],
           },
-          { limit: 15 },
-        ),
+          limit: 15,
+        },
+      ]);
+      await waitFor(() =>
+        expect(screen.getAllByRole('option', { name: /Maria da Silva/ })).toHaveLength(1),
       );
-      expect(screen.getAllByRole('option', { name: /Maria da Silva/ })).toHaveLength(1);
       mocks.primaryRows = [row];
       view.rerender(
         <MantineTestProvider>
@@ -302,6 +306,6 @@ describe('manual cliente phone search', () => {
         }),
       ),
     );
-    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.lookup).not.toHaveBeenCalled();
   });
 });

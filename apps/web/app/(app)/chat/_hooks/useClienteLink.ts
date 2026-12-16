@@ -1,10 +1,10 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { getDoc, getDocs } from 'firebase/firestore';
-import { buildQuery, limit, whereOp } from '@delfrance/data';
+import { getDoc } from 'firebase/firestore';
 import { formasArmazenadasDaRefDeUsuario, usuarioIdDaRef } from '@delfrance/schemas';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 
@@ -90,15 +90,16 @@ export function useClienteLink(
         return { clienteId: snap.id, nome: pickNome(snap.data()?.nome) };
       }
 
-      const snap = await getDocs(
-        buildQuery(clienteCollection.ref(db, {}), [
-          whereOp('userCliente', 'in', candidates!),
-          limit(1),
-        ]),
-      );
-      const doc = snap.docs[0];
-      if (!doc) return null;
-      return { clienteId: doc.id, nome: pickNome(doc.data().nome) };
+      // A one-shot pipeline, never a `getDocs`: on Firestore Enterprise a Listen
+      // `in` walks the whole `clientes` collection whatever index exists
+      // (`lib/data/lookupByValue.ts`), and this runs per opened conversa.
+      const [row] = await lookupByValue(db, {
+        source: { collection: clienteCollection },
+        where: { field: 'userCliente', op: 'in', value: candidates! },
+        limit: 1,
+      });
+      if (!row) return null;
+      return { clienteId: row.id, nome: pickNome(row.data.nome) };
     },
   });
 

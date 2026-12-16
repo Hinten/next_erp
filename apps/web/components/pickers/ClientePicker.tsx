@@ -5,7 +5,7 @@ import { Anchor, Button, Stack } from '@mantine/core';
 import { IconExternalLink } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
 import { RECENCY_SORT } from '@delfrance/schemas';
-import { clientePhoneSearchQuery, describeClienteOption } from './clientePhoneSearch';
+import { buscarClientesPorTelefone, describeClienteOption } from './clientePhoneSearch';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
@@ -78,7 +78,7 @@ export function ClientePicker({
         labelField="nome"
         searchFields={SEARCH_FIELDS}
         optionHintField="cpf_cnpj"
-        extraSearchQuery={clientePhoneSearchQuery}
+        extraSearch={buscarClientesPorTelefone}
         optionDescription={describeClienteOption}
         fieldName={fieldName}
         label={label}
