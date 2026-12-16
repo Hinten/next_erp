@@ -1,5 +1,6 @@
 import {
   aggregateTotals,
+  buildEnderecoEntrega,
   buildEntrega,
   buildImpostoXml,
   buildPagXml,
@@ -80,7 +81,7 @@ const TPAG_DINHEIRO = String(FORMA_PAGAMENTO.dinheiro).padStart(2, '0');
 export function entregaDaOperacao(bundle: PedidoBundle): Endereco | null {
   if (bundle.operacao.ehExterior) return null;
   const { entrega } = bundle;
-  if (entrega.tipo === 'enderecoFiscal') return null;
+  if (entrega.tipo === 'enderecoFiscal' || entrega.tipo === 'comoDestinatario') return null;
   if (entrega.tipo === 'outroEndereco') return entrega.endereco;
   throw new NFeOrchestratorError(`pedido '${bundle.pedidoId}': ${entrega.motivo}`);
 }
@@ -158,9 +159,9 @@ function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, em
     emitRtc,
     modoGruposFor(bundle),
   );
-  if (enderecoEntrega) assertEntregaEmitivel(bundle, enderecoEntrega);
+  const enderecoDest = validarEnderecos(bundle, enderecoEntrega);
   const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao, bundle.integracaoPath);
-  return { genItems, enderecoEntrega, infIntermed };
+  return { genItems, enderecoDest, enderecoEntrega, infIntermed };
 }
 
 /**
@@ -287,9 +288,16 @@ function assertDocumentoEmitivel(
  * the batch path does not carry: it would consume the número and leave a
  * placeholder (#506).
  */
-function assertEntregaEmitivel(bundle: PedidoBundle, enderecoEntrega: Endereco): void {
+function validarEnderecos(bundle: PedidoBundle, enderecoEntrega: Endereco | null): Endereco {
   try {
-    buildEntrega(bundle.cliente, enderecoEntrega);
+    if (bundle.entrega.tipo === 'comoDestinatario') {
+      // No separate <entrega>. Validate the same location before allocation
+      // and pass its digits-only CEP to enderDest, keeping the pedido's cliente.
+      const local = buildEnderecoEntrega(bundle.enderecoDest);
+      return { ...bundle.enderecoDest, cep: local.CEP };
+    }
+    if (enderecoEntrega) buildEntrega(bundle.cliente, enderecoEntrega);
+    return bundle.enderecoDest;
   } catch (err) {
     if (err instanceof NFePartiesError) {
       throw new NFeOrchestratorError(
@@ -323,7 +331,11 @@ export function buildGeneratorInput(
   contingencia?: { readonly dhCont: Date | null; readonly xJust: string | null } | null,
   emitRtc?: boolean,
 ): GeneratorInput {
-  const { genItems, enderecoEntrega, infIntermed } = projetarNota(bundle, items, emitRtc === true);
+  const { genItems, enderecoDest, enderecoEntrega, infIntermed } = projetarNota(
+    bundle,
+    items,
+    emitRtc === true,
+  );
 
   // Compute frete value upfront so it can ride into both the totals
   // aggregator (NF-e level) and onto a det's prod.vFrete (item level)
@@ -538,7 +550,7 @@ export function buildGeneratorInput(
     filial: bundle.filial,
     operacao: bundle.operacao,
     cliente: bundle.cliente,
-    enderecoDest: bundle.enderecoDest,
+    enderecoDest,
     // The same value isInterstateFor decided the CFOPs with — the generator
     // decides idDest and emits <entrega> from it (#422).
     ...(enderecoEntrega ? { enderecoEntrega } : {}),
