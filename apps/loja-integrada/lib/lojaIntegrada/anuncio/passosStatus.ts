@@ -65,7 +65,7 @@ import {
 import type { AlvoLi } from '../core/valvulas';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI } from '../produtos/envioManualLi';
-import { idLiCriadoLi } from './criacaoAnuncio';
+import { idLiCriadoLi, simulacaoLi } from './criacaoAnuncio';
 import { crencasDoAnuncioLi } from './decidirPasso';
 import type {
   AcaoConstruidaLi,
@@ -73,7 +73,7 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import { fimDoEnviar, notaAcumuladaLi } from './desfechoEnviar';
+import { fimDoEnviar } from './desfechoEnviar';
 import { ecoDoPaiLi } from './ecoAnuncio';
 import {
   lerContaDoPreflightLi,
@@ -94,7 +94,12 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import { conferirFreioLi, impressaoDoStatusLi, precoAcimaDeZeroLi } from './freio';
+import {
+  conferirFreioLi,
+  faltaParaMostrarLi,
+  impressaoDoStatusLi,
+  precoAcimaDeZeroLi,
+} from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
@@ -333,10 +338,7 @@ async function enviarAtivoLi(
         // The run's problems, and its earlier steps' simulated items, are the stored ones.
         const f = fimDoEnviar(e, {});
         if (f.estado === ESTADO_ANUNCIO_LI.erro) return fim({ ...f, fatos: [...f0, ...f.fatos] });
-        const rotulo = await rotuloDaRaiz(e);
-        const n = notaAcumuladaLi(e, CODIGO_NOTA_ANUNCIO_LI.simulacao, [rotulo], (t) => ({
-          n: t.length,
-        }));
+        const n = simulacaoLi(e, await rotuloDaRaiz(e));
         return fim({ estado: ESTADO_ANUNCIO_LI.simulado, fatos: f0, notas: [n] });
       }
       const simulacao = [nota(CODIGO_NOTA_ANUNCIO_LI.simulacao, { n: 1 })];
@@ -493,11 +495,13 @@ async function executarConferirFilho(e: EntradaComMotorLi): Promise<DesfechoDoPa
   if (base.kind === 'lida' && base.detalhe.removido !== true && base.detalhe.ativo !== false) {
     const d = base.detalhe;
     const params = { rotulo: rotuloDoFilhoNaLojaLi(d, id) };
-    if (!precoAcimaDeZeroLi(d.preco_cheio)) {
-      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemPreco, params }, []));
-    }
-    if (d.estoque_gerenciado !== true) {
-      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemEstoqueGerenciado, params }, []));
+    switch (faltaParaMostrarLi(d)) {
+      case 'preco':
+        return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemPreco, params }, []));
+      case 'estoque':
+        return fim(erro({ codigo: CODIGO_ANUNCIO_LI.filhoSemEstoqueGerenciado, params }, []));
+      case null:
+        break;
     }
   }
   const decisoes = { gate: { ...gate, aConferir: resto } };

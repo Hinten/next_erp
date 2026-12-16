@@ -73,6 +73,7 @@ import {
   idLiCriadoLi,
   inicioDaPublicacaoLi,
   intencaoNoCorpoLi,
+  simulacaoLi,
 } from './criacaoAnuncio';
 import { ausenteNoErp, erro, feito, fim, fimDoEnviar, notaAcumuladaLi } from './desfechoEnviar';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
@@ -97,7 +98,7 @@ import {
   linhaDeErroAnuncioLi,
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
-import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi, precoAcimaDeZeroLi } from './freio';
+import { conferirFreioLi, faltaParaMostrarLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
@@ -658,14 +659,7 @@ async function escreverMembro(
         linhaDeErroAnuncioLi(e.deps, 'alvo-invalido', { contaId, produtoId });
         return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
       }
-      const simulacao = notaAcumuladaLi(
-        e,
-        CODIGO_NOTA_ANUNCIO_LI.simulacao,
-        [quem.rotulo],
-        (t) => ({
-          n: t.length,
-        }),
-      );
+      const simulacao = simulacaoLi(e, quem.rotulo);
       return feito([...f0, ...w.memoria], [...w.notas, ...naoGuardouLi(e, naoGuardou), simulacao]);
     }
     case 'sem-restauracao': {
@@ -738,17 +732,20 @@ function semPrecoOuEstoqueLi(
   fatos: readonly FatoAnuncioLi[],
 ): DesfechoDoPassoLi | null {
   const M = MOTIVO_NAO_CHEGOU_LI;
-  if (!precoAcimaDeZeroLi(d.preco_cheio)) {
-    const motivo = motivoNaoChegouLi(FLUXO_LI.preco, M.precoZerado);
-    const params = { rotulo: quem.rotulo, motivo };
-    return fim(erro({ codigo: CODIGO_ANUNCIO_LI.precoNaoChegou, params }, fatos));
+  switch (faltaParaMostrarLi(d)) {
+    case 'preco': {
+      const motivo = motivoNaoChegouLi(FLUXO_LI.preco, M.precoZerado);
+      const params = { rotulo: quem.rotulo, motivo };
+      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.precoNaoChegou, params }, fatos));
+    }
+    case 'estoque': {
+      const motivo = motivoNaoChegouLi(FLUXO_LI.estoque, M.estoqueSemControle);
+      const params = { rotulo: quem.rotulo, motivo };
+      return fim(erro({ codigo: CODIGO_ANUNCIO_LI.estoqueNaoChegou, params }, fatos));
+    }
+    case null:
+      return null;
   }
-  if (d.estoque_gerenciado !== true) {
-    const motivo = motivoNaoChegouLi(FLUXO_LI.estoque, M.estoqueSemControle);
-    const params = { rotulo: quem.rotulo, motivo };
-    return fim(erro({ codigo: CODIGO_ANUNCIO_LI.estoqueNaoChegou, params }, fatos));
-  }
-  return null;
 }
 
 /**
@@ -762,9 +759,7 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
   const { produtoId } = e.passo;
   if (ficha === null) throw new TypeError('anuncio: envio sem ficha');
   if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) {
-    const rotulo = await rotuloDaRaizLi(e.db, produtoId);
-    const N = CODIGO_NOTA_ANUNCIO_LI;
-    return feito([], [notaAcumuladaLi(e, N.simulacao, [rotulo], (t) => ({ n: t.length }))]);
+    return feito([], [simulacaoLi(e, await rotuloDaRaizLi(e.db, produtoId))]);
   }
   const idLi = await idLiDoOcultoLi(e, produtoId);
   const paiIdLi = await idLiCriadoLi(e, raiz);

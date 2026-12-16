@@ -853,5 +853,5 @@ function corpoEnviadoLi(novo: ProdutoNovoLi): LinhaDetalheProdutoLi {
 }
 
 /** A dry run's note: what a run under `on` would have changed. */
-const simulacaoLi = (e: EntradaDoPassoLi, rotulo: string): NotaAnuncioLi =>
+export const simulacaoLi = (e: EntradaDoPassoLi, rotulo: string): NotaAnuncioLi =>
   notaAcumuladaLi(e, CODIGO_NOTA_ANUNCIO_LI.simulacao, [rotulo], (t) => ({ n: t.length }));

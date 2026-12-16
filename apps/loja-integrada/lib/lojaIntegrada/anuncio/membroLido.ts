@@ -135,7 +135,7 @@ export function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
 }
 
 /** The member a mirror writes: its ERP id, its store id, and whether it is the main product. */
-export interface MembroDoEspelhoLi {
+interface MembroDoEspelhoLi {
   readonly produtoId: string;
   readonly idLi: number;
   readonly pai: boolean;
