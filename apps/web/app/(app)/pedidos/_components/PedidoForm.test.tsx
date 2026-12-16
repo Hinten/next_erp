@@ -441,6 +441,23 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  ['the "Desvincular NF-e" copy', 'pedidos/PED-0', true],
+  ['a plain cancelled pedido (near-miss)', null, false],
+] as const)('locks the estado on %s, and says so atop the form', (_rotulo, origem, travado) => {
+  render(
+    <MantineTestProvider>
+      <PedidoForm
+        defaultValues={pedidoSalvo({ estado: ESTADO_PEDIDO.cancelado, nfeDesvinculadaDe: origem })}
+        onSubmit={async () => {}}
+      />
+    </MantineTestProvider>,
+  );
+  expect(screen.queryByText('Pedido cópia de NF-e desvinculada') !== null).toBe(travado);
+  fireEvent.click(screen.getByRole('tab', { name: 'Estado/Histórico' }));
+  expect(screen.getByLabelText<HTMLInputElement>('Estado').disabled).toBe(travado);
+});
+
 describe('PedidoForm — Pagamento tab in create mode', () => {
   // The same shared form backs both directions (pedido / entrada), so the
   // create-mode hint must be correct for each — "tanto no pedido quanto na
