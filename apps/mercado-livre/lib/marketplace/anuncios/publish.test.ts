@@ -274,6 +274,25 @@ const ITEM_RESPONSE = {
   variations: null,
 };
 
+/**
+ * What ML holds for each UP fixture member, as `GET /items/{id}` answers it: the
+ * `Tamanho` axis the fixtures publish (`M` on MLB901, `G` on MLB902) and the
+ * parent-sku characteristic, id-less as ML echoes it (#1400).
+ */
+const ML_MEMBROS_PUBLICADOS: Record<string, Array<Record<string, unknown>>> = {
+  MLB901: [
+    { id: 'SIZE', name: 'Tamanho', value_id: null, value_name: 'M' },
+    { id: null, name: 'Código de referência', value_name: 'SKU-1' },
+  ],
+  MLB902: [
+    { id: 'SIZE', name: 'Tamanho', value_id: null, value_name: 'G' },
+    { id: null, name: 'Código de referência', value_name: 'SKU-1' },
+  ],
+};
+
+/** A família record naming no PK of its own — only the structural floor applies. */
+const FAMILIA_SEM_PK = { attributes: [], child_attributes_ids: [], custom_attributes_names: [] };
+
 function makeApi(overrides: Partial<Record<keyof MercadoLivreApi, unknown>> = {}): {
   api: MercadoLivreApi;
   mocks: Record<string, ReturnType<typeof vi.fn>>;
@@ -295,6 +314,18 @@ function makeApi(overrides: Partial<Record<keyof MercadoLivreApi, unknown>> = {}
     // tag. Untagged by default — every fixture in this file is a legacy-model
     // listing, and an accidental UP resolution would change the payload shape.
     getMe: vi.fn(async () => ({ id: 9, tags: [] as string[] })),
+    // 21/12/2026 — the User-Products republish reads every member it will UPDATE
+    // back from ML, plus its família record, before the first write
+    // (`agrupamentoUp.ts`). The default is ML holding exactly what the fixtures
+    // published, so a republish that changes nothing is NOT refused; the tests of
+    // the refusal itself override these.
+    getItem: vi.fn(async (id: string) => ({
+      ...ITEM_RESPONSE,
+      id,
+      family_id: 4260899048783356,
+      attributes: ML_MEMBROS_PUBLICADOS[id] ?? [],
+    })),
+    getUserProductFamilyDetail: vi.fn(async () => FAMILIA_SEM_PK),
     ...overrides,
   } as Record<string, ReturnType<typeof vi.fn>>;
   return { api: mocks as unknown as MercadoLivreApi, mocks };
@@ -1645,10 +1676,18 @@ describe('publishProduto — User-Products model resolution (#798)', () => {
       for (const call of mocks2.createItem!.mock.calls) {
         expect(carregaSkuPai(call[0])).toBe(true);
       }
-      // …and the member that already existed is UPDATED, never re-created.
+      // …and the member that already existed is UPDATED, never re-created —
+      // WITHOUT the characteristic since 21/12/2026: a custom is a grouping
+      // attribute ML refuses on `PUT /items`. It already holds it (created with it
+      // above), and its link keeps saying so: an update that did not send it has
+      // no authority to clear the flag.
+      expect(mocks2.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901']);
       for (const call of mocks2.updateItem!.mock.calls) {
-        expect(carregaSkuPai(call[1])).toBe(true);
+        expect(carregaSkuPai(call[1])).toBe(false);
       }
+      expect(
+        [...db.docs('produtos/child-1/variacaoMercadoLivre').values()][0]?.skuPaiAtributo,
+      ).toBe(true);
     });
 
     it('a família whose members all lack it never gains one', async () => {
@@ -1872,6 +1911,165 @@ describe('publishProduto — User-Products model resolution (#798)', () => {
       category_id: 'MLB31447',
       listing_type_id: 'gold_special',
       price: 79.9,
+    });
+  });
+
+  describe('grouping attributes on the member PUT (ML, 21/12/2026)', () => {
+    // From 21/12/2026 `PUT /items/{id}` errors when it edits a PARENT_PK,
+    // CHILD_PK or custom attribute on a User-Products listing (DevCenter news of
+    // 09/12/2026). The fan-out reads each member back first; these pin both
+    // halves — nothing grouping rides the PUT, and a real edit is refused with
+    // NOTHING sent rather than dropped in silence.
+    const FAMILIA = {
+      family_id: 4260899048783356,
+      attributes: [{ id: 'BRAND', name: 'Marca', hierarchy: 'PARENT_PK' }],
+      child_attributes_ids: ['SIZE'],
+      custom_attributes_names: ['Código de referência'],
+    };
+    /** A fresh `updateItem` per test — a shared mock would carry calls across them. */
+    const echo = () =>
+      vi.fn(async (id: string) => ({ ...ITEM_RESPONSE, id, family_id: 4260899048783356 }));
+    type Attr = { id?: string | null; name?: string | null; value_name?: string | null };
+    const attrsOf = (call: unknown[]): Attr[] =>
+      ((call[1] as Record<string, unknown>).attributes as Attr[] | undefined) ?? [];
+
+    it('a republish PUTs NO grouping attribute — and still sends the rest', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      for (const call of mocks.updateItem!.mock.calls) {
+        const attrs = attrsOf(call);
+        expect(attrs.find((a) => a.id === 'SIZE')).toBeUndefined();
+        expect(attrs.filter((a) => a.id == null)).toEqual([]);
+        // ⚠️ NEAR-MISS: the member's SELLER_SKU is not grouping — it must still go.
+        expect(attrs.find((a) => a.id === 'SELLER_SKU')?.value_name).toMatch(/^SKU-1-[MG]$/);
+      }
+      // Each member read back once; the família record once, not once per member.
+      expect(mocks.getItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      expect(mocks.getUserProductFamilyDetail).toHaveBeenCalledExactlyOnceWith('4260899048783356');
+    });
+
+    it('⛔ REFUSES a real grouping edit, naming it, with NOTHING sent', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        // ML holds `P` on member 1; the ERP's variante says `M`.
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: 4260899048783356,
+          attributes:
+            id === 'MLB901'
+              ? [{ id: 'SIZE', name: 'Tamanho', value_name: 'P' }]
+              : ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      const err = await publishProduto(makeDeps(db, api), PROD).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(MercadoLivrePublishError);
+      const issues = (err as MercadoLivrePublishError).issues;
+      expect(issues).toContain('Tamanho: no Mercado Livre "P", no ERP "M" (MLB901)');
+      // ⚠️ Not one member — member 2 is unchanged, and a half-republished família
+      // would contradict "nenhum anúncio foi alterado".
+      expect(mocks.updateItem).not.toHaveBeenCalled();
+      expect(mocks.createItem).not.toHaveBeenCalled();
+    });
+
+    it('⚠️ NEAR-MISS: a capitalisation ML normalised is no edit — it publishes', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: 4260899048783356,
+          attributes:
+            id === 'MLB901' ? [{ id: 'SIZE', value_name: ' m ' }] : ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+    });
+
+    it('a FAILED família read fails the publish with nothing sent — never the floor alone', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => {
+          throw new MercadoLivreHttpError('ML 503', 503, null);
+        }),
+      });
+
+      await expect(publishProduto(makeDeps(db, api), PROD)).rejects.toThrow(MercadoLivreHttpError);
+
+      expect(mocks.updateItem).not.toHaveBeenCalled();
+      // An ML call, so the reason lands on the doc like every other one.
+      expect(db.docs(LINKS_PATH).get('ML-DOC-1')?.estado).toBe('E');
+    });
+
+    it('a member ML returns WITHOUT family_id is checked on the structural floor', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getItem: vi.fn(async (id: string) => ({
+          ...ITEM_RESPONSE,
+          id,
+          family_id: null,
+          attributes: ML_MEMBROS_PUBLICADOS[id],
+        })),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      // Nothing to read — but the member's own axis is still grouping.
+      expect(mocks.getUserProductFamilyDetail).not.toHaveBeenCalled();
+      for (const call of mocks.updateItem!.mock.calls) {
+        expect(attrsOf(call).find((a) => a.id === 'SIZE')).toBeUndefined();
+      }
+    });
+
+    it('a member CREATED in the same run still POSTs its axis, unread', async () => {
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1']); // child-2 has never been published
+      const { api, mocks } = upApi({
+        createItem: vi.fn(async () => ({
+          ...ITEM_RESPONSE,
+          id: 'MLB902',
+          family_id: 4260899048783356,
+        })),
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      // `POST /items` is not part of the change: the new member needs its axis.
+      const criado = mocks.createItem!.mock.calls[0]![0] as { attributes: Attr[] };
+      expect(criado.attributes.find((a) => a.id === 'SIZE')?.value_name).toBe('G');
+      // …and only the member being UPDATED was read back.
+      expect(mocks.getItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901']);
     });
   });
 

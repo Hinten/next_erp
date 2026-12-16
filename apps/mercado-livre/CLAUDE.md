@@ -993,8 +993,11 @@ one of its children's identities.
 ⛔ **The custom characteristic's PRESENCE must be uniform across a família; its
 VALUE is free.** ML computes a família from `family_name`, `domain_id`, `user_id`
 and the attributes, and a custom attribute contributes its **name** to that hash
-while values may vary between members. So an edited parent sku republishes
-safely, but *adding* the attribute to a família that lacks it moves its members
+while values may vary between members. ⚠️ Free to VARY is not free to EDIT: since
+ML's 21/12/2026 change a custom is a grouping attribute, so a member UPDATE no
+longer carries it and an edited parent sku is REFUSED by the publish pre-flight
+(see "Grouping attributes" below) instead of republishing. *Adding* the
+attribute to a família that lacks it moves its members
 into a different família — and creating ONE new member with it beside siblings
 without it hashes that member into a família of its own, silently splitting a
 live listing. That is what "add one more variation to an existing produto" walks
@@ -1059,6 +1062,26 @@ paragraph used to assert — that the characteristic is publicly visible, that M
 echo shape is unverified, and that the reader ignores any id — was measured and
 is **false**; the ⭐ block above is the single description of what ML does, and
 `skuPaiFromAttributes` matches **id-LESS only**.
+
+⛔ **Grouping attributes never ride a member UPDATE (ML, 21/12/2026).** From that
+date `PUT /items/{id}` errors when it edits an "atributo de agrupamento" on a
+listing created in or migrated to User Products (DevCenter news of 09/12/2026;
+reference `pt_br/preco-variacao`). Grouping = the família record's PARENT_PK
+`attributes[]` and `child_attributes_ids` (`GET /user-products-families/{id}` —
+NOT the `/sites/MLB/…` resource), plus, whatever that record says, every id-less
+custom, `ITEM_CONDITION` and the member's own axes (`userProductGrouping.ts` in the
+package). `anuncios/agrupamentoUp.ts` reads each member being updated + its
+família BEFORE the first write; a republish whose intended grouping value differs
+from ML's throws `MercadoLivrePublishError` (422, nothing sent), and every PUT that
+does go out has them stripped by `buildUserProductItemPayload`, which THROWS on an
+update without a classification. A failed read fails the publish — it is never
+"no grouping". A member ML returns with no `family_id` gets the structural floor
+only. Members being CREATED are unaffected (`POST /items` is not part of the
+change). ⚠️ Not yet done: routing a real edit through
+`PUT /user-products-families/{id}` (PARENT_PK) and `…/user-products` (CHILD_PK /
+custom — asynchronous, every member in the body, `family_id.collision` possible);
+ML asks for that to be validated with a test user first. Stock and price senders
+were never affected — they send only `available_quantity` / `price`.
 
 Four facts from the ML docs that the payload builder now encodes (#797) — check
 these before "fixing" what looks wrong in `publishCore.ts`:

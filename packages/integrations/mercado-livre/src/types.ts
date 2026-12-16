@@ -1183,6 +1183,56 @@ export const userProductFamilySchema = z
 export type MlUserProductFamily = z.infer<typeof userProductFamilySchema>;
 
 /**
+ * `GET /user-products-families/{familyId}` (no `/sites/{site}` prefix — a
+ * DIFFERENT resource from {@link userProductFamilySchema}'s) — the família's own
+ * record: the attributes that DEFINE it (`attributes[]`, each
+ * `hierarchy: "PARENT_PK"`, `ITEM_CONDITION` included), the ids that vary between
+ * its members (`child_attributes_ids`, the CHILD_PKs) and the names of its custom
+ * characteristics (`custom_attributes_names`).
+ *
+ * ⚠️ This is the ML-documented source of which attributes are "de agrupamento" —
+ * the ones `PUT /items/{id}` refuses to edit on a User-Products listing from
+ * 21/12/2026 (DevCenter news of 09/12/2026, reference `pt_br/preco-variacao`,
+ * "Obter Família"). Read by the publish fan-out; see `userProductGrouping.ts`.
+ *
+ * Every array defaults to `[]` so a família ML answers sparsely classifies as
+ * "nothing beyond the structural floor" rather than failing the parse — the
+ * floor (id-less customs, the member's own axes, `ITEM_CONDITION`) does not come
+ * from this response at all.
+ */
+export const userProductFamilyDetailSchema = z
+  .object({
+    family_id: z.union([z.string(), z.number()]).nullable().optional(),
+    family_name: z.string().nullable().optional(),
+    domain_id: z.string().nullable().optional(),
+    attributes: z
+      .array(
+        z
+          .object({
+            id: z.string().nullable().optional(),
+            name: z.string().nullable().optional(),
+            hierarchy: z.string().nullable().optional(),
+          })
+          .passthrough(),
+      )
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+    child_attributes_ids: z
+      .array(z.string())
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+    custom_attributes_names: z
+      .array(z.string())
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+  })
+  .passthrough();
+export type MlUserProductFamilyDetail = z.infer<typeof userProductFamilyDetailSchema>;
+
+/**
  * `GET /users/{sellerId}/items/search?user_product_id=<csv>` — the MLB item
  * ids for a batch of User-Product ids, keyed by `results` (legacy
  * `providers/importacao.dart:179`: `mlbIdSearch['results']`).

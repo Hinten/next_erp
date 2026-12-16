@@ -1342,6 +1342,38 @@ describe('createMercadoLivreApi — User-Products family fan-out (#521)', () => 
     });
   });
 
+  it('getUserProductFamilyDetail hits /user-products-families/{id} — NO /sites prefix', async () => {
+    // A different resource from getUserProductFamily's: this one is the família's
+    // own record, the source of which attributes are "de agrupamento" (21/12/2026).
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse({
+        family_id: 1034108706118545,
+        family_name: 'Boné Esportivo',
+        attributes: [{ id: 'BRAND', name: 'Marca', hierarchy: 'PARENT_PK' }],
+        child_attributes_ids: ['COLOR', 'SIZE'],
+        custom_attributes_names: [],
+      }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const family = await api.getUserProductFamilyDetail('1034108706118545');
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+      'https://api.mercadolibre.com/user-products-families/1034108706118545',
+    );
+    expect(family.attributes.map((a) => a.id)).toEqual(['BRAND']);
+    expect(family.child_attributes_ids).toEqual(['COLOR', 'SIZE']);
+  });
+
+  it('getUserProductFamilyDetail defaults the three arrays to [] when ML omits or nulls them', async () => {
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse({ family_id: 1, attributes: null }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const family = await api.getUserProductFamilyDetail('1');
+    expect(family.attributes).toEqual([]);
+    expect(family.child_attributes_ids).toEqual([]);
+    expect(family.custom_attributes_names).toEqual([]);
+  });
+
   it('searchItemsByUserProduct joins ids with a comma and hits /users/{sellerId}/items/search', async () => {
     const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
       jsonResponse({ results: ['MLB111', 'MLB222'] }),
