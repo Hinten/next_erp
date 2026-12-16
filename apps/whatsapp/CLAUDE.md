@@ -506,6 +506,19 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
   POST additionally requires chat.write, plus cliente.write to create.
   Responses are projections; provider payloads and identity registries stay Admin-only.
 - `GET /api/whatsapp/conversas/[id]/alias` requires chat.read and preserves old chat/message links.
+- **Trocar cliente** (`trocarCliente.ts`, `POST /api/whatsapp/conversas/[id]/cliente`, chat.read +
+  chat.write + cliente.read; the side panel's button): one transaction moves a conversa linked to
+  the wrong cliente — its canonical reservation, every identity of the old cliente the resolver
+  routes into it (`identidadeRoteiaCliente`: active phones in this integration, BSUIDs in this
+  portfolio including a retired one with a successor; as `confirmadaManualmente`, boundary cleared)
+  and the conversa's `clienteOuterRef`/`nome` — and writes an operator event. 409 when the conversa's
+  cliente is no longer the one the operator saw, when it is not the canonical conversa, when the new
+  cliente already has a conversa here (never a merge), when a moving BSUID would also reroute the
+  old cliente's conversa in another integration of the same portfolio, or while a manual link is
+  still recovering retained messages into it (`recuperando`/`erro`: its replay checks the binding's
+  cliente, so it could never finish after a switch; the operator finishes it from the queue first). Past messages keep their `clienteMensagemOuterRef`;
+  the old cliente stays. ⚠️ A moved conversa keeps its id, which was derived from the OLD cliente,
+  so `prepararConversa` gives that cliente's next conversa the next id in a fixed sequence.
 - Inbound messages carry clienteMensagemOuterRef and their original whatsappIdentidadeId;
   outbound messages retain operator authorship and a versioned whatsappDestino snapshot.
 - Real transaction tests use vitest.firestore.config.ts under the existing e2e-emulator
