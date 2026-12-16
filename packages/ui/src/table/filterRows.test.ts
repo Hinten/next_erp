@@ -34,6 +34,15 @@ describe('applyColumnFilters', () => {
     expect(result.map((r) => r.data.nome)).toEqual(['Alice']);
   });
 
+  it('a string range (a smart prefix) compares lexically, not as NaN numbers', () => {
+    // Near-miss included: 'VEO-1' sorts after the 'VEN-' prefix and must stay out.
+    const result = applyColumnFilters(
+      rows({ nome: 'VEN-000042' }, { nome: 'VEN-000043' }, { nome: 'VEO-1' }, { nome: 'VE' }, {}),
+      { nome: { op: 'between', value: 'VEN-', valueTo: 'VEN-\uf8ff', smart: true } },
+    );
+    expect(result.map((r) => r.data.nome)).toEqual(['VEN-000042', 'VEN-000043']);
+  });
+
   it('startsWith matches a prefix', () => {
     const result = applyColumnFilters(
       rows({ nome: 'Alice' }, { nome: 'Albert' }, { nome: 'Bob' }),

@@ -59,6 +59,19 @@ function getByPath(data: unknown, path: string): unknown {
 function compileFilter(f: ColumnFilterValue): (value: unknown) => boolean {
   switch (f.op) {
     case 'between': {
+      // A STRING range — the prefix a smart text search answers — compares
+      // lexically, as Firestore does. `Number()` below would turn both bounds
+      // into NaN and let every row through.
+      if (typeof f.value === 'string' || typeof f.valueTo === 'string') {
+        const lo = f.value == null ? null : String(f.value);
+        const hi = f.valueTo == null ? null : String(f.valueTo);
+        return (value) => {
+          if (typeof value !== 'string') return false;
+          if (lo !== null && value < lo) return false;
+          if (hi !== null && value > hi) return false;
+          return true;
+        };
+      }
       // Inclusive both ends, matching the gte+lte that `expandColumnFilter`
       // emits server-side.
       // absent bound is not a constraint — the same degradation the server

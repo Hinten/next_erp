@@ -1301,6 +1301,54 @@ describe('TableView', () => {
       check('Bob');
     });
 
+    it('restores a smart prefix range from the URL and lets it lead the sort', () => {
+      // `smart:<term>` holds what smart classified; the range is re-derived on
+      // load, and as a `between` it takes the sort so the index seek is used.
+      searchParamsRef.current = new URLSearchParams('nome=smart:ali');
+      buildPipelineSpy.mockClear();
+      const meta = {
+        ...metaBase,
+        defaultQuery: {
+          where: [{ field: 'tipo', value: '0' }],
+          liveEqualityFields: ['nome'],
+          orderBy: [{ field: 'observacoes', direction: 'desc' as const }],
+          limit: 25,
+        },
+      };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          meta={meta}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (input) => {
+                  const value = input.toUpperCase();
+                  return { op: 'between', value, valueTo: value + '\uf8ff' };
+                },
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      expect(buildPipelineSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          filters: [
+            { field: 'tipo', op: 'eq', value: '0' },
+            { field: 'nome', op: 'gte', value: 'ALI' },
+            { field: 'nome', op: 'lte', value: 'ALI\uf8ff' },
+          ],
+          orderBy: [{ field: 'nome', direction: 'desc' }],
+        }),
+      );
+      expect(screen.getByText('Nome começa com "ALI"')).toBeTruthy();
+    });
+
     it('streams the default query and switches to a pipeline for undeclared filters', () => {
       const meta = {
         ...metaBase,
