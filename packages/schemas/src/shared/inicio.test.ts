@@ -97,7 +97,8 @@ describe('dispatch counters and destination sets', () => {
     row('future-ready', 9000, ESTADO_FRETE.checkFinalizado),
     row('future-packed', 9000, ESTADO_FRETE.empacotado),
     row('old-ready', 999, ESTADO_FRETE.checkFinalizado),
-    row('posted', 1500, ESTADO_FRETE.aCaminho),
+    row('posted', 1500, ESTADO_FRETE.postado),
+    row('in-transit', 1500, ESTADO_FRETE.aCaminho),
     row('incoming', 1500, ESTADO_FRETE.iniciado, false, { ehSaida: false }),
     row('unpaid', 1500, ESTADO_FRETE.iniciado, false, { estado: ESTADO_PEDIDO.iniciado }),
     row('other-channel', 1500, ESTADO_FRETE.iniciado, false, {

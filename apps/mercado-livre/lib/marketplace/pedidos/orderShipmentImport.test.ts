@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import type { Firestore } from 'firebase-admin/firestore';
 import { MercadoLivreHttpError, type MercadoLivreApi } from '@delfrance/integrations-mercado-livre';
+import { ESTADO_FRETE, ESTADO_PEDIDO } from '@delfrance/schemas';
 
 // Isolate this handler's own orchestration from `resolvePrazoDespacho`'s
 // internal decision tree (SLA fetch / schedule search) — that module has its
@@ -255,6 +256,7 @@ function makeShipment(opts: {
   id: number;
   orderId?: number | null;
   status?: string;
+  substatus?: string;
   lastUpdated?: string | null;
   trackingNumber?: string | null;
 }): DocData {
@@ -265,7 +267,7 @@ function makeShipment(opts: {
     // pass `orderId: null` to force the `getShipmentOrders` fallback.
     order_id: opts.orderId === undefined ? 1 : opts.orderId,
     status: opts.status ?? 'shipped',
-    substatus: null,
+    substatus: opts.substatus ?? null,
     tracking_number: opts.trackingNumber ?? null,
     last_updated:
       opts.lastUpdated === undefined ? '2026-01-15T00:00:00.000-03:00' : opts.lastUpdated,
@@ -475,6 +477,70 @@ describe('importShipmentMercadoLivre — staleness', () => {
 });
 
 describe('importShipmentMercadoLivre — happy path write', () => {
+  it('keeps a checked-out freight pending carrier handoff after a printed-label update', async () => {
+    const db = new FakeDb();
+    seedConta(db);
+    seedIntFreteCanonico(db);
+    seedOrderMl(db, 'pedido-1', 1);
+    db.seed('pedidos', 'pedido-1', {
+      estado: ESTADO_PEDIDO.pago,
+      ehSaida: true,
+      integracaoPedidoOuterRef: `documents/integracao/${INTEGRACAO_ID}`,
+      freteInicial: {
+        estado: ESTADO_FRETE.despachoAutorizado,
+        externalId: '777',
+        ultimaModificacao: Date.parse('2026-01-10T00:00:00.000Z') * 1000,
+        prazoDespacho: Date.parse('2026-01-15T23:00:00.000Z') * 1000,
+      },
+    });
+
+    const getShipment = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeShipment({
+          id: 777,
+          status: 'ready_to_ship',
+          substatus: 'printed',
+          lastUpdated: '2026-01-15T12:00:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeShipment({
+          id: 777,
+          status: 'ready_to_ship',
+          substatus: 'printed',
+          lastUpdated: '2026-01-15T12:30:00.000Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeShipment({ id: 777, status: 'shipped', lastUpdated: '2026-01-15T13:00:00.000Z' }),
+      );
+    const args = deps(db, makeApi({ getShipment }));
+    const applied = { pedidoId: 'pedido-1', skipped: null };
+
+    expect(await importShipmentMercadoLivre(args, 777)).toEqual(applied);
+    const pedido = db.docs('pedidos').get('pedido-1')!;
+    const frete = pedido.freteInicial as DocData;
+    expect(frete.estado).toBe(ESTADO_FRETE.aguardandoPostagem);
+
+    // This is the freight state written by the warehouse checkout.
+    db.seed('pedidos', 'pedido-1', {
+      ...pedido,
+      freteInicial: { ...frete, estado: ESTADO_FRETE.checkFinalizado },
+    });
+    expect(await importShipmentMercadoLivre(args, 777)).toEqual(applied);
+    expect(db.lastPatch('pedidos', 'pedido-1')!.freteInicial).toMatchObject({
+      estado: ESTADO_FRETE.checkFinalizado,
+      ultimaModificacao: Date.parse('2026-01-15T12:30:00.000Z') * 1000,
+      prazoDespacho: frete.prazoDespacho,
+    });
+
+    expect(await importShipmentMercadoLivre(args, 777)).toEqual(applied);
+    expect(db.lastPatch('pedidos', 'pedido-1')!.freteInicial).toMatchObject({
+      estado: ESTADO_FRETE.postado,
+    });
+  });
+
   it('merges freteInicial (preserving unmapped + null-mapped fields and estado) and writes EXACTLY {freteInicial, ultimaModificacao}', async () => {
     const db = new FakeDb();
     seedConta(db);
