@@ -2052,6 +2052,9 @@ describe('lib/lojaIntegrada layout', () => {
       'lib/lojaIntegrada/estoque/planoEstoqueLi.ts',
       'lib/lojaIntegrada/estoque/processarEstoque.ts',
     ]);
+    // Exactly once in the publish's stock step.
+    const publicacao = join(RAIZ_APP, 'lib/lojaIntegrada/anuncio/publicacaoFilho.ts');
+    expect(readFileSync(publicacao, 'utf8').split(opcao)).toHaveLength(2);
     // A dependency, never a payload field: no task schema names it.
     for (const tarefa of ['tarefaEstoqueLojaIntegrada.ts', 'tarefaPrecoLojaIntegrada.ts']) {
       const texto = readFileSync(join(RAIZ_REPO, 'packages', 'schemas', 'src', tarefa), 'utf8');
