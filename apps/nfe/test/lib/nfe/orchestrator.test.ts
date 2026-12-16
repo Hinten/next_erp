@@ -79,6 +79,7 @@ import {
 } from '../../../lib/nfe/orchestrator';
 import type { NFeBaseRuntime, NFeRuntime } from '../../../lib/nfe/runtime';
 import type { ConsultaTaskInput, TaskScheduler } from '../../../lib/nfe/tasks';
+import { SLOTS_ENCERRADOS, slotEncerradoDoc } from '../../helpers/slots-encerrados';
 import { assertSignedXmlNeverLost } from '../../helpers/xml-invariant';
 
 const CHAVE = '35260514200166000187550010000000071000000018';
@@ -2942,6 +2943,81 @@ describe('emitirPedido — dedup (stable s${tpEmis} doc id)', () => {
     const cfgWrite = writes.find((w) => w.path === 'filiais/F-1/nfeconfig/default');
     expect(cfgWrite?.data.numeracao_atual).toBe(100); // unchanged — reused
     expect(cfgWrite?.data.idLote).toBe(21); // 20 + 1 — still bumped
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A closed slot is reported, never regenerated (`slotEncerrado`). After a
+// cancelamento by this app the slot stays `cancelada` with the EVENT's cStat
+// (135/155/573) — not in STATUS_BLOQUEADORES — so a re-emit took the reuse
+// branch: it regenerated with the número/série/cNF SEFAZ had consumed, re-sent
+// it, and the full overwrite wiped the cancelled `xml_nfe_proc`. The same for a
+// numeracaoInutilizada doc, whatever its cStat.
+// ---------------------------------------------------------------------------
+
+describe('emitirPedido — a closed slot is reported, never regenerated (slotEncerrado)', () => {
+  const NFEV4 = 'pedidos/PED-1/nfev4/s1';
+  const CONFIG = 'filiais/F-1/nfeconfig/default';
+
+  it.each(SLOTS_ENCERRADOS)(
+    '$caso → reused as is: nothing generated, sent or written',
+    async (slot) => {
+      const events: string[] = [];
+      const { fs, writes, docs } = fakeFirestore({
+        events,
+        nfeConfig: { numeracao_atual: 100, serie: 1, idLote: 20, ambiente: '2' },
+      });
+      docs[NFEV4] = slotEncerradoDoc(slot, CHAVE, 1);
+      const antes = { ...docs[NFEV4] };
+      vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+
+      const result = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+      expect(result.reused).toBe(true);
+      expect(result.estado).toBe(slot.estado);
+      expect(result.chave).toBe(CHAVE);
+      expect(result.cStat).toBe(slot.cStat ?? '');
+      expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+      expect(vi.mocked(signNFe)).not.toHaveBeenCalled();
+      expect(vi.mocked(autorizarLote)).not.toHaveBeenCalled();
+      // Neither counter moves: no número, no lote.
+      expect(writes.some((w) => w.path === CONFIG)).toBe(false);
+      expect(docs[CONFIG]).toMatchObject({ numeracao_atual: 100, idLote: 20 });
+      // The slot is untouched — its idLote, and above all the cancelled proc.
+      expect(writes.some((w) => w.path.startsWith('pedidos/PED-1/nfev4/'))).toBe(false);
+      expect(docs[NFEV4]).toEqual(antes);
+      expect(docs[NFEV4]?.xml_nfe_proc).toBe(antes.xml_nfe_proc);
+    },
+  );
+
+  it('near-miss: a rejeitada slot of the same shape still regenerates with its SAME número/série/cNF and is re-sent', async () => {
+    const events: string[] = [];
+    const { fs, writes, docs } = fakeFirestore({
+      events,
+      nfeConfig: { numeracao_atual: 100, serie: 1, idLote: 20, ambiente: '2' },
+    });
+    docs[NFEV4] = {
+      ...slotEncerradoDoc(SLOTS_ENCERRADOS[0]!, CHAVE, 1),
+      estado: ESTADO_NFE.rejeitada,
+      cStat: '215',
+      xMotivo: 'Rejeicao: Falha no Schema XML',
+      xml_nfe_proc: null,
+      xml_assinado: '<signed/>',
+    };
+    vi.mocked(autorizarLote).mockResolvedValue(RET_ENVI_103);
+
+    const result = await emitirPedido(fs, fakeRuntime(), 'PED-1');
+
+    expect(result.reused).toBe(false);
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
+    const gen = vi.mocked(generateNFe).mock.calls[0]?.[0];
+    expect(gen?.numeracao).toBe(7);
+    expect(gen?.cNF).toBe(CHAVE.slice(35, 43));
+    const nfeWrite = writes.find((w) => w.path === NFEV4);
+    expect(nfeWrite?.data).toMatchObject({ numeracao: 7, serie: 1, estado: ESTADO_NFE.enviando });
+    const cfgWrite = writes.find((w) => w.path === CONFIG);
+    expect(cfgWrite?.data.numeracao_atual).toBe(100); // the número is reused
+    expect(cfgWrite?.data.idLote).toBe(21); // a fresh lote
   });
 });
 

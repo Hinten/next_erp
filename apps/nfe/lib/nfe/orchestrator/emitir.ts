@@ -13,7 +13,6 @@ import {
   consultarSituacaoNFe,
   extractCNFFromChave,
   generateNFe,
-  isBloqueada,
   isCStat,
   NFeConfigNotFoundError,
   NFeTransportError,
@@ -24,6 +23,7 @@ import {
   resolveTpEmis,
   sanitizeNFeText,
   signNFe,
+  slotEncerrado,
   type NFeStatePatch,
   type SefazCall,
   type SefazOutcome,
@@ -464,7 +464,7 @@ export function buildNfeDocWrite(
  * §1 a sync reply — whose LOTE cStat was 103/104/105
  * (`patchForLoteSemRecibo`): the doc matches this predicate's shape, but it
  * carries a `STATUS_BLOQUEADORES` cStat, so both emit paths stop at
- * `isBloqueada` BEFORE this branch. An operator re-emit of it is a no-op — the
+ * `slotEncerrado` BEFORE this branch. An operator re-emit of it is a no-op — the
  * persisted doc comes back `reused` (the web dialog's "Em processamento") with
  * no SEFAZ call and no regeneration — and only the backstop sweep's
  * `consSitNFe(chave)` ever recovers it.
@@ -601,7 +601,7 @@ export async function runAllocateGenerateSignTx(
     const nfeSnap = await tx.get(nfeRef);
     const existing = nfeSnap.exists ? (nfeSnap.data() as NotaFiscalEletronica) : null;
 
-    // EPEC-approved docs (estado 'p') are checked BEFORE isBloqueada — their
+    // EPEC-approved docs (estado 'p') are checked BEFORE slotEncerrado — their
     // event cStat (135/136) is not in STATUS_BLOQUEADORES, so they'd
     // otherwise fall into the reuse branch and re-send a duplicate EPEC.
     // The emit cycle routes them into the pós-EPEC full transmission.
@@ -609,16 +609,20 @@ export async function runAllocateGenerateSignTx(
       return { skip: true, epecPending: true, existing };
     }
 
-    // Bloqueada NFes (cStat in STATUS_BLOQUEADORES) short-circuit —
-    // covers both the normal pre-check AND the race where another emit
-    // wrote the doc between attempts of this transaction.
+    // A closed slot short-circuits (`slotEncerrado`: a STATUS_BLOQUEADORES
+    // cStat, or a cancelada / numeracaoInutilizada doc whatever its cStat —
+    // a cancelamento by this app leaves the event's 135/155/573, which no
+    // cStat check catches). Regenerating it would re-send a número SEFAZ
+    // already consumed and overwrite its `xml_nfe_proc`. Covers both the
+    // normal pre-check AND the race where another emit wrote the doc between
+    // attempts of this transaction.
     // An EPEC an earlier, DIFFERENT send holds this número/chave for (#1675,
     // fresh bytes + 485/573): never re-sent — manual conciliation only.
-    if (existing && (isBloqueada(existing.cStat) || epecPendenteDeConciliacao(existing))) {
+    if (existing && (slotEncerrado(existing) || epecPendenteDeConciliacao(existing))) {
       safeLog(
         'debug',
-        `[nfe/orchestrator] pedido '${pedidoId}' has existing bloqueada NFe ` +
-          `(cStat=${existing.cStat}) — skipping emit and returning persisted state`,
+        `[nfe/orchestrator] pedido '${pedidoId}' has a closed NFe slot ` +
+          `(estado=${existing.estado}, cStat=${existing.cStat}) — skipping emit and returning persisted state`,
       );
       return { skip: true, existing };
     }
@@ -661,8 +665,8 @@ export async function runAllocateGenerateSignTx(
 
     safeLog(
       'debug',
-      `[nfe/orchestrator] No bloqueada NFe found for pedidoId '${pedidoId}' — proceeding with emit. ` +
-        `Existing NFe doc ${existing ? 'is not bloqueada (cStat=' + existing.cStat + ')' : 'does not exist'}.`,
+      `[nfe/orchestrator] No closed NFe slot found for pedidoId '${pedidoId}' — proceeding with emit. ` +
+        `Existing NFe doc ${existing ? 'is not closed (cStat=' + existing.cStat + ')' : 'does not exist'}.`,
     );
 
     const cfgSnap = await tx.get(nfeConfigRef);
@@ -906,7 +910,9 @@ export async function runChunkAllocateTx(
         members.push({ skip: true, pedidoId: sp.pedidoId, prep: sp.prep, existing });
         continue;
       }
-      if (existing && (isBloqueada(existing.cStat) || epecPendenteDeConciliacao(existing))) {
+      // A closed slot (`slotEncerrado`, see runAllocateGenerateSignTx) never
+      // rides a lote: no reuse stamp, no regenerate — reported as is.
+      if (existing && (slotEncerrado(existing) || epecPendenteDeConciliacao(existing))) {
         members.push({ skip: true, pedidoId: sp.pedidoId, prep: sp.prep, existing });
         continue;
       }
@@ -1645,7 +1651,7 @@ export interface LoteSemReciboPatch {
  *    about any member: the doc stays `enviando` with the cStat recorded —
  *    never `aprovada` without a proc, never a número-reusing `rejeitada`. A
  *    re-emit then either reports it (a `STATUS_BLOQUEADORES` cStat — 100/101/
- *    102/104/150/151 — stops it at `isBloqueada`) or retransmits the SAME
+ *    102/104/150/151 — stops it at `slotEncerrado`) or retransmits the SAME
  *    stored bytes as a #396 crash-window anchor (every other one); it never
  *    regenerates. The doc has no `proximaConsultaEm`, so the sweep's
  *    due-fallback (`isStuckEnviando`) picks it up once its
