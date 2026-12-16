@@ -730,6 +730,12 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **The grupo** gains `vinculosVariacoesAmazon`, the per-conta pre-fill of a family's axis values: an untyped array, tolerant like the Loja Integrada field. The web's grupo form hides it, and a copied grupo starts with `null`. The older `linksVariacoesAmazon` field is unchanged.
   - **The unit rule** (a link's holder, the unit a dono stands for, refusal 4) moved unchanged from `apps/amazon` to `packages/schemas`, so the web can use it; the app re-exports it under the old names, and its `estrutura.test.ts` refuses any use of the family helpers there.
   - **No rules, index, TTL or migration change:** `prodAmazon` stays a loose pass-through domain, and every new field is optional, so a stored doc without one still parses.
+- **Amendment (2026-12-16, PRs 11-c1 … 11-c3: the read-only family page; no Amazon call, no write, and no link to it yet):**
+  - **`/produtos/<id>/amazon/<contaId>`** lists a produto's family (the root and up to 50 children by `nome`) and, per row, that conta's Amazon docs: one entry per exact SKU, the doc kind, the stored stock and price outcomes with their dates, and one issue count. Imported issues have their own counter, outside that count. A child moves to its root, keeping `?sku=` and adding `?produto=<child>`. Until a later PR of this step adds the link, the page is reachable by URL only.
+  - **Reads:** the address is checked before any read; one-shot reads, never a listener, with the partitions 5 at a time; an answer from the browser cache is marked, and a cached miss never reads as "não existe". It writes nothing, so a later editor must re-read inside its own guarded write.
+  - **11-c1:** the latest-stored-outcome rule moved from `apps/amazon` to `packages/schemas` (`envioMaisRecenteAmazon`), so the page and the stock and price tasks pick the same outcome; the produto tab names a family's sole member through one web helper; and the `prodAmazon` COLLECTION key index joined `PERMANENTES`, so #1896 keeps the per-produto read bounded.
+  - **11-c2:** the page, its reads and its rows (`apps/web/lib/amazon/familia.ts`, `leituraFamilia.ts`).
+  - **11-c3:** each send's problem list, the imported-issue block, and one proving read for a member the children read missed.
 
 ### Step 12: Stock sync — PRE
 
