@@ -11,7 +11,7 @@ import { dereferenceOuterRef } from '@/lib/data/dereferenceOuterRef';
 export interface IntegracaoPickerProps {
   db: Firestore;
   value: unknown;
-  onChange: (next: string | null) => void;
+  onChange: (next: string | null, tabelaNormal: string | null) => void;
   label?: string;
   required?: boolean;
   disabled?: boolean;
@@ -29,7 +29,7 @@ export function IntegracaoPicker({
 }: IntegracaoPickerProps) {
   // The SHARED `['integracoes']` read — see `useIntegracoes`. It must not be
   // re-issued here under the same key with a different row shape.
-  const { rows, query } = useIntegracoes(db);
+  const { rows, byId, query } = useIntegracoes(db);
 
   const currentId = useMemo(() => {
     const r = dereferenceOuterRef(db, value);
@@ -51,7 +51,10 @@ export function IntegracaoPicker({
       data={options}
       value={currentId}
       onChange={(id) => {
-        onChange(id ? `documents/${integracaoCollection.resolvePath({})}/${id}` : null);
+        onChange(
+          id ? `documents/${integracaoCollection.resolvePath({})}/${id}` : null,
+          id ? (byId.get(id)?.tabelaNormalOuterRef ?? null) : null,
+        );
       }}
       required={required}
       disabled={disabled || query.isLoading}
@@ -59,6 +62,7 @@ export function IntegracaoPicker({
       placeholder={query.isLoading ? 'Carregando…' : 'Selecione uma integração'}
       searchable
       clearable
+      clearButtonProps={{ 'aria-label': 'Limpar integração', 'aria-hidden': false }}
       nothingFoundMessage="Nenhuma integração encontrada"
     />
   );

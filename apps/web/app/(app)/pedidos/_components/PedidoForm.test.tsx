@@ -297,6 +297,29 @@ import {
 } from '@delfrance/schemas';
 import { PedidoForm } from './PedidoForm';
 
+it.each([true, false])('seeds a clean ordinary draft once (ehSaida=%s)', (ehSaida) => {
+  const draft = (id: string) => (
+    <MantineTestProvider>
+      <PedidoForm
+        ehSaida={ehSaida}
+        onSubmit={async () => {}}
+        novoDefaults={{
+          integracaoPedidoOuterRef: `documents/integracao/${id}`,
+          listaDePrecosOuterRef: `documents/listaDePrecos/${id}`,
+          operacaoPedidoOuterRef: null,
+        }}
+      />
+    </MantineTestProvider>
+  );
+  const { rerender } = render(draft('initial'));
+  const fields = () => screen.getByTestId('exchange-fields').textContent;
+  expect(fields()).toBe('documents/integracao/initial|documents/listaDePrecos/initial');
+  expect(guardState.dirty).toBe(false);
+  fireEvent.click(screen.getByText('Alterar seleção'));
+  rerender(draft('refreshed'));
+  expect(fields()).toBe('documents/integracao/manual|documents/listaDePrecos/manual');
+});
+
 it('keeps manual exchange selections across a refresh and tab switch', () => {
   const draft = (id: string) => (
     <MantineTestProvider>
