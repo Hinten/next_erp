@@ -1,3 +1,4 @@
+import { FirebaseError } from 'firebase/app';
 import { getDoc, getDocs, type Firestore } from 'firebase/firestore';
 import {
   buildQuery,
@@ -6,7 +7,12 @@ import {
   whereEqual,
   whereOp,
 } from '@delfrance/data';
-import { docIdSchema, parseProdutoMercadoLivreOuterRef } from '@delfrance/schemas';
+import {
+  type Produto,
+  gtinFiscal,
+  docIdSchema,
+  parseProdutoMercadoLivreOuterRef,
+} from '@delfrance/schemas';
 import type { SearchIdResolution } from '@delfrance/ui';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { produtoMercadoLivreLinkCollection } from '@/lib/data/produtoMercadoLivreLinkCollection';
@@ -28,14 +34,7 @@ export const MAX_PRODUTOS_BUSCA = 30;
 /**
  * Fewest digits any term needs before it is read as a marketplace item id.
  *
- * ML item ids run 10–13 digits, so a short number is far more likely an SKU —
- * and it still resolves, because the SKU lookups below run for every term
- * regardless. The threshold only decides whether we ALSO spend three queries
- * probing the id fields for it.
- *
- * ⚠️ It guards the PREFIXED branch too, not just bare numbers. Without it
- * `MAX-3` was read as an item id on a single digit, and the cost of a wrong
- * claim is not a wasted query — see {@link resolveProdutoIdsPorTermo}.
+ * Short numbers are usually SKUs. Require the same minimum on prefixed ids.
  */
 const MIN_DIGITOS_ID = 5;
 
@@ -82,7 +81,8 @@ const ML_SITE_IDS = [
 // ⚠️ `[0-9]`, not `\d`: this pattern is assembled as a STRING, and a
 // template literal swallows a lone `\d` into a bare `d` — a regex that
 // silently matches the LETTER. The character class has no escape to lose.
-const RE_ID_COM_SITE = new RegExp(`^(${ML_SITE_IDS.join('|')})-?([0-9]+)$`, 'i');
+// MLBU denotes a Brazilian User Product, distinct from an MLB item.
+const RE_ID_COM_SITE = new RegExp(`^(MLBU|${ML_SITE_IDS.join('|')})-?([0-9]+)$`, 'i');
 const RE_SO_DIGITOS = /^\d+$/;
 
 /**
@@ -106,7 +106,7 @@ export interface MarketplaceIdTerm {
    * ⚠️ Load-bearing, not descriptive. Typing `MLB1234567890` says "listing", so
    * its miss is an answer. Typing `12345` says nothing of the kind — this file
    * itself calls that "far more likely an SKU" — so its miss must not be
-   * allowed to suppress the nome search. See {@link resolveProdutoIdsPorTermo}.
+   * allowed to suppress the nome search. See {@link etapasBuscaProduto}.
    */
   bareNumber: boolean;
 }
@@ -259,212 +259,146 @@ function limitarIds(
   return { ids: todos.slice(0, cap), truncated: todos.length > cap };
 }
 
-/**
- * Resolve a search term to the produtos the catalog list should show.
- *
- * The `/produtos` list filters `paiId == null`, so every hit has to be mapped
- * to its family ANCHOR — resolving a variation child would hand the list an id
- * it then silently drops, which reads exactly like "not found".
- *
- * ⚠️ The anchor hop is not TOTAL, and the gap is accepted rather than missed. A
- * variation child whose parent has been deleted resolves to a `paiId` that no
- * longer exists, and the list renders empty with no explanation. Verifying the
- * anchor would double the cost of every hit to produce a DIFFERENT empty table:
- * nothing here can tell "parent deleted" from "parent not readable".
- *
- * Three groups, and only one of them always runs:
- *
- * - **The SKU group always runs.** An SKU is an arbitrary string; nothing about
- *   `CAM-PRETA-M` distinguishes it from the start of a produto name, so there
- *   is no term shape that could trigger it. Running it for every term is what
- *   makes the single box able to answer an SKU at all.
- * - **The marketplace-id group runs only for a term shaped like an item id**,
- *   because those probes are pointless for anything else.
- * - **The document-id probe runs for any term that could BE a document id** —
- *   which is nearly any term without whitespace, since produto ids have no one
- *   shape (20-char auto-ids here, 64-char hashes in the legacy corpus, and raw
- *   alphanumeric seller SKUs among the produtos the Flutter app imported).
- *   It is a single point read, so breadth is cheap.
- *
- * Return contract (see `search.resolveIds` in `@delfrance/ui`):
- * `null` → not ours, fall through to the nome search. `{ ids: [] }` → the term
- * NAMED one produto and nothing matched, so show an empty list rather than the
- * nome search's separate miss for a term nobody meant as a name.
- *
- * ⚠️ Two shapes earn that `{ ids: [] }`: a SITE-PREFIXED marketplace id, and a
- * produto PATH (`/produtos/<id>/editar`, `documents/produtos/<id>`). Both are
- * an operator pointing at one produto.
- *
- * ⚠️ A BARE-NUMBER miss returns `null`, not `{ ids: [] }`, and the asymmetry is
- * deliberate. `MLB1234567890` is the operator saying "listing", so its miss is
- * an answer. `12345` says nothing of the kind — this file calls it "far more
- * likely an SKU" — and a produto named `10000 Lumens …` must stay reachable by
- * typing its name. Costs nothing when the term really was an id: the nome
- * prefix search then matches nothing either.
- *
- * ⚠️ A BARE DOCUMENT-ID miss falls through for the same reason, and the legacy
- * corpus is why it must. The Flutter ML import wrote the seller's
- * `seller_custom_field` straight in as the produto's document id, constrained
- * only to `^[a-zA-Z0-9]+$` — so in production a produto id can BE an SKU, of
- * any length, digits included. A bare term is therefore never unambiguous.
- */
-export async function resolveProdutoIdsPorTermo(
+export type EtapaIdentificador = 'codigo' | 'documento' | 'anuncio' | 'links';
+export type EtapaProduto = EtapaIdentificador | 'prefixo' | 'texto' | 'trecho';
+
+// A bare term can be a legacy SKU or document id regardless of its shape.
+// These heuristics only change priority. Never normalize case or strip zeros.
+export function etapasBuscaProduto(
+  input: string,
+  destino: 'catalogo' | 'seletor' = 'catalogo',
+): EtapaProduto[] {
+  const term = input.trim();
+  if (!term) return [];
+  const doc = parseDocumentIdTerm(term);
+  if (doc?.fromPath) return ['documento'];
+  const ml = parseMarketplaceIdTerm(term);
+  if (ml && !ml.bareNumber) return ['anuncio'];
+  const longId = /^[A-Za-z0-9]{20,}$/.test(term) && !/^\d+$/.test(term);
+  const code = !/\s/.test(term) && /[0-9_./-]/.test(term);
+  const steps: EtapaProduto[] = [];
+  if (!code && !longId) steps.push('prefixo');
+  if (longId) steps.push('documento');
+  steps.push('codigo');
+  // A hyphenated name can also be the parent's legacy document id. The
+  // catalog targets one family, but pickers must offer its children too.
+  const preferPrefix = destino === 'seletor' && code && !longId && !ml;
+  if (preferPrefix) steps.push('prefixo');
+  if (doc && !longId) steps.push('documento');
+  if (code && !longId && !ml && !preferPrefix) steps.push('prefixo');
+  steps.push('links');
+  if (longId || ml) steps.push('prefixo');
+  steps.push('texto', 'trecho');
+  return steps;
+}
+
+export function filtroSkuProduto(input: string) {
+  const value = input.trim();
+  return etapasBuscaProduto(value)[0] === 'prefixo'
+    ? { op: 'between' as const, value, valueTo: value + '\uf8ff' }
+    : { op: 'eq' as const, value };
+}
+
+export interface ProdutoEncontrado {
+  id: string;
+  data: Produto;
+}
+
+export async function consultarProduto(
   db: Firestore,
   term: string,
-  cap: number = MAX_PRODUTOS_BUSCA,
-): Promise<SearchIdResolution | null> {
-  const trimmed = term.trim();
-  if (trimmed === '') return null;
-
-  const idTerm = parseMarketplaceIdTerm(trimmed);
-  const docIdTerm = parseDocumentIdTerm(trimmed);
-  // One over the cap: enough to know the answer was cut, without paying for a
-  // page of results nobody will see.
-  const fetchLimit = cap + 1;
-
-  // A variation link doc lives under the variation CHILD; its
-  // `produtoMercadoLivreOuterRef` names the anchor's link doc, so the anchor
-  // comes free. A row whose ref is missing or malformed (the legacy corpus
-  // predates the field) falls back to a `paiId` read, collected here and done
-  // in ONE batch rather than a read per row.
-  const semOuterRef: string[] = [];
-  const ancoraDeVariacao = (ref: unknown, childId: string | undefined): string | null => {
-    const parsed = parseProdutoMercadoLivreOuterRef(ref);
-    if (parsed) return parsed.produtoId;
-    if (childId) semOuterRef.push(childId);
-    return null;
-  };
-
-  const pmlGroup = groupQuery(
-    db,
-    'produtoMercadoLivre',
-    produtoMercadoLivreLinkCollection.converter,
+  etapa: 'codigo' | 'documento',
+  limit: number,
+): Promise<ProdutoEncontrado[]> {
+  if (etapa === 'documento') {
+    const doc = parseDocumentIdTerm(term);
+    if (!doc) return [];
+    const snap = await getDoc(produtoCollection.docRef(db, {}, doc.id)).catch((err: unknown) => {
+      // Only a speculative offline point miss may fall through to cached queries.
+      if (!doc.fromPath && err instanceof FirebaseError && err.code === 'unavailable') return null;
+      throw err;
+    });
+    return snap?.exists() ? [{ id: snap.id, data: snap.data() }] : [];
+  }
+  const fields = gtinFiscal(term) ? ['gtin', 'sku'] : ['sku'];
+  const matches = await Promise.all(
+    fields.map(async (field) => {
+      const snap = await getDocs(
+        buildQuery(produtoCollection.ref(db, {}), [
+          whereEqual(field, term),
+          limitConstraint(limit),
+        ]),
+      );
+      return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+    }),
   );
-  const variacaoGroup = groupQuery(
+  return matches.flat();
+}
+
+/** Resolve one marketplace stage. Pickers can select a child directly. */
+export async function consultarVinculos(
+  db: Firestore,
+  term: string,
+  etapa: 'anuncio' | 'links',
+  limit: number,
+  parents: boolean,
+) {
+  const item = parseMarketplaceIdTerm(term);
+  const pml = groupQuery(db, 'produtoMercadoLivre', produtoMercadoLivreLinkCollection.converter);
+  const variacao = groupQuery(
     db,
     'variacaoMercadoLivre',
     variacaoMercadoLivreLinkCollection.converter,
   );
-
-  const tarefas: Array<Promise<Array<string | null | undefined>>> = [
-    // 0. The produto's OWN document id — the identifier an operator always has,
-    //    because it sits in the address bar of every produto page they open.
-    //    One point read, no index, the cheapest probe in this file.
-    //
-    //    ⚠️ FIRST in the array, and that is not cosmetic: `limitarIds` dedupes
-    //    and slices in INSERTION order, so whichever task runs first is the one
-    //    the cap cannot drop. An exact id is the most precise answer this box
-    //    can give; it must not be the hit that falls off the end.
-    //
-    //    ⚠️ The only task here that CATCHES, because `getDoc` is the only one
-    //    that rejects where the others degrade. Verified in the installed SDK
-    //    (`@firebase/firestore` 4.14.1, `common-*.node.mjs`): a point read of a
-    //    MISSING document while offline hits `if (!exists && snap.fromCache)`
-    //    and rejects `UNAVAILABLE`, where `getDocs` resolves from cache. Without
-    //    this catch one offline probe fails the WHOLE box — including the plain
-    //    name searches the three SKU queries would still have answered.
-    //    It hides nothing real: task 1 reads the same `produtos` collection
-    //    uncaught, so a genuine permission failure still surfaces there.
-    //    ⚠️ That last argument rests on the RULESET shape, which `rules-gen`
-    //    regenerates: `produtos` grants `allow read` — `get` AND `list` — under
-    //    ONE predicate (`isSuperUser() || p('d_produto', 1)`). Split them and a
-    //    denied point read beside a permitted `list` becomes a silent swallow.
-    ...(docIdTerm
-      ? [
-          getDoc(produtoCollection.docRef(db, {}, docIdTerm.id))
-            // ⚠️ The catch sits on the READ, not on the chain. Chained after the
-            // `.then` it would also swallow anything the anchor hop throws —
-            // wider than the rejection it exists for, and a bug in there would
-            // then read as "produto not found" instead of surfacing.
-            .catch(() => null)
-            .then((snap) =>
-              // The anchor hop, exactly as in lookup 1: the list filters
-              // `paiId == null`, so a pasted VARIATION CHILD id has to come back
-              // as its parent or the row is dropped without a word.
-              snap?.exists() ? [snap.data().paiId ?? snap.id] : [],
-            ),
-        ]
-      : []),
-
-    // 1. The produto's own SKU. Not filtered to `paiId == null`: a variation
-    //    child carries its own SKU and is what an operator scans off a label,
-    //    so match it and hand back its parent.
-    getDocs(
-      buildQuery(produtoCollection.ref(db, {}), [
-        whereEqual('sku', trimmed),
-        limitConstraint(fetchLimit),
-      ]),
-    ).then((snap) => snap.docs.map((d) => d.data().paiId ?? d.id)),
-
-    // 2. The SKU registered on the listing itself, which routinely differs from
-    //    the ERP's — it is whatever was sent to ML as `seller_custom_field`.
-    getDocs(buildQuery(pmlGroup, [whereEqual('sku', trimmed), limitConstraint(fetchLimit)])).then(
-      (snap) => snap.docs.map((d) => d.ref.parent.parent?.id),
-    ),
-
-    // 3. Same, per User-Products member.
-    getDocs(
-      buildQuery(variacaoGroup, [whereEqual('sku', trimmed), limitConstraint(fetchLimit)]),
-    ).then((snap) =>
-      snap.docs.map((d) =>
-        ancoraDeVariacao(d.data().produtoMercadoLivreOuterRef, d.ref.parent.parent?.id),
-      ),
-    ),
-  ];
-
-  if (idTerm) {
-    tarefas.push(
-      // 4. The anchor link's `id`. ⚠️ Under User Products this field is
-      //    `familyId ?? itemId`, so a member's own MLB will NOT be here — which
-      //    is exactly why query 5 exists rather than being a nicety.
-      getDocs(
-        buildQuery(pmlGroup, [whereOp('id', 'in', idTerm.candidates), limitConstraint(fetchLimit)]),
-      ).then((snap) => snap.docs.map((d) => d.ref.parent.parent?.id)),
-
-      // 5. A User-Products member's own item id.
-      getDocs(
-        buildQuery(variacaoGroup, [
-          whereOp('itemId', 'in', idTerm.candidates),
-          limitConstraint(fetchLimit),
-        ]),
-      ).then((snap) =>
-        snap.docs.map((d) =>
-          ancoraDeVariacao(d.data().produtoMercadoLivreOuterRef, d.ref.parent.parent?.id),
-        ),
+  const semOuterRef: string[] = [];
+  const consultas: Promise<(string | undefined)[]>[] = [];
+  function buscar(field: string, variationField: string, value: string | string[]) {
+    const constraint = (key: string) =>
+      typeof value === 'string' ? whereEqual(key, value) : whereOp(key, 'in', value);
+    consultas.push(
+      getDocs(buildQuery(pml, [constraint(field), limitConstraint(limit)])).then((snap) =>
+        snap.docs.map((d) => d.ref.parent.parent?.id),
       ),
     );
-
-    // 6. The legacy numeric variation id, off an order line rather than a URL.
-    if (idTerm.variationId !== null) {
-      tarefas.push(
-        getDocs(
-          buildQuery(variacaoGroup, [
-            whereEqual('id', idTerm.variationId),
-            limitConstraint(fetchLimit),
-          ]),
-        ).then((snap) =>
-          snap.docs.map((d) =>
-            ancoraDeVariacao(d.data().produtoMercadoLivreOuterRef, d.ref.parent.parent?.id),
-          ),
-        ),
-      );
-    }
+    buscarVariacao(constraint(variationField));
   }
-
-  const encontrados = (await Promise.all(tarefas)).flat();
-
-  if (semOuterRef.length > 0) {
-    const filhos = await getDocsByIds(db, produtoCollection, semOuterRef.slice(0, fetchLimit));
-    for (const [childId, filho] of filhos) encontrados.push(filho.paiId ?? childId);
+  function buscarVariacao(filter: ReturnType<typeof whereEqual>) {
+    consultas.push(
+      getDocs(buildQuery(variacao, [filter, limitConstraint(limit)])).then((snap) =>
+        snap.docs.map((d) => {
+          const child = d.ref.parent.parent?.id;
+          if (!parents) return child;
+          const ref = parseProdutoMercadoLivreOuterRef(d.data().produtoMercadoLivreOuterRef);
+          if (!ref && child) semOuterRef.push(child);
+          return ref?.produtoId;
+        }),
+      ),
+    );
   }
+  if (etapa === 'links') buscar('sku', 'sku', term);
+  if (item) {
+    const id = item.candidates[0]!;
+    if (id.startsWith('MLBU')) buscar('userProductId', 'userProductId', id);
+    else buscar('id', 'itemId', item.candidates);
+    if (item.variationId !== null) buscarVariacao(whereEqual('id', item.variationId));
+  }
+  const ids = (await Promise.all(consultas)).flat();
+  if (semOuterRef.length) {
+    const filhos = await getDocsByIds(db, produtoCollection, semOuterRef.slice(0, limit));
+    for (const [id, filho] of filhos) ids.push(filho.paiId ?? id);
+  }
+  return ids.filter((id): id is string => !!id);
+}
 
-  const { ids, truncated } = limitarIds(encontrados, cap);
-  // Did the term name ONE produto unambiguously? Then its miss is an answer,
-  // and the list should show nothing rather than fall through to a nome search
-  // for a string nobody meant as a name. Two shapes qualify: a site-prefixed
-  // marketplace id, and a produto PATH. Everything else — a naked number, a
-  // bare id that is equally plausible as an SKU — hands the term back.
-  const termoInequivoco = (idTerm !== null && !idTerm.bareNumber) || (docIdTerm?.fromPath ?? false);
-  if (ids.length === 0 && !termoInequivoco) return null;
-  return { ids, truncated };
+export async function resolverEtapaProduto(
+  db: Firestore,
+  term: string,
+  etapa: EtapaIdentificador,
+  cap = MAX_PRODUTOS_BUSCA,
+): Promise<SearchIdResolution> {
+  const ids =
+    etapa === 'codigo' || etapa === 'documento'
+      ? (await consultarProduto(db, term, etapa, cap + 1)).map((row) => row.data.paiId ?? row.id)
+      : await consultarVinculos(db, term, etapa, cap + 1, true);
+  return limitarIds(ids, cap);
 }

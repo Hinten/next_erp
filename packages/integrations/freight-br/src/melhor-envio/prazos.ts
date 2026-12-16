@@ -41,6 +41,8 @@ import type { MelhorEnvioApi } from './api';
  * what a cut on it leaves behind.
  */
 export const PRAZO_ME_MS = {
+  addReverse: 30_000,
+  dace: 15_000,
   getMe: 10_000,
   getBalance: 10_000,
   listServices: 10_000,
@@ -91,6 +93,7 @@ export function mensagemDeTempoEsgotadoMe(
 ): string {
   const segundos = String(Math.round(timeoutMs / 1000));
   switch (operacao) {
+    case 'addReverse':
     case 'addToCart':
       return (
         `O Melhor Envio não respondeu em ${segundos} s ao incluir a etiqueta no carrinho. ` +
@@ -113,6 +116,7 @@ export function mensagemDeTempoEsgotadoMe(
       );
     // Every read, listed rather than defaulted: a NEW operation is a compile
     // error here until someone decides what its timeout may honestly say.
+    case 'dace':
     case 'getMe':
     case 'getBalance':
     case 'listServices':

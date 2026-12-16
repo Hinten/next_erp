@@ -25,6 +25,7 @@ export interface IntegracaoFreteSelectProps {
   onChange: (id: string | null) => void;
   disabled?: boolean;
   error?: string;
+  tipo?: string;
 }
 
 /**
@@ -42,6 +43,7 @@ export function IntegracaoFreteSelect({
   db,
   value,
   currentFallback,
+  tipo,
   onChange,
   disabled,
   error,
@@ -62,7 +64,7 @@ export function IntegracaoFreteSelect({
 
   const data = useMemo(() => {
     const rows = (list.data ?? [])
-      .filter((r) => isFreteSelecionavelManualmente(r.data.tipo))
+      .filter((r) => (!tipo || tipo === r.data.tipo) && isFreteSelecionavelManualmente(r.data.tipo))
       .map((r) => ({
         value: r.id,
         label: `${r.data.nome} (${tipoLabel(r.data.tipo)})`,
@@ -74,7 +76,7 @@ export function IntegracaoFreteSelect({
       });
     }
     return rows;
-  }, [list.data, value, currentFallback]);
+  }, [list.data, value, currentFallback, tipo]);
 
   return (
     <Select

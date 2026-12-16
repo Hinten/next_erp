@@ -1996,7 +1996,10 @@ export async function intFreteFaixaCount(nome: string): Promise<number> {
  * Returns the seeded paths so the spec can build outer refs without
  * hitting the UI search.
  */
-export async function seedPedidoFixtures(prefix: string): Promise<{
+export async function seedPedidoFixtures(
+  prefix: string,
+  { vincularTabela = false } = {},
+): Promise<{
   clientePath: string;
   operacaoPath: string;
   integracaoPath: string;
@@ -2088,7 +2091,7 @@ export async function seedPedidoFixtures(prefix: string): Promise<{
     cor: null,
     modalidadeFreteImportacao: null,
     filialIntegracaoPedidoOuterRef: null,
-    tabelaNormalOuterRef: null,
+    tabelaNormalOuterRef: vincularTabela ? `documents/listaDePrecos/${listaId}` : null,
     tabelaPromocionalOuterRef: null,
     operacaoOuterRef: null,
     operacaoDevolucaoOuterRef: null,

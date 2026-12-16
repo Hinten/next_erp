@@ -42,7 +42,8 @@ import {
   shipmentServicesStrictResponseSchema,
   validationErrorSchema,
 } from './types';
-import type { z } from 'zod';
+import type { ReverseCart } from './incidente';
+import { z } from 'zod';
 
 export interface MelhorEnvioApiConfig {
   /** From `melhorEnvioBaseUrl(sandbox)`. */
@@ -55,6 +56,8 @@ export interface MelhorEnvioApiConfig {
 }
 
 export interface MelhorEnvioApi {
+  addReverse(req: ReverseCart): Promise<CartItem>;
+  dace(id: string): Promise<{ url: string }>;
   /** `POST /api/v2/me/shipment/calculate` — freight quote. */
   calculate(req: CalculateRequest): Promise<CalculateResponse>;
   /** `GET /api/v2/me` — account info. */
@@ -256,6 +259,19 @@ export function createMelhorEnvioApi(config: MelhorEnvioApiConfig): MelhorEnvioA
       const withAgency = await ensureCartAgency({ listServices, listAgencies }, req);
       return request<CartItem>('addToCart', 'POST', '/api/v2/me/cart', cartItemSchema, withAgency);
     },
+    addReverse: (body) =>
+      request('addReverse', 'POST', '/api/v2/me/cart/reverse', cartItemSchema, body),
+    dace: (id) =>
+      request(
+        'dace',
+        'GET',
+        '/api/v2/me/imprimir/dace/pdf/' + encodeURIComponent(id),
+        z.union([
+          z.object({ url: z.url() }),
+          z.object({ link: z.url() }).transform(({ link }) => ({ url: link })),
+          z.url().transform((url) => ({ url })),
+        ]),
+      ),
     getOrder: (id) =>
       request<Order>('getOrder', 'GET', `/api/v2/me/orders/${encodeURIComponent(id)}`, orderSchema),
     checkout: (orderIds) =>

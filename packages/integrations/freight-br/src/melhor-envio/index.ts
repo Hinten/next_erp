@@ -4,6 +4,7 @@
  * persists tokens). `firebase-admin` stays out — the Firestore
  * `TokenStore` is injected by the consumer.
  */
+export * from './incidente';
 export * from './types';
 export * from './errors';
 export * from './oauth';

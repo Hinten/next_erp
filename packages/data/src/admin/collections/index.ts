@@ -84,6 +84,7 @@ export { pedidoManualLojaIntegradaCollection } from './pedidoManualLojaIntegrada
 export { pedidoCollection } from './pedidoCollection';
 export {
   COMPRA_ETIQUETA_DOC_ID,
+  etiquetaIncidenteCollection,
   compraEtiquetaCollection,
   compraEtiquetaSchema,
   type CompraEtiqueta,

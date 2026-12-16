@@ -19,6 +19,7 @@ export {
   remotelyChangedFields,
   buildIncidenteOp,
   saveIncidente,
+  FreteIncidenteProtegidoError,
   deleteIncidente,
   buildPagamentoOp,
   savePagamento,

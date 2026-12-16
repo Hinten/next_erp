@@ -29,6 +29,20 @@ import { defineAdminCollection } from '../defineAdminCollection';
  * field name — pedido stamps are µs, and a cross-unit comparison is a guard that
  * never fires (root rule 7).
  */
+// Admin-only durable reverse lookup. A client-supplied label id never authorizes payment.
+export const etiquetaIncidenteSchema = z.object({
+  pedidoId: z.string(),
+  incidenteId: z.string(),
+  intFreteId: z.string(),
+  operacao: z.string(),
+  preco: z.number(),
+  servico: z.number(),
+  versao: z.string(),
+});
+export const etiquetaIncidenteCollection = defineAdminCollection({
+  path: 'etiquetasIncidentesME',
+  schema: etiquetaIncidenteSchema,
+});
 export const COMPRA_ETIQUETA_DOC_ID = 'current';
 
 export const compraEtiquetaSchema = z

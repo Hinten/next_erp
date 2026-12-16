@@ -51,6 +51,7 @@ import { PagamentosSection } from './PagamentosSection';
 import { PedidoFooter } from './PedidoFooter';
 import { linhaViraItem, regroupItens } from './regroupItens';
 import { flattenItens } from './flattenItens';
+import type { NovoPedidoDefaults } from './novoPedidoDefaults';
 import { normalizeFreteInicial } from './freteDerivation';
 import { pedidoTabs, summarizePedidoErrors, TAB_OF_FIELD } from './pedidoErrorTabs';
 import type { FlatItem, PedidoFormState } from './types';
@@ -72,6 +73,7 @@ interface ConfirmedPedidoSubmitPreparation {
 }
 
 export interface PedidoFormProps {
+  novoDefaults?: NovoPedidoDefaults;
   defaultValues?: Pedido;
   trocaDefaults?: Pick<
     Pedido,
@@ -338,6 +340,7 @@ function buildDefaults(
 }
 
 export function PedidoForm({
+  novoDefaults,
   defaultValues,
   trocaDefaults,
   pedidoId,
@@ -377,8 +380,12 @@ export function PedidoForm({
   const usuarioRef = user ? `documents/usuarios/${user.uid}` : null;
 
   const initial = useMemo(
-    () => ({ ...buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef), ...trocaDefaults }),
-    [defaultValues, pedidoId, ehSaida, usuarioRef, trocaDefaults],
+    () => ({
+      ...buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef),
+      ...novoDefaults,
+      ...trocaDefaults,
+    }),
+    [defaultValues, pedidoId, ehSaida, usuarioRef, novoDefaults, trocaDefaults],
   );
 
   // From the LIVE stored pedido, not the form: the link route acts on the stored
@@ -798,6 +805,7 @@ export function PedidoForm({
             {/* Vendedor is not passed in: the tab reads it off the form, so the
                 value shown and the value saved are the same one. */}
             <PrincipalTab
+              sugerirListaDaIntegracao={!!novoDefaults}
               form={form}
               db={db}
               disabled={dadosGeraisDisabled}
@@ -888,6 +896,7 @@ export function PedidoForm({
             <Tabs.Panel value="incidentes" pt="md" keepMounted>
               {incidentesOpened && (
                 <LazyIncidentesTab
+                  pedidoDirty={form.formState.isDirty}
                   pedidoId={pedidoId}
                   disabled={disabled}
                   onDirtyChange={handleIncidenteDirtyChange}

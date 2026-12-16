@@ -1,4 +1,6 @@
 import {
+  freteIncidenteBloqueado,
+  type Incidente,
   ESTADO_FRETE,
   ESTADO_PEDIDO,
   MODALIDADE_FRETE,
@@ -465,12 +467,23 @@ export async function saveIncidente(
   ]);
 }
 
-/** Delete an incidente. */
+export class FreteIncidenteProtegidoError extends Error {}
+/** Refuse a deletion staged before another operator anchored a purchase. */
 export async function deleteIncidente(
   port: PedidoDataPort,
   args: { pedidoId: string; incidenteId: string },
 ): Promise<void> {
-  await port.commit([{ type: 'delete', path: INCIDENTE_PATH(args.pedidoId, args.incidenteId) }]);
+  const path = INCIDENTE_PATH(args.pedidoId, args.incidenteId);
+  await port.transact({
+    reads: [path],
+    apply(docs) {
+      if (freteIncidenteBloqueado(docs.get(path) as Incidente | null))
+        throw new FreteIncidenteProtegidoError(
+          'O incidente possui um frete em andamento ou emitido.',
+        );
+      return [{ type: 'delete', path }];
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -37,7 +37,7 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
 
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(240_000);
-    fixtures = await seedPedidoFixtures(prefix);
+    fixtures = await seedPedidoFixtures(prefix, { vincularTabela: true });
     await warmRoutes(browser, ['/pedidos', '/pedidos/novo']);
   });
 
@@ -54,7 +54,7 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
     });
   });
 
-  test('renders /pedidos/novo with empty defaults', async ({ page }) => {
+  test('renders the creation tabs on /pedidos/novo', async ({ page }) => {
     await page.goto('/pedidos/novo');
     await expect(page.getByRole('heading', { name: 'Novo pedido' })).toBeVisible({
       timeout: 15_000,
@@ -86,11 +86,10 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
     await page.getByRole('combobox', { name: 'Integração', exact: true }).click();
     await page.getByRole('option', { name: fixtures.integracaoNome }).click();
 
-    // Lista de preços — REQUIRED before adding products: the inline item picker
-    // refuses a pick (red notification) without a lista, and uses it to look up
-    // the seeded list price.
-    await page.getByRole('combobox', { name: 'Lista de preços', exact: true }).click();
-    await page.getByRole('option', { name: fixtures.listaNome }).click();
+    await page.getByRole('button', { name: 'Alterar lista', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: 'Lista de preços', exact: true })).toHaveValue(
+      fixtures.listaNome,
+    );
 
     // Add one item: click "Adicionar produto" to append an empty row, then use
     // the inline per-row picker.

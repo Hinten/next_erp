@@ -1,11 +1,26 @@
 /**
- * Shopee **stock discovery** (step 12, #1520) — the three Firestore **Pipelines**
- * reads the stock sync is built on, and nothing else. No scheduling, no task
- * enqueue, no Shopee call, no write: this module DISCOVERS the produto families
- * that may need a new `update_stock` (`buscarFamiliasShopee` — THE query),
- * answers the same question for an explicit id list (`buscarFamiliasShopeePorIds`
- * — the manual push's force-send) and sums the stock ledger once per tick
+ * Shopee **stock discovery** (step 12, #1520) — the Firestore **Pipelines** reads
+ * the stock sync is built on, and nothing else. No scheduling, no task enqueue,
+ * no Shopee call, no write: this module DISCOVERS the produto families that may
+ * need a new `update_stock` (`buscarFamiliasShopee` — THE read), answers the same
+ * question for an explicit id list (`buscarFamiliasShopeePorIds` — the manual
+ * push's force-send) and sums the stock ledger once per tick
  * (`buscarMovimentosDaJanela` — the uncorrelated movement pre-pass).
+ *
+ * ---- ⚠️ WINDOW FIRST, then the projection — and never one pipeline for both.
+ * THE read used to be a single pipeline: every S1 anchor, two correlated MAX
+ * aggregates per anchor (`maxOwn`, and `maxChildren` over every child's
+ * estoques), THEN the window filter, THEN the projection. On production that
+ * never finished: the aggregates cost 1.14 s per 20 anchors, so the 1,701 Shopee
+ * anchors needed ~97 s, and Firestore kills a pipeline at its 60 s execution
+ * deadline (`14 UNAVAILABLE: The operation exceeded the deadline during
+ * execution`) — the very first enabled tick, 2026-12-16 14:25Z, died that way
+ * with nothing sent. The window question does not need the anchors at all, so it
+ * is now asked of the `estoques` collection group directly — ONE indexed range,
+ * 49 rows and 6 read units for a 15-minute window — and the expensive projection
+ * runs only for the families that moved, in small batches
+ * ({@link FAMILIAS_POR_PROJECAO}), because the projection alone costs ~65 ms per
+ * variation child and a 250-family page in one pipeline is ~2 minutes.
  *
  * The shapes it returns are `planoEstoque.ts`'s (`LinhaDeFamiliaShopee`,
  * `FilhoDaFamilia`, `LinkShopeeCru`, `VarLinkShopeeCru`, `PaginaDeFamiliasShopee`)
@@ -26,12 +41,16 @@
  * and injects it. That is also what makes this module testable: pipelines do
  * not run in vitest and cannot run in the Firestore emulator at all.
  *
- * ---- ⚠️ Read **ADR 0014** before changing what this query joins. Two things
+ * ---- ⚠️ Read **ADR 0014** before changing what the window asks. Two things
  * here look like omissions and are decisions:
- *  - S3 adds `maxOwn` and `maxChildren` and deliberately **no** component arm.
- *    ~2000 kits share one blank shirt and one print, so a component arm makes
- *    every one of them a candidate on every sale. A kit sale instead stamps the
- *    kit's OWN estoque document at the pedido line, so `maxOwn` sees it;
+ *  - a family is in the window when an estoque of its ANCHOR or of one of its
+ *    CHILDREN (`paiId == anchor`) at the depósito moved — the old `maxOwn` /
+ *    `maxChildren` pair, now asked of the estoques themselves — and deliberately
+ *    **not** when a COMPONENT's did. ~2000 kits share one blank shirt and one
+ *    print, so a component arm makes every one of them a candidate on every
+ *    sale. A kit sale instead stamps the kit's OWN estoque document at the
+ *    pedido line, so the window sees it: a component's estoque resolves to the
+ *    component's own family, never to the kits that contain it;
  *  - the window therefore UNDER-sends by design. A kit whose component moved but
  *    which did not itself sell waits for the monthly reconciliação pass, which
  *    force-sends (`changedSinceMs = -1`).
@@ -52,16 +71,25 @@
  *
  * ---- Index ledger (ruling C-p: this step declares **ZERO** new entries;
  * Enterprise auto-creates none and an unindexed predicate silently full-scans,
- * billed by data scanned):
- *  - S1 anchors were designed to ride
- *    `produtos(paiId ASC, integracoesComProduto ASC, __name__ ASC)`, the entry
- *    Mercado Livre's `bulkEstoquePlan.ts` names for its own S1. ⚠️ The staging
- *    measurement of 2026-09-23 found the planner on
- *    `produtos(paiId, integracoesComProduto, nome)` instead, range-bounding
- *    `paiId == null` only, with the conta term a residual filter over the index
- *    rows — the same shape as Mercado Livre's, tracked for both channels as
- *    #1638;
- *  - the `estoques` joins ride the existing COLLECTION_GROUP
+ * billed by data scanned). Every entry below was READY on production on
+ * 2026-12-16, and the plans quoted were read there:
+ *  - the WINDOW read rides the COLLECTION_GROUP
+ *    `estoques(depositoOuterRef ASC, ultimaModificacao ASC, __name__ ASC)` as
+ *    TWO exact ranges, one per depósito encoding — rows scanned equal rows
+ *    returned. ⚠️ That needs `depositoOuterRef IN [...]`: the same two
+ *    encodings spelled as an `or(==, ==)` made the planner pick
+ *    `estoques(parentId, depositoOuterRef, ultimaModificacao)` and scan all
+ *    37,258 estoque rows with the predicate as a residual filter;
+ *  - the S1 anchor page (force-all tier only) rides
+ *    `produtos(paiId ASC, integracoesComProduto ASC, ultimaModificacao DESC)`,
+ *    range-bounding `paiId == null` with the conta term a residual filter and
+ *    the `__name__` keyset sorted in memory (4,442 rows scanned for 1,701
+ *    anchors, 200 read units, 37 ms on the server per page) — the shape tracked
+ *    for both channels as #1638; the window tier evaluates the same two terms
+ *    over a `documents()` key read instead;
+ *  - the header reads and the projection's SOURCE are `documents()` key reads:
+ *    no index to ride and none to miss;
+ *  - the projection's `estoques` joins ride the existing COLLECTION_GROUP
  *    `estoques(parentId ASC, depositoOuterRef ASC, ultimaModificacao ASC)` and
  *    the COLLECTION-scope `estoques(depositoOuterRef ASC, ultimaModificacao ASC)`;
  *  - the children's `paiId` equality rides `produtos(paiId, …)` as a prefix;
@@ -74,7 +102,9 @@
  *    see {@link construtoresDeJuncao}.
  *
  * ⚠️ The 128 MiB materialization ceiling spans the WHOLE query including every
- * joined document, which is why every subquery selects a minimal field set.
+ * joined document, which is why every subquery selects a minimal field set —
+ * and the 60 s execution deadline spans it too, which is why no pipeline here
+ * may grow with the size of the catalogue.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 
@@ -89,7 +119,13 @@ import {
   chaveMovimento,
 } from '@delfrance/data/admin/estoque';
 
-import { anchorPageLimit } from './constantesEstoque';
+import { executarEmPool } from '../core/pool';
+import {
+  CHAVES_POR_LEITURA_DE_CABECALHO,
+  FAMILIAS_POR_PROJECAO,
+  PROJECOES_EM_PARALELO,
+  anchorPageLimit,
+} from './constantesEstoque';
 import type {
   FilhoDaFamilia,
   LinhaDeFamiliaShopee,
@@ -110,10 +146,15 @@ export interface ArgsBuscarFamiliasShopee {
   readonly depositoId: string;
   /**
    * Exclusive window start, MILLISECONDS. `-1` is force-all and is a LEGAL
-   * stored value (the reconciliação tier), never a malformed one.
+   * stored value (the reconciliação tier), never a malformed one — and so is
+   * ANY negative value: the reader branches on `< 0`, which is the set the old
+   * `coalesce(max, 0) > changedSinceMs` filter let through whole.
    */
   readonly changedSinceMs: number;
-  /** Page size override — defaults to `anchorPageLimit()`, read lazily. */
+  /**
+   * Page size override — defaults to `anchorPageLimit()`, read lazily. It bounds
+   * the ANCHORS of one page; the projection batches them regardless.
+   */
   readonly pageLimit?: number;
   /** Keyset resume point; page 1 of a fresh sweep omits it. */
   readonly afterAnchorId?: string | null;
@@ -175,9 +216,9 @@ export type BuscarFamiliasShopeePorIds = (
 /**
  * The pipeline SOURCE stage over `produtos`, in ONE place.
  *
- * ⚠️ Three call sites need it (THE query, the children subquery and the
- * `maxChildren` rollup) and a Pipeline expression may not be reused across
- * stages, so this is a THUNK: every call mints a fresh chain.
+ * ⚠️ Two call sites need it (the force-all anchor page and the children
+ * subquery) and a Pipeline expression may not be reused across stages, so this
+ * is a THUNK: every call mints a fresh chain.
  *
  * ⚠️ This is the app's `no-restricted-syntax` guard against RAW admin refs
  * firing on a Pipelines STAGE NAME that happens to share the method name. A
@@ -207,11 +248,21 @@ function fonteDeProdutos(db: Firestore) {
  * window sees no movement and the send policy SKIPS a real change.
  */
 function depMatchDe(depositoId: string) {
+  const [completa, curta] = codificacoesDoDeposito(depositoId);
   return () =>
     pipelines.or(
-      pipelines.equal(pipelines.field('depositoOuterRef'), `documents/depositos/${depositoId}`),
-      pipelines.equal(pipelines.field('depositoOuterRef'), `depositos/${depositoId}`),
+      pipelines.equal(pipelines.field('depositoOuterRef'), completa),
+      pipelines.equal(pipelines.field('depositoOuterRef'), curta),
     );
+}
+
+/**
+ * The two accepted `depositoOuterRef` encodings of one depósito, in ONE place —
+ * the `or` above and the window read's `IN` both spell them from here, so a
+ * third encoding (or a typo in one) cannot reach one reader and miss the other.
+ */
+function codificacoesDoDeposito(depositoId: string): readonly [string, string] {
+  return [`documents/depositos/${depositoId}`, `depositos/${depositoId}`];
 }
 
 /**
@@ -261,13 +312,6 @@ function construtoresDeJuncao(db: Firestore, depositoId: string) {
       )
       .toScalarExpression();
 
-  const ownEstoqueMax = () =>
-    pipelines
-      .subcollection('estoques')
-      .where(depMatch())
-      .aggregate(pipelines.maximum('ultimaModificacao').as('max'))
-      .toScalarExpression();
-
   // The UNNEST-join: component estoques of the row's kit keys, riding the
   // estoque `parentId` produto-id denorm. Empty-IN semantics for `equalAny` are
   // undocumented, so a `conditional` short-circuits the empty-key-list path (a
@@ -303,15 +347,6 @@ function construtoresDeJuncao(db: Firestore, depositoId: string) {
   // `bulkEstoquePlan.ts`).
   const kitKeysDefine = (name: string) =>
     pipelines.coalesce(pipelines.field('componentesKitKeys'), pipelines.array([])).as(name);
-
-  // The children's OWN estoque high-water mark. No component arm nests inside
-  // (ADR 0014), which keeps this at one level of correlated nesting.
-  const maxChildren = () =>
-    fonteDeProdutos(db)
-      .where(pipelines.equal(pipelines.field('paiId'), pipelines.variable('anchorId')))
-      .select(ownEstoqueMax().as('m'))
-      .aggregate(pipelines.maximum('m').as('max'))
-      .toScalarExpression();
 
   // ALL of the produto's listing links, every conta included — see the ⚠️ in
   // this function's docblock for why there is no `where` here. The planner
@@ -376,10 +411,8 @@ function construtoresDeJuncao(db: Firestore, depositoId: string) {
   return {
     depMatch,
     ownEstoque,
-    ownEstoqueMax,
     compEstoques,
     kitKeysDefine,
-    maxChildren,
     linksShopee,
     filhosShopee,
   };
@@ -413,56 +446,85 @@ function projecaoDaFamiliaShopee(b: ReturnType<typeof construtoresDeJuncao>) {
 }
 
 /* -------------------------------------------------------------------------- */
-/*                                 THE QUERY                                  */
+/*                                  THE READ                                  */
 /* -------------------------------------------------------------------------- */
 
 /**
- * THE query: exactly ONE pipeline execution per CALL. The reader is page-aware
- * and never drains internally — the sweep loops pages (feeding
- * `nextAfterAnchorId` back as `afterAnchorId`), bounds pages per tick and
- * advances its durable cursor between ticks.
+ * THE read: ONE page of families. The reader is page-aware and never drains
+ * internally — the sweep loops pages (feeding `nextAfterAnchorId` back as
+ * `afterAnchorId`), bounds pages per tick and advances its durable cursor
+ * between ticks.
  *
- * Stages, in order:
- *  - **S1** anchor predicate, server-side: `paiId == null` plus
- *    `integracoesComProduto arrayContains <conta>` — and deliberately NOT
- *    `publicado == true` (see the module docblock). A resumed page adds
- *    `__name__ > <afterAnchorId ref>`; the reference is rebuilt through
- *    `produtoCollection.docRef` because `select` drops references.
- *  - **S2** `define`: `anchorId` plus `anchorKitKeys` — PLAIN expressions only,
- *    which is what `define` is documented for.
- *  - **S3** `addFields`, the documented subquery-embed site: `maxOwn` and
- *    `maxChildren`, two indexed MAX-aggregate seeks per anchor. ⚠️ No component
- *    arm — ADR 0014, see the module docblock.
- *  - **S4** the window filter, SERVER-SIDE, over the ADDED FIELDS (the
- *    documented HAVING-style where-after-addFields pattern):
- *    `coalesce(logicalMaximum(maxOwn, maxChildren), 0) > changedSinceMs`. The
- *    heavy S6 projection then runs only for surviving anchors; the `coalesce`
- *    keeps no-estoque families out for a positive window and makes
- *    `changedSinceMs = -1` force-all free.
- *  - **S5** `sort(__name__)` + `limit` — `__name__` is unique, so the keyset
- *    needs no tuple.
- *  - **S6** the projection.
+ * Two steps, and the second one is the same for every tier:
  *
- * Returns ONE page: `rows` plus `nextAfterAnchorId` — the last row's `anchorId`
- * when the page came back FULL, null when the backlog is drained.
+ *  1. **Which anchors**, in keyset order:
+ *     - a WINDOW (`changedSinceMs >= 0`, the incremental and diário tiers):
+ *       {@link ancorasDaJanela} — the estoques that moved, resolved to their
+ *       family anchors and kept only where the two S1 terms admit them. The
+ *       candidate list is small, so it is recomputed per page and cut after
+ *       `afterAnchorId`; a frozen continuation re-asks the same window, and an
+ *       `ultimaModificacao` only grows, so a family that was in it stays in it;
+ *     - FORCE-ALL (`changedSinceMs < 0`, the reconciliação tier): the S1 anchor
+ *       page itself — `paiId == null` plus `integracoesComProduto arrayContains
+ *       <conta>`, deliberately NOT `publicado == true` (the module docblock),
+ *       `__name__ > <afterAnchorId ref>` on a resumed page, `sort(__name__)` +
+ *       `limit` — projecting the ids ONLY. A negative window used to keep every
+ *       anchor through `coalesce(max, 0) > changedSinceMs`, a family with no
+ *       estoque at all included, and this keeps exactly that set.
+ *  2. **The projection** of those anchors — {@link projetarFamilias}, the same
+ *     batches the manual push reads with.
+ *
+ * Returns `rows` (in anchor order) plus `nextAfterAnchorId` — the LAST ANCHOR
+ * ASKED FOR when more remain, null when the backlog is drained. The cursor is the
+ * asked anchor, never the last row: a family deleted between the two steps comes
+ * back with no row, and a cursor taken from the rows would end the page early.
  *
  * NOT emulator-runnable (pipelines never are) — tested through the seam.
  */
 export const buscarFamiliasShopee: BuscarFamiliasShopee = async (db, args) => {
   const pageLimit = args.pageLimit ?? anchorPageLimit();
-  const construtores = construtoresDeJuncao(db, args.depositoId);
-  const { ownEstoqueMax, kitKeysDefine, maxChildren } = construtores;
-
-  const termoPai = pipelines.equal(pipelines.field('paiId'), null);
-  const termoConta = pipelines.field('integracoesComProduto').arrayContains(args.integracaoId);
   const afterAnchorId = args.afterAnchorId ?? null;
-  const predicadoDeAncora =
-    afterAnchorId == null
-      ? pipelines.and(termoPai, termoConta)
+  const pagina =
+    args.changedSinceMs < 0
+      ? await paginaDeAncorasForcaTotal(db, args.integracaoId, afterAnchorId, pageLimit)
+      : await paginaDeAncorasDaJanela(db, args, afterAnchorId, pageLimit);
+  if (pagina.ancoras.length === 0) return { rows: [], nextAfterAnchorId: null };
+  const rows = await projetarFamilias(db, args.depositoId, pagina.ancoras);
+  return { rows, nextAfterAnchorId: pagina.proxima };
+};
+
+/** One page of anchor ids, in keyset order, plus the cursor after it. */
+interface PaginaDeAncoras {
+  readonly ancoras: readonly string[];
+  readonly proxima: string | null;
+}
+
+/**
+ * The two S1 anchor terms — EXACTLY two, and no `publicado` (the module
+ * docblock). A THUNK for the usual reason: an expression is single-use, and both
+ * anchor reads (the force-all page and the window's admission read) need them.
+ */
+function termosDeAncora(integracaoId: string) {
+  return [
+    pipelines.equal(pipelines.field('paiId'), null),
+    pipelines.field('integracoesComProduto').arrayContains(integracaoId),
+  ] as const;
+}
+
+/** The reconciliação tier's anchor page: the S1 scan itself, ids only. */
+async function paginaDeAncorasForcaTotal(
+  db: Firestore,
+  integracaoId: string,
+  afterAnchorId: string | null,
+  pageLimit: number,
+): Promise<PaginaDeAncoras> {
+  const predicado =
+    afterAnchorId === null
+      ? pipelines.and(...termosDeAncora(integracaoId))
       : pipelines.and(
-          termoPai,
-          termoConta,
-          // `constant()` accepts a DocumentReference — the keyset cursor.
+          ...termosDeAncora(integracaoId),
+          // `constant()` accepts a DocumentReference — the keyset cursor, rebuilt
+          // through `produtoCollection.docRef` because `select` drops references.
           pipelines.greaterThan(
             pipelines.field('__name__'),
             pipelines.constant(produtoCollection.docRef(db, {}, afterAnchorId)),
@@ -470,49 +532,228 @@ export const buscarFamiliasShopee: BuscarFamiliasShopee = async (db, args) => {
         );
 
   const snap = await fonteDeProdutos(db)
-    .where(predicadoDeAncora)
-    .define(
-      pipelines.documentId(pipelines.field('__name__')).as('anchorId'),
-      kitKeysDefine('anchorKitKeys'),
-    )
-    .addFields(ownEstoqueMax().as('maxOwn'), maxChildren().as('maxChildren'))
-    .where(
-      pipelines.greaterThan(
-        pipelines.coalesce(
-          pipelines.logicalMaximum(pipelines.field('maxOwn'), pipelines.field('maxChildren')),
-          0,
-        ),
-        args.changedSinceMs,
-      ),
-    )
+    .where(predicado)
     .sort(pipelines.ascending(pipelines.field('__name__')))
     .limit(pageLimit)
-    .select(...projecaoDaFamiliaShopee(construtores))
+    .select(pipelines.documentId(pipelines.field('__name__')).as('anchorId'))
     .execute();
 
-  const rows = linhasDoResultado(snap);
-  const ultima = rows.length === pageLimit ? rows[rows.length - 1] : undefined;
-  return { rows, nextAfterAnchorId: ultima?.anchorId ?? null };
-};
+  const ancoras = textosDoCampo(snap, 'anchorId');
+  // FULL is judged on what the server returned, not on what survived coercion.
+  const cheia = snap.results.length === pageLimit;
+  return { ancoras, proxima: cheia ? (ancoras[ancoras.length - 1] ?? null) : null };
+}
+
+/** The window tiers' anchor page: the window's whole anchor list, cut by keyset. */
+async function paginaDeAncorasDaJanela(
+  db: Firestore,
+  args: ArgsBuscarFamiliasShopee,
+  afterAnchorId: string | null,
+  pageLimit: number,
+): Promise<PaginaDeAncoras> {
+  const todas = await ancorasDaJanela(db, args);
+  const restantes = afterAnchorId === null ? todas : todas.filter((id) => id > afterAnchorId);
+  const ancoras = restantes.slice(0, pageLimit);
+  return {
+    ancoras,
+    proxima: restantes.length > pageLimit ? (ancoras[ancoras.length - 1] ?? null) : null,
+  };
+}
 
 /**
- * THE query scoped to an explicit set of anchors — the manual "enviar estoque
- * agora" push. Same joins, same projection, so the number an operator sends by
- * hand is derived exactly like the one the sweep sends minutes later.
+ * The window question, asked of the ESTOQUES: every family anchor on this conta
+ * with an estoque of its own or of a child, at this depósito, stamped after
+ * `changedSinceMs`. Sorted by id — the window tier's keyset order.
  *
- * Three deliberate differences from {@link buscarFamiliasShopee}:
+ * Three reads, none of which grows with the catalogue:
+ *  1. the moved estoques — ONE collection-group range on `depositoOuterRef IN
+ *     [both encodings]` + `ultimaModificacao > changedSinceMs` (the index ledger
+ *     says why `IN` and never `or`). The produto is the estoque's PARENT
+ *     DOCUMENT, read off the path — the very thing the old per-anchor
+ *     `subcollection('estoques')` join meant — never the `parentId` denorm;
+ *  2. those produtos' `paiId`, by key: a child resolves to its parent, a produto
+ *     with none to itself ({@link ancoraDe});
+ *  3. those candidates, by key, kept only where the two S1 terms admit them —
+ *     the SAME terms the force-all page filters with, evaluated server-side, so
+ *     an absent or `''` `paiId` and a produto off this conta drop exactly as the
+ *     anchor scan drops them.
  *
- *  1. **`documents([...])` is the SOURCE stage**, not a collection scan. That is
- *     a batch KEY read: there is no index to ride and none to miss, so the
- *     Enterprise trap where an unindexed predicate silently full-scans and bills
- *     the bytes (root `CLAUDE.md` rule 1) is structurally unaskable here.
- *  2. **No `addFields` and no window filter.** A manual push is force-send by
- *     definition — the operator is asserting the published number is wrong — so
- *     it must not run two correlated MAX aggregates per anchor to ask "did it
- *     change". Consequently the caller runs NO ledger pre-pass on this path
- *     either.
- *  3. **No anchor terms at all.** They exist to bound the SWEEP's scan and buy
- *     nothing against at most fifty point reads. Dropping them is what makes the
+ * The comparison is the old one, on the same field: `ultimaModificacao >
+ * changedSinceMs`, ms against ms.
+ */
+async function ancorasDaJanela(db: Firestore, args: ArgsBuscarFamiliasShopee): Promise<string[]> {
+  // eslint-disable-next-line no-restricted-syntax -- pipeline SOURCE stage, not a raw ref
+  const snap = await db
+    .pipeline()
+    .collectionGroup('estoques')
+    .where(
+      pipelines.and(
+        pipelines.field('depositoOuterRef').equalAny([...codificacoesDoDeposito(args.depositoId)]),
+        pipelines.greaterThan(pipelines.field('ultimaModificacao'), args.changedSinceMs),
+      ),
+    )
+    .select(pipelines.field('__name__').as('ref'))
+    .execute();
+
+  const alterados = new Set<string>();
+  for (const resultado of snap.results) {
+    const produtoId = produtoDoEstoque(objetoOuNulo(resultado.data())?.ref);
+    if (produtoId !== null) alterados.add(produtoId);
+  }
+  if (alterados.size === 0) return [];
+
+  const candidatos = new Set<string>();
+  for (const lote of emLotes([...alterados].sort(), CHAVES_POR_LEITURA_DE_CABECALHO)) {
+    const cabecalhos = await db
+      .pipeline()
+      .documents(lote.map((id) => produtoCollection.docRef(db, {}, id)))
+      .select(pipelines.documentId(pipelines.field('__name__')).as('produtoId'), 'paiId')
+      .execute();
+    for (const resultado of cabecalhos.results) {
+      const linha = objetoOuNulo(resultado.data());
+      const produtoId = textoNaoVazio(linha?.produtoId);
+      if (linha === null || produtoId === null) continue;
+      const ancora = ancoraDe(produtoId, linha.paiId);
+      if (ancora !== null) candidatos.add(ancora);
+    }
+  }
+  if (candidatos.size === 0) return [];
+
+  const ancoras: string[] = [];
+  for (const lote of emLotes([...candidatos].sort(), CHAVES_POR_LEITURA_DE_CABECALHO)) {
+    const admitidas = await db
+      .pipeline()
+      .documents(lote.map((id) => produtoCollection.docRef(db, {}, id)))
+      .where(pipelines.and(...termosDeAncora(args.integracaoId)))
+      .select(pipelines.documentId(pipelines.field('__name__')).as('anchorId'))
+      .execute();
+    ancoras.push(...textosDoCampo(admitidas, 'anchorId'));
+  }
+  return ancoras.sort();
+}
+
+/**
+ * The produto an estoque belongs to — its parent DOCUMENT, from the reference's
+ * relative path `produtos/<id>/estoques/<id>`. Anything else (an `estoques`
+ * subcollection under some other collection, a value that is not a reference)
+ * is no produto at all.
+ */
+function produtoDoEstoque(ref: unknown): string | null {
+  const caminho = objetoOuNulo(ref)?.path;
+  if (typeof caminho !== 'string') return null;
+  const partes = caminho.split('/');
+  return partes.length === 4 &&
+    partes[0] === 'produtos' &&
+    partes[2] === 'estoques' &&
+    idDeDocumentoUtilizavel(partes[1])
+    ? partes[1]
+    : null;
+}
+
+/**
+ * A produto's family anchor, from its own `paiId`: a child's is the `paiId`, a
+ * produto with no parent is its own. A `paiId` that cannot be a document id — a
+ * path, a number, `''` — resolves to NOTHING, which is what the old join did
+ * with it: `paiId == <anchor id>` can only ever match a bare id. A self-parent
+ * resolves to itself and is then refused by the S1 terms, as before.
+ */
+function ancoraDe(produtoId: string, paiId: unknown): string | null {
+  if (paiId === null || paiId === undefined) return produtoId;
+  return idDeDocumentoUtilizavel(paiId) ? paiId : null;
+}
+
+/** A string `documents()` can address as ONE document id. */
+function idDeDocumentoUtilizavel(valor: unknown): valor is string {
+  return (
+    typeof valor === 'string' &&
+    valor !== '' &&
+    valor !== '.' &&
+    valor !== '..' &&
+    !valor.includes('/') &&
+    !/^__.*__$/.test(valor)
+  );
+}
+
+/** `itens` cut into consecutive batches of at most `tamanho`. */
+function emLotes<T>(itens: readonly T[], tamanho: number): T[][] {
+  const lotes: T[][] = [];
+  for (let i = 0; i < itens.length; i += tamanho) lotes.push(itens.slice(i, i + tamanho));
+  return lotes;
+}
+
+/** Every usable string under `campo` in a pipeline result, in result order. */
+function textosDoCampo(snap: ResultadoDePipeline, campo: string): string[] {
+  const textos: string[] = [];
+  for (const resultado of snap.results) {
+    const texto = textoNaoVazio(objetoOuNulo(resultado.data())?.[campo]);
+    if (texto !== null) textos.push(texto);
+  }
+  return textos;
+}
+
+/**
+ * The projection of a list of anchors — THE joins and THE S6 projection over a
+ * `documents()` key read, in batches of {@link FAMILIAS_POR_PROJECAO} with at
+ * most {@link PROJECOES_EM_PARALELO} in flight (the measurement behind both
+ * numbers is on the constants: one pipeline per page cannot finish inside
+ * Firestore's 60 s deadline). Both readers project through here, so the number
+ * an operator pushes by hand is derived exactly like the one the sweep sends.
+ *
+ * `ancoras` must be duplicate-free (`documents()` requires it). Rows come back in
+ * the order of `ancoras`; an anchor whose document is gone has no row
+ * (`documents()` silently omits it).
+ */
+async function projetarFamilias(
+  db: Firestore,
+  depositoId: string,
+  ancoras: readonly string[],
+): Promise<LinhaDeFamiliaShopee[]> {
+  const construtores = construtoresDeJuncao(db, depositoId);
+  const porAncora = new Map<string, LinhaDeFamiliaShopee>();
+
+  await executarEmPool(
+    emLotes(ancoras, FAMILIAS_POR_PROJECAO),
+    PROJECOES_EM_PARALELO,
+    async (lote) => {
+      // No eslint exemption needed here, unlike the sources above: the
+      // references come from `produtoCollection.docRef`, so nothing raw is
+      // addressed.
+      const snap = await db
+        .pipeline()
+        .documents(lote.map((id) => produtoCollection.docRef(db, {}, id)))
+        .define(
+          pipelines.documentId(pipelines.field('__name__')).as('anchorId'),
+          construtores.kitKeysDefine('anchorKitKeys'),
+        )
+        .sort(pipelines.ascending(pipelines.field('__name__')))
+        .select(...projecaoDaFamiliaShopee(construtores))
+        .execute();
+      for (const linha of linhasDoResultado(snap)) porAncora.set(linha.anchorId, linha);
+    },
+  );
+
+  const rows: LinhaDeFamiliaShopee[] = [];
+  for (const id of ancoras) {
+    const linha = porAncora.get(id);
+    if (linha !== undefined) rows.push(linha);
+  }
+  return rows;
+}
+
+/**
+ * THE projection scoped to an explicit set of anchors — the manual "enviar
+ * estoque agora" push. Same joins, same projection, same batches
+ * ({@link projetarFamilias}), so the number an operator sends by hand is derived
+ * exactly like the one the sweep sends minutes later.
+ *
+ * Two deliberate differences from {@link buscarFamiliasShopee}:
+ *
+ *  1. **No window.** A manual push is force-send by definition — the operator is
+ *     asserting the published number is wrong — so it asks no "did it change"
+ *     question at all. Consequently the caller runs NO ledger pre-pass on this
+ *     path either.
+ *  2. **No anchor terms at all.** They exist to bound the SWEEP's read and buy
+ *     nothing against at most fifty key reads. Dropping them is what makes the
  *     planner's `conta-fora-do-produto` and `sem-link` rungs fire, turning a
  *     silent server-side drop into an operator-visible line.
  *
@@ -525,29 +766,13 @@ export const buscarFamiliasShopee: BuscarFamiliasShopee = async (db, args) => {
  * NOT emulator-runnable (pipelines never are) — tested through the seam.
  */
 export const buscarFamiliasShopeePorIds: BuscarFamiliasShopeePorIds = async (db, args) => {
-  const produtoIds = [...new Set(args.produtoIds)];
+  const produtoIds = [...new Set(args.produtoIds)].sort();
   if (produtoIds.length === 0) {
     throw new Error(
       'buscarFamiliasShopeePorIds: produtoIds vazio — o chamador deve curto-circuitar.',
     );
   }
-
-  const construtores = construtoresDeJuncao(db, args.depositoId);
-
-  // No eslint exemption needed here, unlike the sources above: the references
-  // come from `produtoCollection.docRef`, so nothing raw is addressed.
-  const snap = await db
-    .pipeline()
-    .documents(produtoIds.map((id) => produtoCollection.docRef(db, {}, id)))
-    .define(
-      pipelines.documentId(pipelines.field('__name__')).as('anchorId'),
-      construtores.kitKeysDefine('anchorKitKeys'),
-    )
-    .sort(pipelines.ascending(pipelines.field('__name__')))
-    .select(...projecaoDaFamiliaShopee(construtores))
-    .execute();
-
-  return linhasDoResultado(snap);
+  return projetarFamilias(db, args.depositoId, produtoIds);
 };
 
 /* -------------------------------------------------------------------------- */
