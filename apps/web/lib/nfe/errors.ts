@@ -256,6 +256,21 @@ export function notificationForNFeResult(result: NFeEmitResult): NotificationSha
         color: 'yellow',
       };
     }
+    // The slot still holds a closed note, so this pedido cannot get a new one
+    // until "Desvincular NF-e" moves it onto a copy pedido.
+    if (
+      result.estado === ESTADO_NFE.cancelada ||
+      result.estado === ESTADO_NFE.numeracaoInutilizada
+    ) {
+      return {
+        title: `NF-e ${ESTADO_NFE_LABELS[result.estado].toLowerCase()}`,
+        message:
+          `A NF-e deste pedido está ${ESTADO_NFE_LABELS[result.estado].toLowerCase()}. ` +
+          'Para emitir outra, use "Desvincular NF-e" na lista de pedidos: a nota antiga ' +
+          `passa para um pedido cópia e este pedido fica livre para uma nova NF-e.${sufixoSefaz}`,
+        color: 'yellow',
+      };
+    }
     return {
       title: 'Situação da NF-e',
       message: `Estado registrado no pedido — ${ESTADO_NFE_LABELS[result.estado]}${sufixoSefaz}`,
