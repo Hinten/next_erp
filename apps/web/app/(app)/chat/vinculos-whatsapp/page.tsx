@@ -10,7 +10,7 @@ import { usePermission } from '@/lib/auth';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { useWhatsappVinculos } from '../_hooks/useWhatsappVinculos';
-import { motivoVinculo, estadoVinculo } from './motivoVinculo';
+import { motivoVinculo, estadoVinculo, nomeVinculo } from './motivoVinculo';
 
 export default function WhatsappVinculosPage() {
   const { allowed, loading: permissionLoading } = usePermission(PERM.chat.read | PERM.cliente.read);
@@ -68,11 +68,21 @@ export default function WhatsappVinculosPage() {
         >
           <Group justify="space-between">
             <Anchor component={Link} href={`/chat/vinculos-whatsapp/${encodeURIComponent(row.id)}`}>
-              {row.nome ?? 'Contato sem nome'}
+              {nomeVinculo(row)}
             </Anchor>
-            <Badge color={row.estado === 'erro' ? 'red' : 'orange'}>
-              {estadoVinculo(row.estado)}
-            </Badge>
+            <Group gap="xs">
+              <Badge color={row.estado === 'erro' ? 'red' : 'orange'}>
+                {estadoVinculo(row.estado)}
+              </Badge>
+              <Button
+                component={Link}
+                href={`/chat/vinculos-whatsapp/${encodeURIComponent(row.id)}`}
+                size="xs"
+                aria-label={`Vincular ${nomeVinculo(row)}`}
+              >
+                Vincular
+              </Button>
+            </Group>
           </Group>
           <Text size="sm">
             {row.telefone ? formatTelefoneInternacional(row.telefone) : 'Telefone não informado'} ·{' '}

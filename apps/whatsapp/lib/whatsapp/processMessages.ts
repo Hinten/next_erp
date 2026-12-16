@@ -1,8 +1,11 @@
 /**
  * Inbound WhatsApp processing. Identity claims resolve the ERP cliente and a
  * transactional integration + cliente reservation selects its canonical chat.
- * Unknown contacts retain messages/media for explicit operator identification.
- * Message IDs remain deterministic on integration + wamid; no usuario is created.
+ * An unknown contact is linked by its main phone in the cadastro or, failing
+ * that, gets a cliente created automatically (`resolverContatoWhatsapp`); only
+ * the few contacts that still cannot be decided retain messages/media for an
+ * operator. Message IDs remain deterministic on integration + wamid; no usuario
+ * is created.
  * The one-time migration imports claims for old chats before writers start.
  *
  * ── `ultima_modificacao` recency bump ──────────────────────────────────────────
@@ -78,6 +81,7 @@ import {
   mesmoDestinoWhatsapp,
   idFromRef,
   extractMensagemArquivoIds,
+  nomeDoContato,
 } from '@delfrance/schemas';
 import {
   valuePayloadSchema,
@@ -611,7 +615,9 @@ async function processInboundMessage(
     portfolioId: conta.portfolioId,
     bsuid: message.system?.previous_user_id ?? message.from_user_id ?? profile?.user_id ?? null,
     telefone: normalizeTelefoneInternacional(message.from ?? profile?.wa_id ?? ''),
-    nome: profile?.profile?.name ?? null,
+    // The richest name Meta sent: the profile name, else the username. A
+    // placeholder (`.`, one emoji) stays, so the resolver can prefer the phone.
+    nome: nomeDoContato([profile?.profile?.name, profile?.profile?.username], null),
     timestamp: waTimestampToMs(message.timestamp),
   };
   if (!contato.bsuid && !contato.telefone) return 'unidentified';
