@@ -10,8 +10,9 @@ import { QUERY_DEFAULT_OPTIONS } from '@/lib/query/QueryProvider';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 
 /**
- * The family page's view (PR 11-c2) over its real reads: Firestore is doubled at `getDoc` and
- * `getDocs`, the refs are real, and the app's query defaults apply. Every fixture is invented.
+ * The family page's view (PRs 11-c2 and 11-c3) over its real reads: Firestore is doubled at
+ * `getDoc` and `getDocs`, the refs are real, and the app's query defaults apply. Every fixture is
+ * invented.
  */
 
 type Doc = { id: string; dados: Record<string, unknown> };
@@ -208,8 +209,9 @@ describe('FamiliaAmazonView', () => {
     ).toBeTruthy();
   });
 
-  it('an empty answer beside a produto the page did not read ⇒ "empty" only among the produtos read', async () => {
+  it('an empty answer beside a produto only the cache answered, with no doc ⇒ "empty" only among the produtos read', async () => {
     h.produtos.set('raiz', { nome: 'Produto raiz', paiId: null, filhoUnicoId: 'fora' });
+    h.semRede = new Set(['fora']);
     h.filhos = [];
     h.particoes.clear();
     mostrar();
@@ -219,13 +221,14 @@ describe('FamiliaAmazonView', () => {
     expect(screen.queryByText('Nenhum anúncio desta conta nesta família.')).toBeNull();
   });
 
-  it('the opened child missing from the children read ⇒ the warning, and no read for it', async () => {
+  it('the opened child missing from the children read, and only the cache answered for it ⇒ the warning, and its partition never read', async () => {
     h.busca = 'produto=f9&sku=SKU-9';
+    h.semRede = new Set(['f9']);
     mostrar();
     expect(
       await screen.findByText('O produto aberto não veio na lista de filhos. (produto f9)'),
     ).toBeTruthy();
-    expect(h.lidos).toEqual(['raiz']);
+    expect(h.lidos).toEqual(['raiz', 'f9']);
     expect(h.lidasParticoes).not.toContain('f9');
   });
 
@@ -236,14 +239,100 @@ describe('FamiliaAmazonView', () => {
     expect(screen.queryByText(/não veio na lista de filhos/)).toBeNull();
   });
 
-  it("a sole member outside the children read ⇒ the member's warning", async () => {
+  it("a sole member outside the children read that only the cache answered, with no doc ⇒ the member's warning", async () => {
     h.produtos.set('raiz', { nome: 'Produto raiz', paiId: null, filhoUnicoId: 'fora' });
+    h.semRede = new Set(['fora']);
     mostrar();
     expect(
       await screen.findByText(
         'O membro único indicado não veio na lista de filhos; seus anúncios não estão aqui. (produto fora)',
       ),
     ).toBeTruthy();
+    expect(screen.queryByText(/aponta para outro produto/)).toBeNull();
+  });
+
+  it('a sole member outside the children read, proven a child of the root ⇒ merged into the root row, with the "pode estar incompleta" note', async () => {
+    h.produtos.set('raiz', { nome: 'Produto raiz', paiId: null, filhoUnicoId: 'fora' });
+    h.produtos.set('fora', { paiId: 'raiz' });
+    h.filhos = [];
+    h.particoes.set('fora', [link('SKU-7')]);
+    mostrar();
+    expect(
+      await screen.findByText(
+        'A família pode estar incompleta: um filho não veio na leitura por nome.',
+      ),
+    ).toBeTruthy();
+    const unica = await linha('raiz+fora');
+    expect(within(unica).getByText('Pai e membro único')).toBeTruthy();
+    expect(unica.textContent).toContain('SKU-7');
+    expect(screen.queryByText(/não veio na lista de filhos/)).toBeNull();
+    expect(screen.queryByText(/^Forma ilegível/)).toBeNull();
+    expect(h.lidasParticoes).toEqual(['raiz', 'fora']);
+  });
+
+  it(`NEAR-MISS: the same proven member beside more than ${String(LIMITE_FILHOS_FAMILIA_AMAZON)} children ⇒ only the limit banner, no "pode estar incompleta" note`, async () => {
+    h.produtos.set('raiz', { nome: 'Produto raiz', paiId: null, filhoUnicoId: 'fora' });
+    h.produtos.set('fora', { paiId: 'raiz' });
+    h.filhos = Array.from({ length: LIMITE_FILHOS_FAMILIA_AMAZON + 1 }, (_, i) => ({
+      id: `g${String(i + 10)}`,
+      dados: { nome: `Filho ${String(i + 10)}`, paiId: 'raiz' },
+    }));
+    mostrar();
+    expect(
+      await screen.findByText('A família tem mais de 50 filhos; só os 50 primeiros estão aqui.'),
+    ).toBeTruthy();
+    expect(await linha('fora')).toBeTruthy();
+    expect(screen.queryByText(/pode estar incompleta/)).toBeNull();
+  });
+
+  it('a sole-member pointer to a produto of another root ⇒ "aponta para outro produto", nothing merged, its partition never read', async () => {
+    h.produtos.set('raiz', { nome: 'Produto raiz', paiId: null, filhoUnicoId: 'fora' });
+    h.produtos.set('fora', { nome: 'Fora', paiId: 'outra' });
+    h.particoes.set('fora', [link('SKU-7')]);
+    mostrar();
+    expect(
+      await screen.findByText(
+        'Forma ilegível: filhoUnicoId aponta para outro produto. (produto fora)',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/não veio na lista de filhos/)).toBeNull();
+    expect(screen.queryByText(/pode estar incompleta/)).toBeNull();
+    expect(screen.queryByTestId('amazon-familia-linha-fora')).toBeNull();
+    expect(document.body.textContent).not.toContain('SKU-7');
+    expect(h.lidasParticoes).not.toContain('fora');
+  });
+
+  it('NEAR-MISS: a ?produto= naming a produto of another root ⇒ ignored: no note at all', async () => {
+    h.busca = 'produto=x';
+    h.produtos.set('x', { nome: 'Outro', paiId: 'outra' });
+    mostrar();
+    await linha('f2');
+    expect(h.lidos).toEqual(['raiz', 'x']);
+    expect(
+      screen.queryByText(/não veio na lista de filhos|pode estar incompleta|aponta para outro/),
+    ).toBeNull();
+    expect(h.lidasParticoes).not.toContain('x');
+  });
+
+  it('a family emptied of this conta whose missed child was proven ⇒ "empty" only among the produtos read, beside the note', async () => {
+    h.busca = 'produto=f9';
+    h.produtos.set('f9', { paiId: 'raiz' });
+    h.particoes.clear();
+    mostrar();
+    expect(
+      await screen.findByText('Nenhum anúncio desta conta nesta família entre os produtos lidos.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('Nenhum anúncio desta conta nesta família.')).toBeNull();
+    expect(screen.getByText(/^A família pode estar incompleta/)).toBeTruthy();
+    expect(h.lidasParticoes).toContain('f9');
+  });
+
+  it('NEAR-MISS: the same empty family with the opened child in the children read ⇒ "Nenhum anúncio" with no qualifier', async () => {
+    h.busca = 'produto=f1';
+    h.particoes.clear();
+    mostrar();
+    expect(await screen.findByText('Nenhum anúncio desta conta nesta família.')).toBeTruthy();
+    expect(screen.queryByText(/entre os produtos lidos|pode estar incompleta/)).toBeNull();
   });
 
   it('a bad address says so and reads nothing', async () => {
