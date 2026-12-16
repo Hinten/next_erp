@@ -769,11 +769,13 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
     recusado: 'a loja recusou o envio',
     'preco-zerado': 'a loja ficou com a variação sem preço',
     'estoque-sem-controle': 'a loja ficou sem controle do estoque da variação',
+    'nao-confirmado': 'a loja não confirmou o preço enviado',
   };
   /** The stock's: the price's, but for the one that names the flow. */
   const DO_ESTOQUE: { readonly [M in MotivoNaoChegouLi]: string } = {
     ...DO_PRECO,
     desligado: 'o envio de estoque está desligado ou em teste',
+    'nao-confirmado': 'a loja não confirmou o estoque enviado',
   };
 
   it('lists its reasons, each with its named member', () => {
@@ -795,19 +797,25 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
       'recusado',
       'preco-zerado',
       'estoque-sem-controle',
+      'nao-confirmado',
     ]);
     expect(Object.values(MOTIVO_NAO_CHEGOU_LI).sort()).toEqual(
       [...motivoNaoChegouLiSchema.options].sort(),
     );
   });
 
-  /** The two reasons with nothing to correct: the send is switched off. */
+  /** The two reasons with nothing to correct but to wait: the send is switched off. */
   const ESPERA: readonly MotivoNaoChegouLi[] = [
     MOTIVO_NAO_CHEGOU_LI.desligado,
     MOTIVO_NAO_CHEGOU_LI.chamadasDesligadas,
   ];
-  const depois = (m: MotivoNaoChegouLi) =>
-    ESPERA.includes(m) ? 'Tente de novo quando o envio voltar.' : 'Corrija e clique em Enviar.';
+  const depois = (m: MotivoNaoChegouLi) => {
+    if (ESPERA.includes(m)) return 'Tente de novo quando o envio voltar.';
+    if (m === MOTIVO_NAO_CHEGOU_LI.naoConfirmado) {
+      return 'Clique em Enviar de novo em alguns minutos.';
+    }
+    return 'Corrija e clique em Enviar.';
+  };
 
   it.each(motivoNaoChegouLiSchema.options)('`%s`: the price’s whole sentence', (m) => {
     const params = paramsNaoChegouLi('preco', m, 'SKU-A-1', false);
@@ -837,16 +845,24 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
     );
   });
 
-  it('NEAR-MISS: only the switched-off send asks to wait; every other reason asks for a correction', () => {
-    const esperam = motivoNaoChegouLiSchema.options.filter(
-      (m) => paramsNaoChegouLi('preco', m, 'SKU-A-1', false).esperar === true,
-    );
-    expect(esperam).toEqual(ESPERA);
+  it('NEAR-MISS: only the switched-off send asks to wait and only an unconfirmed send to click again; every other reason asks for a correction', () => {
+    const depoisDe = (m: MotivoNaoChegouLi) =>
+      paramsNaoChegouLi('preco', m, 'SKU-A-1', false).depois;
+    const opcoes = motivoNaoChegouLiSchema.options;
+    expect(opcoes.filter((m) => depoisDe(m) === 'esperar')).toEqual(ESPERA);
+    expect(opcoes.filter((m) => depoisDe(m) === 'repetir')).toEqual([
+      MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
+    ]);
     expect(paramsNaoChegouLi('estoque', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', true)).toEqual({
       rotulo: 'SKU-A-1',
       motivo: 'o envio de estoque está desligado ou em teste',
       visivel: true,
-      esperar: true,
+      depois: 'esperar',
+    });
+    expect(paramsNaoChegouLi('preco', MOTIVO_NAO_CHEGOU_LI.recusado, 'SKU-A-1', false)).toEqual({
+      rotulo: 'SKU-A-1',
+      motivo: 'a loja recusou o envio',
+      visivel: false,
     });
   });
 
@@ -863,10 +879,13 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
     }
   });
 
-  it('NEAR-MISS: only `desligado` names the flow, so its two clauses differ', () => {
+  it('NEAR-MISS: only `desligado` and `nao-confirmado` name the flow, so their two clauses differ', () => {
     const diferentes = motivoNaoChegouLiSchema.options.filter(
       (m) => motivoNaoChegouLi('preco', m) !== motivoNaoChegouLi('estoque', m),
     );
-    expect(diferentes).toEqual([MOTIVO_NAO_CHEGOU_LI.desligado]);
+    expect(diferentes).toEqual([
+      MOTIVO_NAO_CHEGOU_LI.desligado,
+      MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
+    ]);
   });
 });

@@ -17,9 +17,10 @@
  * The run's answer ({@link desfechoDoPrecoLi}, {@link desfechoDoEstoqueLi}): shown or written ⇒ the
  * step is done; the row not found ⇒ a look; anything that stopped the send ⇒ the job ends
  * `preco-nao-chegou` / `estoque-nao-chegou` with the reason, the variation still hidden, so the next
- * Enviar resumes it. A price read back differently is done (the run queued its one follow-up, and
- * `mostrar` reads the price the store holds); a stock read back differently is a look, because the
- * run's queued follow-up carries no zero option and only this step's next run settles it. An answer
+ * Enviar resumes it. A price not read back as written ends the job too (`nao-confirmado`, the one
+ * PUT kept: the run queued its one follow-up, and the next Enviar's run reads it as written once that
+ * settles); a stock read back differently is a look, because the run's queued follow-up carries no
+ * zero option and only this step's next run settles it. An answer
  * no such run gives (its payload refused after this parse, a lowering refused under `baixar`, a bulk
  * write, a generation-1 stop) is a `TypeError`.
  *
@@ -173,7 +174,7 @@ export function desfechoDoPrecoLi(r: ResultadoPrecoLi): DesfechoDaPublicacaoLi {
       return FEITO;
     case 'escrito':
       if (r.seguimento === 'sem-seguimento') return impossivel('preço', r.seguimento);
-      return FEITO;
+      return r.seguimento === 'nenhum' ? FEITO : naoChegou(M.naoConfirmado);
     case 'desligado':
       return naoChegou(M.desligado);
     case 'forma-invalida':

@@ -428,17 +428,26 @@ export const CODIGO_ANUNCIO_LI = {
   semCopiaSegura: 'sem-copia-segura',
 } as const satisfies Record<string, CodigoAnuncioLi>;
 
+/** What a not-arrived sentence asks for when there is nothing to correct. */
+type DepoisDoNaoChegouLi = 'esperar' | 'repetir';
+
 /**
  * `preco-nao-chegou` and `estoque-nao-chegou`, built by `paramsNaoChegouLi`: `visivel` true when
- * the store's read showed the variation (absent: hidden); `esperar` true when there is nothing to
- * correct, only the send to wait for (absent: something to correct).
+ * the store's read showed the variation (absent: hidden); `depois` when there is nothing to
+ * correct: wait for the send, or click Enviar again (absent: something to correct).
  */
 interface ParamsNaoChegouLi {
   readonly rotulo: string;
   readonly motivo: string;
   readonly visivel?: boolean;
-  readonly esperar?: boolean;
+  readonly depois?: DepoisDoNaoChegouLi;
 }
+
+/** The last sentence of a not-arrived text, by `depois`. */
+const FECHO_NAO_CHEGOU: Readonly<Record<DepoisDoNaoChegouLi, string>> = {
+  esperar: 'Tente de novo quando o envio voltar.',
+  repetir: 'Clique em Enviar de novo em alguns minutos.',
+};
 
 /**
  * `id` is the store's product id, and `pai` says it is the main product. `motivo` is a pt-BR clause
@@ -494,7 +503,7 @@ const continuar = (acao: AcaoAnuncioLi) =>
 const naoChegou = (oQue: string) => (p: ParamsNaoChegouLi) =>
   `${p.rotulo} foi criado e está ${p.visivel === true ? 'visível na loja' : 'oculto'}. ` +
   `${oQue} não chegou: ${p.motivo}. ` +
-  (p.esperar === true ? 'Tente de novo quando o envio voltar.' : 'Corrija e clique em Enviar.');
+  (p.depois === undefined ? 'Corrija e clique em Enviar.' : FECHO_NAO_CHEGOU[p.depois]);
 
 const TEXTOS_ANUNCIO: { readonly [C in CodigoAnuncioLi]: (p: ParamsAnuncioLi[C]) => string } = {
   'categoria-inexistente': (p) =>
@@ -656,6 +665,7 @@ export const motivoNaoChegouLiSchema = z.enum([
   'recusado',
   'preco-zerado',
   'estoque-sem-controle',
+  'nao-confirmado',
 ]);
 export type MotivoNaoChegouLi = z.infer<typeof motivoNaoChegouLiSchema>;
 
@@ -678,7 +688,14 @@ export const MOTIVO_NAO_CHEGOU_LI = {
   recusado: 'recusado',
   precoZerado: 'preco-zerado',
   estoqueSemControle: 'estoque-sem-controle',
+  naoConfirmado: 'nao-confirmado',
 } as const satisfies Record<string, MotivoNaoChegouLi>;
+
+/** What the send carried, for a store that has not confirmed it. */
+const ENVIADO_DO_FLUXO: Readonly<Record<FluxoDoAnuncioLi, string>> = {
+  preco: 'o preço enviado',
+  estoque: 'o estoque enviado',
+};
 
 const CLAUSULA_NAO_CHEGOU: {
   readonly [M in MotivoNaoChegouLi]: (fluxo: FluxoDoAnuncioLi) => string;
@@ -702,6 +719,7 @@ const CLAUSULA_NAO_CHEGOU: {
   recusado: () => 'a loja recusou o envio',
   'preco-zerado': () => 'a loja ficou com a variação sem preço',
   'estoque-sem-controle': () => 'a loja ficou sem controle do estoque da variação',
+  'nao-confirmado': (fluxo) => `a loja não confirmou ${ENVIADO_DO_FLUXO[fluxo]}`,
 };
 
 /** The `motivo` clause of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`. */
@@ -709,16 +727,21 @@ export function motivoNaoChegouLi(fluxo: FluxoDoAnuncioLi, motivo: MotivoNaoCheg
   return CLAUSULA_NAO_CHEGOU[motivo](fluxo);
 }
 
-/** The reasons the operator cannot correct: the send waits for a switch or a valve. */
-const ESPERAM_O_ENVIO: ReadonlySet<MotivoNaoChegouLi> = new Set([
-  MOTIVO_NAO_CHEGOU_LI.desligado,
-  MOTIVO_NAO_CHEGOU_LI.chamadasDesligadas,
-]);
+/**
+ * The reasons the operator has nothing to correct for: the send waits for a switch or a valve
+ * (`esperar`), or the store has not confirmed what was sent and the next Enviar reads it again
+ * (`repetir`).
+ */
+const DEPOIS_DO_NAO_CHEGOU: Readonly<Partial<Record<MotivoNaoChegouLi, DepoisDoNaoChegouLi>>> = {
+  [MOTIVO_NAO_CHEGOU_LI.desligado]: 'esperar',
+  [MOTIVO_NAO_CHEGOU_LI.chamadasDesligadas]: 'esperar',
+  [MOTIVO_NAO_CHEGOU_LI.naoConfirmado]: 'repetir',
+};
 
 /**
  * The params of `preco-nao-chegou` (`fluxo` `preco`) or of `estoque-nao-chegou`: the clause of
- * `motivo`; `visivel`, whether the store's read showed the variation; and whether the sentence
- * asks to wait for the send instead of to correct something.
+ * `motivo`; `visivel`, whether the store's read showed the variation; and what the sentence asks
+ * for when there is nothing to correct.
  */
 export function paramsNaoChegouLi(
   fluxo: FluxoDoAnuncioLi,
@@ -726,8 +749,13 @@ export function paramsNaoChegouLi(
   rotulo: string,
   visivel: boolean,
 ): ParamsNaoChegouLi {
-  const esperar = ESPERAM_O_ENVIO.has(motivo);
-  return { rotulo, motivo: motivoNaoChegouLi(fluxo, motivo), visivel, esperar };
+  const depois = DEPOIS_DO_NAO_CHEGOU[motivo];
+  return {
+    rotulo,
+    motivo: motivoNaoChegouLi(fluxo, motivo),
+    visivel,
+    ...(depois === undefined ? {} : { depois }),
+  };
 }
 
 /* -------------------------------------------------------------------------- */

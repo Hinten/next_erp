@@ -161,8 +161,8 @@ const ESTOQUE_DESCARTADO = {
 const PRECO_SEM_MOTIVO = [
   [{ kind: 'refletido' }, 'feito'],
   [{ kind: 'escrito', seguimento: 'nenhum' }, 'feito'],
-  [{ kind: 'escrito', seguimento: 'enfileirado' }, 'feito'],
-  [{ kind: 'escrito', seguimento: 'tarefas-desligadas' }, 'feito'],
+  [{ kind: 'escrito', seguimento: 'enfileirado' }, 'nao-chegou nao-confirmado'],
+  [{ kind: 'escrito', seguimento: 'tarefas-desligadas' }, 'nao-chegou nao-confirmado'],
   [{ kind: 'desligado' }, 'nao-chegou desligado'],
   [{ kind: 'forma-invalida' }, 'nao-chegou configuracao'],
   [{ kind: 'recusado', status: 400 }, 'nao-chegou recusado'],
@@ -259,11 +259,12 @@ describe('desfechoDoEstoqueLi: the stock run’s answer, as the step reads it', 
 });
 
 describe('near-misses between the two maps and within each', () => {
-  it('a price read back differently is done; a stock one is a look; read back as written, both are done', () => {
+  it('a price read back differently is not confirmed; a stock one is a look; read back as written, both are done', () => {
     const enfileirado = { kind: 'escrito', seguimento: 'enfileirado' } as const;
     const nenhum = { kind: 'escrito', seguimento: 'nenhum' } as const;
-    expect(ler(desfechoDoPrecoLi(enfileirado))).toBe('feito');
+    expect(ler(desfechoDoPrecoLi(enfileirado))).toBe('nao-chegou nao-confirmado');
     expect(ler(desfechoDoEstoqueLi(enfileirado))).toBe('olhar');
+    expect(ler(desfechoDoPrecoLi(nenhum))).toBe('feito');
     expect(ler(desfechoDoEstoqueLi(nenhum))).toBe('feito');
   });
 
@@ -402,17 +403,20 @@ describe('preco and estoque of a new variation, through the rig', () => {
     conferir(rig);
   });
 
-  it('a price read back differently ⇒ ONE PUT, ONE generation-1 follow-up, the step done with no look', async () => {
+  it('a price read back differently ⇒ ONE PUT, ONE generation-1 follow-up; the job ends `nao-confirmado`, the variation hidden', async () => {
     const rig = await ate(ETAPA.preco);
     rig.p.fila.push((r) =>
       r.metodo === 'GET' && r.caminho === DETALHE && enviados(rig, 'PUT', PRECO) > 0
         ? respostaJson(200, { ...rig.p.estado.produtos.get(NOVO), preco_cheio: '49.00' })
         : null,
     );
-    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
-    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO_2_ENVIAR_LI, etapa: ETAPA.estoque });
     await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.naoConfirmado));
+    expect(rig.lido().ocultos).toEqual({ [FILHO_2_ENVIAR_LI]: NOVO });
+    expect(rig.lido().mensagem).toMatch(/Clique em Enviar de novo em alguns minutos\.$/);
     expect(enviados(rig, 'PUT', PRECO)).toBe(1);
+    expect(rig.p.enviados('PUT', `/v1/produto/${String(NOVO)}`)).toEqual([]);
+    expect(rig.p.estado.produtos.get(NOVO)?.ativo).toBe(false);
     expect(doNovo(rig.filaPreco.chamadas)).toEqual([
       expect.objectContaining({ origem: 'deriva', geracao: 1, baixar: true }),
     ]);
