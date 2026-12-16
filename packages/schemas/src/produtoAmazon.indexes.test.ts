@@ -26,14 +26,15 @@ import { CAMPOS_INDICE_VINCULO_AMAZON } from './produto/collection/amazonLink';
  * `estoqueAmazon.indexes.test.ts`; so this file selects the order import's
  * entry by its fields, and pins the group to exactly those entries.
  *
- * A THIRD entry, the key-only `(__name__)`, is MIGRATION-ONLY: two scripts, the
- * `outer-ref-formato` pass and the `amazon-integracoes-com-produto` census, walk
- * every link doc by key on it (`tools/migrations/key-walks.json`, which
- * `keyWalks.indexes.test.ts` pairs with it), and #1896 deletes it after the
- * cutover — drop it here in that change.
- * A FOURTH, the COLLECTION-scope key-only twin, lives and dies with it: without
- * it a per-produto `prodAmazon` read rides the group key index and scans every
- * produto's links (`keyWalks.indexes.test.ts` pairs the two).
+ * A THIRD entry, the key-only `(__name__)` at group scope, is MIGRATION-ONLY:
+ * the `prodAmazon` scripts of `tools/migrations/key-walks.json` walk every link
+ * doc by key on it (`keyWalks.indexes.test.ts` pairs the two), and #1896
+ * deletes it after the cutover — drop it here in that change.
+ * A FOURTH, its COLLECTION-scope key-only twin, is PERMANENT: the produto's
+ * Amazon tab (`apps/web`) reads one produto's whole partition, and the twin
+ * bounds that read to the produto. With no key index at all the read's cost is
+ * unmeasured (`tools/migrations/medir-leituras-por-pai.README.md`), so the twin
+ * is a `PERMANENTES` row of `keyWalks.indexes.test.ts` and #1896 keeps it.
  */
 
 function findRepoRoot(startDir: string): string {
@@ -77,7 +78,7 @@ describe('the Amazon link-doc index (Amazon step 5)', () => {
     ]);
   });
 
-  it('the prodAmazon group holds exactly four entries: the order import’s, the stock reconcile walk’s, and the migration key walk’s with its COLLECTION twin', () => {
+  it('the prodAmazon group holds exactly four entries: the order import’s, the stock reconcile walk’s, the migration key walk’s, and the permanent COLLECTION key index of per-produto reads', () => {
     const escopoECampos = (i: (typeof doProdAmazon)[number]) => `${i.queryScope} ${camposDe(i)}`;
     expect(doProdAmazon.map(escopoECampos).sort()).toEqual(
       [
