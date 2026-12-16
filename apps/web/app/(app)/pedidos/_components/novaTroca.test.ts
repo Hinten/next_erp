@@ -139,6 +139,10 @@ describe('Nova troca', () => {
     ).toBe(true);
     expect(changed({ ...origin, estado: ESTADO_PEDIDO.cancelado })).toBe(true);
     expect(changed({ ...origin, clientePedidoOuterRef: '10' })).toBe(true);
+    expect(changed({ ...origin, integracaoPedidoOuterRef: 'documents/integracao/nova' })).toBe(
+      true,
+    );
+    expect(changed({ ...origin, descontoTotal: 10 })).toBe(true);
     expect(changed({ ...origin, itens: { p: [item] } })).toBe(true);
   });
 });

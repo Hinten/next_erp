@@ -1,15 +1,23 @@
+import { roundReais } from '@delfrance/core/money';
 import {
   ESTADO_PEDIDO,
   FIN_NFE_OPERACAO,
+  MODALIDADE_FRETE,
   ORIGEM_INCIDENTE,
+  TIPO_NFE,
   TIPO_INCIDENTE,
   derivePedidoTotals,
   estadoPedidoSchema,
   idFromRef,
+  itemSubtotal,
+  mesmoPrecoEmReais,
   pedidoMeta,
   pedidoSchema,
+  pedidoTotal,
   podeTrocar,
+  seedFreteInicial,
   toOuterRef,
+  toOuterRefOrNull,
   type DfeReferenciadoItem,
   type ItemDoPedido,
   type Pedido,
@@ -20,7 +28,7 @@ import {
   enderecoCopyReadPaths,
   type PedidoEnderecoCopyPlan,
 } from './enderecoCopy';
-import type { PedidoDataPort, PedidoDevolucaoDataPort, PedidoWriteOp } from './port';
+import type { PedidoDataPort, PedidoDevolucaoDataPort } from './port';
 import {
   lerNotasDeOrigem,
   referenciarItensDaDevolucao,
@@ -88,12 +96,20 @@ function toOperacaoInfo(id: string, operacao: Record<string, unknown>): Devoluca
   };
 }
 
+function entradaAtiva(
+  op: Record<string, unknown> | null | undefined,
+): op is Record<string, unknown> {
+  return op?.tipo === TIPO_NFE.entrada && op.ativo !== false;
+}
+
 /** Read the selected operation once for both numbering and the invoice prompt. */
 export async function lerOperacaoDevolucao(port: PedidoDevolucaoDataPort, ref: unknown) {
   const id = refIdOf(ref);
   if (id === null) return null;
   const operacao = await port.getOperacao(id);
-  return operacao === null ? null : toOperacaoInfo(id, operacao);
+  // The stock trigger uses the operation's direction even on an entrada.
+  if (!entradaAtiva(operacao)) return null;
+  return toOperacaoInfo(id, operacao);
 }
 
 /**
@@ -101,22 +117,30 @@ export async function lerOperacaoDevolucao(port: PedidoDevolucaoDataPort, ref: u
  * `operacaoDevolucaoOuterRef` when the pedido has an integração and the chain
  * dereferences to an existing operação; otherwise the default entrada operação
  * (`findOperacaoEntradaPadrao`). When neither resolves, every field is null and
- * `fiscalCapable` is false — the devolução is still created, just numero-prefixed
- * `NUL` and never fiscal.
+ * `fiscalCapable` is false. The operator must resolve it before receipt.
  */
 export async function resolveDevolucaoOperacao(
   port: PedidoDevolucaoDataPort,
   args: { integracaoOuterRef: unknown },
 ): Promise<DevolucaoOperacaoInfo> {
-  const integracaoId = refIdOf(args.integracaoOuterRef);
-  if (integracaoId !== null) {
-    const integracao = await port.getIntegracao(integracaoId);
-    const operacao = await lerOperacaoDevolucao(port, integracao?.operacaoDevolucaoOuterRef);
-    if (operacao !== null) return operacao;
-  }
+  return (await prepararOperacao(port, args.integracaoOuterRef)).operacao;
+}
+
+// Keep the configured ID even when it no longer resolves. A fallback has a
+// different ID by design, and both documents can change during the dialogs.
+async function prepararOperacao(port: PedidoDevolucaoDataPort, integracaoOuterRef: unknown) {
+  const integracaoId = refIdOf(integracaoOuterRef);
+  const integracao = integracaoId ? await port.getIntegracao(integracaoId) : null;
+  const configuradaId = refIdOf(integracao?.operacaoDevolucaoOuterRef);
+  const operacao = await lerOperacaoDevolucao(port, integracao?.operacaoDevolucaoOuterRef);
+  if (operacao) return { configuradaId, operacao };
   const padrao = await port.findOperacaoEntradaPadrao();
-  if (padrao === null) return { outerRef: null, id: null, nome: null, fiscalCapable: false };
-  return toOperacaoInfo(padrao.id, padrao.data);
+  return {
+    configuradaId,
+    operacao: padrao
+      ? toOperacaoInfo(padrao.id, padrao.data)
+      : { outerRef: null, id: null, nome: null, fiscalCapable: false },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -161,8 +185,8 @@ function itensDaDevolucao(
 
 /**
  * One devolução line from the origin line it returns — the ONE place both
- * builders turn a cloned sale line into an entrada line. Two fields describe
- * the ORIGIN's nota rather than this one, so neither survives the clone:
+ * builders turn a cloned sale line into an entrada line. Fiscal fields describe
+ * the ORIGIN's nota and must be reset, including any debit adjustment:
  *
  *  - `dfeReferenciado` becomes `ref`, the origin line this item returns (#1683).
  *  - `imposto` becomes `null`. A stamped imposto WINS at emission over the
@@ -183,7 +207,41 @@ function itensDaDevolucao(
  * while its troca and integral flows copied it verbatim.
  */
 function itemDaDevolucao(item: ItemDoPedido, ref: DfeReferenciadoItem | null): ItemDoPedido {
-  return { ...item, dfeReferenciado: ref, imposto: null };
+  return { ...item, dfeReferenciado: ref, imposto: null, ajusteRtc: null };
+}
+
+/** Only a physical removal calls for restocking. The current snapshot wins
+ * over legacy markers, including when it holds only a reservation. Kits can
+ * have component IDs instead of the sale item's ID in the removal map. */
+function estadoDeRecebimento(origem: Partial<Pedido>) {
+  const aplicado = origem.estoqueAplicado;
+  const removeu =
+    aplicado == null
+      ? typeof origem.dataRemocaoEstoque === 'number' && origem.dataRemocaoEstoque > 0
+      : aplicado.ehSaida && Object.values(aplicado.removido ?? {}).some((q) => q > 0);
+  return removeu ? ESTADO_PEDIDO.pago : ESTADO_PEDIDO.iniciado;
+}
+
+/** A return owns a new shipment. Never inherit the sale's label, tracking,
+ * carrier costs, delivery state or marketplace identifiers. The delivery
+ * address remains a fiscal fallback even when the freight itself is omitted. */
+function dadosDaOrigem(origin: Partial<Pedido>) {
+  const frete = origin.freteInicial;
+  return {
+    integracaoPedidoOuterRef: toOuterRefOrNull(origin.integracaoPedidoOuterRef),
+    listaDePrecosOuterRef: toOuterRefOrNull(origin.listaDePrecosOuterRef),
+    clientePedidoOuterRef: toOuterRefOrNull(origin.clientePedidoOuterRef),
+    enderecoFiscalOuterRef:
+      toOuterRefOrNull(origin.enderecoFiscalOuterRef) ??
+      toOuterRefOrNull(frete?.enderecoFreteOuterReference),
+    freteInicial:
+      frete?.modalidade === MODALIDADE_FRETE.fob
+        ? {
+            ...seedFreteInicial(MODALIDADE_FRETE.fob, false),
+            valorCobrado: frete.valorCobrado ?? null,
+          }
+        : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -195,11 +253,10 @@ function itemDaDevolucao(item: ItemDoPedido, ref: DfeReferenciadoItem | null): I
  * `itensDevolvidos` — its items are {@link itensDaDevolucao}, each referencing
  * its origin NF-e's line and carrying no `imposto` ({@link itemDaDevolucao}),
  * and `chNFeReferenciadas` stays null (rule 1010).
- * `ehSaida: false`, `estado: 'pago'`; the cliente/endereço/lista/vendedor/
- * integração refs are copied from the saída; money caches come from
+ * The operator comes from the replacement order. Fiscal and stock routing
+ * come from the sale being returned, when present. Money caches come from
  * `derivePedidoTotals` exactly like the form resolver (`valorCobrado` = the
- * derived total). `saidasRelacionadas` is non-empty by contract (the caller
- * passes the origin ids). Runs `pedidoSchema.parse`, so defaults are filled and
+ * derived total). Standalone items have no related sale. Runs `pedidoSchema.parse`, so defaults are filled and
  * every nullable field is `null`, never `undefined` (Firestore SDK v12 rejects
  * `undefined`).
  */
@@ -207,6 +264,8 @@ export function buildDevolucaoPedido(
   port: PedidoDataPort,
   args: {
     saida: Pedido;
+    origem?: Partial<Pedido>;
+    anteriores?: { freteDevolvido: boolean; subtotal: number; desconto: number };
     itensDevolvidos: ItensDevolvidos;
     operacaoOuterRef: string | null;
     notasDeOrigem: ReadonlyMap<string, readonly NotaDeOrigem[]>;
@@ -215,24 +274,34 @@ export function buildDevolucaoPedido(
 ): Record<string, unknown> {
   const itens = itensDaDevolucao(args.itensDevolvidos, args.notasDeOrigem);
 
+  const dados = dadosDaOrigem(args.origem ?? { ...args.saida, freteInicial: null });
+  if (args.anteriores?.freteDevolvido) dados.freteInicial = null;
+  // The line discounts already travel on the items. A partial return only
+  // takes its share of the order-level discount. Round cumulatively so
+  // splitting a one-cent discount across two receipts cannot apply it twice.
+  const base = args.origem?.itens ? pedidoTotal({ itens: args.origem.itens }) : 0;
+  const subtotal = pedidoTotal({ itens });
+  const fracao = base > 0 ? Math.min(1, ((args.anteriores?.subtotal ?? 0) + subtotal) / base) : 0;
+  const acumulado = roundReais((args.origem?.descontoTotal ?? 0) * fracao);
+  const descontoTotal = roundReais(
+    Math.max(0, Math.min(subtotal, acumulado - (args.anteriores?.desconto ?? 0))),
+  );
   const totals = derivePedidoTotals({
     itens: Object.values(itens).flat(),
-    descontoTotal: 0,
-    freteInicial: null,
+    descontoTotal,
+    freteInicial: dados.freteInicial,
     itensDevolvidos: null,
   });
 
   const now = port.now();
   const doc = pedidoSchema.parse({
     ehSaida: false,
-    estado: 'pago',
+    estado: args.origem ? estadoDeRecebimento(args.origem) : ESTADO_PEDIDO.pago,
     itens,
     itensIds: Object.keys(itens),
     vendedorPedidoOuterRef: args.saida.vendedorPedidoOuterRef ?? null,
-    integracaoPedidoOuterRef: args.saida.integracaoPedidoOuterRef ?? null,
-    clientePedidoOuterRef: args.saida.clientePedidoOuterRef ?? null,
-    enderecoFiscalOuterRef: args.saida.enderecoFiscalOuterRef ?? null,
-    listaDePrecosOuterRef: args.saida.listaDePrecosOuterRef ?? null,
+    ...dados,
+    descontoTotal,
     operacaoPedidoOuterRef: args.operacaoOuterRef,
     chNFeReferenciadas: null,
     saidasRelacionadas: [...args.saidasRelacionadas],
@@ -247,96 +316,284 @@ export function buildDevolucaoPedido(
 // Troca com devolução (#488): prepare (pre-dialog reads) + atomic save
 // ---------------------------------------------------------------------------
 
-/** Everything the pre-save dialog + the atomic save need, read once. */
-export interface DevolucaoSavePrepared {
-  /** Origin pedido ids (the outer `itensDevolvidos` keys, minus `'NONE'`). */
-  originIds: string[];
-  /** Origin docs as read at prepare time — the drift baselines for the save. */
-  originBaselines: ReadonlyMap<string, Record<string, unknown>>;
-  /** Any read origin already links an entrada (a previous devolução exists). */
-  temOutraDevolucao: boolean;
+/** One entrada per sale keeps stock, issuer, price list and item references
+ * together. Standalone items have no sale and use the replacement's refs. */
+interface EntradaPreparada {
+  originId: string | null;
+  bucket: string;
+  movimentaEstoque: boolean;
+  integracaoOuterRef: string | null;
   operacao: DevolucaoOperacaoInfo;
-  /** Per origin id, its approved NF-es (latest first) — what each item references (#1683). */
-  notasDeOrigem: ReadonlyMap<string, readonly NotaDeOrigem[]>;
-  /**
-   * How many of the devolução's items would lack a complete reference (chave +
-   * origin `nItem`) — its NF-e would be refused, so the "emitir NF-e?" dialog
-   * is skipped with a warning instead.
-   */
+  configuradaId: string | null;
   referenciasPendentes: number;
 }
 
-/**
- * Gather everything the "criar troca?" flow needs BEFORE the confirmation
- * dialog: the origin ids/baselines, whether an origin already has a devolução,
- * the devolução operação, and the referenced chaves. Returns null when the flow
- * doesn't apply (`values.ehSaida !== true`, or no `itensDevolvidos`).
- *
- * A missing origin doc contributes no baseline and no chave but STAYS in
- * `originIds` (and therefore in the devolução's `saidasRelacionadas`) —
- * legacy-faithful: the Flutter flow never read the origin docs at all, so a
- * dangling origin id still rides the link fields. The baselines let
- * {@link criarSaidaComDevolucao} drift-check the origins that DID exist here.
- */
+export interface DevolucaoSavePrepared {
+  originIds: string[];
+  originBaselines: ReadonlyMap<string, Record<string, unknown>>;
+  temOutraDevolucao: boolean;
+  entradas: EntradaPreparada[];
+  notasDeOrigem: ReadonlyMap<string, readonly NotaDeOrigem[]>;
+}
+
+export class DevolucaoInvalidaError extends Error {}
+
+function entradasVinculadas(origin: Record<string, unknown>): string[] {
+  return Array.isArray(origin.entradasRelacionadas)
+    ? origin.entradasRelacionadas.filter(
+        (id): id is string => typeof id === 'string' && !!id && !id.includes('/'),
+      )
+    : [];
+}
+
 export async function prepareDevolucaoSave(
   port: PedidoDevolucaoDataPort,
   args: { values: Pedido },
 ): Promise<DevolucaoSavePrepared | null> {
   const { values } = args;
-  if (values.ehSaida !== true) return null;
-  const itensDevolvidos = values.itensDevolvidos;
-  if (itensDevolvidos == null || Object.keys(itensDevolvidos).length === 0) return null;
-
-  // `''` is excluded like `'NONE'` (matching `novosOriginsDeTroca`): an empty
-  // key would reach `getPedido('')` and throw an invalid doc-ref error.
-  const originIds = Object.keys(itensDevolvidos).filter((k) => k !== NONE_KEY && k !== '');
-  // Independent reads — the baselines, the origin NF-es and the operação never
-  // feed each other, so run them all concurrently.
-  const [origins, notasDeOrigem, operacao] = await Promise.all([
-    Promise.all(originIds.map((originId) => port.getPedido(originId))),
-    lerNotasDeOrigem(port, originIds),
-    resolveDevolucaoOperacao(port, { integracaoOuterRef: values.integracaoPedidoOuterRef }),
-  ]);
-  const referenciasPendentes = contarReferenciasPendentes(
-    Object.values(itensDaDevolucao(itensDevolvidos, notasDeOrigem)).flat(),
+  const itens = values.itensDevolvidos;
+  if (values.ehSaida !== true || !itens) return null;
+  const buckets = Object.keys(itens).filter((key) =>
+    Object.values(itens[key]!)
+      .flat()
+      .some((item) => item.quantidade > 0),
   );
-
+  if (!buckets.length) return null;
+  const originIds = buckets.filter((k) => k !== NONE_KEY && k !== '');
   const originBaselines = new Map<string, Record<string, unknown>>();
-  let temOutraDevolucao = false;
-  originIds.forEach((originId, i) => {
-    const origin = origins[i] ?? null;
-    if (origin === null) return;
-    originBaselines.set(originId, origin);
-    if (Array.isArray(origin.entradasRelacionadas) && origin.entradasRelacionadas.length > 0) {
-      temOutraDevolucao = true;
-    }
-  });
+  const operacoes = new Map<string | null, ReturnType<typeof prepararOperacao>>();
+  const [entradas, notasDeOrigem] = await Promise.all([
+    Promise.all(
+      buckets.map(async (bucket) => {
+        const originId = bucket && bucket !== NONE_KEY ? bucket : null;
+        const origin = originId ? await port.getPedido(originId) : null;
+        if (originId && origin) originBaselines.set(originId, origin);
+        const integracaoOuterRef = toOuterRefOrNull(
+          originId ? origin?.integracaoPedidoOuterRef : values.integracaoPedidoOuterRef,
+        );
+        const operacao =
+          operacoes.get(integracaoOuterRef) ?? prepararOperacao(port, integracaoOuterRef);
+        operacoes.set(integracaoOuterRef, operacao);
+        const movimentaEstoque =
+          !originId || (!!origin && estadoDeRecebimento(origin) === ESTADO_PEDIDO.pago);
+        return { originId, bucket, integracaoOuterRef, movimentaEstoque, ...(await operacao) };
+      }),
+    ),
+    lerNotasDeOrigem(port, originIds),
+  ]);
   return {
     originIds,
     originBaselines,
-    temOutraDevolucao,
-    operacao,
+    temOutraDevolucao: [...originBaselines.values()].some((o) => entradasVinculadas(o).length > 0),
+    entradas: entradas.map((entrada) => ({
+      ...entrada,
+      referenciasPendentes: contarReferenciasPendentes(
+        Object.values(
+          itensDaDevolucao({ [entrada.bucket]: itens[entrada.bucket]! }, notasDeOrigem),
+        ).flat(),
+      ),
+    })),
     notasDeOrigem,
-    referenciasPendentes,
   };
 }
 
-/**
- * Create the saída AND its entrada devolução in ONE transaction (the legacy
- * #488 "criar troca" save): mint both numeros from the counter, drift-check +
- * link-update every origin, and write both pedidos.
- *
- * Origins with a prepare-time baseline are guarded like `savePedido`: missing
- * in the tx → `PedidoConflictError(null)`; any field drifted from the baseline
- * (`remotelyChangedFields`, stamps ignored) → `PedidoConflictError(txDoc)`.
- * Origins that were ALREADY missing at prepare are skipped for drift and only
- * link-updated if they exist in the tx (they stay in `saidasRelacionadas`
- * regardless — see {@link prepareDevolucaoSave}).
- *
- * The saída doc is prepared exactly like `createPedidoWithNumero` prepares its
- * doc (the resolved form values spread + `numero`; the adapter's converter
- * validates on set), plus `entradasRelacionadas: [devolucaoId]`.
- */
+/** The old exchange writer flattened the buckets into one receipt. Only the
+ * replacement kept itensDevolvidos by sale. Discover candidate IDs via the
+ * entradasRelacionadas index, then re-read their links and items in the
+ * transaction. Ordinary receipts never need the reverse query. */
+async function prepararHistorico(
+  port: PedidoDevolucaoDataPort,
+  origens: ReadonlyMap<string, Record<string, unknown>>,
+  notas?: ReadonlyMap<string, readonly NotaDeOrigem[]>,
+) {
+  const ids = new Set([...origens.values()].flatMap(entradasVinculadas));
+  const trocas = new Map<string, string[]>();
+  await Promise.all(
+    [...ids].map(async (id) => {
+      const entrada = await port.getPedido(id);
+      const vendas = entrada?.saidasRelacionadas;
+      if (!Array.isArray(vendas) || vendas.length < 2) return;
+      const saidas = await port.listSaidasDaEntrada(id);
+      trocas.set(
+        id,
+        saidas.filter((saida) => !vendas.includes(saida)),
+      );
+    }),
+  );
+  return {
+    paths: [...ids, ...[...trocas.values()].flat()].map(PEDIDO_PATH),
+    trocas,
+    notas: notas ?? (await lerNotasDeOrigem(port, trocas.size ? [...origens.keys()] : [])),
+  };
+}
+
+type Historico = Awaited<ReturnType<typeof prepararHistorico>>;
+
+/** The old builder left the header discount at zero. If one was recorded,
+ * distribute it over all lines, including standalone ones. Round cumulative
+ * shares so independent returns cannot both take the same last cent. */
+function parcelaCompartilhada(entrada: Pedido, linhas: ItemDoPedido[], proprias: ItemDoPedido[]) {
+  const itens = { [NONE_KEY]: proprias };
+  const total = pedidoTotal({ itens: { [NONE_KEY]: linhas } });
+  if (!entrada.descontoTotal || total <= 0) return { itens, desconto: 0 };
+
+  const selecionadas = new Set(proprias);
+  let subtotal = 0;
+  let anterior = 0;
+  let desconto = 0;
+  for (const linha of linhas) {
+    subtotal += itemSubtotal(linha);
+    const acumulado = roundReais(entrada.descontoTotal * (subtotal / total));
+    if (selecionadas.has(linha)) desconto += acumulado - anterior;
+    anterior = acumulado;
+  }
+  return { itens, desconto: roundReais(desconto) };
+}
+
+/** Do not infer a split from array position or divide a shared SKU evenly.
+ * Invoice keys identify the sale directly. With incomplete references, only
+ * accept a single linked exchange whose quantities still match the receipt. */
+function parcelaDaOrigem(
+  id: string,
+  entrada: Pedido,
+  originId: string,
+  historico: Historico,
+  docs: ReadonlyMap<string, Record<string, unknown> | null>,
+) {
+  const vendas = entrada.saidasRelacionadas!;
+  if (vendas.length === 1) return { itens: entrada.itens, desconto: entrada.descontoTotal ?? 0 };
+  const linhas = Object.values(entrada.itens).flat();
+  const chaves = new Set(historico.notas.get(originId)?.map((n) => n.chave));
+  if (linhas.every((item) => item.dfeReferenciado?.chaveAcesso)) {
+    const proprias = linhas.filter((item) => chaves.has(item.dfeReferenciado!.chaveAcesso));
+    if (proprias.length) return parcelaCompartilhada(entrada, linhas, proprias);
+  }
+
+  const candidatas = (historico.trocas.get(id) ?? [])
+    .map((saidaId) => docs.get(PEDIDO_PATH(saidaId)) as Pedido | null)
+    .filter((saida) => saida?.ehSaida && saida.entradasRelacionadas?.includes(id));
+  const buckets = candidatas.length === 1 ? candidatas[0]?.itensDevolvidos : null;
+  if (buckets && vendas.every((venda) => Object.hasOwn(buckets, venda))) {
+    // Include standalone items in the cross-check, never in a sale's balance.
+    const diferenca = new Map<string, number>();
+    function contar(item: ItemDoPedido, sinal: number) {
+      const produto = item.produtoUid || NONE_KEY;
+      diferenca.set(produto, (diferenca.get(produto) ?? 0) + sinal * item.quantidade);
+    }
+    for (const item of linhas) contar(item, 1);
+    const todas: ItemDoPedido[] = [];
+    const proprias: ItemDoPedido[] = [];
+    for (const chave of Object.keys(buckets).sort()) {
+      for (const item of Object.values(buckets[chave]!).flat()) {
+        if (item.quantidade <= 0) continue;
+        contar(item, -1);
+        todas.push(item);
+        if (chave === originId) proprias.push(item);
+      }
+    }
+    if (
+      [...diferenca.values()].every((q) => Math.abs(q) <= 1e-9) &&
+      mesmoPrecoEmReais(pedidoTotal({ itens: { [NONE_KEY]: todas } }), pedidoTotal(entrada))
+    ) {
+      return parcelaCompartilhada(entrada, todas, proprias);
+    }
+  }
+  throw new DevolucaoInvalidaError(
+    `Não foi possível identificar as quantidades por venda na entrada ${entrada.numero ?? id}. Confira a troca anterior.`,
+  );
+}
+
+/** Read previous entries in the same transaction as the sale. A replacement
+ * also links to its paired return, but only the original sale appears on
+ * that entry's saidasRelacionadas. Cancellation releases the units unless
+ * the sale is itself cancelled and the return is fiscal-only. */
+function conferirSaldo(
+  originId: string,
+  origin: Record<string, unknown>,
+  itens: Pedido['itens'],
+  historico: Historico,
+  docs: ReadonlyMap<string, Record<string, unknown> | null>,
+) {
+  const saldo = new Map<string, number>();
+  const solicitados = new Set<string>();
+  function acumular(rows: Pedido['itens'], sinal: number, solicitacao = false) {
+    for (const [key, lista] of Object.entries(rows)) {
+      for (const item of lista) {
+        const produto = item.produtoUid || key || NONE_KEY;
+        if (solicitacao && item.quantidade > 0) solicitados.add(produto);
+        saldo.set(produto, (saldo.get(produto) ?? 0) + sinal * item.quantidade);
+      }
+    }
+  }
+  acumular((origin as Partial<Pedido>).itens ?? {}, 1);
+  const anteriores = { freteDevolvido: false, subtotal: 0, desconto: 0 };
+  for (const id of new Set(entradasVinculadas(origin))) {
+    const entrada = docs.get(PEDIDO_PATH(id)) as Pedido | null;
+    if (
+      !entrada ||
+      entrada.ehSaida !== false ||
+      (entrada.estado === ESTADO_PEDIDO.cancelado && origin.estado !== ESTADO_PEDIDO.cancelado) ||
+      !entrada.saidasRelacionadas?.includes(originId)
+    )
+      continue;
+    const parcela = parcelaDaOrigem(id, entrada, originId, historico, docs);
+    acumular(parcela.itens, -1);
+    if (entrada.freteInicial?.valorCobrado) anteriores.freteDevolvido = true;
+    anteriores.subtotal += pedidoTotal(parcela);
+    anteriores.desconto += parcela.desconto;
+  }
+  acumular(itens, -1, true);
+  if ([...solicitados].some((produto) => saldo.get(produto)! < -1e-9)) {
+    throw new DevolucaoInvalidaError(
+      `Quantidade acima do saldo do pedido ${origin.numero ?? originId}. Confira as entradas anteriores e os itens devolvidos.`,
+    );
+  }
+  return anteriores;
+}
+
+function configuracaoPaths(integracao: unknown, operacao: unknown) {
+  const conta = refIdOf(integracao);
+  const op = refIdOf(operacao);
+  return [...(conta ? [`integracao/${conta}`] : []), ...(op ? [`operacao/${op}`] : [])];
+}
+
+/** The stock trigger trusts the operation's direction and silently skips
+ * orders without a warehouse. Recheck both before committing the receipt. */
+function conferirConfiguracao(
+  docs: ReadonlyMap<string, Record<string, unknown> | null>,
+  integracaoRef: unknown,
+  operacaoRef: unknown,
+  preparada: EntradaPreparada | null,
+  receber: boolean,
+) {
+  const conta = docs.get(`integracao/${refIdOf(integracaoRef)}`);
+  const opId = refIdOf(operacaoRef);
+  const op = docs.get(`operacao/${opId}`);
+  if (!conta) throw new DevolucaoInvalidaError('Confira a integração do pedido de origem.');
+  if (!opId || !entradaAtiva(op))
+    throw new DevolucaoInvalidaError('Configure uma operação de entrada ativa para a devolução.');
+  const configurada = refIdOf(conta.operacaoDevolucaoOuterRef);
+  const atual = toOperacaoInfo(opId, op);
+  if (
+    preparada &&
+    (configurada !== preparada.configuradaId ||
+      (configurada && configurada !== opId && entradaAtiva(docs.get(`operacao/${configurada}`))) ||
+      preparada.operacao.fiscalCapable !== atual.fiscalCapable)
+  )
+    throw new DevolucaoInvalidaError('Confira a operação de devolução cadastrada na integração.');
+  if (receber && op.movimentaEstoque === false)
+    throw new DevolucaoInvalidaError(
+      'A operação de devolução não movimenta estoque. Confira o cadastro antes de receber os itens.',
+    );
+  if (receber && !refIdOf(conta.depositoOuterRef))
+    throw new DevolucaoInvalidaError(
+      'A integração precisa de um depósito para receber os itens. Confira o cadastro antes de salvar.',
+    );
+  return atual;
+}
+
+/** All numbers, entries, stock inputs and reciprocal links commit together.
+ * The UI can then request emission against the committed entry IDs. */
 export async function criarSaidaComDevolucao(
   port: PedidoDevolucaoDataPort,
   args: {
@@ -345,94 +602,103 @@ export async function criarSaidaComDevolucao(
     saidaOperacaoNome: string | null;
     enderecoCopyPlan?: PedidoEnderecoCopyPlan | null;
   },
-): Promise<{
-  saidaId: string;
-  saidaNumero: string;
-  devolucaoId: string;
-  devolucaoNumero: string;
-}> {
-  const prepared = args.prepared;
+) {
+  const { prepared } = args;
   const values = aplicarPlanoDeCopiaDeEndereco(args.values, args.enderecoCopyPlan);
+  const historico = await prepararHistorico(port, prepared.originBaselines, prepared.notasDeOrigem);
   const saidaId = port.newId();
-  const devolucaoId = port.newId();
-  const devolucaoDoc = buildDevolucaoPedido(port, {
-    saida: values,
-    itensDevolvidos: values.itensDevolvidos ?? {},
-    operacaoOuterRef: prepared.operacao.outerRef,
-    notasDeOrigem: prepared.notasDeOrigem,
-    saidasRelacionadas: prepared.originIds,
-  });
+  const entradas = prepared.entradas.map((e) => ({ ...e, id: port.newId() }));
   const prefixes = [
     operacaoNumeroPrefix(args.saidaOperacaoNome),
-    operacaoNumeroPrefix(prepared.operacao.nome),
+    ...entradas.map((e) => operacaoNumeroPrefix(e.operacao.nome)),
   ];
-
-  // Set by the FINAL (committed) `apply` attempt; reset per attempt since the
-  // transaction re-runs `apply` on contention.
-  let saidaNumero = '';
-  let devolucaoNumero = '';
+  let numeros: string[] = [];
   await port.transact({
     reads: [
       PEDIDO_COUNTER_PATH,
       ...prepared.originIds.map(PEDIDO_PATH),
+      ...entradas.flatMap((e) => [
+        ...configuracaoPaths(e.integracaoOuterRef, e.operacao.outerRef),
+        ...(e.configuradaId && e.configuradaId !== e.operacao.id
+          ? [`operacao/${e.configuradaId}`]
+          : []),
+      ]),
+      ...historico.paths,
       ...enderecoCopyReadPaths(args.enderecoCopyPlan),
     ],
     apply: (docs) => {
-      const ops: PedidoWriteOp[] = [];
-      const { numeros, counterOp } = mintNumeros(docs.get(PEDIDO_COUNTER_PATH) ?? null, prefixes);
-      saidaNumero = numeros[0] ?? '';
-      devolucaoNumero = numeros[1] ?? '';
-      ops.push(counterOp);
-      ops.push(...buildEnderecoCopyOps(args.enderecoCopyPlan, docs, port.now()));
-
-      for (const originId of prepared.originIds) {
-        const txDoc = docs.get(PEDIDO_PATH(originId)) ?? null;
-        const baseline = prepared.originBaselines.get(originId);
-        if (baseline !== undefined) {
-          if (txDoc === null) throw new PedidoConflictError(null);
-          if (remotelyChangedFields(baseline, txDoc).length > 0) {
-            throw new PedidoConflictError(txDoc);
+      const mint = mintNumeros(docs.get(PEDIDO_COUNTER_PATH) ?? null, prefixes);
+      numeros = mint.numeros;
+      const ops = [
+        mint.counterOp,
+        ...buildEnderecoCopyOps(args.enderecoCopyPlan, docs, port.now()),
+      ];
+      for (const [index, preparada] of entradas.entries()) {
+        const { id, bucket, originId, operacao } = preparada;
+        const origem = originId ? docs.get(PEDIDO_PATH(originId)) : null;
+        const itens = values.itensDevolvidos![bucket]!;
+        let anteriores;
+        if (originId) {
+          const baseline = prepared.originBaselines.get(originId);
+          if (
+            !origem ||
+            !baseline ||
+            remotelyChangedFields(baseline, origem).length ||
+            !podeDevolverNaTroca(origem) ||
+            estadoDeRecebimento(origem) !== estadoDeRecebimento(baseline)
+          ) {
+            throw new PedidoConflictError(origem ?? null);
           }
+          anteriores = conferirSaldo(originId, origem, itens, historico, docs);
+          ops.push({
+            type: 'update',
+            path: PEDIDO_PATH(originId),
+            data: {
+              entradasRelacionadas: unionIds(origem.entradasRelacionadas, id),
+              ultimaModificacao: port.now(),
+            },
+          });
         }
-        // No baseline AND missing in the tx too → keep the id in
-        // `saidasRelacionadas` (legacy-faithful) but skip the link update.
-        if (txDoc === null) continue;
+        conferirConfiguracao(
+          docs,
+          origem ? origem.integracaoPedidoOuterRef : values.integracaoPedidoOuterRef,
+          operacao.outerRef,
+          preparada,
+          !origem || estadoDeRecebimento(origem) === ESTADO_PEDIDO.pago,
+        );
+        const entrada = buildDevolucaoPedido(port, {
+          saida: values,
+          origem: origem ?? undefined,
+          anteriores,
+          itensDevolvidos: { [bucket]: itens },
+          operacaoOuterRef: operacao.outerRef,
+          notasDeOrigem: prepared.notasDeOrigem,
+          saidasRelacionadas: originId ? [originId] : [],
+        });
         ops.push({
-          type: 'update',
-          path: PEDIDO_PATH(originId),
-          data: {
-            entradasRelacionadas: unionIds(txDoc.entradasRelacionadas, devolucaoId),
-            ultimaModificacao: port.now(),
-          },
+          type: 'set',
+          path: PEDIDO_PATH(id),
+          data: { ...entrada, numero: numeros[index + 1] },
         });
       }
-
       ops.push({
         type: 'set',
         path: PEDIDO_PATH(saidaId),
         data: {
-          ...(values as unknown as Record<string, unknown>),
-          entradasRelacionadas: [devolucaoId],
+          ...values,
+          entradasRelacionadas: entradas.map((e) => e.id),
           numero: numeros[0],
-          // `values` comes from PedidoForm, which seeds `timestamp: null` — so
-          // without this the saída lands undated while the devolução written in
-          // the SAME transaction gets `timestamp: now` from
-          // `buildDevolucaoPedido`. `/pedidos` orders by `timestamp desc` and
-          // null sorts last, so an undated pedido goes to the bottom of the
-          // list it was just created from. Same create-only nullish coalesce as
-          // `createPedidoWithNumero`.
           timestamp: values.timestamp ?? port.now(),
         },
-      });
-      ops.push({
-        type: 'set',
-        path: PEDIDO_PATH(devolucaoId),
-        data: { ...devolucaoDoc, numero: numeros[1] },
       });
       return ops;
     },
   });
-  return { saidaId, saidaNumero, devolucaoId, devolucaoNumero };
+  return {
+    saidaId,
+    saidaNumero: numeros[0]!,
+    devolucoes: entradas.map(({ id }, i) => ({ id, numero: numeros[i + 1]! })),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -519,12 +785,16 @@ export async function registrarIncidentesDeTroca(
 // Devolução integral (#551): seed + atomic create + incidente
 // ---------------------------------------------------------------------------
 
+function podeDevolverNaTroca(origin: Record<string, unknown>) {
+  const estado = estadoPedidoSchema.safeParse(origin.estado);
+  return origin.ehSaida === true && estado.success && podeTrocar(estado.data);
+}
+
 /** A cancelled sale can still need a fiscal return, but never an exchange. */
 export function estadoInicialDevolucaoIntegral(origin: Record<string, unknown>) {
   if (origin.ehSaida !== true) return null;
   if (origin.estado === ESTADO_PEDIDO.cancelado) return ESTADO_PEDIDO.cancelado;
-  const estado = estadoPedidoSchema.safeParse(origin.estado);
-  return estado.success && podeTrocar(estado.data) ? ESTADO_PEDIDO.iniciado : null;
+  return podeDevolverNaTroca(origin) ? estadoDeRecebimento(origin) : null;
 }
 
 /**
@@ -543,6 +813,11 @@ export const DEVOLUCAO_INTEGRAL_STRIP_KEYS = [
   'timestamp',
   'error',
   'observacoesInternas',
+  'marketplace',
+  'capturaComprador',
+  'bloquearEmissaoNFe',
+  'dataFinalExpedicao',
+  'infCpl',
   // The prepayment notas the ORIGIN settles (#331). The entrada would emit
   // them as its own `ide/gPagAntecipado`, and SEFAZ accepts that (the
   // referenced notas really are débito 06), so the same prepayment would be
@@ -557,7 +832,7 @@ export const DEVOLUCAO_INTEGRAL_STRIP_KEYS = [
  * Build the pre-seeded form values for a devolução integral (#551): the origin
  * pedido cloned with the {@link DEVOLUCAO_INTEGRAL_STRIP_KEYS} removed and
  * re-parsed so defaults refill (cancelled sales stay cancelled, other eligible
- * sales restart at `iniciado`), `ehSaida: false`,
+ * sales default to `pago` only after a physical removal), `ehSaida: false`,
  * the devolução operação resolved from the origin's integração and the current
  * user as vendedor. Items are copied as-is, except that each one's
  * `dfeReferenciado` is replaced by the reference to the line it returns in the
@@ -580,6 +855,7 @@ export async function buildDevolucaoIntegralSeed(
   values: Record<string, unknown>;
   operacao: DevolucaoOperacaoInfo;
   originNumero: string | null;
+  originBaseline: Record<string, unknown>;
 }> {
   const origin = await port.getPedido(args.originId);
   if (origin === null) throw new PedidoConflictError(null);
@@ -599,6 +875,7 @@ export async function buildDevolucaoIntegralSeed(
 
   const parsed = pedidoSchema.parse({
     ...clone,
+    ...dadosDaOrigem(origin),
     ehSaida: false,
     estado,
     operacaoPedidoOuterRef: operacao.outerRef,
@@ -611,10 +888,15 @@ export async function buildDevolucaoIntegralSeed(
   });
   const values = {
     ...parsed,
+    valorCobrado: derivePedidoTotals({
+      itens: Object.values(parsed.itens).flat(),
+      descontoTotal: parsed.descontoTotal,
+      freteInicial: parsed.freteInicial,
+    }).valorCobrado,
     itens: comReferencias(parsed.itens, notasDeOrigem.get(args.originId) ?? []),
   } as Record<string, unknown>;
 
-  return { values, operacao, originNumero };
+  return { values, operacao, originNumero, originBaseline: origin };
 }
 
 /**
@@ -656,13 +938,13 @@ export async function criarEntradaDevolucaoIntegral(
   args: {
     values: Pedido;
     originId: string;
-    origemCancelada: boolean;
-    operacaoNome: string | null;
+    originBaseline: Record<string, unknown>;
     enderecoCopyPlan?: PedidoEnderecoCopyPlan | null;
   },
-): Promise<{ entradaId: string; numero: string }> {
+) {
+  const historico = await prepararHistorico(port, new Map([[args.originId, args.originBaseline]]));
   const entradaId = port.newId();
-  const prefix = operacaoNumeroPrefix(args.operacaoNome);
+  let operacao!: DevolucaoOperacaoInfo;
   const values = aplicarPlanoDeCopiaDeEndereco(args.values, args.enderecoCopyPlan);
 
   // Set by the FINAL (committed) `apply` attempt; reset per attempt.
@@ -671,14 +953,42 @@ export async function criarEntradaDevolucaoIntegral(
     reads: [
       PEDIDO_COUNTER_PATH,
       PEDIDO_PATH(args.originId),
+      ...configuracaoPaths(values.integracaoPedidoOuterRef, values.operacaoPedidoOuterRef),
+      ...historico.paths,
       ...enderecoCopyReadPaths(args.enderecoCopyPlan),
     ],
     apply: (docs) => {
       const txOrigin = docs.get(PEDIDO_PATH(args.originId)) ?? null;
       if (txOrigin === null) throw new PedidoConflictError(null);
       const inicial = estadoInicialDevolucaoIntegral(txOrigin);
-      if (inicial === null || (inicial === ESTADO_PEDIDO.cancelado) !== args.origemCancelada) {
+      // The editor ignores server-owned stock fields. Here a trigger changing
+      // the receipt decision invalidates the default the operator saw.
+      if (
+        inicial === null ||
+        inicial !== estadoInicialDevolucaoIntegral(args.originBaseline) ||
+        remotelyChangedFields(args.originBaseline, txOrigin).length > 0
+      ) {
         throw new PedidoConflictError(txOrigin);
+      }
+      // The operator may have changed the selection. Numbering and the
+      // post-save emission prompt must use the same committed operation.
+      operacao = conferirConfiguracao(
+        docs,
+        values.integracaoPedidoOuterRef,
+        values.operacaoPedidoOuterRef,
+        null,
+        inicial !== ESTADO_PEDIDO.cancelado && values.estado !== ESTADO_PEDIDO.iniciado,
+      );
+      const prefix = operacaoNumeroPrefix(operacao.nome);
+      const { freteDevolvido } = conferirSaldo(
+        args.originId,
+        txOrigin,
+        values.itens,
+        historico,
+        docs,
+      );
+      if (freteDevolvido && values.freteInicial?.valorCobrado) {
+        throw new DevolucaoInvalidaError('O frete já foi devolvido. Revise o valor na aba Frete.');
       }
       const { numeros, counterOp } = mintNumeros(docs.get(PEDIDO_COUNTER_PATH) ?? null, [prefix]);
       numero = numeros[0] ?? '';
@@ -711,7 +1021,7 @@ export async function criarEntradaDevolucaoIntegral(
       ];
     },
   });
-  return { entradaId, numero };
+  return { entradaId, numero, operacao };
 }
 
 /**

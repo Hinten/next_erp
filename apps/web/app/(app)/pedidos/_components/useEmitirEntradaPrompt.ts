@@ -1,8 +1,7 @@
 'use client';
 
 /**
- * Post-save NF-e prompt for a paid entrada or the full return of a cancelled
- * sale. When the entrada has no NF-e yet and its operação
+ * Post-save NF-e prompt for a paid entrada or a fiscal-only return. When the entrada has no NF-e yet and its operação
  * is fiscal, offer to emit the NF-e right away. Eligibility read failures skip
  * the prompt silently — the pedido is already saved, so this must never break
  * the save flow.
@@ -24,6 +23,8 @@ export interface EmitirEntradaPromptArgs {
   estado: unknown;
   /** Only set when creating a full return of a cancelled sale. */
   origemCancelada?: boolean;
+  /** A full return without a physical debit can emit without adding stock. */
+  semBaixaNaOrigem?: boolean;
   /** The just-saved `operacaoPedidoOuterRef` — the operação must be fiscal. */
   operacaoOuterRef: unknown;
   /**
@@ -96,9 +97,9 @@ export function useEmitirEntradaPrompt(): UseEmitirEntradaPromptResult {
 
   async function promptEmitirEntrada(args: EmitirEntradaPromptArgs): Promise<void> {
     const retornoFiscal =
-      args.estado === ESTADO_PEDIDO.cancelado &&
-      args.origemCancelada &&
-      args.operacao?.fiscalCapable;
+      args.operacao?.fiscalCapable &&
+      ((args.estado === ESTADO_PEDIDO.cancelado && args.origemCancelada) ||
+        (args.estado === ESTADO_PEDIDO.iniciado && args.semBaixaNaOrigem));
     if (args.estado !== ESTADO_PEDIDO.pago && !retornoFiscal) return;
     const { elegivel, devolucao } = await elegibilidade(args);
     if (!elegivel) return;
