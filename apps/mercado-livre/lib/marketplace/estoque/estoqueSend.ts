@@ -828,6 +828,7 @@ export async function processStockSendTask(
         retryCount,
         stockTelemetry,
         espera,
+        deps.refreshStockOnRetry,
       );
     }
 
@@ -1275,6 +1276,13 @@ async function enviarEstoqueUserProduct(
   stockTelemetry: StockRefreshTelemetry,
   /** The confirmation wait ({@link escreverEConfirmar}). */
   espera: (ms: number) => Promise<void>,
+  /**
+   * Whether this caller's next attempt re-reads the ERP quantity first — true
+   * for the Cloud Tasks queue (#693), false for the manual push, whose own retry
+   * re-sends the very same number. It decides who may retry an unconfirmed
+   * INCREASE (see `aumento-nao-confirmado` below).
+   */
+  proximaTentativaReleQuantidade: boolean,
 ): Promise<StockSendResult> {
   const quantidade = payload.quantidade;
   if (quantidade == null) {
@@ -1451,6 +1459,33 @@ async function enviarEstoqueUserProduct(
       }
       return { outcome: 'erro-registrado', reason: 'escrita-revertida' };
     }
+    if (resultado.tipo === 'aumento-nao-confirmado') {
+      // ML is back on its old value after we RAISED it — a revert, or a sale of
+      // exactly the difference during the wait; nothing here tells them apart.
+      // Re-sending would hand a sold unit back (an oversell), so it is never
+      // re-sent from this attempt. Only an attempt that re-reads the ERP first
+      // may try again — by then the sale, if it was one, has been imported and
+      // the quantity is lower — which is the queue's retry and not the manual
+      // push's, so the manual push records it and stops. No latch, no success
+      // stamp: ML does not demonstrably hold our number.
+      console.warn(
+        '[mercado-livre] stock-send: o ML voltou ao estoque anterior após um aumento — pode ser uma venda; não reenviado',
+        {
+          integracaoId: payload.integracaoId,
+          itemId: payload.itemId,
+          variationId: payload.variationId,
+          userProductId,
+          quantidade,
+          quantidadeNoMl: resultado.quantidadeNoMl,
+          retryCount,
+          sweepId: payload.sweepId,
+        },
+      );
+      if (proximaTentativaReleQuantidade && retryCount < STOCK_SEND_MAX_ATTEMPTS - 1) {
+        throw new AumentoNaoConfirmadoError(userProductId, quantidade, resultado.quantidadeNoMl);
+      }
+      return { outcome: 'erro-registrado', reason: 'aumento-nao-confirmado' };
+    }
     escrita = resultado;
   }
 
@@ -1566,6 +1601,21 @@ export class EscritaRevertidaPeloMlError extends MercadoLivreError {
   }
 }
 
+/**
+ * ML showed its old value again after we RAISED it — a revert, or a sale of
+ * exactly the difference ({@link escreverEConfirmar}). Thrown only where the
+ * next attempt re-reads the ERP quantity (the queue), never re-sent as is.
+ */
+export class AumentoNaoConfirmadoError extends MercadoLivreError {
+  constructor(userProductId: string, quantidade: number, quantidadeNoMl: number) {
+    super(
+      `ML voltou ao estoque anterior do User Product ${userProductId} após o aumento ` +
+        `(enviado ${quantidade}, ML mostra ${quantidadeNoMl}) — nova tentativa com a quantidade relida`,
+    );
+    this.name = 'AumentoNaoConfirmadoError';
+  }
+}
+
 /** What a confirmed (or tolerated) multiorigin write did. */
 interface EscritaConfirmada {
   tipo: 'escrita';
@@ -1590,7 +1640,8 @@ type AlvoGravavel = Extract<AlvoSellerWarehouse, { erro: null }>;
 type ResultadoEscrita =
   | EscritaConfirmada
   | { tipo: 'sem-alvo'; alvo: AlvoSellerWarehouse }
-  | { tipo: 'revertida'; quantidadeNoMl: number | null; reenvios: number };
+  | { tipo: 'revertida'; quantidadeNoMl: number | null; reenvios: number }
+  | { tipo: 'aumento-nao-confirmado'; quantidadeNoMl: number };
 
 /**
  * Write one `seller_warehouse` quantity and CONFIRM that Mercado Livre kept it.
@@ -1615,6 +1666,13 @@ type ResultadoEscrita =
  *    exact: ML shows the value it held BEFORE our write. Only that is re-sent —
  *    with a fresh version and a body re-derived from the read-back (root
  *    `CLAUDE.md` rule 7) — and at most {@link STOCK_REVERT_MAX_RESENDS} times.
+ *  - ⚠️ **…and only after a DECREASE.** A sale can only lower stock, so after a
+ *    decrease ML showing the old (higher) value can be nothing but the revert.
+ *    After an INCREASE it can be a sale of exactly the difference during the
+ *    wait, and re-sending would hand that unit back. So an increase is never
+ *    re-sent in-process: it returns `aumento-nao-confirmado`, and only an
+ *    attempt that re-reads the ERP quantity first (the queue's retry) tries
+ *    again. A lost increase under-states stock until then — the safe side.
  *  - A read-back showing any OTHER value is a third writer (most likely a sale
  *    between our write and the read) and is left alone: overwriting it would
  *    erase that sale's decrement, which is the oversell this whole thing exists
@@ -1692,6 +1750,12 @@ async function escreverEConfirmar(
     }
 
     // (c) The revert signature: ML is back on the value it held before us.
+    // ⚠️ Only after a DECREASE is that proof. After an INCREASE a sale of
+    // exactly the difference during the wait lands on the same number, and
+    // re-sending would erase it — so an increase is never re-sent here.
+    if (quantidade > conferido.quantidadeAtual) {
+      return { tipo: 'aumento-nao-confirmado', quantidadeNoMl: conferido.quantidadeAtual };
+    }
     if (reenvios >= STOCK_REVERT_MAX_RESENDS) {
       return { tipo: 'revertida', quantidadeNoMl: conferido.quantidadeAtual, reenvios };
     }
@@ -1960,6 +2024,8 @@ async function registrarRejeicaoFinal(
           STOCK_SEND_MAX_ATTEMPTS - 1,
           stockTelemetry,
           espera,
+          // The one final send — there is no next attempt to re-read anything.
+          false,
         );
       } else {
         const resp = await api.updateItem(payload.itemId, {

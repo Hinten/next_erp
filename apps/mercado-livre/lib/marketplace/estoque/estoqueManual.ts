@@ -284,6 +284,11 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
   'escrita-revertida':
     'O Mercado Livre desfez a gravação do estoque (outra variação do anúncio estava sendo ' +
     'gravada ao mesmo tempo). Envie de novo em alguns minutos.',
+  // Not a latch either: an INCREASE ML did not keep may have been a sale during
+  // the confirmation wait, so it is never re-sent blind (`escreverEConfirmar`).
+  'aumento-nao-confirmado':
+    'O Mercado Livre voltou ao estoque anterior logo depois do aumento — pode ter sido uma venda ' +
+    'nesse intervalo, então o aumento não foi reenviado. Envie de novo em alguns minutos.',
   'conta-pausada': 'Não tentado: o Mercado Livre limitou as requisições desta conta.',
   'tempo-esgotado': 'Não tentado: o tempo do envio se esgotou. Tente com menos produtos.',
   'anuncio-inexistente': 'O anúncio não existe mais no Mercado Livre.',

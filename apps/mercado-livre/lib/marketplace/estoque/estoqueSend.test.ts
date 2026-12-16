@@ -22,6 +22,7 @@ import {
 } from './bulkEstoquePlan';
 import { MlTasksDisabledError } from '../notificacoes/mlTasks';
 import {
+  AumentoNaoConfirmadoError,
   EscritaRevertidaPeloMlError,
   type MlStockSendTask,
   STOCK_REVERT_MAX_RESENDS,
@@ -3753,6 +3754,13 @@ class MlQueReverte {
     return { stock: this.corpo(up, e.quantidade), version: String(e.versao) as string | null };
   };
 
+  /** A buyer takes `unidades` — ML decrements the UP's stock on its own. */
+  vender(up: string, unidades: number): void {
+    const e = this.up(up);
+    e.quantidade -= unidades;
+    e.versao += 1;
+  }
+
   /** What ML holds once everything in flight has settled. */
   quantidadeFinal(up: string): number {
     this.agoraMs += 60_000;
@@ -3941,6 +3949,64 @@ describe('processStockSendTask — ML silently reverts a sibling write (multiori
     await expect(run(h, tarefa(0))).resolves.toEqual({ outcome: 'sent', reason: null });
 
     expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('⚠️ an INCREASE that reads back at the old value — a sale looks exactly like a revert', () => {
+    // ML holds 5, the ERP says 6, the write lands, and a buyer takes one unit
+    // during the confirmation wait: ML now holds 5, which is also what a revert
+    // would show. Re-sending 6 would hand the sold unit back — an oversell.
+    const vendeDuranteAEspera = (ml: MlQueReverte) => async (ms: number) => {
+      await ml.sleep(ms);
+      ml.vender('MLBU-6', 1);
+    };
+
+    it('the manual push records it and re-sends nothing — its own retry would reuse the same number', async () => {
+      const ml = mlComSeis();
+      const h = harnessSobre(ml, { sleep: vi.fn(vendeDuranteAEspera(ml)) });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(run(h, tarefa(5))).resolves.toEqual({
+        outcome: 'erro-registrado',
+        reason: 'aumento-nao-confirmado',
+      });
+
+      expect(ml.escritas).toEqual([{ up: 'MLBU-6', quantidade: 6, absorvida: false }]);
+      expect(ml.quantidadeFinal('MLBU-6')).toBe(5); // the sale stands
+      const link = h.db.docs(LINK_PATH).get('link1');
+      expect(link?.estado).toBe('p'); // no latch
+      expect(link).not.toHaveProperty('ultimaModificacao'); // not delivered either
+    });
+
+    it('the queue hands it to its backoff, whose retry re-reads the ERP quantity first', async () => {
+      const ml = mlComSeis();
+      const h = harnessSobre(ml, {
+        sleep: vi.fn(vendeDuranteAEspera(ml)),
+        refreshStockOnRetry: true,
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(run(h, tarefa(5))).rejects.toBeInstanceOf(AumentoNaoConfirmadoError);
+
+      expect(ml.escritas).toHaveLength(1);
+      expect(ml.quantidadeFinal('MLBU-6')).toBe(5);
+    });
+
+    it('a DECREASE reading back at the old value is still re-sent — no sale can raise stock', async () => {
+      // The contrast that keeps the rule narrow: the existing revert tests all
+      // write 2 over 5; this one pins that the increase rule did not swallow them.
+      const ml = mlComSeis();
+      const outro = await ml.getUserProductStock('MLBU-5');
+      await ml.putUserProductSellerWarehouseStock('MLBU-5', outro.version!, [
+        { store_id: 'S', network_node_id: 'N', quantity: 3 },
+      ]);
+      const h = harnessSobre(ml);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(run(h, tarefa(3))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+      expect(ml.escritas.filter((e) => e.up === 'MLBU-4')).toHaveLength(2);
+      expect(ml.quantidadeFinal('MLBU-4')).toBe(1);
+    });
   });
 
   it('a read-back with no quantity is inconclusive — never a re-send decided on no evidence', async () => {

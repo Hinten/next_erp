@@ -279,6 +279,8 @@ describe('enviarEstoqueManual — conta guards', () => {
     ['erro-registrado', 'deposito-sem-identificadores', 'store_id'],
     // ML undid the write behind a 200 on every attempt — its race, not a latch.
     ['erro-registrado', 'escrita-revertida', 'Envie de novo'],
+    // An increase ML did not keep — possibly a sale, so never re-sent blind.
+    ['erro-registrado', 'aumento-nao-confirmado', 'pode ter sido uma venda'],
   ])(
     '#706: the %s outcome %s reaches the operator with its own message, not the fallback',
     async (outcome, reason, trecho) => {

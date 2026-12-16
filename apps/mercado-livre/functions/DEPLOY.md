@@ -637,8 +637,11 @@ it on). Three separate places matter, and they are NOT interchangeable:
 > multi-origin references document none of this and offer no multi-UP write.
 > So the send handler (a) skips a write when ML already holds the quantity, (b)
 > after a real write waits `MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS` (runtime, default
-> 3000), reads the stock back and re-sends a reverted write at most twice before
-> handing the task to the queue's backoff, and (c) relies on the queue running
+> 3000), reads the stock back and re-sends a reverted DECREASE at most twice before
+> handing the task to the queue's backoff — an INCREASE that reads back at the old
+> value may be a sale during the wait, so it is never re-sent in-process: the
+> queue's retry tries it again after re-reading the ERP quantity — and (c) relies
+> on the queue running
 > ONE task at a time (`MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES`, default **1**)
 > so the wait in (b) spaces every write out. Each real write therefore costs
 > ~3.5 s of queue time; a no-op ~0.5 s. Do not raise the concurrency on a
