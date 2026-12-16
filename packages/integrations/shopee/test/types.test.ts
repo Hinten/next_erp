@@ -4001,6 +4001,50 @@ describe('a sincronização de estoque (passo 12)', () => {
     expect(outro.location_id).toBe('SGZ');
     expect(outro.location_id).not.toBe(doWarehouse);
   });
+
+  it('23 — uma recusa SEM `model_id` (item sem modelos, produção BR 2026-12-16) parseia com `null`', () => {
+    // A primeira reconciliação em produção: nove itens SEM modelos recusados, e
+    // cada corpo falhou o `model_id` obrigatório da linha de `failure_list`. O
+    // parse lançava ANTES de alguém ler a recusa — a tarefa caía e repetia a
+    // mesma escrita. A chave AUSENTE é o achado de `update_price` com as listas
+    // trocadas.
+    const lido = shopeeUpdateStockSchema.parse({
+      error: 'product.error_busi',
+      response: { failure_list: [{ failed_reason: 'recusado' }], success_list: [] },
+    });
+    expect(lido.response.failure_list[0]!.model_id).toBeNull();
+    expect(lido.response.failure_list[0]!.failed_reason).toBe('recusado');
+    // `null` explícito lê igual à ausência.
+    const comNull = shopeeUpdateStockSchema.parse({
+      error: '',
+      response: { failure_list: [{ model_id: null, failed_reason: 'x' }] },
+    });
+    expect(comNull.response.failure_list[0]!.model_id).toBeNull();
+  });
+
+  it('24 — ⛔ QUASE-IGUAL: `0` continua `0`, e um id NÃO-numérico (`""` inclusive) continua RECUSADO', () => {
+    // Só a AUSÊNCIA (e o `null`) vira `null`. Uma linha malformada não é uma
+    // chave ausente — dobrá-la para `null` esconderia uma mudança de formato.
+    const zero = shopeeUpdateStockSchema.parse({
+      error: '',
+      response: { failure_list: [{ model_id: 0, failed_reason: 'x' }] },
+    });
+    expect(zero.response.failure_list[0]!.model_id).toBe(0);
+    expect(zero.response.failure_list[0]!.model_id).not.toBeNull();
+    for (const ruim of ['', 'abc']) {
+      const r = shopeeUpdateStockSchema.safeParse({
+        error: '',
+        response: { failure_list: [{ model_id: ruim, failed_reason: 'x' }] },
+      });
+      expect(r.success, JSON.stringify(ruim)).toBe(false);
+    }
+    // E o lado do SUCESSO não afrouxou: um eco sem `model_id` ainda é refutado.
+    const ecoSemId = shopeeUpdateStockSchema.safeParse({
+      error: '',
+      response: { success_list: [{ stock: 3 }] },
+    });
+    expect(ecoSemId.success).toBe(false);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
