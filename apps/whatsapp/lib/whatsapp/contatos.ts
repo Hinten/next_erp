@@ -29,6 +29,7 @@ import {
   buildClienteTelefonePatch,
   ClienteTelefoneConflitoError,
   escolherClienteAmbiguo,
+  idFromRefOrNull,
   nomeDoContato,
   nomePlaceholder,
   normalizeNome,
@@ -142,6 +143,8 @@ export function telefoneAtual(cliente: Pick<Cliente, 'telefone'>): string | null
 }
 /** Rows read per lookup; rule 6 picks among them. More is a cadastro problem, not a routing one. */
 export const LIMITE_CADASTROS_POR_TELEFONE = 10;
+/** Conversations a cliente may have had moved away ("Trocar cliente") in one integration. */
+const LIMITE_CONVERSAS_MOVIDAS = 20;
 /** Clientes whose MAIN phone is this WhatsApp number, both 9th-digit spellings included. */
 export async function clientesPorTelefone(tx: Transaction, db: Firestore, telefone: string) {
   return tx.get(
@@ -220,11 +223,28 @@ export async function prepararConversa(
   const key = conversaWhatsappKey(contato.integracaoId, clienteId);
   const claimRef = whatsappConversaCollection.docRef(db, {}, key);
   const claim = await tx.get(claimRef);
-  const conversaId = claim.exists
+  let conversaId = claim.exists
     ? String(claim.data()?.conversaId)
     : sha256Hex(JSON.stringify(['whatsapp', contato.integracaoId, clienteId]));
-  const conversaRef = conversaCollection.docRef(db, {}, conversaId);
-  const snap = await tx.get(conversaRef);
+  let conversaRef = conversaCollection.docRef(db, {}, conversaId);
+  let snap = await tx.get(conversaRef);
+  // "Trocar cliente" moves a conversation to another cliente and keeps its id,
+  // which was derived from the cliente it left. That cliente's next conversation
+  // takes the next id in a fixed sequence instead of writing into the other
+  // cliente's chat; fixed, so concurrent first messages still converge.
+  for (
+    let n = 1;
+    !claim.exists &&
+    snap.exists &&
+    idFromRefOrNull(conversaCollection.parseRead(snap.data()).clienteOuterRef) !== clienteId;
+    n++
+  ) {
+    if (n > LIMITE_CONVERSAS_MOVIDAS)
+      throw new Error('Conversas demais movidas deste cliente nesta integração.');
+    conversaId = sha256Hex(JSON.stringify(['whatsapp', contato.integracaoId, clienteId, n]));
+    conversaRef = conversaCollection.docRef(db, {}, conversaId);
+    snap = await tx.get(conversaRef);
+  }
   const current = snap.exists ? conversaCollection.parseRead(snap.data()) : null;
   const previous = current?.whatsappDestino ?? null;
   const changesIdentity = !previous || previous.identidadeId !== identidade.id;
