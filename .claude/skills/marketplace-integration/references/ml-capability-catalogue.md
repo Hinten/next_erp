@@ -61,7 +61,8 @@ work performed.
 Topics: `orders_v2`/`orders`, `items`, `payments`, `shipments`,
 `post_purchase`/`claims`, `questions`, `messages` (handled); `items_prices`,
 `orders_feedback`, `stock-location`/`stock-locations` (ack); `public_offers`,
-`public_candidates`, `user-products-families` (ignore).
+`public_candidates`, `user-products-families`/`user_products_families` (ignore — live
+traffic sends the underscore spelling).
 
 ⚠️ Two lessons that generalize: **post-sale arrived under two topic names** and
 claims reached nothing for months under one of them while the pedido looked healthy

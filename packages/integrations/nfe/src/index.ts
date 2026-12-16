@@ -148,6 +148,7 @@ export {
   NFePartiesError,
   NFeTzError,
   buildCompraGov,
+  buildEnderecoEntrega,
   buildEntrega,
   cUFFromUF,
   datePartsInOffset,

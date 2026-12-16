@@ -215,6 +215,18 @@ describe('encodeTableState', () => {
     ).toBe('nome=contains%3Aab&sort=nome%3Adesc&q=camiseta');
   });
 
+  it('keeps a smart filter as the classified term, not its resolved range', () => {
+    // The parse re-runs `smart` on what follows `smart:`; a `lo..hi` there
+    // would come back as one garbled term.
+    expect(
+      encodeTableState(
+        { numero: { op: 'between', value: 'VEN-0004', valueTo: 'VEN-0004\uf8ff', smart: true } },
+        undefined,
+        '',
+      ),
+    ).toBe('numero=smart%3AVEN-0004');
+  });
+
   it('omits an empty search term rather than writing ?q=', () => {
     // `?q=` present-but-empty would look like state to `urlCarriesTableState`
     // and suppress the sticky restore forever.

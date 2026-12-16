@@ -260,6 +260,12 @@ function buildEnderDest(endereco: Endereco): TEndereco {
  * `dest/xNome` only.
  */
 export function buildEntrega(cliente: Cliente, endereco: Endereco): TLocal {
+  const local = buildEnderecoEntrega(endereco);
+  return { ...recebedorDaEntrega(cliente, endereco), ...local };
+}
+
+/** Also used when this is enderDest: validate the location without using the recebedor's identity. */
+export function buildEnderecoEntrega(endereco: Endereco) {
   const cMun = requireCMun('entrega.codigoMunicipio', endereco.codigoMunicipio);
   // Rule 279: cMun must belong to the UF. A mismatch here is a cadastro whose
   // CEP was resolved to another state's município — refuse it with the values.
@@ -277,7 +283,6 @@ export function buildEntrega(cliente: Cliente, endereco: Endereco): TLocal {
     );
   }
   return {
-    ...recebedorDaEntrega(cliente, endereco),
     xLgr: requireSanitizedMin2('entrega.logradouro', endereco.logradouro),
     nro: requireSanitized('entrega.numero', endereco.numero, 60),
     xCpl: sanitizeOptional('entrega.complemento', endereco.complemento, 60),
@@ -286,7 +291,7 @@ export function buildEntrega(cliente: Cliente, endereco: Endereco): TLocal {
     xMun: requireSanitizedMin2('entrega.cidade', endereco.cidade),
     UF: endereco.estado as TLocal['UF'],
     CEP: cep,
-  };
+  } satisfies TLocal;
 }
 
 type RecebedorDaEntrega = Pick<TLocal, 'CNPJ' | 'CPF' | 'xNome'>;

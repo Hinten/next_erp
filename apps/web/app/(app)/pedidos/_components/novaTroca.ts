@@ -113,6 +113,8 @@ export function trocaAlterada(
           'ehSaida',
           'estado',
           'itens',
+          'integracaoPedidoOuterRef',
+          'descontoTotal',
           'listaDePrecosOuterRef',
           'clientePedidoOuterRef',
           'enderecoFiscalOuterRef',
