@@ -63,6 +63,7 @@ import {
   type MlTestUser,
   type MlUser,
   type MlUserProductFamily,
+  type MlUserProductFamilyDetail,
   type MlUserProductItemsSearch,
   type MlUserProductStock,
   STOCK_LOCATION_TYPE,
@@ -117,6 +118,7 @@ import {
   technicalSpecsSchema,
   testUserSchema,
   tokenErrorSchema,
+  userProductFamilyDetailSchema,
   userProductFamilySchema,
   userProductItemsSearchSchema,
   userProductStockSchema,
@@ -351,6 +353,15 @@ export interface MercadoLivreApi {
    * ids of a family (User-Products model family fan-out, #521).
    */
   getUserProductFamily(familyId: string): Promise<MlUserProductFamily>;
+  /**
+   * `GET /user-products-families/{familyId}` — the família's OWN record: its
+   * PARENT_PK attributes, `child_attributes_ids` and `custom_attributes_names`,
+   * i.e. which attributes are "de agrupamento". ⚠️ A different resource from
+   * {@link getUserProductFamily} (no `/sites/MLB` prefix, a different body).
+   * The publish fan-out reads it before it edits any member: from 21/12/2026
+   * `PUT /items/{id}` refuses those attributes on a User-Products listing.
+   */
+  getUserProductFamilyDetail(familyId: string): Promise<MlUserProductFamilyDetail>;
   /**
    * `GET /users/{sellerId}/items/search?user_product_id=<csv>` — resolves a
    * batch of User-Product ids to their MLB item ids (#521 family fan-out).
@@ -1243,6 +1254,12 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
 
     getUserProductFamily: (familyId) =>
       request('GET', `/sites/MLB/user-products-families/${familyId}`, userProductFamilySchema),
+    getUserProductFamilyDetail: (familyId) =>
+      request(
+        'GET',
+        `/user-products-families/${encodeURIComponent(familyId)}`,
+        userProductFamilyDetailSchema,
+      ),
     searchItemsByUserProduct: (sellerId, userProductIds, page) =>
       request('GET', `/users/${sellerId}/items/search`, userProductItemsSearchSchema, {
         query: {
