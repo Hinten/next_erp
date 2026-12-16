@@ -105,6 +105,13 @@ export interface DesvincularNFeResult {
  * DANFE renders from `xml_nfe_proc`), and the triggers on the pedido and the
  * NF-e fire only after the commit, so they see the final state.
  *
+ * ⚠️ "After the commit" is not "before the next write". The emptied slot is
+ * exactly where the operator re-emits, and the delete's cascade
+ * (`apps/functions/src/nfe/onNfeDeleted.ts`) can run after the replacement note
+ * lands. That cascade therefore never deletes the slot itself and leaves a slot
+ * that holds a document alone (#2511); this move leaves it nothing to sweep, as
+ * the CC-e records go in this same transaction.
+ *
  * The copy id is deterministic — `desvinc-<chave>` — so a retried call whose
  * first answer was lost finds the copy holding the note and returns it
  * `reused`, and a late cancelamento of the moved note can follow it there
