@@ -37,7 +37,9 @@ export const INCIDENTE_PEDIDO_AMAZON = {
    * order's pagamento could not be created because the stored lines do not
    * state a total, OR (PR 5-f) a pedido Amazon approved ends `pago` with no
    * pagamento because the read is a possible reversal, which never creates one
-   * (`pagamentoAmazon.ts`). One id for every arm.
+   * (`pagamentoAmazon.ts`). One id for every arm. A SHORT payment whose gap
+   * Amazon paid (the seller's proceeds cover the note's total exactly) is NOT
+   * this code: it is the event `desconto-coberto-pela-amazon`.
    */
   pagamentoDivergente: 'pagamento-divergente',
   /** (PR 6) Amazon's `paymentMethod` is absent or not in the table: the pagamento is a 99. */
@@ -63,8 +65,9 @@ export type IncidentePedidoAmazon =
   (typeof INCIDENTE_PEDIDO_AMAZON)[keyof typeof INCIDENTE_PEDIDO_AMAZON];
 
 /**
- * A LOG event (one WARNING count line per occurrence, ids and counts only,
- * PR 5-d). Never a stored record: these are what make a rare case countable.
+ * A LOG event (one count line per occurrence, ids and counts only, PR 5-d):
+ * WARNING, except the routine ones in {@link EVENTOS_INFO_AMAZON}. Never a
+ * stored record: these are what make a case countable.
  */
 export const EVENTO_PEDIDO_AMAZON = {
   /**
@@ -132,7 +135,22 @@ export const EVENTO_PEDIDO_AMAZON = {
    * incidente (which is created once): the TAX rows, never an amount.
    */
   impostoDestacado: 'imposto-destacado',
+  /**
+   * (2026-12) The payment executions sum to less than the note's total, and the
+   * seller's proceeds cover it exactly: a discount Amazon paid (a Pix discount,
+   * a card promotion), so no `pagamento-divergente` (`pagamentoAmazon.ts`).
+   * Routine on Pix orders, hence INFO. Never an amount.
+   */
+  descontoCobertoPelaAmazon: 'desconto-coberto-pela-amazon',
 } as const satisfies Record<string, string>;
+
+/**
+ * The events logged at INFO rather than WARNING: routine cases nobody acts on,
+ * counted so a change in how often they happen stays visible.
+ */
+export const EVENTOS_INFO_AMAZON: ReadonlySet<EventoPedidoAmazon> = new Set<EventoPedidoAmazon>([
+  EVENTO_PEDIDO_AMAZON.descontoCobertoPelaAmazon,
+]);
 
 /** The freight events (PR 7): their log lines carry the package counts. */
 export const EVENTOS_FRETE_AMAZON: ReadonlySet<EventoPedidoAmazon> = new Set<EventoPedidoAmazon>([
