@@ -264,7 +264,10 @@ export type EtapaProduto = EtapaIdentificador | 'prefixo' | 'texto' | 'trecho';
 
 // A bare term can be a legacy SKU or document id regardless of its shape.
 // These heuristics only change priority. Never normalize case or strip zeros.
-export function etapasBuscaProduto(input: string): EtapaProduto[] {
+export function etapasBuscaProduto(
+  input: string,
+  destino: 'catalogo' | 'seletor' = 'catalogo',
+): EtapaProduto[] {
   const term = input.trim();
   if (!term) return [];
   const doc = parseDocumentIdTerm(term);
@@ -277,10 +280,12 @@ export function etapasBuscaProduto(input: string): EtapaProduto[] {
   if (!code && !longId) steps.push('prefixo');
   if (longId) steps.push('documento');
   steps.push('codigo');
-  // A hyphenated name may also be the parent's legacy document id. After
-  // an SKU miss keep its variations selectable via the name prefix.
-  if (code && !longId && !ml) steps.push('prefixo');
+  // A hyphenated name can also be the parent's legacy document id. The
+  // catalog targets one family, but pickers must offer its children too.
+  const preferPrefix = destino === 'seletor' && code && !longId && !ml;
+  if (preferPrefix) steps.push('prefixo');
   if (doc && !longId) steps.push('documento');
+  if (code && !longId && !ml && !preferPrefix) steps.push('prefixo');
   steps.push('links');
   if (longId || ml) steps.push('prefixo');
   steps.push('texto', 'trecho');

@@ -62,6 +62,14 @@ describe('product search priority', () => {
     expect(getDoc).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   });
+  it('resolves the exact family before a hyphenated name prefix in the catalog', async () => {
+    getDoc.mockResolvedValue({ ...row('shirt-1'), exists: () => true });
+    const [sku, id, prefix] = etapasCatalogo(db, 'shirt-1');
+    await expect(sku?.resolveIds?.()).resolves.toMatchObject({ ids: [] });
+    await expect(id?.resolveIds?.()).resolves.toMatchObject({ ids: ['shirt-1'] });
+    expect(getDoc).toHaveBeenCalledWith('shirt-1');
+    expect(prefix?.filters?.[0]).toEqual({ field: 'nome', op: 'gte', value: 'shirt-1' });
+  });
   it('keeps variation choices when a hyphenated parent name is also its id', async () => {
     getDocs
       .mockResolvedValueOnce({ docs: [] })

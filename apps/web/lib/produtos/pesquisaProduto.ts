@@ -36,9 +36,9 @@ export function prefixoNome(input: string): PipelineFieldFilter[] {
     : [];
 }
 
-function etapas(term: string) {
+function etapas(term: string, destino: 'catalogo' | 'seletor') {
   // The Enterprise emulator supports regexContains but not the search stage.
-  return etapasBuscaProduto(term).filter(
+  return etapasBuscaProduto(term, destino).filter(
     (step) =>
       step !== 'texto' ||
       (process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATOR !== 'true' && !!sanitizeSearchDsl(term)),
@@ -53,7 +53,7 @@ function buscaTexto(term: string, step: 'texto' | 'trecho') {
 
 export function etapasCatalogo(db: Firestore, input: string) {
   const term = input.trim();
-  return etapas(term).map((step) => {
+  return etapas(term, 'catalogo').map((step) => {
     if (step === 'prefixo') return { filters: prefixoNome(term), orderBy: porNome };
     if (step === 'texto' || step === 'trecho')
       return {
@@ -142,7 +142,11 @@ export async function pesquisarProdutos(db: Firestore, input: string, options: O
     });
   }
 
-  const plan: EtapaProduto[] = options.stage ? [options.stage] : term ? etapas(term) : ['prefixo'];
+  const plan: EtapaProduto[] = options.stage
+    ? [options.stage]
+    : term
+      ? etapas(term, 'seletor')
+      : ['prefixo'];
   for (const step of plan) {
     signal?.throwIfAborted();
     const rows = await load(step);
