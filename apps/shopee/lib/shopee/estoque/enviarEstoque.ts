@@ -719,6 +719,24 @@ interface ClampDoModelo {
 }
 
 /**
+ * The model a `failure_list` row refuses. An ABSENT `model_id` is the no-model
+ * item's key, `0` — the page's own "0 for no model item".
+ *
+ * ⚠️ Measured, not assumed: on BR production (2026-12-16) Shopee refused nine
+ * NO-model items with a refusal row that carried no `model_id` at all, while it
+ * keyed the same kind of item's ACCEPTED row `0`. The package reads the absent
+ * key as `null`; this is the ONE place that turns it into `0`, and every reader
+ * of `failure_list` below goes through it, so the attribution, the floor's
+ * refused set and the retry merge can never disagree about which model a row
+ * names. On a HAS-model listing a `0` matches no model in the payload, so such a
+ * row attributes to nothing and its models stay `sem-resposta` (counted, never
+ * recorded as a refusal) — the safe reading of a refusal nobody can attribute.
+ */
+function modeloDaRecusa(linha: ShopeeUpdateStock['failure_list'][number]): number {
+  return linha.model_id ?? 0;
+}
+
+/**
  * Attribution by `model_id`, through a `Map`.
  *
  * ⚠️ **Never by position.** Shopee is free to reorder either list and to answer
@@ -746,7 +764,7 @@ function atribuirPorModelo(
   for (const linha of envelope.success_list) aceitos.add(linha.model_id);
   const recusas = new Map<number, string>();
   for (const linha of envelope.failure_list) {
-    recusas.set(linha.model_id, linha.failed_reason ?? '');
+    recusas.set(modeloDaRecusa(linha), linha.failed_reason ?? '');
   }
 
   const linhas: LinhaDeModeloEnviada[] = [];
@@ -1303,7 +1321,7 @@ async function caminhoDoPisoPorModelo(
   a: Atribuicao,
 ): Promise<ResultadoEnvioEstoqueShopee> {
   const recusados = new Set<number>();
-  for (const linha of primeiro.failure_list) recusados.add(linha.model_id);
+  for (const linha of primeiro.failure_list) recusados.add(modeloDaRecusa(linha));
 
   let promocoes;
   try {
@@ -1388,7 +1406,7 @@ function mesclarEnvelopes(
       ...segundo.success_list,
     ],
     failure_list: [
-      ...primeiro.failure_list.filter((l) => !reenviados.has(l.model_id)),
+      ...primeiro.failure_list.filter((l) => !reenviados.has(modeloDaRecusa(l))),
       ...segundo.failure_list,
     ],
   };
