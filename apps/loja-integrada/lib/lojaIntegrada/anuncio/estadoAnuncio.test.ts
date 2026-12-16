@@ -166,6 +166,96 @@ describe('materializarFatosLi', () => {
   });
 });
 
+describe('materializarFatosLi, a field fact that names the value it replaces', () => {
+  /** A photo record of store product 500, in phase `fase`. */
+  const registro = (fase: string, em = AGORA_MS): DocData => ({
+    idLi: 500,
+    fase,
+    totalFotos: 1,
+    lista: [{ arquivoId: 'arq-1', tabela: false }],
+    novas: [],
+    recusadas: [],
+    antigas: [],
+    emEnvio: null,
+    naLoja: [],
+    em,
+  });
+
+  it('EQUAL: the stored value equals `antes` (keys in another order too) ⇒ it lands', () => {
+    const guardado = registro('completa');
+    const reordenado = Object.fromEntries(Object.entries(guardado).reverse());
+    const saida = materializarFatosLi({ fotos: guardado }, [
+      { campo: 'fotos', por: registro('enviando'), antes: reordenado },
+    ]);
+    expect(saida).toEqual({ fotos: registro('enviando') });
+  });
+
+  it('⚠️ NEAR-MISS: the stored value moved (one stamp apart) ⇒ the field is untouched', () => {
+    const saida = materializarFatosLi({ fotos: registro('completa', AGORA_MS + 1) }, [
+      { campo: 'fotos', por: registro('enviando'), antes: registro('completa') },
+    ]);
+    expect(saida).toEqual({});
+  });
+
+  it('an absent field reads as `null`: `antes: null` lands, a record expected there does not', () => {
+    expect(
+      materializarFatosLi({}, [{ campo: 'fotos', por: registro('enviando'), antes: null }]),
+    ).toEqual({ fotos: registro('enviando') });
+    expect(
+      materializarFatosLi({}, [
+        { campo: 'fotos', por: registro('enviando'), antes: registro('completa') },
+      ]),
+    ).toEqual({});
+  });
+
+  it('facts chain in one call: the second compares with what the first set', () => {
+    const saida = materializarFatosLi({ fotos: null }, [
+      { campo: 'fotos', por: registro('enviando'), antes: null },
+      { campo: 'fotos', por: registro('completa'), antes: registro('enviando') },
+    ]);
+    expect(saida).toEqual({ fotos: registro('completa') });
+  });
+
+  it('a `por` without `antes` lands over any stored value, as before', () => {
+    const saida = materializarFatosLi({ fotos: registro('mantida') }, [
+      { campo: 'fotos', por: registro('enviando') },
+    ]);
+    expect(saida).toEqual({ fotos: registro('enviando') });
+  });
+
+  it('`reservarLi` refuses a compare-and-set that cannot land: `pausa`, nothing written', async () => {
+    const db = montar({ fotos: registro('completa', AGORA_MS + 1) });
+    const posse = await posseDe(db);
+    const escritas = db.escritas.length;
+    const err = await reservarLi(
+      asDb(db),
+      posse,
+      [
+        reserva('despacho-novo'),
+        { campo: 'fotos', por: registro('enviando'), antes: registro('completa') },
+      ],
+      relogio,
+    ).catch((e: unknown) => e);
+    expect((err as LiReservaPerdidaError).veredito).toBe('pausa');
+    expect(db.escritas.length).toBe(escritas);
+    expect(posse.reservado).toEqual([]);
+    expect(db.ler(CAMINHO)?.emEscrita).toBeUndefined();
+  });
+
+  it('NEAR-MISS: `reservarLi` with the expected record stored lands the record and records it', async () => {
+    const db = montar({ fotos: registro('completa') });
+    const posse = await posseDe(db);
+    const fato: FatoAnuncioLi = {
+      campo: 'fotos',
+      por: registro('enviando'),
+      antes: registro('completa'),
+    };
+    await reservarLi(asDb(db), posse, [fato], relogio);
+    expect(db.ler(CAMINHO)?.fotos).toEqual(registro('enviando'));
+    expect(posse.reservado).toEqual([fato]);
+  });
+});
+
 describe('reservarLi, the reservation before a store write', () => {
   it('lands on the posse’s version; the posse moves to its writeTime and records the fact', async () => {
     const db = montar();

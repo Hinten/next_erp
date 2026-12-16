@@ -313,13 +313,17 @@ function nadaEmVoo(x: DespachoLi, err: unknown): boolean {
   return metodo === undefined || metodo === 'GET';
 }
 
-/** The `tirar` of every fact our reservations landed, when nothing of ours is in flight. */
+/**
+ * The undoing of every fact our reservations landed, when nothing of ours is in flight: a `tirar`,
+ * or for a compare-and-set field the value it replaced, put back only while ours still stands.
+ */
 function tirarReservado(x: DespachoLi): FatoAnuncioLi[] {
   if (x.posse === null || (x.aberto !== null && !nadaEnviadoLi(x.aberto.motor))) return [];
   return x.posse.reservado.map((f): FatoAnuncioLi => {
     if (!('por' in f)) return f;
-    return 'mapa' in f
-      ? { mapa: f.mapa, produtoId: f.produtoId, tirar: f.por }
+    if ('mapa' in f) return { mapa: f.mapa, produtoId: f.produtoId, tirar: f.por };
+    return Object.hasOwn(f, 'antes')
+      ? { campo: f.campo, por: f.antes, antes: f.por }
       : { campo: f.campo, tirar: f.por };
   });
 }

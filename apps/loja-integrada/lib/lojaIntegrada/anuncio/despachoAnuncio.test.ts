@@ -817,6 +817,57 @@ describe('the soft pause', () => {
 
 /* --------------------------------- failures --------------------------------- */
 
+describe('a compare-and-set reservation nothing followed', () => {
+  /** A photo record of store product 500, in phase `fase`. */
+  const registro = (fase: string): DocData => ({
+    idLi: 500,
+    fase,
+    totalFotos: 1,
+    lista: [{ arquivoId: 'arq-1', tabela: false }],
+    novas: [],
+    recusadas: [],
+    antigas: [],
+    emEnvio: null,
+    naLoja: [],
+    em: AGORA_MS,
+  });
+  /** Reserves the record `enviando` over `completa`, runs `depois`, then looks: nothing is sent. */
+  const reservaELha = (depois: () => void): ExecutorDePassoLi => ({
+    async executar(e) {
+      await e.reservar([
+        { campo: 'fotos', por: registro('enviando'), antes: registro('completa') },
+      ]);
+      depois();
+      return { kind: 'pausa', fatos: [], notas: [], olhada: true };
+    },
+  });
+
+  it('the pause puts back exactly the value it replaced', async () => {
+    const m = montar({
+      doc: { fotos: registro('completa') },
+      passos: pausar(reservaELha(() => undefined)),
+    });
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.lido().fotos).toEqual(registro('completa'));
+  });
+
+  it('⚠️ NEAR-MISS: a record another writer stored over ours is never overwritten', async () => {
+    const outro = { m: null as ReturnType<typeof montar> | null };
+    const m = montar({
+      doc: { fotos: registro('completa') },
+      passos: pausar(
+        reservaELha(() => {
+          const db = outro.m?.db;
+          if (db !== undefined) db.seed(DOC, { ...db.ler(DOC), fotos: registro('mantida') });
+        }),
+      ),
+    });
+    outro.m = m;
+    expect((await m.rodar()).desfecho).toBe('pausa');
+    expect(m.lido().fotos).toEqual(registro('mantida'));
+  });
+});
+
 describe('failures', () => {
   it('a 403 on the PUT while reads work ⇒ `recusado-pela-loja`, nothing parked, aviso', async () => {
     const m = montar({
