@@ -573,10 +573,10 @@ export function mensagemAnuncioLi<C extends CodigoAnuncioLi>(
 }
 
 /**
- * Whether an open `lojaIntegradaAnuncio` row is a status job's: raised by a Pausar or a Reativar
- * (its `params.acao`) with a code that lost nothing (its `params.codigo`, never `dado-perdido`).
- * Only such a row may a Pausar or a Reativar overwrite or close; any other, an unreadable one
- * included, waits for an Enviar.
+ * Whether an open `lojaIntegradaAnuncioStatus` row lost nothing: raised by a Pausar or a Reativar
+ * (its `params.acao`) with a code that is text and not `dado-perdido` (its `params.codigo`). Only
+ * such a row may a Pausar or a Reativar close or overwrite; any other, an unreadable one included,
+ * keeps its text until an Enviar ends well.
  */
 export function avisoAnuncioDeStatusLi(params: unknown): boolean {
   if (typeof params !== 'object' || params === null) return false;

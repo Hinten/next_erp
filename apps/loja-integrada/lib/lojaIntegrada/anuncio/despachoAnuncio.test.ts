@@ -18,6 +18,7 @@ import {
   ETAPA_ANUNCIO_LI,
   type EtapaAnuncioLi,
   MAX_VARIACOES_LI,
+  TIPO_AVISO,
   TIPO_TAREFA_ANUNCIO_LI,
   anuncioLojaIntegradaSchema,
   mensagemNotaAnuncioLi,
@@ -54,7 +55,7 @@ import {
 } from '../testing/lojaAnuncioLi';
 import { criarPlataformaEscritaLi, naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import { type OpcoesEnfileiramentoAnuncioLi, criarAgendadorAnuncioLi } from './agendadorAnuncio';
-import { chaveDoAvisoAnuncioLi } from './avisosAnuncio';
+import { chaveDoAvisoAnuncioLi, chaveDoAvisoStatusAnuncioLi } from './avisosAnuncio';
 import {
   type AcaoConstruidaLi,
   type DepsAnuncioLi,
@@ -72,7 +73,9 @@ const CONTA = 'conta-1';
 const RAIZ = 'prod-pai';
 const EXEC = 'exec-1';
 const DOC = `anunciosLojaIntegrada/${CONTA}:${RAIZ}`;
-const AVISO = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
+/** The status row: this file's jobs are Pausar and Reativar, but for the one Enviar below. */
+const AVISO = caminhoAviso(chaveDoAvisoStatusAnuncioLi(CONTA, RAIZ));
+const AVISO_ENVIAR = caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, RAIZ));
 const PAI: AlvoLi = { contaId: CONTA, recurso: ID_PAI_ANUNCIO_LI };
 const DETALHE = '/v1/produto/500/';
 const PUT = '/v1/produto/500';
@@ -415,6 +418,32 @@ describe('ownership and plumbing', () => {
     expect(m.metodos()).toEqual([]);
   });
 
+  it('a Pausar error raises the status row and leaves an open Enviar row as it is', async () => {
+    const m = montar({ valvula: MODO_LI.off, passos: pausar() });
+    const enviar = {
+      tipo: TIPO_AVISO.lojaIntegradaAnuncio,
+      conta: CONTA,
+      entidade: RAIZ,
+      severidade: 'atencao',
+      params: { acao: 'enviar', codigo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu },
+      motivo: CODIGO_ANUNCIO_LI.lojaNaoRespondeu,
+      relogioEvento: 1,
+      criadoEm: 1,
+      atualizadoEm: 1,
+      ocorrencias: 1,
+      resolvidoEm: null,
+      resolucaoMotivo: null,
+    };
+    m.db.seed(AVISO_ENVIAR, enviar);
+    expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
+    expect(m.db.ler(AVISO)).toMatchObject({
+      tipo: TIPO_AVISO.lojaIntegradaAnuncioStatus,
+      motivo: CODIGO_ANUNCIO_LI.valvula,
+    });
+    expect(m.db.escritasEm(AVISO_ENVIAR)).toEqual([]);
+    expect(m.db.ler(AVISO_ENVIAR)).toEqual(enviar);
+  });
+
   it('the read switch off ⇒ `erro valvula`, zero calls', async () => {
     const m = montar({ chamadas: MODO_LI.off, passos: pausar() });
     expect(await m.rodar()).toMatchObject({ desfecho: 'fim', estado: E.erro });
@@ -435,7 +464,8 @@ describe('ownership and plumbing', () => {
       '[loja-integrada/anuncio] passo-nao-construido',
       expect.objectContaining({ produtoId: RAIZ, execucao: EXEC, seq: 1, etapa: P.foto }),
     );
-    expect(m.db.ler(AVISO)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.db.ler(AVISO_ENVIAR)).toMatchObject({ motivo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(m.db.ler(AVISO)).toBeUndefined();
     expect(m.lido().mensagem).toContain('Clique em Enviar para continuar.');
     expect(m.leuCredencial()).toBe(false);
     expect(m.metodos()).toEqual([]);
