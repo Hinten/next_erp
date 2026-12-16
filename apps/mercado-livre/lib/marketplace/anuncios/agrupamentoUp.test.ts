@@ -209,12 +209,17 @@ describe('prepararAgrupamento', () => {
   });
   const FAMILIA = { attributes: [], child_attributes_ids: ['COLOR'], custom_attributes_names: [] };
 
-  function api(familyIds: Record<string, string | null>) {
+  function api(
+    familyIds: Record<string, string | null>,
+    shape: { attributes?: unknown[]; attribute_combinations?: unknown[] } = {
+      attributes: [{ id: 'COLOR', value_name: 'Azul' }],
+    },
+  ) {
     const mocks = {
       getItem: vi.fn(async (id: string) => ({
         id,
         family_id: familyIds[id] ?? null,
-        attributes: [{ id: 'COLOR', value_name: 'Azul' }],
+        ...shape,
       })),
       getUserProductFamilyDetail: vi.fn(async (_familyId: string) => FAMILIA),
     };
@@ -229,6 +234,46 @@ describe('prepararAgrupamento', () => {
     expect(mocks.getUserProductFamilyDetail.mock.calls.map((c) => c[0])).toEqual(['77', '88']);
     expect([...out.porItem.keys()]).toEqual(['MLB1', 'MLB2', 'MLB3']);
     expect(out.porItem.get('MLB1')?.childIds.has('COLOR')).toBe(true);
+    expect(out.divergencias).toEqual([]);
+  });
+
+  it('⚠️ an axis ML holds only in the ROOT attribute_combinations is unchanged, not absent', async () => {
+    // The User-Products shape the importer reads (`mapUpMemberToImport`): the
+    // variation identity at the item root, nothing about it in `attributes`.
+    const { api: a } = api(
+      { MLB1: '77' },
+      {
+        attributes: [{ id: 'SELLER_SKU', value_name: 'SKU-1-AZ' }],
+        attribute_combinations: [{ id: 'COLOR', name: 'Cor', value_name: 'Azul' }],
+      },
+    );
+    const out = await prepararAgrupamento(a, [membro('MLB1')]);
+    expect(out.divergencias).toEqual([]);
+  });
+
+  it('⚠️ NEAR-MISS: a changed axis held only in attribute_combinations is still refused', async () => {
+    const { api: a } = api(
+      { MLB1: '77' },
+      {
+        attributes: [],
+        attribute_combinations: [{ id: 'COLOR', name: 'Cor', value_name: 'Verde' }],
+      },
+    );
+    const out = await prepararAgrupamento(a, [membro('MLB1')]);
+    expect(out.divergencias.map((d) => [d.atributo, d.valorMl, d.valorErp])).toEqual([
+      ['Cor', 'Verde', 'Azul'],
+    ]);
+  });
+
+  it('an axis in BOTH arrays is judged against the combination — the variation identity', async () => {
+    const { api: a } = api(
+      { MLB1: '77' },
+      {
+        attributes: [{ id: 'COLOR', value_name: 'Verde' }],
+        attribute_combinations: [{ id: 'COLOR', name: 'Cor', value_name: 'Azul' }],
+      },
+    );
+    const out = await prepararAgrupamento(a, [membro('MLB1')]);
     expect(out.divergencias).toEqual([]);
   });
 

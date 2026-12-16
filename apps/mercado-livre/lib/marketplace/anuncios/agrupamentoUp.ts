@@ -83,6 +83,13 @@ type AtributoAtual = NonNullable<MlItem['attributes']>[number];
  * (a family of one can arrive that way — see the importer's golden tests). There
  * is no família record to read, so the id-less customs, `ITEM_CONDITION` and the
  * member's own axes are what is stripped and compared.
+ *
+ * ⚠️ ML's live values are BOTH arrays: a User-Products member carries its
+ * variation identity (SIZE/COLOR, a custom grupo) in the ROOT
+ * `attribute_combinations` — what `mapUpMemberToImport` reads — and the rest in
+ * `attributes`. Comparing `attributes` alone reads an unchanged axis as ABSENT
+ * and refuses every republish of an imported família. The combinations go
+ * FIRST, so an axis present in both is judged against the variation identity.
  */
 export async function prepararAgrupamento(
   api: Pick<MercadoLivreApi, 'getItem' | 'getUserProductFamilyDetail'>,
@@ -108,7 +115,8 @@ export async function prepararAgrupamento(
       porFamilia.set(familyId, grouping);
     }
     porItem.set(membro.itemId, grouping);
-    divergencias.push(...divergenciasDoMembro(membro, item.attributes ?? [], grouping));
+    const atuais = [...(item.attribute_combinations ?? []), ...(item.attributes ?? [])];
+    divergencias.push(...divergenciasDoMembro(membro, atuais, grouping));
   }
 
   return { porItem, divergencias };

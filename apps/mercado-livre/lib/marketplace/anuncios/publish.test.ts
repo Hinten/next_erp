@@ -2008,6 +2008,36 @@ describe('publishProduto — User-Products model resolution (#798)', () => {
       expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
     });
 
+    it('⚠️ an imported família — axes only in the ROOT attribute_combinations — republishes', async () => {
+      // The shape `mapUpMemberToImport` reads: the variation identity at the item
+      // root, `attributes` holding only the rest. Comparing `attributes` alone read
+      // SIZE as absent and refused a republish that changes nothing (Codex, #2520).
+      const db = new FakeDb();
+      seedFamilyOfTwo(db);
+      seedPublishedFamily(db, ['child-1', 'child-2']);
+      const { api, mocks } = upApi({
+        updateItem: echo(),
+        getUserProductFamilyDetail: vi.fn(async () => FAMILIA),
+        getItem: vi.fn(async (id: string) => {
+          const publicados = ML_MEMBROS_PUBLICADOS[id] ?? [];
+          return {
+            ...ITEM_RESPONSE,
+            id,
+            family_id: 4260899048783356,
+            attribute_combinations: publicados.filter((a) => a.id === 'SIZE'),
+            attributes: publicados.filter((a) => a.id !== 'SIZE'),
+          };
+        }),
+      });
+
+      await publishProduto(makeDeps(db, api), PROD);
+
+      expect(mocks.updateItem!.mock.calls.map((c) => c[0])).toEqual(['MLB901', 'MLB902']);
+      for (const call of mocks.updateItem!.mock.calls) {
+        expect(attrsOf(call).map((a) => a.id)).not.toContain('SIZE');
+      }
+    });
+
     it('a FAILED família read fails the publish with nothing sent — never the floor alone', async () => {
       const db = new FakeDb();
       seedFamilyOfTwo(db);
