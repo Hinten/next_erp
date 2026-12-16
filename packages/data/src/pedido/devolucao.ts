@@ -94,13 +94,19 @@ function toOperacaoInfo(id: string, operacao: Record<string, unknown>): Devoluca
   };
 }
 
+function entradaAtiva(
+  op: Record<string, unknown> | null | undefined,
+): op is Record<string, unknown> {
+  return op?.tipo === TIPO_NFE.entrada && op.ativo !== false;
+}
+
 /** Read the selected operation once for both numbering and the invoice prompt. */
 export async function lerOperacaoDevolucao(port: PedidoDevolucaoDataPort, ref: unknown) {
   const id = refIdOf(ref);
   if (id === null) return null;
   const operacao = await port.getOperacao(id);
   // The stock trigger uses the operation's direction even on an entrada.
-  if (!operacao || operacao.tipo !== TIPO_NFE.entrada || operacao.ativo === false) return null;
+  if (!entradaAtiva(operacao)) return null;
   return toOperacaoInfo(id, operacao);
 }
 
@@ -115,15 +121,24 @@ export async function resolveDevolucaoOperacao(
   port: PedidoDevolucaoDataPort,
   args: { integracaoOuterRef: unknown },
 ): Promise<DevolucaoOperacaoInfo> {
-  const integracaoId = refIdOf(args.integracaoOuterRef);
-  if (integracaoId !== null) {
-    const integracao = await port.getIntegracao(integracaoId);
-    const operacao = await lerOperacaoDevolucao(port, integracao?.operacaoDevolucaoOuterRef);
-    if (operacao !== null) return operacao;
-  }
+  return (await prepararOperacao(port, args.integracaoOuterRef)).operacao;
+}
+
+// Keep the configured ID even when it no longer resolves. A fallback has a
+// different ID by design, and both documents can change during the dialogs.
+async function prepararOperacao(port: PedidoDevolucaoDataPort, integracaoOuterRef: unknown) {
+  const integracaoId = refIdOf(integracaoOuterRef);
+  const integracao = integracaoId ? await port.getIntegracao(integracaoId) : null;
+  const configuradaId = refIdOf(integracao?.operacaoDevolucaoOuterRef);
+  const operacao = await lerOperacaoDevolucao(port, integracao?.operacaoDevolucaoOuterRef);
+  if (operacao) return { configuradaId, operacao };
   const padrao = await port.findOperacaoEntradaPadrao();
-  if (padrao === null) return { outerRef: null, id: null, nome: null, fiscalCapable: false };
-  return toOperacaoInfo(padrao.id, padrao.data);
+  return {
+    configuradaId,
+    operacao: padrao
+      ? toOperacaoInfo(padrao.id, padrao.data)
+      : { outerRef: null, id: null, nome: null, fiscalCapable: false },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +322,7 @@ interface EntradaPreparada {
   movimentaEstoque: boolean;
   integracaoOuterRef: string | null;
   operacao: DevolucaoOperacaoInfo;
+  configuradaId: string | null;
   referenciasPendentes: number;
 }
 
@@ -343,7 +359,7 @@ export async function prepareDevolucaoSave(
   if (!buckets.length) return null;
   const originIds = buckets.filter((k) => k !== NONE_KEY && k !== '');
   const originBaselines = new Map<string, Record<string, unknown>>();
-  const operacoes = new Map<string | null, Promise<DevolucaoOperacaoInfo>>();
+  const operacoes = new Map<string | null, ReturnType<typeof prepararOperacao>>();
   const [entradas, notasDeOrigem] = await Promise.all([
     Promise.all(
       buckets.map(async (bucket) => {
@@ -354,12 +370,11 @@ export async function prepareDevolucaoSave(
           originId ? origin?.integracaoPedidoOuterRef : values.integracaoPedidoOuterRef,
         );
         const operacao =
-          operacoes.get(integracaoOuterRef) ??
-          resolveDevolucaoOperacao(port, { integracaoOuterRef });
+          operacoes.get(integracaoOuterRef) ?? prepararOperacao(port, integracaoOuterRef);
         operacoes.set(integracaoOuterRef, operacao);
         const movimentaEstoque =
           !originId || (!!origin && estadoDeRecebimento(origin) === ESTADO_PEDIDO.pago);
-        return { originId, bucket, integracaoOuterRef, movimentaEstoque, operacao: await operacao };
+        return { originId, bucket, integracaoOuterRef, movimentaEstoque, ...(await operacao) };
       }),
     ),
     lerNotasDeOrigem(port, originIds),
@@ -380,6 +395,84 @@ export async function prepareDevolucaoSave(
   };
 }
 
+/** The old exchange writer flattened the buckets into one receipt. Only the
+ * replacement kept itensDevolvidos by sale. Discover candidate IDs via the
+ * entradasRelacionadas index, then re-read their links and items in the
+ * transaction. Ordinary receipts never need the reverse query. */
+async function prepararHistorico(
+  port: PedidoDevolucaoDataPort,
+  origens: ReadonlyMap<string, Record<string, unknown>>,
+  notas?: ReadonlyMap<string, readonly NotaDeOrigem[]>,
+) {
+  const ids = new Set([...origens.values()].flatMap(entradasVinculadas));
+  const trocas = new Map<string, string[]>();
+  await Promise.all(
+    [...ids].map(async (id) => {
+      const entrada = await port.getPedido(id);
+      const vendas = entrada?.saidasRelacionadas;
+      if (!Array.isArray(vendas) || vendas.length < 2) return;
+      const saidas = await port.listSaidasDaEntrada(id);
+      trocas.set(
+        id,
+        saidas.filter((saida) => !vendas.includes(saida)),
+      );
+    }),
+  );
+  return {
+    paths: [...ids, ...[...trocas.values()].flat()].map(PEDIDO_PATH),
+    trocas,
+    notas: notas ?? (await lerNotasDeOrigem(port, trocas.size ? [...origens.keys()] : [])),
+  };
+}
+
+type Historico = Awaited<ReturnType<typeof prepararHistorico>>;
+
+/** Do not infer a split from array position or divide a shared SKU evenly.
+ * Invoice keys identify the sale directly. With incomplete references, only
+ * accept a single linked exchange whose quantities still match the receipt. */
+function itensDaOrigem(
+  id: string,
+  entrada: Pedido,
+  originId: string,
+  historico: Historico,
+  docs: ReadonlyMap<string, Record<string, unknown> | null>,
+): Pedido['itens'] {
+  const vendas = entrada.saidasRelacionadas!;
+  if (vendas.length === 1) return entrada.itens;
+  const linhas = Object.values(entrada.itens).flat();
+  const chaves = new Set(historico.notas.get(originId)?.map((n) => n.chave));
+  if (linhas.every((item) => item.dfeReferenciado?.chaveAcesso)) {
+    const proprias = linhas.filter((item) => chaves.has(item.dfeReferenciado!.chaveAcesso));
+    if (proprias.length) return { [NONE_KEY]: proprias };
+  }
+
+  const candidatas = (historico.trocas.get(id) ?? [])
+    .map((saidaId) => docs.get(PEDIDO_PATH(saidaId)) as Pedido | null)
+    .filter((saida) => saida?.ehSaida && saida.entradasRelacionadas?.includes(id));
+  const buckets = candidatas.length === 1 ? candidatas[0]?.itensDevolvidos : null;
+  if (buckets && vendas.every((venda) => Object.hasOwn(buckets, venda))) {
+    // Include standalone items in the cross-check, never in a sale's balance.
+    const diferenca = new Map<string, number>();
+    function contar(item: ItemDoPedido, sinal: number) {
+      const produto = item.produtoUid || NONE_KEY;
+      diferenca.set(produto, (diferenca.get(produto) ?? 0) + sinal * item.quantidade);
+    }
+    for (const item of linhas) contar(item, 1);
+    for (const produtos of Object.values(buckets)) {
+      for (const item of Object.values(produtos).flat()) {
+        if (item.quantidade > 0) contar(item, -1);
+      }
+    }
+    if ([...diferenca.values()].every((q) => Math.abs(q) <= 1e-9)) {
+      // Apply the same positive-quantity filter and product keys as the writer.
+      return itensDaDevolucao({ [originId]: buckets[originId]! }, new Map());
+    }
+  }
+  throw new DevolucaoInvalidaError(
+    `Não foi possível identificar as quantidades por venda na entrada ${entrada.numero ?? id}. Confira a troca anterior.`,
+  );
+}
+
 /** Read previous entries in the same transaction as the sale. A replacement
  * also links to its paired return, but only the original sale appears on
  * that entry's saidasRelacionadas. Cancellation releases the units unless
@@ -388,6 +481,7 @@ function conferirSaldo(
   originId: string,
   origin: Record<string, unknown>,
   itens: Pedido['itens'],
+  historico: Historico,
   docs: ReadonlyMap<string, Record<string, unknown> | null>,
 ) {
   const saldo = new Map<string, number>();
@@ -412,7 +506,7 @@ function conferirSaldo(
       !entrada.saidasRelacionadas?.includes(originId)
     )
       continue;
-    acumular(entrada.itens ?? {}, -1);
+    acumular(itensDaOrigem(id, entrada, originId, historico, docs), -1);
     if (entrada.freteInicial?.valorCobrado) anteriores.freteDevolvido = true;
     if (entrada.saidasRelacionadas.length === 1) {
       anteriores.subtotal += pedidoTotal({ itens: entrada.itens ?? {} });
@@ -440,20 +534,22 @@ function conferirConfiguracao(
   docs: ReadonlyMap<string, Record<string, unknown> | null>,
   integracaoRef: unknown,
   operacaoRef: unknown,
-  opPreparada: DevolucaoOperacaoInfo | null,
+  preparada: EntradaPreparada | null,
   receber: boolean,
 ) {
   const conta = docs.get(`integracao/${refIdOf(integracaoRef)}`);
   const opId = refIdOf(operacaoRef);
   const op = docs.get(`operacao/${opId}`);
   if (!conta) throw new DevolucaoInvalidaError('Confira a integração do pedido de origem.');
-  if (!opId || !op || op.tipo !== TIPO_NFE.entrada || op.ativo === false)
+  if (!opId || !entradaAtiva(op))
     throw new DevolucaoInvalidaError('Configure uma operação de entrada ativa para a devolução.');
   const configurada = refIdOf(conta.operacaoDevolucaoOuterRef);
   const atual = toOperacaoInfo(opId, op);
   if (
-    opPreparada &&
-    ((configurada && configurada !== opId) || opPreparada.fiscalCapable !== atual.fiscalCapable)
+    preparada &&
+    (configurada !== preparada.configuradaId ||
+      (configurada && configurada !== opId && entradaAtiva(docs.get(`operacao/${configurada}`))) ||
+      preparada.operacao.fiscalCapable !== atual.fiscalCapable)
   )
     throw new DevolucaoInvalidaError('Confira a operação de devolução cadastrada na integração.');
   if (receber && op.movimentaEstoque === false)
@@ -480,6 +576,7 @@ export async function criarSaidaComDevolucao(
 ) {
   const { prepared } = args;
   const values = aplicarPlanoDeCopiaDeEndereco(args.values, args.enderecoCopyPlan);
+  const historico = await prepararHistorico(port, prepared.originBaselines, prepared.notasDeOrigem);
   const saidaId = port.newId();
   const entradas = prepared.entradas.map((e) => ({ ...e, id: port.newId() }));
   const prefixes = [
@@ -491,8 +588,13 @@ export async function criarSaidaComDevolucao(
     reads: [
       PEDIDO_COUNTER_PATH,
       ...prepared.originIds.map(PEDIDO_PATH),
-      ...entradas.flatMap((e) => configuracaoPaths(e.integracaoOuterRef, e.operacao.outerRef)),
-      ...[...prepared.originBaselines.values()].flatMap(entradasVinculadas).map(PEDIDO_PATH),
+      ...entradas.flatMap((e) => [
+        ...configuracaoPaths(e.integracaoOuterRef, e.operacao.outerRef),
+        ...(e.configuradaId && e.configuradaId !== e.operacao.id
+          ? [`operacao/${e.configuradaId}`]
+          : []),
+      ]),
+      ...historico.paths,
       ...enderecoCopyReadPaths(args.enderecoCopyPlan),
     ],
     apply: (docs) => {
@@ -502,7 +604,8 @@ export async function criarSaidaComDevolucao(
         mint.counterOp,
         ...buildEnderecoCopyOps(args.enderecoCopyPlan, docs, port.now()),
       ];
-      for (const [index, { id, bucket, originId, operacao }] of entradas.entries()) {
+      for (const [index, preparada] of entradas.entries()) {
+        const { id, bucket, originId, operacao } = preparada;
         const origem = originId ? docs.get(PEDIDO_PATH(originId)) : null;
         const itens = values.itensDevolvidos![bucket]!;
         let anteriores;
@@ -517,7 +620,7 @@ export async function criarSaidaComDevolucao(
           ) {
             throw new PedidoConflictError(origem ?? null);
           }
-          anteriores = conferirSaldo(originId, origem, itens, docs);
+          anteriores = conferirSaldo(originId, origem, itens, historico, docs);
           ops.push({
             type: 'update',
             path: PEDIDO_PATH(originId),
@@ -531,7 +634,7 @@ export async function criarSaidaComDevolucao(
           docs,
           origem ? origem.integracaoPedidoOuterRef : values.integracaoPedidoOuterRef,
           operacao.outerRef,
-          operacao,
+          preparada,
           !origem || estadoDeRecebimento(origem) === ESTADO_PEDIDO.pago,
         );
         const entrada = buildDevolucaoPedido(port, {
@@ -810,6 +913,7 @@ export async function criarEntradaDevolucaoIntegral(
     enderecoCopyPlan?: PedidoEnderecoCopyPlan | null;
   },
 ) {
+  const historico = await prepararHistorico(port, new Map([[args.originId, args.originBaseline]]));
   const entradaId = port.newId();
   let operacao!: DevolucaoOperacaoInfo;
   const values = aplicarPlanoDeCopiaDeEndereco(args.values, args.enderecoCopyPlan);
@@ -821,7 +925,7 @@ export async function criarEntradaDevolucaoIntegral(
       PEDIDO_COUNTER_PATH,
       PEDIDO_PATH(args.originId),
       ...configuracaoPaths(values.integracaoPedidoOuterRef, values.operacaoPedidoOuterRef),
-      ...entradasVinculadas(args.originBaseline).map(PEDIDO_PATH),
+      ...historico.paths,
       ...enderecoCopyReadPaths(args.enderecoCopyPlan),
     ],
     apply: (docs) => {
@@ -847,7 +951,13 @@ export async function criarEntradaDevolucaoIntegral(
         inicial !== ESTADO_PEDIDO.cancelado && values.estado !== ESTADO_PEDIDO.iniciado,
       );
       const prefix = operacaoNumeroPrefix(operacao.nome);
-      const { freteDevolvido } = conferirSaldo(args.originId, txOrigin, values.itens, docs);
+      const { freteDevolvido } = conferirSaldo(
+        args.originId,
+        txOrigin,
+        values.itens,
+        historico,
+        docs,
+      );
       if (freteDevolvido && values.freteInicial?.valorCobrado) {
         throw new DevolucaoInvalidaError('O frete já foi devolvido. Revise o valor na aba Frete.');
       }

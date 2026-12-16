@@ -8,7 +8,7 @@ import {
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { nowMicros } from '@delfrance/core/datetime';
-import { buildQuery, limit, whereEqual } from '@delfrance/data';
+import { buildQuery, limit, whereArrayContains, whereEqual } from '@delfrance/data';
 import type { PedidoDevolucaoDataPort, PedidoDocData, PedidoWriteOp } from '@delfrance/data/pedido';
 import { ESTADO_NFE, TIPO_NFE, type EstadoPedido } from '@delfrance/schemas';
 import { getFirebaseFunctions } from '@/lib/firebase/client';
@@ -170,6 +170,15 @@ export function createClientPedidoPort(db: Firestore): PedidoDevolucaoDataPort {
     async getPedido(pedidoId) {
       const snap = await getDoc(pedidoCollection.docRef(db, {}, pedidoId));
       return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    },
+
+    async listSaidasDaEntrada(entradaId) {
+      const snap = await getDocs(
+        buildQuery(pedidoCollection.ref(db, {}), [
+          whereArrayContains('entradasRelacionadas', entradaId),
+        ]),
+      );
+      return snap.docs.filter((d) => d.data().ehSaida).map((d) => d.id);
     },
 
     async getIntegracao(integracaoId) {

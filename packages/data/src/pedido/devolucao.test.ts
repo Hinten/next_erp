@@ -657,8 +657,157 @@ describe('return balance across exchanges and full returns', () => {
         saida: fake.docs.get(PEDIDO_PATH(result.saidaId)),
       };
     }
-    return { ...fake, trocar };
+    return { ...fake, trocar, values };
   }
+
+  function historicoCombinado(quantidadeOutraVenda = 1, avulsa = 0) {
+    const fake = setup();
+    const { docs } = fake;
+    const venda = { ...docs.get('pedidos/o1'), entradasRelacionadas: ['antiga'] };
+    docs.set('pedidos/o1', venda);
+    docs.set('pedidos/o2', { ...venda, numero: 'VEN-2' });
+    const buckets = {
+      o1: { p1: [item('p1', 1, 50)] },
+      o2: { p1: [item('p1', quantidadeOutraVenda, 50)] },
+      ...(avulsa ? { NONE: { p1: [item('p1', avulsa, 50)] } } : {}),
+    };
+    docs.set(
+      'pedidos/troca',
+      saidaValues({
+        entradasRelacionadas: ['antiga'],
+        itensDevolvidos: buckets,
+      }),
+    );
+    docs.set(
+      'pedidos/antiga',
+      buildDevolucaoPedido(fake.port, {
+        saida: fake.values,
+        itensDevolvidos: buckets,
+        operacaoOuterRef: 'documents/operacao/opDev',
+        notasDeOrigem: new Map(),
+        saidasRelacionadas: ['o1', 'o2'],
+      }),
+    );
+    return fake;
+  }
+
+  it('deducts only each sale’s share of the same product on a combined historical receipt', async () => {
+    const { port, docs, txWrites, trocar } = historicoCombinado();
+    await trocar();
+    await expect(trocar()).rejects.toThrow(/acima do saldo/);
+
+    const seed = await buildDevolucaoIntegralSeed(port, { originId: 'o2', usuarioRef: null });
+    const values = pedidoSchema.parse(seed.values);
+    const salvar = () =>
+      criarEntradaDevolucaoIntegral(port, {
+        originId: 'o2',
+        originBaseline: seed.originBaseline,
+        values,
+      });
+    await expect(salvar()).rejects.toThrow(/acima do saldo/);
+    values.itens.p1![0]!.quantidade = 1;
+    const { entradaId } = await salvar();
+    expect(docs.get(PEDIDO_PATH(entradaId))?.saidasRelacionadas).toEqual(['o2']);
+    expect(txWrites).toHaveLength(2);
+  });
+
+  it('keeps an uneven shared return and standalone units separate for the same product', async () => {
+    const { trocar, values } = historicoCombinado(2, 1);
+    await trocar();
+    values.itensDevolvidos = { o2: { p1: [item('p1', 1, 50)] } };
+    await expect(trocar()).rejects.toThrow(/acima do saldo.*VEN-2/);
+  });
+
+  it('uses invoice keys to split a shared receipt even without the old exchange order', async () => {
+    const { docs, trocar } = historicoCombinado();
+    docs.delete('pedidos/troca');
+    docs.set('pedidos/antiga', {
+      ...docs.get('pedidos/antiga'),
+      itens: {
+        p1: [3, 4].map((n) => ({
+          ...item('p1', 1, 50),
+          dfeReferenciado: { chaveAcesso: chaveFake(n), nItem: 1 },
+        })),
+      },
+    });
+    await trocar();
+    await expect(trocar()).rejects.toThrow(/acima do saldo/);
+  });
+
+  it('stops an ambiguous shared receipt instead of guessing a split', async () => {
+    const { docs, trocar, txWrites } = historicoCombinado();
+    docs.delete('pedidos/troca');
+    await expect(trocar()).rejects.toThrow(/identificar.*antiga/);
+    expect(txWrites).toHaveLength(0);
+  });
+
+  it('checks the historical exchange buckets inside the transaction', async () => {
+    const { port, docs, trocar, txWrites } = historicoCombinado();
+    const transact = port.transact;
+    port.transact = async (args) => {
+      docs.set('pedidos/troca', {
+        ...docs.get('pedidos/troca'),
+        itensDevolvidos: {
+          o1: { p1: [item('p1', 1, 50)] },
+          o2: { p1: [item('p1', 2, 50)] },
+        },
+      });
+      await transact(args);
+    };
+    await expect(trocar()).rejects.toThrow(/identificar.*antiga/);
+    expect(txWrites).toHaveLength(0);
+  });
+
+  function comOperacaoExcluida() {
+    const fake = setup();
+    fake.docs.set('integracao/i1', {
+      depositoOuterRef: 'depositos/d1',
+      operacaoDevolucaoOuterRef: 'operacao/excluida',
+    });
+    fake.port.findOperacaoEntradaPadrao = async () => ({ id: 'opDev', data: OPERACAO_DEVOLUCAO });
+    return fake;
+  }
+
+  it('commits the active default when the configured operation is still missing', async () => {
+    const { trocar } = comOperacaoExcluida();
+    expect((await trocar()).entrada.operacaoPedidoOuterRef).toBe('documents/operacao/opDev');
+  });
+
+  it.each(['restore', 'clear', 'replace'])(
+    'rejects a stale default after a configuration change (%s)',
+    async (change) => {
+      const { port, docs, values, txWrites } = comOperacaoExcluida();
+      const prepared = await prepareDevolucaoSave(port, { values });
+      if (change === 'restore') docs.set('operacao/excluida', OPERACAO_DEVOLUCAO);
+      else
+        docs.set('integracao/i1', {
+          depositoOuterRef: 'depositos/d1',
+          operacaoDevolucaoOuterRef: change === 'clear' ? null : 'operacao/opDev',
+        });
+      await expect(
+        criarSaidaComDevolucao(port, {
+          prepared: prepared!,
+          values,
+          saidaOperacaoNome: 'Venda',
+        }),
+      ).rejects.toThrow(DevolucaoInvalidaError);
+      expect(txWrites).toHaveLength(0);
+    },
+  );
+
+  it('stops when the configured operation is cleared after the dialog', async () => {
+    const { port, docs, values, txWrites } = setup();
+    const prepared = await prepareDevolucaoSave(port, { values });
+    docs.set('integracao/i1', { depositoOuterRef: 'depositos/d1' });
+    await expect(
+      criarSaidaComDevolucao(port, {
+        prepared: prepared!,
+        values,
+        saidaOperacaoNome: 'Venda',
+      }),
+    ).rejects.toThrow(DevolucaoInvalidaError);
+    expect(txWrites).toHaveLength(0);
+  });
 
   it('receives only returned units with the original invoice, account, address, discount and FOB charge', async () => {
     const { trocar } = setup();

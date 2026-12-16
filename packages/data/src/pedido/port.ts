@@ -97,6 +97,9 @@ export interface PedidoDevolucaoDataPort extends PedidoDataPort {
   /** One-shot read of a pedido doc (null when missing). */
   getPedido(pedidoId: string): Promise<PedidoDocData>;
 
+  /** Reverse lookup for the replacement that owns a historical shared receipt. */
+  listSaidasDaEntrada(entradaId: string): Promise<string[]>;
+
   /** One-shot read of an `integracao` doc (null when missing). */
   getIntegracao(integracaoId: string): Promise<Record<string, unknown> | null>;
 
