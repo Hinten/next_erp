@@ -36,9 +36,13 @@ vi.mock('@/lib/data/produtoCollection', () => ({
 }));
 
 vi.mock('@/components/virtual-rows/useVirtualRows', () => ({
-  useVirtualRows: (count: number) => ({
-    rows: Array.from({ length: count }, (_, index) => ({ index, start: index * 76, size: 76 })),
-    totalSize: count * 76,
+  useVirtualRows: (count: number, _scrollRef: unknown, estimateSize: number) => ({
+    rows: Array.from({ length: count }, (_, index) => ({
+      index,
+      start: index * estimateSize,
+      size: estimateSize,
+    })),
+    totalSize: count * estimateSize,
   }),
 }));
 
@@ -227,10 +231,13 @@ describe('ExpectedPane', () => {
     const placeholder = await screen.findByRole('img', { name: 'Sem foto' });
 
     expect(kitImage.getAttribute('src')).toBe('https://example.test/family.jpg');
-    expect(kitImage.style.width).toBe(rem(62));
+    expect(kitImage.style.width).toBe(rem(93));
+    expect(kitImage.style.height).toBe(rem(93));
     expect(componentImage.getAttribute('src')).toBe('https://example.test/white.jpg');
-    expect(componentImage.style.width).toBe(rem(52));
-    expect(placeholder.style.width).toBe(rem(52));
+    expect(componentImage.style.width).toBe(rem(78));
+    expect(componentImage.style.height).toBe(rem(78));
+    expect(placeholder.style.width).toBe(rem(78));
+    expect(placeholder.style.height).toBe(rem(78));
     expect(placeholder.closest('button')).toBeNull();
     fireEvent.click(kitImage);
     expect(screen.getByAltText('Foto 1').getAttribute('src')).toBe(
