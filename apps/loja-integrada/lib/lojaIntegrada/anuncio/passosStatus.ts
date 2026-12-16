@@ -29,8 +29,9 @@
  * the run's own variations its index query does not return yet; a main product already shown at the
  * gate goes on to `mostrar-pai`; and a shown main product's end mirrors its link documents, marks the
  * produto published, takes it out of `ocultos`, and is the Enviar's own end (`com-problemas` when a
- * variation's problem was recorded). Under a dry run that end is `simulado`, or `com-problemas` when a
- * problem was recorded.
+ * variation's problem was recorded). Under a listing dry run that end is `simulado`, or
+ * `com-problemas` when a problem was recorded, and a main product found shown is neither mirrored,
+ * marked published nor taken out of `ocultos`.
  */
 import { produtoCollection } from '@delfrance/data/admin/collections';
 import { marcarProdutoPublicado } from '@delfrance/data/admin/produtos';
@@ -62,7 +63,7 @@ import {
   lerBaseAnuncioLi,
   lerCorpoDeVoltaLi,
 } from '../core/escrita';
-import type { AlvoLi } from '../core/valvulas';
+import { type AlvoLi, MODO_LI } from '../core/valvulas';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { CAMPOS_INDICE_FILHOS_ENVIO_MANUAL_LI } from '../produtos/envioManualLi';
 import { idLiCriadoLi, simulacaoLi } from './criacaoAnuncio';
@@ -75,6 +76,7 @@ import type {
 } from './despachoAnuncio';
 import { fimDoEnviar } from './desfechoEnviar';
 import { ecoDoPaiLi } from './ecoAnuncio';
+import { modoDoEnviarLi } from './entradaEnviar';
 import {
   lerContaDoPreflightLi,
   lerProdutoBrutoLi,
@@ -192,7 +194,7 @@ function idLiDoVinculoDaRaiz(e: EntradaDoPassoLi): number | null {
  * The end of a step that found the main product shown. A Pausar's and a Reativar's `concluido`; an
  * Enviar's (module header) mirrors the root's link documents, marks the produto published (a lost
  * race to another writer logs and is not retried; a failure throws and the task retries), and takes
- * the root out of `ocultos`.
+ * the root out of `ocultos` — under a listing dry run none of the three, and its dry-run end.
  */
 async function mostradoLi(
   e: EntradaComMotorLi,
@@ -201,8 +203,11 @@ async function mostradoLi(
   fatos: readonly FatoAnuncioLi[],
   notas: readonly NotaAnuncioLi[],
 ): Promise<DesfechoDoPassoLi> {
-  const { acao, produtoId: raiz } = e.doc;
+  const { acao, contaId, produtoId: raiz } = e.doc;
   if (acao !== ACAO_ANUNCIO_LI.enviar) return fim(concluido(acao, fatos, notas));
+  if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) {
+    return fimDoEnviarSimuladoLi(e, fatos, notas);
+  }
   await espelharMembroLi(e, { produtoId: raiz, idLi, pai: true }, d);
   await marcarProdutoPublicado(e.db, raiz);
   const f = fimDoEnviar(e, {});
@@ -346,13 +351,7 @@ async function enviarAtivoLi(
         linhaDeErroAnuncioLi(e.deps, 'alvo-invalido', { contaId, produtoId: raiz });
         return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, f0));
       }
-      if (acao === ACAO_ANUNCIO_LI.enviar) {
-        // The run's problems, and its earlier steps' simulated items, are the stored ones.
-        const f = fimDoEnviar(e, {});
-        if (f.estado === ESTADO_ANUNCIO_LI.erro) return fim({ ...f, fatos: [...f0, ...f.fatos] });
-        const n = simulacaoLi(e, await rotuloDaRaiz(e));
-        return fim({ estado: ESTADO_ANUNCIO_LI.simulado, fatos: f0, notas: [n] });
-      }
+      if (acao === ACAO_ANUNCIO_LI.enviar) return fimDoEnviarSimuladoLi(e, f0, []);
       const simulacao = [nota(CODIGO_NOTA_ANUNCIO_LI.simulacao, { n: 1 })];
       return fim({ estado: ESTADO_ANUNCIO_LI.simulado, fatos: f0, notas: simulacao });
     }
@@ -518,6 +517,24 @@ async function executarConferirFilho(e: EntradaComMotorLi): Promise<DesfechoDoPa
   }
   const decisoes = { gate: { ...gate, aConferir: resto } };
   return { kind: 'feito', fatos: [], decisoes, notas: [], estagioTerminado: true };
+}
+
+/**
+ * An Enviar's end under a listing dry run: `com-problemas` when a problem was recorded, else
+ * `simulado` with the main product in the dry-run note. The run's problems, and its earlier steps'
+ * simulated items, are the stored ones.
+ */
+async function fimDoEnviarSimuladoLi(
+  e: EntradaComMotorLi,
+  fatos: readonly FatoAnuncioLi[],
+  notas: readonly NotaAnuncioLi[],
+): Promise<DesfechoDoPassoLi> {
+  const f = fimDoEnviar(e, {});
+  if (f.estado === ESTADO_ANUNCIO_LI.erro) {
+    return fim({ ...f, fatos: [...fatos, ...f.fatos], notas: [...notas, ...f.notas] });
+  }
+  const n = simulacaoLi(e, await rotuloDaRaiz(e));
+  return fim({ estado: ESTADO_ANUNCIO_LI.simulado, fatos, notas: [...notas, n] });
 }
 
 /** The `mostrar-pai` step (module header). */

@@ -773,6 +773,29 @@ describe('the gate under an Enviar', () => {
     },
   );
 
+  it('a listing dry run, with Mostrar, over a main product an earlier run left hidden and someone showed since ⇒ `simulado`: not marked published, still in `ocultos`; the next Enviar marks it', async () => {
+    const rig = familiaNova();
+    await publicar(rig, false);
+    naLoja(rig, ID_RAIZ).ativo = true;
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.dryRun;
+    const puts = rig.registroDosPuts.length;
+    expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
+    expect(rig.registroDosPuts.slice(puts)).toEqual([]);
+    lidoComo(rig, { estado: E.simulado, ocultos: { [RAIZ]: ID_RAIZ } });
+    expect(rig.lido().avisos.filter((n) => n.codigo === N.simulacao)).toEqual([
+      expect.objectContaining({ itens: ['SKU-A'] }),
+    ]);
+    expect(publicado(rig)).toBeUndefined();
+    conferir(rig);
+
+    rig.ambiente[VALVULA_ENV_LI.anuncio] = MODO_LI.on;
+    expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
+    expect(rig.registroDosPuts.slice(puts)).toEqual([]);
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
+    expect(publicado(rig)).toBe(true);
+    conferir(rig);
+  });
+
   it('the publish mark failing once (transient) ⇒ the task retries; the retry ends `concluido`, published, ONE show PUT', async () => {
     const rig = familiaNova();
     await ateORaiz(rig, ETAPA_ANUNCIO_LI.mostrarPai);
