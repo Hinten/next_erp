@@ -451,7 +451,9 @@ app's own pre-send 503, recognised by its body `error: 'NF-e runtime not
 ready'` (`isRuntimeNotReadyBeforeSend`, `apps/web/lib/nfe/withNFeRetry.ts`),
 never by `NFeRuntimeNotReadyError` alone: the client maps every 503 to that
 class, Cloud Run's own mid-request one included. An emit re-POST is a no-op
-only for a bloqueada, `nRec`-in-flight or still-being-sent pedido (#1675), and
+only for a closed slot (`slotEncerrado`: a bloqueada cStat, or a cancelada /
+inutilizada doc whatever its cStat), an `nRec`-in-flight or a still-being-sent
+pedido (#1675), and
 `runChunkAllocateTx` / `runAllocateGenerateSignTx` REGENERATE and RE-SEND every
 `rejeitada`/`error` one, so a retried lote re-sent whatever the lost attempt had
 just seen refused. A transient 5xx on emit now reaches the operator, who

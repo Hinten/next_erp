@@ -20,6 +20,7 @@ import {
   RECONCILE_INDISPONIVEL_DELAY_MS,
   RECONCILE_MAX_DELAY_MS,
   resolveTpEmis,
+  slotEncerrado,
 } from '../../src/state/index';
 import * as barril from '../../src/index';
 
@@ -181,6 +182,66 @@ describe('isEstadoFinalNFe', () => {
   it('null / undefined are not final', () => {
     expect(isEstadoFinalNFe(null)).toBe(false);
     expect(isEstadoFinalNFe(undefined)).toBe(false);
+  });
+});
+
+// The emit claims' "closed slot" verdict. A cancelamento by this app leaves the
+// doc at `cancelada` with the EVENT's cStat (135/155/573), none of which is in
+// STATUS_BLOQUEADORES — judged by cStat alone, a re-emit regenerated that slot
+// with the número SEFAZ had consumed and wiped its proc. Pairs: everything
+// that closes a slot. Near-misses: what must stay re-emittable, or is routed
+// elsewhere, and must NOT be folded into "closed".
+describe('slotEncerrado — a closed nfev4 slot is never regenerated', () => {
+  it.each([
+    { caso: 'cancelada by this app (event 135)', estado: ESTADO_NFE.cancelada, cStat: '135' },
+    { caso: 'cancelada fora de prazo (event 155)', estado: ESTADO_NFE.cancelada, cStat: '155' },
+    { caso: 'cancelada on a duplicate event (573)', estado: ESTADO_NFE.cancelada, cStat: '573' },
+    { caso: 'cancelada with no cStat', estado: ESTADO_NFE.cancelada, cStat: null },
+    { caso: 'legacy cancelada (101)', estado: ESTADO_NFE.cancelada, cStat: '101' },
+    { caso: 'legacy cancelada (151)', estado: ESTADO_NFE.cancelada, cStat: '151' },
+    {
+      caso: 'inutilizada by this app (102)',
+      estado: ESTADO_NFE.numeracaoInutilizada,
+      cStat: '102',
+    },
+    { caso: 'inutilizada, no cStat', estado: ESTADO_NFE.numeracaoInutilizada, cStat: null },
+    { caso: 'inutilizada, rejection cStat', estado: ESTADO_NFE.numeracaoInutilizada, cStat: '215' },
+    { caso: 'aprovada (100)', estado: ESTADO_NFE.aprovada, cStat: '100' },
+    { caso: 'a no-receipt lote disposition (103)', estado: ESTADO_NFE.enviando, cStat: '103' },
+  ])('$caso → closed', ({ estado, cStat }) => {
+    expect(slotEncerrado({ estado, cStat })).toBe(true);
+  });
+
+  it.each([
+    // The fix-and-resend path: regenerated with the SAME número.
+    { caso: 'rejeitada (215)', estado: ESTADO_NFE.rejeitada, cStat: '215' },
+    {
+      caso: 'rejeitada, cadastro irregularity (302, #1733)',
+      estado: ESTADO_NFE.rejeitada,
+      cStat: '302',
+    },
+    { caso: 'error (656)', estado: ESTADO_NFE.error, cStat: '656' },
+    { caso: 'error, no cStat', estado: ESTADO_NFE.error, cStat: null },
+    // Crash-window anchors / placeholders: retransmitted, never closed.
+    { caso: 'enviando, no cStat', estado: ESTADO_NFE.enviando, cStat: null },
+    { caso: 'aguardandoResposta, no cStat', estado: ESTADO_NFE.aguardandoResposta, cStat: null },
+    // The cancelamento event's cStat on any OTHER estado closes nothing: on an
+    // EPEC-approved doc 135 is the EPEC's own registration, and the emit routes
+    // that doc to the pós-EPEC transmission.
+    {
+      caso: 'epecAprovado with its EPEC event (135)',
+      estado: ESTADO_NFE.epecAprovado,
+      cStat: '135',
+    },
+    { caso: 'epecAprovado, duplicate EPEC (573)', estado: ESTADO_NFE.epecAprovado, cStat: '573' },
+    { caso: 'rejeitada carrying 135', estado: ESTADO_NFE.rejeitada, cStat: '135' },
+    { caso: 'no estado, no cStat', estado: null, cStat: null },
+  ])('$caso → open', ({ estado, cStat }) => {
+    expect(slotEncerrado({ estado, cStat })).toBe(false);
+  });
+
+  it('is exported from the package barrel', () => {
+    expect(barril.slotEncerrado).toBe(slotEncerrado);
   });
 });
 
