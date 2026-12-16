@@ -207,7 +207,6 @@ export default function ProdutosPage() {
           // plain-text duplicate of the linked column.
           nome: { hidden: true },
           sku: {
-            label: 'SKU',
             textFilter: {
               smart: filtroSkuProduto,
               exactLabel: 'Exato',
