@@ -7,7 +7,7 @@ trigger. Those all buy "survive indefinitely without a cutover", and there **is*
 a cutover (root `CLAUDE.md` rule 8 / ADR 0013), so they pay for something already
 bought and leave permanent compat code nobody deletes.
 
-Forty-eight dated subfolders live under `src/` today — thirty-six that write
+Forty-nine dated subfolders live under `src/` today — thirty-seven that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), ten read-only audits (`audit.ts` alone, or `auditar.ts`), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times

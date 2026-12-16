@@ -232,7 +232,19 @@ export const valuePayloadSchema = z
       .array(
         z
           .object({
-            profile: z.object({ name: z.string() }).optional(),
+            /**
+             * Both names are read leniently: `username` exists only when the user
+             * adopted one (2026 usernames), and a profile without `name` must never
+             * cost the delivery (a Zod array fails as a whole).
+             */
+            profile: z
+              .object({
+                name: z.string().nullable().optional().catch(null),
+                username: z.string().nullable().optional().catch(null),
+              })
+              .passthrough()
+              .optional()
+              .catch(undefined),
             wa_id: z.string().optional(),
             user_id: z.string().optional(),
           })

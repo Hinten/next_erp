@@ -32,8 +32,13 @@
  * these predicates may be punctuated, empty, or not a string at all.
  */
 
-import { normalizeDocumento } from '@delfrance/core/documents';
-import { isValidTelefone, normalizeTelefone, telefoneQueryShapes } from '@delfrance/core/phone';
+import { normalizeDocumento, validateCpfCnpj } from '@delfrance/core/documents';
+import {
+  formatTelefoneInternacional,
+  isValidTelefone,
+  normalizeTelefone,
+  telefoneQueryShapes,
+} from '@delfrance/core/phone';
 import type { TipoCliente } from './cliente';
 
 /**
@@ -194,11 +199,97 @@ export function normalizeNome(raw: unknown): string | null {
 export function shouldUpdateName(oldName: unknown, newName: string): boolean {
   const incoming = normalizeNome(newName);
   if (incoming == null) return false;
+  // A placeholder never overwrites anything; a stored placeholder always yields.
+  if (nomePlaceholder(incoming)) return false;
+  if (nomePlaceholder(oldName)) return true;
   const old = normalizeNome(oldName);
   if (incoming.split(' ').length === 1 && old != null && old.split(' ').length > 1) {
     return false;
   }
   return true;
+}
+
+/** Counts user-perceived characters, so `👍🏽` (two code points) is ONE. */
+function contarGrafemas(texto: string): number {
+  let total = 0;
+  for (const _ of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(texto)) {
+    total += 1;
+    if (total > 1) break;
+  }
+  return total;
+}
+
+/**
+ * A name that identifies nobody, so any real name may replace it (Lucas,
+ * 2026-12-15): absent or blank, the legacy `Anônimo` default, a SINGLE
+ * character — WhatsApp profile names such as `.`, `A` or one emoji — or a string
+ * made only of phone characters (the placeholder this module writes in their
+ * place, {@link nomeDoContato}).
+ *
+ * ⚠️ Scope: `Jo` (two letters) and `Ana Maria` are real names; `  B  ` is one
+ * character after {@link normalizeNome}. Pinned both ways in the tests.
+ */
+export function nomePlaceholder(raw: unknown): boolean {
+  const nome = normalizeNome(raw);
+  if (nome == null) return true;
+  if (nome.toLowerCase() === 'anônimo' || nome.toLowerCase() === 'anonimo') return true;
+  if (/^[+\d\s().-]+$/.test(nome)) return true;
+  return contarGrafemas(nome) <= 1;
+}
+
+/**
+ * The name to show or store for a contact: the first candidate that is not a
+ * {@link nomePlaceholder}, else the formatted phone, else the first non-blank
+ * candidate (a contact with no phone keeps even a one-character name rather than
+ * none), else `null`.
+ *
+ * Candidates are tried in order, so a caller lists the richest source first.
+ */
+export function nomeDoContato(
+  candidatos: readonly unknown[],
+  telefone: string | null | undefined,
+): string | null {
+  for (const candidato of candidatos) {
+    const nome = normalizeNome(candidato);
+    if (nome != null && !nomePlaceholder(nome)) return nome;
+  }
+  if (telefone) return formatTelefoneInternacional(telefone);
+  for (const candidato of candidatos) {
+    const nome = normalizeNome(candidato);
+    if (nome != null) return nome;
+  }
+  return null;
+}
+
+/* ------------------------- ambiguous phone (rule 6) ------------------------ */
+
+/** The three facts rule 6 reads from each cliente sharing one phone. */
+export interface CandidatoClienteAmbiguo {
+  readonly id: string;
+  readonly cpf_cnpj: unknown;
+  /** Creation date in ms — `cliente.timestamp`. `null` = unknown, older than any. */
+  readonly timestamp: number | null;
+}
+
+/**
+ * Lucas's rule 6 (2026-12-08), shared by the WhatsApp migration and the live
+ * WhatsApp resolver: among clientes that claim one contact, those with a VALID
+ * CPF/CNPJ win if any; among those (or all, when none has one), the most
+ * recently CREATED (`timestamp`, never `ultimaModificacao`, which a migration
+ * backfilled — #2265); a tie goes to the smallest id.
+ */
+export function escolherClienteAmbiguo<T extends CandidatoClienteAmbiguo>(
+  candidatos: readonly T[],
+): T {
+  if (candidatos.length === 0) throw new RangeError('escolherClienteAmbiguo: lista vazia');
+  const documentados = candidatos.filter((c) => {
+    const doc = identityValue(c.cpf_cnpj);
+    return doc != null && validateCpfCnpj(doc);
+  });
+  const pool = documentados.length ? documentados : candidatos;
+  const instante = (c: T) => c.timestamp ?? -Infinity;
+  const max = pool.reduce((m, c) => Math.max(m, instante(c)), -Infinity);
+  return pool.filter((c) => instante(c) === max).reduce((a, b) => (b.id < a.id ? b : a));
 }
 
 /* --------------------------------- telefone -------------------------------- */

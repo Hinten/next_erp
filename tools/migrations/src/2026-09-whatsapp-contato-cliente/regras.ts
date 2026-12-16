@@ -1,4 +1,4 @@
-import { validateCpfCnpj } from '@delfrance/core/documents';
+import { escolherClienteAmbiguo } from '@delfrance/schemas';
 import { equal, ms, stableJson, text, type Raw } from './valores';
 
 /**
@@ -129,15 +129,21 @@ export const latestAutoReply = (conversas: readonly Doc[], field: AutoReplyField
   );
 
 /**
- * Two or three clientes claim the contact: the ones with a valid CPF/CNPJ if any,
- * then the most recent. `timestamp` is the cliente's creation date;
- * `ultimaModificacao` is NOT used, a migration backfilled it (#2265). A tie goes
- * to the smallest path.
+ * Two or three clientes claim the contact: rule 6, the SAME function the live
+ * WhatsApp resolver uses (`escolherClienteAmbiguo`, `@delfrance/schemas`) — valid
+ * CPF/CNPJ first, then the newest `timestamp` (creation date; `ultimaModificacao`
+ * is NOT used, a migration backfilled it, #2265), then the smallest path. Paths
+ * share the `clientes/` prefix, so ordering them orders the ids.
  */
 export function pickClaimant<T extends Doc>(claims: readonly T[]): T {
-  const documented = claims.filter((c) => validateCpfCnpj(text(c.data.cpf_cnpj) ?? ''));
-  const top = newest(documented.length ? documented : claims, ['timestamp']);
-  return top.reduce((a, b) => (b.path < a.path ? b : a));
+  return escolherClienteAmbiguo(
+    claims.map((doc) => ({
+      id: doc.path,
+      cpf_cnpj: text(doc.data.cpf_cnpj),
+      timestamp: ms(doc.data.timestamp),
+      doc,
+    })),
+  ).doc;
 }
 
 /* ------------------------------ mensagem rules ----------------------------- */

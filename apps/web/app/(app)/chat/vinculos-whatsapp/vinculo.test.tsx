@@ -337,4 +337,13 @@ describe('WhatsApp contacts awaiting a cliente', () => {
       );
     },
   );
+  // Lucas, 2026-12-15: an empty profile name gave the page an empty title.
+  it('titles an empty-name contact with its phone', async () => {
+    api.vinculo.mockResolvedValue({
+      ...detail,
+      pendencia: { ...detail.pendencia, nome: '', telefone: '5511999998888', bsuid: null },
+    });
+    show();
+    expect(await screen.findByRole('heading', { name: '+55 (11) 99999-8888' })).toBeTruthy();
+  });
 });

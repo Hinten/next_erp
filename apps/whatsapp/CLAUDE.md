@@ -145,9 +145,11 @@ ported from the legacy Flutter handler (`.old/.../whatsapp_cloud_api`). Flow:
 3. **`lib/whatsapp/processMessages.ts`** — resolves the owning account by
    `wa_id == metadata.phone_number_id` (`limit 2`; 0 or >1 → failed park),
    resolves identities to clientes and reserves one canonical chat per integration +
-   cliente. Unknown/ambiguous contacts retain messages and media in administrative
-   pending records until an operator links or explicitly creates a cliente. No usuario
-   is created. Message IDs and conversation reservations make redelivery idempotent.
+   cliente. An unknown contact is linked by its main phone in the cadastro or gets a
+   cliente created automatically (see "Cliente identity" below); only the few contacts
+   that still cannot be decided retain messages and media in administrative pending
+   records for an operator. No usuario is created. Message IDs and conversation
+   reservations make redelivery idempotent.
    **#1137**: it also REPORTS what the change did on the outcome's `detail` — a written
    mensagem, an idempotent redelivery, a spam skip, an outbound echo, a statuses-only
    change, or `vazio` (neither `messages` nor `statuses`, i.e. nothing happened). That
@@ -449,15 +451,48 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
 ## Cliente identity, pending contacts and cutover (#1084)
 
 - `contatos.ts`: identity claims (BSUID scoped to Meta portfolio, phone scoped to integration),
-  canonical chat reservations and guarded provider transitions. `portfolioId` must
-  be configured before BSUID traffic. Historical phones never identify automatically.
+  canonical chat reservations and guarded provider transitions. Without a `portfolioId`
+  the BSUID is skipped and the phone identifies the contact; only a phoneless one waits.
+- **Automatic linking (Lucas, 2026-12-15)**: `resolverContatoWhatsapp` keeps the operator's
+  work minimal, in the legacy `discover_user.dart` order:
+  0. a contact with an `aguardando` queue entry keeps waiting there (never pre-empted);
+  1. a known identity claim: an active BSUID wins (a phone the cadastro gives to another
+     cliente is then left unclaimed); an active phone claim keeps its cliente ("same
+     cliente, unless taken": when that cliente no longer has the number as its MAIN phone
+     and another cliente does, an automatic claim follows the cadastro; a
+     `confirmadaManualmente` one never moves). Routing through it re-stamps
+     `telefoneClienteNoVinculo`, the proof the outbound guard asks for. A number retired by
+     a transition is a new owner for messages after the change; an older one stays pending,
+     also once the number is handed over. Every AUTOMATIC change of a phone's owner (a
+     retired number re-used, a cadastro edit that moves it) stamps `vinculadaDesde` with the
+     moving message's clock; a message strictly before it goes to an operator, a redelivery
+     of the moving message does not. An operator's decision clears it. ⚠️ System events
+     bypass the resolver, so `aplicarTransicaoWhatsapp` checks the same boundary on its
+     predecessor: an older number change never rewrites the new owner's cadastro.
+     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
+  2. `clientes.telefone` in every shape, both 9th-digit spellings included
+     (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
+  3. nobody → a cliente created in the same transaction under `clienteAutomaticoWhatsappId`
+     (one per canonical phone, else per portfolio BSUID), so concurrent first messages
+     converge on one. ⚠️ The id names the number the cliente was created FROM: an
+     existing doc is reused only while its main phone is still this number. A cliente
+     that moved away (number change, operator edit) leaves a recycled number to the queue.
+
+  Every automatic choice but a plain match writes an `evento_vinculo_<identity>` chat event.
+  An operator-decided replay (`validarReplay`) decides nothing automatically.
+- **Names**: `nomePlaceholder` (`packages/schemas/src/clienteIdentity.ts`) is empty, `Anônimo`,
+  ONE character, or a phone. A placeholder becomes the profile name or `profile.username`,
+  else the formatted canonical phone, on both the cliente and the conversa; a real name is
+  never replaced. The `tools/migrations` pass `cliente-nome-placeholder` applies the rule
+  once to stored names.
 - `vinculos.ts` and `vinculoReplay.ts`: retained media/messages, atomic client+identity+chat
   confirmation, request fingerprint, resumable replay. Manual decisions override the
-  phone ambiguity they resolved; revoked identities and later principal edits remain guarded.
+  phone ambiguity they resolved; revoked identities remain guarded.
 - An active BSUID already owned by cliente A cannot be transferred by the pending UI.
   If its phone is owned by B, confirming A records the reviewed phone alias in
   `aliasesTelefoneIgnorados` on that BSUID. The phone remains owned by B; phone-only
-  traffic still resolves to B. Other contradictory numbers require another review.
+  traffic still resolves to B. A new contradictory number reaches A's chat through the
+  BSUID without being claimed for A.
   A pure BSUID rotation carries this explicit decision to its successor.
 - Retained messages that still cannot resolve after a manual decision can be restored
   as history only. The write transaction checks the operator decision, revision,
