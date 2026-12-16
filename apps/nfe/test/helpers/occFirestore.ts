@@ -19,6 +19,12 @@
  * vacuous. `porFora(path, dados)` writes a doc behind the engine's back (no
  * version bump), to force an ALREADY_EXISTS a version check would not see. A
  * commit whose write throws is rolled back whole, as in Firestore.
+ *
+ * "Desvincular NF-e" adds: `tx.delete` (routed through the engine's
+ * `applyDelete`, inside the same all-or-nothing commit), `ref.listCollections()`
+ * and `ref.collection(name)` for a doc's subcollections, a collection's `id`,
+ * `snap.get(field)` for a top-level field, and `apagarPorFora(path)` — a delete
+ * behind the engine's back, to make a later write of a commit fail.
  */
 import type { Firestore } from 'firebase-admin/firestore';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -36,16 +42,28 @@ export interface RefFake {
     id: string;
     exists: boolean;
     data(): Dados | undefined;
+    get(campo: string): unknown;
     updateTime: Timestamp | undefined;
   }>;
+  /** A subcollection of this doc. */
+  collection(nome: string): ColecaoFake;
+  /** The subcollections that hold at least one doc, as committed (Admin semantics). */
+  listCollections(): Promise<ColecaoFake[]>;
 }
 
 /** A collection ref: `doc(id)`, and a query snapshot of its direct children. */
 export interface ColecaoFake {
   readonly path: string;
+  readonly id: string;
   doc(id: string): RefFake;
   get(): Promise<{
-    docs: Array<{ id: string; ref: RefFake; exists: true; data(): Dados }>;
+    docs: Array<{
+      id: string;
+      ref: RefFake;
+      exists: true;
+      data(): Dados;
+      get(campo: string): unknown;
+    }>;
     size: number;
     empty: boolean;
   }>;
@@ -63,6 +81,7 @@ export class FirestoreOcc {
   /** Exposed so a test can hold a commit (`beforeCommit`) or read `txLog`. */
   readonly occ = new OccEngine({
     applyWrite: (kind, path, data) => this.aplicar(kind, path, data),
+    applyDelete: (path) => this.aplicar('delete', path, {}),
   });
 
   /**
@@ -112,6 +131,9 @@ export class FirestoreOcc {
     } else if (kind === 'update') {
       if (atual === undefined) throw erroGrpc(5, `NOT_FOUND: ${path}`);
       this.docs.set(path, { ...atual, ...structuredClone(data) });
+    } else if (kind === 'delete') {
+      // Admin: deleting an absent doc (no precondition) succeeds.
+      this.docs.delete(path);
     } else {
       throw new Error(`FirestoreOcc: a ${kind} write is not modelled`);
     }
@@ -121,6 +143,11 @@ export class FirestoreOcc {
   /** Write a doc behind the engine's back — no engine version bump (forces ALREADY_EXISTS). */
   porFora(path: string, dados: Dados): void {
     this.docs.set(path, structuredClone(dados));
+  }
+
+  /** Delete a doc behind the engine's back — no version bump (makes a later `update` fail). */
+  apagarPorFora(path: string): void {
+    this.docs.delete(path);
   }
 
   /** The direct children of a collection path, as committed. */
@@ -155,8 +182,21 @@ export class FirestoreOcc {
           id,
           exists: d !== undefined,
           data: () => (d === undefined ? undefined : structuredClone(d)),
+          get: (campo: string) => (d === undefined ? undefined : structuredClone(d[campo])),
           updateTime: versao === undefined ? undefined : Timestamp.fromMillis(versao),
         });
+      },
+      collection: (nome: string) => this.collection(`${path}/${nome}`),
+      listCollections: () => {
+        const prefixo = `${path}/`;
+        const nomes = new Set<string>();
+        for (const p of this.docs.keys()) {
+          if (!p.startsWith(prefixo)) continue;
+          const resto = p.slice(prefixo.length).split('/');
+          // A direct subcollection doc is `<nome>/<id>` (or deeper below it).
+          if (resto.length >= 2) nomes.add(resto[0]!);
+        }
+        return Promise.resolve([...nomes].map((nome) => this.collection(`${prefixo}${nome}`)));
       },
     };
   }
@@ -164,6 +204,7 @@ export class FirestoreOcc {
   collection(colPath: string): ColecaoFake {
     return {
       path: colPath,
+      id: colPath.slice(colPath.lastIndexOf('/') + 1),
       doc: (id: string) => this.ref(`${colPath}/${id}`),
       get: () => {
         const docs = this.filhos(colPath).map(({ path, id, dados }) => ({
@@ -171,6 +212,7 @@ export class FirestoreOcc {
           ref: this.ref(path),
           exists: true as const,
           data: () => structuredClone(dados),
+          get: (campo: string) => structuredClone(dados[campo]),
         }));
         return Promise.resolve({ docs, size: docs.length, empty: docs.length === 0 });
       },
@@ -186,6 +228,7 @@ export class FirestoreOcc {
           tx.set(ref, opts?.merge === true ? { ...data, [MESCLAR]: true } : data),
         create: (ref: RefFake, data: Dados) => tx.create(ref, data),
         update: (ref: RefFake, data: Dados) => tx.update(ref, data),
+        delete: (ref: RefFake) => tx.delete(ref),
       }),
     );
   }

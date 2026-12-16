@@ -28,6 +28,7 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    - `PERM.fiscal.write` → `emitir`, `emitir-lote`, `cancelar`, `inutilizar`,
      `carta-correcao`, `verificar`, `processar-pendentes`
    - `PERM.configuracoes.write` → `certificado` (POST/DELETE)
+   - `PERM.fiscal.write | PERM.pedido.write` (both) → `desvincular`
 
    There is **no OIDC service-caller path** — no `verifyServiceCaller`, no SA
    allow-list, no `/api/nfe/reconciliar` route. The async reconciler runs
@@ -206,6 +207,8 @@ app/
       status-servico/route.ts      GET  — SEFAZ availability (?target=normal|svc)
       processar-pendentes/route.ts POST — manual/ops run of the backstop poller
       verificar/route.ts           POST — re-verify enviNfe audit msgs against SEFAZ
+      desvincular/route.ts         POST — move an NF-e (+ CC-e) onto a `cancelado` copy pedido
+                                   `desvinc-<chave>`, ONE transaction, no SEFAZ; 409 + code on refusal
       certificado/route.ts         POST/DELETE — per-filial A1 upload/remove
 lib/
   firebase/admin.ts                Admin SDK singletons (same as the channel backends)

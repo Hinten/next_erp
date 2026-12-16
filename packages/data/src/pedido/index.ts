@@ -94,6 +94,12 @@ export {
   buildDuplicarPedidoSeed,
 } from './duplicar';
 export {
+  DESVINCULO_COPIA_STRIP_KEYS,
+  FRETE_IDENTIDADE_KEYS,
+  buildPedidoDesvinculoSeed,
+  registrarNfeDesvinculada,
+} from './desvincular';
+export {
   CAMPOS_ESTOQUE_SYNC,
   calcularAlteracoesEstoque,
   planSincronizacaoEstoque,

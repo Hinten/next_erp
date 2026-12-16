@@ -4,6 +4,8 @@ import { microsSinceEpoch } from '../../shared/datetime';
 import { freteDoPedidoSchema } from '../../shared/frete';
 import { outerRefSchema } from '../../shared/outerRef';
 import { impostoPersistidoSchema } from '../../imposto/tribute';
+// One-way edge: `nfe.ts` imports nothing from the pedido domain.
+import { estadoNFeSchema } from '../../nfe';
 // One-way edge: `incidente.ts` imports nothing from here, so this cannot cycle.
 import { acaoBloqueadaSchema } from './incidente';
 
@@ -367,6 +369,29 @@ export const capturaCompradorSchema = z.strictObject({
 export type CapturaComprador = z.infer<typeof capturaCompradorSchema>;
 
 /**
+ * One NF-e moved off a pedido by "Desvincular NF-e" — an entry of the
+ * ORIGINAL's `nfesDesvinculadas`. It records where the note went and what it
+ * was when it left, so the original can say so without reading the copy.
+ * `numeracao`/`serie` are null only for a legacy doc that lacked them.
+ */
+export const nfeDesvinculadaSchema = z.strictObject({
+  /** The copy pedido now holding the NF-e. */
+  pedidoOuterRef: outerRefSchema,
+  /** The nfev4 doc id the NF-e had here, and keeps on the copy. */
+  nfeId: z.string().min(1),
+  chave: z.string().min(1),
+  numeracao: z.number().int().nullable().default(null),
+  serie: z.number().int().nullable().default(null),
+  /** The NF-e's estado at the move. */
+  estadoNfe: estadoNFeSchema,
+  /** When it was moved (µs). */
+  em: microsSinceEpoch('Desvinculada em'),
+  /** Who moved it (`documents/usuarios/<uid>`). */
+  usuarioOuterRef: outerRefSchema.nullable().default(null),
+});
+export type NfeDesvinculada = z.infer<typeof nfeDesvinculadaSchema>;
+
+/**
  * Pedido schema — aligned with the legacy Flutter `Pedido` class
  * (`.old/packages/pedido/lib/src/models.dart:2537–3498`). Every field
  * Flutter writes is enumerated below with the same nullability + default
@@ -580,6 +605,26 @@ export const pedidoSchema = z.object({
     .nullable()
     .default(null)
     .describe('Bloqueios liberados'),
+
+  // Desvincular NF-e -------------------------------------------------------
+  // A pedido has ONE nfev4 slot per emission mode, so an NF-e that has to be
+  // replaced (cancelled, or kept and returned through a devolução) is MOVED
+  // onto a new `cancelado` copy pedido, which then holds it for good — see
+  // `apps/nfe/lib/nfe/orchestrator/desvincular.ts`. Both fields are written
+  // only by that move, in its one transaction, and are server-owned: a client
+  // that could edit them could point a pedido at a note it never held.
+  /** On a COPY: the pedido whose NF-e this copy holds. `null` on every other pedido. */
+  nfeDesvinculadaDe: outerRefSchema.nullable().default(null).describe('NF-e desvinculada de'),
+  /**
+   * On an ORIGINAL: every NF-e moved off it, oldest first. `null` (never `[]`)
+   * until the first move, so a client create always passes the server-owned
+   * guard.
+   */
+  nfesDesvinculadas: z
+    .array(nfeDesvinculadaSchema)
+    .nullable()
+    .default(null)
+    .describe('NF-es desvinculadas'),
 });
 
 export type Pedido = z.infer<typeof pedidoSchema>;
@@ -767,6 +812,9 @@ export const pedidoMeta: CollectionMetadata = {
     // Provider event-clock watermark. Client creates may omit/seed null, but
     // only server importers may advance, change or remove it afterwards.
     'lastMarketplaceUpdate',
+    // The Desvincular NF-e links (apps/nfe is their only writer).
+    'nfeDesvinculadaDe',
+    'nfesDesvinculadas',
   ],
 };
 
