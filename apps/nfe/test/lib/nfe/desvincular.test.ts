@@ -276,7 +276,7 @@ describe('desvincularNFe — idempotence and races', () => {
     };
     const movendo = desvincularNFe(db.comoFirestore(), ARGS).catch((e: unknown) => e);
     await parado.promise;
-    db.occ.beforeCommit = undefined;
+    db.occ.beforeCommit = null;
     await db.runTransaction((tx) => {
       (tx as { create: (r: unknown, d: unknown) => void }).create(
         db.ref(`${NFE}/cartacorrecao/cce-01-1`),
