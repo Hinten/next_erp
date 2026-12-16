@@ -35,8 +35,12 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   `mercadoPagoOauthState.consume` is the anchor that makes it single-use; it runs
   BEFORE the exchange and its failure is `reason=bad_state`, never `exchange`.
 - `app/api/webhooks/mercado-pago` — **#531**: MP payment-notification receiver
-  (`x-signature` verified only when `MERCADO_PAGO_WEBHOOK_SECRET` is set; the real
-  anchor is the handler's payment refetch). Validates + enqueues onto the
+  (`x-signature` checked and its verdict LOGGED when `MERCADO_PAGO_WEBHOOK_SECRET` is
+  set, a 401 only under `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1`; the real anchor
+  is the handler's payment refetch). ⚠️ App Hosting's edge STRIPS the `x-request-id`
+  header MP signs (proven 2026-12-16 with signed probes), so a real notification never
+  verifies there — leave the flag unset until the logs show `signature ok`.
+  Validates + enqueues onto the
   `processMercadoPagoNotification` Cloud Tasks queue and acks 200 fast (no Firestore
   write on the happy path).
 - `lib/payments/mercadoPago.ts` — resolves a `metodo_pgto` account into a context
@@ -99,7 +103,7 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
      items — intended. An Admin write records a null actor ('Sistema', #711), so the
      operator is kept on the link doc (`criadoPorOuterRef`).
   5. ⚠️ **Deliberately NOT sent**: `notification_url` (it overrides the panel webhook of
-     #564, may arrive unsigned → 401 under `MERCADO_PAGO_WEBHOOK_SECRET`, and bakes a host
+     #564, may arrive unsigned → 401 under an enforced signature, and bakes a host
      that changes at cutover), `back_urls`/`auto_return` (no public page), `binary_mode`
      (kills Pix/boleto), `X-Idempotency-Key` (with the expire-on-failure cleanup an
      honoured key could return an already-EXPIRED preference). `external_reference` is
@@ -136,8 +140,10 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
 - `lib/payments/respond.ts` — the error → HTTP mapper. **#367**: the conta-not-configured
   404 carries `code: MP_CONTA_NAO_CONFIGURADA` (`CODIGO_ERRO_LINK.contaNaoConfigurada`), so
   `apps/web` can tell it from the bare HTML 404 of a backend that predates the link routes.
-- `lib/signatures/hmac.ts` — constant-time `verifyHmac` + `verifyMpSignature` (MP's
-  `ts=…,v1=…` manifest HMAC over `id;request-id;ts`).
+- `lib/signatures/hmac.ts` — constant-time `verifyHmac` + `checkMpSignature` (MP's
+  `ts=…,v1=…` manifest HMAC over `id;request-id;ts`, an absent part dropped; returns a
+  verdict — `ok`/`skip`/`absent`/`malformed`/`mismatch` — and never decides alone) +
+  `isMpSignatureEnforced`.
 - `lib/auth` binds the shared verifier in `@delfrance/data/admin/auth`;
   `lib/firebase` owns this backend's SDK initialization. Shared primitives keep
   deployments and logs independent without copying security decisions (#1431).

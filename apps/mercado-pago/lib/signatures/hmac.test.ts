@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 
-import { verifyHmac, verifyMpSignature } from './hmac';
+import {
+  SIGNATURE_ENFORCED_ENV,
+  checkMpSignature,
+  isMpSignatureEnforced,
+  verifyHmac,
+} from './hmac';
 
 describe('verifyHmac', () => {
   const secret = 'partner-key';
@@ -24,7 +29,7 @@ describe('verifyHmac', () => {
   });
 });
 
-/* ---------------------------- verifyMpSignature -------------------------- */
+/* ---------------------------- checkMpSignature -------------------------- */
 
 const WEBHOOK_SECRET = 'mp-webhook-secret';
 const REQUEST_ID = 'req-abc-123';
@@ -53,7 +58,25 @@ function mpRequest(opts: {
   return new Request(url.toString(), { method: 'POST', headers });
 }
 
-describe('verifyMpSignature', () => {
+const verdict = (req: Request) => checkMpSignature(req).verdict;
+
+describe('isMpSignatureEnforced', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('enforces only on the exact value "1"', () => {
+    vi.stubEnv(SIGNATURE_ENFORCED_ENV, '1');
+    expect(isMpSignatureEnforced()).toBe(true);
+    // Near misses stay report-only, like every other "1" flag in this app.
+    for (const valor of ['', '0', 'true', ' 1']) {
+      vi.stubEnv(SIGNATURE_ENFORCED_ENV, valor);
+      expect(isMpSignatureEnforced(), JSON.stringify(valor)).toBe(false);
+    }
+  });
+});
+
+describe('checkMpSignature', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -61,17 +84,28 @@ describe('verifyMpSignature', () => {
     vi.unstubAllEnvs();
   });
 
-  it('skips validation (returns true) when the webhook secret is unset', () => {
+  it('reports skip when the webhook secret is unset, even with no signature at all', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', '');
-    // No signature header at all — still accepted because the check is skipped.
-    expect(verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: null }))).toBe(true);
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: null }))).toBe('skip');
+  });
+
+  it('reports whether x-request-id reached us, whatever the verdict', () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
+    const v1 = mpManifestHmac(DATA_ID, REQUEST_ID, TS, WEBHOOK_SECRET);
+    const com = mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${v1}` });
+    expect(checkMpSignature(com)).toEqual({ verdict: 'ok', hasRequestId: true });
+    // What App Hosting delivers: MP signed WITH the request id, the edge stripped it.
+    const semRid = mpRequest({ dataId: DATA_ID, requestId: null, signature: `ts=${TS},v1=${v1}` });
+    expect(checkMpSignature(semRid)).toEqual({ verdict: 'mismatch', hasRequestId: false });
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', '');
+    expect(checkMpSignature(semRid)).toEqual({ verdict: 'skip', hasRequestId: false });
   });
 
   it('accepts a valid x-signature when the secret is set (data.id in query)', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
     const v1 = mpManifestHmac(DATA_ID, REQUEST_ID, TS, WEBHOOK_SECRET);
     const req = mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${v1}` });
-    expect(verifyMpSignature(req)).toBe(true);
+    expect(verdict(req)).toBe('ok');
   });
 
   it('lowercases an alphanumeric data.id before hashing', () => {
@@ -79,39 +113,41 @@ describe('verifyMpSignature', () => {
     // The header is computed over the lowercased id; the query carries mixed case.
     const v1 = mpManifestHmac('pay-987', REQUEST_ID, TS, WEBHOOK_SECRET);
     const req = mpRequest({ dataId: 'PAY-987', signature: `ts=${TS},v1=${v1}` });
-    expect(verifyMpSignature(req)).toBe(true);
+    expect(verdict(req)).toBe('ok');
   });
 
   it('rejects an invalid v1 hash when the secret is set', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
     const req = mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=deadbeefdeadbeef` });
-    expect(verifyMpSignature(req)).toBe(false);
+    expect(verdict(req)).toBe('mismatch');
   });
 
   it('rejects a signature computed with the wrong secret', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
     const v1 = mpManifestHmac(DATA_ID, REQUEST_ID, TS, 'not-the-secret');
     const req = mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${v1}` });
-    expect(verifyMpSignature(req)).toBe(false);
+    expect(verdict(req)).toBe('mismatch');
   });
 
-  it('rejects when the x-signature header is absent but a secret is set', () => {
+  it('reports absent when the x-signature header is missing but a secret is set', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
-    expect(verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: null }))).toBe(false);
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: null }))).toBe('absent');
+    // An EMPTY header value is absent too, not malformed.
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: '' }))).toBe('absent');
   });
 
-  it('rejects a malformed x-signature header (missing ts or v1)', () => {
+  it('reports malformed for a header missing ts or v1', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
-    expect(verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: 'v1=abc' }))).toBe(false);
-    expect(verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: `ts=${TS}` }))).toBe(false);
-    expect(verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: 'garbage' }))).toBe(false);
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: 'v1=abc' }))).toBe('malformed');
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: `ts=${TS}` }))).toBe('malformed');
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: 'garbage' }))).toBe('malformed');
   });
 
   it('tolerates spaces and reordered parts in the header', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
     const v1 = mpManifestHmac(DATA_ID, REQUEST_ID, TS, WEBHOOK_SECRET);
     const req = mpRequest({ dataId: DATA_ID, signature: `v1=${v1}, ts=${TS}` });
-    expect(verifyMpSignature(req)).toBe(true);
+    expect(verdict(req)).toBe('ok');
   });
 
   /* --- absent fields: MP's doc says REMOVE the part, never keep it empty --- */
@@ -124,10 +160,10 @@ describe('verifyMpSignature', () => {
   it('drops the id part when data.id is absent, and rejects the empty-part near miss', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
     const sem = hmacOf(`request-id:${REQUEST_ID};ts:${TS};`);
-    expect(verifyMpSignature(mpRequest({ signature: `ts=${TS},v1=${sem}` }))).toBe(true);
+    expect(verdict(mpRequest({ signature: `ts=${TS},v1=${sem}` }))).toBe('ok');
     // Near miss: the part kept with an empty value hashes differently.
     const vazio = hmacOf(`id:;request-id:${REQUEST_ID};ts:${TS};`);
-    expect(verifyMpSignature(mpRequest({ signature: `ts=${TS},v1=${vazio}` }))).toBe(false);
+    expect(verdict(mpRequest({ signature: `ts=${TS},v1=${vazio}` }))).toBe('mismatch');
   });
 
   it('drops the request-id part when x-request-id is absent, and rejects the empty-part near miss', () => {
@@ -135,21 +171,21 @@ describe('verifyMpSignature', () => {
     const sem = hmacOf(`id:${DATA_ID.toLowerCase()};ts:${TS};`);
     const req = (v1: string) =>
       mpRequest({ dataId: DATA_ID, requestId: null, signature: `ts=${TS},v1=${v1}` });
-    expect(verifyMpSignature(req(sem))).toBe(true);
+    expect(verdict(req(sem))).toBe('ok');
     const vazio = hmacOf(`id:${DATA_ID.toLowerCase()};request-id:;ts:${TS};`);
-    expect(verifyMpSignature(req(vazio))).toBe(false);
+    expect(verdict(req(vazio))).toBe('mismatch');
   });
 
   it('keeps every part when it is present: a manifest that omits one is rejected', () => {
     vi.stubEnv('MERCADO_PAGO_WEBHOOK_SECRET', WEBHOOK_SECRET);
     const semId = hmacOf(`request-id:${REQUEST_ID};ts:${TS};`);
     const semRid = hmacOf(`id:${DATA_ID.toLowerCase()};ts:${TS};`);
-    expect(
-      verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${semId}` })),
-    ).toBe(false);
-    expect(
-      verifyMpSignature(mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${semRid}` })),
-    ).toBe(false);
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${semId}` }))).toBe(
+      'mismatch',
+    );
+    expect(verdict(mpRequest({ dataId: DATA_ID, signature: `ts=${TS},v1=${semRid}` }))).toBe(
+      'mismatch',
+    );
   });
 
   it('does not read the IPN ?id= param into the manifest (only data.id is in the template)', () => {
@@ -159,7 +195,7 @@ describe('verifyMpSignature', () => {
     const comId = mpManifestHmac(DATA_ID, REQUEST_ID, TS, WEBHOOK_SECRET);
     const req = (v1: string) =>
       mpRequest({ dataId: DATA_ID, useQueryId: true, signature: `ts=${TS},v1=${v1}` });
-    expect(verifyMpSignature(req(sem))).toBe(true);
-    expect(verifyMpSignature(req(comId))).toBe(false);
+    expect(verdict(req(sem))).toBe('ok');
+    expect(verdict(req(comId))).toBe('mismatch');
   });
 });
