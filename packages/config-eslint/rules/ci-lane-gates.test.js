@@ -344,6 +344,10 @@ const UNGATED = {
     'The production Cloud Functions DEPLOY, not a test lane: `push` to `production` ' +
     'and `workflow_dispatch` only. Never runs on a PR, so it can gate nothing. Its ' +
     'own contract is deploy-functions-production.test.js.',
+  '.github/workflows/deploy-rules-production.yml':
+    'The production Firestore/Storage rules and indexes DEPLOY, not a test lane: ' +
+    '`push` to `production` and `workflow_dispatch` only. Never runs on a PR, so it ' +
+    'can gate nothing. Its own contract is deploy-rules-production.test.js.',
 };
 
 /**

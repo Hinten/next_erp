@@ -123,6 +123,7 @@ export function summarize(output) {
  * @param {object} o
  * @param {(attempt: number) => Promise<{exitCode: number, output: string}>} o.attemptOnce
  * @param {(ms: number) => Promise<void>} o.sleep
+ * @param {typeof classifyAttempt} [o.classify]  `deploy-rules-production.yml` passes its own
  */
 export async function deployWithRetries({
   attemptOnce,
@@ -131,12 +132,13 @@ export async function deployWithRetries({
   maxAttempts = MAX_ATTEMPTS,
   delays = RETRY_DELAYS_MS,
   onRetry = () => {},
+  classify = classifyAttempt,
 }) {
   const outputs = [];
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const { exitCode, output } = await attemptOnce(attempt);
     outputs.push(output);
-    const { verdict, reason } = classifyAttempt({ exitCode, output, dryRun });
+    const { verdict, reason } = classify({ exitCode, output, dryRun });
     if (verdict === 'ok') return { ok: true, attempts: attempt, reason, outputs };
     if (verdict === 'fatal' || attempt === maxAttempts) {
       return { ok: false, attempts: attempt, reason, outputs };
@@ -210,7 +212,7 @@ export function staleRerunProblem({ runAttempt, sha, tipSha }) {
 }
 
 /** Spawn `firebase` once, streaming its output live and keeping a copy. */
-function spawnFirebase(args) {
+export function spawnFirebase(args) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn('firebase', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';

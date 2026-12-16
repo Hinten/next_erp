@@ -1,10 +1,18 @@
-# Production Cloud Functions deploy from CI
+# Production deploys from CI
 
-`.github/workflows/deploy-functions-production.yml` deploys the Cloud Functions
-codebases to production on every push to `production`, once it is switched on.
-This page is the operator guide: what it does, the one-time setup, and how to run
-it. The setup steps are **human steps**. No agent runs `gcloud`, `firebase deploy`
-or a GitHub settings change for this.
+Two workflows deploy to production on every push to `production`, once each is
+switched on:
+
+- `.github/workflows/deploy-functions-production.yml` deploys the Cloud Functions
+  codebases (most of this page);
+- `.github/workflows/deploy-rules-production.yml` deploys the Firestore rules,
+  the Firestore indexes and TTL policies, and the Storage rules
+  ([Rules, indexes and Storage rules](#rules-indexes-and-storage-rules)).
+
+They share one GitHub environment, one deployer service account and one Workload
+Identity provider. This page is the operator guide: what they do, the one-time
+setup, and how to run them. The setup steps are **human steps**. No agent runs
+`gcloud`, `firebase deploy` or a GitHub settings change for this.
 
 ## What a run does
 
@@ -86,11 +94,18 @@ gcloud iam workload-identity-pools create github --location=global --display-nam
 ```
 
 The provider accepts a token only from this repository (id `1237693829`), from
-the `production` branch, in the `functions-production` environment, and from this
-workflow file:
+the `production` branch, in the `functions-production` environment, and from one
+of the two deploy workflow files:
 
 ```powershell
-gcloud iam workload-identity-pools providers create-oidc next-erp --location=global --workload-identity-pool=github --issuer-uri="https://token.actions.githubusercontent.com" --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref,attribute.environment=assertion.environment,attribute.workflow_ref=assertion.workflow_ref" --attribute-condition="assertion.repository_id == '1237693829' && assertion.ref == 'refs/heads/production' && assertion.environment == 'functions-production' && assertion.workflow_ref == 'Hinten/next_erp/.github/workflows/deploy-functions-production.yml@refs/heads/production'" --project=<project-id> --account=<admin>
+gcloud iam workload-identity-pools providers create-oidc next-erp --location=global --workload-identity-pool=github --issuer-uri="https://token.actions.githubusercontent.com" --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref,attribute.environment=assertion.environment,attribute.workflow_ref=assertion.workflow_ref" --attribute-condition="assertion.repository_id == '1237693829' && assertion.ref == 'refs/heads/production' && assertion.environment == 'functions-production' && (assertion.workflow_ref == 'Hinten/next_erp/.github/workflows/deploy-functions-production.yml@refs/heads/production' || assertion.workflow_ref == 'Hinten/next_erp/.github/workflows/deploy-rules-production.yml@refs/heads/production')" --project=<project-id> --account=<admin>
+```
+
+If you created the provider before the rules workflow existed, widen its
+condition in place:
+
+```powershell
+gcloud iam workload-identity-pools providers update-oidc next-erp --location=global --workload-identity-pool=github --attribute-condition="assertion.repository_id == '1237693829' && assertion.ref == 'refs/heads/production' && assertion.environment == 'functions-production' && (assertion.workflow_ref == 'Hinten/next_erp/.github/workflows/deploy-functions-production.yml@refs/heads/production' || assertion.workflow_ref == 'Hinten/next_erp/.github/workflows/deploy-rules-production.yml@refs/heads/production')" --project=<project-id> --account=<admin>
 ```
 
 To also limit deploys to pushes and dispatches by the repository owner, append
@@ -177,6 +192,7 @@ deploy without the file would remove every env var the live functions have.
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DEPLOY_CODEBASES`      | `storage,nfe,mercado-livre,mercado-pago,melhor-envio,whatsapp,shopee,loja-integrada`                                                                |
 | `DEPLOY_FUNCTIONS_AUTO` | `false` until rollout step 5, then `true`                                                                                                           |
+| `DEPLOY_RULES_AUTO`     | the rules workflow's own switch: `false` until its rollout step 4, then `true`                                                                      |
 | `SHOPEE_EGRESS`         | `on` (all three Shopee egress secrets set) or `off` (none set). Anything else fails the Shopee deploy, because a blank egress silently turns it off |
 
 ### 4. GitHub: protect the `production` branch
@@ -217,4 +233,98 @@ there too means nothing untested can deploy.
 - **Moving production to another region** is a PR: `FUNCTIONS_REGION` and
   `MERCADO_LIVRE_TASKS_REGION` are literals in the workflow, never secrets.
 
-Guarded by `packages/config-eslint/rules/deploy-functions-production.test.js`.
+## Rules, indexes and Storage rules
+
+`.github/workflows/deploy-rules-production.yml` deploys `firestore.rules`,
+`firestore.indexes.json` (composite indexes, field overrides and TTL policies) and
+`storage.rules` with the production `firebase.json`. It reuses the environment,
+the deployer service account, the provider and the secrets above, and has its own
+switch, `DEPLOY_RULES_AUTO`.
+
+| job                                | what it does                                                                                                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Plan rules deploy (production)`   | Decides whether this run deploys and which targets (`rules`, `indexes`, `storage`).                                                                                              |
+| `Deploy rules (production)`        | Regenerates `firestore.rules`, authenticates, runs the preflight, then `firebase deploy` with up to 3 attempts, 1 and then 3 minutes apart (`.github/scripts/rules-deploy.mjs`). |
+| `Report rules deploy (production)` | Opens, comments on or closes the `rules-deploy-red` issues (`.github/scripts/rules-deploy-alert.mjs`).                                                                           |
+
+It queues and collapses exactly like the functions workflow, in a concurrency
+group of its own: the two workflows run side by side on the same push.
+
+**`firestore.rules` is regenerated first.** The deploy runs
+`pnpm --filter @delfrance/rules-gen gen:rules` (which also runs the size gate),
+before any credential exists on the runner. The schemas are the source of truth,
+so when the result differs from the committed file, the regenerated one is what
+deploys. The run then warns and shows the diff in its summary: regenerate and
+commit it. That can only happen when two PRs merged into each other, because the
+`CI gate (rules)` drift check runs on every PR. The staging variant
+(`firestore.e2e.rules`) is never generated or deployed here.
+
+**The preflight refuses two deploys firebase-tools would get silently wrong:**
+
+- The `default` database must exist and be **Enterprise**. A real deploy answers
+  a missing database by _creating_ one, Standard edition, delete protection off.
+- When `indexes` is a target, every text-search index in `firestore.indexes.json`
+  must already be live. firebase-tools sends no `searchIndexOptions`, so a new
+  text index would be built on `textLanguage: und`, and a language cannot be
+  changed afterwards. Create a new text index out of band first
+  (`packages/config-eslint/rules/firestore-text-index.test.js`,
+  `apps/functions/scripts/set-text-index-language.mjs`), then run the workflow.
+
+**Nothing is ever deleted.** Without `--force`, a live index, field override or
+TTL policy that the file no longer lists stays in place, and the run warns with
+the count. Delete those by hand after checking nothing uses them. A TTL policy is
+turned off with `"ttl": false` _first_ (root `CLAUDE.md`); deleting its entry
+alone leaves it deleting documents. Note that a **new** TTL entry starts expiring
+stamped documents as soon as the push that adds it deploys.
+
+**Retries and alerts.** Every attempt is cheap: firebase-tools skips a ruleset
+identical to the live one and every index that already exists. A rules file that
+does not compile, or a missing permission, fails on the first attempt. A failure
+opens `🚨 Production rules deploy failed — deploy` (or `— plan`), labelled
+`rules-deploy-red`; the next successful deploy closes it.
+
+### Setup, on top of the functions setup
+
+1. Widen the provider condition to the rules workflow file (the `update-oidc`
+   command in step 1 above).
+2. Let the deployer deploy rules and indexes. A starting set, which the dry run
+   below proves:
+
+   ```powershell
+   foreach ($role in 'roles/firebaserules.admin','roles/datastore.indexAdmin','roles/firebasestorage.viewer') { gcloud projects add-iam-policy-binding <project-id> --member="serviceAccount:github-functions-deployer@<project-id>.iam.gserviceaccount.com" --role=$role --condition=None --account=<admin> }
+   ```
+
+3. Let it read the database's metadata: the preflight reads its edition, and
+   `firebase firestore:databases:get` checks for `datastore.databases.get`
+   first. This reads no documents.
+
+   ```powershell
+   gcloud iam roles update functionsCiDeployer --project=<project-id> --add-permissions="datastore.databases.get,datastore.databases.getMetadata" --account=<admin>
+   ```
+
+4. Add the environment variable `DEPLOY_RULES_AUTO` = `false`. No new secrets.
+
+### Rollout
+
+1. Merge the workflow to `main`; the next "bump prod" carries it to `production`.
+   With `DEPLOY_RULES_AUTO` unset, that push deploys nothing and says so.
+2. Do the setup above.
+3. Actions → **Deploy rules (production)** → _Run workflow_ on `production` with
+   **dry_run** ticked. This proves the token exchange, both rules compiles, the
+   preflight and the Storage bucket lookup, and changes nothing.
+4. Run it for real with `targets` blank. Read the summary: which rulesets were
+   released, and whether live indexes were left in place. Then set
+   `DEPLOY_RULES_AUTO` to `true`.
+
+### Operating it
+
+- **A rules change goes live minutes after the push.** One that takes away
+  something the live web still uses must merge after the web rollout, not with it.
+- **Deploy one part now:** _Run workflow_ with `targets`, e.g. `indexes`.
+- **Stop automatic deploys:** set `DEPLOY_RULES_AUTO` to `false`.
+- **Hand deploys** stay for staging (`firebase.staging.json`, never against
+  production) and for deletions. Never run one against production while a CI
+  deploy is in progress.
+
+Guarded by `packages/config-eslint/rules/deploy-functions-production.test.js` and
+`packages/config-eslint/rules/deploy-rules-production.test.js`.
