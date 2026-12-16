@@ -12,6 +12,7 @@ import {
   depositoDaConta,
   idDocumentoEstoqueLiSchema,
   paiDoProdutoErp,
+  rotuloDoProdutoErpLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
 
@@ -28,6 +29,11 @@ export async function lerProdutoBrutoLi(
 ): Promise<DadosDoProdutoLi | null> {
   const snap = await produtoCollection.docRef(db, {}, produtoId).get();
   return snap.exists ? (snap.data() ?? {}) : null;
+}
+
+/** The root's ERP label for a sentence: one Firestore read, only on an ending that names it. */
+export async function rotuloDaRaizLi(db: Firestore, raiz: string): Promise<string> {
+  return rotuloDoProdutoErpLi({ id: raiz, dados: (await lerProdutoBrutoLi(db, raiz)) ?? {} });
 }
 
 /**

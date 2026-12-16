@@ -25,6 +25,7 @@ import {
   PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
   PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS,
 } from '../../lib/lojaIntegrada/anuncio/estadoAnuncio';
+import { PIOR_PASSO_CRIAR_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/criacaoAnuncio';
 import { PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosEnviar';
 import { PIOR_PASSO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosStatus';
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
@@ -868,6 +869,16 @@ describe('filaEscritaLojaIntegrada — the declared options', () => {
     // deadline; that task sends nothing, so the last-write bound does not apply to it.
     expect(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS).toBe(244_000);
     expect(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS).toBeLessThanOrEqual(timeoutMs);
+  });
+
+  it('a listing task that creates a product fits one attempt, and its POST starts inside the last-write bound', () => {
+    // Two reads, the POST and its confirming search, every call at its whole deadline.
+    expect(PIOR_PASSO_CRIAR_ANUNCIO_LI_MS).toBe(92_000);
+    expect(PIOR_PASSO_CRIAR_ANUNCIO_LI_MS).toBeLessThanOrEqual(timeoutMs);
+    const pesquisaMs = 2 * RITMO_ESCRITA_LI_MS + PRAZO_LI_MS.leitura;
+    const inicioDoPostMs = PIOR_PASSO_CRIAR_ANUNCIO_LI_MS - pesquisaMs - PRAZO_LI_MS.escrita;
+    expect(inicioDoPostMs).toBe(48_000);
+    expect(inicioDoPostMs).toBeLessThanOrEqual(PRAZO_ULTIMA_ESCRITA_MS);
   });
 });
 
