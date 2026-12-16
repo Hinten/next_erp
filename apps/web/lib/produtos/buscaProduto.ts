@@ -62,28 +62,69 @@ const ML_SITE_IDS = [
 ] as const;
 
 /**
- * A marketplace item id, in either form an operator can paste.
+ * Unicode FORMAT characters (`\p{Cf}`): zero-width space, zero-width
+ * (non-)joiner, word joiner, LRM/RLM and the other bidi marks, soft hyphen, BOM.
  *
- * ⚠️ `MLB-123` and `MLB123` are the same listing. ML's own surfaces are not
- * consistent about the hyphen, so the stored value (always unhyphenated) is not
- * what a copy-paste necessarily produces — legacy normalised the same two forms
- * (`.old/lib/produtos/pages/produtoTableView.dart:98-102`).
+ * ⚠️ Invisible on screen AND invisible to `String.prototype.trim()` — `trim`
+ * removes whitespace, and U+200B is not whitespace. A pasted term carrying one
+ * LOOKS exactly like the id the operator meant, fails every pattern below, and
+ * falls through the whole stage cascade to "Nenhum resultado." ~10 s later
+ * (measured on production, 2026-12-16, with `MLB1940716232`).
+ */
+const RE_CARACTERE_DE_FORMATO = /\p{Cf}/gu;
+
+/**
+ * The search term every produto lookup actually reads: format characters
+ * dropped, then trimmed.
+ *
+ * ⚠️ It decides which two typed terms are the SAME search, so its scope is
+ * deliberately narrow (the near-misses are pinned in `buscaProduto.test.ts`):
+ *
+ * - inner whitespace is NOT collapsed: a legacy nome stored with a double space
+ *   must still prefix-match the term pasted from it;
+ * - control characters (`\p{Cc}`) are NOT dropped: a tab between two words is a
+ *   word break that `trim` and the id pattern already handle, and deleting it
+ *   would glue the words together;
+ * - case and leading zeros are untouched, as everywhere in this module.
+ *
+ * Idempotent, so every entry point can call it without coordinating.
+ */
+export function limparTermoBusca(term: string): string {
+  return term.replace(RE_CARACTERE_DE_FORMATO, '').trim();
+}
+
+/**
+ * A marketplace item id, in every form an operator can paste.
+ *
+ * ⚠️ `MLB-123`, `MLB123`, `MLB 123` and `#MLB123` are the same listing. ML's
+ * own surfaces are not consistent about the hyphen, so the stored value (always
+ * unhyphenated) is not what a copy-paste necessarily produces — legacy
+ * normalised the first two forms (`.old/lib/produtos/pages/produtoTableView.dart:98-102`).
+ * A space instead of the hyphen and a leading `#` are what a copy out of a
+ * spreadsheet, a chat or an order note carries.
  *
  * The prefix must be a REAL {@link ML_SITE_IDS} code, and the digits must
  * clear {@link MIN_DIGITOS_ID}. Both bounds exist because a wrong claim is not
  * free: it used to make the term's miss final, hiding a produto whose NAME the
- * operator was typing.
+ * operator was typing. The pattern is anchored to the WHOLE term, so a nome
+ * that merely contains an id (`Camiseta MLB 12345`) stays a nome.
  *
  * ⚠️ Case-insensitive across the whole prefix. An id gets pasted as often as it
  * gets typed, and a term that differs from a working one only in case is the
  * kind of miss nobody reports as a bug.
  */
-// ⚠️ `[0-9]`, not `\d`: this pattern is assembled as a STRING, and a
-// template literal swallows a lone `\d` into a bare `d` — a regex that
-// silently matches the LETTER. The character class has no escape to lose.
+// ⚠️ Assembled as a STRING, which has two escaping layers. `String.raw` is what
+// keeps `\s` a whitespace class — in a plain template literal it is swallowed
+// into a bare `s`, and `MLB 123` would silently stop matching. `[0-9]` rather
+// than `\d` for the same reason the old template-literal version needed it:
+// the character class has no escape to lose if someone drops the `raw`.
 // MLBU denotes a Brazilian User Product, distinct from an MLB item.
-const RE_ID_COM_SITE = new RegExp(`^(MLBU|${ML_SITE_IDS.join('|')})-?([0-9]+)$`, 'i');
-const RE_SO_DIGITOS = /^\d+$/;
+const RE_ID_COM_SITE = new RegExp(
+  String.raw`^#?(MLBU|${ML_SITE_IDS.join('|')})\s*-?\s*([0-9]+)$`,
+  'i',
+);
+/** A bare number, optionally `#`-prefixed the way order notes write ids. */
+const RE_SO_DIGITOS = /^#?([0-9]+)$/;
 
 /**
  * Site prefixes tried for a BARE number. Legacy only ever prepended `MLB`
@@ -118,7 +159,7 @@ export interface MarketplaceIdTerm {
  * back to the nome search only for terms this rejects.
  */
 export function parseMarketplaceIdTerm(term: string): MarketplaceIdTerm | null {
-  const trimmed = term.trim();
+  const trimmed = limparTermoBusca(term);
   if (trimmed === '') return null;
 
   const comSite = RE_ID_COM_SITE.exec(trimmed);
@@ -130,11 +171,12 @@ export function parseMarketplaceIdTerm(term: string): MarketplaceIdTerm | null {
     };
   }
 
-  if (RE_SO_DIGITOS.test(trimmed) && trimmed.length >= MIN_DIGITOS_ID) {
-    const asNumber = Number(trimmed);
+  const digitos = RE_SO_DIGITOS.exec(trimmed)?.[1];
+  if (digitos && digitos.length >= MIN_DIGITOS_ID) {
+    const asNumber = Number(digitos);
     return {
       bareNumber: true,
-      candidates: SITES_PARA_NUMERO.map((site) => `${site}${trimmed}`),
+      candidates: SITES_PARA_NUMERO.map((site) => `${site}${digitos}`),
       // ⚠️ Guard the precision boundary rather than trusting `Number`: past
       // 2^53 the parse rounds SILENTLY, and the rounded value would query a
       // variation id that exists but is not the one the operator typed.
@@ -226,7 +268,7 @@ function idEnderecavel(id: string | undefined): id is string {
  * they could never satisfy.
  */
 export function parseDocumentIdTerm(term: string): DocumentIdTerm | null {
-  const trimmed = term.trim();
+  const trimmed = limparTermoBusca(term);
   if (trimmed === '' || /\s/.test(trimmed)) return null;
 
   // No slash: the term IS the candidate. Left unstripped on purpose — `?` and
@@ -268,7 +310,7 @@ export function etapasBuscaProduto(
   input: string,
   destino: 'catalogo' | 'seletor' = 'catalogo',
 ): EtapaProduto[] {
-  const term = input.trim();
+  const term = limparTermoBusca(input);
   if (!term) return [];
   const doc = parseDocumentIdTerm(term);
   if (doc?.fromPath) return ['documento'];
@@ -293,7 +335,7 @@ export function etapasBuscaProduto(
 }
 
 export function filtroSkuProduto(input: string) {
-  const value = input.trim();
+  const value = limparTermoBusca(input);
   return etapasBuscaProduto(value)[0] === 'prefixo'
     ? { op: 'between' as const, value, valueTo: value + '\uf8ff' }
     : { op: 'eq' as const, value };
@@ -320,12 +362,15 @@ export async function consultarProduto(
     });
     return snap?.exists() ? [{ id: snap.id, data: snap.data() }] : [];
   }
-  const fields = gtinFiscal(term) ? ['gtin', 'sku'] : ['sku'];
+  // The equality must read the CLEANED term: an invisible character left in
+  // would make `sku == term` miss a code that looks identical on screen.
+  const codigo = limparTermoBusca(term);
+  const fields = gtinFiscal(codigo) ? ['gtin', 'sku'] : ['sku'];
   const matches = await Promise.all(
     fields.map(async (field) => {
       const snap = await getDocs(
         buildQuery(produtoCollection.ref(db, {}), [
-          whereEqual(field, term),
+          whereEqual(field, codigo),
           limitConstraint(limit),
         ]),
       );
@@ -343,7 +388,8 @@ export async function consultarVinculos(
   limit: number,
   parents: boolean,
 ) {
-  const item = parseMarketplaceIdTerm(term);
+  const codigo = limparTermoBusca(term);
+  const item = parseMarketplaceIdTerm(codigo);
   const pml = groupQuery(db, 'produtoMercadoLivre', produtoMercadoLivreLinkCollection.converter);
   const variacao = groupQuery(
     db,
@@ -375,7 +421,7 @@ export async function consultarVinculos(
       ),
     );
   }
-  if (etapa === 'links') buscar('sku', 'sku', term);
+  if (etapa === 'links') buscar('sku', 'sku', codigo);
   if (item) {
     const id = item.candidates[0]!;
     if (id.startsWith('MLBU')) buscar('userProductId', 'userProductId', id);

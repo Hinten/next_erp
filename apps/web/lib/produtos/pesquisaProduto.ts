@@ -19,6 +19,7 @@ import {
   consultarProduto,
   consultarVinculos,
   etapasBuscaProduto,
+  limparTermoBusca,
   resolverEtapaProduto,
   type EtapaProduto,
   type ProdutoEncontrado,
@@ -27,7 +28,7 @@ import {
 const porNome = { field: 'nome', direction: 'asc' as const };
 
 export function prefixoNome(input: string): PipelineFieldFilter[] {
-  const value = input.trim();
+  const value = limparTermoBusca(input);
   return value
     ? [
         { field: 'nome', op: 'gte', value },
@@ -51,8 +52,11 @@ function buscaTexto(term: string, step: 'texto' | 'trecho') {
     : { search: { fields: ['nome', 'sku'], term } };
 }
 
+// Every stage reads the term the parser read: an invisible character left in
+// would send the nome range, the text search and the regex a different string
+// from the one `etapasBuscaProduto` chose the stages for.
 export function etapasCatalogo(db: Firestore, input: string) {
-  const term = input.trim();
+  const term = limparTermoBusca(input);
   return etapas(term, 'catalogo').map((step) => {
     if (step === 'prefixo') return { filters: prefixoNome(term), orderBy: porNome };
     if (step === 'texto' || step === 'trecho')
@@ -81,7 +85,7 @@ interface OpcoesPesquisa {
 }
 
 export async function pesquisarProdutos(db: Firestore, input: string, options: OpcoesPesquisa) {
-  const term = input.trim();
+  const term = limparTermoBusca(input);
   const excluded = new Set(options.excludeIds);
   const count = options.limit + excluded.size;
   const filters = options.filters ?? [];
