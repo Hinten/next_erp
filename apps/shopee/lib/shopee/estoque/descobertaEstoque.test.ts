@@ -123,7 +123,7 @@ vi.mock('@google-cloud/firestore/pipelines', () => mockPipelinesExports);
 
 import { chaveMovimento } from '@delfrance/data/admin/estoque';
 
-import { anchorPageLimit } from './constantesEstoque';
+import { FAMILIAS_POR_PROJECAO, PROJECOES_EM_PARALELO, anchorPageLimit } from './constantesEstoque';
 import {
   buscarFamiliasShopee,
   buscarFamiliasShopeePorIds,
@@ -143,10 +143,18 @@ class FakeDb {
     this.pipelinePages.push(rows);
   }
 
+  /**
+   * When set, answers every execution from its recorded stages (the discovery
+   * runs several reads per call, routed by their source stage) instead of the
+   * FIFO page queue.
+   */
+  responder: ((stages: RecordedStage[]) => DocData[] | Promise<DocData[]>) | null = null;
+
   pipeline(): InstanceType<typeof FakeChain> {
     return new FakeChain(async (stages) => {
       this.pipelineExecutions.push(stages);
-      const rows = this.pipelinePages.shift() ?? [];
+      const rows =
+        this.responder !== null ? await this.responder(stages) : (this.pipelinePages.shift() ?? []);
       return { results: rows.map((d) => ({ data: () => d })) };
     });
   }
@@ -202,8 +210,6 @@ const asc = (name: string) => ({ kind: 'asc', f: f(name) });
 const docId = (of: unknown) => ({ kind: 'documentId', of });
 const coal = (...xs: unknown[]) => ({ kind: 'coalesce', xs });
 const arr = (elements: unknown[]) => ({ kind: 'array', elements });
-const logicalMax = (...xs: unknown[]) => ({ kind: 'logicalMaximum', xs });
-const maxOf = (fld: string) => ({ kind: 'maximum', f: fld });
 const sumOf = (fld: string) => ({ kind: 'sum', f: fld });
 const countIfOf = (b: unknown) => ({ kind: 'countIf', b });
 const notOf = (b: unknown) => ({ kind: 'not', b });
@@ -237,15 +243,6 @@ const ownEstoqueSub = () => ({
   ],
 });
 
-const ownEstoqueMaxSub = () => ({
-  kind: 'scalarSubquery',
-  stages: [
-    { stage: 'subcollection', args: ['estoques'] },
-    { stage: 'where', args: [depOr] },
-    { stage: 'aggregate', args: [alias('max', maxOf('ultimaModificacao'))] },
-  ],
-});
-
 const compEstoquesSub = (keysVar: string) =>
   cond(
     gt(len(vr(keysVar)), 0),
@@ -270,16 +267,6 @@ const compEstoquesSub = (keysVar: string) =>
   );
 
 const kitKeysDef = (name: string) => alias(name, coal(f('componentesKitKeys'), arr([])));
-
-const maxChildrenSub = () => ({
-  kind: 'scalarSubquery',
-  stages: [
-    { stage: 'collection', args: ['produtos'] },
-    { stage: 'where', args: [eq(f('paiId'), vr('anchorId'))] },
-    { stage: 'select', args: [alias('m', ownEstoqueMaxSub())] },
-    { stage: 'aggregate', args: [alias('max', maxOf('m'))] },
-  ],
-});
 
 /** The parent-link probe: NO `where` — the conta is compared in memory. */
 const linksSub = () => ({
@@ -381,26 +368,160 @@ const projecaoS6 = () => [
   alias('children', filhosSub()),
 ];
 
-function estagiosEsperados(s1: unknown, limit: number, changedSinceMs = DESDE_MS): RecordedStage[] {
-  return [
-    { stage: 'collection', args: ['produtos'] },
-    { stage: 'where', args: [s1] },
-    {
-      stage: 'define',
-      args: [alias('anchorId', docId(f('__name__'))), kitKeysDef('anchorKitKeys')],
-    },
-    {
-      stage: 'addFields',
-      args: [alias('maxOwn', ownEstoqueMaxSub()), alias('maxChildren', maxChildrenSub())],
-    },
-    {
-      stage: 'where',
-      args: [gt(coal(logicalMax(f('maxOwn'), f('maxChildren')), 0), changedSinceMs)],
-    },
-    { stage: 'sort', args: [asc('__name__')] },
-    { stage: 'limit', args: [limit] },
-    { stage: 'select', args: projecaoS6() },
-  ];
+/** The window read: ONE collection-group range over both depósito encodings. */
+const leituraDaJanela = (desde: number = DESDE_MS, dep: string = DEPOSITO_ID): RecordedStage[] => [
+  { stage: 'collectionGroup', args: ['estoques'] },
+  {
+    stage: 'where',
+    args: [
+      AND(
+        inAny(f('depositoOuterRef'), [`documents/depositos/${dep}`, `depositos/${dep}`]),
+        gt(f('ultimaModificacao'), desde),
+      ),
+    ],
+  },
+  { stage: 'select', args: [alias('ref', f('__name__'))] },
+];
+
+const caminhos = (ids: readonly string[]) => ids.map((id) => `produtos/${id}`);
+
+/** The header read: each moved produto's `paiId`, by key. */
+const leituraDeCabecalhos = (ids: readonly string[]): RecordedStage[] => [
+  { stage: 'documents', args: [caminhos(ids)] },
+  { stage: 'select', args: [alias('produtoId', docId(f('__name__'))), 'paiId'] },
+];
+
+/** The admission read: the candidates, by key, through EXACTLY the S1 terms. */
+const admissaoS1 = (ids: readonly string[]): RecordedStage[] => [
+  { stage: 'documents', args: [caminhos(ids)] },
+  { stage: 'where', args: [s1Pagina1()] },
+  { stage: 'select', args: [alias('anchorId', docId(f('__name__')))] },
+];
+
+/** One projection batch. */
+const projecao = (ids: readonly string[]): RecordedStage[] => [
+  { stage: 'documents', args: [caminhos(ids)] },
+  {
+    stage: 'define',
+    args: [alias('anchorId', docId(f('__name__'))), kitKeysDef('anchorKitKeys')],
+  },
+  { stage: 'sort', args: [asc('__name__')] },
+  { stage: 'select', args: projecaoS6() },
+];
+
+/** The reconciliação tier's anchor page: the S1 scan, ids only. */
+const paginaS1 = (s1: unknown, limit: number): RecordedStage[] => [
+  { stage: 'collection', args: ['produtos'] },
+  { stage: 'where', args: [s1] },
+  { stage: 'sort', args: [asc('__name__')] },
+  { stage: 'limit', args: [limit] },
+  { stage: 'select', args: [alias('anchorId', docId(f('__name__')))] },
+];
+
+/** A produto of the fake catalogue. An ABSENT `paiId` key is an absent field. */
+interface ProdutoFake {
+  readonly paiId?: unknown;
+  readonly integracoes?: readonly string[];
+  /** Extra projected fields for this produto's family row. */
+  readonly linha?: DocData;
+}
+
+interface CatalogoFake {
+  readonly estoquesAlterados?: readonly unknown[];
+  readonly produtos?: Readonly<Record<string, ProdutoFake>>;
+  readonly ancorasS1?: readonly string[];
+}
+
+/**
+ * The server's side of every discovery read, simulated over plain data and
+ * routed by the read's SOURCE stage. It does not evaluate the window range —
+ * `estoquesAlterados` IS the range's answer — but it does evaluate the S1
+ * admission the way the server would (`paiId` present and null, the conta in
+ * the array), so what the assertions see are the reader's own decisions.
+ */
+function catalogo(cat: CatalogoFake): (stages: RecordedStage[]) => DocData[] {
+  const produtos = cat.produtos ?? {};
+  return (stages) => {
+    const fonte = naoNulo(stages[0], 'estágio fonte');
+    if (fonte.stage === 'collectionGroup') {
+      return (cat.estoquesAlterados ?? []).map((ref) =>
+        typeof ref === 'string' ? { ref: { path: ref } } : { ref },
+      );
+    }
+    if (fonte.stage === 'collection') {
+      return (cat.ancorasS1 ?? []).map((anchorId) => ({ anchorId }));
+    }
+    if (fonte.stage !== 'documents') throw new Error(`fonte inesperada: ${fonte.stage}`);
+
+    const ids = (fonte.args[0] as string[]).map((p) => p.replace(/^produtos\//, ''));
+    const existentes = ids.filter((id) => produtos[id] !== undefined);
+    const tipos = stages.map((s) => s.stage);
+    if (tipos.includes('define')) {
+      return existentes.map((id) => ({ anchorId: id, ...(produtos[id]?.linha ?? {}) }));
+    }
+    if (tipos.includes('where')) {
+      return existentes
+        .filter((id) => {
+          const p = naoNulo(produtos[id], id);
+          return 'paiId' in p && p.paiId === null && (p.integracoes ?? []).includes(CONTA);
+        })
+        .map((anchorId) => ({ anchorId }));
+    }
+    return existentes.map((id) => {
+      const p = naoNulo(produtos[id], id);
+      return 'paiId' in p ? { produtoId: id, paiId: p.paiId } : { produtoId: id };
+    });
+  };
+}
+
+const estoqueDe = (produtoId: string, estoqueId = 'e1') =>
+  `produtos/${produtoId}/estoques/${estoqueId}`;
+
+/** An anchor of this conta — `paiId: null`, the conta in the array. */
+const ANCORA: ProdutoFake = { paiId: null, integracoes: [CONTA] };
+const filhoDe = (paiId: string): ProdutoFake => ({ paiId });
+
+function dbCom(cat: CatalogoFake): FakeDb {
+  const db = new FakeDb();
+  db.responder = catalogo(cat);
+  return db;
+}
+
+/** Every projection batch the run executed, as the list of ids each one read. */
+function lotesProjetados(db: FakeDb): string[][] {
+  return db.pipelineExecutions
+    .filter((e) => e.some((s) => s.stage === 'define'))
+    .map((e) =>
+      (naoNulo(e[0], 'fonte').args[0] as string[]).map((p) => p.replace(/^produtos\//, '')),
+    );
+}
+
+type ArgDeSelect = { name?: string; of?: { stages?: RecordedStage[] } };
+
+/** The S6 `select` of the first projection batch the run executed. */
+function selectDaProjecao(db: FakeDb): RecordedStage {
+  const exec = naoNulo(
+    db.pipelineExecutions.find((e) => e.some((s) => s.stage === 'define')),
+    'uma execução de projeção',
+  );
+  return naoNulo(
+    exec.find((s) => s.stage === 'select'),
+    'o select da projeção',
+  );
+}
+
+/** The `where` of the projection's own-estoque join. */
+function whereDoEstoqueProprio(db: FakeDb): unknown {
+  return (selectDaProjecao(db).args as ArgDeSelect[])
+    .find((a) => a.name === 'estoque')
+    ?.of?.stages?.find((s) => s.stage === 'where')?.args[0];
+}
+
+/** The model-link probe nested in the children subquery. */
+function sondaVarLinks(db: FakeDb): ArgDeSelect | undefined {
+  const filhos = (selectDaProjecao(db).args as ArgDeSelect[]).find((a) => a.name === 'children');
+  const selectDoFilho = filhos?.of?.stages?.[3];
+  return ((selectDoFilho?.args ?? []) as ArgDeSelect[]).find((a) => a.name === 'varLinks');
 }
 
 const ARGS = {
@@ -408,6 +529,13 @@ const ARGS = {
   depositoId: DEPOSITO_ID,
   changedSinceMs: DESDE_MS,
 } as const;
+
+const FORCA_TOTAL = { ...ARGS, changedSinceMs: -1 } as const;
+
+const idsDeAncora = (n: number) =>
+  Array.from({ length: n }, (_, i) => `a${String(i).padStart(3, '0')}`);
+const ancorasDeConta = (ids: readonly string[]) =>
+  Object.fromEntries(ids.map((id) => [id, ANCORA]));
 
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -420,34 +548,66 @@ afterEach(() => {
 
 /* ========================================================================== */
 
-describe('buscarFamiliasShopee — a árvore de estágios', () => {
-  it('1 · uma página curta executa UMA pipeline com a árvore documentada S1→S6', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'prod-1' }]);
+describe('buscarFamiliasShopee — a janela pergunta aos ESTOQUES (o tick de 2026-12-16)', () => {
+  it('1 · REGRESSÃO: uma janela NUNCA varre as âncoras nem agrega por âncora', async () => {
+    // The first enabled production tick died at Firestore's 60 s deadline: ONE
+    // pipeline scanned all 1,701 anchors and ran two correlated MAX aggregates
+    // per anchor before it filtered by the window. The window is now asked of
+    // the estoques, so no execution of a window tick may scan `produtos` or
+    // aggregate per anchor, whatever the size of the catalogue.
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('filho-1')],
+      produtos: { 'filho-1': filhoDe('ancora-1'), 'ancora-1': ANCORA },
+    });
 
-    await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 3 });
+    await buscarFamiliasShopee(asDb(db), ARGS);
 
-    expect(db.pipelineExecutions).toHaveLength(1);
-    expect(execucao(db, 0)).toEqual(estagiosEsperados(s1Pagina1(), 3));
+    expect(execucao(db, 0)).toEqual(leituraDaJanela());
+    for (const exec of db.pipelineExecutions) {
+      expect(exec[0]).not.toEqual({ stage: 'collection', args: ['produtos'] });
+      expect(exec.map((s) => s.stage)).not.toContain('addFields');
+      expect(exec.map((s) => s.stage)).not.toContain('aggregate');
+    }
   });
 
-  it('2 · S1 tem EXATAMENTE paiId==null + arrayContains — e NENHUM termo publicado (#804)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('2 · a sequência inteira: janela → cabeçalhos → admissão S1 → projeção', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('filho-1')],
+      produtos: { 'filho-1': filhoDe('ancora-1'), 'ancora-1': ANCORA },
+    });
 
-    await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 3 });
+    const { rows, nextAfterAnchorId } = await buscarFamiliasShopee(asDb(db), ARGS);
 
-    const where = estagio(db, 0, 1);
+    expect(db.pipelineExecutions).toEqual([
+      leituraDaJanela(),
+      leituraDeCabecalhos(['filho-1']),
+      admissaoS1(['ancora-1']),
+      projecao(['ancora-1']),
+    ]);
+    expect(rows.map((r) => r.anchorId)).toEqual(['ancora-1']);
+    expect(nextAfterAnchorId).toBeNull();
+  });
+
+  it('3 · a admissão tem EXATAMENTE paiId==null + arrayContains — e NENHUM termo publicado (#804)', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('ancora-1')],
+      produtos: { 'ancora-1': ANCORA },
+    });
+
+    await buscarFamiliasShopee(asDb(db), ARGS);
+
+    const where = estagio(db, 2, 1);
     expect(where).toEqual({ stage: 'where', args: [AND(...s1Termos())] });
     // The near-miss stated as data: a third term of ANY shape fails the equality
     // above, and this spells out the one a future "optimisation" would add.
-    const comPublicado = AND(...s1Termos(), eq(f('publicado'), true));
-    expect(where.args[0]).not.toEqual(comPublicado);
+    expect(where.args[0]).not.toEqual(AND(...s1Termos(), eq(f('publicado'), true)));
   });
 
-  it('3 · um produto com publicado:false É descoberto e chega com publicado:false', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'prod-1', publicado: false }]);
+  it('4 · um produto com publicado:false É descoberto e chega com publicado:false', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('ancora-1')],
+      produtos: { 'ancora-1': { ...ANCORA, linha: { publicado: false } } },
+    });
 
     const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
 
@@ -455,101 +615,349 @@ describe('buscarFamiliasShopee — a árvore de estágios', () => {
     expect(naoNulo(rows[0], 'linha 0').anchor.publicado).toBe(false);
   });
 
-  it('4 · S2 usa coalesce (não uma tolerância que deixa passar um campo AUSENTE)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('5 · PAR: as duas codificações do depósito vão no IN da janela (nunca num or)', async () => {
+    const db = dbCom({});
 
     await buscarFamiliasShopee(asDb(db), ARGS);
 
-    expect(estagio(db, 0, 2)).toEqual({
-      stage: 'define',
-      args: [alias('anchorId', docId(f('__name__'))), kitKeysDef('anchorKitKeys')],
-    });
-  });
-
-  it('5 · S3 define maxOwn e maxChildren — e NENHUM braço de componente (ADR 0014)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-
-    await buscarFamiliasShopee(asDb(db), ARGS);
-
-    const addFields = estagio(db, 0, 3);
-    expect(addFields.args).toHaveLength(2);
-    expect(addFields).toEqual({
-      stage: 'addFields',
-      args: [alias('maxOwn', ownEstoqueMaxSub()), alias('maxChildren', maxChildrenSub())],
-    });
-    const nomes = (addFields.args as Array<{ name: string }>).map((a) => a.name);
-    expect(nomes).toEqual(['maxOwn', 'maxChildren']);
-  });
-
-  it('6 · S4 compara coalesce(logicalMaximum(...), 0) com a janela', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-
-    await buscarFamiliasShopee(asDb(db), ARGS);
-
-    expect(estagio(db, 0, 4)).toEqual({
-      stage: 'where',
-      args: [gt(coal(logicalMax(f('maxOwn'), f('maxChildren')), 0), DESDE_MS)],
-    });
-  });
-
-  it('7 · changedSinceMs -1 (force-all) sobrevive a QUALQUER âncora, inclusive sem estoque', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-
-    await buscarFamiliasShopee(asDb(db), { ...ARGS, changedSinceMs: -1 });
-
-    // `coalesce(..., 0) > -1` is true for a family with no estoque at all, which
-    // is exactly what the reconciliação tier needs: it force-sends.
-    expect(estagio(db, 0, 4)).toEqual({
-      stage: 'where',
-      args: [gt(coal(logicalMax(f('maxOwn'), f('maxChildren')), 0), -1)],
-    });
-  });
-
-  it('8 · o termo de keyset aparece SÓ quando afterAnchorId é dado', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-    await buscarFamiliasShopee(asDb(db), { ...ARGS, afterAnchorId: null, pageLimit: 2 });
-    expect(estagio(db, 0, 1)).toEqual({ stage: 'where', args: [s1Pagina1()] });
-
-    db.queuePipelinePage([]);
-    await buscarFamiliasShopee(asDb(db), { ...ARGS, afterAnchorId: 'prod-9', pageLimit: 2 });
-    expect(estagio(db, 1, 1)).toEqual({ stage: 'where', args: [s1Depois('prod-9')] });
-  });
-
-  it('9 · as DUAS sondas de link não carregam where algum (C-p)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-
-    await buscarFamiliasShopee(asDb(db), ARGS);
-
-    const select = estagio(db, 0, 7);
-    const links = (select.args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>).find(
-      (a) => a.name === 'links',
+    // `IN` is what rides the (depositoOuterRef, ultimaModificacao) index as two
+    // exact ranges; the same two values as an `or` made the planner scan every
+    // estoque row on production.
+    const where = estagio(db, 0, 1).args[0] as { xs: unknown[] };
+    expect(where.xs[0]).toEqual(
+      inAny(f('depositoOuterRef'), [
+        `documents/depositos/${DEPOSITO_ID}`,
+        `depositos/${DEPOSITO_ID}`,
+      ]),
     );
-    const filhos = (
-      select.args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>
-    ).find((a) => a.name === 'children');
-    expect(links?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'select']);
-
-    const selectDoFilho = filhos?.of?.stages?.[3];
-    const varLinks = (
-      (selectDoFilho?.args ?? []) as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>
-    ).find((a) => a.name === 'varLinks');
-    expect(varLinks?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'select']);
+    expect(where.xs[0]).not.toEqual(depOr);
   });
 
-  it('10 · a projeção S6 é exatamente esta lista de campos, nesta ordem', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('6 · QUASE-IGUAL: outro depósito e outra janela produzem outra leitura', async () => {
+    const db = dbCom({});
+
+    await buscarFamiliasShopee(asDb(db), { ...ARGS, depositoId: 'dep-2', changedSinceMs: 7 });
+
+    expect(execucao(db, 0)).toEqual(leituraDaJanela(7, 'dep-2'));
+    expect(execucao(db, 0)).not.toEqual(leituraDaJanela());
+  });
+
+  it('7 · uma janela sem movimento executa UMA leitura e devolve vazio', async () => {
+    const db = dbCom({});
+
+    const pagina = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    expect(db.pipelineExecutions).toHaveLength(1);
+    expect(pagina).toEqual({ rows: [], nextAfterAnchorId: null });
+  });
+
+  it('8 · o estoque de um FILHO leva à âncora; o da própria âncora leva a ela mesma', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('filho-a1'), estoqueDe('filho-a2'), estoqueDe('ancora-b')],
+      produtos: {
+        'filho-a1': filhoDe('ancora-a'),
+        'filho-a2': filhoDe('ancora-a'),
+        'ancora-a': ANCORA,
+        'ancora-b': ANCORA,
+      },
+    });
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    // Two moved children of ONE family are ONE candidate, never two.
+    expect(execucao(db, 2)).toEqual(admissaoS1(['ancora-a', 'ancora-b']));
+    expect(rows.map((r) => r.anchorId)).toEqual(['ancora-a', 'ancora-b']);
+  });
+
+  it('9 · ADR 0014: o estoque de um COMPONENTE leva à família DELE, nunca aos kits que o usam', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('camiseta-lisa')],
+      produtos: {
+        'camiseta-lisa': ANCORA,
+        'kit-1': { ...ANCORA, linha: { componentesKit: { 'camiseta-lisa': { quantidade: 1 } } } },
+      },
+    });
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    expect(rows.map((r) => r.anchorId)).toEqual(['camiseta-lisa']);
+    expect(lotesProjetados(db).flat()).not.toContain('kit-1');
+  });
+
+  it('10 · a admissão decide: outra conta, paiId ausente e filho-de-si-mesmo ficam fora', async () => {
+    const db = dbCom({
+      estoquesAlterados: [
+        estoqueDe('ancora-ok'),
+        estoqueDe('outra-conta'),
+        estoqueDe('sem-paiId'),
+        estoqueDe('auto-pai'),
+      ],
+      produtos: {
+        'ancora-ok': ANCORA,
+        'outra-conta': { paiId: null, integracoes: ['int-2'] },
+        'sem-paiId': { integracoes: [CONTA] },
+        'auto-pai': { paiId: 'auto-pai', integracoes: [CONTA] },
+      },
+    });
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    // All four are ASKED — the reader resolves, the S1 terms decide — and only
+    // the real anchor of this conta comes back.
+    expect(execucao(db, 2)).toEqual(
+      admissaoS1(['ancora-ok', 'auto-pai', 'outra-conta', 'sem-paiId']),
+    );
+    expect(rows.map((r) => r.anchorId)).toEqual(['ancora-ok']);
+  });
+
+  it('11 · um paiId que não pode ser id de documento não vira candidato (o join antigo nunca o casava)', async () => {
+    const db = dbCom({
+      estoquesAlterados: [
+        estoqueDe('vazio'),
+        estoqueDe('caminho'),
+        estoqueDe('numero'),
+        estoqueDe('reservado'),
+      ],
+      produtos: {
+        vazio: { paiId: '', integracoes: [CONTA] },
+        caminho: { paiId: 'produtos/ancora-1', integracoes: [CONTA] },
+        numero: { paiId: 42, integracoes: [CONTA] },
+        reservado: { paiId: '__x__', integracoes: [CONTA] },
+        'ancora-1': ANCORA,
+      },
+    });
+
+    const pagina = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    // Nothing to admit, so the run stops after the header read.
+    expect(db.pipelineExecutions).toHaveLength(2);
+    expect(pagina).toEqual({ rows: [], nextAfterAnchorId: null });
+  });
+
+  it('12 · só um estoque em produtos/<id>/estoques conta — outro pai ou um valor sem caminho somem', async () => {
+    const db = dbCom({
+      estoquesAlterados: [
+        'depositos/d1/estoques/e1',
+        'produtos/p1/outra/e1',
+        'produtos//estoques/e1',
+        { semCaminho: true },
+        42,
+        estoqueDe('ancora-1'),
+      ],
+      produtos: { 'ancora-1': ANCORA, p1: ANCORA, d1: ANCORA },
+    });
 
     await buscarFamiliasShopee(asDb(db), ARGS);
 
-    const select = estagio(db, 0, 7);
-    const nomes = (select.args as Array<string | { name?: string }>).map((a) =>
+    expect(execucao(db, 1)).toEqual(leituraDeCabecalhos(['ancora-1']));
+  });
+
+  it('13 · um produto apagado (estoque órfão) some sem derrubar a página', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('apagado'), estoqueDe('ancora-1')],
+      produtos: { 'ancora-1': ANCORA },
+    });
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    expect(rows.map((r) => r.anchorId)).toEqual(['ancora-1']);
+  });
+});
+
+describe('buscarFamiliasShopee — páginas da janela', () => {
+  const sete = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const catalogoDeSete = (): CatalogoFake => ({
+    // Out of order on purpose: the keyset order is the reader's, not the wire's.
+    estoquesAlterados: [...sete].reverse().map((id) => estoqueDe(id)),
+    produtos: ancorasDeConta(sete),
+  });
+
+  it('14 · keyset sobre a lista ordenada: o cursor é a última âncora PEDIDA', async () => {
+    const db = dbCom(catalogoDeSete());
+
+    const p1 = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 3 });
+    const p2 = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 3, afterAnchorId: 'c' });
+    const p3 = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 3, afterAnchorId: 'f' });
+
+    expect(p1.rows.map((r) => r.anchorId)).toEqual(['a', 'b', 'c']);
+    expect(p1.nextAfterAnchorId).toBe('c');
+    expect(p2.rows.map((r) => r.anchorId)).toEqual(['d', 'e', 'f']);
+    expect(p2.nextAfterAnchorId).toBe('f');
+    expect(p3.rows.map((r) => r.anchorId)).toEqual(['g']);
+    expect(p3.nextAfterAnchorId).toBeNull();
+  });
+
+  it('15 · uma página que esgota EXATAMENTE a lista devolve cursor null (sem página vazia a mais)', async () => {
+    const db = dbCom(catalogoDeSete());
+
+    const p = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 7 });
+
+    expect(p.rows).toHaveLength(7);
+    expect(p.nextAfterAnchorId).toBeNull();
+  });
+
+  it('16 · o tamanho padrão vem de anchorPageLimit(), lido PREGUIÇOSAMENTE', async () => {
+    process.env[PAGE_LIMIT_ENV] = '2';
+    const db = dbCom(catalogoDeSete());
+
+    const p = await buscarFamiliasShopee(asDb(db), ARGS);
+
+    expect(anchorPageLimit()).toBe(2);
+    expect(p.rows.map((r) => r.anchorId)).toEqual(['a', 'b']);
+    expect(p.nextAfterAnchorId).toBe('b');
+  });
+
+  it('17 · uma âncora apagada entre a admissão e a projeção não encurta a página', async () => {
+    const db = new FakeDb();
+    const base = catalogo(catalogoDeSete());
+    db.responder = (stages) =>
+      stages.some((s) => s.stage === 'define')
+        ? base(stages).filter((r) => r.anchorId !== 'b')
+        : base(stages);
+
+    const p = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 3 });
+
+    expect(p.rows.map((r) => r.anchorId)).toEqual(['a', 'c']);
+    // The cursor is the last anchor ASKED for, so page 2 still starts after `c`.
+    expect(p.nextAfterAnchorId).toBe('c');
+  });
+});
+
+describe('buscarFamiliasShopee — força-total (reconciliação)', () => {
+  it('18 · changedSinceMs -1: a página S1 só de ids, sem leitura de janela', async () => {
+    const db = dbCom({ ancorasS1: ['a1', 'a2'], produtos: ancorasDeConta(['a1', 'a2']) });
+
+    const p = await buscarFamiliasShopee(asDb(db), { ...FORCA_TOTAL, pageLimit: 3 });
+
+    expect(db.pipelineExecutions).toEqual([paginaS1(s1Pagina1(), 3), projecao(['a1', 'a2'])]);
+    expect(p.rows.map((r) => r.anchorId)).toEqual(['a1', 'a2']);
+    expect(p.nextAfterAnchorId).toBeNull();
+  });
+
+  it('19 · QUALQUER janela negativa é força-total — e 0 ainda é uma janela', async () => {
+    const negativa = dbCom({ ancorasS1: [] });
+    await buscarFamiliasShopee(asDb(negativa), { ...ARGS, changedSinceMs: -5 });
+    expect(estagio(negativa, 0, 0)).toEqual({ stage: 'collection', args: ['produtos'] });
+
+    const zero = dbCom({});
+    await buscarFamiliasShopee(asDb(zero), { ...ARGS, changedSinceMs: 0 });
+    expect(execucao(zero, 0)).toEqual(leituraDaJanela(0));
+  });
+
+  it('20 · o termo de keyset aparece SÓ quando afterAnchorId é dado', async () => {
+    const db = dbCom({ ancorasS1: [] });
+    await buscarFamiliasShopee(asDb(db), { ...FORCA_TOTAL, pageLimit: 2 });
+    await buscarFamiliasShopee(asDb(db), { ...FORCA_TOTAL, pageLimit: 2, afterAnchorId: 'prod-9' });
+
+    expect(execucao(db, 0)).toEqual(paginaS1(s1Pagina1(), 2));
+    expect(execucao(db, 1)).toEqual(paginaS1(s1Depois('prod-9'), 2));
+  });
+
+  it('21 · página S1 CHEIA devolve o último id como cursor; curta devolve null', async () => {
+    const cheia = dbCom({ ancorasS1: ['a', 'b'], produtos: ancorasDeConta(['a', 'b']) });
+    const p1 = await buscarFamiliasShopee(asDb(cheia), { ...FORCA_TOTAL, pageLimit: 2 });
+    expect(p1.nextAfterAnchorId).toBe('b');
+
+    const curta = dbCom({ ancorasS1: ['a'], produtos: ancorasDeConta(['a']) });
+    const p2 = await buscarFamiliasShopee(asDb(curta), { ...FORCA_TOTAL, pageLimit: 2 });
+    expect(p2.nextAfterAnchorId).toBeNull();
+  });
+
+  it('22 · força-total inclui uma âncora SEM estoque nenhum (o coalesce antigo a deixava passar)', async () => {
+    const db = dbCom({ ancorasS1: ['sem-estoque'], produtos: ancorasDeConta(['sem-estoque']) });
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
+
+    expect(rows.map((r) => r.anchorId)).toEqual(['sem-estoque']);
+    expect(naoNulo(rows[0], 'linha 0').anchor.estoque).toBeNull();
+  });
+});
+
+describe('a projeção — em lotes, nunca uma pipeline por página', () => {
+  const doze = idsDeAncora(12);
+
+  it('23 · REGRESSÃO: 12 âncoras são projetadas em lotes de FAMILIAS_POR_PROJECAO', async () => {
+    // One 250-family pipeline is ~2 minutes on production (~65 ms per variation
+    // child) and Firestore kills a pipeline at 60 s, so no batch may carry more
+    // than the measured bound, however large the page.
+    const db = dbCom({ ancorasS1: doze, produtos: ancorasDeConta(doze) });
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), { ...FORCA_TOTAL, pageLimit: 50 });
+
+    expect(FAMILIAS_POR_PROJECAO).toBe(5);
+    expect(lotesProjetados(db)).toEqual([doze.slice(0, 5), doze.slice(5, 10), doze.slice(10)]);
+    expect(rows.map((r) => r.anchorId)).toEqual(doze);
+  });
+
+  it('24 · no máximo PROJECOES_EM_PARALELO lotes em voo ao mesmo tempo', async () => {
+    // Two batches more than the width, so the pool must hold some back.
+    const muitas = idsDeAncora(FAMILIAS_POR_PROJECAO * (PROJECOES_EM_PARALELO + 2));
+    const db = new FakeDb();
+    const base = catalogo({ ancorasS1: muitas, produtos: ancorasDeConta(muitas) });
+    let emVoo = 0;
+    let pico = 0;
+    db.responder = async (stages) => {
+      if (!stages.some((s) => s.stage === 'define')) return base(stages);
+      emVoo += 1;
+      pico = Math.max(pico, emVoo);
+      await new Promise((resolve) => setImmediate(resolve));
+      emVoo -= 1;
+      return base(stages);
+    };
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), {
+      ...FORCA_TOTAL,
+      pageLimit: muitas.length,
+    });
+
+    expect(rows).toHaveLength(muitas.length);
+    expect(pico).toBe(PROJECOES_EM_PARALELO);
+  });
+
+  it('25 · as linhas voltam na ordem das âncoras, mesmo quando um lote termina antes do anterior', async () => {
+    const db = new FakeDb();
+    const base = catalogo({ ancorasS1: doze, produtos: ancorasDeConta(doze) });
+    db.responder = async (stages) => {
+      const fonte = naoNulo(stages[0], 'fonte');
+      const primeiroLote =
+        fonte.stage === 'documents' && (fonte.args[0] as string[])[0] === 'produtos/a000';
+      // The FIRST batch answers last: two extra turns of the event loop.
+      if (stages.some((s) => s.stage === 'define') && primeiroLote) {
+        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return base(stages);
+    };
+
+    const { rows } = await buscarFamiliasShopee(asDb(db), { ...FORCA_TOTAL, pageLimit: 50 });
+
+    expect(rows.map((r) => r.anchorId)).toEqual(doze);
+  });
+
+  it('26 · cada lote é a árvore documentada documents → define → sort → select(S6)', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
+
+    await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
+
+    expect(execucao(db, 1)).toEqual(projecao(['a1']));
+  });
+
+  it('27 · as DUAS sondas de link não carregam where algum (C-p)', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
+
+    await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
+
+    const links = (selectDaProjecao(db).args as ArgDeSelect[]).find((a) => a.name === 'links');
+    expect(links?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'select']);
+    expect(sondaVarLinks(db)?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'select']);
+  });
+
+  it('28 · a projeção S6 é exatamente esta lista de campos, nesta ordem', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
+
+    await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
+
+    const nomes = (selectDaProjecao(db).args as Array<string | { name?: string }>).map((a) =>
       typeof a === 'string' ? a : (a.name ?? '?'),
     );
     expect(nomes).toEqual([
@@ -567,21 +975,12 @@ describe('buscarFamiliasShopee — a árvore de estágios', () => {
     ]);
   });
 
-  it('11 · o link do MODELO projeta produtoShopeeOuterRef — dois prodshopee não trocam modelos', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('29 · o link do MODELO projeta produtoShopeeOuterRef — dois prodshopee não trocam modelos', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
 
-    await buscarFamiliasShopee(asDb(db), ARGS);
+    await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
 
-    const select = estagio(db, 0, 7);
-    const filhos = (
-      select.args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>
-    ).find((a) => a.name === 'children');
-    const selectDoFilho = filhos?.of?.stages?.[3];
-    const varLinks = (
-      (selectDoFilho?.args ?? []) as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>
-    ).find((a) => a.name === 'varLinks');
-    expect(varLinks?.of?.stages?.[1]).toEqual({
+    expect(sondaVarLinks(db)?.of?.stages?.[1]).toEqual({
       stage: 'select',
       args: [
         'contaVariacaoShopeeOuterRef',
@@ -595,20 +994,15 @@ describe('buscarFamiliasShopee — a árvore de estágios', () => {
     });
   });
 
-  it('12 · varLinks é projetado para TODO filho — nunca uma lista ausente (para o planner)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('30 · varLinks é projetado para TODO filho — nunca uma lista ausente (para o planner)', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
 
-    await buscarFamiliasShopee(asDb(db), ARGS);
+    await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
 
-    const select = estagio(db, 0, 7);
-    const filhos = (
-      select.args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>
-    ).find((a) => a.name === 'children');
+    const filhos = (selectDaProjecao(db).args as ArgDeSelect[]).find((a) => a.name === 'children');
     const nomes = ((filhos?.of?.stages?.[3]?.args ?? []) as Array<string | { name?: string }>).map(
       (a) => (typeof a === 'string' ? a : (a.name ?? '?')),
     );
-    expect(nomes).toContain('varLinks');
     // `sem-modelos` vs the no-model `model_id: 0` write is a DATA distinction the
     // planner cannot make if this projection ever goes missing — it would read an
     // absent list as "this listing has no models" and write the simple-item shape.
@@ -625,31 +1019,21 @@ describe('buscarFamiliasShopee — a árvore de estágios', () => {
     ]);
   });
 
-  it('13 · PAR: as duas codificações de depositoOuterRef são O MESMO depósito', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('31 · PAR: as duas codificações de depositoOuterRef são O MESMO depósito no join', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
 
-    await buscarFamiliasShopee(asDb(db), ARGS);
+    await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
 
-    const select = estagio(db, 0, 7);
-    const estoque = (select.args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>)
-      .find((a) => a.name === 'estoque')
-      ?.of?.stages?.find((s) => s.stage === 'where');
-    expect(estoque?.args[0]).toEqual(depOr);
+    expect(whereDoEstoqueProprio(db)).toEqual(depOr);
   });
 
-  it('14 · QUASE-IGUAL: outro id de depósito produz outro predicado, não o mesmo', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('32 · QUASE-IGUAL: outro id de depósito produz outro predicado no join', async () => {
+    const db = dbCom({ ancorasS1: ['a1'], produtos: ancorasDeConta(['a1']) });
 
-    await buscarFamiliasShopee(asDb(db), { ...ARGS, depositoId: 'dep-2' });
+    await buscarFamiliasShopee(asDb(db), { ...FORCA_TOTAL, depositoId: 'dep-2' });
 
-    const select = estagio(db, 0, 7);
-    const estoque = (select.args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>)
-      .find((a) => a.name === 'estoque')
-      ?.of?.stages?.find((s) => s.stage === 'where');
-    expect(estoque?.args[0]).not.toEqual(depOr);
-    expect(estoque?.args[0]).toEqual(
+    expect(whereDoEstoqueProprio(db)).not.toEqual(depOr);
+    expect(whereDoEstoqueProprio(db)).toEqual(
       OR(
         eq(f('depositoOuterRef'), 'documents/depositos/dep-2'),
         eq(f('depositoOuterRef'), 'depositos/dep-2'),
@@ -658,52 +1042,33 @@ describe('buscarFamiliasShopee — a árvore de estágios', () => {
   });
 });
 
-describe('buscarFamiliasShopee — paginação e mapeamento', () => {
-  it('15 · página CHEIA devolve o último anchorId como cursor; página curta devolve null', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'a' }, { anchorId: 'b' }]);
-    const cheia = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 2 });
-    expect(cheia.nextAfterAnchorId).toBe('b');
-
-    db.queuePipelinePage([{ anchorId: 'a' }]);
-    const curta = await buscarFamiliasShopee(asDb(db), { ...ARGS, pageLimit: 2 });
-    expect(curta.nextAfterAnchorId).toBeNull();
-  });
-
-  it('16 · o tamanho de página padrão vem de anchorPageLimit(), lido PREGUIÇOSAMENTE', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-    await buscarFamiliasShopee(asDb(db), ARGS);
-    expect(estagio(db, 0, 6)).toEqual({ stage: 'limit', args: [anchorPageLimit()] });
-
-    process.env[PAGE_LIMIT_ENV] = '7';
-    db.queuePipelinePage([]);
-    await buscarFamiliasShopee(asDb(db), ARGS);
-    expect(estagio(db, 1, 6)).toEqual({ stage: 'limit', args: [7] });
-  });
-
-  it('17 · mapeia a linha projetada: membros coagidos, filhos ordenados, lixo filtrado', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([
-      {
-        anchorId: 'prod-1',
-        ehKit: true,
-        ehKitVirtual: 'sim',
-        publicado: true,
-        componentesKit: { 'comp-1': { quantidade: 2 } },
-        integracoesComProduto: [CONTA, 42, 'int-2'],
-        timestamp: 1_700_000_000_000,
-        estoque: { estoqueDocId: 'e1', quantidade: 9, quantidadeReservada: 1 },
-        componentEstoques: [{ parentId: 'comp-1', quantidade: 4 }, 'lixo', null],
-        links: [{ linkDocId: 'l1', item_id: 2500139861 }, 7, ['x']],
-        children: [
-          { childId: 'prod-z', varLinks: [{ model_id: 2000458802, varLinkDocId: 'v1' }, null] },
-          { childId: 'prod-a', varLinks: 'nao-e-lista' },
-          { childId: '', varLinks: [] },
-          'nao-e-objeto',
-        ],
+describe('buscarFamiliasShopee — mapeamento das linhas', () => {
+  it('33 · mapeia a linha projetada: membros coagidos, filhos ordenados, lixo filtrado', async () => {
+    const db = dbCom({
+      estoquesAlterados: [estoqueDe('prod-1')],
+      produtos: {
+        'prod-1': {
+          ...ANCORA,
+          linha: {
+            ehKit: true,
+            ehKitVirtual: 'sim',
+            publicado: true,
+            componentesKit: { 'comp-1': { quantidade: 2 } },
+            integracoesComProduto: [CONTA, 42, 'int-2'],
+            timestamp: 1_700_000_000_000,
+            estoque: { estoqueDocId: 'e1', quantidade: 9, quantidadeReservada: 1 },
+            componentEstoques: [{ parentId: 'comp-1', quantidade: 4 }, 'lixo', null],
+            links: [{ linkDocId: 'l1', item_id: 2500139861 }, 7, ['x']],
+            children: [
+              { childId: 'prod-z', varLinks: [{ model_id: 2000458802, varLinkDocId: 'v1' }, null] },
+              { childId: 'prod-a', varLinks: 'nao-e-lista' },
+              { childId: '', varLinks: [] },
+              'nao-e-objeto',
+            ],
+          },
+        },
       },
-    ]);
+    });
 
     const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
 
@@ -730,23 +1095,24 @@ describe('buscarFamiliasShopee — paginação e mapeamento', () => {
     ]);
   });
 
-  it('18 · uma linha sem anchorId legível é descartada, não derruba a página', async () => {
+  it('34 · uma linha projetada sem anchorId legível é descartada, não derruba a página', async () => {
     const db = new FakeDb();
-    db.queuePipelinePage([
-      { anchorId: '' },
-      null,
-      { anchorId: 'prod-1' },
-      { naoTem: true },
-    ] as unknown as Record<string, unknown>[]);
+    const base = catalogo({
+      estoquesAlterados: [estoqueDe('prod-1')],
+      produtos: { 'prod-1': ANCORA },
+    });
+    db.responder = (stages) =>
+      stages.some((s) => s.stage === 'define')
+        ? ([{ anchorId: '' }, null, ...base(stages), { naoTem: true }] as unknown as DocData[])
+        : base(stages);
 
     const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
 
     expect(rows.map((r) => r.anchorId)).toEqual(['prod-1']);
   });
 
-  it('19 · campos ausentes leem como o valor neutro (publicado false, estoque null)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'prod-1' }]);
+  it('35 · campos ausentes leem como o valor neutro (publicado false, estoque null)', async () => {
+    const db = dbCom({ estoquesAlterados: [estoqueDe('prod-1')], produtos: { 'prod-1': ANCORA } });
 
     const { rows } = await buscarFamiliasShopee(asDb(db), ARGS);
 
@@ -768,7 +1134,7 @@ describe('buscarFamiliasShopee — paginação e mapeamento', () => {
 });
 
 describe('buscarFamiliasShopeePorIds — o empurrão manual', () => {
-  it('20 · usa documents() como estágio FONTE, com a MESMA projeção S6 e sem janela', async () => {
+  it('36 · usa documents() como estágio FONTE, com a MESMA projeção S6 e sem janela', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([{ anchorId: 'prod-1' }]);
 
@@ -790,7 +1156,7 @@ describe('buscarFamiliasShopeePorIds — o empurrão manual', () => {
     ]);
   });
 
-  it('21 · NENHUM termo de âncora e NENHUM addFields — é força-envio por definição', async () => {
+  it('37 · NENHUM termo de âncora e NENHUM addFields — é força-envio por definição', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([]);
 
@@ -806,7 +1172,7 @@ describe('buscarFamiliasShopeePorIds — o empurrão manual', () => {
     expect(estagios).not.toContain('collection');
   });
 
-  it('22 · DEDUPLICA os ids — documents() exige uma lista sem repetição', async () => {
+  it('38 · DEDUPLICA os ids — documents() exige uma lista sem repetição', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([]);
 
@@ -822,7 +1188,7 @@ describe('buscarFamiliasShopeePorIds — o empurrão manual', () => {
     });
   });
 
-  it('23 · RECUSA uma lista vazia em vez de deixar uma fonte de coleção varrer tudo', async () => {
+  it('39 · RECUSA uma lista vazia em vez de deixar uma fonte de coleção varrer tudo', async () => {
     const db = new FakeDb();
 
     await expect(
@@ -835,7 +1201,7 @@ describe('buscarFamiliasShopeePorIds — o empurrão manual', () => {
     expect(db.pipelineExecutions).toHaveLength(0);
   });
 
-  it('24 · um documento inexistente simplesmente não volta — a linha some, sem erro', async () => {
+  it('40 · um documento inexistente simplesmente não volta — a linha some, sem erro', async () => {
     // `documents()` silently omits a missing document; the caller reports the
     // requested anchor that came back with no row.
     const db = new FakeDb();
@@ -855,7 +1221,7 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
   const ARGS_MOV = { desdeMs: DESDE_MS, depositoId: DEPOSITO_ID };
   const DEP_REF = `documents/depositos/${DEPOSITO_ID}`;
 
-  it('25 · UMA execução: where → aggregate agrupado, com o contador de falha-aberta', async () => {
+  it('41 · UMA execução: where → aggregate agrupado, com o contador de falha-aberta', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([{ parentId: 'prod-1', depositoOuterRef: DEP_REF, dq: -2, dr: 0 }]);
 
@@ -881,7 +1247,7 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     ]);
   });
 
-  it('26 · PAR: os dois grupos de UM mesmo par são ACUMULADOS, nunca sobrescritos', async () => {
+  it('42 · PAR: os dois grupos de UM mesmo par são ACUMULADOS, nunca sobrescritos', async () => {
     // The filter accepts both encodings but the aggregate groups on the RAW
     // value, so one pair can come back as two groups. A `set` would drop
     // whichever arrived first and reconstruct a confidently wrong `anterior`.
@@ -907,7 +1273,7 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     });
   });
 
-  it('27 · QUASE-IGUAL: dois produtos DIFERENTES no mesmo depósito ficam separados', async () => {
+  it('43 · QUASE-IGUAL: dois produtos DIFERENTES no mesmo depósito ficam separados', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([
       { parentId: 'prod-1', depositoOuterRef: DEP_REF, dq: -2, dr: 1, nDesconhecido: 0 },
@@ -927,7 +1293,7 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     expect(movimentos.get(chaveMovimento('prod-2', DEPOSITO_ID))?.dq).toBe(-5);
   });
 
-  it('28 · nDesconhecido > 0 marca o par como desconhecido — mesmo chegando ANTES do grupo legível', async () => {
+  it('44 · nDesconhecido > 0 marca o par como desconhecido — mesmo chegando ANTES do grupo legível', async () => {
     // ⚠️ The ORDER is the whole test. The unknown group arrives FIRST and a
     // readable one follows, so a reducer that SETS instead of OR-ing loses the
     // flag — and a lost flag is the fail-CLOSED direction: the pair would read
@@ -953,7 +1319,7 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     expect(movimentos.get(chaveMovimento('prod-2', DEPOSITO_ID))?.desconhecido).toBe(false);
   });
 
-  it('29 · a chave é o depósito do ARGUMENTO, então qualquer codificação guardada mapeia igual', async () => {
+  it('45 · a chave é o depósito do ARGUMENTO, então qualquer codificação guardada mapeia igual', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([
       { parentId: 'prod-1', depositoOuterRef: `depositos/${DEPOSITO_ID}`, dq: 3, dr: 0 },
@@ -968,7 +1334,7 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     });
   });
 
-  it('30 · linhas sem parentId usável somem, e somas ilegíveis leem 0 (nunca NaN)', async () => {
+  it('46 · linhas sem parentId usável somem, e somas ilegíveis leem 0 (nunca NaN)', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([
       { parentId: null, depositoOuterRef: DEP_REF, dq: 9, dr: 9 },
@@ -987,13 +1353,13 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     });
   });
 
-  it('31 · uma janela sem movimento devolve um mapa vazio (nada mudou)', async () => {
+  it('47 · uma janela sem movimento devolve um mapa vazio (nada mudou)', async () => {
     const db = new FakeDb();
     db.queuePipelinePage([]);
     expect((await buscarMovimentosDaJanela(asDb(db), ARGS_MOV)).size).toBe(0);
   });
 
-  it('32 · o predicado de depósito do ledger é O MESMO objeto de predicado do join', async () => {
+  it('48 · o predicado de depósito do ledger é O MESMO objeto de predicado do join', async () => {
     // The template declares this disjunction TWICE — once in the joins, once in
     // the ledger — and asserts in a comment that the two agree. This is that
     // claim as a structural fact instead: both call sites are compared against
@@ -1003,15 +1369,15 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     // movement for that pair, and the send policy skips a real change.
     const db = new FakeDb();
     db.queuePipelinePage([]);
-    await buscarFamiliasShopee(asDb(db), ARGS);
+    await buscarFamiliasShopeePorIds(asDb(db), {
+      integracaoId: CONTA,
+      depositoId: DEPOSITO_ID,
+      produtoIds: ['prod-1'],
+    });
     db.queuePipelinePage([]);
     await buscarMovimentosDaJanela(asDb(db), ARGS_MOV);
 
-    const doJoin = (
-      estagio(db, 0, 7).args as Array<{ name?: string; of?: { stages?: RecordedStage[] } }>
-    )
-      .find((a) => a.name === 'estoque')
-      ?.of?.stages?.find((s) => s.stage === 'where')?.args[0];
+    const doJoin = whereDoEstoqueProprio(db);
     const doLedger = (estagio(db, 1, 1).args[0] as { xs: unknown[] }).xs[1];
 
     expect(doJoin).toEqual(doLedger);
