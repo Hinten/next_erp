@@ -1542,7 +1542,7 @@ export type ShopeeOrderIncome = z.infer<typeof shopeeOrderIncomeSchema>;
  * ⚠️ **`discount_pix` here is NOT `order_income.pix_discount`.** Two spellings,
  * two clocks. Neither defaults from the other.
  *
- * Six fields are typed because a reader names them; the SG sandbox body carries
+ * Seven fields are typed because a reader names them; the SG sandbox body carries
  * 33 keys and the rest ride `.passthrough()`.
  */
 export const shopeeBuyerPaymentInfoSchema = z
@@ -1551,6 +1551,12 @@ export const shopeeBuyerPaymentInfoSchema = z
     buyer_payment_method: z.string().nullable().default(null),
     /** The checkout snapshot. See the clock warning above. */
     buyer_total_amount: wireNumber().nullable().default(null),
+    /**
+     * The buyer's transaction fee at checkout — a candidate for the financing
+     * charge an installment buyer pays on top of the goods. Read only by the
+     * import's log line until a real BR body says which field carries it.
+     */
+    initial_buyer_txn_fee: wireNumber().nullable().default(null),
     /** [BR] */
     icms_tax_amount: wireNumber().nullable().default(null),
     /** [BR] */

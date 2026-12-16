@@ -1588,16 +1588,17 @@ describe('os campos de tarifa do escrow (passo 6)', () => {
     );
   });
 
-  it('19 — `buyer_payment_info` tem seis campos TIPADOS e o resto atravessa pelo passthrough', () => {
+  it('19 — `buyer_payment_info` tem sete campos TIPADOS e o resto atravessa pelo passthrough', () => {
     const info = shopeeEscrowDetailSchema.parse(CORPO_ESCROW_SG).response.buyer_payment_info!;
 
     expect(info.is_paid_by_credit_card).toBe(false);
     expect(info.buyer_payment_method).toBe('Apple Pay');
     expect(info.buyer_total_amount).toBe(31.99);
+    expect(info.initial_buyer_txn_fee).toBe(0);
     expect(info.icms_tax_amount).toBe(0);
     expect(info.iof_tax_amount).toBe(0);
     expect(info.discount_pix).toBe(0);
-    // 33 chaves no corpo real; as outras 27 continuam chegando.
+    // 33 chaves no corpo real; as outras 26 continuam chegando.
     expect((info as unknown as Record<string, unknown>).vat).toBe(0);
     expect((info as unknown as Record<string, unknown>).merchant_subtotal).toBe(30);
 
