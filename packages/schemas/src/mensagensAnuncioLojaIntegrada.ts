@@ -819,11 +819,35 @@ type MotivoFluxoNaoEnviadoLi = 'desligado' | 'sem-tabela' | 'sem-deposito';
  * What stands after the store refused photos. Fewer than half refused: `outras-na-loja`. Half or
  * more: the old set stays (`antigas-mantidas`), or there was none (`so-as-outras`, `sem-foto`).
  */
-type ResultadoFotosRecusadasLi =
+export type ResultadoFotosRecusadasLi =
   | 'outras-na-loja'
   | 'antigas-mantidas'
   | 'so-as-outras'
   | 'sem-foto';
+
+/**
+ * How a note names one photo, by where the ERP keeps it: a variation's own (`de SKU-A`), the main
+ * product's k-th (`nº 3`, counted from 1), the size chart's, or the i-th of the list a send offered
+ * when the ERP no longer has it.
+ */
+export function nomeDaFotoLi(
+  o:
+    | { readonly de: 'filho'; readonly rotulo: string }
+    | { readonly de: 'pai'; readonly indice: number }
+    | { readonly de: 'tabela' }
+    | { readonly de: 'enviada'; readonly indice: number },
+): string {
+  switch (o.de) {
+    case 'filho':
+      return `de ${o.rotulo}`;
+    case 'pai':
+      return `nº ${String(o.indice + 1)}`;
+    case 'tabela':
+      return 'da tabela de medidas';
+    case 'enviada':
+      return `nº ${String(o.indice + 1)} da lista enviada`;
+  }
+}
 
 export interface ParamsNotaAnuncioLi {
   /** One note per flow. `baixar`: the click's "Permitir baixar preços". */

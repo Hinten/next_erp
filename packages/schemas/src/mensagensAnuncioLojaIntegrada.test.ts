@@ -17,6 +17,7 @@ import {
   mensagemRecusaAnuncioLi,
   motivoNaoChegouLi,
   motivoNaoChegouLiSchema,
+  nomeDaFotoLi,
   paramsNaoChegouLi,
   type CodigoAnuncioLi,
   type CodigoNotaAnuncioLi,
@@ -887,5 +888,39 @@ describe('why a hidden variation’s price or stock did not arrive', () => {
       MOTIVO_NAO_CHEGOU_LI.desligado,
       MOTIVO_NAO_CHEGOU_LI.naoConfirmado,
     ]);
+  });
+});
+
+describe('how a note names a photo', () => {
+  it('by where the ERP keeps it: a variation’s, the main product’s k-th, the chart’s, the list sent', () => {
+    expect(nomeDaFotoLi({ de: 'filho', rotulo: 'SKU-A-1' })).toBe('de SKU-A-1');
+    expect(nomeDaFotoLi({ de: 'pai', indice: 2 })).toBe('nº 3');
+    expect(nomeDaFotoLi({ de: 'tabela' })).toBe('da tabela de medidas');
+    expect(nomeDaFotoLi({ de: 'enviada', indice: 1 })).toBe('nº 2 da lista enviada');
+  });
+
+  it('the photo notes read with those names', () => {
+    const nomes = [
+      nomeDaFotoLi({ de: 'filho', rotulo: 'SKU-A-1' }),
+      nomeDaFotoLi({ de: 'tabela' }),
+    ];
+    expect(
+      mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotoSemArquivo, {
+        nomes,
+        motivo: 'sem-arquivo',
+      }),
+    ).toBe(
+      'Fotos de SKU-A-1 e da tabela de medidas: os arquivos não estão no ERP. ' +
+        'Coloque as fotos de novo na aba Fotos do produto.',
+    );
+    expect(
+      mensagemNotaAnuncioLi(CODIGO_NOTA_ANUNCIO_LI.fotosRecusadas, {
+        nomes: [nomeDaFotoLi({ de: 'pai', indice: 0 })],
+        resultado: 'outras-na-loja',
+      }),
+    ).toBe(
+      'A loja não aceitou 1 foto: nº 1. ' +
+        'As outras estão na loja. Para tentar de novo, troque o que foi recusado no ERP e envie.',
+    );
   });
 });
