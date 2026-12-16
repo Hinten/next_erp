@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase/firestore';
-import { pesquisarProdutos, etapasCatalogo } from './pesquisaProduto';
+import { pesquisarProdutos, etapasCatalogo, prefixoNome } from './pesquisaProduto';
 
 const { getDocs, getDoc, execute, byIds } = vi.hoisted(() => ({
   getDocs: vi.fn(),
@@ -137,6 +137,54 @@ describe('product search priority', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+  // Production, 2026-12-16: a pasted `​MLB1940716232` walked six stages to
+  // "Nenhum resultado." in ~11 s. The catalog must plan ONE indexed lookup.
+  it('plans a single listing lookup for an id pasted with an invisible character', async () => {
+    getDocs.mockResolvedValue({ docs: [] });
+    const stages = etapasCatalogo(db, '​MLB1940716232');
+    expect(stages).toHaveLength(1);
+    await stages[0]!.resolveIds!();
+    expect(getDocs.mock.calls.map(([q]) => q.filters[0])).toEqual([
+      { field: 'id', op: 'in', value: ['MLB1940716232'] },
+      { field: 'itemId', op: 'in', value: ['MLB1940716232'] },
+    ]);
+  });
+  it('bounds the nome range on the cleaned term, in the catalog and its classic fallback', () => {
+    expect(prefixoNome('​Camiseta‎')).toEqual([
+      { field: 'nome', op: 'gte', value: 'Camiseta' },
+      { field: 'nome', op: 'lte', value: 'Camiseta' },
+    ]);
+    expect(etapasCatalogo(db, '﻿Camiseta')[0]?.filters).toEqual(prefixoNome('Camiseta'));
+  });
+  // The picker builds its OWN nome range (not `prefixoNome`), and the catalog's
+  // substring stages read the term directly — both must get the cleaned one.
+  it('searches the picker nome range and the catalog substring stages by the cleaned term', () => {
+    getDocs.mockResolvedValue({ docs: [row('a')] });
+    return pesquisarProdutos(db, '​Blusa', opts).then(() => {
+      expect(getDocs.mock.calls[0]![0].filters).toContainEqual({
+        field: 'nome',
+        op: '>=',
+        value: 'Blusa',
+      });
+      expect(etapasCatalogo(db, '​blusa azul').at(-1)).toMatchObject({
+        search: { fields: ['nome', 'sku'], term: 'blusa azul' },
+      });
+    });
+  });
+  it('finds a picker row for an id pasted with an invisible character', async () => {
+    getDocs.mockResolvedValueOnce({
+      docs: [{ ref: { parent: { parent: { id: 'kit' } } } }],
+    });
+    byIds.mockResolvedValue(new Map([['kit', row('kit').data()]]));
+    const result = await pesquisarProdutos(db, '#MLB 1940716232​', opts);
+    expect(result).toMatchObject({ stage: 'anuncio', rows: [{ id: 'kit' }] });
+    expect(getDocs.mock.calls[0]![0].filters[0]).toEqual({
+      field: 'id',
+      op: 'in',
+      value: ['MLB1940716232'],
+    });
+    expect(execute).not.toHaveBeenCalled();
   });
   it('does not treat failures or stale requests as empty results', async () => {
     getDocs.mockRejectedValueOnce(new Error('denied'));
