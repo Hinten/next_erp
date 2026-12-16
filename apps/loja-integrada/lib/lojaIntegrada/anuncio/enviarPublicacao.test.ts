@@ -340,6 +340,16 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     lidoComo(rig, { estado: E.erro, codigo: C.semCopiaSegura, ocultos: OCULTO, problemas: [] });
   });
 
+  it('NEAR-MISS: a new variation whose link now names another store id than the hidden map at its show ⇒ `falha-interna`, no call', async () => {
+    const rig = await ateMostrar();
+    const caminho = `produtos/${FILHO_2_ENVIAR_LI}/produtolojaintegrada/${String(NOVO)}`;
+    rig.db.seed(caminho, { ...rig.db.ler(caminho), id: 70_999 });
+    const antes = rig.p.chamadas().length;
+    await rig.rodarTudo();
+    lidoComo(rig, { estado: E.erro, codigo: C.falhaInterna, ocultos: OCULTO });
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+  });
+
   it('a listing dry run ⇒ `simulado`, the note counting the SKU once, no price or stock call', async () => {
     const rig = await montarComFilhoNovoLi({ valvula: MODO_LI.dryRun });
     await rig.iniciarEnviar();
