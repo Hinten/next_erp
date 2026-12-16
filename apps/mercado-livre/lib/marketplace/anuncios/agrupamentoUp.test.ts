@@ -48,6 +48,7 @@ describe('mesmoValorDeAtributoMl', () => {
       { value_id: '-1', value_name: null },
       { value_id: '-1', value_name: 'N/A' },
     ],
+    ['nothing on either side', { value_id: null, value_name: null }, undefined],
   ])('EQUAL pair: %s', (_l, enviado, atual) => {
     expect(mesmoValorDeAtributoMl(enviado, atual)).toBe(true);
   });
@@ -65,6 +66,25 @@ describe('mesmoValorDeAtributoMl', () => {
     ],
     ['ML holds nothing (an ADD)', { value_name: 'Azul' }, undefined],
     ['ML holds an attribute with no value', { value_name: 'Azul' }, { value_name: null }],
+    // An id on ONE side with no name on the other has nothing to compare — both
+    // names folding to null must not read as "same value" (Codex, #2520).
+    ['an id-only ERP value, ML holds nothing', { value_id: '52028', value_name: null }, undefined],
+    ["the editor's N/A, ML holds nothing", { value_id: '-1', value_name: null }, undefined],
+    [
+      "the editor's N/A, ML holds the attribute with no value",
+      { value_id: '-1', value_name: null },
+      { value_id: null, value_name: null },
+    ],
+    [
+      'an id-only ERP value, ML holds a name only',
+      { value_id: '52028', value_name: null },
+      { value_name: 'Azul' },
+    ],
+    [
+      'a named ERP value, ML holds an id only',
+      { value_name: 'Azul' },
+      { value_id: '52028', value_name: null },
+    ],
   ])('⚠️ NEAR-MISS stays DISTINCT: %s', (_l, enviado, atual) => {
     expect(mesmoValorDeAtributoMl(enviado, atual)).toBe(false);
   });
@@ -123,6 +143,20 @@ describe('divergenciasDoMembro', () => {
       { id: 'REF', name: 'Código de referência', value_name: 'SKU-1' },
     ];
     expect(divergenciasDoMembro(membro, ml, grouping).map((d) => d.valorMl)).toEqual([null]);
+  });
+
+  it("⚠️ the editor's N/A on a grouping attribute ML lacks is an EDIT, shown as N/A", () => {
+    // `attributeToMercadoLivre` turns the N/A choice into `value_id: '-1'` with no
+    // name; ML holding no BRAND must not make that compare "unchanged" and be
+    // stripped from the PUT in silence (Codex, #2520).
+    const naMembro: MembroParaAtualizar = {
+      ...membro,
+      pretendidos: [{ id: 'BRAND', value_id: '-1', value_name: 'N/A' }],
+    };
+    const ml = mlIgual.filter((a) => a.id !== 'BRAND');
+    expect(
+      divergenciasDoMembro(naMembro, ml, grouping).map((d) => [d.atributo, d.valorMl, d.valorErp]),
+    ).toEqual([['BRAND', null, 'N/A']]);
   });
 
   it('on the FLOOR, a PK the record would name is not compared — only customs and axes', () => {

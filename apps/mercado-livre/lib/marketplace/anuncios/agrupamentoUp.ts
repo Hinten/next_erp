@@ -179,8 +179,15 @@ function atributoAtual(
  *   alike (the message shows both ids for exactly that case).
  * - Otherwise the `value_name`s, folded by trim, inner-whitespace collapse and
  *   pt-BR lower-casing — ML canonicalises a typed value's capitalisation when it
- *   matches one of its own (`azul` comes back as `Azul`).
- * - Nothing on either side is equal; a value on one side only is not.
+ *   matches one of its own (`azul` comes back as `Azul`). Names can only PROVE
+ *   equality when BOTH sides carry one: an id on one side with no name on the
+ *   other (an id-only value, or the editor's N/A — `attributeToMercadoLivre` sends
+ *   `{ value_id: '-1', value_name: null }`) has nothing to compare, so it is NOT
+ *   equal — folding both missing names to "equal" let an N/A or id-only edit
+ *   against an attribute ML lacks through as "unchanged", and the builder then
+ *   dropped it from the PUT in silence.
+ * - Nothing on either side (no id, no name) is equal; a value on one side only
+ *   is not.
  *
  * ⚠️ NEAR-MISSES that must stay DISTINCT, pinned in `agrupamentoUp.test.ts`:
  * accents (`Pêssego` ≠ `Pessego`), a longer value (`Azul` ≠ `Azul Marinho`),
@@ -195,7 +202,14 @@ export function mesmoValorDeAtributoMl(
   const idEnviado = vazioParaNull(enviado.value_id);
   const idAtual = vazioParaNull(atual?.value_id);
   if (idEnviado != null && idAtual != null) return idEnviado === idAtual;
-  return dobrarNome(enviado.value_name) === dobrarNome(atual?.value_name);
+  const nomeEnviado = dobrarNome(enviado.value_name);
+  const nomeAtual = dobrarNome(atual?.value_name);
+  if (nomeEnviado == null || nomeAtual == null) {
+    // No pair of names to establish equivalence: equal only when NEITHER side
+    // holds anything at all — an id alone on one side is a value, not a blank.
+    return nomeEnviado == null && nomeAtual == null && idEnviado == null && idAtual == null;
+  }
+  return nomeEnviado === nomeAtual;
 }
 
 function vazioParaNull(v: string | null | undefined): string | null {
@@ -215,6 +229,8 @@ function textoDoValor(
   if (v == null) return null;
   const nome = vazioParaNull(v.value_name);
   const id = vazioParaNull(v.value_id);
+  // ML's "does not apply" — what the editor's N/A sends as an id with no name.
+  if (nome == null && id === '-1') return 'N/A';
   if (nome != null && id != null) return `${nome} (id ${id})`;
   return nome ?? (id != null ? `id ${id}` : null);
 }
