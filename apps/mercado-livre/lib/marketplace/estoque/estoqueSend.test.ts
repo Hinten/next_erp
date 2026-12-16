@@ -22,7 +22,11 @@ import {
 } from './bulkEstoquePlan';
 import { MlTasksDisabledError } from '../notificacoes/mlTasks';
 import {
+  AumentoNaoConfirmadoError,
+  EscritaRevertidaPeloMlError,
   type MlStockSendTask,
+  STOCK_REVERT_MAX_RESENDS,
+  STOCK_SENT_JA_SINCRONIZADO,
   type StockContextLoader,
   type StockSendDeps,
   type StockSendContext,
@@ -459,6 +463,8 @@ interface HarnessOpts {
   retryCount?: number;
   /** True only for the Cloud Tasks wrapper; inline/manual retries keep payload quantities. */
   refreshStockOnRetry?: boolean;
+  /** The multiorigin confirmation wait. Default: resolves at once. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 function makeHarness(opts: HarnessOpts = {}) {
@@ -479,6 +485,13 @@ function makeHarness(opts: HarnessOpts = {}) {
         sub_status: [],
       })),
   );
+  /**
+   * What the DEFAULT stock read reports per User Product: 3 until a write
+   * succeeds, then what that write carried — so the confirmation read that
+   * follows every real write sees ML keep it, as a healthy ML does. A spec that
+   * overrides `getUserProductStock` owns its own answers.
+   */
+  const estoqueNoMl = new Map<string, number>();
   const getUserProductStock = vi.fn(
     opts.getUserProductStock ??
       (async (userProductId: string) => ({
@@ -489,27 +502,40 @@ function makeHarness(opts: HarnessOpts = {}) {
               type: 'seller_warehouse',
               store_id: 'STORE-1',
               network_node_id: 'NODE-1',
-              quantity: 3,
+              quantity: estoqueNoMl.get(userProductId) ?? 3,
             },
           ],
         } as MlUserProductStock,
         version: '7' as string | null,
       })),
   );
+  const putPadrao = async (
+    userProductId: string,
+    _version: string,
+    locations: ReadonlyArray<{ store_id: string; network_node_id: string; quantity: number }>,
+  ) => ({
+    stock: {
+      id: userProductId,
+      locations: locations.map((l) => ({ ...l, type: 'seller_warehouse' })),
+    } as MlUserProductStock,
+    // A successful write earns a NEW version; the handler ignores it today.
+    version: '8' as string | null,
+  });
   const putUserProductSellerWarehouseStock = vi.fn(
-    opts.putUserProductSellerWarehouseStock ??
-      (async (
-        userProductId: string,
-        _version: string,
-        locations: ReadonlyArray<{ store_id: string; network_node_id: string; quantity: number }>,
-      ) => ({
-        stock: {
-          id: userProductId,
-          locations: locations.map((l) => ({ ...l, type: 'seller_warehouse' })),
-        } as MlUserProductStock,
-        // A successful write earns a NEW version; the handler ignores it today.
-        version: '8' as string | null,
-      })),
+    async (
+      userProductId: string,
+      version: string,
+      locations: ReadonlyArray<{ store_id: string; network_node_id: string; quantity: number }>,
+    ) => {
+      const resp = await (opts.putUserProductSellerWarehouseStock ?? putPadrao)(
+        userProductId,
+        version,
+        locations,
+      );
+      const escrito = locations[0]?.quantity;
+      if (escrito != null) estoqueNoMl.set(userProductId, escrito);
+      return resp;
+    },
   );
   const apiFactory = vi.fn((_cfg: { getAccessToken: () => Promise<string> }) => ({
     updateItem,
@@ -529,6 +555,8 @@ function makeHarness(opts: HarnessOpts = {}) {
   }));
   const enqueue = vi.fn(async () => {});
   const jitterSec = vi.fn(opts.jitterSec ?? ((_maxS: number) => 0));
+  /** The multiorigin confirmation wait — instant here, but recorded. */
+  const sleep = vi.fn(opts.sleep ?? (async (_ms: number) => {}));
   const deps: StockSendDeps = {
     scheduler: { enqueue },
     nowMs: NOW_MS,
@@ -537,11 +565,13 @@ function makeHarness(opts: HarnessOpts = {}) {
     jitterSec,
     retryCount: opts.retryCount ?? 0,
     refreshStockOnRetry: opts.refreshStockOnRetry ?? false,
+    sleep,
   };
   return {
     db,
     deps,
     enqueue,
+    sleep,
     updateItem,
     getItem,
     getUserProductStock,
@@ -682,7 +712,9 @@ describe('member hot-path budget (#1285)', () => {
       expect(h.db.docs(varPath('CHILD')).get('v1')).toMatchObject({ estado: 'E' }); // queued tasks may finish, never erase a later error
       expect(h.getItem).not.toHaveBeenCalled();
       expect(h.updateItem).toHaveBeenCalledTimes(kind === 'variationItem' ? 1 : 0);
-      expect(h.getUserProductStock).toHaveBeenCalledTimes(kind === 'userProductStock' ? 1 : 0);
+      // Two ML reads, zero Firestore ones: the read-before-write, and the
+      // confirmation that ML kept the write (it silently reverts some).
+      expect(h.getUserProductStock).toHaveBeenCalledTimes(kind === 'userProductStock' ? 2 : 0);
       expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledTimes(
         kind === 'userProductStock' ? 1 : 0,
       );
@@ -2864,7 +2896,9 @@ describe('processStockSendTask — terminal 4xx on a UP family member (#1142)', 
         varLinkDocId: 'm1',
       });
       expect(result.outcome).toBe(recover ? 'sent' : 'erro-registrado');
-      expect(h.getUserProductStock).toHaveBeenCalledTimes(2);
+      // Read, re-read for the extra send, and — only when it was accepted — the
+      // confirmation read.
+      expect(h.getUserProductStock).toHaveBeenCalledTimes(recover ? 3 : 2);
       expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledTimes(2);
       expect(h.getItem).toHaveBeenCalledTimes(1);
       expect(h.updateItem).not.toHaveBeenCalled();
@@ -3516,10 +3550,21 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
 
   it('a 409 re-reads the version and retries ONCE — the ordinary outcome of a read-before-write', async () => {
     let version = '7';
-    const put = vi.fn(async (id: string, v: string) => {
-      if (v !== '9') throw new MercadoLivreHttpError('version mismatch', 409, null);
-      return { stock: { id, locations: [] } as MlUserProductStock, version: '10' as string | null };
-    });
+    let noMl = 1;
+    const put = vi.fn(
+      async (
+        id: string,
+        v: string,
+        locations: ReadonlyArray<{ store_id: string; network_node_id: string; quantity: number }>,
+      ) => {
+        if (v !== '9') throw new MercadoLivreHttpError('version mismatch', 409, null);
+        noMl = locations[0]!.quantity;
+        return {
+          stock: { id, locations: [] } as MlUserProductStock,
+          version: '10' as string | null,
+        };
+      },
+    );
     const h = makeHarness({
       getUserProductStock: async (id) => {
         const v = version;
@@ -3528,7 +3573,7 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
           stock: {
             id,
             locations: [
-              { type: 'seller_warehouse', store_id: 'S', network_node_id: 'N', quantity: 1 },
+              { type: 'seller_warehouse', store_id: 'S', network_node_id: 'N', quantity: noMl },
             ],
           } as MlUserProductStock,
           version: v,
@@ -3540,7 +3585,8 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
 
     await expect(run(h, UP)).resolves.toEqual({ outcome: 'sent', reason: null });
 
-    expect(h.getUserProductStock).toHaveBeenCalledTimes(2);
+    // Read, re-read after the conflict, and the confirmation read.
+    expect(h.getUserProductStock).toHaveBeenCalledTimes(3);
     expect(put).toHaveBeenNthCalledWith(1, 'MLBU-1', '7', expect.anything());
     expect(put).toHaveBeenNthCalledWith(2, 'MLBU-1', '9', expect.anything());
   });
@@ -3633,5 +3679,473 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
     const res = await run(h, UP);
     expect(res.outcome).toBe('skipped');
     expect(h.getUserProductStock).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------------- ML silently reverts sibling writes ------------------- */
+
+/**
+ * A Mercado Livre that behaves the way the production one did on 2026-12-16.
+ *
+ * Every `seller_warehouse` PUT answers 200 and echoes the new quantity. A REAL
+ * change (a no-op is ignored outright) then starts ML's processing of the
+ * listing, which takes {@link MlQueReverte.processamentoMs}; when it settles it
+ * writes back the quantities it saw when it STARTED, for every variation of the
+ * listing. A write that lands on a sibling while that processing is running gets
+ * no processing of its own and is reverted when the running one settles — the
+ * only shape that matched the measurement (13 of 25 serial writes ~0.4 s apart
+ * lost, each landed write followed by exactly one `items` webhook ~1.2–2.1 s
+ * later, the lost ones by none).
+ *
+ * Time is VIRTUAL: every API call costs {@link MlQueReverte.latenciaMs}, and the
+ * handler's injected `sleep` advances the same clock.
+ */
+class MlQueReverte {
+  agoraMs = 0;
+  readonly latenciaMs = 150;
+  readonly processamentoMs = 1_500;
+  /** One entry per PUT that changed something — `absorvida` = it will be lost. */
+  readonly escritas: Array<{ up: string; quantidade: number; absorvida: boolean }> = [];
+  private readonly ups = new Map<string, { item: string; quantidade: number; versao: number }>();
+  private readonly processando = new Map<string, { fimMs: number; foto: Map<string, number> }>();
+
+  constructor(itens: Record<string, Record<string, number>>) {
+    for (const [item, ups] of Object.entries(itens)) {
+      for (const [up, quantidade] of Object.entries(ups)) {
+        this.ups.set(up, { item, quantidade, versao: 1 });
+      }
+    }
+  }
+
+  readonly sleep = async (ms: number): Promise<void> => {
+    this.agoraMs += ms;
+    this.assentar();
+  };
+
+  readonly getUserProductStock = async (up: string) => {
+    this.passo();
+    const e = this.up(up);
+    return { stock: this.corpo(up, e.quantidade), version: String(e.versao) as string | null };
+  };
+
+  readonly putUserProductSellerWarehouseStock = async (
+    up: string,
+    version: string,
+    locations: ReadonlyArray<{ store_id: string; network_node_id: string; quantity: number }>,
+  ) => {
+    this.passo();
+    const e = this.up(up);
+    if (version !== String(e.versao)) {
+      throw new MercadoLivreHttpError('version mismatch', 409, null);
+    }
+    const quantidade = locations[0]!.quantity;
+    if (quantidade !== e.quantidade) {
+      e.quantidade = quantidade;
+      e.versao += 1;
+      const absorvida = this.processando.has(e.item);
+      if (!absorvida) {
+        const foto = new Map<string, number>();
+        for (const [id, outro] of this.ups)
+          if (outro.item === e.item) foto.set(id, outro.quantidade);
+        this.processando.set(e.item, { fimMs: this.agoraMs + this.processamentoMs, foto });
+      }
+      this.escritas.push({ up, quantidade, absorvida });
+    }
+    return { stock: this.corpo(up, e.quantidade), version: String(e.versao) as string | null };
+  };
+
+  /** A buyer takes `unidades` — ML decrements the UP's stock on its own. */
+  vender(up: string, unidades: number): void {
+    const e = this.up(up);
+    e.quantidade -= unidades;
+    e.versao += 1;
+  }
+
+  /** What ML holds once everything in flight has settled. */
+  quantidadeFinal(up: string): number {
+    this.agoraMs += 60_000;
+    this.assentar();
+    return this.up(up).quantidade;
+  }
+
+  private passo(): void {
+    this.agoraMs += this.latenciaMs;
+    this.assentar();
+  }
+
+  private assentar(): void {
+    for (const [item, p] of [...this.processando]) {
+      if (p.fimMs > this.agoraMs) continue;
+      for (const [up, quantidade] of p.foto) {
+        const e = this.up(up);
+        if (e.quantidade !== quantidade) {
+          e.quantidade = quantidade;
+          e.versao += 1;
+        }
+      }
+      this.processando.delete(item);
+    }
+  }
+
+  private up(id: string) {
+    const e = this.ups.get(id);
+    if (e == null) throw new Error(`UP desconhecido no fake: ${id}`);
+    return e;
+  }
+
+  private corpo(id: string, quantidade: number): MlUserProductStock {
+    return {
+      id,
+      locations: [
+        { type: 'seller_warehouse', store_id: 'S', network_node_id: 'N', quantity: quantidade },
+      ],
+    } as MlUserProductStock;
+  }
+}
+
+describe('processStockSendTask — ML silently reverts a sibling write (multiorigem)', () => {
+  /** One legacy listing, six variations, each with its own User Product at 5. */
+  const UPS = ['MLBU-1', 'MLBU-2', 'MLBU-3', 'MLBU-4', 'MLBU-5', 'MLBU-6'];
+  const ERP = [2, 0, 4, 1, 3, 6];
+  const tarefa = (i: number) =>
+    payload({
+      kind: 'userProductStock',
+      itemId: 'MLB111',
+      userProductId: UPS[i]!,
+      variationId: 101 + i,
+      quantidade: ERP[i]!,
+    });
+  const mlComSeis = () => new MlQueReverte({ MLB111: Object.fromEntries(UPS.map((u) => [u, 5])) });
+  const harnessSobre = (ml: MlQueReverte, opts: HarnessOpts = {}) => {
+    const h = makeHarness({
+      getUserProductStock: ml.getUserProductStock,
+      putUserProductSellerWarehouseStock: ml.putUserProductSellerWarehouseStock,
+      sleep: ml.sleep,
+      ...opts,
+    });
+    h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p', status: 'active', errors: [] });
+    return h;
+  };
+
+  it('⚠️ every sibling write of one listing survives — written one task after another, as the queue dispatches them', async () => {
+    // The production failure, reproduced: a sweep (or the manual push) sends one
+    // task per variation, back to back. Without spacing, ML is still processing
+    // the first write when the next ones land, and settles them back to 5 — while
+    // every task reports `sent`.
+    const ml = mlComSeis();
+    const h = harnessSobre(ml);
+
+    for (let i = 0; i < UPS.length; i++) {
+      await expect(run(h, tarefa(i))).resolves.toMatchObject({ outcome: 'sent' });
+    }
+
+    expect(UPS.map((up) => ml.quantidadeFinal(up))).toEqual(ERP);
+  });
+
+  it('the confirmation wait is what spaces them: no write lands inside another one’s processing', async () => {
+    const ml = mlComSeis();
+    const h = harnessSobre(ml);
+
+    for (let i = 0; i < UPS.length; i++) await run(h, tarefa(i));
+
+    expect(ml.escritas).toHaveLength(UPS.length);
+    expect(ml.escritas.filter((e) => e.absorvida)).toEqual([]);
+    expect(h.sleep).toHaveBeenCalledTimes(UPS.length);
+    expect(h.sleep).toHaveBeenCalledWith(3_000);
+  });
+
+  it('a write ML reverted is re-sent and confirmed — another writer had the listing busy', async () => {
+    const ml = mlComSeis();
+    // Someone else (an operator's manual push, ML's own processing) just wrote a
+    // sibling, so ML is busy with the listing when this task's write lands.
+    const outro = await ml.getUserProductStock('MLBU-6');
+    await ml.putUserProductSellerWarehouseStock('MLBU-6', outro.version!, [
+      { store_id: 'S', network_node_id: 'N', quantity: 6 },
+    ]);
+    const h = harnessSobre(ml);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(run(h, tarefa(0))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+    expect(ml.escritas.filter((e) => e.up === 'MLBU-1')).toEqual([
+      { up: 'MLBU-1', quantidade: 2, absorvida: true },
+      { up: 'MLBU-1', quantidade: 2, absorvida: false },
+    ]);
+    expect(ml.quantidadeFinal('MLBU-1')).toBe(2);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('reverteu a escrita'),
+      expect.objectContaining({ userProductId: 'MLBU-1', quantidadeNoMl: 5, reenvio: 1 }),
+    );
+    expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ ultimaModificacao: NOW_MS });
+  });
+
+  it('⚠️ a sale between the read-back and the re-send stops the re-send — the 409 re-read must not replay the target', async () => {
+    // 5 → write 2 → ML reverts to 5 → the read-back sees 5 (a revert) → a buyer
+    // takes 4 units (ML: 1) → the re-send's version is stale (409) → the re-read
+    // shows 1. That is a THIRD value, a sale: writing 2 over it hands a unit back.
+    const ml = mlComSeis();
+    const outro = await ml.getUserProductStock('MLBU-6');
+    await ml.putUserProductSellerWarehouseStock('MLBU-6', outro.version!, [
+      { store_id: 'S', network_node_id: 'N', quantity: 6 },
+    ]);
+    let lidas = 0;
+    const h = harnessSobre(ml, {
+      getUserProductStock: vi.fn(async (up: string) => {
+        const lida = await ml.getUserProductStock(up);
+        // The confirmation read returns the revert; the sale lands right after it.
+        if (++lidas === 2) ml.vender(up, 4);
+        return lida;
+      }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(run(h, tarefa(0))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+    expect(ml.escritas.filter((e) => e.up === 'MLBU-1')).toEqual([
+      { up: 'MLBU-1', quantidade: 2, absorvida: true },
+    ]);
+    expect(ml.quantidadeFinal('MLBU-1')).toBe(1); // the sale stands
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('mudou a quantidade antes do reenvio'),
+      expect.objectContaining({ userProductId: 'MLBU-1', quantidade: 2, quantidadeNoMl: 1 }),
+    );
+  });
+
+  describe('an ML that reverts EVERY write', () => {
+    // The read-back always shows the old value, whatever was written.
+    const sempreReverte = (opts: HarnessOpts = {}) =>
+      makeHarness({
+        getUserProductStock: async (id) => ({
+          stock: {
+            id,
+            locations: [
+              { type: 'seller_warehouse', store_id: 'S', network_node_id: 'N', quantity: 5 },
+            ],
+          } as MlUserProductStock,
+          version: '7',
+        }),
+        ...opts,
+      });
+
+    it('re-sends a bounded number of times, then hands the task back to the queue', async () => {
+      const h = sempreReverte();
+      h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p', errors: ['anterior'] });
+
+      await expect(run(h, tarefa(0))).rejects.toBeInstanceOf(EscritaRevertidaPeloMlError);
+
+      expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledTimes(
+        1 + STOCK_REVERT_MAX_RESENDS,
+      );
+      // ML does not hold our number, so nothing may say it was delivered.
+      expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ errors: ['anterior'] });
+      expect(h.db.docs(LINK_PATH).get('link1')).not.toHaveProperty('ultimaModificacao');
+    });
+
+    it('…and on the LAST attempt records it without latching — ML’s race is not the listing’s fault', async () => {
+      const h = sempreReverte({ retryCount: LAST_ATTEMPT });
+      h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p', errors: [] });
+
+      await expect(run(h, tarefa(0))).resolves.toEqual({
+        outcome: 'erro-registrado',
+        reason: 'escrita-revertida',
+      });
+
+      const link = h.db.docs(LINK_PATH).get('link1');
+      expect(link?.estado).toBe('p'); // no `estado 'E'`: the next sweep may try again
+      expect(link).not.toHaveProperty('ultimaModificacao');
+      expect(h.getItem).not.toHaveBeenCalled(); // not the #781 verification either
+    });
+  });
+
+  it('⚠️ a THIRD value on the read-back is left alone — it is a sale, and overwriting it oversells', async () => {
+    let lidas = 0;
+    const h = makeHarness({
+      getUserProductStock: async (id) => ({
+        stock: {
+          id,
+          locations: [
+            {
+              type: 'seller_warehouse',
+              store_id: 'S',
+              network_node_id: 'N',
+              // 5 before the write; 4 after it — neither ours (2) nor the old 5.
+              quantity: ++lidas === 1 ? 5 : 4,
+            },
+          ],
+        } as MlUserProductStock,
+        version: '7',
+      }),
+    });
+    h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p', errors: [] });
+
+    await expect(run(h, tarefa(0))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+    expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('⚠️ an INCREASE that reads back at the old value — a sale looks exactly like a revert', () => {
+    // ML holds 5, the ERP says 6, the write lands, and a buyer takes one unit
+    // during the confirmation wait: ML now holds 5, which is also what a revert
+    // would show. Re-sending 6 would hand the sold unit back — an oversell.
+    const vendeDuranteAEspera = (ml: MlQueReverte) => async (ms: number) => {
+      await ml.sleep(ms);
+      ml.vender('MLBU-6', 1);
+    };
+
+    it('the manual push records it and re-sends nothing — its own retry would reuse the same number', async () => {
+      const ml = mlComSeis();
+      const h = harnessSobre(ml, { sleep: vi.fn(vendeDuranteAEspera(ml)) });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(run(h, tarefa(5))).resolves.toEqual({
+        outcome: 'erro-registrado',
+        reason: 'aumento-nao-confirmado',
+      });
+
+      expect(ml.escritas).toEqual([{ up: 'MLBU-6', quantidade: 6, absorvida: false }]);
+      expect(ml.quantidadeFinal('MLBU-6')).toBe(5); // the sale stands
+      const link = h.db.docs(LINK_PATH).get('link1');
+      expect(link?.estado).toBe('p'); // no latch
+      expect(link).not.toHaveProperty('ultimaModificacao'); // not delivered either
+    });
+
+    it('the queue hands it to its backoff, whose retry re-reads the ERP quantity first', async () => {
+      const ml = mlComSeis();
+      const h = harnessSobre(ml, {
+        sleep: vi.fn(vendeDuranteAEspera(ml)),
+        refreshStockOnRetry: true,
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(run(h, tarefa(5))).rejects.toBeInstanceOf(AumentoNaoConfirmadoError);
+
+      expect(ml.escritas).toHaveLength(1);
+      expect(ml.quantidadeFinal('MLBU-6')).toBe(5);
+    });
+
+    describe('a confirmation read that FAILS after the write was accepted', () => {
+      // The write landed (200), a buyer took a unit during the wait, and then
+      // the read-back failed. Throwing would hand the task to a retry — and the
+      // manual push's retry re-sends the SAME number, erasing that sale.
+      const leituraQueFalha = (ml: MlQueReverte, erro: Error) => {
+        let lidas = 0;
+        return vi.fn(async (up: string) => {
+          if (++lidas === 2) throw erro;
+          return ml.getUserProductStock(up);
+        });
+      };
+
+      it.each([
+        ['a network failure', new MercadoLivreNetworkError('fetch falhou')],
+        ['a 5xx', new MercadoLivreHttpError('Service Unavailable', 503, null)],
+      ])('%s is inconclusive — the write stands, nothing is replayed', async (_rotulo, erro) => {
+        const ml = mlComSeis();
+        const h = harnessSobre(ml, {
+          sleep: vi.fn(vendeDuranteAEspera(ml)),
+          getUserProductStock: leituraQueFalha(ml, erro),
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        // Resolving — not throwing — is what keeps the manual ladder from
+        // re-running the PUT: it retries only on a throw.
+        await expect(run(h, tarefa(5))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+        expect(ml.escritas).toEqual([{ up: 'MLBU-6', quantidade: 6, absorvida: false }]);
+        expect(ml.quantidadeFinal('MLBU-6')).toBe(5); // the sale stands
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('leitura de confirmação falhou'),
+          expect.objectContaining({ userProductId: 'MLBU-6', quantidade: 6 }),
+        );
+      });
+
+      it('a 429 still propagates — the pause path owns it, and nothing is re-sent from here', async () => {
+        const ml = mlComSeis();
+        const h = harnessSobre(ml, {
+          getUserProductStock: leituraQueFalha(
+            ml,
+            new MercadoLivreHttpError('Too Many Requests', 429, null),
+          ),
+        });
+
+        await expect(run(h, tarefa(5))).rejects.toMatchObject({ status: 429 });
+
+        expect(ml.escritas).toHaveLength(1);
+      });
+    });
+
+    it('a DECREASE reading back at the old value is still re-sent — no sale can raise stock', async () => {
+      // The contrast that keeps the rule narrow: the existing revert tests all
+      // write 2 over 5; this one pins that the increase rule did not swallow them.
+      const ml = mlComSeis();
+      const outro = await ml.getUserProductStock('MLBU-5');
+      await ml.putUserProductSellerWarehouseStock('MLBU-5', outro.version!, [
+        { store_id: 'S', network_node_id: 'N', quantity: 3 },
+      ]);
+      const h = harnessSobre(ml);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(run(h, tarefa(3))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+      expect(ml.escritas.filter((e) => e.up === 'MLBU-4')).toHaveLength(2);
+      expect(ml.quantidadeFinal('MLBU-4')).toBe(1);
+    });
+  });
+
+  it('a read-back with no quantity is inconclusive — never a re-send decided on no evidence', async () => {
+    let lidas = 0;
+    const h = makeHarness({
+      getUserProductStock: async (id) => ({
+        stock: {
+          id,
+          locations: [
+            {
+              type: 'seller_warehouse',
+              store_id: 'S',
+              network_node_id: 'N',
+              quantity: ++lidas === 1 ? 5 : null,
+            },
+          ],
+        } as MlUserProductStock,
+        version: '7',
+      }),
+    });
+    h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p', errors: [] });
+
+    await expect(run(h, tarefa(0))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+    expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledTimes(1);
+  });
+
+  it('ML already holding the quantity costs no write and no wait — and still counts as delivered', async () => {
+    const h = makeHarness(); // ML reports 3
+    h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p', errors: ['anterior'] });
+
+    await expect(
+      run(h, payload({ kind: 'userProductStock', userProductId: 'MLBU-1', quantidade: 3 })),
+    ).resolves.toEqual({ outcome: 'sent', reason: STOCK_SENT_JA_SINCRONIZADO });
+
+    expect(h.getUserProductStock).toHaveBeenCalledTimes(1);
+    expect(h.putUserProductSellerWarehouseStock).not.toHaveBeenCalled();
+    expect(h.sleep).not.toHaveBeenCalled();
+    // ML matches the ERP — exactly what a successful send records.
+    expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({
+      errors: [],
+      ultimaModificacao: NOW_MS,
+    });
+  });
+
+  it('the wait follows the write and precedes the read-back, and its length is a runtime knob', async () => {
+    vi.stubEnv('MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS', '5000');
+    const h = makeHarness();
+    h.db.seed(LINK_PATH, 'link1', { id: 'MLB111', estado: 'p' });
+
+    await run(h, payload({ kind: 'userProductStock', userProductId: 'MLBU-1', quantidade: 9 }));
+
+    expect(h.sleep).toHaveBeenCalledExactlyOnceWith(5_000);
+    const put = h.putUserProductSellerWarehouseStock.mock.invocationCallOrder[0]!;
+    const espera = h.sleep.mock.invocationCallOrder[0]!;
+    const releitura = h.getUserProductStock.mock.invocationCallOrder[1]!;
+    expect(put).toBeLessThan(espera);
+    expect(espera).toBeLessThan(releitura);
   });
 });

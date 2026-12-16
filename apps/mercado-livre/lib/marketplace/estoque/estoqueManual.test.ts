@@ -18,6 +18,8 @@ import {
   type StockFamilyRow,
 } from './bulkEstoquePlan';
 import type { StockSendResult } from './estoqueSend';
+import { toOuterRef } from '@delfrance/schemas';
+import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
 
 vi.mock('../anuncios/itemsStatusSync', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../anuncios/itemsStatusSync')>();
@@ -275,6 +277,10 @@ describe('enviarEstoqueManual — conta guards', () => {
     ['skipped', 'variacao-ausente-no-anuncio', 'não existe mais'],
     ['erro-registrado', 'multi-deposito-nao-suportado', 'mais de um depósito'],
     ['erro-registrado', 'deposito-sem-identificadores', 'store_id'],
+    // ML undid the write behind a 200 on every attempt — its race, not a latch.
+    ['erro-registrado', 'escrita-revertida', 'Envie de novo'],
+    // An increase ML did not keep — possibly a sale, so never re-sent blind.
+    ['erro-registrado', 'aumento-nao-confirmado', 'pode ter sido uma venda'],
   ])(
     '#706: the %s outcome %s reaches the operator with its own message, not the fallback',
     async (outcome, reason, trecho) => {
@@ -330,6 +336,114 @@ afterEach(() => {
   // #706 — the multiorigem flag is per-test opt-in; leaking it would silently
   // change the routing of every spec that follows.
   delete process.env[STOCK_MULTIORIGEM_FLAG_ENV];
+});
+
+/* ----------------- one lane per listing (ML reverts siblings) ---------------- */
+
+describe('enviarEstoqueManual — siblings of one listing never overlap (multiorigem)', () => {
+  // Mercado Livre silently REVERTS a stock write that lands while it is still
+  // processing a sibling variation's write on the same listing — both answer
+  // 200. A pool slot per TASK put two siblings in flight at once; a lane per
+  // LISTING runs them one after another, while different listings still share
+  // the pool.
+  afterEach(() => {
+    delete process.env.MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES;
+  });
+
+  /** A legacy listing whose three variations each have their own User Product. */
+  function listagemComTresVariacoes(anchorId: string, linkDocId: string, itemId: string) {
+    const parentRef = toOuterRef(
+      produtoMercadoLivreLinkCollection.docPath({ produtoId: anchorId }, linkDocId),
+    );
+    const base = familyRow({ anchorId });
+    return familyRow({
+      anchorId,
+      links: [
+        {
+          id: itemId,
+          linkDocId,
+          estado: 'p',
+          status: 'active',
+          sub_status: [],
+          isUserProductModel: false,
+        },
+      ],
+      children: [1, 2, 3].map((n) => ({
+        ...base.anchor,
+        produtoId: `${anchorId}-V${n}`,
+        varLinks: [
+          {
+            id: 100 + n,
+            varLinkDocId: `v${n}`,
+            userProductId: `${itemId}-UP${n}`,
+            produtoMercadoLivreOuterRef: parentRef,
+          },
+        ],
+      })),
+    });
+  }
+
+  it('runs a listing’s tasks one at a time and two listings side by side', async () => {
+    process.env[STOCK_MULTIORIGEM_FLAG_ENV] = '1';
+    process.env.MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES = '2';
+    const emVoo = new Map<string, number>();
+    let picoPorAnuncio = 0;
+    let picoTotal = 0;
+    let total = 0;
+    const sendTask = vi.fn(async (_db: unknown, task: { linkDocId: string }) => {
+      const n = (emVoo.get(task.linkDocId) ?? 0) + 1;
+      emVoo.set(task.linkDocId, n);
+      total += 1;
+      picoPorAnuncio = Math.max(picoPorAnuncio, n);
+      picoTotal = Math.max(picoTotal, total);
+      await new Promise((resolve) => setTimeout(resolve, 5)); // let the others start
+      emVoo.set(task.linkDocId, n - 1);
+      total -= 1;
+      return { outcome: 'sent', reason: null } as StockSendResult;
+    });
+    const deps = baseDeps({
+      api: {
+        getItem: vi.fn(),
+        getMe: vi.fn().mockResolvedValue({ id: 1, tags: ['normal', 'warehouse_management'] }),
+      },
+      fetchFamilies: vi
+        .fn()
+        .mockResolvedValue([
+          listagemComTresVariacoes('A', 'linkA', 'MLB-A'),
+          listagemComTresVariacoes('B', 'linkB', 'MLB-B'),
+        ]),
+      sendTask,
+    });
+
+    const res = await enviarEstoqueManual(
+      fakeDb({ A: { paiId: null, nome: 'A' }, B: { paiId: null, nome: 'B' } }),
+      { integracaoId: CONTA, produtoIds: ['A', 'B'] },
+      deps as never,
+    );
+
+    expect(sendTask).toHaveBeenCalledTimes(6);
+    expect(res.listings.every((l) => l.outcome === 'enviado')).toBe(true);
+    expect(picoPorAnuncio).toBe(1);
+    expect(picoTotal).toBe(2);
+  });
+
+  it('hands the handler the push’s own clock for the confirmation wait', async () => {
+    process.env[STOCK_MULTIORIGEM_FLAG_ENV] = '1';
+    const deps = baseDeps({
+      api: {
+        getItem: vi.fn(),
+        getMe: vi.fn().mockResolvedValue({ id: 1, tags: ['normal', 'warehouse_management'] }),
+      },
+    });
+
+    await enviarEstoqueManual(
+      fakeDb({ PROD: { paiId: null, nome: 'Camiseta' } }),
+      { integracaoId: CONTA, produtoIds: ['PROD'] },
+      deps as never,
+    );
+
+    expect(deps.sendTask.mock.calls[0]![2]).toMatchObject({ sleep: deps.sleep });
+  });
 });
 
 /* ---------------------------------- the run --------------------------------- */
