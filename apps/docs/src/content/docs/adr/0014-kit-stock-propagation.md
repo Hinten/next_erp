@@ -169,13 +169,26 @@ The sweep now sends the component-min like publish, behind
 
 ⚠️ **This changes no cost in this ADR.** The arithmetic below turns on the
 *discovery* side, and none of it moves: the anchor predicate carries no `ehKit`
-term, the window filter is `max(maxOwn, maxChildren)` — fed by the very stamp
-this section describes, virtual kits included — and the component join is keyed
+term, the window is "the anchor's own estoque or a child's moved" — fed by the
+very stamp this section describes, virtual kits included — and the component join is keyed
 on `componentesKitKeys` with no kit-flag predicate, so a virtual kit's components
 were already being read on every tick. What grows is the **write** side (send
 tasks, `PUT /items`, link writebacks), bounded by the virtual kits whose
 published number actually changed, under the same three tiers as every other kit.
 Nothing here restores a per-component fan-out.
+
+⚠️ **Update (2026-12-16): the window is asked of the ESTOQUES, not computed per
+anchor — on both channels.** It used to be `max(maxOwn, maxChildren)`: two
+correlated MAX aggregates per anchor, over every anchor, inside ONE pipeline.
+Firestore kills a pipeline at 60 s, and on production that shape measured
+~97 s (Shopee, 1,701 anchors) and ~96–128 s (Mercado Livre, 3,062), so every
+tick failed with `14 UNAVAILABLE`. Both now read the moved estoques with ONE
+collection-group range (`depositoOuterRef IN [both encodings]` +
+`ultimaModificacao > since`), resolve each to its family by key, admit through
+the same two anchor terms, and project a few families per pipeline (Shopee
+#2499; ML `bulkEstoquePlan.ts`). The candidates are the same set — same field,
+same comparison, still no component arm — so nothing in this ADR's arithmetic
+moves.
 
 ### 3. The sweep runs three tiers and deliberately under-sends
 
