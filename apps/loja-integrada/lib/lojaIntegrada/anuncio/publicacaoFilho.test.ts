@@ -380,7 +380,8 @@ describe('preco and estoque of a new variation, through the rig', () => {
         { gerenciado: true, quantidade: 3, situacao_em_estoque: 0, situacao_sem_estoque: -1 },
       ],
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.lido().ocultos).toEqual({});
     expect(rig.lido().avisos.map((n) => n.codigo)).not.toContain(
       CODIGO_NOTA_ANUNCIO_LI.novasComZero,
     );
@@ -436,7 +437,8 @@ describe('preco and estoque of a new variation, through the rig', () => {
     expect(doNovo(rig.filaEstoque.chamadas)).toEqual([
       expect.objectContaining({ origem: 'deriva', geracao: 1 }),
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.lido().ocultos).toEqual({});
     conferir(rig);
   });
 
@@ -475,7 +477,8 @@ describe('preco and estoque of a new variation, through the rig', () => {
     expect(desfechoStatusLi(await rig.rodarProxima())).not.toBe('passo');
     await rig.rodarTudo();
     expect(enviados(rig, 'PUT', PRECO)).toBe(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.lido().ocultos).toEqual({});
     conferir(rig);
   });
 
@@ -525,7 +528,8 @@ describe('preco and estoque of a new variation, through the rig', () => {
     expect(
       rig.lido().avisos.filter((n) => n.codigo === CODIGO_NOTA_ANUNCIO_LI.novasComZero),
     ).toEqual([expect.objectContaining({ itens: ['SKU-A-2'] })]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.lido().ocultos).toEqual({});
     conferir(rig);
 
     // The neighbour: the same db through the stock queue's run, which has no zero option.

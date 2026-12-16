@@ -116,6 +116,17 @@ function naoChegou(
 /** Where a show the store answered with a variation shown with its price and stock ends. */
 const MOSTRADA = { estado: E.concluido, ocultos: {} };
 
+/**
+ * The job as `esperado` says: its fields as `toMatchObject` reads them, but `ocultos` and `emEscrita`
+ * whole (an empty map inside `toMatchObject` matches any map).
+ */
+function lidoComo(rig: RigEnviarLi, esperado: Readonly<Record<string, unknown>>): void {
+  const { ocultos, emEscrita, ...resto } = esperado;
+  expect(rig.lido()).toMatchObject(resto);
+  if (ocultos !== undefined) expect(rig.lido().ocultos).toEqual(ocultos);
+  if (emEscrita !== undefined) expect(rig.lido().emEscrita).toEqual(emEscrita);
+}
+
 describe('mostrar: a created variation, once priced and stocked', () => {
   it('shown: its read, ONE PUT of the edit with `ativo: true`, the read-back; it leaves `ocultos`, its link says shown', async () => {
     const rig = await ateMostrar();
@@ -133,7 +144,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     expect(rig.lido().ocultos).toEqual({});
     expect(vinculo(rig)?.ativo).toBe(true);
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject(MOSTRADA);
+    lidoComo(rig, MOSTRADA);
     expect(rig.lido().avisos.map((n) => n.codigo)).not.toContain(N.opcoesDiferentes);
     expect(rig.filaPreco.chamadas.map((c) => c.payload.produtoId)).not.toContain(FILHO_2_ENVIAR_LI);
     conferir(rig);
@@ -157,7 +168,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     const rig = await ateMostrar();
     novoNaLoja(rig).preco_cheio = preco;
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject(fim);
+    lidoComo(rig, fim);
     expect(shows(rig)).toBe(n);
     conferir(rig);
   });
@@ -169,7 +180,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     const rig = await ateMostrar();
     Object.assign(rig.p.estado.estoque.get(NOVO) ?? {}, linha);
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject(fim);
+    lidoComo(rig, fim);
     expect(shows(rig)).toBe(n);
     conferir(rig);
   });
@@ -178,7 +189,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     const rig = await ateMostrar();
     Object.assign(novoNaLoja(rig), { ativo: true, preco_cheio: '0.00' });
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject(naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado));
+    lidoComo(rig, naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado));
     conferir(rig);
   });
 
@@ -187,7 +198,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     novoNaLoja(rig).removido = true;
     await rig.rodarTudo();
     expect(shows(rig)).toBe(0);
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.comProblemas, ocultos: OCULTO });
+    lidoComo(rig, { estado: E.erro, codigo: C.comProblemas, ocultos: OCULTO });
     expect(rig.lido().problemas).toEqual([
       expect.objectContaining({ produtoId: FILHO_2_ENVIAR_LI, codigo: C.produtoRemovido }),
     ]);
@@ -203,7 +214,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     expect(rig.lido().ocultos).toEqual(OCULTO);
     await rig.rodarTudo();
     expect(shows(rig)).toBe(1);
-    expect(rig.lido()).toMatchObject({ ...MOSTRADA, emEscrita: {} });
+    lidoComo(rig, { ...MOSTRADA, emEscrita: {} });
     conferir(rig);
   });
 
@@ -216,7 +227,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     });
     await rig.rodarTudo();
     expect(shows(rig)).toBeGreaterThan(0);
-    expect(rig.lido()).toMatchObject({
+    lidoComo(rig, {
       estado: E.erro,
       codigo: C.lojaNaoRespondeu,
       ocultos: OCULTO,
@@ -228,7 +239,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     const rig = await ateMostrar();
     novoNaLoja(rig).variacoes = [uriOpcaoLi(GRADE_ANUNCIO_LI, 599)];
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject(MOSTRADA);
+    lidoComo(rig, MOSTRADA);
     expect(rig.lido().avisos).toContainEqual(
       expect.objectContaining({ codigo: N.opcoesDiferentes, itens: ['SKU-A-2'] }),
     );
@@ -242,7 +253,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     );
     await rig.rodarTudo();
     expect(shows(rig)).toBe(1);
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.comProblemas, ocultos: OCULTO });
+    lidoComo(rig, { estado: E.erro, codigo: C.comProblemas, ocultos: OCULTO });
     expect(rig.lido().problemas).toEqual([
       expect.objectContaining({ produtoId: FILHO_2_ENVIAR_LI, codigo: C.recusadoPelaLoja }),
     ]);
@@ -257,7 +268,7 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     const rig = await ateMostrar({ loja: { gravacaoProduto: gravarProdutoApagandoLi([campo]) } });
     await rig.rodarTudo();
     expect(shows(rig)).toBe(1);
-    expect(rig.lido()).toMatchObject(fim);
+    lidoComo(rig, fim);
     conferir(rig);
   });
 
@@ -333,7 +344,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos: {} });
     const antes = rig.p.chamadas().length;
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.falhaInterna });
+    lidoComo(rig, { estado: E.erro, codigo: C.falhaInterna });
     expect(rig.p.chamadas().slice(antes)).toEqual([]);
     conferir(rig);
   });
@@ -341,7 +352,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
   it('a listing dry run ⇒ only reads: `simulado`, the show’s note naming the hidden variation, no price, stock or show call', async () => {
     const rig = await comOcultoAnterior({ ambiente: { [VALVULA_ENV_LI.anuncio]: MODO_LI.dryRun } });
     await rig.rodarTudo();
-    expect(rig.lido()).toMatchObject({ estado: E.simulado, ocultos: ANTES });
+    lidoComo(rig, { estado: E.simulado, ocultos: ANTES });
     expect(rig.lido().avisos.filter((n) => n.codigo === N.simulacao)).toEqual([
       expect.objectContaining({ itens: ['SKU-A-1'] }),
     ]);
@@ -365,7 +376,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     ]);
     expect(doMembro[1]?.corpo).toMatchObject({ gerenciado: true, quantidade: 3 });
     expect(rig.registroDosPosts).toEqual([]);
-    expect(rig.lido()).toMatchObject(MOSTRADA);
+    lidoComo(rig, MOSTRADA);
     conferir(rig);
   });
 
@@ -410,7 +421,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
       notas.map((codigo) => expect.objectContaining({ codigo, itens: ['SKU-A-1'] })),
     );
     expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toHaveLength(1);
-    expect(rig.lido()).toMatchObject(MOSTRADA);
+    lidoComo(rig, MOSTRADA);
     conferir(rig);
   });
 
@@ -425,7 +436,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     expect(doFilho(rig.filaEstoque.chamadas)).toEqual([
       expect.objectContaining({ origem: 'publicacao', geracao: 0 }),
     ]);
-    expect(rig.lido()).toMatchObject(MOSTRADA);
+    lidoComo(rig, MOSTRADA);
     conferir(rig);
   });
 
@@ -439,7 +450,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
       await rig.rodarTudo();
       expect(diretas(rig)).toEqual([]);
       expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
-      expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: C.comProblemas, ocultos: ANTES });
+      lidoComo(rig, { estado: E.erro, codigo: C.comProblemas, ocultos: ANTES });
       expect(rig.lido().problemas).toEqual([expect.objectContaining({ produtoId: FILHO, codigo })]);
       conferir(rig);
     },
@@ -453,7 +464,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     expect(doFilho(rig.filaPreco.chamadas)).toEqual([
       expect.objectContaining({ origem: 'manual', geracao: 0 }),
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: { [FILHO]: 999 } });
+    lidoComo(rig, { estado: E.concluido, ocultos: { [FILHO]: 999 } });
     conferir(rig);
   });
 
@@ -461,9 +472,7 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     const rig = await comOcultoAnterior({ ambiente: { [VALVULA_ENV_LI.preco]: MODO_LI.off } });
     await rig.rodarTudo();
     expect(rig.p.chamadas()).toEqual(['GET /v1/produto/500/', `GET ${DETALHE_FILHO}`]);
-    expect(rig.lido()).toMatchObject(
-      naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', ANTES),
-    );
+    lidoComo(rig, naoChegou('preco', MOTIVO_NAO_CHEGOU_LI.desligado, 'SKU-A-1', ANTES));
     conferir(rig);
   });
 });
@@ -546,7 +555,7 @@ describe('a whole family created by one Enviar', () => {
       [50, expect.objectContaining({ gerenciado: true, quantidade: 3 })],
       [50, expect.objectContaining({ gerenciado: true, quantidade: 3 })],
     ]);
-    expect(rig.lido()).toMatchObject({
+    lidoComo(rig, {
       estado: E.concluido,
       ocultos: {},
       emEscrita: {},
@@ -577,7 +586,7 @@ describe('a whole family created by one Enviar', () => {
     const antes = publicado(rig);
     expect((await publicar(rig, false)).slice(-3)).toEqual(FOTOS);
     expect(ativos(rig)).toEqual([false, true, true]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: { [RAIZ]: ID_RAIZ } });
+    lidoComo(rig, { estado: E.concluido, ocultos: { [RAIZ]: ID_RAIZ } });
     expect(publicado(rig)).toEqual(antes);
     conferir(rig);
   });
@@ -591,7 +600,7 @@ describe('a whole family created by one Enviar', () => {
     expect(rig.lido().avisos.filter((n) => n.codigo === N.novasComZero)).toEqual([
       expect.objectContaining({ itens: ['SKU-A-2'] }),
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 
@@ -618,7 +627,7 @@ describe('a whole family created by one Enviar', () => {
       [FILHO, 'publicacao'],
       [FILHO_2, 'publicacao'],
     ]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido });
+    lidoComo(rig, { estado: E.concluido });
     conferir(rig);
   });
 
@@ -628,7 +637,7 @@ describe('a whole family created by one Enviar', () => {
     expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
     expect(ativos(rig)).toEqual([true, true, true]);
     expect(publicado(rig)).toBe(true);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     expect(rig.registroDosPosts).toHaveLength(3);
     conferir(rig);
   });
@@ -647,7 +656,7 @@ describe('the gate under an Enviar', () => {
       `${RAIZ}/mostrar-pai`,
     ]);
     expect(rig.p.enviados('PUT', PUT_RAIZ)).toHaveLength(1);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 
@@ -659,7 +668,7 @@ describe('the gate under an Enviar', () => {
     expect(rig.p.enviados('PUT', PUT_RAIZ)).toEqual([]);
     expect(vinculoAtivo(rig, RAIZ, ID_RAIZ)).toBe(true);
     expect(publicado(rig)).toBe(true);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 
@@ -672,7 +681,7 @@ describe('the gate under an Enviar', () => {
     await publicar(rig, true);
     expect(ativos(rig)).toEqual([true, true, false]);
     expect(publicado(rig)).toBe(true);
-    expect(rig.lido()).toMatchObject({
+    lidoComo(rig, {
       estado: E.erro,
       codigo: C.comProblemas,
       ocultos: { [FILHO_2]: ID_2 },
@@ -700,7 +709,7 @@ describe('the gate under an Enviar', () => {
       const puts = rig.registroDosPuts.length;
       expect((await publicar(rig, true)).slice(-2)).toEqual(PORTAO);
       expect(rig.registroDosPuts.slice(puts)).toEqual([]);
-      expect(rig.lido()).toMatchObject(fim);
+      lidoComo(rig, fim);
       expect(rig.lido().avisos.filter((n) => n.codigo === N.simulacao)).toEqual(
         fim.estado === E.simulado ? [expect.objectContaining({ itens: ['SKU-A'] })] : [],
       );
@@ -718,7 +727,7 @@ describe('the gate under an Enviar', () => {
     await rig.rodarTudo();
     expect(rig.p.enviados('PUT', PUT_RAIZ)).toHaveLength(1);
     expect(publicado(rig)).toBe(true);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 
@@ -733,7 +742,7 @@ describe('the gate under an Enviar', () => {
     await rig.rodarTudo();
     expect(avisos).toHaveBeenCalledTimes(1);
     expect(publicado(rig)).toEqual(antes);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 });
@@ -767,7 +776,7 @@ describe('a Pausar takes over a running Enviar at each new step', () => {
     expect(t.doEnviar).toEqual(['outra-execucao 0']);
     expect(t.puts.filter((p) => /\/produto_(preco|estoque)\//.test(p.caminho))).toEqual([]);
     expect(t.puts.filter((p) => p.corpo.ativo === true)).toEqual([]);
-    expect(rig.lido()).toMatchObject({ acao: ACAO_ANUNCIO_LI.pausar, estado: E.concluido });
+    lidoComo(rig, { acao: ACAO_ANUNCIO_LI.pausar, estado: E.concluido });
     conferir(rig);
   }
 
@@ -817,7 +826,7 @@ describe('a Pausar takes over a running Enviar at each new step', () => {
     ]);
     expect(rig.registroDosPosts.map((p) => p.corpo.sku)).toEqual(['SKU-A', 'SKU-A-1', 'SKU-A-2']);
     expect(ativos(rig)).toEqual([true, true, true]);
-    expect(rig.lido()).toMatchObject({ estado: E.concluido, ocultos: {} });
+    lidoComo(rig, { estado: E.concluido, ocultos: {} });
     conferir(rig);
   });
 });
@@ -842,7 +851,7 @@ describe('what each publish step costs', () => {
         if (passo !== null && seq > 0)
           medidos.set(passo.etapa, [...(medidos.get(passo.etapa) ?? []), r.decorridoMs]);
       }
-      expect(rig.lido()).toMatchObject({ estado: E.concluido });
+      lidoComo(rig, { estado: E.concluido });
       const etapas = [
         ETAPA_ANUNCIO_LI.preco,
         ETAPA_ANUNCIO_LI.estoque,
