@@ -195,6 +195,7 @@ export function buildProd(item: GeneratorItem): TNFe_infNFe_det_prod {
   // (`vUnCom × qCom`); the discount lives here so SEFAZ rule 629 holds. The META
   // serializer places `vDesc` in XSD order (after vFrete/vSeg, before vOutro).
   if (item.vDesc != null && item.vDesc > 0) prod.vDesc = fmtMoney(item.vDesc);
+  if (item.vOutro != null && item.vOutro > 0) prod.vOutro = fmtMoney(item.vOutro);
   return prod;
 }
 

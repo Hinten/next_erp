@@ -20,10 +20,15 @@ import {
   type GeneratorRtc,
   type Payment,
 } from '@delfrance/integrations-nfe';
-import { microsToMillis } from '@delfrance/core/datetime';
+import { microsToMillis, parseIsoToMillis } from '@delfrance/core/datetime';
 import { roundReais } from '@delfrance/core/money';
+import { provaDeIdentidadeShopee } from '@delfrance/data/admin';
 import {
   MODALIDADE_FRETE,
+  INTEGRACAO_TIPO,
+  MARKETPLACE_PEDIDO_TIPO,
+  notaShopeeSchema,
+  type NotaShopee,
   IND_INTERMED_OPERACAO,
   FORMA_PAGAMENTO,
   SEVERIDADE_VIOLACAO,
@@ -149,7 +154,13 @@ export function ajusteDoItem(bundle: PedidoBundle, it: FiscalItem): AjusteIbsCbs
  * adjustment group is not built yet) says so, instead of surfacing as the
  * first item's tribute error.
  */
-function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, emitRtc: boolean) {
+function projetarNota(
+  original: PedidoBundle,
+  originais: ReadonlyArray<FiscalItem>,
+  emitRtc: boolean,
+  dhEmi: Date,
+) {
+  const { bundle, items, nota } = aplicarNotaShopee(original, originais, dhEmi);
   const enderecoEntrega = entregaDaOperacao(bundle);
   assertDocumentoEmitivel(bundle, items, emitRtc);
   const genItems = buildGenItems(
@@ -161,7 +172,80 @@ function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, em
   );
   const enderecoDest = validarEnderecos(bundle, enderecoEntrega);
   const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao, bundle.integracaoPath);
-  return { genItems, enderecoDest, enderecoEntrega, infIntermed };
+  return { genItems, enderecoDest, enderecoEntrega, infIntermed, bundle, items, nota };
+}
+
+const INICIO_VALIDACAO_SHOPEE = parseIsoToMillis('2027-01-01T00:00:00-03:00')!;
+
+// Only the fiscal copy sees the marketplace's gross prices and discounts.
+// The order, its freight costs and settlement legs remain independent.
+function aplicarNotaShopee(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, dhEmi: Date) {
+  const comum = { bundle, items, nota: null };
+  if (
+    bundle.frete?.modalidade !== MODALIDADE_FRETE.cif ||
+    (bundle.integracaoTipo !== INTEGRACAO_TIPO.shopee &&
+      !(
+        bundle.integracaoTipo == null &&
+        bundle.pedido.marketplace?.tipo === MARKETPLACE_PEDIDO_TIPO.shopee
+      )) ||
+    bundle.pedido.ehSaida === false ||
+    (bundle.operacao.finNFe ?? 1) !== 1 ||
+    // Match the upload flow's ownership check, including legacy imports.
+    // An independent copy can keep the account and modality.
+    provaDeIdentidadeShopee(bundle.pedidoId, bundle.pedido) === null
+  )
+    return comum;
+
+  const falha = (motivo: string) =>
+    new NFeOrchestratorError(
+      `Pedido '${bundle.pedidoId}' Shopee CIF: ${motivo} Reimporte o pedido antes de emitir a NF-e.`,
+    );
+  if (bundle.pedido.notaShopee == null) {
+    if (dhEmi.getTime() < INICIO_VALIDACAO_SHOPEE) return comum;
+    throw falha('A Shopee não retornou invoice_values.');
+  }
+  const parsed = notaShopeeSchema.safeParse(bundle.pedido.notaShopee);
+  if (!parsed.success) throw falha('Valores fiscais inválidos.');
+  const nota = parsed.data;
+  if ('erro' in nota) throw falha(nota.erro);
+  const linhas = new Map(nota.itens.map((l) => [l.id, l]));
+  if (linhas.size !== nota.itens.length || linhas.size !== items.length)
+    throw falha('Itens divergentes.');
+  const brutos = items.map((it) => {
+    const id = bundle.pedido.itens?.[it.produtoUid]?.[it.itemIndex]?.ensureUniqueId;
+    const linha = id == null ? null : linhas.get(id);
+    if (!linha || linha.quantidade !== it.quantidade || indTotFor(it) === '0') {
+      throw falha('Item, quantidade ou composição do total divergente.');
+    }
+    linhas.delete(linha.id);
+    const bruto = roundReais(linha.unitario * it.quantidade);
+    return {
+      ...it,
+      precoDeVenda: linha.unitario,
+      vProdBruto: bruto,
+      vProd: bruto,
+      descontoUnitario: null,
+    };
+  });
+  // Pin each share in cents before deriving the net taxable item bases.
+  const descontos = apportionDescontos(brutos, {
+    ...bundle,
+    pedido: { ...bundle.pedido, descontoTotal: nota.vDesc },
+  });
+  const fiscais = brutos.map((it, i) => ({
+    ...it,
+    descontoUnitario: descontos[i]! / it.quantidade,
+    vProd: roundReais(it.vProdBruto - descontos[i]!),
+  }));
+  return {
+    bundle: {
+      ...bundle,
+      pedido: { ...bundle.pedido, descontoTotal: 0 },
+      frete: { ...bundle.frete, valorCobrado: nota.vFrete },
+    },
+    items: fiscais,
+    nota,
+  };
 }
 
 /**
@@ -308,42 +392,21 @@ function validarEnderecos(bundle: PedidoBundle, enderecoEntrega: Endereco | null
   }
 }
 
-/**
- * Project the validated fiscal items + filial + cliente + operação +
- * counters into the typed `GeneratorInput`.
- *
- * **Fiscal-code resolution (CFOP / NCM / unidade / CEST).** Per the
- * Flutter resolver chain: the **item's** stamped imposto wins; when
- * a field is missing on the item we fall back to the operação's
- * matching field. Only when BOTH are missing do we throw. This
- * matches marketplace reality — many orders carry an operação-default
- * CFOP/NCM and only stamp item-level overrides for the products that
- * need them.
- */
-export function buildGeneratorInput(
+function totalizarNota(
   bundle: PedidoBundle,
   items: ReadonlyArray<FiscalItem>,
-  numeracao: number,
-  serie: number,
-  ambiente: NFeRuntime['ambiente'],
-  tpEmis: GeneratorInput['tpEmis'] = 1,
-  cNF?: string,
-  contingencia?: { readonly dhCont: Date | null; readonly xJust: string | null } | null,
-  emitRtc?: boolean,
-): GeneratorInput {
-  const { genItems, enderecoDest, enderecoEntrega, infIntermed } = projetarNota(
-    bundle,
-    items,
-    emitRtc === true,
-  );
-
+  genItems: GeneratorItem[],
+  emitRtc: boolean,
+  nota: Exclude<NotaShopee, { erro: string }> | null,
+) {
   // Compute frete value upfront so it can ride into both the totals
   // aggregator (NF-e level) and onto a det's prod.vFrete (item level)
   // when the issuer contracts the carrier (modalidade='0').
   const freteEmitente =
     bundle.frete?.modalidade === MODALIDADE_FRETE.cif && (bundle.frete.valorCobrado ?? 0) > 0;
   const vFrete = freteEmitente ? (bundle.frete!.valorCobrado as number) : 0;
-  if (vFrete > 0 && genItems.length > 0) {
+  const vOutro = nota?.vOutro ?? 0;
+  if ((vFrete > 0 || vOutro > 0) && genItems.length > 0) {
     // Mirror of Flutter `pedido_nfe_base.dart:932`: stamp the full frete
     // value onto the first <det>'s <prod>. Phase D could split this
     // proportionally across items; Flutter doesn't. The target must be the
@@ -361,7 +424,11 @@ export function buildGeneratorInput(
       );
     }
     const target = genItems[at]!;
-    genItems[at] = { ...target, vFrete };
+    genItems[at] = {
+      ...target,
+      ...(vFrete > 0 ? { vFrete } : {}),
+      ...(vOutro > 0 ? { vOutro } : {}),
+    };
   }
 
   // Total discount = Σ per-item <vDesc> (unit discount + apportioned
@@ -391,16 +458,54 @@ export function buildGeneratorInput(
       imposto: it.imposto,
       ajuste: ajusteDoItem(bundle, it),
     })),
-    { vFrete, vDesc },
+    { vFrete, vDesc, vOutro },
     { emitRtc: emitRtc === true, grupos: modoGruposFor(bundle) },
   );
+  if (
+    nota &&
+    (totals.vProd !== nota.vProd || totals.vDesc !== nota.vDesc || totals.vNF !== nota.vNF)
+  ) {
+    throw new NFeOrchestratorError(
+      `Pedido '${bundle.pedidoId}' Shopee CIF: totais divergentes (vNF ${totals.vNF.toFixed(2)}, invoice_expected_value ${nota.vNF.toFixed(2)}). Confira os itens e impostos antes de emitir.`,
+    );
+  }
+  return totals;
+}
+
+/**
+ * Project the validated fiscal items + filial + cliente + operação +
+ * counters into the typed `GeneratorInput`.
+ *
+ * **Fiscal-code resolution (CFOP / NCM / unidade / CEST).** Per the
+ * Flutter resolver chain: the **item's** stamped imposto wins; when
+ * a field is missing on the item we fall back to the operação's
+ * matching field. Only when BOTH are missing do we throw. This
+ * matches marketplace reality — many orders carry an operação-default
+ * CFOP/NCM and only stamp item-level overrides for the products that
+ * need them.
+ */
+export function buildGeneratorInput(
+  original: PedidoBundle,
+  originais: ReadonlyArray<FiscalItem>,
+  numeracao: number,
+  serie: number,
+  ambiente: NFeRuntime['ambiente'],
+  tpEmis: GeneratorInput['tpEmis'] = 1,
+  cNF?: string,
+  contingencia?: { readonly dhCont: Date | null; readonly xJust: string | null } | null,
+  emitRtc?: boolean,
+): GeneratorInput {
+  const dhEmi = new Date();
+  const { genItems, enderecoDest, enderecoEntrega, infIntermed, bundle, items, nota } =
+    projetarNota(original, originais, emitRtc === true, dhEmi);
+  const totals = totalizarNota(bundle, items, genItems, emitRtc === true, nota);
   // A freight the nota does not carry (FOB) is not paid by this nota either —
   // take it out of the payments BEFORE the guard and the troco decision below,
   // so it is neither a 866 nor turned into change. `<cobr>` reads the same list.
   // On a marketplace the pedido-level discount (Mercado Livre's coupon) is the
   // other amount a gross-recorded payment carries above vNF — see the function.
   const { pagamentos: pagamentosDaNota, freteForaDaNota } = separarPagamentoDeFreteFob(
-    bundle.pagamentos,
+    nota ? pagamentosShopeeCif(bundle.pagamentos, totals.vNF) : bundle.pagamentos,
     {
       vNF: totals.vNF,
       frete: bundle.frete,
@@ -537,7 +642,6 @@ export function buildGeneratorInput(
 
   const transpOpts = buildTranspFromFrete(bundle.frete);
   // ONE instant for the nota and for the forecast window judged against it.
-  const dhEmi = new Date();
   const rtc = emitRtc === true ? rtcDaNota(bundle, dhEmi, transpOpts.modFrete) : null;
   const cobr = buildCobrFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
@@ -771,7 +875,8 @@ export function assertNotaBuildable(
   items: ReadonlyArray<FiscalItem>,
   emitRtc: boolean,
 ): void {
-  projetarNota(bundle, items, emitRtc);
+  const p = projetarNota(bundle, items, emitRtc, new Date());
+  if (p.nota) totalizarNota(p.bundle, p.items, p.genItems, emitRtc, p.nota);
 }
 
 /**
@@ -868,6 +973,28 @@ export function apportionDescontos(
  * pedido-level discount.
  */
 export const DESCRICAO_PAGAMENTO_MARKETPLACE = 'Pagamento via marketplace';
+
+function pagamentoMarketplace(vNF: number): Pagamento {
+  return pagamentoSchema.parse({
+    valor: roundReais(vNF),
+    forma_de_pagamento: FORMA_PAGAMENTO.outros,
+    descricaoPagamento: DESCRICAO_PAGAMENTO_MARKETPLACE,
+    aVista: true,
+    duplicata: false,
+  });
+}
+
+function pagamentosShopeeCif(pagamentos: readonly Pagamento[], vNF: number): readonly Pagamento[] {
+  const pagantes = pagamentos.filter((p) => p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento);
+  if (
+    pagantes.length === 0 ||
+    roundReais(pagantes.reduce((sum, p) => sum + roundReais(p.valor), 0)) === vNF
+  )
+    return pagamentos;
+  // As with freight outside the note, the marketplace settlement can include
+  // buyer-only discounts/fees. Keep the method when there is a single leg.
+  return pagantes.length === 1 ? [{ ...pagantes[0]!, valor: vNF }] : [pagamentoMarketplace(vNF)];
+}
 
 /** What {@link separarPagamentoDeFreteFob} decided about the freight. */
 export interface FreteForaDaNota {
@@ -991,15 +1118,8 @@ export function separarPagamentoDeFreteFob(
     );
     const excessoNaNota = roundReais(somaNaNota - ctx.vNF);
     if (excessoNaNota > 0 && excessoNaNota <= permitido) {
-      const unico = pagamentoSchema.parse({
-        valor: roundReais(ctx.vNF),
-        forma_de_pagamento: FORMA_PAGAMENTO.outros,
-        descricaoPagamento: DESCRICAO_PAGAMENTO_MARKETPLACE,
-        aVista: true,
-        duplicata: false,
-      });
       return {
-        pagamentos: [unico],
+        pagamentos: [pagamentoMarketplace(ctx.vNF)],
         freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
       };
     }

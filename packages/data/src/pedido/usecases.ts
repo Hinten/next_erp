@@ -157,6 +157,7 @@ const CONCURRENCY_IGNORE = new Set<string>([
   'ultimaModificacao',
   'timestamp',
   'lastMarketplaceUpdate',
+  'notaShopee',
   ...CAMPOS_ESTOQUE_SYNC,
   'disputaAbertaEm',
   'devolucaoAbertaEm',

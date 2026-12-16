@@ -9,6 +9,21 @@ points inside its own section. ⚠️ The one byte-level difference:
 the settle-live table's pipes. The money section was added on 2026-11-24, when
 the guide kept only a pointer to it.
 
+## Brazil CIF invoices from January 1, 2027
+
+For CIF orders the importer requests `invoice_values` from `get_order_detail`.
+The stored freight mode takes precedence over a later account change.
+`notaShopee.ts` verifies the original line prices, subtracts seller discounts
+and caps platform discounts at commission plus service fees. Only buyer-paid
+shipping and the buyer installment fee enter `vFrete` and `vOutro`.
+
+The issuer uses `pedido.notaShopee` as soon as available. It checks the
+result against `invoice_expected_value` before sending. If the values are
+missing from January 1 (Brasília time), ambiguous or inconsistent, reimport
+the order and check the original lines before retrying. The settlement
+logic and floor described below still govern the financial records. FOB
+continues to use the previous invoice logic.
+
 ## The order's money (`dinheiroShopee.ts`, 2026-11-24)
 
 ONE pure module — no Firestore, no wire call, no clock, the `dinheiroAmazon.ts`

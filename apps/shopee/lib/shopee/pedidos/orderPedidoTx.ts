@@ -77,6 +77,7 @@ import {
   type FreteDoPedido,
   type ItemDoPedido,
   type MarketplacePedido,
+  type NotaShopee,
   type Pedido,
   type Volume,
 } from '@delfrance/schemas';
@@ -166,6 +167,27 @@ export interface SalvarPedidoShopeeArgs {
 function mesmasStrings(a: readonly string[] | null, b: readonly string[] | null): boolean {
   if (a == null || b == null) return a === b;
   return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function mesmaNota(a: NotaShopee | null, b: NotaShopee | null): boolean {
+  if (a == null || b == null) return a === b;
+  if ('erro' in a || 'erro' in b) return 'erro' in a && 'erro' in b && a.erro === b.erro;
+  return (
+    a.vProd === b.vProd &&
+    a.vDesc === b.vDesc &&
+    a.vFrete === b.vFrete &&
+    a.vOutro === b.vOutro &&
+    a.vNF === b.vNF &&
+    a.itens.length === b.itens.length &&
+    a.itens.every((item, i) => {
+      const outro = b.itens[i]!;
+      return (
+        item.id === outro.id &&
+        item.quantidade === outro.quantidade &&
+        item.unitario === outro.unitario
+      );
+    })
+  );
 }
 
 function mesmoMarketplace(
@@ -417,6 +439,7 @@ export async function salvarPedidoShopee(
         freteInicial: mapeado.dados.freteInicial,
         valorCobrado: mapeado.dados.valorCobrado,
         descontoTotal: mapeado.dados.descontoTotal,
+        ...(mapeado.dados.notaShopee != null ? { notaShopee: mapeado.dados.notaShopee } : {}),
         observacoesInternas: mapeado.dados.observacoesInternas,
         bloquearEmissaoNFe: mapeado.criacao.bloquearEmissaoNFe,
         marketplace: mapeado.sempre.marketplace,
@@ -578,6 +601,14 @@ export async function salvarPedidoShopee(
       // writer left (an NF-e failure, a manual note) is never erased.
       patch.error = null;
       grupos.add('sempre');
+    }
+
+    // Fiscal evidence is independent of escrow and user-edited prices. Even a
+    // frozen order can receive the first breakdown on a subsequent import.
+    const nota = mapeado.dados.notaShopee ?? null;
+    if (!mesmaNota(atual.notaShopee ?? null, nota)) {
+      patch.notaShopee = nota;
+      grupos.add('dados');
     }
 
     /* -- ONLY WHILE hasUserInteraction !== true -------------------------------- */

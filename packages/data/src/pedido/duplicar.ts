@@ -64,6 +64,7 @@ export const DUPLICAR_PEDIDO_STRIP_KEYS = [
   'foiImpresso',
   'dtImpressao',
   'lastMarketplaceUpdate',
+  'notaShopee',
   'ultimaModificacao',
   'timestamp',
   'dataFinalExpedicao',

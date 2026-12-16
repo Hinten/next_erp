@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { roundReais } from '@delfrance/core/money';
+import { makePedidoIdShopee } from '@delfrance/data/admin';
 import {
   CRT,
   CSOSN,
@@ -15,6 +16,7 @@ import {
   INTEGRACAO_TIPO,
   UF_SIGLA,
   freteDoPedidoSchema,
+  itemDoPedidoSchema,
   pagamentoSchema,
   type Endereco,
   type FreteDoPedido,
@@ -269,6 +271,88 @@ const ITEM_100 = [item({ precoDeVenda: 100, quantidade: 1 })];
 function build(bundle: PedidoBundle) {
   return buildGeneratorInput(bundle, ITEM_100, 7, 1, 'homologacao');
 }
+
+describe('Shopee CIF fiscal projection', () => {
+  const orderSn = '261215ABC';
+  const nota = {
+    vProd: 100,
+    vDesc: 32,
+    vFrete: 0,
+    vOutro: 3,
+    vNF: 71,
+    itens: [{ id: 'a', quantidade: 1, unitario: 100 }],
+  };
+  const pedido = {
+    numero: orderSn,
+    integracaoPedidoOuterRef: 'documents/integracao/I-1',
+    itens: { 'prod-1': [{ ensureUniqueId: 'a' }] },
+    descontoTotal: 15,
+    notaShopee: nota,
+  };
+  const base = {
+    ...fullBundle({
+      pedido,
+      integracaoTipo: INTEGRACAO_TIPO.shopee,
+      frete: freteDoPedidoSchema.parse({
+        estado: 'iniciado',
+        modalidade: MODALIDADE_FRETE.cif,
+        valorCobrado: 50,
+      }),
+      pagamentos: [
+        { valor: 60, forma_de_pagamento: FORMA_PAGAMENTO.outros },
+        { valor: 5, forma_de_pagamento: FORMA_PAGAMENTO.outros },
+      ],
+    }),
+    pedidoId: makePedidoIdShopee('I-1', orderSn),
+  };
+
+  it('zero freight overrides the estimate and multiple settlement legs stay untouched', () => {
+    const out = build(base);
+    expect(out.totalXml).toContain('<vFrete>0.00</vFrete>');
+    expect(out.totalXml).toContain('<vNF>71.00</vNF>');
+    expect(out.itens[0]).toMatchObject({ vProd: 100, vDesc: 32, vOutro: 3 });
+    expect(out.pagXml).toContain('<vPag>71.00</vPag>');
+    expect(base.pagamentos.map((p) => p.valor)).toEqual([60, 5]);
+    expect(base.frete?.valorCobrado).toBe(50);
+  });
+  it('blocks before allocation and during generation on a cent mismatch or changed items', () => {
+    for (const change of [
+      { ...nota, vNF: 71.01 },
+      { ...nota, itens: [{ ...nota.itens[0]!, quantidade: 2 }] },
+      { erro: 'invoice_values inválido' },
+    ]) {
+      const b = {
+        ...base,
+        pedido: { ...base.pedido, notaShopee: change },
+      };
+      expect(() => assertNotaBuildable(b, ITEM_100, false)).toThrow(/Shopee CIF/);
+      expect(() => build(b)).toThrow(/Shopee CIF/);
+    }
+  });
+  it('requires data only from midnight in Brasília, only for Shopee CIF', () => {
+    vi.useFakeTimers();
+    try {
+      const b = { ...base, pedido: { ...base.pedido, notaShopee: null }, pagamentos: [] };
+      vi.setSystemTime(new Date('2027-01-01T02:59:59Z'));
+      expect(build(b).totalXml).toContain('<vNF>135.00</vNF>');
+      vi.setSystemTime(new Date('2027-01-01T03:00:00Z'));
+      expect(() => build(b)).toThrow(/invoice_values/);
+      // Even with the same Shopee account, CIF mode and order number, a
+      // different document ID is ineligible for Shopee upload and validation.
+      const copy = { ...b, pedidoId: 'independent-copy' };
+      expect(() => assertNotaBuildable(copy, ITEM_100, false)).not.toThrow();
+      expect(build(copy).totalXml).toContain('<vNF>135.00</vNF>');
+      expect(
+        build({ ...b, frete: { ...base.frete!, modalidade: MODALIDADE_FRETE.fob } }).totalXml,
+      ).toContain('<vNF>85.00</vNF>');
+      expect(build({ ...b, integracaoTipo: INTEGRACAO_TIPO.amazon }).totalXml).toContain(
+        '<vNF>135.00</vNF>',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('buildGeneratorInput — Σ vPag ↔ vNF guard', () => {
   it('Σ vPag < vNF → throws naming both values (would be SEFAZ 865)', () => {
@@ -1841,6 +1925,62 @@ describe('CFOP ↔ idDest ↔ <entrega> on the generated XML (#422)', () => {
       enderecoDest: enderecoEntrega(fiscal),
       entrega,
     }) as unknown as PedidoBundle;
+
+  it('Shopee CIF serializes the original lines, discounts, freight and surcharge exactly once in each sum', () => {
+    const b = completo('SP', { tipo: 'enderecoFiscal' });
+    const orderSn = '261215XYZ';
+    const bundle = {
+      ...b,
+      pedidoId: makePedidoIdShopee('I-1', orderSn),
+      integracaoTipo: INTEGRACAO_TIPO.shopee,
+      frete: freteDoPedidoSchema.parse({
+        estado: 'iniciado',
+        modalidade: MODALIDADE_FRETE.cif,
+        valorCobrado: 85,
+      }),
+      pagamentos: [
+        pagamentoSchema.parse({ valor: 72.5, forma_de_pagamento: FORMA_PAGAMENTO.outros }),
+      ],
+      pedido: {
+        ...b.pedido,
+        numero: orderSn,
+        integracaoPedidoOuterRef: 'documents/integracao/I-1',
+        itens: {
+          'prod-1': [
+            itemDoPedidoSchema.parse({ ensureUniqueId: 'a', quantidade: 3, precoDeVenda: 15 }),
+            itemDoPedidoSchema.parse({ ensureUniqueId: 'b', quantidade: 1, precoDeVenda: 30 }),
+          ],
+        },
+        notaShopee: {
+          vProd: 100,
+          vDesc: 32,
+          vFrete: 10,
+          vOutro: 3,
+          vNF: 81,
+          itens: [
+            { id: 'b', quantidade: 1, unitario: 40 },
+            { id: 'a', quantidade: 3, unitario: 20 },
+          ],
+        },
+      },
+    };
+    const input = buildGeneratorInput(
+      bundle,
+      [item({ precoDeVenda: 15, quantidade: 3 }), item({ itemIndex: 1, precoDeVenda: 30 })],
+      7,
+      1,
+      'homologacao',
+    );
+    const { nfeXml } = generateNFe({ ...input, cNF: '00000001' });
+    expect(input.itens.map((i) => [i.vProd, i.vDesc])).toEqual([
+      [60, 19.2],
+      [40, 12.8],
+    ]);
+    expect(nfeXml.match(/<vFrete>10\.00<\/vFrete>/g)).toHaveLength(2);
+    expect(nfeXml.match(/<vOutro>3\.00<\/vOutro>/g)).toHaveLength(2);
+    expect(nfeXml).toContain('<vNF>81.00</vNF>');
+    expect(nfeXml).toContain('<vPag>81.00</vPag>');
+  });
 
   const CASES: Array<[string, 'SP' | 'RJ', EntregaDoPedido, string, string | null]> = [
     // [label, fiscal UF, entrega, expected idDest, expected entrega/UF]

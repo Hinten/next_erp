@@ -13,12 +13,12 @@
  *     own seam in `avisos/autorizacao.ts`, which the step-14 NF-e and step-15b
  *     despacho aviso resolves after the frete write go through with the same
  *     `nowMs`);
- *  2. `get_order_detail` — the authority for every field;
+ *  2. the stored pedido and conta determine whether `get_order_detail`
+ *     requests the Brazilian CIF invoice breakdown;
  *  3. `get_escrow_detail`, **CONTAINED**: it refines PRICES, and losing a
  *     refinement must not lose the pedido;
  *  4. produto resolution, memoised per `(item_id, model_id)` across the order;
- *  5. the stored pedido and the conta (their modalidade prices the order), the
- *     conta's active `int_frete` doc (one uncached query), the freight block
+ *  5. the conta's active `int_frete` doc (one uncached query), the freight block
  *     stamped with its ref, then the items — whose mapper closes the order's
  *     money through `dinheiroShopee.ts` (lines, `descontoTotal`, the floor, the
  *     freight, the NF-e total and the pagamento figures);
@@ -75,6 +75,7 @@ import {
 } from '@delfrance/data/admin/collections';
 import {
   idFromRef,
+  MODALIDADE_FRETE,
   recoverEnderecoFromCep,
   toOuterRef,
   type ClienteMatchKey,
@@ -85,6 +86,8 @@ import {
 } from '@delfrance/schemas';
 import {
   ShopeeApiError,
+  SHOPEE_ORDER_DETAIL_OPTIONAL_FIELDS,
+  shopeeCodigoCanonico,
   ShopeeHttpError,
   ShopeeNetworkError,
   ShopeeSchemaError,
@@ -581,14 +584,44 @@ export async function prepararImportacaoPedidoShopee(
 
   const client = await clienteShopee(db, integracaoId, deps);
 
+  const pedidoId = makePedidoIdShopee(integracaoId, orderSn);
+  // The cheap skip — see `resolverComprador`. The transaction re-checks.
+  const snapshot = await pedidoCollection.docRef(db, {}, pedidoId).get();
+  const armazenado = snapshot.exists ? ((snapshot.data() ?? {}) as Record<string, unknown>) : null;
+
+  const conta = await readConta(db, integracaoId);
+  // The modalidade the money is priced with: the stored block's (what the NF-e
+  // reads) on an existing pedido, else the conta's `modalidadeFreteImportacao`,
+  // else FOB — and the seed a CREATE writes. Rule 7's accepted residual: decided
+  // from the read above, outside the transaction; the block is never rewritten
+  // by an import and the Frete tab is read-only for a Shopee order.
+  const modalidade = modalidadeDoPedidoShopee(armazenado, conta?.modalidadeFreteImportacao);
+
+  // During rollout, a shop may reject the new optional field. Retry only
+  // that explicit rejection. Missing fiscal data still gates issuance.
+  const consulta = { orderSnList: [orderSn], requestOrderStatusPending: true };
   let detalhe;
   try {
-    detalhe = await client.getOrderDetail({
-      orderSnList: [orderSn],
-      // Without this a PENDING order's status is undocumented and
-      // `pending_terms` never comes back at all.
-      requestOrderStatusPending: true,
-    });
+    detalhe =
+      modalidade !== MODALIDADE_FRETE.cif
+        ? await client.getOrderDetail(consulta)
+        : await client
+            .getOrderDetail({
+              ...consulta,
+              responseOptionalFields: [
+                ...SHOPEE_ORDER_DETAIL_OPTIONAL_FIELDS.split(','),
+                'invoice_values',
+              ],
+            })
+            .catch((err: unknown) => {
+              if (
+                err instanceof ShopeeApiError &&
+                shopeeCodigoCanonico(err.code) === 'error_param' &&
+                err.providerMessage?.includes('invoice_values')
+              )
+                return client.getOrderDetail(consulta);
+              throw err;
+            });
   } catch (err) {
     // ⚠️ `order_not_found` classifies as kind `other`, so no reauth or rate-limit
     // subclass can carry that code — but the check is on the CODE, so widening
@@ -650,19 +683,6 @@ export async function prepararImportacaoPedidoShopee(
   const intFrete = await syncIntFreteShopee.buscarIntFreteDaConta(db, integracaoId, {
     apenasAtivo: true,
   });
-
-  const pedidoId = makePedidoIdShopee(integracaoId, orderSn);
-  // The cheap skip — see `resolverComprador`. The transaction re-checks.
-  const snapshot = await pedidoCollection.docRef(db, {}, pedidoId).get();
-  const armazenado = snapshot.exists ? ((snapshot.data() ?? {}) as Record<string, unknown>) : null;
-
-  const conta = await readConta(db, integracaoId);
-  // The modalidade the money is priced with: the stored block's (what the NF-e
-  // reads) on an existing pedido, else the conta's `modalidadeFreteImportacao`,
-  // else FOB — and the seed a CREATE writes. Rule 7's accepted residual: decided
-  // from the read above, outside the transaction; the block is never rewritten
-  // by an import and the Frete tab is read-only for a Shopee order.
-  const modalidade = modalidadeDoPedidoShopee(armazenado, conta?.modalidadeFreteImportacao);
 
   const { frete: freteMapeado, pesosObservados } = mapearFreteInicialShopee({
     detalhe: linha,
