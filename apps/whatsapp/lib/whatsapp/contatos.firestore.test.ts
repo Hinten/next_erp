@@ -1614,6 +1614,52 @@ describe('Trocar cliente moves a WhatsApp conversation to the right cliente', ()
     ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-a', conversaId: there.conversaId });
   });
 
+  it('refuses while a manual link is still recovering retained messages into the conversation', async () => {
+    await seedCliente();
+    await seedCliente('cliente-b', C);
+    await seedCliente('cliente-c', D);
+    // The operator linked the parked contact to cliente-a; its replay has not run yet.
+    const vinculo = whatsappVinculoCollection.docRef(db, {}, await park());
+    const decided = await confirmarVinculoWhatsapp(
+      db,
+      vinculo.id,
+      existingChoice('cliente-a', 'request-a'),
+      'operator-a',
+    );
+    // Another contact's unfinished recovery, into ANOTHER conversation, is not this one's.
+    const outro = await park(contato({ telefone: D, timestamp: T + 10 }));
+    await confirmarVinculoWhatsapp(
+      db,
+      outro,
+      existingChoice('cliente-c', 'request-c'),
+      'operator-a',
+    );
+    const conversaId = decided.conversaId;
+    const before = async () => ({
+      conversa: (await conversaCollection.docRef(db, {}, conversaId).get()).data(),
+      phone: (await identity('telefone', A).get()).data(),
+      vinculo: (await vinculo.get()).data(),
+    });
+
+    for (const estado of ['recuperando', 'erro'] as const) {
+      await vinculo.update({ estado });
+      const snapshot = await before();
+      await expect(troca(conversaId, 'cliente-a', 'cliente-b')).rejects.toMatchObject({
+        message:
+          'Ainda há mensagens retidas deste contato sendo recuperadas para esta conversa. Conclua a recuperação em "Contatos aguardando vínculo" antes de trocar o cliente.',
+      });
+      expect(await before()).toEqual(snapshot);
+    }
+    expect(await trocaEventos(conversaId)).toEqual([]);
+
+    // Once its history is recovered, the switch goes through.
+    await vinculo.update({ estado: 'resolvido' });
+    expect(await troca(conversaId, 'cliente-a', 'cliente-b')).toEqual({
+      conversaId,
+      clienteId: 'cliente-b',
+    });
+  });
+
   it("the old cliente's next conversation never lands in the one that moved", async () => {
     const conversaId = await linked();
     await troca(conversaId, 'cliente-a', 'cliente-b');

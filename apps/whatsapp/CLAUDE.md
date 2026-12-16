@@ -513,8 +513,10 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
   portfolio including a retired one with a successor; as `confirmadaManualmente`, boundary cleared)
   and the conversa's `clienteOuterRef`/`nome` — and writes an operator event. 409 when the conversa's
   cliente is no longer the one the operator saw, when it is not the canonical conversa, when the new
-  cliente already has a conversa here (never a merge), or when a moving BSUID would also reroute the
-  old cliente's conversa in another integration of the same portfolio. Past messages keep their `clienteMensagemOuterRef`;
+  cliente already has a conversa here (never a merge), when a moving BSUID would also reroute the
+  old cliente's conversa in another integration of the same portfolio, or while a manual link is
+  still recovering retained messages into it (`recuperando`/`erro`: its replay checks the binding's
+  cliente, so it could never finish after a switch; the operator finishes it from the queue first). Past messages keep their `clienteMensagemOuterRef`;
   the old cliente stays. ⚠️ A moved conversa keeps its id, which was derived from the OLD cliente,
   so `prepararConversa` gives that cliente's next conversa the next id in a fixed sequence.
 - Inbound messages carry clienteMensagemOuterRef and their original whatsappIdentidadeId;

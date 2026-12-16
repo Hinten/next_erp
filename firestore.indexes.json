@@ -3583,6 +3583,20 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "conversaId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "estado",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "whatsappVinculos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "estado",
           "order": "ASCENDING"
         },

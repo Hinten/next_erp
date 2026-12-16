@@ -8,6 +8,7 @@ import {
   mensagemCollection,
   whatsappConversaCollection,
   whatsappIdentidadeCollection,
+  whatsappVinculoCollection,
 } from '@delfrance/data/admin/collections';
 import {
   ESTADO_ENVIO,
@@ -54,6 +55,12 @@ export const LIMITE_IDENTIDADES_TROCA = 50;
  * integration of the portfolio. When the old cliente has a conversation in one
  * of those, the switch is refused instead of splitting the contact in two.
  *
+ * Also refused while an operator's manual link is still recovering retained
+ * messages into this conversation (`recuperando`/`erro`): that replay checks
+ * the binding's cliente against the conversation and its reservation, so it
+ * could never finish afterwards. The operator finishes it from the pending
+ * contacts queue first.
+ *
  * Past messages keep the `clienteMensagemOuterRef` they were received with:
  * history, which the inbox reads only to tell inbound from outbound. The old
  * cliente stays; an operator may delete an automatically created one.
@@ -98,7 +105,7 @@ export async function trocarClienteWhatsapp(
       {},
       conversaWhatsappKey(integracaoId, input.novoClienteId),
     );
-    const [contaSnap, claimAtual, claimNovo, anteriorSnap, novoSnap, identidades] =
+    const [contaSnap, claimAtual, claimNovo, anteriorSnap, novoSnap, identidades, recuperando] =
       await Promise.all([
         tx.get(integracaoCollection.docRef(db, {}, integracaoId)),
         tx.get(claimAtualRef),
@@ -110,6 +117,13 @@ export async function trocarClienteWhatsapp(
             .ref(db, {})
             .where('clienteId', '==', atualId)
             .limit(LIMITE_IDENTIDADES_TROCA),
+        ),
+        tx.get(
+          whatsappVinculoCollection
+            .ref(db, {})
+            .where('conversaId', '==', conversaId)
+            .where('estado', 'in', ['recuperando', 'erro'])
+            .limit(1),
         ),
       ]);
     if (!contaSnap.exists) throw new WhatsappVinculoConflitoError('Integração não encontrada.');
@@ -126,6 +140,10 @@ export async function trocarClienteWhatsapp(
         'O cliente escolhido já tem uma conversa nesta integração. Abra-a para continuar o atendimento.',
         input.novoClienteId,
         String(claimNovo.data()?.conversaId),
+      );
+    if (!recuperando.empty)
+      throw new WhatsappVinculoConflitoError(
+        'Ainda há mensagens retidas deste contato sendo recuperadas para esta conversa. Conclua a recuperação em "Contatos aguardando vínculo" antes de trocar o cliente.',
       );
     if (identidades.size >= LIMITE_IDENTIDADES_TROCA)
       throw new WhatsappVinculoConflitoError(
