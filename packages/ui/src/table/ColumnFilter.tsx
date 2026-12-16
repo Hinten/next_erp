@@ -247,7 +247,7 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
             ...(text?.smart
               ? [
                   { value: 'smart', label: 'Inteligente' },
-                  { value: 'eq', label: 'Igual a' },
+                  { value: 'eq', label: text.exactLabel ?? 'Igual a' },
                 ]
               : []),
             { value: 'contains', label: text?.containsLabel ?? 'Contém' },

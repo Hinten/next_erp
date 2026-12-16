@@ -377,6 +377,7 @@ function payload(over: Partial<MlStockSendTask> = {}): MlStockSendTask {
     userProductId: null,
     varLinkDocId: null,
     variacaoProdutoId: null,
+    variationId: null,
     linkDocId: 'link1',
     quantidade: 10,
     variations: null,
@@ -3333,6 +3334,166 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
       userProductId: 'MLBU-CHILD',
     });
     expect(h.db.docs(LINK_PATH).get('link1')).not.toHaveProperty('userProductId');
+  });
+
+  describe('a LEGACY variations[] member (multiorigem) — its UP lives on the VARIATION', () => {
+    // On a multiorigin account ML gives every variation of a legacy listing its
+    // own `user_product_id` on `GET /items` (observed live). The task carries the
+    // FAMILY item id plus the numeric variation id; the root's id, when present,
+    // is NOT this member's stock identity.
+    const legacyItem = {
+      id: 'MLB111',
+      user_product_id: 'MLBU-ROOT',
+      variations: [
+        { id: 101, available_quantity: 3, user_product_id: 'MLBU-V1' },
+        { id: 102, available_quantity: 9, user_product_id: 'MLBU-V2' },
+        { id: 103, available_quantity: 1 },
+      ],
+    };
+    const membro = (variationId: number) =>
+      payload({
+        kind: 'userProductStock',
+        itemId: 'MLB111',
+        quantidade: 4,
+        variationId,
+        variacaoProdutoId: 'CH2',
+        varLinkDocId: 'v2',
+      });
+
+    it("resolves the VARIATION's UP, writes stock to it, and stamps it on the member link", async () => {
+      const h = makeHarness({ getItem: async () => legacyItem });
+      seedLink(h.db, { estado: 'p' });
+      h.db.seed('produtos/CH2/variacaoMercadoLivre', 'v2', { id: 102 });
+
+      await expect(run(h, membro(102))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+      expect(h.getItem).toHaveBeenCalledWith('MLB111');
+      expect(h.getUserProductStock).toHaveBeenCalledWith('MLBU-V2');
+      expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledWith(
+        'MLBU-V2',
+        expect.anything(),
+        [expect.objectContaining({ quantity: 4 })],
+      );
+      // Never the root's — that would move another unit's stock.
+      expect(h.getUserProductStock).not.toHaveBeenCalledWith('MLBU-ROOT');
+      expect(h.db.docs('produtos/CH2/variacaoMercadoLivre').get('v2')).toMatchObject({
+        userProductId: 'MLBU-V2',
+      });
+      expect(h.db.docs(LINK_PATH).get('link1')).not.toHaveProperty('userProductId');
+    });
+
+    it('a variation gone from the listing is SKIPPED — never a latch that would stop its siblings', async () => {
+      const h = makeHarness({ getItem: async () => legacyItem });
+      seedLink(h.db, { estado: 'p' });
+
+      const res = await run(h, membro(999));
+
+      expect(res).toEqual({ outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' });
+      expect(h.getUserProductStock).not.toHaveBeenCalled();
+      expect(h.putUserProductSellerWarehouseStock).not.toHaveBeenCalled();
+      expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ estado: 'p' });
+    });
+
+    it('a variation ML gives no user_product_id is SKIPPED loudly — the family is not latched', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockClear();
+      const h = makeHarness({ getItem: async () => legacyItem });
+      seedLink(h.db, { estado: 'p' });
+
+      const res = await run(h, membro(103));
+
+      expect(res).toEqual({ outcome: 'skipped', reason: 'sem-user-product' });
+      expect(h.getUserProductStock).not.toHaveBeenCalled();
+      expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ estado: 'p' });
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('variação sem user_product_id'),
+        expect.objectContaining({ variationId: 103 }),
+      );
+    });
+
+    describe('a final rejection of ONE variation never latches the family', () => {
+      // Its member link has no `itemId` of its own (the variation lives on the
+      // family item), so the User-Products member recovery could never find it
+      // and fell back to `estado 'E'` on the FAMILY link — stopping every healthy
+      // sibling. And a latch on the member link would be sticky: "Reverificar
+      // anúncio" only re-reads members that HAVE an item. So the family item is
+      // verified, family-level truth is recorded on the family, and the
+      // variation itself is never latched.
+      const terminal = (getItem: () => Promise<unknown>) =>
+        makeHarness({
+          retryCount: LAST_ATTEMPT,
+          getItem: getItem as never,
+          putUserProductSellerWarehouseStock: async () => {
+            throw new MercadoLivreHttpError('ML 400: invalid stock', 400, null);
+          },
+        });
+      const stamped = () =>
+        payload({
+          kind: 'userProductStock',
+          itemId: 'MLB111',
+          userProductId: 'MLBU-V2',
+          quantidade: 4,
+          variationId: 102,
+          variacaoProdutoId: 'CH2',
+          varLinkDocId: 'v2',
+        });
+      const vivo = { ...legacyItem, status: 'active', sub_status: [] };
+
+      it('healthy listing, variation still there → diagnosis recorded, family NOT latched', async () => {
+        const h = terminal(async () => vivo);
+        seedLink(h.db, { estado: 'p' });
+        h.db.seed('produtos/CH2/variacaoMercadoLivre', 'v2', {
+          id: 102,
+          produtoMercadoLivreOuterRef: 'documents/produtos/PROD/produtoMercadoLivre/link1',
+        });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'erro-registrado', reason: 'payload-rejeitado' });
+        expect(h.getItem).toHaveBeenCalledWith('MLB111');
+        const link = h.db.docs(LINK_PATH).get('link1');
+        expect(link?.estado).not.toBe('E');
+        expect((link?.errors as string[])[0]).toContain('invalid stock');
+        expect(h.db.docs('produtos/CH2/variacaoMercadoLivre').get('v2')).not.toHaveProperty(
+          'estado',
+        );
+      });
+
+      it('the listing is paused on ML → its real status is recorded, without a latch', async () => {
+        const h = terminal(async () => ({ ...vivo, status: 'paused', sub_status: [] }));
+        seedLink(h.db, { estado: 'p' });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'erro-registrado', reason: 'anuncio-nao-enviavel' });
+        expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ status: 'paused' });
+        expect(h.db.docs(LINK_PATH).get('link1')?.estado).not.toBe('E');
+      });
+
+      it('the listing is gone (404) → the family is recorded closed, like any classic listing', async () => {
+        const h = terminal(async () => {
+          throw new MercadoLivreHttpError('ML 404: not found', 404, null);
+        });
+        seedLink(h.db, { estado: 'p' });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'erro-registrado', reason: 'anuncio-inexistente' });
+        expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ status: 'closed' });
+      });
+
+      it('the variation is gone from a healthy listing → skipped, nothing latched', async () => {
+        const h = terminal(async () => ({
+          ...vivo,
+          variations: vivo.variations.filter((v) => v.id !== 102),
+        }));
+        seedLink(h.db, { estado: 'p' });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' });
+        expect(h.db.docs(LINK_PATH).get('link1')?.estado).toBe('p');
+      });
+    });
   });
 
   it('a location without store_id / network_node_id is refused, never sent as empty strings', async () => {

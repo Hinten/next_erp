@@ -215,6 +215,7 @@ import {
 import {
   EVENTOS_DINHEIRO_AMAZON,
   EVENTOS_FRETE_AMAZON,
+  EVENTOS_INFO_AMAZON,
   MOTIVO_NAO_IMPORTADO_AMAZON,
   type EventoPedidoAmazon,
   type MotivoNaoImportadoAmazon,
@@ -632,6 +633,8 @@ const MENSAGEM_DO_CODIGO: Readonly<Record<CodigoLogPedidoAmazon, string>> = {
   'desconto-nao-detalhado':
     'desconto sem a parte do frete separada em item com frete; confira a NF-e antes de emitir',
   'imposto-destacado': 'imposto destacado nos valores da Amazon; confira a NF-e antes de emitir',
+  'desconto-coberto-pela-amazon':
+    'pagamento menor que a nota, coberto pelo valor que a Amazon repassa ao vendedor',
   'cancelado-nao-importado': 'pedido nunca visto já cancelado; não importado',
   'reversao-nao-importada': 'pedido nunca visto já revertido; não importado',
 };
@@ -920,7 +923,8 @@ export async function importarPedidoAmazon(
   }
   const { decisao } = gravacao.escrita;
   for (const evento of decisao.eventos) {
-    registrar(deps, contaId, orderId, 'WARNING', evento, {
+    const severidade = EVENTOS_INFO_AMAZON.has(evento) ? 'INFO' : 'WARNING';
+    registrar(deps, contaId, orderId, severidade, evento, {
       linhasDivergentes: decisao.contagens.linhasDivergentes,
       linhasPreservadas: decisao.contagens.linhasPreservadas,
       // A freight event (PR 7) also counts the packages: counts and Amazon's

@@ -46,6 +46,7 @@ import { usePipelineSnapshot } from '@delfrance/data/hooks/usePipelineSnapshot';
 import {
   type Pipeline,
   type PipelineOrderSpec,
+  type PipelineSearchSpec,
   PipelineUnsupportedError,
   buildPipeline,
   isPipelineSupported,
@@ -392,6 +393,16 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
     toFilters: (term: string) => ReadonlyArray<PipelineFieldFilter>;
     toForcedOrderBy?: (term: string) => { field: string; direction?: 'asc' | 'desc' } | undefined;
     resolveIds?: SearchIdResolver;
+    /** Ordered alternatives. Each runs against the same column filters and projection.
+     * Advance only after the current pipeline settles empty, including filtered-out ids. */
+    stages?: (term: string) => readonly {
+      filters?: PipelineFieldFilter[];
+      resolveIds?: SearchIdResolver;
+      orderBy?: PipelineOrderSpec;
+      search?: PipelineSearchSpec;
+      textSearch?: { query: string };
+      notice?: string;
+    }[];
     /**
      * Opt into WIDENING an empty result with a Firestore text search, on the
      * declared text index. Return the term to search for, or `undefined` to
@@ -683,12 +694,41 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // stale id list — fresh rows, wrong set. A resolved term always puts the list
   // on the frozen transport, so both refresh routes reach here: the monitor's
   // "Atualizar" and a completed action.
-  const searchResolve = useSearchIdResolution(searchConfig?.resolveIds, searchTerm, refreshKey);
+  const stages = useMemo(
+    () =>
+      searchTerm && searchConfig?.stages && isPipelineSupported(db)
+        ? searchConfig.stages(searchTerm)
+        : [],
+    [searchConfig, searchTerm, db],
+  );
+  // Pagination extends the successful stage. Filters, term and refresh restart it.
+  const smartColumn =
+    !searchTerm && isPipelineSupported(db)
+      ? Object.keys(filters).find(
+          (field) => filters[field]?.smart && fieldOverrides[field]?.textFilter?.smartFallbacks,
+        )
+      : undefined;
+  const columnFallbacks = smartColumn
+    ? (fieldOverrides[smartColumn]?.textFilter?.smartFallbacks?.(
+        String(filters[smartColumn]!.value),
+      ) ?? [])
+    : [];
+  const key =
+    stages.length || smartColumn ? JSON.stringify([searchTerm, filtersSerial, refreshKey]) : '';
+  const [progress, setProgress] = useState({ key, index: 0 });
+  if (key !== progress.key) setProgress({ key, index: 0 });
+  const stageIndex = key === progress.key ? progress.index : 0;
+  const stage = stages[stageIndex];
+  const searchResolve = useSearchIdResolution(
+    stage?.resolveIds ?? searchConfig?.resolveIds,
+    searchTerm,
+    refreshKey,
+  );
   const searchIdsActive = searchResolve.ids !== undefined;
   // While a resolution is in flight we do not yet know WHICH mode the term
   // belongs to, so neither mode may run: issuing the filter search first would
   // paint rows for a term that is about to resolve to different ones.
-  const searchResolving = searchResolve.loading;
+  const searchResolving = searchResolve.loading || (!!stage && !!searchResolve.error);
 
   // The page's own extra filters, widened by whatever the search term implies.
   // Kept as one value so every downstream consumer (serial, empty-list guard,
@@ -700,10 +740,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   const effectiveExtraFilters = useMemo<ReadonlyArray<PipelineFieldFilter> | undefined>(() => {
     if (!searchConfig || searchTerm === '') return extraFilters;
     if (searchIdsActive || searchResolving) return extraFilters;
-    const fromSearch = searchConfig.toFilters(searchTerm);
+    const fromSearch = stage ? (stage.filters ?? []) : searchConfig.toFilters(searchTerm);
     if (fromSearch.length === 0) return extraFilters;
     return [...(extraFilters ?? []), ...fromSearch];
-  }, [extraFilters, searchConfig, searchTerm, searchIdsActive, searchResolving]);
+  }, [extraFilters, searchConfig, searchTerm, searchIdsActive, searchResolving, stage]);
 
   // Value renderers for filters whose stored value is not self-describing.
   // A subcollection-lookup filter packs its child field into the value as
@@ -813,9 +853,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     return fromSearch ? [...fromSearch] : undefined;
   }, [lookupActive, subLookup.ids, searchResolve.ids]);
 
-  const lookupLoading = (lookupActive && subLookup.loading) || searchResolving;
+  const lookupLoading = (lookupActive && subLookup.loading) || searchResolve.loading;
   // No eligible ids yet (or no matches) → don't query the whole collection.
-  const lookupEmpty = combinedIds !== undefined && combinedIds.length === 0;
+  const lookupEmpty =
+    (combinedIds !== undefined && combinedIds.length === 0) || (!!stage && !!searchResolve.error);
   const idIn = combinedIds;
   // Is the row set restricted to a resolved id list at all — from EITHER
   // source, and including while one is still resolving? Only the pipeline can
@@ -833,11 +874,13 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // subcollection-lookup keys (which are resolved via `idIn`, not a where()).
   const serverFilters = useMemo<Record<string, ColumnFilterValue>>(() => {
     const presetKeys = new Set(presetFilters.map((p) => p.key));
-    return Object.fromEntries(
+    const active = Object.fromEntries(
       Object.entries(filters).filter(([k]) => !subLookupKeys.has(k) && !presetKeys.has(k)),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- filtersSerial stands in for filters: a value key, not an identity
-  }, [filtersSerial, subLookupKeys, presetFilters]);
+    if (smartColumn && stageIndex > 0) active[smartColumn] = columnFallbacks[stageIndex - 1]!;
+    return active;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fallbacks derive from filtersSerial
+  }, [filtersSerial, subLookupKeys, presetFilters, smartColumn, stageIndex]);
   const resolvedPresets = useMemo(
     () => resolvePresetFilters(presetFilters, filters),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serialized filter values
@@ -930,7 +973,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // a rule nothing on screen is applying.
   const searchForcedOrderBy =
     searchConfig && searchTerm !== '' && !searchIdsActive && !searchResolving
-      ? searchConfig.toForcedOrderBy?.(searchTerm)
+      ? stage
+        ? stage.orderBy
+        : searchConfig.toForcedOrderBy?.(searchTerm)
       : undefined;
   /**
    * A `between` filter makes its field an INEQUALITY, and Firestore requires an
@@ -963,7 +1008,12 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
         // otherwise the one sort that IS legal here would be the one the
         // operator could not reach, and the arrow would sit on a control that
         // does nothing.
-        direction: sort?.field === rangeFilterField ? sort.direction : ('desc' as const),
+        direction:
+          sort?.field === rangeFilterField
+            ? sort.direction
+            : rangeFilterField === smartColumn
+              ? ('asc' as const)
+              : ('desc' as const),
       }
     : undefined;
   /**
@@ -1142,6 +1192,8 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     if (extraEmpty) return null;
     try {
       return buildPipeline(db, {
+        ...(stage?.search && { search: stage.search }),
+        ...(stage?.textSearch && { textSearch: stage.textSearch }),
         predicate: resolvedPresets.predicate,
         collection: collection.resolvePath(pathContext),
         // Base equality filters (from meta.defaultQuery), the page-owned
@@ -1185,6 +1237,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     baseFiltersSerial,
     extraFiltersSerial,
     extraEmpty,
+    stage,
     columnPipelineFiltersSerial,
     idInSerial,
     lookupLoading,
@@ -1321,6 +1374,17 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       presetSerial,
     ],
   );
+
+  const tryNextStage =
+    (stageIndex + 1 < stages.length || stageIndex < columnFallbacks.length) &&
+    !lookupLoading &&
+    !extraEmpty &&
+    !resolvedPresets.error &&
+    !searchResolve.error &&
+    !subLookup.error &&
+    (lookupEmpty ||
+      (pipeline && fromPipeline.settledFor === pipeline && primaryRows?.length === 0));
+  if (tryNextStage) setProgress({ key, index: stageIndex + 1 });
 
   // The window the rows `snap` currently holds were fetched at.
   //
@@ -2140,6 +2204,17 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
           {/* The widening has to SAY it widened. Without this the operator reads
               rows that do not start with what they typed and concludes the
               search is broken — the results are correct, the surprise is not. */}
+          {smartColumn && stageIndex > 0 && !showSkeleton && !!rows?.length && (
+            <Text c="dimmed" size="sm">
+              Exibindo correspondências parciais de{' '}
+              {fieldOverrides[smartColumn]?.label ?? smartColumn}.
+            </Text>
+          )}
+          {stage?.notice && !showSkeleton && !!rows?.length && (
+            <Text c="dimmed" size="sm">
+              {stage.notice}
+            </Text>
+          )}
           {widenAtivo && (
             <Text c="dimmed" size="sm">
               Nenhum nome começa com “{searchTerm}”. Mostrando nomes que contêm essa palavra.

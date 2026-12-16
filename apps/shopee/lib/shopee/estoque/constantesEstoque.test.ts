@@ -58,21 +58,24 @@ afterEach(() => {
 });
 
 describe('a superfície do módulo', () => {
-  it('1 — exporta EXATAMENTE estes trinta e três nomes', () => {
+  it('1 — exporta EXATAMENTE estes trinta e seis nomes', () => {
     // O conjunto é o pino: `constantesEstoque.ts` é lido POR CAMINHO pelo
     // preflight do deploy e importado por doze módulos desta pasta, então um
     // nome que aparece ou some sem que ninguém decida é exatamente o que se
     // quer ver vermelho. (Um `export type` não entra aqui — `MotivoDePausa` não
     // existe em tempo de execução.)
     expect(Object.keys(constantes).sort()).toEqual([
+      'CHAVES_POR_LEITURA_DE_CABECALHO',
       'ENVIO_MANUAL_MAX_TENTATIVAS',
       'ENVIO_MANUAL_RETRY_DELAY_MS',
+      'FAMILIAS_POR_PROJECAO',
       'MAX_MODELOS_POR_TASK',
       'MAX_PAGES_PER_SWEEP',
       'MOTIVOS_DE_PAUSA',
       'PAUSA_FERIAS_H',
       'PAUSA_LOJA_H',
       'PAUSE_REENQUEUE_JITTER_MAX_S',
+      'PROJECOES_EM_PARALELO',
       'SHOPEE_ENVIO_ESTOQUE_MAX_PRODUTOS',
       'SHOPEE_STOCK_SEND_QUEUE',
       'SHOPEE_STOCK_SYNC_FLAG_ENV',

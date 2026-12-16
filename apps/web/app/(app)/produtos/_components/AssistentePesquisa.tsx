@@ -9,6 +9,7 @@ import {
 } from '@delfrance/schemas';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { useAuth } from '@/lib/auth';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { AdminClientHttpError, AdminClientNetworkError } from '@/lib/firebase/callable';
 import { pesquisarProdutoPublico } from '@/lib/produtos/assistente/client';
@@ -73,7 +74,7 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
           <CollectionSelect
             collection={produtoCollection}
             labelField="nome"
-            searchFields={['nome', 'sku']}
+            searchOptions={pesquisarProdutos}
             fieldName="assistente.referencia"
             label="Buscar produto por nome ou SKU"
             value={referencia?.ref}

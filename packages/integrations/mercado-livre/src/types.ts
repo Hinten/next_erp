@@ -225,6 +225,17 @@ export const itemVariationSchema = z
     seller_custom_field: z.string().nullable().optional(),
     /** User-Products model: each variation is its own item. */
     item_relations: z.array(z.unknown()).nullable().optional(),
+    /**
+     * The variation's own User Product — the STOCK identity on a multiorigin
+     * (`warehouse_management`) account (#706), where every variation of a
+     * legacy `variations[]` listing carries one even though the item itself
+     * has none (seen on a live account). Read by the multiorigin stock send.
+     *
+     * `.catch(null)`: this schema parses every `GET /items`, the import
+     * included, so an unexpected shape here must cost this one field, never
+     * the whole listing.
+     */
+    user_product_id: z.string().nullable().optional().catch(null),
     attribute_combinations: z.array(itemAttributeSchema).nullable().optional(),
     attributes: z.array(itemAttributeSchema).nullable().optional(),
     picture_ids: z.array(z.string()).nullable().optional(),

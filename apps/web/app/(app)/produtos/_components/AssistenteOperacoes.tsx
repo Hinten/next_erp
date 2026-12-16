@@ -15,6 +15,7 @@ import {
 } from '@delfrance/schemas';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { sugerirPrecosAssistente } from '@/lib/produtos/assistente/precos';
 import { lerDoRascunho, valorDoRascunhoIgual } from '@/lib/produtos/assistente/rascunho';
@@ -279,7 +280,7 @@ export function AssistenteOperacoes({
                 key={sugestaoKit ?? 'manual'}
                 collection={produtoCollection}
                 labelField="nome"
-                searchFields={['nome', 'sku']}
+                searchOptions={pesquisarProdutos}
                 initialSearch={termoKit}
                 fieldName="assistente.componenteKit"
                 label="Produto do kit"

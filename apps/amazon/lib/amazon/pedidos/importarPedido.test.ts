@@ -14,6 +14,7 @@ import { __resetAllReadCaches } from '@delfrance/data/admin/cache';
 import {
   EFEITO_ESTOQUE_NENHUM,
   ESTADO_PEDIDO,
+  FORMA_PAGAMENTO,
   MODALIDADE_FRETE,
   MOTIVO_CONTA_AMAZON,
   MOTIVO_PEDIDO_AMAZON,
@@ -2670,6 +2671,48 @@ describe('★ PR 5-f — a money shape the pagamento check cannot see ⇒ a pedi
     await zero.importar(comImposto('0.00'));
     expect(incidente(zero, 'amz-imposto-destacado')).toBeUndefined();
     expect(linhasDoCodigo(zero, 'imposto-destacado')).toEqual([]);
+  });
+});
+
+describe('★ a discount Amazon paid (a Pix discount): no pagamento-divergente, ONE INFO count line', () => {
+  /** One 100.00 line paid 95.00 by Pix, with `recebido` as the seller's proceeds. */
+  const pix = (recebido: string) =>
+    pedido({
+      status: 'UNSHIPPED',
+      linhas: [linhaAmazon('L1', { qtd: 1, preco: '100.00' })],
+      pagamento: [execucaoAmazon('Pix', '95.00')],
+      extra: { ...comprador(), proceeds: { grandTotal: brl(recebido) } },
+    });
+  const linhasDoEvento = (ex: Execucao) =>
+    ex.h.log.linhas.filter(
+      (l) => l.meta?.evento === 'pedido' && l.meta.codigo === 'desconto-coberto-pela-amazon',
+    );
+
+  it('proceeds = the note’s total ⇒ the pagamento at the total (Pix), no incidente, the line at INFO with ids only', async () => {
+    const ex = montar();
+    await ex.importar(pix('100.00'));
+    expect(ex.h.db.ler(`${CAMINHO}/pagamentos/${PEDIDO_ID}`)).toMatchObject({
+      valor: 100,
+      forma_de_pagamento: FORMA_PAGAMENTO.pix,
+      status_pagamento: STATUS_PAGAMENTO.aprovado,
+    });
+    expect(incidente(ex, 'amz-pagamento-divergente')).toBeUndefined();
+    const linhas = linhasDoEvento(ex);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]?.nivel).toBe('info');
+    expect(linhas[0]?.meta).toMatchObject({ pedido: ORDER_ID_TESTE, conta: CONTA_IMPORTADOR });
+    // Counts only: never an amount.
+    expect(JSON.stringify(linhas[0]?.meta)).not.toMatch(/95|100/);
+  });
+
+  it('NEAR-MISS: proceeds one centavo below ⇒ amz-pagamento-divergente, as before, and no line', async () => {
+    const ex = montar();
+    await ex.importar(pix('99.99'));
+    expect(incidente(ex, 'amz-pagamento-divergente')).toMatchObject({
+      subtipo: 'pagamento-divergente',
+    });
+    expect(ex.h.db.ler(`${CAMINHO}/pagamentos/${PEDIDO_ID}`)).toMatchObject({ valor: 100 });
+    expect(linhasDoEvento(ex)).toEqual([]);
   });
 });
 

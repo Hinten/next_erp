@@ -377,8 +377,8 @@ const INVENTARIO = {
     'CALLS `termosDaBuscaShopee` to split the validated `q` into the words `buscarCategorias` (its own row) matches; the route folds nothing of its own. Equal and distinct are that row\'s. Near-miss: `busca/route.test.ts` — "⚠️ QUASE: uma letra diferente não acha nada — resultados vazios é uma resposta", paired with "acha pelo nome sem acento nem caixa e devolve o caminho a partir da raiz".',
   'apps/web/app/(app)/canais/shopee/_components/AdicionarMarcasShopeeModal.tsx':
     'CALLS `termosDaBuscaShopee` + `correspondeABuscaShopee` verbatim to filter the brand pages ALREADY LOADED by their original and display names (Shopee\'s `get_brand_list` has no name search). It decides only which rows are SHOWN: a brand ticked and then hidden stays ticked and is handed on, and the count says what the filter covered. Equal: `ACAI` finds «Açaí Brasil»; `originals` finds Adidas through its display name «adidas Originals». Distinct: `nikr` hides «Nike». Near-miss: `AdicionarMarcasShopeeModal.test.tsx` — "⚠️ NEAR-MISS: another letter is another brand — `nikr` hides Nike, and says the miss may be unloaded", paired with "EQUAL pair: case and accents fold away, and the DISPLAY name counts too".',
-  'apps/web/app/(app)/produtos/page.tsx':
-    'Comment only — `produtoSearch.toTextQuery` returns the RAW term and its docblock names `sanitizeSearchDsl` to say why it must not pre-quote (quoting neutralises the DSL operators but also suppresses the pt-BR analyzer, so `Leao` stops reaching `Leão`). The call itself is in `TableView`, above. Nothing here decides sameness.',
+  'apps/web/lib/produtos/pesquisaProduto.ts':
+    'Not a comparison. `sanitizeSearchDsl` prepares the indexed word query and skips it for operator-only input. SKU, GTIN, document IDs, name prefixes and substring searches keep the original trimmed term.',
   'packages/ai/src/cells.ts':
     'Comment only — names `normalizeLoose` when explaining a neighbouring trade. No fold.',
   'packages/data/src/produto/usecases.ts':

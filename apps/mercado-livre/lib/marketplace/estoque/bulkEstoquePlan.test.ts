@@ -59,8 +59,8 @@ const { mockPipelinesExports, FakeChain, Expr } = vi.hoisted(() => {
      * Firestore handle, so a structural `toEqual` on the raw object would
      * compare the client rather than the query.
      */
-    documents(refs: ReadonlyArray<{ path?: string; id?: string }>): this {
-      return this.push('documents', [refs.map((r) => r.path ?? r.id ?? String(r))]);
+    documents(refs: ReadonlyArray<{ refPath?: string; path?: string; id?: string }>): this {
+      return this.push('documents', [refs.map((r) => r.refPath ?? r.path ?? r.id ?? String(r))]);
     }
     where(condition: unknown): this {
       return this.push('where', [condition]);
@@ -142,6 +142,9 @@ import { ESTADO_PUBLICACAO_ML } from '@delfrance/schemas';
 
 import {
   ESTOQUE_MIN,
+  FAMILIES_PER_PROJECTION,
+  KEYS_PER_HEADER_READ,
+  PROJECTIONS_IN_FLIGHT,
   type FamilyChild,
   type FamilyMember,
   MERCADO_LIVRE_STOCK_SEND_QUEUE,
@@ -203,6 +206,12 @@ type RecordedStage = { stage: string; args: unknown[] };
 class FakeDb {
   readonly pipelineExecutions: RecordedStage[][] = [];
   private readonly pipelinePages: DocData[][] = [];
+  /**
+   * Answers each execution from its RECORDED stages when set (the discovery
+   * runs several reads per page, some of them concurrently, so a FIFO of pages
+   * cannot say which read gets which answer); the queue otherwise.
+   */
+  responder: ((stages: RecordedStage[]) => DocData[] | Promise<DocData[]>) | null = null;
 
   queuePipelinePage(rows: DocData[]): void {
     this.pipelinePages.push(rows);
@@ -211,7 +220,8 @@ class FakeDb {
   pipeline(): InstanceType<typeof FakeChain> {
     return new FakeChain(async (stages) => {
       this.pipelineExecutions.push(stages);
-      const rows = this.pipelinePages.shift() ?? [];
+      const rows =
+        this.responder != null ? await this.responder(stages) : (this.pipelinePages.shift() ?? []);
       return { results: rows.map((d) => ({ data: () => d })) };
     });
   }
@@ -265,8 +275,6 @@ const asc = (name: string) => ({ kind: 'asc', f: f(name) });
 const docId = (of: unknown) => ({ kind: 'documentId', of });
 const coal = (...xs: unknown[]) => ({ kind: 'coalesce', xs });
 const arr = (elements: unknown[]) => ({ kind: 'array', elements });
-const logicalMax = (...xs: unknown[]) => ({ kind: 'logicalMaximum', xs });
-const maxOf = (fld: string) => ({ kind: 'maximum', f: fld });
 const sumOf = (fld: string) => ({ kind: 'sum', f: fld });
 const countIfOf = (b: unknown) => ({ kind: 'countIf', b });
 const notOf = (b: unknown) => ({ kind: 'not', b });
@@ -300,15 +308,6 @@ const ownEstoqueSub = () => ({
   ],
 });
 
-const ownEstoqueMaxSub = () => ({
-  kind: 'scalarSubquery',
-  stages: [
-    { stage: 'subcollection', args: ['estoques'] },
-    { stage: 'where', args: [depOr] },
-    { stage: 'aggregate', args: [alias('max', maxOf('ultimaModificacao'))] },
-  ],
-});
-
 // Both kit joins are guarded: empty-IN semantics for equalAny are
 // undocumented, so a `conditional` short-circuits the empty-key-list
 // (non-kit, dominant) path — array fallback `[]`, scalar fallback null.
@@ -336,19 +335,6 @@ const compEstoquesSub = (keysVar: string) =>
   );
 
 const kitKeysDef = (name: string) => alias(name, coal(f('componentesKitKeys'), arr([])));
-
-// Children's OWN estoques only — the component arm that used to nest here is
-// gone (ADR 0014), which also removes this subquery's `define` and with it the
-// repo's only third-level correlated nesting.
-const maxChildrenSub = () => ({
-  kind: 'scalarSubquery',
-  stages: [
-    { stage: 'collection', args: ['produtos'] },
-    { stage: 'where', args: [eq(f('paiId'), vr('anchorId'))] },
-    { stage: 'select', args: [alias('m', ownEstoqueMaxSub())] },
-    { stage: 'aggregate', args: [alias('max', maxOf('m'))] },
-  ],
-});
 
 // ARRAY join, no limit(1): a produto can hold SEVERAL live listings on ONE
 // conta and every one receives stock (functions.dart:275-282).
@@ -448,52 +434,152 @@ const s1After = (anchorId: string) =>
     gt(f('__name__'), { kind: 'constant', v: { refPath: `produtos/${anchorId}` } }),
   );
 
+/** The S6 projection's select list — the ONE list both fetchers select with. */
+const projectionSelect = () => [
+  alias('anchorId', vr('anchorId')),
+  'ehKit',
+  'ehKitVirtual',
+  'publicado',
+  'componentesKit',
+  'integracoesComProduto',
+  'timestamp',
+  alias('estoque', ownEstoqueSub()),
+  alias('componentEstoques', compEstoquesSub('anchorKitKeys')),
+  alias('links', linkSub()),
+  alias('children', childrenSub()),
+];
+
+/** The recorded `documents()` argument for these produto ids. */
+const paths = (ids: readonly string[]) => ids.map((id) => `produtos/${id}`);
+
 /**
- * The full documented THE-query stage tree for ONE page (one execution):
- * S1 where → S2 define (plain) → S3 addFields (the subquery-embed site) →
- * S4 where over the added FIELDS → S5 sort+limit → S6 select. Neither the sales
- * signal NOR the component window arm is here: a kit sale stamps the kit's own
- * estoque doc, and "did the number change" is answered by the uncorrelated
- * ledger pre-pass (its own describe below). ADR 0014.
+ * ONE projection batch: a `documents()` key read of the batch's anchors, the
+ * plain define, sort, and THE S6 projection. There is no window term in it —
+ * the window was answered before any family was projected.
  */
-function expectedStages(s1: unknown, limit: number, changedSinceMs = FROM_MS): RecordedStage[] {
-  return [
-    { stage: 'collection', args: ['produtos'] },
-    { stage: 'where', args: [s1] },
-    {
-      stage: 'define',
-      args: [
-        alias('anchorId', docId(f('__name__'))),
-        alias('anchorKitKeys', coal(f('componentesKitKeys'), arr([]))),
-      ],
-    },
-    {
-      stage: 'addFields',
-      args: [alias('maxOwn', ownEstoqueMaxSub()), alias('maxChildren', maxChildrenSub())],
-    },
-    {
-      stage: 'where',
-      args: [gt(coal(logicalMax(f('maxOwn'), f('maxChildren')), 0), changedSinceMs)],
-    },
-    { stage: 'sort', args: [asc('__name__')] },
-    { stage: 'limit', args: [limit] },
-    {
-      stage: 'select',
-      args: [
-        alias('anchorId', vr('anchorId')),
-        'ehKit',
-        'ehKitVirtual',
-        'publicado',
-        'componentesKit',
-        'integracoesComProduto',
-        'timestamp',
-        alias('estoque', ownEstoqueSub()),
-        alias('componentEstoques', compEstoquesSub('anchorKitKeys')),
-        alias('links', linkSub()),
-        alias('children', childrenSub()),
-      ],
-    },
-  ];
+const projectionStages = (recordedPaths: readonly string[]): RecordedStage[] => [
+  { stage: 'documents', args: [recordedPaths] },
+  {
+    stage: 'define',
+    args: [alias('anchorId', docId(f('__name__'))), kitKeysDef('anchorKitKeys')],
+  },
+  { stage: 'sort', args: [asc('__name__')] },
+  { stage: 'select', args: projectionSelect() },
+];
+
+/** The reconciliação tier's anchor page: the S1 scan, ids only. */
+const forceAllStages = (s1: unknown, limit: number): RecordedStage[] => [
+  { stage: 'collection', args: ['produtos'] },
+  { stage: 'where', args: [s1] },
+  { stage: 'sort', args: [asc('__name__')] },
+  { stage: 'limit', args: [limit] },
+  { stage: 'select', args: [alias('anchorId', docId(f('__name__')))] },
+];
+
+/** The window read: the moved estoques at this depósito, by collection group. */
+const windowStages = (changedSinceMs: number): RecordedStage[] => [
+  { stage: 'collectionGroup', args: ['estoques'] },
+  {
+    stage: 'where',
+    args: [
+      AND(
+        inAny(f('depositoOuterRef'), [
+          `documents/depositos/${DEPOSITO_ID}`,
+          `depositos/${DEPOSITO_ID}`,
+        ]),
+        gt(f('ultimaModificacao'), changedSinceMs),
+      ),
+    ],
+  },
+  { stage: 'select', args: [alias('ref', f('__name__'))] },
+];
+
+/** A produto of the fake catalogue. An ABSENT `paiId` key is an absent field. */
+interface FakeProduto {
+  readonly paiId?: unknown;
+  readonly integracoes?: readonly string[];
+  /** Extra projected fields for this produto's family row. */
+  readonly row?: DocData;
+}
+
+interface FakeCatalogue {
+  /** The window range's answer: estoque refs (a path string, or any raw value). */
+  readonly changedEstoques?: readonly unknown[];
+  readonly produtos?: Readonly<Record<string, FakeProduto>>;
+  /** The S1 anchor scan's answer, in order (sliced by the recorded `limit`). */
+  readonly s1Anchors?: readonly string[];
+}
+
+function naoNulo<T>(value: T | null | undefined, what: string): T {
+  if (value == null) throw new Error(`expected ${what}`);
+  return value;
+}
+
+/**
+ * The server's side of every discovery read, simulated over plain data and
+ * routed by the read's SOURCE stage. It does not evaluate the window range —
+ * `changedEstoques` IS the range's answer — but it does evaluate the S1
+ * admission the way the server would (`paiId` present and null, the conta in
+ * the array), so what the assertions see are the reader's own decisions.
+ */
+function responderFor(cat: FakeCatalogue): (stages: RecordedStage[]) => DocData[] {
+  const produtos = cat.produtos ?? {};
+  return (stages) => {
+    const source = naoNulo(stages[0], 'source stage');
+    if (source.stage === 'collectionGroup') {
+      return (cat.changedEstoques ?? []).map((ref) =>
+        typeof ref === 'string' ? { ref: { path: ref } } : { ref },
+      );
+    }
+    if (source.stage === 'collection') {
+      const limit = stages.find((s) => s.stage === 'limit')?.args[0] as number | undefined;
+      return (cat.s1Anchors ?? []).slice(0, limit).map((anchorId) => ({ anchorId }));
+    }
+    if (source.stage !== 'documents') throw new Error(`unexpected source: ${source.stage}`);
+
+    const ids = (source.args[0] as string[]).map((p) => p.replace(/^produtos\//, ''));
+    const present = ids.filter((id) => produtos[id] !== undefined);
+    const kinds = stages.map((s) => s.stage);
+    if (kinds.includes('define')) {
+      return present.map((id) => ({ anchorId: id, ...(produtos[id]?.row ?? {}) }));
+    }
+    if (kinds.includes('where')) {
+      return present
+        .filter((id) => {
+          const p = naoNulo(produtos[id], id);
+          return 'paiId' in p && p.paiId === null && (p.integracoes ?? []).includes(CONTA);
+        })
+        .map((anchorId) => ({ anchorId }));
+    }
+    return present.map((id) => {
+      const p = naoNulo(produtos[id], id);
+      return 'paiId' in p ? { produtoId: id, paiId: p.paiId } : { produtoId: id };
+    });
+  };
+}
+
+function dbWith(cat: FakeCatalogue): FakeDb {
+  const db = new FakeDb();
+  db.responder = responderFor(cat);
+  return db;
+}
+
+const estoqueOf = (produtoId: string, estoqueId = 'e1') =>
+  `produtos/${produtoId}/estoques/${estoqueId}`;
+
+/** An anchor of this conta — `paiId: null`, the conta in the array. */
+const ANCHOR: FakeProduto = { paiId: null, integracoes: [CONTA] };
+const childOf = (paiId: string): FakeProduto => ({ paiId });
+const anchorsCatalogue = (ids: readonly string[]) =>
+  Object.fromEntries(ids.map((id) => [id, ANCHOR]));
+
+/** Every projection batch the run executed, as the list of ids each one read. */
+function projectedBatches(db: FakeDb): string[][] {
+  return db.pipelineExecutions
+    .filter((e) => e.some((s) => s.stage === 'define'))
+    .map((e) =>
+      (naoNulo(e[0], 'source').args[0] as string[]).map((p) => p.replace(/^produtos\//, '')),
+    );
 }
 
 /** A fully-defaulted family member for the pure-reducer fixtures. */
@@ -940,22 +1026,233 @@ describe('quantidadeParaEnvio — kit math + clamps', () => {
   });
 });
 
-describe('fetchStockFamilies — stage tree, keyset paging, row mapping', () => {
+describe('fetchStockFamilies — window first, batched projection (the 60 s deadline)', () => {
   const FS_ARGS = {
     integracaoId: CONTA,
     depositoId: DEPOSITO_ID,
     changedSinceMs: FROM_MS,
   };
 
-  it('single short page: the full documented stage tree (THE query), ONE execution', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'PROD' }]);
+  it('a window tick asks the ESTOQUES first: ONE collection-group range, both encodings by equalAny', async () => {
+    const db = dbWith({ changedEstoques: [] });
+
+    await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
+
+    expect(db.pipelineExecutions).toEqual([windowStages(FROM_MS)]);
+  });
+
+  it('REGRESSION (2026-12-16): a window tick never scans produtos and never aggregates per anchor', async () => {
+    // The old shape ran every S1 anchor through two correlated MAX aggregates
+    // before the window filter — ~96–128 s on the production conta, past
+    // Firestore's 60 s pipeline deadline, so every tick died with
+    // `14 UNAVAILABLE`. Nothing in a window tick may grow with the catalogue.
+    const db = dbWith({
+      changedEstoques: [estoqueOf('A'), estoqueOf('CH1')],
+      produtos: { A: ANCHOR, CH1: childOf('A') },
+    });
+
+    await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
+
+    const all = JSON.stringify(db.pipelineExecutions);
+    expect(db.pipelineExecutions.map((e) => e[0]!.stage)).not.toContain('collection');
+    expect(all).not.toContain('"addFields"');
+    expect(all).not.toContain('maxOwn');
+    expect(all).not.toContain('maxChildren');
+    expect(all).not.toContain('"aggregate"');
+  });
+
+  it('a moved estoque resolves to its FAMILY: own → itself, child → its paiId; admitted by the S1 terms', async () => {
+    const db = dbWith({
+      changedEstoques: [
+        estoqueOf('A'), // the anchor's own estoque
+        estoqueOf('CH-B'), // a child's → anchor B
+        estoqueOf('CH-B', 'e2'), // the same produto twice → read once
+        estoqueOf('OFF'), // an anchor of ANOTHER conta → refused by S1
+        estoqueOf('ORPHAN'), // paiId '' → resolves to nothing
+        estoqueOf('GRAND'), // a grandchild → its paiId (a child) → refused by S1
+        'depositos/DEP/estoques/x', // not under produtos → no produto at all
+        { notARef: true },
+      ],
+      produtos: {
+        A: ANCHOR,
+        B: ANCHOR,
+        'CH-B': childOf('B'),
+        OFF: { paiId: null, integracoes: ['outra'] },
+        ORPHAN: { paiId: '' },
+        GRAND: childOf('CH-B'),
+      },
+    });
 
     const page = await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
 
+    expect(page.rows.map((r) => r.anchorId)).toEqual(['A', 'B']);
+    expect(page.nextAfterAnchorId).toBeNull();
+    // (2) the header read, by key, of every DISTINCT changed produto, sorted.
+    expect(db.pipelineExecutions[1]).toEqual([
+      { stage: 'documents', args: [paths(['A', 'CH-B', 'GRAND', 'OFF', 'ORPHAN'])] },
+      { stage: 'select', args: [alias('produtoId', docId(f('__name__'))), 'paiId'] },
+    ]);
+    // (3) the admission read: the candidates, by key, through EXACTLY the S1 terms.
+    expect(db.pipelineExecutions[2]).toEqual([
+      { stage: 'documents', args: [paths(['A', 'B', 'CH-B', 'OFF'])] },
+      { stage: 'where', args: [s1Page1()] },
+      { stage: 'select', args: [alias('anchorId', docId(f('__name__')))] },
+    ]);
+  });
+
+  it(`header reads carry at most ${KEYS_PER_HEADER_READ} keys each`, async () => {
+    const ids = Array.from(
+      { length: KEYS_PER_HEADER_READ + 1 },
+      (_, i) => `P${String(i).padStart(4, '0')}`,
+    );
+    const db = dbWith({
+      changedEstoques: ids.map((id) => estoqueOf(id)),
+      produtos: Object.fromEntries(ids.map((id) => [id, { paiId: '' }])),
+    });
+
+    await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
+
+    const headerReads = db.pipelineExecutions.filter(
+      (e) => e[0]!.stage === 'documents' && e.length === 2,
+    );
+    expect(headerReads.map((e) => (e[0]!.args[0] as string[]).length)).toEqual([
+      KEYS_PER_HEADER_READ,
+      1,
+    ]);
+  });
+
+  it('an empty window reads nothing else and returns an empty, drained page', async () => {
+    const db = dbWith({ changedEstoques: [] });
+
+    const page = await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
+
+    expect(page).toEqual({ rows: [], nextAfterAnchorId: null });
     expect(db.pipelineExecutions).toHaveLength(1);
-    expect(db.pipelineExecutions[0]).toEqual(expectedStages(s1Page1(), 10));
-    expect(page.nextAfterAnchorId).toBeNull(); // short page → drained
+  });
+
+  it(`REGRESSION: the projection runs ${FAMILIES_PER_PROJECTION} families per pipeline, never one pipeline per page`, async () => {
+    const anchors = ['A', 'B', 'C', 'D', 'E'];
+    const db = dbWith({ s1Anchors: anchors, produtos: anchorsCatalogue(anchors) });
+
+    const page = await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 10,
+    });
+
+    expect(projectedBatches(db)).toEqual([['A', 'B'], ['C', 'D'], ['E']]);
+    for (const exec of db.pipelineExecutions.slice(1)) {
+      expect(exec).toEqual(projectionStages(naoNulo(exec[0], 'source').args[0] as string[]));
+    }
+    expect(page.rows.map((r) => r.anchorId)).toEqual(anchors);
+  });
+
+  it(`at most ${PROJECTIONS_IN_FLIGHT} projections are in flight, and rows come back in anchor order`, async () => {
+    const anchors = Array.from({ length: 30 }, (_, i) => `A${String(i).padStart(2, '0')}`);
+    const catalogue = responderFor({ s1Anchors: anchors, produtos: anchorsCatalogue(anchors) });
+    let inFlight = 0;
+    let peak = 0;
+    const db = new FakeDb();
+    db.responder = async (stages) => {
+      const projection = stages.some((s) => s.stage === 'define');
+      if (projection) {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+      }
+      // Later batches finish FIRST, so arrival order is reversed.
+      const first = (naoNulo(stages[0], 'source').args[0] as string[])[0] ?? '';
+      await new Promise((r) =>
+        setTimeout(r, projection ? 60 - anchors.indexOf(first.replace('produtos/', '')) : 0),
+      );
+      if (projection) inFlight -= 1;
+      return catalogue(stages);
+    };
+
+    const page = await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 30,
+    });
+
+    expect(peak).toBe(PROJECTIONS_IN_FLIGHT);
+    expect(page.rows.map((r) => r.anchorId)).toEqual(anchors);
+  });
+
+  it('force-all (changedSinceMs < 0): the S1 anchor page itself, ids only, sorted + limited', async () => {
+    const db = dbWith({ s1Anchors: [] });
+
+    await fetchStockFamilies(asDb(db), { ...FS_ARGS, changedSinceMs: -1, pageLimit: 10 });
+
+    expect(db.pipelineExecutions).toEqual([forceAllStages(s1Page1(), 10)]);
+  });
+
+  it('force-all afterAnchorId (the fed-back cursor) adds the __name__ > docRef term to S1', async () => {
+    const db = dbWith({ s1Anchors: [] });
+
+    await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 10,
+      afterAnchorId: 'X',
+    });
+
+    expect(db.pipelineExecutions[0]).toEqual(forceAllStages(s1After('X'), 10));
+  });
+
+  it('a FULL force-all page returns the last anchor ASKED for — even when its family vanished', async () => {
+    // `documents()` silently omits a deleted document; keying the cursor on the
+    // ROWS would end a full page early and skip the rest of the backlog.
+    const db = dbWith({ s1Anchors: ['A', 'B'], produtos: anchorsCatalogue(['A']) });
+
+    const page = await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 2,
+    });
+
+    expect(page.rows.map((r) => r.anchorId)).toEqual(['A']);
+    expect(page.nextAfterAnchorId).toBe('B');
+  });
+
+  it('a SHORT force-all page returns nextAfterAnchorId null (backlog drained)', async () => {
+    const db = dbWith({ s1Anchors: ['C'], produtos: anchorsCatalogue(['C']) });
+
+    const page = await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 2,
+    });
+
+    expect(page.rows.map((r) => r.anchorId)).toEqual(['C']);
+    expect(page.nextAfterAnchorId).toBeNull();
+  });
+
+  it('the window pages its own anchor list by keyset: a full page, then the rest', async () => {
+    const cat: FakeCatalogue = {
+      changedEstoques: ['C', 'A', 'B'].map((id) => estoqueOf(id)),
+      produtos: anchorsCatalogue(['A', 'B', 'C']),
+    };
+
+    const p1 = await fetchStockFamilies(asDb(dbWith(cat)), { ...FS_ARGS, pageLimit: 2 });
+    const p2 = await fetchStockFamilies(asDb(dbWith(cat)), {
+      ...FS_ARGS,
+      pageLimit: 2,
+      afterAnchorId: p1.nextAfterAnchorId,
+    });
+
+    expect(p1.rows.map((r) => r.anchorId)).toEqual(['A', 'B']);
+    expect(p1.nextAfterAnchorId).toBe('B');
+    expect(p2.rows.map((r) => r.anchorId)).toEqual(['C']);
+    expect(p2.nextAfterAnchorId).toBeNull();
+  });
+
+  it('default page size comes from MERCADO_LIVRE_STOCK_ANCHOR_PAGE_LIMIT, lazily', async () => {
+    process.env.MERCADO_LIVRE_STOCK_ANCHOR_PAGE_LIMIT = '3';
+    const db = dbWith({ s1Anchors: [] });
+
+    await fetchStockFamilies(asDb(db), { ...FS_ARGS, changedSinceMs: -1 });
+
+    expect(db.pipelineExecutions[0]![3]).toEqual({ stage: 'limit', args: [3] });
   });
 
   // #1087 — the trapdoor guard. `publicado` stopped being a QUERY term and
@@ -963,111 +1260,119 @@ describe('fetchStockFamilies — stage tree, keyset paging, row mapping', () => 
   // `coerceMember` reads an ABSENT field as `false`, and the manual push
   // annotates a sent row from it. Dropping it from `stockFamilyProjection`
   // would make every row silently claim the produto is oculto — with nothing
-  // red, because no rung consults it any more. `fetchStockFamiliesByIds` had no
-  // shape assertion at all before this.
-  it('#1087: `publicado` still rides BOTH fetchers’ S6 projection', async () => {
-    const sweepDb = new FakeDb();
-    sweepDb.queuePipelinePage([{ anchorId: 'PROD' }]);
-    await fetchStockFamilies(asDb(sweepDb), { ...FS_ARGS, pageLimit: 10 });
+  // red, because no rung consults it any more.
+  it('#1087: `publicado` still rides BOTH fetchers’ S6 projection — the same batched read', async () => {
+    const sweepDb = dbWith({ s1Anchors: ['PROD'], produtos: anchorsCatalogue(['PROD']) });
+    await fetchStockFamilies(asDb(sweepDb), { ...FS_ARGS, changedSinceMs: -1, pageLimit: 10 });
 
-    const byIdsDb = new FakeDb();
-    byIdsDb.queuePipelinePage([{ anchorId: 'PROD' }]);
+    const byIdsDb = dbWith({ produtos: anchorsCatalogue(['PROD']) });
     await fetchStockFamiliesByIds(asDb(byIdsDb), {
       integracaoId: CONTA,
       depositoId: DEPOSITO_ID,
       anchorIds: ['PROD'],
     });
 
-    const selectOf = (db: FakeDb) => {
-      const select = db.pipelineExecutions[0]!.find((s) => s.stage === 'select');
-      expect(select, 'no select stage recorded').toBeDefined();
-      return select!.args;
-    };
+    const projectionOf = (db: FakeDb) =>
+      naoNulo(
+        db.pipelineExecutions.find((e) => e.some((s) => s.stage === 'define')),
+        'a projection execution',
+      );
 
-    expect(selectOf(sweepDb)).toContain('publicado');
-    // …and the two projections are the SAME list, which is what keeps a manual
-    // row and a sweep row byte-identical.
-    expect(selectOf(byIdsDb)).toEqual(selectOf(sweepDb));
+    expect(projectionOf(sweepDb).find((s) => s.stage === 'select')!.args).toContain('publicado');
+    // …and the two projections are the SAME stage list, which is what keeps a
+    // manual row and a sweep row byte-identical.
+    expect(projectionOf(byIdsDb)).toEqual(projectionOf(sweepDb));
   });
 
-  it('changedSinceMs -1 (force-all): the S4 where is gt(coalesce(...), -1)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
+  it('the manual push projects through the same batches, deduped', async () => {
+    const db = dbWith({ produtos: anchorsCatalogue(['A', 'B', 'C']) });
 
-    await fetchStockFamilies(asDb(db), { ...FS_ARGS, changedSinceMs: -1, pageLimit: 10 });
-
-    expect(db.pipelineExecutions[0]![4]).toEqual({
-      stage: 'where',
-      args: [gt(coal(logicalMax(f('maxOwn'), f('maxChildren')), 0), -1)],
+    const rows = await fetchStockFamiliesByIds(asDb(db), {
+      integracaoId: CONTA,
+      depositoId: DEPOSITO_ID,
+      anchorIds: ['A', 'B', 'A', 'C'],
     });
+
+    expect(projectedBatches(db)).toEqual([['A', 'B'], ['C']]);
+    expect(rows.map((r) => r.anchorId)).toEqual(['A', 'B', 'C']);
   });
 
-  it('no pedidos subquery anywhere in THE query (the sales signal moved to the pre-pass)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'PROD' }]);
+  it('no pedidos subquery anywhere (the sales signal moved to the pre-pass)', async () => {
+    const db = dbWith({
+      changedEstoques: [estoqueOf('PROD')],
+      produtos: anchorsCatalogue(['PROD']),
+    });
 
     await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
 
-    expect(JSON.stringify(db.pipelineExecutions[0])).not.toContain('pedidos');
-    expect(JSON.stringify(db.pipelineExecutions[0])).not.toContain('temVenda30d');
-    expect(JSON.stringify(db.pipelineExecutions[0])).not.toContain('childIds');
+    const all = JSON.stringify(db.pipelineExecutions);
+    expect(all).not.toContain('pedidos');
+    expect(all).not.toContain('temVenda30d');
+    expect(all).not.toContain('childIds');
   });
 
   it('maps projected rows: members coerced, children sorted, junk filtered', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([
-      {
-        anchorId: 'PROD',
-        ehKit: true,
-        ehKitVirtual: false,
-        publicado: true,
-        componentesKit: { A: { quantidade: 2, limitarEstoque: true, timestamp: null } },
-        integracoesComProduto: [CONTA, 42], // non-strings filtered out
-        timestamp: T1,
-        estoque: {
-          estoqueDocId: 'legacy-anchor-auto-id',
-          quantidade: 5,
-          quantidadeReservada: 2,
-          ultimaModificacao: T1,
-        },
-        componentEstoques: [
-          {
-            estoqueDocId: 'canonical-component-id',
-            parentId: 'A',
-            quantidade: 10,
-            quantidadeReservada: 0,
-            ultimaModificacao: T2,
-          },
-          'junk',
-          null,
-        ],
-        links: [{ id: 'MLB111', linkDocId: 'link1' }, 'junk', null], // non-objects filtered
-        children: [
-          {
-            childId: 'CH2',
+    const db = dbWith({
+      s1Anchors: ['PROD', 'PROD2'],
+      produtos: {
+        PROD: {
+          ...ANCHOR,
+          row: {
+            ehKit: true,
+            ehKitVirtual: false,
             publicado: true,
-            timestamp: T2,
+            componentesKit: { A: { quantidade: 2, limitarEstoque: true, timestamp: null } },
+            integracoesComProduto: [CONTA, 42], // non-strings filtered out
+            timestamp: T1,
             estoque: {
-              estoqueDocId: 'legacy-child-auto-id',
-              quantidade: 3,
-              quantidadeReservada: 1,
+              estoqueDocId: 'legacy-anchor-auto-id',
+              quantidade: 5,
+              quantidadeReservada: 2,
+              ultimaModificacao: T1,
             },
-            componentEstoques: [],
-            varLinks: [
-              { itemId: 'MLB-CH2', produtoMercadoLivreOuterRef: PARENT_LINK_REF },
-              ['array-junk'], // arrays are objects — filtered explicitly
+            componentEstoques: [
+              {
+                estoqueDocId: 'canonical-component-id',
+                parentId: 'A',
+                quantidade: 10,
+                quantidadeReservada: 0,
+                ultimaModificacao: T2,
+              },
+              'junk',
+              null,
+            ],
+            links: [{ id: 'MLB111', linkDocId: 'link1' }, 'junk', null], // non-objects filtered
+            children: [
+              {
+                childId: 'CH2',
+                publicado: true,
+                timestamp: T2,
+                estoque: {
+                  estoqueDocId: 'legacy-child-auto-id',
+                  quantidade: 3,
+                  quantidadeReservada: 1,
+                },
+                componentEstoques: [],
+                varLinks: [
+                  { itemId: 'MLB-CH2', produtoMercadoLivreOuterRef: PARENT_LINK_REF },
+                  ['array-junk'], // arrays are objects — filtered explicitly
+                ],
+              },
+              { childId: 'CH1', varLinks: 'junk' }, // legacy doc — defaults everywhere
+              { childId: '', varLinks: [] }, // junk rows dropped
+              'garbage',
             ],
           },
-          { childId: 'CH1', varLinks: 'junk' }, // legacy doc — defaults everywhere
-          { childId: '', varLinks: [] }, // junk rows dropped
-          'garbage',
-        ],
+        },
+        PROD2: ANCHOR, // minimal row → coerced defaults, joins absent
       },
-      { anchorId: 'PROD2' }, // minimal row → coerced defaults, joins absent
-      { publicado: true }, // no anchorId → skipped (defensive)
-    ]);
+    });
 
-    const { rows } = await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10 });
+    const { rows } = await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 10,
+    });
 
     expect(rows).toEqual([
       {
@@ -1145,47 +1450,18 @@ describe('fetchStockFamilies — stage tree, keyset paging, row mapping', () => 
     ]);
   });
 
-  it('a FULL page returns the last anchorId as nextAfterAnchorId — one execution, no drain', async () => {
+  it('a projected row with no anchorId is skipped (defensive)', async () => {
     const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'A' }, { anchorId: 'B' }]); // full (pageLimit 2)
-    db.queuePipelinePage([{ anchorId: 'C' }]); // must NOT be consumed
+    db.responder = (stages) =>
+      stages.some((s) => s.stage === 'define') ? [{ publicado: true }] : [{ anchorId: 'A' }];
 
-    const page = await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 2 });
+    const page = await fetchStockFamilies(asDb(db), {
+      ...FS_ARGS,
+      changedSinceMs: -1,
+      pageLimit: 10,
+    });
 
-    expect(page.rows.map((r) => r.anchorId)).toEqual(['A', 'B']);
-    expect(page.nextAfterAnchorId).toBe('B');
-    expect(db.pipelineExecutions).toHaveLength(1); // page-aware: never drains internally
-  });
-
-  it('a SHORT page returns nextAfterAnchorId null (backlog drained)', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'C' }]);
-
-    const page = await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 2 });
-
-    expect(page.rows.map((r) => r.anchorId)).toEqual(['C']);
-    expect(page.nextAfterAnchorId).toBeNull();
-  });
-
-  it('afterAnchorId (the fed-back cursor) adds the __name__ > docRef term to S1', async () => {
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'Y' }]);
-
-    await fetchStockFamilies(asDb(db), { ...FS_ARGS, pageLimit: 10, afterAnchorId: 'X' });
-
-    expect(db.pipelineExecutions).toHaveLength(1);
-    // The keyset cursor is rebuilt as a produtos docRef (select drops refs).
-    expect(db.pipelineExecutions[0]![1]).toEqual({ stage: 'where', args: [s1After('X')] });
-  });
-
-  it('default page size comes from MERCADO_LIVRE_STOCK_ANCHOR_PAGE_LIMIT, lazily', async () => {
-    process.env.MERCADO_LIVRE_STOCK_ANCHOR_PAGE_LIMIT = '3';
-    const db = new FakeDb();
-    db.queuePipelinePage([{ anchorId: 'A' }]);
-
-    await fetchStockFamilies(asDb(db), FS_ARGS);
-
-    expect(db.pipelineExecutions[0]![6]).toEqual({ stage: 'limit', args: [3] });
+    expect(page.rows).toEqual([]);
   });
 });
 
@@ -1262,22 +1538,38 @@ describe('S1 ⇔ classificarLinkNaoEnumerado — the binding (#1200)', () => {
     }),
   );
 
-  /** The S1 expression exactly as `fetchStockFamilies` handed it to the pipeline. */
+  /**
+   * The S1 expression exactly as `fetchStockFamilies` handed it to the pipeline
+   * — and it is handed over TWICE: the force-all page filters the anchor scan
+   * with it, and the window tiers admit their candidates through it over a
+   * `documents()` key read. Both are recorded, and they must be one expression,
+   * or the two tiers would enumerate different catalogues.
+   */
   async function s1Gravado(): Promise<unknown> {
-    const db = new FakeDb();
-    db.queuePipelinePage([]);
-    await fetchStockFamilies(asDb(db), {
+    const forceAll = dbWith({ s1Anchors: [] });
+    await fetchStockFamilies(asDb(forceAll), {
+      integracaoId: CONTA,
+      depositoId: DEPOSITO_ID,
+      changedSinceMs: -1,
+      pageLimit: 10,
+    });
+    const scan = forceAll.pipelineExecutions[0]!;
+    expect(scan[0]).toEqual({ stage: 'collection', args: ['produtos'] });
+    expect(scan[1]!.stage).toBe('where');
+
+    const window = dbWith({ changedEstoques: [estoqueOf('A')], produtos: { A: ANCHOR } });
+    await fetchStockFamilies(asDb(window), {
       integracaoId: CONTA,
       depositoId: DEPOSITO_ID,
       changedSinceMs: FROM_MS,
       pageLimit: 10,
     });
-    const stages = db.pipelineExecutions[0]!;
-    // S1 is the where straight after the SOURCE — S4's window where is a later
-    // stage over added fields, and is not an anchor term.
-    expect(stages[0]).toEqual({ stage: 'collection', args: ['produtos'] });
-    expect(stages[1]!.stage).toBe('where');
-    return stages[1]!.args[0];
+    const admission = naoNulo(
+      window.pipelineExecutions.find((e) => e[0]!.stage === 'documents' && e[1]!.stage === 'where'),
+      'the window admission read',
+    );
+    expect(admission[1]!.args[0]).toEqual(scan[1]!.args[0]);
+    return scan[1]!.args[0];
   }
 
   it('the matrix is the full 4 × 6 cross product', () => {
@@ -1959,6 +2251,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 7,
@@ -2000,6 +2293,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'item',
         itemId: 'MLB111',
         variacaoProdutoId: null,
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: 0,
@@ -2255,6 +2549,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 3,
@@ -2409,6 +2704,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
       kind: 'item',
       itemId: 'MLB111',
       variacaoProdutoId: null,
+      variationId: null,
       userProductId: null,
       varLinkDocId: null,
       quantidade: 7,
@@ -2546,6 +2842,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: null,
@@ -2634,6 +2931,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'item',
         itemId: 'MLB111',
         variacaoProdutoId: null,
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: null,
@@ -2715,6 +3013,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
       kind: 'item' as const,
       itemId,
       variacaoProdutoId: null,
+      variationId: null,
       userProductId: null,
       varLinkDocId: null,
       quantidade: 7,
@@ -2800,6 +3099,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         userProductId: null,
         varLinkDocId: null,
         variacaoProdutoId: null,
+        variationId: null,
         quantidade: null,
         // 111 is gone — only the live sibling rides the bulk payload.
         variations: [{ id: 222, produtoId: 'CH2', available_quantity: 4 }],
@@ -2858,6 +3158,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'variationItem',
           itemId: 'MLB-CH1',
           variacaoProdutoId: 'CH1',
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 3,
@@ -2869,6 +3170,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'variationItem',
           itemId: 'MLB-CH2',
           variacaoProdutoId: 'CH2',
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 4,
@@ -2902,6 +3204,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'variationItem',
         itemId: 'MLB-CH1',
         variacaoProdutoId: 'CH1',
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: 3,
@@ -2960,6 +3263,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         userProductId: null,
         varLinkDocId: null,
         variacaoProdutoId: 'CH2',
+        variationId: null,
         quantidade: 4,
         variations: null,
       },
@@ -3010,6 +3314,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 7,
@@ -3051,6 +3356,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: null,
@@ -3066,6 +3372,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB222',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: null,
@@ -3095,6 +3402,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'item',
         itemId: 'MLB222',
         variacaoProdutoId: null,
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: 7,
@@ -3133,6 +3441,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'variationItem',
           itemId: 'MLB-CH1',
           variacaoProdutoId: 'CH1',
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 3,
@@ -3228,6 +3537,7 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
           userProductId: 'MLBU-1',
           varLinkDocId: null,
           variacaoProdutoId: null,
+          variationId: null,
           quantidade: 7,
           variations: null,
         },
@@ -3324,6 +3634,7 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
         userProductId: 'MLBU-A',
         varLinkDocId: null,
         variacaoProdutoId: 'CH1',
+        variationId: null,
         quantidade: 3,
         variations: null,
       },
@@ -3335,6 +3646,7 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
         userProductId: 'MLBU-B',
         varLinkDocId: null,
         variacaoProdutoId: 'CH2',
+        variationId: null,
         quantidade: 5,
         variations: null,
       },
@@ -3371,16 +3683,20 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
     expect(res.tasks[0]).toMatchObject({ userProductId: 'MLBU-A', linkDocId: 'link1' });
   });
 
-  it('⚠️ a legacy variations[] member skips `sem-user-product` LOUDLY — and its siblings still send', () => {
-    // An ML variation object carries no `user_product_id` and the variation is
-    // not its own item, so there is nothing to write to AND nothing to resolve
-    // one from. Stock that will not reach ML must never be silent.
-    const errorSpy = vi.spyOn(console, 'error').mockClear();
+  it('⚠️ a legacy variations[] member EMITS, carrying its numeric variation id for the handler to resolve its UP', () => {
+    // On a multiorigin account ML gives every variation of a legacy listing its
+    // OWN `user_product_id` on `GET /items` (`variations[].user_product_id`; the
+    // item root carries none). This member used to be skipped `sem-user-product`
+    // on the belief that no such id existed — which left every legacy listing
+    // with variations without stock. The handler resolves it from the FAMILY
+    // item by this numeric id and stamps it on the member's own link.
     const row = familyRow({
       links: [{ isUserProductModel: false }],
       children: [
-        // Legacy: a numeric variation id, no itemId, no UP.
-        child('CH1', [{ id: 101, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        // Legacy: a numeric variation id, no itemId, no UP stamped yet.
+        child('CH1', [
+          { id: 101, varLinkDocId: 'v1', produtoMercadoLivreOuterRef: PARENT_LINK_REF },
+        ]),
         child('CH2', [
           {
             itemId: 'MLB-CH2',
@@ -3398,15 +3714,88 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
       ]),
     );
 
+    expect(res.skips).toEqual([]);
+    expect(res.tasks).toHaveLength(2);
+    expect(res.tasks[0]).toMatchObject({
+      kind: 'userProductStock',
+      itemId: 'MLB111', // the FAMILY item — the variation lives on it
+      userProductId: null,
+      variationId: 101,
+      varLinkDocId: 'v1', // where the resolved UP gets stamped
+      variacaoProdutoId: 'CH1',
+      quantidade: 3,
+    });
+    // A User-Products member resolves from its OWN item, never from variations[].
+    expect(res.tasks[1]).toMatchObject({ variacaoProdutoId: 'CH2', variationId: null });
+  });
+
+  it('⚠️ every variation of ONE legacy listing gets its own task — the shared item id must not dedup them', () => {
+    // All three share `itemId: MLB111` and none has a UP yet, so a dedup keyed
+    // on the item alone would send the first and silently drop the other two.
+    const row = familyRow({
+      links: [{ isUserProductModel: false }],
+      children: [
+        child('CH1', [{ id: 101, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        child('CH2', [{ id: 102, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        child('CH3', [{ id: 103, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+      ],
+    });
+    const res = run(
+      row,
+      new Map([
+        ['CH1', 1],
+        ['CH2', 2],
+        ['CH3', 0],
+      ]),
+    );
+
+    expect(res.skips).toEqual([]);
+    expect(res.tasks.map((t) => [t.variacaoProdutoId, t.variationId, t.quantidade])).toEqual([
+      ['CH1', 101, 1],
+      ['CH2', 102, 2],
+      ['CH3', 103, 0],
+    ]);
+  });
+
+  it('a legacy member whose UP is already stamped sends straight to it — no resolve needed', () => {
+    const row = familyRow({
+      links: [{ isUserProductModel: false }],
+      children: [
+        child('CH1', [
+          { id: 101, userProductId: 'MLBU-V1', produtoMercadoLivreOuterRef: PARENT_LINK_REF },
+        ]),
+      ],
+    });
+    const res = run(row, new Map([['CH1', 4]]));
+    expect(res.tasks).toHaveLength(1);
+    expect(res.tasks[0]).toMatchObject({
+      userProductId: 'MLBU-V1',
+      itemId: 'MLB111',
+      quantidade: 4,
+    });
+  });
+
+  it('a legacy member with no id at all skips `sem-item-id` — and its siblings still send', () => {
+    const row = familyRow({
+      links: [{ isUserProductModel: false }],
+      children: [
+        child('CH1', [{ produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        child('CH2', [{ id: 102, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+      ],
+    });
+    const res = run(
+      row,
+      new Map([
+        ['CH1', 3],
+        ['CH2', 5],
+      ]),
+    );
+
     expect(res.skips).toEqual([
-      { produtoId: 'CH1', reason: 'sem-user-product', itemId: 'MLB111', linkDocId: 'link1' },
+      { produtoId: 'CH1', reason: 'sem-item-id', itemId: 'MLB111', linkDocId: 'link1' },
     ]);
     expect(res.tasks).toHaveLength(1);
-    expect(res.tasks[0]).toMatchObject({ produtoId: 'PROD', variacaoProdutoId: 'CH2' });
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('sem User Product'),
-      expect.objectContaining({ produtoId: 'CH1' }),
-    );
+    expect(res.tasks[0]).toMatchObject({ variacaoProdutoId: 'CH2', variationId: 102 });
   });
 
   it('a member with a UP but no itemId still sends — the id is only needed to RESOLVE one', () => {

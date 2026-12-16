@@ -31,8 +31,10 @@
  * `produtoMercadoLivre` links (a produto can hold SEVERAL live listings on
  * ONE conta — the legacy sender loops every one, functions.dart:275-282, and
  * `buildSendTasks` emits tasks per listing) + the variation children
- * server-side in ONE pipeline execution per conta per sweep page, with a
- * minimal `select`, and hand the sender a quantity-bearing payload. Attempt
+ * server-side, with a minimal `select`, and hand the sender a
+ * quantity-bearing payload. (It was ONE pipeline execution per sweep page
+ * until 2026-12-16; that shape could never finish inside Firestore's 60 s
+ * deadline on the production catalogue — see {@link fetchStockFamilies}.) Attempt
  * zero never re-reads produtos/estoques; delayed retries refresh from the exact
  * estoque document ids captured by the sweep (including legacy auto-ids).
  *
@@ -71,7 +73,8 @@
  * Owner decisions locked 2026-07-27:
  *  1. Standalone produtos (no children): the legacy query EXCLUDED the
  *     anchor's own estoque as a change trigger — deliberately FIXED here: the
- *     anchor's own estoque is a first-class trigger (`maxOwn` in S3/S4).
+ *     anchor's own estoque is a first-class trigger (the window read takes
+ *     every moved estoque, the anchor's own included — `windowAnchorIds`).
  *     Expect a one-time correction burst on the first post-deploy sweep.
  *  2. Retry freshness (#693): quantities are computed once at sweep time and
  *     attempt zero sends them verbatim. A real Cloud Tasks retry or pause
@@ -150,16 +153,20 @@
  *    on Enterprise a post-filter cannot reduce data scanned at all. Shape A
  *    stays, so `integracoesComProduto` is no longer a deprecated array — it is
  *    an app-owned denorm whose sole writers are the #920 link triggers;
+ *  - the WINDOW read (`windowAnchorIds`): the COLLECTION_GROUP
+ *    `estoques(depositoOuterRef ASC, ultimaModificacao ASC, __name__ ASC)`, as
+ *    TWO exact ranges — `depositoOuterRef equalAny [both encodings]`, never
+ *    `or(==, ==)` (the `or` scanned all 37,258 production estoques, #2499). Its
+ *    two header reads are `documents()` key reads: no index to ride or miss;
  *  - estoque joins: `estoques(parentId ASC, depositoOuterRef ASC,
  *    ultimaModificacao ASC)` COLLECTION_GROUP — `parentId` carries the
- *    `equalAny` seek, `ultimaModificacao` covers the MAX branch;
+ *    `equalAny` seek;
  *  - subcollection() probes: two COLLECTION-scope entries —
  *    `estoques(depositoOuterRef ASC, ultimaModificacao ASC)` and
  *    `produtoMercadoLivre(contaOuterRef)`. The estoques entry widened past
  *    the bare `depositoOuterRef` PR C shipped (still fine for `ownEstoque`'s
- *    `select`) once the #779 audit found `ownEstoqueMax`'s
- *    `aggregate(maximum('ultimaModificacao'))` needed it too — same reason
- *    the COLLECTION_GROUP sibling above carries that trailing field.
+ *    `select`) once the #779 audit found the per-anchor MAX aggregate (retired
+ *    2026-12-16 with the window move) needed it too.
  *    Staging explain evidence (gate run 2, 2026-07-28): with no
  *    COLLECTION-scope index a `subcollection()` probe carrying a WHERE
  *    compiles to a COLLECTION-GROUP index scan with the PARENT as a RESIDUAL
@@ -191,12 +198,15 @@
  * `expression:` — a node-local `filter:` line is a push-down INTO the access
  * node, which is the good case), indicate a missing index.
  * The 128 MiB materialization ceiling spans the WHOLE query including every
- * joined document — hence every subquery `select`s a minimal field set.
+ * joined document — hence every subquery `select`s a minimal field set. ⚠️ So
+ * does the 60 s EXECUTION deadline, which is why no pipeline here may grow with
+ * the size of the catalogue: the projection runs a few families per pipeline
+ * ({@link FAMILIES_PER_PROJECTION}) and the window is asked of the estoques.
  *
  * Spike (a) — "does a nested `define` inside a correlated subquery bind per
- * SUBQUERY row?" — is now MOOT at the rollup site: `maxChildren` no longer
- * nests a component join, so it defines nothing (ADR 0014 removed the arm). The
- * S6 `childrenJoin` remains the only nested-`define` site, one level deep.
+ * SUBQUERY row?" — is MOOT: the rollup site it was asked for (`maxChildren`)
+ * is gone with the window move. The S6 `childrenJoin` remains the only
+ * nested-`define` site, one level deep.
  * Spike (b) —
  * "does `arrayContains` on `integracoesComProduto` seek CONTAINS or
  * ASCENDING?" — is RETIRED: staging gate printed ASC; the CONTAINS twin was
@@ -286,6 +296,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 // mismatch surfaces only at runtime, as `TypeError: selectables is not iterable`.
 // Guarded by `packages/config-eslint/rules/next-firestore-external.test.js`.
 import * as pipelines from '@google-cloud/firestore/pipelines';
+import { runPool } from '../core/pool';
 import {
   type ComponentesKit,
   componentesKitEntries,
@@ -566,6 +577,42 @@ export function anchorPageLimit(): number {
   return envInt('MERCADO_LIVRE_STOCK_ANCHOR_PAGE_LIMIT', 250);
 }
 
+/**
+ * How many families ONE projection pipeline reads, and how many of those
+ * pipelines run at once — the discovery's two latency bounds.
+ *
+ * ⚠️ Not configuration: a MEASUREMENT. Firestore kills a pipeline at its 60 s
+ * execution deadline (`14 UNAVAILABLE: The operation exceeded the deadline
+ * during execution`), and on this conta the family projection costs about
+ * **113 ms per variation child** inside one pipeline — measured read-only on
+ * production on 2026-12-16: 1 family (5 children) 0.75 s, 5 families (36) 4.6 s,
+ * 20 families (198) 22.4 s. The same day's census: 3,062 families, 26,179
+ * children, p50 5 / p90 24 / p99 35 children per family, and FOUR families of
+ * 100. Two families per pipeline bound the worst batch at 200 children —
+ * measured through this reader on the same day: the two 100-child families in
+ * one pipeline took 18.4 s. Shopee's five (#2499, ~65 ms per child there) could
+ * put the four largest ML families in one batch at ~54 s — inside the deadline
+ * by a margin nothing here controls. A 250-family page in ONE pipeline (the
+ * shape this replaced) is ~4 minutes and can never finish.
+ *
+ * Through the real reader with these two numbers (production, 2026-12-16): a
+ * 15-minute window 6.3 s (2 families), the 24 h window 18.7 s (79 families,
+ * 1,226 children), force-all pages of 250 families 26–27 s — so a
+ * reconciliação tick (`MAX_PAGES_PER_SWEEP` = 10 pages, in `estoqueSweep.ts`)
+ * stays inside the sweep function's 540 s timeout.
+ */
+export const FAMILIES_PER_PROJECTION = 2;
+
+/** See {@link FAMILIES_PER_PROJECTION}. */
+export const PROJECTIONS_IN_FLIGHT = 10;
+
+/**
+ * How many produto keys ONE `documents()` read of the window discovery carries
+ * — the header reads that resolve a changed produto to its family anchor. A key
+ * read with a two-field projection (Shopee measured 286 keys in 0.7 s).
+ */
+export const KEYS_PER_HEADER_READ = 250;
+
 /** Truncation guard: max send tasks one sweep may enqueue. */
 export function maxTasksPerSweep(): number {
   return envInt('MERCADO_LIVRE_STOCK_MAX_TASKS_PER_SWEEP', 2000);
@@ -683,12 +730,13 @@ export interface FetchStockFamiliesArgs {
   afterAnchorId?: string | null;
 }
 
-/** One page of THE query — the result of exactly ONE pipeline execution. */
+/** One page of THE query. */
 export interface StockFamilyPage {
   rows: StockFamilyRow[];
   /**
-   * Keyset cursor: the last row's `anchorId` when the page came back FULL
-   * (`rows.length === pageLimit`), null when the backlog is drained. The PR-C
+   * Keyset cursor: the last anchor ASKED for when the page came back FULL, null
+   * when the backlog is drained — not the last row, since `documents()` omits a
+   * family deleted between the anchor read and the projection. The PR-C
    * sweep loops pages (feeding this back as `afterAnchorId`), enqueues per
    * page, bounds pages per tick and advances its durable cursor between
    * ticks — the `orderBackfill` pattern.
@@ -705,6 +753,17 @@ export type FetchStockFamilies = (
 /* ------------------- shared join + projection builders --------------------- */
 
 /**
+ * The two accepted `depositoOuterRef` encodings of one depósito, in ONE place —
+ * the joins' `or` and the window read's `equalAny` both spell them from here, so
+ * a third encoding (or a typo in one) cannot reach one reader and miss the
+ * other. Two encodings that agree by comment drift in the worst direction: a
+ * bare-form estoque stops matching the window, and its movement is never sent.
+ */
+function depositoEncodings(depositoId: string): readonly [string, string] {
+  return [`documents/depositos/${depositoId}`, `depositos/${depositoId}`];
+}
+
+/**
  * Every join THE query is made of, bound to one conta + depósito.
  *
  * Extracted so the paged sweep fetcher ({@link fetchStockFamilies}) and the
@@ -719,11 +778,13 @@ export type FetchStockFamilies = (
  */
 function stockJoinBuilders(db: Firestore, integracaoId: string, depositoId: string) {
   // Both accepted *OuterRef forms (outerRef.ts invariant: readers tolerate
-  // the bare form) — every builder call mints fresh expression objects.
+  // the bare form) — every builder call mints fresh expression objects. Spelled
+  // from `depositoEncodings`, which the window read's `equalAny` shares.
+  const [depFull, depBare] = depositoEncodings(depositoId);
   const depMatch = () =>
     pipelines.or(
-      pipelines.equal(pipelines.field('depositoOuterRef'), `documents/depositos/${depositoId}`),
-      pipelines.equal(pipelines.field('depositoOuterRef'), `depositos/${depositoId}`),
+      pipelines.equal(pipelines.field('depositoOuterRef'), depFull),
+      pipelines.equal(pipelines.field('depositoOuterRef'), depBare),
     );
 
   // The current row's own estoque at the depósito — subcollection() binds to
@@ -740,13 +801,6 @@ function stockJoinBuilders(db: Firestore, integracaoId: string, depositoId: stri
         'quantidadeReservada',
         'ultimaModificacao',
       )
-      .toScalarExpression();
-
-  const ownEstoqueMax = () =>
-    pipelines
-      .subcollection('estoques')
-      .where(depMatch())
-      .aggregate(pipelines.maximum('ultimaModificacao').as('max'))
       .toScalarExpression();
 
   // The SQL UNNEST-join: component estoques of the row's kit keys, riding the
@@ -779,26 +833,6 @@ function stockJoinBuilders(db: Firestore, integracaoId: string, depositoId: stri
 
   const kitKeysDefine = (name: string) =>
     pipelines.coalesce(pipelines.field('componentesKitKeys'), pipelines.array([])).as(name);
-
-  // Children's OWN estoques only. The component arm that used to nest inside
-  // here (and its anchor-level twin `compEstoquesMax`) is GONE — a component
-  // movement now reaches the kit through the pedido-line stamp on the kit's own
-  // estoque doc (ADR 0014), so the window no longer has to look through the
-  // kit's bill of materials to notice it.
-  //
-  // This also retires the repo's only THIRD-level correlated nesting, whose
-  // spike was still open at level two: one `produtos` subquery containing a
-  // `subcollection('estoques')` aggregate is a shape the planner is known to
-  // handle, and it is all that remains.
-  const maxChildren = () =>
-    // eslint-disable-next-line no-restricted-syntax -- correlated-subquery SOURCE stage (see chain-start note above)
-    db
-      .pipeline()
-      .collection('produtos')
-      .where(pipelines.equal(pipelines.field('paiId'), pipelines.variable('anchorId')))
-      .select(ownEstoqueMax().as('m'))
-      .aggregate(pipelines.maximum('m').as('max'))
-      .toScalarExpression();
 
   // ALL of this conta's links — the legacy sender loops EVERY listing the
   // conta holds on the produto (functions.dart:275-282:
@@ -879,10 +913,8 @@ function stockJoinBuilders(db: Firestore, integracaoId: string, depositoId: stri
   return {
     depMatch,
     ownEstoque,
-    ownEstoqueMax,
     compEstoques,
     kitKeysDefine,
-    maxChildren,
     linkJoin,
     childrenJoin,
   };
@@ -923,66 +955,98 @@ function stockFamilyProjection(b: ReturnType<typeof stockJoinBuilders>) {
 }
 
 /**
- * THE query (module doc): exactly ONE pipeline execution per CALL — the
- * fetcher is page-aware and never drains internally. The PR-C sweep loops
- * pages (feeding `nextAfterAnchorId` back as `afterAnchorId`), enqueues per
- * page, bounds pages per tick and advances its durable cursor per the
- * `orderBackfill` pattern. Stages, in order:
- *  - S1 anchor predicate (server-side): `paiId == null` plus
- *    `integracoesComProduto` arrayContains the conta — and deliberately NOT
- *    `publicado == true` (#1087; see the module docblock's "Discovery scope").
- *    A resumed page adds `__name__ > <afterAnchorId ref>` (the ref is rebuilt
- *    via `produtoCollection.docRef` — `select` drops refs).
- *  - S2 define: `anchorId` + `anchorKitKeys` (`coalesce(componentesKitKeys,
- *    [])` — NOT ifNull, an ABSENT field passes through ifNull) — PLAIN
- *    expressions only; `define` is documented for those.
- *  - S3 addFields (the DOCUMENTED subquery-embed site): `maxOwn` +
- *    `maxChildren` — indexed MAX-aggregate seeks per anchor. ⚠️ The component
- *    arm (`maxComp`) is deliberately ABSENT: see the window note below.
- *  - S4 window filter, SERVER-SIDE, over the added FIELDS (the documented
- *    HAVING-style where-after-addFields pattern):
- *    `coalesce(logicalMaximum(maxOwn, maxChildren), 0) > changedSinceMs`. The
- *    heavy S6 projection then runs only for surviving anchors;
- *    `coalesce(..., 0)` keeps no-estoque families out for positive windows and
- *    gives `changedSinceMs = -1` force-all free.
- *  - S5 `sort(__name__)` + `limit(pageLimit)` — `__name__` is unique, the
- *    keyset needs no tuple.
- *  - S6 the projection (minimal fields — the 128 MiB ceiling spans joins):
- *    anchor gate fields + own/component estoques + the conta's link ARRAY
- *    (every listing this conta holds on the family — the legacy sender loops
- *    them all, functions.dart:275-282, one stock send per listing) + the
- *    children array (each with its own estoques + variação links).
- * ⚠️ The window does NOT reach through a kit's components, and that is the
- * central cost decision (ADR 0014). ~2000 kits share one blank shirt and one
- * print, so a `maxComp` arm made every one of them a candidate on every sale,
- * 96× a day. A kit sale instead stamps the kit's OWN estoque doc at the pedido
- * line, so `maxOwn` sees it. The deliberate consequence: a kit whose component
- * moved but which did not itself sell is NOT a candidate here — the monthly
- * force-all pass is its corrector, not this query.
- * Returns ONE page: `rows` plus `nextAfterAnchorId` (the last row's
- * `anchorId` when the page came back full, else null — backlog drained).
+ * THE query (module doc): ONE page of family rows per CALL — the fetcher is
+ * page-aware and never drains internally. The sweep loops pages (feeding
+ * `nextAfterAnchorId` back as `afterAnchorId`), enqueues per page, bounds pages
+ * per tick and advances its durable cursor per the `orderBackfill` pattern.
  *
- * NOT emulator-runnable (pipelines never are) — tested through the seam;
- * live-validated by PR C's `check-stock-indexes.mjs`.
+ * ⚠️ It is no longer ONE pipeline, and must not become one again. Until
+ * 2026-12-16 it was: every S1 anchor → two correlated MAX aggregates per anchor
+ * (`maxOwn`, `maxChildren`) → the window filter → sort + limit → the S6
+ * projection. Firestore kills a pipeline at **60 s**, and on the production
+ * conta (3,062 families) the aggregates alone measured ~96–128 s and a
+ * 250-family projection ~4 minutes — so every tick would have died with
+ * `14 UNAVAILABLE: The operation exceeded the deadline during execution`, the
+ * failure Shopee's twin hit on its first production tick (#2499). Now:
+ *
+ *  - **Force-all** (`changedSinceMs < 0`, the reconciliação): the S1 anchor
+ *    page itself, ids only — `paiId == null` AND `integracoesComProduto`
+ *    arrayContains the conta (and deliberately NOT `publicado == true`, #1087;
+ *    the module docblock's "Discovery scope"), `sort(__name__)` + `limit`, a
+ *    resumed page adding `__name__ > <afterAnchorId ref>`. 3,062 ids read in
+ *    ~1.3 s on production.
+ *  - **Window** (incremental, diário): asked of the ESTOQUES instead of the
+ *    anchors — {@link windowAnchorIds}. No read in it grows with the catalogue.
+ *  - **Projection**: THE joins and THE S6 projection over a `documents()` key
+ *    read, {@link FAMILIES_PER_PROJECTION} families per pipeline,
+ *    {@link PROJECTIONS_IN_FLIGHT} in flight ({@link projectFamilies}, shared
+ *    with the manual push).
+ *
+ * The window is the old one, on the same field and the same comparison: a
+ * family is a candidate when its anchor's own estoque OR a child's (`paiId ==
+ * anchor`) at this depósito has `ultimaModificacao > changedSinceMs`, ms against
+ * ms. ⚠️ It still does NOT reach through a kit's components, and that is the
+ * central cost decision (ADR 0014): ~2000 kits share one blank shirt and one
+ * print, so a component arm made every one of them a candidate on every sale,
+ * 96× a day. A kit sale instead stamps the kit's OWN estoque doc at the pedido
+ * line, so the window sees it. A kit whose component moved but which did not
+ * itself sell is NOT a candidate — the monthly force-all pass is its corrector.
+ *
+ * Returns ONE page: `rows` plus `nextAfterAnchorId` — the last anchor ASKED for
+ * when the page was full, else null (backlog drained). The last anchor asked
+ * for, not the last row returned: `documents()` silently omits a family deleted
+ * between the two reads, and keying the cursor on the rows would end a full
+ * page early and skip the rest of the backlog.
+ *
+ * Tested through the seam offline; the projection also runs for real on the
+ * Enterprise emulator lane (`memberStockDiscovery.firestore.test.ts`).
  */
 export const fetchStockFamilies: FetchStockFamilies = async (db, args) => {
   const pageLimit = args.pageLimit ?? anchorPageLimit();
-  const builders = stockJoinBuilders(db, args.integracaoId, args.depositoId);
-  const { ownEstoqueMax, kitKeysDefine, maxChildren } = builders;
-
-  // ⚠️ No `publicado == true`: see the module docblock's "Discovery scope".
-  // `integracoesComProduto` already carries the live-listing question, in real
-  // time; `publicado` is a catalogue flag, and gating on it was #804's class 1.
-  const paiTerm = pipelines.equal(pipelines.field('paiId'), null);
-  const contaTerm = pipelines.field('integracoesComProduto').arrayContains(args.integracaoId);
   const afterAnchorId = args.afterAnchorId ?? null;
-  const anchorPredicate =
+  const page =
+    args.changedSinceMs < 0
+      ? await forceAllAnchorPage(db, args.integracaoId, afterAnchorId, pageLimit)
+      : await windowAnchorPage(db, args, afterAnchorId, pageLimit);
+  if (page.anchorIds.length === 0) return { rows: [], nextAfterAnchorId: null };
+  const rows = await projectFamilies(db, args.integracaoId, args.depositoId, page.anchorIds);
+  return { rows, nextAfterAnchorId: page.next };
+};
+
+/** One page of anchor ids, in keyset order, plus the cursor after it. */
+interface AnchorPage {
+  readonly anchorIds: readonly string[];
+  readonly next: string | null;
+}
+
+/**
+ * The two S1 anchor terms — EXACTLY two, and no `publicado` (the module
+ * docblock). A THUNK for the usual reason: an expression is single-use, and both
+ * anchor reads (the force-all page and the window's admission read) need them.
+ * ⚠️ `bulkEstoquePlan.test.ts` binds these terms to the #1200 link audit's
+ * classifier; a term added here reds that binding until the classifier moves.
+ */
+function anchorTerms(integracaoId: string) {
+  return [
+    pipelines.equal(pipelines.field('paiId'), null),
+    pipelines.field('integracoesComProduto').arrayContains(integracaoId),
+  ] as const;
+}
+
+/** The reconciliação tier's anchor page: the S1 scan itself, ids only. */
+async function forceAllAnchorPage(
+  db: Firestore,
+  integracaoId: string,
+  afterAnchorId: string | null,
+  pageLimit: number,
+): Promise<AnchorPage> {
+  const predicate =
     afterAnchorId == null
-      ? pipelines.and(paiTerm, contaTerm)
+      ? pipelines.and(...anchorTerms(integracaoId))
       : pipelines.and(
-          paiTerm,
-          contaTerm,
-          // constant() accepts a DocumentReference — the keyset cursor.
+          ...anchorTerms(integracaoId),
+          // constant() accepts a DocumentReference — the keyset cursor, rebuilt
+          // through `produtoCollection.docRef` because `select` drops refs.
           pipelines.greaterThan(
             pipelines.field('__name__'),
             pipelines.constant(produtoCollection.docRef(db, {}, afterAnchorId)),
@@ -993,38 +1057,234 @@ export const fetchStockFamilies: FetchStockFamilies = async (db, args) => {
   const snap = await db
     .pipeline()
     .collection('produtos')
-    .where(anchorPredicate)
-    .define(
-      pipelines.documentId(pipelines.field('__name__')).as('anchorId'),
-      kitKeysDefine('anchorKitKeys'),
-    )
-    .addFields(ownEstoqueMax().as('maxOwn'), maxChildren().as('maxChildren'))
-    .where(
-      pipelines.greaterThan(
-        pipelines.coalesce(
-          pipelines.logicalMaximum(pipelines.field('maxOwn'), pipelines.field('maxChildren')),
-          0,
-        ),
-        args.changedSinceMs,
-      ),
-    )
+    .where(predicate)
     .sort(pipelines.ascending(pipelines.field('__name__')))
     .limit(pageLimit)
-    .select(...stockFamilyProjection(builders))
+    .select(pipelines.documentId(pipelines.field('__name__')).as('anchorId'))
     .execute();
 
-  const rows: StockFamilyRow[] = [];
-  for (const result of snap.results) {
-    const data = result.data() as Record<string, unknown>;
-    const anchorId =
-      typeof data.anchorId === 'string' && data.anchorId !== '' ? data.anchorId : null;
-    if (anchorId == null) continue; // projected server-side; purely defensive
-    rows.push(mapFamilyRow(anchorId, data));
-  }
+  const anchorIds = stringsOfField(snap, 'anchorId');
+  // FULL is judged on what the server returned, not on what survived coercion.
+  const full = snap.results.length === pageLimit;
+  return { anchorIds, next: full ? (anchorIds[anchorIds.length - 1] ?? null) : null };
+}
 
-  const lastRow = rows.length === pageLimit ? rows[rows.length - 1] : undefined;
-  return { rows, nextAfterAnchorId: lastRow?.anchorId ?? null };
-};
+/** The window tiers' anchor page: the window's whole anchor list, cut by keyset. */
+async function windowAnchorPage(
+  db: Firestore,
+  args: FetchStockFamiliesArgs,
+  afterAnchorId: string | null,
+  pageLimit: number,
+): Promise<AnchorPage> {
+  const all = await windowAnchorIds(db, args);
+  const remaining = afterAnchorId == null ? all : all.filter((id) => id > afterAnchorId);
+  const anchorIds = remaining.slice(0, pageLimit);
+  return {
+    anchorIds,
+    next: remaining.length > pageLimit ? (anchorIds[anchorIds.length - 1] ?? null) : null,
+  };
+}
+
+/**
+ * The window question, asked of the ESTOQUES: every family anchor on this conta
+ * with an estoque of its own or of a child, at this depósito, stamped after
+ * `changedSinceMs`. Sorted by id — the window tier's keyset order.
+ *
+ * Three reads, none of which grows with the catalogue:
+ *  1. the moved estoques — ONE collection-group range on `depositoOuterRef IN
+ *     [both encodings]` + `ultimaModificacao > changedSinceMs`, riding the
+ *     COLLECTION_GROUP `estoques(depositoOuterRef, ultimaModificacao, __name__)`
+ *     as two exact ranges. ⚠️ `equalAny`, never `or(==, ==)`: on production the
+ *     `or` made the planner pick `estoques(parentId, depositoOuterRef,
+ *     ultimaModificacao)` and scan all 37,258 estoques with the predicate as a
+ *     residual filter (#2499). The produto is the estoque's PARENT DOCUMENT,
+ *     read off the path — exactly what the old per-anchor
+ *     `subcollection('estoques')` join meant — never the `parentId` denorm;
+ *  2. those produtos' `paiId`, by key: a child resolves to its parent, a produto
+ *     with none to itself ({@link anchorOf});
+ *  3. those candidates, by key, kept only where the two S1 terms admit them —
+ *     the SAME terms the force-all page filters with, evaluated server-side, so
+ *     an absent or `''` `paiId` and a produto off this conta drop exactly as the
+ *     anchor scan drops them.
+ */
+async function windowAnchorIds(db: Firestore, args: FetchStockFamiliesArgs): Promise<string[]> {
+  // eslint-disable-next-line no-restricted-syntax -- collection-group SOURCE stage, not a raw ref; defineAdminCollection handles have no pipeline surface
+  const snap = await db
+    .pipeline()
+    .collectionGroup('estoques')
+    .where(
+      pipelines.and(
+        pipelines.field('depositoOuterRef').equalAny([...depositoEncodings(args.depositoId)]),
+        pipelines.greaterThan(pipelines.field('ultimaModificacao'), args.changedSinceMs),
+      ),
+    )
+    .select(pipelines.field('__name__').as('ref'))
+    .execute();
+
+  const changed = new Set<string>();
+  for (const result of snap.results) {
+    const produtoId = produtoOfEstoque(asRecord(result.data())?.ref);
+    if (produtoId != null) changed.add(produtoId);
+  }
+  if (changed.size === 0) return [];
+
+  const candidates = new Set<string>();
+  for (const batch of inBatches([...changed].sort(), KEYS_PER_HEADER_READ)) {
+    const headers = await db
+      .pipeline()
+      .documents(batch.map((id) => produtoCollection.docRef(db, {}, id)))
+      .select(pipelines.documentId(pipelines.field('__name__')).as('produtoId'), 'paiId')
+      .execute();
+    for (const result of headers.results) {
+      const row = asRecord(result.data());
+      const produtoId = nonEmptyString(row?.produtoId);
+      if (row == null || produtoId == null) continue;
+      const anchor = anchorOf(produtoId, row.paiId);
+      if (anchor != null) candidates.add(anchor);
+    }
+  }
+  if (candidates.size === 0) return [];
+
+  const anchors: string[] = [];
+  for (const batch of inBatches([...candidates].sort(), KEYS_PER_HEADER_READ)) {
+    const admitted = await db
+      .pipeline()
+      .documents(batch.map((id) => produtoCollection.docRef(db, {}, id)))
+      .where(pipelines.and(...anchorTerms(args.integracaoId)))
+      .select(pipelines.documentId(pipelines.field('__name__')).as('anchorId'))
+      .execute();
+    anchors.push(...stringsOfField(admitted, 'anchorId'));
+  }
+  return anchors.sort();
+}
+
+/**
+ * The produto an estoque belongs to — its parent DOCUMENT, from the reference's
+ * relative path `produtos/<id>/estoques/<id>`. Anything else (an `estoques`
+ * subcollection under some other collection, a value that is not a reference)
+ * is no produto at all.
+ */
+function produtoOfEstoque(ref: unknown): string | null {
+  const refPath = asRecord(ref)?.path;
+  if (typeof refPath !== 'string') return null;
+  const parts = refPath.split('/');
+  return parts.length === 4 &&
+    parts[0] === 'produtos' &&
+    parts[2] === 'estoques' &&
+    isUsableDocId(parts[1])
+    ? parts[1]
+    : null;
+}
+
+/**
+ * A produto's family anchor, from its own `paiId`: a child's is the `paiId`, a
+ * produto with no parent is its own. A `paiId` that cannot be a document id — a
+ * path, a number, `''` — resolves to NOTHING, which is what the old join did
+ * with it: `paiId == <anchor id>` can only ever match a bare id. A self-parent
+ * resolves to itself and is then refused by the S1 terms, as before.
+ */
+function anchorOf(produtoId: string, paiId: unknown): string | null {
+  if (paiId === null || paiId === undefined) return produtoId;
+  return isUsableDocId(paiId) ? paiId : null;
+}
+
+/** A string `documents()` can address as ONE document id. */
+function isUsableDocId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value !== '' &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('/') &&
+    !/^__.*__$/.test(value)
+  );
+}
+
+/** `items` cut into consecutive batches of at most `size`. */
+function inBatches<T>(items: readonly T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += size) batches.push(items.slice(i, i + size));
+  return batches;
+}
+
+/** The shape every discovery read gets back from `execute()`. */
+interface PipelineRows {
+  readonly results: ReadonlyArray<{ data: () => unknown }>;
+}
+
+/** Every usable string under `field` in a pipeline result, in result order. */
+function stringsOfField(snap: PipelineRows, field: string): string[] {
+  const out: string[] = [];
+  for (const result of snap.results) {
+    const value = nonEmptyString(asRecord(result.data())?.[field]);
+    if (value != null) out.push(value);
+  }
+  return out;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * The projection of a list of anchors — THE joins and THE S6 projection over a
+ * `documents()` key read, {@link FAMILIES_PER_PROJECTION} families per pipeline
+ * with at most {@link PROJECTIONS_IN_FLIGHT} in flight (the measurement behind
+ * both numbers is on the constants: one pipeline per page cannot finish inside
+ * Firestore's 60 s deadline). Both fetchers project through here, so the number
+ * an operator pushes by hand is derived exactly like the one the sweep sends.
+ *
+ * `anchorIds` must be duplicate-free (`documents()` requires it). Rows come back
+ * in the order of `anchorIds`; an anchor whose document is gone has no row
+ * (`documents()` silently omits it).
+ */
+async function projectFamilies(
+  db: Firestore,
+  integracaoId: string,
+  depositoId: string,
+  anchorIds: readonly string[],
+): Promise<StockFamilyRow[]> {
+  const builders = stockJoinBuilders(db, integracaoId, depositoId);
+  const byAnchor = new Map<string, StockFamilyRow>();
+
+  await runPool(
+    inBatches(anchorIds, FAMILIES_PER_PROJECTION),
+    PROJECTIONS_IN_FLIGHT,
+    async (batch) => {
+      // No eslint exemption needed here, unlike the sources above: the refs come
+      // from `produtoCollection.docRef`, so nothing raw is addressed.
+      const snap = await db
+        .pipeline()
+        .documents(batch.map((id) => produtoCollection.docRef(db, {}, id)))
+        .define(
+          pipelines.documentId(pipelines.field('__name__')).as('anchorId'),
+          builders.kitKeysDefine('anchorKitKeys'),
+        )
+        .sort(pipelines.ascending(pipelines.field('__name__')))
+        .select(...stockFamilyProjection(builders))
+        .execute();
+      for (const result of snap.results) {
+        const data = result.data() as Record<string, unknown>;
+        const anchorId = nonEmptyString(data.anchorId);
+        if (anchorId == null) continue; // projected server-side; purely defensive
+        byAnchor.set(anchorId, mapFamilyRow(anchorId, data));
+      }
+    },
+  );
+
+  const rows: StockFamilyRow[] = [];
+  for (const id of anchorIds) {
+    const row = byAnchor.get(id);
+    if (row !== undefined) rows.push(row);
+  }
+  return rows;
+}
 
 /* ---------------------- by-ids discovery (manual push) --------------------- */
 
@@ -1046,6 +1306,7 @@ export type FetchStockFamiliesByIds = (
 /**
  * THE query, scoped to an explicit set of anchors — the manual "enviar estoque
  * agora" push (#819). Same joins, same projection ({@link stockFamilyProjection}),
+ * same batches ({@link projectFamilies}),
  * so the number an operator sends by hand is derived exactly like the one the
  * sweep sends minutes later.
  *
@@ -1059,10 +1320,9 @@ export type FetchStockFamiliesByIds = (
  *     staging gate already found that a *variable* candidate list binds only as
  *     a residual `Filter`, which would scan the conta's whole published
  *     catalogue on every operator click.
- *  2. **No `addFields`/window filter.** A manual push is force-send by
- *     definition — the operator is asserting the published number is wrong — so
- *     it must not run two correlated MAX aggregates per anchor to ask "did it
- *     change". Consequently the caller runs NO ledger pre-pass either: no
+ *  2. **No window.** A manual push is force-send by definition — the operator
+ *     is asserting the published number is wrong — so it asks no "did it
+ *     change" question at all. Consequently the caller runs NO ledger pre-pass either: no
  *     `fetchMovimentosDaJanela`, no `quantidadesAnteriores`, no
  *     `deveEnviarFamilia`. That is the answer to "why doesn't this call
  *     deveEnviarFamilia".
@@ -1099,30 +1359,7 @@ export const fetchStockFamiliesByIds: FetchStockFamiliesByIds = async (db, args)
     throw new Error('fetchStockFamiliesByIds: anchorIds vazio — o chamador deve curto-circuitar.');
   }
 
-  const builders = stockJoinBuilders(db, args.integracaoId, args.depositoId);
-
-  // No eslint-disable needed here, unlike the `collection(...)` sources above:
-  // the refs come from `produtoCollection.docRef`, so nothing raw is addressed.
-  const snap = await db
-    .pipeline()
-    .documents(anchorIds.map((id) => produtoCollection.docRef(db, {}, id)))
-    .define(
-      pipelines.documentId(pipelines.field('__name__')).as('anchorId'),
-      builders.kitKeysDefine('anchorKitKeys'),
-    )
-    .sort(pipelines.ascending(pipelines.field('__name__')))
-    .select(...stockFamilyProjection(builders))
-    .execute();
-
-  const rows: StockFamilyRow[] = [];
-  for (const result of snap.results) {
-    const data = result.data() as Record<string, unknown>;
-    const anchorId =
-      typeof data.anchorId === 'string' && data.anchorId !== '' ? data.anchorId : null;
-    if (anchorId == null) continue; // projected server-side; purely defensive
-    rows.push(mapFamilyRow(anchorId, data));
-  }
-  return rows;
+  return projectFamilies(db, args.integracaoId, args.depositoId, anchorIds);
 };
 
 /** Coerce one projected row into the family shape — junk-tolerant. */
@@ -1492,15 +1729,6 @@ export type SendUnitKind =
 export type SendSkipReason =
   | 'sem-link'
   | 'sem-item-id'
-  /**
-   * #706 multiorigem: this listing has no User Product to write stock to, and
-   * none can be resolved — there is no member item id to `GET`. In practice this
-   * is a legacy `variations[]` listing on a multiorigin conta: an ML variation
-   * object carries no `user_product_id` and the variation is not its own item,
-   * so nothing on either side identifies the UP. Loud, and per LISTING: the
-   * conta's other listings still send.
-   */
-  | 'sem-user-product'
   | 'aguardando-migracao'
   /**
    * #1226: Mercado Livre REMOVED the listing (`under_review` + `forbidden`), so
@@ -1617,6 +1845,12 @@ export interface StockSendTaskDraft {
    * every tick instead of once.
    */
   varLinkDocId: string | null;
+  /**
+   * #706 multiorigem, a LEGACY `variations[]` member: ML's numeric variation id,
+   * which the handler matches in the family item's `variations[]` to resolve an
+   * unstamped `userProductId`. Null on every other task.
+   */
+  variationId: number | null;
   /** The conta's `produtoMercadoLivre` link doc id (writeback target). */
   linkDocId: string;
   quantidade: number | null;
@@ -2088,16 +2322,22 @@ export function buildSendTasks(
       // Dedup keys on the UP when it is known, because ONE User Product can back
       // SEVERAL items (different sale conditions on the same variation). Two
       // listings resolving to the same UP would otherwise race each other's
-      // `x-version` and trade 409s all tick.
+      // `x-version` and trade 409s all tick. An unresolved LEGACY variation keys
+      // on item + variation id: every variation of one listing shares the item
+      // id, so `item:<id>` alone would send the first variation and silently
+      // drop the rest.
       const emitUp = (
         member: FamilyMember,
         unitItemId: string,
         userProductId: string | null,
         variacaoProdutoId: string | null,
         varLinkDocId: string | null,
+        variationId: number | null,
       ): void => {
         const produtoId = member.produtoId;
-        const dedupKey = userProductId ?? `item:${unitItemId}`;
+        const dedupKey =
+          userProductId ??
+          (variationId != null ? `item:${unitItemId}:var:${variationId}` : `item:${unitItemId}`);
         if (emittedUpKeys.has(dedupKey)) return; // cycle-wide dedup — silent
         const quantidade = quantidades.get(produtoId) ?? null;
         if (quantidade == null) {
@@ -2111,6 +2351,7 @@ export function buildSendTasks(
           userProductId,
           varLinkDocId,
           variacaoProdutoId,
+          variationId,
           quantidade,
           variations: null,
           estoqueSnapshot: estoqueSnapshotForMembers([member], opts.depositoId),
@@ -2123,7 +2364,7 @@ export function buildSendTasks(
       if (row.children.length === 0) {
         // Childless: the parent link IS the stock unit, so a lazily resolved UP
         // belongs on it — hence no `varLinkDocId`.
-        emitUp(row.anchor, itemId, asUserProductId(link.userProductId), null, null);
+        emitUp(row.anchor, itemId, asUserProductId(link.userProductId), null, null, null);
         continue;
       }
 
@@ -2139,34 +2380,27 @@ export function buildSendTasks(
         const varItemId =
           typeof varLink.itemId === 'string' && varLink.itemId !== '' ? varLink.itemId : null;
         const upId = asUserProductId(varLink.userProductId);
-        if (varItemId == null && upId == null) {
-          // A legacy `variations[]` child: the variation is not its own ML item
-          // and an ML variation object carries no `user_product_id`, so there is
-          // nothing to write to AND nothing to resolve one from. Loud, because
-          // this is stock that will not reach ML and no retry can fix it — the
-          // listing has to migrate to User Products first (ML's own UPtin does
-          // this, and `estado 'am'` already parks a listing mid-migration).
-          console.error(
-            '[mercado-livre] stock-sync: variação sem User Product em conta multiorigem — estoque NÃO enviado',
-            {
-              integracaoId: opts.integracaoId,
-              produtoId: child.produtoId,
-              anchorId,
-              itemId,
-              linkDocId,
-            },
-          );
-          skips.push({
-            produtoId: child.produtoId,
-            reason: 'sem-user-product',
-            itemId,
-            linkDocId,
-          });
+        // A legacy `variations[]` child is not its own ML item, but on a
+        // multiorigin conta ML gives EVERY variation its own `user_product_id`
+        // on `GET /items` (`variations[].user_product_id` — observed on a live
+        // account; the item root carries none). So an unstamped one is resolved
+        // by the handler from the FAMILY item, matched by this numeric variation
+        // id, and stamped on the member's own link like any other lazy resolve.
+        // ⚠️ Only when the member has no item of its own: a User-Products
+        // member's `id` is not a `variations[]` entry of anything.
+        const variationId =
+          varItemId == null && typeof varLink.id === 'number' && Number.isFinite(varLink.id)
+            ? varLink.id
+            : null;
+        if (varItemId == null && upId == null && variationId == null) {
+          // Nothing identifies this member on ML at all — the same rung the
+          // `PUT /items` legacy arm uses for a variation link with no id.
+          skips.push({ produtoId: child.produtoId, reason: 'sem-item-id', itemId, linkDocId });
           continue;
         }
         if (memberBlocked(varLink, child.produtoId, varItemId ?? itemId, linkDocId)) continue;
-        // `varItemId ?? itemId`: with a UP id in hand the item is only used for
-        // logging, so the family's own id is a fine stand-in.
+        // `varItemId ?? itemId`: a legacy variation lives on the family's item,
+        // and with a UP id in hand the item is only used for logging anyway.
         emitUp(
           child,
           varItemId ?? itemId,
@@ -2175,6 +2409,7 @@ export function buildSendTasks(
           typeof varLink.varLinkDocId === 'string' && varLink.varLinkDocId !== ''
             ? varLink.varLinkDocId
             : null,
+          variationId,
         );
       }
       continue;
@@ -2198,6 +2433,7 @@ export function buildSendTasks(
         userProductId: null, // `PUT /items` carries the quantity; no UP involved
         varLinkDocId: null,
         variacaoProdutoId: null,
+        variationId: null,
         quantidade,
         variations: null,
         estoqueSnapshot: estoqueSnapshotForMembers([row.anchor], opts.depositoId),
@@ -2273,6 +2509,7 @@ export function buildSendTasks(
         userProductId: null, // `PUT /items` carries the quantities; no UP involved
         varLinkDocId: null,
         variacaoProdutoId: null,
+        variationId: null,
         quantidade: null,
         variations,
         estoqueSnapshot: estoqueSnapshotForMembers(taskMembers, opts.depositoId),
@@ -2339,6 +2576,7 @@ export function buildSendTasks(
         userProductId: null, // `PUT /items` on the member; no UP involved
         varLinkDocId: typeof varLink.varLinkDocId === 'string' ? varLink.varLinkDocId : null,
         variacaoProdutoId: child.produtoId,
+        variationId: null,
         quantidade,
         variations: null,
         estoqueSnapshot: estoqueSnapshotForMembers([child], opts.depositoId),

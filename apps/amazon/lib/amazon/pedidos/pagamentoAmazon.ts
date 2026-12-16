@@ -62,14 +62,33 @@
  *  - short, or an execution unreadable ⇒ `valor` = the total + `pagamento-divergente`
  *    (a short `valor` would make the Pagamentos tab's reconcile relabel a `pago`
  *    pedido, and the NF-e needs Σ vPag = vNF);
+ *  - short, but AMAZON paid the difference ⇒ `valor` = the total, nothing filed
+ *    (below);
  *  - above ⇒ `valor` = `restante` (never negative) + `pagamento-divergente`;
  *  - a CREATE whose total cannot be read (a stored line the schema refuses) ⇒
  *    no pagamento + `pagamento-divergente`, never an approved pedido without
  *    a signal.
  *
  * Σ vPag therefore equals vNF for every order whose payment matches its lines,
- * under either modalidade, with no NF-e-side rule. `proceeds.grandTotal` is
- * never read (the model's SELLER proceeds; on capture C1 equal to Σ executions).
+ * under either modalidade, with no NF-e-side rule.
+ *
+ * ## A discount Amazon paid is not a divergence (2026-12)
+ *
+ * Amazon funds some discounts itself — a Pix discount (about 5% on the goods,
+ * never on the freight), a card promotion. The buyer's executions then sum to
+ * LESS than the lines, while Amazon pays the seller the full price: the order's
+ * `proceeds.grandTotal` stays at the full price, and Seller Central's payout
+ * shows the full price with no promotional discount (checked on four production
+ * orders). So a SHORT payment is not reported when Σ executions reads and is
+ * positive, and the seller's proceeds — through the same freight subtraction as
+ * the payment's `restante` — equal the note's total to the centavo
+ * (`recebidoPeloVendedorAmazon`, `dinheiroAmazon.ts`). The `valor` is the total
+ * either way (what the seller receives and what the NF-e states), so only the
+ * incidente changes; the case is counted by the INFO event
+ * `desconto-coberto-pela-amazon`. Proceeds absent, unreadable or one centavo
+ * apart, an unreadable or zero Σ, and a payment ABOVE the total all still file
+ * `pagamento-divergente`: the proceeds only ever excuse a shortfall they cover
+ * exactly. They are never the `valor`, never an NF-e amount.
  *
  * ⚠️ The check proves the TOTAL against the payment, never the split behind
  * it: under FOB it holds for ANY split of a discount between goods and
@@ -329,6 +348,12 @@ export interface EntradaValorPagamentoAmazon {
   readonly soma: number | null;
   /** The freight the buyer paid Amazon (SHIPPING − its discount), or `null`. */
   readonly freteDoComprador: number | null;
+  /**
+   * What Amazon says the SELLER receives (`proceeds.grandTotal`, through
+   * `recebidoPeloVendedorAmazon`), or `null`: evidence for a short payment only
+   * (module header, "A discount Amazon paid").
+   */
+  readonly recebidoPeloVendedor: number | null;
   readonly totais: TotaisDoPedidoAmazon;
 }
 
@@ -337,21 +362,37 @@ export interface ValorPagamentoAmazon {
   readonly valor: number;
   /** The executions do not match the note's total (`pagamento-divergente`). */
   readonly divergente: boolean;
+  /**
+   * The executions are short, and the seller's proceeds cover the note's total
+   * exactly: a discount Amazon paid (`desconto-coberto-pela-amazon`), not a divergence.
+   */
+  readonly cobertoPelaAmazon: boolean;
 }
 
 /** The `valor` rule (module header). */
 export function valorPagamentoAmazon(entrada: EntradaValorPagamentoAmazon): ValorPagamentoAmazon {
   const total = totalDaNotaAmazon(entrada.totais);
   const piso = Math.max(0, total);
-  if (entrada.soma === null) return { valor: piso, divergente: true };
+  if (entrada.soma === null) return { valor: piso, divergente: true, cobertoPelaAmazon: false };
   const cif = entrada.totais.modalidade === MODALIDADE_FRETE.cif;
-  // Under any modalidade but CIF the note carries no freight, so neither may the payment.
-  const restante = cif ? entrada.soma : roundReais(entrada.soma - (entrada.freteDoComprador ?? 0));
-  if (mesmosCentavos(restante, total)) return { valor: Math.max(0, restante), divergente: false };
-  if (centavosDeReais(restante) < centavosDeReais(total)) return { valor: piso, divergente: true };
+  // Under any modalidade but CIF the note carries no freight, so neither may the
+  // payment — nor, for the same reason, the seller's proceeds.
+  const semFrete = (valor: number): number =>
+    cif ? valor : roundReais(valor - (entrada.freteDoComprador ?? 0));
+  const restante = semFrete(entrada.soma);
+  if (mesmosCentavos(restante, total)) {
+    return { valor: Math.max(0, restante), divergente: false, cobertoPelaAmazon: false };
+  }
+  if (centavosDeReais(restante) < centavosDeReais(total)) {
+    const cobertoPelaAmazon =
+      centavosDeReais(entrada.soma) > 0 &&
+      entrada.recebidoPeloVendedor !== null &&
+      mesmosCentavos(semFrete(entrada.recebidoPeloVendedor), total);
+    return { valor: piso, divergente: !cobertoPelaAmazon, cobertoPelaAmazon };
+  }
   // Above a NEGATIVE total (a discount larger than the lines) the remainder may
   // still be negative: the pagamento schema refuses a negative `valor`.
-  return { valor: Math.max(0, restante), divergente: true };
+  return { valor: Math.max(0, restante), divergente: true, cobertoPelaAmazon: false };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -608,6 +649,9 @@ export function montarEscritaPagamentoAmazon(
     if (cartao.bandeiraDesconhecida) eventos.push(EVENTO_PEDIDO_AMAZON.bandeiraDesconhecida);
     if (entrada.valor?.divergente === true) {
       incidentes.push(INCIDENTE_PEDIDO_AMAZON.pagamentoDivergente);
+    }
+    if (entrada.valor?.cobertoPelaAmazon === true) {
+      eventos.push(EVENTO_PEDIDO_AMAZON.descontoCobertoPelaAmazon);
     }
   }
   const fechar = (escrita: EscritaPagamentoPuraAmazon): DecisaoPagamentoAmazon => ({
