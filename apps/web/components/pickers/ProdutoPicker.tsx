@@ -54,7 +54,8 @@ export function ProdutoPicker({
   });
 
   const [search, setSearch] = useState('');
-  const [debouncedSearch] = useDebouncedValue(search, 250);
+  const trimmedSearch = search.trim();
+  const [term] = useDebouncedValue(trimmedSearch, 250);
 
   const currentRef = useMemo(() => {
     const r = dereferenceOuterRef(db, value);
@@ -63,8 +64,7 @@ export function ProdutoPicker({
   const { data: currentDoc, loading: loadingCurrent } = useDocSnapshot(currentRef);
   const currentLabel = currentDoc?.data.nome ?? '';
 
-  const term = debouncedSearch.trim();
-  const pending = term !== search.trim();
+  const pending = term !== trimmedSearch;
   const query = useQuery({
     queryKey: ['produtosPicker', term],
     queryFn: async ({ signal }) => {

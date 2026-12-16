@@ -85,6 +85,7 @@ import {
   type ConsultaTaskInput,
   type TaskScheduler,
 } from '../../../lib/nfe/tasks';
+import { SLOTS_ENCERRADOS, slotEncerradoDoc } from '../../helpers/slots-encerrados';
 import { assertSignedXmlNeverLost } from '../../helpers/xml-invariant';
 
 /** Fake Cloud Tasks scheduler that records what the orchestrator would enqueue. */
@@ -1888,6 +1889,121 @@ describe('emitirPedidosLote — partial-failure aggregation', () => {
     expect('reused' in fresh ? fresh.reused : null).toBe(false);
     // Only ONE entry in the autorizarLote NFe[] — bloqueada didn't ride.
     expect(vi.mocked(autorizarLote).mock.calls[0]?.[1].NFe).toHaveLength(1);
+  });
+});
+
+// A closed slot (`slotEncerrado`) is a skip in 4a, like a bloqueada one. Before,
+// a cancelada (event cStat 135/155/573) or inutilizada doc was classified as a
+// REUSE member: 4a stamped the chunk's idLote onto it and 4b regenerated it with
+// the número SEFAZ had consumed (only 4b's final-estado re-check kept that
+// anchor from overwriting the cancelled proc).
+describe('emitirPedidosLote — a closed slot never rides a lote (slotEncerrado)', () => {
+  const FECHADO = 'pedidos/PED-FECHADO/nfev4/s1';
+  const CONFIG = 'filiais/F-1/nfeconfig/default';
+  const CHAVE_FECHADA = fakeChave(7, 9);
+
+  it.each(SLOTS_ENCERRADOS)(
+    '$caso → reported as is: no idLote stamp, no regenerate, not in the lote; the fresh member still emits',
+    async (slot) => {
+      const events: string[] = [];
+      const { fs, docs, writes } = fakeFirestore({
+        events,
+        pedidos: [
+          {
+            pedidoId: 'PED-FECHADO',
+            filialId: 'F-1',
+            existingNFe: slotEncerradoDoc(slot, CHAVE_FECHADA, '1'),
+          },
+          { pedidoId: 'PED-NEW', filialId: 'F-1' },
+        ],
+        nfeConfigByFilial: { 'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: 100, idLote: 20 } },
+      });
+      const antes = { ...docs[FECHADO] };
+      // The one member left rides a sync lote: the fresh pedido, nNF 101, cNF 1.
+      autorizarLoteSync([fakeChave(101, 1)]);
+
+      const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FECHADO', 'PED-NEW']);
+
+      const fechado = out.results.find((r) => r.pedidoId === 'PED-FECHADO')!;
+      expect(fechado).toMatchObject({
+        reused: true,
+        estado: slot.estado,
+        chave: CHAVE_FECHADA,
+        cStat: slot.cStat ?? '',
+      });
+      // Never regenerated: no generate for its número 7, nothing written to it —
+      // not even the chunk's idLote — and its proc is where it was.
+      expect(vi.mocked(generateNFe).mock.calls.some((c) => c[0]?.numeracao === 7)).toBe(false);
+      expect(writes.some((w) => w.path === FECHADO)).toBe(false);
+      expect(docs[FECHADO]).toEqual(antes);
+      expect(docs[FECHADO]?.xml_nfe_proc).toBe(antes.xml_nfe_proc);
+      // Only the fresh pedido rode the lote and took a número.
+      expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
+      const enviados = vi.mocked(autorizarLote).mock.calls[0]?.[1].NFe ?? [];
+      expect(enviados).toHaveLength(1);
+      expect(enviados[0]).not.toContain(CHAVE_FECHADA);
+      expect(docs[CONFIG]).toMatchObject({ numeracao_atual: 101, idLote: 21 });
+      const novo = out.results.find((r) => r.pedidoId === 'PED-NEW')!;
+      expect('reused' in novo ? novo.reused : null).toBe(false);
+    },
+  );
+
+  it.each(SLOTS_ENCERRADOS)(
+    '$caso, alone in the batch → reported as is; no número taken, nothing generated or sent',
+    async (slot) => {
+      const events: string[] = [];
+      const { fs, docs, writes } = fakeFirestore({
+        events,
+        pedidos: [
+          {
+            pedidoId: 'PED-FECHADO',
+            filialId: 'F-1',
+            existingNFe: slotEncerradoDoc(slot, CHAVE_FECHADA, '1'),
+          },
+        ],
+        nfeConfigByFilial: { 'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: 100, idLote: 20 } },
+      });
+      const antes = { ...docs[FECHADO] };
+
+      const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FECHADO']);
+
+      expect(out.results).toHaveLength(1);
+      expect(out.results[0]).toMatchObject({ reused: true, estado: slot.estado });
+      expect(vi.mocked(generateNFe)).not.toHaveBeenCalled();
+      expect(vi.mocked(autorizarLote)).not.toHaveBeenCalled();
+      expect(writes.some((w) => w.path === FECHADO)).toBe(false);
+      expect(docs[FECHADO]).toEqual(antes);
+      expect((docs[CONFIG] as { numeracao_atual: number }).numeracao_atual).toBe(100);
+    },
+  );
+
+  it('near-miss: a rejeitada slot of the same shape rides the lote, regenerated with its SAME número and cNF', async () => {
+    const events: string[] = [];
+    const rejeitada = {
+      ...slotEncerradoDoc(SLOTS_ENCERRADOS[0]!, CHAVE_FECHADA, '1'),
+      estado: ESTADO_NFE.rejeitada,
+      cStat: '215',
+      xMotivo: 'Rejeicao: Falha no Schema XML',
+      xml_nfe_proc: null,
+      xml_assinado: '<signed/>',
+    };
+    const { fs, docs } = fakeFirestore({
+      events,
+      pedidos: [{ pedidoId: 'PED-FECHADO', filialId: 'F-1', existingNFe: rejeitada }],
+      nfeConfigByFilial: { 'F-1': { ...SEED_NFE_CONFIG, numeracao_atual: 100, idLote: 20 } },
+    });
+    autorizarLoteSync([CHAVE_FECHADA]);
+
+    const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-FECHADO']);
+
+    const r = out.results[0]!;
+    expect('reused' in r ? r.reused : null).toBe(false);
+    const gen = vi.mocked(generateNFe).mock.calls.find((c) => c[0]?.numeracao === 7);
+    expect(gen?.[0].cNF).toBe(CHAVE_FECHADA.slice(35, 43));
+    expect(vi.mocked(autorizarLote)).toHaveBeenCalledOnce();
+    expect(docs[FECHADO]).toMatchObject({ numeracao: 7, idLote: '21' });
+    // The número is reused, the lote is fresh.
+    expect(docs[CONFIG]).toMatchObject({ numeracao_atual: 100, idLote: 21 });
   });
 });
 

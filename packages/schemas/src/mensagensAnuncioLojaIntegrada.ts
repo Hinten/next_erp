@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ACAO_ANUNCIO_LI, type AcaoAnuncioLi } from './anuncioLojaIntegrada';
-import type { CampoProdutoLi } from './comparacaoProdutoLojaIntegrada';
+import { CAMPO_PRODUTO_LI, type CampoProdutoLi } from './comparacaoProdutoLojaIntegrada';
 
 /**
  * Every sentence a Loja Integrada listing says to a person (master plan step 11), in pt-BR: what is
@@ -77,6 +77,22 @@ function lista(itens: readonly (string | number)[]): string {
 
 const listaDeCampos = (campos: readonly CampoProdutoLi[]) =>
   lista(campos.map((c) => ROTULO_CAMPO_PRODUTO_LI[c]));
+
+/** The yes-or-no fields: their comparison texts `true` and `false` read `sim` and `não`. */
+const CAMPOS_SIM_OU_NAO: ReadonlySet<CampoProdutoLi> = new Set([
+  CAMPO_PRODUTO_LI.destaque,
+  CAMPO_PRODUTO_LI.usado,
+]);
+const SIM_OU_NAO: ReadonlyMap<string, string> = new Map([
+  ['true', 'sim'],
+  ['false', 'não'],
+]);
+
+/** A field's value as a person reads it; `null`: the store had none. */
+function valorDoCampo(campo: CampoProdutoLi, valor: string | null): string {
+  if (valor === null) return 'vazio';
+  return (CAMPOS_SIM_OU_NAO.has(campo) ? SIM_OU_NAO.get(valor) : undefined) ?? valor;
+}
 
 /** `1 foto` or `3 fotos`. */
 const contar = (n: number, um: string, varios: string) => `${String(n)} ${n === 1 ? um : varios}`;
@@ -557,10 +573,10 @@ export function mensagemAnuncioLi<C extends CodigoAnuncioLi>(
 }
 
 /**
- * Whether an open `lojaIntegradaAnuncio` row is a status job's: raised by a Pausar or a Reativar
- * (its `params.acao`) with a code that lost nothing (its `params.codigo`, never `dado-perdido`).
- * Only such a row may a Pausar or a Reativar overwrite or close; any other, an unreadable one
- * included, waits for an Enviar.
+ * Whether an open `lojaIntegradaAnuncioStatus` row lost nothing: raised by a Pausar or a Reativar
+ * (its `params.acao`) with a code that is text and not `dado-perdido` (its `params.codigo`). Only
+ * such a row may a Pausar or a Reativar close or overwrite; any other, an unreadable one included,
+ * keeps its text until an Enviar ends well.
  */
 export function avisoAnuncioDeStatusLi(params: unknown): boolean {
   if (typeof params !== 'object' || params === null) return false;
@@ -675,7 +691,10 @@ export interface ParamsNotaAnuncioLi {
   'fila-recusou': { readonly fluxo: FluxoDoAnuncioLi; readonly skus: readonly string[] };
   'novas-com-zero': { readonly skus: readonly string[] };
   'sem-estoque-no-erp': { readonly skus: readonly string[] };
-  /** `antes`: `null` = the store had none. */
+  /**
+   * The comparison texts of the field; `antes`: `null` = the store had none. A yes-or-no field's
+   * `true` and `false` read `sim` and `não`.
+   */
   'trocado-na-loja': {
     readonly campo: CampoProdutoLi;
     readonly antes: string | null;
@@ -748,7 +767,8 @@ const TEXTOS_NOTA: {
   'sem-estoque-no-erp': (p) =>
     `O ERP nunca teve estoque de ${lista(p.skus)}. A loja mantém o número que já tinha.`,
   'trocado-na-loja': (p) =>
-    `Trocado na loja: ${ROTULO_CAMPO_PRODUTO_LI[p.campo]}, de ${p.antes ?? 'vazio'} para ${p.depois}.`,
+    `Trocado na loja: ${ROTULO_CAMPO_PRODUTO_LI[p.campo]}, ` +
+    `de ${valorDoCampo(p.campo, p.antes)} para ${valorDoCampo(p.campo, p.depois)}.`,
   'vazio-no-erp': (p) => `Vazio no ERP, a loja manteve o dela: ${listaDeCampos(p.campos)}.`,
   'nome-cortado': (p) =>
     `O nome de ${lista(p.skus)} está cortado em 100 letras no ERP. A loja manteve o nome completo.`,

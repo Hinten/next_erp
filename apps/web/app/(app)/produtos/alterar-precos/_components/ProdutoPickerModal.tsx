@@ -347,6 +347,7 @@ export function ProdutoPickerModal({ opened, onClose, onInclude }: ProdutoPicker
             }
             value={search}
             onChange={(e) => changeSearch({ search: e.currentTarget.value })}
+            onBlur={() => setSearch(trimmed)}
             disabled={loadingTodos}
           />
           <SegmentedControl

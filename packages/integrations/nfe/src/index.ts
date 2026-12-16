@@ -88,6 +88,7 @@ export {
   nextAction,
   nextConsultaDelayMs,
   resolveTpEmis,
+  slotEncerrado,
   CSTAT_EPEC_DUPLICIDADE,
   CSTAT_EPEC_NAO_SINCRONIZADO,
   EPEC_EVENT_REGISTRADO,

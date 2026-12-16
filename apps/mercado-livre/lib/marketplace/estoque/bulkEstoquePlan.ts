@@ -633,9 +633,42 @@ export function dispatchesPerSecond(): number {
   return envInt('MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND', 2);
 }
 
-/** Queue concurrency (deploy-time only — feeds `onTaskDispatched.rateLimits`). */
+/**
+ * Queue concurrency (deploy-time only — feeds `onTaskDispatched.rateLimits`).
+ *
+ * ⚠️ **1, not 2, and the 1 is load-bearing on a multiorigin conta.** Mercado
+ * Livre silently REVERTS a `seller_warehouse` write that lands while an earlier
+ * write to a sibling variation of the SAME listing is still being processed on
+ * its side: both PUTs answer 200 and echo the new quantity, and the second one is
+ * later overwritten with the old value. Measured in production on 2026-12-16 — a
+ * 25-variation legacy listing written serially, ~0.4 s apart, lost 13 of the 25
+ * writes, every one of them reported as sent. ML's processing took ~1.2–2.1 s
+ * per write (its `items` webhooks), and ML documents none of it.
+ *
+ * `buildSendTasks` emits one task per variation and the sweep enqueues siblings
+ * back to back, so two parallel dispatches are two siblings in flight. With ONE,
+ * every real write is followed by `stockVerifyDelayMs()` of waiting inside its
+ * own task (`estoqueSend.ts` confirms the write before returning), which is what
+ * spaces consecutive writes past ML's processing window. Raising this brings the
+ * race back; the confirm-and-resend step is the backstop, not the prevention.
+ *
+ * ⚠️ The App Hosting backend reads the same name at RUNTIME to clamp the manual
+ * push (`manualPushConcurrency`). That surface serializes each listing itself,
+ * so a value above 1 there only parallelizes DIFFERENT listings.
+ */
 export function concurrentDispatches(): number {
-  return envInt('MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES', 2);
+  return envInt('MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES', 1);
+}
+
+/**
+ * How long a multiorigin task waits after a real `seller_warehouse` write before
+ * reading the stock back to confirm ML kept it (runtime env). Must exceed ML's
+ * own processing of a write — ~1.2–2.1 s measured — because a revert only becomes
+ * visible once the processing that causes it has settled. See
+ * {@link concurrentDispatches} for the race.
+ */
+export function stockVerifyDelayMs(): number {
+  return envInt('MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS', 3_000);
 }
 
 /* -------------------- THE query: joined stock families --------------------- */

@@ -657,6 +657,14 @@ describe('filaLeituraLojaIntegrada — the declared options', () => {
     expect(timeout).not.toBe(540);
   });
 
+  it('has 512 MiB of memory — the 256-MiB default ran out on the production nightly', () => {
+    // The nightly reconcile's first slice peaked at 271-272 MiB with the price
+    // arm alone at the production catalogue; the stock arm adds the store's
+    // stock list, the snapshot and the kits map to the same slices
+    // (filaLeitura.ts, "Options").
+    expect(endpointOf(filaLeituraLojaIntegrada).availableMemoryMb).toBe(512);
+  });
+
   it('closes its whole retry ladder inside HALF the hot sweep window', () => {
     // N runs and the N-1 backoffs BETWEEN them must fit in at most half of the
     // hour after which the hot sweep re-drives a `failed` row: 3 × 300 + 2 × 300.

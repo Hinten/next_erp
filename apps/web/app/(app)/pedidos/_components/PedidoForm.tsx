@@ -47,6 +47,7 @@ import { LazyIncidentesTab } from './tabs/LazyIncidentesTab';
 import { LazyLinkPagamentoTab } from './tabs/LazyLinkPagamentoTab';
 import type { IncidenteFlush } from './tabs/IncidentesTab';
 import { BloqueioMarketplaceAlert } from './BloqueioMarketplaceAlert';
+import { DesvinculoNfeAlert } from './DesvinculoNfeAlert';
 import { PagamentosSection } from './PagamentosSection';
 import { PedidoFooter } from './PedidoFooter';
 import { linhaViraItem, regroupItens } from './regroupItens';
@@ -633,6 +634,8 @@ export function PedidoForm({
   }
 
   const disabled = !canWrite;
+  // The `cancelado` copy that holds a note moved by "Desvincular NF-e".
+  const ehCopiaDesvinculo = defaultValues?.nfeDesvinculadaDe != null;
 
   // Edit-capability locking (port of legacy `travar_pedido` / `travar_fiscal`,
   // `cadastroPedidoProvider.dart:134-145` + `pedidoCadastro.dart:396-609`):
@@ -731,6 +734,8 @@ export function PedidoForm({
         at all telling them the money is about to be refunded.
       */}
       <BloqueioMarketplaceAlert bloqueio={defaultValues ?? undefined} />
+      {/* The two ends of a "Desvincular NF-e" move (server-owned fields). */}
+      <DesvinculoNfeAlert pedido={defaultValues ?? undefined} />
 
       <div style={{ flex: '1 0 auto', minHeight: 0 }}>
         <Tabs
@@ -940,7 +945,9 @@ export function PedidoForm({
           <Tabs.Panel value="estado" pt="md">
             <EstadoHistoricoTab
               form={form}
-              disabled={disabled || estadoFixo}
+              // A desvinculo copy stays `cancelado`: moving it into a stock
+              // estado would apply the original's stock a second time.
+              disabled={disabled || estadoFixo || ehCopiaDesvinculo}
               pedidoId={pedidoId}
               bloqueio={defaultValues ?? undefined}
             />

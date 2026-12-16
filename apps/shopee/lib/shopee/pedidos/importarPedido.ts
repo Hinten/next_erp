@@ -1052,6 +1052,27 @@ export async function gravarPreparoPedidoShopee(
     tarifasNomeadas: tarifasDeShopee(escrow, COMPOSICAO_TARIFAS.taxasNomeadas).bruto ?? null,
     // [BR] the fee outside the named columns — inside the spread.
     taxaAds: escrow?.order_income?.ads_escrow_top_up_fee_or_technical_support_fee ?? null,
+    // ── what the BUYER paid on top of the goods. On `pago-acima` the buyer total
+    // exceeds lines + freight by a fixed factor per order, which reads as an
+    // installment financing charge the seller never receives — so the spread
+    // `tarifas` counts it as a fee. No page says which field carries it; these
+    // are the candidates, logged so ONE log read names the field before the
+    // money model changes. The method NAME and numbers only — never a buyer
+    // field, a `payment_processor_register` (a CNPJ) or a `transaction_id`.
+    metodoPagamento: linha.payment_method ?? null,
+    formaMotivo: mapeadosPag?.diagnosticos.formaMotivo ?? null,
+    parcelas: mapeadosPag?.docs[0]?.dados.parcelas ?? null,
+    cobrancaDoComprador:
+      escrow === null
+        ? null
+        : {
+            instalmentPlan: escrow.order_income?.instalment_plan ?? null,
+            buyerTransactionFee: escrow.order_income?.buyer_transaction_fee ?? null,
+            creditCardTransactionFee: escrow.order_income?.credit_card_transaction_fee ?? null,
+            initialBuyerTxnFee: escrow.buyer_payment_info?.initial_buyer_txn_fee ?? null,
+            iofTaxAmount: escrow.buyer_payment_info?.iof_tax_amount ?? null,
+            pagoComCartao: escrow.buyer_payment_info?.is_paid_by_credit_card ?? null,
+          },
     // ⚠️ BR only, and a COUNT — settle-live register item 22 asks whether
     // `payment_info` is really provided from READY_TO_SHIP and whether it
     // survives past it. On any other region the key is absent rather than 0,

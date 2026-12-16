@@ -660,7 +660,18 @@ describe('formaPagamentoDeShopee — o que o fold trata como IGUAL', () => {
     ['débito', ['Debit Card', 'debit_card', 'Cartão de Débito'], FORMA_PAGAMENTO.cartao_debito],
     [
       'carteira',
-      ['Apple Pay', 'Google Pay', 'Samsung Pay', 'ShopeePay', 'Bank Transfer', 'Carteira digital'],
+      [
+        'Apple Pay',
+        'Google Pay',
+        'Samsung Pay',
+        'ShopeePay',
+        'Bank Transfer',
+        'Carteira digital',
+        // O saldo da Maree, a carteira que sucedeu o ShopeePay (log de produção, 2026-12-14).
+        'Maree Balance',
+        'MAREE BALANCE',
+        'maree_balance',
+      ],
       FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria,
     ],
   ];
@@ -676,7 +687,6 @@ describe('formaPagamentoDeShopee — o que o fold trata como IGUAL', () => {
     ['Pixel', FORMA_PAGAMENTO.outros, 'Shopee: Pixel'],
     // `payment` não é `pay`: "Combined Payment" não é uma carteira digital.
     ['Combined Payment', FORMA_PAGAMENTO.outros, 'Shopee: Combined Payment'],
-    ['SParcelado', FORMA_PAGAMENTO.outros, 'Shopee: SParcelado'],
     ['Shopee Parcelado', FORMA_PAGAMENTO.outros, 'Shopee: Shopee Parcelado'],
     ['Cash on Delivery', FORMA_PAGAMENTO.outros, 'Shopee: Cash on Delivery'],
     // A ORDEM das regras: uma string com as duas palavras é CRÉDITO.
@@ -688,6 +698,41 @@ describe('formaPagamentoDeShopee — o que o fold trata como IGUAL', () => {
     const r = formaPagamentoDeShopee(raw);
     expect(r.forma).toBe(esperado);
     if (descricaoEsperada !== '') expect(`Shopee: ${r.bruto}`).toBe(descricaoEsperada);
+  });
+
+  it('30a. SParcelado é RECONHECIDO e continua `outros` (99): xPag "Shopee: SParcelado", sem log', () => {
+    for (const grafia of ['SParcelado', 'sparcelado', ' SPARCELADO ']) {
+      const r = formaPagamentoDeShopee(grafia);
+      expect(r.forma, grafia).toBe(FORMA_PAGAMENTO.outros);
+      expect(r.motivo, grafia).toBe(MOTIVO_FORMA_SHOPEE.sparcelado);
+    }
+    // O bruto aparado é o que vira `descricaoPagamento` — o `xPag` da NF-e.
+    expect(`Shopee: ${formaPagamentoDeShopee(' SParcelado ').bruto}`).toBe('Shopee: SParcelado');
+    // Reconhecido ⇒ não é mais "não mapeado": o log do registro fica para o desconhecido.
+    formaPagamentoDeShopee('Maree Balance');
+    expect(infoSpy).not.toHaveBeenCalled();
+  });
+
+  // ⚠️ Os quase-iguais dos DOIS braços novos: TOKEN inteiro, e os dois tokens da
+  // Maree. Cada um fica `outros` E `desconhecida` — ou seja, continua LOGADO, que
+  // é como o próximo valor do vocabulário BR aparece.
+  const naoReconhecidos: readonly string[] = [
+    'Shopee Parcelado',
+    'Parcelado',
+    'S Parcelado',
+    'SParcelados',
+    'Cartão parcelado',
+    'Maree',
+    'Maree Empréstimo',
+    'Balance',
+    'Saldo Maree',
+  ];
+
+  it.each(naoReconhecidos)('30b. ⚠️ NEAR-MISS %s fica `outros` E desconhecido (logado)', (raw) => {
+    const r = formaPagamentoDeShopee(raw);
+    expect(r.forma).toBe(FORMA_PAGAMENTO.outros);
+    expect(r.motivo).toBe(MOTIVO_FORMA_SHOPEE.desconhecida);
+    expect(infoSpy).toHaveBeenCalledTimes(1);
   });
 
   it('31. o que NÃO é uma string, e o branco, respondem `ausente` sem descrição', () => {

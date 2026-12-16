@@ -21,6 +21,7 @@ export { certificadoSecretoCollection } from './certificadoSecretoCollection';
 export { filialCollection } from './filialCollection';
 export { inutNumeracaoCollection } from './inutNumeracaoCollection';
 export { cartaCorrecaoCollection } from './cartaCorrecaoCollection';
+export { counterCollection } from './counterCollection';
 export { cargoCollection } from './cargoCollection';
 export { usuarioCollection } from './usuarioCollection';
 export { arquivoCollection } from './arquivoCollection';

@@ -63,6 +63,30 @@ describe.skipIf(!EMULATED)('cascadeNfeDeletion — idempotence', () => {
   it('is a no-op on an absent NF-e doc (no double-delete conflict with the pedido subtree walk)', async () => {
     const db = getDb();
     const pedidoId = `ped${randomUUID().replace(/-/g, '')}`;
-    await expect(cascadeNfeDeletion(db, pedidoId, `nfe-${pedidoId}-none`)).resolves.toBeUndefined();
+    await expect(cascadeNfeDeletion(db, pedidoId, `nfe-${pedidoId}-none`)).resolves.toBe('varrida');
   });
+});
+
+describe.skipIf(!EMULATED)('cascadeNfeDeletion — a NEW NF-e at the same path (#2511)', () => {
+  // "Desvincular NF-e" deletes nfev4/s1 to move the note onto a copy pedido, and
+  // the operator then re-emits into the emptied slot. When the delete's trigger
+  // runs late, the path already holds the replacement note.
+  it('leaves the replacement note and its CC-e records untouched', async () => {
+    const db = getDb();
+    const pedidoId = `ped${randomUUID().replace(/-/g, '')}`;
+    const nfeId = 's1';
+    await nfeRef(db, pedidoId, nfeId).set({ estado: 'a', chave: 'ANTIGA' });
+    await nfeRef(db, pedidoId, nfeId).delete();
+    // The re-emission lands before the late trigger runs.
+    await nfeRef(db, pedidoId, nfeId).set({ estado: 'a', chave: 'NOVA' });
+    await cartaCorrecaoRef(db, pedidoId, nfeId).doc('cce-1').set({ nSeqEvento: 1 });
+
+    await expect(cascadeNfeDeletion(db, pedidoId, nfeId)).resolves.toBe('recriada');
+
+    const nota = await nfeRef(db, pedidoId, nfeId).get();
+    expect(nota.get('chave')).toBe('NOVA');
+    expect((await cartaCorrecaoRef(db, pedidoId, nfeId).get()).size).toBe(1);
+  });
+  // That the sweep never deletes the path ITSELF (`keepRoot`) is pinned where it
+  // is observable, in packages/data's deleteSubtree.test.ts.
 });

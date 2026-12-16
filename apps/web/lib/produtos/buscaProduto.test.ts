@@ -48,6 +48,7 @@ import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
 import {
   MAX_PRODUTOS_BUSCA,
+  limparTermoBusca,
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
   etapasBuscaProduto,
@@ -142,7 +143,96 @@ afterEach(() => {
   getDocsByIdsMock.mockReset();
 });
 
+/**
+ * Pasted terms that LOOK like `MLB1940716232` on screen. Measured on production
+ * (2026-12-16): before the fix every one of these walked the six-stage cascade
+ * and ended in "Nenhum resultado." after 9–11 s, while the clean id resolved in
+ * ~2 s. Escapes, never the literal characters — an invisible character in the
+ * source is exactly the bug being pinned.
+ */
+const COLADOS_DO_MESMO_ANUNCIO = [
+  ['zero-width space before', '​MLB1940716232'],
+  ['left-to-right mark after', 'MLB1940716232‎'],
+  ['BOM before', '﻿MLB1940716232'],
+  ['soft hyphen inside the prefix', 'ML­B1940716232'],
+  ['leading #', '#MLB1940716232'],
+  ['space instead of hyphen', 'MLB 1940716232'],
+  ['hyphen between spaces', 'MLB - 1940716232'],
+  ['lower case with a space', 'mlb 1940716232'],
+  ['no-break spaces around', ' MLB1940716232 '],
+] as const;
+
+describe('limparTermoBusca', () => {
+  it.each([
+    ['​MLB1940716232', 'MLB1940716232'],
+    ['MLB1940716232‎', 'MLB1940716232'],
+    ['﻿ SKU-X ', 'SKU-X'],
+    ['Cami­seta', 'Camiseta'],
+    ['⁠abc‍', 'abc'],
+  ])('drops format characters and trims: %j → %j', (term, esperado) => {
+    expect(limparTermoBusca(term)).toBe(esperado);
+  });
+
+  it('is idempotent', () => {
+    for (const [, term] of COLADOS_DO_MESMO_ANUNCIO) {
+      const uma = limparTermoBusca(term);
+      expect(limparTermoBusca(uma)).toBe(uma);
+    }
+  });
+
+  // ⛔ Near-misses: the fold must stop here. A legacy nome stored with a double
+  // space has to keep prefix-matching the term pasted from it, and a tab is a
+  // word break — dropping it would glue two words into one.
+  it.each([
+    ['Camiseta  Azul', 'Camiseta  Azul'],
+    ['Camiseta\tAzul', 'Camiseta\tAzul'],
+    ['00042', '00042'],
+    ['aBc-12', 'aBc-12'],
+    ['#SKU-1', '#SKU-1'],
+  ])('keeps %j as %j — case, zeros, inner spacing and # are not its business', (term, esperado) => {
+    expect(limparTermoBusca(term)).toBe(esperado);
+  });
+});
+
 describe('parseMarketplaceIdTerm', () => {
+  it.each(COLADOS_DO_MESMO_ANUNCIO)(
+    'reads a pasted id (%s) as the listing it names',
+    (_caso, term) => {
+      expect(parseMarketplaceIdTerm(term)).toEqual({
+        candidates: ['MLB1940716232'],
+        variationId: null,
+        bareNumber: false,
+      });
+    },
+  );
+
+  it.each([
+    // Under the digit floor even once the separator is allowed.
+    ['MLB 1234'],
+    ['#MLB-1234'],
+    // ⚠️ Long enough to clear MIN_DIGITOS_ID, so ONLY the site-code list can
+    // reject them — otherwise the floor would hide a too-wide prefix.
+    ['MOD 12345'],
+    ['ABC 12345'],
+    ['#MAX 123456'],
+    // Anchored to the whole term: a nome that CONTAINS an id stays a nome.
+    ['Camiseta MLB 12345'],
+    ['MLB 12345 Camiseta'],
+    // One separator between prefix and digits, not two groups of digits.
+    ['MLB 123 45678'],
+  ])('rejects %j — the separator allowance does not widen what counts as an id', (term) => {
+    expect(parseMarketplaceIdTerm(term)).toBeNull();
+  });
+
+  it('reads a #-prefixed bare number as a bare number, so its miss still falls through', () => {
+    expect(parseMarketplaceIdTerm('#1940716232')).toEqual({
+      candidates: ['MLB1940716232', 'MLU1940716232'],
+      variationId: 1940716232,
+      bareNumber: true,
+    });
+    expect(parseMarketplaceIdTerm('#1234')).toBeNull();
+  });
+
   it.each([
     ['MLB1234567890', 'MLB1234567890'],
     ['MLB-1234567890', 'MLB1234567890'],
@@ -343,6 +433,25 @@ describe('etapasBuscaProduto', () => {
     expect(etapasBuscaProduto('/produtos/abc')).toEqual(['documento']);
     expect(etapasBuscaProduto(' ')).toEqual([]);
   });
+  // The production failure: each of these walked all six stages to an empty
+  // table. One indexed stage is the whole fix — for the catalog AND the pickers.
+  it.each(COLADOS_DO_MESMO_ANUNCIO)(
+    'routes a pasted id (%s) straight to the listing lookup',
+    (_caso, term) => {
+      expect(etapasBuscaProduto(term)).toEqual(['anuncio']);
+      expect(etapasBuscaProduto(term, 'seletor')).toEqual(['anuncio']);
+    },
+  );
+  it('treats an invisible-only term as empty, not as a search for nothing', () => {
+    expect(etapasBuscaProduto('​‎')).toEqual([]);
+  });
+  it('plans an invisible-prefixed code exactly like the clean one', () => {
+    expect(etapasBuscaProduto('​CAM-123')).toEqual(etapasBuscaProduto('CAM-123'));
+    expect(etapasBuscaProduto('​' + AUTO_ID)).toEqual(etapasBuscaProduto(AUTO_ID));
+  });
+  it('cleans the smart SKU filter value too', () => {
+    expect(filtroSkuProduto('​aBc-12')).toEqual({ op: 'eq', value: 'aBc-12' });
+  });
   it('keeps smart SKU filters idempotent, case-sensitive and zero-padded', () => {
     expect(filtroSkuProduto(' abc ')).toEqual({
       op: 'between',
@@ -405,6 +514,35 @@ describe('resolverEtapaProduto', () => {
       op: 'in',
       value: ['MLB1234567890'],
     });
+  });
+
+  it('looks a pasted id up by its clean candidate on both listing fields', async () => {
+    routeDocs({ pmlId: [linkDoc('prod-a')] });
+    await expect(resolverEtapaProduto(db, '​#MLB 1940716232', 'anuncio')).resolves.toEqual({
+      ids: ['prod-a'],
+      truncated: false,
+    });
+    expect(alvosConsultados()).toEqual(['pmlId', 'varItemId']);
+    for (const [q] of getDocsMock.mock.calls)
+      expect((q as FakeQuery).constraints[0]).toMatchObject({ value: ['MLB1940716232'] });
+  });
+
+  // An invisible character left in the equality would miss a SKU that looks
+  // identical on screen — fixing only the stage choice is not enough.
+  it('compares a SKU without the invisible characters it was pasted with', async () => {
+    routeDocs({ produtoSku: [produtoDoc('p')] });
+    expect((await resolverEtapaProduto(db, '​SKU-X‎', 'codigo')).ids).toEqual(['p']);
+    expect((getDocsMock.mock.calls[0]![0] as FakeQuery).constraints[0]).toEqual({
+      kind: 'eq',
+      field: 'sku',
+      value: 'SKU-X',
+    });
+
+    getDocsMock.mockClear();
+    routeDocs({ pmlSku: [linkDoc('q')] });
+    expect((await resolverEtapaProduto(db, '﻿SKU-Y', 'links')).ids).toEqual(['q']);
+    for (const [q] of getDocsMock.mock.calls)
+      expect((q as FakeQuery).constraints[0]).toMatchObject({ value: 'SKU-Y' });
   });
 
   it('resolves an anchor link hit to its parent produto', async () => {
@@ -490,6 +628,19 @@ describe('resolverEtapaProduto', () => {
       ids: ['pai-1'],
       truncated: false,
     });
+  });
+
+  // `consultarProduto` hands the RAW term to `parseDocumentIdTerm`, so the
+  // probe is only clean if the parser cleans — a caller-side clean is not enough.
+  it('probes the clean document id when the id was pasted with invisible characters', async () => {
+    routeDocs({});
+    routeDoc(produtoDoc(AUTO_ID));
+    expect(parseDocumentIdTerm(`​${AUTO_ID}‎`)).toEqual({ id: AUTO_ID, fromPath: false });
+    await expect(resolverEtapaProduto(db, `﻿${AUTO_ID}`, 'documento')).resolves.toEqual({
+      ids: [AUTO_ID],
+      truncated: false,
+    });
+    expect(idProbado()).toBe(AUTO_ID);
   });
 
   it('reads the id out of a pasted /produtos/<id>/editar URL, the one every row links to', async () => {

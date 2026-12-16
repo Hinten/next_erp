@@ -220,10 +220,11 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   const { recents, record } = useRecentSelections(cacheKey);
 
   const [searchValue, setSearchValue] = useState(initialSearch);
-  const [debounced] = useDebouncedValue(searchValue, SEARCH_DEBOUNCE_MS);
+  const trimmedSearch = searchValue.trim();
+  const [debounced] = useDebouncedValue(trimmedSearch, SEARCH_DEBOUNCE_MS);
   // While locked the dropdown is closed — ignore the search term so a stale
   // value can't fire a phantom query.
-  const term = locked ? '' : debounced.trim();
+  const term = locked ? '' : debounced;
 
   // Value-stable keys for the array props so the query memos below don't
   // rebuild (and re-query) on every render.
@@ -233,9 +234,9 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   const excludeKey = JSON.stringify(excludeIds ?? []);
   const excludeSet = useMemo(() => new Set(JSON.parse(excludeKey) as string[]), [excludeKey]);
 
-  const custom = !!searchOptions && !locked && !!(term || searchValue.trim());
+  const custom = !!searchOptions && !locked && !!(term || trimmedSearch);
   const request = useMemo(() => {
-    if (!searchOptions || !term || term !== searchValue.trim()) return null;
+    if (!searchOptions || !term || term !== trimmedSearch) return null;
     return (signal: AbortSignal) =>
       searchOptions(db, term, {
         filters: JSON.parse(filtersKey) as PipelineFieldFilter[],
@@ -243,7 +244,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
         excludeIds: JSON.parse(excludeKey) as string[],
         signal,
       });
-  }, [searchOptions, db, term, searchValue, filtersKey, limit, excludeKey]);
+  }, [searchOptions, db, term, trimmedSearch, filtersKey, limit, excludeKey]);
   const [answer, setAnswer] = useState<{
     request: typeof request;
     rows?: { id: string; data: z.infer<S> }[];

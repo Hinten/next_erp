@@ -105,6 +105,7 @@ function fakeClient(impl: NFeHttpClient['emitir']): NFeHttpClient {
     consultaCadastro: vi.fn(),
     processarPendentes: vi.fn(),
     cancelar: vi.fn(),
+    desvincular: vi.fn(),
     inutilizar: vi.fn(),
     cartaCorrecao: vi.fn(),
     danfe: vi.fn(),

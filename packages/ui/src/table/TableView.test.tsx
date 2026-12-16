@@ -1,5 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
+import { useSubcollectionIdLookup } from '@delfrance/data/hooks';
+import { initializeApp } from 'firebase/app';
+import {
+  collectionGroup,
+  getFirestore,
+  limit,
+  orderBy,
+  query,
+  queryEqual,
+  where,
+  type Query,
+} from 'firebase/firestore';
 import { MantineTestProvider } from '../testing/mantine';
 import { z } from 'zod';
 import type { CollectionHandle } from '@delfrance/data';
@@ -106,6 +126,12 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParamsRef.current,
 }));
 
+const readInvoices = vi.hoisted(() => vi.fn<(q: Query) => Promise<unknown>>());
+vi.mock('firebase/firestore', async (original) => ({
+  ...(await original<typeof import('firebase/firestore')>()),
+  getDocs: readInvoices,
+}));
+
 vi.mock('@delfrance/data/hooks', async () => {
   const actual =
     await vi.importActual<typeof import('@delfrance/data/hooks')>('@delfrance/data/hooks');
@@ -179,6 +205,124 @@ function wrap(node: React.ReactNode) {
 }
 
 describe('TableView', () => {
+  describe('invoice lookup', () => {
+    const db = getFirestore(
+      initializeApp({ projectId: 'demo-invoices' }, 'invoice-test'),
+      'default',
+    );
+    const invoices = (...ids: string[]) => ({
+      docs: ids.map((id) => ({ ref: { parent: { parent: { id } } } })),
+    });
+    function deferredRead() {
+      let resolve!: (value: unknown) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<unknown>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+    function mountInvoices() {
+      readInvoices.mockClear();
+      buildPipelineSpy.mockClear();
+      useSnapshotSpy.mockClear();
+      searchParamsRef.current = new URLSearchParams('nf=eq:numeracao:42');
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={db}
+          defaultColumns={['nome', 'nf']}
+          virtualColumns={[
+            {
+              key: 'nf',
+              label: 'NF',
+              renderCell: () => null,
+              filter: {
+                field: 'nf',
+                subcollectionLookup: {
+                  subcollection: 'nfev4',
+                  fields: [
+                    { value: 'numeracao', label: 'Número', numeric: true },
+                    { value: 'chave', label: 'Chave' },
+                  ],
+                },
+                renderFilter: () => null,
+              },
+            },
+          ]}
+        />,
+      );
+    }
+
+    it('orders by the equality field and ignores a late response for a previous number', async () => {
+      const first = deferredRead();
+      const second = deferredRead();
+      readInvoices
+        .mockReset()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const initialProps: { field: string; value: number | string } = {
+        field: 'numeracao',
+        value: 42,
+      };
+      const { result, rerender } = renderHook(
+        (match) => useSubcollectionIdLookup(db, { subcollection: 'nfev4', match: [match] }),
+        { initialProps },
+      );
+      rerender({ field: 'chave', value: '001A' });
+      const group = collectionGroup(db, 'nfev4');
+      expect(readInvoices).toHaveBeenCalledTimes(2);
+      expect(
+        queryEqual(
+          readInvoices.mock.calls[0]![0],
+          query(group, where('numeracao', '==', 42), orderBy('numeracao'), limit(31)),
+        ),
+      ).toBe(true);
+      expect(
+        queryEqual(
+          readInvoices.mock.calls[1]![0],
+          query(group, where('chave', '==', '001A'), orderBy('chave'), limit(31)),
+        ),
+      ).toBe(true);
+      expect(result.current.loading).toBe(true);
+      await act(async () => second.resolve(invoices('b', 'b', 'c')));
+      await act(async () => first.resolve(invoices('a')));
+      expect(result.current.ids).toEqual(['b', 'c']);
+      const third = deferredRead();
+      readInvoices.mockReturnValueOnce(third.promise);
+      rerender(initialProps);
+      expect(result.current).toMatchObject({ loading: true, ids: null });
+      await act(async () => third.resolve(invoices('a')));
+      expect(result.current.ids).toEqual(['a']);
+    });
+
+    it.each(['empty', 'failed', 'matched'])(
+      'restricts order reads for a %s lookup',
+      async (outcome) => {
+        const pending = deferredRead();
+        readInvoices.mockReturnValueOnce(pending.promise);
+        mountInvoices();
+        expect(buildPipelineSpy).not.toHaveBeenCalled();
+        await act(async () => {
+          if (outcome === 'matched') pending.resolve(invoices('b', 'b', 'c'));
+          else if (outcome === 'empty') pending.resolve(invoices());
+          else pending.reject(new Error('Invoice lookup failed'));
+        });
+        if (outcome === 'failed') expect(screen.getByText('Invoice lookup failed')).toBeTruthy();
+        expect(readInvoices).toHaveBeenCalledTimes(1);
+        if (outcome === 'matched') {
+          expect(buildPipelineSpy).toHaveBeenCalledTimes(1);
+          expect(buildPipelineSpy).toHaveBeenCalledWith(
+            db,
+            expect.objectContaining({ idIn: ['b', 'c'] }),
+          );
+        } else expect(buildPipelineSpy).not.toHaveBeenCalled();
+        expect(useSnapshotSpy.mock.calls.every(([q]) => q === null)).toBe(true);
+      },
+    );
+  });
+
   describe('named presets', () => {
     const predicate = {
       and: [
@@ -3161,6 +3305,48 @@ describe('TableView', () => {
         />,
       );
     }
+    it('replaces a scalar smart filter with a predicate and broadens only on an empty page', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:123');
+      buildPipelineSpy.mockClear();
+      snapState.current = { data: [], error: undefined, loading: false };
+      const exact = { field: 'shipping.id', op: 'eq' as const, value: '123' };
+      const combined = { or: [exact, { field: 'nome', op: 'gte' as const, value: '123' }] };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value, predicate: exact, smartLabel: 'Envio' }),
+                smartFallbacks: (value) => [
+                  {
+                    op: 'between',
+                    value,
+                    valueTo: value + '\uf8ff',
+                    predicate: combined,
+                    smartLabel: 'Nome ou envio',
+                  },
+                ],
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      expect(buildPipelineSpy.mock.calls.map(([, spec]) => spec)).toEqual([
+        expect.objectContaining({ filters: [], predicate: exact }),
+        expect.objectContaining({
+          filters: [],
+          predicate: combined,
+          orderBy: [{ field: 'nome', direction: 'desc' }],
+        }),
+      ]);
+      expect(screen.getByText('Nome ou envio: "123"')).toBeTruthy();
+    });
+
     it('tries an opted-in smart SKU equality, then prefix, then contains on empty responses', () => {
       searchParamsRef.current = new URLSearchParams('nome=smart:00a');
       buildPipelineSpy.mockClear();

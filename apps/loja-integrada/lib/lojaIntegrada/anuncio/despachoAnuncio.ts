@@ -77,8 +77,10 @@ import {
   nadaEnviadoLi,
 } from '../core/escrita';
 import { FLUXO_LI } from '../core/valvulas';
+import type { AgendadorEstoqueLi } from '../estoque/agendadorEstoque';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { guardaOPatchLi } from '../importacao/job';
+import type { AgendadorPrecoLi } from '../preco/agendadorPreco';
 import type { DepsEscritaLi } from '../rastreio/processarRastreio';
 import {
   ATRASO_PAUSA_ANUNCIO_LI_S,
@@ -130,6 +132,10 @@ export interface DepsAnuncioLi extends DepsEscritaLi {
   /** The Cloud Tasks attempt, 0-based. */
   readonly tentativa: number;
   readonly agendador: AgendadorAnuncioLi;
+  /** The price queue's producer, for an edited variation's price task. */
+  readonly agendadorPreco: AgendadorPrecoLi;
+  /** The stock queue's producer, for an edited variation's stock task. */
+  readonly agendadorEstoque: AgendadorEstoqueLi;
   /** One id per dispatch (`randomUUID` in production). */
   readonly novoId: () => string;
   /** Test seam; production = {@link PASSOS_ANUNCIO_LI}. */
