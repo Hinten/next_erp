@@ -171,6 +171,7 @@ export function ClientePickerModal({
           }
           value={term}
           onChange={(e) => setTerm(e.currentTarget.value)}
+          onBlur={() => setTerm(trimmed)}
         />
 
         {enabled && isError && <Alert color="red">Não foi possível buscar clientes.</Alert>}

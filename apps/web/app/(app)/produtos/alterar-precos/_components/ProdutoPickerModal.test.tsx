@@ -105,12 +105,16 @@ describe('ProdutoPickerModal', () => {
     useSnapshotMock.mockReturnValue({ data: [row('unrelated')], loading: false });
     vi.mocked(pesquisarProdutos).mockResolvedValue({ stage: 'codigo', rows: [row('parent')] });
     const { onInclude } = renderModal();
-    fireEvent.change(screen.getByRole('textbox', { name: 'Buscar' }), {
-      target: { value: '00012345' },
-    });
+    const input = screen.getByRole('textbox', { name: 'Buscar' });
+    fireEvent.change(input, { target: { value: '  00012345  ' } });
     expect(screen.queryByText('Produto unrelated')).toBeNull();
     expect(pesquisarProdutos).not.toHaveBeenCalled();
     await screen.findByText('Produto parent');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Selecionar Produto parent' }));
+    fireEvent.blur(input);
+    expect(input).toHaveProperty('value', '00012345');
+    expect(screen.getByText('1 selecionado(s)')).toBeTruthy();
+    expect(pesquisarProdutos).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Incluir todos os filtrados' }));
     await waitFor(() =>
       expect(onInclude).toHaveBeenCalledWith([expect.objectContaining({ id: 'parent' })]),

@@ -200,6 +200,7 @@ export function LancamentoForm({
               placeholder="Busque pelo nome"
               value={busca}
               onChange={buscarProdutos}
+              onBlur={() => setBusca((draft) => draft.trim())}
               filter={({ options }) => options}
               error={active ? pesquisa.error?.message : undefined}
               data={opcoes.map((o) => o.value)}

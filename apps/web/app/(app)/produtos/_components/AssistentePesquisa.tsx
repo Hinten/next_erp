@@ -38,6 +38,7 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
     if (!user || emCurso.current) return;
     const body = produtoAssistentePesquisaRequestSchema.safeParse({ consulta });
     if (!body.success) return;
+    setConsulta(body.data.consulta);
     emCurso.current = true;
     setBusy(true);
     setResultado(null);
@@ -105,6 +106,7 @@ export function AssistentePesquisa({ produtoId }: { produtoId: string | null }) 
             value={consulta}
             maxLength={250}
             onChange={(e) => setConsulta(e.currentTarget.value)}
+            onBlur={() => setConsulta((draft) => draft.trim())}
           />
           <Button
             type="button"
