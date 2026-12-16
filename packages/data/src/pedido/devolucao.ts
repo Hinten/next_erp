@@ -9,6 +9,8 @@ import {
   derivePedidoTotals,
   estadoPedidoSchema,
   idFromRef,
+  itemSubtotal,
+  mesmoPrecoEmReais,
   pedidoMeta,
   pedidoSchema,
   pedidoTotal,
@@ -427,23 +429,44 @@ async function prepararHistorico(
 
 type Historico = Awaited<ReturnType<typeof prepararHistorico>>;
 
+/** The old builder left the header discount at zero. If one was recorded,
+ * distribute it over all lines, including standalone ones. Round cumulative
+ * shares so independent returns cannot both take the same last cent. */
+function parcelaCompartilhada(entrada: Pedido, linhas: ItemDoPedido[], proprias: ItemDoPedido[]) {
+  const itens = { [NONE_KEY]: proprias };
+  const total = pedidoTotal({ itens: { [NONE_KEY]: linhas } });
+  if (!entrada.descontoTotal || total <= 0) return { itens, desconto: 0 };
+
+  const selecionadas = new Set(proprias);
+  let subtotal = 0;
+  let anterior = 0;
+  let desconto = 0;
+  for (const linha of linhas) {
+    subtotal += itemSubtotal(linha);
+    const acumulado = roundReais(entrada.descontoTotal * (subtotal / total));
+    if (selecionadas.has(linha)) desconto += acumulado - anterior;
+    anterior = acumulado;
+  }
+  return { itens, desconto: roundReais(desconto) };
+}
+
 /** Do not infer a split from array position or divide a shared SKU evenly.
  * Invoice keys identify the sale directly. With incomplete references, only
  * accept a single linked exchange whose quantities still match the receipt. */
-function itensDaOrigem(
+function parcelaDaOrigem(
   id: string,
   entrada: Pedido,
   originId: string,
   historico: Historico,
   docs: ReadonlyMap<string, Record<string, unknown> | null>,
-): Pedido['itens'] {
+) {
   const vendas = entrada.saidasRelacionadas!;
-  if (vendas.length === 1) return entrada.itens;
+  if (vendas.length === 1) return { itens: entrada.itens, desconto: entrada.descontoTotal ?? 0 };
   const linhas = Object.values(entrada.itens).flat();
   const chaves = new Set(historico.notas.get(originId)?.map((n) => n.chave));
   if (linhas.every((item) => item.dfeReferenciado?.chaveAcesso)) {
     const proprias = linhas.filter((item) => chaves.has(item.dfeReferenciado!.chaveAcesso));
-    if (proprias.length) return { [NONE_KEY]: proprias };
+    if (proprias.length) return parcelaCompartilhada(entrada, linhas, proprias);
   }
 
   const candidatas = (historico.trocas.get(id) ?? [])
@@ -458,14 +481,21 @@ function itensDaOrigem(
       diferenca.set(produto, (diferenca.get(produto) ?? 0) + sinal * item.quantidade);
     }
     for (const item of linhas) contar(item, 1);
-    for (const produtos of Object.values(buckets)) {
-      for (const item of Object.values(produtos).flat()) {
-        if (item.quantidade > 0) contar(item, -1);
+    const todas: ItemDoPedido[] = [];
+    const proprias: ItemDoPedido[] = [];
+    for (const chave of Object.keys(buckets).sort()) {
+      for (const item of Object.values(buckets[chave]!).flat()) {
+        if (item.quantidade <= 0) continue;
+        contar(item, -1);
+        todas.push(item);
+        if (chave === originId) proprias.push(item);
       }
     }
-    if ([...diferenca.values()].every((q) => Math.abs(q) <= 1e-9)) {
-      // Apply the same positive-quantity filter and product keys as the writer.
-      return itensDaDevolucao({ [originId]: buckets[originId]! }, new Map());
+    if (
+      [...diferenca.values()].every((q) => Math.abs(q) <= 1e-9) &&
+      mesmoPrecoEmReais(pedidoTotal({ itens: { [NONE_KEY]: todas } }), pedidoTotal(entrada))
+    ) {
+      return parcelaCompartilhada(entrada, todas, proprias);
     }
   }
   throw new DevolucaoInvalidaError(
@@ -506,12 +536,11 @@ function conferirSaldo(
       !entrada.saidasRelacionadas?.includes(originId)
     )
       continue;
-    acumular(itensDaOrigem(id, entrada, originId, historico, docs), -1);
+    const parcela = parcelaDaOrigem(id, entrada, originId, historico, docs);
+    acumular(parcela.itens, -1);
     if (entrada.freteInicial?.valorCobrado) anteriores.freteDevolvido = true;
-    if (entrada.saidasRelacionadas.length === 1) {
-      anteriores.subtotal += pedidoTotal({ itens: entrada.itens ?? {} });
-      anteriores.desconto += entrada.descontoTotal ?? 0;
-    }
+    anteriores.subtotal += pedidoTotal(parcela);
+    anteriores.desconto += parcela.desconto;
   }
   acumular(itens, -1, true);
   if ([...solicitados].some((produto) => saldo.get(produto)! < -1e-9)) {

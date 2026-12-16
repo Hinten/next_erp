@@ -711,6 +711,45 @@ describe('return balance across exchanges and full returns', () => {
     expect(txWrites).toHaveLength(2);
   });
 
+  it('catches up the original discount when the old shared receipt applied none', async () => {
+    const { trocar } = historicoCombinado();
+    const { entrada } = await trocar();
+    expect(entrada).toMatchObject({ descontoTotal: 4, valorCobrado: 55.5 });
+    expect(50 + entrada.valorCobrado! - entrada.freteInicial!.valorCobrado!).toBe(96);
+  });
+
+  it('attributes an uneven receipt discount by value, including standalone lines in the base', async () => {
+    const { docs, trocar } = historicoCombinado(2, 1);
+    docs.set('pedidos/antiga', { ...docs.get('pedidos/antiga'), descontoTotal: 6 });
+    // This sale accounts for 50 of 200, so 1.50 of its 4.00 was already applied.
+    expect((await trocar()).entrada.descontoTotal).toBe(2.5);
+  });
+
+  it.each([50.004, 50.01])(
+    'checks the historical subtotal at cent precision (%s)',
+    async (price) => {
+      const { docs, trocar } = historicoCombinado();
+      docs.set('pedidos/troca', {
+        ...docs.get('pedidos/troca'),
+        itensDevolvidos: {
+          o1: { p1: [item('p1', 1, 50)] },
+          o2: { p1: [item('p1', 1, price)] },
+        },
+      });
+      if (price === 50.004) expect((await trocar()).entrada.descontoTotal).toBe(4);
+      else await expect(trocar()).rejects.toThrow(/identificar.*antiga/);
+    },
+  );
+
+  it('counts a shared one-cent discount exactly once across the two sales', async () => {
+    const { docs, trocar, values } = historicoCombinado();
+    docs.set('pedidos/antiga', { ...docs.get('pedidos/antiga'), descontoTotal: 0.01 });
+    const primeira = (await trocar()).entrada;
+    values.itensDevolvidos = { o2: { p1: [item('p1', 1, 50)] } };
+    const segunda = (await trocar()).entrada;
+    expect([primeira.descontoTotal, segunda.descontoTotal].sort()).toEqual([3.99, 4]);
+  });
+
   it('keeps an uneven shared return and standalone units separate for the same product', async () => {
     const { trocar, values } = historicoCombinado(2, 1);
     await trocar();
@@ -730,7 +769,7 @@ describe('return balance across exchanges and full returns', () => {
         })),
       },
     });
-    await trocar();
+    expect((await trocar()).entrada.descontoTotal).toBe(4);
     await expect(trocar()).rejects.toThrow(/acima do saldo/);
   });
 
