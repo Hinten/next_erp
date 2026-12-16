@@ -1959,6 +1959,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 7,
@@ -2000,6 +2001,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'item',
         itemId: 'MLB111',
         variacaoProdutoId: null,
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: 0,
@@ -2255,6 +2257,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 3,
@@ -2409,6 +2412,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
       kind: 'item',
       itemId: 'MLB111',
       variacaoProdutoId: null,
+      variationId: null,
       userProductId: null,
       varLinkDocId: null,
       quantidade: 7,
@@ -2546,6 +2550,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: null,
@@ -2634,6 +2639,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'item',
         itemId: 'MLB111',
         variacaoProdutoId: null,
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: null,
@@ -2715,6 +2721,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
       kind: 'item' as const,
       itemId,
       variacaoProdutoId: null,
+      variationId: null,
       userProductId: null,
       varLinkDocId: null,
       quantidade: 7,
@@ -2800,6 +2807,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         userProductId: null,
         varLinkDocId: null,
         variacaoProdutoId: null,
+        variationId: null,
         quantidade: null,
         // 111 is gone — only the live sibling rides the bulk payload.
         variations: [{ id: 222, produtoId: 'CH2', available_quantity: 4 }],
@@ -2858,6 +2866,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'variationItem',
           itemId: 'MLB-CH1',
           variacaoProdutoId: 'CH1',
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 3,
@@ -2869,6 +2878,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'variationItem',
           itemId: 'MLB-CH2',
           variacaoProdutoId: 'CH2',
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 4,
@@ -2902,6 +2912,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'variationItem',
         itemId: 'MLB-CH1',
         variacaoProdutoId: 'CH1',
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: 3,
@@ -2960,6 +2971,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         userProductId: null,
         varLinkDocId: null,
         variacaoProdutoId: 'CH2',
+        variationId: null,
         quantidade: 4,
         variations: null,
       },
@@ -3010,6 +3022,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 7,
@@ -3051,6 +3064,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB111',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: null,
@@ -3066,6 +3080,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'item',
           itemId: 'MLB222',
           variacaoProdutoId: null,
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: null,
@@ -3095,6 +3110,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
         kind: 'item',
         itemId: 'MLB222',
         variacaoProdutoId: null,
+        variationId: null,
         userProductId: null,
         varLinkDocId: null,
         quantidade: 7,
@@ -3133,6 +3149,7 @@ describe('buildSendTasks — decision ladder + task shapes', () => {
           kind: 'variationItem',
           itemId: 'MLB-CH1',
           variacaoProdutoId: 'CH1',
+          variationId: null,
           userProductId: null,
           varLinkDocId: null,
           quantidade: 3,
@@ -3228,6 +3245,7 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
           userProductId: 'MLBU-1',
           varLinkDocId: null,
           variacaoProdutoId: null,
+          variationId: null,
           quantidade: 7,
           variations: null,
         },
@@ -3324,6 +3342,7 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
         userProductId: 'MLBU-A',
         varLinkDocId: null,
         variacaoProdutoId: 'CH1',
+        variationId: null,
         quantidade: 3,
         variations: null,
       },
@@ -3335,6 +3354,7 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
         userProductId: 'MLBU-B',
         varLinkDocId: null,
         variacaoProdutoId: 'CH2',
+        variationId: null,
         quantidade: 5,
         variations: null,
       },
@@ -3371,16 +3391,20 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
     expect(res.tasks[0]).toMatchObject({ userProductId: 'MLBU-A', linkDocId: 'link1' });
   });
 
-  it('⚠️ a legacy variations[] member skips `sem-user-product` LOUDLY — and its siblings still send', () => {
-    // An ML variation object carries no `user_product_id` and the variation is
-    // not its own item, so there is nothing to write to AND nothing to resolve
-    // one from. Stock that will not reach ML must never be silent.
-    const errorSpy = vi.spyOn(console, 'error').mockClear();
+  it('⚠️ a legacy variations[] member EMITS, carrying its numeric variation id for the handler to resolve its UP', () => {
+    // On a multiorigin account ML gives every variation of a legacy listing its
+    // OWN `user_product_id` on `GET /items` (`variations[].user_product_id`; the
+    // item root carries none). This member used to be skipped `sem-user-product`
+    // on the belief that no such id existed — which left every legacy listing
+    // with variations without stock. The handler resolves it from the FAMILY
+    // item by this numeric id and stamps it on the member's own link.
     const row = familyRow({
       links: [{ isUserProductModel: false }],
       children: [
-        // Legacy: a numeric variation id, no itemId, no UP.
-        child('CH1', [{ id: 101, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        // Legacy: a numeric variation id, no itemId, no UP stamped yet.
+        child('CH1', [
+          { id: 101, varLinkDocId: 'v1', produtoMercadoLivreOuterRef: PARENT_LINK_REF },
+        ]),
         child('CH2', [
           {
             itemId: 'MLB-CH2',
@@ -3398,15 +3422,88 @@ describe('buildSendTasks — multiorigem (modo userProduct, #706)', () => {
       ]),
     );
 
+    expect(res.skips).toEqual([]);
+    expect(res.tasks).toHaveLength(2);
+    expect(res.tasks[0]).toMatchObject({
+      kind: 'userProductStock',
+      itemId: 'MLB111', // the FAMILY item — the variation lives on it
+      userProductId: null,
+      variationId: 101,
+      varLinkDocId: 'v1', // where the resolved UP gets stamped
+      variacaoProdutoId: 'CH1',
+      quantidade: 3,
+    });
+    // A User-Products member resolves from its OWN item, never from variations[].
+    expect(res.tasks[1]).toMatchObject({ variacaoProdutoId: 'CH2', variationId: null });
+  });
+
+  it('⚠️ every variation of ONE legacy listing gets its own task — the shared item id must not dedup them', () => {
+    // All three share `itemId: MLB111` and none has a UP yet, so a dedup keyed
+    // on the item alone would send the first and silently drop the other two.
+    const row = familyRow({
+      links: [{ isUserProductModel: false }],
+      children: [
+        child('CH1', [{ id: 101, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        child('CH2', [{ id: 102, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        child('CH3', [{ id: 103, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+      ],
+    });
+    const res = run(
+      row,
+      new Map([
+        ['CH1', 1],
+        ['CH2', 2],
+        ['CH3', 0],
+      ]),
+    );
+
+    expect(res.skips).toEqual([]);
+    expect(res.tasks.map((t) => [t.variacaoProdutoId, t.variationId, t.quantidade])).toEqual([
+      ['CH1', 101, 1],
+      ['CH2', 102, 2],
+      ['CH3', 103, 0],
+    ]);
+  });
+
+  it('a legacy member whose UP is already stamped sends straight to it — no resolve needed', () => {
+    const row = familyRow({
+      links: [{ isUserProductModel: false }],
+      children: [
+        child('CH1', [
+          { id: 101, userProductId: 'MLBU-V1', produtoMercadoLivreOuterRef: PARENT_LINK_REF },
+        ]),
+      ],
+    });
+    const res = run(row, new Map([['CH1', 4]]));
+    expect(res.tasks).toHaveLength(1);
+    expect(res.tasks[0]).toMatchObject({
+      userProductId: 'MLBU-V1',
+      itemId: 'MLB111',
+      quantidade: 4,
+    });
+  });
+
+  it('a legacy member with no id at all skips `sem-item-id` — and its siblings still send', () => {
+    const row = familyRow({
+      links: [{ isUserProductModel: false }],
+      children: [
+        child('CH1', [{ produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+        child('CH2', [{ id: 102, produtoMercadoLivreOuterRef: PARENT_LINK_REF }]),
+      ],
+    });
+    const res = run(
+      row,
+      new Map([
+        ['CH1', 3],
+        ['CH2', 5],
+      ]),
+    );
+
     expect(res.skips).toEqual([
-      { produtoId: 'CH1', reason: 'sem-user-product', itemId: 'MLB111', linkDocId: 'link1' },
+      { produtoId: 'CH1', reason: 'sem-item-id', itemId: 'MLB111', linkDocId: 'link1' },
     ]);
     expect(res.tasks).toHaveLength(1);
-    expect(res.tasks[0]).toMatchObject({ produtoId: 'PROD', variacaoProdutoId: 'CH2' });
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('sem User Product'),
-      expect.objectContaining({ produtoId: 'CH1' }),
-    );
+    expect(res.tasks[0]).toMatchObject({ variacaoProdutoId: 'CH2', variationId: 102 });
   });
 
   it('a member with a UP but no itemId still sends — the id is only needed to RESOLVE one', () => {

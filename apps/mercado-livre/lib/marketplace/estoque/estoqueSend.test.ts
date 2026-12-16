@@ -377,6 +377,7 @@ function payload(over: Partial<MlStockSendTask> = {}): MlStockSendTask {
     userProductId: null,
     varLinkDocId: null,
     variacaoProdutoId: null,
+    variationId: null,
     linkDocId: 'link1',
     quantidade: 10,
     variations: null,
@@ -3333,6 +3334,81 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
       userProductId: 'MLBU-CHILD',
     });
     expect(h.db.docs(LINK_PATH).get('link1')).not.toHaveProperty('userProductId');
+  });
+
+  describe('a LEGACY variations[] member (multiorigem) — its UP lives on the VARIATION', () => {
+    // On a multiorigin account ML gives every variation of a legacy listing its
+    // own `user_product_id` on `GET /items` (observed live). The task carries the
+    // FAMILY item id plus the numeric variation id; the root's id, when present,
+    // is NOT this member's stock identity.
+    const legacyItem = {
+      id: 'MLB111',
+      user_product_id: 'MLBU-ROOT',
+      variations: [
+        { id: 101, available_quantity: 3, user_product_id: 'MLBU-V1' },
+        { id: 102, available_quantity: 9, user_product_id: 'MLBU-V2' },
+        { id: 103, available_quantity: 1 },
+      ],
+    };
+    const membro = (variationId: number) =>
+      payload({
+        kind: 'userProductStock',
+        itemId: 'MLB111',
+        quantidade: 4,
+        variationId,
+        variacaoProdutoId: 'CH2',
+        varLinkDocId: 'v2',
+      });
+
+    it("resolves the VARIATION's UP, writes stock to it, and stamps it on the member link", async () => {
+      const h = makeHarness({ getItem: async () => legacyItem });
+      seedLink(h.db, { estado: 'p' });
+      h.db.seed('produtos/CH2/variacaoMercadoLivre', 'v2', { id: 102 });
+
+      await expect(run(h, membro(102))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+      expect(h.getItem).toHaveBeenCalledWith('MLB111');
+      expect(h.getUserProductStock).toHaveBeenCalledWith('MLBU-V2');
+      expect(h.putUserProductSellerWarehouseStock).toHaveBeenCalledWith(
+        'MLBU-V2',
+        expect.anything(),
+        [expect.objectContaining({ quantity: 4 })],
+      );
+      // Never the root's — that would move another unit's stock.
+      expect(h.getUserProductStock).not.toHaveBeenCalledWith('MLBU-ROOT');
+      expect(h.db.docs('produtos/CH2/variacaoMercadoLivre').get('v2')).toMatchObject({
+        userProductId: 'MLBU-V2',
+      });
+      expect(h.db.docs(LINK_PATH).get('link1')).not.toHaveProperty('userProductId');
+    });
+
+    it('a variation gone from the listing is SKIPPED — never a latch that would stop its siblings', async () => {
+      const h = makeHarness({ getItem: async () => legacyItem });
+      seedLink(h.db, { estado: 'p' });
+
+      const res = await run(h, membro(999));
+
+      expect(res).toEqual({ outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' });
+      expect(h.getUserProductStock).not.toHaveBeenCalled();
+      expect(h.putUserProductSellerWarehouseStock).not.toHaveBeenCalled();
+      expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ estado: 'p' });
+    });
+
+    it('a variation ML gives no user_product_id is SKIPPED loudly — the family is not latched', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockClear();
+      const h = makeHarness({ getItem: async () => legacyItem });
+      seedLink(h.db, { estado: 'p' });
+
+      const res = await run(h, membro(103));
+
+      expect(res).toEqual({ outcome: 'skipped', reason: 'sem-user-product' });
+      expect(h.getUserProductStock).not.toHaveBeenCalled();
+      expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ estado: 'p' });
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('variação sem user_product_id'),
+        expect.objectContaining({ variationId: 103 }),
+      );
+    });
   });
 
   it('a location without store_id / network_node_id is refused, never sent as empty strings', async () => {

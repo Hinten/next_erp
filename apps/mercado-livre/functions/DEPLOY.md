@@ -620,6 +620,14 @@ it on). Three separate places matter, and they are NOT interchangeable:
 > (issue #1177) — and the two refusals are worded differently so the logs say
 > which one you hit. It goes in the same runtime env as the master flag (place 1
 > below).
+>
+> ⚠️ **Size the first pass by VARIATIONS, not listings.** On such a conta stock is
+> written per User Product, and every variation of a legacy `variations[]`
+> listing has its own (`GET /items` → `variations[].user_product_id`; the item
+> root carries none). So a legacy listing that costs ONE bulk `PUT /items` on an
+> ordinary conta costs one task PER VARIATION here — `GET …/stock` + `PUT …/stock`,
+> plus a one-time `GET /items` per variation until its id is stamped on the
+> member link. A 20-variation listing is 20 tasks.
 
 1. **The deployed functions' runtime env** — everything the sweeps and the send
    handler read while running: the master flag, `..._INCREMENTAL_WINDOW_MIN`,

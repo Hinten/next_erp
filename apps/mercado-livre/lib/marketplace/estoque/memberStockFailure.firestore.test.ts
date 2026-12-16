@@ -104,6 +104,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         itemId: 'MLB1285A',
         userProductId: null,
         variacaoProdutoId: child,
+        variationId: null,
         varLinkDocId: 'member',
         quantidade: 7,
         variations: null,

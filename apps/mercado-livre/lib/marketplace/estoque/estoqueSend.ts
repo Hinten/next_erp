@@ -236,6 +236,15 @@ export const mlStockSendTaskSchema = z.object({
   varLinkDocId: z.string().min(1).nullable().default(null),
   /** UP model: the variation child behind `itemId`; null on `kind: 'item'`. */
   variacaoProdutoId: z.string().min(1).nullable().default(null),
+  /**
+   * #706 multiorigem, a LEGACY `variations[]` listing: ML's numeric variation id
+   * (`variations[].id`) of the member this task writes. Such a variation is not
+   * its own item, so an unstamped `userProductId` is resolved from the FAMILY
+   * item's `variations[]` by this id rather than from the item root. Null on
+   * every other task, including User-Products members (their `itemId` is
+   * already the member's own item).
+   */
+  variationId: z.number().int().nullable().default(null),
   /** The conta's `produtoMercadoLivre` link doc id — the status-writeback target, NEVER re-resolved. */
   linkDocId: z.string().min(1),
   /** Single-item quantity (sweep-computed) — null when `variations` carries the numbers. */
@@ -1247,12 +1256,56 @@ async function enviarEstoqueUserProduct(
 
   // (1) The User Product. Stamped on the link by import/publish/the items sync;
   // resolved here only for a listing that predates #706 — and then stamped into
-  // the writeback below, so this GET is paid ONCE per listing, not per tick.
+  // the writeback below, so this GET is paid ONCE per stock unit, not per tick.
+  // A legacy `variations[]` member pays it once PER VARIATION (each task stamps
+  // only its own member link), which on a 20-variation listing is 20 reads of
+  // the same item, once.
   let userProductId = payload.userProductId;
   let resolvido = false;
   if (userProductId == null) {
     const item = await api.getItem(payload.itemId);
-    userProductId = item.user_product_id ?? null;
+    if (payload.variationId != null) {
+      // A LEGACY `variations[]` member: the variation is not its own item, so
+      // the item root's `user_product_id` (absent on such a listing) is not its
+      // stock identity — the variation's own is. Matched by ML's numeric id.
+      const alvo = payload.variationId;
+      const variacao = (item.variations ?? []).find(
+        (v) => v.id != null && String(v.id) === String(alvo),
+      );
+      if (variacao == null) {
+        // Gone from the listing. A SKIP, never a latch: `pararMultiorigem`
+        // writes `estado 'E'` on the FAMILY's link, and one deleted variation
+        // must not stop its live siblings from receiving stock.
+        console.warn(
+          '[mercado-livre] stock-send: variação não existe mais no anúncio — envio ignorado',
+          {
+            integracaoId: payload.integracaoId,
+            itemId: payload.itemId,
+            variationId: alvo,
+            variacaoProdutoId: payload.variacaoProdutoId,
+          },
+        );
+        return { outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' };
+      }
+      const upDaVariacao = variacao.user_product_id;
+      userProductId = typeof upDaVariacao === 'string' && upDaVariacao !== '' ? upDaVariacao : null;
+      if (userProductId == null) {
+        // Same reasoning: no latch on the family for one variation. Loud,
+        // because this is stock that will not reach ML.
+        console.error(
+          '[mercado-livre] stock-send: variação sem user_product_id — estoque multiorigem não enviado',
+          {
+            integracaoId: payload.integracaoId,
+            itemId: payload.itemId,
+            variationId: alvo,
+            variacaoProdutoId: payload.variacaoProdutoId,
+          },
+        );
+        return { outcome: 'skipped', reason: 'sem-user-product' };
+      }
+    } else {
+      userProductId = item.user_product_id ?? null;
+    }
     resolvido = userProductId != null;
     if (userProductId == null) {
       // ML knows the item and gave it no User Product. There is nothing to write
@@ -1399,7 +1452,9 @@ async function enviarEstoqueUserProduct(
   logger.info('[mercado-livre] stock-send: enviado (multiorigem)', {
     integracaoId: payload.integracaoId,
     itemId: payload.itemId,
+    variationId: payload.variationId,
     userProductId,
+    quantidade,
     // The location the WINNING call carried — the retry re-derives its own, so
     // logging the first read's target could name a warehouse we did not write.
     storeId: escrito[0]?.store_id ?? null,
