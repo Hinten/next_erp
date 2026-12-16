@@ -3991,6 +3991,56 @@ describe('processStockSendTask — ML silently reverts a sibling write (multiori
       expect(ml.quantidadeFinal('MLBU-6')).toBe(5);
     });
 
+    describe('a confirmation read that FAILS after the write was accepted', () => {
+      // The write landed (200), a buyer took a unit during the wait, and then
+      // the read-back failed. Throwing would hand the task to a retry — and the
+      // manual push's retry re-sends the SAME number, erasing that sale.
+      const leituraQueFalha = (ml: MlQueReverte, erro: Error) => {
+        let lidas = 0;
+        return vi.fn(async (up: string) => {
+          if (++lidas === 2) throw erro;
+          return ml.getUserProductStock(up);
+        });
+      };
+
+      it.each([
+        ['a network failure', new MercadoLivreNetworkError('fetch falhou')],
+        ['a 5xx', new MercadoLivreHttpError('Service Unavailable', 503, null)],
+      ])('%s is inconclusive — the write stands, nothing is replayed', async (_rotulo, erro) => {
+        const ml = mlComSeis();
+        const h = harnessSobre(ml, {
+          sleep: vi.fn(vendeDuranteAEspera(ml)),
+          getUserProductStock: leituraQueFalha(ml, erro),
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        // Resolving — not throwing — is what keeps the manual ladder from
+        // re-running the PUT: it retries only on a throw.
+        await expect(run(h, tarefa(5))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+        expect(ml.escritas).toEqual([{ up: 'MLBU-6', quantidade: 6, absorvida: false }]);
+        expect(ml.quantidadeFinal('MLBU-6')).toBe(5); // the sale stands
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('leitura de confirmação falhou'),
+          expect.objectContaining({ userProductId: 'MLBU-6', quantidade: 6 }),
+        );
+      });
+
+      it('a 429 still propagates — the pause path owns it, and nothing is re-sent from here', async () => {
+        const ml = mlComSeis();
+        const h = harnessSobre(ml, {
+          getUserProductStock: leituraQueFalha(
+            ml,
+            new MercadoLivreHttpError('Too Many Requests', 429, null),
+          ),
+        });
+
+        await expect(run(h, tarefa(5))).rejects.toMatchObject({ status: 429 });
+
+        expect(ml.escritas).toHaveLength(1);
+      });
+    });
+
     it('a DECREASE reading back at the old value is still re-sent — no sale can raise stock', async () => {
       // The contrast that keeps the rule narrow: the existing revert tests all
       // write 2 over 5; this one pins that the increase rule did not swallow them.

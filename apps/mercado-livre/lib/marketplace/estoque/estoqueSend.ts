@@ -106,7 +106,9 @@ import {
   type MlUserProductStock,
   MercadoLivreError,
   MercadoLivreHttpError,
+  MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
+  MercadoLivreValidationError,
   STOCK_LOCATION_TYPE,
   createMercadoLivreApi,
   estadoFromMlStatus,
@@ -1616,6 +1618,18 @@ export class AumentoNaoConfirmadoError extends MercadoLivreError {
   }
 }
 
+/**
+ * A confirmation read ({@link escreverEConfirmar}) that failed in a way the
+ * write it follows survives: the network, a non-429 HTTP answer, or a body that
+ * does not parse. A 429 is NOT one — it must reach the conta pause path, which
+ * the manual ladder does not retry and the queue re-runs with a re-read
+ * quantity. Anything else is a bug and propagates (root `CLAUDE.md` rule 6).
+ */
+function leituraDeConfirmacaoFalhou(err: unknown): err is MercadoLivreError {
+  if (err instanceof MercadoLivreHttpError) return err.status !== 429;
+  return err instanceof MercadoLivreNetworkError || err instanceof MercadoLivreValidationError;
+}
+
 /** What a confirmed (or tolerated) multiorigin write did. */
 interface EscritaConfirmada {
   tipo: 'escrita';
@@ -1627,9 +1641,9 @@ interface EscritaConfirmada {
   /**
    * `confirmada` — the read-back shows our quantity. `divergente` — it shows a
    * THIRD value (a sale, or another writer), which we must not fight: the ERP
-   * will see that sale and send again. `inconclusiva` — the read-back no longer
-   * has a single writable location, or no quantity, so there is nothing to
-   * compare.
+   * will see that sale and send again. `inconclusiva` — the read-back failed,
+   * no longer has a single writable location, or has no quantity, so there is
+   * nothing to compare.
    */
   confirmacao: 'confirmada' | 'divergente' | 'inconclusiva';
 }
@@ -1727,9 +1741,24 @@ async function escreverEConfirmar(
 
     // (b) Let ML finish processing, then read back.
     await espera(stockVerifyDelayMs());
-    const lida = await api.getUserProductStock(userProductId);
-    const conferido = resolverAlvoSellerWarehouse(lida.stock, quantidade);
     const base = { tipo: 'escrita' as const, locations: escrito.locations, anterior, reenvios };
+    let lida: Awaited<ReturnType<StockSendApi['getUserProductStock']>>;
+    try {
+      lida = await api.getUserProductStock(userProductId);
+    } catch (err) {
+      // ⚠️ ML already ACCEPTED the write (200). Throwing here hands the task to
+      // a retry, and the manual push's retry re-sends the SAME number — so a
+      // sale made during the wait would be erased by a write we never had to
+      // repeat. A failed read is therefore "not confirmed", exactly what the
+      // write was before this function confirmed anything.
+      if (!leituraDeConfirmacaoFalhou(err)) throw err;
+      console.warn(
+        '[mercado-livre] stock-send: a leitura de confirmação falhou — escrita aceita, não confirmada',
+        { ...log, quantidade, erro: err.message },
+      );
+      return { ...base, confirmacao: 'inconclusiva' };
+    }
+    const conferido = resolverAlvoSellerWarehouse(lida.stock, quantidade);
     if (conferido.erro != null || conferido.quantidadeAtual == null) {
       // The depósito changed shape after the write, or ML omitted the quantity:
       // either way there is nothing to compare, and a guess would be a re-send
