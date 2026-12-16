@@ -274,6 +274,72 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     conferir(rig);
   });
 
+  it('already shown by the store ⇒ its link says shown, from the step’s own read', async () => {
+    const rig = await ateMostrar();
+    novoNaLoja(rig).ativo = true;
+    expect(vinculo(rig)?.ativo).toBe(false);
+    await rig.rodarProxima();
+    expect(shows(rig)).toBe(0);
+    expect(vinculo(rig)?.ativo).toBe(true);
+  });
+
+  it('a store that empties the price on the show PUT ⇒ the price end saying it is shown; the show’s fingerprint released', async () => {
+    const rig = await ateMostrar({
+      loja: { gravacaoProduto: gravarProdutoApagandoLi(['preco_cheio']) },
+    });
+    await rig.rodarTudo();
+    expect(shows(rig)).toBe(1);
+    lidoComo(rig, {
+      ...naoChegouVisivel('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado),
+      emEscrita: {},
+    });
+  });
+
+  it('a read-back that does not read, then found shown ⇒ ONE PUT; the fingerprint held during the look, then released', async () => {
+    const rig = await ateMostrar();
+    rig.p.fila.push((r) =>
+      r.metodo === 'GET' && r.caminho === DETALHE && shows(rig) > 0 ? respostaJson(500, {}) : null,
+    );
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    expect(Object.keys(rig.lido().emEscrita)).toEqual([FILHO_2_ENVIAR_LI]);
+    await rig.rodarTudo();
+    expect(shows(rig)).toBe(1);
+    lidoComo(rig, { estado: E.concluido, ocultos: {}, emEscrita: {} });
+  });
+
+  it('a read-back that does not read, then a price zero ⇒ the price end saying it is shown; the fingerprint released', async () => {
+    const rig = await ateMostrar();
+    rig.p.fila.push((r) =>
+      r.metodo === 'GET' && r.caminho === DETALHE && shows(rig) > 0 ? respostaJson(500, {}) : null,
+    );
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('pausa');
+    novoNaLoja(rig).preco_cheio = '0.00';
+    await rig.rodarTudo();
+    expect(shows(rig)).toBe(1);
+    lidoComo(rig, {
+      ...naoChegouVisivel('preco', MOTIVO_NAO_CHEGOU_LI.precoZerado),
+      emEscrita: {},
+    });
+  });
+
+  it('the store’s stock flag empty (`null`) before the step ⇒ the stock end, no show', async () => {
+    const rig = await ateMostrar();
+    const linha = rig.p.estado.estoque.get(NOVO);
+    if (linha === undefined) throw new Error('sem a linha de estoque da variação nova');
+    linha.gerenciado = null;
+    await rig.rodarTudo();
+    lidoComo(rig, naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.estoqueSemControle));
+    expect(shows(rig)).toBe(0);
+  });
+
+  it('the store’s `ativo` empty (`null`) before the step ⇒ not taken as shown: no PUT, the job ends `sem-copia-segura`, still hidden', async () => {
+    const rig = await ateMostrar();
+    novoNaLoja(rig).ativo = null;
+    await rig.rodarTudo();
+    expect(shows(rig)).toBe(0);
+    lidoComo(rig, { estado: E.erro, codigo: C.semCopiaSegura, ocultos: OCULTO, problemas: [] });
+  });
+
   it('a listing dry run ⇒ `simulado`, the note counting the SKU once, no price or stock call', async () => {
     const rig = await montarComFilhoNovoLi({ valvula: MODO_LI.dryRun });
     await rig.iniciarEnviar();
@@ -511,6 +577,49 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
       conferir(rig);
     },
   );
+
+  it('hidden and removed in the store ⇒ its link mirrors the removal its `corpo` read', async () => {
+    const rig = await comOcultoAnterior({ filho: { ativo: false, removido: true } });
+    await rig.rodarTudo();
+    expect(rig.lido().codigo).toBe(C.comProblemas);
+    expect(rig.db.ler(`produtos/${FILHO}/produtolojaintegrada/link-501`)?.removido).toBe(true);
+  });
+
+  it('hidden, `ativo` empty (`null`) ⇒ not taken as shown: priced and stocked, then a no-safe-copy problem at its show', async () => {
+    const rig = await comOcultoAnterior({ filho: { ativo: null } });
+    await rig.rodarTudo();
+    const doMembro = rig.registroDosPuts.filter((p) => p.membro === FILHO);
+    expect(doMembro.map((p) => p.etapa)).toEqual([
+      ETAPA_ANUNCIO_LI.preco,
+      ETAPA_ANUNCIO_LI.estoque,
+    ]);
+    expect(rig.lido().ocultos).toEqual(ANTES);
+    expect(rig.lido().problemas).toEqual([
+      expect.objectContaining({ produtoId: FILHO, codigo: C.semCopiaSegura }),
+    ]);
+  });
+
+  it('hidden, its stock flag empty (`null`), never stocked in the ERP ⇒ not taken as managed: the stock run reads it and ends on that read', async () => {
+    const rig = await comOcultoAnterior({ linha: { gerenciado: null }, semRegistro: true });
+    await rig.rodarTudo();
+    expect(rig.p.chamadas().filter((c) => c.includes('/produto_estoque/'))).toEqual([
+      `GET ${ESTOQUE_FILHO}`,
+    ]);
+    lidoComo(rig, naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.leitura, 'SKU-A-1', ANTES));
+    expect(rig.lido().avisos.map((n) => n.codigo)).not.toContain(N.semEstoqueNoErp);
+  });
+
+  it('a linked variation at its `mostrar` step that the hidden map no longer names ⇒ shown by an earlier dispatch: the step calls nothing, no show, the job goes on', async () => {
+    const rig = await comOcultoAnterior();
+    await ateOPassoLi(rig, FILHO, ETAPA_ANUNCIO_LI.mostrar);
+    rig.db.seed(rig.caminhos.doc, { ...rig.bruto(), ocultos: {} });
+    const antes = rig.p.chamadas().length;
+    expect(desfechoStatusLi(await rig.rodarProxima())).toBe('passo');
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+    await rig.rodarTudo();
+    expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
+    lidoComo(rig, { estado: E.concluido, ocultos: {}, problemas: [] });
+  });
 
   it('NEAR-MISS: `ocultos` naming another store id than its link ⇒ not believed hidden: the plain edit and its queue tasks; the entry left as it is', async () => {
     const rig = await comOcultoAnterior({ idOculto: 999 });
@@ -794,6 +903,17 @@ describe('the gate under an Enviar', () => {
     lidoComo(rig, { estado: E.concluido, ocultos: {} });
     expect(publicado(rig)).toBe(true);
     conferir(rig);
+  });
+
+  it('the main product flagged `destaque` in the panel before its show ⇒ its link mirrors the card it read back', async () => {
+    const rig = familiaNova();
+    await ateORaiz(rig, ETAPA_ANUNCIO_LI.mostrarPai);
+    naLoja(rig, ID_RAIZ).destaque = true;
+    await rig.rodarTudo();
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.db.ler(`produtos/${RAIZ}/produtolojaintegrada/${String(ID_RAIZ)}`)?.destaque).toBe(
+      true,
+    );
   });
 
   it('the publish mark failing once (transient) ⇒ the task retries; the retry ends `concluido`, published, ONE show PUT', async () => {

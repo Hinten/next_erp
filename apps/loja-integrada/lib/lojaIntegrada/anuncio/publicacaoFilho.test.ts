@@ -590,4 +590,87 @@ describe('preco and estoque of a new variation, through the rig', () => {
     expect(rig.p.chamadas().slice(antes)).toEqual([]);
     conferir(rig);
   });
+
+  it('NEAR-MISS: a `preco` step for a variation the hidden map names but whose link now names another store id ⇒ `falha-interna`, no call', async () => {
+    const rig = await ate(ETAPA.preco);
+    const caminho = `produtos/${FILHO_2_ENVIAR_LI}/produtolojaintegrada/${String(NOVO)}`;
+    rig.db.seed(caminho, { ...rig.db.ler(caminho), id: 70_999 });
+    const antes = rig.p.chamadas().length;
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject({ estado: E.erro, codigo: CODIGO_ANUNCIO_LI.falhaInterna });
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+  });
+
+  it('the stock PUT refused (400) ⇒ `estoque-nao-chegou` "recusou", still hidden, ONE PUT; the stock run’s own line names the publish', async () => {
+    const rig = await ate(ETAPA.estoque);
+    rig.p.fila.push((r) =>
+      r.metodo === 'PUT' && r.caminho === ESTOQUE ? respostaJson(400, {}) : null,
+    );
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.recusado));
+    expect(rig.lido().ocultos).toEqual({ [FILHO_2_ENVIAR_LI]: NOVO });
+    expect(enviados(rig, 'PUT', ESTOQUE)).toBe(1);
+    expect(rig.logger.error).toHaveBeenCalledWith(
+      '[loja-integrada/estoque] recusado',
+      expect.objectContaining({ produtoId: FILHO_2_ENVIAR_LI, origem: 'publicacao', geracao: 0 }),
+    );
+    conferir(rig);
+  });
+
+  it('the stock run’s valve line carries the listing task’s id', async () => {
+    const rig = await ate(ETAPA.estoque);
+    await rig.rodarProxima();
+    const valvulas = rig.gravador.linhas.filter((l) => l.campos.evento === 'valvula');
+    const i = valvulas.findIndex((l) => l.campos.fluxo === FLUXO_LI.estoque);
+    expect(i).toBeGreaterThan(0);
+    expect(valvulas[i - 1]?.campos).toMatchObject({ fluxo: 'anuncio', tentativa: 0 });
+    expect(valvulas[i]?.campos.idTarefa).toBe(valvulas[i - 1]?.campos.idTarefa);
+    expect(valvulas[i]?.campos.idTarefa).toMatch(/^li-anuncio-/);
+  });
+
+  it('a stock read back differently ⇒ its follow-up is a generation-1 `deriva` naming no deleted record', async () => {
+    const rig = await ate(ETAPA.estoque);
+    rig.p.fila.push((r) =>
+      r.metodo === 'GET' && r.caminho === ESTOQUE && enviados(rig, 'PUT', ESTOQUE) > 0
+        ? respostaJson(200, {
+            ...rig.p.estado.estoque.get(NOVO),
+            quantidade: 2,
+            quantidade_disponivel: 2,
+          })
+        : null,
+    );
+    await rig.rodarTudo();
+    expect(doNovo(rig.filaEstoque.chamadas)).toEqual([
+      expect.objectContaining({
+        origem: 'deriva',
+        geracao: 1,
+        apagado: false,
+        estoqueId: null,
+        estoqueIds: null,
+      }),
+    ]);
+    conferir(rig);
+  });
+
+  it('the stock valve switched off after the start ⇒ `estoque-nao-chegou` worded for the stock flow, no stock call', async () => {
+    const rig = await ate(ETAPA.estoque);
+    rig.ambiente[VALVULA_ENV_LI.estoque] = MODO_LI.off;
+    await rig.rodarTudo();
+    expect(rig.lido()).toMatchObject(naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.desligado));
+    expect(rig.lido().mensagem).toContain('o envio de estoque está desligado ou em teste');
+    expect(enviados(rig, 'PUT', ESTOQUE)).toBe(0);
+    conferir(rig);
+  });
+
+  it('a listing canary naming only the family’s main product ⇒ the new variation is priced and stocked too', async () => {
+    const rig = await ate(ETAPA.preco, {
+      ambiente: { [CANARIO_ENV_LI.anuncio]: 'conta-1:erp:prod-pai' },
+    });
+    await rig.rodarTudo();
+    expect(enviados(rig, 'PUT', PRECO)).toBe(1);
+    expect(enviados(rig, 'PUT', ESTOQUE)).toBe(1);
+    expect(rig.lido().estado).toBe(E.concluido);
+    expect(rig.lido().ocultos).toEqual({});
+    conferir(rig);
+  });
 });

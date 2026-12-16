@@ -284,6 +284,11 @@ describe('invariantesPublicacao, the direct price and stock runs', () => {
       '/v1/produto_estoque/501',
     ],
     ['the price set by ids', { caminho: '/v1/produto_preco/set/501' }, '/v1/produto_preco/set/501'],
+    [
+      'to another product resource in an `estoque` dispatch',
+      { caminho: '/v1/produto_imagem/501', etapa: ETAPA_ANUNCIO_LI.estoque },
+      '/v1/produto_imagem/501',
+    ],
   ])('flags a direct PUT %s', (_caso, over, caminho) => {
     const rig = montarEnviarLi();
     rig.registroDosPuts.push(precoDireto(over));
