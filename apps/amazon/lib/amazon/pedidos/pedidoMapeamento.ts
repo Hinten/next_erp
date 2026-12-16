@@ -207,6 +207,7 @@ import {
 import {
   dinheiroDoPedidoAmazon,
   mesmosCentavos,
+  recebidoPeloVendedorAmazon,
   ressalvasDoDinheiroAmazon,
   type DinheiroDoPedidoAmazon,
   type RessalvasDinheiroAmazon,
@@ -890,6 +891,7 @@ export function montarEscritaPedidoAmazon(
   const modalidadeSemente = entradas.modalidadeFreteImportacao ?? MODALIDADE_FRETE.fob;
   const execucoes = execucoesPagamentoAmazon(order);
   const soma = somaPagamentoAmazon(execucoes);
+  const recebidoPeloVendedor = recebidoPeloVendedorAmazon(order);
   const totaisDe = (r: ReconciliacaoItensAmazon): TotaisDoPedidoAmazon | null => {
     if (armazenadoRaw === null) {
       const dinheiro = r.dinheiro ?? { descontoTotal: 0, valorFrete: null };
@@ -919,7 +921,12 @@ export function montarEscritaPedidoAmazon(
   const valorDe = (totais: TotaisDoPedidoAmazon | null): ValorPagamentoAmazon | null =>
     totais === null
       ? null
-      : valorPagamentoAmazon({ soma, freteDoComprador: mapeado.dinheiro.valorFrete, totais });
+      : valorPagamentoAmazon({
+          soma,
+          freteDoComprador: mapeado.dinheiro.valorFrete,
+          recebidoPeloVendedor,
+          totais,
+        });
 
   // Row 10's pagamento term (module header): derived against derived, on a
   // positive `valor` this importer wrote.

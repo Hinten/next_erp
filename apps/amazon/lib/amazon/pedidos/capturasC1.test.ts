@@ -332,9 +332,10 @@ describe('★ the corpus: what every C1 read states (a new or re-sanitized captu
       expect(registroMarketplaceAmazon(order)).toBeNull();
       expect(order.tax?.taxInvoicing?.invoiceStatus).toBe('ACCEPTED');
       expect(order.payment?.paymentExecutions).toHaveLength(1);
-      // grandTotal is undeclared (passthrough) and read by nothing. The model
-      // calls it what the seller receives; on C1 it equals Σ executions on every
-      // read, the cancelled order included (no fee is deducted there).
+      // grandTotal is what the model calls the seller's proceeds; on C1 it
+      // equals Σ executions on every read, the cancelled order included (no fee
+      // is deducted there). It is read only to tell a discount Amazon paid,
+      // where the two part (`recebidoPeloVendedorAmazon`, `pagamentoAmazon.ts`).
       const grandTotal = valorEm(bruto, 'proceeds', 'grandTotal') as { amount: string };
       expect(somaPagamentoAmazon(execucoesPagamentoAmazon(order))).toBe(
         reaisDeMoneyAmazon(grandTotal),
