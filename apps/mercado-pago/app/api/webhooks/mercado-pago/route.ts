@@ -5,11 +5,14 @@
  * (`{ type:'payment', data:{ id }, user_id, live_mode }`, or the legacy
  * `?topic=payment&id=…` IPN) to the URL registered for the connected account.
  *
- * Security: MP's `x-signature` is verified ONLY when
- * `MERCADO_PAGO_WEBHOOK_SECRET` is set (invalid → 401); when unset the check is
- * skipped because the real anchor is that the handler RE-FETCHES the full
- * payment from the MP API (with the account's own token) before mutating
- * anything — the webhook body is never trusted (see lib/payments/notificacao.ts).
+ * Security: the real anchor is that the handler RE-FETCHES the full payment
+ * from the MP API (with the account's own token) before mutating anything — the
+ * webhook body is never trusted (see lib/payments/notificacao.ts). MP's
+ * `x-signature` is checked whenever `MERCADO_PAGO_WEBHOOK_SECRET` is set and its
+ * verdict logged, but it rejects (401) only under
+ * `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1`: Firebase App Hosting strips the
+ * `x-request-id` header MP signs (proven 2026-12-16), so on App Hosting a real
+ * notification never verifies and an enforced check would 401 every one.
  *
  * The receiver must answer `200` FAST so MP stops retrying, and do the heavy work
  * asynchronously: validate the body and ENQUEUE the lean payload onto the
@@ -36,7 +39,7 @@ import { ZodError } from 'zod';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import { parseNotificationBody, persistNotificationFailure } from '@/lib/payments/notificacao';
 import { createMpTaskScheduler } from '@/lib/payments/mpTasks';
-import { verifyMpSignature } from '@/lib/signatures/hmac';
+import { checkMpSignature, isMpSignatureEnforced } from '@/lib/signatures/hmac';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -44,11 +47,35 @@ export const runtime = 'nodejs';
 export async function POST(req: Request): Promise<NextResponse> {
   const raw = await req.text();
 
-  // Signature gate — enforced only when a webhook secret is configured. When it
-  // is unset, `verifyMpSignature` returns true (skip): the refetch is the anchor.
-  if (!verifyMpSignature(req, raw)) {
-    console.warn('[mercado-pago/webhook] rejecting notification with an invalid x-signature');
-    return NextResponse.json({ error: 'assinatura inválida' }, { status: 401 });
+  // Signature: checked whenever a webhook secret is configured, but it GATES only
+  // when MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1. Report-only otherwise — App
+  // Hosting strips the x-request-id MP signs, so a real notification can never
+  // verify there yet; the logged verdict is how we find out when (if) it can.
+  const assinatura = checkMpSignature(req);
+  if (assinatura.verdict !== 'skip') {
+    const enforced = isMpSignatureEnforced();
+    const passed = assinatura.verdict === 'ok';
+    const detalhe = {
+      verdict: assinatura.verdict,
+      enforced,
+      hasRequestId: assinatura.hasRequestId,
+      // Header NAMES only (never values): shows whether the edge keeps the
+      // stripped request id under another name.
+      ...(passed ? {} : { headerNames: [...req.headers.keys()].sort() }),
+    };
+    if (passed) {
+      // The success count is the evidence for flipping the flag on.
+      // eslint-disable-next-line no-console -- one diagnostic line, no secret, body or ids
+      console.info('[mercado-pago/webhook] signature ok', detalhe);
+    } else if (enforced) {
+      console.warn(`[mercado-pago/webhook] signature ${assinatura.verdict} — rejected`, detalhe);
+      return NextResponse.json({ error: 'assinatura inválida' }, { status: 401 });
+    } else {
+      console.warn(
+        `[mercado-pago/webhook] signature ${assinatura.verdict} — accepted (not enforced)`,
+        detalhe,
+      );
+    }
   }
 
   let body: unknown;
