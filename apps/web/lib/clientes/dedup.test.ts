@@ -20,7 +20,10 @@ const { getDocsMock, executeMock, rowsByQuery, FakePipelineUnsupportedError } = 
   };
 });
 
-vi.mock('firebase/firestore', () => ({ getDocs: getDocsMock }));
+vi.mock('firebase/firestore', () => ({
+  getDocs: getDocsMock,
+  getDocsFromServer: vi.fn(getDocsMock),
+}));
 vi.mock('firebase/firestore/pipelines', () => ({ execute: executeMock }));
 
 vi.mock('@delfrance/data', () => ({
@@ -44,7 +47,8 @@ vi.mock('@/lib/data/clienteCollection', () => ({
   clienteCollection: { ref: () => ({}), resolvePath: () => 'clientes' },
 }));
 
-import { checkClienteDuplicates, type ClienteDedupInput } from './dedup';
+import { getDocsFromServer } from 'firebase/firestore';
+import { findClientesByDocumento, checkClienteDuplicates, type ClienteDedupInput } from './dedup';
 
 const db = {} as unknown as Firestore;
 
@@ -66,6 +70,13 @@ beforeEach(() => {
 });
 
 describe('checkClienteDuplicates — query construction', () => {
+  it('checks the server for an exact match before public lookup', async () => {
+    seed('cpf_cnpj==52998224725 limit:5', [['cli-a', { nome: 'Ana', cpf_cnpj: CPF_A }]]);
+    const matches = await findClientesByDocumento(db, CPF_A);
+    expect(matches.map((c) => c.id)).toEqual(['cli-a']);
+    expect(getDocsFromServer).toHaveBeenCalledOnce();
+  });
+
   it('normalizes the typed cpf_cnpj before querying it', async () => {
     // The stored value is canonical (clienteSchema's `^[0-9A-Z]*$` rejects
     // punctuation), so querying what the operator typed would find nothing.

@@ -40,6 +40,8 @@ export interface CollectionSelectProps<S extends ZodObject<ZodRawShape>> {
   labelField: string;
   /** Doc fields a typed term is matched against. Defaults to `[labelField]`. */
   searchFields?: string[];
+  /** A non-null query replaces both the default and supplementary searches. */
+  exclusiveSearchQuery?: (db: Firestore, term: string, limit: number) => Query<z.infer<S>> | null;
   /** Replaces both default query paths while a non-empty term is typed. */
   searchOptions?: (
     db: Firestore,
@@ -203,6 +205,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   limit = DEFAULT_LIMIT,
   orderBy,
   optionHintField,
+  exclusiveSearchQuery,
   extraSearchQuery,
   optionDescription,
   filters,
@@ -266,11 +269,16 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   }, [request]);
   const current = custom && request && answer?.request === request ? answer : undefined;
 
+  const exclusive = useMemo(
+    () => (term && !custom ? (exclusiveSearchQuery?.(db, term, limit) ?? null) : null),
+    [db, term, custom, exclusiveSearchQuery, limit],
+  );
+
   // Primary source: the Firestore Pipeline API — a typed term is matched
   // (case/accent-insensitive substring) against every `searchFields` entry,
   // OR-combined. Runs fully client-side.
   const pipeline = useMemo(() => {
-    if (locked || custom) return null;
+    if (locked || custom || exclusive) return null;
     if (!isPipelineSupported(db)) return null;
     try {
       const parsedFilters = JSON.parse(filtersKey) as PipelineFieldFilter[];
@@ -285,12 +293,24 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
       if (err instanceof PipelineUnsupportedError) return null;
       throw err;
     }
-  }, [db, collection, locked, custom, term, searchFieldsKey, orderByKey, filtersKey, limit]);
+  }, [
+    db,
+    collection,
+    locked,
+    custom,
+    exclusive,
+    term,
+    searchFieldsKey,
+    orderByKey,
+    filtersKey,
+    limit,
+  ]);
 
   // Fallback when the SDK lacks the Pipeline API: a single-field Firestore
   // prefix-range query — substring / multi-field search is pipeline-only.
   const fallbackQuery = useMemo(() => {
     if (pipeline || locked || custom) return null;
+    if (exclusive) return exclusive;
     const constraints = [orderByField(labelField, 'asc')];
     for (const f of JSON.parse(filtersKey) as PipelineFieldFilter[]) {
       const op = FALLBACK_FILTER_OP[f.op];
@@ -302,7 +322,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
     }
     constraints.push(limitConstraint(limit));
     return buildQuery(collection.ref(db, {}), constraints);
-  }, [db, collection, pipeline, locked, custom, labelField, term, filtersKey, limit]);
+  }, [db, collection, pipeline, exclusive, locked, custom, labelField, term, filtersKey, limit]);
 
   // Pipelines are one-shot — each debounced term re-executes; the fallback
   // path stays real-time. Both hooks run every render (Rules of Hooks); only
@@ -310,17 +330,23 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   const fromPipeline = usePipelineSnapshot<z.infer<S>>(pipeline);
   const fromQuery = useSnapshot<z.infer<S>>(fallbackQuery);
   const extraQuery = useMemo(
-    () => (term && !locked ? (extraSearchQuery?.(db, term) ?? null) : null),
-    [db, term, locked, extraSearchQuery],
+    () => (term && !locked && !exclusive ? (extraSearchQuery?.(db, term) ?? null) : null),
+    [db, term, locked, exclusive, extraSearchQuery],
   );
   const fromExtra = useSnapshot<z.infer<S>>(extraQuery);
   const primaryData = custom ? current?.rows : (pipeline ? fromPipeline : fromQuery).data;
+  const waitingForExact = exclusive && (fromQuery.loading || term !== trimmedSearch);
+  const exactError =
+    exclusive && fromQuery.error
+      ? 'Não foi possível consultar os registros. Tente novamente.'
+      : undefined;
   const listData = useMemo(() => {
+    if (waitingForExact || exactError) return [];
     if (!extraQuery) return primaryData;
     const unique = new Map((primaryData ?? []).map((row) => [row.id, row]));
     for (const row of fromExtra.loading ? [] : (fromExtra.data ?? [])) unique.set(row.id, row);
     return [...unique.values()];
-  }, [primaryData, extraQuery, fromExtra.data, fromExtra.loading]);
+  }, [primaryData, extraQuery, fromExtra.data, fromExtra.loading, waitingForExact, exactError]);
 
   // The saved value may point to a doc outside the limited list — fetch it
   // directly so its label still renders.
@@ -433,13 +459,17 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
       onBlur={onBlur}
       required={required}
       disabled={disabled}
-      error={error ?? current?.error ?? fromExtra.error?.message}
+      error={error ?? current?.error ?? exactError ?? fromExtra.error?.message}
       searchable
       searchValue={searchValue}
       onSearchChange={setSearchValue}
       filter={({ options }) => options}
       placeholder={listData === undefined ? 'Carregando…' : undefined}
-      nothingFoundMessage={custom && !current ? 'Buscando…' : (current?.error ?? 'Nenhum registro')}
+      nothingFoundMessage={
+        (custom && !current) || waitingForExact
+          ? 'Buscando…'
+          : (current?.error ?? exactError ?? 'Nenhum registro')
+      }
       renderOption={
         optionHints
           ? ({ option }) => (
