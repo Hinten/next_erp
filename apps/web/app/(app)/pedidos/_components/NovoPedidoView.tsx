@@ -15,7 +15,7 @@ import {
   buildDuplicarPedidoSeed,
   criarEntradaDevolucaoIntegral,
   criarSaidaComDevolucao,
-  lerOperacaoDevolucao,
+  DevolucaoInvalidaError,
   PedidoConflictError,
   PedidoEnderecoOrigemAusenteError,
   prepareDevolucaoSave,
@@ -28,7 +28,7 @@ import { PedidoForm, type PedidoSubmitPreparation } from './PedidoForm';
 import { DIRECAO, direcaoIncompativelDaCopia, type Direcao } from './direcao';
 import { DirecaoSurface } from './DirecaoSurface';
 import { useConfirmDialog } from './ConfirmDialog';
-import { runDevolucaoDialogs } from './devolucaoSaveFlow';
+import { podeEmitirDevolucao, runDevolucaoDialogs } from './devolucaoSaveFlow';
 import { useEmitirEntradaPrompt } from './useEmitirEntradaPrompt';
 import { emitirNFeComNotificacao } from './emitirNFeComNotificacao';
 import { registrarIncidentesDeTrocaBestEffort } from './trocaIncidentesBestEffort';
@@ -84,7 +84,7 @@ function NovoPedidoInner({ direcao }: { direcao: Direcao }) {
     return <NovaTroca key={JSON.stringify(trocaDe)} ids={trocaDe} />;
   }
   if (direcao === 'entrada' && devolucaoDe) {
-    return <NovaEntradaDevolucaoIntegral originId={devolucaoDe} />;
+    return <NovaEntradaDevolucaoIntegral key={devolucaoDe} originId={devolucaoDe} />;
   }
   if (copiarDe) {
     return <NovoPedidoCopia direcao={direcao} originId={copiarDe} />;
@@ -123,6 +123,8 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
       notifications.show({ color: 'yellow', message: msg, autoClose: 8000 }),
     );
 
+    if (!answers.prosseguir) return false;
+
     // #367 OD2 — an even swap (the returned credit covers the whole total) is
     // created already `pago` with the freight authorized (legacy parity); a
     // partial credit leaves the created estado untouched, and so does the
@@ -133,7 +135,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 
     let saidaId: string;
     let saidaNumero: string;
-    let devolucao: { id: string; numero: string } | null = null;
+    let devolucoes: { id: string; numero: string }[] = [];
 
     if (answers.criarDevolucao) {
       // Mirror the plain create's numero-prefix derivation for the saída.
@@ -150,12 +152,16 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
         });
         saidaId = result.saidaId;
         saidaNumero = result.saidaNumero;
-        devolucao = { id: result.devolucaoId, numero: result.devolucaoNumero };
+        devolucoes = result.devolucoes;
       } catch (err) {
+        if (err instanceof DevolucaoInvalidaError) {
+          showErrorNotification({ title: 'Confira a devolução', message: err.message });
+          return false;
+        }
         if (err instanceof PedidoConflictError) {
           showErrorNotification({
             title: 'Pedido alterado',
-            message: 'O pedido de origem foi alterado em outro computador — tente novamente.',
+            message: 'Confira os pedidos de origem e inicie a troca novamente.',
           });
           return false; // nothing committed — keep the form dirty
         }
@@ -189,12 +195,18 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
       originIds: prepared.originIds,
     });
 
-    if (devolucao !== null && answers.emitirNfe) {
-      await emitirNFeComNotificacao(nfeClient, devolucao.id);
-    }
-
-    if (devolucao !== null) {
-      notifications.show({ color: 'green', message: `Devolução ${devolucao.numero} criada.` });
+    for (const [index, devolucao] of devolucoes.entries()) {
+      notifications.show({
+        color: 'green',
+        message: (
+          <Anchor component={Link} href={DIRECAO.entrada.editarPath(devolucao.id)}>
+            Abrir devolução {devolucao.numero}
+          </Anchor>
+        ),
+      });
+      if (answers.emitirNfe && podeEmitirDevolucao(prepared.entradas[index]!)) {
+        await emitirNFeComNotificacao(nfeClient, devolucao.id);
+      }
     }
     router.replace(DIRECAO.saida.editarPath(saidaId));
   }
@@ -468,20 +480,19 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
   ): Promise<boolean | void> {
     if (!seed) return false; // unreachable — the form only renders with a seed
 
-    // The numero prefix follows the operação SELECTED at submit time — the
-    // user may have changed it from the seeded devolução operação.
-    const operacao = await lerOperacaoDevolucao(port, values.operacaoPedidoOuterRef);
-
-    let created: { entradaId: string; numero: string };
+    let created: Awaited<ReturnType<typeof criarEntradaDevolucaoIntegral>>;
     try {
       created = await criarEntradaDevolucaoIntegral(port, {
         values,
         originId,
-        origemCancelada,
-        operacaoNome: operacao?.nome ?? null,
+        originBaseline: seed.originBaseline,
         enderecoCopyPlan: opts.preparation.enderecoCopyPlan,
       });
     } catch (err) {
+      if (err instanceof DevolucaoInvalidaError) {
+        showErrorNotification({ title: 'Confira a devolução', message: err.message });
+        return false;
+      }
       if (err instanceof PedidoConflictError) {
         showErrorNotification({
           title: 'Pedido alterado',
@@ -516,17 +527,22 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
       }
     }
 
-    if (operacao) {
-      await promptEmitirEntrada({
-        pedidoId: created.entradaId,
-        estado: origemCancelada ? ESTADO_PEDIDO.cancelado : values.estado,
-        operacaoOuterRef: values.operacaoPedidoOuterRef,
-        operacao,
-        origemCancelada,
-        // The SAVED items — the operator may have filled or cleared references.
-        referenciasPendentes: referenciasPendentes(Object.values(values.itens ?? {}).flat()),
+    if (!created.operacao.fiscalCapable) {
+      notifications.show({
+        color: 'yellow',
+        message: 'Entrada salva. A operação selecionada não permite emitir NF-e de devolução.',
       });
     }
+    await promptEmitirEntrada({
+      pedidoId: created.entradaId,
+      estado: origemCancelada ? ESTADO_PEDIDO.cancelado : values.estado,
+      operacaoOuterRef: values.operacaoPedidoOuterRef,
+      operacao: created.operacao,
+      origemCancelada,
+      semBaixaNaOrigem: seed.values.estado === ESTADO_PEDIDO.iniciado,
+      // The SAVED items — the operator may have filled or cleared references.
+      referenciasPendentes: referenciasPendentes(Object.values(values.itens ?? {}).flat()),
+    });
     router.replace(cfg.editarPath(created.entradaId));
   }
 
@@ -548,6 +564,18 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
         />
         {emitirPromptElement}
         {enderecoCopyPromptElement}
+        {seed?.values.estado === ESTADO_PEDIDO.iniciado && (
+          <Alert color="blue">
+            Não há baixa física registrada no pedido original. A entrada começa em “Iniciado” e não
+            repõe estoque. Você poderá emitir a NF-e de devolução após salvar.
+          </Alert>
+        )}
+        {seed?.values.estado === ESTADO_PEDIDO.pago && (
+          <Alert color="blue">
+            Houve baixa de estoque no pedido original. Salvar como “Pago” repõe os itens. Se ainda
+            não os recebeu, selecione “Iniciado” na aba Estado/Histórico.
+          </Alert>
+        )}
         {origemCancelada && (
           <Alert color="blue">
             O pedido de origem foi cancelado. A devolução também será criada no estado Cancelado.

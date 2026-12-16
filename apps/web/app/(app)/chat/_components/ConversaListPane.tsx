@@ -36,7 +36,7 @@ import { GlobalSearchPane } from './search/GlobalSearchPane';
 export function ConversaListPane({ activeId }: { activeId?: string }) {
   const { user } = useAuth();
   const uid = user?.uid ?? null;
-  const filters = useConversaFilters();
+  const filters = useConversaFilters(uid);
   const badges = useChatBadges(uid);
 
   const { rows, loading, error, hasMore, loadingMore, loadMore } = useConversaQuery({
@@ -84,6 +84,7 @@ export function ConversaListPane({ activeId }: { activeId?: string }) {
     return (
       <GlobalSearchPane
         initialTerm={filters.busca}
+        queryString={filters.queryString}
         onTermChange={(v) => filters.setBusca(v)}
         onClose={() => filters.setBusca(null)}
         activeConversaId={activeId}

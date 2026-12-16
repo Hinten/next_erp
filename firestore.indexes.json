@@ -493,6 +493,16 @@
       ]
     },
     {
+      "collectionGroup": "chat",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "ultima_modificacao",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "notificacoesMercadoPago",
       "queryScope": "COLLECTION",
       "fields": [
@@ -777,6 +787,20 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "ultimaModificacao",
+          "order": "DESCENDING"
+        },
+        {
+          "fieldPath": "timestamp",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "clientes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "nomeBuscaFragmentos",
           "arrayConfig": "CONTAINS"
         },
@@ -868,6 +892,30 @@
       "fields": [
         {
           "fieldPath": "paiId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "nome",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "produtos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "nome",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "produtos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "ehKit",
           "order": "ASCENDING"
         },
         {
@@ -1714,6 +1762,16 @@
       "fields": [
         {
           "fieldPath": "markedForDeletionAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "arquivos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "resizeState",
           "order": "ASCENDING"
         }
       ]

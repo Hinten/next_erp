@@ -158,6 +158,36 @@ test.describe.serial('Chat inbox — list pane', () => {
     });
   });
 
+  test('remembers inbox filters from the sidebar and through mobile thread navigation', async ({
+    page,
+  }) => {
+    await page.goto('/chat?tab=todas');
+    const red = page.getByRole('button', { name: `Etiqueta ${CHAT_ETIQUETA_RED}` });
+    await red.click();
+    await expect(red).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'Buscar em todas as conversas' }).click();
+    await expect(page.getByRole('textbox', { name: 'Buscar em todas as conversas' })).toBeVisible();
+
+    const menu = page.getByRole('button', { name: 'Alternar menu', exact: true });
+    await menu.click();
+    await page.getByRole('link', { name: 'Início', exact: true }).click();
+    await expect(page).toHaveURL(/\/inicio$/);
+    await page.getByRole('link', { name: 'Atendimento', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Todas' })).toHaveAttribute('aria-selected', 'true');
+    await expect(red).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('textbox', { name: 'Buscar em todas as conversas' })).toHaveCount(
+      0,
+    );
+
+    await menu.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByText(seeded.vermelha.nome, { exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/chat/${seeded.vermelha.id}\\?.*etiqueta=`));
+    await page.getByRole('link', { name: 'Voltar às conversas' }).click();
+    await expect(page).toHaveURL(/\/chat\?tab=todas&etiqueta=/);
+    await expect(red).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('/whatsapp redirects into the unified inbox', async ({ page }) => {
     await page.goto('/whatsapp');
     await expect(page).toHaveURL(/\/chat(\?|$)/, { timeout: 15_000 });

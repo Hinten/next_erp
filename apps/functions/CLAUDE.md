@@ -20,14 +20,18 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   and deduped, so a re-upload won't re-fire the trigger; instead, the client stamps
   each original's `arquivos` doc `resizeState: 'pending'`, the resize flips it to
   `'done'`, and the sweep queries ONLY `where resizeState == 'pending'` — a filtered
-  query (O(missing)), never a full catalog scan. Both share the idempotent
+  query (O(missing)), never a full catalog scan, **because** `arquivos(resizeState)`
+  is declared in `firestore.indexes.json` (it was not until the 2026-12 read-cost
+  audit, so every run scanned all arquivos; `reconcileSweep.indexes.test.ts` pins
+  the pairing). Both share the idempotent
   `processProductOriginal` (`src/product-images/processOriginal.ts`), which writes
   only missing derivatives and skips the download when complete. Both call it via
   `resizeOriginalIsolated`: an original sharp cannot decode (HEVC HEIC, corrupt) is
   stamped `resizeState: 'failed'` and leaves the queue — it used to abort every sweep.
   ⚠️ **Live diagnostic for "some produtos show no thumbnail":**
-  `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded — the
-  `resizeState` query is NOT index-backed, and Enterprise bills data scanned).
+  `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded; its `resizeState`
+  query rides the `arquivos(resizeState)` index once that is deployed — before it
+  is, every run scans all arquivos, and Enterprise bills data scanned).
   It reports the `resizeState: 'pending'` backlog with its oldest entry, and
   over a sample of produtos how many cover fotos name a derivative document that
   **does not exist**. That last count separates the two causes: a produto whose
