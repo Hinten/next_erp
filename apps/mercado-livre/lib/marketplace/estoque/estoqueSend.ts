@@ -236,6 +236,15 @@ export const mlStockSendTaskSchema = z.object({
   varLinkDocId: z.string().min(1).nullable().default(null),
   /** UP model: the variation child behind `itemId`; null on `kind: 'item'`. */
   variacaoProdutoId: z.string().min(1).nullable().default(null),
+  /**
+   * #706 multiorigem, a LEGACY `variations[]` listing: ML's numeric variation id
+   * (`variations[].id`) of the member this task writes. Such a variation is not
+   * its own item, so an unstamped `userProductId` is resolved from the FAMILY
+   * item's `variations[]` by this id rather than from the item root. Null on
+   * every other task, including User-Products members (their `itemId` is
+   * already the member's own item).
+   */
+  variationId: z.number().int().nullable().default(null),
   /** The conta's `produtoMercadoLivre` link doc id — the status-writeback target, NEVER re-resolved. */
   linkDocId: z.string().min(1),
   /** Single-item quantity (sweep-computed) — null when `variations` carries the numbers. */
@@ -1247,12 +1256,56 @@ async function enviarEstoqueUserProduct(
 
   // (1) The User Product. Stamped on the link by import/publish/the items sync;
   // resolved here only for a listing that predates #706 — and then stamped into
-  // the writeback below, so this GET is paid ONCE per listing, not per tick.
+  // the writeback below, so this GET is paid ONCE per stock unit, not per tick.
+  // A legacy `variations[]` member pays it once PER VARIATION (each task stamps
+  // only its own member link), which on a 20-variation listing is 20 reads of
+  // the same item, once.
   let userProductId = payload.userProductId;
   let resolvido = false;
   if (userProductId == null) {
     const item = await api.getItem(payload.itemId);
-    userProductId = item.user_product_id ?? null;
+    if (payload.variationId != null) {
+      // A LEGACY `variations[]` member: the variation is not its own item, so
+      // the item root's `user_product_id` (absent on such a listing) is not its
+      // stock identity — the variation's own is. Matched by ML's numeric id.
+      const alvo = payload.variationId;
+      const variacao = (item.variations ?? []).find(
+        (v) => v.id != null && String(v.id) === String(alvo),
+      );
+      if (variacao == null) {
+        // Gone from the listing. A SKIP, never a latch: `pararMultiorigem`
+        // writes `estado 'E'` on the FAMILY's link, and one deleted variation
+        // must not stop its live siblings from receiving stock.
+        console.warn(
+          '[mercado-livre] stock-send: variação não existe mais no anúncio — envio ignorado',
+          {
+            integracaoId: payload.integracaoId,
+            itemId: payload.itemId,
+            variationId: alvo,
+            variacaoProdutoId: payload.variacaoProdutoId,
+          },
+        );
+        return { outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' };
+      }
+      const upDaVariacao = variacao.user_product_id;
+      userProductId = typeof upDaVariacao === 'string' && upDaVariacao !== '' ? upDaVariacao : null;
+      if (userProductId == null) {
+        // Same reasoning: no latch on the family for one variation. Loud,
+        // because this is stock that will not reach ML.
+        console.error(
+          '[mercado-livre] stock-send: variação sem user_product_id — estoque multiorigem não enviado',
+          {
+            integracaoId: payload.integracaoId,
+            itemId: payload.itemId,
+            variationId: alvo,
+            variacaoProdutoId: payload.variacaoProdutoId,
+          },
+        );
+        return { outcome: 'skipped', reason: 'sem-user-product' };
+      }
+    } else {
+      userProductId = item.user_product_id ?? null;
+    }
     resolvido = userProductId != null;
     if (userProductId == null) {
       // ML knows the item and gave it no User Product. There is nothing to write
@@ -1399,7 +1452,9 @@ async function enviarEstoqueUserProduct(
   logger.info('[mercado-livre] stock-send: enviado (multiorigem)', {
     integracaoId: payload.integracaoId,
     itemId: payload.itemId,
+    variationId: payload.variationId,
     userProductId,
+    quantidade,
     // The location the WINNING call carried — the retry re-derives its own, so
     // logging the first read's target could name a warehouse we did not write.
     storeId: escrito[0]?.store_id ?? null,
@@ -1496,6 +1551,21 @@ async function registrarRejeicaoFinal(
   // was built. Guarded so a future reorder degrades to the conservative stop
   // rather than throwing past the recording step.
   if (api == null) return await pararComErro(db, target, diagnostico, nowMs, 'sem-api');
+
+  // A LEGACY `variations[]` member on a multiorigin conta is neither shape below.
+  // Routing it to the User-Products member path cannot work: its link has no
+  // `itemId` (the variation lives on the family item), so the member lookup
+  // always misses and the conservative stop latches the FAMILY. See the helper.
+  if (payload.variationId != null) {
+    return await registrarRejeicaoVariacaoLegada(
+      db,
+      api,
+      payload,
+      diagnostico,
+      nowMs,
+      handleAccountError,
+    );
+  }
 
   // A UP member resolves its own link doc up front: every branch below needs it,
   // and failing to find one is itself a reason to take the conservative stop
@@ -1722,6 +1792,111 @@ async function registrarRejeicaoFinal(
     reason:
       podadas > 0 ? 'variacoes-podadas' : sendable ? 'payload-rejeitado' : 'anuncio-nao-enviavel',
   };
+}
+
+/**
+ * The terminal-4xx record for ONE variation of a LEGACY `variations[]` listing
+ * on a multiorigin conta (`payload.variationId` set): its stock unit is the
+ * variation's own User Product, but its listing — and so its status — is the
+ * FAMILY item's.
+ *
+ * Neither of {@link registrarRejeicaoFinal}'s shapes fits, and both mistakes
+ * stop siblings that are healthy:
+ *  - the non-member arm latches `estado 'E'` on the family link when the listing
+ *    is sendable, and one variation's rejected stock write is no claim about the
+ *    other variations;
+ *  - the User-Products member arm matches the member link by `itemId`, which a
+ *    legacy variation link does not have, so it always misses and takes the
+ *    conservative family stop instead.
+ *
+ * ⚠️ Nor is the variation latched on its OWN link, although `buildSendTasks`
+ * would honour that (`membro-com-falha-estoque`): nothing could clear it.
+ * "Reverificar anúncio" and the manual push's re-arm re-read only members that
+ * HAVE an item (`membrosDaFamilia`), so the latch would hold until a re-import.
+ * Unlatched, the send is retried only when the family's stock actually moves
+ * again (ADR 0014's send policy), which bounds the repeat by real activity
+ * instead of every tick — the loop #781's latch exists to stop.
+ *
+ * So the family item is verified, as for any classic listing: GONE or not
+ * SENDABLE is the family's truth and is recorded on the family; a healthy
+ * listing records the diagnosis without a latch; a variation no longer on it is
+ * a skip.
+ */
+async function registrarRejeicaoVariacaoLegada(
+  db: Firestore,
+  api: StockSendApi,
+  payload: MlStockSendTask,
+  diagnostico: FalhaPatch,
+  nowMs: number,
+  handleAccountError: (err: unknown) => Promise<StockSendResult | null>,
+): Promise<StockSendResult> {
+  const target = {
+    produtoId: payload.produtoId,
+    linkDocId: payload.linkDocId,
+    itemId: payload.itemId,
+  };
+  let item: MlItem;
+  try {
+    item = await api.getItem(payload.itemId);
+  } catch (getErr) {
+    if (getErr instanceof MercadoLivreHttpError && getErr.status === 404) {
+      // The LISTING is gone, for every variation at once — the non-member
+      // arm's record, `moderacoes: []` included (see the reasoning there).
+      await applyItemStatusToLink(
+        db,
+        payload.integracaoId,
+        target,
+        { status: 'closed', sub_status: [] },
+        { nowMs, extra: { ...diagnostico, moderacoes: [] } },
+      );
+      return { outcome: 'erro-registrado', reason: 'anuncio-inexistente' };
+    }
+    // Nothing confirmed. The User-Products member arm's answer, for its reason:
+    // a conservative stop would latch the family over one variation.
+    const accountResult = await handleAccountError(getErr);
+    if (accountResult) return accountResult;
+    throw getErr;
+  }
+
+  const moderacoesDoGet = precisaConsultarModeracao(item.status, item.sub_status) ? null : [];
+  const extra = {
+    ...diagnostico,
+    ...(moderacoesDoGet != null ? { moderacoes: moderacoesDoGet } : {}),
+  };
+  if (!podeEnviarEstoque(item.status, item.sub_status).enviar) {
+    await applyItemStatusToLink(db, payload.integracaoId, target, item, { nowMs, extra });
+    return { outcome: 'erro-registrado', reason: 'anuncio-nao-enviavel' };
+  }
+
+  const alvo = payload.variationId;
+  const existe = (item.variations ?? []).some((v) => v.id != null && String(v.id) === String(alvo));
+  if (!existe) {
+    console.warn(
+      '[mercado-livre] stock-send: variação não existe mais no anúncio — envio ignorado',
+      {
+        integracaoId: payload.integracaoId,
+        itemId: payload.itemId,
+        variationId: alvo,
+        variacaoProdutoId: payload.variacaoProdutoId,
+      },
+    );
+    return { outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' };
+  }
+
+  console.error(
+    '[mercado-livre] stock-send: estoque da variação rejeitado pelo ML — anúncio NÃO travado',
+    {
+      integracaoId: payload.integracaoId,
+      itemId: payload.itemId,
+      variationId: alvo,
+      variacaoProdutoId: payload.variacaoProdutoId,
+      userProductId: payload.userProductId,
+    },
+  );
+  // ML's real status (healthy) plus OUR diagnosis — and deliberately no
+  // `estado`, which is the whole difference from the non-member arm.
+  await applyItemStatusToLink(db, payload.integracaoId, target, item, { nowMs, extra });
+  return { outcome: 'erro-registrado', reason: 'payload-rejeitado' };
 }
 
 /* ------------------------- #707 phantom-variation prune -------------------- */

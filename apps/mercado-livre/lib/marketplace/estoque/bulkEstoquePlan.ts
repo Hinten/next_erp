@@ -1492,15 +1492,6 @@ export type SendUnitKind =
 export type SendSkipReason =
   | 'sem-link'
   | 'sem-item-id'
-  /**
-   * #706 multiorigem: this listing has no User Product to write stock to, and
-   * none can be resolved — there is no member item id to `GET`. In practice this
-   * is a legacy `variations[]` listing on a multiorigin conta: an ML variation
-   * object carries no `user_product_id` and the variation is not its own item,
-   * so nothing on either side identifies the UP. Loud, and per LISTING: the
-   * conta's other listings still send.
-   */
-  | 'sem-user-product'
   | 'aguardando-migracao'
   /**
    * #1226: Mercado Livre REMOVED the listing (`under_review` + `forbidden`), so
@@ -1617,6 +1608,12 @@ export interface StockSendTaskDraft {
    * every tick instead of once.
    */
   varLinkDocId: string | null;
+  /**
+   * #706 multiorigem, a LEGACY `variations[]` member: ML's numeric variation id,
+   * which the handler matches in the family item's `variations[]` to resolve an
+   * unstamped `userProductId`. Null on every other task.
+   */
+  variationId: number | null;
   /** The conta's `produtoMercadoLivre` link doc id (writeback target). */
   linkDocId: string;
   quantidade: number | null;
@@ -2088,16 +2085,22 @@ export function buildSendTasks(
       // Dedup keys on the UP when it is known, because ONE User Product can back
       // SEVERAL items (different sale conditions on the same variation). Two
       // listings resolving to the same UP would otherwise race each other's
-      // `x-version` and trade 409s all tick.
+      // `x-version` and trade 409s all tick. An unresolved LEGACY variation keys
+      // on item + variation id: every variation of one listing shares the item
+      // id, so `item:<id>` alone would send the first variation and silently
+      // drop the rest.
       const emitUp = (
         member: FamilyMember,
         unitItemId: string,
         userProductId: string | null,
         variacaoProdutoId: string | null,
         varLinkDocId: string | null,
+        variationId: number | null,
       ): void => {
         const produtoId = member.produtoId;
-        const dedupKey = userProductId ?? `item:${unitItemId}`;
+        const dedupKey =
+          userProductId ??
+          (variationId != null ? `item:${unitItemId}:var:${variationId}` : `item:${unitItemId}`);
         if (emittedUpKeys.has(dedupKey)) return; // cycle-wide dedup — silent
         const quantidade = quantidades.get(produtoId) ?? null;
         if (quantidade == null) {
@@ -2111,6 +2114,7 @@ export function buildSendTasks(
           userProductId,
           varLinkDocId,
           variacaoProdutoId,
+          variationId,
           quantidade,
           variations: null,
           estoqueSnapshot: estoqueSnapshotForMembers([member], opts.depositoId),
@@ -2123,7 +2127,7 @@ export function buildSendTasks(
       if (row.children.length === 0) {
         // Childless: the parent link IS the stock unit, so a lazily resolved UP
         // belongs on it — hence no `varLinkDocId`.
-        emitUp(row.anchor, itemId, asUserProductId(link.userProductId), null, null);
+        emitUp(row.anchor, itemId, asUserProductId(link.userProductId), null, null, null);
         continue;
       }
 
@@ -2139,34 +2143,27 @@ export function buildSendTasks(
         const varItemId =
           typeof varLink.itemId === 'string' && varLink.itemId !== '' ? varLink.itemId : null;
         const upId = asUserProductId(varLink.userProductId);
-        if (varItemId == null && upId == null) {
-          // A legacy `variations[]` child: the variation is not its own ML item
-          // and an ML variation object carries no `user_product_id`, so there is
-          // nothing to write to AND nothing to resolve one from. Loud, because
-          // this is stock that will not reach ML and no retry can fix it — the
-          // listing has to migrate to User Products first (ML's own UPtin does
-          // this, and `estado 'am'` already parks a listing mid-migration).
-          console.error(
-            '[mercado-livre] stock-sync: variação sem User Product em conta multiorigem — estoque NÃO enviado',
-            {
-              integracaoId: opts.integracaoId,
-              produtoId: child.produtoId,
-              anchorId,
-              itemId,
-              linkDocId,
-            },
-          );
-          skips.push({
-            produtoId: child.produtoId,
-            reason: 'sem-user-product',
-            itemId,
-            linkDocId,
-          });
+        // A legacy `variations[]` child is not its own ML item, but on a
+        // multiorigin conta ML gives EVERY variation its own `user_product_id`
+        // on `GET /items` (`variations[].user_product_id` — observed on a live
+        // account; the item root carries none). So an unstamped one is resolved
+        // by the handler from the FAMILY item, matched by this numeric variation
+        // id, and stamped on the member's own link like any other lazy resolve.
+        // ⚠️ Only when the member has no item of its own: a User-Products
+        // member's `id` is not a `variations[]` entry of anything.
+        const variationId =
+          varItemId == null && typeof varLink.id === 'number' && Number.isFinite(varLink.id)
+            ? varLink.id
+            : null;
+        if (varItemId == null && upId == null && variationId == null) {
+          // Nothing identifies this member on ML at all — the same rung the
+          // `PUT /items` legacy arm uses for a variation link with no id.
+          skips.push({ produtoId: child.produtoId, reason: 'sem-item-id', itemId, linkDocId });
           continue;
         }
         if (memberBlocked(varLink, child.produtoId, varItemId ?? itemId, linkDocId)) continue;
-        // `varItemId ?? itemId`: with a UP id in hand the item is only used for
-        // logging, so the family's own id is a fine stand-in.
+        // `varItemId ?? itemId`: a legacy variation lives on the family's item,
+        // and with a UP id in hand the item is only used for logging anyway.
         emitUp(
           child,
           varItemId ?? itemId,
@@ -2175,6 +2172,7 @@ export function buildSendTasks(
           typeof varLink.varLinkDocId === 'string' && varLink.varLinkDocId !== ''
             ? varLink.varLinkDocId
             : null,
+          variationId,
         );
       }
       continue;
@@ -2198,6 +2196,7 @@ export function buildSendTasks(
         userProductId: null, // `PUT /items` carries the quantity; no UP involved
         varLinkDocId: null,
         variacaoProdutoId: null,
+        variationId: null,
         quantidade,
         variations: null,
         estoqueSnapshot: estoqueSnapshotForMembers([row.anchor], opts.depositoId),
@@ -2273,6 +2272,7 @@ export function buildSendTasks(
         userProductId: null, // `PUT /items` carries the quantities; no UP involved
         varLinkDocId: null,
         variacaoProdutoId: null,
+        variationId: null,
         quantidade: null,
         variations,
         estoqueSnapshot: estoqueSnapshotForMembers(taskMembers, opts.depositoId),
@@ -2339,6 +2339,7 @@ export function buildSendTasks(
         userProductId: null, // `PUT /items` on the member; no UP involved
         varLinkDocId: typeof varLink.varLinkDocId === 'string' ? varLink.varLinkDocId : null,
         variacaoProdutoId: child.produtoId,
+        variationId: null,
         quantidade,
         variations: null,
         estoqueSnapshot: estoqueSnapshotForMembers([child], opts.depositoId),

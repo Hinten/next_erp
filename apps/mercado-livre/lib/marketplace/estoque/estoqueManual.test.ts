@@ -271,6 +271,8 @@ describe('enviarEstoqueManual — conta guards', () => {
     ['erro-registrado', 'sem-deposito-no-ml', 'painel do ML'],
     ['erro-registrado', 'sem-x-version', 'Reverificar anúncio'],
     ['erro-registrado', 'sem-user-product', 'User Products'],
+    ['skipped', 'sem-user-product', 'Reverificar anúncio'],
+    ['skipped', 'variacao-ausente-no-anuncio', 'não existe mais'],
     ['erro-registrado', 'multi-deposito-nao-suportado', 'mais de um depósito'],
     ['erro-registrado', 'deposito-sem-identificadores', 'store_id'],
   ])(

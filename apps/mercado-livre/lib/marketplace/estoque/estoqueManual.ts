@@ -253,10 +253,15 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
   'produto-nao-encontrado': 'Produto não encontrado.',
   'familia-nao-encontrada': 'Produto não encontrado ou não é um produto pai.',
   'sem-deposito': 'A conta não tem depósito configurado.',
+  // #706: the send handler's reason. The planner no longer skips with it — a
+  // legacy variation's User Product is resolved from the live listing — so it
+  // now names a listing or variation ML ITSELF answered without one.
   'sem-user-product':
-    'Anúncio com variações antigas em conta multiorigem: o Mercado Livre não expõe um ' +
-    'User Product por variação, então o estoque só pode ser enviado depois que o anúncio ' +
-    'migrar para User Products.',
+    'O Mercado Livre não informou um User Product para este anúncio ou variação, e numa ' +
+    'conta multiorigem o estoque só pode ser enviado por ele. Use "Reverificar anúncio" e ' +
+    'tente de novo; se persistir, o anúncio precisa migrar para User Products.',
+  'variacao-ausente-no-anuncio':
+    'A variação não existe mais neste anúncio do Mercado Livre — nada foi enviado para ela.',
   'estoque-full-gerenciado-pelo-ml':
     'Anúncio Fulfillment: a disponibilidade vem do depósito do Mercado Livre, não do seu.',
   // ⚠️ Every #706 entry below names a HUMAN action rather than inviting a retry,
@@ -309,9 +314,6 @@ export const MOTIVO_POR_SKIP: Record<SendSkipReason, string> = {
   'kit-virtual': 'kit-virtual',
   'conta-fora-do-produto': 'conta-fora-do-produto',
   'task-excede-limite': 'task-excede-limite',
-  // #706: already channel-neutral enough to pass through — the message above
-  // carries the ML wording, not the key.
-  'sem-user-product': 'sem-user-product',
   'anuncio-removido': 'anuncio-removido',
 };
 
