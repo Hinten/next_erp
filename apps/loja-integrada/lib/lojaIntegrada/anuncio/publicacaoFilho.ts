@@ -8,11 +8,12 @@
  * Under a listing dry run neither step runs anything: the price and stock valves are their own, and
  * a run there would write under a dry-run listing. Otherwise, per step: the member must be one the
  * job holds hidden (`ocultos`), created by this run or an earlier one, else a `TypeError`; the
- * payload is spelled out and parsed; the conta's cached copy is dropped on this instance, so the run reads the tabela or the
- * depósito as they are now; then the run, with its attempt set to the queue's LAST one (a write
- * refused for good concludes `recusado` at once: no price or stock queue retries this run), the
- * price allowed to go down (`baixar`: a first price lowers nothing the buyer saw) and the stock
- * plan's zero option set (a variation the ERP never stocked goes to the store with zero).
+ * payload is spelled out and parsed; the conta's cached copy is dropped on this instance, so the
+ * run reads the tabela or the depósito as they are now; then the run, with its attempt set to the
+ * queue's LAST one (a write refused for good concludes `recusado` at once: no price or stock queue
+ * retries this run), the price allowed to go down (`baixar`: a first price lowers nothing the buyer
+ * saw) and the stock plan's zero option set (a variation the ERP never stocked goes to the store
+ * with zero).
  *
  * The run's answer ({@link desfechoDoPrecoLi}, {@link desfechoDoEstoqueLi}): shown or written ⇒ the
  * step is done; the row not found ⇒ a look; anything that stopped the send ⇒ the job ends

@@ -29,13 +29,13 @@
  *
  * `mostrar`, at most ONE store write per task. A variation no longer in `ocultos` was shown by an
  * earlier dispatch of the same step (a task delivered twice): nothing is read or sent. Otherwise the
- * same deciding GET and refusals as a variation's `corpo`. A variation an earlier run left hidden that the store shows with its stock managed is
- * edited as `corpo` edits a visible one and leaves `ocultos`. Otherwise a price above zero and a
- * managed stock in the store, or the job ends `preco-nao-chegou` / `estoque-nao-chegou` (the
- * sentence says whether the store shows it); a variation this run created that the store already
- * shows leaves `ocultos` with no write; then the edit with `ativo: true`, and the variation leaves
- * `ocultos` once a verified read-back shows it with both. A read-back that does not show it is a
- * look.
+ * same deciding GET and refusals as a variation's `corpo`. A variation an earlier run left hidden
+ * that the store shows with its stock managed is edited as `corpo` edits a visible one and leaves
+ * `ocultos`. Otherwise a price above zero and a managed stock in the store, or the job ends
+ * `preco-nao-chegou` / `estoque-nao-chegou` (the sentence says whether the store shows it); a
+ * variation this run created that the store already shows leaves `ocultos` with no write; then the
+ * edit with `ativo: true`, and the variation leaves `ocultos` once a verified read-back shows it with
+ * both. A read-back that does not show it is a look.
  * The main product's notes name the store's variations no member names, and each card field its
  * landed PUT changed in the store.
  *
@@ -324,15 +324,18 @@ async function executarCorpo(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   return produtoId === raiz ? corpoDoPai(e, ficha) : corpoDoFilho(e, produtoId, ficha);
 }
 
-/** A variation's refusal, recorded; the chain goes on. */
+/** A variation's refusal, recorded (`pular`: the steps it then skips); the chain goes on. */
 function problemaDoFilho(
   e: EntradaDoPassoLi,
   produtoId: string,
   x: ErroDoFimLi,
   fatos: readonly FatoAnuncioLi[],
+  pular: readonly EtapaAnuncioLi[] = [],
 ): DesfechoDoPassoLi {
   const problema = { produtoId, codigo: x.codigo, mensagem: mensagemDoErroLi(e.doc.acao, x) };
-  return feito(fatos, [], { problemas: juntarProblemasLi(e.doc.problemas, [problema]) });
+  const problemas = juntarProblemasLi(e.doc.problemas, [problema]);
+  if (pular.length === 0) return feito(fatos, [], { problemas });
+  return feito(fatos, [], { problemas, membros: pularNoMembroLi(e.doc.membros, produtoId, pular) });
 }
 
 /** The steps a hidden variation's refusal skips: nothing more is sent for it. */
@@ -342,7 +345,10 @@ const DEPOIS_DO_CORPO_LI = [
   ETAPA_ANUNCIO_LI.mostrar,
 ];
 
-/** A variation the run holds hidden: its refusal is a problem, and it gets no price, stock or show. */
+/**
+ * A variation the run holds hidden. Its refusal ends the job when this run created it (module
+ * header); otherwise it is a problem, and it gets no price, stock or show.
+ */
 function quemDoOcultoLi(
   e: EntradaDoPassoLi,
   produtoId: string,
@@ -355,13 +361,41 @@ function quemDoOcultoLi(
     rotulo: lido.rotulo,
     sku: lido.sku,
     pai: false,
-    recusar: (x, fatos) => {
-      const membros = pularNoMembroLi(e.doc.membros, produtoId, DEPOIS_DO_CORPO_LI);
-      const problema = { produtoId, codigo: x.codigo, mensagem: mensagemDoErroLi(e.doc.acao, x) };
-      const problemas = juntarProblemasLi(e.doc.problemas, [problema]);
-      return feito(fatos, [], { problemas, membros });
-    },
+    recusar: criadoNestaExecucaoLi(e, produtoId)
+      ? (x, fatos) => fim(erro(x, fatos))
+      : (x, fatos) => problemaDoFilho(e, produtoId, x, fatos, DEPOIS_DO_CORPO_LI),
   };
+}
+
+/**
+ * The deciding read of a variation the job holds hidden (`idLi`, its store id) and its checks past
+ * the read, with its ERP side; or the step's end.
+ */
+async function lerOcultoLi(
+  e: EntradaComMotorLi,
+  produtoId: string,
+  idLi: number,
+  ficha: FichaAnuncioLi,
+): Promise<
+  | {
+      readonly kind: 'lido';
+      readonly m: MembroLidoLi<'produto-completo'>;
+      readonly quem: QuemLi;
+      readonly erp: ErpDoFilhoLi;
+    }
+  | DesfechoDoPassoLi
+> {
+  const { contaId, produtoId: raiz } = e.doc;
+  const paiIdLi = await idLiCriadoLi(e, raiz);
+  if (paiIdLi === null) throw new TypeError('anuncio: variação oculta sem produto principal');
+  const lido = await lerErpDoFilhoLi(e.db, { contaId, raizId: raiz, produtoId, ficha });
+  if (lido === null) return ausenteNoErp(e, produtoId);
+  const quem = quemDoOcultoLi(e, produtoId, idLi, lido);
+  const leitura = await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo');
+  if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
+  const r = conferirMembro(e, leitura, quem);
+  if (r.kind !== 'lido') return r;
+  return { kind: 'lido', m: r.m, quem, erp: lido.erp };
 }
 
 /** Past the read: the trash, the block and the SKU. */
@@ -585,26 +619,18 @@ async function corpoDoOcultoLi(
   produtoId: string,
   ficha: FichaAnuncioLi,
 ): Promise<DesfechoDoPassoLi> {
-  const { contaId, produtoId: raiz } = e.doc;
-  const idLi = idLiDoMembro(e, produtoId);
-  const paiIdLi = await idLiCriadoLi(e, raiz);
-  if (paiIdLi === null) throw new TypeError('anuncio: variação oculta sem produto principal');
-  const lido = await lerErpDoFilhoLi(e.db, { contaId, raizId: raiz, produtoId, ficha });
-  if (lido === null) return ausenteNoErp(e, produtoId);
-  const quem = quemDoOcultoLi(e, produtoId, idLi, lido);
-  const leitura = await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo');
-  if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
-  const r = conferirMembro(e, leitura, quem);
+  const r = await lerOcultoLi(e, produtoId, idLiDoMembro(e, produtoId), ficha);
   if (r.kind !== 'lido') return r;
+  const { quem } = r;
   const d = r.m.base.detalhe;
   if (d.ativo === true && d.estoque_gerenciado !== true) {
     const membros = pularNoMembroLi(e.doc.membros, produtoId, PULAR_DO_VISIVEL_SEM_CONTROLE_LI);
     return feito(r.m.f0, [], { membros });
   }
-  if (d.ativo === true) return mostradaNoPainelLi(e, r.m, quem, lido.erp, DEPOIS_DO_CORPO_LI);
+  if (d.ativo === true) return mostradaNoPainelLi(e, r.m, quem, r.erp, DEPOIS_DO_CORPO_LI);
   if (d.estoque_gerenciado === true && (await semEstoqueNoErpLi(e.db, produtoId)) === true) {
     const N = CODIGO_NOTA_ANUNCIO_LI;
-    const nota = notaAcumuladaLi(e, N.semEstoqueNoErp, [lido.sku], (t) => ({ skus: t }));
+    const nota = notaAcumuladaLi(e, N.semEstoqueNoErp, [quem.sku], (t) => ({ skus: t }));
     const membros = pularNoMembroLi(e.doc.membros, produtoId, [ETAPA_ANUNCIO_LI.estoque]);
     return feito(r.m.f0, [nota], { membros });
   }
@@ -804,26 +830,17 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
   // Out of `ocultos`: an earlier dispatch of this step showed it (a task delivered twice).
   if (!Object.hasOwn(e.doc.ocultos, produtoId)) return feito([], []);
   const idLi = await idLiDoOcultoLi(e, produtoId);
-  const paiIdLi = await idLiCriadoLi(e, raiz);
-  if (paiIdLi === null) throw new TypeError('anuncio: variação oculta sem produto principal');
-  const lido = await lerErpDoFilhoLi(e.db, { contaId, raizId: raiz, produtoId, ficha });
-  if (lido === null) return ausenteNoErp(e, produtoId);
-  const oculto = quemDoOcultoLi(e, produtoId, idLi, lido);
-  const quem: QuemLi = criadoNestaExecucaoLi(e, produtoId)
-    ? { ...oculto, recusar: (x, fatos) => fim(erro(x, fatos)) }
-    : oculto;
-  const leitura = await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo');
-  if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
-  const r = conferirMembro(e, leitura, quem);
+  const r = await lerOcultoLi(e, produtoId, idLi, ficha);
   if (r.kind !== 'lido') return r;
+  const { quem } = r;
   const d = r.m.base.detalhe;
   if (d.ativo === true && d.estoque_gerenciado === true && !criadoNestaExecucaoLi(e, produtoId)) {
-    return mostradaNoPainelLi(e, r.m, quem, lido.erp, []);
+    return mostradaNoPainelLi(e, r.m, quem, r.erp, []);
   }
   const falta = semPrecoOuEstoqueLi(quem, d, r.m.f0);
   if (falta !== null) return falta;
   if (d.ativo === true) return feito([...r.m.f0, { mapa: 'ocultos', produtoId, tirar: idLi }], []);
-  const ed = edicaoErpDoFilhoLi(d, idLi, lido.erp);
+  const ed = edicaoErpDoFilhoLi(d, idLi, r.erp);
   if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, r.m.f0);
   return escreverMembro(e, r.m, quem, {
     produto: { ...ed.produto, ativo: true },
