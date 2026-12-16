@@ -7,7 +7,7 @@ import { warmRoutes } from './helpers/warmup';
  *
  * The custom `PedidoForm` must, like the schema-driven `ObjectView`, name the
  * erroring tab in a red toast, auto-switch to it, and show the inline field
- * error there. No fixtures needed: the test submits an empty form, which the
+ * error there. The test clears any default integration and skips items, which the
  * form resolver rejects (integração + at least one item are required), and
  * asserts the feedback. Mirrors the logistica "invalid create from a non-first
  * tab" test (`logistica.vendas.e2e.spec.ts`).
@@ -25,6 +25,14 @@ test.describe('Pedido form — per-tab validation feedback', () => {
     await expect(page.getByRole('heading', { name: 'Novo pedido' })).toBeVisible({
       timeout: 15_000,
     });
+
+    // Other specs in the same worker can seed a default integration.
+    const integracao = page.getByRole('combobox', { name: 'Integração', exact: true });
+    await expect(integracao).toBeEnabled();
+    if (await integracao.inputValue()) {
+      await page.getByRole('button', { name: 'Limpar integração', exact: true }).click();
+    }
+    await expect(integracao).toHaveValue('');
 
     // Move away from the tab that holds the empty required fields.
     await page.getByRole('tab', { name: 'Fiscal' }).click();

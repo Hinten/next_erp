@@ -62,6 +62,7 @@ export function IntegracaoPicker({
       placeholder={query.isLoading ? 'Carregando…' : 'Selecione uma integração'}
       searchable
       clearable
+      clearButtonProps={{ 'aria-label': 'Limpar integração', 'aria-hidden': false }}
       nothingFoundMessage="Nenhuma integração encontrada"
     />
   );
