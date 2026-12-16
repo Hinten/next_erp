@@ -25,7 +25,7 @@ import {
 import { __setRelogioDoCacheParaTestes } from '../core/contaCache';
 import { MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
 import { type DocData, asDb, grpc } from '../testing/fakeDb';
-import { AGORA_MS } from '../testing/fixtures';
+import { AGORA_MS, caminhoCredencial } from '../testing/fixtures';
 import {
   GRADE_ANUNCIO_LI,
   ID_FILHO_ANUNCIO_LI,
@@ -34,6 +34,7 @@ import {
 import { linhaEstoqueLi, respostaJson } from '../testing/plataformaEscritaLi';
 import { uriOpcaoLi, uriProdutoLi } from '../testing/produtosLi';
 import {
+  CONTA_ENVIAR_LI,
   DEPOSITO_ENVIAR_LI,
   FILHO_2_ENVIAR_LI,
   FILHO_ENVIAR_LI,
@@ -797,6 +798,77 @@ describe('the gate under an Enviar', () => {
     expect(avisos).toHaveBeenCalledTimes(1);
     expect(publicado(rig)).toEqual(antes);
     lidoComo(rig, { estado: E.concluido, ocultos: {} });
+    conferir(rig);
+  });
+});
+
+describe('a show delivered twice', () => {
+  const CREDENCIAL = caminhoCredencial(CONTA_ENVIAR_LI);
+
+  /**
+   * `membro`'s `etapa` task delivered twice: the first dispatch sends its show PUT and is held before
+   * its read-back; the duplicate runs while it waits; then the first one finishes. The duplicate's
+   * answer.
+   */
+  async function duplicadaDuranteOShow(
+    rig: RigEnviarLi,
+    membro: string,
+    etapa: EtapaAnuncioLi,
+  ): Promise<string> {
+    await ateOPassoLi(rig, membro, etapa);
+    rig.duplicarProxima();
+    const porta: { abrir?: () => void } = {};
+    let armado = false;
+    rig.p.fila.unshift((r) => {
+      if (!armado && r.metodo === 'PUT') {
+        armado = true;
+        rig.db.antesDaProximaLeitura(
+          CREDENCIAL,
+          () => new Promise<void>((ok) => (porta.abrir = ok)),
+        );
+      }
+      return null;
+    });
+    const primeira = rig.rodarProxima();
+    for (let i = 0; i < 3000 && porta.abrir === undefined; i++) {
+      await new Promise((ok) => setTimeout(ok, 0));
+    }
+    expect(porta.abrir).toBeDefined();
+    const segunda = desfechoStatusLi(await rig.rodarProxima());
+    porta.abrir?.();
+    await primeira;
+    return segunda;
+  }
+
+  it('a variation’s ⇒ the next run of the step finds it out of `ocultos`, calls nothing and goes on: `concluido`, one show', async () => {
+    const rig = familiaNova();
+    await rig.iniciarEnviar({ mostrar: true });
+    expect(await duplicadaDuranteOShow(rig, FILHO, ETAPA_ANUNCIO_LI.mostrar)).toBe('pausa');
+    expect(rig.lido().passo).toMatchObject({ produtoId: FILHO, etapa: ETAPA_ANUNCIO_LI.mostrar });
+    expect(rig.lido().ocultos).not.toHaveProperty(FILHO);
+    const antes = rig.p.chamadas().length;
+    await rig.rodarProxima();
+    expect(rig.p.chamadas().slice(antes)).toEqual([]);
+    await rig.rodarTudo();
+    lidoComo(rig, { estado: E.concluido, ocultos: {}, emEscrita: {}, problemas: [] });
+    expect(rig.p.enviados('PUT', `/v1/produto/${String(ID_1)}`)).toHaveLength(1);
+    expect(rig.registroDosPosts).toHaveLength(3);
+    expect(ativos(rig)).toEqual([true, true, true]);
+    expect(publicado(rig)).toBe(true);
+    conferir(rig);
+  });
+
+  it('the main product’s ⇒ the next run of the step reads it by its link, finds it shown and ends `concluido` with one show', async () => {
+    const rig = familiaNova();
+    await rig.iniciarEnviar({ mostrar: true });
+    expect(await duplicadaDuranteOShow(rig, RAIZ, ETAPA_ANUNCIO_LI.mostrarPai)).toBe('pausa');
+    expect(rig.lido().ocultos).toEqual({});
+    await rig.rodarTudo();
+    lidoComo(rig, { estado: E.concluido, ocultos: {}, emEscrita: {}, problemas: [] });
+    expect(rig.p.enviados('PUT', PUT_RAIZ)).toHaveLength(1);
+    expect(rig.registroDosPosts).toHaveLength(3);
+    expect(ativos(rig)).toEqual([true, true, true]);
+    expect(publicado(rig)).toBe(true);
     conferir(rig);
   });
 });

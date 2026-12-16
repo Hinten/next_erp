@@ -167,13 +167,25 @@ function idLiDaRaiz(e: EntradaDoPassoLi): number | null {
 
 /**
  * The root's store id for a gate step, which never runs for a root with no store id: a Reativar's
- * from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it created included.
+ * from its member ({@link idLiDaRaiz}); an Enviar's as this run knows it, a root it created included,
+ * else as its link names it.
  */
 async function idLiDaRaizNaLoja(e: EntradaDoPassoLi): Promise<number> {
   const idLi =
-    e.doc.acao === ACAO_ANUNCIO_LI.enviar ? await idLiCriadoLi(e, e.doc.produtoId) : idLiDaRaiz(e);
+    e.doc.acao === ACAO_ANUNCIO_LI.enviar
+      ? ((await idLiCriadoLi(e, e.doc.produtoId)) ?? idLiDoVinculoDaRaiz(e))
+      : idLiDaRaiz(e);
   if (idLi === null) throw new TypeError('anuncio: o produto principal não está na loja');
   return idLi;
+}
+
+/**
+ * The store id the root's link names, for an Enviar's root that left `ocultos`: an earlier dispatch
+ * of the same step showed it (a task delivered twice). The link lands before `ocultos` does.
+ */
+function idLiDoVinculoDaRaiz(e: EntradaDoPassoLi): number | null {
+  const v = vinculoPublicadoLi(e.doc.contaId, e.vinculosDaRaiz);
+  return v.tipo === 'vinculado' ? v.idLi : null;
 }
 
 /**

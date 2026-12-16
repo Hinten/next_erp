@@ -27,8 +27,9 @@
  * stocked is kept (its `estoque` skipped, the `sem-estoque-no-erp` note). A refusal of it skips all
  * three.
  *
- * `mostrar`, at most ONE store write per task: the same deciding GET and refusals as a variation's
- * `corpo`. A variation an earlier run left hidden that the store shows with its stock managed is
+ * `mostrar`, at most ONE store write per task. A variation no longer in `ocultos` was shown by an
+ * earlier dispatch of the same step (a task delivered twice): nothing is read or sent. Otherwise the
+ * same deciding GET and refusals as a variation's `corpo`. A variation an earlier run left hidden that the store shows with its stock managed is
  * edited as `corpo` edits a visible one and leaves `ocultos`. Otherwise a price above zero and a
  * managed stock in the store, or the job ends `preco-nao-chegou` / `estoque-nao-chegou` (the
  * sentence says whether the store shows it); a variation this run created that the store already
@@ -800,6 +801,8 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
   if (modoDoEnviarLi(e.deps.ambiente, contaId, raiz) !== MODO_LI.on) {
     return feito([], [simulacaoLi(e, await rotuloDaRaizLi(e.db, produtoId))]);
   }
+  // Out of `ocultos`: an earlier dispatch of this step showed it (a task delivered twice).
+  if (!Object.hasOwn(e.doc.ocultos, produtoId)) return feito([], []);
   const idLi = await idLiDoOcultoLi(e, produtoId);
   const paiIdLi = await idLiCriadoLi(e, raiz);
   if (paiIdLi === null) throw new TypeError('anuncio: variação oculta sem produto principal');
