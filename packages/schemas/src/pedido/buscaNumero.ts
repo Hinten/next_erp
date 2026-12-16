@@ -1,4 +1,6 @@
 import { PEDIDO_AMAZON_REGEX } from '../notificacaoAmazon';
+import { INTEGRACAO_FRETE } from '../shared/frete';
+import type { QueryPredicate } from '../shared/inicio';
 import { ehNumeroPedidoTikTok } from '../tiktokCsv';
 import { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './numeroErp';
 
@@ -66,4 +68,73 @@ export function buscaNumeroPedido(input: string): BuscaNumeroPedido {
   }
   const prefixo = PARCIAL_MAIUSCULO.test(value) ? value.toUpperCase() : value;
   return { op: 'between', value: prefixo, valueTo: prefixo + FIM_DO_PREFIXO };
+}
+
+// Only accelerate the observed 4xxxxxxxxxx shipment family and Correios BR
+// codes. Other carriers and shipment formats still participate in the OR.
+const ENVIO_ML = /^4[0-9]{10}$/;
+const CORREIOS = /^[a-z]{2}[0-9]{9}BR$/i;
+
+function envioML(value: string): QueryPredicate {
+  return {
+    and: [
+      { field: 'freteInicial.externalId', op: 'eq', value },
+      {
+        field: 'freteInicial.externalOptionIntegracao',
+        op: 'eq',
+        value: INTEGRACAO_FRETE.mercadoLivre,
+      },
+    ],
+  };
+}
+
+function rastreio(value: string): QueryPredicate {
+  return { field: 'freteInicial.codRastreio', op: 'eq', value };
+}
+
+function combinada(value: string, prefixo: string) {
+  const valueTo = prefixo + FIM_DO_PREFIXO;
+  const predicate: QueryPredicate = {
+    or: [
+      {
+        and: [
+          { field: 'numero', op: 'gte', value: prefixo },
+          { field: 'numero', op: 'lte', value: valueTo },
+        ],
+      },
+      envioML(value),
+      rastreio(value),
+    ],
+  };
+  // Keep the original case for carrier identifiers and URL round trips.
+  return {
+    op: 'between' as const,
+    value,
+    valueTo,
+    predicate,
+    smartLabel: 'Número, envio ML ou rastreio',
+  };
+}
+
+export function buscaInteligentePedido(input: string) {
+  const numero = buscaNumeroPedido(input);
+  if (numero.op === 'eq') return numero;
+  const value = input.trim();
+  if (ENVIO_ML.test(value)) {
+    return { op: 'eq' as const, value, predicate: envioML(value), smartLabel: 'Envio ML' };
+  }
+  if (CORREIOS.test(value)) {
+    const codigo = value.toUpperCase();
+    return {
+      op: 'eq' as const,
+      value: codigo,
+      predicate: rastreio(codigo),
+      smartLabel: 'Rastreio',
+    };
+  }
+  return combinada(value, numero.value);
+}
+
+export function alternativasBuscaPedido(value: string) {
+  return ENVIO_ML.test(value) || CORREIOS.test(value) ? [combinada(value, value)] : [];
 }

@@ -3,6 +3,7 @@ import type { MantineColor } from '@mantine/core';
 import type { z, ZodTypeAny } from 'zod';
 import type { PipelineFieldFilter, PipelineFilterOp } from '@delfrance/data';
 import type { SnapshotRow } from '@delfrance/data/hooks';
+import type { QueryPredicate } from '@delfrance/schemas';
 
 /**
  * Discrete renderer "kind" a field maps to. Drives both cell renderers in
@@ -105,6 +106,9 @@ export type ColumnFilterOp = PipelineFilterOp | 'between' | 'isNull';
 export interface ColumnFilterValue {
   /** Preserve the selected mode separately from the resolved query operator. */
   smart?: boolean;
+  /** Replaces the scalar constraint. The op still controls range ordering. */
+  predicate?: QueryPredicate;
+  smartLabel?: string;
   op: ColumnFilterOp;
   value: string | number | boolean | null | ReadonlyArray<string>;
   /**
@@ -315,7 +319,8 @@ export interface TextColumnFilterOptions {
    */
   smart?: (
     input: string,
-  ) => { op: 'eq' | 'contains'; value: string } | { op: 'between'; value: string; valueTo: string };
+  ) => Pick<ColumnFilterValue, 'predicate' | 'smartLabel'> &
+    ({ op: 'eq' | 'contains'; value: string } | { op: 'between'; value: string; valueTo: string });
   /**
    * Label of the "Contém" mode in the mode picker. A column whose substring
    * search is a full scan says so here, since choosing it is the only way left
