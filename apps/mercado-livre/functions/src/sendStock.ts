@@ -38,10 +38,13 @@ import { tasksInvokerOptions } from './tasksInvoker';
  * listing's real state and records it (mirrors processMassImport/processPriceSync).
  *
  * `rateLimits` is evaluated at DEPLOY time (Firebase bakes it into the queue
- * config), so the two knobs are deploy-time env reads with code defaults 2/2
+ * config), so the two knobs are deploy-time env reads with code defaults 1/2
  * (`MERCADO_LIVRE_STOCK_{CONCURRENT_DISPATCHES,DISPATCHES_PER_SECOND}`) — the
  * same env-with-default pattern options.ts uses for the region. Changing them
- * needs a redeploy, never a code edit.
+ * needs a redeploy, never a code edit. ⚠️ Concurrency 1 is what keeps two
+ * sibling variations of one listing from being written while ML is still
+ * processing the other — ML silently reverts the loser; see
+ * `concurrentDispatches()`.
  *
  * ⚠️ The export name below IS the deployed function + queue name — it MUST equal
  * `MERCADO_LIVRE_STOCK_SEND_QUEUE` (the sweeps and the pause re-enqueue target
@@ -89,6 +92,8 @@ export const sendMercadoLivreStock = onTaskDispatched(
     logger.info('[mercado-livre] processed stock send task', {
       queue: MERCADO_LIVRE_STOCK_SEND_QUEUE,
       outcome: result.outcome,
+      // `ja-sincronizado` on a `sent` = ML already held it; no write was made.
+      reason: result.reason,
       retryCount: req.retryCount ?? 0,
       // CUMULATIVE for this instance — a task has no tick to bracket. This is the
       // fan-out the sweep drives (up to `maxTasksPerSweep()` per conta), so

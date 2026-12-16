@@ -128,6 +128,7 @@ import {
   maxPauseReenqueues,
   podeEnviarEstoque,
   ratePauseMin,
+  stockVerifyDelayMs,
 } from './bulkEstoquePlan';
 import {
   type StockRefreshTelemetry,
@@ -394,7 +395,16 @@ export interface StockSendDeps {
    * `stockSendMaxAttempts.test.ts`, which reads that file's source.
    */
   ignoreSyncFlag?: boolean;
+  /**
+   * The wait between a real multiorigin write and the read that confirms ML kept
+   * it ({@link stockVerifyDelayMs}). A real timer by default; injectable so a
+   * test can drive a virtual clock that ML's own processing runs on.
+   */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 function defaultJitterSec(maxS: number): number {
   return Math.floor(Math.random() * (maxS + 1));
@@ -627,6 +637,7 @@ export async function processStockSendTask(
   const nowMs = deps.nowMs;
   const nowUs = millisToMicros(nowMs);
   const retryCount = deps.retryCount ?? 0;
+  const espera = deps.sleep ?? defaultSleep;
   const stateRef = () => estoqueMercadoLivreSyncCollection.docRef(db, {}, payload.integracaoId);
 
   // (1) Pause gate: a 429-paused conta must not be hit again. Re-enqueue past
@@ -809,7 +820,15 @@ export async function processStockSendTask(
     // that call is not merely wrong — ML accepts it and silently discards the
     // quantity, which is the failure mode this issue exists to end.
     if (payload.kind === 'userProductStock') {
-      return await enviarEstoqueUserProduct(db, api, payload, nowMs, retryCount, stockTelemetry);
+      return await enviarEstoqueUserProduct(
+        db,
+        api,
+        payload,
+        nowMs,
+        retryCount,
+        stockTelemetry,
+        espera,
+      );
     }
 
     // (3) The request body — sweep-computed on attempt zero, refreshed from
@@ -962,6 +981,7 @@ export async function processStockSendTask(
           podadasNaCompletacao,
           stockTelemetry,
           handleAccountError,
+          espera,
         );
       }
       throw err; // 5xx — transient, the queue retries
@@ -1158,7 +1178,16 @@ interface SellerWarehouseLocation {
  * FRESH read instead of re-applying a body captured before the conflict.
  */
 type AlvoSellerWarehouse =
-  | { erro: null; locations: SellerWarehouseLocation[] }
+  | {
+      erro: null;
+      locations: SellerWarehouseLocation[];
+      /**
+       * What ML holds at that location NOW, per the same read — null when ML
+       * omitted it. It is what makes a no-op write skippable and a revert
+       * recognisable (see {@link escreverEConfirmar}).
+       */
+      quantidadeAtual: number | null;
+    }
   | { erro: { mensagem: string; reason: string } | 'full' };
 
 function resolverAlvoSellerWarehouse(
@@ -1212,6 +1241,7 @@ function resolverAlvoSellerWarehouse(
   return {
     erro: null,
     locations: [{ store_id: storeId, network_node_id: nodeId, quantity: quantidade }],
+    quantidadeAtual: typeof alvo.quantity === 'number' ? alvo.quantity : null,
   };
 }
 
@@ -1243,6 +1273,8 @@ async function enviarEstoqueUserProduct(
   /** Cloud Tasks attempt index — only the LAST attempt may latch (see below). */
   retryCount: number,
   stockTelemetry: StockRefreshTelemetry,
+  /** The confirmation wait ({@link escreverEConfirmar}). */
+  espera: (ms: number) => Promise<void>,
 ): Promise<StockSendResult> {
   const quantidade = payload.quantidade;
   if (quantidade == null) {
@@ -1370,35 +1402,56 @@ async function enviarEstoqueUserProduct(
   const alvo = resolverAlvoSellerWarehouse(stock, quantidade);
   if (alvo.erro != null) return await aplicarErroDeAlvo(db, payload, alvo, userProductId, nowMs);
 
-  // (3) The write. ONE in-process retry, and the retry RE-DERIVES its whole body
-  // from the fresh read — never just the version.
+  // (3) The write — skipped when ML already holds the quantity, and otherwise
+  // confirmed before this task reports it. See `escreverEConfirmar` for the race
+  // both halves exist for.
   //
-  // ⚠️ Reusing the first read's `locations` here would be a real defect, not a
-  // shortcut: the body REPLACES the seller_warehouse set, and a conflict means
-  // something changed underneath us. If what changed was a SECOND warehouse
-  // appearing, re-sending the one-element body would zero it — and the
-  // `> 1 depósito` refusal above, which exists to prevent exactly that, would
-  // have been skipped. Root `CLAUDE.md` rule 7: re-derive from the read that
-  // won, do not re-apply a value captured before it.
-  let escrito = alvo.locations;
-  try {
-    await api.putUserProductSellerWarehouseStock(userProductId, version, alvo.locations);
-  } catch (err) {
-    if (!isVersionConflict(err)) throw err;
-    console.warn('[mercado-livre] stock-send: x-version desatualizado — relendo e reenviando', {
-      integracaoId: payload.integracaoId,
-      itemId: payload.itemId,
+  // ⚠️ The skip is not just economy. A sweep or a manual push sends EVERY
+  // variation of a family once any of it moved, so most of a family's tasks
+  // carry the value ML already has (1,257 of 2,028 in a 96 h production dry run
+  // on 2026-12-16). ML ignores such a write — no processing, no webhook — so it
+  // could never be lost, but it still costs a PUT and, with confirmation, a
+  // wait. Skipping it is what keeps the real writes few enough to space out.
+  let escrita: EscritaConfirmada | null = null;
+  if (alvo.quantidadeAtual !== quantidade) {
+    const resultado = await escreverEConfirmar(
+      api,
+      payload,
       userProductId,
-    });
-    const novo = await api.getUserProductStock(userProductId);
-    // A second conflict rides the queue's backoff, which re-reads from scratch.
-    if (novo.version == null) throw err;
-    const alvoNovo = resolverAlvoSellerWarehouse(novo.stock, quantidade);
-    if (alvoNovo.erro != null) {
-      return await aplicarErroDeAlvo(db, payload, alvoNovo, userProductId, nowMs);
+      { version, alvo },
+      quantidade,
+      espera,
+    );
+    if (resultado.tipo === 'sem-alvo') {
+      return await aplicarErroDeAlvo(db, payload, resultado.alvo, userProductId, nowMs);
     }
-    await api.putUserProductSellerWarehouseStock(userProductId, novo.version, alvoNovo.locations);
-    escrito = alvoNovo.locations;
+    if (resultado.tipo === 'revertida') {
+      // ML threw the write away every time. One sample of THIS is not a fault of
+      // the listing — it is ML's own race — so no latch, ever: rethrow while the
+      // queue has attempts left (its 30 s+ backoff is a far longer spacing than
+      // any in-process wait), and on the last one record it loudly and let the
+      // next sweep that sees the family move try again. The success writeback
+      // below is deliberately NOT reached: ML does not hold our number.
+      console.error(
+        '[mercado-livre] stock-send: o ML reverteu a escrita de estoque em todas as tentativas',
+        {
+          integracaoId: payload.integracaoId,
+          itemId: payload.itemId,
+          variationId: payload.variationId,
+          userProductId,
+          quantidade,
+          quantidadeNoMl: resultado.quantidadeNoMl,
+          reenvios: resultado.reenvios,
+          retryCount,
+          sweepId: payload.sweepId,
+        },
+      );
+      if (retryCount < STOCK_SEND_MAX_ATTEMPTS - 1) {
+        throw new EscritaRevertidaPeloMlError(userProductId, quantidade, resultado.quantidadeNoMl);
+      }
+      return { outcome: 'erro-registrado', reason: 'escrita-revertida' };
+    }
+    escrita = resultado;
   }
 
   // (4a) The stamp, when we had to resolve the User Product — this is what keeps
@@ -1449,20 +1502,215 @@ async function enviarEstoqueUserProduct(
     });
   }
 
+  if (escrita == null) {
+    logger.info('[mercado-livre] stock-send: inalterado (multiorigem) — o ML já tem a quantidade', {
+      integracaoId: payload.integracaoId,
+      itemId: payload.itemId,
+      variationId: payload.variationId,
+      userProductId,
+      quantidade,
+      sweepId: payload.sweepId,
+      ageMs: nowMs - payload.sweepComputedAtMs,
+      stockRefresh: stockTelemetry,
+    });
+    return { outcome: 'sent', reason: STOCK_SENT_JA_SINCRONIZADO };
+  }
+
   logger.info('[mercado-livre] stock-send: enviado (multiorigem)', {
     integracaoId: payload.integracaoId,
     itemId: payload.itemId,
     variationId: payload.variationId,
     userProductId,
     quantidade,
-    // The location the WINNING call carried — the retry re-derives its own, so
+    quantidadeAnterior: escrita.anterior,
+    // The location the WINNING call carried — a retry re-derives its own, so
     // logging the first read's target could name a warehouse we did not write.
-    storeId: escrito[0]?.store_id ?? null,
+    storeId: escrita.locations[0]?.store_id ?? null,
+    confirmacao: escrita.confirmacao,
+    reenvios: escrita.reenvios,
     sweepId: payload.sweepId,
     ageMs: nowMs - payload.sweepComputedAtMs,
     stockRefresh: stockTelemetry,
   });
   return { outcome: 'sent', reason: null };
+}
+
+/**
+ * The `reason` a `sent` multiorigin task carries when ML ALREADY held the
+ * quantity and no write was made. `sent` is the right outcome — ML matches the
+ * ERP, which is all a send promises — and the reason only tells the two apart in
+ * logs and tests.
+ */
+export const STOCK_SENT_JA_SINCRONIZADO = 'ja-sincronizado';
+
+/**
+ * Re-sends of a write ML reverted, inside ONE task, before handing the problem to
+ * the queue's backoff. Two: the first re-send already runs after a full
+ * {@link stockVerifyDelayMs} of quiet, so a second revert means something else is
+ * writing the listing too, and spinning on it here only adds collisions.
+ */
+export const STOCK_REVERT_MAX_RESENDS = 2;
+
+/**
+ * Every attempt of {@link escreverEConfirmar} came back reverted. Thrown only
+ * while the queue still has attempts left, so its backoff re-runs the task from
+ * scratch (a fresh read, and on a Cloud Tasks retry fresh quantities).
+ */
+export class EscritaRevertidaPeloMlError extends MercadoLivreError {
+  constructor(userProductId: string, quantidade: number, quantidadeNoMl: number | null) {
+    super(
+      `ML reverteu a escrita de estoque do User Product ${userProductId} ` +
+        `(enviado ${quantidade}, ML manteve ${String(quantidadeNoMl)}) — nova tentativa`,
+    );
+    this.name = 'EscritaRevertidaPeloMlError';
+  }
+}
+
+/** What a confirmed (or tolerated) multiorigin write did. */
+interface EscritaConfirmada {
+  tipo: 'escrita';
+  /** The body of the write ML kept. */
+  locations: SellerWarehouseLocation[];
+  /** What ML held before our first write — the value a revert restores. */
+  anterior: number | null;
+  reenvios: number;
+  /**
+   * `confirmada` — the read-back shows our quantity. `divergente` — it shows a
+   * THIRD value (a sale, or another writer), which we must not fight: the ERP
+   * will see that sale and send again. `inconclusiva` — the read-back no longer
+   * has a single writable location, or no quantity, so there is nothing to
+   * compare.
+   */
+  confirmacao: 'confirmada' | 'divergente' | 'inconclusiva';
+}
+
+/** A {@link resolverAlvoSellerWarehouse} answer that names a location to write. */
+type AlvoGravavel = Extract<AlvoSellerWarehouse, { erro: null }>;
+
+type ResultadoEscrita =
+  | EscritaConfirmada
+  | { tipo: 'sem-alvo'; alvo: AlvoSellerWarehouse }
+  | { tipo: 'revertida'; quantidadeNoMl: number | null; reenvios: number };
+
+/**
+ * Write one `seller_warehouse` quantity and CONFIRM that Mercado Livre kept it.
+ *
+ * ⚠️ **ML silently reverts some of these writes, and answers 200 to all of
+ * them.** A write that lands while ML is still processing an earlier write to a
+ * sibling variation of the SAME listing is overwritten when that processing
+ * settles — with the value it held before, on the UP stock and the item alike.
+ * Measured in production on 2026-12-16: 25 serial writes to one 25-variation
+ * legacy listing, ~0.4 s apart, 13 lost, every task logged as sent. Only the
+ * writes ML processed were followed by an `items` webhook, ~1.2–2.1 s later.
+ * Nothing in ML's multi-origin references mentions it, and there is no endpoint
+ * that writes several User Products in one call, so it cannot be designed away
+ * on our side of the wire — only spaced out and detected:
+ *
+ *  - **Spacing** is the queue's single concurrent dispatch plus this function's
+ *    wait (`concurrentDispatches()`), and the manual push's one-lane-per-listing
+ *    (`estoqueManual.ts`). Each real write holds its lane for
+ *    {@link stockVerifyDelayMs}, so the next sibling write lands after ML has
+ *    finished with this one.
+ *  - **Detection** is the read-back after that wait. The revert signature is
+ *    exact: ML shows the value it held BEFORE our write. Only that is re-sent —
+ *    with a fresh version and a body re-derived from the read-back (root
+ *    `CLAUDE.md` rule 7) — and at most {@link STOCK_REVERT_MAX_RESENDS} times.
+ *  - A read-back showing any OTHER value is a third writer (most likely a sale
+ *    between our write and the read) and is left alone: overwriting it would
+ *    erase that sale's decrement, which is the oversell this whole thing exists
+ *    to stop. The ERP imports the order and the next sweep sends the new number.
+ *
+ * The 409 path is unchanged: ONE in-process retry that re-derives its whole body
+ * from the fresh read, never just the version (see the comment below).
+ */
+async function escreverEConfirmar(
+  api: StockSendApi,
+  payload: MlStockSendTask,
+  userProductId: string,
+  primeiraLeitura: { version: string; alvo: AlvoGravavel },
+  quantidade: number,
+  espera: (ms: number) => Promise<void>,
+): Promise<ResultadoEscrita> {
+  const log = { integracaoId: payload.integracaoId, itemId: payload.itemId, userProductId };
+  let leitura = primeiraLeitura;
+  let anterior: number | null | undefined;
+  for (let reenvios = 0; ; reenvios += 1) {
+    // (a) The PUT. ⚠️ Reusing the first read's `locations` after a 409 would be
+    // a real defect, not a shortcut: the body REPLACES the seller_warehouse set,
+    // and a conflict means something changed underneath us. If what changed was
+    // a SECOND warehouse appearing, re-sending the one-element body would zero
+    // it — and the `> 1 depósito` refusal, which exists to prevent exactly that,
+    // would have been skipped. Re-derive from the read that won.
+    let escrito = leitura.alvo;
+    try {
+      await api.putUserProductSellerWarehouseStock(
+        userProductId,
+        leitura.version,
+        leitura.alvo.locations,
+      );
+    } catch (err) {
+      if (!isVersionConflict(err)) throw err;
+      console.warn(
+        '[mercado-livre] stock-send: x-version desatualizado — relendo e reenviando',
+        log,
+      );
+      const novo = await api.getUserProductStock(userProductId);
+      // A second conflict rides the queue's backoff, which re-reads from scratch.
+      if (novo.version == null) throw err;
+      const alvoNovo = resolverAlvoSellerWarehouse(novo.stock, quantidade);
+      if (alvoNovo.erro != null) return { tipo: 'sem-alvo', alvo: alvoNovo };
+      await api.putUserProductSellerWarehouseStock(userProductId, novo.version, alvoNovo.locations);
+      escrito = alvoNovo;
+    }
+    // What ML held before the write that WON — the 409 re-read's value when
+    // there was one. Fixed on the first write: a revert restores it, and every
+    // re-send is (by the signature) a write against that same value.
+    if (anterior === undefined) anterior = escrito.quantidadeAtual;
+
+    // (b) Let ML finish processing, then read back.
+    await espera(stockVerifyDelayMs());
+    const lida = await api.getUserProductStock(userProductId);
+    const conferido = resolverAlvoSellerWarehouse(lida.stock, quantidade);
+    const base = { tipo: 'escrita' as const, locations: escrito.locations, anterior, reenvios };
+    if (conferido.erro != null || conferido.quantidadeAtual == null) {
+      // The depósito changed shape after the write, or ML omitted the quantity:
+      // either way there is nothing to compare, and a guess would be a re-send
+      // decided on no evidence.
+      console.warn('[mercado-livre] stock-send: confirmação inconclusiva após a escrita', {
+        ...log,
+        quantidade,
+      });
+      return { ...base, confirmacao: 'inconclusiva' };
+    }
+    if (conferido.quantidadeAtual === quantidade) return { ...base, confirmacao: 'confirmada' };
+    if (conferido.quantidadeAtual !== anterior) {
+      console.warn(
+        '[mercado-livre] stock-send: o ML mostra outra quantidade após a escrita — mantida',
+        { ...log, quantidade, anterior, quantidadeNoMl: conferido.quantidadeAtual },
+      );
+      return { ...base, confirmacao: 'divergente' };
+    }
+
+    // (c) The revert signature: ML is back on the value it held before us.
+    if (reenvios >= STOCK_REVERT_MAX_RESENDS) {
+      return { tipo: 'revertida', quantidadeNoMl: conferido.quantidadeAtual, reenvios };
+    }
+    // The read-back IS the fresh read the re-send derives from. Without its
+    // version there is nothing to write with; the queue retries from scratch.
+    if (lida.version == null) {
+      throw new MercadoLivreError(
+        'ML não retornou o cabeçalho x-version na confirmação do estoque — nova tentativa',
+      );
+    }
+    console.warn('[mercado-livre] stock-send: o ML reverteu a escrita — reenviando', {
+      ...log,
+      variationId: payload.variationId,
+      quantidade,
+      quantidadeNoMl: conferido.quantidadeAtual,
+      reenvio: reenvios + 1,
+    });
+    leitura = { version: lida.version, alvo: conferido };
+  }
 }
 
 /**
@@ -1527,6 +1775,8 @@ async function registrarRejeicaoFinal(
   podadasAntes: number,
   stockTelemetry: StockRefreshTelemetry | null,
   handleAccountError: (err: unknown) => Promise<StockSendResult | null>,
+  /** The multiorigin confirmation wait, for the one final member send. */
+  espera: (ms: number) => Promise<void>,
 ): Promise<StockSendResult> {
   const target = {
     produtoId: payload.produtoId,
@@ -1709,6 +1959,7 @@ async function registrarRejeicaoFinal(
           nowMs,
           STOCK_SEND_MAX_ATTEMPTS - 1,
           stockTelemetry,
+          espera,
         );
       } else {
         const resp = await api.updateItem(payload.itemId, {

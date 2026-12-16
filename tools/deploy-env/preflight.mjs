@@ -108,7 +108,7 @@ const CODEBASES = {
     // same "silent default" shape, and equally invisible after the fact.
     // ⚠️ Source of truth: `envInt(...)` in bulkEstoquePlan.ts, drift-checked.
     deployShell: {
-      MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES: '2',
+      MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES: '1',
       MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND: '2',
     },
     deployShellSource: 'apps/mercado-livre/lib/marketplace/estoque/bulkEstoquePlan.ts',

@@ -189,6 +189,7 @@ import {
   quantidadesAnteriores,
   chaveMovimento,
   windowOverlapSec,
+  stockVerifyDelayMs,
 } from './bulkEstoquePlan';
 import { classificarLinkNaoEnumerado } from '../anuncios/linksNaoEnumerados';
 
@@ -736,7 +737,10 @@ describe('env helpers', () => {
     expect(ratePauseMin()).toBe(5);
     expect(maxPauseReenqueues()).toBe(10);
     expect(dispatchesPerSecond()).toBe(2);
-    expect(concurrentDispatches()).toBe(2);
+    // ONE, deliberately: ML reverts a write that lands while a sibling's is still
+    // being processed, so two dispatches in flight lose writes behind a 200.
+    expect(concurrentDispatches()).toBe(1);
+    expect(stockVerifyDelayMs()).toBe(3_000);
   });
 
   it('getters re-read the env on every call (no module-load caching)', () => {

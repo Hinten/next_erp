@@ -279,6 +279,11 @@ export const MENSAGEM_POR_MOTIVO: Record<string, string> = {
     'O produto tem estoque em mais de um depósito do Mercado Livre; o mapeamento ainda não é suportado.',
   'deposito-sem-identificadores':
     'O depósito do Mercado Livre veio sem identificadores (store_id / network_node_id).',
+  // Not a latch, unlike the entries above: ML's own race undid the write, and a
+  // later push is the remedy (see `escreverEConfirmar` in `estoqueSend.ts`).
+  'escrita-revertida':
+    'O Mercado Livre desfez a gravação do estoque (outra variação do anúncio estava sendo ' +
+    'gravada ao mesmo tempo). Envie de novo em alguns minutos.',
   'conta-pausada': 'Não tentado: o Mercado Livre limitou as requisições desta conta.',
   'tempo-esgotado': 'Não tentado: o tempo do envio se esgotou. Tente com menos produtos.',
   'anuncio-inexistente': 'O anúncio não existe mais no Mercado Livre.',
@@ -763,7 +768,17 @@ export async function enviarEstoqueManual(
     }
   };
 
-  await runPool(tarefas, manualPushConcurrency(), executar);
+  // ⚠️ One LANE per listing, never one slot per task. On a multiorigin conta
+  // `buildSendTasks` emits one task per variation, and Mercado Livre silently
+  // reverts a write that lands while it is still processing a sibling's — so
+  // two siblings in parallel lose one of them behind a 200 (measured live; see
+  // `escreverEConfirmar` in `estoqueSend.ts`). Inside a lane the tasks run one
+  // after another, and each real write holds the lane for the handler's
+  // confirmation wait, which is what spaces them out. Different listings still
+  // share the pool, so the concurrency knob keeps its meaning.
+  await runPool(porAnuncio(tarefas), manualPushConcurrency(), async (lane) => {
+    for (const item of lane) await executar(item);
+  });
 
   return montarResposta(
     args.integracaoId,
@@ -777,6 +792,23 @@ export async function enviarEstoqueManual(
 }
 
 /* --------------------------------- internals -------------------------------- */
+
+/**
+ * Group the planned tasks into one lane per LISTING — the family's parent link,
+ * which every task of a legacy `variations[]` listing and every member of a
+ * User-Products family shares — keeping the planner's order inside each lane and
+ * the lanes in order of first appearance.
+ */
+export function porAnuncio<T extends { task: StockSendTaskDraft }>(tarefas: readonly T[]): T[][] {
+  const lanes = new Map<string, T[]>();
+  for (const t of tarefas) {
+    const chave = `${t.task.produtoId}/${t.task.linkDocId}`;
+    const lane = lanes.get(chave);
+    if (lane) lane.push(t);
+    else lanes.set(chave, [t]);
+  }
+  return [...lanes.values()];
+}
 
 /**
  * The bounded ladder (module doc). Maps its own last attempt onto
@@ -810,6 +842,9 @@ async function enviarComLadder(
         // #819: the manual push works before the sweep flag flips. See the field
         // docblock on StockSendDeps for why that is not a hole in the kill switch.
         ignoreSyncFlag: true,
+        // The multiorigin confirmation wait runs on the same clock as this
+        // ladder's backoff, so a test drives both.
+        sleep,
       });
     } catch (err) {
       if (err instanceof MercadoLivreHttpError && err.status === 429) throw err;

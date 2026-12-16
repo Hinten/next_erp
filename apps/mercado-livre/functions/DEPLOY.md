@@ -628,20 +628,36 @@ it on). Three separate places matter, and they are NOT interchangeable:
 > ordinary conta costs one task PER VARIATION here — `GET …/stock` + `PUT …/stock`,
 > plus a one-time `GET /items` per variation until its id is stamped on the
 > member link. A 20-variation listing is 20 tasks.
+>
+> ⚠️ **ML silently reverts a sibling write, so those tasks run one at a time.**
+> Measured in production on 2026-12-16: a `seller_warehouse` write that lands
+> while ML is still processing an earlier write to a sibling variation of the
+> SAME listing (~1.2–2.1 s) is overwritten with the old value later — both PUTs
+> answer 200. 25 serial writes ~0.4 s apart to one listing lost 13. ML's
+> multi-origin references document none of this and offer no multi-UP write.
+> So the send handler (a) skips a write when ML already holds the quantity, (b)
+> after a real write waits `MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS` (runtime, default
+> 3000), reads the stock back and re-sends a reverted write at most twice before
+> handing the task to the queue's backoff, and (c) relies on the queue running
+> ONE task at a time (`MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES`, default **1**)
+> so the wait in (b) spaces every write out. Each real write therefore costs
+> ~3.5 s of queue time; a no-op ~0.5 s. Do not raise the concurrency on a
+> multiorigin conta: (b) is the backstop, not the prevention.
 
 1. **The deployed functions' runtime env** — everything the sweeps and the send
    handler read while running: the master flag, `..._INCREMENTAL_WINDOW_MIN`,
    `..._WINDOW_OVERLAP_SEC`, `..._CURSOR_MAX_LOOKBACK_H`, `..._DAILY_WINDOW_H`,
    `..._ATIVIDADE_LOOKBACK_D`, `..._LIMIAR`, `..._MAX`, `..._KIT_INCLUI_PROPRIO`,
    `..._ANCHOR_PAGE_LIMIT`, `..._MAX_TASKS_PER_SWEEP`, `..._RATE_PAUSE_MIN`,
-   `..._MAX_PAUSE_REENQUEUES`.
+   `..._MAX_PAUSE_REENQUEUES`, `..._VERIFY_DELAY_MS`.
 2. **The DEPLOYING shell's env** — `MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND`
    and `MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES` only. They feed
    `onTaskDispatched.rateLimits` (`src/sendStock.ts`), which Firebase evaluates
    at **deploy** time — during firebase-tools' local trigger analysis, in the
    deployer's process — and bakes into the queue config. Export them in the
-   shell you run `firebase deploy` from, or you get the code defaults (2/2).
-   Changing them later needs a redeploy.
+   shell you run `firebase deploy` from, or you get the code defaults
+   (concurrency **1**, 2 per second — see the multiorigin note above for why
+   concurrency is 1). Changing them later needs a redeploy.
 3. The repo-root `.env.example` (Mercado Livre section) — **Next local dev
    only.** It documents the same names for the App Hosting backend (which loads
    the repo-root `.env.local`), and that env does **not** reach this separate
@@ -947,7 +963,7 @@ late. Export them in the shell you run `firebase deploy` from:
 
 ```bash
 export MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND=2
-export MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES=2
+export MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES=1   # 1 on a multiorigin conta — see above
 firebase deploy --only functions:mercado-livre \
   --config firebase.mercado-livre.deploy.json \
   --project <project-id>
