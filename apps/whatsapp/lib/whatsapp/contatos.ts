@@ -654,6 +654,16 @@ export async function aplicarTransicaoWhatsapp(
     const oldSnap = await tx.get(oldRef);
     if (!oldSnap.exists) return { kind: 'pending', motivo: 'Identidade anterior não vinculada.' };
     const old = whatsappIdentidadeCollection.parseRead(oldSnap.data());
+    // The same ownership boundary the resolver applies to messages: a number
+    // change sent before this phone moved to its current owner was the PREVIOUS
+    // owner's, and applying it would rewrite the current one's cadastro and hand
+    // them the previous owner's new number. System events reach this function
+    // directly, never through the resolver, so the check lives here too.
+    if (contato.timestamp < (old.vinculadaDesde ?? -Infinity))
+      return {
+        kind: 'pending',
+        motivo: 'Troca de número anterior à troca de dono deste número. Revise o contato.',
+      };
     const clienteRef = clienteCollection.docRef(db, {}, old.clienteId);
     const clienteSnap = await tx.get(clienteRef);
     const contaSnap = await tx.get(integracaoCollection.docRef(db, {}, contato.integracaoId));

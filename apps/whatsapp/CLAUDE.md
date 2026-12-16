@@ -466,7 +466,9 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
      also once the number is handed over. Every AUTOMATIC change of a phone's owner (a
      retired number re-used, a cadastro edit that moves it) stamps `vinculadaDesde` with the
      moving message's clock; a message strictly before it goes to an operator, a redelivery
-     of the moving message does not. An operator's decision clears it.
+     of the moving message does not. An operator's decision clears it. ⚠️ System events
+     bypass the resolver, so `aplicarTransicaoWhatsapp` checks the same boundary on its
+     predecessor: an older number change never rewrites the new owner's cadastro.
      `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
   2. `clientes.telefone` in every shape, both 9th-digit spellings included
      (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);

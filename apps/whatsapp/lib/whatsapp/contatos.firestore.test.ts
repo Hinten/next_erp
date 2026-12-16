@@ -539,6 +539,56 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     expect((await phoneA.get()).data()).toEqual(moved);
   });
 
+  it("a delayed number change from before the number moved never rewrites the new owner's cadastro", async () => {
+    await seedCliente();
+    expect((await resolverContatoWhatsapp(db, contato({ nome: 'Alice' }))).kind).toBe('resolved');
+    await clienteCollection
+      .docRef(db, {}, 'cliente-a')
+      .update({ telefone: '5511912345678', telefonesAdicionais: [A] });
+    await seedCliente('cliente-b', A);
+    const bob = await resolverContatoWhatsapp(db, contato({ nome: 'Bob', timestamp: T + 2000 }));
+    expect(bob).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const moved = (await phoneA.get()).data();
+    expect(moved).toMatchObject({ clienteId: 'cliente-b', vinculadaDesde: T + 2000 });
+    const C = '5511977776666';
+    const phoneC = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', C),
+    );
+
+    // Alice changed number BEFORE A moved; the event is only delivered now.
+    expect(
+      await aplicarTransicaoWhatsapp(
+        db,
+        { ...contato({ nome: 'Alice' }), timestamp: T + 1000 },
+        { type: 'user_changed_number', wa_id: C },
+      ),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'Troca de número anterior à troca de dono deste número. Revise o contato.',
+    });
+    expect((await clienteCollection.docRef(db, {}, 'cliente-b').get()).data()?.telefone).toBe(A);
+    expect((await phoneA.get()).data()).toEqual(moved);
+    expect((await phoneC.get()).exists).toBe(false);
+
+    // Bob's own number change, after the move, still applies.
+    expect(
+      await aplicarTransicaoWhatsapp(
+        db,
+        { ...contato({ nome: 'Bob' }), timestamp: T + 3000 },
+        { type: 'user_changed_number', wa_id: C },
+      ),
+    ).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    expect((await clienteCollection.docRef(db, {}, 'cliente-b').get()).data()?.telefone).toBe(C);
+    expect((await phoneC.get()).data()).toMatchObject({ clienteId: 'cliente-b', ativa: true });
+  });
+
   it('a number change completes for a cliente stored with the 9th digit its wa_id lacks', async () => {
     const eightDigits = contato({ telefone: '551187654321' });
     expect((await processMessagesField(db, payload('wamid.eight', eightDigits), deps)).kind).toBe(
