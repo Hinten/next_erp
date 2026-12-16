@@ -221,6 +221,7 @@ export function SidebarNav() {
         placeholder="Pesquisar"
         value={search}
         onChange={(e) => setSearch(e.currentTarget.value)}
+        onBlur={() => setSearch((draft) => draft.trim())}
         size="sm"
       />
       <Stack gap={2}>

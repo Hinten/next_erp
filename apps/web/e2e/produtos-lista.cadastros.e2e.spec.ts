@@ -39,10 +39,18 @@ test.describe.serial('Produtos lista e2e — parents only (#119)', () => {
     await expect(page.getByRole('link', { name: childNome, exact: true })).toHaveCount(0);
   });
 
-  test('prefix search finds the parent by a partial term', async ({ page }) => {
+  test('prefix search finds the parent by a partial term with surrounding spaces', async ({
+    page,
+  }) => {
     await page.goto('/produtos');
     // A strict prefix of the name (not the full string) must match.
-    await searchTableView(page, prefix.slice(0, prefix.length - 3));
+    const term = prefix.slice(0, prefix.length - 3);
+    await searchTableView(page, `  ${term}  `);
+    await expect(page).toHaveURL((url) => url.searchParams.get('q') === term);
+    const search = tableViewSearchBox(page);
+    await expect(search).toHaveValue(`  ${term}  `);
+    await search.blur();
+    await expect(search).toHaveValue(term);
     await expect(page.getByRole('link', { name: parentNome, exact: true })).toBeVisible({
       timeout: 15_000,
     });
