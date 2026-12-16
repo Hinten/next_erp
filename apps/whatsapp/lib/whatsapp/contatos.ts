@@ -414,13 +414,12 @@ export async function resolverContatoWhatsapp(
       clienteId = bsuid.clienteId;
       criarTelefone = !cadastro.length || noCadastro(clienteId);
     } else if (telefone?.ativa) {
-      // A number handed to a new owner after its previous one changed number keeps
-      // that change as its ownership boundary (`sucessoraId` + `ultimaTransicaoEm`,
-      // kept when re-pointed below). A late message from before it — a sweep
-      // re-drive, a retry — is the previous owner's history, never the new one's.
-      // A transition TARGET carries the stamp too but no `sucessoraId`: a late
-      // message from a number that was already that cliente's stays theirs.
-      if (telefone.sucessoraId && contato.timestamp <= (telefone.ultimaTransicaoEm ?? -Infinity))
+      // A number handed to a new owner AUTOMATICALLY (below) records when, as
+      // `vinculadaDesde`. A late message from before it — a retry, a sweep
+      // re-drive — may be the previous owner's, so it is never filed in the new
+      // one's chat. Strictly before: a redelivery of the message that moved the
+      // number still reaches its new owner.
+      if (contato.timestamp < (telefone.vinculadaDesde ?? -Infinity))
         return {
           kind: 'pending',
           motivo: 'Mensagem anterior à troca de dono deste número. Confirme o cliente.',
@@ -551,13 +550,15 @@ export async function resolverContatoWhatsapp(
         telefoneClienteNoVinculo: telefoneVinculo,
       };
       if (reapontar.has(i)) {
+        const novoDono =
+          spec.tipo === 'telefone' && stored != null && stored.clienteId !== escolhido;
         tx.set(
           ref,
           whatsappIdentidadeCollection.parse({
             ...claim,
-            // The previous owner's departure is this claim's ownership boundary.
-            sucessoraId: stored?.sucessoraId ?? null,
             ultimaTransicaoEm: stored?.ultimaTransicaoEm ?? null,
+            // A phone that changes owner here records when: the ownership boundary.
+            vinculadaDesde: novoDono ? contato.timestamp : (stored?.vinculadaDesde ?? null),
           }),
         );
       } else if (!stored) {
@@ -765,10 +766,14 @@ export async function aplicarTransicaoWhatsapp(
         sucessoraId: newSpecs[0]!.id,
         ultimaTransicaoEm: contato.timestamp,
       });
-    newSpecs.forEach((spec) =>
+    newSpecs.forEach((spec, i) =>
       tx.set(
         whatsappIdentidadeCollection.docRef(db, {}, spec.id),
         whatsappIdentidadeCollection.parse({
+          // A target that already belonged to this cliente keeps its own boundary.
+          vinculadaDesde: newSnaps[i]?.exists
+            ? whatsappIdentidadeCollection.parseRead(newSnaps[i].data()).vinculadaDesde
+            : null,
           escopo: spec.escopo,
           tipo: spec.tipo,
           valor: spec.valor,

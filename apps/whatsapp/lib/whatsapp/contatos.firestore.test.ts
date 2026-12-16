@@ -479,7 +479,8 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
       clienteId: bob.clienteId,
       ativa: true,
       ultimaTransicaoEm: T + 1000,
-      sucessoraId: expect.any(String),
+      sucessoraId: null,
+      vinculadaDesde: T + 2000,
     });
     const bobMessages = (await mensagemCollection.ref(db, { conversaId: bob.conversaId }).get())
       .size;
@@ -498,6 +499,44 @@ describe('WhatsApp identity and linkage against Firestore transactions', () => {
     expect(
       await resolverContatoWhatsapp(db, contato({ nome: 'Bob', timestamp: T + 3000 })),
     ).toMatchObject({ kind: 'resolved', clienteId: bob.clienteId });
+  });
+
+  it("a cadastro edit that moves a number keeps a late earlier message out of the new owner's chat", async () => {
+    await seedCliente();
+    expect(await resolverContatoWhatsapp(db, contato({ nome: 'Alice' }))).toMatchObject({
+      kind: 'resolved',
+      clienteId: 'cliente-a',
+    });
+    // No provider event: the operators simply move A from Alice to Bob.
+    await clienteCollection
+      .docRef(db, {}, 'cliente-a')
+      .update({ telefone: '5511912345678', telefonesAdicionais: [A] });
+    await seedCliente('cliente-b', A);
+    const moving = contato({ nome: 'Bob', timestamp: T + 2000 });
+    const bob = await resolverContatoWhatsapp(db, moving);
+    expect(bob).toMatchObject({ kind: 'resolved', clienteId: 'cliente-b' });
+    const phoneA = whatsappIdentidadeCollection.docRef(
+      db,
+      {},
+      identidadeWhatsappId(accountId, 'telefone', A),
+    );
+    const moved = (await phoneA.get()).data();
+    expect(moved).toMatchObject({ clienteId: 'cliente-b', vinculadaDesde: T + 2000 });
+
+    // Sent before the move, delivered after it: whose it is cannot be established.
+    expect(
+      await resolverContatoWhatsapp(db, contato({ nome: 'Alice', timestamp: T + 1000 })),
+    ).toEqual({
+      kind: 'pending',
+      motivo: 'Mensagem anterior à troca de dono deste número. Confirme o cliente.',
+    });
+    // A redelivery of the message that moved the number, and later ones, stay Bob's.
+    for (const c of [moving, contato({ nome: 'Bob', timestamp: T + 3000 })])
+      expect(await resolverContatoWhatsapp(db, c)).toMatchObject({
+        kind: 'resolved',
+        clienteId: 'cliente-b',
+      });
+    expect((await phoneA.get()).data()).toEqual(moved);
   });
 
   it('a number change completes for a cliente stored with the 9th digit its wa_id lacks', async () => {

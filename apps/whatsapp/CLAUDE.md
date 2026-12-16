@@ -463,8 +463,10 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
      `confirmadaManualmente` one never moves). Routing through it re-stamps
      `telefoneClienteNoVinculo`, the proof the outbound guard asks for. A number retired by
      a transition is a new owner for messages after the change; an older one stays pending,
-     also once the number is handed over (the claim keeps `sucessoraId` + `ultimaTransicaoEm`
-     as its ownership boundary; a transition TARGET has no `sucessoraId`, so it is unaffected).
+     also once the number is handed over. Every AUTOMATIC change of a phone's owner (a
+     retired number re-used, a cadastro edit that moves it) stamps `vinculadaDesde` with the
+     moving message's clock; a message strictly before it goes to an operator, a redelivery
+     of the moving message does not. An operator's decision clears it.
      `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
   2. `clientes.telefone` in every shape, both 9th-digit spellings included
      (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
