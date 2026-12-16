@@ -1,7 +1,8 @@
 /**
  * The pure family rules of a produto's Amazon screens (master plan step 11): which produtos'
- * `prodAmazon` partitions belong to the produto an operator opened, and (PR 11-c2) the rows of
- * the read-only family page `/produtos/<id>/amazon/<contaId>`.
+ * `prodAmazon` partitions belong to the produto an operator opened, and (PRs 11-c2 and 11-c3)
+ * the rows of the read-only family page `/produtos/<id>/amazon/<contaId>`, the proof that lets a
+ * produto the children read missed join the family, and the reader of the imported fields.
  *
  * No React, no Firestore I/O, no clock. The reads live in `leituraFamilia.ts`.
  */
@@ -11,6 +12,7 @@ import {
   FORMA_RAIZ_ERP,
   MAX_PROBLEMAS_ENVIO_ESTOQUE_AMAZON,
   RESULTADO_ENVIO_ESTOQUE_AMAZON,
+  amazonIssueWireSchema,
   classificarDocAmazon,
   contaDoLinkAmazon,
   contaIdAmazonSchema,
@@ -154,9 +156,9 @@ export function destinoDoProdutoAmazon(
 
 /**
  * The produtos the page could name as members but that the children read did not return: the
- * sole member the root names (`membroUnicoDaRaizAmazon`) and the `?produto=` id. PR 11-c2 reads
- * neither; the page warns about each one instead. A stale `filhoUnicoId` must never pull another
- * family's links into a row, so a produto joins the family only through the children read.
+ * sole member the root names (`membroUnicoDaRaizAmazon`) and the `?produto=` id. So at most two.
+ * The page reads each one once and lets it join only when {@link membroProvadoAmazon} says so: a
+ * stale `filhoUnicoId` must never pull another family's links into a row.
  *
  * `?produto=` counts only when it passes `naoDocId` and is not the root. The ids are taken
  * exactly as given: no trim, no case fold. The root's member comes first; an id that is both is
@@ -183,6 +185,23 @@ export function candidatosForaDaListaAmazon(
     candidatos.push(produtoParam);
   }
   return candidatos;
+}
+
+/**
+ * Does a produto read outside the children read belong to this family? Only when it exists and
+ * its stored `paiId` is exactly the root's id: no trim, no case fold. `paiId` is the field that
+ * cannot go stale (a root's `filhoUnicoId` can), so it is the only proof read.
+ *
+ * `false` for: no doc (`null`); a `paiId` that is absent, `null`, `''`, another root's id, the
+ * same id with other spaces or case, or not a string.
+ *
+ * Total and non-throwing.
+ */
+export function membroProvadoAmazon(
+  raizId: string,
+  candidato: ProdutoLidoFamiliaAmazon | null,
+): boolean {
+  return candidato !== null && candidato.raw.paiId === raizId;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -218,6 +237,47 @@ export type FonteEnvioAmazon =
       readonly problemas: number;
     };
 
+/**
+ * One entry of a link doc's imported `issues`: read by `amazonIssueWireSchema`, or not. An entry
+ * the schema refuses (a string, `null`, a field of another type), or one it reads with no code,
+ * message, severity or attribute name (`{}`, an object of other keys), is still an entry: it
+ * counts, and the page shows it as unreadable, never hides it.
+ */
+export type IssueImportadaAmazon =
+  | { readonly legivel: true; readonly issue: AmazonIssueWire }
+  | { readonly legivel: false; readonly valor: unknown };
+
+/**
+ * The imported fields of one link doc, as stored. They carry no date, and no send in this repo
+ * rewrites them, so they stay apart from the issue count. The ONE reader of them
+ * ({@link lerImportadosDoDocAmazon}) feeds both the row's counter and its list, so the two can
+ * never disagree. `submitStatus`, `listingStatus` and an unreadable entry's `valor` are any
+ * stored value: a screen turns them into plain text itself (React cannot render an object).
+ */
+export interface ImportadosDoDocAmazon {
+  /**
+   * Each entry of the stored `issues`. A list gives one entry per item, whatever its shape; any
+   * other stored value is ONE entry, read the same way; absent or `null` gives none.
+   */
+  readonly issues: readonly IssueImportadaAmazon[];
+  /** The stored `submitStatus`, any value; `undefined` when the key is absent. */
+  readonly submitStatus: unknown;
+  /** The stored `listingStatus`, any value (`[]`, a list, a string…); `undefined` when absent. */
+  readonly listingStatus: unknown;
+  /** `submitStatus` is exactly `INVALID` (no case fold). */
+  readonly invalido: boolean;
+  /** At least one of `issues`, `submitStatus` and `listingStatus` holds a value other than `null`. */
+  readonly presente: boolean;
+}
+
+/** A link doc of this conta in a row, with its imported fields. */
+export interface DocImportadoDaLinhaAmazon extends ImportadosDoDocAmazon {
+  readonly produtoId: string;
+  readonly linkId: string;
+  /** The doc's SKU, exactly as stored. */
+  readonly sku: string;
+}
+
 /** One seller SKU of a row: every link doc of this conta that holds exactly this SKU. */
 export interface SkuDaLinhaAmazon {
   /** The SKU exactly as stored: no trim, no case fold. */
@@ -227,7 +287,7 @@ export interface SkuDaLinhaAmazon {
   readonly preco: FonteEnvioAmazon;
   /** `estoque.problemas + preco.problemas`. */
   readonly problemas: number;
-  /** Entries of the imported `issues` lists, over every doc of the SKU. Not in `problemas`. */
+  /** Entries of the imported `issues`, over every doc of the SKU. Not in `problemas`. */
   readonly importados: number;
   /** A doc of the SKU stores the imported `submitStatus` `INVALID`. */
   readonly importadoInvalido: boolean;
@@ -266,9 +326,16 @@ export interface LinhaFamiliaAmazon {
   readonly outro: number;
   /** The issue count: the sum over `skus`. */
   readonly problemas: number;
-  /** The imported issues, apart from `problemas`: the sum over `skus`. */
+  /** The imported issues, apart from `problemas`: the entries over `docsImportados`. */
   readonly importados: number;
+  /** A doc of `docsImportados` is `invalido`. */
   readonly importadoInvalido: boolean;
+  /**
+   * The row's link docs of this conta that store an imported field (`presente`), in row order:
+   * the produto's place in the row, then the doc id. `importados` and `importadoInvalido` are
+   * read from this same list.
+   */
+  readonly docsImportados: readonly DocImportadoDaLinhaAmazon[];
 }
 
 /**
@@ -373,15 +440,47 @@ function fonteDoEnvio(links: readonly LinkDaLinha[], fonte: FonteDoEnvioAmazon):
 }
 
 /**
- * The imported issues one link doc stores, counted apart from the issue count: they carry no
- * date and no send in this repo rewrites them, so counted there they would never clear. An array
- * counts its entries, whatever their shape; any other stored value counts 1, so an unreadable
- * import never reads as zero.
+ * One stored entry of `issues`, read by the shared issue schema. The schema defaults every field
+ * to `null` and keeps unknown keys, so `{}` or an object of other keys parses too. Such an entry
+ * holds nothing the page shows as an issue (no code, message, severity or attribute name), so it
+ * is kept as unreadable: the page then shows what is stored instead of a blank issue.
  */
-function importadosDoLink(campos: Readonly<Record<string, unknown>>): number {
-  const { issues } = campos;
-  if (issues === undefined || issues === null) return 0;
-  return Array.isArray(issues) ? issues.length : 1;
+function lerIssueImportada(valor: unknown): IssueImportadaAmazon {
+  const lido = amazonIssueWireSchema.safeParse(valor);
+  if (!lido.success) return { legivel: false, valor };
+  const { code, message, severity, attributeNames } = lido.data;
+  const mostra =
+    code !== null || message !== null || severity !== null || (attributeNames ?? []).length > 0;
+  return mostra ? { legivel: true, issue: lido.data } : { legivel: false, valor };
+}
+
+/**
+ * The imported fields one link doc stores ({@link ImportadosDoDocAmazon}): the ONE reader the
+ * row's counter and its list both use. They are counted apart from the issue count: they carry
+ * no date and no send in this repo rewrites them, so counted there they would never clear.
+ *
+ * `issues`: a list gives one entry per item, whatever its shape; any other stored value (a
+ * string, an object) is one entry, so an unreadable import never reads as zero; absent or
+ * `null` gives none. Each entry is read by `amazonIssueWireSchema`, and one it refuses, or reads
+ * with nothing to show, stays an entry, marked unreadable. `submitStatus` and `listingStatus` are
+ * returned as stored.
+ *
+ * Total and non-throwing over any stored doc.
+ */
+export function lerImportadosDoDocAmazon(
+  campos: Readonly<Record<string, unknown>>,
+): ImportadosDoDocAmazon {
+  const { issues, submitStatus, listingStatus } = campos;
+  let entradas: readonly unknown[] = [];
+  if (Array.isArray(issues)) entradas = issues as readonly unknown[];
+  else if (issues !== undefined && issues !== null) entradas = [issues];
+  return {
+    issues: entradas.map(lerIssueImportada),
+    submitStatus,
+    listingStatus,
+    invalido: submitStatus === AMAZON_SUBMIT_STATUS.invalid,
+    presente: [issues, submitStatus, listingStatus].some((v) => v !== undefined && v !== null),
+  };
 }
 
 /** Code-unit order, `null` last. */
@@ -400,21 +499,41 @@ function compararNumero(a: number | null, b: number | null): number {
   return a < b ? -1 : 1;
 }
 
-/** One SKU's entry: both flows read apart, then summed. */
-function skuDaLinha(sku: string, links: readonly LinkDaLinha[]): SkuDaLinhaAmazon {
+/**
+ * One SKU's entry: both flows read apart, then summed. Also each doc's imported fields, read
+ * once here, so the SKU's counter and the row's list come from the same reading.
+ */
+function skuDaLinha(
+  sku: string,
+  links: readonly LinkDaLinha[],
+): { readonly entrada: SkuDaLinhaAmazon; readonly importados: DocImportadoDaLinhaAmazon[] } {
   const estoque = fonteDoEnvio(links, FONTE_ESTOQUE);
   const preco = fonteDoEnvio(links, FONTE_PRECO);
+  const importados = links.map(
+    ({ produtoId, linkId, campos }): DocImportadoDaLinhaAmazon => ({
+      produtoId,
+      linkId,
+      sku,
+      ...lerImportadosDoDocAmazon(campos),
+    }),
+  );
   return {
-    sku,
-    docs: links.map(({ produtoId, linkId }) => ({ produtoId, linkId })),
-    estoque,
-    preco,
-    problemas: estoque.problemas + preco.problemas,
-    importados: links.reduce((soma, link) => soma + importadosDoLink(link.campos), 0),
-    importadoInvalido: links.some(
-      (link) => link.campos.submitStatus === AMAZON_SUBMIT_STATUS.invalid,
-    ),
+    entrada: {
+      sku,
+      docs: links.map(({ produtoId, linkId }) => ({ produtoId, linkId })),
+      estoque,
+      preco,
+      problemas: estoque.problemas + preco.problemas,
+      importados: somaDeImportados(importados),
+      importadoInvalido: importados.some((doc) => doc.invalido),
+    },
+    importados,
   };
+}
+
+/** The entries of the imported `issues` over some docs: every entry counts 1, readable or not. */
+function somaDeImportados(docs: readonly ImportadosDoDocAmazon[]): number {
+  return docs.reduce((soma, doc) => soma + doc.issues.length, 0);
 }
 
 /** What {@link formaDaRaizErp} reads of a member, narrowed from the stored doc. */
@@ -617,9 +736,14 @@ export function linhasDaFamiliaAmazon(entrada: {
       a: { readonly produtoId: string; readonly linkId: string },
       b: { readonly produtoId: string; readonly linkId: string },
     ) => posicao(a.produtoId) - posicao(b.produtoId) || compararTexto(a.linkId, b.linkId);
-    const skus = [...m.links.entries()]
+    const lidos = [...m.links.entries()]
       .sort(([a], [b]) => compararTexto(a, b))
       .map(([sku, links]) => skuDaLinha(sku, [...links].sort(porDoc)));
+    const skus = lidos.map((l) => l.entrada);
+    const docsImportados = lidos
+      .flatMap((l) => l.importados)
+      .filter((doc) => doc.presente)
+      .sort(porDoc);
     return {
       papel: m.papel,
       produtoIds: m.produtoIds,
@@ -632,8 +756,11 @@ export function linhasDaFamiliaAmazon(entrada: {
       semConta: m.semConta,
       outro: m.outro,
       problemas: skus.reduce((soma, s) => soma + s.problemas, 0),
-      importados: skus.reduce((soma, s) => soma + s.importados, 0),
-      importadoInvalido: skus.some((s) => s.importadoInvalido),
+      // A doc with no imported field has no entry and is not INVALID, so these equal the sums
+      // over `skus`: both come from the same reading.
+      importados: somaDeImportados(docsImportados),
+      importadoInvalido: docsImportados.some((doc) => doc.invalido),
+      docsImportados,
     };
   });
 

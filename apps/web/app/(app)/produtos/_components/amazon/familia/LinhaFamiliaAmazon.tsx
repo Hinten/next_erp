@@ -16,6 +16,13 @@ import type {
   SkuDaLinhaAmazon,
 } from '@/lib/amazon/familia';
 import { formatarInstanteJob } from '@/lib/marketplace/contaJobs/cadencia';
+import { ImportadosDoVinculoAmazon } from './ImportadosDoVinculoAmazon';
+import {
+  ProblemasDoEnvioAmazon,
+  QUEBRAR_TEXTO_AMAZON as QUEBRAR,
+  TextoExatoAmazon,
+  contagemAmazon as contagem,
+} from './ProblemasDoEnvioAmazon';
 
 const ROTULO_DO_RESULTADO: Record<ResultadoEnvioEstoqueAmazon, string> = {
   [RESULTADO_ENVIO_ESTOQUE_AMAZON.aceito]: 'Aceito',
@@ -39,12 +46,6 @@ const ROTULO_DO_MOTIVO: Record<MotivoDocAmazonIlegivel, string> = {
   [MOTIVO_DOC_AMAZON_ILEGIVEL.fichaInvalida]: 'ficha ilegível',
   [MOTIVO_DOC_AMAZON_ILEGIVEL.papelDiferente]: 'ficha de outro papel para este id',
 };
-
-/** Amazon's and the stored texts are shown as they are: long codes must wrap, not overflow. */
-const QUEBRAR = { minWidth: 0, overflowWrap: 'anywhere' } as const;
-
-/** A count, with `+` when a list is at its cap and Amazon may have reported more. */
-const contagem = (n: number, noLimite: boolean) => `${String(n)}${noLimite ? '+' : ''}`;
 
 const noLimite = (fonte: FonteEnvioAmazon) => fonte.estado === 'lida' && fonte.noLimite;
 
@@ -76,26 +77,26 @@ function rotuloDoPapel(linha: Linha, produtoSimples: boolean): string {
 }
 
 function SkuAmazon({ sku }: { sku: SkuDaLinhaAmazon }) {
-  // SKUs are grouped by exact text, and HTML hides a space at either end: quote such a SKU, so
-  // two entries never look the same.
-  const pontas = sku.sku !== sku.sku.trim();
+  // SKUs are grouped by exact text: two entries must never look the same.
   return (
     <Stack gap={0} style={QUEBRAR} data-testid="sku-amazon">
       <Text size="sm" fw={500}>
-        SKU <span style={{ whiteSpace: 'pre-wrap' }}>{pontas ? `“${sku.sku}”` : sku.sku}</span>
-        {pontas && ' (com espaço nas pontas)'}
+        SKU <TextoExatoAmazon texto={sku.sku} />
         {sku.docs.length > 1 && ` · ${String(sku.docs.length)} documentos`}
       </Text>
       <Text size="sm">Estoque: {textoDaFonte(sku.estoque)}</Text>
+      <ProblemasDoEnvioAmazon fonte={sku.estoque} rotulo="estoque" sku={sku.sku} />
       <Text size="sm">Preço: {textoDaFonte(sku.preco)}</Text>
+      <ProblemasDoEnvioAmazon fonte={sku.preco} rotulo="preço" sku={sku.sku} />
     </Stack>
   );
 }
 
 /**
  * One row of the family page: the ERP unit, its Amazon SKUs of this conta (one entry per exact
- * SKU) with the stored stock and price outcomes, its docs with no SKU, and the issue count. The
- * imported issues have their own counter, outside that count.
+ * SKU) with the stored stock and price outcomes and each one's problem list, its docs with no
+ * SKU, and the issue count. The imported fields have their own counter and block, outside that
+ * count.
  *
  * @param produtoSimples the row's root has no family to show (a simple produto, or a child whose
  *   parent is gone): its role reads "Produto", not "Pai".
@@ -146,12 +147,7 @@ export function LinhaFamiliaAmazon({
           </Text>
         ))}
 
-        {(linha.importados > 0 || linha.importadoInvalido) && (
-          <Text size="sm" data-testid="importados-da-linha">
-            Importados (sem data): {linha.importados}
-            {linha.importadoInvalido && ' · status importado: inválido'}
-          </Text>
-        )}
+        <ImportadosDoVinculoAmazon linha={linha} />
         {linha.semConta > 0 && (
           <Text size="sm" c="orange">
             {linha.semConta} documento(s) sem conta legível

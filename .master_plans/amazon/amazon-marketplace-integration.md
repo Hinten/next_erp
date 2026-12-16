@@ -735,7 +735,7 @@ Cached `getDefinitionsProductType` (locale `pt_BR`) for publishing. Not needed b
   - **Reads:** the address is checked before any read; one-shot reads, never a listener, with the partitions 5 at a time; an answer from the browser cache is marked, and a cached miss never reads as "não existe". It writes nothing, so a later editor must re-read inside its own guarded write.
   - **11-c1:** the latest-stored-outcome rule moved from `apps/amazon` to `packages/schemas` (`envioMaisRecenteAmazon`), so the page and the stock and price tasks pick the same outcome; the produto tab names a family's sole member through one web helper; and the `prodAmazon` COLLECTION key index joined `PERMANENTES`, so #1896 keeps the per-produto read bounded.
   - **11-c2:** the page, its reads and its rows (`apps/web/lib/amazon/familia.ts`, `leituraFamilia.ts`).
-  - **11-c3:** each send's problem list, the imported-issue block, and one proving read for a member the children read missed.
+  - **11-c3:** each stock and price send's stored problem list, closed by default, with Amazon's code, message, severity and attribute names as plain text; a block of each link doc's imported `issues`, `submitStatus` and `listingStatus` as stored, an unreadable entry shown as such, built by the same reader as the counter; and one read of each member the children read missed (the root's sole member, the `?produto=` child), which joins the family only when its stored `paiId` is exactly the root's id, so a stale `filhoUnicoId` never pulls another family's docs into a row.
 
 ### Step 12: Stock sync — PRE
 
