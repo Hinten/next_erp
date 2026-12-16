@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { addDoc, getDocs, type Firestore } from 'firebase/firestore';
+import { addDoc, type Firestore } from 'firebase/firestore';
 import {
   Autocomplete,
   Button,
@@ -14,9 +14,10 @@ import {
   TextInput,
 } from '@mantine/core';
 import { FirebaseError } from 'firebase/app';
-import { buildQuery, limit, orderByField, whereOp } from '@delfrance/data';
+import { useDebouncedValue } from '@mantine/hooks';
+import { useQuery } from '@tanstack/react-query';
 import { movimentoBalancoCollection } from '@/lib/data/movimentoBalancoCollection';
-import { produtoCollection } from '@/lib/data/produtoCollection';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 
 import {
   MENSAGEM_SKU,
@@ -25,12 +26,6 @@ import {
   type VerdictoSku,
 } from './resolveSkuBalanco';
 import { construirOpcoes, opcaoSelecionada, type OpcaoProduto } from './opcoesProduto';
-
-/**
- * Firestore prefix-range sentinel — the high private-use codepoint the produtos
- * list and the preço picker already use to bound a `startsWith` range.
- */
-const PREFIX_SENTINEL = '';
 
 export interface LancamentoFormProps {
   db: Firestore;
@@ -61,7 +56,7 @@ export function LancamentoForm({
   const [modo, setModo] = useState<'scan' | 'manual'>('scan');
   const [sku, setSku] = useState('');
   const [busca, setBusca] = useState('');
-  const [opcoes, setOpcoes] = useState<OpcaoProduto[]>([]);
+
   // The produto the operator actually picked. Held explicitly rather than
   // re-derived from `opcoes` at submit time, because `opcoes` is search state
   // and can be replaced or emptied between the click and the click on Lançar.
@@ -119,7 +114,18 @@ export function LancamentoForm({
     }
   }
 
-  async function buscarProdutos(termo: string) {
+  const [term] = useDebouncedValue(busca.trim(), 250);
+  const active = modo === 'manual' && !selecionado && term.length >= 2 && term === busca.trim();
+  const pesquisa = useQuery({
+    queryKey: ['produtosBalanco', term],
+    enabled: active,
+    queryFn: async ({ signal }) => {
+      const { rows } = await pesquisarProdutos(db, term, { limit: 10, signal });
+      return construirOpcoes(rows.map(({ id, data }) => ({ id, produto: data })));
+    },
+  });
+  const opcoes = active && !pesquisa.isError ? (pesquisa.data ?? []) : [];
+  function buscarProdutos(termo: string) {
     setBusca(termo);
 
     // Clicking a suggestion makes Mantine fire `onChange` with the option's
@@ -132,21 +138,6 @@ export function LancamentoForm({
       return;
     }
     setSelecionado(null);
-
-    const t = termo.trim();
-    if (t.length < 2) {
-      setOpcoes([]);
-      return;
-    }
-    const achados = await getDocs(
-      buildQuery(produtoCollection.ref(db, {}), [
-        whereOp('nome', '>=', t),
-        whereOp('nome', '<=', `${t}${PREFIX_SENTINEL}`),
-        orderByField('nome', 'asc'),
-        limit(10),
-      ]),
-    );
-    setOpcoes(construirOpcoes(achados.docs.map((d) => ({ id: d.id, produto: d.data() }))));
   }
 
   async function lancarManual() {
@@ -161,7 +152,6 @@ export function LancamentoForm({
         Math.trunc(unidades),
       );
       setBusca('');
-      setOpcoes([]);
       setSelecionado(null);
       setQuantidade(1);
     } finally {
@@ -209,7 +199,9 @@ export function LancamentoForm({
               label="Produto"
               placeholder="Busque pelo nome"
               value={busca}
-              onChange={(v) => void buscarProdutos(v)}
+              onChange={buscarProdutos}
+              filter={({ options }) => options}
+              error={active ? pesquisa.error?.message : undefined}
               data={opcoes.map((o) => o.value)}
               disabled={disabled || ocupado}
               style={{ flex: 1 }}

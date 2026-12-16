@@ -1,4 +1,4 @@
-import { getDocs, limit, orderBy, query, where, type Firestore } from 'firebase/firestore';
+import { getDocs, query, where, type Firestore } from 'firebase/firestore';
 import {
   add,
   and,
@@ -23,6 +23,7 @@ import {
 } from 'firebase/firestore/pipelines';
 import { dataCivilNoFuso, microsDeDataHoraNoFuso, somarDiasCivis } from '@delfrance/core/datetime';
 import { naoDocId, type EstadoPedido } from '@delfrance/schemas';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import {
   buildSalesOrdersPipeline,
@@ -96,29 +97,13 @@ export async function loadLegacyPrintOptions(db: Firestore): Promise<PrintOption
   });
 }
 
-export async function searchPrintOptions(db: Firestore, term: string): Promise<PrintOption[]> {
-  const products = produtoCollection.ref(db, {});
-  // The ERP's catalog search uses the (paiId, nome) prefix index. Exact SKU
-  // lookup also lets operators select a specific variation.
-  const [bySku, byName] = await Promise.all([
-    getDocs(query(products, where('sku', '==', term), limit(20))),
-    getDocs(
-      query(
-        products,
-        where('paiId', '==', null),
-        orderBy('nome'),
-        where('nome', '>=', term),
-        where('nome', '<=', term + '\uf8ff'),
-        limit(20),
-      ),
-    ),
-  ]);
-  const options = new Map<string, PrintOption>();
-  for (const doc of [...bySku.docs, ...byName.docs]) {
-    const { nome, sku } = doc.data();
-    options.set(doc.id, { id: doc.id, nome, sku });
-  }
-  return [...options.values()];
+export async function searchPrintOptions(
+  db: Firestore,
+  term: string,
+  signal?: AbortSignal,
+): Promise<PrintOption[]> {
+  const { rows } = await pesquisarProdutos(db, term, { limit: 20, parentNames: true, signal });
+  return rows.map(({ id, data }) => ({ id, nome: data.nome, sku: data.sku }));
 }
 
 export function buildPrintSalesPipeline(db: Firestore, filters: PrintSalesFilters) {

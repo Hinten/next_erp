@@ -322,6 +322,9 @@ export interface TextColumnFilterOptions {
    * to issue one once `smart` stops answering `contains`.
    */
   containsLabel?: string;
+  exactLabel?: string;
+  /** Broaden a standalone smart filter only after the filtered query returns no rows. */
+  smartFallbacks?: (input: string) => ColumnFilterValue[];
   allowSuffix?: boolean;
   description: string;
   isValid: (value: string) => boolean;
