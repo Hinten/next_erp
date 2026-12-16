@@ -33,8 +33,10 @@
  * landed PUT changed in the store.
  *
  * A refusal of the main product ends the job; a variation's is recorded as a problem and the chain
- * goes on, and the job then ends `com-problemas`. The credential, an invalid target and a lost field
- * end the job for either, and every error end carries the problems already recorded.
+ * goes on, and the job then ends `com-problemas`. A refusal of a variation this run created ends the
+ * job at its `mostrar` too, so a new product is never shown short of one of its new variations. The
+ * credential, an invalid target and a lost field end the job for either, and every error end carries
+ * the problems already recorded.
  *
  * The description is the main product's only: the memory `descricaoNaLoja`, written only after a 2xx
  * of the write that carried the text, tells the store's own form of our text from a person's change
@@ -178,7 +180,7 @@ function notaDoFluxoLi(
  */
 async function filasDoFilhoLi(e: EntradaComMotorLi, quem: QuemLi): Promise<NotaAnuncioLi[]> {
   if (quem.pai) return [];
-  if ((e.doc.membros.find((m) => m.produtoId === quem.produtoId)?.idLi ?? null) === null) {
+  if (criadoNestaExecucaoLi(e, quem.produtoId)) {
     throw new TypeError('anuncio: filas de um membro criado nesta execução');
   }
   const t = await tarefasDoFilhoLi(e, quem);
@@ -240,6 +242,10 @@ function trocadosNaLojaLi(
     ];
   });
 }
+
+/** Whether this run created `produtoId`: its first task found it with no store id. */
+const criadoNestaExecucaoLi = (e: EntradaDoPassoLi, produtoId: string): boolean =>
+  (e.doc.membros.find((m) => m.produtoId === produtoId)?.idLi ?? null) === null;
 
 /** The member a step names, and the store id the run's first task found it with. */
 function idLiDoMembro(e: EntradaDoPassoLi, produtoId: string): number {
@@ -767,7 +773,10 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
   if (paiIdLi === null) throw new TypeError('anuncio: variação oculta sem produto principal');
   const lido = await lerErpDoFilhoLi(e.db, { contaId, raizId: raiz, produtoId, ficha });
   if (lido === null) return ausenteNoErp(e, produtoId);
-  const quem = quemDoOcultoLi(e, produtoId, idLi, lido);
+  const oculto = quemDoOcultoLi(e, produtoId, idLi, lido);
+  const quem: QuemLi = criadoNestaExecucaoLi(e, produtoId)
+    ? { ...oculto, recusar: (x, fatos) => fim(erro(x, fatos)) }
+    : oculto;
   const leitura = await lerMembroLi(e, { produtoId, idLi, paiIdLi }, 'produto-completo');
   if (leitura.kind === 'lido') await espelharMembroLi(e, quem, leitura.base.detalhe);
   const r = conferirMembro(e, leitura, quem);

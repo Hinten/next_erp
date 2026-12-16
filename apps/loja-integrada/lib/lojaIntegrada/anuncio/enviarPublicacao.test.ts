@@ -199,15 +199,13 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     conferir(rig);
   });
 
-  it('removed in the store ⇒ ONE problem for it, no PUT; the run goes on and ends `com-problemas`', async () => {
+  it('removed in the store ⇒ the job ends `produto-removido`, no PUT; it stays hidden', async () => {
     const rig = await ateMostrar();
     novoNaLoja(rig).removido = true;
     await rig.rodarTudo();
     expect(shows(rig)).toBe(0);
-    lidoComo(rig, { estado: E.erro, codigo: C.comProblemas, ocultos: OCULTO });
-    expect(rig.lido().problemas).toEqual([
-      expect.objectContaining({ produtoId: FILHO_2_ENVIAR_LI, codigo: C.produtoRemovido }),
-    ]);
+    lidoComo(rig, { estado: E.erro, codigo: C.produtoRemovido, ocultos: OCULTO, problemas: [] });
+    expect(rig.pendentes()).toBe(0);
     conferir(rig);
   });
 
@@ -252,17 +250,14 @@ describe('mostrar: a created variation, once priced and stocked', () => {
     conferir(rig);
   });
 
-  it('the show PUT refused (400) ⇒ the store’s refusal as its problem; it stays hidden', async () => {
+  it('the show PUT refused (400) ⇒ the job ends with the store’s refusal; it stays hidden', async () => {
     const rig = await ateMostrar();
     rig.p.fila.push((r) =>
       r.metodo === 'PUT' && r.caminho === PRODUTO ? respostaJson(400, {}) : null,
     );
     await rig.rodarTudo();
     expect(shows(rig)).toBe(1);
-    lidoComo(rig, { estado: E.erro, codigo: C.comProblemas, ocultos: OCULTO });
-    expect(rig.lido().problemas).toEqual([
-      expect.objectContaining({ produtoId: FILHO_2_ENVIAR_LI, codigo: C.recusadoPelaLoja }),
-    ]);
+    lidoComo(rig, { estado: E.erro, codigo: C.recusadoPelaLoja, ocultos: OCULTO, problemas: [] });
     conferir(rig);
   });
 
@@ -678,23 +673,22 @@ describe('the gate under an Enviar', () => {
     conferir(rig);
   });
 
-  it('a variation’s problem recorded during the run ⇒ the main product still shown; the job ends `com-problemas` naming it', async () => {
+  it('a new variation refused at its show ⇒ the job ends there; the main product stays hidden and unpublished', async () => {
     const rig = familiaNova();
     const show = `/v1/produto/${String(ID_2)}`;
     rig.p.fila.push((r) =>
       r.metodo === 'PUT' && r.caminho === show ? respostaJson(400, {}) : null,
     );
-    await publicar(rig, true);
-    expect(ativos(rig)).toEqual([true, true, false]);
-    expect(publicado(rig)).toBe(true);
+    const passos = await publicar(rig, true);
+    expect(passos).not.toContain(`${RAIZ}/gate`);
+    expect(ativos(rig)).toEqual([false, true, false]);
+    expect(publicado(rig)).toBeUndefined();
     lidoComo(rig, {
       estado: E.erro,
-      codigo: C.comProblemas,
-      ocultos: { [FILHO_2]: ID_2 },
+      codigo: C.recusadoPelaLoja,
+      ocultos: { [RAIZ]: ID_RAIZ, [FILHO_2]: ID_2 },
+      problemas: [],
     });
-    expect(rig.lido().problemas).toEqual([
-      expect.objectContaining({ produtoId: FILHO_2, codigo: C.recusadoPelaLoja }),
-    ]);
     conferir(rig);
   });
 
