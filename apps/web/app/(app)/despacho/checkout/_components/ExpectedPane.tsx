@@ -20,7 +20,7 @@ import { FotoViewerModal } from '@/components/photo-manager/FotoViewerModal';
 import { grupoDeVariacoesCollection } from '@/lib/data/grupoDeVariacoesCollection';
 import { useVirtualRows } from '@/components/virtual-rows/useVirtualRows';
 
-const MIN_ROW_HEIGHT = 76;
+const MIN_ROW_HEIGHT = 100;
 
 function VariationLine({ db, uids }: { db: Firestore; uids: EngineProduto['variacoesUid'] }) {
   const refs = (uids ?? []).map(parseFakePath).filter((ref) => ref !== null);
@@ -107,7 +107,7 @@ const ItemRow = memo(function ItemRow({
         <ProdutoFotoCell
           db={db}
           produto={produto}
-          size={52}
+          size={78}
           alt={nomeDoItem({ produtoUid: component.produtoId }, produto)}
           onPreview={onPreview}
         />
@@ -141,7 +141,7 @@ const ItemRow = memo(function ItemRow({
         <ProdutoFotoCell
           db={db}
           produto={produto}
-          size={62}
+          size={93}
           alt={nomeDoItem(item, produto)}
           onPreview={onPreview}
         />
