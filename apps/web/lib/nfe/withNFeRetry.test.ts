@@ -37,6 +37,7 @@ function fakeClient(overrides: Partial<NFeHttpClient>): NFeHttpClient {
     consultaCadastro: notImpl as never,
     processarPendentes: notImpl as never,
     cancelar: notImpl as never,
+    desvincular: notImpl as never,
     inutilizar: notImpl as never,
     cartaCorrecao: notImpl as never,
     danfe: notImpl as never,

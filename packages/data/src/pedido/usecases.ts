@@ -163,6 +163,11 @@ const CONCURRENCY_IGNORE = new Set<string>([
   'disputaAbertaEm',
   'devolucaoAbertaEm',
   'bloqueiosLiberados',
+  // The Desvincular NF-e links — server-owned, written only by apps/nfe's move.
+  // An operator with the pedido open while a colleague unlinks its NF-e must
+  // not get a conflict modal naming a field no editor can author.
+  'nfeDesvinculadaDe',
+  'nfesDesvinculadas',
   // The marketplace lifecycle flag + the buyer-capture diary (#1513, step 5) —
   // the same failure as the three above, one importer later. `marketplace`
   // mirrors the provider's own `order_status` and `capturaComprador` records
