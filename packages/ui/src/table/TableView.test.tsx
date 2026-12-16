@@ -119,7 +119,12 @@ vi.mock('@delfrance/data/hooks', async () => {
 });
 vi.mock('@delfrance/data/hooks/usePipelineSnapshot', () => ({
   usePipelineSnapshot: (p: { __widen?: boolean } | null) =>
-    p?.__widen ? widenState.current : snapState.current,
+    p?.__widen
+      ? widenState.current
+      : {
+          ...snapState.current,
+          settledFor: !snapState.current.loading && !snapState.current.error ? p : undefined,
+        },
 }));
 vi.mock('@delfrance/data/pipeline-queries', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@delfrance/data/pipeline-queries')>();
@@ -3133,6 +3138,102 @@ describe('TableView', () => {
           pipelineSupportedRef.current = true;
         }
       });
+    });
+  });
+
+  describe('ordered search stages', () => {
+    function renderStages(resolveIds: () => Promise<{ ids: string[] }>) {
+      searchParamsRef.current = new URLSearchParams('q=Blusa&tipo=eq:0');
+      buildPipelineSpy.mockClear();
+      return wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          search={{
+            toFilters: () => [],
+            stages: (term) => [
+              { filters: [{ field: 'nome', op: 'gte', value: term }] },
+              { resolveIds },
+              { search: { fields: ['nome'], term } },
+            ],
+          }}
+        />,
+      );
+    }
+    it('tries an opted-in smart SKU equality, then prefix, then contains on empty responses', () => {
+      searchParamsRef.current = new URLSearchParams('nome=smart:00a');
+      buildPipelineSpy.mockClear();
+      snapState.current = { data: [], error: undefined, loading: false };
+      wrap(
+        <TableView
+          schema={testSchema}
+          collection={fakeCollection()}
+          db={{} as never}
+          fields={{
+            nome: {
+              textFilter: {
+                smart: (value) => ({ op: 'eq', value }),
+                smartFallbacks: (value) => [
+                  { op: 'between', value, valueTo: value + '\uf8ff' },
+                  { op: 'contains', value },
+                ],
+                description: '',
+                isValid: Boolean,
+              },
+            },
+          }}
+        />,
+      );
+      const specs = buildPipelineSpy.mock.calls.map(([, spec]) => spec);
+      expect(specs).toEqual([
+        expect.objectContaining({ filters: [{ field: 'nome', op: 'eq', value: '00a' }] }),
+        expect.objectContaining({
+          filters: [
+            { field: 'nome', op: 'gte', value: '00a' },
+            { field: 'nome', op: 'lte', value: '00a\uf8ff' },
+          ],
+          orderBy: [{ field: 'nome', direction: 'asc' }],
+        }),
+        expect.objectContaining({ filters: [{ field: 'nome', op: 'contains', value: '00a' }] }),
+      ]);
+    });
+    it('stops on a name hit and never starts the id lookup', () => {
+      snapState.current = {
+        data: [{ id: 'a', path: 'tests/a', data: { nome: 'Alice', tipo: '0' } }],
+        loading: false,
+        error: undefined,
+      };
+      const lookup = vi.fn(async () => ({ ids: [] }));
+      renderStages(lookup);
+      expect(screen.getByText('Alice')).toBeTruthy();
+      expect(lookup).not.toHaveBeenCalled();
+    });
+    it('advances after filtered-out ids without dropping column filters', async () => {
+      const lookup = vi.fn(async () => ({ ids: ['child'] }));
+      snapState.current = { data: [], error: undefined, loading: false };
+      renderStages(lookup);
+      await vi.waitFor(() =>
+        expect(buildPipelineSpy).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            search: { fields: ['nome'], term: 'Blusa' },
+            filters: expect.arrayContaining([expect.objectContaining({ field: 'tipo' })]),
+          }),
+        ),
+      );
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(buildPipelineSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ idIn: ['child'] }),
+      );
+    });
+    it('never widens failed queries', () => {
+      const lookup = vi.fn(async () => ({ ids: [] }));
+      snapState.current = { data: [], error: new Error('failed') as never, loading: false };
+      renderStages(lookup);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(screen.getByText('failed')).toBeTruthy();
     });
   });
 

@@ -39,6 +39,7 @@ import {
 } from '@delfrance/schemas';
 import { useDocSnapshot } from '@delfrance/data/hooks';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import type { StageAssistantKit } from './productAssistantFormBridge';
 import { stripKitForSave, type KitDraft } from '@/lib/produtos/kitDraft';
@@ -928,7 +929,7 @@ export function KitManager({
         <CollectionSelect
           collection={produtoCollection}
           labelField="nome"
-          searchFields={['nome', 'sku']}
+          searchOptions={pesquisarProdutos}
           optionHintField="sku"
           fieldName="kit-add-component"
           label="Adicionar componente"

@@ -19,8 +19,8 @@ import {
  * only its TEXT search index) every kit-component, macro and assistant picker
  * that opened empty walked the whole catalogue to show 15 names.
  *
- * Scope: the empty-term query. A typed term adds a `regexContains` post-filter
- * that no index can serve; the index only lets it stop early on a common term.
+ * The same index serves empty and typed name prefix queries. Only the final
+ * fallback after all indexed stages miss uses regexContains.
  * The call sites are found in the source, so a NEW produtos picker is checked
  * too. Filters must be literal `eq` filters and the sort must be the default
  * (no `orderBy` prop) — anything else fails here until this test learns it.
@@ -57,6 +57,10 @@ function produtoPickerSites(): PickerSite[] {
         if (!/collection=\{produtoCollection\}/.test(block)) continue;
         const line = src.slice(0, m.index).split('\n').length;
         const where = `${relative(WEB_ROOT, file).replace(/\\/g, '/')}:${line}`;
+        if (!block.includes('searchOptions={pesquisarProdutos}')) {
+          sites.push({ where, required: 'Missing staged product lookup' });
+          continue;
+        }
         const label = /labelField="(\w+)"/.exec(block)?.[1];
         if (!label) {
           sites.push({ where, required: 'labelField is not a string literal' });
@@ -108,4 +112,26 @@ describe('produtos pickers — index coverage (Firestore Enterprise)', () => {
       ).toBe(true);
     },
   );
+});
+
+describe('smart product lookup indexes', () => {
+  it.each([
+    ['produtos', 'COLLECTION', 'gtin'],
+    ['produtos', 'COLLECTION', 'sku'],
+    ['produtos', 'COLLECTION', 'paiId,sku'],
+    ['produtos', 'COLLECTION', 'paiId,sku,ultimaModificacao'],
+    ['produtoMercadoLivre', 'COLLECTION_GROUP', 'userProductId'],
+    ['variacaoMercadoLivre', 'COLLECTION_GROUP', 'userProductId'],
+  ])('%s %s %s', (collectionGroup, queryScope, paths) => {
+    expect(indexes).toContainEqual(
+      expect.objectContaining({
+        collectionGroup,
+        queryScope,
+        fields: paths.split(',').map((fieldPath) => ({
+          fieldPath,
+          order: fieldPath === 'ultimaModificacao' ? 'DESCENDING' : 'ASCENDING',
+        })),
+      }),
+    );
+  });
 });
