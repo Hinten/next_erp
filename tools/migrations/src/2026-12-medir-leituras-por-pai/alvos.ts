@@ -194,7 +194,7 @@ export const ALVOS: readonly Alvo[] = [
     leitores: [
       'apps/mercado-livre/lib/marketplace/anuncios/publish.ts:1415 — ML publish, per child',
       'apps/mercado-livre/lib/marketplace/anuncios/integracoesComProduto.ts:301 — tx.get, link-change trigger',
-      'apps/mercado-livre/lib/marketplace/estoque/estoqueSend.ts:2379 — ML stock-send task',
+      'apps/mercado-livre/lib/marketplace/estoque/estoqueSend.ts:2407 — ML stock-send task',
     ],
   },
   {

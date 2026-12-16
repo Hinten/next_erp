@@ -3879,6 +3879,38 @@ describe('processStockSendTask — ML silently reverts a sibling write (multiori
     expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ ultimaModificacao: NOW_MS });
   });
 
+  it('⚠️ a sale between the read-back and the re-send stops the re-send — the 409 re-read must not replay the target', async () => {
+    // 5 → write 2 → ML reverts to 5 → the read-back sees 5 (a revert) → a buyer
+    // takes 4 units (ML: 1) → the re-send's version is stale (409) → the re-read
+    // shows 1. That is a THIRD value, a sale: writing 2 over it hands a unit back.
+    const ml = mlComSeis();
+    const outro = await ml.getUserProductStock('MLBU-6');
+    await ml.putUserProductSellerWarehouseStock('MLBU-6', outro.version!, [
+      { store_id: 'S', network_node_id: 'N', quantity: 6 },
+    ]);
+    let lidas = 0;
+    const h = harnessSobre(ml, {
+      getUserProductStock: vi.fn(async (up: string) => {
+        const lida = await ml.getUserProductStock(up);
+        // The confirmation read returns the revert; the sale lands right after it.
+        if (++lidas === 2) ml.vender(up, 4);
+        return lida;
+      }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(run(h, tarefa(0))).resolves.toEqual({ outcome: 'sent', reason: null });
+
+    expect(ml.escritas.filter((e) => e.up === 'MLBU-1')).toEqual([
+      { up: 'MLBU-1', quantidade: 2, absorvida: true },
+    ]);
+    expect(ml.quantidadeFinal('MLBU-1')).toBe(1); // the sale stands
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('mudou a quantidade antes do reenvio'),
+      expect.objectContaining({ userProductId: 'MLBU-1', quantidade: 2, quantidadeNoMl: 1 }),
+    );
+  });
+
   describe('an ML that reverts EVERY write', () => {
     // The read-back always shows the old value, whatever was written.
     const sempreReverte = (opts: HarnessOpts = {}) =>

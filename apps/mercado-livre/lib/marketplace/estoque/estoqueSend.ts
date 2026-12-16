@@ -1691,6 +1691,8 @@ type ResultadoEscrita =
  *    between our write and the read) and is left alone: overwriting it would
  *    erase that sale's decrement, which is the oversell this whole thing exists
  *    to stop. The ERP imports the order and the next sweep sends the new number.
+ *    The same holds when a RE-SEND hits a 409 and the re-read shows a quantity
+ *    other than the revert value: the sale landed after the read-back.
  *
  * The 409 path is unchanged: ONE in-process retry that re-derives its whole body
  * from the fresh read, never just the version (see the comment below).
@@ -1731,6 +1733,32 @@ async function escreverEConfirmar(
       if (novo.version == null) throw err;
       const alvoNovo = resolverAlvoSellerWarehouse(novo.stock, quantidade);
       if (alvoNovo.erro != null) return { tipo: 'sem-alvo', alvo: alvoNovo };
+      // ⚠️ On a RE-SEND the read that justified it just showed the revert
+      // value; a conflict now means ML changed after that read. If the quantity
+      // moved too, that is a third writer — most likely a sale — and writing
+      // the target over it would hand sold units back: the same rule as a
+      // third value on the read-back, so it is left alone. (A conflict with
+      // the quantity unchanged is only a version bump; the re-send goes on.)
+      // The FIRST write keeps its plain re-derive: it has no confirmed value
+      // to compare against, and that path is unchanged from before this one.
+      if (reenvios > 0 && alvoNovo.quantidadeAtual !== leitura.alvo.quantidadeAtual) {
+        console.warn(
+          '[mercado-livre] stock-send: o ML mudou a quantidade antes do reenvio — mantida',
+          {
+            ...log,
+            quantidade,
+            anterior,
+            quantidadeNoMl: alvoNovo.quantidadeAtual,
+          },
+        );
+        return {
+          tipo: 'escrita',
+          locations: leitura.alvo.locations,
+          anterior: anterior ?? null,
+          reenvios,
+          confirmacao: 'divergente',
+        };
+      }
       await api.putUserProductSellerWarehouseStock(userProductId, novo.version, alvoNovo.locations);
       escrito = alvoNovo;
     }
