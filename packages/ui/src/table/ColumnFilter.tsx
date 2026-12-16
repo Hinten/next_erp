@@ -250,7 +250,7 @@ function TextBody({ descriptor, value, onApply, onClear, text }: FilterBodyProps
                   { value: 'eq', label: 'Igual a' },
                 ]
               : []),
-            { value: 'contains', label: 'Contém' },
+            { value: 'contains', label: text?.containsLabel ?? 'Contém' },
             ...(text?.allowSuffix ? [{ value: 'endsWith', label: 'Termina com' }] : []),
           ]}
           value={op}

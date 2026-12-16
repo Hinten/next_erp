@@ -157,6 +157,9 @@ function estadoFreteFromBaseStatus(status: string): EstadoFrete {
  * ignoring substatus even when present. This port uses ONE substatus-honoring
  * function everywhere (this one, called from `orderShipmentMapping.ts`).
  *
+ * A `printed` label is still awaiting carrier handoff. Mapping it to
+ * `aguardandoPostagem` lets the shipment merge preserve a completed checkout.
+ *
  * `waiting_for_carrier_authorization` maps to `aguardandoValidacaoTransporadora`
  * — reproducing the legacy enum member name CHARACTER-FOR-CHARACTER, typo
  * included (`Transporadora`, missing the second `t`); our `estadoFreteSchema`
@@ -164,9 +167,8 @@ function estadoFreteFromBaseStatus(status: string): EstadoFrete {
  * spelling, so this is a byte-exact match to an existing schema value, not a
  * bug being introduced here.
  *
- * Unknown status/substatus → `'iniciado'` (tolerant default — legacy's own
- * switch THROWS on an unrecognized status, but an ML-added status/substatus
- * should degrade shipment tracking, not abort the whole order import).
+ * Unrecognized base statuses fall back to `iniciado`. Remaining
+ * `ready_to_ship` substatuses fall back to `postado`.
  */
 export function estadoFreteFromShipment(status: string, substatus?: string | null): EstadoFrete {
   if (status === 'ready_to_ship' && substatus != null) {
@@ -177,6 +179,7 @@ export function estadoFreteFromShipment(status: string, substatus?: string | nul
         return ESTADO_FRETE.aguardandoValidacaoTransporadora;
       case 'ready_to_print':
         return ESTADO_FRETE.despachoAutorizado;
+      case 'printed':
       case 'ready_for_pickup':
         return ESTADO_FRETE.aguardandoPostagem;
       default:

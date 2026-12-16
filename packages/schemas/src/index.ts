@@ -113,16 +113,20 @@ export {
   CLIENTE_STRONG_KEYS,
   CLIENTE_WEAK_KEYS,
   emailLookupShapes,
+  escolherClienteAmbiguo,
   idCompatible,
   identityValue,
   isSameCliente,
   isSameEmail,
   isSameTelefone,
+  nomeDoContato,
+  nomePlaceholder,
   normalizeDocumento,
   normalizeNome,
   sanitizeTelefone,
   shouldUpdateName,
   telefoneLookupShapes,
+  type CandidatoClienteAmbiguo,
   type ClienteIdentityKeys,
   type ClienteMatchKey,
   type ClienteResolveFields,
@@ -2281,4 +2285,5 @@ export {
 } from './definicaoAmazon';
 export * from './tiktokCsv';
 
-export { buscaNumeroPedido } from './pedido/buscaNumero';
+export { buscaNumeroPedido, type BuscaNumeroPedido } from './pedido/buscaNumero';
+export { PEDIDO_NUMERO_WIDTH, formatPedidoNumero } from './pedido/numeroErp';

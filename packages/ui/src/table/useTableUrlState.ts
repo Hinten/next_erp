@@ -290,7 +290,10 @@ export function encodeTableState(
 ): string {
   const params = new URLSearchParams();
   for (const [field, v] of Object.entries(filters)) {
-    params.set(field, `${v.smart ? 'smart' : v.op}:${encodeFilterValue(v)}`);
+    // A smart filter stores what `smart` classified, not the resolved operands:
+    // the parse re-runs `smart` on it, and a `between` answer's `lo..hi` would
+    // reach `smart` as one garbled term.
+    params.set(field, v.smart ? `smart:${String(v.value)}` : `${v.op}:${encodeFilterValue(v)}`);
   }
   if (sort) params.set(SORT_PARAM, `${sort.field}:${sort.direction}`);
   if (search !== '') params.set(SEARCH_PARAM, search);

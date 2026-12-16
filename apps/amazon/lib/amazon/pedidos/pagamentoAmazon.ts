@@ -19,6 +19,19 @@
  * On an update only a KNOWN forma overwrites: a 99 never replaces a stored one,
  * so a migrated 99 is upgraded on re-import and never the reverse.
  *
+ * `Standard` (exact bytes too) is the one 99 that files NOTHING: it is Amazon's
+ * generic "standard payment method" (the old v0 `PaymentMethodDetails` default),
+ * sent while the instrument is not detailed yet. In production a `Standard`
+ * order later read as `CreditCard` with its brand (the card is charged around
+ * shipping, after the NF-e a DBA order needs first), never as `Pix` (a Pix
+ * order arrives as `Pix`). The operator cannot learn more than Amazon says, so
+ * an incidente there is noise: the pagamento is 99 "não informada", and the
+ * known read that follows upgrades it.
+ *
+ * `descricaoPagamento` lives only beside a 99. When Amazon's own read names a
+ * known forma and the pagamento ends with it, a stored description (the text
+ * an earlier 99 left) is cleared to `null`.
+ *
  * ## The card block
  *
  * Built by the shared `cartaoMarketplace` (`@delfrance/schemas`): a block on
@@ -147,6 +160,12 @@ const FORMA_DO_METODO: ReadonlyMap<string, FormaPagamento> = new Map<string, For
   [METODO_PAGAMENTO_AMAZON.boleto, FORMA_PAGAMENTO.boleto_bancario],
 ]);
 
+/**
+ * The `paymentMethod` Amazon sends while the instrument is not detailed yet
+ * (module header): 99 "não informada", with no incidente. Exact token.
+ */
+export const METODO_PAGAMENTO_NAO_DETALHADO_AMAZON = 'Standard';
+
 /** `xPag` when Amazon names no method at all. */
 export const DESCRICAO_FORMA_NAO_INFORMADA_AMAZON = 'Amazon: forma de pagamento não informada';
 
@@ -157,6 +176,12 @@ export interface FormaAmazon {
   readonly forma: FormaPagamento;
   /** `false` ⇒ 99 (`outros`), with {@link FormaAmazon.descricao}. */
   readonly conhecida: boolean;
+  /**
+   * A 99 the operator is told about (`forma-pagamento-desconhecida`): every
+   * unknown, blank or absent method. `false` on a known forma and on
+   * {@link METODO_PAGAMENTO_NAO_DETALHADO_AMAZON}.
+   */
+  readonly alertar: boolean;
   /** `descricaoPagamento` — only beside a 99, else `null`. */
   readonly descricao: string | null;
 }
@@ -164,11 +189,20 @@ export interface FormaAmazon {
 /** `paymentMethod` → the forma (module header). Exact bytes; never trimmed or folded. */
 export function formaDePagamentoAmazon(metodo: unknown): FormaAmazon {
   const forma = typeof metodo === 'string' ? FORMA_DO_METODO.get(metodo) : undefined;
-  if (forma !== undefined) return { forma, conhecida: true, descricao: null };
+  if (forma !== undefined) return { forma, conhecida: true, alertar: false, descricao: null };
+  if (metodo === METODO_PAGAMENTO_NAO_DETALHADO_AMAZON) {
+    return {
+      forma: FORMA_PAGAMENTO.outros,
+      conhecida: false,
+      alertar: false,
+      descricao: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+    };
+  }
   const texto = typeof metodo === 'string' && metodo.trim() !== '' ? metodo : null;
   return {
     forma: FORMA_PAGAMENTO.outros,
     conhecida: false,
+    alertar: true,
     descricao:
       texto === null
         ? DESCRICAO_FORMA_NAO_INFORMADA_AMAZON
@@ -591,7 +625,7 @@ export function montarEscritaPagamentoAmazon(
       incidentes.push(INCIDENTE_PEDIDO_AMAZON.pagamentoDivergente);
     }
     if (!veredito.escrever || entrada.valor === null) return fechar(NADA);
-    if (!forma.conhecida) incidentes.push(INCIDENTE_PEDIDO_AMAZON.formaPagamentoDesconhecida);
+    if (forma.alertar) incidentes.push(INCIDENTE_PEDIDO_AMAZON.formaPagamentoDesconhecida);
     return fechar({
       tipo: 'criar',
       corpo: {
@@ -634,8 +668,14 @@ export function montarEscritaPagamentoAmazon(
       formaFinal = forma.forma;
     }
     if (!forma.conhecida && formaFinal === FORMA_PAGAMENTO.outros) {
-      incidentes.push(INCIDENTE_PEDIDO_AMAZON.formaPagamentoDesconhecida);
+      if (forma.alertar) incidentes.push(INCIDENTE_PEDIDO_AMAZON.formaPagamentoDesconhecida);
       if (raw.descricaoPagamento !== forma.descricao) patch.descricaoPagamento = forma.descricao;
+    }
+    // Amazon named the instrument and the pagamento ends with it: the text an
+    // earlier 99 left is stale (`xPag` exists only beside a 99). Never on a
+    // stored forma kept under a 99 leg (that one may be the operator's).
+    if (forma.conhecida && formaFinal === forma.forma && !vazio(raw.descricaoPagamento)) {
+      patch.descricaoPagamento = null;
     }
     // The card, for the forma the pagamento ENDS with. From this leg when it
     // decided that forma; else (a 99 leg beside a stored card forma) the shared

@@ -303,7 +303,25 @@ export interface FieldConfig<TValue = unknown> {
 }
 
 export interface TextColumnFilterOptions {
-  smart?: (input: string) => { op: 'eq' | 'contains'; value: string };
+  /**
+   * The "Inteligente" mode: classifies what the operator typed into the filter
+   * to issue. A `between` answer is a string RANGE (`value` ≤ field ≤
+   * `valueTo`, e.g. a prefix bounded by `'\uf8ff'`), and TableView forces a
+   * `between` field to lead the sort, so the range is an index seek rather than
+   * the regex scan a `contains` is.
+   *
+   * ⚠️ The URL keeps a smart filter as `smart:<value>` and calls this again on
+   * reload, so it must be idempotent on its own `value`.
+   */
+  smart?: (
+    input: string,
+  ) => { op: 'eq' | 'contains'; value: string } | { op: 'between'; value: string; valueTo: string };
+  /**
+   * Label of the "Contém" mode in the mode picker. A column whose substring
+   * search is a full scan says so here, since choosing it is the only way left
+   * to issue one once `smart` stops answering `contains`.
+   */
+  containsLabel?: string;
   allowSuffix?: boolean;
   description: string;
   isValid: (value: string) => boolean;

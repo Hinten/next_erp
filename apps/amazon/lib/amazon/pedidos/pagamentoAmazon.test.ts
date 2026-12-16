@@ -20,6 +20,7 @@ import { gerarCnpj, gerarCpf, pontuarCnpj } from '../testing/documentos';
 import { execucaoAmazon, pedidoAmazon } from '../testing/pedidoWireAmazon';
 import {
   DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+  METODO_PAGAMENTO_NAO_DETALHADO_AMAZON,
   alvoStatusPagamentoAmazon,
   codigoAutorizacaoAmazon,
   execucaoPrincipalAmazon,
@@ -94,6 +95,7 @@ describe('the forma: an EXACT match', () => {
     expect(formaDePagamentoAmazon('CreditCard')).toEqual({
       forma: FORMA_PAGAMENTO.cartao_credito,
       conhecida: true,
+      alertar: false,
       descricao: null,
     });
     expect(formaDePagamentoAmazon('Pix').forma).toBe(FORMA_PAGAMENTO.pix);
@@ -102,7 +104,26 @@ describe('the forma: an EXACT match', () => {
       expect(formaDePagamentoAmazon(outro)).toEqual({
         forma: FORMA_PAGAMENTO.outros,
         conhecida: false,
+        alertar: true,
         descricao: `Amazon: ${outro}`,
+      });
+    }
+  });
+
+  it('★ `Standard` ⇒ 99 "não informada" with NO alert; NEAR-MISS: another case or a space around it alerts like any unknown word', () => {
+    expect(formaDePagamentoAmazon(METODO_PAGAMENTO_NAO_DETALHADO_AMAZON)).toEqual({
+      forma: FORMA_PAGAMENTO.outros,
+      conhecida: false,
+      alertar: false,
+      descricao: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+    });
+    expect(METODO_PAGAMENTO_NAO_DETALHADO_AMAZON).toBe('Standard');
+    for (const quase of ['standard', 'STANDARD', 'Standard ', ' Standard', 'Standards']) {
+      expect(formaDePagamentoAmazon(quase), quase).toEqual({
+        forma: FORMA_PAGAMENTO.outros,
+        conhecida: false,
+        alertar: true,
+        descricao: `Amazon: ${quase}`,
       });
     }
   });
@@ -112,15 +133,17 @@ describe('the forma: an EXACT match', () => {
       expect(formaDePagamentoAmazon(quase), quase).toMatchObject({
         forma: FORMA_PAGAMENTO.outros,
         conhecida: false,
+        alertar: true,
       });
     }
     // A prototype key is no method.
     expect(formaDePagamentoAmazon('constructor').forma).toBe(FORMA_PAGAMENTO.outros);
   });
 
-  it('blank or absent ⇒ 99 "não informada"; a long method is cut to xPag’s 60', () => {
+  it('blank or absent ⇒ 99 "não informada", alerted; a long method is cut to xPag’s 60', () => {
     for (const nada of [undefined, null, '', '   ', 7]) {
       expect(formaDePagamentoAmazon(nada).descricao).toBe(DESCRICAO_FORMA_NAO_INFORMADA_AMAZON);
+      expect(formaDePagamentoAmazon(nada).alertar).toBe(true);
     }
     const longa = formaDePagamentoAmazon('X'.repeat(100)).descricao ?? '';
     expect(longa).toHaveLength(60);
@@ -472,6 +495,23 @@ describe('the CREATE', () => {
     expect(nenhuma.incidentes).toContain('forma-pagamento-desconhecida');
   });
 
+  it('★ a `Standard` leg ⇒ a 99 "não informada" pagamento and NO incidente; NEAR-MISS: `standard` still files forma-pagamento-desconhecida', () => {
+    const padrao = montar(null, entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }));
+    expect(corpoDe(padrao)).toMatchObject({
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON,
+      cartao: null,
+      valor: 20,
+    });
+    expect(padrao.incidentes).toEqual([]);
+    const quase = montar(null, entrada({ execucoes: legs(execucaoAmazon('standard', '20.00')) }));
+    expect(corpoDe(quase)).toMatchObject({
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: 'Amazon: standard',
+    });
+    expect(quase.incidentes).toEqual(['forma-pagamento-desconhecida']);
+  });
+
   it('★ the acquirer: a valid punctuated CNPJ ⇒ its 14 digits; a root, a CPF, one wrong digit ⇒ null + ONE count event, never the value', () => {
     const cnpj = gerarCnpj('112223330001');
     const ok = montar(
@@ -677,8 +717,88 @@ describe('the UPDATE', () => {
     );
     expect(veioPix.forma_de_pagamento).toBe(FORMA_PAGAMENTO.pix);
     expect(veioPix.cartao).toMatchObject({ tpIntegra: '2', bandeira: null });
+    // The 99's text goes with it: `xPag` lives only beside a 99.
+    expect(veioPix.descricaoPagamento).toBeNull();
     expect(veioPix.lastProviderUpdate).toBe(WATERMARK_US);
     expect(veioPix.ultimaModificacao).toBe(NOW_US);
+  });
+
+  it('★ a stored 99 read again as `Standard` ⇒ NO incidente, its text rewritten to "não informada" once; NEAR-MISS: an unknown word on the same 99 still files it', () => {
+    const guardado99 = {
+      ...GUARDADO,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: 'Amazon: Standard',
+      cartao: null,
+    };
+    const padrao = montar(
+      guardado99,
+      entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }),
+    );
+    expect(padrao.incidentes).toEqual([]);
+    expect(padrao.escrita).toMatchObject({
+      tipo: 'atualizar',
+      campos: ['descricaoPagamento'],
+      patch: { descricaoPagamento: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON },
+    });
+    // Already that text ⇒ nothing at all.
+    const igual = montar(
+      { ...guardado99, descricaoPagamento: DESCRICAO_FORMA_NAO_INFORMADA_AMAZON },
+      entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }),
+    );
+    expect(igual.escrita).toEqual({ tipo: 'nada' });
+    expect(igual.incidentes).toEqual([]);
+    const outro = montar(
+      guardado99,
+      entrada({ execucoes: legs(execucaoAmazon('Other', '20.00')) }),
+    );
+    expect(outro.incidentes).toEqual(['forma-pagamento-desconhecida']);
+  });
+
+  it('★ Amazon names the card after a `Standard` 99 ⇒ forma 3 + the brand, and the 99 text cleared', () => {
+    const guardado99 = {
+      ...GUARDADO,
+      forma_de_pagamento: FORMA_PAGAMENTO.outros,
+      descricaoPagamento: 'Amazon: Standard',
+      cartao: null,
+    };
+    const r = montar(
+      guardado99,
+      entrada({
+        execucoes: legs(execucaoAmazon('CreditCard', '20.00', { cardBrand: 'MasterCard' })),
+      }),
+    );
+    expect(r.incidentes).toEqual([]);
+    expect(patchDe(r)).toMatchObject({
+      forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito,
+      cartao: { bandeira: BANDEIRA.mastercard },
+      descricaoPagamento: null,
+    });
+  });
+
+  it('★ a stale 99 text beside a known forma Amazon confirms ⇒ ONLY that text cleared; NEAR-MISS: under a 99 leg the stored forma and its text are left alone', () => {
+    // Upgraded before this rule: forma 3 kept "Amazon: Standard".
+    const velho = { ...GUARDADO, descricaoPagamento: 'Amazon: Standard' };
+    const r = montar(velho, entrada({ execucoes: legs(execucaoAmazon('CreditCard', '20.00')) }));
+    expect(r.escrita).toMatchObject({
+      tipo: 'atualizar',
+      campos: ['descricaoPagamento'],
+      patch: { descricaoPagamento: null },
+    });
+    // A 99 leg never touches a stored known forma (the operator's, maybe), nor its text.
+    const sob99 = montar(velho, entrada({ execucoes: legs(execucaoAmazon('GC', '20.00')) }));
+    expect(sob99.escrita).toEqual({ tipo: 'nada' });
+    const sobPadrao = montar(
+      velho,
+      entrada({ execucoes: legs(execucaoAmazon('Standard', '20.00')) }),
+    );
+    expect(sobPadrao.escrita).toEqual({ tipo: 'nada' });
+    // No text stored ⇒ nothing to clear.
+    expect(
+      montar(
+        { ...GUARDADO, descricaoPagamento: null },
+        entrada({ execucoes: legs(execucaoAmazon('CreditCard', '20.00')) }),
+      ).escrita,
+    ).toEqual({ tipo: 'nada' });
   });
 
   it('★ the card overlay, PER SUBFIELD: a stored non-null subfield is kept while a null one is filled (never a whole-block fill-once)', () => {

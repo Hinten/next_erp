@@ -69,6 +69,68 @@ export function telefoneQueryShapes(input: string): string[] {
   return [...shapes];
 }
 
+/* ------------------------- WhatsApp: the 9th digit ------------------------- */
+
+/**
+ * The other spelling of a BR mobile across the 9th-digit migration, or `null`.
+ *
+ * Every BR mobile gained a leading `9` (ANATEL, 2012–2016), but Meta's WhatsApp
+ * `wa_id` for an account registered before that still carries the OLD 8-digit
+ * subscriber: `551187654321` arrives while the cadastro holds `5511987654321`.
+ * Both name ONE subscriber.
+ *
+ * ⚠️ Scope of the fold — only `55 DD [6-9]XXXXXXX` ↔ `55 DD 9 [6-9]XXXXXXX`:
+ *  - the 8-digit side must start with 6–9, the only first digits old mobiles had;
+ *    `55 DD [2-5]XXXXXXX` is a LANDLINE and never gains a 9;
+ *  - dropping the 9 from `9 [6-9]…` cannot produce another live number, because
+ *    8-digit mobiles no longer exist;
+ *  - a number without the `55` country code is never touched (`+1 …` stays as is).
+ */
+function nonoDigitoTwin(digits: string): string | null {
+  const sem = /^55([1-9]{2})([6-9]\d{7})$/.exec(digits);
+  if (sem) return `55${sem[1]}9${sem[2]}`;
+  const com = /^55([1-9]{2})9([6-9]\d{7})$/.exec(digits);
+  if (com) return `55${com[1]}${com[2]}`;
+  return null;
+}
+
+/**
+ * Every shape a cadastro `telefone` may hold for a WhatsApp phone (already
+ * international, so the BR length heuristic never applies): the number, its
+ * 9th-digit twin, and the raw 10/11-digit local form of both that the migrated
+ * corpus stores. For `where('telefone', 'in', …)` — at most four values.
+ */
+export function telefoneShapesWhatsapp(phone: string): string[] {
+  const digits = normalizeTelefoneInternacional(phone);
+  if (!digits) return [];
+  const twin = nonoDigitoTwin(digits);
+  const all = [digits, ...(twin ? [twin] : [])].flatMap((d) => telefoneQueryShapes(`+${d}`));
+  return [...new Set(all)];
+}
+
+/**
+ * Whether a stored cadastro `telefone` names the same subscriber as a WhatsApp
+ * phone — exactly the rows {@link telefoneShapesWhatsapp} would match.
+ */
+export function telefoneCorrespondeWhatsapp(
+  armazenado: string | null | undefined,
+  whatsapp: string,
+): boolean {
+  if (!armazenado) return false;
+  const stored = armazenado.replace(/\D/g, '');
+  return stored !== '' && telefoneShapesWhatsapp(whatsapp).includes(stored);
+}
+
+/**
+ * The phone to STORE for a WhatsApp contact: international digits, with a BR
+ * mobile always in its current 13-digit form (the 9th digit restored).
+ */
+export function telefoneCanonicoWhatsapp(phone: string): string | null {
+  const digits = normalizeTelefoneInternacional(phone);
+  if (!digits) return null;
+  return /^55[1-9]{2}[6-9]\d{7}$/.test(digits) ? nonoDigitoTwin(digits) : digits;
+}
+
 /* --------------------------------- display --------------------------------- */
 
 /**

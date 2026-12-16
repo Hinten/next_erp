@@ -133,7 +133,13 @@ describe('POST /api/webhooks/mercado-livre', () => {
     // but only stopping here avoids paying for the enqueue, the function
     // invocation and the conta lookup — and `user-products-families` fires on
     // every family change for a User-Products seller.
-    for (const topic of ['public_offers', 'public_candidates', 'user-products-families']) {
+    for (const topic of [
+      'public_offers',
+      'public_candidates',
+      'user-products-families',
+      // The spelling live traffic actually sends (2026-12-14/15).
+      'user_products_families',
+    ]) {
       h.enqueue.mockClear();
       const res = await POST(req({ _id: `ign-${topic}`, resource: '/x/1', topic, user_id: 1 }));
       expect(res.status).toBe(200);

@@ -31,6 +31,7 @@ import {
   assertNotaBuildable,
   buildGeneratorInput,
   buildGenItems,
+  descontoDoPedidoNaNota,
   isInterstateFor,
   modoGruposFor,
   rtcDaNota,
@@ -820,6 +821,137 @@ describe('buildGeneratorInput — frete FOB fora da nota, marketplace', () => {
     expect(out.pagXml).not.toContain('Pagamento via marketplace');
     expect(out.pagXml).toContain('<vPag>100.00</vPag>');
     expect(out.pagXml).toContain('<vPag>10.00</vPag>');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Marketplace: the pedido-level discount is the other amount a payment can
+// carry above vNF. Mercado Livre records `transaction_amount + shipping_cost`
+// while its coupon (`descontoTotal = Σ coupon_amount`) lowers vNF — pedido
+// 2000020217028288: 47.43 recorded on a 32.72 nota = 12.99 FOB freight + a
+// 1.72 coupon, refused 866 by the freight-only allowance.
+// ---------------------------------------------------------------------------
+
+describe('buildGeneratorInput — desconto do pedido (cupom), marketplace', () => {
+  const emitir = (bundle: PedidoBundle, items: FiscalItem[] = ITEM_100) =>
+    buildGeneratorInput(bundle, items, 7, 1, 'homologacao');
+
+  it('the real shape: 47.43 on a 32.72 nota = 12.99 FOB freight + 1.72 coupon', () => {
+    const out = emitir(
+      fullBundle({
+        pagamentos: [{ valor: 47.43, forma_de_pagamento: FORMA_PAGAMENTO.deposito_bancario }],
+        frete: { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 12.99 } as FreteDoPedido,
+        pedido: { descontoTotal: 1.72 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+      [item({ precoDeVenda: 34.44, quantidade: 1 })],
+    );
+    expectUmOutrosMarketplace(out.pagXml, '32.72');
+    // The nota's own value is untouched: the coupon is still its discount.
+    expect(out.totalXml).toContain('<vDesc>1.72</vDesc>');
+    expect(out.totalXml).toContain('<vNF>32.72</vNF>');
+  });
+
+  it('a coupon with no freight at all → the same single payment', () => {
+    const out = emitir(
+      fullBundle({
+        pagamentos: [cartao(100)],
+        pedido: { descontoTotal: 5 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '95.00');
+  });
+
+  it('⚠️ near-miss: one cent ABOVE freight + coupon → still throws 866', () => {
+    // vNF 95; allowance 10 + 5 = 15; surplus 20.01.
+    const bundle = fullBundle({
+      pagamentos: [cartao(115.01)],
+      frete: FRETE_FOB_10,
+      pedido: { descontoTotal: 5 },
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => emitir(bundle)).toThrow(/115\.01.*95\.00.*866/s);
+  });
+
+  it('⚠️ near-miss: a UNIT discount widens nothing — only descontoTotal does', () => {
+    // The unit discount lowers vNF to 95, but it is not what a gross-recorded
+    // payment carries: 110 recorded leaves 15 against a 10 freight.
+    const bundle = fullBundle({
+      pagamentos: [cartao(110)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    const items = [item({ precoDeVenda: 100, quantidade: 1, descontoUnitario: 5 })];
+    expect(() => emitir(bundle, items)).toThrow(/866/);
+  });
+
+  it('⚠️ near-miss: off a marketplace the coupon plays no part → still throws 866', () => {
+    const bundle = fullBundle({
+      pagamentos: [{ valor: 100, forma_de_pagamento: FORMA_PAGAMENTO.pix }],
+      pedido: { descontoTotal: 5 },
+      integracaoTipo: INTEGRACAO_TIPO.balcao,
+    });
+    expect(() => emitir(bundle)).toThrow(/866/);
+  });
+
+  it('a CIF freight is IN vNF: the coupon alone is the allowance', () => {
+    // vNF = 100 − 5 + 10 vFrete = 105; 110 recorded on two legs → surplus 5.
+    const out = emitir(
+      fullBundle({
+        pagamentos: [cartao(100), cartao(10)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+        pedido: { descontoTotal: 5 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '105.00');
+  });
+
+  it('⚠️ near-miss: a CIF freight is never part of the allowance → throws 866', () => {
+    // 120 on a 105 nota: surplus 15 = CIF freight 10 + coupon 5. Counting the
+    // CIF freight would wave it through; it is already inside vNF.
+    const bundle = fullBundle({
+      pagamentos: [cartao(100), cartao(20)],
+      frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+      pedido: { descontoTotal: 5 },
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => emitir(bundle)).toThrow(/866/);
+  });
+
+  it('⚠️ the CIF single-payment override keeps its real tPag (Σ is the WIRE one)', () => {
+    // A lone 110 on a CIF 105 nota already goes out as vPag = vNF. Measured on
+    // the RECORDED 110 it would look like a 5 surplus and be replaced.
+    const out = emitir(
+      fullBundle({
+        pagamentos: [cartao(110)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+        pedido: { descontoTotal: 5 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).not.toContain('Pagamento via marketplace');
+    expect(out.pagXml).toContain('<tPag>03</tPag>');
+    expect(out.pagXml).toContain('<vPag>105.00</vPag>');
+  });
+});
+
+describe('descontoDoPedidoNaNota — the discount that reaches vNF', () => {
+  it('reads descontoTotal, rounded', () => {
+    expect(descontoDoPedidoNaNota(ITEM_100, bundleWith(OP, { descontoTotal: 1.724 }))).toBe(1.72);
+  });
+
+  it.each([[undefined], [null], [0], [-3], ['abc'], [Number.NaN]])(
+    'a %s descontoTotal is no discount',
+    (descontoTotal) => {
+      expect(descontoDoPedidoNaNota(ITEM_100, bundleWith(OP, { descontoTotal }))).toBe(0);
+    },
+  );
+
+  it('is 0 when no item composes the total — nothing to apportion it over', () => {
+    const items = [item({ imposto: IMPOSTO_FORA_DO_TOTAL as never })];
+    expect(descontoDoPedidoNaNota(items, bundleWith(OP, { descontoTotal: 5 }))).toBe(0);
   });
 });
 

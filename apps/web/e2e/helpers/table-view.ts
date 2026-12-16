@@ -140,7 +140,9 @@ export async function applyTextFilter(
   const popover = await openColumnFilter(page, columnLabel);
   if (mode) {
     await popover.getByRole('combobox', { name: 'Modo de busca', exact: true }).click();
-    await popover.getByRole('option', { name: mode, exact: true }).click();
+    // A column may append a warning to a mode's label (/pedidos' Número shows
+    // "Contém (lento: …)"), so match the mode name with an optional "(…)" suffix.
+    await popover.getByRole('option', { name: new RegExp(`^${mode}(?: \\(.*\\))?$`) }).click();
   }
   const input = mode
     ? popover.getByLabel(

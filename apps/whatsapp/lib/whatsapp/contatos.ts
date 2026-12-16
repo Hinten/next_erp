@@ -1,4 +1,4 @@
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import type { DocumentSnapshot, Firestore, Transaction } from 'firebase-admin/firestore';
 import {
   clienteCollection,
   conversaCollection,
@@ -6,8 +6,15 @@ import {
   integracaoCollection,
   whatsappIdentidadeCollection,
   whatsappConversaCollection,
+  whatsappVinculoCollection,
 } from '@delfrance/data/admin/collections';
-import { normalizeTelefoneInternacional, telefoneQueryShapes } from '@delfrance/core/phone';
+import {
+  formatTelefoneInternacional,
+  normalizeTelefoneInternacional,
+  telefoneCanonicoWhatsapp,
+  telefoneCorrespondeWhatsapp,
+  telefoneShapesWhatsapp,
+} from '@delfrance/core/phone';
 import { corToEtiquetaArgb } from '@delfrance/core/cor';
 import {
   ESTADO_CONVERSA,
@@ -21,6 +28,10 @@ import {
   buildClienteBuscaPatch,
   buildClienteTelefonePatch,
   ClienteTelefoneConflitoError,
+  escolherClienteAmbiguo,
+  nomeDoContato,
+  nomePlaceholder,
+  normalizeNome,
 } from '@delfrance/schemas';
 import { sha256Hex } from './ids';
 
@@ -87,21 +98,111 @@ export function identidadesDoContato(contato: ContatoWhatsapp): IdentidadeWhatsa
     });
   return result;
 }
-export function nomeIdentificado(nome: string | null | undefined, recebido: string | null): string {
-  return !nome || ['anônimo', 'anonimo'].includes(nome.toLowerCase())
-    ? recebido || nome || 'Cliente'
-    : nome;
+/**
+ * The name a WhatsApp contact gives a stored name, or `null` to keep it.
+ *
+ * A real name (operator-typed or received earlier) is never replaced. A
+ * {@link nomePlaceholder} — empty, `Anônimo`, ONE character, or a phone — yields
+ * to a real received name, else to the formatted phone (Lucas, 2026-12-15:
+ * "one character → the phone number"). With nothing stored, even a
+ * placeholder received name beats none.
+ */
+export function nomeAtualizado(
+  atual: string | null | undefined,
+  recebido: string | null,
+  telefone: string | null,
+): string | null {
+  if (!nomePlaceholder(atual)) return null;
+  const real = normalizeNome(recebido);
+  const melhor =
+    real != null && !nomePlaceholder(real)
+      ? real
+      : telefone
+        ? formatTelefoneInternacional(telefone)
+        : normalizeNome(atual) == null
+          ? real
+          : null;
+  return melhor != null && melhor !== atual ? melhor : null;
+}
+export function nomeIdentificado(
+  nome: string | null | undefined,
+  recebido: string | null,
+  telefone: string | null = null,
+): string {
+  return (
+    nomeAtualizado(nome, recebido, telefone) ?? (normalizeNome(nome) != null ? nome! : 'Cliente')
+  );
+}
+/** The phone a placeholder name is replaced with: the canonical 9th-digit form. */
+export function telefoneDoNome(contato: Pick<ContatoWhatsapp, 'telefone'>): string | null {
+  return contato.telefone ? telefoneCanonicoWhatsapp(contato.telefone) : null;
 }
 export function telefoneAtual(cliente: Pick<Cliente, 'telefone'>): string | null {
   return normalizeTelefoneInternacional(cliente.telefone ?? '');
 }
+/** Rows read per lookup; rule 6 picks among them. More is a cadastro problem, not a routing one. */
+export const LIMITE_CADASTROS_POR_TELEFONE = 10;
+/** Clientes whose MAIN phone is this WhatsApp number, both 9th-digit spellings included. */
 export async function clientesPorTelefone(tx: Transaction, db: Firestore, telefone: string) {
   return tx.get(
     clienteCollection
       .ref(db, {})
-      .where('telefone', 'in', telefoneQueryShapes('+' + telefone))
-      .limit(2),
+      .where('telefone', 'in', telefoneShapesWhatsapp(telefone))
+      .limit(LIMITE_CADASTROS_POR_TELEFONE),
   );
+}
+/**
+ * The deterministic id of the cliente an unknown contact creates on its own: one
+ * per phone (canonical 9th-digit form), or per portfolio BSUID when there is no
+ * phone. Concurrent first messages therefore converge on ONE cliente (rule 7,
+ * tier 0), and the same number writing to two integrations shares it.
+ */
+export function clienteAutomaticoWhatsappId(contato: ContatoWhatsapp): string | null {
+  const telefone = contato.telefone ? telefoneCanonicoWhatsapp(contato.telefone) : null;
+  if (telefone) return sha256Hex(JSON.stringify(['whatsapp-cliente', 'telefone', telefone]));
+  if (contato.bsuid && contato.portfolioId)
+    return sha256Hex(
+      JSON.stringify(['whatsapp-cliente', 'bsuid', contato.portfolioId, contato.bsuid]),
+    );
+  return null;
+}
+/** The cliente an unknown contact creates: its profile name, else its phone. */
+export function novoClienteWhatsapp(contato: ContatoWhatsapp, agora: number): Cliente {
+  const telefone = contato.telefone ? telefoneCanonicoWhatsapp(contato.telefone) : null;
+  const nome = nomeDoContato([contato.nome], telefone);
+  return clienteCollection.parse({
+    nome,
+    telefone,
+    ...buildClienteBuscaPatch({ nome, telefone }),
+    // Same as the manual create; a BSUID-only cliente leaves the phone to a later import.
+    telefoneGerenciado: telefone != null,
+    timestamp: agora,
+    ultimaModificacao: agora,
+  });
+}
+/**
+ * The motive of a contact still waiting in the manual queue, or `null`. While an
+ * operator has not decided, later messages join the queue instead of being linked
+ * automatically, so the operator's decision is never pre-empted by a second one.
+ */
+async function motivoVinculoAguardando(
+  tx: Transaction,
+  db: Firestore,
+  contato: ContatoWhatsapp,
+): Promise<string | null> {
+  const ids = new Set<string>();
+  if (contato.bsuid) ids.add(identidadeWhatsappId(contato.integracaoId, 'bsuid', contato.bsuid));
+  if (contato.telefone)
+    ids.add(identidadeWhatsappId(contato.integracaoId, 'telefone', contato.telefone));
+  const snaps = await Promise.all(
+    [...ids].map((id) => tx.get(whatsappVinculoCollection.docRef(db, {}, id))),
+  );
+  for (const snap of snaps) {
+    if (!snap.exists) continue;
+    const vinculo = whatsappVinculoCollection.parseRead(snap.data());
+    if (vinculo.estado === 'aguardando') return vinculo.motivo;
+  }
+  return null;
 }
 
 /** Reads the reservation and conversation before returning a write closure. */
@@ -203,9 +304,12 @@ export async function prepararConversa(
             timestamp: contato.timestamp,
           }),
         );
-      } else if (update || nomeIdentificado(current?.nome, nome) !== current?.nome) {
+      } else if (
+        update ||
+        nomeIdentificado(current?.nome, nome, telefoneDoNome(contato)) !== current?.nome
+      ) {
         tx.update(conversaRef, {
-          nome: nomeIdentificado(current?.nome, nome),
+          nome: nomeIdentificado(current?.nome, nome, telefoneDoNome(contato)),
           whatsappDestino: destino,
           externalLink:
             destino.tipo === 'telefone'
@@ -224,100 +328,189 @@ export type ValidarReplayContato = (
   planned: { clienteId: string; conversaId: string },
 ) => Promise<void>;
 
-/** Every identity proof and canonical reservation is read in the winning transaction. */
+/**
+ * Resolves an inbound contact to a cliente with as little operator work as
+ * possible (Lucas, 2026-12-15), in this order — the legacy `discover_user.dart`
+ * order, which #1084 had cut short at step 2:
+ *
+ *  0. a contact still waiting in the manual queue keeps waiting there;
+ *  1. a known WhatsApp identity (the `whatsappIdentidades` claim): an active BSUID
+ *     wins; an active phone claim routes to its cliente — "same cliente, unless
+ *     taken": when that cliente no longer has the number as its main phone AND
+ *     another cliente does, an automatic claim follows the cadastro (a manual one
+ *     never moves);
+ *  2. the cadastro: clientes whose MAIN phone is this number, 9th-digit spellings
+ *     included; several → migration rule 6 ({@link escolherClienteAmbiguo});
+ *  3. nobody: a new cliente, created in the same transaction under a deterministic
+ *     id ({@link clienteAutomaticoWhatsappId}).
+ *
+ * Every automatic choice other than a plain match leaves an event in the chat.
+ * An operator-decided replay (`validarReplay`) decides nothing automatically: it
+ * re-applies the operator's decision or stays pending, as before.
+ *
+ * Every identity proof and canonical reservation is read in the winning transaction.
+ */
 export async function resolverContatoWhatsapp(
   db: Firestore,
   contato: ContatoWhatsapp,
   validarReplay?: ValidarReplayContato,
   options: { ultimaMensagemEm?: number | null } = {},
 ): Promise<ResolucaoContato> {
-  if (contato.bsuid && !contato.portfolioId)
+  // Without a portfolio a BSUID identifies nobody, but the phone still does
+  // (`identidadesDoContato` skips the BSUID), so only a phoneless contact waits.
+  const specs = identidadesDoContato(contato);
+  if (!specs.length)
     return {
       kind: 'pending',
-      motivo: 'Configure o portfólio empresarial da integração para identificar este BSUID.',
+      motivo:
+        contato.bsuid && !contato.portfolioId
+          ? 'Configure o portfólio empresarial da integração para identificar este BSUID.'
+          : 'Contato sem identidade utilizável.',
     };
-  const specs = identidadesDoContato(contato);
-  if (!specs.length) return { kind: 'pending', motivo: 'Contato sem identidade utilizável.' };
-  return db.runTransaction(async (tx) => {
+  const automatico = !validarReplay;
+  const usaBsuid = specs[0]!.tipo === 'bsuid';
+  return db.runTransaction(async (tx): Promise<ResolucaoContato> => {
     const contaSnap = await tx.get(integracaoCollection.docRef(db, {}, contato.integracaoId));
     if (!contaSnap.exists) return { kind: 'pending', motivo: 'Integração não encontrada.' };
     const conta = integracaoCollection.parseRead(contaSnap.data());
-    if (contato.bsuid && conta.portfolioId !== contato.portfolioId)
+    if (usaBsuid && conta.portfolioId !== contato.portfolioId)
       return { kind: 'pending', motivo: 'O portfólio da integração mudou; reprocesse a mensagem.' };
+    // 0. The operator's pending decision is never pre-empted by an automatic one.
+    if (automatico) {
+      const aguardando = await motivoVinculoAguardando(tx, db, contato);
+      if (aguardando != null) return { kind: 'pending', motivo: aguardando };
+    }
     const snaps = await Promise.all(
       specs.map((spec) => tx.get(whatsappIdentidadeCollection.docRef(db, {}, spec.id))),
     );
     const identities = snaps.map((snap) =>
       snap.exists ? whatsappIdentidadeCollection.parseRead(snap.data()) : null,
     );
-    const primaryIdentity = identities[0];
+    const primaryStored = identities[0];
     const ignoredPhoneIds = new Set(
-      primaryIdentity?.tipo === 'bsuid' &&
-        primaryIdentity.ativa &&
-        primaryIdentity.confirmadaManualmente
-        ? primaryIdentity.aliasesTelefoneIgnorados
+      primaryStored?.tipo === 'bsuid' && primaryStored.ativa && primaryStored.confirmadaManualmente
+        ? primaryStored.aliasesTelefoneIgnorados
         : [],
     );
     const ignorePhone = (index: number) =>
       specs[index]?.tipo === 'telefone' && ignoredPhoneIds.has(specs[index]!.id);
-    const effectiveIdentities = identities.filter((_, index) => !ignorePhone(index));
-    const ids = new Set(
-      effectiveIdentities
-        .filter(
-          (identity) =>
-            identity && (identity.ativa || (identity.tipo === 'bsuid' && identity.sucessoraId)),
-        )
-        .map((identity) => identity!.clienteId),
-    );
-    if (ids.size > 1)
-      return { kind: 'pending', motivo: 'Identidades vinculadas a clientes diferentes.' };
-    const candidates =
-      contato.telefone &&
-      !specs.some((spec, index) => spec.tipo === 'telefone' && ignorePhone(index))
-        ? await clientesPorTelefone(tx, db, contato.telefone)
-        : null;
-    // Only the received phone's own confirmation can override its cadastro ambiguity.
-    // A reviewed BSUID may ignore the specific phone aliases filtered above, not new ones.
-    const phoneManuallyConfirmed = effectiveIdentities.some(
-      (identity) =>
-        identity?.tipo === 'telefone' && identity.ativa && identity.confirmadaManualmente,
-    );
-    if (!phoneManuallyConfirmed && candidates && candidates.size > 1)
-      return { kind: 'pending', motivo: 'Telefone corresponde a vários clientes.' };
-    const candidateId = candidates?.docs[0]?.id ?? null;
-    let clienteId = [...ids][0] ?? null;
-    if (!phoneManuallyConfirmed && clienteId && candidateId && clienteId !== candidateId)
-      return {
-        kind: 'pending',
-        motivo: 'Telefone e identidade WhatsApp indicam clientes diferentes.',
-      };
-    clienteId ??= candidateId;
-    if (!clienteId)
-      return {
-        kind: 'pending',
-        motivo: 'Nenhum cliente identificado. Escolha um cliente ou confirme um novo cadastro.',
-      };
-    const clienteSnap = await tx.get(clienteCollection.docRef(db, {}, clienteId));
-    if (!clienteSnap.exists)
-      return { kind: 'pending', motivo: 'O cliente vinculado não existe mais.' };
-    const cliente = clienteCollection.parseRead(clienteSnap.data());
-    const nome = nomeIdentificado(cliente.nome, contato.nome);
-    const strong = effectiveIdentities.find((identity) => identity?.tipo === 'bsuid');
-    for (const identity of effectiveIdentities) {
+    const iTelefone = specs.findIndex((spec) => spec.tipo === 'telefone');
+    const telefoneUsavel = iTelefone >= 0 && !ignorePhone(iTelefone);
+    const bsuid = usaBsuid ? identities[0] : null;
+    const telefone = telefoneUsavel ? identities[iTelefone] : null;
+    const cadastro =
+      contato.telefone && telefoneUsavel
+        ? (await clientesPorTelefone(tx, db, contato.telefone)).docs
+        : [];
+    const noCadastro = (id: string) => cadastro.some((doc) => doc.id === id);
+
+    // 1. A known WhatsApp identity.
+    let clienteId: string | null = null;
+    /** Spec indexes whose stored claim is overwritten to point at the chosen cliente. */
+    const reapontar = new Set<number>();
+    /** A phone the cadastro gives to someone else is not claimed for a BSUID's cliente. */
+    let criarTelefone = true;
+    if (bsuid && (bsuid.ativa || bsuid.sucessoraId)) {
+      clienteId = bsuid.clienteId;
+      criarTelefone = !cadastro.length || noCadastro(clienteId);
+    } else if (telefone?.ativa) {
+      // A number handed to a new owner AUTOMATICALLY (below) records when, as
+      // `vinculadaDesde`. A late message from before it — a retry, a sweep
+      // re-drive — may be the previous owner's, so it is never filed in the new
+      // one's chat. Strictly before: a redelivery of the message that moved the
+      // number still reaches its new owner.
+      if (contato.timestamp < (telefone.vinculadaDesde ?? -Infinity))
+        return {
+          kind: 'pending',
+          motivo: 'Mensagem anterior à troca de dono deste número. Confirme o cliente.',
+        };
+      clienteId = telefone.clienteId;
       if (
-        identity?.tipo === 'telefone' &&
-        (!identity.ativa || identity.telefoneClienteNoVinculo !== telefoneAtual(cliente))
+        automatico &&
+        !telefone.confirmadaManualmente &&
+        cadastro.length &&
+        !noCadastro(telefone.clienteId)
       ) {
-        if (!strong)
+        clienteId = null;
+        reapontar.add(iTelefone);
+      }
+    } else if (telefone) {
+      // Retired by a number change. A message from before that change is history
+      // of the old cliente, for an operator; a later one is a new owner.
+      if (!automatico || contato.timestamp <= (telefone.ultimaTransicaoEm ?? -Infinity))
+        return {
+          kind: 'pending',
+          motivo: 'O vínculo deste telefone está inativo. Confirme o cliente.',
+        };
+      reapontar.add(iTelefone);
+    }
+    let clienteSnap: DocumentSnapshot | null = clienteId
+      ? await tx.get(clienteCollection.docRef(db, {}, clienteId))
+      : null;
+    if (clienteSnap && !clienteSnap.exists) {
+      const apagado = clienteId;
+      const via = identities.find((identity) => identity?.clienteId === apagado);
+      if (!automatico || !via?.ativa)
+        return { kind: 'pending', motivo: 'O cliente vinculado não existe mais.' };
+      // The claimed cliente was deleted: decide again, and move its claims.
+      identities.forEach((identity, i) => {
+        if (identity?.ativa && identity.clienteId === apagado && !ignorePhone(i)) reapontar.add(i);
+      });
+      clienteId = null;
+      clienteSnap = null;
+    }
+
+    let novo: Cliente | null = null;
+    let ambiguos = 0;
+    if (!clienteId) {
+      // 2. The cadastro, by main phone.
+      if (cadastro.length > 1 && !automatico)
+        return { kind: 'pending', motivo: 'Telefone corresponde a vários clientes.' };
+      if (cadastro.length) {
+        const escolhido =
+          cadastro.length === 1
+            ? cadastro[0]!
+            : escolherClienteAmbiguo(
+                cadastro.map((doc) => {
+                  const lido = clienteCollection.parseRead(doc.data());
+                  return { id: doc.id, cpf_cnpj: lido.cpf_cnpj, timestamp: lido.timestamp, doc };
+                }),
+              ).doc;
+        ambiguos = cadastro.length > 1 ? cadastro.length : 0;
+        clienteId = escolhido.id;
+        clienteSnap = escolhido;
+      } else {
+        // 3. Nobody: create the cliente.
+        const autoId = automatico ? clienteAutomaticoWhatsappId(contato) : null;
+        if (!autoId)
           return {
             kind: 'pending',
-            motivo:
-              'O vínculo deste telefone está inativo ou o cadastro mudou. Confirme o cliente.',
+            motivo: 'Nenhum cliente identificado. Escolha um cliente ou confirme um novo cadastro.',
           };
+        const existente = await tx.get(clienteCollection.docRef(db, {}, autoId));
+        if (existente.exists) {
+          // The id names the number the cliente was created FROM, not its owner
+          // today. Step 2 already found every cliente whose main phone IS this
+          // number, so one found here has moved to another number since (a
+          // provider number change, an operator edit) — and this number may now
+          // be someone else's, recycled. Never hand it back automatically.
+          const atual = clienteCollection.parseRead(existente.data()).telefone;
+          if (!contato.telefone || !telefoneCorrespondeWhatsapp(atual, contato.telefone))
+            return {
+              kind: 'pending',
+              motivo:
+                'Este número já pertenceu a outro cliente, que mudou de número. Confirme o cliente.',
+            };
+          clienteSnap = existente;
+        } else novo = novoClienteWhatsapp(contato, Date.now());
+        clienteId = autoId;
       }
     }
+    const cliente = novo ?? clienteCollection.parseRead(clienteSnap!.data());
+    const telefoneNome = telefoneDoNome(contato);
+    const nomeNovo = novo ? null : nomeAtualizado(cliente.nome, contato.nome, telefoneNome);
+    const nome = nomeIdentificado(cliente.nome, contato.nome, telefoneNome);
     const primary = specs[0]!;
-    const primaryStored = identities[0];
     const prepared = await prepararConversa(
       tx,
       db,
@@ -326,30 +519,86 @@ export async function resolverContatoWhatsapp(
       nome,
       conta,
       primary,
-      primaryStored?.ativa !== false,
+      primaryStored?.ativa !== false || reapontar.has(0),
       options,
     );
     await validarReplay?.(tx, { clienteId, conversaId: prepared.conversaId });
     // No reads after this point.
-    if (nome !== cliente.nome && contato.nome)
-      tx.update(clienteSnap.ref, { nome, ultimaModificacao: Date.now() });
+    const clienteRef = clienteCollection.docRef(db, {}, clienteId);
+    if (novo) tx.create(clienteRef, novo);
+    else if (nomeNovo != null)
+      tx.update(clienteRef, {
+        nome: nomeNovo,
+        ...buildClienteBuscaPatch({ nome: nomeNovo }),
+        ultimaModificacao: Date.now(),
+      });
+    const telefoneVinculo = telefoneAtual(cliente);
+    const historico = primaryStored?.ativa === false && !reapontar.has(0);
+    const escolhido = clienteId;
     specs.forEach((spec, i) => {
-      if (primaryStored?.ativa !== false && !ignorePhone(i) && !snaps[i]!.exists)
-        tx.create(
-          whatsappIdentidadeCollection.docRef(db, {}, spec.id),
+      if (ignorePhone(i)) return;
+      const ref = whatsappIdentidadeCollection.docRef(db, {}, spec.id);
+      const stored = identities[i];
+      const claim = {
+        escopo: spec.escopo,
+        tipo: spec.tipo,
+        valor: spec.valor,
+        clienteId: escolhido,
+        ativa: true,
+        sucessoraId: null,
+        confirmadaManualmente: false,
+        telefoneClienteNoVinculo: telefoneVinculo,
+      };
+      if (reapontar.has(i)) {
+        const novoDono =
+          spec.tipo === 'telefone' && stored != null && stored.clienteId !== escolhido;
+        tx.set(
+          ref,
           whatsappIdentidadeCollection.parse({
-            escopo: spec.escopo,
-            tipo: spec.tipo,
-            valor: spec.valor,
-            clienteId,
-            ativa: true,
-            sucessoraId: null,
-            ultimaTransicaoEm: null,
-            telefoneClienteNoVinculo: telefoneAtual(cliente),
+            ...claim,
+            ultimaTransicaoEm: stored?.ultimaTransicaoEm ?? null,
+            // A phone that changes owner here records when: the ownership boundary.
+            vinculadaDesde: novoDono ? contato.timestamp : (stored?.vinculadaDesde ?? null),
           }),
         );
+      } else if (!stored) {
+        if (historico || (spec.tipo === 'telefone' && !criarTelefone)) return;
+        tx.create(ref, whatsappIdentidadeCollection.parse({ ...claim, ultimaTransicaoEm: null }));
+      } else if (
+        spec.tipo === 'telefone' &&
+        stored.ativa &&
+        stored.clienteId === escolhido &&
+        stored.telefoneClienteNoVinculo !== telefoneVinculo
+      ) {
+        // The number still writes as this cliente after its cadastro changed:
+        // that is the proof the outbound guard asks for before replying to it.
+        tx.update(ref, { telefoneClienteNoVinculo: telefoneVinculo });
+      }
     });
     prepared.write();
+    const quantos =
+      ambiguos >= LIMITE_CADASTROS_POR_TELEFONE ? `${ambiguos} ou mais` : String(ambiguos);
+    const evento = novo
+      ? 'Cliente criado automaticamente a partir do WhatsApp.'
+      : ambiguos
+        ? `Telefone encontrado em ${quantos} cadastros; conversa vinculada automaticamente a ${nome}.`
+        : reapontar.size
+          ? `Este número está no cadastro de ${nome}; conversa vinculada automaticamente.`
+          : null;
+    if (evento)
+      tx.set(
+        mensagemCollection.docRef(
+          db,
+          { conversaId: prepared.conversaId },
+          'evento_vinculo_' + primary.id,
+        ),
+        mensagemCollection.parse({
+          tipo: TIPO_MENSAGEM.evento,
+          estadoEnvio: ESTADO_ENVIO.salva,
+          conteudo: evento,
+          timestamp: contato.timestamp,
+        }),
+      );
     return {
       kind: 'resolved',
       clienteId,
@@ -361,6 +610,25 @@ export async function resolverContatoWhatsapp(
 }
 
 /** Provider transitions are conditional on BOTH their event clock and the predecessor. */
+/**
+ * The predecessor phone the cadastro guard compares against. The resolver matches
+ * and stores a Brazilian mobile in its 9th-digit form (`telefoneCanonicoWhatsapp`)
+ * while Meta's wa_id may keep the old 8-digit one, and the shared guard compares
+ * by shape only — so when the cliente's main phone IS the provider's number in its
+ * other spelling, hand the guard the stored spelling. A different number still
+ * fails it: the guard exists to catch a cadastro that moved since identification.
+ */
+function telefoneAnteriorDaTransicao(
+  telefoneCliente: string | null | undefined,
+  contato: ContatoWhatsapp,
+  old: { telefoneClienteNoVinculo?: string | null },
+): string | null {
+  const anterior = contato.telefone ?? old.telefoneClienteNoVinculo ?? null;
+  return contato.telefone && telefoneCorrespondeWhatsapp(telefoneCliente, contato.telefone)
+    ? (telefoneCliente ?? anterior)
+    : anterior;
+}
+
 export async function aplicarTransicaoWhatsapp(
   db: Firestore,
   contato: ContatoWhatsapp,
@@ -386,6 +654,16 @@ export async function aplicarTransicaoWhatsapp(
     const oldSnap = await tx.get(oldRef);
     if (!oldSnap.exists) return { kind: 'pending', motivo: 'Identidade anterior não vinculada.' };
     const old = whatsappIdentidadeCollection.parseRead(oldSnap.data());
+    // The same ownership boundary the resolver applies to messages: a number
+    // change sent before this phone moved to its current owner was the PREVIOUS
+    // owner's, and applying it would rewrite the current one's cadastro and hand
+    // them the previous owner's new number. System events reach this function
+    // directly, never through the resolver, so the check lives here too.
+    if (contato.timestamp < (old.vinculadaDesde ?? -Infinity))
+      return {
+        kind: 'pending',
+        motivo: 'Troca de número anterior à troca de dono deste número. Revise o contato.',
+      };
     const clienteRef = clienteCollection.docRef(db, {}, old.clienteId);
     const clienteSnap = await tx.get(clienteRef);
     const contaSnap = await tx.get(integracaoCollection.docRef(db, {}, contato.integracaoId));
@@ -449,7 +727,7 @@ export async function aplicarTransicaoWhatsapp(
           : buildClienteTelefonePatch(cliente, {
               tipo: 'whatsapp',
               telefone: newPhone,
-              telefoneAnterior: contato.telefone ?? old.telefoneClienteNoVinculo,
+              telefoneAnterior: telefoneAnteriorDaTransicao(cliente.telefone, contato, old),
             });
     } catch (error) {
       if (!(error instanceof ClienteTelefoneConflitoError)) throw error;
@@ -498,10 +776,14 @@ export async function aplicarTransicaoWhatsapp(
         sucessoraId: newSpecs[0]!.id,
         ultimaTransicaoEm: contato.timestamp,
       });
-    newSpecs.forEach((spec) =>
+    newSpecs.forEach((spec, i) =>
       tx.set(
         whatsappIdentidadeCollection.docRef(db, {}, spec.id),
         whatsappIdentidadeCollection.parse({
+          // A target that already belonged to this cliente keeps its own boundary.
+          vinculadaDesde: newSnaps[i]?.exists
+            ? whatsappIdentidadeCollection.parseRead(newSnaps[i].data()).vinculadaDesde
+            : null,
           escopo: spec.escopo,
           tipo: spec.tipo,
           valor: spec.valor,

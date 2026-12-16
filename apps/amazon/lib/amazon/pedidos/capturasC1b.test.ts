@@ -655,6 +655,7 @@ describe('★ C1b — the first real PENDING read (c1-pendente), on first sight'
     expect(formaDePagamentoAmazon('Installments')).toEqual({
       forma: FORMA_PAGAMENTO.outros,
       conhecida: false,
+      alertar: true,
       descricao: 'Amazon: Installments',
     });
     const order = pedido('c1-pendente.json');

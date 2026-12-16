@@ -177,6 +177,36 @@ const CONV_PATH = `chat/${CONV_ID}/mensagem`;
 /** The re-anchored outbound doc id a status callback resolves to. */
 const OUT_MSG_ID_FOR_REPLAY = mensagemDocId(CONTA, 'wamid.OUT');
 
+/**
+ * A contact already waiting for an operator. An unknown or ambiguous number is
+ * linked automatically now, so this is how a test reaches the parking path: a
+ * waiting queue entry keeps every later message of the contact parked.
+ */
+function seedFilaAguardando(db: FakeDb, telefone = FROM): string {
+  const id = identidadeWhatsappId(CONTA, 'telefone', telefone);
+  db.seed('whatsappVinculos', id, {
+    id,
+    revision: 0,
+    integracaoId: CONTA,
+    integracaoNome: 'WA',
+    nome: null,
+    telefone,
+    bsuid: null,
+    portfolioId: null,
+    motivo: 'Revisão manual.',
+    ultimaMensagemEm: 0,
+    ultimaMensagemClienteEm: null,
+    quantidadeMensagens: 0,
+    estado: 'aguardando',
+    clienteId: null,
+    conversaId: null,
+    requestId: null,
+    requestFingerprint: null,
+    decididoPor: null,
+  });
+  return id;
+}
+
 function seedConta(db: FakeDb, over: DocData = {}): void {
   db.seed(INTEG, CONTA, { tipo: 6, wa_id: PNID, nome: 'WA', cor: 5, ...over });
   db.seed('clientes', 'cliente-1', { nome: 'Fulano', telefone: FROM, telefoneGerenciado: true });
@@ -1397,26 +1427,32 @@ describe('inbound contacts resolve to clientes', () => {
     expect(db.docs('chat').size).toBe(1);
   });
 
-  it('retains an unknown contact for manual identification without creating cliente, usuario or chat', async () => {
+  it('creates a cliente and chat for an unknown number instead of waiting for an operator', async () => {
     const db = new FakeDb();
     seedConta(db);
     db.docs('clientes').clear();
     const result = await handleNotificationTask(asDb(db), messagesPayload(inboundValue()), 0, deps);
-    expect(result).toMatchObject({ kind: 'parked', outcome: 'parked' });
-    expect(db.docs('whatsappVinculos').size).toBe(1);
-    expect(db.docs('chat').size).toBe(0);
+    expect(result).toMatchObject({ outcome: 'done' });
+    expect(db.docs('whatsappVinculos').size).toBe(0);
+    expect(db.docs('chat').size).toBe(1);
     expect(db.docs('usuarios').size).toBe(0);
-    expect(db.docs('clientes').size).toBe(0);
+    expect([...db.docs('clientes').values()]).toEqual([
+      expect.objectContaining({ telefone: FROM, telefoneGerenciado: true }),
+    ]);
   });
 
-  it('parks an ambiguous phone instead of arbitrarily choosing a cliente', async () => {
+  it('links an ambiguous phone by migration rule 6 and records the choice in the chat', async () => {
     const db = new FakeDb();
     seedConta(db);
     db.seed('clientes', 'cliente-2', { nome: 'Outro', telefone: FROM });
     const result = await handleNotificationTask(asDb(db), messagesPayload(inboundValue()), 0, deps);
-    expect(result).toMatchObject({ kind: 'parked', outcome: 'parked' });
-    expect(db.docs('chat').size).toBe(0);
-    expect(db.docs('whatsappIdentidades').size).toBe(0);
+    expect(result).toMatchObject({ outcome: 'done' });
+    expect(db.docs('chat').size).toBe(1);
+    expect(db.docs('chat').get(CONV_ID)?.clienteOuterRef).toBe('documents/clientes/cliente-1');
+    expect([...db.docs(CONV_PATH).values()].map((m) => m.conteudo)).toContain(
+      'Telefone encontrado em 2 cadastros; conversa vinculada automaticamente a Fulano.',
+    );
+    expect(db.docs('whatsappVinculos').size).toBe(0);
   });
 
   it('accepts a known BSUID with the phone hidden and preserves the same chat', async () => {
@@ -1461,6 +1497,7 @@ describe('pending contact retention', () => {
     const db = new FakeDb();
     seedConta(db);
     db.docs('clientes').clear();
+    seedFilaAguardando(db);
     const body = messagesPayload(
       inboundValue({
         messages: [
@@ -1495,6 +1532,7 @@ describe('pending contact retention', () => {
     const db = new FakeDb();
     seedConta(db);
     db.docs('clientes').clear();
+    const waiting = seedFilaAguardando(db);
     media.getAndUploadMedia.mockResolvedValueOnce('documents/arquivos/wa_PENDING_MISSING');
     const value = inboundValue({
       messages: [
@@ -1511,7 +1549,9 @@ describe('pending contact retention', () => {
     await expect(
       processMessagesField(asDb(db), value, deps, 'wamid.PENDING.MISSING'),
     ).rejects.toBeInstanceOf(WhatsappMediaAnchorMissingError);
-    expect(db.docs('whatsappVinculos').size).toBe(0);
+    expect(db.docs(`whatsappVinculos/${waiting}/mensagens`).size).toBe(0);
+    expect(db.docs('whatsappVinculos').get(waiting)?.quantidadeMensagens).toBe(0);
+    expect(db.docs('chat').size).toBe(0);
   });
 
   it('matches a provider international number exactly without adding the Brazilian country code', async () => {
@@ -1883,6 +1923,7 @@ describe('resolved replay cannot outlive its manual decision', () => {
     const db = new FakeDb();
     seedConta(db);
     db.docs('clientes').get('cliente-1')!.telefone = null;
+    seedFilaAguardando(db);
     const value = inboundValue({
       messages: [
         {
