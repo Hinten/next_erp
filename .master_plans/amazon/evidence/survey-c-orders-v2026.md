@@ -404,7 +404,7 @@ v0 (MV0 `definitions.Order.properties.OrderStatus`) has eight values: `Pending, 
 | 6 | Are production timestamps always UTC `Z`, or can they carry an offset? | dhEmi and SLA calculations | No — sandbox examples are mocks |
 | 7 | For BR, is the ITEM proceeds amount tax-inclusive or tax-exclusive? Is a TAX breakdown present, and what does it cover? | NF-e vProd / tax values | No |
 | 8 | What is the sign convention for DISCOUNT and detailed-breakdown amounts? | Line totals | No |
-| 9 | Does `proceeds.grandTotal` equal what the buyer paid (v0 OrderTotal), or is it net of anything? | Reconciliation and NF-e vNF | No |
+| 9 | Does `proceeds.grandTotal` equal what the buyer paid (v0 OrderTotal), or is it net of anything? **Answered in production (2026-12):** it is the price before fees, and it EXCEEDS what the buyer paid when Amazon funds a discount (a Pix discount, a card promotion); the payout credits that full price. Used only to excuse such a shortfall (`apps/amazon/lib/amazon/pedidos/pagamentoAmazon.ts`). | Reconciliation and NF-e vNF | No |
 | 10 | What are the real BR `paymentMethod` strings? Is Boleto represented? Are installments exposed? | NF-e payment section (detPag) | No |
 | 11 | Is `INVOICE_UNCONFIRMED` ever returned by v2026? | Status mapping in the ERP | No |
 | 12 | Does `invoiceStatus` appear for non-Easy-Ship BR FBM orders? | NF-e upload workflow | No |

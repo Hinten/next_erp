@@ -58,6 +58,8 @@ function pedidoB2b(
   ajuste: {
     readonly quebras?: readonly unknown[];
     readonly pago?: string;
+    /** `proceeds.grandTotal`, what Amazon says the SELLER receives. */
+    readonly recebido?: string;
   } = {},
 ): PedidoWireAmazon {
   const base = structuredClone(searchOrdersBr().orders[0]) as Record<string, unknown>;
@@ -71,6 +73,9 @@ function pedidoB2b(
     const [execucao] = pagamento.paymentExecutions;
     if (execucao === undefined) throw new Error('sandbox sem execução');
     execucao.paymentAmount = brl(ajuste.pago);
+  }
+  if (ajuste.recebido !== undefined) {
+    base.proceeds = { grandTotal: brl(ajuste.recebido) };
   }
   return pedidoWireAmazonSchema.parse(base);
 }
@@ -97,6 +102,7 @@ function totais(order: PedidoWireAmazon, modalidade: '0' | '1' | null) {
     valorCobrado: r.corpo.valorCobrado as number,
     valor: r.pagamento.corpo.valor as number,
     incidentes: r.decisao.incidentes,
+    eventos: r.decisao.eventos,
     /** What the NF-e states: the shared derive, the freight member only under CIF. */
     vNF: derivePedidoFreteTotals({
       itens,
@@ -132,12 +138,41 @@ describe('★ the sandbox B2B order: Σ lines − descontoTotal + freight = valo
     expect(totais(pedidoB2b(), null).modalidade).toBe(MODALIDADE_FRETE.fob);
   });
 
-  it('★ proceeds.grandTotal (what the SELLER receives) is never read: a net total below what the buyer paid changes nothing', () => {
+  it('★ proceeds.grandTotal (what the SELLER receives) is never an amount, and an EQUAL payment never consults it: a net total below what the buyer paid changes nothing', () => {
     const base = structuredClone(searchOrdersBr().orders[0]) as Record<string, unknown>;
     base.proceeds = { grandTotal: brl('1400.00') };
     const t = totais(pedidoWireAmazonSchema.parse(base), null);
     expect(t.valor).toBe(1599.9);
     expect(t.incidentes).toEqual([]);
+    expect(t.eventos).toEqual([]);
+  });
+});
+
+describe('★ a discount Amazon paid (a Pix discount): the buyer pays less, the seller still receives the note’s total', () => {
+  it('FOB, no freight: Pix 1519.91 on a 1599.90 line, proceeds 1599.90 ⇒ valor = vNF = 1599.90, no incidente, the INFO event', () => {
+    const t = totais(pedidoB2b({ pago: '1519.91', recebido: '1599.90' }), MODALIDADE_FRETE.fob);
+    expect(t.valor).toBe(1599.9);
+    expect(t.vNF).toBe(t.valor);
+    expect(t.incidentes).toEqual([]);
+    expect(t.eventos).toEqual(['desconto-coberto-pela-amazon']);
+  });
+
+  it('FOB with freight: the discount is on the goods only; proceeds − freight = the note’s total ⇒ covered', () => {
+    const t = totais(
+      pedidoB2b({ quebras: [ITEM, FRETE], pago: '1544.91', recebido: '1624.90' }),
+      MODALIDADE_FRETE.fob,
+    );
+    expect(t.valor).toBe(1599.9);
+    expect(t.vNF).toBe(t.valor);
+    expect(t.incidentes).toEqual([]);
+    expect(t.eventos).toEqual(['desconto-coberto-pela-amazon']);
+  });
+
+  it('NEAR-MISS: proceeds one centavo below the note’s total ⇒ pagamento-divergente, as before, and no event', () => {
+    const t = totais(pedidoB2b({ pago: '1519.91', recebido: '1599.89' }), MODALIDADE_FRETE.fob);
+    expect(t.valor).toBe(1599.9);
+    expect(t.incidentes).toEqual(['pagamento-divergente']);
+    expect(t.eventos).toEqual([]);
   });
 });
 

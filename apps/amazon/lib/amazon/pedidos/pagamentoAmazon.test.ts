@@ -65,7 +65,7 @@ function entrada(over: Partial<EntradaPagamentoAmazon> = {}): EntradaPagamentoAm
     cancelamento: false,
     modoValor: 'espelhar',
     execucoes,
-    valor: { valor: 20, divergente: false },
+    valor: { valor: 20, divergente: false, cobertoPelaAmazon: false },
     ...over,
   };
 }
@@ -243,27 +243,38 @@ describe('★ valor = what the NF-e states (CIF carries the freight, every other
 
   it('★ CIF: Σ = lines − discount + freight ⇒ Σ, nothing filed (EQUAL); one centavo short ⇒ the total + divergente (NEAR-MISS); above ⇒ Σ + divergente', () => {
     const cif = (soma: number | null) =>
-      valorPagamentoAmazon({ soma, freteDoComprador: 15, totais: comFrete('0') });
-    expect(cif(105)).toEqual({ valor: 105, divergente: false });
-    expect(cif(104.99)).toEqual({ valor: 105, divergente: true });
-    expect(cif(105.01)).toEqual({ valor: 105.01, divergente: true });
-    expect(cif(null)).toEqual({ valor: 105, divergente: true });
+      valorPagamentoAmazon({
+        soma,
+        freteDoComprador: 15,
+        recebidoPeloVendedor: null,
+        totais: comFrete('0'),
+      });
+    expect(cif(105)).toEqual({ valor: 105, divergente: false, cobertoPelaAmazon: false });
+    expect(cif(104.99)).toEqual({ valor: 105, divergente: true, cobertoPelaAmazon: false });
+    expect(cif(105.01)).toEqual({ valor: 105.01, divergente: true, cobertoPelaAmazon: false });
+    expect(cif(null)).toEqual({ valor: 105, divergente: true, cobertoPelaAmazon: false });
   });
 
   it('★ FOB: the buyer-paid freight is EXCLUDED — Σ − freight = lines − discount ⇒ that, nothing filed (EQUAL); one centavo off ⇒ divergente (NEAR-MISS)', () => {
     const fob = (soma: number | null, frete: number | null = 15) =>
-      valorPagamentoAmazon({ soma, freteDoComprador: frete, totais: comFrete('1') });
-    expect(fob(105)).toEqual({ valor: 90, divergente: false });
-    expect(fob(105.01)).toEqual({ valor: 90.01, divergente: true });
-    expect(fob(104.99)).toEqual({ valor: 90, divergente: true });
+      valorPagamentoAmazon({
+        soma,
+        freteDoComprador: frete,
+        recebidoPeloVendedor: null,
+        totais: comFrete('1'),
+      });
+    expect(fob(105)).toEqual({ valor: 90, divergente: false, cobertoPelaAmazon: false });
+    expect(fob(105.01)).toEqual({ valor: 90.01, divergente: true, cobertoPelaAmazon: false });
+    expect(fob(104.99)).toEqual({ valor: 90, divergente: true, cobertoPelaAmazon: false });
     // No freight row at all: nothing to exclude.
     expect(
       valorPagamentoAmazon({
         soma: 90,
         freteDoComprador: null,
+        recebidoPeloVendedor: null,
         totais: { ...comFrete('1'), valorFrete: null },
       }),
-    ).toEqual({ valor: 90, divergente: false });
+    ).toEqual({ valor: 90, divergente: false, cobertoPelaAmazon: false });
   });
 
   it('never negative: a negative total floors at 0, still divergente', () => {
@@ -271,33 +282,107 @@ describe('★ valor = what the NF-e states (CIF carries the freight, every other
       valorPagamentoAmazon({
         soma: 0,
         freteDoComprador: null,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: null, modalidade: '1' },
       }),
-    ).toEqual({ valor: 0, divergente: true });
+    ).toEqual({ valor: 0, divergente: true, cobertoPelaAmazon: false });
     // ABOVE a negative total, the remainder itself may be negative: floored too
     // (the pagamento schema refuses a negative valor, which would refuse the order).
     expect(
       valorPagamentoAmazon({
         soma: 0,
         freteDoComprador: 3,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: 3, modalidade: '1' },
       }),
-    ).toEqual({ valor: 0, divergente: true });
+    ).toEqual({ valor: 0, divergente: true, cobertoPelaAmazon: false });
     expect(
       valorPagamentoAmazon({
         soma: -1,
         freteDoComprador: 3,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: null, modalidade: '0' },
       }),
-    ).toEqual({ valor: 0, divergente: true });
+    ).toEqual({ valor: 0, divergente: true, cobertoPelaAmazon: false });
     // NEAR-MISS: a positive remainder above the total is kept as it is.
     expect(
       valorPagamentoAmazon({
         soma: 1,
         freteDoComprador: null,
+        recebidoPeloVendedor: null,
         totais: { itens: [item(5, 1)], descontoTotal: 9, valorFrete: null, modalidade: '0' },
       }),
-    ).toEqual({ valor: 1, divergente: true });
+    ).toEqual({ valor: 1, divergente: true, cobertoPelaAmazon: false });
+  });
+});
+
+describe('★ a discount Amazon paid: a SHORT payment the seller’s proceeds cover exactly is not a divergence', () => {
+  const linha100: TotaisDoPedidoAmazon = {
+    itens: [item(100, 1)],
+    descontoTotal: 0,
+    valorFrete: null,
+    modalidade: '1',
+  };
+  const v = (
+    soma: number | null,
+    recebido: number | null,
+    totais: TotaisDoPedidoAmazon = linha100,
+    frete: number | null = null,
+  ) =>
+    valorPagamentoAmazon({ soma, freteDoComprador: frete, recebidoPeloVendedor: recebido, totais });
+  const coberto = (valor: number) => ({ valor, divergente: false, cobertoPelaAmazon: true });
+  const divergente = (valor: number) => ({ valor, divergente: true, cobertoPelaAmazon: false });
+
+  it('EQUAL: Pix 95.00 on a 100.00 line, proceeds 100.00 ⇒ the valor is the total, nothing filed, counted as covered', () => {
+    expect(v(95, 100)).toEqual(coberto(100));
+  });
+
+  it('NEAR-MISS: proceeds one centavo off, either way ⇒ divergente, exactly as before', () => {
+    expect(v(95, 99.99)).toEqual(divergente(100));
+    expect(v(95, 100.01)).toEqual(divergente(100));
+  });
+
+  it('no evidence: proceeds absent or unreadable ⇒ divergente', () => {
+    expect(v(95, null)).toEqual(divergente(100));
+  });
+
+  it('the proceeds only excuse a SHORTFALL: Σ above the total, unreadable, or zero ⇒ divergente', () => {
+    expect(v(100.01, 100)).toEqual(divergente(100.01));
+    expect(v(null, 100)).toEqual(divergente(100));
+    expect(v(0, 100)).toEqual(divergente(100));
+  });
+
+  it('an EQUAL payment never consults the proceeds: a lower (or absent) grand total changes nothing', () => {
+    expect(v(100, 80)).toEqual({ valor: 100, divergente: false, cobertoPelaAmazon: false });
+    expect(v(100, null)).toEqual({ valor: 100, divergente: false, cobertoPelaAmazon: false });
+  });
+
+  it('FOB with freight: the Pix discount is on the goods only, and the proceeds go through the SAME freight subtraction as the payment', () => {
+    const comFrete: TotaisDoPedidoAmazon = { ...linha100, itens: [item(200, 1)], valorFrete: 40 };
+    // The buyer pays 200 × 0.95 + 40 = 230; the seller receives 200 + 40 = 240.
+    expect(v(230, 240, comFrete, 40)).toEqual(coberto(200));
+    // NEAR-MISS: proceeds already net of the freight would lose it twice.
+    expect(v(230, 200, comFrete, 40)).toEqual(divergente(200));
+  });
+
+  it('CIF: the note carries the freight, so the proceeds are compared whole', () => {
+    const cif: TotaisDoPedidoAmazon = {
+      ...linha100,
+      itens: [item(200, 1)],
+      valorFrete: 40,
+      modalidade: '0',
+    };
+    expect(v(230, 240, cif, 40)).toEqual(coberto(240));
+    // NEAR-MISS: under CIF nothing is subtracted, so the goods-only proceeds fall short.
+    expect(v(230, 200, cif, 40)).toEqual(divergente(240));
+  });
+
+  it('a discount the lines state (the seller’s) is in the note’s total and in the proceeds alike', () => {
+    const comDesconto: TotaisDoPedidoAmazon = { ...linha100, descontoTotal: 10 };
+    // Note 90; Amazon takes 5% more off the buyer's 90; the seller still receives 90.
+    expect(v(85.5, 90, comDesconto)).toEqual(coberto(90));
+    // NEAR-MISS: proceeds at the price BEFORE the seller's discount are not the note's total.
+    expect(v(85.5, 100, comDesconto)).toEqual(divergente(90));
   });
 });
 
@@ -668,9 +753,32 @@ describe('the CREATE', () => {
   });
 
   it('the money arm of pagamento-divergente rides the derived valor', () => {
-    expect(montar(null, entrada({ valor: { valor: 20, divergente: true } })).incidentes).toEqual([
-      'pagamento-divergente',
-    ]);
+    expect(
+      montar(null, entrada({ valor: { valor: 20, divergente: true, cobertoPelaAmazon: false } }))
+        .incidentes,
+    ).toEqual(['pagamento-divergente']);
+  });
+
+  it('★ a discount Amazon paid: the pagamento is created at the TOTAL, no incidente, the event counted', () => {
+    const r = montar(
+      null,
+      entrada({
+        execucoes: legs(execucaoAmazon('Pix', '19.00')),
+        valor: { valor: 20, divergente: false, cobertoPelaAmazon: true },
+      }),
+    );
+    expect(corpoDe(r)).toMatchObject({ valor: 20, forma_de_pagamento: FORMA_PAGAMENTO.pix });
+    expect(r.incidentes).toEqual([]);
+    expect(r.eventos).toEqual(['desconto-coberto-pela-amazon']);
+    // NEAR-MISS: the same money on an order that is not live counts nothing.
+    const manter = montar(
+      null,
+      entrada({
+        alvo: { tipo: 'manter' },
+        valor: { valor: 20, divergente: false, cobertoPelaAmazon: true },
+      }),
+    );
+    expect(manter.eventos).toEqual([]);
   });
 });
 
@@ -696,6 +804,16 @@ describe('the UPDATE', () => {
     lastProviderUpdate: WATERMARK_US - 1,
     ultimaModificacao: NOW_US - 1,
   };
+
+  it('★ a discount Amazon paid on a stored pagamento: the valor stays the total, no incidente, the event counted', () => {
+    const r = montar(
+      { ...GUARDADO },
+      entrada({ valor: { valor: 20, divergente: false, cobertoPelaAmazon: true } }),
+    );
+    expect(r.escrita).toEqual({ tipo: 'nada' });
+    expect(r.incidentes).toEqual([]);
+    expect(r.eventos).toEqual(['desconto-coberto-pela-amazon']);
+  });
 
   it('★ an unchanged order ⇒ NOTHING (an empty patch is never written; no stamp alone)', () => {
     expect(montar({ ...GUARDADO }).escrita).toEqual({ tipo: 'nada' });
@@ -957,7 +1075,7 @@ describe('the UPDATE', () => {
     const v = (modoValor: EntradaPagamentoAmazon['modoValor'], valor: number, guardado: unknown) =>
       montar(
         { ...GUARDADO, valor: guardado },
-        entrada({ modoValor, valor: { valor, divergente: false } }),
+        entrada({ modoValor, valor: { valor, divergente: false, cobertoPelaAmazon: false } }),
       ).escrita;
     expect(v('espelhar', 25, 20)).toMatchObject({ tipo: 'atualizar', patch: { valor: 25 } });
     expect(v('espelhar', 0, 20)).toEqual({ tipo: 'nada' });
@@ -976,7 +1094,7 @@ describe('the UPDATE', () => {
         alvo: { tipo: 'status', status: STATUS_PAGAMENTO.estornado },
         cancelamento: true,
         modoValor: 'manter',
-        valor: { valor: 0, divergente: true },
+        valor: { valor: 0, divergente: true, cobertoPelaAmazon: false },
       }),
     );
     expect(patchDe(r)).toEqual({
@@ -1047,7 +1165,7 @@ describe('the UPDATE', () => {
     for (const status of [STATUS_PAGAMENTO.recusado, STATUS_PAGAMENTO.em_disputa]) {
       const r = montar(
         { ...GUARDADO, status_pagamento: status, forma_de_pagamento: FORMA_PAGAMENTO.outros },
-        entrada({ valor: { valor: 99, divergente: true } }),
+        entrada({ valor: { valor: 99, divergente: true, cobertoPelaAmazon: false } }),
       );
       expect(r.escrita).toEqual({ tipo: 'nada' });
       expect(r.statusFinal).toBe(status);
