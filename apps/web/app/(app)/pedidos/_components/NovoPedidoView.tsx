@@ -40,6 +40,8 @@ import { useNFeClient } from '@/lib/nfe/client';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
 import { usePedidoEnderecoCopyPreparation } from './usePedidoEnderecoCopyPreparation';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
+import { useOperacoesPedido } from '@/components/pickers/OperacaoPicker';
+import { novoPedidoDefaults, type NovoPedidoDefaults } from './novoPedidoDefaults';
 import {
   integracaoPadraoTroca,
   carregarTroca,
@@ -89,7 +91,21 @@ function NovoPedidoInner({ direcao }: { direcao: Direcao }) {
   if (copiarDe) {
     return <NovoPedidoCopia direcao={direcao} originId={copiarDe} />;
   }
-  return <NovoPedidoCreate direcao={direcao} />;
+  return <NovoPedidoSimples key={direcao} direcao={direcao} />;
+}
+
+function NovoPedidoSimples({ direcao }: { direcao: Direcao }) {
+  const db = getFirebaseFirestore();
+  const ehSaida = DIRECAO[direcao].ehSaida;
+  const integracoes = useIntegracoes(db);
+  const operacoes = useOperacoesPedido(db, ehSaida);
+  if (integracoes.status === 'pending' || operacoes.isPending) return <Skeleton height={400} />;
+  return (
+    <NovoPedidoCreate
+      direcao={direcao}
+      novoDefaults={novoPedidoDefaults(integracoes.rows, ehSaida, operacoes.data ?? [])}
+    />
+  );
 }
 
 /**
@@ -300,10 +316,12 @@ function NovaTroca({ ids }: { ids: string[] }) {
 
 function NovoPedidoCreate({
   direcao,
+  novoDefaults,
   troca,
   integracaoPedidoOuterRef = null,
 }: {
   direcao: Direcao;
+  novoDefaults?: NovoPedidoDefaults;
   troca?: NovaTrocaSeed;
   integracaoPedidoOuterRef?: string | null;
 }) {
@@ -331,6 +349,7 @@ function NovoPedidoCreate({
         {emitirPromptElement}
         {enderecoCopyPromptElement}
         <PedidoForm
+          novoDefaults={novoDefaults}
           trocaDefaults={troca ? { ...troca.defaults, integracaoPedidoOuterRef } : undefined}
           ehSaida={cfg.ehSaida}
           submitLabel="Criar"

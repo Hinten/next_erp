@@ -92,7 +92,17 @@ vi.mock('../ProdutoVariacaoLabel', () => ({ ProdutoVariacaoLabel: () => null }))
 vi.mock('../VendedorField', () => ({ VendedorField: () => null }));
 vi.mock('@/components/pickers/ClientePicker', () => ({ ClientePicker: () => null }));
 vi.mock('@/components/pickers/OperacaoPicker', () => ({ OperacaoPicker: () => null }));
-vi.mock('@/components/pickers/IntegracaoPicker', () => ({ IntegracaoPicker: () => null }));
+vi.mock('@/components/pickers/IntegracaoPicker', () => ({
+  IntegracaoPicker: ({ onChange }: { onChange: (ref: string, tabela: string | null) => void }) => (
+    <>
+      {[h.LISTA_A, h.LISTA_B, null].map((tabela, i) => (
+        <button type="button" key={i} onClick={() => onChange(`documents/integracao/${i}`, tabela)}>
+          Canal {i}
+        </button>
+      ))}
+    </>
+  ),
+}));
 vi.mock('@/components/pickers/ProdutoPicker', () => ({ ProdutoPicker: () => null }));
 
 // Stands in for the Mantine Select: a button that reports a pick, and honours
@@ -156,7 +166,7 @@ const db = {} as Firestore;
 
 let formRef: UseFormReturn<PedidoFormState, unknown, Pedido>;
 
-function Host({ disabled = false }: { disabled?: boolean } = {}) {
+function Host({ disabled = false, novo = false }: { disabled?: boolean; novo?: boolean } = {}) {
   const form = useForm<PedidoFormState, unknown, Pedido>({
     defaultValues: {
       ehSaida: true,
@@ -181,7 +191,7 @@ function Host({ disabled = false }: { disabled?: boolean } = {}) {
           <Tabs.Tab value="outra">Outra</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="principal" pt="md">
-          <PrincipalTab form={form} db={db} disabled={disabled} />
+          <PrincipalTab form={form} db={db} disabled={disabled} sugerirListaDaIntegracao={novo} />
         </Tabs.Panel>
         <Tabs.Panel value="outra" pt="md">
           Outra aba
@@ -222,6 +232,52 @@ beforeEach(() => {
 });
 
 describe('PrincipalTab — lista de preços re-price', () => {
+  it.each([true, false])(
+    'asks before changing the list on a new draft (accept=%s)',
+    async (accept) => {
+      render(<Host novo />);
+      formRef.setValue('operacaoPedidoOuterRef', 'documents/operacao/manual');
+      fireEvent.click(screen.getByText('Canal 1'));
+      expect(preco()).toBe(PRECO_SALVO);
+      fireEvent.click(await screen.findByText(accept ? 'Alterar lista' : 'Manter atual'));
+      await settle();
+      expect(formRef.getValues('integracaoPedidoOuterRef')).toBe('documents/integracao/1');
+      expect(formRef.getValues('operacaoPedidoOuterRef')).toBe('documents/operacao/manual');
+      expect(formRef.getValues('listaDePrecosOuterRef')).toBe(accept ? h.LISTA_B : h.LISTA_A);
+      expect(preco()).toBe(accept ? 42.5 : PRECO_SALVO);
+    },
+  );
+
+  it.each([
+    [true, 0],
+    [true, 2],
+    [false, 1],
+  ] as const)('skips the dialog for novo=%s, canal=%s', async (novo, canal) => {
+    render(<Host novo={novo} />);
+    fireEvent.click(screen.getByText(`Canal ${canal}`));
+    await settle();
+    expect(screen.queryByText('Alterar lista de preços?')).toBeNull();
+    expect(formRef.getValues('listaDePrecosOuterRef')).toBe(h.LISTA_A);
+    expect(preco()).toBe(PRECO_SALVO);
+  });
+
+  it('discards a slow integration reprice after another list is picked', async () => {
+    let finish!: () => void;
+    const slow = new Promise<{ data: () => Produto }>((resolve) => {
+      finish = () => resolve({ data: () => PRODUTO });
+    });
+    h.getDoc.mockReturnValueOnce(slow);
+    render(<Host novo />);
+    fireEvent.click(screen.getByText('Canal 1'));
+    fireEvent.click(await screen.findByText('Alterar lista'));
+    await waitFor(() => expect(h.getDoc).toHaveBeenCalled());
+    act(() => h.pickerOnChange.current?.(h.LISTA_A));
+    await waitFor(() => expect(preco()).toBe(10));
+    finish();
+    await settle();
+    expect(preco()).toBe(10);
+  });
+
   // The positive control. Without it every negative case below would also pass
   // against a re-price that simply never runs.
   it('re-prices when the operator picks a different lista', async () => {
