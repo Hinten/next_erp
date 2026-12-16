@@ -801,7 +801,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // each past what its own control asked for, and honouring just one would
   // silently drop the other's restriction while its chip still claims to apply.
   const combinedIds = useMemo<string[] | undefined>(() => {
-    const fromLookup = lookupActive ? (subLookup.ids ?? undefined) : undefined;
+    // undefined removes the id restriction. Pending and failed lookups must
+    // keep it, even when a separate text search already supplied ids.
+    const fromLookup = lookupActive ? (subLookup.ids ?? []) : undefined;
     const fromSearch = searchResolve.ids;
     if (fromLookup && fromSearch) {
       const keep = new Set(fromSearch);
@@ -812,7 +814,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   }, [lookupActive, subLookup.ids, searchResolve.ids]);
 
   const lookupLoading = (lookupActive && subLookup.loading) || searchResolving;
-  // Resolved to zero matches → no rows; don't build a whole-collection query.
+  // No eligible ids yet (or no matches) → don't query the whole collection.
   const lookupEmpty = combinedIds !== undefined && combinedIds.length === 0;
   const idIn = combinedIds;
   // Is the row set restricted to a resolved id list at all — from EITHER
@@ -1197,6 +1199,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     if (resolvedPresets.error) return null;
     if (queryOverride && resolvedPresets.predicate)
       throw new Error('TableView presets cannot be combined with queryOverride.');
+    if (lookupActive) return null; // A classic override cannot apply the resolved ids.
     if (queryOverride) return extraEmpty ? null : queryOverride;
     if (pipeline) return null;
     // An id restriction resolves via `idIn` (pipeline-only) — a subcollection
@@ -1269,6 +1272,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     collection,
     queryOverride,
     pipeline,
+    lookupActive,
     // ⚠️ `idRestrictionActive`, never `lookupActive` alone: the body reads the
     // former, and a TYPED search turns it on without touching any other dep
     // here — the memo then kept the unrestricted query, which painted the
