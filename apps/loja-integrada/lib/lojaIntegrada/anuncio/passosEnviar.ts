@@ -18,17 +18,23 @@
  * `TypeError`).
  *
  * `corpo` of a variation an earlier run left hidden (`ocultos`, still naming its store id): the same
- * deciding GET and refusals. Shown in the store since, it is edited as any visible variation, and
- * once that edit settles it leaves `ocultos` and its `preco`, `estoque` and `mostrar` are skipped.
- * Still hidden, nothing is written: its `preco`, `estoque` and `mostrar` follow, except that a stock
- * the store already manages for a variation the ERP never stocked is kept (its `estoque` skipped, the
- * `sem-estoque-no-erp` note). A refusal of it skips all three.
+ * deciding GET and refusals. Shown in the store since with its stock managed, it is edited as any
+ * visible variation, and once that edit settles it leaves `ocultos` and its `preco`, `estoque` and
+ * `mostrar` are skipped. Shown with its stock unmanaged, nothing is written and only its `preco` is
+ * skipped: its `estoque` runs first (the zero option included), so it stops selling without control,
+ * and its `mostrar` reads it again. Still hidden, nothing is written: its `preco`, `estoque` and
+ * `mostrar` follow, except that a stock the store already manages for a variation the ERP never
+ * stocked is kept (its `estoque` skipped, the `sem-estoque-no-erp` note). A refusal of it skips all
+ * three.
  *
  * `mostrar`, at most ONE store write per task: the same deciding GET and refusals as a variation's
- * `corpo`; then a price above zero and a managed stock in the store, or the job ends
- * `preco-nao-chegou` / `estoque-nao-chegou`; then the edit with `ativo: true`, and the variation
- * leaves `ocultos` once a verified read-back shows it with both. A read-back that does not show it
- * is a look.
+ * `corpo`. A variation an earlier run left hidden that the store shows with its stock managed is
+ * edited as `corpo` edits a visible one and leaves `ocultos`. Otherwise a price above zero and a
+ * managed stock in the store, or the job ends `preco-nao-chegou` / `estoque-nao-chegou` (the
+ * sentence says whether the store shows it); a variation this run created that the store already
+ * shows leaves `ocultos` with no write; then the edit with `ativo: true`, and the variation leaves
+ * `ocultos` once a verified read-back shows it with both. A read-back that does not show it is a
+ * look.
  * The main product's notes name the store's variations no member names, and each card field its
  * landed PUT changed in the store.
  *
@@ -53,6 +59,7 @@ import {
   CODIGO_NOTA_ANUNCIO_LI,
   type CampoProdutoLi,
   ETAPA_ANUNCIO_LI,
+  type EtapaAnuncioLi,
   type FichaAnuncioLi,
   MOTIVO_NAO_CHEGOU_LI,
   type ParamsNotaAnuncioLi,
@@ -79,7 +86,12 @@ import {
   simulacaoLi,
 } from './criacaoAnuncio';
 import { ausenteNoErp, erro, feito, fim, fimDoEnviar, notaAcumuladaLi } from './desfechoEnviar';
-import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
+import {
+  type ErpDoFilhoLi,
+  type NotasDaEdicaoLi,
+  edicaoErpDoFilhoLi,
+  edicaoErpDoPaiLi,
+} from './corpoEdicao';
 import type {
   AcaoConstruidaLi,
   DesfechoDoPassoLi,
@@ -112,6 +124,7 @@ import {
   olharLi,
 } from './membroLido';
 import {
+  PULAR_DO_VISIVEL_SEM_CONTROLE_LI,
   executarEstoqueDoFilhoLi,
   executarPrecoDoFilhoLi,
   idLiDoOcultoLi,
@@ -583,17 +596,11 @@ async function corpoDoOcultoLi(
   const r = conferirMembro(e, leitura, quem);
   if (r.kind !== 'lido') return r;
   const d = r.m.base.detalhe;
-  if (d.ativo === true) {
-    const ed = edicaoErpDoFilhoLi(d, idLi, lido.erp);
-    if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, r.m.f0);
-    const notas = notasDaEdicaoLi(e, quem, ed.notas);
-    const w = { produto: ed.produto, notas, memoria: [], descricao: null };
-    const x = await escreverMembro(e, r.m, quem, w);
-    if (x.kind !== 'feito' || !x.estagioTerminado) return x;
-    const membros = pularNoMembroLi(e.doc.membros, produtoId, DEPOIS_DO_CORPO_LI);
-    const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId, tirar: idLi };
-    return feito([...x.fatos, mostrado], x.notas, { ...x.decisoes, membros });
+  if (d.ativo === true && d.estoque_gerenciado !== true) {
+    const membros = pularNoMembroLi(e.doc.membros, produtoId, PULAR_DO_VISIVEL_SEM_CONTROLE_LI);
+    return feito(r.m.f0, [], { membros });
   }
+  if (d.ativo === true) return mostradaNoPainelLi(e, r.m, quem, lido.erp, DEPOIS_DO_CORPO_LI);
   if (d.estoque_gerenciado === true && (await semEstoqueNoErpLi(e.db, produtoId)) === true) {
     const N = CODIGO_NOTA_ANUNCIO_LI;
     const nota = notaAcumuladaLi(e, N.semEstoqueNoErp, [lido.sku], (t) => ({ skus: t }));
@@ -601,6 +608,31 @@ async function corpoDoOcultoLi(
     return feito(r.m.f0, [nota], { membros });
   }
   return feito(r.m.f0, []);
+}
+
+/**
+ * A variation an earlier run left hidden that the store shows with its stock managed: a person
+ * finished it. The edit of an existing variation with its queue tasks; once it settles, it leaves
+ * `ocultos` and `depois` (its steps still ahead) go into its `pular`.
+ */
+async function mostradaNoPainelLi(
+  e: EntradaComMotorLi,
+  m: MembroLidoLi<'produto-completo'>,
+  quem: QuemLi,
+  erp: ErpDoFilhoLi,
+  depois: readonly EtapaAnuncioLi[],
+): Promise<DesfechoDoPassoLi> {
+  const { produtoId, idLi } = quem;
+  const ed = edicaoErpDoFilhoLi(m.base.detalhe, idLi, erp);
+  if (ed.kind === 'sem-copia') return semCopia(e, quem, ed.campo, m.f0);
+  const notas = notasDaEdicaoLi(e, quem, ed.notas);
+  const w = { produto: ed.produto, notas, memoria: [], descricao: null };
+  const x = await escreverMembro(e, m, quem, w);
+  if (x.kind !== 'feito' || !x.estagioTerminado) return x;
+  const mostrado: FatoAnuncioLi = { mapa: 'ocultos', produtoId, tirar: idLi };
+  if (depois.length === 0) return feito([...x.fatos, mostrado], x.notas, x.decisoes);
+  const membros = pularNoMembroLi(e.doc.membros, produtoId, depois);
+  return feito([...x.fatos, mostrado], x.notas, { ...x.decisoes, membros });
 }
 
 /** What one member's write carries besides the read. */
@@ -782,6 +814,9 @@ async function executarMostrarLi(e: EntradaComMotorLi): Promise<DesfechoDoPassoL
   const r = conferirMembro(e, leitura, quem);
   if (r.kind !== 'lido') return r;
   const d = r.m.base.detalhe;
+  if (d.ativo === true && d.estoque_gerenciado === true && !criadoNestaExecucaoLi(e, produtoId)) {
+    return mostradaNoPainelLi(e, r.m, quem, lido.erp, []);
+  }
   const falta = semPrecoOuEstoqueLi(quem, d, r.m.f0);
   if (falta !== null) return falta;
   if (d.ativo === true) return feito([...r.m.f0, { mapa: 'ocultos', produtoId, tirar: idLi }], []);

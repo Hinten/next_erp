@@ -426,8 +426,8 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
     conferir(rig);
   });
 
-  it('shown in the store since ⇒ edited as a visible variation: its queue tasks, no direct run, no show; it leaves `ocultos`', async () => {
-    const rig = await comOcultoAnterior({ filho: { ativo: true } });
+  it('shown in the store since, its stock managed ⇒ edited as a visible variation: its queue tasks, no direct run, no show; it leaves `ocultos`', async () => {
+    const rig = await comOcultoAnterior({ filho: { ativo: true }, linha: { gerenciado: true } });
     await rig.rodarTudo();
     expect(diretas(rig)).toEqual([]);
     expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
@@ -438,6 +438,60 @@ describe('a variation an earlier run left hidden, finished by this Enviar', () =
       expect.objectContaining({ origem: 'publicacao', geracao: 0 }),
     ]);
     lidoComo(rig, MOSTRADA);
+    conferir(rig);
+  });
+
+  it.each([
+    ['stocked in the ERP ⇒ its stock run writes 3', undefined, 3, [], []],
+    [
+      'never stocked in the ERP ⇒ its stock run writes 0, the zero note',
+      true,
+      0,
+      [N.novasComZero],
+      [N.semEstoqueNoErp],
+    ],
+  ] as const)(
+    'shown in the store since, its stock unmanaged, %s; then edited as a visible variation, its price queued',
+    async (_, semRegistro, quantidade, notas, notasDaFila) => {
+      const rig = await comOcultoAnterior({
+        filho: { ativo: true, preco_cheio: '50.00' },
+        ...(semRegistro === undefined ? {} : { semRegistro }),
+      });
+      await ateOPassoLi(rig, FILHO, ETAPA_ANUNCIO_LI.corpo);
+      const antes = rig.p.chamadas().length;
+      await rig.rodarProxima();
+      expect(rig.p.chamadas().slice(antes)).toEqual([`GET ${DETALHE_FILHO}`]);
+      expect(rig.lido().ocultos).toEqual(ANTES);
+      expect(rig.lido().passo).toMatchObject({ produtoId: FILHO, etapa: ETAPA_ANUNCIO_LI.estoque });
+      await rig.rodarTudo();
+      const doMembro = rig.registroDosPuts.filter((p) => p.membro === FILHO);
+      expect(doMembro.map((p) => [p.caminho, p.etapa])).toEqual([
+        [ESTOQUE_FILHO, ETAPA_ANUNCIO_LI.estoque],
+      ]);
+      expect(doMembro[0]?.corpo).toMatchObject({ gerenciado: true, quantidade });
+      expect(rig.p.estado.estoque.get(ID_FILHO_ANUNCIO_LI)).toMatchObject({ gerenciado: true });
+      expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
+      expect(diretas(rig).filter((c) => c.includes('/produto_preco/'))).toEqual([]);
+      expect(doFilho(rig.filaPreco.chamadas)).toEqual([
+        expect.objectContaining({ origem: 'manual', geracao: 0 }),
+      ]);
+      const codigos = rig.lido().avisos.map((n) => n.codigo);
+      for (const n of [...notas, ...notasDaFila]) expect(codigos).toContain(n);
+      lidoComo(rig, MOSTRADA);
+      conferir(rig);
+    },
+  );
+
+  it('NEAR-MISS: shown in the store since, its stock unmanaged and the stock run refused ⇒ `estoque-nao-chegou` saying it is shown; it stays in `ocultos`', async () => {
+    const rig = await comOcultoAnterior({ filho: { ativo: true, preco_cheio: '50.00' } });
+    rig.p.fila.push((r) =>
+      r.metodo === 'PUT' && r.caminho === ESTOQUE_FILHO ? respostaJson(400, {}) : null,
+    );
+    await rig.rodarTudo();
+    const fim = naoChegou('estoque', MOTIVO_NAO_CHEGOU_LI.recusado, 'SKU-A-1', ANTES, true);
+    lidoComo(rig, fim);
+    expect(rig.lido().mensagem).toContain('SKU-A-1 foi criado e está visível na loja.');
+    expect(rig.p.enviados('PUT', PRODUTO_FILHO)).toEqual([]);
     conferir(rig);
   });
 

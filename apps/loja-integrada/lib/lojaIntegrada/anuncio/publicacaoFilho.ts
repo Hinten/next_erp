@@ -30,6 +30,8 @@ import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
 import {
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
+  type EtapaAnuncioLi,
   MOTIVO_NAO_CHEGOU_LI,
   type MotivoNaoChegouLi,
   ORIGEM_TAREFA_ESTOQUE_LI,
@@ -227,6 +229,22 @@ export async function idLiDoOcultoLi(e: EntradaDoPassoLi, produtoId: string): Pr
   return idLi;
 }
 
+/**
+ * What `corpo` skips for a variation an earlier run left hidden that the store shows with its stock
+ * unmanaged: its price only. Its `estoque` step runs first (the zero option included), and its
+ * `mostrar` read then finds it visible and edits it as an existing variation, its price queued.
+ */
+export const PULAR_DO_VISIVEL_SEM_CONTROLE_LI: readonly EtapaAnuncioLi[] = [ETAPA_ANUNCIO_LI.preco];
+
+/** Whether `corpo` found the step's member visible with its stock unmanaged (its `pular`). */
+function visivelSemControleLi(e: EntradaComMotorLi): boolean {
+  const pular = e.doc.membros.find((m) => m.produtoId === e.passo.produtoId)?.pular ?? [];
+  return (
+    PULAR_DO_VISIVEL_SEM_CONTROLE_LI.every((x) => pular.includes(x)) &&
+    !pular.includes(ETAPA_ANUNCIO_LI.estoque)
+  );
+}
+
 /** The dry-run and hidden-member checks (module header): `false` under a listing dry run. */
 async function podeEnviarLi(e: EntradaComMotorLi): Promise<boolean> {
   const { ambiente } = e.deps;
@@ -256,7 +274,7 @@ async function passoDaPublicacaoLi(
       return olharLi();
     case 'nao-chegou': {
       const rotulo = await rotuloDaRaizLi(e.db, e.passo.produtoId);
-      const params = paramsNaoChegouLi(fluxo, d.motivo, rotulo, false);
+      const params = paramsNaoChegouLi(fluxo, d.motivo, rotulo, visivelSemControleLi(e));
       return fluxo === FLUXO_LI.preco
         ? fim(erro({ codigo: CODIGO_ANUNCIO_LI.precoNaoChegou, params }, []))
         : fim(erro({ codigo: CODIGO_ANUNCIO_LI.estoqueNaoChegou, params }, []));

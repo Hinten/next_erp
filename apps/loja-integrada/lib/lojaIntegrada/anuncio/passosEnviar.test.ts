@@ -37,7 +37,7 @@ import {
   gravarProdutoInteiroLi,
   gravarProdutoReescrevendoHtmlLi,
 } from '../testing/lojaAnuncioLi';
-import { naProxima, respostaJson } from '../testing/plataformaEscritaLi';
+import { linhaEstoqueLi, naProxima, respostaJson } from '../testing/plataformaEscritaLi';
 import { uriOpcaoLi, uriProdutoLi } from '../testing/produtosLi';
 import { seedLinkFilho } from '../testing/reconcileEstoqueLi';
 import type { TabelaDePassosLi } from './despachoAnuncio';
@@ -640,9 +640,10 @@ describe('Enviar — a linked variation', () => {
     ]);
   });
 
-  it('a variation a run left hidden and that the store shows since ⇒ edited as a visible one and it leaves `ocultos`', async () => {
+  it('a variation a run left hidden and that the store shows since, its stock managed ⇒ edited as a visible one and it leaves `ocultos`', async () => {
     const rig = ate0Fim();
     await enviarTudo(rig);
+    rig.p.estado.estoque.set(ID_FILHO_ANUNCIO_LI, linhaEstoqueLi(ID_FILHO_ANUNCIO_LI));
     rig.db.seed(rig.caminhos.doc, {
       ...rig.bruto(),
       ocultos: { [FILHO_ENVIAR_LI]: ID_FILHO_ANUNCIO_LI },
