@@ -1552,6 +1552,21 @@ async function registrarRejeicaoFinal(
   // rather than throwing past the recording step.
   if (api == null) return await pararComErro(db, target, diagnostico, nowMs, 'sem-api');
 
+  // A LEGACY `variations[]` member on a multiorigin conta is neither shape below.
+  // Routing it to the User-Products member path cannot work: its link has no
+  // `itemId` (the variation lives on the family item), so the member lookup
+  // always misses and the conservative stop latches the FAMILY. See the helper.
+  if (payload.variationId != null) {
+    return await registrarRejeicaoVariacaoLegada(
+      db,
+      api,
+      payload,
+      diagnostico,
+      nowMs,
+      handleAccountError,
+    );
+  }
+
   // A UP member resolves its own link doc up front: every branch below needs it,
   // and failing to find one is itself a reason to take the conservative stop
   // rather than to write the member's verdict onto the family.
@@ -1777,6 +1792,111 @@ async function registrarRejeicaoFinal(
     reason:
       podadas > 0 ? 'variacoes-podadas' : sendable ? 'payload-rejeitado' : 'anuncio-nao-enviavel',
   };
+}
+
+/**
+ * The terminal-4xx record for ONE variation of a LEGACY `variations[]` listing
+ * on a multiorigin conta (`payload.variationId` set): its stock unit is the
+ * variation's own User Product, but its listing — and so its status — is the
+ * FAMILY item's.
+ *
+ * Neither of {@link registrarRejeicaoFinal}'s shapes fits, and both mistakes
+ * stop siblings that are healthy:
+ *  - the non-member arm latches `estado 'E'` on the family link when the listing
+ *    is sendable, and one variation's rejected stock write is no claim about the
+ *    other variations;
+ *  - the User-Products member arm matches the member link by `itemId`, which a
+ *    legacy variation link does not have, so it always misses and takes the
+ *    conservative family stop instead.
+ *
+ * ⚠️ Nor is the variation latched on its OWN link, although `buildSendTasks`
+ * would honour that (`membro-com-falha-estoque`): nothing could clear it.
+ * "Reverificar anúncio" and the manual push's re-arm re-read only members that
+ * HAVE an item (`membrosDaFamilia`), so the latch would hold until a re-import.
+ * Unlatched, the send is retried only when the family's stock actually moves
+ * again (ADR 0014's send policy), which bounds the repeat by real activity
+ * instead of every tick — the loop #781's latch exists to stop.
+ *
+ * So the family item is verified, as for any classic listing: GONE or not
+ * SENDABLE is the family's truth and is recorded on the family; a healthy
+ * listing records the diagnosis without a latch; a variation no longer on it is
+ * a skip.
+ */
+async function registrarRejeicaoVariacaoLegada(
+  db: Firestore,
+  api: StockSendApi,
+  payload: MlStockSendTask,
+  diagnostico: FalhaPatch,
+  nowMs: number,
+  handleAccountError: (err: unknown) => Promise<StockSendResult | null>,
+): Promise<StockSendResult> {
+  const target = {
+    produtoId: payload.produtoId,
+    linkDocId: payload.linkDocId,
+    itemId: payload.itemId,
+  };
+  let item: MlItem;
+  try {
+    item = await api.getItem(payload.itemId);
+  } catch (getErr) {
+    if (getErr instanceof MercadoLivreHttpError && getErr.status === 404) {
+      // The LISTING is gone, for every variation at once — the non-member
+      // arm's record, `moderacoes: []` included (see the reasoning there).
+      await applyItemStatusToLink(
+        db,
+        payload.integracaoId,
+        target,
+        { status: 'closed', sub_status: [] },
+        { nowMs, extra: { ...diagnostico, moderacoes: [] } },
+      );
+      return { outcome: 'erro-registrado', reason: 'anuncio-inexistente' };
+    }
+    // Nothing confirmed. The User-Products member arm's answer, for its reason:
+    // a conservative stop would latch the family over one variation.
+    const accountResult = await handleAccountError(getErr);
+    if (accountResult) return accountResult;
+    throw getErr;
+  }
+
+  const moderacoesDoGet = precisaConsultarModeracao(item.status, item.sub_status) ? null : [];
+  const extra = {
+    ...diagnostico,
+    ...(moderacoesDoGet != null ? { moderacoes: moderacoesDoGet } : {}),
+  };
+  if (!podeEnviarEstoque(item.status, item.sub_status).enviar) {
+    await applyItemStatusToLink(db, payload.integracaoId, target, item, { nowMs, extra });
+    return { outcome: 'erro-registrado', reason: 'anuncio-nao-enviavel' };
+  }
+
+  const alvo = payload.variationId;
+  const existe = (item.variations ?? []).some((v) => v.id != null && String(v.id) === String(alvo));
+  if (!existe) {
+    console.warn(
+      '[mercado-livre] stock-send: variação não existe mais no anúncio — envio ignorado',
+      {
+        integracaoId: payload.integracaoId,
+        itemId: payload.itemId,
+        variationId: alvo,
+        variacaoProdutoId: payload.variacaoProdutoId,
+      },
+    );
+    return { outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' };
+  }
+
+  console.error(
+    '[mercado-livre] stock-send: estoque da variação rejeitado pelo ML — anúncio NÃO travado',
+    {
+      integracaoId: payload.integracaoId,
+      itemId: payload.itemId,
+      variationId: alvo,
+      variacaoProdutoId: payload.variacaoProdutoId,
+      userProductId: payload.userProductId,
+    },
+  );
+  // ML's real status (healthy) plus OUR diagnosis — and deliberately no
+  // `estado`, which is the whole difference from the non-member arm.
+  await applyItemStatusToLink(db, payload.integracaoId, target, item, { nowMs, extra });
+  return { outcome: 'erro-registrado', reason: 'payload-rejeitado' };
 }
 
 /* ------------------------- #707 phantom-variation prune -------------------- */

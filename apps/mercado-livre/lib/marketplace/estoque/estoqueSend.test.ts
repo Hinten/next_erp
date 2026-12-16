@@ -3409,6 +3409,91 @@ describe('processStockSendTask — multiorigem / seller_warehouse (#706)', () =>
         expect.objectContaining({ variationId: 103 }),
       );
     });
+
+    describe('a final rejection of ONE variation never latches the family', () => {
+      // Its member link has no `itemId` of its own (the variation lives on the
+      // family item), so the User-Products member recovery could never find it
+      // and fell back to `estado 'E'` on the FAMILY link — stopping every healthy
+      // sibling. And a latch on the member link would be sticky: "Reverificar
+      // anúncio" only re-reads members that HAVE an item. So the family item is
+      // verified, family-level truth is recorded on the family, and the
+      // variation itself is never latched.
+      const terminal = (getItem: () => Promise<unknown>) =>
+        makeHarness({
+          retryCount: LAST_ATTEMPT,
+          getItem: getItem as never,
+          putUserProductSellerWarehouseStock: async () => {
+            throw new MercadoLivreHttpError('ML 400: invalid stock', 400, null);
+          },
+        });
+      const stamped = () =>
+        payload({
+          kind: 'userProductStock',
+          itemId: 'MLB111',
+          userProductId: 'MLBU-V2',
+          quantidade: 4,
+          variationId: 102,
+          variacaoProdutoId: 'CH2',
+          varLinkDocId: 'v2',
+        });
+      const vivo = { ...legacyItem, status: 'active', sub_status: [] };
+
+      it('healthy listing, variation still there → diagnosis recorded, family NOT latched', async () => {
+        const h = terminal(async () => vivo);
+        seedLink(h.db, { estado: 'p' });
+        h.db.seed('produtos/CH2/variacaoMercadoLivre', 'v2', {
+          id: 102,
+          produtoMercadoLivreOuterRef: 'documents/produtos/PROD/produtoMercadoLivre/link1',
+        });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'erro-registrado', reason: 'payload-rejeitado' });
+        expect(h.getItem).toHaveBeenCalledWith('MLB111');
+        const link = h.db.docs(LINK_PATH).get('link1');
+        expect(link?.estado).not.toBe('E');
+        expect((link?.errors as string[])[0]).toContain('invalid stock');
+        expect(h.db.docs('produtos/CH2/variacaoMercadoLivre').get('v2')).not.toHaveProperty(
+          'estado',
+        );
+      });
+
+      it('the listing is paused on ML → its real status is recorded, without a latch', async () => {
+        const h = terminal(async () => ({ ...vivo, status: 'paused', sub_status: [] }));
+        seedLink(h.db, { estado: 'p' });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'erro-registrado', reason: 'anuncio-nao-enviavel' });
+        expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ status: 'paused' });
+        expect(h.db.docs(LINK_PATH).get('link1')?.estado).not.toBe('E');
+      });
+
+      it('the listing is gone (404) → the family is recorded closed, like any classic listing', async () => {
+        const h = terminal(async () => {
+          throw new MercadoLivreHttpError('ML 404: not found', 404, null);
+        });
+        seedLink(h.db, { estado: 'p' });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'erro-registrado', reason: 'anuncio-inexistente' });
+        expect(h.db.docs(LINK_PATH).get('link1')).toMatchObject({ status: 'closed' });
+      });
+
+      it('the variation is gone from a healthy listing → skipped, nothing latched', async () => {
+        const h = terminal(async () => ({
+          ...vivo,
+          variations: vivo.variations.filter((v) => v.id !== 102),
+        }));
+        seedLink(h.db, { estado: 'p' });
+
+        const res = await run(h, stamped());
+
+        expect(res).toEqual({ outcome: 'skipped', reason: 'variacao-ausente-no-anuncio' });
+        expect(h.db.docs(LINK_PATH).get('link1')?.estado).toBe('p');
+      });
+    });
   });
 
   it('a location without store_id / network_node_id is refused, never sent as empty strings', async () => {
