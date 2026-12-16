@@ -28,7 +28,6 @@ import { produtoCollection } from '@delfrance/data/admin/collections';
 import {
   type ProdutoCompletoDetalheLi,
   type ResultadoIdPrecoLi,
-  lerIdsDaListaLi,
   lerPrecosPorIdLi,
 } from '@delfrance/integrations-loja-integrada';
 import {
@@ -42,7 +41,6 @@ import {
   ETAPA_ANUNCIO_LI,
   MAX_IDS_SET_PRECO_LI,
   type ParamsNotaAnuncioLi,
-  RECURSO_URI_LI,
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
   preflightStatusLi,
@@ -82,7 +80,13 @@ import {
   nomeDaLojaAnuncioLi,
 } from './falhaDaEscritaAnuncio';
 import { conferirFreioLi, impressaoDoStatusLi, precoAcimaDeZeroLi } from './freio';
-import { type LeituraDoMembroLi, type MembroLidoLi, lerMembroLi, olharLi } from './membroLido';
+import {
+  type LeituraDoMembroLi,
+  type MembroLidoLi,
+  idsDosFilhosLi,
+  lerMembroLi,
+  olharLi,
+} from './membroLido';
 
 /**
  * The slowest one step of either action, every store call at its whole deadline: the deciding GET
@@ -180,14 +184,6 @@ function conferirNoInicioStatus(acao: AcaoDeStatusLi): AcaoConstruidaLi['conferi
       ],
     };
   };
-}
-
-/** The store's variation ids under the main product, sorted and once each; `null` when unreadable. */
-function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
-  const lista = lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto);
-  if (lista.leitura === 'nulo') return [];
-  if (lista.leitura !== 'ok') return null;
-  return [...new Set(lista.itens)].sort((a, b) => a - b);
 }
 
 const mesmosIdsLi = (a: readonly number[], b: readonly number[]) =>

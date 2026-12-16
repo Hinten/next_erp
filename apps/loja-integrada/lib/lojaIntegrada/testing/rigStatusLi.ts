@@ -14,7 +14,12 @@
 import { type Mock, vi } from 'vitest';
 import { PRAZO_LI_MS } from '@delfrance/integrations-loja-integrada';
 import { TASK_MAX_ATTEMPTS } from '@delfrance/data/admin/notifications';
-import { ACAO_ANUNCIO_LI, anuncioLojaIntegradaSchema } from '@delfrance/schemas';
+import {
+  ACAO_ANUNCIO_LI,
+  type TarefaFilaEstoqueLi,
+  type TarefaPrecoLi,
+  anuncioLojaIntegradaSchema,
+} from '@delfrance/schemas';
 
 import {
   type OpcoesEnfileiramentoAnuncioLi,
@@ -29,6 +34,9 @@ import {
 } from '../anuncio/despachoAnuncio';
 import { iniciarStatusAnuncioLi } from '../anuncio/inicioStatus';
 import { CANARIO_ENV_LI, CHAMADAS_ENV_LI, MODO_LI, VALVULA_ENV_LI } from '../core/valvulas';
+import { criarAgendadorEstoqueLi } from '../estoque/agendadorEstoque';
+import { criarAgendadorPrecoLi } from '../preco/agendadorPreco';
+import { falhaDoFunctions } from './falhaDeEnfileiramento';
 import { type DocData, FakeDb, asDb, increment } from './fakeDb';
 import { AGORA_MS, caminhoAviso, gravadorDeLog, seedConta, seedCredencial } from './fixtures';
 import {
@@ -63,6 +71,52 @@ export interface OpcoesRigStatusLi {
   readonly cronometrado?: boolean;
   /** The dispatch's step table (default: the production one). */
   readonly passos?: TabelaDePassosLi;
+  /** The price and stock producers built with their sweep-only valve closed. */
+  readonly tarefasDesligadas?: boolean;
+  /** How long a failed task waits before its retry (default: the queue's 300 s). */
+  readonly backoffMs?: number;
+}
+
+/** A price or stock queue as the rig records it: every enqueue, and the next one's failure. */
+export interface FilaGravadaLi<T> {
+  /** `depoisDe`: how many store requests the rig had seen when the task was queued. */
+  readonly chamadas: {
+    readonly payload: T;
+    readonly id: string;
+    readonly scheduleTime: Date;
+    readonly depoisDe: number;
+  }[];
+  /** The next enqueue throws this (one-shot). */
+  falha: Error | null;
+  /** The next enqueue first awaits this, then queues (one-shot). */
+  antes: (() => Promise<unknown>) | null;
+}
+
+/** A queue that keeps one task per name: a name already queued answers as Cloud Tasks does. */
+function filaGravadaLi<T>(requisicoes: () => number): FilaGravadaLi<T> & {
+  readonly fila: () => {
+    enqueue: (
+      payload: T,
+      opcoes: { readonly id: string; readonly scheduleTime: Date },
+    ) => Promise<void>;
+  };
+} {
+  const nomes = new Set<string>();
+  const gravada: FilaGravadaLi<T> = { chamadas: [], falha: null, antes: null };
+  return Object.assign(gravada, {
+    fila: () => ({
+      enqueue: async (payload: T, opcoes: { readonly id: string; readonly scheduleTime: Date }) => {
+        const { falha, antes } = gravada;
+        gravada.falha = null;
+        gravada.antes = null;
+        if (antes !== null) await antes();
+        if (falha !== null) throw falha;
+        if (nomes.has(opcoes.id)) throw falhaDoFunctions('task-already-exists', 409);
+        nomes.add(opcoes.id);
+        gravada.chamadas.push({ payload, ...opcoes, depoisDe: requisicoes() });
+      },
+    }),
+  });
 }
 
 /** One dispatch as the queue saw it: its answer or its throw, and how long it took. */
@@ -131,6 +185,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
   const fila = {
     /** The next enqueue throws this (one-shot). */
     falha: null as Error | null,
+    /** The tasks valve of the listing queue: closed while `true`. */
+    desligado: false,
     chamadas: [] as { payload: unknown; opcoes: OpcoesEnfileiramentoAnuncioLi }[],
   };
   const agendador = criarAgendadorAnuncioLi({
@@ -152,8 +208,16 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
         return Promise.resolve();
       },
     }),
-    desligado: false,
+    get desligado() {
+      return fila.desligado;
+    },
   });
+
+  const filaPreco = filaGravadaLi<TarefaPrecoLi>(() => p.requisicoes.length);
+  const filaEstoque = filaGravadaLi<TarefaFilaEstoqueLi>(() => p.requisicoes.length);
+  const desligado = o.tarefasDesligadas === true;
+  const agendadorPreco = criarAgendadorPrecoLi({ fila: filaPreco.fila, desligado });
+  const agendadorEstoque = criarAgendadorEstoqueLi({ fila: filaEstoque.fila, desligado });
 
   let despachoAtual: string | null = null;
   const registroDosPuts: PutRegistrado[] = [];
@@ -216,6 +280,8 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     increment,
     tentativa: t.tentativa,
     agendador,
+    agendadorPreco,
+    agendadorEstoque,
     novoId: () => {
       despachoAtual = `despacho-${String(++despachos)}`;
       return despachoAtual;
@@ -257,7 +323,7 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
           pendentes.push({
             ...proxima,
             tentativa: proxima.tentativa + 1,
-            prontaEm: relogio.agoraMs + BACKOFF_MS,
+            prontaEm: relogio.agoraMs + (o.backoffMs ?? BACKOFF_MS),
           });
         }
         return { ...base, erro, decorridoMs: relogio.agoraMs - inicio };
@@ -325,10 +391,13 @@ export function montarStatusLi(o: OpcoesRigStatusLi = {}) {
     db,
     p,
     fila,
+    filaPreco,
+    filaEstoque,
     logger,
     gravador,
     relogio,
     agendador,
+    ambiente,
     caminhos: { doc: caminhoDoc, aviso: caminhoAviso(chaveDoAvisoAnuncioLi(CONTA, raiz)) },
     iniciar,
     rodarProxima,

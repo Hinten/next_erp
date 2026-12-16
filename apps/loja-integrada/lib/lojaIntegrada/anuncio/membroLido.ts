@@ -8,6 +8,10 @@
  * strike comes back as `perdido` for the caller to end the job with.
  */
 import {
+  type ProdutoCompletoDetalheLi,
+  lerIdsDaListaLi,
+} from '@delfrance/integrations-loja-integrada';
+import {
   type CampoProdutoLi,
   RECURSO_URI_LI,
   TIPO_PRODUTO_LI,
@@ -109,4 +113,12 @@ export async function lerMembroLi<L extends LeituraDoDetalheLi>(
   }
   const naoGuardou = freio.kind === 'nao-guardou' ? freio.campos : [];
   return { kind: 'lido', aberto, base, alvo, idLi, f0: tirarEntrada, naoGuardou };
+}
+
+/** The store's variation ids under the main product, sorted and once each; `null` when unreadable. */
+export function idsDosFilhosLi(d: ProdutoCompletoDetalheLi): number[] | null {
+  const lista = lerIdsDaListaLi(d.filhos, RECURSO_URI_LI.produto);
+  if (lista.leitura === 'nulo') return [];
+  if (lista.leitura !== 'ok') return null;
+  return [...new Set(lista.itens)].sort((a, b) => a - b);
 }

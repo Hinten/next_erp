@@ -489,6 +489,26 @@ const NOTAS = [
     'Trocado na loja: Marca, de vazio para Marca Y.',
   ),
   nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.destaque, antes: 'false', depois: 'true' },
+    'Trocado na loja: Destaque, de não para sim.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.usado, antes: 'true', depois: 'false' },
+    'Trocado na loja: Produto usado, de sim para não.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.usado, antes: null, depois: 'true' },
+    'Trocado na loja: Produto usado, de vazio para sim.',
+  ),
+  nota(
+    N.trocadoNaLoja,
+    { campo: CAMPO_PRODUTO_LI.categorias, antes: 'true', depois: '12,34' },
+    'Trocado na loja: Categoria, de true para 12,34.',
+  ),
+  nota(
     N.vazioNoErp,
     { campos: [CAMPO_PRODUTO_LI.peso, CAMPO_PRODUTO_LI.marca] },
     'Vazio no ERP, a loja manteve o dela: Peso e Marca.',
