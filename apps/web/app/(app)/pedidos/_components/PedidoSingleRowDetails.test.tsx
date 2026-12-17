@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { PERM } from '@delfrance/auth';
+import { deferred } from '@delfrance/data/testing';
+import { FreightHttpError } from '@delfrance/integrations-freight-br/http-client';
 import {
+  ESTADO_FRETE,
+  INTEGRACAO_FRETE,
+  TIPO_RESOLUCAO,
   buildFotoRefsFromArquivoId,
   incidenteSchema,
   itemDoPedidoSchema,
@@ -10,9 +16,18 @@ import {
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
 
-const { getDoc, snapshot } = vi.hoisted(() => ({ getDoc: vi.fn(), snapshot: vi.fn() }));
+const { getDoc, snapshot, imprimirIncidente, usePermission } = vi.hoisted(() => ({
+  getDoc: vi.fn(),
+  snapshot: vi.fn(),
+  imprimirIncidente: vi.fn(),
+  usePermission: vi.fn(),
+}));
 vi.mock('firebase/firestore', () => ({ getDoc }));
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
+vi.mock('@/lib/auth/usePermission', () => ({ usePermission }));
+vi.mock('@/lib/freight/client', () => ({
+  useFreightClient: () => ({ incidente: imprimirIncidente }),
+}));
 vi.mock('@delfrance/data/hooks', () => ({ useSnapshot: snapshot }));
 vi.mock('@/lib/data/incidenteCollection', () => ({
   incidenteCollection: { ref: (_db: unknown, { pedidoId }: { pedidoId: string }) => pedidoId },
@@ -42,10 +57,31 @@ const item = itemDoPedidoSchema.parse({
   descontoUnitario: 2,
 });
 
+const freteDevolucao = {
+  estado: ESTADO_FRETE.aguardandoPostagem,
+  integracaoFreteOuterRef: 'documents/int_frete/me',
+  externalOptionIntegracao: INTEGRACAO_FRETE.melhorEnvios,
+  printLabelId: 'etiqueta-1',
+  operacaoIncidente: 'devolucao',
+};
+const reimprimir = 'Reimprimir etiqueta de devolução';
+
+function incidenteComFrete(frete: unknown = freteDevolucao) {
+  return incidenteSchema.parse({
+    resolucao: { tipo: TIPO_RESOLUCAO.etiquetaDeDevolucao, frete },
+  });
+}
+
 describe('PedidoSingleRowDetails', () => {
   beforeEach(() => {
     snapshot.mockReset().mockReturnValue({ data: [] });
     getDoc.mockReset();
+    imprimirIncidente.mockReset();
+    const permissoes = PERM.pedido.read | PERM.frete.read;
+    usePermission.mockReset().mockImplementation((required: bigint) => ({
+      allowed: (permissoes & required) === required,
+      loading: false,
+    }));
   });
 
   it('orders lines, shares product and photo lookups across legacy references and preserves sale prices', async () => {
@@ -132,5 +168,93 @@ describe('PedidoSingleRowDetails', () => {
     expect(rows[1]?.textContent).toMatch(/Enviado outro item.*2025.*R\$\s*9,50/);
     expect(rows[2]?.textContent).toContain('Sem data');
     expect(rows[2]?.textContent).toContain('Em aberto');
+  });
+
+  it('reprints the selected incident with read permissions and leaves a link if the tab is blocked', async () => {
+    const abrir = vi.spyOn(window, 'open').mockReturnValue(null);
+    try {
+      snapshot.mockReturnValue({
+        data: [
+          { id: 'sem-etiqueta', data: incidenteSchema.parse({}) },
+          { id: 'com-etiqueta', data: incidenteComFrete() },
+        ],
+      });
+      const url = 'https://example.test/etiqueta.pdf';
+      const resposta = deferred<{ tipo: 'documento'; url: string }>();
+      imprimirIncidente.mockReturnValueOnce(resposta.promise);
+      show();
+
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: reimprimir });
+      expect(within(screen.getAllByRole('article')[1]!).getByRole('button')).toBe(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(button.disabled).toBe(true));
+      expect(imprimirIncidente.mock.calls).toEqual([
+        [{ pedidoId: 'p1', incidenteId: 'com-etiqueta', acao: 'imprimir' }],
+      ]);
+      resposta.resolve({ tipo: 'documento', url });
+
+      const link = await screen.findByRole('link', { name: 'Abrir etiqueta' });
+      expect(link.getAttribute('href')).toBe(url);
+      expect(abrir).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+      expect(button.disabled).toBe(false);
+    } finally {
+      abrir.mockRestore();
+    }
+  });
+
+  it('offers reprints for legacy labels with a bare account reference and no operation', () => {
+    const data = incidenteComFrete({
+      ...freteDevolucao,
+      externalOptionIntegracao: null,
+      operacaoIncidente: null,
+    });
+    data.resolucao!.frete!.integracaoFreteOuterRef = 'int_frete/me';
+    snapshot.mockReturnValue({ data: [{ id: 'legado', data }] });
+    show();
+    expect(screen.getByRole('button', { name: reimprimir })).toBeTruthy();
+  });
+
+  it.each([
+    { reason: 'missing label', patch: { printLabelId: null } },
+    { reason: 'missing account', patch: { integracaoFreteOuterRef: null } },
+    { reason: 'pending purchase', patch: { compraPendente: true } },
+    { reason: 'canceled shipment', patch: { estado: ESTADO_FRETE.cancelado } },
+    { reason: 'suspended shipment', patch: { estado: ESTADO_FRETE.suspenso } },
+    { reason: 'Correios return code', patch: { operacaoIncidente: 'codigo', ehReverso: true } },
+    { reason: 'outbound replacement', patch: { operacaoIncidente: 'reenvio' } },
+    {
+      reason: 'marketplace shipment',
+      patch: { externalOptionIntegracao: INTEGRACAO_FRETE.mercadoLivre },
+    },
+  ])('hides the reprint button for $reason', ({ patch }) => {
+    snapshot.mockReturnValue({
+      data: [{ id: 'incidente', data: incidenteComFrete({ ...freteDevolucao, ...patch }) }],
+    });
+    show();
+    expect(screen.queryByRole('button', { name: reimprimir })).toBeNull();
+  });
+
+  it('hides the reprint button without freight read permission', () => {
+    usePermission.mockImplementation((required: bigint) => ({
+      allowed: (PERM.pedido.read & required) === required,
+      loading: false,
+    }));
+    snapshot.mockReturnValue({ data: [{ id: 'incidente', data: incidenteComFrete() }] });
+    show();
+    expect(screen.queryByRole('button', { name: reimprimir })).toBeNull();
+  });
+
+  it('shows the provider error and allows a retry', async () => {
+    snapshot.mockReturnValue({ data: [{ id: 'incidente', data: incidenteComFrete() }] });
+    imprimirIncidente
+      .mockRejectedValueOnce(new FreightHttpError('Etiqueta indisponível.', 404, null))
+      .mockRejectedValueOnce(new FreightHttpError('Tente novamente mais tarde.', 503, null));
+    show();
+    const button = screen.getByRole('button', { name: reimprimir });
+    fireEvent.click(button);
+    expect(await screen.findByText('Etiqueta indisponível.')).toBeTruthy();
+    fireEvent.click(button);
+    expect(await screen.findByText('Tente novamente mais tarde.')).toBeTruthy();
+    expect(imprimirIncidente).toHaveBeenCalledTimes(2);
   });
 });
