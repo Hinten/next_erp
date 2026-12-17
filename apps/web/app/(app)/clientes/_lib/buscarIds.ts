@@ -25,6 +25,13 @@ export async function buscarIds(
 ): Promise<string[]> {
   if (!value) return [];
   if (tipo === 'Endereço') return searchClienteIdsByEndereco(db, value);
+  if (tipo === 'CNPJ ou pedido') {
+    const [clientes, pedidos] = await Promise.all([
+      buscarIds(db, { tipo: 'CNPJ', value }),
+      buscarIds(db, { tipo: 'Pedido', value }),
+    ]);
+    return [...new Set([...clientes, ...pedidos])].slice(0, LIMIT);
+  }
   if (tipo !== 'Pedido' && tipo !== 'Rastreio') {
     const matches = await buscar(
       clienteCollection.ref(db, {}),

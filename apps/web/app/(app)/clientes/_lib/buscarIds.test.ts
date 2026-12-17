@@ -1,5 +1,6 @@
 import { getDocs, type Firestore } from 'firebase/firestore';
 import { expect, it, vi } from 'vitest';
+import { identificarBusca } from './buscaCliente';
 import { buscarIds } from './buscarIds';
 
 vi.mock('@delfrance/data', () => ({ groupQuery: () => 'incidentes' }));
@@ -51,4 +52,14 @@ it('queries the canonical document field directly', async () => {
   const value = '01234567890';
   expect(await buscarIds(db, { tipo: 'CPF', value })).toEqual(['C']);
   expect(getDocs).toHaveBeenCalledWith({ field: 'cpf_cnpj', op: '==', value });
+});
+
+it('looks up ambiguous Shopee numbers by both exact keys and returns distinct customers', async () => {
+  const value = '260910KJBHUJ12';
+  const busca = identificarBusca(value.toLowerCase(), 'Inteligente', true);
+  result({ id: 'A' });
+  result(pedido('p1', 'clientes/A'), pedido('p2', 'clientes/B'));
+  expect(await buscarIds(db, busca)).toEqual(['A', 'B']);
+  expect(getDocs).toHaveBeenCalledWith({ field: 'cpf_cnpj', op: '==', value });
+  expect(getDocs).toHaveBeenCalledWith({ field: 'numero', op: '==', value });
 });

@@ -16,7 +16,7 @@ export function filtroDocumento(input: string) {
   return { op: 'contains' as const, value: value || term };
 }
 
-export function identificarBusca(input: string, modo: ModoBusca) {
+export function identificarBusca(input: string, modo: ModoBusca, canReadOrders: boolean) {
   const value = input.trim();
   const endereco = { tipo: 'Endereço', value } as const;
   if (modo === 'Endereço') return endereco;
@@ -24,10 +24,14 @@ export function identificarBusca(input: string, modo: ModoBusca) {
     rastreioCorreios(value) ?? (/^BR\d{12}[A-Z]$/i.test(value) ? value.toUpperCase() : null);
   if (modo === 'Rastreio' || codigo) return { tipo: 'Rastreio', value: codigo ?? value } as const;
   const doc = filtroDocumento(value);
+  const numero = buscaNumeroPedido(value);
+  // A Shopee number ending in two digits can also be a CNPJ. Keep the
+  // permission-dependent interpretation in the query key and the preview.
+  if (canReadOrders && doc.op === 'eq' && doc.value.length === 14 && numero.op === 'eq')
+    return { tipo: 'CNPJ ou pedido', value: doc.value } as const;
   if (doc.op === 'eq')
     return { tipo: doc.value.length === 11 ? 'CPF' : 'CNPJ', value: doc.value } as const;
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { tipo: 'E-mail', value } as const;
-  const numero = buscaNumeroPedido(value);
   if (numero.op === 'eq') return { tipo: 'Pedido', value: numero.value } as const;
   return endereco;
 }

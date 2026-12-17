@@ -10,7 +10,7 @@ it.each([
 ])('matches complete %s by equality even without valid check digits', (input, value, tipo) => {
   expect(filtroDocumento(input)).toEqual({ op: 'eq', value });
   expect(filtroDocumento(value)).toEqual({ op: 'eq', value });
-  expect(identificarBusca(input, 'Inteligente')).toEqual({ tipo, value });
+  expect(identificarBusca(input, 'Inteligente', false)).toEqual({ tipo, value });
 });
 it('keeps partial document searches as substrings', () => {
   expect(filtroDocumento('012.345')).toEqual({ op: 'contains', value: '012345' });
@@ -26,15 +26,26 @@ it.each([
   ['01310-100', 'Endereço', '01310-100'],
   ['ab12345678br', 'Endereço', 'ab12345678br'],
 ])('classifies %s', (term, tipo, value) => {
-  expect(identificarBusca(term, 'Inteligente')).toEqual({ tipo, value });
+  expect(identificarBusca(term, 'Inteligente', true)).toEqual({ tipo, value });
 });
 it('restores manual modes and retains unknown tracking codes verbatim', () => {
   const tracking = lerBusca('Rastreio:Rev-42');
-  expect(identificarBusca(tracking.input, tracking.modo)).toEqual({
+  expect(identificarBusca(tracking.input, tracking.modo, true)).toEqual({
     tipo: 'Rastreio',
     value: 'Rev-42',
   });
   const address = lerBusca('Endereço:12345678901');
-  expect(identificarBusca(address.input, address.modo).tipo).toBe('Endereço');
+  expect(identificarBusca(address.input, address.modo, true).tipo).toBe('Endereço');
   expect(lerBusca('Rua A')).toEqual({ modo: 'Inteligente', input: 'Rua A' });
+});
+
+it('keeps ambiguous Shopee numbers scoped to customer documents without order access', () => {
+  const value = '260910KJBHUJ12';
+  expect(identificarBusca(value, 'Inteligente', false)).toEqual({ tipo: 'CNPJ', value });
+  expect(identificarBusca('26.091.0KJ/BHUJ-12', 'Inteligente', true)).toEqual({
+    tipo: 'CNPJ',
+    value,
+  });
+  expect(identificarBusca('260910KJBHUJAB', 'Inteligente', true).tipo).toBe('Pedido');
+  expect(filtroDocumento(value)).toEqual({ op: 'eq', value });
 });

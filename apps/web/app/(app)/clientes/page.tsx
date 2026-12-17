@@ -72,7 +72,7 @@ export default function ClientesPage() {
   const [draft, setDraft] = useState(() => lerBusca(term));
   const { input, modo } = draft;
   const committed = lerBusca(term);
-  const busca = identificarBusca(committed.input, committed.modo);
+  const busca = identificarBusca(committed.input, committed.modo, canReadOrders);
   const searching = busca.value.length > 0;
   const blocked = !canReadOrders && (busca.tipo === 'Pedido' || busca.tipo === 'Rastreio');
   const search = useQuery({
@@ -178,7 +178,7 @@ export default function ClientesPage() {
 
       {input.trim() && (
         <Text size="sm" c="dimmed" aria-live="polite">
-          Buscar por {identificarBusca(input, modo).tipo}
+          Buscar por {identificarBusca(input, modo, canReadOrders).tipo}
         </Text>
       )}
       {blocked && (
