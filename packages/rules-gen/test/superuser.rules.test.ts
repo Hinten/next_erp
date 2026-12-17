@@ -57,6 +57,27 @@ describe.skipIf(!EMULATED)('generated firestore.rules — super user (su claim)'
     await assertSucceeds(setDoc(doc(su, 'produtos/su-ok'), { nome: 'Caneca', ehKit: false }));
   });
 
+  it('keeps MCP credentials, proposals, audit, images and notes server-only even for su', async () => {
+    const su = db({ su: true });
+    for (const path of [
+      'mcpProposals/p',
+      'mcpCredentials/c',
+      'mcpUploads/u',
+      'mcpSessions/s',
+      'mcpControl/settings',
+      'mcpAudit/a',
+      'mcpContext/atual',
+      'produtos/p/mcpContext/atual',
+      'integracao/i/mcpContext/atual',
+    ]) {
+      const ref = doc(su, path);
+      await seed(path, { private: true });
+      await assertFails(getDoc(ref));
+      await assertFails(setDoc(ref, { enabled: true }));
+      await assertFails(deleteDoc(ref));
+    }
+  });
+
   it('a signed-in user WITHOUT su and without claims is still denied', async () => {
     await seed('depositos/plain', { nome: 'x' });
     await assertFails(getDoc(doc(db({}), 'depositos/plain')));

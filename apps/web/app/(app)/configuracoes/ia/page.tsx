@@ -7,9 +7,12 @@ import {
   CONFIG_IA_PRODUTO_DOC_ID,
 } from '@delfrance/schemas';
 import { useAuth } from '@/lib/auth/useAuth';
+import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { modelosProdutoAssistente } from '@/lib/produtos/assistente/client';
 
 import { ConfigIaPanel } from './_components/ConfigIaPanel';
+import { McpSessions } from './_components/McpSessions';
 
 /**
  * `/configuracoes/ia` — settings for the AI agents.
@@ -27,6 +30,12 @@ export default function ConfiguracoesIaPage() {
   return (
     <Stack>
       <Title order={2}>Inteligência artificial</Title>
+      {ERP_MCP_ENABLED && (
+        <>
+          <McpSessions />
+          <ContextPanel target={{ scope: 'global' }} />
+        </>
+      )}
 
       <ConfigIaPanel
         agenteId={CONFIG_IA_PRODUTO_DOC_ID}

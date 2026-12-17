@@ -47,16 +47,8 @@ import { valuesEqual } from '@delfrance/core/equality';
  * dirty, so they never ride a patch, and field disjointness holds by STATE
  * (draft vs published) rather than by key.
  */
-export const OPERATOR_OWNED_KEYS = [
-  'title',
-  'descricao',
-  'category_id',
-  'listing_type_id',
-  'attributes',
-] as const;
-
-export type OperatorOwnedKey = (typeof OPERATOR_OWNED_KEYS)[number];
-
+import { OPERATOR_OWNED_KEYS, type OperatorOwnedKey } from '@delfrance/schemas/mercado-livre';
+export { OPERATOR_OWNED_KEYS, type OperatorOwnedKey };
 export type ListingPatch = Partial<Pick<ProdutoMercadoLivreLink, OperatorOwnedKey>> & {
   ultimaModificacao: number;
 };

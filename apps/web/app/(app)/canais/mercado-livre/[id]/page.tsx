@@ -10,6 +10,8 @@ import { integracaoCollection } from '@/lib/data/integracaoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { IntegracaoObjectView } from '../../_components/IntegracaoObjectView';
 import { useAuth, usePermission } from '@/lib/auth';
+import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { RecalcularPrecosCanalAction } from '../../_components/RecalcularPrecosCanalAction';
 import { ContaMercadoLivrePanel } from '../_components/ContaMercadoLivrePanel';
 import {
@@ -35,6 +37,11 @@ export default function ContaMercadoLivrePage() {
       <Group justify="space-between" align="center">
         <Title order={2}>Conta Mercado Livre</Title>
         <Group gap="sm">
+          {ERP_MCP_ENABLED && canWrite && (
+            <Anchor component={Link} href="/produtos/revisoes" size="sm">
+              Revisões do catálogo
+            </Anchor>
+          )}
           <RecalcularPrecosCanalAction integracaoId={params.id} />
           <Anchor component={Link} href="/canais/mercado-livre" size="sm">
             ← Voltar à lista
@@ -47,6 +54,9 @@ export default function ContaMercadoLivrePage() {
           ?ml=connected toast effect), and Next reuses the component across a
           param change. */}
       <ContaMercadoLivrePanel key={params.id} integracaoId={params.id} />
+      {ERP_MCP_ENABLED && canWrite && (
+        <ContextPanel target={{ scope: 'integration', id: params.id }} />
+      )}
 
       <IntegracaoObjectView
         schema={integracaoSchema}

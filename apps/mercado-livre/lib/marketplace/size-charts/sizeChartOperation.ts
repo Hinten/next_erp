@@ -1,9 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import { readChartImpact } from '@delfrance/data/admin/produtos';
+import { readCargos, usuarioAccessSchema } from '@delfrance/data/admin/cargo-claims';
+import { PERM } from '@delfrance/auth';
+import { effectiveUsuarioPermissoes } from '@delfrance/schemas';
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import { valuesEqual } from '@delfrance/core';
 import { mlSizeChartsForContaSchema, type MlSizeChart } from '@delfrance/schemas';
 import {
   tabelaDeMedidasCollection,
+  usuarioCollection,
+  mcpRecords,
   mlChartSyncCollection,
   mlChartOperationCollection,
   type MlChartOperation,
@@ -90,6 +98,9 @@ export async function acquireOperation(
   chartIndex: number,
   desired: MlSizeChart,
   kind: MlChartOperation['kind'] = 'sync',
+  reviewedSellerId?: number | null,
+  reviewerUid?: string,
+  reviewedBaseline?: string | null,
 ): Promise<MlChartOperation> {
   const ref = refs(ctx, id);
   return ctx.db.runTransaction(async (tx) => {
@@ -97,6 +108,57 @@ export async function acquireOperation(
     const controlSnap = await tx.get(ref.control);
     const opSnap = await tx.get(ref.operation);
     if (!parent.exists) throw new TabelaDeMedidasNotFoundError(ctx.tabMediId);
+    // The send can be confirmed in a later browser session. Bind the approval to
+    // the exact operation and repeat the impact lookup in the reservation read set.
+    if (reviewerUid !== undefined) {
+      if (
+        process.env.ERP_MCP_ENABLED !== '1' ||
+        reviewerUid !== process.env.ERP_MCP_UID ||
+        !reviewedSellerId
+      )
+        throw chartConflict();
+      const actor = usuarioAccessSchema.parse(
+        (await tx.get(usuarioCollection.docRef(ctx.db, {}, reviewerUid))).data(),
+      );
+      const bits = effectiveUsuarioPermissoes(actor, await readCargos(ctx.db, actor.cargos, tx));
+      const needed =
+        PERM.produto.read | PERM.produto.write | PERM.integracao.read | PERM.integracao.write;
+      if ((bits & needed) !== needed) throw chartConflict();
+      const proposal = (await tx.get(mcpRecords.proposals.docRef(ctx.db, {}, id))).data();
+      if (!proposal || proposal.uid !== reviewerUid || typeof proposal.json !== 'string')
+        throw chartConflict();
+      const record = z
+        .object({
+          status: z.string(),
+          tool: z.string(),
+          send: z.unknown(),
+          preview: z.object({ impacto: z.unknown() }),
+        })
+        .parse(JSON.parse(proposal.json));
+      const expected = {
+        operationId: id,
+        chartIndex,
+        chart: desired,
+        integracaoId: ctx.integracaoId,
+        tabMediId: ctx.tabMediId,
+        reviewedSellerId,
+        reviewedBaseline: reviewedBaseline ?? null,
+      };
+      if (
+        record.tool !== 'preparar_envio_tabela_ml' ||
+        record.status !== 'sending' ||
+        !isDeepStrictEqual(record.send, expected)
+      )
+        throw chartConflict();
+      const current = await readChartImpact(
+        { db: ctx.db, tx },
+        ctx.tabMediId,
+        ctx.integracaoId,
+        FieldPath.documentId(),
+      );
+      if (current.incompleto || !isDeepStrictEqual(record.preview.impacto, current.impacto))
+        throw chartConflict();
+    }
     const control = controlSnap.exists ? mlChartSyncCollection.parse(controlSnap.data()) : null;
     if (control?.activeId && control.activeId !== id) {
       throw new SizeChartOperationError(
@@ -107,6 +169,10 @@ export async function acquireOperation(
     let op: MlChartOperation;
     if (opSnap.exists) {
       op = mlChartOperationCollection.parse(opSnap.data());
+      // A resume from the ordinary editor inherits the original seller binding.
+      // A fresh reviewed request can never claim another operation's receipt.
+      if (reviewedSellerId != null && op.reviewedSellerId !== reviewedSellerId)
+        throw chartConflict();
       if (op.status === 'abandoned') throw chartConflict();
       if (op.kind !== kind || op.chartIndex !== chartIndex || !valuesEqual(op.desired, desired))
         throw chartConflict();
@@ -122,6 +188,7 @@ export async function acquireOperation(
         kind,
         chartIndex,
         desired,
+        ...(reviewedSellerId != null ? { reviewedSellerId } : {}),
         projected: desired,
         baseline: null,
         pending: null,

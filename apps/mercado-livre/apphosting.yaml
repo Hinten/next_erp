@@ -65,6 +65,11 @@ runConfig:
 #                                OAuth redirect_uri (must match the URI registered
 #                                in the Mercado Livre application dashboard)
 #   WEB_APP_URL                  apps/web origin (the callback redirects back here)
+#   ERP_MCP_ENABLED              OPTIONAL — set 1 only when enabling the read-only preflight
+#   ERP_MCP_UID                  Firebase uid allowed to request the preflight through MCP
+#   ERP_MCP_ML_URL               Exact HTTPS URL ending in /api/internal/mcp/preflight
+#                                (OIDC audience, same value as apps/functions)
+#   ERP_MCP_ML_SERVICE_ACCOUNT   Exact Google email of the dedicated MCP runtime identity
 #   ALLOWED_ADMIN_ORIGINS        CSV of apps/web origins for CORS. ⚠️ REQUIRED in prod:
 #                                localhost is no longer implicitly allowed (#821/T5),
 #                                so an unset value allows NO origin at all.

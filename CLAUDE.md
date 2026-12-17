@@ -7,8 +7,7 @@ skills in `.claude/skills/`, the ADRs under `apps/docs/`, and package READMEs.
 
 `@delfrance/erp-next` (Apache-2.0) — a multi-app Next.js/Turborepo monorepo, the
 OSS rewrite of the Delfrance Flutter ERP at feature parity on the same data
-model. See `README.md` and `.github/CONTRIBUTING.md`. It **replaces** that app at a
-single cutover (rule 8) and never runs beside it. The Flutter app is a separate
+model. See `README.md` and `.github/CONTRIBUTING.md`. Next ERP is in production (rule 8). The Flutter app is a separate
 repo; a read-only copy sits at `.old/` (gitignored, present only in local
 checkouts) and is the **parity reference for ports**.
 
@@ -173,7 +172,7 @@ not "deduplicate" them without changing how required checks are published.
    retries do the same, a trigger races the client write that fired it, and the
    ERP is multi-user (two operators, two tabs). ⚠️ **The legacy Flutter app is NOT
    one of them** — see rule 8; it never writes a document this app writes, and
-   after the cutover this app is the *sole* writer of the real data, which makes a
+   this app is the *sole* writer of the real data, which makes a
    lost update here unattributable and unrecoverable rather than less likely. Pick
    the cheapest tier that holds. **(0) Make the race impossible** —
    `FieldValue.increment`/`maximum`/`minimum`, or a deterministic doc id from
@@ -199,42 +198,18 @@ not "deduplicate" them without changing how required checks are published.
    self-contained · **B** outside decision + a named guard · **C** network I/O in
    the window), and a new or renamed call site reds CI until it says which it is.
    A class-B/C site with no guard is a finding, not an inventory line.
-8. **The production data has not moved yet — everything here runs on staging.**
-   The real data still sits in the legacy Flutter project on Firestore
-   **Standard**, where the Flutter app is its sole live writer. It moves exactly
-   once, in a coordinated window, into a **new project on Enterprise with its own
-   billing** — phase order, what an export silently leaves behind, and the
-   rollback are ADR 0013. ⚠️ **There is no dual run, and there never will be one.**
-   The two apps never share a document: Flutter writes only the legacy project,
-   this repo writes only staging. The cutover is one switch — the data moves, the
-   `needs-migration-window` queue is worked through, and the legacy app is turned
-   **off** in favour of this one. What *does* survive it is the legacy **data**:
-   the export carries legacy field names, wire-format enums, unnormalised phones,
-   bare outerRefs and rows these schemas do not model, so read-tolerance for
-   legacy shapes stays mandatory — that is a fact about the **corpus**, never
-   about a second live writer. **Agents never run any of it.** What this means while
-   you work: anything your change needs *done* to real data or real
-   infrastructure is not yours to do, and is not a TODO — **surface it and
-   stop.** Backfills, seed imports, index/rule/TTL deploys, claim re-mints, URL
-   rewrites, provider webhook re-registration, secret re-creation: all of it
-   belongs to that window, and a run done earlier is superseded by the legacy
-   app's own later writes — it is the sole live writer on the *source* project
-   until the window switches it off (#869 is the worked example). Say what needs
-   running and why it cannot happen now, **ask whether to open the tracking
-   issue, and open it only once you have a yes** — the migration queue is
-   curated, not a place agents append to unasked. When approved, label it
-   `needs-migration-window` plus a `task:` label (usually `ops-deploy`), and link
-   it from **#1208** — the tracker that folds every window *operation* into one
-   ordered runbook in ADR 0013 phase order. Match the shape its steps use: why
-   the timing is load-bearing, the exact commands, how you verify it worked. The
-   worked examples stay readable, now closed as duplicates of that tracker —
-   **#899**–**#908** deploy-shaped, **#869** backfill-shaped. ⚠️ What is still
-   *open* on the label is deliberately **not** window work: code that must merge
-   first (#96, #173, #829) and decisions that gate the day (#1115, #163). So the
-   label is no longer the checklist — if yours is something to *run*, it is a
-   phase step in #1208. ⚠️ A Firestore **import fires no Cloud Functions
-   triggers** — nothing is recomputed on arrival, so any state a trigger would
-   derive must already be in the export.
+8. **Next ERP is already in production.** It is the sole live ERP writer.
+   Flutter is a historical parity reference. ADR 0013 records the completed
+   migration. Never rerun that cutover or assume a future import will repair
+   existing records. Preserve legacy field names, wire enums, bare outerRefs,
+   document IDs, marketplace links and unrelated fields on partial updates.
+   Test against representative legacy shapes and account for live concurrent
+   edits. Keep new capabilities additive and opt-in where possible.
+   Staging is the default for authorized integration tests. Keep staging,
+   offline fixtures and production credentials strictly separate.
+   **Agents never deploy, backfill, seed, rotate credentials, change claims,
+   or run operational commands against production.** Describe required operator
+   actions, verification and rollback. Ask before opening a tracking issue.
 
 ## Layout
 
@@ -394,13 +369,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   is EVIDENCE, not a template: the `orderML` pedido mirror, User Products,
   `tokenDuravel` and its unsigned webhook are ML-only, and a capability ML LACKS
   (virtual kits) is not one the domain lacks.
-- **Does your change need something *run* against production data or infra?**
-  Don't do it and don't leave a TODO — surface it, **ask whether to open the
-  tracking issue**, and open it only on a yes. Then label it
-  **`needs-migration-window`** (plus a `task:` label, usually `ops-deploy`), link
-  it from the PR **and from #1208** — the one ordered cutover runbook — and say
-  in the issue *why earlier is wrong*. Shape: the closed-but-readable #899–#908
-  for a deploy, #869 for a backfill. Rule 8 / ADR 0013.
+- **Production operations** follow rule 8. Document prerequisites and an
+  explicit human rollout. The original project migration is complete.
 - **Re-implementing a rule that already runs on another surface? Extract it to
   `packages/schemas` instead.** `apps/web` has no dependency edge to any `apps/*`
   and none is possible, so a browser surface that needs a server rule has exactly
@@ -416,29 +386,12 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   Both were green, both were commented, and one painted a ✗ on a row the same
   module labelled *vincula*. Reviewers cannot diff two files by eye; the compiler
   can, once there is only one.
-- **Changing the shape of data that already exists? Write a one-time migration
-  script — do not migrate gradually.** A one-time `tools/migrations` script beats
-  every incremental alternative here: dual-shape reads, a compat/fallback branch,
-  lazy backfill-on-read, a derived field kept in sync by a trigger. All of those
-  buy one thing — *surviving indefinitely without a cutover* — and there **is** a
-  cutover (rule 8), so they pay for something already bought and leave permanent
-  compat code nobody deletes. #869 worked this exact trade and rejected the
-  derived-field version: schema change → both rulesets regenerate → both
-  snapshots refresh → a sync trigger → a new index → every query site touched →
-  *and it still needs a backfill*. The script is strictly less machinery. Follow
-  the `tools/migrations` contract (`README.md`): `--project` required and matched
-  against the service account, dry-run the default, JSONL log in `out/`, a pure
-  `transform.ts` with unit tests. **Idempotent and re-runnable is not optional** —
-  the legacy app keeps writing the *source* project until the window switches it
-  off, so a run before the window is partially superseded and the authoritative
-  run is the one *inside* it. ⚠️ **Staging data does not
-  need to migrate.** The window moves *production* data; staging is disposable and
-  re-seedable from `tools/test-fixtures`, so a script only has to be correct
-  against production shapes — if staging is easier to re-seed than to fix, re-seed
-  it, and never hold a design hostage to staging rows. A staging run is a
-  **rehearsal** (dry-run counts, then a clean second pass as the idempotence
-  check), never a data-preservation goal. ⚠️ **The script is not done until its
-  issue exists** — a merged script nobody runs is a no-op.
+- **Changing existing document shapes** requires a backwards-compatible
+  rollout and, if existing rows must change, a one-time `tools/migrations`
+  script. Match `--project` against the service account, default to dry-run,
+  log JSONL into `out/`, and test the pure transition and idempotent rerun.
+  Guard writes against production changes during the scan. Rehearse on staging
+  and include verification and rollback in the runbook. Rule 8 applies.
 - **Writing something that decides whether two values are "the same"? Test the
   fold's SCOPE, not just that it applies.** A *fold* is any transform whose
   output drives an equality, a `Set`/`Map` key or a diff — `normalizeLoose`, the
