@@ -8,8 +8,10 @@
  * enqueues one `{ pedidoId, nfeId }` task when a production NF-e reaches
  * `aprovada` with its signed `xml_nfe_proc`; `processNfeUploadTask` (the task
  * handler's core, `./nfeUpload`) uploads the raw nfeProc XML to the pedido's ML
- * shipment. One task = one NF-e — no self-continuation and no per-enqueue
- * options (`MlEnqueueOptions`), so the seam is the minimal `enqueue(payload)`.
+ * shipment. One task = one NF-e. The ONE self-continuation is a shipment ML
+ * holds for a later day (`pending` + `buffered`): the handler re-enqueues the
+ * same NF-e with a `scheduleTime` just after ML's release, hence the optional
+ * `{ scheduleTime }` on `enqueue`.
  *
  * Transport: `firebase-admin`'s `getFunctions().taskQueue(...).enqueue(...)`,
  * identical to `mlTasks.ts` — region-qualified name, default admin app.
@@ -33,6 +35,7 @@ import { MlTasksDisabledError } from '../notificacoes/mlTasks';
 import {
   MERCADO_LIVRE_NFE_UPLOAD_QUEUE,
   type MlNfeUploadScheduler,
+  type NfeUploadEnqueueOptions,
   type NfeUploadTaskPayload,
 } from './nfeUpload';
 
@@ -60,8 +63,13 @@ class FirebaseMlNfeUploadScheduler implements MlNfeUploadScheduler {
     );
   }
 
-  async enqueue(payload: NfeUploadTaskPayload): Promise<void> {
-    await this.queue().enqueue(payload);
+  async enqueue(payload: NfeUploadTaskPayload, opts?: NfeUploadEnqueueOptions): Promise<void> {
+    // `scheduleTime` only on the `buffered` re-schedule; every other caller
+    // dispatches immediately, exactly as before.
+    await this.queue().enqueue(
+      payload,
+      opts?.scheduleTime != null ? { scheduleTime: opts.scheduleTime } : undefined,
+    );
   }
 }
 

@@ -801,6 +801,12 @@ export const mlShipmentLeadTimeSchema = z
     list_cost: wireNumber().nullable().optional(),
     estimated_delivery_limit: mlShipmentEstimatedDateSchema.nullable().optional(),
     estimated_delivery_time: mlShipmentEstimatedDateSchema.nullable().optional(),
+    /**
+     * When ML releases a shipment it is HOLDING for a later day (`pending` +
+     * `buffered`): the label, and the `invoice_pending` window the NF-e upload
+     * needs, open at this date. Read it through `liberacaoDoEnvio`.
+     */
+    buffering: mlShipmentEstimatedDateSchema.nullable().optional(),
   })
   .passthrough();
 export type MlShipmentLeadTime = z.infer<typeof mlShipmentLeadTimeSchema>;
