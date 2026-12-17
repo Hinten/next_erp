@@ -22,8 +22,12 @@ observed generating all three derivatives per photo. The two exports absent from
 that listing were `recalcularDimensoesKit` and `onConversaDeleted`. Re-run the
 command rather than trusting this paragraph.
 
-Deploys are **manual and coordinated** — see the Deploying section in `apps/functions/CLAUDE.md`. This doc is
-the lane; it does not run in CI.
+Hand deploys are **manual and coordinated** — see the Deploying section in
+`apps/functions/CLAUDE.md`. **Production** deploys run from CI once it is switched on:
+a push to `production` runs `.github/workflows/deploy-functions-production.yml`
+(`tools/deploy-env/CI-DEPLOY.md`). This doc stays the lane for staging and for
+anything CI refuses (it never passes `--force`); never run it against production
+while a CI deploy is in progress.
 
 ## Prerequisites
 

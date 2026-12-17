@@ -625,6 +625,11 @@ runtime service account's Application Default Credentials, and write nothing.
 
 ## Deploying (manual & coordinated)
 
+**Production** deploys run from CI once it is switched on: a push to `production`
+runs `.github/workflows/deploy-functions-production.yml` (`tools/deploy-env/CI-DEPLOY.md`),
+which never passes `--force`. The command below is for staging and for what CI refuses;
+never run it against production while a CI deploy is in progress.
+
 One command, from the checkout that carries `firebase.functions.deploy.json`, ASK USER FOR PERMISSION BEFORE RUNNING IT:
 
 ```bash
