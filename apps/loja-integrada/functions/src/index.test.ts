@@ -955,11 +955,12 @@ describe('filaEstoqueLojaIntegrada — the declared options', () => {
     ]);
   });
 
-  it('its options are the writes queue’s, EXACTLY — queue, retry ladder, instances and timeout', () => {
+  it('its options are the writes queue’s, EXACTLY — queue, retry ladder, instances, CPU and timeout', () => {
     expect(filaDe(filaEstoqueLojaIntegrada)).toEqual(filaDe(filaEscritaLojaIntegrada));
     const escrita = endpointOf(filaEscritaLojaIntegrada);
     expect(endpoint.concurrency).toBe(escrita.concurrency);
     expect(endpoint.maxInstances).toBe(escrita.maxInstances);
+    expect(endpoint.cpu).toBe(escrita.cpu);
     expect(endpoint.timeoutSeconds).toBe(escrita.timeoutSeconds);
     expect(endpoint.region).toEqual(escrita.region);
   });
@@ -1039,11 +1040,12 @@ describe('filaPrecoLojaIntegrada — the declared options', () => {
     ]);
   });
 
-  it('its options are the stock queue’s, EXACTLY — queue, retry ladder, instances and timeout', () => {
+  it('its options are the stock queue’s, EXACTLY — queue, retry ladder, instances, CPU and timeout', () => {
     expect(filaDe(filaPrecoLojaIntegrada)).toEqual(filaDe(filaEstoqueLojaIntegrada));
     const estoque = endpointOf(filaEstoqueLojaIntegrada);
     expect(endpoint.concurrency).toBe(estoque.concurrency);
     expect(endpoint.maxInstances).toBe(estoque.maxInstances);
+    expect(endpoint.cpu).toBe(estoque.cpu);
     expect(endpoint.timeoutSeconds).toBe(estoque.timeoutSeconds);
     expect(endpoint.region).toEqual(estoque.region);
   });
@@ -1365,5 +1367,46 @@ describe('every trigger of the codebase', () => {
   it('the schedules are DISTINCT', () => {
     const crons = Object.values(AGENDAMENTOS).map((fn) => gatilhoDe(fn).schedule);
     expect(new Set(crons).size).toBe(crons.length);
+  });
+
+  /**
+   * Fractional CPU (`functions/DEPLOY.md`, "Fractional CPU"). Below one vCPU
+   * Cloud Run serves ONE request per instance, and the deploy refuses any other
+   * declared concurrency. The CLI would also fill in a missing `concurrency: 1`
+   * by itself, which is why each of these declares it: the invariant below reads
+   * the declared value, and an instance limit is a queue's CAPACITY only once
+   * the concurrency is known to be one.
+   */
+  it('runs EXACTLY the three write queues and the order poller on fractional CPU (gcf_gen1)', () => {
+    expect(exportadosCom('cpu')).toEqual([
+      'filaEscritaLojaIntegrada',
+      'filaEstoqueLojaIntegrada',
+      'filaPrecoLojaIntegrada',
+      'pollLojaIntegradaPedidos',
+    ]);
+    for (const nome of exportadosCom('cpu')) {
+      expect(endpointOf(TODOS[nome as keyof typeof TODOS]).cpu, nome).toBe('gcf_gen1');
+    }
+  });
+
+  it('every fractional-CPU function declares concurrency 1, and every such queue has an instance for each dispatch', () => {
+    for (const nome of exportadosCom('cpu')) {
+      const endpoint = endpointOf(TODOS[nome as keyof typeof TODOS]);
+      expect(endpoint.concurrency, nome).toBe(1);
+      const fila = endpoint.taskQueueTrigger as GatilhoDeFila | undefined;
+      if (fila === undefined) continue;
+      // A dispatch with no instance free may be answered 429, and Cloud Tasks
+      // spends an attempt on it.
+      expect(fila.rateLimits.maxConcurrentDispatches ?? Infinity, nome).toBeLessThanOrEqual(
+        endpoint.maxInstances as number,
+      );
+    }
+  });
+
+  it('NEAR-MISS: the reads queue stays on a full vCPU — the nightly reconcile parses the store’s whole lists', () => {
+    // Same queue shape as the write queues (one dispatch at a time), but its
+    // slices are CPU-bound where theirs wait: see `filaLeitura.ts`.
+    expect(endpointOf(filaLeituraLojaIntegrada).cpu).toBeUndefined();
+    expect(endpointOf(filaLeituraLojaIntegrada).availableMemoryMb).toBe(512);
   });
 });
