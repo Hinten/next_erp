@@ -664,12 +664,17 @@ deploy config or `prepare-deploy.mjs`.
    ⚠️ **That artifact carries no lockfile**, so the cloud install resolves each
    spec fresh and a `^` range installs whatever is newest *at deploy time* — a
    version no CI lane ever tested. `firebase-admin` + `firebase-functions` are
-   therefore pinned **exact** (`14.5.1` / `7.4.0`); `firebase-functions@7.3.2`
+   therefore pinned **exact** (`14.7.0` / `7.4.1`); `firebase-functions@7.3.2`
    moved `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
    Express 5 in production against CI on Express 4. Bump them together with
-   `pnpm-workspace.yaml`'s catalog and the seven nested artifact manifests —
+   `pnpm-workspace.yaml`'s catalog and the eight nested artifact manifests —
    `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on drift.
    (`@google-cloud/firestore` and `sharp` still float; a known carve-out.)
+   ⚠️ Since `firebase-functions@7.4.1` a function that declares no `secrets:`
+   deploys with its secret bindings **cleared** (upstream #1968: the omitted
+   option is the SDK's `RESET_VALUE`, JSON `null`). Bind a secret only through
+   `secrets:` in code, never by hand in the console or with `gcloud`: the next
+   deploy of that codebase removes a hand-made binding.
 
 4. **`Failed to find location of Firebase Functions SDK`** — firebase-tools'
    *local* trigger analysis locates AND spawns the SDK from

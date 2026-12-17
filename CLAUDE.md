@@ -445,8 +445,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
 - Firebase backend stays. **Node 24 everywhere**, named by `.nvmrc` and
   guarded by `node-runtime-unified.test.js`; App Hosting's runtime is a backend
   setting, recorded in ADR 0013 Phase 3 step 2. Zod is the schema source of truth.
-- **firebase-admin and firebase-functions are pinned EXACT — `14.5.1` and
-  `7.4.0` — in the catalog AND in all nine deploy-artifact manifests, and do not
+- **firebase-admin and firebase-functions are pinned EXACT — `14.7.0` and
+  `7.4.1` — in the catalog AND in all nine deploy-artifact manifests, and do not
   lower either below admin v14 / functions 7.3.0.** `apps/functions` needs the v8
   Pipelines API + `FieldValue.maximum/minimum` (a downgrade fails typecheck), and
   7.3.0 is the first firebase-functions whose peer range admits
@@ -600,8 +600,8 @@ pnpm --filter @delfrance/rules-gen gen:rules   # + gen:rules:e2e after any *Meta
   there ships an untested version (see the firebase pins above);
   `packages/config-eslint/rules/runtime-deps-pinned.test.js` enforces it.
   Three high-blast-radius deps stay pinned **exact** in the catalog for the same
-  "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.5.1`)
-  and `firebase-functions` (`7.4.0`). ⚠️ `next` propagates by **copy**, not by
+  "one deliberate edit" reason — `next` (`16.5.1`), `firebase-admin` (`14.7.0`)
+  and `firebase-functions` (`7.4.1`). ⚠️ `next` propagates by **copy**, not by
   reference: the catalog is still where a bump *starts*, but it is **10
   deliberate edits** — the catalog plus the 9 App Hosting app manifests — and
   the guard above fails on drift. ⚠️ `packages/ui`'s devDependency is now its
