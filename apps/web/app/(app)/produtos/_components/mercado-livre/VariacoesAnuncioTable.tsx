@@ -101,8 +101,10 @@ export function VariacoesAnuncioTable({
   // Rebuilt rather than read off a member: every writer stores this ref through
   // `variacaoMercadoLivreLinkCollection.parse()` and `toOuterRef` normalises to
   // `documents/…`, so an exact `==` is safe and it is the same key the server's
-  // own fold reads by. Rides the declared `produtoMercadoLivreOuterRef`
-  // COLLECTION_GROUP index.
+  // own fold reads by. Rides the `(produtoMercadoLivreOuterRef, __name__)`
+  // COLLECTION_GROUP index: this is a Listen, which orders by `__name__`, and
+  // past the plain `(produtoMercadoLivreOuterRef)` index Enterprise scanned the
+  // whole group (27k docs). Pinned by `lib/data/listenLookups.indexes.test.ts`.
   const membrosQuery = useMemo(
     () =>
       isUserProducts

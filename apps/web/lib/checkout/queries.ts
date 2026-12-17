@@ -3,6 +3,14 @@ import type { Firestore, Query } from 'firebase/firestore';
 import type { CheckoutFretePedido } from '@delfrance/schemas';
 import { checkoutCollection } from '../data/checkoutCollection';
 
+/** The newest checkout for this order, including on legacy orders with duplicates. */
+export function latestCheckoutQuery(db: Firestore, pedidoId: string): Query<CheckoutFretePedido> {
+  return buildQuery(checkoutCollection.ref(db, { pedidoId }), [
+    orderByField('timestamp', 'desc'),
+    limit(1),
+  ]);
+}
+
 /**
  * The current user's most-recent checkout docs across ALL pedidos — the "Outros
  * Checkouts" panel (PR 6). A collection-group query on the `checkout` leaf,

@@ -46,7 +46,7 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     // First-load route compilation can outlast the default 60s hook budget.
     test.setTimeout(240_000);
     fixtures = await seedPedidoFiltroFixtures(prefix);
-    await warmRoutes(browser, ['/pedidos', '/clientes']);
+    await warmRoutes(browser, ['/pedidos', '/pedidos/entradas', '/clientes']);
   });
 
   test.afterAll(async () => {
@@ -226,7 +226,7 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await expectRowHidden(page, fixtures.comClienteCanalB);
   });
 
-  test('Ver pedidos do cliente opens only the selected customer’s orders in a new tab', async ({
+  test('customer actions open the matching orders and inbound records in new tabs', async ({
     page,
     context,
   }) => {
@@ -234,31 +234,49 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await page.goto('/clientes');
     await applyTextFilter(page, 'Nome', prefix);
     await expectRowVisible(page, fixtures.clienteId);
-    const action = page.getByRole('button', { name: 'Ver pedidos do cliente' });
-    await expect(action).toBeDisabled();
-    await selectRowByText(page, fixtures.clienteId);
-    await expect(action).toBeEnabled();
-    await selectRowByText(page, other.clienteId);
-    await expect(action).toBeDisabled();
-    await deselectRowByText(page, other.clienteId);
+    const customerActions = [
+      {
+        label: 'Ver pedidos do cliente',
+        path: '/pedidos',
+        visible: [fixtures.comClienteCanalA, fixtures.comClienteCanalB],
+        hidden: [fixtures.anonimoCanalA, other.comClienteCanalA, fixtures.entradaComCliente],
+      },
+      {
+        label: 'Ver devoluções do cliente',
+        path: '/pedidos/entradas',
+        visible: [fixtures.entradaComCliente],
+        hidden: [other.entradaComCliente, fixtures.comClienteCanalA, fixtures.comClienteCanalB],
+      },
+    ];
+    for (const { label, path, visible, hidden } of customerActions) {
+      const action = page.getByRole('button', { name: label });
+      await expect(action).toBeDisabled();
+      await selectRowByText(page, fixtures.clienteId);
+      await expect(action).toBeEnabled();
+      await selectRowByText(page, other.clienteId);
+      await expect(action).toBeDisabled();
+      await deselectRowByText(page, other.clienteId);
 
-    const originalUrl = page.url();
-    const newTab = context.waitForEvent('page');
-    await action.click();
-    const orders = await newTab;
-    const checkOrders = async () => {
-      await expect(activeFilterChip(orders, `Cliente: ${fixtures.clienteId}`)).toBeVisible();
-      await expectRowVisible(orders, fixtures.comClienteCanalA);
-      await expectRowVisible(orders, fixtures.comClienteCanalB);
-      await expectRowHidden(orders, fixtures.anonimoCanalA);
-      await expectRowHidden(orders, other.comClienteCanalA);
-    };
-    await checkOrders();
-    await orders.reload();
-    await checkOrders();
-    await expect(page).toHaveURL(originalUrl);
-    await expect(
-      page.getByRole('row', { name: new RegExp(fixtures.clienteId) }).getByRole('checkbox'),
-    ).toBeChecked();
+      const originalUrl = page.url();
+      const newTab = context.waitForEvent('page');
+      await action.click();
+      const list = await newTab;
+      const checkList = async () => {
+        await expect(list).toHaveURL((url) => url.pathname === path);
+        await expect(activeFilterChip(list, `Cliente: ${fixtures.clienteId}`)).toBeVisible();
+        for (const id of visible) await expectRowVisible(list, id);
+        for (const id of hidden) await expectRowHidden(list, id);
+      };
+      await checkList();
+      await list.reload();
+      await checkList();
+      await list.close();
+
+      await expect(page).toHaveURL(originalUrl);
+      await expect(
+        page.getByRole('row', { name: new RegExp(fixtures.clienteId) }).getByRole('checkbox'),
+      ).toBeChecked();
+      await deselectRowByText(page, fixtures.clienteId);
+    }
   });
 });

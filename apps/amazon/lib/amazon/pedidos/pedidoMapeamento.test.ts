@@ -2324,6 +2324,43 @@ describe('★ PR 6 — the pagamento terms of D17', () => {
     expect(decisao(nosso).bloqueio).toMatchObject({ causa: 'pagamento' });
   });
 
+  it('★ an excess Amazon kept, stored as valor = Σ before 2026-12-17: NOT a change — no block, and the pagamento is corrected to the total with its juros (NEAR-MISS: one centavo off our old Σ still blocks)', () => {
+    // The production shape on DUAS: the buyer paid 25.80, the seller receives 25.00.
+    const acima: OpcoesPedidoTeste = {
+      status: 'UNSHIPPED',
+      linhas: DUAS,
+      atualizadoEm: depois(60),
+      pagamento: [execucaoAmazon('Standard', '25.80')],
+      extra: { proceeds: { grandTotal: brl('25.00') } },
+    };
+    const antigo = montar(PAGO(), acima, { pagamento: { ...NOSSO(), valor: 25.8 } });
+    expect(decisao(antigo)).toMatchObject({ itens: 'mantidas', bloqueio: null });
+    expect(decisao(antigo).incidentes).not.toContain('pagamento-divergente');
+    expect(pagamentoDe(antigo)).toMatchObject({
+      tipo: 'atualizar',
+      patch: { valor: 25, juros: 0.8 },
+    });
+    // NEAR-MISS: a stored valor one centavo from our old Σ is not ours: the
+    // blocking divergence, and no pagamento write.
+    const outro = montar(PAGO(), acima, { pagamento: { ...NOSSO(), valor: 25.79 } });
+    expect(decisao(outro).bloqueio).toEqual({ causa: 'pagamento', linhas: [] });
+    expect(pagamentoDe(outro)).toEqual({ tipo: 'nada' });
+    // NEAR-MISS: the same stored Σ when the proceeds do NOT prove the excess is
+    // Amazon's (one centavo off the total) — derived = Σ again, no block, no correction.
+    const semProva = montar(
+      PAGO(),
+      { ...acima, extra: { proceeds: { grandTotal: brl('25.01') } } },
+      { pagamento: { ...NOSSO(), valor: 25.8 } },
+    );
+    expect(decisao(semProva).bloqueio).toBeNull();
+    expect(pagamentoDe(semProva)).toEqual({ tipo: 'nada' });
+    expect(decisao(semProva).incidentes).toContain('pagamento-divergente');
+    // Already corrected (valor 25, juros 0.8): nothing more to write.
+    const corrigido = montar(PAGO(), acima, { pagamento: { ...NOSSO(), juros: 0.8 } });
+    expect(decisao(corrigido).bloqueio).toBeNull();
+    expect(pagamentoDe(corrigido)).toEqual({ tipo: 'nada' });
+  });
+
   it('split legs, an unknown forma and a refused acquirer reach the pedido’s incidentes and events', () => {
     const r = montar(null, {
       linhas: DUAS,

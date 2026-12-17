@@ -84,6 +84,7 @@ export function rejeicaoPrecisaContexto(cStat: string | null | undefined): boole
 /** What the cliente cadastro says TODAY — each field `null` when unknown or not a string. */
 export interface CadastroClienteRejeicao {
   readonly nome: string | null;
+  /** The EFFECTIVE kind (`tipoClienteEfetivo`): the stored `tipo`, else deduced from `cpf_cnpj`. */
   readonly tipo: TipoCliente | null;
   readonly ie: string | null;
 }
@@ -118,7 +119,9 @@ export interface OrientacaoRejeicao {
  * Would the cadastro AS IT STANDS still produce `indIEDest='2'`? The web mirror
  * of the generator's ladder — `classifyIe` + `buildDest` in
  * `packages/integrations/nfe/src/generator/parties.ts`: '2' is reachable ONLY
- * for a pessoa jurídica whose `ie` normalises to `IE_SENTINELA.isento`. A
+ * for a pessoa jurídica — the EFFECTIVE kind, which `cadastroClienteRejeicao`
+ * derives through the same `tipoClienteEfetivo` the generator reads — whose
+ * `ie` normalises to `IE_SENTINELA.isento`. A
  * PF/estrangeiro, a `NAO CONTRIBUINTE` or a blank `ie` all yield '9', and
  * anything else yields '1'. (The ladder's first rung — exterior → '9' — is
  * idDest=3, which never gets this far: see `ID_DEST_COM_ORIENTACAO_805`.)

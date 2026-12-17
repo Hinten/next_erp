@@ -2544,6 +2544,8 @@ export async function cleanupPedidoImpressaoFixtures(prefix: string): Promise<vo
  *   | `-002` | B     | set     |
  *   | `-003` | A     | **null**|
  *
+ * One entrada with the same cliente exercises the customer link to Entradas.
+ *
  * `-003` is the point: `clientePedidoOuterRef: null` is what a marketplace
  * import writes when the buyer was redacted, and it is the only state the
  * Anônimo filter can find.
@@ -2565,6 +2567,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   comClienteCanalA: string;
   comClienteCanalB: string;
   anonimoCanalA: string;
+  entradaComCliente: string;
 }> {
   const clienteId = `${prefix}-cli-001`;
   const canalAId = `${prefix}-int-a`;
@@ -2572,6 +2575,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
   const comClienteCanalA = `${prefix}-001`;
   const comClienteCanalB = `${prefix}-002`;
   const anonimoCanalA = `${prefix}-003`;
+  const entradaComCliente = `${prefix}-entrada-001`;
   const now = Date.now();
   const nowMicros = millisToMicros(now);
 
@@ -2663,6 +2667,13 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
     // invisible to the very filter under test.
     clientePedidoOuterRef: null,
   });
+  batch.set(db().collection('pedidos').doc(entradaComCliente), {
+    ...pedidoBase,
+    ehSaida: false,
+    numero: entradaComCliente,
+    integracaoPedidoOuterRef: `documents/integracao/${canalAId}`,
+    clientePedidoOuterRef: `documents/clientes/${clienteId}`,
+  });
   await batch.commit();
 
   return {
@@ -2674,6 +2685,7 @@ export async function seedPedidoFiltroFixtures(prefix: string): Promise<{
     comClienteCanalA,
     comClienteCanalB,
     anonimoCanalA,
+    entradaComCliente,
   };
 }
 

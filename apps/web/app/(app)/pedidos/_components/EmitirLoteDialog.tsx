@@ -10,6 +10,10 @@
  * Single POST, render-on-result — no streaming. SEFAZ-SP HOM resolves
  * batches in ~5-15 s; SSE on Firebase App Hosting would add complexity
  * without reaching a different terminal state.
+ *
+ * After the response, the rows that came back IN FLIGHT (an async lote's
+ * cStat 103) follow their nfev4 docs live (`useResultadosAoVivo`), so the
+ * counters move from "Em processamento" as the reconcile authorizes them.
  */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -45,7 +49,14 @@ import {
 } from '@/lib/nfe/errors';
 import { isRuntimeNotReadyBeforeSend } from '@/lib/nfe/withNFeRetry';
 
-import { BUCKET_META, BUCKET_ORDER, classifyEmitResult } from './emitirLoteBuckets';
+import {
+  aplicarEstadoAoVivo,
+  BUCKET_META,
+  BUCKET_ORDER,
+  chaveAoVivo,
+  classifyEmitResult,
+} from './emitirLoteBuckets';
+import { useResultadosAoVivo } from './useResultadosAoVivo';
 
 export interface EmitirLoteDialogProps {
   readonly opened: boolean;
@@ -77,6 +88,9 @@ function recusadoAntesDoEnvio(e: unknown): boolean {
     e instanceof NFeAuthError || e instanceof NFeBadRequestError || isRuntimeNotReadyBeforeSend(e)
   );
 }
+
+/** Stable empty list — `useResultadosAoVivo` resubscribes on a new identity. */
+const SEM_RESULTADOS: NFeBatchEmitResult['results'] = [];
 
 export function EmitirLoteDialog({ opened, pedidoIds, onClose }: EmitirLoteDialogProps) {
   const client = useNFeClient();
@@ -126,7 +140,11 @@ export function EmitirLoteDialog({ opened, pedidoIds, onClose }: EmitirLoteDialo
   }, [opened, pedidoIds, client]);
 
   const total = pedidoIds.length;
-  const results = state.kind === 'done' ? state.result.results : [];
+  const resposta = state.kind === 'done' ? state.result.results : SEM_RESULTADOS;
+  const aoVivo = useResultadosAoVivo(resposta);
+  const results = resposta.map((r) =>
+    isNFeEmitError(r) ? r : aplicarEstadoAoVivo(r, aoVivo.porChave[chaveAoVivo(r)]),
+  );
   // One counter per bucket, in display order — including the blue "Em
   // processamento" bucket for async-pending notes (cStat 103), which used to be
   // wrongly counted as Falhas (#259).
@@ -186,6 +204,15 @@ export function EmitirLoteDialog({ opened, pedidoIds, onClose }: EmitirLoteDialo
               {state.message}
             </Text>
           ))}
+
+        {state.kind === 'done' && aoVivo.escutando > 0 && (
+          <Group justify="center" gap="xs">
+            <Loader size="xs" />
+            <Text size="sm" c="dimmed">
+              Atualizando automaticamente conforme a SEFAZ responde…
+            </Text>
+          </Group>
+        )}
 
         {state.kind === 'done' && results.length > 0 && (
           <ScrollArea.Autosize mah={240} mt="md">

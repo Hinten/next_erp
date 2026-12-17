@@ -39,7 +39,9 @@ export const INCIDENTE_PEDIDO_AMAZON = {
    * pagamento because the read is a possible reversal, which never creates one
    * (`pagamentoAmazon.ts`). One id for every arm. A SHORT payment whose gap
    * Amazon paid (the seller's proceeds cover the note's total exactly) is NOT
-   * this code: it is the event `desconto-coberto-pela-amazon`.
+   * this code: it is the event `desconto-coberto-pela-amazon`. Nor is a payment
+   * ABOVE the total whose excess Amazon kept (the proceeds are the note's total
+   * exactly): the event `acrescimo-retido-pela-amazon`.
    */
   pagamentoDivergente: 'pagamento-divergente',
   /** (PR 6) Amazon's `paymentMethod` is absent or not in the table: the pagamento is a 99. */
@@ -142,6 +144,14 @@ export const EVENTO_PEDIDO_AMAZON = {
    * Routine on Pix orders, hence INFO. Never an amount.
    */
   descontoCobertoPelaAmazon: 'desconto-coberto-pela-amazon',
+  /**
+   * (2026-12-17) The mirror case: the payment executions sum to MORE than the
+   * note's total, and the seller's proceeds are exactly that total. The buyer
+   * paid Amazon an extra the seller never receives (likely card instalment
+   * interest), so the `valor` is the total, the excess goes to `juros`, and no
+   * `pagamento-divergente` is filed (`pagamentoAmazon.ts`). INFO. Never an amount.
+   */
+  acrescimoRetidoPelaAmazon: 'acrescimo-retido-pela-amazon',
 } as const satisfies Record<string, string>;
 
 /**
@@ -150,6 +160,7 @@ export const EVENTO_PEDIDO_AMAZON = {
  */
 export const EVENTOS_INFO_AMAZON: ReadonlySet<EventoPedidoAmazon> = new Set<EventoPedidoAmazon>([
   EVENTO_PEDIDO_AMAZON.descontoCobertoPelaAmazon,
+  EVENTO_PEDIDO_AMAZON.acrescimoRetidoPelaAmazon,
 ]);
 
 /** The freight events (PR 7): their log lines carry the package counts. */

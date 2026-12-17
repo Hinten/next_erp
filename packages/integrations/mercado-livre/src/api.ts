@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { wireInt } from '@delfrance/core/wire';
 import { type MlClaimSearchParams, validateClaimSearchParams } from './claimSearch';
 import {
   MercadoLivreError,
@@ -539,6 +540,14 @@ export interface MercadoLivreApi {
   createSizeChart(payload: Record<string, unknown>): Promise<MlSizeChartApi>;
   /** `GET /catalog/charts/{id}` — one chart, incl. `chart_status` while a deletion is pending. */
   getSizeChart(chartId: string): Promise<MlSizeChartApi>;
+  /** Search by account and domain. Suggestions still need seller verification. */
+  searchSizeCharts(input: {
+    sellerId: number;
+    domainId: string;
+    attributes: Array<Record<string, unknown>>;
+    offset: number;
+    limit: number;
+  }): Promise<{ charts: MlSizeChartApi[]; paging?: { total: number } }>;
   /**
    * `DELETE /catalog/charts/{id}` — REQUEST the chart's removal. ML acks 200 and
    * then checks asynchronously (up to 24h) that no listing still links it;
@@ -1379,6 +1388,26 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     createSizeChart: (payload) =>
       request('POST', '/catalog/charts', sizeChartApiSchema, { body: payload }),
     getSizeChart: (chartId) => request('GET', `/catalog/charts/${chartId}`, sizeChartApiSchema),
+    searchSizeCharts: ({ sellerId, domainId, attributes, offset, limit }) =>
+      request(
+        'POST',
+        '/catalog/charts/search',
+        z.object({
+          charts: z.array(sizeChartApiSchema),
+          paging: z.object({ total: wireInt().refine((total) => total >= 0) }).optional(),
+        }),
+        {
+          query: { offset, limit },
+          headers: { 'x-caller-id': String(sellerId) },
+          body: {
+            seller_id: sellerId,
+            site_id: 'MLB',
+            domain_id: domainId.replace(/^MLB-/, ''),
+            attributes,
+            type: 'SPECIFIC',
+          },
+        },
+      ),
     deleteSizeChart: (chartId) =>
       request('DELETE', `/catalog/charts/${chartId}`, sizeChartDeleteResponseSchema),
     updateSizeChartName: (chartId, names) =>

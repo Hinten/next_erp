@@ -93,6 +93,7 @@ export {
   IE_SENTINELA,
   normalizarIe,
   refineClienteTipoDocumento,
+  tipoClienteEfetivo,
   type Cliente,
   type TipoCliente,
 } from './cliente';
@@ -1914,6 +1915,7 @@ export {
   type SituacaoAnuncioForaDaSincronizacao,
 } from './aviso';
 export * from './shared/inicio';
+export * from './shared/vendasPeriodo';
 
 // Firestore's storage formula (the 1 MiB document limit's own measure): the stock reconcile's byte
 // budgets (`apps/loja-integrada`, which adds the Admin SDK's value types) and the import job's size

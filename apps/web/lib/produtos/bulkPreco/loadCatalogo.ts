@@ -19,28 +19,17 @@ import {
   startAfter,
 } from 'firebase/firestore';
 import { buildQuery, limit, orderByField, whereEqual } from '@delfrance/data';
-import { idFromRef, type ComponentesKit, type PrecosMap, type Produto } from '@delfrance/schemas';
+import {
+  idFromRef,
+  type KitResolucao,
+  type ProdutoPrecoRow,
+  type Produto,
+} from '@delfrance/schemas';
 
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 
-/** Slim projection of a parent `Produto` — everything `calcularPreco` and the
- * kit cost/weight helpers need, nothing else (so a page of docs can be
- * dropped as soon as it's mapped). */
-export interface ProdutoPrecoRow {
-  id: string;
-  sku: string | null;
-  nome: string;
-  custo: number | null;
-  precos: PrecosMap;
-  /** Trailing doc id of `categoriaProdutoOuterRef` (`documents/categorias/<id>`),
-   * or `null` when the produto has no category. */
-  categoriaId: string | null;
-  pesoBrutoKg: number | null;
-  pesoLiquidoKg: number | null;
-  ehKit: boolean;
-  componentesKit: ComponentesKit | null;
-}
+export type { KitResolucao, ProdutoPrecoRow } from '@delfrance/schemas';
 
 /** Project a raw parent-produto snapshot to its slim row. Exported (pure, no
  * Firestore call) so the mapping — including the `categoriaId` extraction and
@@ -129,19 +118,6 @@ export async function* pageParentProdutos(
     if (docs.length < pageSize) break;
     cursor = docs[docs.length - 1];
   }
-}
-
-/** The four maps `custoDoKit`/`pesoDoKit` (and their `resolveComponent*`
- * building blocks) need to resolve a kit's components, keyed by component
- * produto id. `paiByProdutoId` maps a component id to its `paiId` (or `null`)
- * so a variation-child component with no own cost/weight can fall back to its
- * parent's — the parent's data is expected to already be present (parents are
- * exactly the rows `pageParentProdutos` streams). */
-export interface KitResolucao {
-  custoByProdutoId: Record<string, number | null | undefined>;
-  pesoBrutoByProdutoId: Record<string, number | null | undefined>;
-  pesoLiquidoByProdutoId: Record<string, number | null | undefined>;
-  paiByProdutoId: Record<string, string | null | undefined>;
 }
 
 /** The slim shape `loadKitResolucao` needs from a fetched kit-component doc —

@@ -224,7 +224,10 @@ describe('onIntegracaoShopeeChanged — the deployed binding (T36)', () => {
     // imported here, so ANY region on this endpoint would be a literal), and
     // the trigger never calls Shopee, so it binds no secret.
     expect(endpoint.region).toBeUndefined();
-    expect(endpoint.secretEnvironmentVariables ?? []).toEqual([]);
+    // Read off the SERIALISED manifest, what the CLI receives: since firebase-functions 7.4.1
+    // an omitted `secrets` is the `RESET_VALUE` sentinel (JSON `null`), and the deploy CLEARS
+    // any binding the function still had.
+    expect(JSON.parse(JSON.stringify(endpoint)).secretEnvironmentVariables ?? []).toEqual([]);
     // Unset, the SDK writes its `RESET_VALUE` sentinel here; a per-function
     // `memory:` / `timeoutSeconds:` would be a NUMBER.
     expect(typeof endpoint.availableMemoryMb).not.toBe('number');

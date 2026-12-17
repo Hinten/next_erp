@@ -84,7 +84,7 @@ export function getCategoriasRaizCached(api: MercadoLivreApi): Promise<MlSiteCat
 }
 
 export function getCategoriaAtributosCached(
-  api: MercadoLivreApi,
+  api: Pick<MercadoLivreApi, 'getCategoryAttributes'>,
   categoryId: string,
 ): Promise<MlCategoryAttribute[]> {
   return categoriaAtributosCache.get([categoryId], () => api.getCategoryAttributes(categoryId));

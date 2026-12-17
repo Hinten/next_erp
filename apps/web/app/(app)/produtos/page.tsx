@@ -13,6 +13,7 @@ import { useTopProductsScope } from '@/lib/reports/useTopProductsScope';
 import { salesFilter } from './_components/MaisVendidosFilter';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useListasDePrecos } from '@/lib/data/useListasDePrecos';
 import { filtroSkuProduto } from '@/lib/produtos/buscaProduto';
@@ -298,6 +299,11 @@ export default function ProdutosPage() {
             <Button fullWidth component={Link} href="/produtos/novo">
               Novo produto
             </Button>
+            {ERP_MCP_ENABLED && canWritePrecos && (
+              <Button fullWidth variant="light" component={Link} href="/produtos/revisoes">
+                Revisões do catálogo
+              </Button>
+            )}
             <Button fullWidth variant="default" onClick={() => setImportOpen(true)}>
               Importar do Mercado Livre
             </Button>

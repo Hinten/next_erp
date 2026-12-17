@@ -1,6 +1,7 @@
 // Import side-effect first: registers global function options (region) before
 // any trigger is defined. Throws if FUNCTIONS_REGION is unset (see options.ts).
 import './options';
+export { erpMcp, erpMcpConsole } from './mcp/http';
 export {
   onAccessOperationCreated,
   processarOperacaoAcesso,
@@ -62,3 +63,4 @@ export { liberarBloqueioIncidente } from './pedidos/liberarBloqueioIncidente';
 export { finalizarBalanco, processarBalanco } from './estoques/aplicarBalanco';
 export { sweepAvisosResolvidos } from './avisos/sweepAvisosResolvidos';
 export { consultarVendasInicio } from './inicio/consultarVendasInicio';
+export { consultarVendasPeriodo } from './relatorios/consultarVendasPeriodo';

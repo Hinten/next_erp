@@ -7,7 +7,6 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import {
   Alert,
   Anchor,
-  Divider,
   Button,
   Group,
   Paper,
@@ -22,6 +21,9 @@ import {
 import { PieChart } from '@mantine/charts';
 import {
   DESPACHO_METRICAS,
+  despachoPorMetrica,
+  proximoDespacho,
+  rotuloDespacho,
   type DespachoMetrica,
   inicioCheckoutJanela,
   inicioDespachoHref,
@@ -37,6 +39,8 @@ import {
   loadVendasInicio,
   type CheckoutPeriodo,
 } from '@/lib/inicio/queries';
+
+import styles from './InicioDashboard.module.css';
 
 const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const COLORS = [
@@ -137,7 +141,8 @@ export function DespachoCard({
   nome: string;
   day: number;
 }) {
-  const window = { canalId, ...inicioDespachoJanela(new Date(day)) };
+  const date = new Date(day);
+  const window = { canalId, ...inicioDespachoJanela(date), amanha: proximoDespacho(date) };
   const query = useQuery({
     queryKey: ['inicio', uid, 'despacho', canalId, day, window.inicioUs, window.fimUs],
     staleTime: INICIO_CACHE_MS,
@@ -151,7 +156,7 @@ export function DespachoCard({
         const metric = (metrica: DespachoMetrica, color?: string, primary = false) => (
           <Anchor
             component={Link}
-            href={inicioDespachoHref({ ...window, metrica }) as Route}
+            href={inicioDespachoHref(despachoPorMetrica(window, metrica)) as Route}
             aria-label={DESPACHO_METRICAS[metrica]}
             aria-description={String(counts[metrica])}
             c={counts[metrica] ? (color ?? 'text') : 'dimmed'}
@@ -193,9 +198,28 @@ export function DespachoCard({
             </Text>
             {metric('atrasados', 'red')}
             {metric('faltaImprimir', 'orange')}
-            <Divider />
-            {metric('proximosDias')}
-            {metric('proximosDiasSemImpressao')}
+            <div className={styles.upcoming}>
+              {(['paraAmanha', 'proximosDias', 'proximosDiasSemImpressao'] as const).map(
+                (metrica) => {
+                  const filter = despachoPorMetrica(window, metrica);
+                  const label = rotuloDespacho(filter);
+                  return (
+                    <Link
+                      key={metrica}
+                      className={styles.preview}
+                      href={inicioDespachoHref(filter) as Route}
+                      aria-label={label}
+                      aria-description={String(counts[metrica])}
+                    >
+                      <span>
+                        {metrica === 'proximosDiasSemImpressao' ? 'Sem impressão' : label}
+                      </span>
+                      <strong>{counts[metrica]}</strong>
+                    </Link>
+                  );
+                },
+              )}
+            </div>
           </Stack>
         );
       }}

@@ -750,6 +750,9 @@ const childrenJoin = () =>
       compEstoques('childKitKeys').as('componentEstoques'),
       pipelines
         .subcollection('variacaoMercadoLivre')
+        // Mirrors `childrenJoin`: without this sort production scanned the whole
+        // COLLECTION_GROUP `(__name__)` index per child (2026-12-17).
+        .sort(pipelines.ascending(pipelines.field('__name__')))
         .select(
           'itemId',
           'id',

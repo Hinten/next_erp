@@ -7,6 +7,7 @@ import type { Route } from 'next';
 import { usePathname } from 'next/navigation';
 import { PERM, hasPerm } from '@delfrance/auth';
 import { useTenant } from '@/lib/auth';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { REPORT_LINKS } from '@/lib/reports/access';
 
 interface NavLeaf {
@@ -59,6 +60,15 @@ const NAV: NavEntry[] = [
     perm: PERM.produto.read,
     children: [
       { href: '/produtos', label: 'Produtos', perm: PERM.produto.read },
+      ...(ERP_MCP_ENABLED
+        ? [
+            {
+              href: '/produtos/revisoes',
+              label: 'Revisões do catálogo',
+              perm: PERM.produto.write,
+            } as const,
+          ]
+        : []),
       { href: '/variacoes', label: 'Variações', perm: PERM.produto.read },
       { href: '/categorias', label: 'Categorias', perm: PERM.categoria.read },
       { href: '/medidas', label: 'Medidas', perm: PERM.produto.read },

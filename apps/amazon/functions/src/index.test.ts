@@ -300,11 +300,16 @@ function intervalosDoCronMs(minutos: readonly number[]): number[] {
   });
 }
 
-/** The secret NAMES an endpoint binds (`[]` when none). */
+/**
+ * The secret NAMES an endpoint binds (`[]` when none), read off the SERIALISED manifest — what
+ * the CLI receives. Since firebase-functions 7.4.1 an omitted `secrets` is the SDK's
+ * `RESET_VALUE` sentinel (JSON `null`: the deploy CLEARS any binding), not `undefined`.
+ */
 function segredosDe(fn: unknown): (string | undefined)[] {
-  return ((endpointOf(fn).secretEnvironmentVariables as { key?: string }[] | undefined) ?? []).map(
-    (s) => s.key,
-  );
+  const { secretEnvironmentVariables } = JSON.parse(JSON.stringify(endpointOf(fn))) as {
+    secretEnvironmentVariables?: { key?: string }[] | null;
+  };
+  return (secretEnvironmentVariables ?? []).map((s) => s.key);
 }
 
 interface GatilhoDeFila {

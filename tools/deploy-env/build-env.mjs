@@ -82,6 +82,8 @@ export const BUILD_ENV_FILE = '.env.functions';
  */
 export const BUILD_ENV_KEYS = new Set([
   'TASKS_INVOKER_SA',
+  // Dedicated Functions runtime identity for read-only marketplace preflight.
+  'ERP_MCP_ML_SERVICE_ACCOUNT',
   'FUNCTIONS_REGION',
   'FIREBASE_DATABASE_ID',
   'MERCADO_LIVRE_TASKS_REGION',

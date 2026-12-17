@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -9,6 +9,7 @@ import {
   CopyButton,
   Divider,
   Group,
+  Loader,
   Modal,
   Select,
   SimpleGrid,
@@ -31,7 +32,8 @@ import {
 import { formatReais, roundReais } from '@delfrance/core/money';
 import { DecimalInput } from '@delfrance/ui';
 import {
-  parseMePrice,
+  FreightPrecoCarrinhoError,
+  meOptionPrice,
   type CalculateOption,
   type DadosFreteIncidente,
   type FreightHttpClient,
@@ -65,6 +67,11 @@ const confirmar = (op: OperacaoFreteIncidente) =>
   op === 'reenvio'
     ? 'Confirmo que a loja enviará outro item ao cliente.'
     : 'Confirmo que o cliente enviará a mercadoria para a loja.';
+/** Declared value of the selected items — the insured value's default. */
+const somaDosItens = (resumo: ResumoFreteIncidente, itens: DadosFreteIncidente['itens']) =>
+  roundReais(itens.reduce((s, i) => s + i.quantidade * (resumo.itens[i.linha]?.unitario ?? 0), 0));
+/** Melhor Envio refuses an insured value below R$ 1. */
+const SEGURO_MINIMO = 1;
 interface Alvo {
   pedidoId: string;
   incidenteId: string;
@@ -340,9 +347,27 @@ function CompraModal(props: CompraProps) {
           disabled={busy}
         />
         {conta && (
-          <Text size="sm">
-            Saldo Melhor Envio · {valor == null ? 'Indisponível' : formatReais(valor)}
-          </Text>
+          <Group gap={6}>
+            <Text size="sm">Saldo Melhor Envio ·</Text>
+            {/* Spinner while there is no value yet — the first load and a retry
+                after a failure — so "Indisponível" never stands in for "wait". */}
+            {saldo.isFetching && valor == null ? (
+              <>
+                <Loader size="xs" />
+                <Text size="sm" c="dimmed">
+                  carregando…
+                </Text>
+              </>
+            ) : (
+              <Text size="sm">{valor == null ? 'Indisponível' : formatReais(valor)}</Text>
+            )}
+          </Group>
+        )}
+        {conta && preparo.isFetching && (
+          <Group gap="xs">
+            <Loader size="sm" />
+            <Text size="sm">Carregando dados do frete…</Text>
+          </Group>
         )}
         {preparo.isError && (
           <Alert color="red">
@@ -379,28 +404,47 @@ function Revisao({
   intFreteId: string;
   saldo?: number | null;
 }) {
-  const [dados, setDados] = useState<DadosFreteIncidente>(() => ({
-    itens: resumo.itens
+  const [dados, setDados] = useState<DadosFreteIncidente>(() => {
+    const itens = resumo.itens
       .map((i, linha) => ({ linha, quantidade: i.quantidade }))
-      .filter((i) => i.quantidade > 0),
-    volumes: resumo.volumes,
-    seguro: Math.max(
-      1,
-      roundReais(resumo.itens.reduce((s, i) => s + i.quantidade * i.unitario, 0)),
-    ),
-    email: resumo.email,
-    telefone: resumo.telefone,
-    chave: '',
-    declaracao: false,
-  }));
+      .filter((i) => i.quantidade > 0);
+    return {
+      itens,
+      volumes: resumo.volumes,
+      seguro: Math.max(SEGURO_MINIMO, somaDosItens(resumo, itens)),
+      email: resumo.email,
+      telefone: resumo.telefone,
+      chave: '',
+      declaracao: false,
+    };
+  });
   const [opcoes, setOpcoes] = useState<CalculateOption[]>([]);
+  // A fresh quote lands below the fold of a tall modal: bring its picker into view.
+  const servicoRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (opcoes.length) servicoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [opcoes]);
   const [servico, setServico] = useState<string | null>(null);
   const [agencia, setAgencia] = useState<string | null>(null);
   const [aceite, setAceite] = useState(false);
   const [erro, setErro] = useState('');
+  const [acao, setAcao] = useState<'cotar' | 'comprar' | null>(null);
+  // Set when Melhor Envio's cart came back dearer than the quote: the operator
+  // may confirm again and buy at exactly that price. Its own message, so the
+  // alert keeps its text while the retry clears `erro`.
+  const [oferta, setOferta] = useState<{ preco: number; mensagem: string } | null>(null);
   const opcao = opcoes.find((o) => String(o.id) === servico);
-  const preco = parseMePrice(opcao?.custom_price ?? opcao?.price);
-  const base = { ...alvo, intFreteId, operacao: op, dados, versao: resumo.versao };
+  const preco = opcao ? meOptionPrice(opcao) : null;
+  const precoFinal = oferta?.preco ?? preco;
+  const somaItens = somaDosItens(resumo, dados.itens);
+  // A cleared field is sent as the minimum — never as the 0 the server refuses.
+  const base = {
+    ...alvo,
+    intFreteId,
+    operacao: op,
+    dados: { ...dados, seguro: Math.max(SEGURO_MINIMO, dados.seguro) },
+    versao: resumo.versao,
+  };
   const agencias = useQuery({
     queryKey: ['agencias-incidente', intFreteId, servico, resumo.remetente],
     enabled: !!opcao && op !== 'codigo',
@@ -418,6 +462,7 @@ function Revisao({
   function selecionar(v: string | null) {
     setAceite(false);
     setAgencia(null);
+    setOferta(null);
     setServico(v);
   }
   function mudar(patch: Partial<DadosFreteIncidente>) {
@@ -431,6 +476,7 @@ function Revisao({
     erroCompra('');
     setErro('');
     setBusy(true);
+    setAcao(comprar ? 'comprar' : 'cotar');
     try {
       if (comprar) {
         if (!opcao || !preco || !aceite) return;
@@ -439,7 +485,10 @@ function Revisao({
           acao: 'comprar',
           servico: opcao.id,
           agencia: selecionada?.id ?? null,
+          // The quote, which the server finds again; a dearer cart only at the
+          // exact price the operator accepted (sent only then).
           preco,
+          ...(oferta ? { precoAceito: oferta.preco } : {}),
           confirmacao: op,
         });
         if (r.tipo === 'situacao') fechar();
@@ -456,9 +505,17 @@ function Revisao({
       const msg = freightErrorMessage(err);
       if (msg === null) throw err;
       if (comprar) erroCompra(msg);
-      setErro(msg);
+      // Any other refusal drops back to the quoted price: the operator only ever
+      // buys above the quote by confirming the number the cart actually showed.
+      const nova =
+        comprar && err instanceof FreightPrecoCarrinhoError
+          ? { preco: err.precoCarrinho, mensagem: msg }
+          : null;
+      if (comprar) setOferta(nova);
+      if (!nova) setErro(msg);
     } finally {
       setBusy(false);
+      setAcao(null);
       setAceite(false);
     }
   }
@@ -506,15 +563,7 @@ function Revisao({
           const itens = [...dados.itens.filter((i) => i.linha !== linha), { linha, quantidade }]
             .filter((i) => i.quantidade > 0)
             .sort((a, b) => a.linha - b.linha);
-          mudar({
-            itens,
-            seguro: Math.max(
-              1,
-              roundReais(
-                itens.reduce((s, i) => s + i.quantidade * resumo.itens[i.linha]!.unitario, 0),
-              ),
-            ),
-          });
+          mudar({ itens, seguro: Math.max(SEGURO_MINIMO, somaDosItens(resumo, itens)) });
         }
         return (
           <Group key={linha} justify="space-between">
@@ -560,10 +609,15 @@ function Revisao({
       />
       <DecimalInput
         label="Valor segurado (R$)"
-        value={dados.seguro}
-        min={1}
+        description={`Soma dos itens: ${formatReais(somaItens)} · mínimo ${formatReais(SEGURO_MINIMO)}`}
+        // Empty while being retyped; a cleared field settles on the minimum on blur.
+        value={dados.seguro > 0 ? dados.seguro : null}
+        min={SEGURO_MINIMO}
         disabled={busy}
         onChange={(v) => mudar({ seguro: v ?? 0 })}
+        onBlur={() => {
+          if (dados.seguro < SEGURO_MINIMO) mudar({ seguro: SEGURO_MINIMO });
+        }}
       />
       {op === 'reenvio' && (
         <>
@@ -586,22 +640,31 @@ function Revisao({
       <Button
         type="button"
         variant="light"
+        loading={acao === 'cotar'}
         disabled={busy || invalido}
         onClick={() => void enviar(false)}
       >
         Cotar frete
       </Button>
       {!!opcoes.length && (
-        <Select
-          label="Transportadora e serviço"
-          data={opcoesCotacao(opcoes)}
-          value={servico}
-          disabled={busy}
-          onChange={selecionar}
-        />
+        <div ref={servicoRef}>
+          <Select
+            label="Transportadora e serviço"
+            data={opcoesCotacao(opcoes)}
+            value={servico}
+            disabled={busy}
+            onChange={selecionar}
+          />
+        </div>
       )}
-      {opcao && preco != null && (
+      {opcao && preco != null && precoFinal != null && (
         <>
+          {agencias.isFetching && (
+            <Group gap="xs">
+              <Loader size="xs" />
+              <Text size="sm">Consultando agências…</Text>
+            </Group>
+          )}
           {lista.length > 0 && (
             <Select
               label="Agência de postagem"
@@ -611,6 +674,8 @@ function Revisao({
               onChange={(v) => {
                 setAgencia(v);
                 setAceite(false);
+                // The offer was for a cart posted at the OTHER agency.
+                setOferta(null);
               }}
               disabled={busy}
             />
@@ -618,10 +683,21 @@ function Revisao({
           {agencias.isError && (
             <Alert color="red">Não foi possível consultar agências. Refaça a cotação.</Alert>
           )}
-          {saldo != null && saldo < preco && <Alert color="orange">Saldo insuficiente.</Alert>}
+          {saldo != null && saldo < precoFinal && <Alert color="orange">Saldo insuficiente.</Alert>}
           <Text fw={600}>
             {opcao.company?.name} {opcao.name} · {formatReais(preco)}
           </Text>
+          {oferta && (
+            <Alert color="orange" title="O carrinho saiu mais caro que a cotação">
+              <Stack gap={4}>
+                <Text size="sm">{oferta.mensagem}</Text>
+                <Text size="sm">
+                  Para comprar por {formatReais(oferta.preco)}, confirme de novo abaixo. Ou altere
+                  os dados e refaça a cotação.
+                </Text>
+              </Stack>
+            </Alert>
+          )}
           <Checkbox
             label={confirmar(op)}
             checked={aceite}
@@ -631,13 +707,17 @@ function Revisao({
           <Button
             type="button"
             color={op === 'reenvio' ? 'blue' : 'teal'}
-            loading={busy}
+            loading={acao === 'comprar'}
             disabled={
-              !aceite || agencias.isFetching || agencias.isError || (saldo != null && saldo < preco)
+              busy ||
+              !aceite ||
+              agencias.isFetching ||
+              agencias.isError ||
+              (saldo != null && saldo < precoFinal)
             }
             onClick={() => void enviar(true)}
           >
-            {operacoes[op].acao} · {formatReais(preco)}
+            {operacoes[op].acao} · {formatReais(precoFinal)}
           </Button>
         </>
       )}

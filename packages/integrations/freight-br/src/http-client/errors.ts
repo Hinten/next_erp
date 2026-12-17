@@ -46,6 +46,37 @@ export class FreightBadRequestError extends FreightHttpError {
   }
 }
 
+/**
+ * 409 `{ code: 'ME_INCIDENTE', precoCarrinho, precoCotado, seguroCarrinho }` —
+ * an incident freight buy found the Melhor Envio cart priced ABOVE the amount
+ * the operator confirmed, dropped it unpaid, and says by how much. The modal
+ * offers to buy again with `precoCarrinho` as the new ceiling.
+ *
+ * ⚠️ A SUBCLASS of `FreightBadRequestError`, which is what any other
+ * `ME_INCIDENTE` refusal maps to: a caller that only knows the base keeps
+ * showing the message.
+ */
+export class FreightPrecoCarrinhoError extends FreightBadRequestError {
+  public readonly precoCarrinho: number;
+  public readonly precoCotado: number | null;
+  public readonly seguroCarrinho: number | null;
+  constructor(
+    message: string,
+    precos: {
+      readonly precoCarrinho: number;
+      readonly precoCotado: number | null;
+      readonly seguroCarrinho: number | null;
+    },
+    body: unknown,
+  ) {
+    super(message, body);
+    this.name = 'FreightPrecoCarrinhoError';
+    this.precoCarrinho = precos.precoCarrinho;
+    this.precoCotado = precos.precoCotado;
+    this.seguroCarrinho = precos.seguroCarrinho;
+  }
+}
+
 /** 401 / 403 — missing/invalid Firebase ID token or lacking PERM.frete. */
 export class FreightAuthError extends FreightHttpError {
   constructor(message: string, status: number, body: unknown) {

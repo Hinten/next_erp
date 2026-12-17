@@ -259,7 +259,10 @@ describe('onProdutoAmazonLinkChanged — the deployed binding', () => {
     expect(gatilho.retry).toBe(true);
 
     expect(endpoint.region).toBeUndefined();
-    expect(endpoint.secretEnvironmentVariables ?? []).toEqual([]);
+    // Read off the SERIALISED manifest, what the CLI receives: since firebase-functions 7.4.1
+    // an omitted `secrets` is the `RESET_VALUE` sentinel (JSON `null`), and the deploy CLEARS
+    // any binding the function still had.
+    expect(JSON.parse(JSON.stringify(endpoint)).secretEnvironmentVariables ?? []).toEqual([]);
     expect(typeof endpoint.availableMemoryMb).not.toBe('number');
     expect(typeof endpoint.timeoutSeconds).not.toBe('number');
   });

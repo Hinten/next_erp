@@ -4,12 +4,14 @@ import { mockFetch } from '../_helpers/mockFetch';
 import { createFreightHttpClient } from '../../src/http-client/client';
 import {
   FreightAuthError,
+  FreightBadRequestError,
   FreightCompraEmAndamentoError,
   FreightEtiquetaDesvinculadaError,
   FreightHttpError,
   FreightLabelTerminalError,
   FreightNetworkError,
   FreightNotFoundError,
+  FreightPrecoCarrinhoError,
   FreightReauthRequiredError,
   FreightServerError,
   FreightValidationError,
@@ -185,6 +187,43 @@ describe('FreightHttpClient error mapping', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(FreightLabelTerminalError);
     expect((err as FreightLabelTerminalError).reason).toBe('canceled');
+  });
+
+  describe("the incident buy's price refusal", () => {
+    async function incidenteCom(body: unknown): Promise<unknown> {
+      const fetchMock = mockFetch(async () => new Response(JSON.stringify(body), { status: 409 }));
+      return client(fetchMock)
+        .incidente({ pedidoId: 'p', incidenteId: 'i', acao: 'consultar' })
+        .catch((e: unknown) => e);
+    }
+
+    it('409 ME_INCIDENTE with the cart price → FreightPrecoCarrinhoError, still a bad request', async () => {
+      const err = await incidenteCom({
+        error: 'O Melhor Envio cobra mais.',
+        code: 'ME_INCIDENTE',
+        precoCarrinho: 23.5,
+        precoCotado: 20,
+        seguroCarrinho: 50,
+      });
+      expect(err).toBeInstanceOf(FreightPrecoCarrinhoError);
+      expect(err).toBeInstanceOf(FreightBadRequestError);
+      expect(err).toMatchObject({
+        message: 'O Melhor Envio cobra mais.',
+        precoCarrinho: 23.5,
+        precoCotado: 20,
+        seguroCarrinho: 50,
+      });
+    });
+
+    it.each([
+      ['no price (any other incident refusal)', { error: 'x', code: 'ME_INCIDENTE' }],
+      ['a stringified price', { error: 'x', code: 'ME_INCIDENTE', precoCarrinho: '23.50' }],
+      ['a zero price', { error: 'x', code: 'ME_INCIDENTE', precoCarrinho: 0 }],
+    ])('near-miss: %s stays a plain FreightBadRequestError', async (_, body) => {
+      const err = await incidenteCom(body);
+      expect(err).toBeInstanceOf(FreightBadRequestError);
+      expect(err).not.toBeInstanceOf(FreightPrecoCarrinhoError);
+    });
   });
 
   describe("the comprar claim's typed answers (#1677)", () => {

@@ -38,14 +38,15 @@ firebase deploy --project <staging-project> --config firebase.functions.deploy.j
 firebase functions:list --project <staging-project>
 
 # ADC for staging; concrete bounds come from the operator's local calendar.
-# Run from the repository root. Explain prints each aggregate and all seven links.
-pnpm exec tsx apps/functions/src/inicio/verifyInicioQueries.ts <staging-project> <seller-uid> <channel-id> <start-us> <end-us> <day-ms> <week-ms> <month-ms> <now-ms>
+# Use the Para amanhã / Para segunda link for the last two bounds.
+# Run from the repository root. Explain prints each aggregate and all eight links.
+pnpm exec tsx apps/functions/src/inicio/verifyInicioQueries.ts <staging-project> <seller-uid> <channel-id> <start-us> <end-us> <day-ms> <week-ms> <month-ms> <now-ms> <next-start-us> <next-end-us>
 
 pnpm --filter @delfrance/web exec playwright test e2e/inicio-dashboard.vendas.e2e.spec.ts --project=crud-vendas
 ```
 
 Retain the Explain output in the PR/release evidence. Check index selection and
-scanned data for sales, the dispatch aggregate, all seven link queries, and the
+scanned data for sales, the dispatch aggregate, all eight link queries, and the
 checkout aggregate. The command rejects TableScan, but also inspect scan volume:
 an index chosen with a broad scan is still expensive. Verify both canonical and
 bare references and seeded empty channels. Pipelines cannot run in the emulator.
