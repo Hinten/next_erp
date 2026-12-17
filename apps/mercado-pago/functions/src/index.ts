@@ -43,6 +43,13 @@ if (!(MERCADO_PAGO_NOTIFICATION_QUEUE in notificationHandlers)) {
 export { processMercadoPagoNotification } from './processNotification';
 
 /**
+ * The public receiver MP posts to (plain Cloud Run, so the signed `x-request-id`
+ * survives — App Hosting strips it). Shares the App Hosting route's logic and
+ * enqueues onto the queue above. See ./receiveWebhook.
+ */
+export { receiveMercadoPagoWebhook } from './receiveWebhook';
+
+/**
  * Reprocess backstop: re-drives persisted `failed` notifications older than 1h
  * (the queued task exhausted its retries, or a `failed`/unresolved account or
  * pedido has since resolved). Runs each inline, per-doc isolated, deduped by

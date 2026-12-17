@@ -49,6 +49,7 @@ locally without deploying: `node apps/mercado-pago/functions/build.mjs` (writes
 | ----------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processMercadoPagoNotification`    | `onTaskDispatched` (Cloud Tasks queue) | #531 — process a queued MP notification (resolve `metodo_pgto` by collector `user_id`, verify-by-refetch, map, reconcile). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesMercadoPago` ONLY on retry-exhaustion / no-account / unresolvable pedido. |
 | `reprocessMercadoPagoNotifications` | `onSchedule('every 30 minutes')`       | #531 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                          |
+| `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The receiver MP posts to when the panel points here: the App Hosting route's logic (`lib/payments/receptorWebhook.ts`), on plain Cloud Run, where the signed `x-request-id` survives. Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                       |
 
 ### Durability & the residual loss window
 
@@ -62,6 +63,69 @@ attempt is visible in Cloud Tasks' error metrics, but the notification is lost
 (nothing persisted → the sweep can't see it, and MP already got its 200). This
 requires a Firestore outage longer than the queue's backoff window. Alert on
 `processMercadoPagoNotification`'s failed final attempts.
+
+## Real signature check — `receiveMercadoPagoWebhook`
+
+Mercado Pago signs `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`. **Firebase
+App Hosting's edge removes every inbound header whose name starts with
+`x-request-id`**, so on the App Hosting route a real notification can never verify.
+The same backend reached on its own Cloud Run URL received the header (both proven
+against production on 2026-12-16; undocumented, and `apphosting.yaml` has no
+setting for it). This function is that plain-Cloud-Run path: the same receiver as
+the route, made public because MP cannot present a Google identity token. The
+route stays as the rollback target.
+
+Before the first deploy that carries it:
+
+- **Secret `MERCADO_PAGO_WEBHOOK_SECRET`** (exactly that UPPER_SNAKE name) in Secret
+  Manager, with the same value as the App Hosting backend's
+  `mercado-pago-webhook-secret`: a functions secret binds the secret named like its
+  env var, so the kebab one does not count. The deploy refuses to bind a secret
+  that does not exist, and grants the runtime service account access on its own.
+  Copy it without printing it — from **bash**, since a Windows PowerShell 5.1 pipe
+  appends a line break to the value and every signature would then mismatch:
+  ```bash
+  gcloud secrets versions access latest --secret=mercado-pago-webhook-secret \
+    --project=<project-id> | gcloud secrets create MERCADO_PAGO_WEBHOOK_SECRET \
+    --data-file=- --replication-policy=automatic --project=<project-id>
+  ```
+  A **Reset** of the secret in the Mercado Pago panel must update both copies.
+- **It enqueues from inside a function**, as the functions runtime service account
+  (the default compute SA unless configured). That SA needs
+  `roles/cloudtasks.enqueuer` on the queue and `roles/run.invoker` on
+  `processmercadopagonotification` — both applied by the deploy when
+  `TASKS_INVOKER_SA` names it — and `iam.serviceAccounts.actAs` on itself. A missing
+  grant loses nothing (the receiver persists the notification for the sweep and
+  logs `enqueue failed — persisting for the sweep`), but every notification then
+  waits for the sweep.
+- **`invoker: 'public'`** makes the deploy grant `allUsers` `roles/run.invoker`; a
+  domain-restricted-sharing org policy would refuse it.
+
+Then, in order:
+
+1. Deploy `functions:mercado-pago` (above).
+2. Take the **`run.app`** URL — the path proven to keep the header:
+   ```bash
+   gcloud run services describe receivemercadopagowebhook --region=<region> \
+     --project=<project-id> --format='value(status.url)'
+   ```
+3. Probe it with an unsigned no-op (plain-text body: unparseable, so acked and
+   ignored, nothing enqueued or written):
+   ```bash
+   curl -sS -X POST "<url>?data.id=probe-1&type=payment" -H 'content-type: text/plain' \
+     -H 'x-request-id: probe-1' --data 'probe-not-json'
+   ```
+   Expect `{"received":true}` and a `signature absent — accepted (not enforced)`
+   entry with `jsonPayload.hasRequestId: true` in the function's log.
+4. In the Mercado Pago panel (production tab), point the Webhooks URL at it and
+   press **Simulate**: expect `signature ok` in the log.
+5. Once real payments log `signature ok`, add
+   `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1` to this codebase's
+   `.env.deploy.<project-id>` and redeploy. From then on a bad or absent signature
+   is a 401.
+
+**Rollback**: point the panel back at the App Hosting route
+(`/api/webhooks/mercado-pago`), which keeps working report-only.
 
 ## ⚠️ One-time IAM — the App Hosting backend enqueues Cloud Tasks
 

@@ -407,7 +407,16 @@ persists instead of enqueuing — never a silent drop); `<CANAL>_TASKS_REGION`
 **Signature posture today** — verify before copying a pattern: WhatsApp is
 mandatory-fail-closed (`X-Hub-Signature-256`; secret unset → 503); Melhor Envio
 is mandatory (`X-ME-Signature`); Mercado Pago is **skipped when the secret is
-unset** — a known gap, not a model to follow.
+unset** — a known gap, not a model to follow — and otherwise REPORT-ONLY until
+`MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1`.
+
+⚠️ **App Hosting's edge removes every inbound header whose name starts with
+`x-request-id`** (proven 2026-12-16; plain Cloud Run keeps it). A provider that
+signs that header — Mercado Pago does — can never verify on an App Hosting route,
+so MP's receiver logic is shared (`apps/mercado-pago/lib/payments/receptorWebhook.ts`)
+with a public `onRequest` function, `receiveMercadoPagoWebhook`: the one receiver
+deliberately outside its channel's App Hosting app. Check what a new provider
+signs before assuming the route can verify it.
 
 **Mercado Livre signs nothing, and this is settled** (#811, re-verified against
 the 03/08/2026 Notificações reference): no `x-signature`, no timestamp, no
