@@ -154,10 +154,11 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   deployments and logs independent without copying security decisions (#1431).
 - `functions/` — the nested Cloud Functions codebase (deploy-artifact sub-build; see
   `functions/DEPLOY.md`). Covered by this app's typecheck/lint/test tasks. Mirrors
-  `apps/mercado-livre/functions`. ⚠️ Both functions bind `MERCADO_PAGO_CLIENT_ID` +
-  `MERCADO_PAGO_CLIENT_SECRET` (`functions/src/secrets.ts`): the payment refetch reads
-  them on every call, and without them the first real payment crashed the task while
-  the receiver acked 200 (2026-12-16).
+  `apps/mercado-livre/functions`. ⚠️ The task and the sweep bind `MERCADO_PAGO_CLIENT_ID` +
+  `MERCADO_PAGO_CLIENT_SECRET`, the receiver `MERCADO_PAGO_WEBHOOK_SECRET` — all listed in
+  `functions/src/secrets.ts`: the payment refetch reads the first two on every call, and
+  without them the first real payment crashed the task while the receiver acked 200
+  (2026-12-16).
 
 ## Rules specific to this app
 

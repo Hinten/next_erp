@@ -4,14 +4,7 @@ import { onRequest, type Request as FunctionsRequest } from 'firebase-functions/
 import { createMpTaskScheduler } from '../../lib/payments/mpTasks';
 import { receberWebhookMercadoPago } from '../../lib/payments/receptorWebhook';
 import { getDb } from './lib/admin';
-
-/**
- * The Secret Manager secret this function binds, under exactly this UPPER_SNAKE
- * name: a functions secret binds the secret of the same name as its env var, so
- * the App Hosting backend's `mercado-pago-webhook-secret` does NOT count. Same
- * value, two secrets — a reset in the Mercado Pago panel updates both.
- */
-export const SEGREDO_WEBHOOK = 'MERCADO_PAGO_WEBHOOK_SECRET';
+import { SEGREDO_WEBHOOK } from './secrets';
 
 /** Base for the request URL; only its path and query are ever read. */
 const BASE_URL = 'https://receive-mercado-pago-webhook.invalid';

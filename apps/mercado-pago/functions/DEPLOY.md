@@ -25,14 +25,18 @@ adapted marketplace → payments.
   (GCP-side; not declared in any repo config — tracked in #564).
 - Env / secrets on the deployed function: `FIREBASE_PROJECT_ID` + admin creds, and
   the Secret Manager secrets **`MERCADO_PAGO_CLIENT_ID`** and
-  **`MERCADO_PAGO_CLIENT_SECRET`**, which BOTH functions bind (`src/secrets.ts`).
+  **`MERCADO_PAGO_CLIENT_SECRET`**, which the task and the sweep bind, and
+  **`MERCADO_PAGO_WEBHOOK_SECRET`**, which the receiver binds (all in `src/secrets.ts`;
+  the receiver's is covered under _Real signature check_ below).
   ⚠️ They must exist under exactly those UPPER_SNAKE names: a functions secret binds
   the secret of the same name as its env var, so the App Hosting backend's own
   copies (`mercado-pago-client-id` / `-secret`, wired in `apphosting.yaml`) do not
   count — and a rotation updates both pairs. Without them the task crashes with
   `MercadoPagoConfigError` on every payment while the receiver still acks 200 (the
-  first real payment in production, 2026-12-16). Create them before the deploy;
-  the deploy grants the runtime service account access.
+  first real payment in production, 2026-12-16). Create them before the deploy —
+  in production, before the code reaches `production`, since CI deploys on its own
+  and can bind a secret but never create one; the deploy grants the runtime service
+  account access.
 - **Region match**: the App Hosting backend must enqueue onto the queue in the
   function's region. The enqueuer resolves the region from
   `MERCADO_PAGO_TASKS_REGION ?? FUNCTIONS_REGION ?? us-east5` (App Hosting / Cloud

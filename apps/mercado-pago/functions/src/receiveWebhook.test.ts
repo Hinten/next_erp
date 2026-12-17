@@ -50,7 +50,8 @@ vi.mock('@delfrance/data/admin/collections', async (importOriginal) => ({
 // Through `./index`, so the export under test is the one that DEPLOYS, defined
 // after `options.ts` set the codebase's global options.
 const { receiveMercadoPagoWebhook } = await import('./index');
-const { SEGREDO_WEBHOOK, paraRequestWeb } = await import('./receiveWebhook');
+const { paraRequestWeb } = await import('./receiveWebhook');
+const { SEGREDO_WEBHOOK } = await import('./secrets');
 
 const WEBHOOK_SECRET = 'mp-webhook-secret';
 const TS = '1700000000';
