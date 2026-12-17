@@ -5,7 +5,7 @@ in production. Treat the original project cutover as historical. Rehearse
 changes in staging, preserve compatible reads during rollout and guard every
 write against concurrent changes. See root `CLAUDE.md` rule 8.
 
-Fifty dated subfolders live under `src/` today — thirty-eight that write
+Forty-nine dated subfolders live under `src/` today — thirty-seven that write
 (`migrate.ts`, or `backfill.ts`; `2026-09-produto-sem-variacoes` also carries an
 `audit.ts`), ten read-only audits (`audit.ts` alone, or `auditar.ts`), and two read-only
 measurement probes (`medir.ts`): `2026-12-medir-caminhadas-pedidos`, which times
