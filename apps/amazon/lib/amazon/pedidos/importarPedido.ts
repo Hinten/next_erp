@@ -635,6 +635,8 @@ const MENSAGEM_DO_CODIGO: Readonly<Record<CodigoLogPedidoAmazon, string>> = {
   'imposto-destacado': 'imposto destacado nos valores da Amazon; confira a NF-e antes de emitir',
   'desconto-coberto-pela-amazon':
     'pagamento menor que a nota, coberto pelo valor que a Amazon repassa ao vendedor',
+  'acrescimo-retido-pela-amazon':
+    'pagamento maior que a nota; o excedente fica com a Amazon e foi gravado em juros',
   'cancelado-nao-importado': 'pedido nunca visto já cancelado; não importado',
   'reversao-nao-importada': 'pedido nunca visto já revertido; não importado',
 };

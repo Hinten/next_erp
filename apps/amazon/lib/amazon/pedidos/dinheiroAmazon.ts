@@ -35,13 +35,16 @@
  * ## What the seller receives (`recebidoPeloVendedorAmazon`)
  *
  * The ONE reader of `proceeds.grandTotal`, and its one use is the payment
- * check's (`pagamentoAmazon.ts`): telling a discount AMAZON paid from a payment
- * that does not match. Capture C1 saw it equal to Σ `paymentExecutions` on all
- * seven reads, but production (2026-12) shows the two apart whenever Amazon
- * funds a discount — a Pix discount, a card promotion: the buyer pays less, the
- * grand total stays at the full price (fees not deducted), and Seller Central's
- * payout credits the seller that full price with no promotional discount. It
- * never becomes an amount any document states.
+ * check's (`pagamentoAmazon.ts`): telling money AMAZON paid or kept from a
+ * payment that does not match. Capture C1 saw it equal to Σ `paymentExecutions`
+ * on all seven reads, but production (2026-12) shows the two apart whenever
+ * Amazon funds a discount — a Pix discount, a card promotion: the buyer pays
+ * less, the grand total stays at the full price (fees not deducted), and Seller
+ * Central's payout credits the seller that full price with no promotional
+ * discount — and, the other way round, when the buyer pays Amazon an extra it
+ * keeps (likely card instalment interest): the buyer pays more, the grand total
+ * stays at the lines. It never becomes an amount any document states (the
+ * excess Amazon keeps is measured from Σ and the note's total, not from it).
  *
  * ## What the group cannot state (`ressalvasDoDinheiroAmazon`, PR 5-f)
  *

@@ -64,6 +64,8 @@
  *    pedido, and the NF-e needs Σ vPag = vNF);
  *  - short, but AMAZON paid the difference ⇒ `valor` = the total, nothing filed
  *    (below);
+ *  - above, but AMAZON kept the excess ⇒ `valor` = the total, the excess in
+ *    `juros`, nothing filed (below);
  *  - above ⇒ `valor` = `restante` (never negative) + `pagamento-divergente`;
  *  - a CREATE whose total cannot be read (a stored line the schema refuses) ⇒
  *    no pagamento + `pagamento-divergente`, never an approved pedido without
@@ -72,7 +74,7 @@
  * Σ vPag therefore equals vNF for every order whose payment matches its lines,
  * under either modalidade, with no NF-e-side rule.
  *
- * ## A discount Amazon paid is not a divergence (2026-12)
+ * ## Money Amazon paid or kept is not a divergence (2026-12)
  *
  * Amazon funds some discounts itself — a Pix discount (about 5% on the goods,
  * never on the freight), a card promotion. The buyer's executions then sum to
@@ -85,10 +87,30 @@
  * (`recebidoPeloVendedorAmazon`, `dinheiroAmazon.ts`). The `valor` is the total
  * either way (what the seller receives and what the NF-e states), so only the
  * incidente changes; the case is counted by the INFO event
- * `desconto-coberto-pela-amazon`. Proceeds absent, unreadable or one centavo
- * apart, an unreadable or zero Σ, and a payment ABOVE the total all still file
- * `pagamento-divergente`: the proceeds only ever excuse a shortfall they cover
- * exactly. They are never the `valor`, never an NF-e amount.
+ * `desconto-coberto-pela-amazon`.
+ *
+ * The mirror case (2026-12-17): the buyer paid Amazon MORE than the lines,
+ * while the seller's proceeds are the lines exactly — a `Standard` execution
+ * about 3% above a single-line order whose proceeds carry nothing but the
+ * `ITEM` row, most likely card instalment interest. Amazon (or the issuer)
+ * keeps the excess. The same evidence, through the same freight subtraction,
+ * then makes the `valor` the note's total (the NF-e needs Σ vPag = vNF, and a
+ * marketplace never hands back a troco) and stores the excess as the
+ * pagamento's `juros`, which the NF-e leaves out of `vPag` by design; nothing
+ * is filed, and the INFO event `acrescimo-retido-pela-amazon` counts it. Only a
+ * note with a positive total qualifies.
+ *
+ * Proceeds absent, unreadable or one centavo apart, and an unreadable or zero
+ * Σ, still file `pagamento-divergente` in both directions: the proceeds only
+ * ever excuse a difference they account for exactly. They are never the
+ * `valor`, never an NF-e amount.
+ *
+ * Before 2026-12-17 such an excess was stored as `valor` = `restante`. That
+ * stored amount is this importer's own derivation from the same evidence, so the
+ * pedido decision's row-10 comparison does not read it as a change
+ * (`pedidoMapeamento.ts`), and the UPDATE corrects it to the total (with its
+ * `juros`) even under `preencher`, where a stored positive `valor` is otherwise
+ * kept. Any other stored amount — an operator's — is left as it is.
  *
  * ⚠️ The check proves the TOTAL against the payment, never the split behind
  * it: under FOB it holds for ANY split of a discount between goods and
@@ -350,8 +372,9 @@ export interface EntradaValorPagamentoAmazon {
   readonly freteDoComprador: number | null;
   /**
    * What Amazon says the SELLER receives (`proceeds.grandTotal`, through
-   * `recebidoPeloVendedorAmazon`), or `null`: evidence for a short payment only
-   * (module header, "A discount Amazon paid").
+   * `recebidoPeloVendedorAmazon`), or `null`: evidence for a payment that is
+   * not the note's total, never an amount (module header, "Money Amazon paid
+   * or kept").
    */
   readonly recebidoPeloVendedor: number | null;
   readonly totais: TotaisDoPedidoAmazon;
@@ -367,13 +390,33 @@ export interface ValorPagamentoAmazon {
    * exactly: a discount Amazon paid (`desconto-coberto-pela-amazon`), not a divergence.
    */
   readonly cobertoPelaAmazon: boolean;
+  /**
+   * The executions are ABOVE the note's total, and the seller's proceeds equal
+   * it exactly: the buyer paid Amazon more than the seller receives
+   * (`acrescimo-retido-pela-amazon`), not a divergence. The excess is {@link juros}.
+   */
+  readonly acrescimoRetidoPelaAmazon: boolean;
+  /**
+   * The pagamento's `juros`: the excess Amazon kept ({@link acrescimoRetidoPelaAmazon}),
+   * else `null`. Never part of `valor`, so never part of the NF-e's `vPag`.
+   */
+  readonly juros: number | null;
+  /**
+   * Σ executions net of the freight the note does not carry (the amount the
+   * rule compared with the total), or `null` when Σ is unreadable. Under
+   * {@link acrescimoRetidoPelaAmazon} it is the `valor` this importer stored for
+   * the same evidence before 2026-12-17, which the pedido decision and the
+   * UPDATE recognise as our own (module header, "Money Amazon paid or kept").
+   */
+  readonly restante: number | null;
 }
 
 /** The `valor` rule (module header). */
 export function valorPagamentoAmazon(entrada: EntradaValorPagamentoAmazon): ValorPagamentoAmazon {
   const total = totalDaNotaAmazon(entrada.totais);
   const piso = Math.max(0, total);
-  if (entrada.soma === null) return { valor: piso, divergente: true, cobertoPelaAmazon: false };
+  const nada = { cobertoPelaAmazon: false, acrescimoRetidoPelaAmazon: false, juros: null };
+  if (entrada.soma === null) return { valor: piso, divergente: true, ...nada, restante: null };
   const cif = entrada.totais.modalidade === MODALIDADE_FRETE.cif;
   // Under any modalidade but CIF the note carries no freight, so neither may the
   // payment — nor, for the same reason, the seller's proceeds.
@@ -381,18 +424,38 @@ export function valorPagamentoAmazon(entrada: EntradaValorPagamentoAmazon): Valo
     cif ? valor : roundReais(valor - (entrada.freteDoComprador ?? 0));
   const restante = semFrete(entrada.soma);
   if (mesmosCentavos(restante, total)) {
-    return { valor: Math.max(0, restante), divergente: false, cobertoPelaAmazon: false };
+    return { valor: Math.max(0, restante), divergente: false, ...nada, restante };
   }
+  // The proceeds are evidence only when Σ is a positive payment and the seller's
+  // share, through the SAME freight subtraction, is the note's total exactly.
+  const recebidoCobreANota =
+    centavosDeReais(entrada.soma) > 0 &&
+    entrada.recebidoPeloVendedor !== null &&
+    mesmosCentavos(semFrete(entrada.recebidoPeloVendedor), total);
   if (centavosDeReais(restante) < centavosDeReais(total)) {
-    const cobertoPelaAmazon =
-      centavosDeReais(entrada.soma) > 0 &&
-      entrada.recebidoPeloVendedor !== null &&
-      mesmosCentavos(semFrete(entrada.recebidoPeloVendedor), total);
-    return { valor: piso, divergente: !cobertoPelaAmazon, cobertoPelaAmazon };
+    return {
+      valor: piso,
+      divergente: !recebidoCobreANota,
+      ...nada,
+      cobertoPelaAmazon: recebidoCobreANota,
+      restante,
+    };
+  }
+  // A note with no positive total states nothing the excess could be measured
+  // against (a discount larger than the lines): that stays a divergence.
+  if (recebidoCobreANota && centavosDeReais(total) > 0) {
+    return {
+      valor: total,
+      divergente: false,
+      ...nada,
+      acrescimoRetidoPelaAmazon: true,
+      juros: roundReais(restante - total),
+      restante,
+    };
   }
   // Above a NEGATIVE total (a discount larger than the lines) the remainder may
   // still be negative: the pagamento schema refuses a negative `valor`.
-  return { valor: Math.max(0, restante), divergente: true, cobertoPelaAmazon: false };
+  return { valor: Math.max(0, restante), divergente: true, ...nada, restante };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -653,6 +716,9 @@ export function montarEscritaPagamentoAmazon(
     if (entrada.valor?.cobertoPelaAmazon === true) {
       eventos.push(EVENTO_PEDIDO_AMAZON.descontoCobertoPelaAmazon);
     }
+    if (entrada.valor?.acrescimoRetidoPelaAmazon === true) {
+      eventos.push(EVENTO_PEDIDO_AMAZON.acrescimoRetidoPelaAmazon);
+    }
   }
   const fechar = (escrita: EscritaPagamentoPuraAmazon): DecisaoPagamentoAmazon => ({
     escrita,
@@ -682,7 +748,7 @@ export function montarEscritaPagamentoAmazon(
         descricaoPagamento: forma.descricao,
         valor: entrada.valor.valor,
         parcelas: 1,
-        juros: null,
+        juros: entrada.valor.juros,
         tarifas: null,
         aVista: true,
         duplicata: false,
@@ -756,14 +822,29 @@ export function montarEscritaPagamentoAmazon(
     }
   }
 
-  // The valor (D17's keep-stored rule, per mode).
+  // The valor and its juros (D17's keep-stored rule, per mode).
   const valorGuardado = numeroFinito(raw.valor);
   if (vivo && entrada.valor !== null && entrada.modoValor !== 'manter') {
-    const novo = entrada.valor.valor;
+    const derivado = entrada.valor;
+    const novo = derivado.valor;
+    const espelhar = entrada.modoValor === 'espelhar';
     const positivoGuardado = valorGuardado !== null && valorGuardado > 0;
-    const pode =
-      entrada.modoValor === 'espelhar' ? !(novo === 0 && positivoGuardado) : !positivoGuardado;
+    // The `valor` this importer stored for the SAME evidence before the excess
+    // Amazon keeps was told apart (module header): our own derivation, so it is
+    // corrected even where a stored positive `valor` is otherwise kept. Any other
+    // stored amount (an operator's) is not this one and stays.
+    const nossoAntigo =
+      derivado.acrescimoRetidoPelaAmazon && mesmosCentavos(valorGuardado, derivado.restante);
+    const pode = espelhar ? !(novo === 0 && positivoGuardado) : !positivoGuardado || nossoAntigo;
     if (pode && !mesmosCentavos(valorGuardado, novo)) patch.valor = novo;
+    // `juros` belongs to the `valor` it was derived beside: written only when the
+    // pagamento ends at that `valor`; then mirrored under `espelhar`, and under
+    // `preencher` filled only where none is stored (or with the correction above).
+    const jurosGuardado = numeroFinito(raw.juros);
+    const valorFinal = 'valor' in patch ? novo : valorGuardado;
+    const podeJuros =
+      mesmosCentavos(valorFinal, novo) && (espelhar || nossoAntigo || jurosGuardado === null);
+    if (podeJuros && !mesmosCentavos(jurosGuardado, derivado.juros)) patch.juros = derivado.juros;
   }
 
   // The fill-once stamps: an approval stamp beside a live `aprovado` only, a
