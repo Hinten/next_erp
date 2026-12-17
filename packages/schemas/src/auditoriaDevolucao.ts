@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { INTEGRACAO_TIPO } from './integracao';
+import { ORIGEM_INCIDENTE, TIPO_INCIDENTE } from './pedido/collection/incidente';
 
 /* -------------------------------------------------------------------------- */
 /*   "Auditar devolução no marketplace" — the verdict block every surface reads */
@@ -577,3 +578,35 @@ export const respostaAuditoriaDevolucaoSchema = z.object({
   }),
 });
 export type RespostaAuditoriaDevolucao = z.infer<typeof respostaAuditoriaDevolucaoSchema>;
+
+/**
+ * The audit incidente as first written — by the web's devolução transaction
+ * (`tx.create`, beside the entrada) or by the server core when a route call
+ * arrives before it. Non-blocking by construction: origem `outros` is outside
+ * `ORIGENS_INCIDENTE_MARKETPLACE`, so `classificarIncidenteBloqueante` never holds
+ * dispatch, NF-e or finalizar on it. ONE builder, so both writers agree (#1369).
+ */
+export function incidenteAuditoriaDevolucaoInicial(args: {
+  canal: CanalAuditoriaDevolucao;
+  entradaId: string;
+  integracaoId: string;
+  agoraUs: number;
+}): Record<string, unknown> {
+  return {
+    origem: ORIGEM_INCIDENTE.outros,
+    tipo: TIPO_INCIDENTE.outros,
+    subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
+    externalId: args.entradaId,
+    motivoDoIncidente: 'Auditoria da devolução no marketplace',
+    comentarios: null,
+    timestamp: args.agoraUs,
+    ultimaModificacao: args.agoraUs,
+    resolucao: null,
+    [CHAVE_AUDITORIA_DEVOLUCAO]: auditoriaDevolucaoInicial({
+      canal: args.canal,
+      entradaId: args.entradaId,
+      integracaoId: args.integracaoId,
+      criadaEmUs: args.agoraUs,
+    }),
+  };
+}

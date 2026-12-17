@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
+  CHAVE_AUDITORIA_DEVOLUCAO,
   ROTAS_AUDITORIA_DEVOLUCAO,
   STATUS_AUDITORIA_DEVOLUCAO,
   VEREDITO_REPUTACAO_DEVOLUCAO,
@@ -10,6 +11,7 @@ import {
   auditoriaDevolucaoSchema,
   auditoriaTemImpacto,
   canalAuditoriaDaIntegracao,
+  incidenteAuditoriaDevolucaoInicial,
   conferenciaEhMaisNova,
   entradaIdDoIncidenteAuditoria,
   idIncidenteAuditoriaDevolucao,
@@ -17,6 +19,7 @@ import {
   pedidoAuditoriaDevolucaoSchema,
   respostaAuditoriaDevolucaoSchema,
 } from './auditoriaDevolucao';
+import { ORIGEM_INCIDENTE, incidenteSchema } from './pedido/collection/incidente';
 import { INTEGRACAO_TIPO } from './integracao';
 
 const STUB = auditoriaDevolucaoInicial({
@@ -274,5 +277,24 @@ describe('wire contract', () => {
     expect(ROTAS_AUDITORIA_DEVOLUCAO.shopee.ciente).toMatch(
       /^\/api\/marketplace\/shopee\/.*\/ciente$/,
     );
+  });
+});
+
+describe('incidenteAuditoriaDevolucaoInicial', () => {
+  it('is a valid, non-blocking incidente carrying the pending stub', () => {
+    const doc = incidenteAuditoriaDevolucaoInicial({
+      canal: CANAL_AUDITORIA_DEVOLUCAO.shopee,
+      entradaId: 'ent1',
+      integracaoId: 'conta1',
+      agoraUs: 1_765_000_000_000_000,
+    });
+    const parsed = incidenteSchema.parse(doc) as Record<string, unknown>;
+    expect(parsed.origem).toBe(ORIGEM_INCIDENTE.outros);
+    expect(parsed.subtipo).toBe('auditoria-devolucao');
+    expect(parsed.externalId).toBe('ent1');
+    const bloco = lerAuditoriaDevolucao(parsed[CHAVE_AUDITORIA_DEVOLUCAO]);
+    expect(bloco?.status).toBe('pendente');
+    expect(bloco?.proximaConferenciaEm).toBe(1_765_000_000_000_000);
+    expect(bloco?.conferidoEmUs).toBeNull();
   });
 });

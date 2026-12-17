@@ -3,13 +3,10 @@ import {
   CHAVE_AUDITORIA_DEVOLUCAO,
   INTEGRACAO_TIPO,
   MOTIVO_AUDITORIA_INDISPONIVEL,
-  ORIGEM_INCIDENTE,
   ROTAS_AVISO,
   SEVERIDADE_AVISO,
   STATUS_AUDITORIA_DEVOLUCAO,
-  SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
   TIPO_AVISO,
-  TIPO_INCIDENTE,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_TARIFAS_DEVOLUCAO,
   aplicarConferenciaAuditoria,
@@ -21,6 +18,7 @@ import {
   contaIdFromRef,
   idFromRefOrNull,
   idIncidenteAuditoriaDevolucao,
+  incidenteAuditoriaDevolucaoInicial,
   lerAuditoriaDevolucao,
   type AuditoriaDevolucao,
   type CanalAuditoriaDevolucao,
@@ -205,36 +203,18 @@ export async function gravarConferenciaAuditoria(
       tx.create(
         ref,
         incidenteCollection.parse({
-          ...incidenteAuditoriaInicial(args.entradaId, args.agoraUs),
+          ...incidenteAuditoriaDevolucaoInicial({
+            canal: args.canal,
+            entradaId: args.entradaId,
+            integracaoId: args.integracaoId,
+            agoraUs: args.agoraUs,
+          }),
           [CHAVE_AUDITORIA_DEVOLUCAO]: nova,
         }),
       );
     }
     return { gravado: true, auditoria: nova, anterior: anteriorLido };
   });
-}
-
-/**
- * The audit incidente's own fields (the block rides beside them): non-blocking
- * by construction — origem `outros` is outside `ORIGENS_INCIDENTE_MARKETPLACE`, so
- * `classificarIncidenteBloqueante` never holds dispatch, NF-e or finalizar on it.
- * The web's creation transaction writes the same shape (`devolucao.ts`).
- */
-export function incidenteAuditoriaInicial(
-  entradaId: string,
-  agoraUs: number,
-): Record<string, unknown> {
-  return {
-    origem: ORIGEM_INCIDENTE.outros,
-    tipo: TIPO_INCIDENTE.outros,
-    subtipo: SUBTIPO_INCIDENTE_AUDITORIA_DEVOLUCAO,
-    externalId: entradaId,
-    motivoDoIncidente: 'Auditoria da devolução no marketplace',
-    comentarios: null,
-    timestamp: agoraUs,
-    ultimaModificacao: agoraUs,
-    resolucao: null,
-  };
 }
 
 /** The aviso key of one devolução's audit. */
