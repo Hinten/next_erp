@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -347,10 +347,21 @@ function CompraModal(props: CompraProps) {
           disabled={busy}
         />
         {conta && (
-          <Text size="sm">
-            Saldo Melhor Envio ·{' '}
-            {saldo.isLoading ? 'carregando…' : valor == null ? 'Indisponível' : formatReais(valor)}
-          </Text>
+          <Group gap={6}>
+            <Text size="sm">Saldo Melhor Envio ·</Text>
+            {/* Spinner while there is no value yet — the first load and a retry
+                after a failure — so "Indisponível" never stands in for "wait". */}
+            {saldo.isFetching && valor == null ? (
+              <>
+                <Loader size="xs" />
+                <Text size="sm" c="dimmed">
+                  carregando…
+                </Text>
+              </>
+            ) : (
+              <Text size="sm">{valor == null ? 'Indisponível' : formatReais(valor)}</Text>
+            )}
+          </Group>
         )}
         {conta && preparo.isFetching && (
           <Group gap="xs">
@@ -408,6 +419,11 @@ function Revisao({
     };
   });
   const [opcoes, setOpcoes] = useState<CalculateOption[]>([]);
+  // A fresh quote lands below the fold of a tall modal: bring its picker into view.
+  const servicoRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (opcoes.length) servicoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [opcoes]);
   const [servico, setServico] = useState<string | null>(null);
   const [agencia, setAgencia] = useState<string | null>(null);
   const [aceite, setAceite] = useState(false);
@@ -631,13 +647,15 @@ function Revisao({
         Cotar frete
       </Button>
       {!!opcoes.length && (
-        <Select
-          label="Transportadora e serviço"
-          data={opcoesCotacao(opcoes)}
-          value={servico}
-          disabled={busy}
-          onChange={selecionar}
-        />
+        <div ref={servicoRef}>
+          <Select
+            label="Transportadora e serviço"
+            data={opcoesCotacao(opcoes)}
+            value={servico}
+            disabled={busy}
+            onChange={selecionar}
+          />
+        </div>
       )}
       {opcao && preco != null && precoFinal != null && (
         <>
