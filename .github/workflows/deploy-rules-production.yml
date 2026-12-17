@@ -1,0 +1,217 @@
+name: Deploy rules (production)
+
+# Deploys the Firestore rules (regenerated from the schemas first), the Firestore
+# indexes and TTL policies (firestore.indexes.json) and the Storage rules to
+# production on every push to `production`. The operator guide is the "Rules,
+# indexes and Storage rules" section of tools/deploy-env/CI-DEPLOY.md.
+#
+# How it behaves, in brief:
+#
+#  - ONE deploy at a time, and a backlog collapses: the same `concurrency` shape as
+#    deploy-functions-production.yml, in a group of its own, so the two workflows
+#    run side by side on the same push.
+#  - firestore.rules is regenerated (`gen:rules`) before anything is deployed. If
+#    the result differs from the committed file, the regenerated one is deployed
+#    and the run warns, with the diff in its summary.
+#  - A preflight refuses a deploy that firebase-tools would get silently wrong: a
+#    missing or non-Enterprise `default` database (a real deploy CREATES a missing
+#    one, Standard edition), and a text-search index that is not live yet (it
+#    would be created without its language). See .github/scripts/rules-deploy.mjs.
+#  - Never `--force`: live indexes and TTL policies that the file no longer lists
+#    are left in place and reported, never deleted.
+#  - Up to 3 attempts; a failure opens (or comments on) a standing issue labelled
+#    `rules-deploy-red`, closed by the next successful deploy.
+#
+# ⚠️ This repo is PUBLIC, and so are these logs. The project id and the deployer
+# come from secrets (masked).
+#
+# Guarded by packages/config-eslint/rules/deploy-rules-production.test.js.
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Comma-separated subset of rules,indexes,storage (blank = all of them)'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Compile and check only (firebase deploy --dry-run); changes nothing'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: deploy-rules-production
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan rules deploy (production)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: functions-production
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.plan.outputs.deploy }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+
+      # Read live, not from the event: a run whose commit is no longer the tip was
+      # superseded, or is a re-run of an OLD run that would roll production back.
+      - name: Read the tip of production
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/production" --jq .object.sha)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Plan
+        id: plan
+        env:
+          DEPLOY_RULES_AUTO: ${{ vars.DEPLOY_RULES_AUTO }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          PRODUCTION_TIP_SHA: ${{ steps.tip.outputs.sha }}
+        run: node .github/scripts/rules-deploy.mjs plan
+
+  deploy:
+    name: Deploy rules (production)
+    needs: plan
+    # `success() &&` is load-bearing: a job-level `if:` replaces the implicit
+    # success(), and without it this would run after a failed plan.
+    if: ${{ success() && needs.plan.outputs.deploy == 'true' }}
+    runs-on: ubuntu-latest
+    # Room for 3 attempts plus the 1 + 3 minute waits between them.
+    timeout-minutes: 30
+    environment: functions-production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEPLOY_TARGETS: ${{ needs.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # "Re-run failed jobs" does not re-run the plan, so its tip check does not
+      # cover a re-run of an OLD run — which would roll production back.
+      - name: Refuse a stale re-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRODUCTION_TIP_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/production" --jq .object.sha) \
+            node .github/scripts/rules-deploy.mjs check-rerun
+
+      # No dependency cache, deliberately: a cache entry written by any other
+      # branch's run would feed a production deploy.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+
+      - name: Install
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Install firebase-tools
+        run: npm install --global firebase-tools@15.38.1
+
+      # Before authenticating, so the generator never runs with credentials on
+      # disk. Also runs the rules-gen size gate. The staging variant (:e2e) is
+      # never generated here: it opens every e2e_ collection.
+      - name: Regenerate firestore.rules
+        run: pnpm --filter @delfrance/rules-gen gen:rules
+
+      - name: Compare with the committed firestore.rules
+        id: drift
+        run: node .github/scripts/rules-deploy.mjs drift
+
+      # The credentials file lands at the repo root, which no deployed file reads.
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SA }}
+
+      - name: Preflight
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: node .github/scripts/rules-deploy.mjs preflight
+
+      - name: Deploy
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          RULES_DRIFT: ${{ steps.drift.outputs.drift }}
+        run: node .github/scripts/rules-deploy.mjs deploy
+
+      - name: Remove credentials
+        if: ${{ always() }}
+        run: rm -f gha-creds-*.json
+
+  report:
+    name: Report rules deploy (production)
+    needs: [plan, deploy]
+    # Runs after a failure or a cancellation too; that is what it is for. It has
+    # no environment, so it can read no deploy secret.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_DEPLOY: ${{ needs.plan.outputs.deploy }}
+          PLAN_TARGETS: ${{ needs.plan.outputs.targets }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        with:
+          script: |
+            // `pathToFileURL`, not a bare path: see main-red-alert.yml.
+            const { pathToFileURL } = require('node:url');
+            const alerter = await import(
+              pathToFileURL(
+                `${process.env.GITHUB_WORKSPACE}/.github/scripts/rules-deploy-alert.mjs`,
+              ).href
+            );
+            const outcomes = await alerter.run({
+              github,
+              context,
+              core,
+              inputs: {
+                planResult: process.env.PLAN_RESULT,
+                deploy: process.env.PLAN_DEPLOY,
+                dryRun: process.env.DRY_RUN,
+                targets: process.env.PLAN_TARGETS,
+              },
+              runInfo: {
+                runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+                actor: process.env.GITHUB_ACTOR,
+              },
+            });
+            const lines = outcomes.map(
+              (o) => `- \`${o.key}\` — ${o.action}${o.issue ? ` #${o.issue}` : ''}${o.reason ? ` (${o.reason})` : ''}`,
+            );
+            await core.summary
+              .addHeading('Production rules deploy — alerts', 3)
+              .addRaw(lines.length > 0 ? lines.join('\n') : 'Nothing to report.')
+              .write();

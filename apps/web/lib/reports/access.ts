@@ -1,8 +1,8 @@
-import { PERM, hasPerm } from '@delfrance/auth';
+import { PERM, PERMISSOES_RELATORIOS_VENDAS, hasPerm } from '@delfrance/auth';
 import type { Route } from 'next';
 
 export const REPORTS_INDEX = '/relatorios';
-export const SALES_OVERVIEW_PERMISSION = PERM.relatoriosVendas.read | PERM.pedido.read;
+export const SALES_OVERVIEW_PERMISSION = PERMISSOES_RELATORIOS_VENDAS;
 export const TOP_PRODUCTS_PERMISSION =
   SALES_OVERVIEW_PERMISSION | PERM.produto.read | PERM.integracao.read;
 

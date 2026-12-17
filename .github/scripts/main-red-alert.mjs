@@ -17,7 +17,8 @@
  * This script gives it one: a standing GitHub issue per workflow, commented on
  * for each new failure and closed again the moment that workflow is green on
  * `main`. Same find-or-create shape as `nfe-epec-scheduled.yml`, with two
- * deliberate departures — see `findStandingIssue` and `resolveIssue` below.
+ * deliberate departures — see `findStandingIssue` (in `standing-issue.mjs`) and
+ * `resolveIssue` below.
  *
  * WHY A MODULE AND NOT INLINE `github-script`. Logic inside a workflow's `run:`
  * or `script:` block is unreachable from any test — and `workflow_run` cannot
@@ -26,7 +27,19 @@
  * and a unit test needs a module. Same reasoning and same layout as
  * `.github/scripts/e2e-affected.mjs`, whose tests live in
  * `packages/config-eslint/rules/`.
+ *
+ * The issue mechanics themselves (find, label, open-or-comment, close) live in
+ * `standing-issue.mjs`, shared with the production functions deploy alerter.
  */
+
+import {
+  closeStandingIssue,
+  findStandingIssue,
+  isNewerRun,
+  markerFor as standingMarker,
+  raiseStandingIssue,
+  recordedRun,
+} from './standing-issue.mjs';
 
 /** The label that makes the standing issues findable — by this script and by a human. */
 export const ALERT_LABEL = 'main-red';
@@ -102,11 +115,10 @@ export const titleFor = (workflowName) => `🚨 main is red — ${workflowName}`
  * already returns.
  */
 export const markerFor = (workflowName, runNumber) =>
-  `<!-- main-red:${workflowName}:run=${runNumber} -->`;
+  standingMarker(ALERT_LABEL, workflowName, runNumber);
 
 export function recordedRunNumber(body) {
-  const m = /<!-- main-red:[^\n]*?:run=(\d+) -->/.exec(body ?? '');
-  return m ? Number(m[1]) : null;
+  return recordedRun(ALERT_LABEL, body)?.runNumber ?? null;
 }
 
 /** `[{ job, steps }]` for every job of a run that did not pass. */
@@ -222,30 +234,6 @@ export function trackerBody({ run, failing }) {
 }
 
 /**
- * ⚠️ `listForRepo`, NOT `search.issuesAndPullRequests` — two reasons, both real.
- *
- * 1. The search index is eventually consistent. Two failures minutes apart can
- *    each miss the other's freshly-created issue and open a duplicate.
- * 2. Search is fuzzy. `in:title "..."` matches an issue whose title merely
- *    CONTAINS the string, so a human writing about this tracker gets picked up as
- *    the tracker.
- *
- * `nfe-epec-scheduled.yml` uses search; that half is deliberately not copied. The
- * exact-title filter is belt and braces on top of the label, and `pull_request` is
- * filtered out because `listForRepo` returns PRs carrying the label too.
- */
-async function findStandingIssue({ github, owner, repo, title }) {
-  const { data } = await github.rest.issues.listForRepo({
-    owner,
-    repo,
-    state: 'open',
-    labels: ALERT_LABEL,
-    per_page: 100,
-  });
-  return data.find((i) => i.title === title && !i.pull_request) ?? null;
-}
-
-/**
  * The labels every standing tracker carries. `ci` already exists on this repo;
  * `main-red` does not, and is created on the first alert.
  */
@@ -257,28 +245,6 @@ const ISSUE_LABELS = [
     description: 'The trunk is failing this workflow — opened and closed by main-red-alert.yml',
   },
 ];
-
-/**
- * Make sure every label exists before the issue is created.
- *
- * ⚠️ BOTH labels go through here, not just `main-red`. Whether `POST /issues`
- * auto-creates an unknown label is exactly the sort of thing that is cheap to make
- * irrelevant and expensive to be wrong about: if it does not, an unguarded second
- * label is a 422 on the FIRST alert — the one run that has to work — failing
- * closed into the same "reported to nobody" outcome this whole file removes.
- * `getLabel` against a label that exists is one cheap read.
- */
-async function ensureLabels({ github, owner, repo }) {
-  for (const label of ISSUE_LABELS) {
-    try {
-      await github.rest.issues.getLabel({ owner, repo, name: label.name });
-    } catch (err) {
-      // Narrow, per CLAUDE.md rule 6: a missing label is ours to fix, nothing else is.
-      if (err?.status !== 404) throw err;
-      await github.rest.issues.createLabel({ owner, repo, ...label });
-    }
-  }
-}
 
 async function openOrUpdateIssue({ github, core, owner, repo, run, title, existing }) {
   const { data: jobs } = await github.rest.actions.listJobsForWorkflowRun({
@@ -298,32 +264,20 @@ async function openOrUpdateIssue({ github, core, owner, repo, run, title, existi
     return { action: 'skip', reason };
   }
 
-  const body = trackerBody({ run, failing });
-
-  if (existing) {
-    await github.rest.issues.createComment({
-      owner,
-      repo,
-      issue_number: existing.number,
-      body: detailBody({ run, failing }),
-    });
-    // Refresh the marker, so a later green compares against THIS failure rather
-    // than the first one the issue ever recorded.
-    await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
-    core.warning(`main is red — commented on #${existing.number}: ${title}`);
-    return { action: 'alert', issue: existing.number, created: false };
-  }
-
-  await ensureLabels({ github, owner, repo });
-  const { data: created } = await github.rest.issues.create({
+  // On an existing issue the body is rewritten too, so its marker moves to THIS
+  // failure rather than the first one the issue ever recorded.
+  const { issue, created } = await raiseStandingIssue({
+    github,
     owner,
     repo,
+    existing,
     title,
-    body,
-    labels: ISSUE_LABELS.map((l) => l.name),
+    body: trackerBody({ run, failing }),
+    comment: detailBody({ run, failing }),
+    labels: ISSUE_LABELS,
   });
-  core.warning(`main is red — opened #${created.number}: ${title}`);
-  return { action: 'alert', issue: created.number, created: true };
+  core.warning(`main is red — ${created ? 'opened' : 'commented on'} #${issue}: ${title}`);
+  return { action: 'alert', issue, created };
 }
 
 /**
@@ -338,25 +292,19 @@ async function resolveIssue({ github, core, owner, repo, run, existing }) {
     return { action: 'skip', reason: 'green, and no standing issue is open' };
   }
   const red = recordedRunNumber(existing.body);
-  if (red !== null && run.run_number <= red) {
+  if (!isNewerRun({ runNumber: run.run_number }, red === null ? null : { runNumber: red })) {
     const reason = `run #${run.run_number} is not newer than the recorded red run #${red}`;
     core.info(reason);
     return { action: 'skip', reason };
   }
-  await github.rest.issues.createComment({
+  await closeStandingIssue({
+    github,
     owner,
     repo,
-    issue_number: existing.number,
-    body:
+    existing,
+    comment:
       `✅ \`${run.name}\` is green again on \`${run.head_branch}\` at ` +
       `\`${(run.head_sha ?? '').slice(0, 7)}\` — ${run.html_url}`,
-  });
-  await github.rest.issues.update({
-    owner,
-    repo,
-    issue_number: existing.number,
-    state: 'closed',
-    state_reason: 'completed',
   });
   core.info(`main is green again — closed #${existing.number}`);
   return { action: 'resolve', issue: existing.number };
@@ -390,7 +338,7 @@ export async function run({ github, context, core, runId }) {
   if (verdict.action === 'skip') return verdict;
 
   const title = titleFor(wr.name);
-  const existing = await findStandingIssue({ github, owner, repo, title });
+  const existing = await findStandingIssue({ github, owner, repo, label: ALERT_LABEL, title });
 
   return verdict.action === 'alert'
     ? openOrUpdateIssue({ github, core, owner, repo, run: wr, title, existing })

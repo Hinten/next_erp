@@ -340,6 +340,14 @@ const UNGATED = {
     'Copilot review runner config. Its `pull_request:` trigger is self-referential ' +
     '(`paths:` = this file), so it reports on nothing but its own edits. It is not ' +
     'a test lane and gates nothing.',
+  '.github/workflows/deploy-functions-production.yml':
+    'The production Cloud Functions DEPLOY, not a test lane: `push` to `production` ' +
+    'and `workflow_dispatch` only. Never runs on a PR, so it can gate nothing. Its ' +
+    'own contract is deploy-functions-production.test.js.',
+  '.github/workflows/deploy-rules-production.yml':
+    'The production Firestore/Storage rules and indexes DEPLOY, not a test lane: ' +
+    '`push` to `production` and `workflow_dispatch` only. Never runs on a PR, so it ' +
+    'can gate nothing. Its own contract is deploy-rules-production.test.js.',
 };
 
 /**

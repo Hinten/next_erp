@@ -1,266 +1,111 @@
-import { fireEvent, getDefaultNormalizer, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ESTADO_PEDIDO, INTEGRACAO_TIPO, type EstadoPedido } from '@delfrance/schemas';
-import { porBucket, porEstado } from '@/lib/reports/aggregations';
-import type { SalesReport } from '@/lib/reports/salesReport';
+import { it, expect, vi, afterEach } from 'vitest';
+import { PERM, PERMISSOES_RELATORIOS_VENDAS } from '@delfrance/auth';
+import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
-import VendasPorEstadoPage from './page';
+import SalesPage from './page';
 
-const mocks = vi.hoisted(() => ({
-  load: vi.fn(),
-  useIntegracoes: vi.fn(),
-  canReadChannels: true,
+const mock = vi.hoisted(() => ({ call: vi.fn(), permissions: '' }));
+vi.mock('@/lib/auth/useTenant', () => ({
+  useTenant: () => ({ claims: { uid: 'viewer', permissions: mock.permissions }, loading: false }),
+}));
+vi.mock('@/lib/auth/useAuth', () => ({ useAuth: () => ({ user: { uid: 'viewer' } }) }));
+vi.mock('@/lib/firebase/client', () => ({ getFirebaseFunctions: () => ({}) }));
+vi.mock('firebase/functions', () => ({ httpsCallable: () => mock.call }));
+vi.mock('./StatusReport', () => ({ default: () => <span>Análise operacional</span> }));
+vi.mock('recharts', () => ({
+  ResponsiveContainer: ({ children }: { children: React.ReactNode }) => children,
+  BarChart: ({ data }: { data: unknown }) => (
+    <output data-testid="bars">{JSON.stringify(data)}</output>
+  ),
+  LineChart: ({ data }: { data: unknown }) => (
+    <output data-testid="lines">{JSON.stringify(data)}</output>
+  ),
+  Bar: () => null,
+  Line: () => null,
+  CartesianGrid: () => null,
+  XAxis: () => null,
+  YAxis: () => null,
+  Tooltip: () => null,
+  ReferenceLine: () => null,
 }));
 
-vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
-vi.mock('@/lib/auth/usePermission', () => ({
-  usePermission: () => ({ allowed: mocks.canReadChannels, loading: false }),
-}));
-vi.mock('@/lib/data/useIntegracoes', () => ({ useIntegracoes: mocks.useIntegracoes }));
-vi.mock('@mantine/charts', () => ({
-  DonutChart: ({ chartLabel }: { chartLabel: string }) => <span>{chartLabel}</span>,
-}));
-vi.mock('@/lib/reports/salesReport', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/reports/salesReport')>()),
-  loadSalesReport: mocks.load,
-}));
-
-const EMPTY: SalesReport = { total: 0, byBucket: [], byEstado: [] };
-
-function orders(estado: EstadoPedido, count: number, price: number) {
-  return Array.from({ length: count }, () => ({
+afterEach(() => vi.restoreAllMocks());
+it('only queries on request, reuses both periods across controls and clears results on revocation', async () => {
+  const geradoEm = Date.parse('2026-01-04T14:00Z');
+  vi.spyOn(Date, 'now').mockReturnValue(geradoEm);
+  mock.permissions = PERMISSOES_RELATORIOS_VENDAS.toString();
+  mock.call.mockResolvedValue({
     data: {
-      estado,
-      itens: {
-        product: [{ precoDeVenda: price, quantidade: 1, descontoUnitario: 0 }],
-      },
+      geradoEm,
+      operacoesNaoResolvidas: 1,
+      valoresInvalidos: 1,
+      contas: [{ id: 'a', nome: 'Filial', ativa: false, tipo: INTEGRACAO_TIPO.amazon }],
+      linhas: [
+        {
+          dia: '2026-01-01',
+          conta: 'a',
+          anterior: false,
+          bruto: 20000,
+          devolucoes: 0,
+          pedidos: 1,
+        },
+        { dia: '2026-01-03', conta: 'a', anterior: false, bruto: 0, devolucoes: 3000, pedidos: 0 },
+        { dia: '2026-01-01', conta: null, anterior: false, bruto: 1000, devolucoes: 0, pedidos: 1 },
+        { dia: '2025-01-01', conta: 'a', anterior: true, bruto: 12500, devolucoes: 0, pedidos: 1 },
+      ],
     },
-  }));
-}
-
-function result(rows: ReturnType<typeof orders>): SalesReport {
-  return { total: rows.length, byBucket: porBucket(rows), byEstado: porEstado(rows) };
-}
-
-function renderReport() {
+  });
   const client = new QueryClient();
-  return render(
+  const ui = () => (
     <MantineTestProvider>
       <QueryClientProvider client={client}>
-        <VendasPorEstadoPage />
+        <SalesPage />
       </QueryClientProvider>
-    </MantineTestProvider>,
+    </MantineTestProvider>
   );
-}
-
-function consult() {
+  const view = render(ui());
+  expect(mock.call).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Consultar' }));
-}
-
-function selectOption(label: string, option: string) {
-  const input = screen.getByRole('combobox', { name: label });
-  fireEvent.click(input);
-  fireEvent.click(screen.getByRole('option', { name: option }));
-  expect(input.getAttribute('aria-expanded')).toBe('false');
-}
-
-function expectBucket(label: string, count: number, revenue: string) {
-  const legend = screen.getByRole('list', { name: 'Resumo por estado' });
-  const item = within(legend).getByText(label).closest('li');
-  expect(item).not.toBeNull();
-  expect(within(item!).getByText(`${count} pedido(s)`)).toBeTruthy();
-  expect(within(item!).getByText(revenue)).toBeTruthy();
-}
-
-beforeEach(() => {
-  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-25T01:00:00Z'));
-  mocks.canReadChannels = true;
-  mocks.load.mockReset().mockResolvedValue(EMPTY);
-  mocks.useIntegracoes.mockReset().mockReturnValue({
-    status: 'success',
-    rows: [{ id: 'store', data: { nome: 'Loja', tipo: INTEGRACAO_TIPO.balcao, ativo: false } }],
-  });
-});
-afterEach(() => vi.restoreAllMocks());
-
-describe('VendasPorEstadoPage bucket readability', () => {
-  it.each([
-    { open: 374, completed: 119 },
-    { open: 373, completed: 120 },
-  ])(
-    'keeps every count with its bucket and state in a skewed 500-order report (%j)',
-    async (counts) => {
-      const selectedOrders = [
-        ...orders(ESTADO_PEDIDO.iniciado, counts.open, 10),
-        ...orders(ESTADO_PEDIDO.emAnalise, 2, 20),
-        ...orders(ESTADO_PEDIDO.pago, counts.completed, 30),
-        ...orders(ESTADO_PEDIDO.cancelado, 5, 40),
-      ];
-      mocks.load.mockResolvedValue(result(selectedOrders));
-      renderReport();
-      consult();
-
-      expect(screen.getByRole('heading', { name: 'Vendas por estado' })).toBeTruthy();
-      expect(selectedOrders).toHaveLength(500);
-      await screen.findByRole('table');
-      expect(screen.getByText('500 pedidos')).toBeTruthy();
-      expectBucket('Em aberto', counts.open, counts.open === 374 ? 'R$ 3.740,00' : 'R$ 3.730,00');
-      expectBucket('Em processo', 2, 'R$ 40,00');
-      expectBucket(
-        'Concluído',
-        counts.completed,
-        counts.completed === 119 ? 'R$ 3.570,00' : 'R$ 3.600,00',
-      );
-      expectBucket('Cancelado / Erro', 5, 'R$ 200,00');
-      expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(4);
-
-      const table = screen.getByRole('table');
-      const rows = within(table).getAllByRole('row').slice(1);
-      expect(
-        rows.map((row) =>
-          within(row)
-            .getAllByRole('cell')
-            .map((cell) => getDefaultNormalizer()(cell.textContent ?? '')),
-        ),
-      ).toEqual([
-        [
-          'Iniciado',
-          'Em aberto',
-          String(counts.open),
-          counts.open === 374 ? 'R$ 3.740,00' : 'R$ 3.730,00',
-        ],
-        [
-          'Pago',
-          'Concluído',
-          String(counts.completed),
-          counts.completed === 119 ? 'R$ 3.570,00' : 'R$ 3.600,00',
-        ],
-        ['Cancelado', 'Cancelado / Erro', '5', 'R$ 200,00'],
-        ['Em análise', 'Em processo', '2', 'R$ 40,00'],
-      ]);
-    },
-  );
-
-  it('retains zero buckets in the readable legend without inventing state rows', async () => {
-    mocks.load.mockResolvedValue(result(orders(ESTADO_PEDIDO.pago, 1, 30)));
-    renderReport();
-    consult();
-    await screen.findByRole('table');
-
-    expectBucket('Em aberto', 0, 'R$ 0,00');
-    expectBucket('Em processo', 0, 'R$ 0,00');
-    expectBucket('Concluído', 1, 'R$ 30,00');
-    expectBucket('Cancelado / Erro', 0, 'R$ 0,00');
-    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1);
-    expect(rows).toHaveLength(1);
-    expect(
-      within(rows[0]!)
-        .getAllByRole('cell')
-        .map((cell) => getDefaultNormalizer()(cell.textContent ?? '')),
-    ).toEqual(['Pago', 'Concluído', '1', 'R$ 30,00']);
-  });
-});
-
-describe('VendasPorEstadoPage query filters', () => {
-  it('shows the São Paulo month to date and only fetches when consulted', async () => {
-    renderReport();
-    expect((screen.getByLabelText('Data inicial') as HTMLInputElement).value).toBe('2026-11-01');
-    expect((screen.getByLabelText('Data final') as HTMLInputElement).value).toBe('2026-11-24');
-    expect((screen.getByLabelText('Movimento') as HTMLSelectElement).value).toBe('saidas');
-    expect(mocks.load).not.toHaveBeenCalled();
-
-    consult();
-    await screen.findByText('Nenhum pedido encontrado para os filtros selecionados.');
-    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(
-      {},
-      {
-        startUs: Date.parse('2026-11-01T03:00:00Z') * 1000,
-        endExclusiveUs: Date.parse('2026-11-25T03:00:00Z') * 1000,
-        movement: 'saidas',
-        estados: [],
-        accountIds: [],
-      },
-    );
-  });
-
-  it('submits combined filters, hides outdated results, and refreshes on another click', async () => {
-    mocks.load.mockResolvedValue(result(orders(ESTADO_PEDIDO.pago, 1, 30)));
-    renderReport();
-    consult();
-    await screen.findByRole('table');
-    fireEvent.change(screen.getByLabelText('Data inicial'), { target: { value: '2026-11-04' } });
-    fireEvent.change(screen.getByLabelText('Movimento'), { target: { value: 'entradas' } });
-    selectOption('Estados do pedido', 'Pago');
-    selectOption('Canais de venda', 'Loja (Balcão) — inativo');
-    expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.getByText(/Os filtros foram alterados/)).toBeTruthy();
-    expect(mocks.load).toHaveBeenCalledTimes(1);
-
-    consult();
-    await screen.findByRole('table');
-    expect(mocks.load).toHaveBeenLastCalledWith(
-      {},
-      {
-        startUs: Date.parse('2026-11-04T03:00:00Z') * 1000,
-        endExclusiveUs: Date.parse('2026-11-25T03:00:00Z') * 1000,
-        movement: 'entradas',
-        estados: [ESTADO_PEDIDO.pago],
-        accountIds: ['store'],
-      },
-    );
-    consult();
-    await screen.findByRole('table');
-    expect(mocks.load).toHaveBeenCalledTimes(3);
-  });
-
-  it('prevents requests for reversed or missing dates', () => {
-    renderReport();
-    fireEvent.change(screen.getByLabelText('Data inicial'), { target: { value: '2026-11-25' } });
-    expect(screen.getByText('Informe um período válido.')).toBeTruthy();
-    consult();
-    fireEvent.change(screen.getByLabelText('Data inicial'), { target: { value: '' } });
-    expect((screen.getByRole('button', { name: 'Consultar' }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-    consult();
-    expect(mocks.load).not.toHaveBeenCalled();
-  });
-
-  it('shows a query error and retries only on a new submission', async () => {
-    mocks.load.mockRejectedValueOnce(new Error('Consulta indisponível'));
-    renderReport();
-    consult();
-    await screen.findByText('Consulta indisponível');
-    expect(mocks.load).toHaveBeenCalledTimes(1);
-    consult();
-    await screen.findByText('Nenhum pedido encontrado para os filtros selecionados.');
-    expect(mocks.load).toHaveBeenCalledTimes(2);
-  });
-
-  it('allows report access without integration read permission', async () => {
-    mocks.canReadChannels = false;
-    renderReport();
-    expect(screen.queryByLabelText('Canais de venda')).toBeNull();
-    expect(mocks.useIntegracoes).not.toHaveBeenCalled();
-    consult();
-    await screen.findByText('Nenhum pedido encontrado para os filtros selecionados.');
-  });
-
-  it('keeps the report usable after an integration lookup error', async () => {
-    const retry = vi.fn();
-    mocks.useIntegracoes.mockReturnValue({
-      status: 'error',
-      rows: [],
-      query: { isFetching: false, refetch: retry },
-    });
-    renderReport();
-    expect(screen.getByRole('alert').textContent).toContain(
-      'Não foi possível carregar os canais de venda.',
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Recarregar canais' }));
-    expect(retry).toHaveBeenCalledOnce();
-    consult();
-    await screen.findByText('Nenhum pedido encontrado para os filtros selecionados.');
-  });
+  const summary = await screen.findByRole('region', { name: 'Vendas líquidas' });
+  expect(mock.call).toHaveBeenCalledWith({ inicio: '2026-01-01', fim: '2026-01-03' });
+  expect(within(summary).getByText('R$ 180,00')).toBeTruthy();
+  expect(screen.getByText(/entrada\(s\) sem operação/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Lojas de Amazon' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Filial — inativo' }));
+  expect(within(summary).getByText('R$ 170,00')).toBeTruthy();
+  expect(JSON.parse(screen.getByTestId('bars').textContent!)).toMatchObject([
+    { current: 20000, previous: 12500 },
+    { current: 0, previous: 0 },
+    { current: -3000, previous: 0 },
+  ]);
+  fireEvent.click(screen.getByText('Acumulado'));
+  expect(JSON.parse(screen.getByTestId('lines').textContent!)).toMatchObject([
+    { current: 20000, previous: 12500 },
+    { current: 20000, previous: 12500 },
+    { current: 17000, previous: 12500 },
+  ]);
+  fireEvent.click(screen.getByText('Mensal'));
+  expect(JSON.parse(screen.getByTestId('lines').textContent!)).toMatchObject([
+    { current: 17000, previous: 12500 },
+  ]);
+  fireEvent.change(screen.getByLabelText('Indicador'), { target: { value: 'devolucoes' } });
+  expect(JSON.parse(screen.getByTestId('lines').textContent!)).toMatchObject([
+    { current: 3000, previous: 0 },
+  ]);
+  fireEvent.click(screen.getByText('Detalhamento diário'));
+  expect(await screen.findByText('03/01/2026')).toBeTruthy();
+  expect(mock.call).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }));
+  await screen.findByRole('region', { name: 'Vendas líquidas' });
+  expect(mock.call).toHaveBeenCalledTimes(2);
+  mock.permissions = PERM.pedido.read.toString();
+  view.rerender(ui());
+  expect(screen.queryByRole('region', { name: 'Vendas líquidas' })).toBeNull();
+  mock.permissions = PERMISSOES_RELATORIOS_VENDAS.toString();
+  view.rerender(ui());
+  expect(screen.queryByRole('region', { name: 'Vendas líquidas' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: 'Por estado' }));
+  expect(screen.getByText('Análise operacional')).toBeTruthy();
 });
