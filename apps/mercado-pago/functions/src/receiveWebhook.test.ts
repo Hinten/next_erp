@@ -192,6 +192,67 @@ describe('receiveMercadoPagoWebhook', () => {
     expect(h.enqueue).not.toHaveBeenCalled();
   });
 
+  it('ENFORCED: a forged webhook body (signature over another id) is rejected with 401', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    const res = await chamar(
+      fakeReq({
+        headers: {
+          'content-type': 'application/json',
+          // A genuine-looking signature, but for a different payment id.
+          'x-signature': assinatura('111', 'rid-1'),
+          'x-request-id': 'rid-1',
+        },
+      }),
+    );
+    expect(res.statusCode).toBe(401);
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("ENFORCED: MP's unsigned feed body is acked 200 and never enqueued", async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    const res = await chamar(
+      fakeReq({
+        originalUrl: '/?topic=payment&id=987654321',
+        url: '/?topic=payment&id=987654321',
+        headers: { 'content-type': 'application/json', 'user-agent': 'go-loco/restful' },
+        rawBody: Buffer.from(
+          JSON.stringify({
+            resource: 'https://api.mercadopago.com/v1/payments/987654321',
+            topic: 'payment',
+          }),
+        ),
+      }),
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.corpo).toEqual({ received: true });
+    expect(h.enqueue).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledOnce();
+    expect(logger.info).toHaveBeenCalledWith('[mercado-pago/webhook] feed', {
+      formato: 'feed',
+      topic: 'payment',
+      resource: '/v1/payments/:id',
+    });
+    expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toMatch(/987|654|321/);
+  });
+
+  it('ENFORCED near miss: resource AND data.id unsigned is a webhook → 401', async () => {
+    vi.stubEnv('MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED', '1');
+    const res = await chamar(
+      fakeReq({
+        rawBody: Buffer.from(
+          JSON.stringify({
+            resource: 'https://api.mercadopago.com/v1/payments/987',
+            topic: 'payment',
+            data: { id: 987 },
+          }),
+        ),
+      }),
+    );
+    expect(res.statusCode).toBe(401);
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
   it('answers 405 to anything but POST, without touching the receiver', async () => {
     const res = await chamar(fakeReq({ method: 'GET', rawBody: undefined }));
     expect(res.statusCode).toBe(405);

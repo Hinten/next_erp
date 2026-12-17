@@ -48,6 +48,9 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   deliberate exception to "a channel's webhook lives in its App Hosting app";
   `functions/DEPLOY.md` § _Real signature check_ has the switch and the rollback.
   Never set the enforce flag on THIS backend.
+  An unsigned legacy **feed** body (`{ resource, topic }`, no `data`) is classified by
+  `formatoNotificacao` BEFORE the signature verdict and acked 200 without enqueueing,
+  even under enforcement, with one id-free `[mercado-pago/webhook] feed` log line.
 - `lib/payments/mercadoPago.ts` — resolves a `metodo_pgto` account into a context
   (the consent URL, a refresh-on-expiry `resolveAccessToken`, and `exchangeAndPersist`).
 - `lib/payments/credentialStore.ts` — the single-token store over the admin-only
