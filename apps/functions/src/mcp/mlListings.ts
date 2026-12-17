@@ -26,6 +26,7 @@ import {
   rowFromSelect,
   selectOptions,
   mlDocumentId,
+  isEligibleUptin,
   mlCategory,
   mlAttrInput,
   findChartRow,
@@ -36,6 +37,7 @@ import {
 import { produtoMercadoLivreLinkCollection } from '@delfrance/data/admin/collections';
 import { McpError, type Tool, type ToolContext } from './types';
 import { edit, see, productFamily, readTable, verifiedAccount } from './mlCommon';
+import { sameUptinTarget } from './mlUptin';
 
 const target = z.strictObject({
   integracaoId: mlDocumentId,
@@ -67,6 +69,7 @@ export function listingRead(
         produtoId: r.produtoId,
         linkDocId: r.linkDocId ?? null,
         categoria: r.categoria ?? null,
+        checarUptin: true,
       };
   }
   if (
@@ -160,6 +163,15 @@ async function readListings(ctx: ToolContext, r: Audit, diagnose: boolean) {
       (a) => a.linkDocId === linkDocId && a.id === (link.id ?? null),
     );
     if (remote && !item) throw new McpError('O anúncio mudou durante a consulta.');
+    const legado = !!link.id && /^MLB\d+$/.test(link.id) && !link.isUserProductModel;
+    const uptin = item?.uptin;
+    if (
+      uptin &&
+      (!remote ||
+        !legado ||
+        !sameUptinTarget(uptin, { ...r, linkDocId }, link.id ?? null, remote.sellerId))
+    )
+      throw new McpError('A avaliação UPtin não corresponde ao anúncio.');
     const meta = remote?.categorias?.find((c) => c.category_id === link.category_id);
     const pendencias = pending(link, meta);
     if (!produto.fotos?.length) pendencias.push('Produto sem foto.');
@@ -184,7 +196,19 @@ async function readListings(ctx: ToolContext, r: Audit, diagnose: boolean) {
       moderacoes: link.moderacoes ?? null,
       dadosFiscaisEstado: link.dadosFiscaisEstado ?? null,
       ...(diagnose
-        ? { pendencias: [...pendencias, ...(item?.pendencias ?? [])], itens: item?.itens ?? null }
+        ? {
+            pendencias: [...pendencias, ...(item?.pendencias ?? [])],
+            itens: item?.itens ?? null,
+            legado,
+            uptin: uptin ?? null,
+            recomendacaoUptin:
+              uptin &&
+              isEligibleUptin(uptin) &&
+              link.status !== 'closed' &&
+              link.estado !== ESTADO_PUBLICACAO_ML.aguardandoMigracao
+                ? 'Prepare a migração com preparar_migracao_uptin para revisão no ERP.'
+                : null,
+          }
         : {}),
     };
   });
@@ -219,7 +243,7 @@ export const listingTools: Record<string, Tool> = {
     kind: 'read',
     permissions: see,
     description:
-      'Revise sob demanda até dez anúncios e cinquenta itens de uma família. Consulte também os atributos de uma categoria. Sem gravações em anúncios.',
+      'Revise até dez anúncios e cinquenta itens por família, atributos de categoria e elegibilidade UPtin de anúncios legados. Sem gravações em anúncios.',
     schema: audit,
     run: (ctx, raw) => readListings(ctx, audit.parse(raw), true),
   },

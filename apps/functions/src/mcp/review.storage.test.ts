@@ -3,17 +3,22 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
-import { productOriginalPath } from '@delfrance/schemas';
+import { productOriginalPath, INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { UPTIN_CONFIRMATION } from '@delfrance/schemas/mercado-livre';
 import { z } from 'zod';
 import { getDb } from '../lib/admin';
-import { authorize, consumeBudget, controlRef, scopes, type Principal } from './auth';
+import { authorize, consumeBudget, controlRef, digest, scopes, type Principal } from './auth';
 import { provider, consent } from './oauth';
 import { review, runTool } from './review';
+import * as marketplace from './marketplace';
+import { prepareUptin } from './mlUptin';
 import {
   mcpRecords,
   produtoCollection,
   usuarioCollection,
   integracaoCollection,
+  migracaoUptinMercadoLivreCollection,
+  produtoMercadoLivreLinkCollection,
 } from '@delfrance/data/admin/collections';
 import { stage, thumbnail } from './photos';
 
@@ -83,6 +88,106 @@ it('isolates revisions, deals with concurrent approvals and catches changes to l
   await product.update({ nome: 'Mudança simultânea' });
   expect(await review(db, operator, approve(edit))).toMatchObject({ status: 'conflict' });
   expect((await product.get()).get('nome')).toBe('Mudança simultânea');
+});
+
+it('rechecks UPtin proposals and verifies the actual receipt even when the original link is gone', async () => {
+  const id = randomUUID();
+  const target = { integracaoId: randomUUID(), produtoId: randomUUID(), linkDocId: 'legacy' };
+  const item = {
+    ...target,
+    itemId: 'MLB321',
+    sellerId: 123,
+    estado: 'elegivel',
+    status: 'active',
+    variacoes: [{ id: '81', produtoId: 'child', linkDocId: 'v', sku: 'CAM-P' }],
+    bloqueios: [],
+    versao: 'a'.repeat(64),
+  };
+  const source = produtoMercadoLivreLinkCollection.docRef(db, target, target.linkDocId);
+  await integracaoCollection.docRef(db, {}, target.integracaoId).set({
+    user_id: item.sellerId,
+    nome: 'Loja',
+    ativo: true,
+    tipo: INTEGRACAO_TIPO.mercadoLivre,
+  });
+  await source.set({ id: item.itemId, contaOuterRef: 'integracao/' + target.integracaoId });
+  const preflight = vi.spyOn(marketplace, 'marketplaceRemote').mockImplementation(async () => ({
+    sellerId: item.sellerId,
+    modeloUP: true,
+    uptin: item,
+  }));
+  try {
+    const request = (requestId: string) =>
+      runTool(db, delegated, prepareUptin, {
+        ...target,
+        requestId,
+        motivo: 'Preço por variação',
+      });
+    const confirm = (proposalId: string) => ({
+      ...approve(proposalId),
+      confirmations: [UPTIN_CONFIRMATION],
+    });
+    const stale = randomUUID();
+    await request(stale);
+    item.versao = 'b'.repeat(64);
+    expect(await review(db, operator, confirm(stale))).toMatchObject({ status: 'conflict' });
+    const proposal = await request(id);
+    expect(proposal).toMatchObject({ id, status: 'review' });
+    expect(proposal).not.toHaveProperty('send');
+    await expect(review(db, operator, approve(id))).rejects.toThrow();
+    await expect(review(db, { ...operator, authTime: 0 }, confirm(id))).rejects.toThrow();
+    await expect(review(db, delegated, confirm(id))).rejects.toThrow();
+    const results = await Promise.allSettled([
+      review(db, operator, confirm(id)),
+      review(db, operator, confirm(id)),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const approved = await review(db, operator, { action: 'get', id });
+    expect(approved).toMatchObject({
+      status: 'sending',
+      revision: 2,
+      send: { attempt: id, uptin: item },
+    });
+    const ref = mcpRecords.proposals.docRef(db, {}, id);
+    const op = migracaoUptinMercadoLivreCollection.docRef(
+      db,
+      {},
+      digest(target.integracaoId + '|' + item.itemId),
+    );
+    expect((await op.get()).exists).toBe(false);
+    // Emulate the ML backend claiming the approved revision and losing the HTTP response.
+    await ref.update({
+      json: JSON.stringify({ ...approved, send: { attempt: id, uptin: item, consumed: true } }),
+    });
+    await op.set({
+      produtoId: target.produtoId,
+      linkDocId: target.linkDocId,
+      sellerUserId: item.sellerId,
+      attempt: id,
+      claimedAt: Date.now(),
+      dispatching: true,
+      previousState: null,
+      variations: item.variacoes,
+    });
+    const sent = { action: 'sent', id, revision: 2, status: 'applied' } as const;
+    await expect(review(db, delegated, sent)).rejects.toThrow();
+    expect(await review(db, operator, sent)).toMatchObject({ status: 'unconfirmed' });
+    await source.delete();
+    const destinos = [{ id: '81', itemId: 'MLB322' }];
+    await op.update({ completed: true, destinos, variations: [] });
+    const before = await ref.get();
+    const status = await runTool(db, delegated, 'consultar_migracao_uptin', { id });
+    expect(status).toMatchObject({ preview: { status: 'applied', destinos, itemId: item.itemId } });
+    expect((await ref.get()).updateTime).toEqual(before.updateTime);
+    expect(
+      await review(db, operator, { ...sent, revision: 3, status: 'unconfirmed' }),
+    ).toMatchObject({ status: 'applied', preview: { destinos } });
+    await expect(review(db, operator, sent)).rejects.toThrow();
+    await ref.update({ uid: 'different-owner' });
+    await expect(runTool(db, delegated, 'consultar_migracao_uptin', { id })).rejects.toThrow();
+  } finally {
+    preflight.mockRestore();
+  }
 });
 
 it('checks active roles, expiry, global generation, revocation and call budget', async () => {

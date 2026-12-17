@@ -6,9 +6,14 @@ import {
 } from '@delfrance/schemas/mercado-livre';
 import { chartTools, chartRead } from './mlCharts';
 import { listingTools, listingRead } from './mlListings';
+import { uptinRead, uptinTools } from './mlUptin';
 import { McpError, type Tool } from './types';
 
-export const marketplaceTools: Record<string, Tool> = { ...listingTools, ...chartTools };
+export const marketplaceTools: Record<string, Tool> = {
+  ...listingTools,
+  ...chartTools,
+  ...uptinTools,
+};
 
 /**
  * Only a deployment-configured Google service identity crosses this boundary.
@@ -22,7 +27,7 @@ export async function marketplaceRemote(
   const tool = marketplaceTools[name];
   if (!tool) throw new McpError('Consulta indisponível.');
   const checked = tool.schema.parse(input);
-  const read = listingRead(name, checked) ?? chartRead(name, checked);
+  const read = listingRead(name, checked) ?? chartRead(name, checked) ?? uptinRead(name, checked);
   if (!read) return undefined;
   const payload: MlPreflight = mlPreflightSchema.parse({
     uid,
