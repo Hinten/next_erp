@@ -1427,6 +1427,7 @@ export {
 
 export {
   extractTpAmb,
+  extractChaveNfeProc,
   decideNfeUploadDispatch,
   decideNfeSaleUploadDispatch,
   decideNfeUploadTransition,

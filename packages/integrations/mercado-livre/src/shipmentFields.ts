@@ -55,6 +55,7 @@ import type { MlShipment, MlShipmentLeadTime } from './types';
 interface LegacyShipmentShape {
   readonly base_cost?: number | null;
   readonly logistic_type?: string | null;
+  readonly mode?: string | null;
   readonly order_id?: number | string | null;
   readonly shipping_option?: {
     readonly list_cost?: number | null;
@@ -81,6 +82,31 @@ export function shipmentLeadTime(shipment: MlShipment): MlShipmentLeadTime | nul
 /** `logistic.type` (new) or `logistic_type` (legacy). */
 export function shipmentLogisticType(shipment: MlShipment): string | null {
   return shipment.logistic?.type ?? legacy(shipment).logistic_type ?? null;
+}
+
+/** `logistic.mode` (new) or `mode` (legacy) — `me1` / `me2` / `custom` / `not_specified`. */
+export function shipmentMode(shipment: MlShipment): string | null {
+  return shipment.logistic?.mode ?? legacy(shipment).mode ?? null;
+}
+
+/**
+ * Does ML take this shipment's NF-e WITHOUT first parking it at
+ * `invoice_pending`? ML's new import flow (in production from 01/01/2027,
+ * *Reforma Tributária: Importar Nota Fiscal*) splits the logistics in two:
+ *
+ *  - Flex and Turbo — `logistic_type: 'self_service'` (Turbo is NOT a logistic
+ *    type of its own; ML says it rides `self_service` with a `turbo` tag) —
+ *    and Mercado Envios 1 (`mode: 'me1'`, `logistic_type: 'default'`) import
+ *    "sem aguardar esse substatus": true here;
+ *  - Drop Off, Places, Coletas and Coleta Rápida (`drop_off`, `xd_drop_off`,
+ *    `cross_docking`, `xd_same_day`) still wait for `ready_to_ship` +
+ *    `invoice_pending`; Full (`fulfillment`) is invoiced by ML's Faturador: false.
+ *
+ * The date is NOT checked here — this is what the shipment IS; when the flow
+ * applies is the caller's decision.
+ */
+export function importaNfeSemInvoicePending(shipment: MlShipment): boolean {
+  return shipmentLogisticType(shipment) === 'self_service' || shipmentMode(shipment) === 'me1';
 }
 
 /**

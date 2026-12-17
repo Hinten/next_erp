@@ -53,15 +53,32 @@
  * ML order 2000016616951209, ~20 shipments at once, all retrying on a queue
  * that dispatches one task at a time). The handler now re-enqueues itself for
  * `buffering.date + 5 min` (`reagendarEnvioRetido`) and resolves `agendado`.
+ *
+ * ⚠️ **From 01/01/2027 `invoice_pending` is no longer the only door.** ML's new
+ * import flow (*Reforma Tributária: Importar Nota Fiscal*) lets Flex, Turbo and
+ * Mercado Envios 1 shipments take the NF-e "sem aguardar esse substatus" — they
+ * never stop at `invoice_pending`, so the gate below used to read every one of
+ * them as `ja-processado` (or retry `handling` until it gave up) and their notes
+ * never reached ML. From `NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS` such a
+ * shipment (`importaNfeSemInvoicePending`) in `handling` / `ready_to_ship` is
+ * uploaded. Without the substatus there is no status gate to deduplicate on, so
+ * the task first asks ML what the shipment already holds
+ * (`GET …/invoice_data`): the same chave → `ja-enviado`, a DIFFERENT chave → a
+ * logged, frete-stamped refusal (replacing a note is `PUT /shipment_invoice`,
+ * which this flow does not do). Drop Off / Places / Coletas / Coleta Rápida keep
+ * the `invoice_pending` gate. A POST accepted with `value_coverage.status ===
+ * 'PENDING_COMPLEMENT'` is logged: ML wants a complementary NF-e by month end.
  */
 import { z } from 'zod';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { coerceToMicros, millisToMicros } from '@delfrance/core/datetime';
 import {
+  CHAVE_NFE_REGEX,
   ESTADO_FRETE,
   ESTADO_NFE,
   INTEGRACAO_FRETE,
   decideNfeUploadDispatch,
+  extractChaveNfeProc,
   extractTpAmb,
   finalidadeDaNfeProc,
   idFromRef,
@@ -72,9 +89,11 @@ import {
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
   createMercadoLivreApi,
+  importaNfeSemInvoicePending,
   liberacaoDoEnvio,
   type MercadoLivreApi,
   type MlShipment,
+  type MlShipmentInvoice,
 } from '@delfrance/integrations-mercado-livre';
 import { nfev4Collection, pedidoCollection } from '@delfrance/data/admin/collections';
 
@@ -94,6 +113,14 @@ export const MERCADO_LIVRE_NFE_UPLOAD_QUEUE = 'processMercadoLivreNfeUpload';
 
 /** Queue attempts before the failure is logged instead of rethrown. */
 export const NFE_UPLOAD_MAX_ATTEMPTS = 6;
+
+/**
+ * When ML's new import flow starts taking the NF-e of a Flex / Turbo / ME1
+ * shipment without `invoice_pending`: 01/01/2027 00:00 in São Paulo (UTC−3, no
+ * DST since 2019). Until then ML keeps the old flow — those logistics ATTACH the
+ * note rather than import it — so the gate stays exactly as it was.
+ */
+export const NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS = Date.UTC(2027, 0, 1, 3, 0, 0);
 
 /**
  * How long after ML's `lead_time.buffering.date` the re-scheduled upload runs.
@@ -544,11 +571,24 @@ export async function processNfeUploadTask(
     // (11) Eligibility gate on status/substatus.
     const status = shipment.status ?? null;
     const substatus = shipment.substatus ?? null;
+    const semInvoicePending =
+      nowMs >= NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS && importaNfeSemInvoicePending(shipment);
     if (
       substatus === 'invoice_pending' &&
       (status === 'ready_to_ship' || status === 'invoice_pending')
     ) {
       // Eligible — fall through to the POST.
+    } else if (semInvoicePending && (status === 'ready_to_ship' || status === 'handling')) {
+      // Flex / Turbo / ME1 under ML's 2027 import flow: eligible WITHOUT
+      // invoice_pending, so the status gate below cannot be the dedup here —
+      // ask ML what the shipment already holds before POSTing. Must sit ABOVE
+      // the `ready_to_ship` → ja-processado rung, which would swallow it.
+      const jaImportada = await notaJaImportadaNoEnvio(deps, api, xml, {
+        pedidoId,
+        nfeId,
+        shipmentId,
+      });
+      if (jaImportada != null) return jaImportada;
     } else if (status === 'ready_to_ship') {
       // Past invoice_pending (ready_to_print etc.) — the invoice already
       // reached ML by some path; success-equivalent. This gate is ALSO the
@@ -578,8 +618,9 @@ export async function processNfeUploadTask(
     }
 
     // (12) The ONE POST this task exists for — the signed nfeProc VERBATIM.
+    let importada: MlShipmentInvoice;
     try {
-      await api.sendShipmentInvoiceData(shipmentId, xml);
+      importada = await api.sendShipmentInvoiceData(shipmentId, xml);
     } catch (err) {
       if (
         err instanceof MercadoLivreHttpError ||
@@ -628,6 +669,24 @@ export async function processNfeUploadTask(
       throw err;
     }
 
+    // Accepted, but ML's value check (2027 flow) found the note BELOW what the
+    // buyer paid: the shipment proceeds and ML asks for a complementary NF-e
+    // of `pending_amount` by month end. Nothing here can emit it — say so.
+    const cobertura = importada.value_coverage;
+    if (cobertura?.status === 'PENDING_COMPLEMENT') {
+      console.warn(
+        '[mercado-livre] nfe-upload: NF-e aceita com divergência — o ML pede NF-e complementar',
+        {
+          pedidoId,
+          nfeId,
+          shipmentId,
+          valorPendente: cobertura.pending_amount ?? null,
+          valorEsperado: cobertura.expected_amount ?? null,
+          valorCoberto: cobertura.covered_amount ?? null,
+        },
+      );
+      return { outcome: 'enviado', motivo: 'complementar-pendente' };
+    }
     return { outcome: 'enviado', motivo: null };
   } catch (err) {
     // Transient-throw wrapper. Only the classes this handler DELIBERATELY
@@ -734,6 +793,94 @@ async function reagendarEnvioRetido(
     reagendamentos: feitos + 1,
   });
   return { outcome: 'agendado', motivo: 'shipment-retido' };
+}
+
+/* --------------------- 2027 import flow: what ML holds ---------------------- */
+
+/**
+ * ML's chave, only when it arrived as a STRING in the shared `CHAVE_NFE_REGEX`
+ * format — which admits the alphanumeric CNPJ body, so those issuers stay
+ * comparable. A JSON number cannot hold 44 digits (nor letters) exactly.
+ */
+function chaveFiscalDaNota(nota: MlShipmentInvoice): string | null {
+  const k = nota.fiscal_key;
+  return typeof k === 'string' && CHAVE_NFE_REGEX.test(k) ? k : null;
+}
+
+/**
+ * Before a Flex / Turbo / ME1 upload: does ML already hold a note for this
+ * shipment? `null` = nothing there, go ahead and POST.
+ *
+ *  - 404 → nothing imported yet;
+ *  - a note with THIS chave → `ja-enviado` (redundant task, manual resend);
+ *  - a note with ANOTHER chave → logged + frete stamped, never a POST: a second
+ *    original on the same shipment is not ours to decide (the replacement is
+ *    `PUT /shipment_invoice/{id}`), and the operator must see it;
+ *  - a note whose chave cannot be compared (missing, or a bare JSON number) →
+ *    `ja-enviado`: something is there, and re-POSTing it could only earn
+ *    `duplicated_fiscal_key`, which the POST ladder reads as a REJECTION;
+ *  - 429 / 5xx / network → transient `consulta-nota` (pre-POST: never stamps);
+ *  - any other 4xx → proceed: ML did not say a note exists, and a duplicate
+ *    POST still lands on `shipment_invoice_already_saved` → `ja-enviado`.
+ */
+async function notaJaImportadaNoEnvio(
+  deps: NfeUploadDeps,
+  api: MercadoLivreApi,
+  xml: string,
+  ctx: { pedidoId: string; nfeId: string; shipmentId: string },
+): Promise<NfeUploadResult | null> {
+  let nota: MlShipmentInvoice;
+  try {
+    nota = await api.getShipmentInvoiceData(ctx.shipmentId);
+  } catch (err) {
+    if (err instanceof MercadoLivreReauthRequiredError) {
+      console.error('[mercado-livre] nfe-upload: credencial morta na consulta da nota do envio', {
+        ...ctx,
+        error: err.message,
+      });
+      return { outcome: 'erro-deterministico', motivo: 'reauth' };
+    }
+    if (err instanceof MercadoLivreHttpError) {
+      if (err.status === 404) return null;
+      if (err.status === 429 || err.status >= 500) {
+        throw new NfeUploadTransientError(
+          'consulta-nota',
+          `Falha transitória ao consultar a nota do shipment ${ctx.shipmentId}: HTTP ${err.status}`,
+        );
+      }
+      console.warn(
+        '[mercado-livre] nfe-upload: consulta da nota do envio recusada — seguindo com o envio',
+        {
+          ...ctx,
+          status: err.status,
+          body: err.body,
+        },
+      );
+      return null;
+    }
+    if (err instanceof MercadoLivreNetworkError) {
+      throw new NfeUploadTransientError(
+        'consulta-nota',
+        `Falha de rede ao consultar a nota do shipment ${ctx.shipmentId}: ${err.message}`,
+      );
+    }
+    throw err;
+  }
+
+  if (nota.id == null && nota.fiscal_key == null) return null;
+  const noMl = chaveFiscalDaNota(nota);
+  const nossa = extractChaveNfeProc(xml);
+  if (noMl != null && nossa != null && noMl !== nossa) {
+    console.error('[mercado-livre] nfe-upload: o envio já tem OUTRA NF-e importada no ML', {
+      ...ctx,
+      invoiceId: nota.id ?? null,
+      chaveNoMl: noMl,
+      chaveDaNfe: nossa,
+    });
+    await stampFreteErro(deps.db, ctx.pedidoId, ctx.shipmentId, millisToMicros(deps.nowMs));
+    return { outcome: 'erro-deterministico', motivo: 'outra-nfe-no-envio' };
+  }
+  return { outcome: 'ja-enviado', motivo: 'ja-importada' };
 }
 
 /* ------------------------------ frete stamp --------------------------------- */
