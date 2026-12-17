@@ -241,6 +241,8 @@ export const PERM = {
   },
 } as const;
 
+export const PERMISSOES_RELATORIOS_VENDAS = PERM.relatoriosVendas.read | PERM.pedido.read;
+
 export const PERMISSOES_IMPORTAR_PEDIDOS_MARKETPLACE =
   PERM.integracao.read |
   PERM.produto.read |

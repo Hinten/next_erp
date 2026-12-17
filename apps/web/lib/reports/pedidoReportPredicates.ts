@@ -6,7 +6,7 @@ import {
   lessThan,
   or,
 } from 'firebase/firestore/pipelines';
-import { MICROS_LOWER_BOUND, MILLIS_UPPER_BOUND } from '@delfrance/core/datetime';
+import { limitesTimestampPedido } from '@delfrance/schemas';
 
 export interface PedidoReportDateRange {
   startUs: number;
@@ -15,18 +15,10 @@ export interface PedidoReportDateRange {
 
 /** Seek both numeric timestamp units without overlapping the stored ranges. */
 export function pedidoReportTimestamp({ startUs, endExclusiveUs }: PedidoReportDateRange) {
+  const { inicioUs, fimUs, inicioMs, fimMs } = limitesTimestampPedido(startUs, endExclusiveUs);
   return or(
-    and(
-      greaterThanOrEqual(field('timestamp'), Math.max(startUs, MICROS_LOWER_BOUND)),
-      lessThan(field('timestamp'), endExclusiveUs),
-    ),
-    and(
-      greaterThanOrEqual(field('timestamp'), Math.ceil(startUs / 1000)),
-      lessThan(
-        field('timestamp'),
-        Math.min(Math.ceil(endExclusiveUs / 1000), MILLIS_UPPER_BOUND + 1),
-      ),
-    ),
+    and(greaterThanOrEqual(field('timestamp'), inicioUs), lessThan(field('timestamp'), fimUs)),
+    and(greaterThanOrEqual(field('timestamp'), inicioMs), lessThan(field('timestamp'), fimMs)),
   );
 }
 
