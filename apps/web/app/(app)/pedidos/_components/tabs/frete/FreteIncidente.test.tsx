@@ -169,10 +169,53 @@ it('offers to buy at the cart price when Melhor Envio charges more than the quot
   }) as HTMLButtonElement;
   // The higher price needs its own confirmation.
   expect(comprar.disabled).toBe(true);
+  let liberar!: () => void;
+  const padrao = client.incidente.getMockImplementation()!;
+  client.incidente.mockImplementationOnce(async (req: PedidoFreteIncidente) => {
+    await new Promise<void>((resolve) => (liberar = resolve));
+    return padrao(req);
+  });
   fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
   fireEvent.click(comprar);
   await waitFor(() => expect(compras()).toHaveLength(2));
-  expect(compras().map((r) => (r.acao === 'comprar' ? r.preco : null))).toEqual([20, 23.5]);
+  // While the retry runs, the offer keeps saying what it is about.
+  expect(screen.getByText(mensagem)).toBeDefined();
+  liberar();
+  // The quote stays the quote; the dearer cart is accepted at exactly its price.
+  expect(compras().map((r) => (r.acao === 'comprar' ? [r.preco, r.precoAceito] : null))).toEqual([
+    [20, undefined],
+    [20, 23.5],
+  ]);
+});
+it('near-miss: picking another drop-off agency drops the accepted cart price', async () => {
+  client.agencias.mockResolvedValue({
+    agencies: [
+      { id: 7, name: 'Agência Centro' },
+      { id: 8, name: 'Agência Norte' },
+    ],
+  });
+  await abrirDevolucao();
+  await cotarPac();
+  client.incidente.mockRejectedValueOnce(
+    new FreightPrecoCarrinhoError(
+      'caro',
+      { precoCarrinho: 23.5, precoCotado: 20, seguroCarrinho: null },
+      {},
+    ),
+  );
+  fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
+  fireEvent.click(screen.getByRole('button', { name: /· R\$\s20,00/ }));
+  await screen.findByText(/Para comprar por R\$\s23,50/);
+  fireEvent.click(screen.getByLabelText('Agência de postagem', { selector: 'input' }));
+  fireEvent.click(await screen.findByRole('option', { name: /Agência Norte/ }));
+  expect(screen.queryByText(/Para comprar por/)).toBeNull();
+  fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
+  fireEvent.click(
+    screen.getByRole('button', { name: /Comprar etiqueta de devolução · R\$\s20,00/ }),
+  );
+  await waitFor(() => expect(compras()).toHaveLength(2));
+  expect(compras()[1]).toMatchObject({ agencia: 8, preco: 20 });
+  expect(compras()[1]).not.toHaveProperty('precoAceito');
 });
 it('near-miss: a re-quote drops the accepted cart price', async () => {
   await abrirDevolucao();

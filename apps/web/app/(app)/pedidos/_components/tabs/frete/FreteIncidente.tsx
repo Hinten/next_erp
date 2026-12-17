@@ -33,7 +33,7 @@ import { formatReais, roundReais } from '@delfrance/core/money';
 import { DecimalInput } from '@delfrance/ui';
 import {
   FreightPrecoCarrinhoError,
-  parseMePrice,
+  meOptionPrice,
   type CalculateOption,
   type DadosFreteIncidente,
   type FreightHttpClient,
@@ -414,11 +414,12 @@ function Revisao({
   const [erro, setErro] = useState('');
   const [acao, setAcao] = useState<'cotar' | 'comprar' | null>(null);
   // Set when Melhor Envio's cart came back dearer than the quote: the operator
-  // may confirm again and buy with this as the new ceiling.
-  const [precoCarrinho, setPrecoCarrinho] = useState<number | null>(null);
+  // may confirm again and buy at exactly that price. Its own message, so the
+  // alert keeps its text while the retry clears `erro`.
+  const [oferta, setOferta] = useState<{ preco: number; mensagem: string } | null>(null);
   const opcao = opcoes.find((o) => String(o.id) === servico);
-  const preco = parseMePrice(opcao?.custom_price ?? opcao?.price);
-  const precoFinal = precoCarrinho ?? preco;
+  const preco = opcao ? meOptionPrice(opcao) : null;
+  const precoFinal = oferta?.preco ?? preco;
   const somaItens = somaDosItens(resumo, dados.itens);
   // A cleared field is sent as the minimum — never as the 0 the server refuses.
   const base = {
@@ -445,7 +446,7 @@ function Revisao({
   function selecionar(v: string | null) {
     setAceite(false);
     setAgencia(null);
-    setPrecoCarrinho(null);
+    setOferta(null);
     setServico(v);
   }
   function mudar(patch: Partial<DadosFreteIncidente>) {
@@ -462,13 +463,16 @@ function Revisao({
     setAcao(comprar ? 'comprar' : 'cotar');
     try {
       if (comprar) {
-        if (!opcao || !precoFinal || !aceite) return;
+        if (!opcao || !preco || !aceite) return;
         const r = await client.incidente({
           ...base,
           acao: 'comprar',
           servico: opcao.id,
           agencia: selecionada?.id ?? null,
-          preco: precoFinal,
+          // The quote, which the server finds again; a dearer cart only at the
+          // exact price the operator accepted (sent only then).
+          preco,
+          ...(oferta ? { precoAceito: oferta.preco } : {}),
           confirmacao: op,
         });
         if (r.tipo === 'situacao') fechar();
@@ -485,11 +489,14 @@ function Revisao({
       const msg = freightErrorMessage(err);
       if (msg === null) throw err;
       if (comprar) erroCompra(msg);
-      setErro(msg);
       // Any other refusal drops back to the quoted price: the operator only ever
       // buys above the quote by confirming the number the cart actually showed.
-      if (comprar)
-        setPrecoCarrinho(err instanceof FreightPrecoCarrinhoError ? err.precoCarrinho : null);
+      const nova =
+        comprar && err instanceof FreightPrecoCarrinhoError
+          ? { preco: err.precoCarrinho, mensagem: msg }
+          : null;
+      if (comprar) setOferta(nova);
+      if (!nova) setErro(msg);
     } finally {
       setBusy(false);
       setAcao(null);
@@ -649,6 +656,8 @@ function Revisao({
               onChange={(v) => {
                 setAgencia(v);
                 setAceite(false);
+                // The offer was for a cart posted at the OTHER agency.
+                setOferta(null);
               }}
               disabled={busy}
             />
@@ -660,12 +669,12 @@ function Revisao({
           <Text fw={600}>
             {opcao.company?.name} {opcao.name} · {formatReais(preco)}
           </Text>
-          {precoCarrinho != null && (
+          {oferta && (
             <Alert color="orange" title="O carrinho saiu mais caro que a cotação">
               <Stack gap={4}>
-                <Text size="sm">{erro}</Text>
+                <Text size="sm">{oferta.mensagem}</Text>
                 <Text size="sm">
-                  Para comprar por {formatReais(precoCarrinho)}, confirme de novo abaixo. Ou altere
+                  Para comprar por {formatReais(oferta.preco)}, confirme de novo abaixo. Ou altere
                   os dados e refaça a cotação.
                 </Text>
               </Stack>
@@ -694,7 +703,7 @@ function Revisao({
           </Button>
         </>
       )}
-      {erro && precoCarrinho == null && <Alert color="red">{erro}</Alert>}
+      {erro && <Alert color="red">{erro}</Alert>}
     </>
   );
 }

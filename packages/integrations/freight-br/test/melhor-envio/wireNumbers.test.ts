@@ -6,6 +6,7 @@ import {
   calculateResponseSchema,
   cartInsertRequestSchema,
   balanceSchema,
+  meOptionPrice,
   parseMePrice,
   shipmentServiceSchema,
   tokenResponseSchema,
@@ -125,6 +126,14 @@ describe('⚠️ REQUEST shapes still REFUSE a quoted number', () => {
 });
 
 describe('money: the union, and parseMePrice as the one place it is read', () => {
+  it('an option costs its custom_price when ME sends one, else its price', () => {
+    expect(meOptionPrice({ price: '20.00', custom_price: '18.40' })).toBe(18.4);
+    expect(meOptionPrice({ price: '20.00', custom_price: null })).toBe(20);
+    expect(meOptionPrice({ price: 20 })).toBe(20);
+    // Near-miss: an unreadable custom_price is NOT replaced by price — it is refused.
+    expect(meOptionPrice({ price: '20.00', custom_price: 'R$ 18' })).toBeNull();
+  });
+
   it('accepts the string shape `calculate` sends', () => {
     const o = calculateOptionSchema.parse({ id: 1, name: 'PAC', price: '37.79' });
     expect(parseMePrice(o.price)).toBe(37.79);

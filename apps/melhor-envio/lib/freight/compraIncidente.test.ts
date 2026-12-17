@@ -276,27 +276,29 @@ describe('incident purchases', () => {
   });
   it('pays a cheaper cart and records what was quoted and what is charged', async () => {
     const req = await pedido();
-    api.calculate.mockResolvedValue([{ id: 1, name: 'PAC', price: '19.90' }]);
     order.price = 18.4;
     await chamar(req);
     expect(api.checkout).toHaveBeenCalledExactlyOnceWith(['new']);
-    expect(frete()).toMatchObject({ custoCalculado: 19.9, custoFinal: 18.4 });
-    // The binding keeps the CEILING the operator confirmed — the resume checks against it.
+    expect(frete()).toMatchObject({ custoCalculado: 20, custoFinal: 18.4 });
+    // The binding keeps the CEILING the cart was accepted under — the resume checks against it.
     expect(rows.get('etiquetasIncidentesME/new')).toMatchObject({ preco: 20 });
     expect(api.removeFromCart).not.toHaveBeenCalled();
   });
-  it('refuses a re-quote above the ceiling before inserting anything', async () => {
-    const req = await pedido();
-    api.calculate.mockResolvedValue([{ id: 1, name: 'PAC', price: '20.01' }]);
-    await expect(chamar(req)).rejects.toThrow(/preço mudou/);
-    expect(api.addReverse).not.toHaveBeenCalled();
-    expect(api.removeFromCart).not.toHaveBeenCalled();
-  });
-  it('buys at the cart price once the operator accepts it', async () => {
+  it.each([['20.01'], ['19.99']])(
+    'refuses a re-quote of %s against a confirmed R$ 20 before inserting anything',
+    async (agora) => {
+      const req = await pedido();
+      api.calculate.mockResolvedValue([{ id: 1, name: 'PAC', price: agora }]);
+      await expect(chamar(req)).rejects.toThrow(/preço mudou/);
+      expect(api.addReverse).not.toHaveBeenCalled();
+      expect(api.removeFromCart).not.toHaveBeenCalled();
+    },
+  );
+  it('buys at the cart price once the operator accepts it, and binds that price', async () => {
     const req = await pedido();
     order.price = '23.50';
     await expect(chamar(req)).rejects.toThrow(PrecoCarrinhoError);
-    await chamar({ ...req, preco: 23.5 });
+    await chamar({ ...req, precoAceito: 23.5 });
     expect(api.addReverse).toHaveBeenCalledTimes(2);
     expect(api.checkout).toHaveBeenCalledTimes(1);
     expect(frete()).toMatchObject({
@@ -304,6 +306,75 @@ describe('incident purchases', () => {
       custoFinal: 23.5,
       codigoDevolucao: 'RET123',
     });
+    expect(rows.get('etiquetasIncidentesME/new')).toMatchObject({ preco: 23.5 });
+  });
+  it.each([[500], [23.49], [23.51]])(
+    'near-miss: an accepted price of %s pays nothing for a R$ 23,50 cart',
+    async (precoAceito) => {
+      const req = await pedido();
+      order.price = '23.50';
+      await expect(chamar({ ...req, precoAceito })).rejects.toThrow(PrecoCarrinhoError);
+      expect(api.checkout).not.toHaveBeenCalled();
+      expect(api.removeFromCart).toHaveBeenCalledExactlyOnceWith('new');
+    },
+  );
+  it('near-miss: a browser-sent price above the live quote is a new quote, not a ceiling', async () => {
+    const req = await pedido();
+    order.price = 480;
+    await expect(chamar({ ...req, preco: 500 })).rejects.toThrow(/preço mudou/);
+    expect(api.addReverse).not.toHaveBeenCalled();
+  });
+  it('drops the item when Melhor Envio cannot be read back after the insert', async () => {
+    const req = await pedido();
+    api.getOrder.mockRejectedValueOnce(
+      new MelhorEnvioTimeoutError('timeout', { operacao: 'getOrder', timeoutMs: 10_000 }),
+    );
+    await expect(chamar(req)).rejects.toThrow(MelhorEnvioTimeoutError);
+    expect(api.removeFromCart).toHaveBeenCalledExactlyOnceWith('new');
+    expect(api.checkout).not.toHaveBeenCalled();
+  });
+  it('drops the item when Melhor Envio built a cancelled order', async () => {
+    const req = await pedido();
+    order.status = 'canceled';
+    await expect(chamar(req)).rejects.toThrow(/cancelado/);
+    expect(api.removeFromCart).toHaveBeenCalledExactlyOnceWith('new');
+    expect(frete()?.printLabelId).toBeUndefined();
+  });
+  it('drops the item when the incident changes before it is anchored', async () => {
+    const req = await pedido();
+    api.getOrder.mockImplementationOnce(async () => {
+      rows.set('clientes/c/enderecos/e', { ...endereco, numero: '2' });
+      return { ...order };
+    });
+    await expect(chamar(req)).rejects.toThrow(/Dados alterados durante a compra/);
+    expect(api.removeFromCart).toHaveBeenCalledExactlyOnceWith('new');
+    expect(rows.has('etiquetasIncidentesME/new')).toBe(false);
+  });
+  it('keeps an item Melhor Envio already shows as paid', async () => {
+    const req = await pedido();
+    order.paid_at = '2026-12-01';
+    await expect(chamar(req)).rejects.toThrow(/Carrinho já processado/);
+    expect(api.removeFromCart).not.toHaveBeenCalled();
+  });
+  it('keeps the item once an anchor commit may have landed, even if the retry refuses', async () => {
+    const req = await pedido();
+    let n = 0;
+    const spy = vi.spyOn(db, 'runTransaction').mockImplementation((async (
+      fn: (arg: typeof tx) => unknown,
+    ) => {
+      n += 1;
+      // The 2nd transaction is the anchor: its first commit lands, the SDK
+      // retries, and the retry sees our own anchor and refuses.
+      if (n === 2) await fn(tx);
+      return fn(tx);
+    }) as unknown as Firestore['runTransaction']);
+    try {
+      await expect(chamar(req)).rejects.toThrow(/já foi iniciado/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(api.removeFromCart).not.toHaveBeenCalled();
+    expect(frete()?.printLabelId).toBe('new');
   });
   it('still reports the price refusal when dropping the item fails at Melhor Envio', async () => {
     const req = await pedido();
