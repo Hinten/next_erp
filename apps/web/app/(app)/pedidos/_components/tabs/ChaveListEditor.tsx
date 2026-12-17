@@ -81,7 +81,7 @@ export function ChaveListEditor({
             }}
             maxLength={44}
             error={atual ? validar(atual) : undefined}
-            disabled={disabled}
+            readOnly={disabled}
           />
           <ActionIcon
             type="button"
