@@ -18,7 +18,12 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { httpsCallable } from 'firebase/functions';
 import { PageHeader } from '@delfrance/ui';
 import { hasPerm } from '@delfrance/auth';
-import { janelasVendas, vendasPeriodoRespostaSchema, type DatasVendas } from '@delfrance/schemas';
+import {
+  janelasVendas,
+  vendasPeriodoRespostaSchema,
+  type ConsultaVendasPeriodo,
+  type DatasVendas,
+} from '@delfrance/schemas';
 import { useTenant } from '@/lib/auth/useTenant';
 import { useAuth } from '@/lib/auth/useAuth';
 import { getFirebaseFunctions } from '@/lib/firebase/client';
@@ -28,11 +33,11 @@ import StatusReport from './StatusReport';
 import ComparisonResults from './ComparisonResults';
 
 async function loadComparison(dates: DatasVendas) {
-  const call = httpsCallable<DatasVendas, unknown>(
+  const call = httpsCallable<ConsultaVendasPeriodo, unknown>(
     getFirebaseFunctions(),
     'consultarVendasPeriodo',
   );
-  return vendasPeriodoRespostaSchema.parse((await call(dates)).data);
+  return vendasPeriodoRespostaSchema.parse((await call({ ...dates, incluirCores: true })).data);
 }
 
 function YearlyReport({ scope }: { scope: string }) {

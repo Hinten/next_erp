@@ -4,6 +4,8 @@ import { it, expect, vi, afterEach } from 'vitest';
 import { PERM, PERMISSOES_RELATORIOS_VENDAS } from '@delfrance/auth';
 import { INTEGRACAO_TIPO } from '@delfrance/schemas';
 import { MantineTestProvider } from '@/lib/testing/mantine';
+import { compareSales } from '@/lib/reports/yearlySales';
+import SalesChart from './SalesChart';
 import SalesPage from './page';
 
 const mock = vi.hoisted(() => ({ call: vi.fn(), permissions: '' }));
@@ -16,14 +18,30 @@ vi.mock('firebase/functions', () => ({ httpsCallable: () => mock.call }));
 vi.mock('./StatusReport', () => ({ default: () => <span>Análise operacional</span> }));
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: { children: React.ReactNode }) => children,
-  BarChart: ({ data }: { data: unknown }) => (
-    <output data-testid="bars">{JSON.stringify(data)}</output>
+  BarChart: ({ data, children }: { data: unknown; children: React.ReactNode }) => (
+    <>
+      <output data-testid="bars">{JSON.stringify(data)}</output>
+      {children}
+    </>
   ),
-  LineChart: ({ data }: { data: unknown }) => (
-    <output data-testid="lines">{JSON.stringify(data)}</output>
+  LineChart: ({ data, children }: { data: unknown; children: React.ReactNode }) => (
+    <>
+      <output data-testid="lines">{JSON.stringify(data)}</output>
+      {children}
+    </>
   ),
-  Bar: () => null,
-  Line: () => null,
+  Bar: ({ dataKey, fill, fillOpacity }: { dataKey: string; fill: string; fillOpacity: number }) => (
+    <span data-testid={dataKey} data-fill={fill} data-opacity={fillOpacity} />
+  ),
+  Line: ({
+    dataKey,
+    stroke,
+    strokeDasharray,
+  }: {
+    dataKey: string;
+    stroke: string;
+    strokeDasharray?: string;
+  }) => <span data-testid={dataKey} data-stroke={stroke} data-dash={strokeDasharray} />,
   CartesianGrid: () => null,
   XAxis: () => null,
   YAxis: () => null,
@@ -69,7 +87,11 @@ it('only queries on request, reuses both periods across controls and clears resu
   expect(mock.call).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Consultar' }));
   const summary = await screen.findByRole('region', { name: 'Vendas líquidas' });
-  expect(mock.call).toHaveBeenCalledWith({ inicio: '2026-01-01', fim: '2026-01-03' });
+  expect(mock.call).toHaveBeenCalledWith({
+    incluirCores: true,
+    inicio: '2026-01-01',
+    fim: '2026-01-03',
+  });
   expect(within(summary).getByText('R$ 180,00')).toBeTruthy();
   expect(screen.getByText(/entrada\(s\) sem operação/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Lojas de Amazon' }));
@@ -108,4 +130,55 @@ it('only queries on request, reuses both periods across controls and clears resu
   expect(screen.queryByRole('region', { name: 'Vendas líquidas' })).toBeNull();
   fireEvent.click(screen.getByRole('tab', { name: 'Por estado' }));
   expect(screen.getByText('Análise operacional')).toBeTruthy();
+});
+
+it('keeps colors per store within one marketplace and distinguishes cumulative periods', () => {
+  const dia = '2026-01-01';
+  const report = {
+    geradoEm: Date.parse('2026-01-04T14:00Z'),
+    operacoesNaoResolvidas: 0,
+    valoresInvalidos: 0,
+    contas: ['a', 'b', 'c'].map((id, i) => ({
+      id,
+      nome: id,
+      tipo: INTEGRACAO_TIPO.amazon,
+      ativa: i === 0,
+      cor: [0xff128899, 0x0055cc, null][i] ?? null,
+    })),
+    linhas: ['a', 'b', 'c'].map((conta, i) => ({
+      conta,
+      dia,
+      anterior: false,
+      bruto: 100 + i,
+      devolucoes: 0,
+      pedidos: 1,
+    })),
+  };
+  const ui = (store: string | null) => (
+    <MantineTestProvider>
+      <SalesChart
+        data={compareSales(report, { inicio: dia, fim: dia }, 'Amazon', store)}
+        market="Amazon"
+        platforms={['Amazon']}
+        select={vi.fn()}
+      />
+    </MantineTestProvider>
+  );
+  const view = render(ui(null));
+  expect(JSON.parse(screen.getByTestId('bars').textContent!)[0].values).toMatchObject({
+    current0: 100,
+    current1: 101,
+    current2: 102,
+  });
+  expect(screen.getByTestId('values.current0').dataset.fill).toBe('#128899');
+  expect(screen.getByTestId('values.previous0').dataset.opacity).toBe('0.45');
+  expect(screen.getByTestId('values.current1').dataset.fill).toBe('#0055cc');
+  expect(screen.getByTestId('values.current2').dataset.fill).toBe('var(--mantine-color-gray-6)');
+  fireEvent.click(screen.getByText('Acumulado'));
+  expect(screen.getByTestId('current').dataset.stroke).toBe('var(--mantine-primary-color-filled)');
+  expect(screen.getByTestId('previous').dataset.dash).toBe('6 4');
+  expect(screen.getByTestId('previous').dataset.stroke).toBe('var(--mantine-color-gray-6)');
+  view.rerender(ui('b'));
+  expect(screen.getByTestId('current').dataset.stroke).toBe('#0055cc');
+  expect(screen.getByTestId('current').dataset.dash).toBeUndefined();
 });

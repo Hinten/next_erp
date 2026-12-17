@@ -77,6 +77,34 @@ describe('consultarVendasPeriodo', () => {
     expect(db.execute).toHaveBeenCalledTimes(2);
     expect(db.getAll).not.toHaveBeenCalled();
   });
+  it('includes only the requested account metadata and tolerates missing or malformed colors', async () => {
+    mockQuery();
+    db.execute.mockResolvedValueOnce({
+      results: [row(), row({ conta: 'integracao/b' }), row({ conta: 'integracao/c' })],
+    });
+    const fields = { nome: 'Loja', tipo: INTEGRACAO_TIPO.amazon, token: 'private' };
+    db.getAll.mockResolvedValueOnce([
+      doc('a', { ...fields, cor: 0xff128899 }),
+      doc('b', fields),
+      doc('c', { ...fields, cor: 'bad' }),
+    ]);
+    const result = await consultarVendasPeriodoHandler(
+      request(PERMISSOES_RELATORIOS_VENDAS, { ...dates, incluirCores: true }),
+    );
+    expect(db.getAll).toHaveBeenCalledOnce();
+    expect(db.getAll.mock.calls[0]?.at(-1)).toEqual({
+      fieldMask: ['nome', 'tipo', 'ativo', 'cor'],
+    });
+    expect(result.contas).toEqual(
+      ['a', 'b', 'c'].map((id) => ({
+        id,
+        nome: 'Loja',
+        tipo: INTEGRACAO_TIPO.amazon,
+        ativa: true,
+        cor: id === 'a' ? 0xff128899 : null,
+      })),
+    );
+  });
   it('deducts only classified incoming returns and aggregates canonical and legacy refs once', async () => {
     mockQuery();
     const incoming = (operacao: string | null) =>
