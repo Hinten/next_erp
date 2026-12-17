@@ -273,6 +273,9 @@ const linksSub = () => ({
   kind: 'arraySubquery',
   stages: [
     { stage: 'subcollection', args: ['prodshopee'] },
+    // Keeps the probe partition-bounded on production — see "subcollection
+    // probes stay inside their parent".
+    { stage: 'sort', args: [asc('__name__')] },
     {
       stage: 'select',
       args: [
@@ -299,6 +302,9 @@ const varLinksSub = () => ({
   kind: 'arraySubquery',
   stages: [
     { stage: 'subcollection', args: ['variashopee'] },
+    // Keeps the probe partition-bounded on production — see "subcollection
+    // probes stay inside their parent".
+    { stage: 'sort', args: [asc('__name__')] },
     {
       stage: 'select',
       args: [
@@ -948,8 +954,14 @@ describe('a projeção — em lotes, nunca uma pipeline por página', () => {
     await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
 
     const links = (selectDaProjecao(db).args as ArgDeSelect[]).find((a) => a.name === 'links');
-    expect(links?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'select']);
-    expect(sondaVarLinks(db)?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'select']);
+    // No `where` (C-p) — but a `sort` on the key, which keeps each probe inside
+    // its parent on production (spec 38).
+    expect(links?.of?.stages?.map((s) => s.stage)).toEqual(['subcollection', 'sort', 'select']);
+    expect(sondaVarLinks(db)?.of?.stages?.map((s) => s.stage)).toEqual([
+      'subcollection',
+      'sort',
+      'select',
+    ]);
   });
 
   it('28 · a projeção S6 é exatamente esta lista de campos, nesta ordem', async () => {
@@ -980,7 +992,7 @@ describe('a projeção — em lotes, nunca uma pipeline por página', () => {
 
     await buscarFamiliasShopee(asDb(db), FORCA_TOTAL);
 
-    expect(sondaVarLinks(db)?.of?.stages?.[1]).toEqual({
+    expect(sondaVarLinks(db)?.of?.stages?.[2]).toEqual({
       stage: 'select',
       args: [
         'contaVariacaoShopeeOuterRef',
@@ -1384,5 +1396,68 @@ describe('buscarMovimentosDaJanela — a pré-passagem do ledger', () => {
     // …and it really is the shared fold, not two independently-correct copies
     // that happen to agree on THIS depósito id.
     expect(doJoin).toEqual(depOr);
+  });
+});
+
+// ⚠️ A noite de 2026-12-17. Uma sonda `subcollection()` que projeta campos e não
+// tem `where` foi servida em produção pelo índice-chave COLLECTION_GROUP
+// `(__name__)` com faixa ILIMITADA e o pai como filtro residual: `prodshopee`
+// 1.686 linhas / 151 unidades de leitura por âncora, `variashopee` 15.647 linhas
+// / 1.113 por FILHO. `sort(__name__ ASC)` faz o planner usar o gêmeo de escopo
+// COLLECTION, limitado à partição (1 e 3 unidades; as mesmas linhas). Nada falha
+// sem ele — as linhas são idênticas —, então esta spec percorre todas as sondas
+// que os dois leitores montam.
+describe('sondas de subcoleção ficam dentro do pai (2026-12-17)', () => {
+  it('38 · toda sonda sem where ordena por __name__ ASC antes do select — varredura E empurrão manual', async () => {
+    const varredura = dbCom({
+      estoquesAlterados: [estoqueDe('filho-1')],
+      produtos: { 'filho-1': filhoDe('ancora-1'), 'ancora-1': ANCORA },
+    });
+    await buscarFamiliasShopee(asDb(varredura), ARGS);
+    const manual = new FakeDb();
+    manual.queuePipelinePage([{ anchorId: 'prod-1' }]);
+    await buscarFamiliasShopeePorIds(asDb(manual), {
+      integracaoId: CONTA,
+      depositoId: DEPOSITO_ID,
+      produtoIds: ['prod-1'],
+    });
+
+    type Sonda = { caminho: string; estagios: RecordedStage[] };
+    const coletar = (v: unknown, saida: Sonda[]): Sonda[] => {
+      if (Array.isArray(v)) {
+        v.forEach((x) => coletar(x, saida));
+        return saida;
+      }
+      if (v == null || typeof v !== 'object') return saida;
+      const o = v as Record<string, unknown>;
+      const estagios = o.stages as RecordedStage[] | undefined;
+      if (
+        (o.kind === 'arraySubquery' || o.kind === 'scalarSubquery') &&
+        Array.isArray(estagios) &&
+        estagios[0]?.stage === 'subcollection'
+      ) {
+        saida.push({ caminho: String(estagios[0].args[0]), estagios });
+      }
+      Object.values(o).forEach((x) => coletar(x, saida));
+      return saida;
+    };
+
+    for (const db of [varredura, manual]) {
+      const semWhere = coletar(db.pipelineExecutions, []).filter(
+        (s) => !s.estagios.some((e) => e.stage === 'where'),
+      );
+      // Não-vácua: alcançou a sonda do pai E a aninhada no subquery dos filhos.
+      expect(semWhere.map((s) => s.caminho).sort()).toEqual(['prodshopee', 'variashopee']);
+      for (const s of semWhere) {
+        const select = s.estagios.findIndex((e) => e.stage === 'select');
+        const sort = s.estagios.findIndex(
+          (e) => e.stage === 'sort' && JSON.stringify(e.args) === JSON.stringify([asc('__name__')]),
+        );
+        expect({ sonda: s.caminho, ordenadaAntesDoSelect: sort > 0 && sort < select }).toEqual({
+          sonda: s.caminho,
+          ordenadaAntesDoSelect: true,
+        });
+      }
+    }
   });
 });

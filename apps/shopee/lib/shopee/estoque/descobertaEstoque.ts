@@ -284,10 +284,15 @@ function codificacoesDoDeposito(depositoId: string): readonly [string, string] {
  * by the planner (ruling C-p). The reason is a measurement, not a preference:
  * a `subcollection()` probe carrying a WHERE with no COLLECTION-scope index
  * compiles to a collection-GROUP index scan with the parent as a RESIDUAL
- * filter — every family's link documents scanned per row — while a probe with no
- * `where` compiles to a partition-bounded `TableScan` over the one produto's
- * subcollection (the "Index ledger" section of `bulkEstoquePlan.ts`'s module
- * docblock). Declaring the index is not
+ * filter — every family's link documents scanned per row. ⚠️ A probe with no
+ * `where` is NOT automatically bounded either, and that half of the original
+ * ruling did not survive the COLLECTION_GROUP `(__name__)` key indexes #1895
+ * declared: on production (2026-12-17) both where-less probes below, projecting
+ * fields, scanned their WHOLE group key index with the parent as a residual
+ * filter — `prodshopee` 1,686 rows / 151 read units per anchor, `variashopee`
+ * 15,647 rows / 1,113 read units per CHILD. Each now asks for `__name__` order,
+ * which makes the planner take the COLLECTION-scope `(__name__)` twin,
+ * partition-bounded (1 and 3 read units; same rows). Declaring the index is not
  * deploying it, and deploying belongs to a human window. ⚠️ Written-down
  * reversal condition: if the MEDIAN number of `prodshopee` documents per produto
  * on staging exceeds **2**, declare the COLLECTION-scope entries, deploy them in
@@ -355,6 +360,8 @@ function construtoresDeJuncao(db: Firestore, depositoId: string) {
   const linksShopee = () =>
     pipelines
       .subcollection('prodshopee')
+      // ⚠️ LOAD-BEARING: keeps the probe inside this produto (docblock above).
+      .sort(pipelines.ascending(pipelines.field('__name__')))
       .select(
         'contaProdutoShopeeOuterRef',
         'item_id',
@@ -389,6 +396,8 @@ function construtoresDeJuncao(db: Firestore, depositoId: string) {
         compEstoques('childKitKeys').as('componentEstoques'),
         pipelines
           .subcollection('variashopee')
+          // ⚠️ LOAD-BEARING: keeps the probe inside this child (docblock above).
+          .sort(pipelines.ascending(pipelines.field('__name__')))
           .select(
             'contaVariacaoShopeeOuterRef',
             // ⚠️ LOAD-BEARING. Two `prodshopee` documents under ONE produto are
