@@ -16,9 +16,8 @@ import {
   type Produto,
 } from '@delfrance/schemas';
 import { formatReais } from '@delfrance/core/money';
-import { buildQuery, limit, orderByField } from '@delfrance/data';
 import { useDocSnapshot, useSnapshot } from '@delfrance/data/hooks';
-import { checkoutCollection } from '@/lib/data/checkoutCollection';
+import { latestCheckoutQuery } from '@/lib/checkout/queries';
 import { usuarioCollection } from '@/lib/data/usuarioCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
@@ -59,17 +58,7 @@ export function CheckoutTab({ pedidoId }: CheckoutTabProps) {
 
 function CheckoutViewer({ pedidoId }: { pedidoId: string }) {
   const db = useMemo(() => getFirebaseFirestore(), []);
-  // Legacy fetches the checkout doc with `.first()`, no ordering — it assumes
-  // at most one checkout per pedido (`_save` throws if one already exists).
-  // Order desc so a stray duplicate (shouldn't happen) shows the newest.
-  const q = useMemo(
-    () =>
-      buildQuery(checkoutCollection.ref(db, { pedidoId }), [
-        orderByField('timestamp', 'desc'),
-        limit(1),
-      ]),
-    [db, pedidoId],
-  );
+  const q = useMemo(() => latestCheckoutQuery(db, pedidoId), [db, pedidoId]);
   const { data, loading, error } = useSnapshot<CheckoutFretePedido>(q);
   const checkout = data?.[0]?.data ?? null;
 
