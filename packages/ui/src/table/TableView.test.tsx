@@ -127,6 +127,11 @@ vi.mock('next/navigation', () => ({
 }));
 
 const readInvoices = vi.hoisted(() => vi.fn<(q: Query) => Promise<unknown>>());
+const readRanked = vi.hoisted(() => vi.fn());
+vi.mock('firebase/firestore/pipelines', async (original) => ({
+  ...(await original<typeof import('firebase/firestore/pipelines')>()),
+  execute: readRanked,
+}));
 vi.mock('firebase/firestore', async (original) => ({
   ...(await original<typeof import('firebase/firestore')>()),
   getDocs: readInvoices,
@@ -425,6 +430,77 @@ describe('TableView', () => {
     monitorFieldRef.current = undefined;
     monitorGenRef.current = undefined;
     widenState.current = { data: [], loading: false, error: undefined };
+  });
+
+  it('restores a global ranking, reads past filtered batches and extends it without rereading earlier IDs', async () => {
+    searchParamsRef.current = new URLSearchParams('sales=eq:30&tipo=eq:1');
+    const ids = Array.from({ length: 65 }, (_, i) => String(65 - i));
+    const result = (id: string) => ({
+      data: () => ({ rowId: id, nome: 'product-' + id, tipo: '1' }),
+    });
+    readRanked
+      .mockReset()
+      .mockResolvedValueOnce({ results: [] })
+      .mockResolvedValueOnce({ results: [result('18'), result('33')] })
+      .mockResolvedValueOnce({ results: [result('2')] });
+    buildPipelineSpy.mockClear();
+    useSnapshotSpy.mockClear();
+    wrap(
+      <TableView
+        schema={testSchema}
+        collection={fakeCollection()}
+        db={{} as never}
+        pageSize={2}
+        defaultColumns={['nome']}
+        rankedFilter={{
+          key: 'sales',
+          label: 'Vendas',
+          afterColumn: 'nome',
+          formatValue: (v) => v + ' dias',
+          renderControl: ({ value, publish }) => (
+            <button
+              onClick={() =>
+                publish({
+                  value: value!,
+                  ids,
+                  columns: [
+                    {
+                      key: 'quantity',
+                      label: 'Vendidos ↓',
+                      dependsOn: [],
+                      renderCell: (row) => row.id,
+                    },
+                  ],
+                })
+              }
+            >
+              Resolve {value}
+            </button>
+          ),
+        }}
+      />,
+    );
+    expect(buildPipelineSpy).not.toHaveBeenCalled();
+    expect(useSnapshotSpy.mock.calls.every(([query]) => query === null)).toBe(true);
+    fireEvent.click(screen.getByText('Resolve 30'));
+    await screen.findByText('product-33');
+    expect(screen.getAllByText(/^product-/).map((cell) => cell.textContent)).toEqual([
+      'product-33',
+      'product-18',
+    ]);
+    expect(buildPipelineSpy.mock.calls[0]?.[1]).toMatchObject({
+      idIn: ids.slice(0, 30),
+      filters: [{ field: 'tipo', op: 'eq', value: '1' }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await screen.findByText('product-2');
+    expect(readRanked).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('button', { name: /Carregar mais/ })).toBeNull();
+    expect(screen.getByText('Vendidos ↓')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Remover filtro Vendas/ }));
+    expect(screen.queryByText('Vendidos ↓')).toBeNull();
+    expect(window.location.search).not.toContain('sales=');
+    expect(window.location.search).toContain('tipo=');
   });
 
   it('shows details for the sole visible row, independently of selection, and projects its fields', () => {
