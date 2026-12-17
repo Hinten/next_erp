@@ -99,6 +99,16 @@
     {
       "collectionGroup": "pedidos",
       "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "freteInicial.rastreiosPacotes",
+          "arrayConfig": "CONTAINS"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "pedidos",
+      "queryScope": "COLLECTION",
       "apiScope": "ANY_API",
       "density": "SPARSE_ANY",
       "fields": [

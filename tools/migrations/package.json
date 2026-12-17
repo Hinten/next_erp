@@ -56,6 +56,7 @@
     "migrate:pedido-pagamento-micros": "dotenv -e ../../.env.local -- tsx src/2026-06-pedido-pagamento-micros/migrate.ts",
     "migrate:produto-sem-variacoes": "dotenv -e ../../.env.local -- tsx src/2026-09-produto-sem-variacoes/migrate.ts",
     "migrate:produto-ultima-modificacao": "dotenv -e ../../.env.local -- tsx src/2026-08-produto-ultima-modificacao/migrate.ts",
+    "migrate:shopee-rastreios": "dotenv -e ../../.env.local -- tsx src/2026-12-shopee-rastreios/migrate.ts",
     "migrate:shopee-int-frete": "dotenv -e ../../.env.local -- tsx src/2026-10-shopee-int-frete/backfill.ts",
     "migrate:shopee-integracoes-com-produto": "dotenv -e ../../.env.local -- tsx src/2026-12-shopee-integracoes-com-produto/migrate.ts",
     "migrate:telefone-e164": "dotenv -e ../../.env.local -- tsx src/2026-08-telefone-e164/migrate.ts",

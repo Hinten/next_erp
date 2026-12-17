@@ -232,6 +232,7 @@ export {
   isFreteSelecionavelManualmente,
   modalidadeFreteSchema,
   pacoteFreteSchema,
+  rastreiosPacotes,
   podeAutorizarDespacho,
   reboqueSchema,
   seedFreteInicial,

@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { filtroDocumento, identificarBusca, lerBusca } from './buscaCliente';
+import {
+  documentoLocal,
+  filtroDocumentoIndexado,
+  filtroDocumento,
+  identificarBusca,
+  lerBusca,
+} from './buscaCliente';
 
 it.each([
   ['012.345.678-90', '01234567890', 'CPF'],
@@ -48,4 +54,22 @@ it('keeps ambiguous Shopee numbers scoped to customer documents without order ac
   });
   expect(identificarBusca('260910KJBHUJAB', 'Inteligente', true).tipo).toBe('Pedido');
   expect(filtroDocumento(value)).toEqual({ op: 'eq', value });
+});
+
+it.each([
+  ['52998224725', '529.982.247-25'],
+  ['12ABC34501DE35', '12.ABC.345/01DE-35'],
+])('matches both stored forms of %s in the column and within top-bar results', (value, masked) => {
+  for (const input of [value, masked]) {
+    const filter = filtroDocumentoIndexado(input);
+    expect(filter).toEqual({
+      op: 'eq',
+      value,
+      predicate: { field: 'cpf_cnpj', op: 'in', value: [value, masked] },
+    });
+    const local = { ...filtroDocumento(input), smart: true };
+    expect(documentoLocal.matches(value, local)).toBe(true);
+    expect(documentoLocal.matches(masked, local)).toBe(true);
+    expect(documentoLocal.matches(masked + '0', local)).toBe(false);
+  }
 });

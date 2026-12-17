@@ -4,6 +4,7 @@ import {
   documentId,
   getDocs,
   limit,
+  or,
   query,
   where,
   type Firestore,
@@ -13,7 +14,7 @@ import { parseRef, toOuterRefOrNull } from '@delfrance/schemas';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { pedidoCollection } from '@/lib/data/pedidoCollection';
 import { ENDERECO_SEARCH_LIMIT as LIMIT, searchClienteIdsByEndereco } from './buscaPorEndereco';
-import type { identificarBusca } from './buscaCliente';
+import { formasDocumento, type identificarBusca } from './buscaCliente';
 
 function buscar(ref: Query, field: string, value: string) {
   return getDocs(query(ref, where(field, '==', value), limit(LIMIT)));
@@ -33,11 +34,11 @@ export async function buscarIds(
     return [...new Set([...clientes, ...pedidos])].slice(0, LIMIT);
   }
   if (tipo !== 'Pedido' && tipo !== 'Rastreio') {
-    const matches = await buscar(
-      clienteCollection.ref(db, {}),
-      tipo === 'E-mail' ? 'email' : 'cpf_cnpj',
-      value,
-    );
+    const field =
+      tipo === 'E-mail'
+        ? where('email', '==', value)
+        : where('cpf_cnpj', 'in', formasDocumento(value));
+    const matches = await getDocs(query(clienteCollection.ref(db, {}), field, limit(LIMIT)));
     return matches.docs.map((doc) => doc.id);
   }
 
@@ -50,7 +51,18 @@ export async function buscarIds(
     if (collection === 'clientes') ids.add(id);
   }
   const [diretos, ...incidentes] = await Promise.all([
-    buscar(pedidos, tipo === 'Pedido' ? 'numero' : 'freteInicial.codRastreio', value),
+    tipo === 'Pedido'
+      ? buscar(pedidos, 'numero', value)
+      : getDocs(
+          query(
+            pedidos,
+            or(
+              where('freteInicial.codRastreio', '==', value),
+              where('freteInicial.rastreiosPacotes', 'array-contains', value),
+            ),
+            limit(LIMIT),
+          ),
+        ),
     ...(tipo === 'Rastreio'
       ? ['resolucao.frete.codRastreio', 'resolucao.frete.codigoDevolucao'].map((field) =>
           buscar(groupQuery(db, 'incidentes', incidenteCollection.converter), field, value),

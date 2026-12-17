@@ -1,3 +1,6 @@
+import { formatCpfCnpj } from '@delfrance/core/documents';
+import { buildSimilarityRegExp } from '@delfrance/data/pipeline-queries';
+import type { FieldConfig } from '@delfrance/ui';
 import { buscaNumeroPedido, normalizeDocumento, rastreioCorreios } from '@delfrance/schemas';
 
 export type ModoBusca = 'Inteligente' | 'Endereço' | 'Rastreio';
@@ -42,3 +45,29 @@ export function lerBusca(term: string): { modo: ModoBusca; input: string } {
   }
   return { modo: 'Inteligente', input: term };
 }
+
+export function formasDocumento(value: string) {
+  return [value, formatCpfCnpj(value)];
+}
+
+export function filtroDocumentoIndexado(input: string) {
+  const filter = filtroDocumento(input);
+  if (filter.op !== 'eq') return filter;
+  return {
+    ...filter,
+    predicate: { field: 'cpf_cnpj', op: 'in' as const, value: formasDocumento(filter.value) },
+  };
+}
+
+// A queryOverride already restricts the list by customer ID. TableView applies
+// its column filters locally here and cannot combine the override with a predicate.
+export const documentoLocal: NonNullable<FieldConfig['tableFilter']> = {
+  toFilters: () => [],
+  matches(stored, filter) {
+    if (typeof stored !== 'string') return false;
+    const value = String(filter.value);
+    if (filter.op === 'eq')
+      return filter.smart ? formasDocumento(value).includes(stored) : stored === value;
+    return buildSimilarityRegExp(value)?.test(stored) ?? true;
+  },
+};

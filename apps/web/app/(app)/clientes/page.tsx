@@ -36,7 +36,14 @@ import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useSearchTermParam } from '@/lib/list/useSearchTermParam';
 import { buscarIds } from './_lib/buscarIds';
-import { identificarBusca, filtroDocumento, lerBusca, type ModoBusca } from './_lib/buscaCliente';
+import {
+  documentoLocal,
+  filtroDocumentoIndexado,
+  identificarBusca,
+  filtroDocumento,
+  lerBusca,
+  type ModoBusca,
+} from './_lib/buscaCliente';
 import { ENDERECO_SEARCH_LIMIT } from './_lib/buscaPorEndereco';
 
 // Stable empty reference so the `queryOverride` memo doesn't churn while no
@@ -215,6 +222,7 @@ export default function ClientesPage() {
 
       {showTable && (
         <TableView<typeof clienteSchema>
+          key={queryOverride ? 'local' : 'indexed'}
           title="Clientes"
           schema={clienteSchema}
           collection={clienteCollection}
@@ -247,8 +255,9 @@ export default function ClientesPage() {
             },
             // LGPD: mask the document, hiding all but the trailing digits.
             cpf_cnpj: {
+              ...(queryOverride ? { tableFilter: documentoLocal } : {}),
               textFilter: {
-                smart: filtroDocumento,
+                smart: queryOverride ? filtroDocumento : filtroDocumentoIndexado,
                 isValid: (term) => term.trim().length > 0,
                 description: 'CPF ou CNPJ completo usa igualdade. Parte do documento usa Contém.',
               },

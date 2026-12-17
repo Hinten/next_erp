@@ -92,3 +92,11 @@ it.each([
     );
   },
 );
+
+it('indexes individual package codes independently of the display summary', () => {
+  expect(indexes).toContainEqual({
+    collectionGroup: 'pedidos',
+    queryScope: 'COLLECTION',
+    fields: [{ fieldPath: 'freteInicial.rastreiosPacotes', arrayConfig: 'CONTAINS' }],
+  });
+});
