@@ -1327,6 +1327,39 @@ describe('emitirPedidosLote — bulk numeração (PR-δ win #5)', () => {
     expect(goods.map((r) => nnfOf(r)).sort()).toEqual(['000000001', '000000002']);
   });
 
+  it('rejects a destinatário with no tipo and no document before allocation — no nNF consumed, no placeholder', async () => {
+    // Left to generation (4b) this NFePartiesError would have consumed a
+    // número and left a chave-less placeholder; the identity pre-flight fails
+    // the member before it is counted. Synthetic cliente.
+    const events: string[] = [];
+    const { fs, docs } = fakeFirestore({
+      events,
+      pedidos: [
+        { pedidoId: 'PED-GOOD', filialId: 'F-1' },
+        { pedidoId: 'PED-SEMDOC', filialId: 'F-1' },
+      ],
+      extraDocs: {
+        'clientes/C-SEMDOC': { ...clienteDoc(), tipo: null, cpf_cnpj: null, ie: null },
+      },
+    });
+    docs['pedidos/PED-SEMDOC']!.clientePedidoOuterRef = 'clientes/C-SEMDOC';
+    autorizarLoteAsync('RECIBO-1');
+    consultarLoteResolvesGenerated();
+
+    const out = await emitirPedidosLote(fs as never, fakeRuntime(), ['PED-GOOD', 'PED-SEMDOC']);
+
+    const bad = out.results.find((r) => r.pedidoId === 'PED-SEMDOC')!;
+    expect('errorCode' in bad ? bad.errorCode : null).toBe('NFeOrchestratorError');
+    expect('errorMessage' in bad ? bad.errorMessage : '').toMatch(
+      /^pedido 'PED-SEMDOC': destinatário \(cliente 'C-SEMDOC'\) — .*missing cpf_cnpj/,
+    );
+    expect(docs['pedidos/PED-SEMDOC/nfev4/s1']).toBeUndefined();
+    expect(events.some((e) => e.startsWith('set:pedidos/PED-SEMDOC/'))).toBe(false);
+    expect(
+      (docs['filiais/F-1/nfeconfig/default'] as { numeracao_atual: number }).numeracao_atual,
+    ).toBe(1);
+  });
+
   it('rejects a both-rates PISOutr config before allocation — no nNF consumed, no placeholder (#509)', async () => {
     // The same pre-flight as the partial CSOSN 900 case above, reached by the
     // PIS/COFINS pair choice: the counter advances by 2 (not 3, as it does for

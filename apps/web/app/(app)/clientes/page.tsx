@@ -111,19 +111,28 @@ export default function ClientesPage() {
 
   const actions: ActionConfig<Cliente>[] = [];
   if (canReadOrders) {
-    actions.push({
-      id: 'ver-pedidos',
-      label: 'Ver pedidos do cliente',
-      requiresSelection: true,
-      maxSelection: 1,
-      run: ([cliente]) => {
-        if (!cliente) return;
-        const params = new URLSearchParams({
-          clientePedidoOuterRef: `eq:documents/clientes/${cliente.id}`,
-        });
-        window.open(`/pedidos?${params}`, '_blank', 'noopener,noreferrer');
+    for (const { id, label, path } of [
+      { id: 'ver-pedidos', label: 'Ver pedidos do cliente', path: '/pedidos' },
+      {
+        id: 'ver-devolucoes',
+        label: 'Ver devoluções do cliente',
+        path: '/pedidos/entradas',
       },
-    });
+    ]) {
+      actions.push({
+        id,
+        label,
+        requiresSelection: true,
+        maxSelection: 1,
+        run: ([cliente]) => {
+          if (!cliente) return;
+          const params = new URLSearchParams({
+            clientePedidoOuterRef: `eq:documents/clientes/${cliente.id}`,
+          });
+          window.open(`${path}?${params}`, '_blank', 'noopener,noreferrer');
+        },
+      });
+    }
   }
   if (canDelete) {
     actions.push({

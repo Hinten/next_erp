@@ -316,6 +316,73 @@ describe('buildDest — the document element per tipo', () => {
 });
 
 /**
+ * A cliente with NO `tipo` — the migrated legacy shape that made a return
+ * unemittable on 2026-12-17 (`cliente.tipo='null' missing cpf_cnpj`, while the
+ * cadastro held a valid CPF and legacy had authorized the original sale to it).
+ * Legacy's `Cliente.ehPF`/`ehPJ` read the kind from the document's length;
+ * `tipoClienteEfetivo` restores that, and the check digit decides whether the
+ * deduced document is emitted. Fixture documents are synthetic.
+ */
+describe('buildDest — a cliente with no tipo (legacy shape)', () => {
+  const CPF = '11144477735';
+  const CNPJ = '11222333000181';
+
+  it('tipo null + an 11-digit CPF emits <CPF>, Não Contribuinte (9), no IE', () => {
+    const out = dest({ tipo: null, cpf_cnpj: CPF, nome: 'Cliente Legado', ie: '123456789' });
+    expect(out.CPF).toBe(CPF);
+    expect(out.CNPJ).toBeUndefined();
+    expect(out.indIEDest).toBe('9');
+    expect(out.IE).toBeUndefined();
+  });
+
+  it('tipo null + a 14-character CNPJ is a pessoa jurídica: <CNPJ> and the IE ladder', () => {
+    const contribuinte = dest({ tipo: null, cpf_cnpj: CNPJ, ie: '110.042.490.114' });
+    expect(contribuinte.CNPJ).toBe(CNPJ);
+    expect(contribuinte.CPF).toBeUndefined();
+    expect(contribuinte.indIEDest).toBe('1');
+    expect(contribuinte.IE).toBe('110042490114');
+    expect(dest({ tipo: null, cpf_cnpj: CNPJ, ie: IE_SENTINELA.isento }).indIEDest).toBe('2');
+  });
+
+  it('⚠️ NEAR-MISS: a deduced document with a wrong check digit is refused, never emitted', () => {
+    expect(() => dest({ tipo: null, cpf_cnpj: '11144477734' })).toThrow(/not a valid CPF or CNPJ/);
+    expect(() => dest({ tipo: null, cpf_cnpj: '11222333000182' })).toThrow(
+      /not a valid CPF or CNPJ/,
+    );
+  });
+
+  it.each([
+    ['no document', null],
+    ['a blank document', ''],
+    ['12 characters (legacy read any length > 11 as PJ)', '112223330001'],
+    ['13 characters', '1122233300018'],
+  ])('⚠️ NEAR-MISS: tipo null + %s names no kind — still refused', (_, cpf_cnpj) => {
+    expect(() => dest({ tipo: null, cpf_cnpj })).toThrow(/missing cpf_cnpj \/ idEstrangeiro/);
+  });
+
+  it('⚠️ NEAR-MISS: an explicit tipo is never overridden by the document length', () => {
+    const out = dest({ tipo: TIPO_CLIENTE.estrangeiro, cpf_cnpj: CPF, idEstrangeiro: 'X1' });
+    expect(out.idEstrangeiro).toBe('X1');
+    expect(out.CPF).toBeUndefined();
+  });
+
+  it('the delivery recebedor falls back on a cliente with no tipo through its document', () => {
+    const out = buildEntrega(cliente({ tipo: null, cpf_cnpj: CPF, nome: 'Cliente Legado' }), {
+      ...ENDERECO,
+      logradouro: 'Rua do Ouvidor',
+      numero: '50',
+      bairro: 'Centro',
+      cep: '20040030',
+      codigoMunicipio: '3304557',
+      cidade: 'Rio de Janeiro',
+      estado: UF_SIGLA.RJ,
+    });
+    expect(out.CPF).toBe(CPF);
+    expect(out.xNome).toBe('Cliente Legado');
+  });
+});
+
+/**
  * `buildEntrega` — Grupo G (`TLocal`) for a delivery address that is not the
  * fiscal one (#422). The XSD makes the CNPJ|CPF choice MANDATORY, so the group
  * needs an identity; it takes the endereço's recebedor, else the cliente, and

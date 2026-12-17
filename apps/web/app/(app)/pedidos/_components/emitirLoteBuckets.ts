@@ -17,7 +17,7 @@ import {
   type NFeEmitError,
   type NFeEmitResult,
 } from '@delfrance/integrations-nfe/http-provider';
-import { ESTADO_NFE } from '@delfrance/schemas';
+import { ESTADO_NFE, type EstadoNFe, type NotaFiscalEletronica } from '@delfrance/schemas';
 
 export type Bucket = 'sucesso' | 'processando' | 'falhas' | 'naoEmitidas';
 
@@ -37,12 +37,52 @@ export type Bucket = 'sucesso' | 'processando' | 'falhas' | 'naoEmitidas';
  */
 export function classifyEmitResult(r: NFeEmitResult | NFeEmitError): Bucket {
   if (isNFeEmitError(r)) return 'naoEmitidas';
-  if (r.estado === ESTADO_NFE.enviando || r.estado === ESTADO_NFE.aguardandoResposta) {
-    return 'processando';
-  }
+  if (estaEmVoo(r.estado)) return 'processando';
   if (r.reused) return 'naoEmitidas';
   if (r.estado === ESTADO_NFE.aprovada) return 'sucesso';
   return 'falhas';
+}
+
+/**
+ * The note is still on its way: sent (`enviando`) or waiting on its receipt
+ * (`aguardandoResposta`, cStat 103). The only estados the dialog keeps watching.
+ */
+export function estaEmVoo(estado: EstadoNFe): boolean {
+  return estado === ESTADO_NFE.enviando || estado === ESTADO_NFE.aguardandoResposta;
+}
+
+/** What the dialog reads off a live `pedidos/{pedidoId}/nfev4/{nfeId}` doc. */
+export type NfeAoVivo = Pick<NotaFiscalEletronica, 'estado' | 'cStat' | 'xMotivo'>;
+
+/** Key of one emit result in the live map — the doc's own path segments. */
+export function chaveAoVivo(r: Pick<NFeEmitResult, 'pedidoId' | 'nfeId'>): string {
+  return `${r.pedidoId}/${r.nfeId}`;
+}
+
+/**
+ * Overlay a live nfev4 doc on a result that came back IN FLIGHT, so the
+ * counters move as the async reconcile authorizes the lote.
+ *
+ * Only a `processando` result is overlaid: every other bucket is the server's
+ * final word for this click, and a newer doc there would be a LATER run's state
+ * (re-emitting a rejeitada reuses its nfeId). The overlay drops `reused`: the
+ * operator watched this note land, so an `aprovada` counts as Sucesso and any
+ * other final estado as Falha, whichever run sent it. A doc still in flight
+ * stays processando with SEFAZ's latest cStat/xMotivo; a null cStat/xMotivo
+ * keeps the response's own.
+ */
+export function aplicarEstadoAoVivo(
+  r: NFeEmitResult | NFeEmitError,
+  vivo: NfeAoVivo | undefined,
+): NFeEmitResult | NFeEmitError {
+  if (vivo === undefined || isNFeEmitError(r) || classifyEmitResult(r) !== 'processando') return r;
+  return {
+    ...r,
+    estado: vivo.estado,
+    cStat: vivo.cStat ?? r.cStat,
+    xMotivo: vivo.xMotivo ?? r.xMotivo,
+    reused: false,
+  };
 }
 
 /** Render order of the dialog's counters. */
