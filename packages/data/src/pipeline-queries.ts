@@ -80,6 +80,8 @@ export type PipelineFilterOp =
   | 'array-contains-any';
 
 export interface PipelineFieldFilter {
+  /** For contains on normalized CPF/CNPJ fragments, allow legacy separators between characters. */
+  ignoreDocumentPunctuation?: boolean;
   field: string;
   op: PipelineFilterOp;
   /**
@@ -257,11 +259,16 @@ function escapeRegex(s: string): string {
  *
  * Example: "Açaí" → "(?i)[aàáâãäå][cç][aàáâãäå][iìíîï]"
  */
-export function buildSimilarityPattern(term: string): string {
+export function buildSimilarityPattern(term: string, ignoreDocumentPunctuation = false): string {
   const trimmed = term.trim();
   if (!trimmed) return '';
   const ascii = trimmed.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-  const escaped = escapeRegex(ascii);
+  // Only interpolate bounded alphanumeric fragments. All other input still
+  // goes through the normal literal escaping path.
+  const escaped =
+    ignoreDocumentPunctuation && /^[a-z0-9]{1,14}$/.test(ascii)
+      ? ascii.split('').join('[./-]?')
+      : escapeRegex(ascii);
   const expanded = escaped.replace(/[aeiouncy]/g, (ch) => ACCENT_GROUPS[ch] ?? ch);
   return `(?i)${expanded}`;
 }
@@ -273,8 +280,11 @@ export function buildSimilarityPattern(term: string): string {
  * Returns `null` for empty / whitespace-only input so callers can skip the
  * filter (matching the server-side "empty pattern → no filter" semantics).
  */
-export function buildSimilarityRegExp(term: string): RegExp | null {
-  const pattern = buildSimilarityPattern(term);
+export function buildSimilarityRegExp(
+  term: string,
+  ignoreDocumentPunctuation = false,
+): RegExp | null {
+  const pattern = buildSimilarityPattern(term, ignoreDocumentPunctuation);
   if (!pattern) return null;
   return new RegExp(pattern.replace(/^\(\?i\)/, ''), 'i');
 }
@@ -308,7 +318,7 @@ function filterExpr(f: PipelineFieldFilter): BooleanExpression {
       // Default string-column filter: case- and accent-insensitive
       // substring match, same semantics as the (now removed) global
       // search. Empty pattern would match everything — guard with `(?i)`.
-      const pattern = buildSimilarityPattern(String(f.value));
+      const pattern = buildSimilarityPattern(String(f.value), f.ignoreDocumentPunctuation);
       return regexContains(f.field, pattern || '(?i)');
     }
     case 'literalContains':

@@ -108,6 +108,62 @@ loudly during Firebase's deploy codebase-analysis instead of silently enqueuing 
 queue that does not exist. The eight schedules and the six Firestore triggers get no such
 assertion — Eventarc binds a document path, and nothing enqueues against a schedule's name.
 
+### Fractional CPU on the stock sender (`cpu: 'gcf_gen1'`)
+
+`sendMercadoLivreStock` runs on 1/6 vCPU (`gcf_gen1` at the codebase's 256-MiB
+default) instead of the gen2 default of one, at `concurrency: 1`, which fractional
+CPU requires. It is the codebase's only function on fractional CPU;
+`src/index.test.ts` pins that.
+
+**Why.** Cloud Run bills a request-based function for the CPU it ALLOCATES while
+a request runs (`run.googleapis.com/container/cpu/allocation_time`), not for the
+CPU it uses. A send task spends almost all of its time waiting: ML round trips,
+Firestore point reads, and above all the in-process
+`MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS` wait after every real write (see "Runtime
+env (stock sync, Step 10)"), which is billed as CPU time. Measured in production
+(Cloud Monitoring, read-only): the 12-16/17 full resend billed 27.7k and 21.5k
+vCPU-seconds on those two days (~49k instance-seconds over 2026-12-13/17, the
+largest single line of the project's functions), while the function used 3–4 %
+of one vCPU at p95. At 1/6 vCPU the
+same wall time bills 1/6 of the vCPU-seconds; memory (GiB-s) is unchanged.
+
+**What it does not change.** A cold start runs on Cloud Run's startup CPU boost
+(2 vCPU for the whole start plus 10 s, whatever the configured CPU) and is billed
+the same either way, so the saving is the warm time past that window. The other
+functions keep one vCPU: the schedules wake a cold instance and finish inside the
+boost window (nothing to save), `processMercadoLivreNotification` and
+`processMercadoLivrePriceSync` dispatch more than one task at a time, and an
+Eventarc burst against a one-request instance would be answered 429.
+
+**Instances follow the dispatch knob.** Below one vCPU an instance serves ONE
+dispatch, so the function's `maxInstances` is `sendStockMaxInstances(...)`: the
+codebase's 10, or `MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES` when that is set
+higher (both are read at deploy time, from the deploying shell). A queue allowed
+more dispatches than there are instances may see 429s, and Cloud Tasks counts
+each as a failed attempt: `STOCK_SEND_MAX_ATTEMPTS` of them drop the task.
+Leave the knob unset (1): concurrency 1 is what keeps ML from reverting sibling
+writes.
+
+**Timeout.** Unchanged (60 s). A task's worst case is about three writes, each a
+PUT, the verify delay and a GET, all waiting on ML. The CPU-bound share (parsing
+one item's JSON, building the body) is milliseconds at one vCPU, so 6× of it
+stays far inside the deadline. If a task ever times out on a listing with many
+variations, the rollback below is the fix, not a longer delay.
+
+**Verify after the deploy** (read-only, `--configuration` of the project):
+
+```powershell
+gcloud run services describe sendmercadolivrestock --region us-central1 --format="value(spec.template.spec.containers[0].resources.limits.cpu,spec.template.spec.containerConcurrency)"
+```
+
+Expect a CPU limit below 1 (about 0.17) and concurrency `1`. On the next full
+billing day, the service's `container/cpu/allocation_time` should fall to about
+1/6 of its `billable_instance_time` outside cold starts, and the Cloud Run CPU
+SKU of the billing report with it.
+
+**Rollback.** Remove the `cpu`, `concurrency` and `maxInstances` lines from
+`src/sendStock.ts` and redeploy `functions:mercado-livre:sendMercadoLivreStock`.
+
 ### Stock retry refresh (#693)
 
 The first dispatch uses the payload verbatim and performs zero produto/estoque refresh
