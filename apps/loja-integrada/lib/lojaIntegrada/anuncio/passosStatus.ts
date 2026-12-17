@@ -44,7 +44,6 @@ import {
   mensagemNotaAnuncioLi,
   mensagemRecusaAnuncioLi,
   preflightStatusLi,
-  rotuloDoProdutoErpLi,
   vinculoPublicadoLi,
 } from '@delfrance/schemas';
 
@@ -65,7 +64,12 @@ import type {
   EntradaDoPassoLi,
 } from './despachoAnuncio';
 import { ecoDoPaiLi } from './ecoAnuncio';
-import { lerContaDoPreflightLi, lerProdutoBrutoLi, membroDoStatusLi } from './entradaStatus';
+import {
+  lerContaDoPreflightLi,
+  lerProdutoBrutoLi,
+  membroDoStatusLi,
+  rotuloDaRaizLi,
+} from './entradaStatus';
 import type {
   ErroDoFimLi,
   FatoAnuncioLi,
@@ -133,11 +137,9 @@ function erro(
   return { estado: ESTADO_ANUNCIO_LI.erro, fatos, notas: [], problemas, ...e };
 }
 
-/** The root's ERP label for a sentence: one Firestore read, only on an ending that names it. */
-async function rotuloDaRaiz(e: EntradaDoPassoLi): Promise<string> {
-  const raiz = e.doc.produtoId;
-  return rotuloDoProdutoErpLi({ id: raiz, dados: (await lerProdutoBrutoLi(e.db, raiz)) ?? {} });
-}
+/** The root's ERP label for a sentence (`rotuloDaRaizLi`). */
+const rotuloDaRaiz = (e: EntradaDoPassoLi): Promise<string> =>
+  rotuloDaRaizLi(e.db, e.doc.produtoId);
 
 /** The root member's store id, as the run's first task found it (`null`: not in the store). */
 function idLiDaRaiz(e: EntradaDoPassoLi): number | null {

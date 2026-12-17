@@ -3,11 +3,13 @@ import type { Firestore } from 'firebase/firestore';
 
 /* --------------------------------- mocks ---------------------------------- */
 // Builders return tagged literals, so an assertion on what reached `execute` /
-// `getDocs` IS an assertion on the source, condition and limit.
+// `getDocsFromServer` IS an assertion on the source, condition and limit.
 
 const mocks = vi.hoisted(() => ({
   pipelineSupported: true,
   execute: vi.fn(),
+  getDocsFromServer: vi.fn(),
+  /** The cache-capable read — never used: an empty answer must be the server's. */
   getDocs: vi.fn(),
 }));
 
@@ -31,6 +33,7 @@ vi.mock('firebase/firestore', () => ({
   where: (field: string, op: string, value: unknown) => ({ where: [field, op, value] }),
   limit: (n: number) => ({ limit: n }),
   query: (base: unknown, ...constraints: unknown[]) => ({ base, constraints }),
+  getDocsFromServer: mocks.getDocsFromServer,
   getDocs: mocks.getDocs,
 }));
 
@@ -74,6 +77,7 @@ const result = (path: string | null, data: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   mocks.pipelineSupported = true;
   mocks.execute.mockReset();
+  mocks.getDocsFromServer.mockReset();
   mocks.getDocs.mockReset();
 });
 
@@ -101,7 +105,7 @@ describe('lookupByValue — pipeline executor', () => {
       { limit: 15 },
     ]);
     expect(rows).toEqual([{ id: 'c1', ref: ref('clientes/c1'), data: { nome: 'Ana' } }]);
-    expect(mocks.getDocs).not.toHaveBeenCalled();
+    expect(mocks.getDocsFromServer).not.toHaveBeenCalled();
   });
 
   it('sources a collection group and maps `==` / array-contains-any', async () => {
@@ -154,7 +158,7 @@ describe('lookupByValue — pipeline executor', () => {
     await expect(
       lookupByValue(db, { source: clientes, where: { field: 'email', op: '==', value: 'a' } }),
     ).rejects.toThrow('permission-denied');
-    expect(mocks.getDocs).not.toHaveBeenCalled();
+    expect(mocks.getDocsFromServer).not.toHaveBeenCalled();
   });
 });
 
@@ -168,7 +172,7 @@ describe('lookupByValue — empty candidate list', () => {
       ).resolves.toEqual([]);
       expect(stages).toEqual([]);
       expect(mocks.execute).not.toHaveBeenCalled();
-      expect(mocks.getDocs).not.toHaveBeenCalled();
+      expect(mocks.getDocsFromServer).not.toHaveBeenCalled();
     },
   );
 
@@ -184,7 +188,9 @@ describe('lookupByValue — classic executor (SDK without pipelines)', () => {
   it('runs the SAME condition and limit as a classic query', async () => {
     mocks.pipelineSupported = false;
     const docRef = ref('clientes/c1');
-    mocks.getDocs.mockResolvedValue({ docs: [{ id: 'c1', ref: docRef, data: () => ({ x: 1 }) }] });
+    mocks.getDocsFromServer.mockResolvedValue({
+      docs: [{ id: 'c1', ref: docRef, data: () => ({ x: 1 }) }],
+    });
 
     const rows = await lookupByValue({} as Firestore, {
       source: clientes,
@@ -193,22 +199,24 @@ describe('lookupByValue — classic executor (SDK without pipelines)', () => {
     });
 
     // `converter: null` — raw rows, the same shape the pipeline executor returns.
-    expect(mocks.getDocs).toHaveBeenCalledWith({
+    expect(mocks.getDocsFromServer).toHaveBeenCalledWith({
       base: { collection: 'clientes', converter: null },
       constraints: [{ where: ['userCliente', 'in', ['usuarios/U1', 'user/U1']] }, { limit: 1 }],
     });
     expect(rows).toEqual([{ id: 'c1', ref: docRef, data: { x: 1 } }]);
     expect(mocks.execute).not.toHaveBeenCalled();
+    // Never the cache: a cached miss would read as "no such cliente".
+    expect(mocks.getDocs).not.toHaveBeenCalled();
   });
 
   it('sources a collection group and omits an absent limit', async () => {
     mocks.pipelineSupported = false;
-    mocks.getDocs.mockResolvedValue({ docs: [] });
+    mocks.getDocsFromServer.mockResolvedValue({ docs: [] });
     await lookupByValue({} as Firestore, {
       source: variacoes,
       where: { field: 'itemId', op: 'in', value: ['MLB1'] },
     });
-    expect(mocks.getDocs).toHaveBeenCalledWith({
+    expect(mocks.getDocsFromServer).toHaveBeenCalledWith({
       base: { group: 'variacaoMercadoLivre', converter: null },
       constraints: [{ where: ['itemId', 'in', ['MLB1']] }],
     });

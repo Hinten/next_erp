@@ -8,6 +8,9 @@ import { PERM } from '@delfrance/auth';
 import { type Produto, produtoMeta, produtoSchema } from '@delfrance/schemas';
 import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
 import { usePermission } from '@/lib/auth';
+import { TOP_PRODUCTS_PERMISSION } from '@/lib/reports/access';
+import { useTopProductsScope } from '@/lib/reports/useTopProductsScope';
+import { salesFilter } from './_components/MaisVendidosFilter';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { useIntegracoes } from '@/lib/data/useIntegracoes';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
@@ -75,6 +78,8 @@ const nomeColumn: VirtualColumn<Produto> = {
 };
 
 export default function ProdutosPage() {
+  const { allowed: canRank } = usePermission(TOP_PRODUCTS_PERMISSION);
+  const scope = useTopProductsScope();
   const { allowed: canWritePrecos } = usePermission(PERM.produto.write);
   // Gate the action by the SAME bit the backend route enforces, so a viewer is
   // never offered something that will 403.
@@ -94,11 +99,8 @@ export default function ProdutosPage() {
   // Same deal for the Canais de venda column: `integracoesComProduto` stores
   // bare integração ids, so the names and colours come from one cached read of
   // the (tiny) `integracao` collection, shared with the pickers.
-  const {
-    rows: integracoes,
-    byId: integracoesById,
-    status: integracoesStatus,
-  } = useIntegracoes(db);
+  const accounts = useIntegracoes(db);
+  const { rows: integracoes, byId: integracoesById, status: integracoesStatus } = accounts;
 
   // Foto and Preço are virtual columns because neither renders from a projected
   // scalar: `fotos` holds arquivo REFS that need a second read, and the price is
@@ -182,6 +184,8 @@ export default function ProdutosPage() {
       )}
 
       <TableView
+        key={JSON.stringify(scope)}
+        rankedFilter={canRank && scope ? salesFilter(scope, accounts) : undefined}
         title="Produtos"
         description="Catálogo, variações e marketplaces"
         schema={produtoSchema}

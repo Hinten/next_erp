@@ -17,7 +17,7 @@ import {
 import { documentId, execute, field } from 'firebase/firestore/pipelines';
 import { getAuth } from 'firebase-admin/auth';
 import { db, ensureTestUser, getApp, grantAllPerms } from '@delfrance/test-fixtures';
-import { ESTADO_PEDIDO, INTEGRACAO_TIPO } from '@delfrance/schemas';
+import { ESTADO_PEDIDO, FILETYPE, INTEGRACAO_TIPO } from '@delfrance/schemas';
 import {
   buildTopProductsPipeline,
   hydrateTopProductsRows,
@@ -110,7 +110,11 @@ test.describe.serial('Best-selling products — complete quantities and persiste
         ehKit: true,
         componentesKit: { [otherId]: { quantidade: 1.5 } },
       }),
-      write('arquivos', photoId, { url: photoUrl }),
+      write('arquivos', photoId, {
+        url: photoUrl,
+        filename: 'shirt.jpg',
+        filetype: FILETYPE.image,
+      }),
       write('produtos', otherId, {
         nome: prefix + '-Other',
         sku: 'OTHER',
@@ -126,6 +130,11 @@ test.describe.serial('Best-selling products — complete quantities and persiste
       integracaoPedidoOuterRef: 'documents/integracao/' + accountId,
     };
     await Promise.all([
+      write('pedidos', prefix + '-prior', {
+        ...order,
+        timestamp: new Date(2025, 0, 10, 12).getTime() * 1000,
+        itens: { [smallId]: [item(6)] },
+      }),
       write('pedidos', orderId, {
         ...order,
         itens: {
@@ -297,6 +306,46 @@ test.describe.serial('Best-selling products — complete quantities and persiste
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Gerar relatório', exact: true }).click();
   }
+
+  test('ranks catalog parents by account and compares units with last year', async ({ page }) => {
+    await page.goto('/produtos');
+    await page.getByRole('button', { name: 'Mais vendidos', exact: true }).click();
+    await page.getByLabel('Data inicial', { exact: true }).fill('2026-01-10');
+    await page.getByLabel('Data final', { exact: true }).fill('2026-01-11');
+    await page.getByRole('combobox', { name: 'Contas de venda' }).click();
+    await page.getByRole('option', { name: new RegExp(accountName) }).click();
+    await page.keyboard.press('Escape');
+    await page.getByText('Comparar anos', { exact: true }).click();
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    const rows = page.locator('tbody tr');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText(prefix + '-Shirt');
+    await expect(rows.first().getByRole('cell', { name: '12', exact: true })).toBeVisible();
+    await expect(rows.first()).toContainText('+100%');
+    await expect(rows.last()).toContainText('Sem base');
+    await db()
+      .collection('pedidos')
+      .doc(prefix + '-prior')
+      .update({ itens: { [smallId]: [item(3)] } });
+    await page.reload();
+    await expect(rows.first()).toContainText('+100%');
+    await page.getByRole('button', { name: 'Atualizar vendas' }).click();
+    await expect(rows.first()).toContainText('+300%');
+    const search = page.getByRole('textbox', { name: 'Buscar', exact: true });
+    await search.fill(prefix + '-Other');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('Sem base');
+    await search.clear();
+    await expect(rows).toHaveCount(2);
+    await page.getByRole('button', { name: 'Mais vendidos', exact: true }).click();
+    await page.getByText('Mesmo período do ano passado', { exact: true }).click();
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().getByRole('cell', { name: '3', exact: true })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Ano anterior' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Limpar filtros' }).click();
+    await expect(page.getByRole('columnheader', { name: /Vendidos/ })).toHaveCount(0);
+  });
 
   test('keeps quantities across reloads until explicitly refreshed', async ({ page }) => {
     await page.goto('/relatorios/mais-vendidos');

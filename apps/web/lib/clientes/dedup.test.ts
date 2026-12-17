@@ -62,7 +62,7 @@ vi.mock('@/lib/data/clienteCollection', () => ({
 }));
 vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: lookupMock }));
 
-import { checkClienteDuplicates, type ClienteDedupInput } from './dedup';
+import { findClientesByDocumento, checkClienteDuplicates, type ClienteDedupInput } from './dedup';
 
 const db = {} as unknown as Firestore;
 
@@ -85,6 +85,22 @@ beforeEach(() => {
 });
 
 describe('checkClienteDuplicates — query construction', () => {
+  it('checks the server for an exact match before public lookup', async () => {
+    seed('cpf_cnpj==52998224725 limit:5', [['cli-a', { nome: 'Ana', cpf_cnpj: CPF_A }]]);
+    const matches = await findClientesByDocumento(db, CPF_A);
+    expect(matches.map((c) => c.id)).toEqual(['cli-a']);
+    // `lookupByValue` — a pipeline, or `getDocsFromServer` without one: a
+    // server read either way (its own test pins that), and never the Listen
+    // that walks all of `clientes` on Firestore Enterprise.
+    expect(lookupMock).toHaveBeenCalledOnce();
+    expect(lookupMock.mock.calls[0]![1].where).toEqual({
+      field: 'cpf_cnpj',
+      op: '==',
+      value: CPF_A,
+    });
+    expect(getDocsMock).not.toHaveBeenCalled();
+  });
+
   it('normalizes the typed cpf_cnpj before querying it', async () => {
     // The stored value is canonical (clienteSchema's `^[0-9A-Z]*$` rejects
     // punctuation), so querying what the operator typed would find nothing.

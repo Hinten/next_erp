@@ -1,5 +1,5 @@
 import {
-  getDocs,
+  getDocsFromServer,
   limit as limitConstraint,
   query,
   where,
@@ -50,6 +50,11 @@ import { groupQuery, isPipelineSupported, type CollectionHandle } from '@delfran
  * When the installed SDK lacks the Pipelines API (`isPipelineSupported`) the
  * same condition runs as a classic query — the `TableView` pattern: one spec,
  * two executors, so they cannot drift. Every error propagates.
+ *
+ * Both executors read the SERVER, never the local cache: a pipeline has none,
+ * and the classic one is `getDocsFromServer` to match. So an empty answer is
+ * the server's — `findClientesByDocumento` relies on that before a document
+ * may be sent to a public lookup service.
  *
  * Rows carry RAW stored data — a pipeline bypasses the collection converter,
  * so parse with `parseSoftRead` when a typed shape is needed, and expect the
@@ -118,7 +123,7 @@ async function viaClassicQuery(db: Firestore, spec: LookupSpec): Promise<LookupR
       ? spec.source.collection.ref(db, {}).withConverter(null)
       : groupQuery(db, spec.source.group, spec.source.handle.converter).withConverter(null);
   const { field, op, value } = spec.where;
-  const snap = await getDocs(
+  const snap = await getDocsFromServer(
     query(
       base,
       where(field, op, value),

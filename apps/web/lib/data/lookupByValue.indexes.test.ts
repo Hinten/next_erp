@@ -78,7 +78,19 @@ const LOOKUPS: Array<{ file: string; needle: string; index: RequiredIndex }> = [
     needle: "{ field: 'email', op: 'in', value: emailShapes }",
     index: clientes('email'),
   },
-  // The ClientePicker phone search — one lookup per field, never an OR.
+  // The exact match that gates the public CNPJ/CPF enrichment (`useDocumentoLookup`).
+  {
+    file: 'lib/clientes/dedup.ts',
+    needle: "{ field: 'cpf_cnpj', op: '==', value: cpf_cnpj }",
+    index: clientes('cpf_cnpj'),
+  },
+  // The ClientePicker: a valid CPF/CNPJ alone, else the phone search — one
+  // lookup per field, never an OR.
+  {
+    file: 'components/pickers/ClientePicker.tsx',
+    needle: "where: { field: 'cpf_cnpj', op: '==', value: cpf_cnpj }",
+    index: clientes('cpf_cnpj'),
+  },
   {
     file: 'components/pickers/clientePhoneSearch.ts',
     needle: "where: { field: 'telefone', op: 'in', value: shapes }",

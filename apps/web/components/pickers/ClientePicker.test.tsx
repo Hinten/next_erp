@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   pipelineSupported: true,
   primaryRows: [] as Array<{ id: string; data: unknown }>,
   phoneRows: [] as Array<{ id: string; data: unknown }>,
+  documentRows: [] as Array<{ id: string; data: unknown }>,
   lookup: vi.fn(),
   pipeline: vi.fn(),
   clientePermissions: 0n,
@@ -29,7 +30,8 @@ vi.mock('@/lib/data/clienteCollection', () => ({
   clienteCollection: { ref: () => ({ collection: 'clientes' }), resolvePath: () => 'clientes' },
 }));
 // The phone matches: the history lookup answers with `phoneRows`, the
-// principal-phone lookup with nothing — the case the search exists for.
+// principal-phone lookup with nothing — the case the search exists for. The
+// exact CPF/CNPJ lookup answers with `documentRows`.
 vi.mock('@/lib/data/lookupByValue', () => ({
   lookupByValue: (
     _db: unknown,
@@ -37,6 +39,7 @@ vi.mock('@/lib/data/lookupByValue', () => ({
   ) => {
     // Recorded with the collection's PATH, so the assertion reads as the query.
     mocks.lookup({ ...spec, source: spec.source.collection.resolvePath() });
+    if (spec.where.field === 'cpf_cnpj') return Promise.resolve(mocks.documentRows);
     return Promise.resolve(spec.where.field === 'telefonesAdicionais' ? mocks.phoneRows : []);
   },
 }));
@@ -63,6 +66,7 @@ beforeEach(() => {
   mocks.pipelineSupported = true;
   mocks.primaryRows = [];
   mocks.phoneRows = [];
+  mocks.documentRows = [];
   mocks.clientePermissions = 0n;
   localStorage.clear();
 });
@@ -285,27 +289,60 @@ describe('manual cliente phone search', () => {
     },
   );
 
-  it('does not query historical numbers for a name or partial phone', async () => {
+  it.each([
+    ['529.982.247-25', '52998224725', true],
+    ['52998224725', '52998224725', false],
+    ['11.222.333/0001-81', '11222333000181', true],
+    ['12.abc.345/01de-35', '12ABC34501DE35', true],
+  ] as const)('uses only document equality for %s', async (term, value, supported) => {
+    mocks.pipelineSupported = supported;
+    mocks.documentRows = [{ id: 'exact', data: { nome: 'Ana', cpf_cnpj: value } }];
     render(
       <MantineTestProvider>
-        <ClientePicker
-          fieldName="name-search-test"
-          value={null}
-          onChange={() => {}}
-          allowCreate={false}
-        />
+        <ClientePicker fieldName="doc" value={null} onChange={vi.fn()} allowCreate={false} />
       </MantineTestProvider>,
     );
     const input = screen.getByRole('combobox', { name: 'Cliente' });
     act(() => input.focus());
-    fireEvent.change(input, { target: { value: 'Maria' } });
-    await waitFor(() =>
-      expect(mocks.pipeline).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          search: expect.objectContaining({ term: 'Maria' }),
-        }),
-      ),
-    );
-    expect(mocks.lookup).not.toHaveBeenCalled();
+    mocks.pipeline.mockClear();
+    fireEvent.change(input, { target: { value: term } });
+    await screen.findByRole('option', { name: /Ana/ });
+    // One one-shot lookup, never a Listen — and the phone search, which a
+    // valid CPF's eleven digits could also wake, does not run beside it.
+    expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith({
+      source: 'clientes',
+      where: { field: 'cpf_cnpj', op: '==', value },
+      limit: 5,
+    });
+    expect(mocks.pipeline).not.toHaveBeenCalled();
   });
+
+  it.each(['Maria', 'ana@example.com', 'EXT-1234', '5299822472', '52998224726'])(
+    'keeps the generic search for %s',
+    async (term) => {
+      render(
+        <MantineTestProvider>
+          <ClientePicker
+            fieldName="name-search-test"
+            value={null}
+            onChange={() => {}}
+            allowCreate={false}
+          />
+        </MantineTestProvider>,
+      );
+      const input = screen.getByRole('combobox', { name: 'Cliente' });
+      act(() => input.focus());
+      fireEvent.change(input, { target: { value: term } });
+      await waitFor(() =>
+        expect(mocks.pipeline).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            search: expect.objectContaining({ term }),
+          }),
+        ),
+      );
+      expect(mocks.lookup).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ field: 'cpf_cnpj' }) }),
+      );
+    },
+  );
 });

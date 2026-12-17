@@ -80,6 +80,19 @@ function toCandidate(
   };
 }
 
+/**
+ * Every cliente with exactly this CPF/CNPJ. A cached miss must never authorize
+ * sending a document to a public service: `lookupByValue` reads the server on
+ * both of its executors, so an empty answer here is the server's.
+ */
+export function findClientesByDocumento(db: Firestore, cpf_cnpj: string) {
+  return lookupCandidates(
+    db,
+    { field: 'cpf_cnpj', op: '==', value: cpf_cnpj },
+    { cpf_cnpj, idEstrangeiro: '' },
+  );
+}
+
 async function queryCandidates(
   db: Firestore,
   constraints: Parameters<typeof buildQuery>[1],

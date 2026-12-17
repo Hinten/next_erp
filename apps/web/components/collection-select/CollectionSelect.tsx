@@ -40,6 +40,21 @@ export interface CollectionSelectProps<S extends ZodObject<ZodRawShape>> {
   labelField: string;
   /** Doc fields a typed term is matched against. Defaults to `[labelField]`. */
   searchFields?: string[];
+  /**
+   * An exact lookup that answers a term it recognises ALONE: neither the
+   * default nor the supplementary search runs for it (ClientePicker: a valid
+   * CPF/CNPJ). `match` turns the term into the lookup key, or null to search
+   * normally; `run` answers once per key — one-shot, like `extraSearch` and
+   * for the same reason. Must be a STABLE reference (a module-level constant).
+   */
+  exclusiveSearch?: {
+    match: (term: string) => string | null;
+    run: (
+      db: Firestore,
+      key: string,
+      limit: number,
+    ) => Promise<Array<{ id: string; data: z.infer<S> }>>;
+  };
   /** Replaces both default query paths while a non-empty term is typed. */
   searchOptions?: (
     db: Firestore,
@@ -193,6 +208,34 @@ function readLabelField(data: unknown, labelField: string): string | undefined {
  * normalises a stored `DocumentReference` / `{path}` / id-string back to the
  * doc id (legacy reads stay tolerant).
  */
+/**
+ * Runs `run` once per non-null `key` and returns its answer — only while `key`
+ * is still the current one, so a slow answer for an older term is never shown.
+ * A rejection becomes `error`, its message.
+ */
+function useOneShot<T>(
+  key: string | null,
+  run: ((key: string) => Promise<T>) | undefined,
+): { value?: T; error?: string } | undefined {
+  const [answer, setAnswer] = useState<{ key: string; value?: T; error?: string }>();
+  useEffect(() => {
+    if (key === null || !run) return;
+    let cancelled = false;
+    void run(key).then(
+      (value) => {
+        if (!cancelled) setAnswer({ key, value });
+      },
+      (err: unknown) => {
+        if (!cancelled) setAnswer({ key, error: err instanceof Error ? err.message : String(err) });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [key, run]);
+  return key !== null && answer?.key === key ? answer : undefined;
+}
+
 export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   collection,
   labelField,
@@ -211,6 +254,7 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   limit = DEFAULT_LIMIT,
   orderBy,
   optionHintField,
+  exclusiveSearch,
   extraSearch,
   optionDescription,
   filters,
@@ -274,11 +318,15 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
   }, [request]);
   const current = custom && request && answer?.request === request ? answer : undefined;
 
+  // A term the exclusive lookup recognises is answered by that lookup alone.
+  const exclusiveKey = term && !custom && exclusiveSearch ? exclusiveSearch.match(term) : null;
+  const exclusive = exclusiveKey !== null;
+
   // Primary source: the Firestore Pipeline API — a typed term is matched
   // (case/accent-insensitive substring) against every `searchFields` entry,
   // OR-combined. Runs fully client-side.
   const pipeline = useMemo(() => {
-    if (locked || custom) return null;
+    if (locked || custom || exclusive) return null;
     if (!isPipelineSupported(db)) return null;
     try {
       const parsedFilters = JSON.parse(filtersKey) as PipelineFieldFilter[];
@@ -293,12 +341,23 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
       if (err instanceof PipelineUnsupportedError) return null;
       throw err;
     }
-  }, [db, collection, locked, custom, term, searchFieldsKey, orderByKey, filtersKey, limit]);
+  }, [
+    db,
+    collection,
+    locked,
+    custom,
+    exclusive,
+    term,
+    searchFieldsKey,
+    orderByKey,
+    filtersKey,
+    limit,
+  ]);
 
   // Fallback when the SDK lacks the Pipeline API: a single-field Firestore
   // prefix-range query — substring / multi-field search is pipeline-only.
   const fallbackQuery = useMemo(() => {
-    if (pipeline || locked || custom) return null;
+    if (pipeline || locked || custom || exclusive) return null;
     const constraints = [orderByField(labelField, 'asc')];
     for (const f of JSON.parse(filtersKey) as PipelineFieldFilter[]) {
       const op = FALLBACK_FILTER_OP[f.op];
@@ -310,48 +369,43 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
     }
     constraints.push(limitConstraint(limit));
     return buildQuery(collection.ref(db, {}), constraints);
-  }, [db, collection, pipeline, locked, custom, labelField, term, filtersKey, limit]);
+  }, [db, collection, pipeline, exclusive, locked, custom, labelField, term, filtersKey, limit]);
 
   // Pipelines are one-shot — each debounced term re-executes; the fallback
   // path stays real-time. Both hooks run every render (Rules of Hooks); only
   // the active one receives a non-null argument.
   const fromPipeline = usePipelineSnapshot<z.infer<S>>(pipeline);
   const fromQuery = useSnapshot<z.infer<S>>(fallbackQuery);
-  // The extra search is one-shot too: each debounced term runs it once, and an
-  // answer that arrives for an older term is never merged.
-  const extraTerm = extraSearch && term && !locked ? term : null;
-  const [extraAnswer, setExtraAnswer] = useState<{
-    term: string;
-    rows?: { id: string; data: z.infer<S> }[];
-    error?: string;
-  }>();
-  useEffect(() => {
-    if (!extraTerm || !extraSearch) return;
-    let cancelled = false;
-    void extraSearch(db, extraTerm).then(
-      (rows) => {
-        if (!cancelled) setExtraAnswer({ term: extraTerm, rows });
-      },
-      (err: unknown) => {
-        if (!cancelled)
-          setExtraAnswer({
-            term: extraTerm,
-            error: err instanceof Error ? err.message : String(err),
-          });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [db, extraTerm, extraSearch]);
-  const extra = extraTerm !== null && extraAnswer?.term === extraTerm ? extraAnswer : undefined;
-  const primaryData = custom ? current?.rows : (pipeline ? fromPipeline : fromQuery).data;
+  // The supplementary and exclusive searches are one-shot too: each runs once
+  // per debounced term, and an answer that arrives for an older term is never
+  // shown.
+  const runExtra = useMemo(
+    () => (extraSearch ? (key: string) => extraSearch(db, key) : undefined),
+    [db, extraSearch],
+  );
+  const extraKey = runExtra && term && !locked && !exclusive ? term : null;
+  const extra = useOneShot(extraKey, runExtra);
+  const runExclusive = useMemo(
+    () => (exclusiveSearch ? (key: string) => exclusiveSearch.run(db, key, limit) : undefined),
+    [db, exclusiveSearch, limit],
+  );
+  const exact = useOneShot(exclusiveKey, runExclusive);
+  const primaryData = custom
+    ? current?.rows
+    : exclusive
+      ? exact?.value
+      : (pipeline ? fromPipeline : fromQuery).data;
+  const waitingForExact = exclusive && (!exact || term !== trimmedSearch);
+  const exactError = exact?.error
+    ? 'Não foi possível consultar os registros. Tente novamente.'
+    : undefined;
   const listData = useMemo(() => {
-    if (!extraTerm) return primaryData;
+    if (waitingForExact || exactError) return [];
+    if (extraKey === null) return primaryData;
     const unique = new Map((primaryData ?? []).map((row) => [row.id, row]));
-    for (const row of extra?.rows ?? []) unique.set(row.id, row);
+    for (const row of extra?.value ?? []) unique.set(row.id, row);
     return [...unique.values()];
-  }, [primaryData, extraTerm, extra]);
+  }, [primaryData, extraKey, extra, waitingForExact, exactError]);
 
   // The saved value may point to a doc outside the limited list — fetch it
   // directly so its label still renders.
@@ -464,13 +518,17 @@ export function CollectionSelect<S extends ZodObject<ZodRawShape>>({
       onBlur={onBlur}
       required={required}
       disabled={disabled}
-      error={error ?? current?.error ?? extra?.error}
+      error={error ?? current?.error ?? exactError ?? extra?.error}
       searchable
       searchValue={searchValue}
       onSearchChange={setSearchValue}
       filter={({ options }) => options}
       placeholder={listData === undefined ? 'Carregando…' : undefined}
-      nothingFoundMessage={custom && !current ? 'Buscando…' : (current?.error ?? 'Nenhum registro')}
+      nothingFoundMessage={
+        (custom && !current) || waitingForExact
+          ? 'Buscando…'
+          : (current?.error ?? exactError ?? 'Nenhum registro')
+      }
       renderOption={
         optionHints
           ? ({ option }) => (

@@ -34,9 +34,7 @@ import {
   CAMPO_PRODUTO_LI,
   CODIGO_ANUNCIO_LI,
   CODIGO_NOTA_ANUNCIO_LI,
-  CODIGO_RECUSA_ANUNCIO_LI,
   type CampoProdutoLi,
-  type CodigoNotaAnuncioLi,
   ESTADO_ANUNCIO_LI,
   ETAPA_ANUNCIO_LI,
   type FichaAnuncioLi,
@@ -47,7 +45,6 @@ import {
   compararDescricaoLi,
   idDoRecursoLi,
   mensagemNotaAnuncioLi,
-  mensagemRecusaAnuncioLi,
 } from '@delfrance/schemas';
 
 import { valoresDoCorpoLi, valoresDoProdutoLi } from '../core/corpoAnuncioLi';
@@ -55,6 +52,8 @@ import { conferirCorpoLi, escreverCorpoProdutoLi, lerCorpoDeVoltaLi } from '../c
 import { FLUXO_LI, MODO_LI } from '../core/valvulas';
 import { espelharVinculoLi } from '../produtos/espelhoVinculoLi';
 import { cadastroPendenteLi, conferirCadastroLi } from './cadastroAnuncio';
+import { executarCriarLi, inicioDaPublicacaoLi, intencaoNoCorpoLi } from './criacaoAnuncio';
+import { ausenteNoErp, erro, feito, fim, notaAcumuladaLi } from './desfechoEnviar';
 import { type NotasDaEdicaoLi, edicaoErpDoFilhoLi, edicaoErpDoPaiLi } from './corpoEdicao';
 import type {
   AcaoConstruidaLi,
@@ -63,18 +62,12 @@ import type {
   EntradaComMotorLi,
   EntradaDoPassoLi,
 } from './despachoAnuncio';
-import {
-  conferirInicioDoEnviarLi,
-  lerErpDoFilhoLi,
-  lerErpDoPaiLi,
-  modoDoEnviarLi,
-} from './entradaEnviar';
+import { lerErpDoFilhoLi, lerErpDoPaiLi, modoDoEnviarLi } from './entradaEnviar';
 import {
   type ErroDoFimLi,
   type FatoAnuncioLi,
   type FimAnuncioLi,
   type NotaAnuncioLi,
-  type ProblemaAnuncioLi,
   juntarProblemasLi,
   mensagemDoErroLi,
 } from './estadoAnuncio';
@@ -88,6 +81,7 @@ import { conferirFreioLi, hashCurtoLi, impressaoDoCorpoLi } from './freio';
 import {
   type LeituraDoMembroLi,
   type MembroLidoLi,
+  gradesDaLojaLi,
   idsDosFilhosLi,
   lerMembroLi,
   olharLi,
@@ -98,47 +92,10 @@ import { type DesfechoDoFluxoLi, tarefasDoFilhoLi } from './tarefasDoFilho';
  * The slowest one task of the listing queue: the main product's `corpo` that looks a pending
  * category or brand up, every store call at its whole deadline — the deciding GET (two write pacer
  * intervals and a read) and one catalogue list at its page ceiling (a read pacer interval and a read
- * per page). That task sends nothing; a task that writes is held to `PIOR_PASSO_ANUNCIO_LI_MS`.
+ * per page). That task sends nothing; a task that edits is held to `PIOR_PASSO_ANUNCIO_LI_MS`, and the
+ * create (`criar`) to `PIOR_PASSO_CRIAR_ANUNCIO_LI_MS` (`criacaoAnuncio.ts`).
  */
 export const PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS = 244_000;
-
-const fim = (f: FimAnuncioLi): DesfechoDoPassoLi => ({ kind: 'fim', fim: f });
-const feito = (
-  fatos: readonly FatoAnuncioLi[],
-  notas: readonly NotaAnuncioLi[],
-  decisoes: DecisoesDoPassoLi = {},
-  estagioTerminado = true,
-): DesfechoDoPassoLi => ({ kind: 'feito', fatos, decisoes, notas, estagioTerminado });
-
-/** An error end of the Enviar with its own problems; the end stamp keeps those already recorded. */
-function erro(
-  x: ErroDoFimLi,
-  fatos: readonly FatoAnuncioLi[],
-  problemas: readonly ProblemaAnuncioLi[] = [],
-): FimAnuncioLi {
-  return { estado: ESTADO_ANUNCIO_LI.erro, fatos, notas: [], problemas, ...x };
-}
-
-/**
- * A note whose sentence names every item the card holds under its code, `caso` and `itens`; the
- * dispatch merges the items.
- */
-function notaAcumuladaLi<C extends CodigoNotaAnuncioLi>(
-  e: EntradaDoPassoLi,
-  codigo: C,
-  itens: readonly string[],
-  params: (todos: readonly string[]) => ParamsNotaAnuncioLi[C],
-  caso: string | null = null,
-): NotaAnuncioLi {
-  const guardada = e.doc.avisos.find((n) => n.codigo === codigo && n.caso === caso);
-  const todos = [...new Set([...(guardada?.itens ?? []), ...itens])];
-  return {
-    codigo,
-    caso,
-    mensagem: mensagemNotaAnuncioLi(codigo, params(todos)),
-    itens: [...itens],
-  };
-}
 
 /** Note items that name fields, back in the fields' order. */
 const camposDosItens = (itens: readonly string[]): CampoProdutoLi[] =>
@@ -307,20 +264,14 @@ async function executarCorpo(e: EntradaComMotorLi): Promise<DesfechoDoPassoLi> {
   const { acao, contaId, execucao, seq, ficha, produtoId: raiz } = e.doc;
   const { produtoId, etapa } = e.passo;
   if (ficha === null) throw new TypeError('anuncio: envio sem ficha');
+  const intencao = await intencaoNoCorpoLi(e);
+  if (intencao !== null) return intencao;
   if (e.crencas.ocultosCridos.has(produtoId)) {
     const ids = { contaId, produtoId: raiz, execucao, seq, acao, etapa, membro: produtoId };
     linhaDeErroAnuncioLi(e.deps, 'passo-nao-construido', ids);
     return fim(erro({ codigo: CODIGO_ANUNCIO_LI.falhaInterna, params: { acao } }, []));
   }
   return produtoId === raiz ? corpoDoPai(e, ficha) : corpoDoFilho(e, produtoId, ficha);
-}
-
-/** The member's ERP produto is gone: the family the run started from no longer stands. */
-function ausenteNoErp(e: EntradaDoPassoLi, produtoId: string): DesfechoDoPassoLi {
-  const codigo = CODIGO_RECUSA_ANUNCIO_LI.produtoAusente;
-  const problema = { produtoId, codigo, mensagem: mensagemRecusaAnuncioLi(codigo, {}) };
-  const x = { codigo: CODIGO_ANUNCIO_LI.conferencia, params: { acao: e.doc.acao } };
-  return fim(erro(x, [], [problema]));
 }
 
 /** A variation's refusal, recorded; the chain goes on. */
@@ -481,12 +432,9 @@ async function corpoDoPai(e: EntradaComMotorLi, ficha: FichaAnuncioLi): Promise<
   const { m } = r;
   const d = m.base.detalhe;
 
-  const grades = lerIdsDaListaLi(d.grades, RECURSO_URI_LI.grades);
-  if (lido.grades !== null && grades.leitura === 'ok') {
-    const naLoja = [...new Set(grades.itens)].sort((a, b) => a - b);
-    if (naLoja.join(',') !== lido.grades.join(',')) {
-      return quem.recusar({ codigo: CODIGO_ANUNCIO_LI.gradesDiferentes, params: {} }, m.f0);
-    }
+  const grades = gradesDaLojaLi(d);
+  if (lido.grades !== null && grades !== null && grades.join(',') !== lido.grades.join(',')) {
+    return quem.recusar({ codigo: CODIGO_ANUNCIO_LI.gradesDiferentes, params: {} }, m.f0);
   }
 
   const categorias = lerIdsDaListaLi(d.categorias, RECURSO_URI_LI.categoria);
@@ -719,10 +667,11 @@ function fimDoEnviar(e: EntradaDoPassoLi, decisoes: DecisoesDoPassoLi): FimAnunc
 
 /** Enviar: the main product's catalogue check, then each member's edit, then its end. */
 export const ACAO_ENVIAR_LI: AcaoConstruidaLi = {
-  conferirNoInicio: conferirInicioDoEnviarLi,
+  conferirNoInicio: inicioDaPublicacaoLi,
   passos: {
     [ETAPA_ANUNCIO_LI.conferirCadastro]: { executar: executarConferirCadastro },
     [ETAPA_ANUNCIO_LI.corpo]: { executar: executarCorpo },
+    [ETAPA_ANUNCIO_LI.criar]: { executar: executarCriarLi },
   },
   fim: fimDoEnviar,
 };
