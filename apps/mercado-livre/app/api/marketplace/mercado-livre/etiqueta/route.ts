@@ -18,6 +18,9 @@
  * `QUERY_INVALIDA` · 404 `PEDIDO_NAO_ENCONTRADO` · 409
  * `FRETE_NAO_MERCADO_LIVRE` / `FRETE_SEM_EXTERNAL_ID` / `ML_CONTA_INATIVA` /
  * `ML_INVOICE_PENDING` (NF-e not uploaded to ML yet) /
+ * `ML_ETIQUETA_AGENDADA` (ML holds the shipment for a later day — `pending`/
+ * `buffered`; carries `liberacaoEm`, and the NF-e upload is already scheduled
+ * for then, see `lib/marketplace/nfe/nfeUpload.ts`) /
  * `ML_ETIQUETA_INDISPONIVEL` (any other ML `failed_shipments` refusal) ·
  * conta/token/network errors map via `respond.ts`.
  */
@@ -28,7 +31,10 @@ import { pedidoCollection } from '@delfrance/data/admin/collections';
 import {
   MercadoLivreLabelUnavailableError,
   createMercadoLivreApi,
+  liberacaoDoEnvio,
   removeZplDanfeFromZip,
+  type MercadoLivreApi,
+  type MlShipment,
 } from '@delfrance/integrations-mercado-livre';
 
 import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
@@ -75,6 +81,56 @@ function sniffLabelBytes(
     contentType: 'application/octet-stream',
     extension: formato === 'pdf' ? 'pdf' : 'zip',
   };
+}
+
+/** The operator's clock: the ERP runs in one store, in São Paulo. */
+const FORMATO_LIBERACAO = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+/** `18/12 às 13:05` in São Paulo time. */
+function formatarLiberacao(ms: number): string {
+  const partes = Object.fromEntries(
+    FORMATO_LIBERACAO.formatToParts(new Date(ms)).map((p) => [p.type, p.value]),
+  );
+  return `${partes.day}/${partes.month} às ${partes.hour}:${partes.minute}`;
+}
+
+/**
+ * 409 `ML_ETIQUETA_AGENDADA` when ML is holding the shipment for a later day
+ * (`pending`/`buffered`) and says when it releases it; `null` for anything
+ * else, so the caller keeps its generic refusal. One extra `GET /shipments`,
+ * paid only after the label already failed. A failed read is not an error of
+ * its own — the operator still gets the label refusal they would have got.
+ */
+async function etiquetaAgendada(
+  api: MercadoLivreApi,
+  shipmentId: string,
+): Promise<NextResponse | null> {
+  let shipment: MlShipment;
+  try {
+    shipment = await api.getShipment(shipmentId);
+  } catch (err) {
+    if (isMercadoLivreError(err)) return null;
+    throw err;
+  }
+  const { retido, liberacaoMs } = liberacaoDoEnvio(shipment);
+  if (!retido || liberacaoMs == null) return null;
+  return NextResponse.json(
+    {
+      error:
+        `O Mercado Livre libera esta etiqueta em ${formatarLiberacao(liberacaoMs)}. ` +
+        'A NF-e será enviada automaticamente; imprima a etiqueta a partir desse horário.',
+      code: 'ML_ETIQUETA_AGENDADA',
+      liberacaoEm: new Date(liberacaoMs).toISOString(),
+    },
+    { status: 409 },
+  );
 }
 
 export async function GET(req: Request): Promise<NextResponse> {
@@ -140,6 +196,8 @@ export async function GET(req: Request): Promise<NextResponse> {
     );
   }
 
+  // Hoisted so the label-refusal branch can ask ML about the shipment.
+  let api: MercadoLivreApi | null = null;
   try {
     const ctx = await loadMercadoLivreContext(db, integracaoId);
     if (ctx.conta.ativo === false) {
@@ -149,7 +207,7 @@ export async function GET(req: Request): Promise<NextResponse> {
       );
     }
     const channelCtx = await ctx.resolveChannelContext();
-    const api = createMercadoLivreApi({
+    api = createMercadoLivreApi({
       getAccessToken: channelCtx.getAccessToken,
       onAccessTokenRejected: channelCtx.invalidateAccessToken,
     });
@@ -197,6 +255,12 @@ export async function GET(req: Request): Promise<NextResponse> {
           { status: 409 },
         );
       }
+      // A shipment ML is HOLDING for a later day (the operator checked out
+      // tomorrow's order early) has no label until ML releases it, and nothing
+      // on our side can bring that forward — say WHEN instead of a bare refusal.
+      // Only on this already-failed path, so a printable label pays nothing.
+      const agendada = api == null ? null : await etiquetaAgendada(api, shipmentId);
+      if (agendada != null) return agendada;
       // mlMessage is '' on the empty-body legacy guard — fall back to the
       // error's own PT message so the 409 never carries a blank reason.
       return NextResponse.json(

@@ -12,6 +12,7 @@ import {
 import { readCacheDelta, readCacheMark } from '@delfrance/data/admin/cache';
 import { getDb } from './lib/admin';
 import * as notificationHandlers from './processNotification';
+import { SEGREDOS_MERCADO_PAGO, vincularSegredos } from './secrets';
 
 /**
  * Mercado Pago Cloud Functions (gen2), codebase `mercado-pago`. Deployed as a
@@ -43,31 +44,45 @@ if (!(MERCADO_PAGO_NOTIFICATION_QUEUE in notificationHandlers)) {
 export { processMercadoPagoNotification } from './processNotification';
 
 /**
+ * The public receiver MP posts to (plain Cloud Run, so the signed `x-request-id`
+ * survives — App Hosting strips it). Shares the App Hosting route's logic and
+ * enqueues onto the queue above. See ./receiveWebhook.
+ */
+export { receiveMercadoPagoWebhook } from './receiveWebhook';
+
+/**
  * Reprocess backstop: re-drives persisted `failed` notifications older than 1h
  * (the queued task exhausted its retries, or a `failed`/unresolved account or
  * pedido has since resolved). Runs each inline, per-doc isolated, deduped by
  * `paymentId`, bounded — success deletes the doc, a persistent failure parks it
  * at the cap. Mirrors apps/mercado-livre's `reprocessMercadoLivreNotifications`.
  */
-export const reprocessMercadoPagoNotifications = onSchedule(
-  { schedule: 'every 30 minutes', timeZone: 'America/Sao_Paulo' },
-  async () => {
-    const cacheMark = readCacheMark();
-    const result = await reprocessNotifications(getDb());
-    logger.info('[mercado-pago] reprocess sweep', {
-      processed: result.processed,
+export const reprocessMercadoPagoNotifications = vincularSegredos(
+  // Each re-drive refetches the payment like the task does — see ./secrets.
+  onSchedule(
+    {
+      schedule: 'every 30 minutes',
+      timeZone: 'America/Sao_Paulo',
+    },
+    async () => {
+      const cacheMark = readCacheMark();
+      const result = await reprocessNotifications(getDb());
+      logger.info('[mercado-pago] reprocess sweep', {
+        processed: result.processed,
 
-      outcomes: result.outcomes,
+        outcomes: result.outcomes,
 
-      errorCount: result.errors.length,
-      // Read-cache hits/misses accrued by THIS tick. Reports the SWEEP process's
-      // caches, not the task consumer's — they are separate deployments.
-      readCache: readCacheDelta(cacheMark),
-    });
-    if (result.errors.length > 0) {
-      logger.warn('[mercado-pago] reprocess sweep had per-doc failures', {
-        errors: result.errors.slice(0, 10),
+        errorCount: result.errors.length,
+        // Read-cache hits/misses accrued by THIS tick. Reports the SWEEP process's
+        // caches, not the task consumer's — they are separate deployments.
+        readCache: readCacheDelta(cacheMark),
       });
-    }
-  },
+      if (result.errors.length > 0) {
+        logger.warn('[mercado-pago] reprocess sweep had per-doc failures', {
+          errors: result.errors.slice(0, 10),
+        });
+      }
+    },
+  ),
+  SEGREDOS_MERCADO_PAGO,
 );

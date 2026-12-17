@@ -716,7 +716,8 @@ describe('deploy-rules-production.yml', () => {
       return i;
     };
     expect(at('pnpm install')).toBeGreaterThan(at('rules-deploy.mjs check-rerun'));
-    expect(at('rules-gen gen:rules\n')).toBeGreaterThan(at('pnpm install'));
+    expect(at('npm ci --ignore-scripts')).toBeGreaterThan(at('pnpm install'));
+    expect(at('rules-gen gen:rules\n')).toBeGreaterThan(at('npm ci --ignore-scripts'));
     expect(at('rules-deploy.mjs drift')).toBeGreaterThan(at('rules-gen gen:rules\n'));
     expect(at('google-github-actions/auth@')).toBeGreaterThan(at('rules-deploy.mjs drift'));
     expect(at('rules-deploy.mjs preflight')).toBeGreaterThan(at('google-github-actions/auth@'));
@@ -743,6 +744,24 @@ describe('deploy-rules-production.yml', () => {
     const checkouts = (uncommented.match(/uses: actions\/checkout@/g) ?? []).length;
     expect(checkouts).toBe(3);
     expect((uncommented.match(/persist-credentials: false/g) ?? []).length).toBe(checkouts);
+  });
+
+  it('installs firebase-tools only from the committed lockfile, with install scripts off', () => {
+    // Same reason as the functions deploy: `id-token: write` puts the OIDC
+    // request token in every step's environment. The lockfile itself is checked
+    // in deploy-functions-production.test.js.
+    expect(uncommented).not.toMatch(/\bnpm (?:install|i|add)\b/);
+    expect(uncommented).not.toMatch(/\bnpx\b|\bpnpm dlx\b/);
+    expect(jobs.deploy).toMatch(
+      /^ {10}npm ci --ignore-scripts --no-audit --no-fund --prefix \.github\/firebase-cli$/m,
+    );
+    expect(jobs.deploy).toMatch(
+      /^ {10}echo "\$\{GITHUB_WORKSPACE\}\/\.github\/firebase-cli\/node_modules\/\.bin" >> "\$GITHUB_PATH"$/m,
+    );
+  });
+
+  it('reads no secret by a computed index', () => {
+    expect(uncommented).not.toMatch(/\bsecrets\s*\[|toJSON\(\s*secrets\b/);
   });
 
   it('bounds every job, and gives the deploy room for every attempt', () => {

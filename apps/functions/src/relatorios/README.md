@@ -5,6 +5,10 @@ codebase. Release it before the web app using the normal operator-managed
 [Functions procedure](../../DEPLOY.md). No new claims, data conversion or rule
 change is required. Users need both sales-report and order read access.
 The callable returns only report rows in centavos and basic account labels.
+Requests with `incluirCores: true` also receive the registered numeric `cor` or
+`null` per account. Older clients require this key to be absent. Verify both
+request shapes in staging. Roll back the web client first and retain callable
+support for open tabs that send the flag.
 
 ## Staging verification
 

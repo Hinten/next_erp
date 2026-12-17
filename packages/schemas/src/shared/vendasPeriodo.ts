@@ -19,8 +19,12 @@ export function limitesTimestampPedido(startUs: number, endExclusiveUs: number) 
     fimMs: Math.min(Math.ceil(endExclusiveUs / 1000), MILLIS_UPPER_BOUND + 1),
   };
 }
-export const vendasPeriodoConsultaSchema = z.strictObject({ inicio: dia, fim: dia });
-export type DatasVendas = z.infer<typeof vendasPeriodoConsultaSchema>;
+const datasVendasSchema = z.strictObject({ inicio: dia, fim: dia });
+export type DatasVendas = z.infer<typeof datasVendasSchema>;
+export const vendasPeriodoConsultaSchema = datasVendasSchema.extend({
+  incluirCores: z.boolean().nullable().optional(),
+});
+export type ConsultaVendasPeriodo = z.infer<typeof vendasPeriodoConsultaSchema>;
 
 export interface JanelaVendas extends DatasVendas {
   inicioUs: number;
@@ -78,6 +82,7 @@ export const vendasPeriodoRespostaSchema = z.strictObject({
       nome: z.string(),
       tipo: integracaoTipoSchema,
       ativa: z.boolean(),
+      cor: z.int().nullable().optional(),
     }),
   ),
   linhas: z.array(

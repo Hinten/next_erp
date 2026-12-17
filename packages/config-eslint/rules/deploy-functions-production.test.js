@@ -212,6 +212,15 @@ describe('functions deploy run: which failures are retried', () => {
       'colour codes around the text',
       '\x1b[1m\x1b[31mError:\x1b[39m\x1b[22m functions predeploy error: Command terminated',
     ],
+    [
+      // The first automatic production deploy spent ~8 minutes retrying this.
+      'the IAM pre-check for a new HTTPS function',
+      'Error: Missing required permission on project \x1b[1mp\x1b[22m to deploy new HTTPS functions. The permission \x1b[1mcloudfunctions.functions.setIamPolicy\x1b[22m is required to deploy the following functions:\n- erpMcp',
+    ],
+    [
+      'the act-as pre-check on the App Engine account',
+      'Error: Missing permissions required for functions deploy. You must have permission iam.serviceAccounts.ActAs on service account p@appspot.gserviceaccount.com.',
+    ],
   ])('does not retry %s', (_, output) => {
     expect(classifyAttempt({ exitCode: 1, output }).verdict).toBe('fatal');
   });
@@ -674,7 +683,8 @@ describe('deploy-functions-production.yml', () => {
     const at = (s) => body.indexOf(s);
     expect(at('functions-deploy-run.mjs check-rerun')).toBeGreaterThan(-1);
     expect(at('pnpm install')).toBeGreaterThan(at('functions-deploy-run.mjs check-rerun'));
-    expect(at('functions-deploy-run.mjs write-env')).toBeGreaterThan(at('pnpm install'));
+    expect(at('npm ci --ignore-scripts')).toBeGreaterThan(at('pnpm install'));
+    expect(at('functions-deploy-run.mjs write-env')).toBeGreaterThan(at('npm ci --ignore-scripts'));
     expect(at('google-github-actions/auth@')).toBeGreaterThan(
       at('functions-deploy-run.mjs write-env'),
     );
@@ -701,6 +711,36 @@ describe('deploy-functions-production.yml', () => {
     expect(noCreds).toBe(checkouts);
   });
 
+  it('installs firebase-tools only from the committed lockfile, with install scripts off', () => {
+    // `id-token: write` puts the OIDC request token in every step's environment,
+    // so an install script resolved fresh at deploy time could mint the deploy
+    // identity. Install order alone does not protect it.
+    expect(uncommented).not.toMatch(/\bnpm (?:install|i|add)\b/);
+    expect(uncommented).not.toMatch(/\bnpx\b|\bpnpm dlx\b/);
+    expect(jobs.deploy).toMatch(
+      /^ {10}npm ci --ignore-scripts --no-audit --no-fund --prefix \.github\/firebase-cli$/m,
+    );
+    expect(jobs.deploy).toMatch(
+      /^ {10}echo "\$\{GITHUB_WORKSPACE\}\/\.github\/firebase-cli\/node_modules\/\.bin" >> "\$GITHUB_PATH"$/m,
+    );
+  });
+
+  it('reads each codebase env secret by a static name, never by a computed index', () => {
+    // A computed index (`secrets[...]`, `toJSON(secrets)`) makes GitHub send the
+    // runner EVERY secret it holds, the repo-level NF-e certificate included.
+    expect(uncommented).not.toMatch(/\bsecrets\s*\[|toJSON\(\s*secrets\b/);
+    const pairs = [
+      ...uncommented.matchAll(/matrix\.secret == '([A-Z0-9_]+)' && secrets\.([A-Z0-9_]+)/g),
+    ];
+    const crossed = pairs.filter(([, asked, read]) => asked !== read).map(([m]) => m);
+    expect(crossed, 'each pair must name the same secret on both sides').toEqual([]);
+    expect(pairs.map(([, name]) => name).sort()).toEqual(
+      Object.keys(CODEBASES).map(secretNameFor).sort(),
+    );
+    // A codebase with no pair gets '' — refused by write-env — never `false`.
+    expect(jobs.deploy).toMatch(/^ {12}\|\| '' \}\}$/m);
+  });
+
   it('bounds every job, and gives the deploy room for every attempt', () => {
     for (const [id, body] of Object.entries(jobs)) {
       expect(body, `${id} has no timeout-minutes`).toMatch(/^ {4}timeout-minutes: \d+$/m);
@@ -716,6 +756,11 @@ describe('deploy-functions-production.yml', () => {
     expect(template.replace('${{ matrix.codebase }}', 'nfe')).toBe(jobNameFor('nfe'));
   });
 
+  it('documents the locked firebase-tools and how to bump it', () => {
+    expect(read(DOC)).toMatch(/`\.github\/firebase-cli`/);
+    expect(read(DOC)).toMatch(/npm install --package-lock-only --ignore-scripts/);
+  });
+
   it('documents every secret and variable it reads', () => {
     const doc = read(DOC);
     const named = new Set([
@@ -725,5 +770,52 @@ describe('deploy-functions-production.yml', () => {
     expect(named.size).toBeGreaterThan(10);
     const missing = [...named].filter((n) => !doc.includes(`\`${n}\``));
     expect(missing, `${DOC} must name each of these`).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The firebase-tools both production deploys run (.github/firebase-cli)
+// ---------------------------------------------------------------------------
+
+describe('.github/firebase-cli: the locked firebase-tools', () => {
+  const CLI_DIR = '.github/firebase-cli';
+  const manifest = JSON.parse(read(`${CLI_DIR}/package.json`));
+  const lock = JSON.parse(read(`${CLI_DIR}/package-lock.json`));
+
+  it('pins one exact firebase-tools, and the lockfile resolves that same version', () => {
+    expect(Object.keys(manifest.dependencies)).toEqual(['firebase-tools']);
+    expect(manifest.devDependencies).toBeUndefined();
+    expect(manifest.optionalDependencies).toBeUndefined();
+    const pin = manifest.dependencies['firebase-tools'];
+    expect(pin, 'an exact version: a range would resolve at deploy time').toMatch(
+      /^\d+\.\d+\.\d+$/,
+    );
+    expect(lock.lockfileVersion).toBe(3);
+    expect(lock.packages[''].dependencies).toEqual(manifest.dependencies);
+    expect(lock.packages['node_modules/firebase-tools'].version).toBe(pin);
+  });
+
+  it('locks every package to the public registry with an integrity hash', () => {
+    const entries = Object.entries(lock.packages).filter(([path]) => path !== '');
+    expect(entries.length).toBeGreaterThan(100);
+    const unlocked = entries
+      .filter(
+        ([, pkg]) =>
+          !/^https:\/\/registry\.npmjs\.org\//.test(pkg.resolved ?? '') ||
+          !/^sha512-/.test(pkg.integrity ?? ''),
+      )
+      .map(([path]) => path);
+    expect(unlocked).toEqual([]);
+  });
+
+  it('stays outside the pnpm workspace, so no dev install pulls it in', () => {
+    const globs = [
+      ...read('pnpm-workspace.yaml')
+        .split(/^catalog:/m)[0]
+        .matchAll(/^\s+- '([^']+)'$/gm),
+    ].map((m) => m[1]);
+    expect(globs.length).toBeGreaterThan(3);
+    expect(globs.filter((g) => g.startsWith('.github'))).toEqual([]);
+    expect(existsSync(resolve(REPO_ROOT, CLI_DIR, 'pnpm-lock.yaml'))).toBe(false);
   });
 });
