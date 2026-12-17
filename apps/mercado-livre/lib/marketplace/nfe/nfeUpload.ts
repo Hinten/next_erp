@@ -73,6 +73,7 @@ import { z } from 'zod';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { coerceToMicros, millisToMicros } from '@delfrance/core/datetime';
 import {
+  CHAVE_NFE_REGEX,
   ESTADO_FRETE,
   ESTADO_NFE,
   INTEGRACAO_FRETE,
@@ -796,10 +797,14 @@ async function reagendarEnvioRetido(
 
 /* --------------------- 2027 import flow: what ML holds ---------------------- */
 
-/** ML's 44-digit chave, only when it arrived as a STRING (a JSON number cannot hold 44 digits). */
+/**
+ * ML's chave, only when it arrived as a STRING in the shared `CHAVE_NFE_REGEX`
+ * format — which admits the alphanumeric CNPJ body, so those issuers stay
+ * comparable. A JSON number cannot hold 44 digits (nor letters) exactly.
+ */
 function chaveFiscalDaNota(nota: MlShipmentInvoice): string | null {
   const k = nota.fiscal_key;
-  return typeof k === 'string' && /^\d{44}$/.test(k) ? k : null;
+  return typeof k === 'string' && CHAVE_NFE_REGEX.test(k) ? k : null;
 }
 
 /**

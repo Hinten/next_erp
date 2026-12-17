@@ -45,7 +45,7 @@
  * endpoint. This predicate is about channels, not about emission, and must be
  * editable without that cost.
  */
-import { ESTADO_NFE } from './nfe';
+import { CHAVE_NFE_REGEX, ESTADO_NFE } from './nfe';
 
 /* --------------------------------- tpAmb ------------------------------------ */
 
@@ -61,15 +61,18 @@ export function extractTpAmb(xml: string): '1' | '2' | null {
 
 /* ---------------------------- chave de acesso ------------------------------- */
 
-// The emitter's own `infNFe@Id` — `NFe` + the 44-digit chave. Anchored on the
+// The emitter's own `infNFe@Id` — `NFe` + the chave. Anchored on the
 // ATTRIBUTE, so an `<NFref><refNFe>` (element text, the referenced note's
-// chave) or `<chNFe>` echo can never be read in its place.
-const CHAVE_ID_REGEX = /<infNFe\b[^>]*\bId="NFe(\d{44})"/;
+// chave) or `<chNFe>` echo can never be read in its place. The capture is only
+// the 44-character envelope; the FORMAT is `CHAVE_NFE_REGEX`, the one shared
+// copy, which admits the alphanumeric CNPJ body (NT 2026.004) — a digits-only
+// pattern here would return null for those issuers.
+const CHAVE_ID_REGEX = /<infNFe\b[^>]*\bId="NFe([0-9A-Z]{44})"/;
 
-/** The note's own 44-digit chave de acesso, read from `infNFe@Id`; else null. */
+/** The note's own chave de acesso, read from `infNFe@Id` and validated against `CHAVE_NFE_REGEX`; else null. */
 export function extractChaveNfeProc(xml: string): string | null {
-  const m = CHAVE_ID_REGEX.exec(xml);
-  return m == null ? null : (m[1] ?? null);
+  const chave = CHAVE_ID_REGEX.exec(xml)?.[1] ?? null;
+  return chave != null && CHAVE_NFE_REGEX.test(chave) ? chave : null;
 }
 
 /* ------------------------------ level dispatch ------------------------------ */

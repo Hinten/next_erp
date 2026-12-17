@@ -50,7 +50,15 @@ describe('extractChaveNfeProc', () => {
     expect(extractChaveNfeProc(xml)).toBe(PROPRIA);
   });
 
-  it('null when the Id is missing or not 44 digits', () => {
+  it('accepts an alphanumeric-CNPJ chave (NT 2026.004), letters only in the CNPJ body', () => {
+    const alfa = `350101${'AB12CD34EF56'}${'7'.repeat(26)}`;
+    expect(extractChaveNfeProc(`<infNFe versao="4.00" Id="NFe${alfa}">`)).toBe(alfa);
+    // Near-miss: a letter OUTSIDE positions 6–17 is not a chave SEFAZ issues.
+    const foraDaJanela = `35A101${'AB12CD34EF56'}${'7'.repeat(26)}`;
+    expect(extractChaveNfeProc(`<infNFe Id="NFe${foraDaJanela}">`)).toBe(null);
+  });
+
+  it('null when the Id is missing or not 44 characters', () => {
     expect(extractChaveNfeProc('<nfeProc><NFe><infNFe><ide></ide></infNFe></NFe></nfeProc>')).toBe(
       null,
     );

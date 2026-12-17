@@ -1131,6 +1131,37 @@ describe('processNfeUploadTask — 2027 import flow without invoice_pending', ()
       error.mockRestore();
     });
 
+    it('alphanumeric-CNPJ chaves stay comparable: ANOTHER one on ML is still refused, the SAME one is ja-enviado', async () => {
+      const ALFA = `350101${'AB12CD34EF56'}${'7'.repeat(26)}`;
+      const OUTRA_ALFA = `350101${'AB12CD34EF56'}${'8'.repeat(26)}`;
+      const xml = XML_PROD.replace('<infNFe>', `<infNFe versao="4.00" Id="NFe${ALFA}">`);
+
+      const db = new FakeDb();
+      seedNfe(db, { xml_nfe_proc: xml });
+      seedPedido(db);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const outra = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => ({ id: 99, fiscal_key: OUTRA_ALFA })),
+      });
+      expect(
+        await processNfeUploadTask(makeDeps(db, outra, { nowMs: EM_2027 }), PAYLOAD, 0),
+      ).toEqual({ outcome: 'erro-deterministico', motivo: 'outra-nfe-no-envio' });
+      expect(outra.sendShipmentInvoiceData).not.toHaveBeenCalled();
+      error.mockRestore();
+
+      const db2 = new FakeDb();
+      seedNfe(db2, { xml_nfe_proc: xml });
+      seedPedido(db2);
+      const mesma = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => ({ id: 99, fiscal_key: ALFA })),
+      });
+      expect(
+        await processNfeUploadTask(makeDeps(db2, mesma, { nowMs: EM_2027 }), PAYLOAD, 0),
+      ).toEqual({ outcome: 'ja-enviado', motivo: 'ja-importada' });
+    });
+
     it('a chave ML sent as a bare JSON number (not comparable) → ja-enviado, never a re-POST', async () => {
       const db = new FakeDb();
       seedNfe(db, { xml_nfe_proc: XML_COM_CHAVE });
