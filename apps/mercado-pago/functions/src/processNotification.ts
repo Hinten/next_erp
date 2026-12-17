@@ -8,6 +8,7 @@ import {
 } from '../../lib/payments/notificacao';
 import { getDb } from './lib/admin';
 import { readCacheSummary } from '@delfrance/data/admin/cache';
+import { SEGREDOS_MERCADO_PAGO } from './secrets';
 import { tasksInvokerOptions } from './tasksInvoker';
 
 /**
@@ -31,6 +32,8 @@ export const processMercadoPagoNotification = onTaskDispatched(
     // roles/run.invoker on this service + roles/cloudtasks.enqueuer on its
     // queue, applied at deploy time from TASKS_INVOKER_SA. Absent when unset.
     ...tasksInvokerOptions(),
+    // The payment refetch needs the app-wide OAuth config — see ./secrets.
+    secrets: [...SEGREDOS_MERCADO_PAGO],
     retryConfig: {
       maxAttempts: TASK_MAX_ATTEMPTS,
       minBackoffSeconds: 30,
