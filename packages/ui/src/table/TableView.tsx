@@ -2263,6 +2263,16 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                     </ActionIcon>
                   </Tooltip>
                 )}
+                {presetFilters.map(({ key, renderToolbar }) =>
+                  renderToolbar ? (
+                    <div key={key}>
+                      {renderToolbar({
+                        value: filters[key],
+                        onChange: (next) => setColumnFilter(key, next),
+                      })}
+                    </div>
+                  ) : null,
+                )}
                 {showColumnPicker && (
                   <ColumnPicker
                     fields={pickerFields}
