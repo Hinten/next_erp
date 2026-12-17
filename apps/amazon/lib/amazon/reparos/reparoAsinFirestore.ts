@@ -27,7 +27,9 @@
  * on that read, and only when the doc still holds the planned SKU and the
  * planned OLD ASIN. A doc that is gone is `sumido`, one that changed since the
  * plan is `mudou`, and a write that loses its precondition is `conflito`:
- * nothing is retried — a new run plans again from what is stored then. Only the
+ * nothing is retried — a new run plans again from what is stored then. Each
+ * outcome reaches the caller's record as it settles, before the next doc is
+ * touched, so a failure mid-run loses no committed write from it. Only the
  * `asin` field is written; the anchor trigger fires and changes nothing (an
  * ASIN moves no membership).
  *
@@ -401,18 +403,36 @@ export interface ResultadoReparoAsinAmazon {
   readonly desfecho: DesfechoReparoAsinAmazon;
 }
 
+export interface DepsAplicacaoReparoAsinAmazon {
+  /**
+   * Each doc's outcome, the moment it settles and BEFORE the next doc is
+   * touched: the caller's durable record. A failure that stops the run throws
+   * past every outcome already reported, so a write that committed is never
+   * left out of the record.
+   */
+  readonly aoDesfecho: (resultado: ResultadoReparoAsinAmazon) => void;
+}
+
 /**
  * The write (module header): each planned doc re-read and, when it still holds
  * the planned SKU and old ASIN, updated under its own precondition. One doc at
- * a time, in the plan's order.
+ * a time, in the plan's order; each outcome is handed to `deps.aoDesfecho` as
+ * it settles.
  *
- * @throws Firestore's failures other than a lost precondition, untouched.
+ * @throws Firestore's failures other than a lost precondition, untouched,
+ *   after every earlier outcome was reported.
  */
 export async function aplicarReparoAsinAmazon(
   db: Firestore,
   reparos: readonly ReparoAsinPlanejadoAmazon[],
+  deps: DepsAplicacaoReparoAsinAmazon,
 ): Promise<readonly ResultadoReparoAsinAmazon[]> {
   const resultados: ResultadoReparoAsinAmazon[] = [];
+  const assentar = (reparo: ReparoAsinPlanejadoAmazon, desfecho: DesfechoReparoAsinAmazon) => {
+    const resultado = { reparo, desfecho };
+    resultados.push(resultado);
+    deps.aoDesfecho(resultado);
+  };
   for (const fatia of fatias(reparos, MAX_REFS_GETALL_LISTING_AMAZON)) {
     const refs = fatia.map((r) => refDoVinculo(db, r));
     const snaps = await db.getAll(...refs, { fieldMask: [...CAMPOS_VINCULO_REPARO_ASIN_AMAZON] });
@@ -420,23 +440,25 @@ export async function aplicarReparoAsinAmazon(
       const snap = snaps[i];
       const ref = refs[i];
       if (snap?.exists !== true || snap.updateTime === undefined || ref === undefined) {
-        resultados.push({ reparo, desfecho: DESFECHO_REPARO_ASIN_AMAZON.sumido });
+        assentar(reparo, DESFECHO_REPARO_ASIN_AMAZON.sumido);
         continue;
       }
       const dados = snap.data() ?? {};
       if (dados.sku !== reparo.sku || dados.asin !== reparo.asinAntigo) {
-        resultados.push({ reparo, desfecho: DESFECHO_REPARO_ASIN_AMAZON.mudou });
+        assentar(reparo, DESFECHO_REPARO_ASIN_AMAZON.mudou);
         continue;
       }
+      let desfecho: DesfechoReparoAsinAmazon = DESFECHO_REPARO_ASIN_AMAZON.reparado;
       try {
         await ref.update({ asin: reparo.decisao.asinNovo }, { lastUpdateTime: snap.updateTime });
-        resultados.push({ reparo, desfecho: DESFECHO_REPARO_ASIN_AMAZON.reparado });
       } catch (err) {
         // Rule 6: only a lost precondition (or the doc gone since the read) is
         // an outcome; anything else propagates.
         if (!isFailedPrecondition(err) && !isNotFound(err)) throw err;
-        resultados.push({ reparo, desfecho: DESFECHO_REPARO_ASIN_AMAZON.conflito });
+        desfecho = DESFECHO_REPARO_ASIN_AMAZON.conflito;
       }
+      // Outside the `try`: a throwing record is the caller's failure, never a `conflito`.
+      assentar(reparo, desfecho);
     }
   }
   return resultados;

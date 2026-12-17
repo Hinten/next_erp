@@ -252,22 +252,34 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const resultados = await aplicarReparoAsinAmazon(db, plano.reparos);
+  // Each outcome is written (and fsynced) as it settles, before the next doc
+  // is touched: a failure mid-run leaves every committed repair on record.
   const contagem: Record<string, number> = {};
-  for (const { reparo, desfecho } of resultados) {
-    contagem[desfecho] = (contagem[desfecho] ?? 0) + 1;
-    evidencia.escrever({
-      kind: 'aplicacao',
-      produtoId: reparo.produtoId,
-      linkId: reparo.linkId,
-      sku: reparo.sku,
-      asinAntigo: reparo.asinAntigo,
-      asinNovo: reparo.decisao.asinNovo,
-      desfecho,
+  try {
+    await aplicarReparoAsinAmazon(db, plano.reparos, {
+      aoDesfecho: ({ reparo, desfecho }) => {
+        contagem[desfecho] = (contagem[desfecho] ?? 0) + 1;
+        evidencia.escrever({
+          kind: 'aplicacao',
+          produtoId: reparo.produtoId,
+          linkId: reparo.linkId,
+          sku: reparo.sku,
+          asinAntigo: reparo.asinAntigo,
+          asinNovo: reparo.decisao.asinNovo,
+          desfecho,
+        });
+        if (desfecho !== DESFECHO_REPARO_ASIN_AMAZON.reparado) {
+          escrever(`${PREFIXO}     NÃO reparado  ${reparo.sku}  (${desfecho})`);
+        }
+      },
     });
-    if (desfecho !== DESFECHO_REPARO_ASIN_AMAZON.reparado) {
-      escrever(`${PREFIXO}     NÃO reparado  ${reparo.sku}  (${desfecho})`);
-    }
+  } catch (err) {
+    evidencia.abortar(resumoDoErro(err), { ...resumoDoPlano, aplicacao: contagem });
+    escrever(
+      `${PREFIXO} INTERROMPIDO durante a gravação — cada linha 'aplicacao' de ` +
+        `${evidencia.caminho} foi gravada; rode de novo para replanejar o resto.`,
+    );
+    throw err;
   }
   evidencia.concluir({ ...resumoDoPlano, aplicacao: contagem });
   const reparados = contagem[DESFECHO_REPARO_ASIN_AMAZON.reparado] ?? 0;

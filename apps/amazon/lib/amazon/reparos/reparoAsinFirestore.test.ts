@@ -9,13 +9,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { type ListingAmazon, MARKETPLACE_ID_BR } from '@delfrance/integrations-amazon-sp-api';
 
 import type { LeituraSkuListingsAmazon } from '../listings/leituraLoteListings';
-import { FakeDb, asDb } from '../testing/fakeDb';
+import { FakeDb, asDb, grpc } from '../testing/fakeDb';
 import { MOTIVO_MANTER_ASIN_AMAZON } from './reparoAsin';
 import {
   CAMPOS_VINCULO_REPARO_ASIN_AMAZON,
   DESFECHO_REPARO_ASIN_AMAZON,
   type LeitorListingsReparoAsinAmazon,
   type PlanoReparoAsinAmazon,
+  type ResultadoReparoAsinAmazon,
   aplicarReparoAsinAmazon,
   planejarReparoAsinAmazon,
 } from './reparoAsinFirestore';
@@ -193,6 +194,60 @@ describe('planejarReparoAsinAmazon', () => {
 });
 
 describe('aplicarReparoAsinAmazon', () => {
+  let relatados: ResultadoReparoAsinAmazon[];
+  beforeEach(() => {
+    relatados = [];
+  });
+
+  /** The write, with every outcome the callback reports kept in `relatados`. */
+  async function aplicar(plano: PlanoReparoAsinAmazon) {
+    const resultados = await aplicarReparoAsinAmazon(asDb(db), plano.reparos, {
+      aoDesfecho: (r) => {
+        relatados.push(r);
+      },
+    });
+    expect(relatados).toEqual(resultados);
+    return resultados;
+  }
+
+  async function planoDeDois() {
+    produto('p1');
+    produto('p2');
+    const c1 = vinculo('p1', 'l', { sku: 'SKU-1', asin: 'B-1' });
+    const c2 = vinculo('p2', 'l', { sku: 'SKU-2', asin: 'B-2' });
+    const plano = await planejar({ 'SKU-1': lido(br('B-1N')), 'SKU-2': lido(br('B-2N')) });
+    return { plano, c1, c2 };
+  }
+
+  it('★ a failure mid-run throws only AFTER the committed write before it was reported', async () => {
+    const { plano, c1, c2 } = await planoDeDois();
+    const falha = grpc(14, 'UNAVAILABLE');
+    db.falharEscrita(c2, falha);
+    await expect(
+      aplicarReparoAsinAmazon(asDb(db), plano.reparos, {
+        aoDesfecho: (r) => {
+          relatados.push(r);
+        },
+      }),
+    ).rejects.toBe(falha);
+    expect(relatados.map((r) => [r.reparo.sku, r.desfecho])).toEqual([
+      ['SKU-1', DESFECHO_REPARO_ASIN_AMAZON.reparado],
+    ]);
+    expect(db.ler(c1)).toMatchObject({ asin: 'B-1N' });
+    expect(db.ler(c2)).toMatchObject({ asin: 'B-2' });
+  });
+
+  it('each outcome is reported before the next doc is written', async () => {
+    const { plano, c2 } = await planoDeDois();
+    let antesDoSegundo: string[] = [];
+    db.antesDaProximaEscrita(c2, () => {
+      antesDoSegundo = relatados.map((r) => r.reparo.sku);
+    });
+    await aplicar(plano);
+    expect(antesDoSegundo).toEqual(['SKU-1']);
+    expect(relatados.map((r) => r.reparo.sku)).toEqual(['SKU-1', 'SKU-2']);
+  });
+
   async function planoDeUm(): Promise<{ plano: PlanoReparoAsinAmazon; caminho: string }> {
     produto('p1');
     const caminho = vinculo('p1', 'l', { sku: 'SKU-1', asin: 'B-ANTIGO' });
@@ -202,7 +257,7 @@ describe('aplicarReparoAsinAmazon', () => {
 
   it('★ writes `asin` alone, under a precondition, and keeps every other field', async () => {
     const { plano, caminho } = await planoDeUm();
-    const resultados = await aplicarReparoAsinAmazon(asDb(db), plano.reparos);
+    const resultados = await aplicar(plano);
     expect(resultados.map((r) => r.desfecho)).toEqual([DESFECHO_REPARO_ASIN_AMAZON.reparado]);
     expect(db.escritas.map((e) => [e.verbo, e.caminho, e.dados, e.comPrecondicao])).toEqual([
       ['update', caminho, { asin: 'B-NOVO' }, true],
@@ -217,7 +272,7 @@ describe('aplicarReparoAsinAmazon', () => {
   it('★ a doc whose ASIN changed since the plan ⇒ mudou, nothing written', async () => {
     const { plano, caminho } = await planoDeUm();
     db.seed(caminho, { contaAmazonOuterRef: CANONICA, sku: 'SKU-1', asin: 'B-OUTRO' });
-    const resultados = await aplicarReparoAsinAmazon(asDb(db), plano.reparos);
+    const resultados = await aplicar(plano);
     expect(resultados.map((r) => r.desfecho)).toEqual([DESFECHO_REPARO_ASIN_AMAZON.mudou]);
     expect(db.escritas).toEqual([]);
   });
@@ -225,7 +280,7 @@ describe('aplicarReparoAsinAmazon', () => {
   it('NEAR-MISS: a doc whose SKU changed (same ASIN) ⇒ mudou too', async () => {
     const { plano, caminho } = await planoDeUm();
     db.seed(caminho, { contaAmazonOuterRef: CANONICA, sku: 'SKU-OUTRO', asin: 'B-ANTIGO' });
-    const resultados = await aplicarReparoAsinAmazon(asDb(db), plano.reparos);
+    const resultados = await aplicar(plano);
     expect(resultados.map((r) => r.desfecho)).toEqual([DESFECHO_REPARO_ASIN_AMAZON.mudou]);
     expect(db.escritas).toEqual([]);
   });
@@ -233,7 +288,7 @@ describe('aplicarReparoAsinAmazon', () => {
   it('a doc gone since the plan ⇒ sumido, nothing written', async () => {
     const { plano, caminho } = await planoDeUm();
     db.apagar(caminho);
-    const resultados = await aplicarReparoAsinAmazon(asDb(db), plano.reparos);
+    const resultados = await aplicar(plano);
     expect(resultados.map((r) => r.desfecho)).toEqual([DESFECHO_REPARO_ASIN_AMAZON.sumido]);
     expect(db.escritas).toEqual([]);
   });
@@ -243,7 +298,7 @@ describe('aplicarReparoAsinAmazon', () => {
     db.antesDaProximaEscrita(caminho, () => {
       db.seed(caminho, { contaAmazonOuterRef: CANONICA, sku: 'SKU-1', asin: 'B-DE-OUTRO' });
     });
-    const resultados = await aplicarReparoAsinAmazon(asDb(db), plano.reparos);
+    const resultados = await aplicar(plano);
     expect(resultados.map((r) => r.desfecho)).toEqual([DESFECHO_REPARO_ASIN_AMAZON.conflito]);
     expect(db.ler(caminho)).toMatchObject({ asin: 'B-DE-OUTRO' });
   });

@@ -136,8 +136,11 @@ sends these listings their ERP price.
   (`out/` is gitignored).
   - one `plano` line per doc repaired or kept: `produtoId`, `linkId`, `sku`, `asinAntigo`,
     then `asinNovo` or `motivo`;
-  - with `--apply`, one `aplicacao` line per doc, with its `desfecho`;
-  - a closing `concluido` line, or `aborted` with the error's class name.
+  - with `--apply`, one `aplicacao` line per doc, with its `desfecho`. Each line is written
+    and flushed to disk as soon as that doc settles, before the next doc is touched, so a run
+    that stops midway still records every repair that landed;
+  - a closing `concluido` line, or `aborted` with the error's class name and the outcome
+    counts so far.
 
 ### Exit codes
 
