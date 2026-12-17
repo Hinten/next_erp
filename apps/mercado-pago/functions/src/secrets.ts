@@ -56,8 +56,11 @@ type FuncaoComManifesto = Pick<CloudFunction<CloudEvent<unknown>>, '__endpoint'>
  * function the SDK just returned:
  *
  * ```ts
- * export const f = vincularSegredos(onTaskDispatched({ … }, handler), SEGREDOS_MERCADO_PAGO);
+ * export const f = vincularSegredos(onSchedule({ … }, handler), SEGREDOS_MERCADO_PAGO);
  * ```
+ *
+ * (The example names a scheduler on purpose: a CALL of the task trigger in any
+ * source file, a comment included, enrols it in `tasks-invoker-inventory.test.js`.)
  */
 export function vincularSegredos<F extends FuncaoComManifesto>(
   fn: F,
