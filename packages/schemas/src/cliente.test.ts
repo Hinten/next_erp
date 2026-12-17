@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   IE_SENTINELA,
+  TIPO_CLIENTE,
   TIPO_CLIENTE_LABELS,
   clienteFormSchema,
   clienteMeta,
   clienteSchema,
   normalizarIe,
+  tipoClienteEfetivo,
 } from './cliente';
 
 describe('clienteSchema', () => {
@@ -205,4 +207,42 @@ describe('normalizarIe', () => {
     const once = normalizarIe('  não   CONTRIBUINTE ');
     expect(normalizarIe(once)).toBe(once);
   });
+});
+
+/**
+ * The kind the NF-e destinatário is read as. Legacy parity
+ * (`.old/packages/clientes/lib/src/models.dart:169-171`): a cadastro without
+ * `tipo` falls back on the document's length. Synthetic documents.
+ */
+describe('tipoClienteEfetivo', () => {
+  it.each([
+    [TIPO_CLIENTE.pessoaFisica, '11222333000181'],
+    [TIPO_CLIENTE.pessoaJuridica, '11144477735'],
+    [TIPO_CLIENTE.estrangeiro, '11144477735'],
+    [TIPO_CLIENTE.pessoaFisica, null],
+  ])('⚠️ NEAR-MISS: an explicit tipo %s always wins (cpf_cnpj=%j)', (tipo, cpf_cnpj) => {
+    expect(tipoClienteEfetivo({ tipo, cpf_cnpj })).toBe(tipo);
+  });
+
+  it('tipo null + 11 characters is a pessoa física; 14 a pessoa jurídica', () => {
+    expect(tipoClienteEfetivo({ tipo: null, cpf_cnpj: '11144477735' })).toBe(
+      TIPO_CLIENTE.pessoaFisica,
+    );
+    expect(tipoClienteEfetivo({ tipo: null, cpf_cnpj: '111.444.777-35' })).toBe(
+      TIPO_CLIENTE.pessoaFisica,
+    );
+    expect(tipoClienteEfetivo({ tipo: null, cpf_cnpj: '11222333000181' })).toBe(
+      TIPO_CLIENTE.pessoaJuridica,
+    );
+    expect(tipoClienteEfetivo({ tipo: null, cpf_cnpj: '12ABC34501DE35' })).toBe(
+      TIPO_CLIENTE.pessoaJuridica,
+    );
+  });
+
+  it.each([null, undefined, '', '1114447773', '112223330001', '1122233300018', '112223330001810'])(
+    '⚠️ NEAR-MISS: tipo null + cpf_cnpj=%j names no kind',
+    (cpf_cnpj) => {
+      expect(tipoClienteEfetivo({ tipo: null, cpf_cnpj })).toBeNull();
+    },
+  );
 });

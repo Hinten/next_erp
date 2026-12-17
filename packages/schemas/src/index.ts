@@ -93,6 +93,7 @@ export {
   IE_SENTINELA,
   normalizarIe,
   refineClienteTipoDocumento,
+  tipoClienteEfetivo,
   type Cliente,
   type TipoCliente,
 } from './cliente';
