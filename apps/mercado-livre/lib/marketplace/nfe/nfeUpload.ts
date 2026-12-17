@@ -41,6 +41,18 @@
  *    (massImport.ts disposition precedent); when the exhausted error is a raw
  *    ML transient (the upload itself failed) the pedido's
  *    `freteInicial.estado` is also stamped `error`.
+ *
+ * ⚠️ **A shipment for a LATER day is not transient — it is scheduled.** When
+ * the operator checks out tomorrow's orders early, ML holds each shipment at
+ * `pending` + `buffered` until `lead_time.buffering.date` (ML docs, *Mercado
+ * Envios 2*) and accepts the invoice only at `ready_to_ship` +
+ * `invoice_pending` (*Importar Nota Fiscal*). The retry window above is ~25
+ * minutes; the release is usually the next day. That used to exhaust every
+ * attempt as `shipment-pendente` and leave the NF-e un-sent, so the next day's
+ * label print fell into the slow `invoice_pending` self-heal (17/12/2026,
+ * ML order 2000016616951209, ~20 shipments at once, all retrying on a queue
+ * that dispatches one task at a time). The handler now re-enqueues itself for
+ * `buffering.date + 5 min` (`reagendarEnvioRetido`) and resolves `agendado`.
  */
 import { z } from 'zod';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
@@ -60,6 +72,7 @@ import {
   MercadoLivreNetworkError,
   MercadoLivreReauthRequiredError,
   createMercadoLivreApi,
+  liberacaoDoEnvio,
   type MercadoLivreApi,
   type MlShipment,
 } from '@delfrance/integrations-mercado-livre';
@@ -82,12 +95,51 @@ export const MERCADO_LIVRE_NFE_UPLOAD_QUEUE = 'processMercadoLivreNfeUpload';
 /** Queue attempts before the failure is logged instead of rethrown. */
 export const NFE_UPLOAD_MAX_ATTEMPTS = 6;
 
+/**
+ * How long after ML's `lead_time.buffering.date` the re-scheduled upload runs.
+ * A margin, not a guess: if ML opens `invoice_pending` a little late, the new
+ * task's own 6-attempt retry window still covers it.
+ */
+export const NFE_UPLOAD_MARGEM_LIBERACAO_MS = 5 * 60_000;
+
+/** Re-check cadence for a `buffered` shipment ML published no release date for. */
+export const NFE_UPLOAD_RECHECK_SEM_DATA_MS = 60 * 60_000;
+
+/** Floor for a scheduled upload — a release date already in the past runs ~now. */
+export const NFE_UPLOAD_ATRASO_MINIMO_MS = 60_000;
+
+/**
+ * Cloud Tasks refuses a `scheduleTime` more than 30 days ahead; stay a minute
+ * inside it. A release that far out re-schedules itself again on arrival.
+ */
+export const NFE_UPLOAD_HORIZONTE_MAXIMO_MS = 30 * 24 * 60 * 60_000 - 60_000;
+
+/**
+ * Re-schedules one NF-e may take while its shipment stays `buffered`. Each
+ * normally lands right after ML's release, so one is the common case; the cap
+ * bounds the no-date path (≥ 2 days of hourly re-checks) and a release date ML
+ * keeps pushing back.
+ */
+export const NFE_UPLOAD_MAX_REAGENDAMENTOS = 48;
+
 /** Task payload — re-validated on dispatch (Cloud Tasks payloads are wire data). */
 export const nfeUploadTaskSchema = z.object({
   pedidoId: z.string().min(1),
   nfeId: z.string().min(1),
+  /**
+   * How many times this NF-e was re-scheduled for a `buffered` shipment.
+   * Absent on every task the trigger, the manual route and older code enqueue
+   * (read as 0) — that is what keeps in-flight tasks parsing across a deploy.
+   */
+  reagendamentos: z.number().int().min(0).nullable().optional(),
 });
 export type NfeUploadTaskPayload = z.infer<typeof nfeUploadTaskSchema>;
+
+/** Per-enqueue options — only the re-schedule of a `buffered` shipment sets one. */
+export interface NfeUploadEnqueueOptions {
+  /** Do not dispatch before this instant (Cloud Tasks `scheduleTime`). */
+  scheduleTime?: Date;
+}
 
 /**
  * The enqueue seam. The dispatch and the task handler depend on this
@@ -95,7 +147,23 @@ export type NfeUploadTaskPayload = z.infer<typeof nfeUploadTaskSchema>;
  * `createMlNfeUploadScheduler()` in `./mlNfeUploadTasks`.
  */
 export interface MlNfeUploadScheduler {
-  enqueue(payload: NfeUploadTaskPayload): Promise<void>;
+  enqueue(payload: NfeUploadTaskPayload, opts?: NfeUploadEnqueueOptions): Promise<void>;
+}
+
+/**
+ * When to run the upload for a shipment ML holds until `liberacaoMs`:
+ * `liberacaoMs + 5 min`, never sooner than `now + 1 min`, never past Cloud
+ * Tasks' horizon. No release date ⇒ look again in an hour.
+ */
+export function horarioDoReagendamento(liberacaoMs: number | null, nowMs: number): number {
+  const alvo =
+    liberacaoMs == null
+      ? nowMs + NFE_UPLOAD_RECHECK_SEM_DATA_MS
+      : liberacaoMs + NFE_UPLOAD_MARGEM_LIBERACAO_MS;
+  return Math.min(
+    Math.max(alvo, nowMs + NFE_UPLOAD_ATRASO_MINIMO_MS),
+    nowMs + NFE_UPLOAD_HORIZONTE_MAXIMO_MS,
+  );
 }
 
 /* ---------------------------- tpAmb + dispatch ------------------------------ */
@@ -263,11 +331,18 @@ export interface NfeUploadDeps {
   nowMs: number;
   /** Test seam; defaults to loadMercadoLivreContext → resolveChannelContext → createMercadoLivreApi. */
   resolveApi?: (db: Firestore, integracaoId: string) => Promise<MercadoLivreApi>;
+  /**
+   * Where a `buffered` shipment's upload is re-scheduled. Injected (the
+   * function passes `createMlNfeUploadScheduler()`) because the transport
+   * module imports this one — a default here would be an import cycle.
+   */
+  scheduler: MlNfeUploadScheduler;
 }
 
 export interface NfeUploadResult {
   outcome:
     | 'enviado'
+    | 'agendado'
     | 'ja-enviado'
     | 'ja-processado'
     | 'descartado'
@@ -479,6 +554,13 @@ export async function processNfeUploadTask(
       // reached ML by some path; success-equivalent. This gate is ALSO the
       // dedup for redundant tasks (zero-write model: no marker exists).
       return { outcome: 'ja-processado', motivo: 'ja-processado' };
+    } else if (liberacaoDoEnvio(shipment).retido) {
+      // ML is HOLDING this shipment for a later day (`pending` + `buffered`):
+      // it refuses the invoice (`invalid_shipment`) and the label until
+      // `lead_time.buffering.date`. Retrying cannot win — the old transient
+      // path burned 6 attempts in ~25 min, gave up, and nothing ever re-drove
+      // the upload — so re-enqueue for just after the release instead.
+      return await reagendarEnvioRetido(deps, payload, shipment, shipmentId);
     } else if (status === 'pending' || status === 'handling') {
       // Pre-eligible consistency window — ML has not opened invoice_pending yet.
       throw new NfeUploadTransientError(
@@ -599,6 +681,59 @@ export async function processNfeUploadTask(
     }
     return { outcome: 'erro-final', motivo };
   }
+}
+
+/* -------------------------- buffered re-schedule ---------------------------- */
+
+/**
+ * Re-enqueue the upload for just after ML releases a `buffered` shipment and
+ * resolve THIS task. Zero Firestore writes, like the rest of the flow.
+ *
+ * - Duplicates stay harmless: two schedules for one NF-e (an Eventarc
+ *   redelivery, a manual resend) both re-gate on the live shipment, and the
+ *   second one lands on `ja-processado`.
+ * - An enqueue failure is NOT caught: it propagates, the queue retries this
+ *   task, and the retry schedules again. Resolving without a successor would
+ *   be the silent drop this branch exists to remove.
+ * - Past `NFE_UPLOAD_MAX_REAGENDAMENTOS` it stops and logs — no frete stamp,
+ *   since no upload was ever attempted (same rule as `shipment-pendente`).
+ */
+async function reagendarEnvioRetido(
+  deps: NfeUploadDeps,
+  payload: NfeUploadTaskPayload,
+  shipment: MlShipment,
+  shipmentId: string,
+): Promise<NfeUploadResult> {
+  const { pedidoId, nfeId } = payload;
+  const feitos = payload.reagendamentos ?? 0;
+  const { liberacaoMs } = liberacaoDoEnvio(shipment);
+  const liberacaoEm = liberacaoMs == null ? null : new Date(liberacaoMs).toISOString();
+
+  if (feitos >= NFE_UPLOAD_MAX_REAGENDAMENTOS) {
+    console.error(
+      '[mercado-livre] nfe-upload: envio segue retido pelo ML após o limite de reagendamentos',
+      {
+        pedidoId,
+        nfeId,
+        shipmentId,
+        reagendamentos: feitos,
+        liberacaoEm,
+      },
+    );
+    return { outcome: 'erro-final', motivo: 'shipment-retido-esgotado' };
+  }
+
+  const scheduleTime = new Date(horarioDoReagendamento(liberacaoMs, deps.nowMs));
+  await deps.scheduler.enqueue({ pedidoId, nfeId, reagendamentos: feitos + 1 }, { scheduleTime });
+  console.warn('[mercado-livre] nfe-upload: envio retido pelo ML — upload agendado', {
+    pedidoId,
+    nfeId,
+    shipmentId,
+    liberacaoEm,
+    agendadoPara: scheduleTime.toISOString(),
+    reagendamentos: feitos + 1,
+  });
+  return { outcome: 'agendado', motivo: 'shipment-retido' };
 }
 
 /* ------------------------------ frete stamp --------------------------------- */
