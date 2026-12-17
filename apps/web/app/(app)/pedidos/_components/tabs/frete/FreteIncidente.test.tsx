@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { incidenteSchema, TIPO_INCIDENTE, TIPO_RESOLUCAO } from '@delfrance/schemas';
@@ -145,6 +145,54 @@ it('shows a loader while the freight data loads after picking the account', asyn
   liberar();
   await screen.findByText('Rua Um, 2');
   expect(screen.queryByText('Carregando dados do frete…')).toBeNull();
+});
+it('shows a spinner for the balance until Melhor Envio answers, and "Indisponível" only after a failure', async () => {
+  let falhar!: (e: Error) => void;
+  client.conta.mockImplementationOnce(
+    () => new Promise((_, reject: (e: Error) => void) => (falhar = reject)),
+  );
+  montar({ tipo });
+  fireEvent.click(screen.getByRole('button', { name: 'Etiqueta de devolução' }));
+  fireEvent.click(screen.getByText('Conta ME'));
+  expect(await screen.findByText('carregando…')).toBeDefined();
+  expect(screen.queryByText('Indisponível')).toBeNull();
+  falhar(new Error('sem saldo'));
+  expect(await screen.findByText('Indisponível')).toBeDefined();
+  expect(screen.queryByText('carregando…')).toBeNull();
+});
+it('near-miss: a balance that loads shows the value, never the spinner', async () => {
+  await abrirDevolucao();
+  expect(await screen.findByText(/R\$\s40,00/)).toBeDefined();
+  expect(screen.queryByText('carregando…')).toBeNull();
+});
+it('scrolls the modal to the freight options once per new quote', async () => {
+  // Mantine's own Combobox scrolls its options too: count only calls on an
+  // element holding the picker, judged at call time (a re-quote remounts it).
+  let rolagens = 0;
+  const rolar = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (
+    this: Element,
+  ) {
+    if (
+      this instanceof HTMLElement &&
+      within(this).queryByLabelText('Transportadora e serviço', { selector: 'input' })
+    )
+      rolagens += 1;
+  });
+  const paraOpcoes = () => rolagens;
+  try {
+    await abrirDevolucao();
+    await cotarPac();
+    expect(paraOpcoes()).toBe(1);
+    expect(rolar).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+    // Picking a service is not a new quote.
+    fireEvent.click(screen.getByLabelText('Transportadora e serviço', { selector: 'input' }));
+    fireEvent.click(await screen.findByRole('option', { name: /PAC/ }));
+    expect(paraOpcoes()).toBe(1);
+    await cotarPac();
+    expect(paraOpcoes()).toBe(2);
+  } finally {
+    rolar.mockRestore();
+  }
 });
 it('offers to buy at the cart price when Melhor Envio charges more than the quote', async () => {
   await abrirDevolucao();
