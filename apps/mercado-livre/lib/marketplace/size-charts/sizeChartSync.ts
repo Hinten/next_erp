@@ -3,6 +3,7 @@
  * operation journal serializes sends and retains every remote receipt; a
  * transaction guards only the target chart when progress is written back.
  */
+import { createHash } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   type MercadoLivreApi,
@@ -503,6 +504,36 @@ function assertRemoteChart(chart: MlSizeChart, response: MlSizeChartApi): void {
   if (response.site_id != null && response.site_id !== chartSiteId(chart)) throw chartUnconfirmed();
 }
 
+/** Bind a reviewed edit to the provider's version, excluding volatile timestamps. */
+export function chartFingerprint(remote: MlSizeChartApi): string {
+  const stable = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(stable);
+    if (value == null || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, child]) => [key, stable(child)]),
+    );
+  };
+  const snapshot = [
+    remote.id,
+    remote.seller_id,
+    remote.names,
+    remote.site_id,
+    remote.chart_status,
+    remote.domain_id,
+    remote.main_attribute_id,
+    remote.measure_type,
+    remote.attributes,
+    [...(remote.rows ?? [])]
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      .map((row) => [row.id, row.attributes]),
+  ];
+  return createHash('sha256')
+    .update(JSON.stringify(stable(snapshot)))
+    .digest('hex');
+}
+
 /** One guarded saved chart; local desired content is NEVER the remote diff baseline. */
 export async function syncSizeCharts(
   deps: SizeChartSyncDeps,
@@ -637,6 +668,14 @@ export async function syncSizeCharts(
       await checkpointOperation(ctx, op, {});
       const remote = await deps.api.getSizeChart(op.projected.id);
       assertRemoteChart(op.projected, remote);
+      if (
+        request.reviewedBaseline &&
+        !op.updated &&
+        chartFingerprint(remote) !== request.reviewedBaseline
+      ) {
+        op = await checkpointOperation(ctx, op, { status: 'conflict' }, false, true);
+        throw chartConflict();
+      }
       op = await checkpointOperation(ctx, op, { baseline: remote as Record<string, unknown> });
     }
 

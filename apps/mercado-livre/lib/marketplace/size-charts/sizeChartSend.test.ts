@@ -5,6 +5,7 @@ import type { MlSizeChart } from '@delfrance/schemas';
 import { CHART, chartHarness } from './testing/chartHarness';
 import { SizeChartOperationError, currentOperation } from './sizeChartOperation';
 import type { Firestore } from 'firebase-admin/firestore';
+import { chartFingerprint } from './sizeChartSync';
 
 const edited = (value = '91') => ({
   ...CHART,
@@ -23,6 +24,20 @@ const edited = (value = '91') => ({
 });
 
 describe('saved chart send protocol', () => {
+  it('refuses an approved chart after a different seller-side edit, before mutating ML', async () => {
+    const h = chartHarness();
+    const inspected = chartFingerprint(h.remote);
+    h.remote = { ...h.remote, rows: [...h.remote.rows!].reverse() };
+    expect(chartFingerprint(h.remote)).toBe(inspected);
+    h.remote = { ...h.remote, names: { MLB: 'Outra edição' } };
+    expect(chartFingerprint(h.remote)).not.toBe(inspected);
+    const chart = edited();
+    h.saved(chart);
+    await expect(h.send(chart, randomUUID(), undefined, inspected)).rejects.toMatchObject({
+      code: 'CHART_CONFLICT',
+    });
+    expect(h.calls.every((c) => c.method === 'GET')).toBe(true);
+  });
   it('sends rename and existing-row PUTs against the remote baseline after a local save', async () => {
     const h = chartHarness();
     const chart = edited();

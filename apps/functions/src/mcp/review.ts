@@ -1,0 +1,471 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import { PERM } from '@delfrance/auth';
+import { mcpRecords, mlChartOperationCollection } from '@delfrance/data/admin/collections';
+import { docIdSchema, type MlSizeChart } from '@delfrance/schemas';
+import { findChartRow } from '@delfrance/schemas/mercado-livre';
+import { authorize, denied, recent, requireBits, type Principal } from './auth';
+import { marketplaceRemote, marketplaceTools } from './marketplace';
+import { catalogTools } from './catalog';
+import { contextTools } from './context';
+import { photoTools, photoMeta, stage, promote, photoBits, thumbnail } from './photos';
+import { McpError, type Tool, type ToolResult } from './types';
+
+const id = z.uuid(),
+  revision = z.number().int().positive(),
+  bag = z.record(z.string(), z.unknown()),
+  comment = z.string().max(2000).optional();
+export const consoleReview = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('list') }),
+  z.strictObject({ action: z.literal('get'), id }),
+  z.strictObject({ action: z.literal('edit'), id, revision, input: bag }),
+  z.strictObject({
+    action: z.literal('review'),
+    id,
+    revision,
+    decision: z.enum(['approve', 'reject', 'changes']),
+    comment,
+    confirmations: z.array(z.string().max(500)).max(100),
+  }),
+  z.strictObject({
+    action: z.literal('sent'),
+    id,
+    revision,
+    status: z.enum(['applied', 'validation', 'unconfirmed']),
+    comment,
+  }),
+]);
+const schema = z.object({
+  id,
+  revision,
+  tool: z.string(),
+  input: bag,
+  preview: bag,
+  comment,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  status: z.enum([
+    'draft',
+    'review',
+    'changes',
+    'applied',
+    'rejected',
+    'conflict',
+    'sending',
+    'validation',
+    'unconfirmed',
+  ]),
+  warnings: z.array(z.string()),
+  blocked: z.array(z.string()),
+  confirmations: z.array(z.string()),
+  links: z.array(z.string()),
+  send: bag.optional(),
+});
+export type Proposal = z.infer<typeof schema>;
+const queryTools: Record<string, Tool> = {
+  consultar_proposta: {
+    kind: 'read',
+    description: 'Consulte o resultado de uma proposta pelo identificador.',
+    schema: z.strictObject({ id }),
+    permissions: PERM.produto.read,
+    async run() {
+      throw denied();
+    },
+  },
+  listar_propostas: {
+    kind: 'read',
+    description: 'Liste as propostas mais recentes.',
+    schema: z.strictObject({}),
+    permissions: PERM.produto.read,
+    async run() {
+      throw denied();
+    },
+  },
+};
+export const tools: Record<string, Tool> = {
+  ...catalogTools,
+  ...marketplaceTools,
+  ...photoTools,
+  ...contextTools,
+  ...queryTools,
+};
+export function checkTool(name: string) {
+  if (!Object.hasOwn(tools, name)) throw new McpError('Ferramenta desconhecida.');
+  return tools[name]!;
+}
+export function canRun(actor: Principal, tool: Tool) {
+  const needed =
+    tool.kind === 'context'
+      ? 'context.write'
+      : tool.kind === 'upload' || tool === photoTools.obter_foto
+        ? 'photos.stage'
+        : tool.kind === 'proposal'
+          ? 'catalog.propose'
+          : 'catalog.read';
+  return (
+    (!actor.grant || actor.grant.scopes.includes(needed)) &&
+    (actor.mask & tool.permissions) === tool.permissions
+  );
+}
+export function boundedJson(value: unknown, limit = 400_000): string {
+  const raw = JSON.stringify(value, (key, v: unknown) => {
+    if (
+      ['__proto__', 'prototype', 'constructor'].includes(key) ||
+      typeof v === 'bigint' ||
+      (typeof v === 'number' && !Number.isFinite(v))
+    )
+      throw new McpError('Valor inválido.');
+    return v;
+  });
+  if (!raw || Buffer.byteLength(raw) > limit)
+    throw new McpError('Divida esta operação em seleções menores.');
+  return raw;
+}
+const ref = (db: Firestore, key: string) => mcpRecords.proposals.docRef(db, {}, key);
+function unpack(data: FirebaseFirestore.DocumentData | undefined, actor: Principal, bits: bigint) {
+  if (!data || data.uid !== actor.uid) throw denied();
+  const row = schema.parse(JSON.parse(z.string().parse(data.json)));
+  requireBits(bits, checkTool(row.tool).permissions);
+  return row;
+}
+function persist(db: Firestore, tx: Transaction, actor: Principal, row: Proposal) {
+  const data = { uid: actor.uid, updatedAt: row.updatedAt, json: boundedJson(row) };
+  tx.set(ref(db, row.id), data);
+  tx.create(mcpRecords.audit.docRef(db, {}, row.id + '-' + String(row.revision)), {
+    ...data,
+    source: actor.grant ? 'mcp' : 'erp',
+    sessionId: actor.grant?.id ?? null,
+    status: row.status,
+    revision: row.revision,
+    proposalId: row.id,
+  });
+  return row;
+}
+function pending(row: Proposal, rev: number, edit = false) {
+  if (
+    row.revision !== rev ||
+    !['review', 'changes', 'draft', ...(edit ? ['conflict'] : [])].includes(row.status)
+  )
+    throw new McpError('Esta revisão não está mais disponível. Recarregue.');
+}
+function details(result: ToolResult) {
+  return {
+    preview: result.preview,
+    confirmations: result.confirmations ?? [],
+    warnings: result.warnings ?? [],
+    blocked: result.blocked ?? [],
+    links: result.links ?? [],
+    send: result.send,
+  };
+}
+export function assertApproval(row: Proposal, checks: string[]) {
+  if (
+    row.status !== 'review' ||
+    row.blocked.length ||
+    row.confirmations.some((c) => !checks.includes(c))
+  )
+    throw new McpError('Resolva os bloqueios e confirme todos os impactos.');
+}
+export function unchanged(row: Proposal, result: ToolResult) {
+  return (
+    !result.blocked?.length &&
+    isDeepStrictEqual(
+      JSON.parse(boundedJson(details(row))),
+      JSON.parse(boundedJson(details(result))),
+    )
+  );
+}
+async function remote(
+  db: Firestore,
+  actor: Principal,
+  name: string,
+  input: Record<string, unknown>,
+) {
+  if (!Object.hasOwn(marketplaceTools, name)) return;
+  await db.runTransaction((tx) => authorize(db, tx, actor, checkTool(name).permissions));
+  return marketplaceRemote(name, input, actor.uid);
+}
+async function evidence(
+  db: Firestore,
+  tx: Transaction,
+  actor: Principal,
+  bits: bigint,
+  input: Record<string, unknown>,
+) {
+  if (typeof input.uploadId === 'string') {
+    requireBits(bits, photoBits);
+    await photoMeta(db, tx, actor.uid, input.uploadId);
+  }
+}
+async function propose(
+  db: Firestore,
+  actor: Principal,
+  name: string,
+  input: Record<string, unknown>,
+  key: string,
+  edit?: number,
+) {
+  const tool = checkTool(name);
+  tool.schema.parse(input);
+  if (tool.kind === 'upload') return stage(db, actor, input);
+  boundedJson(input);
+  if (name === 'obter_foto') return thumbnail(db, actor, id.parse(input.uploadId));
+  const external = await remote(db, actor, name, input);
+  const now = Date.now();
+  return db.runTransaction(async (tx) => {
+    const bits = await authorize(db, tx, actor, tool.permissions);
+    let prior: Proposal | undefined;
+    if (tool.kind === 'proposal') {
+      const snap = await tx.get(ref(db, key));
+      if (snap.exists) {
+        prior = unpack(snap.data(), actor, bits);
+        if (edit === undefined) {
+          if (prior.tool !== name || !isDeepStrictEqual(input, prior.input))
+            throw new McpError('A chave de repetição já foi usada em outra proposta.');
+          return prior;
+        }
+        pending(prior, edit, true);
+        if (prior.tool !== name) throw denied();
+      } else if (edit !== undefined) throw denied();
+    }
+    await evidence(db, tx, actor, bits, input);
+    const createdAt = prior?.createdAt ?? now;
+    const result = await tool.run(
+      { db, tx, uid: actor.uid, bits, id: key, now: createdAt, applying: false, remote: external },
+      input,
+    );
+    if (tool.kind !== 'proposal') {
+      if (tool.kind === 'context') result.apply?.();
+      return details(result);
+    }
+    const row: Proposal = {
+      id: key,
+      revision: (prior?.revision ?? 0) + 1,
+      createdAt,
+      updatedAt: now,
+      tool: name,
+      input,
+      status: result.blocked?.length ? 'draft' : 'review',
+      ...details(result),
+    };
+    return persist(db, tx, actor, row);
+  });
+}
+export async function runTool(
+  db: Firestore,
+  actor: Principal,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  const tool = checkTool(name);
+  if (!actor.grant || !canRun(actor, tool)) throw denied();
+  const { requestId, ...input } = args;
+  if (name === 'consultar_proposta' || name === 'listar_propostas') {
+    tool.schema.parse(args);
+    const rows = await review(
+      db,
+      actor,
+      name === 'listar_propostas' ? { action: 'list' } : { action: 'get', id: id.parse(input.id) },
+    );
+    if ('items' in rows)
+      return {
+        items: rows.items.map(({ id, tool, status, updatedAt, revision }) => ({
+          id,
+          tool,
+          status,
+          updatedAt,
+          revision,
+        })),
+      };
+    return {
+      id: rows.id,
+      status: rows.status,
+      comment: rows.comment,
+      revision: rows.revision,
+      tool: rows.tool,
+      blocked: rows.blocked,
+    };
+  }
+  if (requestId !== undefined && tool.kind !== 'proposal') throw denied();
+  const key = requestId === undefined ? randomUUID() : id.parse(requestId);
+  const result = await propose(db, actor, name, input, key);
+  if (tool.kind === 'proposal' && 'id' in result) {
+    const { send: _send, ...safe } = result;
+    return { ...safe, reviewPath: '/produtos/revisoes?id=' + key };
+  }
+  return result;
+}
+type Review = z.infer<typeof consoleReview>;
+export function completeRows(desired: MlSizeChart, projected: MlSizeChart) {
+  if (
+    !projected.id ||
+    (desired.id && desired.id !== projected.id) ||
+    !desired.rows?.length ||
+    desired.rows.length !== projected.rows?.length
+  )
+    return false;
+  const ids = new Set<string>();
+  return desired.rows.every((row) => {
+    if (!row.varianteUid) return false;
+    const mapped = findChartRow(projected, [row.varianteUid]);
+    if (
+      !mapped?.size ||
+      !(mapped.size.value_id || mapped.size.value_name) ||
+      !mapped.rowId.startsWith(projected.id + ':') ||
+      (row.id && mapped.rowId !== row.id) ||
+      ids.has(mapped.rowId)
+    )
+      return false;
+    ids.add(mapped.rowId);
+    return true;
+  });
+}
+async function receipt(db: Firestore, tx: Transaction, row: Proposal) {
+  const { tabMediId, integracaoId, operationId } = z
+    .object({ tabMediId: docIdSchema, integracaoId: docIdSchema, operationId: id })
+    .parse(row.send);
+  const op = await tx.get(
+    mlChartOperationCollection.docRef(db, { tabMediId, integracaoId }, operationId),
+  );
+  if (!op.exists) return 'unconfirmed';
+  const value = mlChartOperationCollection.parse(op.data());
+  if (
+    value.kind !== 'sync' ||
+    value.id !== operationId ||
+    value.chartIndex !== row.send?.chartIndex ||
+    !isDeepStrictEqual(value.desired, row.send?.chart)
+  )
+    return 'conflict';
+  if (value.status === 'validation' || value.validationErrors.length) return 'validation';
+  if (value.status === 'conflict') return 'conflict';
+  if (
+    value.status !== 'completed' ||
+    value.pending ||
+    !completeRows(value.desired, value.projected)
+  )
+    return 'unconfirmed';
+  return 'applied';
+}
+export async function review(
+  db: Firestore,
+  actor: Principal,
+  command: Review,
+): Promise<Proposal | { items: Proposal[] }> {
+  if (command.action === 'list') {
+    return db.runTransaction(async (tx) => {
+      const bits = await authorize(db, tx, actor);
+      const snap = await tx.get(
+        mcpRecords.proposals
+          .ref(db, {})
+          .where('uid', '==', actor.uid)
+          .orderBy('updatedAt', 'desc')
+          .limit(50),
+      );
+      const items = snap.docs.flatMap((d) => {
+        const row = schema.parse(JSON.parse(z.string().parse(d.get('json'))));
+        const perm = checkTool(row.tool).permissions;
+        if ((bits & perm) !== perm) return [];
+        const { send: _send, ...summary } = row;
+        const { id, produtoId, nome } = row.input;
+        return [
+          {
+            ...summary,
+            input: { id: id ?? null, produtoId: produtoId ?? row.preview.produtoId ?? null },
+            preview: { nome: row.preview.nome ?? nome ?? null },
+          },
+        ];
+      });
+      return { items };
+    });
+  }
+  const { id: key } = command;
+  const previous = await db.runTransaction(async (tx) =>
+    unpack((await tx.get(ref(db, key))).data(), actor, await authorize(db, tx, actor)),
+  );
+  if (command.action === 'get') return previous;
+  if (actor.grant) throw denied();
+  const name = previous.tool;
+  const tool = checkTool(name);
+  if (tool.kind !== 'proposal') throw denied();
+  if (command.action === 'edit') {
+    pending(previous, command.revision, true);
+    return schema.parse(await propose(db, actor, name, command.input, key, command.revision));
+  }
+  if (previous.revision !== command.revision) throw new McpError('Revisão desatualizada.');
+  const approve = command.action === 'review' && command.decision === 'approve';
+  if (approve) {
+    recent(actor);
+    assertApproval(previous, command.confirmations);
+  }
+  const external = approve ? await remote(db, actor, name, previous.input) : undefined;
+  if (approve && name === 'organizar_fotos') {
+    // Avoid promoting an already obsolete upload. The actual attach below
+    // repeats this check after Storage I/O, including the new arquivo anchors.
+    await db.runTransaction(async (tx) => {
+      const bits = await authorize(db, tx, actor, tool.permissions);
+      const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
+      pending(row, command.revision);
+      const result = await tool.run(
+        { db, tx, uid: actor.uid, bits, id: key, now: row.createdAt, applying: false },
+        row.input,
+      );
+      if (!unchanged(row, result)) throw new McpError('Fotos alteradas. Revise a proposta.');
+    });
+    await promote(db, actor, previous.input);
+  }
+  return db.runTransaction(async (tx) => {
+    const bits = await authorize(db, tx, actor, tool.permissions);
+    const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
+    if (row.revision !== command.revision || row.tool !== name)
+      throw new McpError('Revisão desatualizada.');
+    const next = {
+      ...row,
+      updatedAt: Date.now(),
+      revision: row.revision + 1,
+      comment: command.comment ?? '',
+    };
+    if (command.action === 'sent') {
+      if (!row.send || !['sending', 'unconfirmed'].includes(row.status)) throw denied();
+      requireBits(bits, PERM.integracao.write);
+      next.status = await receipt(db, tx, row);
+    } else {
+      pending(row, command.revision);
+      if (command.decision === 'approve') {
+        assertApproval(row, command.confirmations);
+        await evidence(db, tx, actor, bits, row.input);
+        const result = await tool.run(
+          {
+            db,
+            tx,
+            uid: actor.uid,
+            bits,
+            id: key,
+            now: row.createdAt,
+            applying: true,
+            remote: external,
+          },
+          row.input,
+        );
+        if (!unchanged(row, result)) next.status = 'conflict';
+        else {
+          if (!result.apply && !result.send)
+            throw new McpError('Proposta sem alterações aplicáveis.');
+          if (result.send) requireBits(bits, PERM.integracao.write);
+          tx.create(mcpRecords.audit.docRef(db, {}, key + '-approved-' + String(row.revision)), {
+            action: 'approved',
+            proposalId: key,
+            revision: row.revision,
+            uid: actor.uid,
+            updatedAt: next.updatedAt,
+            confirmations: row.confirmations,
+          });
+          result.apply?.();
+          next.status = result.send ? 'sending' : 'applied';
+        }
+      } else next.status = command.decision === 'reject' ? 'rejected' : 'changes';
+    }
+    return persist(db, tx, actor, next);
+  });
+}

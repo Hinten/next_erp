@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import type { FieldConfig } from '@delfrance/ui';
 import { type Produto, produtoPageBaseSchema } from '@delfrance/schemas';
 import { refRenderInput } from '@/components/collection-select/refRenderInput';
@@ -57,6 +58,7 @@ export const PRODUTO_SECTIONS: string[] = [
  * `modificacoes` field override.
  */
 export const SECTION_HISTORICO = 'Histórico';
+export const SECTION_CONTEXT = 'Contexto MCP';
 
 /**
  * The edit-only Amazon tab (step 9: the produto's linked SKUs and the unlink),
@@ -81,6 +83,7 @@ export const PRODUTO_SECTIONS_EDITAR: string[] = [
   SECTION_AMAZON,
   SECTION_SHOPEE,
   SECTION_MERCADO_LIVRE,
+  ...(ERP_MCP_ENABLED ? [SECTION_CONTEXT] : []),
   SECTION_HISTORICO,
 ];
 

@@ -111,6 +111,12 @@ export const mlSizeChartSyncRequestSchema = z.object({
   chartIndex: z.number().int().nonnegative(),
   chart: mlSizeChartWriteSchema,
   recoveryChartId: z.string().min(1).nullable().optional(),
+  /** A reviewed remote version for an existing chart proposed via MCP. */
+  reviewedBaseline: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
 });
 export type MlSizeChartSyncRequest = z.infer<typeof mlSizeChartSyncRequestSchema>;
 
@@ -206,6 +212,25 @@ export type SizeChartResolution =
  */
 export type SizeChartMiss = Exclude<SizeChartResolution, { motivo: null }>;
 
+/** Attribute hits used both to explain candidate ordering and to select the first best chart. */
+export function chartMatchingAttributes(
+  chart: MlSizeChart,
+  attributes: readonly ScoringAttribute[] | null,
+): number {
+  let hits = 0;
+  for (const pa of attributes ?? []) {
+    for (const ca of chart.attributes ?? []) {
+      if (ca.id !== pa.id) continue;
+      if (
+        (pa.value_id != null && ca.value_id === pa.value_id) ||
+        (pa.value_name != null && ca.value_name === pa.value_name)
+      )
+        hits += 1;
+    }
+  }
+  return hits;
+}
+
 export function resolveSizeChart(
   tabelas: readonly MlSizeChart[],
   catalogDomain: string | null,
@@ -247,24 +272,10 @@ export function resolveSizeChart(
   const raw = linkAttributes ?? [];
   if (raw.length === 0) return { chart: candidates[0]!, motivo: null };
 
-  // Only VALUED produto attributes can "hit" a chart in the scoring.
-  const produtoAttrs = raw.filter((a) => a.value_id != null || a.value_name != null);
-
   let best: MlSizeChart | null = null;
   let bestHits = 0;
   for (const chart of candidates) {
-    let hits = 0;
-    for (const pa of produtoAttrs) {
-      for (const ca of chart.attributes ?? []) {
-        if (ca.id !== pa.id) continue;
-        if (
-          (pa.value_id != null && ca.value_id === pa.value_id) ||
-          (pa.value_name != null && ca.value_name === pa.value_name)
-        ) {
-          hits += 1;
-        }
-      }
-    }
+    const hits = chartMatchingAttributes(chart, raw);
     if (hits > bestHits) {
       best = chart;
       bestHits = hits;
