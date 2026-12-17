@@ -42,7 +42,7 @@ import {
   NFeOrchestratorError,
   NFePedidoNotFoundError,
 } from '@/lib/nfe/orchestrator';
-import { NFeEndpointError, NFeTransportError } from '@delfrance/integrations-nfe';
+import { NFeEndpointError, NFePartiesError, NFeTransportError } from '@delfrance/integrations-nfe';
 import { getNFeRuntime, NFeRuntimeConfigError } from '@/lib/nfe/runtime';
 
 import { POST } from '../../../../../app/api/nfe/emitir/route';
@@ -202,6 +202,18 @@ describe('POST /api/nfe/emitir', () => {
     const body = (await res.json()) as Record<string, unknown>;
     expect(body).toEqual({ error: MENSAGEM_ENVIO_SEM_RESPOSTA, code: 'NFeEnvioSemRespostaError' });
     expect(JSON.stringify(body)).not.toContain('corpo-bruto');
+  });
+
+  it('400 with code NFePartiesError — a cadastro error raised while BUILDING the NF-e, before any write or send', async () => {
+    // Was the generic 500, which apps/web must call "a NF-e pode ter sido
+    // enviada" — false for a nota that was never built (2026-12-17).
+    const message = "cliente.ie='abc' is not a valid inscrição estadual";
+    vi.mocked(emitirPedido).mockRejectedValue(new NFePartiesError(message));
+
+    const res = await POST(req({ pedidoId: 'PED-1' }));
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: message, code: 'NFePartiesError' });
   });
 
   it('500 on unexpected library errors', async () => {

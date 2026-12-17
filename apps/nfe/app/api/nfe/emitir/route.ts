@@ -8,7 +8,7 @@
  *
  * Returns:
  *   200 { nfeId, estado, chave, nRec, cStat, xMotivo }   — happy paths (incl. 103, 100, 105)
- *   400  bad body
+ *   400  bad body; an operator-fixable cadastro/fiscal error (nothing written or sent)
  *   401  no/invalid token
  *   403  insufficient perm
  *   404  pedido not found
@@ -19,7 +19,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
-import { NFeCertError } from '@delfrance/integrations-nfe';
+import { NFeCertError, NFePartiesError } from '@delfrance/integrations-nfe';
 import { ESTADO_NFE } from '@delfrance/schemas';
 
 import { authError, PERM, verifyCaller } from '@/lib/nfe/auth';
@@ -102,6 +102,15 @@ async function tratarPost(req: Request): Promise<NextResponse> {
       // the transport detail stays in the log and on the doc, never `cause`.
       safeLog('warn', '[nfe/emitir]', e.message);
       return authError(500, { error: e.message, code: e.name });
+    }
+    if (e instanceof NFePartiesError) {
+      // A generator-only class, raised while the NF-e is being BUILT — inside the
+      // allocation transaction, before its first write and before any send. The
+      // pre-flight (`validarDestinatario`) converts the destinatário's to a 400
+      // already; this catches any other (the emitente's, a delivery recebedor's)
+      // so the operator reads the cadastro fix instead of a 500 that apps/web
+      // must call "may have been sent".
+      return authError(400, { error: e.message, code: e.name });
     }
     if (e instanceof NFeCertError) {
       // No SEFAZ contact — a per-filial cert pre-flight failure (no stored cert /
