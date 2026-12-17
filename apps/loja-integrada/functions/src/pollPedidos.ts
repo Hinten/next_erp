@@ -67,12 +67,21 @@ export function depsDoPollLi(): DepsPollLi {
  * request deadline before its final write — the gen2 60 s default cannot absorb
  * one conta. Every 5 minutes on the clock, `America/Sao_Paulo` like the other
  * schedules; a tick that finds a conta's lease still held skips it.
+ *
+ * `cpu: 'gcf_gen1'` (1/6 vCPU at the 256-MiB default) with `concurrency: 1`,
+ * which fractional CPU requires. A tick waits on the pacer and the store: about
+ * 5 s of billed time per tick, at 1 % of one vCPU (p95, 2026-12-14/17), on an
+ * instance the 5-minute schedule keeps warm (one cold start a day). It was the
+ * largest steady CPU line of this codebase. Measurements:
+ * `functions/DEPLOY.md`, "Fractional CPU".
  */
 export const pollLojaIntegradaPedidos = onSchedule(
   {
     schedule: '*/5 * * * *',
     timeZone: 'America/Sao_Paulo',
     timeoutSeconds: 300,
+    cpu: 'gcf_gen1',
+    concurrency: 1,
   },
   async () => {
     const r = await executarPollPedidosLi(getDb(), depsDoPollLi());

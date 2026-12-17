@@ -169,6 +169,12 @@ async function despachar(
  *   attempt, and three of them release the run with rows unpushed
  *   (`tentativas-esgotadas`). The order intake and the import slices share
  *   this function, so they get the same room.
+ * - NO fractional `cpu`, unlike the stock, price and writes queues: the
+ *   nightly reconcile's slices parse the store's whole stock list, the snapshot
+ *   and the kits map (the reason for the 512 MiB above), and this function's
+ *   p99 reached 37 % of one vCPU on 2026-12-14/17. At 1/3 vCPU that CPU-bound
+ *   work runs 3× slower and puts the slices' 100 s budget at risk, to save a
+ *   few hundred vCPU-seconds a day. `index.test.ts` pins the absence.
  * - NO `secrets:`. The Loja Integrada token lives per conta in Firestore, and a
  *   declared secret missing from Secret Manager fails the whole deploy.
  * - `...tasksInvokerOptions()`: `roles/run.invoker` on this service and
