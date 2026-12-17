@@ -125,11 +125,19 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile
 
+      # firebase-tools and its whole dependency tree come from a committed
+      # lockfile, with every install script off. `id-token: write` puts the OIDC
+      # request token in EVERY step's environment, so code that runs here could
+      # mint the deploy identity: nothing may resolve fresh from the registry at
+      # deploy time. `firebase` is then found on PATH.
       - name: Install firebase-tools
-        run: npm install --global firebase-tools@15.38.1
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix .github/firebase-cli
+          echo "${GITHUB_WORKSPACE}/.github/firebase-cli/node_modules/.bin" >> "$GITHUB_PATH"
 
-      # Before authenticating, so the generator never runs with credentials on
-      # disk. Also runs the rules-gen size gate. The staging variant (:e2e) is
+      # Before authenticating, so the generator never runs with the credentials
+      # file on disk (the OIDC request token is there in every step, see "Install
+      # firebase-tools"). Also runs the rules-gen size gate. The staging variant (:e2e) is
       # never generated here: it opens every e2e_ collection.
       - name: Regenerate firestore.rules
         run: pnpm --filter @delfrance/rules-gen gen:rules

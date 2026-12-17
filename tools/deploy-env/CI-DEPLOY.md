@@ -57,7 +57,12 @@ because the ones that succeeded already carry the new hash.
 
 No retry when retrying cannot help: a predeploy failure (the preflight refused or
 the build broke), any firebase message mentioning `--force`, the unsafe-update
-skip, or a dry run. A codebase that passes only on attempt 2 or 3 shows a warning
+skip, a permission that firebase-tools checks before it changes anything
+(`Missing required permission on project …` and
+`Missing permissions required for functions deploy`), or a dry run. Other
+permission errors are still retried, because a freshly created service agent
+(Eventarc, Pub/Sub) can answer "permission denied" for a few minutes while its
+grants propagate. A codebase that passes only on attempt 2 or 3 shows a warning
 in the run and in the job summary, so a flaky deploy stays visible.
 
 ### Alerts
@@ -71,6 +76,26 @@ nothing on purpose, never open or close an issue.
 
 The issue holds the commit, the run link and the failing step, never firebase's
 output: the repository is public. Read the error in the run's log.
+
+### The firebase-tools it runs
+
+Both deploy workflows install firebase-tools from `.github/firebase-cli`: an
+exact version in its `package.json` and its whole dependency tree locked in a
+committed `package-lock.json`. They install it with
+`npm ci --ignore-scripts`. Nothing is resolved from the registry at deploy time,
+and no install script runs. That matters because the deploy jobs hold
+`id-token: write`, which gives every step, installs included, the means to
+request the deploy identity. Installing before authenticating does not protect
+against that.
+
+To bump it, edit the version in `.github/firebase-cli/package.json`, then
+refresh the lockfile and commit both files:
+
+```powershell
+npm install --package-lock-only --ignore-scripts --prefix .github/firebase-cli
+```
+
+Prove a bump with a dry run of each workflow before the next push deploys it.
 
 ## One-time setup
 
@@ -126,7 +151,20 @@ foreach ($role in 'roles/cloudfunctions.developer','roles/run.admin','roles/clou
 ```
 
 ```powershell
-gcloud iam roles create functionsCiDeployer --project=<project-id> --title="Functions CI deployer" --permissions="firebase.projects.get,resourcemanager.projects.get,resourcemanager.projects.getIamPolicy,serviceusage.services.get,serviceusage.services.list,artifactregistry.repositories.get,secretmanager.secrets.get,secretmanager.secrets.getIamPolicy,secretmanager.secrets.setIamPolicy,secretmanager.versions.get,secretmanager.versions.list" --account=<admin>
+gcloud iam roles create functionsCiDeployer --project=<project-id> --title="Functions CI deployer" --permissions="firebase.projects.get,resourcemanager.projects.get,resourcemanager.projects.getIamPolicy,serviceusage.services.get,serviceusage.services.list,artifactregistry.repositories.get,secretmanager.secrets.get,secretmanager.secrets.getIamPolicy,secretmanager.secrets.setIamPolicy,secretmanager.versions.get,secretmanager.versions.list,cloudfunctions.functions.setIamPolicy" --account=<admin>
+```
+
+`cloudfunctions.functions.setIamPolicy` is for **new HTTPS functions**. Before
+it creates one, firebase-tools checks that the deployer may set who can call it,
+and refuses otherwise with `Missing required permission on project … to deploy
+new HTTPS functions`. The first automatic production deploy failed there when
+the storage codebase gained `erpMcp`. The permission adds no reach:
+`roles/run.admin` already lets the deployer change who may call any Cloud Run
+service, and every gen2 function is one. If you created the role before this
+line, add the permission in place:
+
+```powershell
+gcloud iam roles update functionsCiDeployer --project=<project-id> --add-permissions="cloudfunctions.functions.setIamPolicy" --account=<admin>
 ```
 
 ```powershell
@@ -204,6 +242,12 @@ Get-Content -Raw apps/nfe/functions/.env.deploy.<project-id> | gh secret set FUN
 
 An empty `FUNCTIONS_ENV_*` secret fails that codebase's deploy on purpose: a
 deploy without the file would remove every env var the live functions have.
+
+The workflow reads each `FUNCTIONS_ENV_*` by name, one line per codebase, never
+by a computed `secrets[...]` index. GitHub cannot tell which secret a computed
+index reads, so it sends the runner every secret the repository holds, the NF-e
+certificate included. A new codebase therefore needs its line in the workflow
+too; `deploy-functions-production.test.js` fails until it has one.
 
 **Variables** (environment variables):
 
