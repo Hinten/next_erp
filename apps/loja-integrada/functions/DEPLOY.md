@@ -795,6 +795,74 @@ for the deferred lane; WARNING, `docIds`), which the sweep logs on every pass
 that met a failure. Alert on that WARNING too: a document id that repeats
 across passes is a row on its way to a silent park; read its `erro`.
 
+## Fractional CPU (`cpu: 'gcf_gen1'`)
+
+Four functions run on a fraction of a vCPU instead of the gen2 default of one:
+`filaEstoqueLojaIntegrada`, `filaEscritaLojaIntegrada`, `filaPrecoLojaIntegrada`
+and `pollLojaIntegradaPedidos`. `gcf_gen1` is the CPU that gen1 gave the same
+memory: 1/6 vCPU at this codebase's 256-MiB default. `src/index.test.ts` pins the
+list and each one's `concurrency: 1`.
+
+**Why.** Cloud Run bills a request-based function for the CPU it ALLOCATES while
+a request runs (`run.googleapis.com/container/cpu/allocation_time`), not for the
+CPU it uses. These four spend almost all of that time waiting: the pacer's 2 s
+before every call, the store's round trips, Firestore. Measured in production
+from 2026-12-13 to 12-17 (Cloud Monitoring, per service, read-only):
+
+| Function                   | Billable instance-s over the 5 days        | Busy-hour CPU use, p95 of one vCPU |
+| -------------------------- | ------------------------------------------ | ---------------------------------- |
+| `filaEstoqueLojaIntegrada` | ~20,600 (mostly the 12-16/17 catch-up)     | 1–2 %                              |
+| `filaEscritaLojaIntegrada` | ~5,100 (~1,500 a normal day, ~50 starts)   | 4–6 %                              |
+| `pollLojaIntegradaPedidos` | ~4,800 (~1,440 a day, warm, 1 start a day) | ~1.3 % (p99 5.5 %)                 |
+| `filaLeituraLojaIntegrada` | ~2,300                                     | p99 37 %: stays at one vCPU        |
+
+At 1/6 vCPU the same wall time bills 1/6 of the vCPU-seconds. Memory (GiB-s)
+is unchanged.
+
+**What it does not change.** A cold start runs on Cloud Run's startup CPU boost,
+2 vCPU for the whole start plus 10 s whatever the configured CPU, and is billed
+the same at either setting. So the saving is the WARM time past the boost
+window, and a function whose request fits inside that window saves nothing. That
+is why the schedules that wake a cold instance (`reprocessLojaIntegradaNotifications`
+every 30 minutes, `varrerEscritasLojaIntegrada`, `sweepLojaIntegradaTokenExpiry`,
+`reconciliarEstoqueLojaIntegrada`) keep one vCPU. The Firestore triggers keep it
+too: below one vCPU an instance serves one request, and an event burst against
+an instance limit is answered 429.
+
+**Constraints.**
+
+- Fractional CPU requires `concurrency: 1`; the deploy refuses any other value.
+  The three write queues already had it. The poller gained it: its ticks are 5
+  minutes apart, cut at 300 s and serialized per conta by the lease, so a second
+  tick never needs the same instance.
+- A queue at concurrency 1 needs one instance per concurrent dispatch, or a
+  dispatch may be answered 429 and Cloud Tasks spends an attempt on it.
+  `index.test.ts` pins `maxConcurrentDispatches ≤ maxInstances` for every
+  fractional-CPU queue (1 ≤ 1 for all three).
+- `filaLeituraLojaIntegrada` stays at one vCPU (its docblock): the nightly
+  reconcile's slices parse the store's whole stock list, the snapshot and the
+  kits map at 512 MiB. At 1/3 vCPU that CPU-bound work runs 3× slower inside a
+  100 s slice budget, to save a few hundred vCPU-seconds a day.
+- A function's timeout does not change. The CPU-bound share of a send run (JSON
+  parsing, the diff) is milliseconds at one vCPU, so 6× of it stays far inside
+  the 300 s.
+
+**Verify after the deploy** (read-only, `--configuration` of the project):
+
+```powershell
+gcloud run services describe filaestoquelojaintegrada --region us-central1 --format="value(spec.template.spec.containers[0].resources.limits.cpu,spec.template.spec.containerConcurrency)"
+```
+
+Expect a CPU limit below 1 (about 0.17) and concurrency `1`; the same for
+`filaescritalojaintegrada`, `filaprecolojaintegrada` and
+`polllojaintegradapedidos`. On the next full billing day, per service,
+`run.googleapis.com/container/cpu/allocation_time` should fall to about 1/6 of
+`billable_instance_time` outside cold starts (it was about 1× warm and 2× with
+the boost), and the Cloud Run CPU SKU of the billing report with it.
+
+**Rollback.** Remove the `cpu` line (and the poller's `concurrency: 1`) and
+redeploy that function. The next revision runs at one vCPU again.
+
 ## Runtime env
 
 None of these is a secret and none belongs in Secret Manager. They are read at

@@ -90,7 +90,7 @@ test.describe.serial('Endereços e2e — cliente sub-table + address search', ()
 
   test('finds the cliente by address from the /clientes list', async ({ page }) => {
     await page.goto('/clientes');
-    await page.getByLabel('Buscar cliente por endereço', { exact: true }).fill(logradouro);
+    await page.getByLabel('Buscar cliente', { exact: true }).fill(logradouro);
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
 
     // The collection-group Pipelines search can lag the default expect budget.
@@ -103,9 +103,7 @@ test.describe.serial('Endereços e2e — cliente sub-table + address search', ()
 
   test('shows an empty state when no address matches', async ({ page }) => {
     await page.goto('/clientes');
-    await page
-      .getByLabel('Buscar cliente por endereço', { exact: true })
-      .fill(`${prefix}-inexistente`);
+    await page.getByLabel('Buscar cliente', { exact: true }).fill(`${prefix}-inexistente`);
     await page.getByRole('button', { name: 'Buscar', exact: true }).click();
     await expect(page.getByText('Nenhum cliente encontrado para este endereço.')).toBeVisible({
       timeout: 30_000,
