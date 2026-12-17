@@ -104,8 +104,10 @@ const stateOf = (job) => (job ? (job.conclusion ?? 'pending') : 'missing');
  * jobs API can still serve the earlier snapshot (the gates in this repo hit the
  * same thing: `ci-lanes` SKILL, "the lock RE-READS it"). Only `pending` and
  * `missing` are re-read; a real conclusion is final on the first read.
+ *
+ * `nameFor` maps a leg key to its job name; `rules-deploy-alert.mjs` passes its own.
  */
-export async function readLegs({ github, owner, repo, runId, codebases, sleep }) {
+export async function readLegs({ github, owner, repo, runId, codebases, sleep, nameFor = jobNameFor }) {
   let jobs = [];
   for (let attempt = 1; attempt <= POLL_ATTEMPTS; attempt += 1) {
     const { data } = await github.rest.actions.listJobsForWorkflowRun({
@@ -117,7 +119,7 @@ export async function readLegs({ github, owner, repo, runId, codebases, sleep })
     });
     jobs = data.jobs ?? [];
     const unsettled = codebases.some((c) => {
-      const s = stateOf(jobs.find((j) => j.name === jobNameFor(c)));
+      const s = stateOf(jobs.find((j) => j.name === nameFor(c)));
       return s === 'pending' || s === 'missing';
     });
     if (!unsettled || attempt === POLL_ATTEMPTS) break;
@@ -126,7 +128,7 @@ export async function readLegs({ github, owner, repo, runId, codebases, sleep })
   const legs = {};
   const steps = {};
   for (const c of codebases) {
-    const job = jobs.find((j) => j.name === jobNameFor(c));
+    const job = jobs.find((j) => j.name === nameFor(c));
     legs[c] = stateOf(job);
     steps[c] = (job?.steps ?? [])
       .filter((s) => s.conclusion === 'failure' || s.conclusion === 'cancelled')
@@ -182,43 +184,86 @@ export function trackerBody({ key, reason, run, steps }) {
  * @param {{ runAttempt: number, actor: string }} o.runInfo  values `context` does not carry
  */
 export async function run({ github, context, core, inputs, runInfo, sleep }) {
-  const { owner, repo } = context.repo;
   const codebases = inputs.codebases ? JSON.parse(inputs.codebases) : [];
-  const info = {
-    owner,
-    repo,
-    sha: context.sha,
-    event: context.eventName,
-    serverUrl: context.serverUrl,
-    runNumber: context.runNumber,
-    runAttempt: Number(runInfo.runAttempt),
-    url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
-  };
+  const info = runInfoFrom(context, runInfo.runAttempt);
 
   let legs = {};
   let steps = {};
   if (inputs.planResult === 'success' && inputs.deploy === 'true' && inputs.dryRun !== 'true') {
     ({ legs, steps } = await readLegs({
       github,
-      owner,
-      repo,
+      owner: info.owner,
+      repo: info.repo,
       runId: context.runId,
       codebases,
       sleep: sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
     }));
   }
 
-  const verdicts = decide({ ...inputs, codebases, legs });
+  return applyVerdicts({
+    github,
+    core,
+    info,
+    verdicts: decide({ ...inputs, codebases, legs }),
+    steps,
+    actor: runInfo.actor,
+    label: DEPLOY_ALERT_LABEL,
+    labels: ISSUE_LABELS,
+    titleFor,
+    trackerBody,
+    detailBody,
+    resolvedComment: (key) =>
+      `✅ \`${key}\` deployed to production at \`${info.sha.slice(0, 7)}\` — ${info.url}`,
+  });
+}
+
+/** The run facts every issue body and closing comment cite. */
+export function runInfoFrom(context, runAttempt) {
+  const { owner, repo } = context.repo;
+  return {
+    owner,
+    repo,
+    sha: context.sha,
+    event: context.eventName,
+    serverUrl: context.serverUrl,
+    runNumber: context.runNumber,
+    runAttempt: Number(runAttempt),
+    url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+  };
+}
+
+/**
+ * Open, comment on or close one standing issue per verdict, and assign a new one
+ * to the actor. Shared with `rules-deploy-alert.mjs`, which passes its own label,
+ * titles and bodies.
+ *
+ * A verdict's `action` is `alert`, `resolve`, or `keep` (succeeded, but must not
+ * close the issue: only the rules deploy emits it).
+ */
+export async function applyVerdicts({
+  github,
+  core,
+  info,
+  verdicts,
+  steps,
+  actor,
+  label,
+  labels,
+  titleFor: title,
+  trackerBody: tracker,
+  detailBody: detail,
+  resolvedComment,
+}) {
   if (verdicts.length === 0) {
     core.info('No issue to open or close: nothing was deployed, or this was a dry run.');
     return [];
   }
-
-  const open = await listStandingIssues({ github, owner, repo, label: DEPLOY_ALERT_LABEL });
+  const { owner, repo } = info;
+  const open = await listStandingIssues({ github, owner, repo, label });
   const outcomes = [];
   for (const v of verdicts) {
-    const title = titleFor(v.key);
-    const existing = open.find((i) => i.title === title) ?? null;
+    const name = title(v.key);
+    const existing = open.find((i) => i.title === name) ?? null;
 
     if (v.action === 'alert') {
       const { issue, created } = await raiseStandingIssue({
@@ -226,28 +271,36 @@ export async function run({ github, context, core, inputs, runInfo, sleep }) {
         owner,
         repo,
         existing,
-        title,
-        body: trackerBody({ key: v.key, reason: v.reason, run: info, steps: steps[v.key] }),
-        comment: detailBody({ key: v.key, reason: v.reason, run: info, steps: steps[v.key] }),
-        labels: ISSUE_LABELS,
+        title: name,
+        body: tracker({ key: v.key, reason: v.reason, run: info, steps: steps[v.key] }),
+        comment: detail({ key: v.key, reason: v.reason, run: info, steps: steps[v.key] }),
+        labels,
       });
-      if (created && runInfo.actor) {
+      if (created && actor) {
         try {
           await github.rest.issues.addAssignees({
             owner,
             repo,
             issue_number: issue,
-            assignees: [runInfo.actor],
+            assignees: [actor],
           });
         } catch (err) {
           // Narrow, per CLAUDE.md rule 6: an actor GitHub will not assign (a bot)
           // must not lose the alert itself; anything else is a real failure.
           if (err?.status !== 422 && err?.status !== 404) throw err;
-          core.notice(`#${issue}: could not assign ${runInfo.actor}`);
+          core.notice(`#${issue}: could not assign ${actor}`);
         }
       }
-      core.warning(`${title}: ${created ? 'opened' : 'commented on'} #${issue} — ${v.reason}`);
+      core.warning(`${name}: ${created ? 'opened' : 'commented on'} #${issue} — ${v.reason}`);
       outcomes.push({ key: v.key, action: 'alert', issue, created });
+      continue;
+    }
+
+    // `keep`: the run succeeded but cannot speak for the open issue (the rules
+    // deploy's subset run). Nothing is written.
+    if (v.action === 'keep') {
+      core.info(`${name}: left as it is — ${v.reason}`);
+      outcomes.push({ key: v.key, action: 'skip', reason: v.reason });
       continue;
     }
 
@@ -255,21 +308,15 @@ export async function run({ github, context, core, inputs, runInfo, sleep }) {
       outcomes.push({ key: v.key, action: 'skip', reason: 'deployed, and no issue is open' });
       continue;
     }
-    const recorded = recordedRun(DEPLOY_ALERT_LABEL, existing.body);
+    const recorded = recordedRun(label, existing.body);
     if (!isNewerRun({ runNumber: info.runNumber, runAttempt: info.runAttempt }, recorded)) {
       const reason = `run #${info.runNumber}.${info.runAttempt} is not newer than the recorded failure`;
-      core.info(`${title}: ${reason}`);
+      core.info(`${name}: ${reason}`);
       outcomes.push({ key: v.key, action: 'skip', reason });
       continue;
     }
-    await closeStandingIssue({
-      github,
-      owner,
-      repo,
-      existing,
-      comment: `✅ \`${v.key}\` deployed to production at \`${info.sha.slice(0, 7)}\` — ${info.url}`,
-    });
-    core.info(`${title}: closed #${existing.number}`);
+    await closeStandingIssue({ github, owner, repo, existing, comment: resolvedComment(v.key) });
+    core.info(`${name}: closed #${existing.number}`);
     outcomes.push({ key: v.key, action: 'resolve', issue: existing.number });
   }
   return outcomes;

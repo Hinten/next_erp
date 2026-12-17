@@ -56,9 +56,17 @@ export function parseList(csv) {
  *   OLD run — which would otherwise roll production back to that older commit.
  * - A push with `DEPLOY_FUNCTIONS_AUTO` not `true` deploys nothing. That variable
  *   is the rollout switch and the emergency off switch. A manual dispatch ignores
- *   it, because a human asked.
+ *   it, because a human asked. `deploy-rules-production.yml` reuses this with its
+ *   own switch, named by `autoVariable`.
  */
-export function decideRun({ event, ref, sha, tipSha, autoDeploy }) {
+export function decideRun({
+  event,
+  ref,
+  sha,
+  tipSha,
+  autoDeploy,
+  autoVariable = 'DEPLOY_FUNCTIONS_AUTO',
+}) {
   if (ref !== PRODUCTION_REF) {
     throw new PlanError(`refusing to deploy from \`${ref}\`: only \`${PRODUCTION_REF}\` deploys`);
   }
@@ -77,7 +85,7 @@ export function decideRun({ event, ref, sha, tipSha, autoDeploy }) {
   if (event === 'push' && autoDeploy !== 'true') {
     return {
       deploy: false,
-      reason: 'automatic deploy is OFF (`DEPLOY_FUNCTIONS_AUTO` is not `true`)',
+      reason: `automatic deploy is OFF (\`${autoVariable}\` is not \`true\`)`,
     };
   }
   return { deploy: true, reason: `${event} of \`${sha.slice(0, 7)}\`` };

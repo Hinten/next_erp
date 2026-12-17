@@ -410,6 +410,16 @@ Like `main-red-alert`, no PR can exercise it, so its decisions live in
 `deploy-functions-production.test.js` is the only proof before merge, including
 a line scan of the workflow's permissions, triggers, pins and order of steps.
 
+`deploy-rules-production.yml` is its sibling for `firestore.rules`,
+`firestore.indexes.json` and `storage.rules` (also `UNGATED`, same environment and
+deployer, its own concurrency group and `rules-deploy-red` issues). It regenerates
+`firestore.rules` before deploying and deploys the regenerated file even when it
+differs from the commit. Its preflight refuses a missing or non-Enterprise
+`default` database (a real deploy would CREATE one) and a text-search index that
+matches no live one under firebase-tools' own `indexMatchesSpec` (it would create
+it without its language). A manual subset run never closes its issue. Without `--force` it never
+deletes a live index or TTL policy. Its proof is `deploy-rules-production.test.js`.
+
 ## Adding a lane
 
 1. Copy the `changes` + `gate` pair from `ci-shopee.yml` (the simplest — one
