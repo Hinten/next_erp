@@ -170,6 +170,11 @@ describe('aplicarConferenciaAuditoria', () => {
     motivoIndisponivel: null,
   };
 
+  const semDados = {
+    tarifas: { ...final.tarifas, veredito: 'desconhecido' as const, itens: [] },
+    reputacao: { ...final.reputacao, veredito: 'desconhecido' as const },
+  };
+
   it('concludes a final answer, sums the charges exactly and keeps identity and ciente', () => {
     const anterior = { ...STUB, cienteEm: 7 };
     const out = aplicarConferenciaAuditoria(anterior, final, T0 + DIA);
@@ -232,12 +237,45 @@ describe('aplicarConferenciaAuditoria', () => {
   it('marks an audit that cannot run as indisponivel with its code', () => {
     const out = aplicarConferenciaAuditoria(
       STUB,
-      { ...final, motivoIndisponivel: 'conta-desconectada' },
+      { ...final, motivoIndisponivel: 'pedido-nao-importado' },
       T0,
     );
     expect(out.status).toBe('indisponivel');
-    expect(out.motivoIndisponivel).toBe('conta-desconectada');
+    expect(out.motivoIndisponivel).toBe('pedido-nao-importado');
     expect(out.proximaConferenciaEm).toBeNull();
+  });
+
+  it.each(['conta-desconectada', 'erro-do-canal'])(
+    'keeps re-checking through a transient %s, recording the code',
+    (motivo) => {
+      const out = aplicarConferenciaAuditoria(STUB, { ...final, motivoIndisponivel: motivo }, T0);
+      expect(out.status).toBe('pendente');
+      expect(out.motivoIndisponivel).toBe(motivo);
+      expect(out.proximaConferenciaEm).toBe(T0 + DIA);
+      // ...and still expires once the window has closed.
+      const tarde = aplicarConferenciaAuditoria(
+        STUB,
+        { ...final, motivoIndisponivel: motivo },
+        T0 + 60 * DIA,
+      );
+      expect(tarde.status).toBe('expirada');
+    },
+  );
+
+  it('keeps the last verdict read through an outage, and clears the code on recovery', () => {
+    const lido = aplicarConferenciaAuditoria(STUB, final, T0);
+    expect(lido.tarifas.veredito).toBe('cobradas');
+    const fora = aplicarConferenciaAuditoria(
+      lido,
+      { ...final, ...semDados, motivoIndisponivel: 'conta-desconectada' },
+      T0 + DIA,
+    );
+    expect(fora.tarifas).toEqual(lido.tarifas);
+    expect(fora.reputacao).toEqual(lido.reputacao);
+    expect(fora.conferidoEmUs).toBe(T0 + DIA);
+    const volta = aplicarConferenciaAuditoria(fora, final, T0 + 2 * DIA);
+    expect(volta.motivoIndisponivel).toBeNull();
+    expect(volta.status).toBe('concluida');
   });
 });
 
