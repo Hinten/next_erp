@@ -34,6 +34,7 @@ import { ShopeeContaNotConfiguredError } from '../core/shopee';
 import { ShopeeSemCredencialError } from '../core/tokenStore';
 import { SHOPEE_ORDER_STATUS } from '../pedidos/orderStatusMaps';
 import { FakeDb, asDb } from '../testing/fakeDb';
+import { STATUS_DEVOLUCAO_SHOPEE, STATUS_DEVOLUCAO_TERMINAIS } from './devolucaoMapping';
 import {
   CODIGO_REPUTACAO_SHOPEE,
   CODIGO_TARIFA_SHOPEE,
@@ -84,7 +85,8 @@ function devolucao(extra: Record<string, unknown> = {}): ShopeeReturnDetail {
   return shopeeReturnDetailBodySchema.parse({
     return_sn: RETURN_SN,
     order_sn: ORDER_SN,
-    status: 'ACCEPTED',
+    // A SETTLED return by default — an open one keeps the fee half `pendente`.
+    status: STATUS_DEVOLUCAO_SHOPEE.closed,
     update_time: CRIADA_RECENTE_S,
     create_time: CRIADA_RECENTE_S,
     shipping_fee_responsibility: RESPONSABILIDADE_FRETE_DEVOLUCAO.vendedor,
@@ -252,6 +254,82 @@ describe('tarifas — o escrow do pedido de origem', () => {
       }),
     );
     expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it.each(
+    Object.values(STATUS_DEVOLUCAO_SHOPEE).filter((st) => !STATUS_DEVOLUCAO_TERMINAIS.has(st)),
+  )(
+    'QUASE-FALHA: devolução ABERTA (%s) com o pedido COMPLETED e escrow limpo → pendente, nunca nenhuma',
+    (status) => {
+      // Escrow released first, return charges post after it as adjustments.
+      const r = montarResultadoAuditoriaShopee(
+        entrada({ devolucoes: [{ returnSn: RETURN_SN, detalhe: ok(devolucao({ status })) }] }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    },
+  );
+
+  it('QUASE-FALHA: devolução aberta com frete já cobrado → pendente (não `cobradas`, que encerraria)', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({
+        ...comEscrow({ reverse_shipping_fee: -9 }),
+        devolucoes: [
+          {
+            returnSn: RETURN_SN,
+            detalhe: ok(devolucao({ status: STATUS_DEVOLUCAO_SHOPEE.processing })),
+          },
+        ],
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    expect(r.tarifas.itens.map((i) => i.valorCentavos)).toEqual([900]);
+  });
+
+  it('um status de devolução DESCONHECIDO (ou grafia diferente) é aberto → pendente (falha fechada)', () => {
+    for (const status of ['REFUNDED', 'Closed', ' CLOSED']) {
+      const r = montarResultadoAuditoriaShopee(
+        entrada({ devolucoes: [{ returnSn: RETURN_SN, detalhe: ok(devolucao({ status })) }] }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    }
+  });
+
+  it('uma devolução encerrada e OUTRA aberta → pendente', () => {
+    const r = montarResultadoAuditoriaShopee(
+      entrada({
+        devolucoes: [
+          { returnSn: RETURN_SN, detalhe: ok(devolucao()) },
+          {
+            returnSn: '2611010000000002',
+            detalhe: ok(
+              devolucao({ return_sn: '2611010000000002', status: STATUS_DEVOLUCAO_SHOPEE.judging }),
+            ),
+          },
+        ],
+      }),
+    );
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+  });
+
+  it.each([STATUS_DEVOLUCAO_SHOPEE.closed, STATUS_DEVOLUCAO_SHOPEE.cancelled])(
+    'IGUAL: devolução %s (terminal) com escrow limpo → nenhuma',
+    (status) => {
+      const r = montarResultadoAuditoriaShopee(
+        entrada({ devolucoes: [{ returnSn: RETURN_SN, detalhe: ok(devolucao({ status })) }] }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    },
+  );
+
+  it('NENHUM return_sn conhecido → pendente, nunca nenhuma (nem `cobradas`)', () => {
+    expect(montarResultadoAuditoriaShopee(entrada({ devolucoes: [] })).tarifas.veredito).toBe(
+      VEREDITO_TARIFAS_DEVOLUCAO.pendente,
+    );
+    const comFrete = montarResultadoAuditoriaShopee(
+      entrada({ ...comEscrow({ reverse_shipping_fee: -9 }), devolucoes: [] }),
+    );
+    expect(comFrete.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+    expect(comFrete.tarifas.itens.map((i) => i.valorCentavos)).toEqual([900]);
   });
 
   it('a Shopee NÃO mandou o campo de frete reverso → desconhecido sem motivo, nunca nenhuma', () => {

@@ -42,7 +42,14 @@
  *   (`escrow_amount` "will change before order is completed", and
  *   `get_escrow_detail` carries no release clock) — or any return's
  *   `shipping_fee_responsibility` is `Pending` (or a token this build does not
- *   know) ⇒ `pendente`, with what was found so far;
+ *   know), or any return is still OPEN (its `status` is not in
+ *   `STATUS_DEVOLUCAO_TERMINAIS` — fail closed: only `CLOSED` / `CANCELLED`
+ *   are settled, an unknown token is open), or NO return detail was read at
+ *   all (no `return_sn` known yet) ⇒ `pendente`, with what was found so far.
+ *   ⚠️ A COMPLETED order is not a settled return: the escrow is released first
+ *   and the return's own charges ("Return Handling Fee deduction", the reverse
+ *   shipping) post as adjustments AFTER it, so a return still moving can be
+ *   charged on the next check — `nenhuma` / `cobradas` would stop that check;
  * - final and something found ⇒ `cobradas`;
  * - final, nothing found, and Shopee POSITIVELY sent the return fields
  *   (`reverse_shipping_fee` present) with every adjustment classifiable ⇒
@@ -104,6 +111,7 @@ import {
 
 import { microsDeSegundosShopee, segundosShopeeUtilizaveis } from '../pedidos/orderMapping';
 import { SHOPEE_ORDER_STATUS } from '../pedidos/orderStatusMaps';
+import { STATUS_DEVOLUCAO_TERMINAIS } from './devolucaoMapping';
 
 /* -------------------------------------------------------------------------- */
 /*                         A read, as data — never a throw                     */
@@ -381,6 +389,13 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
   const pendenteResponsabilidade = e.devolucoes.some(
     (d) => d.detalhe.ok && responsabilidadePendente(d.detalhe.valor),
   );
+  // Every detail is read by now (a failed one returned above). An open return
+  // can still be charged after the escrow release; no return read at all is no
+  // evidence the return is over — both keep the half re-checking.
+  const devolucaoAberta = e.devolucoes.some(
+    (d) => d.detalhe.ok && !STATUS_DEVOLUCAO_TERMINAIS.has(d.detalhe.valor.status),
+  );
+  const semDevolucaoLida = e.devolucoes.length === 0;
   const base = {
     totalCentavos: 0,
     itens: [...achadas.itens],
@@ -388,7 +403,7 @@ export function montarTarifas(e: EntradaAuditoriaShopee): TarifasAuditoriaDevolu
     motivo: null,
   };
 
-  if (!escrowFinal || pendenteResponsabilidade) {
+  if (!escrowFinal || pendenteResponsabilidade || devolucaoAberta || semDevolucaoLida) {
     return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente };
   }
   if (achadas.itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };
