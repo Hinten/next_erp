@@ -139,19 +139,44 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile
 
+      # firebase-tools and its whole dependency tree come from a committed
+      # lockfile, with every install script off. `id-token: write` puts the OIDC
+      # request token in EVERY step's environment, so code that runs here could
+      # mint the deploy identity: nothing may resolve fresh from the registry at
+      # deploy time. `firebase` is then found on PATH.
       - name: Install firebase-tools
-        run: npm install --global firebase-tools@15.38.1
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix .github/firebase-cli
+          echo "${GITHUB_WORKSPACE}/.github/firebase-cli/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Write .env.deploy
         env:
-          FUNCTIONS_ENV: ${{ secrets[matrix.secret] }}
+          # One static reference per codebase, never a computed index such as
+          # `secrets[matrix.secret]`: GitHub cannot tell in advance which secret a
+          # computed index reads, so it sends the runner EVERY secret the
+          # repository and the environment hold, the NF-e certificate included.
+          # An unlisted codebase gets '' and its deploy fails on the empty file.
+          FUNCTIONS_ENV: >-
+            ${{ matrix.secret == 'FUNCTIONS_ENV_STORAGE' && secrets.FUNCTIONS_ENV_STORAGE
+            || matrix.secret == 'FUNCTIONS_ENV_NFE' && secrets.FUNCTIONS_ENV_NFE
+            || matrix.secret == 'FUNCTIONS_ENV_MERCADO_LIVRE' && secrets.FUNCTIONS_ENV_MERCADO_LIVRE
+            || matrix.secret == 'FUNCTIONS_ENV_MERCADO_PAGO' && secrets.FUNCTIONS_ENV_MERCADO_PAGO
+            || matrix.secret == 'FUNCTIONS_ENV_MELHOR_ENVIO' && secrets.FUNCTIONS_ENV_MELHOR_ENVIO
+            || matrix.secret == 'FUNCTIONS_ENV_WHATSAPP' && secrets.FUNCTIONS_ENV_WHATSAPP
+            || matrix.secret == 'FUNCTIONS_ENV_SHOPEE' && secrets.FUNCTIONS_ENV_SHOPEE
+            || matrix.secret == 'FUNCTIONS_ENV_LOJA_INTEGRADA' && secrets.FUNCTIONS_ENV_LOJA_INTEGRADA
+            || matrix.secret == 'FUNCTIONS_ENV_AMAZON' && secrets.FUNCTIONS_ENV_AMAZON
+            || '' }}
           DEPLOY_SECRET: ${{ matrix.secret }}
           DEPLOY_CODEBASE: ${{ matrix.codebase }}
           DEPLOY_PKG_DIR: ${{ matrix.pkgDir }}
         run: node .github/scripts/functions-deploy-run.mjs write-env
 
-      # After the install, so no install script runs with credentials on disk. The
-      # credentials file lands at the repo root, outside every `.deploy/*` source.
+      # After the installs, so the credentials file does not exist while they run.
+      # That is not enough on its own (see "Install firebase-tools"): both installs
+      # are lockfile-pinned, pnpm runs only its allow-listed build scripts, and npm
+      # runs none. The credentials file lands at the repo root, outside every
+      # `.deploy/*` source.
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:

@@ -72,6 +72,26 @@ nothing on purpose, never open or close an issue.
 The issue holds the commit, the run link and the failing step, never firebase's
 output: the repository is public. Read the error in the run's log.
 
+### The firebase-tools it runs
+
+Both deploy workflows install firebase-tools from `.github/firebase-cli`: an
+exact version in its `package.json` and its whole dependency tree locked in a
+committed `package-lock.json`. They install it with
+`npm ci --ignore-scripts`. Nothing is resolved from the registry at deploy time,
+and no install script runs. That matters because the deploy jobs hold
+`id-token: write`, which gives every step, installs included, the means to
+request the deploy identity. Installing before authenticating does not protect
+against that.
+
+To bump it, edit the version in `.github/firebase-cli/package.json`, then
+refresh the lockfile and commit both files:
+
+```powershell
+npm install --package-lock-only --ignore-scripts --prefix .github/firebase-cli
+```
+
+Prove a bump with a dry run of each workflow before the next push deploys it.
+
 ## One-time setup
 
 Replace `<project-id>`, `<project-number>` and `<admin>` (the account that
@@ -204,6 +224,12 @@ Get-Content -Raw apps/nfe/functions/.env.deploy.<project-id> | gh secret set FUN
 
 An empty `FUNCTIONS_ENV_*` secret fails that codebase's deploy on purpose: a
 deploy without the file would remove every env var the live functions have.
+
+The workflow reads each `FUNCTIONS_ENV_*` by name, one line per codebase, never
+by a computed `secrets[...]` index. GitHub cannot tell which secret a computed
+index reads, so it sends the runner every secret the repository holds, the NF-e
+certificate included. A new codebase therefore needs its line in the workflow
+too; `deploy-functions-production.test.js` fails until it has one.
 
 **Variables** (environment variables):
 
