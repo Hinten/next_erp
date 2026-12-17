@@ -443,17 +443,17 @@ Firestore:
 - **A shipment ML holds for a later day is SCHEDULED, not retried.** When the
   operator checks out tomorrow's order early, ML answers `pending`/`buffered`
   and refuses the invoice until it releases the shipment at
-  `lead_time.buffering.date`. The task then re-enqueues itself for that time
-  - 5 min (`scheduleTime`; a missing date re-checks hourly; at most
-    `NFE_UPLOAD_MAX_REAGENDAMENTOS` hops, carried in the payload's
-    `reagendamentos`) and logs `outcome: 'agendado'` with `liberacaoEm` /
-    `agendadoPara`. Before this (17/12/2026) such tasks burned their 6 attempts
-    in ~25 min, gave up, and the NF-e never reached ML. Verify after a deploy:
-    an `agendado` line followed, near the release time, by an `enviado` line for
-    the same `nfeId`. ⚠️ The tasks emulator ignores `scheduleTime`
-    (firebase-tools#8254), so only production observes the real delay.
-    Rollback is safe: the previous handler ignores `reagendamentos` and simply
-    retries a scheduled task as before.
+  `lead_time.buffering.date`. The task then re-enqueues itself for five
+  minutes after that time (`scheduleTime`; a missing date re-checks hourly; at
+  most `NFE_UPLOAD_MAX_REAGENDAMENTOS` hops, carried in the payload's
+  `reagendamentos`) and logs `outcome: 'agendado'` with `liberacaoEm` /
+  `agendadoPara`. Before this (17/12/2026) such tasks burned their 6 attempts
+  in ~25 min, gave up, and the NF-e never reached ML. Verify after a deploy:
+  an `agendado` line followed, near the release time, by an `enviado` line for
+  the same `nfeId`. ⚠️ The tasks emulator ignores `scheduleTime`
+  (firebase-tools#8254), so only production observes the real delay.
+  Rollback is safe: the previous handler ignores `reagendamentos` and simply
+  retries a scheduled task as before.
 - The flow's **only Firestore write** is the failure stamp
   `freteInicial.estado = 'error'` on the pedido (the despacho screens' signal).
 - **Cost note**: the trigger performs a single pedido read to filter non-ML
