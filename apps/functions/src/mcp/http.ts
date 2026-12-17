@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import {
+  createOAuthMetadata,
+  mcpAuthMetadataRouter,
+  mcpAuthRouter,
+} from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { OAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { mcpRecords } from '@delfrance/data/admin/collections';
 import { PERM } from '@delfrance/auth';
@@ -229,7 +233,35 @@ export function protocol(actor: Principal) {
   });
   return server;
 }
-let router: ReturnType<typeof mcpAuthRouter> | undefined;
+function authRoutes(cfg: ReturnType<typeof settings>) {
+  const options = {
+    provider: provider(getDb(), cfg),
+    issuerUrl: cfg.issuer,
+    resourceServerUrl: cfg.resource,
+    scopesSupported: scopes,
+    resourceName: 'Next ERP',
+  };
+  // Codex binds its callback to this issuer. Install discovery first so both
+  // documents derive from the same SDK configuration as the OAuth endpoints.
+  const oauthMetadata = {
+    ...createOAuthMetadata(options),
+    authorization_response_iss_parameter_supported: true,
+  };
+  const routes = mcpAuthMetadataRouter({ ...options, oauthMetadata });
+  routes.use('/authorize', (_req, res, next) => {
+    // Successful and declined consents already set iss. The SDK also issues
+    // error redirects before consent, which must carry the same issuer.
+    const redirect = res.redirect.bind(res);
+    res.redirect = (statusOrUrl: number | string, location?: string) => {
+      const url = new URL(typeof statusOrUrl === 'string' ? statusOrUrl : location!);
+      if (url.searchParams.has('error')) url.searchParams.set('iss', cfg.issuer.href);
+      redirect(typeof statusOrUrl === 'number' ? statusOrUrl : 302, url.href);
+    };
+    next();
+  });
+  return routes.use(mcpAuthRouter(options));
+}
+let router: ReturnType<typeof authRoutes> | undefined;
 export const erpMcp = onRequest(
   { ...options, invoker: 'public', cors: false },
   async (req, res) => {
@@ -252,13 +284,7 @@ export const erpMcp = onRequest(
       return;
     }
     if (req.path !== '/mcp') {
-      router ??= mcpAuthRouter({
-        provider: provider(getDb(), cfg),
-        issuerUrl: cfg.issuer,
-        resourceServerUrl: cfg.resource,
-        scopesSupported: scopes,
-        resourceName: 'Next ERP',
-      });
+      router ??= authRoutes(cfg);
       router(req, res, () => {
         if (!res.headersSent) res.sendStatus(404);
       });
@@ -284,11 +310,19 @@ export const erpMcp = onRequest(
           'WWW-Authenticate',
           'Bearer resource_metadata="' +
             cfg.issuer.origin +
-            '/.well-known/oauth-protected-resource/mcp", scope="' +
-            scopes.join(' ') +
-            '"',
+            '/.well-known/oauth-protected-resource/mcp"',
         )
         .sendStatus(401);
+      return;
+    }
+    // The SDK also accepts batches and runs them concurrently. This server
+    // budgets one request per POST, including memory-intensive photo decoding.
+    if (Array.isArray(req.body)) {
+      res.status(400).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Envie uma chamada MCP por solicitação.' },
+      });
       return;
     }
     try {

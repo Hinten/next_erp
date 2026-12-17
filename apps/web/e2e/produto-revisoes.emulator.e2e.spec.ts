@@ -96,6 +96,7 @@ test.describe('Guia do Mercado Livre', () => {
       tabMediId,
       chartIndex: 0,
       chart,
+      reviewedSellerId: 7,
       reviewedBaseline: null,
     };
     const chartPreview = {
@@ -306,6 +307,7 @@ test.describe('Guia do Mercado Livre', () => {
       tabMediId: 't1',
       chartIndex: 0,
       chart,
+      reviewedSellerId: 7,
       reviewedBaseline: null,
     };
     const confirmation = 'Conferi as medidas com o fornecedor.';

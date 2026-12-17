@@ -6,7 +6,7 @@ import { PERM } from '@delfrance/auth';
 import { mcpRecords, mlChartOperationCollection } from '@delfrance/data/admin/collections';
 import { docIdSchema, type MlSizeChart } from '@delfrance/schemas';
 import { findChartRow } from '@delfrance/schemas/mercado-livre';
-import { authorize, denied, recent, requireBits, type Principal } from './auth';
+import { authorize, denied, digest, expiry, recent, requireBits, type Principal } from './auth';
 import { marketplaceRemote, marketplaceTools } from './marketplace';
 import { catalogTools } from './catalog';
 import { contextTools } from './context';
@@ -124,8 +124,16 @@ export function boundedJson(value: unknown, limit = 400_000): string {
   return raw;
 }
 const ref = (db: Firestore, key: string) => mcpRecords.proposals.docRef(db, {}, key);
-function unpack(data: FirebaseFirestore.DocumentData | undefined, actor: Principal, bits: bigint) {
+function unpack(
+  data: FirebaseFirestore.DocumentData | undefined,
+  actor: Principal,
+  bits: bigint,
+  lease?: string,
+) {
   if (!data || data.uid !== actor.uid) throw denied();
+  if (lease && (data.photoLease !== lease || data.leaseUntil <= Date.now())) throw denied();
+  if (!lease && data.leaseUntil > Date.now())
+    throw new McpError('Fotos em processamento. Aguarde até três minutos e recarregue a proposta.');
   const row = schema.parse(JSON.parse(z.string().parse(data.json)));
   requireBits(bits, checkTool(row.tool).permissions);
   return row;
@@ -334,6 +342,7 @@ async function receipt(db: Firestore, tx: Transaction, row: Proposal) {
   if (
     value.kind !== 'sync' ||
     value.id !== operationId ||
+    value.reviewedSellerId !== row.send?.reviewedSellerId ||
     value.chartIndex !== row.send?.chartIndex ||
     !isDeepStrictEqual(value.desired, row.send?.chart)
   )
@@ -400,7 +409,15 @@ export async function review(
     assertApproval(previous, command.confirmations);
   }
   const external = approve ? await remote(db, actor, name, previous.input) : undefined;
-  if (approve && name === 'organizar_fotos') {
+  const photoLease = approve && name === 'organizar_fotos' ? randomUUID() : undefined;
+  const ownerLock = photoLease
+    ? mcpRecords.credentials.docRef(
+        db,
+        {},
+        'photos-' + digest(JSON.stringify([previous.input.owner, previous.input.id])),
+      )
+    : null;
+  if (photoLease && ownerLock) {
     // Avoid promoting an already obsolete upload. The actual attach below
     // repeats this check after Storage I/O, including the new arquivo anchors.
     await db.runTransaction(async (tx) => {
@@ -412,12 +429,27 @@ export async function review(
         row.input,
       );
       if (!unchanged(row, result)) throw new McpError('Fotos alteradas. Revise a proposta.');
+      // Serialize both the decision on this revision and all MCP promotions to the
+      // same owner. The lease outlives the function timeout, including a lost response.
+      if ((await tx.get(ownerLock)).get('leaseUntil') > Date.now())
+        throw new McpError('Já existe um envio de fotos para este cadastro.');
+      const leaseUntil = Date.now() + 180_000;
+      tx.set(ownerLock, { photoLease, leaseUntil, expiraEm: expiry(leaseUntil) });
+      tx.update(ref(db, key), { photoLease, leaseUntil });
+      tx.create(mcpRecords.audit.docRef(db, {}, photoLease), {
+        action: 'promote',
+        proposalId: key,
+        revision: row.revision,
+        uid: actor.uid,
+        updatedAt: Date.now(),
+      });
     });
     await promote(db, actor, previous.input);
   }
   return db.runTransaction(async (tx) => {
     const bits = await authorize(db, tx, actor, tool.permissions);
-    const row = unpack((await tx.get(ref(db, key))).data(), actor, bits);
+    const row = unpack((await tx.get(ref(db, key))).data(), actor, bits, photoLease);
+    if (ownerLock && (await tx.get(ownerLock)).get('photoLease') !== photoLease) throw denied();
     if (row.revision !== command.revision || row.tool !== name)
       throw new McpError('Revisão desatualizada.');
     const next = {
@@ -466,6 +498,7 @@ export async function review(
         }
       } else next.status = command.decision === 'reject' ? 'rejected' : 'changes';
     }
+    if (ownerLock) tx.delete(ownerLock);
     return persist(db, tx, actor, next);
   });
 }

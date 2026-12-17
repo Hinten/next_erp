@@ -144,6 +144,7 @@ describe('catalog review', () => {
       tabMediId: 't1',
       chartIndex: 0,
       chart,
+      reviewedSellerId: 7,
       reviewedBaseline: null,
     };
     const proposal: Proposal = {

@@ -137,6 +137,7 @@ export function chartHarness(chart = CHART) {
       operationId = randomUUID(),
       recoveryChartId?: string,
       reviewedBaseline?: string,
+      reviewedSellerId?: number,
     ) =>
       syncSizeCharts({ db: db as unknown as Firestore, api, integracaoId: 'account' }, 'table', {
         operationId,
@@ -144,6 +145,7 @@ export function chartHarness(chart = CHART) {
         chart,
         recoveryChartId,
         reviewedBaseline,
+        reviewedSellerId,
       }),
   };
 }

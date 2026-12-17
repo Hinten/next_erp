@@ -111,6 +111,8 @@ export const mlSizeChartSyncRequestSchema = z.object({
   chartIndex: z.number().int().nonnegative(),
   chart: mlSizeChartWriteSchema,
   recoveryChartId: z.string().min(1).nullable().optional(),
+  /** The seller inspected in the ERP. Required by MCP even for an initial chart POST. */
+  reviewedSellerId: z.number().int().positive().nullable().optional(),
   /** A reviewed remote version for an existing chart proposed via MCP. */
   reviewedBaseline: z
     .string()

@@ -41,25 +41,55 @@ its existing chart sync journal. This adds no App Hosting backend.
 | `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                      | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.               |
 
 Register only callbacks you control. A local public client with a fixed
-loopback port could use the following registration.
+loopback port can use this value for `ERP_MCP_CLIENTS`.
 
 ```json
 [{ "clientId": "next-erp-local", "redirectUri": "http://127.0.0.1:54321/callback" }]
 ```
 
-Point the client at `<ERP_MCP_ISSUER>/mcp`. Use authorization code with
-PKCE S256, a new random state and the exact resource URL. Submit the same
-redirect URI and resource at token exchange. Configure public client
-authentication (`none`). Clients requiring dynamic registration need
-a registered client configuration before connecting. Browser callbacks
-also support exact HTTPS URLs on `chatgpt.com`.
+## Connect Codex
+
+Use a pre-registered public client. The default Codex callback can use a
+different port for each login. This deployment checks the exact registered
+URI, so configure the callback URL **and** listener port before registration.
+For the example above, place these top-level settings before any table in
+`~/.codex/config.toml`. They apply to other OAuth servers too. Codex also
+supports per-server overrides for existing configurations. See
+[Codex MCP registration and callbacks](https://developers.openai.com/codex/mcp/).
+
+```toml
+mcp_oauth_callback_url = "http://127.0.0.1:54321/callback"
+mcp_oauth_callback_port = 54321
+```
+
+Replace the example origin with the deployed issuer, keeping `/mcp` in
+both flags. Check that the callback printed during registration matches
+the configured URI exactly. Codex can initiate login during registration.
+Review the requested scopes before authorizing. Use the explicit login
+command for read access. The
+[Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
+describes the registration and scope flags.
+
+```sh
+codex mcp add next-erp --url https://mcp.example.com/mcp --oauth-client-id next-erp-local --oauth-resource https://mcp.example.com/mcp
+codex mcp login next-erp --scopes catalog.read
+```
+
+For other clients, use authorization code with PKCE S256, a new random
+state and the exact resource URL. Submit the same redirect URI and resource
+at token exchange. Configure public client authentication (`none`). Browser
+callbacks also support exact HTTPS URLs on `chatgpt.com`. Discovery advertises
+issuer identification. The callback's `iss` must match the discovery issuer,
+including its trailing slash. Removing a callback invalidates pending requests
+and sessions for that client and callback when the updated configuration is active.
 
 Request `catalog.read` first. Add `catalog.propose` to draft changes,
 `photos.stage` for private images, `context.write` for automatic summaries,
 and `offline_access` for rotating refresh tokens. The operator checks the
 client and permissions on the ERP consent page. Code lifetime is one minute,
 access lifetime is at most ten minutes, and offline grants last up to seven
-days. Refresh replay revokes the grant. The server limits usage to 120 units
+days. Refresh replay revokes the grant. Send a single JSON-RPC message per
+HTTP POST. The server limits usage to 120 units
 per UID per minute, with larger requests costing ten. Keep access tokens
 and download URLs out of logs.
 

@@ -203,7 +203,13 @@ it('only copies a staged image into Storage on ERP approval and links the approv
     uploadIds: [uploadId],
   });
   expect((await file.exists())[0]).toBe(false);
-  expect(await review(db, operator, approve(requestId))).toMatchObject({ status: 'applied' });
+  const races = await Promise.allSettled([
+    review(db, operator, approve(requestId)),
+    review(db, operator, approve(requestId)),
+  ]);
+  expect(races.filter((r) => r.status === 'fulfilled')).toMatchObject([
+    { value: { status: 'applied' } },
+  ]);
   expect((await file.exists())[0]).toBe(true);
   expect((await product.get()).get('fotos')).toHaveLength(1);
 });

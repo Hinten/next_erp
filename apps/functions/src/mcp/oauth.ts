@@ -45,6 +45,15 @@ export function settings() {
   return { issuer, web, clients, resource: new URL('/mcp', issuer) };
 }
 type Settings = ReturnType<typeof settings>;
+/** A deployment can withdraw just one callback without retiring the client ID. */
+export function registeredCallback(
+  config: Settings,
+  grant: { clientId: string; redirectUri: string },
+) {
+  return config.clients.some(
+    (c) => c.clientId === grant.clientId && c.redirectUri === grant.redirectUri,
+  );
+}
 const secret = () => randomBytes(32).toString('base64url');
 const failure = () => new InvalidGrantError('Authorization no longer valid.');
 const grantSchema = z.object({
@@ -109,6 +118,7 @@ export async function consent(
     const control = await tx.get(controlRef(db));
     if (
       !info.success ||
+      !registeredCallback(config, info.data) ||
       info.data.expiresAt <= Date.now() ||
       info.data.resource !== config.resource.href ||
       control.get('enabled') === false ||
@@ -149,7 +159,7 @@ export async function bearer(db: Firestore, token: string, config: Settings): Pr
     s.accessUntil <= Date.now() ||
     s.expiresAt <= Date.now() ||
     s.resource !== config.resource.href ||
-    !config.clients.some((c) => c.clientId === s.clientId)
+    !registeredCallback(config, s)
   )
     throw failure();
   const mask = await activeUser(s.uid, s.authTime, BigInt(s.mask));
@@ -183,9 +193,10 @@ export function provider(db: Firestore, config: Settings): OAuthServerProvider {
       const requested = params.scopes?.length ? [...new Set(params.scopes)] : ['catalog.read'];
       if (
         params.resource?.href !== resource ||
-        !config.clients.some(
-          (c) => c.clientId === client.client_id && c.redirectUri === params.redirectUri,
-        ) ||
+        !registeredCallback(config, {
+          clientId: client.client_id,
+          redirectUri: params.redirectUri,
+        }) ||
         !params.state ||
         params.state.length > 1024 ||
         requested.some((s) => !scopes.includes(s)) ||
@@ -214,6 +225,7 @@ export function provider(db: Firestore, config: Settings): OAuthServerProvider {
       const value = codeSchema.safeParse((await credentials(db, code).get()).data());
       if (
         !value.success ||
+        !registeredCallback(config, value.data) ||
         value.data.clientId !== client.client_id ||
         value.data.expiresAt <= Date.now()
       )
@@ -228,6 +240,7 @@ export function provider(db: Firestore, config: Settings): OAuthServerProvider {
         const control = await tx.get(controlRef(db));
         if (
           !grant.success ||
+          !registeredCallback(config, grant.data) ||
           grant.data.expiresAt <= Date.now() ||
           grant.data.clientId !== client.client_id ||
           grant.data.redirectUri !== redirectUri ||
@@ -264,6 +277,7 @@ export function provider(db: Firestore, config: Settings): OAuthServerProvider {
         const s = parsed.data;
         if (
           s.clientId !== client.client_id ||
+          !registeredCallback(config, s) ||
           s.resource !== resource ||
           (audience && audience.href !== resource) ||
           s.revoked ||

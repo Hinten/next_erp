@@ -6,7 +6,7 @@ import { getAuth, type UserRecord } from 'firebase-admin/auth';
 import { z } from 'zod';
 import { mcpRecords, usuarioCollection } from '@delfrance/data/admin/collections';
 import { getDb } from '../lib/admin';
-import { consent, settings } from './oauth';
+import { bearer, consent, provider, settings } from './oauth';
 
 it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool discovery and revocation', async () => {
   if (!process.env.FIRESTORE_EMULATOR_HOST || process.env.GCLOUD_PROJECT !== 'demo-erp')
@@ -51,8 +51,20 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
     expect(deny.headers.get('www-authenticate')).toContain(
       '/.well-known/oauth-protected-resource/mcp',
     );
+    expect(deny.headers.get('www-authenticate')).not.toContain('scope=');
     const metadata = await fetch(url + '/.well-known/oauth-protected-resource/mcp');
-    expect(await metadata.json()).toMatchObject({ resource });
+    expect(await metadata.json()).toMatchObject({
+      resource,
+      authorization_servers: [issuer + '/'],
+      scopes_supported: expect.arrayContaining(['catalog.read', 'catalog.propose']),
+    });
+    const discovery = await fetch(url + '/.well-known/oauth-authorization-server');
+    expect(await discovery.json()).toMatchObject({
+      issuer: issuer + '/',
+      authorization_response_iss_parameter_supported: true,
+      token_endpoint: issuer + '/token',
+      authorization_endpoint: issuer + '/authorize',
+    });
     const verifier = 'Q'.repeat(70);
     const params = new URLSearchParams({
       client_id: 'qa',
@@ -60,17 +72,36 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
       response_type: 'code',
       state: 'state',
       resource,
-      scope: 'catalog.read',
+      scope: 'catalog.read offline_access',
       code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     });
+    const invalid = new URLSearchParams(params);
+    invalid.set('scope', 'unregistered');
+    const invalidStart = await fetch(url + '/authorize?' + invalid, { redirect: 'manual' });
+    const invalidCallback = new URL(invalidStart.headers.get('location')!);
+    expect(invalidCallback.searchParams.get('error')).toBe('invalid_request');
+    expect(invalidCallback.searchParams.get('iss')).toBe(issuer + '/');
     const start = await fetch(url + '/authorize?' + params, { redirect: 'manual' });
     expect(start.status).toBe(302);
     const requestId = new URL(start.headers.get('location')!).searchParams.get('requestId')!;
+    const changed = {
+      ...settings(),
+      clients: [{ clientId: 'qa', redirectUri: 'http://127.0.0.1:1338/callback' }],
+    };
+    const withdrawn = provider(db, changed);
+    const client = (await withdrawn.clientsStore.getClient('qa'))!;
+    await expect(consent(db, actor, requestId, changed, true)).rejects.toThrow();
     const result = z
       .object({ redirect: z.string() })
       .parse(await consent(db, actor, requestId, settings(), true));
-    const code = new URL(result.redirect).searchParams.get('code')!;
+    const callback = new URL(result.redirect);
+    expect(callback.searchParams.get('iss')).toBe(issuer + '/');
+    const code = callback.searchParams.get('code')!;
+    await expect(withdrawn.challengeForAuthorizationCode(client, code)).rejects.toThrow();
+    await expect(
+      withdrawn.exchangeAuthorizationCode(client, code, undefined, redirectUri, changed.resource),
+    ).rejects.toThrow();
     const exchange = (code_verifier: string) =>
       fetch(url + '/token', {
         method: 'POST',
@@ -85,9 +116,14 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
       });
     expect((await exchange('x'.repeat(70))).status).toBe(400);
     const token = z
-      .object({ access_token: z.string() })
+      .object({ access_token: z.string(), refresh_token: z.string() })
       .parse(await (await exchange(verifier)).json());
-    const list = () =>
+    await expect(bearer(db, token.access_token, changed)).rejects.toThrow();
+    await expect(
+      withdrawn.exchangeRefreshToken(client, token.refresh_token, undefined, changed.resource),
+    ).rejects.toThrow();
+    const listMessage = { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} };
+    const list = (body: unknown = listMessage) =>
       fetch(url + '/mcp', {
         method: 'POST',
         headers: {
@@ -95,8 +131,11 @@ it('uses OAuth S256 through HTTP, including metadata, a bad verifier, tool disco
           accept: 'application/json, text/event-stream',
           authorization: 'Bearer ' + token.access_token,
         },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+        body: JSON.stringify(body),
       });
+    const batch = await list([listMessage, { ...listMessage, id: 3 }]);
+    expect(batch.status).toBe(400);
+    expect(await batch.json()).toMatchObject({ error: { code: -32600 } });
     const response = await list();
     expect(response.status).toBe(200);
     const body = await response.text();

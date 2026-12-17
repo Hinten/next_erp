@@ -8,7 +8,7 @@ import { descriptors, protocol } from './http';
 import { owner, recent, scopes, type Principal } from './auth';
 import { revise } from './context';
 import { photoBytes, orderPhotos } from './photos';
-import { settings } from './oauth';
+import { registeredCallback, settings } from './oauth';
 import {
   assertApproval,
   boundedJson,
@@ -132,6 +132,23 @@ describe('MCP protocol', () => {
       JSON.stringify([{ clientId: 'bad', redirectUri: 'https://chatgpt.com.attacker.test/' }]),
     );
     expect(() => settings()).toThrow();
+  });
+  it('binds current registrations to the exact client and callback, including the port and query', () => {
+    vi.stubEnv('ERP_MCP_ISSUER', 'https://mcp.test');
+    vi.stubEnv('ERP_MCP_WEB_ORIGIN', 'https://erp.test');
+    const registration = { clientId: 'local', redirectUri: 'http://127.0.0.1:54321/callback' };
+    const other = { clientId: 'other', redirectUri: 'http://127.0.0.1:54322/callback' };
+    vi.stubEnv('ERP_MCP_CLIENTS', JSON.stringify([registration, other]));
+    const cfg = settings();
+    expect(registeredCallback(cfg, registration)).toBe(true);
+    for (const redirectUri of [
+      other.redirectUri,
+      registration.redirectUri + '?extra=1',
+      registration.redirectUri + '/other',
+      registration.redirectUri.replace('127.0.0.1', 'localhost'),
+    ]) {
+      expect(registeredCallback(cfg, { ...registration, redirectUri })).toBe(false);
+    }
   });
 });
 describe('integrity of the reviewed data', () => {

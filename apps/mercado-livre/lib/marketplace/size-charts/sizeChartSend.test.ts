@@ -24,6 +24,34 @@ const edited = (value = '91') => ({
 });
 
 describe('saved chart send protocol', () => {
+  it('checks the reviewed seller before a first POST and cannot rebind its operation on resume', async () => {
+    const draft = { ...CHART, id: null, rows: CHART.rows!.map((row) => ({ ...row, id: null })) };
+    const h = chartHarness(draft);
+    const id = randomUUID();
+    await expect(h.send(draft, id, undefined, undefined, 99)).rejects.toMatchObject({
+      code: 'CHART_CONFLICT',
+    });
+    expect(h.calls).toEqual([{ method: 'GET', path: '/users/me', body: null }]);
+    await expect(h.send(draft, id, undefined, undefined, 7)).rejects.toMatchObject({
+      code: 'CHART_CONFLICT',
+    });
+    expect(h.calls).toHaveLength(1);
+    const result = await h.send(draft, randomUUID(), undefined, undefined, 7);
+    expect(result.status).toBe('completed');
+    expect(h.calls.slice(1).map((c) => c.method + ' ' + c.path)).toEqual([
+      'GET /users/me',
+      'POST /catalog/charts',
+    ]);
+  });
+  it('rejects the wrong seller before a reviewed update even if the remote chart matches the baseline', async () => {
+    const h = chartHarness();
+    const chart = edited();
+    h.saved(chart);
+    await expect(
+      h.send(chart, randomUUID(), undefined, chartFingerprint(h.remote), 42),
+    ).rejects.toMatchObject({ code: 'CHART_CONFLICT' });
+    expect(h.calls.map((c) => c.path)).toEqual(['/users/me']);
+  });
   it('refuses an approved chart after a different seller-side edit, before mutating ML', async () => {
     const h = chartHarness();
     const inspected = chartFingerprint(h.remote);
@@ -45,6 +73,7 @@ describe('saved chart send protocol', () => {
     const original = structuredClone(h.db.docs('tabMedi').get('table')!);
     const result = await h.send(chart);
     expect(result.status).toBe('completed');
+    expect(h.calls.some((c) => c.path === '/users/me')).toBe(false);
     expect(h.calls.filter((c) => c.method !== 'GET')).toEqual([
       { method: 'PUT', path: '/catalog/charts/501', body: { names: { MLB: 'Renamed' } } },
       {

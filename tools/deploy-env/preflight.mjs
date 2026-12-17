@@ -302,7 +302,8 @@ const CODEBASES = {
     deployConfig: 'firebase.functions.deploy.json',
     buildScript: 'apps/functions/build.mjs',
     deployDoc: 'apps/functions/DEPLOY.md',
-    inlined: { FUNCTIONS_REGION: null },
+    // A blank service account leaves the MCP endpoints disabled.
+    inlined: { FUNCTIONS_REGION: null, ERP_MCP_ML_SERVICE_ACCOUNT: '' },
     tasksRegionVar: 'FUNCTIONS_REGION',
     // No App Hosting backend enqueues this one — `processarBalanco` is enqueued
     // by the `finalizarBalanco` callable and by itself, both inside the codebase.

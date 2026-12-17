@@ -339,6 +339,7 @@ describe('size guides through the ERP proposal boundary', () => {
     expect(mlSizeChartSyncRequestSchema.parse(result.send)).toMatchObject({
       operationId: ctx.id,
       chart: sent,
+      reviewedSellerId: 7,
       reviewedBaseline: 'a'.repeat(64),
     });
     expect(tx.create).not.toHaveBeenCalled();

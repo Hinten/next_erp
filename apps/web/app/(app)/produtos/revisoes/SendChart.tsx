@@ -21,6 +21,7 @@ const sendSchema = mlSizeChartSyncRequestSchema
   .extend({
     integracaoId: z.string().min(1),
     tabMediId: z.string().min(1),
+    reviewedSellerId: z.number().int().positive(),
   })
   .refine((v) => !v.chart.id || Boolean(v.reviewedBaseline));
 
@@ -132,9 +133,9 @@ export function SendChart({
             onClose={() => setConfirm(false)}
           >
             <Text size="sm">
-              A guia {send.chart.nome} será enviada à conta {send.integracaoId} com{' '}
-              {send.chart.rows?.length ?? 0} linhas. As alterações podem aparecer nas ofertas
-              vinculadas.
+              A guia {send.chart.nome} será enviada à conta {send.integracaoId} (vendedor{' '}
+              {send.reviewedSellerId}) com {send.chart.rows?.length ?? 0} linhas. As alterações
+              podem aparecer nas ofertas vinculadas.
             </Text>
           </ConfirmAction>
         )}
