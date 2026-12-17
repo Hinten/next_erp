@@ -40,6 +40,7 @@ import { IntegracaoColumnFilter } from './IntegracaoColumnFilter';
 import { formatIntegracaoFilterValue, type IntegracaoLookup } from './integracaoLookup';
 import { NfColumnFilter } from './NfColumnFilter';
 import { useVendedorPreset } from './VendedorFiltro';
+import { buscaReferenciaDevolucao } from './ReferenciaDevolucaoFilter';
 import { PedidoRowReadsContext, usePedidoRowReadPrefetch } from './rowReadPrefetch';
 import { PedidoSingleRowDetails } from './PedidoSingleRowDetails';
 import { PrintComumDialog } from './print/PrintComumDialog';
@@ -343,6 +344,7 @@ export function PedidosListView({ direcao, extraActions = [] }: PedidosListViewP
             db={getFirebaseFirestore()}
             meta={pedidoMeta}
             queryParams={{ ehSaida: cfg.ehSaida }}
+            search={direcao === 'entrada' ? buscaReferenciaDevolucao : undefined}
             presetFilters={presetFilters}
             virtualColumns={virtualColumns}
             fields={{
