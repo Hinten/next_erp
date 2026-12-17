@@ -233,6 +233,7 @@ export {
   isFreteSelecionavelManualmente,
   modalidadeFreteSchema,
   pacoteFreteSchema,
+  rastreiosPacotes,
   podeAutorizarDespacho,
   reboqueSchema,
   seedFreteInicial,
@@ -2293,6 +2294,7 @@ export * from './tiktokCsv';
 export {
   alternativasBuscaPedido,
   buscaInteligentePedido,
+  rastreioCorreios,
   buscaNumeroPedido,
   type BuscaNumeroPedido,
 } from './pedido/buscaNumero';
