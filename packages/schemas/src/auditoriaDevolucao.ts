@@ -440,6 +440,16 @@ function precisaReconferir(veredito: string, motivo: string | null): boolean {
   );
 }
 
+/**
+ * Codes that describe an OUTAGE, not a fact about the devolução: the audit keeps
+ * re-checking through them (until the window closes). A reconnected conta or a
+ * recovered channel then answers on the next sweep.
+ */
+export const MOTIVOS_INDISPONIVEL_TRANSITORIOS: ReadonlySet<string> = new Set([
+  MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada,
+  MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+]);
+
 /** Σ `valorCentavos` — integers, so the sum is exact. */
 function somaCentavos(itens: ReadonlyArray<ValorAuditoriaDevolucao>): number {
   return itens.reduce((acc, item) => acc + item.valorCentavos, 0);
@@ -451,7 +461,11 @@ function somaCentavos(itens: ReadonlyArray<ValorAuditoriaDevolucao>): number {
  * WHAT. Identity (`canal`, `entradaId`, `integracaoId`, `criadaEmUs`) and the
  * operator's `cienteEm` always come from `anterior`.
  *
- * - `motivoIndisponivel` ⇒ `indisponivel`, no next check;
+ * - a TRANSIENT `motivoIndisponivel` ({@link MOTIVOS_INDISPONIVEL_TRANSITORIOS}: the
+ *   conta was disconnected, the channel errored) ⇒ still `pendente`, with the code
+ *   recorded, and the last verdict READ is kept — an outage must neither close the
+ *   audit for good nor erase what an earlier check found;
+ * - any other `motivoIndisponivel` ⇒ `indisponivel`, no next check;
  * - a half that still needs a look ⇒ `pendente`, next check after the backoff —
  *   or right after an `emRisco` deadline when that comes sooner — unless the
  *   window ({@link JANELA_AUDITORIA_DEVOLUCAO_DIAS}) has closed ⇒ `expirada`;
@@ -473,16 +487,26 @@ export function aplicarConferenciaAuditoria(
     tentativas,
   };
 
-  if (resultado.motivoIndisponivel !== null) {
+  const motivo = resultado.motivoIndisponivel;
+  const transitorio = motivo !== null && MOTIVOS_INDISPONIVEL_TRANSITORIOS.has(motivo);
+  if (motivo !== null && !transitorio) {
     return {
       ...base,
       status: STATUS_AUDITORIA_DEVOLUCAO.indisponivel,
-      motivoIndisponivel: resultado.motivoIndisponivel,
+      motivoIndisponivel: motivo,
       proximaConferenciaEm: null,
     };
   }
+  if (transitorio && anterior.conferidoEmUs !== null) {
+    // Keep what the last successful read found; only the clock and the code move.
+    base.tarifas = anterior.tarifas;
+    base.reputacao = anterior.reputacao;
+    base.referencias = anterior.referencias;
+  }
+  base.motivoIndisponivel = motivo;
 
   const pendente =
+    transitorio ||
     precisaReconferir(resultado.tarifas.veredito, resultado.tarifas.motivo) ||
     precisaReconferir(resultado.reputacao.veredito, resultado.reputacao.motivo);
   if (!pendente) {
