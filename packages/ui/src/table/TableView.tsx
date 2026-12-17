@@ -392,6 +392,13 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
    */
   search?: {
     placeholder?: string;
+    renderControl?: (props: {
+      value: string;
+      onChange: (value: string) => void;
+      loading: boolean;
+    }) => ReactNode;
+    formatChip?: (term: string) => string;
+    emptyMessage?: string;
     toFilters: (term: string) => ReadonlyArray<PipelineFieldFilter>;
     toForcedOrderBy?: (term: string) => { field: string; direction?: 'asc' | 'desc' } | undefined;
     resolveIds?: SearchIdResolver;
@@ -720,14 +727,15 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     [searchConfig, searchTerm, db],
   );
   // Pagination extends the successful stage. Filters, term and refresh restart it.
-  const smartColumn = !searchTerm
-    ? Object.keys(filters).find(
-        (field) =>
-          filters[field]?.smart &&
-          fieldOverrides[field]?.textFilter?.smartFallbacks &&
-          (isPipelineSupported(db) || filters[field]?.predicate),
-      )
-    : undefined;
+  const smartColumn =
+    !searchTerm || (searchConfig?.renderControl && !stages.length)
+      ? Object.keys(filters).find(
+          (field) =>
+            filters[field]?.smart &&
+            fieldOverrides[field]?.textFilter?.smartFallbacks &&
+            (isPipelineSupported(db) || filters[field]?.predicate),
+        )
+      : undefined;
   const columnFallbacks = smartColumn
     ? (fieldOverrides[smartColumn]?.textFilter?.smartFallbacks?.(
         String(filters[smartColumn]!.value),
@@ -758,7 +766,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // While a resolution is in flight we do not yet know WHICH mode the term
   // belongs to, so neither mode may run: issuing the filter search first would
   // paint rows for a term that is about to resolve to different ones.
-  const searchResolving = searchResolve.loading || (!!stage && !!searchResolve.error);
+  // A custom control can encode a relationship, with no direct field fallback.
+  const resolutionFailed = !!searchResolve.error && (!!stage || !!searchConfig?.renderControl);
+  const searchResolving = searchResolve.loading || resolutionFailed;
 
   // The page's own extra filters, widened by whatever the search term implies.
   // Kept as one value so every downstream consumer (serial, empty-list guard,
@@ -808,7 +818,8 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
         fields: filterableFields,
         labelFor: (f) => fieldOverrides[f.key]?.label ?? f.label,
         formatters: filterValueFormatters,
-        search: searchTerm,
+        search:
+          searchTerm && searchConfig?.formatChip ? searchConfig.formatChip(searchTerm) : searchTerm,
       }),
     // filtersSerial stands in for the `filters` object content.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filtersSerial stands in for filters: a value key, not an identity
@@ -817,6 +828,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       filterableFields,
       fieldOverrides,
       filterValueFormatters,
+      searchConfig?.formatChip,
       searchTerm,
       smartColumn,
       stageIndex,
@@ -898,8 +910,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   const lookupLoading =
     (lookupActive && subLookup.loading) || searchResolve.loading || (ranked && !ranking);
   // No eligible ids yet (or no matches) → don't query the whole collection.
-  const lookupEmpty =
-    (combinedIds !== undefined && combinedIds.length === 0) || (!!stage && !!searchResolve.error);
+  const lookupEmpty = (combinedIds !== undefined && combinedIds.length === 0) || resolutionFailed;
   const idIn = combinedIds;
   // Is the row set restricted to a resolved id list at all — from EITHER
   // source, and including while one is still resolving? Only the pipeline can
@@ -2292,13 +2303,22 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
             </Group>
           )}
 
-          {searchConfig && (
-            <SearchBar
-              placeholder={searchConfig.placeholder}
-              value={searchTerm}
-              onChange={setSearch}
-            />
-          )}
+          {searchConfig?.renderControl
+            ? searchConfig.renderControl({
+                value: searchTerm,
+                onChange: (term) => {
+                  if (term && term === searchTerm) setRefreshKey((key) => key + 1);
+                  else setSearch(term);
+                },
+                loading: searchResolve.loading,
+              })
+            : searchConfig && (
+                <SearchBar
+                  placeholder={searchConfig.placeholder}
+                  value={searchTerm}
+                  onChange={setSearch}
+                />
+              )}
 
           {rankedFilter?.renderControl({
             value: ranked ? rankValue : undefined,
@@ -2524,7 +2544,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
                         colSpan={visibleColumns.length + (selectionEnabled ? 1 : 0)}
                         align="center"
                       >
-                        <Text c="dimmed">Nenhum resultado.</Text>
+                        <Text c="dimmed">
+                          {searchTerm && searchConfig?.emptyMessage && !searchResolve.error
+                            ? searchConfig.emptyMessage
+                            : 'Nenhum resultado.'}
+                        </Text>
                       </Table.Td>
                     </Table.Tr>
                   )}
