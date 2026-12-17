@@ -251,7 +251,7 @@ function fullBundle(opts: {
     pedido: opts.pedido ?? {},
     operacao: { ...OP, ehExterior: false, indIntermed: '0', infCpl: null },
     filial: { sede: { estado: 'SP' } },
-    cliente: {},
+    cliente: CLIENTE_PF,
     enderecoDest: { estado: 'SP' },
     entrega: { tipo: 'enderecoFiscal' },
     integracaoPath: 'integracao/I-1',
@@ -1506,6 +1506,60 @@ describe('isInterstateFor — delivery UF over fiscal UF (#422)', () => {
     );
     // Near-miss: the same bundle as a domestic sale does follow the delivery UF.
     expect(isInterstateFor(bundleWith(OP, {}, { dest: 'EX' }, outroEndereco('SP')))).toBe(false);
+  });
+});
+
+/**
+ * The destinatário's identity is judged before a número exists (2026-12-17):
+ * a cadastro with no kind and no document reached generation inside the
+ * allocation transaction, and `POST /emitir` answered a bare 500 that apps/web
+ * reads as "may have been sent". Synthetic documents.
+ */
+describe('assertNotaBuildable — the destinatário identity', () => {
+  const items = [item({})];
+  const comCliente = (cliente: Record<string, unknown>) =>
+    ({ ...bundleWith(OP), clienteId: 'C-1', cliente }) as unknown as PedidoBundle;
+
+  it('refuses a cliente with no tipo and no document, naming pedido and cliente', () => {
+    const msg = orchestratorMessage(() =>
+      assertNotaBuildable(comCliente({ tipo: null, cpf_cnpj: null, nome: 'X' }), items, false),
+    );
+    expect(msg).toMatch(/^pedido 'PED-TEST': destinatário \(cliente 'C-1'\) — /);
+    expect(msg).toContain('missing cpf_cnpj / idEstrangeiro');
+  });
+
+  it('a cliente with no tipo but a valid CPF is buildable (legacy parity)', () => {
+    expect(
+      assertNotaBuildable(
+        comCliente({ tipo: null, cpf_cnpj: '11144477735', nome: 'Cliente Legado' }),
+        items,
+        false,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('⚠️ NEAR-MISS: the same cliente with a wrong check digit is refused before allocation', () => {
+    expect(
+      orchestratorMessage(() =>
+        assertNotaBuildable(
+          comCliente({ tipo: null, cpf_cnpj: '11144477734', nome: 'Cliente Legado' }),
+          items,
+          false,
+        ),
+      ),
+    ).toMatch(/not a valid CPF or CNPJ/);
+  });
+
+  it('a PJ IE that is not one is refused before allocation too', () => {
+    expect(
+      orchestratorMessage(() =>
+        assertNotaBuildable(
+          comCliente({ tipo: '1', cpf_cnpj: '11222333000181', ie: 'abc', nome: 'Empresa' }),
+          items,
+          false,
+        ),
+      ),
+    ).toMatch(/is not a valid inscrição estadual/);
   });
 });
 

@@ -1,5 +1,11 @@
 # Deploying `apps/nfe/functions` (codebase `nfe`)
 
+> **Production** deploys of this codebase run from CI once it is switched on: a
+> push to `production` runs `.github/workflows/deploy-functions-production.yml`
+> (`tools/deploy-env/CI-DEPLOY.md`). The steps below stay for staging and for
+> anything CI refuses (it never passes `--force`). Never run them against
+> production while a CI deploy is in progress.
+
 The async NF-e reconciler Cloud Functions — `reconciliarNfe` (`onTaskDispatched`)
 and `nfeReconcileSweep` (`onSchedule`). They **execute the reconcile/sweep
 in-process** (the shared handlers in `apps/nfe/lib/nfe/handlers/`) — no HTTP hop

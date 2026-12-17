@@ -22,9 +22,13 @@ vi.mock('@delfrance/ui', () => ({
 }));
 
 it.each([
+  [0n, []],
   [PERM.cliente.delete, ['Excluir']],
-  [PERM.pedido.read, ['Ver pedidos do cliente']],
-  [PERM.pedido.read | PERM.cliente.delete, ['Ver pedidos do cliente', 'Excluir']],
+  [PERM.pedido.read, ['Ver pedidos do cliente', 'Ver devoluções do cliente']],
+  [
+    PERM.pedido.read | PERM.cliente.delete,
+    ['Ver pedidos do cliente', 'Ver devoluções do cliente', 'Excluir'],
+  ],
 ] as const)(
   'shows customer actions independently for permission mask %s',
   (permissions, labels) => {

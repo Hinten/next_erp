@@ -2,6 +2,7 @@ import {
   aggregateTotals,
   buildEnderecoEntrega,
   buildEntrega,
+  buildIdentidadeDest,
   buildImpostoXml,
   buildPagXml,
   buildTotalXml,
@@ -139,7 +140,8 @@ export function ajusteDoItem(bundle: PedidoBundle, it: FiscalItem): AjusteIbsCbs
 /**
  * The part of a nota that can fail on operator-fixable data, projected ONCE
  * for both generation and the batch pre-flight so they cannot drift: the
- * delivery address (unresolvable → refused), the document rules (a nota SEFAZ
+ * delivery address (unresolvable → refused), the destinatário's identity
+ * (`validarDestinatario`), the document rules (a nota SEFAZ
  * would reject whatever its items say), the per-item projection (CFOP / NCM /
  * unidade / vDesc / imposto, in that order), and the `<entrega>` group's own
  * wire checks. Every failure is an `NFeOrchestratorError` naming the pedido.
@@ -160,6 +162,7 @@ function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, em
     modoGruposFor(bundle),
   );
   const enderecoDest = validarEnderecos(bundle, enderecoEntrega);
+  validarDestinatario(bundle);
   const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao, bundle.integracaoPath);
   return { genItems, enderecoDest, enderecoEntrega, infIntermed };
 }
@@ -302,6 +305,30 @@ function validarEnderecos(bundle: PedidoBundle, enderecoEntrega: Endereco | null
     if (err instanceof NFePartiesError) {
       throw new NFeOrchestratorError(
         `pedido '${bundle.pedidoId}': delivery address — ${err.message}`,
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * Dry-run the library's `buildIdentidadeDest` — the part of `dest` generation
+ * builds from the cadastro's kind, document and IE — so a destinatário the nota
+ * cannot identify (no kind, no document, a wrong check digit, an IE that is not
+ * one) fails as an operator-fixable `NFeOrchestratorError` (400) naming the
+ * pedido and the cliente, BEFORE a número is allocated. Left to generation it
+ * was neither: on the single path `POST /emitir` answered a bare 500, which
+ * apps/web reads as "the NF-e may have been sent" although nothing was written
+ * (return DEV-000026, 2026-12-17); on the batch path the class is not carried,
+ * so it would burn a número (#506).
+ */
+function validarDestinatario(bundle: PedidoBundle): void {
+  try {
+    buildIdentidadeDest(bundle.cliente, bundle.operacao.ehExterior);
+  } catch (err) {
+    if (err instanceof NFePartiesError) {
+      throw new NFeOrchestratorError(
+        `pedido '${bundle.pedidoId}': destinatário (cliente '${bundle.clienteId}') — ${err.message}`,
       );
     }
     throw err;

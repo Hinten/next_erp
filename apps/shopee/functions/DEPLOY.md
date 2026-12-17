@@ -1,5 +1,11 @@
 # Deploying the Shopee Cloud Functions (codebase `shopee`)
 
+> **Production** deploys of this codebase run from CI once it is switched on: a
+> push to `production` runs `.github/workflows/deploy-functions-production.yml`
+> (`tools/deploy-env/CI-DEPLOY.md`). The steps below stay for staging and for
+> anything CI refuses (it never passes `--force`). Never run them against
+> production while a CI deploy is in progress.
+
 These functions are a **deploy-artifact sub-build** of `@delfrance/shopee-app`
 — not a pnpm workspace package. `scripts/prepare-deploy.mjs` esbuild-bundles
 `src/index.ts` into a single ESM file, writes a minimal workspace-free

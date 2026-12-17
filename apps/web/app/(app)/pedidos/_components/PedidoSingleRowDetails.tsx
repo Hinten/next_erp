@@ -7,6 +7,7 @@ import {
   Anchor,
   Badge,
   Box,
+  Button,
   Group,
   Paper,
   SimpleGrid,
@@ -15,29 +16,38 @@ import {
   Text,
   Title,
 } from '@mantine/core';
-import { skipToken, useQuery } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery } from '@tanstack/react-query';
 import { getDoc } from 'firebase/firestore';
+import { PERM } from '@delfrance/auth';
 import { formatReais } from '@delfrance/core/money';
 import { useSnapshot } from '@delfrance/data/hooks';
 import {
+  ESTADO_FRETE,
+  INTEGRACAO_FRETE,
   ORIGEM_INCIDENTE_LABELS,
   STAGE_CLAIM_LABELS,
   STATUS_CLAIM,
   STATUS_CLAIM_LABELS,
   TIPO_INCIDENTE_LABELS,
+  TIPO_RESOLUCAO,
   TIPO_RESOLUCAO_LABELS,
   flattenPedidoItens,
   itemSubtotal,
   nomeDoItem,
   normalizeProdutoId,
+  parseRef,
+  toOuterRefOrNull,
   type Incidente,
   type ItemDoPedido,
   type Pedido,
 } from '@delfrance/schemas';
 import { ProdutoFotoCell } from '@/components/ProdutoFotoCell';
+import { usePermission } from '@/lib/auth/usePermission';
 import { incidenteCollection } from '@/lib/data/incidenteCollection';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
+import { useFreightClient } from '@/lib/freight/client';
+import { freightErrorMessage } from '@/lib/freight/errorMessage';
 import { formatDateTime, formatQuantidade } from '@/lib/pedido-print/format';
 
 function ItemResumo({ item }: { item: ItemDoPedido }) {
@@ -116,7 +126,95 @@ function ItemResumo({ item }: { item: ItemDoPedido }) {
   );
 }
 
-function IncidenteResumo({ incidente }: { incidente: Incidente }) {
+function etiquetaDevolucaoId(resolucao: Incidente['resolucao']): string | null {
+  const frete = resolucao?.frete;
+  const id = frete?.printLabelId;
+  if (
+    !frete ||
+    typeof id !== 'string' ||
+    !id.trim() ||
+    id.includes('/') ||
+    frete.compraPendente ||
+    frete.codigoDevolucao ||
+    frete.validadeCodigo ||
+    frete.estado === ESTADO_FRETE.cancelado ||
+    frete.estado === ESTADO_FRETE.suspenso ||
+    (frete.externalOptionIntegracao != null &&
+      frete.externalOptionIntegracao !== INTEGRACAO_FRETE.melhorEnvios)
+  ) {
+    return null;
+  }
+  const conta = toOuterRefOrNull(frete.integracaoFreteOuterRef);
+  if (!conta || parseRef(conta).collection !== 'int_frete') return null;
+
+  const devolucao =
+    frete.operacaoIncidente == null
+      ? frete.ehReverso === true || resolucao?.tipo === TIPO_RESOLUCAO.etiquetaDeDevolucao
+      : frete.operacaoIncidente === 'devolucao';
+  return devolucao ? id : null;
+}
+
+function ReimprimirEtiquetaDevolucao({
+  pedidoId,
+  incidenteId,
+}: {
+  pedidoId: string;
+  incidenteId: string;
+}) {
+  const { allowed } = usePermission(PERM.pedido.read | PERM.frete.read);
+  const client = useFreightClient();
+  const falha = 'Não foi possível abrir a etiqueta de devolução.';
+  const etiqueta = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      if (!client) throw new Error(falha);
+      const resultado = await client.incidente({ pedidoId, incidenteId, acao: 'imprimir' });
+      if (resultado.tipo !== 'documento') throw new Error(falha);
+      return resultado.url;
+    },
+  });
+  if (!allowed || !client) return null;
+
+  return (
+    <Stack gap={4} mt={4}>
+      <Group gap="xs">
+        <Button
+          type="button"
+          size="compact-sm"
+          variant="light"
+          loading={etiqueta.isPending}
+          onClick={() =>
+            etiqueta.mutate(undefined, {
+              onSuccess: (url) => {
+                window.open(url, '_blank', 'noopener,noreferrer');
+              },
+            })
+          }
+        >
+          Reimprimir etiqueta de devolução
+        </Button>
+        {etiqueta.data && (
+          <Anchor href={etiqueta.data} target="_blank" rel="noopener noreferrer" size="sm">
+            Abrir etiqueta
+          </Anchor>
+        )}
+      </Group>
+      {etiqueta.isError && (
+        <Alert color="red">{freightErrorMessage(etiqueta.error) ?? falha}</Alert>
+      )}
+    </Stack>
+  );
+}
+
+function IncidenteResumo({
+  incidente,
+  pedidoId,
+  incidenteId,
+}: {
+  incidente: Incidente;
+  pedidoId: string;
+  incidenteId: string;
+}) {
   const {
     origem,
     timestamp,
@@ -129,6 +227,7 @@ function IncidenteResumo({ incidente }: { incidente: Incidente }) {
   } = incidente;
   // A local resolution does not close a marketplace claim.
   const aberto = claimStatus != null ? claimStatus === STATUS_CLAIM.aberta : !resolucao;
+  const etiquetaId = etiquetaDevolucaoId(resolucao);
   return (
     <Paper component="article" withBorder p="sm">
       <Stack gap={4}>
@@ -162,6 +261,13 @@ function IncidenteResumo({ incidente }: { incidente: Incidente }) {
             {formatReais(resolucao.valor)}
           </Text>
         )}
+        {etiquetaId && (
+          <ReimprimirEtiquetaDevolucao
+            key={`${pedidoId}/${etiquetaId}`}
+            pedidoId={pedidoId}
+            incidenteId={incidenteId}
+          />
+        )}
       </Stack>
     </Paper>
   );
@@ -187,7 +293,7 @@ function IncidentesResumo({ pedidoId }: { pedidoId: string }) {
         Incidentes e reclamações
       </Title>
       {ordenados.map(({ id, data }) => (
-        <IncidenteResumo key={id} incidente={data} />
+        <IncidenteResumo key={id} incidente={data} pedidoId={pedidoId} incidenteId={id} />
       ))}
     </Stack>
   );

@@ -1,0 +1,8 @@
+{
+  "name": "deploy-firebase-cli",
+  "private": true,
+  "description": "The firebase-tools the production deploy workflows run, locked with its whole dependency tree by package-lock.json and installed with `npm ci --ignore-scripts`. Not a pnpm workspace member. Bump: edit the version, then `npm install --package-lock-only --ignore-scripts --prefix .github/firebase-cli`. Guarded by packages/config-eslint/rules/deploy-functions-production.test.js.",
+  "dependencies": {
+    "firebase-tools": "15.38.1"
+  }
+}
