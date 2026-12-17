@@ -196,8 +196,10 @@ function podeRemover(atual: Pick<ProdutoMercadoLivreLink, 'id' | 'estado'> | und
  * The ref is REBUILT rather than read off a member, matching
  * `VariacoesAnuncioTable`: every writer stores it through
  * `variacaoMercadoLivreLinkCollection.parse()` and `toOuterRef` normalises to
- * the `documents/…` form, so an exact `==` is safe and rides the declared
- * `produtoMercadoLivreOuterRef` COLLECTION_GROUP index.
+ * the `documents/…` form, so an exact `==` is safe. It rides the
+ * `(produtoMercadoLivreOuterRef, __name__)` COLLECTION_GROUP index — `getDocs`
+ * orders by `__name__`, which the plain index cannot serve (see
+ * `lib/data/listenLookups.indexes.test.ts`).
  */
 async function membrosDoAnuncio(db: Firestore, produtoId: string, linkDocId: string) {
   const snap = await getDocs(
