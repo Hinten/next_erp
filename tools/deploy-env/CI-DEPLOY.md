@@ -57,7 +57,12 @@ because the ones that succeeded already carry the new hash.
 
 No retry when retrying cannot help: a predeploy failure (the preflight refused or
 the build broke), any firebase message mentioning `--force`, the unsafe-update
-skip, or a dry run. A codebase that passes only on attempt 2 or 3 shows a warning
+skip, a permission that firebase-tools checks before it changes anything
+(`Missing required permission on project …` and
+`Missing permissions required for functions deploy`), or a dry run. Other
+permission errors are still retried, because a freshly created service agent
+(Eventarc, Pub/Sub) can answer "permission denied" for a few minutes while its
+grants propagate. A codebase that passes only on attempt 2 or 3 shows a warning
 in the run and in the job summary, so a flaky deploy stays visible.
 
 ### Alerts
@@ -146,7 +151,20 @@ foreach ($role in 'roles/cloudfunctions.developer','roles/run.admin','roles/clou
 ```
 
 ```powershell
-gcloud iam roles create functionsCiDeployer --project=<project-id> --title="Functions CI deployer" --permissions="firebase.projects.get,resourcemanager.projects.get,resourcemanager.projects.getIamPolicy,serviceusage.services.get,serviceusage.services.list,artifactregistry.repositories.get,secretmanager.secrets.get,secretmanager.secrets.getIamPolicy,secretmanager.secrets.setIamPolicy,secretmanager.versions.get,secretmanager.versions.list" --account=<admin>
+gcloud iam roles create functionsCiDeployer --project=<project-id> --title="Functions CI deployer" --permissions="firebase.projects.get,resourcemanager.projects.get,resourcemanager.projects.getIamPolicy,serviceusage.services.get,serviceusage.services.list,artifactregistry.repositories.get,secretmanager.secrets.get,secretmanager.secrets.getIamPolicy,secretmanager.secrets.setIamPolicy,secretmanager.versions.get,secretmanager.versions.list,cloudfunctions.functions.setIamPolicy" --account=<admin>
+```
+
+`cloudfunctions.functions.setIamPolicy` is for **new HTTPS functions**. Before
+it creates one, firebase-tools checks that the deployer may set who can call it,
+and refuses otherwise with `Missing required permission on project … to deploy
+new HTTPS functions`. The first automatic production deploy failed there when
+the storage codebase gained `erpMcp`. The permission adds no reach:
+`roles/run.admin` already lets the deployer change who may call any Cloud Run
+service, and every gen2 function is one. If you created the role before this
+line, add the permission in place:
+
+```powershell
+gcloud iam roles update functionsCiDeployer --project=<project-id> --add-permissions="cloudfunctions.functions.setIamPolicy" --account=<admin>
 ```
 
 ```powershell

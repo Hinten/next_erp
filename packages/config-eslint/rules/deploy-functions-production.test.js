@@ -212,6 +212,15 @@ describe('functions deploy run: which failures are retried', () => {
       'colour codes around the text',
       '\x1b[1m\x1b[31mError:\x1b[39m\x1b[22m functions predeploy error: Command terminated',
     ],
+    [
+      // The first automatic production deploy spent ~8 minutes retrying this.
+      'the IAM pre-check for a new HTTPS function',
+      'Error: Missing required permission on project \x1b[1mp\x1b[22m to deploy new HTTPS functions. The permission \x1b[1mcloudfunctions.functions.setIamPolicy\x1b[22m is required to deploy the following functions:\n- erpMcp',
+    ],
+    [
+      'the act-as pre-check on the App Engine account',
+      'Error: Missing permissions required for functions deploy. You must have permission iam.serviceAccounts.ActAs on service account p@appspot.gserviceaccount.com.',
+    ],
   ])('does not retry %s', (_, output) => {
     expect(classifyAttempt({ exitCode: 1, output }).verdict).toBe('fatal');
   });
