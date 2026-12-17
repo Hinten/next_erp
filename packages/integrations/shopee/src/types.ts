@@ -1443,6 +1443,33 @@ export const shopeeTenureInfoSchema = z
 export type ShopeeTenureInfo = z.infer<typeof shopeeTenureInfoSchema>;
 
 /**
+ * One row of `order_income.order_adjustment` — a manual or automatic money
+ * correction Shopee applied to THIS order after the sale (read by the return
+ * audit, `apps/shopee/lib/shopee/devolucoes/auditoria.ts`).
+ *
+ * ⚠️ UNVERIFIED on a BR wire: nobody has captured a body that carries one. The
+ * page documents `amount` (float, signed — a deduction is NEGATIVE), `date`
+ * (seconds), `currency` and `adjustment_reason`, a FREE label in English
+ * ("Return Handling Fee deduction" since 2026-12-03, "Return Refund deduction").
+ * The label is kept VERBATIM — never an enum, never trimmed: the audit's
+ * classifier folds it at its own call site, where a near-miss test pins the
+ * fold's scope.
+ *
+ * ⚠️ NAMED rather than inlined, for the {@link shopeeEscrowKitItemSchema} reason:
+ * the response-numbers guard is LINE-based.
+ */
+export const shopeeOrderAdjustmentSchema = z
+  .object({
+    amount: wireNumber().nullable().default(null),
+    adjustment_reason: z.string().nullable().default(null),
+    /** SECONDS. ⚠️ Diagnostics only — nothing orders on it. */
+    date: wireInt().nullable().catch(null),
+    currency: z.string().nullable().default(null),
+  })
+  .passthrough();
+export type ShopeeOrderAdjustment = z.infer<typeof shopeeOrderAdjustmentSchema>;
+
+/**
  * `order_income` — the order-level money. `.passthrough()` still carries the
  * ~70 floats nothing reads (the SG body alone sends 88 keys).
  *
@@ -1508,7 +1535,32 @@ export const shopeeOrderIncomeSchema = z
     seller_return_refund: wireNumber().nullable().default(null),
     /** Declared for the refund step (17). */
     drc_adjustable_refund: wireNumber().nullable().default(null),
+    /**
+     * Σ of `order_adjustment[].amount` — the return audit's cross-check: a
+     * non-zero total with an unreadable list means an adjustment it could not
+     * classify, never "no adjustment".
+     */
     total_adjustment_amount: wireNumber().nullable().default(null),
+    /**
+     * The RETURN shipping the seller was charged. ⚠️ BR wire UNVERIFIED (sign and
+     * presence): the audit reads its magnitude, and an ABSENT key (`null`) as
+     * "not sent" — never as zero.
+     */
+    reverse_shipping_fee: wireNumber().nullable().default(null),
+    /** The part of `reverse_shipping_fee` the seller-protection programme covered. Same caveats. */
+    rsf_seller_protection_fee_claim_amount: wireNumber().nullable().default(null),
+    /** A failed delivery's return-to-seller shipping. Same caveats. */
+    final_return_to_seller_shipping_fee: wireNumber().nullable().default(null),
+    /**
+     * ⚠️ Per-ROW `.catch(null)` and a list-level `.catch(null)`: one drifted row
+     * (or a drifted list) must never cost the WHOLE escrow parse, which is this
+     * order's money. A `null` row is counted by the reader, a `null` list reads
+     * as "not readable" — see {@link shopeeOrderAdjustmentSchema}.
+     */
+    order_adjustment: z
+      .array(shopeeOrderAdjustmentSchema.nullable().catch(null))
+      .nullable()
+      .catch(null),
     shipping_seller_protection_fee_amount: wireNumber().nullable().default(null),
     /** ⚠️ "could be negative or positive" — the page's own sample is `-10`. No bound. */
     final_shipping_fee: wireNumber().nullable().default(null),
@@ -4796,8 +4848,11 @@ export type ShopeeSearchPackageListResponse = z.infer<typeof shopeeSearchPackage
  * they do not name — so a buyer datum never exists past `shopeeCall`: not on
  * the returned object, not in a `ShopeeSchemaError` re-parse, not in a future
  * `console.log(detalhe)`. The allow-list is SHRUNK to what the app reads
- * (#1525 R-11); `item[]`, `activity[]`, `dispute_reason`,
- * `compensation_amount_list`, `needs_logistics` and every warehouse /
+ * (#1525 R-11) — plus the BR-only fields the return AUDIT reads
+ * (`shipping_fee_responsibility` and its reason, the two flags, and
+ * `seller_compensation.compensation_amount_list`); `item[]`, `activity[]`,
+ * `dispute_reason`,
+ * `needs_logistics` and every warehouse /
  * reverse-leg field beyond the two status tokens are NOT declared, and each is
  * a one-line addition the day a reader needs it. The cost is the point: a
  * field Shopee adds tomorrow is dropped too.
@@ -4907,6 +4962,16 @@ function grafiasDaLogisticaReversa(v: unknown): unknown {
 }
 
 /**
+ * One entry of `seller_compensation.compensation_amount_list` — a STRIP object
+ * (only these two keys survive). NAMED so the response-numbers guard sees its
+ * amount line, which a `z.union([...])` would hide.
+ */
+const itemDeCompensacao = z.object({
+  compensation_type: texto(),
+  compensation_amount: dinheiro(),
+});
+
+/**
  * The inner payload of `get_return_detail` — a STRIP object (see the block
  * comment).
  *
@@ -4942,6 +5007,17 @@ export const shopeeReturnDetailBodySchema = z.preprocess(
         seller_compensation_status: texto(),
         seller_compensation_due_date: segundos(),
         compensation_amount: dinheiro(),
+        /**
+         * BR — the compensation's breakdown. ⚠️ The page TYPES it a list and its
+         * SAMPLE prints ONE object (`{ compensation_type, compensation_amount }`),
+         * so BOTH parse (the `kit_items` precedent) and a reader normalises to
+         * an array. A drifted value reads `null` and never costs the return.
+         * Declared for the return audit; no verdict reads it yet.
+         */
+        compensation_amount_list: z
+          .union([itemDeCompensacao, z.array(itemDeCompensacao.nullable().catch(null))])
+          .nullable()
+          .catch(null),
       })
       .nullable()
       .catch(null),
@@ -4956,6 +5032,25 @@ export const shopeeReturnDetailBodySchema = z.preprocess(
       })
       .nullable()
       .catch(null),
+    /*
+     * The BR-only fields the return AUDIT reads (`apps/shopee/lib/shopee/
+     * devolucoes/auditoria.ts`) — these four plus
+     * `seller_compensation.compensation_amount_list`. ⚠️ None has been seen on a
+     * BR wire — every one is optional and tolerant, so a body without them
+     * parses exactly as before and the importer (`devolucaoMapping.ts`) is
+     * unaffected.
+     */
+    /**
+     * Who pays the return shipping — `Pending` | `Seller` | `Shopee` on the page,
+     * a FREE string here (the importer's status rule: a fourth token must parse).
+     * ⚠️ "Seller" is decided BEFORE Easy Return coverage, so the audit confirms it
+     * against the escrow amounts and never trusts it alone.
+     */
+    shipping_fee_responsibility: texto(),
+    /** int32 0…11 on the page — the reason code behind the responsibility, verbatim. */
+    shipping_fee_responsibility_reason: wireInt().nullable().catch(null),
+    is_refund_amount_adjusted: flag(),
+    is_partial_quantity_return: flag(),
   }),
 );
 /** What `get_return_detail` carries under `response`. */
@@ -5263,3 +5358,64 @@ export const shopeeGenerateKitImageSchema = wrappedOp(
   z.object({ kit_image: z.string() }).passthrough(),
 );
 export type ShopeeGenerateKitImage = z.infer<typeof shopeeGenerateKitImageSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                 Account health — metric sources (return audit)             */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * The response schema of `v2.account_health.get_metric_source_detail` — which
+ * ORDERS a seller metric counted this period. The path, the request shape, the
+ * guard, the metric ids and the page reader live in `accountHealth.ts`; this
+ * block only reads.
+ *
+ * ⚠️ NOTHING here has been seen on a wire — not BR, not the SG sandbox. The
+ * shape is read off the page: one `response` holding `total_count` and one list
+ * PER METRIC FAMILY (`nfr_order_list`, `cancellation_order_list`,
+ * `return_refund_order_list`, plus lists for metrics the audit does not read,
+ * which ride `.passthrough()`). So every list and every row is tolerant: a
+ * drifted row is a `null` in place (counted by the reader), a drifted list
+ * reads `null`, and neither ever costs the page.
+ *
+ * ⚠️ `.passthrough()`, the module default: a metric row carries an order id and
+ * Shopee's own classification — no buyer datum.
+ */
+
+/** One order a metric counted. The type fields are the page's int codes, verbatim. */
+export const shopeeMetricSourceOrderSchema = z
+  .object({
+    order_sn: z.preprocess(paraIdOpaco, z.string().min(1)),
+    /** NFR (metrics 3/88): 1 system cancellation · 2 seller cancellation · 3 return refund. */
+    non_fulfillment_type: wireInt().nullable().catch(null),
+    /** Cancellation (metrics 42/91): 1 system · 2 seller. */
+    cancellation_type: wireInt().nullable().catch(null),
+  })
+  .passthrough();
+export type ShopeeMetricSourceOrder = z.infer<typeof shopeeMetricSourceOrderSchema>;
+
+/** A metric's order list: per-ROW `null` sentinel, list-level `null` when unreadable. */
+function listaDeFonteDeMetrica() {
+  return z.array(shopeeMetricSourceOrderSchema.nullable().catch(null)).nullable().catch(null);
+}
+
+/** The inner payload of `get_metric_source_detail` — ONE page of one metric. */
+export const shopeeMetricSourceDetailPayloadSchema = z
+  .object({
+    /** The ECHO of the requested metric — diagnostics only, `.catch(null)`. */
+    metric_id: wireInt().nullable().catch(null),
+    /**
+     * How many rows the metric holds this period — the PAGING TERMINATOR's
+     * bound. ⚠️ Unreadable ⇒ `null`, and the reader then stops on the first
+     * short page instead of trusting a number it could not read.
+     */
+    total_count: wireInt().nullable().catch(null),
+    nfr_order_list: listaDeFonteDeMetrica(),
+    cancellation_order_list: listaDeFonteDeMetrica(),
+    return_refund_order_list: listaDeFonteDeMetrica(),
+  })
+  .passthrough();
+export type ShopeeMetricSourceDetail = z.infer<typeof shopeeMetricSourceDetailPayloadSchema>;
+
+/** `GET /api/v2/account_health/get_metric_source_detail` — WRAPPED under `response`. */
+export const shopeeMetricSourceDetailSchema = wrappedOp(shopeeMetricSourceDetailPayloadSchema);
+export type ShopeeMetricSourceDetailEnvelope = z.infer<typeof shopeeMetricSourceDetailSchema>;

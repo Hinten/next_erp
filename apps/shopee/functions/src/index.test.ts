@@ -83,6 +83,7 @@ const {
   processShopeeNfeUpload,
   processShopeeNotification,
   processShopeePriceSync,
+  reconferirAuditoriasDevolucaoShopee,
   reprocessShopeeNotifications,
   sendShopeeStock,
   sweepShopeeAuthorizationExpiry,
@@ -125,6 +126,7 @@ const AGENDAMENTOS = {
   sweepShopeeStockReconciliacao,
   sweepShopeeAutoArrange,
   sweepShopeeReturns,
+  reconferirAuditoriasDevolucaoShopee,
 } as const;
 
 /**
@@ -474,7 +476,7 @@ describe('sweepShopeeAutoArrange (arranjo automático, passo 15b)', () => {
     // validated after the package's last push no push is documented at all, so
     // this tick is the PRIMARY signal and lists the package at most five minutes
     // after Shopee clears `invoice_pending`. The MINUTES are chosen, not
-    // inherited — every one is ≡ 2 (mod 5), which no minute of the nine
+    // inherited — every one is ≡ 2 (mod 5), which no minute of the ten
     // fixed-minute crons is (the derived test below); the two `every N minutes`
     // siblings have no fixed minute to avoid.
     expect(gatilhoDe(sweepShopeeAutoArrange).schedule).toBe(
@@ -483,9 +485,9 @@ describe('sweepShopeeAutoArrange (arranjo automático, passo 15b)', () => {
     expect(gatilhoDe(sweepShopeeAutoArrange).timeZone).toBe('America/Sao_Paulo');
   });
 
-  it('⛔ QUASE-FALHA: NÃO é `every 5 minutes` nem `*/5 * * * *` — e os dois co-disparariam com TODOS os onze vizinhos (os `every N minutes` lidos alinhados)', () => {
+  it('⛔ QUASE-FALHA: NÃO é `every 5 minutes` nem `*/5 * * * *` — e os dois co-disparariam com TODOS os doze vizinhos (os `every N minutes` lidos alinhados)', () => {
     // The two spellings a reviewer would write first, each the same cadence at a
-    // glance. Both fire on the multiples of five, and EVERY minute the nine
+    // glance. Both fire on the multiples of five, and EVERY minute the ten
     // fixed-minute crons hold is one — so either would put this sweep's
     // `search_package_list` on the same minute as every other family of Shopee
     // calls, against one undocumented per-APP rate-limit budget. The two
@@ -506,20 +508,20 @@ describe('sweepShopeeAutoArrange (arranjo automático, passo 15b)', () => {
     }
   });
 
-  it('⚠️ os minutos NÃO cruzam nenhum dos nove crons de minuto fixo (nem os dois `every N minutes`, lidos alinhados) — derivado dos crons, nunca afirmado', () => {
+  it('⚠️ os minutos NÃO cruzam nenhum dos dez crons de minuto fixo (nem os dois `every N minutes`, lidos alinhados) — derivado dos crons, nunca afirmado', () => {
     // Every sibling is read, none skipped: a cron this reader cannot parse is a
     // FAILURE here, never a silent pass — the derived-overlap test of the stock
     // describe skips the `every N minutes` pair, and a step form like
     // `2-57/5` would have been skipped by it too. ⚠️ The claim is exact for the
-    // nine fixed-minute crons only. The two `every N minutes` siblings have no
+    // ten fixed-minute crons only. The two `every N minutes` siblings have no
     // fixed minute; they are read ALIGNED (multiples of N from :00), the one
     // reading under which a choice of minutes matters, and under the unaligned
     // one no choice of minutes could avoid them.
     const meus = new Set(minutosDoCron(gatilhoDe(sweepShopeeAutoArrange).schedule ?? '') ?? []);
     // ÂNCORA: the literal really parsed into twelve minutes.
     expect(meus.size).toBe(12);
-    // Eleven siblings since step 17's `sweepShopeeReturns`.
-    expect(OUTROS).toHaveLength(11);
+    // Twelve siblings since the return audit's `reconferirAuditoriasDevolucaoShopee`.
+    expect(OUTROS).toHaveLength(12);
     for (const [nome, fn] of OUTROS) {
       const deles = minutosDoCron(gatilhoDe(fn).schedule ?? '');
       expect(deles, nome).not.toBeNull();
@@ -623,7 +625,7 @@ describe('sweepShopeeReturns (devoluções, passo 17)', () => {
     const meus = new Set(minutosDoCron(gatilhoDe(sweepShopeeReturns).schedule ?? '') ?? []);
     // ÂNCORA: the literal really parsed into ONE minute.
     expect([...meus]).toEqual([35]);
-    expect(OUTROS).toHaveLength(11);
+    expect(OUTROS).toHaveLength(12);
     for (const [nome, fn] of OUTROS) {
       const deles = minutosDoCron(gatilhoDe(fn).schedule ?? '');
       expect(deles, nome).not.toBeNull();
@@ -664,6 +666,59 @@ describe('sweepShopeeReturns (devoluções, passo 17)', () => {
     const fonte = readFileSync(fileURLToPath(new URL('./index.ts', import.meta.url)), 'utf8');
     // ÂNCORA: the file really declares this schedule.
     expect(fonte).toContain('export const sweepShopeeReturns = onSchedule(');
+  });
+});
+
+describe('reconferirAuditoriasDevolucaoShopee (auditoria de devolução)', () => {
+  const OUTROS = Object.entries(AGENDAMENTOS).filter(
+    ([nome]) => nome !== 'reconferirAuditoriasDevolucaoShopee',
+  );
+
+  it('roda DIARIAMENTE às 07:50, America/Sao_Paulo', () => {
+    // An escrow settles in days and a metric moves with its period: a daily
+    // re-check is the cadence of what it reads.
+    expect(gatilhoDe(reconferirAuditoriasDevolucaoShopee).schedule).toBe('50 7 * * *');
+    expect(gatilhoDe(reconferirAuditoriasDevolucaoShopee).timeZone).toBe('America/Sao_Paulo');
+  });
+
+  it('⛔ QUASE-FALHA: NÃO é `every 24 hours`, nem `*/50 * * * *`, nem `50 * * * *`', () => {
+    // `every 24 hours` fixes no minute; `*/50` fires at :00 and :50 of every
+    // hour; `50 * * * *` is hourly — twenty-four times the metric paging.
+    for (const quaseFalha of ['every 24 hours', '*/50 * * * *', '50 * * * *']) {
+      expect(gatilhoDe(reconferirAuditoriasDevolucaoShopee).schedule).not.toBe(quaseFalha);
+    }
+  });
+
+  it('⚠️ o minuto :50 NÃO cruza nenhum vizinho e é múltiplo de 5 (fora dos ≡ 2 do arranjo) — derivado dos crons', () => {
+    const meus = new Set(
+      minutosDoCron(gatilhoDe(reconferirAuditoriasDevolucaoShopee).schedule ?? '') ?? [],
+    );
+    // ÂNCORA: the literal really parsed into ONE minute, a multiple of five.
+    expect([...meus]).toEqual([50]);
+    expect(50 % 5).toBe(0);
+    expect(OUTROS).toHaveLength(12);
+    for (const [nome, fn] of OUTROS) {
+      const deles = minutosDoCron(gatilhoDe(fn).schedule ?? '');
+      expect(deles, nome).not.toBeNull();
+      expect(
+        (deles ?? []).filter((m) => meus.has(m)),
+        nome,
+      ).toEqual([]);
+    }
+  });
+
+  it('tem timeoutSeconds 540 — 50 conferências sequenciais não cabem nos 60 s', () => {
+    expect(endpointOf(reconferirAuditoriasDevolucaoShopee).timeoutSeconds).toBe(540);
+  });
+
+  it('vincula exatamente as duas credenciais e herda a região inlinada, sem `region:` próprio', () => {
+    expect(segredosDe(reconferirAuditoriasDevolucaoShopee)).toEqual(SEGREDOS);
+    expect(endpointOf(reconferirAuditoriasDevolucaoShopee).region).toEqual([
+      process.env.FUNCTIONS_REGION,
+    ]);
+    const fonte = readFileSync(fileURLToPath(new URL('./index.ts', import.meta.url)), 'utf8');
+    // ÂNCORA: the file really declares this schedule.
+    expect(fonte).toContain('export const reconferirAuditoriasDevolucaoShopee = onSchedule(');
   });
 });
 
@@ -788,10 +843,13 @@ describe('sweepShopeeStock (incremental, passo 12)', () => {
     // Os dois `every N minutes` não ancoram minuto nenhum. O do passo 15b
     // (`sweepShopeeAutoArrange`) ancora DOZE, e nenhum deles toca este tique
     // (≡ 2 mod 5); o do passo 17 (`sweepShopeeReturns`) ancora o :35, que
-    // também não — por isso `vizinhos` abaixo continua sendo os dois semanais.
+    // também não; o da auditoria de devolução (`reconferirAuditoriasDevolucaoShopee`)
+    // ancora o :50, que também não — por isso `vizinhos` abaixo continua sendo
+    // os dois semanais.
     expect([...minutosFixos.keys()].sort()).toEqual(
       [
         'monitorShopeePushConfig',
+        'reconferirAuditoriasDevolucaoShopee',
         'sweepShopeeAuthorizationExpiry',
         'sweepShopeeAutoArrange',
         'sweepShopeeEscrowSettlement',
@@ -985,9 +1043,10 @@ describe('as quase-falhas que um `toContain` sozinho não pega', () => {
     // three wrappers over one function — ELEVEN since step 15b added
     // `sweepShopeeAutoArrange`, whose likeliest copy is `backfillShopeeOrders`
     // (it was written on that body's pattern), and TWELVE since step 17 added
-    // `sweepShopeeReturns`, written on the auto-arrange sweep's.
+    // `sweepShopeeReturns`, written on the auto-arrange sweep's, and THIRTEEN
+    // since the return audit's `reconferirAuditoriasDevolucaoShopee`.
     const crons = Object.values(AGENDAMENTOS).map((fn) => gatilhoDe(fn).schedule);
-    expect(crons).toHaveLength(12);
+    expect(crons).toHaveLength(13);
     expect(new Set(crons).size).toBe(crons.length);
   });
 
@@ -1135,13 +1194,14 @@ describe('as quase-falhas que um `toContain` sozinho não pega', () => {
       })
       .map(([nome]) => nome);
     expect(exportados.sort()).toEqual(Object.keys(AGENDAMENTOS).sort());
-    // ⚠️ The COUNT as well, the `FILAS` precedent below: nine in index.ts plus
-    // the three of ./sweepStock since step 17. A map that grows while every
+    // ⚠️ The COUNT as well, the `FILAS` precedent below: ten in index.ts plus
+    // the three of ./sweepStock since the return audit's re-check. A map that grows while every
     // document's count stays put is a list again — `ci-shopee.yml`,
     // `CLAUDE.md` and `DEPLOY.md` each say this number in prose.
-    expect(exportados).toHaveLength(12);
+    expect(exportados).toHaveLength(13);
     expect(exportados).toContain('sweepShopeeAutoArrange');
     expect(exportados).toContain('sweepShopeeReturns');
+    expect(exportados).toContain('reconferirAuditoriasDevolucaoShopee');
   });
 });
 

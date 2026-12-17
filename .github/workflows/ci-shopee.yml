@@ -177,8 +177,9 @@ name: CI — Shopee
 #     offline in `pushSignature.test.ts`; here the signature is produced by the
 #     same helper the route verifies with, so this job proves the queue hop, not
 #     the digest.
-#   - None of the TWELVE `onSchedule` triggers — nine in index.ts (step 15b
-#     added `sweepShopeeAutoArrange`, step 17 `sweepShopeeReturns`), plus step
+#   - None of the THIRTEEN `onSchedule` triggers — ten in index.ts (step 15b
+#     added `sweepShopeeAutoArrange`, step 17 `sweepShopeeReturns`, the return
+#     audit `reconferirAuditoriasDevolucaoShopee`), plus step
 #     12's three stock sweeps. Step 17's returns suite drives the code-29 arm
 #     only; the sweep's body is pinned offline in
 #     apps/shopee/lib/shopee/devolucoes/devolucoesSweep.test.ts.
@@ -468,7 +469,7 @@ jobs:
       # success check counts COLLECTED files, not run tests — and this job is a
       # `required` row in the gate manifest.
       REQUIRE_EMULATOR: '1'
-      # SEVENTEEN of the codebase's twenty triggers declare both of these as
+      # EIGHTEEN of the codebase's twenty-one triggers declare both of these as
       # `secrets:` — the exceptions are the three Firestore triggers, which never
       # call Shopee — and demo-erp has no Secret Manager. Invented values are
       # safe AND sufficient: every exercised path refuses before any Shopee call,
