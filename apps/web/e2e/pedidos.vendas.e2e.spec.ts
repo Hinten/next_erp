@@ -280,6 +280,16 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
     const doc = await getClienteByName(nome);
     expect(doc?.telefone).toBe(`55${telefone}`);
     expect(doc?.cpf_cnpj).toBe(cpf);
+    await page.reload();
+    await selectFieldWithSearch(page, 'Cliente', cpf, new RegExp(nome));
+    await expect(page.getByText(nome).first()).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: '+ Novo cliente' }).first().click();
+    await dialog.getByLabel('CPF / CNPJ', { exact: true }).fill(cpf);
+    await dialog.getByRole('button', { name: 'Buscar por CPF ou CNPJ' }).click();
+    await dialog.getByRole('button', { name: 'Usar cliente existente' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText(nome).first()).toBeVisible();
     expect(doc?.tipo).toBe('0');
   });
 
@@ -302,9 +312,7 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
 
     await expect(dialog.getByText('Cliente já cadastrado')).toBeVisible({ timeout: 15_000 });
     await expect(dialog.getByRole('button', { name: 'Criar', exact: true })).toBeDisabled();
-    // #341: no lookup ran (block came from the live dedup), so the block nudges
-    // the operator to "Buscar dados" to review/register the endereço.
-    await expect(dialog.getByText('para revisar o endereço deste cliente')).toBeVisible();
+    await expect(dialog.getByText('para revisar o endereço deste cliente')).toHaveCount(0);
 
     // Resolve with the existing cliente instead — the picker locks onto it.
     await dialog.getByRole('button', { name: 'Usar cliente existente' }).first().click();
@@ -366,7 +374,7 @@ test.describe.serial('Pedidos e2e — novo + editar', () => {
     // is always clickable. The PJ-only IE field stays hidden until the lookup
     // flips the tipo to PJ. (The validate-on-click feedback for an invalid CNPJ
     // is covered by clientes-cnpj.cadastros — the modal surfaces it as a toast.)
-    const buscar = dialog.getByRole('button', { name: 'Buscar dados do CNPJ' });
+    const buscar = dialog.getByRole('button', { name: 'Buscar por CPF ou CNPJ' });
     await expect(buscar).toBeVisible();
     await expect(buscar).toBeEnabled();
     await expect(dialog.getByLabel('Inscrição estadual', { exact: true })).toHaveCount(0);

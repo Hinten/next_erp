@@ -1,4 +1,4 @@
-import { type Firestore, getDocs } from 'firebase/firestore';
+import { type Firestore, getDocs, getDocsFromServer } from 'firebase/firestore';
 import { execute } from 'firebase/firestore/pipelines';
 import {
   PipelineUnsupportedError,
@@ -80,12 +80,23 @@ function toCandidate(
   };
 }
 
+/** A cached miss must never authorize sending a document to a public service. */
+export function findClientesByDocumento(db: Firestore, cpf_cnpj: string) {
+  return queryCandidates(
+    db,
+    [whereEqual('cpf_cnpj', cpf_cnpj), limit(CANDIDATE_LIMIT)],
+    { cpf_cnpj, idEstrangeiro: '' },
+    getDocsFromServer,
+  );
+}
+
 async function queryCandidates(
   db: Firestore,
   constraints: Parameters<typeof buildQuery>[1],
   typed: ClienteIdentityKeys,
+  read = getDocs,
 ): Promise<DedupCandidate[]> {
-  const snap = await getDocs(buildQuery(clienteCollection.ref(db, {}), constraints));
+  const snap = await read(buildQuery(clienteCollection.ref(db, {}), constraints));
   return snap.docs.map((d) => toCandidate(d.id, d.data() as Record<string, unknown>, typed));
 }
 

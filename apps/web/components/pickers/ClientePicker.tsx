@@ -1,5 +1,7 @@
 'use client';
 
+import { query, where, limit, type Firestore } from 'firebase/firestore';
+import { documentoCliente } from '@/lib/clientes/documento';
 import { useState } from 'react';
 import { Anchor, Button, Stack } from '@mantine/core';
 import { IconExternalLink } from '@tabler/icons-react';
@@ -21,7 +23,7 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
  *   (`ultimaModificacao desc, timestamp desc` — `clienteSchema` already
  *   carries the stamp; pipeline sorts treat a missing field as null, so
  *   legacy Flutter-written clientes sort last instead of being excluded).
- * - Typing triggers the pipeline **regex** search (case/accent-insensitive
+ * - Valid CPF/CNPJ terms use only indexed equality. Other typing triggers the pipeline **regex** search (case/accent-insensitive
  *   `regexContains`) across nome, CPF/CNPJ, idEstrangeiro, e-mail and
  *   telefone — any cliente is reachable regardless of the 5-doc initial
  *   window.
@@ -35,6 +37,13 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
 
 const INITIAL_LIMIT = 5;
 const SEARCH_FIELDS = ['nome', 'cpf_cnpj', 'idEstrangeiro', 'email', 'telefone'];
+
+function searchDocumento(db: Firestore, term: string, max: number) {
+  const value = documentoCliente(term);
+  return value
+    ? query(clienteCollection.ref(db, {}), where('cpf_cnpj', '==', value), limit(max))
+    : null;
+}
 
 export interface ClientePickerProps {
   /** RHF field path — keys the per-instance "Recentes" cache. */
@@ -78,6 +87,7 @@ export function ClientePicker({
         labelField="nome"
         searchFields={SEARCH_FIELDS}
         optionHintField="cpf_cnpj"
+        exclusiveSearchQuery={searchDocumento}
         extraSearchQuery={clientePhoneSearchQuery}
         optionDescription={describeClienteOption}
         fieldName={fieldName}
