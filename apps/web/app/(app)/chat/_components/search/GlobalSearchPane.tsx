@@ -16,17 +16,20 @@ import { GlobalSearchResults } from './GlobalSearchResults';
  */
 export function GlobalSearchPane({
   initialTerm,
+  queryString,
   onTermChange,
   onClose,
   activeConversaId,
 }: {
   initialTerm: string;
+  queryString: string;
   onTermChange: (term: string) => void;
   onClose: () => void;
   activeConversaId?: string;
 }) {
-  const [term, setTerm] = useState(initialTerm);
-  const search = useGlobalSearch(term);
+  const [term, setTerm] = useState(() => initialTerm.trim());
+  const trimmedTerm = term.trim();
+  const search = useGlobalSearch(trimmedTerm);
 
   // The URL mirror (?busca=) exists for persistence across navigation — it
   // does NOT drive matching (local state does, so typing re-matches in
@@ -57,10 +60,12 @@ export function GlobalSearchPane({
         <TextInput
           value={term}
           onChange={(e) => {
-            const v = e.currentTarget.value;
-            setTerm(v);
-            mirrorTerm(v);
+            const draft = e.currentTarget.value;
+            const nextTerm = draft.trim();
+            setTerm(draft);
+            if (nextTerm !== trimmedTerm) mirrorTerm(nextTerm);
           }}
+          onBlur={() => setTerm(trimmedTerm)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.preventDefault();
@@ -84,7 +89,12 @@ export function GlobalSearchPane({
         </Tooltip>
       </Group>
 
-      <GlobalSearchResults search={search} term={term} activeConversaId={activeConversaId} />
+      <GlobalSearchResults
+        search={search}
+        term={trimmedTerm}
+        queryString={queryString}
+        activeConversaId={activeConversaId}
+      />
     </Stack>
   );
 }

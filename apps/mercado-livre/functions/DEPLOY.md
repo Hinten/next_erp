@@ -1,5 +1,11 @@
 # Deploying the Mercado Livre Cloud Functions (codebase `mercado-livre`)
 
+> **Production** deploys of this codebase run from CI once it is switched on: a
+> push to `production` runs `.github/workflows/deploy-functions-production.yml`
+> (`tools/deploy-env/CI-DEPLOY.md`). The steps below stay for staging and for
+> anything CI refuses (it never passes `--force`). Never run them against
+> production while a CI deploy is in progress.
+
 These functions are a **deploy-artifact sub-build** of `@delfrance/mercado-livre-app`
 — not a pnpm workspace package. `scripts/prepare-deploy.mjs` esbuild-bundles
 `src/index.ts` into a single ESM file, writes a minimal workspace-free
@@ -88,7 +94,7 @@ locally without deploying: `node apps/mercado-livre/functions/build.mjs` (writes
 | `onVariacaoMercadoLivreLinkChanged`      | `onDocumentWritten` (`produtos/{produtoId}/variacaoMercadoLivre/{docId}`, named `default` DB, `retry: true`) | #920 — the same denorm on variation CHILDREN (`paiId` set), from their `variacaoMercadoLivre` links. Neither sweep reads it (both open with `paiId == null`); it keeps the produto list's integração filter and badge honest. Deliberately ignores `estado`, which lives only on the parent link. Binds **no secrets**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `onAnuncioCategoriaAlterada`             | `onDocumentWritten` (`produtos/{produtoId}/produtoMercadoLivre/{linkId}`, `retry: true`)                     | #847 — raises the `anuncioCategoriaAlterada` aviso when ML recategorized a LIVE listing and the produto's ERP category (which picks the price formulas' commission and the NF-e taxes) still names the category ML left; closes it when the listing stops being live or its link is deleted. Decides from the event payload before any read, so routine link writebacks cost nothing. The ONE Firestore trigger here that **binds both secrets**: its raise reads the new category (creating it in `categorias`, create-if-absent) and ML's fee preview. ML failures degrade to an aviso with ids only; Firestore failures retry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `onProdutoCategoriaAlterada`             | `onDocumentWritten` (`produtos/{produtoId}`, named `default` DB, `retry: true`)                              | #847 — closes every open `anuncioCategoriaAlterada` aviso of a produto the moment an operator changes its ERP category (`categoria-erp-alinhada` / `categoria-erp-alterada`). Runs on EVERY produto write but decides from the payload first: only a real `categoriaProdutoOuterRef` change reads anything. Binds **no secrets**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `processMercadoLivreNfeUpload`           | `onTaskDispatched` (Cloud Tasks queue)                                                                       | Step 12 (#739) — uploads the raw signed nfeProc XML to ML `POST /shipments/{shipmentId}/invoice_data?siteId=MLB` so the shipment leaves `invoice_pending`. One task = one NF-e (no self-continuation); 6 attempts over a ≈25–30 min backoff envelope. **Zero writes on the happy path** — idempotency is the live shipment-status gate; the flow's only Firestore write is the failure stamp `freteInicial.estado = 'error'` on the pedido, with the detail in structured Cloud Logging. Single in-flight dispatch. Binds `MERCADO_LIVRE_CLIENT_ID`/`MERCADO_LIVRE_CLIENT_SECRET` per-function for the ML token refresh.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `processMercadoLivreNfeUpload`           | `onTaskDispatched` (Cloud Tasks queue)                                                                       | Step 12 (#739) — uploads the raw signed nfeProc XML to ML `POST /shipments/{shipmentId}/invoice_data?siteId=MLB` so the shipment leaves `invoice_pending`. One task = one NF-e, plus ONE scheduled self-continuation for a shipment ML holds for a later day (`pending`/`buffered` → re-enqueued at `lead_time.buffering.date` + 5 min); 6 attempts over a ≈25–30 min backoff envelope. **Zero writes on the happy path** — idempotency is the live shipment-status gate; the flow's only Firestore write is the failure stamp `freteInicial.estado = 'error'` on the pedido, with the detail in structured Cloud Logging. Single in-flight dispatch. Binds `MERCADO_LIVRE_CLIENT_ID`/`MERCADO_LIVRE_CLIENT_SECRET` per-function for the ML token refresh.                                                                                                                                                                                                                                                                                                                                          |
 | `sweepMercadoLivreMissedFeeds`           | `onSchedule('0 5 * * *')`                                                                                    | #812 / #1292 — the app-wide **`missed_feeds` backstop**, 05:00 America/Sao_Paulo: asks ML what it FAILED to deliver to our webhook (`GET /missed_feeds`; an entry is filed only after ML's ~8 retries over ~1h, retained 2 days) and replays each known-topic entry onto the notification queue — the same idempotent path a real webhook takes. It is the only recovery for a notification that was **never received**; everything else here can only re-drive what already landed. ⚠️ The DAILY period is load-bearing: the feed has no time filter, so the sweep keeps **no cursor** and coverage rests entirely on `period × 2 ≤ 48h retention` — stretching the cron silently deletes the backstop for anything filed between runs (`src/index.test.ts` asserts the literal). Unknown topics are skipped and counted, never enqueued, so a replay cannot park a fresh doc every morning (#813). `MERCADO_LIVRE_CLIENT_ID` does double duty: token refresh **and** the `app_id` query param. **No-op until `MERCADO_LIVRE_MISSED_FEEDS_ENABLED=1`.** `timeoutSeconds: 540`; binds both secrets. |
 | `sweepMercadoLivrePedidosTravados`       | `onSchedule('0 4 * * 1')`                                                                                    | #1087 follow-up — the **weekly** release of pedidos stuck awaiting a payment that never resolved, Monday 04:00 America/Sao_Paulo, and the only TIME-based release in this channel (every other one is event-driven, so a reservation whose terminal ML event never arrived was held forever). Mostly a RE-DRIVER: it asks ML and enqueues a synthetic `orders_v2` so the existing import arms decide, writing `pagamentoNaoRealizado` itself only when ML still reports the order pre-payment past the horizon. ⚠️ **It ENDS SALES**: no-op until `MERCADO_LIVRE_PEDIDO_TRAVADO_SWEEP_ENABLED=1`, and `MERCADO_LIVRE_PEDIDO_TRAVADO_DRY_RUN=1` decides and counts without writing — run the dry run first. `timeoutSeconds: 540`; binds both secrets.                                                                                                                                                                                                                                                                                                                                               |
 
@@ -101,6 +107,62 @@ module load (the `Rename-safety` block in `src/index.ts`): the deployed function
 loudly during Firebase's deploy codebase-analysis instead of silently enqueuing onto a
 queue that does not exist. The eight schedules and the six Firestore triggers get no such
 assertion — Eventarc binds a document path, and nothing enqueues against a schedule's name.
+
+### Fractional CPU on the stock sender (`cpu: 'gcf_gen1'`)
+
+`sendMercadoLivreStock` runs on 1/6 vCPU (`gcf_gen1` at the codebase's 256-MiB
+default) instead of the gen2 default of one, at `concurrency: 1`, which fractional
+CPU requires. It is the codebase's only function on fractional CPU;
+`src/index.test.ts` pins that.
+
+**Why.** Cloud Run bills a request-based function for the CPU it ALLOCATES while
+a request runs (`run.googleapis.com/container/cpu/allocation_time`), not for the
+CPU it uses. A send task spends almost all of its time waiting: ML round trips,
+Firestore point reads, and above all the in-process
+`MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS` wait after every real write (see "Runtime
+env (stock sync, Step 10)"), which is billed as CPU time. Measured in production
+(Cloud Monitoring, read-only): the 12-16/17 full resend billed 27.7k and 21.5k
+vCPU-seconds on those two days (~49k instance-seconds over 2026-12-13/17, the
+largest single line of the project's functions), while the function used 3–4 %
+of one vCPU at p95. At 1/6 vCPU the
+same wall time bills 1/6 of the vCPU-seconds; memory (GiB-s) is unchanged.
+
+**What it does not change.** A cold start runs on Cloud Run's startup CPU boost
+(2 vCPU for the whole start plus 10 s, whatever the configured CPU) and is billed
+the same either way, so the saving is the warm time past that window. The other
+functions keep one vCPU: the schedules wake a cold instance and finish inside the
+boost window (nothing to save), `processMercadoLivreNotification` and
+`processMercadoLivrePriceSync` dispatch more than one task at a time, and an
+Eventarc burst against a one-request instance would be answered 429.
+
+**Instances follow the dispatch knob.** Below one vCPU an instance serves ONE
+dispatch, so the function's `maxInstances` is `sendStockMaxInstances(...)`: the
+codebase's 10, or `MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES` when that is set
+higher (both are read at deploy time, from the deploying shell). A queue allowed
+more dispatches than there are instances may see 429s, and Cloud Tasks counts
+each as a failed attempt: `STOCK_SEND_MAX_ATTEMPTS` of them drop the task.
+Leave the knob unset (1): concurrency 1 is what keeps ML from reverting sibling
+writes.
+
+**Timeout.** Unchanged (60 s). A task's worst case is about three writes, each a
+PUT, the verify delay and a GET, all waiting on ML. The CPU-bound share (parsing
+one item's JSON, building the body) is milliseconds at one vCPU, so 6× of it
+stays far inside the deadline. If a task ever times out on a listing with many
+variations, the rollback below is the fix, not a longer delay.
+
+**Verify after the deploy** (read-only, `--configuration` of the project):
+
+```powershell
+gcloud run services describe sendmercadolivrestock --region us-central1 --format="value(spec.template.spec.containers[0].resources.limits.cpu,spec.template.spec.containerConcurrency)"
+```
+
+Expect a CPU limit below 1 (about 0.17) and concurrency `1`. On the next full
+billing day, the service's `container/cpu/allocation_time` should fall to about
+1/6 of its `billable_instance_time` outside cold starts, and the Cloud Run CPU
+SKU of the billing report with it.
+
+**Rollback.** Remove the `cpu`, `concurrency` and `maxInstances` lines from
+`src/sendStock.ts` and redeploy `functions:mercado-livre:sendMercadoLivreStock`.
 
 ### Stock retry refresh (#693)
 
@@ -417,6 +479,20 @@ Firestore:
   log `shipmentId` plus the ML error `code`/`message`. For on-demand diagnosis
   of a specific shipment, `getShipmentInvoiceData`
   (`GET /shipments/{id}/invoice_data?siteId=MLB`) returns what ML actually has.
+- **A shipment ML holds for a later day is SCHEDULED, not retried.** When the
+  operator checks out tomorrow's order early, ML answers `pending`/`buffered`
+  and refuses the invoice until it releases the shipment at
+  `lead_time.buffering.date`. The task then re-enqueues itself for five
+  minutes after that time (`scheduleTime`; a missing date re-checks hourly; at
+  most `NFE_UPLOAD_MAX_REAGENDAMENTOS` hops, carried in the payload's
+  `reagendamentos`) and logs `outcome: 'agendado'` with `liberacaoEm` /
+  `agendadoPara`. Before this (17/12/2026) such tasks burned their 6 attempts
+  in ~25 min, gave up, and the NF-e never reached ML. Verify after a deploy:
+  an `agendado` line followed, near the release time, by an `enviado` line for
+  the same `nfeId`. ⚠️ The tasks emulator ignores `scheduleTime`
+  (firebase-tools#8254), so only production observes the real delay.
+  Rollback is safe: the previous handler ignores `reagendamentos` and simply
+  retries a scheduled task as before.
 - The flow's **only Firestore write** is the failure stamp
   `freteInicial.estado = 'error'` on the pedido (the despacho screens' signal).
 - **Cost note**: the trigger performs a single pedido read to filter non-ML
@@ -620,20 +696,47 @@ it on). Three separate places matter, and they are NOT interchangeable:
 > (issue #1177) — and the two refusals are worded differently so the logs say
 > which one you hit. It goes in the same runtime env as the master flag (place 1
 > below).
+>
+> ⚠️ **Size the first pass by VARIATIONS, not listings.** On such a conta stock is
+> written per User Product, and every variation of a legacy `variations[]`
+> listing has its own (`GET /items` → `variations[].user_product_id`; the item
+> root carries none). So a legacy listing that costs ONE bulk `PUT /items` on an
+> ordinary conta costs one task PER VARIATION here — `GET …/stock` + `PUT …/stock`,
+> plus a one-time `GET /items` per variation until its id is stamped on the
+> member link. A 20-variation listing is 20 tasks.
+>
+> ⚠️ **ML silently reverts a sibling write, so those tasks run one at a time.**
+> Measured in production on 2026-12-16: a `seller_warehouse` write that lands
+> while ML is still processing an earlier write to a sibling variation of the
+> SAME listing (~1.2–2.1 s) is overwritten with the old value later — both PUTs
+> answer 200. 25 serial writes ~0.4 s apart to one listing lost 13. ML's
+> multi-origin references document none of this and offer no multi-UP write.
+> So the send handler (a) skips a write when ML already holds the quantity, (b)
+> after a real write waits `MERCADO_LIVRE_STOCK_VERIFY_DELAY_MS` (runtime, default
+> 3000), reads the stock back and re-sends a reverted DECREASE at most twice before
+> handing the task to the queue's backoff — an INCREASE that reads back at the old
+> value may be a sale during the wait, so it is never re-sent in-process: the
+> queue's retry tries it again after re-reading the ERP quantity — and (c) relies
+> on the queue running
+> ONE task at a time (`MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES`, default **1**)
+> so the wait in (b) spaces every write out. Each real write therefore costs
+> ~3.5 s of queue time; a no-op ~0.5 s. Do not raise the concurrency on a
+> multiorigin conta: (b) is the backstop, not the prevention.
 
 1. **The deployed functions' runtime env** — everything the sweeps and the send
    handler read while running: the master flag, `..._INCREMENTAL_WINDOW_MIN`,
    `..._WINDOW_OVERLAP_SEC`, `..._CURSOR_MAX_LOOKBACK_H`, `..._DAILY_WINDOW_H`,
    `..._ATIVIDADE_LOOKBACK_D`, `..._LIMIAR`, `..._MAX`, `..._KIT_INCLUI_PROPRIO`,
    `..._ANCHOR_PAGE_LIMIT`, `..._MAX_TASKS_PER_SWEEP`, `..._RATE_PAUSE_MIN`,
-   `..._MAX_PAUSE_REENQUEUES`.
+   `..._MAX_PAUSE_REENQUEUES`, `..._VERIFY_DELAY_MS`.
 2. **The DEPLOYING shell's env** — `MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND`
    and `MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES` only. They feed
    `onTaskDispatched.rateLimits` (`src/sendStock.ts`), which Firebase evaluates
    at **deploy** time — during firebase-tools' local trigger analysis, in the
    deployer's process — and bakes into the queue config. Export them in the
-   shell you run `firebase deploy` from, or you get the code defaults (2/2).
-   Changing them later needs a redeploy.
+   shell you run `firebase deploy` from, or you get the code defaults
+   (concurrency **1**, 2 per second — see the multiorigin note above for why
+   concurrency is 1). Changing them later needs a redeploy.
 3. The repo-root `.env.example` (Mercado Livre section) — **Next local dev
    only.** It documents the same names for the App Hosting backend (which loads
    the repo-root `.env.local`), and that env does **not** reach this separate
@@ -939,7 +1042,7 @@ late. Export them in the shell you run `firebase deploy` from:
 
 ```bash
 export MERCADO_LIVRE_STOCK_DISPATCHES_PER_SECOND=2
-export MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES=2
+export MERCADO_LIVRE_STOCK_CONCURRENT_DISPATCHES=1   # 1 on a multiorigin conta — see above
 firebase deploy --only functions:mercado-livre \
   --config firebase.mercado-livre.deploy.json \
   --project <project-id>

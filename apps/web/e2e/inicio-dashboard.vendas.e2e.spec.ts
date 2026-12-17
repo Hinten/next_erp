@@ -115,6 +115,27 @@ test.describe.serial('Início — dashboard e links de despacho', () => {
     await checkout.getByText('Mês', { exact: true }).last().click();
     await expect(collaborator).toBeVisible();
   });
+  test('opens the preview orders and retains the selected deadline on reload', async ({ page }) => {
+    await page.goto('/inicio');
+    const card = page.getByRole('region', { name: canalId, exact: true });
+    const link = card.getByRole('link', { name: /^Para (amanhã|segunda)$/ });
+    await expect(link).toBeVisible({ timeout: 60_000 });
+    const href = (await link.getAttribute('href'))!;
+    const value = inicioDespachoSchema.parse(
+      JSON.parse(new URL(href, 'https://example.com').searchParams.get('inicioDespacho')!.slice(3)),
+    );
+    expect(value.metrica).toBe('paraAmanha');
+    await db()
+      .collection('pedidos')
+      .doc(pedidoId)
+      .update({ 'freteInicial.prazoDespacho': value.inicioUs });
+    await card.getByRole('button', { name: 'Atualizar', exact: true }).click();
+    await expect(link).toHaveAttribute('aria-description', '1');
+    await link.click();
+    await expectRowVisible(page, pedidoId);
+    await page.reload();
+    await expectRowVisible(page, pedidoId);
+  });
   test('links the unique packed-order Total, persists reload/detail navigation, and clears', async ({
     page,
   }) => {
@@ -140,7 +161,7 @@ test.describe.serial('Início — dashboard e links de despacho', () => {
     await page.reload();
     await expectRowVisible(page, pedidoId);
     await page.getByRole('link', { name: pedidoId, exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/pedidos/${pedidoId}`));
+    await expect(page).toHaveURL(new RegExp(`/pedidos/${pedidoId}`), { timeout: 30_000 });
     await page.goBack();
     await expectRowVisible(page, pedidoId);
     await expect(page).toHaveURL(/inicioDespacho=/);

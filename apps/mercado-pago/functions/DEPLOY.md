@@ -1,5 +1,11 @@
 # Deploying the Mercado Pago Cloud Functions (codebase `mercado-pago`)
 
+> **Production** deploys of this codebase run from CI once it is switched on: a
+> push to `production` runs `.github/workflows/deploy-functions-production.yml`
+> (`tools/deploy-env/CI-DEPLOY.md`). The steps below stay for staging and for
+> anything CI refuses (it never passes `--force`). Never run them against
+> production while a CI deploy is in progress.
+
 These functions are a **deploy-artifact sub-build** of `@delfrance/mercado-pago-app`
 — not a pnpm workspace package. `scripts/prepare-deploy.mjs` esbuild-bundles
 `src/index.ts` into a single ESM file, writes a minimal workspace-free
@@ -17,7 +23,22 @@ adapted marketplace → payments.
 - `pnpm install` at the repo root (the junction needs `apps/mercado-pago/node_modules`).
 - The App Hosting backend for `apps/mercado-pago` created in the Firebase console
   (GCP-side; not declared in any repo config — tracked in #564).
-- Env / secrets on the deployed function: `FIREBASE_PROJECT_ID` + admin creds.
+- Env / secrets on the deployed function: `FIREBASE_PROJECT_ID` + admin creds, and
+  the App Hosting backend's **own** Secret Manager secrets — no copies, nothing to
+  create. `src/secrets.ts` binds each under the env var the code reads:
+  `MERCADO_PAGO_CLIENT_ID` ← `mercado-pago-client-id` and
+  `MERCADO_PAGO_CLIENT_SECRET` ← `mercado-pago-client-secret` (the task and the
+  sweep), `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret` (the
+  receiver). The SDK's `secrets:` option can only bind a secret named like its env
+  var, so `vincularSegredos` writes the `{ key, secret }` pair into each function's
+  manifest; firebase-tools binds `secret` and grants the runtime service account
+  access to it on deploy (the CI deployer may do that, never create a secret).
+  `src/secrets.test.ts` pins every pair against `apphosting.yaml`, so a rotation
+  happens in ONE place and both surfaces follow. Without the two client secrets the
+  task crashes with `MercadoPagoConfigError` on every payment while the receiver
+  still acks 200 (the first real payment in production, 2026-12-16). ⚠️ A renamed or
+  deleted secret fails the whole codebase's deploy — the live functions keep
+  running.
 - **Region match**: the App Hosting backend must enqueue onto the queue in the
   function's region. The enqueuer resolves the region from
   `MERCADO_PAGO_TASKS_REGION ?? FUNCTIONS_REGION ?? us-east5` (App Hosting / Cloud
@@ -49,6 +70,7 @@ locally without deploying: `node apps/mercado-pago/functions/build.mjs` (writes
 | ----------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `processMercadoPagoNotification`    | `onTaskDispatched` (Cloud Tasks queue) | #531 — process a queued MP notification (resolve `metodo_pgto` by collector `user_id`, verify-by-refetch, map, reconcile). Rate-limited + retry-with-backoff; the receiver enqueues, this runs in-process. Persists to `notificacoesMercadoPago` ONLY on retry-exhaustion / no-account / unresolvable pedido. |
 | `reprocessMercadoPagoNotifications` | `onSchedule('every 30 minutes')`       | #531 — reprocess backstop for persisted `failed` notifications older than 1h (deletes on success, parks at the cap).                                                                                                                                                                                          |
+| `receiveMercadoPagoWebhook`         | `onRequest` (public HTTPS)             | The receiver MP posts to when the panel points here: the App Hosting route's logic (`lib/payments/receptorWebhook.ts`), on plain Cloud Run, where the signed `x-request-id` survives. Enqueues onto `processMercadoPagoNotification`. See _Real signature check_ below.                                       |
 
 ### Durability & the residual loss window
 
@@ -62,6 +84,69 @@ attempt is visible in Cloud Tasks' error metrics, but the notification is lost
 (nothing persisted → the sweep can't see it, and MP already got its 200). This
 requires a Firestore outage longer than the queue's backoff window. Alert on
 `processMercadoPagoNotification`'s failed final attempts.
+
+## Real signature check — `receiveMercadoPagoWebhook`
+
+Mercado Pago signs `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`. **Firebase
+App Hosting's edge removes every inbound header whose name starts with
+`x-request-id`**, so on the App Hosting route a real notification can never verify.
+The same backend reached on its own Cloud Run URL received the header (both proven
+against production on 2026-12-16; undocumented, and `apphosting.yaml` has no
+setting for it). This function is that plain-Cloud-Run path: the same receiver as
+the route, made public because MP cannot present a Google identity token. The
+route stays as the rollback target.
+
+Before the first deploy that carries it — in production that means **before this
+code reaches `production`**, because the CI deploy starts on its own
+(`tools/deploy-env/CI-DEPLOY.md`):
+
+- **The secret** is the App Hosting backend's own `mercado-pago-webhook-secret`,
+  bound under `MERCADO_PAGO_WEBHOOK_SECRET` (see _Prerequisites_): nothing to
+  create, and a **Reset** in the Mercado Pago panel is one new version of that one
+  secret. The function reads its latest version as of the deploy, so redeploy
+  after a Reset, as App Hosting rolls out.
+- **It enqueues from inside a function**, as the functions runtime service account
+  (the default compute SA unless configured). That SA needs
+  `roles/cloudtasks.enqueuer` on the queue and `roles/run.invoker` on
+  `processmercadopagonotification` — both applied by the deploy when
+  `TASKS_INVOKER_SA` names it — and `iam.serviceAccounts.actAs` on itself. A missing
+  grant loses nothing (the receiver persists the notification for the sweep and
+  logs `enqueue failed — persisting for the sweep`), but every notification then
+  waits for the sweep.
+- **`invoker: 'public'`** makes the deploy grant `allUsers` `roles/run.invoker`; a
+  domain-restricted-sharing org policy would refuse it. It is also a **new HTTPS
+  function**, so the CI deployer's role needs `cloudfunctions.functions.setIamPolicy`
+  (`CI-DEPLOY.md`, the grant `erpMcp` needed first).
+
+Then, in order:
+
+1. Deploy `functions:mercado-pago`: in production, the CI deploy that runs when
+   this reaches `production`; on staging, by hand (above).
+2. Take the **`run.app`** URL — the path proven to keep the header:
+   ```bash
+   gcloud run services describe receivemercadopagowebhook --region=<region> \
+     --project=<project-id> --format='value(status.url)'
+   ```
+3. Probe it with an unsigned no-op (plain-text body: unparseable, so acked and
+   ignored, nothing enqueued or written):
+   ```bash
+   curl -sS -X POST "<url>?data.id=probe-1&type=payment" -H 'content-type: text/plain' \
+     -H 'x-request-id: probe-1' --data 'probe-not-json'
+   ```
+   Expect `{"received":true}` and a `signature absent — accepted (not enforced)`
+   entry with `jsonPayload.hasRequestId: true` in the function's log.
+4. In the Mercado Pago panel (production tab), point the Webhooks URL at it and
+   press **Simulate**: expect `signature ok` in the log.
+5. Once real payments log `signature ok`, add
+   `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1` to this codebase's
+   `.env.deploy.<project-id>` and redeploy. In production CI writes that file from
+   the `FUNCTIONS_ENV_MERCADO_PAGO` secret of the `functions-production` GitHub
+   environment, so update the secret too, then _Run workflow_ with `codebases` =
+   `mercado-pago` (a changed env var is a changed function, so it is not skipped).
+   From then on a bad or absent signature is a 401.
+
+**Rollback**: point the panel back at the App Hosting route
+(`/api/webhooks/mercado-pago`), which keeps working report-only.
 
 ## ⚠️ One-time IAM — the App Hosting backend enqueues Cloud Tasks
 

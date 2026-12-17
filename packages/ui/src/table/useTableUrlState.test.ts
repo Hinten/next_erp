@@ -215,6 +215,18 @@ describe('encodeTableState', () => {
     ).toBe('nome=contains%3Aab&sort=nome%3Adesc&q=camiseta');
   });
 
+  it('keeps a smart filter as the classified term, not its resolved range', () => {
+    // The parse re-runs `smart` on what follows `smart:`; a `lo..hi` there
+    // would come back as one garbled term.
+    expect(
+      encodeTableState(
+        { numero: { op: 'between', value: 'VEN-0004', valueTo: 'VEN-0004\uf8ff', smart: true } },
+        undefined,
+        '',
+      ),
+    ).toBe('numero=smart%3AVEN-0004');
+  });
+
   it('omits an empty search term rather than writing ?q=', () => {
     // `?q=` present-but-empty would look like state to `urlCarriesTableState`
     // and suppress the sticky restore forever.
@@ -346,6 +358,17 @@ describe('resolveInitialTableState', () => {
   it('restores the offset even when the URL orders its params differently', () => {
     writeListViewMemory(MEMORY_KEY, { qs: 'nome=contains%3Aana&sort=nome%3Aasc', scroll: 640 });
     expect(resolve('sort=nome%3Aasc&nome=contains%3Aana').restored).toEqual({ scroll: 640 });
+  });
+
+  it('trims terms from old links and memory while restoring offsets for the same search', () => {
+    writeListViewMemory(MEMORY_KEY, { qs: 'sort=nome%3Aasc&q=+blue++shirt+', scroll: 640 });
+    expect(resolve('').search).toBe('blue  shirt');
+    expect(resolve('q=++blue++shirt++')).toMatchObject({
+      search: 'blue  shirt',
+      restored: { scroll: 640 },
+    });
+    expect(resolve('q=blue+shirt').restored).toBeNull();
+    expect(resolve('q=+++')).toMatchObject({ search: '', restored: null });
   });
 
   it('gives NO offset to a link that describes a different view', () => {

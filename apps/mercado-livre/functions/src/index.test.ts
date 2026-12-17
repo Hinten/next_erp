@@ -47,13 +47,16 @@ afterEach(() => {
 // while a top-level `await import` is module evaluation and carries no such
 // budget. This mirrors `apps/whatsapp/functions/src/sendOutbound.test.ts` and
 // the sibling `on*Changed` tests here, which all import at the top level.
+const modulo = await import('./index');
 const {
   reprocessMercadoLivreNotifications,
+  sendMercadoLivreStock,
   sweepMercadoLivreAnunciosNaoEnumerados,
   sweepMercadoLivreMissedFeeds,
   sweepMercadoLivrePedidosTravados,
   sweepMercadoLivreStockReconciliacao,
-} = await import('./index');
+} = modulo;
+const { sendStockMaxInstances } = await import('./sendStock');
 
 afterAll(() => {
   process.env.FUNCTIONS_REGION = originalFunctionsRegion;
@@ -292,5 +295,47 @@ describe('sweepMercadoLivreAnunciosNaoEnumerados — its handler names no reconc
     expect(trechoDoExport('sweepMercadoLivreStockReconciliacao')).toMatch(
       /\bSTOCK_RECONCILIACAO_FLAG_ENV\b/,
     );
+  });
+});
+
+/**
+ * Fractional CPU (`functions/DEPLOY.md`, "Fractional CPU"). Below one vCPU an
+ * instance serves ONE request, so the stock queue's concurrent dispatches need
+ * as many instances, or Cloud Run may answer the extra ones 429 and Cloud Tasks
+ * spends an attempt on each.
+ */
+describe('sendMercadoLivreStock — fractional CPU', () => {
+  const endpoint = endpointOf(sendMercadoLivreStock);
+  const fila = endpoint.taskQueueTrigger as {
+    rateLimits: { maxConcurrentDispatches: number };
+  };
+
+  it('runs on gcf_gen1 at concurrency 1 — a task waits on ML and on its own verify delay', () => {
+    expect(endpoint.cpu).toBe('gcf_gen1');
+    expect(endpoint.concurrency).toBe(1);
+  });
+
+  it('has an instance for every concurrent dispatch the queue allows', () => {
+    expect(endpoint.maxInstances as number).toBeGreaterThanOrEqual(
+      fila.rateLimits.maxConcurrentDispatches,
+    );
+  });
+
+  it('keeps the codebase’s 10 instances, and follows a dispatch knob set above them', () => {
+    expect(sendStockMaxInstances(1)).toBe(10);
+    expect(sendStockMaxInstances(10)).toBe(10);
+    // NEAR-MISS: one past the codebase cap must raise the cap, never stay at 10.
+    expect(sendStockMaxInstances(11)).toBe(11);
+    expect(sendStockMaxInstances(25)).toBe(25);
+  });
+
+  it('is the ONLY function of the codebase on fractional CPU', () => {
+    const comCpu = Object.entries(modulo)
+      .filter(([, fn]) => {
+        const ep = (fn as unknown as { __endpoint?: Record<string, unknown> }).__endpoint;
+        return ep !== undefined && ep.cpu !== undefined;
+      })
+      .map(([nome]) => nome);
+    expect(comCpu).toEqual(['sendMercadoLivreStock']);
   });
 });

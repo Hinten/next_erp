@@ -44,6 +44,8 @@ import { buildProdutoTransactionWrites, createClientProdutoPort } from '@/lib/pr
 import { exigirRascunhosShopeeSalvos } from '@/lib/produtos/rascunhoShopeePendente';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
+import { ContextPanel } from '@/components/erp-mcp/ContextPanel';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { useKitNativoShopee } from '@/lib/shopee/kitNativo';
 import { AmazonVinculosTab } from '../../_components/amazon/AmazonVinculosTab';
 import { AnexoManager } from '../../_components/AnexoManager';
@@ -81,6 +83,7 @@ import {
   PRODUTO_SECTIONS_EDITAR,
   PRODUTO_TRANSIENT_FIELDS,
   SECTION_AMAZON,
+  SECTION_CONTEXT,
   SECTION_HISTORICO,
   SECTION_KIT,
   SECTION_MERCADO_LIVRE,
@@ -96,8 +99,8 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 
 /**
  * Edit-only page schema: the shared produto page model (which already carries
- * the `mercadoLivre` and `shopee` tab anchors) plus two more UI-anchor keys,
- * `modificacoes` and `amazon`, whose only job is giving each tab a field
+ * the `mercadoLivre` and `shopee` tab anchors) plus edit-only UI-anchor keys
+ * whose only job is giving each tab a field
  * descriptor — the tabs are self-contained; nothing is read from or written to
  * the form value. Edit-only because a modification history and an Amazon link
  * both need a SAVED produto, and there is nothing useful to show for one that
@@ -106,10 +109,16 @@ const EMPTY_ASSISTANT_MARKS: ReadonlySet<string> = new Set();
 const produtoEditarSchema = produtoObjectViewSchema.extend({
   modificacoes: z.null().default(null),
   amazon: z.null().default(null),
+  ...(ERP_MCP_ENABLED ? { contextoMcp: z.null().default(null) } : {}),
 });
 
-/** The shared transient keys plus the two edit-only tab anchors. */
-const PRODUTO_TRANSIENT_FIELDS_EDITAR = [...PRODUTO_TRANSIENT_FIELDS, 'modificacoes', 'amazon'];
+/** The shared transient keys plus the edit-only tab anchors. */
+const PRODUTO_TRANSIENT_FIELDS_EDITAR = [
+  ...PRODUTO_TRANSIENT_FIELDS,
+  'modificacoes',
+  'amazon',
+  'contextoMcp',
+];
 
 /**
  * KNOWN #9 (#1911 P11 review, round 2): does a SAVED variation child, as the
@@ -701,6 +710,11 @@ export default function EditarProdutoPage() {
             flushRef={flushMercadoLivreRef}
           />
         ),
+      },
+      contextoMcp: {
+        label: SECTION_CONTEXT,
+        section: SECTION_CONTEXT,
+        renderInput: () => <ContextPanel target={{ scope: 'product', id: params.id }} />,
       },
       modificacoes: {
         label: SECTION_HISTORICO,

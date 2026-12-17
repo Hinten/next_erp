@@ -132,12 +132,20 @@ export function chartHarness(chart = CHART) {
         },
       });
     },
-    send: (chart: MlSizeChart, operationId = randomUUID(), recoveryChartId?: string) =>
+    send: (
+      chart: MlSizeChart,
+      operationId = randomUUID(),
+      recoveryChartId?: string,
+      reviewedBaseline?: string,
+      reviewedSellerId?: number,
+    ) =>
       syncSizeCharts({ db: db as unknown as Firestore, api, integracaoId: 'account' }, 'table', {
         operationId,
         chartIndex: 0,
         chart,
         recoveryChartId,
+        reviewedBaseline,
+        reviewedSellerId,
       }),
   };
 }

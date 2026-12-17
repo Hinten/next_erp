@@ -2,8 +2,9 @@
  * `PUT /api/marketplace/loja-integrada/pedidos/[pedidoId]/rota-etiqueta` — route one Loja
  * Integrada pedido's label (master plan step 15, #1825): re-point a pedido that still names its
  * conta's Loja Integrada `int_frete` doc at the label target the conta's `mapa`, a stored override
- * or the operator's choice (`escolha`) resolves. Requires `PERM.frete.write` — the Melhor Envio
- * buy's own permission: whoever can buy a label can route one, and nobody needs pedido write.
+ * or the operator's choice (`escolha`) resolves. Requires `PERM.frete.read` plus the Melhor Envio
+ * buy's own permission, `podeComprarEtiqueta` (`pedido.write` or `frete.write`): whoever can buy
+ * a label can route one. It was `frete.write` alone, which the packing cargo does not hold.
  *
  * The wire contract is `packages/schemas/src/rotaEtiquetaLojaIntegrada.ts`, shared with the web
  * client: the body `corpoRotaEtiquetaLiSchema` (strict), the answer `respostaRotaEtiquetaLiSchema`.
@@ -23,6 +24,7 @@
  *   being swallowed (root rule 6).
  */
 import { NextResponse } from 'next/server';
+import { podeComprarEtiqueta } from '@delfrance/auth';
 import {
   TIPO_RESPOSTA_ROTA_ETIQUETA_LI,
   corpoRotaEtiquetaLiSchema,
@@ -30,7 +32,7 @@ import {
   respostaRotaEtiquetaLiSchema,
 } from '@delfrance/schemas';
 
-import { PERM, verifyCaller } from '@/lib/auth/verifyCaller';
+import { authError, PERM, verifyCaller } from '@/lib/auth/verifyCaller';
 import { getAdminFirestore } from '@/lib/firebase/admin';
 import {
   lerCorpoLi,
@@ -52,8 +54,11 @@ export async function PUT(
   req: Request,
   { params }: { params: Promise<{ pedidoId: string }> },
 ): Promise<NextResponse> {
-  const auth = await verifyCaller(req, PERM.frete.write);
+  const auth = await verifyCaller(req, PERM.frete.read);
   if ('error' in auth) return auth.error;
+  if (!podeComprarEtiqueta(auth.caller.permissions)) {
+    return authError(403, { error: 'Sem permissão para esta operação.' });
+  }
   const { pedidoId } = await params;
   if (naoDocId(pedidoId)) return respostaIdDePedidoInvalido();
 

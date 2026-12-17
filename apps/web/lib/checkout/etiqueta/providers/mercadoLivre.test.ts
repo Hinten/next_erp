@@ -295,6 +295,27 @@ describe('mercadoLivreProvider', () => {
     expect(enviarNfe).not.toHaveBeenCalled();
   });
 
+  it('ML_ETIQUETA_AGENDADA (a shipment ML holds for a later day) shows the release time and does NOT resend the NF-e', async () => {
+    // The NF-e cannot be accepted before ML releases the shipment; the backend
+    // has already scheduled the upload, so a resend here would only be refused.
+    const message =
+      'O Mercado Livre libera esta etiqueta em 18/12 às 13:00. ' +
+      'A NF-e será enviada automaticamente; imprima a etiqueta a partir desse horário.';
+    const etiqueta = vi
+      .fn()
+      .mockRejectedValue(new MercadoLivreClientHttpError(message, 409, 'ML_ETIQUETA_AGENDADA'));
+    const enviarNfe = vi.fn();
+    const sleep = vi.fn(async () => {});
+    const { provider } = makeProvider();
+    const input = makeInput({ mercadoLivreClient: { etiqueta, enviarNfe }, sleep });
+
+    const out = await provider.emitirOuImprimir(input);
+    expect(out).toEqual({ status: 'error', message });
+    expect(enviarNfe).not.toHaveBeenCalled();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(etiqueta).toHaveBeenCalledTimes(1);
+  });
+
   it('maps a network error to an error outcome (not a rethrow)', async () => {
     const etiqueta = vi.fn().mockRejectedValue(new MercadoLivreClientNetworkError('down'));
     const { provider } = makeProvider();

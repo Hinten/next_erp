@@ -42,6 +42,7 @@ vi.mock('@delfrance/data/hooks', () => ({
 }));
 vi.mock('@delfrance/data/pedido', () => ({
   saveIncidente: vi.fn(),
+  FreteIncidenteProtegidoError: class extends Error {},
   deleteIncidente: vi.fn(),
 }));
 vi.mock('@/lib/data/incidenteCollection', () => ({
@@ -58,6 +59,7 @@ vi.mock('@/lib/pedidos/saveIncidenteEdit', async (importOriginal) => ({
 vi.mock('@/lib/firebase/client', () => ({ getFirebaseFirestore: () => ({}) }));
 // The channel panels are tested on their own; here only WHICH one mounts, and
 // with what, matters. Each stub prints the props it was handed.
+vi.mock('./frete/FreteIncidente', () => ({ FreteIncidente: () => null }));
 vi.mock('../ReclamacaoMlPanel', () => ({
   ReclamacaoMlPanel: (p: { claimId: number; integracaoId: string }) => (
     <div data-testid="painel-ml">{JSON.stringify(p)}</div>

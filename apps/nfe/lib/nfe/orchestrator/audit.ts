@@ -758,16 +758,23 @@ export async function gravarAncoraDoLote(
 
 /**
  * Mark an anchor whose send got NO answer from SEFAZ (`autorizarLote` threw
- * `NFeTransportError`): writes `error` = `mensagem` and the modification
- * stamp, and nothing else. The doc stays the #396 anchor it was — estado,
- * chave, `xml_assinado`, no `nRec` — so the operator's re-send ("Emitir NF-e")
- * retransmits the same bytes, and that recovers it. `envioSemResposta` in
- * `@delfrance/schemas` reads the mark: the backstop sweep skips the doc, and
- * a consult answering 217 leaves it in flight instead of `rejeitada`.
+ * `NFeTransportError`): writes `error` = `mensagem`, releases the send
+ * reservation and stamps the modification time. The doc stays the #396 anchor
+ * it was — estado, chave, `xml_assinado`, no `nRec` — so the operator's re-send
+ * ("Emitir NF-e") retransmits the same bytes, and that recovers it.
+ * `envioSemResposta` in `@delfrance/schemas` reads the mark: the backstop sweep
+ * skips the doc, and a consult answering 217 leaves it in flight instead of
+ * `rejeitada`.
  *
- * The send reservation (`proximaConsultaEm`) is deliberately KEPT: SEFAZ may
- * still be processing a lote whose reply was lost (the MOC's pendente-de-retorno
- * caution), so a re-send waits until it expires, as before this mark existed.
+ * The send reservation (`proximaConsultaEm`, {@link envioEmCurso}) is RELEASED
+ * here: it guards against two LIVE runs overlapping, and this run's SOAP call
+ * is over. Keeping it (as the first version of this mark did) swallowed every
+ * "Emitir NF-e" for up to ~5 min after a timeout — each click answered
+ * `reused` with nothing sent while the doc still showed the timeout, which read
+ * as "SEFAZ is back and it still fails" (2026-12-14, lote 26698). A re-send
+ * cannot mint a second NF-e: it retransmits the identical stored bytes under
+ * the same chave, and if SEFAZ did receive the first send the duplicidade
+ * reply is recovered inline by consSit.
  *
  * Class A (root `CLAUDE.md` rule 7), decided on the `tx.get` snapshot only:
  * written while the doc is still THIS run's claim — not final, the same
@@ -805,7 +812,11 @@ export async function marcarEnvioSemResposta(
     }
     tx.set(
       nfeRef,
-      nfev4Collection.parseMerge({ error: mensagem, ultima_modificacao: new Date().toISOString() }),
+      nfev4Collection.parseMerge({
+        error: mensagem,
+        proximaConsultaEm: null,
+        ultima_modificacao: new Date().toISOString(),
+      }),
       { merge: true },
     );
     return { written: true };

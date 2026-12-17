@@ -84,6 +84,35 @@ export function VolumesEditor({ form, db, disabled, maxVolumes }: VolumesEditorP
     });
   };
 
+  return (
+    <CamposVolumes
+      volumes={volumes}
+      update={update}
+      adicionarVolume={adicionarVolume}
+      adicionando={adicionando}
+      disabled={disabled}
+      maxVolumes={maxVolumes}
+    />
+  );
+}
+
+export function CamposVolumes({
+  volumes,
+  update,
+  adicionarVolume,
+  adicionando,
+  disabled,
+  maxVolumes,
+  compacto,
+}: {
+  volumes: VolumeFormState[];
+  update: (next: VolumeFormState[]) => void;
+  adicionarVolume: () => void;
+  adicionando?: boolean;
+  disabled?: boolean;
+  maxVolumes?: number;
+  compacto?: boolean;
+}) {
   const setVolume = (index: number, patch: Partial<VolumeFormState>) => {
     update(volumes.map((v, i) => (i === index ? { ...v, ...patch } : v)));
   };
@@ -161,16 +190,20 @@ export function VolumesEditor({ form, db, disabled, maxVolumes }: VolumesEditorP
               setDimensao(index, 'comprimento', v ?? 0),
             )}
             {num('Peso bruto (kg)', vol.pesoBruto, (v) => setVolume(index, { pesoBruto: v }), 3)}
-            {num(
-              'Peso líquido (kg)',
-              vol.pesoLiquido,
-              (v) => setVolume(index, { pesoLiquido: v }),
-              3,
+            {!compacto && (
+              <>
+                {num(
+                  'Peso líquido (kg)',
+                  vol.pesoLiquido,
+                  (v) => setVolume(index, { pesoLiquido: v }),
+                  3,
+                )}
+                {num('Quantidade', vol.quantidade, (v) => setVolume(index, { quantidade: v }), 0)}
+                {text('Espécie', vol.especie, (v) => setVolume(index, { especie: v }))}
+                {text('Marca', vol.marca, (v) => setVolume(index, { marca: v }))}
+                {text('Numeração', vol.numero, (v) => setVolume(index, { numero: v }))}
+              </>
             )}
-            {num('Quantidade', vol.quantidade, (v) => setVolume(index, { quantidade: v }), 0)}
-            {text('Espécie', vol.especie, (v) => setVolume(index, { especie: v }))}
-            {text('Marca', vol.marca, (v) => setVolume(index, { marca: v }))}
-            {text('Numeração', vol.numero, (v) => setVolume(index, { numero: v }))}
           </Group>
         </Stack>
       ))}

@@ -38,10 +38,12 @@
  *     it meant no pedido, therefore no stock reservation, while the buyer held
  *     the unit and another channel could sell it.
  *
- *     Two guards decide (`decidirBootstrapPedido`): the payment must not be
- *     older than `pedidoBootstrapMaxAgeMs()` (a sweep re-drive or `missed_feeds`
- *     replay must not reserve stock for a long-closed order), and must not be
- *     terminally dead. A refusal reports its OWN skip value so it surfaces as
+ *     Three guards decide. Two are pure (`decidirBootstrapPedido`): the payment
+ *     must not be older than `pedidoBootstrapMaxAgeMs()` (a sweep re-drive or
+ *     `missed_feeds` replay must not reserve stock for a long-closed order), and
+ *     must not be terminally dead. The third asks ML whether the key names an
+ *     order or a pack at all (`orderOuPackExisteNoMl` — some payments carry a
+ *     SHIPMENT id there). A refusal reports its OWN skip value so it surfaces as
  *     `dropped` rather than as work performed.
  *  5. Staleness outer guard (:1205), NULL-TOLERANT the opposite way from the
  *     shipments handler: proceed iff the stored pagamento doesn't exist yet,
@@ -89,7 +91,8 @@
  *     pre-payment set.
  *
  * THROW-ON-TRANSIENT discipline: every error except a 404 on the primary
- * `getPayment` call PROPAGATES (ML API non-404, network, Firestore,
+ * `getPayment` call (and the 404s that ARE `orderOuPackExisteNoMl`'s verdict)
+ * PROPAGATES (ML API non-404, network, Firestore,
  * `MlStatusDesconhecidoError` out of `mlPaymentToPagamento`, a `ZodError` out
  * of a `.parse`) — the notification queue/sweep retries. Only the
  * deterministic legacy skip cases return a result. No generic `catch`
@@ -145,6 +148,11 @@ export interface PaymentImportResult {
     | 'pedido-nao-encontrado-expirado'
     /** No pedido, and the payment is terminally dead — there is no sale to reserve stock for. */
     | 'pedido-nao-encontrado-pagamento-morto'
+    /**
+     * No pedido, and ML has no ORDER and no PACK by the payment's order key — so
+     * there is nothing for a bootstrap to import. See {@link orderOuPackExisteNoMl}.
+     */
+    | 'pedido-nao-encontrado-order-inexistente'
     | 'stale'
     | null;
 }
@@ -248,17 +256,73 @@ export function decidirBootstrapPedido(args: {
 }
 
 /**
+ * Does Mercado Livre know an ORDER, or failing that a PACK, by this key? The
+ * third bootstrap guard, and the only one that costs an ML call — so it runs
+ * after the two pure ones and only on the path that would otherwise enqueue.
+ *
+ * WHY it exists: the payment's order key is not always an order. Measured on
+ * production on 2026-12-14, a `MELI`-tagged `regular_payment` (approved, paid
+ * from account money) carried the SAME 11-digit value in BOTH
+ * `external_reference` and `order_id`, and that value was a SHIPMENT id:
+ * `GET /shipments/{key}` answered 200 while `GET /orders/{key}` and
+ * `GET /packs/{key}` both answered 404 `order_not_found`. Without this guard such
+ * a payment scheduled a synthetic `orders_v2` that could never succeed — three
+ * failed queue attempts, a `failed` notification doc, five sweep re-drives, then
+ * `parked`, with an Error Reporting entry on every attempt. Legacy dropped the
+ * same payment silently (its pedido lookup missed and it returned).
+ *
+ * WHY "order or pack" and not "is it a shipment": the import this guard protects
+ * (`fetchOrderWithPackFallback` in `orderImport.ts`) succeeds on either, so the
+ * guard asks exactly what the import will ask, and refuses only what the import
+ * would fail on. A shipment id is the case observed; any other non-order key is
+ * refused by the same evidence.
+ *
+ * ⚠️ Only a 404 on BOTH reads is a verdict. Every other error PROPAGATES (this
+ * module's throw-on-transient discipline), so an ML outage retries the payment
+ * rather than dropping a sale whose stock should be reserved.
+ *
+ * ⚠️ It does not race the order into existence: a payment references an order
+ * ML created before it, and the bootstrap's own 60s delay exists to let the
+ * REAL `orders_v2` land first (`pendingOrderBootstrap.ts`), not to wait for the
+ * order to become readable.
+ */
+async function orderOuPackExisteNoMl(api: MercadoLivreApi, chave: number): Promise<boolean> {
+  try {
+    await api.getOrderResponse(chave);
+    return true;
+  } catch (err) {
+    if (!(err instanceof MercadoLivreHttpError && err.status === 404)) throw err;
+  }
+  try {
+    await api.getPack(chave);
+    return true;
+  } catch (err) {
+    if (err instanceof MercadoLivreHttpError && err.status === 404) return false;
+    throw err;
+  }
+}
+
+/**
  * `orderKey = external_reference ?? order_id.toString()`, then `int.parse`
  * (tasks.dart:1176) — external_reference wins when present; either source
  * must reduce to a plain non-negative integer string, or the key is
  * unusable. Approved deviation: legacy's `int.parse` failure is a silent
  * return; this port returns null so the caller can log it.
+ *
+ * ⚠️ The safe-integer check is load-bearing since `order_id` may arrive as
+ * TEXT (see `mlPaymentSchema`): a digit string past 2^53 used to fail the
+ * schema's `.int()`, and now reaches here verbatim. `Number()` would ROUND it
+ * to a different id, and a rounded id resolves the payment onto whichever
+ * pedido owns that neighbouring order. Refusing it is `sem-order-key`, the
+ * same outcome as any other unusable key. (Real ML order ids are ~2e15, well
+ * below the cliff — this closes the door, it changes nothing that works.)
  */
 function parsePaymentOrderKey(payment: MlPayment): number | null {
   const raw =
     payment.external_reference ?? (payment.order_id != null ? String(payment.order_id) : null);
   if (raw == null || !/^\d+$/.test(raw)) return null;
-  return Number(raw);
+  const key = Number(raw);
+  return Number.isSafeInteger(key) ? key : null;
 }
 
 /** Strict `status_pagamento === aprovado` sum — mirrors `orderImport.ts`'s own
@@ -355,6 +419,14 @@ export async function importPagamentoMercadoLivre(
         dateCreated: payment.date_created ?? null,
       });
       return { pedidoId: null, orderId, skipped: veredito };
+    }
+    if (!(await orderOuPackExisteNoMl(api, orderId))) {
+      console.warn('[mercado-livre] payment import: bootstrap do pedido recusado', {
+        paymentId,
+        orderId,
+        motivo: 'pedido-nao-encontrado-order-inexistente',
+      });
+      return { pedidoId: null, orderId, skipped: 'pedido-nao-encontrado-order-inexistente' };
     }
     // An ML status this port has not catalogued reaches here and bootstraps —
     // conservative toward holding the stock. It is not a lost signal: once the

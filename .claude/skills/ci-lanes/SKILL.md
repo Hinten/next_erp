@@ -385,6 +385,41 @@ and the seven domain lanes' `push:` triggers are path-filtered, so a merge-skew 
 inside a lane-owned suite still runs nowhere on `main`. Same mechanism as #1167, one
 surface further in.
 
+## The production functions deploy (not a lane)
+
+`deploy-functions-production.yml` deploys the Cloud Functions codebases on a push
+to `production` (and on `workflow_dispatch` there). It is in `UNGATED`: it never
+runs on a PR and gates nothing. The operator guide is
+`tools/deploy-env/CI-DEPLOY.md`; three things about it are load-bearing:
+
+- ⚠️ **`concurrency: { group: deploy-functions-production, cancel-in-progress: false }`**
+  is the whole queue design: one run going, at most one waiting, a newer push
+  REPLACES the waiting one. `true` would kill a deploy midway; a per-ref or
+  per-event group would let two deploys run at once.
+- ⚠️ **It never passes `--force`.** Non-interactive firebase-tools then ABORTS
+  instead of deleting functions, which is what stops a wrong-region build from
+  deleting production. It also means `--only functions` (not
+  `functions:<codebase>`) with the isolated config, because the codebase form
+  disables firebase-tools' unchanged-function skip.
+- ⚠️ **It reports itself.** Its `report` job (`if: always()`, no environment)
+  opens the `functions-deploy-red` issues; `main-red-alert.yml` does not watch it,
+  because it has no `push:` on `main`.
+
+Like `main-red-alert`, no PR can exercise it, so its decisions live in
+`.github/scripts/functions-deploy-{plan,run,alert}.mjs` and
+`deploy-functions-production.test.js` is the only proof before merge, including
+a line scan of the workflow's permissions, triggers, pins and order of steps.
+
+`deploy-rules-production.yml` is its sibling for `firestore.rules`,
+`firestore.indexes.json` and `storage.rules` (also `UNGATED`, same environment and
+deployer, its own concurrency group and `rules-deploy-red` issues). It regenerates
+`firestore.rules` before deploying and deploys the regenerated file even when it
+differs from the commit. Its preflight refuses a missing or non-Enterprise
+`default` database (a real deploy would CREATE one) and a text-search index that
+matches no live one under firebase-tools' own `indexMatchesSpec` (it would create
+it without its language). A manual subset run never closes its issue. Without `--force` it never
+deletes a live index or TTL policy. Its proof is `deploy-rules-production.test.js`.
+
 ## Adding a lane
 
 1. Copy the `changes` + `gate` pair from `ci-shopee.yml` (the simplest — one

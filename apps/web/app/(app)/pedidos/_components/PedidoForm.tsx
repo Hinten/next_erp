@@ -47,10 +47,12 @@ import { LazyIncidentesTab } from './tabs/LazyIncidentesTab';
 import { LazyLinkPagamentoTab } from './tabs/LazyLinkPagamentoTab';
 import type { IncidenteFlush } from './tabs/IncidentesTab';
 import { BloqueioMarketplaceAlert } from './BloqueioMarketplaceAlert';
+import { DesvinculoNfeAlert } from './DesvinculoNfeAlert';
 import { PagamentosSection } from './PagamentosSection';
 import { PedidoFooter } from './PedidoFooter';
 import { linhaViraItem, regroupItens } from './regroupItens';
 import { flattenItens } from './flattenItens';
+import type { NovoPedidoDefaults } from './novoPedidoDefaults';
 import { normalizeFreteInicial } from './freteDerivation';
 import { pedidoTabs, summarizePedidoErrors, TAB_OF_FIELD } from './pedidoErrorTabs';
 import type { FlatItem, PedidoFormState } from './types';
@@ -72,10 +74,15 @@ interface ConfirmedPedidoSubmitPreparation {
 }
 
 export interface PedidoFormProps {
+  novoDefaults?: NovoPedidoDefaults;
   defaultValues?: Pedido;
   trocaDefaults?: Pick<
     Pedido,
-    'clientePedidoOuterRef' | 'enderecoFiscalOuterRef' | 'itensDevolvidos'
+    | 'clientePedidoOuterRef'
+    | 'enderecoFiscalOuterRef'
+    | 'itensDevolvidos'
+    | 'listaDePrecosOuterRef'
+    | 'integracaoPedidoOuterRef'
   >;
   /**
    * Firestore id of the pedido being edited. Absent in create mode.
@@ -93,6 +100,8 @@ export interface PedidoFormProps {
    * unless the user is editing estado manually.
    */
   liveEstado?: EstadoPedido;
+  /** A full return of a cancelled sale must be created cancelled. */
+  estadoFixo?: boolean;
   /**
    * Direction seed, consumed ONLY in create mode (`buildDefaults` starts the
    * form at `{ ...EMPTY_DEFAULTS, ehSaida }`). In edit mode the loaded doc's
@@ -332,11 +341,13 @@ function buildDefaults(
 }
 
 export function PedidoForm({
+  novoDefaults,
   defaultValues,
   trocaDefaults,
   pedidoId,
   submitLabel = 'Salvar',
   liveEstado,
+  estadoFixo = false,
   ehSaida = true,
   fromCache,
   onSeeded,
@@ -370,8 +381,12 @@ export function PedidoForm({
   const usuarioRef = user ? `documents/usuarios/${user.uid}` : null;
 
   const initial = useMemo(
-    () => ({ ...buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef), ...trocaDefaults }),
-    [defaultValues, pedidoId, ehSaida, usuarioRef, trocaDefaults],
+    () => ({
+      ...buildDefaults(defaultValues, pedidoId, ehSaida, usuarioRef),
+      ...novoDefaults,
+      ...trocaDefaults,
+    }),
+    [defaultValues, pedidoId, ehSaida, usuarioRef, novoDefaults, trocaDefaults],
   );
 
   // From the LIVE stored pedido, not the form: the link route acts on the stored
@@ -619,6 +634,8 @@ export function PedidoForm({
   }
 
   const disabled = !canWrite;
+  // The `cancelado` copy that holds a note moved by "Desvincular NF-e".
+  const ehCopiaDesvinculo = defaultValues?.nfeDesvinculadaDe != null;
 
   // Edit-capability locking (port of legacy `travar_pedido` / `travar_fiscal`,
   // `cadastroPedidoProvider.dart:134-145` + `pedidoCadastro.dart:396-609`):
@@ -717,6 +734,8 @@ export function PedidoForm({
         at all telling them the money is about to be refunded.
       */}
       <BloqueioMarketplaceAlert bloqueio={defaultValues ?? undefined} />
+      {/* The two ends of a "Desvincular NF-e" move (server-owned fields). */}
+      <DesvinculoNfeAlert pedido={defaultValues ?? undefined} />
 
       <div style={{ flex: '1 0 auto', minHeight: 0 }}>
         <Tabs
@@ -791,6 +810,7 @@ export function PedidoForm({
             {/* Vendedor is not passed in: the tab reads it off the form, so the
                 value shown and the value saved are the same one. */}
             <PrincipalTab
+              sugerirListaDaIntegracao={!!novoDefaults}
               form={form}
               db={db}
               disabled={dadosGeraisDisabled}
@@ -881,6 +901,7 @@ export function PedidoForm({
             <Tabs.Panel value="incidentes" pt="md" keepMounted>
               {incidentesOpened && (
                 <LazyIncidentesTab
+                  pedidoDirty={form.formState.isDirty}
                   pedidoId={pedidoId}
                   disabled={disabled}
                   onDirtyChange={handleIncidenteDirtyChange}
@@ -924,7 +945,9 @@ export function PedidoForm({
           <Tabs.Panel value="estado" pt="md">
             <EstadoHistoricoTab
               form={form}
-              disabled={disabled}
+              // A desvinculo copy stays `cancelado`: moving it into a stock
+              // estado would apply the original's stock a second time.
+              disabled={disabled || estadoFixo || ehCopiaDesvinculo}
               pedidoId={pedidoId}
               bloqueio={defaultValues ?? undefined}
             />

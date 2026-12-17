@@ -1542,7 +1542,7 @@ export type ShopeeOrderIncome = z.infer<typeof shopeeOrderIncomeSchema>;
  * ⚠️ **`discount_pix` here is NOT `order_income.pix_discount`.** Two spellings,
  * two clocks. Neither defaults from the other.
  *
- * Six fields are typed because a reader names them; the SG sandbox body carries
+ * Seven fields are typed because a reader names them; the SG sandbox body carries
  * 33 keys and the rest ride `.passthrough()`.
  */
 export const shopeeBuyerPaymentInfoSchema = z
@@ -1551,6 +1551,12 @@ export const shopeeBuyerPaymentInfoSchema = z
     buyer_payment_method: z.string().nullable().default(null),
     /** The checkout snapshot. See the clock warning above. */
     buyer_total_amount: wireNumber().nullable().default(null),
+    /**
+     * The buyer's transaction fee at checkout — a candidate for the financing
+     * charge an installment buyer pays on top of the goods. Read only by the
+     * import's log line until a real BR body says which field carries it.
+     */
+    initial_buyer_txn_fee: wireNumber().nullable().default(null),
     /** [BR] */
     icms_tax_amount: wireNumber().nullable().default(null),
     /** [BR] */
@@ -3809,8 +3815,21 @@ export type ShopeeUploadInvoiceDocResponse = z.infer<typeof shopeeUploadInvoiceD
  * stored state is UNVERIFIED — the sandbox probe settles it, and nothing here
  * assumes either.
  *
- * ⚠️ NO per-element `.catch(null)`: each row is two or three scalars keyed on
- * `model_id`, and a sentinel row with no `model_id` is unreconcilable — the
+ * ⚠️ `failure_list[].model_id` is `.nullable().default(null)` — ABSENCE reads
+ * as `null` — while `success_list[].model_id` stays REQUIRED. Measured on BR
+ * production, 2026-12-16 (the first full stock resend): Shopee REFUSED nine
+ * NO-model items, and every one of those bodies failed a required `model_id`
+ * on its `failure_list` row, while 48 no-model items it ACCEPTED parsed with
+ * their `success_list` row keyed `0`. The parse failure threw before anyone
+ * could read the refusal, so each task crashed and retried the same write. It
+ * is {@link shopeeUpdatePricePayloadSchema}'s finding with the lists swapped:
+ * the key is dropped on the no-model row, here on the refusal side. Only
+ * ABSENCE and `null` read as `null`; a `0` stays `0`, and a non-numeric id
+ * (`''` included) is still refused. The app reads a `null` as the no-model
+ * key `0` — "0 for no model item", the page's own word.
+ *
+ * ⚠️ NO per-element `.catch(null)`: a MALFORMED row is not an absent key, and
+ * folding it would hide a shape change behind a `null` — the
  * {@link shopeeUnlistItemPayloadSchema} argument, with the same conclusion.
  */
 export const shopeeUpdateStockPayloadSchema = z
@@ -3819,7 +3838,8 @@ export const shopeeUpdateStockPayloadSchema = z
       .array(
         z
           .object({
-            model_id: wireInt(),
+            /** ABSENT on a no-model item's refusal (BR production, 2026-12-16) — `null`, never `0`. */
+            model_id: wireInt().nullable().default(null),
             failed_reason: z.string().nullable().default(null),
           })
           .passthrough(),

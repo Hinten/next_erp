@@ -1,7 +1,7 @@
 /**
  * Pure Melhor Envio label-state rules shared by purchases and notifications.
  */
-import { ESTADO_FRETE, type EstadoFrete } from '@delfrance/schemas';
+import { ESTADO_FRETE, freteComCheckoutConcluido, type EstadoFrete } from '@delfrance/schemas';
 
 /** ME order status → the legacy `EstadoFrete` mapping. */
 export function meStatusToEstadoFrete(status: string | null | undefined): EstadoFrete | null {
@@ -63,6 +63,15 @@ export function estadoAoAncorarNovaEtiqueta(estadoAtual: unknown): EstadoFrete |
  * A fresh anchor resets states belonging to the previous shipment (#1801).
  * Any posted or terminal state seen here therefore belongs to the anchored
  * label, including a webhook that arrived after the final provider fetch.
+ *
+ * The default (`aguardandoPostagem`: bought, not posted) never replaces an
+ * estado that is already past it in the warehouse: `postado`, or a saved
+ * checkout (`freteComCheckoutConcluido`: `checkFinalizado`,
+ * `aguardandoRetirada`). A label bought AFTER the checkout used to put the
+ * pedido back to `aguardandoPostagem`, and the `/inicio` counters then showed
+ * it under "Faltam" although it was checked out (Shopee and Amazon already
+ * refuse that downgrade with their ladders). A real provider status still moves
+ * it forward (`posted` → `postado`, `delivered` → `entregue`, …).
  */
 export function resolverEstadoFinalCompraEtiqueta(
   estadoAtual: unknown,
@@ -70,8 +79,9 @@ export function resolverEstadoFinalCompraEtiqueta(
 ): EstadoFrete {
   if (ehEstadoFreteTerminal(estadoAtual)) return estadoAtual;
   const candidato = meStatusToEstadoFrete(statusMe) ?? ESTADO_FRETE.aguardandoPostagem;
-  if (estadoAtual === ESTADO_FRETE.postado && candidato === ESTADO_FRETE.aguardandoPostagem) {
-    return ESTADO_FRETE.postado;
+  if (candidato === ESTADO_FRETE.aguardandoPostagem) {
+    if (estadoAtual === ESTADO_FRETE.postado) return ESTADO_FRETE.postado;
+    if (freteComCheckoutConcluido(estadoAtual)) return estadoAtual;
   }
   return candidato;
 }

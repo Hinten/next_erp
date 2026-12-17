@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { ESTADO_ENVIO } from '@delfrance/schemas';
 import {
   WhatsAppHttpError,
   WhatsAppNetworkError,
@@ -1008,6 +1009,47 @@ describe('dispatchOutbound — accepted identity snapshot', () => {
       await dispatchOutbound(asDb(db), CONV_ID, 'm1', outboundDoc(), fakeDeps(client)),
     ).toMatchObject({ kind: 'skipped', reason: 'janela encerrada' });
     expect(client.sendText).not.toHaveBeenCalled();
+  });
+
+  it('only a recovery dispatch can reclaim a template and keeps the chosen locale', async () => {
+    const db = new FakeDb();
+    seedWhatsappConversa(db);
+    db.docs('integracao').get(CONTA)!.waba_id = '123';
+    vi.setSystemTime(TS_NOON + 86400000);
+    const data = outboundDoc({
+      whatsappTemplate: 'continuar',
+      whatsappTemplateIdioma: 'es',
+      whatsappTemplateWabaId: '123',
+      estadoEnvio: ESTADO_ENVIO.enviando,
+    });
+    db.seed(MSG_COL, 'm1', data);
+    const client = fakeClient();
+    const deps = fakeDeps(client);
+    expect(await dispatchOutbound(asDb(db), CONV_ID, 'm1', data, deps)).toMatchObject({
+      kind: 'skipped',
+    });
+    expect(
+      await dispatchOutbound(asDb(db), CONV_ID, 'm1', data, deps, { claimEnviando: true }),
+    ).toMatchObject({ kind: 'sent' });
+    expect(client.sendTemplate).toHaveBeenCalledTimes(1);
+    expect(client.sendTemplate).toHaveBeenCalledWith({
+      to: FROM,
+      templateName: 'continuar',
+      languageCode: 'es',
+    });
+  });
+
+  it('blocks an outbox template if the WABA changes before dispatch', async () => {
+    const db = new FakeDb();
+    seedWhatsappConversa(db);
+    const data = outboundDoc({ whatsappTemplate: 'continuar', whatsappTemplateWabaId: '123' });
+    db.seed(MSG_COL, 'm1', data);
+    const client = fakeClient();
+    expect(await dispatchOutbound(asDb(db), CONV_ID, 'm1', data, fakeDeps(client))).toMatchObject({
+      kind: 'skipped',
+      reason: 'conta alterada',
+    });
+    expect(client.sendTemplate).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

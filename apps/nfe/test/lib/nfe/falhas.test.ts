@@ -151,6 +151,8 @@ const NAO_REPORTAVEIS: Readonly<Record<string, string>> = {
     'a presentation precondition of the DANFE routes (422) — never raised by emit, reconcile or the sweep',
   'orchestrator/errors:NFeCancelamentoError':
     'the cancelamento route’s own rejection (422) — never raised by emit, reconcile or the sweep',
+  'orchestrator/errors:NFeDesvinculoError':
+    'a precondition of `POST /desvincular` (409) — never raised by emit, reconcile or the sweep',
   'firebase-admin/app:FirebaseError':
     'the Admin SDK’s base class, never thrown itself — tabling it would admit every product’s ' +
     'error (auth, storage, …); only the enqueue’s own two subclasses are in the table',

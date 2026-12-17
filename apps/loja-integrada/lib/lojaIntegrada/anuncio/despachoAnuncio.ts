@@ -29,7 +29,9 @@
  * stamp landed leaves the aviso open over a `concluido` card.
  *
  * The queue's last attempt re-reads the job: still ours ⇒ the aviso, then the error stamped, then
- * the error rethrown; one `seq` ahead ⇒ the successor queued again at 60 s, and stamped `erro
+ * the error rethrown — `criacao-incerta` first of all when the job stands at a `criar` whose intent
+ * (a create that may have reached the store) is still open once our own reservation is taken back;
+ * one `seq` ahead ⇒ the successor queued again at 60 s, and stamped `erro
  * falha-interna` only when that fails and the checkpoint that moved it was OURS (told by its
  * decision fields, which no fact merge rewrites). No retry follows the last attempt, so there a
  * TRANSIENT Firestore failure of the aviso is logged and the stamp still runs. ⚠️ Residual: the
@@ -46,6 +48,7 @@ import {
   type AnuncioLojaIntegrada,
   CODIGO_ANUNCIO_LI,
   ESTADO_ANUNCIO_LI,
+  ETAPA_ANUNCIO_LI,
   type EstadoAnuncioLi,
   type EtapaAnuncioLi,
   type TarefaAnuncioLi,
@@ -77,8 +80,10 @@ import {
   nadaEnviadoLi,
 } from '../core/escrita';
 import { FLUXO_LI } from '../core/valvulas';
+import type { AgendadorEstoqueLi } from '../estoque/agendadorEstoque';
 import { lerVinculosDoProdutoLi } from '../estoque/leituraEstoqueErp';
 import { guardaOPatchLi } from '../importacao/job';
+import type { AgendadorPrecoLi } from '../preco/agendadorPreco';
 import type { DepsEscritaLi } from '../rastreio/processarRastreio';
 import {
   ATRASO_PAUSA_ANUNCIO_LI_S,
@@ -130,6 +135,10 @@ export interface DepsAnuncioLi extends DepsEscritaLi {
   /** The Cloud Tasks attempt, 0-based. */
   readonly tentativa: number;
   readonly agendador: AgendadorAnuncioLi;
+  /** The price queue's producer, for an edited variation's price task. */
+  readonly agendadorPreco: AgendadorPrecoLi;
+  /** The stock queue's producer, for an edited variation's stock task. */
+  readonly agendadorEstoque: AgendadorEstoqueLi;
   /** One id per dispatch (`randomUUID` in production). */
   readonly novoId: () => string;
   /** Test seam; production = {@link PASSOS_ANUNCIO_LI}. */
@@ -806,8 +815,35 @@ async function terminar(
   return resultado('fim', fim.estado, etapa);
 }
 
-/** The code the last attempt stamps for an error no step concluded on. */
-function erroDaUltimaTentativa(x: DespachoLi, acao: AcaoAnuncioLi, err: unknown): FimAnuncioLi {
+/**
+ * The SKU of a create that may have reached the store: the job stands at a `criar` and the intent
+ * names that step's produto. `null`: none, or a field that does not read.
+ */
+function criacaoEmAbertoLi(depois: BrutoAnuncioLi): string | null {
+  const campo = (chave: string): unknown => (Object.hasOwn(depois, chave) ? depois[chave] : null);
+  const passo = anuncioLojaIntegradaSchema.shape.passo.safeParse(campo('passo'));
+  const intencao = anuncioLojaIntegradaSchema.shape.intencao.safeParse(campo('intencao'));
+  if (!passo.success || !intencao.success || passo.data === null || intencao.data === null) {
+    return null;
+  }
+  const { etapa, produtoId } = passo.data;
+  return etapa === ETAPA_ANUNCIO_LI.criar && intencao.data.produtoId === produtoId
+    ? intencao.data.sku
+    : null;
+}
+
+/**
+ * The code the last attempt stamps for an error no step concluded on, over the document as the stamp
+ * leaves its facts (`depois`).
+ */
+function erroDaUltimaTentativa(
+  x: DespachoLi,
+  acao: AcaoAnuncioLi,
+  err: unknown,
+  depois: BrutoAnuncioLi,
+): FimAnuncioLi {
+  const sku = criacaoEmAbertoLi(depois);
+  if (sku !== null) return erroFim({ codigo: CODIGO_ANUNCIO_LI.criacaoIncerta, params: { sku } });
   if (err instanceof LiAuthError) {
     return erroFim({ codigo: CODIGO_ANUNCIO_LI.credencial, params: { conta: lojaDe(x) } });
   }
@@ -830,13 +866,14 @@ async function naUltimaTentativa(x: DespachoLi, err: unknown): Promise<Resultado
   const { bruto, versao } = leitura;
   const acao = acaoDoBruto(x, bruto);
   if (mesmoPassoEmExecucaoLi(bruto, x.tarefa)) {
-    const fim = erroDaUltimaTentativa(x, acao, err);
+    const fatos = materializarFatosLi(bruto, tirarReservado(x));
+    const fim = erroDaUltimaTentativa(x, acao, err, { ...bruto, ...fatos });
     await avisarNaUltima(x, acao, fim);
     await carimbarLi(
       x.db,
       { contaId: x.tarefa.contaId, produtoId: x.tarefa.produtoId, versao },
       {
-        ...materializarFatosLi(bruto, tirarReservado(x)),
+        ...fatos,
         ...decisoesDoFimLi(bruto, acao, fim),
         despacho: x.despacho,
         atualizadoEm: x.deps.agoraMs(),

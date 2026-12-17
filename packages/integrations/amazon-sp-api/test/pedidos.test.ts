@@ -598,10 +598,25 @@ describe('respostaGetOrderSchema', () => {
     expect(respostaGetOrderSchema.safeParse({}).success).toBe(false);
   });
 
-  it('never DECLARES buyer e-mail, cancel reasons, grandTotal, the phone or addressLine2 — passthrough keeps them unread', () => {
+  it('declares the order-level grandTotal as a tolerant Money: a wrong-typed amount, null or absence never refuses the order', () => {
+    expect(chavesDeclaradas(declarado(pedidoWireAmazonSchema, 'proceeds'))).toEqual([
+      'grandTotal',
+      'breakdowns',
+    ]);
+    const caminho = ['order', 'proceeds', 'grandTotal'] as const;
+    for (const valor of [null, { amount: 12.5, currencyCode: 'BRL' }, { currencyCode: 'BRL' }]) {
+      const lida = respostaGetOrderSchema.safeParse(comValorEm(exemploGetOrder(), caminho, valor));
+      expect(lida.success, JSON.stringify(valor)).toBe(true);
+      expect(valorEm(lida.data, caminho)).toEqual(valor);
+    }
+    const semProceeds = exemploGetOrder();
+    delete semProceeds.order.proceeds;
+    expect(respostaGetOrderSchema.safeParse(semProceeds).success).toBe(true);
+  });
+
+  it('never DECLARES buyer e-mail, cancel reasons, the phone or addressLine2 — passthrough keeps them unread', () => {
     const pedido = pedidoWireAmazonSchema;
     expect(chavesDeclaradas(declarado(pedido, 'buyer'))).not.toContain('buyerEmail');
-    expect(chavesDeclaradas(declarado(pedido, 'proceeds'))).not.toContain('grandTotal');
     const endereco = chavesDeclaradas(declarado(declarado(pedido, 'recipient'), 'deliveryAddress'));
     for (const fora of ['phone', 'addressLine2', 'addressLine3']) {
       expect(endereco, fora).not.toContain(fora);

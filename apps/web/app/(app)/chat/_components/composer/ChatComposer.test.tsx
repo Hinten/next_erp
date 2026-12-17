@@ -2,13 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { FirebaseError } from 'firebase/app';
 import { conversaSchema, type Conversa } from '@delfrance/schemas';
 
 const { batchSet, batchCommit, newDocIdMock, uploadChatFileMock, setDocMock, responderConversa } =
   vi.hoisted(() => ({
     batchSet: vi.fn(),
     batchCommit: vi.fn(async () => undefined),
-    newDocIdMock: vi.fn(() => 'evt-id'),
+    newDocIdMock: vi.fn(() => crypto.randomUUID()),
     uploadChatFileMock: vi.fn(),
     setDocMock: vi.fn(async (_ref: unknown, _data: unknown) => undefined),
     responderConversa: vi.fn(),
@@ -98,7 +99,7 @@ const conversaEnter: Conversa = conversaSchema.parse({
     valor: '5511999998888',
     identidadeId: 'wa-contact',
     revision: 1,
-    ultimaMensagemEm: 1,
+    ultimaMensagemEm: Date.now(),
   },
   nome: 'Cliente',
 });
@@ -114,15 +115,15 @@ const conversaFull: Conversa = conversaSchema.parse({
     valor: '5511999998888',
     identidadeId: 'wa-contact',
     revision: 1,
-    ultimaMensagemEm: 1,
+    ultimaMensagemEm: Date.now(),
   },
   nome: 'Cliente',
 });
 
-/** Drive a file through the hidden FileButton input (Mantine reads `files`). */
-function selectFile(container: HTMLElement, file: File) {
+/** Drive a selection through the hidden FileButton input (Mantine reads `files`). */
+function selectFiles(container: HTMLElement, ...files: File[]) {
   const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  Object.defineProperty(input, 'files', { value: files, configurable: true });
   fireEvent.change(input);
 }
 
@@ -146,8 +147,152 @@ afterEach(() => {
   });
 });
 
+it('closes at the deadline without losing the draft and reopens on customer reply', () => {
+  vi.useFakeTimers();
+  try {
+    const abrir = vi.fn();
+    const queryClient = new QueryClient();
+    const view = (ultimaMensagemEm: number) => (
+      <QueryClientProvider client={queryClient}>
+        <MantineTestProvider>
+          <ChatComposer
+            conversaId="window"
+            conversa={{
+              ...conversaFull,
+              whatsappDestino: { ...conversaFull.whatsappDestino!, ultimaMensagemEm },
+            }}
+            addOptimistic={vi.fn()}
+            markOptimisticError={vi.fn()}
+            abrirModelos={abrir}
+          />
+        </MantineTestProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view(Date.now() - 86_399_000));
+    const input = screen.getByPlaceholderText(/Digite uma mensagem/);
+    fireEvent.change(input, { target: { value: 'Meu rascunho' } });
+    expect(screen.getByLabelText('Enviar')).toHaveProperty('disabled', false);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByText('Janela de atendimento encerrada')).toBeTruthy();
+    expect(input).toHaveProperty('disabled', true);
+    expect(screen.queryByLabelText('Anexar')).toBeNull();
+    expect(screen.getByLabelText('Enviar')).toHaveProperty('disabled', true);
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(setDocMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar modelo' }));
+    expect(abrir).toHaveBeenCalledOnce();
+    rerender(view(Date.now()));
+    expect(input).toHaveProperty('disabled', false);
+    expect(input).toHaveProperty('value', 'Meu rascunho');
+    expect(screen.getByLabelText('Anexar')).toBeTruthy();
+    expect(screen.queryByText('Janela de atendimento encerrada')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('ChatComposer — attachment upload + audio caption hint', () => {
-  it('preserves a WhatsApp JPEG and uploads the original bytes through uploadFile', async () => {
+  function renderWhatsapp() {
+    const addOptimistic = vi.fn();
+    const markOptimisticError = vi.fn();
+    const { container } = wrap(
+      <ChatComposer
+        conversaId="batch"
+        conversa={conversaFull}
+        addOptimistic={addOptimistic}
+        markOptimisticError={markOptimisticError}
+      />,
+    );
+    const input = screen.getByPlaceholderText(/Digite uma mensagem/);
+    const send = screen.getByLabelText('Enviar');
+    return { container, input, send, addOptimistic, markOptimisticError };
+  }
+
+  const photo = (name: string) => new File([name], name, { type: 'image/jpeg' });
+  const uploadedPhoto = (id: string) => ({ id, arquivo: { filetype: 'image' } });
+
+  it('waits for all uploads and captions only the first selection even if it finishes last', async () => {
+    let finishPhoto!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishPhoto = resolve;
+    });
+    uploadChatFileMock
+      .mockImplementationOnce(async () => {
+        await pending;
+        return uploadedPhoto('photo');
+      })
+      .mockResolvedValueOnce({ id: 'voice', arquivo: { filetype: 'audio' } });
+    const { container, input, send, addOptimistic } = renderWhatsapp();
+    fireEvent.change(input, { target: { value: 'Legenda' } });
+    await act(async () => {
+      selectFiles(container, photo('foto.jpg'), new File(['x'], 'voz.ogg', { type: 'audio/ogg' }));
+    });
+    expect(send).toHaveProperty('disabled', true);
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(setDocMock).not.toHaveBeenCalled();
+
+    await act(async () => finishPhoto());
+    expect(screen.queryByText(/Áudio não leva legenda/)).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(input).toHaveProperty('value', ''));
+    expect(screen.queryByLabelText(/Remover /)).toBeNull();
+    expect(addOptimistic).toHaveBeenCalledTimes(2);
+    expect(setDocMock.mock.calls.map(([, data]) => data)).toEqual([
+      expect.objectContaining({ anexoStorage: 'documents/arquivos/photo', conteudo: 'Legenda' }),
+      expect.objectContaining({ anexoStorage: 'documents/arquivos/voice', conteudo: null }),
+    ]);
+    expect(setDocMock.mock.calls[0]![0]).not.toEqual(setDocMock.mock.calls[1]![0]);
+  });
+
+  it('counts picker selections and drops together, freeing a slot on removal', async () => {
+    const files = Array.from({ length: 6 }, (_, i) => photo(`foto${i}.jpg`));
+    for (const file of files) uploadChatFileMock.mockResolvedValueOnce(uploadedPhoto(file.name));
+    const { container, input, send } = renderWhatsapp();
+    selectFiles(container, ...files.slice(0, 3));
+    fireEvent.drop(input, { dataTransfer: { files: files.slice(3, 5) } });
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    selectFiles(container, files[5]!);
+    expect(uploadChatFileMock).toHaveBeenCalledTimes(5);
+    expect(screen.getAllByLabelText(/Remover foto/)).toHaveLength(5);
+    expect(screen.queryByText('foto5.jpg')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Remover foto2.jpg'));
+    selectFiles(container, files[5]!);
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    fireEvent.click(send);
+    await waitFor(() => expect(setDocMock).toHaveBeenCalledTimes(5));
+    expect(setDocMock.mock.calls.map(([, data]) => data)).toEqual(
+      [0, 1, 3, 4, 5].map((i) =>
+        expect.objectContaining({ anexoStorage: `documents/arquivos/foto${i}.jpg` }),
+      ),
+    );
+  });
+
+  it('keeps the whole draft on a write failure and lets the operator retry without uploading again', async () => {
+    uploadChatFileMock
+      .mockResolvedValueOnce(uploadedPhoto('a'))
+      .mockResolvedValueOnce(uploadedPhoto('b'));
+    setDocMock.mockRejectedValueOnce(new FirebaseError('unavailable', 'Sem conexão'));
+    const { container, input, send, markOptimisticError } = renderWhatsapp();
+    fireEvent.change(input, { target: { value: 'Fotos' } });
+    selectFiles(container, photo('a.jpg'), photo('b.jpg'));
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    fireEvent.click(send);
+    expect(screen.getByLabelText('Remover a.jpg')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Anexar')).toHaveProperty('disabled', true);
+    expect(await screen.findByText(/Sem conexão/)).toBeTruthy();
+    expect(markOptimisticError).toHaveBeenCalledTimes(2);
+    expect(input).toHaveProperty('value', 'Fotos');
+    expect(screen.getAllByLabelText(/Remover /)).toHaveLength(2);
+    fireEvent.click(send);
+    await waitFor(() => expect(input).toHaveProperty('value', ''));
+    expect(uploadChatFileMock).toHaveBeenCalledTimes(2);
+    expect(setDocMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves a WhatsApp JPEG and uploads the original bytes through uploadChatFile', async () => {
     uploadChatFileMock.mockResolvedValueOnce({ id: 'jpeg-1', arquivo: { filetype: 'image' } });
     const { container } = wrap(
       <ChatComposer
@@ -159,7 +304,7 @@ describe('ChatComposer — attachment upload + audio caption hint', () => {
     );
     const jpeg = new File(['jpeg-bytes'], 'foto.jpg', { type: 'image/jpeg' });
 
-    selectFile(container, jpeg);
+    selectFiles(container, jpeg);
 
     await waitFor(() =>
       expect(uploadChatFileMock).toHaveBeenCalledWith(
@@ -172,22 +317,20 @@ describe('ChatComposer — attachment upload + audio caption hint', () => {
     );
   });
 
-  it('flags an attachment as errored when the upload rejects (StorageUploadError)', async () => {
+  it('blocks a partial send until the failed upload is removed', async () => {
+    uploadChatFileMock.mockResolvedValueOnce(uploadedPhoto('ok'));
     uploadChatFileMock.mockRejectedValueOnce(new StorageUploadError('Falha no upload do arquivo'));
-    const { container } = wrap(
-      <ChatComposer
-        conversaId="c1"
-        conversa={conversaFull}
-        addOptimistic={vi.fn()}
-        markOptimisticError={vi.fn()}
-      />,
-    );
-
-    selectFile(container, new File(['x'], 'foto.jpg', { type: 'image/jpeg' }));
-
-    // The narrowed catch (StorageUploadError | FirebaseError) surfaces the error
-    // on the chip instead of throwing.
-    await waitFor(() => expect(screen.getByText('Falha no upload do arquivo')).toBeTruthy());
+    const { container, input, send } = renderWhatsapp();
+    fireEvent.change(input, { target: { value: 'Legenda' } });
+    selectFiles(container, photo('ok.jpg'), photo('erro.jpg'));
+    expect(await screen.findByText('Falha no upload do arquivo')).toBeTruthy();
+    expect(send).toHaveProperty('disabled', true);
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(setDocMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('Remover erro.jpg'));
+    expect(send).toHaveProperty('disabled', false);
+    expect(screen.getByText('ok.jpg')).toBeTruthy();
+    expect(input).toHaveProperty('value', 'Legenda');
   });
 
   it('disables sending when a restored draft exceeds the origem character limit', () => {
@@ -224,7 +367,7 @@ describe('ChatComposer — attachment upload + audio caption hint', () => {
     fireEvent.change(screen.getByPlaceholderText(/Digite uma mensagem/), {
       target: { value: 'legenda de teste' },
     });
-    selectFile(container, new File(['x'], 'audio.ogg', { type: 'audio/ogg' }));
+    selectFiles(container, new File(['x'], 'audio.ogg', { type: 'audio/ogg' }));
 
     await waitFor(() =>
       expect(screen.getByText(/Áudio não leva legenda no WhatsApp/)).toBeTruthy(),

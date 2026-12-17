@@ -144,15 +144,18 @@ export type SpApiErros = z.infer<typeof spApiErrosSchema>;
  * - `packages[].packageReferenceId` is `z.string().nullish()` like any other
  *   leaf: a package without one is the app's freight fold's to report, never a
  *   parse refusal.
+ * - The order-level `proceeds.grandTotal` is a tolerant `Money` like any other:
+ *   what the model calls the SELLER's proceeds, never what the NF-e states. In
+ *   production (2026-12) it is the price before fees, and it EXCEEDS what the
+ *   buyer paid when Amazon funds a discount (a Pix discount, a card promotion),
+ *   the seller still being paid in full. The app reads it for that one check.
  *
  * ## Never declared (they survive through passthrough only)
  *
  * `buyer.buyerEmail` (an anonymized relay address the cliente never takes),
- * both `cancelReason`s (free text a buyer may type), `proceeds.grandTotal` (what
- * the model calls the SELLER's proceeds — on every real BR read with a payment
- * amount so far equal to what the buyer paid, no fee deducted — and never what
- * the NF-e states), the recipient's `phone` and `addressLine2`/`addressLine3`, the gift message,
- * `orderAliases`, `fulfillmentOrders` and every other leaf no step reads.
+ * both `cancelReason`s (free text a buyer may type), the recipient's `phone` and
+ * `addressLine2`/`addressLine3`, the gift message, `orderAliases`,
+ * `fulfillmentOrders` and every other leaf no step reads.
  */
 
 /** A string leaf the model marks optional, or Amazon may withhold. */
@@ -380,6 +383,7 @@ export const pedidoWireAmazonSchema = z
       .nullish(),
     proceeds: z
       .object({
+        grandTotal: dinheiroWireAmazonSchema.nullish(),
         breakdowns: z.array(quebraDoPedidoWireAmazonSchema).nullish(),
       })
       .passthrough()

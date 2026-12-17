@@ -1,11 +1,15 @@
 'use client';
 
+import type { Firestore } from 'firebase/firestore';
+import { documentoCliente } from '@/lib/clientes/documento';
 import { useState } from 'react';
 import { Anchor, Button, Stack } from '@mantine/core';
 import { IconExternalLink } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
-import { clientePhoneSearchQuery, describeClienteOption } from './clientePhoneSearch';
+import { RECENCY_SORT, type Cliente } from '@delfrance/schemas';
+import { buscarClientesPorTelefone, describeClienteOption } from './clientePhoneSearch';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { usePermission } from '@/lib/auth';
@@ -20,7 +24,7 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
  *   (`ultimaModificacao desc, timestamp desc` — `clienteSchema` already
  *   carries the stamp; pipeline sorts treat a missing field as null, so
  *   legacy Flutter-written clientes sort last instead of being excluded).
- * - Typing triggers the pipeline **regex** search (case/accent-insensitive
+ * - Valid CPF/CNPJ terms use only indexed equality. Other typing triggers the pipeline **regex** search (case/accent-insensitive
  *   `regexContains`) across nome, CPF/CNPJ, idEstrangeiro, e-mail and
  *   telefone — any cliente is reachable regardless of the 5-doc initial
  *   window.
@@ -33,11 +37,25 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
  */
 
 const INITIAL_LIMIT = 5;
-const RECENCY_ORDER: Array<{ field: string; direction: 'desc' }> = [
-  { field: 'ultimaModificacao', direction: 'desc' },
-  { field: 'timestamp', direction: 'desc' },
-];
 const SEARCH_FIELDS = ['nome', 'cpf_cnpj', 'idEstrangeiro', 'email', 'telefone'];
+
+/**
+ * A valid CPF/CNPJ is answered by exact equality alone — one-shot, like the
+ * phone search: a live `cpf_cnpj ==` Listen walked all of `clientes` on
+ * Firestore Enterprise (131,582 docs, 138k read units and 20.8 s for a miss,
+ * measured on production). Rows are RAW, like the primary pipeline's.
+ */
+const BUSCA_POR_DOCUMENTO = {
+  match: documentoCliente,
+  run: async (db: Firestore, cpf_cnpj: string, max: number) => {
+    const rows = await lookupByValue(db, {
+      source: { collection: clienteCollection },
+      where: { field: 'cpf_cnpj', op: '==', value: cpf_cnpj },
+      limit: max,
+    });
+    return rows.map((r) => ({ id: r.id, data: r.data as Cliente }));
+  },
+};
 
 export interface ClientePickerProps {
   /** RHF field path — keys the per-instance "Recentes" cache. */
@@ -81,7 +99,8 @@ export function ClientePicker({
         labelField="nome"
         searchFields={SEARCH_FIELDS}
         optionHintField="cpf_cnpj"
-        extraSearchQuery={clientePhoneSearchQuery}
+        exclusiveSearch={BUSCA_POR_DOCUMENTO}
+        extraSearch={buscarClientesPorTelefone}
         optionDescription={describeClienteOption}
         fieldName={fieldName}
         label={label}
@@ -93,7 +112,7 @@ export function ClientePicker({
         disabled={disabled}
         error={error}
         limit={INITIAL_LIMIT}
-        orderBy={RECENCY_ORDER}
+        orderBy={RECENCY_SORT}
       />
       {clienteRef && (
         <Button

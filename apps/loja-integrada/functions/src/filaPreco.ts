@@ -154,6 +154,9 @@ async function despachar(
  *   instance limits NARROW that window; they do not close it. Two residuals remain: an abandoned
  *   dispatch still running when the next starts, and a rare duplicate delivery. Both write an
  *   ABSOLUTE price decided by their own fresh read of the ERP and of the store.
+ * - `cpu: 'gcf_gen1'`: 1/6 vCPU at the 256-MiB default, as the stock queue — a send run waits on
+ *   the pacer and the store, and fractional CPU requires the `concurrency: 1` above. Measurements:
+ *   `functions/DEPLOY.md`, "Fractional CPU".
  * - `retryConfig`: `maxAttempts` IS `TASK_MAX_ATTEMPTS` (the run concludes a refused write on the
  *   attempt that constant calls last). A FLAT 300 s backoff: no write starts later than 260 s
  *   after a dispatch began, and a write is cut at 20 s, so a RETRY of the same task can only start
@@ -180,6 +183,7 @@ export const filaPrecoLojaIntegrada = onTaskDispatched(
     timeoutSeconds: 300,
     concurrency: 1,
     maxInstances: 1,
+    cpu: 'gcf_gen1',
     retryConfig: {
       maxAttempts: TASK_MAX_ATTEMPTS,
       minBackoffSeconds: 300,

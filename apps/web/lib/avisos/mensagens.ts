@@ -272,11 +272,21 @@ function fraseMotivoPrecoParado(valor: Aviso['params'][string] | undefined): str
     : 'confira os preços desses produtos no ERP e na loja';
 }
 
-/** What closes a listing aviso: the producer's own rule ({@link avisoAnuncioDeStatusLi}). */
+const FECHA_COM_ENVIAR_LI = 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
+const FECHA_COM_STATUS_LI =
+  'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.';
+
+/** What closes a status row: the producer's own rule ({@link avisoAnuncioDeStatusLi}). */
 function fraseDeEncerramentoAnuncioLi(params: Aviso['params']): string {
-  return avisoAnuncioDeStatusLi(params)
-    ? 'O aviso se encerra quando Pausar, Reativar ou Enviar terminar com sucesso neste produto.'
-    : 'O aviso se encerra quando o produto for enviado de novo com sucesso.';
+  return avisoAnuncioDeStatusLi(params) ? FECHA_COM_STATUS_LI : FECHA_COM_ENVIAR_LI;
+}
+
+/** The body both listing avisos share: the store, the produto, the job's own sentence, the end. */
+function corpoDoAnuncioLi(params: Aviso['params'], encerramento: string): string {
+  return (
+    `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
+    encerramento
+  );
 }
 
 /**
@@ -1318,12 +1328,15 @@ export const MENSAGENS_POR_TIPO: Record<TipoAviso, MensagemAviso> = {
       'de preços não encontrar mais nenhum caso.',
   },
   // A frase vem pronta do job (`params.mensagem`, o mesmo texto do cartão do produto): o leitor
-  // não a remonta a partir do código.
+  // não a remonta a partir do código. Vale para os dois avisos do anúncio.
   [TIPO_AVISO.lojaIntegradaAnuncio]: {
     titulo: 'Anúncio na Loja Integrada',
-    corpo: (params) =>
-      `Na loja ${p(params, 'loja')}, o produto ${p(params, 'produto')}: ${p(params, 'mensagem')} ` +
-      fraseDeEncerramentoAnuncioLi(params),
+    // Só um Enviar levanta ou encerra este aviso.
+    corpo: (params) => corpoDoAnuncioLi(params, FECHA_COM_ENVIAR_LI),
+  },
+  [TIPO_AVISO.lojaIntegradaAnuncioStatus]: {
+    titulo: 'Pausa ou reativação do anúncio na Loja Integrada',
+    corpo: (params) => corpoDoAnuncioLi(params, fraseDeEncerramentoAnuncioLi(params)),
   },
   // Sem `runbook` nos dois avisos por CONTA da Amazon: o conserto está no app —
   // uma nova autorização pelo painel de conexão da conta (o link do aviso).

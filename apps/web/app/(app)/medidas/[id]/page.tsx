@@ -18,6 +18,7 @@ import { ObjectView, stripMarkedForDeletion } from '@delfrance/ui';
 import { tabelaDeMedidasCollection } from '@/lib/data/tabelaDeMedidasCollection';
 import { getFirebaseFirestore, getFirebaseStorage } from '@/lib/firebase/client';
 import { useAuth, usePermission } from '@/lib/auth';
+import { ERP_MCP_ENABLED } from '@/lib/erp-mcp/enabled';
 import { PhotoManager } from '@/components/photo-manager/PhotoManager';
 import { prepararTabelasShopeeParaSalvar } from '@/lib/shopee/tabelasMedidasForm';
 import {
@@ -65,6 +66,11 @@ export default function TabelaDeMedidasPage() {
     <Stack>
       <Group justify="space-between" align="center">
         <Title order={2}>Tabela de medidas</Title>
+        {ERP_MCP_ENABLED && canWrite && (
+          <Anchor component={Link} href="/produtos/revisoes" size="sm">
+            Revisões do catálogo
+          </Anchor>
+        )}
         <Anchor component={Link} href="/medidas" size="sm">
           ← Voltar à lista
         </Anchor>

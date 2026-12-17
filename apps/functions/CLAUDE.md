@@ -20,12 +20,18 @@ gen2 (2nd-gen / Eventarc) Cloud Functions. Storage lifecycle exports include:
   and deduped, so a re-upload won't re-fire the trigger; instead, the client stamps
   each original's `arquivos` doc `resizeState: 'pending'`, the resize flips it to
   `'done'`, and the sweep queries ONLY `where resizeState == 'pending'` — a filtered
-  query (O(missing)), never a full catalog scan. Both share the idempotent
+  query (O(missing)), never a full catalog scan, **because** `arquivos(resizeState)`
+  is declared in `firestore.indexes.json` (it was not until the 2026-12 read-cost
+  audit, so every run scanned all arquivos; `reconcileSweep.indexes.test.ts` pins
+  the pairing). Both share the idempotent
   `processProductOriginal` (`src/product-images/processOriginal.ts`), which writes
-  only missing derivatives and skips the download when complete.
+  only missing derivatives and skips the download when complete. Both call it via
+  `resizeOriginalIsolated`: an original sharp cannot decode (HEVC HEIC, corrupt) is
+  stamped `resizeState: 'failed'` and leaves the queue — it used to abort every sweep.
   ⚠️ **Live diagnostic for "some produtos show no thumbnail":**
-  `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded — the
-  `resizeState` query is NOT index-backed, and Enterprise bills data scanned).
+  `scripts/check-derivatives.mjs` (read-only, `limit()`-bounded; its `resizeState`
+  query rides the `arquivos(resizeState)` index once that is deployed — before it
+  is, every run scans all arquivos, and Enterprise bills data scanned).
   It reports the `resizeState: 'pending'` backlog with its oldest entry, and
   over a sample of produtos how many cover fotos name a derivative document that
   **does not exist**. That last count separates the two causes: a produto whose
@@ -619,6 +625,11 @@ runtime service account's Application Default Credentials, and write nothing.
 
 ## Deploying (manual & coordinated)
 
+**Production** deploys run from CI once it is switched on: a push to `production`
+runs `.github/workflows/deploy-functions-production.yml` (`tools/deploy-env/CI-DEPLOY.md`),
+which never passes `--force`. The command below is for staging and for what CI refuses;
+never run it against production while a CI deploy is in progress.
+
 One command, from the checkout that carries `firebase.functions.deploy.json`, ASK USER FOR PERMISSION BEFORE RUNNING IT:
 
 ```bash
@@ -658,12 +669,17 @@ deploy config or `prepare-deploy.mjs`.
    ⚠️ **That artifact carries no lockfile**, so the cloud install resolves each
    spec fresh and a `^` range installs whatever is newest *at deploy time* — a
    version no CI lane ever tested. `firebase-admin` + `firebase-functions` are
-   therefore pinned **exact** (`14.5.1` / `7.4.0`); `firebase-functions@7.3.2`
+   therefore pinned **exact** (`14.7.0` / `7.4.1`); `firebase-functions@7.3.2`
    moved `express` 4→5 in a **patch** release, which under the old `^7.3.0` ran
    Express 5 in production against CI on Express 4. Bump them together with
-   `pnpm-workspace.yaml`'s catalog and the seven nested artifact manifests —
+   `pnpm-workspace.yaml`'s catalog and the eight nested artifact manifests —
    `packages/config-eslint/rules/runtime-deps-pinned.test.js` fails on drift.
    (`@google-cloud/firestore` and `sharp` still float; a known carve-out.)
+   ⚠️ Since `firebase-functions@7.4.1` a function that declares no `secrets:`
+   deploys with its secret bindings **cleared** (upstream #1968: the omitted
+   option is the SDK's `RESET_VALUE`, JSON `null`). Bind a secret only through
+   `secrets:` in code, never by hand in the console or with `gcloud`: the next
+   deploy of that codebase removes a hand-made binding.
 
 4. **`Failed to find location of Firebase Functions SDK`** — firebase-tools'
    *local* trigger analysis locates AND spawns the SDK from

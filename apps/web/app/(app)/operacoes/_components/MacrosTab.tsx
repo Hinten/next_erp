@@ -30,6 +30,7 @@ import { useSnapshot } from '@delfrance/data/hooks';
 import { nowMillis } from '@delfrance/core/datetime';
 import { regraImpostoCollection } from '@/lib/data/regraImpostoCollection';
 import { categoriaCollection } from '@/lib/data/categoriaCollection';
+import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { CollectionSelect } from '@/components/collection-select/CollectionSelect';
@@ -255,7 +256,7 @@ function MacrosManager({ operacaoId, disabled }: { operacaoId: string; disabled?
                 key={produtoPickerKey}
                 collection={produtoCollection}
                 labelField="nome"
-                searchFields={['nome', 'sku']}
+                searchOptions={pesquisarProdutos}
                 fieldName="macro-add-produto"
                 value={null}
                 onChange={addProduto}

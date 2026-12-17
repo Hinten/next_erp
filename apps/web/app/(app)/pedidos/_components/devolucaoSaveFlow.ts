@@ -1,21 +1,4 @@
-/**
- * Pure dispatcher for the #488 "criar troca" pre-save decision flow — the
- * dialog chain the saída create runs when `itensDevolvidos` is non-empty.
- * UI-agnostic on purpose (an injected `confirm`/`warn` pair instead of React)
- * so the branching is unit-testable; the view wires `useConfirmDialog` +
- * a Mantine toast into it.
- *
- * Legacy-faithful with three sanctioned deviations:
- *  - dialog 3 (emitir NF-e) is skipped when the devolução operação can't emit
- *    (legacy showed it even when useless) — a warning explains why;
- *  - dialog 3 is also skipped while an item lacks its reference to the origin
- *    NF-e's line (#1683): the emission pre-flight would refuse it (SEFAZ's 321,
- *    VC02-14, for a missing reference; this ERP's policy for a missing
- *    `nItem`), so the warning sends the operator to the devolução's Fiscal tab;
- *  - declining dialog 1 falls through to the PLAIN create (no devolução),
- *    with the troca incidentes still firing afterwards.
- */
-
+/** Confirm stock receipt first. Emission happens only after the atomic save. */
 export interface DevolucaoDialogAnswers {
   /** False only when dialog 1 (duplicate devolução) was declined. */
   prosseguir: boolean;
@@ -37,9 +20,15 @@ export type DevolucaoConfirmFn = (opts: DevolucaoConfirmOptions) => Promise<bool
 /** The slice of `DevolucaoSavePrepared` the dialog chain consumes. */
 export interface DevolucaoDialogsInput {
   temOutraDevolucao: boolean;
-  operacao: { nome: string | null; fiscalCapable: boolean };
-  /** Items the devolução would carry without a complete origin reference (#1683). */
-  referenciasPendentes: number;
+  entradas: readonly {
+    operacao: { nome: string | null; fiscalCapable: boolean };
+    movimentaEstoque: boolean;
+    referenciasPendentes: number;
+  }[];
+}
+
+export function podeEmitirDevolucao(entrada: DevolucaoDialogsInput['entradas'][number]) {
+  return entrada.operacao.fiscalCapable && entrada.referenciasPendentes === 0;
 }
 
 export async function runDevolucaoDialogs(
@@ -50,38 +39,58 @@ export async function runDevolucaoDialogs(
   if (prepared.temOutraDevolucao) {
     const prosseguir = await confirm({
       title: 'Devolução duplicada',
-      message: 'Já existe uma devolução para um dos pedidos selecionados. Deseja prosseguir?',
+      message:
+        'Já existe uma devolução vinculada. Deseja prosseguir com a troca? Se escolher Não, nada será salvo.',
     });
     if (!prosseguir) return { prosseguir: false, criarDevolucao: false, emitirNfe: false };
   }
 
+  const { entradas } = prepared;
+  const quantidade = entradas.length;
+  const comBaixa = entradas.filter((e) => e.movimentaEstoque).length;
+  const estoque =
+    comBaixa === 0
+      ? 'Não houve baixa física na origem. A entrada não repõe estoque.'
+      : comBaixa === quantidade
+        ? 'Confirme o recebimento para repor os itens no estoque.'
+        : `Apenas ${comBaixa} de ${quantidade} entradas vão repor estoque. Confira o recebimento.`;
   const criarDevolucao = await confirm({
     title: 'Criar devolução',
-    message: 'Deseja criar uma devolução para os itens devolvidos?',
+    message:
+      (quantidade === 1
+        ? 'Deseja criar uma devolução para os itens devolvidos?'
+        : `Deseja criar ${quantidade} entradas separadas para os itens devolvidos?`) +
+      ` ${estoque} A opção “Não” salva apenas a troca, sem entrada nem NF-e de devolução.`,
   });
   if (!criarDevolucao) return { prosseguir: true, criarDevolucao: false, emitirNfe: false };
 
-  if (!prepared.operacao.fiscalCapable) {
+  const aptas = entradas.filter(podeEmitirDevolucao).length;
+  const semFiscal = entradas.find((e) => !e.operacao.fiscalCapable);
+  if (semFiscal) {
     warn(
-      `A operação "${prepared.operacao.nome ?? 'sem operação'}" não permite emissão de NF-e ` +
-        'de devolução (não fiscal ou finNFe ≠ 4) — a devolução será criada sem NF-e.',
+      `A operação "${semFiscal.operacao.nome ?? 'sem operação'}" não permite emissão de NF-e ` +
+        'de devolução (não fiscal ou finNFe ≠ 4) — a emissão automática será ignorada.',
     );
-    return { prosseguir: true, criarDevolucao: true, emitirNfe: false };
   }
 
-  if (prepared.referenciasPendentes > 0) {
-    const n = prepared.referenciasPendentes;
+  const n = entradas.reduce((total, e) => total + e.referenciasPendentes, 0);
+  if (n > 0) {
     warn(
       `${n} ${n === 1 ? 'item da devolução está' : 'itens da devolução estão'} sem a referência ` +
         'ao item da NF-e de origem — a devolução será criada sem NF-e. Complete na aba Fiscal ' +
         'da devolução ("Preencher a partir das NF-e de origem") e emita por lá.',
     );
-    return { prosseguir: true, criarDevolucao: true, emitirNfe: false };
   }
+  if (!aptas) return { prosseguir: true, criarDevolucao: true, emitirNfe: false };
 
   const emitirNfe = await confirm({
     title: 'Emitir NF-e',
-    message: 'Deseja emitir uma NF-e para a devolução?',
+    message:
+      aptas < quantidade
+        ? `Há ${aptas} de ${quantidade} entradas prontas para emissão. Deseja emitir NF-e apenas para as entradas prontas?`
+        : quantidade === 1
+          ? 'Deseja emitir uma NF-e para a devolução?'
+          : `Deseja emitir as ${quantidade} NF-e de devolução após salvar a troca?`,
   });
   return { prosseguir: true, criarDevolucao: true, emitirNfe };
 }

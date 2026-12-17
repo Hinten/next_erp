@@ -531,6 +531,28 @@ describe('TOPIC_DISPOSITION', () => {
     expect(isIgnoredTopic('user-products-families')).toBe(true);
   });
 
+  it('ignores the family topic under the UNDERSCORE spelling live traffic sends', () => {
+    // Production, 2026-12-14/15: every family delivery arrived as
+    // `user_products_families` and parked a document because only the hyphenated
+    // key existed. Both must stay — dropping either re-opens one of the two leaks.
+    expect(isIgnoredTopic('user_products_families')).toBe(true);
+    expect(isIgnoredTopic('user-products-families')).toBe(true);
+    // Near-miss: the fold is EXACT spellings, not a normaliser — a genuinely new
+    // topic that merely resembles it must still park and stay visible.
+    expect(isIgnoredTopic('user_products_family')).toBe(false);
+    expect(isKnownTopic('user_products_family')).toBe(false);
+  });
+
+  it('keeps BOTH family-topic spellings on ONE disposition, whatever #1179 decides', () => {
+    // #1179 may turn this topic into a real handler (ML regroups families; the
+    // family-member mapping is load-bearing since #1142). ML already switched
+    // spellings once — hyphen in 2025, underscore on 2026-12-14 — so a handler
+    // wired to one key would silently miss the other. Move them together.
+    expect(TOPIC_DISPOSITION.user_products_families).toBe(
+      TOPIC_DISPOSITION['user-products-families'],
+    );
+  });
+
   it('never ignores a data-bearing or handled topic', () => {
     for (const [topic, disposition] of Object.entries(TOPIC_DISPOSITION)) {
       expect(isIgnoredTopic(topic)).toBe(disposition === 'ignore');
@@ -1202,6 +1224,25 @@ describe('handleNotificationTask', () => {
     );
     expect(r).toMatchObject({ kind: 'ignored-topic' });
     expect(r.detail).toBeUndefined();
+  });
+
+  it('drops the UNDERSCORE family topic as ignored — never parks it (live spelling)', async () => {
+    // The task-side half: a delivery already queued (or a `missed_feeds` replay)
+    // must settle as `ignored-topic`, not `unknown-topic`, which is what parked
+    // ~150 documents on the first day of live traffic.
+    const db = new FakeDb();
+    seedConta(db, 'conta-A', 55);
+    const r = await handleNotificationTask(
+      asDb(db),
+      payloadOf({
+        id: 'N10e',
+        resource: '/user-products-families/MLBU1',
+        topic: 'user_products_families',
+      }),
+      0,
+      {},
+    );
+    expect(r).toMatchObject({ kind: 'ignored-topic' });
   });
 });
 
@@ -2736,7 +2777,7 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
   ];
 
   /**
-   * #1087's other half. These two arms DECIDE something and then deliberately do
+   * #1087's other half. These three arms DECIDE something and then deliberately do
    * NOTHING, and reporting them as `done` is the failure mode the whole issue is
    * about: an outcome indistinguishable from work performed. They must report
    * `dropped` — the `ack` vs `ignore` distinction #813 turned on — and each must
@@ -2745,6 +2786,8 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
   const PAYMENT_DROP_CASES: ReadonlyArray<PaymentImportResult['skipped']> = [
     'pedido-nao-encontrado-expirado',
     'pedido-nao-encontrado-pagamento-morto',
+    // The key named no ML order or pack (a shipment id, measured 2026-12-14).
+    'pedido-nao-encontrado-order-inexistente',
   ];
 
   it.each(PAYMENT_DROP_CASES)('payments: a refused bootstrap (%s) reports DROPPED', async (s) => {
@@ -2796,13 +2839,14 @@ describe('orders_v2 / payments report what they actually did (#1087)', () => {
       expect(r).toMatchObject({ outcome: 'done', detail: 'pedido-bootstrap-agendado' });
     });
 
-    it.each(['pedido-nao-encontrado-expirado', 'pedido-nao-encontrado-pagamento-morto'] as const)(
-      'never enqueues when the guard refused (%s)',
-      async (skipped) => {
-        const { pendingOrderBootstrapRunner } = await runComBootstrap(skipped, 424242);
-        expect(pendingOrderBootstrapRunner).not.toHaveBeenCalled();
-      },
-    );
+    it.each([
+      'pedido-nao-encontrado-expirado',
+      'pedido-nao-encontrado-pagamento-morto',
+      'pedido-nao-encontrado-order-inexistente',
+    ] as const)('never enqueues when the guard refused (%s)', async (skipped) => {
+      const { pendingOrderBootstrapRunner } = await runComBootstrap(skipped, 424242);
+      expect(pendingOrderBootstrapRunner).not.toHaveBeenCalled();
+    });
 
     it.each(['payment-404', 'marketplace-none', 'sem-order-key', 'stale', null] as const)(
       'never enqueues for an unrelated skip (%s)',

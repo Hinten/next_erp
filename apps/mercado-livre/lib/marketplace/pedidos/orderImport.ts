@@ -649,7 +649,7 @@ async function buildItensByOrderId(
  * (`packages/data/src/pedido/estoquePlan.ts:67`), whereas a parent binding would
  * make `sincronizarEstoquePedido` CREATE a negative-quantity estoque doc on a
  * produto that owns none (`sincronizarEstoquePedido.ts:364-377`) — which then
- * feeds the ML stock sweep's `maxOwn` and can be pushed back to ML.
+ * feeds the ML stock sweep's window read and can be pushed back to ML.
  *
  * Race tier 0 (root CLAUDE.md rule 7): the doc id is derived from the line's
  * already-deterministic `ensureUniqueId` (`sha256(orderId-mktplaceId-index)`),

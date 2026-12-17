@@ -225,6 +225,17 @@ export const itemVariationSchema = z
     seller_custom_field: z.string().nullable().optional(),
     /** User-Products model: each variation is its own item. */
     item_relations: z.array(z.unknown()).nullable().optional(),
+    /**
+     * The variation's own User Product — the STOCK identity on a multiorigin
+     * (`warehouse_management`) account (#706), where every variation of a
+     * legacy `variations[]` listing carries one even though the item itself
+     * has none (seen on a live account). Read by the multiorigin stock send.
+     *
+     * `.catch(null)`: this schema parses every `GET /items`, the import
+     * included, so an unexpected shape here must cost this one field, never
+     * the whole listing.
+     */
+    user_product_id: z.string().nullable().optional().catch(null),
     attribute_combinations: z.array(itemAttributeSchema).nullable().optional(),
     attributes: z.array(itemAttributeSchema).nullable().optional(),
     picture_ids: z.array(z.string()).nullable().optional(),
@@ -724,8 +735,23 @@ export const mlPaymentSchema = z
     marketplace: z.string().nullable().optional(),
     /** Consumed by the payments-topic handler for order-key resolution (legacy tasks.dart:1176). */
     external_reference: z.string().nullable().optional(),
-    /** Consumed by the payments-topic handler for order-key resolution (legacy tasks.dart:1176). */
-    order_id: wireInt().nullable().optional(),
+    /**
+     * Consumed by the payments-topic handler for order-key resolution (legacy tasks.dart:1176).
+     *
+     * ⚠️ NOT always a number, and a number-only shape stops payments that are
+     * not ML orders at all. The seller's ML account is also its Mercado Pago
+     * account, so the `payments` topic delivers EVERY payment the account
+     * collects — a `marketplace: 'NONE'` charge, a Mercado Pago payment link
+     * — and on those ML fills `order_id` with the integrator's own reference
+     * text. `wireInt()` alone rejected the WHOLE body before the handler's
+     * `marketplace-none` / `sem-order-key` skips could run, so each one failed
+     * every attempt, parked, and was re-driven by the reprocess sweep with no
+     * way to succeed. Observed in production 2026-12-16 on three payments.
+     *
+     * A numeric string still becomes a number (#1087); anything else stays the
+     * text ML sent, which `parsePaymentOrderKey` refuses as an order key.
+     */
+    order_id: z.union([wireInt(), z.string()]).nullable().optional(),
     installments: wireNumber().nullable().optional(),
     payment_type: z.string().nullable().optional(),
     payment_type_id: z.string().nullable().optional(),
@@ -775,6 +801,12 @@ export const mlShipmentLeadTimeSchema = z
     list_cost: wireNumber().nullable().optional(),
     estimated_delivery_limit: mlShipmentEstimatedDateSchema.nullable().optional(),
     estimated_delivery_time: mlShipmentEstimatedDateSchema.nullable().optional(),
+    /**
+     * When ML releases a shipment it is HOLDING for a later day (`pending` +
+     * `buffered`): the label, and the `invoice_pending` window the NF-e upload
+     * needs, open at this date. Read it through `liberacaoDoEnvio`.
+     */
+    buffering: mlShipmentEstimatedDateSchema.nullable().optional(),
   })
   .passthrough();
 export type MlShipmentLeadTime = z.infer<typeof mlShipmentLeadTimeSchema>;
@@ -1170,6 +1202,56 @@ export const userProductFamilySchema = z
   })
   .passthrough();
 export type MlUserProductFamily = z.infer<typeof userProductFamilySchema>;
+
+/**
+ * `GET /user-products-families/{familyId}` (no `/sites/{site}` prefix — a
+ * DIFFERENT resource from {@link userProductFamilySchema}'s) — the família's own
+ * record: the attributes that DEFINE it (`attributes[]`, each
+ * `hierarchy: "PARENT_PK"`, `ITEM_CONDITION` included), the ids that vary between
+ * its members (`child_attributes_ids`, the CHILD_PKs) and the names of its custom
+ * characteristics (`custom_attributes_names`).
+ *
+ * ⚠️ This is the ML-documented source of which attributes are "de agrupamento" —
+ * the ones `PUT /items/{id}` refuses to edit on a User-Products listing from
+ * 21/12/2026 (DevCenter news of 09/12/2026, reference `pt_br/preco-variacao`,
+ * "Obter Família"). Read by the publish fan-out; see `userProductGrouping.ts`.
+ *
+ * Every array defaults to `[]` so a família ML answers sparsely classifies as
+ * "nothing beyond the structural floor" rather than failing the parse — the
+ * floor (id-less customs, the member's own axes, `ITEM_CONDITION`) does not come
+ * from this response at all.
+ */
+export const userProductFamilyDetailSchema = z
+  .object({
+    family_id: z.union([z.string(), z.number()]).nullable().optional(),
+    family_name: z.string().nullable().optional(),
+    domain_id: z.string().nullable().optional(),
+    attributes: z
+      .array(
+        z
+          .object({
+            id: z.string().nullable().optional(),
+            name: z.string().nullable().optional(),
+            hierarchy: z.string().nullable().optional(),
+          })
+          .passthrough(),
+      )
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+    child_attributes_ids: z
+      .array(z.string())
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+    custom_attributes_names: z
+      .array(z.string())
+      .nullable()
+      .optional()
+      .transform((v) => v ?? []),
+  })
+  .passthrough();
+export type MlUserProductFamilyDetail = z.infer<typeof userProductFamilyDetailSchema>;
 
 /**
  * `GET /users/{sellerId}/items/search?user_product_id=<csv>` — the MLB item
@@ -1718,9 +1800,30 @@ export type MlMissedFeed = z.infer<typeof mlMissedFeedSchema>;
  * `results` envelope most ML searches use, nor the `data` one claims use).
  * There is **no documented `paging` envelope**, which is why the sweep pages
  * until an EMPTY page rather than treating a short page as drained.
+ *
+ * ⚠️ **An empty feed arrives as `{"messages":null}`, not `[]`.** Measured on the
+ * production application on 2026-12-15: the items query (with `site_id`), the
+ * unfiltered query and a `topic=orders_v2` query each answered HTTP 200 with
+ * exactly those 17 characters, which is how Go encodes a nil slice. While this
+ * schema read only an ABSENT key as empty, every one of those answers failed the
+ * parse as `ML_BAD_RESPONSE` inside access discovery, so the daily sweep never
+ * completed a single run in production (2026-12-14 and 12-15, `lastSuccessAtUs`
+ * still null).
+ *
+ * The fold's SCOPE is exactly `null`/absent ≡ `[]`. Any other non-array value (an
+ * object, a string) still REJECTS: an answer we cannot read is not "nothing was
+ * missed", and accepting it would report complete coverage over a blind spot.
+ * That this null is the feed's own empty answer, not a hidden refusal, rests on
+ * the refusal having its own shape: a token that is not the app owner's gets a
+ * 401 ("You must be the owner of the app…"), never a 200.
  */
 export const mlMissedFeedsSchema = z
-  .object({ messages: z.array(mlMissedFeedSchema).default([]) })
+  .object({
+    messages: z
+      .array(mlMissedFeedSchema)
+      .nullish()
+      .transform((messages) => messages ?? []),
+  })
   .passthrough();
 export type MlMissedFeeds = z.infer<typeof mlMissedFeedsSchema>;
 

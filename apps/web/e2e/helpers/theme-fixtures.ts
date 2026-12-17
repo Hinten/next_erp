@@ -7,6 +7,8 @@ import {
   ESTADO_BUCKET_LABELS,
   ESTADO_PEDIDO,
   ESTADO_PEDIDO_LABELS,
+  FIN_NFE_OPERACAO,
+  TIPO_NFE,
   INTEGRACAO_TIPO,
   INTEGRACAO_TIPO_LABELS,
   MODALIDADE_FRETE,
@@ -20,7 +22,14 @@ import { salesReportDateRange } from '../../lib/reports/salesReport';
 import { readEmulatorAccessConfig } from '../_helpers/verify-emulator-access';
 
 const REPORT_DAY = '2025-06-12';
-const REPORT_VARIANTS = ['before', 'after', 'other-channel', 'incoming'] as const;
+const REPORT_VARIANTS = [
+  'before',
+  'after',
+  'other-channel',
+  'incoming',
+  'return',
+  'previous',
+] as const;
 const REPORT_STATES = [
   { estado: ESTADO_PEDIDO.iniciado, count: 1, price: 15 },
   { estado: ESTADO_PEDIDO.emAnalise, count: 2, price: 25 },
@@ -39,8 +48,8 @@ function reportOrders(prefix: string) {
   );
   const other = REPORT_VARIANTS.map((variant) => ({
     id: `${prefix}-report-${variant}`,
-    estado: ESTADO_PEDIDO.pago,
-    price: 97,
+    estado: variant === 'return' ? ESTADO_PEDIDO.finalizado : ESTADO_PEDIDO.pago,
+    price: variant === 'return' ? 15 : variant === 'previous' ? 90 : 97,
     variant,
   }));
   return { outgoing, other };
@@ -79,6 +88,18 @@ export async function seedThemeReportFixtures(prefix: string) {
   const { outgoing, other } = reportOrders(prefix);
   const orders = [...outgoing, ...other];
   const batch = db().batch();
+  for (const kind of ['incoming', 'return']) {
+    batch.set(
+      db()
+        .collection('operacao')
+        .doc(prefix + '-' + kind),
+      {
+        tipo: TIPO_NFE.entrada,
+        ativo: false,
+        finNFe: kind === 'return' ? FIN_NFE_OPERACAO.devolucao : FIN_NFE_OPERACAO.normal,
+      },
+    );
+  }
   batch.set(db().collection('integracao').doc(accountId), {
     nome: accountName,
     tipo: INTEGRACAO_TIPO.balcao,
@@ -92,10 +113,12 @@ export async function seedThemeReportFixtures(prefix: string) {
       after: range.endExclusiveUs / 1000,
       'other-channel': range.startUs,
       incoming: range.startUs,
+      return: range.startUs,
+      previous: Date.parse('2024-06-12T03:00:00Z'),
     };
     const { ehSaida, ...order } = pedidoSchema.parse({
       estado,
-      ehSaida: variant !== 'incoming',
+      ehSaida: variant !== 'incoming' && variant !== 'return',
       ultimaModificacao: millisToMicros(Date.now()),
       valorCobrado: price + 10,
       itens: { NONE: [{ quantidade: 2, precoDeVenda: price / 2 + 2, descontoUnitario: 2 }] },
@@ -103,8 +126,12 @@ export async function seedThemeReportFixtures(prefix: string) {
     batch.set(db().collection('pedidos').doc(id), {
       ...order,
       timestamp: timestamps[variant],
+      operacaoPedidoOuterRef:
+        variant === 'return' || variant === 'incoming'
+          ? 'operacao/' + prefix + '-' + variant
+          : null,
       integracaoPedidoOuterRef:
-        variant === 'legacy'
+        variant === 'legacy' || variant === 'previous'
           ? 'integracao/' + accountId
           : 'documents/integracao/' +
             (variant === 'other-channel' ? accountId + '-other' : accountId),
@@ -115,6 +142,7 @@ export async function seedThemeReportFixtures(prefix: string) {
   await Promise.all(orders.map(({ id, estado }) => expectReportOrderCreationSettled(id, estado)));
   return {
     day: REPORT_DAY,
+    store: accountName + ' — inativo',
     accountLabel: `${accountName} (${INTEGRACAO_TIPO_LABELS[INTEGRACAO_TIPO.balcao]}) — inativo`,
     total: outgoing.length,
     incomingRevenue: other.find(({ variant }) => variant === 'incoming')!.price,
@@ -133,6 +161,12 @@ export async function cleanupThemeReportFixtures(prefix: string): Promise<void> 
   readEmulatorAccessConfig();
   const { outgoing, other } = reportOrders(prefix);
   await Promise.all([
+    ...['incoming', 'return'].map((kind) =>
+      db()
+        .collection('operacao')
+        .doc(prefix + '-' + kind)
+        .delete(),
+    ),
     db()
       .collection('integracao')
       .doc(prefix + '-report-channel')

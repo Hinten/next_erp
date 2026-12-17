@@ -45,6 +45,7 @@ import { salvarFreteShopee } from './freteTx';
 import { SUBTIPO_PAGAMENTO_DIVERGENTE } from './incidentesProduto';
 import { mapearItensShopee } from './itens';
 import { SUFIXO_CUPOM_SHOPEE, makePagamentoIdShopee, makePedidoIdShopee } from './orderIds';
+import { MOTIVO_FORMA_SHOPEE } from './pagamentoMapping';
 import { microsDeSegundosShopee } from './orderMapping';
 
 /**
@@ -1023,6 +1024,57 @@ describe('importarPedidoShopee — o dinheiro da ordem (paridade com o legado)',
       c.db.idsEm(`${PEDIDO_PATH}/incidentes`).filter((id) => id === SUBTIPO_PAGAMENTO_DIVERGENTE),
     ).toHaveLength(1);
     expect(linhaDoImport(0).pagamentoDivergente).toBe(false);
+  });
+
+  it('a linha de log leva o que o comprador pagou ALÉM das linhas — os campos candidatos do escrow', async () => {
+    // Valores de mentira. O que se testa é QUAL campo do escrow vai para QUAL
+    // chave do log, para que uma leitura de log diga onde mora o excedente.
+    const base = escrowSGCom({
+      renda: {
+        buyer_total_amount: 35,
+        instalment_plan: '3',
+        buyer_transaction_fee: 1.25,
+        credit_card_transaction_fee: 1.89,
+      },
+    });
+    const c = cenario({
+      escrow: {
+        ...base,
+        buyer_payment_info: {
+          ...base.buyer_payment_info!,
+          initial_buyer_txn_fee: 2.5,
+          iof_tax_amount: 0.12,
+          is_paid_by_credit_card: true,
+        },
+      },
+    });
+
+    await importar(c);
+
+    const campos = linhaDoImport(0);
+    expect(campos.fechamento).toBe('pago-acima');
+    expect(campos.metodoPagamento).toBe(detalheSG().payment_method);
+    expect(campos.formaMotivo).toBe(MOTIVO_FORMA_SHOPEE.carteira);
+    expect(campos.parcelas).toBe(3);
+    expect(campos.cobrancaDoComprador).toEqual({
+      instalmentPlan: '3',
+      buyerTransactionFee: 1.25,
+      creditCardTransactionFee: 1.89,
+      initialBuyerTxnFee: 2.5,
+      iofTaxAmount: 0.12,
+      pagoComCartao: true,
+    });
+  });
+
+  it('⚠️ NEAR-MISS: sem escrow, a cobrança do comprador é `null` — nunca um objeto de zeros', async () => {
+    const c = cenario();
+    c.getEscrowDetail.mockRejectedValue(erroApi('error_server', 'transient'));
+    await importar(c);
+    const campos = linhaDoImport(0);
+    expect(campos.escrow).toBe(false);
+    expect(campos.cobrancaDoComprador).toBeNull();
+    // O método vem do DETALHE, então continua lá mesmo sem escrow.
+    expect(campos.metodoPagamento).toBe(detalheSG().payment_method);
   });
 
   it('⚠️ NEAR-MISS: o pedido que FECHA não abre o incidente', async () => {

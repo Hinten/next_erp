@@ -11,8 +11,10 @@ import {
   applySelectFilter,
   applyTextFilter,
   closeColumnFilter,
+  deselectRowByText,
   expectRowHidden,
   expectRowVisible,
+  selectRowByText,
 } from './helpers/table-view';
 import { warmRoutes } from './helpers/warmup';
 
@@ -44,7 +46,7 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     // First-load route compilation can outlast the default 60s hook budget.
     test.setTimeout(240_000);
     fixtures = await seedPedidoFiltroFixtures(prefix);
-    await warmRoutes(browser, ['/pedidos']);
+    await warmRoutes(browser, ['/pedidos', '/pedidos/entradas', '/clientes']);
   });
 
   test.afterAll(async () => {
@@ -59,28 +61,72 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await expectRowVisible(page, fixtures.comClienteCanalA);
   }
 
-  test('smart search follows a matching marketplace order across updates and reloads', async ({
+  for (const numero of ['2000018144679512', 'NUL-000002', '52345']) {
+    test(`smart search follows order ${numero} across updates and reloads`, async ({ page }) => {
+      const ref = db().collection('pedidos').doc(fixtures.comClienteCanalA);
+      await page.goto('/pedidos');
+      await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
+      await applyTextFilter(page, 'Número', numero.toLowerCase());
+      const exact = activeFilterChip(page, `Número igual a "${numero}"`);
+      await expect(exact).toBeVisible();
+      await expect(page.locator('[data-list-mode="live"]')).toBeVisible();
+      await expectRowHidden(page, fixtures.comClienteCanalA);
+      try {
+        await ref.update({ numero });
+        await expectRowVisible(page, numero);
+        await page.reload();
+        await expect(exact).toBeVisible();
+        await expectRowVisible(page, numero);
+      } finally {
+        await ref.update({ numero: fixtures.comClienteCanalA });
+      }
+      await expectRowHidden(page, numero);
+    });
+  }
+
+  test('finds exact shipments and tracking codes, then broadens an empty lookup', async ({
     page,
   }) => {
-    const numero = '2000018144679512';
-    const ref = db().collection('pedidos').doc(fixtures.comClienteCanalA);
-    await page.goto('/pedidos');
-    await expect(page.getByRole('table')).toBeVisible({ timeout: 60_000 });
-    await applyTextFilter(page, 'Número', numero);
-    const exact = activeFilterChip(page, `Número igual a "${numero}"`);
-    await expect(exact).toBeVisible();
-    await expect(page.locator('[data-list-mode="live"]')).toBeVisible();
-    await expectRowHidden(page, fixtures.comClienteCanalA);
+    const pedidos = db().collection('pedidos');
+    const a = pedidos.doc(fixtures.comClienteCanalA);
+    const b = pedidos.doc(fixtures.comClienteCanalB);
+    const envio = '41602594503';
+    const codigo = 'AB123456789BR';
     try {
-      await ref.update({ numero });
-      await expectRowVisible(page, numero);
+      await a.update({
+        freteInicial: { externalOptionIntegracao: 'mercadoLivre', externalId: envio },
+      });
+      await b.update({
+        freteInicial: {
+          externalOptionIntegracao: 'lojaIntegrada',
+          externalId: envio,
+          codRastreio: codigo,
+        },
+      });
+      await page.goto('/pedidos');
+      await applyTextFilter(page, 'Número', envio);
+      await expectRowVisible(page, a.id);
+      await expectRowHidden(page, b.id);
+      await applyTextFilter(page, 'Número', codigo.toLowerCase());
+      await expectRowVisible(page, b.id);
+      await expectRowHidden(page, a.id);
       await page.reload();
-      await expect(exact).toBeVisible();
-      await expectRowVisible(page, numero);
+      await expectRowVisible(page, b.id);
+      await a.update({ freteInicial: null, numero: envio + '-fallback' });
+      await applyTextFilter(page, 'Número', envio);
+      await expectRowVisible(page, envio + '-fallback');
+      await expectRowHidden(page, b.id);
+      // One row matches both number and tracking. Another matches only tracking.
+      await a.update({ numero: a.id, freteInicial: { codRastreio: a.id } });
+      await b.update({ 'freteInicial.codRastreio': a.id });
+      await applyTextFilter(page, 'Número', a.id);
+      await expectRowVisible(page, a.id);
+      await expectRowVisible(page, b.id);
+      await expectRowHidden(page, fixtures.anonimoCanalA);
     } finally {
-      await ref.update({ numero: fixtures.comClienteCanalA });
+      await a.update({ numero: a.id, freteInicial: null });
+      await b.update({ freteInicial: null });
     }
-    await expectRowHidden(page, numero);
   });
 
   test('switches between a live exact number and a partial search', async ({ page }) => {
@@ -178,5 +224,59 @@ test.describe.serial('Pedidos e2e — filtros da lista (Canal + Cliente anônimo
     await expectRowVisible(page, fixtures.anonimoCanalA);
     await expectRowHidden(page, fixtures.comClienteCanalA);
     await expectRowHidden(page, fixtures.comClienteCanalB);
+  });
+
+  test('customer actions open the matching orders and inbound records in new tabs', async ({
+    page,
+    context,
+  }) => {
+    const other = await seedPedidoFiltroFixtures(`${prefix}-outro`);
+    await page.goto('/clientes');
+    await applyTextFilter(page, 'Nome', prefix);
+    await expectRowVisible(page, fixtures.clienteId);
+    const customerActions = [
+      {
+        label: 'Ver pedidos do cliente',
+        path: '/pedidos',
+        visible: [fixtures.comClienteCanalA, fixtures.comClienteCanalB],
+        hidden: [fixtures.anonimoCanalA, other.comClienteCanalA, fixtures.entradaComCliente],
+      },
+      {
+        label: 'Ver devoluções do cliente',
+        path: '/pedidos/entradas',
+        visible: [fixtures.entradaComCliente],
+        hidden: [other.entradaComCliente, fixtures.comClienteCanalA, fixtures.comClienteCanalB],
+      },
+    ];
+    for (const { label, path, visible, hidden } of customerActions) {
+      const action = page.getByRole('button', { name: label });
+      await expect(action).toBeDisabled();
+      await selectRowByText(page, fixtures.clienteId);
+      await expect(action).toBeEnabled();
+      await selectRowByText(page, other.clienteId);
+      await expect(action).toBeDisabled();
+      await deselectRowByText(page, other.clienteId);
+
+      const originalUrl = page.url();
+      const newTab = context.waitForEvent('page');
+      await action.click();
+      const list = await newTab;
+      const checkList = async () => {
+        await expect(list).toHaveURL((url) => url.pathname === path);
+        await expect(activeFilterChip(list, `Cliente: ${fixtures.clienteId}`)).toBeVisible();
+        for (const id of visible) await expectRowVisible(list, id);
+        for (const id of hidden) await expectRowHidden(list, id);
+      };
+      await checkList();
+      await list.reload();
+      await checkList();
+      await list.close();
+
+      await expect(page).toHaveURL(originalUrl);
+      await expect(
+        page.getByRole('row', { name: new RegExp(fixtures.clienteId) }).getByRole('checkbox'),
+      ).toBeChecked();
+      await deselectRowByText(page, fixtures.clienteId);
+    }
   });
 });

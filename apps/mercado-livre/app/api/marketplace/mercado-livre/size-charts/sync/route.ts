@@ -66,8 +66,21 @@ export async function POST(req: Request): Promise<NextResponse> {
       getAccessToken: channelCtx.getAccessToken,
       onAccessTokenRejected: channelCtx.invalidateAccessToken,
     });
+    const reviewedApi = async () => {
+      const token = await channelCtx.getAccessToken();
+      return createChartApi({
+        getAccessToken: async () => token,
+        onAccessTokenRejected: channelCtx.invalidateAccessToken,
+      });
+    };
     const result = await syncSizeCharts(
-      { db, api, integracaoId: body.integracaoId },
+      {
+        db,
+        api,
+        reviewedApi,
+        integracaoId: body.integracaoId,
+        ...(request.reviewedSellerId != null ? { reviewerUid: auth.caller.uid } : {}),
+      },
       body.tabMediId,
       request,
     );

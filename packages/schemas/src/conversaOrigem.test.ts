@@ -3,13 +3,12 @@ import { ORIGEM_RULES, WHATSAPP_ANEXO_LIMITS, type OrigemRule } from './conversa
 import { origemConversaSchema, type OrigemConversa } from './conversa';
 
 /**
- * These assertions pin `ORIGEM_RULES` to the EXACT legacy Flutter values in
+ * These assertions pin the composer rules, including documented changes from
  * `.old/packages/atendimento/lib/src/models.dart:981-1112` (`Origem` enum) and
  * `.old/packages/canais_de_venda/facebook/lib/src/models.dart:134-140`
  * (`TamanhoAnexoWhatsapp`). Each expected value cites the legacy source line.
  */
 
-// The single source of truth for the expected table, transcribed from legacy.
 const EXPECTED: Record<OrigemConversa, OrigemRule> = {
   // site — all legacy `default` branches: limite 1000 (L1018), permiteAnexo
   // true (L1061), maximoAnexos 5 (L1076), formats throw → null (L1093),
@@ -48,12 +47,12 @@ const EXPECTED: Record<OrigemConversa, OrigemRule> = {
     entradaSemAutor: false,
     temEnvio: false,
   },
-  // whatsapp — limite 2000 (L1010), maximoAnexos 1 (L1075), formats L1091 (same
+  // whatsapp — limite 2000 (L1010), up from 1 file (L1075) to 5, formats L1091 (same
   // list as facebook, incl. the legacy `'mmpeg'` typo), size 25 MB (L1107).
   whatsapp: {
     limiteCaracteres: 2000,
     permiteAnexo: true,
-    maximoAnexos: 1,
+    maximoAnexos: 5,
     formatosAnexo: ['jpg', 'jpeg', 'png', 'pdf', 'txt', 'aac', 'mp4', 'mmpeg', 'amr', 'ogg', '3gp'],
     maxTamanhoAnexoBytes: 25_000_000,
     isHtml: false,
@@ -104,7 +103,7 @@ describe('ORIGEM_RULES', () => {
   });
 
   for (const origem of origemConversaSchema.options) {
-    it(`matches the legacy Origem values for "${origem}"`, () => {
+    it(`matches the composer rules for "${origem}"`, () => {
       expect(ORIGEM_RULES[origem]).toEqual(EXPECTED[origem]);
     });
   }

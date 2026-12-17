@@ -11,6 +11,7 @@ import {
   CloseButton,
   Group,
   Loader,
+  NativeSelect,
   Stack,
   Text,
   TextInput,
@@ -23,7 +24,7 @@ import {
   clienteMeta,
   clienteSchema,
 } from '@delfrance/schemas';
-import { TableView, type FieldConfig } from '@delfrance/ui';
+import { TableView, type ActionConfig, type FieldConfig } from '@delfrance/ui';
 import {
   correspondeBuscaCliente,
   filtrosBuscaCliente,
@@ -34,7 +35,16 @@ import { usePermission } from '@/lib/auth';
 import { clienteCollection } from '@/lib/data/clienteCollection';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useSearchTermParam } from '@/lib/list/useSearchTermParam';
-import { ENDERECO_SEARCH_LIMIT, searchClienteIdsByEndereco } from './_lib/buscaPorEndereco';
+import { buscarIds } from './_lib/buscarIds';
+import {
+  colunaDocumento,
+  filtroDocumentoIndexado,
+  identificarBusca,
+  filtroDocumento,
+  lerBusca,
+  type ModoBusca,
+} from './_lib/buscaCliente';
+import { ENDERECO_SEARCH_LIMIT } from './_lib/buscaPorEndereco';
 
 // Stable empty reference so the `queryOverride` memo doesn't churn while no
 // search results exist.
@@ -64,26 +74,20 @@ const FILTRO_TELEFONE = filtroCliente('telefone');
 export default function ClientesPage() {
   const db = getFirebaseFirestore();
   const { allowed: canDelete } = usePermission(PERM.cliente.delete);
-  // `enderecoInput` is the live text field; `enderecoTerm` is the committed
-  // term (set on submit) that actually drives the search query.
-  //
-  // The committed term is URL- and session-backed rather than plain state, so
-  // opening a cliente and coming back does not silently drop the search — the
-  // detail page returns to the BARE list path. It cannot move into TableView's
-  // `search` prop: this term resolves asynchronously into a capped id list, and
-  // the table is unmounted entirely while that runs.
-  const [enderecoTerm, setEnderecoTerm] = useSearchTermParam();
-  const [enderecoInput, setEnderecoInput] = useState(enderecoTerm);
-
-  const searching = enderecoTerm.trim().length > 0;
-
-  const enderecoSearch = useQuery({
-    queryKey: ['clientes', 'busca-endereco', enderecoTerm],
-    queryFn: () => searchClienteIdsByEndereco(db, enderecoTerm),
-    enabled: searching,
+  const { allowed: canReadOrders } = usePermission(PERM.pedido.read);
+  const [term, setTerm] = useSearchTermParam();
+  const [draft, setDraft] = useState(() => lerBusca(term));
+  const { input, modo } = draft;
+  const committed = lerBusca(term);
+  const busca = identificarBusca(committed.input, committed.modo, canReadOrders);
+  const searching = busca.value.length > 0;
+  const blocked = !canReadOrders && (busca.tipo === 'Pedido' || busca.tipo === 'Rastreio');
+  const search = useQuery({
+    queryKey: ['clientes', 'busca', busca],
+    queryFn: () => buscarIds(db, busca),
+    enabled: searching && !blocked,
   });
-
-  const matchedIds = enderecoSearch.data ?? NO_IDS;
+  const matchedIds = blocked ? NO_IDS : (search.data ?? NO_IDS);
 
   // When a search is active and matched clients, constrain the list to them.
   // `documentId() in [...]` is capped at 30 ids — the helper already trims.
@@ -97,36 +101,88 @@ export default function ClientesPage() {
 
   // Show the table for the normal list and for a search that matched. Hide
   // it while the search is loading, errored, or returned nothing.
-  const showTable = !searching || (enderecoSearch.isSuccess && matchedIds.length > 0);
+  const showTable = !searching || (search.isSuccess && matchedIds.length > 0);
 
   function runSearch() {
-    setEnderecoTerm(enderecoInput);
+    setTerm((modo === 'Inteligente' ? '' : modo + ':') + input.trim());
   }
 
   function clearSearch() {
-    setEnderecoInput('');
-    setEnderecoTerm('');
+    setDraft(lerBusca(''));
+    setTerm('');
+  }
+
+  const actions: ActionConfig<Cliente>[] = [];
+  if (canReadOrders) {
+    for (const { id, label, path } of [
+      { id: 'ver-pedidos', label: 'Ver pedidos do cliente', path: '/pedidos' },
+      {
+        id: 'ver-devolucoes',
+        label: 'Ver devoluções do cliente',
+        path: '/pedidos/entradas',
+      },
+    ]) {
+      actions.push({
+        id,
+        label,
+        requiresSelection: true,
+        maxSelection: 1,
+        run: ([cliente]) => {
+          if (!cliente) return;
+          const params = new URLSearchParams({
+            clientePedidoOuterRef: `eq:documents/clientes/${cliente.id}`,
+          });
+          window.open(`${path}?${params}`, '_blank', 'noopener,noreferrer');
+        },
+      });
+    }
+  }
+  if (canDelete) {
+    actions.push({
+      id: 'delete',
+      label: 'Excluir',
+      color: 'red',
+      requiresSelection: true,
+      refreshOnComplete: true,
+      confirm: {
+        title: 'Excluir clientes',
+        message: 'Clientes excluídos não podem ser restaurados. Confirmar exclusão?',
+      },
+      run: async (rows) => {
+        await Promise.all(rows.map((r) => deleteDoc(clienteCollection.docRef(db, {}, r.id))));
+      },
+    });
   }
 
   return (
     <Stack>
       <Group align="flex-end">
+        <NativeSelect
+          label="Modo de busca"
+          data={['Inteligente', 'Endereço', 'Rastreio']}
+          value={modo}
+          onChange={(e) => setDraft({ input, modo: e.currentTarget.value as ModoBusca })}
+        />
         <TextInput
-          label="Buscar cliente por endereço"
-          placeholder="Logradouro, bairro, cidade ou CEP"
-          value={enderecoInput}
-          onChange={(e) => setEnderecoInput(e.currentTarget.value)}
+          label="Buscar cliente"
+          placeholder={
+            modo === 'Endereço'
+              ? 'Logradouro, bairro, cidade ou CEP'
+              : modo === 'Rastreio'
+                ? 'Código de envio ou devolução'
+                : 'Endereço, CPF/CNPJ, e-mail, pedido ou rastreio'
+          }
+          value={input}
+          onChange={(e) => setDraft({ modo, input: e.currentTarget.value })}
           onKeyDown={(e) => {
             if (e.key === 'Enter') runSearch();
           }}
           rightSection={
-            enderecoInput ? (
-              <CloseButton aria-label="Limpar busca por endereço" onClick={clearSearch} />
-            ) : undefined
+            input ? <CloseButton aria-label="Limpar busca" onClick={clearSearch} /> : undefined
           }
-          style={{ flex: 1, maxWidth: 420 }}
+          style={{ flex: 1, maxWidth: 500 }}
         />
-        <Button onClick={runSearch} disabled={!enderecoInput.trim()}>
+        <Button onClick={runSearch} disabled={!input.trim()}>
           Buscar
         </Button>
         {searching && (
@@ -136,37 +192,46 @@ export default function ClientesPage() {
         )}
       </Group>
 
-      {searching && enderecoSearch.isLoading && (
+      {input.trim() && (
+        <Text size="sm" c="dimmed" aria-live="polite">
+          Buscar por {identificarBusca(input, modo, canReadOrders).tipo}
+        </Text>
+      )}
+      {blocked && (
+        <Alert color="yellow">
+          Para buscar por pedido ou rastreio, é necessário ter permissão para ler pedidos.
+        </Alert>
+      )}
+      {searching && !blocked && search.isLoading && (
         <Group gap="xs">
           <Loader size="sm" />
           <Text size="sm" c="dimmed">
-            Buscando clientes por endereço…
+            Buscando clientes…
           </Text>
         </Group>
       )}
 
-      {enderecoSearch.isError && (
-        <Alert color="red" title="Erro na busca por endereço">
-          {enderecoSearch.error instanceof Error
-            ? enderecoSearch.error.message
-            : 'Falha ao buscar por endereço.'}
+      {!blocked && search.isError && (
+        <Alert color="red" title="Erro na busca">
+          {search.error instanceof Error ? search.error.message : 'Falha ao buscar clientes.'}
         </Alert>
       )}
 
-      {searching && enderecoSearch.isSuccess && matchedIds.length === 0 && (
+      {searching && !blocked && search.isSuccess && matchedIds.length === 0 && (
         <Alert color="gray" title="Nenhum resultado">
-          Nenhum cliente encontrado para este endereço.
+          {busca.tipo === 'Endereço'
+            ? 'Nenhum cliente encontrado para este endereço.'
+            : 'Nenhum cliente encontrado.'}
         </Alert>
       )}
 
       {searching && matchedIds.length >= ENDERECO_SEARCH_LIMIT && (
-        <Alert color="yellow">
-          Muitos endereços correspondem — exibindo os primeiros {ENDERECO_SEARCH_LIMIT} clientes.
-        </Alert>
+        <Alert color="yellow">Exibindo os primeiros {ENDERECO_SEARCH_LIMIT} clientes.</Alert>
       )}
 
       {showTable && (
         <TableView<typeof clienteSchema>
+          key={queryOverride ? 'local' : 'indexed'}
           title="Clientes"
           schema={clienteSchema}
           collection={clienteCollection}
@@ -199,6 +264,12 @@ export default function ClientesPage() {
             },
             // LGPD: mask the document, hiding all but the trailing digits.
             cpf_cnpj: {
+              tableFilter: colunaDocumento,
+              textFilter: {
+                smart: queryOverride ? filtroDocumento : filtroDocumentoIndexado,
+                isValid: (term) => term.trim().length > 0,
+                description: 'CPF ou CNPJ completo usa igualdade. Parte do documento usa Contém.',
+              },
               renderCell: (value) => (value ? obscure(formatCpfCnpj(String(value))) : '—'),
             },
             telefone: {
@@ -207,34 +278,7 @@ export default function ClientesPage() {
             },
           }}
           selectable
-          // Hiding, not disabling: `ActionConfig` has no `hidden` flag, so the
-          // gate filters the array (same shape as /canais/whatsapp). Firestore
-          // already refuses the write — this stops the button promising what
-          // the rules reject.
-          actions={
-            canDelete
-              ? [
-                  {
-                    id: 'delete',
-                    label: 'Excluir',
-                    color: 'red',
-                    requiresSelection: true,
-                    refreshOnComplete: true,
-                    confirm: {
-                      title: 'Excluir clientes',
-                      message: 'Clientes excluídos não podem ser restaurados. Confirmar exclusão?',
-                    },
-                    run: async (rows) => {
-                      await Promise.all(
-                        rows.map((r: { id: string; data: Cliente }) =>
-                          deleteDoc(clienteCollection.docRef(db, {}, r.id)),
-                        ),
-                      );
-                    },
-                  },
-                ]
-              : []
-          }
+          actions={actions}
         />
       )}
     </Stack>

@@ -63,7 +63,7 @@
  * it. They share a merge policy instead: step 5 refreshes exactly
  * `CAMPOS_FRETE_ATUALIZAVEIS_SHOPEE` through a spread of the stored block, this
  * one touches exactly `estado`, `codRastreio`, `prazoDespacho`,
- * `externalOptionId` and `pacotes`, and the single field in both
+ * `externalOptionId`, `pacotes` and its derived `rastreiosPacotes`. The single field in both
  * (`externalOptionId`) is `mapeado ?? existente`. An interleaving is an OCC
  * abort and retry, never a lost update.
  *
@@ -111,6 +111,7 @@ import { pedidoCollection } from '@delfrance/data/admin/collections';
 import {
   estadoFreteSchema,
   pacoteFreteSchema,
+  rastreiosPacotes,
   type EstadoFrete,
   type PacoteFrete,
 } from '@delfrance/schemas';
@@ -480,6 +481,7 @@ export function preverFreteShopee(
     // Always, and never `undefined`: the diary is this writer's own field, and
     // the Firebase SDK rejects an `undefined` in a write payload.
     pacotes: mescla.pacotes,
+    rastreiosPacotes: rastreiosPacotes(mescla.pacotes),
   };
 
   /* ------------------------ content equality, field by field ---------------- */

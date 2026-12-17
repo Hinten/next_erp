@@ -25,6 +25,7 @@ import {
   PRAZO_ESCRITA_EM_VOO_ANUNCIO_LI_MS,
   PRAZO_SEM_PROGRESSO_ANUNCIO_LI_MS,
 } from '../../lib/lojaIntegrada/anuncio/estadoAnuncio';
+import { PIOR_PASSO_CRIAR_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/criacaoAnuncio';
 import { PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosEnviar';
 import { PIOR_PASSO_ANUNCIO_LI_MS } from '../../lib/lojaIntegrada/anuncio/passosStatus';
 import { __setRelogioDoCacheParaTestes } from '../../lib/lojaIntegrada/core/contaCache';
@@ -657,6 +658,14 @@ describe('filaLeituraLojaIntegrada — the declared options', () => {
     expect(timeout).not.toBe(540);
   });
 
+  it('has 512 MiB of memory — the 256-MiB default ran out on the production nightly', () => {
+    // The nightly reconcile's first slice peaked at 271-272 MiB with the price
+    // arm alone at the production catalogue; the stock arm adds the store's
+    // stock list, the snapshot and the kits map to the same slices
+    // (filaLeitura.ts, "Options").
+    expect(endpointOf(filaLeituraLojaIntegrada).availableMemoryMb).toBe(512);
+  });
+
   it('closes its whole retry ladder inside HALF the hot sweep window', () => {
     // N runs and the N-1 backoffs BETWEEN them must fit in at most half of the
     // hour after which the hot sweep re-drives a `failed` row: 3 × 300 + 2 × 300.
@@ -861,6 +870,16 @@ describe('filaEscritaLojaIntegrada — the declared options', () => {
     expect(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS).toBe(244_000);
     expect(PIOR_PASSO_COM_CATALOGO_ANUNCIO_LI_MS).toBeLessThanOrEqual(timeoutMs);
   });
+
+  it('a listing task that creates a product fits one attempt, and its POST starts inside the last-write bound', () => {
+    // Two reads, the POST and its confirming search, every call at its whole deadline.
+    expect(PIOR_PASSO_CRIAR_ANUNCIO_LI_MS).toBe(92_000);
+    expect(PIOR_PASSO_CRIAR_ANUNCIO_LI_MS).toBeLessThanOrEqual(timeoutMs);
+    const pesquisaMs = 2 * RITMO_ESCRITA_LI_MS + PRAZO_LI_MS.leitura;
+    const inicioDoPostMs = PIOR_PASSO_CRIAR_ANUNCIO_LI_MS - pesquisaMs - PRAZO_LI_MS.escrita;
+    expect(inicioDoPostMs).toBe(48_000);
+    expect(inicioDoPostMs).toBeLessThanOrEqual(PRAZO_ULTIMA_ESCRITA_MS);
+  });
 });
 
 /**
@@ -936,11 +955,12 @@ describe('filaEstoqueLojaIntegrada — the declared options', () => {
     ]);
   });
 
-  it('its options are the writes queue’s, EXACTLY — queue, retry ladder, instances and timeout', () => {
+  it('its options are the writes queue’s, EXACTLY — queue, retry ladder, instances, CPU and timeout', () => {
     expect(filaDe(filaEstoqueLojaIntegrada)).toEqual(filaDe(filaEscritaLojaIntegrada));
     const escrita = endpointOf(filaEscritaLojaIntegrada);
     expect(endpoint.concurrency).toBe(escrita.concurrency);
     expect(endpoint.maxInstances).toBe(escrita.maxInstances);
+    expect(endpoint.cpu).toBe(escrita.cpu);
     expect(endpoint.timeoutSeconds).toBe(escrita.timeoutSeconds);
     expect(endpoint.region).toEqual(escrita.region);
   });
@@ -1020,11 +1040,12 @@ describe('filaPrecoLojaIntegrada — the declared options', () => {
     ]);
   });
 
-  it('its options are the stock queue’s, EXACTLY — queue, retry ladder, instances and timeout', () => {
+  it('its options are the stock queue’s, EXACTLY — queue, retry ladder, instances, CPU and timeout', () => {
     expect(filaDe(filaPrecoLojaIntegrada)).toEqual(filaDe(filaEstoqueLojaIntegrada));
     const estoque = endpointOf(filaEstoqueLojaIntegrada);
     expect(endpoint.concurrency).toBe(estoque.concurrency);
     expect(endpoint.maxInstances).toBe(estoque.maxInstances);
+    expect(endpoint.cpu).toBe(estoque.cpu);
     expect(endpoint.timeoutSeconds).toBe(estoque.timeoutSeconds);
     expect(endpoint.region).toEqual(estoque.region);
   });
@@ -1315,9 +1336,13 @@ describe('every trigger of the codebase', () => {
   });
 
   it('declares NO secret anywhere — the token lives per conta in Firestore, and the conta trigger never calls the platform', () => {
-    // A declared secret missing from Secret Manager fails the whole deploy.
+    // A declared secret missing from Secret Manager fails the whole deploy. Read off the
+    // SERIALISED manifest, what the CLI receives: since firebase-functions 7.4.1 an omitted
+    // `secrets` is the `RESET_VALUE` sentinel (JSON `null`), and the deploy CLEARS any
+    // binding the function still had.
     for (const [nome, fn] of Object.entries(TODOS)) {
-      expect(endpointOf(fn).secretEnvironmentVariables ?? [], nome).toEqual([]);
+      const manifesto = JSON.parse(JSON.stringify(endpointOf(fn)));
+      expect(manifesto.secretEnvironmentVariables ?? [], nome).toEqual([]);
     }
   });
 
@@ -1342,5 +1367,46 @@ describe('every trigger of the codebase', () => {
   it('the schedules are DISTINCT', () => {
     const crons = Object.values(AGENDAMENTOS).map((fn) => gatilhoDe(fn).schedule);
     expect(new Set(crons).size).toBe(crons.length);
+  });
+
+  /**
+   * Fractional CPU (`functions/DEPLOY.md`, "Fractional CPU"). Below one vCPU
+   * Cloud Run serves ONE request per instance, and the deploy refuses any other
+   * declared concurrency. The CLI would also fill in a missing `concurrency: 1`
+   * by itself, which is why each of these declares it: the invariant below reads
+   * the declared value, and an instance limit is a queue's CAPACITY only once
+   * the concurrency is known to be one.
+   */
+  it('runs EXACTLY the three write queues and the order poller on fractional CPU (gcf_gen1)', () => {
+    expect(exportadosCom('cpu')).toEqual([
+      'filaEscritaLojaIntegrada',
+      'filaEstoqueLojaIntegrada',
+      'filaPrecoLojaIntegrada',
+      'pollLojaIntegradaPedidos',
+    ]);
+    for (const nome of exportadosCom('cpu')) {
+      expect(endpointOf(TODOS[nome as keyof typeof TODOS]).cpu, nome).toBe('gcf_gen1');
+    }
+  });
+
+  it('every fractional-CPU function declares concurrency 1, and every such queue has an instance for each dispatch', () => {
+    for (const nome of exportadosCom('cpu')) {
+      const endpoint = endpointOf(TODOS[nome as keyof typeof TODOS]);
+      expect(endpoint.concurrency, nome).toBe(1);
+      const fila = endpoint.taskQueueTrigger as GatilhoDeFila | undefined;
+      if (fila === undefined) continue;
+      // A dispatch with no instance free may be answered 429, and Cloud Tasks
+      // spends an attempt on it.
+      expect(fila.rateLimits.maxConcurrentDispatches ?? Infinity, nome).toBeLessThanOrEqual(
+        endpoint.maxInstances as number,
+      );
+    }
+  });
+
+  it('NEAR-MISS: the reads queue stays on a full vCPU — the nightly reconcile parses the store’s whole lists', () => {
+    // Same queue shape as the write queues (one dispatch at a time), but its
+    // slices are CPU-bound where theirs wait: see `filaLeitura.ts`.
+    expect(endpointOf(filaLeituraLojaIntegrada).cpu).toBeUndefined();
+    expect(endpointOf(filaLeituraLojaIntegrada).availableMemoryMb).toBe(512);
   });
 });

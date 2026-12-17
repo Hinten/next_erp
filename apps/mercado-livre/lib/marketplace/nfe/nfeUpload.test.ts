@@ -11,14 +11,18 @@ import { ESTADO_FRETE, ESTADO_NFE, ESTADO_PEDIDO, INTEGRACAO_FRETE } from '@delf
 import { MercadoLivreContaNotConfiguredError } from '../core/mercadoLivre';
 import {
   MercadoLivreContaInativaError,
+  NFE_UPLOAD_HORIZONTE_MAXIMO_MS,
   NFE_UPLOAD_MAX_ATTEMPTS,
+  NFE_UPLOAD_MAX_REAGENDAMENTOS,
   NfeUploadTransientError,
   classifyInvoiceError,
   decideNfeUploadDispatch,
   extractTpAmb,
+  horarioDoReagendamento,
   nfeUploadTaskSchema,
   processNfeUploadTask,
   shouldUploadForPedido,
+  type MlNfeUploadScheduler,
   type NfeUploadDeps,
   type NfeUploadTaskPayload,
 } from './nfeUpload';
@@ -185,12 +189,24 @@ function makeApi(
   } as unknown as MercadoLivreApi;
 }
 
+function makeScheduler(): MlNfeUploadScheduler & {
+  enqueue: ReturnType<typeof vi.fn<MlNfeUploadScheduler['enqueue']>>;
+} {
+  return { enqueue: vi.fn<MlNfeUploadScheduler['enqueue']>(async () => {}) };
+}
+
 function makeDeps(
   db: FakeDb,
   api: MercadoLivreApi,
   over: Partial<NfeUploadDeps> = {},
 ): NfeUploadDeps {
-  return { db: asDb(db), nowMs: NOW_MS, resolveApi: vi.fn(async () => api), ...over };
+  return {
+    db: asDb(db),
+    nowMs: NOW_MS,
+    resolveApi: vi.fn(async () => api),
+    scheduler: makeScheduler(),
+    ...over,
+  };
 }
 
 /* ---- the REV-2 cost probes: writes are recorded per path by the opLog ---- */
@@ -732,6 +748,184 @@ describe('processNfeUploadTask — shipment gate', () => {
   });
 });
 
+/* --------------------- shipment held for a later day ----------------------- */
+// 17/12/2026: orders checked out a day early sat at `pending`/`buffered`, every
+// attempt threw `shipment-pendente`, the 6-attempt window (~25 min) ran out and
+// the NF-e was never sent. ML releases at `lead_time.buffering.date`.
+
+const LIBERACAO_ISO = '2026-07-02T15:00:00.000-03:00';
+const LIBERACAO_MS = Date.parse('2026-07-02T18:00:00.000Z');
+
+function retido(date: string | null = LIBERACAO_ISO) {
+  return vi.fn(async () => ({
+    id: Number(SHIPMENT_ID),
+    status: 'pending',
+    substatus: 'buffered',
+    lead_time: { buffering: { date } },
+  }));
+}
+
+describe('processNfeUploadTask — shipment held for a later day (buffered)', () => {
+  it('schedules ONE upload at buffering.date + 5 min and resolves agendado (no throw, no POST, zero writes)', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const api = makeApi({ getShipment: retido() });
+    const scheduler = makeScheduler();
+
+    const result = await processNfeUploadTask(makeDeps(db, api, { scheduler }), PAYLOAD, 0);
+
+    expect(result).toEqual({ outcome: 'agendado', motivo: 'shipment-retido' });
+    expect(scheduler.enqueue).toHaveBeenCalledTimes(1);
+    expect(scheduler.enqueue).toHaveBeenCalledWith(
+      { pedidoId: PEDIDO_ID, nfeId: NFE_ID, reagendamentos: 1 },
+      { scheduleTime: new Date(LIBERACAO_MS + 5 * 60_000) },
+    );
+    expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+    expect(allWrites(db)).toEqual([]);
+  });
+
+  it('counts re-schedules forward from the payload', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+
+    await processNfeUploadTask(
+      makeDeps(db, makeApi({ getShipment: retido() }), { scheduler }),
+      { ...PAYLOAD, reagendamentos: 3 },
+      0,
+    );
+
+    expect(scheduler.enqueue.mock.calls[0]![0]).toEqual({
+      pedidoId: PEDIDO_ID,
+      nfeId: NFE_ID,
+      reagendamentos: 4,
+    });
+  });
+
+  it('schedules even on the FINAL queue attempt — the decision does not depend on retryCount', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+
+    const result = await processNfeUploadTask(
+      makeDeps(db, makeApi({ getShipment: retido() }), { scheduler }),
+      PAYLOAD,
+      NFE_UPLOAD_MAX_ATTEMPTS - 1,
+    );
+
+    expect(result.outcome).toBe('agendado');
+    expect(scheduler.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops at the re-schedule cap: erro-final, nothing enqueued, no frete stamp', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await processNfeUploadTask(
+      makeDeps(db, makeApi({ getShipment: retido() }), { scheduler }),
+      { ...PAYLOAD, reagendamentos: NFE_UPLOAD_MAX_REAGENDAMENTOS },
+      0,
+    );
+
+    expect(result).toEqual({ outcome: 'erro-final', motivo: 'shipment-retido-esgotado' });
+    expect(scheduler.enqueue).not.toHaveBeenCalled();
+    expect(allWrites(db)).toEqual([]);
+    errSpy.mockRestore();
+  });
+
+  it('one below the cap still schedules (the cap is not off by one)', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+
+    const result = await processNfeUploadTask(
+      makeDeps(db, makeApi({ getShipment: retido() }), { scheduler }),
+      { ...PAYLOAD, reagendamentos: NFE_UPLOAD_MAX_REAGENDAMENTOS - 1 },
+      0,
+    );
+
+    expect(result.outcome).toBe('agendado');
+  });
+
+  it('an enqueue failure PROPAGATES so the queue retries this task — never a silent drop', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const boom = new Error('tasks indisponível');
+    const scheduler = makeScheduler();
+    scheduler.enqueue.mockRejectedValueOnce(boom);
+
+    await expect(
+      processNfeUploadTask(
+        makeDeps(db, makeApi({ getShipment: retido() }), { scheduler }),
+        PAYLOAD,
+        NFE_UPLOAD_MAX_ATTEMPTS - 1,
+      ),
+    ).rejects.toBe(boom);
+    expect(allWrites(db)).toEqual([]);
+  });
+
+  it('near-miss: pending/manufacturing is NOT held — still the transient throw, nothing scheduled', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+    const api = makeApi({
+      getShipment: vi.fn(async () => ({
+        id: 1,
+        status: 'pending',
+        substatus: 'manufacturing',
+        lead_time: { buffering: { date: LIBERACAO_ISO } },
+      })),
+    });
+
+    await expect(
+      processNfeUploadTask(makeDeps(db, api, { scheduler }), PAYLOAD, 0),
+    ).rejects.toMatchObject({ name: 'NfeUploadTransientError', tag: 'shipment-pendente' });
+    expect(scheduler.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('a released shipment (ready_to_ship/invoice_pending) uploads as before, nothing scheduled', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+    const api = makeApi();
+
+    const result = await processNfeUploadTask(makeDeps(db, api, { scheduler }), PAYLOAD, 0);
+
+    expect(result).toEqual({ outcome: 'enviado', motivo: null });
+    expect(scheduler.enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('horarioDoReagendamento', () => {
+  it('release date + 5 min', () => {
+    expect(horarioDoReagendamento(LIBERACAO_MS, NOW_MS)).toBe(LIBERACAO_MS + 5 * 60_000);
+  });
+
+  it('a release already past runs in ~1 min, never in the past', () => {
+    expect(horarioDoReagendamento(NOW_MS - 3_600_000, NOW_MS)).toBe(NOW_MS + 60_000);
+  });
+
+  it('no release date → look again in an hour', () => {
+    expect(horarioDoReagendamento(null, NOW_MS)).toBe(NOW_MS + 3_600_000);
+  });
+
+  it('never past Cloud Tasks’ 30-day horizon', () => {
+    const longe = NOW_MS + 60 * 24 * 3_600_000;
+    expect(horarioDoReagendamento(longe, NOW_MS)).toBe(NOW_MS + NFE_UPLOAD_HORIZONTE_MAXIMO_MS);
+    expect(NFE_UPLOAD_HORIZONTE_MAXIMO_MS).toBeLessThan(30 * 24 * 3_600_000);
+  });
+});
+
 describe('processNfeUploadTask — invoice POST outcomes', () => {
   it('shipment_invoice_already_saved → ja-enviado (success-equivalent, zero writes)', async () => {
     const db = new FakeDb();
@@ -1053,5 +1247,20 @@ describe('nfeUploadTaskSchema', () => {
     expect(nfeUploadTaskSchema.safeParse({ pedidoId: PEDIDO_ID, nfeId: NFE_ID }).success).toBe(
       true,
     );
+  });
+
+  it('accepts the re-schedule counter and still accepts payloads that predate it', () => {
+    // Tasks already in the queue at deploy time carry no counter.
+    expect(nfeUploadTaskSchema.parse({ pedidoId: PEDIDO_ID, nfeId: NFE_ID }).reagendamentos).toBe(
+      undefined,
+    );
+    expect(
+      nfeUploadTaskSchema.parse({ pedidoId: PEDIDO_ID, nfeId: NFE_ID, reagendamentos: 2 })
+        .reagendamentos,
+    ).toBe(2);
+    expect(
+      nfeUploadTaskSchema.safeParse({ pedidoId: PEDIDO_ID, nfeId: NFE_ID, reagendamentos: -1 })
+        .success,
+    ).toBe(false);
   });
 });

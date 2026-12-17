@@ -35,10 +35,8 @@ consent URL / code exchange / refresh here (no `oauth` routes, no `state.ts`).
 - `app/api/whatsapp/health` — `PERM.integracao.read`. **GET** `?integracaoId=` →
   the account-health aggregation (`lib/whatsapp/health.ts`) behind the "Saúde da
   conta" card. See the "PIN registration + account health" section below.
-- `app/api/whatsapp/template-message` — `PERM.chat.write` (bit 49). **POST**
-  `{ conversaId, whatsappDestino, whatsappIntegracaoId }` queues the standard "reabertura de conversa" template
-  (`reabertura_conversa`) to a WhatsApp conversa and records it as an outbound
-  `mensagem`. See the "Template message (mensagem padrão)" section below.
+- GET /api/whatsapp/templates?conversaId=… and POST /api/whatsapp/template-message
+  require PERM.chat.write. See “Approved WhatsApp templates” below.
 - `app/api/webhooks/whatsapp` — the inbound webhook receiver (#527). **GET** is
   Meta's verify handshake (`hub.mode`/`hub.verify_token`/`hub.challenge`); **POST**
   verifies the `X-Hub-Signature-256` HMAC over the raw body, then enqueues one lean
@@ -147,9 +145,11 @@ ported from the legacy Flutter handler (`.old/.../whatsapp_cloud_api`). Flow:
 3. **`lib/whatsapp/processMessages.ts`** — resolves the owning account by
    `wa_id == metadata.phone_number_id` (`limit 2`; 0 or >1 → failed park),
    resolves identities to clientes and reserves one canonical chat per integration +
-   cliente. Unknown/ambiguous contacts retain messages and media in administrative
-   pending records until an operator links or explicitly creates a cliente. No usuario
-   is created. Message IDs and conversation reservations make redelivery idempotent.
+   cliente. An unknown contact is linked by its main phone in the cadastro or gets a
+   cliente created automatically (see "Cliente identity" below); only the few contacts
+   that still cannot be decided retain messages and media in administrative pending
+   records for an operator. No usuario is created. Message IDs and conversation
+   reservations make redelivery idempotent.
    **#1137**: it also REPORTS what the change did on the outcome's `detail` — a written
    mensagem, an idempotent redelivery, a spam skip, an outbound echo, a statuses-only
    change, or `vazio` (neither `messages` nor `statuses`, i.e. nothing happened). That
@@ -361,21 +361,14 @@ auto-reply through the Cloud API. Port of `_enviarMensagensWhatsapp` +
    composer reports a clear retry/re-attach error and retains the draft content;
    if the mensagem wins, the sweep transaction retries and preserves the file.
 
-## Template message (mensagem padrão) (#PR-C4)
+## Approved WhatsApp templates
 
-`app/api/whatsapp/template-message` ports legacy `addMensagemPadraoWhatsapp`
-(`.old/lib/chat/providers/conversaProvider.dart:1015-1042`): the inbox's "Enviar
-mensagem padrão" action. A **template** is the only message shape Meta allows
-OUTSIDE the 24h customer-service window, so this is a separate route rather than
-a plain outbound text (the composer's `salva`/`mid: null` write would be rejected
-by the 24h rule when the window has closed). It gates on `PERM.chat.write` (bit
-49); the `mensagem` doc is written server-side with the Admin SDK, so
-`PERM.mensagem.write` (bit 52) would ALSO be defensible — `chat.write` is chosen
-because the action is a conversa-level operation surfaced from the conversa
-header. The client method is `WhatsAppClient.sendTemplate({ to, templateName,
-languageCode='pt_BR' })` (`packages/integrations/whatsapp-cloud-api`), mirroring
-`sendText`; the wire body carries `recipient_type: 'individual'` + `template: {
-name, language: { code } }` (byte-for-byte legacy parity).
+The picker loads approved static templates from the conversation’s WABA using
+whatsapp_business_management. The POST adds modelo { id, nome, versao } to the
+conversation, destination and integration snapshot. It checks the account catalog
+again outside the transaction and rejects a changed preview or approval. The
+outbox holds the approved content, language and WABA for trigger and sweep retries.
+Only inbound customer activity renews the 24-hour free-form window.
 
 **Persist before sending.** The route compares the operator's destination and
 integration snapshot against the current chat in a transaction, then creates an
@@ -436,8 +429,7 @@ trigger + the `reprocessStaleOutbound` `onSchedule` backstop (both in `functions
 delegating to `lib/whatsapp/outbound.ts`) — see "Outbound sender + trigger" above.
 Deploy of the new functions + the `mensagem(estadoEnvio, timestamp)` index is
 manual/coordinated — see root `CLAUDE.md`, Critical rules. The **template message** route
-(`/api/whatsapp/template-message`, #PR-C4) is now **live** — see the "Template
-message (mensagem padrão)" section.
+(`/api/whatsapp/template-message`, #PR-C4) is now **live** — see “Approved WhatsApp templates”.
 
 ## Env
 
@@ -459,15 +451,48 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
 ## Cliente identity, pending contacts and cutover (#1084)
 
 - `contatos.ts`: identity claims (BSUID scoped to Meta portfolio, phone scoped to integration),
-  canonical chat reservations and guarded provider transitions. `portfolioId` must
-  be configured before BSUID traffic. Historical phones never identify automatically.
+  canonical chat reservations and guarded provider transitions. Without a `portfolioId`
+  the BSUID is skipped and the phone identifies the contact; only a phoneless one waits.
+- **Automatic linking (Lucas, 2026-12-15)**: `resolverContatoWhatsapp` keeps the operator's
+  work minimal, in the legacy `discover_user.dart` order:
+  0. a contact with an `aguardando` queue entry keeps waiting there (never pre-empted);
+  1. a known identity claim: an active BSUID wins (a phone the cadastro gives to another
+     cliente is then left unclaimed); an active phone claim keeps its cliente ("same
+     cliente, unless taken": when that cliente no longer has the number as its MAIN phone
+     and another cliente does, an automatic claim follows the cadastro; a
+     `confirmadaManualmente` one never moves). Routing through it re-stamps
+     `telefoneClienteNoVinculo`, the proof the outbound guard asks for. A number retired by
+     a transition is a new owner for messages after the change; an older one stays pending,
+     also once the number is handed over. Every AUTOMATIC change of a phone's owner (a
+     retired number re-used, a cadastro edit that moves it) stamps `vinculadaDesde` with the
+     moving message's clock; a message strictly before it goes to an operator, a redelivery
+     of the moving message does not. An operator's decision clears it. ⚠️ System events
+     bypass the resolver, so `aplicarTransicaoWhatsapp` checks the same boundary on its
+     predecessor: an older number change never rewrites the new owner's cadastro.
+     `aplicarTransicaoWhatsapp` hands the cadastro guard the stored 9th-digit spelling;
+  2. `clientes.telefone` in every shape, both 9th-digit spellings included
+     (`telefoneShapesWhatsapp`); several → migration rule 6 (`escolherClienteAmbiguo`);
+  3. nobody → a cliente created in the same transaction under `clienteAutomaticoWhatsappId`
+     (one per canonical phone, else per portfolio BSUID), so concurrent first messages
+     converge on one. ⚠️ The id names the number the cliente was created FROM: an
+     existing doc is reused only while its main phone is still this number. A cliente
+     that moved away (number change, operator edit) leaves a recycled number to the queue.
+
+  Every automatic choice but a plain match writes an `evento_vinculo_<identity>` chat event.
+  An operator-decided replay (`validarReplay`) decides nothing automatically.
+- **Names**: `nomePlaceholder` (`packages/schemas/src/clienteIdentity.ts`) is empty, `Anônimo`,
+  ONE character, or a phone. A placeholder becomes the profile name or `profile.username`,
+  else the formatted canonical phone, on both the cliente and the conversa; a real name is
+  never replaced. The `tools/migrations` pass `cliente-nome-placeholder` applies the rule
+  once to stored names.
 - `vinculos.ts` and `vinculoReplay.ts`: retained media/messages, atomic client+identity+chat
   confirmation, request fingerprint, resumable replay. Manual decisions override the
-  phone ambiguity they resolved; revoked identities and later principal edits remain guarded.
+  phone ambiguity they resolved; revoked identities remain guarded.
 - An active BSUID already owned by cliente A cannot be transferred by the pending UI.
   If its phone is owned by B, confirming A records the reviewed phone alias in
   `aliasesTelefoneIgnorados` on that BSUID. The phone remains owned by B; phone-only
-  traffic still resolves to B. Other contradictory numbers require another review.
+  traffic still resolves to B. A new contradictory number reaches A's chat through the
+  BSUID without being claimed for A.
   A pure BSUID rotation carries this explicit decision to its successor.
 - Retained messages that still cannot resolve after a manual decision can be restored
   as history only. The write transaction checks the operator decision, revision,
@@ -481,6 +506,19 @@ backend. Deploy of the App Hosting backend is **manual and coordinated**
   POST additionally requires chat.write, plus cliente.write to create.
   Responses are projections; provider payloads and identity registries stay Admin-only.
 - `GET /api/whatsapp/conversas/[id]/alias` requires chat.read and preserves old chat/message links.
+- **Trocar cliente** (`trocarCliente.ts`, `POST /api/whatsapp/conversas/[id]/cliente`, chat.read +
+  chat.write + cliente.read; the side panel's button): one transaction moves a conversa linked to
+  the wrong cliente — its canonical reservation, every identity of the old cliente the resolver
+  routes into it (`identidadeRoteiaCliente`: active phones in this integration, BSUIDs in this
+  portfolio including a retired one with a successor; as `confirmadaManualmente`, boundary cleared)
+  and the conversa's `clienteOuterRef`/`nome` — and writes an operator event. 409 when the conversa's
+  cliente is no longer the one the operator saw, when it is not the canonical conversa, when the new
+  cliente already has a conversa here (never a merge), when a moving BSUID would also reroute the
+  old cliente's conversa in another integration of the same portfolio, or while a manual link is
+  still recovering retained messages into it (`recuperando`/`erro`: its replay checks the binding's
+  cliente, so it could never finish after a switch; the operator finishes it from the queue first). Past messages keep their `clienteMensagemOuterRef`;
+  the old cliente stays. ⚠️ A moved conversa keeps its id, which was derived from the OLD cliente,
+  so `prepararConversa` gives that cliente's next conversa the next id in a fixed sequence.
 - Inbound messages carry clienteMensagemOuterRef and their original whatsappIdentidadeId;
   outbound messages retain operator authorship and a versioned whatsappDestino snapshot.
 - Real transaction tests use vitest.firestore.config.ts under the existing e2e-emulator

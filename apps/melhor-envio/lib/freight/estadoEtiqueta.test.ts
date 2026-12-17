@@ -85,6 +85,60 @@ describe('resolverEstadoFinalCompraEtiqueta', () => {
     );
   });
 
+  describe('a label bought AFTER the checkout keeps the pedido checked out', () => {
+    const ESTADOS_DO_CHECKOUT = [ESTADO_FRETE.checkFinalizado, ESTADO_FRETE.aguardandoRetirada];
+
+    it.each(ESTADOS_DO_CHECKOUT)(
+      'keeps %s when Melhor Envio has not posted yet (no downgrade to aguardandoPostagem)',
+      (estado) => {
+        for (const status of ['released', 'created', 'unknown', null, undefined]) {
+          expect(resolverEstadoFinalCompraEtiqueta(estado, status), String(status)).toBe(estado);
+        }
+      },
+    );
+
+    it.each([
+      ['posted', ESTADO_FRETE.postado],
+      ['received', ESTADO_FRETE.postado],
+      ['delivered', ESTADO_FRETE.entregue],
+      ['canceled', ESTADO_FRETE.cancelado],
+      ['suspended', ESTADO_FRETE.suspenso],
+      ['undelivered', ESTADO_FRETE.falhaNaEntrega],
+    ])('⚠️ NEAR-MISS: a real provider status %s still moves it forward', (status, esperado) => {
+      for (const estado of ESTADOS_DO_CHECKOUT) {
+        expect(resolverEstadoFinalCompraEtiqueta(estado, status), estado).toBe(esperado);
+      }
+    });
+
+    it.each([
+      ESTADO_FRETE.iniciado,
+      ESTADO_FRETE.aguardandoNFe,
+      ESTADO_FRETE.despachoAutorizado,
+      ESTADO_FRETE.emSeparacao,
+      ESTADO_FRETE.empacotado,
+      ESTADO_FRETE.aguardandoPostagem,
+    ])(
+      '⚠️ NEAR-MISS: before the checkout, %s still goes to aguardandoPostagem (label first)',
+      (estado) => {
+        expect(resolverEstadoFinalCompraEtiqueta(estado, 'released')).toBe(
+          ESTADO_FRETE.aguardandoPostagem,
+        );
+        expect(resolverEstadoFinalCompraEtiqueta(estado, null)).toBe(
+          ESTADO_FRETE.aguardandoPostagem,
+        );
+      },
+    );
+
+    it.each(['CheckFinalizado', ' checkFinalizado', 'checkFinalizado ', 'aguardandoretirada'])(
+      '⚠️ NEAR-MISS: a stored value that only resembles a checkout estado (%j) is not one',
+      (estado) => {
+        expect(resolverEstadoFinalCompraEtiqueta(estado, 'released')).toBe(
+          ESTADO_FRETE.aguardandoPostagem,
+        );
+      },
+    );
+  });
+
   it.each([[null], [undefined], [{}], [[]], [42], ['legacy-unknown']])(
     'tolerates malformed stored state %j',
     (estado) => {

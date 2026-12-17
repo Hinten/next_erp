@@ -133,6 +133,7 @@ export function VarianteEditor({ value, onChange, disabled, error }: VarianteEdi
           leftSection={<IconSearch size={14} />}
           value={filtro}
           onChange={(e) => setFiltro(e.currentTarget.value)}
+          onBlur={() => setFiltro((draft) => draft.trim())}
           aria-label="Pesquisar variantes"
         />
       )}

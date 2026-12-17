@@ -465,3 +465,66 @@ describe('mesclarItensLi: append-only', () => {
     expect(mesclarItensLi(undefined, [linha('1', null) as never])?.itensIds).toEqual(['NONE']);
   });
 });
+
+/*
+ * The Shopee importer once appended a SECOND copy of every Flutter-era line on
+ * re-import, because legacy Shopee lines had no `ensureUniqueId`. The legacy
+ * Loja Integrada importer DID store one (`importarPedido.dart`'s
+ * `_gerarItemPedido`: `item.id.toString()`), and this merge keys on it, so the
+ * real mapper's id must equal that string for a re-import to append nothing.
+ */
+describe('mesclarItensLi: a Flutter-era pedido re-imported', () => {
+  /** A line as legacy stored it: the LI item id as text, `ordem` 0-based, `mktplaceId` the produto id. */
+  const legado = (id: number, ordem: number, produtoIdLi: string, produtoUid: string | null) => ({
+    produtoUid,
+    ensureUniqueId: id.toString(),
+    ordem,
+    mktplaceId: produtoIdLi,
+    precoDeVenda: 1,
+    quantidade: 1,
+  });
+  /** The incoming lines from the REAL mapper, for `wire()`'s items 1 and 2 (produtos 10 and 11). */
+  const recebidos = (resolucoes: ReadonlyMap<string, ResolucaoLinhaLi> = new Map()) => {
+    const p = wire();
+    const r = mapearItensLi({
+      itens: p.itens,
+      valorSubtotal: p.valor_subtotal,
+      resolucoes,
+      nowUs: AGORA_US,
+    });
+    if (!r.ok) throw new Error('lines refused');
+    return r.itens;
+  };
+  const contar = (itens: Record<string, unknown[]> | undefined) =>
+    Object.values(itens ?? {}).flat().length;
+
+  it('adopts every legacy line by its id: nothing appended, and an unbound one is bound in place', () => {
+    expect(recebidos().map((l) => l.ensureUniqueId)).toEqual(['1', '2']);
+    expect(
+      mesclarItensLi(
+        { 'prod-1': [legado(1, 0, '10', 'prod-1')], NONE: [legado(2, 1, '11', null)] },
+        recebidos(),
+      ),
+    ).toBeNull();
+
+    const religado = mesclarItensLi(
+      { 'prod-1': [legado(1, 0, '10', 'prod-1')], NONE: [legado(2, 1, '11', null)] },
+      recebidos(new Map([['2', { produtoUid: 'prod-2' }]])),
+    );
+    expect(contar(religado?.itens)).toBe(2);
+    expect(religado?.itens).toEqual({
+      'prod-1': [legado(1, 0, '10', 'prod-1')],
+      'prod-2': [legado(2, 1, '11', 'prod-2')],
+    });
+  });
+
+  it('NEAR-MISS: a stored line with the same ordem and produto but NO id (an operator line) is never adopted — the incoming one is appended beside it', () => {
+    const semId = { ...legado(1, 0, '10', 'prod-1'), ensureUniqueId: null };
+    const r = mesclarItensLi({ 'prod-1': [semId], NONE: [legado(2, 1, '11', null)] }, recebidos());
+    expect(contar(r?.itens)).toBe(3);
+    expect(r?.itens.NONE?.map((l) => (l as { ensureUniqueId: unknown }).ensureUniqueId)).toEqual([
+      '2',
+      '1',
+    ]);
+  });
+});

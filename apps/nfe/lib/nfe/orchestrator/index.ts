@@ -26,6 +26,7 @@
  *   - `danfe.ts`           — DANFE artifact rendering (PDF + ZPL) from procNFe
  *   - `sefaz-call.ts`      — tpEmis-aware authorizer routing (home SEFAZ / SVC)
  *   - `epec.ts`            — EPEC evento (110140 → AN) + pós-EPEC transmission
+ *   - `desvincular.ts`     — move an NF-e onto a `cancelado` copy pedido (no SEFAZ call)
  */
 export * from './errors';
 export * from './bundle';
@@ -42,6 +43,7 @@ export * from './inutilizar';
 export * from './danfe';
 export * from './sefaz-call';
 export * from './epec';
+export * from './desvincular';
 
 import { flattenAndValidate, loadPagamentosFromSnapshot, parseFreteFromPedido } from './bundle';
 import {

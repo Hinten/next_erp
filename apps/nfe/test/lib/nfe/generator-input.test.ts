@@ -29,6 +29,7 @@ import {
   assertNotaBuildable,
   buildGeneratorInput,
   buildGenItems,
+  descontoDoPedidoNaNota,
   isInterstateFor,
   modoGruposFor,
   rtcDaNota,
@@ -250,7 +251,7 @@ function fullBundle(opts: {
     pedido: opts.pedido ?? {},
     operacao: { ...OP, ehExterior: false, indIntermed: '0', infCpl: null },
     filial: { sede: { estado: 'SP' } },
-    cliente: {},
+    cliente: CLIENTE_PF,
     enderecoDest: { estado: 'SP' },
     entrega: { tipo: 'enderecoFiscal' },
     integracaoPath: 'integracao/I-1',
@@ -575,6 +576,421 @@ describe('buildGeneratorInput — <vTroco> channel gate', () => {
       }),
     );
     expect(out.pagXml).toContain('<vTroco>20.00</vTroco>');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A freight OUTSIDE the nota (any modalidade but CIF) is not paid by the nota.
+// Mercado Livre imports as FOB and registers the shipment's own payment as a
+// second pagamento (or folds `shipping_cost` into the order's), so Σ vPag
+// exceeded vNF by the freight → cStat 866 on every ML order whose buyer paid
+// shipping (pedido 2000016595003031: 36.11 + 10.99 on a 36.11 nota).
+//
+// Marketplace: the payments become ONE tPag=99 "Pagamento via marketplace" of
+// vNF, while the surplus is at most the freight. Every other channel: #2449's
+// exact rule (drop the matching pagamento, or reduce a lone one).
+//
+// ⚠️ Each "adjusted" case is paired with a near-miss that must STAY a 866.
+// ---------------------------------------------------------------------------
+
+/** vNF = 100 (ITEM_100); FOB freight of 10 charged to the buyer. */
+const FRETE_FOB_10 = { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 10 } as FreteDoPedido;
+
+/** The single payment a marketplace pedido sends, asserted as a whole. */
+function expectUmOutrosMarketplace(pagXml: string, vPag: string) {
+  expect(pagXml.match(/<detPag>/g)).toHaveLength(1);
+  expect(pagXml).toContain('<tPag>99</tPag>');
+  expect(pagXml).toContain(`<vPag>${vPag}</vPag>`);
+  expect(pagXml).toContain('<xPag>Pagamento via marketplace</xPag>');
+  expect(pagXml).not.toContain('<card>');
+  expect(pagXml).not.toContain('vTroco');
+}
+
+const cartao = (valor: number) => ({ valor, forma_de_pagamento: FORMA_PAGAMENTO.cartao_credito });
+
+describe('buildGeneratorInput — frete FOB fora da nota, marketplace', () => {
+  it('order payment + freight payment → ONE "Pagamento via marketplace" of vNF', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [
+          cartao(100),
+          {
+            valor: 10,
+            forma_de_pagamento: FORMA_PAGAMENTO.carteira_digital_transferencia_bancaria,
+          },
+        ],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '100.00');
+    expect(out.cobr).toBeUndefined();
+  });
+
+  it('the real shape: 36.11 + 10.99 on a 36.11 nota', () => {
+    const bundle = fullBundle({
+      pagamentos: [cartao(36.11), cartao(10.99)],
+      frete: { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 10.99 } as FreteDoPedido,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    const out = buildGeneratorInput(
+      bundle,
+      [item({ precoDeVenda: 36.11, quantidade: 1 })],
+      7,
+      1,
+      'homologacao',
+    );
+    expectUmOutrosMarketplace(out.pagXml, '36.11');
+  });
+
+  it('a lone payment that folded the freight in → the same single payment', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(110)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '100.00');
+  });
+
+  it('a surplus BELOW the freight is covered too (up to the freight)', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(100), cartao(5)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '100.00');
+  });
+
+  it('exactly the freight on several legs, none equal to it → covered', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(60), cartao(50)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '100.00');
+  });
+
+  it('shopee is a marketplace too', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(100), cartao(10)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.shopee,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '100.00');
+  });
+
+  it('payments that already match vNF are left exactly as recorded', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(100)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).toContain('<tPag>03</tPag>');
+    expect(out.pagXml).not.toContain('Pagamento via marketplace');
+  });
+
+  it('⚠️ near-miss: a surplus one cent ABOVE the freight → still throws 866', () => {
+    const bundle = fullBundle({
+      pagamentos: [cartao(100), cartao(10.01)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+  });
+
+  it('⚠️ near-miss: TWICE the freight (a real duplicate) → still throws 866', () => {
+    const bundle = fullBundle({
+      pagamentos: [cartao(110), cartao(10)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => build(bundle)).toThrow(/120\.00.*100\.00.*866/s);
+  });
+
+  it('⚠️ near-miss: an unknown channel (null tipo) never claims a marketplace', () => {
+    // Falls to the exact rule instead: 100 + 10 drops the 10, keeps the card.
+    const out = build(fullBundle({ pagamentos: [cartao(100), cartao(10)], frete: FRETE_FOB_10 }));
+    expect(out.pagXml).not.toContain('Pagamento via marketplace');
+    expect(out.pagXml).toContain('<tPag>03</tPag>');
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+  });
+
+  it('⚠️ near-miss: CIF is untouched — the freight is IN the nota, both payments stay', () => {
+    // vNF = 100 + 10 vFrete = 110; both payments sum to it.
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(100), cartao(10)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).not.toContain('Pagamento via marketplace');
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).toContain('<vPag>10.00</vPag>');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Marketplace: the pedido-level discount is the other amount a payment can
+// carry above vNF. Mercado Livre records `transaction_amount + shipping_cost`
+// while its coupon (`descontoTotal = Σ coupon_amount`) lowers vNF — pedido
+// 2000020217028288: 47.43 recorded on a 32.72 nota = 12.99 FOB freight + a
+// 1.72 coupon, refused 866 by the freight-only allowance.
+// ---------------------------------------------------------------------------
+
+describe('buildGeneratorInput — desconto do pedido (cupom), marketplace', () => {
+  const emitir = (bundle: PedidoBundle, items: FiscalItem[] = ITEM_100) =>
+    buildGeneratorInput(bundle, items, 7, 1, 'homologacao');
+
+  it('the real shape: 47.43 on a 32.72 nota = 12.99 FOB freight + 1.72 coupon', () => {
+    const out = emitir(
+      fullBundle({
+        pagamentos: [{ valor: 47.43, forma_de_pagamento: FORMA_PAGAMENTO.deposito_bancario }],
+        frete: { modalidade: MODALIDADE_FRETE.fob, valorCobrado: 12.99 } as FreteDoPedido,
+        pedido: { descontoTotal: 1.72 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+      [item({ precoDeVenda: 34.44, quantidade: 1 })],
+    );
+    expectUmOutrosMarketplace(out.pagXml, '32.72');
+    // The nota's own value is untouched: the coupon is still its discount.
+    expect(out.totalXml).toContain('<vDesc>1.72</vDesc>');
+    expect(out.totalXml).toContain('<vNF>32.72</vNF>');
+  });
+
+  it('a coupon with no freight at all → the same single payment', () => {
+    const out = emitir(
+      fullBundle({
+        pagamentos: [cartao(100)],
+        pedido: { descontoTotal: 5 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '95.00');
+  });
+
+  it('⚠️ near-miss: one cent ABOVE freight + coupon → still throws 866', () => {
+    // vNF 95; allowance 10 + 5 = 15; surplus 20.01.
+    const bundle = fullBundle({
+      pagamentos: [cartao(115.01)],
+      frete: FRETE_FOB_10,
+      pedido: { descontoTotal: 5 },
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => emitir(bundle)).toThrow(/115\.01.*95\.00.*866/s);
+  });
+
+  it('⚠️ near-miss: a UNIT discount widens nothing — only descontoTotal does', () => {
+    // The unit discount lowers vNF to 95, but it is not what a gross-recorded
+    // payment carries: 110 recorded leaves 15 against a 10 freight.
+    const bundle = fullBundle({
+      pagamentos: [cartao(110)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    const items = [item({ precoDeVenda: 100, quantidade: 1, descontoUnitario: 5 })];
+    expect(() => emitir(bundle, items)).toThrow(/866/);
+  });
+
+  it('⚠️ near-miss: off a marketplace the coupon plays no part → still throws 866', () => {
+    const bundle = fullBundle({
+      pagamentos: [{ valor: 100, forma_de_pagamento: FORMA_PAGAMENTO.pix }],
+      pedido: { descontoTotal: 5 },
+      integracaoTipo: INTEGRACAO_TIPO.balcao,
+    });
+    expect(() => emitir(bundle)).toThrow(/866/);
+  });
+
+  it('a CIF freight is IN vNF: the coupon alone is the allowance', () => {
+    // vNF = 100 − 5 + 10 vFrete = 105; 110 recorded on two legs → surplus 5.
+    const out = emitir(
+      fullBundle({
+        pagamentos: [cartao(100), cartao(10)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+        pedido: { descontoTotal: 5 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expectUmOutrosMarketplace(out.pagXml, '105.00');
+  });
+
+  it('⚠️ near-miss: a CIF freight is never part of the allowance → throws 866', () => {
+    // 120 on a 105 nota: surplus 15 = CIF freight 10 + coupon 5. Counting the
+    // CIF freight would wave it through; it is already inside vNF.
+    const bundle = fullBundle({
+      pagamentos: [cartao(100), cartao(20)],
+      frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+      pedido: { descontoTotal: 5 },
+      integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+    });
+    expect(() => emitir(bundle)).toThrow(/866/);
+  });
+
+  it('⚠️ the CIF single-payment override keeps its real tPag (Σ is the WIRE one)', () => {
+    // A lone 110 on a CIF 105 nota already goes out as vPag = vNF. Measured on
+    // the RECORDED 110 it would look like a 5 surplus and be replaced.
+    const out = emitir(
+      fullBundle({
+        pagamentos: [cartao(110)],
+        frete: { modalidade: MODALIDADE_FRETE.cif, valorCobrado: 10 } as FreteDoPedido,
+        pedido: { descontoTotal: 5 },
+        integracaoTipo: INTEGRACAO_TIPO.mercadoLivre,
+      }),
+    );
+    expect(out.pagXml).not.toContain('Pagamento via marketplace');
+    expect(out.pagXml).toContain('<tPag>03</tPag>');
+    expect(out.pagXml).toContain('<vPag>105.00</vPag>');
+  });
+});
+
+describe('descontoDoPedidoNaNota — the discount that reaches vNF', () => {
+  it('reads descontoTotal, rounded', () => {
+    expect(descontoDoPedidoNaNota(ITEM_100, bundleWith(OP, { descontoTotal: 1.724 }))).toBe(1.72);
+  });
+
+  it.each([[undefined], [null], [0], [-3], ['abc'], [Number.NaN]])(
+    'a %s descontoTotal is no discount',
+    (descontoTotal) => {
+      expect(descontoDoPedidoNaNota(ITEM_100, bundleWith(OP, { descontoTotal }))).toBe(0);
+    },
+  );
+
+  it('is 0 when no item composes the total — nothing to apportion it over', () => {
+    const items = [item({ imposto: IMPOSTO_FORA_DO_TOTAL as never })];
+    expect(descontoDoPedidoNaNota(items, bundleWith(OP, { descontoTotal: 5 }))).toBe(0);
+  });
+});
+
+describe('buildGeneratorInput — frete FOB fora da nota, other channels (exact rule)', () => {
+  // Balcão with NON-cash forms, so the troco path can never mask the rule.
+  const pix = (valor: number) => ({ valor, forma_de_pagamento: FORMA_PAGAMENTO.pix });
+
+  it('order payment + freight payment → the freight one leaves <pag>', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(100), pix(10)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.pagXml.match(/<detPag>/g)).toHaveLength(1);
+    expect(out.pagXml).toContain('<tPag>03</tPag>');
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).not.toContain('Pagamento via marketplace');
+  });
+
+  it('a lone payment that folded the freight in → reduced to vNF', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [cartao(110)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).not.toContain('110.00');
+  });
+
+  it('⚠️ near-miss: a surplus BELOW the freight → still throws 866 off a marketplace', () => {
+    const bundle = fullBundle({
+      pagamentos: [cartao(100), pix(5)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.balcao,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+  });
+
+  it('several payments, none equal to the freight → throws 866 and NAMES the freight', () => {
+    const bundle = fullBundle({
+      pagamentos: [cartao(60), pix(50)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.balcao,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+    expect(() => build(bundle)).toThrow(/frete \(R\$ 10\.00\) não é por conta do emitente/);
+  });
+
+  it('the freight hint stays silent when the excess is NOT the freight', () => {
+    const bundle = fullBundle({
+      pagamentos: [cartao(60), pix(55)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.balcao,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+    expect(() => build(bundle)).not.toThrow(/fica fora da nota/);
+  });
+
+  it('⚠️ several payments equal the freight but DIFFER on the nota → nothing dropped, 866 names it', () => {
+    // Codex, PR #2449: [pix 10 (freight), duplicata 90, duplicata 10] on a 100
+    // nota. "Drop the last 10" removed a merchandise duplicata, kept the
+    // freight's payment in <pag> and cut the fatura to 90 — while the Σ guard
+    // passed. Equal amounts are not interchangeable payments.
+    const duplicata = (valor: number) => ({
+      valor,
+      forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario,
+      duplicata: true,
+      aVista: false,
+    });
+    const bundle = fullBundle({
+      pagamentos: [pix(10), duplicata(90), duplicata(10)],
+      frete: FRETE_FOB_10,
+      integracaoTipo: INTEGRACAO_TIPO.balcao,
+    });
+    expect(() => build(bundle)).toThrow(/866/);
+    expect(() => build(bundle)).toThrow(/mais de um pagamento tem o valor do frete/);
+  });
+
+  it('several payments equal the freight and are IDENTICAL on the nota → one is dropped', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: [pix(10), pix(90), pix(10)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.pagXml.match(/<vPag>/g)).toHaveLength(2);
+    expect(out.pagXml).toContain('<vPag>90.00</vPag>');
+    expect(out.pagXml).toContain('<vPag>10.00</vPag>');
+  });
+
+  it('⚠️ a FOB freight is excluded BEFORE the troco decision: no change on a cash sale', () => {
+    const out = build(
+      fullBundle({
+        pagamentos: PAGO_110,
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.pagXml).toContain('<vPag>100.00</vPag>');
+    expect(out.pagXml).not.toContain('vTroco');
+  });
+
+  it('a freight duplicata leaves <cobr> too, so <cobr> agrees with <pag>', () => {
+    const boleto = (valor: number) => ({
+      valor,
+      forma_de_pagamento: FORMA_PAGAMENTO.boleto_bancario,
+      duplicata: true,
+      aVista: false,
+    });
+    const out = build(
+      fullBundle({
+        pagamentos: [boleto(100), boleto(10)],
+        frete: FRETE_FOB_10,
+        integracaoTipo: INTEGRACAO_TIPO.balcao,
+      }),
+    );
+    expect(out.cobr?.dup?.map((d) => d.vDup)).toEqual(['100.00']);
+    expect(out.cobr?.fat?.vLiq).toBe('100.00');
   });
 });
 
@@ -1090,6 +1506,60 @@ describe('isInterstateFor — delivery UF over fiscal UF (#422)', () => {
     );
     // Near-miss: the same bundle as a domestic sale does follow the delivery UF.
     expect(isInterstateFor(bundleWith(OP, {}, { dest: 'EX' }, outroEndereco('SP')))).toBe(false);
+  });
+});
+
+/**
+ * The destinatário's identity is judged before a número exists (2026-12-17):
+ * a cadastro with no kind and no document reached generation inside the
+ * allocation transaction, and `POST /emitir` answered a bare 500 that apps/web
+ * reads as "may have been sent". Synthetic documents.
+ */
+describe('assertNotaBuildable — the destinatário identity', () => {
+  const items = [item({})];
+  const comCliente = (cliente: Record<string, unknown>) =>
+    ({ ...bundleWith(OP), clienteId: 'C-1', cliente }) as unknown as PedidoBundle;
+
+  it('refuses a cliente with no tipo and no document, naming pedido and cliente', () => {
+    const msg = orchestratorMessage(() =>
+      assertNotaBuildable(comCliente({ tipo: null, cpf_cnpj: null, nome: 'X' }), items, false),
+    );
+    expect(msg).toMatch(/^pedido 'PED-TEST': destinatário \(cliente 'C-1'\) — /);
+    expect(msg).toContain('missing cpf_cnpj / idEstrangeiro');
+  });
+
+  it('a cliente with no tipo but a valid CPF is buildable (legacy parity)', () => {
+    expect(
+      assertNotaBuildable(
+        comCliente({ tipo: null, cpf_cnpj: '11144477735', nome: 'Cliente Legado' }),
+        items,
+        false,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('⚠️ NEAR-MISS: the same cliente with a wrong check digit is refused before allocation', () => {
+    expect(
+      orchestratorMessage(() =>
+        assertNotaBuildable(
+          comCliente({ tipo: null, cpf_cnpj: '11144477734', nome: 'Cliente Legado' }),
+          items,
+          false,
+        ),
+      ),
+    ).toMatch(/not a valid CPF or CNPJ/);
+  });
+
+  it('a PJ IE that is not one is refused before allocation too', () => {
+    expect(
+      orchestratorMessage(() =>
+        assertNotaBuildable(
+          comCliente({ tipo: '1', cpf_cnpj: '11222333000181', ie: 'abc', nome: 'Empresa' }),
+          items,
+          false,
+        ),
+      ),
+    ).toMatch(/is not a valid inscrição estadual/);
   });
 });
 

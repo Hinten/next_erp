@@ -92,7 +92,7 @@ function configuredApplicationId(): string | null {
  * Compare the body's `application_id` against our registered ML application.
  *
  * Fail-open in two cases, both deliberate. An unconfigured/malformed
- * `MERCADO_LIVRE_CLIENT_ID` yields `skip` — mirroring `verifyMpSignature`'s
+ * `MERCADO_LIVRE_CLIENT_ID` yields `skip` — mirroring `checkMpSignature`'s
  * skip-when-unset, because a misconfigured backend must not be able to shut off
  * the genuine notification stream. A missing `application_id` yields `absent`,
  * which the receiver accepts: ML's docs carry the field in every documented

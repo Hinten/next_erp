@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { roundReais } from '@delfrance/core/money';
 import { INTEGRACAO_TIPO, type Integracao } from '../integracao';
 import { ESTADO_PEDIDO } from '../pedido/collection/pedido';
+import { ESTADOS_FRETE_CHECKOUT_CONCLUIDO } from '../faseRetirada';
 import { ESTADO_FRETE, ESTADOS_FRETE_NAO_POSTADO } from './frete';
 
 export type QueryScalar = string | number | boolean | null;
@@ -45,7 +46,8 @@ export const DESPACHO_METRICAS = {
   atrasados: 'Atrasados',
   despachados: 'Despachados',
   faltaImprimir: 'Falta Imprimir',
-  proximosDias: 'Próximos Dias',
+  paraAmanha: 'Para amanhã',
+  proximosDias: 'Próximos dias',
   proximosDiasSemImpressao: 'Próx. Dias Sem Impressão',
   total: 'Total',
 } as const;
@@ -54,6 +56,7 @@ export const despachoMetricaSchema = z.enum([
   'atrasados',
   'despachados',
   'faltaImprimir',
+  'paraAmanha',
   'proximosDias',
   'proximosDiasSemImpressao',
   'total',
@@ -97,6 +100,34 @@ export function inicioDespachoJanela(now: Date): Pick<InicioDespacho, 'inicioUs'
   return { inicioUs: start.getTime() * 1000, fimUs: (end.getTime() - 1) * 1000 };
 }
 
+type PeriodoDespacho = Pick<InicioDespacho, 'inicioUs' | 'fimUs'>;
+export type JanelaDespacho = Omit<InicioDespacho, 'metrica'> & { amanha: PeriodoDespacho };
+
+// Only Friday previews the entire Saturday–Monday dispatch period.
+export function proximoDespacho(now: Date): PeriodoDespacho {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (now.getDay() === 5) {
+    const monday = inicioDespachoJanela(start);
+    return { ...monday, fimUs: monday.fimUs + 999 };
+  }
+  const end = new Date(start);
+  end.setDate(end.getDate() + 1);
+  return { inicioUs: start.getTime() * 1000, fimUs: end.getTime() * 1000 - 1 };
+}
+
+export function despachoPorMetrica(
+  { canalId, inicioUs, fimUs, amanha }: JanelaDespacho,
+  metrica: DespachoMetrica,
+): InicioDespacho {
+  return { canalId, metrica, ...(metrica === 'paraAmanha' ? amanha : { inicioUs, fimUs }) };
+}
+
+export function rotuloDespacho({ metrica, inicioUs, fimUs }: InicioDespacho) {
+  // Friday's preview spans three calendar days, even across a clock change.
+  if (metrica === 'paraAmanha' && fimUs - inicioUs > 48 * 3600 * 1_000_000) return 'Para segunda';
+  return DESPACHO_METRICAS[metrica];
+}
+
 export function inicioCheckoutJanela(now: Date) {
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const week = new Date(day);
@@ -112,12 +143,11 @@ export function inicioCheckoutJanela(now: Date) {
 }
 export type InicioCheckoutJanela = ReturnType<typeof inicioCheckoutJanela>;
 
-const DISPATCHED = [
-  ESTADO_FRETE.empacotado,
-  ESTADO_FRETE.checkFinalizado,
-  ESTADO_FRETE.aguardandoPostagem,
-  ESTADO_FRETE.aguardandoRetirada,
-];
+// The checkout's own estados (checkFinalizado, then aguardandoRetirada for a
+// pickup). They mean "checked out" only because no label write moves a pedido
+// back from them to aguardandoPostagem: the Melhor Envio purchase reads the
+// SAME set for that guard. Shopee and Amazon have their own ladders.
+const DISPATCHED = [...ESTADOS_FRETE_CHECKOUT_CONCLUIDO];
 const prazo = (op: 'lt' | 'lte' | 'gt' | 'gte', value: number): QueryPredicate => ({
   field: 'freteInicial.prazoDespacho',
   op,
@@ -126,7 +156,8 @@ const prazo = (op: 'lt' | 'lte' | 'gt' | 'gte', value: number): QueryPredicate =
 const pending: QueryPredicate = {
   field: 'freteInicial.estado',
   op: 'in',
-  value: [...ESTADOS_FRETE_NAO_POSTADO],
+  // A purchased label can precede warehouse checkout.
+  value: [...ESTADOS_FRETE_NAO_POSTADO, ESTADO_FRETE.aguardandoPostagem],
 };
 
 /** These conditions are shared by conditional counts and every destination link. */
@@ -135,20 +166,23 @@ export function inicioDespachoCondicao({
   inicioUs,
   fimUs,
 }: InicioDespacho): QueryPredicate {
+  const outstanding: QueryPredicate = { and: [pending, prazo('lte', fimUs)] };
   const dispatched: QueryPredicate = {
     and: [{ field: 'freteInicial.estado', op: 'in', value: DISPATCHED }, prazo('gte', inicioUs)],
   };
   switch (metrica) {
     case 'faltam':
-      return { and: [pending, prazo('gte', inicioUs), prazo('lte', fimUs)] };
+      return outstanding;
     case 'atrasados':
       return { and: [pending, prazo('lt', inicioUs)] };
     case 'despachados':
       return dispatched;
     case 'faltaImprimir':
       return {
-        and: [pending, prazo('lte', fimUs), { field: 'foiImpresso', op: 'eq', value: false }],
+        and: [outstanding, { field: 'foiImpresso', op: 'eq', value: false }],
       };
+    case 'paraAmanha':
+      return { and: [pending, prazo('gte', inicioUs), prazo('lte', fimUs)] };
     case 'proximosDias':
       return { and: [pending, prazo('gt', fimUs)] };
     case 'proximosDiasSemImpressao':
@@ -156,7 +190,7 @@ export function inicioDespachoCondicao({
         and: [pending, prazo('gt', fimUs), { field: 'foiImpresso', op: 'eq', value: false }],
       };
     case 'total':
-      return { or: [{ and: [pending, prazo('lte', fimUs)] }, dispatched] };
+      return { or: [outstanding, dispatched] };
   }
 }
 export function inicioDespachoBase(canalId: string): QueryPredicate {

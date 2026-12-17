@@ -2,6 +2,7 @@ import {
   ESTADO_FRETE,
   ESTADO_PEDIDO,
   isFreteMarketplaceOwned,
+  pedidoMeta,
   pedidoSchema,
 } from '@delfrance/schemas';
 import { CAMPOS_ESTOQUE_SYNC } from './estoquePlan';
@@ -75,6 +76,10 @@ export const DUPLICAR_PEDIDO_STRIP_KEYS = [
   'saidasRelacionadas',
   'bloquearEmissaoNFe',
   ...CAMPOS_ESTOQUE_SYNC,
+  // Every other server-owned field too (the dispute overlay, the Desvincular
+  // NF-e links): Firestore rejects a client create carrying any non-null one,
+  // and none describes the new pedido. Same spread as devolução's list.
+  ...(pedidoMeta.serverOwnedFields ?? []),
 ] as const;
 
 /**
@@ -199,6 +204,8 @@ function resetFreteInicial(freteInicial: unknown): unknown {
     frete.externalOptionIntegracao as string | null | undefined,
   );
   for (const key of FRETE_QUOTE_RESET_KEYS) delete frete[key];
+  delete frete.pacotes;
+  delete frete.rastreiosPacotes;
   if (marketplaceOwned) {
     delete frete.integracaoFreteOuterRef;
     delete frete.integracaoTargetOuterRef;

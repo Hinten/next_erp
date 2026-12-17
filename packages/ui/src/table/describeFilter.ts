@@ -67,6 +67,7 @@ export function describeFilter(
   options?: DescribeFilterOptions,
 ): string {
   const { op, value } = filter;
+  if (filter.smartLabel) return `${filter.smartLabel}: "${String(value)}"`;
 
   if (options?.formatValue) return `${label}: ${options.formatValue(value)}`;
 
@@ -91,6 +92,10 @@ export function describeFilter(
   if (field.kind === 'boolean') return `${label}: ${value === true ? 'Sim' : 'Não'}`;
 
   if (field.kind === 'enum') return `${label}: ${enumLabel(field, value)}`;
+
+  // A smart text search answered with a prefix range (`TextColumnFilterOptions.
+  // smart`): its upper bound is a sentinel, never something to print.
+  if (op === 'between' && filter.smart) return `${label} começa com "${String(value)}"`;
 
   // A range is ONE chip, not two. Still a single text node — the rule at the
   // top of this file — so the sort locators keep resolving to one element.

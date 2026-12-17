@@ -149,6 +149,40 @@ describe('carregadorContextoRejeicao', () => {
     });
   });
 
+  it("a cadastro with no tipo reads as the kind its document names — the generator's own reading", async () => {
+    // `tipoClienteEfetivo`, shared with `buildDest`: a migrated cliente with a
+    // CNPJ and no tipo was declared a pessoa jurídica on the nota, so the 805
+    // guidance must judge it as one. Synthetic documents.
+    h.readClienteByRef.mockResolvedValue({
+      nome: 'ACME LTDA',
+      ie: 'ISENTO',
+      cpf_cnpj: '11222333000181',
+    });
+    expect((await carregadorContextoRejeicao(db)(alvo)).cliente).toEqual({
+      id: 'cli-1',
+      cadastro: { nome: 'ACME LTDA', tipo: TIPO_CLIENTE.pessoaJuridica, ie: 'ISENTO' },
+    });
+    // ⚠️ NEAR-MISS: a CPF names a pessoa física, and an explicit tipo always wins.
+    h.readClienteByRef.mockResolvedValue({
+      nome: 'Fulano',
+      tipo: null,
+      ie: null,
+      cpf_cnpj: '11144477735',
+    });
+    expect((await carregadorContextoRejeicao(db)(alvo)).cliente?.cadastro?.tipo).toBe(
+      TIPO_CLIENTE.pessoaFisica,
+    );
+    h.readClienteByRef.mockResolvedValue({
+      nome: 'Buyer',
+      tipo: TIPO_CLIENTE.estrangeiro,
+      ie: null,
+      cpf_cnpj: '11222333000181',
+    });
+    expect((await carregadorContextoRejeicao(db)(alvo)).cliente?.cadastro?.tipo).toBe(
+      TIPO_CLIENTE.estrangeiro,
+    );
+  });
+
   it('a non-string nome reads as null; a raw non-string xml_assinado degrades instead of throwing', async () => {
     h.readClienteByRef.mockResolvedValue({ nome: 42, tipo: TIPO_CLIENTE.pessoaFisica, ie: '' });
     nfeData = { xml_assinado: 7, xml_nfe_proc: null };

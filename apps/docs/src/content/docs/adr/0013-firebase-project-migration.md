@@ -3,6 +3,10 @@ title: 0013 — Firebase project migration (legacy prod → a new Enterprise pro
 description: How the production data leaves the legacy Flutter project for a new Firestore Enterprise project with its own billing — the phase order, the still-open region decision, why the freeze can be short, what an export silently leaves behind, and what this licenses during development.
 ---
 
+> **Historical decision.** Next ERP is now in production. The migration below
+> is complete. Follow current repository guidance in `CLAUDE.md` rule 8 for
+> production changes. Do not replay the cutover.
+
 ## Context
 
 This repo runs against the **staging** Firebase project. The business data does

@@ -8,13 +8,14 @@ import { notifications } from '@mantine/notifications';
 import { FirebaseError } from 'firebase/app';
 import { useQuery } from '@tanstack/react-query';
 import { PageHeader } from '@delfrance/ui';
-import type { Pedido } from '@delfrance/schemas';
+import { ESTADO_PEDIDO, type Pedido } from '@delfrance/schemas';
 import {
   aplicarQuitacaoNaCriacao,
   buildDevolucaoIntegralSeed,
   buildDuplicarPedidoSeed,
   criarEntradaDevolucaoIntegral,
   criarSaidaComDevolucao,
+  DevolucaoInvalidaError,
   PedidoConflictError,
   PedidoEnderecoOrigemAusenteError,
   prepareDevolucaoSave,
@@ -27,7 +28,7 @@ import { PedidoForm, type PedidoSubmitPreparation } from './PedidoForm';
 import { DIRECAO, direcaoIncompativelDaCopia, type Direcao } from './direcao';
 import { DirecaoSurface } from './DirecaoSurface';
 import { useConfirmDialog } from './ConfirmDialog';
-import { runDevolucaoDialogs } from './devolucaoSaveFlow';
+import { podeEmitirDevolucao, runDevolucaoDialogs } from './devolucaoSaveFlow';
 import { useEmitirEntradaPrompt } from './useEmitirEntradaPrompt';
 import { emitirNFeComNotificacao } from './emitirNFeComNotificacao';
 import { registrarIncidentesDeTrocaBestEffort } from './trocaIncidentesBestEffort';
@@ -38,7 +39,15 @@ import { useAuth } from '@/lib/auth/useAuth';
 import { useNFeClient } from '@/lib/nfe/client';
 import { showErrorNotification } from '@/lib/notifications/showErrorNotification';
 import { usePedidoEnderecoCopyPreparation } from './usePedidoEnderecoCopyPreparation';
-import { carregarTroca, trocaAlterada, type NovaTrocaSeed } from './novaTroca';
+import { useIntegracoes } from '@/lib/data/useIntegracoes';
+import { useOperacoesPedido } from '@/components/pickers/OperacaoPicker';
+import { novoPedidoDefaults, type NovoPedidoDefaults } from './novoPedidoDefaults';
+import {
+  integracaoPadraoTroca,
+  carregarTroca,
+  trocaAlterada,
+  type NovaTrocaSeed,
+} from './novaTroca';
 
 // Fills the AppShell main area so the form's flex layout can pin the sticky
 // footer to the bottom regardless of how short a tab's content is.
@@ -77,12 +86,26 @@ function NovoPedidoInner({ direcao }: { direcao: Direcao }) {
     return <NovaTroca key={JSON.stringify(trocaDe)} ids={trocaDe} />;
   }
   if (direcao === 'entrada' && devolucaoDe) {
-    return <NovaEntradaDevolucaoIntegral originId={devolucaoDe} />;
+    return <NovaEntradaDevolucaoIntegral key={devolucaoDe} originId={devolucaoDe} />;
   }
   if (copiarDe) {
     return <NovoPedidoCopia direcao={direcao} originId={copiarDe} />;
   }
-  return <NovoPedidoCreate direcao={direcao} />;
+  return <NovoPedidoSimples key={direcao} direcao={direcao} />;
+}
+
+function NovoPedidoSimples({ direcao }: { direcao: Direcao }) {
+  const db = getFirebaseFirestore();
+  const ehSaida = DIRECAO[direcao].ehSaida;
+  const integracoes = useIntegracoes(db);
+  const operacoes = useOperacoesPedido(db, ehSaida);
+  if (integracoes.status === 'pending' || operacoes.isPending) return <Skeleton height={400} />;
+  return (
+    <NovoPedidoCreate
+      direcao={direcao}
+      novoDefaults={novoPedidoDefaults(integracoes.rows, ehSaida, operacoes.data ?? [])}
+    />
+  );
 }
 
 /**
@@ -116,6 +139,8 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
       notifications.show({ color: 'yellow', message: msg, autoClose: 8000 }),
     );
 
+    if (!answers.prosseguir) return false;
+
     // #367 OD2 — an even swap (the returned credit covers the whole total) is
     // created already `pago` with the freight authorized (legacy parity); a
     // partial credit leaves the created estado untouched, and so does the
@@ -126,7 +151,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 
     let saidaId: string;
     let saidaNumero: string;
-    let devolucao: { id: string; numero: string } | null = null;
+    let devolucoes: { id: string; numero: string }[] = [];
 
     if (answers.criarDevolucao) {
       // Mirror the plain create's numero-prefix derivation for the saída.
@@ -143,12 +168,16 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
         });
         saidaId = result.saidaId;
         saidaNumero = result.saidaNumero;
-        devolucao = { id: result.devolucaoId, numero: result.devolucaoNumero };
+        devolucoes = result.devolucoes;
       } catch (err) {
+        if (err instanceof DevolucaoInvalidaError) {
+          showErrorNotification({ title: 'Confira a devolução', message: err.message });
+          return false;
+        }
         if (err instanceof PedidoConflictError) {
           showErrorNotification({
             title: 'Pedido alterado',
-            message: 'O pedido de origem foi alterado em outro computador — tente novamente.',
+            message: 'Confira os pedidos de origem e inicie a troca novamente.',
           });
           return false; // nothing committed — keep the form dirty
         }
@@ -182,12 +211,18 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
       originIds: prepared.originIds,
     });
 
-    if (devolucao !== null && answers.emitirNfe) {
-      await emitirNFeComNotificacao(nfeClient, devolucao.id);
-    }
-
-    if (devolucao !== null) {
-      notifications.show({ color: 'green', message: `Devolução ${devolucao.numero} criada.` });
+    for (const [index, devolucao] of devolucoes.entries()) {
+      notifications.show({
+        color: 'green',
+        message: (
+          <Anchor component={Link} href={DIRECAO.entrada.editarPath(devolucao.id)}>
+            Abrir devolução {devolucao.numero}
+          </Anchor>
+        ),
+      });
+      if (answers.emitirNfe && podeEmitirDevolucao(prepared.entradas[index]!)) {
+        await emitirNFeComNotificacao(nfeClient, devolucao.id);
+      }
     }
     router.replace(DIRECAO.saida.editarPath(saidaId));
   }
@@ -248,6 +283,7 @@ function useCreatePedidoSubmit(direcao: Direcao, troca?: NovaTrocaSeed) {
 }
 
 function NovaTroca({ ids }: { ids: string[] }) {
+  const integracoes = useIntegracoes(getFirebaseFirestore());
   const { data, error } = useQuery({
     queryKey: ['nova-troca', ids],
     queryFn: () => carregarTroca(createClientPedidoPort(getFirebaseFirestore()), ids),
@@ -265,11 +301,30 @@ function NovaTroca({ ids }: { ids: string[] }) {
         </Anchor>
       </Alert>
     );
-  if (!data) return <Skeleton height={400} />;
-  return <NovoPedidoCreate direcao="saida" troca={data} />;
+  if (!data || integracoes.status === 'pending') return <Skeleton height={400} />;
+  // React Hook Form consumes these defaults only on mount.
+  const integracaoPedidoOuterRef =
+    integracoes.status === 'success' ? integracaoPadraoTroca(integracoes.rows) : null;
+  return (
+    <NovoPedidoCreate
+      direcao="saida"
+      troca={data}
+      integracaoPedidoOuterRef={integracaoPedidoOuterRef}
+    />
+  );
 }
 
-function NovoPedidoCreate({ direcao, troca }: { direcao: Direcao; troca?: NovaTrocaSeed }) {
+function NovoPedidoCreate({
+  direcao,
+  novoDefaults,
+  troca,
+  integracaoPedidoOuterRef = null,
+}: {
+  direcao: Direcao;
+  novoDefaults?: NovoPedidoDefaults;
+  troca?: NovaTrocaSeed;
+  integracaoPedidoOuterRef?: string | null;
+}) {
   const cfg = DIRECAO[direcao];
   const {
     handleSubmit,
@@ -294,7 +349,8 @@ function NovoPedidoCreate({ direcao, troca }: { direcao: Direcao; troca?: NovaTr
         {emitirPromptElement}
         {enderecoCopyPromptElement}
         <PedidoForm
-          trocaDefaults={troca?.defaults}
+          novoDefaults={novoDefaults}
+          trocaDefaults={troca ? { ...troca.defaults, integracaoPedidoOuterRef } : undefined}
           ehSaida={cfg.ehSaida}
           submitLabel="Criar"
           prepareSubmit={prepareEnderecoCopy}
@@ -427,10 +483,14 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
     isPending,
   } = useQuery({
     queryKey: ['pedidos', 'devolucaoIntegralSeed', originId, usuarioRef],
-    // A missing origin is definitive — don't retry it.
+    // Keep the cancellation baseline paired with the mounted form's defaults.
+    // A new visit gets a fresh seed. The transaction catches changes in between.
+    staleTime: 'static',
+    gcTime: 0,
     retry: (failureCount, err) => !(err instanceof PedidoConflictError) && failureCount < 2,
     queryFn: () => buildDevolucaoIntegralSeed(port, { originId, usuarioRef }),
   });
+  const origemCancelada = seed?.values.estado === ESTADO_PEDIDO.cancelado;
 
   async function handleSubmit(
     values: Pedido,
@@ -439,26 +499,23 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
   ): Promise<boolean | void> {
     if (!seed) return false; // unreachable — the form only renders with a seed
 
-    // The numero prefix follows the operação SELECTED at submit time — the
-    // user may have changed it from the seeded devolução operação.
-    const operacaoNome = await resolveOperacaoNome(
-      getFirebaseFirestore(),
-      values.operacaoPedidoOuterRef,
-    );
-
-    let created: { entradaId: string; numero: string };
+    let created: Awaited<ReturnType<typeof criarEntradaDevolucaoIntegral>>;
     try {
       created = await criarEntradaDevolucaoIntegral(port, {
         values,
         originId,
-        operacaoNome,
+        originBaseline: seed.originBaseline,
         enderecoCopyPlan: opts.preparation.enderecoCopyPlan,
       });
     } catch (err) {
+      if (err instanceof DevolucaoInvalidaError) {
+        showErrorNotification({ title: 'Confira a devolução', message: err.message });
+        return false;
+      }
       if (err instanceof PedidoConflictError) {
         showErrorNotification({
           title: 'Pedido alterado',
-          message: 'O pedido de origem não existe mais — a devolução não foi criada.',
+          message: err.message,
         });
         return false;
       }
@@ -489,12 +546,19 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
       }
     }
 
+    if (!created.operacao.fiscalCapable) {
+      notifications.show({
+        color: 'yellow',
+        message: 'Entrada salva. A operação selecionada não permite emitir NF-e de devolução.',
+      });
+    }
     await promptEmitirEntrada({
       pedidoId: created.entradaId,
-      estado: values.estado,
+      estado: origemCancelada ? ESTADO_PEDIDO.cancelado : values.estado,
       operacaoOuterRef: values.operacaoPedidoOuterRef,
-      // Pre-resolved: eligibility = fiscalCapable (finNFe 4), no NF-e probe.
-      operacao: seed.operacao,
+      operacao: created.operacao,
+      origemCancelada,
+      semBaixaNaOrigem: seed.values.estado === ESTADO_PEDIDO.iniciado,
       // The SAVED items — the operator may have filled or cleared references.
       referenciasPendentes: referenciasPendentes(Object.values(values.itens ?? {}).flat()),
     });
@@ -519,14 +583,33 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
         />
         {emitirPromptElement}
         {enderecoCopyPromptElement}
+        {seed?.values.estado === ESTADO_PEDIDO.iniciado && (
+          <Alert color="blue">
+            Não há baixa física registrada no pedido original. A entrada começa em “Iniciado” e não
+            repõe estoque. Você poderá emitir a NF-e de devolução após salvar.
+          </Alert>
+        )}
+        {seed?.values.estado === ESTADO_PEDIDO.pago && (
+          <Alert color="blue">
+            Houve baixa de estoque no pedido original. Salvar como “Pago” repõe os itens. Se ainda
+            não os recebeu, selecione “Iniciado” na aba Estado/Histórico.
+          </Alert>
+        )}
+        {origemCancelada && (
+          <Alert color="blue">
+            O pedido de origem foi cancelado. A devolução também será criada no estado Cancelado.
+          </Alert>
+        )}
         {isPending ? (
           <Stack>
             <Skeleton height={32} width={240} />
             <Skeleton height={400} />
           </Stack>
         ) : error instanceof PedidoConflictError ? (
-          <Alert color="yellow" title="Pedido de origem não encontrado">
-            O pedido de origem desta devolução não existe mais.{' '}
+          <Alert color="yellow" title="Pedido de origem indisponível">
+            {error.current === null
+              ? 'O pedido de origem desta devolução não existe mais.'
+              : 'O pedido de origem não permite devolução integral.'}{' '}
             <Anchor component={Link} href={cfg.listPath}>
               Voltar para as entradas
             </Anchor>
@@ -537,6 +620,7 @@ function NovaEntradaDevolucaoIntegral({ originId }: { originId: string }) {
           <PedidoForm
             defaultValues={seed.values as Pedido}
             ehSaida={false}
+            estadoFixo={origemCancelada}
             submitLabel="Criar"
             prepareSubmit={prepareEnderecoCopy}
             onSubmit={handleSubmit}

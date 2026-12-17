@@ -9,6 +9,7 @@ import {
   ShopeeNetworkError,
   ShopeeRateLimitError,
   ShopeeReauthRequiredError,
+  shopeeUpdateStockSchema,
   type ShopeeClient,
   type ShopeeErrorKind,
 } from '@delfrance/integrations-shopee';
@@ -2100,5 +2101,68 @@ describe('o log e a disciplina de origem', () => {
     const opts = c.scheduler.chamadas[0]?.opts;
     expect(opts && Object.hasOwn(opts, 'scheduleDelaySeconds')).toBe(true);
     expect(typeof opts?.scheduleDelaySeconds).toBe('number');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  a recusa SEM `model_id` (produção BR, 2026-12-16)                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * O corpo que a Shopee mandou ao RECUSAR um item sem modelos na primeira
+ * reconciliação em produção: a linha de `failure_list` sem `model_id`. Passa
+ * pelo schema REAL do pacote, para que o teste prove a forma que o app recebe
+ * — não uma que o teste imaginou.
+ */
+function envelopeRecusaSemModelId(motivo: string): EnvelopeUpdate {
+  return shopeeUpdateStockSchema.parse({
+    request_id: 'req-1',
+    error: '',
+    message: '',
+    warning: null,
+    response: { failure_list: [{ failed_reason: motivo }], success_list: [] },
+  }) as EnvelopeUpdate;
+}
+
+describe('a recusa sem `model_id` de um item sem modelos', () => {
+  const MOTIVO = 'Invalid product setting. Please verify.';
+
+  it('60 — é a recusa do modelo `0`: registrada como recusa, nunca um crash nem silêncio', async () => {
+    const c = cenario({ updateStock: [envelopeRecusaSemModelId(MOTIVO)] });
+
+    const r = await correr(c, tarefaSemModelo(4));
+
+    expect(r.modelos).toHaveLength(1);
+    expect(r.modelos[0]?.modelId).toBe(0);
+    expect(r.modelos[0]?.resultado).toBe(RESULTADO_MODELO.recusado);
+    expect(r.modelos[0]?.codigo).toBe(MOTIVO);
+    expect(r.quantidadeEnviada).toBe(0);
+  });
+
+  it('61 — PAR: a linha SEM `model_id` dá EXATAMENTE o mesmo resultado que a linha com `model_id: 0`', async () => {
+    const semId = cenario({ updateStock: [envelopeRecusaSemModelId(MOTIVO)] });
+    const comZero = cenario({ updateStock: [envelope({ falhas: [[0, MOTIVO]] })] });
+
+    const a = await correr(semId, tarefaSemModelo(4));
+    const b = await correr(comZero, tarefaSemModelo(4));
+
+    expect(a).toEqual(b);
+    expect(patchesEm(semId.db, CAMINHO_LINK)).toEqual(patchesEm(comZero.db, CAMINHO_LINK));
+  });
+
+  it('62 — ⛔ QUASE-IGUAL: num anúncio COM modelos a mesma linha não é de modelo nenhum — `sem-resposta`, nada gravado como recusa', async () => {
+    // Um `0` não casa modelo algum de um anúncio com variações: a recusa não
+    // pode ser atribuída, e "sem resposta" é a leitura segura — contada, sem
+    // armar o skip set de um modelo que a Shopee não nomeou.
+    const c = cenario({ updateStock: [envelopeRecusaSemModelId(MOTIVO)] });
+
+    const r = await correr(c);
+
+    expect(r.modelos.map((m) => m.resultado)).toEqual([
+      RESULTADO_MODELO.semResposta,
+      RESULTADO_MODELO.semResposta,
+    ]);
+    expect(patchesEm(c.db, CAMINHO_VAR_A)).toEqual([]);
+    expect(patchesEm(c.db, CAMINHO_VAR_B)).toEqual([]);
   });
 });

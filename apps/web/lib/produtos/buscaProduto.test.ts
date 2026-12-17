@@ -10,10 +10,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { getDocMock, getDocsMock, getDocsByIdsMock } = vi.hoisted(() => ({
+const { getDocMock, getDocsMock, getDocsByIdsMock, lookupMock } = vi.hoisted(() => ({
   getDocMock: vi.fn(),
   getDocsMock: vi.fn(),
   getDocsByIdsMock: vi.fn(),
+  lookupMock: vi.fn(),
 }));
 
 vi.mock('firebase/firestore', () => ({
@@ -43,13 +44,21 @@ vi.mock('@/lib/data/variacaoMercadoLivreLinkCollection', () => ({
   variacaoMercadoLivreLinkCollection: { converter: {} },
 }));
 vi.mock('@/lib/data/getDocsByIds', () => ({ getDocsByIds: getDocsByIdsMock }));
+// The `in` lookups run as one-shot pipelines (a Listen `in` full-scans on
+// Enterprise); the helper has its own test, so here it is a routed stub.
+vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: lookupMock }));
 
+import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
+import type { LookupSpec } from '@/lib/data/lookupByValue';
 import {
   MAX_PRODUTOS_BUSCA,
+  limparTermoBusca,
   parseDocumentIdTerm,
   parseMarketplaceIdTerm,
-  resolveProdutoIdsPorTermo,
+  etapasBuscaProduto,
+  filtroSkuProduto,
+  resolverEtapaProduto,
 } from './buscaProduto';
 
 const db = {} as Firestore;
@@ -60,15 +69,32 @@ interface FakeQuery {
 }
 
 /** The six queries this module can issue, named by what they look up. */
-type Alvo = 'produtoSku' | 'pmlSku' | 'pmlId' | 'varSku' | 'varItemId' | 'varNumericId';
+type Alvo =
+  | 'produtoGtin'
+  | 'pmlUser'
+  | 'varUser'
+  | 'produtoSku'
+  | 'pmlSku'
+  | 'pmlId'
+  | 'varSku'
+  | 'varItemId'
+  | 'varNumericId';
 
 function alvoDe(q: FakeQuery): Alvo {
   const field = q.constraints.find((c) => c.kind === 'eq' || c.kind === 'op')?.field;
-  if (q.base.kind === 'produtos') return 'produtoSku';
+  if (q.base.kind === 'produtos') return field === 'gtin' ? 'produtoGtin' : 'produtoSku';
+  if (field === 'userProductId')
+    return q.base.groupId === 'produtoMercadoLivre' ? 'pmlUser' : 'varUser';
   if (q.base.groupId === 'produtoMercadoLivre') return field === 'sku' ? 'pmlSku' : 'pmlId';
   if (field === 'sku') return 'varSku';
   if (field === 'itemId') return 'varItemId';
   return 'varNumericId';
+}
+
+/** Which target a pipeline lookup reads — only the item-id `in` lookups go this way. */
+function alvoDaBusca(spec: LookupSpec): Alvo {
+  if (!('group' in spec.source)) throw new Error('item ids are looked up by collection group');
+  return spec.source.group === 'produtoMercadoLivre' ? 'pmlId' : 'varItemId';
 }
 
 /** The two doc shapes the module reads: a parent id, or the doc's own id. */
@@ -87,14 +113,33 @@ function produtoDoc(id: string, data: Record<string, unknown> = {}): FakeDoc {
   return { id, data: () => data, ref: { parent: { parent: null } } };
 }
 
-/** Route `getDocs` per query target; anything unnamed comes back empty. */
+/** Route `getDocs` and the pipeline lookups per target; anything unnamed comes back empty. */
 function routeDocs(map: Partial<Record<Alvo, FakeDoc[]>>) {
   getDocsMock.mockImplementation((q: FakeQuery) => Promise.resolve({ docs: map[alvoDe(q)] ?? [] }));
+  lookupMock.mockImplementation((_db: unknown, spec: LookupSpec) =>
+    Promise.resolve(
+      (map[alvoDaBusca(spec)] ?? []).map((d) => ({ id: d.id ?? '', ref: d.ref, data: d.data() })),
+    ),
+  );
 }
 
-/** Every target `getDocs` was actually called for. */
+/** Every target queried, Listen or pipeline, in the order the module issued them. */
 function alvosConsultados(): Alvo[] {
-  return getDocsMock.mock.calls.map((c) => alvoDe(c[0] as FakeQuery));
+  const listen = getDocsMock.mock.calls.map(
+    (c, i) => [getDocsMock.mock.invocationCallOrder[i]!, alvoDe(c[0] as FakeQuery)] as const,
+  );
+  const pipeline = lookupMock.mock.calls.map(
+    (c, i) => [lookupMock.mock.invocationCallOrder[i]!, alvoDaBusca(c[1] as LookupSpec)] as const,
+  );
+  return [...listen, ...pipeline].sort((a, b) => a[0] - b[0]).map(([, alvo]) => alvo);
+}
+
+/** The pipeline lookups issued, by target. */
+function buscasPipeline(): Array<{ alvo: Alvo; spec: LookupSpec }> {
+  return lookupMock.mock.calls.map((c) => ({
+    alvo: alvoDaBusca(c[1] as LookupSpec),
+    spec: c[1] as LookupSpec,
+  }));
 }
 
 const outerRef = (anchorId: string) => `documents/produtos/${anchorId}/produtoMercadoLivre/link-1`;
@@ -120,15 +165,106 @@ function idProbado(): string | undefined {
 
 beforeEach(() => {
   routeDoc();
+  lookupMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
   getDocMock.mockReset();
   getDocsMock.mockReset();
   getDocsByIdsMock.mockReset();
+  lookupMock.mockReset();
+});
+
+/**
+ * Pasted terms that LOOK like `MLB1940716232` on screen. Measured on production
+ * (2026-12-16): before the fix every one of these walked the six-stage cascade
+ * and ended in "Nenhum resultado." after 9–11 s, while the clean id resolved in
+ * ~2 s. Escapes, never the literal characters — an invisible character in the
+ * source is exactly the bug being pinned.
+ */
+const COLADOS_DO_MESMO_ANUNCIO = [
+  ['zero-width space before', '​MLB1940716232'],
+  ['left-to-right mark after', 'MLB1940716232‎'],
+  ['BOM before', '﻿MLB1940716232'],
+  ['soft hyphen inside the prefix', 'ML­B1940716232'],
+  ['leading #', '#MLB1940716232'],
+  ['space instead of hyphen', 'MLB 1940716232'],
+  ['hyphen between spaces', 'MLB - 1940716232'],
+  ['lower case with a space', 'mlb 1940716232'],
+  ['no-break spaces around', ' MLB1940716232 '],
+] as const;
+
+describe('limparTermoBusca', () => {
+  it.each([
+    ['​MLB1940716232', 'MLB1940716232'],
+    ['MLB1940716232‎', 'MLB1940716232'],
+    ['﻿ SKU-X ', 'SKU-X'],
+    ['Cami­seta', 'Camiseta'],
+    ['⁠abc‍', 'abc'],
+  ])('drops format characters and trims: %j → %j', (term, esperado) => {
+    expect(limparTermoBusca(term)).toBe(esperado);
+  });
+
+  it('is idempotent', () => {
+    for (const [, term] of COLADOS_DO_MESMO_ANUNCIO) {
+      const uma = limparTermoBusca(term);
+      expect(limparTermoBusca(uma)).toBe(uma);
+    }
+  });
+
+  // ⛔ Near-misses: the fold must stop here. A legacy nome stored with a double
+  // space has to keep prefix-matching the term pasted from it, and a tab is a
+  // word break — dropping it would glue two words into one.
+  it.each([
+    ['Camiseta  Azul', 'Camiseta  Azul'],
+    ['Camiseta\tAzul', 'Camiseta\tAzul'],
+    ['00042', '00042'],
+    ['aBc-12', 'aBc-12'],
+    ['#SKU-1', '#SKU-1'],
+  ])('keeps %j as %j — case, zeros, inner spacing and # are not its business', (term, esperado) => {
+    expect(limparTermoBusca(term)).toBe(esperado);
+  });
 });
 
 describe('parseMarketplaceIdTerm', () => {
+  it.each(COLADOS_DO_MESMO_ANUNCIO)(
+    'reads a pasted id (%s) as the listing it names',
+    (_caso, term) => {
+      expect(parseMarketplaceIdTerm(term)).toEqual({
+        candidates: ['MLB1940716232'],
+        variationId: null,
+        bareNumber: false,
+      });
+    },
+  );
+
+  it.each([
+    // Under the digit floor even once the separator is allowed.
+    ['MLB 1234'],
+    ['#MLB-1234'],
+    // ⚠️ Long enough to clear MIN_DIGITOS_ID, so ONLY the site-code list can
+    // reject them — otherwise the floor would hide a too-wide prefix.
+    ['MOD 12345'],
+    ['ABC 12345'],
+    ['#MAX 123456'],
+    // Anchored to the whole term: a nome that CONTAINS an id stays a nome.
+    ['Camiseta MLB 12345'],
+    ['MLB 12345 Camiseta'],
+    // One separator between prefix and digits, not two groups of digits.
+    ['MLB 123 45678'],
+  ])('rejects %j — the separator allowance does not widen what counts as an id', (term) => {
+    expect(parseMarketplaceIdTerm(term)).toBeNull();
+  });
+
+  it('reads a #-prefixed bare number as a bare number, so its miss still falls through', () => {
+    expect(parseMarketplaceIdTerm('#1940716232')).toEqual({
+      candidates: ['MLB1940716232', 'MLU1940716232'],
+      variationId: 1940716232,
+      bareNumber: true,
+    });
+    expect(parseMarketplaceIdTerm('#1234')).toBeNull();
+  });
+
   it.each([
     ['MLB1234567890', 'MLB1234567890'],
     ['MLB-1234567890', 'MLB1234567890'],
@@ -289,51 +425,171 @@ describe('parseDocumentIdTerm', () => {
   });
 });
 
-describe('resolveProdutoIdsPorTermo', () => {
-  it('declines a plain name term that matches no SKU, so the nome search runs', async () => {
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, 'camiseta')).resolves.toBeNull();
-  });
-
-  it('probes the SKU fields for EVERY term, and the id fields only for an id term', async () => {
-    routeDocs({});
-    await resolveProdutoIdsPorTermo(db, 'camiseta');
-    expect(alvosConsultados().sort()).toEqual(['pmlSku', 'produtoSku', 'varSku']);
-
-    getDocsMock.mockClear();
-    await resolveProdutoIdsPorTermo(db, 'MLB1234567890');
-    expect(alvosConsultados().sort()).toEqual([
-      'pmlId',
-      'pmlSku',
-      'produtoSku',
-      'varItemId',
-      'varSku',
+describe('etapasBuscaProduto', () => {
+  it.each([
+    ['Camiseta azul', 'prefixo'],
+    ['CAMISETA', 'prefixo'],
+    ['10000 Lumens', 'prefixo'],
+    ['CAM-123', 'codigo'],
+    ['abc_42', 'codigo'],
+    ['123456', 'codigo'],
+    ['00012345', 'codigo'],
+    ['abc42', 'codigo'],
+    ['123456789012345678901', 'codigo'],
+    [AUTO_ID, 'documento'],
+    ['a'.repeat(64), 'documento'],
+    ['MLB-1234567890', 'anuncio'],
+    ['MLBU1234567890', 'anuncio'],
+    ['mlbu-1234567890', 'anuncio'],
+    ['/produtos/abc/editar', 'documento'],
+  ])('routes %s to %s first', (term, step) => expect(etapasBuscaProduto(term)[0]).toBe(step));
+  it('keeps ambiguous legacy shapes searchable without widening explicit ids', () => {
+    expect(etapasBuscaProduto('camiseta')).toEqual([
+      'prefixo',
+      'codigo',
+      'documento',
+      'links',
+      'texto',
+      'trecho',
     ]);
+    expect(etapasBuscaProduto('10000')).toEqual([
+      'codigo',
+      'documento',
+      'links',
+      'prefixo',
+      'texto',
+      'trecho',
+    ]);
+    expect(etapasBuscaProduto('MLBU-12345')).toEqual(['anuncio']);
+    expect(etapasBuscaProduto('MLBU-1234')).not.toContain('anuncio');
+    expect(etapasBuscaProduto('/produtos/abc')).toEqual(['documento']);
+    expect(etapasBuscaProduto(' ')).toEqual([]);
   });
+  // The production failure: each of these walked all six stages to an empty
+  // table. One indexed stage is the whole fix — for the catalog AND the pickers.
+  it.each(COLADOS_DO_MESMO_ANUNCIO)(
+    'routes a pasted id (%s) straight to the listing lookup',
+    (_caso, term) => {
+      expect(etapasBuscaProduto(term)).toEqual(['anuncio']);
+      expect(etapasBuscaProduto(term, 'seletor')).toEqual(['anuncio']);
+    },
+  );
+  it('treats an invisible-only term as empty, not as a search for nothing', () => {
+    expect(etapasBuscaProduto('​‎')).toEqual([]);
+  });
+  it('plans an invisible-prefixed code exactly like the clean one', () => {
+    expect(etapasBuscaProduto('​CAM-123')).toEqual(etapasBuscaProduto('CAM-123'));
+    expect(etapasBuscaProduto('​' + AUTO_ID)).toEqual(etapasBuscaProduto(AUTO_ID));
+  });
+  it('cleans the smart SKU filter value too', () => {
+    expect(filtroSkuProduto('​aBc-12')).toEqual({ op: 'eq', value: 'aBc-12' });
+  });
+  it('keeps smart SKU filters idempotent, case-sensitive and zero-padded', () => {
+    expect(filtroSkuProduto(' abc ')).toEqual({
+      op: 'between',
+      value: 'abc',
+      valueTo: 'abc\uf8ff',
+    });
+    for (const value of ['00042', 'aBc-12']) {
+      const filter = filtroSkuProduto(value);
+      expect(filter).toEqual({ op: 'eq', value });
+      expect(filtroSkuProduto(filter.value)).toEqual(filter);
+    }
+  });
+});
 
-  it('adds the numeric variation probe only when the term is a bare number', async () => {
+describe('resolverEtapaProduto', () => {
+  it.each(['MLBU1234567890', 'mlbu-1234567890'])(
+    'looks up %s on both userProductId fields only',
+    async (term) => {
+      routeDocs({
+        pmlUser: [linkDoc('p')],
+        varUser: [linkDoc('child', { produtoMercadoLivreOuterRef: outerRef('parent') })],
+      });
+      expect((await resolverEtapaProduto(db, term, 'anuncio')).ids).toEqual(['p', 'parent']);
+      expect(alvosConsultados()).toEqual(['pmlUser', 'varUser']);
+      for (const [q] of getDocsMock.mock.calls)
+        expect(q.constraints[0]).toEqual({
+          kind: 'eq',
+          field: 'userProductId',
+          value: 'MLBU1234567890',
+        });
+    },
+  );
+  it.each([7, 8, 12, 13, 14, 15])('queries GTIN only for 8–14 digits (%i)', async (length) => {
+    const value = '0'.repeat(length);
+    routeDocs({
+      produtoSku: [produtoDoc('p')],
+      produtoGtin: [produtoDoc('child', { paiId: 'p' })],
+    });
+    expect((await resolverEtapaProduto(db, value, 'codigo')).ids).toEqual(['p']);
+    expect(alvosConsultados()).toEqual(
+      length >= 8 && length <= 14 ? ['produtoGtin', 'produtoSku'] : ['produtoSku'],
+    );
+    for (const [q] of getDocsMock.mock.calls) expect(q.constraints[0].value).toBe(value);
+  });
+  it('includes numeric variation ids for bare numbers only', async () => {
     routeDocs({});
-    await resolveProdutoIdsPorTermo(db, '123456789');
+    await resolverEtapaProduto(db, '123456789', 'links');
     expect(alvosConsultados()).toContain('varNumericId');
   });
 
   it('sends the normalised candidates, not the term as typed', async () => {
     routeDocs({});
-    await resolveProdutoIdsPorTermo(db, 'MLB-1234567890');
-    const idQuery = getDocsMock.mock.calls
-      .map((c) => c[0] as FakeQuery)
-      .find((q) => alvoDe(q) === 'pmlId')!;
-    expect(idQuery.constraints).toContainEqual({
-      kind: 'op',
-      field: 'id',
-      op: 'in',
-      value: ['MLB1234567890'],
+    await resolverEtapaProduto(db, 'MLB-1234567890', 'anuncio');
+    expect(buscasPipeline().find((b) => b.alvo === 'pmlId')!.spec).toEqual({
+      source: { group: 'produtoMercadoLivre', handle: expect.anything() },
+      where: { field: 'id', op: 'in', value: ['MLB1234567890'] },
+      limit: MAX_PRODUTOS_BUSCA + 1,
     });
+  });
+
+  // A Listen `in` walks the whole collection group on Enterprise whatever index
+  // exists — 30k read units here — so no `in` may reach `getDocs`.
+  it('runs every item-id `in` as a pipeline and keeps the `==` lookups on getDocs', async () => {
+    routeDocs({});
+    await resolverEtapaProduto(db, '123456789', 'links');
+    expect(buscasPipeline().map((b) => [b.alvo, b.spec.where.field, b.spec.where.op])).toEqual([
+      ['pmlId', 'id', 'in'],
+      ['varItemId', 'itemId', 'in'],
+    ]);
+    for (const [q] of getDocsMock.mock.calls)
+      expect((q as FakeQuery).constraints.some((c) => c.op === 'in')).toBe(false);
+    expect(alvosConsultados()).toEqual(['pmlSku', 'varSku', 'pmlId', 'varItemId', 'varNumericId']);
+  });
+
+  it('looks a pasted id up by its clean candidate on both listing fields', async () => {
+    routeDocs({ pmlId: [linkDoc('prod-a')] });
+    await expect(resolverEtapaProduto(db, '​#MLB 1940716232', 'anuncio')).resolves.toEqual({
+      ids: ['prod-a'],
+      truncated: false,
+    });
+    expect(alvosConsultados()).toEqual(['pmlId', 'varItemId']);
+    for (const { spec } of buscasPipeline())
+      expect(spec.where).toMatchObject({ op: 'in', value: ['MLB1940716232'] });
+  });
+
+  // An invisible character left in the equality would miss a SKU that looks
+  // identical on screen — fixing only the stage choice is not enough.
+  it('compares a SKU without the invisible characters it was pasted with', async () => {
+    routeDocs({ produtoSku: [produtoDoc('p')] });
+    expect((await resolverEtapaProduto(db, '​SKU-X‎', 'codigo')).ids).toEqual(['p']);
+    expect((getDocsMock.mock.calls[0]![0] as FakeQuery).constraints[0]).toEqual({
+      kind: 'eq',
+      field: 'sku',
+      value: 'SKU-X',
+    });
+
+    getDocsMock.mockClear();
+    routeDocs({ pmlSku: [linkDoc('q')] });
+    expect((await resolverEtapaProduto(db, '﻿SKU-Y', 'links')).ids).toEqual(['q']);
+    for (const [q] of getDocsMock.mock.calls)
+      expect((q as FakeQuery).constraints[0]).toMatchObject({ value: 'SKU-Y' });
   });
 
   it('resolves an anchor link hit to its parent produto', async () => {
     routeDocs({ pmlId: [linkDoc('prod-a')] });
-    await expect(resolveProdutoIdsPorTermo(db, 'MLB1234567890')).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, 'MLB1234567890', 'anuncio')).resolves.toEqual({
       ids: ['prod-a'],
       truncated: false,
     });
@@ -345,7 +601,7 @@ describe('resolveProdutoIdsPorTermo', () => {
     routeDocs({
       varItemId: [linkDoc('filho-1', { produtoMercadoLivreOuterRef: outerRef('anchor-1') })],
     });
-    await expect(resolveProdutoIdsPorTermo(db, 'MLB1234567890')).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, 'MLB1234567890', 'anuncio')).resolves.toEqual({
       ids: ['anchor-1'],
       truncated: false,
     });
@@ -355,7 +611,7 @@ describe('resolveProdutoIdsPorTermo', () => {
     routeDocs({ varSku: [linkDoc('filho-2', { produtoMercadoLivreOuterRef: null })] });
     getDocsByIdsMock.mockResolvedValue(new Map([['filho-2', { paiId: 'anchor-2' }]]));
 
-    await expect(resolveProdutoIdsPorTermo(db, 'SKU-X')).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, 'SKU-X', 'links')).resolves.toEqual({
       ids: ['anchor-2'],
       truncated: false,
     });
@@ -366,34 +622,14 @@ describe('resolveProdutoIdsPorTermo', () => {
     routeDocs({
       produtoSku: [produtoDoc('filho-3', { paiId: 'anchor-3' }), produtoDoc('pai-4', {})],
     });
-    const res = await resolveProdutoIdsPorTermo(db, 'SKU-Y');
+    const res = await resolverEtapaProduto(db, 'SKU-Y', 'codigo');
     expect(res?.ids).toEqual(['anchor-3', 'pai-4']);
   });
 
   it('reports a SITE-PREFIXED term that matched nothing as HANDLED, skipping the nome search', async () => {
     routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, 'MLB1234567890')).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, 'MLB1234567890', 'anuncio')).resolves.toEqual({
       ids: [],
-      truncated: false,
-    });
-  });
-
-  it('declines a BARE-NUMBER miss, so a produto named "10000 Lumens" stays reachable', async () => {
-    // Typing `MLB1234567890` says "listing", so its miss is an answer. Typing
-    // `10000` says nothing of the kind — the module itself calls a short number
-    // "far more likely an SKU" — so its miss must not suppress the nome search.
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, '10000')).resolves.toBeNull();
-  });
-
-  it('dedupes across queries before capping, so one produto found twice counts once', async () => {
-    routeDocs({
-      pmlId: [linkDoc('prod-a')],
-      pmlSku: [linkDoc('prod-a')],
-      produtoSku: [produtoDoc('prod-a', {})],
-    });
-    await expect(resolveProdutoIdsPorTermo(db, 'MLB1234567890')).resolves.toEqual({
-      ids: ['prod-a'],
       truncated: false,
     });
   });
@@ -402,7 +638,7 @@ describe('resolveProdutoIdsPorTermo', () => {
     // Cap-then-dedupe would slice ['a','a'] off the front, lose 'b' entirely,
     // and then report truncated — wrong result AND wrong warning.
     routeDocs({ pmlSku: [linkDoc('a'), linkDoc('a'), linkDoc('b')] });
-    await expect(resolveProdutoIdsPorTermo(db, 'SKU-DUP', 2)).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, 'SKU-DUP', 'links', 2)).resolves.toEqual({
       ids: ['a', 'b'],
       truncated: false,
     });
@@ -411,22 +647,15 @@ describe('resolveProdutoIdsPorTermo', () => {
   it('caps the result and says so', async () => {
     const demais = Array.from({ length: MAX_PRODUTOS_BUSCA + 1 }, (_, i) => linkDoc(`p-${i}`));
     routeDocs({ pmlSku: demais });
-    const res = await resolveProdutoIdsPorTermo(db, 'SKU-COMPARTILHADO');
+    const res = await resolverEtapaProduto(db, 'SKU-COMPARTILHADO', 'links');
     expect(res?.ids).toHaveLength(MAX_PRODUTOS_BUSCA);
     expect(res?.truncated).toBe(true);
-  });
-
-  it('declines an empty term without querying anything', async () => {
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, '   ')).resolves.toBeNull();
-    expect(getDocsMock).not.toHaveBeenCalled();
-    expect(getDocMock).not.toHaveBeenCalled();
   });
 
   it('resolves a produto by its own document id, so a pasted id finds its row', async () => {
     routeDocs({});
     routeDoc(produtoDoc(AUTO_ID));
-    await expect(resolveProdutoIdsPorTermo(db, AUTO_ID)).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, AUTO_ID, 'documento')).resolves.toEqual({
       ids: [AUTO_ID],
       truncated: false,
     });
@@ -437,106 +666,54 @@ describe('resolveProdutoIdsPorTermo', () => {
   it("maps a variation child's document id to its family ANCHOR, so the row is not dropped", async () => {
     routeDocs({});
     routeDoc(produtoDoc('filho-1', { paiId: 'pai-1' }));
-    await expect(resolveProdutoIdsPorTermo(db, 'filho-1')).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, 'filho-1', 'documento')).resolves.toEqual({
       ids: ['pai-1'],
       truncated: false,
     });
+  });
+
+  // `consultarProduto` hands the RAW term to `parseDocumentIdTerm`, so the
+  // probe is only clean if the parser cleans — a caller-side clean is not enough.
+  it('probes the clean document id when the id was pasted with invisible characters', async () => {
+    routeDocs({});
+    routeDoc(produtoDoc(AUTO_ID));
+    expect(parseDocumentIdTerm(`​${AUTO_ID}‎`)).toEqual({ id: AUTO_ID, fromPath: false });
+    await expect(resolverEtapaProduto(db, `﻿${AUTO_ID}`, 'documento')).resolves.toEqual({
+      ids: [AUTO_ID],
+      truncated: false,
+    });
+    expect(idProbado()).toBe(AUTO_ID);
   });
 
   it('reads the id out of a pasted /produtos/<id>/editar URL, the one every row links to', async () => {
     routeDocs({});
     routeDoc(produtoDoc(AUTO_ID));
     await expect(
-      resolveProdutoIdsPorTermo(db, `https://erp.example.com/produtos/${AUTO_ID}/editar?aba=fotos`),
+      resolverEtapaProduto(
+        db,
+        `https://erp.example.com/produtos/${AUTO_ID}/editar?aba=fotos`,
+        'documento',
+      ),
     ).resolves.toEqual({ ids: [AUTO_ID], truncated: false });
     expect(idProbado()).toBe(AUTO_ID);
   });
 
   it('reports a PATH-shaped miss as HANDLED, so a pasted URL never falls through to the nome search', async () => {
     routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, `/produtos/${AUTO_ID}`)).resolves.toEqual({
+    await expect(resolverEtapaProduto(db, `/produtos/${AUTO_ID}`, 'documento')).resolves.toEqual({
       ids: [],
       truncated: false,
     });
   });
 
-  // ⚠️ The legacy Flutter import wrote the seller's `seller_custom_field`
-  // straight in as the produto document id, constrained only to
-  // `^[a-zA-Z0-9]+$` — so in production a produto id can BE an SKU. A bare term
-  // is never the operator unambiguously naming a document.
-  it('declines a BARE-id miss, so a term that is equally a plausible SKU still reaches the nome search', async () => {
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, FIXTURE_ID)).resolves.toBeNull();
-  });
-
-  // ⚠️⚠️ THE regression guard for this branch. Every whitespace-free term now
-  // parses as a candidate document id, so writing the final condition as
-  // `!idTerm && !docIdTerm` would make EVERY one-word miss final and silently
-  // kill the nome search for terms like this one.
-  it('still declines a one-word name term, now that every whitespace-free term is probed', async () => {
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, 'camiseta')).resolves.toBeNull();
-    expect(getDocMock).toHaveBeenCalled();
-  });
-
-  it('skips the document-id read entirely for a multi-word term, which can never be an id', async () => {
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, 'camiseta polo preta')).resolves.toBeNull();
-    expect(getDocMock).not.toHaveBeenCalled();
-  });
-
-  // ⚠️ `doc(db, 'produtos', 'a/b')` THROWS synchronously — and `'a/b/c'` does
-  // not, silently resolving to a document two levels down. Refusing the
-  // separator covers both, and the SKU lookups must still answer.
-  it('never builds a doc ref from a slash term, and still runs the SKU lookups', async () => {
-    routeDocs({});
-    await expect(resolveProdutoIdsPorTermo(db, 'clientes/abc')).resolves.toBeNull();
-    expect(getDocMock).not.toHaveBeenCalled();
-    expect(alvosConsultados().sort()).toEqual(['pmlSku', 'produtoSku', 'varSku']);
-  });
-
-  it('unions a document-id hit with an SKU hit instead of choosing between them', async () => {
-    routeDocs({ produtoSku: [produtoDoc('por-sku')] });
-    routeDoc(produtoDoc('por-id'));
-    const res = await resolveProdutoIdsPorTermo(db, 'ambiguo');
-    expect([...(res?.ids ?? [])].sort()).toEqual(['por-id', 'por-sku']);
-  });
-
-  it('dedupes a produto found by BOTH its document id and its SKU', async () => {
-    routeDocs({ produtoSku: [produtoDoc('mesmo')] });
-    routeDoc(produtoDoc('mesmo'));
-    await expect(resolveProdutoIdsPorTermo(db, 'mesmo')).resolves.toEqual({
-      ids: ['mesmo'],
-      truncated: false,
-    });
-  });
-
-  // ⚠️ The Mercado Livre import mints produto ids like
-  // `XMLB000…vMLBMLB5125183715`, so a marketplace-shaped term CAN be a document
-  // id. Gating the probe on "not a marketplace term" would hide exactly those.
-  it('probes the document id even for a marketplace-shaped term', async () => {
-    routeDocs({});
-    routeDoc(produtoDoc('MLB1234567890'));
-    await expect(resolveProdutoIdsPorTermo(db, 'MLB1234567890')).resolves.toEqual({
-      ids: ['MLB1234567890'],
-      truncated: false,
-    });
-  });
-
-  // ⚠️ `getDoc` REJECTS where `getDocs` degrades: verified in the installed
-  // SDK, a point read of a MISSING document while offline hits
-  // `if (!exists && snap.fromCache)` and rejects UNAVAILABLE. Uncaught, one
-  // offline probe would fail the whole box — including name searches the
-  // cached SKU queries would still have answered.
-  it('treats a REJECTED document read as a miss, so the SKU search still answers', async () => {
-    routeDocs({ produtoSku: [produtoDoc('achado-por-sku')] });
-    getDocMock.mockRejectedValue(
-      new Error('Failed to get document because the client is offline.'),
+  it('falls through on speculative offline misses only', async () => {
+    getDocMock.mockRejectedValue(new FirebaseError('unavailable', 'offline'));
+    expect((await resolverEtapaProduto(db, 'algum', 'documento')).ids).toEqual([]);
+    await expect(resolverEtapaProduto(db, '/produtos/algum', 'documento')).rejects.toThrow(
+      'offline',
     );
-    await expect(resolveProdutoIdsPorTermo(db, 'algum-termo')).resolves.toEqual({
-      ids: ['achado-por-sku'],
-      truncated: false,
-    });
+    getDocMock.mockRejectedValue(new FirebaseError('permission-denied', 'denied'));
+    await expect(resolverEtapaProduto(db, 'algum', 'documento')).rejects.toThrow('denied');
   });
 
   // ⚠️⚠️ Pins the catch's SCOPE, not just that it applies. The catch sits on
@@ -553,17 +730,8 @@ describe('resolveProdutoIdsPorTermo', () => {
         throw new Error('converter blew up');
       },
     });
-    await expect(resolveProdutoIdsPorTermo(db, 'algum')).rejects.toThrow('converter blew up');
-  });
-
-  // ⚠️ The probe is task 0 so that `limitarIds`, which slices in INSERTION
-  // order, cannot drop the most precise answer the box has. Reorder it and the
-  // exact id is the hit that falls off the end.
-  it('keeps the document-id hit when the SKU results alone already fill the cap', async () => {
-    routeDocs({ produtoSku: [produtoDoc('sku-1'), produtoDoc('sku-2')] });
-    routeDoc(produtoDoc('exato'));
-    const res = await resolveProdutoIdsPorTermo(db, 'exato', 2);
-    expect(res?.ids).toContain('exato');
-    expect(res?.truncated).toBe(true);
+    await expect(resolverEtapaProduto(db, 'algum', 'documento')).rejects.toThrow(
+      'converter blew up',
+    );
   });
 });

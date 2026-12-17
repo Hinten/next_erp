@@ -27,6 +27,8 @@ import {
   whatsappVinculoDetalheSchema,
   whatsappVinculoResultadoSchema,
   whatsappVinculoPrevisaoSchema,
+  whatsappModeloSchema,
+  type WhatsappModelo,
   type WhatsappDestino,
   type Cliente,
   type WhatsappVinculoResumo,
@@ -155,6 +157,7 @@ export type WhatsappHealth = z.infer<typeof healthSchema>;
 export const okSchema = z.object({ ok: z.boolean() });
 
 export const templateMessageSchema = z.object({
+  enviado: z.boolean(),
   ok: z.boolean(),
   messageId: z.string().optional(),
 });
@@ -164,6 +167,10 @@ export {
   whatsappVinculoDetalheSchema as whatsappVinculoDetailSchema,
   whatsappVinculoResultadoSchema as whatsappVinculoResolvidoSchema,
 } from '@delfrance/schemas';
+export const trocarClienteResultadoSchema = z.object({
+  conversaId: conflictDocIdSchema,
+  clienteId: conflictDocIdSchema,
+});
 export const whatsappConversaAliasSchema = z.object({
   conversaId: z.string().nullable(),
   mensagemId: z.string().nullable(),
@@ -194,6 +201,15 @@ export interface WhatsappClient {
     id: string,
     mensagemId?: string,
   ): Promise<z.infer<typeof whatsappConversaAliasSchema>>;
+  /**
+   * "Trocar cliente": moves the conversation and its contact to another cliente
+   * (PERM.chat.write + PERM.cliente.read). A 409 carries the conflicting
+   * conversation, e.g. when the new cliente already has one in this integração.
+   */
+  trocarCliente(
+    conversaId: string,
+    input: { clienteAtualId: string; novoClienteId: string },
+  ): Promise<z.infer<typeof trocarClienteResultadoSchema>>;
   /** Connection status: the Cloud API phone-number identity or `connected: false`. */
   conta(integracaoId: string): Promise<WhatsappConta>;
   /**
@@ -214,17 +230,15 @@ export interface WhatsappClient {
   deregisterNumber(integracaoId: string): Promise<void>;
   /** Account-health aggregation for the "Saúde da conta" card (PERM.integracao.read). */
   health(integracaoId: string): Promise<WhatsappHealth>;
-  /**
-   * Send the standard "reabertura de conversa" template message for a WhatsApp
-   * conversa (PERM.chat.write). The backend sends the approved template via the
-   * Cloud API, then writes the outbound `mensagem` doc (send-then-write). The
-   * thread picks up the new message via its live snapshot; the resolved `wamid`
-   * is returned for reference.
-   */
+  templates(conversaId: string): Promise<{ modelos: WhatsappModelo[] }>;
   templateMessage(
     conversaId: string,
-    snapshot: { whatsappDestino: WhatsappDestino | null; whatsappIntegracaoId: string | null },
-  ): Promise<{ ok: boolean; messageId?: string }>;
+    snapshot: {
+      whatsappDestino: WhatsappDestino;
+      whatsappIntegracaoId: string;
+      modelo: Pick<WhatsappModelo, 'id' | 'nome' | 'versao'>;
+    },
+  ): Promise<z.infer<typeof templateMessageSchema>>;
 }
 
 /**
@@ -365,6 +379,13 @@ export function createWhatsappClient(config: {
         `/api/whatsapp/conversas/${encodeURIComponent(id)}/alias${mensagemId ? `?mensagemId=${encodeURIComponent(mensagemId)}` : ''}`,
         whatsappConversaAliasSchema,
       ),
+    trocarCliente: (conversaId, input) =>
+      call(
+        'POST',
+        `/api/whatsapp/conversas/${encodeURIComponent(conversaId)}/cliente`,
+        trocarClienteResultadoSchema,
+        input,
+      ),
     conta: (integracaoId) =>
       call(
         'GET',
@@ -408,6 +429,12 @@ export function createWhatsappClient(config: {
         'GET',
         `/api/whatsapp/health?integracaoId=${encodeURIComponent(integracaoId)}`,
         healthSchema,
+      ),
+    templates: (conversaId) =>
+      call(
+        'GET',
+        '/api/whatsapp/templates?conversaId=' + encodeURIComponent(conversaId),
+        z.object({ modelos: z.array(whatsappModeloSchema) }),
       ),
     templateMessage: (conversaId, snapshot) =>
       call('POST', '/api/whatsapp/template-message', templateMessageSchema, {

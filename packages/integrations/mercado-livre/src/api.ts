@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { wireInt } from '@delfrance/core/wire';
 import { type MlClaimSearchParams, validateClaimSearchParams } from './claimSearch';
 import {
   MercadoLivreError,
@@ -63,6 +64,7 @@ import {
   type MlTestUser,
   type MlUser,
   type MlUserProductFamily,
+  type MlUserProductFamilyDetail,
   type MlUserProductItemsSearch,
   type MlUserProductStock,
   STOCK_LOCATION_TYPE,
@@ -117,6 +119,7 @@ import {
   technicalSpecsSchema,
   testUserSchema,
   tokenErrorSchema,
+  userProductFamilyDetailSchema,
   userProductFamilySchema,
   userProductItemsSearchSchema,
   userProductStockSchema,
@@ -352,6 +355,15 @@ export interface MercadoLivreApi {
    */
   getUserProductFamily(familyId: string): Promise<MlUserProductFamily>;
   /**
+   * `GET /user-products-families/{familyId}` — the família's OWN record: its
+   * PARENT_PK attributes, `child_attributes_ids` and `custom_attributes_names`,
+   * i.e. which attributes are "de agrupamento". ⚠️ A different resource from
+   * {@link getUserProductFamily} (no `/sites/MLB` prefix, a different body).
+   * The publish fan-out reads it before it edits any member: from 21/12/2026
+   * `PUT /items/{id}` refuses those attributes on a User-Products listing.
+   */
+  getUserProductFamilyDetail(familyId: string): Promise<MlUserProductFamilyDetail>;
+  /**
    * `GET /users/{sellerId}/items/search?user_product_id=<csv>` — resolves a
    * batch of User-Product ids to their MLB item ids (#521 family fan-out).
    *
@@ -528,6 +540,14 @@ export interface MercadoLivreApi {
   createSizeChart(payload: Record<string, unknown>): Promise<MlSizeChartApi>;
   /** `GET /catalog/charts/{id}` — one chart, incl. `chart_status` while a deletion is pending. */
   getSizeChart(chartId: string): Promise<MlSizeChartApi>;
+  /** Search by account and domain. Suggestions still need seller verification. */
+  searchSizeCharts(input: {
+    sellerId: number;
+    domainId: string;
+    attributes: Array<Record<string, unknown>>;
+    offset: number;
+    limit: number;
+  }): Promise<{ charts: MlSizeChartApi[]; paging?: { total: number } }>;
   /**
    * `DELETE /catalog/charts/{id}` — REQUEST the chart's removal. ML acks 200 and
    * then checks asynchronously (up to 24h) that no listing still links it;
@@ -1243,6 +1263,12 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
 
     getUserProductFamily: (familyId) =>
       request('GET', `/sites/MLB/user-products-families/${familyId}`, userProductFamilySchema),
+    getUserProductFamilyDetail: (familyId) =>
+      request(
+        'GET',
+        `/user-products-families/${encodeURIComponent(familyId)}`,
+        userProductFamilyDetailSchema,
+      ),
     searchItemsByUserProduct: (sellerId, userProductIds, page) =>
       request('GET', `/users/${sellerId}/items/search`, userProductItemsSearchSchema, {
         query: {
@@ -1362,6 +1388,26 @@ export function createMercadoLivreApi(config: MercadoLivreApiConfig): MercadoLiv
     createSizeChart: (payload) =>
       request('POST', '/catalog/charts', sizeChartApiSchema, { body: payload }),
     getSizeChart: (chartId) => request('GET', `/catalog/charts/${chartId}`, sizeChartApiSchema),
+    searchSizeCharts: ({ sellerId, domainId, attributes, offset, limit }) =>
+      request(
+        'POST',
+        '/catalog/charts/search',
+        z.object({
+          charts: z.array(sizeChartApiSchema),
+          paging: z.object({ total: wireInt().refine((total) => total >= 0) }).optional(),
+        }),
+        {
+          query: { offset, limit },
+          headers: { 'x-caller-id': String(sellerId) },
+          body: {
+            seller_id: sellerId,
+            site_id: 'MLB',
+            domain_id: domainId.replace(/^MLB-/, ''),
+            attributes,
+            type: 'SPECIFIC',
+          },
+        },
+      ),
     deleteSizeChart: (chartId) =>
       request('DELETE', `/catalog/charts/${chartId}`, sizeChartDeleteResponseSchema),
     updateSizeChartName: (chartId, names) =>

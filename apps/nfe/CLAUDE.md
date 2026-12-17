@@ -28,6 +28,7 @@ app. Deploys to Firebase App Hosting. Talks to SEFAZ.
    - `PERM.fiscal.write` → `emitir`, `emitir-lote`, `cancelar`, `inutilizar`,
      `carta-correcao`, `verificar`, `processar-pendentes`
    - `PERM.configuracoes.write` → `certificado` (POST/DELETE)
+   - `PERM.fiscal.write | PERM.pedido.write` (both) → `desvincular`
 
    There is **no OIDC service-caller path** — no `verifyServiceCaller`, no SA
    allow-list, no `/api/nfe/reconciliar` route. The async reconciler runs
@@ -206,6 +207,8 @@ app/
       status-servico/route.ts      GET  — SEFAZ availability (?target=normal|svc)
       processar-pendentes/route.ts POST — manual/ops run of the backstop poller
       verificar/route.ts           POST — re-verify enviNfe audit msgs against SEFAZ
+      desvincular/route.ts         POST — move an NF-e (+ CC-e) onto a `cancelado` copy pedido
+                                   `desvinc-<chave>`, ONE transaction, no SEFAZ; 409 + code on refusal
       certificado/route.ts         POST/DELETE — per-filial A1 upload/remove
 lib/
   firebase/admin.ts                Admin SDK singletons (same as the channel backends)
@@ -451,7 +454,9 @@ app's own pre-send 503, recognised by its body `error: 'NF-e runtime not
 ready'` (`isRuntimeNotReadyBeforeSend`, `apps/web/lib/nfe/withNFeRetry.ts`),
 never by `NFeRuntimeNotReadyError` alone: the client maps every 503 to that
 class, Cloud Run's own mid-request one included. An emit re-POST is a no-op
-only for a bloqueada, `nRec`-in-flight or still-being-sent pedido (#1675), and
+only for a closed slot (`slotEncerrado`: a bloqueada cStat, or a cancelada /
+inutilizada doc whatever its cStat), an `nRec`-in-flight or a still-being-sent
+pedido (#1675), and
 `runChunkAllocateTx` / `runAllocateGenerateSignTx` REGENERATE and RE-SEND every
 `rejeitada`/`error` one, so a retried lote re-sent whatever the lost attempt had
 just seen refused. A transient 5xx on emit now reaches the operator, who
@@ -546,7 +551,9 @@ a `'p'` doc without claiming it.
 emit records it and stops — no retry (Lucas): an `enviNfe` row with estado `'e'`
 and the transport message, and an `error` mark on each anchor the run still owns
 (`marcarEnvioSemResposta`, guarded on its idLote). The doc stays the #396 anchor,
-reservation kept. `POST /emitir` answers 500 `code: 'NFeEnvioSemRespostaError'`;
+and the same write RELEASES the send reservation — the run's call is over, and
+keeping it swallowed every re-click for ~5 min as "em processamento" (lote
+26698, 2026-12-14); a re-send is the same bytes and chave, never a second NF-e. `POST /emitir` answers 500 `code: 'NFeEnvioSemRespostaError'`;
 a batch member reports that code. `envioSemResposta` (`@delfrance/schemas`)
 reads the mark: the sweep skips the doc without spending a `batchSize` slot (it
 reads `LEITURAS_POR_VAGA` = 10× that many, so marked docs hide others only past
@@ -554,6 +561,19 @@ nine per slot), and a consult answering 217 writes nothing (never `rejeitada`,
 which would regenerate). The operator re-sends with "Emitir NF-e": the claim
 clears the mark and retransmits the stored bytes.
 apps/web shows "Sem resposta da SEFAZ". The pós-EPEC transmission is unchanged.
+
+**One SEFAZ deadline per request.** `SEFAZ_SOAP_TIMEOUT_MS` (240 s) bounds a
+single SOAP call, but a request can make several in a row — the emit's inline
+duplicidade recovery, a 573 cancelamento/CC-e read back by consSit, the
+`verificar` loops — and 240 s each runs past the 300 s ceiling, where the
+platform cuts the request (CPU throttled) and its outcome writes never land. So
+every route that reaches SEFAZ is wrapped in `comPrazoSefazDaRequisicao`
+(`lib/nfe/prazo-sefaz.ts`): ONE 240 s deadline from request entry, each call
+waits only for what is left, and a call with nothing left throws
+`NFeTransportError` before anything is sent (`comPrazoSefaz` /
+`timeoutDaChamadaSefaz` in the transport). A new SEFAZ route must be wrapped
+the same way. The `functions:nfe` reconciler and sweep run outside any deadline
+and keep the per-call timeout.
 
 **CC-e sequence reservation (#1676).** SEFAZ keeps `(chNFe, 110110,
 nSeqEvento)` unique (573, MOC rule 3P15-10), so the sequence IS the carta.

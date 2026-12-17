@@ -90,6 +90,29 @@ an escrow-backed delivery that no longer maps it RETIRES it (`estornado`,
 retired comes back only with the PRIMARY leaving `estornado` (a reversed
 cancellation) (`pagamentoTx.ts`'s header; the import log's `movimentoCupom`).
 
+## Legacy lines (`linhasLegadas.ts`, 2026-12-15)
+
+The line merge in `orderPedidoTx.ts` is append-only by `ensureUniqueId`, and
+the Flutter Shopee importer never set that field: every pre-cutover line is
+stored with `ensureUniqueId: null` and `mktplaceId = order_item_id`. Before
+this module, the first post-cutover delivery of a legacy pedido matched nothing
+and appended a second copy of every line (46 pedidos on 2026-12-14). Since then,
+an incoming line that matches no id ADOPTS the id-less stored line at the same
+`ordem` whose `mktplaceId` equals its `order_item_id` exactly. The stored line
+takes the fresh `ensureUniqueId` and `mktplaceId`, keeps its `produtoUid`,
+`custo`, `imposto` and `timestamp`, and gets the same Shopee-owned refresh as a
+line matched by id. It is strict by design: a missing id on one side never
+falls back to the position, because an operator's line (`apps/web`) is id-less
+too. A pedido doubled BEFORE the fix stays as it is (no more growth); the
+stock sync had read its growth as a pack merge (#795) and deducted the copies a
+second time. Removing the copies is the one-time `reparar:linhas-legadas` CLI
+(`reparoLinhasLegadas.ts`, runbook in `scripts/README.md`), never the importer;
+the stock sync then gives the units back. The same batch closes the "não
+vinculado" incidente the importer raised on a copy whose legacy twin was bound
+(the importer now reads lines as it LEFT them, so an adoption raises none).
+The import log `linhas sem ensureUniqueId no pedido armazenado` counts both
+populations (`adotadas`, `legadasRestantes`).
+
 ## Payments and settlement (`lib/shopee/pedidos/pagamento*.ts` + `liquida*.ts`, step 6)
 
 **There is no payment event.** Shopee ships no payment push and no payment
@@ -301,15 +324,16 @@ and `tenure_info_list` — so it can produce neither the pagamento's `valor` nor
 its `tarifas`, and it carries **no per-order `error`**, so a batch of 50 in which
 one order fails is indistinguishable from a batch in which none did.
 
-**The settle-live register for step 6** — four questions the docs cannot answer,
+**The settle-live register for step 6** — five questions the docs cannot answer,
 each instrumented rather than guessed:
 
-| question                                         | state, and what settles it                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `payout_amount`: cents or units?                 | ⏳ the page contradicts itself INSIDE one document (table `"5733.04"`, rendered JSON `57334`). The per-order settlement log prints `payoutAmount` beside `escrowAmount` / `escrowAmountAfterAdjustment` **and their ratio** — ~1 is units, ~100 is cents. Nothing in the package or the sweep converts it. |
-| BR `payment_info[]`: present, and masking-gated? | ⏳ the SG sandbox answered `payment_info: null` (key present); announcement 1240 says `READY_TO_SHIP`. The import log carries `entradasPaymentInfo` — a COUNT, never a value — so the first live BR orders answer both halves without a field ever reaching a log line.                                    |
-| `instalment_plan` format beyond `"N/A"`          | ⏳ three shapes on record (the `"N/A"` sentinel, a quoted number, an int), so the package schema is a union and ONE reader owns the fold; an unparsable raw is logged once, by the parser.                                                                                                                 |
-| when is the escrow READABLE, and when FINAL?     | ⏳ undocumented. The escrow read stays CONTAINED on the task path (an absent one omits the fee keys rather than erasing them), and the sweep is what stamps final — `liquidacao.escrowReleaseTimeUs` being set is the strongest "money is final" signal this channel has.                                  |
+| question                                           | state, and what settles it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `payout_amount`: cents or units?                   | ⏳ the page contradicts itself INSIDE one document (table `"5733.04"`, rendered JSON `57334`). The per-order settlement log prints `payoutAmount` beside `escrowAmount` / `escrowAmountAfterAdjustment` **and their ratio** — ~1 is units, ~100 is cents. Nothing in the package or the sweep converts it.                                                                                                                                                                                                                                                                                                       |
+| BR `payment_info[]`: present, and masking-gated?   | ⏳ the SG sandbox answered `payment_info: null` (key present); announcement 1240 says `READY_TO_SHIP`. The import log carries `entradasPaymentInfo` — a COUNT, never a value — so the first live BR orders answer both halves without a field ever reaching a log line.                                                                                                                                                                                                                                                                                                                                          |
+| `instalment_plan` format beyond `"N/A"`            | ⏳ three shapes on record (the `"N/A"` sentinel, a quoted number, an int), so the package schema is a union and ONE reader owns the fold; an unparsable raw is logged once, by the parser.                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| when is the escrow READABLE, and when FINAL?       | ⏳ undocumented. The escrow read stays CONTAINED on the task path (an absent one omits the fee keys rather than erasing them), and the sweep is what stamps final — `liquidacao.escrowReleaseTimeUs` being set is the strongest "money is final" signal this channel has.                                                                                                                                                                                                                                                                                                                                        |
+| `pago-acima`: which field holds the buyer's extra? | ⏳ BR production (2026-12-14): on some orders the buyer total exceeds lines + freight by a factor that repeats across unrelated orders — an installment financing charge the seller never receives, which the spread `tarifas` counts as a fee and which files `shp-pagamento-divergente`. The import log's `cobrancaDoComprador` carries the candidates (`instalment_plan`, `buyer_transaction_fee`, `credit_card_transaction_fee`, `initial_buyer_txn_fee`, `iof_tax_amount`, `is_paid_by_credit_card`) beside `metodoPagamento` and `parcelas`. The money model changes only once a log read names the field. |
 
 ## Shipment tracking (`lib/shopee/pedidos/frete*.ts` + `rastrearPedido*.ts`, step 7)
 

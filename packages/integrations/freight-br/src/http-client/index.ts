@@ -2,6 +2,7 @@
  * Browser-safe entry — the typed client for the `apps/melhor-envio`
  * Melhor Envio freight routes. Imported by `apps/web`. No server deps.
  */
+export * from '../melhor-envio/incidente';
 export {
   createFreightHttpClient,
   FREIGHT_NIVEL_POR_OPERACAO,
@@ -29,6 +30,7 @@ export {
   FreightLabelTerminalError,
   FreightNetworkError,
   FreightNotFoundError,
+  FreightPrecoCarrinhoError,
   FreightReauthRequiredError,
   FreightSchemaError,
   FreightServerError,
@@ -49,7 +51,7 @@ export type {
   Me,
   ShipmentService,
 } from '../melhor-envio/types';
-export { isErroredOption, parseMePrice } from '../melhor-envio/types';
+export { isErroredOption, meOptionPrice, parseMePrice } from '../melhor-envio/types';
 
 // Pure request builder (package-vs-volumes) — apps/web composes the
 // calculate request with it before calling `client.calculate`.

@@ -677,11 +677,12 @@ git grep -c "\.collection(" -- 'apps/shopee/lib/shopee/estoque/descobertaEstoque
 Every document addressed **by id** still goes through `produtoCollection.docRef`
 or the typed link handles, including in the tests: that grep carries no
 `:(exclude)*.test.ts`, so writing a diagnostic the obvious way would make the
-verification the first violation. The two `collectionGroup` sources — one of
+verification the first violation. The three `collectionGroup` sources — one of
 them the correlated subquery — carry their own one-line exemptions in
-`descobertaEstoque.ts`, one in `construtoresDeJuncao`'s `compEstoques` and one
-in `buscarMovimentosDaJanela`. **Two exemptions, two anchors**: there is no
-third source.
+`descobertaEstoque.ts`: one in `construtoresDeJuncao`'s `compEstoques`, one in
+`ancorasDaJanela` (the window read, 2026-12-16) and one in
+`buscarMovimentosDaJanela`. **Three exemptions, three anchors**: there is no
+fourth source.
 
 Two more rules the folder holds by construction:
 
@@ -787,6 +788,17 @@ gate. In short:
   sweep enqueuing onto `sendShopeeStock` through a real queue — not yet run on
   staging; it needs the valve ON and a redeploy). 98 is closed at all three
   `promotion_id` sites.
+- **Raised by the production switch-on of 2026-12-16**: the scheduled path's
+  first real run. ONE discovery pipeline — every S1 anchor, two correlated MAX
+  aggregates each, then the window, then the projection — hit Firestore's 60 s
+  pipeline deadline (`14 UNAVAILABLE`) on the 1,701 anchors of the production
+  conta, so every tick was contained and nothing was sent. 111 is now answered
+  on production: the aggregates cost ~1.1 s per 20 anchors. The discovery now
+  asks the window of the `estoques` collection group (one indexed range) and
+  projects only the families that moved, five per pipeline, ten pipelines at a
+  time; the module docblock and `constantesEstoque.ts` carry the measurements.
+  Mercado Livre's `bulkEstoquePlan.ts` has the same single-pipeline shape over a
+  larger catalogue.
 
 One member still has no producer, and it is a FINDING rather than an open
 question:

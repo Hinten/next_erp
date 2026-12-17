@@ -1,6 +1,8 @@
 import {
   aggregateTotals,
+  buildEnderecoEntrega,
   buildEntrega,
+  buildIdentidadeDest,
   buildImpostoXml,
   buildPagXml,
   buildTotalXml,
@@ -36,9 +38,11 @@ import {
   violacoesDoDocumento,
   ehMarketplace,
   gtinFiscal,
+  pagamentoSchema,
   type Endereco,
   type Filial,
   type FreteDoPedido,
+  type IntegracaoTipo,
   type ModalidadeFrete,
   type ModoGruposImposto,
   type Operacao,
@@ -78,7 +82,7 @@ const TPAG_DINHEIRO = String(FORMA_PAGAMENTO.dinheiro).padStart(2, '0');
 export function entregaDaOperacao(bundle: PedidoBundle): Endereco | null {
   if (bundle.operacao.ehExterior) return null;
   const { entrega } = bundle;
-  if (entrega.tipo === 'enderecoFiscal') return null;
+  if (entrega.tipo === 'enderecoFiscal' || entrega.tipo === 'comoDestinatario') return null;
   if (entrega.tipo === 'outroEndereco') return entrega.endereco;
   throw new NFeOrchestratorError(`pedido '${bundle.pedidoId}': ${entrega.motivo}`);
 }
@@ -136,7 +140,8 @@ export function ajusteDoItem(bundle: PedidoBundle, it: FiscalItem): AjusteIbsCbs
 /**
  * The part of a nota that can fail on operator-fixable data, projected ONCE
  * for both generation and the batch pre-flight so they cannot drift: the
- * delivery address (unresolvable → refused), the document rules (a nota SEFAZ
+ * delivery address (unresolvable → refused), the destinatário's identity
+ * (`validarDestinatario`), the document rules (a nota SEFAZ
  * would reject whatever its items say), the per-item projection (CFOP / NCM /
  * unidade / vDesc / imposto, in that order), and the `<entrega>` group's own
  * wire checks. Every failure is an `NFeOrchestratorError` naming the pedido.
@@ -156,9 +161,10 @@ function projetarNota(bundle: PedidoBundle, items: ReadonlyArray<FiscalItem>, em
     emitRtc,
     modoGruposFor(bundle),
   );
-  if (enderecoEntrega) assertEntregaEmitivel(bundle, enderecoEntrega);
+  const enderecoDest = validarEnderecos(bundle, enderecoEntrega);
+  validarDestinatario(bundle);
   const infIntermed = buildInfIntermed(bundle.integracao, bundle.operacao, bundle.integracaoPath);
-  return { genItems, enderecoEntrega, infIntermed };
+  return { genItems, enderecoDest, enderecoEntrega, infIntermed };
 }
 
 /**
@@ -285,13 +291,44 @@ function assertDocumentoEmitivel(
  * the batch path does not carry: it would consume the número and leave a
  * placeholder (#506).
  */
-function assertEntregaEmitivel(bundle: PedidoBundle, enderecoEntrega: Endereco): void {
+function validarEnderecos(bundle: PedidoBundle, enderecoEntrega: Endereco | null): Endereco {
   try {
-    buildEntrega(bundle.cliente, enderecoEntrega);
+    if (bundle.entrega.tipo === 'comoDestinatario') {
+      // No separate <entrega>. Validate the same location before allocation
+      // and pass its digits-only CEP to enderDest, keeping the pedido's cliente.
+      const local = buildEnderecoEntrega(bundle.enderecoDest);
+      return { ...bundle.enderecoDest, cep: local.CEP };
+    }
+    if (enderecoEntrega) buildEntrega(bundle.cliente, enderecoEntrega);
+    return bundle.enderecoDest;
   } catch (err) {
     if (err instanceof NFePartiesError) {
       throw new NFeOrchestratorError(
         `pedido '${bundle.pedidoId}': delivery address — ${err.message}`,
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * Dry-run the library's `buildIdentidadeDest` — the part of `dest` generation
+ * builds from the cadastro's kind, document and IE — so a destinatário the nota
+ * cannot identify (no kind, no document, a wrong check digit, an IE that is not
+ * one) fails as an operator-fixable `NFeOrchestratorError` (400) naming the
+ * pedido and the cliente, BEFORE a número is allocated. Left to generation it
+ * was neither: on the single path `POST /emitir` answered a bare 500, which
+ * apps/web reads as "the NF-e may have been sent" although nothing was written
+ * (return DEV-000026, 2026-12-17); on the batch path the class is not carried,
+ * so it would burn a número (#506).
+ */
+function validarDestinatario(bundle: PedidoBundle): void {
+  try {
+    buildIdentidadeDest(bundle.cliente, bundle.operacao.ehExterior);
+  } catch (err) {
+    if (err instanceof NFePartiesError) {
+      throw new NFeOrchestratorError(
+        `pedido '${bundle.pedidoId}': destinatário (cliente '${bundle.clienteId}') — ${err.message}`,
       );
     }
     throw err;
@@ -321,7 +358,11 @@ export function buildGeneratorInput(
   contingencia?: { readonly dhCont: Date | null; readonly xJust: string | null } | null,
   emitRtc?: boolean,
 ): GeneratorInput {
-  const { genItems, enderecoEntrega, infIntermed } = projetarNota(bundle, items, emitRtc === true);
+  const { genItems, enderecoDest, enderecoEntrega, infIntermed } = projetarNota(
+    bundle,
+    items,
+    emitRtc === true,
+  );
 
   // Compute frete value upfront so it can ride into both the totals
   // aggregator (NF-e level) and onto a det's prod.vFrete (item level)
@@ -380,7 +421,21 @@ export function buildGeneratorInput(
     { vFrete, vDesc },
     { emitRtc: emitRtc === true, grupos: modoGruposFor(bundle) },
   );
-  const payments = buildPaymentsFromPagamentos(bundle.pagamentos, {
+  // A freight the nota does not carry (FOB) is not paid by this nota either —
+  // take it out of the payments BEFORE the guard and the troco decision below,
+  // so it is neither a 866 nor turned into change. `<cobr>` reads the same list.
+  // On a marketplace the pedido-level discount (Mercado Livre's coupon) is the
+  // other amount a gross-recorded payment carries above vNF — see the function.
+  const { pagamentos: pagamentosDaNota, freteForaDaNota } = separarPagamentoDeFreteFob(
+    bundle.pagamentos,
+    {
+      vNF: totals.vNF,
+      frete: bundle.frete,
+      integracaoTipo: bundle.integracaoTipo,
+      descontoDoPedido: descontoDoPedidoNaNota(items, bundle),
+    },
+  );
+  const payments = buildPaymentsFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
     frete: bundle.frete,
   });
@@ -465,10 +520,19 @@ export function buildGeneratorInput(
         // both correct, with no route to the real explanation.
         const freteEmitente =
           bundle.frete?.modalidade === MODALIDADE_FRETE.cif && (bundle.frete.valorCobrado ?? 0) > 0;
-        const pista =
-          freteEmitente && bundle.pagamentos.length > 1
-            ? ` O frete é por conta do emitente (R$ ${(bundle.frete?.valorCobrado ?? 0).toFixed(2)}) e o pedido tem ${bundle.pagamentos.length} pagamentos — o ajuste que soma o frete ao pagamento só se aplica quando há UM único pagamento.`
-            : '';
+        let pista = '';
+        if (freteEmitente && bundle.pagamentos.length > 1) {
+          pista = ` O frete é por conta do emitente (R$ ${(bundle.frete?.valorCobrado ?? 0).toFixed(2)}) e o pedido tem ${bundle.pagamentos.length} pagamentos — o ajuste que soma o frete ao pagamento só se aplica quando há UM único pagamento.`;
+        } else if (freteForaDaNota.naoCasou != null) {
+          // The FOB freight explains the excess to the cent, but no pagamento
+          // could be identified as paying it — say so, or the operator reads
+          // "fix the pagamentos" with no route to the freight.
+          const motivo =
+            freteForaDaNota.naoCasou === 'ambiguo'
+              ? 'mais de um pagamento tem o valor do frete e não dá para saber qual deles é o frete'
+              : 'nenhum pagamento corresponde a ele';
+          pista = ` O frete (R$ ${freteForaDaNota.valor.toFixed(2)}) não é por conta do emitente e fica fora da nota, mas ${motivo} — confira os pagamentos.`;
+        }
         // On an over-payment, say WHY troco was not the answer — otherwise "fix
         // the pagamentos" reads as nonsense next to a footer showing a Troco.
         let pistaTroco = '';
@@ -502,7 +566,7 @@ export function buildGeneratorInput(
   // ONE instant for the nota and for the forecast window judged against it.
   const dhEmi = new Date();
   const rtc = emitRtc === true ? rtcDaNota(bundle, dhEmi, transpOpts.modFrete) : null;
-  const cobr = buildCobrFromPagamentos(bundle.pagamentos, {
+  const cobr = buildCobrFromPagamentos(pagamentosDaNota, {
     vNF: totals.vNF,
     frete: bundle.frete,
     // dVenc is a calendar date — read it in the issuer's legal time (#395).
@@ -520,7 +584,7 @@ export function buildGeneratorInput(
     filial: bundle.filial,
     operacao: bundle.operacao,
     cliente: bundle.cliente,
-    enderecoDest: bundle.enderecoDest,
+    enderecoDest,
     // The same value isInterstateFor decided the CFOPs with — the generator
     // decides idDest and emits <entrega> from it (#422).
     ...(enderecoEntrega ? { enderecoEntrega } : {}),
@@ -749,6 +813,28 @@ export function indTotFor(it: FiscalItem): '0' | '1' {
   return it.imposto.compoeValorTotalDaNFe === false ? '0' : '1';
 }
 
+/** Σ net subtotal (`it.vProd`) of the items that compose the NF-e total. */
+function vTotNetQueCompoe(items: ReadonlyArray<FiscalItem>): number {
+  return roundReais(items.reduce((sum, it) => sum + (indTotFor(it) !== '0' ? it.vProd : 0), 0));
+}
+
+/**
+ * The pedido-level `descontoTotal` that actually lowers vNF — what
+ * {@link apportionDescontos} spreads over the composing items. 0 when it is
+ * absent, not a finite positive number, or when no item composes the total
+ * (there is nothing to apportion it over, so it never reaches vNF). The ONE
+ * reader of the field, shared with {@link separarPagamentoDeFreteFob}, so the
+ * discount the payments are measured against is the discount the nota applied.
+ */
+export function descontoDoPedidoNaNota(
+  items: ReadonlyArray<FiscalItem>,
+  bundle: PedidoBundle,
+): number {
+  const rawTotal = Number((bundle.pedido as { descontoTotal?: unknown }).descontoTotal ?? 0);
+  const descontoTotal = Number.isFinite(rawTotal) && rawTotal > 0 ? roundReais(rawTotal) : 0;
+  return descontoTotal > 0 && vTotNetQueCompoe(items) > 0 ? descontoTotal : 0;
+}
+
 /**
  * Apportion the pedido-level `descontoTotal` across items, returning each item's
  * total `<vDesc>` (its unit discount `descontoUnitário × qtd` PLUS its share of
@@ -779,11 +865,10 @@ export function apportionDescontos(
   items: ReadonlyArray<FiscalItem>,
   bundle: PedidoBundle,
 ): number[] {
-  const rawTotal = Number((bundle.pedido as { descontoTotal?: unknown }).descontoTotal ?? 0);
-  const descontoTotal = Number.isFinite(rawTotal) && rawTotal > 0 ? roundReais(rawTotal) : 0;
+  const descontoTotal = descontoDoPedidoNaNota(items, bundle);
   const composes = items.map((it) => indTotFor(it) !== '0');
-  const vTotNet = roundReais(items.reduce((sum, it, i) => sum + (composes[i] ? it.vProd : 0), 0));
-  const apportion = descontoTotal > 0 && vTotNet > 0;
+  const vTotNet = vTotNetQueCompoe(items);
+  const apportion = descontoTotal > 0;
   const lastComposing = composes.lastIndexOf(true);
   let weightSoFar = 0;
   let allocated = 0;
@@ -802,6 +887,197 @@ export function apportionDescontos(
     }
     return roundReais(unitDesc + orderShare);
   });
+}
+
+/**
+ * `<xPag>` of the single tPag=99 payment {@link separarPagamentoDeFreteFob}
+ * sends for a marketplace pedido whose payments include a FOB freight or the
+ * pedido-level discount.
+ */
+export const DESCRICAO_PAGAMENTO_MARKETPLACE = 'Pagamento via marketplace';
+
+/** What {@link separarPagamentoDeFreteFob} decided about the freight. */
+export interface FreteForaDaNota {
+  /** The freight outside the nota (`frete.valorCobrado`, rounded); 0 when not applicable. */
+  readonly valor: number;
+  /**
+   * The payments were adjusted: on a marketplace, replaced by one tPag=99
+   * payment of vNF (also when only the pedido's discount, not a freight,
+   * explained the surplus — {@link valor} is then 0); elsewhere, a pagamento
+   * dropped or the lone one reduced by exactly {@link valor}.
+   */
+  readonly excluido: boolean;
+  /**
+   * The freight explains Σ vPag − vNF to the cent, yet no pagamento could be
+   * identified as paying it — `'nenhum'`: several pagamentos, none equal to
+   * it; `'ambiguo'`: several equal to it that the nota would tell apart.
+   * Nothing was changed; the caller's guard still throws and names the freight.
+   * `null` otherwise.
+   */
+  readonly naoCasou: 'nenhum' | 'ambiguo' | null;
+}
+
+/**
+ * Leave a freight the nota does not carry OUT of `<pag>` (and `<cobr>`).
+ *
+ * Under any modalidade but CIF (`'0'`) the freight is not in vNF — only CIF
+ * stamps `vFrete` (see `buildGeneratorInput`). But a channel can still have
+ * collected it from the buyer: Mercado Livre imports as FOB (`'1'`) and
+ * registers the shipment's own payment (`GET /shipments/{id}/payments`) as a
+ * second pagamento beside the order's, or folds `shipping_cost` into the
+ * order payment's `valor`. Both stay on the pedido on purpose — `valorCobrado`
+ * carries the freight under every modalidade and drives `pago` — so the fix
+ * lives HERE, in the nota's projection: a payment for a freight outside the
+ * nota is not a payment of the nota. Without it Σ vPag > vNF, and on a
+ * marketplace (no troco) that is cStat 866 on every order whose buyer paid
+ * shipping. Legacy Flutter hid it as a `<vTroco>` on every channel
+ * (`pedido_nfe_base.dart:1858`); a troco on a card payment is fiction.
+ *
+ * ⚠️ SCOPE — each bound is pinned by a test.
+ *
+ * **Marketplace** (`integracaoTipo` known and `ehMarketplace`, Lucas
+ * 2026-12-14): the recorded payments may carry, above vNF, the freight outside
+ * the nota (non-CIF, charged) PLUS the pedido-level discount the nota applied
+ * (`descontoDoPedido`, Lucas 2026-12-16). Mercado Livre is why the second term
+ * exists: its importer records a payment GROSS (`transaction_amount +
+ * shipping_cost`, legacy parity) while its coupon (`Σ coupon_amount`) lands in
+ * `descontoTotal` and lowers vNF, so a coupon order's surplus is freight +
+ * coupon — pedido 2000020217028288: 34.44 + 12.99 recorded, a 1.72 coupon,
+ * vNF 32.72 — and a coupon order with no freight carries the coupon alone.
+ * When `0 < Σ vPag − vNF ≤ freight + discount`, the recorded payments are
+ * replaced by ONE payment — tPag=99, vPag = vNF, xPag
+ * {@link DESCRICAO_PAGAMENTO_MARKETPLACE}, à vista, no `<card>`, no duplicata.
+ * The marketplace settles the money, so which recorded leg paid what does not
+ * need to be guessed. A surplus ABOVE that sum is explained by neither (a
+ * duplicated payment) and keeps the 866. A CIF freight is IN vNF and is never
+ * part of the allowance; Σ vPag is taken as the wire sends it, so the CIF
+ * single-payment override (already vNF) is never replaced. A null tipo is not
+ * a marketplace here: the description would claim one. Decided knowing the
+ * real card/PIX type stops reaching SEFAZ for these notas. Whether ML funds
+ * its coupon — so that it would be no discount on the nota at all — is an
+ * open accountant question; this keeps the nota's value as it was.
+ *
+ * **Every other channel** — only when the freight is outside the nota
+ * (`modalidade !== cif`) AND was charged (`valorCobrado > 0`); the discount
+ * plays no part. The exact rule below:
+ *  - Only when Σ vPag − vNF equals that freight **to the cent**. An excess of
+ *    10.01 against a 10.00 freight, or of TWICE the freight (the order payment
+ *    already folded `shipping_cost` in AND the shipment payment was registered
+ *    too — a real duplicate), changes nothing: the guard keeps throwing.
+ *  - A pagamento whose rounded `valor` equals the freight is dropped. When
+ *    SEVERAL match, one is dropped only if they are indistinguishable on the
+ *    nota — the same `<detPag>` and the same duplicata fields `<cobr>` reads
+ *    (`duplicata`, `vencimento`, `nFat`). Equal amounts alone do not make
+ *    them interchangeable: with `[dinheiro 10, duplicata 90, duplicata 10]`
+ *    dropping the wrong 10 keeps the freight's cash and cuts the merchandise
+ *    fatura to 90 (Codex, PR #2449). Otherwise nothing changes (`'ambiguo'`).
+ *  - Otherwise a LONE pagamento is reduced by the freight (it folded
+ *    `shipping_cost`), mirroring the CIF single-payment override.
+ *  - Otherwise (several pagamentos, none equal to the freight) nothing is
+ *    invented: `naoCasou: 'nenhum'` lets the guard name the freight.
+ * Channel-agnostic, and run BEFORE the troco decision, so a FOB freight is
+ * never turned into change on a cash sale either.
+ *
+ * Amounts are compared through `roundReais`, the same rounding
+ * `buildPaymentsFromPagamentos` and the Σ guard apply. Pure.
+ */
+export function separarPagamentoDeFreteFob(
+  pagamentos: ReadonlyArray<Pagamento>,
+  ctx: {
+    vNF: number;
+    frete: FreteDoPedido | null;
+    integracaoTipo?: IntegracaoTipo | null;
+    /** {@link descontoDoPedidoNaNota} — read on a marketplace only. */
+    descontoDoPedido?: number;
+  },
+): { pagamentos: ReadonlyArray<Pagamento>; freteForaDaNota: FreteForaDaNota } {
+  const nada = (valor: number, naoCasou: FreteForaDaNota['naoCasou'] = null) => ({
+    pagamentos,
+    freteForaDaNota: { valor, excluido: false, naoCasou },
+  });
+  const frete = ctx.frete;
+  const valorFreteFob =
+    frete == null || frete.modalidade === MODALIDADE_FRETE.cif
+      ? 0
+      : roundReais(frete.valorCobrado ?? 0);
+  // `!(x > 0)` also folds a NaN to 0.
+  const valorFrete = valorFreteFob > 0 ? valorFreteFob : 0;
+
+  const marketplace = ctx.integracaoTipo != null && ehMarketplace(ctx.integracaoTipo);
+  if (marketplace) {
+    const descontoBruto = roundReais(ctx.descontoDoPedido ?? 0);
+    const desconto = descontoBruto > 0 ? descontoBruto : 0;
+    const permitido = roundReais(valorFrete + desconto);
+    // Σ as the WIRE would send it: the CIF single-payment override has already
+    // made a lone payment equal vNF, and that payment keeps its real tPag.
+    const somaNaNota = roundReais(
+      buildPaymentsFromPagamentos(pagamentos, { vNF: ctx.vNF, frete }).reduce(
+        (sum, pay) => sum + pay.vPag,
+        0,
+      ),
+    );
+    const excessoNaNota = roundReais(somaNaNota - ctx.vNF);
+    if (excessoNaNota > 0 && excessoNaNota <= permitido) {
+      const unico = pagamentoSchema.parse({
+        valor: roundReais(ctx.vNF),
+        forma_de_pagamento: FORMA_PAGAMENTO.outros,
+        descricaoPagamento: DESCRICAO_PAGAMENTO_MARKETPLACE,
+        aVista: true,
+        duplicata: false,
+      });
+      return {
+        pagamentos: [unico],
+        freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
+      };
+    }
+    return nada(valorFrete);
+  }
+
+  if (!(valorFrete > 0)) return nada(0);
+  const pagantes = pagamentos.filter((p) => p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento);
+  const soma = roundReais(pagantes.reduce((sum, p) => sum + roundReais(p.valor), 0));
+  const excesso = roundReais(soma - ctx.vNF);
+  if (excesso !== valorFrete) return nada(valorFrete);
+
+  const candidatos: number[] = [];
+  pagamentos.forEach((p, i) => {
+    if (
+      p.forma_de_pagamento !== FORMA_PAGAMENTO.sem_pagamento &&
+      roundReais(p.valor) === valorFrete
+    ) {
+      candidatos.push(i);
+    }
+  });
+  if (candidatos.length > 1) {
+    const naNota = (p: Pagamento) =>
+      JSON.stringify({
+        pag: buildPaymentsFromPagamentos([p])[0],
+        duplicata: p.duplicata,
+        vencimento: p.vencimento ?? null,
+        nFat: p.nFat ?? null,
+      });
+    const primeiro = naNota(pagamentos[candidatos[0]!]!);
+    if (candidatos.some((i) => naNota(pagamentos[i]!) !== primeiro)) {
+      return nada(valorFrete, 'ambiguo');
+    }
+  }
+  const doFrete = candidatos.length > 0 ? candidatos[candidatos.length - 1]! : -1;
+  if (doFrete !== -1) {
+    return {
+      pagamentos: pagamentos.filter((_, i) => i !== doFrete),
+      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
+    };
+  }
+  if (pagantes.length === 1) {
+    const unico = pagantes[0]!;
+    return {
+      pagamentos: pagamentos.map((p) =>
+        p === unico ? { ...p, valor: roundReais(roundReais(p.valor) - valorFrete) } : p,
+      ),
+      freteForaDaNota: { valor: valorFrete, excluido: true, naoCasou: null },
+    };
+  }
+  return nada(valorFrete, 'nenhum');
 }
 
 /**
