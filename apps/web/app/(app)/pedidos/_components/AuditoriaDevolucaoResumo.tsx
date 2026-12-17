@@ -185,6 +185,13 @@ export function AuditoriaDevolucaoResumo({ auditoria }: { auditoria: AuditoriaDe
         <CartaoTarifas tarifas={auditoria.tarifas} />
         <CartaoReputacao reputacao={auditoria.reputacao} />
       </SimpleGrid>
+      {auditoria.status === STATUS_AUDITORIA_DEVOLUCAO.pendente &&
+        auditoria.motivoIndisponivel !== null && (
+          <Alert color="yellow" title="Última consulta falhou">
+            {rotuloMotivoAuditoria(auditoria.motivoIndisponivel)} O resultado abaixo é o da última
+            consulta bem-sucedida.
+          </Alert>
+        )}
       {auditoria.status === STATUS_AUDITORIA_DEVOLUCAO.pendente && (
         <Text size="sm" c="dimmed">
           O sistema vai reconferir automaticamente.

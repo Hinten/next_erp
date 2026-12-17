@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import {
   CANAL_AUDITORIA_DEVOLUCAO,
   CHAVE_AUDITORIA_DEVOLUCAO,
+  MOTIVO_AUDITORIA_INDISPONIVEL,
   STATUS_AUDITORIA_DEVOLUCAO,
   VEREDITO_REPUTACAO_DEVOLUCAO,
   VEREDITO_REPUTACAO_DEVOLUCAO_LABELS,
@@ -89,6 +90,18 @@ describe('AuditoriaDevolucaoPanel', () => {
     expect(screen.getByRole('link', { name: 'Abrir devolução' }).getAttribute('href')).toBe(
       '/pedidos/entradas/entrada-1/editar',
     );
+  });
+
+  it('a pending audit whose last check failed says so, and that the verdict shown is older', () => {
+    renderPanel(
+      incidente({
+        conferidoEmUs: AGORA,
+        motivoIndisponivel: MOTIVO_AUDITORIA_INDISPONIVEL.contaDesconectada,
+      }),
+    );
+    expect(screen.getByText('Última consulta falhou')).toBeTruthy();
+    expect(screen.getByText(/A conta do marketplace está desconectada/)).toBeTruthy();
+    expect(screen.queryByText('Auditoria indisponível')).toBeNull();
   });
 
   it('a never-checked stub says so (no fabricated dates)', () => {
