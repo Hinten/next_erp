@@ -1,14 +1,15 @@
 'use client';
 
-import { query, where, limit, type Firestore } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import { documentoCliente } from '@/lib/clientes/documento';
 import { useState } from 'react';
 import { Anchor, Button, Stack } from '@mantine/core';
 import { IconExternalLink } from '@tabler/icons-react';
 import { PERM } from '@delfrance/auth';
-import { RECENCY_SORT } from '@delfrance/schemas';
-import { clientePhoneSearchQuery, describeClienteOption } from './clientePhoneSearch';
+import { RECENCY_SORT, type Cliente } from '@delfrance/schemas';
+import { buscarClientesPorTelefone, describeClienteOption } from './clientePhoneSearch';
 import { clienteCollection } from '@/lib/data/clienteCollection';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { refDeClienteOuNull } from '@/lib/data/readClienteByRef';
 import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { usePermission } from '@/lib/auth';
@@ -38,12 +39,23 @@ import { ClienteQuickCreateModal } from './ClienteQuickCreateModal';
 const INITIAL_LIMIT = 5;
 const SEARCH_FIELDS = ['nome', 'cpf_cnpj', 'idEstrangeiro', 'email', 'telefone'];
 
-function searchDocumento(db: Firestore, term: string, max: number) {
-  const value = documentoCliente(term);
-  return value
-    ? query(clienteCollection.ref(db, {}), where('cpf_cnpj', '==', value), limit(max))
-    : null;
-}
+/**
+ * A valid CPF/CNPJ is answered by exact equality alone — one-shot, like the
+ * phone search: a live `cpf_cnpj ==` Listen walked all of `clientes` on
+ * Firestore Enterprise (131,582 docs, 138k read units and 20.8 s for a miss,
+ * measured on production). Rows are RAW, like the primary pipeline's.
+ */
+const BUSCA_POR_DOCUMENTO = {
+  match: documentoCliente,
+  run: async (db: Firestore, cpf_cnpj: string, max: number) => {
+    const rows = await lookupByValue(db, {
+      source: { collection: clienteCollection },
+      where: { field: 'cpf_cnpj', op: '==', value: cpf_cnpj },
+      limit: max,
+    });
+    return rows.map((r) => ({ id: r.id, data: r.data as Cliente }));
+  },
+};
 
 export interface ClientePickerProps {
   /** RHF field path — keys the per-instance "Recentes" cache. */
@@ -87,8 +99,8 @@ export function ClientePicker({
         labelField="nome"
         searchFields={SEARCH_FIELDS}
         optionHintField="cpf_cnpj"
-        exclusiveSearchQuery={searchDocumento}
-        extraSearchQuery={clientePhoneSearchQuery}
+        exclusiveSearch={BUSCA_POR_DOCUMENTO}
+        extraSearch={buscarClientesPorTelefone}
         optionDescription={describeClienteOption}
         fieldName={fieldName}
         label={label}
