@@ -564,7 +564,7 @@ test.describe.serial('Entradas — lista + criação + distinção visual', () =
   }) => {
     await page.goto('/pedidos/entradas');
     const busca = page.getByRole('search', { name: 'Referência da devolução' });
-    await busca.getByText('NF-e', { exact: true }).click();
+    await busca.locator('label').filter({ hasText: 'NF-e' }).click();
     const input = busca.getByLabel('NF-e de origem');
     await input.fill(String(nfNumeracao));
     await input.press('Enter');
