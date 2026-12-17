@@ -105,7 +105,7 @@ function incidente(overrides: Partial<Incidente> = {}): Incidente {
 function renderTabWithIncidente(inc: Incidente) {
   snapState.current = { data: [{ id: 'inc-1', data: inc }], loading: false, error: undefined };
   render(
-    <MantineTestProvider allowSavedDeletion>
+    <MantineTestProvider>
       <IncidentesTab pedidoId="ped-1" />
     </MantineTestProvider>,
   );
@@ -169,7 +169,7 @@ const flushRef: { current: IncidenteFlush | null } = { current: null };
 // referentially identical element, so a module-level constant would make
 // `rerender` a no-op and every "the snapshot changed" assertion vacuous.
 const tab = () => (
-  <MantineTestProvider allowSavedDeletion>
+  <MantineTestProvider>
     <IncidentesTab pedidoId="ped-1" flushRef={flushRef} />
   </MantineTestProvider>
 );
@@ -376,7 +376,7 @@ describe('IncidentesTab — the resolução lock re-arms from live data (#1250)'
     const onSubmit = vi.fn((event: FormEvent) => event.preventDefault());
     snapState.current = snapshotOf(incidente());
     render(
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <form onSubmit={onSubmit}>
           <IncidentesTab pedidoId="ped-1" flushRef={flushRef} />
         </form>
@@ -428,7 +428,7 @@ function renderRows(
     error: undefined,
   };
   return render(
-    <MantineTestProvider allowSavedDeletion>
+    <MantineTestProvider>
       <IncidentesTab pedidoId="ped-1" flushRef={flushRef} {...props} />
     </MantineTestProvider>,
   );
@@ -614,7 +614,7 @@ describe("IncidentesTab — an unbound Amazon line's link button", () => {
       error: undefined,
     };
     render(
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <IncidentesTab pedidoId="ped-1" {...props} />
       </MantineTestProvider>,
     );

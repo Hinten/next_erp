@@ -1,6 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useRef, useState } from 'react';
 import {
   ActionIcon,
@@ -134,7 +133,6 @@ export function PagamentosSection({
    */
   pedidoCobertura?: PedidoCoberturaInput;
 }) {
-  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const q = useMemo(() => {
     const base = pagamentoCollection.ref(getFirebaseFirestore(), { pedidoId });
     return buildQuery(base, [orderByField('dataCadastro', 'desc')]);
@@ -372,7 +370,7 @@ export function PagamentosSection({
   }
 
   async function handleDelete() {
-    if (!deleteTarget || !canDeleteNow()) return;
+    if (!deleteTarget) return;
     setDeleting(true);
     try {
       await deletePagamento(createClientPedidoPort(getFirebaseFirestore()), {
@@ -822,7 +820,7 @@ export function PagamentosSection({
                 pagamento={pgto}
                 disabled={disabled}
                 onEdit={() => openEdit(id, pgto)}
-                onDelete={canDelete ? () => setDeleteTarget({ id, baseline: pgto }) : undefined}
+                onDelete={() => setDeleteTarget({ id, baseline: pgto })}
                 onAfterChange={reconcileEstado}
               />
             ))}
@@ -831,7 +829,7 @@ export function PagamentosSection({
       )}
 
       <Modal
-        opened={canDelete && deleteTarget !== null}
+        opened={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
         title="Excluir pagamento"
         centered
@@ -892,7 +890,7 @@ function PagamentoRow({
   pagamento: Pagamento;
   disabled?: boolean;
   onEdit: () => void;
-  onDelete?: () => void;
+  onDelete: () => void;
   /** Re-run the pedido estado reconcile after an inline status change. */
   onAfterChange: () => Promise<void>;
 }) {
@@ -964,18 +962,16 @@ function PagamentoRow({
             <Button type="button" size="xs" variant="light" onClick={onEdit} disabled={disabled}>
               Editar
             </Button>
-            {onDelete && (
-              <Button
-                type="button"
-                size="xs"
-                variant="light"
-                color="red"
-                onClick={onDelete}
-                disabled={disabled}
-              >
-                Excluir
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="xs"
+              variant="light"
+              color="red"
+              onClick={onDelete}
+              disabled={disabled}
+            >
+              Excluir
+            </Button>
           </Group>
         </Table.Td>
       </Table.Tr>

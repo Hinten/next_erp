@@ -1,4 +1,3 @@
-import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Page } from '@playwright/test';
 import {
   cleanupAmazonFixtures,
@@ -68,35 +67,32 @@ test.describe('Vínculos Amazon e2e — aba Amazon do produto', () => {
     await cleanupAmazonFixtures(prefix);
   });
 
-  superUserTest(
-    'unlinks a SKU by deleting its link document, without calling Amazon',
-    async ({ page }) => {
-      const requisicoes = await instalarCintoAmazon(page);
-      const { linkId, sku } = vinculo;
+  test('unlinks a SKU by deleting its link document, without calling Amazon', async ({ page }) => {
+    const requisicoes = await instalarCintoAmazon(page);
+    const { linkId, sku } = vinculo;
 
-      await page.goto(`/produtos/${produtoId}/editar`);
-      await page.getByRole('tab', { name: 'Amazon', exact: true }).click({ timeout: 30_000 });
-      const linha = page.getByTestId(`amazon-vinculo-${linkId}`);
-      await expect(linha).toContainText(sku, { timeout: 30_000 });
-      await expect(linha).toContainText(`Conta: ${conta}`, { timeout: 30_000 });
-      await expect(linha).not.toContainText('não encontrada');
+    await page.goto(`/produtos/${produtoId}/editar`);
+    await page.getByRole('tab', { name: 'Amazon', exact: true }).click({ timeout: 30_000 });
+    const linha = page.getByTestId(`amazon-vinculo-${linkId}`);
+    await expect(linha).toContainText(sku, { timeout: 30_000 });
+    await expect(linha).toContainText(`Conta: ${conta}`, { timeout: 30_000 });
+    await expect(linha).not.toContainText('não encontrada');
 
-      await linha.getByRole('button', { name: `Desvincular o SKU ${sku}` }).click();
-      const dialogo = page.getByRole('dialog', { name: 'Desvincular SKU da Amazon' });
-      await expect(dialogo).toContainText('A Amazon não é chamada');
-      // Opening the confirmation deletes nothing.
-      expect(await vinculoAmazonExiste(produtoId, linkId)).toBe(true);
+    await linha.getByRole('button', { name: `Desvincular o SKU ${sku}` }).click();
+    const dialogo = page.getByRole('dialog', { name: 'Desvincular SKU da Amazon' });
+    await expect(dialogo).toContainText('A Amazon não é chamada');
+    // Opening the confirmation deletes nothing.
+    expect(await vinculoAmazonExiste(produtoId, linkId)).toBe(true);
 
-      await dialogo
-        .getByRole('button', { name: 'Desvincular', exact: true })
-        .click({ timeout: 30_000 });
-      await expect(page.getByText('Nenhum SKU da Amazon vinculado a este produto')).toBeVisible({
-        timeout: 30_000,
-      });
-      expect(await vinculoAmazonExiste(produtoId, linkId)).toBe(false);
-      // The confirmation sits inside the produto's form: it neither saved nor left it.
-      await expect(page).toHaveURL(new RegExp(`/produtos/${produtoId}/editar$`));
-      expect(requisicoes).toEqual([]);
-    },
-  );
+    await dialogo
+      .getByRole('button', { name: 'Desvincular', exact: true })
+      .click({ timeout: 30_000 });
+    await expect(page.getByText('Nenhum SKU da Amazon vinculado a este produto')).toBeVisible({
+      timeout: 30_000,
+    });
+    expect(await vinculoAmazonExiste(produtoId, linkId)).toBe(false);
+    // The confirmation sits inside the produto's form: it neither saved nor left it.
+    await expect(page).toHaveURL(new RegExp(`/produtos/${produtoId}/editar$`));
+    expect(requisicoes).toEqual([]);
+  });
 });

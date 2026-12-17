@@ -551,7 +551,7 @@ function renderEditor(
 ) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <MantineTestProvider allowSavedDeletion>
+    <MantineTestProvider>
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
     </MantineTestProvider>
   );
@@ -1821,7 +1821,7 @@ describe('ShopeeEditor — republish an existing link, never a first publish', (
       link(id, { estadoAnuncio: null, ...extra }).data as ProdutoShopeeLink;
     const linhaDeAcoes = (l: ProdutoShopeeLink) =>
       render(
-        <MantineTestProvider allowSavedDeletion>
+        <MantineTestProvider>
           <div data-testid="linha-de-acoes">
             <AcoesAnuncioShopee contaId="int-1" linkDocId="L-x" link={l} acoes={acoesComTudo} />
           </div>
@@ -5262,7 +5262,7 @@ describe('ShopeeEditor — unsaved drafts and the page’s leave-guard (#1911 P1
     h.links = [rascunho('L-rasc')];
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const tela = (mode: 'visible' | 'hidden') => (
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <QueryClientProvider client={qc}>
           <Activity mode={mode}>
             <ShopeeEditor produtoId="prod-1" db={{} as Firestore} onDirtyChange={onDirtyChange} />
@@ -6366,7 +6366,7 @@ describe('ShopeeEditor — «Publicar» on a draft (#1911 P11)', () => {
     }
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <QueryClientProvider client={qc}>
           <ComOFormularioDoProduto />
         </QueryClientProvider>
@@ -7753,7 +7753,7 @@ describe('ShopeeEditor — the P11 review fixes on the tab (#1911 batch-B review
     }
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const ui = (fora: boolean) => (
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <QueryClientProvider client={qc}>
           <ComOFormularioLimpo fora={fora} />
         </QueryClientProvider>

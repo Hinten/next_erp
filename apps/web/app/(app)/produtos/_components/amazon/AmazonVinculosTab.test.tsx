@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { FirebaseError, initializeApp } from 'firebase/app';
 import { getFirestore, type CollectionReference, type DocumentReference } from 'firebase/firestore';
+import { PERM } from '@delfrance/auth';
 import { SectionTabs } from '@delfrance/ui';
 
 import { LIMITE_FILHOS_DESVINCULO_AMAZON } from '@/lib/amazon/vinculo';
@@ -18,7 +19,6 @@ import { MantineTestProvider } from '@/lib/testing/mantine';
 type Doc = { id: string; dados: Record<string, unknown> };
 
 const h = vi.hoisted(() => ({
-  superUser: true,
   /** `produtos/{id}` → its `prodAmazon` docs. */
   particoes: new Map<string, { id: string; dados: Record<string, unknown> }[]>(),
   /** What the tab's own read says of its source: `true`, or the one produto read from the cache. */
@@ -124,7 +124,7 @@ const novoClient = () =>
 /** The tab inside a REAL outer form, as ObjectView holds it, with the app's own query defaults. */
 function montar(props: Partial<Props> = {}, client = novoClient()) {
   const arvore = (p: Partial<Props>) => (
-    <MantineTestProvider allowSavedDeletion={h.superUser}>
+    <MantineTestProvider>
       <QueryClientProvider client={client}>
         <form data-testid="form-do-produto" onSubmit={salvarProduto}>
           <AmazonVinculosTab
@@ -155,7 +155,6 @@ async function abrirDesvinculo(sku: string) {
 const apagados = () => h.deleteDoc.mock.calls.map(([ref]) => (ref as DocumentReference).path);
 
 beforeEach(() => {
-  h.superUser = true;
   h.particoes.clear();
   h.doCache = false;
   h.lidas = [];
@@ -328,7 +327,7 @@ describe('AmazonVinculosTab — the list', () => {
   it('reads nothing while its tab was never opened, and lists once it is', async () => {
     h.particoes.set('p1', [link('l1', 'SKU-1')]);
     render(
-      <MantineTestProvider allowSavedDeletion={h.superUser}>
+      <MantineTestProvider>
         <QueryClientProvider client={new QueryClient()}>
           <SectionTabs
             sections={['Dados gerais', 'Amazon']}
@@ -352,12 +351,13 @@ describe('AmazonVinculosTab — the list', () => {
 });
 
 describe('AmazonVinculosTab — the unlink', () => {
-  it('hides unlinking from a regular operator', async () => {
+  it('asks for the produto DELETE bit, and without it offers no unlink', async () => {
     h.particoes.set('p1', [link('l1', 'SKU-1')]);
-    h.superUser = false;
+    h.podeExcluir = false;
     montar();
     await screen.findByTestId('amazon-vinculo-l1');
     expect(screen.queryByRole('button', { name: /Desvincular/ })).toBeNull();
+    expect(new Set(h.permissoes)).toEqual(new Set([PERM.produto.delete]));
   });
 
   it('a childless produto: the modal says what happens, then ONE server read, ONE delete, and the list is re-read', async () => {

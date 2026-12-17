@@ -214,7 +214,7 @@ function renderManager(
   const priceEditsRef: React.MutableRefObject<VariationPriceEdits | null> = { current: null };
   const conversionRef: React.MutableRefObject<VariationConversion | null> = { current: null };
   const renderTree = (nextOptions: ManagerOptions = options) => (
-    <MantineTestProvider allowSavedDeletion>
+    <MantineTestProvider>
       <VariationManager
         produtoId="p1"
         db={db}
@@ -251,7 +251,7 @@ function renderAssistantSelection(initialUids: string[], availableGroups: GrupoC
   function Host() {
     const [uids, setUids] = useState(initialUids);
     return (
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <VariationManager
           produtoId="p1"
           db={db}
@@ -315,7 +315,7 @@ function PricingHarness({
   const [divergentChildren, setDivergentChildren] = useState(0);
   captureForm(form);
   return (
-    <MantineTestProvider allowSavedDeletion>
+    <MantineTestProvider>
       <FormProvider {...form}>
         {withToggle && (
           <Controller
@@ -1134,7 +1134,7 @@ describe('VariationManager — the first real variants', () => {
     const { result } = renderHook(() => useForm({ defaultValues: parent }));
     const conversionRef: React.MutableRefObject<VariationConversion | null> = { current: null };
     render(
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <FormProvider {...result.current}>
           <VariationManager
             produtoId="p1"

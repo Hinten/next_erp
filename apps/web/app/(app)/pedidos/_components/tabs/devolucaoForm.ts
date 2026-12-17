@@ -43,7 +43,6 @@ export interface DevolucaoEditRow {
   source: ItemDoPedido;
   /** Staged-deletion marker (excluded from the rebuilt map; in-tab undo). */
   _delete: boolean;
-  saved?: boolean;
 }
 
 type ItensDevolvidos = Record<string, Record<string, ItemDoPedido[]>> | null | undefined;

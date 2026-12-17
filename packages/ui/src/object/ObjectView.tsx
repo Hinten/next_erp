@@ -311,6 +311,8 @@ export interface ObjectViewProps<S extends ZodObject<ZodRawShape>, C extends Zod
   deleteLabel?: string;
   /** Hide delete button. Default true. */
   canDelete?: boolean;
+  /** Apply the host deletion policy to staged item removals. Default true. */
+  protectSavedItems?: boolean;
   /**
    * Optional confirmation message shown before invoking `onDelete`. When
    * omitted, falls back to `window.confirm` with a generic message.
@@ -374,6 +376,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   onDelete,
   deleteLabel = 'Excluir',
   canDelete = true,
+  protectSavedItems = true,
   deleteConfirmMessage,
   createdAtField: createdAtFieldProp,
   modifiedAtField: modifiedAtFieldProp,
@@ -470,7 +473,9 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     if (preparedTransforms.length === 0 && !validate && !requiredCreationKey) return base;
     const wrapped: Resolver<FieldValues> = async (values, ctx, opts) => {
       // Copy-on-write: `values` is RHF's live object and must not be mutated.
-      let prepared = applyPrepareForSave(values as Record<string, unknown>, preparedTransforms);
+      let prepared = stripDraftRowFlags(
+        applyPrepareForSave(values as Record<string, unknown>, preparedTransforms),
+      ) as Record<string, unknown>;
       // Validate legacy edits with a missing required creation date. The
       // transaction reads and stamps the stored field when the edit commits.
       if (requiredCreationKey && prepared[requiredCreationKey] == null)
@@ -785,7 +790,13 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
     // reflects what was actually persisted.
     const raw = form.getValues() as Record<string, unknown>;
     const isUpdate = !!internalId;
-    if (isUpdate && canDeleteSavedRowsNow && !canDeleteSavedRowsNow() && hasSavedDeletion(raw)) {
+    if (
+      isUpdate &&
+      protectSavedItems &&
+      canDeleteSavedRowsNow &&
+      !canDeleteSavedRowsNow() &&
+      hasSavedDeletion(raw)
+    ) {
       setSubmitError('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
       return;
     }
@@ -1093,7 +1104,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
   const sectionsApi = useMemo<ObjectViewSections>(
     () => ({
       activeSection: effectiveSection,
-      savedRecord: !!internalId,
+      protectSavedItems: !!internalId && protectSavedItems,
       goToSection: (section) => {
         if (!sections?.includes(section)) return;
         flushSync(() => setActiveSection(section));
@@ -1101,7 +1112,7 @@ export function ObjectView<S extends ZodObject<ZodRawShape>, C extends ZodTypeAn
       sectionOfField: (fieldKey) => sectionOf.get(fieldKey) ?? null,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the sections' VALUES: callers pass an inline array, and a plain `sections` dep makes the compiler drop this memo
-    [effectiveSection, internalId, sections?.join('|'), sectionOf],
+    [effectiveSection, internalId, protectSavedItems, sections?.join('|'), sectionOf],
   );
 
   // Tabs containing invalid fields. Computed inline on purpose: RHF mutates

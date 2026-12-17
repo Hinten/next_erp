@@ -1,6 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import {
   Alert,
@@ -173,7 +172,6 @@ function IncidentesManager({
   onDirtyChange?: (dirty: boolean) => void;
   flushRef?: MutableRefObject<IncidenteFlush | null>;
 }) {
-  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const q = useMemo(() => {
     const base = incidenteCollection.ref(getFirebaseFirestore(), { pedidoId });
     return buildQuery(base, [orderByField('timestamp', 'desc')]);
@@ -416,7 +414,6 @@ function IncidentesManager({
   }
 
   function togglePendingDelete(id: string) {
-    if (!pendingDeleteIds.has(id) && !canDeleteNow()) return;
     setSaveError(null);
     setPendingDeleteIds((current) => {
       const next = new Set(current);
@@ -427,10 +424,6 @@ function IncidentesManager({
   }
 
   const flushPending = useCallback(async (): Promise<boolean> => {
-    if (pendingDeleteIds.size > 0 && !canDeleteNow()) {
-      setSaveError('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
-      return false;
-    }
     if (!(await saveDraft())) return false;
     if (pendingDeleteIds.size === 0) return true;
 
@@ -439,10 +432,6 @@ function IncidentesManager({
     const remaining = new Set(pendingDeleteIds);
     try {
       for (const incidenteId of pendingDeleteIds) {
-        if (!canDeleteNow()) {
-          setSaveError('Desfaça as exclusões pendentes para salvar sem acesso de Super user.');
-          return false;
-        }
         await deleteIncidente(createClientPedidoPort(getFirebaseFirestore()), {
           pedidoId,
           incidenteId,
@@ -467,7 +456,7 @@ function IncidentesManager({
     } finally {
       setSaving(false);
     }
-  }, [canDeleteNow, pendingDeleteIds, pedidoId, saveDraft]);
+  }, [pendingDeleteIds, pedidoId, saveDraft]);
 
   useEffect(() => {
     if (!flushRef) return;
@@ -773,21 +762,17 @@ function IncidentesManager({
                       >
                         Editar
                       </Button>
-                      {canDelete && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="subtle"
-                          color="red"
-                          leftSection={<IconTrash size={14} />}
-                          onClick={() => togglePendingDelete(id)}
-                          disabled={
-                            disabled || editing !== null || saving || isResolucaoLocked(inc)
-                          }
-                        >
-                          Excluir
-                        </Button>
-                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="subtle"
+                        color="red"
+                        leftSection={<IconTrash size={14} />}
+                        onClick={() => togglePendingDelete(id)}
+                        disabled={disabled || editing !== null || saving || isResolucaoLocked(inc)}
+                      >
+                        Excluir
+                      </Button>
                     </>
                   )}
                 </Group>

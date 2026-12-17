@@ -1,7 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
-
 import { useState } from 'react';
 import { ActionIcon, Button, Divider, Group, Stack, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -89,7 +87,6 @@ export function VolumesEditor({ form, db, disabled, maxVolumes }: VolumesEditorP
   return (
     <CamposVolumes
       volumes={volumes}
-      savedCount={form.formState.defaultValues?.freteInicial?.volumes?.length}
       update={update}
       adicionarVolume={adicionarVolume}
       adicionando={adicionando}
@@ -107,7 +104,6 @@ export function CamposVolumes({
   disabled,
   maxVolumes,
   compacto,
-  savedCount = 0,
 }: {
   volumes: VolumeFormState[];
   update: (next: VolumeFormState[]) => void;
@@ -116,9 +112,7 @@ export function CamposVolumes({
   disabled?: boolean;
   maxVolumes?: number;
   compacto?: boolean;
-  savedCount?: number;
 }) {
-  const { allowed, canDeleteNow } = useSavedDeletion();
   const setVolume = (index: number, patch: Partial<VolumeFormState>) => {
     update(volumes.map((v, i) => (i === index ? { ...v, ...patch } : v)));
   };
@@ -173,22 +167,17 @@ export function CamposVolumes({
             <Text size="sm" fw={500}>
               Volume {index + 1}
             </Text>
-            {(index >= savedCount || allowed) && (
-              <ActionIcon
-                type="button"
-                color="red"
-                variant="subtle"
-                size="sm"
-                onClick={() => {
-                  if (index >= savedCount || canDeleteNow())
-                    update(volumes.filter((_, i) => i !== index));
-                }}
-                aria-label={`Remover volume ${index + 1}`}
-                disabled={disabled}
-              >
-                ✕
-              </ActionIcon>
-            )}
+            <ActionIcon
+              type="button"
+              color="red"
+              variant="subtle"
+              size="sm"
+              onClick={() => update(volumes.filter((_, i) => i !== index))}
+              aria-label={`Remover volume ${index + 1}`}
+              disabled={disabled}
+            >
+              ✕
+            </ActionIcon>
           </Group>
           <Group gap="xs" align="end">
             {num('Altura (cm)', vol.dimensoes?.altura ?? null, (v) =>

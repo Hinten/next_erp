@@ -1,6 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo } from 'react';
 import { ActionIcon, Alert, Button, Group, Stack, Text, TextInput } from '@mantine/core';
 import type { UseFormReturn } from 'react-hook-form';
@@ -61,12 +60,6 @@ const REGRAS_DO_AJUSTE: ReadonlySet<RegraDocumento> = new Set([
  * date is unknown here, so a future competência is judged at emission only.
  */
 export function AjusteRtcSection({ form, db, disabled }: AjusteRtcSectionProps) {
-  const { allowed, canDeleteNow } = useSavedDeletion();
-  const savedItems = form.formState.defaultValues?._itensFlat;
-  const savedField = (index: number) => {
-    const id = form.getValues(`_itensFlat.${index}._rowId`);
-    return savedItems?.some((row) => row?._rowId === id && row?.ajusteRtc != null) ?? false;
-  };
   const itensFlat = (form.watch('_itensFlat') ?? []) as FlatItem[];
   const operacaoOuterRef = form.watch('operacaoPedidoOuterRef');
 
@@ -115,7 +108,6 @@ export function AjusteRtcSection({ form, db, disabled }: AjusteRtcSectionProps) 
   if (grupo == null && !linhas.some(({ item }) => item.ajusteRtc != null)) return null;
 
   const setAjuste = (index: number, next: AjusteRtcItem | null) => {
-    if (next === null && savedField(index) && !canDeleteNow()) return;
     form.setValue(`_itensFlat.${index}.ajusteRtc`, next, {
       shouldDirty: true,
       shouldValidate: true,
@@ -136,20 +128,11 @@ export function AjusteRtcSection({ form, db, disabled }: AjusteRtcSectionProps) 
         <Text fw={500}>
           {grupo != null ? TITULO_DO_GRUPO[grupo] : 'Ajuste de IBS/CBS por item'}
         </Text>
-        {grupo == null &&
-          linhas.some(
-            ({ item, index }) => item.ajusteRtc != null && (!savedField(index) || allowed),
-          ) && (
-            <Button
-              type="button"
-              size="xs"
-              variant="light"
-              onClick={limparTodos}
-              disabled={disabled}
-            >
-              Limpar valores
-            </Button>
-          )}
+        {grupo == null && (
+          <Button type="button" size="xs" variant="light" onClick={limparTodos} disabled={disabled}>
+            Limpar valores
+          </Button>
+        )}
       </Group>
       <Text size="sm" c="dimmed">
         Os valores de IBS e CBS que cada item transfere, ajusta ou estorna. A classificação
@@ -202,18 +185,16 @@ export function AjusteRtcSection({ form, db, disabled }: AjusteRtcSectionProps) 
                 disabled={disabled}
               />
             )}
-            {(!savedField(index) || allowed) && (
-              <ActionIcon
-                type="button"
-                color="red"
-                variant="subtle"
-                onClick={() => setAjuste(index, null)}
-                aria-label={`Remover ajuste do item ${i + 1}`}
-                disabled={disabled || a == null}
-              >
-                ✕
-              </ActionIcon>
-            )}
+            <ActionIcon
+              type="button"
+              color="red"
+              variant="subtle"
+              onClick={() => setAjuste(index, null)}
+              aria-label={`Remover ajuste do item ${i + 1}`}
+              disabled={disabled || a == null}
+            >
+              ✕
+            </ActionIcon>
           </Group>
         );
       })}

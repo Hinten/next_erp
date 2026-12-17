@@ -163,13 +163,13 @@ function renderManager() {
     );
   }
   const utils = render(
-    <MantineTestProvider allowSavedDeletion>
+    <MantineTestProvider>
       <Host />
     </MantineTestProvider>,
   );
   const rerender = () =>
     utils.rerender(
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <Host />
       </MantineTestProvider>,
     );
@@ -465,7 +465,7 @@ describe('KitVariacoesManager — reports its staged compositions to the page (K
       );
     }
     render(
-      <MantineTestProvider allowSavedDeletion>
+      <MantineTestProvider>
         <HostComInterruptor />
       </MantineTestProvider>,
     );

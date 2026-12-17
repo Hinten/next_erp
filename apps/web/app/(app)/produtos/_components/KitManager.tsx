@@ -1,6 +1,5 @@
 'use client';
 
-import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import {
   useCallback,
   useEffect,
@@ -26,7 +25,7 @@ import { IconArrowBackUp, IconTrash } from '@tabler/icons-react';
 import { FirebaseError } from 'firebase/app';
 import { type DocumentReference, type Firestore, getDocFromServer } from 'firebase/firestore';
 import { useFormContext } from 'react-hook-form';
-import { DELETE_MARK, useObjectViewSections, useSectionActive, valuesEqual } from '@delfrance/ui';
+import { useObjectViewSections, useSectionActive, valuesEqual } from '@delfrance/ui';
 import {
   CAMPOS_DIMENSOES_KIT,
   custoDoKit,
@@ -222,7 +221,6 @@ export function KitManager({
   assistantCanPromote = false,
   aiMarks,
 }: KitManagerProps) {
-  const { canRemove, mayRemove, newRow } = useEditorDeletion();
   // RHF context is typed non-null but IS null outside a provider (ObjectView
   // mounts FormProvider) — guard with `?.`, mirroring PrecoCustoManager.
   const form = useFormContext();
@@ -561,14 +559,14 @@ export function KitManager({
 
   const toggleDelete = (id: string) => {
     const entry = components[id];
-    if (!entry || (!entry._delete && !mayRemove(entry))) return;
+    if (!entry) return;
     const next = { ...components };
     if (entry._delete) {
-      const { _delete, [DELETE_MARK]: _mark, ...rest } = entry;
+      const { _delete, ...rest } = entry;
       void _delete;
       next[id] = rest;
     } else {
-      next[id] = { ...entry, _delete: true, [DELETE_MARK]: true };
+      next[id] = { ...entry, _delete: true };
     }
     onChange(next);
   };
@@ -648,11 +646,11 @@ export function KitManager({
       for (const chave of decisao.removerChaves) delete next[chave];
       next[alvo] = anterior
         ? (() => {
-            const { _delete, [DELETE_MARK]: _mark, ...rest } = anterior;
+            const { _delete, ...rest } = anterior;
             void _delete;
             return rest;
           })()
-        : newRow({ quantidade: 1, limitarEstoque: true, timestamp: null });
+        : { quantidade: 1, limitarEstoque: true, timestamp: null };
       if (revision === resetRevisionRef?.current) onChange(next);
     } catch (err) {
       if (err instanceof FirebaseError) {
@@ -770,7 +768,7 @@ export function KitManager({
                   Será removido
                 </Badge>
               )}
-              {!disabled && (marked || canRemove(entry)) && (
+              {!disabled && (
                 <Tooltip label={marked ? 'Desfazer remoção' : 'Remover componente'}>
                   <ActionIcon
                     variant="subtle"

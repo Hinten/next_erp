@@ -965,12 +965,6 @@ export default function EditarProdutoPage() {
             impostos: (values.impostos as ImpostoProduto[] | null) ?? null,
           }),
         ];
-        if (!canDeleteNow() && variationRows.some((row) => row.id !== null && row.deleteMark)) {
-          issues.push({
-            path: '',
-            message: 'Desfaça as exclusões pendentes para salvar sem acesso de Super user.',
-          });
-        }
         // Guard the #298 race: a child whose parent doc hasn't loaded yet would
         // see `parentIsKit = false` and slip past the child-edit guard. Block
         // the save until the parent snapshot resolves.
@@ -1081,6 +1075,7 @@ export default function EditarProdutoPage() {
       canEdit={canWrite && !childFamilyUnverified && produtoSnap.loading !== true}
       readOnly={!canWrite || childFamilyUnverified || produtoSnap.loading === true}
       canDelete={canDelete && !paiId && produtoSnap.loading !== true}
+      protectSavedItems={false}
       onDelete={handleDelete}
       deleteConfirmMessage="O produto e suas variações serão excluídos permanentemente. Esta ação não pode ser desfeita."
       onSaved={() => router.replace('/produtos')}

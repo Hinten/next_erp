@@ -1,6 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useFormContext, useFormState } from 'react-hook-form';
@@ -125,7 +124,7 @@ export function MercadoLivreEditor({
   // `produtoMeta.permissions` wholesale), so deleting a link doc needs
   // `d_produto` delete — not `integracao.write`, which governs the ML API calls.
   // Offering the control on the wrong bit would put the failure in the rules.
-  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
+  const { allowed: canDelete } = usePermission(PERM.produto.delete);
 
   const contasQuery = useMemo(
     () =>
@@ -556,7 +555,6 @@ export function MercadoLivreEditor({
    * caught — it is reported, not retried.
    */
   async function handleExcluirAnuncio(linkDocId: string) {
-    if (!canDeleteNow()) return;
     setExcluindo(linkDocId);
     try {
       const outcome = await removeListing(db, produtoId, linkDocId);
@@ -610,7 +608,6 @@ export function MercadoLivreEditor({
    * never retried.
    */
   async function handleDescartarAnuncio(linkDocId: string) {
-    if (!canDeleteNow()) return;
     setDescartando(linkDocId);
     try {
       const outcome = await descartarAnuncioRemovido(db, produtoId, linkDocId);
@@ -1370,7 +1367,7 @@ export function MercadoLivreEditor({
               the case where the operator is deleting something that once
               existed and carries member links with it. */}
           <Modal
-            opened={canDelete && excluirAlvo != null}
+            opened={excluirAlvo != null}
             onClose={() => setExcluirAlvo(null)}
             title="Excluir anúncio"
             centered
@@ -1417,7 +1414,7 @@ export function MercadoLivreEditor({
               it is not undoable. Immediate on confirm, never staged behind
               "Salvar alterações" — this tab writes its own documents directly. */}
           <Modal
-            opened={canDelete && descartarAlvo != null}
+            opened={descartarAlvo != null}
             onClose={() => setDescartarAlvo(null)}
             title="Descartar anúncio removido"
             centered

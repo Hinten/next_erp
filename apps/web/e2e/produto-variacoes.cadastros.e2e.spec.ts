@@ -1,4 +1,3 @@
-import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Page } from '@playwright/test';
 import {
   cleanupByNamePrefix,
@@ -163,7 +162,7 @@ test.describe.serial('Produtos variações e2e — Variações tab', () => {
     await expect(page.getByText('Todas as combinações já existem.')).toBeVisible();
   });
 
-  superUserTest('staged-deletes a child and applies it on save', async ({ page }) => {
+  test('staged-deletes a child and applies it on save', async ({ page }) => {
     await expect
       .poll(() => docExistsByName('produtos', `${nome} P`), { timeout: 15_000 })
       .toBe(true);

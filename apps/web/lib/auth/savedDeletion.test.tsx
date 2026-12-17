@@ -57,12 +57,13 @@ it('hides saved deletion until confirmation and rejects a previously captured ha
 });
 
 it('lets a regular user remove a draft row until the editor rebases on a saved row', () => {
-  vi.mocked(useObjectViewSections).mockReturnValue({
-    savedRecord: true,
+  const sections = {
+    protectSavedItems: true,
     activeSection: null,
     goToSection: () => {},
     sectionOfField: () => null,
-  });
+  };
+  vi.mocked(useObjectViewSections).mockReturnValue(sections);
   const existing = { title: 'Photo' };
   function Controls({ saved }: { saved: boolean }) {
     const { canRemove, newRow } = useEditorDeletion();
@@ -72,4 +73,11 @@ it('lets a regular user remove a draft row until the editor rebases on a saved r
   expect(screen.getByRole('status').textContent).toBe('true');
   rerender(<Controls saved />);
   expect(screen.getByRole('status').textContent).toBe('false');
+
+  vi.mocked(useObjectViewSections).mockReturnValue({
+    ...sections,
+    protectSavedItems: false,
+  });
+  rerender(<Controls saved />);
+  expect(screen.getByRole('status').textContent).toBe('true');
 });

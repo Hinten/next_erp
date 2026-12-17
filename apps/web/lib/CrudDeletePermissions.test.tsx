@@ -16,6 +16,7 @@ interface PermissionProps {
   canEdit?: boolean;
   readOnly?: boolean;
   canDelete?: boolean;
+  protectSavedItems?: boolean;
   onDelete?: (id: string) => Promise<void>;
 }
 
@@ -210,5 +211,6 @@ describe.each(PAGES)('$path — separate write and delete permissions', ({ Page,
     expect(h.captured?.canEdit).toBe(grant.write);
     expect(h.captured?.readOnly).toBe(!grant.write);
     expect(h.captured?.onDelete).toBeTypeOf('function');
+    if (Page === EditarProdutoPage) expect(h.captured?.protectSavedItems).toBe(false);
   });
 });

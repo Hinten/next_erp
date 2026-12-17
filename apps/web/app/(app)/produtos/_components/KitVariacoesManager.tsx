@@ -1,7 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
-
 import { useEffect, useMemo, useState, type RefObject } from 'react';
 import { Button, Divider, Group, Modal, Paper, Stack, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -16,7 +14,7 @@ import {
 } from '@delfrance/schemas';
 import { buildQuery, whereEqual } from '@delfrance/data';
 import { useSnapshot } from '@delfrance/data/hooks';
-import { AfterSaveBlockedError, hasSavedDeletion } from '@delfrance/ui';
+import { AfterSaveBlockedError } from '@delfrance/ui';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import { getVariationChildrenByParent } from '@/lib/produtos/clientPort';
 import { commitChildKitEdits, type ChildKitEdit } from '@/lib/produtos/kitChildren';
@@ -97,7 +95,6 @@ export function KitVariacoesManager({
   flushRef,
   onDirtyChange,
 }: KitVariacoesManagerProps) {
-  const { allowed: canDelete, canDeleteNow } = useSavedDeletion();
   const form = useFormContext();
   const ehKit = form?.watch('ehKit') === true;
 
@@ -166,20 +163,6 @@ export function KitVariacoesManager({
         throw new AfterSaveBlockedError('Aguarde a geração dos componentes e salve novamente.');
       }
       if (!pendente) return;
-      const requireDeletionAccess = () => {
-        if (
-          !canDeleteNow() &&
-          (Object.values(resetBaseline ?? {}).some(
-            (recipe) => Object.keys(recipe ?? {}).length > 0,
-          ) ||
-            Object.values(staged).some(({ value }) => hasSavedDeletion(value)))
-        ) {
-          throw new AfterSaveBlockedError(
-            'Desfaça as exclusões pendentes para salvar sem acesso de Super user.',
-          );
-        }
-      };
-      requireDeletionAccess();
       // Children now exist (created in the variation flush) — re-read to learn
       // which ids are live; `reusedByKey` covers the rows written under another id.
       const byParent = await getVariationChildrenByParent(db, [parentId]);
@@ -205,7 +188,6 @@ export function KitVariacoesManager({
           baseline: staged[key]!.baseline[id] ?? null,
         });
       }
-      requireDeletionAccess();
       await commitChildKitEdits(db, parentId, {
         recipes: [...edits.values()],
         mirrorSoleMember: resetBaseline !== null,
@@ -242,24 +224,9 @@ export function KitVariacoesManager({
     return () => {
       flushRef.current = null;
     };
-  }, [
-    db,
-    staged,
-    resetBaseline,
-    rows,
-    gerando,
-    pendente,
-    flushRef,
-    resetRevisionRef,
-    canDeleteNow,
-  ]);
+  }, [db, staged, resetBaseline, rows, gerando, pendente, flushRef, resetRevisionRef]);
 
-  const removesSavedRecipe =
-    Object.keys(form?.formState.defaultValues?.componentesKit ?? {}).length > 0 ||
-    Object.values(savedKitById).some((recipe) => Object.keys(recipe ?? {}).length > 0);
-  const canReset = canDelete || !removesSavedRecipe;
   const recomecar = () => {
-    if (removesSavedRecipe && !canDeleteNow()) return;
     resetRevisionRef.current += 1;
     form?.setValue('componentesKit', null, { shouldDirty: true });
     setStaged({});
@@ -347,16 +314,14 @@ export function KitVariacoesManager({
     <Stack gap="sm">
       {!disabled && (
         <Group justify="flex-end">
-          {canReset && (
-            <Button
-              type="button"
-              variant="default"
-              disabled={busy}
-              onClick={() => setConfirmReset(true)}
-            >
-              Recomeçar cadastro do kit
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="default"
+            disabled={busy}
+            onClick={() => setConfirmReset(true)}
+          >
+            Recomeçar cadastro do kit
+          </Button>
           {visibleRows.length > 0 && (
             <Button type="button" onClick={gerar} loading={gerando} disabled={busy} variant="light">
               Gerar Variações
@@ -365,7 +330,7 @@ export function KitVariacoesManager({
         </Group>
       )}
       <Modal
-        opened={canReset && confirmReset}
+        opened={confirmReset}
         onClose={() => setConfirmReset(false)}
         title="Recomeçar cadastro do kit"
       >

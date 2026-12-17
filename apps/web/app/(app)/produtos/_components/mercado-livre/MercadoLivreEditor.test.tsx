@@ -19,7 +19,6 @@ type ListingSaveOutcome = 'saved' | 'invalid' | 'conflict' | 'failed';
 type ListingSaveFn = (mode: 'button' | 'flush') => Promise<ListingSaveOutcome>;
 
 const h = vi.hoisted(() => ({
-  superUser: true,
   contas: [] as Array<{ id: string; data: Record<string, unknown> }>,
   links: [] as Array<{ id: string; data: unknown }>,
   /** What the per-variation table's group query answers (#1142). */
@@ -179,7 +178,7 @@ function link(id: string, over: Partial<ProdutoMercadoLivreLink> = {}) {
 function renderEditor() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <MantineTestProvider allowSavedDeletion={h.superUser}>
+    <MantineTestProvider>
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
     </MantineTestProvider>
   );
@@ -187,7 +186,6 @@ function renderEditor() {
 }
 
 beforeEach(() => {
-  h.superUser = true;
   h.contas = [conta('conta-1', 'Loja Principal')];
   h.links = [];
   h.membros = [];
@@ -1082,7 +1080,7 @@ describe('one account at a time', () => {
     const flushRef: { current: (() => Promise<void>) | null } = { current: null };
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <MantineTestProvider allowSavedDeletion={h.superUser}>
+      <MantineTestProvider>
         <QueryClientProvider client={qc}>
           <MercadoLivreEditor produtoId="prod-1" db={{} as Firestore} flushRef={flushRef} />
         </QueryClientProvider>
@@ -1137,8 +1135,7 @@ describe('Excluir anúncio', () => {
     expect(botaoExcluir('L-PUB')).toBeUndefined();
   });
 
-  it('hides deletion from a regular operator even with catalog permissions', async () => {
-    h.superUser = false;
+  it("is absent without the produto's delete permission, WITH publish still granted", async () => {
     // ⚠️ The discriminating case, and the only one that proves the claim.
     // Firestore gates a `produtoMercadoLivre` doc by the PARENT produto's
     // permissions, so the control follows the rule that would actually reject
@@ -1294,8 +1291,7 @@ describe('Descartar anúncio removido', () => {
     expect(botaoDescartar('L-PUB')).toBeUndefined();
   });
 
-  it('hides discarding a removed listing from a regular operator', async () => {
-    h.superUser = false;
+  it("follows the produto's DELETE permission, not integracao.write", async () => {
     // Same argument as the delete's: it destroys the link doc's ML identity, and
     // Firestore gates the subcollection by the parent produto's permissions.
     // Publish is deliberately left granted so a control gated on the wrong bit

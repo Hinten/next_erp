@@ -98,6 +98,10 @@ export function TelefonesAdicionaisInput({
                     changeRow(index, { telefone, [DELETE_MARK]: true });
                     return;
                   }
+                  if (removed && !row.edited) {
+                    changeRow(index, telefone);
+                    return;
+                  }
                   changeRow(index, { ...row, [DELETE_MARK]: !removed });
                 }}
               >

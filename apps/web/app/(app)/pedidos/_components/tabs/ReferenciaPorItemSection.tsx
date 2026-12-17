@@ -1,6 +1,5 @@
 'use client';
 
-import { useSavedDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   ActionIcon,
@@ -78,12 +77,6 @@ export function ReferenciaPorItemSection({
   destinatarioDocumento,
   disabled,
 }: ReferenciaPorItemSectionProps) {
-  const { allowed, canDeleteNow } = useSavedDeletion();
-  const savedItems = form.formState.defaultValues?._itensFlat;
-  const savedField = (index: number) => {
-    const id = form.getValues(`_itensFlat.${index}._rowId`);
-    return savedItems?.some((row) => row?._rowId === id && row?.dfeReferenciado != null) ?? false;
-  };
   const itensFlat = (form.watch('_itensFlat') ?? []) as FlatItem[];
   // The RAW watched value: the `?? []` fallback lives inside the useMemo below,
   // so the dependency is not a fresh array on every render.
@@ -134,7 +127,6 @@ export function ReferenciaPorItemSection({
   );
 
   const setRef = (index: number, next: DfeReferenciadoItem | null) => {
-    if (next === null && savedField(index) && !canDeleteNow()) return;
     form.setValue(`_itensFlat.${index}.dfeReferenciado`, next, {
       shouldDirty: true,
       shouldValidate: true,
@@ -307,18 +299,16 @@ export function ReferenciaPorItemSection({
               }}
               disabled={disabled}
             />
-            {(!savedField(index) || allowed) && (
-              <ActionIcon
-                type="button"
-                color="red"
-                variant="subtle"
-                onClick={() => setRef(index, null)}
-                aria-label={`Remover referência do item ${i + 1}`}
-                disabled={disabled || ref == null}
-              >
-                ✕
-              </ActionIcon>
-            )}
+            <ActionIcon
+              type="button"
+              color="red"
+              variant="subtle"
+              onClick={() => setRef(index, null)}
+              aria-label={`Remover referência do item ${i + 1}`}
+              disabled={disabled || ref == null}
+            >
+              ✕
+            </ActionIcon>
           </Group>
         );
       })}

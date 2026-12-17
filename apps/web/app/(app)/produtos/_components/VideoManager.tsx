@@ -1,6 +1,5 @@
 'use client';
 
-import { useEditorDeletion } from '@/lib/auth/savedDeletion';
 import { useMemo, useState } from 'react';
 import {
   ActionIcon,
@@ -123,7 +122,6 @@ export function VideoManager({
   onChange,
   disabled,
 }: VideoManagerProps) {
-  const { mayRemove, newRow } = useEditorDeletion();
   const videos = useMemo<EditableVideo[]>(() => value ?? [], [value]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -175,7 +173,7 @@ export function VideoManager({
         added.push({ arquivoOuterRef, ...meta, nomeArquivo: file.name, dataCadastro: Date.now() });
       }
       if (added.length > 0) {
-        onChange([...videos, ...added.map(newRow)]);
+        onChange([...videos, ...added]);
         notifications.show({ color: 'green', message: `${added.length} vídeo(s) enviado(s).` });
       } else {
         notifications.show({ color: 'gray', message: 'Vídeo(s) já adicionado(s).' });
@@ -197,8 +195,6 @@ export function VideoManager({
   // Staged deletion: mark the video (kept visible with undo) instead of removing
   // it; ObjectView strips marked items on save via prepareForSave.
   function toggleDelete(index: number) {
-    const row = videos[index];
-    if (!row || (!row[DELETE_MARK] && !mayRemove(row))) return;
     onChange(videos.map((v, i) => (i === index ? { ...v, [DELETE_MARK]: !v[DELETE_MARK] } : v)));
   }
 
@@ -281,7 +277,6 @@ function SortableVideo({
   disabled,
   onToggleDelete,
 }: SortableVideoProps) {
-  const { canRemove } = useEditorDeletion();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortableId,
     disabled,
@@ -377,7 +372,7 @@ function SortableVideo({
             >
               <IconArrowBackUp size={14} />
             </ActionIcon>
-          ) : canRemove(video) ? (
+          ) : (
             <ActionIcon
               variant="subtle"
               color="red"
@@ -387,7 +382,7 @@ function SortableVideo({
             >
               <IconTrash size={14} />
             </ActionIcon>
-          ) : null)}
+          ))}
       </Group>
     </Paper>
   );

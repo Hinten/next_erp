@@ -1,5 +1,5 @@
-import { superUserTest } from './_helpers/super-user-test';
 import { expect, test, type Page } from '@playwright/test';
+import { superUserTest } from './_helpers/super-user-test';
 import {
   cleanupByNamePrefix,
   cleanupProdutoSubcollection,
@@ -48,7 +48,7 @@ test.describe.serial('Produtos — deletion integrity (#117)', () => {
   async function openVariacoes(page: Page) {
     await page.goto(`/produtos/${parentId}/editar`);
     await page.getByRole('tab', { name: 'Variações' }).click();
-    await expect(page.getByRole('button', { name: 'Nova variante' })).toBeVisible({
+    await expect(page.getByRole('button', { name: 'Remover variação' })).toBeVisible({
       timeout: 15_000,
     });
   }
@@ -69,27 +69,24 @@ test.describe.serial('Produtos — deletion integrity (#117)', () => {
     await page.getByRole('textbox', { name: 'SKU' }).last().fill(sku);
   }
 
-  superUserTest(
-    'recreating a deleted child with the same SKU reuses the doc id',
-    async ({ page }) => {
-      await openVariacoes(page);
+  test('recreating a deleted child with the same SKU reuses the doc id', async ({ page }) => {
+    await openVariacoes(page);
 
-      // Stage-delete the persisted child, then recreate "the same" variation
-      // (same SKU, different nome) as a manual row.
-      await page.getByRole('button', { name: 'Remover variação' }).click();
-      await expect(page.getByText('Será excluída')).toBeVisible();
-      await fillNovaRow(page, recreatedNome, childSku);
+    // Stage-delete the persisted child, then recreate "the same" variation
+    // (same SKU, different nome) as a manual row.
+    await page.getByRole('button', { name: 'Remover variação' }).click();
+    await expect(page.getByText('Será excluída')).toBeVisible();
+    await fillNovaRow(page, recreatedNome, childSku);
 
-      await clickSave(page, 'Salvar alterações');
-      await expect(page.getByText(/reaproveitado/)).toBeVisible({ timeout: 15_000 });
+    await clickSave(page, 'Salvar alterações');
+    await expect(page.getByText(/reaproveitado/)).toBeVisible({ timeout: 15_000 });
 
-      // The doc id survived the delete+recreate — everything keyed to it
-      // (estoque, marketplace links, kit entries) stays intact.
-      await expect.poll(() => getProdutoIdBySku(childSku), { timeout: 15_000 }).toBe(childId);
-      await expect.poll(() => docExistsByName('produtos', recreatedNome)).toBe(true);
-      await expect.poll(() => docExistsByName('produtos', childNome)).toBe(false);
-    },
-  );
+    // The doc id survived the delete+recreate — everything keyed to it
+    // (estoque, marketplace links, kit entries) stays intact.
+    await expect.poll(() => getProdutoIdBySku(childSku), { timeout: 15_000 }).toBe(childId);
+    await expect.poll(() => docExistsByName('produtos', recreatedNome)).toBe(true);
+    await expect.poll(() => docExistsByName('produtos', childNome)).toBe(false);
+  });
 
   /**
    * ⚠️ TWO new rows sharing one SKU, not one row colliding with the persisted
@@ -124,7 +121,7 @@ test.describe.serial('Produtos — deletion integrity (#117)', () => {
     await expect.poll(() => docExistsByName('produtos', `${prefix}-dup-b`)).toBe(false);
   });
 
-  superUserTest('a child referenced by a kit cannot be stage-deleted', async ({ page }) => {
+  test('a child referenced by a kit cannot be stage-deleted', async ({ page }) => {
     const { kitNome } = await seedKitReferencing(prefix, childId);
     await openVariacoes(page);
 
@@ -137,7 +134,7 @@ test.describe.serial('Produtos — deletion integrity (#117)', () => {
     await cleanupByNamePrefix('produtos', `${prefix}-kit`);
   });
 
-  superUserTest('a child linked to a marketplace cannot be stage-deleted', async ({ page }) => {
+  test('a child linked to a marketplace cannot be stage-deleted', async ({ page }) => {
     await seedVariacaoMlLink(childId);
     await openVariacoes(page);
 
