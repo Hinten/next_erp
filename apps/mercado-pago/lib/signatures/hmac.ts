@@ -39,7 +39,9 @@ export interface MpSignatureCheck {
    * and signs it, but Firebase App Hosting's edge STRIPS it before the container
    * sees it (proven 2026-12-16 with signed probes: a request sent with the header
    * verifies only against a manifest WITHOUT it). While this is false on every
-   * request, a real MP signature can never come out `ok` on App Hosting.
+   * request, a real MP signature can never come out `ok` on App Hosting. The
+   * edge drops every header whose name STARTS WITH `x-request-id`; plain Cloud
+   * Run keeps it, which is why `receiveMercadoPagoWebhook` (functions) exists.
    */
   hasRequestId: boolean;
 }
@@ -47,7 +49,8 @@ export interface MpSignatureCheck {
 /**
  * Env flag that turns the signature check from report-only into a gate: `"1"`
  * rejects every verdict other than `ok`/`skip` with 401; anything else (unset
- * included) only logs the verdict. A plain console var, read on every request.
+ * included) only logs the verdict. Read on every request — a console var on App
+ * Hosting (where it must stay unset), `.env.deploy.<projectId>` on the function.
  */
 export const SIGNATURE_ENFORCED_ENV = 'MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED';
 

@@ -37,12 +37,17 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
 - `app/api/webhooks/mercado-pago` — **#531**: MP payment-notification receiver
   (`x-signature` checked and its verdict LOGGED when `MERCADO_PAGO_WEBHOOK_SECRET` is
   set, a 401 only under `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1`; the real anchor
-  is the handler's payment refetch). ⚠️ App Hosting's edge STRIPS the `x-request-id`
-  header MP signs (proven 2026-12-16 with signed probes), so a real notification never
-  verifies there — leave the flag unset until the logs show `signature ok`.
-  Validates + enqueues onto the
+  is the handler's payment refetch). Validates + enqueues onto the
   `processMercadoPagoNotification` Cloud Tasks queue and acks 200 fast (no Firestore
-  write on the happy path).
+  write on the happy path). The logic is `lib/payments/receptorWebhook.ts`, shared
+  with the public function `receiveMercadoPagoWebhook` (`functions/src/receiveWebhook.ts`).
+  ⚠️ App Hosting's edge strips every inbound header whose name starts with
+  `x-request-id` — the one MP signs — while the backend's own Cloud Run URL keeps it
+  (both proven 2026-12-16), so a real notification never verifies on this route.
+  The function is the plain-Cloud-Run receiver where it CAN verify, and the one
+  deliberate exception to "a channel's webhook lives in its App Hosting app";
+  `functions/DEPLOY.md` § _Real signature check_ has the switch and the rollback.
+  Never set the enforce flag on THIS backend.
 - `lib/payments/mercadoPago.ts` — resolves a `metodo_pgto` account into a context
   (the consent URL, a refresh-on-expiry `resolveAccessToken`, and `exchangeAndPersist`).
 - `lib/payments/credentialStore.ts` — the single-token store over the admin-only
@@ -149,10 +154,14 @@ hosts the channel's HTTP routes. Modeled on `apps/mercado-livre` +
   deployments and logs independent without copying security decisions (#1431).
 - `functions/` — the nested Cloud Functions codebase (deploy-artifact sub-build; see
   `functions/DEPLOY.md`). Covered by this app's typecheck/lint/test tasks. Mirrors
-  `apps/mercado-livre/functions`. ⚠️ Both functions bind `MERCADO_PAGO_CLIENT_ID` +
-  `MERCADO_PAGO_CLIENT_SECRET` (`functions/src/secrets.ts`): the payment refetch reads
-  them on every call, and without them the first real payment crashed the task while
-  the receiver acked 200 (2026-12-16).
+  `apps/mercado-livre/functions`. ⚠️ The functions bind App Hosting's OWN kebab-case
+  secrets (never copies) under the env vars the code reads — the task and the sweep
+  `MERCADO_PAGO_CLIENT_ID`/`_SECRET` ← `mercado-pago-client-id`/`-secret`, the receiver
+  `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret`. The SDK's `secrets:`
+  option cannot rename, so `vincularSegredos` (`functions/src/secrets.ts`) writes the
+  `{ key, secret }` pair into the manifest, and `secrets.test.ts` pins each pair to
+  `apphosting.yaml`. Without the client pair the first real payment crashed the task
+  while the receiver acked 200 (2026-12-16).
 
 ## Rules specific to this app
 

@@ -29,18 +29,17 @@ vi.mock('./lib/admin', () => ({ getDb: () => ({ __fake: 'db' }) }));
 const { processMercadoPagoNotification, reprocessMercadoPagoNotifications } =
   await import('./index');
 
-/** The secret NAMES an endpoint binds (`[]` when none). */
-function segredosDe(fn: unknown): (string | undefined)[] {
-  const endpoint = (fn as { __endpoint: { secretEnvironmentVariables?: { key?: string }[] } })
-    .__endpoint;
-  return (endpoint.secretEnvironmentVariables ?? []).map((s) => s.key);
+/** The `{ key, secret }` bindings an endpoint declares (`[]` when none). */
+function segredosDe(fn: unknown): unknown[] {
+  const endpoint = (fn as { __endpoint: { secretEnvironmentVariables?: unknown[] } }).__endpoint;
+  return endpoint.secretEnvironmentVariables ?? [];
 }
 
 describe('reprocessMercadoPagoNotifications declared options', () => {
   it('binds the same credentials as the task it re-drives', () => {
     expect(segredosDe(reprocessMercadoPagoNotifications)).toEqual([
-      'MERCADO_PAGO_CLIENT_ID',
-      'MERCADO_PAGO_CLIENT_SECRET',
+      { key: 'MERCADO_PAGO_CLIENT_ID', secret: 'mercado-pago-client-id' },
+      { key: 'MERCADO_PAGO_CLIENT_SECRET', secret: 'mercado-pago-client-secret' },
     ]);
     expect(segredosDe(reprocessMercadoPagoNotifications)).toEqual(
       segredosDe(processMercadoPagoNotification),
