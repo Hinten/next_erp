@@ -236,6 +236,9 @@ export function runInfoFrom(context, runAttempt) {
  * Open, comment on or close one standing issue per verdict, and assign a new one
  * to the actor. Shared with `rules-deploy-alert.mjs`, which passes its own label,
  * titles and bodies.
+ *
+ * A verdict's `action` is `alert`, `resolve`, or `keep` (succeeded, but must not
+ * close the issue: only the rules deploy emits it).
  */
 export async function applyVerdicts({
   github,
@@ -290,6 +293,14 @@ export async function applyVerdicts({
       }
       core.warning(`${name}: ${created ? 'opened' : 'commented on'} #${issue} — ${v.reason}`);
       outcomes.push({ key: v.key, action: 'alert', issue, created });
+      continue;
+    }
+
+    // `keep`: the run succeeded but cannot speak for the open issue (the rules
+    // deploy's subset run). Nothing is written.
+    if (v.action === 'keep') {
+      core.info(`${name}: left as it is — ${v.reason}`);
+      outcomes.push({ key: v.key, action: 'skip', reason: v.reason });
       continue;
     }
 

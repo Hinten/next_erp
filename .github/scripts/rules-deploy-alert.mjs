@@ -6,7 +6,8 @@
  * Two standing issues at most, `plan` and `deploy`, labelled `rules-deploy-red`.
  * The verdict and the jobs-API re-read are the functions deploy's own
  * (`decide`, `readLegs`, `applyVerdicts` in `functions-deploy-alert.mjs`), with
- * the single leg keyed `deploy`.
+ * the single leg keyed `deploy`. That one issue covers every target, so only a
+ * run that deployed all of them closes it (`decideRules`).
  *
  * ⚠️ The issue holds the commit, the run link and the failing step names, never
  * firebase's output. The repo is public: Actions logs mask registered secrets,
@@ -22,7 +23,7 @@ import {
   readLegs,
   runInfoFrom,
 } from './functions-deploy-alert.mjs';
-import { JOB_NAME } from './rules-deploy.mjs';
+import { JOB_NAME, TARGETS } from './rules-deploy.mjs';
 import { markerFor } from './standing-issue.mjs';
 
 export const RULES_ALERT_LABEL = 'rules-deploy-red';
@@ -52,13 +53,49 @@ const DEPLOY_REASONS = {
   missing: 'no deploy job exists in this run',
 };
 
-/** The functions verdict, with the reasons worded for this workflow. Pure. */
-export function decideRules({ planResult, deploy, dryRun, legs }) {
-  return decide({ planResult, deploy, dryRun, codebases: [DEPLOY_KEY], legs }).map((v) =>
-    v.key === DEPLOY_KEY && v.action === 'alert'
-      ? { ...v, reason: DEPLOY_REASONS[legs[DEPLOY_KEY] ?? 'missing'] ?? v.reason }
-      : v,
-  );
+const listOf = (csv) =>
+  String(csv ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+/**
+ * Whether a run deployed every target. Its success then speaks for all of them;
+ * a subset's says nothing about the targets it left out. Unknown or empty counts
+ * as a subset, so a doubt keeps the issue open.
+ */
+export const coversAllTargets = (csv) => {
+  const names = new Set(listOf(csv));
+  return Object.keys(TARGETS).every((t) => names.has(t));
+};
+
+/**
+ * The functions verdict, with the reasons worded for this workflow. Pure.
+ *
+ * ⚠️ The `deploy` issue covers every target, and a manual run can deploy a subset
+ * (`targets=storage`). Its success must not close an issue a failed `indexes`
+ * deploy opened, so a subset's success turns into `keep`, which leaves the issue
+ * open and says why. A subset's failure still alerts, naming what it deployed.
+ *
+ * @param {string} o.targets  the plan's `targets` output, e.g. `rules,indexes,storage`
+ */
+export function decideRules({ planResult, deploy, dryRun, legs, targets }) {
+  const full = coversAllTargets(targets);
+  const named = listOf(targets).map((t) => `\`${t}\``).join(', ') || 'an unknown subset';
+  const only = full ? '' : ` (this run deployed only ${named})`;
+  return decide({ planResult, deploy, dryRun, codebases: [DEPLOY_KEY], legs }).map((v) => {
+    if (v.key !== DEPLOY_KEY) return v;
+    if (v.action === 'alert') {
+      return { ...v, reason: (DEPLOY_REASONS[legs[DEPLOY_KEY] ?? 'missing'] ?? v.reason) + only };
+    }
+    return full
+      ? v
+      : {
+          key: DEPLOY_KEY,
+          action: 'keep',
+          reason: `deployed${only}, so an open issue stays open until a run deploys every target`,
+        };
+  });
 }
 
 /** One failure, as the issue's first paragraph and as each follow-up comment. */
@@ -93,7 +130,8 @@ export function trackerBody({ key, reason, run, steps }) {
     '---',
     '',
     `This is the standing tracker for \`${key}\`. Later failures comment here instead of ` +
-      'opening a new issue, and it closes itself on the next successful production rules deploy.',
+      'opening a new issue, and it closes itself on the next successful production rules deploy ' +
+      'of every target (a manual run of a subset leaves it open).',
     '',
     markerFor(RULES_ALERT_LABEL, key, run.runNumber, run.runAttempt),
   ].join('\n');
@@ -103,7 +141,7 @@ export function trackerBody({ key, reason, run, steps }) {
  * Entry point, called from the workflow's `report` job through `actions/github-script`.
  *
  * @param {object} o
- * @param {object} o.inputs   `{ planResult, deploy, dryRun }` from `needs.plan`
+ * @param {object} o.inputs   `{ planResult, deploy, dryRun, targets }` from `needs.plan`
  * @param {{ runAttempt: number, actor: string }} o.runInfo  values `context` does not carry
  */
 export async function run({ github, context, core, inputs, runInfo, sleep }) {

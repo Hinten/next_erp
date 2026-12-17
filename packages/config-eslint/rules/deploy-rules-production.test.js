@@ -8,6 +8,7 @@ import { deployWithRetries } from '../../../.github/scripts/functions-deploy-run
 import {
   DEPLOY_KEY,
   RULES_ALERT_LABEL,
+  coversAllTargets,
   decideRules,
   run as runAlert,
   titleFor,
@@ -25,6 +26,7 @@ import {
   classifyRulesAttempt,
   databaseProblems,
   driftReport,
+  indexMatchesSpec,
   onlyFor,
   parseCliJson,
   parseTargets,
@@ -349,6 +351,73 @@ describe('rules deploy preflight: text-search indexes', () => {
     }
   });
 
+  it('compares the whole identity, as firebase-tools does before it creates an index', () => {
+    // Codex on #2522: matching on collection, scope and field paths alone let a
+    // live index that differs elsewhere stand in for the file's, while the
+    // deploy, seeing no match, would create the file's with language `und`.
+    const file = { indexes: [{ ...text('produtos', 'nome'), density: 'SPARSE_ANY' }] };
+    const differs = [
+      { density: 'DENSE' },
+      { density: undefined }, // Enterprise's default is DENSE, not the file's SPARSE_ANY
+      { apiScope: 'DATASTORE_MODE_API' },
+      { multikey: true },
+      {
+        fields: [
+          {
+            fieldPath: 'nome',
+            searchConfig: { textSpec: { indexSpecs: [{ indexType: 'TOKENIZED', x: 1 }] } },
+          },
+        ],
+      },
+      {
+        fields: [...text('produtos', 'nome').fields, { fieldPath: 'ativo', order: 'ASCENDING' }],
+      },
+    ];
+    for (const change of differs) {
+      const live = { ...file.indexes[0], ...change };
+      const problems = textIndexProblems({ file, live: { indexes: [live] } });
+      expect(problems, JSON.stringify(change)).toHaveLength(1);
+      expect(problems[0]).toMatch(/exists but differs/);
+    }
+  });
+
+  it('applies firebase-tools defaults to what either side leaves out', () => {
+    // The file omits queryScope, apiScope, density and multikey; the live spec
+    // spells out their Enterprise defaults and orders searchConfig keys differently.
+    const file = {
+      indexes: [
+        {
+          collectionGroup: 'produtos',
+          fields: [
+            {
+              fieldPath: 'nome',
+              searchConfig: {
+                textSpec: { indexSpecs: [{ indexType: 'TOKENIZED', matchType: 'MATCH_GLOBALLY' }] },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const live = {
+      collectionGroup: 'produtos',
+      queryScope: 'COLLECTION',
+      apiScope: 'ANY_API',
+      density: 'DENSE',
+      multikey: false,
+      fields: [
+        {
+          fieldPath: 'nome',
+          searchConfig: {
+            textSpec: { indexSpecs: [{ matchType: 'MATCH_GLOBALLY', indexType: 'TOKENIZED' }] },
+          },
+        },
+      ],
+    };
+    expect(textIndexProblems({ file, live: { indexes: [live] } })).toEqual([]);
+    expect(indexMatchesSpec(live, { ...live, queryScope: 'COLLECTION_GROUP' })).toBe(false);
+  });
+
   it('finds the real text index in firestore.indexes.json', () => {
     // Anti-vacuity: the repo's own file has a text index for the check to see,
     // and treating the file as live clears it.
@@ -380,7 +449,12 @@ describe('rules deploy: the drift report', () => {
 // ---------------------------------------------------------------------------
 
 describe('rules deploy alert: the verdict', () => {
-  const real = { planResult: 'success', deploy: 'true', dryRun: 'false' };
+  const real = {
+    planResult: 'success',
+    deploy: 'true',
+    dryRun: 'false',
+    targets: 'rules,indexes,storage',
+  };
 
   it('alerts on a deploy that did not succeed, worded for rules, and resolves on success', () => {
     const failed = decideRules({ ...real, legs: { [DEPLOY_KEY]: 'cancelled' } });
@@ -402,6 +476,30 @@ describe('rules deploy alert: the verdict', () => {
   it('says nothing about a dry run or a run that deployed nothing', () => {
     expect(decideRules({ ...real, dryRun: 'true', legs: {} })).toEqual([]);
     expect(decideRules({ ...real, deploy: 'false', legs: {} })).toEqual([]);
+  });
+
+  it('never lets a subset run close the deploy issue, and names the subset when it fails', () => {
+    // Codex on #2522: a failed full deploy, then `targets=storage` succeeding,
+    // closed the one issue although rules and indexes never deployed.
+    const ok = { [DEPLOY_KEY]: 'success' };
+    for (const targets of ['storage', 'rules,storage', '', undefined]) {
+      expect(decideRules({ ...real, targets, legs: ok })).toEqual([
+        { key: PLAN_KEY, action: 'resolve', reason: expect.any(String) },
+        { key: DEPLOY_KEY, action: 'keep', reason: expect.stringContaining('every target') },
+      ]);
+    }
+    const [, failed] = decideRules({
+      ...real,
+      targets: 'storage',
+      legs: { [DEPLOY_KEY]: 'failure' },
+    });
+    expect(failed).toMatchObject({
+      action: 'alert',
+      reason: expect.stringContaining('only `storage`'),
+    });
+    // Any order of the full set is a full run.
+    expect(coversAllTargets('storage, indexes ,rules')).toBe(true);
+    expect(coversAllTargets('rules,indexes')).toBe(false);
   });
 });
 
@@ -454,7 +552,13 @@ async function report(github, { inputs = {}, runAttempt = 1 } = {}) {
     github,
     context: CONTEXT,
     core: silentCore(),
-    inputs: { planResult: 'success', deploy: 'true', dryRun: 'false', ...inputs },
+    inputs: {
+      planResult: 'success',
+      deploy: 'true',
+      dryRun: 'false',
+      targets: 'rules,indexes,storage',
+      ...inputs,
+    },
     runInfo: { runAttempt, actor: 'Hinten' },
     sleep: async (ms) => {
       slept.push(ms);
@@ -508,6 +612,23 @@ describe('rules deploy alert: what it does about it', () => {
     const older = fakeGithub({ jobReads: done, issues: [open(13)] });
     await report(older);
     expect(older.names()).not.toContain('update');
+  });
+
+  it('leaves the open issue alone after a successful subset run', async () => {
+    const github = fakeGithub({
+      jobReads: [[{ name: JOB_NAME, conclusion: 'success', steps: [] }]],
+      issues: [
+        {
+          number: 8,
+          title: titleFor(DEPLOY_KEY),
+          body: markerFor(RULES_ALERT_LABEL, DEPLOY_KEY, 11, 1),
+        },
+      ],
+    });
+    const { outcomes } = await report(github, { inputs: { targets: 'storage' } });
+    expect(github.names()).not.toContain('update');
+    expect(github.names()).not.toContain('createComment');
+    expect(outcomes).toContainEqual(expect.objectContaining({ key: DEPLOY_KEY, action: 'skip' }));
   });
 
   it('re-reads a deploy job the jobs API still shows unfinished, a bounded number of times', async () => {
@@ -564,6 +685,9 @@ describe('deploy-rules-production.yml', () => {
     expect(jobs.report).not.toMatch(/environment:/);
     expect(jobs.report).toMatch(/^ {4}if: \$\{\{ always\(\) \}\}$/m);
     expect(jobs.report).toMatch(/^ {4}needs: \[plan, deploy\]$/m);
+    // The report must know what ran, or a subset's success closes the issue.
+    expect(jobs.report).toMatch(/PLAN_TARGETS: \$\{\{ needs\.plan\.outputs\.targets \}\}/);
+    expect(jobs.report).toMatch(/targets: process\.env\.PLAN_TARGETS,/);
   });
 
   it('never deploys after a failed plan', () => {

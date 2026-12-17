@@ -32,9 +32,10 @@
  *   sends no `searchIndexOptions`, so the index is built on `textLanguage: und`,
  *   silently, and a language cannot be patched afterwards
  *   (`packages/config-eslint/rules/firestore-text-index.test.js`). `preflight`
- *   refuses to deploy indexes while a text index in the file is not live yet.
- *   An index that IS live is safe: firebase-tools matches it without comparing
- *   `searchIndexOptions`, so it is skipped.
+ *   refuses to deploy indexes while a text index in the file matches no live
+ *   index under firebase-tools' own `indexMatchesSpec` (scope, API scope,
+ *   density, multikey and every field config). A matched index is safe: that
+ *   comparison ignores `searchIndexOptions`, so the deploy skips it.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -214,29 +215,112 @@ const searchPaths = (index) =>
     .map((f) => f.fieldPath)
     .sort();
 const isTextIndex = (index) => searchPaths(index).length > 0;
-const textKey = (index) =>
-  `${index.collectionGroup}|${index.queryScope}|${searchPaths(index).join(',')}`;
+
+/** firebase-tools' `deepEqual` (lib/utils.js): any key order, no coercion. */
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => keysB.includes(key) && deepEqual(a[key], b[key]));
+}
 
 /**
- * Text-search indexes the file declares that are not live yet. firebase-tools
- * would create each with `textLanguage: und`, silently (see the file header).
+ * A file index as firebase-tools deploys it (`upgradeOldSpec` in
+ * lib/firestore/api.js): `queryScope` defaults to COLLECTION, and each field keeps
+ * one of `order`, `arrayConfig`, `vectorConfig`, `searchConfig`.
+ */
+function asDeployed(index) {
+  return {
+    ...index,
+    queryScope: index.queryScope || 'COLLECTION',
+    fields: (index.fields ?? []).map((field) => {
+      const f = { fieldPath: field.fieldPath };
+      if (field.order) f.order = field.order;
+      else if (field.arrayConfig) f.arrayConfig = field.arrayConfig;
+      else if (field.vectorConfig) f.vectorConfig = field.vectorConfig;
+      else if (field.searchConfig) f.searchConfig = field.searchConfig;
+      else if (field.mode === 'ARRAY_CONTAINS') f.arrayConfig = 'CONTAINS';
+      else f.order = field.mode;
+      return f;
+    }),
+  };
+}
+
+/**
+ * What firebase-tools assumes when one side leaves an attribute out, on an
+ * ENTERPRISE database (the only edition `databaseProblems` lets through).
+ */
+const ENTERPRISE_DEFAULTS = { apiScope: 'ANY_API', density: 'DENSE', multikey: false };
+
+const optionalMatches = (lhs, rhs, fallback) =>
+  (lhs === undefined ? fallback : lhs) === (rhs === undefined ? fallback : rhs);
+
+/**
+ * firebase-tools' `indexMatchesSpec` on an ENTERPRISE database
+ * (lib/firestore/api.js, 15.38.1): whether the deploy counts the live index as
+ * the file's `spec` and skips it. Anything else makes it call `createIndex`.
+ * `searchIndexOptions` is not compared, which is why a live index is safe.
+ *
+ * @param {object} live  one entry of `firestore:indexes --json`'s `result.indexes`
+ * @param {object} spec  one file index, after `asDeployed`
+ */
+export function indexMatchesSpec(live, spec) {
+  if (live.collectionGroup !== spec.collectionGroup) return false;
+  if (live.queryScope !== spec.queryScope) return false;
+  for (const [key, fallback] of Object.entries(ENTERPRISE_DEFAULTS)) {
+    if (!optionalMatches(live[key], spec[key], fallback)) return false;
+  }
+  const liveFields = live.fields ?? [];
+  const specFields = spec.fields ?? [];
+  if (liveFields.length !== specFields.length) return false;
+  return liveFields.every((l, i) => {
+    const s = specFields[i];
+    return (
+      l.fieldPath === s.fieldPath &&
+      l.order === s.order &&
+      l.arrayConfig === s.arrayConfig &&
+      deepEqual(l.vectorConfig, s.vectorConfig) &&
+      deepEqual(l.searchConfig, s.searchConfig)
+    );
+  });
+}
+
+/**
+ * Text-search indexes in the file that no live index matches the way firebase-tools
+ * matches them (`indexMatchesSpec`). The deploy would create each one with
+ * `textLanguage: und`, silently (see the file header).
  *
  * @param {{indexes?: object[]}} o.file  `firestore.indexes.json`
  * @param {{indexes?: object[]}} o.live  the `result` of `firestore:indexes --json`
  */
 export function textIndexProblems({ file, live }) {
-  const liveKeys = new Set((live?.indexes ?? []).filter(isTextIndex).map(textKey));
+  const liveIndexes = live?.indexes ?? [];
   return (file?.indexes ?? [])
+    .map(asDeployed)
     .filter(isTextIndex)
-    .filter((index) => !liveKeys.has(textKey(index)))
-    .map(
-      (index) =>
-        `the text-search index on \`${index.collectionGroup}\` (${searchPaths(index).join(', ')}) ` +
-        'is not live yet. firebase deploy would build it with textLanguage `und`, silently, and a ' +
-        'language cannot be changed later. Create it out of band first (see ' +
-        'packages/config-eslint/rules/firestore-text-index.test.js and ' +
-        'apps/functions/scripts/set-text-index-language.mjs), then run this workflow again',
-    );
+    .filter((spec) => !liveIndexes.some((index) => indexMatchesSpec(index, spec)))
+    .map((spec) => {
+      const paths = searchPaths(spec).join(', ');
+      const near = liveIndexes.some(
+        (index) =>
+          isTextIndex(index) &&
+          index.collectionGroup === spec.collectionGroup &&
+          searchPaths(index).join(', ') === paths,
+      );
+      return (
+        `the text-search index on \`${spec.collectionGroup}\` (${paths}) matches no live index, ` +
+        'so firebase deploy would create it with textLanguage `und`, silently, and a language ' +
+        'cannot be changed later. ' +
+        (near
+          ? 'A live text index on the same field exists but differs (scope, API scope, density, ' +
+            'multikey or a field config): make the file match it exactly, then run this workflow again'
+          : 'Create it out of band first (see ' +
+            'packages/config-eslint/rules/firestore-text-index.test.js and ' +
+            'apps/functions/scripts/set-text-index-language.mjs), then run this workflow again')
+      );
+    });
 }
 
 /** How many diff lines the job summary shows before cutting. */

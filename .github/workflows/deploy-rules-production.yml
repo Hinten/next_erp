@@ -182,6 +182,7 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           PLAN_DEPLOY: ${{ needs.plan.outputs.deploy }}
+          PLAN_TARGETS: ${{ needs.plan.outputs.targets }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         with:
           script: |
@@ -200,6 +201,7 @@ jobs:
                 planResult: process.env.PLAN_RESULT,
                 deploy: process.env.PLAN_DEPLOY,
                 dryRun: process.env.DRY_RUN,
+                targets: process.env.PLAN_TARGETS,
               },
               runInfo: {
                 runAttempt: process.env.GITHUB_RUN_ATTEMPT,

@@ -264,9 +264,11 @@ commit it. That can only happen when two PRs merged into each other, because the
 - The `default` database must exist and be **Enterprise**. A real deploy answers
   a missing database by _creating_ one, Standard edition, delete protection off.
 - When `indexes` is a target, every text-search index in `firestore.indexes.json`
-  must already be live. firebase-tools sends no `searchIndexOptions`, so a new
-  text index would be built on `textLanguage: und`, and a language cannot be
-  changed afterwards. Create a new text index out of band first
+  must match a live index the way firebase-tools matches them (scope, API scope,
+  density, multikey and every field config). Anything else, it creates, and it
+  sends no `searchIndexOptions`, so the index would be built on
+  `textLanguage: und`, and a language cannot be changed afterwards. Create a new
+  text index out of band first
   (`packages/config-eslint/rules/firestore-text-index.test.js`,
   `apps/functions/scripts/set-text-index-language.mjs`), then run the workflow.
 
@@ -281,7 +283,9 @@ stamped documents as soon as the push that adds it deploys.
 identical to the live one and every index that already exists. A rules file that
 does not compile, or a missing permission, fails on the first attempt. A failure
 opens `🚨 Production rules deploy failed — deploy` (or `— plan`), labelled
-`rules-deploy-red`; the next successful deploy closes it.
+`rules-deploy-red`. The next successful deploy of **every** target closes it: a
+manual run of a subset (`targets=storage`) leaves it open, because it says
+nothing about the targets it skipped.
 
 ### Setup, on top of the functions setup
 

@@ -416,7 +416,8 @@ deployer, its own concurrency group and `rules-deploy-red` issues). It regenerat
 `firestore.rules` before deploying and deploys the regenerated file even when it
 differs from the commit. Its preflight refuses a missing or non-Enterprise
 `default` database (a real deploy would CREATE one) and a text-search index that
-is not live yet (firebase-tools drops its language). Without `--force` it never
+matches no live one under firebase-tools' own `indexMatchesSpec` (it would create
+it without its language). A manual subset run never closes its issue. Without `--force` it never
 deletes a live index or TTL policy. Its proof is `deploy-rules-production.test.js`.
 
 ## Adding a lane
