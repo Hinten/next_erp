@@ -4,7 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MantineTestProvider } from '@/lib/testing/mantine';
 import { incidenteSchema, TIPO_INCIDENTE, TIPO_RESOLUCAO } from '@delfrance/schemas';
-import type { PedidoFreteIncidente } from '@delfrance/integrations-freight-br/http-client';
+import {
+  FreightPrecoCarrinhoError,
+  type PedidoFreteIncidente,
+} from '@delfrance/integrations-freight-br/http-client';
 import { FreteIncidente } from './FreteIncidente';
 
 const client = vi.hoisted(() => ({ incidente: vi.fn(), conta: vi.fn(), agencias: vi.fn() }));
@@ -104,6 +107,102 @@ it('only offers return actions, requires confirmation and invalidates the quote 
         confirmacao: 'codigo',
         dados: expect.objectContaining({ itens: [{ linha: 0, quantidade: 1 }] }),
       }),
+    ),
+  );
+});
+/** Open the return-label modal, pick the account, wait for the review. */
+async function abrirDevolucao() {
+  montar({ tipo });
+  fireEvent.click(screen.getByRole('button', { name: 'Etiqueta de devolução' }));
+  fireEvent.click(screen.getByText('Conta ME'));
+  await screen.findByText('Rua Um, 2');
+}
+async function cotarPac() {
+  fireEvent.click(screen.getByText('Cotar frete'));
+  fireEvent.click(await screen.findByLabelText('Transportadora e serviço', { selector: 'input' }));
+  fireEvent.click(await screen.findByRole('option', { name: /PAC/ }));
+  // A return looks up drop-off agencies first; the confirmation waits for it.
+  await waitFor(() => expect(screen.queryByText('Consultando agências…')).toBeNull());
+}
+const compras = () =>
+  client.incidente.mock.calls
+    .map(([req]) => req as PedidoFreteIncidente)
+    .filter((req) => req.acao === 'comprar');
+
+it('shows a loader while the freight data loads after picking the account', async () => {
+  let liberar!: () => void;
+  const preparoPendente = new Promise<void>((resolve) => (liberar = resolve));
+  const padrao = client.incidente.getMockImplementation()!;
+  client.incidente.mockImplementation(async (req: PedidoFreteIncidente) => {
+    if (req.acao === 'preparar') await preparoPendente;
+    return padrao(req);
+  });
+  montar({ tipo });
+  fireEvent.click(screen.getByRole('button', { name: 'Etiqueta de devolução' }));
+  expect(screen.queryByText('Carregando dados do frete…')).toBeNull();
+  fireEvent.click(screen.getByText('Conta ME'));
+  expect(await screen.findByText('Carregando dados do frete…')).toBeDefined();
+  liberar();
+  await screen.findByText('Rua Um, 2');
+  expect(screen.queryByText('Carregando dados do frete…')).toBeNull();
+});
+it('offers to buy at the cart price when Melhor Envio charges more than the quote', async () => {
+  await abrirDevolucao();
+  await cotarPac();
+  const mensagem =
+    'O Melhor Envio cobra R$ 23,50 no carrinho; a cotação confirmada era R$ 20,00. Nada foi pago.';
+  client.incidente.mockRejectedValueOnce(
+    new FreightPrecoCarrinhoError(
+      mensagem,
+      { precoCarrinho: 23.5, precoCotado: 20, seguroCarrinho: 50 },
+      {},
+    ),
+  );
+  fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
+  fireEvent.click(
+    screen.getByRole('button', { name: /Comprar etiqueta de devolução · R\$\s20,00/ }),
+  );
+  expect(await screen.findByText(mensagem)).toBeDefined();
+  expect(screen.getByText(/Para comprar por R\$\s23,50, confirme de novo/)).toBeDefined();
+  const comprar = screen.getByRole('button', {
+    name: /Comprar etiqueta de devolução · R\$\s23,50/,
+  }) as HTMLButtonElement;
+  // The higher price needs its own confirmation.
+  expect(comprar.disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
+  fireEvent.click(comprar);
+  await waitFor(() => expect(compras()).toHaveLength(2));
+  expect(compras().map((r) => (r.acao === 'comprar' ? r.preco : null))).toEqual([20, 23.5]);
+});
+it('near-miss: a re-quote drops the accepted cart price', async () => {
+  await abrirDevolucao();
+  await cotarPac();
+  client.incidente.mockRejectedValueOnce(
+    new FreightPrecoCarrinhoError(
+      'caro',
+      { precoCarrinho: 23.5, precoCotado: 20, seguroCarrinho: null },
+      {},
+    ),
+  );
+  fireEvent.click(screen.getByLabelText(/Confirmo que o cliente/));
+  fireEvent.click(screen.getByRole('button', { name: /· R\$\s20,00/ }));
+  await screen.findByText(/Para comprar por R\$\s23,50/);
+  await cotarPac();
+  expect(screen.queryByText(/Para comprar por/)).toBeNull();
+  expect(
+    screen.getByRole('button', { name: /Comprar etiqueta de devolução · R\$\s20,00/ }),
+  ).toBeDefined();
+});
+it('keeps an insured value of R$ 1 editable and sends a cleared field as R$ 1', async () => {
+  await abrirDevolucao();
+  const seguro = screen.getByLabelText(/Valor segurado/);
+  expect(screen.getByText(/Soma dos itens: R\$\s50,00 · mínimo R\$\s1,00/)).toBeDefined();
+  fireEvent.change(seguro, { target: { value: '' } });
+  fireEvent.blur(seguro);
+  fireEvent.click(screen.getByText('Cotar frete'));
+  await waitFor(() =>
+    expect(client.incidente).toHaveBeenCalledWith(
+      expect.objectContaining({ acao: 'cotar', dados: expect.objectContaining({ seguro: 1 }) }),
     ),
   );
 });

@@ -30,6 +30,7 @@ export {
   FreightLabelTerminalError,
   FreightNetworkError,
   FreightNotFoundError,
+  FreightPrecoCarrinhoError,
   FreightReauthRequiredError,
   FreightSchemaError,
   FreightServerError,

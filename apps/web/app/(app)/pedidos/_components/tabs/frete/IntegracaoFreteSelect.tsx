@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
-import { Select } from '@mantine/core';
+import { Loader, Select } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { getDocs, type Firestore } from 'firebase/firestore';
 import { buildQuery, limit, orderByField, whereOp } from '@delfrance/data';
@@ -78,14 +78,17 @@ export function IntegracaoFreteSelect({
     return rows;
   }, [list.data, value, currentFallback, tipo]);
 
+  // Until the list arrives, say so — not "no active integration".
+  const carregando = list.isLoading;
   return (
     <Select
       label="Integração de frete"
       data={data}
       value={value}
       onChange={onChange}
-      placeholder="Selecione uma integração de frete"
-      nothingFoundMessage="Nenhuma integração de frete ativa."
+      placeholder={carregando ? 'Carregando integrações…' : 'Selecione uma integração de frete'}
+      nothingFoundMessage={carregando ? 'Carregando…' : 'Nenhuma integração de frete ativa.'}
+      rightSection={carregando ? <Loader size="xs" /> : undefined}
       clearable
       searchable
       disabled={disabled}

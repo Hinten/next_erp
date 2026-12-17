@@ -7,12 +7,13 @@ import {
 } from '@delfrance/integrations-freight-br';
 import { INTEGRACAO_FRETE, TIPO_INCIDENTE, TIPO_RESOLUCAO } from '@delfrance/schemas';
 import { operarFreteIncidente } from './compraIncidente';
-import type { Compra } from './freteIncidente';
+import { PrecoCarrinhoError, type Compra } from './freteIncidente';
 
 const api = vi.hoisted(() => ({
   calculate: vi.fn(),
   addToCart: vi.fn(),
   addReverse: vi.fn(),
+  removeFromCart: vi.fn(),
   getOrder: vi.fn(),
   checkout: vi.fn(),
   generate: vi.fn(),
@@ -238,11 +239,92 @@ describe('incident purchases', () => {
     await expect(chamar(req)).rejects.toThrow(/Documento/);
     order.from = { postal_code: '01234567' };
     order.price = '21';
-    await expect(chamar(req)).rejects.toThrow(/Preço/);
+    await expect(chamar(req)).rejects.toThrow(PrecoCarrinhoError);
+    order.price = 'R$ 20';
+    await expect(chamar(req)).rejects.toThrow(/ilegível/);
     order.price = '20';
     order.products = [];
     await expect(chamar(req)).rejects.toThrow(/parciais/);
     expect(api.checkout).not.toHaveBeenCalled();
+    // Every refusal above came AFTER the insert: each unpaid item is dropped.
+    expect(api.removeFromCart).toHaveBeenCalledTimes(5);
+    expect(new Set(api.removeFromCart.mock.calls.map(([id]) => id))).toEqual(new Set(['new']));
+  });
+  it('refuses a cart above the confirmed price, names both prices and the insurance ME applied, and drops the unpaid item', async () => {
+    const req = await pedido();
+    Object.assign(order, { price: '23.50', insurance_value: '50.00' });
+    const err = await chamar(req).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PrecoCarrinhoError);
+    const { message, detalhes } = err as PrecoCarrinhoError;
+    expect(detalhes).toEqual({ precoCarrinho: 23.5, precoCotado: 20, seguroCarrinho: 50 });
+    expect(message).toMatch(/cobra R\$\s23,50 no carrinho; a cotação confirmada era R\$\s20,00/);
+    expect(message).toMatch(
+      /Seguro aplicado pelo Melhor Envio: R\$\s50,00 \(informado: R\$\s25,00\)/,
+    );
+    expect(message).toMatch(/Nada foi pago\.$/);
+    expect(api.removeFromCart).toHaveBeenCalledExactlyOnceWith('new');
+    expect(api.checkout).not.toHaveBeenCalled();
+    expect(frete()?.printLabelId).toBeUndefined();
+  });
+  it('near-miss: one cent above the ceiling is refused, and the insurance line is left out when ME kept ours', async () => {
+    const req = await pedido();
+    Object.assign(order, { price: 20.01, insurance_value: 25 });
+    const err = await chamar(req).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PrecoCarrinhoError);
+    expect((err as Error).message).not.toMatch(/Seguro/);
+    expect(api.checkout).not.toHaveBeenCalled();
+  });
+  it('pays a cheaper cart and records what was quoted and what is charged', async () => {
+    const req = await pedido();
+    api.calculate.mockResolvedValue([{ id: 1, name: 'PAC', price: '19.90' }]);
+    order.price = 18.4;
+    await chamar(req);
+    expect(api.checkout).toHaveBeenCalledExactlyOnceWith(['new']);
+    expect(frete()).toMatchObject({ custoCalculado: 19.9, custoFinal: 18.4 });
+    // The binding keeps the CEILING the operator confirmed — the resume checks against it.
+    expect(rows.get('etiquetasIncidentesME/new')).toMatchObject({ preco: 20 });
+    expect(api.removeFromCart).not.toHaveBeenCalled();
+  });
+  it('refuses a re-quote above the ceiling before inserting anything', async () => {
+    const req = await pedido();
+    api.calculate.mockResolvedValue([{ id: 1, name: 'PAC', price: '20.01' }]);
+    await expect(chamar(req)).rejects.toThrow(/preço mudou/);
+    expect(api.addReverse).not.toHaveBeenCalled();
+    expect(api.removeFromCart).not.toHaveBeenCalled();
+  });
+  it('buys at the cart price once the operator accepts it', async () => {
+    const req = await pedido();
+    order.price = '23.50';
+    await expect(chamar(req)).rejects.toThrow(PrecoCarrinhoError);
+    await chamar({ ...req, preco: 23.5 });
+    expect(api.addReverse).toHaveBeenCalledTimes(2);
+    expect(api.checkout).toHaveBeenCalledTimes(1);
+    expect(frete()).toMatchObject({
+      custoCalculado: 20,
+      custoFinal: 23.5,
+      codigoDevolucao: 'RET123',
+    });
+  });
+  it('still reports the price refusal when dropping the item fails at Melhor Envio', async () => {
+    const req = await pedido();
+    order.price = '23.50';
+    api.removeFromCart.mockRejectedValue(
+      new MelhorEnvioTimeoutError('timeout', { operacao: 'removeFromCart', timeoutMs: 10_000 }),
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(chamar(req)).rejects.toThrow(PrecoCarrinhoError);
+    expect(warn).toHaveBeenCalledWith(
+      '[frete-incidente] item não pago ficou no carrinho',
+      'new',
+      'timeout',
+    );
+    warn.mockRestore();
+  });
+  it('never drops the pedido’s own shipment from the cart', async () => {
+    const req = await pedido();
+    api.addReverse.mockResolvedValue({ id: 'out' });
+    await expect(chamar(req)).rejects.toThrow(/Identificador de frete inválido/);
+    expect(api.removeFromCart).not.toHaveBeenCalled();
   });
   it('blocks reuse of the original invoice and accepts a distinct valid key', async () => {
     rows.set(caminho, {

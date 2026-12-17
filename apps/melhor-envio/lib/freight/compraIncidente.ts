@@ -219,8 +219,10 @@ async function comprar(db: Firestore, req: Pagar, uid: string, inicio: number) {
             dimensoes: { altura: v.height, largura: v.width, comprimento: v.length },
           })),
           valor_assegurado: req.dados.seguro,
-          custoCalculado: preco,
-          custoFinal: preco,
+          // `preco` is the ceiling the operator confirmed; these are what Melhor
+          // Envio quoted and what its cart will charge (never above `preco`).
+          custoCalculado: criado.precoCotado,
+          custoFinal: criado.precoCarrinho,
           codRastreio: null,
         });
         tx.create(

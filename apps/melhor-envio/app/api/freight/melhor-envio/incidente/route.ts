@@ -13,7 +13,7 @@ import {
   compraEmAndamentoResponse,
 } from '@/lib/freight/respond';
 import { operarFreteIncidente } from '@/lib/freight/compraIncidente';
-import { FreteIncidenteError } from '@/lib/freight/freteIncidente';
+import { FreteIncidenteError, PrecoCarrinhoError } from '@/lib/freight/freteIncidente';
 
 export const runtime = 'nodejs';
 export async function POST(req: Request) {
@@ -47,7 +47,12 @@ export async function POST(req: Request) {
     if (err instanceof FreteIncidenteError) {
       if (err.status === 423) return compraEmAndamentoResponse(null);
       return NextResponse.json(
-        { error: err.message, code: 'ME_INCIDENTE' },
+        {
+          error: err.message,
+          code: 'ME_INCIDENTE',
+          // The numbers that let the modal offer to buy at the cart's real price.
+          ...(err instanceof PrecoCarrinhoError ? err.detalhes : {}),
+        },
         { status: err.status },
       );
     }

@@ -124,6 +124,7 @@ const INVOCAR = {
       options: { own_hand: false, receipt: false },
     }),
   addToCart: (a: MelhorEnvioApi) => a.addToCart({ service: 3 }),
+  removeFromCart: (a: MelhorEnvioApi) => a.removeFromCart('lbl-1'),
   checkout: (a: MelhorEnvioApi) => a.checkout(['lbl-1']),
   generate: (a: MelhorEnvioApi) => a.generate(['lbl-1']),
 } satisfies Record<keyof MelhorEnvioApi, (a: MelhorEnvioApi) => Promise<unknown>>;
@@ -141,6 +142,7 @@ const PRAZO_ESPERADO = {
   addReverse: 30_000,
   dace: 15_000,
   addToCart: 30_000,
+  removeFromCart: 10_000,
   checkout: 60_000,
   generate: 45_000,
 } as const satisfies Record<keyof MelhorEnvioApi, number>;
@@ -197,6 +199,7 @@ describe('Melhor Envio server transport deadlines (#1679)', () => {
           addReverse: { id: 'r' },
           dace: { url: 'https://example.com' },
           addToCart: { id: 'lbl-1' },
+          removeFromCart: null,
           checkout: {},
           generate: {},
           print: { url: 'https://sandbox.melhorenvio.com.br/imprimir/x' },
