@@ -11,6 +11,7 @@ import { ESTADO_FRETE, ESTADO_NFE, ESTADO_PEDIDO, INTEGRACAO_FRETE } from '@delf
 import { MercadoLivreContaNotConfiguredError } from '../core/mercadoLivre';
 import {
   MercadoLivreContaInativaError,
+  NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS,
   NFE_UPLOAD_HORIZONTE_MAXIMO_MS,
   NFE_UPLOAD_MAX_ATTEMPTS,
   NFE_UPLOAD_MAX_REAGENDAMENTOS,
@@ -176,7 +177,9 @@ function seedPedido(db: FakeDb, over: DocData = {}): void {
 }
 
 function makeApi(
-  over: Partial<Record<'getShipment' | 'sendShipmentInvoiceData', unknown>> = {},
+  over: Partial<
+    Record<'getShipment' | 'sendShipmentInvoiceData' | 'getShipmentInvoiceData', unknown>
+  > = {},
 ): MercadoLivreApi {
   return {
     getShipment: vi.fn(async () => ({
@@ -185,6 +188,10 @@ function makeApi(
       substatus: 'invoice_pending',
     })),
     sendShipmentInvoiceData: vi.fn(async () => ({})),
+    // Nothing imported yet — ML answers 404 (the 2027 flow's pre-check).
+    getShipmentInvoiceData: vi.fn(async () => {
+      throw httpErr(404);
+    }),
     ...over,
   } as unknown as MercadoLivreApi;
 }
@@ -903,6 +910,349 @@ describe('processNfeUploadTask — shipment held for a later day (buffered)', ()
 
     expect(result).toEqual({ outcome: 'enviado', motivo: null });
     expect(scheduler.enqueue).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------- 2027 import flow: Flex / Turbo / ME1 (no invoice_pending) ------------- */
+// ML's *Reforma Tributária: Importar Nota Fiscal*: from 01/01/2027 these
+// logistics take the NF-e "sem aguardar" invoice_pending. Before this change
+// the gate read every one of them as ja-processado and the note never left.
+
+const EM_2027 = Date.UTC(2027, 0, 5, 15, 0, 0);
+const CHAVE = '3'.repeat(44); // synthetic — digits only
+const OUTRA_CHAVE = '4'.repeat(44);
+const XML_COM_CHAVE = XML_PROD.replace('<infNFe>', `<infNFe versao="4.00" Id="NFe${CHAVE}">`);
+
+function envio(over: Record<string, unknown>) {
+  return vi.fn(async () => ({ id: Number(SHIPMENT_ID), ...over }));
+}
+const FLEX = { logistic: { mode: 'me2', type: 'self_service' } };
+const ME1 = { logistic: { mode: 'me1', type: 'default' } };
+
+describe('processNfeUploadTask — 2027 import flow without invoice_pending', () => {
+  it('the cutover is 01/01/2027 00:00 in São Paulo', () => {
+    expect(new Date(NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS).toISOString()).toBe(
+      '2027-01-01T03:00:00.000Z',
+    );
+  });
+
+  it.each([
+    [
+      'Flex ready_to_ship/ready_for_pickup',
+      { ...FLEX, status: 'ready_to_ship', substatus: 'ready_for_pickup' },
+    ],
+    ['Flex handling', { ...FLEX, status: 'handling', substatus: null }],
+    [
+      'Turbo (self_service + turbo tag)',
+      { ...FLEX, tags: ['turbo'], status: 'handling', substatus: null },
+    ],
+    ['ME1 ready_to_ship', { ...ME1, status: 'ready_to_ship', substatus: null }],
+    [
+      'legacy shape (top-level logistic_type)',
+      { logistic_type: 'self_service', status: 'ready_to_ship', substatus: 'ready_to_print' },
+    ],
+    ['legacy shape (top-level mode me1)', { mode: 'me1', status: 'handling', substatus: null }],
+  ])('%s → checks ML, then POSTs the XML (enviado, zero writes)', async (_n, shipment) => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const api = makeApi({ getShipment: envio(shipment) });
+
+    const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+    expect(result).toEqual({ outcome: 'enviado', motivo: null });
+    expect(api.getShipmentInvoiceData).toHaveBeenCalledExactlyOnceWith(SHIPMENT_ID);
+    expect(api.sendShipmentInvoiceData).toHaveBeenCalledExactlyOnceWith(SHIPMENT_ID, XML_PROD);
+    expect(allWrites(db)).toEqual([]);
+  });
+
+  it('boundary: one ms BEFORE the cutover a Flex ready_to_ship is still ja-processado; AT it, it uploads', async () => {
+    const shipment = { ...FLEX, status: 'ready_to_ship', substatus: 'ready_for_pickup' };
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const antes = makeApi({ getShipment: envio(shipment) });
+    expect(
+      await processNfeUploadTask(
+        makeDeps(db, antes, { nowMs: NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS - 1 }),
+        PAYLOAD,
+        0,
+      ),
+    ).toEqual({ outcome: 'ja-processado', motivo: 'ja-processado' });
+    expect(antes.getShipmentInvoiceData).not.toHaveBeenCalled();
+    expect(antes.sendShipmentInvoiceData).not.toHaveBeenCalled();
+
+    const em = makeApi({ getShipment: envio(shipment) });
+    expect(
+      await processNfeUploadTask(
+        makeDeps(db, em, { nowMs: NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS }),
+        PAYLOAD,
+        0,
+      ),
+    ).toEqual({ outcome: 'enviado', motivo: null });
+  });
+
+  it.each([
+    [
+      'drop_off past invoice_pending',
+      {
+        logistic: { mode: 'me2', type: 'drop_off' },
+        status: 'ready_to_ship',
+        substatus: 'ready_to_print',
+      },
+    ],
+    [
+      'cross_docking past invoice_pending',
+      {
+        logistic: { mode: 'me2', type: 'cross_docking' },
+        status: 'ready_to_ship',
+        substatus: 'printed',
+      },
+    ],
+    [
+      'xd_same_day past invoice_pending',
+      {
+        logistic: { mode: 'me2', type: 'xd_same_day' },
+        status: 'ready_to_ship',
+        substatus: 'ready_to_print',
+      },
+    ],
+    [
+      'fulfillment (the Faturador invoices it)',
+      { logistic: { mode: 'me2', type: 'fulfillment' }, status: 'ready_to_ship', substatus: null },
+    ],
+  ])(
+    'near-miss: ME2 %s keeps the invoice_pending gate (ja-processado, no ML call)',
+    async (_n, shipment) => {
+      const db = new FakeDb();
+      seedNfe(db);
+      seedPedido(db);
+      const api = makeApi({ getShipment: envio(shipment) });
+
+      const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+      expect(result).toEqual({ outcome: 'ja-processado', motivo: 'ja-processado' });
+      expect(api.getShipmentInvoiceData).not.toHaveBeenCalled();
+      expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+    },
+  );
+
+  it('near-miss: ME2 cross_docking in handling still waits for invoice_pending (transient)', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const api = makeApi({
+      getShipment: envio({ logistic: { mode: 'me2', type: 'cross_docking' }, status: 'handling' }),
+    });
+
+    await expect(
+      processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0),
+    ).rejects.toMatchObject({ name: 'NfeUploadTransientError', tag: 'shipment-pendente' });
+    expect(api.getShipmentInvoiceData).not.toHaveBeenCalled();
+  });
+
+  it('a Flex shipment ML is HOLDING for a later day is still scheduled, not imported', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const scheduler = makeScheduler();
+    const api = makeApi({
+      getShipment: envio({
+        ...FLEX,
+        status: 'pending',
+        substatus: 'buffered',
+        lead_time: { buffering: { date: '2027-01-06T13:00:00.000-03:00' } },
+      }),
+    });
+
+    const result = await processNfeUploadTask(
+      makeDeps(db, api, { nowMs: EM_2027, scheduler }),
+      PAYLOAD,
+      0,
+    );
+
+    expect(result.outcome).toBe('agendado');
+    expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+  });
+
+  it('a Flex shipment already shipped is discarded as before', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const api = makeApi({ getShipment: envio({ ...FLEX, status: 'shipped' }) });
+
+    const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+    expect(result).toEqual({ outcome: 'descartado', motivo: 'shipment-encerrado' });
+    expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+  });
+
+  describe('the pre-POST check of what ML already holds', () => {
+    const flexPronto = () =>
+      envio({ ...FLEX, status: 'ready_to_ship', substatus: 'ready_for_pickup' });
+
+    it('the SAME chave already imported → ja-enviado, no POST, zero writes', async () => {
+      const db = new FakeDb();
+      seedNfe(db, { xml_nfe_proc: XML_COM_CHAVE });
+      seedPedido(db);
+      const api = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => ({ id: 99, fiscal_key: CHAVE })),
+      });
+
+      const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+      expect(result).toEqual({ outcome: 'ja-enviado', motivo: 'ja-importada' });
+      expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+      expect(allWrites(db)).toEqual([]);
+    });
+
+    it('ANOTHER chave already imported → refused, logged with both chaves, frete stamped, no POST', async () => {
+      const db = new FakeDb();
+      seedNfe(db, { xml_nfe_proc: XML_COM_CHAVE });
+      seedPedido(db);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const api = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => ({ id: 99, fiscal_key: OUTRA_CHAVE })),
+      });
+
+      const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+      expect(result).toEqual({ outcome: 'erro-deterministico', motivo: 'outra-nfe-no-envio' });
+      expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('OUTRA NF-e'),
+        expect.objectContaining({ chaveNoMl: OUTRA_CHAVE, chaveDaNfe: CHAVE, invoiceId: 99 }),
+      );
+      expect(allWrites(db)).toEqual([{ op: 'update', path: `pedidos/${PEDIDO_ID}` }]);
+      const frete = db.docs('pedidos').get(PEDIDO_ID)!.freteInicial as DocData;
+      expect(frete.estado).toBe(ESTADO_FRETE.error);
+      error.mockRestore();
+    });
+
+    it('a chave ML sent as a bare JSON number (not comparable) → ja-enviado, never a re-POST', async () => {
+      const db = new FakeDb();
+      seedNfe(db, { xml_nfe_proc: XML_COM_CHAVE });
+      seedPedido(db);
+      const api = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => ({ id: 99, fiscal_key: 4.444444444444445e43 })),
+      });
+
+      const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+      expect(result).toEqual({ outcome: 'ja-enviado', motivo: 'ja-importada' });
+      expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+    });
+
+    it('an empty answer (no id, no chave) means nothing is there → POST', async () => {
+      const db = new FakeDb();
+      seedNfe(db);
+      seedPedido(db);
+      const api = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => ({})),
+      });
+
+      const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+      expect(result).toEqual({ outcome: 'enviado', motivo: null });
+    });
+
+    it('another 4xx on the check → proceeds to the POST (a duplicate still lands on already_saved)', async () => {
+      const db = new FakeDb();
+      seedNfe(db);
+      seedPedido(db);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const api = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => {
+          throw httpErr(400, { error: 'bad_request' });
+        }),
+      });
+
+      const result = await processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0);
+
+      expect(result).toEqual({ outcome: 'enviado', motivo: null });
+      expect(api.sendShipmentInvoiceData).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    });
+
+    it('a 5xx on the check is transient and, exhausted, NEVER stamps the frete (no upload was tried)', async () => {
+      const db = new FakeDb();
+      seedNfe(db);
+      seedPedido(db);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const api = makeApi({
+        getShipment: flexPronto(),
+        getShipmentInvoiceData: vi.fn(async () => {
+          throw httpErr(503);
+        }),
+      });
+
+      await expect(
+        processNfeUploadTask(makeDeps(db, api, { nowMs: EM_2027 }), PAYLOAD, 0),
+      ).rejects.toMatchObject({ name: 'NfeUploadTransientError', tag: 'consulta-nota' });
+
+      const final = await processNfeUploadTask(
+        makeDeps(db, api, { nowMs: EM_2027 }),
+        PAYLOAD,
+        NFE_UPLOAD_MAX_ATTEMPTS - 1,
+      );
+      expect(final).toEqual({ outcome: 'erro-final', motivo: 'consulta-nota' });
+      expect(api.sendShipmentInvoiceData).not.toHaveBeenCalled();
+      expect(allWrites(db)).toEqual([]);
+      error.mockRestore();
+    });
+  });
+});
+
+describe('processNfeUploadTask — value coverage on an accepted POST', () => {
+  it('PENDING_COMPLEMENT → enviado/complementar-pendente, warned with the pending amount', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const api = makeApi({
+      sendShipmentInvoiceData: vi.fn(async () => ({
+        id: 1,
+        value_coverage: {
+          status: 'PENDING_COMPLEMENT',
+          expected_amount: 300,
+          covered_amount: 280,
+          pending_amount: 20,
+        },
+      })),
+    });
+
+    const result = await processNfeUploadTask(makeDeps(db, api), PAYLOAD, 0);
+
+    expect(result).toEqual({ outcome: 'enviado', motivo: 'complementar-pendente' });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('complementar'),
+      expect.objectContaining({ valorPendente: 20, valorEsperado: 300, valorCoberto: 280 }),
+    );
+    expect(allWrites(db)).toEqual([]);
+    warn.mockRestore();
+  });
+
+  it('near-miss: COMPLETED → plain enviado, nothing warned', async () => {
+    const db = new FakeDb();
+    seedNfe(db);
+    seedPedido(db);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const api = makeApi({
+      sendShipmentInvoiceData: vi.fn(async () => ({
+        value_coverage: { status: 'COMPLETED', pending_amount: 0 },
+      })),
+    });
+
+    const result = await processNfeUploadTask(makeDeps(db, api), PAYLOAD, 0);
+
+    expect(result).toEqual({ outcome: 'enviado', motivo: null });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 });
 

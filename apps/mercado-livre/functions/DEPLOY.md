@@ -417,6 +417,23 @@ Firestore:
   shipment's substatus leaves `invoice_pending` once an invoice is saved, so a
   duplicate task (Eventarc redelivery, a manual route re-send) no-ops, and ML's
   `shipment_invoice_already_saved` rejection maps to a success-equivalent.
+- ⚠️ **From 01/01/2027 00:00 BRT, Flex / Turbo / ME1 have no such gate.** ML's
+  new import flow (_Reforma Tributária: Importar Nota Fiscal_) takes their NF-e
+  without `invoice_pending` (`logistic_type: self_service`, which also covers
+  Turbo, or `mode: me1`). From `NFE_IMPORTACAO_SEM_INVOICE_PENDING_DESDE_MS`
+  the task uploads such a shipment in `handling` / `ready_to_ship`,
+  deduplicating with a pre-POST `GET …/invoice_data` instead. The same chave
+  there resolves `ja-enviado` (motivo `ja-importada`). ANOTHER chave resolves
+  `erro-deterministico` (motivo `outra-nfe-no-envio`), logged with both chaves
+  and the frete stamped; replacing a note is `PUT /shipment_invoice`, which
+  this flow does not do. Drop Off, Places, Coletas and Coleta Rápida keep the
+  `invoice_pending` gate. Before that instant nothing changes. Verify in the
+  first days of January: Flex/ME1 approvals log `outcome: enviado`, not
+  `ja-processado`.
+- **A POST accepted below the amount paid** (the 2027 value check answers
+  `PENDING_COMPLEMENT` in `value_coverage.status`) resolves `enviado` with
+  motivo `complementar-pendente` and logs `valorPendente`: ML wants a
+  complementary NF-e for that amount by month end, which nothing here emits.
 - **Per-NF-e observability** is **structured Cloud Logging**: every dispatch
   logs `pedidoId`, `nfeId`, `outcome`, `motivo`, `retryCount`
   (`processMercadoLivreNfeUpload`'s completion line), and failures additionally

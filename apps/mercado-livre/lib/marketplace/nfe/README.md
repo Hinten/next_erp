@@ -15,5 +15,9 @@ upload leg.
   for `lead_time.buffering.date` + 5 min (`horarioDoReagendamento`) instead of
   burning its retries. The label route answers `ML_ETIQUETA_AGENDADA` with the
   same release time, read through the one shared reader `liberacaoDoEnvio`.
+  ⚠️ From 01/01/2027 Flex / Turbo / ME1 take the NF-e without
+  `invoice_pending` (`importaNfeSemInvoicePending`, ML's new import flow): the
+  task uploads them in `handling` / `ready_to_ship` after asking ML what the
+  shipment already holds, since no status gate deduplicates them.
 - `mlNfeUploadTasks.ts` — the task-queue scheduler (`scheduleTime` optional). No direct test sibling;
   covered by `enviar-nfe/route.test.ts`.

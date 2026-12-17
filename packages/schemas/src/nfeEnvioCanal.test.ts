@@ -4,6 +4,7 @@ import { ESTADO_NFE } from './nfe';
 import {
   decideNfeUploadDispatch,
   decideNfeUploadTransition,
+  extractChaveNfeProc,
   extractTpAmb,
   finalidadeDaNfeProc,
   type NfeUploadDispatch,
@@ -29,6 +30,34 @@ const XML_SEM_TPAMB = '<nfeProc><NFe><infNFe><ide></ide></infNFe></NFe></nfeProc
 function nfeDoc(over: Record<string, unknown> = {}): Record<string, unknown> {
   return { estado: ESTADO_NFE.aprovada, xml_nfe_proc: XML_PROD, numero: 7, ...over };
 }
+
+/* ---------------------------- extractChaveNfeProc --------------------------- */
+
+describe('extractChaveNfeProc', () => {
+  // Synthetic chaves — digits only, no real CNPJ.
+  const PROPRIA = '1'.repeat(44);
+  const REFERENCIADA = '2'.repeat(44);
+
+  it('reads the note own chave from infNFe@Id', () => {
+    const xml = `<nfeProc><NFe><infNFe versao="4.00" Id="NFe${PROPRIA}"><ide></ide></infNFe></NFe></nfeProc>`;
+    expect(extractChaveNfeProc(xml)).toBe(PROPRIA);
+  });
+
+  it('never reads a referenced note (NFref/refNFe) or the protocol echo (chNFe) in its place', () => {
+    const xml =
+      `<nfeProc><NFe><infNFe Id="NFe${PROPRIA}" versao="4.00"><ide><NFref><refNFe>${REFERENCIADA}</refNFe></NFref></ide></infNFe></NFe>` +
+      `<protNFe><infProt><chNFe>${REFERENCIADA}</chNFe></infProt></protNFe></nfeProc>`;
+    expect(extractChaveNfeProc(xml)).toBe(PROPRIA);
+  });
+
+  it('null when the Id is missing or not 44 digits', () => {
+    expect(extractChaveNfeProc('<nfeProc><NFe><infNFe><ide></ide></infNFe></NFe></nfeProc>')).toBe(
+      null,
+    );
+    expect(extractChaveNfeProc(`<infNFe Id="NFe${'1'.repeat(43)}">`)).toBe(null);
+    expect(extractChaveNfeProc(`<infNFe Id="CTe${PROPRIA}">`)).toBe(null);
+  });
+});
 
 /* -------------------------------- extractTpAmb ------------------------------ */
 

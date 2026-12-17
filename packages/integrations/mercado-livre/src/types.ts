@@ -1051,6 +1051,28 @@ export const mlShipmentInvoiceSchema = z
     id: wireInt().nullable().optional(),
     shipment_id: wireInt().nullable().optional(),
     status: z.string().nullable().optional(),
+    /**
+     * The imported note's chave. ML's own examples print it both quoted and as
+     * a bare 44-digit JSON number — which no JS number can hold exactly — so
+     * only the STRING form is comparable.
+     */
+    fiscal_key: z.union([z.string(), z.number()]).nullable().optional(),
+    /**
+     * The new import flow's value check (from 01/01/2027): `COMPLETED`, or
+     * `PENDING_COMPLEMENT` when the note was ACCEPTED below the amount the
+     * buyer paid and ML now asks for a complementary NF-e of `pending_amount`
+     * by the end of the month.
+     */
+    value_coverage: z
+      .object({
+        status: z.string().nullable().optional(),
+        expected_amount: wireNumber().nullable().optional(),
+        covered_amount: wireNumber().nullable().optional(),
+        pending_amount: wireNumber().nullable().optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
   })
   .passthrough();
 export type MlShipmentInvoice = z.infer<typeof mlShipmentInvoiceSchema>;

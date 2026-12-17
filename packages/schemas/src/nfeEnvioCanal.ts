@@ -59,6 +59,19 @@ export function extractTpAmb(xml: string): '1' | '2' | null {
   return m == null ? null : (m[1] as '1' | '2');
 }
 
+/* ---------------------------- chave de acesso ------------------------------- */
+
+// The emitter's own `infNFe@Id` — `NFe` + the 44-digit chave. Anchored on the
+// ATTRIBUTE, so an `<NFref><refNFe>` (element text, the referenced note's
+// chave) or `<chNFe>` echo can never be read in its place.
+const CHAVE_ID_REGEX = /<infNFe\b[^>]*\bId="NFe(\d{44})"/;
+
+/** The note's own 44-digit chave de acesso, read from `infNFe@Id`; else null. */
+export function extractChaveNfeProc(xml: string): string | null {
+  const m = CHAVE_ID_REGEX.exec(xml);
+  return m == null ? null : (m[1] ?? null);
+}
+
 /* ------------------------------ level dispatch ------------------------------ */
 
 export type NfeUploadDispatch =
