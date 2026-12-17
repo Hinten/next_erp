@@ -12,6 +12,7 @@ import {
 import { readCacheDelta, readCacheMark } from '@delfrance/data/admin/cache';
 import { getDb } from './lib/admin';
 import * as notificationHandlers from './processNotification';
+import { SEGREDOS_MERCADO_PAGO } from './secrets';
 
 /**
  * Mercado Pago Cloud Functions (gen2), codebase `mercado-pago`. Deployed as a
@@ -57,7 +58,12 @@ export { receiveMercadoPagoWebhook } from './receiveWebhook';
  * at the cap. Mirrors apps/mercado-livre's `reprocessMercadoLivreNotifications`.
  */
 export const reprocessMercadoPagoNotifications = onSchedule(
-  { schedule: 'every 30 minutes', timeZone: 'America/Sao_Paulo' },
+  {
+    schedule: 'every 30 minutes',
+    timeZone: 'America/Sao_Paulo',
+    // Each re-drive refetches the payment like the task does — see ./secrets.
+    secrets: [...SEGREDOS_MERCADO_PAGO],
+  },
   async () => {
     const cacheMark = readCacheMark();
     const result = await reprocessNotifications(getDb());
