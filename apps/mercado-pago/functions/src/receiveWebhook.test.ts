@@ -51,7 +51,7 @@ vi.mock('@delfrance/data/admin/collections', async (importOriginal) => ({
 // after `options.ts` set the codebase's global options.
 const { receiveMercadoPagoWebhook } = await import('./index');
 const { paraRequestWeb } = await import('./receiveWebhook');
-const { SEGREDO_WEBHOOK } = await import('./secrets');
+const { SEGREDOS_WEBHOOK } = await import('./secrets');
 
 const WEBHOOK_SECRET = 'mp-webhook-secret';
 const TS = '1700000000';
@@ -234,12 +234,11 @@ describe('receiveMercadoPagoWebhook declared options', () => {
     expect((endpoint.httpsTrigger as { invoker?: string[] }).invoker).toEqual(['public']);
   });
 
-  it('binds the webhook secret under its UPPER_SNAKE name', () => {
-    const segredos = (
-      (endpoint.secretEnvironmentVariables as { key?: string }[] | undefined) ?? []
-    ).map((s) => s.key);
-    expect(segredos).toEqual(['MERCADO_PAGO_WEBHOOK_SECRET']);
-    expect(segredos).toEqual([SEGREDO_WEBHOOK]);
+  it("binds App Hosting's own webhook secret into the env var the signature check reads", () => {
+    expect(endpoint.secretEnvironmentVariables).toEqual([
+      { key: 'MERCADO_PAGO_WEBHOOK_SECRET', secret: 'mercado-pago-webhook-secret' },
+    ]);
+    expect(endpoint.secretEnvironmentVariables).toEqual([...SEGREDOS_WEBHOOK]);
   });
 
   it('deploys in the codebase region set by options.ts', () => {

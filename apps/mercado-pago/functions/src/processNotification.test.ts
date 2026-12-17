@@ -208,22 +208,27 @@ describe('processMercadoPagoNotification declared options', () => {
     ]);
   });
 
-  /** The secret NAMES the endpoint binds (`[]` when none). */
+  /** The ENV VAR names the endpoint fills from secrets (`[]` when none). */
   const segredos = (): (string | undefined)[] =>
     ((endpoint.secretEnvironmentVariables as { key?: string }[] | undefined) ?? []).map(
       (s) => s.key,
     );
 
   it('binds the Mercado Pago app credentials (the first real payment crashed without them)', () => {
-    expect(segredos()).toEqual(['MERCADO_PAGO_CLIENT_ID', 'MERCADO_PAGO_CLIENT_SECRET']);
-    expect(segredos()).toEqual([...SEGREDOS_MERCADO_PAGO]);
+    // App Hosting's own secrets, read under the env var names the code uses.
+    expect(endpoint.secretEnvironmentVariables).toEqual([
+      { key: 'MERCADO_PAGO_CLIENT_ID', secret: 'mercado-pago-client-id' },
+      { key: 'MERCADO_PAGO_CLIENT_SECRET', secret: 'mercado-pago-client-secret' },
+    ]);
+    expect(endpoint.secretEnvironmentVariables).toEqual([...SEGREDOS_MERCADO_PAGO]);
   });
 
   it('what it binds is exactly what the payment refetch reads', () => {
-    // Tie the binding to the READER, not to a literal: a secret bound under any
-    // other name — the App Hosting backend's `mercado-pago-client-id`, say —
-    // leaves the env var unset and the task crashes exactly as it did on
-    // 2026-12-16. Near-miss first: nothing bound must still throw.
+    // Tie the binding to the READER, not to a literal: a binding whose env var
+    // (`key`) is any other name — the secret's own `mercado-pago-client-id`, say,
+    // which is what the SDK's `secrets:` option would produce — leaves the env var
+    // unset and the task crashes exactly as it did on 2026-12-16. Near-miss
+    // first: nothing bound must still throw.
     const lidos = ['MERCADO_PAGO_CLIENT_ID', 'MERCADO_PAGO_CLIENT_SECRET'];
     const tocados = [...new Set([...lidos, ...segredos().filter((k): k is string => !!k)])];
     const antes = new Map(tocados.map((k) => [k, process.env[k]]));

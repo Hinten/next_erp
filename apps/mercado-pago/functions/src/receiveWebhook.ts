@@ -4,7 +4,7 @@ import { onRequest, type Request as FunctionsRequest } from 'firebase-functions/
 import { createMpTaskScheduler } from '../../lib/payments/mpTasks';
 import { receberWebhookMercadoPago } from '../../lib/payments/receptorWebhook';
 import { getDb } from './lib/admin';
-import { SEGREDO_WEBHOOK } from './secrets';
+import { SEGREDOS_WEBHOOK, vincularSegredos } from './secrets';
 
 /** Base for the request URL; only its path and query are ever read. */
 const BASE_URL = 'https://receive-mercado-pago-webhook.invalid';
@@ -56,21 +56,23 @@ export function paraRequestWeb(
  * the whole surface unauthenticated, which is exactly what the route already is
  * — the anchor stays the task's payment refetch with our own token.
  */
-export const receiveMercadoPagoWebhook = onRequest(
-  {
-    invoker: 'public',
-    secrets: [SEGREDO_WEBHOOK],
-  },
-  async (req, res) => {
-    if (req.method !== 'POST') {
-      res.set('Allow', 'POST').status(405).end();
-      return;
-    }
-    const resposta = await receberWebhookMercadoPago(paraRequestWeb(req), {
-      db: getDb,
-      criarScheduler: createMpTaskScheduler,
-      log: logger,
-    });
-    res.status(resposta.status).json(resposta.body);
-  },
+export const receiveMercadoPagoWebhook = vincularSegredos(
+  onRequest(
+    {
+      invoker: 'public',
+    },
+    async (req, res) => {
+      if (req.method !== 'POST') {
+        res.set('Allow', 'POST').status(405).end();
+        return;
+      }
+      const resposta = await receberWebhookMercadoPago(paraRequestWeb(req), {
+        db: getDb,
+        criarScheduler: createMpTaskScheduler,
+        log: logger,
+      });
+      res.status(resposta.status).json(resposta.body);
+    },
+  ),
+  SEGREDOS_WEBHOOK,
 );

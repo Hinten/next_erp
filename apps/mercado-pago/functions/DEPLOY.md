@@ -24,19 +24,21 @@ adapted marketplace → payments.
 - The App Hosting backend for `apps/mercado-pago` created in the Firebase console
   (GCP-side; not declared in any repo config — tracked in #564).
 - Env / secrets on the deployed function: `FIREBASE_PROJECT_ID` + admin creds, and
-  the Secret Manager secrets **`MERCADO_PAGO_CLIENT_ID`** and
-  **`MERCADO_PAGO_CLIENT_SECRET`**, which the task and the sweep bind, and
-  **`MERCADO_PAGO_WEBHOOK_SECRET`**, which the receiver binds (all in `src/secrets.ts`;
-  the receiver's is covered under _Real signature check_ below).
-  ⚠️ They must exist under exactly those UPPER_SNAKE names: a functions secret binds
-  the secret of the same name as its env var, so the App Hosting backend's own
-  copies (`mercado-pago-client-id` / `-secret`, wired in `apphosting.yaml`) do not
-  count — and a rotation updates both pairs. Without them the task crashes with
-  `MercadoPagoConfigError` on every payment while the receiver still acks 200 (the
-  first real payment in production, 2026-12-16). Create them before the deploy —
-  in production, before the code reaches `production`, since CI deploys on its own
-  and can bind a secret but never create one; the deploy grants the runtime service
-  account access.
+  the App Hosting backend's **own** Secret Manager secrets — no copies, nothing to
+  create. `src/secrets.ts` binds each under the env var the code reads:
+  `MERCADO_PAGO_CLIENT_ID` ← `mercado-pago-client-id` and
+  `MERCADO_PAGO_CLIENT_SECRET` ← `mercado-pago-client-secret` (the task and the
+  sweep), `MERCADO_PAGO_WEBHOOK_SECRET` ← `mercado-pago-webhook-secret` (the
+  receiver). The SDK's `secrets:` option can only bind a secret named like its env
+  var, so `vincularSegredos` writes the `{ key, secret }` pair into each function's
+  manifest; firebase-tools binds `secret` and grants the runtime service account
+  access to it on deploy (the CI deployer may do that, never create a secret).
+  `src/secrets.test.ts` pins every pair against `apphosting.yaml`, so a rotation
+  happens in ONE place and both surfaces follow. Without the two client secrets the
+  task crashes with `MercadoPagoConfigError` on every payment while the receiver
+  still acks 200 (the first real payment in production, 2026-12-16). ⚠️ A renamed or
+  deleted secret fails the whole codebase's deploy — the live functions keep
+  running.
 - **Region match**: the App Hosting backend must enqueue onto the queue in the
   function's region. The enqueuer resolves the region from
   `MERCADO_PAGO_TASKS_REGION ?? FUNCTIONS_REGION ?? us-east5` (App Hosting / Cloud
@@ -98,22 +100,11 @@ Before the first deploy that carries it — in production that means **before th
 code reaches `production`**, because the CI deploy starts on its own
 (`tools/deploy-env/CI-DEPLOY.md`):
 
-- **Secret `MERCADO_PAGO_WEBHOOK_SECRET`** (exactly that UPPER_SNAKE name) in Secret
-  Manager, with the same value as the App Hosting backend's
-  `mercado-pago-webhook-secret`: a functions secret binds the secret named like its
-  env var, so the kebab one does not count. The deploy refuses to bind a secret
-  that does not exist — the whole `mercado-pago` codebase fails to deploy, while
-  the functions already live keep running — and grants the runtime service account
-  access on its own. The CI deployer can bind a secret but never create one, so
-  this step is always by hand.
-  Copy it without printing it — from **bash**, since a Windows PowerShell 5.1 pipe
-  appends a line break to the value and every signature would then mismatch:
-  ```bash
-  gcloud secrets versions access latest --secret=mercado-pago-webhook-secret \
-    --project=<project-id> | gcloud secrets create MERCADO_PAGO_WEBHOOK_SECRET \
-    --data-file=- --replication-policy=automatic --project=<project-id>
-  ```
-  A **Reset** of the secret in the Mercado Pago panel must update both copies.
+- **The secret** is the App Hosting backend's own `mercado-pago-webhook-secret`,
+  bound under `MERCADO_PAGO_WEBHOOK_SECRET` (see _Prerequisites_): nothing to
+  create, and a **Reset** in the Mercado Pago panel is one new version of that one
+  secret. The function reads its latest version as of the deploy, so redeploy
+  after a Reset, as App Hosting rolls out.
 - **It enqueues from inside a function**, as the functions runtime service account
   (the default compute SA unless configured). That SA needs
   `roles/cloudtasks.enqueuer` on the queue and `roles/run.invoker` on
