@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  documentoLocal,
+  colunaDocumento,
   filtroDocumentoIndexado,
   filtroDocumento,
   identificarBusca,
@@ -19,7 +19,7 @@ it.each([
   expect(identificarBusca(input, 'Inteligente', false)).toEqual({ tipo, value });
 });
 it('keeps partial document searches as substrings', () => {
-  expect(filtroDocumento('012.345')).toEqual({ op: 'contains', value: '012345' });
+  expect(filtroDocumento('012.345')).toEqual({ op: 'contains', value: '012.345' });
   expect(filtroDocumento('1234567890').op).toBe('contains');
 });
 it.each([
@@ -68,8 +68,38 @@ it.each([
       predicate: { field: 'cpf_cnpj', op: 'in', value: [value, masked] },
     });
     const local = { ...filtroDocumento(input), smart: true };
-    expect(documentoLocal.matches(value, local)).toBe(true);
-    expect(documentoLocal.matches(masked, local)).toBe(true);
-    expect(documentoLocal.matches(masked + '0', local)).toBe(false);
+    expect(colunaDocumento.matches(value, local)).toBe(true);
+    expect(colunaDocumento.matches(masked, local)).toBe(true);
+    expect(colunaDocumento.matches(masked + '0', local)).toBe(false);
   }
+});
+
+it.each([
+  ['12.345.678/000', '12345678000190', '12.345.678/0001-90'],
+  ['529.982', '52998224725', '529.982.247-25'],
+  ['982247', '52998224725', '529.982.247-25'],
+  ['247-2', '52998224725', '529.982.247-25'],
+  ['345/01de-3', '12ABC34501DE35', '12.ABC.345/01DE-35'],
+])(
+  'matches smart fragment %s across legacy separators in both list modes',
+  (input, raw, formatted) => {
+    const filter = { ...filtroDocumentoIndexado(input), smart: true };
+    expect(filtroDocumento(filter.value)).toEqual({ op: 'contains', value: input });
+    expect(colunaDocumento.toFilters(filter)).toEqual([
+      {
+        field: 'cpf_cnpj',
+        op: 'contains',
+        value: input.replace(/[./-]/g, '').toUpperCase(),
+        ignoreDocumentPunctuation: true,
+      },
+    ]);
+    expect(colunaDocumento.matches(raw, filter)).toBe(true);
+    expect(colunaDocumento.matches(formatted, filter)).toBe(true);
+    expect(colunaDocumento.matches('529.983.246-25', filter)).toBe(false);
+  },
+);
+it('keeps explicit Contém literal and does not skip arbitrary characters', () => {
+  const filter = { ...filtroDocumento('529982'), smart: true };
+  expect(colunaDocumento.matches('529X982', filter)).toBe(false);
+  expect(colunaDocumento.matches('529.982.247-25', { ...filter, smart: false })).toBe(false);
 });

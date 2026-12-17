@@ -16,7 +16,9 @@ export function filtroDocumento(input: string) {
   ) {
     return { op: 'eq' as const, value };
   }
-  return { op: 'contains' as const, value: value || term };
+  // The URL reclassifies this value on restore. A partial CNPJ with 11 digits
+  // would be classified as a complete CPF if we discarded its punctuation.
+  return { op: 'contains' as const, value: term };
 }
 
 export function identificarBusca(input: string, modo: ModoBusca, canReadOrders: boolean) {
@@ -59,15 +61,32 @@ export function filtroDocumentoIndexado(input: string) {
   };
 }
 
+function fragmentoDocumento(value: string, smart = false) {
+  return smart ? normalizeDocumento(value) || value : value;
+}
+
 // A queryOverride already restricts the list by customer ID. TableView applies
 // its column filters locally here and cannot combine the override with a predicate.
-export const documentoLocal: NonNullable<FieldConfig['tableFilter']> = {
-  toFilters: () => [],
+export const colunaDocumento: NonNullable<FieldConfig['tableFilter']> = {
+  toFilters({ op, value, smart }) {
+    if (op === 'eq') return [{ field: 'cpf_cnpj', op, value }];
+    return [
+      {
+        field: 'cpf_cnpj',
+        op: 'contains',
+        value: fragmentoDocumento(String(value), smart),
+        ignoreDocumentPunctuation: smart === true,
+      },
+    ];
+  },
   matches(stored, filter) {
     if (typeof stored !== 'string') return false;
     const value = String(filter.value);
     if (filter.op === 'eq')
       return filter.smart ? formasDocumento(value).includes(stored) : stored === value;
-    return buildSimilarityRegExp(value)?.test(stored) ?? true;
+    return (
+      buildSimilarityRegExp(fragmentoDocumento(value, filter.smart), filter.smart)?.test(stored) ??
+      true
+    );
   },
 };

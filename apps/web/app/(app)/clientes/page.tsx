@@ -37,7 +37,7 @@ import { getFirebaseFirestore } from '@/lib/firebase/client';
 import { useSearchTermParam } from '@/lib/list/useSearchTermParam';
 import { buscarIds } from './_lib/buscarIds';
 import {
-  documentoLocal,
+  colunaDocumento,
   filtroDocumentoIndexado,
   identificarBusca,
   filtroDocumento,
@@ -255,7 +255,7 @@ export default function ClientesPage() {
             },
             // LGPD: mask the document, hiding all but the trailing digits.
             cpf_cnpj: {
-              ...(queryOverride ? { tableFilter: documentoLocal } : {}),
+              tableFilter: colunaDocumento,
               textFilter: {
                 smart: queryOverride ? filtroDocumento : filtroDocumentoIndexado,
                 isValid: (term) => term.trim().length > 0,
