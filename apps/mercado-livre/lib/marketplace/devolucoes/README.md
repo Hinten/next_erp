@@ -22,11 +22,13 @@ enums are `@delfrance/schemas` (`auditoriaDevolucao.ts`).
 
 - ⚠️ **Verdict honesty.** A 401/403, a 404 on an unconfirmed endpoint or a 5xx is
   `desconhecido` with a `motivo`, never `nenhuma` / `naoAfetada`. Absence of
-  evidence (no claim, no billing line yet) is `pendente`.
+  evidence (no claim, no billing line yet) is `pendente`, and so is a FAILED
+  per-claim read (return or return-cost): only a 404 reads as "there is none".
 - ⚠️ The origin's `numero` may be a PACK id: order ids come from the
   `pedidos/{id}/orderML` mirror's doc ids.
 - ⚠️ Mercado Pago `shipping_return` / `reserve_for_bpp_shipping_return` are
-  HOLDS, never fees.
+  HOLDS, never fees — and never "none" either: a hold with no return charge
+  keeps the fee half `pendente`.
 - ⚠️ No wire shape here has been captured from a real MLB response yet
   (`affects-reputation`, returns v2, `return-cost`, billing order details). Every
   fixture is a mock; billing lines are classified by `detail_type` (CHARGE/BONUS)

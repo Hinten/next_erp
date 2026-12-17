@@ -32,14 +32,17 @@
  * - a return charge among the lines ⇒ `cobradas`, with the lines as `itens`;
  * - otherwise `pendente` while anything may still bill: an open claim, a return
  *   whose money is `retained`, a return-cost ML quotes but has not billed, a
- *   return we could not read, no claim, or NO billing line yet for the orders;
+ *   return or return-cost we could not read, a Mercado Pago return HOLD still
+ *   on the orders, no claim, or NO billing line yet for the orders;
  * - otherwise `nenhuma`;
  * - credits for the sale fee or a return charge are listed in `estornadas`
  *   whatever the verdict.
  *
  * ⚠️ Mercado PAGO `shipping_return` / `reserve_for_bpp_shipping_return` are HOLDS
  * on the seller's balance, not charges — a line carrying either token is never a
- * fee, whatever its type says.
+ * fee, whatever its type says. But a hold is not "none" either: the return
+ * shipping money is still undecided, so a hold with no return charge is
+ * `pendente`, never `nenhuma`.
  *
  * ⚠️ None of the provider shapes behind this has been captured from a real MLB
  * response (plan step 0); every fixture in the tests is a mock.
@@ -264,7 +267,7 @@ export const CLASSE_LINHA_FATURAMENTO = {
   estornoTarifaVenda: 'estornoTarifaVenda',
   /** A credit reversing a return charge. Listed in `estornadas`. */
   estornoDevolucao: 'estornoDevolucao',
-  /** A Mercado Pago HOLD token — never a fee. Ignored. */
+  /** A Mercado Pago HOLD token — never a fee, but it keeps the verdict `pendente`. */
   retencaoMercadoPago: 'retencaoMercadoPago',
   /** Anything else on the order (the sale fee itself, shipping at sale time …). Ignored. */
   naoRelacionada: 'naoRelacionada',
@@ -379,8 +382,11 @@ function retornoAindaEmAberto(entrada: EntradaAuditoriaMl): boolean {
     if (claimAberta(c.claim)) return true;
     if (!c.devolucao.ok) return true;
     if (c.devolucao.valor?.status_money === ML_RETURN_STATUS_MONEY.retained) return true;
+    // A FAILED return-cost read (403/5xx/network/drifted body) is not "no cost
+    // quoted" — only a 404 (`ok` with `null`) is. Same rule as `devolucao` above.
+    if (!c.custoDevolucao.ok) return true;
     // ML quotes a return cost the billing has not shown (yet): not "nenhuma".
-    const custo = c.custoDevolucao.ok ? c.custoDevolucao.valor?.amount : null;
+    const custo = c.custoDevolucao.valor?.amount;
     return custo !== null && custo !== undefined && custo > 0;
   });
 }
@@ -392,6 +398,7 @@ export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaD
   const itens: ValorAuditoriaDevolucao[] = [];
   const estornadas: ValorAuditoriaDevolucao[] = [];
   let linhas = 0;
+  let retencoes = 0;
 
   for (const pedido of entrada.faturamento.valor) {
     // The request named our orders; a row for another one is not ours to count.
@@ -403,6 +410,8 @@ export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaD
       const classe = classificarLinhaFaturamento(info);
       if (classe === CLASSE_LINHA_FATURAMENTO.cobrancaDevolucao) {
         itens.push(valorDaLinha(info));
+      } else if (classe === CLASSE_LINHA_FATURAMENTO.retencaoMercadoPago) {
+        retencoes += 1;
       } else if (
         classe === CLASSE_LINHA_FATURAMENTO.estornoTarifaVenda ||
         classe === CLASSE_LINHA_FATURAMENTO.estornoDevolucao
@@ -420,7 +429,9 @@ export function construirTarifas(entrada: EntradaAuditoriaMl): TarifasAuditoriaD
   };
   if (itens.length > 0) return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.cobradas };
   // No line at all for these orders yet: the billing has not posted — not "none".
-  if (linhas === 0 || retornoAindaEmAberto(entrada)) {
+  // A Mercado Pago hold for return shipping is money still undecided: it is not
+  // a charge (never an item), but it is not "none" either.
+  if (linhas === 0 || retencoes > 0 || retornoAindaEmAberto(entrada)) {
     return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.pendente };
   }
   return { ...base, veredito: VEREDITO_TARIFAS_DEVOLUCAO.nenhuma };

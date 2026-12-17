@@ -316,6 +316,32 @@ describe('tarifas', () => {
       expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
     });
 
+    it('a return-cost read that FAILED is not "no cost quoted"', () => {
+      for (const motivo of [
+        MOTIVO_AUDITORIA_INDISPONIVEL.erroDoCanal,
+        MOTIVO_AUDITORIA_INDISPONIVEL.semPermissaoMetricas,
+      ]) {
+        const r = construirResultadoAuditoriaMl(
+          entrada({ claims: [claimAuditada({ devolucao: ok(null), custo: falha(motivo) })] }),
+        );
+        expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+      }
+    });
+
+    it('a Mercado Pago return HOLD with no return charge', () => {
+      const r = construirResultadoAuditoriaMl(
+        entrada({
+          claims: [claimAuditada({ devolucao: ok(null), custo: ok(null) })],
+          faturamento: faturamento(
+            TARIFA_DE_VENDA,
+            linha({ detail_sub_type: 'shipping_return', detail_amount: 30 }),
+          ),
+        }),
+      );
+      expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
+      expect(r.tarifas.itens).toEqual([]);
+    });
+
     it('a return read that failed', () => {
       const r = construirResultadoAuditoriaMl(
         entrada({
@@ -413,7 +439,7 @@ describe('classificarLinhaFaturamento — near misses', () => {
     );
   });
 
-  it('the hold line is not counted end to end', () => {
+  it('the hold line is not counted end to end — never an item, and it keeps the verdict pendente', () => {
     const r = construirResultadoAuditoriaMl(
       entrada({
         faturamento: faturamento(
@@ -422,7 +448,7 @@ describe('classificarLinhaFaturamento — near misses', () => {
         ),
       }),
     );
-    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.nenhuma);
+    expect(r.tarifas.veredito).toBe(VEREDITO_TARIFAS_DEVOLUCAO.pendente);
     expect(r.tarifas.itens).toEqual([]);
   });
 });
