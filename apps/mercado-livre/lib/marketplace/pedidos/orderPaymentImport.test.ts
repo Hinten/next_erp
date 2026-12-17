@@ -400,6 +400,63 @@ describe('importPagamentoMercadoLivre — primary GET + pure guards', () => {
     const res = await importPagamentoMercadoLivre(baseDeps(db, api), 708);
     expect(res).toEqual({ pedidoId: null, orderId: null, skipped: 'sem-order-key' });
   });
+
+  it('a non-ML payment with a TEXT order_id skips as marketplace-none, with zero Firestore ops', async () => {
+    // The production shape behind three parked notifications (2026-12-16): the
+    // account's own Mercado Pago charge, `order_id` = the integrator's text.
+    const db = makeDb();
+    const api = makeApi({
+      711: payment({
+        id: 711,
+        marketplace: 'NONE',
+        order_id: 'LNK-000123',
+        external_reference: 'LNK-000123',
+      }),
+    });
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 711);
+    expect(res).toEqual({ pedidoId: null, orderId: null, skipped: 'marketplace-none' });
+    expect(db.opLog.length).toBe(0);
+  });
+
+  it('a Mercado Pago link payment (text order key, not NONE) skips as sem-order-key', async () => {
+    const db = makeDb();
+    const api = makeApi({
+      712: payment({
+        id: 712,
+        marketplace: 'MP-MKT-0000000000000001',
+        order_id: 'aB3dE5fG7hI9jK1lM3nO',
+        external_reference: 'aB3dE5fG7hI9jK1lM3nO',
+      }),
+    });
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 712);
+    expect(res).toEqual({ pedidoId: null, orderId: null, skipped: 'sem-order-key' });
+    expect(db.opLog.length).toBe(0);
+    expect(api.orderCalls).toEqual([]);
+  });
+
+  it('refuses a digit key past 2^53 instead of rounding it onto a neighbouring order', async () => {
+    // Near-miss for the case above: digits only, so the regex passes, but
+    // `Number()` would answer a DIFFERENT id. It must not resolve anything.
+    const db = makeDb();
+    const api = makeApi({
+      713: payment({ id: 713, external_reference: null, order_id: '9007199254740993' }),
+    });
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 713);
+    expect(res).toEqual({ pedidoId: null, orderId: null, skipped: 'sem-order-key' });
+    expect(db.opLog.length).toBe(0);
+  });
+
+  it('a quoted order key at the top of the safe range still resolves (the guard is not too wide)', async () => {
+    const db = makeDb();
+    seedPedido(db, 'PED-MAX');
+    seedOrderMl(db, 'PED-MAX', String(Number.MAX_SAFE_INTEGER), { id: Number.MAX_SAFE_INTEGER });
+    const api = makeApi({
+      714: payment({ id: 714, external_reference: String(Number.MAX_SAFE_INTEGER) }),
+    });
+    const res = await importPagamentoMercadoLivre(baseDeps(db, api), 714);
+    expect(res.pedidoId).toBe('PED-MAX');
+    expect(res.orderId).toBe(Number.MAX_SAFE_INTEGER);
+  });
 });
 
 describe('importPagamentoMercadoLivre — orderML resolution', () => {

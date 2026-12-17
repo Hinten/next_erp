@@ -114,8 +114,20 @@ describe('POST /api/marketplace/mercado-livre/size-charts/sync', () => {
 
     const [deps, tabMediId, tabelas] = h.syncSizeCharts.mock.calls[0]!;
     expect(deps).toMatchObject({ integracaoId: 'int-1' });
+    expect(deps).not.toHaveProperty('reviewerUid');
     expect(tabMediId).toBe('tm-1');
     expect(tabelas).toEqual({ operationId: VALID.operationId, chartIndex: 0, chart: VALID.chart });
+  });
+
+  it('passes the verified caller and the approved seller only on the reviewed path', async () => {
+    h.verifyCaller.mockResolvedValue({ caller: { uid: 'reviewer' } });
+    const result = await POST(req({ ...VALID, reviewedSellerId: 7, reviewerUid: 'forged' }));
+    expect(result.status).toBe(200);
+    const [deps, , request] = h.syncSizeCharts.mock.calls[0]!;
+    expect(deps.reviewerUid).toBe('reviewer');
+    expect(request.reviewedSellerId).toBe(7);
+    expect(request).not.toHaveProperty('reviewerUid');
+    expect((await POST(req({ ...VALID, reviewedSellerId: 0 }))).status).toBe(400);
   });
 
   it('400s on missing fields, invalid JSON and non-object bodies', async () => {

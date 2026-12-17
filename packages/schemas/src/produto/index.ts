@@ -58,5 +58,11 @@ export * from './pureLogic/dimensoes'; // box/bag estimator + the ProdutoMedidas
 export * from './pureLogic/dimensoesKit'; // kit weight + box rollup (the ONE impl client & server share)
 export * from './pureLogic/googleMerchantFeed'; // Google Merchant complementary XML feed (#553)
 
+export * from './pureLogic/decidirComponente';
+export * from './pureLogic/opcoesVariacoes';
+export * from './pureLogic/buscaProduto';
+export * from './pureLogic/precoEmMassa';
+export * from './pureLogic/estrategiasPreco';
+
 // === PAGE MODEL (aggregate for the screen; NOT a collection) ===
 export * from './pageModel/pageModel';

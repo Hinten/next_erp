@@ -43,6 +43,7 @@ export {
   removerContaSeOrfa,
   type SentinelasDeArray,
 } from './integracoesComProduto';
+export { readChartImpact } from './chartImpact';
 export { marcarProdutoPublicado, type DesfechoMarcarPublicado } from './marcarPublicado';
 export { sobrevivemVinculosDoProdutoAmazon } from './sobreviventesAmazon';
 export { sobrevivemVinculosDoProdutoLi } from './sobreviventesLi';

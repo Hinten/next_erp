@@ -88,6 +88,12 @@ export interface MelhorEnvioApi {
    * when the caller hasn't set it; see `ensureCartAgency`.
    */
   addToCart(req: CartInsertRequest): Promise<CartItem>;
+  /**
+   * `DELETE /api/v2/me/cart/{id}` — drop an UNPAID item from the cart (204).
+   * For a buy that inserted an item and then refused to pay it: left behind,
+   * the item waits in the account's cart, where "pay all" would buy it.
+   */
+  removeFromCart(id: string): Promise<unknown>;
   /** `GET /api/v2/me/orders/{id}` — current state of a label/order. */
   getOrder(id: string): Promise<Order>;
   /** `POST /api/v2/me/shipment/checkout` — buy labels (spends wallet balance). */
@@ -105,7 +111,7 @@ export function createMelhorEnvioApi(config: MelhorEnvioApiConfig): MelhorEnvioA
 
   async function request<T>(
     operacao: OperacaoMelhorEnvio,
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     schema: z.ZodType<T>,
     body?: unknown,
@@ -261,6 +267,13 @@ export function createMelhorEnvioApi(config: MelhorEnvioApiConfig): MelhorEnvioA
     },
     addReverse: (body) =>
       request('addReverse', 'POST', '/api/v2/me/cart/reverse', cartItemSchema, body),
+    removeFromCart: (id) =>
+      request<unknown>(
+        'removeFromCart',
+        'DELETE',
+        `/api/v2/me/cart/${encodeURIComponent(id)}`,
+        opaqueResponseSchema,
+      ),
     dace: (id) =>
       request(
         'dace',

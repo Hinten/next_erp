@@ -437,6 +437,45 @@ describe('createMercadoLivreApi — order payments + shipments (order import, St
     expect(payment.external_reference).toBe('2000018052464608');
   });
 
+  it('getPayment keeps a NON-numeric order_id as text instead of rejecting the body', async () => {
+    // A payment that is not an ML order's — a `marketplace: 'NONE'` charge or a
+    // Mercado Pago payment link — reaches the `payments` topic too, with the
+    // integrator's own reference text in `order_id`. A number-only shape threw
+    // on the whole body, so the handler's own skips never ran and the
+    // notification parked. Mock values only.
+    const fetchMock = vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+      jsonResponse({
+        id: 9000001,
+        order_id: 'LNK-000123',
+        external_reference: 'LNK-000123',
+        marketplace: 'NONE',
+        transaction_amount: 10,
+        status: 'approved',
+      }),
+    );
+    const api = createMercadoLivreApi(cfg(fetchMock));
+    const payment = await api.getPayment(9000001);
+    expect(payment.order_id).toBe('LNK-000123');
+    expect(payment.marketplace).toBe('NONE');
+    expect(payment.transaction_amount).toBe(10);
+  });
+
+  it('getPayment still reads a quoted numeric order_id as a NUMBER, and never rounds one', async () => {
+    // The near-miss pair for the widening above: a digit string is still the
+    // #1087 quoted number, while one past 2^53 must NOT come back rounded to a
+    // neighbouring id — it stays the exact text ML sent.
+    const body = (orderId: string) =>
+      vi.fn(async (_u: string | URL | Request, _i?: RequestInit) =>
+        jsonResponse({ id: 9000002, order_id: orderId, status: 'approved' }),
+      );
+    const quoted = await createMercadoLivreApi(cfg(body('2000000000000001'))).getPayment(9000002);
+    expect(quoted.order_id).toBe(2000000000000001);
+    expect(typeof quoted.order_id).toBe('number');
+
+    const unsafe = await createMercadoLivreApi(cfg(body('9007199254740993'))).getPayment(9000002);
+    expect(unsafe.order_id).toBe('9007199254740993');
+  });
+
   it('a schema failure names the offending field in the MESSAGE, not only in issues', async () => {
     // ⚠️ The message is the only part that survives into the durable record. The
     // notification pipeline persists `err.message` ALONE (`persistFailure`) and

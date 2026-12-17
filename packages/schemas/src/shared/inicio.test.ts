@@ -6,6 +6,9 @@ import {
   canalInicioElegivel,
   DESPACHO_METRICAS,
   inicioCheckoutJanela,
+  despachoPorMetrica,
+  proximoDespacho,
+  rotuloDespacho,
   inicioDespachoJanela,
   inicioDespachoFonte,
   inicioDespachoCondicao,
@@ -56,6 +59,24 @@ describe('dashboard local calendar', () => {
       fimUs: (new Date(2026, 8, next).getTime() - 1) * 1000,
     });
   });
+  it.each([
+    [8, 24, 25, 26],
+    [8, 25, 26, 29],
+    [8, 26, 27, 28],
+    [8, 27, 28, 29],
+    [8, 28, 29, 30],
+    [8, 30, 31, 32],
+    [11, 31, 32, 33],
+  ] as const)('previews local deadlines from month %i day %i', (month, day, first, next) => {
+    const amanha = proximoDespacho(new Date(2026, month, day, 14));
+    expect(amanha).toEqual({
+      inicioUs: new Date(2026, month, first).getTime() * 1000,
+      fimUs: new Date(2026, month, next).getTime() * 1000 - 1,
+    });
+    expect(rotuloDespacho({ ...amanha, canalId: 'a', metrica: 'paraAmanha' })).toBe(
+      day === 25 ? 'Para segunda' : 'Para amanhã',
+    );
+  });
   it('keeps the Monday week crossing a month boundary', () => {
     const now = new Date(2026, 9, 1, 13);
     expect(inicioCheckoutJanela(now)).toEqual({
@@ -105,11 +126,24 @@ describe('dispatch counters and destination sets', () => {
       integracaoPedidoOuterRef: 'documents/integracao/b',
     }),
   ];
+  it('includes pending orders at both preview boundaries even inside the current weekend', () => {
+    const date = new Date(2026, 8, 26);
+    const current = { canalId: 'a', ...inicioDespachoJanela(date), amanha: proximoDespacho(date) };
+    const { inicioUs, fimUs } = current.amanha;
+    const predicate = inicioDespachoPredicado(despachoPorMetrica(current, 'paraAmanha'));
+    for (const deadline of [inicioUs - 1, inicioUs, fimUs, fimUs + 1]) {
+      const order = row('order', deadline, ESTADO_FRETE.iniciado);
+      expect(matches(inicioDespachoFonte(current), order)).toBe(true);
+      expect(matches(predicate, order)).toBe(deadline === inicioUs || deadline === fimUs);
+    }
+    expect(matches(predicate, row('ready', inicioUs, ESTADO_FRETE.checkFinalizado))).toBe(false);
+  });
   const expected: Record<DespachoMetrica, string[]> = {
     faltam: ['overdue', 'start', 'packed', 'label', 'end'],
     atrasados: ['overdue'],
     despachados: ['checkout', 'pickup', 'future-ready'],
     faltaImprimir: ['overdue', 'start', 'packed'],
+    paraAmanha: ['future', 'future-printed'],
     proximosDias: ['future', 'future-printed', 'future-packed'],
     proximosDiasSemImpressao: ['future', 'future-packed'],
     total: ['overdue', 'start', 'packed', 'label', 'checkout', 'pickup', 'end', 'future-ready'],
@@ -117,7 +151,10 @@ describe('dispatch counters and destination sets', () => {
   it.each(Object.keys(DESPACHO_METRICAS) as DespachoMetrica[])(
     '%s links match their counter, including exact bounds and future prepared orders',
     (metrica) => {
-      const value = { ...window, metrica };
+      const value = despachoPorMetrica(
+        { ...window, amanha: { inicioUs: 2001, fimUs: 8999 } },
+        metrica,
+      );
       const decoded = parseInicioDespacho(
         new URL(inicioDespachoHref(value), 'https://example.com').searchParams
           .get('inicioDespacho')!

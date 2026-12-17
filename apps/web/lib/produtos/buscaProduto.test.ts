@@ -10,10 +10,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { getDocMock, getDocsMock, getDocsByIdsMock } = vi.hoisted(() => ({
+const { getDocMock, getDocsMock, getDocsByIdsMock, lookupMock } = vi.hoisted(() => ({
   getDocMock: vi.fn(),
   getDocsMock: vi.fn(),
   getDocsByIdsMock: vi.fn(),
+  lookupMock: vi.fn(),
 }));
 
 vi.mock('firebase/firestore', () => ({
@@ -43,9 +44,13 @@ vi.mock('@/lib/data/variacaoMercadoLivreLinkCollection', () => ({
   variacaoMercadoLivreLinkCollection: { converter: {} },
 }));
 vi.mock('@/lib/data/getDocsByIds', () => ({ getDocsByIds: getDocsByIdsMock }));
+// The `in` lookups run as one-shot pipelines (a Listen `in` full-scans on
+// Enterprise); the helper has its own test, so here it is a routed stub.
+vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: lookupMock }));
 
 import { FirebaseError } from 'firebase/app';
 import type { Firestore } from 'firebase/firestore';
+import type { LookupSpec } from '@/lib/data/lookupByValue';
 import {
   MAX_PRODUTOS_BUSCA,
   limparTermoBusca,
@@ -86,6 +91,12 @@ function alvoDe(q: FakeQuery): Alvo {
   return 'varNumericId';
 }
 
+/** Which target a pipeline lookup reads — only the item-id `in` lookups go this way. */
+function alvoDaBusca(spec: LookupSpec): Alvo {
+  if (!('group' in spec.source)) throw new Error('item ids are looked up by collection group');
+  return spec.source.group === 'produtoMercadoLivre' ? 'pmlId' : 'varItemId';
+}
+
 /** The two doc shapes the module reads: a parent id, or the doc's own id. */
 interface FakeDoc {
   id?: string;
@@ -102,14 +113,33 @@ function produtoDoc(id: string, data: Record<string, unknown> = {}): FakeDoc {
   return { id, data: () => data, ref: { parent: { parent: null } } };
 }
 
-/** Route `getDocs` per query target; anything unnamed comes back empty. */
+/** Route `getDocs` and the pipeline lookups per target; anything unnamed comes back empty. */
 function routeDocs(map: Partial<Record<Alvo, FakeDoc[]>>) {
   getDocsMock.mockImplementation((q: FakeQuery) => Promise.resolve({ docs: map[alvoDe(q)] ?? [] }));
+  lookupMock.mockImplementation((_db: unknown, spec: LookupSpec) =>
+    Promise.resolve(
+      (map[alvoDaBusca(spec)] ?? []).map((d) => ({ id: d.id ?? '', ref: d.ref, data: d.data() })),
+    ),
+  );
 }
 
-/** Every target `getDocs` was actually called for. */
+/** Every target queried, Listen or pipeline, in the order the module issued them. */
 function alvosConsultados(): Alvo[] {
-  return getDocsMock.mock.calls.map((c) => alvoDe(c[0] as FakeQuery));
+  const listen = getDocsMock.mock.calls.map(
+    (c, i) => [getDocsMock.mock.invocationCallOrder[i]!, alvoDe(c[0] as FakeQuery)] as const,
+  );
+  const pipeline = lookupMock.mock.calls.map(
+    (c, i) => [lookupMock.mock.invocationCallOrder[i]!, alvoDaBusca(c[1] as LookupSpec)] as const,
+  );
+  return [...listen, ...pipeline].sort((a, b) => a[0] - b[0]).map(([, alvo]) => alvo);
+}
+
+/** The pipeline lookups issued, by target. */
+function buscasPipeline(): Array<{ alvo: Alvo; spec: LookupSpec }> {
+  return lookupMock.mock.calls.map((c) => ({
+    alvo: alvoDaBusca(c[1] as LookupSpec),
+    spec: c[1] as LookupSpec,
+  }));
 }
 
 const outerRef = (anchorId: string) => `documents/produtos/${anchorId}/produtoMercadoLivre/link-1`;
@@ -135,12 +165,14 @@ function idProbado(): string | undefined {
 
 beforeEach(() => {
   routeDoc();
+  lookupMock.mockResolvedValue([]);
 });
 
 afterEach(() => {
   getDocMock.mockReset();
   getDocsMock.mockReset();
   getDocsByIdsMock.mockReset();
+  lookupMock.mockReset();
 });
 
 /**
@@ -505,15 +537,25 @@ describe('resolverEtapaProduto', () => {
   it('sends the normalised candidates, not the term as typed', async () => {
     routeDocs({});
     await resolverEtapaProduto(db, 'MLB-1234567890', 'anuncio');
-    const idQuery = getDocsMock.mock.calls
-      .map((c) => c[0] as FakeQuery)
-      .find((q) => alvoDe(q) === 'pmlId')!;
-    expect(idQuery.constraints).toContainEqual({
-      kind: 'op',
-      field: 'id',
-      op: 'in',
-      value: ['MLB1234567890'],
+    expect(buscasPipeline().find((b) => b.alvo === 'pmlId')!.spec).toEqual({
+      source: { group: 'produtoMercadoLivre', handle: expect.anything() },
+      where: { field: 'id', op: 'in', value: ['MLB1234567890'] },
+      limit: MAX_PRODUTOS_BUSCA + 1,
     });
+  });
+
+  // A Listen `in` walks the whole collection group on Enterprise whatever index
+  // exists — 30k read units here — so no `in` may reach `getDocs`.
+  it('runs every item-id `in` as a pipeline and keeps the `==` lookups on getDocs', async () => {
+    routeDocs({});
+    await resolverEtapaProduto(db, '123456789', 'links');
+    expect(buscasPipeline().map((b) => [b.alvo, b.spec.where.field, b.spec.where.op])).toEqual([
+      ['pmlId', 'id', 'in'],
+      ['varItemId', 'itemId', 'in'],
+    ]);
+    for (const [q] of getDocsMock.mock.calls)
+      expect((q as FakeQuery).constraints.some((c) => c.op === 'in')).toBe(false);
+    expect(alvosConsultados()).toEqual(['pmlSku', 'varSku', 'pmlId', 'varItemId', 'varNumericId']);
   });
 
   it('looks a pasted id up by its clean candidate on both listing fields', async () => {
@@ -523,8 +565,8 @@ describe('resolverEtapaProduto', () => {
       truncated: false,
     });
     expect(alvosConsultados()).toEqual(['pmlId', 'varItemId']);
-    for (const [q] of getDocsMock.mock.calls)
-      expect((q as FakeQuery).constraints[0]).toMatchObject({ value: ['MLB1940716232'] });
+    for (const { spec } of buscasPipeline())
+      expect(spec.where).toMatchObject({ op: 'in', value: ['MLB1940716232'] });
   });
 
   // An invisible character left in the equality would miss a SKU that looks

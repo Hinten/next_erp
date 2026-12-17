@@ -2,15 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Firestore } from 'firebase/firestore';
 import { pesquisarProdutos, etapasCatalogo, prefixoNome } from './pesquisaProduto';
 
-const { getDocs, getDoc, execute, byIds } = vi.hoisted(() => ({
+const { getDocs, getDoc, execute, byIds, lookup } = vi.hoisted(() => ({
   getDocs: vi.fn(),
   getDoc: vi.fn(),
   execute: vi.fn(),
   byIds: vi.fn(),
+  lookup: vi.fn(),
 }));
 vi.mock('firebase/firestore', () => ({ getDocs, getDoc }));
 vi.mock('firebase/firestore/pipelines', () => ({ execute }));
 vi.mock('@/lib/data/getDocsByIds', () => ({ getDocsByIds: byIds }));
+// The item-id `in` lookups run as one-shot pipelines (a Listen `in` full-scans
+// on Firestore Enterprise); `lookupByValue` has its own test.
+vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: lookup }));
 vi.mock('@/lib/data/produtoCollection', () => ({
   produtoCollection: {
     resolvePath: () => 'produtos',
@@ -47,6 +51,7 @@ beforeEach(() => {
   getDocs.mockResolvedValue({ docs: [] });
   getDoc.mockResolvedValue({ exists: () => false });
   execute.mockResolvedValue({ results: [] });
+  lookup.mockResolvedValue([]);
 });
 
 describe('product search priority', () => {
@@ -145,10 +150,11 @@ describe('product search priority', () => {
     const stages = etapasCatalogo(db, '​MLB1940716232');
     expect(stages).toHaveLength(1);
     await stages[0]!.resolveIds!();
-    expect(getDocs.mock.calls.map(([q]) => q.filters[0])).toEqual([
+    expect(lookup.mock.calls.map(([, spec]) => spec.where)).toEqual([
       { field: 'id', op: 'in', value: ['MLB1940716232'] },
       { field: 'itemId', op: 'in', value: ['MLB1940716232'] },
     ]);
+    expect(getDocs).not.toHaveBeenCalled();
   });
   it('bounds the nome range on the cleaned term, in the catalog and its classic fallback', () => {
     expect(prefixoNome('​Camiseta‎')).toEqual([
@@ -173,13 +179,13 @@ describe('product search priority', () => {
     });
   });
   it('finds a picker row for an id pasted with an invisible character', async () => {
-    getDocs.mockResolvedValueOnce({
-      docs: [{ ref: { parent: { parent: { id: 'kit' } } } }],
-    });
+    lookup.mockResolvedValueOnce([
+      { id: 'link', ref: { parent: { parent: { id: 'kit' } } }, data: {} },
+    ]);
     byIds.mockResolvedValue(new Map([['kit', row('kit').data()]]));
     const result = await pesquisarProdutos(db, '#MLB 1940716232​', opts);
     expect(result).toMatchObject({ stage: 'anuncio', rows: [{ id: 'kit' }] });
-    expect(getDocs.mock.calls[0]![0].filters[0]).toEqual({
+    expect(lookup.mock.calls[0]![1].where).toEqual({
       field: 'id',
       op: 'in',
       value: ['MLB1940716232'],

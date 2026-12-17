@@ -388,6 +388,9 @@ const childrenSub = () => ({
           kind: 'arraySubquery',
           stages: [
             { stage: 'subcollection', args: ['variacaoMercadoLivre'] },
+            // Keeps the probe partition-bounded on production — see the
+            // "subcollection probes stay inside their parent" spec.
+            { stage: 'sort', args: [asc('__name__')] },
             {
               stage: 'select',
               // `status`/`sub_status` ride along for the UP branch's per-MEMBER gate:
@@ -1313,6 +1316,60 @@ describe('fetchStockFamilies — window first, batched projection (the 60 s dead
     expect(all).not.toContain('pedidos');
     expect(all).not.toContain('temVenda30d');
     expect(all).not.toContain('childIds');
+  });
+
+  // ⚠️ The R$ 67 night (2026-12-17). A `subcollection()` probe that projects
+  // fields and carries no `where` was served on production from the
+  // COLLECTION_GROUP `(__name__)` key index with an UNBOUNDED range and the
+  // parent as a residual filter — every variation link of the catalogue read
+  // once per child (~2,445 read units each; 85,674 for one 35-child family).
+  // `sort(__name__ ASC)` makes the planner take the COLLECTION-scope twin,
+  // partition-bounded (205 read units for that family). Nothing fails without
+  // it — the rows are identical — so this walks every probe both fetchers build.
+  it('subcollection probes stay inside their parent: every where-less probe sorts by __name__ ASC', async () => {
+    const sweepDb = dbWith({ s1Anchors: ['PROD'], produtos: anchorsCatalogue(['PROD']) });
+    await fetchStockFamilies(asDb(sweepDb), { ...FS_ARGS, changedSinceMs: -1, pageLimit: 10 });
+    const byIdsDb = dbWith({ produtos: anchorsCatalogue(['PROD']) });
+    await fetchStockFamiliesByIds(asDb(byIdsDb), {
+      integracaoId: CONTA,
+      depositoId: DEPOSITO_ID,
+      anchorIds: ['PROD'],
+    });
+
+    type Probe = { path: string; stages: RecordedStage[] };
+    const probes: Probe[] = [];
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) return v.forEach(walk);
+      if (v == null || typeof v !== 'object') return;
+      const o = v as Record<string, unknown>;
+      const stages = o.stages as RecordedStage[] | undefined;
+      if (
+        (o.kind === 'arraySubquery' || o.kind === 'scalarSubquery') &&
+        Array.isArray(stages) &&
+        stages[0]?.stage === 'subcollection'
+      ) {
+        probes.push({ path: String(stages[0].args[0]), stages });
+      }
+      Object.values(o).forEach(walk);
+    };
+
+    for (const db of [sweepDb, byIdsDb]) {
+      probes.length = 0;
+      walk(db.pipelineExecutions);
+      const semWhere = probes.filter((p) => !p.stages.some((s) => s.stage === 'where'));
+      // Non-vacuous: the walk reached the nested children probe.
+      expect(semWhere.map((p) => p.path)).toContain('variacaoMercadoLivre');
+      for (const p of semWhere) {
+        const select = p.stages.findIndex((s) => s.stage === 'select');
+        const sort = p.stages.findIndex(
+          (s) => s.stage === 'sort' && JSON.stringify(s.args) === JSON.stringify([asc('__name__')]),
+        );
+        expect({ probe: p.path, sortedByKeyBeforeSelect: sort > 0 && sort < select }).toEqual({
+          probe: p.path,
+          sortedByKeyBeforeSelect: true,
+        });
+      }
+    }
   });
 
   it('maps projected rows: members coerced, children sorted, junk filtered', async () => {

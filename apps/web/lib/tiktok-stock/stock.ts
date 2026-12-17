@@ -5,7 +5,7 @@ import {
   type Firestore,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { buildQuery, groupQuery, paginate, whereOp } from '@delfrance/data';
+import { buildQuery, groupQuery, paginate, parseSoftRead, whereOp } from '@delfrance/data';
 import {
   caminhoEstoque,
   componentesKitSchema,
@@ -14,6 +14,7 @@ import {
   estoqueNoDeposito,
   formasDoDeposito,
   paiParaSkuExato,
+  produtoSchema,
   quantidadeParaEnvioCore,
   reapontarComponentesKit,
   resolverCandidatosSkuExato,
@@ -26,6 +27,7 @@ import {
 } from '@delfrance/schemas';
 import { estoqueProdutoCollection } from '@/lib/data/estoqueProdutoCollection';
 import { getDocsByIds } from '@/lib/data/getDocsByIds';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 
 type IdentidadeEstoque = {
@@ -56,21 +58,28 @@ async function carregarCandidatos(db: Firestore, skus: readonly string[]) {
   const porSku = new Map<string, ReturnType<typeof candidato>[]>();
   const lotes: string[][] = [];
   for (let i = 0; i < skus.length; i += TAMANHO_IN) lotes.push(skus.slice(i, i + TAMANHO_IN));
-  const base = produtoCollection.ref(db, {});
+  const source = { collection: produtoCollection };
   for (let i = 0; i < lotes.length; i += LEITURAS_PARALELAS) {
-    const snaps = await Promise.all(
+    // One-shot pipelines, which always read the server. A `getDocsFromServer`
+    // here was a Listen `in`, and on Firestore Enterprise EACH batch walked all
+    // of `produtos` — 46.9k read units, measured on production — whatever index
+    // exists (`lib/data/lookupByValue.ts`).
+    const lidos = await Promise.all(
       lotes
         .slice(i, i + LEITURAS_PARALELAS)
-        .map((lote) => getDocsFromServer(buildQuery(base, [whereOp('sku', 'in', lote)]))),
+        .map((lote) =>
+          lookupByValue(db, { source, where: { field: 'sku', op: 'in', value: lote } }),
+        ),
     );
-    for (const snap of snaps) {
-      for (const doc of snap.docs) {
-        const produto = doc.data();
+    for (const rows of lidos) {
+      for (const row of rows) {
+        // Parsed exactly as the collection converter would have.
+        const produto = parseSoftRead(produtoSchema, row.data, row.ref.path);
         if (typeof produto.sku !== 'string') continue;
-        produtos.set(doc.id, produto);
+        produtos.set(row.id, produto);
         const candidatos = porSku.get(produto.sku) ?? [];
         // Three matching products already prove this SKU cannot collapse to a single member.
-        if (candidatos.length < 3) candidatos.push(candidato(doc.id, produto));
+        if (candidatos.length < 3) candidatos.push(candidato(row.id, produto));
         porSku.set(produto.sku, candidatos);
       }
     }

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PERM } from '@delfrance/auth';
 import { POST } from './route';
+import { FreteIncidenteError, PrecoCarrinhoError } from '@/lib/freight/freteIncidente';
 
 const h = vi.hoisted(() => ({ token: vi.fn(), operar: vi.fn() }));
 vi.mock('@/lib/firebase/admin', () => ({
@@ -49,4 +50,14 @@ it('rejects injected provider fields and missing confirmation before processing'
   ])
     expect((await enviar(leitura | PERM.pedido.write, body)).status).toBe(400);
   expect(h.operar).not.toHaveBeenCalled();
+});
+it('sends the cart and quote prices with a price refusal, and nothing extra otherwise', async () => {
+  const detalhes = { precoCarrinho: 23.5, precoCotado: 20, seguroCarrinho: null };
+  h.operar.mockRejectedValueOnce(new PrecoCarrinhoError('caro', detalhes));
+  const caro = await enviar(leitura | PERM.pedido.write);
+  expect(caro.status).toBe(409);
+  expect(await caro.json()).toEqual({ error: 'caro', code: 'ME_INCIDENTE', ...detalhes });
+  h.operar.mockRejectedValueOnce(new FreteIncidenteError('outro'));
+  const outro = await enviar(leitura | PERM.pedido.write);
+  expect(await outro.json()).toEqual({ error: 'outro', code: 'ME_INCIDENTE' });
 });

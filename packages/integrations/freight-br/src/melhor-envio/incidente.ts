@@ -39,7 +39,14 @@ export const pedidoFreteIncidenteSchema = z.discriminatedUnion('acao', [
     ...cotar,
     acao: z.literal('comprar'),
     servico: numeroPedido.positive().int(),
+    /** The quoted price the operator confirmed; the server re-quotes and must find it again. */
     preco: numeroPedido.positive(),
+    /**
+     * A cart price ABOVE `preco` that the operator accepted after a refusal.
+     * Pays only a cart that costs exactly this — never a cap on anything else.
+     * Sent only on that retry, so a browser ahead of its server still buys.
+     */
+    precoAceito: numeroPedido.positive().nullable().optional(),
     agencia: numeroPedido.int().positive().nullable(),
     confirmacao: operacao,
   }),
