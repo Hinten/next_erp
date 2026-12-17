@@ -8,17 +8,34 @@ import type { Firestore } from 'firebase/firestore';
 
 type Row = Record<string, unknown>;
 
-const { getDocsMock, executeMock, rowsByQuery, FakePipelineUnsupportedError } = vi.hoisted(() => {
-  const rowsByQuery = new Map<string, Array<[string, Record<string, unknown>]>>();
-  return {
-    rowsByQuery,
-    FakePipelineUnsupportedError: class FakePipelineUnsupportedError extends Error {},
-    getDocsMock: vi.fn(async (q: { key: string }) => ({
-      docs: (rowsByQuery.get(q.key) ?? []).map(([id, data]) => ({ id, data: () => data })),
-    })),
-    executeMock: vi.fn(async () => ({ results: [] })),
-  };
-});
+const { getDocsMock, executeMock, lookupMock, rowsByQuery, FakePipelineUnsupportedError } =
+  vi.hoisted(() => {
+    const rowsByQuery = new Map<string, Array<[string, Record<string, unknown>]>>();
+    return {
+      rowsByQuery,
+      FakePipelineUnsupportedError: class FakePipelineUnsupportedError extends Error {},
+      getDocsMock: vi.fn(async (q: { key: string }) => ({
+        docs: (rowsByQuery.get(q.key) ?? []).map(([id, data]) => ({ id, data: () => data })),
+      })),
+      executeMock: vi.fn(async () => ({ results: [] })),
+      // The exact-key lookups: keyed exactly like a classic query's fragments
+      // (`cpf_cnpj==X limit:5`, `telefonein A|B limit:5`), so one `seed` serves both.
+      lookupMock: vi.fn(
+        async (
+          _db: unknown,
+          spec: {
+            source: { collection: { resolvePath: () => string } };
+            where: { field: string; op: string; value: unknown };
+            limit?: number;
+          },
+        ) => {
+          const { field, op, value } = spec.where;
+          const key = `${field}${op}${Array.isArray(value) ? value.join('|') : String(value)} limit:${spec.limit}`;
+          return (rowsByQuery.get(key) ?? []).map(([id, data]) => ({ id, data }));
+        },
+      ),
+    };
+  });
 
 vi.mock('firebase/firestore', () => ({ getDocs: getDocsMock }));
 vi.mock('firebase/firestore/pipelines', () => ({ execute: executeMock }));
@@ -43,8 +60,9 @@ vi.mock('@delfrance/data', () => ({
 vi.mock('@/lib/data/clienteCollection', () => ({
   clienteCollection: { ref: () => ({}), resolvePath: () => 'clientes' },
 }));
+vi.mock('@/lib/data/lookupByValue', () => ({ lookupByValue: lookupMock }));
 
-import { checkClienteDuplicates, type ClienteDedupInput } from './dedup';
+import { findClientesByDocumento, checkClienteDuplicates, type ClienteDedupInput } from './dedup';
 
 const db = {} as unknown as Firestore;
 
@@ -63,9 +81,26 @@ function seed(key: string, rows: Array<[string, Row]>): void {
 beforeEach(() => {
   rowsByQuery.clear();
   getDocsMock.mockClear();
+  lookupMock.mockClear();
 });
 
 describe('checkClienteDuplicates — query construction', () => {
+  it('checks the server for an exact match before public lookup', async () => {
+    seed('cpf_cnpj==52998224725 limit:5', [['cli-a', { nome: 'Ana', cpf_cnpj: CPF_A }]]);
+    const matches = await findClientesByDocumento(db, CPF_A);
+    expect(matches.map((c) => c.id)).toEqual(['cli-a']);
+    // `lookupByValue` — a pipeline, or `getDocsFromServer` without one: a
+    // server read either way (its own test pins that), and never the Listen
+    // that walks all of `clientes` on Firestore Enterprise.
+    expect(lookupMock).toHaveBeenCalledOnce();
+    expect(lookupMock.mock.calls[0]![1].where).toEqual({
+      field: 'cpf_cnpj',
+      op: '==',
+      value: CPF_A,
+    });
+    expect(getDocsMock).not.toHaveBeenCalled();
+  });
+
   it('normalizes the typed cpf_cnpj before querying it', async () => {
     // The stored value is canonical (clienteSchema's `^[0-9A-Z]*$` rejects
     // punctuation), so querying what the operator typed would find nothing.
@@ -96,10 +131,34 @@ describe('checkClienteDuplicates — query construction', () => {
     expect(result.emailMatches.map((c) => c.id)).toEqual(['cli-a']);
   });
 
+  // On Firestore Enterprise a Listen `cpf_cnpj ==` miss walked all of `clientes`
+  // (138k read units, 21 s), and this check runs on every debounced keystroke.
+  it('runs every exact-key lookup as a pipeline on clientes, never a getDocs', async () => {
+    await checkClienteDuplicates(
+      db,
+      input({ cpf_cnpj: CPF_A, idEstrangeiro: 'AB-1', email: 'a@b.c', telefone: '11999998888' }),
+    );
+
+    expect(getDocsMock).not.toHaveBeenCalled();
+    expect(
+      lookupMock.mock.calls.map(([, spec]) => [
+        spec.source.collection.resolvePath(),
+        spec.where.field,
+        spec.where.op,
+      ]),
+    ).toEqual([
+      ['clientes', 'cpf_cnpj', '=='],
+      ['clientes', 'idEstrangeiro', '=='],
+      ['clientes', 'telefone', 'in'],
+      ['clientes', 'email', 'in'],
+    ]);
+  });
+
   it('skips the sub-check for every empty input — no query is issued', async () => {
     const result = await checkClienteDuplicates(db, input());
 
     expect(getDocsMock).not.toHaveBeenCalled();
+    expect(lookupMock).not.toHaveBeenCalled();
     expect(result).toEqual({
       blocking: [],
       similarNome: [],

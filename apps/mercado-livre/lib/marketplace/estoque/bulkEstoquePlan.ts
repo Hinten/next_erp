@@ -172,12 +172,16 @@
  *    compiles to a COLLECTION-GROUP index scan with the PARENT as a RESIDUAL
  *    filter (every family's subcollection docs scanned per row); with these
  *    entries the access is partition-bounded;
- *  - the `variacaoMercadoLivre` probe gets NO entry: it has no `where` at all,
- *    and the same run 2 plans show it already compiling to a partition-bounded
- *    `TableScan` over the one child's subcollection — an index would have no
- *    predicate to serve (a declared entry was dropped for exactly that reason);
- *  - children: the `paiId` equality rides the existing `produtos(paiId,
- *    nome)` index as a prefix;
+ *  - the `variacaoMercadoLivre` probe has no `where` and rides the
+ *    COLLECTION-scope `variacaoMercadoLivre(__name__ ASC)` twin (b15d391bd)
+ *    through its `sort(__name__)`. ⚠️ Run 2's "already a partition-bounded
+ *    `TableScan`" verdict did NOT survive the COLLECTION_GROUP
+ *    `(__name__)` key index #1895 declared: on production (2026-12-17) the
+ *    unsorted probe scanned that group index end to end per child, the
+ *    parent a residual filter — ~2,445 read units per child instead of 3.
+ *    The sort is what makes the planner pick the partition-bounded twin;
+ *  - children: the `paiId` equality is an IndexSeek on production (35 index
+ *    rows for a 35-child family, 2026-12-17);
  *  - movement pass (`fetchMovimentosDaJanela` — NOT part of THE query): needs
  *    `historicoEstoque(timestamp ASC, parentId ASC, depositoOuterRef ASC)`,
  *    scope COLLECTION_GROUP. It must COVER the aggregate, not merely serve the
@@ -600,6 +604,11 @@ export function anchorPageLimit(): number {
  * 1,226 children), force-all pages of 250 families 26–27 s — so a
  * reconciliação tick (`MAX_PAGES_PER_SWEEP` = 10 pages, in `estoqueSweep.ts`)
  * stays inside the sweep function's 540 s timeout.
+ *
+ * ⚠️ Those timings were taken while the `varLinks` probe still scanned the whole
+ * `variacaoMercadoLivre` group per child (fixed 2026-12-17, see `childrenJoin`):
+ * one 35-child family went from 3.1 s to 1.2 s with the fix. Re-measure before
+ * widening either number — the deadline margin is larger now, not proven.
  */
 export const FAMILIES_PER_PROJECTION = 2;
 
@@ -917,6 +926,20 @@ function stockJoinBuilders(db: Firestore, integracaoId: string, depositoId: stri
         compEstoques('childKitKeys').as('componentEstoques'),
         pipelines
           .subcollection('variacaoMercadoLivre')
+          // ⚠️ LOAD-BEARING, and not for the order: it is what keeps this probe
+          // INSIDE the child. With no `where` and no `sort`, production's planner
+          // served this field-projecting probe from the COLLECTION_GROUP
+          // `variacaoMercadoLivre(__name__)` key index (the #1895 key walks') with
+          // an unbounded range and `parent(__key__) == child` as a residual
+          // filter, scanning EVERY variation link of the catalogue (~27k
+          // entries, ~2,445 read units) per CHILD. That was ~45k read units per
+          // two-family batch and R$ 67 for one night of reconciliação ticks
+          // (2026-12-17). Asking for key order makes it take the COLLECTION-scope
+          // `variacaoMercadoLivre(__name__)` twin, partition-bounded: 3 read units
+          // per child, the same rows (b15d391bd measured the same planner rule on
+          // classic reads). `subcollectionProbesStayInsideTheirParent` in the
+          // test file keeps every where-less probe this way.
+          .sort(pipelines.ascending(pipelines.field('__name__')))
           // `status`/`sub_status` ride along for the UP branch's per-MEMBER gate;
           // `userProductId` (#706) for the multiorigem send unit. Both are the
           // same deal as on the parent join — projected, never filtered, so

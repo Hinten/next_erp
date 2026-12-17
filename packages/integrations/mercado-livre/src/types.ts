@@ -735,8 +735,23 @@ export const mlPaymentSchema = z
     marketplace: z.string().nullable().optional(),
     /** Consumed by the payments-topic handler for order-key resolution (legacy tasks.dart:1176). */
     external_reference: z.string().nullable().optional(),
-    /** Consumed by the payments-topic handler for order-key resolution (legacy tasks.dart:1176). */
-    order_id: wireInt().nullable().optional(),
+    /**
+     * Consumed by the payments-topic handler for order-key resolution (legacy tasks.dart:1176).
+     *
+     * ⚠️ NOT always a number, and a number-only shape stops payments that are
+     * not ML orders at all. The seller's ML account is also its Mercado Pago
+     * account, so the `payments` topic delivers EVERY payment the account
+     * collects — a `marketplace: 'NONE'` charge, a Mercado Pago payment link
+     * — and on those ML fills `order_id` with the integrator's own reference
+     * text. `wireInt()` alone rejected the WHOLE body before the handler's
+     * `marketplace-none` / `sem-order-key` skips could run, so each one failed
+     * every attempt, parked, and was re-driven by the reprocess sweep with no
+     * way to succeed. Observed in production 2026-12-16 on three payments.
+     *
+     * A numeric string still becomes a number (#1087); anything else stays the
+     * text ML sent, which `parsePaymentOrderKey` refuses as an order key.
+     */
+    order_id: z.union([wireInt(), z.string()]).nullable().optional(),
     installments: wireNumber().nullable().optional(),
     payment_type: z.string().nullable().optional(),
     payment_type_id: z.string().nullable().optional(),

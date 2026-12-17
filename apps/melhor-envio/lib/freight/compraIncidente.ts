@@ -36,6 +36,7 @@ import {
   lerAlvo,
   cotar,
   inserir,
+  largarSeRecusado,
   validarCarrinho,
 } from './freteIncidente';
 
@@ -176,7 +177,10 @@ async function comprar(db: Firestore, req: Pagar, uid: string, inicio: number) {
       'Compra interrompida. Atualize a situação.',
     );
   };
-  const { intFreteId, operacao, versao, servico, preco } = alvo;
+  const { intFreteId, operacao, versao, servico } = alvo;
+  // The most this cart may cost: the binding's on a resume; on a buy, the
+  // quote — or the dearer cart price the operator accepted (`inserir` says).
+  let teto = alvo.preco;
   let incerto = false;
   try {
     const { api } = await loadMelhorEnvioContext(db, intFreteId);
@@ -185,58 +189,78 @@ async function comprar(db: Firestore, req: Pagar, uid: string, inicio: number) {
       const ctx = await preparar(db, req);
       const criado = await inserir(db, api, ctx, req);
       order = criado.order;
-      aceitarOrdem(order, order.id);
-      exigir(!order.paid_at && !order.generated_at, 'Carrinho já processado.');
+      teto = criado.teto;
       const id = order.id;
-      await db.runTransaction(async (tx) => {
-        const atual = await preparar(db, req, tx);
-        await posse(tx);
-        exigir(atual.resumo.versao === versao, 'Dados alterados durante a compra.');
-        const frete = resolucaoSchema.shape.frete.parse({
-          ...atual.frete,
-          estado: ESTADO_FRETE.iniciado,
-          ehReverso: atual.reverso,
-          operacaoIncidente: operacao,
-          compraPendente: true,
-          printLabelId: id,
-          externalOptionIntegracao: INTEGRACAO_FRETE.melhorEnvios,
-          externalOptionId: String(servico),
-          externalOptionData: {
-            id: servico,
-            name: criado.opcao.name,
-            company: criado.opcao.company ?? null,
-            agency: req.agencia,
-          },
-          integracaoFreteOuterRef: toOuterRef('int_frete/' + intFreteId),
-          clienteRecebedorOuterReference: toOuterRef('clientes/' + atual.clienteId),
-          enderecoFreteOuterReference: toOuterRef(
-            'clientes/' + atual.clienteId + '/enderecos/' + atual.enderecoId,
-          ),
-          itensIncidente: req.dados.itens.map((i, n) => ({ ...i, nome: criado.products[n]!.name })),
-          volumes: req.dados.volumes.map((v) => ({
-            quantidade: 1,
-            pesoBruto: v.weight,
-            dimensoes: { altura: v.height, largura: v.width, comprimento: v.length },
-          })),
-          valor_assegurado: req.dados.seguro,
-          custoCalculado: preco,
-          custoFinal: preco,
-          codRastreio: null,
-        });
-        tx.create(
-          etiquetaIncidenteCollection.docRef(db, {}, id),
-          etiquetaIncidenteCollection.parse({
-            pedidoId,
-            incidenteId,
-            intFreteId,
-            versao,
-            servico,
-            preco,
-            operacao,
-          }),
-        );
-        tx.update(atual.ref, { 'resolucao.frete': frete, ultimaModificacao: nowMicros() });
-      });
+      const pago = !!(order.paid_at || order.generated_at);
+      // Until the anchor commits, a refusal leaves this item unpaid in the cart
+      // and linked to nothing. Once a transaction attempt has run to the end its
+      // commit may have landed (a retried commit re-runs the callback, which
+      // then refuses on our own anchor), so from there on the item is kept.
+      let ancoraTentada = false;
+      await largarSeRecusado(
+        api,
+        id,
+        async () => {
+          aceitarOrdem(order, id);
+          exigir(!pago, 'Carrinho já processado.');
+          await db.runTransaction(async (tx) => {
+            const atual = await preparar(db, req, tx);
+            await posse(tx);
+            exigir(atual.resumo.versao === versao, 'Dados alterados durante a compra.');
+            const frete = resolucaoSchema.shape.frete.parse({
+              ...atual.frete,
+              estado: ESTADO_FRETE.iniciado,
+              ehReverso: atual.reverso,
+              operacaoIncidente: operacao,
+              compraPendente: true,
+              printLabelId: id,
+              externalOptionIntegracao: INTEGRACAO_FRETE.melhorEnvios,
+              externalOptionId: String(servico),
+              externalOptionData: {
+                id: servico,
+                name: criado.opcao.name,
+                company: criado.opcao.company ?? null,
+                agency: req.agencia,
+              },
+              integracaoFreteOuterRef: toOuterRef('int_frete/' + intFreteId),
+              clienteRecebedorOuterReference: toOuterRef('clientes/' + atual.clienteId),
+              enderecoFreteOuterReference: toOuterRef(
+                'clientes/' + atual.clienteId + '/enderecos/' + atual.enderecoId,
+              ),
+              itensIncidente: req.dados.itens.map((i, n) => ({
+                ...i,
+                nome: criado.products[n]!.name,
+              })),
+              volumes: req.dados.volumes.map((v) => ({
+                quantidade: 1,
+                pesoBruto: v.weight,
+                dimensoes: { altura: v.height, largura: v.width, comprimento: v.length },
+              })),
+              valor_assegurado: req.dados.seguro,
+              // What Melhor Envio quoted and what its cart charges (never above
+              // `teto`, which the binding below keeps for the checkout and a resume).
+              custoCalculado: criado.precoCotado,
+              custoFinal: criado.precoCarrinho,
+              codRastreio: null,
+            });
+            tx.create(
+              etiquetaIncidenteCollection.docRef(db, {}, id),
+              etiquetaIncidenteCollection.parse({
+                pedidoId,
+                incidenteId,
+                intFreteId,
+                versao,
+                servico,
+                preco: teto,
+                operacao,
+              }),
+            );
+            tx.update(atual.ref, { 'resolucao.frete': frete, ultimaModificacao: nowMicros() });
+            ancoraTentada = true;
+          });
+        },
+        () => pago || ancoraTentada,
+      );
     } else {
       exigir(alvo.id, 'Compra sem etiqueta.');
       order = await api.getOrder(alvo.id);
@@ -261,7 +285,7 @@ async function comprar(db: Firestore, req: Pagar, uid: string, inicio: number) {
             tx,
             id,
           );
-          validarCarrinho(order, { servico, preco }, ctx);
+          validarCarrinho(order, { servico, preco: teto }, ctx);
           exigir(
             ctx.resumo.versao === versao,
             'Dados alterados. Confira o carrinho no Melhor Envio.',

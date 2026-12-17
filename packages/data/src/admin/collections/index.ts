@@ -9,6 +9,7 @@
  * `delfrance/no-inline-admin-collection` ESLint rule (warn).
  */
 export { cmunCollection } from './cmunCollection';
+export { mcpRecords } from './erpMcpCollection';
 export { configIaCollection } from './configIaCollection';
 export { nfev4Collection } from './nfev4Collection';
 export { enviNfeMsgCollection } from './enviNfeMsgCollection';
@@ -66,6 +67,7 @@ export {
   variacaoShopeeLinkCollection,
 } from './produtoShopeeLinkCollection';
 export { produtoAmazonLinkCollection } from './produtoAmazonLinkCollection';
+export { produtoMagaluLinkCollection } from './produtoMagaluLinkCollection';
 export { produtoLojaIntegradaLinkCollection } from './produtoLojaIntegradaLinkCollection';
 export { grupoDeVariacoesCollection } from './grupoDeVariacoesCollection';
 export { produtoExtraDataCollection } from './produtoExtraDataCollection';

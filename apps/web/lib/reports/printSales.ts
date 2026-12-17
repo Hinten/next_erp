@@ -1,4 +1,4 @@
-import { getDocs, query, where, type Firestore } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import {
   add,
   and,
@@ -22,8 +22,10 @@ import {
   variable,
 } from 'firebase/firestore/pipelines';
 import { dataCivilNoFuso, microsDeDataHoraNoFuso, somarDiasCivis } from '@delfrance/core/datetime';
-import { naoDocId, type EstadoPedido } from '@delfrance/schemas';
+import { parseSoftRead } from '@delfrance/data';
+import { naoDocId, produtoSchema, type EstadoPedido } from '@delfrance/schemas';
 import { pesquisarProdutos } from '@/lib/produtos/pesquisaProduto';
+import { lookupByValue } from '@/lib/data/lookupByValue';
 import { produtoCollection } from '@/lib/data/produtoCollection';
 import {
   buildSalesOrdersPipeline,
@@ -88,12 +90,21 @@ export function printSalesDateRange(start: string, end: string) {
     : null;
 }
 
+/**
+ * The four fixed print SKUs, as a one-shot pipeline. A `getDocs` here was a
+ * Listen `in`, which on Firestore Enterprise walked all of `produtos` — 46.9k
+ * read units and 5.2 s, measured on production — every time the report opened
+ * (`lib/data/lookupByValue.ts`). Rows are parsed exactly as the collection
+ * converter would have.
+ */
 export async function loadLegacyPrintOptions(db: Firestore): Promise<PrintOption[]> {
-  const products = produtoCollection.ref(db, {});
-  const snapshot = await getDocs(query(products, where('sku', 'in', LEGACY_PRINT_SKUS)));
-  return snapshot.docs.map((doc) => {
-    const { nome, sku } = doc.data();
-    return { id: doc.id, nome, sku };
+  const rows = await lookupByValue(db, {
+    source: { collection: produtoCollection },
+    where: { field: 'sku', op: 'in', value: LEGACY_PRINT_SKUS },
+  });
+  return rows.map(({ id, ref, data }) => {
+    const { nome, sku } = parseSoftRead(produtoSchema, data, ref.path);
+    return { id, nome, sku };
   });
 }
 

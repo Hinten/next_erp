@@ -1,0 +1,147 @@
+# Catalog MCP and review console
+
+The existing `storage` Functions codebase exports two Gen2 HTTPS functions.
+`erpMcp` serves Streamable HTTP and the OAuth endpoints. `erpMcpConsole`
+is a separate Firebase callable for signed-in ERP users. Both start disabled.
+The Mercado Livre backend supplies a read-only preflight endpoint and retains
+its existing chart sync journal. This adds no App Hosting backend.
+
+## Human rollout
+
+1. In staging, choose the single ERP operator's Firebase UID and a dedicated
+   Functions service account. Grant only the runtime permissions needed to
+   read Firebase users and role assignments, use Firestore transactions on
+   the named `default` database, and write approved images to the existing
+   bucket. Restrict who can deploy as or impersonate this identity. It needs
+   no marketplace credentials. Use separate identities and clients in production.
+2. Review the indexes and `expiraEm` policies in `firestore.indexes.json`.
+   A human must deploy them and verify they are active before enabling writes.
+   No catalog backfill is required. The new paths have no client allow rules.
+   Client access is covered by `superuser.rules.test.ts`.
+3. Set the configuration below for the existing deployments, following
+   [the Functions guide](./DEPLOY.md). Deploy the functions with the switch off
+   first to learn the public HTTPS origin of the Gen2 service. Use an origin
+   rooted at the service, with no path prefix. That makes OAuth discovery
+   and the `/mcp` resource share the same origin.
+4. Enable staging. Verify metadata at `/.well-known/oauth-authorization-server`
+   and `/.well-known/oauth-protected-resource/mcp`, then run the checklist
+   below on test data. Only after review should an operator enable production
+   for the explicitly configured UID.
+
+| Setting                       | Location                       | Value                                                                                                         |
+| ----------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `ERP_MCP_ML_SERVICE_ACCOUNT`  | Functions build and ML runtime | Dedicated runtime service account email. Rebuild when changing it.                                            |
+| `ERP_MCP_ML_URL`              | Functions and ML runtime       | Exact HTTPS URL of the ML backend ending in `/api/internal/mcp/preflight`. Also the Google ID token audience. |
+| `ERP_MCP_ENABLED`             | Functions and ML runtime       | `1` to enable. All other values deny access.                                                                  |
+| `ERP_MCP_UID`                 | Functions and ML runtime       | Single authorized Firebase UID in this project.                                                               |
+| `ERP_MCP_ISSUER`              | Functions runtime              | Root HTTPS origin of `erpMcp`.                                                                                |
+| `ERP_MCP_WEB_ORIGIN`          | Functions runtime              | Root HTTPS origin of the authenticated ERP web app. Also include it in `ALLOWED_ADMIN_ORIGINS`.               |
+| `ERP_MCP_CLIENTS`             | Functions runtime              | JSON array of registered public client IDs and exact redirect URIs.                                           |
+| `ERP_MCP_FILE_HOSTS`          | Functions runtime, optional    | Comma-separated exact HTTPS download hosts under `.oaiusercontent.com`. Empty disables URL downloads.         |
+| `NEXT_PUBLIC_ERP_MCP_ENABLED` | Web build                      | `1` shows controls. The offline E2E build also shows them. Authorization is always server-side.               |
+
+Register only callbacks you control. A local public client with a fixed
+loopback port can use this value for `ERP_MCP_CLIENTS`.
+
+```json
+[{ "clientId": "next-erp-local", "redirectUri": "http://127.0.0.1:54321/callback" }]
+```
+
+## Connect Codex
+
+Use a pre-registered public client. The default Codex callback can use a
+different port for each login. This deployment checks the exact registered
+URI, so configure the callback URL **and** listener port before registration.
+For the example above, place these top-level settings before any table in
+`~/.codex/config.toml`. They apply to other OAuth servers too. Codex also
+supports per-server overrides for existing configurations. See
+[Codex MCP registration and callbacks](https://developers.openai.com/codex/mcp/).
+
+```toml
+mcp_oauth_callback_url = "http://127.0.0.1:54321/callback"
+mcp_oauth_callback_port = 54321
+```
+
+Replace the example origin with the deployed issuer, keeping `/mcp` in
+both flags. Check that the callback printed during registration matches
+the configured URI exactly. Codex can initiate login during registration.
+Review the requested scopes before authorizing. Use the explicit login
+command for read access. The
+[Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
+describes the registration and scope flags.
+
+```sh
+codex mcp add next-erp --url https://mcp.example.com/mcp --oauth-client-id next-erp-local --oauth-resource https://mcp.example.com/mcp
+codex mcp login next-erp --scopes catalog.read
+```
+
+For other clients, use authorization code with PKCE S256, a new random
+state and the exact resource URL. Submit the same redirect URI and resource
+at token exchange. Configure public client authentication (`none`). Browser
+callbacks also support exact HTTPS URLs on `chatgpt.com`. Discovery advertises
+issuer identification. The callback's `iss` must match the discovery issuer,
+including its trailing slash. Removing a callback invalidates pending requests
+and sessions for that client and callback when the updated configuration is active.
+
+Request `catalog.read` first. Add `catalog.propose` to draft changes,
+`photos.stage` for private images, `context.write` for automatic summaries,
+and `offline_access` for rotating refresh tokens. The operator checks the
+client and permissions on the ERP consent page. Code lifetime is one minute,
+access lifetime is at most ten minutes, and offline grants last up to seven
+days. Refresh replay revokes the grant. Send a single JSON-RPC message per
+HTTP POST. The server limits usage to 120 units
+per UID per minute, with larger requests costing ten. Keep access tokens
+and download URLs out of logs.
+
+## Staging checklist
+
+- Search a known SKU, GTIN, product ID and marketplace ID. Name lookup uses
+  a case-sensitive prefix. Call `ler_contexto` with the actual product and
+  integration IDs. Read notes as evidence. Resolve disagreements with the
+  operator. Only confirmed durable facts belong in the 1,000 characters
+  shared between manual and automatic text at each level. History retains
+  20 prior versions in the editor.
+- Retry `propor_produto` with the same UUID `requestId`. Check the isolated
+  proposal at `/produtos/revisoes`. Reject it and verify no live product
+  exists. For another proposal, approve once after signing in recently and
+  verify the parent and members. A conflicting edit needs a fresh review.
+  Validate costs, dimension warnings and sellable components for kits.
+- Upload a supplier image at `/produtos/revisoes?upload=1` or via
+  `enviar_foto`. Share the returned upload ID with the assistant.
+  `obter_foto` returns an owner-checked JPEG preview. Original inputs are
+  limited to 5 MiB and 32 MP. Private normalized images expire after seven
+  days, including every chunk. Store only reviewed catalog photos through
+  `organizar_fotos`. Existing file cleanup handles unreferenced anchors.
+- Search ERP charts first, then request seller charts or domain specifications
+  with `buscar_tabelas_medidas`. Use explicit row-to-variation identities
+  when importing. Review source measurements beside the photo. Leave unclear
+  cells pending. Never infer a value to resolve a duplicate. Use the existing
+  `/medidas` editor for assisted extraction and manual corrections.
+- Approve the local draft, then separately prepare and approve one chart
+  upload. Check the seller, affected products, units and computed sizes.
+  Remote listings outside the ERP can also share a chart. Prefer copying
+  when uncertain. For a lost response, check the original operation UUID and
+  the receipt in `/medidas`. Never start a second creation to investigate.
+  Resolve validation errors, then verify the family again before linking.
+  Reconcile an already successful upload by its ID if a later link fails.
+  Publication remains a separate operator decision.
+- Simulate increases, check propagation and confirm individual increases
+  above 20%. Families with Loja Integrada links are held pending
+  [#2528](https://github.com/Hinten/next_erp/issues/2528). Approved changes
+  still use existing asynchronous catalog triggers. Inspect child prices
+  and channel results after those triggers settle.
+- Revoke an active client under Configurações → Inteligência artificial,
+  remove a permission and verify denial. Inspect the append-only
+  `mcpAudit` records alongside proposal revisions and the ML operation journal.
+  The audit is create-only through the application. Project administrators
+  retain privileged infrastructure access.
+
+## Emergency stop
+
+Use the session switch in Configurações → Inteligência artificial. Each
+switch changes the grant generation, invalidating existing sessions and
+pending consent even after re-enabling. For a deployment-wide shutdown,
+disable both server flags and hide the web controls. Reconcile pending
+marketplace receipts before attempting any further sends. The switches
+cannot recall a request already accepted by a provider or undo an applied
+catalog change. Preserve the journal, audit and TTL policies during rollback.

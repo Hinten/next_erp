@@ -786,6 +786,8 @@ export interface MercadoLivreClient {
     operationId: string;
     chartIndex: number;
     chart: import('@delfrance/schemas').MlSizeChart;
+    reviewedBaseline?: string | null;
+    reviewedSellerId?: number | null;
     recoveryChartId?: string | null;
   }): Promise<MercadoLivreSyncChartsResult>;
   sizeChartSyncStatus(input: {

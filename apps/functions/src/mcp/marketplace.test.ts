@@ -1,0 +1,438 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  INTEGRACAO_TIPO,
+  TIPO_VARIACAO,
+  varianteFakePath,
+  mlSizeChartSyncRequestSchema,
+  type MlSizeChart,
+} from '@delfrance/schemas';
+import {
+  buildListingDraft,
+  mlStrictChart,
+  type MlPreflightResult,
+} from '@delfrance/schemas/mercado-livre';
+import { validateGuide } from './mlChartValidation';
+import { chartRead, editedGuide, importedGuide } from './mlCharts';
+import { applyAttributes, listingRead } from './mlListings';
+import { marketplaceTools } from './marketplace';
+import type { ToolContext } from './types';
+
+const integracaoId = 'acc';
+const grupoId = 'T';
+const categoria = {
+  category_id: 'MLB1234',
+  usaGuia: true,
+  dominio: 'MLB-T_SHIRTS',
+  leaf: true,
+  omitidos: [],
+  atributos: [
+    {
+      id: 'GENDER',
+      name: 'Gênero',
+      valueType: 'list',
+      values: [{ id: '1', name: 'Adulto' }],
+      hint: null,
+      valueMaxLength: null,
+      allowedUnits: [],
+      defaultUnit: null,
+      groupId: null,
+      groupName: null,
+      required: true,
+      multivalued: false,
+      readOnly: false,
+      relevance: null,
+    },
+  ],
+};
+const grade = {
+  dominio: 'MLB-T_SHIRTS',
+  tipos: ['BODY_MEASURE'],
+  maximo: 3,
+  principais: ['SIZE'],
+  filtros: [
+    { id: 'GENDER', kind: 'select', required: true, values: [{ id: '1', name: 'Adulto' }] },
+  ],
+  colunas: ['SIZE', 'CHEST'].map((key) => ({
+    key,
+    required: true,
+    sizeEquivalence: false,
+    unit: { default: key === 'SIZE' ? null : 'cm', options: [] },
+    parts: [{ attributeId: key, kind: key === 'SIZE' ? 'text' : 'number', values: [] }],
+  })),
+};
+const guia = mlStrictChart.parse({
+  domain_id: grade.dominio,
+  nome: 'Blusa',
+  tipo: 'BODY_MEASURE',
+  main_attribute_id: 'SIZE',
+  attributes: [{ id: 'GENDER', value_id: '1', value_name: 'Adulto' }],
+  rows: [
+    {
+      varianteId: 'P',
+      attributes: [
+        { id: 'SIZE', value_name: 'P' },
+        { id: 'CHEST', value_name: '90,5', unit_id: 'cm' },
+      ],
+    },
+    {
+      varianteId: 'G',
+      attributes: [
+        { id: 'SIZE', value_name: 'G' },
+        { id: 'CHEST', value_name: '99', unit_id: 'cm' },
+      ],
+    },
+  ],
+});
+const local = editedGuide(guia, grupoId, null, false);
+const sent = {
+  ...local,
+  id: '501',
+  rows: local.rows!.map((row, i) => ({ ...row, id: '501:' + String(i + 1) })),
+};
+const link = {
+  ...buildListingDraft({
+    integracaoId,
+    produtoNome: 'Blusa',
+    listingTypeId: 'gold_pro',
+    nowMs: 1,
+    modo: 'primeiro',
+  }),
+  category_id: categoria.category_id,
+  attributes: guia.attributes,
+};
+const remote: MlPreflightResult = {
+  sellerId: 7,
+  modeloUP: false,
+  grade,
+  categorias: [categoria],
+  guiasVinculo: [{ guia: sent, versao: 'f'.repeat(64) }],
+  anuncios: [{ linkDocId: 'a', id: null, pendencias: [], itens: [] }],
+};
+
+function fixture() {
+  const docs: Record<string, Record<string, unknown>> = {
+    'integracao/acc': { ativo: true, tipo: INTEGRACAO_TIPO.mercadoLivre, user_id: 7 },
+    'grupoDeVariacoes/T': {
+      nome: 'Tamanho',
+      tipo: TIPO_VARIACAO.tamanho,
+      variacoes: ['P', 'G'].map((id) => ({ id, nome: id })),
+    },
+    'tabMedi/base': {
+      nome: 'Base',
+      codigo: null,
+      descricao: null,
+      tabelasDeMedidasMercadoLivre: { acc: { tabelas: [sent] } },
+    },
+    'produtos/p': { nome: 'Blusa' },
+    'produtos/p/produtoMercadoLivre/a': link,
+    'produtos/c': { paiId: 'p', nome: 'Blusa P', variacoesUid: [varianteFakePath('T', 'P')] },
+  };
+  function snap(path: string) {
+    return {
+      exists: !!docs[path],
+      id: path.split('/').pop(),
+      ref: { path },
+      data: () => docs[path],
+      get: (key: string) => docs[path]?.[key],
+    };
+  }
+  const db = {
+    collection: (collection: string) => ({
+      doc: (id: string) => ({ path: collection + '/' + id }),
+      where: (field: string, _op: string, values: unknown) => ({
+        collection,
+        field,
+        values,
+        select() {
+          return this;
+        },
+        orderBy() {
+          return this;
+        },
+        limit() {
+          return this;
+        },
+      }),
+    }),
+  };
+  const tx = {
+    create: vi.fn(),
+    update: vi.fn(),
+    get: async ({
+      path,
+      collection,
+      field,
+      values,
+    }: {
+      path?: string;
+      collection: string;
+      field: string;
+      values: unknown;
+    }) => {
+      if (path) return snap(path);
+      const docsInQuery = Object.keys(docs)
+        .filter(
+          (ref) =>
+            ref.substring(0, ref.lastIndexOf('/')) === collection &&
+            [values].flat().includes(docs[ref]![field]),
+        )
+        .map(snap);
+      return { size: docsInQuery.length, docs: docsInQuery };
+    },
+  };
+  const ctx = {
+    db,
+    tx,
+    remote,
+    id: randomUUID(),
+    now: 1,
+    uid: 'operator',
+    applying: false,
+    bits: 0n,
+  } as unknown as ToolContext;
+  return {
+    docs,
+    ctx,
+    tx,
+    call: (name: string, fields: Record<string, unknown>) =>
+      marketplaceTools[name]!.run(ctx, { integracaoId, ...fields }),
+  };
+}
+
+describe('size guides through the ERP proposal boundary', () => {
+  const base = { grupoId, nome: 'Blusa', guia, fonte: 'Ficha do fabricante' };
+  it('produces a stable preview and saves only a new account draft after review', async () => {
+    const { call, tx, ctx } = fixture();
+    const result = await call('propor_tabela_medidas', base);
+    expect(result.blocked).toEqual([]);
+    expect(result.preview).toMatchObject({ antes: null, depois: local, tabMediId: ctx.id });
+    expect((await call('propor_tabela_medidas', base)).preview).toEqual(result.preview);
+    expect(tx.create).not.toHaveBeenCalled();
+    result.apply!();
+    expect(tx.create).toHaveBeenCalledWith(
+      { path: 'tabMedi/' + ctx.id },
+      expect.objectContaining({ tabelasDeMedidasMercadoLivre: { acc: { tabelas: [local] } } }),
+    );
+    expect(tx.create.mock.calls[0]![1].ultimaModificacao).toBeGreaterThan(ctx.now);
+  });
+  it('requires measurements from a source, accepts photo evidence, rejects spoofed provider ids and other accounts', async () => {
+    const { call, ctx } = fixture();
+    expect((await call('propor_tabela_medidas', { ...base, fonte: null })).blocked).toHaveLength(1);
+    expect(
+      (await call('propor_tabela_medidas', { ...base, fonte: null, uploadId: randomUUID() }))
+        .blocked,
+    ).toEqual([]);
+    expect(() =>
+      call('propor_tabela_medidas', { ...base, guia: { ...guia, id: '501' } }),
+    ).toThrow();
+    ctx.remote = { ...remote, sellerId: 999 };
+    await expect(call('propor_tabela_medidas', base)).rejects.toThrow(/conta mudou/);
+  });
+  it('rejects missing dimensions, out-of-domain filters, repeated sizes and disallowed units, and warns on suspicious progression', () => {
+    const check = (chart: MlSizeChart) => validateGuide(chart, grade, new Set(['P', 'G']), grupoId);
+    expect(check({ ...local, attributes: [] }).blocked).toContain('Filtro obrigatório: GENDER');
+    expect(
+      check({ ...local, rows: [local.rows![0]!, local.rows![0]!] }).blocked.length,
+    ).toBeGreaterThan(0);
+    expect(check({ ...local, rows: [...local.rows!].reverse() }).warnings).toHaveLength(1);
+    const bad = structuredClone(local);
+    bad.rows![0]!.attributes![1]!.unit_id = 'in';
+    bad.rows![1]!.attributes!.pop();
+    expect(check(bad).blocked).toHaveLength(2);
+  });
+  it('requires exact row correspondence, disallows sent structural changes and detaches copied provider identities', () => {
+    const rows = sent.rows.map((row, i) => ({ rowId: row.id, varianteId: i ? 'G' : 'P' }));
+    expect(importedGuide(sent, rows, grupoId)).toEqual(sent);
+    expect(() => importedGuide(sent, rows.slice(0, 1), grupoId)).toThrow();
+    expect(() => importedGuide(sent, [rows[0]!, rows[0]!], grupoId)).toThrow();
+    expect(() =>
+      editedGuide({ ...guia, rows: guia.rows.slice(0, 1) }, grupoId, sent, false),
+    ).toThrow();
+    expect(() => editedGuide({ ...guia, domain_id: 'MLB-PANTS' }, grupoId, sent, false)).toThrow();
+    const copy = editedGuide({ ...guia, domain_id: 'MLB-PANTS' }, grupoId, sent, true);
+    expect(copy.id).toBeNull();
+    expect(copy.rows!.every((r) => !r.id && !r.sizeCalculado)).toBe(true);
+  });
+  it('blocks equal measurement tuples independent of size and decimal spelling without nudging the source', () => {
+    const repeated = structuredClone(local);
+    repeated.rows![1]!.attributes![1]!.value_name = '90.50';
+    const check = () => validateGuide(repeated, grade, new Set(['P', 'G']), grupoId);
+    expect(check().blocked.join(' ')).toContain('conjunto de medidas idêntico');
+    expect(repeated.rows![1]!.attributes![1]!.value_name).toBe('90.50');
+    repeated.rows![1]!.attributes![1]!.value_name = '90.51';
+    expect(check().blocked).toEqual([]);
+  });
+  it('blocks repeated standard sizes across multiselect cells', () => {
+    const chart = structuredClone(local);
+    const values = [
+      { id: '1', name: 'P' },
+      { id: '2', name: 'M' },
+    ];
+    const column = {
+      key: 'SIZES',
+      sizeEquivalence: true,
+      required: true,
+      unit: { default: null, options: [] },
+      parts: [{ attributeId: 'SIZES', kind: 'multiselect', values }],
+    };
+    const check = () =>
+      validateGuide(
+        chart,
+        { ...grade, colunas: [...grade.colunas, column] },
+        new Set(['P', 'G']),
+        grupoId,
+      );
+    chart.rows!.forEach((row, i) =>
+      row.attributes!.push({ id: 'SIZES', valueList: [{ value_id: values[i]!.id }] }),
+    );
+    expect(check().blocked).toEqual([]);
+    chart.rows![1]!.attributes![2]!.valueList = [{ value_id: '2' }, { value_id: '1' }];
+    expect(check().blocked.join(' ')).toContain('equivalência de tamanho repetida');
+  });
+  it('requires a separate confirmation for each questionable progression row', async () => {
+    const { call } = fixture();
+    const result = await call('propor_tabela_medidas', {
+      ...base,
+      guia: { ...guia, rows: [...guia.rows].reverse() },
+    });
+    expect(result.blocked).toEqual([]);
+    expect(result.confirmations).toContainEqual(expect.stringContaining('Linha 2'));
+    expect(result.warnings).toContainEqual(expect.stringContaining('CHEST'));
+  });
+  it('defaults to copying, demands explicit shared edits and blocks incomplete impact and active sends', async () => {
+    const { docs, call, ctx } = fixture();
+    const fields = {
+      tabMediId: 'base',
+      chartIndex: 0,
+      guia: { ...guia, nome: 'Nova' },
+      grupoId,
+      fonte: 'Original',
+    };
+    docs['produtos/p']!.tabelaDeMedidasModaUid = 'documents/tabMedi/base';
+    docs['produtos/p2'] = { nome: 'Outra', tabelaDeMedidasModaUid: 'tabMedi/base' };
+    const copy = await call('propor_alteracao_tabela', fields);
+    expect(copy.preview).toMatchObject({
+      tabMediId: ctx.id,
+      copiarDe: 'base',
+      depois: { id: null },
+    });
+    const edit = await call('propor_alteracao_tabela', { ...fields, modo: 'alterar' });
+    expect(edit.preview.impacto).toHaveLength(2);
+    expect(edit.confirmations!.some((x) => x.includes('compartilham'))).toBe(true);
+    for (let i = 0; i < 20; i++)
+      docs['produtos/more' + i] = { nome: 'Outra', tabelaDeMedidasModaUid: 'tabMedi/base' };
+    expect(
+      (await call('propor_alteracao_tabela', { ...fields, modo: 'alterar' })).blocked,
+    ).toHaveLength(1);
+    docs['tabMedi/base/mlChartSync/acc'] = { activeId: 'other', lastId: 'other' };
+    await expect(
+      call('preparar_envio_tabela_ml', { tabMediId: 'base', chartIndex: 0 }),
+    ).rejects.toThrow(/pendente/);
+  });
+  it('prepares exactly one version-bound command without any side effects', async () => {
+    const { ctx, call, tx } = fixture();
+    ctx.remote = { ...remote, guia: sent, versao: 'a'.repeat(64) };
+    const result = await call('preparar_envio_tabela_ml', { tabMediId: 'base', chartIndex: 0 });
+    expect(result.apply).toBeUndefined();
+    expect(result.blocked).toEqual([]);
+    expect(mlSizeChartSyncRequestSchema.parse(result.send)).toMatchObject({
+      operationId: ctx.id,
+      chart: sent,
+      reviewedSellerId: 7,
+      reviewedBaseline: 'a'.repeat(64),
+    });
+    expect(tx.create).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+  });
+  it('ranks candidates by the ERP rule, surfaces ties, and refuses a missing provider row', async () => {
+    const { call, docs, ctx } = fixture();
+    const target = { produtoId: 'p', tabMediId: 'base' };
+    docs['tabMedi/base']!.tabelasDeMedidasMercadoLivre = {
+      acc: { tabelas: [{ ...sent, id: '10', attributes: [] }, sent, { ...sent, id: '79' }] },
+    };
+    const ranking = await call('avaliar_compatibilidade_tabela', target);
+    expect(ranking.blocked?.[0]).toContain('empate');
+    expect(ranking.preview.compatibilidade).toMatchObject([
+      { guia: '501', candidatas: [{ chartIndex: 1 }, { chartIndex: 2 }, { chartIndex: 0 }] },
+    ]);
+    expect((await call('propor_vinculo_tabela', { ...target, chartIndex: 1 })).blocked).toEqual([]);
+    ctx.remote = {
+      ...remote,
+      guiasVinculo: [{ guia: { ...sent, rows: [] }, versao: 'a'.repeat(64) }],
+    };
+    expect(
+      (await call('propor_vinculo_tabela', { ...target, chartIndex: 1 })).blocked,
+    ).toHaveLength(1);
+  });
+  it('checks all sizes and rejects another selected guide', async () => {
+    const { call, docs } = fixture();
+    const target = { produtoId: 'p', tabMediId: 'base' };
+    expect((await call('propor_vinculo_tabela', target)).blocked).toEqual([]);
+    expect(
+      (await call('propor_vinculo_tabela', { ...target, chartIndex: 1 })).blocked,
+    ).toHaveLength(1);
+    docs['produtos/c']!.variacoesUid = [varianteFakePath('T', 'GG')];
+    expect((await call('avaliar_compatibilidade_tabela', target)).blocked).toHaveLength(1);
+  });
+});
+
+describe('ML listing audit and edits', () => {
+  it('uses local reads by default for discovery and allows scoped online checks only', () => {
+    expect(chartRead('buscar_tabelas_medidas', { integracaoId })).toBeUndefined();
+    expect(
+      listingRead('auditar_anuncios', { integracaoId, produtoId: 'p', online: false }),
+    ).toBeUndefined();
+    expect(listingRead('propor_anuncio', { integracaoId, produtoId: 'p' })).toMatchObject({
+      tipo: 'anuncios',
+      produtoId: 'p',
+    });
+    expect(() =>
+      chartRead('buscar_tabelas_medidas', { integracaoId, origem: 'ml', dominio: '../evil' }),
+    ).toThrow();
+  });
+  it('rejects protected fields, invalid or read-only attributes and preserves untouched data', () => {
+    const schema = marketplaceTools.propor_anuncio!.schema;
+    expect(() =>
+      schema.parse({ integracaoId, produtoId: 'p', motivo: 'fix', status: 'active' }),
+    ).toThrow();
+    expect(() => applyAttributes(null, [{ id: 'GENDER', value_id: 'x' }], categoria)).toThrow();
+    expect(() =>
+      applyAttributes(null, [{ id: 'GENDER', value_id: '1' }], {
+        ...categoria,
+        atributos: [{ ...categoria.atributos[0]!, readOnly: true }],
+      }),
+    ).toThrow();
+    const old = { id: 'OLD', value_name: 'old' };
+    expect(applyAttributes([old], [{ id: 'GENDER', value_id: '1' }], categoria)).toEqual([
+      old,
+      { id: 'GENDER', value_id: '1', value_name: 'Adulto' },
+    ]);
+  });
+  it('stages an exact edit without changing status, item id, price or published information', async () => {
+    const { tx, call } = fixture();
+    const result = await call('propor_anuncio', {
+      produtoId: 'p',
+      linkDocId: 'a',
+      motivo: 'Correção',
+      title: 'Blusa feminina',
+    });
+    expect(tx.update).not.toHaveBeenCalled();
+    result.apply!();
+    expect(tx.update).toHaveBeenCalledWith(
+      { path: 'produtos/p/produtoMercadoLivre/a' },
+      { title: 'Blusa feminina', ultimaModificacao: expect.any(Number) },
+    );
+  });
+  it('refuses changing a published title when sales are unverified', async () => {
+    const { call, ctx, docs } = fixture();
+    docs['produtos/p/produtoMercadoLivre/a'] = { ...link, id: 'MLB100' };
+    ctx.remote = {
+      ...remote,
+      anuncios: [{ linkDocId: 'a', id: 'MLB100', pendencias: [], itens: [] }],
+    };
+    await expect(
+      call('propor_anuncio', { produtoId: 'p', linkDocId: 'a', motivo: 'Correção', title: 'Nova' }),
+    ).rejects.toThrow(/título/);
+  });
+});

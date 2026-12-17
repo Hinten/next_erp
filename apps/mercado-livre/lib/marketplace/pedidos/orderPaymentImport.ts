@@ -308,12 +308,21 @@ async function orderOuPackExisteNoMl(api: MercadoLivreApi, chave: number): Promi
  * must reduce to a plain non-negative integer string, or the key is
  * unusable. Approved deviation: legacy's `int.parse` failure is a silent
  * return; this port returns null so the caller can log it.
+ *
+ * ⚠️ The safe-integer check is load-bearing since `order_id` may arrive as
+ * TEXT (see `mlPaymentSchema`): a digit string past 2^53 used to fail the
+ * schema's `.int()`, and now reaches here verbatim. `Number()` would ROUND it
+ * to a different id, and a rounded id resolves the payment onto whichever
+ * pedido owns that neighbouring order. Refusing it is `sem-order-key`, the
+ * same outcome as any other unusable key. (Real ML order ids are ~2e15, well
+ * below the cliff — this closes the door, it changes nothing that works.)
  */
 function parsePaymentOrderKey(payment: MlPayment): number | null {
   const raw =
     payment.external_reference ?? (payment.order_id != null ? String(payment.order_id) : null);
   if (raw == null || !/^\d+$/.test(raw)) return null;
-  return Number(raw);
+  const key = Number(raw);
+  return Number.isSafeInteger(key) ? key : null;
 }
 
 /** Strict `status_pagamento === aprovado` sum — mirrors `orderImport.ts`'s own

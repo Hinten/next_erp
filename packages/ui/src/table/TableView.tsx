@@ -37,7 +37,6 @@ import {
 import type { CollectionMetadata, QueryPredicate } from '@delfrance/schemas';
 import {
   type SnapshotRow,
-  type SnapshotState,
   type SubcollectionLookupSpec,
   useSnapshot,
   useSubcollectionIdLookup,
@@ -94,6 +93,7 @@ import {
 } from './useTableUrlState';
 import { renderCell } from './cell-renderers';
 import { resolvePresetFilters, type TablePresetFilter } from './presetFilters';
+import { rankedCursor, useRankedRows, type RankedFilter, type RankedResult } from './useRankedRows';
 
 const NO_PRESETS: readonly TablePresetFilter[] = [];
 
@@ -354,6 +354,8 @@ export interface TableViewProps<S extends ZodObject<ZodRawShape>> {
   extraFilters?: ReadonlyArray<PipelineFieldFilter>;
   /** Named URL filters, validated and applied server-side on both transports. */
   presetFilters?: readonly TablePresetFilter[];
+  /** External ranking, applied before pagination. Its key belongs to URL state only. */
+  rankedFilter?: RankedFilter<z.infer<S>>;
 
   /**
    * Opt-in free-text search box, rendered above the table and owned by this
@@ -525,6 +527,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   orderBy,
   extraFilters,
   presetFilters = NO_PRESETS,
+  rankedFilter,
   search: searchConfig,
   queryOverride,
   actionsPanel,
@@ -638,6 +641,16 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     () => [
       ...descriptors.map((d) => ({ ...d, smart: fieldOverrides[d.key]?.textFilter?.smart })),
       ...virtualFilterFields,
+      ...(rankedFilter
+        ? [
+            {
+              key: rankedFilter.key,
+              kind: 'string' as const,
+              label: rankedFilter.label,
+              preset: true,
+            },
+          ]
+        : []),
       ...presetFilters.map((p) => ({
         key: p.key,
         kind: 'string' as const,
@@ -645,7 +658,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
         preset: true,
       })),
     ],
-    [descriptors, virtualFilterFields, presetFilters, fieldOverrides],
+    [descriptors, virtualFilterFields, presetFilters, fieldOverrides, rankedFilter],
   );
 
   // URL-synced per-column filters + sort + search term (hydrated from the query
@@ -684,6 +697,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // ceilings — `MAX_PAGES` to the URL, the lower `MAX_RESTORED_PAGES` to what the
   // sticky memory offers unasked.
   const effectiveLimit = resolvedPageSize * pages;
+  const [published, publish] = useState<RankedResult<z.infer<S>> | null>(null);
+  const rankKey = rankedFilter?.key;
+  const rankValue = rankKey ? filters[rankKey]?.value : undefined;
+  const ranked = typeof rankValue === 'string';
+  const ranking = ranked && published?.value === rankValue ? published : null;
 
   // A term whose match cannot be expressed as a filter on this collection is
   // resolved to a candidate id list first — see the `search.resolveIds` prop.
@@ -716,7 +734,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       ) ?? [])
     : [];
   const key =
-    stages.length || smartColumn ? JSON.stringify([searchTerm, filtersSerial, refreshKey]) : '';
+    stages.length || smartColumn
+      ? JSON.stringify([searchTerm, filtersSerial, refreshKey, !!ranking])
+      : '';
   const [progress, setProgress] = useState({ key, index: 0 });
   if (key !== progress.key) setProgress({ key, index: 0 });
   // Classic snapshots have no pipeline settlement signal. Use the inclusive
@@ -730,7 +750,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   const columnFallback = columnFallbacks[stageIndex - 1];
   const stage = stages[stageIndex];
   const searchResolve = useSearchIdResolution(
-    stage?.resolveIds ?? searchConfig?.resolveIds,
+    ranked && !ranking?.ids.length ? undefined : (stage?.resolveIds ?? searchConfig?.resolveIds),
     searchTerm,
     refreshKey,
   );
@@ -771,8 +791,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       }
     }
     for (const preset of presetFilters) out[preset.key] = preset.formatValue;
+    if (rankedFilter) out[rankedFilter.key] = (v) => rankedFilter.formatValue(String(v));
     return out;
-  }, [virtualColumns, presetFilters]);
+  }, [virtualColumns, presetFilters, rankedFilter]);
 
   // Everything currently narrowing the list, as chips. Labels resolve exactly
   // the way the column HEADER resolves them — a relabelled column whose chip
@@ -874,7 +895,8 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     return fromSearch ? [...fromSearch] : undefined;
   }, [lookupActive, subLookup.ids, searchResolve.ids]);
 
-  const lookupLoading = (lookupActive && subLookup.loading) || searchResolve.loading;
+  const lookupLoading =
+    (lookupActive && subLookup.loading) || searchResolve.loading || (ranked && !ranking);
   // No eligible ids yet (or no matches) → don't query the whole collection.
   const lookupEmpty =
     (combinedIds !== undefined && combinedIds.length === 0) || (!!stage && !!searchResolve.error);
@@ -886,7 +908,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // question: it covers the subcollection filter only, and a search resolution
   // that fell back would silently paint the entire catalog under a term that
   // matched one produto.
-  const idRestrictionActive = lookupActive || searchIdsActive || searchResolving;
+  const idRestrictionActive = ranked || lookupActive || searchIdsActive || searchResolving;
   // JSON (not join) so an id containing the separator can't collide and strand
   // the pipeline memo on a stale value.
   const idInSerial = idIn ? JSON.stringify(idIn) : '';
@@ -896,12 +918,14 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   const serverFilters = useMemo<Record<string, ColumnFilterValue>>(() => {
     const presetKeys = new Set(presetFilters.map((p) => p.key));
     const active = Object.fromEntries(
-      Object.entries(filters).filter(([k]) => !subLookupKeys.has(k) && !presetKeys.has(k)),
+      Object.entries(filters).filter(
+        ([k]) => k !== rankKey && !subLookupKeys.has(k) && !presetKeys.has(k),
+      ),
     );
     if (smartColumn && columnFallback) active[smartColumn] = columnFallback;
     return active;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fallbacks derive from filtersSerial
-  }, [filtersSerial, subLookupKeys, presetFilters, smartColumn, stageIndex]);
+  }, [filtersSerial, subLookupKeys, presetFilters, smartColumn, stageIndex, rankKey]);
   const resolvedPresets = useMemo(
     () => resolvePresetFilters(presetFilters, filters),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serialized filter values
@@ -1092,12 +1116,13 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // Column the header arrow points at. Mirrors what was actually issued, so a
   // forced sort is visible to the user rather than silently disagreeing with
   // the arrow.
-  const displaySort: SortState | undefined =
-    forcedSort ??
-    sort ??
-    (defaultQuery?.orderBy?.[0]
-      ? { field: defaultQuery.orderBy[0].field, direction: defaultQuery.orderBy[0].direction }
-      : undefined);
+  const displaySort: SortState | undefined = ranked
+    ? undefined
+    : (forcedSort ??
+      sort ??
+      (defaultQuery?.orderBy?.[0]
+        ? { field: defaultQuery.orderBy[0].field, direction: defaultQuery.orderBy[0].direction }
+        : undefined));
 
   // --- Transport: live stream vs static snapshot ---------------------------
   // Live query shapes must be covered by deriveLiveIndexes.
@@ -1183,8 +1208,10 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // going to descending. A different column starts ascending.
   // While a forced sort is active the headers are not interactive — see
   // `toggleSort`. Say so rather than leaving a pointer cursor on a dead control.
-  const FORCED_SORT_TITLE = 'Ordenação fixada pela busca ativa';
-  const sortable = !forcedSort;
+  const FORCED_SORT_TITLE = ranked
+    ? 'Ordenação fixada pelo filtro de classificação'
+    : 'Ordenação fixada pela busca ativa';
+  const sortable = !forcedSort && !ranked;
 
   function toggleSort(fieldKey: string) {
     // A forced sort outranks the user's, so recording their click would do
@@ -1192,7 +1219,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // clears — a delayed jump with no visible cause, which reads worse than the
     // click being inert. Ignore it while forced; the header renders as
     // non-interactive so it should not be reachable anyway.
-    if (forcedSort) return;
+    if (!sortable) return;
     const current = displaySort?.field === fieldKey ? displaySort.direction : undefined;
     const next: SortState = {
       field: fieldKey,
@@ -1209,6 +1236,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // Always use the classic Query path when an override is supplied. Otherwise,
   // try Pipelines first; fall back to buildQuery when unsupported by the SDK.
   const pipeline: Pipeline | null = useMemo(() => {
+    if (ranked) return null;
     if (resolvedPresets.error) return null;
     // fallbackQuery streams the default shape or a declared indexed equality.
     if (listMode.mode === 'live') return null;
@@ -1259,6 +1287,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // the object stable across renders (matches the rest of the data layer).
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on value serials (filters, idIn, selectFields) and pathContext is untracked: an identity dep here re-executes a billed pipeline on every render
   }, [
+    ranked,
     db,
     collection,
     queryOverride,
@@ -1279,6 +1308,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   ]);
 
   const fallbackQuery: Query<z.infer<S>> | null = useMemo(() => {
+    if (ranked) return null;
     if (resolvedPresets.error) return null;
     if (queryOverride && predicate)
       throw new Error('TableView presets cannot be combined with queryOverride.');
@@ -1355,6 +1385,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     collection,
     queryOverride,
     pipeline,
+    ranked,
     lookupActive,
     // ⚠️ `idRestrictionActive`, never `lookupActive` alone: the body reads the
     // former, and a TYPED search turns it on without touching any other dep
@@ -1376,7 +1407,40 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
 
   const fromPipeline = usePipelineSnapshot<z.infer<S>>(pipeline);
   const fromQuery = useSnapshot<z.infer<S>>(fallbackQuery);
-  const snap: SnapshotState<SnapshotRow<z.infer<S>>[]> = pipeline ? fromPipeline : fromQuery;
+  // Keep the cursor across "Carregar mais" so earlier product batches are never re-read.
+  const cursor = useMemo(() => {
+    if (!ranking || lookupLoading || lookupEmpty || extraEmpty || resolvedPresets.error)
+      return null;
+    return rankedCursor<z.infer<S>>(db, ranking.ids, {
+      collection: collection.resolvePath(pathContext),
+      filters: [...baseFilters, ...(effectiveExtraFilters ?? []), ...columnPipelineFilters],
+      predicate,
+      idIn,
+      select: selectFields,
+      search: stage?.search,
+      textSearch: stage?.textSearch,
+      // A prefix stage declares the index order for its ID lookup only.
+      orderBy: stage?.filters?.length && stage.orderBy ? [stage.orderBy] : undefined,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- same serialized query inputs as the pipeline above, excluding limit and order
+  }, [
+    ranking,
+    db,
+    collection,
+    baseFiltersSerial,
+    extraFiltersSerial,
+    columnPipelineFiltersSerial,
+    presetSerial,
+    idInSerial,
+    selectFieldsSerial,
+    stage,
+    lookupLoading,
+    lookupEmpty,
+    extraEmpty,
+    refreshKey,
+  ]);
+  const rankedRows = useRankedRows(cursor, effectiveLimit);
+  const snap = ranked ? rankedRows : pipeline ? fromPipeline : fromQuery;
 
   // Rows to display. The Pipeline path applies per-column filters server-side;
   // the classic fallback and `queryOverride` paths can't, so narrow them here
@@ -1389,13 +1453,14 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       // A subcollection lookup that matched nothing, or an extra filter with
       // an empty candidate list → no rows (no query ran).
       if (lookupEmpty || extraEmpty) return [];
-      if (pipeline || !snap.data) return snap.data;
+      if (ranked || pipeline || !snap.data) return snap.data;
       return applyColumnFilters(snap.data, scalarFilters, fieldOverrides);
     },
     // serverFiltersSerial stands in for the `serverFilters` object content.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- serverFiltersSerial stands in for serverFilters: a value key, not an identity
     [
       pipeline,
+      ranked,
       snap.data,
       serverFiltersSerial,
       fieldOverrides,
@@ -1406,6 +1471,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   );
 
   const tryNextStage =
+    (!ranked || !!ranking?.ids.length) &&
     (stageIndex + 1 < stages.length || stageIndex < columnFallbacks.length) &&
     !lookupLoading &&
     !extraEmpty &&
@@ -1413,7 +1479,8 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     !searchResolve.error &&
     !subLookup.error &&
     (lookupEmpty ||
-      (pipeline && fromPipeline.settledFor === pipeline && primaryRows?.length === 0));
+      ((ranked ? !rankedRows.loading : pipeline && fromPipeline.settledFor === pipeline) &&
+        primaryRows?.length === 0));
   if (tryNextStage) setProgress({ key, index: stageIndex + 1 });
 
   // The window the rows `snap` currently holds were fetched at.
@@ -1464,8 +1531,11 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
    * `snap.data` still gates it, so a failed read hides the footer rather than
    * leaving a button spinning forever.
    */
-  const pendingGrowth =
-    !!snap.data && loadedPagesRef.current !== null && loadedPagesRef.current < pages;
+  // Ranked cursors tag the answer with its limit synchronously, so the last
+  // page can hide the button in the very render that delivers its rows.
+  const pendingGrowth = ranked
+    ? rankedRows.loading && !!rankedRows.data
+    : !!snap.data && loadedPagesRef.current !== null && loadedPagesRef.current < pages;
 
   // --- Widening: the second query that runs only when the first found nothing
   //
@@ -1666,7 +1736,9 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // and can never equal `effectiveLimit` — the footer vanished over every
   // widened result and a whole-word term matching more than one page showed its
   // first page with no affordance and no signal that anything was cut.
-  const windowFull = !!fetchedWindow && fetchedWindow.length === effectiveLimit;
+  const windowFull = ranked
+    ? !!rankedRows.more
+    : !!fetchedWindow && fetchedWindow.length === effectiveLimit;
 
   // Nothing left to offer: the window is as wide as it is allowed to get. Says
   // so out loud rather than hiding the button, because a limit the operator
@@ -1850,8 +1922,20 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
       const virtual = virtualByKey.get(key);
       if (virtual) out.push({ kind: 'virtual', column: virtual });
     }
+    if (ranking && rankedFilter) {
+      const index = out.findIndex(
+        (col) =>
+          (col.kind === 'virtual' ? col.column.key : col.descriptor.key) ===
+          rankedFilter.afterColumn,
+      );
+      out.splice(
+        index + 1,
+        0,
+        ...ranking.columns.map((column) => ({ kind: 'virtual' as const, column })),
+      );
+    }
     return out;
-  }, [visibleKeysArr, descriptors, virtualColumns, fieldOverrides]);
+  }, [visibleKeysArr, descriptors, virtualColumns, fieldOverrides, ranking, rankedFilter]);
 
   /**
    * A `rowLinkColumn` that can never render is otherwise SILENT — the row still
@@ -1998,7 +2082,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
    * Declared HERE, above the update monitor, because the monitor reads it too:
    * one const, so the badge and the monitor cannot drift apart.
    */
-  const transportIsLive = pipeline === null;
+  const transportIsLive = !ranked && pipeline === null;
 
   /**
    * Update-monitor field: explicit prop wins; otherwise prefer a last-modified
@@ -2034,7 +2118,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
     // identity, so a new object means the rows on screen were just refetched
     // and the notice must come down with them. Non-null whenever the monitor
     // runs at all, since the two are gated on the same transport.
-    rowsGeneration: pipeline,
+    rowsGeneration: cursor ?? pipeline,
   });
 
   // The top-right toolbar row. Every member is conditional, so without this
@@ -2047,7 +2131,7 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
   // monitor is gated on it too.
   const transportLabel = transportIsLive
     ? LIVE_LABEL
-    : STATIC_REASON_LABEL[listMode.reason ?? 'override'];
+    : STATIC_REASON_LABEL[ranked ? 'filter' : (listMode.reason ?? 'override')];
 
   /**
    * Is there anything of the OPERATOR's on this list — exactly what
@@ -2216,6 +2300,15 @@ export function TableView<S extends ZodObject<ZodRawShape>>({
             />
           )}
 
+          {rankedFilter?.renderControl({
+            value: ranked ? rankValue : undefined,
+            onChange: (value) =>
+              setColumnFilter(
+                rankedFilter.key,
+                value === undefined ? undefined : { op: 'eq', value },
+              ),
+            publish,
+          })}
           <ActiveFilters
             chips={activeFilterChips}
             onRemove={(key) =>

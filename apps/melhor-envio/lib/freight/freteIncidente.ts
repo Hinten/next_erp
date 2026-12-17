@@ -24,6 +24,8 @@ import {
   buildCalculatePayload,
   buildCartItem,
   isErroredOption,
+  meOptionPrice,
+  MelhorEnvioError,
   montarReversa,
   parseMePrice,
   toVolumeInput,
@@ -34,7 +36,7 @@ import {
   type ResumoFreteIncidente,
 } from '@delfrance/integrations-freight-br';
 import { normalizeDocumento } from '@delfrance/core/documents';
-import { roundReais } from '@delfrance/core/money';
+import { centavosDeReais, formatReais, roundReais } from '@delfrance/core/money';
 import { wireNumber } from '@delfrance/core/wire';
 import { localTelefoneOrNull } from '@delfrance/core/phone';
 
@@ -46,6 +48,28 @@ export class FreteIncidenteError extends Error {
     super(message);
   }
 }
+
+/**
+ * The cart costs MORE than the operator agreed to pay. Still a 409
+ * `ME_INCIDENTE` on the wire (an older browser reads it as a plain refusal);
+ * the numbers ride along so the modal can offer to buy at the real price.
+ */
+export class PrecoCarrinhoError extends FreteIncidenteError {
+  constructor(
+    message: string,
+    readonly detalhes: {
+      readonly precoCarrinho: number;
+      readonly precoCotado: number;
+      readonly seguroCarrinho: number | null;
+    },
+  ) {
+    super(message);
+  }
+}
+
+const mesmoValor = (a: number, b: number) => centavosDeReais(a) === centavosDeReais(b);
+/** The cart may cost what was quoted or less; never more without `precoAceito`. */
+const cabeNoTeto = (preco: number, teto: number) => centavosDeReais(preco) <= centavosDeReais(teto);
 
 export type Compra = Extract<PedidoFreteIncidente, { acao: 'comprar' }>;
 type Cotacao = Compra | Extract<PedidoFreteIncidente, { acao: 'cotar' }>;
@@ -247,7 +271,7 @@ export async function cotar(api: MelhorEnvioApi, ctx: Contexto, req: Cotacao) {
   return opcoes.filter(
     (o) =>
       !isErroredOption(o) &&
-      (parseMePrice(o.custom_price ?? o.price) ?? 0) > 0 &&
+      (meOptionPrice(o) ?? 0) > 0 &&
       (req.operacao !== 'codigo' || o.id === 1 || o.id === 2),
   );
 }
@@ -274,8 +298,11 @@ export async function inserir(db: Firestore, api: MelhorEnvioApi, ctx: Contexto,
     );
   }
   const opcao = (await cotar(api, ctx, req)).find((o) => o.id === servico);
+  // `preco` is bound to a LIVE quote: the server never trusts a number the
+  // browser merely sent, so a stale or tampered price is a new quote, not a cap.
+  const precoCotado = opcao ? meOptionPrice(opcao) : null;
   exigir(
-    opcao && parseMePrice(opcao.custom_price ?? opcao.price) === req.preco,
+    opcao && precoCotado != null && mesmoValor(precoCotado, req.preco),
     'Serviço ou preço mudou. Faça nova cotação.',
   );
   const telefone = localTelefoneOrNull(dados.telefone);
@@ -323,37 +350,106 @@ export async function inserir(db: Firestore, api: MelhorEnvioApi, ctx: Contexto,
       adicionado.id !== ctx.pedido.freteInicial?.printLabelId,
     'Identificador de frete inválido.',
   );
-  const order = await api.getOrder(adicionado.id);
-  exigir(order.id === adicionado.id, 'Identificador do carrinho divergente.');
-  validarCarrinho(order, req, ctx);
-  if (parcial) {
-    const accepted = produtosMe.safeParse(order.products ?? adicionado.products);
-    exigir(
-      accepted.success &&
-        accepted.data.length === products.length &&
-        products.every((p, i) => {
-          const item = accepted.data[i];
-          return (
-            item?.name === p.name.slice(0, 50) &&
-            item.quantity === p.quantity &&
-            item.unitary_value === roundReais(p.unitaryValue)
-          );
-        }),
-      'O Melhor Envio não confirmou os itens parciais. Nada foi pago.',
-    );
-  }
-  return { order, opcao, products };
+  const id = adicionado.id;
+  let lido: Record<string, unknown> | null = null;
+  return largarSeRecusado(
+    api,
+    id,
+    async () => {
+      const order = await api.getOrder(id);
+      lido = order;
+      exigir(order.id === id, 'Identificador do carrinho divergente.');
+      const precoCarrinho = validarCarrinho(order, { ...req, seguro: dados.seguro }, ctx);
+      if (parcial) {
+        const accepted = produtosMe.safeParse(order.products ?? adicionado.products);
+        exigir(
+          accepted.success &&
+            accepted.data.length === products.length &&
+            products.every((p, i) => {
+              const item = accepted.data[i];
+              return (
+                item?.name === p.name.slice(0, 50) &&
+                item.quantity === p.quantity &&
+                item.unitary_value === roundReais(p.unitaryValue)
+              );
+            }),
+          'O Melhor Envio não confirmou os itens parciais. Nada foi pago.',
+        );
+      }
+      // The ceiling this cart was accepted under — what the checkout and a
+      // resume validate it against: the quote, or the price the operator accepted.
+      const teto = cabeNoTeto(precoCarrinho, req.preco) ? req.preco : precoCarrinho;
+      return { order, opcao, products, precoCotado, precoCarrinho, teto };
+    },
+    () => jaProcessado(lido),
+  );
 }
+
+const jaProcessado = (o: Record<string, unknown> | null) => !!(o?.paid_at || o?.generated_at);
+
+/**
+ * Runs `etapa` on an item that sits in the Melhor Envio cart but is neither
+ * paid nor anchored on the incident. If it refuses, the item would wait unpaid
+ * in the account's cart — where "pay all" in the Melhor Envio panel buys it —
+ * so it is dropped. Only on errors that prove nothing was written: our own
+ * refusal (`FreteIncidenteError`, thrown before any commit) and a failed
+ * Melhor Envio read. Anything else may have anchored it, so it stays; and so
+ * does an item `manter` says is paid or possibly anchored.
+ */
+export async function largarSeRecusado<T>(
+  api: MelhorEnvioApi,
+  id: string,
+  etapa: () => Promise<T>,
+  manter: () => boolean,
+): Promise<T> {
+  try {
+    return await etapa();
+  } catch (err) {
+    if ((err instanceof FreteIncidenteError || err instanceof MelhorEnvioError) && !manter())
+      await removerDoCarrinho(api, id);
+    throw err;
+  }
+}
+
+async function removerDoCarrinho(api: MelhorEnvioApi, id: string) {
+  try {
+    await api.removeFromCart(id);
+  } catch (err) {
+    if (!(err instanceof MelhorEnvioError)) throw err;
+    console.warn('[frete-incidente] item não pago ficou no carrinho', id, err.message);
+  }
+}
+
+const valorMe = z.union([z.number(), z.string()]);
+
+/** Check the cart Melhor Envio built before paying it; answers its price. */
 export function validarCarrinho(
   o: Record<string, unknown>,
-  req: Pick<Compra, 'servico' | 'preco'>,
+  req: Pick<Compra, 'servico' | 'preco' | 'precoAceito'> & { readonly seguro?: number },
   ctx: Contexto,
-) {
-  const p = z.union([z.number(), z.string()]).safeParse(o.price);
-  exigir(
-    p.success && parseMePrice(p.data) === req.preco,
-    'Preço do carrinho diferente da cotação. Confira antes de pagar.',
-  );
+): number {
+  const p = valorMe.safeParse(o.price);
+  const precoCarrinho = p.success ? parseMePrice(p.data) : null;
+  exigir(precoCarrinho != null, 'Preço do carrinho ilegível. Confira antes de pagar.');
+  // Above the quote only at EXACTLY the price the operator accepted: a number
+  // Melhor Envio itself produced, so a bogus `precoAceito` pays nothing.
+  const aceito = req.precoAceito != null && mesmoValor(precoCarrinho, req.precoAceito);
+  if (!cabeNoTeto(precoCarrinho, req.preco) && !aceito) {
+    const s = wireNumber().safeParse(o.insurance_value);
+    const seguroCarrinho = s.success ? s.data : null;
+    // Named only when it differs from what we sent — that is the line that
+    // says WHY Melhor Envio priced the cart above its own quote.
+    const seguro =
+      seguroCarrinho != null && seguroCarrinho !== req.seguro
+        ? ` Seguro aplicado pelo Melhor Envio: ${formatReais(seguroCarrinho)}` +
+          (req.seguro != null ? ` (informado: ${formatReais(req.seguro)}).` : '.')
+        : '';
+    throw new PrecoCarrinhoError(
+      `O Melhor Envio cobra ${formatReais(precoCarrinho)} no carrinho; a cotação confirmada era ` +
+        `${formatReais(req.preco)}.${seguro} Nada foi pago.`,
+      { precoCarrinho, precoCotado: req.preco, seguroCarrinho },
+    );
+  }
   const service = wireNumber().safeParse(o.service_id);
   exigir(service.success && service.data === req.servico, 'Serviço do carrinho divergente.');
   const partes = partesMe.safeParse(o);
@@ -386,4 +482,5 @@ export function validarCarrinho(
         'Documento do remetente ou destinatário divergente.',
       );
   }
+  return precoCarrinho;
 }

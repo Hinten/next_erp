@@ -216,6 +216,17 @@ export function parseMePrice(v: string | number | null | undefined): number | nu
   return parseWireDecimal(v);
 }
 
+/**
+ * What a quote option costs: `custom_price` (the account's own display
+ * customizations) when Melhor Envio sends one, else `price`. ⚠️ Shared by the
+ * screen that shows a quote and the server that re-quotes before buying — a
+ * second copy that read a different field would make the server refuse every
+ * price the operator confirmed.
+ */
+export function meOptionPrice(o: Pick<CalculateOption, 'price' | 'custom_price'>): number | null {
+  return parseMePrice(o.custom_price ?? o.price);
+}
+
 /* -------------------------------------------------------------------------- */
 /*                     shipment/services  and  agencies                        */
 /* -------------------------------------------------------------------------- */
