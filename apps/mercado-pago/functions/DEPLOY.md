@@ -81,13 +81,18 @@ setting for it). This function is that plain-Cloud-Run path: the same receiver a
 the route, made public because MP cannot present a Google identity token. The
 route stays as the rollback target.
 
-Before the first deploy that carries it:
+Before the first deploy that carries it — in production that means **before this
+code reaches `production`**, because the CI deploy starts on its own
+(`tools/deploy-env/CI-DEPLOY.md`):
 
 - **Secret `MERCADO_PAGO_WEBHOOK_SECRET`** (exactly that UPPER_SNAKE name) in Secret
   Manager, with the same value as the App Hosting backend's
   `mercado-pago-webhook-secret`: a functions secret binds the secret named like its
   env var, so the kebab one does not count. The deploy refuses to bind a secret
-  that does not exist, and grants the runtime service account access on its own.
+  that does not exist — the whole `mercado-pago` codebase fails to deploy, while
+  the functions already live keep running — and grants the runtime service account
+  access on its own. The CI deployer can bind a secret but never create one, so
+  this step is always by hand.
   Copy it without printing it — from **bash**, since a Windows PowerShell 5.1 pipe
   appends a line break to the value and every signature would then mismatch:
   ```bash
@@ -105,11 +110,14 @@ Before the first deploy that carries it:
   logs `enqueue failed — persisting for the sweep`), but every notification then
   waits for the sweep.
 - **`invoker: 'public'`** makes the deploy grant `allUsers` `roles/run.invoker`; a
-  domain-restricted-sharing org policy would refuse it.
+  domain-restricted-sharing org policy would refuse it. It is also a **new HTTPS
+  function**, so the CI deployer's role needs `cloudfunctions.functions.setIamPolicy`
+  (`CI-DEPLOY.md`, the grant `erpMcp` needed first).
 
 Then, in order:
 
-1. Deploy `functions:mercado-pago` (above).
+1. Deploy `functions:mercado-pago`: in production, the CI deploy that runs when
+   this reaches `production`; on staging, by hand (above).
 2. Take the **`run.app`** URL — the path proven to keep the header:
    ```bash
    gcloud run services describe receivemercadopagowebhook --region=<region> \
@@ -127,8 +135,11 @@ Then, in order:
    press **Simulate**: expect `signature ok` in the log.
 5. Once real payments log `signature ok`, add
    `MERCADO_PAGO_WEBHOOK_SIGNATURE_ENFORCED=1` to this codebase's
-   `.env.deploy.<project-id>` and redeploy. From then on a bad or absent signature
-   is a 401.
+   `.env.deploy.<project-id>` and redeploy. In production CI writes that file from
+   the `FUNCTIONS_ENV_MERCADO_PAGO` secret of the `functions-production` GitHub
+   environment, so update the secret too, then _Run workflow_ with `codebases` =
+   `mercado-pago` (a changed env var is a changed function, so it is not skipped).
+   From then on a bad or absent signature is a 401.
 
 **Rollback**: point the panel back at the App Hosting route
 (`/api/webhooks/mercado-pago`), which keeps working report-only.
